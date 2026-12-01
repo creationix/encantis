@@ -1,0 +1,14 @@
+global k: u32 = 100
+inline func sq(x: u32) -> u32 => x * x
+inline func plusk(y: u32) -> u32 => y + k
+func f() -> u32 {
+  let t: u32 = 0
+  for x in 3 {
+    t += sq(2) + x
+  }
+  for y in 2 {
+    t += plusk(y)
+  }
+  return t
+}
+test "inline in loops" { assert f() == 12 + 3 + 201 }

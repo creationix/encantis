@@ -1,0 +1,2 @@
+import "env" "two words" func(x: u32)
+export func m() -> u32 => 1

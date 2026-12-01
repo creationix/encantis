@@ -1,0 +1,29 @@
+type Pt = (x: i32, y: i32)
+type Qt = (a: f32, b: f32)
+data cells = mut [0:u8; 128]
+data buf = mut [0:u8; 16]
+data words = [1:u32, 2, 3, 4]
+
+func a() {
+  let p = cells as [*]mut Pt
+  p[0..3] = 0
+}
+func b(q: Qt) {
+  let p = cells as [*]mut Pt
+  p[0..3] = q
+}
+func c(xs: []u8) {
+  let p = cells as [*]mut []i32
+  p[0..3] = xs
+}
+func d() { buf[0..4] = words }
+func e(x: u64) { buf[0..4] = x }
+func f() { buf[0..2] = [1, 2] }
+func g(t: (i32, i32)) {
+  let p = cells as [*]mut Pt
+  p[0..3] = t
+}
+func h(r: *[3]i32) {
+  let p = cells as [*]mut []u8
+  p[0..3] = r
+}

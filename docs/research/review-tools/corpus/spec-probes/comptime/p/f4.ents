@@ -1,0 +1,4 @@
+func app(comptime f: (i32) -> i32, x: i32) -> i32 => f(x)
+func appf(comptime f: (f64) -> f64, x: f64) -> f64 => f(x)
+export func a(x: i32) -> i32 => app(abs, x)
+export func b(x: f64) -> f64 => appf(sqrt, x)

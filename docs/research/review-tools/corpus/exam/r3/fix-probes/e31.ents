@@ -1,0 +1,3 @@
+data grid: *mut [2][2]u8 = mut [[1, 2], [3, 4]]
+func f() { memzero(grid) }
+func g(x: u8) -> u8 => min(x, 300)

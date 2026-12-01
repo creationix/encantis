@@ -1,0 +1,1 @@
+inline export func f() => 1

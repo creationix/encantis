@@ -1,0 +1,121 @@
+// p17: destructuring, if let scopes, and names that hide others.
+// Expected: checks; every assert holds.
+
+type Header = (magic: u32, version: u16, count: u16)
+type Point = (x: i32, y: i32)
+
+data cells = [7:u32, 8, 9]
+data names = ["ab", "cde"]
+global level: u32 = 5
+
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
+func fallback() -> u32 => 10
+func scale() -> u32 => 3
+
+func by-place-and-name(h: Header) -> u32 {
+  let (count:, v) = h                // v is the field at place 1: version
+  return count * 1000 + v
+}
+
+func reversed() -> u32 {
+  let (r:, q:) = divmod(17, 5)       // by name, in any order
+  return q * 10 + r
+}
+
+func first-two() -> i32 {
+  let (a, b) = (1, 2, 3)             // fewer parts than fields
+  return a * 10 + b
+}
+
+func one() -> u32 {
+  let (x) = divmod(9, 4)             // parentheses: a pattern by position
+  return x
+}
+
+func codes() -> i32 {
+  let (o, k) = 'ok'
+  return o * 1000 + k
+}
+
+func typed-pattern() -> u16 {
+  let (a, b): (u8, u16) = (200, 300)
+  return a + b
+}
+
+func deref(p: *Point) -> i32 {
+  let (x, y) = p.*
+  return x - y
+}
+
+func hide(i: u32) -> u32 {
+  if let fallback = cells[i] {
+    return fallback                  // the binding hides the function here
+  }
+  return fallback()
+}
+
+func twice(i: u32) -> u32 {
+  let n: u32 = 0
+  if let v = cells[i] {
+    let w: u32 = v * 2               // seen in this branch only
+    n += w
+  }
+  if let v = names[i] {              // the name is free again, now a []u8
+    n += v.len
+  }
+  let w: u32 = 100                   // and so is w
+  return n + w
+}
+
+func else-let(i: u32) -> u32 {
+  if let v = cells[i] {
+    return v
+  } else {
+    let missing: u32 = 1             // a let in the else branch is the function's
+  }
+  return missing + 40
+}
+
+func shadow(level: u32) -> u32 => level * 2      // the parameter hides the global
+
+func loops-hide() -> u32 {
+  let t: u32 = 0
+  for scale in 4 {                   // the loop variable hides the function
+    t += scale
+  }
+  return t * scale()
+}
+
+func builtin-name() -> u32 {
+  let max: u32 = 3
+  return max(max, 4)                 // still the builtin
+}
+
+func result-name(acc: u32, v: u32) -> (acc: u32) {
+  acc += v                           // the result is the parameter
+}
+
+test "destructuring" {
+  assert by-place-and-name(Header(0x7f, 2, 40)) == 40002
+  assert reversed() == 32
+  assert first-two() == 12
+  assert one() == 2
+  assert codes() == 111107
+  assert typed-pattern() == 500
+  assert deref(&(9, 4)) == 5
+}
+
+test "if let scopes" {
+  assert hide(1) == 8 && hide(5) == 10
+  assert twice(1) == 119
+  assert twice(5) == 100
+  assert else-let(0) == 7 && else-let(4) == 41
+}
+
+test "names that hide others" {
+  assert shadow(4) == 8
+  assert level == 5
+  assert loops-hide() == 18
+  assert builtin-name() == 4
+  assert result-name(5, 6) == 11
+}

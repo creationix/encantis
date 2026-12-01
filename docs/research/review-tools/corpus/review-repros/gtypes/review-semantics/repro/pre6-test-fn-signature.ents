@@ -1,0 +1,7 @@
+// A test's function with a module function's name and another signature: invalid wasm.
+func helper(x: u32) -> u32 => x + 1
+export func go() -> u32 => helper(1)
+test "b" {
+  func helper(x: u64) -> u64 => x + 10
+  assert helper(1) == 11
+}

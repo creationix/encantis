@@ -1,0 +1,15 @@
+// How many elements of xs `keep` says yes to
+func count(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> (n: u32) {
+  for x in xs {
+    if keep(x) { n += 1 }
+  }
+}
+
+func passing(score: u32) -> bool => score >= 50
+func negative(x: i64) -> bool => x < 0
+
+test "one count for each element type and test" {
+  let scores: []u32 = [72, 41, 50, 99]
+  assert scores.count(passing) == 3
+  assert count([-1:i64, 2, -3], negative) == 2
+}

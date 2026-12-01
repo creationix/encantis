@@ -1,0 +1,13 @@
+func a(x: f64) -> f64 {
+  if x < 0.0 { -x } else { x }
+}
+func b(x: f64) -> f64 {
+  let y = if x < 0.0 => -x else => x
+  return y
+}
+func c(x: f64) -> f64 => if x < 0.0 => -x else => x
+test "t" {
+  assert a(-2.0) == 2.0
+  assert b(-2.0) == 2.0
+  assert c(-2.0) == 2.0
+}

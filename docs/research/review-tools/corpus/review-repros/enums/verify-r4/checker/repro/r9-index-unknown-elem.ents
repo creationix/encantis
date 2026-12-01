@@ -1,0 +1,6 @@
+export func f(q: *[4]Nope, p: *mut [4]Nope) -> u32 {
+  let a = q[0..5]
+  let b = q[5]
+  p[7] = 1
+  return 0
+}

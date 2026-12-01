@@ -1,0 +1,1 @@
+export func f() -> u32 => sizeof([*]u32)

@@ -1,0 +1,4 @@
+export func dbl(x: u32) -> u32 => x * 2
+export func tri(x: u32) -> u32 => x * 3
+export global g: u32 = 7
+export global h: u32 = 9

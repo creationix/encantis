@@ -1,0 +1,13 @@
+type Pt = (x: i32, y: i32)
+global n: i32 = 0
+func tick(v: i32) -> i32 {
+  n = n * 10 + v
+  return v
+}
+export func a() -> Pt => Pt(y: tick(1), x: tick(2))
+export func b(k: i32) -> Pt => Pt(y: k, x: tick(2))
+export func c(k: i32) -> Pt => Pt(y: tick(1), x: k)
+export func d(k: i32) -> Pt => (y: k + 1, x: 3)
+export func e(p: *Pt) -> Pt => (y: p.x, x: tick(2))
+export func f(p: *Pt) -> Pt => (y: tick(1), x: p.y)
+export func g() -> Pt => (y: n, x: tick(2))

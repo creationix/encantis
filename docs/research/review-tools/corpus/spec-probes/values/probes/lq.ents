@@ -1,0 +1,8 @@
+data q: *[?]u8 = "abc"
+data fq: *[2x?]u8 = ["ab", "cd"]
+export func a() -> u32 => q.len
+export func b() -> u8 => q[0] ?? 0
+export func c() -> u32 => fq.len
+export func d() -> u8 => if let r = fq[1] { r[0] ?? 0 } else { 0 }
+export func e(s: [?]u8) -> u32 => s.wid
+export func f() -> [*]u8 => q.ptr

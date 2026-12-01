@@ -1,0 +1,7 @@
+// buildMeta: Expected ArrayExpr for separate brackets, got RepeatExpr
+data buf = mut [0:[]u8; 16]
+func clear(comptime T: type, n: u32, x: T) -> T {
+  memset(buf, 0, n)
+  return x
+}
+export func f(n: u32) -> u32 => clear(n, n) + (clear(n, 1:u8) as u32)

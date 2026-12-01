@@ -1,0 +1,28 @@
+// T2: generic: a node of T that refers to itself
+func Node(comptime T: type) -> type => (next: ?*Node(T), v: T)
+data cells = mut [0:u8; 64]
+export func next(h: *Node(u32)) -> ?*Node(u32) => h.next
+func sum(comptime T: type, h: ?*Node(T)) -> T {
+  let total: T = 0
+  let p = h
+  while true {
+    if let n = p {
+      total += n.v
+      p = n.next
+    } else {
+      return total
+    }
+  }
+  return total
+}
+test "a list of three" {
+  let a = cells as *mut Node(u32)
+  let b = (cells as u32 + 8) as *mut Node(u32)
+  let c = (cells as u32 + 16) as *mut Node(u32)
+  a.* = Node(u32)(b, 1)
+  b.* = Node(u32)(c, 2)
+  c.* = Node(u32)(0 as ?*Node(u32), 3)
+  assert sum(a) == 6
+  assert sum(next(a)) == 5
+  if let x = a.next { if let y = x.next { assert y.v == 3 } }
+}

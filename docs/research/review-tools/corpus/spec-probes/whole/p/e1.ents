@@ -1,0 +1,14 @@
+test "empty" {
+}
+test "only a def" {
+  def k = 1
+}
+test "returns early" {
+  return when 1 == 1
+  assert false
+}
+test "loop and let" {
+  let t: u32 = 0
+  for i in 4 { t += i }
+  assert t == 6
+}

@@ -1,0 +1,69 @@
+// Assignment forms: compound assignment evaluates its target once, set reads the
+// whole value first, a shorter pattern sets the first fields, set by name.
+
+type Point = (x: i32, y: i32)
+
+data cells = mut [0:u32; 4]
+global hits: u32 = 0
+global origin: Point = Point(1, 2)
+
+func slot() -> u32#4 {
+  hits += 1
+  return 2
+}
+
+func bump(n: u8) {
+  cells[slot()] += n
+}
+
+func rotate(a: u32, b: u32, c: u32) -> u32 {
+  set a, b, c = (c, a, b)
+  return a * 100 + b * 10 + c
+}
+
+func firsts() -> u32 {
+  let x: u32 = 0
+  let y: u32 = 0
+  set (x, y) = (1, 2, 3)
+  return x * 10 + y
+}
+
+func flip(p: Point) -> Point {
+  p = Point(p.y, p.x)
+  return p
+}
+
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) {
+  set (q, r) = (a / b, a % b)
+}
+
+func named(p: Point) -> i32 {
+  let lo: i32 = 0
+  let hi: i32 = 0
+  set (y: lo, x: hi) = p
+  return hi * 10 + lo
+}
+
+test "compound assignment evaluates its target once" {
+  bump(3)
+  bump(4)
+  assert cells[2] == 7
+  assert hits == 2
+}
+
+test "set" {
+  assert rotate(1, 2, 3) == 312
+  assert firsts() == 12
+  assert flip(Point(3, 4)).x == 4
+  let q, r = divmod(17, 5)
+  assert q == 3 && r == 2
+  assert named(Point(7, 9)) == 79
+}
+
+test "globals as targets" {
+  origin.y += 40
+  assert origin.y == 42
+  let k: i64 = 0
+  set (k, hits) = (5000000000, 0)
+  assert k == 5000000000 && hits == 0
+}

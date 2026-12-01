@@ -1,0 +1,14 @@
+#!/bin/bash
+# runall file.ents [builds...] : the result of every zero-argument export at each build, side by side.
+# A build is head, prev or main (the encantis checkouts in $HEAD, $PREV, $MAIN) or a path to a checkout.
+# Default builds: head prev main. ERRS=n shows n lines of a compile error (default 12).
+root_of() { case $1 in head) echo "${HEAD:?set HEAD to an encantis checkout}";; prev) echo "${PREV:?set PREV to an encantis checkout}";; main) echo "${MAIN:?set MAIN to an encantis checkout}";; *) (cd "$1" && pwd);; esac; }
+here=$(cd "$(dirname "$0")" && pwd); work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+f=$(realpath "$1"); shift
+builds=${@:-head prev main}
+for w in $builds; do r=$(root_of $w); n=$(basename $w)
+  o=$work/ra-$n.wasm
+  msg=$(cd $r && timeout 120 bun packages/cli/src/cli.ts wasm $f -o $o 2>&1)
+  if [ $? -ne 0 ] || [ ! -s $o ]; then echo "$msg" | grep -v '^Aborted()$' | head -${ERRS:-12} | sed "s/^/$n: /" > $work/ra-$n.txt; else timeout 60 node $here/callall.mjs $o > $work/ra-$n.txt 2>&1; fi; rm -f $o
+done
+paste -d'|' $(for w in $builds; do echo $work/ra-$(basename $w).txt; done)

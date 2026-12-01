@@ -1,0 +1,4 @@
+func double i32 -> i32 => 2
+func two(u32, u32) -> u32 => 1
+test "t" { assert double(5) == 2
+ assert two(1, 2) == 1 }

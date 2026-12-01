@@ -1,0 +1,9 @@
+def k = 1
+test "a" {
+  def k = 5
+  assert k == 5
+}
+export func after() -> u32 => k
+test "b" {
+  assert after() == 1
+}

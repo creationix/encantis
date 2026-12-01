@@ -1,0 +1,8 @@
+func get(p: ?*u32) -> f64 {
+  let q: f64 = 0.5
+  if let q = p {
+    return q.* as f64
+  }
+  return q
+}
+test "x" { assert get(0) == 0.5 }

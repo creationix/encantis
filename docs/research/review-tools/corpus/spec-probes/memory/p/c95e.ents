@@ -1,0 +1,6 @@
+type Holder = (s: []u8, n: u32)
+func hold(t: (s: *[3]u8, n: u32)) -> Holder => t
+func f() -> u32 {
+  let rows = [[1, 2], [3, 4, 5]]
+  return 0
+}

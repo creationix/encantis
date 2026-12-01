@@ -1,0 +1,2 @@
+func a(m: [*]u32) -> u32 => m.len
+func b(p: *mut u16) -> u32 => p[0..2].len

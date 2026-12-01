@@ -1,0 +1,3 @@
+func apply(comptime T: type, x: T) -> T => x
+func apply(comptime T: type, x: T) -> T => x + 1
+export func m() -> u32 => apply(u32, 1) + (2:u32).apply(u32)

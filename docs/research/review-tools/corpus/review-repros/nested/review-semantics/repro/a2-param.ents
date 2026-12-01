@@ -1,0 +1,18 @@
+data vals = [40:u32, 10, 30, 20]
+data idx = mut [0:u32, 1, 2, 3]
+func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
+  let p = xs.ptr
+  for i in xs.len {
+    let x = p[i]
+    let j = i
+    while j > 0 && before(x, p[j - 1]) {
+      p[j] = p[j - 1]
+      j -= 1
+    }
+    p[j] = x
+  }
+}
+export func argsort(xs: []u32, order: []mut u32) {
+  func by_value(a: u32, b: u32) -> bool => (xs[a] ?? 0) < (xs[b] ?? 0)
+  order.sort(by_value)
+}

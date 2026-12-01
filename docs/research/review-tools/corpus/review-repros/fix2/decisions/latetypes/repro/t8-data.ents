@@ -1,0 +1,15 @@
+export memory 1
+type SU = (xs: []u16, base: u32)
+type PU = (p: *[3]u16, base: u32)
+data c: *[3]u16 = [5, 6, 7]
+data ss: *[2]SU = [(c, 1), SU(c, 2)]
+data pp: *[1]PU = [(c, 1)]
+data inl: *[1]SU = [([1:u16, 2], 3)]
+test "data" {
+  assert ss[0].base == 1
+  assert ss[0].xs.len == 3
+  assert ss[1].xs.len == 3
+  assert ss[0].xs.ptr[1] == 6
+  assert pp[0].p[2] == 7
+  assert inl[0].xs.len == 2
+}

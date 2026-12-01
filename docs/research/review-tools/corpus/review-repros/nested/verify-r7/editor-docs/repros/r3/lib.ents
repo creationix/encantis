@@ -1,0 +1,1 @@
+export "x y" func xy(x: u32) -> u32 => x

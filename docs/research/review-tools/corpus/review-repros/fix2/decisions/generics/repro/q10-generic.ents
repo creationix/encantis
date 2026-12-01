@@ -1,0 +1,5 @@
+func g(comptime T: type, p: *T) {
+  let q = p.u32-1
+}
+export func f(p: *u8) { g(p) }
+export func h(p: *u16) { g(p) }

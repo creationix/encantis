@@ -1,0 +1,24 @@
+func a() -> f32 {
+  let x: f32 = 1.0 + 42
+  let y: f32 = 1.0 + 16777216
+  let z: f32 = 1.0 + 16777217
+  return x + y + z
+}
+func b() -> f32 {
+  let z = 1.3
+  let a: f32 = z
+  return a
+}
+func c(x: i32, y: f32) -> f32 => x + y
+func d(x: i32, y: u32) -> i32 => x + y
+func e(x: i32, y: u32) -> bool => x < y
+func f(x: i64) -> i32 => x
+func g(x: bool, y: i32) -> i32 => x + y
+func h(x: f64) -> f64 => x % 2.0
+func i(x: f32) -> f32 => x + 0.1
+func j(x: f32) -> f32 => x + 16777217
+func k(x: u8) -> u8 => x + 300
+func l(x: u8) -> u8 => x + 255
+func m(x: f32) -> f32 => x * 1.0e39
+func n(x: u32) -> u32 => x + -1
+func o(x: i8) -> i8 => x + 1.5

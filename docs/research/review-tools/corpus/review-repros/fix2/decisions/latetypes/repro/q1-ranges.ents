@@ -1,0 +1,11 @@
+export memory 1
+data mg: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
+data other: *[2][3]i32 = [[7, 8, 9], [10, 11, 12]]
+data after: *mut [2]i32 = mut [77, 88]
+export func copy() -> i32 {
+  mg[..] = other[..]
+  return after[0] + mg[1][2]
+}
+test "ranges of a table" {
+  assert copy() == 77 + 12
+}

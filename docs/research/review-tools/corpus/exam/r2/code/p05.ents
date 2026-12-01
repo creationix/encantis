@@ -1,0 +1,68 @@
+// Assignment and destructuring that is refused.
+// Expected: refused.
+
+type Point = (x: f64, y: f64)
+
+def limit = 10
+data buf = mut [0:u8; 4]
+
+global (lo, hi) = (1:u32, 2:u32)
+
+func pair() -> (i32, f32) => (1, 2.0)
+func two() -> (u32, u32) => (1, 2)
+
+func f01(small: u8, total: u32) {
+  small += total
+}
+func f02(s: u8, n: u32) {
+  s = s << n
+}
+func f03() {
+  limit = 3
+}
+func f04() {
+  buf = buf
+}
+func f05() {
+  let wide: i64 = 0
+  let ratio: f32 = 0
+  set (wide, ratio) = pair()
+}
+func f06(p: Point) {
+  let ratio: f64 = 0
+  set (z: ratio) = p
+}
+func f07() {
+  set sum = 1
+}
+func f08() {
+  buf[0..2] += 1
+}
+func f09(p: *Point) {
+  p.x = 1.0
+}
+func f10() {
+  let a: u32 = 0
+  let b: u32 = 0
+  set (a, b) = (1, 2, 3)
+}
+func f11() -> u32 {
+  let (x, y, z) = two()
+  return x
+}
+func f12(s: []u8) -> u32 {
+  let (p, n) = s
+  return n
+}
+func f13(p: Point) -> f64 {
+  let (z:) = p
+  return z
+}
+func f14(p: *Point) -> f64 {
+  let (x, y) = p
+  return x
+}
+func f15() -> u32 {
+  let (a, b) = (1, 2, 3)           // fine for a let: binds the first two
+  return a
+}

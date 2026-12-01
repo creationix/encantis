@@ -1,0 +1,35 @@
+// p04: operators and comparisons that the checker must refuse.
+// Expected errors, in this order (one per function):
+//   a: cannot assign int(-1) to u32
+//   b: cannot assign int(256) to u8
+//   c: mismatched operands for '<': i32 and u32 (cast one side explicitly)
+//   d: '==' cannot be applied to Point and Point
+//   e: '==' cannot be applied to []u8 and []u8
+//   f: '<' cannot be applied to bool: cast it to an integer first
+//   g: mismatched operands for '==': bool and u32
+//   h: cannot assign int(256) to u8
+//   i: cannot assign int(-3) to u32
+//   j: '&' needs integer operands, not f64
+//   k: operand of '!' must be bool, not u32
+//   l: '==' cannot be applied to [3]i32 and [3]i32
+//   m: mismatched operands for '+': u8 and i8 (cast one side explicitly)
+//   n: cannot assign f64 to f32
+//   p: cannot assign f64 to u32
+
+type Point = (x: i32, y: i32)
+
+func a(x: u32) -> bool => x != -1
+func b(c: u8) -> bool => c < 256
+func c(x: i32, y: u32) -> bool => x < y
+func d(p: Point, q: Point) -> bool => p == q
+func e(s: []u8, t: []u8) -> bool => s == t
+func f(a: bool, b: bool) -> bool => a < b
+func g(x: u32, y: u32, z: u32) -> bool => x == y == z
+func h(x: u8) -> u8 => x << 256
+func i(x: u32) -> u32 => x << -3
+func j(x: f64) -> f64 => x & 1.0
+func k(n: u32) -> bool => !n
+func l(v: [3]i32, w: [3]i32) -> bool => v == w
+func m(x: u8, y: i8) -> i16 => x + y
+func n(x: i32) -> f32 => x * 0.5
+func p(x: u32) -> u32 => x + 1.5

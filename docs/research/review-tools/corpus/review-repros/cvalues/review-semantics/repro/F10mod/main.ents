@@ -1,0 +1,8 @@
+def n = 4
+import "./lib" (
+  "sum" func sum(comptime n: u32, xs: *[n]u32) -> (total: u32)
+)
+data q = [1:u32, 2, 3, 4]
+data r = [1:u32, 2, 3, 4, 5]
+export func a() -> u32 => sum(q)
+export func b() -> u32 => sum(r)

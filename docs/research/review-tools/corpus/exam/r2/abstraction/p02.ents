@@ -1,0 +1,37 @@
+// p02: which of several functions of one name a call reaches.
+// Expected: checks; every assert holds.
+
+func pick(x: u32#8) -> u32 => 8
+func pick(x: u32) -> u32 => 32
+func pick(x: u64) -> u32 => 64
+
+func at(p: *[4]u8) -> u32 => 4
+func at(s: []u8) -> u32 => 0
+
+func far(p: (u32, u32)) -> u32 => 1
+func far(p: (u64, u64)) -> u32 => 2
+
+func gt(a: u32, b: u32) -> u32 => 1
+func gt(a: f64, b: f64) -> u32 => 2
+
+test "the exact function is called" {
+  let k: u32 = 13
+  assert pick(k & 7) == 8            // a u32#8: exact for the u32#8 parameter
+  assert pick(k & 3) == 32           // a u32#4: exact for u32, its type without the range
+  assert pick(k & 15) == 32          // a u32#16 does not fit the u32#8 one
+  assert pick(k) == 32
+  assert pick(k as u64) == 64
+  assert pick(5:u64) == 64
+  let r = k & 7                      // r keeps the type u32#8
+  assert pick(r) == 8
+  assert r.pick() == 8               // the same choice as a method
+  let t: u32 = 0
+  for i in 8 { t += pick(i) }        // the counter is a u32#8
+  assert t == 64
+  assert at("abcd") == 4             // a *[4]u8
+  assert at("abc") == 0              // only the slice takes a *[3]u8
+  assert far((k, 1)) == 1            // the typed part of the tuple decides
+  assert far((1, k as u64)) == 2
+  assert gt(k, 10) == 1              // 10 fits a u32: nothing is converted
+  assert gt(k, 2.5) == 2             // 2.5 is no u32: the only function left, k converted
+}

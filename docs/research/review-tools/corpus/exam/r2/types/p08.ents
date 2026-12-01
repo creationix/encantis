@@ -1,0 +1,34 @@
+// p08 -- expected: refused. Pointer conversions that lose something,
+// and writes through const pointers.
+// Expected errors, in this order:
+//   cannot assign *[1]u32 to *u32                 (one conversion, not two)
+//   cannot assign *[4]u32 to ?*u32
+//   cannot assign *mut *mut u8 to **u8            (mut to const at the outer level only)
+//   cannot assign int(5000000000) to u32          (no 32-bit address; wording guessed)
+//   cannot assign int(0) to []u32
+//   cannot assign [*]u8 to *[4]u8
+//   cannot assign []u8 to []mut u8
+//   cannot assign *[2]u8 to *mut [2]u8
+//   cannot cast []u8 to []mut u8
+//   a literal is constant: write `mut ""` for a []mut u8
+//   cannot index *u8 past its one element: read it with .*, or index a [*]u8
+//   cannot write through const pointer — use *mut for mutable access
+
+data text = "hi"
+data buf = mut [0:u8; 4]
+
+func a(p: *[1]u32) -> *u32 => p
+func b(p: *[4]u32) -> ?*u32 => p
+func c(p: *mut *mut u8) -> **u8 => p
+func d() -> *u32 => 5000000000
+func e() -> []u32 => 0
+func f(p: [*]u8) -> *[4]u8 => p
+func g(s: []u8) -> []mut u8 => s
+func h() -> *mut [2]u8 => text
+func k(s: []u8) -> []mut u8 => s as []mut u8
+func m(i: u32) -> u32 {
+  let s = buf[i..] ?? ""
+  return s.len
+}
+func n(p: *u8) -> u8 => p[1]
+func o(p: *[4]u8) { p[0] = 1 }

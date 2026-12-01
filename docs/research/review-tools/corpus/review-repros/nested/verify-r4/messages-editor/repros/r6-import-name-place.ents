@@ -1,0 +1,13 @@
+import "env" "log" func log(x: u32)
+export func f() -> u32 => 1
+test "f" {
+  func log(x: u32) { }
+  let log: u32 = 1
+}
+test "g" {
+  import "env" "log" func log(x: u32)
+  let log: u32 = 1
+}
+test "h" {
+  let log: u32 = 1
+}

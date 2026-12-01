@@ -1,0 +1,14 @@
+func twice(comptime T: type, comptime f: (T) -> T, x: T) -> T => f(f(x))
+func inc(x: u32) -> u32 => x + 1
+func widen(x: u64) -> u32 => x as u32
+func narrow(x: u32) -> u8 => x as u8
+func pick(comptime T: type, a: T) -> T => a
+func hash(x: u32) -> u32 => x
+func hash(x: u64) -> u32 => x as u32
+
+func a(x: u32) -> u32 => twice(u32, widen, x)
+func b(x: u32) -> u32 => twice(u32, narrow, x)
+func c(x: i32) -> i32 => twice(i32, abs, x)
+func d(x: u32) -> u32 => twice(u32, pick, x)
+func e(x: u32) -> u32 => twice(u32, hash, x)
+func g(x: u32) -> u32 => twice(x)

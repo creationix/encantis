@@ -1,0 +1,29 @@
+func pair() -> (i32, i32) => (1, 2)
+
+export func f(c: bool) -> i64 {
+  let a: i64 = 0
+  let b: i64 = 0
+  set (a, b) = if c { (1, 2) } else { (3, 4) }
+  return a + b
+}
+
+export func g() -> i64 {
+  let a: i64 = 0
+  let b: i64 = 0
+  set (a, b) = pair()
+  return a + b
+}
+
+export func h() -> i64 {
+  let a: i64 = 0
+  let b: i64 = 0
+  let x: i32 = 5
+  set (a, b) = (x, 2)
+  return a + b
+}
+export func k() -> i64 {
+  let a: i64 = 0
+  let b: i64 = 0
+  set (a, b) = ((1), 2)
+  return a + b
+}

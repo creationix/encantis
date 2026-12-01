@@ -1,0 +1,14 @@
+data d = [1:u8, 2]
+func f3() -> u32 {
+  let t: u32 = 0
+  for i, d in d { t += d as u32 }
+  return t + d[1] as u32
+}
+func f4(xs: []u8) -> u32 {
+  let t: u32 = 0
+  for d in xs { t += d as u32 }
+  return t + d.len
+}
+data bytes = [5:u8, 6, 7]
+test "f3" { assert f3() == 5 }
+test "f4" { assert f4(bytes[..]) == 20 }

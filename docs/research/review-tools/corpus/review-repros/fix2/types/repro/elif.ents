@@ -1,0 +1,5 @@
+func chain(o: ?*u32, q: ?*u32) -> u32 => if let a = o { a.* } elif let b = q { b.* } else { 0 }
+func chain2(o: ?*u32, q: ?*u32) -> u32 {
+  if let a = o { return a.* } elif let b = q { return b.* }
+  return 0
+}

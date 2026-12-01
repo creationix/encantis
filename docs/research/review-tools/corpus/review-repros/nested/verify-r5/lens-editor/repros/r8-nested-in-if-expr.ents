@@ -1,0 +1,21 @@
+export func m1(z: u32) -> u32 {
+  let r: u32 = if z == 1 {
+    func a() -> u32 => z + 1
+    let t = a()
+    t
+  } else { 0 }
+  return r
+}
+export func m2(z: u32) -> u32 {
+  return match z {
+    1 => {
+      func b() -> u32 => z
+      b()
+    }
+    _ => 0
+  }
+}
+export func m3(z: u32) -> u32 => if z > 0 {
+  func c() -> u32 => z
+  c()
+} else { 0 }

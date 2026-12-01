@@ -1,0 +1,55 @@
+// A histogram passed and returned by value: its array field is registers,
+// reached by constant indices; in data the same struct lies in place, and
+// its array is indexed there by a ranged index with no check.
+// Expected: checks; every test passes.
+
+type Hist = (total: u32, bins: [4]u32)
+
+data hist: Hist = mut (0, [0, 0, 0, 0])
+
+// Counts x in the bin of its top two bits
+export func add(x: u32) {
+  hist.bins[x >> 30] += 1                     // x >> 30 is a u32#4: no check
+  hist.total += 1
+}
+
+// A copy of the histogram, five registers
+export func snapshot() -> Hist => hist.*
+
+// Two histograms added up, by value
+export func merged(a: Hist, b: Hist) -> Hist => (
+  a.total + b.total,
+  [a.bins[0] + b.bins[0], a.bins[1] + b.bins[1], a.bins[2] + b.bins[2], a.bins[3] + b.bins[3]]
+)
+
+// The fullest bin, the first of those as full
+export func mode(h: Hist) -> u32 {
+  let best: u32 = 0
+  let most = h.bins[0]
+  if h.bins[1] > most { set (best, most) = (1, h.bins[1]) }
+  if h.bins[2] > most { set (best, most) = (2, h.bins[2]) }
+  if h.bins[3] > most { set (best, most) = (3, h.bins[3]) }
+  return best
+}
+
+// Empties the histogram where it lies
+export func clear() { hist.* = (0, [0; 4]) }
+
+test "counted in place, copied out by value" {
+  for x in &[0:u32, 0x40000000, 0x80000000, 0xFFFFFFFF, 0xC0000000, 1] {
+    add(x)
+  }
+  let h = snapshot()
+  assert h.total == 6
+  assert h.bins[0] == 2 && h.bins[1] == 1 && h.bins[2] == 1 && h.bins[3] == 2
+  assert mode(h) == 0
+  h.bins[2] = 9                               // the copy's own register
+  assert mode(h) == 2
+  assert hist.bins[2] == 1
+  let m = merged(h, snapshot())
+  assert m.total == 12 && m.bins[2] == 10
+  assert snapshot().bins[3] == 2
+  assert sizeof(Hist) == 20
+  clear()
+  assert hist.total == 0 && hist.bins[3] == 0
+}

@@ -1,0 +1,7 @@
+type Canvas = host
+export func f(a: u8, b: bool, c: f32, d: []u8, e: (x: i32, y: f64), g: *u32, h: [2]u16, k: u128, m: i64) -> (n: u32, o: f64) {
+  n = a + d.len
+  o = e.y
+}
+export func ref(c: Canvas) -> Canvas => c
+export func many(p: [*]u8) -> u8 => p[0]

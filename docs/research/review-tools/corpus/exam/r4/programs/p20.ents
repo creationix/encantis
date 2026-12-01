@@ -1,0 +1,19 @@
+// Characters as patterns and values, where UTF-8 code meets codepoints.
+// Expected: refused, with these errors in order:
+//   cannot match u8 against int(8364)
+//   cannot match u8 against a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')
+//   cannot assign 'é' to []u8 — a single-quoted literal is codepoints, not a string: a string is written with double quotes ("é")
+// and no error for never(): a constant compared with a ranged value (x & 7 is a
+// u32#8) is compared in the plain u32 (a guess).
+
+func kind(b: u8) -> u32 => match b {
+  'é' => 1
+  '€' => 2
+  _ => 0
+}
+func is_e(b: u8) -> bool => match b {
+  "é" => true
+  _ => false
+}
+func text() -> []u8 => 'é'
+func never(x: u32) -> bool => x & 7 == 9

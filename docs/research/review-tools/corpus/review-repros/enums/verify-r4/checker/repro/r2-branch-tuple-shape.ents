@@ -1,0 +1,12 @@
+// The other branch's tuple has another shape, or another type in a field
+// the refused value is not in: a real mismatch either way
+func f(c: bool, a: u32) -> u32 {
+  let t1 = if c { (-true, 1) } else { (a, 2, 3) }
+  let t2 = if c { (x: -true, y: 1) } else { (x: a, z: 2) }
+  let t3 = if c { (-true, 1) } else { (a, true) }
+  let t4 = match a {
+    0 => (Nope, 1)
+    _ => (a, true)
+  }
+  return 0
+}

@@ -1,0 +1,37 @@
+// Matrix product over tables whose lengths are comptime value parameters.
+
+func matmul(comptime n: u32, comptime k: u32, comptime m: u32,
+            a: *[n][k]i32, b: *[k][m]i32, out: *mut [n][m]i32) {
+  for i in n {
+    for j in m {
+      let s: i32 = 0
+      for t in k {
+        s += a[i][t] * b[t][j]
+      }
+      out[i][j] = s
+    }
+  }
+}
+
+func trace(comptime n: u32, x: *[n][n]i32) -> (t: i32) {
+  for i in n {
+    t += x[i][i]
+  }
+}
+
+data a: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
+data b: *[3][2]i32 = [[7, 8], [9, 10], [11, 12]]
+data c: *mut [2][2]i32 = mut [[0; 2]; 2]
+
+test "a 2x3 times a 3x2" {
+  matmul(a, b, c)
+  assert c[0][0] == 58 && c[0][1] == 64
+  assert c[1][0] == 139 && c[1][1] == 154
+  assert trace(c) == 212
+}
+
+test "the explicit form names every length" {
+  c[1][1] = 0
+  matmul(2, 3, 2, a, b, c)
+  assert c[1][1] == 154
+}

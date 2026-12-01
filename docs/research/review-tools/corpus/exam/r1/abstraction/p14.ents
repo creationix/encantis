@@ -1,0 +1,21 @@
+// p14: what a comptime value argument may not be.
+// Expected errors, module errors first, then those of instances:
+//   argument 2: cannot assign int(5) to u32#5                                   (a)
+//   argument 1: cannot assign int(5) to u32#5                                   (b)
+//   argument 1 of 'sum' must be a compile-time constant: n is a comptime value parameter   (d)
+//   cannot assign int(6000000000) to u32, in dbl(n = 3000000000)                (c, instance)
+//   array length cannot be negative: it is -1, in pad(n = -1)                   (e, instance)
+
+func at(comptime n: u32, s: *[n]u8, i: u32#n) -> u8 => s[i]
+func lanes(comptime k: u32#5) -> u32 => k * 8
+func dbl(comptime n: u32, x: u32) -> u32 => x + n * 2
+func sum(comptime n: u32, xs: *[n]u32) -> u32 => 0
+func pad(comptime n: i32) -> u32 => sizeof([n]u8)
+
+data four = [1:u32, 2, 3, 4]
+
+func a() -> u8 => at("hello", 5)
+func b() -> u32 => lanes(5)
+func c(x: u32) -> u32 => dbl(3000000000, x)
+func d() -> u32 => sum(4 as u32, four)
+func e() -> u32 => pad(-1)

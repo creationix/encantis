@@ -1,0 +1,18 @@
+// p09: a value parameter is an untyped number in each instance, and no variable.
+// Expect REFUSED, the errors in the instances, in the order of the calls:
+//   cannot assign i32 to u32, in f(n = 5)
+//   cannot assign i64 to u32, in f(n = 3000000000)
+//   cannot assign to 'n': it is a comptime value parameter, in g(n = 1)
+
+func f(comptime n: u32) -> u32 {
+  let k = n                 // let k = 5 is an i32; let k = 3000000000 an i64
+  return k
+}
+func g(comptime n: u32, x: u32) -> u32 {
+  n += x
+  return n
+}
+
+export func a() -> u32 => f(5)
+export func b() -> u32 => f(3000000000)
+export func c(x: u32) -> u32 => g(1, x)

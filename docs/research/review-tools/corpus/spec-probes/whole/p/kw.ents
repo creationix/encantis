@@ -1,0 +1,7 @@
+func test() -> u32 => 1
+func assert(x: u32) -> u32 => x
+export func f() -> u32 {
+  let host = test()
+  return assert(host)
+}
+test "names" { assert f() == 1 }

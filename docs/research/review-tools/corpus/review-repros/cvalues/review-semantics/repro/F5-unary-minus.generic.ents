@@ -1,0 +1,6 @@
+func g(comptime k: i32, x: i32) -> i32 => x * -k
+func h(comptime k: i32, x: i32) -> i32 => x + ~k
+func j(comptime k: u64, x: i64) -> i64 => x * -k
+export func a(x: i32) -> i32 => g(5, x)
+export func b(x: i32) -> i32 => h(5, x)
+export func c(x: i64) -> i64 => j(5, x)

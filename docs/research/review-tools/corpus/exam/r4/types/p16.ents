@@ -1,0 +1,26 @@
+// p16: optionals refused, and pointer conversions that do not chain.
+// Expected: refused. Errors, in order:
+//   cannot make Arr optional: only a pointer, a slice or a host reference has a none   (a's parameter: declarations first)
+//   cannot assign int(0) to ?[]u8                                                       (b: 1 - 1 is no none; wording guessed)
+//   '==' cannot be applied to ?[]u8 and u32                                             (b)
+//   cannot dereference ?*u32: it may be none — resolve it with 'if let' or '??' first  (c)
+//   cannot assign *[4]u32 to ?*u32                                                      (d)
+//   cannot assign *[1]u32 to *u32                                                       (e)
+//   cannot assign *mut *mut u8 to **u8                                                  (f)
+//   cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first  (g)
+
+type Arr = [4]u8
+
+func a(c: ?Arr) {}
+func b(s: ?[]u8) -> bool {
+  let t: ?[]u8 = 1 - 1
+  return s == 0:u32
+}
+func c(p: ?*u32) -> u32 {
+  return 0 when p == 0
+  return p.*
+}
+func d(p: *[4]u32) -> ?*u32 => p
+func e(p: *[1]u32) -> *u32 => p
+func f(p: *mut *mut u8) -> **u8 => p
+func g(s: ?[]u8) -> u32 => s.len

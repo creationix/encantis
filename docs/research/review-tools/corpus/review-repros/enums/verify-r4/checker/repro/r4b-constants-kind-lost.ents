@@ -1,0 +1,9 @@
+func f(c: bool) -> u32 {
+  let x = if c { -true } else { (1, 2) }
+  let y: u32 = x
+  let z = [-true, (1, 2)]
+  let w: u32 = z[0]
+  let v = if c { -true } else { 1 }
+  let u: (u8, u8) = v
+  return 0
+}

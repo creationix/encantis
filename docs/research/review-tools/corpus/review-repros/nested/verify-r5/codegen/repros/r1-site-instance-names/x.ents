@@ -1,0 +1,6 @@
+import "./gen" "site" func site(comptime T: type, x: T) -> *mut u32
+func tick(x: u32) -> u32 => x + 1000
+export func one() -> u32 => 1
+test "x's test asks for site(u32) with x as the site" {
+  assert site(1:u32).* == 1001
+}

@@ -1,0 +1,2 @@
+export "console.log" func shout(x: u32) -> u32 => x * 1000
+export "__test1.f" func tf(x: u32) -> u32 => x * 2000

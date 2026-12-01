@@ -1,0 +1,2 @@
+export func f(k: u128) -> u64 => k as u64
+export func g() -> u128 => 1

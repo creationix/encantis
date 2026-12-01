@@ -1,0 +1,73 @@
+// Probe p01: 128- and 256-bit integers. A full 64x64 product, factorials
+// past u64, wrapping, shifts and rotations across the limbs, signed shifts,
+// and casts down to narrower integers.
+
+type Limbs = (lo: u64, hi: u64)
+
+func split(x: u128) -> Limbs => (x as u64, (x >> 64) as u64)
+
+func join(l: Limbs) -> u128 => (l.hi as u128) << 64 | l.lo
+
+// The whole product of two u64s
+func full_mul(a: u64, b: u64) -> u128 => (a as u128) * b
+
+// n!, wrapping at 2^128 past 34!
+func fact(n: u32) -> u128 {
+  let r: u128 = 1
+  for i in n {
+    r *= i + 1
+  }
+  return r
+}
+
+func less(a: i128, b: i128) -> bool => a < b
+
+// The host sees four i64 parameters and two i64 results
+export func add(a: u128, b: u128) -> u128 => a + b
+
+test "a u128 holds what a u64 product needs" {
+  let p = full_mul(0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+  assert split(p).hi == 0xFFFFFFFFFFFFFFFE
+  assert split(p).lo == 1
+  assert mul_hi(0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF) == split(p).hi
+  assert join(split(p)) == p
+  assert p > 1:u128 << 127
+}
+
+test "factorials past a u64, and wrapping past a u128" {
+  assert fact(20) == 2432902008176640000
+  assert fact(25) == 15511210043330985984000000
+  assert split(fact(25)).hi == 840864
+  assert split(fact(25)).lo == 7034535277573963776
+  assert fact(25) as u32 == 2076180480
+  assert fact(34) == 295232799039604140847618609643520000000
+  assert fact(35) == 124676958757991025765413114570153656320
+  assert min(fact(30), fact(25)) == fact(25)
+}
+
+test "shifts and rotations cross the limbs" {
+  assert (1:u128 << 100) >> 99 == 2
+  let r = split(join((1, 2)) <<< 64)
+  assert r.lo == 2 && r.hi == 1
+  let all: u128 = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+  assert all + 1 == 0
+  assert ~all == 0
+  assert add(all, 2) == 1
+}
+
+test "signed 128-bit values" {
+  let d: i128 = -(1:i128 << 100)
+  assert d < 0
+  assert d >> 100 == -1
+  assert less(-1, 0)
+  assert !less(0, -1)
+  assert abs(-5:i128) == 5
+  assert (d as u128) >> 127 == 1
+}
+
+test "a u256 holds the square of 34!" {
+  let w: u256 = fact(34)
+  let sq = w * w
+  assert sq == 87162405628759283710433837191367616509271939759613935941477990400000000000000
+  assert (sq >> 128) as u128 == 256147288551718232061736643943489739699
+}

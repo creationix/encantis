@@ -1,0 +1,12 @@
+data buf = [1:u8, 2, 3]
+func none(s: ?[]u8) -> bool => s == 0
+func mk(p: [*]u8, n: u32) -> []u8 => (p, n)
+test "empty is not none" {
+  assert !none("")
+  assert !none(buf[0..0])
+  assert none(0)
+  assert none(mk(0, 0))
+  assert none(mk(0, 5))
+  let e: []u8 = ""
+  assert e.len == 0
+}

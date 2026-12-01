@@ -1,0 +1,15 @@
+// A struct literal with named fields written out of order is assigned by position.
+type P = (first: u32, second: u32)
+func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
+test "plain struct (also on origin/claude/comptime-generics and 0.2.1)" {
+  let p: P = (second: 5, first: 7)
+  assert p.first == 7
+}
+test "applied type" {
+  let q: Pair(u32, u32) = (second: 5, first: 7)
+  assert q.first == 7
+}
+test "the constructor spelling is right" {
+  let r = Pair(u32, u32)(second: 5, first: 7)
+  assert r.first == 7
+}

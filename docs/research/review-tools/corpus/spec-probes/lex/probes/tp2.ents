@@ -1,0 +1,6 @@
+func count(parts: [][]u8) -> u32 => parts.len
+export func f(name: []u8) -> u32 {
+  let t = `hi ${name}!`
+  return count(t)
+}
+export func g(x: u32) -> u32 => count(`v=${x}`)

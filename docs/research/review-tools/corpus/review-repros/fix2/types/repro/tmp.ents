@@ -1,0 +1,3 @@
+global g: N = 1
+type N = N
+export func f() -> u32 => g

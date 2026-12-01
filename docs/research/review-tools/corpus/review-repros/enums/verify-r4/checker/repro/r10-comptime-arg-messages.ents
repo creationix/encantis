@@ -1,0 +1,7 @@
+func idf(comptime n: u32) -> u32 => n
+func Buf(comptime n: u32) -> type => (items: [n]u8)
+export func f1() -> u32 => idf(Nope)
+export func f2() -> u32 => idf(min(true, 1))
+export func f3(b: Buf(Nope)) -> u32 => 0
+export func f4(b: Buf(min(true, 1))) -> u32 => 0
+global g: [min(true, 1)]u8

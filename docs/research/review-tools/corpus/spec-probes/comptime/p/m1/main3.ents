@@ -1,0 +1,5 @@
+import "./lib" (
+  "keyed" func keyed(comptime K: type, k: K) -> u32
+)
+func hash(comptime T: type, k: T) -> u32 => 7
+export func a() -> u32 => keyed(1.5:f64)

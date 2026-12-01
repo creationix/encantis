@@ -1,0 +1,7 @@
+func f(k: u32) -> u32 {
+  return match k {
+    0 => 1
+    n => n + 1
+  }
+}
+test "x" { assert f(9) == 10 }

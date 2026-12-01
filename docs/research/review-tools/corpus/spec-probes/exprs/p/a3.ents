@@ -1,0 +1,9 @@
+export func f(a: i32) -> i32 => a / 0
+export func g(a: f64) -> f64 => a % 2.0
+export func h(a: bool, b: bool) -> bool => a + b
+export func k(a: i32, b: u32) -> i32 => a + b
+export func m(a: u128, b: u128) -> u128 => a / b
+export func n(a: u8, b: u32) -> u32 => a + b
+export func o(a: u8, b: i32) -> i32 => a + b
+export func q(a: f32, b: f64) -> f64 => a + b
+export func r(a: i32, b: f64) -> f64 => a + b

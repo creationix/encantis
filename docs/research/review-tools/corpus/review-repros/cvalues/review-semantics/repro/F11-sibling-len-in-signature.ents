@@ -1,0 +1,2 @@
+export func c(p: *[4]u32, r: *[p.len]u32) -> u32 => 0
+export func d(p: *[4]u32, i: u32#(p.len)) -> u32 => 0

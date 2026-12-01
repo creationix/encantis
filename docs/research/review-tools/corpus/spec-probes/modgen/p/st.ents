@@ -1,0 +1,4 @@
+type Canvas = host
+import "env" "screen" global screen: Canvas
+import "env" "n" global n: i32
+export func f() -> Canvas => screen

@@ -1,0 +1,44 @@
+// Narrow integers wrap in their own type; shifts take their count modulo 32
+// for a value of 32 bits or fewer; rotations stay within the value's width.
+
+func div8(a: i8, b: i8) -> i8 => a / b
+func div16(a: i16, b: i16) -> i16 => a / b
+func div32(a: i32, b: i32) -> i32 => a / b
+func neg8(a: u8) -> u8 => -a
+func negi8(a: i8) -> i8 => -a
+func shl8(a: u8, n: u8) -> u8 => a << n
+func rotl8(a: u8) -> u8 => a <<< 1
+func sar8(a: i8) -> i8 => a >> 1
+func shr8(a: u8) -> u8 => a >> 1
+func rem64(a: i64, b: i64) -> i64 => a % b
+func inc16(a: i16) -> i16 => a + 1
+func mul8(a: u8, b: u8) -> u8 => a * b
+func sub32(a: u32, b: u32) -> u32 => a - b
+
+test "narrow integers wrap in their type" {
+  assert div8(-128, -1) == -128
+  assert div16(-32768, -1) == -32768
+  assert neg8(1) == 255
+  assert negi8(-128) == -128
+  assert inc16(32767) == -32768
+  assert mul8(16, 17) == 16
+  assert sub32(3, 5) == 4294967294
+}
+
+test "shift counts and rotations" {
+  assert shl8(0x81, 8) == 0
+  assert shl8(0x81, 32) == 0x81
+  assert shl8(0x81, 33) == 2
+  assert rotl8(0x81) == 3
+  assert sar8(-7) == -4
+  assert shr8(0x81) == 0x40
+}
+
+test "i64 remainder of the most negative value by -1 is 0" {
+  assert rem64(-9223372036854775808, -1) == 0
+}
+
+test "i32 division of the most negative value by -1 traps" {
+  let q = div32(-2147483648, -1)
+  assert q == q
+}

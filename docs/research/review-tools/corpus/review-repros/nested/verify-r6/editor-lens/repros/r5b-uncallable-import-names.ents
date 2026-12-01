@@ -1,0 +1,8 @@
+import "env" "a b" func(x: u32)
+import "env" "a%20b" func(x: u32)
+import "env" "é" func(x: u32)
+import "env" "x(y)" func(x: u32)
+import "env" "q\"r" func(x: u32)
+import "env" "s;t" func(x: u32)
+import "env" "u\\v" func(x: u32)
+export func m() -> u32 => 1

@@ -1,0 +1,7 @@
+func h() -> (a: u32, u32) {
+  a = 1
+}
+export func f() -> u32 {
+  let x, y = h()
+  return x + y
+}

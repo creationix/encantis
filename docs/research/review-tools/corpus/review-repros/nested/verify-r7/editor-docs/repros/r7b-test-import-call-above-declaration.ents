@@ -1,0 +1,5 @@
+func f(x: u32) -> u32 => x + 1
+test "a" {
+  assert f(1) == 2
+  import "env" "f" func f(a: u64, b: u64) -> u64
+}

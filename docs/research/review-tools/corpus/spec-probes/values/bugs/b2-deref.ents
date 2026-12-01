@@ -1,0 +1,11 @@
+data nums = [5:u32, 6, 7]
+data name: *[!]u8 = "abc"
+export func a(p: [*]u32) -> u32 {
+  let x = p.*
+  return x[1]
+}
+export func first() -> u32 => a(nums.ptr)
+export func b() -> u32 {
+  let s = name.*
+  return s.len
+}

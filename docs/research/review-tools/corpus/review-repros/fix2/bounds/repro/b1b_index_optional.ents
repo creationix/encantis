@@ -1,0 +1,9 @@
+// B1: an optional cannot be indexed or dereferenced
+export memory 1
+data a: *[3]i32 = [1, 2, 3]
+data names: [][]u8 = ["Alice", "Bob"]
+export func f(q: ?*[3]i32) -> i32 => q[0]
+export func g(p: ?*u8) -> u8 => p.*
+export func h(i: u32) -> u8 => names[i][0] ?? 0
+//! cannot index
+//! cannot dereference

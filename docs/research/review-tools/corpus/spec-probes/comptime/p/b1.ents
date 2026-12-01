@@ -1,0 +1,19 @@
+func Buf(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: [n]T)
+func at(comptime n: u32, comptime T: type, b: *Buf(n, T), i: u32) -> ?T => b.items[i]
+func at2(comptime n: u32, comptime T: type, b: *Buf(n, T), i: u32, d: T) -> T => b.items[i] ?? d
+func get(comptime n: u32, comptime T: type, b: *Buf(n, T), i: u32#n) -> T => b.items[i]
+func total(comptime n: u32, b: *Buf(n, u32)) -> (s: u32) {
+  for x in b.items {
+    s += x
+  }
+}
+data held: Buf(3, u32) = mut (3, [1, 2, 3])
+export func h(i: u32) -> u32 => held.at2(i, 0)
+export func g(i: u32#3) -> u32 => held.get(i)
+export func t() -> u32 => held.total()
+test "t" {
+  assert h(2) == 3
+  assert h(7) == 0
+  assert g(1) == 2
+  assert t() == 6
+}

@@ -1,0 +1,6 @@
+export func half(s: []u8) -> u16 => s.u16[1]
+export func byte(x: u32) -> u8 => x.u8
+export func word(x: u8) -> u32 {
+  let a = [x, 2, 3, 4]
+  return a.u32[0]
+}

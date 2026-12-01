@@ -1,0 +1,92 @@
+// Control flow that is refused: if values, paths that may not return,
+// control flow out of a defer, and a bare return on its own line.
+// Expected: refused; f07, f08, f11 and f14 have no error.
+
+global log: u32 = 0
+global count: u32 = 0
+
+func note(d: u32) { log = log * 10 + d }
+func g() -> u32 => 3
+
+func f01(c: bool) -> i32 {
+  let x = if c { 1 }
+  return x
+}
+func f02(c: bool, t: i32) -> i32 => if c { t } else { t = 0 }
+func f03(c: bool, a: u8, b: i8) -> i32 {
+  let v = if c { a } else { b }
+  return v
+}
+func f04(n: u32) -> u32 {
+  if n { return 1 }
+  return 0
+}
+func f05(c: bool) -> u32 {
+  if c {
+    let t: u32 = 1
+  } else {
+    let t: u32 = 2
+  }
+  return t
+}
+func f06(c: bool) -> u32 {
+  if c { return 2 }
+}
+func f07(c: bool) -> u32 {
+  if c { return 1 } else { return 2 }
+  return 3                               // never reached
+}
+func f08(k: u32) -> u32 {
+  match k {
+    0 => { return 1 }
+    _ => { return 2 }
+  }
+}
+func f09(k: u32) -> u32 {
+  match k {
+    0 => { return 1 }
+    1 => { return 2 }
+  }
+}
+func f10() -> u32 {
+  loop {
+    break
+  }
+}
+func f11(n: u32) -> u32 {
+  loop {
+    for i in n {
+      break when i == 3                  // leaves the for, not the loop
+    }
+    return n
+  }
+}
+func f12(c: bool) {
+  defer if c { return }
+  note(1)
+}
+func f13() {
+  for i in 3 {
+    defer if i == 1 { break }
+    note(i)
+  }
+}
+func f14() {
+  for i in 3 {
+    defer if true {
+      for j in 3 {
+        break when j == 1                // a loop inside the deferred expression
+      }
+    }
+  }
+}
+func f15() {
+  return
+  g()
+}
+
+test "a bare return on its own line" {
+  count = 1
+  return
+  assert count == 1
+}

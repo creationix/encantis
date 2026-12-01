@@ -1,0 +1,11 @@
+type Canvas = host
+type F = (u32) -> u32
+func a() -> u32 => sizeof(Canvas)
+func b() -> u32 => sizeof([!]u8)
+func c() -> u32 => sizeof(F)
+func d() -> u8 => sizeof(u64)
+func e() -> u64 => sizeof(u64)
+func f() -> i32 => sizeof(u64)
+func g() -> u32 => sizeof(?Canvas)
+func h() -> u32 => sizeof((c: Canvas, n: u32))
+func i() -> u32 => sizeof(*Canvas)

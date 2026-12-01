@@ -1,0 +1,8 @@
+global g = 2147483648
+
+export func f() -> i64 {
+  let t = (3000000000, 1)
+  return t.0
+}
+
+export func h() -> i64 => g

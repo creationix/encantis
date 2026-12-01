@@ -1,0 +1,3 @@
+data d = b"QR"
+export func f() -> u8 => d[0]
+test "t" { assert f() == 0x41 }

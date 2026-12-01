@@ -1,0 +1,6 @@
+func a(v: [3]u32) -> u32 {
+  let t: u32 = 0
+  for i in v.len { t += v[i] }
+  return t
+}
+test "t" { assert a([1, 2, 3]) == 6 }

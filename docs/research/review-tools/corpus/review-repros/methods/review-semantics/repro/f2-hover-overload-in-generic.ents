@@ -1,0 +1,9 @@
+func hash(k: u32) -> u32 => k * 3
+func hash(k: []u8) -> u32 => k.len
+func bucket(comptime K: type, k: K, n: u32) -> u32 {
+  let h = k.hash()
+  let m = hash(k) % n
+  return h + m
+}
+export func f(a: []u8) -> u32 => bucket(a, 16)
+export func g(a: []u8) -> u32 => hash(a) + a.hash() + hash(1:u32) + (2:u32).hash()

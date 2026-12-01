@@ -1,0 +1,41 @@
+// p06: assignments the checker must refuse.
+// Expected errors, in this order:
+//   a: cannot write through const pointer — use *mut for mutable access
+//   b: cannot assign to 'buf': it is not a variable
+//   c: cannot assign to 'limit': it is not a variable
+//   d: cannot assign to 'width': a global imported from the host is read-only
+//   e: cannot set 'wide' (i64) from a field of type i32
+//   f: cannot set 'total': not defined (use 'let' to create a new binding)
+//   g: cannot assign u32#17 to u32#16 (the result of '+=')
+//   h: a range can only be assigned with =
+//   i: cannot write through const pointer — use *mut for mutable access
+//   j: writing to an element of a slice needs its index checked: use if let on its address (&s[i])
+//   l: cannot assign u32 to u8
+
+type Point = (x: i32, y: i32)
+
+def limit = 10
+data buf = mut [0:u8; 4]
+data fixed = [1:u8, 2]
+import "env" "width" global width: i32
+
+func pair() -> (i32, f32) => (1, 2.0)
+
+func a(p: *Point) { p.x = 1 }
+func b() { buf = buf }
+func c() { limit = 3 }
+func d() { width += 1 }
+func e() {
+  let wide: i64 = 0
+  let ratio: f32 = 0
+  set (wide, ratio) = pair()
+}
+func f() { set total = 1 }
+func g(k: u32) {
+  let slot = k & 15
+  slot += 1
+}
+func h() { buf[0..2] += 1 }
+func i() { fixed[0] = 3 }
+func j(s: []mut u8, k: u32) { s[k] = 1 }
+func l(small: u8, big: u32) { small += big }

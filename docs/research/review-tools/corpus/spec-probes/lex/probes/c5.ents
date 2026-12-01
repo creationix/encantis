@@ -1,0 +1,5 @@
+data h = b"SGVs /* c */ bG8="
+export func f() -> u32 => h.len
+test "c" {
+  assert h.len == 5
+}

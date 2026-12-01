@@ -1,0 +1,39 @@
+// A sieve of Eratosthenes in a bitset whose words lie in place in its header,
+// sized by a comptime value parameter; every word index is proven by a range.
+
+func Bits(comptime w: u32) -> type => (count: u32, words: [w]u32)
+
+func set_bit(comptime w: u32, b: *mut Bits(w), i: u32#(w * 32)) {
+  let word = i >> 5
+  let bit = 1:u32 << (i & 31)
+  if b.words[word] & bit == 0 {
+    b.words[word] |= bit
+    b.count += 1
+  }
+}
+
+func has_bit(comptime w: u32, b: *Bits(w), i: u32#(w * 32)) -> bool => b.words[i >> 5] & (1:u32 << (i & 31)) != 0
+
+data composite: Bits(4) = mut (0, [0; 4])
+
+// Marks every number below 128 that is not prime.
+func sieve() {
+  composite.set_bit(0)
+  composite.set_bit(1)
+  for p in 12 {
+    continue when p < 2 || composite.has_bit(p)
+    for k in 128 {
+      let m = p * (k + 2)
+      if m < 128 {
+        composite.set_bit(m)       // m is a u32#128 in this branch
+      }
+    }
+  }
+}
+
+test "a sieve in a bitset held in place" {
+  sieve()
+  assert composite.count == 97
+  assert !composite.has_bit(127) && composite.has_bit(121)
+  assert sizeof(Bits(4)) == 20
+}

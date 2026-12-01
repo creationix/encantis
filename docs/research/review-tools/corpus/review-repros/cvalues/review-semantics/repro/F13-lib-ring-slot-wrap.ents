@@ -1,0 +1,10 @@
+// lib/ring.ents computes slots as (head + count + (n - 1)) % n and
+// (head + count) % n in u32, which wraps for n > 1431655765 / 2147483648.
+func newest_slot(comptime n: u32, head: u32#n, count: u32) -> u32 => (head + count + (n - 1)) % n
+func push_slot(comptime n: u32, head: u32#n, count: u32) -> u32 => (head + count) % n
+test "slots of a full ring of 3000000000" {
+  // full ring, head at the last slot: the newest is the slot before head
+  assert newest_slot(3000000000, 2999999999, 3000000000) == 2999999998
+  // the next push goes to head's slot
+  assert push_slot(3000000000, 2999999999, 3000000000) == 2999999999
+}

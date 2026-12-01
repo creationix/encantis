@@ -1,0 +1,5 @@
+func D(comptime T: type) -> type => (a: T, b: T)
+func Big(comptime T: type) -> type => (x: D(D(D(D(D(D(D(D(D(D(D(D(D(D(D(D(D(D(T)))))))))))))))))))
+export func f(p: *Big(u8)) -> u32 => 1
+export func g(p: *D(D(D(D(D(D(D(D(D(D(D(D(D(D(D(D(D(D(D(D(D(D(D(D(u8))))))))))))))))))))))))) -> u32 => 1
+export func h(p: *D(D(D(D(D(D(D(D(D(D(D(D(D(D(D(u8)))))))))))))))) -> u32 => 1

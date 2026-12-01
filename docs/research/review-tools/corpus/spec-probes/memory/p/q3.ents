@@ -1,0 +1,1 @@
+export func f(p_x: f32, p_y: f32) -> f32 => p_x + p_y

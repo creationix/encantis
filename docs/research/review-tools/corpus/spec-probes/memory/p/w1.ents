@@ -1,0 +1,9 @@
+type Canvas = host
+type Pt = (x: f32, y: f32)
+global g: []u8 = "ab"
+global gp: Pt = Pt(1.0, 2.0)
+global wide: u128 = 5
+export func f(a: u128, p: Pt, s: ?[]u8, q: ?*u8, c: Canvas, oc: ?Canvas, arr: [3]u8, b: bool, n: i8, u: u16, r: u32#6) -> (i256, Pt) {
+  let t: (u8, [2]u64) = (1, [2, 3])
+  return (0, p)
+}

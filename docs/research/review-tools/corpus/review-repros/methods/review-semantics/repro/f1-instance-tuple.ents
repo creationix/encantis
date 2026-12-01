@@ -1,0 +1,6 @@
+// Also base-valid: array literals and tuple literals of different shape in the branches.
+func total(xs: []u32) -> (s: u32) { s = 0  for x in xs { s += x } }
+func pairsum(p: (u32, u64)) -> u32 => p.0
+func g(comptime T: type, c: T, k: bool) -> u32 => total(if k { [1, 2, 3] } else { [4, 5] }) + pairsum(if k { (1, 2) } else { (3, 4) }) + total(match k { true => [7], false => [8, 9] })
+export func f(c: u32, k: bool) -> u32 => g(c, k)
+test "runs" { assert f(1, true) == 14 }

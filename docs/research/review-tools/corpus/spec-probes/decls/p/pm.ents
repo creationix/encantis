@@ -1,0 +1,15 @@
+type P = (x: i32, y: i32)
+func f(x: u32) -> u32 {
+  x += 1
+  return x
+}
+func g(p: P) -> i32 {
+  p.x = 10
+  return p.x + p.y
+}
+test "t" {
+  let p = P(1, 2)
+  assert f(1) == 2
+  assert g(p) == 12
+  assert p.x == 1
+}

@@ -1,0 +1,25 @@
+// Named results take a named literal by name too.
+func f() -> (q: i32, r: i32) {
+  (r: 1, q: 2)
+}
+func g() -> (q: i32, r: i32) => (r: 1, q: 2)
+func h() -> (q: i32, r: i32) {
+  return (r: 1, q: 2)
+}
+func k() -> (q: i32, r: i32) => (1, 2)
+test "trailing" {
+  let (q:, r:) = f()
+  assert q == 2
+}
+test "arrow" {
+  let (q:, r:) = g()
+  assert q == 2
+}
+test "return" {
+  let (q:, r:) = h()
+  assert q == 2
+}
+test "unnamed" {
+  let (q:, r:) = k()
+  assert q == 1
+}

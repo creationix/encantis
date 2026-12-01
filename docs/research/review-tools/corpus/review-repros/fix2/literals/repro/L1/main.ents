@@ -1,0 +1,8 @@
+import "./util" ( "ustamp" func ustamp() -> u8 )
+data mbuf = mut [0:u8; 8]
+export func mstamp() -> u8 { memcpy(mbuf, "ABCD", 4)
+  return mbuf[0] }
+test "each module copies its own string" {
+  assert mstamp() == 65
+  assert ustamp() == 97
+}

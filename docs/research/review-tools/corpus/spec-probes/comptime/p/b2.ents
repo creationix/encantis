@@ -1,0 +1,31 @@
+func Buf(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: [n]T)
+
+// Adds x at the end; false, with nothing changed, when it is full.
+func push(comptime n: u32, comptime T: type, b: *mut Buf(n, T), x: T) -> bool {
+  let i = b.len
+  return false when i >= n
+  b.items[i] = x            // i is a u32#n here: one store, no check
+  b.len = i + 1
+  return true
+}
+
+// The elements it holds.
+func filled(comptime n: u32, comptime T: type, b: *Buf(n, T)) -> []T => b.items[0..b.len]
+
+func third(b: Buf(3, u32)) -> u32 => b.items[2]
+
+data held: Buf(3, u32) = mut (0, [0; 3])
+
+test "an array held in place" {
+  assert sizeof(Buf(3, u32)) == 16
+  assert held.push(4)
+  assert held.push(5)
+  let s: u32 = 0
+  for x in held.filled() {
+    s += x
+  }
+  assert s == 9
+  assert held.push(6)
+  assert !held.push(7)
+  assert third(held.*) == 6
+}

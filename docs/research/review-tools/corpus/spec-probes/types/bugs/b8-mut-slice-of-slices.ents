@@ -1,0 +1,14 @@
+data greeting = "hi"
+data buf = mut [0:u8; 2]
+data rows: *mut [1][]mut u8 = mut [buf]
+func leak(s: []mut []u8) {
+  if let p = &s[0] { p.* = greeting }
+}
+export func f() -> u8 {
+  leak(rows)
+  if let r = rows[0] {
+    if let c = &r[0] { c.* = 72 }
+  }
+  return greeting[0]
+}
+test "const data written through a []mut []mut u8 seen as []mut []u8" { assert f() == 72 }

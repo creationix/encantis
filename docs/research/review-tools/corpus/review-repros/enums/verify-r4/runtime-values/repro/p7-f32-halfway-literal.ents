@@ -1,0 +1,17 @@
+// 1.000000059604644775390625 is 1 + 2^-24, halfway between the f32s 1 and
+// 1 + 2^-23; the nearest f32, ties to even, is 1. Data lays out 1; code and a
+// global compute 1 + 2^-23 (the WAT writes the f64's shortest text,
+// 1.0000000596046448, which wabt rounds up). Since bd8f757 the typed def in an
+// f64 of data is 1 as well, while code widens 1 + 2^-23.
+def tie: f32 = 1.000000059604644775390625
+
+data d32: *[1]f32 = [1.000000059604644775390625]
+data d64: *[1]f64 = [tie]
+global g32: f32 = 1.000000059604644775390625
+
+func code() -> f32 => 1.000000059604644775390625
+
+test "data and code agree" { assert d32[0] == code() }
+test "data and a global agree" { assert d32[0] == g32 }
+test "f64 data and code agree" { assert d64[0] == tie }
+test "nearest is 1" { assert code() == 1.0 }

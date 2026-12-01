@@ -1,0 +1,8 @@
+func even(n: u32) -> bool => if n == 0 { true } else { odd(n - 1) }
+func odd(n: u32) -> bool => if n == 0 { false } else { even(n - 1) }
+func deep(n: u32) -> u32 => if n == 0 { 0 } else { 1 + deep(n - 1) }
+test "t" {
+  assert even(10)
+  assert !odd(10)
+  assert deep(1000) == 1000
+}

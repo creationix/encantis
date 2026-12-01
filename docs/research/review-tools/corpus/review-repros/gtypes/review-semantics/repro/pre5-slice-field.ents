@@ -1,0 +1,7 @@
+// A data array given for a slice field: checks, invalid wasm.
+type P = (first: []u8, second: u32)
+data bytes = mut [1:u8, 2, 3]
+export func go() -> u32 {
+  let p = P(bytes, 5)
+  return p.first.len + p.second * 10
+}

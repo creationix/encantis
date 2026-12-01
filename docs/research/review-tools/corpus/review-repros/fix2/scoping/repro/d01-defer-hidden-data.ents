@@ -1,0 +1,15 @@
+data d = [5:u8, 6]
+global seen: u32 = 0
+func use(p: *[2]u8) { seen = p[1] as u32 }
+func f(xs: []u8) -> u32 {
+  defer use(d)
+  for d in xs {
+    return 1 when d == 3
+  }
+  return 0
+}
+data three = [1:u8, 3]
+test "a deferred expression reads the data block, not the loop's element" {
+  assert f(three[..]) == 1
+  assert seen == 6
+}

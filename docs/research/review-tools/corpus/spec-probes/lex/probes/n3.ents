@@ -1,0 +1,8 @@
+export func f() -> u128 {
+  let x: u128 = 18446744073709551616
+  return x
+}
+export func g() -> i64 {
+  let a = 99999999999999999999999999999999
+  return 0
+}

@@ -1,0 +1,14 @@
+type P = (x: i32, y: i32)
+func pair() -> (u32, u32) => (1, 2)
+func a(p: P) -> i32 {
+  let (x, y:) = p
+  return x + y
+}
+func b(p: P) -> i32 {
+  let (y:, x:) = p
+  return x * 10 + y
+}
+test "t" {
+  assert a(P(1, 2)) == 3
+  assert b(P(1, 2)) == 12
+}

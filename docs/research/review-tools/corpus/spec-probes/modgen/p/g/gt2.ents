@@ -1,0 +1,5 @@
+test "local" {
+  func Box(comptime T: type) -> type => (v: T)
+  let b: Box(u32) = (v: 1)
+  assert b.v == 1
+}

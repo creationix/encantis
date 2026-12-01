@@ -1,0 +1,56 @@
+// if / elif / else as a value.
+
+func widest(small: bool, n: u8, big: u64) -> u64 {
+  let v = if small { n } else { big }        // a u64
+  return v
+}
+
+func sign(x: i32) -> i32 => if x < 0 => -1 elif x > 0 => 1 else => 0
+
+func mixed(c: bool, a: u8, b: i8) -> i16 {
+  let v: i16 = if c { a } else { b }         // each branch widens to the i16
+  return v
+}
+
+func consts(c: bool) -> i64 {
+  let v = if c { -2147483648 } else { 2147483648 }
+  return v
+}
+
+func scoped(c: bool) -> u32 {
+  let r = if c {
+    let y: u32 = 5
+    y * 2
+  } else {
+    0
+  }
+  return r + y                               // y is a variable of the function
+}
+
+func values(c: bool, xs: []i32) -> []i32 => if c { xs } else { [7, 8, 9] }
+
+func first-pos(xs: []i32) -> i32 {
+  for x in xs {
+    let v = if x > 0 { x } else { continue }
+    return v
+  }
+  return 0
+}
+
+func in-expr(c: bool, x: u32) -> u32 => x + if c { 1 } else { 10 } * 2
+
+test "if as a value" {
+  assert widest(true, 200, 9) == 200
+  assert sign(-4) == -1 && sign(0) == 0 && sign(9) == 1
+  assert mixed(true, 200, -1) == 200
+  assert mixed(false, 200, -1) == -1
+  assert consts(false) == 2147483648
+  assert consts(true) == -2147483648
+  assert scoped(true) == 15
+  assert scoped(false) == 0
+  assert values(false, [1]).len == 3
+  assert values(true, [1]).len == 1
+  assert first-pos([-1, 0, 4, 5]) == 4
+  assert in-expr(true, 5) == 7
+  assert in-expr(false, 5) == 25
+}

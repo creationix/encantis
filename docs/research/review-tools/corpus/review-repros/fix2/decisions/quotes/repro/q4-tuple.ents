@@ -1,0 +1,17 @@
+// Q4: 'ok' is a tuple of codepoints (111, 107)
+export func f() -> i32 {
+  let (x, y) = 'ok'
+  return x + y
+}
+func riff(tag: (u8, u8, u8, u8)) -> u32 => tag.0 + tag.1 + tag.2 + tag.3
+export func g() -> u32 => riff('RIFF')
+export func h(t: (u8, u8)) -> u32 => match t {
+  'ok' => 1
+  _ => 0
+}
+test "codepoint tuples" {
+  assert f() == 218
+  assert g() == riff((82, 73, 70, 70))
+  assert h((111, 107)) == 1
+  assert h((107, 111)) == 0
+}

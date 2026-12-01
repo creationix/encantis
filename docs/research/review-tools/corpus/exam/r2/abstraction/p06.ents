@@ -1,0 +1,28 @@
+// p06: what decides a generic's type parameter.
+// Expected: checks; every assert holds.
+
+func size-of(comptime T: type, x: T) -> u32 => sizeof(T)
+func deref(comptime T: type, p: ?*T, d: T) -> T => if let q = p { q.* } else { d }
+func head(comptime T: type, xs: []T, d: T) -> T => xs[0] ?? d
+func both(comptime T: type, p: (T, T)) -> T => p.0 + p.1
+func apply(comptime T: type, x: T, comptime f: (T) -> T) -> T => f(x)
+func twice(comptime T: type, comptime f: (T) -> T, x: T) -> T => x.f().f()
+func inc(x: u16) -> u16 => x + 1
+
+data cells = [7:u64, 8, 9]
+
+test "what decides a type parameter" {
+  let k: u32 = 13
+  assert size-of(k & 7) == 4            // T = u32: the range is dropped
+  assert size-of(1:u8) == 1             // a typed literal decides
+  assert size-of((1:u8, 2:u64)) == 9    // T = (u8, u64)
+  assert size-of(cells) == 4            // T = *[3]u64, a pointer
+  assert size-of(u128, 0) == 16         // explicit
+  assert deref(&cells[1], 0) == 8       // ?*T against *u64: T = u64
+  assert deref(u64, 0, 5) == 5          // explicit; none, so the fallback
+  assert head(cells, 0) == 7            // []T against *[3]u64: T = u64
+  assert both((k, 1)) == 14             // T = u32, from the typed part of the tuple
+  assert apply(7, inc) == 8             // the literal decides nothing; inc decides T = u16
+  assert twice(inc, 5) == 7
+  assert (5:u16).twice(inc) == 7        // the receiver is the first argument that is not comptime
+}

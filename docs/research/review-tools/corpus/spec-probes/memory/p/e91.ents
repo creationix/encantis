@@ -1,0 +1,3 @@
+def table = [0:u8; 64]
+
+func address(x: i32) -> *i32 => &x

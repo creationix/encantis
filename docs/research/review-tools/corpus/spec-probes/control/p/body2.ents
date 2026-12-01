@@ -1,0 +1,7 @@
+global g: u32 = 0
+func bump() { g += 1 }
+export func lp() -> u32 {
+  g = 0
+  loop => if g < 5 { bump() } else { return g }
+}
+test "t" { assert lp() == 5 }

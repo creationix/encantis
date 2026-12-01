@@ -1,0 +1,11 @@
+import "./lib.ents" ("one" func one() -> u32)
+data mine = "abcd"
+export func data_end() -> u32 => sizeof data
+export func where_mine() -> u32 => mine as u32
+test "main's data keeps its address" {
+  assert one() == 1
+  assert where_mine() == 8
+}
+test "main's data ends where the compiled program's does" {
+  assert data_end() == 12
+}

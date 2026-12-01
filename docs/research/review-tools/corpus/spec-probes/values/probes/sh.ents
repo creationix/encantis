@@ -1,0 +1,23 @@
+type Point = (x: f32, y: f32)
+type Size = (w: f32, h: f32)
+type Rect = (origin: Point, size: Size)
+func a(x: f32, y: f32) -> Point => (x:, y:)
+func b(y: f32, x: f32) -> Point => Point(x:, y:)
+func c() -> Rect => Rect(Point(0.0, 0.0), (w: 100.0, h: 50.0))
+func d() -> Rect => (origin: (1.0, 2.0), size: (h: 4.0, w: 3.0))
+func e() -> f32 => Point(1.0).x
+func g() -> Point {
+  let p = (x: 1.0:f32, y: 2.0:f32)
+  return p
+}
+func h() -> Point {
+  let p = (x: 1.0, y: 2.0)
+  return p
+}
+test "shorthand" {
+  assert a(1.0, 2.0).y == 2.0
+  assert b(1.0, 2.0).x == 2.0
+  assert c().size.h == 50.0
+  assert d().size.w == 3.0
+  assert g().y == 2.0
+}

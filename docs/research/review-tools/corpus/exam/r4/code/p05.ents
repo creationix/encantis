@@ -1,0 +1,74 @@
+// p05: assignments the checker refuses.
+// Expected errors, in this order:
+//   a: cannot set 'q' (u64) from a field of type u32
+//   b: cannot assign int(300) to u8
+//   c: cannot assign u32 to u32#16 (the result of '-=')      (wording guessed; x - K has no range)
+//   d: cannot assign u32#6 to u32#5 (the result of '+=')
+//   e: cannot assign int(7) to u32#5
+//   f: cannot assign i32 to u32
+//   g: cannot write through const pointer — use *mut for mutable access
+//   h: cannot write through const pointer — use *mut for mutable access
+//   m: cannot assign f64 to f32
+
+type Point = (x: i32, y: i32)
+
+data table = [1:u32, 2, 3]
+
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
+
+func a() -> u64 {
+  let q: u64 = 0
+  let r: u32 = 0
+  set (q, r) = divmod(17, 5)          // a u32 field would need i64.extend_i32_u
+  return q
+}
+
+func b() -> u8 {
+  let lo: u8 = 0
+  let hi: u8 = 0
+  set (lo, hi) = (300, 1)
+  return lo
+}
+
+func c(k: u32) -> u32 {
+  let i = k & 15                      // a u32#16, kept by the variable
+  i -= 1
+  return i
+}
+
+func d() -> u32 {
+  let t: u32 = 0
+  for i in 5 {
+    i += 1
+    t += i
+  }
+  return t
+}
+
+func e() -> u32 {
+  let s: u32 = 0
+  for i in 5 {
+    i = 7
+    s += i
+  }
+  return s
+}
+
+func f(x: i32) -> u32 {
+  let total: u32 = 0
+  total += x
+  return total
+}
+
+func g(p: *Point) {
+  p.x += 1
+}
+
+func h() {
+  table[0] = 9
+}
+
+func m(v: f32, w: f64) -> f32 {
+  v += w
+  return v
+}

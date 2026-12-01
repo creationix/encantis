@@ -1,0 +1,2 @@
+type P = (x: i32, y: i32)
+func f(p: *mut P) { (p.*).x = 5 }

@@ -1,0 +1,21 @@
+type Tally = (count: u32, total: u64)
+
+data stats: Tally = mut (0, 0)        // stats: *mut Tally
+data limit: u32 = 100                 // limit: *u32
+data primes: *[4]u16 = [2, 3, 5, 7]   // primes: *[4]u16
+data name: []u8 = "encantis"          // name: []u8
+
+func add(x: u32) {
+  stats.count += 1
+  stats.total += x
+}
+
+test "the annotation names the value laid out, or the pointer to an array" {
+  add(30)
+  add(12)
+  assert stats.count == 2
+  assert stats.total == 42
+  assert limit.* == 100
+  assert primes[3] == 7
+  assert name.len == 8
+}

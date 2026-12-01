@@ -1,0 +1,13 @@
+// Each array's first element is refused (a refused operator, a type's name, a
+// refused builtin); its error is the one error. The array is then typed by
+// the constant alone, as an i32, and each use of the refused element errs.
+type Point = (x: i32, y: i32)
+func f(a: u32) -> u32 {
+  let xs = [-true, 1]
+  let p: u8 = xs[0]
+  let ys = [Point, 1]
+  let q: u8 = ys[0]
+  let zs = [min(true, 1), 1]
+  let r: u8 = zs[0]
+  return xs[1] + a
+}

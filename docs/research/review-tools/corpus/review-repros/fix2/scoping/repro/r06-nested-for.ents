@@ -1,0 +1,10 @@
+func grid() -> u32 {
+  let t: u32 = 0
+  for i in 3 {
+    for i in 4 {
+      t += 1
+    }
+  }
+  return t
+}
+test "x" { assert grid() == 12 }

@@ -1,0 +1,24 @@
+data d = [1:u8, 2, 3]:*[_]u8
+data z: *[!]u8 = "abc"
+data z2: [!]u8 = "hello"
+data q: *[?]u8 = "abc"
+data f5: *[2x!]u8 = ["ab", "cd"]
+data nn: *[!x!]u8 = ["ab", "cd"]
+data fq: *[5x?]u8 = ["ab", "cd", "e", "f", "g"]
+data pk: *[2x3]u8 = [[1, 2, 3], [4, 5, 6]]
+export func a() -> u32 => d.len
+export func b() -> u32 => z.len + z2.len
+export func c() -> u32 => f5.len
+export func c2() -> u32 => f5.wid
+export func r() -> u8 => if let row = f5[1] { row[1] ?? 0 } else { 0 }
+export func s() -> u32 => nn.len
+export func t() -> u32 => pk.len * pk.wid
+export func u(i: u32#2) -> u32 => pk[i].len
+test "framings" {
+  assert a() == 3
+  assert b() == 8
+  assert c() == 2
+  assert r() == 'd'
+  assert t() == 2
+  assert u(1) == 3
+}

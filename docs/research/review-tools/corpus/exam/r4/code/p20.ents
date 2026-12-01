@@ -1,0 +1,55 @@
+// p20: def, data and globals, refused.
+// Expected errors, in this order (declarations first, in source order, then bodies):
+//   bad:   def value must be a compile-time constant          (an integer division by zero)
+//   flag:  def value must be a compile-time constant          (a comparison)
+//   rot:   def value must be a compile-time constant          (a rotate)
+//   later: unknown identifier 'early', then data 'later' is laid out at compile time: its values must be constants
+//   ok:    (guess) global initializer must be a compile-time constant   (a comparison)
+//   b:     global initializer must be a compile-time constant (another global)
+//   fits:  cannot assign int(65536) to u16
+//   f:     cannot assign to 'cells': it is not a variable
+//   g:     cannot assign to 'page': it is not a variable
+//   h:     'page' is already declared in this scope
+//   k:     'page' is already declared: a loop variable cannot reuse the name of a def
+//   m:     cannot assign int(-65536) to u32
+//   n:     (guess on wording) cannot assign int(300) to u8   (a typed def that does not fit, reported at its use)
+
+def zero = 0
+def bad = 1 / zero
+def flag = 1 < 2
+def rot = 1 <<< 3
+def page = 64 * 1024
+def small: u8 = 300
+
+data cells = [1:u32, 2]
+data later = [early]
+data early = [3:u32]
+
+global ok: bool = 3 > 2
+global a: u32 = 5
+global b: u32 = a + 1
+global fits: u16 = page
+
+func f() {
+  cells = cells
+}
+
+func g() -> u32 {
+  page = 3
+  return 0
+}
+
+func h() -> u32 {
+  let page: u32 = 1
+  return 1
+}
+
+func k(x: u32) -> u32 {
+  for page in x {
+  }
+  return 0
+}
+
+func m() -> u32 => -page
+
+func n() -> u32 => small

@@ -1,0 +1,1 @@
+func double i32 -> i32 => 2

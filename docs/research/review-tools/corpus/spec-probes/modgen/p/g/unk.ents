@@ -1,0 +1,2 @@
+func g(x: Q) -> u32 => x
+export func f() -> u32 => g(1)

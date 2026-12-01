@@ -1,0 +1,7 @@
+import "env" "now" func now() -> u32
+test "calls a host import" {
+  assert now() == 0
+}
+test "after" {
+  assert 1 + 1 == 2
+}

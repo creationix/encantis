@@ -1,0 +1,6 @@
+data squares = [0:u32, 1, 4, 9, 16, 25, 36, 49]
+
+func a(h: u32#256) -> u32 => squares[h / 32]
+func b(i: u32#8) -> u32 => squares[i - 1]
+func c(i: u32#8) -> u32 => squares[i + 1]
+func d(i: u32#4, j: u32#4) -> u32 => squares[i + j]

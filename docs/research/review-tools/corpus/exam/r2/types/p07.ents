@@ -1,0 +1,45 @@
+// p07 -- expected: checks, every test passes.
+// Pointer conversions where nothing is lost: an array pointer as a slice and
+// as a many-pointer, a many-pointer as a *T, a pair as a slice, *[!]T,
+// type views, byte arithmetic on a many-pointer, constant addresses.
+
+data words = mut [0x11223344:u32, 0x55667788, 9, 10]
+data name: *[!]u16 = [5, 6, 7]
+
+global spot: [*]mut u32 = 0
+
+func first(p: *u32) -> u32 => p.*
+func at(p: [*]u32, i: i32) -> u32 => p[i]
+func step(p: [*]u32) -> [*]u32 => p + 4
+func byte(p: *[4]u32, i: u32) -> u8 => p.u8[i]
+func count(s: []u32) -> u32 => s.len
+func view(p: *mut [4]u32, n: u32) -> []mut u32 => (p, n)
+func scan(z: *[!]u16) -> u32 => z.len
+func second(z: *[!]u16) -> u16 => z[1] ?? 0
+func many(z: [*]u16) -> u16 => z[2]
+
+test "pointer conversions where nothing is lost" {
+  assert first(words.ptr) == 0x11223344
+  assert first(&words[1]) == 0x55667788
+  assert count(words) == 4
+  assert count(words[1..3]) == 2
+  assert step(words)[0] == 0x55667788      // 4 bytes on: the next u32
+  assert at(step(words), -1) == 0x11223344
+  assert byte(words, 0) == 0x44            // little-endian
+  assert byte(words, 7) == 0x55
+  let s = view(words, 2)
+  assert s.len == 2 && s.wid == 4
+  if let e = &s[1] { e.* = 77 }
+  assert words[1] == 77
+  assert scan(name) == 3
+  assert second(name) == 6
+  assert many(name) == 7                   // *[!]u16 to [*]u16
+}
+
+test "an integer constant is an address" {
+  spot = words as [*]mut u32
+  spot[3] = 40
+  assert words[3] == 40
+  let p: *u32 = 8                          // words is the first data: address 8
+  assert p.* == 0x11223344
+}

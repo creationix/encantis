@@ -1,0 +1,7 @@
+export func f(a: u32) -> (r: u32, r: u32) {
+  r = a
+}
+test "t" {
+  let x, y = f(3)
+  assert x == 3
+}

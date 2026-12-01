@@ -1,0 +1,102 @@
+##### r2 @ prev
+== sg2.ents (method call 18:14, generic call 20:12)
+18:14 CLI sig: v(a: u32, b: i32) -> r: u32 
+18:14 CLI hover: func v: ( a : u32 , b : Nope )->( r : u32 ) 
+20:12 CLI sig: gen(x: u32, y: i32) -> u32 
+20:12 CLI hover: generic gen: func(x: u32, y: i32) -> u32 — calls gen(T = u32) 
+-- LSP hover
+18:14 v | hover: func v(a:u32, b:i32) -> (r:u32) ⏎ the call `v(z, 3)` 
+20:12 gen | hover: func gen(x:u32, y:i32) -> u32 ⏎ calls `gen(T = u32)` 
+-- LSP signature help
+18:16 ["v(a: u32, b: Nope) -> (r: u32)"]
+20:16 ["gen(x: T, y: Nope) -> T"]
+== sg3.ents (overloads: calls of the 2nd and 3rd w at 10:12, 11:12)
+10:12 CLI sig: w(a: u32, b: i32) -> u32 
+10:12 CLI hover: func w: func(a: u32, b: i32) -> u32 
+11:12 CLI sig: w(a: u32, b: u32, c: i32) -> u32 
+11:12 CLI hover: func w: func(a: u32, b: u32, c: i32) -> u32 
+-- LSP hover
+10:12 w | hover: func w(a:u32, b:i32) -> u32 ⏎ 
+11:12 w | hover: func w(a:u32, b:u32, c:i32) -> u32 ⏎ 
+-- LSP signature help
+10:14 ["w(a: u32) -> u32"]
+11:14 ["w(a: u32) -> u32"]
+== sg4.ents (module u at 1:6 called at 2:27; the test's own u at 4:8 called at 5:10)
+2:27 CLI sig: u(p: i32) -> u32 
+2:27 CLI hover: local u: func(p: i32) -> u32 
+5:10 CLI sig: u(q: i32, r: u32) -> u32 
+5:10 CLI hover: func u: (p: Nope) -> u32 
+-- LSP hover
+2:27 u | hover: u:(p:i32) -> u32 ⏎ 
+5:10 u | hover: func u(q:i32, r:u32) -> u32 ⏎ 
+-- LSP signature help
+2:29 ["u(p: Nope) -> u32"]
+5:12 ["u(p: Nope) -> u32"]
+##### r2 @ head
+== sg2.ents (method call 18:14, generic call 20:12)
+18:14 CLI sig: v(a: u32, b: Nope) -> r: u32 
+18:14 CLI hover: func v: ( a : u32 , b : Nope )->( r : u32 ) 
+20:12 CLI sig: gen(x: u32, y: i32) -> u32 
+20:12 CLI hover: generic gen: func(x: u32, y: i32) -> u32 — calls gen(T = u32) 
+-- LSP hover
+18:14 v | hover: func v(a:u32, b:i32) -> (r:u32) ⏎ the call `v(z, 3)` 
+20:12 gen | hover: func gen(x:u32, y:i32) -> u32 ⏎ calls `gen(T = u32)` 
+-- LSP signature help
+18:16 ["v(a: u32, b: Nope) -> (r: u32)"]
+20:16 ["gen(x: T, y: Nope) -> T"]
+== sg3.ents (overloads: calls of the 2nd and 3rd w at 10:12, 11:12)
+10:12 CLI sig: w(a: u32, b: i32) -> u32 
+10:12 CLI hover: func w: func(a: u32, b: i32) -> u32 
+11:12 CLI sig: w(a: u32, b: u32, c: i32) -> u32 
+11:12 CLI hover: func w: func(a: u32, b: u32, c: i32) -> u32 
+-- LSP hover
+10:12 w | hover: func w(a:u32, b:i32) -> u32 ⏎ 
+11:12 w | hover: func w(a:u32, b:u32, c:i32) -> u32 ⏎ 
+-- LSP signature help
+10:14 ["w(a: u32) -> u32"]
+11:14 ["w(a: u32) -> u32"]
+== sg4.ents (module u at 1:6 called at 2:27; the test's own u at 4:8 called at 5:10)
+2:27 CLI sig: u(p: i32) -> u32 
+2:27 CLI hover: local u: func(p: i32) -> u32 
+5:10 CLI sig: u(q: Nope, r: u32) -> u32 
+5:10 CLI hover: func u: (p: Nope) -> u32 
+-- LSP hover
+2:27 u | hover: u:(p:i32) -> u32 ⏎ 
+5:10 u | hover: func u(q:Nope2, r:u32) -> u32 ⏎ 
+-- LSP signature help
+2:29 ["u(p: Nope) -> u32"]
+5:12 ["u(p: Nope) -> u32"]
+##### r2 @ $MAIN
+== sg2.ents (method call 18:14, generic call 20:12)
+18:14 CLI sig: v(a: u32, b: i32) -> r: u32 
+18:14 CLI hover: func v: func(a: u32, b: i32) -> (r: u32) — v(z, 3) 
+20:12 CLI sig: gen(x: u32, y: i32) -> u32 
+20:12 CLI hover: generic gen: func(x: u32, y: i32) -> u32 — calls gen(T = u32) 
+-- LSP hover
+18:14 v | hover: func v(a:u32, b:i32) -> (r:u32) ⏎ the call `v(z, 3)` 
+20:12 gen | hover: func gen(x:u32, y:i32) -> u32 ⏎ calls `gen(T = u32)` 
+-- LSP signature help
+18:16 ["v(a: u32, b: i32) -> r: u32"]
+20:16 ["gen(x: T, y: Nope) -> T"]
+== sg3.ents (overloads: calls of the 2nd and 3rd w at 10:12, 11:12)
+10:12 CLI sig: w(a: u32, b: i32) -> u32 
+10:12 CLI hover: func w: func(a: u32, b: i32) -> u32 
+11:12 CLI sig: w(a: u32, b: u32, c: i32) -> u32 
+11:12 CLI hover: func w: func(a: u32, b: u32, c: i32) -> u32 
+-- LSP hover
+10:12 w | hover: func w(a:u32, b:i32) -> u32 ⏎ 
+11:12 w | hover: func w(a:u32, b:u32, c:i32) -> u32 ⏎ 
+-- LSP signature help
+10:14 ["w(a: u32) -> u32"]
+11:14 ["w(a: u32) -> u32"]
+== sg4.ents (module u at 1:6 called at 2:27; the test's own u at 4:8 called at 5:10)
+2:27 CLI sig: u(p: i32) -> u32 
+2:27 CLI hover: local u: func(p: i32) -> u32 
+5:10 CLI sig: u(q: i32, r: u32) -> u32 
+5:10 CLI hover: func u: func(q: i32, r: u32) -> u32 
+-- LSP hover
+2:27 u | hover: u:(p:i32) -> u32 ⏎ 
+5:10 u | hover: func u(q:i32, r:u32) -> u32 ⏎ 
+-- LSP signature help
+2:29 ["u(q: i32, r: u32) -> u32"]
+5:12 ["u(q: i32, r: u32) -> u32"]

@@ -1,0 +1,2 @@
+func a(x: bool, y: bool) -> bool => !x | y
+test "t" { assert !a(false, true) }

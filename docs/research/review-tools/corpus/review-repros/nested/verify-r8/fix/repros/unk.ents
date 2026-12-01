@@ -1,0 +1,19 @@
+import "env" "log" func log(x: u32)
+func gen(comptime T: type, x: T) -> T => x
+func hash(k: u32) -> u32 => k
+func hash(k: u64) -> u32 => 1
+test "a" {
+  func log(x: Nope) {}
+  import "env" "w" func log(x: Nope2)
+  assert true
+}
+test "c" {
+  func gen(x: Nope3) -> f64 => 1.0
+  import "env" "g" func gen(x: Nope4)
+  func hash(x: Nope5) {}
+  assert true
+}
+export func m() -> u32 {
+  log(1)
+  return gen(3:u32) + hash(1:u32)
+}

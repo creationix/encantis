@@ -1,0 +1,53 @@
+// p04: method-call syntax.
+// Expected: checks; every assert holds.
+//  - a member wins over a function of its name (b.size)
+//  - a many-pointer has no .len, so p.len() calls the function len
+//  - an array literal receiver is laid out for a pointer parameter
+//  - a mut literal receiver is written in parentheses
+//  - a typed literal receiver, a cast call, a constructor call and a builtin chain
+
+type Box = (size: u32, n: u32)
+type Point = (x: f64, y: f64)
+
+func size(b: Box) -> u32 => b.size * b.n
+func area(b: Box) -> u32 => b.size * b.size
+func double(n: u32) -> u32 => n * 2
+func norm2(p: Point) -> f64 => p.x * p.x + p.y * p.y
+func sum(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
+
+// The bytes up to the first zero.
+func len(p: [*]u8) -> u32 {
+  let n: u32 = 0
+  while p[n] != 0 { n += 1 }
+  return n
+}
+
+func upcase(s: []mut u8) -> u32 {
+  for i in s.len {
+    if let p = &s[i] {
+      if p.* >= 'a' && p.* <= 'z' { p.* -= 32 }
+    }
+  }
+  return s.len
+}
+
+data name: *[!]u8 = "ada"
+
+test "members win, and the receiver is the first argument" {
+  let b = Box(3, 4)
+  assert b.size == 3                    // the field
+  assert size(b) == 12                  // the function, called plainly
+  assert b.area() == 9
+  assert b.n.double() == 8
+  let p: [*]u8 = name
+  assert p.len() == 3                   // no .len member: the function len
+  assert name.len == 3                  // a *[!]u8 has one
+  assert [1, 2, 3].sum() == 6           // laid out for *[3]i32
+  assert (mut "abc").upcase() == 3
+  let s: []mut u8 = mut "hey"
+  assert s.upcase() == 3
+  assert (s[0] ?? 0) == 'H'
+  assert (4:u32).double().double() == 16
+  assert u32(7).double() == 14
+  assert Point(3.0, 4.0).norm2().sqrt() == 5.0
+}

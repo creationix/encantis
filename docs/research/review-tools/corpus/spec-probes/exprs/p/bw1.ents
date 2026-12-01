@@ -1,0 +1,36 @@
+func align(n: u32) -> u32 => (n + 7) & ~7
+func low_byte(x: u64) -> u64 => x & ~(~0 << 8)
+func sar(x: i32) -> i32 => x >> 1
+func shr(x: u32) -> u32 => x >> 1
+func shl32(x: u32) -> u32 => x << 32
+func shl8_32(x: u8) -> u8 => x << 32
+func shl8_8(x: u8) -> u8 => x << 8
+func widen(x: u8, n: u32) -> u32 => x << n
+func one(n: u8) -> u8 => 1 << n
+func rotr(x: u32, n: u32) -> u32 => x >>> n
+func swap_nibbles(b: u8) -> u8 => b <<< 4
+func rot8(b: u8) -> u8 => b <<< 1
+func band(a: bool, b: bool) -> bool => a & b
+func bx(a: bool, b: bool) -> bool => a ^ b
+func shl64(x: u64, n: u8) -> u64 => x << n
+func sar8(x: i8) -> i8 => x >> 1
+func cnt(x: u32, n: i64) -> u64 => x << n
+test "t" {
+  assert align(9) == 16
+  assert low_byte(0x1234) == 0x34
+  assert sar(-8) == -4
+  assert shr(0x80000000) == 0x40000000
+  assert shl32(5) == 5
+  assert shl8_32(5) == 5
+  assert shl8_8(5) == 0
+  assert widen(0x80, 4) == 0x800
+  assert one(7) == 128
+  assert one(8) == 0
+  assert rotr(1, 1) == 0x80000000
+  assert swap_nibbles(0x12) == 0x21
+  assert rot8(0x81) == 0x03
+  assert bx(true, false)
+  assert sar8(-128) == -64
+  assert shl64(1, 40) == 0x10000000000
+  assert cnt(1, 40) == 0x10000000000
+}

@@ -1,0 +1,3 @@
+func half(x: u128) -> u128 => x / 2
+func ratio(x: u128) -> f64 => x as f64
+func bits(x: u128) -> u8 => popcnt(x)

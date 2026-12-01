@@ -1,0 +1,59 @@
+// p10: comptime function parameters: an applied generic type whose body is a
+// function type as the parameter's type, passing one on, a parameter with a
+// builtin's name, a step that lists the fields of the struct it returns, a
+// function argument that decides a length, and an imported host function
+// given as the argument (never called by the tests).
+// Expected: checks; the test passes.
+
+import "env" "show" func show(x: u32)
+
+func Pred(comptime T: type) -> type => (T) -> bool
+type Step = (u32, u32) -> u32
+
+func count(comptime T: type, xs: []T, comptime keep: Pred(T)) -> (n: u32) {
+  for x in xs {
+    if keep(x) { n += 1 }
+  }
+}
+
+// keep is passed on to another generic.
+func count-twice(comptime T: type, xs: []T, comptime keep: Pred(T)) -> u32 => count(xs, keep) * 2
+
+// In the body, max is the function given, not the builtin.
+func fold(comptime max: Step, xs: []u32) -> (acc: u32) {
+  for x in xs {
+    acc = max(acc, x)
+  }
+}
+
+type Stats = (sum: u32, n: u32)
+func tally(comptime step: (Stats, u32) -> Stats, xs: []u32) -> (s: Stats) {
+  for x in xs { s = step(s, x) }
+}
+func add(s: Stats, x: u32) -> (sum: u32, n: u32) => (s.sum + x, s.n + 1)
+
+// n is decided by the function given: f comes before p.
+func measure(comptime n: u32, comptime f: (*[n]u8) -> u32, p: *[n]u8) -> u32 => f(p) + n
+func ends(p: *[4]u8) -> u32 => p[0] + p[3]
+
+func each(comptime T: type, xs: []T, comptime visit: (T) -> ()) {
+  for x in xs { visit(x) }
+}
+
+func odd(x: u32) -> bool => x % 2 == 1
+func plus(a: u32, b: u32) -> u32 => a + b
+
+data word = "abcd"
+data nums = [1:u32, 2, 3, 4, 5]
+
+export func show-all() { nums.each(show) }
+
+test "functions given at compile time" {
+  assert nums.count(odd) == 3
+  assert count-twice(nums, odd) == 6
+  assert fold(plus, nums) == 15          // max is plus inside fold
+  assert max(2, 9) == 9                  // and the builtin here
+  let s = tally(add, nums)
+  assert s.sum == 15 && s.n == 5
+  assert measure(ends, word) == 201      // 'a' + 'd' + 4
+}

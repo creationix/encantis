@@ -1,0 +1,10 @@
+func helper(x: u32) -> u32 => x + 1
+export func use(x: u32) -> u32 => helper(x)
+test "t" {
+  func helper(x: u32) -> u32 => x + 100
+  assert helper(1) == 101
+  assert use(1) == 2
+}
+test "later" {
+  assert helper(1) == 2
+}

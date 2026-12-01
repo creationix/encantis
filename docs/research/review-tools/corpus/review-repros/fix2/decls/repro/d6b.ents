@@ -1,0 +1,4 @@
+global f: i32 = 3
+func f() -> i32 => 1
+
+export func g() -> i32 => f

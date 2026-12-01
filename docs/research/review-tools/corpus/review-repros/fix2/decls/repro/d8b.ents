@@ -1,0 +1,6 @@
+func get(p: *i32) -> i32 => p.*
+
+export func f(p: [*]i32, i: u32) -> i32 {
+  let q = &p[i]
+  return get(q)
+}

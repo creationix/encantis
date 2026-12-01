@@ -1,0 +1,5 @@
+export func f() -> u32 {
+  let s: u32 = 0
+  loop { break 5 }
+  return s
+}

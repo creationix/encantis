@@ -1,0 +1,6 @@
+func id(comptime T: type, a: T) -> T => a
+func pair(comptime T: type, a: T, b: T) -> (T, T) => (a, b)
+func g(k: u64) -> u64 => k
+func g(k: []u8) -> u64 => 0
+export func f(c: bool, x: u32, y: u8) -> u64 => g(id(if c { x } else { y })) + g(pair(x, y).1) + g(id(id(x)))
+export func m(s: []u8, x: u32) -> u64 => s.g() + x.g() + id(s).len

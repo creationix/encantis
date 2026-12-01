@@ -1,0 +1,10 @@
+func apply(comptime f: () -> u32) -> u32 => f()
+test "" {
+  let z: u32 = 1
+  func plus() -> u32 => z
+  assert apply(plus) == 1
+}
+test "" {
+  let gv: u32 = 1
+  test "in" { assert gv == 1 }
+}

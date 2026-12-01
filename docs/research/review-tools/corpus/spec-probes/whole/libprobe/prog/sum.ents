@@ -1,0 +1,32 @@
+import "../lib/io" (
+  "read_all" func read_all(buf: []mut u8) -> []u8
+  "print_u64" func print_u64(n: u64)
+)
+import "../lib/text" (
+  "next_line" func next_line(s: []u8) -> (line: []u8, rest: []u8)
+  "parse_u64" func parse_u64(s: []u8) -> (value: u64, rest: []u8, ok: bool)
+)
+
+export memory
+
+data input = mut [0:u8; 65536]
+
+// The sum of the numbers in text, one to a line
+func total(text: []u8) -> (sum: u64) {
+  let rest = text
+  while rest.len > 0 {
+    let (line:, rest: after) = next_line(rest)
+    let (value:) = parse_u64(line)
+    sum += value
+    rest = after
+  }
+}
+
+// Prints the sum of the numbers on standard input
+export "_start" func main() {
+  print_u64(total(read_all(input)))
+}
+
+test "total" {
+  assert total("12\n30\n\n") == 42
+}

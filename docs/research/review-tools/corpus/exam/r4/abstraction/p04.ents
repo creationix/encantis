@@ -1,0 +1,22 @@
+// p04: method-call mistakes. Expect REFUSED, in this order:
+//   cannot call non-function type: u32 ('size' is a field here, and a field wins over the function 'size': write size(...))
+//   receiver: cannot assign *Pt to Pt
+//   no field 'x' on type **Pt
+//   'double' expected 0 arguments after the receiver, got 1
+//   no field 'total' on type [3]u32, and no function 'total' accepts ([3]u32)
+//   'scale' expects 1 argument after the receiver, or 2 with its type argument written; got 3
+
+type Box = (size: u32, n: u32)
+type Pt = (x: i32, y: i32)
+
+func size(b: Box) -> u32 => b.size
+func norm2(p: Pt) -> i32 => p.x * p.x + p.y * p.y
+func double(n: u32) -> u32 => n * 2
+func scale(x: T, comptime T: type, k: T) -> T => x * k
+
+func a(b: Box) -> u32 => b.size()
+func c(p: *Pt) -> i32 => p.norm2()
+func d(pp: **Pt) -> i32 => pp.x
+func e(n: u32) -> u32 => n.double(1)
+func f(v: [3]u32) -> u32 => v.total()
+func g(x: u64) -> u64 => x.scale(u64, 5, 6)

@@ -1,0 +1,17 @@
+func pair() -> (u32, u32) => (1, 2)
+func fj() -> u32 { let q: u32 = 0
+  set (q, q) = (1, 2)
+  return q }
+func fm() { let a: u32 = 0
+  set (a) = (1, 2) }
+func fn3() { let a: u32 = 0
+ let b: u32 = 0
+ let c: u32 = 0
+ set (a, b, c) = (1, 2) }
+func fo() { let a: u32 = 0
+ let b: u32 = 0
+ let c: u32 = 0
+ set (a, b, c) = pair() }
+func fp() { let a: u32 = 0
+ set (a) = pair() }
+test "t" { assert fj() == 2 }

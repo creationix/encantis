@@ -1,0 +1,49 @@
+// Q6: a named tuple literal meets a struct type: fields by name.
+type Pt = (x: i32, y: i32)
+type Box = (lo: Pt, hi: Pt)
+
+global g: Pt = (y: 1, x: 2)
+
+data d: *[2]Pt = [(y: 3, x: 4), Pt(y: 5, x: 6)]
+
+func get-x(p: Pt) -> i32 => p.x
+func ret() -> Pt { return (y: 7, x: 8) }
+func arrow() -> Pt => (y: 9, x: 10)
+func store(p: *mut Pt) { p.* = (y: 11, x: 12) }
+func box() -> Box => (hi: (y: 13, x: 14), lo: (y: 15, x: 16))
+func xs(p: Pt) -> i32 => p.x
+
+test "let" {
+  let p: Pt = (y: 1, x: 2)
+  assert p.x == 2
+  assert p.y == 1
+}
+test "argument" { assert get-x((y: 1, x: 2)) == 2 }
+test "return" { assert ret().x == 8 }
+test "arrow" { assert arrow().x == 10 }
+test "global" { assert g.x == 2 }
+test "data" {
+  assert d[0].x == 4
+  assert d[1].x == 6
+}
+test "memory store" {
+  data cell: *mut [1]Pt = mut [(0, 0)]
+  store(&cell[0])
+  assert cell[0].x == 12
+}
+test "field" {
+  let b = box()
+  assert b.lo.x == 16
+  assert b.hi.x == 14
+}
+test "assign" {
+  let p: Pt = (1, 2)
+  p = (y: 3, x: 4)
+  assert p.x == 4
+}
+test "method receiver" { assert (y: 1, x: 2).xs() == 2 }
+test "if branch" {
+  let c = true
+  let p: Pt = if c { (y: 1, x: 2) } else { (x: 3, y: 4) }
+  assert p.x == 2
+}

@@ -1,0 +1,32 @@
+// p19: `inline` is accepted and changes nothing: with named results, after
+// `export`, after `export "name"`, on a generic, and on functions that share a
+// name; an inline function is called as a method too.
+// Expected: checks; every assert holds.
+
+inline func sq(x: u32) -> u32 => x * x
+
+inline func divmod(a: u32, b: u32) -> (q: u32, r: u32) {
+  q = a / b
+  r = a % b
+}
+
+export inline func cube(x: u32) -> u32 => x.sq() * x
+
+export "tri" inline func triangle(n: u32) -> (t: u32) {
+  for i in n { t += i + 1 }
+}
+
+inline func larger(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+
+inline func size(x: u32) -> u32 => 4
+inline func size(x: []u8) -> u32 => x.len
+
+test "inline functions are called as any function is" {
+  assert sq(7) == 49
+  let q, r = divmod(17, 5)
+  assert q == 3 && r == 2
+  assert cube(3) == 27
+  assert triangle(4) == 10
+  assert larger(2.5, 1.5:f32) == 2.5
+  assert size(9:u32) == 4 && size("abc") == 3
+}

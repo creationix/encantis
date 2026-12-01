@@ -1,0 +1,14 @@
+func one() -> u32 => 1
+test "outer" {
+  func two() -> u32 => 2
+  test "inner" {
+    def three = 3
+    assert one() + two() == three
+    test "deeper" {
+      assert three == 3
+    }
+  }
+  test "sibling" {
+    assert two() == 2
+  }
+}

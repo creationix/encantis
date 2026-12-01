@@ -1,0 +1,4 @@
+func Grid(comptime n: u32, comptime T: type) -> type => (cells: *[n * n]T)
+func corner(comptime n: u32, comptime T: type, g: *Grid(n, T)) -> T => g.cells[0]
+data cells: *[4]u32 = [1, 2, 3, 4]
+func f(g: *Grid(2, u32)) -> u32 => corner(g)

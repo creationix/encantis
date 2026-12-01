@@ -1,0 +1,4 @@
+export func f() -> u32 {
+  let s: []u8 = "${"
+  return s.len
+}

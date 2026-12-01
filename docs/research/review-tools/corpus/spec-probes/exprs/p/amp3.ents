@@ -1,0 +1,8 @@
+func f() -> u8 {
+ let s = &"abc"
+ return s[0]
+}
+func g() {
+ let t: *mut [3]u8 = &"abc"
+}
+func h(x: i32) -> i32 => (&x).*

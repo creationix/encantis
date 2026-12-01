@@ -1,0 +1,8 @@
+func a(p: [*]u32, n: u32) -> [*]u32 => n + p
+func b(p: [*]u32, n: u32) -> [*]u32 => p + n
+func c(p: *u32) -> *u32 => p + 4
+func d(p: []u8) -> []u8 => p + 1
+func e(p: ?*u8) -> ?*u8 => p + 1
+func f(p: [*]u32, q: [*]u32) -> u32 => (p as u32) - (q as u32)
+func g(p: [*]u32, n: i64) -> [*]u32 => p + n
+func h(p: [*]u32, n: i32) -> bool => p < n

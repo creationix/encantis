@@ -1,0 +1,24 @@
+// p11: requirements, and the order errors are listed in. Expect REFUSED:
+//   unknown identifier 'missing'                                 (the module's own, first)
+//   cannot assign int(0) to Pt, in total(T = Pt)
+//   '+=' cannot be applied to Pt and Pt, in total(T = Pt)
+//   no function 'label' accepts (f64), in describe(K = f64)       (wording a guess, see notes)
+// describe(K = u32) is fine.
+
+type Pt = (q: i32, r: i32)
+
+func total(comptime T: type, xs: []T) -> T {
+  let t: T = 0
+  for x in xs {
+    t += x
+  }
+  return t
+}
+func describe(comptime K: type, k: K) -> u32 => k.label() + 1
+func label(k: u32) -> u32 => k
+
+func broken() -> i32 => missing
+
+export func f(ps: []Pt) -> Pt => total(ps)
+export func g(x: f64) -> u32 => describe(x)
+export func h(x: u32) -> u32 => describe(x)

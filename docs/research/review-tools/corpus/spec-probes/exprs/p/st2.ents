@@ -1,0 +1,28 @@
+type Point = (x: f64, y: f64)
+def k = 5
+data buf = mut [0:u8; 4]
+func pair() -> (i32, f32) => (1, 2.0)
+func g() -> u32 => 1
+func a(p: Point) {
+  let a: f64 = 0
+  set (z: a) = p
+}
+func b() {
+  let wide: i64 = 0
+  let ratio: f32 = 0
+  set (wide, ratio) = pair()
+}
+func c() { buf = buf }
+func d() { set (buf) = buf }
+func e() { k = 3 }
+func f() { g = g }
+func h(s: []u8) { let (p, n) = s }
+func i() { set (zz, yy) = (1, 2) }
+func j() { let q: u32 = 0
+  set (q, q) = (1, 2) }
+func m() { let a: u32 = 0
+  set (a) = (1, 2) }
+func n() { let a: u32 = 0
+ let b: u32 = 0
+ let c: u32 = 0
+ set (a, b, c) = (1, 2) }

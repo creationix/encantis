@@ -1,0 +1,15 @@
+// Two files named s.ents: the program checks x/s first and tags it s, y/s is s~2
+test "a test above the imports imports y/s" {
+  import "./y/s" "inc" func yinc() -> u32
+  assert yinc() == 200
+}
+import "./gen" "apply" func apply(comptime f: () -> u32) -> *mut u32
+import "./x/s" "inc" func xinc() -> u32
+import "./y/s" "inc" func yinc() -> u32
+export func addr_x() -> u32 => apply(xinc) as u32
+export func addr_y() -> u32 => apply(yinc) as u32
+test "the program's cells keep their addresses" {
+  // Without tests: addr_x() is 8 and addr_y() is 12
+  assert addr_x() == 8
+  assert addr_y() == 12
+}

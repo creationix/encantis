@@ -1,0 +1,7 @@
+import "./util" "total" func total(g: *[2][3]i32) -> i32
+import "./util" "cell" func cell(g: *[2][3]i32, i: u32) -> i32
+data grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
+export func run() -> i32 => total(grid) + cell(grid, 1)
+test "across modules" {
+  assert run() == 27
+}

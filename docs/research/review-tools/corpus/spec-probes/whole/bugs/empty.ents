@@ -1,0 +1,12 @@
+func one() -> u32 => 1
+
+test "todo" {
+}
+
+test "only a declaration" {
+  def k = 1
+}
+
+test "real" {
+  assert one() == 1
+}

@@ -1,0 +1,12 @@
+test "t" {
+  let y: u32 = 1
+  import "env" ("a" func f(x: u32) -> u32 "a" func f(x: u32) -> u32)
+  let f: u32 = 1
+  assert true
+}
+test "u" {
+  let y: u32 = 1
+  import "env" ("a" func f(x: u32) -> u32 "a" func f(x: u32) -> u32)
+  func f() -> u32 => y
+  assert true
+}

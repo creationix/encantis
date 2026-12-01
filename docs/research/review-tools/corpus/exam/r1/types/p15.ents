@@ -1,0 +1,45 @@
+// Slices: from arrays, ranges and (pointer, length) pairs; a framed array scanned; a packed array.
+// Expected: checks, and every test passes.
+
+data buf = mut [0:u8; 8]
+data word: *[!]u8 = "hey"
+data packed: *[2x3]u16 = [[1, 2, 3], [4, 5, 6]]
+data primes = [2:u32, 3, 5, 7, 11]
+
+func fill(s: []mut u8, v: u8) { s[..] = v }
+func total(s: []u16) -> u32 {
+  let t: u32 = 0
+  for x in s { t += x }
+  return t
+}
+func sum(xs: []u32) -> u32 {
+  let t: u32 = 0
+  for x in xs { t += x }
+  return t
+}
+func at(s: []u8, i: u32) -> u8 => s[i] ?? 0
+func rest(xs: []u32, i: u32) -> u32 => (xs[i..] ?? []).len
+
+test "slices are made from arrays, ranges and pairs" {
+  fill(buf[2..6], 9)                       // a range of a *mut [8]u8 is a []mut u8
+  assert buf[1] == 0 && buf[2] == 9 && buf[5] == 9 && buf[6] == 0
+  let s: []u8 = (word.ptr, word.len)       // scanned once
+  assert s.len == 3 && at(s, 1) == 'e' && at(s, 3) == 0
+  let t: []u8 = (len: 2, ptr: word.ptr)
+  assert t.len == 2 && t.wid == 1
+  assert sum(primes[1..3]) == 8
+  assert sum((primes.ptr, 2)) == 5
+  assert rest(primes, 3) == 2 && rest(primes, 9) == 0
+  let all = buf[..]
+  assert all.len == 8
+  let none: []u8
+  assert none.len == 0
+}
+
+test "a packed array is one block, and a slice of all its elements" {
+  assert packed.len == 2 && packed.wid == 2
+  assert packed[1][2] == 6
+  assert total(packed) == 21
+  let row = packed[1]
+  assert row.len == 3
+}

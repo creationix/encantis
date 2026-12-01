@@ -1,0 +1,1 @@
+export func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)

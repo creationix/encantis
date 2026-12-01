@@ -1,0 +1,54 @@
+== hover 6:n#1 (col 7)
+local n: u32
+== hover 6:xs#1 (col 11)
+local xs: []u32
+== hover 5:x:#1 (col 42)
+local x: u32
+== hover 7:first#1 (col 7)
+local first: u32
+== hover 7:T#1 (col 14)
+No info
+== hover 5:T#1 (col 24)
+No info
+== hover 8:i#1 (col 7)
+local i: u32
+== hover 8:y#1 (col 10)
+local y: u32
+== hover 9:eq#1 (col 19)
+func eq: func(a: u32, b: u32) -> bool
+== hover 9:x#1 (col 25)
+local x: u32
+== hover 14:Pair#1 (col 6)
+typefunc Pair: generic type(comptime T: type) -> type => (a: T, b: T)
+== hover 14:T#1 (col 20)
+No info
+== hover 14:a:#1 (col 41)
+No info
+== hover 16:swap#1 (col 6)
+generic swap: generic func(comptime T: type, p: Pair(T)) -> Pair(T)
+== hover 16:Pair#1 (col 32)
+typefunc Pair: generic type(comptime T: type) -> type => (a: T, b: T)
+== hover 16:p.b#1 (col 63)
+local p: (a: u32, b: u32) (2 slots)
+== hover 25:swap#1 (col 13)
+generic swap: func(p: (a: u32, b: u32)) -> (a: u32, b: u32)
+== hover 24:Pair#1 (col 11)
+typefunc Pair: generic type(comptime T: type) -> type => (a: T, b: T)
+== hover 26:index_of#1 (col 10)
+generic index_of: func(xs: []u32, x: u32) -> u32
+== hover 26:total#1 (col 50)
+func total: func(p: (a: u32, b: u32)) -> u32
+== hover 1:eq#1 (col 6)
+func eq: func(a: u32, b: u32) -> bool
+== hover 2:eq#1 (col 6)
+func eq: func(a: f64, b: f64) -> bool
+== references 1:eq#1 (col 6)
+r1.ents:9:19
+== references 2:eq#1 (col 6)
+r1.ents:9:19
+== references 3:eq#1 (col 6)
+r1.ents:9:19
+== references 9:eq#1 (col 19)
+r1.ents:9:19
+== definition 9:eq#1 (col 19)
+r1.ents:1:1 eq

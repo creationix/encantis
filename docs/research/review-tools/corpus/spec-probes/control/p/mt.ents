@@ -1,0 +1,13 @@
+func a(c: u8) -> u32 => match c {
+  'ok' => 1
+  _ => 0
+}
+func b(p: (u32, u32)) -> u32 => match p {
+  (1, _) => 2
+  _ => 0
+}
+def size = 4
+func d(k: u32) -> u32 => match k {
+  size => 10
+  _ => 0
+}

@@ -1,0 +1,14 @@
+type Fe = (u64, u64, u64, u64, u64)
+
+func fe-zero() -> Fe => (0, 0, 0, 0, 0)
+
+func fe-add(a: Fe, b: Fe) -> Fe => (
+  a.0 + b.0, a.1 + b.1, a.2 + b.2, a.3 + b.3, a.4 + b.4
+)
+
+test "a tuple is its values" {
+  let one: Fe = (1, 0, 0, 0, 2)
+  let two = fe-add(one, one)
+  assert two.0 == 2 && two.4 == 4
+  assert fe-add(fe-zero(), one).4 == 2
+}

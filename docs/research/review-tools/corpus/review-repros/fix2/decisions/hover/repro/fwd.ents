@@ -1,0 +1,2 @@
+export func a() -> u32 => b() + 1
+func b() -> u32 => 2

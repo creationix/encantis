@@ -1,0 +1,1 @@
+export func g(a: v128) -> v128 => a

@@ -1,0 +1,73 @@
+// Probe p09: a pool of eight slots handed out from a free list of optional
+// pointers and given back on top of it. The links are made by `&slots[i + 1]`,
+// whose index is a u32#9 into a *mut [8]Slot: none for the last slot.
+
+type Slot = (next: ?*mut Slot, value: u32)
+
+data slots: *mut [8]Slot = mut [(0, 0); 8]
+global free: ?*mut Slot = 0
+
+func setup() {
+  for i in slots.len {
+    slots[i].next = &slots[i + 1]
+    slots[i].value = 0
+  }
+  free = &slots[0]
+}
+
+func take(v: u32) -> ?*mut Slot {
+  if let s = free {
+    free = s.next
+    s.next = 0
+    s.value = v
+    return s
+  }
+  return 0
+}
+
+func give(s: *mut Slot) {
+  s.next = free
+  free = s
+}
+
+func free_count() -> (n: u32) {
+  let p = free
+  loop {
+    if let s = p {
+      n += 1
+      p = s.next
+    } else {
+      return
+    }
+  }
+}
+
+// Which slot a pointer is, by its address
+func index(s: ?*mut Slot) -> u32 => ((s as u32) - (slots as u32)) / sizeof(Slot)
+
+test "the last slot links to none" {
+  setup()
+  assert slots[7].next == 0
+  assert slots[6].next != 0
+  assert sizeof(Slot) == 8
+  assert free_count() == 8
+}
+
+test "slots come off in order and go back on top" {
+  setup()
+  let a = take(10)
+  let b = take(20)
+  assert index(a) == 0 && index(b) == 1
+  assert a != b
+  assert free_count() == 6
+  if let s = a {
+    assert s.value == 10
+    give(s)
+  }
+  assert free_count() == 7
+  assert index(take(30)) == 0
+  for i in 6 { take(1) }
+  assert free_count() == 0
+  assert take(99) == 0
+  assert (b ?? &slots[7]).value == 20
+}

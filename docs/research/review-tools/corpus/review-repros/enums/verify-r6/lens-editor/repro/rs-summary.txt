@@ -1,0 +1,63 @@
+prev 127023 head 144607
+head verdicts Counter({'same': 86597, 'refused/diff': 47703, 'fewer': 3901, 'refused': 3281, 'refused/same': 2839, 'refused/fewer': 286})
+prev verdicts Counter({'same': 76579, 'refused/diff': 40604, 'fewer': 3423, 'refused': 3110, 'refused/same': 2624, 'diff': 461, 'refused/fewer': 222})
+('same', 'same') 76049
+('refused/diff', 'refused/diff') 39918
+('fewer', 'fewer') 3417
+('refused', 'refused') 3091
+('refused/same', 'refused/same') 2412
+('diff', 'refused/diff') 457
+('refused/fewer', 'refused/fewer') 217
+('refused/same', 'same') 192
+('refused/same', 'refused/diff') 16
+('same', 'refused/diff') 12
+('same', 'refused/same') 5
+('refused/fewer', 'refused/diff') 4
+('refused/same', 'refused/fewer') 4
+('same', 'refused/fewer') 3
+('refused/fewer', 'fewer') 1
+
+through at head with an added error: 0
+
+newly refused, would recheck the same: 5 Counter({'$SCRATCH/enums/verify-r5/checker/p/r/a27.ents': 5})
+  a27.ents 2:6 idf -> e | 'e' is a name here already: renamed to it, some of its uses would mean another thing
+  a27.ents 3:6 gen -> e | 'e' is a name here already: renamed to it, some of its uses would mean another thing
+  a27.ents 4:11 idf -> e | 'e' is a name here already: renamed to it, some of its uses would mean another thing
+  a27.ents 8:8 d -> e | 'e' is a name here already: renamed to it, some of its uses would mean another thing
+  a27.ents 14:13 f -> e | 'e' is a name here already: renamed to it, some of its uses would mean another thing
+
+newly refused, would change errors: 472 Counter({('diff', 'diff'): 457, ('same', 'diff'): 12, ('same', 'fewer'): 3})
+
+refused at both, would recheck the same: 2412 [("'take' is a name here already: renamed t", 479), ("'takep' is a name here already: renamed ", 282), ("'takef' is a name here already: renamed ", 172), ("'f' is a name here already: renamed to i", 152), ("'g' is a name here already: renamed to i", 150), ("'h' is a name here already: renamed to i", 111), ("'b' is a name here already: renamed to i", 88), ("'a' is a name here already: renamed to i", 80)]
+
+newly through: 193 Counter({'same': 192, 'fewer': 1})
+  ch6b.ents 1:6 Color -> Purple same
+  ch6b.ents 4:8 p -> a same
+  ch6b.ents 5:12 x -> a same
+  ch6b.ents 5:15 y -> a same
+  d002.ents 1:23 r -> a same
+  d002.ents 1:30 g -> a same
+  d002.ents 1:37 b -> a same
+  d022.ents 1:6 Color -> Purple same
+  d022.ents 10:8 c -> a same
+  t033.ents 1:6 Color -> North same
+  t033.ents 14:15 b -> a same
+  e7.ents 1:6 Color -> Purple same
+  e7.ents 1:6 Color -> Pink same
+  e8.ents 1:6 Color -> Purple same
+  e8.ents 1:6 Color -> Pink same
+  r18-match.ents 1:6 Color -> Purple same
+  b0149.ents 4:30 y -> x same
+  b0149.ents 4:38 x -> y same
+  b0271.ents 9:17 on -> a same
+  b0271.ents 9:17 on -> f same
+  b0275.ents 1:6 larger -> a same
+  b0275.ents 4:20 larger -> a same
+  b0296.ents 1:6 twice -> f same
+  b0296.ents 1:39 f -> twice same
+  b0296.ents 1:39 f -> widen same
+  b0296.ents 1:39 f -> narrow same
+  b0296.ents 1:39 f -> a same
+  b0296.ents 1:39 f -> hash same
+  b0296.ents 3:6 widen -> f same
+  b0296.ents 4:6 narrow -> f same

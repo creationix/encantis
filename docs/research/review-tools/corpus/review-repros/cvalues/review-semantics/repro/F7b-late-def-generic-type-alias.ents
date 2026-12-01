@@ -1,0 +1,8 @@
+func Ring(comptime n: u32, comptime T: type) -> type => (head: u32#n, count: u32, items: *mut [n]T)
+export func f(p: *mut [8]u32) -> u32 {
+  let r: Ring(cap, u32) = (0, 0, p)
+  return r.count
+}
+type R = Ring(cap, u32)
+export func g(r: *R) -> u32 => r.count
+def cap = 8

@@ -1,0 +1,8 @@
+def m = ~0:u8
+def big = 300:u8
+func len(comptime n: u32, p: *[n]u8) -> u32 => n
+export func a(p: *[m]u8) -> u32 => p.len
+export func b() -> u8 => 300:u8
+export func c(p: *[big]u8) -> u32 => p.len
+export func d(p: *[300]u8) -> u32 => len(300:u8, p)
+export func e(p: *[255]u8) -> u32 => len(~0:u8, p)

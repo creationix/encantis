@@ -1,0 +1,6 @@
+func Box(comptime T: type) -> type => *T
+func keep(comptime T: type, x: ?T) -> ?T => x
+func c() -> u32 {
+  let r = keep(5:u32)
+  return 0
+}

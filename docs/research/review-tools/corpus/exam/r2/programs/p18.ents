@@ -1,0 +1,118 @@
+// A recursive-descent evaluator of integer arithmetic: + - * / with the usual
+// precedence, unary minus and parentheses, over a byte slice that each step
+// gives back the rest of.
+// Probes: a struct of a value, a slice and a bool returned by value; mutual
+// recursion declared in any order; a match on a byte whose arms are blocks
+// that all return (the function needs no last return); compound assignment
+// to a field of a struct variable; a loop with no break as a function's last
+// statement; i64 wrapping; codepoints as bytes; a line that starts with an
+// operator continuing the line before.
+
+type Parsed = (value: i64, rest: []u8, ok: bool)
+
+func skip(s: []u8) -> []u8 {
+  let r = s
+  while (r[0] ?? 0) == ' ' {
+    r = r[1..] ?? ""
+  }
+  return r
+}
+
+func number(s: []u8) -> Parsed {
+  let r = skip(s)
+  let v: i64 = 0
+  let digits: u32 = 0
+  loop {
+    let c = r[0] ?? 0
+    break when c < '0' || c > '9'
+    v = v * 10
+      + (c - '0')
+    r = r[1..] ?? ""
+    digits += 1
+  }
+  return (v, r, digits > 0)
+}
+
+func primary(s: []u8) -> Parsed {
+  let r = skip(s)
+  match (r[0] ?? 0) {
+    '(' => {
+      let inner = sum(r[1..] ?? "")
+      return (0, r, false) when !inner.ok
+      let after = skip(inner.rest)
+      return (0, after, false) when (after[0] ?? 0) != ')'
+      return (inner.value, after[1..] ?? "", true)
+    }
+    '-' => {
+      let p = primary(r[1..] ?? "")
+      return (-p.value, p.rest, p.ok)
+    }
+    _ => {
+      return number(r)
+    }
+  }
+}
+
+func product(s: []u8) -> Parsed {
+  let left = primary(s)
+  loop {
+    return left when !left.ok
+    let r = skip(left.rest)
+    let op = r[0] ?? 0
+    return left when op != '*' && op != '/'
+    let right = primary(r[1..] ?? "")
+    return right when !right.ok
+    if op == '*' {
+      left.value *= right.value
+    } else {
+      return (0, right.rest, false) when right.value == 0
+      left.value /= right.value
+    }
+    left.rest = right.rest
+  }
+}
+
+func sum(s: []u8) -> Parsed {
+  let left = product(s)
+  loop {
+    return left when !left.ok
+    let r = skip(left.rest)
+    let op = r[0] ?? 0
+    return left when op != '+' && op != '-'
+    let right = product(r[1..] ?? "")
+    return right when !right.ok
+    if op == '+' {
+      left.value += right.value
+    } else {
+      left.value -= right.value
+    }
+    left.rest = right.rest
+  }
+}
+
+// The value of text, and whether all of it is one well-formed expression.
+export func eval(text: []u8) -> (value: i64, ok: bool) {
+  let p = sum(text)
+  let rest = skip(p.rest)
+  return (p.value, p.ok && rest.len == 0)
+}
+
+test "precedence and grouping" {
+  assert eval("1 + 2 * 3").value == 7
+  assert eval("(1 + 2) * 3").value == 9
+  assert eval("10 / 3 - -4").value == 7
+  assert eval(" 2 * (3 + (4 - 1)) ").value == 12
+  assert eval("100 - 1 - 2").value == 97
+  assert eval("-(2 + 3) * 2").value == -10
+  assert eval("7").ok
+}
+
+test "mistakes and edges" {
+  let (value:, ok:) = eval("7 / 0")
+  assert !ok && value == 0
+  assert !eval("1 +").ok
+  assert !eval("(2").ok
+  assert !eval("2 2").ok
+  assert !eval("").ok
+  assert eval("9223372036854775807 + 1").value == -9223372036854775808
+}

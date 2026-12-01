@@ -1,0 +1,8 @@
+func a(c: bool, x: u32) -> u32 => x + if c { 1 } else { 2 }
+func b(c: bool) -> u32 => if c { 1 } else { 2 } * 10
+func d(k: u32) -> u32 => 1 + match k { 0 => 5, _ => 6 }
+test "t" {
+  assert a(true, 10) == 11
+  assert b(false) == 20
+  assert d(0) == 6
+}

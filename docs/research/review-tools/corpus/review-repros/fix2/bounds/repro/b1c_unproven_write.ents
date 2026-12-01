@@ -1,0 +1,7 @@
+// B1: a write with an unproven index on a pointer element is an error
+export memory 1
+data ps: *mut [2]*i32 = mut [&1, &2]
+export func f(i: u32, q: *i32) {
+  ps[i] = q
+}
+//! index

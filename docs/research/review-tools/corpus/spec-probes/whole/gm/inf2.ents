@@ -1,0 +1,4 @@
+export func f() -> u32 {
+  let v: [_]u8 = [1, 2, 3]
+  return v.len
+}

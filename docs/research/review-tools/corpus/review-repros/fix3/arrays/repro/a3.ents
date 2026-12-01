@@ -1,0 +1,31 @@
+data xs = [1:i32, 2, 3, 4]
+func idx(i: i32) -> i32 => xs[i] ?? -1
+func rng(a: i32, b: i32) -> u32 => if let s = xs[a..b] { s.len } else { 99 }
+func mp(a: i32, b: i32) -> []i32 => (xs as [*]i32 + 4)[a..b]
+func sl(s: []i32, a: i32) -> u32 => if let r = s[a..] { r.len } else { 99 }
+func u8rng(a: u8, b: u8) -> u32 => if let s = xs[a..b] { s.len } else { 99 }
+test "signed index" {
+  assert idx(1) == 2
+  assert idx(-1) == -1
+}
+test "signed range" {
+  assert rng(1, 3) == 2
+  assert rng(-1, 2) == 99
+}
+func many(a: i32, b: i32) -> i32 => (mp(a, b)[0] ?? 0) + (mp(a, b).len as i32) * 100
+func signed8(a: i8, b: i8) -> u32 => if let s = xs[a..b] { s.len } else { 99 }
+func sliced(s: []i32, a: i32, b: i32) -> u32 => if let r = s[a..b] { r.len } else { 99 }
+test "more signed bounds" {
+  assert rng(-1, -1) == 99
+  assert rng(0, -1) == 99
+  assert rng(2, 1) == 99
+  assert rng(0, 4) == 4
+  assert many(-1, 1) == 201
+  assert sl(xs, -1) == 99
+  assert sl(xs, 2) == 2
+  assert signed8(-1, 2) == 99
+  assert signed8(1, 2) == 1
+  assert sliced(xs, 1, 4) == 3
+  assert sliced(xs, -2, 4) == 99
+  assert u8rng(1, 3) == 2
+}

@@ -1,0 +1,37 @@
+// p10: imports from a source module (p09). An import renames; the signature it
+// writes is checked against nothing (here `double` is written with u64 on
+// purpose, while p09 exports it with u32, and the call is checked against
+// p09's); the imported global is p09's own and is writable; the generic's
+// instance for a type of this module finds this module's `eq` at the site;
+// a generic type and a generic over it are imported as functions.
+// Expected: checks; every assert holds.
+
+import "./p09" (
+  "double" func twice(x: u64) -> u64
+  "calls" global calls: u32
+  "count-eq" func count-eq(comptime K: type, xs: []K, k: K) -> u32
+  "Pair" func Pair(comptime A: type, comptime B: type) -> type
+  "swap" func flip(comptime A: type, comptime B: type, p: Pair(A, B)) -> Pair(B, A)
+)
+
+type Pt = (x: i32, y: i32)
+
+// count-eq's body calls eq: p09 has none for a Pt, so this module's is called
+func eq(a: Pt, b: Pt) -> bool => a.x == b.x && a.y == b.y
+
+data pts: *[3]Pt = [(1, 2), (3, 4), (1, 2)]
+data nums = [7:u32, 7, 8]
+
+export func run() -> u32 {
+  let r: u32 = twice(21)                 // the export returns a u32
+  return r + count-eq(pts, Pt(1, 2)) + count-eq(nums, 7)
+}
+
+test "imports" {
+  assert run() == 46
+  assert calls == 1
+  calls = 0
+  assert calls == 0
+  let p = flip(Pair(u8, u32)(1, 2))
+  assert p.first == 2 && p.second == 1
+}

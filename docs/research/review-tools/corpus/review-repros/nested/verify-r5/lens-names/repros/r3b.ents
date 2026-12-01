@@ -1,0 +1,21 @@
+import "./lib.ents" "dbl" func dbl(x: u32) -> u32
+import "env" "now" func now() -> u32
+
+test "t" {
+  let v: u32 = 1
+  func dbl(x: u32) -> u32 => x + v
+  func now() -> u32 => v
+  assert v == 1
+}
+
+test "grp" {
+  import "./lib.ents" "inc" func inc(x: u32) -> u32
+  import "env" "tick" func tick() -> u32
+  test "inner" {
+    let v: u32 = 1
+    func inc(x: u32) -> u32 => x + v
+    func tick() -> u32 => v
+    if true { func inc() -> u32 => 1 }
+    assert v == 1
+  }
+}

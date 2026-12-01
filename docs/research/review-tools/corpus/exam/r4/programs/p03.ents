@@ -1,0 +1,12 @@
+// Mistakes a UTF-8 decoder invites. Expected: refused, with these errors in order:
+//   index 0 on []u8 requires 'if let' or '??': a slice's length is only known at run time (no optional type for u8)
+//   cannot assign int(8364) to u8
+//   '==' cannot be applied to u8 and a string — a string is bytes in memory, not a character: ...
+//   writing to an element of a slice needs its index checked: use if let on its address (&s[i])
+//   cannot assign u32 to i32
+
+func first(s: []u8) -> u8 => s[0]
+func is_euro(c: u8) -> bool => c == '€'
+func is_e(c: u8) -> bool => c == "é"
+func clear(s: []mut u8, i: u32) { s[i] = 0 }
+func size(s: []u8) -> i32 => s.len

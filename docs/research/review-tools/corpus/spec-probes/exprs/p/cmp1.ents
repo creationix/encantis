@@ -1,0 +1,10 @@
+type P = (x: i32, y: i32)
+func a(p: P, q: P) -> bool => p == q
+func b(s: []u8, t: []u8) -> bool => s == t
+func c(x: [2]u8, y: [2]u8) -> bool => x == y
+func d(a: (u32, u32), b: (u32, u32)) -> bool => a == b
+func e(s: ?[]u8, t: ?[]u8) -> bool => s == t
+func f(a: bool, b: bool) -> bool => a < b
+func g(a: i32, b: u32) -> bool => a < b
+func h(p: *u8, q: *u32) -> bool => p == q
+func k(p: *u8, n: u32) -> bool => p == n

@@ -1,0 +1,3 @@
+func mp(x: u64) -> u32 => 1
+func mp(p: [*]u8) -> u32 => 2
+func a() -> u32 => mp(7)

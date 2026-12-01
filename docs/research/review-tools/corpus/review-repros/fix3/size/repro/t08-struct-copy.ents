@@ -1,0 +1,4 @@
+type S = (n: u32, body: [1073741824]u8)
+func f(p: *mut S, q: *S) {
+  p.* = q.*
+}

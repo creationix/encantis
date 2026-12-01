@@ -1,0 +1,6 @@
+export func g(x: u32) -> u32 {
+  let a = x
+  -1
+  return a
+}
+test "t" { assert g(5) == 4 }

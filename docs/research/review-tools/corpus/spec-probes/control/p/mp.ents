@@ -1,0 +1,6 @@
+func f(p: [*]u32, n: u32) -> u32 {
+  let t: u32 = 0
+  let s: []u32 = (p, n)
+  for x in s { t += x }
+  return t
+}

@@ -1,0 +1,10 @@
+// An untyped def whose value is written with a type, used as the value of an
+// f32 and of an f64 `data`: both names get the one f64 block, and the f32
+// reads its low four bytes, 0.
+def k = 2.5:f32
+
+data a: f32 = k
+data b: f64 = k
+
+test "f32 data" { assert a.* == 2.5 }
+test "f64 data" { assert b.* == 2.5 }

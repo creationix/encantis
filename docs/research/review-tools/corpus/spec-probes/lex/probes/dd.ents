@@ -1,0 +1,8 @@
+func a() -> *[2]i32 => [1, 2]
+func b() -> *[2]i32 => [1, 2]
+func c(x: i32) -> *[2]i32 => [x, 2]
+func d(x: i32) -> *[2]i32 => [x, 2]
+test "t" {
+  assert (a() as u32) == (b() as u32)
+  assert (c(1) as u32) != (d(1) as u32)
+}

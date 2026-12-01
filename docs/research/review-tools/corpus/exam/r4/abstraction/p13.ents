@@ -1,0 +1,17 @@
+// p13: mistakes in generic types, and the passes errors come in.
+// Expect REFUSED, in this order (generic types, then type declarations, then
+// signatures, then bodies):
+//   generic type 'Bad' takes comptime type and integer parameters only, as (comptime n: u32, comptime T: type)
+//   generic type 'Loop' refers to itself with a type argument that grows, Loop([2]T): applying it would never end
+//   Box expects 1 type argument, got 2
+//   'Box' is a generic type: write Box(T)
+//   unknown identifier 'y'
+// h is accepted.
+
+func f() -> i32 => y
+func Box(comptime T: type) -> type => (v: T)
+func Bad(comptime f: (u32) -> u32) -> type => (v: u32)
+type B = Box(u32, u8)
+func g(b: Box) -> u32 => 0
+func Loop(comptime T: type) -> type => (next: ?*Loop([2]T))
+func h(x: u32) -> u32 => Box(u32)(x).v

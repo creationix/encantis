@@ -1,0 +1,45 @@
+// p11: comptime function parameters — a type that is an applied generic type
+// whose body is a function type, a type that is a plain alias, a function
+// whose parameter is an alias of the declared type, a parameter passed on to
+// another generic, a method call of the parameter, a host import given for
+// one (never called here), and the explicit form with the type written.
+// Expected: checks; every assert holds.
+
+type Meters = u32
+type Pred = (u32) -> bool
+
+func Check(comptime T: type) -> type => (T) -> bool
+
+func count(comptime T: type, xs: []T, comptime keep: Check(T)) -> (n: u32) {
+  for x in xs {
+    if x.keep() { n += 1 }
+  }
+}
+
+func all(xs: []u32, comptime ok: Pred) -> bool {
+  for x in xs {
+    return false when !ok(x)
+  }
+  return true
+}
+
+func none(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> bool => count(xs, keep) == 0
+
+func big(m: Meters) -> bool => m > 10
+func odd(x: u32) -> bool => x % 2 == 1
+func neg(x: i64) -> bool => x < 0
+
+import "env" "probe" func probe(x: u32) -> bool
+
+func host-count(xs: []u32) -> u32 => count(xs, probe)
+
+data nums = [3:u32, 12, 40, 7]
+data longs = [1:i64, 2, 3]
+
+test "comptime function parameters" {
+  assert count(nums, big) == 2
+  assert nums.count(odd) == 2
+  assert !all(nums, big)
+  assert none(longs, neg)
+  assert count(u32, nums, odd) == 2
+}

@@ -1,0 +1,2 @@
+def z = 1 / 0
+export func f() -> u32 => z

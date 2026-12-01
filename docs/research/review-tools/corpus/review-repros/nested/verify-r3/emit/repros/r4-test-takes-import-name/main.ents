@@ -1,0 +1,15 @@
+import "./src.ents" ("g" func g(x: u32) -> u32)
+import "env" "e" func e(x: u32) -> u32
+export func m(x: u32) -> u32 => g(x) + e(0)
+test "a function named like an import of the module" {
+  func g(x: u32) -> u32 => x
+  assert g(2) == 2
+}
+test "another source function imported under an import's name" {
+  import "./src.ents" ("h" func g(x: u32) -> u32)
+  assert g(2) == 10
+}
+test "a source import named like a host import of the module" {
+  import "./src.ents" ("h" func e(x: u32) -> u32)
+  assert e(2) == 10
+}

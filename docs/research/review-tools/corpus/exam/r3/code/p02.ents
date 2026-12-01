@@ -1,0 +1,74 @@
+// p02: integer arithmetic — wrapping at each width, the operands' type decides
+// the operation, signed/unsigned division and remainder, the i8 division that
+// does not trap, constant expressions computed in the type they meet.
+// Expected: checks, and every assert holds.
+
+func add8(a: u8, b: u8) -> u8 => a + b
+func mul8(a: u8) -> u16 => a * 3                 // a u8 product, widened after
+func mul16(a: u8) -> u16 => a:u16 * 3            // a u16 product
+func inc-i8(a: i8) -> i8 => a + 1
+func inc16(a: i16) -> i16 => a + 1
+func neg-u32(x: u32) -> u32 => -x
+func neg8(a: u8) -> u8 => -a
+func div(a: i32, b: i32) -> i32 => a / b
+func rem(a: i32, b: i32) -> i32 => a % b
+func div8(a: i8, b: i8) -> i8 => a / b           // divided in 32 bits: no trap
+func udiv(a: u32, b: u32) -> u32 => a / b
+func sub-wrap(a: i32) -> i32 => a - 1
+func mul-wrap(a: u32) -> u32 => a * a
+func avg(a: u8, b: u8) -> u32 => (a + b) / 2     // the u8 sum wraps first
+func avg-wide(a: u8, b: u8) -> u32 => (a:u32 + b) / 2
+func wide-mul(a: u64, b: u64) -> u128 => (a as u128) * b
+func cut(x: f64) -> u8 => x as u8
+
+// A constant divisor of zero is not caught in a function: these compile, and
+// would trap if they ran.
+func trap-later(x: u32) -> u32 => x / 0
+func trap-const() -> i32 => 1 / 0
+
+test "integers wrap at their width" {
+  assert add8(250, 10) == 4
+  assert mul8(100) == 44
+  assert mul16(100) == 300
+  assert inc-i8(127) == -128
+  assert inc16(32767) == -32768
+  assert neg-u32(1) == 4294967295
+  assert neg8(1) == 255
+  assert sub-wrap(-2147483648) == 2147483647
+  assert mul-wrap(0x10000) == 0
+  assert avg(200, 100) == 22
+  assert avg-wide(200, 100) == 150
+  let p = wide-mul(0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+  assert (p >> 64) as u64 == 0xFFFFFFFFFFFFFFFE
+  assert p as u64 == 1
+}
+
+test "division truncates toward zero" {
+  assert div(-7, 2) == -3
+  assert div(7, -2) == -3
+  assert rem(-7, 2) == -1
+  assert rem(7, -2) == 1
+  assert rem(-2147483648, -1) == 0
+  assert div8(-128, -1) == -128
+  assert udiv(0xFFFFFFFF, 2) == 0x7FFFFFFF
+}
+
+test "constants are computed in the type they meet" {
+  let h: f64 = 7 / 2
+  assert h == 3.5
+  let q: i32 = 7 / 2
+  assert q == 3
+  let w: u32 = (0 - 1) / 4
+  assert w == 1073741823
+  let t: u8 = 200:u8 + 100          // a typed operand: the sum wraps
+  assert t == 44
+  let m: i32 = -2147483648
+  assert m - 1 == 2147483647
+  assert 300 as u8 == 44
+}
+
+test "float to integer truncates, then keeps the low bits" {
+  assert cut(300.0) == 44
+  assert cut(-0.5) == 0
+  assert cut(255.9) == 255
+}

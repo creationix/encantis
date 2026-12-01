@@ -1,0 +1,37 @@
+// Narrow integers wrap at their width; shift counts and rotations on narrow values.
+// Expected: checks, and every test passes.
+
+func add8(a: u8, b: u8) -> u8 => a + b
+func inc8(a: i8) -> i8 => a + 1
+func div8(a: i8, b: i8) -> i8 => a / b
+func neg(x: u32) -> u32 => -x
+func shl8(x: u8, n: u8) -> u8 => x << n
+func spread(x: u8, n: u32) -> u32 => x << n      // the count is wider: shifted as a u32
+func bit(n: u8) -> u8 => 1 << n                  // the 1 takes the count's type
+func sar8(x: i8, n: u8) -> i8 => x >> n
+func rotl8(x: u8) -> u8 => x <<< 1
+func rotr16(x: u16, n: u32) -> u16 => x >>> n    // a rotation stays in the value's width
+func align(n: u32) -> u32 => (n + 7) & ~7
+
+test "narrow integers wrap at their width" {
+  assert add8(250, 10) == 4
+  assert inc8(127) == -128
+  assert div8(-128, -1) == -128                  // divided in 32 bits: no trap
+  assert neg(1) == 4294967295
+  assert 200:u8 + 100 == 44
+  assert 0:u8 - 1 == 255
+  assert -7 / 2 == -3 && -7 % 2 == -1 && 7 % -2 == 1
+}
+
+test "shift counts are taken modulo 32 for narrow values" {
+  assert shl8(1, 7) == 128
+  assert shl8(1, 8) == 0
+  assert shl8(3, 32) == 3
+  assert shl8(0x81, 1) == 2
+  assert spread(0x80, 4) == 0x800
+  assert bit(7) == 128 && bit(8) == 0
+  assert sar8(-128, 7) == -1
+  assert rotl8(0x81) == 0x03
+  assert rotr16(1, 1) == 0x8000
+  assert align(9) == 16
+}

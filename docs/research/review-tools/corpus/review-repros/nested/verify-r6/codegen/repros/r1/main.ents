@@ -1,0 +1,11 @@
+import "./gen" "cell" func cell(comptime T: type) -> *mut u32
+data mine = "main's data"
+export func addr_mine() -> u32 => mine as u32
+export func addr_cell() -> u32 => cell(u8) as u32
+test "the program's data keeps its addresses" {
+  import "./only" "ocell" func ocell() -> u32
+  assert ocell() > 0
+  // Without tests: addr_cell() is 8 and addr_mine() is 12
+  assert addr_cell() == 8
+  assert addr_mine() == 12
+}

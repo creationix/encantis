@@ -1,0 +1,5 @@
+// *[2][2x2]i32: elements are packed 2D arrays (not a 1-D fixed array): out of the rule's scope
+export memory 1
+data m: *[2][2x2]i32 = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
+export func f() -> i32 => m[1][0][1]
+//> f() = 6

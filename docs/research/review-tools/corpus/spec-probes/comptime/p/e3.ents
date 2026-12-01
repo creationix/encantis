@@ -1,0 +1,19 @@
+global total: u32 = 0
+
+func add(x: u32) { total += x }
+
+func each(comptime T: type, xs: []T, comptime visit: (T) -> ()) {
+  for x in xs {
+    visit(x)
+  }
+}
+func twice(comptime T: type, comptime f: (T) -> T, x: T) -> T => x.f().f()
+func inc(x: u32) -> u32 => x + 1
+
+data primes = [2:u32, 3, 5, 7]
+
+test "a visitor, and a function that decides T" {
+  primes.each(add)
+  assert total == 17
+  assert twice(inc, 5) == 7
+}

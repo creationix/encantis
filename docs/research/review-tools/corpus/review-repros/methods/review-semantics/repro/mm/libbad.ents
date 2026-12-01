@@ -1,0 +1,2 @@
+export func hash(k: u32) -> u32 => k * 3
+export func hash(k: []u8) -> u32 => k.len

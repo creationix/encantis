@@ -1,0 +1,9 @@
+func tupc() -> u32 {
+  let t = &(0:u32, 0:u32)
+  t.1 += 1
+  return t.1
+}
+test "constant tuple cell" {
+  assert tupc() == 1
+  assert tupc() == 2
+}

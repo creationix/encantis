@@ -1,0 +1,19 @@
+func f(x: u32) -> u32 => x
+export func m() -> u32 => f(1)
+test "t" {
+  import "env" ("a1" func f(x: u32) -> u32 "a2" func f(x: u32) -> u32)
+  let f: u32 = 1
+  assert f > 0
+}
+test "g" {
+  import "env" ("b1" func f(x: u32) -> u32 "b2" func f(x: u32) -> u32)
+  test "inner" {
+    let f: u32 = 2
+    assert f > 0
+  }
+}
+export func m2() -> u32 {
+  let f: u32 = 3
+  let f: u32 = 4
+  return f
+}

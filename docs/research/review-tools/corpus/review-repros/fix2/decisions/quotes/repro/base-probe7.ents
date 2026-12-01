@@ -1,0 +1,12 @@
+export func h(t: (u8, u8)) -> u32 => match t {
+  (111, 107) => 1
+  _ => 0
+}
+export func h2(a: u8, b: u8) -> u32 => match (a, b) {
+  (111, 107) => 1
+  _ => 0
+}
+test "tuple patterns" {
+  assert h((111, 107)) == 1
+  assert h2(111, 107) == 1
+}

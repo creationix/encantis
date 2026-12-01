@@ -1,0 +1,14 @@
+data a = [1:u8, 2, 3]
+data b = [1:u8, 2, 3]
+data c = mut [1:u8, 2, 3]
+data d = mut [1:u8, 2, 3]
+data s1 = "hi"
+data s2 = "hi"
+func lit() -> *[3]u8 => [1:u8, 2, 3]
+test "t" {
+  assert (a as u32) == (b as u32)
+  assert (c as u32) != (d as u32)
+  assert (c as u32) != (a as u32)
+  assert (s1 as u32) == (s2 as u32)
+  assert (lit() as u32) == (a as u32)
+}

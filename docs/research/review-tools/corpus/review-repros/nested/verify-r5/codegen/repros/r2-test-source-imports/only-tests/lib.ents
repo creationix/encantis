@@ -1,0 +1,2 @@
+data libdata = "lib"
+export func where_lib() -> u32 => libdata as u32

@@ -1,0 +1,14 @@
+// B4: a loop count wider than 32 bits, or not an integer, is refused (it was invalid wasm)
+export memory 1
+export func f(n: i64) -> i32 {
+  let t = 0
+  for i in n { t += 1 }
+  return t
+}
+export func g(x: f64) -> i32 {
+  let t = 0
+  for i in x { t += 1 }
+  return t
+}
+//! a loop count must be an integer of at most 32 bits, not i64
+//! a loop count must be an integer of at most 32 bits, not f64

@@ -1,0 +1,83 @@
+// p15: match — the subject evaluated once, a comma before a negative pattern,
+// float patterns and -0.0, a ranged subject, repeated patterns, an arm after _,
+// a constant subject, arms of different types widening to the result.
+// Expected: checks, and every assert holds.
+
+global seen: u32 = 0
+
+func subject() -> u32 {
+  seen += 1
+  return 2
+}
+func once() -> u32 => match subject() {
+  1 => 10
+  2 => 20
+  _ => 30
+}
+func sign(d: i32) -> []u8 => match d {
+  1 => "up",
+  -1 => "down",
+  _ => "flat",
+}
+func zero(x: f64) -> u32 => match x {
+  0.0 => 1
+  _ => 2
+}
+func ranged(i: u32#4) -> u32 => match i {
+  5 => 100                                 // accepted, never runs
+  3 => 3
+  _ => 0
+}
+func dup(k: u32) -> u32 => match k {
+  1, 1 => 1
+  1 => 2
+  _ => 3
+}
+func flag(b: bool) -> u32 => match b {
+  true => 1
+  false => 0
+}
+func wide(c: u8, n: i64) -> i64 => match c {
+  'a', 'e' => n
+  'z' => 5000000000
+  _ => -1
+}
+func default(k: u32) -> u32 => match 7 {
+  7 => k
+  _ => 0
+}
+func stmt(k: u32) -> u32 {
+  let t: u32 = 1
+  match k {
+    0 => { t = 5 }
+    1 => { t += 10 }
+    _ => {}
+  }
+  return t
+}
+func after-wild(k: u32) -> u32 => match k {
+  _ => 1
+  0 => 2                                   // never tried
+}
+func hex(c: u8) -> u8 => match c {
+  '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' => c - '0'
+  'a', 'b', 'c', 'd', 'e', 'f' => c - 'a' + 10
+  _ => 255
+}
+
+test "match" {
+  assert once() == 20
+  assert seen == 1
+  assert sign(-1).len == 4 && sign(1).len == 2 && sign(0).len == 4
+  assert zero(-0.0) == 1
+  assert zero(0.5) == 2
+  assert zero(0.0 / 0.0) == 2
+  assert ranged(3) == 3 && ranged(0) == 0
+  assert dup(1) == 1 && dup(2) == 3
+  assert flag(true) == 1 && flag(false) == 0
+  assert wide('a', 7) == 7 && wide('z', 7) == 5000000000 && wide('q', 7) == -1
+  assert default(4) == 4
+  assert stmt(0) == 5 && stmt(1) == 11 && stmt(2) == 1
+  assert after-wild(0) == 1
+  assert hex('7') == 7 && hex('c') == 12 && hex('G') == 255
+}

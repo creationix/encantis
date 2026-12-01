@@ -1,0 +1,8 @@
+func inc(x: u32) -> u32 => x + 1
+func hash(k: u32) -> u32 => k
+func hash(k: u64) -> u32 => 1
+func apply(comptime T: type, comptime f: (T) -> T, x: T) -> T {
+  let y = hash(1:u32)
+  return f(x) + inc(x) + x.f() + x.inc()
+}
+export func m() -> u32 => apply(u32, inc, 1)

@@ -1,0 +1,2 @@
+data s = "hi"
+export func f() -> u32 => sizeof data

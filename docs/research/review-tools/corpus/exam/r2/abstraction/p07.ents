@@ -1,0 +1,28 @@
+// p07: comptime parameters that do not come first.
+// "Comptime parameters may appear anywhere in the parameter list"; a call with
+// P arguments is explicit, with P - K inferred.
+// Expected: checks; every assert holds. The least certain line is the explicit
+// method form (3:u64).scale(u64, 5), read as scale(3, u64, 5).
+
+func scale(x: T, comptime T: type, k: T) -> T => x * k
+
+func fill(xs: *mut [n]T, comptime n: u32, comptime T: type, v: T) {
+  for i in n {
+    xs[i] = v
+  }
+}
+
+data cells = mut [0:u16; 4]
+
+test "a comptime parameter after an ordinary one" {
+  assert scale(3:u32, 4) == 12          // inferred: two arguments of three
+  assert scale(3, u32, 4) == 12         // explicit: the type in its own place
+  assert (3:u64).scale(5) == 15         // method form, inferred
+  assert (3:u64).scale(u64, 5) == 15    // method form, explicit
+  fill(cells, 7)                        // n = 4 and T = u16, from *mut [4]u16
+  assert cells[3] == 7
+  fill(cells, 4, u16, 9)                // explicit
+  assert cells[0] == 9
+  cells.fill(2)
+  assert cells[1] == 2
+}

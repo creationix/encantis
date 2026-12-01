@@ -1,0 +1,44 @@
+type Point = (x: i32, y: i32)
+data xs = mut [0:u32, 0, 0, 0]
+data log = mut [0:u32; 8]
+global n: u32 = 0
+global calls: u32 = 0
+func next() -> u32#4 {
+  calls += 1
+  return 2
+}
+func t(v: u32) -> u32 {
+  log[n & 7] = v
+  n += 1
+  return v
+}
+func two(a: u32, b: u32) -> u32 => a * 10 + b
+func order() -> u32 {
+  n = 0
+  let r = t(1) - t(2) + two(t(3), t(4))
+  return log[0] * 1000 + log[1] * 100 + log[2] * 10 + log[3]
+}
+func comp() -> u32 {
+  xs[next()] += 1
+  return calls
+}
+data a = mut [(x: 0:i32, y: 0)]
+data b = mut [(x: 0:i32, y: 0)]
+func retarget(c: bool) -> i32 {
+  let p: *mut Point = &a[0]
+  p.* = if c { p = &b[0]
+   Point(5, 6) } else { Point(1, 1) }
+  return a[0].x * 10 + b[0].x
+}
+func overlap(q: *mut Point, c: bool) -> i32 {
+  q.* = Point(1, if c { q.x = 9
+    2 } else { 3 })
+  return q.x
+}
+test "t" {
+  assert order() == 1234
+  assert comp() == 1
+  assert xs[2] == 1
+  assert retarget(true) == 50
+  assert overlap(&a[0], true) == 1
+}

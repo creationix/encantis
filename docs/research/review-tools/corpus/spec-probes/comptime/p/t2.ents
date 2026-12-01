@@ -1,0 +1,3 @@
+func get(comptime n: u32, comptime T: type, xs: *[n]T, i: u32#n) -> T => xs[i]
+data none: *[0]u16 = []
+export func f() -> u16 => get(none, 0)

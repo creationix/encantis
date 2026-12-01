@@ -1,0 +1,2 @@
+type V = (x: f64, y: f64)
+func +(a: V, b: V) -> V => V(a.x + b.x, a.y + b.y)

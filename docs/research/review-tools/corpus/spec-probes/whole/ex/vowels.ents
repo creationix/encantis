@@ -1,0 +1,16 @@
+func is_vowel(c: u8) -> bool => match c {
+  'a', 'e', 'i', 'o', 'u' => true
+  _ => false
+}
+
+// The number of vowels in text
+export func vowels(text: []u8) -> (n: u32) {
+  for c in text {
+    if is_vowel(c) { n += 1 }
+  }
+}
+
+test "vowels counts a, e, i, o and u" {
+  assert vowels("encantis") == 3
+  assert vowels("") == 0
+}

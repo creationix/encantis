@@ -1,0 +1,44 @@
+export memory 1
+type Row = [3]i32
+type Tab = *[2]Row
+type PRow = *Row
+type Rows = []Row
+type MTab = *mut [2]Row
+data grid: *[2]Row = [[7, 1, 2], [3, 4, 5]]
+data g2: Tab = [[1, 2, 3], [4, 5, 6]]
+data one: *Row = [8, 9, 10]
+data mg: MTab = mut [[1, 1, 1], [2, 2, 2]]
+func size(r: *Row) -> u32 => r.len
+func at(r: *Row) -> i32 => r[1]
+func rows(t: Tab) -> u32 => t.len
+func cell(t: Tab, i: u32, j: u32) -> i32 {
+  if let r = t[i] { return r[j] ?? -1 }
+  return -2
+}
+func psize(r: PRow) -> u32 => r.len
+func slen(s: Rows) -> u32 => s.len
+func total(t: Tab) -> i32 {
+  let n = 0
+  for row in t {
+    for x in row { n += x }
+  }
+  return n
+}
+func setc(t: MTab, v: i32) {
+  t[1][2] = v
+}
+test "alias of an array behind a pointer" {
+  assert size(one) == 3
+  assert at(one) == 9
+  assert rows(g2) == 2
+  assert rows(grid) == 2
+  assert cell(g2, 1, 2) == 6
+  assert cell(grid, 0, 0) == 7
+  assert psize(one) == 3
+  assert slen(grid) == 2
+  assert total(g2) == 21
+  setc(mg, 9)
+  assert mg[1][2] == 9
+  assert g2[1].len == 3
+  assert one[2] == 10
+}

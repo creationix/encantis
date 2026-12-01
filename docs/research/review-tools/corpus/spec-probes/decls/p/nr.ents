@@ -1,0 +1,25 @@
+func a(x: u32) -> (r: u32) {
+  return 5 when x > 3
+  r = x
+}
+func b(x: u32) -> (q: u32, m: u32) {
+  return (x / 2, x % 2)
+}
+func c(x: u32) -> (q: u32, m: u32) {
+  return (m: 1, q: 2)
+}
+func bump() -> u32 => 7
+func d() -> u32 {
+  bump()
+  return 1
+}
+test "t" {
+  assert a(9) == 5
+  assert a(2) == 2
+  let q, m = b(7)
+  assert q == 3
+  assert m == 1
+  let (q: q2, m: m2) = c(0)
+  assert q2 == 2
+  assert d() == 1
+}

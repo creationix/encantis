@@ -1,0 +1,25 @@
+// Expected to be refused: calls no one function is exact for, and ranges a compound assignment loses.
+
+func checksum(x: u32) -> u32 => x * 31
+func checksum(x: u64) -> u32 => (x ^ (x >> 32)) as u32
+
+func of_byte(b: u8) -> u32 => checksum(b)
+func of_lit() -> u32 => checksum(300)
+func of_typed(b: u8) -> u32 => checksum(b as u32)
+
+// j copies the u32#3 of the loop, and keeps it.
+func back() -> u32 {
+  let t: u32 = 0
+  for i in 3 {
+    let j = i
+    j -= 1
+    t += j
+  }
+  return t
+}
+
+func doubled(k: u32) -> u32 {
+  let h = k & 15
+  h <<= 1
+  return h
+}

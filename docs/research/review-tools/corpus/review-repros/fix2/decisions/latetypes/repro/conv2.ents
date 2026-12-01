@@ -1,0 +1,9 @@
+export memory 1
+func Rows(comptime R: type) -> type => (rows: []R, base: u32)
+data b: *[2][2]u16 = [[100, 200], [300, 400]]
+data c: *[2]u16 = [5, 6]
+func len(comptime R: type, r: Rows(R)) -> u32 => r.rows.len
+export func t1() -> u32 => len(Rows([2]u16)(b, 0))
+export func t2() -> u32 => len(Rows(u16)(c, 0))
+export func t3() -> u32 => len(Rows([2]u16)(rows: b, base: 0))
+export func t4() -> u32 => len(Rows(u16)(rows: c, base: 0))

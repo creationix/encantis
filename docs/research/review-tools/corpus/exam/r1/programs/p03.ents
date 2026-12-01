@@ -1,0 +1,57 @@
+// Records sorted by a generic insertion sort with a comptime comparator,
+// and found again by a binary search.
+
+type Rec = (key: u32, name: []u8)
+
+func insertion_sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
+  let p = xs.ptr
+  for i in xs.len {
+    let x = p[i]
+    let j = i
+    while j > 0 && before(x, p[j - 1]) {
+      p[j] = p[j - 1]
+      j -= 1
+    }
+    p[j] = x
+  }
+}
+
+func by_key(a: Rec, b: Rec) -> bool => a.key < b.key
+func by_name_len(a: Rec, b: Rec) -> bool => a.name.len < b.name.len
+
+// The first index whose key is not below k.
+func lower_bound(xs: []Rec, k: u32) -> u32 {
+  let lo: u32 = 0
+  let hi = xs.len
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    let r = xs[mid] ?? Rec(0, "")
+    if r.key < k {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return lo
+}
+
+data people = mut [Rec(42, "Ada"), Rec(7, "Grace"), Rec(19, "Alan"), Rec(3, "Edsger")]
+
+test "sorted by key, then found" {
+  people.insertion_sort(by_key)
+  assert people[0].key == 3
+  assert people[1].name.len == 5
+  assert people[3].key == 42
+  assert lower_bound(people, 19) == 2
+  assert lower_bound(people, 20) == 3
+  assert lower_bound(people, 100) == 4
+  assert lower_bound(people, 0) == 0
+}
+
+test "a second comparator is a second instance, and the sort is stable" {
+  insertion_sort(Rec, people, by_name_len)
+  assert people[0].name.len == 3
+  assert people[1].key == 19
+  assert people[2].key == 7
+  assert people[3].name.len == 6
+}

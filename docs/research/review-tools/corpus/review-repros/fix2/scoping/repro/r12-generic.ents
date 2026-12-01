@@ -1,0 +1,8 @@
+func total(comptime T: type, xs: []T) -> T {
+  let t: T = 0
+  let x: T = 0
+  for x in xs { t += x }
+  return t + x
+}
+data a = [1:u32, 2, 3]
+test "x" { assert total(u32, a) == 6 }

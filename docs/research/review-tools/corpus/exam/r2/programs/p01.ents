@@ -1,0 +1,66 @@
+// A sieve of Eratosthenes over the numbers below 1024, one bit per number,
+// kept in a bitset of u32 words in data memory.
+// Probes: narrowing a parameter with `return when`, ranges from >> and &,
+// a typed constant shifted by a ranged count, a type view on data, popcnt.
+
+def limit = 1024
+def words = limit / 32
+
+data composite = mut [0:u32; words]
+
+// Sets the bit of n; a number past the sieve is ignored.
+func mark(n: u32) {
+  return when n >= limit
+  composite[n >> 5] |= 1:u32 << (n & 31)        // n is a u32#1024 here, n >> 5 a u32#32
+}
+
+// Whether n is marked; every number past the sieve counts as marked.
+func is_marked(n: u32) -> bool {
+  return true when n >= limit
+  return composite[n >> 5] & 1:u32 << (n & 31) != 0
+}
+
+func sieve() {
+  composite[..] = 0
+  mark(0)
+  mark(1)
+  for i in limit {
+    continue when i < 2 || is_marked(i)
+    let m = i * i                                // two variables: a plain u32
+    while m < limit {
+      mark(m)
+      m += i
+    }
+  }
+}
+
+// How many primes are below n (at most 1024 of them are looked at).
+export func count_primes(n: u32) -> (count: u32) {
+  sieve()
+  for i in limit {
+    break when i >= n
+    if !is_marked(i) {
+      count += 1
+    }
+  }
+}
+
+test "the primes below a bound" {
+  assert count_primes(2) == 0
+  assert count_primes(3) == 1
+  assert count_primes(10) == 4
+  assert count_primes(100) == 25
+  assert count_primes(5000) == 172
+}
+
+test "the bits of the sieve" {
+  sieve()
+  assert composite.u8[0] == 0x53                  // 0, 1, 4 and 6 are not prime
+  assert popcnt(composite[0]) == 21               // 32 numbers, 11 of them prime
+  let total: u32 = 0
+  for w in composite {
+    total += popcnt(w)
+  }
+  assert total == 852
+  assert is_marked(4000)
+}

@@ -1,0 +1,2 @@
+import "env" "print" func print(s: []u8)
+export func f() { print('hello') }

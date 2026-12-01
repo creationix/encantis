@@ -1,0 +1,8 @@
+import "./gen.ents" ("tag" func tag(comptime k: (u32) -> u32) -> []u8)
+export func one() -> u32 => 1
+test "lib asks for tag<its own test function>" {
+  func tf(x: u32) -> u32 => x * 2
+  assert tag(tf).len == 40
+  data blob = "lib test data, 20 b."
+  assert blob.len == 20
+}

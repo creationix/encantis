@@ -1,0 +1,36 @@
+// Null-terminated strings, alone and as the framed rows of a table.
+
+data names: *[3][!]u8 = ["ada", "grace", "alan"]
+data greeting: *[!]u8 = "hello"
+
+func clen(z: *[!]u8) -> u32 => z.len
+
+func total_len() -> u32 {
+  let t: u32 = 0
+  for z in names {
+    t += z.len
+  }
+  return t
+}
+
+// The longest name, as a slice made once from its scanned length.
+func longest() -> []u8 {
+  let best: []u8 = ""
+  for z in names {
+    let s: []u8 = (z.ptr, z.len)
+    if s.len > best.len { best = s }
+  }
+  return best
+}
+
+func first_byte(z: *[!]u8) -> u8 => z[0] ?? 0
+
+test "null-terminated strings" {
+  assert clen(greeting) == 5
+  assert clen("hi") == 2
+  assert total_len() == 12
+  assert longest().len == 5
+  assert first_byte(names[2]) == 'a'
+  assert (names[1][4] ?? 0) == 'e'
+  assert first_byte("") == 0
+}

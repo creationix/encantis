@@ -1,0 +1,5 @@
+func Box(comptime T: type) -> type => (v: T, n: u32)
+func id(comptime T: type, x: T) -> T => x
+export func a(b: Box(())) -> u32 => b.n            // accepted
+export func b() -> u32 => Box(())((), 5).n         // 'Box' is a generic type: write Box(T)
+export func c() -> u32 { id((), ())  return 1 }    // generic functions refuse () as a type argument

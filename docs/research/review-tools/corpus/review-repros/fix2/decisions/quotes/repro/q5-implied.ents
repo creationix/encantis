@@ -1,0 +1,9 @@
+// Q5: a literal without mut where a mutable pointer or slice is wanted
+data s: []mut i32 = [20, 8]
+func fill(buf: []mut u8) { buf[0] = 1 }
+export func f() {
+  let buf: []mut u8 = [0:u8; 20]
+  fill([0:u8; 10])
+  fill("hello")
+  buf[0] = 2
+}

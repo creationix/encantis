@@ -1,0 +1,44 @@
+// p11: comptime value parameters.
+// Expected: checks; every assert holds.
+//  - a mut literal in a generic is one buffer per instance, and calls whose
+//    value arguments are the same number share the instance (scratch)
+//  - n is the number written in place: -n with n = -3 is 3; let k = n has the
+//    type let k = 7 or let k = 5000000000 would have
+//  - ~0 for a comptime u8 is 255; a ranged value parameter
+//  - a comptime function argument decides a value parameter
+
+func scratch(comptime n: u32) -> *mut [n]u8 => mut [0:u8; n]
+func neg(comptime n: i32) -> i32 => -n
+
+func width(x: i32) -> u32 => 32
+func width(x: i64) -> u32 => 64
+func kind(comptime n: u64) -> u32 {
+  let k = n
+  return width(k)
+}
+
+func ident8(comptime m: u8) -> u32 => m
+func below(comptime n: u32#65, x: u32) -> bool => x < n
+
+func total3(p: *[3]u8) -> u32 => (p[0] as u32) + p[1] + p[2]
+func run(comptime n: u32, comptime f: (*[n]u8) -> u32, p: *[n]u8) -> u32 => f(p)
+
+data primes = [2:u32, 3, 5]
+
+test "value parameters" {
+  let a = scratch(4)
+  let b = scratch(2 + 2)                // the same instance, so the same buffer
+  a[0] = 9
+  assert b[0] == 9
+  let c = scratch(8)
+  assert c[0] == 0 && c.len == 8
+  assert scratch(sizeof(u64)) as u32 == c as u32
+  assert scratch(primes.len).len == 3
+  assert neg(-3) == 3
+  assert neg(8) == -8
+  assert kind(7) == 32                  // let k = 7 is an i32
+  assert kind(5000000000) == 64         // and this one an i64
+  assert ident8(~0) == 255
+  assert below(64, 63) && !below(64, 64)
+  assert run(total3, "abc") == 294      // n = 3, from total3
+}

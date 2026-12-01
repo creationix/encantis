@@ -1,0 +1,5 @@
+export func f() -> u32 => 1
+test "t" {
+  data marker = "zzzmarker"
+  assert marker.len == 9
+}

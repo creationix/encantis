@@ -1,0 +1,9 @@
+data d1 = [1, zz1]
+global g1: i32 = nope2
+def k3 = nope3
+func f4(x: Nope4) -> i32 => 1
+import "m" "x" func q5(x: Nope5) -> i32
+data d6 = [nope6]
+def k7 = (1 + 2)
+global g8: Nope8 = 1
+func f9() -> Nope9 => 1

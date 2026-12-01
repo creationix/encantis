@@ -1,0 +1,5 @@
+export func f() -> u32 => 7 / 0
+export func g() -> i32 => -7 / 2
+export func h() -> i32 => -7 % 2
+test "t" { assert g() == -3
+ assert h() == -1 }

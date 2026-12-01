@@ -1,0 +1,4 @@
+type Pool = (a: u32, b: u32)
+data p: *mut Pool = mut (1, 2)
+export func f() -> u32 => p.*.a
+test "t" { assert f() == 1 }

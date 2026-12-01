@@ -1,0 +1,4 @@
+export func f(a: u32, a: u32) -> u32 => a
+export func g(x: u32) -> (r: u32, r: u32) {
+  r = x
+}

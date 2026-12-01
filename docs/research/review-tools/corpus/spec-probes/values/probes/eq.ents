@@ -1,0 +1,9 @@
+type P = (x: i32, y: i32)
+func a(p: P, q: P) -> bool => p == q
+func b(s: []u8, t: []u8) -> bool => s == t
+func c(p: *u8, q: *u8) -> bool => p == q && p < q
+func d(p: [*]u8, q: [*]u8) -> bool => p <= q
+func e(p: *[4]u8, q: *[4]u8) -> bool => p == q
+func f(p: *u8) -> bool => p == 0
+func g(s: []u8) -> bool => s.ptr == 0
+func h(p: *u8, q: *u16) -> bool => p == q

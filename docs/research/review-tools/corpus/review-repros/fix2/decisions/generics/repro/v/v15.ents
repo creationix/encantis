@@ -1,0 +1,8 @@
+type Pt = (q: i32, r: i32)
+func size(comptime T: type) -> u32 => sizeof(T)
+func first(comptime T: type, xs: []T) -> T => xs[0] ?? xs.ptr[0]
+export func a() -> u32 => size((f: [4]u8, p: *Pt)) + size((x: (a: u8, b: []u8), y: u8))
+export func b(xs: [](name: []u8, at: Pt)) -> i32 => first((name: []u8, at: Pt), xs).at.q
+test "v15" {
+  assert a() == 4 + 4 + 1 + 8 + 1
+}

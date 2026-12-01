@@ -1,0 +1,18 @@
+test "grp" {
+  import "./lib.ents" "dbl" func dbl(x: u32) -> u32
+  func dbl(x: u32) -> u32 => x
+  test "inner" {
+    let v: u32 = 1
+    func dbl(x: u32) -> u32 => x + v
+    assert v == 1
+  }
+}
+
+test "grp2" {
+  import "./lib.ents" "dbl" func dbl(x: u32) -> u32
+  test "inner" {
+    let v: u32 = 1
+    func dbl(x: u32) -> u32 => x + v
+    assert v == 1
+  }
+}

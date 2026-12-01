@@ -1,0 +1,31 @@
+// p13: null-terminated arrays: where the scan stops, and the ways to read one.
+// Expected: checks; every assert holds.
+
+data name: *[!]u8 = "ada"
+data cut: *[!]u8 = "ab\x00cd"              // the scan stops at the first zero
+data shorts: *[!]u16 = [1, 2, 3]
+data names: *[3][!]u8 = ["ada", "grace", "alan"]
+
+func size(z: *[!]u8) -> u32 => z.len
+func bare(z: [!]u8) -> u32 => z.len          // [!]T is the same type
+func first(p: [*]u16) -> u16 => p[0]
+func total(z: *[!]u8) -> (t: u32) {
+  let s: []u8 = (z.ptr, z.len)
+  for c in s { t += c }
+}
+func second(z: *[!]u8) -> u8 => z[1] ?? 0
+
+test "a framed array ends at its first zero element" {
+  assert name.len == 3
+  assert cut.len == 2
+  assert size("hello") == 5
+  assert bare("hi") == 2
+  assert shorts.len == 3
+  assert first(shorts) == 1
+  assert total(name) == 97 + 100 + 97
+  assert second(name) == 'd'
+  assert second("a") == 0
+  let n: u32 = 0
+  for row in names { n += row.len }
+  assert n == 12
+}

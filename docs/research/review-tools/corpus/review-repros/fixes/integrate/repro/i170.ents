@@ -1,0 +1,7 @@
+func f(c: bool) -> u32 {
+  let t: u32 = 1
+  if c {
+    let t: u32 = 2
+  }
+  return t
+}

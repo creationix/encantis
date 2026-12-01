@@ -1,0 +1,11 @@
+export memory 1
+type RU = (rows: [][2]u16, base: u32)
+type SU = (xs: []u16, base: u32)
+data b: *[2][2]u16 = [[100, 200], [300, 400]]
+data c: *[2]u16 = [5, 6]
+func lenr(r: RU) -> u32 => r.rows.len
+func lens(r: SU) -> u32 => r.xs.len
+export func t1() -> u32 => lenr(RU(b, 0))
+export func t2() -> u32 => lens(SU(c, 0))
+export func t3() -> u32 => lenr(RU(rows: b, base: 0))
+export func t4() -> u32 => lens(SU(xs: c, base: 0))

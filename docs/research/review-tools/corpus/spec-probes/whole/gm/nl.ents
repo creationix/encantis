@@ -1,0 +1,6 @@
+func f() -> u32 => 1
+export func g(x: u32) -> u32 {
+  f()
+  (x)
+  return x
+}

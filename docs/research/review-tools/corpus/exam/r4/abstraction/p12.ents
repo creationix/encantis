@@ -1,0 +1,45 @@
+// p12: generic types: a value parameter the body does not use, arithmetic on
+// value parameters in a length, a type that refers to itself, building and
+// sizing, and a call that must be explicit because no length is n alone.
+// Expect: checks; every assert passes.
+
+func Tagged(comptime n: u32) -> type => (id: u32)
+func Grid(comptime w: u32, comptime h: u32, comptime T: type) -> type => (cols: u32, cells: [w * h]T)
+func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
+func List(comptime T: type) -> type => (head: T, next: ?*List(T))
+
+func id4(t: Tagged(4)) -> u32 => t.id
+func swapped(comptime A: type, comptime B: type, p: Pair(A, B)) -> Pair(B, A) => (p.second, p.first)
+
+// w and h appear only in w * h, so they cannot be inferred: callers write them.
+func cell(comptime w: u32, comptime h: u32, comptime T: type, g: *Grid(w, h, T), i: u32#(w * h)) -> T => g.cells[i]
+
+func length(comptime T: type, l: *List(T)) -> u32 {
+  let n: u32 = 1
+  let at = l
+  loop {
+    if let next = at.next {
+      n += 1
+      at = next
+    } else {
+      return n
+    }
+  }
+}
+
+type G = Grid(2, 3, u16)
+data board: G = mut (2, [1, 2, 3, 4, 5, 6])
+data tail: List(u8) = (9, 0)
+data head: List(u8) = (8, tail)
+
+test "generic types are their bodies" {
+  let t: Tagged(5) = (id: 7)
+  assert id4(t) == 7                        // Tagged(4) and Tagged(5) are one type
+  assert sizeof(G) == 16                    // 4 + 6 * 2
+  assert sizeof(Pair(u8, u64)) == 9
+  let p = swapped(Pair(u8, u64)(1, 2))
+  assert p.first == 2 && p.second == 1
+  assert cell(2, 3, u16, board, 5) == 6     // a u32#6 index, proven
+  assert board.cells.len == 6
+  assert length(head) == 2
+}

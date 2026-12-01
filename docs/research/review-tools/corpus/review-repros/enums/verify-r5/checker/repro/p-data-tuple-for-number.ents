@@ -1,0 +1,9 @@
+// Data whose declared type is a number or a bool, given a tuple: 3.2 says the
+// value is checked against the type written, as any value is; these are
+// accepted, and the module lays out the tuple's numbers and reads x1 as a u32.
+data x1: u32 = (1, 2)
+data x3: bool = (1, 2)
+data x6: f32 = (1.5, 2)
+export memory 1
+export func f() -> u32 => x1.*
+export func g() -> f32 => x6.*

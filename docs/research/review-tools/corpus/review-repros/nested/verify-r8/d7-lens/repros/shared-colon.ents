@@ -1,0 +1,18 @@
+import "env" (
+  "a:b" func(a: i32)
+  "a:b" func(a: i64)
+)
+import "env" (
+  "f:u32" func(a: i32)
+  "f:u32" func(a: i64)
+)
+import "env" (
+  ":" func(a: i32)
+  ":" func(a: i64)
+)
+test "t" {
+  import "env" "a:b" func(a: f32)
+  import "env" "f:u32" func(a: f32)
+  import "env" ":" func(a: f32)
+  assert true
+}

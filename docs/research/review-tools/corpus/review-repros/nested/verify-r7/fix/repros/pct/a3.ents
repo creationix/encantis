@@ -1,0 +1,9 @@
+import "env" ("x.y" func(a: f32) "x.y" func(a: f32))
+test "t" {
+  test "in" {
+    import "env" "x.y" func(a: i32)
+    assert true
+  }
+  import "env" "x.y" func(a: i64)
+  assert true
+}

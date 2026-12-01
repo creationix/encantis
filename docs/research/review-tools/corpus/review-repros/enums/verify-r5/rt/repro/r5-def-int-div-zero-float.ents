@@ -1,0 +1,11 @@
+def m: f64 = 1 / 0
+export "m" func pm() -> f64 => m
+
+// the same quotient, accepted as infinity everywhere else at d199c02
+global g: f64 = 1 / 0
+data x: *[1]f64 = [1 / 0]
+def h: f64 = 7 / 2
+export "g" func pg() -> f64 => g
+export "x0" func px0() -> f64 => x[0]
+export "c" func pc() -> f64 => 1 / 0
+export "h" func ph() -> f64 => h

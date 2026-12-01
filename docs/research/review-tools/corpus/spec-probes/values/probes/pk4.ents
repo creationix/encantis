@@ -1,0 +1,5 @@
+data pk: *[2x3]u8 = [[1, 2, 3], [4, 5, 6]]
+data pv: [2x3]u8 = [[1, 2, 3], [4, 5, 6]]
+export func b() -> u8 => pk[1][2]
+export func d() -> u8 => pv[1][2]
+export func e(i: u32#2, j: u32#3) -> u8 => pv[i][j]

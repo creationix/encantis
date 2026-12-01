@@ -1,0 +1,9 @@
+func area(w: u32, h: u32) -> u32 => w * 10 + h
+export func f() -> u32 => area(h: 3, w: 2)
+test "named arguments are positional" {
+  assert area(h: 3, w: 2) == 23
+}
+test "a named argument can name the receiver's parameter" {
+  let a: u32 = 2
+  assert a.area(w: 3) == 23
+}

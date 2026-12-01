@@ -1,0 +1,95 @@
+// A hash table from byte strings to u32, open addressing with linear probing
+// over a fixed array of entries in data memory.
+// Probes: a struct with an optional slice field, a mask with a constant
+// expression of defs giving a ranged index, &table[i] proven to a plain
+// *mut Entry, if let on a field through a pointer, returning &e.value as an
+// optional const pointer, comparing an optional slice field with 0, a typed
+// let laying out a slice of strings.
+
+type Entry = (key: ?[]u8, value: u32)
+
+def slots = 16
+
+data table: *mut [slots]Entry = mut [(0, 0); slots]
+
+func hash(k: []u8) -> (h: u32) {
+  h = 0x811c9dc5
+  for b in k {
+    h = (h ^ b) * 0x01000193
+  }
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, x in a {
+    return false when x != (b[i] ?? 0)
+  }
+  return true
+}
+
+// Sets key's value; false when the table is full and key is not in it.
+export func put(key: []u8, value: u32) -> bool {
+  let h = hash(key)
+  for step in slots {
+    let e = &table[(h + step) & (slots - 1)]
+    if let k = e.key {
+      if same(k, key) {
+        e.value = value
+        return true
+      }
+    } else {
+      e.* = Entry(key, value)
+      return true
+    }
+  }
+  return false
+}
+
+// A pointer to key's value, or none.
+export func get(key: []u8) -> ?*u32 {
+  let h = hash(key)
+  for step in slots {
+    let e = &table[(h + step) & (slots - 1)]
+    if let k = e.key {
+      return &e.value when same(k, key)
+    } else {
+      return 0
+    }
+  }
+  return 0
+}
+
+export func size() -> (n: u32) {
+  for e in table {
+    if e.key != 0 {
+      n += 1
+    }
+  }
+}
+
+test "put and get" {
+  assert put("one", 1)
+  assert put("two", 2)
+  assert put("three", 3)
+  assert put("two", 22)
+  assert size() == 3
+  assert (get("two") ?? &0).* == 22
+  assert get("four") == 0
+  if let v = get("one") {
+    assert v.* == 1
+  } else {
+    assert false
+  }
+}
+
+test "the table fills up" {
+  let names: [][]u8 = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"]
+  for name in names {
+    assert put(name, name.len)
+  }
+  assert size() == 16
+  assert !put("zz", 0)
+  assert put("a", 5)
+  assert (get("a") ?? &0).* == 5
+  assert get("zz") == 0
+}

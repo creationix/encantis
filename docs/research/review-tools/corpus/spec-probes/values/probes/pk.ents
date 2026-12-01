@@ -1,0 +1,3 @@
+export func e(w: [2x3]u8) -> u32 => w.len
+export func f(w: [!]u8) -> u32 => w.len
+export func g(w: [2x3]u8) -> u8 => w[1][2]

@@ -1,0 +1,15 @@
+// main.ents
+import "./stats" (
+  "count" func count_of(s: []u8, c: u8) -> u32
+  "calls" global calls: u32
+)
+
+export func lines(text: []u8) -> u32 => count_of(text, '\n') + 1
+export func reset() { calls = 0 }
+
+test "lines" {
+  assert lines("a\nb\nc") == 3
+  assert calls == 1
+  reset()
+  assert calls == 0
+}

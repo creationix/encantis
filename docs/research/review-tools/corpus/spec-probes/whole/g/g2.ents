@@ -1,0 +1,26 @@
+func divmod(a: i32, b: i32) -> (quotient: i32, remainder: i32) {
+  return (a / b, a % b)
+}
+func at(xs: []T, comptime T: type, i: u32) -> T => xs.ptr[i]
+func sum(comptime n: u32, xs: *[n]u32) -> (s: u32) {
+  for x in xs { s += x }
+}
+type BinaryOp = (i32, i32) -> i32
+type Mapper = i32 -> i32
+type Curried = i32 -> i32 -> i32
+type Buffer = [1024]u8
+type BytePtr = *u8
+global counter: i32
+global greeting = "Hello"
+def next = 'a' + 1
+def enabled = true
+def pi = 3.14159:f64
+test "t" {
+  let (quotient: q, remainder:) = divmod(17, 5)
+  assert q == 3 && remainder == 2
+  let s: []u8 = "ab"
+  assert at(s, 1) == 98
+  assert at(s, u8, 1) == 98
+  data xs = [1:u32, 2, 3]
+  assert sum(xs) == 6
+}

@@ -1,0 +1,9 @@
+type Pt = (x: i32, y: i32)
+global g: i32 = 0
+
+export func f() -> i32 {
+  let p = Pt(1, 2)
+  set p = Pt(3, 4)
+  set g = 5
+  return p.x + g
+}

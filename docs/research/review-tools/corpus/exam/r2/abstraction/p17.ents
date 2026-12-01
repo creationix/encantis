@@ -1,0 +1,20 @@
+// p17: what a source import writes is checked against nothing (uses p15_lib.ents).
+// "what the other module exports under the name is what is imported, with its
+// own signature, and the importing module is checked against that."
+// Expected: checks; every assert holds. tally is called with no argument and
+// gives a u32, as exported, though the import writes (x: u32) -> u64; bucket
+// takes its n though the import leaves it out.
+
+import "./p15_lib" (
+  "count" func tally(x: u32) -> u64
+  "bucket" func bucket(comptime K: type, k: K) -> u32
+)
+
+export func twice() -> u32 => tally() + tally()
+
+test "the export's own signature is the one used" {
+  assert twice() == 3
+  let n: u32 = tally()
+  assert n == 3
+  assert bucket(3:u32, 1000) == 987
+}

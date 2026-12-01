@@ -1,0 +1,132 @@
+// Loops: assigning the counter, a negative count, the count evaluated once,
+// a write to a later element, an element loop's index assigned, loop and
+// break, nested continue/break, a count past i32, names free after a loop,
+// a let without a value keeping its last value.
+
+data cells = mut [1:u32, 2, 3, 4, 5]
+data nums = [1:u32, 2, 3]
+
+func early(n: u32) -> u32 {
+  let passes: u32 = 0
+  for i in n {
+    passes += 1
+    if i == 2 {
+      i = n - 1
+    }
+  }
+  return passes
+}
+
+func none(n: i32) -> u32 {
+  let k: u32 = 0
+  for i in n {
+    k += 1
+  }
+  return k
+}
+
+func once(n: u32) -> u32 {
+  let k: u32 = 0
+  let m = n
+  for i in m {
+    m = 0
+    k += 1
+  }
+  return k
+}
+
+func walk() -> u32 {
+  let t: u32 = 0
+  for i, x in cells {
+    if i == 0 {
+      cells[4] = 100
+    }
+    t += x
+  }
+  return t
+}
+
+func skip-index() -> u32 {
+  let t: u32 = 0
+  for i, x in nums {
+    t += i
+    if i == 0 {
+      i = 10
+    }
+  }
+  return t
+}
+
+func digits(n: u32) -> u32 {
+  let c: u32 = 0
+  loop {
+    c += 1
+    n /= 10
+    break when n == 0
+  }
+  return c
+}
+
+func nested() -> u32 {
+  let hits: u32 = 0
+  for i in 3 {
+    for j in 3 {
+      continue when j == 1
+      break when j == 2
+      hits += 1
+    }
+  }
+  return hits
+}
+
+func big() -> u32 {
+  let last: u32 = 0
+  for i in 3000000000 {
+    last = i
+    break when i == 5
+  }
+  return last
+}
+
+func reuse() -> u32 {
+  let t: u32 = 0
+  for v in 2 {
+    t += v
+  }
+  for v in nums {
+    t += v
+  }
+  let v: u32 = 1000
+  return t + v
+}
+
+func stale(n: u32) -> u32 {
+  let total: u32 = 0
+  for i in n {
+    let seen: u32
+    seen += 2
+    total += seen
+  }
+  return total
+}
+
+test "counting loops" {
+  assert early(10) == 3
+  assert early(2) == 2
+  assert none(-5) == 0
+  assert none(4) == 4
+  assert once(3) == 3
+  assert big() == 5
+  assert stale(3) == 12
+}
+
+test "element loops" {
+  assert skip-index() == 23
+  assert reuse() == 1007
+  assert walk() == 110
+}
+
+test "loop, break and continue" {
+  assert digits(0) == 1 && digits(12345) == 5
+  assert nested() == 3
+}

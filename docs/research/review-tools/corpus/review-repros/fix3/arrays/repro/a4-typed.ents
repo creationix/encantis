@@ -1,0 +1,57 @@
+data three = [4:i32, 5, 6]
+data pair = [1:i32, 2]
+
+func empty(c: bool, xs: []i32) -> u32 {
+  let ys: []i32 = if c { xs } else { [] }
+  return ys.len
+}
+func listed(c: bool, xs: []i32) -> i32 {
+  let ys: []i32 = if c { xs } else { [7, 8] }
+  return (ys[1] ?? 0) + ys.len as i32 * 100
+}
+func first(c: bool, xs: []i32) -> u32 {
+  let ys: []i32 = if c { [] } else { xs }
+  return ys.len
+}
+func many(k: u32, xs: []i32) -> u32 {
+  let ys: []i32 = match k {
+    0 => xs
+    1 => [9]
+    _ => [0; 4]
+  }
+  return ys.len
+}
+func elifs(k: u32, xs: []i32) -> u32 {
+  let ys: []i32 = if k == 0 { xs } elif k == 1 { [1, 2, 3, 4, 5] } else { [] }
+  return ys.len
+}
+func ptr(c: bool) -> i32 {
+  let p: *[2]i32 = if c { pair } else { [7, 8] }
+  return p[1]
+}
+func iflet(i: u32, xss: [][]i32) -> u32 {
+  let ys: []i32 = if let x = xss[i] { x } else { [3, 3] }
+  return ys.len
+}
+func mutable(c: bool, xs: []mut i32) -> u32 {
+  let ys: []mut i32 = if c { xs } else { mut [1, 2, 3] }
+  if let p = &ys[0] { p.* = 5 }
+  return ys.len
+}
+
+test "a literal branch takes the type of the typed one" {
+  assert empty(true, three) == 3
+  assert empty(false, three) == 0
+  assert listed(true, three) == 305
+  assert listed(false, three) == 208
+  assert first(false, three) == 3
+  assert first(true, three) == 0
+  assert many(0, three) == 3
+  assert many(1, three) == 1
+  assert many(2, three) == 4
+  assert elifs(1, three) == 5
+  assert elifs(2, three) == 0
+  assert ptr(true) == 2
+  assert ptr(false) == 8
+  assert mutable(false, mut [0]) == 3
+}

@@ -1,0 +1,9 @@
+// (a, 2) and (b, 3) disagree (u32 against i32): `ok` is an error. With a
+// refused element first, nothing is said of them (xs with -true, ys with
+// Nope, which main refuses as well).
+func f(a: u32, b: i32) -> u32 {
+  let ok = [(a, 2), (b, 3)]
+  let xs = [(-true, 1), (a, 2), (b, 3)]
+  let ys = [(Nope, 1), (a, 2), (b, 3)]
+  return 0
+}

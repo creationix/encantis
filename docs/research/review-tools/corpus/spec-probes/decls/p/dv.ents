@@ -1,0 +1,17 @@
+type P = (x: u32, y: u64)
+def gt = 3 > 2
+def both = gt && true
+def sh = 1 << 10
+def sz = sizeof(P)
+def fl = 1.5 * 2
+def ng = -sh
+def m = max(3, 4)
+test "t" {
+  assert gt
+  assert both
+  assert sh == 1024
+  assert sz == 12
+  assert fl == 3.0
+  assert ng == -1024
+  assert m == 4
+}

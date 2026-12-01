@@ -1,0 +1,14 @@
+func a(x: u8) -> u8 => x + 10
+func b(x: i8) -> i8 => x + 1
+func c(x: u16, y: u16) -> u16 => x * y
+func d(x: i16) -> i32 => x * 2
+func e(x: u32) -> u32 => x - 1
+func f(x: i8) -> i8 => -x
+test "wrap" {
+  assert a(250) == 4
+  assert b(127) == -128
+  assert c(256, 256) == 0
+  assert e(0) == 4294967295
+  assert f(-128) == -128
+  assert d(-30000) == -60000
+}

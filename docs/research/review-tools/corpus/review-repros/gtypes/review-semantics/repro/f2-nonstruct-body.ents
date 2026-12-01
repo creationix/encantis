@@ -1,0 +1,13 @@
+// A generic type whose body is a pointer, slice, many-pointer, array or optional pointer.
+func Ref(comptime T: type) -> type => *mut T
+func Sl(comptime T: type) -> type => []T
+func Many(comptime T: type) -> type => [*]T
+func Opt(comptime T: type) -> type => ?*T
+
+export func deref(r: Ref(u32)) -> u32 => r.*
+export func len(s: Sl(u16)) -> u32 => s.len
+export func at(p: Many(u16)) -> u16 => p[1]
+export func opt(o: Opt(u32)) -> u32 {
+  if let p = o { return 1 }
+  return 0
+}

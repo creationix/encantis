@@ -1,0 +1,2 @@
+func nest(comptime T: type, x: T) -> u32 => nest((x, x))
+export func f() -> u32 => nest(1:u8)

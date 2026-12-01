@@ -1,0 +1,5 @@
+func twice(comptime T: type, comptime f: (T) -> T, x: T) -> T => f(f(x))
+func g1(x: i32) -> i32 => twice(abs, x)
+func g2(x: i32) -> i32 => x.twice(abs)
+func g3(x: i32) -> i32 => twice(i32, abs, x)
+func g4(x: i32) -> i32 => x.twice(i32, abs)

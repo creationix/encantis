@@ -1,0 +1,6 @@
+global n: u32 = 9
+func inc(x: u32) -> u32 => x + 1
+func f(comptime n: u32) -> u32 => n
+func g(comptime inc: u32) -> u32 => inc
+export func a() -> u32 => f(3) + g(4)
+test "t" { assert a() == 7 }

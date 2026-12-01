@@ -1,0 +1,23 @@
+data buf = mut [0:u8; 16]
+data text = "hello"
+func count(msg: []u8) -> u32 => msg.len
+func fill(dst: []mut u8, v: u8) {
+  for i in dst.len {
+    if let p = &dst[i] { p.* = v }
+  }
+}
+func a() {
+  count(buf)
+  fill(buf, 1)
+  count("hello")
+  fill(text, 1)
+  fill("hello", 1)
+  fill(mut "hello", 1)
+}
+func w(p: *u8) { p.* = 1 }
+func w2(p: *[4]u8) { p[0] = 1 }
+func w3(s: []u8) { if let q = &s[0] { q.* = 1 } }
+func w4(p: [*]u8) { p[0] = 1 }
+func co(p: *mut u8) -> *u8 => p
+func co2(p: *u8) -> *mut u8 => p
+func co3(p: *mut u8) -> u8 => p.*

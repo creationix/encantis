@@ -1,0 +1,5 @@
+import "env" "a\"b" func ab(x: u32)
+export func m() -> u32 {
+  ab(1)
+  return 1
+}

@@ -1,0 +1,82 @@
+// UTF-8 decoding over a []u8: each codepoint, and where the input stops being UTF-8.
+// Expected: checks; every test passes.
+
+// The six low bits of the continuation byte at i; ok is false past the end
+// or for a byte that continues nothing.
+func cont(s: []u8, i: u32) -> (bits: u32, ok: bool) {
+  if let b = s[i] {
+    if b & 0xC0 == 0x80 {
+      bits = b & 0x3F
+      ok = true
+    }
+  }
+}
+
+// The codepoint that starts at i and its length in bytes; a length of 0
+// where the bytes there are no well-formed UTF-8 (cut short, overlong,
+// a surrogate, past U+10FFFF) or i is past the end.
+export func decode(s: []u8, i: u32) -> (cp: u32, size: u32) {
+  return (0, 0) when i >= s.len
+  let lead: u32 = s[i] ?? 0
+  return (lead, 1) when lead < 0x80
+  let n: u32 = if lead & 0xE0 == 0xC0 { 2 } elif lead & 0xF0 == 0xE0 { 3 } elif lead & 0xF8 == 0xF0 { 4 } else { 0 }
+  return (0, 0) when n == 0
+  let v: u32 = lead & (0x7F >> n)
+  for k in n - 1 {
+    let (bits:, ok:) = cont(s, i + 1 + k)
+    return (0, 0) when !ok
+    v = v << 6 | bits
+  }
+  let least: u32 = match n { 2 => 0x80, 3 => 0x800, _ => 0x10000 }
+  return (0, 0) when v < least || v > 0x10FFFF
+  return (0, 0) when v >= 0xD800 && v <= 0xDFFF
+  return (v, n)
+}
+
+// Calls visit with each codepoint of s, in order; gives the index of the
+// first byte that is no UTF-8, or s.len.
+func each(comptime visit: (u32) -> (), s: []u8) -> u32 {
+  let i: u32 = 0
+  while i < s.len {
+    let (cp:, size:) = decode(s, i)
+    return i when size == 0
+    visit(cp)
+    i += size
+  }
+  return s.len
+}
+
+global seen: u32 = 0
+global total: u32 = 0
+
+func note(cp: u32) {
+  seen += 1
+  total += cp
+}
+
+test "codepoints of one to four bytes" {
+  assert decode("A", 0).cp == 65
+  let (cp:, size:) = decode("\u{e9}", 0)
+  assert cp == 0xE9 && size == 2
+  assert decode("\u{20AC}", 0).cp == 0x20AC
+  assert decode("\u{1F600}", 0).size == 4
+  assert decode("\u{10FFFF}", 0).cp == 0x10FFFF
+  assert decode("ab", 2).size == 0              // past the end
+}
+
+test "malformed input has no codepoint" {
+  assert decode(x"80", 0).size == 0             // a continuation byte first
+  assert decode(x"C080", 0).size == 0           // an overlong NUL
+  assert decode(x"E282", 0).size == 0           // cut short
+  assert decode(x"EDA080", 0).size == 0         // a surrogate, U+D800
+  assert decode(x"F4908080", 0).size == 0       // U+110000
+  assert decode(x"FF", 0).size == 0
+}
+
+test "each visits every codepoint, up to the first bad byte" {
+  assert each(note, "h\u{e9}\u{20AC}\u{1F600}") == 10
+  assert seen == 4
+  assert total == 104 + 0xE9 + 0x20AC + 0x1F600
+  assert "ok\xFFno".each(note) == 2             // the method form: s is the receiver
+  assert seen == 6
+}

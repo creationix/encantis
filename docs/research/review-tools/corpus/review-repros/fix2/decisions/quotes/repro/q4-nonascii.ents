@@ -1,0 +1,4 @@
+export func e() -> u8 { let c: u8 = 'é'
+ return c }
+export func a() -> u8 { let c: u8 = 'ā'
+ return c }

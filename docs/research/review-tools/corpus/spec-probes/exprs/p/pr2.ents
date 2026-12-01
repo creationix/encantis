@@ -1,0 +1,1 @@
+func a(x: u32, y: u32, z: u32) -> bool => x < y < z

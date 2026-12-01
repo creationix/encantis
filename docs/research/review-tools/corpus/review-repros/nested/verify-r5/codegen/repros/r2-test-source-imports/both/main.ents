@@ -1,0 +1,9 @@
+test "a test above the imports, which imports b" {
+  import "./b" "addr_b" func addr_b() -> u32
+  assert addr_b() == 16
+  assert addr_a() == 8
+}
+import "./a" "addr_a" func addr_a() -> u32
+import "./b" "addr_b" func addr_b() -> u32
+export func where_a() -> u32 => addr_a()
+export func where_b() -> u32 => addr_b()

@@ -1,0 +1,42 @@
+// p02: a deferred `if` that assigns a named result. Does the function give
+// back the named result as it is before or after the deferred code runs?
+// The reference says a `return` computes its value first and the value is
+// returned unchanged, and that a trailing expression is stored in the named
+// results before deferred expressions run; it does not say when the named
+// results are read at a fall-off end or at a bare `return`.
+// Expected: checks; asserts as commented (several are guesses).
+
+func fall-off() -> (n: u32) {
+  defer if n == 5 { n = 100 }
+  n = 5
+}
+
+func with-value() -> (n: u32) {
+  defer if n == 5 { n = 100 }
+  return 5
+}
+
+func bare() -> (n: u32) {
+  defer if n == 5 { n = 100 }
+  n = 5
+  return
+}
+
+func trailing() -> (n: u32) {
+  defer if n == 5 { n = 100 }
+  5
+}
+
+func unnamed() -> u32 {
+  let n: u32 = 5
+  defer if n == 5 { n = 100 }
+  return n
+}
+
+test "defer and named results" {
+  assert unnamed() == 5          // the value is computed before the defer runs
+  assert with-value() == 5       // "the value is returned unchanged"
+  assert fall-off() == 100       // guess: results read after the defer at the end
+  assert trailing() == 100       // guess: stored, then the defer, then read
+  assert bare() == 5             // guess: a bare return's value is read before the defer
+}

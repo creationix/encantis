@@ -1,0 +1,6 @@
+export func f(x: u32) -> u8 => x.u8
+export func h(x: u32) -> f32 => x.f32
+export func k(x: f64) -> u32 => x.u32
+test "t" {
+  assert f(300) == 44
+}

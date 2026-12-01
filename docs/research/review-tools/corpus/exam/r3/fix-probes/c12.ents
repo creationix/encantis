@@ -1,0 +1,18 @@
+data xs: *[4]u32 = [5, 6, 7, 8]
+func f(i: u32, c: bool) -> u32 {
+  if let v = xs[i] {
+    if c { let w = v + 10 }
+    return w
+  }
+  return 1
+}
+func g(i: u32) -> u32 {
+  if let v = xs[i] { let w: u32 = 3 }
+  let w: u32 = 5
+  return w
+}
+func h(c: bool) -> u32 {
+  if c { let w = 1 } else { let w2: u32 = 2 }
+  return w2
+}
+test "t" { assert f(0, true) == 15  assert f(0, false) == 0  assert g(0) == 5  assert h(false) == 2 }

@@ -1,0 +1,6 @@
+func f(x: u32) -> u32 => x + 1
+export func m() -> u32 => f(1)
+test "a" {
+  assert f(1) == 2
+  import "env" "f" func f(x: u8) -> i32
+}

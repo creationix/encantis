@@ -1,0 +1,4 @@
+export func f() -> u32 {
+  let x: u32 = 5 /* a /* nested */ b */
+  return x
+}

@@ -1,0 +1,13 @@
+export func add(a: i32, b: i32) -> i32 => a + b
+export "hash_u32" func hash(k: u32) -> u32 => k * 3
+export "hash_u64" func hash(k: u64) -> u32 => (k as u32) * 5
+export global counter: u32 = 0
+export func bump() -> u32 {
+  counter += 1
+  return counter
+}
+export func twice(comptime T: type, x: T) -> T => x + x
+export func Pair(comptime A: type, comptime B: type) -> type => (a: A, b: B)
+data table = [1:u8, 2, 3]
+export func third() -> u8 => table[2]
+func unused() -> i32 => 7

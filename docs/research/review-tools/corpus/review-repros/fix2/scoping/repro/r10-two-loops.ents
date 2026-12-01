@@ -1,0 +1,7 @@
+func f() -> u32 {
+  let t: u32 = 0
+  for i in 3 { t += i }
+  for i in 4 { t += i * 10 }
+  return t
+}
+test "two loops over i" { assert f() == 63 }

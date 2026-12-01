@@ -1,0 +1,56 @@
+// p20: declarations and scopes the checker must refuse, and the order of the
+// passes: the errors of defs, globals and data come before those of function
+// bodies, even of a body written above them.
+// Expected errors, in this order:
+//   def a:   unknown identifier 'b'   (perhaps followed by: def value must be a compile-time constant)
+//   def c:   def cannot contain array/string literals — use 'data c = ...' instead
+//            def value must be a compile-time constant
+//   def d:   def value must be a compile-time constant
+//   def e:   def value must be a compile-time constant
+//   def f:   def value must be a compile-time constant
+//   global g: global initializer must be a compile-time constant
+//   global m: cannot assign int(256) to u8
+//   data xs: data 'xs' is laid out at compile time: its values must be constants
+//   early:   'x' is already declared in this scope
+//   loops:   'n' is already declared: a loop variable cannot reuse the name of a parameter
+//            'i' is already declared: a loop variable cannot reuse the name of a loop variable in scope
+//            'd2' is already declared in this scope
+//            cannot assign int(20) to u32#10
+//            unknown identifier 'i'
+//   local-names: 'early' is already declared in this scope
+//                'b' is already declared in this scope
+
+func early() -> u32 {
+  let x: u32 = 1
+  let x: u32 = 2
+  return x
+}
+
+def a = b + 1
+def b = 2
+def c = (1 + 2)
+def d = 122 as u32
+def e = 3 > 2
+def f = 1 / 0
+global h: u32 = 1
+global g: u32 = h
+global m: u8 = 255 + 1
+data xs = [1, early()]
+
+func loops(n: u32, ys: []u32, zs: []u32) -> u32 {
+  for n in 3 { }
+  for i in 2 {
+    for i in 2 { }
+  }
+  for y in ys { let d2 = y }
+  for z in zs { let d2 = z }
+  for j in 10 { j = 20 }
+  let after = i
+  return 0
+}
+
+func local-names() -> u32 {
+  let early = 1
+  let b = 2
+  return 0
+}

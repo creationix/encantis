@@ -1,0 +1,35 @@
+func total(n: u32) -> (s: u32) {
+  for i in n { s += i }
+}
+func fresh() -> u32 {
+  let y: u32
+  return y
+}
+func lastseen(n: u32) -> u32 {
+  let out: u32 = 0
+  for i in n {
+    let x: u32
+    x += 7
+    out = x
+  }
+  return out
+}
+func ptr0() -> bool {
+  let p: ?*u32
+  return p == 0
+}
+func sl() -> u32 {
+  let s: []u8
+  return s.len
+}
+func pair() -> (a: u32, b: f64) { }
+test "t" {
+  assert total(4) == 6
+  assert fresh() == 0
+  assert lastseen(3) == 21
+  assert ptr0()
+  assert sl() == 0
+  let (a:, b:) = pair()
+  assert a == 0
+  assert b == 0.0
+}

@@ -1,0 +1,2 @@
+import "env" "x" func lx i32
+export func f() { lx(3) }

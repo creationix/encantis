@@ -1,0 +1,77 @@
+import "env" "log" func log(msg: []u8)
+
+import "wasi_snapshot_preview1" (
+  "fd_write" func fd_write(fd: i32, iovs: [][]u8, nwritten: *mut u32) -> i32
+  "fd_read" func fd_read(fd: i32, iovs: [][]mut u8, nread: *mut u32) -> i32
+)
+
+import "env" "memory_offset" global offset: i32
+
+export func add(a: i32, b: i32) -> i32 => a + b
+export "_start" func main() { }
+export global counter: i32 = 0
+export "mem" memory 8 256
+
+func double(x: i32) -> i32 => x * 2
+func divmod(a: i32, b: i32) -> (quotient: i32, remainder: i32) {
+  quotient = a / b
+  remainder = a % b
+}
+func get_pi() -> f64 => 3.14159
+func reset() { }
+func negate i32 -> i32 => 0
+inline func square(x: f32) -> f32 => x * x
+
+func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func at(xs: []T, comptime T: type, i: u32) -> T => xs.ptr[i]
+func sum(comptime n: u32, xs: *[n]u32) -> (s: u32) {
+  for x in xs { s += x }
+}
+func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) { }
+
+func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
+func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
+func Ring(comptime n: u32, comptime T: type) -> type => (head: u32#n, items: *mut [n]T)
+
+type Point = (x: f64, y: f64)
+type Pair2 = (i32, i32)
+type BinaryOp = (i32, i32) -> i32
+type BytePtr = *u8
+type Buffer = [1024]u8
+type Canvas = host
+
+enum Shape {
+  Empty,
+  Circle(r: f64),
+  Rect(w: f64, h: f64)
+}
+
+def pi = 3.14159:f64
+def max-size: u32 = 1024
+def enabled = true
+def next = 'a' + 1
+
+data greeting = "Hello, world!"
+data table = [1:u64, 2, 3, 4]
+data buf = mut [0:u8; 1024]
+data names: [][]u8 = ["Ada", "Grace"]
+
+global counter2: i32
+global limit: u32 = 100
+global origin = 0:u32
+global name: []u8 = "default"
+
+test "parsing" {
+  def limit = 10
+  func twice(x: u32) -> u32 => x * 2
+
+  test "small numbers" {
+    assert twice(3) == 6
+  }
+  test "the limit" {
+    assert twice(limit) == 20
+  }
+}
+test "sizes" {
+  assert greeting.len == 13
+}

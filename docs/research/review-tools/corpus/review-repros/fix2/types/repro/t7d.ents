@@ -1,0 +1,18 @@
+data room = mut [0:u8; 64]
+type H = (s: []u8, n: u32)
+func take(s: []u8) -> u32 => s.len
+func r1() -> []u8 { return (room as [*]u8) }
+func r2() -> []u8 => (room as [*]u8)
+func r3(c: bool) -> []u8 => if c { (room as [*]u8) } else { room }
+func r4() -> H => H((room as [*]u8), 1)
+func r5() -> H => (s: (room as [*]u8), n: 1)
+func r6() -> u32 => (room as [*]u8).take()
+func r7() -> u32 => take((((room as [*]u8))))
+global g: []u8 = (room as [*]u8)
+func r8() -> u32 {
+  let s: []u8 = room
+  s = (room as [*]u8)
+  return s.len
+}
+func r9() -> u32 => match 1 { 0 => take((room as [*]u8)), _ => 0 }
+func r10() -> []u8 => ((room as [*]u8), 3)

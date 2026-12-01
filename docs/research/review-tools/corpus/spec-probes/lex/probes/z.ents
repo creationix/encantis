@@ -1,0 +1,4 @@
+data a = mut [0:u8; 1024]
+data b = [1:u8, 0, 0, 0]
+data c = [0:u8, 0, 7, 0]
+export func f() -> u8 => c[2]

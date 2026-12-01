@@ -1,0 +1,3 @@
+type Pt = (x: i32, y: i32)
+export func mid(a: Pt, b: Pt) -> Pt => Pt((a.x + b.x) / 2, (a.y + b.y) / 2)
+export global origin: Pt = (0, 0)

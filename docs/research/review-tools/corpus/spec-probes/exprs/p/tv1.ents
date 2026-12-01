@@ -1,0 +1,19 @@
+data bytes = mut [1:u8, 2, 3, 4, 5, 6, 7, 8]
+type P = (a: u32, b: u32)
+data ps = mut [P(1, 2)]
+func word(i: u32) -> u32 => bytes.u32[i]
+func setw(i: u32, v: u32) { bytes.u32[i] = v }
+func sl(s: []u8) -> u16 => s.u16[1]
+func mp(p: [*]u8) -> u8 => p.u8[3]
+func one(p: *u32) -> u8 => p.u8[1]
+func st(p: *P) -> u32 => p.u32[1]
+func view(p: *[8]u8) -> [*]u32 => p.u32
+func f64v(p: *[8]u8) -> f64 => p.f64[0]
+test "t" {
+  assert word(1) == 0x08070605
+  setw(0, 0x0A0B0C0D)
+  assert bytes[0] == 0x0D
+  assert sl(bytes) == 0x0A0B
+  assert mp(bytes) == 0x0A
+  assert st(&ps[0]) == 2
+}

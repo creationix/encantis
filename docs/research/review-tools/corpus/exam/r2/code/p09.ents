@@ -1,0 +1,15 @@
+// Ranges that are refused.
+// Expected: refused, one error per function.
+
+data four = [1, 2, 3, 4]
+data name: *[!]u8 = "ada"
+
+func f1() -> u32 => four[3..1].len
+func f2() -> u32 => four[0..5].len
+func f3(p: [*]u8) -> []u8 => p[2..]
+func f4(dst: []mut u8, src: []u8) { dst[..] = src }
+func f5(dst: []mut u8, n: u32) { dst[..n] = 0 }
+func f6() -> u32 => name[1..].len
+func f7(s: []u8) -> u32 => s[1..].len
+func f8(i: u32#6) -> u32 => four[..i].len
+func f9(dst: *mut [4]u8, src: *[3]u8) { dst[0..4] = src }

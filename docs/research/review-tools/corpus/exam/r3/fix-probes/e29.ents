@@ -1,0 +1,8 @@
+func body1() -> u32 => nope_body
+func m2(comptime f: ([]u8) -> u32, comptime k: []u8) -> u32 => 1
+func Box(comptime T: type) -> type => (v: Nope, w: T)
+func q(x: Nope2) -> u32 => 1
+func dup(x: u32) -> u32 => x
+func dup(comptime T: type, x: T) -> T => x
+export "z" func z1() -> u32 => 1
+export "z" func z2() -> u32 => 2

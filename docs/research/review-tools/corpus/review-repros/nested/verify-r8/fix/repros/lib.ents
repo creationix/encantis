@@ -1,0 +1,2 @@
+export func dbl(x: u32) -> u32 => x * 2
+export func half(x: f64) -> f64 => x / 2.0

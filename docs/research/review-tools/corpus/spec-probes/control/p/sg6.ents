@@ -1,0 +1,2 @@
+func double i32 -> i32 => 2
+export func f() -> i32 => double(5)

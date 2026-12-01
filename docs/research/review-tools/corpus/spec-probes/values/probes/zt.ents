@@ -1,0 +1,11 @@
+type Rgb = (r: u8, g: u8, b: u8)
+data z: *[!]u8 = "abc"
+data pk: *[2x3]u8 = [[1, 2, 3], [4, 5, 6]]
+func cnt(s: []u8) -> u32 => s.len
+func a() -> u32 => cnt(z)
+func b(w: [!]u8) -> u32 => cnt(w)
+func c() -> u32 => cnt(pk)
+func d(w: *[!]Rgb) -> u32 => w.len
+func e(w: [2x3]u8) -> u32 => cnt(w)
+func f() -> u32 => cnt((z.ptr, z.len))
+func g(w: [!]u8) -> u8 => w[0] ?? 0

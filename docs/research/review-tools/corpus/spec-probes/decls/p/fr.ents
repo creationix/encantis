@@ -1,0 +1,6 @@
+data name: *[!]u8 = "hi"
+data view: []u8 = "hello"
+test "t" {
+  assert view.len == 5
+  if let c = name[1] { assert c == 105 }
+}

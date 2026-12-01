@@ -1,0 +1,7 @@
+// *[2x3]i32 .len: reference 2.5 says N (comptime)
+export memory 1
+data m: *[2x3]i32 = [[7, 1, 2], [3, 4, 5]]
+export func f() -> u32 => m.len
+export func g() -> bool => m.len == 2
+export func h() -> bool => m.len == 6
+//> [f(), g(), h()].join(' ') = 2 1 0

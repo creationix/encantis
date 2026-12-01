@@ -1,0 +1,9 @@
+export func f() -> u32 => 1
+test "own" {
+  def size = 9
+  assert size == 9
+}
+test "other" {
+  let size: u32 = 3
+  assert size == 3
+}

@@ -1,0 +1,2 @@
+export func f() -> u32 { let x = "hi"
+ return x.len }

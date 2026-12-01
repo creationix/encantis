@@ -1,0 +1,56 @@
+// p14: generic types are aliases with parameters: two with one body are one
+// type, a value parameter the body does not use makes no difference, a body
+// that is an optional pointer (made optional with no ?Box(...) syntax), a
+// length that is arithmetic on n (so n is written at the call), a list that
+// refers to itself, and constructors of applied generic types.
+// Expected: checks; the test passes.
+
+func Cell(comptime T: type) -> type => (v: T)
+func Slot(comptime T: type) -> type => (v: T)
+func Tag(comptime n: u32) -> type => (id: u32)
+func Grid(comptime n: u32, comptime T: type) -> type => (rows: u32, cells: *[n * n]T)
+func Opt(comptime T: type) -> type => ?*T
+func List(comptime T: type) -> type => (head: T, next: ?*List(T))
+func Pair(comptime A: type, comptime B: type) -> type => (a: A, b: B)
+
+type MaybeU32 = Opt(u32)
+type C8 = Cell(u8)
+
+func get(p: *Cell(u32)) -> u32 => p.v
+func id-of(t: Tag(4)) -> u32 => t.id
+func read(o: MaybeU32) -> u32 => if let p = o { p.* } else { 0 }
+func corner(comptime n: u32, comptime T: type, g: *Grid(n, T)) -> T => g.cells[n * n - 1]
+func length(comptime T: type, l: *List(T)) -> u32 {
+  let n: u32 = 1
+  let at = l
+  loop {
+    if let nx = at.next {
+      at = nx
+      n += 1
+    } else {
+      return n
+    }
+  }
+}
+
+data c32: Cell(u32) = (v: 41)
+data spots = [1:u8, 2, 3, 4, 5, 6, 7, 8, 9]
+data g3: Grid(3, u8) = (3, spots)
+data tail: List(u16) = (3, 0)
+data mid: List(u16) = (2, tail)
+data head: List(u16) = (1, mid)
+data box = mut 5:u32
+
+test "a generic type is its body" {
+  let s: *Slot(u32) = c32              // Cell(u32) and Slot(u32) are one type
+  assert get(s) == 41
+  assert id-of(Tag(5)(9)) == 9         // Tag(5) is Tag(4)
+  assert read(box) == 5
+  assert read(0) == 0
+  assert corner(3, u8, g3) == 9        // [n * n] decides nothing: n written
+  assert length(head) == 3
+  let p = Pair(C8, u16)((v: 7), 300)
+  assert p.a.v == 7 && p.b == 300
+  assert sizeof(Pair(C8, u16)) == 3
+  assert sizeof(Grid(3, u8)) == 8
+}

@@ -1,0 +1,76 @@
+type Point = (x: f64, y: f64)
+func divmod(a: i32, b: i32) -> (q: i32, r: i32) => (a / b, a % b)
+func get_pair() -> (i32, i32) => (1, 2)
+func nested() -> ((i32, i32), i32) => ((1, 2), 3)
+func use(x: u32) {}
+func clamp(x: i32, lo: i32, hi: i32) -> i32 => if x < lo => lo elif x > hi => hi else => x
+
+data mem = mut [0:u8; 64]
+data names: [][]u8 = ["Ada", "Grace"]
+
+func scale(p: Point, k: f64) -> Point => Point(p.x * k, p.y * k)
+
+export func f(i: u32, c: bool, done: bool, skip: bool, maybe: ?*u32, point: Point) -> u32 {
+  let x = 42
+  let y: i32 = 100
+  let ptr: *u8
+  let (a, b) = (10, 20)
+  let q, r = divmod(17, 5)
+  let (x: px, y: py) = point
+  let (x: xx, y: pos_y) = point
+  set (a, b) = (b, a)
+  set q, r = divmod(18, 5)
+  let count: u32 = 0
+  count += 1
+  let bits: u32 = 0
+  bits &= 0xFF
+  let value: u32 = 1
+  value <<<= 13
+  let p = Point(1.0, 2.0)
+  p.x = 1.0
+  let total: u32 = 0
+  for i2 in 10 { total += i2 }
+  let items: []u32 = [1, 2]
+  for item in items { use(item) }
+  for j, item in items { }
+  let n = 0
+  while n < 10 {
+    n += 1
+  }
+  loop {
+    break when done
+  }
+  let (aa, bb) = get_pair()
+  let ((a1, b1), c1) = nested()
+  let s: []u8 = "hello"
+  let w = s[2..5] ?? ""
+  let w2 = s[..i] ?? ""
+  let w3 = s[i..] ?? ""
+  let w4 = s[..]
+  let e = s[i] ?? 0
+  let pu = mem.u32
+  let k = xs_val(i)
+  let sign = if x > 0 { 1 } elif x < 0 { -1 } else { 0 }
+  let sign2 = if x > 0 => 1 elif x < 0 => -1 else => 0
+  let nn = if let pp = maybe { pp.* } else { 0 }
+  let word: []u8 = match n {
+    0 => "zero"
+    1 => "one"
+    2, 3, 4 => "a few"
+    _ => "many"
+  }
+  let sz = sizeof(u64)
+  let end = sizeof data
+  let pt = (x:, y:)
+  let pt2: Point = (x: 1.0, y: 2.0)
+  let pt3 = Point(y: 2.0, x: 1.0)
+  let pt4 = p.scale(2.0)
+  let arr = [0:u8; 16]
+  let cast1 = 42:i32
+  let cast2 = value as u32
+  let cast3 = ptr as *u8
+  let cast4 = u32(y)
+  return 0 when x == 0
+  return total
+}
+func xs_val(i: u32) -> u32 => (&[1:u32, 2])[i] ?? 0

@@ -1,0 +1,95 @@
+// UTF-8: decoding the codepoint at the start of a byte slice, counting
+// codepoints, and encoding one into a 4-byte buffer.
+// Probes: clz on a widened, inverted byte; a constant shifted by a typed
+// count; named results filled by a tuple literal with a narrower element;
+// by-name destructuring of part of a call's results; codepoint literals
+// beside u32 values; escapes in strings; match on a u32 with codepoints.
+
+def bad = 0xFFFD
+
+// The number of leading one bits of a byte.
+func ones(b: u8) -> u32 => clz(~(b as u32) << 24)
+
+// The codepoint at the start of s and its size in bytes: (bad, 1) for a
+// malformed sequence, (0, 0) for an empty s.
+export func decode(s: []u8) -> (cp: u32, size: u32) {
+  let lead = s[0] ?? 0
+  return (0, 0) when s.len == 0
+  let n = ones(lead)
+  return (lead, 1) when n == 0
+  return (bad, 1) when n == 1 || n > 4
+  cp = (lead as u32) & (0x7F >> n)
+  for k in n - 1 {
+    let c = s[k + 1] ?? 0
+    return (bad, 1) when c & 0xC0 != 0x80
+    cp = cp << 6 | (c & 0x3F)
+  }
+  size = n
+}
+
+// The number of codepoints in s, each malformed byte counted as one.
+export func count(s: []u8) -> (n: u32) {
+  let rest = s
+  while rest.len > 0 {
+    let (size:) = decode(rest)
+    n += 1
+    rest = rest[size..] ?? ""
+  }
+}
+
+func is_space(cp: u32) -> bool => match cp {
+  ' ', '\t', '\n', '\r', 0xA0, 0x3000 => true
+  _ => false
+}
+
+// Writes cp into out as UTF-8; the bytes written.
+export func encode(cp: u32, out: *mut [4]u8) -> u32 {
+  if cp < 0x80 {
+    out[0] = cp as u8
+    return 1
+  } elif cp < 0x800 {
+    out[0] = (0xC0 | cp >> 6) as u8
+    out[1] = (0x80 | cp & 0x3F) as u8
+    return 2
+  } elif cp < 0x10000 {
+    out[0] = (0xE0 | cp >> 12) as u8
+    out[1] = (0x80 | cp >> 6 & 0x3F) as u8
+    out[2] = (0x80 | cp & 0x3F) as u8
+    return 3
+  }
+  out[0] = (0xF0 | cp >> 18) as u8
+  out[1] = (0x80 | cp >> 12 & 0x3F) as u8
+  out[2] = (0x80 | cp >> 6 & 0x3F) as u8
+  out[3] = (0x80 | cp & 0x3F) as u8
+  return 4
+}
+
+data cell = mut [0:u8; 4]
+
+test "decoding one codepoint" {
+  let a = decode("A")
+  assert a.cp == 65 && a.size == 1
+  let e = decode("é")
+  assert e.cp == 'é' && e.size == 2
+  let (cp:, size:) = decode("\u{1F600}!")
+  assert cp == 0x1F600 && size == 4
+  assert decode("").size == 0
+  assert decode("\xFF").cp == bad
+  assert decode("\xC3A").cp == bad          // the second byte is no continuation
+  assert decode("\x80").size == 1
+  assert ones(0xF0) == 4
+}
+
+test "counting and encoding" {
+  assert count("héllo") == 5
+  assert count("日本") == 2
+  assert count("a\xFFb") == 3
+  assert count("") == 0
+  assert encode('€', cell) == 3
+  assert cell[0] == 0xE2 && cell[1] == 0x82 && cell[2] == 0xAC
+  assert decode(cell[0..3]).cp == '€'
+  assert encode(0x1F600, cell) == 4
+  assert decode(cell).cp == 0x1F600
+  assert is_space(decode("\u{3000}").cp)
+  assert !is_space('x')
+}

@@ -1,0 +1,13 @@
+enum Q { A }
+enum Q { B }
+func idf(comptime n: u32) -> u32 => n
+func Buf(comptime n: u32) -> type => (items: [n]u8)
+global g: [B]u8
+data dd: *[B]u8 = [1, 2]
+export func f1() -> u32 => idf(B)
+export func f2(r: Buf(B), p: *[B]u8) -> u32 => 0
+export func f3() -> u32 {
+  let xs = [0:u8; B]
+  let t: u32 = B
+  return 0
+}

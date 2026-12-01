@@ -1,0 +1,11 @@
+import "../../../../compiler-fixes/lib/stack" (
+  "mark" func mark() -> u32
+  "alloc" func alloc(n: u32) -> u32
+)
+
+export func wraps() -> u32 {
+  let base = mark()
+  alloc(16)
+  return alloc(0xFFFFFFF0) - base
+}
+export func top_after() -> u32 => mark()

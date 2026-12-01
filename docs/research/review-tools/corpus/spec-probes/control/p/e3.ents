@@ -1,0 +1,4 @@
+func flush() {}
+func f(dirty: bool) {
+  defer flush() when dirty
+}

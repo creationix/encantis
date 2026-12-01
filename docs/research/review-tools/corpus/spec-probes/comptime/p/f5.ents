@@ -1,0 +1,3 @@
+func each(comptime visit: (u32) -> u32, k: u32) -> u32 => visit(k)
+func add(x: u32) { }
+export func a() -> u32 => each(add, 4)

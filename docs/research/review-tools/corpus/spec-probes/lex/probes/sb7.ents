@@ -1,0 +1,7 @@
+data xs = [1:u32, 2, 3]
+export func f() -> u32 {
+  let y = xs
+  [1]
+  return y
+}
+test "t" { assert f() == 2 }

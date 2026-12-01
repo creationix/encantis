@@ -1,0 +1,7 @@
+func f() -> u32 {
+  let t: u32 = 0
+  for c in 3 { t += c }
+  let c: u32 = 40
+  return t + c
+}
+test "let c after for c" { assert f() == 43 }

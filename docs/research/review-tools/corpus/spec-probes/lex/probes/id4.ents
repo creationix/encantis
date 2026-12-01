@@ -1,0 +1,4 @@
+export func f() -> i32 {
+  let enum = 1
+  return 1
+}

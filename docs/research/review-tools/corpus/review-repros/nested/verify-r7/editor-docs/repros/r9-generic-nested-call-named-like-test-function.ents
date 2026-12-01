@@ -1,0 +1,9 @@
+func wrap(comptime T: type, x: T) -> T {
+  func helper(a: T) -> T => a
+  return helper(x)
+}
+export func one() -> u32 => wrap(1:u32)
+test "t" {
+  func helper(a: u32) -> u32 => a + 1
+  assert wrap(3:u32) == 3 && helper(1) == 2
+}

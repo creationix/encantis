@@ -1,0 +1,12 @@
+func hash(k: u32) -> u32 => k
+func hash(k: u64) -> u32 => 1
+import "env" "log" func log(x: u32)
+test "declares names it cannot" {
+  func hash(k: f64) -> f64 => k
+  import "env" "warn" func log(x: f32, y: f32)
+  assert hash(1.0) == 1.0
+}
+export func m() -> u32 {
+  log(1)
+  return hash(2:u32)
+}

@@ -1,0 +1,22 @@
+type Buf = (bytes: []mut u8, n: u32)
+data s: []mut i32 = [20, 8]
+data t: *mut [2][2]i32 = [[1, 2], [1, 2]]
+data tm: *mut [2][2]i32 = mut [[1, 2], [1, 2]]
+data q: *[2][]mut u8 = ["ab", "ab"]
+data qm: *[2][]mut u8 = [mut "ab", "ab"]
+data r: [][]mut u8 = [[1, 2], [1, 2]]
+data rr: [][]mut u8 = [[0:u8; 2]; 3]
+data rm: [][]mut u8 = mut [[0:u8; 2]; 3]
+data str: []mut u8 = "hi"
+data bufs: *[1]Buf = [([0:u8; 4], 0)]
+func fill(buf: []mut u8) { buf[0] = 1 }
+export func f() {
+  let buf: []mut u8 = [0:u8; 20]
+  fill([0:u8; 10])
+  fill("hello")
+  fill(mut "hello")
+  let b: Buf = ([0:u8; 4], 0)
+  let c = Buf(mut [0:u8; 4], 0)
+  let p: *mut [2]i32 = [20, 8]
+  buf[0] = 2
+}

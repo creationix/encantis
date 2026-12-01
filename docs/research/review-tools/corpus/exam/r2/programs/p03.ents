@@ -1,0 +1,92 @@
+// Singly linked lists of i32 whose nodes come from a fixed pool in data memory.
+// Probes: a self-referential struct through ?*mut, the address of an element
+// of an array field in place taken with a run-time index (if let), optional
+// pointers widened and narrowed between mut and const, recursion through
+// if let as a value, in-place reversal.
+
+type Node = (value: i32, next: ?*mut Node)
+type Pool = (used: u32, nodes: [32]Node)
+
+data pool: Pool = mut (0, [(0, 0); 32])
+
+// A new node holding v in front of list, or none when the pool is used up.
+func cons(v: i32, list: ?*mut Node) -> ?*mut Node {
+  if let n = &pool.nodes[pool.used] {
+    n.* = Node(v, list)
+    pool.used += 1
+    return n
+  }
+  return 0
+}
+
+func length(list: ?*Node) -> (n: u32) {
+  let at = list
+  loop {
+    if let node = at {
+      n += 1
+      at = node.next
+    } else {
+      return
+    }
+  }
+}
+
+func sum(list: ?*Node) -> i32 => if let n = list { n.value + sum(n.next) } else { 0 }
+
+// Reverses the list in place and returns its new head.
+func reverse(list: ?*mut Node) -> ?*mut Node {
+  let done: ?*mut Node = 0
+  let at = list
+  loop {
+    if let n = at {
+      let rest = n.next
+      n.next = done
+      done = n
+      at = rest
+    } else {
+      return done
+    }
+  }
+}
+
+func nth(list: ?*Node, i: u32) -> ?*Node {
+  let at = list
+  for k in i {
+    if let n = at {
+      at = n.next
+    } else {
+      return 0
+    }
+  }
+  return at
+}
+
+func value-at(list: ?*Node, i: u32) -> i32 => if let n = nth(list, i) { n.value } else { -1 }
+
+test "a list built from the pool" {
+  let l = cons(3, cons(2, cons(1, 0)))
+  assert length(l) == 3
+  assert sum(l) == 6
+  assert value-at(l, 0) == 3
+  let r = reverse(l)
+  assert value-at(r, 0) == 1
+  assert value-at(r, 2) == 3
+  assert value-at(r, 3) == -1
+  assert length(l) == 1                // l is the old head, now the tail
+  assert length(0) == 0
+  assert pool.used == 3
+}
+
+test "the pool runs out" {
+  let last: ?*mut Node = 0
+  for i in 40 {
+    let n = cons(i as i32, last)
+    if n != 0 {
+      last = n
+    }
+  }
+  assert pool.used == 32
+  assert length(last) == 29
+  assert value-at(last, 0) == 28
+  assert cons(99, 0) == 0
+}

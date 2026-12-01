@@ -1,0 +1,7 @@
+func lo8(comptime k: u32) -> i8 {
+  let x: i8 = -k
+  return x
+}
+func lo32(comptime k: u64, y: i32) -> i32 => y + -k
+export func a() -> i8 => lo8(128)
+export func b(y: i32) -> i32 => lo32(2147483648, y)

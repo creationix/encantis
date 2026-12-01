@@ -1,0 +1,10 @@
+data xs = [1:i32, 2, 3, 4]
+func mp(i: i32) -> i32 => (xs as [*]i32 + 4)[i]
+func sl(s: []i32, i: i32) -> i32 => s[i] ?? -9
+func i8i(i: i8) -> i32 => xs[i] ?? -9
+test "negative index" {
+  assert mp(-1) == 1
+  assert sl(xs, -1) == -9
+  assert i8i(-1) == -9
+  assert i8i(3) == 4
+}

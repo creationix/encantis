@@ -1,0 +1,2 @@
+func label(x: f64) -> u32 => match x { 0.0 => 0, 1.5 => 1, _ => 3 }
+test "t" { assert label(-0.0) == 0  assert label(0.0 / 0.0) == 3  assert label(1.5) == 1 }

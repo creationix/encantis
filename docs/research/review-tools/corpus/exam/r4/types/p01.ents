@@ -1,0 +1,41 @@
+// p01: untyped constants, defs and .len take the type of each place they are used.
+// Expected: checks; every assert holds.
+
+def big = 3000000000
+def page = 64 * 1024
+def neg = -1
+
+data four = [1:u32, 2, 3, 4]
+
+func width(x: i32) -> u32 => 32
+func width(x: i64) -> u32 => 64
+
+func get-u32() -> u32 => big
+func get-f64() -> f64 => big
+func get-u64() -> u64 => page * page             // 2^32, each step a u64
+func get-i8() -> i8 => neg
+func wrapped() -> u32 => (0 - 1) / 4              // checked as 4, computed as a u32
+func h() -> f32 => 16777216 + 1.0                 // an f32 sum: 16777217 rounds to 2^24
+func typed-wrap() -> u32 => 200:u8 + 100          // a u8 addition that wraps, then widened
+func sized() -> u32 => sizeof(u8) - 2             // sizeof is a typed u32: it wraps
+func w(b: u8, n: i64) -> u64 => b << n            // a 64-bit count: a u64 shift
+
+test "a constant is a value of the type it meets" {
+  assert get-u32() == 3000000000
+  assert get-f64() == 3000000000.0
+  assert get-u64() == 4294967296
+  assert get-i8() == -1
+  assert wrapped() == 1073741823
+  assert h() == 16777216.0
+  assert typed-wrap() == 44
+  assert sized() == 4294967295
+  assert w(1, 40) == 0x10000000000
+  let n = four.len                                // nothing types it: an i32
+  assert width(n) == 32
+  let t = (3000000000, 1)                         // an (i64, i32)
+  assert width(t.0) == 64 && width(t.1) == 32
+  assert width(big) == 64                         // only the i64 one takes it
+  let half: f64 = 7 / 2
+  assert half == 3.5
+  assert 7 / 2 == 3
+}

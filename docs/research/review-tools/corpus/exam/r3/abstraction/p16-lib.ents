@@ -1,0 +1,30 @@
+// p16-lib: the library p16 and p17 import: a generic that calls hash, a
+// generic type and a generic over it, an exported global, and a function
+// exported under another name.
+// Expected: checks on its own; its test passes.
+
+export global uses: u32 = 0
+
+func hash(k: u32) -> u32 => k * 3
+
+export func Bag(comptime T: type) -> type => (items: *mut [4]T, n: u32)
+
+export func bucket(comptime K: type, k: K, n: u32) -> u32 {
+  uses += 1
+  return hash(k) % n
+}
+
+export func put(comptime T: type, b: *mut Bag(T), x: T) -> bool {
+  let i = b.n
+  return false when i >= 4
+  b.items[i] = x
+  b.n = i + 1
+  return true
+}
+
+export "tally" func count-uses() -> u32 => uses
+
+test "the library on its own" {
+  assert bucket(5:u32, 7) == 1
+  assert count-uses() == 1
+}

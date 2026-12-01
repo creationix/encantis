@@ -1,0 +1,9 @@
+// h and k are globals (run-time values); h's type did not resolve. A global's
+// initializer, data and a def take constants only, and "never another global"
+// (reference 3.3): neither h nor k is one, whatever its type.
+global h: Nope = 1
+global k: u32 = 2
+global g: u32 = h
+data d = [h, 1]
+def j = h
+global g2: u32 = (-true) + k

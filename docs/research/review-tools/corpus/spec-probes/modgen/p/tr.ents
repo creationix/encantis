@@ -1,0 +1,4 @@
+import "env" "get" func get() -> u8
+import "env" "b" global b: bool
+export func f() -> u32 => get()
+export func g() -> bool => b

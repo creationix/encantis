@@ -1,0 +1,11 @@
+import "env" "log" func log(x: i32)
+func own() {}
+export func f(log: i32) -> i32 => log
+export func g() -> i32 {
+ let log = 1
+ return log
+}
+export func h() -> i32 {
+ let own = 1
+ return own
+}

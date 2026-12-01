@@ -1,0 +1,32 @@
+def small = 300
+def k = 1024
+def neg = -5
+def half = 2.5
+def yes = true
+def ch = 'a'
+def next = 'a' + 1
+def sum = k + 1
+def mask = 0xFF:u32
+def page: u32 = 64 * 1024
+def tiny: u8 = 200
+def s1 = sizeof(u64)
+
+export func a() -> u16 => small
+export func b() -> u64 => k
+export func c() -> i32 => neg
+export func d() -> f32 => half
+export func e() -> bool => yes
+export func f() -> u8 => next
+export func g() -> u32 => sum + mask + page + s1
+export func h() -> u8 => tiny
+
+test "t" {
+  assert a() == 300
+  assert b() == 1024
+  assert c() == -5
+  assert d() == 2.5
+  assert e()
+  assert f() == 98
+  assert g() == 1025 + 255 + 65536 + 8
+  assert h() == 200
+}

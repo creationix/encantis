@@ -1,0 +1,7 @@
+test "t" {
+  assert 200:u8 + 100 == 44
+  assert 100:i8 + 100 == -56
+  assert -128:i8 / -1 == -128
+  let x: u8 = 200
+  assert x + 100 == 44
+}

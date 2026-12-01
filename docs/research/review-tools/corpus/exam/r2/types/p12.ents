@@ -1,0 +1,32 @@
+// p12 -- expected: refused. Structs and tuples that are not one another.
+// Expected errors, in this order:
+//   cannot assign Point to Swapped        (same names, other order; may add the
+//                                          "only a literal gives fields by name" note)
+//   cannot convert Point to Wide implicitly: convert its fields
+//   cannot assign (i32, i32) to Point
+//   cannot assign Point to (i32, i32)
+//   Point expects 2 fields, got 1: no value for y
+//   field 'z' not found in Point, whose fields are x and y
+//   invalid tuple index
+//   no field 'x' on type **Point
+//   '!=' cannot be applied to Point and Point
+// h and n are fine.
+
+type Point = (x: i32, y: i32)
+type Swapped = (y: i32, x: i32)
+type Wide = (x: i64, y: i64)
+
+func a(p: Point) -> Swapped => p
+func b(p: Point) -> Wide => p
+func c(t: (i32, i32)) -> Point => t
+func d(p: Point) -> (i32, i32) => p
+func e() -> Point => Point(1)
+func f() -> Point => (x: 1, y: 2, z: 3)
+func g(p: Point) -> i32 => p.2
+func h(p: *Point) -> i32 => p.*.x + p.x
+func k(pp: **Point) -> i32 => pp.x
+func m(p: Point) -> bool => p != p
+func n() -> Wide {
+  let p = Point(1, 2)
+  return (p.x, p.y)                        // a literal: each element widens
+}

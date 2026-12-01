@@ -1,0 +1,37 @@
+// p11: if and match values the checker refuses.
+// Expected errors, in this order:
+//   a: (guess) cannot assign int(300) to u8       (the untyped branch takes the u8 of the other;
+//      if it falls back to i32 instead, the error is cannot assign i32 to u8 at the return)
+//   b: branches have different types: i8 and u8 (cast one explicitly)
+//   c: function 'c' can reach its end without returning a value
+//   d: function 'd' can reach its end without returning a value   (a match with no _ arm)
+//   e: cannot assign () to u32                    (an if with elif but no else has no value)
+//   f: condition must be bool, not ?*u32
+
+func a(flag: bool) -> u8 {
+  let v = if flag { 200:u8 } else { 300 }
+  return v
+}
+
+func b(k: u32) -> i32 {
+  let v = match k { 0 => 1:u8, _ => -1:i8 }
+  return v
+}
+
+func c(flag: bool) -> u32 {
+  if flag { 1 } else { 2 }
+}
+
+func d(on: bool) -> u32 {
+  match on {
+    true => { return 1 }
+    false => { return 0 }
+  }
+}
+
+func e(flag: bool, n: u32) -> u32 {
+  let v = if flag { n } elif n > 3 { 4 }
+  return v
+}
+
+func f(p: ?*u32) -> u32 => if p { 1 } else { 0 }

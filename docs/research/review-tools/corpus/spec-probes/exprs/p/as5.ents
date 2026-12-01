@@ -1,0 +1,2 @@
+data c = mut [1:u32, 2]
+func f(p: *mut u32) { p.u32 = 5 }

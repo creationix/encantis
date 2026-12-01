@@ -1,0 +1,6 @@
+func f() -> i32 => 1
+
+export func g() -> u32 {
+  let n: u32 = f
+  return n
+}

@@ -1,0 +1,4 @@
+func g() {}
+func f(c: bool) {
+  defer g() when c
+}

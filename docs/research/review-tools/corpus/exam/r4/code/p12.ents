@@ -1,0 +1,146 @@
+// p12: loops, counts, break and continue.
+// Expected: checks; every assert holds.
+
+data cells = mut [1:u32, 2, 3]
+global asks: u32 = 0
+
+func span(lo: i32, hi: i32) -> u32 {
+  let passes: u32 = 0
+  for k in hi - lo {                 // a negative i32 count runs no pass
+    passes += 1
+  }
+  return passes
+}
+
+func negative() -> u32 {
+  let passes: u32 = 0
+  for i in -3 {
+    passes += 1
+  }
+  return passes
+}
+
+func limit() -> u32 {
+  asks += 1
+  return 3
+}
+
+func count-once() -> u32 {
+  let t: u32 = 0
+  for i in limit() {                 // the count is evaluated once
+    t += 1
+  }
+  return t * 10 + asks
+}
+
+func once(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n {
+    n += 1                           // changes nothing about the passes
+    t += 1
+  }
+  return t * 100 + n
+}
+
+func last-pass(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n {
+    t += 1
+    if i == 1 { i = n - 1 }          // makes this pass the last
+  }
+  return t
+}
+
+func wrap-around(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n {
+    t += 1
+    if t == 2 { i = 0xFFFFFFFF }     // the step wraps it to 0
+    break when t >= 5
+  }
+  return t
+}
+
+func later() -> u32 {
+  let t: u32 = 0
+  for x in cells {
+    t += x
+    cells[2] = 10                    // read when the loop gets there
+  }
+  return t
+}
+
+func index-jump(s: []u8) -> u32 {
+  let last: u32 = 0
+  for i, c in s {
+    if i == 1 { i = 10 }             // the index counts on from 10
+    last = i
+  }
+  return last
+}
+
+func evens-up-to(n: u32) -> u32 {
+  let i: u32 = 0
+  let t: u32 = 0
+  while i < n {
+    i += 1
+    continue when i % 2 != 0         // the condition is tested again
+    t += i
+  }
+  return t
+}
+
+func inner-break() -> u32 {
+  loop {
+    for i in 3 {
+      break                          // leaves the for only
+    }
+    return 7
+  }
+}
+
+func string-loop() -> u32 {
+  let t: u32 = 0
+  for c in "abc" {                   // a string is a *[3]u8
+    t += c
+  }
+  return t
+}
+
+func literal-loop() -> (t: i32) {
+  for x in &[4, 5, 6] {
+    t += x
+  }
+}
+
+func big-count() -> u32 {
+  let t: u32 = 0
+  for i in 3000000000 {
+    t += 1
+    break when t == 3
+  }
+  return t
+}
+
+test "counts" {
+  assert span(2, 5) == 3
+  assert span(5, 2) == 0
+  assert negative() == 0
+  assert count-once() == 31
+  assert once(3) == 306
+  assert big-count() == 3
+}
+
+test "assigning a loop's variables" {
+  assert last-pass(5) == 2
+  assert wrap-around(3) == 5
+  assert index-jump("abcd") == 12
+}
+
+test "elements, while, loop" {
+  assert later() == 13
+  assert evens-up-to(6) == 12
+  assert inner-break() == 7
+  assert string-loop() == 294
+  assert literal-loop() == 15
+}

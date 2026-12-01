@@ -1,0 +1,83 @@
+// Probe p16: floats. Newton's square root beside the builtin, literals that
+// take f32 or f64 from what they meet, a u8 sum that wraps before it is
+// widened, casts that truncate and keep low bits, negative zero, NaN, the
+// rounding builtins, and a match on floats.
+
+func newton(x: f64) -> f64 {
+  if x <= 0.0 { return 0.0 }
+  let g = x
+  for i in 40 {
+    g = (g + x / g) * 0.5
+  }
+  return g
+}
+
+func half32(x: f32) -> f32 => x * 0.5                 // 0.5 is an f32 beside an f32
+func mean(a: u8, b: u8) -> f32 => (a as u16 + b) * 0.5:f32
+func wrapped_mean(a: u8, b: u8) -> f32 => (a + b) * 0.5:f32
+func halves(n: i32) -> f64 => n * 0.5                 // an f64 product: n widens
+func cut(x: f64) -> u8 => x as u8
+func whole(x: f64) -> i32 => x as i32
+func big(x: f64) -> u32 => x as u32
+func near(x: i64) -> f32 => x as f32
+
+func label(x: f64) -> u32 => match x {
+  0.0 => 0
+  0.5 => 1
+  1.0 => 2
+  _ => 3
+}
+
+test "newton agrees with the builtin" {
+  assert abs(newton(2.0) - sqrt(2.0)) < 1.0e-15
+  assert abs(newton(1.0e10) - 100000.0) < 1.0e-9
+  assert newton(-4.0) == 0.0
+  assert 2.25.sqrt() == 1.5
+}
+
+test "literals take the float type they meet" {
+  assert half32(3.0) == 1.5
+  let third: f32 = 1.0 / 3
+  assert third as f64 != 1.0 / 3.0
+  assert (0.1:f32) as f64 != 0.1
+  assert halves(5) == 2.5
+  let one: f64 = 1
+  assert one == 1.0
+}
+
+test "an operator works in its operands' type" {
+  assert mean(200, 100) == 150.0
+  assert wrapped_mean(200, 100) == 22.0
+}
+
+test "casts truncate toward zero and keep low bits" {
+  assert cut(300.0) == 44
+  assert cut(-0.5) == 0
+  assert whole(-3.7) == -3
+  assert big(3000000000.0) == 3000000000
+  assert near(16777217) == 16777216.0
+  assert (1.0e300 as f32) > 3.0e38
+}
+
+test "zeros, NaN and rounding" {
+  let z = -0.0
+  assert z == 0.0
+  assert 1.0 / z < 0.0
+  assert copysign(1.0, z) == -1.0
+  assert 1.0 / abs(z) > 0.0
+  assert 1.0 / min(0.0, -0.0) < 0.0
+  let nan = 0.0 / 0.0
+  assert nan != nan
+  assert !(nan < 1.0) && !(nan >= 1.0)
+  assert max(nan, 1.0) != max(nan, 1.0)
+  assert nearest(2.5) == 2.0 && nearest(-2.5) == -2.0 && nearest(3.5) == 4.0
+  assert floor(-3.5) == -4.0 && ceil(-3.5) == -3.0 && trunc(-3.5) == -3.0
+  assert sqrt(-1.0) != sqrt(-1.0)
+}
+
+test "a match on floats compares with ==" {
+  assert label(0.5) == 1
+  assert label(1.0) == 2
+  assert label(-0.0) == 0
+  assert label(0.0 / 0.0) == 3
+}

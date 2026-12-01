@@ -1,0 +1,9 @@
+import "./lib" "where_lib" func where_lib() -> u32
+data mine = "abcd"
+export func where_mine() -> u32 => mine as u32
+test "a test that imports a module of its own" {
+  import "./w" "wlen" func wlen() -> u32
+  assert wlen() == 33
+  assert where_lib() == 8
+  assert where_mine() == 11
+}

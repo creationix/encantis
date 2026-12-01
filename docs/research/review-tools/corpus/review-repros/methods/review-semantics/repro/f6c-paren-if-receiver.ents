@@ -1,0 +1,4 @@
+// h(if k > 0 { b } else { 300 }) compiles; the method spelling needs parentheses, and they lose the expected type.
+func h(x: u32) -> u32 => x
+export func plain(k: u32, b: u8) -> u32 => h(if k > 0 { b } else { 300 })
+export func method(k: u32, b: u8) -> u32 => (if k > 0 { b } else { 300 }).h()

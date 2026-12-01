@@ -1,0 +1,20 @@
+data three = [1, 2, 3]
+data four = [4, 5, 6, 7]
+data rows: *[2][]i32 = [[1, 2], [3, 4, 5]]
+type Holder = (s: []u8, n: u32)
+func total(xs: []i32) -> i32 {
+  let t = 0
+  for x in xs { t += x }
+  return t
+}
+func lens() -> u32 {
+  let both = [three, four]
+  return both[0].len + both[1].len
+}
+func hold(t: (s: *[3]u8, n: u32)) -> Holder => Holder(t.s, t.n)
+test "slices of their own lengths" {
+  assert lens() == 7
+  assert total(three) == 6
+  assert rows[1].len == 3
+  assert hold(("abc", 3)).s.len == 3
+}

@@ -1,0 +1,2 @@
+def max-size = 1024              // inferred i32
+def max-len: u32 = 1024          // explicit u32

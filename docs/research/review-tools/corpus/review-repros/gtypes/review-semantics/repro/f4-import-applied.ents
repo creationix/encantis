@@ -1,0 +1,4 @@
+import "env" "draw" func draw(p: Pair(u8, u32), n: u32) -> u32
+import "env" "make" func make(n: u32) -> Pair(u8, u32)
+func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
+export func go() -> u32 => draw(Pair(u8, u32)(1, 2), 3) + make(4).second

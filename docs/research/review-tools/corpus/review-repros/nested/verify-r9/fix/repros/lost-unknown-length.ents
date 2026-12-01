@@ -1,0 +1,10 @@
+// A test's function refused a global's name, with an unknown name in a
+// length of its signature: the body check says it (44d4d51), keepOwn's
+// resolution must not take it back for good.
+global f: u32 = 0
+export func get() -> u32 => f
+
+test "t" {
+  func f(b: *[nope]u8) -> u32 => 1
+  assert 1 == 1
+}

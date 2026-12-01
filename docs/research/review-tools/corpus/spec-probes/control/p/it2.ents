@@ -1,0 +1,10 @@
+func a(z: *[!]u8) { for c in z { } }
+func b(p: *[2x3]i32) { for r in p { } }
+func c(v: [3]u32) { for x in v { } }
+func d(o: ?[]u32) { for x in o { } }
+func e(m: [*]u32) { for x in m { } }
+func f(n: i64) { for i in n { } }
+func g(n: f64) { for i in n { } }
+func h(n: bool) { for i in n { } }
+func k() { for i in 5000000000 { } }
+func l(p: *u32) { for x in p { } }

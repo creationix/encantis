@@ -1,0 +1,15 @@
+test "t" {
+  func f(x: u32) -> u32 => x
+  assert f(1) == 1
+}
+test "u" {
+  import "env" ("a" func f(x: u32) -> u32 "b" func f(x: u32) -> u32)
+  let f: u32 = 1
+  assert true
+}
+test "v" {
+  let y: u32 = 1
+  import "env" ("a" func f(x: u32) -> u32 "b" func f(x: u32) -> u32)
+  func f() -> u32 => y
+  assert true
+}

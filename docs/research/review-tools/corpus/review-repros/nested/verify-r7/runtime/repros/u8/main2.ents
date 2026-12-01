@@ -1,0 +1,3 @@
+// The same in an imported module
+import "./lib" "lt" func lt() -> u32
+export func m2() -> u32 => lt()

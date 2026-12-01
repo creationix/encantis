@@ -1,0 +1,17 @@
+// Operand types: a constant must fit the other operand's type; neither of two
+// types that do not hold each other widens; a wider shift count widens the value.
+// f and m are expected to be accepted.
+
+func a(c: u8) -> bool => c < 256
+func b(x: u32) -> bool => x != -1
+func d(x: u32, y: u32, z: u32) -> bool => x == y == z
+func e() -> u32 => 0xFFFFFFFF + 1
+func f(x: u32, y: i64) -> i64 => x + y
+func g(x: i32, y: u32) -> i64 => x + y
+func h(x: f32, y: i32) -> f64 => x * y
+func k(x: u8) -> u8 => x << 8:u32
+func m(s: u8, n: u32) -> u8 {
+  s <<= n
+  return s
+}
+func p(x: u16, y: i8) -> i32 => x + y

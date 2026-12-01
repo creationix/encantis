@@ -1,0 +1,2 @@
+func mean(a: u8, b: u8) -> u8 => (((a):u16 + b) / 2) as u8
+test "x" { assert mean(200, 100) == 150 }

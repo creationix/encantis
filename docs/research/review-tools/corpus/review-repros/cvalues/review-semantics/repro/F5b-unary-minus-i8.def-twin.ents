@@ -1,0 +1,7 @@
+def k = 128
+def m = 2147483648
+export func a() -> i8 {
+  let x: i8 = -k
+  return x
+}
+export func b(y: i32) -> i32 => y + -m

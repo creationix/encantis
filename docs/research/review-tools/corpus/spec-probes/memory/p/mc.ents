@@ -1,0 +1,10 @@
+data dst = mut [0:u8; 16]
+data src = [1:u8, 2, 3, 4]
+func a() { memcpy(dst, src, 20) }
+func b() { memset(dst, 256, 4) }
+func c() { memset(dst, -1, 4) }
+func d(s: []u8) { memcpy(dst, s, 4) }
+func e(d: []mut u8) { memzero(d) }
+func f(d: [*]mut u8) { memset(d, 0, 4) }
+func g() { memcpy(src, dst, 4) }
+func h(n: i32) { memset(dst, 0, n) }

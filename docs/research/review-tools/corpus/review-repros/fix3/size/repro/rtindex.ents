@@ -1,0 +1,5 @@
+global g: [4]u8 = [1, 2, 3, 4]
+func a(i: u32#4) -> u8 => g[i]
+func b(x: [4]u8, i: u32#4) -> u8 => x[i]
+func c(x: [4]u8, i: u32) -> u8 => x[i] ?? 0
+func d(p: *[4]u8, i: u32#4) -> u8 => p.*[i]

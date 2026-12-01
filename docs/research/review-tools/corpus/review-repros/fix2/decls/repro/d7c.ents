@@ -1,0 +1,5 @@
+type P = (x: i32, y: i32)
+global g: P = P(1, 2)
+global g_x: f64 = 2.5
+
+export func f() -> f64 => g_x + (g.x as f64)

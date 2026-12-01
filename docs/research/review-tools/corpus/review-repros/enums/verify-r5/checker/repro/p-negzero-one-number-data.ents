@@ -1,0 +1,14 @@
+// Data that is one number, the integer 0 written as a float and negated:
+// -0:f32, or -z for def z: f32 = 0. Accepted at f8993dd and on main (laid
+// out as +0), refused at d199c02 with "data value must be a literal", and
+// each use of the name is then an unknown identifier with two more errors.
+// The same values as array elements (e) and in a global (g) are accepted.
+def z: f32 = 0
+data d: f32 = -z
+data h: f64 = -0:f64
+data e: *[2]f32 = [-z, -0:f32]
+global g: f32 = -z
+export memory 1
+export func get() -> f32 => d.*
+export func geth() -> f64 => h.*
+export func gete() -> f32 => e[0]

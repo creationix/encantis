@@ -1,0 +1,76 @@
+// if let: what it checks, where its binding and the lets of its branches are seen.
+
+data cells = [7:u32, 8, 9]
+data names = ["ab", "cde"]
+data buf = mut [0:u8; 4]
+
+func fallback() -> u32 => 10
+
+func value(i: u32) -> u32 {
+  if let fallback = cells[i] {
+    return fallback                  // the binding hides the function here
+  }
+  return fallback()
+}
+
+func rebind(i: u32) -> u32 {
+  let n: u32 = 0
+  if let v = cells[i] {
+    let w: u32 = v * 2               // seen in this branch alone
+    n += w
+  }
+  if let v = names[i] {
+    n += v.len
+  }
+  let w: u32 = 100
+  let v: u32 = 1000
+  return n + w + v
+}
+
+func else-let(i: u32) -> u32 {
+  if let v = cells[i] {
+    return v
+  } else {
+    let z: u32 = 3                   // a variable of the function
+  }
+  return z
+}
+
+func score(i: u32, lenient: bool) -> i64 => if let s = cells[i] { s } elif lenient { 50 } else { -1 }
+
+func put(i: u32, v: u8) -> bool {
+  if let p = &buf[i] {
+    p.* = v
+    return true
+  }
+  return false
+}
+
+func tail(s: []u8, i: u32) -> u32 {
+  if let rest = s[i..] {
+    return rest.len
+  }
+  return 99
+}
+
+func proven() -> u32 {
+  if let v = cells[2] { return v }   // proven, still checked when it runs
+  return 0
+}
+
+test "if let" {
+  assert value(1) == 8
+  assert value(9) == 10
+  assert rebind(1) == 16 + 3 + 1100
+  assert rebind(5) == 1100
+  assert else-let(0) == 7
+  assert else-let(5) == 3
+  assert score(1, false) == 8
+  assert score(7, true) == 50
+  assert score(7, false) == -1
+  assert put(3, 9) && buf[3] == 9
+  assert !put(4, 9)
+  assert tail("hello", 2) == 3
+  assert tail("hello", 6) == 99
+  assert proven() == 9
+}

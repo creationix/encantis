@@ -1,0 +1,5 @@
+export func g(x: u32) -> u32 {
+  let y = x
+  (y)
+  return y
+}

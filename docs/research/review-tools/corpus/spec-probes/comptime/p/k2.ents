@@ -1,0 +1,5 @@
+func c() -> u32 => 1
+func g() -> u32 {
+  let c: u32 = 2
+  return c
+}

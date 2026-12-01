@@ -1,0 +1,10 @@
+func ones(comptime n: u32) -> u32 {
+  let a: [n]u8 = [1; n]
+  let b: *mut [n]u8 = mut [0:u8; n]
+  for i in n {
+    b[i] = a[0]
+  }
+  return b.len + a[n - 1]
+}
+export func f() -> u32 => ones(3)
+test "t" { assert f() == 4 }

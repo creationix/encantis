@@ -1,0 +1,39 @@
+// Ranged integers: where a value has a range, and the index it proves.
+// Expected: checks, and every test passes.
+
+data table = mut [0:u8; 256]
+data nines = [0:u32, 1, 2, 3, 4, 5, 6, 7, 8]
+data buf = mut [0:u8; 12]
+data squares = [0:u32, 1, 4, 9, 16, 25, 36, 49]
+
+func put(b: u8, v: u8) { table[b] = v }            // a u8 is a u32#256: a proven write
+func get(b: u8) -> u8 => table[b]
+func next(x: u32) -> u32 => nines[(x & 7) + 1]     // u32#8 + 1 is a u32#9
+func masked(x: u32) -> u32 => nines[x & 7 + 1]     // + binds tighter: x & 8, also a u32#9
+func odd(i: u32#4) -> u32 => squares[i * 2 + 1]    // u32#7 + 1 is a u32#8
+func low(i: u32#4) -> u32 => squares[min(i, 2)]
+func rem(x: u32) -> u32 => squares[x % 8]
+func clipped(x: u32) -> u8 {
+  if x < 12 { return buf[x] }
+  return 0
+}
+func evens() -> u32 {
+  let t: u32 = 0
+  for i in 4 { t += squares[i * 2] }
+  return t
+}
+func widen(b: u8) -> u32#256 => b
+
+test "ranges prove indexes" {
+  put(200, 7)
+  assert get(200) == 7
+  assert next(7) == 8 && next(15) == 8
+  assert masked(7) == 0 && masked(8) == 8
+  assert odd(3) == 49
+  assert low(3) == 4
+  assert rem(13) == 25
+  buf[11] = 5
+  assert clipped(11) == 5 && clipped(12) == 0
+  assert evens() == 56
+  assert widen(255) == 255
+}

@@ -1,0 +1,64 @@
+// T5: a name for a pointer, slice, array or optional is the type it names
+type P = *mut u32
+type S = []u16
+type MS = []mut u16
+type A = [4]i8
+type M = [*]mut u32
+type O = ?*u32
+type PA = *mut [3]u32
+type PP = *mut P
+func Ptr(comptime T: type) -> type => *mut T
+func Sl(comptime T: type) -> type => []T
+func Maybe(comptime T: type) -> type => ?*T
+
+data cells = mut [0:u32; 8]
+data shorts = mut [1:u16, 2, 3, 4]
+
+func deref(p: P) -> u32 => p.*
+func put(p: P, v: u32) { p.* = v }
+func len(s: S) -> u32 => s.len
+func second(s: S) -> u16 => s[1] ?? 0
+func sum(s: S) -> u32 {
+  let t: u32 = 0
+  for v in s { t += v }
+  return t
+}
+func middle(s: S) -> u32 => sum(s[1..3] ?? s)
+func bump(s: MS) { if let v = s[0] { s[0] = v + 10 } }
+func third(a: A) -> i8 => a[2]
+func many(m: M, i: u32) -> u32 => m[i]
+func opt(o: O) -> u32 => if let q = o { q.* } else { 99 }
+func either(o: O, p: P) -> u32 => (o ?? p).*
+func arr(pa: PA) -> u32 => pa[0] + pa.len
+func through(pp: PP, q: P) -> u32 {
+  pp.* = q
+  return pp.*.*
+}
+func gen(p: Ptr(u32), s: Sl(u16), o: Maybe(u32)) -> u32 => p.* + s.len + (if let q = o { q.* } else { 0 })
+
+test "a name for a pointer, a slice, an array or an optional" {
+  let p = cells as P
+  put(p, 7)
+  assert deref(p) == 7
+  let s: S = shorts
+  assert len(s) == 4
+  assert second(s) == 2
+  assert sum(s) == 10
+  assert middle(s) == 5
+  let ms: MS = shorts
+  bump(ms)
+  assert shorts[0] == 11
+  let a: A = [1, 2, 3, 4]
+  assert third(a) == 3
+  assert many(cells as M, 0) == 7
+  assert opt(p) == 7
+  assert opt(0 as O) == 99
+  assert either(0 as O, p) == 7
+  let pa = cells as PA
+  assert arr(pa) == 10
+  let q = (cells as u32 + 4) as P
+  q.* = 5
+  let slot = (cells as u32 + 8) as PP
+  assert through(slot, q) == 5
+  assert gen(p, s, q) == 7 + 4 + 5
+}

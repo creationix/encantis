@@ -1,0 +1,29 @@
+// Precedence: bitwise binds tighter than comparison, ! looser than comparison,
+// a cast tighter than a prefix operator, ?? loosest of all.
+
+func cmp(x: u32, y: u32) -> bool => x | y == 7
+func neg(x: u8) -> i32 => -x as i32
+func pick(xs: []u32, i: u32) -> u32 => xs[i] ?? 1 + 1
+func mix(a: bool, b: bool, c: bool) -> bool => !a || b && c
+func small(x: u32) -> bool => !x > 3 && x != 0
+func arith() -> u32 => 2 + 3 * 4 % 5
+func chain(a: i32, b: i32, c: i32) -> i32 => a - b - c
+func bits(x: i32) -> i32 => -~x
+func scaled(x: u32) -> u64 => x as u64 * 3000000000
+func even(x: u32) -> bool => x & 1 == 0
+
+test "precedence" {
+  assert cmp(3, 4)
+  assert !cmp(1, 2)
+  assert neg(5) == -5
+  assert pick([5], 0) == 5
+  assert pick([5], 3) == 2
+  assert mix(false, false, false)
+  assert !mix(true, true, false)
+  assert small(2) && !small(4) && !small(0)
+  assert arith() == 4
+  assert chain(10, 3, 2) == 5
+  assert bits(5) == 6
+  assert scaled(2) == 6000000000
+  assert even(4) && !even(5)
+}

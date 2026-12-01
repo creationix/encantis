@@ -1,0 +1,4 @@
+export func a(x: u32) -> u32 => abs(x, x)
+export func b() -> bool => max(true, false)
+export func c(p: *u8) -> u32 => max(p, p)
+export func d() -> i32 => memory-size()

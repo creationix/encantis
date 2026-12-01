@@ -1,0 +1,15 @@
+data cells = mut [1:u32, 2]
+func a(p: *mut u32) -> *mut u32 => &p
+func b(p: *mut u32) -> u32 {
+  let q = &p
+  return q.*
+}
+func c() -> u32 {
+  let s = &"abc"
+  return s.len
+}
+test "t" {
+  assert a(&cells[1]) == &cells[1]
+  assert b(&cells[1]) == 2
+  assert c() == 3
+}

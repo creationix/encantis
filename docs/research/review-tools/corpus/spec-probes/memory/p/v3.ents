@@ -1,0 +1,9 @@
+type BigPoint = (x: i32, y: i32)
+func scale(p: BigPoint, k: i32) -> BigPoint => BigPoint(p.x * k, p.y * k)
+func a(n: i8) -> i32 {
+  let small = (x: n, y: 20:i8)
+  return scale(small, 2).x
+}
+func b(p: (x: u8, y: u8)) -> i32 => scale(p, 1).x
+func d(p: (x: i8, y: i8)) -> BigPoint => p
+test "t" { assert a(-3) == -6 }

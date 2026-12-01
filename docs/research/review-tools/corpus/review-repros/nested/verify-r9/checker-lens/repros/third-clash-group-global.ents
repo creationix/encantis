@@ -1,0 +1,15 @@
+test "g" {
+  import "env" (
+    "a" global f: u32
+    "b" global f: u32
+  )
+  test "n" {
+    import "env" "c" global f: u32
+    assert f == 0
+  }
+  test "m" {
+    for f in 3 { }
+    let r: u32 = match 1 { f => 1, _ => 0 }
+    assert r == 1
+  }
+}

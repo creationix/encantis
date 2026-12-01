@@ -1,0 +1,9 @@
+import "./lib" "dbl" func dbl(x: u32) -> u32
+import "./lib.ents" "inc" func plus(x: u32) -> u32
+
+test "spellings" {
+  import "./lib.ents" "dbl" func dbl(x: u32) -> u32
+  import "./sub/../lib" "inc" func plus(x: u32) -> u32
+  assert dbl(2) == 4
+  assert plus(2) == 3
+}

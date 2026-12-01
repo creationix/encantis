@@ -1,0 +1,26 @@
+data text = "abc"
+data more = "hello"
+type S = []u8
+type Holder = (s: []u8, n: u32)
+global g: []u8 = text
+func matched(k: u32) -> []u8 => match k { 0 => text, _ => more }
+func assign(c: bool) -> u32 {
+  let s: []u8 = more
+  if c { s = text }
+  return s.len
+}
+func nested() -> u32 {
+  let h: (inner: Holder, m: u32) = (inner: (s: text, n: 1), m: 2)
+  return h.inner.s.len
+}
+func back(s: S) -> S => s
+func aliased() -> u32 => back(text).len
+test "more places" {
+  assert g.len == 3
+  assert matched(0).len == 3
+  assert matched(1).len == 5
+  assert assign(true) == 3
+  assert assign(false) == 5
+  assert nested() == 3
+  assert aliased() == 3
+}

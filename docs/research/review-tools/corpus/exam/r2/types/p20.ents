@@ -1,0 +1,22 @@
+// p20 -- expected: refused. Limits, and what wide integers do not do yet.
+// Expected errors, in this order (parameter types first, then bodies):
+//   array [2147483648]u16 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses
+//   the parameters are 1001 registers, more than the 1000 a wasm function takes — pass a large value by pointer
+//   '%' on u128 is not supported yet
+//   cannot cast i128 to f32: not supported yet
+//   ctz requires i32, u32, i64 or u64, got u128
+//   cannot assign int(340282366920938463463374607431768211456) to u128
+// a (4294967295 bytes), c (exactly 1000 registers) and k are fine.
+
+func a(p: *[4294967295]u8) -> u8 => p[0]
+func b(p: *[2147483648]u16) -> u16 => p[0]
+func c(x: [499]u128, s: []u8) {}
+func d(x: [499]u128, s: []u8, f: bool) {}
+func e(x: u128) -> u128 => x % 10
+func f(x: i128) -> f32 => x as f32
+func g(x: u128) -> u8 => ctz(x)
+func h() -> u128 => 340282366920938463463374607431768211456
+func k() -> u32 {
+  let v = [0:u8; 0x10]
+  return v.len
+}

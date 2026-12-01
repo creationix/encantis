@@ -1,0 +1,17 @@
+// An f32 worked out from an expression, (16777217.0 + 0.1):f32, is 16777216
+// in code (each step in f32) and in a flat array, but in a repeat or a packed
+// array it is the f64 sum, and in a row of a table the f64 sum rounded once.
+export memory
+
+data flat: *[1]f64 = [(16777217.0 + 0.1):f32]
+data rep: *[2]f64 = [(16777217.0 + 0.1):f32; 2]
+data table: *[1][2]f64 = [[(16777217.0 + 0.1):f32, 0.0]]
+data packed: *[1x2]f64 = [[(16777217.0 + 0.1):f32, 0.0]]
+
+func code() -> f64 => (16777217.0 + 0.1):f32
+
+test "code" { assert code() == 16777216.0 }
+test "flat" { assert flat[0] == code() }
+test "repeat" { assert rep[0] == code() }
+test "table row" { assert table[0][0] == code() }
+test "packed" { assert (packed as *[2]f64)[0] == code() }

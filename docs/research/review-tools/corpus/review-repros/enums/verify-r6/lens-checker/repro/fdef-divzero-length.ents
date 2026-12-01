@@ -1,0 +1,10 @@
+func idf(comptime n: u32) -> u32 => n
+def m: f64 = 1 / 0
+def inf = 1.0 / 0.0
+def h: f64 = 7 / 2
+global g1: [m]u8
+global g2: [inf]u8
+global g3: [h]u8
+export func f1() -> u32 => idf(m)
+export func f2() -> u32 => idf(inf)
+export func f3(x: u32#(m)) -> u32 => x

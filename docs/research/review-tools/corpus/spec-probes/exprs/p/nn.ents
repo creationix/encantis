@@ -1,0 +1,2 @@
+func f(x: i32) -> i32 => -~x
+test "t" { assert f(5) == 6 }

@@ -1,0 +1,9 @@
+type Acc = (n: u32)
+func add(a: Acc, k: u32) -> Acc => Acc(a.n + k)
+func f() -> u32 {
+  let a = Acc(0)
+  for a in 3 {
+    let b = a.add(1)
+  }
+  return a.n
+}

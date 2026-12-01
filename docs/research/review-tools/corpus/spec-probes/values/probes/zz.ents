@@ -1,0 +1,8 @@
+data z: *[!]u8 = "abc"
+data w: [!]u8 = "abc"
+func a(x: [!]u8) -> u32 => x.len
+func b(x: *[!]u8) -> u32 => x.len
+func c() -> u32 => a(z) + b(w)
+func d(x: [2x3]u8) -> *[2x3]u8 => x
+func e(x: *[2x3]u8) -> [2x3]u8 => x
+func f(x: [!]u8) -> [*]u8 => x.ptr

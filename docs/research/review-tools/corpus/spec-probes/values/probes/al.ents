@@ -1,0 +1,14 @@
+def size = 8
+type Slot = u32#8
+type Slot2 = u32#size
+data squares = [0:u32, 1, 4, 9, 16, 25, 36, 49]
+func a(i: Slot) -> u32 => squares[i]
+func b(i: u32#size) -> u32 => squares[i]
+func c(i: Slot2) -> u32 => squares[i]
+func d(i: Slot) -> u32#8 => i
+func e(i: u32#8) -> Slot => i
+func f(i: Slot) -> u32 => squares[i + 0]
+func g(i: Slot) -> u32 {
+  let j: u32#8 = i
+  return squares[j]
+}

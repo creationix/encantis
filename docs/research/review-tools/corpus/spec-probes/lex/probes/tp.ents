@@ -1,0 +1,29 @@
+func count(parts: [][]u8) -> u32 => parts.len
+func total(parts: [][]u8) -> u32 {
+  let n: u32 = 0
+  for p in parts {
+    n += p.len
+  }
+  return n
+}
+func empty() -> u32 => count(``)
+func two(name: []u8) -> u32 => count(`${name}${name}`)
+func three(name: []u8) -> u32 => count(`hi ${name}!`)
+func same(name: []u8) -> bool => total(`Hi ${name}!`) == total(["Hi ", name, "!"])
+func lines(name: []u8) -> u32 => total(`a
+${name}`)
+func esc() -> u32 => total(`\`\${x\n\x41\u{e9}`)
+func typed(name: []u8) -> u32 {
+  let t: [][]u8 = `<${name}>`
+  return t.len
+}
+test "t" {
+  assert empty() == 0
+  assert two("ab") == 2
+  assert three("bob") == 3
+  assert same("bob")
+  assert total(`Hi ${"bob"}!`) == 7
+  assert lines("xy") == 4
+  assert esc() == 1 + 3 + 1 + 1 + 2
+  assert typed("q") == 3
+}

@@ -1,0 +1,63 @@
+// A cursor over UTF-8 text, passed and returned by value: next gives the
+// codepoint at the front and the cursor past it. Its result c is its
+// parameter c, which holds the argument until it is moved.
+// Expected: checks; every test passes.
+
+type Cursor = (rest: []u8, at: u32)
+
+// The codepoint at the front of c.rest, and c moved past it; ok is false,
+// and c as it was, where none is left or the bytes are no UTF-8.
+func next(c: Cursor) -> (c: Cursor, cp: u32, ok: bool) {
+  return when c.rest.len == 0
+  let lead: u32 = c.rest[0] ?? 0
+  let n: u32 = if lead < 0x80 { 1 } elif lead >> 5 == 6 { 2 } elif lead >> 4 == 14 { 3 } elif lead >> 3 == 30 { 4 } else { 0 }
+  return when n == 0
+  let v: u32 = if n == 1 { lead } else { lead & (0x7F >> n) }
+  for k in n - 1 {
+    let b: u32 = c.rest[k + 1] ?? 0
+    return when b >> 6 != 2
+    v = v << 6 | b & 0x3F
+  }
+  let least: u32 = match n { 1 => 0, 2 => 0x80, 3 => 0x800, _ => 0x10000 }
+  return when v < least || v > 0x10FFFF || v >> 11 == 0x1B
+  c = (c.rest[n..] ?? "", c.at + n)
+  cp = v
+  ok = true
+}
+
+// How many codepoints s holds before its first bad byte, and where that
+// byte is (s.len where there is none)
+export func count(s: []u8) -> (n: u32, bad_at: u32) {
+  let c = Cursor(s, 0)
+  let cp: u32 = 0
+  let ok = false
+  loop {
+    break when c.rest.len == 0
+    set (c, cp, ok) = next(c)
+    if !ok {
+      bad_at = c.at
+      return
+    }
+    n += 1
+  }
+  bad_at = s.len
+}
+
+test "codepoints are counted up to the first bad byte" {
+  let (n:, bad_at:) = count("h\u{e9}llo \u{1F600}")
+  assert n == 7 && bad_at == 11
+  let (n: m, bad_at: at) = count("ab\xC0\x80cd")    // an overlong NUL
+  assert m == 2 && at == 2
+  assert count("").n == 0
+  assert count("\u{20AC}\xE2\x82").bad_at == 3      // cut short
+}
+
+test "next moves a cursor that is a value" {
+  let start = Cursor("\u{20AC}x", 0)
+  let (c: after, cp:, ok:) = next(start)
+  assert ok && cp == 0x20AC
+  assert after.at == 3 && after.rest.len == 1
+  assert start.at == 0 && start.rest.len == 4       // the caller's copy is as it was
+  let (c: same, ok: done) = next(Cursor("", 5))
+  assert !done && same.at == 5
+}

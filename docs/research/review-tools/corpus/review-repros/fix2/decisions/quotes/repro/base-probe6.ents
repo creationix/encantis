@@ -1,0 +1,14 @@
+func p1(p: *u8) -> u8 => p.*
+func p2(p: [*]u8) -> u8 => p[0]
+func p3(p: []u8) -> u32 => p.len
+func p4(p: *[1]u8) -> u8 => p[0]
+func p5(p: [!]u8) -> u8 => 0
+export func f() -> u32 {
+  let a = p1(97)
+  let b = p2(97)
+  let c = p3(97)
+  let d = p4(97)
+  let q: *u8 = 97
+  let e = p5(97)
+  return 0
+}

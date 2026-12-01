@@ -1,0 +1,4 @@
+// One mistake (List refers to itself), three errors.
+type L = List(u32)
+func List(comptime T: type) -> type => (head: T, next: ?*List(T))
+export func go(l: *L) -> u32 => l.head

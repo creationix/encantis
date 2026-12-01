@@ -1,0 +1,4 @@
+export func f() -> u32 {
+  let r: *u32 = 0
+  return 1
+}

@@ -1,0 +1,3 @@
+global len: u32 = 7
+func Range(comptime T: type) -> type => (min: T, max: T, len: u32)
+export func f(r: Range(u8)) -> u32 => r.len + len

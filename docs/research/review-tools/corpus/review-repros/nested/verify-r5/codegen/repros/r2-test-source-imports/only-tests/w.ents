@@ -1,0 +1,2 @@
+data wdata = "only the tests import this module"
+export func wlen() -> u32 => wdata.len

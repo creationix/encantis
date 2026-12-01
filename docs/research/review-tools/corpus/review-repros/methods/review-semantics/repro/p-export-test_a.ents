@@ -1,0 +1,2 @@
+export func test_a() -> u32 => 1
+test "a" { assert test_a() == 1 }

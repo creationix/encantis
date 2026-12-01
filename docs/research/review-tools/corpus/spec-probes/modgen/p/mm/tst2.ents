@@ -1,0 +1,8 @@
+export func two() -> i32 => 2
+test "a" {
+  import "./lib" "one" func one() -> i32
+  assert one() == 1
+}
+test "b" {
+  assert one() == 1
+}

@@ -1,0 +1,36 @@
+// p04 -- expected: checks, every test passes.
+// Explicit casts: a float goes to 32 bits first (signed for a signed target,
+// unsigned for an unsigned one) and then keeps its low bits.
+
+func to_i8(x: f64) -> i8 => x as i8
+func to_u16(x: f64) -> u16 => x as u16
+func to_i16(x: f64) -> i16 => x as i16
+func to_u8(x: f64) -> u8 => x as u8
+func to_u32(x: f32) -> u32 => x as u32
+func demote(x: f64) -> f32 => x as f32
+func sext(x: i8) -> u16 => x as u16
+func zext(x: u8) -> i64 => x as i64
+func low(x: i64) -> i16 => i16(x)
+func flag(b: bool) -> f64 => f64(b)
+func top-bit(x: u32) -> bool => x as i32 < 0
+
+test "a float is truncated to 32 bits, then keeps its low bits" {
+  assert to_i8(-300.0) == -44              // -300 as i32, low byte 0xD4
+  assert to_u16(70000.0) == 4464
+  assert to_i16(-70000.0) == -4464
+  assert to_u8(-0.9) == 0                  // truncated to -0: no trap
+  assert to_u8(255.9) == 255
+  assert to_u32(3000000000.0) == 3000000000
+}
+
+test "other casts" {
+  assert demote(1.0e39) == 1.0:f32 / 0.0   // past f32's range: infinity
+  assert sext(-1) == 65535                 // extended by the source's sign
+  assert zext(255) == 255
+  assert low(0x123456789) == 0x6789
+  assert low(0x18000) == -32768
+  assert flag(true) == 1.0
+  assert top-bit(0x80000000)
+  assert u8(-1) == 255
+  assert (300 as u8) == 44
+}

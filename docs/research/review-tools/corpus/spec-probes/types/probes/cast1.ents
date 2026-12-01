@@ -1,0 +1,57 @@
+func f2u8(x: f64) -> u8 => x as u8
+func f2i32(x: f64) -> i32 => x as i32
+func f2u32(x: f64) -> u32 => x as u32
+func f2i8(x: f64) -> i8 => x as i8
+func i2u8(x: i32) -> u8 => x as u8
+func i2i8(x: i32) -> i8 => x as i8
+func u2i8(x: u32) -> i8 => x as i8
+func i64toi32(x: i64) -> i32 => x as i32
+func i8tou64(x: i8) -> u64 => x as u64
+func u8toi64(x: u8) -> i64 => x as i64
+func i32tou32(x: i32) -> u32 => x as u32
+func i32tou64(x: i32) -> u64 => x as u64
+func u32toi64(x: u32) -> i64 => x as i64
+func i64tof32(x: i64) -> f32 => x as f32
+func f64tof32(x: f64) -> f32 => x as f32
+func btou(x: bool) -> u32 => x as u32
+func u64tof64(x: u64) -> f64 => x as f64
+func i32tof32(x: i32) -> f32 => x as f32
+
+test "f->u8" {
+  assert f2u8(300.0) == 44
+  assert f2u8(255.9) == 255
+}
+test "f->i32" {
+  assert f2i32(-3.7) == -3
+  assert f2i32(3.7) == 3
+}
+test "f->i8" {
+  assert f2i8(200.0) == -56
+  assert f2i8(-1.5) == -1
+}
+test "i->u8" {
+  assert i2u8(-1) == 255
+  assert i2u8(256 + 7) == 7
+}
+test "i->i8" {
+  assert i2i8(200) == -56
+  assert u2i8(255) == -1
+}
+test "wrap" {
+  assert i64toi32(4294967297) == 1
+  assert i64toi32(-1) == -1
+}
+test "extend" {
+  assert i8tou64(-1) == 18446744073709551615
+  assert u8toi64(255) == 255
+  assert i32tou32(-1) == 4294967295
+  assert i32tou64(-1) == 18446744073709551615
+  assert u32toi64(4294967295) == 4294967295
+}
+test "float" {
+  assert i64tof32(16777217) == 16777216.0
+  assert f64tof32(0.1) == 0.1:f32
+  assert btou(true) == 1
+  assert u64tof64(18446744073709551615) == 18446744073709551616.0
+  assert i32tof32(16777217) == 16777216.0
+}

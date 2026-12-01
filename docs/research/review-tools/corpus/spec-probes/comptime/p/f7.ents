@@ -1,0 +1,10 @@
+func pick(comptime T: type, comptime before: (a: T, b: T) -> bool, x: T, y: T) -> T => if before(x, y) { x } else { y }
+func lt(p: i32, q: i32) -> bool => p < q
+export func a(x: i32, y: i32) -> i32 => pick(lt, x, y)
+func step(x: u32) -> u32 => if x == 0 { 0 } else { app(step, x - 1) + 1 }
+func app(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
+export func b(x: u32) -> u32 => step(x)
+test "t" {
+  assert a(3, 2) == 2
+  assert b(5) == 5
+}

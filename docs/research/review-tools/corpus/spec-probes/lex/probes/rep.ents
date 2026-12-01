@@ -1,0 +1,11 @@
+global calls: u32 = 0
+func tick() -> u32 {
+  calls += 1
+  return calls
+}
+func laid() -> *[3]u32 => [tick(); 3]
+test "t" {
+  let p = laid()
+  assert calls == 3
+  assert p[0] == 1 && p[2] == 3
+}

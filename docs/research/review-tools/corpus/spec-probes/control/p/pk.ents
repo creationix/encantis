@@ -1,0 +1,19 @@
+data packed: *[2x3]i32 = [[1, 2, 3], [4, 5, 6]]
+data name = "abc":*[!]u8
+func a() -> i32 {
+  let t = 0
+  for i in packed.len {
+    for x in packed[i] { t += x }
+  }
+  return t
+}
+func b(z: *[!]u8) -> u32 {
+  let t: u32 = 0
+  let s: []u8 = (z.ptr, z.len)
+  for c in s { t += c }
+  return t
+}
+test "t" {
+  assert a() == 21
+  assert b(name) == 294
+}

@@ -1,0 +1,11 @@
+type Row = [3]i32
+type Grid = [2]Row
+export memory 1
+export func total(g: *Grid) -> i32 {
+  let n = 0
+  for r in g {
+    for x in r { n += x }
+  }
+  return n
+}
+export func cell(g: *Grid, i: u32) -> i32 => if let r = g[i] { r[2] } else { -1 }

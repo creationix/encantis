@@ -1,0 +1,4 @@
+func a(c: bool, p: *[3]u8, q: *[3]u8) -> u8 { let x: [3]u8 = if c { p.* } else { q.* }  return x[1] }
+func b(c: bool, p: *mut [3]u8, q: *[3]u8, r: *[3]u8) { p.* = if c { q.* } else { r.* } }
+func d(c: u32, p: *[3]u8, q: *[3]u8) -> [3]u8 => match c { 0 => p.*, _ => q.* }
+func e(c: bool, p: *[3]u8, q: *[3]u8) -> u8 { let x: [3]u8 = p.*  set x = if c { q.* } else { x }  return x[1] }

@@ -1,0 +1,5 @@
+func get(p: *i32) -> i32 => p.*
+
+export func f(s: []i32, k: u32) -> i32 => get(&s[k])
+export func g(s: *[4]i32, k: u32) -> i32 => get(&s[k & 3])
+export func h(s: *[4]i32) -> i32 => get(&s[5])

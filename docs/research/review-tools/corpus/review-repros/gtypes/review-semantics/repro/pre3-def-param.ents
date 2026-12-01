@@ -1,0 +1,6 @@
+// A parameter named like a def is replaced by the def's value.
+def k = 3
+func f(k: u32) -> u32 => k + 1
+test "the parameter, not the def" {
+  assert f(10) == 11
+}

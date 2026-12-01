@@ -1,0 +1,6 @@
+import "./glib" "apply" func apply(comptime k: () -> u32) -> u32
+import "./glib" "apply" func apply(comptime k: () -> u32) -> u32
+import "./glib" "one" func one() -> u32
+func twice(comptime T: type, x: T) -> T => x + x
+func twice(comptime T: type, x: T) -> T => x
+export func f() -> u32 => apply(one) + (3:u32).twice() + twice(4:u32)

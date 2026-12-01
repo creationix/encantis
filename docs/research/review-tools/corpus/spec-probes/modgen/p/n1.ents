@@ -1,0 +1,2 @@
+import "env" "console.log" func(x: i32)
+export func f() { }

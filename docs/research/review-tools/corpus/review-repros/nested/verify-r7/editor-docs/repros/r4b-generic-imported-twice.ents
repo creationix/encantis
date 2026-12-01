@@ -1,0 +1,4 @@
+import "./glib" "apply" func apply(comptime k: () -> u32) -> u32
+import "./glib" "apply" func apply(comptime k: () -> u32) -> u32
+import "./glib" "one" func one() -> u32
+export func f() -> u32 => apply(one)

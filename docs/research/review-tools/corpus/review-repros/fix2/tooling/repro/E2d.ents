@@ -1,0 +1,18 @@
+export func f(xs: []u32, p: ?*u32, r: ?*u64) -> u64 {
+  let s: u64 = 0
+  for i in xs.len {
+    s += i as u64
+  }
+  for i in 3 {
+    s += i as u64 * 2
+  }
+  if let q = p {
+    s += q.* as u64
+  }
+  if let q = r {
+    s += q.*
+  }
+  return s
+}
+
+export func g(i: u64) -> u64 => i

@@ -1,0 +1,8 @@
+type Canvas = host
+export func f() -> u32 => 1
+export func callf() -> u32 => f()
+global no: bool = false
+test "t" {
+  import "env" "f" func f() -> Canvas
+  assert callf() == 1
+}

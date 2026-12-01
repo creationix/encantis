@@ -1,0 +1,17 @@
+data a = [1:u8, 2, 3]
+data b = [7:u32]
+data c = mut [0:u64; 2]
+func sum(p: *[3]i32) -> i32 => p[0] + p[1] + p[2]
+export func f() -> i32 => sum([4, 5, 6])
+export func g(x: i32) -> i32 => sum([x, 5, 6])
+export func h() -> u32 => sizeof data
+export func pa() -> u32 => a as u32
+export func pb() -> u32 => b as u32
+export func pc() -> u32 => c as u32
+test "layout" {
+  assert pa() == 8
+  assert pb() == 11
+  assert pc() == 15
+  assert f() == 15
+  assert g(1) == 12
+}

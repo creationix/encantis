@@ -1,0 +1,10 @@
+// Pre-existing (main 5fdf003, 9c5b079, d2aded0, head): an array VALUE held in registers is accepted where an array
+// POINTER is wanted. Codegen passes the three cell values to a one-parameter call. Followed by `return`, the wasm
+// is valid and reads memory at address x: f(10) = 0, not 15. As a parameter (g) it is invalid wasm. The method
+// spelling v.sum() gives the same, not stage 3's "held in registers and has no address" (which a struct gets).
+func sum(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
+export func f(x: i32) -> i32 {
+  let v: [3]i32 = [x, 2, 3]
+  return sum(v)
+}
+export func g(v: [3]i32) -> i32 => sum(v)

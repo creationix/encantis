@@ -1,0 +1,24 @@
+type Pt = (q: i32, r: i32)
+
+export func g() -> i32 {
+  let p = Pt(r: 2, q: 1)
+  return p.q
+}
+
+export func h() -> i32 {
+  let p: Pt = (r: 2, q: 1)
+  return p.q
+}
+
+func take(p: Pt) -> i32 => p.q
+
+export func k() -> i32 => take((r: 2, q: 1))
+
+export func m() -> Pt => (r: 2, q: 1)
+
+test "order" {
+  assert g() == 1
+  assert h() == 1
+  assert k() == 1
+  assert m().q == 1
+}

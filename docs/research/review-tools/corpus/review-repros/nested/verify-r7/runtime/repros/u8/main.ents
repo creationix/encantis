@@ -1,0 +1,9 @@
+// Two host functions imported without a local name under one name "now",
+// with other parameter types (7.1: functions that share a name can be
+// imported under one local name; without a local name the local name is
+// the import's, and "now" is an identifier, so both are called now).
+import "env" (
+  "now" func() -> f64
+  "now" func(x: i32) -> f64
+)
+export func m() -> f64 => now() + now(1:i32)

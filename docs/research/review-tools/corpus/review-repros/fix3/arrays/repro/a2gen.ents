@@ -1,0 +1,20 @@
+type Pt = (x: i32, y: i32)
+data heap = mut [0:u8; 256]
+
+func table(comptime T: type, n: u32, v: T) -> [*]mut T {
+  let p = heap as [*]mut T
+  p[0..n] = v
+  return p
+}
+
+export func ints(v: i32) -> i32 => table(i32, 4, v)[3]
+export func lists(xs: []i32) -> u32 => table([]i32, 4, xs)[3].len
+export func pts(v: Pt) -> i32 => table(Pt, 4, v)[3].y
+export func bytes(v: u8) -> u8 => table(u8, 4, v)[3]
+
+test "generic table" {
+  assert ints(7) == 7
+  assert lists([1, 2, 3]) == 3
+  assert pts((x: 1, y: 2)) == 2
+  assert bytes(9) == 9
+}

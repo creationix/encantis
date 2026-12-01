@@ -1,0 +1,21 @@
+// -z for a `def z: f32 = 0` is +0, though -(0:f32) and -t for a variable
+// t = 0 are -0 (3.1: a use is the value as if written in parentheses).
+def z: f32 = 0
+
+data bits = mut [0:u32]
+func bits-of(x: f32) -> u32 {
+  let p = bits as *mut f32
+  p.* = x
+  return bits[0]
+}
+
+func from-def() -> f32 => -z
+func written() -> f32 => -(0:f32)
+func variable() -> f32 {
+  let t: f32 = 0
+  return -t
+}
+
+test "written out" { assert bits-of(written()) == 0x80000000 }
+test "a variable" { assert bits-of(variable()) == 0x80000000 }
+test "a def" { assert bits-of(from-def()) == 0x80000000 }

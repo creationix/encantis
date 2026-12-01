@@ -1,0 +1,14 @@
+func gt(a: u32, b: u32) -> bool => a > b
+func gt(a: u64, b: u64) -> bool => a > b
+func gt(a: f64, b: f64) -> bool => a > b
+func lt(a: u8, b: u8) -> u32 => 1
+func lt(a: u32, b: u32) -> u32 => 2
+func over(comptime T: type, x: T) -> bool => gt(x, 1)
+export func a(x: u32, y: u64, z: f64, c: bool) -> bool => gt(x, 10) && gt(y, 10) && gt(z, 10) && gt(x, if c { 1 } else { 2 }) && x.gt(3) && y.gt(4)
+export func b(x: u8) -> u32 => lt(x, 300) + lt(x, 3)
+export func c(x: u32, y: u64) -> bool => over(x) && over(y)
+test "v8" {
+  assert a(11, 11, 11.0, true)
+  assert b(2) == 2 + 1
+  assert c(2, 2)
+}

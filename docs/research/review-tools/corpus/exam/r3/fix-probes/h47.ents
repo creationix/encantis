@@ -1,0 +1,6 @@
+data squares: *[8]u32 = [0, 1, 4, 9, 16, 25, 36, 49]
+func a(x: u32) -> u32 {
+  let k = x & 15
+  k &= 7
+  return squares[k]
+}

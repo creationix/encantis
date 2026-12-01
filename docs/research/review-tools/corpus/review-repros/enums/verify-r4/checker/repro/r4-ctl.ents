@@ -1,0 +1,11 @@
+// An if or a match is never a constant (3.1, 4.x, 8.7), whatever its branches hold
+func idf(comptime n: u32) -> u32 => n
+def k1 = if true { 2 } else { 1 }
+def k2 = match 1 {
+  0 => 2
+  _ => 1
+}
+export func f() -> u32 {
+  let a = [0:u8; if true { 2 } else { 1 }]
+  return idf(if true { 2 } else { 1 })
+}

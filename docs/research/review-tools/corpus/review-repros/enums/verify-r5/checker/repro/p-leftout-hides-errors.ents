@@ -1,0 +1,17 @@
+// A variant of an enum left out (B) in an array length or a comptime
+// argument hides every other error of that expression; in code, a global or
+// a def the same errors are said (lines 12, 13 and 15).
+enum Q { A }
+enum Q { B }
+func idf(comptime n: u32) -> u32 => n
+global g2: [B + nofunc()]u8
+global g3: [B + -true]u8
+export func f1(x: u32) -> u32 => idf(B + x)
+export func f2() -> u32 => idf(-true + B)
+export func f3() -> u32 => idf(B + zz)
+global gx: u32 = B + nofunc()
+def k = -true + B
+export func f4() -> u32 {
+  let w = B + zz
+  return 0
+}

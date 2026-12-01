@@ -1,0 +1,2 @@
+global cb: (i32) -> i32
+export func g(x: u32) -> u32 => x

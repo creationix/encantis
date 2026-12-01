@@ -1,0 +1,24 @@
+type Polar = (d: f64, a: f64)
+func to_polar(x: f64, y: f64) -> (d: f64, a: f64) => (sqrt(x * x + y * y), 0.0)
+func pair() -> (u32, u32) => (1, 2)
+func get_tuple() -> Polar => (d: 1.0, a: 2.0)
+
+export func f() -> f64 {
+  let d, a = to_polar(3.0, 4.0)
+  return d + a
+}
+export func g() -> u32 {
+  let (x, y) = pair()
+  let p, q = pair()
+  return x + y + p + q
+}
+export func h() -> f64 {
+  let (d:, a:) = get_tuple()
+  set (d:, a:) = to_polar(6.0, 8.0)
+  return d
+}
+test "t" {
+  assert f() == 5.0
+  assert g() == 6
+  assert h() == 10.0
+}

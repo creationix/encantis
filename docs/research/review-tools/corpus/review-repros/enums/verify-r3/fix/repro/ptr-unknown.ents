@@ -1,0 +1,5 @@
+func f(p: *[4]Nope, q: []Nope) {
+  memset(p, 0, 4)
+  let a = p[5..9]
+  let d = q as u32
+}

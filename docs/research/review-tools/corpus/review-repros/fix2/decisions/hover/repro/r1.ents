@@ -1,0 +1,27 @@
+func eq(a: u32, b: u32) -> bool => a == b
+func eq(a: f64, b: f64) -> bool => a == b
+func eq(a: i64, b: i64) -> bool => a == b
+
+func index_of(comptime T: type, xs: []T, x: T) -> u32 {
+  let n = xs.len
+  let first: T = xs[0] ?? x
+  for i, y in xs {
+    return i when eq(y, x)
+  }
+  return n
+}
+
+func Pair(comptime T: type) -> type => (a: T, b: T)
+
+func swap(comptime T: type, p: Pair(T)) -> Pair(T) => Pair(T)(p.b, p.a)
+
+func total(p: Pair(u32)) -> u32 => p.a + p.b
+
+data us = [1:u32, 2, 3]
+data fs = [1.0:f64, 2.0]
+
+export func f() -> u32 {
+  let q = Pair(u32)(1, 2)
+  let r = q.swap()
+  return index_of(us, 2) + index_of(fs, 2.0) + r.total()
+}

@@ -1,0 +1,79 @@
+// A small UI module that holds the host's DOM elements: a root that is none
+// until the host mounts one, buttons made under it, a count of clicks, and
+// the two most recent elements in a global array of optional references.
+// The tests run with no host: they take stand-in elements from globals that
+// a test imports, and never reach an imported function.
+// Probes: host types in parameters, results, a struct and a fixed array;
+// a ?Element global starting as none; if let on it; a let of a struct that
+// holds a host reference given its value where it is declared; an array
+// literal of a plain and an optional reference meeting a [2]?Element;
+// globals imported inside a test block; == 0 and != 0 on optionals only.
+
+type Element = host
+type Event = host
+
+import "dom" (
+  "create" func create(tag: []u8) -> Element
+  "append" func append(parent: Element, child: Element)
+  "listen" func listen(e: Element, kind: []u8)
+)
+
+export memory
+
+type Button = (el: Element, id: u32)
+
+global root: ?Element = 0
+global clicks: u32 = 0
+global recent: [2]?Element = [0, 0]
+
+export func mount(r: Element) {
+  root = r
+  remember(r)
+}
+
+func remember(e: Element) {
+  recent = [e, recent[0]]
+}
+
+// A new button under the root, or none before anything is mounted.
+export func button(id: u32) -> ?Element {
+  if let r = root {
+    let b = Button(create("button"), id)
+    append(r, b.el)
+    listen(b.el, "click")
+    remember(b.el)
+    return b.el
+  }
+  return 0
+}
+
+export func on-click(ev: Event) -> u32 {
+  clicks += 1
+  return clicks
+}
+
+export func mounted() -> bool => root != 0
+
+export func swapped(p: (a: Element, b: Element)) -> (Element, Element) => (p.b, p.a)
+
+export func or-root(e: ?Element, fallback: Element) -> Element => e ?? (root ?? fallback)
+
+test "nothing is made before a mount" {
+  import "env" (
+    "document" global document: Element
+    "idle" global idle: Event
+  )
+  assert !mounted()
+  assert button(1) == 0
+  assert recent[0] == 0 && recent[1] == 0
+  assert on-click(idle) == 1
+  mount(document)
+  assert mounted()
+  assert recent[0] != 0 && recent[1] == 0
+  remember(document)
+  assert recent[1] != 0
+  assert on-click(idle) == 2
+  let (a, b) = swapped((a: document, b: document))
+  let picked: ?Element = or-root(0, a)
+  assert picked != 0
+}

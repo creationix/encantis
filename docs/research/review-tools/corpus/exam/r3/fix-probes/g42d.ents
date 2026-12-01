@@ -1,0 +1,1 @@
+func a(x: u8) -> u64 => x:u32 as u64

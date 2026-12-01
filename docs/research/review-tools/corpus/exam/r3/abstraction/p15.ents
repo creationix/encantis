@@ -1,0 +1,21 @@
+// p15: generic types that are refused.
+// Expected errors, in this order (gists):
+//   generic type 'Flag' takes comptime type and integer parameters only, as (comptime n: u32, comptime T: type)
+//   generic type 'Deep' refers to itself with a type argument that grows, Deep([2]T): applying it would never end
+//   'Vec' is a generic type: write Vec(T)
+//   Vec expects 1 type argument, got 2
+//   dynamic index on value type [4]u32 — use a pointer or slice for dynamic access
+//   cannot infer n for 'corner': [n * n] does not decide n, only a length that is n alone does; write the value argument ...
+
+func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
+func Grid(comptime n: u32, comptime T: type) -> type => (rows: u32, cells: *[n * n]T)
+func Flag(comptime on: bool) -> type => (v: u32)
+func Deep(comptime T: type) -> type => (v: T, next: ?*Deep([2]T))
+func Hold(comptime n: u32) -> type => (len: u32, items: [n]u32)
+
+func corner(comptime n: u32, comptime T: type, g: *Grid(n, T)) -> T => g.cells[0]
+func pick(h: Hold(4), i: u32) -> u32 => h.items[i]     // in registers: constant index only
+
+func a(v: Vec) -> u32 => 0
+func b(v: Vec(u32, u8)) -> u32 => 0
+func c(g: *Grid(3, u8)) -> u8 => corner(g)

@@ -1,0 +1,2 @@
+global f: (u32) -> u32
+func g() -> u32 => sizeof(*u8)

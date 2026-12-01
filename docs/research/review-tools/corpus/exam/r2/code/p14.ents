@@ -1,0 +1,137 @@
+// defer runs at each way out of its block, newest first; when guards return, break and continue.
+
+global log: u32 = 0
+global calls: u32 = 0
+global seen: u32 = 0
+
+func note(d: u32) { log = log * 10 + d }
+
+// An inner block's defers run when that block ends, not at the function's end.
+func nested(c: bool) -> u32 {
+  defer note(1)
+  if c {
+    defer note(2)
+    note(3)
+  }
+  note(4)
+  return 0
+}
+
+// A return runs the defers of every open block, innermost first.
+func deep() -> u32 {
+  defer note(1)
+  for i in 3 {
+    defer note(2)
+    if i == 1 {
+      defer note(3)
+      return 9
+    }
+  }
+  return 0
+}
+
+// break runs the defers of the loop body it leaves.
+func brk() {
+  for i in 5 {
+    defer note(i)
+    break when i == 2
+  }
+}
+
+// A trailing value is stored in the named result before the defers run.
+func trail(k: u32) -> (n: u32) {
+  defer note(n)
+  k + 1
+}
+
+// The choice is made at exit.
+func choice(dirty: bool) {
+  defer if dirty { note(7) } else { note(8) }
+  note(6)
+}
+
+// The returned value is computed first; the defer reads x as it is at exit.
+func value-first() -> u32 {
+  let x: u32 = 1
+  defer note(x)
+  x = 5
+  return x * 2
+}
+
+func cost() -> u32 {
+  calls += 1
+  return 7
+}
+
+// The value of a guarded return is computed only when the guard holds.
+func price(paid: bool) -> u32 {
+  return cost() when paid
+  return 0
+}
+
+func add-seen(x: u32) {
+  return when x == 0
+  seen += x
+}
+
+func first-big(xs: []u32) -> u32 {
+  for i, x in xs {
+    return i when x > 100
+  }
+  return xs.len
+}
+
+// A bare return with named results returns them as they are.
+func split(n: u32) -> (hi: u32, lo: u32) {
+  hi = n >> 16
+  lo = n & 0xffff
+  return when n == 0
+  lo += 1
+}
+
+// return takes the expression on the next line.
+func next-line() -> u32 {
+  return
+    40 + 2
+}
+
+test "defer" {
+  log = 0
+  nested(true)
+  assert log == 3241
+  log = 0
+  nested(false)
+  assert log == 41
+  log = 0
+  assert deep() == 9
+  assert log == 2321
+  log = 9
+  brk()
+  assert log == 9012
+  log = 0
+  assert trail(4) == 5
+  assert log == 5
+  log = 0
+  choice(true)
+  choice(false)
+  assert log == 6768
+  log = 0
+  assert value-first() == 10
+  assert log == 5
+}
+
+test "when" {
+  assert price(false) == 0
+  assert calls == 0
+  assert price(true) == 7
+  assert calls == 1
+  add-seen(0)
+  add-seen(5)
+  assert seen == 5
+  assert first-big([1, 200, 300]) == 1
+  assert first-big([1, 2]) == 2
+  assert split(0x00010002).lo == 3
+  assert split(0x00010002).hi == 1
+  assert split(0).hi == 0 && split(0).lo == 0
+  assert next-line() == 42
+}

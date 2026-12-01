@@ -1,0 +1,4 @@
+func v(a: u8, b: u8) -> u16 => ((a):u16 + b) * 2
+func w(a: u8, b: u8) -> u16 => (a as u16 + b) * 2
+func x(a: u8, b: u8) -> u16 => a:u16 + b
+func y(a: u8, b: u8) -> u16 => (a:u16 + b) * 2

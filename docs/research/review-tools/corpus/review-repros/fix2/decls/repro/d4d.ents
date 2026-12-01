@@ -1,0 +1,32 @@
+type Pt = (q: i32, r: i32)
+type Wide = (a: i64, b: f64, c: u8)
+
+export func mixed(q: i32) -> i32 {
+  let p = Pt(q, r: 2)
+  return p.q * 10 + p.r
+}
+export func swapped() -> i32 {
+  let p = Pt(r: 2, q: 1)
+  return p.q * 10 + p.r
+}
+export func short(q: i32, r: i32) -> i32 {
+  let p = Pt(r:, q:)
+  return p.q * 10 + p.r
+}
+export func wide() -> f64 {
+  let w = Wide(c: 3, a: 1, b: 2)
+  return (w.a as f64) * 100 + w.b * 10 + (w.c as f64)
+}
+global gp: Pt = Pt(r: 4, q: 3)
+export func glob() -> i32 => gp.q * 10 + gp.r
+data dp: *[2]Pt = [Pt(r: 6, q: 5), Pt(7, r: 8)]
+export func dat() -> i32 => dp[0].q * 1000 + dp[0].r * 100 + dp[1].q * 10 + dp[1].r
+
+test "constructors" {
+  assert mixed(1) == 12
+  assert swapped() == 12
+  assert short(1, 2) == 12
+  assert wide() == 123.0
+  assert glob() == 34
+  assert dat() == 5678
+}

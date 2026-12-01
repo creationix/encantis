@@ -1,0 +1,10 @@
+import "env" "console.log" func(msg: []u8)
+import "./lib" "x y" func(x: u32) -> u32
+export func m() {
+  consolelog("hi")
+  x_y(1)
+}
+test "t" {
+  import "env" "a.b" func(x: u32)
+  ab(1)
+}

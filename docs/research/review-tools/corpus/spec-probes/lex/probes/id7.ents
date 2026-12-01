@@ -1,0 +1,7 @@
+export func f() -> i32 {
+  let a = 5
+  let b = 2
+  let a-b = 9
+  return a-b
+}
+test "t" { assert f() == 9 }

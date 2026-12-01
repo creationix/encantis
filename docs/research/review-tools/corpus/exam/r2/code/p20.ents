@@ -1,0 +1,38 @@
+// def, global and local names that are refused.
+// Expected: refused.
+
+global limit: i32 = step * 4
+def step = 2
+global other: i32 = limit + 1
+def cmp = 3 < 4
+def called = abs(-3)
+def zero-div = 1 / 0
+def small: u8 = 300
+global count: u32 = 0
+
+func size() -> u32 => 4
+
+func f1() -> u32 {
+  let count: u32 = 1
+  return count
+}
+func f2() -> u32 {
+  let size: u32 = 1
+  return size
+}
+func f3() -> u8 => small
+func f4(x: u32) -> u32 {
+  let n-1 = x
+  return x-1
+}
+func f5(c: bool) -> u32 {
+  if c {
+    let t: u32 = 1
+  }
+  let t: u32 = 2
+  return t
+}
+func f6(k: u32) -> u32 {
+  step = k
+  return step
+}

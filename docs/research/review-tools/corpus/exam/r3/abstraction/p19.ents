@@ -1,0 +1,28 @@
+// p19: builtins that are refused, one replaced by a declared function.
+// Expected errors, in this order (gists):
+//   argument 1: cannot assign f64 to u32
+//   argument 2: cannot assign f64 to u32
+//   cannot assign f64 to f32
+//   memset value: cannot assign int(256) to u8
+//   memzero of a table is refused (it would point every row at address 0)
+//   clz requires i32, u32, i64 or u64, got u8
+//   argument 1 of 'twice' must be the name of a function: f is a comptime function parameter
+//   cannot assign int(300) to u8
+//   memcpy length 5 exceeds buffer size 4 bytes
+
+// The only max of the module: the builtin is gone here.
+func max(a: u32, b: u32) -> u32 => if a > b { a } else { b }
+
+data buf = mut [0:u8; 4]
+data grid: *mut [2][2]u8 = mut [[0; 2]; 2]
+
+func twice(comptime f: (f64) -> f64, x: f64) -> f64 => f(f(x))
+
+func a(x: f64, y: f64) -> u32 => max(x, y)
+func b() -> f32 => sqrt(2)                  // an f64, also where an f32 is wanted
+func c() { memset(buf, 256, 1) }
+func d() { memzero(grid) }
+func e(x: u8) -> u8 => clz(x)
+func f(x: f64) -> f64 => twice(sqrt, x)     // a builtin is no function argument
+func g(x: u8) -> u8 => min(x, 300)          // 300 takes x's type
+func h() { memcpy(buf, "hello", 5) }

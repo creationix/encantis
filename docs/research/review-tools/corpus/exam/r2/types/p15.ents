@@ -1,0 +1,40 @@
+// p15 -- expected: checks, every test passes.
+// Ranged integers: what gives a range, how it widens, and which comparisons
+// narrow (a constant on either side of < <= > >=).
+
+def size = 8
+
+data table = [1:u16, 2, 3, 4, 5, 6, 7, 8]
+
+func at(i: u32#size) -> u16 => table[i]
+func wide(i: u32#8) -> i64 => i
+func flt(i: u32#8) -> f64 => i
+func via-byte(b: u8) -> u16 => at(b & 7)           // a u8#8 for a u32#8
+func guarded(x: u32) -> u16 {
+  if x <= 7 { return table[x] }
+  return 0
+}
+func flipped(x: u32) -> u16 {
+  return 0 when 8 <= x                             // the constant on the left
+  return table[x]
+}
+func mix(x: u32, y: u32) -> u16 => table[(x ^ y) % 8]
+func top(x: u32) -> u16 => table[x >> 29]
+func pick(i: u32#4) -> u16 => table[min(i, 3) * 2 + 1]
+func both(x: u32, y: u32) -> u16 {
+  if x < 8 && y < 4 { return table[x] + table[y] }
+  return 0
+}
+
+test "a range proves an index" {
+  assert at(7) == 8
+  assert wide(7) == 7
+  assert flt(3) == 3.0
+  assert via-byte(0xFF) == 8
+  assert guarded(7) == 8 && guarded(8) == 0
+  assert flipped(0) == 1 && flipped(9) == 0
+  assert mix(5, 3) == 7
+  assert top(0xE0000000) == 8
+  assert pick(3) == 8
+  assert both(2, 3) == 7
+}

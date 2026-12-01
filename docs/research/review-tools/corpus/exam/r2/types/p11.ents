@@ -1,0 +1,40 @@
+// p11 -- expected: checks, every test passes.
+// Structs are structural; a value whose fields are held the same way passes
+// for a struct; named results are a struct; literals give fields by name.
+
+type Point = (x: i32, y: i32)
+type Vec2 = (x: i32, y: i32)
+type Small = (x: i8, y: i8)
+type Box = (lo: Point, hi: Point)
+type Pt = Point
+type Pair = (u8, f64)
+
+func len1(v: Vec2) -> i32 => abs(v.x) + abs(v.y)
+func area(b: Box) -> i32 => (b.hi.x - b.lo.x) * (b.hi.y - b.lo.y)
+func corners() -> (lo: Point, hi: Point) => ((0, 0), (y: 3, x: 2))
+func both(p: Pair) -> f64 => p.0 + p.1
+func swap(t: (i32, (u8, bool))) -> (bool, u8, i32) => (t.1.1, t.1.0, t.0)
+
+test "struct types are structural" {
+  let p = Pt(3, -4)
+  assert len1(p) == 7                      // a Point is a Vec2
+  assert len1(Small(-1, 2)) == 3           // i8 fields are i32s already
+  assert area(corners()) == 6              // (lo: Point, hi: Point) is a Box
+  let b: Box = (hi: (5, 5), lo: (x: 1, y: 2))
+  assert b.lo.y == 2 && b.hi.x == 5
+  assert p.1 == -4 && p.0 == p.x
+  let q = (Point)(y: 9, x: 8)
+  assert q.x == 8
+}
+
+test "tuples are values by position" {
+  assert both((2, 0.5)) == 2.5
+  let (f, n, i) = swap((7, (3, true)))
+  assert f && n == 3 && i == 7
+  let (lo:, hi: top) = corners()
+  assert lo.x == 0 && top.y == 3
+  set (lo:, hi: top) = (lo: top, hi: lo)   // computed whole, then set: a swap
+  assert lo.y == 3 && top.x == 0
+  let t = (3000000000, 1)                  // an (i64, i32)
+  assert t.0 == 3000000000
+}

@@ -1,0 +1,10 @@
+import "env" "log" func log(x: u32)
+def unused-def = 3
+data unused-data = [1, 2]
+global unused-global: u32 = 0
+func unused-func() -> u32 => 1
+type Unused = (a: u32)
+export func f(p: u32) -> u32 {
+  let q: u32 = 1
+  return 2
+}

@@ -1,0 +1,26 @@
+import "./lib/stack" (
+  "mark" func mark() -> u32
+  "reset" func reset(m: u32)
+)
+import "./lib/vec" (
+  "Vec" func Vec(comptime T: type) -> type
+  "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
+  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
+)
+
+// How many of 0..n are odd.
+export func odd(n: u32) -> u32 {
+  let scope = mark()
+  defer reset(scope)
+  let v = vec(u32, 16)
+  for i in n {
+    if i % 2 == 1 {
+      v.push(i)
+    }
+  }
+  return v.len
+}
+
+test "odd" {
+  assert odd(10) == 5
+}

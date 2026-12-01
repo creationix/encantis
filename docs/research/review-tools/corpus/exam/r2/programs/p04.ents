@@ -1,0 +1,74 @@
+// Run-length encoding of bytes as (count, byte) pairs, from one slice into
+// another. Probes: writes at run-time indexes through &dst[i], ?? on slice
+// elements, returning a range (an optional slice) for an optional result,
+// a range of a data array with constant bounds as a shorter destination,
+// an empty range that is not none, a u8 loop count.
+
+// Encodes src into dst; the bytes written, or none when dst is too small.
+func encode(src: []u8, dst: []mut u8) -> ?[]u8 {
+  let n: u32 = 0
+  let i: u32 = 0
+  while i < src.len {
+    let b = src[i] ?? 0
+    let run: u32 = 1
+    while run < 255 && i + run < src.len && (src[i + run] ?? 0) == b {
+      run += 1
+    }
+    if let c = &dst[n] { c.* = run as u8 } else { return 0 }
+    if let d = &dst[n + 1] { d.* = b } else { return 0 }
+    n += 2
+    i += run
+  }
+  return dst[..n]
+}
+
+// Decodes pairs from src into dst; the bytes written, or none when dst is too small.
+// A last byte without its pair is ignored.
+func decode(src: []u8, dst: []mut u8) -> ?[]u8 {
+  let n: u32 = 0
+  for i in src.len / 2 {
+    let count = src[i * 2] ?? 0
+    let b = src[i * 2 + 1] ?? 0
+    for k in count {
+      if let d = &dst[n] { d.* = b } else { return 0 }
+      n += 1
+    }
+  }
+  return dst[..n]
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, x in a {
+    return false when x != (b[i] ?? 0)
+  }
+  return true
+}
+
+data packed = mut [0:u8; 64]
+data plain = mut [0:u8; 64]
+data long = [120:u8; 300]
+
+test "a round trip" {
+  let p = encode("aaabccdddd", packed) ?? ""
+  assert p.len == 8
+  assert same(p, [3, 'a', 1, 'b', 2, 'c', 4, 'd'])
+  let back = decode(p, plain) ?? ""
+  assert same(back, "aaabccdddd")
+}
+
+test "a run longer than 255 is split" {
+  let p = encode(long, packed) ?? ""
+  assert p.len == 4
+  assert (p[0] ?? 0) == 255
+  assert (p[2] ?? 0) == 45
+  assert decode(p, plain) == 0                     // 300 bytes do not fit in 64
+  assert (decode(p, plain[..]) ?? "none").len == 4    // the fallback is taken
+}
+
+test "edges" {
+  assert encode("abc", packed[..4]) == 0          // needs 6 bytes
+  assert (encode("", packed) ?? "x").len == 0     // empty, not none
+  assert decode([200, 'z'], plain[..100 / 2]) == 0
+  assert (decode([2, 'z', 9], plain) ?? "").len == 2
+}

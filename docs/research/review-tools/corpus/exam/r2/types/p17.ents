@@ -1,0 +1,40 @@
+// p17 -- expected: checks, every test passes.
+// Host references held in registers: globals, struct fields, fixed arrays,
+// named results, ?? and if-branches; the test host gives the imported global
+// a stand-in object.
+
+type Canvas = host
+type Screen = Canvas
+type Pair = (c: ?Canvas, n: i32)
+
+import "env" "screen" global screen: Canvas
+
+global saved: ?Screen
+
+func keep(c: Canvas) { saved = c }
+func held() -> bool => saved != 0
+func pair(c: ?Canvas, n: i32) -> Pair => Pair(c, n + 1)
+func first(cs: [2]?Canvas) -> ?Canvas => cs[0]
+func either(o: ?Canvas, d: Screen) -> Canvas => o ?? d
+func none() -> (r: ?Canvas) {}
+func twice(c: Canvas) -> [2]Canvas => [c; 2]
+func choose(b: bool, c: Canvas) -> ?Canvas => if b { c } else { 0 }
+
+test "host references are held in registers" {
+  assert !held()
+  keep(screen)
+  assert held()
+  let p = pair(saved, 1)
+  assert p.n == 2 && p.c != 0
+  let (c:, n:) = pair(0, 5)
+  assert c == 0 && n == 6
+  assert first([0, screen]) == 0
+  assert first([screen, 0]) != 0
+  let s: Screen = either(0, screen)
+  assert first([either(s, s), 0]) != 0
+  assert none() == 0
+  let two = twice(screen)
+  assert first([two[1], 0]) != 0
+  assert choose(false, screen) == 0
+  assert choose(true, screen) != 0
+}

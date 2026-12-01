@@ -1,0 +1,14 @@
+import "wasi_snapshot_preview1" "fd_write"
+  func fd_write(fd: i32, iovs: [][]u8, written: *mut u32) -> i32
+
+export memory
+
+def stdout = 1
+
+func greet(name: []u8) {
+  fd_write(stdout, `Hello, ${name}!\n`, &0:u32)
+}
+
+export "_start" func main() {
+  greet("World")
+}

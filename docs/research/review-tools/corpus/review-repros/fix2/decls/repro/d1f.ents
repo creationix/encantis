@@ -1,0 +1,7 @@
+export func f() -> i32 {
+  let (a, (b, c)) = (1, (2, 3))
+  return a * 100 + b * 10 + c
+}
+test "nested" {
+  assert f() == 123
+}

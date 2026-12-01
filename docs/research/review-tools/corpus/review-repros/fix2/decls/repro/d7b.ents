@@ -1,0 +1,57 @@
+type P = (x: i32, y: i32)
+data cells = [7:u32, 8, 9]
+
+export func fa() -> f64 {
+  let a_x: f64 = 2.5
+  let a = P(1, 2)
+  return a_x + (a.x as f64)
+}
+export func fb(s: []u8) -> u32 {
+  let s_ptr = s.ptr
+  s_ptr += 1
+  return (s.ptr as u32) * 100 + (s_ptr as u32)
+}
+export func fc(r: P) -> i32 {
+  let r_y: i32 = 40
+  return r.y + r_y
+}
+export func fd() -> f64 {
+  let q: f64 = 1.5
+  if let q = cells[1] {
+    return q as f64
+  }
+  return q
+}
+export func fe(i: u32) -> u32 {
+  let q: u32 = 5
+  let t: u32 = 0
+  if let q = cells[i] {
+    t = q
+  }
+  return q * 100 + t
+}
+
+test "names" {
+  assert fa() == 3.5
+  assert fb("xyz") % 100 == fb("xyz") / 100 + 1
+  assert fc(P(1, 2)) == 42
+  assert fd() == 8.0
+}
+test "shadow" {
+  assert fe(1) == 508
+  assert fe(7) == 500
+}
+data pairs = [(1:u32, 2:u32), (3, 4)]
+export func nest(i: u32, j: u32) -> u32 {
+  if let v = cells[i] {
+    if let v = cells[j] {
+      return v
+    }
+    return v + 1000
+  }
+  return 0
+}
+test "nested" {
+  assert nest(0, 9) == 1007
+  assert nest(0, 2) == 9
+}

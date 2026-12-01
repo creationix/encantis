@@ -1,0 +1,102 @@
+// Accounts in data memory, transfers that note every way out with defer, a
+// fee charged in a loop whose body defers a note per pass, and tests in a
+// group that shares a def.
+// Probes: defer at a function's every exit (return when, return in nested
+// if let branches, falling through), defer in a loop body with continue and
+// break, a defer that reads a loop variable, a proven &accounts[i] returned as
+// an optional, a group of tests, a def declared in a test group, tests that
+// share one instance of the module.
+
+type Account = (id: u32, balance: i64)
+
+data accounts: *mut [4]Account = mut [(1, 100), (2, 50), (3, 0), (4, 10)]
+global log: u64 = 0
+
+func note(d: u64) {
+  log = log * 10 + d
+}
+
+// The account with that id, or none.
+func find(id: u32) -> ?*mut Account {
+  for i in accounts.len {
+    let a = &accounts[i]
+    return a when a.id == id
+  }
+  return 0
+}
+
+func balance(id: u32) -> i64 => if let a = find(id) { a.balance } else { -1 }
+
+// Moves amount from one account to another; on any failure nothing changes.
+export func transfer(from: u32, to: u32, amount: i64) -> bool {
+  note(1)
+  defer note(9)
+  if let src = find(from) {
+    if let dst = find(to) {
+      return false when amount <= 0 || src.balance < amount
+      src.balance -= amount
+      dst.balance += amount
+      note(2)
+      return true
+    }
+  }
+  note(3)
+  return false
+}
+
+// Charges fee to every account that can pay it; how many paid.
+export func charge(fee: i64) -> (n: u32) {
+  for i in accounts.len {
+    defer note(i)
+    let a = &accounts[i]
+    continue when a.balance < fee
+    a.balance -= fee
+    n += 1
+  }
+}
+
+// The id of the first account below limit, or 0; notes each id looked at.
+func first-below(limit: i64) -> u32 {
+  let found: u32 = 0
+  for a in accounts {
+    defer note(a.id)
+    if a.balance < limit {
+      found = a.id
+      break
+    }
+  }
+  return found
+}
+
+test "transfers" {
+  assert transfer(1, 2, 30)
+  assert log == 129
+  log = 0
+  assert !transfer(3, 1, 5)           // account 3 has nothing
+  assert log == 19
+  log = 0
+  assert !transfer(1, 7, 5)           // there is no account 7
+  assert log == 139
+  assert balance(1) == 70
+  assert balance(2) == 80
+  assert balance(7) == -1
+}
+
+test "fees" {
+  def fee = 10
+
+  test "everyone who can pay" {
+    log = 0
+    assert charge(fee) == 3
+    assert log == 123                   // 0, 1, 2 and 3, one per pass
+    assert balance(1) == 60
+    assert balance(3) == 0
+    assert balance(4) == 0
+  }
+
+  test "the first below a limit" {
+    log = 0
+    assert first-below(fee / 2) == 3
+    assert log == 123
+  }
+}

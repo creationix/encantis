@@ -1,0 +1,3 @@
+func width(x: u16) -> u32 => 16
+func width(x: i16) -> u32 => 17
+func f(x: i8) -> u32 => width(x:i16)

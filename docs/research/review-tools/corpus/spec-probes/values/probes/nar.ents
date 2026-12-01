@@ -1,0 +1,8 @@
+func a(p: ?*u32) -> u32 {
+  return 0 when p == 0
+  return p.*
+}
+func b(p: ?*u32) -> u32 {
+  if p != 0 { return p.* }
+  return 0
+}

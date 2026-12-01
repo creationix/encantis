@@ -1,0 +1,45 @@
+func add(a: u128, b: u128) -> u128 => a + b
+func sub(a: u128, b: u128) -> u128 => a - b
+func mul(a: i128, b: i128) -> i128 => a * b
+func band(a: u256, b: u256) -> u256 => (a & b) | (a ^ b)
+func shl(a: u128, n: u32) -> u128 => a << n
+func shr(a: i128, n: u32) -> i128 => a >> n
+func rot(a: u128, n: u32) -> u128 => a <<< n
+func lt(a: u128, b: u128) -> bool => a < b
+func slt(a: i128, b: i128) -> bool => a < b
+func eq(a: u512, b: u512) -> bool => a == b
+func wid(a: u64) -> u128 => a
+func swid(a: i64) -> i256 => a
+func nar(a: u128) -> u64 => a as u64
+func nar32(a: u128) -> u32 => a as u32
+func widecast(a: u128) -> u256 => a
+func cast2(a: u256) -> u128 => a as u128
+func neg(a: i128) -> i128 => -a
+func notf(a: u128) -> u128 => ~a
+func mn(a: u128, b: u128) -> u128 => min(a, b)
+func ab(a: i128) -> i128 => abs(a)
+func s2u(a: i128) -> u128 => a as u128
+
+test "wide" {
+  let big: u128 = 0xFFFFFFFFFFFFFFFF
+  assert add(big, 1) == 0x10000000000000000
+  assert sub(0x10000000000000000, 1) == big
+  assert mul(-3, 4) == -12
+  assert mul(0x100000000, 0x100000000) == 0x10000000000000000
+  assert shl(1, 64) == 0x10000000000000000
+  assert shr(-256, 4) == -16
+  assert lt(big, add(big, 1))
+  assert slt(-1, 0)
+  assert eq(5, 5)
+  assert wid(7) == 7
+  assert swid(-7) == -7
+  assert nar(add(big, 2)) == 1
+  assert nar32(0x100000005) == 5
+  assert cast2(0x100000000000000000000000000000001) == 1
+  assert neg(5) == -5
+  assert notf(0) == ~0:u128
+  assert mn(3, 2) == 2
+  assert ab(-9) == 9
+  assert rot(1, 127) == 0x80000000000000000000000000000000
+  assert s2u(-1) == 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+}

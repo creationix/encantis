@@ -1,0 +1,44 @@
+global log: u32 = 0
+func note(d: u32) { log = log * 10 + d }
+func val() -> u32 { return log }
+
+func a(c: bool) -> u32 {
+  let v = if c {
+    defer note(1)
+    val() + 5
+  } else { 6 }
+  return v
+}
+
+func b(k: u32) -> u32 {
+  let v = match k {
+    0 => {
+      defer note(2)
+      val() + 7
+    }
+    _ => 9
+  }
+  return v
+}
+
+func w() {
+  let i: u32 = 0
+  while i < 3 {
+    defer note(i)
+    i += 1
+    continue when i == 2
+    note(5)
+  }
+}
+
+test "defer in value blocks" {
+  log = 0
+  assert a(true) == 5
+  assert log == 1
+  log = 0
+  assert b(0) == 7
+  assert log == 2
+  log = 0
+  w()
+  assert log == 51253
+}

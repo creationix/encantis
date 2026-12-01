@@ -1,0 +1,31 @@
+// p03: wide integers: widening into them, constants past u64, wrapping, casts out.
+// Expected: checks; every assert holds.
+
+func widen(x: u64) -> u128 => x                  // implicit
+func from-byte(b: u8) -> u128 => b
+func sneg(x: i8) -> i128 => x                    // sign-extended
+func add(a: u128, b: u128) -> u128 => a + b
+func hi(x: u128) -> u64 => (x >> 64) as u64
+func lo(x: u128) -> u64 => x as u64
+func signed(x: u128) -> i128 => x as i128
+func below(a: i128, b: i128) -> bool => a < b
+
+test "wide integers" {
+  let max64: u64 = 0xFFFFFFFFFFFFFFFF
+  let s = add(widen(max64), 1)
+  assert hi(s) == 1 && lo(s) == 0
+  let big: u128 = 18446744073709551616
+  assert s == big
+  assert hi(big * big) == 0                       // 2^128 wraps to 0
+  assert lo(big * big) == 0
+  assert from-byte(255) == 255
+  assert sneg(-1) == -1
+  assert below(sneg(-5), 3)
+  let all: u128 = ~0
+  assert hi(all) == 0xFFFFFFFFFFFFFFFF
+  assert signed(all) == -1
+  assert max(big, 7) == big
+  assert sizeof(u256) == 32 && sizeof(i512) == 64
+  let neg: i128 = -1
+  assert lo(neg as u128) == 0xFFFFFFFFFFFFFFFF
+}

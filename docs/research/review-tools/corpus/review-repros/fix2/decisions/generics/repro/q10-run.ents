@@ -1,0 +1,10 @@
+type S = (u32-count: u32, bool-ish: bool)
+data cells = [7:u32, 8, 9]
+func f(x: S) -> u32 => if x.bool-ish { x.u32-count } else { 0 }
+func g(p: *S) -> u32 => p.u32-count
+func h(p: *[3]u32) -> u32 => p.u32[1] - 1
+test "members with hyphens" {
+  assert f((u32-count: 5, bool-ish: true)) == 5
+  assert g(&(u32-count: 6, bool-ish: false)) == 6
+  assert h(cells) == 7
+}

@@ -1,0 +1,19 @@
+global w: [*]mut u32 = 0
+global p: *u32 = 0
+global q: *[4]u8 = 16
+func f(x: u32) -> u32 {
+  let a: *u32 = 0
+  let b: [*]u8 = 64
+  let c: *u8 = x
+  let d: *u8 = 5000000000
+  let e: *u8 = -1
+  let g: *u8 = 4294967295
+  let h: *u8 = -2147483649
+  let s: []u8 = 0
+  let o: ?*u8 = 0
+  let o2: ?*u8 = 8
+  let t: *u8 = x as *u8
+  return 0
+}
+func k(p: *u8) -> u32 => 0
+func m() -> u32 => k(100)

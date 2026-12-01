@@ -1,0 +1,27 @@
+// p06 -- expected: refused. Types that neither holds the other.
+// Expected errors, in this order:
+//   mismatched operands for '+': u8 and i8 (cast one side explicitly)
+//   mismatched operands for '+': u64 and f64 (cast one side explicitly)
+//   mismatched operands for '<': u16 and i16 (cast one side explicitly)
+//   elements have different types: i8 and u8 (cast one explicitly)
+//   cannot assign u64 to u32           (e: an i64 count makes the shift a u64 one)
+//   branches have different types: i8 and u8 (cast one explicitly)
+//   cannot assign f64 to f32           (g: 0.5 beside an i32 is an f64)
+//   cannot assign u32 to u8            (h: compound assignment never narrows)
+
+func a(x: u8, y: i8) -> i16 => x + y
+func b(x: u64, y: f64) -> f64 => x + y
+func c(x: u16, y: i16) -> bool => x < y
+func d() -> u32 {
+  let xs = [1:u8, 2:i8]
+  return 0
+}
+func e(x: u8, n: i64) -> u32 => x << n
+func f(c: bool, x: u8, y: i8) -> i16 {
+  let v = if c { x } else { y }
+  return v
+}
+func g(x: i32) -> f32 => x * 0.5
+func h(small: u8, big: u32) {
+  small += big
+}

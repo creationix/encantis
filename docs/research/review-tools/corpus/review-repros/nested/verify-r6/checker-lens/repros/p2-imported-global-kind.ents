@@ -1,0 +1,16 @@
+import "./lib" "g" global g: u32
+export func f() -> u32 => g
+
+test "plain" {
+  func g() -> u32 => 1
+  assert true
+}
+test "capturing" {
+  let v: u32 = 0
+  func g() -> u32 => v
+  assert true
+}
+test "in a block" {
+  if true { func g() -> u32 => 1 }
+  assert true
+}

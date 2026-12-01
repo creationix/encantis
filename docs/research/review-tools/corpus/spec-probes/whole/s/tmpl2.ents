@@ -1,0 +1,4 @@
+export func g(name: []u8) -> u32 {
+  let s: []u8 = `hi ${name}!`
+  return s.len
+}

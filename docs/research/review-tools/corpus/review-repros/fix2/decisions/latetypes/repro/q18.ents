@@ -1,0 +1,24 @@
+// q18 (errors): a row where a []T is wanted. A row of a const table where []mut T is wanted; a table
+// where []T is wanted makes T a row type, and generic code that returns an element as T then fails
+// in the instance; a comptime function that takes a row where one that takes []T is wanted.
+export memory 1
+
+data t: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
+
+func fill(comptime T: type, xs: []mut T, v: T) {
+  for i in xs.len {
+    xs.ptr[i] = v
+  }
+}
+func first(comptime T: type, xs: []T) -> T => xs.ptr[0]
+func fold(comptime T: type, xs: []T, comptime f: ([]T) -> T) -> T => f(xs)
+func rowsum(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
+
+export func a() {
+  fill(t[1], 0)
+}
+export func b() -> i32 => first(t)[1]
+export func c() -> i32 => fold(t[0], rowsum)
+//! argument 1: cannot assign *[3]i32 to []mut i32
+//! cannot assign *[3]i32 to [3]i32, in first(T = [3]i32)
+//! 'rowsum' is (*[3]i32) -> i32, but 'fold' needs f: ([]i32) -> i32

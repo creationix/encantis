@@ -1,0 +1,4 @@
+func pick(x: u32#4) -> u32 => 4
+func pick(x: u32) -> u32 => 32
+func f() -> u32 => pick(3)
+test "t" { assert pick(3) == 32 }

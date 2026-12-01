@@ -1,0 +1,9 @@
+func twice(comptime T: type, comptime f: (T) -> T, x: T) -> T {
+  let y: u8 = f(f(x))
+  return x
+}
+func widen(x: u64) -> u32 => x as u32
+func inc(x: u32) -> u32 => x
+func a(x: u32) -> u32 => twice(u32, inc, x)
+func b(x: u32) -> u32 => twice(u32, widen, x)
+func c(x: u32) -> u32 => nope

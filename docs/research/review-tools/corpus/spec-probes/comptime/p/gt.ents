@@ -1,0 +1,2 @@
+func Vec(comptime f: (u32) -> u32) -> type => (a: u32)
+func W(comptime ok: bool) -> type => (a: u32)

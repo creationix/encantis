@@ -1,0 +1,31 @@
+type S = (n: u8, m: [2][2]u8)
+func a() -> i32 {
+  let x: [2][2]i32 = [[1, 2], [3, 4]]
+  return x[1][0]
+}
+func b() -> f64 {
+  let x: [2][2]f64 = [[1, 2.5], [3, 4]]
+  return x[0][1]
+}
+func c(k: u8) -> u8 {
+  let x: [2][2]u8 = [[k, 2], [3, k]]
+  return x[1][1]
+}
+func d() -> u8 {
+  let x: [2][2]u8 = [[7; 2]; 2]
+  return x[1][0]
+}
+func e() -> u8 {
+  let s = S(1, [[5, 6], [7, 8]])
+  return s.m[1][0]
+}
+func f(w: [2][3]u16) -> u16 => w[1][2]
+func g() -> u16 => f([[1, 2, 3], [4, 5, 300]])
+test "nested values" {
+  assert a() == 3
+  assert b() == 2.5
+  assert c(9) == 9
+  assert d() == 7
+  assert e() == 7
+  assert g() == 300
+}

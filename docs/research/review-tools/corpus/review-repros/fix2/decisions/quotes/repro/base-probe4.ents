@@ -1,0 +1,2 @@
+func take(x: [2]u8) -> u8 => x[0]
+export func t() -> u8 => take((1, 2))

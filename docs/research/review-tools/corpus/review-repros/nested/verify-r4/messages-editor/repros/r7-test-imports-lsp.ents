@@ -1,0 +1,26 @@
+import "env" "hostf" func hostf() -> u32
+import "./lib1" "one" func one() -> u32
+func apply(comptime f: () -> u32) -> u32 => f()
+func helper() -> u32 => 7
+func shared() -> u32 => 1
+export func m1() -> u32 => apply(helper)
+export func m2(n: u32) -> u32 {
+  func nf() -> u32 => n
+  return apply(nf) + apply(hostf) + apply(one)
+}
+test "takes shared" {
+  func shared() -> u32 => 2
+  assert apply(shared) == 2
+  assert shared() == 2
+}
+export func m3() -> u32 => apply(shared)
+test "later" {
+  assert apply(shared) == 1
+  assert apply(helper) == 7
+}
+test "imp" {
+  import "env" "hostg" func hostg() -> u32
+  import "./lib1" "two" func two() -> u32
+  func tf() -> u32 => 3
+  assert apply(hostg) + apply(two) + apply(tf) > 0
+}

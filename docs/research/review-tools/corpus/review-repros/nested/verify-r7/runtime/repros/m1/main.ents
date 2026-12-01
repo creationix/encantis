@@ -1,0 +1,11 @@
+// Two host imports without a local name share the name "x.y" (7.1); a test
+// imports "x.y" again. 12.4: a test's import cannot take a name several
+// functions of the module share; the message names it as written.
+import "env" (
+  "x.y" func(a: i32)
+  "x.y" func(a: i64)
+)
+test "t" {
+  import "env" "x.y" func(a: f32)
+  assert true
+}

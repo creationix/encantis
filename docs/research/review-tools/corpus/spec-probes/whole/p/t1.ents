@@ -1,0 +1,36 @@
+global count: u32 = 0
+
+func helper() -> u32 => 1
+
+test "first" {
+  count += 1
+  assert count == 1
+}
+
+test "second sees the first's global" {
+  assert count == 1
+}
+
+test "group" {
+  def k = 5
+  func twice(x: u32) -> u32 => x * 2
+  test "inner" {
+    assert twice(k) == 10
+  }
+  test "inner two" {
+    assert twice(1) == 2
+  }
+}
+
+test "helper replaced" {
+  func helper() -> u32 => 2
+  assert helper() == 2
+}
+
+test "helper back" {
+  assert helper() == 1
+}
+
+test "fails" {
+  assert 1 == 2
+}

@@ -1,0 +1,75 @@
+// Destructuring and if let: a shorter pattern, mixed position and name,
+// nesting, a typed tuple pattern, codepoints, set; if let on an index as a
+// value, a let in an else branch seen after, an empty range at the end,
+// a name bound again by a later if let.
+
+type Point = (x: i32, y: i32)
+type Seg = (a: Point, b: Point)
+
+data cells = [7:u32, 8, 9]
+data names: [][]u8 = ["ab", "cde"]
+data store = mut [0:u32; 3]
+
+func trio() -> (u32, u32, u32) => (1, 2, 3)
+
+func val(i: u32) -> i64 => if let v = cells[i] { v } else { -1 }
+
+func tally(i: u32) -> u32 {
+  if let v = cells[i] {
+    return v
+  } else {
+    let fallback: u32 = 42
+  }
+  return fallback
+}
+
+func rest(s: []u8, i: u32) -> u32 {
+  if let r = s[i..] {
+    return r.len
+  }
+  if let r = names[i] {
+    return r.len + 100
+  }
+  return 0
+}
+
+func put(s: []mut u32, i: u32, v: u32) -> bool {
+  if let p = &s[i] {
+    p.* = v
+    return true
+  }
+  return false
+}
+
+test "let and set take values apart" {
+  let (a, b) = trio()
+  assert a == 1 && b == 2
+  let (x, y:) = Point(4, 5)
+  assert x == 4 && y == 5
+  let (s, (t, u)) = (10, (20, 30))
+  assert s + t + u == 60
+  let (m, n): (u8, u16) = (200, 60000)
+  assert m == 200 && n == 60000
+  let (lo, hi) = 'ok'
+  assert lo == 111 && hi == 107
+  let (a: p, b: q) = Seg(Point(1, 2), Point(3, 4))
+  assert p.y + q.x == 5
+  set (x, y) = (y, x)
+  assert x == 5 && y == 4
+}
+
+test "if let" {
+  assert val(1) == 8
+  assert val(3) == -1
+  assert rest("abc", 1) == 2
+  assert rest("a", 1) == 0
+  assert rest("", 1) == 103
+  assert rest("", 5) == 0
+  assert put(store, 2, 9) && store[2] == 9
+  assert !put(store, 3, 9)
+}
+
+test "a let in the else branch of an if let is seen after it" {
+  assert tally(0) == 7
+  assert tally(5) == 42
+}

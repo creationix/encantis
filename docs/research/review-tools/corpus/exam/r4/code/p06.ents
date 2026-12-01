@@ -1,0 +1,124 @@
+// p06: indexes proven by ranges and by comparisons that narrow.
+// Expected: checks; every assert holds.
+
+data eight = [10:u32, 11, 12, 13, 14, 15, 16, 17]
+data four = [20:u32, 21, 22, 23]
+data bytes = mut [0:u8; 256]
+data cells = [1:u32, 2, 3]
+data wide = [100:i32, 200, 300, 400]
+
+// Below 8 in the elif, below 4 in the else: the earlier conditions are false there.
+func tier(x: u32) -> u32 {
+  if x >= 8 {
+    return 0
+  } elif x >= 4 {
+    return eight[x]
+  } else {
+    return four[x]
+  }
+}
+
+func not-past(x: u32) -> u32 {
+  if !x >= 4 {                       // !(x >= 4)
+    return four[x]
+  }
+  return 0
+}
+
+func exactly(x: u32) -> u32 => if x == 3 { four[x] } else { 0 }
+
+func unless(x: u32) -> u32 {
+  if x != 2 {
+    return 1
+  } else {
+    return four[x]                   // x != 2 is false here: a u32#3
+  }
+}
+
+func left(x: u32) -> u32 {
+  return 0 when 7 < x                // the constant on the left of <
+  return eight[x]
+}
+
+func both(x: u32, y: u32) -> u32 {
+  if x < 4 && y < 8 {
+    return four[x] + eight[y]
+  }
+  return 0
+}
+
+func either-out(x: u32, y: u32) -> u32 {
+  if x >= 4 || y >= 4 { return 0 }
+  return four[x] * four[y]
+}
+
+func after(b: u8) -> u8 => bytes[b + 1]          // a u8 sum wraps: always below 256
+
+func bump(b: u8) {
+  bytes[b] += 1
+  bytes[b * 3] += 1
+}
+
+func top3(x: u32) -> u32 => eight[x >> 29]
+func clamp(i: u32#4) -> u32 => four[min(i, 2)]
+func odd(i: u32#4) -> u32 => eight[i * 2 + 1]
+func hidden() -> u32 => wide[~4294967293] as u32  // the constant index 2
+
+func counted() -> u32 {
+  let i: u32 = ~0
+  let t: u32 = 0
+  loop {
+    i += 1                           // assigned before the comparison: it still narrows
+    break when i >= 4
+    t += four[i]
+  }
+  return t
+}
+
+func via-let(i: u32) -> u32 {
+  if let v = cells[i] {
+    if v < 4 {
+      return four[v]                 // an if let binding narrows too
+    }
+  }
+  return 99
+}
+
+func signed-miss(i: i32) -> u32 => eight[i] ?? 7
+
+test "elif and else see the earlier conditions false" {
+  assert tier(9) == 0
+  assert tier(5) == 15
+  assert tier(2) == 22
+}
+
+test "!, ==, != and a constant on the left" {
+  assert not-past(3) == 23 && not-past(4) == 0
+  assert exactly(3) == 23 && exactly(1) == 0
+  assert unless(2) == 22 && unless(0) == 1
+  assert left(7) == 17 && left(8) == 0
+}
+
+test "&& and ||" {
+  assert both(1, 7) == 38
+  assert both(4, 0) == 0
+  assert either-out(2, 3) == 506
+}
+
+test "ranges from operators" {
+  bump(255)
+  assert after(254) == 1
+  assert bytes[253] == 1
+  assert top3(0xFFFFFFFF) == 17
+  assert clamp(3) == 22
+  assert odd(3) == 17
+  assert hidden() == 300
+}
+
+test "loops, if let and signed indexes" {
+  assert counted() == 86
+  assert via-let(1) == 22
+  assert via-let(7) == 99
+  assert signed-miss(-1) == 7
+  assert signed-miss(3) == 13
+}

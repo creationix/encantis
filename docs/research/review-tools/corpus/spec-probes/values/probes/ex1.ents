@@ -1,0 +1,15 @@
+type Point = (x: f32, y: f32)
+
+func divmod(a: u32, b: u32) -> (u32, u32) => (a / b, a % b)
+func swap(p: Point) -> Point => (p.y, p.x)
+
+test "taken apart by position or by name" {
+  let q, r = divmod(17, 5)
+  assert q == 3 && r == 2
+  let (x:, y:) = swap(Point(1.0, 2.0))
+  assert x == 2.0 && y == 1.0
+  set (q, r) = divmod(9, 4)
+  assert q == 2 && r == 1
+  let p = Point(3.0, 4.0)
+  assert p.0 == p.x
+}

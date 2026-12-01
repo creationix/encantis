@@ -1,0 +1,20 @@
+// p18: struct mistakes, and the order the passes report them in.
+// Expected: refused. Errors, in order:
+//   type 'Node' contains itself: a type can only refer to itself through a pointer or a slice   (types pass)
+//   'tag' is already declared with parameters (B)     (at the second tag: A and B are one type; parameter spelling guessed)
+//   cannot assign (y: i32, x: i32) to A: its fields have the names of A's in another order, ...   (f)
+//   cannot assign (i32, i32) to A                                                                  (g)
+//   '==' cannot be applied to A and B                                                              (h)
+//   A expects 2 fields, got 1: no value for y                                                      (k)
+
+type Node = (next: Node, v: u32)
+type A = (x: i32, y: i32)
+type B = (x: i32, y: i32)
+
+func tag(a: A) -> u32 => 1
+func tag(b: B) -> u32 => 2
+
+func f(p: (y: i32, x: i32)) -> A => p
+func g(t: (i32, i32)) -> A => t
+func h(a: A, b: B) -> bool => a == b
+func k() -> A => A(1)

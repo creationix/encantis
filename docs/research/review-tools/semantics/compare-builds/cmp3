@@ -1,0 +1,10 @@
+#!/bin/bash
+# cmp3 file.ents [fn=run] [n=5] : a hash of fn(a, b) over the grid a, b < n at head, prev and main
+# (the encantis checkouts in $HEAD, $PREV, $MAIN), or the compile error. BUILDS="head prev" to change the set.
+root_of() { case $1 in head) echo "${HEAD:?set HEAD to an encantis checkout}";; prev) echo "${PREV:?set PREV to an encantis checkout}";; main) echo "${MAIN:?set MAIN to an encantis checkout}";; *) (cd "$1" && pwd);; esac; }
+here=$(cd "$(dirname "$0")" && pwd); work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+f=$(realpath "$1"); fn=${2:-run}; n=${3:-5}
+for w in ${BUILDS:-head prev main}; do r=$(root_of $w); o=$work/c3-$(basename $w).wasm
+  (cd $r && timeout 60 bun packages/cli/src/cli.ts wasm $f -o $o > $o.log 2>&1); rc=$?
+  if [ $rc -eq 0 ]; then echo "$(basename $f) $w $(timeout 120 node $here/callgrid.mjs $o $fn $n | md5sum | cut -c1-10)"; else echo "$(basename $f) $w FAIL rc=$rc $(grep -v Aborted $o.log | head -1 | cut -c1-110)"; fi; rm -f $o $o.log
+done

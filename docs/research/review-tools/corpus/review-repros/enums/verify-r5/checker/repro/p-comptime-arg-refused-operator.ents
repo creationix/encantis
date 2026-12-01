@@ -1,0 +1,17 @@
+// A refused operator in a run-time comptime argument. cb8d477 says it still
+// says its own error: '-' and '%' do (lines 8, 9), but '<', '==', '&&' and
+// '!' do not (lines 10-13); outside a comptime argument all do (lines 14-15).
+type P = (x: u32, y: u32)
+func ct(comptime n: u32) -> u32 => n
+export func f(s: P, b: bool, i: u32, g: f32) -> u32 {
+  let a0 = 0
+  let a1 = ct(-b)
+  let a2 = ct(g % 2)
+  let a3 = ct(s < s)
+  let a4 = ct(s == 1)
+  let a5 = ct(b && i)
+  let a6 = ct(!i)
+  let c1 = s < s
+  let c2 = b && i
+  return 0
+}

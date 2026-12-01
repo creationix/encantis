@@ -1,0 +1,21 @@
+// A fixed-capacity heap whose guard is on a field: a field is never
+// narrowed, and a compound assignment must keep the field's range.
+// Expected: refused, both errors in the instance push(n = 4, T = u32):
+//   the write h.items[h.len] = x: its index, a u32#5, is not proven for *mut [4]u32
+//     (gist: index type u32#5 may exceed *mut [4]u32 bounds, or writing to an
+//      element needs an index known to be in range), in push(n = 4, T = u32)
+//   cannot assign u32#6 to u32#5 (the result of '+='), in push(n = 4, T = u32)
+
+func Pq(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: *mut [n]T)
+
+func push(comptime n: u32, comptime T: type, h: *mut Pq(n, T), x: T) -> bool {
+  return false when h.len >= n
+  h.items[h.len] = x
+  h.len += 1
+  return true
+}
+
+data cells = mut [0:u32; 4]
+data q: Pq(4, u32) = mut (0, cells)
+
+export func add(x: u32) -> bool => q.push(x)

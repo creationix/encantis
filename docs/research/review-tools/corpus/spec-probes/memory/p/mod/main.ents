@@ -1,0 +1,12 @@
+import "./lib" (
+  "lib-lit" func lib-lit() -> []u8
+  "lib-addr" func lib-addr() -> u32
+)
+func early() -> []u8 => "early"
+data maindata = "MAIN"
+export func main-addr() -> u32 => maindata as u32
+export func end() -> u32 => sizeof data
+test "order" {
+  assert lib-addr() == 8
+  assert end() == 8 + 3 + 4 + 10 + 5
+}

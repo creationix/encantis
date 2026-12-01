@@ -1,0 +1,1 @@
+func b(p: *mut *mut u8) -> **u8 => p

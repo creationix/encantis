@@ -1,0 +1,12 @@
+func rotl(comptime k: u32, x: u32) -> u32 => (x << k) | (x >> (32 - k))
+func shift(comptime k: i32, x: i32) -> i32 => x + k
+func scratch(comptime n: u32) -> *mut [n]u8 => mut [0:u8; n]
+export func mix(a: u32, b: u32) -> u32 => rotl(7, a) ^ rotl(13, b)
+export func s(x: i32) -> i32 => shift(-3, x)
+export func p() -> bool => (scratch(16) as u32) == (scratch(16) as u32)
+export func q() -> bool => (scratch(16) as u32) != (scratch(8) as u32)
+test "t" {
+  assert p()
+  assert q()
+  assert mix(1, 0) == 128
+}

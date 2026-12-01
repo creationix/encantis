@@ -1,0 +1,13 @@
+data primes = [2:i32, 3, 5, 7]
+global arr: [3]u32 = [1, 2, 3]
+global all: []i32 = primes
+global msg: []u8 = "hello"
+global p: ?*i32
+global first: *i32 = primes as *i32
+test "t" {
+  assert arr[2] == 3
+  assert all.len == 4
+  assert msg.len == 5
+  assert p == 0
+  assert first.* == 2
+}

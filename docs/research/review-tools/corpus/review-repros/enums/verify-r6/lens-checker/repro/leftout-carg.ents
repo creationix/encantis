@@ -1,0 +1,17 @@
+enum Q { A }
+enum Q { B }
+func idf(comptime n: u32) -> u32 => n
+func two() -> u32 => 2
+global g1: [B + two()]u8
+global g2: [B / 0]u8
+export func f() -> u32 => idf(B + two())
+export func h() -> u32 => idf(B / 0)
+export func k() -> u32 => idf(B + true)
+// the same with 1 for B
+export func f1() -> u32 => idf(1 + two())
+export func h1() -> u32 => idf(1 / 0)
+export func k1() -> u32 => idf(1 + true)
+global g3: [1 / 0]u8
+func Buf(comptime n: u32) -> type => (items: [n]u8)
+export func t1(r: Buf(B + two())) -> u32 => 0
+export func t2(r: Buf(1 + two())) -> u32 => 0

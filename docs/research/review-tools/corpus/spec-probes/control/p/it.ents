@@ -1,0 +1,25 @@
+data table: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
+data packed: *[2x3]i32 = [[1, 2, 3], [4, 5, 6]]
+data nums = [5:u32, 6, 7]
+func rows() -> i32 {
+  let t = 0
+  for row in table {
+    for x in row { t += x }
+  }
+  return t
+}
+func idx(s: []u32) -> u32 {
+  let t: u32 = 0
+  for i, x in s[1..] ?? s { t += i * x }
+  return t
+}
+func ptr() -> u32 {
+  let t: u32 = 0
+  for x in nums { t += x }
+  return t
+}
+test "it" {
+  assert rows() == 21
+  assert idx(nums) == 7
+  assert ptr() == 18
+}

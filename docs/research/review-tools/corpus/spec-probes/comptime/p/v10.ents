@@ -1,0 +1,6 @@
+type Canvas = host
+func none(comptime n: u32, c: ?Canvas) -> bool => c == n
+def zero = 0
+func none2(c: ?Canvas) -> bool => c == zero
+export func a(c: ?Canvas) -> bool => none(0, c)
+export func b(c: ?Canvas) -> bool => none2(c)

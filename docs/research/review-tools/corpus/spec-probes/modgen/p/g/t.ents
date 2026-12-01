@@ -1,0 +1,2 @@
+func f(comptime T: type) -> u32 => sizeof(T)
+func g() -> u32 => f(u32) + f(u32, 1)

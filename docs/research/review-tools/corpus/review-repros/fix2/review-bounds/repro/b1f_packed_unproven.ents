@@ -1,0 +1,9 @@
+// B1: an unproven or out-of-range row index of a packed *[NxM]T is an error
+export memory 1
+data m: *[2x3]i32 = [[7, 1, 2], [3, 4, 5]]
+export func f(i: u32) -> i32 => m[i][0]
+export func g() -> i32 => m[2][0]
+export func h(i: u32#3) -> i32 => m[i][0]
+//! runtime index on *[2x3]i32 requires 'if let' or '??' (rows are not optional)
+//! index 2 out of bounds for *[2x3]i32
+//! index type u32#3 may exceed *[2x3]i32 bounds

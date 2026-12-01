@@ -1,0 +1,20 @@
+data d1: *[3][]u8 = [[1; 2]; 3]
+data d2: [][]u8 = ["ab"; 3]
+data d3: *[2][!]u8 = ["ab"; 2]
+data d4: [][]u8 = [[1, 2]; 3]
+func rows(x: []u8) -> u32 {
+  let a: [][]u8 = [x; 3]
+  return a[2].len + a.len
+}
+func rows2(x: []u8) -> u8 {
+  let a: *[3][]u8 = [x; 3]
+  if let r = a[1] { return r[1] ?? 0 }
+  return 0
+}
+test "repeats of slices" {
+  assert d1[2].len == 2
+  assert d2[1].len == 2
+  assert d4[2].len == 2
+  assert rows("ab") == 5
+  assert rows2("ab") == 98
+}

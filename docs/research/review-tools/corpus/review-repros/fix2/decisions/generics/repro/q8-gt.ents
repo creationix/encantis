@@ -1,0 +1,6 @@
+func gt(a: u32, b: u32) -> bool => a > b
+func gt(a: f64, b: f64) -> bool => a > b
+
+export func f(x: u32) -> bool => gt(x, 10)
+export func g(x: f64) -> bool => gt(x, 10)
+export func h(x: u32) -> bool => gt(10, x)

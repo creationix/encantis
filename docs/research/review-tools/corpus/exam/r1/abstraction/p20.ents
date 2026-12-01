@@ -1,0 +1,28 @@
+// p20: a memory declaration with sizes, exported globals (a struct one, one
+// under another name), a function exported under another name, and where the
+// data starts and ends.
+// Expected: checks; every assert holds.
+
+export memory 2 4
+
+type Size = (w: u32, h: u32)
+
+export global size: Size = (640, 480)
+export "frames" global frame-count: u32 = 0
+
+data buf = mut [0:u8; 100]
+
+export "area" func rect-area() -> u32 => size.w * size.h
+
+export func tick() -> u32 {
+  frame-count += 1
+  return frame-count
+}
+
+test "exports are ordinary declarations here" {
+  assert rect-area() == 307200
+  assert tick() == 1
+  assert frame-count == 1
+  assert buf as u32 == 8                // data starts at address 8
+  assert sizeof data == 108             // and ends after buf's 100 bytes
+}

@@ -1,0 +1,12 @@
+type P = *mut u16
+type E = []P
+data a = mut [5:u16]
+data b = mut [6:u16]
+func j(e: E, i: u32) -> u16 => if let p = e[i] { p.* } else { 0 }
+func k(e: E, i: u32) -> u16 => (e[i] ?? (a as P)).*
+test "elements that are names for pointers" {
+  let ps: E = [a as P, b as P]
+  assert j(ps, 1) == 6
+  assert j(ps, 2) == 0
+  assert k(ps, 7) == 5
+}

@@ -1,0 +1,18 @@
+data small = [1:u32, 5, 9, 2, 7]
+func count_if(comptime keep: (u32) -> bool, xs: []u32) -> (n: u32) {
+  for x in xs {
+    if keep(x) { n += 1 }
+  }
+}
+export func run() -> u32 {
+  let n: u32 = 0
+  func inc(x: u32) -> bool {
+    n += x
+    return n > 6
+  }
+  let a = count_if(inc, small)
+  return a * 10000 + n
+}
+test "count_if counts 3 and n ends at 24" {
+  assert run() == 30024
+}

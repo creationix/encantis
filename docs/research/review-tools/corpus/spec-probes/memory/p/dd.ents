@@ -1,0 +1,17 @@
+func addr(s: []u8) -> u32 => s.ptr as u32
+func maddr(s: []mut u8) -> u32 => s.ptr as u32
+func cell(p: *mut [1]u32) -> *mut [1]u32 => p
+func a() -> u32 => addr("abc")
+func b() -> u32 => addr("abc")
+func c() -> u32 => maddr(mut "abc")
+func d() -> u32 => maddr(mut "abc")
+func e(x: u32) -> *mut [1]u32 => cell(&[x * 2])
+func x2(x: u32) -> u32 => x * 2
+test "dedup" {
+  assert a() == b()
+  assert c() != d()
+  let p = e(3)
+  let q = e(4)
+  assert p == q
+  assert p[0] == 8
+}

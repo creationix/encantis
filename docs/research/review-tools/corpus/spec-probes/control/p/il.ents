@@ -1,0 +1,29 @@
+type P = (a: i32, b: i32)
+func a(p: ?*u32) -> u32 {
+  if let _ = p { return 1 }
+  return 0
+}
+func b(n: ?*u32) -> u32 {
+  if let 0 = n { return 1 }
+  return 0
+}
+func c(q: ?*u32) -> u32 {
+  if let (x, y) = q { return 1 }
+  return 0
+}
+func d(p: ?*u32) -> u32 {
+  if let P(x) = p { return 1 }
+  return 0
+}
+func e(p: u32) -> u32 {
+  if let x = p { return 1 }
+  return 0
+}
+func f(p: *u32) -> u32 {
+  if let x = p { return 1 }
+  return 0
+}
+func g(p: [*]u32, i: u32) -> u32 {
+  if let x = p[i] { return 1 }
+  return 0
+}

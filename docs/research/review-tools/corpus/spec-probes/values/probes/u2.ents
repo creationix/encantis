@@ -1,0 +1,12 @@
+type S = (ptr: [*]u8, len: u32)
+export func f(s: []u8) -> u32 {
+  let (p, n) = s
+  return n
+}
+export func g(s: []u8) -> u32 {
+  let t: S = s
+  return t.len
+}
+export func h(p: [*]u8, n: u32) -> []u8 => (p, n)
+export func k(t: S) -> []u8 => t
+export func m(t: S) -> []u8 => (t.ptr, t.len)

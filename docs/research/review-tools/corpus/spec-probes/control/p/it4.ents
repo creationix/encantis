@@ -1,0 +1,36 @@
+func s() -> u32 {
+  let t: u32 = 0
+  for c in "abc" { t += c as u32 }
+  return t
+}
+func assign() -> u32 {
+  let t: u32 = 0
+  for i in 10 {
+    t += 1
+    i = 9
+  }
+  return t
+}
+func assignN(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n {
+    t += 1
+    i += 5
+  }
+  return t
+}
+func assign2(xs: []u32) -> u32 {
+  let t: u32 = 0
+  for i, x in xs {
+    t += 1
+    i = 20
+    x = 3
+  }
+  return t
+}
+test "t" {
+  assert s() == 294
+  assert assign() == 1
+  assert assignN(12) == 2
+  assert assign2([1, 2, 3]) == 3
+}

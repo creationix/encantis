@@ -1,0 +1,7 @@
+func mp(x: u64) -> u32 => 1
+func mp(p: [*]u8) -> u32 => 2
+func sl(x: u32) -> u32 => 1
+func sl(s: []u8) -> u32 => 2
+func k6(x: u64) -> u32 => 1
+func k6(p: *[4]u8) -> u32 => 2
+test "t" { assert mp(5000000000) == 1  assert sl(7) == 1  assert k6(5000000000) == 1 }

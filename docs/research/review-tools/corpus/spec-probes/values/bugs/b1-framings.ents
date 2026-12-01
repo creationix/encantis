@@ -1,0 +1,8 @@
+data rows: *[2x!]u8 = ["ab", "cd"]
+data list: *[!x!]u8 = ["ab", "cd"]
+export func second() -> u8 => if let r = rows[1] { r[0] ?? 0 } else { 0 }
+export func first() -> u8 => if let r = list[0] { r[0] ?? 0 } else { 0 }
+test "framed rows" {
+  assert second() == 'c'
+  assert first() == 'a'
+}

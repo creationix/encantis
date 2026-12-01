@@ -1,0 +1,9 @@
+func Row(comptime n: u32, comptime T: type) -> type => [n]T
+func Ptr(comptime T: type) -> type => *T
+func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32)
+func Rows(comptime T: type) -> type => Vec(Row(3, T))
+export func a(r: Row(3, u8)) -> u8 => r[2]
+export func b(p: Ptr(u32)) -> u32 => p.*
+export func c() -> u32 => sizeof(Rows(u8))
+test "t" { assert a([1, 2, 3]) == 3
+ assert c() == 8 }

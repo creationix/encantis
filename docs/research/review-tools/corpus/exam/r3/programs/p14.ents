@@ -1,0 +1,38 @@
+// Probe p14: two source modules. This file imports p14_lib.ents under names
+// of its own, writes the library's global, gives the library's generic a
+// type of its own whose `weight` the instance finds at this site, and
+// imports `width` with a result type that differs from the export's: the
+// export's own signature is what counts.
+
+import "./p14_lib" (
+  "calls" global hits: u32
+  "Pair" func Pair(comptime A: type, comptime B: type) -> type
+  "swap" func flip(comptime A: type, comptime B: type, p: Pair(A, B)) -> Pair(B, A)
+  "total" func total(comptime T: type, xs: []T) -> u32
+  "width" func width() -> u64
+)
+
+type Coin = (cents: u32, count: u32)
+
+// The site's weight for its own type
+func weight(c: Coin) -> u32 => c.cents * c.count
+
+data purse: *[3]Coin = [(25, 2), (10, 3), (1, 4)]
+
+export func value() -> u32 => total(purse)
+export func reset() { hits = 0 }
+
+test "a generic of the library calls the site's function" {
+  reset()
+  assert value() == 84
+  assert hits == 1
+  assert total(u32, [4, 5]) == 9
+  assert hits == 2
+}
+
+test "an import renames, and the export's signature counts" {
+  let p = flip(Pair(u8, u64)(1, 2))
+  assert p.first == 2 && p.second == 1
+  let w: u32 = width()
+  assert w == 7
+}

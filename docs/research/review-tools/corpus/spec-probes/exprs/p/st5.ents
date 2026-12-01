@@ -1,0 +1,21 @@
+type P = (x: u32, y: u32, z: u32)
+func triple() -> (u32, u32, u32) => (1, 2, 3)
+func f1() -> u32 {
+  let (a) = (1, 2)
+  return 0 }
+func f2() -> u32 {
+  let a, b = triple()
+  return a + b }
+func f3(p: P) -> u32 {
+  let (a, b) = p
+  return a + b }
+func f4(p: P) -> u32 {
+  let a: u32 = 0
+  let b: u32 = 0
+  set (a, b) = p
+  return a + b }
+func f5(t: (u32, u32, u32)) -> u32 {
+  let a: u32 = 0
+  let b: u32 = 0
+  set (a, b) = t
+  return a + b }

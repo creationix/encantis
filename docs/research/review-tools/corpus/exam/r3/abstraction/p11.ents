@@ -1,0 +1,42 @@
+// p11: comptime function parameters that are refused, and the order the
+// checker reports in (parameter lists and signatures, then bodies and tests in
+// source order, then instances).
+// Expected errors, in this order (gists):
+//   comptime parameter 'f' is [](u8) -> u32 (a slice of functions): a comptime parameter is a type, an integer or a function
+//   unknown type 'Nope'
+//   calling a function value is not supported yet: only a function named directly, or a comptime function parameter ..., can be called
+//   'small' is (u32) -> u8, but 'twice' needs f: (u32) -> u32
+//   'small' is (u32) -> u8, but 'twice' needs f: (u32) -> u32
+//   argument 1 of 'twice' must be the name of a function: f is a comptime function parameter
+//   argument 1 of 'twice' must be the name of a function: f is a comptime function parameter ('hash' has several overloads)
+//   argument 1 of 'twice' must be a function declared at module level: 'helper' is declared inside a test
+//   'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter, in keep(f = inc)
+// (No error at e: giving a function for a parameter that is not comptime is a
+// known bug the checker does not refuse.)
+
+func twice(comptime T: type, comptime f: (T) -> T, x: T) -> T => f(f(x))
+func m2(comptime f: []u8 -> u32, s: []u8) -> u32 => f(s)
+func apply(f: (u32) -> u32, x: u32) -> u32 => f(x)
+func keep(comptime f: (u32) -> u32, x: u32) -> u32 {
+  let g = f
+  return x
+}
+
+func small(x: u32) -> u8 => x as u8
+func hash(x: u32) -> u32 => x
+func hash(x: u64) -> u32 => x as u32
+func inc(x: u32) -> u32 => x + 1
+
+func a(x: u32) -> u32 => twice(u32, small, x)
+func b(x: u32) -> u32 => twice(small, x)
+func c(x: i32) -> i32 => twice(abs, x)
+func d(x: u32) -> u32 => twice(hash, x)
+func e(x: u32) -> u32 => apply(inc, x)
+func g(x: u32) -> u32 => keep(inc, x)
+
+test "a test's function is no argument" {
+  func helper(x: u32) -> u32 => x
+  assert twice(helper, 1) == 1
+}
+
+func z(x: Nope) -> u32 => 0

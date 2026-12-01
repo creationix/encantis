@@ -1,0 +1,29 @@
+func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
+  let p = xs.ptr
+  for i in xs.len {
+    let x = p[i]
+    let j = i
+    while j > 0 && before(x, p[j - 1]) {
+      p[j] = p[j - 1]
+      j -= 1
+    }
+    p[j] = x
+  }
+}
+
+func ascending(a: i32, b: i32) -> bool => a < b
+func descending(a: i32, b: i32) -> bool => a > b
+
+export func up(xs: []mut i32) { xs.sort(ascending) }
+export func down(xs: []mut i32) { xs.sort(descending) }
+
+data nums = mut [5:i32, -1, 8, 3]
+
+test "one sort, two orders" {
+  up(nums)
+  assert nums[0] == -1
+  assert nums[3] == 8
+  down(nums)
+  assert nums[0] == 8
+  assert nums[3] == -1
+}

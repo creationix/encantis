@@ -1,0 +1,10 @@
+data cells = mut [1:u32, 0, 0, 0]
+func run() -> u32 {
+  let last: u32 = 0
+  for i, x in cells {
+    if let p = &cells[i + 1] { p.* = x * 2 }
+    last = x
+  }
+  return last
+}
+test "t" { assert run() == 8 }

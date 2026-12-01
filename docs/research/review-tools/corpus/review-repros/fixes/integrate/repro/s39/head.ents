@@ -1,0 +1,12 @@
+import "../../../../compiler-fixes/lib/stack" (
+  "mark" func mark() -> u32
+  "alloc" func alloc(n: u32) -> u32
+)
+
+test "alloc past the end" {
+  let base = mark()
+  alloc(16)
+  let p = alloc(0xFFFFFFF0)
+  assert p == base + 16
+  assert mark() == base
+}

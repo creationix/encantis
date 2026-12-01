@@ -1,0 +1,26 @@
+// Limits: a type's parts, a function's parameters, results and registers, at and past each edge.
+// Expected: refused. Errors:
+//   over  type '[65536]u8' is too large: written out in full it has more than 65536 parts
+//   p2    the parameters are 1001 registers, more than the 1000 a wasm function takes — pass a large value by pointer
+//   r2    the results are 1001 registers, more than the 1000 a wasm function gives back   (the advice after it a guess)
+//   load  function 'load' needs more than 50000 registers, the most a wasm function has (here ...)
+// Accepted: ok ([65535]u8 is exactly 65536 parts), p1 and p3 (1000 registers), r1 (1000 results), q, small
+
+global ok: [65535]u8
+global over: [65536]u8
+
+func p1(a: [998]u8, s: []u8) {}
+func p2(a: [999]u8, s: []u8) {}
+func p3(a: [499]u128, b: (u64, u64)) {}
+func r1() -> (a: [500]u128) {}
+func r2() -> (a: [500]u128, b: bool) {}
+func q(x: [1000]u8) -> u8 => x[999]
+func small(p: *[4000]u8) -> u8 {
+  let v = p.*
+  return v[1]
+}
+func load(p: *[25000]u8) -> u8 {
+  let v = p.*
+  let w = p.*
+  return v[0] + w[0]
+}

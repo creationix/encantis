@@ -1,0 +1,34 @@
+// p07: inferring type parameters — a string decides T, the receiver decides T,
+// ?*T against a *X, a typed literal decides when it is the only typed argument,
+// and a comptime function parameter named like a builtin replaces it in the
+// body for plain calls and method calls alike.
+// Expected: checks (with a warning for `max` that the command line does not
+// print); every assert holds.
+
+func count-of(comptime T: type, xs: []T, x: T) -> (n: u32) {
+  for v in xs {
+    if v == x { n += 1 }
+  }
+}
+
+func first-or(comptime T: type, p: ?*T, d: T) -> T => if let q = p { q.* } else { d }
+
+func larger(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+
+func app(comptime max: (u32, u32) -> u32, a: u32, b: u32) -> u32 => max(a, b) + a.max(b)
+
+func lesser(a: u32, b: u32) -> u32 => if a < b { a } else { b }
+
+data cell = [9:u16]
+data words = [5:u16, 7, 5]
+
+test "inference" {
+  assert count-of("banana", 'a') == 3       // T = u8, from the string
+  assert words.count-of(5) == 2             // T = u16, from the receiver
+  assert first-or(&cell[0], 1) == 9         // ?*T against a *u16: T = u16
+  assert first-or(u16, 0, 4) == 4           // none, with the type written
+  assert larger(3, 250:u8) == 250           // T = u8, from the typed literal
+  assert larger(2.5, 1:f32) == 2.5          // T = f32; 2.5 is an f32
+  assert app(lesser, 3, 5) == 6             // max is lesser in app's body, both ways
+  assert max(3, 5) == 5                     // the builtin, outside app
+}

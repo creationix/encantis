@@ -1,0 +1,91 @@
+// 3x3 integer matrices: a struct whose [3][3]i32 field lies packed in place
+// in data memory, multiplied, transposed and copied from a table of row
+// pointers. Probes: a packed array field indexed through a pointer by ranged
+// indexes, a range copy into a row, a matrix loaded into registers and read by
+// constant indexes, a table, and a generic over a square table.
+
+type Mat3 = (cells: [3][3]i32)
+
+data a: Mat3 = mut (cells: [[1, 2, 3], [4, 5, 6], [7, 8, 10]])
+data eye: Mat3 = (cells: [[1, 0, 0], [0, 1, 0], [0, 0, 1]])
+data out: Mat3 = mut (cells: [[0; 3]; 3])
+
+data grid: *[3][3]i32 = [[2, 0, 0], [0, 3, 0], [1, 0, 4]]
+
+func mul(x: *Mat3, y: *Mat3, dst: *mut Mat3) {
+  for i in 3 {
+    for j in 3 {
+      let s: i32 = 0
+      for k in 3 {
+        s += x.cells[i][k] * y.cells[k][j]
+      }
+      dst.cells[i][j] = s
+    }
+  }
+}
+
+func transpose(m: *mut Mat3) {
+  for i in 3 {
+    for j in 3 {
+      if j > i {
+        let t = m.cells[i][j]
+        m.cells[i][j] = m.cells[j][i]
+        m.cells[j][i] = t
+      }
+    }
+  }
+}
+
+// The determinant, from the matrix loaded into nine registers.
+func det(m: *Mat3) -> i32 {
+  let c = m.*.cells
+  return c[0][0] * (c[1][1] * c[2][2] - c[1][2] * c[2][1])
+    - c[0][1] * (c[1][0] * c[2][2] - c[1][2] * c[2][0])
+    + c[0][2] * (c[1][0] * c[2][1] - c[1][1] * c[2][0])
+}
+
+// Copies the rows of a table into the packed matrix.
+func load(dst: *mut Mat3, src: *[3][3]i32) {
+  for i in 3 {
+    dst.cells[i][..] = src[i]
+  }
+}
+
+func trace(comptime n: u32, m: *[n][n]i32) -> (t: i32) {
+  for i in n {
+    t += m[i][i]
+  }
+}
+
+func total(t: *[3][3]i32) -> (s: i32) {
+  for row in t {
+    for v in row {
+      s += v
+    }
+  }
+}
+
+test "multiplying by the identity copies" {
+  mul(a, eye, out)
+  assert out.cells[2][2] == 10
+  assert out.cells[1][0] == 4
+  assert det(out) == -3
+  assert sizeof(Mat3) == 36
+}
+
+test "transposing swaps across the diagonal" {
+  transpose(a)
+  assert a.cells[0][1] == 4
+  assert a.cells[1][0] == 2
+  assert a.cells[2][1] == 6
+  assert det(a) == -3
+}
+
+test "a table of rows" {
+  assert trace(grid) == 9
+  assert total(grid) == 10
+  assert grid[2][0] == 1
+  load(out, grid)
+  assert out.cells[2][2] == 4
+  assert det(out) == 24
+}

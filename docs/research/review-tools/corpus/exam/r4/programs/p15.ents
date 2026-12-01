@@ -1,0 +1,37 @@
+// A sort whose order is a function given at compile time, given the wrong ones.
+// Expected: refused, with these errors in order (all at the calls, no instance):
+//   'lt' is (u32, u32) -> bool, but 'isort' needs before: (u8, u8) -> bool
+//   'lt8' is (u8, u8) -> bool, but 'isort' needs before: (u32, u32) -> bool
+//   'diff' is (u32, u32) -> u32, but 'isort' needs before: (u32, u32) -> bool
+//   argument 1 of 'isort' must be the name of a function: before is a comptime function parameter
+//   argument 1 of 'isort' must be a function declared at module level: 'desc' is declared inside a test
+
+func isort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
+  let p = xs.ptr
+  for i in xs.len {
+    let x = p[i]
+    let j = i
+    while j > 0 && before(x, p[j - 1]) {
+      p[j] = p[j - 1]
+      j -= 1
+    }
+    p[j] = x
+  }
+}
+
+func lt(a: u32, b: u32) -> bool => a < b
+func lt8(a: u8, b: u8) -> bool => a < b
+func diff(a: u32, b: u32) -> u32 => a - b
+
+data bytes = mut [3:u8, 1, 2]
+data words = mut [3:u32, 1, 2]
+
+export func sort_bytes() { bytes.isort(lt) }
+export func sort_words() { words.isort(lt8) }
+export func by_diff() { words.isort(diff) }
+export func by_min() { words.isort(min) }
+
+test "a comparator declared in a test" {
+  func desc(a: u32, b: u32) -> bool => a > b
+  words.isort(desc)
+}

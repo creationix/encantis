@@ -1,0 +1,4 @@
+export func g() -> u32 {
+  let f = || 1
+  return 0
+}

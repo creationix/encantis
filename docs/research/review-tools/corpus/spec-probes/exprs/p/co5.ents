@@ -1,0 +1,11 @@
+data names: [][]u8 = ["ab", "cde"]
+data xs = [10:u32, 20, 30]
+func a(i: u32, j: u32) -> u32 => ((names[i] ?? names[j]) ?? "").len
+func b(i: u32) -> u32 => xs[i] ?? 0 + 1
+func d(i: u32) -> bool => (xs[i] ?? 0) == 0
+func e(p: ?*u32, q: ?*u32) -> u32 => ((p ?? q) ?? &3).*
+test "t" {
+  assert b(1) == 20
+  assert b(9) == 1
+  assert d(9)
+}

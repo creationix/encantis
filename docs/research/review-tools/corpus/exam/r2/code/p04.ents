@@ -1,0 +1,87 @@
+// set, compound assignment, assignment to a parameter, and let patterns.
+
+type Point = (x: f64, y: f64)
+type Body = (pos: Point, vel: Point)
+
+global calls: u32 = 0
+data cells = mut [0:u32; 4]
+
+func next() -> u32 {
+  calls += 1
+  return calls
+}
+
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
+func triple() -> (u32, u32, u32) => (7, 8, 9)
+func body() -> Body => ((1.0, 2.0), (3.0, 4.0))
+
+func swap-test() -> u32 {
+  let a: u32 = 1
+  let b: u32 = 2
+  set a, b = (b, a)
+  return a * 10 + b
+}
+
+func nested() -> i64 {
+  let wide: i64 = 0
+  let low: u32 = 0
+  let high: u32 = 0
+  set (low, (high, wide)) = (1, (2, 5000000000))
+  return wide + low + high
+}
+
+func by-name(p: Point) -> f64 {
+  let x: f64 = 0
+  let y: f64 = 0
+  set (y:, x:) = p                 // by name, in any order
+  return x - y
+}
+
+func shorter() -> u32 {
+  let a: u32 = 0
+  let b: u32 = 0
+  set (a, b) = triple()            // a call's value: the first two fields
+  return a * 10 + b
+}
+
+func once() {
+  cells[next() & 3] += 5           // next is called once
+}
+
+func param(p: Point) -> f64 {
+  p.x += 1.0
+  p = Point(p.y, p.x)              // read whole before it is written
+  return p.x * 10.0 + p.y
+}
+
+test "set and compound assignment" {
+  assert swap-test() == 21
+  assert nested() == 5000000003
+  assert by-name(Point(5.0, 2.0)) == 3.0
+  assert shorter() == 78
+  once()
+  assert calls == 1
+  assert cells[1] == 5
+  assert param(Point(1.0, 5.0)) == 52.0
+}
+
+test "let patterns" {
+  let q, r = divmod(17, 5)
+  assert q == 3 && r == 2
+  let (a, b) = triple()            // the first two of three
+  assert a + b == 15
+  let (pos:, vel: v) = body()
+  assert pos.x + v.y == 5.0
+  let (x, y:) = Point(7.0, 8.0)    // by position and by name, mixed
+  assert x == 7.0 && y == 8.0
+  let (m, (n, o)) = (1, (2, 3))
+  assert m + n + o == 6
+  let (s, t): (u8, u64) = (200, 5000000000)
+  assert s == 200 && t == 5000000000
+  let w = (3000000000, 1)          // an (i64, i32)
+  assert w.0 == 3000000000 && w.1 == 1
+  let d = divmod(9, 4)
+  assert d.q == 2 && d.r == 1
+  let (q: dq, r: dr) = d
+  assert dq * 10 + dr == 21
+}

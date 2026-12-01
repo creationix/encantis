@@ -1,0 +1,14 @@
+type Point = (x: f32, y: f32)
+type Span = (ptr: [*]u8, len: u32)
+
+func divmod(a: u32, b: u32) -> (u32, u32) => (a / b, a % b)
+func scale(q: u32, r: u32) -> u32 => q * 10 + r
+
+func a(p: Point) -> (f32, f32) => p
+func b(s: []u8) -> u32 {
+  let (p, n) = s
+  return 0
+}
+func c(s: []u8) -> Span => s
+func d() -> u32 => scale(divmod(17, 5))
+func e(p: Point, q: Point) -> bool => p == q

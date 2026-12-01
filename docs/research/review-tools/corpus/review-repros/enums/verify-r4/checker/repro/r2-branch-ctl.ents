@@ -1,0 +1,11 @@
+// Control: the same with a in place of the refused value
+func f(c: bool, a: u32) -> u32 {
+  let t1 = if c { (a, 1) } else { (a, 2, 3) }
+  let t2 = if c { (x: a, y: 1) } else { (x: a, z: 2) }
+  let t3 = if c { (a, 1) } else { (a, true) }
+  let t4 = match a {
+    0 => (a, 1)
+    _ => (a, true)
+  }
+  return 0
+}

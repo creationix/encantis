@@ -1,0 +1,10 @@
+func f(x: u32) -> u32 => x
+export func m() -> u32 => f(1)
+test "t" {
+  import "env" "a1" func f(x: u32) -> u32
+  assert f(1) > 0
+}
+export func m2() -> u32 {
+  let f: u32 = 3
+  return f
+}

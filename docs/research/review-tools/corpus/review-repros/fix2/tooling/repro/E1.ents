@@ -1,0 +1,12 @@
+export func f(p: *[64]u8) -> u32 {
+  let a = p[0..0x1F]
+  let b = p[0..0b101]
+  let c = p[0..0o17]
+  let d = p[2..0x1F]
+  let e = p[0x1..0x1F]
+  let h = p[..0x20]
+  return a.len + b.len + c.len + d.len + e.len + h.len
+}
+
+export func g(x: f64) -> f64 => x * 1.0e-12 + 6.022E+23 + 0d10B as f64 + 0o17 as f64
+data s = b"SGk="

@@ -1,0 +1,10 @@
+import "./x" "one" func one() -> u32
+import "./zeta" "z" func z() -> u32
+import "./alpha" "a" func a() -> u32
+export func where_z() -> u32 => z()
+export func where_a() -> u32 => a()
+test "the program's cells keep their addresses (8 and 12 without tests)" {
+  assert one() == 1
+  assert where_z() == 8
+  assert where_a() == 12
+}

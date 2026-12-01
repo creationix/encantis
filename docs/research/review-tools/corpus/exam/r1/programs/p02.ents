@@ -1,0 +1,81 @@
+// Run-length encoding: each run is a count byte (1 to 255) and the byte repeated.
+
+// Encodes src into dst: the bytes written, and whether everything fit.
+func encode(src: []u8, dst: []mut u8) -> (n: u32, ok: bool) {
+  ok = true
+  let i: u32 = 0
+  while i < src.len {
+    let b = src[i] ?? 0
+    let run: u32 = 1
+    while i + run < src.len && run < 255 {
+      break when (src[i + run] ?? 0) != b
+      run += 1
+    }
+    if let c = &dst[n] {
+      c.* = run as u8
+    } else {
+      ok = false
+      return
+    }
+    if let v = &dst[n + 1] {
+      v.* = b
+    } else {
+      ok = false
+      return
+    }
+    n += 2
+    i += run
+  }
+}
+
+// Decodes src into dst: the bytes written, or none when dst is too small or src is cut short.
+func decode(src: []u8, dst: []mut u8) -> ?[]mut u8 {
+  let n: u32 = 0
+  for k in src.len / 2 {
+    let count = src[k * 2] ?? 0
+    let b = src[k * 2 + 1] ?? 0
+    for j in count {
+      if let p = &dst[n] {
+        p.* = b
+      } else {
+        return 0
+      }
+      n += 1
+    }
+  }
+  return 0 when src.len % 2 != 0
+  return dst[..n]
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+data packed = mut [0:u8; 16]
+data unpacked = mut [0:u8; 32]
+
+test "a round trip" {
+  let (n:, ok:) = encode("aaabccdddd", packed)
+  assert ok && n == 8
+  assert packed[0] == 3 && packed[1] == 'a'
+  assert packed[6] == 4 && packed[7] == 'd'
+  if let out = decode(packed[..n] ?? "", unpacked) {
+    assert out.len == 10
+    assert same(out, "aaabccdddd")
+  } else {
+    assert false
+  }
+}
+
+test "a buffer too small, and a cut input" {
+  let small: []mut u8 = mut [0:u8; 3]
+  let r = encode("xxyy", small)
+  assert !r.ok
+  assert r.n == 2
+  assert decode("\x04a", small) == 0
+  assert decode("\x02ab", unpacked) == 0
+}

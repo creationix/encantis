@@ -1,0 +1,6 @@
+global count: u32 = 0
+func log(x: u32) { count += x }
+export func g(x: u32) {
+  return log(x)
+}
+export func h(x: u32) => log(x)

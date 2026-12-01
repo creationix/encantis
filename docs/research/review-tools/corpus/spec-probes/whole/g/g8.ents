@@ -1,0 +1,7 @@
+func e(x: f64) -> f64 {
+  match x > 0.0 {
+    true => x
+    _ => -x
+  }
+}
+test "t" { assert e(-2.0) == 2.0 }

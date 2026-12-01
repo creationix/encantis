@@ -1,0 +1,26 @@
+data table = [10, 20, 30, 40]
+data names: [][]u8 = ["Alice", "Bob", "Charlie"]
+data values = [1, 2, 3, 4]
+func a() -> i32 => table[0] + table[3]
+func b(i: i32) -> i32 => values[i] ?? 0
+func c(i: u32) -> []u8 => names[i] ?? "Unknown"
+func d(i: u32) -> ?[]u8 => names[i]
+func e(p: [*]i32) -> i32 => p[-1]
+func f() -> i32 => table[~4294967293]
+func g(i: u32#4) -> i32 => table[i]
+func h(i: u32) -> u32 {
+  let msg = names[i]
+  let resolved = msg ?? "default"
+  return resolved.len
+}
+test "t" {
+  assert a() == 50
+  assert b(-1) == 0
+  assert b(2) == 3
+  assert c(1).len == 3
+  assert c(9).len == 7
+  assert d(5) == 0
+  assert e((values as [*]i32) + 8) == 2
+  assert f() == 30
+  assert h(9) == 7
+}

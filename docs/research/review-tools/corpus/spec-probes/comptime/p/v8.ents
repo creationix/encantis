@@ -1,0 +1,6 @@
+func r(comptime n: u32, i: u32#n) -> u32 => n
+func s(comptime n: u32, p: *[n]u32) -> u32 => n
+export func a(i: u32#8) -> u32 => r(i)
+export func b(p: *[!]u32) -> u32 => s(p)
+export func c(p: *[2x3]u32) -> u32 => s(p)
+export func d(p: [*]u32) -> u32 => s(p)

@@ -1,0 +1,5 @@
+def a: u8 = 300
+export func f() -> u8 {
+  let x = a
+  return x
+}

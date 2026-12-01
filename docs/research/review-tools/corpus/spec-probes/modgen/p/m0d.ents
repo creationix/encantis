@@ -1,0 +1,4 @@
+memory 0
+data d = [1:u8]
+export func f() -> u8 => d[0]
+test "t" { assert f() == 1 }

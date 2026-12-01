@@ -1,0 +1,35 @@
+func a(x: u32) -> bool => x & 1 == 0
+func b() -> u32 => 1 << 2 + 3
+func c(p: bool, q: bool) -> bool => !p == q
+func d(x: u32) -> i32 => -x as i32
+func e(x: u32, y: u32) -> u32 => x | y ^ 3 & 5
+func f(x: u32) -> u32 => x * 2 + 1 << 1
+func g(p: bool, q: bool, r: bool) -> bool => p || q && r
+func h(x: i32) -> i32 => -x * 3
+func i(x: u32) -> u32 => ~x & 0xFF
+func j(x: u32) -> u32 => 10 - 3 - 2
+func k(x: u32) -> u32 => 100 / 10 / 5
+func l(x: u32) -> bool => !(x > 3)
+test "t" {
+  assert a(2)
+  assert !a(3)
+  assert b() == 32
+  assert c(true, true) == false
+  assert c(false, true)
+  assert d(5) == -5
+  assert e(0, 0) == 1
+  assert f(3) == 14
+  assert g(true, false, false)
+  assert h(2) == -6
+  assert i(0) == 255
+  assert j(0) == 5
+  assert k(0) == 2
+}
+func m(x: u32) -> bool => !x > 3
+func n(p: bool, q: bool) -> bool => !p && q
+test "u" {
+  assert m(2)
+  assert !m(4)
+  assert n(false, true)
+  assert !n(true, true)
+}

@@ -1,0 +1,36 @@
+// What pointers refuse.
+// Expected: refused. Errors, in order:
+//   a  no field 'wid' on type *u64
+//   b  cannot assign *[4]u8 to *u8
+//   c  cannot index *i32 past its one element: read it with .*, or index a [*]i32
+//   d  cannot assign *mut *mut u8 to **u8                     (mut goes at the outer level only)
+//   f  cannot write through const pointer — use *mut for mutable access   (p.*.* = 1)
+//   g  cannot assign int(5000000000) to u32                   (as 2.5 words it)
+//   h  cannot assign u32 to *u8
+//   i  cannot assign *u8 to *mut u8
+//   k  cannot cast []u8 to []mut u8
+//   l  cannot write through const pointer — use *mut for mutable access
+//   m  cannot assign *[8]u8 to *[4]u8
+//   o  sizeof: cannot compute size of dynamically sized type  (a guess, from 10.4)
+// Accepted: e, the p.* = q of f, j, n (4: any pointer)
+
+data text = "hi"
+
+func a(p: *u64) -> u32 => p.wid
+func b(p: *[4]u8) -> *u8 => p
+func c(p: *i32) -> i32 => p[1]
+func d(p: *mut *mut u8) -> **u8 => p
+func e(p: *mut *mut u8) -> **mut u8 => p
+func f(p: *mut *u8, q: *u8) {
+  p.* = q
+  p.*.* = 1
+}
+func g() -> *u8 => 5000000000
+func h(x: u32) -> *u8 => x
+func i(p: *u8) -> *mut u8 => p
+func j(p: *u8) -> *mut u8 => p as *mut u8
+func k(s: []u8) -> []mut u8 => s as []mut u8
+func l() { text[0] = 1 }
+func m(p: *[8]u8) -> *[4]u8 => p
+func n() -> u32 => sizeof(*[!]u8)
+func o() -> u32 => sizeof([!]u8)

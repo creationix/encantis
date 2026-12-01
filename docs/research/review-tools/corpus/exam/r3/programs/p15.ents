@@ -1,0 +1,43 @@
+// Probe p15 (refused): numbers, constants and casts. Expected, in order:
+//   cannot make Count optional: only a pointer, a slice or a host reference has a none   (n's parameter, first)
+//   '/' on u128 is not supported yet                              (a)
+//   cannot cast u128 to f64: not supported yet                    (b)
+//   cannot cast u32 to bool: compare it instead (x != 0)          (c)
+//   cannot cast []u8 to [*]u8                                     (d)
+//   cannot assign int(-5) to u8                                   (e: the - is part of the literal)
+//   cannot assign int(8589934592) to u32                          (f: 1 << 33)
+//   elements have different types: i8 and u8 (cast one explicitly)   (g)
+//   cannot assign int(-1) to u32                                  (h)
+//   mismatched operands for '+': i32 and f32 (cast one side explicitly)   (k)
+//   cannot assign u32 to f32                                      (m)
+//   clz requires i32, u32, i64 or u64, got u8                    (p)
+//   type cast 'u32' expects 1 argument, got 2                     (q)
+//   cannot assign f64 to f32                                      (r: k * 0.5 is an f64 product)
+//   cannot assign int(16777217) to f32                            (s)
+//   cannot assign int(65536) to u16                               (t: page is checked as 65536)
+//   cannot cast int(1) to Canvas: Canvas is a host reference, which is no number and no address   (u)
+//   'u16' is a type; a type can only be passed for a comptime parameter   (v: right after `(`, `a:` names a field)
+
+type Count = u32
+type Canvas = host
+
+def page = 64 * 1024
+
+func a(x: u128) -> u128 => x / 3
+func b(x: u128) -> f64 => x as f64
+func c(x: u32) -> bool => x as bool
+func d(s: []u8) -> [*]u8 => s as [*]u8
+func e() -> u8 => -5:u8
+func f() -> u32 => 1 << 33
+func g() -> u8 => [1:u8, 2:i8][0]
+func h(x: u32) -> bool => x != -1
+func k(x: i32, y: f32) -> f32 => x + y
+func m(x: u32) -> f32 => x
+func n(c: ?Count) -> u32 => 0
+func p(x: u8) -> u8 => clz(x)
+func q(x: u64) -> u32 => u32(x, 1)
+func r(k: u8) -> f32 => k * 0.5
+func s() -> f32 => 1.0 + 16777217
+func t() -> u16 => page / 2
+func u() -> Canvas => 1 as Canvas
+func v(a: u8, b: u8) -> u16 => (a:u16 + b)

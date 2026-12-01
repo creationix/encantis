@@ -1,0 +1,77 @@
+// p19: def, data and globals.
+// Expected: checks; every assert holds (the last two tests are the ones I am least sure of).
+
+def all = ~0                          // untyped: a bit pattern in each type it meets
+def page = 64 * 1024
+def slots = 4
+def inf = 1.0 / 0.0
+def letter = 'a' + 1
+
+data text = "abc"
+data part = "bc"                      // its bytes already lie inside text's
+data limit: u32 = 100                 // a *u32
+data counter = mut 0:u32              // a *mut u32
+data table = [1:u16, 2, 3]
+
+def table-len = table.len
+
+global start: u32 = page / 2
+global mask: u32 = all << 12
+global wide: u64 = all
+global halves: f64 = 7 / 2
+global truncated: i32 = 7 / 2
+global low: u8 = 300 as u8
+global count = 0                      // an i32
+global big = 2147483648               // an i64
+global ptr: [*]u16 = table as [*]u16
+global width: u32 = sizeof(u64) * slots
+global rows: u32 = table-len
+
+func bytes8() -> u8 => all
+func signed() -> i8 => all
+
+func next() -> u32 {
+  counter.* += 1
+  return counter.*
+}
+
+func shout() {
+  let p = text as *mut [3]u8
+  p[0] = 'X'
+}
+
+test "a def takes each use's type" {
+  assert bytes8() == 255
+  assert signed() == -1
+  assert wide == 0xFFFFFFFFFFFFFFFF
+  assert mask == 0xFFFFF000
+  assert letter == 98
+  assert inf > 1.0e308
+}
+
+test "globals start as their constants" {
+  assert start == 32768
+  assert halves == 3.5 && truncated == 3
+  assert low == 44
+  assert count == 0
+  count = -5
+  assert count == -5
+  assert big == 2147483648
+  assert ptr[2] == 3
+  assert width == 32
+  assert rows == 3
+}
+
+test "data is a pointer" {
+  assert limit.* == 100
+  assert next() == 1 && next() == 2
+}
+
+test "equal constant bytes are shared" {
+  assert (part as u32) == (text as u32) + 1
+}
+
+test "a cast writes const data, and every sharer sees it" {
+  shout()
+  assert "abc"[0] == 'X'
+}

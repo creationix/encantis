@@ -1,0 +1,3 @@
+type A = (x: u32)
+type A = (y: u32)
+export func f(a: A) -> u32 => a.y

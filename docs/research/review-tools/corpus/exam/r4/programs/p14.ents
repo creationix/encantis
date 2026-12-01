@@ -1,0 +1,84 @@
+// Heapsort, generic over the element and the order: each order given is a
+// copy of the sort that calls it directly; the heap is the slice itself,
+// walked through its many-pointer.
+// Expected: checks; every test passes.
+
+// Moves p[start] down until the heap below it is in order; the heap is p[0..end].
+func sift(comptime T: type, p: [*]mut T, start: u32, end: u32, comptime before: (T, T) -> bool) {
+  let root = start
+  loop {
+    let child = root * 2 + 1
+    break when child >= end
+    if child + 1 < end && before(p[child], p[child + 1]) { child += 1 }
+    break when !before(p[root], p[child])
+    let t = p[root]
+    p[root] = p[child]
+    p[child] = t
+    root = child
+  }
+}
+
+// Sorts xs so that no element comes before one in front of it
+func heapsort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
+  let p = xs.ptr
+  let n = xs.len
+  let i = n / 2
+  while i > 0 {
+    i -= 1
+    sift(T, p, i, n, before)
+  }
+  let end = n
+  while end > 1 {
+    end -= 1
+    let t = p[0]
+    p[0] = p[end]
+    p[end] = t
+    sift(p, 0, end, before)
+  }
+}
+
+// Whether no element of xs comes before the one in front of it
+func sorted(comptime T: type, xs: []T, comptime before: (T, T) -> bool) -> bool {
+  let p = xs.ptr
+  for i in xs.len {
+    return false when i > 0 && before(p[i], p[i - 1])
+  }
+  return true
+}
+
+type Rec = (key: u32, name: []u8)
+
+func lt(a: i32, b: i32) -> bool => a < b
+func gt(a: i32, b: i32) -> bool => a > b
+func by_key(a: Rec, b: Rec) -> bool => a.key < b.key
+func by_name_len(a: Rec, b: Rec) -> bool => a.name.len < b.name.len
+
+data nums = mut [5:i32, -1, 8, 3, 0, 7, -4]
+data recs: *mut [4]Rec = mut [(3, "c"), (1, "aaaa"), (4, "dd"), (2, "bbb")]
+
+test "numbers both ways" {
+  nums.heapsort(lt)
+  assert nums.sorted(lt)
+  assert nums[0] == -4 && nums[3] == 3 && nums[6] == 8
+  nums.heapsort(gt)
+  assert nums.sorted(gt) && !nums.sorted(lt)
+  assert nums[0] == 8 && nums[6] == -4
+}
+
+test "records by key, then by the length of their names" {
+  recs.heapsort(by_key)
+  assert recs.sorted(by_key)
+  assert recs[0].key == 1 && recs[3].key == 4
+  assert (recs[1].name[0] ?? 0) == 'b'
+  recs.heapsort(by_name_len)
+  assert recs[0].key == 3 && recs[1].key == 4 && recs[2].key == 2 && recs[3].key == 1
+}
+
+test "no element, and one" {
+  let none: []mut i32 = mut []
+  none.heapsort(lt)
+  assert none.len == 0
+  let one: []mut i32 = mut [42]
+  one.heapsort(gt)
+  assert (one[0] ?? 0) == 42
+}

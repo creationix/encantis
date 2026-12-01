@@ -1,0 +1,16 @@
+data cell = mut [0:u8; 16]
+data w: *[2]u128 = [0x0102030405060708090A0B0C0D0E0F10, 5]
+func k(a: u512, b: u512) -> u512 => a * b
+test "mem" {
+  let p = cell as *mut u128
+  p.* = 0x0102030405060708090A0B0C0D0E0F10
+  assert cell[0] == 0x10
+  assert cell[15] == 0x01
+  assert cell[8] == 0x08
+  let b = w as *[32]u8
+  assert b[0] == 0x10
+  assert b[16] == 5
+  assert w[1] == 5
+  let x: u512 = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+  assert k(x, x) == 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE0000000000000000000000000000000000000000000000000000000000000001
+}

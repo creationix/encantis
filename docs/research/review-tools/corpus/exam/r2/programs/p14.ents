@@ -1,0 +1,36 @@
+// REFUSED. A chain of server configurations, written with the mistakes the
+// reference says are refused. The data declaration's error comes first (the
+// second pass), then the bodies in source order (the third pass).
+// Probes: a member of an optional pointer, a comparison with 0 that does not
+// resolve, writing through a const pointer and through const data, comparing
+// structs, a constant index into a slice, a const literal for a mutable slice
+// in data, a narrower struct passed where a wider is wanted.
+
+type Config = (name: []u8, port: u16, next: ?*Config)
+type Wide = (name: []u8, port: u32, next: ?*Config)
+
+data base: Config = (name: "base", port: 80, next: 0)
+data local: Config = mut (name: "local", port: 8080, next: base)
+
+func port-of(c: ?*Config) -> u16 => c.port
+
+func port-or-zero(c: ?*Config) -> u16 {
+  return 0 when c == 0
+  return c.port
+}
+
+func rename(c: *Config) {
+  c.name = "x"
+}
+
+func bump() {
+  base.port += 1
+}
+
+func same(a: Config, b: Config) -> bool => a == b
+
+func initial(c: *Config) -> u8 => c.name[0]
+
+func widen(c: Config) -> Wide => c
+
+data scratch: []mut u8 = "abc"

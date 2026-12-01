@@ -1,0 +1,10 @@
+def k = 200
+def big = 3000000000
+export func f() -> u8 => k
+export func g() -> u32 => big
+export func h() -> f64 => k
+export func m() -> i64 {
+  let x = big
+  return x
+}
+test "t" { assert f() == 200 && g() == 3000000000 && h() == 200.0 }

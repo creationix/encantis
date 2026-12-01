@@ -1,0 +1,5 @@
+test "a`b" {
+  let z: u32 = 1
+  func cap() -> u32 => z
+  assert cap() == 1
+}

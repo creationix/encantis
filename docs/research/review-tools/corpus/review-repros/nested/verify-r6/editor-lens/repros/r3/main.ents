@@ -1,0 +1,9 @@
+import "./a/lib" "g" func g(x: u32) -> u32
+import "./b/lib" "g" func h(x: u32) -> u32
+import "./glib" "apply" func apply(comptime f: (u32) -> u32, x: u32) -> u32
+func local(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
+export func m() -> u32 => local(g, 1) + local(h, 2) + apply(g, 3)
+test "t" {
+  import "./b/lib" "g" func tg(x: u32) -> u32
+  assert local(tg, 1) == 3
+}

@@ -1,0 +1,3 @@
+import "./lib.ents" ("g" func mg(x: u32) -> u32)
+func gapply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
+export func m() -> u32 => gapply(mg, 1)

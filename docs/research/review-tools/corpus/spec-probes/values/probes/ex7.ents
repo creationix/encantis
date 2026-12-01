@@ -1,0 +1,27 @@
+def size = 8
+
+data squares = [0:u32, 1, 4, 9, 16, 25, 36, 49]
+
+func square(i: u32#size) -> u32 => squares[i]
+func masked(x: u32) -> u32 => squares[x & 7]
+func top(x: u32) -> u32 => squares[x >> 29]
+func odd(i: u32#4) -> u32 => squares[i * 2 + 1]
+func bucket(h: u32#256) -> u32 => squares[h >> 5]
+func evens() -> u32 {
+  let t: u32 = 0
+  for i in 4 { t += squares[i * 2] }
+  return t
+}
+func last(i: u32#(size - 1)) -> u32 => squares[i + 1]
+func nibble(x: u32#(0x10)) -> u32 => squares[x >> 1]
+
+test "a ranged index needs no check" {
+  assert square(3) == 9
+  assert masked(13) == 25
+  assert top(0xFFFFFFFF) == 49
+  assert odd(3) == 49
+  assert bucket(255) == 49
+  assert evens() == 56
+  assert last(6) == 49
+  assert nibble(15) == 49
+}

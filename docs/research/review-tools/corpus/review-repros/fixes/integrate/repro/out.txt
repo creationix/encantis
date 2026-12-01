@@ -1,0 +1,124 @@
+################ base
+== #37 check
+OK: 3 declarations across 1 module
+[exit 0]
+== #38 test
+  FAIL: f
+         i38.ents:3: test "f" { assert f(100) == 101 }
+
+0 passed, 1 failed
+[exit 1]
+== #138 test
+  FAIL: doubled
+         i138.ents:6: test "doubled" { assert doubled() == 6 }
+
+0 passed, 1 failed
+[exit 1]
+== #40 check
+OK: 5 declarations across 2 modules
+[exit 0]
+== #40 wasm
+4317 |   let memDecl: { exportName: string | null; min: number | null; max: number | null } | null = null
+4318 |   let memDeclModule: string | null = null
+4319 |   for (const [path, loaded] of modules) {
+4320 |     if (hasMemoryDecl(loaded.module)) {
+4321 |       if (memDeclModule !== null) {
+4322 |         throw new Error(
+                         ^
+error: Multiple memory declarations: 'main.ents' and 'lib.ents'. At most one module may declare memory.
+      at programToWat ($SCRATCH/fixes/integrate/base/packages/compiler/codegen.ts:4322:19)
+      at $SCRATCH/fixes/integrate/base/packages/cli/src/cli.ts:288:17
+
+Bun v1.4.4 (Linux x64)
+[exit 1]
+== #170 check
+i170.ents:4:9: 't' is already declared in this scope
+[exit 1]
+== #43 test
+i43.ents:5:12: unknown identifier 'y' — did you mean 'a'?
+i43.ents:5:12: no field 'len' on type i32
+i43.ents:5:12: cannot assign i32 to u32
+
+0 passed, 1 failed
+[exit 1]
+== #257 test
+  FAIL: signed count
+         i257.ents:9: assert c_assign_signed(5) == 1
+
+0 passed, 1 failed
+[exit 1]
+== #61 test
+i61.ents: WAT error: parseWat failed:
+i61.ents:10:4: error: redefinition of function "$test_same"
+  (func $test_same  ;; test "same"
+   ^^^^
+i61.ents:18:4: error: redefinition of function "$test_a_b"
+  (func $test_a_b  ;; test "a_b"
+   ^^^^
+
+
+0 passed, 4 failed
+[exit 1]
+== #255 test
+i255.ents: WAT error: parseWat failed:
+i255.ents:6:4: error: redefinition of function "$test_xor"
+  (func $test_xor  ;; test "xor"
+   ^^^^
+
+
+0 passed, 1 failed
+[exit 1]
+== #39 test
+  pass: alloc past the end
+
+1 passed, 0 failed
+[exit 0]
+################ head
+== #37 check
+i37.ents:6:14: 'base[1] as [*]Pt' is already a pointer ([*]Pt): drop the & (a cast binds tighter than &: for the address of base[1], write (&base[1]) as [*]Pt)
+[exit 1]
+== #38 test
+i38.ents:2:15: 'limit' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+
+0 passed, 1 failed
+[exit 1]
+== #138 test
+i138.ents:2:20: 'limit' is already declared: a named result cannot reuse the name of a def (first declared at 1:5)
+
+0 passed, 1 failed
+[exit 1]
+== #40 check
+m40/main.ents:5:1: memory is already declared: a program has one memory declaration at most (first declared at lib.ents:1:1)
+[exit 1]
+== #40 wasm
+m40/main.ents:5:1: memory is already declared: a program has one memory declaration at most (first declared at lib.ents:1:1)
+[exit 1]
+== #170 check
+i170.ents:4:9: 't' is already declared in this scope (first declared at 2:7)
+[exit 1]
+== #43 test
+  pass: pick
+
+1 passed, 0 failed
+[exit 0]
+== #257 test
+  pass: signed count
+
+1 passed, 0 failed
+[exit 0]
+== #61 test
+i61.ents:4:1: tests "same" and "same" are both exported as 'test:same' in the test build: give each test a name of its own
+i61.ents:6:1: tests "a b" and "a_b" are both exported as 'test:a_b' in the test build: give each test a name of its own
+
+0 passed, 1 failed
+[exit 1]
+== #255 test
+  pass: xor
+
+1 passed, 0 failed
+[exit 0]
+== #39 test
+  FAIL: alloc past the end
+
+0 passed, 1 failed
+[exit 1]

@@ -1,0 +1,11 @@
+type Pool = (a: u32, b: u32)
+data p: *mut Pool = mut (1, 2)
+data q: *Pool = (3, 4)
+data r: *u32 = 5
+export func f() -> u32 => p.*.a
+export func g() -> u32 => q.*.b
+export func h() -> u32 => r.*.*
+test "t" {
+  assert f() == 1
+  assert g() == 4
+}

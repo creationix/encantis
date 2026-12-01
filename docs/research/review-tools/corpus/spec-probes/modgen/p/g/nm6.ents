@@ -1,0 +1,8 @@
+type Pt = (q: i32, r: i32)
+
+func a(comptime t: type, x: u32) -> u32 => x
+func b(T: type, x: u32) -> u32 => x
+func c(comptime N: u32, p: *[N]u8) -> u8 => p[0]
+func d(comptime Pt: type, x: Pt) -> Pt => x
+func e(comptime T: type, comptime T: type, x: T) -> T => x
+func f(comptime T: type, u32) -> u32 => 0

@@ -1,0 +1,98 @@
+export func f() -> u32 => 1
+
+test "func then func" {
+  func n1() -> u32 => 1
+  func n1() -> u32 => 1
+  let n1: u32 = 1
+  assert true
+}
+test "func then fimp" {
+  func n2() -> u32 => 1
+  import "./lib" "dbl" func n2(x: u32) -> u32
+  let n2: u32 = 1
+  assert true
+}
+test "func then gimp" {
+  func n3() -> u32 => 1
+  import "./lib" "g" global n3: u32
+  let n3: u32 = 1
+  assert true
+}
+test "func then himp" {
+  func n4() -> u32 => 1
+  import "env" "q" func n4() -> u32
+  let n4: u32 = 1
+  assert true
+}
+test "fimp then func" {
+  import "./lib" "dbl" func n5(x: u32) -> u32
+  func n5() -> u32 => 1
+  let n5: u32 = 1
+  assert true
+}
+test "fimp then fimp" {
+  import "./lib" "dbl" func n6(x: u32) -> u32
+  import "./lib" "dbl" func n6(x: u32) -> u32
+  let n6: u32 = 1
+  assert true
+}
+test "fimp then gimp" {
+  import "./lib" "dbl" func n7(x: u32) -> u32
+  import "./lib" "g" global n7: u32
+  let n7: u32 = 1
+  assert true
+}
+test "fimp then himp" {
+  import "./lib" "dbl" func n8(x: u32) -> u32
+  import "env" "q" func n8() -> u32
+  let n8: u32 = 1
+  assert true
+}
+test "gimp then func" {
+  import "./lib" "g" global n9: u32
+  func n9() -> u32 => 1
+  let n9: u32 = 1
+  assert true
+}
+test "gimp then fimp" {
+  import "./lib" "g" global n10: u32
+  import "./lib" "dbl" func n10(x: u32) -> u32
+  let n10: u32 = 1
+  assert true
+}
+test "gimp then gimp" {
+  import "./lib" "g" global n11: u32
+  import "./lib" "g" global n11: u32
+  let n11: u32 = 1
+  assert true
+}
+test "gimp then himp" {
+  import "./lib" "g" global n12: u32
+  import "env" "q" func n12() -> u32
+  let n12: u32 = 1
+  assert true
+}
+test "himp then func" {
+  import "env" "q" func n13() -> u32
+  func n13() -> u32 => 1
+  let n13: u32 = 1
+  assert true
+}
+test "himp then fimp" {
+  import "env" "q" func n14() -> u32
+  import "./lib" "dbl" func n14(x: u32) -> u32
+  let n14: u32 = 1
+  assert true
+}
+test "himp then gimp" {
+  import "env" "q" func n15() -> u32
+  import "./lib" "g" global n15: u32
+  let n15: u32 = 1
+  assert true
+}
+test "himp then himp" {
+  import "env" "q" func n16() -> u32
+  import "env" "q" func n16() -> u32
+  let n16: u32 = 1
+  assert true
+}

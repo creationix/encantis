@@ -1,0 +1,23 @@
+type Pt = (x: u16, y: u16)
+def k = 3
+func a(x: [2 + 2]u8) -> [4]u8 => x
+func b(x: *[0x10]u8) -> u32 => x.len
+func c(x: [300:u8]u8) -> u32 => 0
+func d(x: *[~0:u8]u8) -> u32 => x.len
+func e(x: *[64 / 0]u8) -> u32 => 0
+func f(p: *[4]u32, q: *[p.len]u32) -> u32 => 0
+func g(x: *[1000000000]u64) -> u32 => 0
+func h(x: *[sizeof(Pt) * 4]u8) -> u32 => x.len
+func i(x: *[k * 2]u8) -> u32 => x.len
+func j(p: *[4]u32) -> u32 {
+  let q: *[p.len]u32 = p
+  return q.len
+}
+func l(x: [0]u8) -> u32 => x.len
+func m(x: *[-1]u8) -> u32 => 0
+func n(x: *[4294967295]u8) -> u32 => x.len
+func o(x: *[4294967296]u8) -> u32 => 0
+func r(x: *[2.0]u8) -> u32 => 0
+test "lens" {
+  assert h(0 as *[16]u8) == 16
+}

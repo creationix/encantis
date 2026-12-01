@@ -1,0 +1,26 @@
+type Pair = (a: u16, b: u16)
+
+data count = mut 0:u32
+data table: *[4]u16 = [10, 20, 30, 40]
+data name: *[!]u8 = "ada"
+data pairs: *[2]Pair = [(1, 2), (3, 4)]
+
+func bump(p: *mut u32) -> u32 {
+  p.* += 1                         // .* is the u32 at p
+  return p.*
+}
+func whole(p: *[4]u16) -> [4]u16 => p.*      // the four elements, loaded
+func bytes(p: *[4]u16) -> u32 => p.len * p.wid
+func peek(p: [*]u16, i: u32) -> u16 => p[i]   // no length: unchecked
+func second(p: *Pair) -> u16 => p.b           // a field through the pointer
+
+test "pointers" {
+  assert bump(count) == 1
+  assert bump(count) == 2
+  assert whole(table)[3] == 40
+  assert bytes(table) == 8
+  assert peek(table.ptr, 2) == 30
+  assert name.len == 3
+  assert (name[1] ?? 0) == 'd'
+  assert second(&pairs[1]) == 4
+}

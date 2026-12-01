@@ -1,0 +1,50 @@
+// p02: a named-result body whose last statement is an if, an if/else or a
+// match whose branches only assign (no branch has a value), and one whose
+// last statement is a call of a function with two unnamed results.
+// Expected (a guess): checks, the trailing statements leave the named results
+// as they were set, and the test passes. The alternative reading is that the
+// trailing if/else and match are taken as the result value and refused with
+// `this branch has no value: expected i32` (and `cannot assign () to u32` for
+// maybe-five).
+
+func sign-of(x: i32) -> (s: i32) {
+  if x < 0 { s = -1 } elif x > 0 { s = 1 } else { s = 0 }
+}
+
+func class(c: u8) -> (k: u32) {
+  match c {
+    'a', 'e' => { k = 1 }
+    _ => { k = 2 }
+  }
+}
+
+func clamp-low(x: i32) -> (r: i32) {
+  r = x
+  if r < 0 { r = 0 }
+}
+
+// An if without an else has no value: the 5 is dropped, n stays 1.
+func maybe-five(c: bool) -> (n: u32) {
+  n = 1
+  if c { 5 }
+}
+
+func swap(x: u32, y: u32) -> (u32, u32) => (y, x)
+
+// The call's (u32, u32) fills a and b in order.
+func last-call(n: u32) -> (a: u32, b: u32) {
+  a = n
+  b = n + 1
+  swap(a, b)
+}
+
+test "trailing statements leave the named results as set" {
+  assert sign-of(-3) == -1
+  assert sign-of(0) == 0
+  assert sign-of(9) == 1
+  assert class('e') == 1 && class('z') == 2
+  assert clamp-low(-5) == 0 && clamp-low(5) == 5
+  assert maybe-five(true) == 1
+  let a, b = last-call(5)
+  assert a == 6 && b == 5
+}

@@ -1,0 +1,3 @@
+data room = mut [0:u8; 64]
+func forms_f64(p: *mut f64, xs: []mut f64, v: f64) -> f64 => v + (xs.len as f64)
+export func b(v: f64) -> f64 => forms_f64((room as u32 + 8) as *mut f64, ((room as u32 + 8) as [*]mut f64), v)

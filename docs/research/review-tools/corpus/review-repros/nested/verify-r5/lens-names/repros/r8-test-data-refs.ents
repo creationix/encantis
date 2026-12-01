@@ -1,0 +1,15 @@
+data buf = [1:u8, 2, 3]
+
+test "takes" {
+  data buf = [9:u16, 9]
+  assert gen(u32) == 3
+}
+
+func gen(comptime T: type) -> u32 => buf[2] as u32
+
+export func below() -> u32 => buf[2] as u32
+
+test "later" {
+  assert gen(u32) == 3
+  assert below() == 3
+}

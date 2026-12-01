@@ -1,0 +1,24 @@
+def n = 4
+def lo = 'a'
+type Row = [n]u8
+data zeros = [0:u8; n * 2]
+func pick(c: u32) -> u32 => match c {
+  97 => 1
+  4 => 2
+  _ => 3
+}
+func count() -> u32 {
+  let t: u32 = 0
+  for i in n { t += 1 }
+  return t
+}
+func bounded(i: u32#n) -> u32 => i
+test "t" {
+  assert sizeof(Row) == 4
+  assert zeros.len == 8
+  assert pick(97) == 1
+  assert pick(4) == 2
+  assert pick(5) == 3
+  assert count() == 4
+  assert bounded(3) == 3
+}

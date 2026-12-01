@@ -1,0 +1,3 @@
+memory 1
+import "env" "only_src" func only_src() -> u32
+export func g(x: u32) -> u32 => x * 3

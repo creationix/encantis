@@ -1,0 +1,86 @@
+// p13: break, continue, return and defer together — which deferred expressions
+// run at each exit and in what order, continue from a match arm, a deferred if.
+// Expected: checks, and every assert holds.
+
+global log: u32 = 0
+
+func note(d: u32) { log = log * 10 + d }
+
+func run() -> u32 {
+  defer note(1)
+  for i in 4 {
+    defer note(2)
+    if i == 1 { continue }
+    if i == 2 {
+      defer note(3)
+      break                                // runs 3, then the body's 2
+    }
+    note(4)
+  }
+  return 5                                 // then 1
+}
+
+func find(xs: []u32, k: u32) -> u32 {
+  defer note(7)
+  for i, x in xs {
+    defer note(8)
+    return i when x == k                   // runs 8, then 7
+  }
+  return 9
+}
+
+func late() -> u32 {
+  let d: u32 = 1
+  defer note(d)
+  d = 6
+  return d * 10                            // computed first; the defer then sees d = 6
+}
+
+func arms() {
+  for i in 3 {
+    match i {
+      1 => {
+        defer note(5)
+        continue                           // acts on the loop; runs the arm's defer
+      }
+      _ => { note(i) }
+    }
+    note(9)
+  }
+}
+
+func cond(dirty: bool) {
+  defer if dirty { note(4) } else { note(6) }
+  dirty = !dirty                           // the choice is made at exit
+}
+
+func named(k: u32) -> (n: u32) {
+  defer note(n)
+  n = k
+}
+
+test "defer runs at every exit, newest first" {
+  assert run() == 5
+  assert log == 422321
+  log = 0
+  assert find([5, 6, 7], 6) == 1
+  assert log == 887
+  log = 0
+  assert find([5], 6) == 9
+  assert log == 87
+  log = 0
+  assert late() == 60
+  assert log == 6
+  log = 0
+  arms()
+  assert log == 9529
+  log = 0
+  cond(true)
+  assert log == 6
+  log = 0
+  cond(false)
+  assert log == 4
+  log = 0
+  assert named(5) == 5
+  assert log == 5
+}

@@ -1,0 +1,36 @@
+type Point = (x:i32, y:i32)
+type City = (name:[]u8, at:Point)
+def k = 4
+type Ref = (p:*[3]i32, n:u32)
+
+data buf = [0:u8; 1024]             // buf: *[1024]u8
+data key = x"9d61b19deffd5a60"      // key: *[8]u8
+data table = [1:u64, 2, 3, 4]       // table: *[4]u64
+data msg = "hello"                   // msg: *[5]u8
+data origin = (0.0, 0.0)            // origin: *(f64, f64)
+data corners = [(0, 0), (4, 3)]     // corners: *[2](i32, i32)
+data view: []u8 = [0:u8; 1024]
+data cities:*[2]City = [("Oslo", (3, 4)), City(at: Point(y: 2, x: 1), name: "Rome")]
+data ones:*[3]i32 = [1, 1, 1]
+data xs:*[4]u32 = [1 + 1, k * 2, sizeof(u64), ~0]   // 2, 8, 8, 0xFFFFFFFF
+data refs:*[1]Ref = [(ones, 3)]
+data buffer = mut [0:u8; 1024]
+data counts: []mut u32 = mut [0, 0]
+test "t" {
+  assert buf.len == 1024
+  assert key[0] == 0x9d
+  assert table[3] == 4
+  assert msg.len == 5
+  assert origin.1 == 0.0
+  assert corners[1].0 == 4
+  assert view.len == 1024
+  assert cities[1].at.x == 1
+  assert cities[0].name.len == 4
+  assert xs[3] == 0xFFFFFFFF
+  assert refs[0].p[2] == 1
+  assert refs[0].n == 3
+  buffer[0] = 7
+  assert buffer[0] == 7
+  if let c = &counts[1] { c.* = 9 }
+  assert (counts[1] ?? 0) == 9
+}

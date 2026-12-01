@@ -1,0 +1,7 @@
+// A host import without a local name is not callable (7.1). Its name is the
+// WAT name of the instance apply(inc).
+import "env" "apply<inc>" func(x: u64) -> u32
+func apply(comptime f: () -> u32, x: u32) -> u32 => f() + x
+func inc() -> u32 => 1
+// Should call the instance: 1 + 5
+export func m() -> u32 => apply(inc, 5)

@@ -1,0 +1,7 @@
+// Data with a declared type that resolved, given a refused value: the data
+// is declared with the refused type instead of *u32, so a use that is wrong
+// whatever the value is (a pointer returned as a bool) says nothing.
+data dk: u32 = -true
+data dn: u32 = 1
+export func h() -> bool => dk
+export func i() -> bool => dn

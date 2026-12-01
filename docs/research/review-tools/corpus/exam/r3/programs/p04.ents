@@ -1,0 +1,41 @@
+// Probe p04 (refused): overload mistakes, and where each is reported.
+// Expected, in this order:
+//   'hash' is already declared with parameters (u32)          (declarations pass, line of the 2nd hash)
+//   export name 'size' is used twice: give one an explicit name, ...
+//   'kind' is ambiguous for (int(7))                          (u32, u64 and the address *[4]u8 all take a 7)
+//   'kind' is ambiguous for (u8)
+//   'kind' is the name of several functions: it can only be called, where the arguments say which one
+//   argument 1: cannot assign int(3) to []u8                  (min is the module's own now)
+//   argument 2: cannot assign int(4) to []u8
+//   no function 'kind' accepts (f64)
+//   'kind' is the name of several functions of the module: a function declared in a test cannot take it over
+// and NO error for c(): only kind(p: *[4]u8) takes a *mut [4]u8.
+
+func kind(x: u32) -> u32 => 32
+func kind(x: u64) -> u32 => 64
+func kind(p: *[4]u8) -> u32 => 4
+
+func hash(k: u32) -> u32 => k
+func hash(n: u32) -> u64 => 1
+
+export func size(x: u32) -> u32 => x
+export func size(x: u64) -> u32 => 1
+
+func min(a: []u8, b: []u8) -> []u8 => if a.len < b.len { a } else { b }
+
+data bytes = mut [0:u8; 4]
+
+func a() -> u32 => kind(7)
+func b(x: u8) -> u32 => kind(x)
+func c() -> u32 => kind(bytes)
+func d() -> u32 {
+  let f = kind
+  return 0
+}
+func e() -> u32 => min(3, 4).len
+func g(x: f64) -> u32 => kind(x)
+
+test "a test cannot take over a shared name" {
+  func kind(x: u32) -> u32 => 0
+  assert kind(1:u32) == 0
+}

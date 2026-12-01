@@ -1,0 +1,9 @@
+func a(x: u32) -> bool {
+  let b: bool = 1
+  if x { return true }
+  return b + 1
+}
+func c(b: bool) -> u32 => b as u32
+func d(b: bool, e: bool) -> bool => b == e && b != false && (b & e) | (b ^ e)
+func e(b: bool) -> bool => !b
+func f(b: bool) -> bool => b < true

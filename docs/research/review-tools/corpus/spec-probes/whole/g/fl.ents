@@ -1,0 +1,1 @@
+export func f() -> f64 => 1e10

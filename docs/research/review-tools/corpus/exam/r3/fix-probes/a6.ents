@@ -1,0 +1,3 @@
+func f(a: bool, b: bool) -> bool => !a & b
+func g(a: bool, b: bool) -> bool => !a && b
+test "t" { assert f(false, false)  assert !g(false, false) }

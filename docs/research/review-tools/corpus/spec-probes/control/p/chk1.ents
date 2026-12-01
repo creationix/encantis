@@ -1,0 +1,6 @@
+func f(c: bool) -> i32 {
+  let x = if c { 1 }
+  return x
+}
+
+func g(c: bool, t: i32) -> i32 => if c { t } else { t = 0 }

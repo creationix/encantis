@@ -1,0 +1,5 @@
+func test_xor() -> u32 => 1
+
+test "xor" {
+  assert test_xor() == 1
+}

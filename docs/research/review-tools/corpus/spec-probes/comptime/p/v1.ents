@@ -1,0 +1,16 @@
+type Count = u32
+func a(comptime n: u32#65, x: u32) -> u32 => x + n
+func b(comptime n: Count, x: u32) -> u32 => x * n
+func c(comptime n: i128, x: i128) -> i128 => x + n
+func d(comptime n: u512, x: u32) -> u32 => x
+func e(comptime n: i8, x: i32) -> i32 => x + n
+export func fa(x: u32) -> u32 => a(64, x)
+export func fb(x: u32) -> u32 => b(3, x)
+export func fc(x: i128) -> i128 => c(170141183460469231731687303715884105727, x)
+export func fd(x: u32) -> u32 => d(1, x)
+export func fe(x: i32) -> i32 => e(-128, x)
+test "t" {
+  assert fa(1) == 65
+  assert fb(2) == 6
+  assert fe(0) == -128
+}

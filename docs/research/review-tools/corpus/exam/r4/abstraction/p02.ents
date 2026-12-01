@@ -1,0 +1,43 @@
+// p02: signatures and returning. Expect REFUSED, these errors in this order:
+//   result 'n' is the parameter 'n', so it has its type: u32, not u64
+//   cannot assign (hi: u32, lo: u32) to (lo: u32, hi: u32)   (maybe with a note on names in another order)
+//   function 'e' can reach its end without returning a value
+//   cannot assign u32 to ()
+//   return needs a value: the function returns u32
+// b and c are accepted.
+
+def limit = 10
+global total: u32 = 0
+
+func split(n: u32) -> (hi: u32, lo: u32) => (n >> 16, n & 0xffff)
+
+func a(n: u32) -> (n: u64) {
+  n = n + 1
+}
+
+// A named result may take a def's name: in the body it is the result.
+func b() -> (limit: u32) {
+  limit = 3
+}
+
+// A parameter hides the global of its name.
+func c(total: u32) -> u32 => total + 1
+
+// return meets the results as a struct does: an existing value with the
+// results' names in another order is not them.
+func d(n: u32) -> (lo: u32, hi: u32) {
+  return split(n)
+}
+
+func e(c: bool) -> u32 {
+  if c { return 1 }
+}
+
+func f() => c(1)
+
+func g() -> u32 { return }
+
+test "the two that check" {
+  assert b() == 3
+  assert c(4) == 5
+}

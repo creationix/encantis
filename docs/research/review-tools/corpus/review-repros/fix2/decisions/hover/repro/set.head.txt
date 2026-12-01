@@ -1,0 +1,50 @@
+== hover 32:K#1 (col 20)
+type parameter K: type — in slot(K = u32): u32; in slot(K = []u32): []u32
+== hover 32:s:#1 (col 29)
+local s: *Set(K) — in slot(K = u32): *(slots: [*]mut (used: u32, hash: u32, key: u32), mask: u32, count: u32); in slot(K = []u32): *(slots: [*]mut (used: u32, hash: u32, key: []u32), mask: u32, count: u32)
+== hover 32:k:#1 (col 49)
+local k: K — in slot(K = u32): u32; in slot(K = []u32): []u32
+== hover 33:i#1 (col 7)
+local i: u32 — in slot(K = u32), slot(K = []u32): u32
+== hover 36:eq#1 (col 45)
+func eq: func(a: u32, b: u32) -> bool — in slot(K = u32): eq(a: u32, b: u32) -> bool; in slot(K = []u32): eq(a: []u32, b: []u32) -> bool
+== hover 41:slot(#1 (col 69)
+generic slot: func(s: *(slots: [*]mut (used: u32, hash: u32, key: u32), mask: u32, count: u32), h: u32, k: u32) -> u32 — slot(s, k.hash(), k); in has(K = u32): slot(K = u32)(s: *(slots: [*]mut (used: u32, hash: u32, key: u32), mask: u32, count: u32), h: u32, k: u32) -> u32; in has(K = []u32): slot(K = []u32)(s: *(slots: [*]mut (used: u32, hash: u32, key: []u32), mask: u32, count: u32), h: u32, k: []u32) -> u32
+== hover 41:hash#1 (col 76)
+func hash: func(k: u32) -> (h: u32) — hash(k); in has(K = u32): hash(k: u32) -> (h: u32); in has(K = []u32): hash(k: []u32) -> (h: u32)
+== hover 44:hash#1 (col 11)
+func hash: func(k: u32) -> (h: u32) — in add(K = u32): hash(k: u32) -> (h: u32); in add(K = []u32): hash(k: []u32) -> (h: u32)
+== hover 44:h#1 (col 7)
+local h: u32 — in add(K = u32), add(K = []u32): u32
+== hover 45:slot#1 (col 13)
+generic slot: func(s: *(slots: [*]mut (used: u32, hash: u32, key: u32), mask: u32, count: u32), h: u32, k: u32) -> u32 — slot(s, h, k); in add(K = u32): slot(K = u32)(s: *(slots: [*]mut (used: u32, hash: u32, key: u32), mask: u32, count: u32), h: u32, k: u32) -> u32; in add(K = []u32): slot(K = []u32)(s: *(slots: [*]mut (used: u32, hash: u32, key: []u32), mask: u32, count: u32), h: u32, k: []u32) -> u32
+== hover 16:Set#1 (col 6)
+typefunc Set: generic type(comptime K: type) -> type => (slots: [*]mut Slot(K), mask: u32, count: u32) — in Set(u32): (slots: [*]mut Slot(u32), mask: u32, count: u32) (3 slots); in Set([]u32): (slots: [*]mut Slot([]u32), mask: u32, count: u32) (3 slots)
+== hover 16:K#1 (col 19)
+type parameter K: type — in Set(u32): u32; in Set([]u32): []u32
+== hover 16:Slot#1 (col 54)
+typefunc Slot: generic type(comptime K: type) -> type => (used: u32, hash: u32, key: K) — in Slot(u32): (used: u32, hash: u32, key: u32) (3 slots); in Slot([]u32): (used: u32, hash: u32, key: []u32) (4 slots)
+== hover 15:key#1 (col 63)
+field key: K — in Slot(u32): u32; in Slot([]u32): []u32
+== hover 19:alloc#1 (col 11)
+func alloc: func(n: u32) -> u32
+== hover 19:Set#1 (col 24)
+typefunc Set: generic type(comptime K: type) -> type => (slots: [*]mut Slot(K), mask: u32, count: u32) — in Set(u32): (slots: [*]mut Slot(u32), mask: u32, count: u32) (3 slots); in Set([]u32): (slots: [*]mut Slot([]u32), mask: u32, count: u32) (3 slots)
+== hover 78:add#1 (col 0)
+No info
+== hover 18:hashset#1 (col 6)
+generic hashset: generic func(comptime K: type, bits: u32) -> *mut Set(K) — in hashset(K = u32): func(bits: u32) -> *mut (slots: [*]mut (used: u32, hash: u32, key: u32), mask: u32, count: u32); in hashset(K = []u32): func(bits: u32) -> *mut (slots: [*]mut (used: u32, hash: u32, key: []u32), mask: u32, count: u32)
+== references 58:eq#1 (col 6)
+set.ents:36:45
+== references 66:eq#1 (col 6)
+set.ents:36:45
+== references 54:hash#1 (col 6)
+set.ents:41:76
+set.ents:44:11
+set.ents:95:10
+set.ents:95:25
+== references 60:hash#1 (col 6)
+set.ents:41:76
+set.ents:44:11
+== definition 41:hash#1 (col 76)
+set.ents:54:1 hash

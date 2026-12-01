@@ -1,0 +1,7 @@
+export func f(p: *[1]u8) -> bool => p == 97
+export func g() -> u8 { let b: u8 = "a"
+ return b }
+export func h(c: u8) -> u32 => match c { "a" => 1
+ _ => 0 }
+export func k() -> u8 { let c: u8 = 257
+ return c }

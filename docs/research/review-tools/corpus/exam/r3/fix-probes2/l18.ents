@@ -1,0 +1,17 @@
+func a(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n { i = 100
+   t += 1 }
+  return t
+}
+func b(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n {
+    t += 1
+    break when t == 5
+    i = 0xFFFFFFFF
+  }
+  return t
+}
+test "t" { assert a(10) == 1
+ assert b(10) == 5 }

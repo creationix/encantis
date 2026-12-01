@@ -1,0 +1,14 @@
+data nn: *[!x!]u8 = ["ab", "cd"]
+data f5: *[2x!]u8 = ["ab", "cd"]
+data fq: *[5x?]u8 = ["ab", "cd", "e", "f", "g"]
+data q: *[?]u8 = "abc"
+data z: *[!]u8 = "abc"
+data zq: *[!x?]u8 = ["ab", "c"]
+data qz: *[?x!]u8 = ["ab", "c"]
+data qq: *[?x?]u8 = ["ab", "c"]
+data dz: *[2x3x!]u8 = [["ab", "c", "d"], ["e", "f", "g"]]
+export func a() -> u8 => if let r = nn[1] { r[0] ?? 0 } else { 0 }
+export func b() -> u8 => if let r = f5[1] { r[0] ?? 0 } else { 0 }
+export func c() -> u32 => f5.len
+export func d() -> u8 => z[0] ?? 0
+export func e() -> u32 => z.wid

@@ -1,0 +1,6 @@
+// One mistake (line 3), five errors: the alias hides the failed type from the silent recovery.
+func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
+type V = Vec(u32, u8)
+func f(v: *V) -> u32 => v.len
+func g(v: V) -> u32 => v.len
+export func go(v: *V) -> u32 => f(v) + g(v.*)

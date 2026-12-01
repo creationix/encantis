@@ -1,0 +1,2 @@
+func deep(n: u32) -> u32 => if n == 0 { 0 } else { 1 + deep(n - 1) }
+test "t" { assert deep(10000000) == 10000000 }

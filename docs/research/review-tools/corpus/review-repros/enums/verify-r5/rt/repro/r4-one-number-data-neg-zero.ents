@@ -1,0 +1,8 @@
+def z: f32 = 0
+def y: f64 = 0
+
+data d3: f32 = -z
+data d4: f64 = -y
+
+export "d3" func pd3() -> f32 => d3.*
+export "d4" func pd4() -> f64 => d4.*

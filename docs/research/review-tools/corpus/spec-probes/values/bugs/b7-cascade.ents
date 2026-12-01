@@ -1,0 +1,2 @@
+func f(t: (u32, u8)) -> u32 => t.2
+func g(p: *u64) -> u32 => p.wid

@@ -1,0 +1,5 @@
+func tick(comptime T: type) -> u32 => 1
+func size(comptime T: type) -> u32 => sizeof(T)
+test "t" { assert tick((u32) -> u32) == 1
+ assert tick(u32 -> u32) == 1 }
+func g() -> u32 => size((u32) -> u32)

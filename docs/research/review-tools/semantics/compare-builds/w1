@@ -1,0 +1,11 @@
+#!/bin/bash
+# w1 <build> file.ents [cmd=wasm] [timeout=60] : one CLI command at one build, with its time and the first
+# lines of its output (LINES_SHOWN, default 2). A build is head, prev, main ($HEAD, $PREV, $MAIN) or a path.
+root_of() { case $1 in head) echo "${HEAD:?set HEAD to an encantis checkout}";; prev) echo "${PREV:?set PREV to an encantis checkout}";; main) echo "${MAIN:?set MAIN to an encantis checkout}";; *) (cd "$1" && pwd);; esac; }
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+w=$1; f=$(realpath $2); cmd=${3:-wasm}; to=${4:-60}
+r=$(root_of $w); o=$work/w1.out
+s=$(date +%s.%N)
+if [ $cmd = wasm ]; then (cd $r && timeout $to bun packages/cli/src/cli.ts wasm $f -o $o.wasm > $o 2>&1); rc=$?; else (cd $r && timeout $to bun packages/cli/src/cli.ts $cmd $f > $o 2>&1); rc=$?; fi
+e=$(date +%s.%N)
+printf "%s %s rc=%s %.1fs: %s\n" $w $cmd $rc $(echo "$e - $s" | bc) "$(grep -v '^Aborted()$' $o | head -${LINES_SHOWN:-2} | cut -c1-250 | tr '\n' '|')"

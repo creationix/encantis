@@ -1,0 +1,17 @@
+type Point = (x: i32, y: i32)
+export func f(p: *[4]Nope, q: [*]Nope, s: []Nope, a: [4]Nope, r: *Nope, v: *mut [4]u8) -> u32 {
+  let c1 = s as *u8
+  let c2 = s as *[4]u8
+  let c3 = p as []u8
+  let c4 = a as *u8
+  let c5 = p as [4]u8
+  let c6 = r as []u8
+  let c7 = q as []u8
+  let c8 = s as [*]u8
+  let c9 = p as *mut [4]u8
+  let c10 = s as []mut u8
+  let c11 = a as [4]u32
+  let c12 = a as []u8
+  let c13 = r as [4]u8
+  return 0
+}

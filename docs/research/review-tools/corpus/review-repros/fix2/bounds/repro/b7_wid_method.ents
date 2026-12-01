@@ -1,0 +1,6 @@
+// B7 addendum: wid is a member of a slice, so rows.wid() is the field-wins error, not a call of a function wid
+export memory 1
+data rows: [][3]i32 = [[1, 2, 3], [4, 5, 6]]
+func wid(xs: [][3]i32) -> u32 => 99
+export func f() -> u32 => rows.wid()
+//! cannot call non-function type: int(4) ('wid' is a field here, and a field wins over the function 'wid': write wid(...))

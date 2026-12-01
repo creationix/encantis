@@ -1,0 +1,3 @@
+memory 1
+memory 2
+export func f() -> i32 => 1

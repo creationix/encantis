@@ -1,0 +1,26 @@
+type Pool = (a: u32, b: u32)
+data cells: *[3]i32 = [1, 2, 3]
+data view: []u8 = [1, 2]
+data pool: Pool = mut (1, 2)
+data one: u32 = 5
+data plain = (7:u32, 8:u32)
+data msg = "hello"
+data buf = mut [0:u8; 16]
+data counts: []mut u32 = mut [0, 0]
+export func f() -> i32 => cells[1]
+export func g() -> u32 => view.len
+export func h() -> u32 {
+  pool.b += 10
+  return pool.a + pool.b
+}
+export func i() -> u32 => one.*
+export func j() -> u32 => plain.1
+export func k() -> u32 => msg.len
+test "t" {
+  assert f() == 2
+  assert g() == 2
+  assert h() == 13
+  assert i() == 5
+  assert j() == 8
+  assert k() == 5
+}

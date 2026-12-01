@@ -1,0 +1,8 @@
+func f(x: u32) -> u32 {
+  let i: u32#6 = 6
+  let j: u32#6 = x
+  let k = x & 15
+  k += 1
+  k = x
+  return 0
+}

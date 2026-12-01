@@ -1,0 +1,35 @@
+// p07: how type parameters are found from arguments: an optional pointer from
+// a *mut, a later typed argument when the first is a literal 0, a tuple's
+// typed part, a pointer to a struct of a generic type's shape, a data array of
+// slices, a many-pointer from a data array, a range dropped, and an instance
+// that computes in the type it was given.
+// Expected: checks; the test passes.
+
+func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
+
+func keep(comptime T: type, x: T) -> T => x
+func deref-or(comptime T: type, p: ?*T, d: T) -> T => if let q = p { q.* } else { d }
+func both(comptime T: type, p: (T, T)) -> T => p.0 + p.1
+func firsts(comptime A: type, comptime B: type, p: *Pair(A, B)) -> A => p.first
+func count(comptime T: type, xs: []T) -> u32 => xs.len
+func last(comptime T: type, xs: [*]T, n: u32) -> T => xs[n - 1]
+
+data cell = mut 41:u32
+data pair: Pair(u16, f64) = (7, 2.5)
+data names = ["ab", "c"]
+data primes = [2:u32, 3, 5, 7]
+
+test "inferred from the shapes of the arguments" {
+  assert deref-or(cell, 0) == 41         // ?*T against *mut u32: T = u32
+  assert deref-or(0, 5:u8) == 5          // 0 decides nothing; 5:u8 does
+  let i: u32 = 9
+  assert both((i, 1)) == 10              // T from the typed part
+  assert firsts(pair) == 7               // A = u16, B = f64, through Pair's body
+  assert count(names) == 2               // []T against *[2][]u8: T = []u8
+  assert count("hello") == 5             // T = u8
+  assert last(primes, 4) == 7            // [*]T against *[4]u32: T = u32
+  let k: u32 = 13
+  let r = keep(k & 7)                    // T = u32: the range is dropped
+  assert r == 5
+  assert keep(1:u8) + 255 == 0           // T = u8: the sum wraps as a u8
+}

@@ -1,0 +1,4 @@
+export func f(x: u32) -> u32 => x
+export func g(x: u32) -> u32 => x
+export global f2: u32 = 1
+export global g2: u32 = 2

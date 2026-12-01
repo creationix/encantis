@@ -1,0 +1,19 @@
+// p19: limits reached exactly, not passed.
+// Expected: checks; every assert holds.
+
+global wide: [65535]u8                      // 1 + 65535 = 65536 parts: the most a type has
+
+func first(x: [1000]u8) -> u8 => x[0]      // 1000 registers: the most parameters
+func results() -> (a: [499]u128, b: u64, c: bool) {}   // 998 + 1 + 1 = 1000 registers
+func big(p: *[536870911]u64) -> u32 => 1    // 4294967288 bytes
+func rows(p: *[65536][65537]u8) -> u32 => p.len   // a table: 65536 row pointers
+func empty() -> u32 => sizeof([0]u8)
+
+test "limits are reached, not passed" {
+  assert wide[65534] == 0
+  assert first([7; 1000]) == 7
+  let (a:, b:, c:) = results()
+  assert b == 0 && !c
+  assert a[498] == 0
+  assert empty() == 0
+}

@@ -1,0 +1,2 @@
+func f(p: *[4]u8) -> [4]u8 => p.*
+export func g(p: *mut [4]u8, q: *[4]u8) { p.* = q.* }

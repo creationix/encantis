@@ -1,0 +1,28 @@
+// Q7: values are computed in the order they are written.
+type Pt = (x: i32, y: i32)
+func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
+
+global n: i32 = 0
+func tick(v: i32) -> i32 {
+  n = n * 10 + v
+  return v
+}
+
+test "constructor" {
+  n = 0
+  let p = Pt(y: tick(1), x: tick(2))
+  assert n == 12
+  assert p.x == 2
+}
+test "generic constructor" {
+  n = 0
+  let p = Pair(i32, i32)(second: tick(1), first: tick(2))
+  assert n == 12
+  assert p.first == 2
+}
+test "named literal" {
+  n = 0
+  let p: Pt = (y: tick(1), x: tick(2))
+  assert n == 12
+  assert p.x == 2
+}

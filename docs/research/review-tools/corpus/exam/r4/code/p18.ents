@@ -1,0 +1,74 @@
+// p18: patterns, if let and names, refused.
+// Expected errors, in this order:
+//   a: tuple has 2 fields, but pattern has 3
+//   b: cannot destructure non-tuple type: []u8
+//   c: unknown identifier 'inner'                   (a let in the first branch of an if let ends with it)
+//   d: 'total' is already declared: an if let binding cannot reuse the name of a global
+//   e: 'size' is already declared in this scope     (a let cannot take a function's name)
+//   f: 'limit' is already declared: an if let binding cannot reuse the name of a def
+//   g: cannot destructure non-tuple type: *Point
+//   h: 't' is already declared in this scope        (two branches, one name)
+//   k: field 'z' not found in Point
+
+type Point = (x: i32, y: i32)
+
+data cells = [7:u32, 8, 9]
+global total: u32 = 0
+def limit = 4
+
+func size() -> u32 => 4
+
+func a() -> u32 {
+  let (q, r, s) = (1, 2)
+  return 0
+}
+
+func b(s: []u8) -> u32 {
+  let (p, n) = s
+  return 0
+}
+
+func c(i: u32) -> u32 {
+  if let v = cells[i] {
+    let inner: u32 = v
+  }
+  return inner
+}
+
+func d(i: u32) -> u32 {
+  if let total = cells[i] {
+    return total
+  }
+  return 0
+}
+
+func e() -> u32 {
+  let size: u32 = 3
+  return 3
+}
+
+func f(i: u32) -> u32 {
+  if let limit = cells[i] {
+    return limit
+  }
+  return 0
+}
+
+func g(p: *Point) -> i32 {
+  let (x, y) = p
+  return 0
+}
+
+func h(on: bool) -> u32 {
+  if on {
+    let t: u32 = 1
+  } elif !on {
+    let t: u32 = 2
+  }
+  return t
+}
+
+func k(p: Point) -> i32 {
+  let (z:) = p
+  return 0
+}

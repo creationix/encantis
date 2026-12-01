@@ -1,0 +1,7 @@
+// B10: a table literal picks the table overload, a flat literal the flat one
+func total(m: *[2][3]i32) -> i32 => m[0][0] + m[1][2]
+func total(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
+export func t() -> i32 => total([[1, 2, 3], [4, 5, 6]])
+export func f() -> i32 => total([1, 2, 3])
+//> t() = 7
+//> f() = 6

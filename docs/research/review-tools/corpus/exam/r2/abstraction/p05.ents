@@ -1,0 +1,28 @@
+// p05: method calls that are refused.
+// Expected errors, in this order:
+//   (a)  cannot assign *Point to Point            (perhaps worded "receiver: ..."): no pointer is followed for the receiver
+//   (b)  'double' expected 0 arguments after the receiver, got 1
+//   (c)  cannot call non-function type: u32 ('size' is a field here, and a field wins over the function 'size': write size(...))
+//   (d)  no field 'x' on type **Point
+//   (e)  bump takes *mut Point first; the receiver is a Point, which is held in registers and has no address
+//   (f)  no field 'volume' on type Box, and no function 'volume' accepts (Box)
+//   (g)  runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)
+//        (4 is not inside u32#4, so i.min(4) is a plain u32)
+
+type Point = (x: f64, y: f64)
+type Box = (size: u32, n: u32)
+
+data table = [10:u8, 20, 30, 40]
+
+func norm2(p: Point) -> f64 => p.x * p.x + p.y * p.y
+func double(n: u32) -> u32 => n * 2
+func size(b: Box) -> u32 => b.size * b.n
+func bump(p: *mut Point) { p.x += 1.0 }
+
+func a(p: *Point) -> f64 => p.norm2()
+func b(n: u32) -> u32 => n.double(1)
+func c(bx: Box) -> u32 => bx.size()
+func d(pp: **Point) -> f64 => pp.x
+func e(q: Point) { q.bump() }
+func f(bx: Box) -> u32 => bx.volume()
+func g(i: u32#4) -> u8 => table[i.min(4)]

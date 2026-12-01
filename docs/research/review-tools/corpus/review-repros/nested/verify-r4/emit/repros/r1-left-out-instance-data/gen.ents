@@ -1,0 +1,4 @@
+export func tag(comptime k: (u32) -> u32) -> []u8 {
+  let s = "a literal of the instance, 40 bytes long"
+  return s
+}

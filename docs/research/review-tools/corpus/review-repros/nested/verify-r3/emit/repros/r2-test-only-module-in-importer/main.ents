@@ -1,0 +1,4 @@
+export memory 1
+import "./lib.ents" ("lib_use" func lib_use(x: u32) -> u32)
+export func m(x: u32) -> u32 => lib_use(x)
+test "main t" { assert m(1) == 1 }

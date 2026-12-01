@@ -1,0 +1,39 @@
+// p18: let destructuring — fewer parts than the value has, one name in
+// parentheses, position and name mixed, nested, a type for the whole, a
+// pointer's target, codepoints, untyped constants taking their defaults.
+// Expected: checks, and every assert holds.
+
+type Point = (x: i32, y: i32)
+type Body = (pos: Point, vel: Point)
+
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
+func three() -> (u32, u32, u32) => (1, 2, 3)
+func body() -> Body => ((1, 2), (3, 4))
+
+data spot: Point = (5, 6)
+
+test "let takes values apart" {
+  let q, r = divmod(17, 5)
+  assert q == 3 && r == 2
+  let (a, b) = three()                     // the first two of three
+  assert a == 1 && b == 2
+  let (c) = three()                        // parentheses: the first element
+  assert c == 1
+  let (x, y:) = Point(7, 8)                // the first field, and the field y
+  assert x == 7 && y == 8
+  let (pos:, vel: v) = body()
+  assert pos.x == 1 && v.y == 4
+  let (m, (n, o)) = (1, (2, 3))
+  assert m + n + o == 6
+  let (k, l): (u64, u8) = (5000000000, 255)
+  assert k == 5000000000 && l == 255
+  let (sx, sy) = spot.*
+  assert sx == 5 && sy == 6
+  let (h, w) = 'ok'
+  assert h == 111 && w == 107
+  let (q: dq, r: dr) = divmod(9, 4)
+  assert dq == 2 && dr == 1
+  let t = (3000000000, 1)                  // an (i64, i32)
+  let (big, small) = t
+  assert big == 3000000000 && small == 1
+}

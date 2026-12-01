@@ -1,0 +1,4 @@
+data room = mut [0:u8; 64]
+func g(xs: []mut f64) -> u32 => xs.len
+export func b() -> u32 => g(((room as u32 + 8) as [*]mut f64))
+export func c() -> u32 => g((room as [*]mut f64))

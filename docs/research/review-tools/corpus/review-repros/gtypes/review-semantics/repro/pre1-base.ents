@@ -1,0 +1,5 @@
+type P = (first: u32, second: u32)
+test "plain struct" {
+  let p: P = (second: 5, first: 7)
+  assert p.first == 7
+}

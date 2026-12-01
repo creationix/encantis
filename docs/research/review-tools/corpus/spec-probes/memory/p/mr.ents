@@ -1,0 +1,9 @@
+func f(x: i32) -> i32 {
+  if x > 0 { return 1 }
+}
+func g(x: i32) -> i32 {
+  while true { return x }
+}
+func h(x: i32) -> i32 {
+  loop { return x }
+}

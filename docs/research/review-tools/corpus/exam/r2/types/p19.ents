@@ -1,0 +1,35 @@
+// p19 -- expected: checks, every test passes.
+// Wide integers are 64-bit limbs, low first, in registers and in memory;
+// a string behind a pointer is the bytes of whatever elements it wants;
+// several codepoints are a tuple.
+
+data big: u128 = mut 0
+
+func high(x: u128) -> u64 => (x >> 64) as u64
+func neg1() -> i128 => -1:i32                      // sign-extended
+func store(x: u128) { big.* = x }
+func word(p: *[1]u16) -> u16 => p[0]
+func pair(p: *[2]u16) -> u32 => p[0] + p[1]
+func tag(t: (u8, u8)) -> u32 => (t.0 as u32) * 256 + t.1
+
+test "wide integers are 64-bit limbs" {
+  let x: u128 = 18446744073709551616
+  assert high(x) == 1
+  assert (x - 1) as u64 == 0xFFFFFFFFFFFFFFFF
+  assert high(neg1() as u128) == 0xFFFFFFFFFFFFFFFF
+  store(x + 5)
+  assert big.u64[0] == 5 && big.u64[1] == 1
+  assert sizeof(u256) == 32
+  let m: u256 = 1
+  assert m << 200 > m << 199
+  assert max(x, 3) == x
+  assert (~0:u128) as u8 == 255
+  let y: i128 = -5
+  assert y < 0 && abs(y) == 5
+}
+
+test "a string is the bytes of the elements a pointer wants" {
+  assert word(x"0102") == 0x0201
+  assert pair("abcd") == 0x6261 + 0x6463
+  assert tag('ok') == 111 * 256 + 107
+}

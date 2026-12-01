@@ -1,0 +1,13 @@
+func f2u8(x: f64) -> u8 => x as u8
+func f2i32(x: f64) -> i32 => x as i32
+func f2u32(x: f64) -> u32 => x as u32
+func f2i64(x: f64) -> i64 => x as i64
+func f2u64(x: f64) -> u64 => x as u64
+
+test "u8 of -1.0 traps" { assert f2u8(-1.0) == f2u8(-1.0) }
+test "u8 of -0.5" { assert f2u8(-0.5) == f2u8(-0.5) }
+test "i32 of 3e9 traps" { assert f2i32(3000000000.0) == f2i32(3000000000.0) }
+test "u32 of 3e9" { assert f2u32(3000000000.0) == f2u32(3000000000.0) }
+test "u32 of nan traps" { assert f2u32(0.0 / 0.0) == f2u32(0.0 / 0.0) }
+test "i64 of 1e30 traps" { assert f2i64(1.0e30) == f2i64(1.0e30) }
+test "u8 of 5e9 traps" { assert f2u8(5000000000.0) == f2u8(5000000000.0) }

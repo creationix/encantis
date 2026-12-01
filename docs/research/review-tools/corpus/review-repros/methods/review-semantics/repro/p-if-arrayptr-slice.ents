@@ -1,0 +1,6 @@
+data nums = [1:u32, 2, 3]
+func h(xs: []u32) -> u32 => xs.len
+export func f(k: u32) -> u32 {
+  let sl: []u32 = nums
+  return h(if k > 0 { nums } else { sl })
+}

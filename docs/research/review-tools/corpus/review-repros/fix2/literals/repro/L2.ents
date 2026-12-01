@@ -1,0 +1,15 @@
+func is_a(c: u8) -> bool => c == 'a'
+func take(c: u8) -> u8 => c
+func vowel(c: u8) -> bool => match c {
+  'a', 'e', 'i', 'o', 'u' => true
+  _ => false
+}
+test "a character literal is its byte" {
+  assert is_a(97)
+  assert !is_a(98)
+  let c: u8 = 'a'
+  assert c == 97
+  assert take('b') == 98
+  assert vowel(101)
+  assert !vowel(98)
+}

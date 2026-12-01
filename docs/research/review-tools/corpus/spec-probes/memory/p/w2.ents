@@ -1,0 +1,9 @@
+export func a(x: u8, y: u8) -> u8 => x + y
+export func b(x: i8, y: i8) -> i8 => x + y
+export func c(p: *i8) -> i8 => p.*
+export func d(p: *u16) -> u16 => p.*
+export func e(p: *mut i16, v: i16) { p.* = v }
+export func f(p: *bool) -> bool => p.*
+export func g(x: u8) -> u32 => x
+export func h(x: i8) -> i32 => x
+export func i(x: u32) -> u8 => x as u8

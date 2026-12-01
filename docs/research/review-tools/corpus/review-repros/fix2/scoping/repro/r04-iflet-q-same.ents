@@ -1,0 +1,8 @@
+func get(p: ?*u32) -> u32 {
+  let q: ?*u32 = 0
+  if let q = p {
+    return q.*
+  }
+  return 7
+}
+test "x" { assert get(0) == 7 }

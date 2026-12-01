@@ -1,0 +1,22 @@
+type Node = (next: ?*Node, v: u32)
+
+data nodes: *mut [3]Node = mut [(0, 1), (0, 2), (0, 3)]
+
+func sum(head: ?*Node) -> (t: u32) {
+  let p = head
+  loop {
+    if let n = p {
+      t += n.v
+      p = n.next
+    } else {
+      return
+    }
+  }
+}
+
+test "a chain is walked until none" {
+  nodes[0].next = &nodes[1]
+  nodes[1].next = &nodes[2]
+  assert sum(&nodes[0]) == 6
+  assert sum(0) == 0
+}

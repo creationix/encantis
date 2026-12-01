@@ -1,0 +1,15 @@
+// Expected to be refused: ?? binds looser than ==, and mut does not lay out a literal given a variable.
+
+data cells = [4:u32, 5, 6]
+
+// Meant as (cells[i] ?? 0) == 0; read as cells[i] ?? (0 == 0).
+func missing(i: u32) -> bool => cells[i] ?? 0 == 0
+
+func fill(buf: []mut u8) {
+  buf[..] = 7
+}
+
+func make() {
+  let small = mut [0:u8; 3]        // a [3]u8 in registers: mut changes nothing here
+  fill(small)
+}

@@ -1,0 +1,9 @@
+import "./lib.ents" "gl" global sg: u32
+import "./lib.ents" "dbl" func dbl(x: u32) -> u32
+
+test "imports the module's imports again" {
+  import "./lib.ents" "gl" global sg: u32
+  import "./lib.ents" "dbl" func dbl(x: u32) -> u32
+  assert sg == 7
+  assert dbl(sg) == 14
+}

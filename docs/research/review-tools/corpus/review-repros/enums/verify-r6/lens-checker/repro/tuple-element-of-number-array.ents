@@ -1,0 +1,4 @@
+// Reference 3.2 (sentence edited by 28c5b19): `data t: u32 = (1, 2)` is an
+// error "as they are as elements of an array". As an element it is accepted.
+data whole: u32 = (1, 2)          // refused at 32610d6, as 3.2 says
+data elems: *[1]u32 = [(1, 2)]    // accepted at d199c02, 32610d6 and main

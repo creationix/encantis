@@ -1,0 +1,16 @@
+func bump(p: *mut u32) -> u32 {
+  p.* += 1
+  return p.*
+}
+func counter() -> u32 => bump(&0)
+func mixed(x: u32) -> u32 {
+  let t = &(x, 0:u32)
+  t.1 += 1
+  return t.0 * 10 + t.1
+}
+test "t" {
+  assert counter() == 1
+  assert counter() == 2
+  assert mixed(3) == 31
+  assert mixed(4) == 42
+}

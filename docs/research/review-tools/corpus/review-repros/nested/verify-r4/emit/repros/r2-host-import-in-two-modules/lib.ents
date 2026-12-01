@@ -1,0 +1,2 @@
+import "env" "a" func f(x: u32) -> u32
+export func lib_code(x: u32) -> u32 => f(x)

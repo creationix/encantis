@@ -1,0 +1,26 @@
+// Q4: single quotes are codepoints. At the base 'a' is a one-byte string.
+export func is-a(c: u8) -> bool => c == 'a'
+export func off(c: u8) -> u8 => c - 'a'
+export func init() -> u8 {
+  let b: u8 = 'a'
+  return b
+}
+func take(x: u8) -> u8 => x
+export func call() -> u8 => take('a')
+export func m(c: u8) -> u32 => match c {
+  'a' => 1
+  'b', 'c' => 2
+  _ => 0
+}
+def ka = 'a'
+export func d() -> u32 => ka
+test "codepoints are numbers" {
+  assert is-a(97)
+  assert off(100) == 3
+  assert init() == 97
+  assert call() == 97
+  assert m(97) == 1
+  assert m(99) == 2
+  assert m(100) == 0
+  assert d() == 97
+}

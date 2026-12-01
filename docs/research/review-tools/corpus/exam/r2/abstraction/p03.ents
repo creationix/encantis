@@ -1,0 +1,36 @@
+// p03: calls of shared names that are refused, and a builtin replaced.
+// Expected errors, in this order:
+//   'hash' is ambiguous for (u8)
+//   'hash' is ambiguous for (int(5))
+//   'put' is ambiguous for (u8, int(3))
+//   no function 'hash' accepts (f32)
+//   'hash' is the name of several functions: it can only be called, where the arguments say which one
+//   argument 1 of 'apply' must be the name of a function: f is a comptime function parameter ('hash' has several overloads)
+//   'hash' takes positional arguments
+//   no function 'min' accepts (f64, f64)
+// (e is accepted: 300 fits only a u32.)
+
+func hash(k: u32) -> u32 => k
+func hash(k: u64) -> u32 => 1
+func hash(k: []u8) -> u32 => 2
+
+func put(a: u8, b: u8) -> u32 => 1
+func put(a: u8, b: u32) -> u32 => 2
+
+// Declared with a builtin's name: it takes the builtin's place in this module.
+func min(a: u32, b: u32) -> u32 => if a < b { a } else { b }
+
+func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
+
+func a(b: u8) -> u32 => hash(b)
+func c() -> u32 => hash(5)
+func d(x: u8) -> u32 => put(x, 3)
+func e(x: u8) -> u32 => put(x, 300)
+func f(x: f32) -> u32 => hash(x)
+func g() -> u32 {
+  let h = hash
+  return 0
+}
+func i(x: u32) -> u32 => apply(hash, x)
+func j(x: u32) -> u32 => hash(k: x)
+func k(x: f64, y: f64) -> f64 => min(x, y)

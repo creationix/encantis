@@ -1,0 +1,2 @@
+export func f(x: u32) -> u8 => x.u8
+export func g(x: u32) -> u32 => x.u32

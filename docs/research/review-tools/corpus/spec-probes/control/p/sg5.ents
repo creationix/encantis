@@ -1,0 +1,2 @@
+export func two(u32, u32) -> u32 => 1
+test "t" { assert two(1, 2) == 1 }

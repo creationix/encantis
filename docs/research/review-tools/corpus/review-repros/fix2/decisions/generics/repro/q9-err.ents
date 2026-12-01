@@ -1,0 +1,4 @@
+func two(comptime T: type, comptime U: type, p: (T, U)) -> U => p.1
+func keep2(comptime T: type, p: (T, T), q: T) -> T => q
+export func x(i: u64) -> u64 => two((i, 1))
+export func y(i: u32, big: u64) -> u64 => keep2((i, 1), big)

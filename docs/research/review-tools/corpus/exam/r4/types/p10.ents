@@ -1,0 +1,35 @@
+// p10: fixed arrays and tuples held by value.
+// Expected: checks; every assert holds.
+
+func width(x: i32) -> u32 => 32
+func width(x: i64) -> u32 => 64
+
+func total(v: [3]u32) -> u32 => v[0] + v[1] + v[2]
+func corner(m: [2][2]u8) -> u8 => m[1][0]
+func bump(v: [3]u8) -> [3]u8 {
+  v[1] = 9
+  return v
+}
+
+data scores = [95, 87, 42]:*[_]i32
+
+test "fixed arrays and tuples are values" {
+  let b: [3]u8 = [200, 100, 50]
+  assert total(b) == 350                    // [3]u8 to [3]u32: held alike
+  let m: [2][2]u8 = [[1, 2], [3, 4]]
+  assert corner(m) == 3
+  assert m.len == 2 && m[0].len == 2 && m.wid == 2
+  let c = bump(b)
+  assert c[1] == 9 && b[1] == 100           // the parameter was a copy
+  let pairs = [(1, 2), (3, 5000000000)]     // a [2](i32, i64)
+  assert width(pairs[0].0) == 32
+  assert width(pairs[0].1) == 64
+  assert pairs[0].1 == 2
+  let mixed = [1:u8, 300]                   // a [2]i32
+  assert width(mixed[0]) == 32
+  assert sizeof([2][3]u16) == 12 && sizeof(*[2][3]u16) == 4
+  assert sizeof((u8, f64, bool)) == 10
+  assert scores.len == 3 && scores[2] == 42
+  let t = ((1, 2), 3)
+  assert t.0.1 == 2
+}

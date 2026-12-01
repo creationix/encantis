@@ -1,0 +1,5 @@
+func f(p: (u32, u32)) -> u32 => p.y
+func g(p: (u32, u32)) -> u32 {
+  let y = p.y
+  return y
+}

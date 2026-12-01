@@ -1,0 +1,2 @@
+func dup(comptime T: type, x: T) -> T => x
+func dup(x: u32) -> u32 => x

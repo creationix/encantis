@@ -1,0 +1,4 @@
+func f(x: u32) -> u32 => x & -8
+func g(x: f64) -> f64 => x & 1.0
+func h(x: u32) -> u32 => ~x
+func k(x: i32) -> i32 => x & -8

@@ -1,0 +1,11 @@
+func apply(comptime f: () -> u32) -> u32 => f()
+func shared() -> u32 => 1
+test "takes" {
+  func shared() -> u32 => 2
+  assert apply(shared) == 2
+}
+func gk(comptime T: type, x: T) -> u32 => apply(shared)
+export func m3(a: u32) -> u32 => gk(a) + apply(shared)
+test "later" {
+  assert gk(1:u32) == 1
+}

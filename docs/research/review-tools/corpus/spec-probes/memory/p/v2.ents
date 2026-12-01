@@ -1,0 +1,15 @@
+type BigPoint = (x: i32, y: i32)
+type Wide = (x: i64, y: i64)
+func scale(p: BigPoint, k: i32) -> BigPoint => BigPoint(p.x * k, p.y * k)
+func widen(p: Wide) -> i64 => p.x + p.y
+func process(p: *BigPoint) -> i32 => p.x
+func a() -> i32 {
+  let small = (x: 10:i8, y: 20:i8)
+  return scale(small, 2).y
+}
+func b(p: BigPoint) -> i64 => widen(p)
+func c(q: *(x: i8, y: i8)) -> i32 => process(q)
+func d() -> i64 => widen((x: 1:i32, y: 2:i32))
+func e(n: i32) -> i64 => widen((x: n, y: n))
+func f(p: (y: i32, x: i32)) -> i32 => scale(p, 1).x
+func g(p: (i32, i32)) -> i32 => scale(p, 1).x

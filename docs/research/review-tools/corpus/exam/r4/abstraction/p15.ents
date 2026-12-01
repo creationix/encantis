@@ -1,0 +1,17 @@
+// p15: where a call in an imported generic's body is looked up: the
+// generic's own module first, then the plain functions of the site.
+// Expect: checks; both asserts pass.
+//   bucket(7:u32, 100): the library's hash(k: u32) is k, not this module's k + 1: 7
+//   bucket(Cell(1, 2), 100): the library has no hash for Cell, so this module's: 12
+
+import "./p15_lib" "bucket" func bucket(comptime K: type, k: K, n: u32) -> u32
+
+type Cell = (x: u32, y: u32)
+
+func hash(c: Cell) -> u32 => c.x * 10 + c.y
+func hash(k: u32) -> u32 => k + 1
+
+test "a generic finds the site's function where its own module has none" {
+  assert bucket(7:u32, 100) == 7
+  assert bucket(Cell(1, 2), 100) == 12
+}

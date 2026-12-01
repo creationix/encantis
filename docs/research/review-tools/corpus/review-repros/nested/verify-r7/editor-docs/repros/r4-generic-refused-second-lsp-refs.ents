@@ -1,0 +1,4 @@
+func apply(comptime k: () -> u32) -> u32 => k()
+func apply(comptime k: () -> u32) -> u32 => k() + 1
+func one() -> u32 => 1
+export func m() -> u32 => apply(one)

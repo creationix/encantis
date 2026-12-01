@@ -1,0 +1,5 @@
+type Tree = (kids: []Tree, v: u32)
+export func first(t: *Tree) -> u32 {
+  if let k = t.kids[0] { return k.v }
+  return t.v
+}

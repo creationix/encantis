@@ -1,0 +1,11 @@
+test "one" {
+  data buf = [9:u16, 9]
+  def k = 5
+  assert buf[1] == 9 && k == 5
+}
+test "two" {
+  data buf = [7:u8, 7, 7]
+  def k = 6
+  assert buf[2] == 7 && k == 6
+}
+export func below() -> u32 => buf[0] as u32 + k

@@ -1,0 +1,33 @@
+data cell = mut [7:u32]
+func div(a: i32, b: i32) -> i32 => a / b
+func rem(a: i32, b: i32) -> i32 => a % b
+func udiv(a: u32, b: u32) -> u32 => a / b
+func conv(x: f64) -> i32 => x as i32
+func uconv(x: f64) -> u8 => x as u8
+func far(p: [*]u8, i: u32) -> u8 => p[i]
+func pick(k: i32) -> i32 => match k {
+  0 => 1
+  1 => 2
+}
+func deep(n: u32) -> u32 => deep(n + 1) + 1
+func zero-read() -> u32 => ((cell as u32 - 8) as *u32).*
+func null-read(p: ?*u32) -> u32 => ((p as u32) as *u32).*
+func fdiv(a: f64, b: f64) -> f64 => a / b
+func scan(p: *[!]u8) -> u32 => p.len
+func fill(p: *mut [4]u8, n: u32) { memset(p, 1, n) }
+test "div by zero" { assert div(1, 0) == 0 }
+test "min / -1" { assert div(-2147483648, -1) == 0 }
+test "rem of min" { assert rem(-2147483648, -1) == 0 }
+test "udiv zero" { assert udiv(1, 0) == 0 }
+test "nan conv" { assert conv(0.0 / 0.0) == 0 }
+test "big conv" { assert conv(1.0e30) == 0 }
+test "neg to u8" { assert uconv(-1.0) == 0 }
+test "300 to u8" { assert uconv(300.0) == 44 }
+test "far" { assert far(0 as [*]u8, 100000000) == 0 }
+test "match" { assert pick(5) == 0 }
+test "deep" { assert deep(0) == 0 }
+test "fdiv" { assert fdiv(1.0, 0.0) > 1.0e308 }
+test "memset past memory" { fill(cell as *mut [4]u8, 70000) }
+test "assert" { assert 1 == 2 }
+test "zero read" { assert zero-read() == 0 }
+test "scan" { assert scan(cell as *[!]u8) == 1 }

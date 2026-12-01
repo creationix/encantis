@@ -1,0 +1,6 @@
+func add(n: u32, m: u32) -> u32 => n + m
+func make(comptime T: type, n: u32) -> T => n as T
+func max2(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+export func a(x: u32) -> u32 => x.add()
+export func b(x: u32) -> u64 => x.make()
+export func c() -> u32 => (3).max2(6)

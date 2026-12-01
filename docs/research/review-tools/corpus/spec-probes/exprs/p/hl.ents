@@ -1,0 +1,8 @@
+type Canvas = host
+func pick(c: ?Canvas, d: Canvas) -> Canvas {
+  if let k = c {
+    return k
+  }
+  return d
+}
+func pick2(c: ?Canvas, d: Canvas) -> Canvas => c ?? d

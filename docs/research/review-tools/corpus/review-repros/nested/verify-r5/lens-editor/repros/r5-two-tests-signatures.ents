@@ -1,0 +1,8 @@
+test "a" {
+  func f(x: u32) -> u32 => x + 1
+  assert f(1) == 2
+}
+test "b" {
+  func f(x: u32, y: u32) -> u32 => x + y
+  assert f(1, 2) == 3
+}

@@ -1,0 +1,15 @@
+BASE ok def a: "0:5"
+BASE broken def b: null
+BASE broken refs b: null
+BASE broken hover b: "func a() -> u32"
+BASE broken def at decl of b: null
+BASE shifted def b: null
+BASE shifted hover f: "func f() -> u32"
+BASE shifted hover b decl: "func b() -> u32"
+BASE fixed def b: "1:5"
+BASE fixed refs b: "1:5,2:26"
+BASE fixed hover b: "func b() -> u32"
+BASE type error def a: "0:5"
+BASE type error refs b: "1:5,3:19"
+BASE local def z broken: null
+BASE local hover z broken: "let y:u32"

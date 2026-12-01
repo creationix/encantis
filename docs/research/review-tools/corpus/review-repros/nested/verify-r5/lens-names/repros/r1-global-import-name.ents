@@ -1,0 +1,15 @@
+import "env" "g" global hg: u32
+import "./lib.ents" "gl" global sg: u32
+
+test "t" {
+  func hg() -> u32 => 1
+  import "env" "other" func sg() -> u32
+  import "env" "g2" global hg: u32
+  assert 1 == 1
+}
+
+test "a capturing one says it" {
+  let v: u32 = 1
+  func hg() -> u32 => v
+  assert v == 1
+}

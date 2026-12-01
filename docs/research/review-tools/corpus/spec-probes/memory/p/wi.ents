@@ -1,0 +1,5 @@
+func a(x: i128) -> f64 => x as f64
+func b(x: u128, y: u128) -> u128 => x * y
+func c(x: u128, y: u128) -> u128 => x % y
+func d(x: u128, y: u128) -> bool => x < y
+func e(x: u128, n: u32) -> u128 => x << n

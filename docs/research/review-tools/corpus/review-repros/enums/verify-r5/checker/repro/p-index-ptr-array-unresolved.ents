@@ -1,0 +1,8 @@
+// A dynamic index into a pointer to an array of pointers gives an optional:
+// valid for t (line 5). With an element type that did not resolve (Nope
+// could be *u8), the same index is said to need an if let (line 6).
+export func f(t: *[4]*u8, u: *[4]Nope, n: u32) -> u32 {
+  let a = t[n]
+  let b = u[n]
+  return 0
+}

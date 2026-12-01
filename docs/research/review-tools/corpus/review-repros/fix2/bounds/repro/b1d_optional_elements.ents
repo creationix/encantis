@@ -1,0 +1,12 @@
+// B1: elements that are optionals themselves: an unproven index is none out of range, and
+// if let / ?? check both the index and the element
+export memory 1
+data one: *[1]i32 = [7]
+data ps: *mut [2]?*i32 = mut [0, 0]
+export func setup() { ps[0] = one.ptr as *i32 }
+export func f(i: u32) -> i32 => if let p = ps[i] { p.* } else { -1 }
+export func g(i: u32) -> i32 => (ps[i] ?? one.ptr as *i32).* - 7
+export func h(i: u32) -> bool { let q = ps[i]
+  return q == 0 as ?*i32 }
+//> (setup(), [f(0), f(1), f(2), f(9999999)].join(' ')) = 7 -1 -1 -1
+//> (setup(), [g(0), g(1), g(5)].join(' ')) = 0 0 0

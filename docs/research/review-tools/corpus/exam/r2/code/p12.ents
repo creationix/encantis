@@ -1,0 +1,99 @@
+// Loops: counts, a loop variable assigned in the body, element loops, while and loop.
+
+func span(lo: i32, hi: i32) -> i32 {
+  let t = 0
+  for k in hi - lo {                 // a negative count runs no pass
+    t += lo + k as i32
+  }
+  return t
+}
+
+func count-once(n: u32) -> u32 {
+  let passes: u32 = 0
+  for i in n {
+    n += 1                           // the count was evaluated before the loop
+    passes += 1
+  }
+  return passes
+}
+
+func skip() -> u32 {
+  let t: u32 = 0
+  for i in 10 {
+    if i == 2 { i = 5 }              // the loop steps on from 5
+    t += i
+  }
+  return t
+}
+
+func index-jump(xs: []u32) -> u32 {
+  let t: u32 = 0
+  for i, x in xs {
+    t += i * 1000 + x
+    if i == 0 { i = 10 }             // the index counts on from 10
+  }
+  return t
+}
+
+func keep(xs: []u32) -> u32 {
+  let t: u32 = 0
+  for x in xs {
+    xs = xs[1..] ?? xs               // the loop walks the slice it started with
+    t += x
+  }
+  return t
+}
+
+func carried(n: u32) -> u32 {
+  let total: u32 = 0
+  for i in n {
+    let seen: u32                    // never reset
+    seen += 2
+    total += seen
+  }
+  return total
+}
+
+func digits(n: u32) -> u32 {
+  let count: u32 = 0
+  loop {
+    count += 1
+    n /= 10
+    return count when n == 0
+  }
+}
+
+func evens(xs: []i32) -> i32 {
+  let t = 0
+  for x in xs {
+    break when x < 0
+    continue when x % 2 != 0
+    t += x
+  }
+  return t
+}
+
+data later = mut [1:u32, 2, 3, 4]
+
+func ahead() -> u32 {
+  let t: u32 = 0
+  for i, x in later {
+    if let p = &later[i + 1] { p.* = 100 }   // the loop reads it when it gets there
+    t += x
+  }
+  return t
+}
+
+test "loops" {
+  assert span(2, 5) == 9
+  assert span(5, 2) == 0
+  assert count-once(3) == 3
+  assert skip() == 36
+  assert index-jump([10, 20, 30]) == 23060
+  assert keep([1, 2, 3]) == 6
+  assert carried(3) == 2 + 4 + 6
+  assert digits(0) == 1
+  assert digits(12345) == 5
+  assert evens([2, 3, 4, -1, 6]) == 6
+  assert ahead() == 1 + 100 + 100 + 100
+}

@@ -1,0 +1,21 @@
+func apply(comptime f: () -> u32) -> u32 => f()
+func helper() -> u32 => 1
+test "a" {
+  func helper() -> u32 => 2
+  assert helper() == 2
+  assert apply(helper) == 2
+}
+test "b" {
+  func helper() -> u32 => 3
+  assert helper() == 3
+  assert apply(helper) == 3
+}
+test "c" {
+  func solo() -> u32 => 4
+  assert apply(solo) == 4
+}
+test "d" {
+  func solo() -> u32 => 5
+  assert solo() == 5
+}
+export func m() -> u32 => apply(helper)

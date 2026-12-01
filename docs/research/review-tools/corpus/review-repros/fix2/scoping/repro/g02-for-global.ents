@@ -1,0 +1,23 @@
+global g: u32 = 1
+def k = 3
+func h() -> u32 => 1
+func f() -> u32 {
+  let t: u32 = 0
+  for g in 3 { t += g }
+  return t + g
+}
+func f2() -> u32 {
+  let t: u32 = 0
+  for k in 3 { t += k }
+  return t
+}
+func f3() -> u32 {
+  let t: u32 = 0
+  for h in 3 { t += h }
+  return t
+}
+func f4(p: ?*u32) -> u32 {
+  if let g = p { return g.* }
+  return g
+}
+test "x" { assert f() == 4 }

@@ -1,0 +1,36 @@
+// p18: a memory declaration with both sizes and an export name of its own,
+// data addresses and sizeof data in a test build with no other literals, an
+// exported inline function with its export name, and builtins at their edges.
+// Expected: checks; both tests pass.
+
+export "mem" memory 2 4
+
+data table = [10:u8, 20, 30, 40]
+data buf = mut [0:u8; 8]
+
+// min of a u32#4 and a constant inside its range is still a u32#4.
+export "lookup" inline func pick(i: u32#4) -> u8 => table[min(i, 2)]
+
+func ones(x: u64) -> u32 => popcnt(x) * 8           // a u8 product, widened afterwards
+func ones-wide(x: u64) -> u32 => popcnt(x):u32 * 8
+
+test "memory and sizes" {
+  assert sizeof data == 20             // 8, then 4 bytes of table, then 8 of buf
+  assert table == 8 && buf == 12
+}
+
+test "builtins" {
+  assert pick(3) == 30
+  assert ones(0xFFFFFFFFFFFFFFFF) == 0          // 64 * 8 wraps as a u8
+  assert ones-wide(0xFFFFFFFFFFFFFFFF) == 512
+  assert clz(1) == 31                          // an i32
+  assert ctz(0:u64) == 64
+  let a: u32 = 0xFFFFFFFF
+  assert mul_hi(a, a) == 0                     // both widen to u64; the product fits 64 bits
+  assert abs(-5) == 5
+  let u: u32 = 7
+  assert abs(u) == 7
+  assert nearest(-2.5) == -2.0
+  assert copysign(3.0, -0.0) == -3.0
+  assert sqrt(2) * sqrt(2) > 1.99
+}

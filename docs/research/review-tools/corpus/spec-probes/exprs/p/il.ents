@@ -1,0 +1,24 @@
+data scores = [95, 87, 42]:*[_]i32
+
+func score(i: u32, lenient: bool) -> i64 => if let s = scores[i] { s } elif lenient { 50 } else { -1 }
+
+type Node = (value: u32, next: ?*Node)
+data nodes = mut [Node(1, 0), Node(2, 0)]
+
+func sum(n: *Node) -> u32 {
+  if let next = n.next {
+    return n.value + sum(next)
+  }
+  return n.value
+}
+func link() -> u32 {
+  nodes[0].next = &nodes[1]
+  return sum(&nodes[0])
+}
+test "t" {
+  assert score(1, false) == 87
+  assert score(7, true) == 50
+  assert score(7, false) == -1
+  assert sum(&nodes[1]) == 2
+  assert link() == 3
+}

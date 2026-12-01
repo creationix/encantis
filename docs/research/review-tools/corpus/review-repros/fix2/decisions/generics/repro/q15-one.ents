@@ -1,0 +1,5 @@
+type Pt = (q: i32, r: i32)
+func size(comptime T: type) -> u32 => sizeof(T)
+export func f() -> u32 => size((v: f64))
+export func g() -> u32 => size((at: Pt))
+export func h() -> u32 => size((at: Pt, n: u8)) + size((q: i32, r: u8)) + size((n: u8, at: Pt))

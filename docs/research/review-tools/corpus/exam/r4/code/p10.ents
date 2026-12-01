@@ -1,0 +1,93 @@
+// p10: if as a statement and as a value; a let in a branch.
+// Expected: checks; every assert holds (sticky is the one I am least sure of).
+
+func clamp(x: i32, lo: i32, hi: i32) -> i32 => if x < lo { lo } elif x > hi { hi } else { x }
+func sign(x: i32) -> i32 => if x < 0 => -1 elif x > 0 => 1 else => 0
+
+func mixed(c: bool, a: u8, b: i8) -> i32 {
+  let v: i16 = if c { a } else { b }        // each branch widens to the i16 on its own
+  return v
+}
+
+func ratio(c: bool) -> f64 {
+  let v = if c { 1 } else { 2.5 }            // constant branches: the default that holds both, f64
+  return v
+}
+
+func big(c: bool) -> i64 {
+  let v = if c { -1 } else { 3000000000 }    // an i64
+  return v
+}
+
+func values(c: bool, xs: []i32) -> []i32 => if c { xs } else { [7, 8, 9] }
+func nested(a: bool, b: bool, xs: []i32) -> []i32 => if a { xs } else { if b { [1] } else { [] } }
+
+func first-positive(xs: []i32) -> i32 {
+  for x in xs {
+    let v = if x > 0 { x } else { continue }
+    return v * 10
+  }
+  return 0
+}
+
+func named(c: bool) -> (n: u32) {
+  n = 1
+  if c { 5 } else { n = 3 }                  // a branch ends in a statement: the if is a statement
+}
+
+func filled(c: bool) -> (n: u32) {
+  n = 1
+  if c { 5 } else { 6 }                      // every branch a value: it is the result
+}
+
+func maybe(c: bool) -> u32 {
+  if c {
+    let t: u32 = 7
+  }
+  return t                                    // 0 when the branch did not run
+}
+
+func sticky(n: u32) -> u32 {
+  let total: u32 = 0
+  for i in n {
+    if i == 0 {
+      let seen: u32 = 7
+    }
+    total += seen                             // seen keeps the 7 the first pass gave it
+  }
+  return total
+}
+
+func dead(c: bool) -> u32 {
+  if c { return 1 } else { return 2 }
+  return 3                                    // never runs, and is accepted
+}
+
+test "if as a value" {
+  assert clamp(15, 0, 10) == 10 && clamp(-3, 0, 10) == 0 && clamp(4, 0, 10) == 4
+  assert sign(-9) == -1 && sign(0) == 0 && sign(9) == 1
+  assert mixed(true, 200, -5) == 200
+  assert mixed(false, 200, -5) == -5
+  assert ratio(true) == 1.0
+  assert ratio(false) == 2.5
+  assert big(true) == -1 && big(false) == 3000000000
+}
+
+test "literals in branches are laid out for the type" {
+  assert values(false, [1]).len == 3
+  assert values(true, [1]).len == 1
+  assert nested(false, true, [5, 6]).len == 1
+  assert nested(false, false, [5, 6]).len == 0
+  assert first-positive([-1, 0, 4, 2]) == 40
+}
+
+test "named results and statements" {
+  assert named(true) == 1 && named(false) == 3
+  assert filled(true) == 5 && filled(false) == 6
+  assert dead(false) == 2
+}
+
+test "a let in a branch is a variable of the function" {
+  assert maybe(true) == 7 && maybe(false) == 0
+  assert sticky(3) == 21
+}

@@ -1,0 +1,18 @@
+type T = [3][5][7]u8
+type R = [5][7]u8
+type C = [7]u8
+type TA = T
+type TB = TA
+type PT = *T
+type ST = []R
+func g1(p: *mut T) -> u8 => p[1][2][3]
+func g2(p: *[3]R) -> u8 => p[1][2][3]
+func g3(p: *[3][5]C) -> u8 => p[1][2][3]
+func g4(p: *TB) -> u8 => p[1][2][3]
+func g5(p: PT) -> u8 => p[1][2][3]
+func g6(s: []R) -> u8 => if let r = s[1] { r[2][3] } else { 0 }
+func g7(s: ST) -> u8 => if let r = s[1] { r[2][3] } else { 0 }
+func g8(m: [*]R) -> u8 => m[1][2][3]
+func g9(p: *[3][5][7]u8) -> u8 => p[1][2][3]
+func g10(s: [][5][7]u8) -> u8 => if let r = s[1] { r[2][3] } else { 0 }
+func g11(m: [*][5][7]u8) -> u8 => m[1][2][3]

@@ -1,0 +1,55 @@
+// p13: loops the checker refuses.
+// Expected errors, in this order:
+//   a: cannot iterate over [3]i32: use a count, a slice, or a pointer to a fixed-size array
+//   b: function 'b' can reach its end without returning a value      (the loop has a break)
+//   c: 'v' is already declared: a loop variable cannot reuse the name of ...   (the if let binding; tail of wording guessed)
+//   d: (guess) a loop count must be an integer of at most 32 bits, not f64
+//   g: 't' is already declared: a loop variable cannot reuse the name of ...   (a named result; tail guessed)
+//   h: cannot iterate over *u32: use a count, a slice, or a pointer to a fixed-size array
+
+data cells = [1:u32, 2, 3]
+
+func a() -> i32 {
+  let t: i32 = 0
+  for x in [1, 2, 3] {
+    t += x
+  }
+  return t
+}
+
+func b(n: u32) -> u32 {
+  loop {
+    break when n > 3
+    return n
+  }
+}
+
+func c(i: u32) -> u32 {
+  if let v = cells[i] {
+    for v in 3 {
+    }
+    return v
+  }
+  return 0
+}
+
+func d(x: f64) -> u32 {
+  let s: u32 = 0
+  for i in x {
+    s += 1
+  }
+  return s
+}
+
+func g() -> (t: u32) {
+  for t in 3 {
+  }
+}
+
+func h(p: *u32) -> u32 {
+  let s: u32 = 0
+  for x in p {
+    s += x
+  }
+  return s
+}

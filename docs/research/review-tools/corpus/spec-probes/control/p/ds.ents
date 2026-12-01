@@ -1,0 +1,4 @@
+func f(s: []u8) -> u32 {
+  let (p, n) = s
+  return n
+}

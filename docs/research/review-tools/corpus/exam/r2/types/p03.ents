@@ -1,0 +1,26 @@
+// p03 -- expected: refused. Constants are checked by their numbers.
+// Expected errors, in this order:
+//   cannot assign int(1000) to u8                 (a: the literal furthest from zero)
+//   cannot assign int(1000) to u8                 (b: a def counts as its number)
+//   cannot assign int(-129) to i8                 (c: a step's value)
+//   cannot assign int(4294967296) to u32          (d: a step's value)
+//   cannot assign int(16777218) to f32            (e: past 2^24, though exact)
+//   cannot assign f64 to f32                      (f: a float literal beside an integer)
+//   '%' needs integer operands, not f64           (g)
+//   cannot assign int(233) to i8                  (h)
+//   cannot assign int(256) to u8                  (k: t.0 is a u8, so 256 must be one)
+// m and n are fine.
+
+def big = 1000
+
+func a() -> u8 => 1000 / 10
+func b() -> u8 => big / 10
+func c() -> i8 => -128 - 1 + 1
+func d() -> u32 => 4294967295 + 1 - 1
+func e() -> f32 => 16777218
+func f(k: u8) -> f32 => k * 0.5
+func g() -> f64 => 7 % 2
+func h() -> i8 => 'é'
+func k(t: (u8, u8)) -> u32 => t.0 * 256 + t.1
+func m() -> u8 => ~0
+func n() -> u32 => (0 - 1) / 4

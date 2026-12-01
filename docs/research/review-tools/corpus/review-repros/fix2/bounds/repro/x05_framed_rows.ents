@@ -1,0 +1,5 @@
+// *[2][!]u8: elements are framed arrays (not fixed): out of the rule's scope
+export memory 1
+data m: *[2][!]u8 = ["ab", "cde"]
+export func f() -> u32 => (m[1][0] ?? 0) as u32
+//> f() = 99

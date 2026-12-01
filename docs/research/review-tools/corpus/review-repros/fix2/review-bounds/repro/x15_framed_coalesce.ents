@@ -1,0 +1,6 @@
+// pre-existing: run-time index on *[!]i32 with ??, and .len
+export memory 1
+data m: *[!]i32 = [7, 1, 3]
+export func f(i: u32) -> i32 => m[i] ?? -1
+export func n() -> u32 => m.len
+//> [f(0), f(1), f(3), n()].join(' ') = 7 1 -1 3

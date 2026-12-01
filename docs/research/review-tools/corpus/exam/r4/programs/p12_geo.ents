@@ -1,0 +1,25 @@
+// Plane geometry on points held by value: the module p12.ents imports.
+// Expected: checks on its own; its test passes.
+
+type Vec2 = (x: f32, y: f32)
+type Box = (lo: Vec2, hi: Vec2)
+
+export global origin: Vec2 = (0.0, 0.0)
+export global made: u32 = 0
+
+export func add(a: Vec2, b: Vec2) -> Vec2 => (a.x + b.x, a.y + b.y)
+export func scale(v: Vec2, k: f32) -> Vec2 => (v.x * k, v.y * k)
+
+// The smallest box that holds both points
+export func span(a: Vec2, b: Vec2) -> (lo: Vec2, hi: Vec2) {
+  made += 1
+  lo = (min(a.x, b.x), min(a.y, b.y))
+  hi = (max(a.x, b.x), max(a.y, b.y))
+}
+
+export func area(b: Box) -> f32 => (b.hi.x - b.lo.x) * (b.hi.y - b.lo.y)
+
+test "geo on its own" {
+  assert area(span((1.0, 5.0), (4.0, 1.0))) == 12.0
+  assert made == 1
+}

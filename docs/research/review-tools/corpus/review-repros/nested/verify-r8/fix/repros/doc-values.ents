@@ -1,0 +1,6 @@
+func f(x: u32) -> u32 => x + 1
+export func m() -> u32 => f(1)
+test "a" {
+  assert f(1) == 2
+  func f(x: u32, y: u32) -> u32 => x + y
+}

@@ -1,0 +1,13 @@
+// The mean of xs, rounded down; xs must not be empty.
+func mean(xs: []u32) -> u32 {
+  assert xs.len > 0
+  let t: u64 = 0
+  for x in xs {
+    t += x
+  }
+  return (t / xs.len as u64) as u32
+}
+
+test "mean" {
+  assert mean([2, 4, 9]) == 5
+}

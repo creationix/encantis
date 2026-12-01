@@ -1,0 +1,74 @@
+// p14: the rules for returning, return/break inside defer, and if as a value.
+// a, b and f are meant to be accepted. Expected errors, in this order:
+//   c: function 'c' can reach its end without returning a value
+//   d: function 'd' can reach its end without returning a value
+//   e: function 'e' can reach its end without returning a value
+//   h: cannot assign u32 to ()
+//   k: cannot assign () to i32
+//   l: branches have different types: i8 and u8 (cast one explicitly)
+//   m: branches have different types: *[3]u8 and *[2]u8
+//   n: this branch has no value: expected i32
+//   o: function 'o' can reach its end without returning a value
+//   p: cannot return from inside a deferred expression
+//   q: cannot break out of a deferred expression
+//   r: return needs a value: the function returns u32
+
+func g() -> u32 => 3
+
+func a(c: bool) -> u32 {
+  if c { return 1 } else { return 2 }
+  return 3                                 // accepted, never runs
+}
+func b() -> u32 {
+  loop {
+    for i in 3 { break }                   // leaves only the for
+    return 7
+  }
+}
+func c(n: u32) -> u32 {
+  loop {
+    break when n > 3
+    return n
+  }
+}
+func d(b: bool) -> u32 {
+  match b {
+    true => { return 1 }
+    false => { return 0 }
+  }
+}
+func e() -> u32 {
+  return 1 when true
+}
+func f(c: bool) -> u32 {
+  if c { return 1 } elif !c { return 2 } else { return 3 }
+}
+func h() {
+  return
+  g()                                      // read as return g()
+}
+func k(c: bool) -> i32 {
+  let x = if c { 1 }
+  return x
+}
+func l(c: bool, a: u8, b: i8) -> i16 {
+  let v = if c { a } else { b }
+  return v
+}
+func m(c: bool) -> u32 {
+  let s = if c { "ab" } else { "abc" }
+  return s.len
+}
+func n(c: bool, t: i32) -> i32 => if c { t } else { t = 0 }
+func o() -> u32 { 5 }
+func p(c: bool) {
+  defer if c { return }
+}
+func q(n: u32) {
+  for i in n {
+    defer if i == 1 { break }
+  }
+}
+func r() -> u32 {
+  return
+}

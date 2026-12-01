@@ -1,0 +1,5 @@
+func ready(n: u32) -> bool {
+  if n { return true }
+  let b: bool = 1
+  return b + 1
+}

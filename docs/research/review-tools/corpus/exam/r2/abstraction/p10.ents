@@ -1,0 +1,28 @@
+// p10: generic types that are refused.
+// Expected errors (the order between the declaration errors and the
+// signature errors is a guess):
+//   generic type 'Grow' refers to itself with a type argument that grows, Grow(*T): applying it would never end
+//   generic type 'Bad' takes comptime type and integer parameters only, as (comptime n: u32, comptime T: type)
+//   'Vec' is a generic type: write Vec(T)                        (a)
+//   Vec expects 1 type argument, got 2                           (b)
+//   'Point' is not a generic type                                (c)
+//   cannot assign *Vec(u8) to *Vec(u32)                          (d)
+//   cannot infer T for 'tag': 'Tagged(T)' does not use T in its fields; write the type argument   (e)
+
+func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
+func Tagged(comptime T: type) -> type => (id: u32)
+func Grow(comptime T: type) -> type => (v: T, next: ?*Grow(*T))
+func Bad() -> type => u32
+
+type Point = (x: i32, y: i32)
+
+func tag(comptime T: type, t: Tagged(T)) -> u32 => t.id
+
+func a(v: Vec) -> u32 => 0
+func b(v: Vec(u8, u16)) -> u32 => 0
+func c(p: Point(u8)) -> u32 => 0
+func d(v: *Vec(u8)) -> u32 {
+  let w: *Vec(u32) = v
+  return w.len
+}
+func e(t: Tagged(u8)) -> u32 => tag(t)

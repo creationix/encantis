@@ -1,0 +1,32 @@
+type Body = (pos: (x: f64, y: f64), vel: (x: f64, y: f64))
+func make() -> Body => ((1.0, 2.0), (3.0, 4.0))
+func two() -> (u32, u32) => (5, 6)
+export func a() -> f64 {
+  let (pos:, vel:) = make()
+  return pos.x + vel.y
+}
+export func b() -> u32 {
+  let (p, (q, r)) = (1:u32, (2:u32, 3:u32))
+  return p * 100 + q * 10 + r
+}
+export func c() -> u32 {
+  let q, r = two()
+  set q, r = (r, q)
+  return q * 10 + r
+}
+export func d() -> f64 {
+  let (x: px, y:) = make().vel
+  return px * 10.0 + y
+}
+export func e() -> u32 {
+  let (m, n): (u32, u32) = (5, 6)
+  set (m, n) = two()
+  return m + n
+}
+test "t" {
+  assert a() == 5.0
+  assert b() == 123
+  assert c() == 65
+  assert d() == 34.0
+  assert e() == 11
+}

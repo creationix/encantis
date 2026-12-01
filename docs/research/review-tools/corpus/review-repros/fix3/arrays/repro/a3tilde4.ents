@@ -1,0 +1,9 @@
+data buf = mut [5:u8; 16]
+func c(p: [*]u8) -> u8 => p[~4294967294]
+func d(s: []u8) -> u8 => s[~4294967294] ?? 9
+func e() -> u32 => buf[~4294967294..].len
+test "bit pattern index" {
+  assert c(buf) == 5
+  assert d(buf) == 5
+  assert e() == 15
+}

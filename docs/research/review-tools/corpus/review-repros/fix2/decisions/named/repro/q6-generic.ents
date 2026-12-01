@@ -1,0 +1,12 @@
+func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
+func firstOf(comptime T: type, p: (a: T, b: u8)) -> T => p.a
+func keep(comptime T: type, p: Pair(T, u8)) -> T => p.first
+func make(comptime T: type, x: T) -> Pair(T, u8) => (second: 3, first: x)
+test "inferred from a named literal out of order" {
+  let x: u64 = 5
+  let y: u8 = 1
+  assert firstOf((b: y, a: x)) == 5
+  assert keep((second: y, first: x)) == 5
+  assert make(x).second == 3
+  assert make(x).first == 5
+}

@@ -1,0 +1,2 @@
+type L = L
+export func f(n: L) -> u32 => 1

@@ -1,0 +1,12 @@
+// `-k` for an untyped `def k = 0` in a float context is +0, while `-(0)`
+// written out is -0 (code, global and data alike), though a def is its value
+// substituted. The reviewers' data fuzz model (seed 255) wants -0 for both.
+def k = 0
+data a: *[2]f64 = [-k, -(0)]
+export func viaDef() -> f64 => -k
+export func written() -> f64 => -(0)
+test "a negated untyped zero def is the float -0, as -(0) is" {
+  assert 1.0 / written() < 0.0
+  assert 1.0 / viaDef() < 0.0
+  assert 1.0 / a[0] < 0.0
+}

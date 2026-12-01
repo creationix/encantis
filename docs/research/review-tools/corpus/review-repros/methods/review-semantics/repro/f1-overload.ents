@@ -1,0 +1,4 @@
+// slen(u64) cannot take the argument and slen([]u8) can (f1-plain-ok.ents), so by 3.4 rule 2 this is slen([]u8).
+func slen(s: []u8) -> u32 => s.len
+func slen(n: u64) -> u32 => 8
+export func f(k: bool) -> u32 => slen(if k { "yes" } else { "no" })

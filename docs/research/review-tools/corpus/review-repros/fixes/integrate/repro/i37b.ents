@@ -1,0 +1,11 @@
+type Node = (val: i32, next: ?*Node)
+data second: Node = mut (2, 0)
+data first: Node = mut (1, 0)
+
+func next_addr(n: *Node) -> u32 => (&n.next) as u32
+func same(p: *i32) -> *i32 => &p
+
+test "the address of a pointer field" {
+  first.next = second
+  assert next_addr(first) == (first as u32) + 4
+}

@@ -1,0 +1,24 @@
+// The histogram's array field where it has no address, and read whole.
+// Expected: refused, with these errors in order:
+//   dynamic index on value type [4]u32 — use a pointer or slice for dynamic access
+//   'h.bins' has no address: it is part of 'h', a variable held in registers
+//   cannot assign [4]u32 to []u32
+//   argument 1: cannot assign [4]u32 to []u32
+// (fine() is accepted: & gives the field's place)
+
+type Hist = (total: u32, bins: [4]u32)
+
+data hist: Hist = mut (0, [0, 0, 0, 0])
+
+func sum(xs: []u32) -> (t: u32) {
+  for x in xs { t += x }
+}
+
+func bump(h: Hist, k: u32#4) -> Hist {
+  h.bins[k] += 1
+  return h
+}
+func view(h: Hist) -> *[4]u32 => &h.bins
+func whole() -> []u32 => hist.bins
+func total() -> u32 => sum(hist.bins)
+func fine() -> u32 => sum(&hist.bins)

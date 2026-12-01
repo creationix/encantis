@@ -1,0 +1,20 @@
+export func f() -> u32 => 1
+
+test "group" {
+  func ee() -> u32 => 3
+  import "env" "ee" func ee() -> u32
+  import "./lib" "dbl" func dd(x: u32) -> u32
+  import "./lib" "g" global dd: u32
+  test "inner" {
+    let v: u32 = 1
+    func ee() -> u32 => v
+    func dd() -> u32 => v
+    assert true
+  }
+}
+test "same test" {
+  func e2() -> u32 => 3
+  import "env" "e2" func e2() -> u32
+  let e2: u32 = 1
+  assert true
+}

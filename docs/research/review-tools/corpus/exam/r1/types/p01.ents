@@ -1,0 +1,53 @@
+// Integer literal forms, and the type an untyped constant takes where nothing gives it one.
+// Expected: checks, and every test passes.
+
+func width(x: i32) -> u32 => 32
+func width(x: i64) -> u32 => 64
+
+def dozen = 0d10
+def page = 64 * 1024
+def mask: u32 = 0xff
+
+test "radix prefixes, signs and codepoints" {
+  assert 0x2A == 42
+  assert 0b1010 == 10
+  assert 0o17 == 15
+  assert 0d1a == 22
+  assert dozen == 12
+  assert 007 == 7
+  assert -0x10 == -16
+  assert 'a' + 1 == 98
+  assert '\x7F' == 127
+}
+
+test "an untyped constant is an i32 where it fits, else an i64" {
+  let small = -2147483648          // one literal: an i32
+  let negated = -(2147483648)      // a constant expression whose value fits an i32
+  let big = 2147483648
+  let below = -2147483649
+  let bits = 0xFFFFFFFF
+  let pair = (3000000000, 1)       // (i64, i32)
+  let e = 'é'
+  assert width(small) == 32
+  assert width(negated) == 32
+  assert width(big) == 64
+  assert width(below) == 64
+  assert width(bits) == 64
+  assert width(pair.0) == 64
+  assert width(pair.1) == 32
+  assert width(e) == 32 && e == 233
+}
+
+test "several codepoints are a tuple of untyped constants" {
+  let (o, k) = 'ok'
+  assert o == 111 && k == 107
+  assert width(o) == 32
+}
+
+test "a def takes the type of each use" {
+  let a: u64 = page
+  let b: f32 = page
+  let c: u32 = page / 2
+  let d: u64 = mask                // a typed def widens as its type does
+  assert a == 65536 && b == 65536.0 && c == 32768 && d == 255
+}

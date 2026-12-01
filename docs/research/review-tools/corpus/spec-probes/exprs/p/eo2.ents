@@ -1,0 +1,26 @@
+data xs = [10:u32, 20, 30]
+global n: u32 = 0
+func t(v: u32) -> u32 {
+  n += 1
+  return v
+}
+func yes(v: bool) -> bool {
+  n += 1
+  return v
+}
+func lazy(i: u32) -> u32 {
+  n = 0
+  let r = xs[i] ?? t(5)
+  return n
+}
+func sc() -> u32 {
+  n = 0
+  let a = yes(false) && yes(true)
+  let b = yes(true) || yes(true)
+  return n
+}
+test "t" {
+  assert lazy(1) == 0
+  assert lazy(7) == 1
+  assert sc() == 2
+}

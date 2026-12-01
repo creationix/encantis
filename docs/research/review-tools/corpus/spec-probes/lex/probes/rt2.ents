@@ -1,0 +1,10 @@
+global count: u32 = 0
+func log(x: u32) { count += x }
+export func g(x: u32) {
+  return
+  log(x)
+}
+test "t" {
+  g(5)
+  assert count == 5
+}

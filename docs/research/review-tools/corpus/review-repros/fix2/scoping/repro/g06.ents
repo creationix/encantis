@@ -1,0 +1,21 @@
+def k = 30
+data d = [1:u8, 2]
+func h() -> u32 => 100
+func f() -> u32 {
+  let t: u32 = 0
+  for k in 3 { t += k }
+  return t + k
+}
+func f2() -> u32 {
+  let t: u32 = 0
+  for h in 3 { t += h }
+  return t + h()
+}
+func f3() -> u32 {
+  let t: u32 = 0
+  for i, d in d { t += d as u32 }
+  return t + d[1] as u32
+}
+test "f" { assert f() == 33 }
+test "f2" { assert f2() == 103 }
+test "f3" { assert f3() == 5 }

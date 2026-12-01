@@ -1,0 +1,15 @@
+// No size written: the minimum is what the data needs, 100008 bytes in 2 pages
+export memory
+
+data buf = mut [0:u8; 100000]
+
+// Fills the buffer, and returns its last byte
+export func fill(v: u8) -> u8 {
+  buf[..] = v
+  return buf[99999]
+}
+
+test "the data ends at sizeof data" {
+  assert fill(7) == 7
+  assert sizeof data == 100008
+}

@@ -1,0 +1,7 @@
+export func f(c: bool) -> u32 {
+  break when c
+  return 1
+}
+export func g() {
+  continue
+}

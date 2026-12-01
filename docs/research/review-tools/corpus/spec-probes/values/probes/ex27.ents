@@ -1,0 +1,22 @@
+type Point = (x: f32, y: f32)
+type Rect = (origin: Point, size: (w: f32, h: f32))
+
+func bounds() -> Rect => Rect(Point(0.0, 0.0), (w: 100.0, h: 50.0))
+
+func nudge(p: *mut Point, list: [*]mut Rect, i: u32) -> f32 {
+  p.x = 0.0                    // a field of the Point that p points to
+  p.y += 1.0
+  list[i].origin.x = p.x       // a field of a field of an element
+  let r = bounds()
+  r.size.w = 2.0               // a field of a field of a variable
+  return bounds().size.h       // a field of a call's result
+}
+
+data spot: Point = mut (5.0, 5.0)
+data rects: *mut [2]Rect = mut [((1.0, 1.0), (2.0, 2.0)), ((3.0, 3.0), (4.0, 4.0))]
+
+test "fields wherever the struct is" {
+  assert nudge(spot, rects as [*]mut Rect, 1) == 50.0
+  assert spot.y == 6.0
+  assert rects[1].origin.x == 0.0
+}

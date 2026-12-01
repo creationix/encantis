@@ -1,0 +1,11 @@
+data b8 = [1:u32, 2, 3, 4, 5, 6, 7, 8]
+func f(x: u32) -> u32 {
+  let k = x & 15
+  k &= 7
+  k >>= 1
+  k %= 4
+  let j = k
+  return b8[j]
+}
+func g(x: u32, i: u32#4) -> u32 => b8[7 & x] + b8[2 * i] + b8[max(i, 7)]
+func h(x: u32, i: u32#4) -> u32 => b8[min(i, x)]

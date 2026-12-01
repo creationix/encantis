@@ -1,0 +1,3 @@
+import "./lib" "console" func console(msg: []u8) -> u32
+export memory
+export func m() -> u32 => console("hello")

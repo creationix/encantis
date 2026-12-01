@@ -1,0 +1,8 @@
+import "./util" (
+  "nothere" func a() -> i32
+  "counter" func b() -> i32
+  "add" global c: i32
+  "add" func Pair2(comptime A: type) -> type
+  "twice" global d: i32
+)
+export func f() -> i32 => 1

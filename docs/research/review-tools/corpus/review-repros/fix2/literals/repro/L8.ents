@@ -1,0 +1,10 @@
+global g: f64 = -0.0
+func neg() -> f64 => -0.0
+func neg32() -> f32 => -0.0
+func one() -> f64 => 1.0 / -0.0
+test "minus zero" {
+  assert 1.0 / neg() < 0.0
+  assert 1.0 / g < 0.0
+  assert 1.0:f32 / neg32() < 0.0
+  assert one() < 0.0
+}

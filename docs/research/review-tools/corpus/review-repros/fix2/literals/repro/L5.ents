@@ -1,0 +1,16 @@
+data buf = mut [0:u8; 8]
+func first() -> u8 {
+  let s = "ABCD"
+  return s[0]
+}
+test "a range assigned a string" {
+  buf[0..4] = "ABCD"
+  assert buf[0] == 65
+  assert buf[3] == 68
+}
+test "an untyped let of a string" {
+  let s = "ABCD"
+  assert s.len == 4
+  assert s[0] == 65
+  assert first() == 65
+}

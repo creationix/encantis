@@ -1,0 +1,2 @@
+type R = (data: u32, in: u32)
+export func f(r: R) -> u32 => r.data

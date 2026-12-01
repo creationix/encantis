@@ -1,0 +1,33 @@
+// p17: struct types are structural; literals give fields by name or by place.
+// Expected: checks; every assert holds.
+
+type A = (x: i32, y: i32)
+type B = (x: i32, y: i32)
+type Small = (x: i8, y: i8)
+type Size = (w: u32, h: u32)
+type Rect = (origin: A, size: Size)
+type One = (v: f64)
+
+func sum(b: B) -> i32 => b.x + b.y
+func grow(s: Small) -> A => s                     // i8 fields are i32s in wasm already
+func area(r: Rect) -> u32 => r.size.w * r.size.h
+func half(x: f64) -> One => (v: x / 2.0)          // a struct of one field
+func split(n: u32) -> ((q: u32, r: u32)) => (n / 10, n % 10)   // one result, a struct
+func swap(p: A) -> A => (y: p.x, x: p.y)
+
+data rects: *[2]Rect = [((0, 0), (2, 3)), (size: (h: 4, w: 5), origin: (1, 1))]
+
+test "struct types are structural" {
+  assert sum(A(1, 2)) == 3                        // an A is a B
+  assert grow((x: -10:i8, y: 20:i8)).x == -10
+  assert area(Rect(size: (h: 2, w: 3), origin: (0, 0))) == 6
+  assert half(5.0).v == 2.5
+  let d = split(47)
+  assert d.q == 4 && d.r == 7
+  assert swap(A(1, 2)).x == 2
+  assert rects[1].size.w == 5 && rects[1].origin.y == 1
+  assert area(rects[0]) == 6
+  assert sizeof(Rect) == 16 && sizeof((a: u8, b: u64)) == 9
+  let p = A(3, 4)
+  assert p.0 == p.x && p.1 == 4
+}

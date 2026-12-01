@@ -1,0 +1,19 @@
+data buf = mut [0:u8; 4]
+data text = "hi"
+
+func size(msg: []u8) -> u32 => msg.len        // reads only: a const slice
+func put(dst: []mut u8, v: u8) -> bool {       // writes: a mutable slice
+  if let p = &dst[0] {
+    p.* = v
+    return true
+  }
+  return false
+}
+
+test "a mutable pointer passes where a const one is wanted" {
+  assert size(buf) == 4
+  assert put(buf, 7)
+  assert buf[0] == 7
+  assert size(text) == 2
+  assert put(mut "ab", 1)
+}

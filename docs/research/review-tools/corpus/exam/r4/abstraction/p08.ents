@@ -1,0 +1,24 @@
+// p08: arguments for value parameters. Expect REFUSED, in this order:
+//   argument 1 of 'sum' must be a compile-time constant: n is a comptime value parameter
+//   cannot infer n for 'dbl': [n * 2] does not decide n, only a length that is n alone does; write the value argument, as in dbl(8, ...)
+//   argument 1: cannot assign int(256) to u8
+//   argument 1: cannot assign int(-1) to u32
+//   argument 1: cannot assign int(5) to u32#5
+//   cannot infer n for 'sum': a []u32 has no length in its type; write the value argument, as in sum(8, ...)
+// g is accepted (~0 is 255 for a u8).
+
+func sum(comptime n: u32, xs: *[n]u32) -> u32 => 0
+func dbl(comptime n: u32, p: *[n * 2]u8) -> u32 => n
+func small(comptime m: u8) -> u32 => m
+func lim(comptime n: u32#5) -> u32 => n
+
+data four = [1:u32, 2, 3, 4]
+data eight = mut [0:u8; 8]
+
+func a() -> u32 => sum(4 as u32, four)
+func b() -> u32 => dbl(eight)
+func c() -> u32 => small(256)
+func d() -> u32 => sum(0 - 1, four)
+func e() -> u32 => lim(5)
+func f(xs: []u32) -> u32 => sum(xs)
+func g() -> u32 => small(~0)

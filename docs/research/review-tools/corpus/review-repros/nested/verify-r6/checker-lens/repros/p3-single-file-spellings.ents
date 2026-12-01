@@ -1,0 +1,9 @@
+import "./lib" "dbl" func dbl(x: u32) -> u32
+import "./lib.ents" "dbl" func dbl(x: u32) -> u32
+import "./lib" "g" global g: u32
+import "./lib.ents" "g" global g: u32
+export func f() -> u32 => dbl(g)
+test "t" {
+  import "./sub/../lib" "dbl" func dbl(x: u32) -> u32
+  assert f() == 14
+}

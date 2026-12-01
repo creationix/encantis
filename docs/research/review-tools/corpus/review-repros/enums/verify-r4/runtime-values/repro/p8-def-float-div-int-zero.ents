@@ -1,0 +1,5 @@
+// A float division by zero is a constant (3.1); with the zero written as an
+// integer the def is refused, while data and a global take the same value.
+def inf: f32 = 1:f32 / 0
+data x: *[1]f32 = [1:f32 / 0]
+global g: f32 = 1:f32 / 0

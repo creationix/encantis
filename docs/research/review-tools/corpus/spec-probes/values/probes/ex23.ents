@@ -1,0 +1,2 @@
+func view(p: [*]u32) -> []u32 => p
+func get(xs: []u32) -> u32 => xs[0]

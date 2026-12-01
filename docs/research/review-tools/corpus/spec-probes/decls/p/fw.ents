@@ -1,0 +1,8 @@
+export func f() -> u32 => g() + k + gl + d[0]
+func g() -> u32 => 1
+def k = 2
+global gl: u32 = 3
+data d = [4:u32]
+type T = (a: U)
+type U = u32
+test "t" { assert f() == 10 }

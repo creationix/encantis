@@ -1,0 +1,6 @@
+data squares: *[8]u32 = [0, 1, 4, 9, 16, 25, 36, 49]
+func k(x: u32) -> u32 {
+  if x < 8 { } else { return 0 }
+  return squares[x]
+}
+func m(x: u32) -> u32 => match x { 3 => squares[x], _ => 0 }

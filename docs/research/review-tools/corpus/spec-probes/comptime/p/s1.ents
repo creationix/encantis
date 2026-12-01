@@ -1,0 +1,6 @@
+func f(p: *[n]u8, comptime n: u32) -> u32 => p.len + n
+data d = [1:u8, 2, 3]
+export func a() -> u32 => f(d)
+export func b() -> u32 => f(d, 3)
+export func c() -> u32 => f(3, d)
+test "t" { assert a() == 6 }

@@ -1,0 +1,5 @@
+import "env" "hf" func hf(x: u32) -> u32
+export func m(x: u32) -> u32 => hf(x)
+test "a test imports hf with another signature" {
+  import "env" "hf" func hf(x: u64) -> u64
+}

@@ -1,0 +1,83 @@
+// A stack of u32 values kept as a linked list of nodes in scratch memory,
+// with a bump allocator whose mark is reset by defer on every way out.
+
+type Node = (value: u32, next: ?*mut Node)
+type Stack = (top: ?*mut Node, size: u32)
+
+data space = mut [0:u8; 1024]
+global used: u32 = 0
+
+// The address of n fresh bytes of space.
+func alloc(n: u32) -> u32 {
+  assert n <= space.len - used     // not used + n <= space.len, which can wrap
+  used += n
+  return (space as u32) + used - n
+}
+
+func mark() -> u32 => used
+func release(m: u32) { used = m }
+
+func push(s: *mut Stack, v: u32) {
+  let node = alloc(sizeof(Node)) as *mut Node
+  node.* = Node(v, s.top)
+  s.top = node
+  s.size += 1
+}
+
+// The top value, and whether there was one; (0, false) on an empty stack.
+func pop(s: *mut Stack) -> (value: u32, ok: bool) {
+  if let n = s.top {
+    s.top = n.next
+    s.size -= 1
+    return (n.value, true)
+  }
+}
+
+func sum(n: ?*mut Node) -> u32 {
+  if let p = n {
+    return p.value + sum(p.next)
+  }
+  return 0
+}
+
+data stack: Stack = mut (0, 0)
+
+// The sum of 1 to n, pushed and then popped; the scratch memory is released on every way out.
+func churn(n: u32) -> u32 {
+  let m = mark()
+  defer release(m)
+  return 0 when n == 0
+  for i in n {
+    push(stack, i + 1)
+  }
+  let total: u32 = 0
+  loop {
+    let (value:, ok:) = pop(stack)
+    break when !ok
+    total += value
+  }
+  return total
+}
+
+test "push, pop and sum" {
+  push(stack, 3)
+  push(stack, 4)
+  assert stack.size == 2
+  assert sum(stack.top) == 7
+  let a = pop(stack)
+  assert a.ok && a.value == 4
+  let b = pop(stack)
+  assert b.ok && b.value == 3
+  let c = pop(stack)
+  assert !c.ok && c.value == 0
+  assert stack.top == 0
+  assert stack.size == 0
+}
+
+test "scratch memory is released on every way out" {
+  release(0)
+  assert churn(10) == 55
+  assert used == 0
+  assert churn(0) == 0
+  assert used == 0
+}

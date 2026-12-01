@@ -1,0 +1,2 @@
+func sort(comptime T: type, xs: []mut T, comptime Before: (T, T) -> bool) { }
+func keep(comptime T: type, x: T, comptime f: (T) -> T, f: u32) -> T => x

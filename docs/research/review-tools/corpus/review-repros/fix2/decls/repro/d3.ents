@@ -1,0 +1,7 @@
+export func f(p: ?*u32) -> u32 {
+  let q: f64 = 1.5
+  if let q = p {
+    return q.*
+  }
+  return 0
+}

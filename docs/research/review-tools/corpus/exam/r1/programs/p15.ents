@@ -1,0 +1,58 @@
+// Deferred expressions and named results: what a deferred if changes on the way out.
+
+global log: u32 = 0
+
+func note(d: u32) { log = log * 10 + d }
+
+// Falls off the end; the defer clamps n at exit.
+func clamped(k: u32) -> (n: u32) {
+  defer if n > 3 { n = 3 }
+  n = k
+}
+
+// return k: its value is computed first, and returned unchanged.
+func clamped_return(k: u32) -> (n: u32) {
+  defer if n > 3 { n = 3 }
+  return k
+}
+
+// A bare return gives the named results back.
+func clamped_bare(k: u32) -> (n: u32) {
+  defer if n > 3 { n = 3 }
+  n = k
+  return
+}
+
+// A trailing value is stored in n before the deferred expressions run.
+func trailing(k: u32) -> (n: u32) {
+  defer note(n)
+  k * 2
+}
+
+func trailing_clamped(k: u32) -> (n: u32) {
+  defer if n > 3 { n = 3 }
+  k
+}
+
+test "return value is returned unchanged" {
+  assert clamped_return(5) == 5
+}
+
+test "a trailing value is seen by the defer" {
+  log = 0
+  assert trailing(4) == 8
+  assert log == 8
+}
+
+test "falling off the end returns n as the defer left it" {
+  assert clamped(5) == 3
+  assert clamped(2) == 2
+}
+
+test "a bare return returns n as the defer left it" {
+  assert clamped_bare(5) == 3
+}
+
+test "a trailing value changed by the defer" {
+  assert trailing_clamped(5) == 3
+}

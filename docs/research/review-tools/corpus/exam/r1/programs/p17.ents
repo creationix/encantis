@@ -1,0 +1,35 @@
+// Names and precedence: an if let binding that has a function's name,
+// ! over a whole comparison, ?? in parentheses, and codepoints past a byte as match patterns.
+
+func scale() -> u32 => 10
+
+data cells = [4:u32, 5, 6]
+
+// The cell at i, or scale() past the end; the binding hides the function in its branch.
+func value(i: u32) -> u32 {
+  if let scale = cells[i] {
+    return scale
+  }
+  return scale()
+}
+
+// True where x is not 0: ! takes the whole comparison, !(x == 0).
+func nonzero(x: u32) -> bool => !x == 0
+
+func missing(i: u32) -> bool => (cells[i] ?? 0) == 0
+
+func accent(c: u32) -> u32 => match c {
+  'é', 'è', 'ê' => 1
+  'ā' => 2
+  _ => 0
+}
+
+test "names and precedence" {
+  assert value(1) == 5
+  assert value(9) == 10
+  assert nonzero(3) && !nonzero(0)
+  assert missing(7) && !missing(0)
+  assert accent(233) == 1
+  assert accent(257) == 2
+  assert accent('e') == 0
+}

@@ -1,0 +1,40 @@
+type Named = (name: []u8, n: u32)
+type Wide = (a: u128, b: u8)
+data buf = mut [1:u8, 2, 3, 4]
+global seen: u32 = 0
+func get() -> *[4]u8 {
+  seen = seen * 10 + 1
+  return buf
+}
+func two() -> u32 {
+  seen = seen * 10 + 2
+  return 2
+}
+func big() -> u128 {
+  seen = seen * 10 + 3
+  return 7
+}
+func pair() -> (u32, u32) {
+  seen = seen * 10 + 4
+  return (5, 6)
+}
+type Pp = (p: (u32, u32), q: u32)
+test "a wide integer waits in two locals" {
+  seen = 0
+  let w: Wide = (b: two() as u8, a: big())
+  assert seen == 23
+  assert w.a == 7
+}
+test "a pair waits in two locals" {
+  seen = 0
+  let w = Pp(q: two(), p: pair())
+  assert seen == 24
+  assert w.p.1 == 6
+  assert w.q == 2
+}
+test "a named literal in a named literal" {
+  seen = 0
+  let w: Pp = (q: two(), p: (pair().1, two()))
+  assert seen == 242
+  assert w.p.0 == 6
+}

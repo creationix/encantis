@@ -1,0 +1,8 @@
+type S = (u32-count: u32, len: u32, a: u32, a-b: u32)
+func f(x: S) -> u32 => x.u32-count
+func g(p: *u8) -> [*]u32 => p.u32-1
+func h(s: []u8) -> u32 => s.len-1
+func i(x: S) -> u32 => x.a-b-c + x.a-b
+func j(x: *S) -> u32 => x.zz-1 + x.len-x.a
+func k(p: *mut u8) { p.u32-1 = 3 }
+func l(p: *u8) -> u32 => p.u32 - 1 as u32

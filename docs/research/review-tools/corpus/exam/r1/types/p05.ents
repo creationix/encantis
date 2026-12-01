@@ -1,0 +1,30 @@
+// Conversions that would lose something, or change how a field is held, are refused.
+// Expected: refused. Errors, one per function, in order:
+//   a  cannot assign i32 to f32
+//   b  cannot assign u32 to i32
+//   c  cannot assign i8 to u64
+//   d  cannot assign u32#8 to u8
+//   e  cannot assign u64 to f64
+//   f  cannot assign i128 to f64
+//   g  cannot convert [3]u8 to [3]u64 implicitly: convert its fields
+//   h  cannot convert Pair to FPair implicitly: convert its fields
+//   k  cannot assign []u8 to []u16
+//   m  cannot assign i32 to i16
+//   n  mismatched operands for '<': i32 and u32 (cast one side explicitly)
+//   o  accepted (a guess): the i8 is widened to 32 bits keeping its sign, an i32 shift
+
+type Pair = (x: u16, y: u16)
+type FPair = (x: f32, y: f32)
+
+func a(x: i32) -> f32 => x
+func b(x: u32) -> i32 => x
+func c(x: i8) -> u64 => x
+func d(x: u32#8) -> u8 => x
+func e(x: u64) -> f64 => x
+func f(x: i128) -> f64 => x
+func g(v: [3]u8) -> [3]u64 => v
+func h(p: Pair) -> FPair => p
+func k(s: []u8) -> []u16 => s
+func m(x: i32) -> i16 => x:i16
+func n(x: i32, y: u32) -> bool => x < y
+func o(x: i8, count: u32) -> i32 => x >> count

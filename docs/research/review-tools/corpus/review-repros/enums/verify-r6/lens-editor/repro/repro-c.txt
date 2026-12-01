@@ -1,0 +1,24 @@
+##### r4 @ prev
+ret248:  0 passed, 1 failed 
+ret249:  0 passed, 1 failed 
+if247:  0 passed, 1 failed 
+if248:  0 passed, 1 failed 
+while242:  0 passed, 1 failed 
+while244:  0 passed, 1 failed 
+while248:  0 passed, 1 failed 
+##### r4 @ head
+ret248:  1 passed, 0 failed 
+ret249:  0 passed, 1 failed 
+if247:  1 passed, 0 failed 
+if248:  0 passed, 1 failed 
+while242:  1 passed, 0 failed 
+while244:  0 passed, 1 failed 
+while248:  0 passed, 1 failed 
+##### r4 @ main
+ret248:  1 passed, 0 failed 
+ret249:  1 passed, 0 failed 
+if247:  1 passed, 0 failed 
+if248:  1 passed, 0 failed 
+while242:  1 passed, 0 failed 
+while244:  1 passed, 0 failed 
+while248:  1 passed, 0 failed 

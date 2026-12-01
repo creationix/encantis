@@ -1,0 +1,23 @@
+type Point = (x: f32, y: f32)
+type One = (v: f64)
+func a(p: Point) -> f32 => p.0 + p.1
+func b(t: (u32, u8)) -> u32 => t.0 + t.1
+func c(x: (u32)) -> u32 => x
+func d(o: One) -> f64 => o.v
+func e() -> One => (v: 2.0)
+func f() -> One => 2.0
+func g(t: (u32, u8)) -> u32 => t.2
+func h() -> (q: i32, r: i32) => (7 / 2, 7 % 2)
+func i() -> ((q: i32, r: i32)) => (q: 1, r: 2)
+func j() -> u32 {
+  let t = (1:u32, 2:u8, 3.0)
+  let (a, b, c) = t
+  return a + t.1
+}
+func k() -> () {}
+func m(p: Point) -> Point {
+  p.x = 3.0
+  return p
+}
+func n(p: Point) -> (f32, f32) => p
+func o(t: (f32, f32)) -> Point => t

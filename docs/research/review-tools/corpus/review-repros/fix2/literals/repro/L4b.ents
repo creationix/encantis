@@ -1,0 +1,7 @@
+test "run-time values in a nested literal" {
+  let a = 7
+  let t: [][]i32 = [[a, 2], [3]]
+  assert t[0][0] == 7
+  assert t[0][1] == 2
+  assert t[1][0] == 3
+}

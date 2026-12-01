@@ -1,0 +1,5 @@
+func keep(comptime T: type, p: (T, T)) -> T => p.0
+
+export func f(i: u32) -> u32 => keep((i, 1))
+export func g(i: u32) -> u32 => keep((1, i))
+export func h() -> u32 => keep((1, 2))

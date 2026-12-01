@@ -1,0 +1,19 @@
+// B8: what can't be checked or read is refused
+export memory 1
+type P3 = (a: i32, b: i32, c: i32)
+data z: *[!]i32 = [7, 1, 3]
+data p: *[?]u8 = "hello"
+export func f(i: u32) -> i32 => z[i]
+export func g() -> i32 => z[1]
+export func h(s: *[!]P3) -> u32 => s.len
+export func j() -> u8 => p[0]
+export func k() -> u32 => p.len
+export func l(mp: [*]i32, i: u32) -> i32 => if let x = mp[i] { x } else { 0 }
+export func n(mp: [*]i32, i: u32) -> i32 => mp[i] ?? 0
+//! runtime index on *[!]i32 requires 'if let' or '??' (no optional type for i32)
+//! index 1 on *[!]i32 requires 'if let' or '??': its length is only found at run time, by a scan (no optional type for i32)
+//! cannot find the length of *[!]P3: the scan for its zero end needs elements of 1, 2, 4 or 8 bytes
+//! indexing *[?]u8 is not supported yet: its length prefix is not read
+//! .len of *[?]u8 is not supported yet: its length prefix is not read
+//! if let has nothing to check here: [*]i32 has no length, so its index is never checked — index it directly
+//! ?? has nothing to check here: [*]i32 has no length, so its index is never checked — index it directly

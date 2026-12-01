@@ -1,0 +1,129 @@
+// A binary heap, generic over its element: the least element comes out
+// first, by the less that the element type brings (a call in the generic's
+// body is a requirement on its type). Heaps live in data, or in scratch
+// memory freed by defer.
+// Expected: checks; every test passes.
+
+type Job = (prio: u32, id: u32)
+
+func Heap(comptime T: type) -> type => (items: [*]mut T, len: u32, cap: u32)
+
+// What each element type brings: whether a comes before b
+func less(a: u32, b: u32) -> bool => a < b
+func less(a: Job, b: Job) -> bool => a.prio < b.prio || a.prio == b.prio && a.id < b.id
+
+// Adds x; false, with nothing changed, when the heap is full.
+func push(comptime T: type, h: *mut Heap(T), x: T) -> bool {
+  return false when h.len >= h.cap
+  let i = h.len
+  h.items[i] = x
+  h.len += 1
+  while i > 0 {
+    let up = (i - 1) / 2
+    break when !less(h.items[i], h.items[up])
+    let t = h.items[i]
+    h.items[i] = h.items[up]
+    h.items[up] = t
+    i = up
+  }
+  return true
+}
+
+// Takes the least element off; traps when there is none.
+func pop(comptime T: type, h: *mut Heap(T)) -> T {
+  assert h.len > 0
+  let least = h.items[0]
+  h.len -= 1
+  h.items[0] = h.items[h.len]
+  let i: u32 = 0
+  loop {
+    let l = i * 2 + 1
+    let r = l + 1
+    let m = i
+    if l < h.len && less(h.items[l], h.items[m]) { m = l }
+    if r < h.len && less(h.items[r], h.items[m]) { m = r }
+    break when m == i
+    let t = h.items[i]
+    h.items[i] = h.items[m]
+    h.items[m] = t
+    i = m
+  }
+  return least
+}
+
+// The least element, where it lies, or none for an empty heap
+func peek(comptime T: type, h: *Heap(T)) -> ?*T {
+  return 0 when h.len == 0
+  return &h.items[0]
+}
+
+data slots = mut [0:u32; 8]
+data jobs: *mut [4]Job = mut [(0, 0); 4]
+data nums: Heap(u32) = mut (slots, 0, 8)
+data queue: Heap(Job) = mut (jobs, 0, 4)
+
+// Scratch memory: a bump allocator, reset to a mark
+data space = mut [0:u8; 1024]
+global top: u32 = 0
+
+func alloc(n: u32) -> u32 {
+  assert n <= space.len - top
+  top += n
+  return (space as u32) + top - n
+}
+func reset(m: u32) { top = m }
+
+// An empty heap with room for cap elements, header and all, in scratch memory
+func heap(comptime T: type, cap: u32) -> *mut Heap(T) {
+  let h = alloc(sizeof(Heap(T))) as *mut Heap(T)
+  h.* = (alloc(cap * sizeof(T)) as [*]mut T, 0, cap)
+  return h
+}
+
+// The sum of the k least of xs (of all of them, where there are fewer)
+func smallest(xs: []u32, k: u32) -> (sum: u32) {
+  let mark = top
+  defer reset(mark)
+  let h = heap(u32, xs.len)
+  for x in xs => h.push(x)
+  for i in k {
+    return when h.len == 0
+    sum += h.pop()
+  }
+}
+
+test "numbers come out least first" {
+  for x in &[5:u32, 3, 8, 1, 9, 2] {
+    assert nums.push(x)
+  }
+  assert nums.len == 6
+  if let p = nums.peek() {
+    assert p.* == 1
+  }
+  let order: u32 = 0
+  for i in 6 {
+    order = order * 10 + nums.pop()
+  }
+  assert order == 123589
+  assert nums.peek() == 0
+}
+
+test "jobs come out by priority, then by id" {
+  assert queue.push(Job(2, 1))
+  assert queue.push((prio: 1, id: 7))
+  assert queue.push((id: 3, prio: 1))
+  assert queue.push(Job(0, 9))
+  assert !queue.push(Job(5, 5))                 // full: room for four
+  assert queue.pop().id == 9
+  assert queue.pop().id == 3
+  assert queue.pop().id == 7
+  assert queue.pop().prio == 2
+  assert queue.len == 0
+}
+
+test "a scratch heap is freed on every way out" {
+  assert smallest([9, 4, 7, 1, 8], 3) == 12
+  assert top == 0
+  assert smallest([5], 4) == 5
+  assert top == 0
+}

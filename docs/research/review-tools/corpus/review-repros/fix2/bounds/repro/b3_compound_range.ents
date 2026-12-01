@@ -1,0 +1,43 @@
+// B3: a compound assignment must not keep a range its result can leave
+export memory 1
+data buf: *mut [16]u8 = mut [0; 16]
+export func a(x: u32) {
+  let i = x & 15
+  i += 1
+  buf[i] = 1
+}
+export func b(x: u32) {
+  let i = x & 15
+  i = i + 1
+  buf[i] = 1
+}
+export func c(x: u32) {
+  let i = x & 15
+  i = 20
+  buf[i] = 1
+}
+export func d(x: u32) {
+  let i = x & 3
+  i <<= 3
+  buf[i] = 1
+}
+export func e(x: u32) {
+  let i = x >> 28
+  i += 1
+  buf[i] = 1
+}
+export func f(x: u32) {
+  let i = x & 7
+  i *= 3
+  buf[i] = 1
+}
+export func g(x: u32) {
+  let i: u32#16 = x & 15
+  i += 1
+  buf[i] = 1
+}
+//!3 (the result of '+=')
+//! (the result of '<<=')
+//! (the result of '*=')
+//! cannot assign u32#17 to u32#16
+//! cannot assign int(20) to u32#16

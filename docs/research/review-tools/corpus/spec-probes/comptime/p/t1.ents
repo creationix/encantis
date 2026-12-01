@@ -1,0 +1,4 @@
+func first(comptime n: u32, comptime T: type, xs: *[n]T) -> u32 => n + xs[0].len
+data grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
+export func a() -> u32 => first(grid)
+test "t" { assert a() == 5 }

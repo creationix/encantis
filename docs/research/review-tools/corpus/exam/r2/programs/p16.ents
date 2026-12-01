@@ -1,0 +1,43 @@
+// REFUSED. Shapes on a grid, with mistakes about structs, tuples, results and
+// destructuring; two functions in the middle are correct and must not be
+// reported.
+// Probes: two struct types with other field names are not one type; a struct
+// is not a tuple; a field computed in a wider type; a block body whose last
+// statement is an if without else; ranged values given for narrower named
+// results; a pattern with more parts than the value; set of an unknown
+// variable; structural coercion of narrower fields (accepted); a named
+// literal in another order (accepted).
+
+type Point = (x: i32, y: i32)
+type Size = (w: i32, h: i32)
+type Small = (x: i8, y: i8)
+
+func grow(p: Point) -> Size => p
+
+func flat(p: Point) -> (i32, i32) => p
+
+func scaled(p: Point, k: i64) -> Point => Point(p.x * k, p.y * k)
+
+func sign(x: i32) -> i32 {
+  if x < 0 {
+    return -1
+  } elif x > 0 {
+    return 1
+  }
+}
+
+func lift(s: Small) -> Point => s                       // accepted: i8 fields are held as i32
+
+func flipped() -> Point => (y: 2, x: 1)                 // accepted: a literal gives fields by name
+
+func split(n: u32) -> (hi: u16, lo: u16) => (n >> 16, n & 0xffff)
+
+func corners(p: Point) -> i32 {
+  let (a, b, c) = p
+  return a
+}
+
+func reset() -> i32 {
+  set (q, r) = (1, 2)
+  return 0
+}

@@ -1,0 +1,32 @@
+type Point = (x: i32, y: i32)
+data words = [10:u32, 20, 30, 40]
+global n: u32 = 0
+func yes(v: bool) -> bool {
+  n += 1
+  return v
+}
+func field(p: Point) -> i32 {
+  p.x = 5
+  return p.x + p.y
+}
+func sum(p: [*]u32, count: u32) -> u32 {
+  let total: u32 = 0
+  let end = p + count * p.wid
+  while p < end {
+    total += p[0]
+    p += p.wid
+  }
+  return total
+}
+func both() -> u32 {
+  n = 0
+  let r = yes(false) & yes(true)
+  return n
+}
+func nn(x: i32) -> i32 => - ~x
+test "t" {
+  assert field(Point(1, 2)) == 7
+  assert sum(words, 4) == 100
+  assert both() == 2
+  assert nn(5) == 6
+}

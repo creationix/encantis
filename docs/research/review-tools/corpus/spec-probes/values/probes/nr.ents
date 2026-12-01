@@ -1,0 +1,40 @@
+data buf = mut [0:u8; 12]
+type H = (n: u32)
+func a(x: i32) -> u8 {
+  if x >= 0 && x < 12 { return buf[x] }
+  return 0
+}
+func b(h: H) -> u8 {
+  if h.n < 12 { return buf[h.n] }
+  return 0
+}
+func c(x: u32) -> u8 {
+  if x < 12 {
+    x = 3
+    return buf[x]
+  }
+  return 0
+}
+func d(x: u32) -> u8 {
+  if x < 12 || x < 5 { return buf[x] }
+  return 0
+}
+func e(x: u32) -> u8 {
+  if !(x >= 12) { return buf[x] }
+  return 0
+}
+func f(x: u32, n: u32) -> u8 {
+  if x < n { return buf[x] }
+  return 0
+}
+func g(x: u32) -> u8 {
+  while x < 12 {
+    return buf[x]
+  }
+  return 0
+}
+func h(x: u32) -> u8 => if x < 12 { buf[x] } else { 0 }
+func k(x: u32) -> u8 {
+  if x > 11 { return 0 }
+  return buf[x]
+}

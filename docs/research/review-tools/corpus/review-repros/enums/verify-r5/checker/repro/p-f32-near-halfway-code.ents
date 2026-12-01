@@ -1,0 +1,9 @@
+// 1.0000000596046448 is above the midpoint 1 + 2^-24 (1.000000059604644775...)
+// between the f32s 1 and 1 + 2^-23, so the f32 nearest it is 1 + 2^-23
+// (1.00000011920928955078125). The nearest f64 is that midpoint exactly, and
+// rounding it again to f32 (ties to even) gives 1. 3.2: "An f32 constant is
+// the f32 nearest the number, ties to even, in code and in data alike."
+data d: *[1]f32 = [1.0000000596046448]
+export memory 1
+export func code() -> f32 => 1.0000000596046448
+export func dat() -> f32 => d[0]

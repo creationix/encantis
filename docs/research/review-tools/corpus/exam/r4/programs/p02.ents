@@ -1,0 +1,79 @@
+// UTF-8 encoding into memory: a codepoint into four bytes, and into a
+// slice at a run-time position.
+// Expected: checks; every test passes.
+
+// The UTF-8 of cp in out, and how many bytes it takes; 0 for a surrogate
+// or a number past U+10FFFF.
+export func encode(cp: u32, out: *mut [4]u8) -> u32 {
+  if cp < 0x80 {
+    out[0] = cp as u8
+    return 1
+  }
+  if cp < 0x800 {
+    out[0] = (0xC0 | cp >> 6) as u8
+    out[1] = (0x80 | cp & 0x3F) as u8
+    return 2
+  }
+  return 0 when cp >= 0xD800 && cp <= 0xDFFF
+  if cp < 0x10000 {
+    out[0] = (0xE0 | cp >> 12) as u8
+    out[1] = (0x80 | cp >> 6 & 0x3F) as u8
+    out[2] = (0x80 | cp & 0x3F) as u8
+    return 3
+  }
+  return 0 when cp > 0x10FFFF
+  out[0] = (0xF0 | cp >> 18) as u8
+  out[1] = (0x80 | cp >> 12 & 0x3F) as u8
+  out[2] = (0x80 | cp >> 6 & 0x3F) as u8
+  out[3] = (0x80 | cp & 0x3F) as u8
+  return 4
+}
+
+// Writes the UTF-8 of cp into dst from at on; the bytes written, or 0 where
+// cp is no character or its bytes do not fit (those that fit are written).
+export func put(dst: []mut u8, at: u32, cp: u32) -> u32 {
+  let bytes = &[0:u8; 4]
+  let n = encode(cp, bytes)
+  for k in n {
+    if let p = &dst[at + k] {
+      p.* = bytes[k] ?? 0
+    } else {
+      return 0
+    }
+  }
+  return n
+}
+
+// Whether a and b hold the same bytes
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+data out = mut [0:u8; 16]
+
+test "a codepoint is encoded in one to four bytes" {
+  let four = &[0:u8; 4]
+  assert encode('A', four) == 1 && four[0] == 0x41
+  assert encode('é', four) == 2 && four[0] == 0xC3 && four[1] == 0xA9
+  assert encode('€', four) == 3 && four[0] == 0xE2 && four[2] == 0xAC
+  assert encode('\u{1F600}', four) == 4 && four[0] == 0xF0 && four[1] == 0x9F && four[3] == 0x80
+  assert encode(0xD800, four) == 0
+  assert encode(0x110000, four) == 0
+}
+
+test "text is built at run-time positions" {
+  let at: u32 = 0
+  at += put(out, at, 'A')
+  at += put(out, at, 'é')
+  at += put(out, at, '€')
+  at += put(out, at, '\u{1F600}')
+  assert at == 10
+  assert same(out[0..10], "Aé€\u{1F600}")
+  assert same(out[..at] ?? "", "A\u{e9}\u{20AC}\u{1F600}")
+  assert put(out, 14, '\u{1F600}') == 0         // two of its four bytes fit
+  assert put(out, 0, 0xDFFF) == 0
+}

@@ -1,0 +1,23 @@
+== hover 10:T#1 (col 20)
+type parameter T: type — in sort(T = i32, before = by_cost_desc), sort(T = i32, before = ascending): i32; in sort(T = f64, before = longer): f64
+== hover 10:before#1 (col 51)
+comptime parameter before: (T, T) -> bool — in sort(T = i32, before = by_cost_desc): by_cost_desc(a: i32, b: i32) -> bool; in sort(T = i32, before = ascending): ascending(a: i32, b: i32) -> bool; in sort(T = f64, before = longer): longer(a: f64, b: f64) -> bool
+== hover 15:before#1 (col 20)
+comptime parameter before: (T, T) -> bool — in sort(T = i32, before = by_cost_desc): by_cost_desc(a: i32, b: i32) -> bool; in sort(T = i32, before = ascending): ascending(a: i32, b: i32) -> bool; in sort(T = f64, before = longer): longer(a: f64, b: f64) -> bool
+== hover 13:x#1 (col 9)
+local x: T — in sort(T = i32, before = by_cost_desc), sort(T = i32, before = ascending): i32; in sort(T = f64, before = longer): f64
+== hover 23:f:#1 (col 39)
+comptime parameter f: (T) -> T — in twice(T = u32, f = inc): inc(x: u32) -> u32
+== hover 23:f(f#1 (col 66)
+comptime parameter f: (T) -> T — in twice(T = u32, f = inc): inc(x: u32) -> u32
+== hover 23:f(x#1 (col 68)
+comptime parameter f: (T) -> T — in twice(T = u32, f = inc): inc(x: u32) -> u32
+== hover 31:sort(#1 (col 38)
+generic sort: func(xs: []mut i32) — calls sort(T = i32, before = ascending)
+== hover 30:sort(#1 (col 40)
+generic sort: func(xs: []mut i32) — calls sort(T = i32, before = by_cost_desc)
+== hover 10:sort#1 (col 6)
+generic sort: generic func(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) — in sort(T = i32, before = by_cost_desc), sort(T = i32, before = ascending): func(xs: []mut i32); in sort(T = f64, before = longer): func(xs: []mut f64)
+== references 25:ascending#1 (col 6)
+sort.ents:31:52
+sort.ents:39:17

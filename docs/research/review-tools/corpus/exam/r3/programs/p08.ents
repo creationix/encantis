@@ -1,0 +1,52 @@
+// Probe p08: a WASI program that formats a number into a buffer and writes
+// it with a template; its tests run on the test host's stand-in for WASI.
+
+import "wasi_snapshot_preview1" (
+  "fd_write" func fd_write(fd: i32, iovs: [][]u8, written: *mut u32) -> i32
+  "random_get" func random_get(buf: [*]mut u8, len: u32) -> i32
+)
+
+export memory
+
+data digits = mut [0:u8; 10]
+
+// The decimal digits of n, written into digits
+func decimal(n: u32) -> []u8 {
+  let i: u32 = digits.len
+  loop {
+    i -= 1
+    break when i >= digits.len       // never: a u32 has at most ten digits
+    digits[i] = '0' + (n % 10) as u8   // i is a u32#10 after the break
+    n /= 10
+    break when n == 0
+  }
+  return digits[i..] ?? ""
+}
+
+func say(n: u32, written: *mut u32) -> i32 => fd_write(1, `n = ${decimal(n)}\n`, written)
+
+export "_start" func main() {
+  say(4096, &0:u32)
+}
+
+test "digits" {
+  assert decimal(0).len == 1
+  assert (decimal(0)[0] ?? 0) == '0'
+  assert decimal(4096).len == 4
+  assert (decimal(4096)[3] ?? 0) == '6'
+  assert decimal(4294967295).len == 10
+}
+
+test "fd_write writes each fragment and counts the bytes" {
+  let count = &0:u32
+  assert say(4096, count) == 0
+  assert count.* == 9
+  assert say(7, count) == 0
+  assert count.* == 6
+  assert fd_write(7, ["x"], count) == 8
+}
+
+test "the other WASI functions are not there" {
+  let buf = &[0:u8; 4]
+  assert random_get(buf, 4) == 52
+}

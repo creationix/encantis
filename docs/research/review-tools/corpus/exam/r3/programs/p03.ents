@@ -1,0 +1,64 @@
+// Probe p03: functions that share a name. FNV-1a 64 for bytes, a u32 and a
+// u64, each the hash of its little-endian bytes; and a `kind` whose calls
+// are decided by a typed argument, a range, a string's length, a literal
+// that fits one parameter only, and the method form.
+
+def fnv-offset = 0xcbf29ce484222325:u64
+def fnv-prime = 0x100000001b3:u64
+
+func hash(b: u8, h: u64) -> u64 => (h ^ b) * fnv-prime
+
+func hash(s: []u8) -> u64 {
+  let h = fnv-offset
+  for b in s {
+    h = hash(b, h)
+  }
+  return h
+}
+
+func hash(x: u32) -> u64 {
+  let h = fnv-offset
+  for i in 4 {
+    h = hash((x >> (i * 8)) as u8, h)
+  }
+  return h
+}
+
+func hash(x: u64) -> u64 {
+  let h = fnv-offset
+  for i in 8 {
+    h = hash((x >> (i * 8)) as u8, h)
+  }
+  return h
+}
+
+func kind(x: u32) -> u32 => 32
+func kind(x: u64) -> u32 => 64
+func kind(s: []u8) -> u32 => 0
+func kind(p: *[4]u8) -> u32 => 4
+
+test "one hash per key type" {
+  assert hash("") == fnv-offset
+  assert hash("a") == 0xaf63dc4c8601ec8c
+  assert hash("abcd") == 0xfc179f83ee0724dd
+  assert hash(0x64636261:u32) == hash("abcd")
+  assert hash(0x6463626164636261:u64) == hash("abcdabcd")
+  assert "xyz".hash() == 0xbff4aa198026f420
+}
+
+test "the call says which kind" {
+  assert kind(7:u32) == 32
+  assert kind(7:u64) == 64
+  assert kind(5000000000) == 64            // fits a u64 only: no u32, and no 32-bit address
+  assert kind("abcd") == 4                 // a *[4]u8
+  assert kind("abc") == 0                  // only the slice takes a *[3]u8
+  assert (9:u64).kind() == 64
+  assert "hello".kind() == 0
+  let t: u32 = 0
+  for i in 3 {
+    t += kind(i)                           // a u32#3 is exact for kind(x: u32)
+  }
+  assert t == 96
+  let k = 12:u32 & 7
+  assert kind(k) == 32
+}

@@ -1,0 +1,5 @@
+data space = mut [0:u32; 4]
+func a() -> [*]mut u32 => space.ptr
+func b(s: []mut u32) -> [*]mut u32 => s.ptr
+func c(p: *mut [2x2]u32) -> [*]mut u32 => p.ptr
+func d(p: *mut [!]u32) -> [*]mut u32 => p.ptr

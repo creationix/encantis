@@ -1,0 +1,38 @@
+// p07: what each cast gives, at compile time and at run time.
+// Expected: checks; every assert holds.
+
+global low: u8 = 300 as u8
+global flip: u32 = -1 as u32
+global wrapped: i8 = 200 as i8
+
+data cell = [7:u8]
+
+func trunc32(x: f64) -> i32 => x as i32
+func tou32(x: f64) -> u32 => x as u32
+func tou8(x: f64) -> u8 => x as u8
+func toi8(x: f64) -> i8 => x as i8
+func narrow(x: f64) -> f32 => x as f32
+func bits(b: bool) -> f64 => b as f64
+func call-form(x: i32) -> u8 => u8(x)
+func ext(x: i8) -> u64 => x as u64
+func zext(x: u8) -> i64 => x as i64
+func pair(t: (u8, u8)) -> (u32, u32) => t as (u32, u32)    // held the same way: a cast is allowed
+func addr(p: ?*u8) -> u32 => p as u32
+
+test "casts" {
+  assert low == 44 && flip == 4294967295 && wrapped == -56
+  assert trunc32(-3.7) == -3
+  assert tou32(3000000000.0) == 3000000000
+  assert tou8(300.0) == 44
+  assert tou8(-0.5) == 0
+  assert toi8(200.0) == -56
+  assert narrow(1.0e300) > 3.0e38                 // past f32's range: infinity
+  assert bits(true) == 1.0
+  assert call-form(511) == 255
+  assert ext(-1) == 18446744073709551615
+  assert zext(255) == 255
+  let (p, q) = pair((250, 3))
+  assert p == 250 && q == 3
+  assert addr(0) == 0
+  assert addr(&cell[0]) != 0
+}

@@ -1,0 +1,4 @@
+data elems: *[1]u32 = [(1, 2)]
+test "the element laid out" {
+  assert elems[0] == 1
+}

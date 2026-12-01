@@ -1,0 +1,2 @@
+type Point = (x: f32, y: f32)
+export func f(p: Point) -> f32 => p.x + p.y

@@ -1,0 +1,11 @@
+// line comment
+/* block
+   comment */
+export func f(/* a */ x: u32 /* b */) -> u32 { // trailing
+  let y = x /* inline */ + 1
+  return y
+}
+data h = x"de /* c */ ad // d
+  be ef"
+test "c" { assert f(1) == 2 
+  assert h[2] == 0xbe }

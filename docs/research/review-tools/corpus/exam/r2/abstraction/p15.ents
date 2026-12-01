@@ -1,0 +1,29 @@
+// p15: a generic of another module, a call in its body looked up at the site.
+// Expected: checks (with p15_lib.ents); every assert holds.
+//  - bucket<Cell>: p15_lib has no hash for Cell, so the site's plain hash(c: Cell) is called
+//  - bucket<u32>: the library's own hash comes first, not this module's hash(k: u32)
+//  - an export renamed on import; a source module's global is the global itself, writable
+
+import "./p15_lib" (
+  "bucket" func bucket(comptime K: type, k: K, n: u32) -> u32
+  "count" func tally() -> u32
+  "used" global used: u32
+)
+
+type Cell = (x: i32, y: i32)
+
+func hash(c: Cell) -> u32 => (c.x * 31 + c.y) as u32
+func hash(k: u32) -> u32 => 7
+
+export func cell-bucket(x: i32, y: i32) -> u32 => bucket(Cell(x, y), 100)
+export func u32-bucket(k: u32) -> u32 => bucket(k, 1000)
+
+test "the site's hash for its own type, the library's for u32" {
+  assert cell-bucket(2, 5) == 67
+  assert u32-bucket(3) == 987
+  assert hash(3:u32) == 7
+  assert tally() == 1
+  assert used == 1
+  used = 10
+  assert tally() == 11
+}

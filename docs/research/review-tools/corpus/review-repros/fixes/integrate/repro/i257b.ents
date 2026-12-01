@@ -1,0 +1,10 @@
+export func c_assign_signed(n: i32) -> (t: u32) {
+  for i in n {
+    t += 1
+    if t == 1 { i = 0x80000000 }
+    break when t > 10
+  }
+}
+test "signed count" {
+  assert c_assign_signed(5) == 11
+}

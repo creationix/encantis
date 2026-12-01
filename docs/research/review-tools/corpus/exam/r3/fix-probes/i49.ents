@@ -1,0 +1,9 @@
+data t: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
+func sum(m: *[2][3]i32) -> i32 {
+  let s: i32 = 0
+  for row in m { for x in row { s += x } }
+  return s
+}
+func rows(m: [][3]i32) -> u32 => m.len
+func first(comptime n: u32, comptime k: u32, comptime T: type, m: *[n][k]T) -> T => m[0][0]
+test "t" { assert sum(t) == 21  assert rows(t) == 2  assert first(t) == 1 }

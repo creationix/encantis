@@ -1,0 +1,4 @@
+// On origin/claude/comptime-generics: `cannot infer T for 'apply'`. Here: accepted, invalid wasm.
+func apply(comptime T: type, f: (T) -> T, x: T) -> T => f(x)
+func inc(x: u32) -> u32 => x + 1
+export func go() -> u32 => apply(inc, 3)

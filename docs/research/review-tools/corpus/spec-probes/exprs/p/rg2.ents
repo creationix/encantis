@@ -1,0 +1,6 @@
+data arr = mut [0:u8; 16]
+data t4 = [1, 2, 3, 4]
+func a() -> u32 => t4[-1..2].len
+func b(p: [*]u8) -> u32 => p[2..].len
+func c(s: []mut u8, t: []u8) { s[..] = t }
+func d(s: []mut u8, n: u32) { s[..n] = 0 }

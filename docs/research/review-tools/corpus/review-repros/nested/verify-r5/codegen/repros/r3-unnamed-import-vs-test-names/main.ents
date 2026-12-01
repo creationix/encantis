@@ -1,0 +1,9 @@
+// Host imports with no local name, named as the test build names a test's function
+import "env" "__test1" func()
+import "env" "__test2.helper" func()
+export func m() -> u32 => 1
+test "one" { assert m() == 1 }
+test "two" {
+  func helper() -> u32 => 2
+  assert helper() == 2
+}

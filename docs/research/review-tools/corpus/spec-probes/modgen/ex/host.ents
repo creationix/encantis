@@ -1,0 +1,20 @@
+// One item: the host's "console_log" is called `log` here
+import "env" "console_log" func log(msg: []u8)
+
+// Several items from one module, one after another
+import "env" (
+  "now" func now() -> f64
+  "trace" func(line: u32, value: i32)
+  "columns" global columns: u32
+)
+
+// Says whether the frame that began at `start` took too long
+export func end_frame(start: f64) {
+  log(if now() - start > 16.0 { "slow frame" } else { "frame" })
+}
+
+// The column of cell i on a screen `columns` cells wide
+export func column(i: u32) -> u32 {
+  trace(20, i as i32)
+  return i % columns
+}

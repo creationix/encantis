@@ -1,0 +1,41 @@
+// p09: ranges the checker refuses.
+// Expected errors, in this order:
+//   a: cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+//   b: cannot copy 3 elements into a range of 4
+//   c: cannot assign ?[]i32 to []i32: it may be none — resolve it with 'if let' or '??' first
+//   d: if let requires an optional expression or bounds-checked index   (a proven range has nothing to check)
+//   e: (guess) a range bound must be an integer of at most 32 bits, not i64
+//   f: a range on a many-pointer needs an end: it has no length
+//   g: writing to a range needs bounds known to fit: use constant or ranged bounds (on a slice, only s[..])
+//   h: (guess) writing to a range needs bounds known to fit   (i <= j is not proven by two u32#4)
+
+data bytes = [1:u8, 2, 3, 4, 5, 6, 7, 8]
+data cv = mut [0:u32; 4]
+data four = [1:i32, 2, 3, 4]
+
+func a() -> u32 => bytes[2..6][1..3].len
+
+func b() {
+  cv[0..4] = [1, 2, 3]
+}
+
+func c(i: u32#6) -> []i32 => four[1..i]
+
+func d() -> u32 {
+  if let r = bytes[2..4] {
+    return r.len
+  }
+  return 0
+}
+
+func e(s: []u8, n: i64) -> u32 => (s[0..n] ?? "").len
+
+func f(p: [*]u8, i: u32) -> []u8 => p[i..]
+
+func g(s: []mut u8) {
+  s[1..] = 0
+}
+
+func h(i: u32#4, j: u32#4) {
+  cv[i..j] = 7
+}

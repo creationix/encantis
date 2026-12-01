@@ -1,0 +1,14 @@
+// A refused member access, index or call in a run-time comptime argument:
+// its own error is no longer said, only that the argument is no constant.
+// The same expressions outside a comptime argument say their errors (line 12).
+func idf(comptime n: u32) -> u32 => n
+func two(a: u32) -> u32 => a
+export func f(i: u32, s: []u32, b: bool) -> u32 {
+  let a1 = idf(s.nofield)
+  let a2 = idf(i.len)
+  let a3 = idf(b[0])
+  let a4 = idf(i(3))
+  let a5 = idf(two(1, 2))
+  let z1 = s.nofield
+  return 0
+}

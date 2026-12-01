@@ -1,0 +1,14 @@
+// p20: limits passed by one.
+// Expected: refused. All are declaration errors, in source order:
+//   type '[65536]u8' is too large: written out in full it has more than 65536 parts                    (g)
+//   array [536870912]u64 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses   (a)
+//   array length 4294967296 is too large: an array has at most 4294967295 elements                     (b)
+//   array length divides by zero                                                                         (c)
+//   the parameters are 1001 registers, more than the 1000 a wasm function takes — pass a large value by pointer   (d)
+
+global g: [65536]u8
+
+func a(p: *[536870912]u64) -> u32 => 1
+func b(p: *[4294967296]u8) -> u32 => 1
+func c(p: *[64 / 0]u8) -> u32 => 1
+func d(x: [999]u8, y: u16, z: bool) -> u8 => x[0]

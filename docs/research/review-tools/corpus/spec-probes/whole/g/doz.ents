@@ -1,0 +1,2 @@
+export func f() -> u32 => 0d10B + 0d1a
+test "d" { assert f() == 155 + 22 }

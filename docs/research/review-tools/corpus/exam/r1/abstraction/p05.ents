@@ -1,0 +1,32 @@
+// p05: what a call of a function with results is, as a value.
+// Several named results are a struct (q: u32, r: u32), not the tuple
+// (u32, u32); one named result is the plain type, with no field; one
+// struct result `-> ((q: u32, r: u32))` declares no variables.
+// Expected errors, in this order:
+//   argument 1: cannot assign (q: u32, r: u32) to (u32, u32)      (b)
+//   no field 'n' on type u32                                      (c)
+//   q is no variable here (unknown identifier 'q' or similar)     (d)
+//   'y' is already declared in this scope                         (e)
+//   argument 1: cannot assign (u32, u32) to (q: u32, r: u32)      (f)
+// and none for a.
+
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
+func pair(a: u32, b: u32) -> (u32, u32) => (a / b, a % b)
+func count(s: []u8) -> (n: u32) {
+  for c in s { n += 1 }
+}
+func sum2(t: (u32, u32)) -> u32 => t.0 + t.1
+func sumqr(t: (q: u32, r: u32)) -> u32 => t.q + t.r
+func one() -> ((q: u32, r: u32)) => (q: 1, r: 2)
+
+func a() -> u32 => sum2(pair(7, 2)) + sumqr(divmod(7, 2)) + one().r + count("ab")
+func b() -> u32 => sum2(divmod(7, 2))
+func c() -> u32 => count("abc").n
+func d() -> ((q: u32, r: u32)) {
+  q = 1
+  return (1, 2)
+}
+func e(x: u32) -> (y: u32) {
+  let y = x
+}
+func f() -> u32 => sumqr(pair(7, 2))

@@ -1,0 +1,1 @@
+comptime func f() -> u32 => 1

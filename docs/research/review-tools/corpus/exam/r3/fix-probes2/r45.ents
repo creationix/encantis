@@ -1,0 +1,10 @@
+data alphabet = [0:u8; 64]
+data sq = [0:u32, 1, 4, 9, 16, 25, 36, 49]
+func a(b: u8) -> u8 => alphabet[b >> 2]
+func c() -> u32 => sq[12:u32 & 7]
+func d(h: u16) -> u8 => alphabet[h >> 10]
+func e(x: u32) -> u32 {
+  let k = x & 15
+  k &= 7
+  return sq[k]
+}

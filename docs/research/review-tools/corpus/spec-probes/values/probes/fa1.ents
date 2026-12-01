@@ -1,0 +1,25 @@
+data b4 = [1:u32, 2, 3, 4]
+func sumv(v: [3]u32) -> u32 {
+  let t: u32 = 0
+  for x in v { t += x }
+  return t
+}
+func idx(p: *[4]u32) -> u32 {
+  let t: u32 = 0
+  for i, x in p { t += b4[i] }
+  return t
+}
+func eqv(a: [2]u32, b: [2]u32) -> bool => a == b
+func len(v: [3]u16) -> u32 => v.len * v.wid
+func ptr(v: [3]u16) -> u32 => v.ptr
+func dyn(v: [3]u16, i: u32) -> u16 => v[i]
+func ran(v: [3]u16, i: u32#3) -> u16 => v[i]
+func neg(v: [3]u16) -> u16 => v[3]
+func setv(v: [3]u16) -> [3]u16 {
+  v[1] = 9
+  return v
+}
+func tup(v: [2]u16) -> (u16, u16) => v
+func fromtup(t: (u16, u16)) -> [2]u16 => t
+func lit() -> [2]u16 => (1, 2)
+func dot(v: [2]u16) -> u16 => v.0

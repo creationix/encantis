@@ -1,0 +1,6 @@
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
+export func f() -> u32 => divmod(7, 2).r
+export func g() -> u32 { let d = divmod(9, 4)
+ return d.q * 10 + d.r }
+test "t" { assert f() == 1
+ assert g() == 21 }

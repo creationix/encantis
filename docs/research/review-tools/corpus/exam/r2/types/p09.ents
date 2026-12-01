@@ -1,0 +1,50 @@
+// p09 -- expected: checks, every test passes.
+// A fixed array is values, copied; behind a pointer an array of arrays is a
+// table (row pointers) or, written NxM, one packed block.
+
+type Rgb = [3]u8
+type Row = [3]i32
+type Grid = [2]Row
+
+data grid: *Grid = [[1, 2, 3], [4, 5, 6]]
+data packed: *[2x3]i32 = [[1, 2, 3], [4, 5, 6]]
+
+func widen(c: Rgb) -> [3]u32 => c                 // elements held the same way
+func sum3(v: [3]u32) -> u32 => v[0] + v[1] + v[2]
+func bump(v: [3]u32) -> [3]u32 {
+  v[1] += 100
+  return v
+}
+func corner(m: [2][2]i16) -> i16 => m[1][0]
+func row-sum(r: *Row) -> i32 {
+  let t = 0
+  for x in r { t += x }
+  return t
+}
+func table-sum(g: *Grid) -> i32 {
+  let t = 0
+  for row in g { t += row-sum(row) }
+  return t
+}
+func packed-cell(i: u32#2, j: u32#3) -> i32 => packed[i][j]
+func flat(s: []i32) -> u32 => s.len
+
+test "a fixed array is values, copied" {
+  let c: Rgb = [200, 100, 50]
+  assert sum3(widen(c)) == 350
+  let w = bump(widen(c))
+  assert w[1] == 200 && c[1] == 100
+  assert c.len == 3 && c.wid == 1 && w.wid == 4
+  assert sizeof([2][2]i16) == 8
+  assert corner([[1, 2], [3, 4]]) == 3
+}
+
+test "behind a pointer an array of arrays is a table or a packed block" {
+  assert grid.len == 2 && grid.wid == 4 && grid[1].len == 3
+  assert table-sum(grid) == 21
+  assert grid[1].*[0] == 4
+  assert packed.len == 2 && packed.wid == 4
+  assert packed-cell(1, 2) == 6
+  assert flat(packed) == 6
+  assert sizeof(Grid) == 24
+}

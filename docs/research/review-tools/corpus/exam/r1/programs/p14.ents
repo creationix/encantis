@@ -1,0 +1,24 @@
+// Expected to be refused: the names a let or a loop variable cannot take.
+
+global total: u32 = 0
+
+// A let in a branch is a variable of the function, seen after the if: the else branch declares it again.
+func pick(c: bool) -> u32 {
+  if c {
+    let t: u32 = 1
+  } else {
+    let t: u32 = 2
+  }
+  return t
+}
+
+func sum3() -> u32 {
+  for total in 3 {
+  }
+  return total
+}
+
+func shadow() -> u32 {
+  let pick: u32 = 1
+  return 1
+}

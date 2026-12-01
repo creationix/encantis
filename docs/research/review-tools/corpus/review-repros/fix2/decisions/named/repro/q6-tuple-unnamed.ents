@@ -1,0 +1,20 @@
+func fa() -> (i32, i32) => (y: 1, x: 2)
+func fb() -> i32 {
+  let t: (i32, i32) = (y: 1, x: 2)
+  return t.0
+}
+func fc() -> i32 {
+  let a = 0
+  let b = 0
+  set (a, b) = (b: 1, a: 2)
+  return a
+}
+func fd() -> i32 {
+  let a = 0
+  let b = 0
+  set (b:, a:) = (a: 1, b: 2)
+  return a
+}
+test "set by name" {
+  assert fd() == 1
+}

@@ -1,0 +1,66 @@
+// Printing integers in decimal over WASI: digits written backwards into a
+// static buffer, the result a slice of it, and the pieces handed to fd_write
+// as a template literal, which the test host writes to standard output.
+// Probes: fd_write in the test host (count cell), a template of three
+// fragments for a [][]u8, a typed let of an if with strings of two lengths,
+// a ?? fallback that is a constant literal for a slice of mutable memory,
+// -x as T being -(x as T), the most negative i64 literal, an array literal
+// with an element known only at run time given for a [][]u8.
+
+import "wasi_snapshot_preview1" "fd_write" func fd_write(fd: i32, iovs: [][]u8, written: *mut u32) -> i32
+
+export memory
+
+data digits = mut [0:u8; 20]
+
+// n in decimal: a slice of digits' bytes, valid until the next call.
+func decimal(n: u64) -> []u8 {
+  let i: u32 = digits.len
+  loop {
+    i -= 1
+    if let d = &digits[i] {
+      d.* = '0' + (n % 10) as u8
+    }
+    n /= 10
+    break when n == 0
+  }
+  return digits[i..] ?? ""
+}
+
+// |n|, also for the most negative n, whose magnitude no i64 holds.
+func magnitude(n: i64) -> u64 => if n < 0 { -n as u64 } else { n as u64 }
+
+func total(parts: [][]u8) -> (n: u32) {
+  for p in parts {
+    n += p.len
+  }
+}
+
+// Writes n and a newline to standard output; the bytes written.
+export func print-i64(n: i64) -> u32 {
+  let sign: []u8 = if n < 0 { "-" } else { "" }
+  let written = &0:u32
+  fd_write(1, `${sign}${decimal(magnitude(n))}\n`, written)
+  return written.*
+}
+
+export "_start" func main() {
+  print-i64(-1234567)
+}
+
+test "decimal digits" {
+  assert decimal(0).len == 1
+  assert (decimal(0)[0] ?? 0) == '0'
+  let big = decimal(18446744073709551615)
+  assert big.len == 20
+  assert (big[19] ?? 0) == '5'
+  assert total([decimal(12345), "!"]) == 6
+  assert magnitude(-9223372036854775808) == 9223372036854775808
+}
+
+test "printing goes through WASI" {
+  assert print-i64(-42) == 4
+  assert print-i64(0) == 2
+  assert print-i64(-9223372036854775808) == 21
+  assert total(`${decimal(7)}${"x"}`) == 2
+}

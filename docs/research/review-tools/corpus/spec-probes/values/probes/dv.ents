@@ -1,0 +1,3 @@
+export func a(x: i32, y: i32) -> i32 => x / y
+export func b(x: i8, y: i8) -> i8 => x / y
+export func c(x: u32, y: u32) -> u32 => x % y

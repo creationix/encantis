@@ -1,0 +1,5 @@
+func g() -> u32 => 3
+export func f() {
+  return
+  g()
+}

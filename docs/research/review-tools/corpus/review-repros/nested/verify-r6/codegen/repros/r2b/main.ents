@@ -1,0 +1,15 @@
+// m and zz share t's tick, so one instance site(u32); n has its own tick
+test "a test above the imports imports zz" {
+  import "./zz" "p" func pzz() -> u32
+  assert pzz() > 0
+}
+import "./m" "p" func pm() -> u32
+import "./n" "p" func pn() -> u32
+import "./zz" "p" func pzz() -> u32
+export func addr_m() -> u32 => pm()
+export func addr_n() -> u32 => pn()
+test "the program's cells keep their addresses" {
+  // Without tests: addr_m() is 8 and addr_n() is 12
+  assert addr_m() == 8
+  assert addr_n() == 12
+}

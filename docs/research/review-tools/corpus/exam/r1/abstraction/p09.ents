@@ -1,0 +1,34 @@
+// p09: a small library module, imported by p10. It exports a global, a plain
+// function, a generic function whose body calls `eq` (a requirement), a
+// generic type and a generic function over it.
+// Expected: checks on its own; its test passes.
+
+export global calls: u32 = 0
+
+export func double(x: u32) -> u32 {
+  calls += 1
+  return x * 2
+}
+
+func eq(a: u32, b: u32) -> bool => a == b
+
+// How many elements of xs equal k; `eq` is resolved for each instance
+export func count-eq(comptime K: type, xs: []K, k: K) -> (n: u32) {
+  for x in xs {
+    if eq(x, k) { n += 1 }
+  }
+}
+
+export func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
+
+export func swap(comptime A: type, comptime B: type, p: Pair(A, B)) -> Pair(B, A) => (p.second, p.first)
+
+data ones = [1:u32, 2, 1]
+
+test "the library on its own" {
+  assert double(4) == 8
+  assert calls == 1
+  assert count-eq(ones, 1) == 2
+  let p = swap(Pair(u8, u32)(1, 2))
+  assert p.first == 2 && p.second == 1
+}

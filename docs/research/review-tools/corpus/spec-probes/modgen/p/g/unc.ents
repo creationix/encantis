@@ -1,0 +1,2 @@
+func bad(comptime T: type, x: Q) -> T => x
+export func f() -> u32 => bad(u32, 1)

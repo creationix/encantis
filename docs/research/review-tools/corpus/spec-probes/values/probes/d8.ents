@@ -1,0 +1,2 @@
+data msg = "hello"
+export func f() -> u32 => msg as u32

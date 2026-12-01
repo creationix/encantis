@@ -1,0 +1,6 @@
+// &p[i] on a many-pointer gives the element's value, not its address.
+data nums = mut [500:u16, 600, 700]
+func at_many(p: [*]u16, i: u32) -> *u16 => &p[i]
+test "address of an element through a many-pointer" {
+  assert (at_many(nums, 1) as u32) == (nums as u32) + 2
+}

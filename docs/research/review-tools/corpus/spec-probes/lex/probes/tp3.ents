@@ -1,0 +1,9 @@
+func total(parts: [][]u8) -> u32 {
+  let n: u32 = 0
+  for p in parts {
+    n += p.len
+  }
+  return n
+}
+export func a(name: []u8) -> u32 => total(`Hi ${name}!`)
+export func b(name: []u8) -> u32 => total(["Hi ", name, "!"])

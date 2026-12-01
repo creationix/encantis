@@ -1,0 +1,108 @@
+// p01: named and multiple results. How the value that ends a body, a return
+// with a literal, and a result named like a parameter fill the results, and
+// which last statements count as returning on every path.
+// Expected: checks; both tests pass.
+
+global hits: u32 = 0
+
+func bump() -> u32 {
+  hits += 1
+  return hits
+}
+
+// The value that ends the body fills the result, even a call that looks as
+// if its value were dropped: n is bump()'s value, not 10.
+func tail-call() -> (n: u32) {
+  n = 10
+  bump()
+}
+
+// A value that already exists fills the results in order, whatever its
+// fields are called: x gets v.y.
+func by-order(v: (y: u32, x: u32)) -> (x: u32, y: u32) {
+  v
+}
+
+// A literal with names fills them by name, also in a return.
+func by-name(a: u32, b: u32) -> (lo: u32, hi: u32) {
+  return (hi: max(a, b), lo: min(a, b))
+}
+
+// A literal without names fills them by position.
+func by-place(a: u32, b: u32) -> (lo: u32, hi: u32) {
+  return (min(a, b), max(a, b))
+}
+
+// A result named like a parameter is that parameter: it starts as the argument.
+func add-into(total: u64, x: u32) -> (total: u64) {
+  total += x
+}
+
+// A bare return gives the named results as they are.
+func first-even(xs: []u32) -> (index: u32, found: bool) {
+  for i, x in xs {
+    if x % 2 == 0 {
+      index = i
+      found = true
+      return
+    }
+  }
+}
+
+// One result in parentheses is that result; a struct in double parentheses
+// is one result whose names are fields, so it needs a return.
+func one() -> (u32) => 7
+func pair-struct(a: u32) -> ((q: u32, r: u32)) {
+  return (a / 10, a % 10)
+}
+
+// The last statement decides. A loop whose only break leaves an inner loop
+// has no break out of it.
+func first-over(xs: []u32, limit: u32) -> u32 {
+  loop {
+    for x in xs {
+      break when x > limit
+    }
+    return limit
+  }
+}
+
+// Code after an if/else that always returns is accepted when the last
+// statement is a return.
+func code-after(c: bool) -> u32 {
+  if c { return 1 } else { return 2 }
+  return 3
+}
+
+// A match with a _ arm whose every arm returns.
+func grade(n: u32) -> u8 {
+  match n / 10 {
+    10, 9 => { return 'A' }
+    8 => { return 'B' }
+    _ => { return 'C' }
+  }
+}
+
+test "the last value of a body is its result" {
+  let before = hits
+  assert tail-call() == before + 1
+  assert hits == before + 1
+}
+
+test "in order, by name, by place" {
+  let r = by-order((y: 5, x: 7))
+  assert r.x == 5 && r.y == 7
+  let (lo:, hi:) = by-name(9, 4)
+  assert lo == 4 && hi == 9
+  assert by-place(9, 4).hi == 9
+  assert add-into(40, 2) == 42
+  let i, f = first-even([3, 5, 8, 10])
+  assert i == 2 && f
+  let (index:, found:) = first-even([1, 3])
+  assert index == 0 && !found
+  assert one() == 7
+  assert pair-struct(42).q == 4 && pair-struct(42).r == 2
+  assert first-over([1, 9], 5) == 5
+  assert code-after(true) == 1 && code-after(false) == 2
+  assert grade(95) == 'A' && grade(80) == 'B' && grade(3) == 'C'
+}

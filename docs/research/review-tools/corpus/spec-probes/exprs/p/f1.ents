@@ -1,0 +1,3 @@
+func mixed(a: i32, b: u32) -> i32 => a + b
+func count(flag: bool) -> u32 => flag + 1
+func frac(x: f64) -> f64 => x % 1.0
