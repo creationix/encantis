@@ -1,0 +1,2 @@
+export global g_tag: u32 = 0
+export global g_0: u64 = 4294967295

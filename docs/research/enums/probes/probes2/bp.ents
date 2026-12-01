@@ -1,0 +1,4 @@
+export func f(k: u32) -> u32 => match k {
+  0 => 5
+  x => x + 1
+}

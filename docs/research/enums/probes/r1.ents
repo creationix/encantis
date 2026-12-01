@@ -1,0 +1,2 @@
+type Point = (x: i32, y: i32)
+func f(p: Point) -> Point => Point(p.y, p.x)

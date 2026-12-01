@@ -1,0 +1,10 @@
+type P = (x: i32, x: u8)
+type Q = (a: Nope)
+func Vec(comptime T: type) -> type => (p: *T)
+type Vec = u32
+global n: u32 = 0
+func f() -> u32 => 0
+data f2 = [1]
+type R = (n: ?Q)
+func g(p: P, q: P) -> bool => p == q
+func h(p: P) -> u32 => p as u32

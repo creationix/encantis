@@ -1,0 +1,3 @@
+type J = (t: u8, p: []u8)
+data doc: *[2]J = [(3, "hi"), (2, "")]
+export func f(i: u32#2) -> u8 => doc[i].t

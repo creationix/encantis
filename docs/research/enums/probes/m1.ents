@@ -1,0 +1,13 @@
+type P = (x: i32, y: i32)
+
+export func f(k: u32) -> u32 => match k {
+  0 => 10
+  1, 2 => 20
+  _ => 30
+}
+
+export func g(p: ?*u32) -> u32 => if let q = p { q.* } else { 0 }
+
+export func h(a: P) -> P => P(a.y, a.x)
+
+global gp: P = P(1, 2)

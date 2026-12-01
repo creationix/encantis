@@ -1,0 +1,7 @@
+type Q = (a: u8, b: u8)
+type Px = (c: Q, a: u8)
+export func load-px(q: *Px) -> Px => q.*
+export func store-px(q: *mut Px, px: Px) { q.* = px }
+export func put-px(q: *mut Px, k: u8) { q.* = Px(Q(5, k), 9) }
+func make() -> Px => Px(Q(1, 2), 3)
+export func call-px(q: *mut Px) { q.* = make() }

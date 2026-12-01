@@ -1,0 +1,7 @@
+func inc(x: u32) -> u32 => x + 1
+func outer() -> u32 {
+  let g = inc
+  return g(1)
+}
+func pass(f: (u32) -> u32) -> u32 => 0
+func outer2() -> u32 => pass(inc)

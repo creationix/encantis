@@ -1,0 +1,6 @@
+type B = (bytes: [60000]u8)
+func f(p: *B) -> u8 {
+  let b = p.*
+  return 0
+}
+func g(p: *B) -> u8 => p.bytes[3]

@@ -1,0 +1,7 @@
+func f() -> u32 {
+  let x: u32 = 1
+  let p = &x
+  x = 5
+  return p.*
+}
+test "t" { assert f() == 1 }

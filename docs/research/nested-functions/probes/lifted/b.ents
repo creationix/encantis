@@ -1,0 +1,24 @@
+export func by_distance(xs: []mut i32, center: i32) -> u32 {
+  let compared: u32 = 0
+  set compared = sort_closer(xs, center, compared)
+  return compared
+}
+
+func closer(a: i32, b: i32, center: i32, compared: u32) -> (before: bool, compared: u32) {
+  compared += 1
+  return (abs(a - center) < abs(b - center), compared)
+}
+
+func sort_closer(xs: []mut i32, center: i32, compared: u32) -> (compared: u32) {
+  let p = xs.ptr
+  for i in xs.len {
+    let x = p[i]
+    let j = i
+    while j > 0 && block_closer(x, p[j - 1], center, compared) {
+      p[j] = p[j - 1]
+      j -= 1
+    }
+    p[j] = x
+  }
+}
+func block_closer(a: i32, b: i32, center: i32, compared: u32) -> bool => closer(a, b, center, compared).before

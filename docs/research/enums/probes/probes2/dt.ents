@@ -1,0 +1,3 @@
+type Point = (x: f32, y: f32)
+data spot: (Point, u8) = mut (Point(1.0, 2.0), 5)
+export func f() -> f32 => spot.0.x

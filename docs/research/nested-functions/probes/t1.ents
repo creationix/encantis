@@ -1,0 +1,5 @@
+test "a test function reads a test let" {
+  let x: u32 = 5
+  func f() -> u32 => x + 1
+  assert f() == 6
+}

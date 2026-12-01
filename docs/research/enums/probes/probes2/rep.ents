@@ -1,0 +1,4 @@
+type Point = (x: f32, y: f32)
+data ps = mut [Point(1.0, 2.0); 4]
+data qs: *mut [3]Point = mut [(0.0, 0.0); 3]
+export func f() -> f32 => ps[1].y + qs[2].x

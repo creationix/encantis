@@ -1,0 +1,3 @@
+enum Color { Red, Green }
+func f(c: u32) -> u32 => c
+func g() -> u32 => f(Red)

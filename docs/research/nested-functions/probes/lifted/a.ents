@@ -1,0 +1,15 @@
+export func count_over(xs: []u32, limit: u32) -> u32 {
+  let n: u32 = 0
+  for x in xs {
+    n = note(x, limit, n)
+  }
+  return n
+}
+
+func note(x: u32, limit: u32, n: u32) -> (n: u32) {
+  if x > limit { n += 1 }
+}
+
+test "note counts the elements over the limit" {
+  assert count_over([1, 5, 2, 7], 2) == 2
+}

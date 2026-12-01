@@ -1,0 +1,5 @@
+type C = (t: u8, a: u8, b: u8, c: u8, d: u8)
+data palette: *[3]C = [(0, 0, 0, 0, 0), (3, 10, 20, 30, 0), (5, 7, 0, 0, 0)]
+export func f(i: u32#3) -> u8 => palette[i].a
+export func g(p: *mut C, x: f64) { p.a = 1 }
+global h: f64 = 1.5
