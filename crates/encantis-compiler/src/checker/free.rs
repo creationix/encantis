@@ -1,7 +1,13 @@
 //! checker.ts lines 12704–15510: the free functions and constants after
 //! the class, in its order. See `checker/mod.rs` for the rules.
 //!
-//! A function with a body here is ported; the others are stubs.
+//! What TypeScript throws and catches here (a `TextDecoder` that refuses
+//! bytes that are no UTF-8) is an `Option` (`decoded`). `canonicalKey` throws
+//! for a type that is no value's: `key_of` panics with its message, and is
+//! only asked of types that have one (`has_own_type`).
+//!
+//! The tests at the end compare these functions with checker.ts's, through
+//! `free.oracle.txt` (see `crates/tools/checker-free-oracle.ts`).
 
 #![allow(dead_code, unused_variables, unused_imports, clippy::too_many_arguments)]
 
@@ -2882,7 +2888,7 @@ pub(crate) const NOT_CODE: &[&str] = &["span", "type", "signature", "pattern", "
 pub(crate) fn nested_decls_in(body: &AnyNode) -> Vec<P<FuncDecl>> {
     fn walk(node: &AnyNode, found: &mut Vec<P<FuncDecl>>) {
         if let AnyNode::FuncDecl(decl) = node {
-            if named(&decl.ident).is_none() || is_generic_decl(decl) {
+            if given_name(&decl.ident).is_none() || is_generic_decl(decl) {
                 return;
             }
             found.push(decl.clone());
@@ -2897,7 +2903,7 @@ pub(crate) fn nested_decls_in(body: &AnyNode) -> Vec<P<FuncDecl>> {
 }
 
 // A name that is one: TypeScript's `if (name)`, false for none and for ''
-fn named(name: &Option<Str>) -> Option<&Str> {
+fn given_name(name: &Option<Str>) -> Option<&Str> {
     name.as_ref().filter(|n| !n.is_empty())
 }
 
@@ -3033,7 +3039,7 @@ pub(crate) fn names_in_body(body: &FuncBody) -> BodyNames {
                 return;
             }
             AnyNode::Arg(a) => {
-                match (&a.value, named(&a.name)) {
+                match (&a.value, given_name(&a.name)) {
                     (None, Some(name)) => add(names, name, a.span.start),
                     (Some(value), _) => walk(&AnyNode::from(value), names),
                     (None, None) => {}
@@ -3122,7 +3128,7 @@ pub(crate) fn free_names_of(decl: &P<FuncDecl>) -> IndexMap<Str, Vec<Offset>> {
         fn lets(node: &AnyNode, found: &mut Vec<Str>) {
             match node {
                 AnyNode::FuncDecl(inner) => {
-                    found.extend(named(&inner.ident).cloned());
+                    found.extend(given_name(&inner.ident).cloned());
                     return;
                 }
                 AnyNode::TypeFuncDecl(_) => return,
@@ -3136,7 +3142,7 @@ pub(crate) fn free_names_of(decl: &P<FuncDecl>) -> IndexMap<Str, Vec<Offset>> {
         let mut found = Vec::new();
         for t in [&d.signature.input, &d.signature.output] {
             if let Type::Composite(t) = t {
-                found.extend(t.fields.iter().filter_map(|f| named(&f.ident).cloned()));
+                found.extend(t.fields.iter().filter_map(|f| given_name(&f.ident).cloned()));
             }
         }
         lets(&AnyNode::from(&d.body), &mut found);
@@ -3149,7 +3155,7 @@ pub(crate) fn free_names_of(decl: &P<FuncDecl>) -> IndexMap<Str, Vec<Offset>> {
                 return;
             }
             AnyNode::Arg(a) => {
-                match (&a.value, named(&a.name)) {
+                match (&a.value, given_name(&a.name)) {
                     (None, Some(name)) => use_name(free, name, bound, Some(a.span.start)),
                     (Some(value), _) => walk(&AnyNode::from(value), bound, free),
                     (None, None) => {}
@@ -3290,7 +3296,7 @@ pub(crate) fn own_names_of(signature: Option<&P<FuncSignature>>, body: &FrameBod
     fn walk(node: &AnyNode, block: Span, names: &mut Names, name_at: &mut dyn FnMut(&P<FuncDecl>) -> Offset) {
         match node {
             AnyNode::FuncDecl(d) => {
-                if let Some(ident) = named(&d.ident) {
+                if let Some(ident) = given_name(&d.ident) {
                     let at = name_at(d);
                     add(names, ident, at, block, Some(d));
                 }
@@ -3335,7 +3341,7 @@ pub(crate) fn own_names_of(signature: Option<&P<FuncSignature>>, body: &FrameBod
         for t in [&signature.input, &signature.output] {
             if let Type::Composite(t) = t {
                 for f in &t.fields {
-                    if let Some(ident) = named(&f.ident) {
+                    if let Some(ident) = given_name(&f.ident) {
                         if !f.comptime {
                             add(&mut names, ident, f.span.start, span, None);
                         }
@@ -3402,7 +3408,7 @@ pub(crate) fn exits_in(node: &AnyNode, known: &mut HashMap<NodeId, f64>) -> f64 
 pub(crate) fn grouped_expr(expr: &Expr) -> Option<Expr> {
     match expr {
         Expr::Group(e) => Some(e.expr.clone()),
-        Expr::Tuple(e) if e.elements.len() == 1 && named(&e.elements[0].name).is_none() => e.elements[0].value.clone(),
+        Expr::Tuple(e) if e.elements.len() == 1 && given_name(&e.elements[0].name).is_none() => e.elements[0].value.clone(),
         _ => None,
     }
 }
@@ -3805,7 +3811,7 @@ pub(crate) fn written_literal(expr: &Expr, type_of: &mut dyn FnMut(&Expr) -> Opt
     }
     fn args(args: &[P<Arg>], type_of: &mut dyn FnMut(&Expr) -> Option<Ty>) -> String {
         args.iter()
-            .map(|a| match named(&a.name) {
+            .map(|a| match given_name(&a.name) {
                 Some(name) => format!("{name}: {}", text(a.value.as_ref(), type_of)),
                 None => text(a.value.as_ref(), type_of),
             })
@@ -4228,4 +4234,847 @@ pub(crate) fn breaks_out(body: &FuncBody) -> bool {
     let mut found = false;
     visit_body(body, &mut found);
     found
+}
+
+// What these functions give for hand-built values, for free.oracle.ents and
+// for the examples, against what checker.ts gives for the same: the lines
+// `bun crates/tools/checker-free-oracle.ts` builds, section by section, of
+// which free.oracle.txt has the number and a hash. The lines here are built
+// the same, in the same order: change both together. To see where a section
+// differs, give the script a directory to write its lines to, run the tests
+// with ENCANTIS_FREE_DUMP set to another, and compare the two.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::{parse, ParseOptions};
+    use PrimitiveName::*;
+
+    trait Show {
+        fn show(&self) -> String;
+    }
+    macro_rules! show_as_text {
+        ($($t:ty),*) => { $(impl Show for $t { fn show(&self) -> String { self.to_string() } })* };
+    }
+    show_as_text!(str, String, bool, usize, u32, u64, i32, BigInt);
+    impl Show for Str {
+        fn show(&self) -> String {
+            self.to_string()
+        }
+    }
+    impl Show for f64 {
+        fn show(&self) -> String {
+            js_number(*self)
+        }
+    }
+    impl<T: Show + ?Sized> Show for &T {
+        fn show(&self) -> String {
+            (**self).show()
+        }
+    }
+    impl<T: Show> Show for Option<T> {
+        fn show(&self) -> String {
+            match self {
+                Some(v) => v.show(),
+                None => "null".to_string(),
+            }
+        }
+    }
+    impl<T: Show> Show for [T] {
+        fn show(&self) -> String {
+            format!("[{}]", self.iter().map(Show::show).collect::<Vec<_>>().join(","))
+        }
+    }
+    impl<T: Show> Show for Vec<T> {
+        fn show(&self) -> String {
+            self.as_slice().show()
+        }
+    }
+    impl<T: Show, const N: usize> Show for [T; N] {
+        fn show(&self) -> String {
+            self.as_slice().show()
+        }
+    }
+
+    macro_rules! out {
+        ($lines:expr, $($v:expr),+ $(,)?) => { $lines.push([$(Show::show(&$v)),+].join("\t")) };
+    }
+
+    type Sections = Vec<(String, Vec<String>)>;
+
+    fn hash(text: &str) -> String {
+        let mut h: u32 = 0x811c9dc5;
+        for unit in text.encode_utf16() {
+            h = (h ^ unit as u32).wrapping_mul(0x01000193);
+        }
+        format!("{h:08x}")
+    }
+
+    fn check(sections: Sections) {
+        let fixture: HashMap<&str, (&str, &str)> = include_str!("free.oracle.txt")
+            .lines()
+            .map(|line| {
+                let mut parts = line.split('\t');
+                (parts.next().unwrap(), (parts.next().unwrap(), parts.next().unwrap()))
+            })
+            .collect();
+        let dump = std::env::var("ENCANTIS_FREE_DUMP").ok();
+        let mut wrong = Vec::new();
+        for (name, lines) in &sections {
+            let text = lines.join("\n");
+            if let Some(dir) = &dump {
+                std::fs::create_dir_all(dir).unwrap();
+                std::fs::write(format!("{dir}/{}.txt", name.replace(['/', '#'], "_")), format!("{text}\n")).unwrap();
+            }
+            let got = (lines.len().to_string(), hash(&text));
+            match fixture.get(name.as_str()) {
+                Some((count, hash)) if *count == got.0 && *hash == got.1 => {}
+                expected => wrong.push(format!("{name}: {} lines, hash {}; the oracle has {expected:?}", got.0, got.1)),
+            }
+        }
+        assert!(wrong.is_empty(), "sections that differ from checker.ts:\n{}", wrong.join("\n"));
+    }
+
+    fn ty(t: &Ty) -> String {
+        type_to_string(t)
+    }
+    fn opt_ty(t: Option<Ty>) -> String {
+        t.map_or("null".to_string(), |t| type_to_string(&t))
+    }
+    fn big(n: i64) -> BigInt {
+        BigInt::from(n)
+    }
+    fn pow2(bits: u32) -> BigInt {
+        BigInt::one() << bits
+    }
+
+    #[test]
+    fn strings() {
+        let mut l = Vec::new();
+        for (t, v) in [(1, 0), (2, 0), (0, 1), (0, 3), (2, 1)] {
+            out!(l, "comptimeArgsText", comptime_args_text(t, v, "the"));
+        }
+        for s in ["Pt", "x", "", "Éa"] {
+            out!(l, "lowerFirst", lower_first(s));
+        }
+        for (s, n) in [
+            ("abc", 10),
+            ("hello world foo", 8),
+            ("a\\u{1F600}bcdefgh", 8),
+            ("ab\\n\\x41\\\"cdefgh", 9),
+            ("😀😀😀😀😀", 7),
+            ("abcdef", 3),
+            ("abcdef", 2),
+            ("\\u{zz}\\x4\\", 6),
+        ] {
+            out!(l, "shortened", shortened(s, n));
+        }
+        let long_key = format!("({}é😀)", "x:i32,".repeat(40));
+        out!(l, "instanceName", instance_name("max", "u32", None, &mut |_| false));
+        out!(l, "instanceName", instance_name("max", "u32", Some("main"), &mut |_| false));
+        out!(l, "instanceName", instance_name("max", &long_key, None, &mut |_| false));
+        out!(l, "instanceName", instance_name("max", &long_key, Some("lib~2"), &mut |name| !name.contains("~3>")));
+        out!(l, "keyedName", keyed_name("hash:", "''u8", "", &mut |_| false));
+        for s in ["hash:''u8", "%env-log", "f", "%a:b", ""] {
+            out!(l, "declaredName", declared_name(s));
+        }
+        for s in ["./lib", "lib", "./sub/../lib.ents", "../x", "/abs/y.ents", "./a/", "./", "..", "a/../..", "", "/", "//a//b/./c/.."] {
+            out!(l, "spelledAlike", spelled_alike(s));
+        }
+        for s in ["log", "env-log", "Log", "a_b9", "9a", "aé", "a.b", "", "a b", "aǅ", "a١", "aʰ"] {
+            out!(l, "isCallableName", is_callable_name(s));
+        }
+        for (a, b) in [("kitten", "sitting"), ("", "abc"), ("abc", ""), ("flaw", "lawn"), ("a", "a"), ("😀a", "a")] {
+            out!(l, "editDistance", edit_distance(a, b));
+        }
+        for n in [big(-1), big(0), big(4294967295), big(4294967296)] {
+            out!(l, "lengthProblem", length_problem(&n));
+        }
+        for (name, n) in [("u8", big(0)), ("u8", big(256)), ("u8", big(257)), ("u32", big(1)), ("u64", pow2(64) + big(1))] {
+            out!(l, "boundProblem", bound_problem(name, &n));
+        }
+        for s in ["unknown 'x' — did you mean 'k'?", "no hint", "a — did you mean 'k' b — did you mean 'z'? c", " — did you mean ''?"] {
+            out!(l, "withoutHint", without_hint(s));
+        }
+        for s in ["Element", "Canvas", "apple", "Umbrella", ""] {
+            out!(l, "article", article(s));
+        }
+        for s in ["plain", "a\"b\\c", "tab\there\nnl\r'", "\u{1}\u{7f}\u{9f}\u{a0}é😀"] {
+            out!(l, "spellString", spell_string(s));
+        }
+        out!(l, "spellCodepoints", spell_codepoints(&[39, 97, 34, 92, 10], '\''));
+        out!(l, "notAString", not_a_string(&[111, 107, 34]));
+        let byte_lists: [&[u8]; 8] = [&[0x61], &[0xc3, 0xa9], &[0xff], &[0x61, 0x62], &[0xef, 0xbb, 0xbf, 0x61], &[], &[0xf0, 0x9f, 0x98, 0x80], &[0x27]];
+        for bytes in byte_lists {
+            out!(l, "notACharacter", not_a_character(bytes), one_character(bytes));
+        }
+        let bigs = [
+            big(0),
+            big(1),
+            big(-1),
+            big(16777217),
+            pow2(53) + big(1),
+            pow2(60) + pow2(36),
+            pow2(60) + pow2(36) + big(1),
+            pow2(24) + big(1),
+            pow2(25) + big(3),
+            -(pow2(70) + big(12345)),
+            pow2(200) - big(1),
+        ];
+        for n in bigs {
+            out!(l, "nearestF32", nearest_f32(&n));
+        }
+        for list in [vec![], vec!["x"], vec!["x", "y"], vec!["x", "y", "z"]] {
+            let list: Vec<Str> = list.into_iter().map(Str::from).collect();
+            out!(l, "spoken", spoken(&list, "and"), spoken(&list, "or"));
+        }
+        out!(l, "tooLarge", too_large("Big"));
+        out!(l, "arrayTooLarge", array_too_large(&array(primitive(U8, None), Some(vec![ArraySize::Fixed(5.0)])), 2f64.powi(33)));
+        out!(l, "isUnsignedName", is_unsigned_name("u8"), is_unsigned_name("i8"));
+        check(vec![("strings".to_string(), l)]);
+    }
+
+    // The types of the oracle's TYPES, with those it names
+    struct Types {
+        all: Vec<Ty>,
+        fns: Vec<Ty>,
+        u8: Ty,
+        pt: Ty,
+        named_pt: Ty,
+        pu8: Ty,
+        ci5: Ty,
+        fwd: Ty,
+    }
+
+    fn types() -> Types {
+        let p = |name: PrimitiveName| primitive(name, None);
+        let (u8, i8, i32, u32, i64, u64, u128, f32, f64, bool) = (p(U8), p(I8), p(I32), p(U32), p(I64), p(U64), p(U128), p(F32), p(F64), p(Bool));
+        let f = |name: &str, t: &Ty| field(Some(name), t.clone());
+        let g = |t: &Ty| field(None, t.clone());
+        let fixed = |sizes: &[f64]| Some(sizes.iter().map(|n| ArraySize::Fixed(*n)).collect::<Vec<_>>());
+        let pt = tuple(vec![f("x", &i32), f("y", &f64)]);
+        let named_pt = named("Pt", pt.clone());
+        let ci5 = comptime_int(big(5), false);
+        let cf15 = comptime_float(1.5);
+        let pu8 = pointer(u8.clone(), false, false, false);
+        let en = enum_type(vec![variant("Red", None), variant("Rgb", Some(vec![f("r", &u8), f("g", &u8), f("b", &u8)])), variant("Num", Some(vec![g(&f64)]))], Some("Color"));
+        let fwd = forward_ref("Later");
+        let canvas = host_ref("Canvas", false);
+        let rec = recovery();
+        let acc = named("Acc", tuple(vec![f("sum", &f64), f("n", &u32)]));
+        let fns = vec![
+            func(vec![f("a", &i32), f("b", &i32)], vec![g(&bool)]),
+            func(vec![g(&f64)], vec![f("sum", &f64), f("n", &u32)]),
+            func(vec![g(&f64)], vec![g(&acc)]),
+            func(vec![f("p", &named_pt), g(&slice(u8.clone(), false, false))], vec![]),
+            func(vec![g(&i32), g(&i32)], vec![f("ok", &bool)]),
+        ];
+        let all = vec![
+            u8.clone(),
+            i8,
+            i32.clone(),
+            u32.clone(),
+            i64,
+            u64,
+            u128,
+            f32.clone(),
+            f64.clone(),
+            bool.clone(),
+            primitive(U32, Some(12.0)),
+            pt.clone(),
+            named_pt.clone(),
+            named("Idx", u32.clone()),
+            tuple(vec![g(&u8), g(&bool)]),
+            ci5.clone(),
+            comptime_int(big(-3), false),
+            comptime_int(big(0), false),
+            comptime_int(big(-2147483648), false),
+            comptime_int(big(2147483648), false),
+            cf15.clone(),
+            tuple(vec![f("y", &ci5), f("x", &u8)]),
+            tuple(vec![g(&ci5), g(&cf15)]),
+            tuple(vec![f("y", &f64), f("x", &i32)]),
+            pu8.clone(),
+            pointer(named_pt.clone(), false, true, false),
+            pointer(named_pt.clone(), false, false, true),
+            pointer(pt.clone(), false, false, false),
+            pointer(u8.clone(), true, false, false),
+            slice(u8.clone(), false, false),
+            slice(u8.clone(), true, false),
+            slice(u8.clone(), false, true),
+            slice(named_pt.clone(), false, false),
+            array(u8.clone(), fixed(&[4.0])),
+            array(f32, fixed(&[3.0, 4.0])),
+            array(u8.clone(), Some(vec![ArraySize::Null])),
+            array(u8.clone(), Some(vec![ArraySize::Fixed(4.0), ArraySize::Prefix])),
+            many_pointer(u8.clone(), false),
+            ptr_array(u8.clone(), 4.0),
+            pointer(array(u8.clone(), fixed(&[5.0])), false, true, false),
+            array(slice(u8.clone(), false, false), fixed(&[2.0])),
+            comptime_array_literal(ci5.clone(), 3.0),
+            comptime_list(vec![ci5.clone(), cf15.clone()]),
+            comptime_array_literal(u8.clone(), 3.0),
+            canvas.clone(),
+            host_ref("Canvas", true),
+            host_ref("Element", false),
+            tuple(vec![f("c", &canvas), f("n", &u32)]),
+            en.clone(),
+            named("Color", en),
+            fwd.clone(),
+            fns[0].clone(),
+            fns[1].clone(),
+            rec.clone(),
+            pointer(rec.clone(), false, false, false),
+            slice(rec.clone(), false, false),
+            tuple(vec![g(&rec), g(&ci5)]),
+            named("P8", pu8.clone()),
+            named("Bad", rec.clone()),
+            array(rec.clone(), fixed(&[2.0])),
+            pointer(array(rec, fixed(&[2.0])), false, false, false),
+            pointer(array(array(array(i32.clone(), fixed(&[2.0])), fixed(&[2.0])), fixed(&[2.0])), false, false, false),
+            pointer(array(array(u8.clone(), fixed(&[4.0])), fixed(&[3.0])), false, true, false),
+            slice(array(u8.clone(), fixed(&[4.0])), false, false),
+            void(),
+            tuple(vec![]),
+            tuple(vec![f("name", &ptr_array(u8.clone(), 3.0)), f("n", &u32)]),
+            tuple(vec![f("name", &ptr_array(u8.clone(), 5.0)), f("n", &u32)]),
+            tuple(vec![f("n", &u32), f("name", &pointer(array(u8.clone(), fixed(&[7.0])), false, true, false))]),
+            tuple(vec![f("a", &tuple(vec![g(&primitive(U32, Some(12.0))), g(&named_pt)])), f("b", &named("Idx", primitive(U8, Some(16.0))))]),
+        ];
+        Types { all, fns, u8, pt, named_pt, pu8, ci5, fwd }
+    }
+
+    const OPS: [&str; 8] = ["+", "%", "&", "<<", "+|", "==", "/", "<"];
+
+    #[test]
+    fn types_alone() {
+        let t = types();
+        let mut l = Vec::new();
+        let ident = Expr::Ident(Rc::new(IdentExpr { id: fresh_id(), span: Span { start: 0, end: 1 }, name: Str::from("x") }));
+        let refs = [t.fwd.clone(), t.pt.clone(), t.u8.clone()];
+        for (i, t) in t.all.iter().enumerate() {
+            out!(l, i, ty(t), t.kind());
+            out!(l, i, "hasNoLength", has_no_length(t));
+            out!(l, i, "hasMember", ["x", "ptr", "len", "wid", "n"].map(|n| has_member(t, n)));
+            out!(l, i, "unresolved", unresolved(t), unresolved_kind(t), holds_refused(t), points_to_refused(t));
+            out!(l, i, "constants", only_constants(t), has_own_type(t), is_unit(t), is_comptime_number(t), is_scalar(t), holds_constant(t));
+            out!(l, i, "plain", ty(&plain(t)), Rc::ptr_eq(&plain(t), t));
+            out!(l, i, "withoutRanges", ty(&without_ranges(t)), Rc::ptr_eq(&without_ranges(t), t));
+            out!(l, i, "stripMax", ty(&strip_max(t)), Rc::ptr_eq(&strip_max(t), t));
+            let mut names = Vec::new();
+            type_names_in(t, &mut names);
+            out!(l, i, "typeNamesIn", names);
+            out!(l, i, "unresolvedName", unresolved_name(t, &[]), unresolved_name(t, &[Str::from("Later")]));
+            out!(l, i, "containsByValue", contains_by_value(t, &refs, &mut TySet::new()));
+            out!(l, i, "isF32", is_f32(Some(t)), is_f32(None));
+            out!(l, i, "arrayBytes", if t.as_array().is_some() { array_bytes(t).show() } else { "none".to_string() });
+            out!(l, i, "nullQuestion", null_question(t));
+            out!(l, i, "noDefault", no_default(t));
+            out!(l, i, "noConstant", no_constant(t));
+            out!(l, i, "operandProblem", OPS.map(|op| operand_problem(op, t)));
+            out!(l, i, "shiftWidth", shift_width(Some(t)), shift_width(None), holds_address(Some(t)), holds_address(None));
+            out!(l, i, "countedElement", opt_ty(counted_element(t)));
+            out!(l, i, "unsignedLimit", unsigned_limit(t));
+            out!(l, i, "holdsSlice", holds_slice(t, &mut TySet::new()), wants_address(t));
+            out!(l, i, "magnitude", magnitude(t));
+            let values = [big(-129), big(255), big(256), pow2(31), pow2(32), -pow2(31) - big(1), pow2(127), pow2(128)];
+            out!(l, i, "hasBitsFor", values.map(|v| has_bits_for(t, &v)));
+            out!(l, i, "rowsAdvice", rows_advice(t));
+            out!(l, i, "zeroRows", zero_rows(t, "row"), zero_rows(t, "t"), zero_rows(t, "cells"), zero_rows(t, "row2"));
+            match &**t {
+                ResolvedType::Primitive(_) => out!(l, i, "representation", representation(t)),
+                ResolvedType::ComptimeInt(_) => out!(l, i, "addressType", ty(&address_type(t))),
+                ResolvedType::Host(_) => out!(l, i, "host", none_is_written(t), never_null(t)),
+                ResolvedType::Enum(e) => out!(l, i, "enum", enum_as_value("Color", t), e.variants.iter().map(variant_form).collect::<Vec<_>>()),
+                _ => {}
+            }
+            out!(l, i, "settles", settles(&ident, t));
+        }
+        check(vec![("types".to_string(), l)]);
+    }
+
+    #[test]
+    fn types_in_pairs() {
+        let t = types();
+        let mut l = Vec::new();
+        for (i, a) in t.all.iter().enumerate() {
+            for (j, b) in t.all.iter().enumerate() {
+                out!(l, i, j, "byFieldNames", ty(&by_field_names(a, b)));
+                out!(l, i, j, "literalsAs", ty(&literals_as(a, b)));
+                out!(l, i, j, "fillRefused", ty(&fill_refused(a, b)));
+                out!(l, i, j, "noOperator", no_operator("==", a, b), no_operator("+", a, b));
+                out!(l, i, j, "unresolvedOptional", unresolved_optional(a, b));
+                out!(l, i, j, "castProblem", cast_problem(a, b));
+                out!(l, i, j, "sameRepresentation", same_representation(a, b), const_of(a, b), stands_in_for(a, b));
+                out!(l, i, j, "reordered", reordered(a, b, "Pt"));
+            }
+        }
+        check(vec![("pairs".to_string(), l)]);
+    }
+
+    #[test]
+    fn types_in_lists() {
+        let t = types();
+        let mut l = Vec::new();
+        for (i, a) in t.fns.iter().enumerate() {
+            out!(l, i, "signatureText", signature_text(a), params_key(a), params_text(a));
+            for (j, b) in t.fns.iter().enumerate() {
+                out!(l, i, j, "sameSignature", same_signature(a, b));
+            }
+        }
+        let lists: [&[usize]; 16] = [
+            &[15, 16],
+            &[15, 20],
+            &[22, 22],
+            &[21, 22],
+            &[41, 41],
+            &[41, 43],
+            &[15, 2],
+            &[16, 17, 18, 19],
+            &[19, 18],
+            &[20, 15],
+            &[64, 65],
+            &[64, 66],
+            &[64, 65, 66],
+            &[64, 11],
+            &[11, 12],
+            &[64, 64],
+        ];
+        for (i, list) in lists.iter().enumerate() {
+            let list: Vec<Ty> = list.iter().map(|k| t.all[*k].clone()).collect();
+            let shape = refused_shape(&list);
+            out!(l, i, "refusedShape", opt_ty(shape.clone()), shape.is_some_and(|s| is_recovery(&s)));
+            out!(l, i, "standIn", ty(&stand_in(&list)));
+            out!(l, i, "arraysOfOtherLengthsAsSlices", arrays_of_other_lengths_as_slices(&list).iter().map(ty).collect::<Vec<_>>());
+        }
+        check(vec![("lists".to_string(), l)]);
+    }
+
+    fn value(v: Option<ComptimeValue>) -> String {
+        match v {
+            None => "null".to_string(),
+            Some(ComptimeValue::Int { value }) => format!("int:{value}:null"),
+            Some(ComptimeValue::Float { value, f32 }) => format!("float:{}:{}", js_number(value), f32.show()),
+            Some(ComptimeValue::Bool { value }) => format!("bool:{value}:null"),
+            Some(ComptimeValue::DataPtr { id }) => format!("data_ptr:{id}:null"),
+            Some(other) => other.kind().to_string(),
+        }
+    }
+
+    #[test]
+    fn constants() {
+        let t = types();
+        let int = |value: BigInt| ComptimeValue::Int { value };
+        let float = |value: f64| ComptimeValue::Float { value, f32: None };
+        let mut values = vec![int(big(0)), int(big(5)), int(big(-3)), int(big(300)), int(big(-129)), int(pow2(40)), int(pow2(70) + big(7)), int(-pow2(63) - big(1)), int(big(16777217))];
+        values.extend([1.5, -2.7, 3e10, 1e30, -0.5, 255.9, -129.2, 4294967296.0, f64::NAN, 0.1].map(float));
+        values.push(ComptimeValue::Float { value: 0.1, f32: Some(0.10000000149011612) });
+        values.push(ComptimeValue::Bool { value: true });
+        values.push(ComptimeValue::Bool { value: false });
+        values.push(ComptimeValue::DataPtr { id: 12 });
+        let mut l = Vec::new();
+        for (i, v) in values.iter().enumerate() {
+            for j in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 24, 44] {
+                out!(l, i, j, value(Some(constant_in(v, &t.all[j]))), value(cast_constant(v, &t.all[j])));
+            }
+        }
+        check(vec![("constants".to_string(), l)]);
+    }
+
+    #[test]
+    fn symbols() {
+        let t = types();
+        let u8 = &t.u8;
+        let one = ComptimeValue::Int { value: big(1) };
+        let alias = Rc::new(Symbol::Func(FuncSym { alias: Some(Str::from("lt")), ..FuncSym::new(t.fns[0].clone(), false) }));
+        let symbols = [
+            Symbol::new_param(u8.clone()),
+            Symbol::new_return(u8.clone()),
+            Symbol::new_global(u8.clone(), false),
+            Symbol::new_local(u8.clone(), None),
+            Symbol::new_local(u8.clone(), Some(BindingKind::Loop)),
+            Symbol::new_local(u8.clone(), Some(BindingKind::IfLet)),
+            Symbol::new_local(u8.clone(), Some(BindingKind::Match)),
+            Symbol::new_def(u8.clone(), one.clone(), false),
+            Symbol::new_def(u8.clone(), one, true),
+            Symbol::new_def(t.pu8.clone(), ComptimeValue::DataPtr { id: 3 }, false),
+            Symbol::new_func(t.fns[0].clone(), false),
+            alias,
+            Symbol::new_type(u8.clone(), false),
+            Symbol::new_variant(t.all[48].clone(), 1),
+        ];
+        let mut l = Vec::new();
+        for sym in &symbols {
+            out!(l, sym.kind(), taken_name(sym), not_a_variable(sym), is_variable(sym), opt_ty(type_of_symbol(Some(sym))));
+        }
+        out!(l, opt_ty(type_of_symbol(None)));
+        let captured: Vec<Var> = ["a", "b", "c"].iter().enumerate().map(|(i, name)| CapturedVar::new(i as u32 + 1, name, u8.clone())).collect();
+        let given = |name: &str, sets: Option<CaptureSets>| ComptimeValue::Func { name: Str::from(name), ty: t.fns[0].clone(), inline: false, sets: sets.map(Rc::new), shown: None };
+        let hidden = hidden_captures(&[
+            ComptimeValue::Type { ty: u8.clone() },
+            given("f", Some(CaptureSets { captures: vec![captured[0].clone(), captured[1].clone()], writes: vec![captured[1].clone()] })),
+            given("g", None),
+            given("h", Some(CaptureSets { captures: vec![captured[2].clone(), captured[0].clone()], writes: vec![captured[0].clone(), captured[2].clone()] })),
+        ]);
+        out!(l, "hiddenCaptures", hidden.captures.iter().map(|v| v.name.clone()).collect::<Vec<_>>(), hidden.writes.iter().map(|v| v.name.clone()).collect::<Vec<_>>());
+        let five = value_literal("n", &big(5));
+        let LiteralValue::Int { value, radix } = &five.value else { panic!("valueLiteral: not an integer") };
+        out!(l, "valueLiteral", "LiteralExpr", value, *radix as u32, five.param, five.span.start, five.span.end);
+        check(vec![("symbols".to_string(), l)]);
+    }
+
+    fn kind_of(e: Option<&Expr>) -> &'static str {
+        e.map_or("null", Expr::kind)
+    }
+    fn type_text_of(t: Option<Type>) -> String {
+        t.map_or("null".to_string(), |t| type_text(&t))
+    }
+    fn name_at(d: &P<FuncDecl>) -> Offset {
+        d.ident_span.map_or(d.span.start, |s| s.start)
+    }
+    fn own_names(own: &IndexMap<Str, Vec<OwnName>>) -> Vec<String> {
+        own.iter()
+            .map(|(k, v)| {
+                let places: Vec<String> = v.iter().map(|o| format!("{}/{}/{}-{}", o.at, o.func.as_ref().map_or("-".to_string(), |f| f.ident.show()), o.block.start, o.block.end)).collect();
+                format!("{k}={}", places.join("+"))
+            })
+            .collect()
+    }
+    fn offsets(names: &IndexMap<Str, Vec<Offset>>) -> Vec<String> {
+        names.iter().map(|(k, v)| format!("{k}={}", v.show())).collect()
+    }
+    // Every node under these, parents first
+    fn nodes(under: &AnyNode) -> Vec<AnyNode> {
+        let mut found = Vec::new();
+        under.walk(&mut |n| {
+            if !matches!(n, AnyNode::List(_)) {
+                found.push(n.clone());
+            }
+            true
+        });
+        found
+    }
+
+    fn read(n: &AnyNode, skip: Option<&mut dyn FnMut(&AnyNode) -> bool>) -> Vec<Str> {
+        let mut found = Vec::new();
+        unknown_names(n, &mut found, skip);
+        found.iter().map(|i| i.name.clone()).collect()
+    }
+
+    fn from_source(name: &str, text: &str, every: usize, sections: &mut Sections) {
+        let t = types();
+        let module = parse(text, &ParseOptions::default()).module.unwrap_or_else(|| panic!("{name} does not parse"));
+        let all = nodes(&AnyNode::list(&module.decls));
+        let none = Exhaustive::new();
+
+        let mut l = Vec::new();
+        for n in &all {
+            if let Some(ty) = n.as_type() {
+                out!(l, n.kind(), type_text(&ty), shown_type_text(&ty));
+            }
+        }
+        sections.push((format!("{name}#types"), l));
+
+        let mut l = Vec::new();
+        let places: HashMap<NodeId, String> = all.iter().filter_map(|n| n.as_expr()).map(|e| (e.id(), format!("{}@{}", e.kind(), e.span().start))).collect();
+        for n in &all {
+            let Some(e) = n.as_expr() else { continue };
+            let count = literal_count(&e, &mut |c| match c {
+                Expr::Literal(c) => match &c.value {
+                    LiteralValue::Int { value, .. } => Some(ComptimeValue::Int { value: value.clone() }),
+                    _ => None,
+                },
+                _ => None,
+            });
+            let mut annotations = Vec::new();
+            annotations_in(n, &mut annotations);
+            out!(
+                l,
+                e.kind(),
+                e.span().start,
+                expr_text(&e),
+                cast_text(&e),
+                length_text(&e),
+                literal_text(&e),
+                is_number_literal(&e),
+                named_literal(&e),
+                gives_named_literal(&e),
+                is_array_literal(&e),
+                written_literal(&e, &mut |_| None),
+                written_literal(&e, &mut |_| Some(t.u8.clone())),
+                type_text_of(type_of_arg(&e, None, None)),
+                type_text_of(type_of_arg(&e, None, Some(&mut |v: &str| v == "Rgb" || v == "Red"))),
+                writes_rows(&e),
+                quoted_codepoints(&e),
+                string_bytes(&e).map(|bytes| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+                ungrouped(&e).kind(),
+                addressed_literal(&e).kind(),
+                kind_of(grouped_expr(&e).as_ref()),
+                count,
+                kind_of(cast_operand(&e).as_ref()),
+                expr_terminates(&e, &none),
+                written_mut(&e),
+                laid_out_literal(&e, &comptime_list(vec![t.ci5.clone()]), &t.pu8),
+                read(n, None),
+                read(n, Some(&mut |s: &AnyNode| matches!(s, AnyNode::CallExpr(_)))),
+                annotations.len(),
+                holds_node(n, &mut |s| matches!(s, AnyNode::CallExpr(_))),
+            );
+            let mut parts = IndexSet::new();
+            literal_parts(&e, &mut parts);
+            out!(l, "parts", parts.iter().map(|id| places[id].clone()).collect::<Vec<_>>());
+        }
+        // Last of the expressions: it marks them
+        for n in &all {
+            let Some(e) = n.as_expr() else { continue };
+            mark_mut(&e);
+            let marked = match &e {
+                Expr::Literal(e) => e.mutable.get(),
+                Expr::Array(e) => e.mutable.get(),
+                Expr::Repeat(e) => e.mutable.get(),
+                Expr::Tuple(e) => e.mutable.get(),
+                _ => false,
+            };
+            out!(l, "markMut", marked, written_mut(&e));
+        }
+        sections.push((format!("{name}#exprs"), l));
+
+        let mut l = Vec::new();
+        let roots = [
+            t.pt.clone(),
+            t.named_pt.clone(),
+            slice(t.u8.clone(), false, false),
+            array(t.u8.clone(), Some(vec![ArraySize::Fixed(4.0)])),
+            t.pu8.clone(),
+            tuple(vec![field(Some("s"), slice(t.u8.clone(), false, false)), field(Some("a"), array(t.named_pt.clone(), Some(vec![ArraySize::Fixed(2.0)])))]),
+        ];
+        let nested_in_module = nested_decls_in(&AnyNode::list(&module.decls)).len();
+        for n in &all {
+            match n {
+                AnyNode::FuncDecl(d) => {
+                    let body = AnyNode::from(&d.body);
+                    let arm = ArmBody::Body(d.body.clone());
+                    out!(l, "func", d.ident, is_generic_decl(d), is_generic_signature(&d.signature), generic_params(d).len(), [0, 1, 2, 3, 4, 5, 6].map(|k| receiver_slot(d, k)));
+                    out!(l, "localNames", local_names(d).iter().cloned().collect::<Vec<_>>());
+                    let NamesIn { names, locals } = names_in(d);
+                    out!(
+                        l,
+                        "namesIn",
+                        names.iter().map(|u| format!("{}@{}{}", u.name, u.offset, if u.called { "!" } else { "" })).collect::<Vec<_>>(),
+                        locals.iter().cloned().collect::<Vec<_>>()
+                    );
+                    out!(l, "freeNamesOf", offsets(&free_names_of(d)));
+                    let own = own_names_of(Some(&d.signature), &FrameBody::Body(d.body.clone()), d.span, &mut name_at);
+                    out!(l, "ownNamesOf", own_names(&own));
+                    for (k, v) in &own {
+                        out!(l, "firstOwnBefore", k, [0, v[0].at, v[0].at + 1, 1_000_000_000].map(|a| first_own_before(v, a).map(|o| o.at)));
+                    }
+                    let names = names_in_body(&d.body);
+                    out!(l, "namesInBody", offsets(&names.values), names.methods.iter().cloned().collect::<Vec<_>>());
+                    out!(l, "targets", names.targets.iter().map(|t| format!("{}/{}", t.root, t.target.as_ref().map_or("null", LValue::kind))).collect::<Vec<_>>());
+                    out!(l, "nestedDeclsIn", nested_decls_in(&body).iter().map(|x| x.ident.show()).collect::<Vec<_>>(), nested_in_module);
+                    out!(l, "exitsIn", exits_in(n, &mut HashMap::new()), exits_in(&body, &mut HashMap::new()));
+                    let ends = match &d.body {
+                        FuncBody::Block(b) => block_terminates(&b.stmts, &none).to_string(),
+                        FuncBody::Arrow(_) => "arrow".to_string(),
+                    };
+                    out!(
+                        l,
+                        "ends",
+                        ends,
+                        body_terminates(&arm, &none),
+                        body_exits(&arm, &none),
+                        breaks_out(&d.body),
+                        always_exits(&d.body),
+                        body_gives_named_literal(&d.body),
+                        kind_of(body_value(&arm).as_ref())
+                    );
+                    let mut lengths = Vec::new();
+                    signature_lengths(&AnyNode::from(&d.signature), &mut lengths);
+                    out!(l, "signatureLengths", lengths.iter().map(length_text).collect::<Vec<_>>());
+                    let mut uses = Vec::new();
+                    type_uses(n, &mut uses);
+                    let mut outside = Vec::new();
+                    applications_outside(n, &HashSet::new(), &mut outside);
+                    out!(l, "typeUses", uses.iter().map(|u| format!("{}:{}", u.kind(), u.name())).collect::<Vec<_>>(), type_applications(n).len(), outside.len());
+                    let mut fields = IndexSet::new();
+                    field_names(n, &mut fields);
+                    out!(l, "fieldNames", fields.iter().cloned().collect::<Vec<_>>());
+                    let mut marks = Vec::new();
+                    literal_marks(&body, &mut |_| false, &mut marks);
+                    out!(l, "literalMarks", marks.iter().map(|(e, m)| format!("{}:{}:{}", e.kind(), m.mutable, m.data_id.show())).collect::<Vec<_>>());
+                    let mut marks = Vec::new();
+                    literal_marks(&body, &mut |c| matches!(c.callee, Expr::Ident(_)), &mut marks);
+                    out!(l, "literalMarks", marks.len());
+                    let fields = generic_params(d);
+                    if is_generic_decl(d) && fields.iter().all(|x| !x.comptime || !matches!(x.ty, Type::Func(_))) {
+                        // An instance: u8 for each type parameter, 3 for each value parameter
+                        let comptime: Vec<P<Field>> = fields.iter().filter(|x| x.comptime).cloned().collect();
+                        let values: Vec<ComptimeValue> =
+                            comptime.iter().map(|x| if matches!(x.ty, Type::TypeType(_)) { ComptimeValue::Type { ty: t.u8.clone() } } else { ComptimeValue::Int { value: big(3) } }).collect();
+                        for signature_only in [false, true] {
+                            let copy = bind_types(d, &comptime, &values, 1000, signature_only);
+                            out!(l, "bindTypes", type_text(&copy.signature.input), type_text(&copy.signature.output), copy.signature.span.start, copy.body.span().start);
+                            let copies = instance_nodes(d, &copy);
+                            let pairs: Vec<String> = nodes(n)
+                                .iter()
+                                .filter(|o| o.as_expr().is_some() || o.as_type().is_some() || matches!(o, AnyNode::Field(_)))
+                                .map(|o| format!("{}>{}", o.kind(), o.id().and_then(|id| copies.get(&id)).map_or("null", AnyNode::kind)))
+                                .collect();
+                            out!(l, "instanceNodes", pairs);
+                        }
+                    }
+                    let type_params: Vec<Str> = fields.iter().filter(|x| x.comptime).map(|x| x.ident.clone().unwrap()).collect();
+                    let mut type_func = |applied: &P<TypeApply>| {
+                        module.decls.iter().find_map(|x| match x {
+                            Declaration::TypeFunc(x) if x.ident == applied.name => Some(x.body.clone()),
+                            _ => None,
+                        })
+                    };
+                    let decided: IndexMap<Str, Ty> = [(Str::from("T"), t.u8.clone()), (Str::from("n"), t.ci5.clone())].into_iter().collect();
+                    for field in &fields {
+                        if field.comptime {
+                            continue;
+                        }
+                        for expanded in [false, true] {
+                            macro_rules! expand {
+                                () => {
+                                    if expanded {
+                                        Some(&mut type_func as &mut ExpandTypeApply<'_>)
+                                    } else {
+                                        None
+                                    }
+                                };
+                            }
+                            out!(
+                                l,
+                                "mentionsUnbound",
+                                field.ident,
+                                mentions_unbound(&field.ty, &type_params, &IndexMap::new(), expand!(), &[]),
+                                mentions_unbound(&field.ty, &type_params, &decided, expand!(), &[])
+                            );
+                            let uses: Vec<String> = length_uses(&field.ty, "n", expand!(), None, &[])
+                                .iter()
+                                .map(|u| {
+                                    format!(
+                                        "{}/{}/{}",
+                                        u.alone,
+                                        u.length.as_ref().map_or("null".to_string(), length_text),
+                                        u.applied.as_ref().map_or("null".to_string(), |a| type_text(&Type::Apply(a.clone())))
+                                    )
+                                })
+                                .collect();
+                            out!(l, "lengthUses", uses);
+                            for (i, actual) in t.all.iter().enumerate() {
+                                for by_value in [true, false] {
+                                    let mut bound = IndexMap::new();
+                                    match_type(&field.ty, actual, &type_params, &mut bound, by_value, expand!(), &[]);
+                                    if !bound.is_empty() {
+                                        out!(l, "matchType", field.ident, i, by_value, bound.iter().map(|(k, v)| format!("{k}={}", ty(v))).collect::<Vec<_>>());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                AnyNode::TypeFuncDecl(d) => out!(l, "typeFuncForm", type_func_form(d)),
+                AnyNode::TestDecl(d) => {
+                    let own = own_names_of(None, &FrameBody::Items(d.children.clone().into()), d.span, &mut name_at);
+                    out!(l, "test", d.name, own_names(&own));
+                }
+                AnyNode::AssignmentStmt(st) => out!(l, "assign", target_root(&st.target).map(|r| r.name.clone()), roots.clone().map(|r| assigns_its_root(&st.target, &r))),
+                AnyNode::LetStmt(_) | AnyNode::SetStmt(_) | AnyNode::GlobalDecl(_) => {
+                    let pattern = match n {
+                        AnyNode::LetStmt(st) => &st.pattern,
+                        AnyNode::SetStmt(st) => &st.pattern,
+                        AnyNode::GlobalDecl(st) => &st.pattern,
+                        _ => unreachable!(),
+                    };
+                    let mut found = Vec::new();
+                    set_pattern_names(pattern, &mut found);
+                    out!(l, "setPatternNames", found.iter().map(|x| format!("{}@{}", x.name, x.at)).collect::<Vec<_>>());
+                }
+                AnyNode::Block(_) | AnyNode::ArrowBody(_) => out!(l, "codeEntries", code_entries(n).iter().map(AnyNode::kind).collect::<Vec<_>>()),
+                _ => {}
+            }
+        }
+        sections.push((format!("{name}#decls"), l));
+
+        let mut l = Vec::new();
+        for n in &all {
+            match n {
+                AnyNode::MatchPattern(pattern) => {
+                    let mut said: Vec<String> = Vec::new();
+                    let kind = if n.kind() == "tuple" { BindingKind::IfLet } else { BindingKind::Match };
+                    let mut clashes: IndexSet<Str> = [Str::from("b")].into_iter().collect();
+                    let twice = bound_twice(pattern, kind, &mut clashes, &mut |m| said.push(m.to_string()), &mut |a| format!(" (at {a})"));
+                    let bindings: Vec<Binding> = pattern_bindings(pattern, 7).into_iter().map(|b| Binding { name: b.name, ty: t.u8.clone(), at: b.at }).collect();
+                    out!(
+                        l,
+                        n.kind(),
+                        pattern_text(pattern),
+                        pattern_bindings(pattern, 7).iter().map(|b| format!("{}@{}", b.name, b.at)).collect::<Vec<_>>(),
+                        if n.kind() == "constructor" { struct_pattern_hint(pattern) } else { "-".to_string() },
+                        twice,
+                        said,
+                        once_each(&bindings, &twice).iter().map(|b| format!("{}:{}", b.name, if is_recovery(&b.ty) { "refused".to_string() } else { ty(&b.ty) })).collect::<Vec<_>>(),
+                    );
+                }
+                AnyNode::ForBinding(binding) => out!(l, "forNames", for_names(binding).iter().map(|x| format!("{}@{}/{}", x.name, x.offset, x.index)).collect::<Vec<_>>()),
+                AnyNode::TuplePattern(pattern) => {
+                    for e in &pattern.elements {
+                        if matches!(e.kind(), PatternElementKind::Named { .. }) {
+                            out!(l, "namedPartAt", named_part_at(e));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        sections.push((format!("{name}#patterns"), l));
+
+        let mut l = Vec::new();
+        out!(l, "testsToRun", tests_to_run(&module.decls).iter().map(|t| format!("{}|{}|{}", t.export_name, t.title, shortened(&spell_string(&t.title), 12))).collect::<Vec<_>>());
+        out!(l, "testIds", test_ids(&module.decls).iter().map(|(d, id)| format!("{id}={}", d.name.show())).collect::<Vec<_>>());
+        for n in &all {
+            if let AnyNode::ImportItem(item) = n {
+                out!(l, "callableName", callable_name(item));
+            }
+        }
+        let length = utf16_len(text);
+        out!(l, "fieldNamedAt", (0..=length).step_by(every).filter(|offset| field_named_at(&module, *offset)).collect::<Vec<_>>());
+        for offset in (0..=length).step_by(13) {
+            let around = generic_around(&module, offset);
+            let declaring = ["T", "x", "n", "a", "first"].map(|id| match generic_declaring(&module, offset, id) {
+                Some(GenericDecl::Func(d)) => format!("FuncDecl:{}", d.ident.show()),
+                Some(GenericDecl::TypeFunc(d)) => format!("TypeFuncDecl:{}", d.ident),
+                None => "null".to_string(),
+            });
+            if around.is_some() || declaring.iter().any(|d| d != "null") {
+                out!(l, "generic", offset, around.map_or("null".to_string(), |d| d.ident.show()), declaring);
+            }
+        }
+        sections.push((format!("{name}#module"), l));
+    }
+
+    #[test]
+    fn the_oracle_source() {
+        let mut sections = Vec::new();
+        from_source("free.oracle.ents", include_str!("free.oracle.ents"), 1, &mut sections);
+        check(sections);
+    }
+
+    #[test]
+    fn the_examples() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut sections = Vec::new();
+        for dir in ["examples/types", "examples/generics"] {
+            let mut files: Vec<String> = std::fs::read_dir(root.join(dir)).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).filter(|file| file.ends_with(".ents")).collect();
+            files.sort();
+            for file in files {
+                let text = std::fs::read_to_string(root.join(dir).join(&file)).unwrap();
+                from_source(&format!("{dir}/{file}"), &text, 7, &mut sections);
+            }
+        }
+        check(sections);
+    }
 }

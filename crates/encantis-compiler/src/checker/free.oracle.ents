@@ -1,0 +1,168 @@
+// Source for the tests of checker/free.rs: parsed by both compilers and never
+// checked, so it only has to be syntax. crates/tools/checker-free-oracle.ts
+// writes what the TypeScript's functions say of it.
+
+import "env" (
+  "log" func (n: i32)
+  "env-print" func print(p: [*]u8, len: u32)
+  "Odd.name" func (x: f64) -> f64
+  "limit" global limit: u32
+)
+
+type Pt = (x: i32, y: f64)
+type Canvas = host
+type Bytes = []mut u8
+type Row = *mut [4]u8
+type Grid = [3x4]f32
+type Text = [!]u8
+type Framed = *[8x?]u8
+type Many = [*]mut Pt
+type Maybe = ?*Pt
+type Opt = ?Canvas
+type Cmp = (i32, i32) -> bool
+type Cb = (x: Pt) -> ()
+type Small = u32#12
+type Grouped = ((i32))
+type Nested = (a: (i32, (b: u8, c: ?[]u8)), d: *Vec(Pair(u8, Small)))
+enum Color { Red, Rgb(r: u8, g: u8, b: u8), Num(f64) }
+
+func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
+func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
+func Buf(comptime n: u32) -> type => (bytes: [n]u8, used: u32#(n + 1))
+
+def cap16 = 16
+data greeting = "hello"
+data table: *[4]u8 = mut [1, 2, 3, 4]
+global counter: u32 = 0
+global (gx, gy) = (1, 2)
+memory 1
+
+func gen_a(comptime T: type, comptime n: u32, a: [n]T, b: *Vec(T), c: ?T, d: (T, T) -> bool, e: (x: T, y: u8)) -> T => a[0]
+func gen_b(comptime n: u32, comptime before: (u8, u8) -> bool, xs: *[n * 2]u8, i: u32#n, m: *[n][n]i32, v: *Buf(n)) -> (total: u32) {
+  for x in xs { total += x as u32 }
+}
+func gen_c(comptime A: type, comptime B: type, p: *mut Pair(A, B), s: []A, k: [*]B, f: (A) -> B) -> Pair(B, A) => Pair(B, A)(p.second, p.first)
+
+export func sum(xs: []u32, scale: u32) -> (total: u32) {
+  let i = 0
+  let (a, b) = (1, 2)
+  let (x: px, y:) = Pt(3, 4.5)
+  for i2, v in xs {
+    total += v * scale
+    continue when v == 0
+  }
+  while i < 10 {
+    i += 1
+    break when i == cap16
+  }
+  set (a, b) = (b, a)
+  defer log(i)
+  return when total > 100
+  func helper(n: u32) -> u32 {
+    let inner = n + total
+    func deep(q: u32) -> u32 => q + inner + scale
+    return deep(inner)
+  }
+  total = helper(total) + px as u32 + a
+}
+
+func exprs(p: *mut Pt, s: []mut u8, c: Color, arr: [4]u8) -> i32 {
+  let t = (x: 1, y: 2.5)
+  let n = -5
+  let h = 0x1f
+  let big = 123456789012345678901234567890
+  let f = 2.0
+  let g = 1.5e3
+  let ch = 'a'
+  let chs = 'ok'
+  let str = "he\"llo\n"
+  let hex = x"00ff"
+  let m = mut [1, 2, 3]
+  let rep = [0:u8; 16]
+  let rows = [[1, 2], [3, 4]]
+  let tup = ((1), (2, 3), [4, 5])
+  let tpl = `a${n}b`
+  p.x = 3
+  p.*.y = 1.0
+  s[0] = 7
+  s[1..3] = 0
+  p.x += 2
+  arr[n] = 1
+  t.0 = 9
+  s.len = 2
+  log(n: n)
+  log(n:)
+  print(greeting.ptr, 5)
+  p.x.abs()
+  s.fill(0).len
+  u32(n)
+  n as u8
+  (n as i64)
+  n:u8
+  (n:u8)
+  &8
+  &(8:i32)
+  &t
+  sizeof(Pt)
+  sizeof(*Vec(u8))
+  Vec(u32)
+  Pair(u8, (i32, i32))
+  Rgb(1, 2, 3)
+  (at: Pt)
+  [n * 2 + 1, n % 3, ~n, !true]
+  s[n]
+  s[..n]
+  p ?? p
+  a.b.c[d].e(f, g: h)
+  x.0.1
+  (((n)))
+  1 + 2 * (3 - 4) << 1 | 6 & 7 ^ 8
+  n < 3 && n >= 1 || n == 2
+  if n > 0 { 1 } elif n < 0 { -1 } else { 0 }
+  if let Rgb(r, g, _) = c { r } elif let Num(v) = c { 0 } else { (x: 1, y: 2) }
+  match c {
+    Red => (x: 0, y: 0)
+    Rgb(r:, g: gg, b: 3) => { (x: r, y: gg) }
+    Num(v) => { return 1 }
+    other, _ => 0
+  }
+  match n { 0 => 1, 1, 2 => 2, (a, (b, a)) => 3, _ => 4 }
+  loop {
+    if n > 3 { break }
+    loop { break }
+  }
+  loop { n += 1 }
+}
+
+func ends_if(n: i32) -> i32 {
+  if n > 0 { return 1 } else { return 2 }
+}
+
+func ends_match(c: Color) -> i32 {
+  match c { Red => { return 1 }, x => { return 2 } }
+}
+
+func arrow(n: i32) -> (x: i32, y: i32) => (x: n, y: n)
+
+func method(v: *mut Vec(u8), comptime T: type, x: T) => v.push(T, x)
+
+test "outer group" {
+  let shared = 1
+  def k2 = 2
+  test "first: one" {
+    assert shared == 1
+  }
+  test "second & two" {
+    func local(a: u32) -> u32 => a + shared
+    assert local(1) == 2
+  }
+  test {
+    test "nameless parent" { assert true }
+  }
+}
+
+test "alone" {
+  let (q, r) = (7, 3)
+  for e in [1, 2] { assert e > 0 }
+  if let Rgb(r2, g2, b2) = Red { assert r2 == g2 }
+}
