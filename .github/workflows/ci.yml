@@ -27,6 +27,9 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
+      - name: Install wabt (its wasm2c runs the lib tests)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q wabt
       - run: bun run lint
       - run: bun run typecheck
       - run: bun run examples:all
