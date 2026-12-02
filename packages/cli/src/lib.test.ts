@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CHECKS, checksDefines, findWasm2c, LibError, libName, sources, uncheckMemory } from './lib'
+import { CHECKS, checksDefines, ffiExports, ffiFiles, findWasm2c, LibError, libName, sources, uncheckMemory } from './lib'
 
 const CLI = join(import.meta.dir, 'cli.ts')
 
@@ -188,7 +188,112 @@ describe.skipIf(!WASM2C || !CC || process.platform === 'win32')('lib with wasm2c
         const run = Bun.spawnSync([exe])
         const lines = run.stdout.toString().trim().split('\n')
         expect(lines[0]).toBe('sum 31 at4 5 at99 0')
-        if (checks !== 'none') expect(lines[1]).toBe('trap: Out-of-bounds access in linear memory or a table')
+        // With guard pages, macOS cannot tell the two apart: ", or call stack exhausted"
+        if (checks !== 'none') expect(lines[1]).toStartWith('trap: Out-of-bounds access in linear memory or a table')
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    }, 60_000)
+  }
+})
+
+// The FFI layer is written from wasm2c's header: what it wraps and what it
+// leaves out.
+describe('the FFI layer', () => {
+  const HEADER = `void wasm2c_demo_instantiate(w2c_demo*);
+wasm_rt_memory_t* w2c_demo_memory(w2c_demo* instance);
+u32 w2c_demo_sum(w2c_demo*);
+f64 w2c_demo_scale(w2c_demo*, f64, u32);
+void w2c_demo_reset(w2c_demo*);
+wasm_rt_externref_t w2c_demo_canvas(w2c_demo*);
+void w2c_demo_draw(w2c_demo*, wasm_rt_externref_t, u32);
+u32 w2c_demo_long0x2Dname(w2c_demo*, u64);
+`
+
+  test('numbers in and out are wrapped; a host reference is left out and named', () => {
+    const { exports, memory, imports, skipped } = ffiExports('demo', HEADER)
+    expect(exports).toEqual([
+      { c: 'sum', result: 'u32', params: [] },
+      { c: 'scale', result: 'f64', params: ['f64', 'u32'] },
+      { c: 'reset', result: 'void', params: [] },
+      { c: 'long0x2Dname', result: 'u32', params: ['u64'] },
+    ])
+    expect(memory).toBe('memory')
+    expect(imports).toBe(false)
+    expect(skipped).toEqual(['canvas', 'draw'])
+    const files = ffiFiles('demo', HEADER)
+    expect(files?.h).toContain('DEMO_FFI_API double demo_scale(demo_ffi* p, double a0, uint32_t a1);')
+    expect(files?.h).toContain('Left out (an argument or result that is no number): canvas, draw.')
+    expect(files?.c).toContain('if (p->trap == WASM_RT_TRAP_NONE) r = w2c_demo_scale(&p->m, a0, a1);')
+  })
+
+  test("a wabt without wasm_rt_init_thread is set up on the first thread only", () => {
+    const files = ffiFiles('demo', HEADER, false)
+    expect(files?.c).not.toContain('wasm_rt_init_thread')
+    expect(files?.h).toContain('only that one may')
+    expect(ffiFiles('demo', HEADER)?.c).toContain('wasm_rt_init_thread();')
+  })
+
+  test('a module that takes imports has no FFI layer', () => {
+    expect(ffiFiles('demo', 'void wasm2c_demo_instantiate(w2c_demo*, struct w2c_host*);\nu32 w2c_demo_sum(w2c_demo*);\n')).toBeNull()
+  })
+
+  test('an export named like a function of the layer is an error', () => {
+    expect(() => ffiFiles('demo', 'void wasm2c_demo_instantiate(w2c_demo*);\nu32 w2c_demo_ffi_new(w2c_demo*);\n')).toThrow(LibError)
+  })
+})
+
+// The FFI layer run: a trap is the call's, and a call after it, or from
+// another thread, goes on.
+const FFI_MAIN = `#include <pthread.h>
+#include <stdio.h>
+#include "demo-ffi.h"
+
+static void* other(void* p) {
+  printf("thread sum %u\\n", demo_sum((demo_ffi*)p));
+  return NULL;
+}
+
+int main(void) {
+  demo_ffi* p = demo_ffi_new();
+  printf("sum %u at4 %u trap %d\\n", demo_sum(p), demo_at(p, 4), demo_ffi_trap(p));
+  uint32_t v = demo_peek(p, 0xFFFFFFF0u);
+  printf("peek %u trap %s\\n", v, demo_ffi_trap(p) ? demo_ffi_trap_text(demo_ffi_trap(p)) : "none");
+  printf("after at4 %u trap %d\\n", demo_at(p, 4), demo_ffi_trap(p));
+#ifndef NO_THREAD
+  pthread_t t;
+  pthread_create(&t, NULL, other, p);
+  pthread_join(t, NULL);
+#endif
+  demo_ffi_delete(p);
+  return 0;
+}
+`
+
+describe.skipIf(!WASM2C || !CC || process.platform === 'win32')('the FFI layer with wasm2c and a C compiler', () => {
+  for (const checks of ['bounds', 'guard'] as const) {
+    test(`--checks ${checks}: a trap is the call's, and the instance goes on, on another thread too`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'encantis-lib-'))
+      try {
+        await writeFile(join(dir, 'demo.ents'), DEMO)
+        await writeFile(join(dir, 'main.c'), FFI_MAIN)
+        const out = join(dir, 'out')
+        const lib = Bun.spawnSync([process.execPath, CLI, 'lib', join(dir, 'demo.ents'), '-o', out, '--checks', checks])
+        expect(lib.exitCode).toBe(0)
+        const said = (lib.stderr.toString().match(/Compile (.*) with the program/) as RegExpMatchArray)[1].split(' ')
+        expect(said).toContain('demo-ffi.c')
+        const exe = join(dir, 'demo')
+        // A wabt before 1.0.35 sets up the first thread only
+        const threads = (await readFile(join(out, 'wasm-rt.h'), 'utf8')).includes('wasm_rt_init_thread')
+        const flags = threads ? [] : ['-DNO_THREAD']
+        const build = Bun.spawnSync([CC as string, '-O1', ...flags, '-I', out, '-o', exe, join(dir, 'main.c'), ...said.map((f) => join(out, f)), '-lm', '-lpthread'])
+        expect(build.stderr.toString()).not.toContain('error')
+        expect(build.exitCode).toBe(0)
+        const run = Bun.spawnSync([exe])
+        // With guard pages, macOS cannot tell the two apart: ", or call stack exhausted"
+        expect(run.stdout.toString().replace(', or call stack exhausted', '')).toBe(
+          `sum 31 at4 5 trap 0\npeek 0 trap Out-of-bounds access in linear memory or a table\nafter at4 5 trap 0\n${threads ? 'thread sum 31\n' : ''}`,
+        )
       } finally {
         await rm(dir, { recursive: true, force: true })
       }

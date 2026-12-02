@@ -1,0 +1,16 @@
+// The program CI builds as a C library on each native target (ci.yml, lib-native):
+// data, a checked index, a float, and a read at any address, which is out of
+// bounds at 0xFFFFFFF0.
+export memory
+
+data table = [3:u32, 1, 4, 1, 5, 9, 2, 6]
+
+export func sum() -> (t: u32) {
+  for x in table { t += x }
+}
+
+export func at(i: u32) -> u32 => table[i] ?? 0
+
+export func half(x: f64) -> f64 => x / 2.0
+
+export func peek(p: u32) -> u32 => (p as *u32).*
