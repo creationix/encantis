@@ -3,10 +3,10 @@
 // installed (CI installs wabt on Linux).
 
 import { describe, expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CHECKS, checksDefines, LibError, libName, uncheckMemory } from './lib'
+import { CHECKS, checksDefines, findWasm2c, LibError, libName, sources, uncheckMemory } from './lib'
 
 const CLI = join(import.meta.dir, 'cli.ts')
 
@@ -24,16 +24,25 @@ describe('lib without wasm2c', () => {
     expect(checksDefines('none')).toContain('WASM_RT_USE_STACK_DEPTH_COUNT 0')
   })
 
-  test('none takes the check out of each load and store', () => {
-    const c = [
-      '#if WASM_RT_MEMCHECK_GUARD_PAGES',
-      '#define MEMCHECK(mem, a, t)',
-      '#else',
-      '#define MEMCHECK(mem, a, t) RANGE_CHECK(mem, a, sizeof(t))',
-      '#endif',
-    ].join('\n')
-    expect(uncheckMemory(c)).toContain('#define MEMCHECK(mem, a, t) /* encantis lib --checks none: not checked */')
-    expect(uncheckMemory(c)).not.toContain('RANGE_CHECK(mem, a, sizeof(t))')
+  // How each wabt writes the check on a load or store (from its
+  // src/template/wasm2c.declarations.c): none makes its guard-pages branch,
+  // which has no check, the one compiled.
+  const forms: Record<string, string> = {
+    '1.0.34': '#if WASM_RT_MEMCHECK_GUARD_PAGES\n#define MEMCHECK(mem, a, t)\n#else\n#define MEMCHECK(mem, a, t) RANGE_CHECK(mem, a, sizeof(t))\n#endif',
+    '1.0.36':
+      '#if WASM_RT_MEMCHECK_GUARD_PAGES\n#define MEMCHECK(mem, a, t) WASM_RT_CHECK_BASE(mem);\n#else\n#define MEMCHECK(mem, a, t) \\\n  WASM_RT_CHECK_BASE(mem);  \\\n  RANGE_CHECK(mem, a, sizeof(t))\n#endif',
+    '1.0.39':
+      '#if WASM_RT_MEMCHECK_GUARD_PAGES\n#define MEMCHECK_DEFAULT32(mem, a, t) WASM_RT_CHECK_BASE(mem);\n#else\n#define MEMCHECK_DEFAULT32(mem, a, t)                \\\n  WASM_RT_CHECK_BASE(mem);                           \\\n  if (UNLIKELY(a + (uint64_t)sizeof(t) > mem->size)) \\\n    TRAP(OOB);\n#endif',
+  }
+  for (const [version, form] of Object.entries(forms)) {
+    test(`none takes the check out of each load and store (wabt ${version})`, () => {
+      const out = uncheckMemory(`#if WASM_RT_MEMCHECK_GUARD_PAGES\n#define OTHER 1\n#endif\n${form}`)
+      expect(out).toContain('#if 1 /* encantis lib --checks none: no check on loads and stores */\n#define MEMCHECK')
+      expect(out).toContain('#if WASM_RT_MEMCHECK_GUARD_PAGES\n#define OTHER 1')
+    })
+  }
+
+  test('none refuses code with no check it knows', () => {
     expect(() => uncheckMemory('int main(void) { return 0; }')).toThrow(LibError)
   })
 
@@ -47,6 +56,69 @@ describe('lib without wasm2c', () => {
     const run = Bun.spawnSync([process.execPath, CLI, 'lib', join(import.meta.dir, 'cli.ts'), '--wasm2c', '/no/such/wasm2c'])
     expect(run.exitCode).toBe(1)
     expect(run.stderr.toString()).toContain('wasm2c not found at /no/such/wasm2c')
+  })
+})
+
+// wabt's runtime as a release of 1.0.39 lays it out: wasm-rt.h under include/,
+// the rest under share/wabt/wasm2c/, with a .c file of its own
+// (wasm-rt-mem-impl.c) and .inc files that .c files include. The wasm2c here
+// is a script that only says its version.
+describe.skipIf(process.platform === 'win32')('finding the runtime of a newer wabt', () => {
+  async function install(withInc: boolean) {
+    const prefix = await mkdtemp(join(tmpdir(), 'encantis-wabt-'))
+    await mkdir(join(prefix, 'bin'))
+    await mkdir(join(prefix, 'include'))
+    await mkdir(join(prefix, 'share', 'wabt', 'wasm2c'), { recursive: true })
+    const bin = join(prefix, 'bin', 'wasm2c')
+    await writeFile(bin, '#!/bin/sh\necho 1.0.39\n')
+    await chmod(bin, 0o755)
+    const share = join(prefix, 'share', 'wabt', 'wasm2c')
+    await writeFile(join(prefix, 'include', 'wasm-rt.h'), '/* wasm-rt.h */\n')
+    await writeFile(join(prefix, 'include', 'wasm-rt-exceptions.h'), '#include "wasm-rt.h"\n')
+    await writeFile(join(share, 'wasm-rt-impl.h'), '#include "wasm-rt.h"\n')
+    await writeFile(join(share, 'wasm-rt-impl.c'), '#include "wasm-rt-impl.h"\n#include "wasm-rt-impl-tableops.inc"\n')
+    await writeFile(join(share, 'wasm-rt-mem-impl.c'), '#include "wasm-rt-impl.h"\n#include "wasm-rt-mem-impl-helper.inc"\n')
+    await writeFile(join(share, 'wasm-rt-exceptions-impl.c'), '#include "wasm-rt-exceptions.h"\n')
+    if (withInc) {
+      await writeFile(join(share, 'wasm-rt-impl-tableops.inc'), '/* tables */\n')
+      await writeFile(join(share, 'wasm-rt-mem-impl-helper.inc'), '/* memory */\n')
+    }
+    return { prefix, bin }
+  }
+
+  test('every runtime file is found, and the .c files no file includes are the ones to compile', async () => {
+    const { prefix, bin } = await install(true)
+    try {
+      const w = findWasm2c(bin)
+      expect(w.version).toBe('1.0.39')
+      expect([...w.runtime.keys()].sort()).toEqual([
+        'wasm-rt-exceptions-impl.c',
+        'wasm-rt-exceptions.h',
+        'wasm-rt-impl-tableops.inc',
+        'wasm-rt-impl.c',
+        'wasm-rt-impl.h',
+        'wasm-rt-mem-impl-helper.inc',
+        'wasm-rt-mem-impl.c',
+        'wasm-rt.h',
+      ])
+      expect(sources({ name: 'demo', outDir: prefix, checks: 'auto', wasm2c: w, encantisVersion: 'dev' }).sort()).toEqual([
+        'demo.c',
+        'wasm-rt-exceptions-impl.c',
+        'wasm-rt-impl.c',
+        'wasm-rt-mem-impl.c',
+      ])
+    } finally {
+      await rm(prefix, { recursive: true, force: true })
+    }
+  })
+
+  test('a runtime without a file its .c files include is an error that names it', async () => {
+    const { prefix, bin } = await install(false)
+    try {
+      expect(() => findWasm2c(bin)).toThrow('wasm-rt-impl.c includes wasm-rt-impl-tableops.inc, which is not in')
+    } finally {
+      await rm(prefix, { recursive: true, force: true })
+    }
   })
 })
 
@@ -101,9 +173,12 @@ describe.skipIf(!WASM2C || !CC || process.platform === 'win32')('lib with wasm2c
         const header = await readFile(join(out, 'wasm-rt.h'), 'utf8')
         for (const d of checksDefines(checks)) expect(header).toContain(`#define ${d}`)
         const c = await readFile(join(out, 'demo.c'), 'utf8')
-        expect(c.includes('not checked */')).toBe(checks === 'none')
+        expect(c.includes('no check on loads and stores */')).toBe(checks === 'none')
 
-        const runtime = ['wasm-rt-impl.c', 'wasm-rt-exceptions-impl.c'].filter((f) => Bun.file(join(out, f)).size > 0)
+        // The C files the command says to compile.
+        const said = lib.stderr.toString().match(/Compile (.*) with the program/)
+        expect(said).not.toBeNull()
+        const runtime = (said as RegExpMatchArray)[1].split(' ').filter((f) => f !== 'demo.c')
         const exe = join(dir, 'demo')
         const flags = checks === 'none' ? ['-DNO_PEEK'] : []
         const build = Bun.spawnSync([CC as string, '-O1', ...flags, '-I', out, '-o', exe, join(dir, 'main.c'), join(out, 'demo.c'), ...runtime.map((f) => join(out, f)), '-lm'])

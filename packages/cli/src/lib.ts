@@ -6,13 +6,15 @@
 //
 // wasm2c is not bundled: it is a native program of wabt, installed separately
 // (`apt install wabt`, `brew install wabt`, or a release from
-// github.com/WebAssembly/wabt). Its runtime (wasm-rt.h, wasm-rt-impl.h,
-// wasm-rt-impl.c and, since wabt 1.0.33, wasm-rt-exceptions.h and
-// wasm-rt-exceptions-impl.c, which wasm_rt_impl_try needs) must come from the
-// same wabt, so it is looked for beside the wasm2c that runs.
+// github.com/WebAssembly/wabt). Its runtime must come from the same wabt, so
+// it is looked for beside the wasm2c that runs. Every wabt has wasm-rt.h,
+// wasm-rt-impl.h and wasm-rt-impl.c; later ones add files beside them
+// (wasm-rt-exceptions.h and wasm-rt-exceptions-impl.c, which wasm_rt_impl_try
+// needs, wasm-rt-mem-impl.c, and .inc files the .c files include), so every
+// wasm-rt file found is copied, and each one a file includes must be there.
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -35,9 +37,14 @@ export const CHECKS: readonly Checks[] = ['auto', 'guard', 'bounds', 'none']
 // Why no library was written, in a sentence for the command line.
 export class LibError extends Error {}
 
-// The runtime's files: those every wabt has, then those a newer one adds.
-const RUNTIME_FILES = ['wasm-rt.h', 'wasm-rt-impl.h', 'wasm-rt-impl.c'] as const
-const LATER_RUNTIME_FILES = ['wasm-rt-exceptions.h', 'wasm-rt-exceptions-impl.c'] as const
+// The runtime's files every wabt has, and the name of any runtime file.
+const RUNTIME_CORE = ['wasm-rt.h', 'wasm-rt-impl.h', 'wasm-rt-impl.c']
+const RUNTIME_FILE = /^wasm-rt[\w-]*\.(h|c|inc)$/
+
+// The runtime files another runtime file includes, by name.
+function includesOf(text: string): string[] {
+  return [...text.matchAll(/^#include "(wasm-rt[^"]*)"/gm)].map((m) => m[1])
+}
 
 export interface Wasm2c {
   bin: string
@@ -74,15 +81,25 @@ export function findWasm2c(given?: string, runtimeGiven?: string): Wasm2c {
     join(prefix, 'share', 'wabt', 'wasm2c'), // Debian, Homebrew: all but wasm-rt.h
     join(prefix, 'include'), // and wasm-rt.h here
   ].filter((d): d is string => !!d)
+  // Each runtime file from the first of these directories that has it.
   const runtime = new Map<string, string>()
-  for (const file of [...RUNTIME_FILES, ...LATER_RUNTIME_FILES]) {
-    const dir = dirs.find((d) => existsSync(join(d, file)))
-    if (dir) runtime.set(file, join(dir, file))
-    else if ((RUNTIME_FILES as readonly string[]).includes(file)) {
-      throw new LibError(
-        `wasm2c's runtime file ${file} was not found beside ${real} (looked in ${dirs.join(', ')}): ` +
-          `give the directory that holds wasm-rt.h and wasm-rt-impl.c with --wasm2c-runtime or WASM2C_RUNTIME`,
-      )
+  for (const dir of dirs) {
+    if (!existsSync(dir)) continue
+    for (const file of readdirSync(dir).sort()) {
+      if (RUNTIME_FILE.test(file) && !runtime.has(file)) runtime.set(file, join(dir, file))
+    }
+  }
+  const advice = `give the directory of wabt's wasm2c runtime with --wasm2c-runtime or WASM2C_RUNTIME`
+  for (const file of RUNTIME_CORE) {
+    if (!runtime.has(file)) {
+      throw new LibError(`wasm2c's runtime file ${file} was not found beside ${real} (looked in ${dirs.join(', ')}): ${advice}`)
+    }
+  }
+  for (const [file, path] of runtime) {
+    for (const inc of includesOf(readFileSync(path, 'utf8'))) {
+      if (!runtime.has(inc)) {
+        throw new LibError(`wasm2c's runtime is not whole: ${file} includes ${inc}, which is not in ${dirs.join(', ')}: ${advice}`)
+      }
     }
   }
   return { bin, version, runtime }
@@ -114,18 +131,19 @@ export function checksDefines(checks: Checks): string[] {
   }
 }
 
-// The module's C with the check on each load and store taken out: wasm2c
-// writes it as a macro, MEMCHECK, that each access uses. memory.copy and
-// memory.fill keep their one check per call.
+// The module's C with the check on each load and store taken out. wasm2c
+// writes that check as a macro each access uses (MEMCHECK; MEMCHECK_DEFAULT32
+// since wabt 1.0.37), defined twice under `#if WASM_RT_MEMCHECK_GUARD_PAGES`:
+// with no check, for guard pages, and with one. That condition is made true
+// here, in the module's code only: the runtime still allocates the memory as
+// it does for bounds checks. memory.copy and memory.fill keep their one check
+// per call.
 export function uncheckMemory(c: string): string {
   let found = 0
-  const out = c.replace(
-    /^#define (MEMCHECK\w*)\((\w+), (\w+), (\w+)\)[ \t]+RANGE_CHECK\(.*\)$/gm,
-    (_m, name, a, b, t) => {
-      found++
-      return `#define ${name}(${a}, ${b}, ${t}) /* encantis lib --checks none: not checked */`
-    },
-  )
+  const out = c.replace(/^#if WASM_RT_MEMCHECK_GUARD_PAGES[ \t]*\n(?=#define MEMCHECK)/gm, () => {
+    found++
+    return '#if 1 /* encantis lib --checks none: no check on loads and stores */\n'
+  })
   if (found === 0) {
     throw new LibError("--checks none: this wasm2c's output has no MEMCHECK macro to take out; use --checks bounds or guard")
   }
@@ -192,9 +210,11 @@ export function writeLib(wasm: Uint8Array, o: LibOptions): string[] {
   return [...written, readme]
 }
 
-// The C files a build compiles: the module's and the runtime's.
+// The C files a build compiles: the module's, and the runtime's that no other
+// runtime file includes.
 export function sources(o: LibOptions): string[] {
-  return [`${o.name}.c`, ...[...o.wasm2c.runtime.keys()].filter((f) => f.endsWith('.c'))]
+  const included = new Set([...o.wasm2c.runtime.values()].flatMap((path) => includesOf(readFileSync(path, 'utf8'))))
+  return [`${o.name}.c`, ...[...o.wasm2c.runtime.keys()].filter((f) => f.endsWith('.c') && !included.has(f))]
 }
 
 function readmeText(o: LibOptions): string {
