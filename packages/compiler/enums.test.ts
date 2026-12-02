@@ -1213,7 +1213,9 @@ export memory 1
 
   test('a match all of whose _ arm is a flat match puts its ifs in the same block', async () => {
     // 120 matches of 60 arms, each the _ arm of the one before: nested, 7200
-    // ifs deep; each a block of its own, 120 blocks deep
+    // ifs deep; each a block of its own, 120 blocks deep. Checking, writing
+    // twice and assembling it takes about 3 seconds, and up to 5 on a macOS
+    // runner, so it has a longer limit than the default 5.
     let body = '5000'
     for (let i = 119; i >= 0; i--) body = `match x { ${numbered(60, (k) => `${i * 100 + k}`).replace(/(\d+) =>/g, (_, k) => `${+k + i} =>`)} _ => ${body} }`
     const source = `export func run(x: u32) -> u32 => ${body}\n`
@@ -1222,7 +1224,7 @@ export memory 1
     expect(depthOf(text)).toBeLessThan(70)
     const run = (await instance(source)).run as (x: number) => number
     expect([run(0), run(59), run(60), run(178), run(179)]).toEqual([0, 59, 159, 11959, 5000])
-  })
+  }, 30_000)
 
   test('a function whose code nests too deep is written again with each chain in the form that nests less', async () => {
     // A match of 64 arms inside 30 loops: nested, 30 * 3 + 64 deep; the
