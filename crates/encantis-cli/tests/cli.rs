@@ -18,7 +18,9 @@ struct Ran {
 }
 
 fn encantis_in(cwd: Option<&Path>, args: &[&str]) -> Ran {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_encantis"));
+    // ENCANTIS_TEST_BIN: another command to run the same cases on (a script
+    // that runs `bun packages/cli/src/cli.ts "$@"`, to check a case itself)
+    let mut command = Command::new(std::env::var("ENCANTIS_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_encantis").to_string()));
     command.args(args).env_remove("RUST_BACKTRACE");
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
