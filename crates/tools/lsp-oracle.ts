@@ -10,8 +10,9 @@
 // JSON-RPC answers, errors and notifications, and the requests the server
 // makes of the client.
 //
-// One file a session in target/oracle/lsp/driver/, one JSON object a line:
-//   { session, kind: "driver" }         first
+// One file a session in target/oracle/lsp/driver/ (gzipped), one JSON object
+// a line:
+//   { session, kind: "driver", web }    first
 //   { in: message }                     a message of the client, in order
 //   { out: message }                    a message of the server
 //   { host, arg, result }               what the server read that it was not
@@ -268,7 +269,7 @@ async function session(name: string, uri: string, text: string, files: Parameter
   await s.send('textDocument/didClose', { textDocument: { uri } }, false)
   await s.send('textDocument/hover', { textDocument: { uri }, position: { line: 0, character: 0 } })
   await s.send('shutdown')
-  return [{ session: name, kind: 'driver' }, ...s.lines]
+  return [{ session: name, kind: 'driver', web: files.web !== undefined }, ...s.lines]
 }
 
 // --- The files ---
@@ -306,7 +307,7 @@ let sessions = 0
 let messages = 0
 const keep = (name: string, lines: Line[]) => {
   const text = lines.map((line) => JSON.stringify(line)).join('\n')
-  writeFileSync(join(outDir, `${name.replace(/[^A-Za-z0-9_.-]/g, '_')}.jsonl`), `${text}\n`)
+  writeFileSync(join(outDir, `${name.replace(/[^A-Za-z0-9_.-]/g, '_')}.jsonl.gz`), Bun.gzipSync(Buffer.from(`${text}\n`)))
   sessions++
   messages += lines.length
 }
