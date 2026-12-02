@@ -1673,9 +1673,11 @@ pub struct CtxId(pub u32);
 #[derive(Default)]
 pub struct ContextTable {
     /// Each context at rest, by its id. `None`: it runs, or it is given away.
-    slots: RefCell<Vec<Option<CheckContext>>>,
+    /// A context is large: it is boxed, so that it goes to rest and comes
+    /// back without being copied.
+    slots: RefCell<Vec<Option<Box<CheckContext>>>>,
     /// Empty contexts that stand in for one at rest (see `with_ctx`)
-    spare: RefCell<Vec<CheckContext>>,
+    spare: RefCell<Vec<Box<CheckContext>>>,
     /// TypeScript `ctx.program`: the contexts of the program by module path
     pub paths: RefCell<IndexMap<Str, CtxId>>,
     /// TypeScript `concretized`: the types finalize made (see there)
@@ -1703,14 +1705,14 @@ impl ContextTable {
         CtxId((slots.len() - 1) as u32)
     }
 
-    fn take(&self, id: CtxId) -> CheckContext {
+    fn take(&self, id: CtxId) -> Box<CheckContext> {
         match self.slots.borrow_mut().get_mut(id.0 as usize).and_then(Option::take) {
             Some(ctx) => ctx,
             None => panic!("checker: context {} is not at rest (it runs, or it is no context of this program)", id.0),
         }
     }
 
-    fn put(&self, id: CtxId, ctx: CheckContext) {
+    fn put(&self, id: CtxId, ctx: Box<CheckContext>) {
         self.slots.borrow_mut()[id.0 as usize] = Some(ctx);
     }
 
@@ -1745,11 +1747,11 @@ pub fn typecheck(module: &Rc<ast::Module>, options: Option<&TypecheckOptions>) -
     let mut ctx = context_for(options, &table);
     ctx.check_module(module);
     let id = ctx.id;
-    table.put(id, ctx);
+    table.put(id, Box::new(ctx));
     check_module_size(&table, &[SizedModule { ctx: id, module: module.clone(), entry: true }]);
     let mut ctx = table.take(id);
     let finalized = finalize(&mut ctx, module);
-    result_of(ctx, finalized)
+    result_of(*ctx, finalized)
 }
 
 /// A place in a module that adds `n` to one of the counts its wasm module is
@@ -2253,7 +2255,7 @@ impl ProgramCheck<'_> {
             let first = self.table.run(memory_ctx, |m| m.first_declared(at, Some(&file)));
             ctx.error(memory_at, &format!("{MEMORY_TWICE}{first}"), None);
         }
-        self.table.put(id, ctx);
+        self.table.put(id, Box::new(ctx));
         self.checked.push(Checked { path: Str::from(path), ctx: id, module: loaded.module.clone() });
         let grown = {
             let _span = crate::prof::span("instances", path);
@@ -2339,7 +2341,7 @@ pub fn typecheck_program(modules: &indexmap::IndexMap<Str, LoadedModule>, entry_
     let contexts: HashMap<Str, CtxId> = program.checked.iter().map(|c| (c.path.clone(), c.ctx)).collect();
     for (path, finalized) in program.finalized {
         let ctx = table.take(contexts[&path]);
-        results.insert(path, result_of(ctx, finalized));
+        results.insert(path, result_of(*ctx, finalized));
     }
     // The contexts hold the table and the table held them: let go of the rest.
     table.slots.borrow_mut().clear();
@@ -3326,13 +3328,16 @@ impl CheckContext {
         }
         let table = self.table.clone();
         let own = self.id;
-        let stand_in = table.spare.borrow_mut().pop().unwrap_or_default();
-        table.put(own, std::mem::replace(self, stand_in));
+        // This context changes places with a stand-in, and back
+        let mut rest = table.spare.borrow_mut().pop().unwrap_or_default();
+        std::mem::swap(self, &mut *rest);
+        table.put(own, rest);
         let mut other = table.take(id);
         let result = f(&mut other);
         table.put(id, other);
-        let stand_in = std::mem::replace(self, table.take(own));
-        table.spare.borrow_mut().push(stand_in);
+        let mut rest = table.take(own);
+        std::mem::swap(self, &mut *rest);
+        table.spare.borrow_mut().push(rest);
         result
     }
 
@@ -3449,7 +3454,7 @@ mod tests {
         let mut a = CheckContext::new(&table);
         let b = CheckContext::new(&table);
         let (a_id, b_id) = (a.id, b.id);
-        table.put(b_id, b);
+        table.put(b_id, Box::new(b));
         // a runs; it calls into b, which calls back into a, which calls b again
         let seen = a.with_ctx(b_id, |b| {
             b.errors_reported += 1;
@@ -3463,7 +3468,7 @@ mod tests {
         assert_eq!(a.id, a_id);
         assert_eq!(a.errors_reported, 10);
         assert_eq!(a.with_ctx(b_id, |b| b.errors_reported), 101);
-        table.put(a_id, a);
+        table.put(a_id, Box::new(a));
         assert_eq!(table.run(a_id, |a| a.errors_reported), 10);
     }
 

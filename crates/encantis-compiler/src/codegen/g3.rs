@@ -275,8 +275,9 @@ pub(crate) fn host_entry<'e>(
 // host_entry), once every function that could call it is in `parts`.
 pub(crate) fn route_host_entries(parts: &mut Vec<String>, entries: &mut [HostEntry]) -> Result<(), CodegenError> {
     for entry in entries.iter_mut() {
-        let called = js_regex(&format!(r"\((?:return_)?call \${}[\s)]", regex::escape(&entry.wat_name)));
-        if !parts.iter().any(|part| called.is_match(part)) {
+        // /\((?:return_)?call \$name[\s)]/
+        let name = format!("${}", entry.wat_name);
+        if !parts.iter().any(|part| op_on(part, "call", &name) || op_on(part, "return_call", &name)) {
             continue;
         }
         parts[entry.at] = format!("{}\n{}", (entry.unchecked)()?, entry.wrapper);
@@ -500,7 +501,26 @@ pub(crate) fn with_binding<'a, T>(ctx: &mut CodegenContext<'a>, name: &str, name
 // Local declarations, leaving out compiler scratch locals (named __...) that
 // the code never uses.
 pub(crate) fn declare_used_locals(locals: &[LocalDecl], code: &str, sep: &str) -> String {
-    let used: HashSet<&str> = js_re!(r"\$[\w.+-]+").find_iter(code).map(|m| m.as_str()).collect();
+    // /\$[\w.+-]+/g
+    let mut used: HashSet<&str> = HashSet::default();
+    let bytes = code.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'$' {
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'_' | b'.' | b'+' | b'-')) {
+            end += 1;
+        }
+        if end > i + 1 {
+            used.insert(&code[i..end]);
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
     locals
         .iter()
         .filter(|l| !l.name.starts_with("__") || used.contains(format!("${}", l.name).as_str()))

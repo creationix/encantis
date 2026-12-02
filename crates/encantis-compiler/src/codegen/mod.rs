@@ -741,6 +741,25 @@ pub(crate) fn js_regex(source: &str) -> Regex {
     Regex::new(&translated).unwrap_or_else(|e| panic!("regex {source} (as {translated}): {e}"))
 }
 
+/// `/\(op name[\s)]/.test(wat)`, for an instruction and a name written as
+/// they are: a regex made of a name is made for each name.
+pub(crate) fn op_on(wat: &str, op: &str, name: &str) -> bool {
+    let needle = format!("({op} {name}");
+    let mut from = 0;
+    while let Some(found) = wat[from..].find(&needle) {
+        let after = from + found + needle.len();
+        if wat[after..].chars().next().is_some_and(|c| c == ')' || g1::is_js_space(c)) {
+            return true;
+        }
+        // The next place the needle can start
+        from += found + 1;
+        while !wat.is_char_boundary(from) {
+            from += 1;
+        }
+    }
+    false
+}
+
 /// A JavaScript regex literal, made once: `js_re!(r"^\(local\.get \$[\w-]+\)$").is_match(wat)`
 macro_rules! js_re {
     ($source:expr) => {{
