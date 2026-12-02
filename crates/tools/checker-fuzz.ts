@@ -3,7 +3,7 @@
 // (crates/encantis-compiler/examples/checker_fuzz.rs).
 //
 //   bun crates/tools/checker-fuzz.ts <out.jsonl> [--stage modules|programs|all] [--per N] [--seed N]
-//       [--extra <dir>] [--no-dump] [--no-mutants] [--only <part of a name>]
+//       [--extra <dir>] [--no-dump] [--no-mutants] [--splice] [--many] [--only <part of a name>]
 //
 // The corpus of `modules` is every source that parses as a module: the spec
 // blocks (those with expected errors too) and their twins, the .ents files of
@@ -44,6 +44,10 @@ const extra = value('--extra') ? resolve(value('--extra') as string) : null
 const only = value('--only')
 const withDump = !flag('--no-dump')
 const withMutants = !flag('--no-mutants')
+// --splice: a mutation may also take a declaration or a statement of another
+// source. --many: three to seven mutations at a time, not one to three.
+const splice = flag('--splice')
+const many = flag('--many')
 
 // === Random numbers, the same ones each run ===
 
@@ -193,6 +197,21 @@ function tokenize(source: string): Token[] {
     tokens.push({ text, start: m.index, kind })
   }
   return tokens
+}
+
+// What other sources of the corpus declare, and the statements they have:
+// a mutant may take one, which puts together what no one source does
+const donors: { decls: string[]; statements: string[] } = { decls: [], statements: [] }
+function give(source: string) {
+  const lines = source.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    if (/^(export\s+("\w*"\s+)?)?(inline\s+)?(func|def|global|type|data|enum|test)\b/.test(lines[i])) {
+      let j = i + 1
+      while (j < lines.length && (/^\s/.test(lines[j]) || /^[})\]]/.test(lines[j]))) j++
+      const decl = lines.slice(i, j).join('\n')
+      if (decl.length < 600) donors.decls.push(decl)
+    } else if (/^\s+\S/.test(lines[i]) && !/[{}]/.test(lines[i]) && lines[i].length < 120) donors.statements.push(lines[i].trim())
+  }
 }
 
 // One mutation of a source, or null where this one has no place in it
@@ -365,6 +384,29 @@ function mutateOnce(source: string, random: () => number): string | null {
     // a declaration copied to the end under another name, or put in a test
     () => lineOp((i) => (/^(export\s+)?(inline\s+)?(func|def|global|type|data|enum)\b/.test(lines[i]) && !/[{(]\s*$/.test(lines[i]) ? [...lines, pick([lines[i], `test "t" {\n${lines[i].replace(/^export\s+("\w*"\s+)?/, '')}\n}`])] : null)),
   ]
+  // Characters that are two UTF-16 code units, or more than one byte, before
+  // what is reported: in a comment, in a string, in a name
+  ops.push(
+    () => lineOp((i) => [...lines.slice(0, i), pick(['// \u{1F600} \u00e9', '// \u00e9\u03a9', '  // \u{1D4B3}\u{1F600}\u{1F600}']), ...lines.slice(i)]),
+    () => (of('string').length > 0 ? replace(pick(of('string')), pick(['"\u{1F600}"', '"\u00e9a"', "'\u00e9'", '"a\u{1D4B3}b"'])) : null),
+    () => {
+      if (idents.length === 0) return null
+      const name = pick(idents).text
+      return source.replace(new RegExp(`(?<![-\\w.])${name}(?![-\\w])`, 'g'), name + pick(['\u00e9', '\u03a9x', '\u{1D4B3}', '-\u00e9-1']))
+    },
+    () => {
+      const numbers = of('number')
+      return numbers.length > 0 ? replace(pick(numbers), pick(['9007199254740993', '4294967295', '2147483648', '-2147483649', '1.0e400', '16777217.0', '0.1', '1e3', '0b101', '0o17', '0x1_0', '1_000', '0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF', '-9223372036854775809', '3.4028235677973366e38', '1.0e-400', '5e-324', '0.30000000000000004', '123456789012345678901234567890.0'])) : null
+    },
+  )
+  if (splice && donors.decls.length > 0) {
+    // a declaration of another source at the end or at the start, and a statement of another source in a body
+    ops.push(() => `${source}\n${pick(donors.decls)}\n`)
+    ops.push(() => `${source}\n${pick(donors.decls)}\n`)
+    ops.push(() => `${pick(donors.decls)}\n${source}`)
+    const statement = () => lineOp((i) => (/^\s+\S/.test(lines[i]) ? [...lines.slice(0, i), lines[i].replace(/\S.*$/, '') + pick(donors.statements), ...lines.slice(i)] : null))
+    ops.push(statement, statement)
+  }
   for (let tries = 0; tries < 8; tries++) {
     const made = pick(ops)()
     if (made !== null && made !== source) return made
@@ -378,7 +420,7 @@ function mutants(source: Source, count: number): Source[] {
   const seen = new Set([source.content])
   for (let tries = 0; found.length < count && tries < count * 6; tries++) {
     let content: string | null = source.content
-    const steps = random() < 0.6 ? 1 : random() < 0.7 ? 2 : 3
+    const steps = many ? 3 + Math.floor(random() * 5) : random() < 0.6 ? 1 : random() < 0.7 ? 2 : 3
     for (let i = 0; i < steps && content !== null; i++) content = mutateOnce(content, random)
     if (content === null || seen.has(content)) continue
     seen.add(content)
@@ -468,6 +510,9 @@ function checkModule(content: string): { ts: unknown; ms: number } {
     const result = typecheck(module, { source: content })
     ts = { errors: errorsOf(result.errors) }
     if (withDump && result.errors.length === 0) ts.dump = dumpOf(module, result)
+    // As `encantis compile` checks it: without its tests, and without its text
+    const again = parses(content) as AST.Module
+    ts.plain = errorsOf(typecheck(again, { includeTests: false }).errors)
   } catch (e) {
     ts = { threw: String(e).slice(0, 300) }
   }
@@ -477,6 +522,7 @@ function checkModule(content: string): { ts: unknown; ms: number } {
 async function checkProgram(files: Record<string, string>, entry: string): Promise<{ ts: unknown; ms: number }> {
   const started = performance.now()
   const ts: Record<string, unknown> = {}
+  const size = Object.values(files).reduce((n, c) => n + c.length, 0)
   for (const includeTests of [false, true]) {
     const p: Record<string, unknown> = {}
     ts[includeTests ? 'tests' : 'plain'] = p
@@ -484,7 +530,12 @@ async function checkProgram(files: Record<string, string>, entry: string): Promi
       const load = await loadModule(entry, { includeTests, readFile: async (path) => files[path] ?? null })
       p.loadErrors = load.errors.map((e) => e.message)
       if (load.errors.length > 0) continue
-      p.errors = errorsOf(typecheckProgram(load.modules, entry, { includeTests }).errors)
+      const check = typecheckProgram(load.modules, entry, { includeTests })
+      p.errors = errorsOf(check.errors)
+      // The tables of each module of a program that checks, unless it is a large one
+      if (withDump && check.errors.length === 0 && size < 40000) {
+        p.dump = Object.fromEntries([...check.results].map(([path, result]) => [path, dumpOf((load.modules.get(path) as { module: AST.Module }).module, result)]))
+      }
     } catch (e) {
       p.threw = String(e).slice(0, 300)
     }
@@ -509,6 +560,7 @@ const flush = () => {
 
 if (stage === 'modules' || stage === 'all') {
   const sources = moduleSources()
+  for (const source of sources) give(source.content)
   let threw = 0
   for (const source of sources) {
     // a large source costs as much to check as many small ones

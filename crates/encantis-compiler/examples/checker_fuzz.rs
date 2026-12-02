@@ -167,10 +167,14 @@ fn check_source(content: &str, dump: bool) -> Value {
     if dump && result.errors.is_empty() {
         r["dump"] = dump_of(&module, &result);
     }
+    // As `encantis compile` checks it: without its tests, and without its text
+    let again = Rc::new(parse(content, &ParseOptions::default()).module.unwrap());
+    let options = TypecheckOptions { include_tests: Some(false), ..Default::default() };
+    r["plain"] = errors_json(&checker::typecheck(&again, Some(&options)).errors);
     r
 }
 
-fn check_program(files: &Map<String, Value>, entry: &str, include_tests: bool) -> Value {
+fn check_program(files: &Map<String, Value>, entry: &str, include_tests: bool, dump: bool) -> Value {
     let read = |path: &str| files.get(path).and_then(|v| v.as_str()).map(|s| s.to_string());
     let load = loader::load_module(entry, LoadOptions { include_tests }, &read);
     if !load.errors.is_empty() {
@@ -183,7 +187,15 @@ fn check_program(files: &Map<String, Value>, entry: &str, include_tests: bool) -
         .collect();
     let options = TypecheckOptions { include_tests: Some(include_tests), ..Default::default() };
     let result = checker::typecheck_program(&modules, entry, Some(&options));
-    json!({ "loadErrors": [], "errors": errors_json(&result.errors) })
+    let mut r = json!({ "loadErrors": [], "errors": errors_json(&result.errors) });
+    if dump && result.errors.is_empty() {
+        let mut d = Map::new();
+        for (path, result) in &result.results {
+            d.insert(path.to_string(), dump_of(&load.modules[&**path].module, result));
+        }
+        r["dump"] = Value::Object(d);
+    }
+    r
 }
 
 fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
@@ -250,12 +262,8 @@ fn group(ts: &Value, rust: &Value) -> String {
     if a != b {
         return "order or count of errors".into();
     }
-    if let (Some(Value::Object(x)), Some(Value::Object(y))) = (ts.get("dump"), rust.get("dump")) {
-        for (k, v) in x {
-            if y.get(k) != Some(v) {
-                return format!("dump: {k}");
-            }
-        }
+    if let Some(d) = first_dump_difference(ts, rust) {
+        return format!("dump: {}", d.split(':').next().unwrap_or(""));
     }
     if ts.get("threw").is_some() {
         return format!("TS THREW {}", shape(ts["threw"].as_str().unwrap_or("")));
@@ -264,6 +272,17 @@ fn group(ts: &Value, rust: &Value) -> String {
 }
 
 fn first_dump_difference(ts: &Value, rust: &Value) -> Option<String> {
+    // a program's: of each build, of each module
+    for key in ["plain", "tests"] {
+        if let (Some(Value::Object(x)), Some(Value::Object(y))) = (ts.get(key).and_then(|p| p.get("dump")), rust.get(key).and_then(|p| p.get("dump"))) {
+            for (path, d) in x {
+                let other = json!({ "dump": y.get(path).cloned().unwrap_or(Value::Null) });
+                if let Some(found) = first_dump_difference(&json!({ "dump": d }), &other) {
+                    return Some(found);
+                }
+            }
+        }
+    }
     let (Some(Value::Object(x)), Some(Value::Object(y))) = (ts.get("dump"), rust.get("dump")) else { return None };
     for (k, v) in x {
         let w = y.get(k)?;
@@ -320,7 +339,8 @@ fn run() {
             } else {
                 let files = case["files"].as_object().unwrap();
                 let entry = case["entry"].as_str().unwrap();
-                json!({ "plain": check_program(files, entry, false), "tests": check_program(files, entry, true) })
+                let dump = |key: &str| ts[key].get("dump").is_some();
+                json!({ "plain": check_program(files, entry, false, dump("plain")), "tests": check_program(files, entry, true, dump("tests")) })
             }
         }));
         let took = started.elapsed().as_secs_f64() * 1000.0;
@@ -342,7 +362,7 @@ fn run() {
                 json!({ "panic": panic_text(p) })
             }
         };
-        if ts.get("dump").is_some() {
+        if ts.get("dump").is_some() || ts.get("plain").is_some_and(|p| p.get("dump").is_some()) {
             dumps += 1;
         }
         if &rust == ts {
@@ -362,6 +382,11 @@ fn run() {
                 let mut v = v.clone();
                 if let Some(o) = v.as_object_mut() {
                     o.remove("dump");
+                    for key in ["plain", "tests"] {
+                        if let Some(Value::Object(p)) = o.get_mut(key) {
+                            p.remove("dump");
+                        }
+                    }
                 }
                 v
             };
