@@ -1,0 +1,3 @@
+func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
+type Vec = (a: u32)
+func f(v: *Vec(u32), w: Vec) -> u32 => v.len

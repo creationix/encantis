@@ -1,0 +1,4 @@
+type Canvas = host
+type Screen = Canvas
+type Maybe = ?Canvas
+func f(cs: [2]Canvas, s: Screen) -> Screen => s

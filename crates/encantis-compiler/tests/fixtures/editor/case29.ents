@@ -1,0 +1,7 @@
+
+func helper() -> u32 => 1
+test "t" {
+  let x: u32 = 1
+  func helper() -> u32 => x
+  assert helper() == 1
+}

@@ -1,0 +1,1 @@
+export func pair(n: u32) -> (count: u32, clipped: bool) => (count: n, clipped: n > 9)

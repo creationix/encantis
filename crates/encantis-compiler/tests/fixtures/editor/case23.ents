@@ -1,0 +1,2 @@
+func g(comptime T: type, m: *[2][3]T) -> T => m[1][0]
+export func a(x: i32) -> i32 => [[x, 1, 2], [3, 4, 5]].g(i32)

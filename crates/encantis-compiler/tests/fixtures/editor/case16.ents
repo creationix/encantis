@@ -1,0 +1,3 @@
+func Box(comptime T: type) -> type => (v: T, n: u32)
+type BP = Box(u8)
+export func f(b: BP) -> u8 => b.v

@@ -1,0 +1,6 @@
+type A = (count: u32, at: u32)
+type B = (count: u32)
+func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32)
+func size(comptime T: type, v: *Vec(T)) -> u32 => v.len
+func total(comptime T: type, x: T) -> u32 => x.count
+export func f(v: *Vec(u8), w: *Vec(u32), a: A, b: B) -> u32 => size(v) + size(w) + total(a) + total(b) + a.at

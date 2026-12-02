@@ -1,0 +1,6 @@
+func start() { }
+func grow(comptime f: () -> ()) {
+  func again() { f() }
+  grow(again)
+}
+export func go() { grow(start) }

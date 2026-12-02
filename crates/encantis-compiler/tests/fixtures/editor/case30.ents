@@ -1,0 +1,2 @@
+type Canvas = host
+export func keep(c: Canvas) -> Canvas => c

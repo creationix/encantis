@@ -1,0 +1,4 @@
+func twice(comptime T: type, comptime /* f, the step */ f: (T) -> T, x: T) -> T => f(f(x))
+func thrice(comptime T: type, comptime f: (T) -> T, x: T) -> T => twice(T, f, f(x))
+func inc(x: u32) -> u32 => x + 1
+export func up(x: u32) -> u32 => thrice(inc, x)

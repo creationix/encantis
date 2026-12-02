@@ -1,0 +1,2 @@
+import "./lib" "pair" func pair(n: u32) -> (count: u32, clipped: bool)
+export func f() -> u32 => pair(3).count
