@@ -3126,7 +3126,8 @@ test "t" {
     ])
   })
 
-  // A field written alone in a match pattern binds its name where it stands
+  // A field written alone in a match pattern binds its name where it stands,
+  // also in a pattern that is refused (a variant pattern on a u32, #51)
   test('a field written alone in a match pattern is defined where its name is', () => {
     expect(errorsOf(`export func f(x: u32) -> u32 {
   match x {
@@ -3136,12 +3137,16 @@ test "t" {
   }
   if true { func k() -> u32 => 1 }
   return 0
-}`)).toEqual(["'k' is already declared in 'f': a nested function's name is its own in the whole function that declares it (first declared at 4:11)"])
+}`)).toEqual([
+      'cannot match u32 against the variant pattern Pt: only an enum has variants',
+      "'k' is already declared in 'f': a nested function's name is its own in the whole function that declares it (first declared at 4:11)",
+    ])
   })
 
   // A refused nested function leaves the name with what had it: a later
   // declaration is told the place of the name's first declaration, with the
-  // message of that one's kind, also after a match binding of the name
+  // message of that one's kind, also after a match binding of the name (one
+  // that is the whole pattern, which is refused, #52)
   test('a let after a refused nested function is told what it is told without it', () => {
     expect(errorsOf(`func tf() -> u32 => 1
 global gl: u32 = 0
@@ -3161,6 +3166,7 @@ export func k(x: u32) -> u32 {
   let gl: u32 = 1
   return 0
 }`)).toEqual([
+      'a name as the whole pattern is not implemented: write _ and use the subject',
       "'tf' is already declared: a nested function cannot reuse the name of a function of the module (first declared at 1:6)",
       "'tf' is already declared in this scope (first declared at 1:6)",
       "'gl' is already declared: a nested function cannot reuse the name of a global (first declared at 2:8)",
@@ -4190,5 +4196,94 @@ test "a" {
   }
 }
 `)).toEqual({ ran: ['a'], failed: [] })
+  })
+})
+
+// #268 and #271 were written apart: nested functions that take, return,
+// capture, write and match enums, and one given for a comptime function
+// parameter over enums in data.
+describe('nested functions: with enums', () => {
+  test('a nested function takes, returns, captures, writes and matches enums', async () => {
+    const source = `enum Shape {
+  Dot,
+  Circle(r: u32),
+  Rect(w: u32, h: u32)
+}
+
+// A nested function that takes an enum, matches it, and writes a captured
+// enum variable; another that returns an enum.
+export func total(n: u32) -> u32 {
+  let sum: u32 = 0
+  let last: Shape = Dot
+  func add(s: Shape) {
+    sum += match s {
+      Dot => 0
+      Circle(r) => r * 3
+      Rect(w, h) => w * h
+    }
+    last = s
+  }
+  func make(i: u32) -> Shape => if i % 3 == 0 { Dot } elif i % 3 == 1 { Circle(i) } else { Rect(i, 2) }
+  for i in n {
+    add(make(i))
+  }
+  if let Rect(w, h) = last {
+    sum += 1000 + w * h * 0
+  }
+  return sum
+}
+
+// A nested function that captures an enum parameter and takes it apart.
+export func scaled(s: Shape, k: u32) -> u32 {
+  func area() -> u32 {
+    if let Rect(w, h) = s {
+      return w * h * k
+    }
+    return match s {
+      Circle(r) => r * k
+      _ => 0
+    }
+  }
+  return area() + area()
+}
+
+// A nested function given for a comptime function parameter, comparing
+// enums by what they hold.
+func count_if(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> (n: u32) {
+  for x in xs {
+    if keep(x) {
+      n += 1
+    }
+  }
+}
+
+data shapes = [Dot, Circle(2), Rect(3, 4), Circle(9), Dot]
+
+export func big(limit: u32) -> u32 {
+  func larger(s: Shape) -> bool => match s {
+    Dot => false
+    Circle(r) => r * 3 > limit
+    Rect(w, h) => w * h > limit
+  }
+  return count_if(Shape, shapes, larger)
+}
+
+test "nested functions and enums" {
+  assert total(0) == 0
+  assert total(5) == 19
+  assert total(6) == 1029
+  assert scaled(Rect(2, 3), 10) == 120
+  assert scaled(Circle(5), 2) == 20
+  assert scaled(Dot, 7) == 0
+  assert big(0) == 3
+  assert big(6) == 2
+  assert big(12) == 1
+  assert big(30) == 0
+}`
+    expect(errorsOf(source)).toEqual([])
+    expect(await runTestsOfSource(source)).toEqual({ ran: ['nested functions and enums'], failed: [] })
+    // A captured enum crosses the call as its tag and its payload's slots,
+    // and comes back the same way
+    expect(watOfSource(source)).toContain('(call $total.add (call $total.make (local.get $i)) (local.get $sum) (local.get $last_tag) (local.get $last_0) (local.get $last_1)) (local.set $last_1) (local.set $last_0) (local.set $last_tag) (local.set $sum)')
   })
 })

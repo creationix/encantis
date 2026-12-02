@@ -8,6 +8,8 @@ import { mkdir, mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { watOfSource } from '@encantis/compiler/test-utils'
+import { optimizeWasm, watToWasm } from './wasm'
 
 const CLI = join(import.meta.dir, 'cli.ts')
 
@@ -178,6 +180,52 @@ describe('two memory declarations in a program', () => {
       expect(stderr).not.toContain('    at ')
     })
   }
+})
+
+// Code nested deeper than wabt reads (reference 2.12) is one error, at its
+// function, where the module is written out; wabt is not given it, since on
+// such code it fails, or never finishes.
+describe('code nested deeper than wasm text tools read', () => {
+  let body = 'acc += 1'
+  for (let i = 74; i >= 0; i--) body = `let w${i}: u32 = 0\nwhile w${i} < 1 {\nw${i} += 1\n${body}\n}`
+  const DEEP = `export func run() -> u32 {\nlet acc: u32 = 0\n${body}\nreturn acc\n}\ntest "runs" { assert run() == 1 }\n`
+  for (const command of ['compile', 'wasm', 'test']) {
+    test(`${command} reports it at the function and writes nothing`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+      try {
+        const file = join(dir, 'deep.ents')
+        await writeFile(file, DEEP)
+        const out = join(dir, 'out')
+        const run = Bun.spawnSync([process.execPath, CLI, command, file, ...(command === 'test' ? [] : ['-o', out])], { timeout: 60000 })
+        expect(run.exitCode).toBe(1)
+        expect(existsSync(out)).toBe(false)
+        const stderr = run.stderr.toString()
+        expect(stderr).toContain(`${file}:1:8: function 'run' nests its code 7620 deep in wasm, more than the 7000 that wasm text tools read`)
+        expect(stderr).not.toContain('WAT error')
+        expect(stderr).not.toContain('    at ')
+      } finally {
+        await rm(dir, { recursive: true })
+      }
+    })
+  }
+})
+
+// A refused global has no type to show, in a file's symbols and in a
+// directory's; a signature written over several lines is listed on one.
+describe('symbols of a refused global and a function of a type that did not resolve', () => {
+  test('are one line each, the global with no type', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+    try {
+      const file = join(dir, 'sym.ents')
+      await writeFile(file, 'global gg = -true\nfunc z(\n  a: u32, // the a\n  b: Nope\n) -> u32 => a\n')
+      for (const target of [file, dir]) {
+        const run = Bun.spawnSync([process.execPath, CLI, 'symbols', target], { timeout: 60000 })
+        expect(run.stdout.toString().split('\n').filter(Boolean).map((line) => line.replace(/^.*sym\.ents:/, ''))).toEqual(['1:1 global gg', '2:1 func z: func(a: u32, b: Nope) -> u32'])
+      }
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
 })
 
 // The queries answer for the name where it stands: a local where it is
@@ -453,6 +501,70 @@ Bun.plugin({
     expect(throws.exitCode).toBe(1)
     expect(throws.written).toBeNull()
     expect(throws.stderr).toContain('Error: binaryen failed: Aborted(')
+  }, 60_000)
+
+  // binaryen assumes traps happen (wasm.ts), so the release build of a loop
+  // does what the unoptimized one does: a walk that leaves memory traps at
+  // the first element past it (#161), and a pass that assigns i past a
+  // signed count is the last (#257).
+  test('a release build keeps what a loop does', async () => {
+    const source = `
+export func count32(s: []u32) -> (n: u32) {
+  for x in s { n += 1 }
+}
+export func huge(a: u32) -> (t: u32) {
+  let p = a as *[1073741823]u32
+  for x in p {
+    t += 1
+    break when t == 100000
+  }
+}
+export func high(n: i32) -> (t: u32) {
+  for i in n {
+    t += 1
+    if t == 1 { i = 0x80000000 }
+    break when t > 10
+  }
+}
+`
+    const debug = await watToWasm('loops.ents', watOfSource(source))
+    for (const wasm of [debug, await optimizeWasm(debug, 'release')]) {
+      const m = (await WebAssembly.instantiate(wasm, {})).instance.exports as Record<string, (...args: number[]) => number>
+      expect(m.count32(65536 - 16, 4)).toBe(4)
+      expect(() => m.count32(64, 0x40000001)).toThrow('Out of bounds')
+      expect(() => m.huge(4096)).toThrow('Out of bounds')
+      expect(m.high(5)).toBe(1)
+    }
+  }, 60_000)
+
+  // release() has a try that runs binaryen's rse pass once before -Oz, and
+  // keeps it where it is the smallest: this module is 4 bytes smaller with it
+  // (110 bytes against 114, with the binaryen package.json pins). Without the
+  // pass, here a binaryen whose runPasses does nothing, that try is the plain
+  // -Oz one. (#172; without the try, release builds of examples/ and lib/
+  // are 45 bytes larger.)
+  test('--release keeps the try that runs rse first where it is smaller', async () => {
+    const source = `export "mem" memory
+type Tree = (kids: []Tree, v: u32)
+export func depth(t: Tree) -> u32 {
+  let deepest: u32 = 0
+  for k in t.kids {
+    deepest = max(deepest, depth(k))
+  }
+  return deepest + 1
+}
+`
+    const binaryen = (await import('binaryen')).default
+    const noPasses = Object.create(binaryen)
+    noPasses.readBinary = (bytes: Uint8Array) => {
+      const module = binaryen.readBinary(bytes)
+      module.runPasses = () => {}
+      return module
+    }
+    const debug = await watToWasm('rse.ents', watOfSource(source))
+    const withRse = await optimizeWasm(debug, 'release')
+    const withoutRse = await optimizeWasm(debug, 'release', async () => noPasses)
+    expect(withRse.length).toBeLessThan(withoutRse.length)
   }, 60_000)
 })
 
