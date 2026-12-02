@@ -34,6 +34,7 @@ pub fn js_number(value: f64) -> String {
     let (mantissa, exp) = text.split_once('e').expect("an exponent");
     let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
     let exp: i32 = exp.parse().expect("an exponent");
+    let digits = even_of_two_nearest(value.abs(), digits, exp);
     // The specification's k and n: the value is 0.digits * 10^n
     let k = digits.len() as i32;
     let n = exp + 1;
@@ -67,6 +68,46 @@ pub fn js_number(value: f64) -> String {
         out.push_str(&(n - 1).abs().to_string());
     }
     out
+}
+
+// Where two lists of digits of the shortest length are equally near a number
+// (2134930342105168.25 is halfway between ...168.2 and ...168.3, and both
+// read back as it), JavaScript takes the even one and Rust the upper: the
+// even one of the two, or the digits as given where there is no such tie.
+// `digits` are of `value`, a positive finite number, as d.ddd * 10^exp.
+fn even_of_two_nearest(value: f64, digits: String, exp: i32) -> String {
+    // A number whose decimals are 15 digits or fewer in full is those
+    // digits; a tie is one digit past the shortest.
+    let k = digits.len() as i32;
+    if k < 15 {
+        return digits;
+    }
+    let n: BigInt = digits.parse().expect("digits");
+    if (&n % 2u8).is_zero() {
+        return digits;
+    }
+    // value is m * 2^p, and the digits are n * 10^q
+    let raw = value.to_bits();
+    let biased = (raw >> 52) as i32;
+    let m = BigInt::from((raw & ((1u64 << 52) - 1)) | (if biased == 0 { 0 } else { 1u64 << 52 }));
+    let p = (if biased == 0 { 1 } else { biased }) - 1075;
+    let q = exp - (k - 1);
+    let pow = |base: u32, by: i32| num_traits::pow(BigInt::from(base), by.max(0) as usize);
+    // Halfway between n and a neighbour: 2 * value = (2n ± 1) * 10^q
+    let twice = m * 2 * pow(2, p) * pow(10, -q);
+    let scale = pow(10, q) * pow(2, -p);
+    let neighbours: [BigInt; 2] = [&n - 1, &n + 1];
+    for neighbour in neighbours {
+        if twice != (&n + &neighbour) * &scale {
+            continue;
+        }
+        let other = neighbour.to_string();
+        // The neighbour has as many digits and reads back as the number
+        if other.len() == digits.len() && format!("{other}e{q}").parse::<f64>() == Ok(value) {
+            return other;
+        }
+    }
+    digits
 }
 
 /// JavaScript's ToInt32: what `x | 0`, `x & m` and `x << n` make of a number.
@@ -438,6 +479,17 @@ mod tests {
         assert_eq!(js_number(f64::MIN_POSITIVE), "2.2250738585072014e-308");
         assert_eq!(js_number(5e-324), "5e-324");
         assert_eq!(js_number(3.4028234663852886e38), "3.4028234663852886e+38");
+    }
+
+    #[test]
+    fn js_number_takes_the_even_of_two_nearest() {
+        // Halfway between two lists of digits that both read back
+        assert_eq!(js_number(2134930342105168.25), "2134930342105168.2");
+        assert_eq!(js_number(-12719470047215.3125), "-12719470047215.312");
+        assert_eq!(js_number(-89121023667167.625), "-89121023667167.62");
+        // No tie
+        assert_eq!(js_number(2134930342105168.75), "2134930342105168.8");
+        assert_eq!(js_number(5e-324), "5e-324");
     }
 
     #[test]
