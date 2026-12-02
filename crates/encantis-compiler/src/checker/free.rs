@@ -2908,8 +2908,8 @@ fn given_name(name: &Option<Str>) -> Option<&Str> {
 }
 
 // checker.ts:14574
-pub(crate) fn code_entries(node: &AnyNode) -> smallvec::SmallVec<[AnyNode; 4]> {
-    node.entries().into_iter().filter(|(key, _)| !NOT_CODE.contains(key)).map(|(_, child)| child).collect()
+pub(crate) fn code_entries(node: &AnyNode) -> impl Iterator<Item = AnyNode> {
+    node.entries().into_iter().filter(|(key, _)| !NOT_CODE.contains(key)).map(|(_, child)| child)
 }
 
 // checker.ts:14581
@@ -4993,7 +4993,7 @@ mod tests {
                     set_pattern_names(pattern, &mut found);
                     out!(l, "setPatternNames", found.iter().map(|x| format!("{}@{}", x.name, x.at)).collect::<Vec<_>>());
                 }
-                AnyNode::Block(_) | AnyNode::ArrowBody(_) => out!(l, "codeEntries", code_entries(n).iter().map(AnyNode::kind).collect::<Vec<_>>()),
+                AnyNode::Block(_) | AnyNode::ArrowBody(_) => out!(l, "codeEntries", code_entries(n).map(|n| n.kind()).collect::<Vec<_>>()),
                 _ => {}
             }
         }

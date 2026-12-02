@@ -515,7 +515,10 @@ pub(crate) fn declare_used_locals(locals: &[LocalDecl], code: &str, sep: &str) -
             end += 1;
         }
         if end > i + 1 {
-            used.insert(&code[i..end]);
+            // Only a scratch local's name is asked for below
+            if bytes[i + 1] == b'_' && bytes.get(i + 2) == Some(&b'_') {
+                used.insert(&code[i..end]);
+            }
             i = end;
         } else {
             i += 1;
@@ -1291,7 +1294,17 @@ fn js_trim(text: &str) -> &str {
 
 // codegen.ts:4870
 pub(crate) fn tidy_raw_wat(wat: &str) -> String {
-    let mut out: Vec<String> = Vec::new();
+    // The lines, each with its indent, joined by newlines and ended by one
+    let mut out = String::with_capacity(wat.len() + wat.len() / 8);
+    let mut first = true;
+    let mut push = |out: &mut String, indent: &str, line: &str| {
+        if !first {
+            out.push('\n');
+        }
+        first = false;
+        out.push_str(indent);
+        out.push_str(line);
+    };
     let mut in_func = false;
     for line in wat.split('\n') {
         let trimmed = js_trim(line);
@@ -1300,21 +1313,22 @@ pub(crate) fn tidy_raw_wat(wat: &str) -> String {
         }
         if trimmed.starts_with("(func ") {
             in_func = true;
-            out.push(format!("  {trimmed}"));
+            push(&mut out, "  ", trimmed);
             continue;
         }
         if in_func && trimmed == ")" {
-            out.push("  )".to_string());
+            push(&mut out, "  ", ")");
             in_func = false;
             continue;
         }
         if trimmed.starts_with("(module") || trimmed == ")" {
-            out.push(trimmed.to_string());
+            push(&mut out, "", trimmed);
             continue;
         }
-        out.push(format!("{}{}", if in_func { "    " } else { "  " }, trimmed));
+        push(&mut out, if in_func { "    " } else { "  " }, trimmed);
     }
-    format!("{}\n", out.join("\n"))
+    out.push('\n');
+    out
 }
 
 // codegen.ts:4885

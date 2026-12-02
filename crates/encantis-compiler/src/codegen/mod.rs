@@ -1503,6 +1503,9 @@ pub fn func_to_wat(
     let mut wat = write(false);
     if control_depth(&wat) > MAX_NESTED_DEPTH || nesting_of(&wat) > MAX_NESTING {
         wat = write(true);
+    } else {
+        // Its nesting was just measured, and is within the limit
+        return Ok(wat);
     }
     let name = check.func_name(decl);
     check_nesting(&wat, &format!("function '{name}'"), scratch_id(decl.span.start))?;
