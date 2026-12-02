@@ -66,7 +66,8 @@ pub fn without_custom_sections(wasm: &[u8]) -> Vec<u8> {
 }
 
 /// Sizes of a module compressed as a server would store it, at the highest
-/// levels: gzip -9 (zlib itself, as Node's) and brotli quality 11.
+/// levels: gzip -9 (with the `zlib-ng` feature by zlib-ng, as Bun's
+/// `node:zlib`: the TypeScript command's sizes) and brotli quality 11.
 pub fn gzip_size(wasm: &[u8]) -> usize {
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(9));
     encoder.write_all(wasm).expect("writing to memory");
@@ -74,13 +75,16 @@ pub fn gzip_size(wasm: &[u8]) -> usize {
 }
 
 pub fn brotli_size(wasm: &[u8]) -> usize {
-    // Node's defaults: quality 11, a window of 22 bits
-    let mut out = Vec::new();
-    {
-        let mut encoder = brotli::CompressorWriter::new(&mut out, 4096, 11, 22);
-        encoder.write_all(wasm).expect("writing to memory");
-    }
-    out.len()
+    // Node's defaults: quality 11, a window of 22 bits, as a stream of
+    // unknown length
+    let encoder = brotlic::BrotliEncoderOptions::new()
+        .quality(brotlic::Quality::best())
+        .window_size(brotlic::WindowSize::new(22).expect("a window size"))
+        .build()
+        .expect("brotli's defaults");
+    let mut writer = brotlic::CompressorWriter::with_encoder(encoder, Vec::new());
+    writer.write_all(wasm).expect("writing to memory");
+    writer.into_inner().expect("writing to memory").len()
 }
 
 #[cfg(test)]

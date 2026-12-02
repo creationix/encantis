@@ -15,9 +15,13 @@ name = "encantis"
 path = "src/main.rs"
 
 [features]
-default = ["opt", "run"]
+default = ["opt", "run", "zlib-ng"]
 # `wasm -O` and `--release`: binaryen, built from its C++ source
 opt = ["dep:wasm-opt", "dep:tempfile"]
+# `wasm --size` measures gzip with zlib-ng, as Bun does for the TypeScript
+# command: the same sizes, byte for byte. Needs cmake to build; without it the
+# size is miniz_oxide's, which differs by a few bytes.
+zlib-ng = ["flate2/zlib-ng"]
 # `test` and `run`: the wasmtime engine
 run = ["dep:wasmtime", "dep:wasmtime-wasi"]
 
@@ -27,8 +31,10 @@ indexmap = "2"
 serde_json = { version = "1", features = ["preserve_order"] }
 wat = "1.263"
 wasmparser = "0.263"
-flate2 = { version = "1", default-features = false, features = ["zlib"] }
-brotli = "8"
+# gzip sizes for `wasm --size`: miniz_oxide, or with the `zlib-ng` feature the zlib of Bun
+flate2 = "1"
+# brotli sizes: the C library, as Node's and Bun's
+brotlic = "0.8"
 wasm-opt = { version = "0.133", optional = true }
 tempfile = { version = "3", optional = true }
 wasmtime = { version = "51", optional = true, default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc", "anyhow"] }

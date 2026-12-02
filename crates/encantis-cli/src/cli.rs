@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 use crate::wasm::{brotli_size, gzip_size, wat_to_wasm};
 
 #[cfg(feature = "opt")]
-use crate::opt::{optimize_wasm, OptimizeError, OptimizeMode, BINARYEN_VERSION};
+use crate::opt::{optimize_wasm, OptimizeMode, BINARYEN_VERSION};
 
 /// Without binaryen (the `opt` feature), -O is a request that cannot be met.
 #[cfg(not(feature = "opt"))]
@@ -502,6 +502,11 @@ fn test(_options: &Options, _args: &[String]) -> i32 {
     2
 }
 
+/// The stack a module may use, of the command's thread (main.rs): about what
+/// a JavaScript engine lets one recurse through.
+#[cfg(feature = "run")]
+const WASM_STACK: usize = 4 << 20;
+
 #[cfg(feature = "run")]
 fn run(options: &Options, args: &[String]) -> i32 {
     use wasmtime::{Linker, Module, Store, Trap};
@@ -538,7 +543,7 @@ fn run(options: &Options, args: &[String]) -> i32 {
     builder.inherit_stdio().args(&argv).inherit_env();
 
     let started = (|| -> Result<(), wasmtime::Error> {
-        let engine = crate::test_host::engine()?;
+        let engine = crate::test_host::engine_with_stack(Some(WASM_STACK))?;
         let module = Module::new(&engine, &buffer)?;
         let mut linker = Linker::new(&engine);
         wasmtime_wasi::p1::add_to_linker_sync(&mut linker, |ctx| ctx)?;
@@ -573,7 +578,7 @@ fn run(options: &Options, args: &[String]) -> i32 {
 
 #[cfg(feature = "run")]
 fn test(options: &Options, args: &[String]) -> i32 {
-    use crate::test_host::{create_test_host, engine, message_of, StandIn};
+    use crate::test_host::{create_test_host, engine_with_stack, message_of, StandIn};
     use encantis_compiler::ast::Declaration;
     use encantis_compiler::codegen::program_to_wat_with_tests;
     use wasmtime::{Module, Val};
@@ -592,7 +597,7 @@ fn test(options: &Options, args: &[String]) -> i32 {
         }
     }
 
-    let engine = match engine() {
+    let engine = match engine_with_stack(Some(WASM_STACK)) {
         Ok(engine) => engine,
         Err(e) => {
             err(&format!("Error: the wasm engine did not start: {e}"));

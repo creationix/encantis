@@ -52,9 +52,9 @@ fn a_failed_assert_gives_its_offset_and_traps() {
     )
     .unwrap();
     assert_eq!(m.call("test:adds"), Ok(()));
-    assert_eq!(m.call("test:fails"), Err(("wasm `unreachable` instruction executed".to_string(), 77)));
+    assert_eq!(m.call("test:fails"), Err(("wasm trap: wasm `unreachable` instruction executed".to_string(), 77)));
     // The offset of one test is not the next one's
-    assert_eq!(m.call("test:plain trap"), Err(("wasm `unreachable` instruction executed".to_string(), -1)));
+    assert_eq!(m.call("test:plain trap"), Err(("wasm trap: wasm `unreachable` instruction executed".to_string(), -1)));
     assert_eq!(m.call("test:adds"), Ok(()));
 }
 
@@ -68,16 +68,18 @@ fn traps_are_worded_by_the_engine() {
   (func (export "test:overflow") (drop (i32.div_s (i32.const -2147483648) (i32.const -1))))
   (func (export "test:oob") (drop (i32.load (i32.const -16))))
   (func (export "test:trunc") (drop (i32.trunc_f64_s (f64.const 1e300))))
+  (func (export "test:nan") (drop (i32.trunc_f64_s (f64.const nan))))
   (func (export "test:stack") (drop (call $rec (i32.const 0)))))"#,
         &[],
     )
     .unwrap();
     let message = |m: &mut Hosted, name: &str| m.call(name).unwrap_err().0;
-    assert_eq!(message(&mut m, "test:div0"), "integer divide by zero");
-    assert_eq!(message(&mut m, "test:overflow"), "integer overflow");
-    assert_eq!(message(&mut m, "test:oob"), "out of bounds memory access");
-    assert_eq!(message(&mut m, "test:trunc"), "invalid conversion to integer");
-    assert_eq!(message(&mut m, "test:stack"), "call stack exhausted");
+    assert_eq!(message(&mut m, "test:div0"), "wasm trap: integer divide by zero");
+    assert_eq!(message(&mut m, "test:overflow"), "wasm trap: integer overflow");
+    assert_eq!(message(&mut m, "test:oob"), "wasm trap: out of bounds memory access");
+    assert_eq!(message(&mut m, "test:trunc"), "wasm trap: integer overflow");
+    assert_eq!(message(&mut m, "test:nan"), "wasm trap: invalid conversion to integer");
+    assert_eq!(message(&mut m, "test:stack"), "wasm trap: call stack exhausted");
 }
 
 const WASI: &str = r#"(module
@@ -110,9 +112,9 @@ const WASI: &str = r#"(module
 
 fn result_of(m: &mut Hosted, name: &str) -> Result<i32, String> {
     let func = m.instance.get_func(&mut m.host.store, name).unwrap();
-    let mut results = [Val::I32(-1)];
+    let mut results = vec![Val::I32(-1); func.ty(&m.host.store).results().len()];
     func.call(&mut m.host.store, &[], &mut results).map_err(|e| message_of(&e))?;
-    Ok(results[0].unwrap_i32())
+    Ok(results.first().map_or(-1, Val::unwrap_i32))
 }
 
 #[test]
@@ -187,7 +189,7 @@ fn an_imported_global_is_the_zero_of_its_type_but_a_plain_host_reference() {
     assert_eq!(result_of(&mut m, "test:plain is null"), Ok(0));
     // Without the stand-in the module's own check stops it as it starts
     let stopped = start(&GLOBALS.replace("START", "(start $__host_globals)"), &[]).err().unwrap();
-    assert_eq!(stopped, "wasm `unreachable` instruction executed");
+    assert_eq!(stopped, "wasm trap: wasm `unreachable` instruction executed");
     let mut unchecked = start(&GLOBALS.replace("START", ""), &[]).unwrap();
     assert_eq!(result_of(&mut unchecked, "test:plain is null"), Ok(1));
 }
@@ -196,7 +198,7 @@ fn an_imported_global_is_the_zero_of_its_type_but_a_plain_host_reference() {
 fn a_module_that_does_not_start_says_why() {
     // Data that does not fit its memory
     let data = start(r#"(module (memory 1 1) (data (i32.const 65530) "0123456789") (func (export "test:never")))"#, &[]).err().unwrap();
-    assert_eq!(data, "out of bounds memory access");
+    assert_eq!(data, "wasm trap: out of bounds memory access");
     // Nothing a JavaScript host could give: a memory, a table, a v128
     for (import, label) in [("(memory 1)", "env:m"), ("(table 1 funcref)", "env:m"), ("(global v128)", "env:m")] {
         let wat = format!(r#"(module (import "env" "m" {import}) (func (export "test:never")))"#);

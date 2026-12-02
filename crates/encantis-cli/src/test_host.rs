@@ -49,11 +49,21 @@ pub struct TestHost {
 
 /// The engine tests and programs run on: every feature of WebAssembly 2.0 is
 /// on by default (SIMD, multi-value, bulk memory, reference types). Without
-/// wasm backtraces, an error is the trap's own sentence.
-pub fn engine() -> Result<Engine, Error> {
+/// wasm backtraces, an error is the trap's own sentence. `wasm_stack` is how
+/// much stack a module may use before `call stack exhausted`, where the
+/// thread has more than that left: `None` for wasmtime's 512 KiB.
+pub fn engine_with_stack(wasm_stack: Option<usize>) -> Result<Engine, Error> {
     let mut config = Config::new();
-    config.wasm_backtrace(false);
+    config.wasm_backtrace_max_frames(None);
+    if let Some(wasm_stack) = wasm_stack {
+        config.async_stack_size(wasm_stack * 2);
+        config.max_wasm_stack(wasm_stack);
+    }
     Engine::new(&config)
+}
+
+pub fn engine() -> Result<Engine, Error> {
+    engine_with_stack(None)
 }
 
 /// What a failed call or instantiation is said to have failed with: the
