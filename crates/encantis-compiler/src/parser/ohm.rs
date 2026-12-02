@@ -50,6 +50,8 @@ pub struct RuleInfo {
     /// The rule's name, without arguments: a node's `ctorName`
     pub name: &'static str,
     pub description: Option<&'static str>,
+    /// Whether `encantis-actions.ts` has an action of this rule's name
+    pub action: bool,
     pub arity: usize,
     pub body: PExpr,
 }

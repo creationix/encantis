@@ -24,8 +24,6 @@ pub(super) enum Thrown {
     /// A literal the grammar accepts but the language does not: '' or an
     /// escape that names no character. parse() reports it where it is written.
     Literal { message: String, span: Span },
-    /// JavaScript's RangeError, which parse() takes for a stack that ran out
-    Range,
     /// Any other error
     Error(String),
 }
@@ -120,11 +118,14 @@ struct Actions<'a> {
     current_defs: HashMap<String, Def>,
     // Where each def was inlined: the uses of the defs (Module.def_uses)
     current_def_uses: Vec<DefUse>,
+    // The actions that are running, as Ohm names them when one is missing:
+    // a node's name, and whether it has no action of its own
+    action_stack: Vec<(&'static str, bool)>,
 }
 
 /// `semantics(matchResult).toAST()`
 pub(super) fn to_ast(source: &[u16], cst: &Cst) -> R<Node> {
-    let mut actions = Actions { source, current_defs: HashMap::new(), current_def_uses: Vec::new() };
+    let mut actions = Actions { source, current_defs: HashMap::new(), current_def_uses: Vec::new(), action_stack: Vec::new() };
     // Ohm gives the root node all of the input from where it starts: the
     // whitespace and comments after it too.
     let root = Cst { ctor: cst.ctor, start: cst.start, end: source.len(), children: cst.children.clone() };
@@ -177,7 +178,7 @@ fn js_number(text: &str) -> f64 {
         Some("0o") => 8,
         _ => return text.parse::<f64>().unwrap_or(f64::NAN),
     };
-    BigInt::parse_bytes(text[2..].as_bytes(), radix).and_then(|n| n.to_f64()).unwrap_or(f64::NAN)
+    BigInt::parse_bytes(&text.as_bytes()[2..], radix).and_then(|n| n.to_f64()).unwrap_or(f64::NAN)
 }
 
 /// JavaScript's `BigInt(text)` of `0x1f`, `0b101`, `0o17` or digits
@@ -524,12 +525,9 @@ fn decimal_f32(text: &str) -> Option<f64> {
     Some(if negative { -nearest } else { nearest })
 }
 
-/// utils' hexToBytes, of text that may hold more than hex digits
-fn hex_to_bytes(hex: &[u16]) -> R<Vec<u8>> {
-    // new Uint8Array(hex.length / 2) of an odd length is a RangeError
-    if hex.len() % 2 != 0 {
-        return Err(Thrown::Range);
-    }
+/// utils' hexToBytes, of text that may hold more than hex digits (a comment
+/// between the quotes): the bytes of its pairs, an odd character left over
+fn hex_to_bytes(hex: &[u16]) -> Vec<u8> {
     let nibble = |c: u16| -> u32 {
         match c {
             0x30..=0x39 => c as u32 - 0x30,
@@ -539,21 +537,21 @@ fn hex_to_bytes(hex: &[u16]) -> R<Vec<u8>> {
             _ => 0,
         }
     };
-    Ok(hex.chunks(2).map(|pair| ((nibble(pair[0]) << 4) | nibble(pair[1])) as u8).collect())
+    hex.chunks_exact(2).map(|pair| ((nibble(pair[0]) << 4) | nibble(pair[1])) as u8).collect()
 }
 
 /// JavaScript's `atob`
 fn atob(text: &[u16]) -> R<Vec<u8>> {
     let invalid = || Thrown::Error("The string contains invalid characters.".into());
     let mut data = text;
-    if data.len() % 4 == 0 {
+    if data.len() & 3 == 0 {
         for _ in 0..2 {
             if data.last() == Some(&(b'=' as u16)) {
                 data = &data[..data.len() - 1];
             }
         }
     }
-    if data.len() % 4 == 1 {
+    if data.len() & 3 == 1 {
         return Err(invalid());
     }
     let mut out = Vec::new();
@@ -634,16 +632,23 @@ impl Actions<'_> {
     }
 
     /// `node.toAST()`
+    #[allow(clippy::wrong_self_convention)]
     fn to_ast(&mut self, node: &Cst) -> R<Node> {
         let rule = match node.ctor {
             // _terminal
             Ctor::Terminal => return Ok(Node::Str(self.source_string(node))),
             // _iter
-            Ctor::Iter => return Ok(Node::List(node.children.iter().map(|c| self.to_ast(c)).collect::<R<Vec<_>>>()?)),
+            Ctor::Iter => {
+                self.action_stack.push(("_iter", false));
+                let list = node.children.iter().map(|c| self.to_ast(c)).collect::<R<Vec<_>>>()?;
+                self.action_stack.pop();
+                return Ok(Node::List(list));
+            }
             Ctor::Rule(rule) => rule,
         };
+        self.action_stack.push((rule.info().name, !rule.info().action));
         use Rule::*;
-        match rule {
+        let result = match rule {
             Module => self.module(node),
             ImportDecl_group => self.import_decl_group(node),
             ImportDecl_single => self.import_decl_single(node),
@@ -804,8 +809,23 @@ impl Actions<'_> {
 
             // A rule without an action is its only child.
             _ if node.children.len() == 1 => self.to_ast(&node.children[0]),
-            _ => Err(Thrown::Error(format!("Missing semantic action for '{}' in operation 'toAST'.", node.ctor_name()))),
-        }
+            _ => Err(self.missing_semantic_action(node.ctor_name())),
+        };
+        self.action_stack.pop();
+        result
+    }
+
+    // Ohm's error for a node with more than one child and no action
+    fn missing_semantic_action(&self, ctor_name: &str) -> Thrown {
+        let mut stack_trace: Vec<String> = self.action_stack[..self.action_stack.len() - 1]
+            .iter()
+            .map(|(name, default)| if *default { format!("  toAST > default action for '{name}'") } else { format!("  toAST > {name}") })
+            .collect();
+        stack_trace.push(format!("  toAST > {ctor_name}"));
+        Thrown::Error(format!(
+            "Missing semantic action for '{ctor_name}' in operation 'toAST'.\nAction stack (most recent call last):\n{}",
+            stack_trace.join("\n")
+        ))
     }
 
     // ------------------------------------------------------------------
@@ -2230,7 +2250,7 @@ impl Actions<'_> {
 
     fn hex_string(&mut self, node: &Cst) -> R<Node> {
         let hex = self.packed(&node.children[1]);
-        let bytes = hex_to_bytes(&hex)?;
+        let bytes = hex_to_bytes(&hex);
         Ok(Node::Expr(string_literal(bytes, span(node))))
     }
 

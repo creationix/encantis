@@ -62,14 +62,7 @@ fn index_of(source: &[u16], unit: u8, from: usize) -> Option<usize> {
 }
 
 fn starts_with(source: &[u16], at: usize, s: &str) -> bool {
-    let mut i = at;
-    for unit in s.encode_utf16() {
-        if source.get(i) != Some(&unit) {
-            return false;
-        }
-        i += 1;
-    }
-    true
+    s.encode_utf16().enumerate().all(|(i, unit)| source.get(at + i) == Some(&unit))
 }
 
 fn is(source: &[u16], at: usize, c: u8) -> bool {
@@ -119,7 +112,6 @@ pub fn parse(source: &str, options: &ParseOptions) -> ParseResult {
     match actions::to_ast(source, &cst) {
         Ok(Node::Module(module)) => ParseResult { module: Some(*module), node: None, errors: Vec::new() },
         Ok(node) => ParseResult { module: None, node: Some(node), errors: Vec::new() },
-        Err(Thrown::Range) => ParseResult::failed(nesting_error(source, None)),
         // A literal the grammar accepts but the language does not ('').
         Err(Thrown::Literal { message, span }) => {
             let (line, col) = line_and_column(source, span.start as usize);
@@ -144,6 +136,8 @@ pub fn parse(source: &str, options: &ParseOptions) -> ParseResult {
 /// - - x, which parse as deep as brackets do though nothing closes them.
 pub const MAX_NESTING: usize = 128;
 
+// With no offset it is TypeScript's error for a stack that ran out while
+// parsing (a RangeError), which nothing here raises: see MAX_NESTING.
 fn nesting_error(source: &[u16], offset: Option<usize>) -> ParseError {
     let at = offset.unwrap_or(0);
     let (line, col) = line_and_column(source, at);

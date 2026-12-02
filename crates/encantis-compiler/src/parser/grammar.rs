@@ -362,681 +362,681 @@ pub static APPLY_SPACES: PExpr = Apply(Rule::spaces);
 
 pub static RULES: [RuleInfo; 338] = [
     // Module
-    RuleInfo { key: "Module", name: "Module", description: None, arity: 1, body: Iter(&Apply(Rule::Declaration), 0, usize::MAX, 1, '*') },
+    RuleInfo { key: "Module", name: "Module", description: None, action: true, arity: 1, body: Iter(&Apply(Rule::Declaration), 0, usize::MAX, 1, '*') },
     // Declaration
-    RuleInfo { key: "Declaration", name: "Declaration", description: None, arity: 1, body: Alt(&[Apply(Rule::ImportDecl), Apply(Rule::ExportDecl), Apply(Rule::FuncDecl), Apply(Rule::TypeDecl), Apply(Rule::EnumDecl), Apply(Rule::DataDecl), Apply(Rule::DefDecl), Apply(Rule::GlobalDecl), Apply(Rule::MemoryDecl), Apply(Rule::TestDecl)]) },
+    RuleInfo { key: "Declaration", name: "Declaration", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::ImportDecl), Apply(Rule::ExportDecl), Apply(Rule::FuncDecl), Apply(Rule::TypeDecl), Apply(Rule::EnumDecl), Apply(Rule::DataDecl), Apply(Rule::DefDecl), Apply(Rule::GlobalDecl), Apply(Rule::MemoryDecl), Apply(Rule::TestDecl)]) },
     // TypeAnnotation
-    RuleInfo { key: "TypeAnnotation", name: "TypeAnnotation", description: None, arity: 2, body: Seq(&[Terminal(":"), Apply(Rule::Type)]) },
+    RuleInfo { key: "TypeAnnotation", name: "TypeAnnotation", description: None, action: true, arity: 2, body: Seq(&[Terminal(":"), Apply(Rule::Type)]) },
     // Assign
-    RuleInfo { key: "Assign", name: "Assign", description: None, arity: 2, body: Seq(&[Terminal("="), Apply(Rule::Expr)]) },
+    RuleInfo { key: "Assign", name: "Assign", description: None, action: true, arity: 2, body: Seq(&[Terminal("="), Apply(Rule::Expr)]) },
     // PatternWithType
-    RuleInfo { key: "PatternWithType", name: "PatternWithType", description: None, arity: 2, body: Seq(&[Apply(Rule::Pattern), Iter(&Apply(Rule::TypeAnnotation), 0, 1, 1, '?')]) },
+    RuleInfo { key: "PatternWithType", name: "PatternWithType", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::Pattern), Iter(&Apply(Rule::TypeAnnotation), 0, 1, 1, '?')]) },
     // TypeDecl
-    RuleInfo { key: "TypeDecl", name: "TypeDecl", description: None, arity: 4, body: Seq(&[Apply(Rule::r#type), Apply(Rule::typeIdent), Terminal("="), Apply(Rule::Type)]) },
+    RuleInfo { key: "TypeDecl", name: "TypeDecl", description: None, action: true, arity: 4, body: Seq(&[Apply(Rule::r#type), Apply(Rule::typeIdent), Terminal("="), Apply(Rule::Type)]) },
     // EnumDecl
-    RuleInfo { key: "EnumDecl", name: "EnumDecl", description: None, arity: 5, body: Seq(&[Apply(Rule::r#enum), Apply(Rule::typeIdent), Terminal("{"), Iter(&Apply(Rule::EnumVariant), 0, usize::MAX, 1, '*'), Terminal("}")]) },
+    RuleInfo { key: "EnumDecl", name: "EnumDecl", description: None, action: true, arity: 5, body: Seq(&[Apply(Rule::r#enum), Apply(Rule::typeIdent), Terminal("{"), Iter(&Apply(Rule::EnumVariant), 0, usize::MAX, 1, '*'), Terminal("}")]) },
     // EnumVariant
-    RuleInfo { key: "EnumVariant", name: "EnumVariant", description: None, arity: 5, body: Seq(&[Apply(Rule::typeIdent), Iter(&Seq(&[Terminal("("), Apply(Rule::FieldList), Terminal(")")]), 0, 1, 3, '?'), Iter(&Terminal(","), 0, 1, 1, '?')]) },
+    RuleInfo { key: "EnumVariant", name: "EnumVariant", description: None, action: true, arity: 5, body: Seq(&[Apply(Rule::typeIdent), Iter(&Seq(&[Terminal("("), Apply(Rule::FieldList), Terminal(")")]), 0, 1, 3, '?'), Iter(&Terminal(","), 0, 1, 1, '?')]) },
     // ImportDecl_group
-    RuleInfo { key: "ImportDecl_group", name: "ImportDecl_group", description: None, arity: 5, body: Seq(&[Apply(Rule::import), Apply(Rule::stringLiteral), Terminal("("), Iter(&Apply(Rule::ImportGroupItem), 1, usize::MAX, 1, '+'), Terminal(")")]) },
+    RuleInfo { key: "ImportDecl_group", name: "ImportDecl_group", description: None, action: true, arity: 5, body: Seq(&[Apply(Rule::import), Apply(Rule::stringLiteral), Terminal("("), Iter(&Apply(Rule::ImportGroupItem), 1, usize::MAX, 1, '+'), Terminal(")")]) },
     // ImportDecl_single
-    RuleInfo { key: "ImportDecl_single", name: "ImportDecl_single", description: None, arity: 3, body: Seq(&[Apply(Rule::import), Apply(Rule::stringLiteral), Apply(Rule::ImportGroupItem)]) },
+    RuleInfo { key: "ImportDecl_single", name: "ImportDecl_single", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::import), Apply(Rule::stringLiteral), Apply(Rule::ImportGroupItem)]) },
     // ImportDecl
-    RuleInfo { key: "ImportDecl", name: "ImportDecl", description: None, arity: 1, body: Alt(&[Apply(Rule::ImportDecl_group), Apply(Rule::ImportDecl_single)]) },
+    RuleInfo { key: "ImportDecl", name: "ImportDecl", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::ImportDecl_group), Apply(Rule::ImportDecl_single)]) },
     // ImportGroupItem
-    RuleInfo { key: "ImportGroupItem", name: "ImportGroupItem", description: None, arity: 2, body: Seq(&[Apply(Rule::stringLiteral), Apply(Rule::ImportItem)]) },
+    RuleInfo { key: "ImportGroupItem", name: "ImportGroupItem", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::stringLiteral), Apply(Rule::ImportItem)]) },
     // ImportItem_typeFunc
-    RuleInfo { key: "ImportItem_typeFunc", name: "ImportItem_typeFunc", description: None, arity: 5, body: Seq(&[Apply(Rule::func), Apply(Rule::typeIdent), Apply(Rule::ParamList), Terminal("->"), Apply(Rule::r#type)]) },
+    RuleInfo { key: "ImportItem_typeFunc", name: "ImportItem_typeFunc", description: None, action: true, arity: 5, body: Seq(&[Apply(Rule::func), Apply(Rule::typeIdent), Apply(Rule::ParamList), Terminal("->"), Apply(Rule::r#type)]) },
     // ImportItem_func
-    RuleInfo { key: "ImportItem_func", name: "ImportItem_func", description: None, arity: 3, body: Seq(&[Apply(Rule::func), Iter(&Apply(Rule::ident), 0, 1, 1, '?'), Apply(Rule::FuncSignature)]) },
+    RuleInfo { key: "ImportItem_func", name: "ImportItem_func", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::func), Iter(&Apply(Rule::ident), 0, 1, 1, '?'), Apply(Rule::FuncSignature)]) },
     // ImportItem_global
-    RuleInfo { key: "ImportItem_global", name: "ImportItem_global", description: None, arity: 3, body: Seq(&[Apply(Rule::global), Apply(Rule::ident), Apply(Rule::TypeAnnotation)]) },
+    RuleInfo { key: "ImportItem_global", name: "ImportItem_global", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::global), Apply(Rule::ident), Apply(Rule::TypeAnnotation)]) },
     // ImportItem
-    RuleInfo { key: "ImportItem", name: "ImportItem", description: None, arity: 1, body: Alt(&[Apply(Rule::ImportItem_typeFunc), Apply(Rule::ImportItem_func), Apply(Rule::ImportItem_global)]) },
+    RuleInfo { key: "ImportItem", name: "ImportItem", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::ImportItem_typeFunc), Apply(Rule::ImportItem_func), Apply(Rule::ImportItem_global)]) },
     // ExportDecl_named
-    RuleInfo { key: "ExportDecl_named", name: "ExportDecl_named", description: None, arity: 3, body: Seq(&[Apply(Rule::export), Apply(Rule::stringLiteral), Apply(Rule::Exportable)]) },
+    RuleInfo { key: "ExportDecl_named", name: "ExportDecl_named", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::export), Apply(Rule::stringLiteral), Apply(Rule::Exportable)]) },
     // ExportDecl_unnamed
-    RuleInfo { key: "ExportDecl_unnamed", name: "ExportDecl_unnamed", description: None, arity: 2, body: Seq(&[Apply(Rule::export), Apply(Rule::Exportable)]) },
+    RuleInfo { key: "ExportDecl_unnamed", name: "ExportDecl_unnamed", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::export), Apply(Rule::Exportable)]) },
     // ExportDecl
-    RuleInfo { key: "ExportDecl", name: "ExportDecl", description: None, arity: 1, body: Alt(&[Apply(Rule::ExportDecl_named), Apply(Rule::ExportDecl_unnamed)]) },
+    RuleInfo { key: "ExportDecl", name: "ExportDecl", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::ExportDecl_named), Apply(Rule::ExportDecl_unnamed)]) },
     // Exportable
-    RuleInfo { key: "Exportable", name: "Exportable", description: None, arity: 1, body: Alt(&[Apply(Rule::FuncDecl), Apply(Rule::GlobalDecl), Apply(Rule::MemoryDecl)]) },
+    RuleInfo { key: "Exportable", name: "Exportable", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::FuncDecl), Apply(Rule::GlobalDecl), Apply(Rule::MemoryDecl)]) },
     // FuncDecl_typeFunc
-    RuleInfo { key: "FuncDecl_typeFunc", name: "FuncDecl_typeFunc", description: None, arity: 7, body: Seq(&[Apply(Rule::func), Apply(Rule::typeIdent), Apply(Rule::ParamList), Terminal("->"), Apply(Rule::r#type), Terminal("=>"), Apply(Rule::Type)]) },
+    RuleInfo { key: "FuncDecl_typeFunc", name: "FuncDecl_typeFunc", description: None, action: true, arity: 7, body: Seq(&[Apply(Rule::func), Apply(Rule::typeIdent), Apply(Rule::ParamList), Terminal("->"), Apply(Rule::r#type), Terminal("=>"), Apply(Rule::Type)]) },
     // FuncDecl_func
-    RuleInfo { key: "FuncDecl_func", name: "FuncDecl_func", description: None, arity: 5, body: Seq(&[Iter(&Apply(Rule::inline), 0, 1, 1, '?'), Apply(Rule::func), Iter(&Apply(Rule::ident), 0, 1, 1, '?'), Apply(Rule::FuncSignature), Apply(Rule::Body)]) },
+    RuleInfo { key: "FuncDecl_func", name: "FuncDecl_func", description: None, action: true, arity: 5, body: Seq(&[Iter(&Apply(Rule::inline), 0, 1, 1, '?'), Apply(Rule::func), Iter(&Apply(Rule::ident), 0, 1, 1, '?'), Apply(Rule::FuncSignature), Apply(Rule::Body)]) },
     // FuncDecl
-    RuleInfo { key: "FuncDecl", name: "FuncDecl", description: None, arity: 1, body: Alt(&[Apply(Rule::FuncDecl_typeFunc), Apply(Rule::FuncDecl_func)]) },
+    RuleInfo { key: "FuncDecl", name: "FuncDecl", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::FuncDecl_typeFunc), Apply(Rule::FuncDecl_func)]) },
     // FuncSignature_params
-    RuleInfo { key: "FuncSignature_params", name: "FuncSignature_params", description: None, arity: 3, body: Seq(&[Apply(Rule::ParamList), Iter(&Seq(&[Terminal("->"), Apply(Rule::Type)]), 0, 1, 2, '?')]) },
+    RuleInfo { key: "FuncSignature_params", name: "FuncSignature_params", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::ParamList), Iter(&Seq(&[Terminal("->"), Apply(Rule::Type)]), 0, 1, 2, '?')]) },
     // FuncSignature_plain
-    RuleInfo { key: "FuncSignature_plain", name: "FuncSignature_plain", description: None, arity: 3, body: Seq(&[Apply(Rule::BaseType), Iter(&Seq(&[Terminal("->"), Apply(Rule::Type)]), 0, 1, 2, '?')]) },
+    RuleInfo { key: "FuncSignature_plain", name: "FuncSignature_plain", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::BaseType), Iter(&Seq(&[Terminal("->"), Apply(Rule::Type)]), 0, 1, 2, '?')]) },
     // FuncSignature
-    RuleInfo { key: "FuncSignature", name: "FuncSignature", description: None, arity: 1, body: Alt(&[Apply(Rule::FuncSignature_params), Apply(Rule::FuncSignature_plain)]) },
+    RuleInfo { key: "FuncSignature", name: "FuncSignature", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::FuncSignature_params), Apply(Rule::FuncSignature_plain)]) },
     // ParamList
-    RuleInfo { key: "ParamList", name: "ParamList", description: None, arity: 3, body: Seq(&[Terminal("("), Apply(Rule::ListOf_Param_comma), Terminal(")")]) },
+    RuleInfo { key: "ParamList", name: "ParamList", description: None, action: true, arity: 3, body: Seq(&[Terminal("("), Apply(Rule::ListOf_Param_comma), Terminal(")")]) },
     // Param_comptimeType
-    RuleInfo { key: "Param_comptimeType", name: "Param_comptimeType", description: None, arity: 4, body: Seq(&[Apply(Rule::comptime), Apply(Rule::typeIdent), Terminal(":"), Apply(Rule::r#type)]) },
+    RuleInfo { key: "Param_comptimeType", name: "Param_comptimeType", description: None, action: true, arity: 4, body: Seq(&[Apply(Rule::comptime), Apply(Rule::typeIdent), Terminal(":"), Apply(Rule::r#type)]) },
     // Param_comptimeTypeLower
-    RuleInfo { key: "Param_comptimeTypeLower", name: "Param_comptimeTypeLower", description: None, arity: 4, body: Seq(&[Apply(Rule::comptime), Apply(Rule::ident), Terminal(":"), Apply(Rule::r#type)]) },
+    RuleInfo { key: "Param_comptimeTypeLower", name: "Param_comptimeTypeLower", description: None, action: true, arity: 4, body: Seq(&[Apply(Rule::comptime), Apply(Rule::ident), Terminal(":"), Apply(Rule::r#type)]) },
     // Param_comptimeValue
-    RuleInfo { key: "Param_comptimeValue", name: "Param_comptimeValue", description: None, arity: 3, body: Seq(&[Apply(Rule::comptime), Apply(Rule::ident), Apply(Rule::TypeAnnotation)]) },
+    RuleInfo { key: "Param_comptimeValue", name: "Param_comptimeValue", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::comptime), Apply(Rule::ident), Apply(Rule::TypeAnnotation)]) },
     // Param_comptimeValueUpper
-    RuleInfo { key: "Param_comptimeValueUpper", name: "Param_comptimeValueUpper", description: None, arity: 3, body: Seq(&[Apply(Rule::comptime), Apply(Rule::typeIdent), Apply(Rule::TypeAnnotation)]) },
+    RuleInfo { key: "Param_comptimeValueUpper", name: "Param_comptimeValueUpper", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::comptime), Apply(Rule::typeIdent), Apply(Rule::TypeAnnotation)]) },
     // Param_typeNoComptime
-    RuleInfo { key: "Param_typeNoComptime", name: "Param_typeNoComptime", description: None, arity: 3, body: Seq(&[Apply(Rule::typeIdent), Terminal(":"), Apply(Rule::r#type)]) },
+    RuleInfo { key: "Param_typeNoComptime", name: "Param_typeNoComptime", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::typeIdent), Terminal(":"), Apply(Rule::r#type)]) },
     // Param_plain
-    RuleInfo { key: "Param_plain", name: "Param_plain", description: None, arity: 1, body: Apply(Rule::Field) },
+    RuleInfo { key: "Param_plain", name: "Param_plain", description: None, action: true, arity: 1, body: Apply(Rule::Field) },
     // Param
-    RuleInfo { key: "Param", name: "Param", description: None, arity: 1, body: Alt(&[Apply(Rule::Param_comptimeType), Apply(Rule::Param_comptimeTypeLower), Apply(Rule::Param_comptimeValue), Apply(Rule::Param_comptimeValueUpper), Apply(Rule::Param_typeNoComptime), Apply(Rule::Param_plain)]) },
+    RuleInfo { key: "Param", name: "Param", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::Param_comptimeType), Apply(Rule::Param_comptimeTypeLower), Apply(Rule::Param_comptimeValue), Apply(Rule::Param_comptimeValueUpper), Apply(Rule::Param_typeNoComptime), Apply(Rule::Param_plain)]) },
     // FieldList
-    RuleInfo { key: "FieldList", name: "FieldList", description: None, arity: 1, body: Apply(Rule::NonemptyListOf_Field_comma) },
+    RuleInfo { key: "FieldList", name: "FieldList", description: None, action: true, arity: 1, body: Apply(Rule::NonemptyListOf_Field_comma) },
     // Field_named
-    RuleInfo { key: "Field_named", name: "Field_named", description: None, arity: 2, body: Seq(&[Apply(Rule::ident), Apply(Rule::TypeAnnotation)]) },
+    RuleInfo { key: "Field_named", name: "Field_named", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::ident), Apply(Rule::TypeAnnotation)]) },
     // Field_anonymous
-    RuleInfo { key: "Field_anonymous", name: "Field_anonymous", description: None, arity: 1, body: Apply(Rule::Type) },
+    RuleInfo { key: "Field_anonymous", name: "Field_anonymous", description: None, action: true, arity: 1, body: Apply(Rule::Type) },
     // Field
-    RuleInfo { key: "Field", name: "Field", description: None, arity: 1, body: Alt(&[Apply(Rule::Field_named), Apply(Rule::Field_anonymous)]) },
+    RuleInfo { key: "Field", name: "Field", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::Field_named), Apply(Rule::Field_anonymous)]) },
     // Body_block
-    RuleInfo { key: "Body_block", name: "Body_block", description: None, arity: 1, body: Apply(Rule::Block) },
+    RuleInfo { key: "Body_block", name: "Body_block", description: None, action: true, arity: 1, body: Apply(Rule::Block) },
     // Body_arrow
-    RuleInfo { key: "Body_arrow", name: "Body_arrow", description: None, arity: 2, body: Seq(&[Terminal("=>"), Apply(Rule::Expr)]) },
+    RuleInfo { key: "Body_arrow", name: "Body_arrow", description: None, action: true, arity: 2, body: Seq(&[Terminal("=>"), Apply(Rule::Expr)]) },
     // Body
-    RuleInfo { key: "Body", name: "Body", description: None, arity: 1, body: Alt(&[Apply(Rule::Body_block), Apply(Rule::Body_arrow)]) },
+    RuleInfo { key: "Body", name: "Body", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::Body_block), Apply(Rule::Body_arrow)]) },
     // Block
-    RuleInfo { key: "Block", name: "Block", description: None, arity: 3, body: Seq(&[Terminal("{"), Iter(&Apply(Rule::Statement), 0, usize::MAX, 1, '*'), Terminal("}")]) },
+    RuleInfo { key: "Block", name: "Block", description: None, action: true, arity: 3, body: Seq(&[Terminal("{"), Iter(&Apply(Rule::Statement), 0, usize::MAX, 1, '*'), Terminal("}")]) },
     // DefDecl_typed
-    RuleInfo { key: "DefDecl_typed", name: "DefDecl_typed", description: None, arity: 5, body: Seq(&[Apply(Rule::def), Apply(Rule::ident), Terminal(":"), Apply(Rule::Type), Apply(Rule::Assign)]) },
+    RuleInfo { key: "DefDecl_typed", name: "DefDecl_typed", description: None, action: true, arity: 5, body: Seq(&[Apply(Rule::def), Apply(Rule::ident), Terminal(":"), Apply(Rule::Type), Apply(Rule::Assign)]) },
     // DefDecl_bare
-    RuleInfo { key: "DefDecl_bare", name: "DefDecl_bare", description: None, arity: 3, body: Seq(&[Apply(Rule::def), Apply(Rule::ident), Apply(Rule::Assign)]) },
+    RuleInfo { key: "DefDecl_bare", name: "DefDecl_bare", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::def), Apply(Rule::ident), Apply(Rule::Assign)]) },
     // DefDecl
-    RuleInfo { key: "DefDecl", name: "DefDecl", description: None, arity: 1, body: Alt(&[Apply(Rule::DefDecl_typed), Apply(Rule::DefDecl_bare)]) },
+    RuleInfo { key: "DefDecl", name: "DefDecl", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::DefDecl_typed), Apply(Rule::DefDecl_bare)]) },
     // DataDecl_typed
-    RuleInfo { key: "DataDecl_typed", name: "DataDecl_typed", description: None, arity: 5, body: Seq(&[Apply(Rule::data), Apply(Rule::ident), Terminal(":"), Apply(Rule::Type), Apply(Rule::Assign)]) },
+    RuleInfo { key: "DataDecl_typed", name: "DataDecl_typed", description: None, action: true, arity: 5, body: Seq(&[Apply(Rule::data), Apply(Rule::ident), Terminal(":"), Apply(Rule::Type), Apply(Rule::Assign)]) },
     // DataDecl_bare
-    RuleInfo { key: "DataDecl_bare", name: "DataDecl_bare", description: None, arity: 3, body: Seq(&[Apply(Rule::data), Apply(Rule::ident), Apply(Rule::Assign)]) },
+    RuleInfo { key: "DataDecl_bare", name: "DataDecl_bare", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::data), Apply(Rule::ident), Apply(Rule::Assign)]) },
     // DataDecl
-    RuleInfo { key: "DataDecl", name: "DataDecl", description: None, arity: 1, body: Alt(&[Apply(Rule::DataDecl_typed), Apply(Rule::DataDecl_bare)]) },
+    RuleInfo { key: "DataDecl", name: "DataDecl", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::DataDecl_typed), Apply(Rule::DataDecl_bare)]) },
     // GlobalDecl
-    RuleInfo { key: "GlobalDecl", name: "GlobalDecl", description: None, arity: 3, body: Seq(&[Apply(Rule::global), Apply(Rule::PatternWithType), Iter(&Apply(Rule::Assign), 0, 1, 1, '?')]) },
+    RuleInfo { key: "GlobalDecl", name: "GlobalDecl", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::global), Apply(Rule::PatternWithType), Iter(&Apply(Rule::Assign), 0, 1, 1, '?')]) },
     // MemoryDecl_sized
-    RuleInfo { key: "MemoryDecl_sized", name: "MemoryDecl_sized", description: None, arity: 3, body: Seq(&[Apply(Rule::memory), Apply(Rule::intLiteral), Iter(&Apply(Rule::intLiteral), 0, 1, 1, '?')]) },
+    RuleInfo { key: "MemoryDecl_sized", name: "MemoryDecl_sized", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::memory), Apply(Rule::intLiteral), Iter(&Apply(Rule::intLiteral), 0, 1, 1, '?')]) },
     // MemoryDecl_bare
-    RuleInfo { key: "MemoryDecl_bare", name: "MemoryDecl_bare", description: None, arity: 1, body: Apply(Rule::memory) },
+    RuleInfo { key: "MemoryDecl_bare", name: "MemoryDecl_bare", description: None, action: true, arity: 1, body: Apply(Rule::memory) },
     // MemoryDecl
-    RuleInfo { key: "MemoryDecl", name: "MemoryDecl", description: None, arity: 1, body: Alt(&[Apply(Rule::MemoryDecl_sized), Apply(Rule::MemoryDecl_bare)]) },
+    RuleInfo { key: "MemoryDecl", name: "MemoryDecl", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::MemoryDecl_sized), Apply(Rule::MemoryDecl_bare)]) },
     // TestDecl_named
-    RuleInfo { key: "TestDecl_named", name: "TestDecl_named", description: None, arity: 3, body: Seq(&[Terminal("test"), Apply(Rule::stringLiteral), Apply(Rule::TestBlock)]) },
+    RuleInfo { key: "TestDecl_named", name: "TestDecl_named", description: None, action: true, arity: 3, body: Seq(&[Terminal("test"), Apply(Rule::stringLiteral), Apply(Rule::TestBlock)]) },
     // TestDecl_anonymous
-    RuleInfo { key: "TestDecl_anonymous", name: "TestDecl_anonymous", description: None, arity: 2, body: Seq(&[Terminal("test"), Apply(Rule::TestBlock)]) },
+    RuleInfo { key: "TestDecl_anonymous", name: "TestDecl_anonymous", description: None, action: true, arity: 2, body: Seq(&[Terminal("test"), Apply(Rule::TestBlock)]) },
     // TestDecl
-    RuleInfo { key: "TestDecl", name: "TestDecl", description: None, arity: 1, body: Alt(&[Apply(Rule::TestDecl_named), Apply(Rule::TestDecl_anonymous)]) },
+    RuleInfo { key: "TestDecl", name: "TestDecl", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::TestDecl_named), Apply(Rule::TestDecl_anonymous)]) },
     // TestBlock
-    RuleInfo { key: "TestBlock", name: "TestBlock", description: None, arity: 3, body: Seq(&[Terminal("{"), Iter(&Apply(Rule::TestItem), 0, usize::MAX, 1, '*'), Terminal("}")]) },
+    RuleInfo { key: "TestBlock", name: "TestBlock", description: None, action: true, arity: 3, body: Seq(&[Terminal("{"), Iter(&Apply(Rule::TestItem), 0, usize::MAX, 1, '*'), Terminal("}")]) },
     // TestItem
-    RuleInfo { key: "TestItem", name: "TestItem", description: None, arity: 1, body: Alt(&[Apply(Rule::TestDecl), Apply(Rule::ImportDecl), Apply(Rule::DataDecl), Apply(Rule::DefDecl), Apply(Rule::FuncDecl), Apply(Rule::Statement)]) },
+    RuleInfo { key: "TestItem", name: "TestItem", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::TestDecl), Apply(Rule::ImportDecl), Apply(Rule::DataDecl), Apply(Rule::DefDecl), Apply(Rule::FuncDecl), Apply(Rule::Statement)]) },
     // Type_func
-    RuleInfo { key: "Type_func", name: "Type_func", description: None, arity: 3, body: Seq(&[Apply(Rule::BaseType), Terminal("->"), Apply(Rule::Type)]) },
+    RuleInfo { key: "Type_func", name: "Type_func", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::BaseType), Terminal("->"), Apply(Rule::Type)]) },
     // Type_base
-    RuleInfo { key: "Type_base", name: "Type_base", description: None, arity: 1, body: Apply(Rule::BaseType) },
+    RuleInfo { key: "Type_base", name: "Type_base", description: None, action: true, arity: 1, body: Apply(Rule::BaseType) },
     // Type
-    RuleInfo { key: "Type", name: "Type", description: None, arity: 1, body: Alt(&[Apply(Rule::Type_func), Apply(Rule::Type_base)]) },
+    RuleInfo { key: "Type", name: "Type", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::Type_func), Apply(Rule::Type_base)]) },
     // BaseType_optManyPointerMut
-    RuleInfo { key: "BaseType_optManyPointerMut", name: "BaseType_optManyPointerMut", description: None, arity: 4, body: Seq(&[Terminal("?"), Terminal("[*]"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_optManyPointerMut", name: "BaseType_optManyPointerMut", description: None, action: true, arity: 4, body: Seq(&[Terminal("?"), Terminal("[*]"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
     // BaseType_optManyPointer
-    RuleInfo { key: "BaseType_optManyPointer", name: "BaseType_optManyPointer", description: None, arity: 3, body: Seq(&[Terminal("?"), Terminal("[*]"), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_optManyPointer", name: "BaseType_optManyPointer", description: None, action: true, arity: 3, body: Seq(&[Terminal("?"), Terminal("[*]"), Apply(Rule::Type)]) },
     // BaseType_optSliceMut
-    RuleInfo { key: "BaseType_optSliceMut", name: "BaseType_optSliceMut", description: None, arity: 4, body: Seq(&[Terminal("?"), Terminal("[]"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_optSliceMut", name: "BaseType_optSliceMut", description: None, action: true, arity: 4, body: Seq(&[Terminal("?"), Terminal("[]"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
     // BaseType_optSlice
-    RuleInfo { key: "BaseType_optSlice", name: "BaseType_optSlice", description: None, arity: 3, body: Seq(&[Terminal("?"), Terminal("[]"), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_optSlice", name: "BaseType_optSlice", description: None, action: true, arity: 3, body: Seq(&[Terminal("?"), Terminal("[]"), Apply(Rule::Type)]) },
     // BaseType_optPointerMut
-    RuleInfo { key: "BaseType_optPointerMut", name: "BaseType_optPointerMut", description: None, arity: 4, body: Seq(&[Terminal("?"), Terminal("*"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_optPointerMut", name: "BaseType_optPointerMut", description: None, action: true, arity: 4, body: Seq(&[Terminal("?"), Terminal("*"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
     // BaseType_optPointer
-    RuleInfo { key: "BaseType_optPointer", name: "BaseType_optPointer", description: None, arity: 3, body: Seq(&[Terminal("?"), Terminal("*"), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_optPointer", name: "BaseType_optPointer", description: None, action: true, arity: 3, body: Seq(&[Terminal("?"), Terminal("*"), Apply(Rule::Type)]) },
     // BaseType_optNamed
-    RuleInfo { key: "BaseType_optNamed", name: "BaseType_optNamed", description: None, arity: 2, body: Seq(&[Terminal("?"), Apply(Rule::typeIdent)]) },
+    RuleInfo { key: "BaseType_optNamed", name: "BaseType_optNamed", description: None, action: true, arity: 2, body: Seq(&[Terminal("?"), Apply(Rule::typeIdent)]) },
     // BaseType_arrayMut
-    RuleInfo { key: "BaseType_arrayMut", name: "BaseType_arrayMut", description: None, arity: 5, body: Seq(&[Terminal("["), Apply(Rule::arrayFramings), Terminal("]"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_arrayMut", name: "BaseType_arrayMut", description: None, action: true, arity: 5, body: Seq(&[Terminal("["), Apply(Rule::arrayFramings), Terminal("]"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
     // BaseType_array
-    RuleInfo { key: "BaseType_array", name: "BaseType_array", description: None, arity: 4, body: Seq(&[Terminal("["), Apply(Rule::arrayFramings), Terminal("]"), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_array", name: "BaseType_array", description: None, action: true, arity: 4, body: Seq(&[Terminal("["), Apply(Rule::arrayFramings), Terminal("]"), Apply(Rule::Type)]) },
     // BaseType_lengthMut
-    RuleInfo { key: "BaseType_lengthMut", name: "BaseType_lengthMut", description: None, arity: 5, body: Seq(&[Not(&Apply(Rule::BracketForm)), Terminal("["), Apply(Rule::Expr), Terminal("]"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_lengthMut", name: "BaseType_lengthMut", description: None, action: true, arity: 5, body: Seq(&[Not(&Apply(Rule::BracketForm)), Terminal("["), Apply(Rule::Expr), Terminal("]"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
     // BaseType_length
-    RuleInfo { key: "BaseType_length", name: "BaseType_length", description: None, arity: 4, body: Seq(&[Not(&Apply(Rule::BracketForm)), Terminal("["), Apply(Rule::Expr), Terminal("]"), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_length", name: "BaseType_length", description: None, action: true, arity: 4, body: Seq(&[Not(&Apply(Rule::BracketForm)), Terminal("["), Apply(Rule::Expr), Terminal("]"), Apply(Rule::Type)]) },
     // BaseType_lengthUpperMut
-    RuleInfo { key: "BaseType_lengthUpperMut", name: "BaseType_lengthUpperMut", description: None, arity: 5, body: Seq(&[Not(&Apply(Rule::BracketForm)), Terminal("["), Apply(Rule::typeIdent), Terminal("]"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_lengthUpperMut", name: "BaseType_lengthUpperMut", description: None, action: true, arity: 5, body: Seq(&[Not(&Apply(Rule::BracketForm)), Terminal("["), Apply(Rule::typeIdent), Terminal("]"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
     // BaseType_lengthUpper
-    RuleInfo { key: "BaseType_lengthUpper", name: "BaseType_lengthUpper", description: None, arity: 4, body: Seq(&[Not(&Apply(Rule::BracketForm)), Terminal("["), Apply(Rule::typeIdent), Terminal("]"), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_lengthUpper", name: "BaseType_lengthUpper", description: None, action: true, arity: 4, body: Seq(&[Not(&Apply(Rule::BracketForm)), Terminal("["), Apply(Rule::typeIdent), Terminal("]"), Apply(Rule::Type)]) },
     // BaseType_manyPointerMut
-    RuleInfo { key: "BaseType_manyPointerMut", name: "BaseType_manyPointerMut", description: None, arity: 3, body: Seq(&[Terminal("[*]"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_manyPointerMut", name: "BaseType_manyPointerMut", description: None, action: true, arity: 3, body: Seq(&[Terminal("[*]"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
     // BaseType_manyPointer
-    RuleInfo { key: "BaseType_manyPointer", name: "BaseType_manyPointer", description: None, arity: 2, body: Seq(&[Terminal("[*]"), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_manyPointer", name: "BaseType_manyPointer", description: None, action: true, arity: 2, body: Seq(&[Terminal("[*]"), Apply(Rule::Type)]) },
     // BaseType_sliceMut
-    RuleInfo { key: "BaseType_sliceMut", name: "BaseType_sliceMut", description: None, arity: 3, body: Seq(&[Terminal("[]"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_sliceMut", name: "BaseType_sliceMut", description: None, action: true, arity: 3, body: Seq(&[Terminal("[]"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
     // BaseType_slice
-    RuleInfo { key: "BaseType_slice", name: "BaseType_slice", description: None, arity: 2, body: Seq(&[Terminal("[]"), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_slice", name: "BaseType_slice", description: None, action: true, arity: 2, body: Seq(&[Terminal("[]"), Apply(Rule::Type)]) },
     // BaseType_pointerMut
-    RuleInfo { key: "BaseType_pointerMut", name: "BaseType_pointerMut", description: None, arity: 3, body: Seq(&[Terminal("*"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_pointerMut", name: "BaseType_pointerMut", description: None, action: true, arity: 3, body: Seq(&[Terminal("*"), Apply(Rule::r#mut), Apply(Rule::Type)]) },
     // BaseType_pointer
-    RuleInfo { key: "BaseType_pointer", name: "BaseType_pointer", description: None, arity: 2, body: Seq(&[Terminal("*"), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_pointer", name: "BaseType_pointer", description: None, action: true, arity: 2, body: Seq(&[Terminal("*"), Apply(Rule::Type)]) },
     // BaseType_boundaryPointer
-    RuleInfo { key: "BaseType_boundaryPointer", name: "BaseType_boundaryPointer", description: None, arity: 2, body: Seq(&[Terminal("^"), Apply(Rule::Type)]) },
+    RuleInfo { key: "BaseType_boundaryPointer", name: "BaseType_boundaryPointer", description: None, action: false, arity: 2, body: Seq(&[Terminal("^"), Apply(Rule::Type)]) },
     // BaseType_composite
-    RuleInfo { key: "BaseType_composite", name: "BaseType_composite", description: None, arity: 3, body: Seq(&[Terminal("("), Iter(&Apply(Rule::FieldList), 0, 1, 1, '?'), Terminal(")")]) },
+    RuleInfo { key: "BaseType_composite", name: "BaseType_composite", description: None, action: true, arity: 3, body: Seq(&[Terminal("("), Iter(&Apply(Rule::FieldList), 0, 1, 1, '?'), Terminal(")")]) },
     // BaseType_comptimeScalar
-    RuleInfo { key: "BaseType_comptimeScalar", name: "BaseType_comptimeScalar", description: None, arity: 1, body: Apply(Rule::ComptimeType) },
+    RuleInfo { key: "BaseType_comptimeScalar", name: "BaseType_comptimeScalar", description: None, action: true, arity: 1, body: Apply(Rule::ComptimeType) },
     // BaseType_rangedComputed
-    RuleInfo { key: "BaseType_rangedComputed", name: "BaseType_rangedComputed", description: None, arity: 3, body: Seq(&[Apply(Rule::rangedHead), Apply(Rule::Expr), Terminal(")")]) },
+    RuleInfo { key: "BaseType_rangedComputed", name: "BaseType_rangedComputed", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::rangedHead), Apply(Rule::Expr), Terminal(")")]) },
     // BaseType_rangedPrimitive
-    RuleInfo { key: "BaseType_rangedPrimitive", name: "BaseType_rangedPrimitive", description: None, arity: 1, body: Apply(Rule::rangedUnsigned) },
+    RuleInfo { key: "BaseType_rangedPrimitive", name: "BaseType_rangedPrimitive", description: None, action: true, arity: 1, body: Apply(Rule::rangedUnsigned) },
     // BaseType_primitive
-    RuleInfo { key: "BaseType_primitive", name: "BaseType_primitive", description: None, arity: 1, body: Apply(Rule::PrimitiveType) },
+    RuleInfo { key: "BaseType_primitive", name: "BaseType_primitive", description: None, action: true, arity: 1, body: Apply(Rule::PrimitiveType) },
     // BaseType_host
-    RuleInfo { key: "BaseType_host", name: "BaseType_host", description: None, arity: 1, body: Apply(Rule::host) },
+    RuleInfo { key: "BaseType_host", name: "BaseType_host", description: None, action: true, arity: 1, body: Apply(Rule::host) },
     // BaseType_apply
-    RuleInfo { key: "BaseType_apply", name: "BaseType_apply", description: None, arity: 3, body: Seq(&[Apply(Rule::typeApplyHead), Apply(Rule::NonemptyListOf_TypeArg_comma), Terminal(")")]) },
+    RuleInfo { key: "BaseType_apply", name: "BaseType_apply", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::typeApplyHead), Apply(Rule::NonemptyListOf_TypeArg_comma), Terminal(")")]) },
     // BaseType_named
-    RuleInfo { key: "BaseType_named", name: "BaseType_named", description: None, arity: 1, body: Apply(Rule::typeIdent) },
+    RuleInfo { key: "BaseType_named", name: "BaseType_named", description: None, action: true, arity: 1, body: Apply(Rule::typeIdent) },
     // BaseType
-    RuleInfo { key: "BaseType", name: "BaseType", description: None, arity: 1, body: Alt(&[Apply(Rule::BaseType_optManyPointerMut), Apply(Rule::BaseType_optManyPointer), Apply(Rule::BaseType_optSliceMut), Apply(Rule::BaseType_optSlice), Apply(Rule::BaseType_optPointerMut), Apply(Rule::BaseType_optPointer), Apply(Rule::BaseType_optNamed), Apply(Rule::BaseType_arrayMut), Apply(Rule::BaseType_array), Apply(Rule::BaseType_lengthMut), Apply(Rule::BaseType_length), Apply(Rule::BaseType_lengthUpperMut), Apply(Rule::BaseType_lengthUpper), Apply(Rule::BaseType_manyPointerMut), Apply(Rule::BaseType_manyPointer), Apply(Rule::BaseType_sliceMut), Apply(Rule::BaseType_slice), Apply(Rule::BaseType_pointerMut), Apply(Rule::BaseType_pointer), Apply(Rule::BaseType_boundaryPointer), Apply(Rule::BaseType_composite), Apply(Rule::BaseType_comptimeScalar), Apply(Rule::BaseType_rangedComputed), Apply(Rule::BaseType_rangedPrimitive), Apply(Rule::BaseType_primitive), Apply(Rule::BaseType_host), Apply(Rule::BaseType_apply), Apply(Rule::BaseType_named)]) },
+    RuleInfo { key: "BaseType", name: "BaseType", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::BaseType_optManyPointerMut), Apply(Rule::BaseType_optManyPointer), Apply(Rule::BaseType_optSliceMut), Apply(Rule::BaseType_optSlice), Apply(Rule::BaseType_optPointerMut), Apply(Rule::BaseType_optPointer), Apply(Rule::BaseType_optNamed), Apply(Rule::BaseType_arrayMut), Apply(Rule::BaseType_array), Apply(Rule::BaseType_lengthMut), Apply(Rule::BaseType_length), Apply(Rule::BaseType_lengthUpperMut), Apply(Rule::BaseType_lengthUpper), Apply(Rule::BaseType_manyPointerMut), Apply(Rule::BaseType_manyPointer), Apply(Rule::BaseType_sliceMut), Apply(Rule::BaseType_slice), Apply(Rule::BaseType_pointerMut), Apply(Rule::BaseType_pointer), Apply(Rule::BaseType_boundaryPointer), Apply(Rule::BaseType_composite), Apply(Rule::BaseType_comptimeScalar), Apply(Rule::BaseType_rangedComputed), Apply(Rule::BaseType_rangedPrimitive), Apply(Rule::BaseType_primitive), Apply(Rule::BaseType_host), Apply(Rule::BaseType_apply), Apply(Rule::BaseType_named)]) },
     // typeApplyHead
-    RuleInfo { key: "typeApplyHead", name: "typeApplyHead", description: None, arity: 2, body: Seq(&[Apply(Rule::typeIdent), Terminal("(")]) },
+    RuleInfo { key: "typeApplyHead", name: "typeApplyHead", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::typeIdent), Terminal("(")]) },
     // BracketForm
-    RuleInfo { key: "BracketForm", name: "BracketForm", description: None, arity: 2, body: Seq(&[Terminal("["), Alt(&[Terminal("*"), Terminal("!"), Terminal("?")])]) },
+    RuleInfo { key: "BracketForm", name: "BracketForm", description: None, action: false, arity: 2, body: Seq(&[Terminal("["), Alt(&[Terminal("*"), Terminal("!"), Terminal("?")])]) },
     // TypeArg_type
-    RuleInfo { key: "TypeArg_type", name: "TypeArg_type", description: None, arity: 2, body: Seq(&[Apply(Rule::Type), Lookahead(&Alt(&[Terminal(","), Terminal(")")]))]) },
+    RuleInfo { key: "TypeArg_type", name: "TypeArg_type", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::Type), Lookahead(&Alt(&[Terminal(","), Terminal(")")]))]) },
     // TypeArg_value
-    RuleInfo { key: "TypeArg_value", name: "TypeArg_value", description: None, arity: 1, body: Apply(Rule::Expr) },
+    RuleInfo { key: "TypeArg_value", name: "TypeArg_value", description: None, action: true, arity: 1, body: Apply(Rule::Expr) },
     // TypeArg
-    RuleInfo { key: "TypeArg", name: "TypeArg", description: None, arity: 1, body: Alt(&[Apply(Rule::TypeArg_type), Apply(Rule::TypeArg_value)]) },
+    RuleInfo { key: "TypeArg", name: "TypeArg", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::TypeArg_type), Apply(Rule::TypeArg_value)]) },
     // arrayFramings
-    RuleInfo { key: "arrayFramings", name: "arrayFramings", description: None, arity: 3, body: Seq(&[Apply(Rule::arrayFraming), Iter(&Seq(&[Terminal("x"), Apply(Rule::arrayFraming)]), 0, usize::MAX, 2, '*')]) },
+    RuleInfo { key: "arrayFramings", name: "arrayFramings", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::arrayFraming), Iter(&Seq(&[Terminal("x"), Apply(Rule::arrayFraming)]), 0, usize::MAX, 2, '*')]) },
     // arrayFraming_inferred
-    RuleInfo { key: "arrayFraming_inferred", name: "arrayFraming_inferred", description: None, arity: 1, body: Terminal("_") },
+    RuleInfo { key: "arrayFraming_inferred", name: "arrayFraming_inferred", description: None, action: true, arity: 1, body: Terminal("_") },
     // arrayFraming_explicit
-    RuleInfo { key: "arrayFraming_explicit", name: "arrayFraming_explicit", description: None, arity: 1, body: Seq(&[Not(&Seq(&[Terminal("0"), Alt(&[Terminal("x"), Terminal("o"), Terminal("b"), Terminal("d")])])), Iter(&Apply(Rule::digit), 1, usize::MAX, 1, '+')]) },
+    RuleInfo { key: "arrayFraming_explicit", name: "arrayFraming_explicit", description: None, action: true, arity: 1, body: Seq(&[Not(&Seq(&[Terminal("0"), Alt(&[Terminal("x"), Terminal("o"), Terminal("b"), Terminal("d")])])), Iter(&Apply(Rule::digit), 1, usize::MAX, 1, '+')]) },
     // arrayFraming_nullTerminated
-    RuleInfo { key: "arrayFraming_nullTerminated", name: "arrayFraming_nullTerminated", description: None, arity: 1, body: Terminal("!") },
+    RuleInfo { key: "arrayFraming_nullTerminated", name: "arrayFraming_nullTerminated", description: None, action: true, arity: 1, body: Terminal("!") },
     // arrayFraming_leb128Prefixed
-    RuleInfo { key: "arrayFraming_leb128Prefixed", name: "arrayFraming_leb128Prefixed", description: None, arity: 1, body: Terminal("?") },
+    RuleInfo { key: "arrayFraming_leb128Prefixed", name: "arrayFraming_leb128Prefixed", description: None, action: true, arity: 1, body: Terminal("?") },
     // arrayFraming
-    RuleInfo { key: "arrayFraming", name: "arrayFraming", description: None, arity: 1, body: Alt(&[Apply(Rule::arrayFraming_inferred), Apply(Rule::arrayFraming_explicit), Apply(Rule::arrayFraming_nullTerminated), Apply(Rule::arrayFraming_leb128Prefixed)]) },
+    RuleInfo { key: "arrayFraming", name: "arrayFraming", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::arrayFraming_inferred), Apply(Rule::arrayFraming_explicit), Apply(Rule::arrayFraming_nullTerminated), Apply(Rule::arrayFraming_leb128Prefixed)]) },
     // UnsignedType
-    RuleInfo { key: "UnsignedType", name: "UnsignedType", description: None, arity: 1, body: Alt(&[Terminal("u512"), Terminal("u256"), Terminal("u128"), Terminal("u64"), Terminal("u32"), Terminal("u16"), Terminal("u8")]) },
+    RuleInfo { key: "UnsignedType", name: "UnsignedType", description: None, action: false, arity: 1, body: Alt(&[Terminal("u512"), Terminal("u256"), Terminal("u128"), Terminal("u64"), Terminal("u32"), Terminal("u16"), Terminal("u8")]) },
     // rangedUnsigned
-    RuleInfo { key: "rangedUnsigned", name: "rangedUnsigned", description: None, arity: 3, body: Seq(&[Apply(Rule::unsignedName), Terminal("#"), Alt(&[Iter(&Apply(Rule::digit), 1, usize::MAX, 1, '+'), Apply(Rule::ident)])]) },
+    RuleInfo { key: "rangedUnsigned", name: "rangedUnsigned", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::unsignedName), Terminal("#"), Alt(&[Iter(&Apply(Rule::digit), 1, usize::MAX, 1, '+'), Apply(Rule::ident)])]) },
     // rangedHead
-    RuleInfo { key: "rangedHead", name: "rangedHead", description: None, arity: 2, body: Seq(&[Apply(Rule::unsignedName), Terminal("#(")]) },
+    RuleInfo { key: "rangedHead", name: "rangedHead", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::unsignedName), Terminal("#(")]) },
     // unsignedName
-    RuleInfo { key: "unsignedName", name: "unsignedName", description: None, arity: 1, body: Alt(&[Terminal("u512"), Terminal("u256"), Terminal("u128"), Terminal("u64"), Terminal("u32"), Terminal("u16"), Terminal("u8")]) },
+    RuleInfo { key: "unsignedName", name: "unsignedName", description: None, action: false, arity: 1, body: Alt(&[Terminal("u512"), Terminal("u256"), Terminal("u128"), Terminal("u64"), Terminal("u32"), Terminal("u16"), Terminal("u8")]) },
     // PrimitiveType
-    RuleInfo { key: "PrimitiveType", name: "PrimitiveType", description: None, arity: 1, body: Alt(&[Terminal("i512"), Terminal("i256"), Terminal("i128"), Terminal("i64"), Terminal("i32"), Terminal("i16"), Terminal("i8"), Apply(Rule::UnsignedType), Terminal("f32"), Terminal("f64"), Terminal("bool")]) },
+    RuleInfo { key: "PrimitiveType", name: "PrimitiveType", description: None, action: true, arity: 1, body: Alt(&[Terminal("i512"), Terminal("i256"), Terminal("i128"), Terminal("i64"), Terminal("i32"), Terminal("i16"), Terminal("i8"), Apply(Rule::UnsignedType), Terminal("f32"), Terminal("f64"), Terminal("bool")]) },
     // ComptimeType_int
-    RuleInfo { key: "ComptimeType_int", name: "ComptimeType_int", description: None, arity: 4, body: Seq(&[Apply(Rule::int), Terminal("("), Apply(Rule::intLiteral), Terminal(")")]) },
+    RuleInfo { key: "ComptimeType_int", name: "ComptimeType_int", description: None, action: true, arity: 4, body: Seq(&[Apply(Rule::int), Terminal("("), Apply(Rule::intLiteral), Terminal(")")]) },
     // ComptimeType_float
-    RuleInfo { key: "ComptimeType_float", name: "ComptimeType_float", description: None, arity: 4, body: Seq(&[Apply(Rule::float), Terminal("("), Apply(Rule::floatLiteral), Terminal(")")]) },
+    RuleInfo { key: "ComptimeType_float", name: "ComptimeType_float", description: None, action: true, arity: 4, body: Seq(&[Apply(Rule::float), Terminal("("), Apply(Rule::floatLiteral), Terminal(")")]) },
     // ComptimeType
-    RuleInfo { key: "ComptimeType", name: "ComptimeType", description: None, arity: 1, body: Alt(&[Apply(Rule::ComptimeType_int), Apply(Rule::ComptimeType_float)]) },
+    RuleInfo { key: "ComptimeType", name: "ComptimeType", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::ComptimeType_int), Apply(Rule::ComptimeType_float)]) },
     // Statement
-    RuleInfo { key: "Statement", name: "Statement", description: None, arity: 1, body: Alt(&[Apply(Rule::FuncDecl), Apply(Rule::LetStmt), Apply(Rule::SetStmt), Apply(Rule::WhileStmt), Apply(Rule::ForStmt), Apply(Rule::LoopStmt), Apply(Rule::ReturnStmt), Apply(Rule::BreakStmt), Apply(Rule::ContinueStmt), Apply(Rule::DeferStmt), Apply(Rule::AssertStmt), Apply(Rule::AssignmentStmt), Apply(Rule::ExpressionStmt)]) },
+    RuleInfo { key: "Statement", name: "Statement", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::FuncDecl), Apply(Rule::LetStmt), Apply(Rule::SetStmt), Apply(Rule::WhileStmt), Apply(Rule::ForStmt), Apply(Rule::LoopStmt), Apply(Rule::ReturnStmt), Apply(Rule::BreakStmt), Apply(Rule::ContinueStmt), Apply(Rule::DeferStmt), Apply(Rule::AssertStmt), Apply(Rule::AssignmentStmt), Apply(Rule::ExpressionStmt)]) },
     // AssertStmt
-    RuleInfo { key: "AssertStmt", name: "AssertStmt", description: None, arity: 2, body: Seq(&[Apply(Rule::assert), Apply(Rule::Expr)]) },
+    RuleInfo { key: "AssertStmt", name: "AssertStmt", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::assert), Apply(Rule::Expr)]) },
     // assert
-    RuleInfo { key: "assert", name: "assert", description: None, arity: 1, body: Seq(&[Terminal("assert"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "assert", name: "assert", description: None, action: false, arity: 1, body: Seq(&[Terminal("assert"), Not(&Apply(Rule::identChar))]) },
     // LetStmt_multi
-    RuleInfo { key: "LetStmt_multi", name: "LetStmt_multi", description: None, arity: 3, body: Seq(&[Apply(Rule::r#let), Apply(Rule::MultiPattern), Apply(Rule::Assign)]) },
+    RuleInfo { key: "LetStmt_multi", name: "LetStmt_multi", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::r#let), Apply(Rule::MultiPattern), Apply(Rule::Assign)]) },
     // LetStmt_single
-    RuleInfo { key: "LetStmt_single", name: "LetStmt_single", description: None, arity: 3, body: Seq(&[Apply(Rule::r#let), Apply(Rule::PatternWithType), Iter(&Apply(Rule::Assign), 0, 1, 1, '?')]) },
+    RuleInfo { key: "LetStmt_single", name: "LetStmt_single", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::r#let), Apply(Rule::PatternWithType), Iter(&Apply(Rule::Assign), 0, 1, 1, '?')]) },
     // LetStmt
-    RuleInfo { key: "LetStmt", name: "LetStmt", description: None, arity: 1, body: Alt(&[Apply(Rule::LetStmt_multi), Apply(Rule::LetStmt_single)]) },
+    RuleInfo { key: "LetStmt", name: "LetStmt", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::LetStmt_multi), Apply(Rule::LetStmt_single)]) },
     // SetStmt_multi
-    RuleInfo { key: "SetStmt_multi", name: "SetStmt_multi", description: None, arity: 3, body: Seq(&[Apply(Rule::set), Apply(Rule::MultiPattern), Apply(Rule::Assign)]) },
+    RuleInfo { key: "SetStmt_multi", name: "SetStmt_multi", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::set), Apply(Rule::MultiPattern), Apply(Rule::Assign)]) },
     // SetStmt_single
-    RuleInfo { key: "SetStmt_single", name: "SetStmt_single", description: None, arity: 3, body: Seq(&[Apply(Rule::set), Apply(Rule::PatternWithType), Apply(Rule::Assign)]) },
+    RuleInfo { key: "SetStmt_single", name: "SetStmt_single", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::set), Apply(Rule::PatternWithType), Apply(Rule::Assign)]) },
     // SetStmt
-    RuleInfo { key: "SetStmt", name: "SetStmt", description: None, arity: 1, body: Alt(&[Apply(Rule::SetStmt_multi), Apply(Rule::SetStmt_single)]) },
+    RuleInfo { key: "SetStmt", name: "SetStmt", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::SetStmt_multi), Apply(Rule::SetStmt_single)]) },
     // MultiPattern
-    RuleInfo { key: "MultiPattern", name: "MultiPattern", description: None, arity: 3, body: Seq(&[Apply(Rule::ident), Terminal(","), Apply(Rule::NonemptyListOf_ident_comma)]) },
+    RuleInfo { key: "MultiPattern", name: "MultiPattern", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::ident), Terminal(","), Apply(Rule::NonemptyListOf_ident_comma)]) },
     // WhileStmt
-    RuleInfo { key: "WhileStmt", name: "WhileStmt", description: None, arity: 3, body: Seq(&[Apply(Rule::r#while), Apply(Rule::Expr), Apply(Rule::Body)]) },
+    RuleInfo { key: "WhileStmt", name: "WhileStmt", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::r#while), Apply(Rule::Expr), Apply(Rule::Body)]) },
     // ForStmt
-    RuleInfo { key: "ForStmt", name: "ForStmt", description: None, arity: 5, body: Seq(&[Apply(Rule::r#for), Apply(Rule::ForBinding), Apply(Rule::r#in), Apply(Rule::Expr), Apply(Rule::Body)]) },
+    RuleInfo { key: "ForStmt", name: "ForStmt", description: None, action: true, arity: 5, body: Seq(&[Apply(Rule::r#for), Apply(Rule::ForBinding), Apply(Rule::r#in), Apply(Rule::Expr), Apply(Rule::Body)]) },
     // ForBinding_withIndex
-    RuleInfo { key: "ForBinding_withIndex", name: "ForBinding_withIndex", description: None, arity: 3, body: Seq(&[Apply(Rule::ident), Terminal(","), Apply(Rule::ident)]) },
+    RuleInfo { key: "ForBinding_withIndex", name: "ForBinding_withIndex", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::ident), Terminal(","), Apply(Rule::ident)]) },
     // ForBinding_valueOnly
-    RuleInfo { key: "ForBinding_valueOnly", name: "ForBinding_valueOnly", description: None, arity: 1, body: Apply(Rule::ident) },
+    RuleInfo { key: "ForBinding_valueOnly", name: "ForBinding_valueOnly", description: None, action: true, arity: 1, body: Apply(Rule::ident) },
     // ForBinding
-    RuleInfo { key: "ForBinding", name: "ForBinding", description: None, arity: 1, body: Alt(&[Apply(Rule::ForBinding_withIndex), Apply(Rule::ForBinding_valueOnly)]) },
+    RuleInfo { key: "ForBinding", name: "ForBinding", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::ForBinding_withIndex), Apply(Rule::ForBinding_valueOnly)]) },
     // LoopStmt
-    RuleInfo { key: "LoopStmt", name: "LoopStmt", description: None, arity: 2, body: Seq(&[Apply(Rule::r#loop), Apply(Rule::Body)]) },
+    RuleInfo { key: "LoopStmt", name: "LoopStmt", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::r#loop), Apply(Rule::Body)]) },
     // ReturnStmt
-    RuleInfo { key: "ReturnStmt", name: "ReturnStmt", description: None, arity: 3, body: Seq(&[Apply(Rule::r#return), Iter(&Apply(Rule::Expr), 0, 1, 1, '?'), Iter(&Apply(Rule::WhenClause), 0, 1, 1, '?')]) },
+    RuleInfo { key: "ReturnStmt", name: "ReturnStmt", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::r#return), Iter(&Apply(Rule::Expr), 0, 1, 1, '?'), Iter(&Apply(Rule::WhenClause), 0, 1, 1, '?')]) },
     // BreakStmt
-    RuleInfo { key: "BreakStmt", name: "BreakStmt", description: None, arity: 2, body: Seq(&[Apply(Rule::r#break), Iter(&Apply(Rule::WhenClause), 0, 1, 1, '?')]) },
+    RuleInfo { key: "BreakStmt", name: "BreakStmt", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::r#break), Iter(&Apply(Rule::WhenClause), 0, 1, 1, '?')]) },
     // ContinueStmt
-    RuleInfo { key: "ContinueStmt", name: "ContinueStmt", description: None, arity: 2, body: Seq(&[Apply(Rule::r#continue), Iter(&Apply(Rule::WhenClause), 0, 1, 1, '?')]) },
+    RuleInfo { key: "ContinueStmt", name: "ContinueStmt", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::r#continue), Iter(&Apply(Rule::WhenClause), 0, 1, 1, '?')]) },
     // DeferStmt
-    RuleInfo { key: "DeferStmt", name: "DeferStmt", description: None, arity: 2, body: Seq(&[Apply(Rule::defer), Apply(Rule::Expr)]) },
+    RuleInfo { key: "DeferStmt", name: "DeferStmt", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::defer), Apply(Rule::Expr)]) },
     // WhenClause
-    RuleInfo { key: "WhenClause", name: "WhenClause", description: None, arity: 2, body: Seq(&[Apply(Rule::when), Apply(Rule::Expr)]) },
+    RuleInfo { key: "WhenClause", name: "WhenClause", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::when), Apply(Rule::Expr)]) },
     // AssignmentStmt
-    RuleInfo { key: "AssignmentStmt", name: "AssignmentStmt", description: None, arity: 3, body: Seq(&[Apply(Rule::LValue), Apply(Rule::assignOp), Apply(Rule::Expr)]) },
+    RuleInfo { key: "AssignmentStmt", name: "AssignmentStmt", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::LValue), Apply(Rule::assignOp), Apply(Rule::Expr)]) },
     // assignOp
-    RuleInfo { key: "assignOp", name: "assignOp", description: None, arity: 1, body: Alt(&[Terminal("<<<="), Terminal(">>>="), Terminal("<<="), Terminal(">>="), Terminal("+|="), Terminal("-|="), Terminal("*|="), Terminal("+="), Terminal("-="), Terminal("*="), Terminal("/="), Terminal("%="), Terminal("&="), Terminal("|="), Terminal("^="), Terminal("=")]) },
+    RuleInfo { key: "assignOp", name: "assignOp", description: None, action: false, arity: 1, body: Alt(&[Terminal("<<<="), Terminal(">>>="), Terminal("<<="), Terminal(">>="), Terminal("+|="), Terminal("-|="), Terminal("*|="), Terminal("+="), Terminal("-="), Terminal("*="), Terminal("/="), Terminal("%="), Terminal("&="), Terminal("|="), Terminal("^="), Terminal("=")]) },
     // ExpressionStmt
-    RuleInfo { key: "ExpressionStmt", name: "ExpressionStmt", description: None, arity: 1, body: Apply(Rule::Expr) },
+    RuleInfo { key: "ExpressionStmt", name: "ExpressionStmt", description: None, action: true, arity: 1, body: Apply(Rule::Expr) },
     // LValue
-    RuleInfo { key: "LValue", name: "LValue", description: None, arity: 2, body: Seq(&[Apply(Rule::ident), Iter(&Apply(Rule::AccessSuffix), 0, usize::MAX, 1, '*')]) },
+    RuleInfo { key: "LValue", name: "LValue", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::ident), Iter(&Apply(Rule::AccessSuffix), 0, usize::MAX, 1, '*')]) },
     // AccessSuffix_tupleIndex
-    RuleInfo { key: "AccessSuffix_tupleIndex", name: "AccessSuffix_tupleIndex", description: None, arity: 2, body: Seq(&[Terminal("."), Iter(&Apply(Rule::digit), 1, usize::MAX, 1, '+')]) },
+    RuleInfo { key: "AccessSuffix_tupleIndex", name: "AccessSuffix_tupleIndex", description: None, action: true, arity: 2, body: Seq(&[Terminal("."), Iter(&Apply(Rule::digit), 1, usize::MAX, 1, '+')]) },
     // AccessSuffix_deref
-    RuleInfo { key: "AccessSuffix_deref", name: "AccessSuffix_deref", description: None, arity: 2, body: Seq(&[Terminal("."), Terminal("*")]) },
+    RuleInfo { key: "AccessSuffix_deref", name: "AccessSuffix_deref", description: None, action: true, arity: 2, body: Seq(&[Terminal("."), Terminal("*")]) },
     // AccessSuffix_typePun
-    RuleInfo { key: "AccessSuffix_typePun", name: "AccessSuffix_typePun", description: None, arity: 2, body: Seq(&[Terminal("."), Apply(Rule::PrimitiveType), Lex(&Not(&Apply(Rule::identChar)))]) },
+    RuleInfo { key: "AccessSuffix_typePun", name: "AccessSuffix_typePun", description: None, action: true, arity: 2, body: Seq(&[Terminal("."), Apply(Rule::PrimitiveType), Lex(&Not(&Apply(Rule::identChar)))]) },
     // AccessSuffix_field
-    RuleInfo { key: "AccessSuffix_field", name: "AccessSuffix_field", description: None, arity: 2, body: Seq(&[Terminal("."), Apply(Rule::ident)]) },
+    RuleInfo { key: "AccessSuffix_field", name: "AccessSuffix_field", description: None, action: true, arity: 2, body: Seq(&[Terminal("."), Apply(Rule::ident)]) },
     // AccessSuffix_slice
-    RuleInfo { key: "AccessSuffix_slice", name: "AccessSuffix_slice", description: None, arity: 5, body: Seq(&[Terminal("["), Iter(&Apply(Rule::Expr), 0, 1, 1, '?'), Terminal(".."), Iter(&Apply(Rule::Expr), 0, 1, 1, '?'), Terminal("]")]) },
+    RuleInfo { key: "AccessSuffix_slice", name: "AccessSuffix_slice", description: None, action: true, arity: 5, body: Seq(&[Terminal("["), Iter(&Apply(Rule::Expr), 0, 1, 1, '?'), Terminal(".."), Iter(&Apply(Rule::Expr), 0, 1, 1, '?'), Terminal("]")]) },
     // AccessSuffix_index
-    RuleInfo { key: "AccessSuffix_index", name: "AccessSuffix_index", description: None, arity: 3, body: Seq(&[Terminal("["), Apply(Rule::Expr), Terminal("]")]) },
+    RuleInfo { key: "AccessSuffix_index", name: "AccessSuffix_index", description: None, action: true, arity: 3, body: Seq(&[Terminal("["), Apply(Rule::Expr), Terminal("]")]) },
     // AccessSuffix
-    RuleInfo { key: "AccessSuffix", name: "AccessSuffix", description: None, arity: 1, body: Alt(&[Apply(Rule::AccessSuffix_tupleIndex), Apply(Rule::AccessSuffix_deref), Apply(Rule::AccessSuffix_typePun), Apply(Rule::AccessSuffix_field), Apply(Rule::AccessSuffix_slice), Apply(Rule::AccessSuffix_index)]) },
+    RuleInfo { key: "AccessSuffix", name: "AccessSuffix", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::AccessSuffix_tupleIndex), Apply(Rule::AccessSuffix_deref), Apply(Rule::AccessSuffix_typePun), Apply(Rule::AccessSuffix_field), Apply(Rule::AccessSuffix_slice), Apply(Rule::AccessSuffix_index)]) },
     // Pattern_tuple
-    RuleInfo { key: "Pattern_tuple", name: "Pattern_tuple", description: None, arity: 3, body: Seq(&[Terminal("("), Apply(Rule::PatternList), Terminal(")")]) },
+    RuleInfo { key: "Pattern_tuple", name: "Pattern_tuple", description: None, action: true, arity: 3, body: Seq(&[Terminal("("), Apply(Rule::PatternList), Terminal(")")]) },
     // Pattern_ident
-    RuleInfo { key: "Pattern_ident", name: "Pattern_ident", description: None, arity: 1, body: Apply(Rule::ident) },
+    RuleInfo { key: "Pattern_ident", name: "Pattern_ident", description: None, action: true, arity: 1, body: Apply(Rule::ident) },
     // Pattern
-    RuleInfo { key: "Pattern", name: "Pattern", description: None, arity: 1, body: Alt(&[Apply(Rule::Pattern_tuple), Apply(Rule::Pattern_ident)]) },
+    RuleInfo { key: "Pattern", name: "Pattern", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::Pattern_tuple), Apply(Rule::Pattern_ident)]) },
     // PatternList
-    RuleInfo { key: "PatternList", name: "PatternList", description: None, arity: 1, body: Apply(Rule::NonemptyListOf_PatternElem_comma) },
+    RuleInfo { key: "PatternList", name: "PatternList", description: None, action: true, arity: 1, body: Apply(Rule::NonemptyListOf_PatternElem_comma) },
     // PatternElem_namedExplicit
-    RuleInfo { key: "PatternElem_namedExplicit", name: "PatternElem_namedExplicit", description: None, arity: 3, body: Seq(&[Apply(Rule::ident), Terminal(":"), Apply(Rule::ident)]) },
+    RuleInfo { key: "PatternElem_namedExplicit", name: "PatternElem_namedExplicit", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::ident), Terminal(":"), Apply(Rule::ident)]) },
     // PatternElem_namedShort
-    RuleInfo { key: "PatternElem_namedShort", name: "PatternElem_namedShort", description: None, arity: 2, body: Seq(&[Apply(Rule::ident), Terminal(":")]) },
+    RuleInfo { key: "PatternElem_namedShort", name: "PatternElem_namedShort", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::ident), Terminal(":")]) },
     // PatternElem_positional
-    RuleInfo { key: "PatternElem_positional", name: "PatternElem_positional", description: None, arity: 1, body: Apply(Rule::Pattern) },
+    RuleInfo { key: "PatternElem_positional", name: "PatternElem_positional", description: None, action: true, arity: 1, body: Apply(Rule::Pattern) },
     // PatternElem
-    RuleInfo { key: "PatternElem", name: "PatternElem", description: None, arity: 1, body: Alt(&[Apply(Rule::PatternElem_namedExplicit), Apply(Rule::PatternElem_namedShort), Apply(Rule::PatternElem_positional)]) },
+    RuleInfo { key: "PatternElem", name: "PatternElem", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::PatternElem_namedExplicit), Apply(Rule::PatternElem_namedShort), Apply(Rule::PatternElem_positional)]) },
     // Expr
-    RuleInfo { key: "Expr", name: "Expr", description: None, arity: 1, body: Apply(Rule::CoalesceExpr) },
+    RuleInfo { key: "Expr", name: "Expr", description: None, action: true, arity: 1, body: Apply(Rule::CoalesceExpr) },
     // CoalesceExpr_coalesce
-    RuleInfo { key: "CoalesceExpr_coalesce", name: "CoalesceExpr_coalesce", description: None, arity: 3, body: Seq(&[Apply(Rule::PostfixExpr), Terminal("??"), Apply(Rule::OrExpr)]) },
+    RuleInfo { key: "CoalesceExpr_coalesce", name: "CoalesceExpr_coalesce", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::PostfixExpr), Terminal("??"), Apply(Rule::OrExpr)]) },
     // CoalesceExpr
-    RuleInfo { key: "CoalesceExpr", name: "CoalesceExpr", description: None, arity: 1, body: Alt(&[Apply(Rule::CoalesceExpr_coalesce), Apply(Rule::OrExpr)]) },
+    RuleInfo { key: "CoalesceExpr", name: "CoalesceExpr", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::CoalesceExpr_coalesce), Apply(Rule::OrExpr)]) },
     // OrExpr_or
-    RuleInfo { key: "OrExpr_or", name: "OrExpr_or", description: None, arity: 3, body: Seq(&[Apply(Rule::OrExpr), Terminal("||"), Apply(Rule::AndExpr)]) },
+    RuleInfo { key: "OrExpr_or", name: "OrExpr_or", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::OrExpr), Terminal("||"), Apply(Rule::AndExpr)]) },
     // OrExpr
-    RuleInfo { key: "OrExpr", name: "OrExpr", description: None, arity: 1, body: Alt(&[Apply(Rule::OrExpr_or), Apply(Rule::AndExpr)]) },
+    RuleInfo { key: "OrExpr", name: "OrExpr", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::OrExpr_or), Apply(Rule::AndExpr)]) },
     // AndExpr_and
-    RuleInfo { key: "AndExpr_and", name: "AndExpr_and", description: None, arity: 3, body: Seq(&[Apply(Rule::AndExpr), Terminal("&&"), Apply(Rule::NotExpr)]) },
+    RuleInfo { key: "AndExpr_and", name: "AndExpr_and", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::AndExpr), Terminal("&&"), Apply(Rule::NotExpr)]) },
     // AndExpr
-    RuleInfo { key: "AndExpr", name: "AndExpr", description: None, arity: 1, body: Alt(&[Apply(Rule::AndExpr_and), Apply(Rule::NotExpr)]) },
+    RuleInfo { key: "AndExpr", name: "AndExpr", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::AndExpr_and), Apply(Rule::NotExpr)]) },
     // NotExpr_not
-    RuleInfo { key: "NotExpr_not", name: "NotExpr_not", description: None, arity: 2, body: Seq(&[Terminal("!"), Apply(Rule::NotExpr)]) },
+    RuleInfo { key: "NotExpr_not", name: "NotExpr_not", description: None, action: true, arity: 2, body: Seq(&[Terminal("!"), Apply(Rule::NotExpr)]) },
     // NotExpr
-    RuleInfo { key: "NotExpr", name: "NotExpr", description: None, arity: 1, body: Alt(&[Apply(Rule::NotExpr_not), Apply(Rule::CompareExpr)]) },
+    RuleInfo { key: "NotExpr", name: "NotExpr", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::NotExpr_not), Apply(Rule::CompareExpr)]) },
     // CompareExpr_compare
-    RuleInfo { key: "CompareExpr_compare", name: "CompareExpr_compare", description: None, arity: 3, body: Seq(&[Apply(Rule::CompareExpr), Apply(Rule::compareOp), Apply(Rule::BitOrExpr)]) },
+    RuleInfo { key: "CompareExpr_compare", name: "CompareExpr_compare", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::CompareExpr), Apply(Rule::compareOp), Apply(Rule::BitOrExpr)]) },
     // CompareExpr
-    RuleInfo { key: "CompareExpr", name: "CompareExpr", description: None, arity: 1, body: Alt(&[Apply(Rule::CompareExpr_compare), Apply(Rule::BitOrExpr)]) },
+    RuleInfo { key: "CompareExpr", name: "CompareExpr", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::CompareExpr_compare), Apply(Rule::BitOrExpr)]) },
     // compareOp
-    RuleInfo { key: "compareOp", name: "compareOp", description: None, arity: 1, body: Alt(&[Terminal("=="), Terminal("!="), Terminal("<="), Terminal(">="), Terminal("<"), Terminal(">")]) },
+    RuleInfo { key: "compareOp", name: "compareOp", description: None, action: false, arity: 1, body: Alt(&[Terminal("=="), Terminal("!="), Terminal("<="), Terminal(">="), Terminal("<"), Terminal(">")]) },
     // BitOrExpr_or
-    RuleInfo { key: "BitOrExpr_or", name: "BitOrExpr_or", description: None, arity: 3, body: Seq(&[Apply(Rule::BitOrExpr), Terminal("|"), Not(&Terminal("|")), Apply(Rule::BitXorExpr)]) },
+    RuleInfo { key: "BitOrExpr_or", name: "BitOrExpr_or", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::BitOrExpr), Terminal("|"), Not(&Terminal("|")), Apply(Rule::BitXorExpr)]) },
     // BitOrExpr
-    RuleInfo { key: "BitOrExpr", name: "BitOrExpr", description: None, arity: 1, body: Alt(&[Apply(Rule::BitOrExpr_or), Apply(Rule::BitXorExpr)]) },
+    RuleInfo { key: "BitOrExpr", name: "BitOrExpr", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::BitOrExpr_or), Apply(Rule::BitXorExpr)]) },
     // BitXorExpr_xor
-    RuleInfo { key: "BitXorExpr_xor", name: "BitXorExpr_xor", description: None, arity: 3, body: Seq(&[Apply(Rule::BitXorExpr), Terminal("^"), Apply(Rule::BitAndExpr)]) },
+    RuleInfo { key: "BitXorExpr_xor", name: "BitXorExpr_xor", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::BitXorExpr), Terminal("^"), Apply(Rule::BitAndExpr)]) },
     // BitXorExpr
-    RuleInfo { key: "BitXorExpr", name: "BitXorExpr", description: None, arity: 1, body: Alt(&[Apply(Rule::BitXorExpr_xor), Apply(Rule::BitAndExpr)]) },
+    RuleInfo { key: "BitXorExpr", name: "BitXorExpr", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::BitXorExpr_xor), Apply(Rule::BitAndExpr)]) },
     // BitAndExpr_and
-    RuleInfo { key: "BitAndExpr_and", name: "BitAndExpr_and", description: None, arity: 3, body: Seq(&[Apply(Rule::BitAndExpr), Terminal("&"), Not(&Terminal("&")), Apply(Rule::ShiftExpr)]) },
+    RuleInfo { key: "BitAndExpr_and", name: "BitAndExpr_and", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::BitAndExpr), Terminal("&"), Not(&Terminal("&")), Apply(Rule::ShiftExpr)]) },
     // BitAndExpr
-    RuleInfo { key: "BitAndExpr", name: "BitAndExpr", description: None, arity: 1, body: Alt(&[Apply(Rule::BitAndExpr_and), Apply(Rule::ShiftExpr)]) },
+    RuleInfo { key: "BitAndExpr", name: "BitAndExpr", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::BitAndExpr_and), Apply(Rule::ShiftExpr)]) },
     // ShiftExpr_shift
-    RuleInfo { key: "ShiftExpr_shift", name: "ShiftExpr_shift", description: None, arity: 3, body: Seq(&[Apply(Rule::ShiftExpr), Apply(Rule::shiftOp), Apply(Rule::AddExpr)]) },
+    RuleInfo { key: "ShiftExpr_shift", name: "ShiftExpr_shift", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::ShiftExpr), Apply(Rule::shiftOp), Apply(Rule::AddExpr)]) },
     // ShiftExpr
-    RuleInfo { key: "ShiftExpr", name: "ShiftExpr", description: None, arity: 1, body: Alt(&[Apply(Rule::ShiftExpr_shift), Apply(Rule::AddExpr)]) },
+    RuleInfo { key: "ShiftExpr", name: "ShiftExpr", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::ShiftExpr_shift), Apply(Rule::AddExpr)]) },
     // shiftOp
-    RuleInfo { key: "shiftOp", name: "shiftOp", description: None, arity: 1, body: Alt(&[Terminal("<<<"), Terminal(">>>"), Terminal("<<"), Terminal(">>")]) },
+    RuleInfo { key: "shiftOp", name: "shiftOp", description: None, action: false, arity: 1, body: Alt(&[Terminal("<<<"), Terminal(">>>"), Terminal("<<"), Terminal(">>")]) },
     // AddExpr_add
-    RuleInfo { key: "AddExpr_add", name: "AddExpr_add", description: None, arity: 3, body: Seq(&[Apply(Rule::AddExpr), Apply(Rule::addOp), Apply(Rule::MulExpr)]) },
+    RuleInfo { key: "AddExpr_add", name: "AddExpr_add", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::AddExpr), Apply(Rule::addOp), Apply(Rule::MulExpr)]) },
     // AddExpr
-    RuleInfo { key: "AddExpr", name: "AddExpr", description: None, arity: 1, body: Alt(&[Apply(Rule::AddExpr_add), Apply(Rule::MulExpr)]) },
+    RuleInfo { key: "AddExpr", name: "AddExpr", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::AddExpr_add), Apply(Rule::MulExpr)]) },
     // addOp
-    RuleInfo { key: "addOp", name: "addOp", description: None, arity: 1, body: Alt(&[Terminal("+|"), Terminal("-|"), Terminal("+"), Terminal("-")]) },
+    RuleInfo { key: "addOp", name: "addOp", description: None, action: false, arity: 1, body: Alt(&[Terminal("+|"), Terminal("-|"), Terminal("+"), Terminal("-")]) },
     // MulExpr_mul
-    RuleInfo { key: "MulExpr_mul", name: "MulExpr_mul", description: None, arity: 3, body: Seq(&[Apply(Rule::MulExpr), Apply(Rule::mulOp), Apply(Rule::UnaryExpr)]) },
+    RuleInfo { key: "MulExpr_mul", name: "MulExpr_mul", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::MulExpr), Apply(Rule::mulOp), Apply(Rule::UnaryExpr)]) },
     // MulExpr
-    RuleInfo { key: "MulExpr", name: "MulExpr", description: None, arity: 1, body: Alt(&[Apply(Rule::MulExpr_mul), Apply(Rule::UnaryExpr)]) },
+    RuleInfo { key: "MulExpr", name: "MulExpr", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::MulExpr_mul), Apply(Rule::UnaryExpr)]) },
     // mulOp
-    RuleInfo { key: "mulOp", name: "mulOp", description: None, arity: 1, body: Alt(&[Terminal("*|"), Terminal("*"), Terminal("/"), Terminal("%")]) },
+    RuleInfo { key: "mulOp", name: "mulOp", description: None, action: false, arity: 1, body: Alt(&[Terminal("*|"), Terminal("*"), Terminal("/"), Terminal("%")]) },
     // UnaryExpr_neg
-    RuleInfo { key: "UnaryExpr_neg", name: "UnaryExpr_neg", description: None, arity: 2, body: Seq(&[Terminal("-"), Apply(Rule::UnaryExpr)]) },
+    RuleInfo { key: "UnaryExpr_neg", name: "UnaryExpr_neg", description: None, action: true, arity: 2, body: Seq(&[Terminal("-"), Apply(Rule::UnaryExpr)]) },
     // UnaryExpr_complement
-    RuleInfo { key: "UnaryExpr_complement", name: "UnaryExpr_complement", description: None, arity: 2, body: Seq(&[Terminal("~"), Apply(Rule::UnaryExpr)]) },
+    RuleInfo { key: "UnaryExpr_complement", name: "UnaryExpr_complement", description: None, action: true, arity: 2, body: Seq(&[Terminal("~"), Apply(Rule::UnaryExpr)]) },
     // UnaryExpr_ref
-    RuleInfo { key: "UnaryExpr_ref", name: "UnaryExpr_ref", description: None, arity: 2, body: Seq(&[Terminal("&"), Apply(Rule::UnaryExpr)]) },
+    RuleInfo { key: "UnaryExpr_ref", name: "UnaryExpr_ref", description: None, action: true, arity: 2, body: Seq(&[Terminal("&"), Apply(Rule::UnaryExpr)]) },
     // UnaryExpr_mut
-    RuleInfo { key: "UnaryExpr_mut", name: "UnaryExpr_mut", description: None, arity: 2, body: Seq(&[Apply(Rule::r#mut), Apply(Rule::UnaryExpr)]) },
+    RuleInfo { key: "UnaryExpr_mut", name: "UnaryExpr_mut", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::r#mut), Apply(Rule::UnaryExpr)]) },
     // UnaryExpr
-    RuleInfo { key: "UnaryExpr", name: "UnaryExpr", description: None, arity: 1, body: Alt(&[Apply(Rule::UnaryExpr_neg), Apply(Rule::UnaryExpr_complement), Apply(Rule::UnaryExpr_ref), Apply(Rule::UnaryExpr_mut), Apply(Rule::CastExpr)]) },
+    RuleInfo { key: "UnaryExpr", name: "UnaryExpr", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::UnaryExpr_neg), Apply(Rule::UnaryExpr_complement), Apply(Rule::UnaryExpr_ref), Apply(Rule::UnaryExpr_mut), Apply(Rule::CastExpr)]) },
     // CastExpr_cast
-    RuleInfo { key: "CastExpr_cast", name: "CastExpr_cast", description: None, arity: 3, body: Seq(&[Apply(Rule::PostfixExpr), Apply(Rule::r#as), Apply(Rule::Type)]) },
+    RuleInfo { key: "CastExpr_cast", name: "CastExpr_cast", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::PostfixExpr), Apply(Rule::r#as), Apply(Rule::Type)]) },
     // CastExpr_annotation
-    RuleInfo { key: "CastExpr_annotation", name: "CastExpr_annotation", description: None, arity: 2, body: Seq(&[Apply(Rule::PostfixExpr), Apply(Rule::TypeAnnotation)]) },
+    RuleInfo { key: "CastExpr_annotation", name: "CastExpr_annotation", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::PostfixExpr), Apply(Rule::TypeAnnotation)]) },
     // CastExpr
-    RuleInfo { key: "CastExpr", name: "CastExpr", description: None, arity: 1, body: Alt(&[Apply(Rule::CastExpr_cast), Apply(Rule::CastExpr_annotation), Apply(Rule::PostfixExpr)]) },
+    RuleInfo { key: "CastExpr", name: "CastExpr", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::CastExpr_cast), Apply(Rule::CastExpr_annotation), Apply(Rule::PostfixExpr)]) },
     // PostfixExpr
-    RuleInfo { key: "PostfixExpr", name: "PostfixExpr", description: None, arity: 2, body: Seq(&[Apply(Rule::PrimaryExpr), Iter(&Apply(Rule::PostfixOp), 0, usize::MAX, 1, '*')]) },
+    RuleInfo { key: "PostfixExpr", name: "PostfixExpr", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::PrimaryExpr), Iter(&Apply(Rule::PostfixOp), 0, usize::MAX, 1, '*')]) },
     // PostfixOp_call
-    RuleInfo { key: "PostfixOp_call", name: "PostfixOp_call", description: None, arity: 3, body: Seq(&[Terminal("("), Iter(&Apply(Rule::ArgList), 0, 1, 1, '?'), Terminal(")")]) },
+    RuleInfo { key: "PostfixOp_call", name: "PostfixOp_call", description: None, action: true, arity: 3, body: Seq(&[Terminal("("), Iter(&Apply(Rule::ArgList), 0, 1, 1, '?'), Terminal(")")]) },
     // PostfixOp
-    RuleInfo { key: "PostfixOp", name: "PostfixOp", description: None, arity: 1, body: Alt(&[Apply(Rule::AccessSuffix), Apply(Rule::PostfixOp_call)]) },
+    RuleInfo { key: "PostfixOp", name: "PostfixOp", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::AccessSuffix), Apply(Rule::PostfixOp_call)]) },
     // PrimaryExpr_sizeofData
-    RuleInfo { key: "PrimaryExpr_sizeofData", name: "PrimaryExpr_sizeofData", description: None, arity: 2, body: Seq(&[Apply(Rule::sizeof), Apply(Rule::data)]) },
+    RuleInfo { key: "PrimaryExpr_sizeofData", name: "PrimaryExpr_sizeofData", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::sizeof), Apply(Rule::data)]) },
     // PrimaryExpr_sizeof
-    RuleInfo { key: "PrimaryExpr_sizeof", name: "PrimaryExpr_sizeof", description: None, arity: 4, body: Seq(&[Apply(Rule::sizeof), Terminal("("), Apply(Rule::Type), Terminal(")")]) },
+    RuleInfo { key: "PrimaryExpr_sizeof", name: "PrimaryExpr_sizeof", description: None, action: true, arity: 4, body: Seq(&[Apply(Rule::sizeof), Terminal("("), Apply(Rule::Type), Terminal(")")]) },
     // PrimaryExpr_tupleOrStruct
-    RuleInfo { key: "PrimaryExpr_tupleOrStruct", name: "PrimaryExpr_tupleOrStruct", description: None, arity: 3, body: Seq(&[Terminal("("), Apply(Rule::ArgList), Terminal(")")]) },
+    RuleInfo { key: "PrimaryExpr_tupleOrStruct", name: "PrimaryExpr_tupleOrStruct", description: None, action: true, arity: 3, body: Seq(&[Terminal("("), Apply(Rule::ArgList), Terminal(")")]) },
     // PrimaryExpr_group
-    RuleInfo { key: "PrimaryExpr_group", name: "PrimaryExpr_group", description: None, arity: 3, body: Seq(&[Terminal("("), Apply(Rule::Expr), Terminal(")")]) },
+    RuleInfo { key: "PrimaryExpr_group", name: "PrimaryExpr_group", description: None, action: true, arity: 3, body: Seq(&[Terminal("("), Apply(Rule::Expr), Terminal(")")]) },
     // PrimaryExpr_unit
-    RuleInfo { key: "PrimaryExpr_unit", name: "PrimaryExpr_unit", description: None, arity: 2, body: Seq(&[Terminal("("), Terminal(")")]) },
+    RuleInfo { key: "PrimaryExpr_unit", name: "PrimaryExpr_unit", description: None, action: true, arity: 2, body: Seq(&[Terminal("("), Terminal(")")]) },
     // PrimaryExpr_constructor
-    RuleInfo { key: "PrimaryExpr_constructor", name: "PrimaryExpr_constructor", description: None, arity: 4, body: Seq(&[Apply(Rule::typeIdent), Terminal("("), Iter(&Apply(Rule::ArgList), 0, 1, 1, '?'), Terminal(")")]) },
+    RuleInfo { key: "PrimaryExpr_constructor", name: "PrimaryExpr_constructor", description: None, action: true, arity: 4, body: Seq(&[Apply(Rule::typeIdent), Terminal("("), Iter(&Apply(Rule::ArgList), 0, 1, 1, '?'), Terminal(")")]) },
     // PrimaryExpr_variant
-    RuleInfo { key: "PrimaryExpr_variant", name: "PrimaryExpr_variant", description: None, arity: 1, body: Apply(Rule::typeIdent) },
+    RuleInfo { key: "PrimaryExpr_variant", name: "PrimaryExpr_variant", description: None, action: true, arity: 1, body: Apply(Rule::typeIdent) },
     // PrimaryExpr
-    RuleInfo { key: "PrimaryExpr", name: "PrimaryExpr", description: None, arity: 1, body: Alt(&[Apply(Rule::IfExpr), Apply(Rule::MatchExpr), Apply(Rule::TemplateLiteral), Apply(Rule::ArrayLiteral), Apply(Rule::PrimaryExpr_sizeofData), Apply(Rule::PrimaryExpr_sizeof), Apply(Rule::PrimaryExpr_tupleOrStruct), Apply(Rule::PrimaryExpr_group), Apply(Rule::PrimaryExpr_unit), Apply(Rule::PrimaryExpr_constructor), Apply(Rule::PrimaryExpr_variant), Apply(Rule::literal), Apply(Rule::ident)]) },
+    RuleInfo { key: "PrimaryExpr", name: "PrimaryExpr", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::IfExpr), Apply(Rule::MatchExpr), Apply(Rule::TemplateLiteral), Apply(Rule::ArrayLiteral), Apply(Rule::PrimaryExpr_sizeofData), Apply(Rule::PrimaryExpr_sizeof), Apply(Rule::PrimaryExpr_tupleOrStruct), Apply(Rule::PrimaryExpr_group), Apply(Rule::PrimaryExpr_unit), Apply(Rule::PrimaryExpr_constructor), Apply(Rule::PrimaryExpr_variant), Apply(Rule::literal), Apply(Rule::ident)]) },
     // TemplateLiteral_plain
-    RuleInfo { key: "TemplateLiteral_plain", name: "TemplateLiteral_plain", description: None, arity: 1, body: Apply(Rule::noSubTemplate) },
+    RuleInfo { key: "TemplateLiteral_plain", name: "TemplateLiteral_plain", description: None, action: true, arity: 1, body: Apply(Rule::noSubTemplate) },
     // TemplateLiteral_interpolated
-    RuleInfo { key: "TemplateLiteral_interpolated", name: "TemplateLiteral_interpolated", description: None, arity: 5, body: Seq(&[Apply(Rule::templateHead), Apply(Rule::Expr), Iter(&Seq(&[Apply(Rule::templateMiddle), Apply(Rule::Expr)]), 0, usize::MAX, 2, '*'), Apply(Rule::templateTail)]) },
+    RuleInfo { key: "TemplateLiteral_interpolated", name: "TemplateLiteral_interpolated", description: None, action: true, arity: 5, body: Seq(&[Apply(Rule::templateHead), Apply(Rule::Expr), Iter(&Seq(&[Apply(Rule::templateMiddle), Apply(Rule::Expr)]), 0, usize::MAX, 2, '*'), Apply(Rule::templateTail)]) },
     // TemplateLiteral
-    RuleInfo { key: "TemplateLiteral", name: "TemplateLiteral", description: None, arity: 1, body: Alt(&[Apply(Rule::TemplateLiteral_plain), Apply(Rule::TemplateLiteral_interpolated)]) },
+    RuleInfo { key: "TemplateLiteral", name: "TemplateLiteral", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::TemplateLiteral_plain), Apply(Rule::TemplateLiteral_interpolated)]) },
     // noSubTemplate
-    RuleInfo { key: "noSubTemplate", name: "noSubTemplate", description: None, arity: 3, body: Seq(&[Terminal("`"), Iter(&Apply(Rule::templateChar), 0, usize::MAX, 1, '*'), Terminal("`")]) },
+    RuleInfo { key: "noSubTemplate", name: "noSubTemplate", description: None, action: false, arity: 3, body: Seq(&[Terminal("`"), Iter(&Apply(Rule::templateChar), 0, usize::MAX, 1, '*'), Terminal("`")]) },
     // templateHead
-    RuleInfo { key: "templateHead", name: "templateHead", description: None, arity: 3, body: Seq(&[Terminal("`"), Iter(&Apply(Rule::templateChar), 0, usize::MAX, 1, '*'), Terminal("${")]) },
+    RuleInfo { key: "templateHead", name: "templateHead", description: None, action: false, arity: 3, body: Seq(&[Terminal("`"), Iter(&Apply(Rule::templateChar), 0, usize::MAX, 1, '*'), Terminal("${")]) },
     // templateMiddle
-    RuleInfo { key: "templateMiddle", name: "templateMiddle", description: None, arity: 3, body: Seq(&[Terminal("}"), Iter(&Apply(Rule::templateChar), 0, usize::MAX, 1, '*'), Terminal("${")]) },
+    RuleInfo { key: "templateMiddle", name: "templateMiddle", description: None, action: false, arity: 3, body: Seq(&[Terminal("}"), Iter(&Apply(Rule::templateChar), 0, usize::MAX, 1, '*'), Terminal("${")]) },
     // templateTail
-    RuleInfo { key: "templateTail", name: "templateTail", description: None, arity: 3, body: Seq(&[Terminal("}"), Iter(&Apply(Rule::templateChar), 0, usize::MAX, 1, '*'), Terminal("`")]) },
+    RuleInfo { key: "templateTail", name: "templateTail", description: None, action: false, arity: 3, body: Seq(&[Terminal("}"), Iter(&Apply(Rule::templateChar), 0, usize::MAX, 1, '*'), Terminal("`")]) },
     // templateChar_escapeTick
-    RuleInfo { key: "templateChar_escapeTick", name: "templateChar_escapeTick", description: None, arity: 1, body: Terminal("\\`") },
+    RuleInfo { key: "templateChar_escapeTick", name: "templateChar_escapeTick", description: None, action: true, arity: 1, body: Terminal("\\`") },
     // templateChar_escapeDollar
-    RuleInfo { key: "templateChar_escapeDollar", name: "templateChar_escapeDollar", description: None, arity: 1, body: Terminal("\\${") },
+    RuleInfo { key: "templateChar_escapeDollar", name: "templateChar_escapeDollar", description: None, action: true, arity: 1, body: Terminal("\\${") },
     // templateChar_escape
-    RuleInfo { key: "templateChar_escape", name: "templateChar_escape", description: None, arity: 1, body: Apply(Rule::escapeSeq) },
+    RuleInfo { key: "templateChar_escape", name: "templateChar_escape", description: None, action: true, arity: 1, body: Apply(Rule::escapeSeq) },
     // templateChar_plain
-    RuleInfo { key: "templateChar_plain", name: "templateChar_plain", description: None, arity: 1, body: Seq(&[Not(&Alt(&[Terminal("`"), Terminal("${"), Terminal("}"), Terminal("\\")])), Apply(Rule::any)]) },
+    RuleInfo { key: "templateChar_plain", name: "templateChar_plain", description: None, action: true, arity: 1, body: Seq(&[Not(&Alt(&[Terminal("`"), Terminal("${"), Terminal("}"), Terminal("\\")])), Apply(Rule::any)]) },
     // templateChar
-    RuleInfo { key: "templateChar", name: "templateChar", description: None, arity: 1, body: Alt(&[Apply(Rule::templateChar_escapeTick), Apply(Rule::templateChar_escapeDollar), Apply(Rule::templateChar_escape), Apply(Rule::templateChar_plain)]) },
+    RuleInfo { key: "templateChar", name: "templateChar", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::templateChar_escapeTick), Apply(Rule::templateChar_escapeDollar), Apply(Rule::templateChar_escape), Apply(Rule::templateChar_plain)]) },
     // ArrayLiteral_repeat
-    RuleInfo { key: "ArrayLiteral_repeat", name: "ArrayLiteral_repeat", description: None, arity: 5, body: Seq(&[Terminal("["), Apply(Rule::Expr), Terminal(";"), Apply(Rule::Expr), Terminal("]")]) },
+    RuleInfo { key: "ArrayLiteral_repeat", name: "ArrayLiteral_repeat", description: None, action: true, arity: 5, body: Seq(&[Terminal("["), Apply(Rule::Expr), Terminal(";"), Apply(Rule::Expr), Terminal("]")]) },
     // ArrayLiteral_list
-    RuleInfo { key: "ArrayLiteral_list", name: "ArrayLiteral_list", description: None, arity: 4, body: Seq(&[Terminal("["), Apply(Rule::ListOf_Expr_comma), Iter(&Terminal(","), 0, 1, 1, '?'), Terminal("]")]) },
+    RuleInfo { key: "ArrayLiteral_list", name: "ArrayLiteral_list", description: None, action: true, arity: 4, body: Seq(&[Terminal("["), Apply(Rule::ListOf_Expr_comma), Iter(&Terminal(","), 0, 1, 1, '?'), Terminal("]")]) },
     // ArrayLiteral
-    RuleInfo { key: "ArrayLiteral", name: "ArrayLiteral", description: None, arity: 1, body: Alt(&[Apply(Rule::ArrayLiteral_repeat), Apply(Rule::ArrayLiteral_list)]) },
+    RuleInfo { key: "ArrayLiteral", name: "ArrayLiteral", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::ArrayLiteral_repeat), Apply(Rule::ArrayLiteral_list)]) },
     // IfExpr_ifLet
-    RuleInfo { key: "IfExpr_ifLet", name: "IfExpr_ifLet", description: None, arity: 8, body: Seq(&[Apply(Rule::r#if), Apply(Rule::r#let), Apply(Rule::MatchPattern), Terminal("="), Apply(Rule::Expr), Apply(Rule::Body), Iter(&Apply(Rule::ElifBranch), 0, usize::MAX, 1, '*'), Iter(&Apply(Rule::ElseBranch), 0, 1, 1, '?')]) },
+    RuleInfo { key: "IfExpr_ifLet", name: "IfExpr_ifLet", description: None, action: true, arity: 8, body: Seq(&[Apply(Rule::r#if), Apply(Rule::r#let), Apply(Rule::MatchPattern), Terminal("="), Apply(Rule::Expr), Apply(Rule::Body), Iter(&Apply(Rule::ElifBranch), 0, usize::MAX, 1, '*'), Iter(&Apply(Rule::ElseBranch), 0, 1, 1, '?')]) },
     // IfExpr_if
-    RuleInfo { key: "IfExpr_if", name: "IfExpr_if", description: None, arity: 5, body: Seq(&[Apply(Rule::r#if), Apply(Rule::Expr), Apply(Rule::Body), Iter(&Apply(Rule::ElifBranch), 0, usize::MAX, 1, '*'), Iter(&Apply(Rule::ElseBranch), 0, 1, 1, '?')]) },
+    RuleInfo { key: "IfExpr_if", name: "IfExpr_if", description: None, action: true, arity: 5, body: Seq(&[Apply(Rule::r#if), Apply(Rule::Expr), Apply(Rule::Body), Iter(&Apply(Rule::ElifBranch), 0, usize::MAX, 1, '*'), Iter(&Apply(Rule::ElseBranch), 0, 1, 1, '?')]) },
     // IfExpr
-    RuleInfo { key: "IfExpr", name: "IfExpr", description: None, arity: 1, body: Alt(&[Apply(Rule::IfExpr_ifLet), Apply(Rule::IfExpr_if)]) },
+    RuleInfo { key: "IfExpr", name: "IfExpr", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::IfExpr_ifLet), Apply(Rule::IfExpr_if)]) },
     // ElifBranch_elifLet
-    RuleInfo { key: "ElifBranch_elifLet", name: "ElifBranch_elifLet", description: None, arity: 6, body: Seq(&[Apply(Rule::elif), Apply(Rule::r#let), Apply(Rule::MatchPattern), Terminal("="), Apply(Rule::Expr), Apply(Rule::Body)]) },
+    RuleInfo { key: "ElifBranch_elifLet", name: "ElifBranch_elifLet", description: None, action: true, arity: 6, body: Seq(&[Apply(Rule::elif), Apply(Rule::r#let), Apply(Rule::MatchPattern), Terminal("="), Apply(Rule::Expr), Apply(Rule::Body)]) },
     // ElifBranch_elif
-    RuleInfo { key: "ElifBranch_elif", name: "ElifBranch_elif", description: None, arity: 3, body: Seq(&[Apply(Rule::elif), Apply(Rule::Expr), Apply(Rule::Body)]) },
+    RuleInfo { key: "ElifBranch_elif", name: "ElifBranch_elif", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::elif), Apply(Rule::Expr), Apply(Rule::Body)]) },
     // ElifBranch
-    RuleInfo { key: "ElifBranch", name: "ElifBranch", description: None, arity: 1, body: Alt(&[Apply(Rule::ElifBranch_elifLet), Apply(Rule::ElifBranch_elif)]) },
+    RuleInfo { key: "ElifBranch", name: "ElifBranch", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::ElifBranch_elifLet), Apply(Rule::ElifBranch_elif)]) },
     // ElseBranch
-    RuleInfo { key: "ElseBranch", name: "ElseBranch", description: None, arity: 2, body: Seq(&[Apply(Rule::r#else), Apply(Rule::Body)]) },
+    RuleInfo { key: "ElseBranch", name: "ElseBranch", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::r#else), Apply(Rule::Body)]) },
     // MatchExpr
-    RuleInfo { key: "MatchExpr", name: "MatchExpr", description: None, arity: 5, body: Seq(&[Apply(Rule::r#match), Apply(Rule::Expr), Terminal("{"), Iter(&Apply(Rule::MatchArm), 0, usize::MAX, 1, '*'), Terminal("}")]) },
+    RuleInfo { key: "MatchExpr", name: "MatchExpr", description: None, action: true, arity: 5, body: Seq(&[Apply(Rule::r#match), Apply(Rule::Expr), Terminal("{"), Iter(&Apply(Rule::MatchArm), 0, usize::MAX, 1, '*'), Terminal("}")]) },
     // MatchArm
-    RuleInfo { key: "MatchArm", name: "MatchArm", description: None, arity: 4, body: Seq(&[Apply(Rule::MatchPatterns), Terminal("=>"), Alt(&[Apply(Rule::Block), Apply(Rule::Expr)]), Iter(&Terminal(","), 0, 1, 1, '?')]) },
+    RuleInfo { key: "MatchArm", name: "MatchArm", description: None, action: true, arity: 4, body: Seq(&[Apply(Rule::MatchPatterns), Terminal("=>"), Alt(&[Apply(Rule::Block), Apply(Rule::Expr)]), Iter(&Terminal(","), 0, 1, 1, '?')]) },
     // MatchPatterns
-    RuleInfo { key: "MatchPatterns", name: "MatchPatterns", description: None, arity: 1, body: Apply(Rule::NonemptyListOf_MatchPattern_comma) },
+    RuleInfo { key: "MatchPatterns", name: "MatchPatterns", description: None, action: true, arity: 1, body: Apply(Rule::NonemptyListOf_MatchPattern_comma) },
     // MatchPattern_constructor
-    RuleInfo { key: "MatchPattern_constructor", name: "MatchPattern_constructor", description: None, arity: 4, body: Seq(&[Apply(Rule::typeIdent), Terminal("("), Apply(Rule::MatchPatternList), Terminal(")")]) },
+    RuleInfo { key: "MatchPattern_constructor", name: "MatchPattern_constructor", description: None, action: true, arity: 4, body: Seq(&[Apply(Rule::typeIdent), Terminal("("), Apply(Rule::MatchPatternList), Terminal(")")]) },
     // MatchPattern_tuple
-    RuleInfo { key: "MatchPattern_tuple", name: "MatchPattern_tuple", description: None, arity: 3, body: Seq(&[Terminal("("), Apply(Rule::MatchPatternList), Terminal(")")]) },
+    RuleInfo { key: "MatchPattern_tuple", name: "MatchPattern_tuple", description: None, action: true, arity: 3, body: Seq(&[Terminal("("), Apply(Rule::MatchPatternList), Terminal(")")]) },
     // MatchPattern_variant
-    RuleInfo { key: "MatchPattern_variant", name: "MatchPattern_variant", description: None, arity: 1, body: Apply(Rule::typeIdent) },
+    RuleInfo { key: "MatchPattern_variant", name: "MatchPattern_variant", description: None, action: true, arity: 1, body: Apply(Rule::typeIdent) },
     // MatchPattern_literal
-    RuleInfo { key: "MatchPattern_literal", name: "MatchPattern_literal", description: None, arity: 1, body: Apply(Rule::literal) },
+    RuleInfo { key: "MatchPattern_literal", name: "MatchPattern_literal", description: None, action: true, arity: 1, body: Apply(Rule::literal) },
     // MatchPattern_binding
-    RuleInfo { key: "MatchPattern_binding", name: "MatchPattern_binding", description: None, arity: 1, body: Apply(Rule::ident) },
+    RuleInfo { key: "MatchPattern_binding", name: "MatchPattern_binding", description: None, action: true, arity: 1, body: Apply(Rule::ident) },
     // MatchPattern_wildcard
-    RuleInfo { key: "MatchPattern_wildcard", name: "MatchPattern_wildcard", description: None, arity: 1, body: Terminal("_") },
+    RuleInfo { key: "MatchPattern_wildcard", name: "MatchPattern_wildcard", description: None, action: true, arity: 1, body: Terminal("_") },
     // MatchPattern
-    RuleInfo { key: "MatchPattern", name: "MatchPattern", description: None, arity: 1, body: Alt(&[Apply(Rule::MatchPattern_constructor), Apply(Rule::MatchPattern_tuple), Apply(Rule::MatchPattern_variant), Apply(Rule::MatchPattern_literal), Apply(Rule::MatchPattern_binding), Apply(Rule::MatchPattern_wildcard)]) },
+    RuleInfo { key: "MatchPattern", name: "MatchPattern", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::MatchPattern_constructor), Apply(Rule::MatchPattern_tuple), Apply(Rule::MatchPattern_variant), Apply(Rule::MatchPattern_literal), Apply(Rule::MatchPattern_binding), Apply(Rule::MatchPattern_wildcard)]) },
     // MatchPatternList
-    RuleInfo { key: "MatchPatternList", name: "MatchPatternList", description: None, arity: 1, body: Apply(Rule::NonemptyListOf_MatchPatternElem_comma) },
+    RuleInfo { key: "MatchPatternList", name: "MatchPatternList", description: None, action: true, arity: 1, body: Apply(Rule::NonemptyListOf_MatchPatternElem_comma) },
     // MatchPatternElem_named
-    RuleInfo { key: "MatchPatternElem_named", name: "MatchPatternElem_named", description: None, arity: 3, body: Seq(&[Apply(Rule::ident), Terminal(":"), Apply(Rule::MatchPattern)]) },
+    RuleInfo { key: "MatchPatternElem_named", name: "MatchPatternElem_named", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::ident), Terminal(":"), Apply(Rule::MatchPattern)]) },
     // MatchPatternElem_namedShort
-    RuleInfo { key: "MatchPatternElem_namedShort", name: "MatchPatternElem_namedShort", description: None, arity: 2, body: Seq(&[Apply(Rule::ident), Terminal(":")]) },
+    RuleInfo { key: "MatchPatternElem_namedShort", name: "MatchPatternElem_namedShort", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::ident), Terminal(":")]) },
     // MatchPatternElem_positional
-    RuleInfo { key: "MatchPatternElem_positional", name: "MatchPatternElem_positional", description: None, arity: 1, body: Apply(Rule::MatchPattern) },
+    RuleInfo { key: "MatchPatternElem_positional", name: "MatchPatternElem_positional", description: None, action: true, arity: 1, body: Apply(Rule::MatchPattern) },
     // MatchPatternElem
-    RuleInfo { key: "MatchPatternElem", name: "MatchPatternElem", description: None, arity: 1, body: Alt(&[Apply(Rule::MatchPatternElem_named), Apply(Rule::MatchPatternElem_namedShort), Apply(Rule::MatchPatternElem_positional)]) },
+    RuleInfo { key: "MatchPatternElem", name: "MatchPatternElem", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::MatchPatternElem_named), Apply(Rule::MatchPatternElem_namedShort), Apply(Rule::MatchPatternElem_positional)]) },
     // ArgList
-    RuleInfo { key: "ArgList", name: "ArgList", description: None, arity: 1, body: Apply(Rule::NonemptyListOf_Arg_comma) },
+    RuleInfo { key: "ArgList", name: "ArgList", description: None, action: true, arity: 1, body: Apply(Rule::NonemptyListOf_Arg_comma) },
     // Arg_named
-    RuleInfo { key: "Arg_named", name: "Arg_named", description: None, arity: 3, body: Seq(&[Apply(Rule::ident), Terminal(":"), Apply(Rule::Expr)]) },
+    RuleInfo { key: "Arg_named", name: "Arg_named", description: None, action: true, arity: 3, body: Seq(&[Apply(Rule::ident), Terminal(":"), Apply(Rule::Expr)]) },
     // Arg_shorthand
-    RuleInfo { key: "Arg_shorthand", name: "Arg_shorthand", description: None, arity: 2, body: Seq(&[Apply(Rule::ident), Terminal(":")]) },
+    RuleInfo { key: "Arg_shorthand", name: "Arg_shorthand", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::ident), Terminal(":")]) },
     // Arg_type
-    RuleInfo { key: "Arg_type", name: "Arg_type", description: None, arity: 2, body: Seq(&[Apply(Rule::TypeLit), Lookahead(&Alt(&[Terminal(","), Terminal(")")]))]) },
+    RuleInfo { key: "Arg_type", name: "Arg_type", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::TypeLit), Lookahead(&Alt(&[Terminal(","), Terminal(")")]))]) },
     // Arg_positional
-    RuleInfo { key: "Arg_positional", name: "Arg_positional", description: None, arity: 2, body: Seq(&[Apply(Rule::Expr), Lookahead(&Alt(&[Terminal(","), Terminal(")")]))]) },
+    RuleInfo { key: "Arg_positional", name: "Arg_positional", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::Expr), Lookahead(&Alt(&[Terminal(","), Terminal(")")]))]) },
     // Arg_otherType
-    RuleInfo { key: "Arg_otherType", name: "Arg_otherType", description: None, arity: 2, body: Seq(&[Apply(Rule::Type), Lookahead(&Alt(&[Terminal(","), Terminal(")")]))]) },
+    RuleInfo { key: "Arg_otherType", name: "Arg_otherType", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::Type), Lookahead(&Alt(&[Terminal(","), Terminal(")")]))]) },
     // Arg_unfinished
-    RuleInfo { key: "Arg_unfinished", name: "Arg_unfinished", description: None, arity: 1, body: Apply(Rule::Expr) },
+    RuleInfo { key: "Arg_unfinished", name: "Arg_unfinished", description: None, action: true, arity: 1, body: Apply(Rule::Expr) },
     // Arg
-    RuleInfo { key: "Arg", name: "Arg", description: None, arity: 1, body: Alt(&[Apply(Rule::Arg_named), Apply(Rule::Arg_shorthand), Apply(Rule::Arg_type), Apply(Rule::Arg_positional), Apply(Rule::Arg_otherType), Apply(Rule::Arg_unfinished)]) },
+    RuleInfo { key: "Arg", name: "Arg", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::Arg_named), Apply(Rule::Arg_shorthand), Apply(Rule::Arg_type), Apply(Rule::Arg_positional), Apply(Rule::Arg_otherType), Apply(Rule::Arg_unfinished)]) },
     // TypeLit
-    RuleInfo { key: "TypeLit", name: "TypeLit", description: None, arity: 2, body: Seq(&[Lookahead(&Apply(Rule::typeOnlyStart)), Apply(Rule::BaseType)]) },
+    RuleInfo { key: "TypeLit", name: "TypeLit", description: None, action: true, arity: 2, body: Seq(&[Lookahead(&Apply(Rule::typeOnlyStart)), Apply(Rule::BaseType)]) },
     // typeOnlyStart
-    RuleInfo { key: "typeOnlyStart", name: "typeOnlyStart", description: None, arity: 1, body: Alt(&[Terminal("?"), Terminal("*"), Terminal("[*]"), Terminal("[]"), Apply(Rule::arrayPrefix), Apply(Rule::rangedHead), Apply(Rule::rangedUnsigned)]) },
+    RuleInfo { key: "typeOnlyStart", name: "typeOnlyStart", description: None, action: false, arity: 1, body: Alt(&[Terminal("?"), Terminal("*"), Terminal("[*]"), Terminal("[]"), Apply(Rule::arrayPrefix), Apply(Rule::rangedHead), Apply(Rule::rangedUnsigned)]) },
     // arrayPrefix
-    RuleInfo { key: "arrayPrefix", name: "arrayPrefix", description: None, arity: 3, body: Seq(&[Terminal("["), Apply(Rule::arrayFramings), Terminal("]")]) },
+    RuleInfo { key: "arrayPrefix", name: "arrayPrefix", description: None, action: false, arity: 3, body: Seq(&[Terminal("["), Apply(Rule::arrayFramings), Terminal("]")]) },
     // literal
-    RuleInfo { key: "literal", name: "literal", description: None, arity: 1, body: Alt(&[Apply(Rule::numberLiteral), Apply(Rule::stringLiteral), Apply(Rule::codepointLiteral), Apply(Rule::boolLiteral)]) },
+    RuleInfo { key: "literal", name: "literal", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::numberLiteral), Apply(Rule::stringLiteral), Apply(Rule::codepointLiteral), Apply(Rule::boolLiteral)]) },
     // numberLiteral
-    RuleInfo { key: "numberLiteral", name: "numberLiteral", description: None, arity: 1, body: Alt(&[Apply(Rule::floatLiteral), Apply(Rule::intLiteral)]) },
+    RuleInfo { key: "numberLiteral", name: "numberLiteral", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::floatLiteral), Apply(Rule::intLiteral)]) },
     // intLiteral
-    RuleInfo { key: "intLiteral", name: "intLiteral", description: None, arity: 2, body: Seq(&[Iter(&Terminal("-"), 0, 1, 1, '?'), Alt(&[Apply(Rule::hexLiteral), Apply(Rule::binaryLiteral), Apply(Rule::octalLiteral), Apply(Rule::dozenalLiteral), Apply(Rule::decimalLiteral)])]) },
+    RuleInfo { key: "intLiteral", name: "intLiteral", description: None, action: true, arity: 2, body: Seq(&[Iter(&Terminal("-"), 0, 1, 1, '?'), Alt(&[Apply(Rule::hexLiteral), Apply(Rule::binaryLiteral), Apply(Rule::octalLiteral), Apply(Rule::dozenalLiteral), Apply(Rule::decimalLiteral)])]) },
     // decimalLiteral
-    RuleInfo { key: "decimalLiteral", name: "decimalLiteral", description: None, arity: 1, body: Iter(&Apply(Rule::digit), 1, usize::MAX, 1, '+') },
+    RuleInfo { key: "decimalLiteral", name: "decimalLiteral", description: None, action: true, arity: 1, body: Iter(&Apply(Rule::digit), 1, usize::MAX, 1, '+') },
     // hexLiteral
-    RuleInfo { key: "hexLiteral", name: "hexLiteral", description: None, arity: 2, body: Seq(&[Terminal("0x"), Iter(&Apply(Rule::hexDigit), 1, usize::MAX, 1, '+')]) },
+    RuleInfo { key: "hexLiteral", name: "hexLiteral", description: None, action: true, arity: 2, body: Seq(&[Terminal("0x"), Iter(&Apply(Rule::hexDigit), 1, usize::MAX, 1, '+')]) },
     // binaryLiteral
-    RuleInfo { key: "binaryLiteral", name: "binaryLiteral", description: None, arity: 2, body: Seq(&[Terminal("0b"), Iter(&Apply(Rule::binaryDigit), 1, usize::MAX, 1, '+')]) },
+    RuleInfo { key: "binaryLiteral", name: "binaryLiteral", description: None, action: true, arity: 2, body: Seq(&[Terminal("0b"), Iter(&Apply(Rule::binaryDigit), 1, usize::MAX, 1, '+')]) },
     // octalLiteral
-    RuleInfo { key: "octalLiteral", name: "octalLiteral", description: None, arity: 2, body: Seq(&[Terminal("0o"), Iter(&Apply(Rule::octalDigit), 1, usize::MAX, 1, '+')]) },
+    RuleInfo { key: "octalLiteral", name: "octalLiteral", description: None, action: true, arity: 2, body: Seq(&[Terminal("0o"), Iter(&Apply(Rule::octalDigit), 1, usize::MAX, 1, '+')]) },
     // dozenalLiteral
-    RuleInfo { key: "dozenalLiteral", name: "dozenalLiteral", description: None, arity: 2, body: Seq(&[Terminal("0d"), Iter(&Apply(Rule::dozenalDigit), 1, usize::MAX, 1, '+')]) },
+    RuleInfo { key: "dozenalLiteral", name: "dozenalLiteral", description: None, action: true, arity: 2, body: Seq(&[Terminal("0d"), Iter(&Apply(Rule::dozenalDigit), 1, usize::MAX, 1, '+')]) },
     // floatLiteral
-    RuleInfo { key: "floatLiteral", name: "floatLiteral", description: None, arity: 5, body: Seq(&[Iter(&Terminal("-"), 0, 1, 1, '?'), Iter(&Apply(Rule::digit), 1, usize::MAX, 1, '+'), Terminal("."), Iter(&Apply(Rule::digit), 1, usize::MAX, 1, '+'), Iter(&Apply(Rule::exponent), 0, 1, 1, '?')]) },
+    RuleInfo { key: "floatLiteral", name: "floatLiteral", description: None, action: true, arity: 5, body: Seq(&[Iter(&Terminal("-"), 0, 1, 1, '?'), Iter(&Apply(Rule::digit), 1, usize::MAX, 1, '+'), Terminal("."), Iter(&Apply(Rule::digit), 1, usize::MAX, 1, '+'), Iter(&Apply(Rule::exponent), 0, 1, 1, '?')]) },
     // exponent
-    RuleInfo { key: "exponent", name: "exponent", description: None, arity: 3, body: Seq(&[Apply(Rule::caseInsensitive_e), Iter(&Alt(&[Terminal("+"), Terminal("-")]), 0, 1, 1, '?'), Iter(&Apply(Rule::digit), 1, usize::MAX, 1, '+')]) },
+    RuleInfo { key: "exponent", name: "exponent", description: None, action: false, arity: 3, body: Seq(&[Apply(Rule::caseInsensitive_e), Iter(&Alt(&[Terminal("+"), Terminal("-")]), 0, 1, 1, '?'), Iter(&Apply(Rule::digit), 1, usize::MAX, 1, '+')]) },
     // stringLiteral
-    RuleInfo { key: "stringLiteral", name: "stringLiteral", description: None, arity: 1, body: Alt(&[Apply(Rule::utf8String), Apply(Rule::hexString), Apply(Rule::base64String)]) },
+    RuleInfo { key: "stringLiteral", name: "stringLiteral", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::utf8String), Apply(Rule::hexString), Apply(Rule::base64String)]) },
     // utf8String
-    RuleInfo { key: "utf8String", name: "utf8String", description: None, arity: 3, body: Seq(&[Terminal("\""), Iter(&Apply(Rule::dqChar), 0, usize::MAX, 1, '*'), Terminal("\"")]) },
+    RuleInfo { key: "utf8String", name: "utf8String", description: None, action: true, arity: 3, body: Seq(&[Terminal("\""), Iter(&Apply(Rule::dqChar), 0, usize::MAX, 1, '*'), Terminal("\"")]) },
     // codepointLiteral
-    RuleInfo { key: "codepointLiteral", name: "codepointLiteral", description: None, arity: 3, body: Seq(&[Terminal("'"), Iter(&Apply(Rule::sqChar), 0, usize::MAX, 1, '*'), Terminal("'")]) },
+    RuleInfo { key: "codepointLiteral", name: "codepointLiteral", description: None, action: true, arity: 3, body: Seq(&[Terminal("'"), Iter(&Apply(Rule::sqChar), 0, usize::MAX, 1, '*'), Terminal("'")]) },
     // hexString
-    RuleInfo { key: "hexString", name: "hexString", description: None, arity: 3, body: Seq(&[Terminal("x\""), Iter(&Alt(&[Apply(Rule::hexByte), Apply(Rule::space)]), 0, usize::MAX, 1, '*'), Terminal("\"")]) },
+    RuleInfo { key: "hexString", name: "hexString", description: None, action: true, arity: 3, body: Seq(&[Terminal("x\""), Iter(&Alt(&[Apply(Rule::hexByte), Apply(Rule::space)]), 0, usize::MAX, 1, '*'), Terminal("\"")]) },
     // base64String
-    RuleInfo { key: "base64String", name: "base64String", description: None, arity: 3, body: Seq(&[Terminal("b\""), Iter(&Alt(&[Apply(Rule::base64Char), Apply(Rule::space)]), 0, usize::MAX, 1, '*'), Terminal("\"")]) },
+    RuleInfo { key: "base64String", name: "base64String", description: None, action: true, arity: 3, body: Seq(&[Terminal("b\""), Iter(&Alt(&[Apply(Rule::base64Char), Apply(Rule::space)]), 0, usize::MAX, 1, '*'), Terminal("\"")]) },
     // dqChar
-    RuleInfo { key: "dqChar", name: "dqChar", description: None, arity: 1, body: Alt(&[Apply(Rule::escapeSeq), Seq(&[Not(&Alt(&[Terminal("\""), Terminal("\\")])), Apply(Rule::any)])]) },
+    RuleInfo { key: "dqChar", name: "dqChar", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::escapeSeq), Seq(&[Not(&Alt(&[Terminal("\""), Terminal("\\")])), Apply(Rule::any)])]) },
     // sqChar
-    RuleInfo { key: "sqChar", name: "sqChar", description: None, arity: 1, body: Alt(&[Apply(Rule::escapeSeq), Seq(&[Not(&Alt(&[Terminal("'"), Terminal("\\")])), Apply(Rule::any)])]) },
+    RuleInfo { key: "sqChar", name: "sqChar", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::escapeSeq), Seq(&[Not(&Alt(&[Terminal("'"), Terminal("\\")])), Apply(Rule::any)])]) },
     // escapeSeq_hex
-    RuleInfo { key: "escapeSeq_hex", name: "escapeSeq_hex", description: None, arity: 4, body: Seq(&[Terminal("\\"), Terminal("x"), Apply(Rule::hexDigit), Apply(Rule::hexDigit)]) },
+    RuleInfo { key: "escapeSeq_hex", name: "escapeSeq_hex", description: None, action: true, arity: 4, body: Seq(&[Terminal("\\"), Terminal("x"), Apply(Rule::hexDigit), Apply(Rule::hexDigit)]) },
     // escapeSeq_unicode
-    RuleInfo { key: "escapeSeq_unicode", name: "escapeSeq_unicode", description: None, arity: 5, body: Seq(&[Terminal("\\"), Terminal("u"), Terminal("{"), Iter(&Apply(Rule::hexDigit), 1, usize::MAX, 1, '+'), Terminal("}")]) },
+    RuleInfo { key: "escapeSeq_unicode", name: "escapeSeq_unicode", description: None, action: true, arity: 5, body: Seq(&[Terminal("\\"), Terminal("u"), Terminal("{"), Iter(&Apply(Rule::hexDigit), 1, usize::MAX, 1, '+'), Terminal("}")]) },
     // escapeSeq_simple
-    RuleInfo { key: "escapeSeq_simple", name: "escapeSeq_simple", description: None, arity: 2, body: Seq(&[Terminal("\\"), Apply(Rule::escapeChar)]) },
+    RuleInfo { key: "escapeSeq_simple", name: "escapeSeq_simple", description: None, action: true, arity: 2, body: Seq(&[Terminal("\\"), Apply(Rule::escapeChar)]) },
     // escapeSeq
-    RuleInfo { key: "escapeSeq", name: "escapeSeq", description: None, arity: 1, body: Alt(&[Apply(Rule::escapeSeq_hex), Apply(Rule::escapeSeq_unicode), Apply(Rule::escapeSeq_simple)]) },
+    RuleInfo { key: "escapeSeq", name: "escapeSeq", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::escapeSeq_hex), Apply(Rule::escapeSeq_unicode), Apply(Rule::escapeSeq_simple)]) },
     // escapeChar
-    RuleInfo { key: "escapeChar", name: "escapeChar", description: None, arity: 1, body: Alt(&[Terminal("n"), Terminal("t"), Terminal("r"), Terminal("\\"), Terminal("\""), Terminal("'")]) },
+    RuleInfo { key: "escapeChar", name: "escapeChar", description: None, action: false, arity: 1, body: Alt(&[Terminal("n"), Terminal("t"), Terminal("r"), Terminal("\\"), Terminal("\""), Terminal("'")]) },
     // hexByte
-    RuleInfo { key: "hexByte", name: "hexByte", description: None, arity: 2, body: Seq(&[Apply(Rule::hexDigit), Apply(Rule::hexDigit)]) },
+    RuleInfo { key: "hexByte", name: "hexByte", description: None, action: false, arity: 2, body: Seq(&[Apply(Rule::hexDigit), Apply(Rule::hexDigit)]) },
     // base64Char
-    RuleInfo { key: "base64Char", name: "base64Char", description: None, arity: 1, body: Alt(&[Apply(Rule::letter), Apply(Rule::digit), Terminal("+"), Terminal("/"), Terminal("=")]) },
+    RuleInfo { key: "base64Char", name: "base64Char", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::letter), Apply(Rule::digit), Terminal("+"), Terminal("/"), Terminal("=")]) },
     // boolLiteral
-    RuleInfo { key: "boolLiteral", name: "boolLiteral", description: None, arity: 1, body: Alt(&[Apply(Rule::r#true), Apply(Rule::r#false)]) },
+    RuleInfo { key: "boolLiteral", name: "boolLiteral", description: None, action: true, arity: 1, body: Alt(&[Apply(Rule::r#true), Apply(Rule::r#false)]) },
     // ident
-    RuleInfo { key: "ident", name: "ident", description: None, arity: 2, body: Seq(&[Not(&Apply(Rule::keyword)), Apply(Rule::lowerStart), Iter(&Apply(Rule::identChar), 0, usize::MAX, 1, '*')]) },
+    RuleInfo { key: "ident", name: "ident", description: None, action: true, arity: 2, body: Seq(&[Not(&Apply(Rule::keyword)), Apply(Rule::lowerStart), Iter(&Apply(Rule::identChar), 0, usize::MAX, 1, '*')]) },
     // typeIdent
-    RuleInfo { key: "typeIdent", name: "typeIdent", description: None, arity: 2, body: Seq(&[Apply(Rule::upperStart), Iter(&Apply(Rule::identChar), 0, usize::MAX, 1, '*')]) },
+    RuleInfo { key: "typeIdent", name: "typeIdent", description: None, action: true, arity: 2, body: Seq(&[Apply(Rule::upperStart), Iter(&Apply(Rule::identChar), 0, usize::MAX, 1, '*')]) },
     // lowerStart
-    RuleInfo { key: "lowerStart", name: "lowerStart", description: None, arity: 1, body: Range("a", "z") },
+    RuleInfo { key: "lowerStart", name: "lowerStart", description: None, action: false, arity: 1, body: Range("a", "z") },
     // upperStart
-    RuleInfo { key: "upperStart", name: "upperStart", description: None, arity: 1, body: Range("A", "Z") },
+    RuleInfo { key: "upperStart", name: "upperStart", description: None, action: false, arity: 1, body: Range("A", "Z") },
     // identChar
-    RuleInfo { key: "identChar", name: "identChar", description: None, arity: 1, body: Alt(&[Apply(Rule::letter), Apply(Rule::digit), Terminal("_"), Terminal("-")]) },
+    RuleInfo { key: "identChar", name: "identChar", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::letter), Apply(Rule::digit), Terminal("_"), Terminal("-")]) },
     // binaryDigit
-    RuleInfo { key: "binaryDigit", name: "binaryDigit", description: None, arity: 1, body: Alt(&[Terminal("0"), Terminal("1")]) },
+    RuleInfo { key: "binaryDigit", name: "binaryDigit", description: None, action: false, arity: 1, body: Alt(&[Terminal("0"), Terminal("1")]) },
     // octalDigit
-    RuleInfo { key: "octalDigit", name: "octalDigit", description: None, arity: 1, body: Range("0", "7") },
+    RuleInfo { key: "octalDigit", name: "octalDigit", description: None, action: false, arity: 1, body: Range("0", "7") },
     // dozenalDigit
-    RuleInfo { key: "dozenalDigit", name: "dozenalDigit", description: None, arity: 1, body: Alt(&[Apply(Rule::digit), Range("a", "b"), Range("A", "B")]) },
+    RuleInfo { key: "dozenalDigit", name: "dozenalDigit", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::digit), Range("a", "b"), Range("A", "B")]) },
     // keyword
-    RuleInfo { key: "keyword", name: "keyword", description: None, arity: 1, body: Seq(&[Alt(&[Apply(Rule::r#if), Apply(Rule::elif), Apply(Rule::r#else), Apply(Rule::r#while), Apply(Rule::r#for), Apply(Rule::r#in), Apply(Rule::r#loop), Apply(Rule::r#match), Apply(Rule::r#break), Apply(Rule::r#continue), Apply(Rule::r#return), Apply(Rule::when), Apply(Rule::defer), Apply(Rule::func), Apply(Rule::r#let), Apply(Rule::set), Apply(Rule::global), Apply(Rule::data), Apply(Rule::def), Apply(Rule::r#type), Apply(Rule::r#enum), Apply(Rule::import), Apply(Rule::export), Apply(Rule::memory), Apply(Rule::inline), Apply(Rule::r#mut), Apply(Rule::r#as), Apply(Rule::r#true), Apply(Rule::r#false), Apply(Rule::int), Apply(Rule::float), Apply(Rule::sizeof), Apply(Rule::comptime)]), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "keyword", name: "keyword", description: None, action: false, arity: 1, body: Seq(&[Alt(&[Apply(Rule::r#if), Apply(Rule::elif), Apply(Rule::r#else), Apply(Rule::r#while), Apply(Rule::r#for), Apply(Rule::r#in), Apply(Rule::r#loop), Apply(Rule::r#match), Apply(Rule::r#break), Apply(Rule::r#continue), Apply(Rule::r#return), Apply(Rule::when), Apply(Rule::defer), Apply(Rule::func), Apply(Rule::r#let), Apply(Rule::set), Apply(Rule::global), Apply(Rule::data), Apply(Rule::def), Apply(Rule::r#type), Apply(Rule::r#enum), Apply(Rule::import), Apply(Rule::export), Apply(Rule::memory), Apply(Rule::inline), Apply(Rule::r#mut), Apply(Rule::r#as), Apply(Rule::r#true), Apply(Rule::r#false), Apply(Rule::int), Apply(Rule::float), Apply(Rule::sizeof), Apply(Rule::comptime)]), Not(&Apply(Rule::identChar))]) },
     // if
-    RuleInfo { key: "if", name: "if", description: None, arity: 1, body: Seq(&[Terminal("if"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "if", name: "if", description: None, action: false, arity: 1, body: Seq(&[Terminal("if"), Not(&Apply(Rule::identChar))]) },
     // elif
-    RuleInfo { key: "elif", name: "elif", description: None, arity: 1, body: Seq(&[Terminal("elif"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "elif", name: "elif", description: None, action: false, arity: 1, body: Seq(&[Terminal("elif"), Not(&Apply(Rule::identChar))]) },
     // else
-    RuleInfo { key: "else", name: "else", description: None, arity: 1, body: Seq(&[Terminal("else"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "else", name: "else", description: None, action: false, arity: 1, body: Seq(&[Terminal("else"), Not(&Apply(Rule::identChar))]) },
     // while
-    RuleInfo { key: "while", name: "while", description: None, arity: 1, body: Seq(&[Terminal("while"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "while", name: "while", description: None, action: false, arity: 1, body: Seq(&[Terminal("while"), Not(&Apply(Rule::identChar))]) },
     // for
-    RuleInfo { key: "for", name: "for", description: None, arity: 1, body: Seq(&[Terminal("for"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "for", name: "for", description: None, action: false, arity: 1, body: Seq(&[Terminal("for"), Not(&Apply(Rule::identChar))]) },
     // in
-    RuleInfo { key: "in", name: "in", description: None, arity: 1, body: Seq(&[Terminal("in"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "in", name: "in", description: None, action: false, arity: 1, body: Seq(&[Terminal("in"), Not(&Apply(Rule::identChar))]) },
     // loop
-    RuleInfo { key: "loop", name: "loop", description: None, arity: 1, body: Seq(&[Terminal("loop"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "loop", name: "loop", description: None, action: false, arity: 1, body: Seq(&[Terminal("loop"), Not(&Apply(Rule::identChar))]) },
     // match
-    RuleInfo { key: "match", name: "match", description: None, arity: 1, body: Seq(&[Terminal("match"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "match", name: "match", description: None, action: false, arity: 1, body: Seq(&[Terminal("match"), Not(&Apply(Rule::identChar))]) },
     // break
-    RuleInfo { key: "break", name: "break", description: None, arity: 1, body: Seq(&[Terminal("break"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "break", name: "break", description: None, action: false, arity: 1, body: Seq(&[Terminal("break"), Not(&Apply(Rule::identChar))]) },
     // continue
-    RuleInfo { key: "continue", name: "continue", description: None, arity: 1, body: Seq(&[Terminal("continue"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "continue", name: "continue", description: None, action: false, arity: 1, body: Seq(&[Terminal("continue"), Not(&Apply(Rule::identChar))]) },
     // return
-    RuleInfo { key: "return", name: "return", description: None, arity: 1, body: Seq(&[Terminal("return"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "return", name: "return", description: None, action: false, arity: 1, body: Seq(&[Terminal("return"), Not(&Apply(Rule::identChar))]) },
     // when
-    RuleInfo { key: "when", name: "when", description: None, arity: 1, body: Seq(&[Terminal("when"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "when", name: "when", description: None, action: false, arity: 1, body: Seq(&[Terminal("when"), Not(&Apply(Rule::identChar))]) },
     // defer
-    RuleInfo { key: "defer", name: "defer", description: None, arity: 1, body: Seq(&[Terminal("defer"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "defer", name: "defer", description: None, action: false, arity: 1, body: Seq(&[Terminal("defer"), Not(&Apply(Rule::identChar))]) },
     // func
-    RuleInfo { key: "func", name: "func", description: None, arity: 1, body: Seq(&[Terminal("func"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "func", name: "func", description: None, action: false, arity: 1, body: Seq(&[Terminal("func"), Not(&Apply(Rule::identChar))]) },
     // let
-    RuleInfo { key: "let", name: "let", description: None, arity: 1, body: Seq(&[Terminal("let"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "let", name: "let", description: None, action: false, arity: 1, body: Seq(&[Terminal("let"), Not(&Apply(Rule::identChar))]) },
     // set
-    RuleInfo { key: "set", name: "set", description: None, arity: 1, body: Seq(&[Terminal("set"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "set", name: "set", description: None, action: false, arity: 1, body: Seq(&[Terminal("set"), Not(&Apply(Rule::identChar))]) },
     // global
-    RuleInfo { key: "global", name: "global", description: None, arity: 1, body: Seq(&[Terminal("global"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "global", name: "global", description: None, action: false, arity: 1, body: Seq(&[Terminal("global"), Not(&Apply(Rule::identChar))]) },
     // data
-    RuleInfo { key: "data", name: "data", description: None, arity: 1, body: Seq(&[Terminal("data"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "data", name: "data", description: None, action: false, arity: 1, body: Seq(&[Terminal("data"), Not(&Apply(Rule::identChar))]) },
     // def
-    RuleInfo { key: "def", name: "def", description: None, arity: 1, body: Seq(&[Terminal("def"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "def", name: "def", description: None, action: false, arity: 1, body: Seq(&[Terminal("def"), Not(&Apply(Rule::identChar))]) },
     // type
-    RuleInfo { key: "type", name: "type", description: None, arity: 1, body: Seq(&[Terminal("type"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "type", name: "type", description: None, action: false, arity: 1, body: Seq(&[Terminal("type"), Not(&Apply(Rule::identChar))]) },
     // enum
-    RuleInfo { key: "enum", name: "enum", description: None, arity: 1, body: Seq(&[Terminal("enum"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "enum", name: "enum", description: None, action: false, arity: 1, body: Seq(&[Terminal("enum"), Not(&Apply(Rule::identChar))]) },
     // import
-    RuleInfo { key: "import", name: "import", description: None, arity: 1, body: Seq(&[Terminal("import"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "import", name: "import", description: None, action: false, arity: 1, body: Seq(&[Terminal("import"), Not(&Apply(Rule::identChar))]) },
     // export
-    RuleInfo { key: "export", name: "export", description: None, arity: 1, body: Seq(&[Terminal("export"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "export", name: "export", description: None, action: false, arity: 1, body: Seq(&[Terminal("export"), Not(&Apply(Rule::identChar))]) },
     // memory
-    RuleInfo { key: "memory", name: "memory", description: None, arity: 1, body: Seq(&[Terminal("memory"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "memory", name: "memory", description: None, action: false, arity: 1, body: Seq(&[Terminal("memory"), Not(&Apply(Rule::identChar))]) },
     // inline
-    RuleInfo { key: "inline", name: "inline", description: None, arity: 1, body: Seq(&[Terminal("inline"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "inline", name: "inline", description: None, action: false, arity: 1, body: Seq(&[Terminal("inline"), Not(&Apply(Rule::identChar))]) },
     // mut
-    RuleInfo { key: "mut", name: "mut", description: None, arity: 1, body: Seq(&[Terminal("mut"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "mut", name: "mut", description: None, action: false, arity: 1, body: Seq(&[Terminal("mut"), Not(&Apply(Rule::identChar))]) },
     // as
-    RuleInfo { key: "as", name: "as", description: None, arity: 1, body: Seq(&[Terminal("as"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "as", name: "as", description: None, action: false, arity: 1, body: Seq(&[Terminal("as"), Not(&Apply(Rule::identChar))]) },
     // true
-    RuleInfo { key: "true", name: "true", description: None, arity: 1, body: Seq(&[Terminal("true"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "true", name: "true", description: None, action: false, arity: 1, body: Seq(&[Terminal("true"), Not(&Apply(Rule::identChar))]) },
     // false
-    RuleInfo { key: "false", name: "false", description: None, arity: 1, body: Seq(&[Terminal("false"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "false", name: "false", description: None, action: false, arity: 1, body: Seq(&[Terminal("false"), Not(&Apply(Rule::identChar))]) },
     // int
-    RuleInfo { key: "int", name: "int", description: None, arity: 1, body: Seq(&[Terminal("int"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "int", name: "int", description: None, action: false, arity: 1, body: Seq(&[Terminal("int"), Not(&Apply(Rule::identChar))]) },
     // float
-    RuleInfo { key: "float", name: "float", description: None, arity: 1, body: Seq(&[Terminal("float"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "float", name: "float", description: None, action: false, arity: 1, body: Seq(&[Terminal("float"), Not(&Apply(Rule::identChar))]) },
     // sizeof
-    RuleInfo { key: "sizeof", name: "sizeof", description: None, arity: 1, body: Seq(&[Terminal("sizeof"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "sizeof", name: "sizeof", description: None, action: false, arity: 1, body: Seq(&[Terminal("sizeof"), Not(&Apply(Rule::identChar))]) },
     // comptime
-    RuleInfo { key: "comptime", name: "comptime", description: None, arity: 1, body: Seq(&[Terminal("comptime"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "comptime", name: "comptime", description: None, action: false, arity: 1, body: Seq(&[Terminal("comptime"), Not(&Apply(Rule::identChar))]) },
     // host
-    RuleInfo { key: "host", name: "host", description: None, arity: 1, body: Seq(&[Terminal("host"), Not(&Apply(Rule::identChar))]) },
+    RuleInfo { key: "host", name: "host", description: None, action: false, arity: 1, body: Seq(&[Terminal("host"), Not(&Apply(Rule::identChar))]) },
     // comment
-    RuleInfo { key: "comment", name: "comment", description: None, arity: 1, body: Alt(&[Apply(Rule::lineComment), Apply(Rule::blockComment)]) },
+    RuleInfo { key: "comment", name: "comment", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::lineComment), Apply(Rule::blockComment)]) },
     // lineComment
-    RuleInfo { key: "lineComment", name: "lineComment", description: None, arity: 2, body: Seq(&[Terminal("//"), Iter(&Seq(&[Not(&Terminal("\u{a}")), Apply(Rule::any)]), 0, usize::MAX, 1, '*')]) },
+    RuleInfo { key: "lineComment", name: "lineComment", description: None, action: false, arity: 2, body: Seq(&[Terminal("//"), Iter(&Seq(&[Not(&Terminal("\u{a}")), Apply(Rule::any)]), 0, usize::MAX, 1, '*')]) },
     // blockComment
-    RuleInfo { key: "blockComment", name: "blockComment", description: None, arity: 3, body: Seq(&[Terminal("/*"), Iter(&Seq(&[Not(&Terminal("*/")), Apply(Rule::any)]), 0, usize::MAX, 1, '*'), Terminal("*/")]) },
+    RuleInfo { key: "blockComment", name: "blockComment", description: None, action: false, arity: 3, body: Seq(&[Terminal("/*"), Iter(&Seq(&[Not(&Terminal("*/")), Apply(Rule::any)]), 0, usize::MAX, 1, '*'), Terminal("*/")]) },
     // space
-    RuleInfo { key: "space", name: "space", description: Some("a space"), arity: 1, body: Alt(&[Terminal(" "), Terminal("\u{9}"), Terminal("\u{a}"), Terminal("\u{d}"), Apply(Rule::comment)]) },
+    RuleInfo { key: "space", name: "space", description: Some("a space"), action: false, arity: 1, body: Alt(&[Terminal(" "), Terminal("\u{9}"), Terminal("\u{a}"), Terminal("\u{d}"), Apply(Rule::comment)]) },
     // alnum
-    RuleInfo { key: "alnum", name: "alnum", description: Some("an alpha-numeric character"), arity: 1, body: Alt(&[Apply(Rule::letter), Apply(Rule::digit)]) },
+    RuleInfo { key: "alnum", name: "alnum", description: Some("an alpha-numeric character"), action: false, arity: 1, body: Alt(&[Apply(Rule::letter), Apply(Rule::digit)]) },
     // letter
-    RuleInfo { key: "letter", name: "letter", description: Some("a letter"), arity: 1, body: Alt(&[Apply(Rule::lower), Apply(Rule::upper), Apply(Rule::unicodeLtmo)]) },
+    RuleInfo { key: "letter", name: "letter", description: Some("a letter"), action: false, arity: 1, body: Alt(&[Apply(Rule::lower), Apply(Rule::upper), Apply(Rule::unicodeLtmo)]) },
     // digit
-    RuleInfo { key: "digit", name: "digit", description: Some("a digit"), arity: 1, body: Range("0", "9") },
+    RuleInfo { key: "digit", name: "digit", description: Some("a digit"), action: false, arity: 1, body: Range("0", "9") },
     // hexDigit
-    RuleInfo { key: "hexDigit", name: "hexDigit", description: Some("a hexadecimal digit"), arity: 1, body: Alt(&[Apply(Rule::digit), Range("a", "f"), Range("A", "F")]) },
+    RuleInfo { key: "hexDigit", name: "hexDigit", description: Some("a hexadecimal digit"), action: false, arity: 1, body: Alt(&[Apply(Rule::digit), Range("a", "f"), Range("A", "F")]) },
     // any
-    RuleInfo { key: "any", name: "any", description: Some("any character"), arity: 1, body: Any },
+    RuleInfo { key: "any", name: "any", description: Some("any character"), action: false, arity: 1, body: Any },
     // end
-    RuleInfo { key: "end", name: "end", description: Some("end of input"), arity: 1, body: End },
+    RuleInfo { key: "end", name: "end", description: Some("end of input"), action: false, arity: 1, body: End },
     // lower
-    RuleInfo { key: "lower", name: "lower", description: Some("a lowercase letter"), arity: 1, body: UnicodeChar("Ll") },
+    RuleInfo { key: "lower", name: "lower", description: Some("a lowercase letter"), action: false, arity: 1, body: UnicodeChar("Ll") },
     // upper
-    RuleInfo { key: "upper", name: "upper", description: Some("an uppercase letter"), arity: 1, body: UnicodeChar("Lu") },
+    RuleInfo { key: "upper", name: "upper", description: Some("an uppercase letter"), action: false, arity: 1, body: UnicodeChar("Lu") },
     // unicodeLtmo
-    RuleInfo { key: "unicodeLtmo", name: "unicodeLtmo", description: Some("a Unicode character in Lt, Lm, or Lo"), arity: 1, body: UnicodeChar("Ltmo") },
+    RuleInfo { key: "unicodeLtmo", name: "unicodeLtmo", description: Some("a Unicode character in Lt, Lm, or Lo"), action: false, arity: 1, body: UnicodeChar("Ltmo") },
     // spaces
-    RuleInfo { key: "spaces", name: "spaces", description: None, arity: 1, body: Iter(&Apply(Rule::space), 0, usize::MAX, 1, '*') },
+    RuleInfo { key: "spaces", name: "spaces", description: None, action: false, arity: 1, body: Iter(&Apply(Rule::space), 0, usize::MAX, 1, '*') },
     // ListOf<Param,",">
-    RuleInfo { key: "ListOf<Param,\",\">", name: "ListOf", description: None, arity: 1, body: Alt(&[Apply(Rule::NonemptyListOf_Param_comma), Apply(Rule::EmptyListOf_Param_comma)]) },
+    RuleInfo { key: "ListOf<Param,\",\">", name: "ListOf", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::NonemptyListOf_Param_comma), Apply(Rule::EmptyListOf_Param_comma)]) },
     // NonemptyListOf<Field,",">
-    RuleInfo { key: "NonemptyListOf<Field,\",\">", name: "NonemptyListOf", description: None, arity: 3, body: Seq(&[Apply(Rule::Field), Iter(&Seq(&[Terminal(","), Apply(Rule::Field)]), 0, usize::MAX, 2, '*')]) },
+    RuleInfo { key: "NonemptyListOf<Field,\",\">", name: "NonemptyListOf", description: None, action: false, arity: 3, body: Seq(&[Apply(Rule::Field), Iter(&Seq(&[Terminal(","), Apply(Rule::Field)]), 0, usize::MAX, 2, '*')]) },
     // NonemptyListOf<TypeArg,",">
-    RuleInfo { key: "NonemptyListOf<TypeArg,\",\">", name: "NonemptyListOf", description: None, arity: 3, body: Seq(&[Apply(Rule::TypeArg), Iter(&Seq(&[Terminal(","), Apply(Rule::TypeArg)]), 0, usize::MAX, 2, '*')]) },
+    RuleInfo { key: "NonemptyListOf<TypeArg,\",\">", name: "NonemptyListOf", description: None, action: false, arity: 3, body: Seq(&[Apply(Rule::TypeArg), Iter(&Seq(&[Terminal(","), Apply(Rule::TypeArg)]), 0, usize::MAX, 2, '*')]) },
     // NonemptyListOf<ident,",">
-    RuleInfo { key: "NonemptyListOf<ident,\",\">", name: "NonemptyListOf", description: None, arity: 3, body: Seq(&[Apply(Rule::ident), Iter(&Seq(&[Terminal(","), Apply(Rule::ident)]), 0, usize::MAX, 2, '*')]) },
+    RuleInfo { key: "NonemptyListOf<ident,\",\">", name: "NonemptyListOf", description: None, action: false, arity: 3, body: Seq(&[Apply(Rule::ident), Iter(&Seq(&[Terminal(","), Apply(Rule::ident)]), 0, usize::MAX, 2, '*')]) },
     // NonemptyListOf<PatternElem,",">
-    RuleInfo { key: "NonemptyListOf<PatternElem,\",\">", name: "NonemptyListOf", description: None, arity: 3, body: Seq(&[Apply(Rule::PatternElem), Iter(&Seq(&[Terminal(","), Apply(Rule::PatternElem)]), 0, usize::MAX, 2, '*')]) },
+    RuleInfo { key: "NonemptyListOf<PatternElem,\",\">", name: "NonemptyListOf", description: None, action: false, arity: 3, body: Seq(&[Apply(Rule::PatternElem), Iter(&Seq(&[Terminal(","), Apply(Rule::PatternElem)]), 0, usize::MAX, 2, '*')]) },
     // ListOf<Expr,",">
-    RuleInfo { key: "ListOf<Expr,\",\">", name: "ListOf", description: None, arity: 1, body: Alt(&[Apply(Rule::NonemptyListOf_Expr_comma), Apply(Rule::EmptyListOf_Expr_comma)]) },
+    RuleInfo { key: "ListOf<Expr,\",\">", name: "ListOf", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::NonemptyListOf_Expr_comma), Apply(Rule::EmptyListOf_Expr_comma)]) },
     // NonemptyListOf<MatchPattern,",">
-    RuleInfo { key: "NonemptyListOf<MatchPattern,\",\">", name: "NonemptyListOf", description: None, arity: 3, body: Seq(&[Apply(Rule::MatchPattern), Iter(&Seq(&[Terminal(","), Apply(Rule::MatchPattern)]), 0, usize::MAX, 2, '*')]) },
+    RuleInfo { key: "NonemptyListOf<MatchPattern,\",\">", name: "NonemptyListOf", description: None, action: false, arity: 3, body: Seq(&[Apply(Rule::MatchPattern), Iter(&Seq(&[Terminal(","), Apply(Rule::MatchPattern)]), 0, usize::MAX, 2, '*')]) },
     // NonemptyListOf<MatchPatternElem,",">
-    RuleInfo { key: "NonemptyListOf<MatchPatternElem,\",\">", name: "NonemptyListOf", description: None, arity: 3, body: Seq(&[Apply(Rule::MatchPatternElem), Iter(&Seq(&[Terminal(","), Apply(Rule::MatchPatternElem)]), 0, usize::MAX, 2, '*')]) },
+    RuleInfo { key: "NonemptyListOf<MatchPatternElem,\",\">", name: "NonemptyListOf", description: None, action: false, arity: 3, body: Seq(&[Apply(Rule::MatchPatternElem), Iter(&Seq(&[Terminal(","), Apply(Rule::MatchPatternElem)]), 0, usize::MAX, 2, '*')]) },
     // NonemptyListOf<Arg,",">
-    RuleInfo { key: "NonemptyListOf<Arg,\",\">", name: "NonemptyListOf", description: None, arity: 3, body: Seq(&[Apply(Rule::Arg), Iter(&Seq(&[Terminal(","), Apply(Rule::Arg)]), 0, usize::MAX, 2, '*')]) },
+    RuleInfo { key: "NonemptyListOf<Arg,\",\">", name: "NonemptyListOf", description: None, action: false, arity: 3, body: Seq(&[Apply(Rule::Arg), Iter(&Seq(&[Terminal(","), Apply(Rule::Arg)]), 0, usize::MAX, 2, '*')]) },
     // caseInsensitive<"e">
-    RuleInfo { key: "caseInsensitive<\"e\">", name: "caseInsensitive", description: None, arity: 1, body: CaseInsensitive("e") },
+    RuleInfo { key: "caseInsensitive<\"e\">", name: "caseInsensitive", description: None, action: false, arity: 1, body: CaseInsensitive("e") },
     // NonemptyListOf<Param,",">
-    RuleInfo { key: "NonemptyListOf<Param,\",\">", name: "NonemptyListOf", description: None, arity: 3, body: Seq(&[Apply(Rule::Param), Iter(&Seq(&[Terminal(","), Apply(Rule::Param)]), 0, usize::MAX, 2, '*')]) },
+    RuleInfo { key: "NonemptyListOf<Param,\",\">", name: "NonemptyListOf", description: None, action: false, arity: 3, body: Seq(&[Apply(Rule::Param), Iter(&Seq(&[Terminal(","), Apply(Rule::Param)]), 0, usize::MAX, 2, '*')]) },
     // EmptyListOf<Param,",">
-    RuleInfo { key: "EmptyListOf<Param,\",\">", name: "EmptyListOf", description: None, arity: 0, body: Seq(&[]) },
+    RuleInfo { key: "EmptyListOf<Param,\",\">", name: "EmptyListOf", description: None, action: false, arity: 0, body: Seq(&[]) },
     // NonemptyListOf<Expr,",">
-    RuleInfo { key: "NonemptyListOf<Expr,\",\">", name: "NonemptyListOf", description: None, arity: 3, body: Seq(&[Apply(Rule::Expr), Iter(&Seq(&[Terminal(","), Apply(Rule::Expr)]), 0, usize::MAX, 2, '*')]) },
+    RuleInfo { key: "NonemptyListOf<Expr,\",\">", name: "NonemptyListOf", description: None, action: false, arity: 3, body: Seq(&[Apply(Rule::Expr), Iter(&Seq(&[Terminal(","), Apply(Rule::Expr)]), 0, usize::MAX, 2, '*')]) },
     // EmptyListOf<Expr,",">
-    RuleInfo { key: "EmptyListOf<Expr,\",\">", name: "EmptyListOf", description: None, arity: 0, body: Seq(&[]) },
+    RuleInfo { key: "EmptyListOf<Expr,\",\">", name: "EmptyListOf", description: None, action: false, arity: 0, body: Seq(&[]) },
 ];
 
 /// What a match from each rule evaluates: the rule, then the end of the input.

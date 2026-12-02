@@ -12,6 +12,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as ohm from 'ohm-js'
+import { semanticsActions } from '../../packages/compiler/encantis-actions'
 
 const root = join(import.meta.dir, '../..')
 const g: any = ohm.grammar(readFileSync(join(root, 'packages/compiler/encantis-grammar.ohm'), 'utf8'))
@@ -114,7 +115,7 @@ for (let i = 0; i < order.length; i++) {
   const r = rules.get(order[i]) as Out
   const description = r.description === null ? 'None' : `Some(${rustStr(r.description)})`
   bodies.push(
-    `    // ${r.key}\n    RuleInfo { key: ${rustStr(r.key)}, name: ${rustStr(r.name)}, description: ${description}, arity: ${r.body.getArity()}, body: ${emit(r.body, r.args)} },`,
+    `    // ${r.key}\n    RuleInfo { key: ${rustStr(r.key)}, name: ${rustStr(r.name)}, description: ${description}, action: ${r.args.length === 0 && r.name in semanticsActions}, arity: ${r.body.getArity()}, body: ${emit(r.body, r.args)} },`,
   )
 }
 

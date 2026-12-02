@@ -18,12 +18,12 @@ use crate::parser::{Node, PostfixOp};
 
 /// The module as `encantis ast` prints it, source positions included.
 pub fn module_to_json(module: &Module) -> Value {
-    Json::new(true).with_defs(&module.decls).module(module)
+    Json::new(true).with_defs(module).module(module)
 }
 
 /// The module as a `json ast` block of the spec has it, without source positions.
 pub fn module_to_spec_json(module: &Module) -> Value {
-    Json::new(false).with_defs(&module.decls).module(module)
+    Json::new(false).with_defs(module).module(module)
 }
 
 /// What a parse from another rule than `Module` gave, as `encantis ast` prints it.
@@ -57,10 +57,14 @@ fn opt_str(s: &Option<Str>) -> Value {
 
 struct Json {
     spans: bool,
-    /// For the literal of each def's value, by its `data_id`: whether it is
-    /// `mut`. A use of the def is a copy of it, and the copy's properties
-    /// are in the order the def's are.
-    def_mut: HashMap<Offset, bool>,
+    /// Where a def's value was put in for its name: the offset of the name,
+    /// and of the def's declaration
+    uses: HashMap<Offset, Offset>,
+    /// For the literal of each def's value, by the offset of the def's
+    /// declaration: whether it is `mut`, and whether its `dataId` was
+    /// written before its `mut`. A use of the def is a copy of it, with its
+    /// properties in the order the def's are.
+    defs: HashMap<Offset, (bool, bool)>,
 }
 
 struct Obj<'a> {
@@ -105,12 +109,9 @@ impl Obj<'_> {
 
     /// `mut` and `dataId`, which are written onto a literal after its span
     fn marks(self, mutable: bool, data_id: Option<Offset>, span: Span) -> Self {
-        // A copy of a def's literal that `mut` was written before, where the
-        // def's own is not `mut`: its dataId was there first.
-        let copied_then_marked =
-            mutable && data_id.is_some_and(|id| id != span.start && self.json.def_mut.get(&id) == Some(&false));
+        let data_id_first = mutable && data_id.is_some() && self.json.data_id_first(span);
         let data_id = data_id.map(Value::from);
-        if copied_then_marked {
+        if data_id_first {
             self.opt("dataId", data_id).put("mut", true)
         } else {
             self.put_if(mutable, "mut", true).opt("dataId", data_id)
@@ -124,11 +125,23 @@ impl Obj<'_> {
 
 impl Json {
     fn new(spans: bool) -> Json {
-        Json { spans, def_mut: HashMap::new() }
+        Json { spans, uses: HashMap::new(), defs: HashMap::new() }
     }
 
-    fn with_defs(mut self, decls: &[Declaration]) -> Json {
-        for decl in decls {
+    /// Whether a `mut` literal at `span` has its `dataId` before its `mut`:
+    /// a copy of a def's literal that `mut` was written before, where the
+    /// def's own is not `mut`, and a copy of a def's literal that is so.
+    fn data_id_first(&self, span: Span) -> bool {
+        match self.uses.get(&span.start).and_then(|decl| self.defs.get(decl)) {
+            Some((true, data_id_first)) => *data_id_first,
+            Some((false, _)) => true,
+            None => false,
+        }
+    }
+
+    fn with_defs(mut self, module: &Module) -> Json {
+        self.uses = module.def_uses.iter().map(|u| (u.at, u.decl)).collect();
+        for decl in &module.decls {
             match decl {
                 Declaration::Def(d) => self.def(d),
                 Declaration::Test(t) => self.test_defs(t),
@@ -153,15 +166,16 @@ impl Json {
         while let Expr::Annotation(a) = value {
             value = &a.expr;
         }
-        let (data_id, mutable) = match value {
-            Expr::Literal(e) => (e.data_id.get(), e.mutable.get()),
-            Expr::Array(e) => (e.data_id.get(), e.mutable.get()),
-            Expr::Repeat(e) => (e.data_id.get(), e.mutable.get()),
+        let mutable = match value {
+            Expr::Literal(e) => e.mutable.get(),
+            Expr::Array(e) => e.mutable.get(),
+            Expr::Repeat(e) => e.mutable.get(),
             _ => return,
         };
-        if let Some(data_id) = data_id {
-            self.def_mut.insert(data_id, mutable);
-        }
+        // The defs are met in the order they are declared, so what this
+        // one's value is a copy of is known.
+        let data_id_first = mutable && self.data_id_first(value.span());
+        self.defs.insert(def.span.start, (mutable, data_id_first));
     }
 
     fn obj(&self, kind: &str) -> Obj<'_> {
@@ -684,7 +698,7 @@ impl Json {
             Node::Num(n) => num(*n),
             Node::Byte(b) => self.bare().put("byte", *b).done(),
             Node::List(list) => self.list(list, Self::node),
-            Node::Module(m) => Json::new(self.spans).with_defs(&m.decls).module(m),
+            Node::Module(m) => Json::new(self.spans).with_defs(m).module(m),
             Node::Decl(d) => match d {
                 Declaration::Test(t) => {
                     let mut json = Json::new(self.spans);
