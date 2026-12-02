@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/encantis-compiler", "crates/encantis-cli"]
+
+[workspace.package]
+version = "0.4.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/creationix/encantis"
+
+[profile.release]
+opt-level = 3
+debug = 1
+
+# Tests run the whole spec; an unoptimized checker makes that slow.
+[profile.dev]
+opt-level = 1

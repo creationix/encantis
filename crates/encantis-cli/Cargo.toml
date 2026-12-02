@@ -1,0 +1,15 @@
+[package]
+name = "encantis-cli"
+description = "The encantis command"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "encantis"
+path = "src/main.rs"
+
+[dependencies]
+encantis-compiler = { path = "../encantis-compiler" }
+serde_json = { version = "1", features = ["preserve_order"] }

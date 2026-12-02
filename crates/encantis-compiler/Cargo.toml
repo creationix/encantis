@@ -1,0 +1,16 @@
+[package]
+name = "encantis-compiler"
+description = "The Encantis compiler: parser, checker and WebAssembly code generation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "encantis_compiler"
+
+[dependencies]
+num-bigint = "0.4"
+num-traits = "0.2"
+num-integer = "0.1"
+serde_json = { version = "1", features = ["preserve_order"] }

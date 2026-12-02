@@ -1,0 +1,11 @@
+//! The Encantis compiler: the Rust port of `packages/compiler/`.
+//! See `crates/PORTING.md` for how the port is laid out.
+
+pub mod ast;
+pub mod types;
+pub mod ast_json;
+pub mod comments;
+pub mod parser;
+pub mod position;
+pub mod utils;
+pub mod wide_int;

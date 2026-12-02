@@ -8,3 +8,6 @@ out/
 release/
 *.orig
 *.rej
+
+# Rust
+/target/
