@@ -536,13 +536,13 @@ function dumpOf(module: AST.Module, r: TypeCheckResult): Record<string, unknown>
   d.symbolDefOffsets = [...r.symbolDefOffsets].map(([k, v]) => `${k} -> ${v}`)
   d.fieldNames = sorted([...r.fieldNames].map(([k, v]) => `${pad(k)} -> ${v.map((f) => `${f.file ?? 'null'}@${f.offset}`).join(',')}`))
   d.funcNames = [...r.funcNames].map(([decl, name]) => `${decl.span.start} -> ${name}`)
-  const valueOf = (v: { kind: string; value?: unknown; f32?: number; id?: number; type?: never; name?: string }) =>
+  const valueText = (v: { kind: string; value?: unknown; f32?: number; id?: number; type?: never; name?: string }) =>
     v.kind === 'float' ? `float ${Object.is(v.value, -0) ? '-0' : String(v.value)}${v.f32 !== undefined ? ` f32=${String(v.f32)}` : ''}`
     : v.kind === 'data_ptr' ? `data_ptr ${v.id}`
     : v.kind === 'type' ? `type ${typeToString(v.type as never)}`
     : v.kind === 'func' ? `func ${v.name}`
     : `${v.kind} ${String(v.value)}`
-  d.instances = r.instances.map((i) => `${i.name} | ${i.label} | ${i.args.map(valueOf).join(', ')} | ${i.askedBy.module} ${i.askedBy.program} [${[...i.askedBy.tests].join(', ')}] | ${i.requests.map((q) => q.name).join(', ')}`)
+  d.instances = r.instances.map((i) => `${i.name} | ${i.label} | ${i.args.map(valueText).join(', ')} | ${i.askedBy.module} ${i.askedBy.program} [${[...i.askedBy.tests].join(', ')}] | ${i.requests.map((q) => q.name).join(', ')}`)
   d.externs = [...r.externs].map(([k, e]) => `${k} -> ${e.module} ${e.name} ${e.label ?? ''}`)
   d.literals = r.literals.map((l) => `${l.id} ${l.expr.kind} ${l.expr.span.start}`)
   d.applications = [...r.applications].map(([decl, apps]) => `${decl.span.start} -> ${apps.map((a) => `${a.shown} = ${typeToString(a.type)} (${a.args.map((t) => typeToString(t)).join(', ')})`).join('; ')}`)
@@ -589,7 +589,7 @@ function dumpOf(module: AST.Module, r: TypeCheckResult): Record<string, unknown>
   byNode('fills', has(r.fills))
   byNode('variants', (n: AST.Expr) => (r.variants.has(n) ? ` -> ${r.variants.get(n)}` : undefined))
   byNode('payloads', (n: AST.CallExpr) => (r.payloads.has(n) ? ` -> ${(r.payloads.get(n) as AST.TupleExpr).elements.length}` : undefined))
-  byNode('constants', (n: AST.Expr) => (r.constants.has(n) ? ` -> ${valueOf(r.constants.get(n) as never)}` : undefined))
+  byNode('constants', (n: AST.Expr) => (r.constants.has(n) ? ` -> ${valueText(r.constants.get(n) as never)}` : undefined))
   byNode('leftOut', has(r.leftOut as never))
   byNode('nested', has(r.nested))
   byNode('nestedCalls', has(r.nestedCalls))

@@ -184,7 +184,9 @@ TYPES.forEach((a, i) => {
 section('lists')
 fns.forEach((a, i) => {
   out(i, 'signatureText', X.signatureText(a), X.paramsKey(a), X.paramsText(a))
-  fns.forEach((b, j) => out(i, j, 'sameSignature', X.sameSignature(a, b)))
+  fns.forEach((b, j) => {
+    out(i, j, 'sameSignature', X.sameSignature(a, b))
+  })
 })
 const at = (...indices: number[]) => indices.map((i) => TYPES[i])
 const LISTS = [at(15, 16), at(15, 20), at(22, 22), at(21, 22), at(41, 41), at(41, 43), at(15, 2), at(16, 17, 18, 19), at(19, 18), at(20, 15), at(64, 65), at(64, 66), at(64, 65, 66), at(64, 11), at(11, 12), at(64, 64)]

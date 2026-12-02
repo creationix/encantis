@@ -266,12 +266,12 @@ function typesFixture() {
   const assign = built.map((a) => built.map((b) => code(T.typeAssignResult(a, b))).join(''))
   const assignable = built.map((a) => built.map((b) => (T.typeAssignable(a, b) ? '1' : '0')).join(''))
   const apart: [number, number, string, string][] = []
-  built.forEach((a, i) =>
+  built.forEach((a, i) => {
     built.forEach((b, j) => {
       const [sa, sb] = T.shownApart(a, b)
       if (sa !== T.typeToString(a) || sb !== T.typeToString(b)) apart.push([i, j, sa, sb])
-    }),
-  )
+    })
+  })
   // A memo shared between counts, as the checker shares one
   const memo = new Map<T.ResolvedType, number>()
   const counted = new Map<T.ResolvedType, number>()

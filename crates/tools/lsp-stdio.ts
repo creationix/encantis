@@ -79,7 +79,7 @@ async function run(command: string[], messages: Message[]): Promise<{ steps: Mes
     child.stdin.flush()
     last = performance.now()
     if (message.id !== undefined) {
-      while (!current.some((m) => m.method === undefined && m.id === message.id)) await new Promise<void>((done) => (wake = done))
+      while (!current.some((m) => m.method === undefined && m.id === message.id)) await new Promise<void>((done) => { wake = done })
     } else {
       // A document opened, changed or closed is checked, which says so with
       // its diagnostics; the documents that import it are checked after it
