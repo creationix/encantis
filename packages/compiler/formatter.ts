@@ -164,7 +164,8 @@ export function formatEncantis(source: string): string {
   }
 
   type TokKind = 'word' | 'num' | 'str' | 'op' | 'open' | 'close' | 'comma' | 'colon' | 'semi' | 'dot' | 'comment'
-  interface Tok { kind: TokKind; text: string }
+  // gap: for a comment after code, the spaces written before it
+  interface Tok { kind: TokKind; text: string; gap?: number }
 
   const KEYWORDS = new Set([
     'if', 'elif', 'else', 'while', 'for', 'in', 'loop', 'match',
@@ -196,7 +197,7 @@ export function formatEncantis(source: string): string {
       if (line[j] === ' ' || line[j] === '\t') { j++; continue }
 
       if (line[j] === '/' && line[j + 1] === '/') {
-        tokens.push({ kind: 'comment', text: line.slice(j) }); break
+        tokens.push({ kind: 'comment', text: line.slice(j), gap: j - line.slice(0, j).trimEnd().length }); break
       }
       if (line[j] === '/' && line[j + 1] === '*') {
         tokens.push({ kind: 'comment', text: line.slice(j) }); break
@@ -314,11 +315,39 @@ export function formatEncantis(source: string): string {
       || (prev.kind === 'word' && KEYWORDS.has(prev.text))
   }
 
+  // Whether the ] at k ends a type's brackets ([]u8, [*]T, [4]T) rather than
+  // an index (a[i]): its [ does not follow a value.
+  function closesTypeBrackets(tokens: Tok[], k: number): boolean {
+    let depth = 0
+    for (let i = k; i >= 0; i--) {
+      const t = tokens[i]
+      if (t.kind === 'close') depth++
+      else if (t.kind === 'open' && --depth === 0) {
+        if (t.text !== '[') return false
+        const before = tokens[i - 1]
+        if (!before) return true
+        if (before.kind === 'num' || before.kind === 'str' || (before.kind === 'close' && !closesTypeBrackets(tokens, i - 1))) return false
+        return !(before.kind === 'word' && !KEYWORDS.has(before.text))
+      }
+    }
+    return false
+  }
+
   function formatTokens(tokens: Tok[]): string {
     if (tokens.length === 0) return ''
     let result = tokens[0].text
+    // A * that is part of a type ([]*T): nothing follows it with a space
+    const typeStars = new Set<number>()
     for (let k = 1; k < tokens.length; k++) {
       const L = tokens[k - 1], R = tokens[k], LL = tokens[k - 2] as Tok | undefined
+
+      // A comment after code keeps the spaces written before it (its column)
+      if (R.kind === 'comment' && R.gap !== undefined) { result += ' '.repeat(Math.max(1, R.gap)) + R.text; continue }
+      // After a type's brackets, * is a pointer type ([]*[!]u8), not a product
+      if (R.kind === 'op' && R.text === '*' && L.kind === 'close' && L.text === ']' && closesTypeBrackets(tokens, k - 1)) {
+        typeStars.add(k); result += R.text; continue
+      }
+      if (typeStars.has(k - 1)) { result += R.text; continue }
 
       // Never space before
       if (R.kind === 'comma' || R.kind === 'semi') { result += R.text; continue }
@@ -336,12 +365,17 @@ export function formatEncantis(source: string): string {
       // {} pair — no space inside empty braces
       if (R.kind === 'close' && R.text === '}' && L.kind === 'open' && (L.text === '{' || L.text === '${')) { result += R.text; continue }
 
-      // ] followed by word/[/* — no space (type prefix: []u8, [][]u8, [*]u8)
-      if (L.kind === 'close' && L.text === ']' && (R.kind === 'word' || (R.kind === 'open' && R.text === '['))) { result += R.text; continue }
+      // ] followed by word/[/* — no space (type prefix: []u8, [][]u8, [*]u8,
+      // []mut u8), but a keyword after an index is spaced (a[i] as u8, p[..i] when)
+      if (L.kind === 'close' && L.text === ']' && (R.kind === 'word' || (R.kind === 'open' && R.text === '['))) {
+        if (R.kind === 'word' && KEYWORDS.has(R.text) && R.text !== 'mut') { result += ' ' + R.text; continue }
+        result += R.text; continue
+      }
 
       // word( — no space for function calls, space for keywords
       if (R.kind === 'open' && R.text === '(' && L.kind === 'word') {
-        if (KEYWORDS.has(L.text)) { result += ' ' + R.text; continue }
+        // sizeof(T) is written as a call
+        if (KEYWORDS.has(L.text) && L.text !== 'sizeof') { result += ' ' + R.text; continue }
         result += R.text; continue
       }
       // )( or close[ — no space (chained calls/indexing)
@@ -367,6 +401,21 @@ export function formatEncantis(source: string): string {
     return result
   }
 
+  // A line that starts with a binary operator goes on with the expression of
+  // the line before, one level in: `| (p[4]:u64 << 24)`, `&& ok`, `?? 0`.
+  // (A prefix -, !, ~, & or * starts a value, not a continuation.)
+  const CONTINUES = /^(\|\|?|&&|\^|\+|\/(?![/*])|%|<<|>>>?|==|!=|<=?|>=?|\?\?|=>|->|\.(?![.*]))(\s|$)/
+  // So does a line after one that ends with an arrow or a binary operator
+  // (func f() -> u32 =>, a +), at the same depth as that line.
+  const ENDS_OPEN = /(^|\s)(=>|\|\|?|&&|\^|\+|-|\*|\/|%|<<|>>>?|==|!=|<=?|>=?|\?\?|=)$/
+  const codeOf = (line: string) => line.replace(/\s*\/\/.*$/, '').trim()
+  const indentOf = (lineIdx: number, trimmed: string) => {
+    let prev = lineIdx - 1
+    while (prev >= 0 && codeOf(lines[prev]) === '') prev--
+    const after = prev >= 0 && lineDepths[prev] === lineDepths[lineIdx] && ENDS_OPEN.test(codeOf(lines[prev]))
+    return '  '.repeat(lineDepths[lineIdx] + (after || CONTINUES.test(trimmed) ? 1 : 0))
+  }
+
   const out: string[] = []
   let prevBlank = false
   let offset = 0
@@ -387,7 +436,7 @@ export function formatEncantis(source: string): string {
     const literal = breaksInLiteral.get(offset + raw.length)
     const trimmed = literal !== undefined ? raw.trimStart() : raw.trim()
     if (literal !== undefined) {
-      const line = '  '.repeat(lineDepths[lineIdx]) + formatTokens(tokenizeLine(trimmed))
+      const line = indentOf(lineIdx, trimmed) + formatTokens(tokenizeLine(trimmed))
       out.push(line.endsWith(source.slice(literal, offset + raw.length)) ? line : raw)
       prevBlank = false
       offset += raw.length + 1
@@ -407,7 +456,7 @@ export function formatEncantis(source: string): string {
     } else if (trimmed.startsWith('#!')) {
       out.push(trimmed)
     } else {
-      out.push('  '.repeat(lineDepths[lineIdx]) + formatTokens(tokenizeLine(trimmed)))
+      out.push(indentOf(lineIdx, trimmed) + formatTokens(tokenizeLine(trimmed)))
     }
     offset += raw.length + 1
   }

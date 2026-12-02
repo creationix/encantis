@@ -254,7 +254,7 @@ describe('formatter', () => {
   test('a length and a bound that are expressions, and a value argument, keep their meaning', () => {
     const source = 'func Ring(comptime n:u32, comptime T:type)->type=>(head:u32#n, count:u32#(n+1), items:*mut [n*2]T, b:[0x10]mut u8)\nfunc f(comptime n:u32, x:*Ring(n*2,u32), y:Ring( 8 ,u32 ), i:u32#16)->u32=>sizeof(Ring(4+4,u32))\n'
     const once = formatEncantis(source)
-    expect(once).toBe('func Ring(comptime n:u32, comptime T:type) -> type => (head:u32#n, count:u32#(n + 1), items:*mut [n * 2]T, b:[0x10]mut u8)\nfunc f(comptime n:u32, x:*Ring(n * 2, u32), y:Ring(8, u32), i:u32#16) -> u32 => sizeof (Ring(4 + 4, u32))\n')
+    expect(once).toBe('func Ring(comptime n:u32, comptime T:type) -> type => (head:u32#n, count:u32#(n + 1), items:*mut [n * 2]T, b:[0x10]mut u8)\nfunc f(comptime n:u32, x:*Ring(n * 2, u32), y:Ring(8, u32), i:u32#16) -> u32 => sizeof(Ring(4 + 4, u32))\n')
     expect(formatEncantis(once)).toBe(once)
     expect(shape(once)).toEqual(shape(source))
   })
@@ -269,6 +269,36 @@ describe('formatter', () => {
     const source = 'func first(paths:[] ? []u8, p:? *u32, q:[*]?[]u8, s:[]? Pt)->? []u8 {\n  return paths[0] ?? 0\n}\n'
     const once = formatEncantis(source)
     expect(once).toBe('func first(paths:[]?[]u8, p:?*u32, q:[*]?[]u8, s:[]?Pt) -> ?[]u8 {\n  return paths[0] ?? 0\n}\n')
+    expect(formatEncantis(once)).toBe(once)
+  })
+
+  test('after an index a keyword is spaced, after a type it is not', () => {
+    const source = 'func f(xs:[]u8, p:[*]u8, i:u32, a:[]mut u8)->[]*[!]u8 {\n  a[0] = xs[i]as u8\n  let q = p[..i]when i > 0\n  let t = xs[0] * xs[1] + a[i]*2\n  return 0\n}\n'
+    const once = formatEncantis(source)
+    expect(once).toBe('func f(xs:[]u8, p:[*]u8, i:u32, a:[]mut u8) -> []*[!]u8 {\n  a[0] = xs[i] as u8\n  let q = p[..i] when i > 0\n  let t = xs[0] * xs[1] + a[i] * 2\n  return 0\n}\n')
+    expect(formatEncantis(once)).toBe(once)
+  })
+
+  test('sizeof is written as a call', () => {
+    expect(formatEncantis('def n = sizeof ( u32 ) + sizeof(u8)\n')).toBe('def n = sizeof(u32) + sizeof(u8)\n')
+  })
+
+  test('a comment after code keeps the spaces before it', () => {
+    const source = 'global top:u32 = 0      // aligned\nglobal n:u32 = 0 // one\nglobal k:u32 = 0  // two\n'
+    expect(formatEncantis(source)).toBe(source)
+  })
+
+  test('a line that goes on with an operator is one level in', () => {
+    const source = 'func f(a:u32, b:u32) -> u32 {\n  return (a << 8)\n| b\n    | 1\n}\nfunc g(a:bool, b:bool) -> bool => a\n&& b\n'
+    const once = formatEncantis(source)
+    expect(once).toBe('func f(a:u32, b:u32) -> u32 {\n  return (a << 8)\n    | b\n    | 1\n}\nfunc g(a:bool, b:bool) -> bool => a\n  && b\n')
+    expect(formatEncantis(once)).toBe(once)
+  })
+
+  test('an arrow body on the next line is one level in', () => {
+    const source = 'func f(a:u32) -> u32 =>\na * 2\nfunc g(a:u32) -> u32 {\n  let b = a +\n  1\n  return b\n}\n'
+    const once = formatEncantis(source)
+    expect(once).toBe('func f(a:u32) -> u32 =>\n  a * 2\nfunc g(a:u32) -> u32 {\n  let b = a +\n    1\n  return b\n}\n')
     expect(formatEncantis(once)).toBe(once)
   })
 })
