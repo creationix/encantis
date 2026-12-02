@@ -32,6 +32,52 @@ jobs:
       - run: bun run examples:all
       - run: bun test
 
+  # The Rust port of the compiler, the command and the language server
+  # (crates/, see crates/README.md), held to the same spec, golden hashes and
+  # size budgets as the TypeScript implementation above, which stays the one
+  # that is released until the port replaces it.
+  rust:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    # The first build on a runner compiles binaryen from its C++ source;
+    # later ones take it from the cache.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      # zlib-ng (the gzip sizes of `wasm --size`) is built with cmake, which
+      # the runners' images have: say so here, not in the middle of the build.
+      - run: cmake --version
+      - run: cargo build --workspace
+      - name: Test
+        if: runner.os != 'Windows'
+        run: cargo test --workspace
+      # TODO: `cargo test --workspace` on Windows too. The loader and the
+      # language server do not read Windows paths yet (a drive, backslashes:
+      # crates/DIVERGENCES.md), so what loads a program by its path on disk
+      # cannot pass there and is left out: encantis-compiler's `editor`,
+      # encantis-cli's `cli` and `oracle`, and all of encantis-lsp. What runs
+      # is the compiler's own tests and, in encantis-cli, the spec, the golden
+      # hashes, the size budgets, the examples and the test host, which name a
+      # file by its path from the repository's root.
+      - name: Test (what does not need Windows paths)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo test -p encantis-compiler --lib --test parser --test spec_parse --test fixtures
+          cargo test -p encantis-cli --lib --test spec --test golden --test size --test examples --test test_host
+      # The compiler and the server alone (no file system, thread or clock)
+      # build for the web: the extension's web server is to be this build.
+      - name: Check the wasm32 build
+        run: cargo check -p encantis-compiler -p encantis-lsp --no-default-features --target wasm32-unknown-unknown
+
   package:
     name: Build release artifacts
     runs-on: ubuntu-latest
