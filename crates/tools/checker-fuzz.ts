@@ -21,7 +21,8 @@
 // A module case is checked with `typecheck(module, { source })`; where it
 // has no errors, some of the result's tables are written too (`dump`).
 // The corpus of `programs` is every .ents file that imports source files,
-// with the files it loads: a case mutates one of them, and is checked with
+// with the files it loads, and the programs the unit tests write (see
+// testPrograms): a case mutates one of the files, and is checked with
 // `typecheckProgram`, without and with tests.
 import { readdirSync, readFileSync, writeFileSync, appendFileSync, statSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
@@ -114,24 +115,87 @@ const parses = (content: string): AST.Module | null => {
   }
 }
 
+const LITERAL = '`(?:[^`\\\\]|\\\\[\\s\\S])*`|\'(?:[^\'\\\\\\n]|\\\\.)*\'|"(?:[^"\\\\\\n]|\\\\.)*"'
+
+// The constants of a TypeScript file that are a string (`const MAX = ...`),
+// by name, each with where it is written: a template that names one
+// (`export ${MAX}`) is read with it
+type Consts = { name: string; at: number; text: string }[]
+function constsOf(ts: string): Consts {
+  const consts: Consts = []
+  const re = new RegExp(`\\bconst\\s+([A-Za-z_]\\w*)\\s*(?::\\s*string\\s*)?=\\s*(${LITERAL})`, 'g')
+  for (let m = re.exec(ts); m; m = re.exec(ts)) {
+    const text = textOf(m[2], consts, m.index)
+    if (text !== null) consts.push({ name: m[1], at: m.index, text })
+  }
+  return consts
+}
+
+// A literal's text. The parts of a template are worked out from the
+// constants written before it; one that cannot be is read as a name.
+function textOf(literal: string, consts: Consts, at: number): string | null {
+  const known = new Map<string, string>()
+  for (const c of consts) if (c.at < at) known.set(c.name, c.text)
+  for (const body of [literal, literal.replace(/\$\{[^{}]*\}/g, 'x')]) {
+    try {
+      const made = new Function(...known.keys(), `return ${body}`)(...known.values())
+      if (typeof made === 'string') return made
+    } catch {
+      // a part that is no constant, or not a literal after all
+    }
+  }
+  return null
+}
+
 // The strings and template literals of a TypeScript file, as their text:
 // a rough reading, which keeps whatever parses as a module
 function literalsOf(ts: string): string[] {
   const found: string[] = []
-  const re = /`((?:[^`\\]|\\[\s\S])*)`|'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"/g
+  const consts = constsOf(ts)
+  const re = new RegExp(LITERAL, 'g')
   for (let m = re.exec(ts); m; m = re.exec(ts)) {
-    const raw = m[1] ?? m[2] ?? m[3]
-    if (raw.length < 8 || !/\b(func|def|type|global|data|import|export|memory|enum|test)\b/.test(raw)) continue
-    // A template with a part worked out is read with the part as a name
-    const text = m[1] !== undefined ? raw.replace(/\$\{[^{}]*\}/g, 'x') : raw
-    try {
-      const quote = m[1] !== undefined ? '`' : m[2] !== undefined ? "'" : '"'
-      found.push(new Function(`return ${quote}${text}${quote}`)() as string)
-    } catch {
-      // not a literal after all
-    }
+    if (m[0].length < 10 || !/\b(func|def|type|global|data|import|export|memory|enum|test)\b/.test(m[0])) continue
+    const text = textOf(m[0], consts, m.index)
+    if (text !== null) found.push(text)
   }
   return found
+}
+
+// The programs the unit tests write: within one test, every 'name.ents'
+// that is followed by a literal or by the name of a string constant
+// (`writeFile(join(dir, 'lib.ents'), '...')`, `'main.ents': source`,
+// `['/p/lib.ents', '...']`) is a file of the program, and each file that
+// imports another is an entry. A file written twice gives two programs.
+type Program = { name: string; files: Record<string, string>; entry: string }
+function testPrograms(): Program[] {
+  const programs: Program[] = []
+  const seen = new Set<string>()
+  for (const file of readdirSync(join(repo, 'packages/compiler')).filter((f) => f.endsWith('.test.ts')).sort()) {
+    const ts = readFileSync(join(repo, 'packages/compiler', file), 'utf8')
+    const consts = constsOf(ts)
+    const tests = [...ts.matchAll(/\n\s*(?:test|it)(?:\.\w+)?\(/g)].map((m) => m.index as number)
+    const re = new RegExp(`'(?:/\\w+/)?([\\w-]+\\.ents)'\\s*\\)?\\s*[,:]\\s*(${LITERAL}|[A-Za-z_]\\w*)`, 'g')
+    let files: Record<string, string> = {}
+    let test = -1
+    let n = 0
+    for (let m = re.exec(ts); m; m = re.exec(ts)) {
+      const at = tests.findLastIndex((start) => start <= m.index)
+      if (at !== test) files = {}
+      test = at
+      const text = /^[`'"]/.test(m[2]) ? textOf(m[2], consts, m.index) : (consts.findLast((c) => c.name === m[2] && c.at < m.index)?.text ?? null)
+      if (text === null || parses(text) === null) continue
+      files = { ...files, [`/t/${m[1]}`]: text }
+      if (Object.keys(files).length < 2) continue
+      for (const [entry, content] of Object.entries(files)) {
+        if (!/import\s+"\.\.?\//.test(content)) continue
+        const key = JSON.stringify([files, entry])
+        if (seen.has(key)) continue
+        seen.add(key)
+        programs.push({ name: `${file}#${++n}:${entry.slice(3)}`, files, entry })
+      }
+    }
+  }
+  return programs
 }
 
 function moduleSources(): Source[] {
@@ -456,8 +520,21 @@ function dumpOf(module: AST.Module, r: TypeCheckResult): Record<string, unknown>
   d.symbolDefOffsets = [...r.symbolDefOffsets].map(([k, v]) => `${k} -> ${v}`)
   d.fieldNames = sorted([...r.fieldNames].map(([k, v]) => `${pad(k)} -> ${v.map((f) => `${f.file ?? 'null'}@${f.offset}`).join(',')}`))
   d.funcNames = [...r.funcNames].map(([decl, name]) => `${decl.span.start} -> ${name}`)
-  d.instances = r.instances.map((i) => `${i.name} | ${i.label}`)
-  d.externs = [...r.externs.keys()]
+  const valueOf = (v: { kind: string; value?: unknown; f32?: number; id?: number; type?: never; name?: string }) =>
+    v.kind === 'float' ? `float ${Object.is(v.value, -0) ? '-0' : String(v.value)}${v.f32 !== undefined ? ` f32=${String(v.f32)}` : ''}`
+    : v.kind === 'data_ptr' ? `data_ptr ${v.id}`
+    : v.kind === 'type' ? `type ${typeToString(v.type as never)}`
+    : v.kind === 'func' ? `func ${v.name}`
+    : `${v.kind} ${String(v.value)}`
+  d.instances = r.instances.map((i) => `${i.name} | ${i.label} | ${i.args.map(valueOf).join(', ')} | ${i.askedBy.module} ${i.askedBy.program} [${[...i.askedBy.tests].join(', ')}] | ${i.requests.map((q) => q.name).join(', ')}`)
+  d.externs = [...r.externs].map(([k, e]) => `${k} -> ${e.module} ${e.name} ${e.label ?? ''}`)
+  d.literals = r.literals.map((l) => `${l.id} ${l.expr.kind} ${l.expr.span.start}`)
+  d.applications = [...r.applications].map(([decl, apps]) => `${decl.span.start} -> ${apps.map((a) => `${a.shown} = ${typeToString(a.type)} (${a.args.map((t) => typeToString(t)).join(', ')})`).join('; ')}`)
+  d.funcSyms = [...r.funcSyms].map(([decl, sym]) => `${decl.span.start} -> ${sym.kind} ${sym.kind === 'generic' || sym.kind === 'typefunc' ? '' : typeToString(sym.type)}`)
+  d.refusedOwn = [...r.refusedOwn].map(([decl, sym]) => `${decl.span.start} -> ${sym.kind} ${sym.kind === 'generic' || sym.kind === 'typefunc' ? '' : typeToString(sym.type)}`)
+  d.calledFromInstances = [...r.calledFromInstances].map(([k, calls]) => `${k} -> ${calls.map((c) => `${c.path}@${c.offset} ${c.label}`).join('; ')}`)
+  d.instanceHidden = [...r.instanceHidden.keys()]
+  d.takenOver = sorted([...r.takenOver].map(([k, sym]) => `${pad(k)} -> ${sym.kind} ${sym.kind === 'generic' || sym.kind === 'typefunc' ? '' : typeToString(sym.type)}`))
   d.varFrames = sorted([...r.varFrames].map(([k, v]) => `${pad(k)} -> ${v}`))
   d.patternEnums = sorted([...r.patternEnums].map(([k, t]) => `${pad(k)} -> ${typeToString(t)}`))
   d.unseen = sorted([...r.unseen].map((k) => pad(k)))
@@ -496,6 +573,8 @@ function dumpOf(module: AST.Module, r: TypeCheckResult): Record<string, unknown>
   byNode('fills', has(r.fills))
   byNode('variants', (n: AST.Expr) => (r.variants.has(n) ? ` -> ${r.variants.get(n)}` : undefined))
   byNode('payloads', (n: AST.CallExpr) => (r.payloads.has(n) ? ` -> ${(r.payloads.get(n) as AST.TupleExpr).elements.length}` : undefined))
+  byNode('constants', (n: AST.Expr) => (r.constants.has(n) ? ` -> ${valueOf(r.constants.get(n) as never)}` : undefined))
+  byNode('leftOut', has(r.leftOut as never))
   byNode('nested', has(r.nested))
   byNode('nestedCalls', has(r.nestedCalls))
   return d
@@ -509,10 +588,14 @@ function checkModule(content: string): { ts: unknown; ms: number } {
   try {
     const result = typecheck(module, { source: content })
     ts = { errors: errorsOf(result.errors) }
-    if (withDump && result.errors.length === 0) ts.dump = dumpOf(module, result)
+    // The tables are the editor's also where there are errors: of a small source, those too
+    if (withDump && (result.errors.length === 0 || content.length < 3000)) ts.dump = dumpOf(module, result)
     // As `encantis compile` checks it: without its tests, and without its text
     const again = parses(content) as AST.Module
     ts.plain = errorsOf(typecheck(again, { includeTests: false }).errors)
+    // With the other defaults for a number no type is written for
+    const wide = typecheck(parses(content) as AST.Module, { source: content, defaultInt: 'i64', defaultFloat: 'f32' })
+    ts.wide = { errors: errorsOf(wide.errors), types: [...wide.types].map(([k, t]) => `${k} -> ${typeToString(t)}`) }
   } catch (e) {
     ts = { threw: String(e).slice(0, 300) }
   }
@@ -577,14 +660,13 @@ if (stage === 'modules' || stage === 'all') {
 
 if (stage === 'programs' || stage === 'all') {
   const before = written
-  const roots: { name: string; abs: string; base: string }[] = []
+  const paths: { name: string; abs: string; base: string }[] = []
   for (const dir of ['examples', 'lib', 'packages/compiler/tests/fixtures']) {
-    for (const file of entsFiles(join(repo, dir))) roots.push({ name: relative(repo, file).split(sep).join('/'), abs: file, base: repo })
+    for (const file of entsFiles(join(repo, dir))) paths.push({ name: relative(repo, file).split(sep).join('/'), abs: file, base: repo })
   }
-  if (extra) for (const file of entsFiles(extra)) roots.push({ name: `extra/${relative(extra, file).split(sep).join('/')}`, abs: file, base: resolve(extra, '..') })
-  let programs = 0
-  for (const root of roots) {
-    if (only && !root.name.includes(only)) continue
+  if (extra) for (const file of entsFiles(extra)) paths.push({ name: `extra/${relative(extra, file).split(sep).join('/')}`, abs: file, base: resolve(extra, '..') })
+  const roots: Program[] = []
+  for (const root of paths) {
     // The files the program loads, under /v: every source import of every file, in tests too
     const files: Record<string, string> = {}
     const virtual = (abs: string) => `/v/${relative(root.base, abs).split(sep).join('/')}`
@@ -601,9 +683,14 @@ if (stage === 'programs' || stage === 'all') {
       for (const m of content.matchAll(/import\s+"([^"]+)"/g)) if (isSourceImport(m[1])) load(resolveModulePath(m[1], abs))
     }
     load(root.abs)
-    if (Object.keys(files).length < 2) continue
+    if (Object.keys(files).length >= 2) roots.push({ name: root.name, files, entry: virtual(root.abs) })
+  }
+  roots.push(...testPrograms())
+  let programs = 0
+  for (const root of roots) {
+    if (only && !root.name.includes(only)) continue
+    const { files, entry } = root
     programs++
-    const entry = virtual(root.abs)
     const size = Object.values(files).reduce((n, c) => n + c.length, 0)
     const count = !withMutants ? 0 : size > 60000 ? Math.ceil(per / 6) : size > 15000 ? Math.ceil(per / 3) : per
     const first = await checkProgram(files, entry)

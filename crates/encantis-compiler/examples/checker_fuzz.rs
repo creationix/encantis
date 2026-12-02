@@ -23,10 +23,11 @@ use std::time::Instant;
 
 use encantis_compiler::ast::{self, NodeId, Span};
 use encantis_compiler::ast_any::AnyNode;
-use encantis_compiler::checker::{self, LoweredCall, TypeCheckResult, TypeError, TypecheckOptions};
+use encantis_compiler::checker::{self, ComptimeValue, LoweredCall, TypeCheckResult, TypeError, TypecheckOptions};
+use encantis_compiler::utils::js_number;
 use encantis_compiler::loader::{self, LoadOptions};
 use encantis_compiler::parser::{parse, ParseOptions};
-use encantis_compiler::types::type_to_string;
+use encantis_compiler::types::{type_to_string, PrimitiveName};
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 
@@ -113,8 +114,69 @@ fn dump_of(module: &Rc<ast::Module>, r: &TypeCheckResult) -> Value {
         )),
     );
     d.insert("funcNames".into(), lines(r.func_names.iter().map(|(decl, name)| format!("{} -> {name}", decl.span().start)).collect()));
-    d.insert("instances".into(), lines(r.instances.iter().map(|i| format!("{} | {}", i.name(), i.label())).collect()));
-    d.insert("externs".into(), lines(r.externs.keys().map(|k| k.to_string()).collect()));
+    let value_of = |v: &ComptimeValue| match v {
+        ComptimeValue::Int { value } => format!("int {value}"),
+        ComptimeValue::Float { value, f32 } => {
+            let text = |n: f64| if n == 0.0 && n.is_sign_negative() { "-0".to_string() } else { js_number(n) };
+            format!("float {}{}", text(*value), f32.map(|f| format!(" f32={}", js_number(f))).unwrap_or_default())
+        }
+        ComptimeValue::Bool { value } => format!("bool {value}"),
+        ComptimeValue::DataPtr { id } => format!("data_ptr {id}"),
+        ComptimeValue::Type { ty } => format!("type {}", type_to_string(ty)),
+        ComptimeValue::Func { name, .. } => format!("func {name}"),
+    };
+    let sym_of = |sym: &checker::Sym| format!("{} {}", sym.kind(), sym.ty().map(|t| type_to_string(&t)).unwrap_or_default());
+    d.insert(
+        "instances".into(),
+        lines(
+            r.instances
+                .iter()
+                .map(|i| {
+                    let asked = i.asked_by();
+                    format!(
+                        "{} | {} | {} | {} {} [{}] | {}",
+                        i.name(),
+                        i.label(),
+                        i.args().iter().map(value_of).collect::<Vec<_>>().join(", "),
+                        asked.module.get(),
+                        asked.program.get(),
+                        asked.tests.borrow().iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", "),
+                        i.requests().iter().map(|q| q.name().to_string()).collect::<Vec<_>>().join(", ")
+                    )
+                })
+                .collect(),
+        ),
+    );
+    d.insert("externs".into(), lines(r.externs.iter().map(|(k, e)| format!("{k} -> {} {} {}", e.module, e.name, e.label.as_deref().unwrap_or(""))).collect()));
+    d.insert("literals".into(), lines(r.literals.iter().map(|l| format!("{} {} {}", l.id, AnyNode::from(&l.expr).kind(), l.expr.span().start)).collect()));
+    d.insert(
+        "applications".into(),
+        lines(
+            r.applications
+                .iter()
+                .map(|(decl, apps)| {
+                    let apps: Vec<String> = apps
+                        .iter()
+                        .map(|a| format!("{} = {} ({})", a.shown, type_to_string(&a.ty), a.args.iter().map(type_to_string).collect::<Vec<_>>().join(", ")))
+                        .collect();
+                    format!("{} -> {}", decl.span.start, apps.join("; "))
+                })
+                .collect(),
+        ),
+    );
+    d.insert("funcSyms".into(), lines(r.func_syms.iter().map(|(decl, sym)| format!("{} -> {}", decl.span().start, sym_of(sym))).collect()));
+    d.insert("refusedOwn".into(), lines(r.refused_own.iter().map(|(decl, sym)| format!("{} -> {}", decl.span().start, sym_of(sym))).collect()));
+    d.insert(
+        "calledFromInstances".into(),
+        lines(
+            r.called_from_instances
+                .iter()
+                .map(|(k, calls)| format!("{k} -> {}", calls.iter().map(|c| format!("{}@{} {}", c.path, c.offset, c.label)).collect::<Vec<_>>().join("; ")))
+                .collect(),
+        ),
+    );
+    d.insert("instanceHidden".into(), lines(r.instance_hidden.keys().map(|k| k.to_string()).collect()));
+    d.insert("takenOver".into(), lines(sorted(r.taken_over.iter().map(|(k, sym)| format!("{k:08} -> {}", sym_of(sym))).collect())));
     d.insert("varFrames".into(), lines(sorted(r.var_frames.iter().map(|(k, v)| format!("{k:08} -> {v}")).collect())));
     d.insert("patternEnums".into(), lines(sorted(r.pattern_enums.iter().map(|(k, t)| format!("{k:08} -> {}", type_to_string(t))).collect())));
     d.insert("unseen".into(), lines(sorted(r.unseen.iter().map(|k| format!("{k:08}")).collect())));
@@ -150,12 +212,14 @@ fn dump_of(module: &Rc<ast::Module>, r: &TypeCheckResult) -> Value {
     by_node("fills", &mut d, &|id| r.fills.contains(&id).then(String::new));
     by_node("variants", &mut d, &|id| r.variants.get(&id).map(|i| format!(" -> {i}")));
     by_node("payloads", &mut d, &|id| r.payloads.get(&id).map(|t| format!(" -> {}", t.elements.len())));
+    by_node("constants", &mut d, &|id| r.constants.get(&id).map(|v| format!(" -> {}", value_of(v))));
+    by_node("leftOut", &mut d, &|id| r.left_out.contains(&id).then(String::new));
     by_node("nested", &mut d, &|id| r.nested.contains_key(&id).then(String::new));
     by_node("nestedCalls", &mut d, &|id| r.nested_calls.contains_key(&id).then(String::new));
     Value::Object(d)
 }
 
-fn check_source(content: &str, dump: bool) -> Value {
+fn check_source(content: &str, dump: bool, wide: bool) -> Value {
     let parsed = parse(content, &ParseOptions::default());
     let Some(module) = parsed.module.filter(|_| parsed.errors.is_empty()) else {
         return json!({ "parse": "error" });
@@ -164,13 +228,26 @@ fn check_source(content: &str, dump: bool) -> Value {
     let options = TypecheckOptions { source: Some(content.into()), ..Default::default() };
     let result = checker::typecheck(&module, Some(&options));
     let mut r = json!({ "errors": errors_json(&result.errors) });
-    if dump && result.errors.is_empty() {
+    if dump {
         r["dump"] = dump_of(&module, &result);
     }
     // As `encantis compile` checks it: without its tests, and without its text
     let again = Rc::new(parse(content, &ParseOptions::default()).module.unwrap());
     let options = TypecheckOptions { include_tests: Some(false), ..Default::default() };
     r["plain"] = errors_json(&checker::typecheck(&again, Some(&options)).errors);
+    if wide {
+        // With the other defaults for a number no type is written for
+        let again = Rc::new(parse(content, &ParseOptions::default()).module.unwrap());
+        let options = TypecheckOptions {
+            source: Some(content.into()),
+            default_int: Some(PrimitiveName::I64),
+            default_float: Some(PrimitiveName::F32),
+            ..Default::default()
+        };
+        let result = checker::typecheck(&again, Some(&options));
+        let types: Vec<String> = result.types.iter().map(|(k, t)| format!("{k} -> {}", type_to_string(t))).collect();
+        r["wide"] = json!({ "errors": errors_json(&result.errors), "types": types });
+    }
     r
 }
 
@@ -271,6 +348,23 @@ fn group(ts: &Value, rust: &Value) -> String {
     "other (notes, load errors)".into()
 }
 
+/// Leaves in Rust's dumps the tables TypeScript's have: a cases file written
+/// before a table was added to the dump is compared without it
+fn only_tables_of(ts: &Value, rust: &mut Value) {
+    for key in ["plain", "tests"] {
+        if let (Some(Value::Object(x)), Some(Value::Object(y))) = (ts.get(key).and_then(|p| p.get("dump")), rust.get_mut(key).and_then(|p| p.get_mut("dump"))) {
+            for (path, d) in y.iter_mut() {
+                if let (Some(Value::Object(want)), Value::Object(got)) = (x.get(path), d) {
+                    got.retain(|k, _| want.contains_key(k));
+                }
+            }
+        }
+    }
+    if let (Some(Value::Object(want)), Some(Value::Object(got))) = (ts.get("dump"), rust.get_mut("dump")) {
+        got.retain(|k, _| want.contains_key(k));
+    }
+}
+
 fn first_dump_difference(ts: &Value, rust: &Value) -> Option<String> {
     // a program's: of each build, of each module
     for key in ["plain", "tests"] {
@@ -305,7 +399,7 @@ fn run() {
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     if let Some(file) = value("--check") {
         let text = std::fs::read_to_string(&file).expect("no such file");
-        println!("{}", serde_json::to_string_pretty(&check_source(&text, flag("--dump"))).unwrap());
+        println!("{}", serde_json::to_string_pretty(&check_source(&text, flag("--dump"), false)).unwrap());
         return;
     }
     let verbose = flag("-v");
@@ -335,7 +429,7 @@ fn run() {
         let started = Instant::now();
         let got = catch_unwind(AssertUnwindSafe(|| {
             if let Some(src) = case["src"].as_str() {
-                check_source(src, ts.get("dump").is_some())
+                check_source(src, ts.get("dump").is_some(), ts.get("wide").is_some())
             } else {
                 let files = case["files"].as_object().unwrap();
                 let entry = case["entry"].as_str().unwrap();
@@ -362,6 +456,8 @@ fn run() {
                 json!({ "panic": panic_text(p) })
             }
         };
+        let mut rust = rust;
+        only_tables_of(ts, &mut rust);
         if ts.get("dump").is_some() || ts.get("plain").is_some_and(|p| p.get("dump").is_some()) {
             dumps += 1;
         }
