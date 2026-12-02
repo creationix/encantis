@@ -2,8 +2,7 @@
 //! ported, run on the built binary, and what the command line itself does
 //! before the compiler is asked anything.
 //!
-//! Not ported from cli.test.ts: the cases of `lsp` and of the plugin, which
-//! are not ported, and the three that put another binaryen in the command's
+//! Not ported from cli.test.ts: the cases of the plugin, and the three that put another binaryen in the command's
 //! place with a preloaded script (binaryen is compiled in here).
 
 use std::fs;
@@ -103,13 +102,33 @@ fn a_missing_file_argument_an_unknown_command_and_a_file_not_found() {
     assert_eq!((rule.exit_code, rule.stderr.as_str()), (1, "Error: -s/--start requires a rule name\n"));
 }
 
+// `encantis lsp` is the language server on stdin and stdout: it answers
+// `initialize`, and ends with 0 once it was told to shut down and exit.
 #[test]
-fn commands_not_ported_say_so() {
-    for command in ["lsp"] {
-        let run = encantis(&[command, "a.ents:1:1"]);
-        assert_eq!((run.exit_code, run.stdout.as_str()), (2, ""), "{command}");
-        assert_eq!(run.stderr, format!("encantis {command}: not ported to Rust yet\n"));
-    }
+fn lsp_serves_on_stdin_and_stdout() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let frame = |body: &str| format!("Content-Length: {}\r\n\r\n{body}", body.len());
+    let input = [
+        frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}"#),
+        frame(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#),
+        frame(r#"{"jsonrpc":"2.0","method":"exit"}"#),
+    ]
+    .concat();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_encantis"))
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the encantis binary runs");
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(stdout.starts_with("Content-Length: "), "{stdout}");
+    assert!(stdout.contains(r#""id":1"#) && stdout.contains("\"capabilities\""), "{stdout}");
+    assert!(stdout.contains(r#""id":2"#), "{stdout}");
 }
 
 // The AST as `JSON.stringify(module, bigintReplacer, 2)` writes it, on

@@ -95,9 +95,6 @@ Options:
   --version       Show the compiler version and the binaryen it optimizes with
 ";
 
-/// The commands of cli.ts that are not ported yet
-const NOT_PORTED: &[&str] = &["lsp"];
-
 /// The commands that read their file themselves
 const QUERY_COMMANDS: &[&str] = &["definition", "hover", "references", "signature", "symbols", "rename", "fmt", "test"];
 
@@ -177,9 +174,12 @@ pub fn main(args: &[String]) -> i32 {
     }
 
     let command = args[0].as_str();
-    if NOT_PORTED.contains(&command) {
-        err(&format!("encantis {command}: not ported to Rust yet"));
-        return 2;
+    // The language server, for an editor or an agent that starts it as a
+    // command. It takes no file, and the process is its until it ends it: when
+    // the client says exit, or closes stdin. (--stdio, which clients often
+    // pass, is what it does anyway.)
+    if command == "lsp" {
+        return encantis_lsp::serve_stdio();
     }
 
     // Parse remaining arguments

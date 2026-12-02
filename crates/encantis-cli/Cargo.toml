@@ -27,6 +27,7 @@ run = ["dep:wasmtime"]
 
 [dependencies]
 encantis-compiler = { path = "../encantis-compiler" }
+encantis-lsp = { path = "../encantis-lsp" }
 indexmap = "2"
 serde_json = { version = "1", features = ["preserve_order"] }
 wat = "1.263"
