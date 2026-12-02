@@ -64,15 +64,18 @@ jobs:
       # crates/DIVERGENCES.md), so what loads a program by its path on disk
       # cannot pass there and is left out: encantis-compiler's `editor`,
       # encantis-cli's `cli` and `oracle`, and all of encantis-lsp. What runs
-      # is the compiler's own tests and, in encantis-cli, the spec, the golden
-      # hashes, the size budgets, the examples and the test host, which name a
-      # file by its path from the repository's root.
+      # is the tests that name a file by its path from the repository's root:
+      # the compiler's `parser`, `spec_parse` and `fixtures`, and in
+      # encantis-cli the spec, the golden hashes, the size budgets, the
+      # examples and the test host. (The unit tests in src/ wait as well.)
       - name: Test (what does not need Windows paths)
         if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          cargo test -p encantis-compiler --lib --test parser --test spec_parse --test fixtures
-          cargo test -p encantis-cli --lib --test spec --test golden --test size --test examples --test test_host
+        # --workspace, as the build: with -p cargo resolves the features of
+        # the build dependencies anew and builds binaryen a second time.
+        run: >-
+          cargo test --workspace
+          --test parser --test spec_parse --test fixtures
+          --test spec --test golden --test size --test examples --test test_host
       # The compiler and the server alone (no file system, thread or clock)
       # build for the web: the extension's web server is to be this build.
       - name: Check the wasm32 build

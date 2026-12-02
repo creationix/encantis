@@ -5,7 +5,7 @@
 //! `packages/compiler/tests/golden/wasm-sha256.json`, which the TypeScript
 //! compiler holds too.
 //!
-//! UPDATE_GOLDEN=1 cargo test -p encantis-cli --test golden   rewrites the
+//! UPDATE_GOLDEN=1 cargo test --workspace --test golden   rewrites the
 //! hashes; review the diff, and say in the commit why each changed entry is
 //! meant to change.
 

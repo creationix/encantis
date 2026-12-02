@@ -42,11 +42,13 @@ cargo check -p encantis-compiler -p encantis-lsp --no-default-features --target 
 cargo test --workspace
 ```
 
-About 4 minutes on 4 cores once the dependencies are built. `[profile.dev]` is `opt-level = 1`, since the tests run the compiler on the whole spec. CI (`.github/workflows/ci.yml`, the `rust` job) runs it on Linux and macOS, and on Windows the part that does not load a program by a Windows path.
+About 15 seconds on 4 cores once it is built; the first build takes some 20 minutes, nearly all of it binaryen. `[profile.dev]` is `opt-level = 1`, since the tests run the compiler on the whole spec. CI (`.github/workflows/ci.yml`, the `rust` job) runs it on Linux and macOS, and on Windows the part that does not load a program by a Windows path.
+
+Keep `--workspace` when running one test (`cargo test --workspace --test spec`): with `-p encantis-cli` cargo resolves the features of the build dependencies anew, and builds binaryen a second time.
 
 What holds the port to the language, in `encantis-cli/tests/`:
 
-- **`spec.rs`**: the executable spec, `spec/*.md` and the marked regions of `docs/encantis.md`, by the rules of [`spec/README.md`](../spec/README.md). The port of `spec/spec.test.ts`, with the runner's own tests. Every failing case is listed by `file:line` in one run; `cargo test -p encantis-cli --test spec -- --nocapture` prints the counts per file.
+- **`spec.rs`**: the executable spec, `spec/*.md` and the marked regions of `docs/encantis.md`, by the rules of [`spec/README.md`](../spec/README.md). The port of `spec/spec.test.ts`, with the runner's own tests. Every failing case is listed by `file:line` in one run; `cargo test --workspace --test spec -- --nocapture` prints the counts per file (810 cases; with the runner's own tests and one test per file for its markers, the 820 tests of `bun test spec`).
 - **`golden.rs`**: the sha256 of the unoptimized `.wasm` of every `.ents` file of `examples/`, `lib/` and `packages/compiler/tests/fixtures/`, against `packages/compiler/tests/golden/wasm-sha256.json`, the list the TypeScript compiler is held to (`golden.test.ts`). The two compilers write the same bytes.
 - **`size.rs`** (the `opt` feature): the release build of each program of `scripts/size-budgets.json` is within its budget (`size.test.ts`).
 - **`examples.rs`**: every entry file of `examples/` compiles to a valid module (`scripts/examples.ts`); every inline test of `examples/` and `lib/` passes, and generics compile to direct calls only (`examples/examples.test.ts`).
