@@ -15,7 +15,8 @@ use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
 use super::grammar::Rule;
-use super::ohm::{Cst, Ctor};
+use super::fast::{Cst, Tree};
+use super::ohm::Ctor;
 use super::regex::is_space;
 use crate::ast::*;
 
@@ -124,12 +125,12 @@ struct Actions<'a> {
 }
 
 /// `semantics(matchResult).toAST()`
-pub(super) fn to_ast(source: &[u16], cst: &Cst) -> R<Node> {
+pub(super) fn to_ast(source: &[u16], tree: &mut Tree) -> R<Node> {
     let mut actions = Actions { source, current_defs: HashMap::new(), current_def_uses: Vec::new(), action_stack: Vec::new() };
     // Ohm gives the root node all of the input from where it starts: the
     // whitespace and comments after it too.
-    let root = Cst { ctor: cst.ctor, start: cst.start, end: source.len(), children: cst.children.clone() };
-    actions.to_ast(&root)
+    tree.end_root_at(source.len());
+    actions.to_ast(tree.root())
 }
 
 // ============================================================================
@@ -137,7 +138,7 @@ pub(super) fn to_ast(source: &[u16], cst: &Cst) -> R<Node> {
 // ============================================================================
 
 // Helper to create span from a node's source interval
-fn span(node: &Cst) -> Span {
+fn span(node: Cst) -> Span {
     Span::new(node.start as Offset, node.end as Offset)
 }
 
@@ -158,12 +159,12 @@ fn ident_expr(name: &str, span: Span) -> Expr {
 }
 
 /// The elements of a `ListOf`, `NonemptyListOf` or `EmptyListOf` node: Ohm's `asIteration()`
-fn as_iteration(node: &Cst) -> Vec<&Rc<Cst>> {
+fn as_iteration(node: Cst) -> Vec<Cst> {
     match node.ctor_name() {
-        "ListOf" => as_iteration(&node.children[0]),
+        "ListOf" => as_iteration(node.child(0)),
         "NonemptyListOf" => {
-            let mut out = vec![&node.children[0]];
-            out.extend(node.children[2].children.iter());
+            let mut out = vec![node.child(0)];
+            out.extend(node.child(2).children().iter());
             out
         }
         _ => Vec::new(),
@@ -627,20 +628,20 @@ fn indexed(span: Span, element: Type, size: IndexedSize) -> IndexedType {
 // ============================================================================
 
 impl Actions<'_> {
-    fn source_string(&self, node: &Cst) -> String {
+    fn source_string(&self, node: Cst) -> String {
         String::from_utf16_lossy(&self.source[node.start..node.end])
     }
 
     /// `node.toAST()`
     #[allow(clippy::wrong_self_convention)]
-    fn to_ast(&mut self, node: &Cst) -> R<Node> {
+    fn to_ast(&mut self, node: Cst) -> R<Node> {
         let rule = match node.ctor {
             // _terminal
             Ctor::Terminal => return Ok(Node::Str(self.source_string(node))),
             // _iter
             Ctor::Iter => {
                 self.action_stack.push(("_iter", false));
-                let list = node.children.iter().map(|c| self.to_ast(c)).collect::<R<Vec<_>>>()?;
+                let list = node.children().iter().map(|c| self.to_ast(c)).collect::<R<Vec<_>>>()?;
                 self.action_stack.pop();
                 return Ok(Node::List(list));
             }
@@ -668,7 +669,7 @@ impl Actions<'_> {
             FieldList | PatternList | MatchPatterns | MatchPatternList | ArgList => self.list(node),
             Field_named => self.field_named(node),
             Field_anonymous => self.field_anonymous(node),
-            TypeAnnotation | Assign | WhenClause | ElseBranch => self.to_ast(&node.children[1]),
+            TypeAnnotation | Assign | WhenClause | ElseBranch => self.to_ast(node.child(1)),
             PatternWithType => self.pattern_with_type(node),
             Body_arrow => self.body_arrow(node),
             Block => self.block(node),
@@ -704,10 +705,10 @@ impl Actions<'_> {
             BaseType_composite => self.base_type_composite(node),
             rangedUnsigned => self.ranged_unsigned(node),
             BaseType_rangedComputed => self.base_type_ranged_computed(node),
-            rangedHead | typeApplyHead => Ok(Node::Str(self.source_string(&node.children[0]))),
+            rangedHead | typeApplyHead => Ok(Node::Str(self.source_string(node.child(0)))),
             BaseType_host => self.base_type_host(node),
             BaseType_apply => self.base_type_apply(node),
-            TypeArg_type => self.to_ast(&node.children[0]),
+            TypeArg_type => self.to_ast(node.child(0)),
             TypeArg_value => self.type_arg_value(node),
             ComptimeType_int => self.comptime_type_int(node),
             ComptimeType_float => self.comptime_type_float(node),
@@ -754,7 +755,7 @@ impl Actions<'_> {
             PrimaryExpr_sizeof => self.primary_expr_sizeof(node),
             // Red, a unit variant: a name, as the callee of a constructor is
             PrimaryExpr_variant => {
-                let type_name = &node.children[0];
+                let type_name = node.child(0);
                 Ok(Node::Expr(ident_expr(&self.source_string(type_name), span(type_name))))
             }
             PrimaryExpr_constructor => self.primary_expr_constructor(node),
@@ -774,7 +775,7 @@ impl Actions<'_> {
             Arg_named | Arg_shorthand => self.arg_named(node, rule),
             Arg_type | Arg_otherType => self.arg_type(node),
             Arg_positional | Arg_unfinished => self.arg_positional(node),
-            TypeLit => self.to_ast(&node.children[1]),
+            TypeLit => self.to_ast(node.child(1)),
 
             TemplateLiteral_plain => self.template_literal_plain(node),
             TemplateLiteral_interpolated => self.template_literal_interpolated(node),
@@ -793,7 +794,7 @@ impl Actions<'_> {
             escapeSeq_hex => self.escape_seq_hex(node),
             escapeSeq_unicode => self.escape_seq_unicode(node),
             escapeSeq_simple => Ok(Node::Str(
-                match self.source_string(&node.children[1]).as_str() {
+                match self.source_string(node.child(1)).as_str() {
                     "n" => "\n",
                     "t" => "\t",
                     "r" => "\r",
@@ -808,7 +809,7 @@ impl Actions<'_> {
             ident => Ok(Node::Str(self.source_string(node))),
 
             // A rule without an action is its only child.
-            _ if node.children.len() == 1 => self.to_ast(&node.children[0]),
+            _ if node.children().len() == 1 => self.to_ast(node.child(0)),
             _ => Err(self.missing_semantic_action(node.ctor_name())),
         };
         self.action_stack.pop();
@@ -832,49 +833,49 @@ impl Actions<'_> {
     // Typed toAST
     // ------------------------------------------------------------------
 
-    fn expr(&mut self, node: &Cst) -> R<Expr> {
+    fn expr(&mut self, node: Cst) -> R<Expr> {
         match self.to_ast(node)? {
             Node::Expr(e) => Ok(e),
             other => unreachable!("an expression, not {other:?}"),
         }
     }
 
-    fn ty(&mut self, node: &Cst) -> R<Type> {
+    fn ty(&mut self, node: Cst) -> R<Type> {
         match self.to_ast(node)? {
             Node::Type(t) => Ok(t),
             other => unreachable!("a type, not {other:?}"),
         }
     }
 
-    fn body(&mut self, node: &Cst) -> R<FuncBody> {
+    fn body(&mut self, node: Cst) -> R<FuncBody> {
         match self.to_ast(node)? {
             Node::Body(b) => Ok(b),
             other => unreachable!("a body, not {other:?}"),
         }
     }
 
-    fn pattern(&mut self, node: &Cst) -> R<Pattern> {
+    fn pattern(&mut self, node: Cst) -> R<Pattern> {
         match self.to_ast(node)? {
             Node::Pattern(p) => Ok(p),
             other => unreachable!("a pattern, not {other:?}"),
         }
     }
 
-    fn pwt(&mut self, node: &Cst) -> R<PatternWithType> {
+    fn pwt(&mut self, node: Cst) -> R<PatternWithType> {
         match self.to_ast(node)? {
             Node::PatternWithType(p) => Ok(p),
             other => unreachable!("a pattern with its type, not {other:?}"),
         }
     }
 
-    fn match_pattern_of(&mut self, node: &Cst) -> R<MatchPattern> {
+    fn match_pattern_of(&mut self, node: Cst) -> R<MatchPattern> {
         match self.to_ast(node)? {
             Node::MatchPattern(p) => Ok(p),
             other => unreachable!("a match pattern, not {other:?}"),
         }
     }
 
-    fn statement(&mut self, node: &Cst) -> R<Statement> {
+    fn statement(&mut self, node: Cst) -> R<Statement> {
         match self.to_ast(node)? {
             Node::Stmt(s) => Ok(s),
             Node::Decl(Declaration::Func(f)) => Ok(Statement::Func(f)),
@@ -883,7 +884,7 @@ impl Actions<'_> {
         }
     }
 
-    fn fields(&mut self, node: &Cst) -> R<Vec<P<Field>>> {
+    fn fields(&mut self, node: Cst) -> R<Vec<P<Field>>> {
         match self.to_ast(node)? {
             Node::List(list) => Ok(list
                 .into_iter()
@@ -897,7 +898,7 @@ impl Actions<'_> {
         }
     }
 
-    fn args(&mut self, node: &Cst) -> R<Vec<P<Arg>>> {
+    fn args(&mut self, node: Cst) -> R<Vec<P<Arg>>> {
         match self.to_ast(node)? {
             Node::List(list) => Ok(list
                 .into_iter()
@@ -911,16 +912,16 @@ impl Actions<'_> {
     }
 
     // Helper to get first child if present
-    fn first_expr(&mut self, iter: &Cst) -> R<Option<Expr>> {
-        match iter.children.first() {
+    fn first_expr(&mut self, iter: Cst) -> R<Option<Expr>> {
+        match iter.children().first() {
             Some(child) => Ok(Some(self.expr(child)?)),
             None => Ok(None),
         }
     }
 
     // FieldList, PatternList, MatchPatterns, MatchPatternList, ArgList
-    fn list(&mut self, node: &Cst) -> R<Node> {
-        let items = as_iteration(&node.children[0]);
+    fn list(&mut self, node: Cst) -> R<Node> {
+        let items = as_iteration(node.child(0));
         Ok(Node::List(items.into_iter().map(|f| self.to_ast(f)).collect::<R<Vec<_>>>()?))
     }
 
@@ -943,12 +944,12 @@ impl Actions<'_> {
     // Module
     // ------------------------------------------------------------------
 
-    fn module(&mut self, node: &Cst) -> R<Node> {
+    fn module(&mut self, node: Cst) -> R<Node> {
         // Reset defs for this module parse
         self.current_defs = HashMap::new();
         self.current_def_uses = Vec::new();
         let mut decls = Vec::new();
-        for d in &node.children[0].children {
+        for d in node.child(0).children() {
             match self.to_ast(d)? {
                 Node::Decl(decl) => decls.push(decl),
                 other => unreachable!("a declaration, not {other:?}"),
@@ -962,7 +963,7 @@ impl Actions<'_> {
         })))
     }
 
-    fn import_items(&mut self, nodes: &[Rc<Cst>]) -> R<Vec<P<ImportItem>>> {
+    fn import_items<'t>(&mut self, nodes: impl IntoIterator<Item = Cst<'t>>) -> R<Vec<P<ImportItem>>> {
         let mut items = Vec::new();
         for i in nodes {
             match self.to_ast(i)? {
@@ -973,55 +974,55 @@ impl Actions<'_> {
         Ok(items)
     }
 
-    fn import_decl_group(&mut self, node: &Cst) -> R<Node> {
-        let module = self.expr(&node.children[1])?;
+    fn import_decl_group(&mut self, node: Cst) -> R<Node> {
+        let module = self.expr(node.child(1))?;
         let module_name = name_text(&module, "a module an import names")?;
-        let items = self.import_items(&node.children[3].children)?;
+        let items = self.import_items(node.child(3).children())?;
         Ok(Node::Decl(Declaration::Import(Rc::new(ImportDecl { id: fresh_id(), span: span(node), module: module_name, items }))))
     }
 
-    fn import_decl_single(&mut self, node: &Cst) -> R<Node> {
-        let module = self.expr(&node.children[1])?;
+    fn import_decl_single(&mut self, node: Cst) -> R<Node> {
+        let module = self.expr(node.child(1))?;
         let module_name = name_text(&module, "a module an import names")?;
-        let items = self.import_items(&node.children[2..3])?;
+        let items = self.import_items([node.child(2)])?;
         Ok(Node::Decl(Declaration::Import(Rc::new(ImportDecl { id: fresh_id(), span: span(node), module: module_name, items }))))
     }
 
-    fn import_group_item(&mut self, node: &Cst) -> R<Node> {
-        let name = self.expr(&node.children[0])?;
+    fn import_group_item(&mut self, node: Cst) -> R<Node> {
+        let name = self.expr(node.child(0))?;
         let item_name = name_text(&name, "the name an import gives")?;
-        let item = match self.to_ast(&node.children[1])? {
+        let item = match self.to_ast(node.child(1))? {
             Node::Import(item) => item,
             other => unreachable!("what an import item names, not {other:?}"),
         };
         Ok(Node::ImportItem(Rc::new(ImportItem { id: fresh_id(), span: span(node), name: item_name, item })))
     }
 
-    fn import_item_type_func(&mut self, node: &Cst) -> R<Node> {
+    fn import_item_type_func(&mut self, node: Cst) -> R<Node> {
         Ok(Node::Import(ImportItemKind::TypeFunc(Rc::new(ImportTypeFunc {
             id: fresh_id(),
             span: span(node),
-            ident: rc(&self.source_string(&node.children[1])),
-            params: self.fields(&node.children[2])?,
+            ident: rc(&self.source_string(node.child(1))),
+            params: self.fields(node.child(2))?,
         }))))
     }
 
-    fn import_item_func(&mut self, node: &Cst) -> R<Node> {
-        let ident = node.children[1].children.first().map(|n| rc(&self.source_string(n)));
-        let signature = self.signature(&node.children[2])?;
+    fn import_item_func(&mut self, node: Cst) -> R<Node> {
+        let ident = node.child(1).children().first().map(|n| rc(&self.source_string(n)));
+        let signature = self.signature(node.child(2))?;
         Ok(Node::Import(ImportItemKind::Func(Rc::new(ImportFunc { id: fresh_id(), span: span(node), ident, signature }))))
     }
 
-    fn import_item_global(&mut self, node: &Cst) -> R<Node> {
+    fn import_item_global(&mut self, node: Cst) -> R<Node> {
         Ok(Node::Import(ImportItemKind::Global(Rc::new(ImportGlobal {
             id: fresh_id(),
             span: span(node),
-            ident: rc(&self.source_string(&node.children[1])),
-            ty: self.ty(&node.children[2])?,
+            ident: rc(&self.source_string(node.child(1))),
+            ty: self.ty(node.child(2))?,
         }))))
     }
 
-    fn exportable(&mut self, node: &Cst) -> R<ExportItem> {
+    fn exportable(&mut self, node: Cst) -> R<ExportItem> {
         Ok(match self.to_ast(node)? {
             Node::Decl(Declaration::Func(d)) => ExportItem::Func(d),
             Node::Decl(Declaration::TypeFunc(d)) => ExportItem::TypeFunc(d),
@@ -1031,15 +1032,15 @@ impl Actions<'_> {
         })
     }
 
-    fn export_decl_named(&mut self, node: &Cst) -> R<Node> {
-        let name = self.expr(&node.children[1])?;
+    fn export_decl_named(&mut self, node: Cst) -> R<Node> {
+        let name = self.expr(node.child(1))?;
         let export_name = name_text(&name, "an export's name")?;
-        let item = self.exportable(&node.children[2])?;
+        let item = self.exportable(node.child(2))?;
         Ok(Node::Decl(Declaration::Export(Rc::new(ExportDecl { id: fresh_id(), span: span(node), name: export_name, item }))))
     }
 
-    fn export_decl_unnamed(&mut self, node: &Cst) -> R<Node> {
-        let decl = self.exportable(&node.children[1])?;
+    fn export_decl_unnamed(&mut self, node: Cst) -> R<Node> {
+        let decl = self.exportable(node.child(1))?;
         let export_name = match &decl {
             ExportItem::TypeFunc(d) => d.ident.clone(),
             ExportItem::Func(d) => match &d.ident {
@@ -1055,30 +1056,30 @@ impl Actions<'_> {
         Ok(Node::Decl(Declaration::Export(Rc::new(ExportDecl { id: fresh_id(), span: span(node), name: export_name, item: decl }))))
     }
 
-    fn func_decl_type_func(&mut self, node: &Cst) -> R<Node> {
+    fn func_decl_type_func(&mut self, node: Cst) -> R<Node> {
         Ok(Node::Decl(Declaration::TypeFunc(Rc::new(TypeFuncDecl {
             id: fresh_id(),
             span: span(node),
-            ident: rc(&self.source_string(&node.children[1])),
-            params: self.fields(&node.children[2])?,
-            body: self.ty(&node.children[6])?,
+            ident: rc(&self.source_string(node.child(1))),
+            params: self.fields(node.child(2))?,
+            body: self.ty(node.child(6))?,
         }))))
     }
 
-    fn func_decl_func(&mut self, node: &Cst) -> R<Node> {
-        let ident_node = node.children[2].children.first();
+    fn func_decl_func(&mut self, node: Cst) -> R<Node> {
+        let ident_node = node.child(2).children().first();
         Ok(Node::Decl(Declaration::Func(Rc::new(FuncDecl {
             id: fresh_id(),
             span: span(node),
-            inline: node.children[0].start != node.children[0].end,
+            inline: node.child(0).start != node.child(0).end,
             ident: ident_node.map(|n| rc(&self.source_string(n))),
             ident_span: ident_node.map(|n| span(n)),
-            signature: self.signature(&node.children[3])?,
-            body: self.body(&node.children[4])?,
+            signature: self.signature(node.child(3))?,
+            body: self.body(node.child(4))?,
         }))))
     }
 
-    fn signature(&mut self, node: &Cst) -> R<P<FuncSignature>> {
+    fn signature(&mut self, node: Cst) -> R<P<FuncSignature>> {
         match self.to_ast(node)? {
             Node::Signature(s) => Ok(s),
             other => unreachable!("a signature, not {other:?}"),
@@ -1087,11 +1088,11 @@ impl Actions<'_> {
 
     // FuncSignature = ParamList ("->" Type)? | BaseType ("->" Type)?
     // Uses symmetric input/output design
-    fn func_signature(&mut self, node: &Cst) -> R<Node> {
+    fn func_signature(&mut self, node: Cst) -> R<Node> {
         let at = span(node);
-        let input = self.ty(&node.children[0])?;
+        let input = self.ty(node.child(0))?;
         // If return is omitted, default to void (empty composite type)
-        let output = match node.children[2].children.first() {
+        let output = match node.child(2).children().first() {
             Some(output) => self.ty(output)?,
             None => Type::Composite(Rc::new(CompositeType { id: fresh_id(), span: at, fields: Vec::new() })),
         };
@@ -1100,9 +1101,9 @@ impl Actions<'_> {
 
     // The node BaseType_composite produces for the same text, so a parameter
     // list reads as the input type it always was.
-    fn param_list(&mut self, node: &Cst) -> R<Node> {
+    fn param_list(&mut self, node: Cst) -> R<Node> {
         let mut fields = Vec::new();
-        for p in as_iteration(&node.children[1]) {
+        for p in as_iteration(node.child(1)) {
             match self.to_ast(p)? {
                 Node::Field(f) => fields.push(f),
                 other => unreachable!("a parameter, not {other:?}"),
@@ -1112,8 +1113,8 @@ impl Actions<'_> {
     }
 
     // comptime T: type
-    fn param_comptime_type(&mut self, node: &Cst) -> R<Node> {
-        let (name, type_kw) = (&node.children[1], &node.children[3]);
+    fn param_comptime_type(&mut self, node: Cst) -> R<Node> {
+        let (name, type_kw) = (node.child(1), node.child(3));
         Ok(Node::Field(Rc::new(Field {
             id: fresh_id(),
             span: span(node),
@@ -1125,86 +1126,86 @@ impl Actions<'_> {
     }
 
     // comptime n: u32, and comptime N: u32: parsed so that the checker can say to write n
-    fn param_comptime_value(&mut self, node: &Cst) -> R<Node> {
-        let name = &node.children[1];
+    fn param_comptime_value(&mut self, node: Cst) -> R<Node> {
+        let name = node.child(1);
         Ok(Node::Field(Rc::new(Field {
             id: fresh_id(),
             span: span(node),
             ident: Some(rc(&self.source_string(name))),
-            ty: self.ty(&node.children[2])?,
+            ty: self.ty(node.child(2))?,
             comptime: true,
             ident_span: Some(span(name)),
         })))
     }
 
-    fn param_type_no_comptime(&mut self, node: &Cst) -> R<Node> {
+    fn param_type_no_comptime(&mut self, node: Cst) -> R<Node> {
         Ok(Node::Field(Rc::new(Field {
             id: fresh_id(),
             span: span(node),
-            ident: Some(rc(&self.source_string(&node.children[0]))),
-            ty: Type::TypeType(Rc::new(TypeType { id: fresh_id(), span: span(&node.children[2]) })),
+            ident: Some(rc(&self.source_string(node.child(0)))),
+            ty: Type::TypeType(Rc::new(TypeType { id: fresh_id(), span: span(node.child(2)) })),
             comptime: false,
             ident_span: None,
         })))
     }
 
-    fn field_named(&mut self, node: &Cst) -> R<Node> {
+    fn field_named(&mut self, node: Cst) -> R<Node> {
         Ok(Node::Field(Rc::new(Field {
             id: fresh_id(),
             span: span(node),
-            ident: Some(rc(&self.source_string(&node.children[0]))),
-            ty: self.ty(&node.children[1])?,
+            ident: Some(rc(&self.source_string(node.child(0)))),
+            ty: self.ty(node.child(1))?,
             comptime: false,
             ident_span: None,
         })))
     }
 
-    fn field_anonymous(&mut self, node: &Cst) -> R<Node> {
+    fn field_anonymous(&mut self, node: Cst) -> R<Node> {
         Ok(Node::Field(Rc::new(Field {
             id: fresh_id(),
             span: span(node),
             ident: None,
-            ty: self.ty(&node.children[0])?,
+            ty: self.ty(node.child(0))?,
             comptime: false,
             ident_span: None,
         })))
     }
 
-    fn pattern_with_type(&mut self, node: &Cst) -> R<Node> {
-        let pattern = self.pattern(&node.children[0])?;
-        let ty = match node.children[1].children.first() {
+    fn pattern_with_type(&mut self, node: Cst) -> R<Node> {
+        let pattern = self.pattern(node.child(0))?;
+        let ty = match node.child(1).children().first() {
             Some(t) => Some(self.ty(t)?),
             None => None,
         };
         Ok(Node::PatternWithType(PatternWithType { pattern, ty, span: span(node) }))
     }
 
-    fn body_arrow(&mut self, node: &Cst) -> R<Node> {
-        let expr = self.expr(&node.children[1])?;
+    fn body_arrow(&mut self, node: Cst) -> R<Node> {
+        let expr = self.expr(node.child(1))?;
         Ok(Node::Body(FuncBody::Arrow(Rc::new(ArrowBody { id: fresh_id(), span: span(node), expr }))))
     }
 
-    fn block(&mut self, node: &Cst) -> R<Node> {
+    fn block(&mut self, node: Cst) -> R<Node> {
         let mut stmts = Vec::new();
-        for s in &node.children[1].children {
+        for s in node.child(1).children() {
             stmts.push(self.statement(s)?);
         }
         Ok(Node::Body(FuncBody::Block(Rc::new(Block { id: fresh_id(), span: span(node), stmts }))))
     }
 
-    fn type_decl(&mut self, node: &Cst) -> R<Node> {
-        let ident = match self.ty(&node.children[1])? {
+    fn type_decl(&mut self, node: Cst) -> R<Node> {
+        let ident = match self.ty(node.child(1))? {
             Type::Ref(r) => r,
             other => unreachable!("a type's name, not {other:?}"),
         };
-        let ty = self.ty(&node.children[3])?;
+        let ty = self.ty(node.child(3))?;
         Ok(Node::Decl(Declaration::Type(Rc::new(TypeDecl { id: fresh_id(), span: span(node), ident, ty }))))
     }
 
-    fn enum_decl(&mut self, node: &Cst) -> R<Node> {
-        let ident = &node.children[1];
+    fn enum_decl(&mut self, node: Cst) -> R<Node> {
+        let ident = node.child(1);
         let mut variants = Vec::new();
-        for v in &node.children[3].children {
+        for v in node.child(3).children() {
             match self.to_ast(v)? {
                 Node::EnumVariant(v) => variants.push(v),
                 other => unreachable!("a variant, not {other:?}"),
@@ -1220,45 +1221,45 @@ impl Actions<'_> {
     }
 
     // EnumVariant = typeIdent ("(" FieldList ")")? ","?
-    fn enum_variant(&mut self, node: &Cst) -> R<Node> {
-        let fields = match node.children[2].children.first() {
+    fn enum_variant(&mut self, node: Cst) -> R<Node> {
+        let fields = match node.child(2).children().first() {
             Some(list) => Some(self.fields(list)?),
             None => None,
         };
         Ok(Node::EnumVariant(Rc::new(EnumVariant {
             id: fresh_id(),
             span: span(node),
-            name: rc(&self.source_string(&node.children[0])),
+            name: rc(&self.source_string(node.child(0))),
             fields,
         })))
     }
 
     // def name: Type = value (typed), def name = value (bare)
-    fn def_decl(&mut self, node: &Cst) -> R<Node> {
-        let c = &node.children;
+    fn def_decl(&mut self, node: Cst) -> R<Node> {
+        let c = node.children();
         let typed = c.len() == 5;
         // The value before the type, as the TypeScript action reads them
-        let value = self.expr(&c[c.len() - 1])?;
-        let ty = if typed { Some(self.ty(&c[3])?) } else { None };
+        let value = self.expr(c.at(c.len() - 1))?;
+        let ty = if typed { Some(self.ty(c.at(3))?) } else { None };
         set_data_id_on_literal(&value);
-        let ident = self.source_string(&c[1]);
+        let ident = self.source_string(c.at(1));
         self.current_defs.insert(ident.clone(), Def { value: value.clone(), ty: ty.clone(), decl: node.start as Offset });
         Ok(Node::Decl(Declaration::Def(Rc::new(DefDecl { id: fresh_id(), span: span(node), ident: rc(&ident), ty, value }))))
     }
 
-    fn data_decl(&mut self, node: &Cst) -> R<Node> {
-        let c = &node.children;
+    fn data_decl(&mut self, node: Cst) -> R<Node> {
+        let c = node.children();
         let typed = c.len() == 5;
-        let value = self.expr(&c[c.len() - 1])?;
-        let ty = if typed { Some(self.ty(&c[3])?) } else { None };
+        let value = self.expr(c.at(c.len() - 1))?;
+        let ty = if typed { Some(self.ty(c.at(3))?) } else { None };
         set_data_id_on_literal(&value);
-        let ident = rc(&self.source_string(&c[1]));
+        let ident = rc(&self.source_string(c.at(1)));
         Ok(Node::Decl(Declaration::Data(Rc::new(DataDecl { id: fresh_id(), span: span(node), ident, ty, value }))))
     }
 
-    fn global_decl(&mut self, node: &Cst) -> R<Node> {
-        let pwt = self.pwt(&node.children[1])?;
-        let value = self.first_expr(&node.children[2])?;
+    fn global_decl(&mut self, node: Cst) -> R<Node> {
+        let pwt = self.pwt(node.child(1))?;
+        let value = self.first_expr(node.child(2))?;
         Ok(Node::Decl(Declaration::Global(Rc::new(GlobalDecl {
             id: fresh_id(),
             span: span(node),
@@ -1268,20 +1269,20 @@ impl Actions<'_> {
         }))))
     }
 
-    fn memory_decl(&mut self, node: &Cst) -> R<Node> {
-        let c = &node.children;
+    fn memory_decl(&mut self, node: Cst) -> R<Node> {
+        let c = node.children();
         let (min, max) = if c.len() == 3 {
-            (Some(js_number(&self.source_string(&c[1]))), c[2].children.first().map(|m| js_number(&self.source_string(m))))
+            (Some(js_number(&self.source_string(c.at(1)))), c.at(2).children().first().map(|m| js_number(&self.source_string(m))))
         } else {
             (None, None)
         };
         Ok(Node::Decl(Declaration::Memory(Rc::new(MemoryDecl { id: fresh_id(), span: span(node), min, max }))))
     }
 
-    fn test_decl(&mut self, node: &Cst) -> R<Node> {
-        let c = &node.children;
+    fn test_decl(&mut self, node: Cst) -> R<Node> {
+        let c = node.children();
         let name = if c.len() == 3 {
-            let Expr::Literal(lit) = self.expr(&c[1])? else { unreachable!("a string literal") };
+            let Expr::Literal(lit) = self.expr(c.at(1))? else { unreachable!("a string literal") };
             let LiteralValue::String { bytes } = &lit.value else { unreachable!("a string literal") };
             // new TextDecoder().decode(bytes)
             let text = String::from_utf8_lossy(bytes);
@@ -1289,7 +1290,7 @@ impl Actions<'_> {
         } else {
             None
         };
-        let children = match self.to_ast(&c[c.len() - 1])? {
+        let children = match self.to_ast(c.at(c.len() - 1))? {
             Node::List(items) => items
                 .into_iter()
                 .map(|item| match item {
@@ -1308,17 +1309,17 @@ impl Actions<'_> {
         Ok(Node::Decl(Declaration::Test(Rc::new(TestDecl { id: fresh_id(), span: span(node), name, children }))))
     }
 
-    fn test_block(&mut self, node: &Cst) -> R<Node> {
+    fn test_block(&mut self, node: Cst) -> R<Node> {
         // A def inside a test is the test's (the checker declares it in the
         // test's scope): put in for its name there, and nowhere after the test.
         let outer = self.current_defs.clone();
-        let items = node.children[1].children.iter().map(|i| self.to_ast(i)).collect::<R<Vec<_>>>();
+        let items = node.child(1).children().iter().map(|i| self.to_ast(i)).collect::<R<Vec<_>>>();
         self.current_defs = outer;
         Ok(Node::List(items?))
     }
 
-    fn assert_stmt(&mut self, node: &Cst) -> R<Node> {
-        let expr = self.expr(&node.children[1])?;
+    fn assert_stmt(&mut self, node: Cst) -> R<Node> {
+        let expr = self.expr(node.child(1))?;
         Ok(Node::Stmt(Statement::Assert(Rc::new(AssertStmt { id: fresh_id(), span: span(node), expr }))))
     }
 
@@ -1327,16 +1328,16 @@ impl Actions<'_> {
     // ------------------------------------------------------------------
 
     // Type = BaseType "->" Type   -- func
-    fn type_func(&mut self, node: &Cst) -> R<Node> {
-        let input = self.ty(&node.children[0])?;
-        let output = self.ty(&node.children[2])?;
+    fn type_func(&mut self, node: Cst) -> R<Node> {
+        let input = self.ty(node.child(0))?;
+        let output = self.ty(node.child(2))?;
         Ok(Node::Type(Type::Func(Rc::new(FuncType { id: fresh_id(), span: span(node), input, output }))))
     }
 
     // []T, []mut T, [*]T, [*]mut T, and each after a ?
-    fn base_type_slice(&mut self, node: &Cst, rule: Rule) -> R<Node> {
+    fn base_type_slice(&mut self, node: Cst, rule: Rule) -> R<Node> {
         let name = rule.info().name;
-        let element = self.ty(node.children.last().unwrap())?;
+        let element = self.ty(node.children().last().unwrap())?;
         let mut result = indexed(span(node), element, IndexedSize::None);
         if name.ends_with("Mut") {
             result.mutable = Some(true);
@@ -1350,8 +1351,8 @@ impl Actions<'_> {
         Ok(Node::Type(Type::Indexed(Rc::new(result))))
     }
 
-    fn base_type_pointer(&mut self, node: &Cst, rule: Rule) -> R<Node> {
-        let pointee = self.ty(node.children.last().unwrap())?;
+    fn base_type_pointer(&mut self, node: Cst, rule: Rule) -> R<Node> {
+        let pointee = self.ty(node.children().last().unwrap())?;
         Ok(Node::Type(Type::Pointer(Rc::new(PointerType {
             id: fresh_id(),
             span: span(node),
@@ -1362,16 +1363,16 @@ impl Actions<'_> {
     }
 
     // ?Canvas: a host type that may be null, its none written 0
-    fn base_type_opt_named(&mut self, node: &Cst) -> R<Node> {
-        let ty = self.ty(&node.children[1])?;
+    fn base_type_opt_named(&mut self, node: Cst) -> R<Node> {
+        let ty = self.ty(node.child(1))?;
         Ok(Node::Type(Type::Optional(Rc::new(OptionalType { id: fresh_id(), span: span(node), ty }))))
     }
 
     // [framings]T - array with size/framing, and [framings]mut T
     // [5]T, [12x16]T, [!]T, [5x!]T, etc
-    fn base_type_array(&mut self, node: &Cst, rule: Rule) -> R<Node> {
-        let Node::Framings(framings) = self.to_ast(&node.children[1])? else { unreachable!("framings") };
-        let element = self.ty(node.children.last().unwrap())?;
+    fn base_type_array(&mut self, node: Cst, rule: Rule) -> R<Node> {
+        let Node::Framings(framings) = self.to_ast(node.child(1))? else { unreachable!("framings") };
+        let element = self.ty(node.children().last().unwrap())?;
         let mut result = indexed(span(node), element, framings.size);
         result.specifiers = framings.specifiers;
         if rule == Rule::BaseType_arrayMut {
@@ -1382,10 +1383,10 @@ impl Actions<'_> {
 
     // [n]T, [k + 1]T, [0x10]T: a length that is a constant expression, and
     // [N]T: a near miss of [n]T, read as the name
-    fn base_type_length(&mut self, node: &Cst, rule: Rule) -> R<Node> {
+    fn base_type_length(&mut self, node: Cst, rule: Rule) -> R<Node> {
         // The element before the length, as the TypeScript action reads them
-        let element = self.ty(node.children.last().unwrap())?;
-        let length = &node.children[1];
+        let element = self.ty(node.children().last().unwrap())?;
+        let length = node.child(1);
         let length = if matches!(rule, Rule::BaseType_lengthUpperMut | Rule::BaseType_lengthUpper) {
             ident_expr(&self.source_string(length), span(length))
         } else {
@@ -1401,9 +1402,9 @@ impl Actions<'_> {
 
     // x-separated framings: dimensions and/or specifiers
     // [5] -> size=5, [5x16] -> size=[5,16], [!] -> specifier, [5x!] -> size=5 + specifier
-    fn array_framings(&mut self, node: &Cst) -> R<Node> {
-        let mut all = vec![self.to_ast(&node.children[0])?];
-        for f in &node.children[2].children {
+    fn array_framings(&mut self, node: Cst) -> R<Node> {
+        let mut all = vec![self.to_ast(node.child(0))?];
+        for f in node.child(2).children() {
             all.push(self.to_ast(f)?);
         }
 
@@ -1432,8 +1433,8 @@ impl Actions<'_> {
         Ok(Node::Framings(Framings { size, specifiers }))
     }
 
-    fn base_type_composite(&mut self, node: &Cst) -> R<Node> {
-        let fields = match node.children[1].children.first() {
+    fn base_type_composite(&mut self, node: Cst) -> R<Node> {
+        let fields = match node.child(1).children().first() {
             Some(list) => self.fields(list)?,
             None => Vec::new(),
         };
@@ -1442,9 +1443,9 @@ impl Actions<'_> {
 
     // u32#16, or u32#n with a name for the bound: a def the parser knows is
     // put in as it is in an expression, anything else is left for the checker.
-    fn ranged_unsigned(&mut self, node: &Cst) -> R<Node> {
-        let name = rc(&self.source_string(&node.children[0]));
-        let bound = &node.children[2];
+    fn ranged_unsigned(&mut self, node: Cst) -> R<Node> {
+        let name = rc(&self.source_string(node.child(0)));
+        let bound = node.child(2);
         let text = self.source_string(bound);
         let (max, bound) = if text.starts_with(|c: char| c.is_ascii_digit()) {
             (Some(text.parse::<f64>().unwrap_or(f64::NAN)), None)
@@ -1455,9 +1456,9 @@ impl Actions<'_> {
     }
 
     // u32#(n + 1)
-    fn base_type_ranged_computed(&mut self, node: &Cst) -> R<Node> {
-        let name = rc(&self.source_string(&node.children[0].children[0]));
-        let bound = self.expr(&node.children[1])?;
+    fn base_type_ranged_computed(&mut self, node: Cst) -> R<Node> {
+        let name = rc(&self.source_string(node.child(0).child(0)));
+        let bound = self.expr(node.child(1))?;
         Ok(Node::Type(Type::Primitive(Rc::new(PrimitiveType {
             id: fresh_id(),
             span: span(node),
@@ -1467,10 +1468,10 @@ impl Actions<'_> {
         }))))
     }
 
-    fn base_type_apply(&mut self, node: &Cst) -> R<Node> {
-        let name = rc(&self.source_string(&node.children[0].children[0]));
+    fn base_type_apply(&mut self, node: Cst) -> R<Node> {
+        let name = rc(&self.source_string(node.child(0).child(0)));
         let mut args = Vec::new();
-        for a in as_iteration(&node.children[1]) {
+        for a in as_iteration(node.child(1)) {
             args.push(match self.to_ast(a)? {
                 Node::Type(t) => TypeArg::Type(t),
                 Node::ValueArg(v) => TypeArg::Value(v),
@@ -1481,13 +1482,13 @@ impl Actions<'_> {
     }
 
     // The 8 of Ring(8, u32)
-    fn type_arg_value(&mut self, node: &Cst) -> R<Node> {
-        let value = self.expr(&node.children[0])?;
+    fn type_arg_value(&mut self, node: Cst) -> R<Node> {
+        let value = self.expr(node.child(0))?;
         Ok(Node::ValueArg(Rc::new(ValueArg { id: fresh_id(), span: span(node), value })))
     }
 
-    fn comptime_type_int(&mut self, node: &Cst) -> R<Node> {
-        let value = match self.expr(&node.children[2])? {
+    fn comptime_type_int(&mut self, node: Cst) -> R<Node> {
+        let value = match self.expr(node.child(2))? {
             Expr::Literal(lit) => match &lit.value {
                 LiteralValue::Int { value, .. } => value.clone(),
                 _ => BigInt::zero(),
@@ -1497,8 +1498,8 @@ impl Actions<'_> {
         Ok(Node::Type(Type::ComptimeInt(Rc::new(ComptimeIntType { id: fresh_id(), span: span(node), value }))))
     }
 
-    fn comptime_type_float(&mut self, node: &Cst) -> R<Node> {
-        let value = match self.expr(&node.children[2])? {
+    fn comptime_type_float(&mut self, node: Cst) -> R<Node> {
+        let value = match self.expr(node.child(2))? {
             Expr::Literal(lit) => match &lit.value {
                 LiteralValue::Float { value, .. } => *value,
                 _ => 0.0,
@@ -1512,31 +1513,31 @@ impl Actions<'_> {
     // Statements
     // ------------------------------------------------------------------
 
-    fn let_stmt(&mut self, node: &Cst, rule: Rule) -> R<Node> {
+    fn let_stmt(&mut self, node: Cst, rule: Rule) -> R<Node> {
         let (pattern, ty, value) = if rule == Rule::LetStmt_multi {
-            (self.pattern(&node.children[1])?, None, Some(self.expr(&node.children[2])?))
+            (self.pattern(node.child(1))?, None, Some(self.expr(node.child(2))?))
         } else {
-            let pwt = self.pwt(&node.children[1])?;
-            (pwt.pattern, pwt.ty, self.first_expr(&node.children[2])?)
+            let pwt = self.pwt(node.child(1))?;
+            (pwt.pattern, pwt.ty, self.first_expr(node.child(2))?)
         };
         Ok(Node::Stmt(Statement::Let(Rc::new(LetStmt { id: fresh_id(), span: span(node), pattern, ty, value }))))
     }
 
-    fn set_stmt(&mut self, node: &Cst, rule: Rule) -> R<Node> {
+    fn set_stmt(&mut self, node: Cst, rule: Rule) -> R<Node> {
         let (pattern, ty) = if rule == Rule::SetStmt_multi {
-            (self.pattern(&node.children[1])?, None)
+            (self.pattern(node.child(1))?, None)
         } else {
-            let pwt = self.pwt(&node.children[1])?;
+            let pwt = self.pwt(node.child(1))?;
             (pwt.pattern, pwt.ty)
         };
-        let value = self.expr(&node.children[2])?;
+        let value = self.expr(node.child(2))?;
         Ok(Node::Stmt(Statement::Set(Rc::new(SetStmt { id: fresh_id(), span: span(node), pattern, ty, value }))))
     }
 
     // a, b, c: a positional tuple pattern, as if written (a, b, c).
-    fn multi_pattern(&mut self, node: &Cst) -> R<Node> {
-        let mut names = vec![&node.children[0]];
-        names.extend(as_iteration(&node.children[2]));
+    fn multi_pattern(&mut self, node: Cst) -> R<Node> {
+        let mut names = vec![node.child(0)];
+        names.extend(as_iteration(node.child(2)));
         let elements = names
             .into_iter()
             .map(|n| {
@@ -1548,60 +1549,60 @@ impl Actions<'_> {
         Ok(Node::Pattern(Pattern::Tuple(Rc::new(TuplePattern { id: fresh_id(), span: span(node), elements }))))
     }
 
-    fn while_stmt(&mut self, node: &Cst) -> R<Node> {
-        let condition = self.expr(&node.children[1])?;
-        let body = self.body(&node.children[2])?;
+    fn while_stmt(&mut self, node: Cst) -> R<Node> {
+        let condition = self.expr(node.child(1))?;
+        let body = self.body(node.child(2))?;
         Ok(Node::Stmt(Statement::While(Rc::new(WhileStmt { id: fresh_id(), span: span(node), condition, body }))))
     }
 
-    fn for_stmt(&mut self, node: &Cst) -> R<Node> {
-        let Node::ForBinding(binding) = self.to_ast(&node.children[1])? else { unreachable!("a for binding") };
-        let iterable = self.expr(&node.children[3])?;
-        let body = self.body(&node.children[4])?;
+    fn for_stmt(&mut self, node: Cst) -> R<Node> {
+        let Node::ForBinding(binding) = self.to_ast(node.child(1))? else { unreachable!("a for binding") };
+        let iterable = self.expr(node.child(3))?;
+        let body = self.body(node.child(4))?;
         Ok(Node::Stmt(Statement::For(Rc::new(ForStmt { id: fresh_id(), span: span(node), binding, iterable, body }))))
     }
 
     // for i, value in items: the index comes first.
-    fn for_binding(&mut self, node: &Cst, rule: Rule) -> R<Node> {
-        let c = &node.children;
+    fn for_binding(&mut self, node: Cst, rule: Rule) -> R<Node> {
+        let c = node.children();
         let (value, index) = if rule == Rule::ForBinding_withIndex {
-            (rc(&self.source_string(&c[2])), Some(rc(&self.source_string(&c[0]))))
+            (rc(&self.source_string(c.at(2))), Some(rc(&self.source_string(c.at(0)))))
         } else {
-            (rc(&self.source_string(&c[0])), None)
+            (rc(&self.source_string(c.at(0))), None)
         };
         Ok(Node::ForBinding(Rc::new(ForBinding { id: fresh_id(), span: span(node), value, index })))
     }
 
-    fn loop_stmt(&mut self, node: &Cst) -> R<Node> {
-        let body = self.body(&node.children[1])?;
+    fn loop_stmt(&mut self, node: Cst) -> R<Node> {
+        let body = self.body(node.child(1))?;
         Ok(Node::Stmt(Statement::Loop(Rc::new(LoopStmt { id: fresh_id(), span: span(node), body }))))
     }
 
-    fn return_stmt(&mut self, node: &Cst) -> R<Node> {
-        let value = self.first_expr(&node.children[1])?;
-        let when = self.first_expr(&node.children[2])?;
+    fn return_stmt(&mut self, node: Cst) -> R<Node> {
+        let value = self.first_expr(node.child(1))?;
+        let when = self.first_expr(node.child(2))?;
         Ok(Node::Stmt(Statement::Return(Rc::new(ReturnStmt { id: fresh_id(), span: span(node), value, when }))))
     }
 
-    fn defer_stmt(&mut self, node: &Cst) -> R<Node> {
-        let expr = self.expr(&node.children[1])?;
+    fn defer_stmt(&mut self, node: Cst) -> R<Node> {
+        let expr = self.expr(node.child(1))?;
         Ok(Node::Stmt(Statement::Defer(Rc::new(DeferStmt { id: fresh_id(), span: span(node), expr }))))
     }
 
-    fn break_stmt(&mut self, node: &Cst) -> R<Node> {
-        let when = self.first_expr(&node.children[1])?;
+    fn break_stmt(&mut self, node: Cst) -> R<Node> {
+        let when = self.first_expr(node.child(1))?;
         Ok(Node::Stmt(Statement::Break(Rc::new(BreakStmt { id: fresh_id(), span: span(node), when }))))
     }
 
-    fn continue_stmt(&mut self, node: &Cst) -> R<Node> {
-        let when = self.first_expr(&node.children[1])?;
+    fn continue_stmt(&mut self, node: Cst) -> R<Node> {
+        let when = self.first_expr(node.child(1))?;
         Ok(Node::Stmt(Statement::Continue(Rc::new(ContinueStmt { id: fresh_id(), span: span(node), when }))))
     }
 
-    fn assignment_stmt(&mut self, node: &Cst) -> R<Node> {
-        let target = LValue::Expr(self.expr(&node.children[0])?);
-        let op = AssignOp::parse(&self.source_string(&node.children[1])).expect("an assignment operator");
-        let value = self.expr(&node.children[2])?;
+    fn assignment_stmt(&mut self, node: Cst) -> R<Node> {
+        let target = LValue::Expr(self.expr(node.child(0))?);
+        let op = AssignOp::parse(&self.source_string(node.child(1))).expect("an assignment operator");
+        let value = self.expr(node.child(2))?;
         Ok(Node::Stmt(Statement::Assignment(Rc::new(AssignmentStmt {
             id: fresh_id(),
             span: span(node),
@@ -1611,16 +1612,16 @@ impl Actions<'_> {
         }))))
     }
 
-    fn expression_stmt(&mut self, node: &Cst) -> R<Node> {
-        let expr = self.expr(&node.children[0])?;
+    fn expression_stmt(&mut self, node: Cst) -> R<Node> {
+        let expr = self.expr(node.child(0))?;
         Ok(Node::Stmt(Statement::Expression(Rc::new(ExpressionStmt { id: fresh_id(), span: span(node), expr }))))
     }
 
     // L-Values: ident AccessSuffix*
-    fn lvalue(&mut self, node: &Cst) -> R<Node> {
-        let ident = &node.children[0];
+    fn lvalue(&mut self, node: Cst) -> R<Node> {
+        let ident = node.child(0);
         let mut result = ident_expr(&self.source_string(ident), span(ident));
-        for suffix in &node.children[1].children {
+        for suffix in node.child(1).children() {
             let Node::Suffix(op) = self.to_ast(suffix)? else { unreachable!("an access suffix") };
             result = apply_postfix_op(result, op, span(suffix));
         }
@@ -1628,23 +1629,23 @@ impl Actions<'_> {
     }
 
     // Access Suffixes (shared by LValue and PostfixExpr)
-    fn access_suffix(&mut self, node: &Cst, rule: Rule) -> R<Node> {
-        let c = &node.children;
+    fn access_suffix(&mut self, node: Cst, rule: Rule) -> R<Node> {
+        let c = node.children();
         Ok(Node::Suffix(match rule {
-            Rule::AccessSuffix_field => PostfixOp::Field { name: rc(&self.source_string(&c[1])) },
-            Rule::AccessSuffix_tupleIndex => PostfixOp::TupleIndex { value: js_number(&self.source_string(&c[1])) },
+            Rule::AccessSuffix_field => PostfixOp::Field { name: rc(&self.source_string(c.at(1))) },
+            Rule::AccessSuffix_tupleIndex => PostfixOp::TupleIndex { value: js_number(&self.source_string(c.at(1))) },
             Rule::AccessSuffix_deref => PostfixOp::Deref,
-            Rule::AccessSuffix_typePun => PostfixOp::TypePun { ty: self.ty(&c[1])? },
-            Rule::AccessSuffix_index => PostfixOp::Index { expr: self.expr(&c[1])? },
+            Rule::AccessSuffix_typePun => PostfixOp::TypePun { ty: self.ty(c.at(1))? },
+            Rule::AccessSuffix_index => PostfixOp::Index { expr: self.expr(c.at(1))? },
             _ => {
-                let start = self.first_expr(&c[1])?;
-                let end = self.first_expr(&c[3])?;
+                let start = self.first_expr(c.at(1))?;
+                let end = self.first_expr(c.at(3))?;
                 PostfixOp::Slice { start, end }
             }
         }))
     }
 
-    fn primary_expr_unit(&mut self, node: &Cst) -> R<Node> {
+    fn primary_expr_unit(&mut self, node: Cst) -> R<Node> {
         Ok(Node::Expr(Expr::Tuple(Rc::new(TupleExpr {
             id: fresh_id(),
             span: span(node),
@@ -1654,20 +1655,20 @@ impl Actions<'_> {
         }))))
     }
 
-    fn primary_expr_sizeof_data(&mut self, node: &Cst) -> R<Node> {
+    fn primary_expr_sizeof_data(&mut self, node: Cst) -> R<Node> {
         Ok(Node::Expr(Expr::SizeofData(Rc::new(SizeofDataExpr { id: fresh_id(), span: span(node) }))))
     }
 
-    fn bool_literal(&mut self, node: &Cst) -> R<Node> {
+    fn bool_literal(&mut self, node: Cst) -> R<Node> {
         let value = LiteralValue::Bool { value: self.source_string(node) == "true" };
         Ok(Node::Expr(Expr::Literal(Rc::new(new_literal(value, span(node))))))
     }
 
-    fn base_type_host(&mut self, node: &Cst) -> R<Node> {
+    fn base_type_host(&mut self, node: Cst) -> R<Node> {
         Ok(Node::Type(Type::Host(Rc::new(HostType { id: fresh_id(), span: span(node) }))))
     }
 
-    fn primitive_type(&mut self, node: &Cst) -> R<Node> {
+    fn primitive_type(&mut self, node: Cst) -> R<Node> {
         Ok(Node::Type(Type::Primitive(Rc::new(PrimitiveType {
             id: fresh_id(),
             span: span(node),
@@ -1678,7 +1679,7 @@ impl Actions<'_> {
     }
 
     // typeIdent = upperStart identChar*
-    fn type_ident(&mut self, node: &Cst) -> R<Node> {
+    fn type_ident(&mut self, node: Cst) -> R<Node> {
         Ok(Node::Type(Type::Ref(Rc::new(TypeRef { id: fresh_id(), span: span(node), name: rc(&self.source_string(node)) }))))
     }
 
@@ -1686,8 +1687,8 @@ impl Actions<'_> {
     // Patterns
     // ------------------------------------------------------------------
 
-    fn pattern_tuple(&mut self, node: &Cst) -> R<Node> {
-        let Node::List(list) = self.to_ast(&node.children[1])? else { unreachable!("a pattern list") };
+    fn pattern_tuple(&mut self, node: Cst) -> R<Node> {
+        let Node::List(list) = self.to_ast(node.child(1))? else { unreachable!("a pattern list") };
         let elements = list
             .into_iter()
             .map(|e| match e {
@@ -1698,26 +1699,26 @@ impl Actions<'_> {
         Ok(Node::Pattern(Pattern::Tuple(Rc::new(TuplePattern { id: fresh_id(), span: span(node), elements }))))
     }
 
-    fn pattern_ident(&mut self, node: &Cst) -> R<Node> {
+    fn pattern_ident(&mut self, node: Cst) -> R<Node> {
         Ok(Node::Pattern(Pattern::Ident(Rc::new(IdentPattern {
             id: fresh_id(),
             span: span(node),
-            name: rc(&self.source_string(&node.children[0])),
+            name: rc(&self.source_string(node.child(0))),
         }))))
     }
 
-    fn pattern_elem(&mut self, node: &Cst, rule: Rule) -> R<Node> {
-        let c = &node.children;
+    fn pattern_elem(&mut self, node: Cst, rule: Rule) -> R<Node> {
+        let c = node.children();
         Ok(Node::PatternElem(PatternElement::new(match rule {
             Rule::PatternElem_namedExplicit => PatternElementKind::Named {
-                field: rc(&self.source_string(&c[0])),
-                binding: Some(rc(&self.source_string(&c[2]))),
+                field: rc(&self.source_string(c.at(0))),
+                binding: Some(rc(&self.source_string(c.at(2)))),
                 span: span(node),
             },
             Rule::PatternElem_namedShort => {
-                PatternElementKind::Named { field: rc(&self.source_string(&c[0])), binding: None, span: span(node) }
+                PatternElementKind::Named { field: rc(&self.source_string(c.at(0))), binding: None, span: span(node) }
             }
-            _ => PatternElementKind::Positional { pattern: self.pattern(&c[0])? },
+            _ => PatternElementKind::Positional { pattern: self.pattern(c.at(0))? },
         })))
     }
 
@@ -1725,37 +1726,37 @@ impl Actions<'_> {
     // Expressions
     // ------------------------------------------------------------------
 
-    fn coalesce_expr_coalesce(&mut self, node: &Cst) -> R<Node> {
-        let expr = self.expr(&node.children[0])?;
-        let fallback = self.expr(&node.children[2])?;
+    fn coalesce_expr_coalesce(&mut self, node: Cst) -> R<Node> {
+        let expr = self.expr(node.child(0))?;
+        let fallback = self.expr(node.child(2))?;
         Ok(Node::Expr(Expr::Coalesce(Rc::new(CoalesceExpr { id: fresh_id(), span: span(node), expr, fallback }))))
     }
 
     // OrExpr_or, AndExpr_and, CompareExpr_compare, BitOrExpr_or, BitXorExpr_xor,
     // BitAndExpr_and, ShiftExpr_shift, AddExpr_add, MulExpr_mul
-    fn binary_expr(&mut self, node: &Cst, rule: Rule) -> R<Node> {
-        let c = &node.children;
+    fn binary_expr(&mut self, node: Cst, rule: Rule) -> R<Node> {
+        let c = node.children();
         // `"|" ~"|"` and `"&" ~"&"` have nothing after the operator but the operand
-        let op = BinaryOp::parse(&self.source_string(&c[1])).expect("a binary operator");
+        let op = BinaryOp::parse(&self.source_string(c.at(1))).expect("a binary operator");
         let _ = rule;
-        let left = self.expr(&c[0])?;
-        let right = self.expr(&c[2])?;
+        let left = self.expr(c.at(0))?;
+        let right = self.expr(c.at(2))?;
         Ok(Node::Expr(Expr::Binary(Rc::new(BinaryExpr { id: fresh_id(), span: span(node), op, left, right }))))
     }
 
     // NotExpr_not, UnaryExpr_complement, UnaryExpr_ref
-    fn unary_expr(&mut self, node: &Cst, rule: Rule) -> R<Node> {
+    fn unary_expr(&mut self, node: Cst, rule: Rule) -> R<Node> {
         let op = match rule {
             Rule::NotExpr_not => UnaryOp::Not,
             Rule::UnaryExpr_complement => UnaryOp::BitNot,
             _ => UnaryOp::AddrOf,
         };
-        let operand = self.expr(&node.children[1])?;
+        let operand = self.expr(node.child(1))?;
         Ok(Node::Expr(Expr::Unary(Rc::new(UnaryExpr { id: fresh_id(), span: span(node), op, operand }))))
     }
 
-    fn unary_expr_neg(&mut self, node: &Cst) -> R<Node> {
-        let inner = self.expr(&node.children[1])?;
+    fn unary_expr_neg(&mut self, node: Cst) -> R<Node> {
+        let inner = self.expr(node.child(1))?;
         let s = span(node);
         // Fold negation into numeric literals, including through annotation/cast wrappers
         let (lit, typed) = match &inner {
@@ -1796,8 +1797,8 @@ impl Actions<'_> {
         Ok(Node::Expr(Expr::Unary(Rc::new(UnaryExpr { id: fresh_id(), span: s, op: UnaryOp::Neg, operand: inner }))))
     }
 
-    fn unary_expr_mut(&mut self, node: &Cst) -> R<Node> {
-        let operand = &node.children[1];
+    fn unary_expr_mut(&mut self, node: Cst) -> R<Node> {
+        let operand = node.child(1);
         let expr = self.expr(operand)?;
         // Set mut flag on the literal (or on the inner literal if wrapped in AnnotationExpr)
         if is_mut_literal(&expr) {
@@ -1834,38 +1835,38 @@ impl Actions<'_> {
         literal_error(format!("mut goes before a literal (an array, a string or a tuple), not before {text}"), span(node))
     }
 
-    fn cast_expr_cast(&mut self, node: &Cst) -> R<Node> {
-        let expr = self.expr(&node.children[0])?;
-        let ty = self.ty(&node.children[2])?;
+    fn cast_expr_cast(&mut self, node: Cst) -> R<Node> {
+        let expr = self.expr(node.child(0))?;
+        let ty = self.ty(node.child(2))?;
         Ok(Node::Expr(Expr::Cast(Rc::new(CastExpr { id: fresh_id(), span: span(node), expr, ty }))))
     }
 
-    fn cast_expr_annotation(&mut self, node: &Cst) -> R<Node> {
-        let expr = self.expr(&node.children[0])?;
-        let ty = self.ty(&node.children[1])?;
+    fn cast_expr_annotation(&mut self, node: Cst) -> R<Node> {
+        let expr = self.expr(node.child(0))?;
+        let ty = self.ty(node.child(1))?;
         Ok(Node::Expr(Expr::Annotation(Rc::new(AnnotationExpr { id: fresh_id(), span: span(node), expr, ty }))))
     }
 
     // Postfix: PrimaryExpr PostfixOp*
-    fn postfix_expr(&mut self, node: &Cst) -> R<Node> {
-        let mut result = self.expr(&node.children[0])?;
-        for op in &node.children[1].children {
+    fn postfix_expr(&mut self, node: Cst) -> R<Node> {
+        let mut result = self.expr(node.child(0))?;
+        for op in node.child(1).children() {
             let Node::Suffix(suffix) = self.to_ast(op)? else { unreachable!("a postfix operation") };
             result = apply_postfix_op(result, suffix, span(op));
         }
         Ok(Node::Expr(result))
     }
 
-    fn postfix_op_call(&mut self, node: &Cst) -> R<Node> {
-        let args = match node.children[1].children.first() {
+    fn postfix_op_call(&mut self, node: Cst) -> R<Node> {
+        let args = match node.child(1).children().first() {
             Some(list) => self.args(list)?,
             None => Vec::new(),
         };
         Ok(Node::Suffix(PostfixOp::Call { args }))
     }
 
-    fn primary_expr(&mut self, node: &Cst) -> R<Node> {
-        let expr = &node.children[0];
+    fn primary_expr(&mut self, node: Cst) -> R<Node> {
+        let expr = node.child(0);
         // Handle ident specially - it returns a string but needs to be IdentExpr here
         if expr.rule() == Some(Rule::ident) {
             let name = self.source_string(expr);
@@ -1874,8 +1875,8 @@ impl Actions<'_> {
         self.to_ast(expr)
     }
 
-    fn primary_expr_tuple_or_struct(&mut self, node: &Cst) -> R<Node> {
-        let elements = self.args(&node.children[1])?;
+    fn primary_expr_tuple_or_struct(&mut self, node: Cst) -> R<Node> {
+        let elements = self.args(node.child(1))?;
         Ok(Node::Expr(Expr::Tuple(Rc::new(TupleExpr {
             id: fresh_id(),
             span: span(node),
@@ -1885,20 +1886,20 @@ impl Actions<'_> {
         }))))
     }
 
-    fn primary_expr_group(&mut self, node: &Cst) -> R<Node> {
-        let expr = self.expr(&node.children[1])?;
+    fn primary_expr_group(&mut self, node: Cst) -> R<Node> {
+        let expr = self.expr(node.child(1))?;
         Ok(Node::Expr(Expr::Group(Rc::new(GroupExpr { id: fresh_id(), span: span(node), expr }))))
     }
 
-    fn primary_expr_sizeof(&mut self, node: &Cst) -> R<Node> {
-        let ty = self.ty(&node.children[2])?;
+    fn primary_expr_sizeof(&mut self, node: Cst) -> R<Node> {
+        let ty = self.ty(node.child(2))?;
         Ok(Node::Expr(Expr::Sizeof(Rc::new(SizeofExpr { id: fresh_id(), span: span(node), ty }))))
     }
 
-    fn primary_expr_constructor(&mut self, node: &Cst) -> R<Node> {
-        let type_name = &node.children[0];
+    fn primary_expr_constructor(&mut self, node: Cst) -> R<Node> {
+        let type_name = node.child(0);
         let callee = ident_expr(&self.source_string(type_name), span(type_name));
-        let args = match node.children[2].children.first() {
+        let args = match node.child(2).children().first() {
             Some(list) => self.args(list)?,
             None => Vec::new(),
         };
@@ -1909,29 +1910,29 @@ impl Actions<'_> {
     // If Expression
     // ------------------------------------------------------------------
 
-    fn if_expr(&mut self, node: &Cst, rule: Rule) -> R<Node> {
-        let c = &node.children;
+    fn if_expr(&mut self, node: Cst, rule: Rule) -> R<Node> {
+        let c = node.children();
         // if let pattern = condition ..., or if condition ...
-        let (pattern, at) = if rule == Rule::IfExpr_ifLet { (Some(self.match_pattern_of(&c[2])?), 4) } else { (None, 1) };
-        let condition = self.expr(&c[at])?;
-        let then_branch = self.body(&c[at + 1])?;
+        let (pattern, at) = if rule == Rule::IfExpr_ifLet { (Some(self.match_pattern_of(c.at(2))?), 4) } else { (None, 1) };
+        let condition = self.expr(c.at(at))?;
+        let then_branch = self.body(c.at(at + 1))?;
         let mut elifs = Vec::new();
-        for e in &c[at + 2].children {
+        for e in c.at(at + 2).children() {
             let Node::Elif(elif) = self.to_ast(e)? else { unreachable!("an elif branch") };
             elifs.push(elif);
         }
-        let else_ = match c[at + 3].children.first() {
+        let else_ = match c.at(at + 3).children().first() {
             Some(e) => Some(self.body(e)?),
             None => None,
         };
         Ok(Node::Expr(Expr::If(Rc::new(IfExpr { id: fresh_id(), span: span(node), pattern, condition, then_branch, elifs, else_ }))))
     }
 
-    fn elif_branch(&mut self, node: &Cst, rule: Rule) -> R<Node> {
-        let c = &node.children;
-        let (pattern, at) = if rule == Rule::ElifBranch_elifLet { (Some(self.match_pattern_of(&c[2])?), 4) } else { (None, 1) };
-        let condition = self.expr(&c[at])?;
-        let then_branch = self.body(&c[at + 1])?;
+    fn elif_branch(&mut self, node: Cst, rule: Rule) -> R<Node> {
+        let c = node.children();
+        let (pattern, at) = if rule == Rule::ElifBranch_elifLet { (Some(self.match_pattern_of(c.at(2))?), 4) } else { (None, 1) };
+        let condition = self.expr(c.at(at))?;
+        let then_branch = self.body(c.at(at + 1))?;
         Ok(Node::Elif(Rc::new(ElifBranch { id: fresh_id(), span: span(node), pattern, condition, then_branch })))
     }
 
@@ -1939,18 +1940,18 @@ impl Actions<'_> {
     // Match Expression
     // ------------------------------------------------------------------
 
-    fn match_expr(&mut self, node: &Cst) -> R<Node> {
-        let subject = self.expr(&node.children[1])?;
+    fn match_expr(&mut self, node: Cst) -> R<Node> {
+        let subject = self.expr(node.child(1))?;
         let mut arms = Vec::new();
-        for a in &node.children[3].children {
+        for a in node.child(3).children() {
             let Node::MatchArm(arm) = self.to_ast(a)? else { unreachable!("a match arm") };
             arms.push(arm);
         }
         Ok(Node::Expr(Expr::Match(Rc::new(MatchExpr { id: fresh_id(), span: span(node), subject, arms }))))
     }
 
-    fn match_arm(&mut self, node: &Cst) -> R<Node> {
-        let Node::List(list) = self.to_ast(&node.children[0])? else { unreachable!("match patterns") };
+    fn match_arm(&mut self, node: Cst) -> R<Node> {
+        let Node::List(list) = self.to_ast(node.child(0))? else { unreachable!("match patterns") };
         let patterns = list
             .into_iter()
             .map(|p| match p {
@@ -1958,7 +1959,7 @@ impl Actions<'_> {
                 other => unreachable!("a match pattern, not {other:?}"),
             })
             .collect();
-        let body = match self.to_ast(&node.children[2])? {
+        let body = match self.to_ast(node.child(2))? {
             Node::Body(body) => ArmBody::Body(body),
             Node::Expr(expr) => ArmBody::Expr(expr),
             other => unreachable!("the body of a match arm, not {other:?}"),
@@ -1966,7 +1967,7 @@ impl Actions<'_> {
         Ok(Node::MatchArm(Rc::new(MatchArm { id: fresh_id(), span: span(node), patterns, body })))
     }
 
-    fn match_pattern_elements(&mut self, node: &Cst) -> R<Vec<MatchPatternElement>> {
+    fn match_pattern_elements(&mut self, node: Cst) -> R<Vec<MatchPatternElement>> {
         let Node::List(list) = self.to_ast(node)? else { unreachable!("a match pattern list") };
         Ok(list
             .into_iter()
@@ -1977,18 +1978,18 @@ impl Actions<'_> {
             .collect())
     }
 
-    fn match_pattern(&mut self, node: &Cst, rule: Rule) -> R<Node> {
-        let c = &node.children;
+    fn match_pattern(&mut self, node: Cst, rule: Rule) -> R<Node> {
+        let c = node.children();
         let kind = match rule {
             Rule::MatchPattern_constructor => MatchPatternKind::Constructor {
-                ty: rc(&self.source_string(&c[0])),
-                elements: self.match_pattern_elements(&c[2])?,
-                span: span(&c[0]),
+                ty: rc(&self.source_string(c.at(0))),
+                elements: self.match_pattern_elements(c.at(2))?,
+                span: span(c.at(0)),
             },
-            Rule::MatchPattern_tuple => MatchPatternKind::Tuple { elements: self.match_pattern_elements(&c[1])?, quoted: false },
-            Rule::MatchPattern_variant => MatchPatternKind::Variant { ty: rc(&self.source_string(&c[0])), span: span(&c[0]) },
-            Rule::MatchPattern_binding => MatchPatternKind::Binding { name: rc(&self.source_string(&c[0])), span: span(node) },
-            Rule::MatchPattern_literal => match self.expr(&c[0])? {
+            Rule::MatchPattern_tuple => MatchPatternKind::Tuple { elements: self.match_pattern_elements(c.at(1))?, quoted: false },
+            Rule::MatchPattern_variant => MatchPatternKind::Variant { ty: rc(&self.source_string(c.at(0))), span: span(c.at(0)) },
+            Rule::MatchPattern_binding => MatchPatternKind::Binding { name: rc(&self.source_string(c.at(0))), span: span(node) },
+            Rule::MatchPattern_literal => match self.expr(c.at(0))? {
                 // 'ok' matches as the tuple of its codepoints, (111, 107).
                 Expr::Tuple(value) => MatchPatternKind::Tuple {
                     elements: value
@@ -2011,18 +2012,18 @@ impl Actions<'_> {
         Ok(Node::MatchPattern(MatchPattern::new(kind)))
     }
 
-    fn match_pattern_elem(&mut self, node: &Cst, rule: Rule) -> R<Node> {
-        let c = &node.children;
+    fn match_pattern_elem(&mut self, node: Cst, rule: Rule) -> R<Node> {
+        let c = node.children();
         Ok(Node::MatchPatternElem(match rule {
             Rule::MatchPatternElem_named => MatchPatternElement::Named {
-                field: rc(&self.source_string(&c[0])),
-                span: span(&c[0]),
-                pattern: self.match_pattern_of(&c[2])?,
+                field: rc(&self.source_string(c.at(0))),
+                span: span(c.at(0)),
+                pattern: self.match_pattern_of(c.at(2))?,
             },
             Rule::MatchPatternElem_namedShort => {
-                MatchPatternElement::NamedShort { field: rc(&self.source_string(&c[0])), span: span(&c[0]) }
+                MatchPatternElement::NamedShort { field: rc(&self.source_string(c.at(0))), span: span(c.at(0)) }
             }
-            _ => MatchPatternElement::Positional { pattern: self.match_pattern_of(&c[0])? },
+            _ => MatchPatternElement::Positional { pattern: self.match_pattern_of(c.at(0))? },
         }))
     }
 
@@ -2030,21 +2031,21 @@ impl Actions<'_> {
     // Arguments
     // ------------------------------------------------------------------
 
-    fn arg_named(&mut self, node: &Cst, rule: Rule) -> R<Node> {
-        let name = Some(rc(&self.source_string(&node.children[0])));
-        let value = if rule == Rule::Arg_named { Some(self.expr(&node.children[2])?) } else { None };
+    fn arg_named(&mut self, node: Cst, rule: Rule) -> R<Node> {
+        let name = Some(rc(&self.source_string(node.child(0))));
+        let value = if rule == Rule::Arg_named { Some(self.expr(node.child(2))?) } else { None };
         Ok(Node::Arg(Rc::new(Arg::new(span(node), name, value))))
     }
 
     // A type written as a call argument
-    fn arg_type(&mut self, node: &Cst) -> R<Node> {
-        let ty = &node.children[0];
+    fn arg_type(&mut self, node: Cst) -> R<Node> {
+        let ty = node.child(0);
         let value = Expr::Type(Rc::new(TypeExpr { id: fresh_id(), span: span(ty), ty: self.ty(ty)? }));
         Ok(Node::Arg(Rc::new(Arg::new(span(ty), None, Some(value)))))
     }
 
-    fn arg_positional(&mut self, node: &Cst) -> R<Node> {
-        let expr = &node.children[0];
+    fn arg_positional(&mut self, node: Cst) -> R<Node> {
+        let expr = node.child(0);
         let value = self.expr(expr)?;
         Ok(Node::Arg(Rc::new(Arg::new(span(expr), None, Some(value)))))
     }
@@ -2053,7 +2054,7 @@ impl Actions<'_> {
     // Literals
     // ------------------------------------------------------------------
 
-    fn piece(&mut self, node: &Cst) -> R<Piece> {
+    fn piece(&mut self, node: Cst) -> R<Piece> {
         match self.to_ast(node)? {
             Node::Str(text) => Ok(Piece::Text(text)),
             Node::Byte(byte) => Ok(Piece::Byte(byte)),
@@ -2063,16 +2064,16 @@ impl Actions<'_> {
 
     // The bytes of a template token (head/middle/tail/noSub)
     // The token has delimiters at start/end and templateChar* in between
-    fn template_token_bytes(&mut self, node: &Cst) -> R<Vec<u8>> {
+    fn template_token_bytes(&mut self, node: Cst) -> R<Vec<u8>> {
         // The second child is always the templateChar* iteration
         let mut pieces = Vec::new();
-        for c in &node.children[1].children {
+        for c in node.child(1).children() {
             pieces.push(self.piece(c)?);
         }
         Ok(pieces_to_bytes(pieces))
     }
 
-    fn template(&self, node: &Cst, elements: Vec<Expr>) -> Node {
+    fn template(&self, node: Cst, elements: Vec<Expr>) -> Node {
         Node::Expr(Expr::Array(Rc::new(ArrayExpr {
             id: fresh_id(),
             span: span(node),
@@ -2083,44 +2084,44 @@ impl Actions<'_> {
         })))
     }
 
-    fn template_literal_plain(&mut self, node: &Cst) -> R<Node> {
-        let bytes = self.template_token_bytes(&node.children[0])?;
+    fn template_literal_plain(&mut self, node: Cst) -> R<Node> {
+        let bytes = self.template_token_bytes(node.child(0))?;
         if bytes.is_empty() {
             return Ok(self.template(node, Vec::new()));
         }
         Ok(self.template(node, vec![string_literal(bytes, span(node))]))
     }
 
-    fn template_literal_interpolated(&mut self, node: &Cst) -> R<Node> {
-        let c = &node.children;
+    fn template_literal_interpolated(&mut self, node: Cst) -> R<Node> {
+        let c = node.children();
         let mut elements: Vec<Expr> = Vec::new();
-        let push_segment = |elements: &mut Vec<Expr>, bytes: Vec<u8>, node: &Cst, trim_start: u64, trim_end: u64| {
+        let push_segment = |elements: &mut Vec<Expr>, bytes: Vec<u8>, node: Cst, trim_start: u64, trim_end: u64| {
             if !bytes.is_empty() {
                 let s = span(node);
                 elements.push(string_literal(bytes, Span::new(s.start + trim_start, s.end - trim_end)));
             }
         };
         // head: `text${ — skip 1 (`) at start, 2 (${) at end
-        let bytes = self.template_token_bytes(&c[0])?;
-        push_segment(&mut elements, bytes, &c[0], 1, 2);
-        elements.push(self.expr(&c[1])?);
-        let mids = &c[2].children;
-        let rests = &c[3].children;
+        let bytes = self.template_token_bytes(c.at(0))?;
+        push_segment(&mut elements, bytes, c.at(0), 1, 2);
+        elements.push(self.expr(c.at(1))?);
+        let mids = c.at(2).children();
+        let rests = c.at(3).children();
         for i in 0..mids.len() {
             // middle: }text${ — skip 1 (}) at start, 2 (${) at end
-            let bytes = self.template_token_bytes(&mids[i])?;
-            push_segment(&mut elements, bytes, &mids[i], 1, 2);
-            elements.push(self.expr(&rests[i])?);
+            let bytes = self.template_token_bytes(mids.at(i))?;
+            push_segment(&mut elements, bytes, mids.at(i), 1, 2);
+            elements.push(self.expr(rests.at(i))?);
         }
         // tail: }text` — skip 1 (}) at start, 1 (`) at end
-        let bytes = self.template_token_bytes(&c[4])?;
-        push_segment(&mut elements, bytes, &c[4], 1, 1);
+        let bytes = self.template_token_bytes(c.at(4))?;
+        push_segment(&mut elements, bytes, c.at(4), 1, 1);
         Ok(self.template(node, elements))
     }
 
-    fn array_literal_repeat(&mut self, node: &Cst) -> R<Node> {
-        let value = self.expr(&node.children[1])?;
-        let count = self.expr(&node.children[3])?;
+    fn array_literal_repeat(&mut self, node: Cst) -> R<Node> {
+        let value = self.expr(node.child(1))?;
+        let count = self.expr(node.child(3))?;
         Ok(Node::Expr(Expr::Repeat(Rc::new(RepeatExpr {
             id: fresh_id(),
             span: span(node),
@@ -2131,9 +2132,9 @@ impl Actions<'_> {
         }))))
     }
 
-    fn array_literal_list(&mut self, node: &Cst) -> R<Node> {
+    fn array_literal_list(&mut self, node: Cst) -> R<Node> {
         let mut elements = Vec::new();
-        for e in as_iteration(&node.children[1]) {
+        for e in as_iteration(node.child(1)) {
             elements.push(self.expr(e)?);
         }
         Ok(Node::Expr(Expr::Array(Rc::new(ArrayExpr {
@@ -2146,9 +2147,9 @@ impl Actions<'_> {
         }))))
     }
 
-    fn int_literal(&mut self, node: &Cst) -> R<Node> {
-        let is_neg = self.source_string(&node.children[0]) == "-";
-        let ast = self.expr(&node.children[1])?;
+    fn int_literal(&mut self, node: Cst) -> R<Node> {
+        let is_neg = self.source_string(node.child(0)) == "-";
+        let ast = self.expr(node.child(1))?;
         if is_neg {
             if let Expr::Literal(lit) = &ast {
                 if let LiteralValue::Int { value, radix } = &lit.value {
@@ -2161,7 +2162,7 @@ impl Actions<'_> {
     }
 
     // decimalLiteral, hexLiteral, binaryLiteral, octalLiteral
-    fn radix_literal(&mut self, node: &Cst, rule: Rule) -> R<Node> {
+    fn radix_literal(&mut self, node: Cst, rule: Rule) -> R<Node> {
         let radix = match rule {
             Rule::hexLiteral => 16,
             Rule::binaryLiteral => 2,
@@ -2172,7 +2173,7 @@ impl Actions<'_> {
         Ok(Node::Expr(Expr::Literal(Rc::new(new_literal(LiteralValue::Int { value, radix }, span(node))))))
     }
 
-    fn dozenal_literal(&mut self, node: &Cst) -> R<Node> {
+    fn dozenal_literal(&mut self, node: Cst) -> R<Node> {
         let text = self.source_string(node);
         let mut value = BigInt::zero();
         for c in text[2..].chars() {
@@ -2187,7 +2188,7 @@ impl Actions<'_> {
         Ok(Node::Expr(Expr::Literal(Rc::new(new_literal(LiteralValue::Int { value, radix: 12 }, span(node))))))
     }
 
-    fn float_literal(&mut self, node: &Cst) -> R<Node> {
+    fn float_literal(&mut self, node: Cst) -> R<Node> {
         let text = self.source_string(node);
         // Its f32, where rounding the f64 it is read as would land on another
         // (decimal_f32)
@@ -2196,9 +2197,9 @@ impl Actions<'_> {
         Ok(Node::Expr(Expr::Literal(Rc::new(new_literal(LiteralValue::Float { value, f32 }, span(node))))))
     }
 
-    fn utf8_string(&mut self, node: &Cst) -> R<Node> {
+    fn utf8_string(&mut self, node: Cst) -> R<Node> {
         let mut pieces = Vec::new();
-        for c in &node.children[1].children {
+        for c in node.child(1).children() {
             pieces.push(self.piece(c)?);
         }
         Ok(Node::Expr(string_literal(pieces_to_bytes(pieces), span(node))))
@@ -2207,9 +2208,9 @@ impl Actions<'_> {
     // 'a' is the int 97, and 'ok' the tuple (111, 107): a codepoint for each
     // character or escape, never a byte of its UTF-8 encoding. One codepoint is
     // the value itself, as a parenthesised value is.
-    fn codepoint_literal(&mut self, node: &Cst) -> R<Node> {
+    fn codepoint_literal(&mut self, node: Cst) -> R<Node> {
         let mut parts = Vec::new();
-        for c in &node.children[1].children {
+        for c in node.child(1).children() {
             let value = match self.piece(c)? {
                 Piece::Text(text) => text.chars().next().map_or(0, |c| c as u32),
                 Piece::Byte(byte) => byte as u32,
@@ -2244,32 +2245,32 @@ impl Actions<'_> {
     }
 
     // The text between the quotes of x"..." or b"...", without its whitespace
-    fn packed(&self, chars: &Cst) -> Vec<u16> {
+    fn packed(&self, chars: Cst) -> Vec<u16> {
         self.source[chars.start..chars.end].iter().copied().filter(|u| !is_space(*u)).collect()
     }
 
-    fn hex_string(&mut self, node: &Cst) -> R<Node> {
-        let hex = self.packed(&node.children[1]);
+    fn hex_string(&mut self, node: Cst) -> R<Node> {
+        let hex = self.packed(node.child(1));
         let bytes = hex_to_bytes(&hex);
         Ok(Node::Expr(string_literal(bytes, span(node))))
     }
 
-    fn base64_string(&mut self, node: &Cst) -> R<Node> {
-        let b64 = self.packed(&node.children[1]);
+    fn base64_string(&mut self, node: Cst) -> R<Node> {
+        let b64 = self.packed(node.child(1));
         // Decode base64 to bytes
         let bytes = atob(&b64)?;
         Ok(Node::Expr(string_literal(bytes, span(node))))
     }
 
     // \xHH is the byte HH in a string, and the codepoint HH in single quotes.
-    fn escape_seq_hex(&mut self, node: &Cst) -> R<Node> {
-        let digits = format!("{}{}", self.source_string(&node.children[2]), self.source_string(&node.children[3]));
+    fn escape_seq_hex(&mut self, node: Cst) -> R<Node> {
+        let digits = format!("{}{}", self.source_string(node.child(2)), self.source_string(node.child(3)));
         Ok(Node::Byte(u8::from_str_radix(&digits, 16).unwrap_or(0)))
     }
 
     // \u{H..} is a character by its codepoint: in a string, its UTF-8 bytes.
-    fn escape_seq_unicode(&mut self, node: &Cst) -> R<Node> {
-        let hex = self.source_string(&node.children[3]);
+    fn escape_seq_unicode(&mut self, node: Cst) -> R<Node> {
+        let hex = self.source_string(node.child(3));
         let significant = hex.trim_start_matches('0');
         // /^0*[0-9a-fA-F]{1,6}$/.test(hex) ? parseInt(hex, 16) : Infinity
         let value = if significant.len() <= 6 { u32::from_str_radix(significant, 16).ok().or(Some(0)) } else { None };

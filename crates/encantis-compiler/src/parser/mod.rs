@@ -1,10 +1,18 @@
 //! The parser: the port of `packages/compiler/parser.ts`, with the grammar
-//! (`encantis-grammar.ohm`, here `grammar.rs` run by `ohm.rs`) and the
-//! semantic actions (`encantis-actions.ts`, here `actions.rs`).
+//! (`encantis-grammar.ohm`, here `grammar.rs`) and the semantic actions
+//! (`encantis-actions.ts`, here `actions.rs`).
+//!
+//! The grammar is run by two matchers. `ohm.rs` is the port of Ohm's, and
+//! says what a syntax error says. `fast.rs` matches a text that parses, some
+//! fifty times faster, into the tree the actions read; it is tried first, and
+//! `ohm.rs` only where it gives nothing. `examples/parse_bench.rs` times the
+//! parser alone, and `crates/tools/parser-oracle.ts` compares its results
+//! with the TypeScript parser's.
 //!
 //! Offsets are UTF-16 code unit offsets into the source, as in TypeScript.
 
 mod actions;
+mod fast;
 pub mod grammar;
 pub mod ohm;
 mod regex;
@@ -47,6 +55,10 @@ impl ParseResult {
 }
 
 fn units(s: &str) -> Vec<u16> {
+    // Nearly every source is ASCII, where a code unit is a byte.
+    if s.is_ascii() {
+        return s.bytes().map(u16::from).collect();
+    }
     s.encode_utf16().collect()
 }
 
@@ -73,6 +85,11 @@ fn is(source: &[u16], at: usize, c: u8) -> bool {
 ///
 /// Returns the module (if successful) and any errors.
 pub fn parse(source: &str, options: &ParseOptions) -> ParseResult {
+    parse_with(source, options, true)
+}
+
+// `fast` is whether fast.rs is tried before ohm.rs: the result is the same.
+fn parse_with(source: &str, options: &ParseOptions, fast: bool) -> ParseResult {
     let mut source = units(source);
 
     // Blank out shebang line to preserve byte offsets
@@ -102,14 +119,29 @@ pub fn parse(source: &str, options: &ParseOptions) -> ParseResult {
         });
     };
 
-    let cst = match ohm::match_input(source, start) {
-        Ok(cst) => cst,
-        // Extract error information from the failed match
-        Err(failure) => return ParseResult::failed(extract_error(&failure, source)),
+    // A text that parses is matched by fast.rs, which gives the tree Ohm's
+    // matcher gives and nothing where that one fails: what a syntax error
+    // says is Ohm's own two passes (ohm.rs). An error of the actions
+    // themselves names the nodes it was met under, and fast.rs leaves some
+    // out of its tree, so that one is found again in the tree of ohm.rs.
+    let ast = match fast.then(|| fast::match_input(source, start)).flatten() {
+        Some(mut tree) => match actions::to_ast(source, &mut tree) {
+            Err(Thrown::Error(_)) => None,
+            ast => Some(ast),
+        },
+        None => None,
+    };
+    let ast = match ast {
+        Some(ast) => ast,
+        None => match ohm::match_input(source, start) {
+            // Parse successful - convert to AST
+            Ok(cst) => actions::to_ast(source, &mut fast::Tree::from_cst(&cst)),
+            // Extract error information from the failed match
+            Err(failure) => return ParseResult::failed(extract_error(&failure, source)),
+        },
     };
 
-    // Parse successful - convert to AST
-    match actions::to_ast(source, &cst) {
+    match ast {
         Ok(Node::Module(module)) => ParseResult { module: Some(*module), node: None, errors: Vec::new() },
         Ok(node) => ParseResult { module: None, node: Some(node), errors: Vec::new() },
         // A literal the grammar accepts but the language does not ('').
@@ -550,4 +582,53 @@ fn unsupported_function_syntax(source: &[u16], pos: usize, expected: &str) -> Op
         return Some(EXPORT_IN_BODY);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast_json::{module_to_json, node_to_json};
+    use std::path::Path;
+
+    fn sources(dir: &Path, into: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                sources(&path, into);
+            } else if path.extension().is_some_and(|e| e == "ents") {
+                into.extend(std::fs::read_to_string(&path));
+            }
+        }
+    }
+
+    fn same(source: &str, options: &ParseOptions) {
+        let (fast, slow) = (parse_with(source, options, true), parse_with(source, options, false));
+        assert_eq!(fast.errors, slow.errors, "{source}");
+        assert_eq!(fast.module.as_ref().map(module_to_json), slow.module.as_ref().map(module_to_json), "{source}");
+        assert_eq!(fast.node.as_ref().map(node_to_json), slow.node.as_ref().map(node_to_json), "{source}");
+    }
+
+    // fast.rs and ohm.rs give the actions the same to read: every example,
+    // whole and cut short where it stops parsing, is the same module or the
+    // same error either way.
+    #[test]
+    fn both_matchers_give_the_same() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut all = Vec::new();
+        sources(&root.join("examples"), &mut all);
+        sources(&root.join("lib"), &mut all);
+        assert!(!all.is_empty());
+        let options = ParseOptions::default();
+        for source in &all {
+            same(source, &options);
+            let cut = source.char_indices().map(|(i, _)| i).nth(source.chars().count() * 2 / 3).unwrap_or(0);
+            same(&source[..cut], &options);
+        }
+        // From other rules, where the root is a rule fast.rs leaves out of
+        // its tree, or one whose node it does not build the inside of
+        for (rule, source) in [("Expr", " 1 + 2 * f(x)[3].y "), ("Statement", "let a = 1 "), ("Type", "*mut [4]u8"), ("keyword", "if"), ("ident", "abc"), ("OrExpr_or", "a || b"), ("hexByte", "ab")] {
+            same(source, &ParseOptions { file_path: None, start_rule: Some(rule.to_string()) });
+        }
+    }
 }
