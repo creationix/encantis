@@ -1,7 +1,10 @@
 //! Compares the Rust checker with what the TypeScript compiler said, as
 //! `bun crates/tools/oracle.ts` wrote it to target/oracle.
 //!
-//!   cargo run --release --example oracle_diff -- [spec|files|extra] [-v] [filter]
+//!   cargo run --release --example oracle_diff -- [spec|files|extra|wat|filewat] [-v] [filter]
+//!
+//! `wat` and `filewat` compare the generated WAT instead (of the spec's
+//! modules; of the files, built plain and with their tests).
 //!
 //! A case is the same when its errors are: offsets, messages and notes, in
 //! order. A panic (a part not ported yet) is counted by its message.
@@ -60,6 +63,48 @@ fn check_source(content: &str) -> Value {
     errors_json(&result.errors)
 }
 
+/// The WAT of one module given as text, as `watOfSource` of test-utils.ts
+fn wat_of_source(content: &str) -> Value {
+    let parsed = parse(content, &ParseOptions::default());
+    let module = Rc::new(parsed.module.expect("parses"));
+    let options = TypecheckOptions { include_tests: Some(false), ..Default::default() };
+    let result = checker::typecheck(&module, Some(&options));
+    if !result.errors.is_empty() {
+        return json!({ "errors": errors_json(&result.errors) });
+    }
+    match encantis_compiler::codegen::module_to_wat(&module, &result) {
+        Ok(wat) => json!(wat),
+        Err(e) => json!({ "error": format!("{e:?}") }),
+    }
+}
+
+fn wat_of_program(repo: &str, file: &str, include_tests: bool) -> Value {
+    let abs = if file.starts_with('/') { file.to_string() } else { format!("{repo}/{file}") };
+    let read = |path: &str| std::fs::read_to_string(path).ok();
+    let load = loader::load_module(&abs, LoadOptions { include_tests }, &read);
+    let modules = encantis_compiler::codegen::checker_modules(&load.modules);
+    let options = TypecheckOptions { include_tests: Some(include_tests), ..Default::default() };
+    let result = checker::typecheck_program(&modules, &abs, Some(&options));
+    let wat = if include_tests {
+        encantis_compiler::codegen::program_to_wat_with_tests(&load.modules, &result.results, &abs, None).map(|t| t.wat)
+    } else {
+        encantis_compiler::codegen::program_to_wat(&load.modules, &result.results, &abs, None)
+    };
+    match wat {
+        Ok(wat) => json!(wat),
+        Err(e) => json!({ "error": format!("{e:?}") }),
+    }
+}
+
+/// WAT as it is compared: the TypeScript writes an empty `(else)`, which the
+/// port leaves out.
+fn normal(wat: &Value) -> Value {
+    let Some(text) = wat.as_str() else { return wat.clone() };
+    let mut words: Vec<&str> = text.split_whitespace().collect();
+    words.retain(|w| !w.is_empty());
+    json!(words.join(" ").replace(" (else )", "").replace(" (else)", ""))
+}
+
 fn check_program(repo: &str, file: &str, include_tests: bool) -> Value {
     let abs = if file.starts_with('/') { file.to_string() } else { format!("{repo}/{file}") };
     let read = |path: &str| std::fs::read_to_string(path).ok();
@@ -116,7 +161,40 @@ fn run() {
             *panics.entry(text).or_default() += 1;
         }
     };
-    if mode == "spec" {
+    if mode == "wat" {
+        let text = std::fs::read_to_string("target/oracle/spec.json").expect("run bun crates/tools/oracle.ts first");
+        let cases: Vec<Value> = serde_json::from_str(&text).unwrap();
+        for case in &cases {
+            let name = format!("{}:{}", case["file"].as_str().unwrap(), case["line"]);
+            if filter.is_some_and(|f| !name.contains(f)) {
+                continue;
+            }
+            let mut sources = vec![(name.clone(), case)];
+            for twin in case["expectations"].as_array().unwrap() {
+                sources.push((format!("{name} twin"), twin));
+            }
+            for (name, source) in sources {
+                let Some(want) = source.get("ts").and_then(|t| t.get("wat")) else { continue };
+                let content = source["content"].as_str().unwrap();
+                let got = catch_unwind(AssertUnwindSafe(|| normal(&wat_of_source(content)))).map_err(panic_text);
+                report(&name, &normal(want), got);
+            }
+        }
+    } else if mode == "filewat" {
+        let text = std::fs::read_to_string("target/oracle/files.json").expect("run bun crates/tools/oracle.ts first");
+        let files: Vec<Value> = serde_json::from_str(&text).unwrap();
+        for file in &files {
+            let name = file["file"].as_str().unwrap();
+            if filter.is_some_and(|f| !name.contains(f)) {
+                continue;
+            }
+            for (key, include_tests) in [("plain", false), ("tests", true)] {
+                let Some(want) = file[key].get("wat") else { continue };
+                let got = catch_unwind(AssertUnwindSafe(|| normal(&wat_of_program(&repo, name, include_tests)))).map_err(panic_text);
+                report(&format!("{name} ({key})"), &normal(want), got);
+            }
+        }
+    } else if mode == "spec" {
         let text = std::fs::read_to_string("target/oracle/spec.json").expect("run bun crates/tools/oracle.ts first");
         let cases: Vec<Value> = serde_json::from_str(&text).unwrap();
         for case in &cases {
