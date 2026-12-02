@@ -18,20 +18,26 @@ fn main() {
         eprintln!("WAT error: {e}");
         std::process::exit(1);
     });
-    let mut written = unoptimized.clone();
-    let mut optimized = "-".to_string();
-    #[cfg(feature = "opt")]
-    if let Some(flag) = flags.first() {
-        use encantis_cli::opt::{optimize_wasm, OptimizeMode};
-        let mode = if flag == "--release" { OptimizeMode::Release } else { OptimizeMode::Optimize };
-        written = optimize_wasm(&unoptimized, mode).unwrap_or_else(|e| {
-            eprintln!("Error: {e}");
-            std::process::exit(1);
-        });
-        optimized = written.len().to_string();
-    }
-    #[cfg(not(feature = "opt"))]
-    let _ = flags;
+    let (written, optimized) = optimize(&unoptimized, flags.first().map(String::as_str));
     std::fs::write(output, &written).unwrap();
     println!("{} {optimized} {} {}", unoptimized.len(), gzip_size(&written), brotli_size(&written));
+}
+
+/// The module to write, and its size where it was optimized
+#[cfg(feature = "opt")]
+fn optimize(unoptimized: &[u8], flag: Option<&str>) -> (Vec<u8>, String) {
+    use encantis_cli::opt::{optimize_wasm, OptimizeMode};
+    let Some(flag) = flag else { return (unoptimized.to_vec(), "-".to_string()) };
+    let mode = if flag == "--release" { OptimizeMode::Release } else { OptimizeMode::Optimize };
+    let written = optimize_wasm(unoptimized, mode).unwrap_or_else(|e| {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    });
+    let size = written.len().to_string();
+    (written, size)
+}
+
+#[cfg(not(feature = "opt"))]
+fn optimize(unoptimized: &[u8], _flag: Option<&str>) -> (Vec<u8>, String) {
+    (unoptimized.to_vec(), "-".to_string())
 }

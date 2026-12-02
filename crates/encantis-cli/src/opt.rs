@@ -104,6 +104,11 @@ fn read(dir: &Path, wasm: &[u8], what: &str) -> Result<Module, OptimizeError> {
     reader.set_debug_info(false);
     reader.set_dwarf(false);
     reader.read_binary(&path, &mut module, None).map_err(failed)?;
+    // binaryen's C API, which TypeScript drives, does not keep the order
+    // the module's types came in (as wasm-opt without --preserve-type-order):
+    // with this the bytes are those of the TypeScript command given the same
+    // binaryen.
+    module.clear_type_indices();
     if !wasm_opt::base::validate_wasm(&mut module) {
         return Err(OptimizeError(format!("{what} does not validate in binaryen (its report is above)")));
     }
