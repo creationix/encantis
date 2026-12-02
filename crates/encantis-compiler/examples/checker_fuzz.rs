@@ -10,7 +10,9 @@
 //!   { id, files, entry, ts: { plain, tests }, ms }                 a program, `typecheckProgram` without and with tests
 //!
 //! A case is the same when its errors are (offsets, messages and notes, in
-//! order) and, where TypeScript dumped its tables, the tables are. A panic of
+//! order), also those of the other checks TypeScript made of it (`again`,
+//! `plain`, `wide`: see crates/tools/README.md), and, where TypeScript dumped
+//! its tables, the tables are, or their hashes. A panic of
 //! the Rust checker is a difference unless TypeScript threw too. The
 //! differences are grouped by the first message only one side has, with the
 //! names in it left out.
@@ -359,13 +361,30 @@ fn only_tables_of(ts: &Value, rust: &mut Value) {
         if let (Some(Value::Object(x)), Some(Value::Object(y))) = (ts.get(key).and_then(|p| p.get("dump")), rust.get_mut(key).and_then(|p| p.get_mut("dump"))) {
             for (path, d) in y.iter_mut() {
                 if let (Some(Value::Object(want)), Value::Object(got)) = (x.get(path), d) {
-                    got.retain(|k, _| want.contains_key(k));
+                    as_written(want, got);
                 }
             }
         }
     }
     if let (Some(Value::Object(want)), Some(Value::Object(got))) = (ts.get("dump"), rust.get_mut("dump")) {
-        got.retain(|k, _| want.contains_key(k));
+        as_written(want, got);
+    }
+}
+
+/// A dump of Rust's as TypeScript's is written: its tables only, and a hash
+/// of a table's lines where TypeScript wrote one (`hash` of checker-fuzz.ts:
+/// FNV-1a over UTF-16 code units)
+fn as_written(want: &Map<String, Value>, got: &mut Map<String, Value>) {
+    got.retain(|k, _| want.contains_key(k));
+    for (k, v) in got.iter_mut() {
+        if let (Some(Value::String(_)), Value::Array(lines)) = (want.get(k), &*v) {
+            let text = lines.iter().map(|l| l.as_str().unwrap_or("")).collect::<Vec<_>>().join("\n");
+            let mut h: u32 = 2166136261;
+            for unit in text.encode_utf16() {
+                h = (h ^ unit as u32).wrapping_mul(16777619);
+            }
+            *v = Value::String(format!("h:{h:x}:{}", lines.len()));
+        }
     }
 }
 
@@ -422,7 +441,11 @@ fn run() {
         if line.is_empty() {
             continue;
         }
-        let case: Value = serde_json::from_str(&line).unwrap();
+        // a file cut short (a full disk) ends in half a line
+        let Ok(case) = serde_json::from_str::<Value>(&line) else {
+            println!("not a case: a line of {} bytes", line.len());
+            continue;
+        };
         let id = case["id"].as_str().unwrap().to_string();
         if only.as_ref().is_some_and(|o| !id.contains(o.as_str())) {
             continue;

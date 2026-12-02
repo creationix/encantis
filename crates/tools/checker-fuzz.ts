@@ -3,7 +3,7 @@
 // (crates/encantis-compiler/examples/checker_fuzz.rs).
 //
 //   bun crates/tools/checker-fuzz.ts <out.jsonl> [--stage modules|programs|all] [--per N] [--seed N]
-//       [--extra <dir>] [--no-dump] [--no-mutants] [--splice] [--many] [--only <part of a name>]
+//       [--extra <dir>] [--no-dump] [--full-dump] [--no-mutants] [--splice] [--many] [--only <part of a name>]
 //
 // The corpus of `modules` is every source that parses as a module: the spec
 // blocks (those with expected errors too) and their twins, the .ents files of
@@ -19,7 +19,9 @@
 // ones each run (--seed).
 //
 // A module case is checked with `typecheck(module, { source })`; where it
-// has no errors, some of the result's tables are written too (`dump`).
+// has no errors, or is small, the result's tables are written too (`dump`):
+// a hash of each, or with --full-dump its lines, to see what differs in the
+// cases `--only` names (a source's mutants are the same ones each run).
 // The corpus of `programs` is every .ents file that imports source files,
 // with the files it loads, and the programs the unit tests write (see
 // testPrograms): a case mutates one of the files, and is checked with
@@ -45,6 +47,7 @@ const extra = value('--extra') ? resolve(value('--extra') as string) : null
 const only = value('--only')
 const withDump = !flag('--no-dump')
 const withMutants = !flag('--no-mutants')
+const fullDump = flag('--full-dump')
 // --splice: a mutation may also take a declaration or a statement of another
 // source. --many: three to seven mutations at a time, not one to three.
 const splice = flag('--splice')
@@ -590,6 +593,9 @@ function dumpOf(module: AST.Module, r: TypeCheckResult): Record<string, unknown>
   byNode('leftOut', has(r.leftOut as never))
   byNode('nested', has(r.nested))
   byNode('nestedCalls', has(r.nestedCalls))
+  // A table is written as a hash of its lines and their number, unless
+  // --full-dump asks for the lines: the cases of a run are many
+  if (!fullDump) for (const [k, v] of Object.entries(d)) if (Array.isArray(v) && k !== 'warnings') d[k] = `h:${hash((v as string[]).join('\n')).toString(16)}:${v.length}`
   return d
 }
 

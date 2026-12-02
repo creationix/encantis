@@ -47,16 +47,31 @@ bun crates/tools/checker-fuzz.ts target/fuzz/p.jsonl --stage programs [--per 12]
 cargo run --release --example checker_fuzz -p encantis-compiler -- target/fuzz/p.jsonl
 ```
 
-The corpus of `modules`: the spec blocks (those with expected errors too), the `.ents` files of `examples/`, `lib/` and the fixtures, those of `--extra <dir>`, and the sources written in the compiler's unit tests (`packages/compiler/*.test.ts`: every string or template literal that parses as a module and declares something). A module is checked with `typecheck(module, { source })`; a program with `typecheckProgram`, without and with its tests, from files held in memory.
+More mutations: `--splice` lets a mutant take a declaration or a statement of another source of the corpus, and `--many` makes three to seven changes at a time where the default is one to three.
 
-A case is the same when its errors are and, for a module without errors, when the tables `dump_of` writes are: `types`, `symbols`, `references`, `symbolRefs`, `symbolDefOffsets`, `fieldNames`, `funcNames`, `instances`, `externs`, `varFrames`, `patternEnums`, `unseen`, the warnings, and by node `exprTypes`, `coercions`, `calls`, `fieldOrder`, `unproven`, `addressed`, `fills`, `variants`, `payloads`, `nested`, `nestedCalls`. A panic of the Rust checker is a difference unless TypeScript threw on the case too.
+The corpus of `modules`: the spec blocks (those with expected errors too), the `.ents` files of `examples/`, `lib/` and the fixtures, those of `--extra <dir>`, and the sources written in the compiler's unit tests (`packages/compiler/*.test.ts`: every string or template literal that parses as a module and declares something, a template's `${NAME}` read from the file's string constants). The corpus of `programs`: every one of those files that imports source files, with the files it loads, and the programs the unit tests write (within one test, each `'name.ents'` followed by a literal or a string constant is a file; each file that imports another is an entry). A program's files are held in memory, under `/v` or `/t`.
 
-`checker_fuzz` prints the differences grouped by the first message only one side has (names and numbers left out), most frequent first, with one case of each, and writes the cases that differ, with what Rust said, to `<cases>.diff.jsonl`. More:
+What is compared:
+
+- a module: the errors of `typecheck(module, { source })` (offset, message, notes, in order); of the same tree checked a second time (`again`); of a fresh parse checked without tests and without its text, as `encantis compile` does (`plain`); and with `defaultInt: 'i64', defaultFloat: 'f32'`, the errors and the `types` table (`wide`).
+- a program: its load errors and the errors of `typecheckProgram`, without and with tests.
+- the tables of the result (`dump_of` in `checker_fuzz.rs`, `dumpOf` in `checker-fuzz.ts`), for a module without errors or shorter than 3000 characters (the editor reads the tables of a source with errors too), and for each module of a program without errors and under 40000 characters: `partial`, the warnings, `types`, `symbols`, `references`, `symbolRefs`, `symbolDefOffsets`, `fieldNames`, `funcNames`, `funcSyms`, `refusedOwn`, `instances` (name, label, arguments, who asked, what it asks for), `externs`, `literals`, `applications`, `calledFromInstances`, `instanceHidden`, `takenOver`, `varFrames`, `patternEnums`, `unseen`, and by node (where it is and its kind) `exprTypes`, `coercions`, `constants`, `calls`, `fieldOrder`, `unproven`, `addressed`, `fills`, `variants`, `payloads`, `leftOut`, `nested`, `nestedCalls`. A table is written as a hash of its lines; `--full-dump` writes the lines, to see what differs.
+
+A panic of the Rust checker is a difference unless TypeScript threw on the case too.
+
+`checker_fuzz` prints the differences grouped by the first message only one side has (names and numbers left out) or the first table that differs, most frequent first, with one case of each, and writes the cases that differ, with what Rust said, to `<cases>.diff.jsonl`. To look at one:
 
 ```bash
-checker_fuzz <cases.jsonl> -v --only <part of an id>     # the two results of the cases whose id has the part
-checker_fuzz --check <file.ents> [--dump]                # what Rust says of one file, as one module
+# the two results of the cases whose id has the part
+checker_fuzz <cases.jsonl> -v --only <part of an id>
+# a source's mutants are the same ones each run: write them again with the lines of their tables
+bun crates/tools/checker-fuzz.ts target/fuzz/one.jsonl --stage modules --only <source name> --full-dump [the same --seed, --splice, --many]
+checker_fuzz target/fuzz/one.jsonl -v --only <id>
+# what Rust says of one file, as one module
+checker_fuzz --check <file.ents> [--dump]
 ```
+
+A run of 40000 module cases takes about 25 minutes to write (most of it parsing mutants that do not parse) and 5 to compare, and its file is about 100 MB.
 
 It runs on a thread with a large stack. Where it dies all the same, `<cases>.diff.jsonl.at` names the case it died on. A case on which Rust takes more than ten times as long as TypeScript, and more than half a second, is printed as `SLOW`.
 
