@@ -9,7 +9,7 @@
 //! `identSpan`, and the bytes of a string as its text where they are UTF-8
 //! and as `x"hex"` where they are not.
 
-use std::collections::HashMap;
+use crate::hash::HashMap;
 
 use serde_json::{Map, Value};
 
@@ -125,7 +125,7 @@ impl Obj<'_> {
 
 impl Json {
     fn new(spans: bool) -> Json {
-        Json { spans, uses: HashMap::new(), defs: HashMap::new() }
+        Json { spans, uses: HashMap::default(), defs: HashMap::default() }
     }
 
     /// Whether a `mut` literal at `span` has its `dataId` before its `mut`:

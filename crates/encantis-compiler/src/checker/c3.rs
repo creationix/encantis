@@ -3,10 +3,10 @@
 #![allow(dead_code, unused_variables, unused_imports, clippy::too_many_arguments)]
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
-use indexmap::{IndexMap, IndexSet};
+use crate::hash::{IndexMap, IndexSet};
 use num_bigint::BigInt;
 
 use super::free::*;
@@ -874,7 +874,7 @@ impl CheckContext {
                 }
             }
         }
-        let mut count = SizeCount { ctx: self, span, clean, memo, uses, signature_return, exits_known: HashMap::new(), site: span.start };
+        let mut count = SizeCount { ctx: self, span, clean, memo, uses, signature_return, exits_known: HashMap::default(), site: span.start };
         match body {
             StmtsOrExpr::Stmts(stmts) => count.statements(stmts, 1.0),
             StmtsOrExpr::Expr(expr) => count.value(expr, 1.0, false),
@@ -3217,7 +3217,7 @@ impl CheckContext {
         let first = params.iter().find(|p| !p.comptime)?.clone();
         let Type::Pointer(first_pointer) = &first.ty else { return None };
         let type_params: Vec<Str> = params.iter().filter(|p| is_inferable(p)).filter_map(|p| p.ident.clone()).collect();
-        let mut bound: IndexMap<Str, Ty> = IndexMap::new();
+        let mut bound: IndexMap<Str, Ty> = IndexMap::default();
         if args.len() + 1 == params.len() {
             // The type arguments are written, after the receiver.
             for (i, p) in params.iter().filter(|p| !Rc::ptr_eq(p, &first)).enumerate() {

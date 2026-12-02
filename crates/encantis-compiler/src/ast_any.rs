@@ -19,7 +19,7 @@
 //! (`MemberExpr.member`, key `"member"`), a part of a match pattern.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use crate::hash::HashSet;
 use std::rc::Rc;
 
 use crate::ast::*;
@@ -1399,7 +1399,7 @@ mod tests {
             "n" => Some(ExprOrType::Expr(eight.clone())),
             _ => None,
         };
-        let mut put = HashSet::new();
+        let mut put = HashSet::default();
         let copy = clone_func_decl(&decl, 1000, &mut subst, Some(&mut put));
 
         // a: *T is a: **Inner, the node new and at T's place, its parts shared

@@ -1899,7 +1899,7 @@ pub(crate) fn global_names(name: &str, ty: &Ty, ctx: &mut CodegenContext, wat_na
 /// `symbols`, `name_map` and `into` are the tables as they are borrowed by
 /// the caller (`check.symbols.borrow()`, `globals.borrow_mut()`).
 pub(crate) fn claim_globals(module: &ast::Module, symbols: &IndexMap<Str, Sym>, name_map: &IndexMap<String, String>, into: &mut IndexMap<String, Vec<String>>) {
-    let mut claimed: HashSet<String> = HashSet::new();
+    let mut claimed: HashSet<String> = HashSet::default();
     let mut claim = |name: &str| {
         let Some(sym) = symbols.get(name) else { return };
         let Symbol::Global { ty, .. } = &**sym else { return };

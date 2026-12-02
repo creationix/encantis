@@ -3,10 +3,10 @@
 #![allow(dead_code, unused_variables, unused_imports, clippy::too_many_arguments)]
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use crate::hash::HashSet;
 use std::rc::Rc;
 
-use indexmap::{IndexMap, IndexSet};
+use crate::hash::{IndexMap, IndexSet};
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
 
@@ -223,7 +223,7 @@ impl CheckContext {
     // checker.ts:10462
     pub(crate) fn comptime_param_problem(&mut self, p: &P<Field>, others: &[P<Field>]) -> Option<String> {
         let name = ident_of(&p.ident);
-        if self.names_func_type(&p.ty, &mut IndexSet::new()) {
+        if self.names_func_type(&p.ty, &mut IndexSet::default()) {
             if starts_upper(&name) {
                 return Some(format!(
                     "a comptime function parameter's name starts with a lower-case letter: write 'comptime {}: {}'",
@@ -233,7 +233,7 @@ impl CheckContext {
             }
             return None;
         }
-        if !self.names_integer_type(&p.ty, &mut IndexSet::new()) {
+        if !self.names_integer_type(&p.ty, &mut IndexSet::default()) {
             return Some(format!(
                 "comptime parameter '{name}' is {}: a comptime parameter is a type (comptime T: type), an integer (comptime n: u32) or a function (comptime f: (T) -> T)",
                 type_text(&p.ty)
@@ -277,7 +277,7 @@ impl CheckContext {
         if let Some(unnamed) = unnamed {
             reject!(unnamed.span.start, "a generic function's parameters need names".to_string());
         }
-        let mut type_params: IndexSet<Str> = IndexSet::new();
+        let mut type_params: IndexSet<Str> = IndexSet::default();
         for p in &params {
             if !has_ident(&p.ident) {
                 continue;
@@ -428,7 +428,7 @@ impl CheckContext {
         if is_type_param(p) {
             return if starts_upper(p.ident.as_deref().unwrap_or("")) { Some("type") } else { None };
         }
-        if p.comptime && has_ident(&p.ident) && self.names_integer_type(&p.ty, &mut IndexSet::new()) {
+        if p.comptime && has_ident(&p.ident) && self.names_integer_type(&p.ty, &mut IndexSet::default()) {
             Some("value")
         } else {
             None
@@ -488,7 +488,7 @@ impl CheckContext {
                 );
                 continue;
             }
-            let mut names: IndexSet<Str> = IndexSet::new();
+            let mut names: IndexSet<Str> = IndexSet::default();
             for p in &decl.params {
                 let name = ident_of(&p.ident);
                 if self.type_func_param_kind(p) == Some("value") {
@@ -868,7 +868,7 @@ impl CheckContext {
         if let Some(early) = early {
             return early;
         }
-        let mut bound: IndexMap<Str, Ty> = IndexMap::new();
+        let mut bound: IndexMap<Str, Ty> = IndexMap::default();
         for (i, p) in params.iter().enumerate() {
             let held = match &args[i] {
                 TypeFuncArg::Value(n) => comptime_int(n.clone(), false),
@@ -1114,7 +1114,7 @@ impl CheckContext {
         if !tf.valid.get() || applied.args.len() != tf.decl.params.len() {
             return None;
         }
-        let mut args: IndexMap<Str, ExprOrType> = IndexMap::new();
+        let mut args: IndexMap<Str, ExprOrType> = IndexMap::default();
         for (i, p) in tf.decl.params.iter().enumerate() {
             let arg = match &applied.args[i] {
                 TypeArg::Value(v) => ExprOrType::Expr(v.value.clone()),
@@ -1122,7 +1122,7 @@ impl CheckContext {
             };
             args.insert(ident_of(&p.ident), arg);
         }
-        let mut put: HashSet<NodeId> = HashSet::new();
+        let mut put: HashSet<NodeId> = HashSet::default();
         let body = clone_type(&tf.decl.body, 0, &mut |param: &str| args.get(param).cloned(), Some(&mut put));
         if tf.owner != self.id {
             let mut inner = Vec::new();
@@ -1224,7 +1224,7 @@ impl CheckContext {
         }
 
         // A number is held here as its int(N) type, beside the types.
-        let mut bound: IndexMap<Str, Ty> = IndexMap::new();
+        let mut bound: IndexMap<Str, Ty> = IndexMap::default();
         if explicit {
             for pair in &pairs {
                 if !is_inferable(&pair.param) {
@@ -1434,7 +1434,7 @@ impl CheckContext {
             arg: Expr,
             ty: Ty,
         }
-        let mut bound: IndexMap<Str, Ty> = IndexMap::new();
+        let mut bound: IndexMap<Str, Ty> = IndexMap::default();
         let mut untyped: Vec<Untyped> = Vec::new();
         let mut typed: Vec<P<Field>> = Vec::new();
         let mut arg_types: NodeMap<P<Field>, Ty> = NodeMap::new();
@@ -2201,11 +2201,11 @@ impl CheckContext {
             owner,
             site,
             used_site: Cell::new(false),
-            looked_up: RefCell::new(IndexMap::new()),
+            looked_up: RefCell::new(IndexMap::default()),
             requests: RefCell::new(Vec::new()),
             hidden: Rc::new(hidden_captures(&held)),
             asked_by: AskedBy::default(),
-            askers: RefCell::new(IndexSet::new()),
+            askers: RefCell::new(IndexSet::default()),
             placed_at: Cell::new(None),
         });
         match &requester {
@@ -2695,7 +2695,7 @@ impl CheckContext {
     // come from (N18): code later in a condition runs after the comparison.
     // checker.ts:11997
     pub(crate) fn with_narrowing<T>(&mut self, bounds: &IndexMap<Str, BigInt>, region: &AnyNode, check: impl FnOnce(&mut Self) -> T) -> T {
-        let mut types: IndexMap<Str, Ty> = IndexMap::new();
+        let mut types: IndexMap<Str, Ty> = IndexMap::default();
         for (name, bound) in bounds {
             let Some(sym) = self.lookup(name) else { continue };
             if !matches!(&*sym, Symbol::Local { .. } | Symbol::Param { .. } | Symbol::Return { .. }) {
@@ -2734,7 +2734,7 @@ impl CheckContext {
     // Upper bounds (exclusive) that hold for variables when cond is true (or false).
     // checker.ts:12020
     pub(crate) fn bounds_from(&mut self, cond: &Expr, truth: bool) -> IndexMap<Str, BigInt> {
-        let mut out: IndexMap<Str, BigInt> = IndexMap::new();
+        let mut out: IndexMap<Str, BigInt> = IndexMap::default();
         fn add(out: &mut IndexMap<Str, BigInt>, name: &Str, bound: BigInt) {
             match out.get(name) {
                 Some(prev) if bound >= *prev => {}
@@ -2819,7 +2819,7 @@ impl CheckContext {
     // Bounds that hold after each of these conditions was false.
     // checker.ts:12059
     pub(crate) fn bounds_after_all_false(&mut self, conds: &[Expr]) -> IndexMap<Str, BigInt> {
-        let mut out: IndexMap<Str, BigInt> = IndexMap::new();
+        let mut out: IndexMap<Str, BigInt> = IndexMap::default();
         for c in conds {
             for (k, v) in self.bounds_from(c, false) {
                 match out.get(&k) {
@@ -3078,9 +3078,9 @@ impl CheckContext {
         // is not one of the scope around it (a function of a test whose
         // parameter is named like a variable of the test, N36)
         let free = free_names_of(decl);
-        let mut used: IndexMap<u32, Var> = IndexMap::new();
-        let mut named: IndexMap<u32, Vec<Offset>> = IndexMap::new();
-        let mut written: IndexSet<u32> = IndexSet::new();
+        let mut used: IndexMap<u32, Var> = IndexMap::default();
+        let mut named: IndexMap<u32, Vec<Offset>> = IndexMap::default();
+        let mut written: IndexSet<u32> = IndexSet::default();
         let mut called: Vec<Rc<CaptureSets>> = Vec::new();
         for name in names.values.keys() {
             let Some(offsets) = free.get(name) else { continue };
@@ -3134,7 +3134,7 @@ impl CheckContext {
             chain.push(frame);
         }
         let hidden_order: Vec<Var> = chain.last().and_then(|outer| outer.instance.as_ref()).map(|inst| inst.hidden.captures.clone()).unwrap_or_default();
-        let mut hidden: IndexSet<u32> = IndexSet::new();
+        let mut hidden: IndexSet<u32> = IndexSet::default();
         let mut keyed: Vec<(Var, (f64, f64))> = Vec::with_capacity(used.len());
         for v in used.values() {
             let key = match self.var_by_id.get(&v.id) {
@@ -3745,7 +3745,7 @@ impl CheckContext {
     // checker.ts:12648
     pub(crate) fn field_names(&mut self) -> IndexMap<Offset, Vec<FieldName>> {
         let own: Str = self.file_path.clone().unwrap_or_else(|| Str::from(""));
-        let mut named: IndexMap<Offset, IndexMap<String, FieldName>> = IndexMap::new();
+        let mut named: IndexMap<Offset, IndexMap<String, FieldName>> = IndexMap::default();
         let mut add = |offset: Offset, at: &FieldPlace| {
             let place = offset % INSTANCE_STRIDE;
             let fields = named.entry(place).or_default();

@@ -8,7 +8,7 @@
 //! first, and the order of a module's `def_uses`.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
 use num_bigint::BigInt;
@@ -126,7 +126,7 @@ struct Actions<'a> {
 
 /// `semantics(matchResult).toAST()`
 pub(super) fn to_ast(source: &[u16], tree: &mut Tree) -> R<Node> {
-    let mut actions = Actions { source, current_defs: HashMap::new(), current_def_uses: Vec::new(), action_stack: Vec::new() };
+    let mut actions = Actions { source, current_defs: HashMap::default(), current_def_uses: Vec::new(), action_stack: Vec::new() };
     // Ohm gives the root node all of the input from where it starts: the
     // whitespace and comments after it too.
     tree.end_root_at(source.len());
@@ -946,7 +946,7 @@ impl Actions<'_> {
 
     fn module(&mut self, node: Cst) -> R<Node> {
         // Reset defs for this module parse
-        self.current_defs = HashMap::new();
+        self.current_defs = HashMap::default();
         self.current_def_uses = Vec::new();
         let mut decls = Vec::new();
         for d in node.child(0).children() {

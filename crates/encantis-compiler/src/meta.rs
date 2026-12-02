@@ -6,10 +6,10 @@
 //! `JSON.stringify(meta, bigintReplacer, 2)` writes of it.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
-use indexmap::{IndexMap, IndexSet};
+use crate::hash::{IndexMap, IndexSet};
 use serde_json::{json, Map, Value};
 
 use crate::ast::{
@@ -337,7 +337,7 @@ pub struct MetaOptions<'a> {
     pub check_result: Option<&'a TypeCheckResult>,
     // The sources of the program's other modules by path, for the notes of
     // its errors that are in them
-    pub sources: Option<&'a IndexMap<String, Rc<str>>>,
+    pub sources: Option<&'a indexmap::IndexMap<String, Rc<str>>>,
 }
 
 /// `Err`: what TypeScript's `buildMeta` throws, the message of a literal
@@ -439,7 +439,7 @@ struct MetaBuilder<'a> {
     line_map: LineMap,
     comments: Vec<Comment>,
     check_result: &'a TypeCheckResult,
-    sources: Option<&'a IndexMap<String, Rc<str>>>,
+    sources: Option<&'a indexmap::IndexMap<String, Rc<str>>>,
 }
 
 /// What `addHint` takes after the type: TypeScript's optional parameters
@@ -490,24 +490,24 @@ fn last_index_of(text: &str, needle: &str) -> Option<Offset> {
 }
 
 impl<'a> MetaBuilder<'a> {
-    fn new(module: &'a Rc<Module>, text: &'a str, line_map: LineMap, comments: Vec<Comment>, check_result: &'a TypeCheckResult, sources: Option<&'a IndexMap<String, Rc<str>>>) -> MetaBuilder<'a> {
+    fn new(module: &'a Rc<Module>, text: &'a str, line_map: LineMap, comments: Vec<Comment>, check_result: &'a TypeCheckResult, sources: Option<&'a indexmap::IndexMap<String, Rc<str>>>) -> MetaBuilder<'a> {
         MetaBuilder {
             type_registry: TypeRegistry::default(),
             symbols: Vec::new(),
-            symbol_index_by_name: HashMap::new(),
-            test_names: IndexMap::new(),
-            module_names: IndexSet::new(),
+            symbol_index_by_name: HashMap::default(),
+            test_names: IndexMap::default(),
+            module_names: IndexSet::default(),
             in_test: None,
-            symbol_index_by_def: HashMap::new(),
-            test_symbols: HashMap::new(),
-            hints: IndexMap::new(),
-            literal_map: IndexMap::new(),
+            symbol_index_by_def: HashMap::default(),
+            test_symbols: HashMap::default(),
+            hints: IndexMap::default(),
+            literal_map: IndexMap::default(),
             copies: None,
             shift: 0,
-            bodies: HashMap::new(),
-            hint_offsets: HashMap::new(),
+            bodies: HashMap::default(),
+            hint_offsets: HashMap::default(),
             within: None,
-            generic_symbols: HashMap::new(),
+            generic_symbols: HashMap::default(),
             module,
             text,
             source: Src::new(text),
@@ -874,7 +874,7 @@ impl<'a> MetaBuilder<'a> {
 
     fn collect_func_body(&mut self, decl: &P<FuncDecl>, _func_symbol_index: i64) {
         // Build set of return names to check for input/output aliasing
-        let mut return_names: IndexSet<Str> = IndexSet::new();
+        let mut return_names: IndexSet<Str> = IndexSet::default();
         let output: &[P<ast::Field>] = match &decl.signature.output {
             Type::Composite(output) => &output.fields,
             _ => &[],
@@ -1295,7 +1295,7 @@ impl<'a> MetaBuilder<'a> {
         self.symbols.push(symbol);
         if !local {
             if let Some(test) = self.in_test.clone() {
-                let own = self.test_names.entry(test.id).or_insert_with(|| (test.clone(), IndexMap::new()));
+                let own = self.test_names.entry(test.id).or_insert_with(|| (test.clone(), IndexMap::default()));
                 own.1.insert(known.to_string(), index);
                 if !self.module_names.contains(known) {
                     self.symbol_index_by_name.insert(known.to_string(), index);

@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use indexmap::{IndexMap, IndexSet};
+use crate::hash::{IndexMap, IndexSet};
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
@@ -691,7 +691,7 @@ impl CheckContext {
         };
         let test_scope = ScopeData::new(Some(&around));
         let prev_scope = std::mem::replace(&mut self.current_scope, test_scope.clone());
-        let prev_variables = self.variables.replace(IndexMap::new());
+        let prev_variables = self.variables.replace(IndexMap::default());
         // The test's function is named in the output by its place among the
         // module's tests, __test<n>, and what it declares under that name
         // (testIds, emitTestDecl)
@@ -753,16 +753,16 @@ impl CheckContext {
         // A test gives a name to one function or import: the test build names
         // each under the test (reference 12.6), and two would be one name. One
         // the module's names refused already (takenByAnother) takes none.
-        let mut named: IndexSet<Str> = IndexSet::new();
+        let mut named: IndexSet<Str> = IndexSet::default();
         // What took each of those names first, where it is an import: what a
         // refused second import of the name is told (below)
-        let mut first_imported: IndexMap<Str, Sym> = IndexMap::new();
+        let mut first_imported: IndexMap<Str, Sym> = IndexMap::default();
         for item in &decl.children {
             match item {
                 TestItem::Test(item) => {
                     let name = Str::from(self.group_shown(decl));
                     // The variables of a group, which its nested tests cannot use
-                    let mut vars: IndexSet<Str> = IndexSet::new();
+                    let mut vars: IndexSet<Str> = IndexSet::default();
                     for (name, sym) in test_scope.entries() {
                         if self.var_info.contains_key(&sym) {
                             vars.insert(name);
@@ -1203,7 +1203,7 @@ impl CheckContext {
 
     // checker.ts:4311
     pub(crate) fn check_func_body_in(&mut self, decl: &P<FuncDecl>, inst: Option<&Inst>, nested: bool) {
-        let prev_variables = self.variables.replace(IndexMap::new());
+        let prev_variables = self.variables.replace(IndexMap::default());
         // Create function scope with params and named returns
         let func_scope = ScopeData::new(Some(&self.current_scope));
 
@@ -2787,7 +2787,7 @@ impl CheckContext {
                     return recovery();
                 }
                 let u = unwrap(&inner);
-                let host = if u.kind() == "host" { Some(u.clone()) } else { self.host_declared(&t.ty, &mut IndexSet::new()) };
+                let host = if u.kind() == "host" { Some(u.clone()) } else { self.host_declared(&t.ty, &mut IndexSet::default()) };
                 if let Some(host) = host.as_deref().and_then(ResolvedType::as_host) {
                     return host_ref(&host.name, true);
                 }

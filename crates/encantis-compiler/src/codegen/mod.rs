@@ -188,13 +188,13 @@ mod g2;
 mod g3;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 use std::fmt;
 use std::ops::Deref;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
-use indexmap::{IndexMap, IndexSet};
+use crate::hash::{IndexMap, IndexSet};
 use num_bigint::BigInt;
 use regex::Regex;
 
@@ -234,7 +234,7 @@ pub type GlobalNames = Rc<RefCell<IndexMap<String, Vec<String>>>>;
 
 /// A new, empty name map
 pub fn new_name_map() -> NameMap {
-    Rc::new(RefCell::new(IndexMap::new()))
+    Rc::new(RefCell::new(IndexMap::default()))
 }
 
 /// What TypeScript passes as `checkResult`: a module's check result, with
@@ -257,7 +257,7 @@ pub struct ModuleCheck<'a> {
 impl<'a> ModuleCheck<'a> {
     /// A module compiled on its own
     pub fn new(result: &'a TypeCheckResult) -> ModuleCheck<'a> {
-        ModuleCheck::with_globals(result, Rc::new(RefCell::new(IndexMap::new())))
+        ModuleCheck::with_globals(result, Rc::new(RefCell::new(IndexMap::default())))
     }
 
     /// A module of a program, whose modules share `globals`
@@ -297,7 +297,7 @@ pub struct ProgramChecks<'a> {
 
 impl<'a> ProgramChecks<'a> {
     pub fn new(results: &'a IndexMap<Str, TypeCheckResult>) -> ProgramChecks<'a> {
-        let globals: GlobalNames = Rc::new(RefCell::new(IndexMap::new()));
+        let globals: GlobalNames = Rc::new(RefCell::new(IndexMap::default()));
         ProgramChecks {
             results: results.iter().map(|(path, result)| (path.clone(), ModuleCheck::with_globals(result, globals.clone()))).collect(),
             globals,
@@ -307,7 +307,7 @@ impl<'a> ProgramChecks<'a> {
 
     /// `new Map([['', checkResult]])`: a module compiled on its own
     pub fn single(check: &ModuleCheck<'a>) -> ProgramChecks<'a> {
-        let mut results = IndexMap::new();
+        let mut results = IndexMap::default();
         results.insert(Str::from(""), check.clone());
         ProgramChecks { results, globals: check.globals.clone(), without_tests: RefCell::new(None) }
     }
@@ -319,7 +319,7 @@ impl<'a> ProgramChecks<'a> {
 }
 
 /// The loader's modules as `checker::modules_without_tests` takes them
-pub fn checker_modules(modules: &IndexMap<String, LoadedModule>) -> IndexMap<Str, checker::LoadedModule> {
+pub fn checker_modules(modules: &indexmap::IndexMap<String, LoadedModule>) -> indexmap::IndexMap<Str, checker::LoadedModule> {
     modules.iter().map(|(path, loaded)| (Str::from(path.as_str()), checker::LoadedModule { module: loaded.module.clone(), source: Some(loaded.source.clone()) })).collect()
 }
 
@@ -470,8 +470,8 @@ pub fn create_context<'a>(check: &ModuleCheck<'a>, literal_refs: &LiteralRefs, n
         coercions: &result.coercions,
         constants: &result.constants,
         symbols: check.symbols.clone(),
-        locals: IndexMap::new(),
-        params: IndexMap::new(),
+        locals: IndexMap::default(),
+        params: IndexMap::default(),
         literal_refs: literal_refs.clone(),
         indent: 0,
         name_map: name_map.cloned().unwrap_or_else(new_name_map),
@@ -484,14 +484,14 @@ pub fn create_context<'a>(check: &ModuleCheck<'a>, literal_refs: &LiteralRefs, n
         field_order: &result.field_order,
         func_names: &result.func_names,
         scratch: Vec::new(),
-        claimed: HashMap::new(),
-        bindings: HashMap::new(),
-        declared: HashMap::new(),
+        claimed: HashMap::default(),
+        bindings: HashMap::default(),
+        declared: HashMap::default(),
         unproven: &result.unproven,
         addressed: &result.addressed,
         fills: &result.fills,
         nested_calls: &result.nested_calls,
-        capture_regs: HashMap::new(),
+        capture_regs: HashMap::default(),
         writes_back: String::new(),
         func_syms: &result.func_syms,
         func_at: check.func_at.clone(),
@@ -499,7 +499,7 @@ pub fn create_context<'a>(check: &ModuleCheck<'a>, literal_refs: &LiteralRefs, n
         variants: &result.variants,
         payloads: &result.payloads,
         pattern_variants: &result.pattern_variants,
-        pattern_locals: HashMap::new(),
+        pattern_locals: HashMap::default(),
         shallow: false,
         program_globals: check.globals.clone(),
     }
@@ -1530,7 +1530,7 @@ pub(crate) const MUL_HI_WAT: &str = "(func $__mul_hi (param $a i64) (param $b i6
 /// `modules`: the loader's, by path. `check_results`: the checker's
 /// (`ProgramCheckResult::results`). `options`: `None` for the defaults.
 pub fn program_to_wat(
-    modules: &IndexMap<String, LoadedModule>,
+    modules: &indexmap::IndexMap<String, LoadedModule>,
     check_results: &IndexMap<Str, TypeCheckResult>,
     entry_path: &str,
     options: Option<&mut ProgramOptions>,
@@ -1542,7 +1542,7 @@ pub fn program_to_wat(
 
 // codegen.ts:5741
 pub fn program_to_wat_with_tests(
-    modules: &IndexMap<String, LoadedModule>,
+    modules: &indexmap::IndexMap<String, LoadedModule>,
     check_results: &IndexMap<Str, TypeCheckResult>,
     entry_path: &str,
     test_files: Option<&[String]>,

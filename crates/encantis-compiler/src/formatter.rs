@@ -6,7 +6,7 @@
 //! parses has: TypeScript takes its two halves for two operators and puts a
 //! space between them (`crates/DIVERGENCES.md`).
 
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 
 // What JavaScript's trim() takes off: its white space and line terminators
 fn is_js_space(c: char) -> bool {
@@ -536,7 +536,7 @@ pub fn format_encantis(source: &str) -> String {
         in_block_comment: vec![false; source.len()],
         bracket_positions: Vec::new(),
         bracket_chars: Vec::new(),
-        breaks_in_literal: HashMap::new(),
+        breaks_in_literal: HashMap::default(),
     };
     let mut template_stack: Vec<usize> = Vec::new();
 
@@ -645,7 +645,7 @@ pub fn format_encantis(source: &str) -> String {
         '(' => 1,
         _ => 2,
     };
-    let mut match_map: HashMap<usize, usize> = HashMap::new();
+    let mut match_map: HashMap<usize, usize> = HashMap::default();
     let mut stacks: [Vec<usize>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for (j, &pos) in bracket_positions.iter().enumerate() {
         let ch = bracket_chars[j];
@@ -657,7 +657,7 @@ pub fn format_encantis(source: &str) -> String {
         }
     }
 
-    let mut brackets_by_line: HashMap<usize, Vec<(usize, char)>> = HashMap::new();
+    let mut brackets_by_line: HashMap<usize, Vec<(usize, char)>> = HashMap::default();
     for (j, &pos) in bracket_positions.iter().enumerate() {
         brackets_by_line.entry(pos_to_line(pos)).or_default().push((pos, bracket_chars[j]));
     }
@@ -668,7 +668,7 @@ pub fn format_encantis(source: &str) -> String {
     #[allow(clippy::needless_range_loop)]
     for line_idx in 0..lines.len() {
         if let Some(lb) = brackets_by_line.get(&line_idx) {
-            let mut closer_origins: HashSet<i64> = HashSet::new();
+            let mut closer_origins: HashSet<i64> = HashSet::default();
             for &(pos, ch) in lb {
                 if ch == '}' || ch == ')' || ch == ']' {
                     match match_map.get(&pos) {
@@ -687,7 +687,7 @@ pub fn format_encantis(source: &str) -> String {
             depth = depth.saturating_sub(closer_origins.len());
             line_depths[line_idx] = depth;
 
-            let mut opener_targets: HashSet<i64> = HashSet::new();
+            let mut opener_targets: HashSet<i64> = HashSet::default();
             for &(pos, ch) in lb {
                 if ch == '{' || ch == '(' || ch == '[' {
                     match match_map.get(&pos) {

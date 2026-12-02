@@ -27,7 +27,7 @@
 #![allow(dead_code)]
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -57,7 +57,7 @@ pub struct TyMap<V> {
 
 impl<V> TyMap<V> {
     pub fn new() -> TyMap<V> {
-        TyMap { map: HashMap::new() }
+        TyMap { map: HashMap::default() }
     }
     pub fn get(&self, t: &Ty) -> Option<&V> {
         self.map.get(&ty_id(t)).map(|(_, v)| v)
@@ -835,7 +835,7 @@ pub fn variant(name: &str, fields: Option<Vec<ResolvedField>>) -> EnumVariantRT 
 // that may not be none has none): host references ask it now, and function
 // values are meant to ask it the same way.
 pub fn held_in(t: &Ty, picks: &dyn Fn(&ResolvedType) -> bool) -> Option<Ty> {
-    held_in_seen(t, picks, &mut HashSet::new())
+    held_in_seen(t, picks, &mut HashSet::default())
 }
 
 fn held_in_seen(t: &Ty, picks: &dyn Fn(&ResolvedType) -> bool, seen: &mut HashSet<TyId>) -> Option<Ty> {
@@ -2460,7 +2460,7 @@ pub const MAX_MODULE_EXPORTS: f64 = 100000.0;
 // number: it is only ever compared and added.
 pub fn type_registers(t: &Ty, memo: Option<&mut TyMap<f64>>) -> f64 {
     let mut own = TyMap::new();
-    type_registers_open(t, memo.unwrap_or(&mut own), &mut HashSet::new())
+    type_registers_open(t, memo.unwrap_or(&mut own), &mut HashSet::default())
 }
 
 fn type_registers_open(t: &Ty, memo: &mut TyMap<f64>, open: &mut HashSet<TyId>) -> f64 {
@@ -2540,7 +2540,7 @@ pub fn shown_apart(a: &Ty, b: &Ty) -> (String, String) {
 // but these cannot be: what is over the limit because of them is advised to
 // hold fewer at once.
 pub fn host_registers(t: &Ty) -> f64 {
-    host_registers_open(t, &mut HashSet::new())
+    host_registers_open(t, &mut HashSet::default())
 }
 
 fn host_registers_open(t: &Ty, open: &mut HashSet<TyId>) -> f64 {
@@ -2688,7 +2688,7 @@ pub fn wat_safe(key: &str) -> String {
 mod tests {
     //! `types.test.ts`
     use super::*;
-    use std::collections::HashSet;
+    use crate::hash::HashSet;
 
     fn prim(name: &str) -> Ty {
         primitive(PrimitiveName::from_name(name).unwrap(), None)

@@ -978,8 +978,8 @@ pub(crate) fn in_field_order(expr: &P<ast::TupleExpr>, parts: &[String], order: 
         .enumerate()
         .map(|(i, wat)| is_droppable(wat) && !reads_global(wat) && !parts.iter().enumerate().any(|(j, other)| j != i && sets_local_of(other, wat)))
         .collect();
-    let mut waiting: HashMap<usize, Vec<String>> = HashMap::new();
-    let mut computed: HashSet<usize> = HashSet::new();
+    let mut waiting: HashMap<usize, Vec<String>> = HashMap::default();
+    let mut computed: HashSet<usize> = HashSet::default();
     let mut out: Vec<String> = Vec::new();
     for &element in order {
         // The elements written before this one that are not free go first, in
@@ -1727,7 +1727,7 @@ fn pattern_sets(
     registers: &mut dyn FnMut(&mut CodegenContext, &str) -> Option<Registers>,
 ) -> String {
     let ResolvedType::Tuple(tuple) = &**tuple_type else { panic!("a tuple pattern of a {}", tuple_type.kind()) };
-    let mut part_for: HashMap<usize, Pattern> = HashMap::new();
+    let mut part_for: HashMap<usize, Pattern> = HashMap::default();
     for (position, elem) in pattern.elements.iter().enumerate() {
         match elem.kind() {
             PatternElementKind::Named { field, binding, .. } => {
@@ -2118,7 +2118,7 @@ pub(crate) fn may_change(node: &AnyNode, name: &str) -> bool {
         return true;
     }
     if let AnyNode::BoundType(n) = node {
-        if type_holds_name(&n.ty, name, &mut HashSet::new()) {
+        if type_holds_name(&n.ty, name, &mut HashSet::default()) {
             return true;
         }
     }
