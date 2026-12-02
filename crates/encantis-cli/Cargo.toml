@@ -6,10 +6,34 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lib]
+name = "encantis_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "encantis"
 path = "src/main.rs"
 
+[features]
+default = ["opt", "run"]
+# `wasm -O` and `--release`: binaryen, built from its C++ source
+opt = ["dep:wasm-opt", "dep:tempfile"]
+# `test` and `run`: the wasmtime engine
+run = ["dep:wasmtime", "dep:wasmtime-wasi"]
+
 [dependencies]
 encantis-compiler = { path = "../encantis-compiler" }
+indexmap = "2"
 serde_json = { version = "1", features = ["preserve_order"] }
+wat = "1.263"
+wasmparser = "0.263"
+flate2 = { version = "1", default-features = false, features = ["zlib"] }
+brotli = "8"
+wasm-opt = { version = "0.133", optional = true }
+tempfile = { version = "3", optional = true }
+wasmtime = { version = "51", optional = true, default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc", "anyhow"] }
+wasmtime-wasi = { version = "51", optional = true, default-features = false, features = ["p1"] }
+
+[dev-dependencies]
+sha2 = "0.10"
+tempfile = "3"
