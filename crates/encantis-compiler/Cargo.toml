@@ -13,4 +13,5 @@ name = "encantis_compiler"
 num-bigint = "0.4"
 num-traits = "0.2"
 num-integer = "0.1"
+indexmap = "2"
 serde_json = { version = "1", features = ["preserve_order"] }

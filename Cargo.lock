@@ -20,6 +20,7 @@ dependencies = [
 name = "encantis-compiler"
 version = "0.4.0"
 dependencies = [
+ "indexmap",
  "num-bigint",
  "num-integer",
  "num-traits",
