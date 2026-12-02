@@ -14,6 +14,7 @@
   "scripts": {
     "build:cli": "echo 'CLI uses source directly - no build needed'",
     "cli": "bun packages/cli/src/cli.ts",
+    "build:wasm": "cd packages/extension && bun run wasm",
     "build:ext": "cd packages/extension && bun run bundle",
     "build:ext-web": "cd packages/extension && bun run bundle:web",
     "watch:ext": "cd packages/extension && bun run watch:node",

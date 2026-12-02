@@ -1,14 +1,25 @@
 // The WAT preview: a program compiled with what it imports, shown in each
 // mode, and measured as the CLI would write it.
 
-import { describe, expect, test } from 'bun:test'
+import { beforeAll, describe, expect, test } from 'bun:test'
 import { optimizeWasm, watToWasm } from '@encantis/cli/src/wasm'
 import { readFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { resolve, sep } from 'node:path'
 import { compileToWat, renderWat, type ReadFile } from './wat'
+import { loadWasm } from './wasm'
 
-const examples = resolve(import.meta.dir, '../../../examples')
-const fromDisk: ReadFile = path => readFile(path, 'utf8').catch(() => null)
+// The compiler: what `bun run build:ext` (scripts/wasm.ts) builds
+beforeAll(async () => loadWasm(await readFile(resolve(import.meta.dir, '../wasm/encantis_wasm_bg.wasm'))))
+
+// A file is named by the path of its URI, as the preview names it: on
+// Windows /C:/dir/a.ents for C:\dir\a.ents.
+const windows = sep === '\\'
+const join = (dir: string, name: string) => `${dir}/${name}`
+const diskPath = (path: string) => (windows ? path.slice(1) : path)
+
+const examplesDir = resolve(import.meta.dir, '../../../examples')
+const examples = windows ? `/${examplesDir.replaceAll('\\', '/')}` : examplesDir
+const fromDisk: ReadFile = path => readFile(diskPath(path), 'utf8').catch(() => null)
 const optimize = (wasm: Uint8Array, level: 'optimize' | 'release') => optimizeWasm(wasm, level)
 
 async function watOf(path: string, read: ReadFile = fromDisk, withTests = false): Promise<string> {

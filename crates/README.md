@@ -9,6 +9,7 @@ The TypeScript implementation is still the one that is released. It is retired w
 - **`encantis-compiler`** (lib `encantis_compiler`): parser, checker, code generation to WAT, the loader of a program's files, and the editor modules (meta, queries, formatter). One module per TypeScript file. It reads no file itself (a program's files come through `loader::ReadFile`), has no thread and no clock, and builds for `wasm32-unknown-unknown`.
 - **`encantis-cli`** (bin `encantis`, lib `encantis_cli`): the command. It assembles the compiler's WAT (the `wat` crate, validated as WebAssembly 2.0 by `wasmparser`), optimizes with binaryen, runs a module's inline tests on its test host and a program with WASI, both on wasmtime.
 - **`encantis-lsp`** (lib `encantis_lsp`): the language server as a value (`Server::handle(message)` gives the messages to send) that is given what it needs of the world (`Host`), so it builds for `wasm32-unknown-unknown` too. With the `stdio` feature, `serve_stdio` is the server on stdin and stdout, reading the disk.
+- **`encantis-wasm`** (cdylib `encantis_wasm`, `wasm-bindgen`): the server and the compiler as one WebAssembly module, which the VS Code extension runs on desktop and on the web: `Server` (`new Server(readFile?)`, `handle(json) -> json[]`) with the host of either extension, and `compileToWat` for the WAT preview. Its stack is 64 MiB (`build.rs`). `packages/extension/scripts/wasm.ts` builds it and writes its JavaScript glue.
 - **[`tools/`](tools/README.md)**: the differential tools, which ask the TypeScript implementation and compare.
 
 ## Building
@@ -30,11 +31,18 @@ The command's features, all on by default:
 
 Release builds set the version with `ENCANTIS_VERSION=<version>` in the environment of the build; without it `encantis --version` says `dev`.
 
-The core for the web:
+The core for the web, and the module the VS Code extension runs:
 
 ```sh
-cargo check -p encantis-compiler -p encantis-lsp --no-default-features --target wasm32-unknown-unknown
+cargo check -p encantis-compiler -p encantis-lsp -p encantis-wasm --no-default-features --target wasm32-unknown-unknown
+
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --locked --version <the version of wasm-bindgen in Cargo.lock>
+bun run build:wasm       # packages/extension/wasm/: the module and its JavaScript glue
+bun run build:ext        # the same, then the extension's bundles with dist/encantis.wasm
 ```
+
+`wasm-bindgen` the command and `wasm-bindgen` the crate have to be the same version: the crate is pinned (`crates/encantis-wasm/Cargo.toml`), and the script says so where the command is another.
 
 ## Tests
 
@@ -56,6 +64,8 @@ What holds the port to the language, in `encantis-cli/tests/`:
 
 In `encantis-compiler/tests/`: `spec_parse.rs` (the parser's half of the spec, without the checker), `parser.rs`, `fixtures.rs` (types, utils and wide integers against what TypeScript gives) and `editor.rs` (hover, definition, references, rename, symbols, meta and the formatter against recorded TypeScript answers). In `encantis-lsp/tests/`: the TypeScript server's own tests replayed (`replay.rs`), the server as a state machine (`server.rs`), `recover.rs`, and the server over stdio (`stdio.rs`).
 
+The extension's own tests are the TypeScript ones (`bun test packages/extension`, with the module built): the server on no transport and what happens where the compiler stops (`src/wasm.test.ts`), and the WAT preview. `node packages/extension/test/replay.mjs` gives the two bundled servers, started as the editor starts them, the sessions `crates/tools/lsp-oracle.ts` recorded of the TypeScript server and compares; `node packages/extension/test/run.mjs desktop|web <file.vsix>` runs the packaged extension in VS Code.
+
 The unit tests of the TypeScript packages test TypeScript APIs and are not ported one for one; the spec, the golden hashes and the differential tools stand in for them.
 
 ## Comparing with TypeScript
@@ -66,10 +76,12 @@ The unit tests of the TypeScript packages test TypeScript APIs and are not porte
 
 Ported, and the same as TypeScript on everything the tests above cover: the parser, the checker, code generation (all 114 golden hashes), the loader, the editor modules, the language server, and of the command `check`, `ast`, `compile`, `wasm` (with `-O`, `--release`, `--size`), `test` and `run`.
 
+**The VS Code extension runs the Rust server and compiler**, on desktop and on the web, from one WebAssembly module (`encantis-wasm`, 5.7 MB, 1.7 MB in the `.vsix`): its language servers are transports around it, and its WAT preview compiles with it (wabt and binaryen, in JavaScript, still assemble, print and optimize). The bundled servers send what the TypeScript server sent in the 127 sessions of `lsp-oracle.ts` (510917 of 510925 messages; the 8 are hovers on the word `constructor`, see DIVERGENCES.md), and diagnostics after an edit of `examples/crypto/ed25519/ed25519.ents` take about 25 ms where the TypeScript server took about 600 (`node packages/extension/test/time.mjs`). What differs for a user is in DIVERGENCES.md, "VS Code extension".
+
 Not there yet:
 
 - **The command's editor commands.** `meta`, `definition`, `hover`, `references`, `signature`, `rename`, `symbols`, `fmt` and `lsp` are in the libraries but not all wired into `encantis` yet: one that is not says `not ported to Rust yet` and exits 2.
-- **The VS Code extension still runs the TypeScript server**, on desktop and on the web. The Rust server has no wasm entry point yet (it only checks for `wasm32-unknown-unknown`).
+- **The extension on Windows is not verified.** The paths of a Windows disk reach the Rust loader and server as the paths of their URIs (`/c:/dir/a.ents`), which was not run there; see the next entry.
 - **Windows paths.** The loader and the language server read POSIX paths only (no drive, backslash or UNC host), so on Windows the command does not load a file by its path. The tests that name a file by its path from the repository's root (the spec, golden hashes, size budgets, examples) do not depend on it.
 - **Releases.** `release.yml` and `pages.yml` build and ship the TypeScript command.
 - **binaryen is 133**, not the 129.0.0 of the TypeScript command: optimized builds are the same size or smaller, not the same bytes (see DIVERGENCES.md). Unoptimized builds are the same bytes.

@@ -101,6 +101,10 @@ const workspace = {
 }
 mock.module('vscode', () => ({ Uri, EventEmitter, window, workspace, StatusBarAlignment: { Left: 1, Right: 2 } }))
 const { WatPreviewProvider, WAT_SCHEME } = await import('./watPreviewProvider')
+const { loadWasm } = await import('./wasm')
+
+// The compiler: what `bun run build:ext` (scripts/wasm.ts) builds
+const loadCompiler = async () => loadWasm(readFileSync(join(import.meta.dir, '../wasm/encantis_wasm_bg.wasm')))
 
 const dir = mkdtempSync(join(tmpdir(), 'encantis-preview-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
@@ -137,14 +141,14 @@ describe('the preview', () => {
   })
 
   test('of a file with a # in its name compiles', async () => {
-    const provider = new WatPreviewProvider()
+    const provider = new WatPreviewProvider(loadCompiler)
     const { doc } = await preview(provider, 'odd #1.ents', 'export func one() -> i32 => 1\n')
     expect(doc.getText()).toContain('(export "one"')
     provider.dispose()
   })
 
   test('refreshes once edits stop, not on each one', async () => {
-    const provider = new WatPreviewProvider()
+    const provider = new WatPreviewProvider(loadCompiler)
     const { path, doc } = await preview(provider, 'typed.ents', 'export func one() -> i32 => 1\n')
     const fired: string[] = []
     provider.onDidChange(uri => fired.push(uri.toString()))
@@ -159,7 +163,7 @@ describe('the preview', () => {
   })
 
   test('shows its status bar while a preview is visible, with that preview size', async () => {
-    const provider = new WatPreviewProvider(async wasm => wasm)
+    const provider = new WatPreviewProvider(loadCompiler, async wasm => wasm)
     const [mode, opt, tests, size] = statusItems
     const small = await preview(provider, 'small.ents', 'export func one() -> i32 => 1\n')
     const big = await preview(provider, 'big.ents', 'export func one() -> i32 => 1\nexport func two(a: i32, b: i32) -> i32 => a * b + 2\n')
@@ -191,7 +195,7 @@ describe('the preview', () => {
   })
 
   test('without an optimizer shows no optimization item', async () => {
-    const provider = new WatPreviewProvider()
+    const provider = new WatPreviewProvider(loadCompiler)
     const [, opt] = statusItems
     const { doc } = await preview(provider, 'web.ents', 'export func one() -> i32 => 1\n')
     window.visibleTextEditors = [{ document: doc }]

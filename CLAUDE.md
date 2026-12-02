@@ -34,8 +34,10 @@ This is a bun workspace with four packages:
 
 - **`packages/extension/`** - VS Code extension (`encantis-vscode-ext`)
   - Dual-mode: Node.js desktop (`src/extension.ts`, `src/server.ts`) + WebWorker browser support (`src/web/`)
-  - Runs `@encantis/lsp`'s server, bundled with it; the editor finds the workspace's files for it (`encantis/findFiles`)
-  - Depends on `@encantis/compiler`, `@encantis/lsp` and `@encantis/cli` (`src/wasm.ts`, for the WAT preview) via workspace
+  - Runs the Rust server and compiler (`crates/`, see `crates/README.md`), one WebAssembly module for both modes: `crates/encantis-wasm`, built by `scripts/wasm.ts` into `wasm/` (not in git) and shipped as `dist/encantis.wasm`. Needs cargo with the `wasm32-unknown-unknown` target and the `wasm-bindgen` command of the version in `Cargo.lock`
+  - `src/wasm.ts` - The module for both: `LanguageServer` (a message in, messages out; starts the server again where the compiler stops) and `compileProgram` for the WAT preview
+  - `src/server.ts`, `src/web/server.ts` - Transports: stdin and stdout reading the disk; the worker's messages, the files asked of the editor (`encantis/readFile`). The editor finds the workspace's files for both (`encantis/findFiles`)
+  - Depends on `@encantis/cli` via workspace (binaryen, for the desktop WAT preview); the TypeScript `@encantis/compiler` and `@encantis/lsp` are not in it
 
 - **`plugins/encantis/`** - Claude Code plugin: gives Claude Code's LSP tool `encantis lsp` for `.ents` files (`lspServers` in `.claude-plugin/plugin.json`). The repo is its marketplace (`.claude-plugin/marketplace.json`). Check both with `claude plugin validate ./` and `claude plugin validate ./plugins/encantis`.
 
@@ -66,13 +68,15 @@ encantis lsp                              # Language server on stdin/stdout
 
 ```bash
 bun run build:cli        # Build CLI package
-bun run build:ext        # Bundle the extension: desktop (Node.js) and web (WebWorker)
+bun run build:wasm       # Build the Rust server and compiler for the extension (packages/extension/wasm/)
+bun run build:ext        # Build that, then bundle the extension: desktop (Node.js) and web (WebWorker)
 bun run build:ext-web    # Bundle the web extension only
 bun run watch:ext        # Watch extension (Node.js)
 bun run watch:ext-web    # Watch extension (WebWorker)
 bun run reinstall:ext    # Package the .vsix and install it in VS Code
 node packages/extension/test/run.mjs desktop|web <file.vsix>   # Run a .vsix in VS Code, as CI does
-bun test                 # Run tests
+node packages/extension/test/replay.mjs   # The bundled servers against the TypeScript server's recorded sessions (crates/tools/README.md)
+bun test                 # Run tests (the extension's need `bun run build:wasm` first)
 ```
 
 ## Key Design Decisions

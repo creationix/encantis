@@ -11,3 +11,9 @@ release/
 
 # Rust
 /target/
+
+# The Rust server and compiler built for the extension (scripts/wasm.ts)
+packages/extension/wasm/
+
+# VS Code as the extension's smoke test runs it (packages/extension/test/run.mjs)
+.vscode-test/
