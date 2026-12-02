@@ -14,3 +14,7 @@ pub mod position;
 pub mod utils;
 pub mod wide_int;
 pub mod loader;
+pub mod formatter;
+pub mod instances;
+pub mod queries;
+pub mod meta;
