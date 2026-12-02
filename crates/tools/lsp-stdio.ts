@@ -11,7 +11,8 @@
 // `--rust`: the Rust command (default target/release/examples/lsp_stdio).
 //
 // A message is sent when the one before is answered: a request when its
-// answer is in, a notification when nothing has been written for a while
+// answer is in, a notification when its document's diagnostics are and nothing
+// more has been written for a while
 // (the TypeScript server reads the disk between the two). What is compared
 // for each message is the answer by its id and the notifications for each
 // document, in order; a semantic tokens' resultId, which is the time, is not.
@@ -80,7 +81,13 @@ async function run(command: string[], messages: Message[]): Promise<{ steps: Mes
     if (message.id !== undefined) {
       while (!current.some((m) => m.method === undefined && m.id === message.id)) await new Promise<void>((done) => (wake = done))
     } else {
-      while (performance.now() - last < 250) await Bun.sleep(25)
+      // A document opened, changed or closed is checked, which says so with
+      // its diagnostics; the documents that import it are checked after it
+      const uri = (message.params as { textDocument?: { uri?: string } } | undefined)?.textDocument?.uri
+      const started = performance.now()
+      const checked = () => uri === undefined || current.some((m) => m.method === 'textDocument/publishDiagnostics' && m.params?.uri === uri)
+      while (!checked() && performance.now() - started < 20000) await Bun.sleep(10)
+      while (performance.now() - last < 300) await Bun.sleep(25)
     }
   }
   const exit = JSON.stringify({ jsonrpc: '2.0', method: 'exit' })
