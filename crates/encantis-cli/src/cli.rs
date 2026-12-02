@@ -128,13 +128,18 @@ pub fn version_line() -> String {
     format!("encantis {VERSION} ({binaryen})")
 }
 
-/// A file's text as JavaScript reads it: bytes that are not UTF-8 are
-/// replaced. `None` where there is no such file.
+/// A file's bytes as `Bun.file(path).text()` gives them: bytes that are not
+/// UTF-8 are replaced, and a byte order mark at the start is left out.
+fn decode(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).into_owned()
+}
+
+/// A file's text as JavaScript reads it. `None` where there is no such file.
 fn read_text(path: &str) -> Option<String> {
     if !is_file(path) {
         return None;
     }
-    fs::read(path).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    fs::read(path).ok().map(|bytes| decode(&bytes))
 }
 
 /// `Bun.file(path).exists()`: a file, not a directory
@@ -416,7 +421,7 @@ fn read_or_throw(path: &str) -> Result<String, i32> {
             Err(1)
         }
         _ => match fs::read(path) {
-            Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            Ok(bytes) => Ok(decode(&bytes)),
             Err(e) => {
                 err(&format!("{}, open '{path}'", errno_text(&e)));
                 Err(1)
