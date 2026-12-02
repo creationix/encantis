@@ -11,6 +11,8 @@ The way there is a faithful port: the same functions, in the same order, with th
 ## Layout
 
 - `crates/encantis-compiler` (lib `encantis_compiler`): one Rust module per TypeScript file of `packages/compiler/`: `ast.rs`, `types.rs`, `utils.rs`, `wide_int.rs`, `parser/` (replaces `encantis-grammar.ohm`, `encantis-actions.ts`, `parser.ts`), `checker/`, `instances.rs`, `data_pack.rs`, `codegen/`, `loader.rs`, `position.rs`, `comments.rs`, `formatter.rs`, `meta.rs`, `queries.rs`.
+- `ast_any.rs` has no TypeScript file: it is the node of any kind (`AnyNode`) for the code TypeScript writes over `node: unknown`, and `cloneAst`.
+- `checker/` is laid out by line range of `checker.ts`; `checker/mod.rs` says how, how one module's checker reaches another's (`CtxId`, `with_ctx`), and the rules its signatures follow.
 - `crates/encantis-cli`: the `encantis` binary.
 - The core builds for `wasm32-unknown-unknown`: no `std::fs`, threads, processes or clocks in `encantis-compiler`; files are read through a trait (`loader.rs`).
 
