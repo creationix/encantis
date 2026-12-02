@@ -435,6 +435,8 @@ fn run() {
     let (mut same, mut differ, mut both_fail, mut ts_threw, mut rust_panics, mut dumps, mut slow) = (0, 0, 0, 0, 0, 0, 0);
     let mut groups: BTreeMap<String, (usize, String)> = BTreeMap::new();
     let (mut ts_ms, mut rust_ms) = (0.0, 0.0);
+    // The case Rust is slowest on, by how many times as long as TypeScript it takes (of those over 50 ms)
+    let mut worst = (0.0, String::new(), 0.0, 0.0);
     let file = std::io::BufReader::new(std::fs::File::open(&path).expect("no cases file"));
     for line in file.lines() {
         let line = line.unwrap();
@@ -468,6 +470,9 @@ fn run() {
         let ms = case["ms"].as_f64().unwrap_or(0.0);
         ts_ms += ms;
         rust_ms += took;
+        if took > 50.0 && took / ms.max(1.0) > worst.0 {
+            worst = (took / ms.max(1.0), id.clone(), took, ms);
+        }
         if took > 10.0 * ms && took > 500.0 {
             slow += 1;
             println!("SLOW {id}: rust {took:.0} ms, ts {ms:.0} ms");
@@ -528,6 +533,9 @@ fn run() {
     by_count.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
     for (text, (n, id)) in &by_count {
         println!("{n:6}  {text}   e.g. {id}");
+    }
+    if worst.0 > 0.0 {
+        println!("slowest against TypeScript: {} (rust {:.0} ms, ts {:.0} ms)", worst.1, worst.2, worst.3);
     }
     println!(
         "same {same}, differ {differ}, both fail {both_fail} (ts threw {ts_threw}, rust panicked {rust_panics}), tables compared {dumps}, slow {slow}; ts {:.1} s, rust {:.1} s; differences in {out_path}",
