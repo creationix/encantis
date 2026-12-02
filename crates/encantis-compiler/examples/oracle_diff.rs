@@ -61,7 +61,8 @@ fn check_source(content: &str) -> Value {
 }
 
 fn check_program(repo: &str, file: &str, include_tests: bool) -> Value {
-    let abs = if file.starts_with('/') { file.to_string() } else { format!("{repo}/{file}") };
+    // As path.join gives it: a file of another checkout is ../.. from the repo
+    let abs = loader::resolve("/", &if file.starts_with('/') { file.to_string() } else { format!("{repo}/{file}") });
     let read = |path: &str| std::fs::read_to_string(path).ok();
     let load = loader::load_module(&abs, LoadOptions { include_tests }, &read);
     let strip = |m: &str| m.replace(&format!("{repo}/"), "");
