@@ -1,7 +1,7 @@
 //! Compares the Rust checker with what the TypeScript compiler said, as
 //! `bun crates/tools/oracle.ts` wrote it to target/oracle.
 //!
-//!   cargo run --release --example oracle_diff -- [spec|files] [-v] [filter]
+//!   cargo run --release --example oracle_diff -- [spec|files|extra] [-v] [filter]
 //!
 //! A case is the same when its errors are: offsets, messages and notes, in
 //! order. A panic (a part not ported yet) is counted by its message.
@@ -61,7 +61,7 @@ fn check_source(content: &str) -> Value {
 }
 
 fn check_program(repo: &str, file: &str, include_tests: bool) -> Value {
-    let abs = format!("{repo}/{file}");
+    let abs = if file.starts_with('/') { file.to_string() } else { format!("{repo}/{file}") };
     let read = |path: &str| std::fs::read_to_string(path).ok();
     let load = loader::load_module(&abs, LoadOptions { include_tests }, &read);
     let strip = |m: &str| m.replace(&format!("{repo}/"), "");
@@ -136,7 +136,7 @@ fn run() {
             }
         }
     } else {
-        let text = std::fs::read_to_string("target/oracle/files.json").expect("run bun crates/tools/oracle.ts first");
+        let text = std::fs::read_to_string(format!("target/oracle/{mode}.json")).expect("run bun crates/tools/oracle.ts first");
         let files: Vec<Value> = serde_json::from_str(&text).unwrap();
         for file in &files {
             let name = file["file"].as_str().unwrap();

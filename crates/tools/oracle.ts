@@ -1,7 +1,7 @@
 // Dumps what the TypeScript compiler says about every spec block and every
 // source file of the repository, for the Rust port to be compared with.
 //
-//   bun crates/tools/oracle.ts [out-dir]     (default target/oracle)
+//   bun crates/tools/oracle.ts [--extra <dir>]     (writes target/oracle)
 //
 // spec.json: every source block of spec/*.md and of the marked regions of
 // docs/encantis.md, with its expectation blocks and the compiler's parse
@@ -18,7 +18,11 @@ import { isSourceImport, loadModule } from '../../packages/compiler/loader'
 import { wasmOfWat } from '../../packages/compiler/test-utils'
 
 const repo = resolve(import.meta.dir, '../..')
-const out = resolve(process.argv[2] ?? join(repo, 'target/oracle'))
+// --extra <dir>: only the .ents files of <dir> (another checkout, say), as
+// programs, written to extra.json with their paths as given
+const extraAt = process.argv.indexOf('--extra')
+const extra = extraAt >= 0 ? resolve(process.argv[extraAt + 1]) : null
+const out = resolve(join(repo, 'target/oracle'))
 await mkdir(out, { recursive: true })
 
 type Block = { lang: string; meta: string; content: string; line: number; compile: boolean }
@@ -80,7 +84,7 @@ const specs: { name: string; regionsOnly: boolean }[] = [
   { name: 'docs/encantis.md', regionsOnly: true },
 ]
 const cases: unknown[] = []
-for (const { name, regionsOnly } of specs) {
+for (const { name, regionsOnly } of extra ? [] : specs) {
   const md = (await readFile(join(repo, name), 'utf8')).replace(/\r\n/g, '\n')
   let current: { expectations: Block[] } | null = null
   for (const block of readSpec(md, regionsOnly)) {
@@ -93,11 +97,11 @@ for (const { name, regionsOnly } of specs) {
     }
   }
 }
-await writeFile(join(out, 'spec.json'), JSON.stringify(cases, null, 1))
+if (!extra) await writeFile(join(out, 'spec.json'), JSON.stringify(cases, null, 1))
 
 const files: string[] = []
-for (const dir of ['examples', 'lib', 'packages/compiler/tests/fixtures']) {
-  for (const entry of await readdir(join(repo, dir), { withFileTypes: true, recursive: true })) {
+for (const dir of extra ? [extra] : ['examples', 'lib', 'packages/compiler/tests/fixtures']) {
+  for (const entry of await readdir(resolve(repo, dir), { withFileTypes: true, recursive: true })) {
     if (entry.name.endsWith('.ents')) files.push(relative(repo, join(entry.parentPath, entry.name)).split(sep).join('/'))
   }
 }
@@ -132,5 +136,5 @@ for (const file of files.sort()) {
     }
   }
 }
-await writeFile(join(out, 'files.json'), JSON.stringify(programs, null, 1))
+await writeFile(join(out, extra ? 'extra.json' : 'files.json'), JSON.stringify(programs, null, 1))
 console.log(`${cases.length} spec cases, ${programs.length} files -> ${out}`)
