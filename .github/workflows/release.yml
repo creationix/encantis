@@ -46,6 +46,17 @@ jobs:
             fi
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      # The extension runs the Rust server and compiler as one WebAssembly
+      # module (crates/encantis-wasm, built by packages/extension/scripts/
+      # wasm.ts): the checks and the .vsix need it built.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install wasm-bindgen (the version in Cargo.lock)
+        shell: bash
+        run: cargo install wasm-bindgen-cli --locked --version "$(grep -A1 '^name = "wasm-bindgen"' Cargo.lock | tail -1 | cut -d'"' -f2)"
+      - run: bun run build:wasm
       - run: bun run ci
       - run: bun scripts/build-release.ts "${{ steps.version.outputs.version }}"
       - uses: actions/upload-artifact@v4

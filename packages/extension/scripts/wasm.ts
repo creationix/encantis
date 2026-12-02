@@ -36,7 +36,7 @@ function run(cmd: string[], cwd: string, env: Record<string, string> = {}): stri
 export function buildWasm(): void {
   // The version of wasm-bindgen the crate is built with, from Cargo.lock
   const lock = readFileSync(join(repo, 'Cargo.lock'), 'utf8');
-  const wanted = /name = "wasm-bindgen"\nversion = "([^"]+)"/.exec(lock)?.[1];
+  const wanted = /name = "wasm-bindgen"\r?\nversion = "([^"]+)"/.exec(lock)?.[1];
   const found = run(['wasm-bindgen', '--version'], repo).trim().split(' ')[1];
   if (!wanted || found !== wanted) {
     console.error(`wasm: wasm-bindgen is ${found}, and the crate is built with ${wanted}: cargo install wasm-bindgen-cli --version ${wanted} --locked`);

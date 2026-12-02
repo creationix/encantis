@@ -149,6 +149,18 @@ exports.run = async function run() {
   const notExported = await diagnostics(user.uri, /'mul' is not exported/);
   check('an import that is not open is read', !!notExported, (notExported ?? vscode.languages.getDiagnostics(user.uri)).map((d) => d.message).join(' | '));
 
+  // Source the compiler does not get through (an expression of 200000
+  // terms, deeper than its stack): it stops, which is said at that file,
+  // and the server goes on with the others (src/wasm.ts).
+  await write(at('endless.ents'), `export func f(x: i32) -> i32 => ${Array.from({ length: 200000 }, () => 'x').join(' + ')}\n`);
+  const endless = await vscode.workspace.openTextDocument(at('endless.ents'));
+  const stopped = await diagnostics(endless.uri, /Internal compiler error: the Encantis compiler stopped/);
+  check('a file the compiler stops on says so', !!stopped, vscode.languages.getDiagnostics(endless.uri).map((d) => d.message).join(' | '));
+  await write(at('after.ents'), 'export func g() -> i32 => later\n');
+  const after = await vscode.workspace.openTextDocument(at('after.ents'));
+  const afterDiagnostics = await diagnostics(after.uri, /later/);
+  check('and the other files are still checked', !!afterDiagnostics && !!(await diagnostics(user.uri, /'mul' is not exported/)), afterDiagnostics?.map((d) => d.message).join(' | '));
+
   const failed = results.filter((r) => !r.ok).length;
   console.log(`[done] ${results.length - failed} passed, ${failed} failed`);
   if (failed > 0) throw new Error(`${failed} of ${results.length} checks failed`);

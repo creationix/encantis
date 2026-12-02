@@ -27,6 +27,17 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
+      # The extension runs the Rust server and compiler as one WebAssembly
+      # module (crates/encantis-wasm, built by packages/extension/scripts/
+      # wasm.ts): its types and its tests need it built.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install wasm-bindgen (the version in Cargo.lock)
+        shell: bash
+        run: cargo install wasm-bindgen-cli --locked --version "$(grep -A1 '^name = "wasm-bindgen"' Cargo.lock | tail -1 | cut -d'"' -f2)"
+      - run: bun run build:wasm
       - run: bun run lint
       - run: bun run typecheck
       - run: bun run examples:all
@@ -77,9 +88,10 @@ jobs:
           --test parser --test spec_parse --test fixtures
           --test spec --test golden --test size --test examples --test test_host
       # The compiler and the server alone (no file system, thread or clock)
-      # build for the web: the extension's web server is to be this build.
+      # build for the web: the extension's servers are this build
+      # (crates/encantis-wasm).
       - name: Check the wasm32 build
-        run: cargo check -p encantis-compiler -p encantis-lsp --no-default-features --target wasm32-unknown-unknown
+        run: cargo check -p encantis-compiler -p encantis-lsp -p encantis-wasm --no-default-features --target wasm32-unknown-unknown
 
   package:
     name: Build release artifacts
@@ -90,6 +102,16 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
+      # The extension runs the Rust server and compiler as one WebAssembly
+      # module (crates/encantis-wasm, built by packages/extension/scripts/
+      # wasm.ts): the .vsix has it.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install wasm-bindgen (the version in Cargo.lock)
+        shell: bash
+        run: cargo install wasm-bindgen-cli --locked --version "$(grep -A1 '^name = "wasm-bindgen"' Cargo.lock | tail -1 | cut -d'"' -f2)"
       - name: Build (version from package.json, plus the commit)
         id: version
         run: |
