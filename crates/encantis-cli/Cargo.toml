@@ -23,7 +23,7 @@ opt = ["dep:wasm-opt", "dep:tempfile"]
 # size is miniz_oxide's, which differs by a few bytes.
 zlib-ng = ["flate2/zlib-ng"]
 # `test` and `run`: the wasmtime engine
-run = ["dep:wasmtime", "dep:wasmtime-wasi"]
+run = ["dep:wasmtime"]
 
 [dependencies]
 encantis-compiler = { path = "../encantis-compiler" }
@@ -38,7 +38,6 @@ brotlic = "0.8"
 wasm-opt = { version = "0.133", optional = true }
 tempfile = { version = "3", optional = true }
 wasmtime = { version = "51", optional = true, default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc", "anyhow"] }
-wasmtime-wasi = { version = "51", optional = true, default-features = false, features = ["p1"] }
 
 [dev-dependencies]
 sha2 = "0.10"

@@ -56,7 +56,6 @@ pub fn engine_with_stack(wasm_stack: Option<usize>) -> Result<Engine, Error> {
     let mut config = Config::new();
     config.wasm_backtrace_max_frames(None);
     if let Some(wasm_stack) = wasm_stack {
-        config.async_stack_size(wasm_stack * 2);
         config.max_wasm_stack(wasm_stack);
     }
     Engine::new(&config)

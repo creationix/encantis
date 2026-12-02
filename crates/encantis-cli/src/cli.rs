@@ -502,15 +502,15 @@ fn test(_options: &Options, _args: &[String]) -> i32 {
     2
 }
 
-/// The stack a module may use, of the command's thread (main.rs): about what
-/// a JavaScript engine lets one recurse through.
+/// The stack a module may use, of the command's thread (main.rs): the most
+/// wasmtime gives without its fibers, four times its default.
 #[cfg(feature = "run")]
-const WASM_STACK: usize = 4 << 20;
+const WASM_STACK: usize = 2 << 20;
 
 #[cfg(feature = "run")]
 fn run(options: &Options, args: &[String]) -> i32 {
-    use wasmtime::{Linker, Module, Store, Trap};
-    use wasmtime_wasi::{I32Exit, WasiCtxBuilder};
+    use crate::wasi::{Exit, WasiState};
+    use wasmtime::{Instance, Module, Store, Trap};
 
     let input_file = &options.input_file;
     let buffer: Vec<u8> = if input_file.ends_with(".wasm") {
@@ -539,16 +539,13 @@ fn run(options: &Options, args: &[String]) -> i32 {
     // the environment, standard input and output, and no directory.
     let mut argv: Vec<String> = vec![input_file.clone()];
     argv.extend(args.iter().skip(2).cloned());
-    let mut builder = WasiCtxBuilder::new();
-    builder.inherit_stdio().args(&argv).inherit_env();
 
     let started = (|| -> Result<(), wasmtime::Error> {
         let engine = crate::test_host::engine_with_stack(Some(WASM_STACK))?;
         let module = Module::new(&engine, &buffer)?;
-        let mut linker = Linker::new(&engine);
-        wasmtime_wasi::p1::add_to_linker_sync(&mut linker, |ctx| ctx)?;
-        let mut store = Store::new(&engine, builder.build_p1());
-        let instance = linker.instantiate(&mut store, &module)?;
+        let mut store = Store::new(&engine, WasiState::new(&argv));
+        let imports = crate::wasi::imports(&mut store, &module)?;
+        let instance = Instance::new(&mut store, &module, &imports)?;
         if instance.get_memory(&mut store, "memory").is_none() {
             return Err(wasmtime::Error::msg("instance.exports.memory must be a WebAssembly.Memory"));
         }
@@ -564,7 +561,7 @@ fn run(options: &Options, args: &[String]) -> i32 {
         Ok(()) => 0,
         Err(e) => {
             // proc_exit: the program's exit code is the command's
-            if let Some(exit) = e.downcast_ref::<I32Exit>() {
+            if let Some(exit) = e.downcast_ref::<Exit>() {
                 return exit.0;
             }
             match e.downcast_ref::<Trap>() {
