@@ -9,7 +9,7 @@ Encantis is a programming language that compiles to WebAssembly.
 
 ## Project Structure (Bun Monorepo)
 
-This is a bun workspace with four packages:
+This is a bun workspace with four packages, and a Cargo workspace (`crates/`) with the Rust port:
 
 - **`packages/compiler/`** - Core language implementation (`@encantis/compiler`)
   - `parser.ts` - Parser (ohm-js based, matches grammar spec)
@@ -38,6 +38,11 @@ This is a bun workspace with four packages:
   - `src/wasm.ts` - The module for both: `LanguageServer` (a message in, messages out; starts the server again where the compiler stops) and `compileProgram` for the WAT preview
   - `src/server.ts`, `src/web/server.ts` - Transports: stdin and stdout reading the disk; the worker's messages, the files asked of the editor (`encantis/readFile`). The editor finds the workspace's files for both (`encantis/findFiles`)
   - Depends on `@encantis/cli` via workspace (binaryen, for the desktop WAT preview); the TypeScript `@encantis/compiler` and `@encantis/lsp` are not in it
+
+- **`crates/`** - The Rust port of the compiler, the command and the language server (issue #290), a Cargo workspace beside the bun one. See `crates/README.md` (crates, building, tests), `crates/PORTING.md` (conventions: a faithful port, one Rust module per TypeScript file) and `crates/DIVERGENCES.md` (every place it parts from the TypeScript, and why)
+  - `encantis-compiler`, `encantis-cli` (the `encantis` binary), `encantis-lsp`, `encantis-wasm` (what the extension runs)
+  - `tools/` - Differential tools: they ask the TypeScript implementation, which is still the one released, and compare
+  - A change to the language is made in both implementations until the TypeScript one is retired: `cargo test --workspace` runs the same spec, golden hashes and size budgets
 
 - **`plugins/encantis/`** - Claude Code plugin: gives Claude Code's LSP tool `encantis lsp` for `.ents` files (`lspServers` in `.claude-plugin/plugin.json`). The repo is its marketplace (`.claude-plugin/marketplace.json`). Check both with `claude plugin validate ./` and `claude plugin validate ./plugins/encantis`.
 
