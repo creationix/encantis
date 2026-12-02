@@ -15,3 +15,10 @@ debug = 1
 # Tests run the whole spec; an unoptimized checker makes that slow.
 [profile.dev]
 opt-level = 1
+
+# Dependencies (binaryen's C++ among them) are built without debug info:
+# it only slows the build and fills the disk.
+[profile.release.package."*"]
+debug = false
+[profile.dev.package."*"]
+debug = false
