@@ -128,10 +128,10 @@ mod c5;
 pub mod free;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
-use indexmap::{IndexMap, IndexSet};
+use crate::hash::{IndexMap, IndexSet};
 use num_bigint::BigInt;
 
 use crate::ast::{self, Expr, FuncBody, NodeId, Offset, Span, Str, P};
@@ -158,7 +158,7 @@ pub struct RcMap<T, V> {
 
 impl<T, V> RcMap<T, V> {
     pub fn new() -> RcMap<T, V> {
-        RcMap { map: IndexMap::new() }
+        RcMap { map: IndexMap::default() }
     }
     pub fn get(&self, key: &Rc<T>) -> Option<&V> {
         self.map.get(&Rc::as_ptr(key)).map(|(_, v)| v)
@@ -290,7 +290,7 @@ pub struct NodeMap<N, V> {
 
 impl<N: Node + Clone, V> NodeMap<N, V> {
     pub fn new() -> NodeMap<N, V> {
-        NodeMap { map: IndexMap::new() }
+        NodeMap { map: IndexMap::default() }
     }
     pub fn get(&self, node: &N) -> Option<&V> {
         self.get_id(node.node_id())
@@ -725,7 +725,7 @@ pub struct GenericSym {
 
 impl GenericSym {
     pub fn new(decl: P<ast::FuncDecl>, owner: CtxId, valid: bool) -> GenericSym {
-        GenericSym { decl, owner, instances: RefCell::new(IndexMap::new()), valid: Cell::new(valid), signature_only: false }
+        GenericSym { decl, owner, instances: RefCell::new(IndexMap::default()), valid: Cell::new(valid), signature_only: false }
     }
     pub fn instance(&self, key: &str) -> Option<Inst> {
         self.instances.borrow().get(key).cloned()
@@ -758,9 +758,9 @@ impl TypeFuncSym {
         TypeFuncSym {
             decl,
             owner,
-            cache: RefCell::new(IndexMap::new()),
+            cache: RefCell::new(IndexMap::default()),
             valid: Cell::new(valid),
-            applying: RefCell::new(IndexMap::new()),
+            applying: RefCell::new(IndexMap::default()),
             named: Cell::new(false),
         }
     }
@@ -1136,15 +1136,15 @@ pub struct ScopeCut {
 impl ScopeData {
     /// TypeScript `{ parent, symbols: new Map() }`
     pub fn new(parent: Option<&Scope>) -> Scope {
-        Rc::new(ScopeData { parent: parent.cloned(), symbols: RefCell::new(IndexMap::new()), bindings: false, cut: None })
+        Rc::new(ScopeData { parent: parent.cloned(), symbols: RefCell::new(IndexMap::default()), bindings: false, cut: None })
     }
     /// TypeScript `{ parent, symbols: new Map(), bindings: true }`
     pub fn new_bindings(parent: Option<&Scope>) -> Scope {
-        Rc::new(ScopeData { parent: parent.cloned(), symbols: RefCell::new(IndexMap::new()), bindings: true, cut: None })
+        Rc::new(ScopeData { parent: parent.cloned(), symbols: RefCell::new(IndexMap::default()), bindings: true, cut: None })
     }
     /// TypeScript `{ parent, symbols: new Map(), cut }`
     pub fn new_cut(parent: Option<&Scope>, cut: ScopeCut) -> Scope {
-        Rc::new(ScopeData { parent: parent.cloned(), symbols: RefCell::new(IndexMap::new()), bindings: false, cut: Some(cut) })
+        Rc::new(ScopeData { parent: parent.cloned(), symbols: RefCell::new(IndexMap::default()), bindings: false, cut: Some(cut) })
     }
     /// `scope.symbols.get(name)`
     pub fn get(&self, name: &str) -> Option<Sym> {
@@ -1673,9 +1673,11 @@ pub struct CtxId(pub u32);
 #[derive(Default)]
 pub struct ContextTable {
     /// Each context at rest, by its id. `None`: it runs, or it is given away.
-    slots: RefCell<Vec<Option<CheckContext>>>,
+    /// A context is large: it is boxed, so that it goes to rest and comes
+    /// back without being copied.
+    slots: RefCell<Vec<Option<Box<CheckContext>>>>,
     /// Empty contexts that stand in for one at rest (see `with_ctx`)
-    spare: RefCell<Vec<CheckContext>>,
+    spare: RefCell<Vec<Box<CheckContext>>>,
     /// TypeScript `ctx.program`: the contexts of the program by module path
     pub paths: RefCell<IndexMap<Str, CtxId>>,
     /// TypeScript `concretized`: the types finalize made (see there)
@@ -1686,6 +1688,10 @@ pub struct ContextTable {
     /// while what was put in for its parameters is written in the module
     /// that applied it.
     pub expanded_in: RefCell<HashMap<NodeId, CtxId>>,
+    /// The parts of the types counted so far (see `types::PartsKnown`): the
+    /// types written in a program are mostly the same few, each counted
+    /// wherever it is written.
+    pub parts_known: RefCell<crate::types::PartsKnown>,
 }
 
 impl ContextTable {
@@ -1699,14 +1705,14 @@ impl ContextTable {
         CtxId((slots.len() - 1) as u32)
     }
 
-    fn take(&self, id: CtxId) -> CheckContext {
+    fn take(&self, id: CtxId) -> Box<CheckContext> {
         match self.slots.borrow_mut().get_mut(id.0 as usize).and_then(Option::take) {
             Some(ctx) => ctx,
             None => panic!("checker: context {} is not at rest (it runs, or it is no context of this program)", id.0),
         }
     }
 
-    fn put(&self, id: CtxId, ctx: CheckContext) {
+    fn put(&self, id: CtxId, ctx: Box<CheckContext>) {
         self.slots.borrow_mut()[id.0 as usize] = Some(ctx);
     }
 
@@ -1741,11 +1747,11 @@ pub fn typecheck(module: &Rc<ast::Module>, options: Option<&TypecheckOptions>) -
     let mut ctx = context_for(options, &table);
     ctx.check_module(module);
     let id = ctx.id;
-    table.put(id, ctx);
+    table.put(id, Box::new(ctx));
     check_module_size(&table, &[SizedModule { ctx: id, module: module.clone(), entry: true }]);
     let mut ctx = table.take(id);
     let finalized = finalize(&mut ctx, module);
-    result_of(ctx, finalized)
+    result_of(*ctx, finalized)
 }
 
 /// A place in a module that adds `n` to one of the counts its wasm module is
@@ -1838,6 +1844,7 @@ pub(crate) fn context_for(options: Option<&TypecheckOptions>, table: &Rc<Context
     let opts = TypecheckOptions { default_int: Some(opts.default_int()), default_float: Some(opts.default_float()), ..opts };
     let mut ctx = CheckContext::new(table);
     ctx.source = opts.source.clone();
+    ctx.source_ascii = ctx.source.as_ref().is_some_and(|s| s.is_ascii());
     ctx.file_path = opts.file_path.clone();
     ctx.module_exports = opts.module_exports.clone();
     ctx.options = opts;
@@ -1869,12 +1876,21 @@ pub(crate) fn finalize(ctx: &mut CheckContext, module: &ast::Module) -> Finalize
     // a module finalized after each module that adds instances to it would
     // otherwise make all of its types again each time.
     let table = ctx.table.clone();
+    // The expressions of a module share most of their types (every use of a
+    // variable has the variable's): a type is made concrete once in a
+    // finalize, and the expressions that had one type have one again.
+    let made_of: RefCell<TyMap<Ty>> = RefCell::new(TyMap::new());
+    let scratch: RefCell<TyMap<Ty>> = RefCell::new(TyMap::new());
     let concrete = |ty: &Ty| -> Ty {
         if table.concretized.borrow().contains(ty) {
             return ty.clone();
         }
-        let made = concretize_type(ty, &opts);
+        if let Some(made) = made_of.borrow().get(ty) {
+            return made.clone();
+        }
+        let made = concretize_type_in(ty, &opts, &mut scratch.borrow_mut());
         table.concretized.borrow_mut().insert(&made);
+        made_of.borrow_mut().insert(ty, made.clone());
         made
     };
     // Concretize all comptime types to concrete types (single source of truth)
@@ -1908,7 +1924,7 @@ pub(crate) fn finalize(ctx: &mut CheckContext, module: &ast::Module) -> Finalize
     }
     // Warn on unused symbols (dead code)
     let mut warnings = ctx.warnings.clone();
-    let mut exported_names: HashSet<Str> = HashSet::new();
+    let mut exported_names: HashSet<Str> = HashSet::default();
     for decl in &module.decls {
         if let ast::Declaration::Export(decl) = decl {
             match &decl.item {
@@ -2040,7 +2056,7 @@ pub fn check(module: &Rc<ast::Module>, options: Option<&TypecheckOptions>) -> Ty
 // TypeScript takes the module's result; all it reads of it is the symbols
 // and the names of the functions, which are the context's.
 fn get_exported_symbols(module: &ast::Module, symbols: &Scope, func_names: &NodeMap<FuncLike, Str>) -> IndexMap<Str, Sym> {
-    let mut exports: IndexMap<Str, Sym> = IndexMap::new();
+    let mut exports: IndexMap<Str, Sym> = IndexMap::default();
     for decl in &module.decls {
         let ast::Declaration::Export(decl) = decl else { continue };
         // Where an export name is used twice, which is an error of this module,
@@ -2101,7 +2117,7 @@ struct Checked {
 
 // What typecheckProgram's closures share
 struct ProgramCheck<'a> {
-    modules: &'a IndexMap<Str, LoadedModule>,
+    modules: &'a indexmap::IndexMap<Str, LoadedModule>,
     options: Option<&'a TypecheckOptions>,
     table: Rc<ContextTable>,
     finalized: IndexMap<Str, Finalized>,
@@ -2120,7 +2136,7 @@ impl ProgramCheck<'_> {
     // and then tells the modules that asked for them of their errors. Gives
     // the modules that had any: nothing else of a module changes.
     fn drain(&mut self) -> HashSet<CtxId> {
-        let mut grown = HashSet::new();
+        let mut grown = HashSet::default();
         let mut more = true;
         while more {
             more = false;
@@ -2228,7 +2244,10 @@ impl ProgramCheck<'_> {
         ctx.tag = self.tags[path].clone();
         ctx.in_program = self.program_rank.contains_key(path);
         self.table.paths.borrow_mut().insert(Str::from(path), id);
-        ctx.check_module(&loaded.module);
+        {
+            let _span = crate::prof::span("check", path);
+            ctx.check_module(&loaded.module);
+        }
         // A program has one memory, declared in one module at most: the
         // modules are checked in order, each after those it imports.
         let memory = self.checked.iter().find_map(|earlier| self.table.run(earlier.ctx, |c| c.memory_at).map(|at| (earlier.ctx, earlier.path.clone(), at)));
@@ -2237,10 +2256,14 @@ impl ProgramCheck<'_> {
             let first = self.table.run(memory_ctx, |m| m.first_declared(at, Some(&file)));
             ctx.error(memory_at, &format!("{MEMORY_TWICE}{first}"), None);
         }
-        self.table.put(id, ctx);
+        self.table.put(id, Box::new(ctx));
         self.checked.push(Checked { path: Str::from(path), ctx: id, module: loaded.module.clone() });
-        let grown = self.drain();
+        let grown = {
+            let _span = crate::prof::span("instances", path);
+            self.drain()
+        };
         self.settle_sites();
+        let _span = crate::prof::span("finalize", path);
         for i in 0..self.checked.len() {
             let earlier = &self.checked[i];
             if earlier.ctx != id && grown.contains(&earlier.ctx) {
@@ -2266,11 +2289,11 @@ impl ProgramCheck<'_> {
 // module that gained instances is finalized again, so that its result has
 // them. The program's errors are taken from the results at the end, since
 // an instance can bring an error to a module checked long before.
-pub fn typecheck_program(modules: &IndexMap<Str, LoadedModule>, entry_path: &str, options: Option<&TypecheckOptions>) -> ProgramCheckResult {
+pub fn typecheck_program(modules: &indexmap::IndexMap<Str, LoadedModule>, entry_path: &str, options: Option<&TypecheckOptions>) -> ProgramCheckResult {
     // How messages name each module: by its file's name, or, where another
     // module of the program has a file of that name, by its path from the
     // entry's directory (x/lib.ents).
-    let mut file_names: IndexMap<Str, Str> = IndexMap::new();
+    let mut file_names: IndexMap<Str, Str> = IndexMap::default();
     let entry_dir = match entry_path.rfind(['\\', '/']) {
         Some(cut) => &entry_path[..cut],
         None => entry_path,
@@ -2292,15 +2315,15 @@ pub fn typecheck_program(modules: &IndexMap<Str, LoadedModule>, entry_path: &str
         modules,
         options,
         table: ContextTable::new(),
-        finalized: IndexMap::new(),
-        module_exports: Rc::new(RefCell::new(IndexMap::new())),
-        visited: HashSet::new(),
+        finalized: IndexMap::default(),
+        module_exports: Rc::new(RefCell::new(IndexMap::default())),
+        visited: HashSet::default(),
         checked: Vec::new(),
-        settled: HashMap::new(),
+        settled: HashMap::default(),
         file_names: Rc::new(file_names),
         program_rank,
-        tags: IndexMap::new(),
-        tags_given: IndexMap::new(),
+        tags: IndexMap::default(),
+        tags_given: IndexMap::default(),
     };
     for path in &program_order {
         program.give_tag(path);
@@ -2314,12 +2337,12 @@ pub fn typecheck_program(modules: &IndexMap<Str, LoadedModule>, entry_path: &str
 
     // The results, of the tables as the whole check left them (TypeScript's
     // results share them with the contexts all along).
-    let mut results: IndexMap<Str, TypeCheckResult> = IndexMap::new();
+    let mut results: IndexMap<Str, TypeCheckResult> = IndexMap::default();
     let table = program.table.clone();
     let contexts: HashMap<Str, CtxId> = program.checked.iter().map(|c| (c.path.clone(), c.ctx)).collect();
     for (path, finalized) in program.finalized {
         let ctx = table.take(contexts[&path]);
-        results.insert(path, result_of(ctx, finalized));
+        results.insert(path, result_of(*ctx, finalized));
     }
     // The contexts hold the table and the table held them: let go of the rest.
     table.slots.borrow_mut().clear();
@@ -2333,8 +2356,8 @@ pub(crate) const MEMORY_TWICE: &str = "memory is already declared: a program has
 /// The modules of a build without tests, each after those it imports, in the
 /// order the checker visits them (typecheckProgram): only the imports outside
 /// test blocks are followed (7.1).
-pub fn modules_without_tests(modules: &IndexMap<Str, LoadedModule>, entry_path: &str) -> Vec<Str> {
-    fn visit(modules: &IndexMap<Str, LoadedModule>, path: &str, seen: &mut HashSet<Str>, order: &mut Vec<Str>) {
+pub fn modules_without_tests(modules: &indexmap::IndexMap<Str, LoadedModule>, entry_path: &str) -> Vec<Str> {
+    fn visit(modules: &indexmap::IndexMap<Str, LoadedModule>, path: &str, seen: &mut HashSet<Str>, order: &mut Vec<Str>) {
         if seen.contains(path) {
             return;
         }
@@ -2350,7 +2373,7 @@ pub fn modules_without_tests(modules: &IndexMap<Str, LoadedModule>, entry_path: 
         order.push(Str::from(path));
     }
     let mut order = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     visit(modules, entry_path, &mut seen, &mut order);
     order
 }
@@ -2539,7 +2562,35 @@ pub(crate) fn normalize_path(path: &str) -> String {
 
 /// Concretize a single type, replacing comptime types with concrete defaults.
 pub fn concretize_type(t: &Ty, options: &TypecheckOptions) -> Ty {
-    concretize_parts(t, options, &mut TyMap::new(), &mut TySet::new())
+    concretize_type_in(t, options, &mut TyMap::new())
+}
+
+// concretizeType, with a table to work in that is left empty: finalize makes
+// thousands of types concrete, each with a table of its own in TypeScript.
+fn concretize_type_in(t: &Ty, options: &TypecheckOptions, made: &mut TyMap<Ty>) -> Ty {
+    let result = concretize_type_with(t, options, made);
+    made.clear();
+    result
+}
+
+fn concretize_type_with(t: &Ty, options: &TypecheckOptions, made: &mut TyMap<Ty>) -> Ty {
+    // A type that is made of no other and is no comptime one is itself
+    if !matches!(
+        &**t,
+        ResolvedType::ComptimeInt(_)
+            | ResolvedType::ComptimeFloat(_)
+            | ResolvedType::ComptimeList(_)
+            | ResolvedType::Tuple(_)
+            | ResolvedType::Slice(_)
+            | ResolvedType::Array(_)
+            | ResolvedType::Pointer(_)
+            | ResolvedType::Func(_)
+            | ResolvedType::Named(_)
+            | ResolvedType::ForwardRef(_)
+    ) {
+        return t.clone();
+    }
+    concretize_parts(t, options, made, &mut TySet::new())
 }
 
 // concretizeType, once for each part of a type: a part that the type holds in
@@ -2976,6 +3027,8 @@ pub struct CheckContext {
 
     // checker.ts:1261
     pub source: Option<Rc<str>>,
+    /// The source is ASCII: an offset into it (UTF-16 code units) is a byte's
+    pub source_ascii: bool,
     // checker.ts:1262
     pub types: IndexMap<String, Ty>,
     pub expr_types: IndexMap<NodeId, Ty>,
@@ -3288,13 +3341,16 @@ impl CheckContext {
         }
         let table = self.table.clone();
         let own = self.id;
-        let stand_in = table.spare.borrow_mut().pop().unwrap_or_default();
-        table.put(own, std::mem::replace(self, stand_in));
+        // This context changes places with a stand-in, and back
+        let mut rest = table.spare.borrow_mut().pop().unwrap_or_default();
+        std::mem::swap(self, &mut *rest);
+        table.put(own, rest);
         let mut other = table.take(id);
         let result = f(&mut other);
         table.put(id, other);
-        let stand_in = std::mem::replace(self, table.take(own));
-        table.spare.borrow_mut().push(stand_in);
+        let mut rest = table.take(own);
+        std::mem::swap(self, &mut *rest);
+        table.spare.borrow_mut().push(rest);
         result
     }
 
@@ -3317,7 +3373,7 @@ mod tests {
     // The rules of the module docs as code: it only has to compile. The
     // imports are those of c1.rs ... c5.rs.
     mod rules {
-        use indexmap::IndexMap;
+        use crate::hash::IndexMap;
 
         use super::super::free::*;
         use super::super::*;
@@ -3337,7 +3393,7 @@ mod tests {
             ctx.in_block(&[], |c| c.check_stmts(&[], false));
             // matchType(.., (applied) => owner.expandTypeApply(applied))
             let mut expand = |applied: &P<TypeApply>| ctx.with_ctx(owner, |o| o.expand_type_apply(applied));
-            let mut bound = IndexMap::new();
+            let mut bound = IndexMap::default();
             match_type(a, &t, &[], &mut bound, true, Some(&mut expand), &[]);
             let copy = bind_types(q, &generic_params(q), &o.args, INSTANCE_STRIDE, false);
             let _ = with_ident(&copy, "f<u32>");
@@ -3411,7 +3467,7 @@ mod tests {
         let mut a = CheckContext::new(&table);
         let b = CheckContext::new(&table);
         let (a_id, b_id) = (a.id, b.id);
-        table.put(b_id, b);
+        table.put(b_id, Box::new(b));
         // a runs; it calls into b, which calls back into a, which calls b again
         let seen = a.with_ctx(b_id, |b| {
             b.errors_reported += 1;
@@ -3425,7 +3481,7 @@ mod tests {
         assert_eq!(a.id, a_id);
         assert_eq!(a.errors_reported, 10);
         assert_eq!(a.with_ctx(b_id, |b| b.errors_reported), 101);
-        table.put(a_id, a);
+        table.put(a_id, Box::new(a));
         assert_eq!(table.run(a_id, |a| a.errors_reported), 10);
     }
 

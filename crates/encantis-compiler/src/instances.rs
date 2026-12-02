@@ -31,10 +31,10 @@
 //! too (`ident_type_at`, `member_type_at`, `binding_type_at`, `own_name`).
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
-use indexmap::{IndexMap, IndexSet};
+use crate::hash::{IndexMap, IndexSet};
 
 use crate::ast::{self, arg_value, CallExpr, Expr, FuncDecl, MemberAccess, Module, NodeId, Offset, Span, Str, Type, TypeFuncDecl, P};
 use crate::ast_any::AnyNode;
@@ -285,7 +285,7 @@ fn nodes_by_id(module: &Module, check: &TypeCheckResult) -> HashMap<NodeId, AnyN
             visit(&child, found);
         }
     }
-    let mut found = HashMap::new();
+    let mut found = HashMap::default();
     for decl in &module.decls {
         visit(&AnyNode::from(decl), &mut found);
     }
@@ -307,8 +307,8 @@ fn nodes_by_id(module: &Module, check: &TypeCheckResult) -> HashMap<NodeId, AnyN
 fn tables<'a>(cache: &'a Cache, module: &Module, check: &TypeCheckResult) -> &'a Tables {
     cache.tables.get_or_init(|| {
         let nodes = nodes_by_id(module, check);
-        let mut idents: HashMap<Offset, Ty> = HashMap::new();
-        let mut members: HashMap<Offset, Ty> = HashMap::new();
+        let mut idents: HashMap<Offset, Ty> = HashMap::default();
+        let mut members: HashMap<Offset, Ty> = HashMap::default();
         for (id, ty) in &check.expr_types {
             // The first one recorded at an offset is the one found: a def's value is
             // pasted at each use with its offsets.
@@ -328,7 +328,7 @@ fn tables<'a>(cache: &'a Cache, module: &Module, check: &TypeCheckResult) -> &'a
         // A call recorded as another, by where the name it calls is written: f in
         // f(a), and f in x.f(a), where the call written is kept before the call
         // f(x, a) it stands for, which starts at the same name.
-        let mut calls: HashMap<Offset, P<CallExpr>> = HashMap::new();
+        let mut calls: HashMap<Offset, P<CallExpr>> = HashMap::default();
         let recorded: Vec<&P<CallExpr>> = check
             .calls
             .keys()
@@ -677,7 +677,7 @@ fn written_at(module: &Module, check: &TypeCheckResult, decl: &GenericDecl, offs
     let types = match known {
         Some(types) => types,
         None => {
-            let mut found: HashMap<Offset, Type> = HashMap::new();
+            let mut found: HashMap<Offset, Type> = HashMap::default();
             let root = match decl {
                 GenericDecl::Func(d) => AnyNode::List(vec![AnyNode::from(&d.signature), AnyNode::from(&d.body)]),
                 GenericDecl::TypeFunc(d) => AnyNode::List(vec![AnyNode::list(&d.params), AnyNode::from(&d.body)]),

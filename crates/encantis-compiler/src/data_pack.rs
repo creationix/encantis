@@ -21,10 +21,10 @@
 //! - The tables the checker keys by node are keyed by `NodeId`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use crate::hash::HashSet;
 use std::rc::Rc;
 
-use indexmap::IndexMap;
+use crate::hash::IndexMap;
 use num_bigint::BigInt;
 use num_traits::Zero;
 
@@ -768,7 +768,7 @@ fn part_sort_score(part: &SerializablePart) -> i64 {
 
 // Serialize parts in sorted order
 fn serialize_sorted_parts(parts: &[SerializablePart], builder: &mut DataSectionBuilder) -> Packed<IndexMap<usize, DataRef>> {
-    let mut ref_map: IndexMap<usize, DataRef> = IndexMap::new();
+    let mut ref_map: IndexMap<usize, DataRef> = IndexMap::default();
 
     // Sort by score descending
     let mut sorted: Vec<&SerializablePart> = parts.iter().collect();
@@ -1611,7 +1611,7 @@ fn target_array(ty: &Ty) -> Packed<&ArrayRT> {
 /// Gives a DataLayout with refs, entries, total size, and any errors.
 pub fn layout_literals(literals: &[QualifiedLiteral]) -> Packed<DataLayout> {
     let mut builder = DataSectionBuilder::new();
-    let mut refs: IndexMap<LiteralId, DataRef> = IndexMap::new();
+    let mut refs: IndexMap<LiteralId, DataRef> = IndexMap::default();
     let mut explicit_entries: Vec<(u64, Vec<u8>)> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
 
@@ -1661,7 +1661,7 @@ pub fn layout_literals(literals: &[QualifiedLiteral]) -> Packed<DataLayout> {
 
     // Collect all parts from all auto literals (including nested children)
     let mut all_parts: Vec<SerializablePart> = Vec::new();
-    let mut top_level_part_ids: IndexMap<LiteralId, usize> = IndexMap::new(); // literalId -> partId
+    let mut top_level_part_ids: IndexMap<LiteralId, usize> = IndexMap::default(); // literalId -> partId
 
     for lit in auto {
         let expr = literal_value_to_expr(&lit.value);
@@ -1825,7 +1825,7 @@ pub fn build_program_data_section<'a>(sources: &[LiteralSource<'_>], options: Da
     // Each module's literals by id, for the data a literal names, which is
     // laid out before it when it isn't yet. Data can only name data declared
     // before it, so this never comes back to a literal being laid out.
-    let mut by_id: Vec<IndexMap<Offset, usize>> = sources.iter().map(|_| IndexMap::new()).collect();
+    let mut by_id: Vec<IndexMap<Offset, usize>> = sources.iter().map(|_| IndexMap::default()).collect();
     for (index, lit) in with_types.iter().enumerate() {
         by_id[lit.source].entry(lit.id).or_insert(index);
     }
@@ -1840,8 +1840,8 @@ pub fn build_program_data_section<'a>(sources: &[LiteralSource<'_>], options: Da
         tolerant: options.tolerant,
         with_types,
         by_id,
-        done: RefCell::new(HashSet::new()),
-        literal_refs: sources.iter().map(|_| RefCell::new(IndexMap::new())).collect(),
+        done: RefCell::new(HashSet::default()),
+        literal_refs: sources.iter().map(|_| RefCell::new(IndexMap::default())).collect(),
         source: Cell::new(None),
     });
     let shared = layout.clone();

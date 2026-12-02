@@ -3,10 +3,10 @@
 #![allow(dead_code, unused_variables, unused_imports, clippy::too_many_arguments)]
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use crate::hash::HashSet;
 use std::rc::Rc;
 
-use indexmap::{IndexMap, IndexSet};
+use crate::hash::{IndexMap, IndexSet};
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
 
@@ -1698,8 +1698,8 @@ impl CheckContext {
             let span = expr.span();
             let start = span.start % INSTANCE_STRIDE;
             let end = span.end - (span.start - start);
-            let from = byte_offset(source, start);
-            let to = byte_offset(source, end);
+            let from = self.source_byte(source, start);
+            let to = self.source_byte(source, end);
             return Some(if to > from { source[from..to].to_string() } else { String::new() });
         }
         expr_text(expr)
@@ -3115,7 +3115,7 @@ impl CheckContext {
         // are its own, and say nothing more.
         let prev_scope = self.current_scope.clone();
         let then = ScopeData::new(Some(&prev_scope));
-        let mut clashes: IndexSet<Str> = IndexSet::new();
+        let mut clashes: IndexSet<Str> = IndexSet::default();
         for NameAt { name, at } in pattern_bindings(pattern, arm_start) {
             let reported = self.errors_reported;
             self.bind_name(&then, &name, None, arm_start, BindingKind::IfLet, arm.id(), at);
@@ -3234,7 +3234,7 @@ impl CheckContext {
             subject_type = ty;
         }
         let subject = unwrap(&strip_max(&subject_type));
-        let mut covered: IndexSet<usize> = IndexSet::new();
+        let mut covered: IndexSet<usize> = IndexSet::default();
         let mut catch_all = false;
         // An unknown variant or a name as the whole pattern leaves what the
         // arms cover unknown: no coverage error is added to it.
@@ -3247,7 +3247,7 @@ impl CheckContext {
             // uses in the arm are its own, and say nothing more. Each name is
             // defined where it stands, as ownNamesOf has it: a later clash is told
             // what that one could not take (see ownFirst)
-            let mut clashes: IndexSet<Str> = IndexSet::new();
+            let mut clashes: IndexSet<Str> = IndexSet::default();
             let before = self.errors_reported;
             let names: Vec<NameAt> = arm.patterns.iter().flat_map(|p| pattern_bindings(p, arm_start)).collect();
             for NameAt { name, at } in &names {
@@ -3521,7 +3521,7 @@ impl CheckContext {
             }
             return VariantPattern { index: Some(index), bindings: Some(bindings), unknown: false };
         }
-        let mut taken: HashSet<usize> = HashSet::new();
+        let mut taken: HashSet<usize> = HashSet::default();
         for part in parts {
             let (part_field, part_span) = match part {
                 MatchPatternElement::Positional { .. } => continue,

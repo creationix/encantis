@@ -2,10 +2,10 @@
 
 #![allow(dead_code, unused_variables, unused_imports, clippy::too_many_arguments)]
 
-use std::collections::HashSet;
+use crate::hash::HashSet;
 use std::rc::Rc;
 
-use indexmap::{IndexMap, IndexSet};
+use crate::hash::{IndexMap, IndexSet};
 use num_bigint::BigInt;
 
 use super::free::*;
@@ -237,7 +237,7 @@ impl CheckContext {
         if self.unplaced.is_empty() {
             return;
         }
-        let mut parts: IndexSet<NodeId> = IndexSet::new();
+        let mut parts: IndexSet<NodeId> = IndexSet::default();
         for literal in &self.pending_literals {
             literal_parts(&literal.expr, &mut parts);
         }
@@ -872,7 +872,7 @@ impl CheckContext {
     // parameters are its own.
     // checker.ts:2133
     pub(crate) fn type_names_used_in(&mut self, signature: &P<FuncSignature>) {
-        let mut own: IndexSet<Str> = IndexSet::new();
+        let mut own: IndexSet<Str> = IndexSet::default();
         if let Type::Composite(input) = &signature.input {
             for field in &input.fields {
                 if field.comptime {
@@ -1231,7 +1231,7 @@ impl CheckContext {
     // checker.ts:2425
     pub(crate) fn def_named_field(&mut self, field: &P<Field>) -> Option<DefNamedField> {
         let ident = truthy(&field.ident)?;
-        if field.comptime && !self.names_func_type(&field.ty, &mut IndexSet::new()) {
+        if field.comptime && !self.names_func_type(&field.ty, &mut IndexSet::default()) {
             return None;
         }
         if let Some(sym) = self.lookup(ident) {
@@ -1380,7 +1380,7 @@ impl CheckContext {
     pub(crate) fn check_overloads(&mut self) {
         let overloads: Vec<(Str, Vec<Str>)> = self.overloads.iter().map(|(name, members)| (name.clone(), members.clone())).collect();
         for (name, members) in overloads {
-            let mut seen: IndexMap<String, Ty> = IndexMap::new();
+            let mut seen: IndexMap<String, Ty> = IndexMap::default();
             let mut distinct: Vec<Str> = Vec::new();
             for member in members {
                 let Some(ty) = self.func_type(&member) else { continue };
@@ -1403,7 +1403,7 @@ impl CheckContext {
     // the host sees and for a module that imports by it.
     // checker.ts:2542
     pub(crate) fn check_export_names(&mut self, module: &Module) {
-        let mut used: IndexSet<Str> = IndexSet::new();
+        let mut used: IndexSet<Str> = IndexSet::default();
         // Of several memory declarations the first is the module's memory.
         let memory: Option<NodeId> = module.decls.iter().find_map(|d| match d {
             Declaration::Memory(m) => Some(m.id),
@@ -1484,7 +1484,7 @@ impl CheckContext {
                 empty(test, &mut found);
             }
         }
-        let mut first: IndexMap<String, String> = IndexMap::new();
+        let mut first: IndexMap<String, String> = IndexMap::default();
         for TestToRun { decl, export_name, title } in tests_to_run(&module.decls) {
             let Some(earlier) = first.get(&export_name) else {
                 first.insert(export_name, title);
@@ -1527,7 +1527,7 @@ impl CheckContext {
     // the first declaration's.
     // checker.ts:2613
     pub(crate) fn check_capitalised_names(&mut self, module: &Module) {
-        let mut first: IndexMap<Str, Offset> = IndexMap::new();
+        let mut first: IndexMap<Str, Offset> = IndexMap::default();
         for decl in &module.decls {
             // const item = decl.kind === 'ExportDecl' ? decl.item : decl
             let type_func = match decl {
@@ -1616,7 +1616,7 @@ impl CheckContext {
         let mut resolved = enum_ty.clone();
         // A payload's fields are a struct's: each name once.
         for v in &decl.variants {
-            let mut seen: IndexSet<Str> = IndexSet::new();
+            let mut seen: IndexSet<Str> = IndexSet::default();
             for f in v.fields.iter().flatten() {
                 let Some(ident) = &f.ident else { continue };
                 if seen.contains(ident) {
@@ -1680,7 +1680,7 @@ impl CheckContext {
                     };
                     let host = match host_in(&t) {
                         Some(host) => Some(host),
-                        None => self.host_declared(&f.ty, &mut IndexSet::new()),
+                        None => self.host_declared(&f.ty, &mut IndexSet::default()),
                     };
                     let func = held_in(&t, &|x: &ResolvedType| matches!(x, ResolvedType::Func(_)));
                     if let Some(host) = host {
@@ -1768,7 +1768,7 @@ impl CheckContext {
             }
             let mut parts: Vec<Str> = Vec::new();
             type_names_in(&ty, &mut parts);
-            if parts.iter().any(|part| self.too_large_types.contains_key(part)) || type_parts(&ty, Some(&mut counted), false) > MAX_TYPE_PARTS {
+            if parts.iter().any(|part| self.too_large_types.contains_key(part)) || type_parts_known(&ty, Some(&mut counted), false, &mut self.table.parts_known.borrow_mut()) > MAX_TYPE_PARTS {
                 over.push(name.clone());
             }
         }

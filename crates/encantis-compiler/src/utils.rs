@@ -143,6 +143,10 @@ pub fn bigint_low_u64(value: &BigInt) -> u64 {
 
 /// The length of a string in UTF-16 code units: JavaScript's `s.length`.
 pub fn utf16_len(text: &str) -> Offset {
+    // Source text is nearly always ASCII, where a unit is a byte
+    if text.is_ascii() {
+        return text.len() as Offset;
+    }
     text.encode_utf16().count() as Offset
 }
 
@@ -156,6 +160,10 @@ pub fn utf16_offset(text: &str, byte: usize) -> Offset {
 /// (between the two halves of a pair) is the character's start, and one past
 /// the end is the end.
 pub fn byte_offset(text: &str, utf16: Offset) -> usize {
+    let most = text.len().min(usize::try_from(utf16).unwrap_or(usize::MAX));
+    if text.as_bytes()[..most].is_ascii() {
+        return most;
+    }
     let mut units: Offset = 0;
     for (at, c) in text.char_indices() {
         if units + c.len_utf16() as Offset > utf16 {

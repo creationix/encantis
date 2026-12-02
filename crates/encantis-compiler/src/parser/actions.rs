@@ -8,7 +8,7 @@
 //! first, and the order of a module's `def_uses`.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
 use num_bigint::BigInt;
@@ -116,6 +116,8 @@ struct Def {
 
 struct Actions<'a> {
     source: &'a [u16],
+    // The source as text, where a code unit of `source` is a byte of it
+    written: Option<&'a str>,
     current_defs: HashMap<String, Def>,
     // Where each def was inlined: the uses of the defs (Module.def_uses)
     current_def_uses: Vec<DefUse>,
@@ -125,8 +127,8 @@ struct Actions<'a> {
 }
 
 /// `semantics(matchResult).toAST()`
-pub(super) fn to_ast(source: &[u16], tree: &mut Tree) -> R<Node> {
-    let mut actions = Actions { source, current_defs: HashMap::new(), current_def_uses: Vec::new(), action_stack: Vec::new() };
+pub(super) fn to_ast(source: &[u16], written: Option<&str>, tree: &mut Tree) -> R<Node> {
+    let mut actions = Actions { source, written, current_defs: HashMap::default(), current_def_uses: Vec::new(), action_stack: Vec::new() };
     // Ohm gives the root node all of the input from where it starts: the
     // whitespace and comments after it too.
     tree.end_root_at(source.len());
@@ -627,9 +629,17 @@ fn indexed(span: Span, element: Type, size: IndexedSize) -> IndexedType {
 // The actions
 // ============================================================================
 
-impl Actions<'_> {
+impl<'a> Actions<'a> {
     fn source_string(&self, node: Cst) -> String {
-        String::from_utf16_lossy(&self.source[node.start..node.end])
+        self.text_of(node).into_owned()
+    }
+
+    /// `node.sourceString`, to read: no copy of it where the source is ASCII
+    fn text_of(&self, node: Cst) -> std::borrow::Cow<'a, str> {
+        match self.written {
+            Some(written) => std::borrow::Cow::Borrowed(&written[node.start..node.end]),
+            None => std::borrow::Cow::Owned(String::from_utf16_lossy(&self.source[node.start..node.end])),
+        }
     }
 
     /// `node.toAST()`
@@ -699,7 +709,7 @@ impl Actions<'_> {
             BaseType_lengthMut | BaseType_length | BaseType_lengthUpperMut | BaseType_lengthUpper => self.base_type_length(node, rule),
             arrayFramings => self.array_framings(node),
             arrayFraming_inferred => Ok(Node::Str("inferred".into())),
-            arrayFraming_explicit => Ok(Node::Num(js_number(&self.source_string(node)))),
+            arrayFraming_explicit => Ok(Node::Num(js_number(&self.text_of(node)))),
             arrayFraming_nullTerminated => Ok(Node::Specifier(IndexSpecifier::Null)),
             arrayFraming_leb128Prefixed => Ok(Node::Specifier(IndexSpecifier::Prefix)),
             BaseType_composite => self.base_type_composite(node),
@@ -756,7 +766,7 @@ impl Actions<'_> {
             // Red, a unit variant: a name, as the callee of a constructor is
             PrimaryExpr_variant => {
                 let type_name = node.child(0);
-                Ok(Node::Expr(ident_expr(&self.source_string(type_name), span(type_name))))
+                Ok(Node::Expr(ident_expr(&self.text_of(type_name), span(type_name))))
             }
             PrimaryExpr_constructor => self.primary_expr_constructor(node),
 
@@ -794,7 +804,7 @@ impl Actions<'_> {
             escapeSeq_hex => self.escape_seq_hex(node),
             escapeSeq_unicode => self.escape_seq_unicode(node),
             escapeSeq_simple => Ok(Node::Str(
-                match self.source_string(node.child(1)).as_str() {
+                match &*self.text_of(node.child(1)) {
                     "n" => "\n",
                     "t" => "\t",
                     "r" => "\r",
@@ -946,7 +956,7 @@ impl Actions<'_> {
 
     fn module(&mut self, node: Cst) -> R<Node> {
         // Reset defs for this module parse
-        self.current_defs = HashMap::new();
+        self.current_defs = HashMap::default();
         self.current_def_uses = Vec::new();
         let mut decls = Vec::new();
         for d in node.child(0).children() {
@@ -1002,13 +1012,13 @@ impl Actions<'_> {
         Ok(Node::Import(ImportItemKind::TypeFunc(Rc::new(ImportTypeFunc {
             id: fresh_id(),
             span: span(node),
-            ident: rc(&self.source_string(node.child(1))),
+            ident: rc(&self.text_of(node.child(1))),
             params: self.fields(node.child(2))?,
         }))))
     }
 
     fn import_item_func(&mut self, node: Cst) -> R<Node> {
-        let ident = node.child(1).children().first().map(|n| rc(&self.source_string(n)));
+        let ident = node.child(1).children().first().map(|n| rc(&self.text_of(n)));
         let signature = self.signature(node.child(2))?;
         Ok(Node::Import(ImportItemKind::Func(Rc::new(ImportFunc { id: fresh_id(), span: span(node), ident, signature }))))
     }
@@ -1017,7 +1027,7 @@ impl Actions<'_> {
         Ok(Node::Import(ImportItemKind::Global(Rc::new(ImportGlobal {
             id: fresh_id(),
             span: span(node),
-            ident: rc(&self.source_string(node.child(1))),
+            ident: rc(&self.text_of(node.child(1))),
             ty: self.ty(node.child(2))?,
         }))))
     }
@@ -1060,7 +1070,7 @@ impl Actions<'_> {
         Ok(Node::Decl(Declaration::TypeFunc(Rc::new(TypeFuncDecl {
             id: fresh_id(),
             span: span(node),
-            ident: rc(&self.source_string(node.child(1))),
+            ident: rc(&self.text_of(node.child(1))),
             params: self.fields(node.child(2))?,
             body: self.ty(node.child(6))?,
         }))))
@@ -1072,7 +1082,7 @@ impl Actions<'_> {
             id: fresh_id(),
             span: span(node),
             inline: node.child(0).start != node.child(0).end,
-            ident: ident_node.map(|n| rc(&self.source_string(n))),
+            ident: ident_node.map(|n| rc(&self.text_of(n))),
             ident_span: ident_node.map(|n| span(n)),
             signature: self.signature(node.child(3))?,
             body: self.body(node.child(4))?,
@@ -1118,7 +1128,7 @@ impl Actions<'_> {
         Ok(Node::Field(Rc::new(Field {
             id: fresh_id(),
             span: span(node),
-            ident: Some(rc(&self.source_string(name))),
+            ident: Some(rc(&self.text_of(name))),
             ty: Type::TypeType(Rc::new(TypeType { id: fresh_id(), span: span(type_kw) })),
             comptime: true,
             ident_span: Some(span(name)),
@@ -1131,7 +1141,7 @@ impl Actions<'_> {
         Ok(Node::Field(Rc::new(Field {
             id: fresh_id(),
             span: span(node),
-            ident: Some(rc(&self.source_string(name))),
+            ident: Some(rc(&self.text_of(name))),
             ty: self.ty(node.child(2))?,
             comptime: true,
             ident_span: Some(span(name)),
@@ -1142,7 +1152,7 @@ impl Actions<'_> {
         Ok(Node::Field(Rc::new(Field {
             id: fresh_id(),
             span: span(node),
-            ident: Some(rc(&self.source_string(node.child(0)))),
+            ident: Some(rc(&self.text_of(node.child(0)))),
             ty: Type::TypeType(Rc::new(TypeType { id: fresh_id(), span: span(node.child(2)) })),
             comptime: false,
             ident_span: None,
@@ -1153,7 +1163,7 @@ impl Actions<'_> {
         Ok(Node::Field(Rc::new(Field {
             id: fresh_id(),
             span: span(node),
-            ident: Some(rc(&self.source_string(node.child(0)))),
+            ident: Some(rc(&self.text_of(node.child(0)))),
             ty: self.ty(node.child(1))?,
             comptime: false,
             ident_span: None,
@@ -1214,7 +1224,7 @@ impl Actions<'_> {
         Ok(Node::Decl(Declaration::Enum(Rc::new(EnumDecl {
             id: fresh_id(),
             span: span(node),
-            ident: rc(&self.source_string(ident)),
+            ident: rc(&self.text_of(ident)),
             ident_span: span(ident),
             variants,
         }))))
@@ -1229,7 +1239,7 @@ impl Actions<'_> {
         Ok(Node::EnumVariant(Rc::new(EnumVariant {
             id: fresh_id(),
             span: span(node),
-            name: rc(&self.source_string(node.child(0))),
+            name: rc(&self.text_of(node.child(0))),
             fields,
         })))
     }
@@ -1253,7 +1263,7 @@ impl Actions<'_> {
         let value = self.expr(c.at(c.len() - 1))?;
         let ty = if typed { Some(self.ty(c.at(3))?) } else { None };
         set_data_id_on_literal(&value);
-        let ident = rc(&self.source_string(c.at(1)));
+        let ident = rc(&self.text_of(c.at(1)));
         Ok(Node::Decl(Declaration::Data(Rc::new(DataDecl { id: fresh_id(), span: span(node), ident, ty, value }))))
     }
 
@@ -1272,7 +1282,7 @@ impl Actions<'_> {
     fn memory_decl(&mut self, node: Cst) -> R<Node> {
         let c = node.children();
         let (min, max) = if c.len() == 3 {
-            (Some(js_number(&self.source_string(c.at(1)))), c.at(2).children().first().map(|m| js_number(&self.source_string(m))))
+            (Some(js_number(&self.text_of(c.at(1)))), c.at(2).children().first().map(|m| js_number(&self.text_of(m))))
         } else {
             (None, None)
         };
@@ -1388,7 +1398,7 @@ impl Actions<'_> {
         let element = self.ty(node.children().last().unwrap())?;
         let length = node.child(1);
         let length = if matches!(rule, Rule::BaseType_lengthUpperMut | Rule::BaseType_lengthUpper) {
-            ident_expr(&self.source_string(length), span(length))
+            ident_expr(&self.text_of(length), span(length))
         } else {
             self.expr(length)?
         };
@@ -1444,7 +1454,7 @@ impl Actions<'_> {
     // u32#16, or u32#n with a name for the bound: a def the parser knows is
     // put in as it is in an expression, anything else is left for the checker.
     fn ranged_unsigned(&mut self, node: Cst) -> R<Node> {
-        let name = rc(&self.source_string(node.child(0)));
+        let name = rc(&self.text_of(node.child(0)));
         let bound = node.child(2);
         let text = self.source_string(bound);
         let (max, bound) = if text.starts_with(|c: char| c.is_ascii_digit()) {
@@ -1457,7 +1467,7 @@ impl Actions<'_> {
 
     // u32#(n + 1)
     fn base_type_ranged_computed(&mut self, node: Cst) -> R<Node> {
-        let name = rc(&self.source_string(node.child(0).child(0)));
+        let name = rc(&self.text_of(node.child(0).child(0)));
         let bound = self.expr(node.child(1))?;
         Ok(Node::Type(Type::Primitive(Rc::new(PrimitiveType {
             id: fresh_id(),
@@ -1469,7 +1479,7 @@ impl Actions<'_> {
     }
 
     fn base_type_apply(&mut self, node: Cst) -> R<Node> {
-        let name = rc(&self.source_string(node.child(0).child(0)));
+        let name = rc(&self.text_of(node.child(0).child(0)));
         let mut args = Vec::new();
         for a in as_iteration(node.child(1)) {
             args.push(match self.to_ast(a)? {
@@ -1542,7 +1552,7 @@ impl Actions<'_> {
             .into_iter()
             .map(|n| {
                 PatternElement::new(PatternElementKind::Positional {
-                    pattern: Pattern::Ident(Rc::new(IdentPattern { id: fresh_id(), span: span(n), name: rc(&self.source_string(n)) })),
+                    pattern: Pattern::Ident(Rc::new(IdentPattern { id: fresh_id(), span: span(n), name: rc(&self.text_of(n)) })),
                 })
             })
             .collect();
@@ -1566,9 +1576,9 @@ impl Actions<'_> {
     fn for_binding(&mut self, node: Cst, rule: Rule) -> R<Node> {
         let c = node.children();
         let (value, index) = if rule == Rule::ForBinding_withIndex {
-            (rc(&self.source_string(c.at(2))), Some(rc(&self.source_string(c.at(0)))))
+            (rc(&self.text_of(c.at(2))), Some(rc(&self.text_of(c.at(0)))))
         } else {
-            (rc(&self.source_string(c.at(0))), None)
+            (rc(&self.text_of(c.at(0))), None)
         };
         Ok(Node::ForBinding(Rc::new(ForBinding { id: fresh_id(), span: span(node), value, index })))
     }
@@ -1601,7 +1611,7 @@ impl Actions<'_> {
 
     fn assignment_stmt(&mut self, node: Cst) -> R<Node> {
         let target = LValue::Expr(self.expr(node.child(0))?);
-        let op = AssignOp::parse(&self.source_string(node.child(1))).expect("an assignment operator");
+        let op = AssignOp::parse(&self.text_of(node.child(1))).expect("an assignment operator");
         let value = self.expr(node.child(2))?;
         Ok(Node::Stmt(Statement::Assignment(Rc::new(AssignmentStmt {
             id: fresh_id(),
@@ -1620,7 +1630,7 @@ impl Actions<'_> {
     // L-Values: ident AccessSuffix*
     fn lvalue(&mut self, node: Cst) -> R<Node> {
         let ident = node.child(0);
-        let mut result = ident_expr(&self.source_string(ident), span(ident));
+        let mut result = ident_expr(&self.text_of(ident), span(ident));
         for suffix in node.child(1).children() {
             let Node::Suffix(op) = self.to_ast(suffix)? else { unreachable!("an access suffix") };
             result = apply_postfix_op(result, op, span(suffix));
@@ -1632,8 +1642,8 @@ impl Actions<'_> {
     fn access_suffix(&mut self, node: Cst, rule: Rule) -> R<Node> {
         let c = node.children();
         Ok(Node::Suffix(match rule {
-            Rule::AccessSuffix_field => PostfixOp::Field { name: rc(&self.source_string(c.at(1))) },
-            Rule::AccessSuffix_tupleIndex => PostfixOp::TupleIndex { value: js_number(&self.source_string(c.at(1))) },
+            Rule::AccessSuffix_field => PostfixOp::Field { name: rc(&self.text_of(c.at(1))) },
+            Rule::AccessSuffix_tupleIndex => PostfixOp::TupleIndex { value: js_number(&self.text_of(c.at(1))) },
             Rule::AccessSuffix_deref => PostfixOp::Deref,
             Rule::AccessSuffix_typePun => PostfixOp::TypePun { ty: self.ty(c.at(1))? },
             Rule::AccessSuffix_index => PostfixOp::Index { expr: self.expr(c.at(1))? },
@@ -1660,7 +1670,7 @@ impl Actions<'_> {
     }
 
     fn bool_literal(&mut self, node: Cst) -> R<Node> {
-        let value = LiteralValue::Bool { value: self.source_string(node) == "true" };
+        let value = LiteralValue::Bool { value: self.text_of(node) == "true" };
         Ok(Node::Expr(Expr::Literal(Rc::new(new_literal(value, span(node))))))
     }
 
@@ -1672,7 +1682,7 @@ impl Actions<'_> {
         Ok(Node::Type(Type::Primitive(Rc::new(PrimitiveType {
             id: fresh_id(),
             span: span(node),
-            name: rc(&self.source_string(node)),
+            name: rc(&self.text_of(node)),
             max: None,
             bound: None,
         }))))
@@ -1680,7 +1690,7 @@ impl Actions<'_> {
 
     // typeIdent = upperStart identChar*
     fn type_ident(&mut self, node: Cst) -> R<Node> {
-        Ok(Node::Type(Type::Ref(Rc::new(TypeRef { id: fresh_id(), span: span(node), name: rc(&self.source_string(node)) }))))
+        Ok(Node::Type(Type::Ref(Rc::new(TypeRef { id: fresh_id(), span: span(node), name: rc(&self.text_of(node)) }))))
     }
 
     // ------------------------------------------------------------------
@@ -1703,7 +1713,7 @@ impl Actions<'_> {
         Ok(Node::Pattern(Pattern::Ident(Rc::new(IdentPattern {
             id: fresh_id(),
             span: span(node),
-            name: rc(&self.source_string(node.child(0))),
+            name: rc(&self.text_of(node.child(0))),
         }))))
     }
 
@@ -1711,12 +1721,12 @@ impl Actions<'_> {
         let c = node.children();
         Ok(Node::PatternElem(PatternElement::new(match rule {
             Rule::PatternElem_namedExplicit => PatternElementKind::Named {
-                field: rc(&self.source_string(c.at(0))),
-                binding: Some(rc(&self.source_string(c.at(2)))),
+                field: rc(&self.text_of(c.at(0))),
+                binding: Some(rc(&self.text_of(c.at(2)))),
                 span: span(node),
             },
             Rule::PatternElem_namedShort => {
-                PatternElementKind::Named { field: rc(&self.source_string(c.at(0))), binding: None, span: span(node) }
+                PatternElementKind::Named { field: rc(&self.text_of(c.at(0))), binding: None, span: span(node) }
             }
             _ => PatternElementKind::Positional { pattern: self.pattern(c.at(0))? },
         })))
@@ -1737,7 +1747,7 @@ impl Actions<'_> {
     fn binary_expr(&mut self, node: Cst, rule: Rule) -> R<Node> {
         let c = node.children();
         // `"|" ~"|"` and `"&" ~"&"` have nothing after the operator but the operand
-        let op = BinaryOp::parse(&self.source_string(c.at(1))).expect("a binary operator");
+        let op = BinaryOp::parse(&self.text_of(c.at(1))).expect("a binary operator");
         let _ = rule;
         let left = self.expr(c.at(0))?;
         let right = self.expr(c.at(2))?;
@@ -1869,7 +1879,7 @@ impl Actions<'_> {
         let expr = node.child(0);
         // Handle ident specially - it returns a string but needs to be IdentExpr here
         if expr.rule() == Some(Rule::ident) {
-            let name = self.source_string(expr);
+            let name = self.text_of(expr);
             return Ok(Node::Expr(self.ident_or_def(&name, span(expr))));
         }
         self.to_ast(expr)
@@ -1898,7 +1908,7 @@ impl Actions<'_> {
 
     fn primary_expr_constructor(&mut self, node: Cst) -> R<Node> {
         let type_name = node.child(0);
-        let callee = ident_expr(&self.source_string(type_name), span(type_name));
+        let callee = ident_expr(&self.text_of(type_name), span(type_name));
         let args = match node.child(2).children().first() {
             Some(list) => self.args(list)?,
             None => Vec::new(),
@@ -1982,13 +1992,13 @@ impl Actions<'_> {
         let c = node.children();
         let kind = match rule {
             Rule::MatchPattern_constructor => MatchPatternKind::Constructor {
-                ty: rc(&self.source_string(c.at(0))),
+                ty: rc(&self.text_of(c.at(0))),
                 elements: self.match_pattern_elements(c.at(2))?,
                 span: span(c.at(0)),
             },
             Rule::MatchPattern_tuple => MatchPatternKind::Tuple { elements: self.match_pattern_elements(c.at(1))?, quoted: false },
-            Rule::MatchPattern_variant => MatchPatternKind::Variant { ty: rc(&self.source_string(c.at(0))), span: span(c.at(0)) },
-            Rule::MatchPattern_binding => MatchPatternKind::Binding { name: rc(&self.source_string(c.at(0))), span: span(node) },
+            Rule::MatchPattern_variant => MatchPatternKind::Variant { ty: rc(&self.text_of(c.at(0))), span: span(c.at(0)) },
+            Rule::MatchPattern_binding => MatchPatternKind::Binding { name: rc(&self.text_of(c.at(0))), span: span(node) },
             Rule::MatchPattern_literal => match self.expr(c.at(0))? {
                 // 'ok' matches as the tuple of its codepoints, (111, 107).
                 Expr::Tuple(value) => MatchPatternKind::Tuple {
@@ -2016,12 +2026,12 @@ impl Actions<'_> {
         let c = node.children();
         Ok(Node::MatchPatternElem(match rule {
             Rule::MatchPatternElem_named => MatchPatternElement::Named {
-                field: rc(&self.source_string(c.at(0))),
+                field: rc(&self.text_of(c.at(0))),
                 span: span(c.at(0)),
                 pattern: self.match_pattern_of(c.at(2))?,
             },
             Rule::MatchPatternElem_namedShort => {
-                MatchPatternElement::NamedShort { field: rc(&self.source_string(c.at(0))), span: span(c.at(0)) }
+                MatchPatternElement::NamedShort { field: rc(&self.text_of(c.at(0))), span: span(c.at(0)) }
             }
             _ => MatchPatternElement::Positional { pattern: self.match_pattern_of(c.at(0))? },
         }))
@@ -2032,7 +2042,7 @@ impl Actions<'_> {
     // ------------------------------------------------------------------
 
     fn arg_named(&mut self, node: Cst, rule: Rule) -> R<Node> {
-        let name = Some(rc(&self.source_string(node.child(0))));
+        let name = Some(rc(&self.text_of(node.child(0))));
         let value = if rule == Rule::Arg_named { Some(self.expr(node.child(2))?) } else { None };
         Ok(Node::Arg(Rc::new(Arg::new(span(node), name, value))))
     }
@@ -2148,7 +2158,7 @@ impl Actions<'_> {
     }
 
     fn int_literal(&mut self, node: Cst) -> R<Node> {
-        let is_neg = self.source_string(node.child(0)) == "-";
+        let is_neg = self.text_of(node.child(0)) == "-";
         let ast = self.expr(node.child(1))?;
         if is_neg {
             if let Expr::Literal(lit) = &ast {
@@ -2169,7 +2179,7 @@ impl Actions<'_> {
             Rule::octalLiteral => 8,
             _ => 10,
         };
-        let value = js_bigint(&self.source_string(node));
+        let value = js_bigint(&self.text_of(node));
         Ok(Node::Expr(Expr::Literal(Rc::new(new_literal(LiteralValue::Int { value, radix }, span(node))))))
     }
 

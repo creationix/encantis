@@ -12,10 +12,10 @@
 #![allow(dead_code, unused_variables, unused_imports, clippy::too_many_arguments)]
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 use std::rc::Rc;
 
-use indexmap::{IndexMap, IndexSet};
+use crate::hash::{IndexMap, IndexSet};
 use num_bigint::BigInt;
 
 use super::*;
@@ -72,7 +72,7 @@ thread_local! {
     // checker found them where their generic is declared (comptimeParamProblem).
     // TypeScript: a WeakSet<AST.Field>; here the ids of the fields, kept for
     // the life of the thread (an id is never given twice).
-    static VALUE_PARAMS: RefCell<HashSet<NodeId>> = RefCell::new(HashSet::new());
+    static VALUE_PARAMS: RefCell<HashSet<NodeId>> = RefCell::new(HashSet::default());
 }
 
 /// TypeScript `VALUE_PARAMS.add(param)`
@@ -1355,7 +1355,7 @@ pub(crate) fn match_type(pattern: &Type, actual: &Ty, type_params: &[Str], bound
 
 // checker.ts:13591
 pub(crate) fn bind_types(of: &P<FuncDecl>, params: &[P<Field>], values: &[ComptimeValue], delta: Offset, signature_only: bool) -> P<FuncDecl> {
-    let mut bound: IndexMap<Str, Ty> = IndexMap::new();
+    let mut bound: IndexMap<Str, Ty> = IndexMap::default();
     for (p, value) in params.iter().zip(values) {
         let ident = p.ident.clone().unwrap_or_else(|| Str::from(""));
         match value {
@@ -1740,7 +1740,7 @@ pub(crate) fn literal_text(grouped: &Expr) -> Option<String> {
 thread_local! {
     // TypeScript: a WeakMap<AST.FuncDecl | AST.TypeFuncDecl, Set<string>>, a
     // cache; here by the declaration's id, kept for the life of the thread.
-    static DECLARED_NAMES: RefCell<HashMap<NodeId, Rc<IndexSet<Str>>>> = RefCell::new(HashMap::new());
+    static DECLARED_NAMES: RefCell<HashMap<NodeId, Rc<IndexSet<Str>>>> = RefCell::new(HashMap::default());
 }
 
 // checker.ts:13767
@@ -1786,7 +1786,7 @@ pub fn generic_declaring(module: &Module, offset: Offset, name: &str) -> Option<
             let names = match DECLARED_NAMES.with(|d| d.borrow().get(&item.id).cloned()) {
                 Some(names) => names,
                 None => {
-                    let mut found = IndexSet::new();
+                    let mut found = IndexSet::default();
                     field_names(&AnyNode::List(vec![AnyNode::list(&item.params), AnyNode::from(&item.body)]), &mut found);
                     let names = Rc::new(found);
                     DECLARED_NAMES.with(|d| d.borrow_mut().insert(item.id, names.clone()));
@@ -1859,7 +1859,7 @@ pub fn field_named_at(module: &Module, offset: Offset) -> bool {
         }
         node.children().iter().any(|child| visit(child, offset, called))
     }
-    visit(&AnyNode::list(&module.decls), offset, &mut HashSet::new())
+    visit(&AnyNode::list(&module.decls), offset, &mut HashSet::default())
 }
 
 // checker.ts:13860
@@ -2073,7 +2073,7 @@ pub(crate) fn names_in(decl: &P<FuncDecl>) -> NamesIn {
             visit(&child, v);
         }
     }
-    let mut v = Visit { names: Vec::new(), locals: IndexSet::new(), callees: HashSet::new() };
+    let mut v = Visit { names: Vec::new(), locals: IndexSet::default(), callees: HashSet::default() };
     visit(&AnyNode::from(&decl.signature), &mut v);
     visit(&AnyNode::from(&decl.body), &mut v);
     NamesIn { names: v.names, locals: v.locals }
@@ -2163,7 +2163,7 @@ pub fn instance_nodes(of: &P<FuncDecl>, decl: &P<FuncDecl>) -> IndexMap<NodeId, 
             i = j;
         }
     }
-    let mut copies = IndexMap::new();
+    let mut copies = IndexMap::default();
     pair(&AnyNode::from(of), &AnyNode::from(decl), &mut copies);
     copies
 }
@@ -2908,8 +2908,8 @@ fn given_name(name: &Option<Str>) -> Option<&Str> {
 }
 
 // checker.ts:14574
-pub(crate) fn code_entries(node: &AnyNode) -> Vec<AnyNode> {
-    node.entries().into_iter().filter(|(key, _)| !NOT_CODE.contains(key)).map(|(_, child)| child).collect()
+pub(crate) fn code_entries(node: &AnyNode) -> impl Iterator<Item = AnyNode> {
+    node.entries().into_iter().filter(|(key, _)| !NOT_CODE.contains(key)).map(|(_, child)| child)
 }
 
 // checker.ts:14581
@@ -3080,7 +3080,7 @@ pub(crate) fn names_in_body(body: &FuncBody) -> BodyNames {
             walk(&child, names);
         }
     }
-    let mut names = BodyNames { values: IndexMap::new(), methods: IndexSet::new(), targets: Vec::new() };
+    let mut names = BodyNames { values: IndexMap::default(), methods: IndexSet::default(), targets: Vec::new() };
     walk(&AnyNode::from(body), &mut names);
     names
 }
@@ -3232,7 +3232,7 @@ pub(crate) fn free_names_of(decl: &P<FuncDecl>) -> IndexMap<Str, Vec<Offset>> {
             walk(&child, bound, free);
         }
     }
-    let mut free = Free::new();
+    let mut free = Free::default();
     let bound: HashSet<Str> = function_names(decl).into_iter().collect();
     walk(&AnyNode::from(&decl.body), &bound, &mut free);
     free
@@ -3336,7 +3336,7 @@ pub(crate) fn own_names_of(signature: Option<&P<FuncSignature>>, body: &FrameBod
             walk(&child, block, names, name_at);
         }
     }
-    let mut names = Names::new();
+    let mut names = Names::default();
     if let Some(signature) = signature {
         for t in [&signature.input, &signature.output] {
             if let Type::Composite(t) = t {
@@ -3451,7 +3451,7 @@ pub(crate) fn taken_name(sym: &Sym) -> Option<String> {
 // function writes, in the same order.
 pub(crate) fn hidden_captures(args: &[ComptimeValue]) -> CaptureSets {
     let mut captures: Vec<Var> = Vec::new();
-    let mut written: HashSet<u32> = HashSet::new();
+    let mut written: HashSet<u32> = HashSet::default();
     for arg in args {
         let ComptimeValue::Func { sets: Some(sets), .. } = arg else { continue };
         for v in &sets.captures {
@@ -3472,7 +3472,7 @@ pub(crate) fn hidden_captures(args: &[ComptimeValue]) -> CaptureSets {
 // clashes is, said through `error`; the names given back are declared once,
 // as refused values (onceEach).
 pub(crate) fn bound_twice(pattern: &MatchPattern, kind: BindingKind, clashes: &mut IndexSet<Str>, error: &mut dyn FnMut(&str), where_: &mut dyn FnMut(Offset) -> String) -> Vec<Str> {
-    let mut first: IndexMap<Str, Offset> = IndexMap::new();
+    let mut first: IndexMap<Str, Offset> = IndexMap::default();
     let mut twice: Vec<Str> = Vec::new();
     for NameAt { name, at } in pattern_bindings(pattern, 0) {
         let Some(&seen) = first.get(&name) else {
@@ -3494,7 +3494,7 @@ pub(crate) fn bound_twice(pattern: &MatchPattern, kind: BindingKind, clashes: &m
 // The bindings of a pattern with each name once: a name bound twice
 // (`twice`) is declared once, as a refused value.
 pub(crate) fn once_each<B: HasName + Clone>(bindings: &[B], twice: &[Str]) -> Vec<B> {
-    let mut seen: HashSet<Str> = HashSet::new();
+    let mut seen: HashSet<Str> = HashSet::default();
     let mut once = Vec::new();
     for b in bindings {
         if !twice.contains(b.name()) {
@@ -4084,7 +4084,7 @@ pub(crate) fn literal_parts(expr: &Expr, parts: &mut IndexSet<NodeId>) {
 thread_local! {
     // The literals the checker flagged as mutable, which were not written so.
     // TypeScript: a WeakSet<AST.Expr>; here the ids of the expressions.
-    static IMPLIED_MUT: RefCell<HashSet<NodeId>> = RefCell::new(HashSet::new());
+    static IMPLIED_MUT: RefCell<HashSet<NodeId>> = RefCell::new(HashSet::default());
 }
 
 // checker.ts:15408
@@ -4764,7 +4764,7 @@ mod tests {
         let t = types();
         let module = parse(text, &ParseOptions::default()).module.unwrap_or_else(|| panic!("{name} does not parse"));
         let all = nodes(&AnyNode::list(&module.decls));
-        let none = Exhaustive::new();
+        let none = Exhaustive::default();
 
         let mut l = Vec::new();
         for n in &all {
@@ -4819,7 +4819,7 @@ mod tests {
                 annotations.len(),
                 holds_node(n, &mut |s| matches!(s, AnyNode::CallExpr(_))),
             );
-            let mut parts = IndexSet::new();
+            let mut parts = IndexSet::default();
             literal_parts(&e, &mut parts);
             out!(l, "parts", parts.iter().map(|id| places[id].clone()).collect::<Vec<_>>());
         }
@@ -4872,7 +4872,7 @@ mod tests {
                     out!(l, "namesInBody", offsets(&names.values), names.methods.iter().cloned().collect::<Vec<_>>());
                     out!(l, "targets", names.targets.iter().map(|t| format!("{}/{}", t.root, t.target.as_ref().map_or("null", LValue::kind))).collect::<Vec<_>>());
                     out!(l, "nestedDeclsIn", nested_decls_in(&body).iter().map(|x| x.ident.show()).collect::<Vec<_>>(), nested_in_module);
-                    out!(l, "exitsIn", exits_in(n, &mut HashMap::new()), exits_in(&body, &mut HashMap::new()));
+                    out!(l, "exitsIn", exits_in(n, &mut HashMap::default()), exits_in(&body, &mut HashMap::default()));
                     let ends = match &d.body {
                         FuncBody::Block(b) => block_terminates(&b.stmts, &none).to_string(),
                         FuncBody::Arrow(_) => "arrow".to_string(),
@@ -4894,9 +4894,9 @@ mod tests {
                     let mut uses = Vec::new();
                     type_uses(n, &mut uses);
                     let mut outside = Vec::new();
-                    applications_outside(n, &HashSet::new(), &mut outside);
+                    applications_outside(n, &HashSet::default(), &mut outside);
                     out!(l, "typeUses", uses.iter().map(|u| format!("{}:{}", u.kind(), u.name())).collect::<Vec<_>>(), type_applications(n).len(), outside.len());
-                    let mut fields = IndexSet::new();
+                    let mut fields = IndexSet::default();
                     field_names(n, &mut fields);
                     out!(l, "fieldNames", fields.iter().cloned().collect::<Vec<_>>());
                     let mut marks = Vec::new();
@@ -4949,7 +4949,7 @@ mod tests {
                                 l,
                                 "mentionsUnbound",
                                 field.ident,
-                                mentions_unbound(&field.ty, &type_params, &IndexMap::new(), expand!(), &[]),
+                                mentions_unbound(&field.ty, &type_params, &IndexMap::default(), expand!(), &[]),
                                 mentions_unbound(&field.ty, &type_params, &decided, expand!(), &[])
                             );
                             let uses: Vec<String> = length_uses(&field.ty, "n", expand!(), None, &[])
@@ -4966,7 +4966,7 @@ mod tests {
                             out!(l, "lengthUses", uses);
                             for (i, actual) in t.all.iter().enumerate() {
                                 for by_value in [true, false] {
-                                    let mut bound = IndexMap::new();
+                                    let mut bound = IndexMap::default();
                                     match_type(&field.ty, actual, &type_params, &mut bound, by_value, expand!(), &[]);
                                     if !bound.is_empty() {
                                         out!(l, "matchType", field.ident, i, by_value, bound.iter().map(|(k, v)| format!("{k}={}", ty(v))).collect::<Vec<_>>());
@@ -4993,7 +4993,7 @@ mod tests {
                     set_pattern_names(pattern, &mut found);
                     out!(l, "setPatternNames", found.iter().map(|x| format!("{}@{}", x.name, x.at)).collect::<Vec<_>>());
                 }
-                AnyNode::Block(_) | AnyNode::ArrowBody(_) => out!(l, "codeEntries", code_entries(n).iter().map(AnyNode::kind).collect::<Vec<_>>()),
+                AnyNode::Block(_) | AnyNode::ArrowBody(_) => out!(l, "codeEntries", code_entries(n).map(|n| n.kind()).collect::<Vec<_>>()),
                 _ => {}
             }
         }

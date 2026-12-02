@@ -19,7 +19,7 @@
 //! (`MemberExpr.member`, key `"member"`), a part of a match pattern.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use crate::hash::HashSet;
 use std::rc::Rc;
 
 use crate::ast::*;
@@ -224,7 +224,11 @@ impl From<&MemberAccess> for AnyNode {
 }
 
 /// The children of a node under construction: see `AnyNode::entries`
-struct Entries(Vec<(&'static str, AnyNode)>);
+struct Entries(EntryList);
+
+/// What `AnyNode::entries` gives: a node has few children, and the walks ask
+/// for those of every node of a function, so the first few cost no allocation.
+pub type EntryList = smallvec::SmallVec<[(&'static str, AnyNode); 4]>;
 
 impl Entries {
     fn one<'a, N: 'a>(mut self, key: &'static str, node: &'a N) -> Entries
@@ -264,8 +268,8 @@ impl AnyNode {
     /// The child nodes, each under the name of the TypeScript property that
     /// holds it, in the order of `Object.entries`. See the module docs for
     /// what is left out. A list's elements are under `""`.
-    pub fn entries(&self) -> Vec<(&'static str, AnyNode)> {
-        let e = Entries(Vec::new());
+    pub fn entries(&self) -> EntryList {
+        let e = Entries(EntryList::new());
         let e = match self {
             AnyNode::List(nodes) => Entries(nodes.iter().map(|n| ("", n.clone())).collect()),
             AnyNode::ImportDecl(n) => e.all("items", &n.items),
@@ -358,7 +362,7 @@ impl AnyNode {
     }
 
     /// The child nodes in order, without their property names
-    pub fn children(&self) -> Vec<AnyNode> {
+    pub fn children(&self) -> smallvec::SmallVec<[AnyNode; 4]> {
         self.entries().into_iter().map(|(_, n)| n).collect()
     }
 
@@ -1399,7 +1403,7 @@ mod tests {
             "n" => Some(ExprOrType::Expr(eight.clone())),
             _ => None,
         };
-        let mut put = HashSet::new();
+        let mut put = HashSet::default();
         let copy = clone_func_decl(&decl, 1000, &mut subst, Some(&mut put));
 
         // a: *T is a: **Inner, the node new and at T's place, its parts shared

@@ -3,10 +3,10 @@
 #![allow(dead_code, unused_variables, unused_imports, clippy::too_many_arguments)]
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
-use indexmap::{IndexMap, IndexSet};
+use crate::hash::{IndexMap, IndexSet};
 use num_bigint::BigInt;
 
 use super::free::*;
@@ -113,6 +113,9 @@ struct SizeCount<'a> {
     span: Span,
     clean: bool,
     memo: TyMap<f64>,
+    // What a type holds of host references and whether it holds an enum:
+    // asked of the type of every expression, which are few types
+    held: TyMap<(f64, bool)>,
     uses: Vec<Use>,
     // The registers of the named results (`signature.return`)
     signature_return: f64,
@@ -139,11 +142,20 @@ impl SizeCount<'_> {
     fn count(&mut self, expr: &Expr, n: f64, copies: f64) {
         let ty = self.type_of(expr);
         let own = times(n, copies);
-        let host = match &ty {
-            Some(ty) => times(host_registers(ty), copies),
-            None => 0.0,
+        let (host, holds_enum) = match &ty {
+            Some(ty) => {
+                let (host, holds_enum) = match self.held.get(ty) {
+                    Some(known) => *known,
+                    None => {
+                        let found = (host_registers(ty), enum_in(ty).is_some());
+                        self.held.insert(ty, found);
+                        found
+                    }
+                };
+                (times(host, copies), holds_enum)
+            }
+            None => (0.0, false),
         };
-        let holds_enum = ty.as_ref().is_some_and(|ty| enum_in(ty).is_some());
         self.uses.push(Use { at: self.site, n: own, shown: Shown::Value { ty, n, copies, own }, host: Some(host), holds_enum });
     }
 
@@ -680,7 +692,7 @@ impl CheckContext {
     // then it is the recovery type, which nothing lays out.
     // checker.ts:5770
     pub(crate) fn held_by_value(&mut self, ty: &Ty, at: Offset, shown: impl FnOnce(&mut Self) -> String) -> Ty {
-        if is_recovery(ty) || type_parts(ty, Some(&mut TyMap::new()), true) <= MAX_TYPE_PARTS {
+        if is_recovery(ty) || type_parts_known(ty, None, true, &mut self.table.parts_known.borrow_mut()) <= MAX_TYPE_PARTS {
             return ty.clone();
         }
         let shown = shown(self);
@@ -874,7 +886,7 @@ impl CheckContext {
                 }
             }
         }
-        let mut count = SizeCount { ctx: self, span, clean, memo, uses, signature_return, exits_known: HashMap::new(), site: span.start };
+        let mut count = SizeCount { ctx: self, span, clean, memo, held: TyMap::new(), uses, signature_return, exits_known: HashMap::default(), site: span.start };
         match body {
             StmtsOrExpr::Stmts(stmts) => count.statements(stmts, 1.0),
             StmtsOrExpr::Expr(expr) => count.value(expr, 1.0, false),
@@ -3217,7 +3229,7 @@ impl CheckContext {
         let first = params.iter().find(|p| !p.comptime)?.clone();
         let Type::Pointer(first_pointer) = &first.ty else { return None };
         let type_params: Vec<Str> = params.iter().filter(|p| is_inferable(p)).filter_map(|p| p.ident.clone()).collect();
-        let mut bound: IndexMap<Str, Ty> = IndexMap::new();
+        let mut bound: IndexMap<Str, Ty> = IndexMap::default();
         if args.len() + 1 == params.len() {
             // The type arguments are written, after the receiver.
             for (i, p) in params.iter().filter(|p| !Rc::ptr_eq(p, &first)).enumerate() {

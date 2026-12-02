@@ -95,7 +95,7 @@ pub(crate) fn func_to_wat_once(
     // same name in the body (a generic's parameter, named result, let or loop
     // variable, or another function's capture) never shares its register, and
     // the later claim takes a prefixed name (`$_1_n`).
-    ctx.capture_regs = HashMap::new();
+    ctx.capture_regs = HashMap::default();
     let no_vars: &[Var] = &[];
     for v in captured.as_ref().map_or(no_vars, |c| &c.captures[..]) {
         let v_type = v.ty.get();
@@ -148,7 +148,7 @@ pub(crate) fn func_to_wat_once(
     ctx.named_return_locals = return_gets(&ctx);
 
     // Deduplicate: skip locals that collide with params or earlier locals
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::default();
     for names in ctx.params.values() {
         for n in names {
             seen.insert(n.clone());
@@ -275,8 +275,9 @@ pub(crate) fn host_entry<'e>(
 // host_entry), once every function that could call it is in `parts`.
 pub(crate) fn route_host_entries(parts: &mut Vec<String>, entries: &mut [HostEntry]) -> Result<(), CodegenError> {
     for entry in entries.iter_mut() {
-        let called = js_regex(&format!(r"\((?:return_)?call \${}[\s)]", regex::escape(&entry.wat_name)));
-        if !parts.iter().any(|part| called.is_match(part)) {
+        // /\((?:return_)?call \$name[\s)]/
+        let name = format!("${}", entry.wat_name);
+        if !parts.iter().any(|part| op_on(part, "call", &name) || op_on(part, "return_call", &name)) {
             continue;
         }
         parts[entry.at] = format!("{}\n{}", (entry.unchecked)()?, entry.wrapper);
@@ -295,7 +296,7 @@ pub(crate) fn route_host_entries(parts: &mut Vec<String>, entries: &mut [HostEnt
 // outside
 /// By `FuncDecl`.
 pub(crate) fn host_exports(module: &ast::Module) -> HashSet<NodeId> {
-    let mut exported: HashSet<NodeId> = HashSet::new();
+    let mut exported: HashSet<NodeId> = HashSet::default();
     for decl in &module.decls {
         if let Declaration::Export(export) = decl {
             if let ExportItem::Func(item) = &export.item {
@@ -450,7 +451,7 @@ pub(crate) fn claim_locals(claimed: &mut HashMap<String, String>, name: &str, ty
 // `names` has, and that the candidate does not refuse (None). In time linear
 // in the names, which can be as many as the registers of a large value.
 pub(crate) fn apart(names: &mut [String], n: usize, candidate: &mut dyn FnMut(usize, usize) -> Option<String>) {
-    let mut count: HashMap<String, usize> = HashMap::new();
+    let mut count: HashMap<String, usize> = HashMap::default();
     for w in names.iter() {
         *count.entry(w.clone()).or_insert(0) += 1;
     }
@@ -500,7 +501,29 @@ pub(crate) fn with_binding<'a, T>(ctx: &mut CodegenContext<'a>, name: &str, name
 // Local declarations, leaving out compiler scratch locals (named __...) that
 // the code never uses.
 pub(crate) fn declare_used_locals(locals: &[LocalDecl], code: &str, sep: &str) -> String {
-    let used: HashSet<&str> = js_re!(r"\$[\w.+-]+").find_iter(code).map(|m| m.as_str()).collect();
+    // /\$[\w.+-]+/g
+    let mut used: HashSet<&str> = HashSet::default();
+    let bytes = code.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'$' {
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'_' | b'.' | b'+' | b'-')) {
+            end += 1;
+        }
+        if end > i + 1 {
+            // Only a scratch local's name is asked for below
+            if bytes[i + 1] == b'_' && bytes.get(i + 2) == Some(&b'_') {
+                used.insert(&code[i..end]);
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
     locals
         .iter()
         .filter(|l| !l.name.starts_with("__") || used.contains(format!("${}", l.name).as_str()))
@@ -1031,7 +1054,7 @@ pub(crate) fn module_wat(module: &Rc<ast::Module>, check_result: &TypeCheckResul
     let exported = host_exports(module);
     let mut host_entries: Vec<HostEntry> = Vec::new();
     let alone = ProgramChecks::single(&check);
-    let left = untested_instances(&alone, &IndexSet::new(), false).get("").cloned();
+    let left = untested_instances(&alone, &IndexSet::default(), false).get("").cloned();
     for func in funcs_in_order(&module.decls, &check, left.as_deref()) {
         if exported.contains(&func.id) {
             let wat_name = check.func_name(&func);
@@ -1100,7 +1123,7 @@ pub(crate) fn module_wat(module: &Rc<ast::Module>, check_result: &TypeCheckResul
 /// `left`: the instances left out of the build (see untested_instances);
 /// `None` for TypeScript's default, none.
 pub(crate) fn funcs_in_order(decls: &[ast::Declaration], check: &ModuleCheck, left: Option<&IndexSet<Str>>) -> Vec<P<ast::FuncDecl>> {
-    let mut instances_of: HashMap<NodeId, Vec<P<ast::FuncDecl>>> = HashMap::new();
+    let mut instances_of: HashMap<NodeId, Vec<P<ast::FuncDecl>>> = HashMap::default();
     for inst in &check.instances {
         if left.is_some_and(|left| left.contains(inst.name())) {
             continue;
@@ -1143,7 +1166,7 @@ pub(crate) fn funcs_in_order(decls: &[ast::Declaration], check: &ModuleCheck, le
 /// By path, the names of the instances left out. TypeScript's default:
 /// `without_tests = false`. A set of instances is by `InstanceInfo::key()`.
 pub(crate) fn untested_instances(check_results: &ProgramChecks, tested: &IndexSet<Str>, without_tests: bool) -> IndexMap<Str, Rc<IndexSet<Str>>> {
-    let mut kept: HashSet<*const checker::Instance> = HashSet::new();
+    let mut kept: HashSet<*const checker::Instance> = HashSet::default();
     let mut queue: Vec<InstanceInfo> = Vec::new();
     let keep = |inst: &InstanceInfo, kept: &mut HashSet<*const checker::Instance>, queue: &mut Vec<InstanceInfo>| {
         if !kept.insert(inst.key()) {
@@ -1235,7 +1258,7 @@ pub(crate) fn untested_instance_set(check_results: &ProgramChecks, result: &Modu
     let found = match cached {
         Some(found) => found,
         None => {
-            let left = untested_instances(check_results, &IndexSet::new(), true);
+            let left = untested_instances(check_results, &IndexSet::default(), true);
             let found: HashMap<*const TypeCheckResult, Rc<IndexSet<Str>>> =
                 check_results.results.iter().map(|(path, r)| (r.result as *const TypeCheckResult, left.get(path).cloned().unwrap_or_default())).collect();
             let found = Rc::new(found);
@@ -1271,7 +1294,17 @@ fn js_trim(text: &str) -> &str {
 
 // codegen.ts:4870
 pub(crate) fn tidy_raw_wat(wat: &str) -> String {
-    let mut out: Vec<String> = Vec::new();
+    // The lines, each with its indent, joined by newlines and ended by one
+    let mut out = String::with_capacity(wat.len() + wat.len() / 8);
+    let mut first = true;
+    let mut push = |out: &mut String, indent: &str, line: &str| {
+        if !first {
+            out.push('\n');
+        }
+        first = false;
+        out.push_str(indent);
+        out.push_str(line);
+    };
     let mut in_func = false;
     for line in wat.split('\n') {
         let trimmed = js_trim(line);
@@ -1280,21 +1313,22 @@ pub(crate) fn tidy_raw_wat(wat: &str) -> String {
         }
         if trimmed.starts_with("(func ") {
             in_func = true;
-            out.push(format!("  {trimmed}"));
+            push(&mut out, "  ", trimmed);
             continue;
         }
         if in_func && trimmed == ")" {
-            out.push("  )".to_string());
+            push(&mut out, "  ", ")");
             in_func = false;
             continue;
         }
         if trimmed.starts_with("(module") || trimmed == ")" {
-            out.push(trimmed.to_string());
+            push(&mut out, "", trimmed);
             continue;
         }
-        out.push(format!("{}{}", if in_func { "    " } else { "  " }, trimmed));
+        push(&mut out, if in_func { "    " } else { "  " }, trimmed);
     }
-    format!("{}\n", out.join("\n"))
+    out.push('\n');
+    out
 }
 
 // codegen.ts:4885
@@ -1339,7 +1373,7 @@ pub(crate) fn uses_memory(check: &ModuleCheck) -> bool {
 /// `globals` is the program's (`ProgramChecks::globals`), which it adds to.
 pub(crate) fn test_build_names(
     tested: &IndexSet<Str>,
-    modules: &IndexMap<String, LoadedModule>,
+    modules: &indexmap::IndexMap<String, LoadedModule>,
     check_results: &ProgramChecks,
     source_import_names: &mut dyn FnMut(&P<ast::ImportDecl>, &str) -> Vec<(P<ast::ImportItem>, String)>,
     globals: &GlobalNames,
@@ -1360,7 +1394,7 @@ pub(crate) fn test_build_names(
         let module_prefix = prefix(path);
         let id = if !module_prefix.is_empty() { format!("{module_prefix}${own}") } else { own };
         names.ids.insert(test.id, id.clone());
-        let mut claimed: HashSet<String> = HashSet::new();
+        let mut claimed: HashSet<String> = HashSet::default();
         for item in &test.children {
             if let TestItem::Test(child) = item {
                 visit(path, child, ids, names, check_results, source_import_names, globals, prefix);
@@ -1436,7 +1470,7 @@ pub(crate) fn emit_test_decl(
     // statements: in this test and the tests it holds alone, so what the name
     // was is put back after it (another test's function of the name is found
     // by it, func_to_wat)
-    let mut shadowed: IndexMap<Str, Option<Sym>> = IndexMap::new();
+    let mut shadowed: IndexMap<Str, Option<Sym>> = IndexMap::default();
     for item in &decl.children {
         let (ident, start) = match item {
             TestItem::Def(item) => (&item.ident, item.span.start),
@@ -1516,9 +1550,9 @@ pub(crate) fn emit_test_decl(
         // that holds only declarations (tests_to_run lists every named leaf test)
         ctx.test_mode = true;
         // Its locals are its own, named as a function's are (claim_locals).
-        ctx.locals = IndexMap::new();
-        ctx.claimed = HashMap::new();
-        ctx.bindings = HashMap::new();
+        ctx.locals = IndexMap::default();
+        ctx.claimed = HashMap::default();
+        ctx.bindings = HashMap::default();
         // Collect locals first: codegen looks up how multi-value locals flatten.
         let raw_locals = collect_test_locals(&stmts, ctx, check);
         let test_body = FuncBody::Block(Rc::new(ast::Block { id: ast::fresh_id(), stmts: stmts.clone(), span: decl.span }));
@@ -1535,7 +1569,7 @@ pub(crate) fn emit_test_decl(
         ctx.shallow = false;
         check_nesting(&body, &format!("test {}", json_string(test_name)), decl.span.start)?;
         ctx.test_mode = false;
-        let mut seen: HashSet<String> = HashSet::new();
+        let mut seen: HashSet<String> = HashSet::default();
         let locals: Vec<LocalDecl> = raw_locals.into_iter().chain(ctx.scratch.iter().cloned()).filter(|l| seen.insert(l.name.clone())).collect();
         let local_str = declare_used_locals(&locals, &body, " ");
         // The name as a string literal would be written: a comment ends at a line end.
@@ -1631,7 +1665,7 @@ pub(crate) fn import_item_to_wat(module_name: &str, item: &P<ast::ImportItem>, c
             };
 
             // Parse input type for params
-            let mut own: HashMap<String, String> = HashMap::new();
+            let mut own: HashMap<String, String> = HashMap::default();
             if let Type::Composite(input) = &imp.signature.input {
                 let fields = &input.fields;
                 for (index, field) in fields.iter().enumerate() {
@@ -2035,7 +2069,7 @@ fn source_import_names(
 /// `memory_holds` and a literal that cannot be laid out are
 /// `Err(CodegenError::Other(..))`.
 pub(crate) fn program_wat(
-    modules: &IndexMap<String, LoadedModule>,
+    modules: &indexmap::IndexMap<String, LoadedModule>,
     check_results: &IndexMap<Str, TypeCheckResult>,
     entry_path: &str,
     options: &mut ProgramOptions,
@@ -2050,14 +2084,14 @@ pub(crate) fn program_wat(
             None => std::iter::once(Str::from(entry_path)).collect(),
         }
     } else {
-        IndexSet::new()
+        IndexSet::default()
     };
     // Build name map: for each module, collect function/global names and mangle them
-    let mut all_calls: IndexMap<NodeId, LoweredCall> = IndexMap::new();
-    let mut all_constants: IndexMap<NodeId, ComptimeValue> = IndexMap::new();
-    let mut all_field_orders: IndexMap<NodeId, Vec<usize>> = IndexMap::new();
-    let mut all_variants: IndexMap<NodeId, usize> = IndexMap::new();
-    let mut all_payloads: IndexMap<NodeId, P<ast::TupleExpr>> = IndexMap::new();
+    let mut all_calls: IndexMap<NodeId, LoweredCall> = IndexMap::default();
+    let mut all_constants: IndexMap<NodeId, ComptimeValue> = IndexMap::default();
+    let mut all_field_orders: IndexMap<NodeId, Vec<usize>> = IndexMap::default();
+    let mut all_variants: IndexMap<NodeId, usize> = IndexMap::default();
+    let mut all_payloads: IndexMap<NodeId, P<ast::TupleExpr>> = IndexMap::default();
 
     // One data section for the literals of all modules. A literal is known by
     // its offset in its own module's source, so each module has its own map
@@ -2138,13 +2172,13 @@ pub(crate) fn program_wat(
     let total_size = data_section.total_size;
 
     // Build per-module name mappings
-    let mut per_module_name_map: IndexMap<String, IndexMap<String, String>> = IndexMap::new();
+    let mut per_module_name_map: IndexMap<String, IndexMap<String, String>> = IndexMap::default();
     // Each module's exported functions by the name they are exported under,
     // which is what an importer names: not always the name of the function,
     // and for functions that share a name never the same for two of them.
-    let mut per_module_exports: IndexMap<String, IndexMap<String, String>> = IndexMap::new();
+    let mut per_module_exports: IndexMap<String, IndexMap<String, String>> = IndexMap::default();
     // Each module's prefix, empty for the entry's
-    let mut prefixes: IndexMap<String, String> = IndexMap::new();
+    let mut prefixes: IndexMap<String, String> = IndexMap::default();
     for (path, loaded) in modules {
         let result = checks.get(path);
         // Two modules with one file name have two prefixes: the checker
@@ -2165,8 +2199,8 @@ pub(crate) fn program_wat(
                 known.to_string()
             }
         };
-        let mut mod_name_map: IndexMap<String, String> = IndexMap::new();
-        let mut mod_exports: IndexMap<String, String> = IndexMap::new();
+        let mut mod_name_map: IndexMap<String, String> = IndexMap::default();
+        let mut mod_exports: IndexMap<String, String> = IndexMap::default();
         let func_names = result.map(|r| &r.result.func_names);
         let known_as = |id: NodeId| -> Option<Str> { func_names.and_then(|names| names.get_id(id)).cloned() };
         for decl in &loaded.module.decls {
@@ -2247,7 +2281,7 @@ pub(crate) fn program_wat(
     // Each module names the wasm globals of its own globals; a global imported
     // from another module is known by that module's names.
     {
-        let no_names: IndexMap<String, String> = IndexMap::new();
+        let no_names: IndexMap<String, String> = IndexMap::default();
         let mut globals = checks.globals.borrow_mut();
         for (path, loaded) in modules {
             if let Some(result) = checks.get(path) {
@@ -2297,7 +2331,7 @@ pub(crate) fn program_wat(
     // names its imports from other source modules give their mangled names.
     // What a test imports is named in the test only (emit_test_decl).
     let build_full_name_map = |path: &str| -> NameMap {
-        let mut full: IndexMap<String, String> = IndexMap::new();
+        let mut full: IndexMap<String, String> = IndexMap::default();
         if let Some(own) = per_module_name_map.get(path) {
             for (k, v) in own {
                 full.insert(k.clone(), v.clone());
@@ -2409,7 +2443,7 @@ pub(crate) fn program_wat(
     // host's to call.
     let entry_exports: HashSet<NodeId> = match modules.get(entry_path) {
         Some(entry) => host_exports(&entry.module),
-        None => HashSet::new(),
+        None => HashSet::default(),
     };
     let mut global_checks: Vec<HostGlobalCheck> = Vec::new();
     let mut host_entries: Vec<HostEntry> = Vec::new();

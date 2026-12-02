@@ -21,7 +21,7 @@ use crate::wide_int::{wide_call, wide_helper_name};
 // === JavaScript text ===
 
 // What JavaScript's `\s` and `trim` take for white space
-fn is_js_space(c: char) -> bool {
+pub(crate) fn is_js_space(c: char) -> bool {
     matches!(
         c,
         '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
@@ -1435,11 +1435,12 @@ pub(crate) fn use_twice(wat: &str, widen: &dyn Fn(&str) -> String, scratch: &str
     if let Some(read) = PLAIN_READ.captures(wat) {
         let scope = read.get(1).map(|m| m.as_str());
         let name = read.get(2).map_or("", |m| m.as_str());
-        let writes = |op: &str| js_regex(&format!(r"\({} {}[\s)]", op, regex::escape(name))).is_match(between);
+        // /\((?:local\.set|local\.tee) name[\s)]/, /\(global\.set name[\s)]/
+        let writes = |op: &str| op_on(between, op, name);
         // A local changes only where this function sets it; a global, in any call too.
         let changed = match scope {
-            Some("local") => writes(r"local\.(?:set|tee)"),
-            Some("global") => writes(r"global\.set") || js_re!(r"\((?:call|call_indirect) ").is_match(between),
+            Some("local") => writes("local.set") || writes("local.tee"),
+            Some("global") => writes("global.set") || between.contains("(call ") || between.contains("(call_indirect "),
             _ => false,
         };
         if !changed {
@@ -1899,7 +1900,7 @@ pub(crate) fn global_names(name: &str, ty: &Ty, ctx: &mut CodegenContext, wat_na
 /// `symbols`, `name_map` and `into` are the tables as they are borrowed by
 /// the caller (`check.symbols.borrow()`, `globals.borrow_mut()`).
 pub(crate) fn claim_globals(module: &ast::Module, symbols: &IndexMap<Str, Sym>, name_map: &IndexMap<String, String>, into: &mut IndexMap<String, Vec<String>>) {
-    let mut claimed: HashSet<String> = HashSet::new();
+    let mut claimed: HashSet<String> = HashSet::default();
     let mut claim = |name: &str| {
         let Some(sym) = symbols.get(name) else { return };
         let Symbol::Global { ty, .. } = &**sym else { return };

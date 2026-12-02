@@ -18,7 +18,7 @@
 //! - WideSextOp: `sext_<to>`. Sign-extends a value of n parts to `to` parts.
 #![allow(dead_code)]
 
-use std::collections::HashSet;
+use crate::hash::HashSet;
 
 pub fn wide_helper_name(n: usize, op: &str) -> String {
     format!("$__w{n}_{op}")
@@ -299,7 +299,7 @@ fn helper_refs(text: &str) -> Vec<(&str, &str)> {
 /// The helper functions a module's WAT calls, including the helpers those
 /// helpers call, as WAT function definitions.
 pub fn wide_helpers_for(wat: &str) -> Vec<String> {
-    let mut done: HashSet<String> = HashSet::new();
+    let mut done: HashSet<String> = HashSet::default();
     let mut out: Vec<String> = Vec::new();
     let mut pending = vec![wat.to_string()];
     while let Some(text) = pending.pop() {

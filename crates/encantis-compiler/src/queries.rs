@@ -11,7 +11,7 @@
 
 use std::rc::Rc;
 
-use indexmap::{IndexMap, IndexSet};
+use crate::hash::{IndexMap, IndexSet};
 use serde_json::{json, Map, Value};
 
 use crate::ast::{self, fresh_id, Declaration, ExportItem, FuncDecl, FuncSignature, ImportItemKind, MatchPatternElement, MatchPatternKind, Module, Offset, TestDecl, Type, P};
@@ -846,7 +846,7 @@ fn nested_hover(name: &str, module: &Module, check_result: &TypeCheckResult, def
     } else {
         type_to_string(&nested.ty.get())
     };
-    let mut groups: IndexMap<String, CapturesIn> = IndexMap::new();
+    let mut groups: IndexMap<String, CapturesIn> = IndexMap::default();
     for n in copies {
         let captures = captures_text(n).unwrap_or_else(|| "nothing".to_string());
         let signature = if signed { Some(type_to_string(&n.ty.get())) } else { None };
@@ -1351,7 +1351,7 @@ fn name_from(source: &Src, name: &str, from: Offset) -> Offset {
 // are listed too, with the type of its first instance's where it has one.
 fn nested_symbols(source: &Src, check_result: &TypeCheckResult, decl: &P<FuncDecl>, path: &str) -> Vec<SymbolInfo> {
     let mut found: Vec<SymbolInfo> = Vec::new();
-    let mut typed: IndexMap<Offset, &Rc<NestedFunc>> = IndexMap::new();
+    let mut typed: IndexMap<Offset, &Rc<NestedFunc>> = IndexMap::default();
     for nested in check_result.nested.values() {
         typed.entry(nested.decl.span.start % INSTANCE_STRIDE).or_insert(nested);
     }
