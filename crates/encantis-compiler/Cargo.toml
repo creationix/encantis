@@ -10,6 +10,7 @@ repository.workspace = true
 name = "encantis_compiler"
 
 [dependencies]
+indexmap = "2"
 num-bigint = "0.4"
 num-traits = "0.2"
 num-integer = "0.1"
