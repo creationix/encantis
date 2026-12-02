@@ -1,7 +1,7 @@
 // Writes crates/encantis-compiler/src/parser/grammar.rs from
 // packages/compiler/encantis-grammar.ohm: the grammar as Ohm reads it (rule
 // bodies, descriptions, the built-in rules it inherits), as Rust data for the
-// matcher in parser/ohm.rs.
+// matchers in parser/ohm.rs and parser/fast.rs.
 //
 //   bun crates/tools/gen-grammar.ts
 //

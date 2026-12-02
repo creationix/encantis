@@ -75,7 +75,7 @@ impl PExpr {
         }
     }
 
-    fn allows_skipping_preceding_space(&self) -> bool {
+    pub(super) fn allows_skipping_preceding_space(&self) -> bool {
         matches!(
             self,
             PExpr::Any
@@ -891,7 +891,7 @@ impl<'a> MatchState<'a> {
 
 /// JavaScript's `toUpperCase` of one UTF-16 code unit, for the characters a
 /// case-insensitive terminal of this grammar can meet
-fn to_upper(unit: u16) -> u16 {
+pub(super) fn to_upper(unit: u16) -> u16 {
     match char::from_u32(unit as u32) {
         Some(c) => {
             let mut upper = c.to_uppercase();
@@ -905,7 +905,7 @@ fn to_upper(unit: u16) -> u16 {
 }
 
 /// `\p{Ll}`, `\p{Lu}`, and Ohm's `Ltmo`: `\p{Lt}|\p{Lm}|\p{Lo}`
-fn unicode_char(category: &str, c: char) -> bool {
+pub(super) fn unicode_char(category: &str, c: char) -> bool {
     use unicode_general_category::{get_general_category, GeneralCategory::*};
     let actual = get_general_category(c);
     match category {
