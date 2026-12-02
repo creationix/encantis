@@ -8,6 +8,7 @@ import { parse } from './parser'
 import { typeToString, type ResolvedType, type ResolvedField, byteSize, unwrap, isValueArray, enumText, variantSignature, typeEquals, type EnumRT } from './types'
 import { typeToWasm } from './codegen'
 import { LineMap, type Position } from './position'
+import { inCommentOrQuote } from './comments'
 import {
   ownName,
   callOf,
@@ -198,6 +199,8 @@ export interface SignatureInfo {
 // Find the identifier name at a byte offset by scanning the source
 function identAtOffset(source: string, offset: number): string | null {
   if (offset < 0 || offset >= source.length) return null
+  // A word of a comment or a string is text, not a name
+  if (inCommentOrQuote(source, offset)) return null
   const ch = source[offset]
   if (!/[a-zA-Z_\-]/.test(ch)) return null
   const start = wordStart(source, offset)
@@ -653,7 +656,7 @@ export function hover(
     const result: HoverResult = {
       name,
       type: symbolTypeString(sym, source, name),
-      kind: sym.kind,
+      kind: sym.kind === 'def' && sym.value.kind === 'data_ptr' ? 'data' : sym.kind,
     }
     // A generic is shown with its instances, a generic type with its
     // applications.

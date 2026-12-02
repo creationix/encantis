@@ -264,4 +264,11 @@ describe('formatter', () => {
     expect(formatEncantis('func f(comptime[n]u8) {}\n')).toBe('func f(comptime [n]u8) {}\n')
     expect(formatEncantis('func f(computed(T), computed[n]) {}\n')).toBe('func f(computed(T), computed[n]) {}\n')
   })
+
+  test('an optional type keeps its ? against what it makes optional', () => {
+    const source = 'func first(paths:[] ? []u8, p:? *u32, q:[*]?[]u8, s:[]? Pt)->? []u8 {\n  return paths[0] ?? 0\n}\n'
+    const once = formatEncantis(source)
+    expect(once).toBe('func first(paths:[]?[]u8, p:?*u32, q:[*]?[]u8, s:[]?Pt) -> ?[]u8 {\n  return paths[0] ?? 0\n}\n')
+    expect(formatEncantis(once)).toBe(once)
+  })
 })

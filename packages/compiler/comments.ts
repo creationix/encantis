@@ -136,3 +136,34 @@ export function findDocComment(comments: Comment[], declLine: number): string | 
   // Join doc comment texts
   return docComments.map((c) => c.text).join('\n')
 }
+
+/**
+ * Whether `offset` lies in a comment or in a quoted literal (a string, or a
+ * codepoint literal such as 'ok'): text there names nothing. A quote inside a
+ * comment, and `//` inside a string, are text.
+ */
+export function inCommentOrQuote(source: string, offset: number): boolean {
+  let i = 0
+  while (i <= offset && i < source.length) {
+    const c = source[i]
+    let end = -1
+    if (c === '/' && source[i + 1] === '/') {
+      end = source.indexOf('\n', i)
+      if (end === -1) end = source.length
+    } else if (c === '/' && source[i + 1] === '*') {
+      end = source.indexOf('*/', i + 2)
+      end = end === -1 ? source.length : end + 2
+    } else if (c === '"' || c === "'") {
+      let j = i + 1
+      while (j < source.length && source[j] !== c) j += source[j] === '\\' ? 2 : 1
+      end = Math.min(j + 1, source.length)
+    }
+    if (end !== -1) {
+      if (offset < end) return true
+      i = end
+    } else {
+      i++
+    }
+  }
+  return false
+}

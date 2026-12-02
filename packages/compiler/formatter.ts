@@ -353,6 +353,11 @@ export function formatEncantis(source: string): string {
       // str[ — no space (for string indexing if it exists)
       if (R.kind === 'open' && R.text === '[' && L.kind === 'str') { result += R.text; continue }
 
+      // A lone ? starts an optional type (?[]u8): nothing follows it with a
+      // space, and in a type prefix it follows its ] directly ([]?[]u8)
+      if (L.kind === 'op' && L.text === '?') { result += R.text; continue }
+      if (R.kind === 'op' && R.text === '?' && L.kind === 'close' && L.text === ']') { result += R.text; continue }
+
       // Unary operators: no space after
       if (L.kind === 'op' && '&*-!~?'.includes(L.text) && isUnaryPosition(LL)) { result += R.text; continue }
 
