@@ -4,6 +4,8 @@
 pub mod ast;
 pub mod ast_any;
 pub mod checker;
+pub mod codegen;
+pub mod data_pack;
 pub mod types;
 pub mod ast_json;
 pub mod comments;
