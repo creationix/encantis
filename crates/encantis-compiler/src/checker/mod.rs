@@ -16,6 +16,9 @@
 //! `cloneAst`, `Subst`, `negatedNumber`, `isTypeNode` and the reflection the
 //! TS does over `node: unknown` are in `crate::ast_any`.
 //!
+//! The fields the class declares between its methods are all in the struct
+//! here, and so is its one getter (`frame()`).
+//!
 //! Every stub is `todo!("checker.ts:<line> <name>")` under a comment
 //! `// checker.ts:<line>`. Port the body; do not change a signature or a field
 //! (if one is really wrong, say so in your report instead of working around).
@@ -91,6 +94,7 @@
 //! # Signatures
 //!
 //! - Methods are `pub(crate) fn name(&mut self, ..)`, parameters in TS order.
+//!   Only `lookup`, `module_tag` and `frame` take `&self`.
 //! - A TS default parameter is a plain parameter: pass the TS default
 //!   (`in_test = false` → `false`). An optional one (`x?: T`) is `Option`.
 //!   An accumulator with a default (`found = []`, `seen = new Set()`) is a
@@ -3309,6 +3313,45 @@ impl CheckContext {
 mod tests {
     use super::*;
     use crate::types::{comptime_int, field, forward_ref, type_equals, void};
+
+    // The rules of the module docs as code: it only has to compile. The
+    // imports are those of c1.rs ... c5.rs.
+    mod rules {
+        use indexmap::IndexMap;
+
+        use super::super::free::*;
+        use super::super::*;
+        use crate::ast::*;
+        use crate::ast_any::AnyNode;
+        use crate::types::*;
+
+        #[allow(dead_code, clippy::too_many_arguments)]
+        fn names(ctx: &mut CheckContext, a: &Type, b: &Expr, c: &Ty, d: &Scope, e: &Sym, f: &P<Field>, g: &Statement, q: &P<FuncDecl>, o: &Inst) -> Ty {
+            let _ = (field(None, named("x", unwrap(c))), primitive(PrimitiveName::I32, None), tuple(vec![]), array(void(), None));
+            let _: (Offset, NodeId, Str, Span) = (0, a.id(), Str::from(""), b.span());
+            let _ = (AnyNode::from(g), AnyNode::from(f), d.get("x"), type_key(q.span.start, "Field"));
+            // owner.resolveType(type), where the owner may be this context
+            let owner = e.as_generic().map(|g| g.owner).unwrap_or(ctx.id);
+            let t = ctx.with_ctx(owner, |o| o.resolve_type(a));
+            // this.inBlock(stmts, () => this.checkStmts(stmts))
+            ctx.in_block(&[], |c| c.check_stmts(&[], false));
+            // matchType(.., (applied) => owner.expandTypeApply(applied))
+            let mut expand = |applied: &P<TypeApply>| ctx.with_ctx(owner, |o| o.expand_type_apply(applied));
+            let mut bound = IndexMap::new();
+            match_type(a, &t, &[], &mut bound, true, Some(&mut expand), &[]);
+            let copy = bind_types(q, &generic_params(q), &o.args, INSTANCE_STRIDE, false);
+            let _ = with_ident(&copy, "f<u32>");
+            if let Some(sym) = ctx.lookup("x") {
+                sym.set_ty(t.clone());
+            }
+            ctx.error(b.span().start, &format!("no {}", type_to_string(&t)), None);
+            if is_recovery(&t) {
+                recovery()
+            } else {
+                t
+            }
+        }
+    }
 
     #[test]
     fn recovery_is_one_type() {
