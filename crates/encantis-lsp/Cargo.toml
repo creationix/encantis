@@ -1,0 +1,27 @@
+[package]
+name = "encantis-lsp"
+description = "The Encantis language server: diagnostics, hover, completion, rename and the other language features"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "encantis_lsp"
+
+[features]
+default = ["stdio"]
+# `serve_stdio`: the server over stdin and stdout, reading the disk. Without
+# it the crate is the server alone, which touches no file system, thread or
+# clock and builds for wasm32-unknown-unknown.
+stdio = []
+
+[dependencies]
+encantis-compiler = { path = "../encantis-compiler" }
+indexmap = "2"
+serde_json = { version = "1", features = ["preserve_order"] }
+url = "2"
+
+[dev-dependencies]
+# The sessions of the TypeScript server that lsp_replay reads are kept gzipped
+flate2 = "1"

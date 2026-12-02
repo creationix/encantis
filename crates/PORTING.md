@@ -14,7 +14,8 @@ The way there is a faithful port: the same functions, in the same order, with th
 - `ast_any.rs` has no TypeScript file: it is the node of any kind (`AnyNode`) for the code TypeScript writes over `node: unknown`, and `cloneAst`.
 - `checker/` is laid out by line range of `checker.ts`; `checker/mod.rs` says how, how one module's checker reaches another's (`CtxId`, `with_ctx`), and the rules its signatures follow.
 - `crates/encantis-cli`: the `encantis` binary.
-- The core builds for `wasm32-unknown-unknown`: no `std::fs`, threads, processes or clocks in `encantis-compiler`; files are read through a trait (`loader.rs`).
+- `crates/encantis-lsp` (lib `encantis_lsp`): the language server, one module per file of `packages/lsp/src/`. `serve.rs` is the server on no transport: `Server::handle(message)` gives the messages to send, and what the server reads that it is not given is its `Host` (`rpc.rs`, which also says how a handler waits for the client without a runtime). `stdio.rs` (the `stdio` feature) is `encantis lsp`. `text.rs` is a JavaScript string for the code written over `text[i]`.
+- The core builds for `wasm32-unknown-unknown`: no `std::fs`, threads, processes or clocks in `encantis-compiler`, nor in `encantis-lsp` without its `stdio` feature; files are read through a trait (`loader.rs`).
 
 ## Conventions
 

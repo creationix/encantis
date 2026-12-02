@@ -236,6 +236,28 @@ pub fn cached<R>(module: &Module, check: &TypeCheckResult, run: impl FnOnce() ->
     run()
 }
 
+/// As `cached`, with tables that outlive the scope: `cache` is one the caller
+/// keeps beside the module and the check it is for, neither of which moves or
+/// changes while it does (the language server's analysis of a document), so
+/// that questions asked one at a time, each in a scope of its own, make each
+/// table once between them.
+pub fn cached_with<R>(cache: &Rc<Cache>, module: &Module, check: &TypeCheckResult, run: impl FnOnce() -> R) -> R {
+    if open_cache(module, check).is_some() {
+        return run();
+    }
+    struct Open;
+    impl Drop for Open {
+        fn drop(&mut self) {
+            CACHES.with(|c| {
+                c.borrow_mut().pop();
+            });
+        }
+    }
+    CACHES.with(|c| c.borrow_mut().push((module as *const Module as usize, check as *const TypeCheckResult as usize, cache.clone())));
+    let _open = Open;
+    run()
+}
+
 // The cache of the scope that is open for the module and the check, or one
 // that lasts for this question only
 fn cache(module: &Module, check: &TypeCheckResult) -> Rc<Cache> {
