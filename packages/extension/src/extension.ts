@@ -3,6 +3,7 @@
 // Provides syntax highlighting, LSP, and WAT preview for .ents files
 // =============================================================================
 
+import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ExtensionContext } from 'vscode';
@@ -15,6 +16,7 @@ import {
 } from 'vscode-languageclient/node';
 
 import { type Binaryen, optimizeWasm } from '@encantis/cli/src/wasm';
+import { loadWasm } from './wasm';
 import { registerWatPreview } from './watPreviewProvider';
 
 let client: LanguageClient;
@@ -71,7 +73,10 @@ export function activate(context: ExtensionContext): void {
     binaryen ??= import(binaryenUrl).then((m: { default: Binaryen }) => m.default);
     return binaryen;
   };
-  registerWatPreview(context, (wasm, level) => optimizeWasm(wasm, level, loadBinaryen));
+  // The preview compiles with the Rust compiler, the WebAssembly module the
+  // server runs too (dist/encantis.wasm), loaded when a preview first opens.
+  const loadCompiler = async () => loadWasm(readFileSync(context.asAbsolutePath(path.join('dist', 'encantis.wasm'))));
+  registerWatPreview(context, loadCompiler, (wasm, level) => optimizeWasm(wasm, level, loadBinaryen));
 }
 
 export function deactivate(): Thenable<void> | undefined {

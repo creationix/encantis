@@ -11,3 +11,6 @@ release/
 
 # Rust
 /target/
+
+# The Rust server and compiler built for the extension (scripts/wasm.ts)
+packages/extension/wasm/

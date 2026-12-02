@@ -44,11 +44,8 @@
       "version": "0.4.0",
       "dependencies": {
         "@encantis/cli": "workspace:*",
-        "@encantis/compiler": "workspace:*",
-        "@encantis/lsp": "workspace:*",
         "binaryen": "129.0.0",
         "vscode-languageclient": "^9.0.1",
-        "vscode-languageserver": "^9.0.1",
         "wabt": "^1.0.36",
       },
       "devDependencies": {

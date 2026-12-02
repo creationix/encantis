@@ -7,11 +7,16 @@
 // beside the bundle as dist/node/binaryen.mjs and imported from there; only
 // the bare import of `binaryen` is left out of the bundle (its package.json,
 // which names the version, is bundled).
+//
+// The language server and the compiler are the Rust ones, one WebAssembly
+// module (scripts/wasm.ts builds it): dist/encantis.wasm, which both
+// extensions load as a file of theirs.
 
 import type { BunPlugin } from 'bun';
 import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { buildWasm, wasmFile } from './wasm';
 
 const root = join(import.meta.dir, '..');
 const targets = process.argv.slice(2);
@@ -35,6 +40,11 @@ async function bundle(name: string, options: Parameters<typeof Bun.build>[0]): P
     console.log(`${name}: ${output.path.slice(root.length + 1)} ${(output.size / 1024 / 1024).toFixed(2)} MB`);
   }
 }
+
+buildWasm();
+mkdirSync(join(root, 'dist'), { recursive: true });
+copyFileSync(wasmFile, join(root, 'dist', 'encantis.wasm'));
+console.log('dist/encantis.wasm (copied)');
 
 if (want('node')) {
   const outdir = join(root, 'dist', 'node');

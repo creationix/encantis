@@ -1,0 +1,21 @@
+[package]
+name = "encantis-wasm"
+description = "The Encantis language server and compiler as one WebAssembly module, for the VS Code extension"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "encantis_wasm"
+crate-type = ["cdylib"]
+
+[dependencies]
+encantis-compiler = { path = "../encantis-compiler" }
+encantis-lsp = { path = "../encantis-lsp", default-features = false }
+serde_json = { version = "1", features = ["preserve_order"] }
+# The wasm-bindgen command that writes the JavaScript glue has to be of this
+# very version (packages/extension/scripts/wasm.ts checks it; CI installs it).
+wasm-bindgen = "=0.2.130"
+js-sys = "0.3"

@@ -2,14 +2,13 @@
 // WAT for the preview: a program compiled as `encantis compile` compiles it,
 // shown as the compiler wrote it or as wabt reads it back (flat or folded),
 // optionally optimized as `encantis wasm -O` or `--release` optimizes it.
+// The compiler is the Rust one, as a WebAssembly module (src/wasm.ts).
 // Nothing here needs Node or VS Code: the desktop and web extensions share it,
 // and each gives it how files are read and (desktop only) how to optimize.
 // =============================================================================
 
-import { typecheckProgram } from '@encantis/compiler/checker';
-import { NestingLimitError, programToWat, programToWatWithTests } from '@encantis/compiler/codegen';
-import { loadModule } from '@encantis/compiler/loader';
 import wabt from 'wabt';
+import { compileProgram } from './wasm';
 
 export type WatDisplayMode = 'raw' | 'flat' | 'folded';
 
@@ -30,35 +29,18 @@ export interface RenderedWat {
 }
 
 // The program a file is the entry of, compiled to WAT, or why it is not: the
-// text of a WAT comment.
+// text of a WAT comment. The compiler (the Rust one, loaded by `loadWasm` of
+// src/wasm.ts before this is called) does not wait for a file: it says which
+// files it has not got, they are read, and it is asked again.
 export async function compileToWat(path: string, readFile: ReadFile, withTests: boolean): Promise<{ wat: string } | { error: string }> {
-  const load = await loadModule(path, { includeTests: withTests, readFile });
-  if (load.errors.length > 0) {
-    return { error: load.errors.map(e => `;; ${e.filePath}: ${firstLine(e.message)}`).join('\n') };
-  }
-  const check = typecheckProgram(load.modules, load.entry.path, { includeTests: withTests });
-  if (check.errors.length > 0) {
-    const errors: string[] = [];
-    for (const [, result] of check.results) {
-      for (const e of result.errors) errors.push(`;; ${firstLine(e.message)}`);
+  const files = new Map<string, string | null>();
+  for (;;) {
+    const compiled = compileProgram(path, withTests, p => files.get(p));
+    if (!('missing' in compiled)) return compiled;
+    for (const p of compiled.missing) {
+      if (!files.has(p)) files.set(p, await readFile(p));
     }
-    return { error: `;; Type errors:\n${errors.join('\n')}` };
   }
-  // A function nested deeper than wabt reads is an error of its own (2.12):
-  // the WAT is not handed to wabt, which could fail or never finish on it.
-  try {
-    const wat = withTests
-      ? programToWatWithTests(load.modules, check.results, load.entry.path).wat
-      : programToWat(load.modules, check.results, load.entry.path);
-    return { wat };
-  } catch (e) {
-    if (e instanceof NestingLimitError) return { error: `;; ${firstLine(e.message)}` };
-    throw e;
-  }
-}
-
-function firstLine(message: string): string {
-  return message.split('\n')[0];
 }
 
 let wabtInstance: ReturnType<typeof wabt> | null = null;

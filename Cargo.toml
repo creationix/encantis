@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/encantis-compiler", "crates/encantis-cli", "crates/encantis-lsp"]
+members = ["crates/encantis-compiler", "crates/encantis-cli", "crates/encantis-lsp", "crates/encantis-wasm"]
 
 [workspace.package]
 version = "0.4.0"

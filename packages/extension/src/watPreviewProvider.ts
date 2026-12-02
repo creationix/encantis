@@ -16,15 +16,16 @@ const OPT_LEVELS: OptLevel[] = ['none', 'optimize', 'release'];
 // program (examples/browser/lantern.ents) would hold it up to a second.
 const REFRESH_DELAY_MS = 300;
 
-// The path the loader names a source file by. A program on disk is loaded
-// from file paths; one elsewhere (a web editor's virtual file system) from
-// the paths of its URIs, and its files are found again beside it.
+// The path the loader names a source file by: the path of its URI, on disk
+// (on Windows /c:/dir/a.ents, since the loader's paths are POSIX paths) as
+// on a web editor's virtual file system. A program's files are found again
+// beside its entry.
 function pathOf(uri: vscode.Uri): string {
-  return uri.scheme === 'file' ? uri.fsPath : uri.path;
+  return uri.path;
 }
 
 function uriOf(path: string, entry: vscode.Uri): vscode.Uri {
-  return entry.scheme === 'file' ? vscode.Uri.file(path) : entry.with({ path });
+  return entry.with({ path });
 }
 
 export class WatPreviewProvider implements vscode.TextDocumentContentProvider {
@@ -46,8 +47,13 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider {
   private _testsBar: vscode.StatusBarItem;
   private _sizeBar: vscode.StatusBarItem;
 
-  // Without `optimize` (the web extension) the preview is never optimized.
-  constructor(private readonly _optimize?: Optimize) {
+  // `loadCompiler` loads the compiler (src/wasm.ts) before a preview first
+  // compiles. Without `optimize` (the web extension) the preview is never
+  // optimized.
+  constructor(
+    private readonly _loadCompiler: () => Promise<void>,
+    private readonly _optimize?: Optimize,
+  ) {
     this._modeBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 103);
     this._modeBar.command = 'encantis.cycleWatMode';
     this._optBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 102);
@@ -198,6 +204,7 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider {
     let text: string;
     let wasmSize: number | null = null;
     try {
+      await this._loadCompiler();
       const compiled = await compileToWat(entryPath, path => (path === entryPath ? Promise.resolve(entry.getText()) : readFile(path)), this._withTests);
       if ('error' in compiled) {
         text = compiled.error;
@@ -240,8 +247,8 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider {
 }
 
 // The preview's commands and events, as both extensions register them
-export function registerWatPreview(context: vscode.ExtensionContext, optimize?: Optimize): void {
-  const watProvider = new WatPreviewProvider(optimize);
+export function registerWatPreview(context: vscode.ExtensionContext, loadCompiler: () => Promise<void>, optimize?: Optimize): void {
+  const watProvider = new WatPreviewProvider(loadCompiler, optimize);
 
   const open = (beside: boolean) => {
     const editor = vscode.window.activeTextEditor;
