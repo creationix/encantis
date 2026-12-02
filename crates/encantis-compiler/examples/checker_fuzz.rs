@@ -219,7 +219,7 @@ fn dump_of(module: &Rc<ast::Module>, r: &TypeCheckResult) -> Value {
     Value::Object(d)
 }
 
-fn check_source(content: &str, dump: bool, wide: bool) -> Value {
+fn check_source(content: &str, dump: bool, wide: bool, again: bool) -> Value {
     let parsed = parse(content, &ParseOptions::default());
     let Some(module) = parsed.module.filter(|_| parsed.errors.is_empty()) else {
         return json!({ "parse": "error" });
@@ -230,6 +230,10 @@ fn check_source(content: &str, dump: bool, wide: bool) -> Value {
     let mut r = json!({ "errors": errors_json(&result.errors) });
     if dump {
         r["dump"] = dump_of(&module, &result);
+    }
+    if again {
+        // The same tree checked again: what the first check left on it is there
+        r["again"] = errors_json(&checker::typecheck(&module, Some(&options)).errors);
     }
     // As `encantis compile` checks it: without its tests, and without its text
     let again = Rc::new(parse(content, &ParseOptions::default()).module.unwrap());
@@ -399,7 +403,7 @@ fn run() {
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     if let Some(file) = value("--check") {
         let text = std::fs::read_to_string(&file).expect("no such file");
-        println!("{}", serde_json::to_string_pretty(&check_source(&text, flag("--dump"), false)).unwrap());
+        println!("{}", serde_json::to_string_pretty(&check_source(&text, flag("--dump"), false, false)).unwrap());
         return;
     }
     let verbose = flag("-v");
@@ -429,7 +433,7 @@ fn run() {
         let started = Instant::now();
         let got = catch_unwind(AssertUnwindSafe(|| {
             if let Some(src) = case["src"].as_str() {
-                check_source(src, ts.get("dump").is_some(), ts.get("wide").is_some())
+                check_source(src, ts.get("dump").is_some(), ts.get("wide").is_some(), ts.get("again").is_some())
             } else {
                 let files = case["files"].as_object().unwrap();
                 let entry = case["entry"].as_str().unwrap();

@@ -278,6 +278,10 @@ function give(source: string) {
   }
 }
 
+// The modules a mutant may import in place of the one it does: the files of
+// the program being mutated, as an import names them
+let modulePaths: string[] = []
+
 // One mutation of a source, or null where this one has no place in it
 function mutateOnce(source: string, random: () => number): string | null {
   const tokens = tokenize(source)
@@ -463,6 +467,15 @@ function mutateOnce(source: string, random: () => number): string | null {
       return numbers.length > 0 ? replace(pick(numbers), pick(['9007199254740993', '4294967295', '2147483648', '-2147483649', '1.0e400', '16777217.0', '0.1', '1e3', '0b101', '0o17', '0x1_0', '1_000', '0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF', '-9223372036854775809', '3.4028235677973366e38', '1.0e-400', '5e-324', '0.30000000000000004', '123456789012345678901234567890.0'])) : null
     },
   )
+  // a string for another of the file (the name of an import or an export,
+  // the path of a module), and an import of a file for one of another
+  ops.push(
+    () => (of('string').length > 1 ? replace(pick(of('string')), pick(of('string')).text) : null),
+    () => {
+      const found = tokens.filter((t, i) => t.kind === 'string' && tokens.slice(Math.max(0, i - 2), i).some((b) => b.text === 'import'))
+      return found.length > 0 && modulePaths.length > 0 ? replace(pick(found), `"${pick(modulePaths)}"`) : null
+    },
+  )
   if (splice && donors.decls.length > 0) {
     // a declaration of another source at the end or at the start, and a statement of another source in a body
     ops.push(() => `${source}\n${pick(donors.decls)}\n`)
@@ -590,6 +603,8 @@ function checkModule(content: string): { ts: unknown; ms: number } {
     ts = { errors: errorsOf(result.errors) }
     // The tables are the editor's also where there are errors: of a small source, those too
     if (withDump && (result.errors.length === 0 || content.length < 3000)) ts.dump = dumpOf(module, result)
+    // The same tree checked again: what the first check left on it is there
+    ts.again = errorsOf(typecheck(module, { source: content }).errors)
     // As `encantis compile` checks it: without its tests, and without its text
     const again = parses(content) as AST.Module
     ts.plain = errorsOf(typecheck(again, { includeTests: false }).errors)
@@ -697,6 +712,7 @@ if (stage === 'programs' || stage === 'all') {
     write({ id: `program ${root.name}`, files, entry, ...first })
     const random = rng(hash(root.name) ^ seed ^ 0x9e3779b9)
     const paths = Object.keys(files)
+    modulePaths = paths.flatMap((path) => [`./${path.replace(/^.*\//, '').replace(/\.ents$/, '')}`, `./${path.replace(/^.*\//, '')}`])
     const seen = new Set<string>()
     for (let n = 0, tries = 0; n < count && tries < count * 8; tries++) {
       // the entry half the time, or else any file it loads
