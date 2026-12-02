@@ -3755,11 +3755,16 @@ impl CheckContext {
     // checker.ts:12648
     pub(crate) fn field_names(&mut self) -> IndexMap<Offset, Vec<FieldName>> {
         let own: Str = self.file_path.clone().unwrap_or_else(|| Str::from(""));
-        let mut named: IndexMap<Offset, IndexMap<String, FieldName>> = IndexMap::default();
+        // TypeScript keys the fields of a place by `${file}\n${offset}`: two are
+        // one key exactly when they are one name, as made here.
+        let mut named: IndexMap<Offset, Vec<FieldName>> = IndexMap::default();
         let mut add = |offset: Offset, at: &FieldPlace| {
             let place = offset % INSTANCE_STRIDE;
             let fields = named.entry(place).or_default();
-            fields.insert(format!("{}\n{}", at.file, at.offset), FieldName { file: if at.file == own { None } else { Some(at.file.clone()) }, offset: at.offset });
+            let name = FieldName { file: if at.file == own { None } else { Some(at.file.clone()) }, offset: at.offset };
+            if !fields.contains(&name) {
+                fields.push(name);
+            }
         };
         for (offset, at) in &self.field_uses {
             add(*offset, at);
@@ -3770,7 +3775,7 @@ impl CheckContext {
                 add(*offset, at);
             }
         }
-        named.into_iter().map(|(offset, fields)| (offset, fields.into_values().collect())).collect()
+        named
     }
 
     // Record a use of a name: of what the name means where it is used, a

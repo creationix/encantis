@@ -71,6 +71,10 @@ impl<V> TyMap<V> {
     pub fn remove(&mut self, t: &Ty) -> Option<V> {
         self.map.remove(&ty_id(t)).map(|(_, v)| v)
     }
+    /// Empties it, keeping its memory for what is put in next
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
     pub fn len(&self) -> usize {
         self.map.len()
     }
@@ -840,6 +844,14 @@ pub fn held_in(t: &Ty, picks: &dyn Fn(&ResolvedType) -> bool) -> Option<Ty> {
 }
 
 fn held_in_seen(t: &Ty, picks: &dyn Fn(&ResolvedType) -> bool, seen: &mut HashSet<TyId>) -> Option<Ty> {
+    // A type that holds no other is picked or not, seen before or not: one
+    // seen before was not picked, or the search was over.
+    if !matches!(
+        &**t,
+        ResolvedType::Named(_) | ResolvedType::ForwardRef(_) | ResolvedType::Tuple(_) | ResolvedType::Array(_) | ResolvedType::ComptimeArray(_) | ResolvedType::ComptimeList(_) | ResolvedType::Enum(_)
+    ) {
+        return if picks(t) { Some(t.clone()) } else { None };
+    }
     if !seen.insert(ty_id(t)) {
         return None;
     }
@@ -2355,6 +2367,8 @@ struct Part {
     times: f64,
 }
 
+type Parts = smallvec::SmallVec<[Part; 4]>;
+
 // How many parts a type has, written out in full, counted once for each place
 // it stands. A type that refers to itself is cut where it comes round, as
 // canonicalKey cuts it. `counted` holds what is known already, so a type that
@@ -2384,7 +2398,7 @@ pub fn type_parts_known(root: &Ty, counted: Option<&mut TyMap<f64>>, by_value: b
     struct Frame {
         t: Ty,
         by_value: bool,
-        parts: Vec<Part>,
+        parts: Parts,
         next: usize,
         n: f64,
         // Its count depends on where the walk came from: a part of it was cut
@@ -2395,7 +2409,6 @@ pub fn type_parts_known(root: &Ty, counted: Option<&mut TyMap<f64>>, by_value: b
     // What is known, and what is being counted, held by value and not
     let mut own = TyMap::new();
     let mut held_known = TyMap::new();
-    let known: [&mut TyMap<f64>; 2] = [counted.unwrap_or(&mut own), &mut held_known];
     let mut open = [TySet::new(), TySet::new()];
     let mode = |held: bool| if held { 1 } else { 0 };
     // The count of a type known already, or one cut where it comes round, or
@@ -2421,6 +2434,24 @@ pub fn type_parts_known(root: &Ty, counted: Option<&mut TyMap<f64>>, by_value: b
     }
     // A count past any limit stays a number: it is only ever compared
     let add = |a: f64, b: f64| (a + b).min(MAX_SAFE_INTEGER);
+    // A type made of types whose counts are kept (a pointer to a declared
+    // type, written once more) is their sum, as the walk below adds it up.
+    if counted.is_none() {
+        let (parts, own) = parts_of(root, by_value);
+        let mut n = own;
+        let all = parts.iter().all(|part| match kept.known[mode(part.by_value)].get(&part.t) {
+            Some(known) => {
+                n = add(n, (*known * part.times).min(MAX_SAFE_INTEGER));
+                true
+            }
+            None => false,
+        });
+        if all {
+            kept.known[mode(by_value)].insert(root, n);
+            return n;
+        }
+    }
+    let known: [&mut TyMap<f64>; 2] = [counted.unwrap_or(&mut own), &mut held_known];
     if let Some((first, _)) = enter(root, by_value, kept, &known, &mut open, &mut stack) {
         return first;
     }
@@ -2455,7 +2486,8 @@ pub fn type_parts_known(root: &Ty, counted: Option<&mut TyMap<f64>>, by_value: b
 
 // The types a type is made of where it stands, and what it counts for itself:
 // a name or a resolved reference is the type it names, and counts nothing.
-fn parts_of(t: &Ty, by_value: bool) -> (Vec<Part>, f64) {
+fn parts_of(t: &Ty, by_value: bool) -> (Parts, f64) {
+    use smallvec::smallvec as vec;
     let at = |ty: &Ty| Part { t: ty.clone(), by_value, times: 1.0 };
     let held = |ty: &Ty, held: bool, times: f64| Part { t: ty.clone(), by_value: held, times };
     match &**t {
@@ -2510,6 +2542,17 @@ pub fn type_registers(t: &Ty, memo: Option<&mut TyMap<f64>>) -> f64 {
 }
 
 fn type_registers_open(t: &Ty, memo: &mut TyMap<f64>, open: &mut HashSet<TyId>) -> f64 {
+    // A type that holds no other needs no table to be counted
+    match &**t {
+        ResolvedType::Primitive(p) => {
+            let size = primitive_name_byte_size(p.name);
+            return if size >= 16 { (size / 8) as f64 } else { 1.0 };
+        }
+        ResolvedType::Slice(_) => return 2.0,
+        ResolvedType::Void => return 0.0,
+        ResolvedType::Pointer(_) | ResolvedType::Func(_) | ResolvedType::Host(_) | ResolvedType::ComptimeInt(_) | ResolvedType::ComptimeFloat(_) => return 1.0,
+        _ => {}
+    }
     if let Some(known) = memo.get(t) {
         return *known;
     }
@@ -2590,6 +2633,12 @@ pub fn host_registers(t: &Ty) -> f64 {
 }
 
 fn host_registers_open(t: &Ty, open: &mut HashSet<TyId>) -> f64 {
+    // A type that holds no other is not on the way to itself
+    match &**t {
+        ResolvedType::Host(_) => return 1.0,
+        ResolvedType::Named(_) | ResolvedType::ForwardRef(_) | ResolvedType::Array(_) | ResolvedType::ComptimeArray(_) | ResolvedType::Tuple(_) | ResolvedType::ComptimeList(_) => {}
+        _ => return 0.0,
+    }
     if !open.insert(ty_id(t)) {
         return 0.0;
     }

@@ -1880,6 +1880,7 @@ pub(crate) fn finalize(ctx: &mut CheckContext, module: &ast::Module) -> Finalize
     // variable has the variable's): a type is made concrete once in a
     // finalize, and the expressions that had one type have one again.
     let made_of: RefCell<TyMap<Ty>> = RefCell::new(TyMap::new());
+    let scratch: RefCell<TyMap<Ty>> = RefCell::new(TyMap::new());
     let concrete = |ty: &Ty| -> Ty {
         if table.concretized.borrow().contains(ty) {
             return ty.clone();
@@ -1887,7 +1888,7 @@ pub(crate) fn finalize(ctx: &mut CheckContext, module: &ast::Module) -> Finalize
         if let Some(made) = made_of.borrow().get(ty) {
             return made.clone();
         }
-        let made = concretize_type(ty, &opts);
+        let made = concretize_type_in(ty, &opts, &mut scratch.borrow_mut());
         table.concretized.borrow_mut().insert(&made);
         made_of.borrow_mut().insert(ty, made.clone());
         made
@@ -2561,6 +2562,18 @@ pub(crate) fn normalize_path(path: &str) -> String {
 
 /// Concretize a single type, replacing comptime types with concrete defaults.
 pub fn concretize_type(t: &Ty, options: &TypecheckOptions) -> Ty {
+    concretize_type_in(t, options, &mut TyMap::new())
+}
+
+// concretizeType, with a table to work in that is left empty: finalize makes
+// thousands of types concrete, each with a table of its own in TypeScript.
+fn concretize_type_in(t: &Ty, options: &TypecheckOptions, made: &mut TyMap<Ty>) -> Ty {
+    let result = concretize_type_with(t, options, made);
+    made.clear();
+    result
+}
+
+fn concretize_type_with(t: &Ty, options: &TypecheckOptions, made: &mut TyMap<Ty>) -> Ty {
     // A type that is made of no other and is no comptime one is itself
     if !matches!(
         &**t,
@@ -2577,7 +2590,7 @@ pub fn concretize_type(t: &Ty, options: &TypecheckOptions) -> Ty {
     ) {
         return t.clone();
     }
-    concretize_parts(t, options, &mut TyMap::new(), &mut TySet::new())
+    concretize_parts(t, options, made, &mut TySet::new())
 }
 
 // concretizeType, once for each part of a type: a part that the type holds in

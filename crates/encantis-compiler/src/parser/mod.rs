@@ -90,6 +90,9 @@ pub fn parse(source: &str, options: &ParseOptions) -> ParseResult {
 
 // `fast` is whether fast.rs is tried before ohm.rs: the result is the same.
 fn parse_with(source: &str, options: &ParseOptions, fast: bool) -> ParseResult {
+    // The text the actions read names and numbers from, where its bytes are
+    // the code units the matcher reads (ASCII, and no line blanked out)
+    let written = (source.is_ascii() && !source.starts_with("#!")).then_some(source);
     let mut source = units(source);
 
     // Blank out shebang line to preserve byte offsets
@@ -125,7 +128,7 @@ fn parse_with(source: &str, options: &ParseOptions, fast: bool) -> ParseResult {
     // themselves names the nodes it was met under, and fast.rs leaves some
     // out of its tree, so that one is found again in the tree of ohm.rs.
     let ast = match fast.then(|| fast::match_input(source, start)).flatten() {
-        Some(mut tree) => match actions::to_ast(source, &mut tree) {
+        Some(mut tree) => match actions::to_ast(source, written, &mut tree) {
             Err(Thrown::Error(_)) => None,
             ast => Some(ast),
         },
@@ -135,7 +138,7 @@ fn parse_with(source: &str, options: &ParseOptions, fast: bool) -> ParseResult {
         Some(ast) => ast,
         None => match ohm::match_input(source, start) {
             // Parse successful - convert to AST
-            Ok(cst) => actions::to_ast(source, &mut fast::Tree::from_cst(&cst)),
+            Ok(cst) => actions::to_ast(source, written, &mut fast::Tree::from_cst(&cst)),
             // Extract error information from the failed match
             Err(failure) => return ParseResult::failed(extract_error(&failure, source)),
         },
