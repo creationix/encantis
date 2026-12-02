@@ -1,0 +1,6 @@
+
+type P = (a: u32, b: u32)
+export func f(a: u32, v: u32) -> u32 {
+  func g() -> P => P(a: v, b: v)
+  return g().a
+}

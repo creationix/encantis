@@ -1,0 +1,5 @@
+export inline func helper(x: u32) -> u32 => x + 1
+test "t" {
+  func helper(x: u32) -> u32 => x + 100
+  assert helper(1) == 101
+}

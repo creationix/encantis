@@ -1,0 +1,2 @@
+func head3(comptime T: type, a: *[3]T) -> T => a[0]
+export func f() -> u8 => [1:u8, 2, 3].head3(u8)

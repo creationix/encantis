@@ -1,0 +1,3 @@
+func f(x: Nope) -> u32 => 0
+enum A { X }
+enum B { X }

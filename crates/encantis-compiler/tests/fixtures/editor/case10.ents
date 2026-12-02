@@ -1,0 +1,9 @@
+enum Light { Red, Amber, Green }
+enum Color { Red, Blue }
+type Amber = u32
+type P = (x: i32, y: i32)
+type P = (a: u8)
+func Vec(comptime T: type) -> type => (p: *T)
+type Vec = u32
+enum Json { Json }
+func f(p: P) -> i32 => p.x

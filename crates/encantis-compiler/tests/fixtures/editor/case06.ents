@@ -1,0 +1,10 @@
+data buf = [1:u32, 2, 3, 4]
+func apply(comptime f: () -> ()) { f() }
+func at(i: u32) -> u32 {
+  func far() { i = 100 }
+  if i < 4 {
+    apply(far)
+    return buf[i]
+  }
+  return 0
+}

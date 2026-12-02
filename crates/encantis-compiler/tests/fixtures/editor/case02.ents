@@ -1,0 +1,15 @@
+func count_if(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> (n: u32) {
+  for x in xs {
+    if keep(x) { n += 1 }
+  }
+}
+func over(comptime T: type, xs: []T, limit: T) -> u32 {
+  func big(x: T) -> bool => x > limit
+  return xs.count_if(big)
+}
+data small = [1:u32, 5, 9]
+data wide = [0.5, 2.5]
+test "own" {
+  assert over(small, 4:u32) == 2
+  assert over(wide, 1.0) == 1
+}

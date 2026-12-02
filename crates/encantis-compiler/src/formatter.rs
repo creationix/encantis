@@ -665,6 +665,7 @@ pub fn format_encantis(source: &str) -> String {
     let mut line_depths: Vec<usize> = vec![0; lines.len()];
     let mut depth: usize = 0;
 
+    #[allow(clippy::needless_range_loop)]
     for line_idx in 0..lines.len() {
         if let Some(lb) = brackets_by_line.get(&line_idx) {
             let mut closer_origins: HashSet<i64> = HashSet::new();

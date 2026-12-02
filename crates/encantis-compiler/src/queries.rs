@@ -17,7 +17,7 @@ use serde_json::{json, Map, Value};
 use crate::ast::{self, fresh_id, Declaration, ExportItem, FuncDecl, FuncSignature, ImportItemKind, MatchPatternElement, MatchPatternKind, Module, Offset, TestDecl, Type, P};
 use crate::ast_any::AnyNode;
 use crate::checker::{
-    declared_name, field_named_at, foreign_variant_at, generic_around, generic_declaring, is_refused_type, read_as_module_name, refused_binding_at, shown_type_text, spell_string, type_key, typecheck,
+    declared_name, field_named_at, foreign_variant_at, generic_around, generic_declaring, is_refused_type, read_as_module_name, refused_binding_at, shown_type_text, spell_string, typecheck,
     ComptimeValue, FuncLike, LoweredCall, NestedFunc, Sym, Symbol, TypeCheckResult, INSTANCE_STRIDE,
 };
 use crate::codegen::type_to_wasm;
@@ -1803,11 +1803,4 @@ fn symbol_type_string(sym: &Sym, source: &Src, name: Option<&str>, signature: Op
         _ => {}
     }
     base + &type_cost_annotation(&ty)
-}
-
-// What `type_key` is for: the checker's key of a binding (kept for the
-// callers of this module that ask the types map themselves)
-#[allow(dead_code)]
-fn binding_key(offset: Offset, kind: &str) -> String {
-    type_key(offset, kind)
 }

@@ -1,0 +1,5 @@
+import "./lib" (
+  "Box" func Box(comptime T: type) -> type
+  "open" func open(comptime T: type, b: *Box(T)) -> T
+)
+export func f(b: *Box(u32)) -> u32 => b.open()

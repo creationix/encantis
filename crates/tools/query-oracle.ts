@@ -2,7 +2,10 @@
 // say about every source file of the repository, for the Rust port to be
 // compared with (`cargo run --release --example query_dump`).
 //
-//   bun crates/tools/query-oracle.ts [--extra <dir>]   (writes target/oracle/queries.jsonl)
+//   bun crates/tools/query-oracle.ts [--extra <dir>] [--out <file>] [--brief]   (writes target/oracle/queries.jsonl)
+//
+// The fixture of `cargo test --test editor` is written with
+//   bun crates/tools/query-oracle.ts --extra crates/encantis-compiler/tests/fixtures/editor --out crates/encantis-compiler/tests/fixtures/editor.jsonl --brief
 //
 // One JSON object a line, grouped by file, each a case the Rust side answers
 // again: { file, cmd, at?, source?, out }.
@@ -12,12 +15,14 @@
 //               at every place an identifier starts and at every fifth
 //               offset inside one
 //   symbols     documentSymbols of the file; `workspace` for a directory
-//   fmt         the formatted text, of every file and of every ```ents block
-//               of spec/*.md and docs/encantis.md that parses as a module
-//               (`source` holds the block)
+//   fmt         the formatted text
+// The files are every .ents file of examples/, lib/ and the compiler's
+// fixtures, and every ```ents block of spec/*.md and docs/encantis.md that
+// parses as a module, each written to target/oracle/blocks; with --extra
+// <dir>, the .ents files of that directory instead (queries-extra.jsonl).
 // A file is checked as the CLI checks it for a query (checkedInProgram of
 // packages/cli/src/cli.ts): in its program where it imports source files.
-import { mkdir, readdir, readFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { parse } from '../../packages/compiler/parser'
 import { typecheck, typecheckProgram, type TypeCheckResult } from '../../packages/compiler/checker'
@@ -33,11 +38,19 @@ const extraAt = process.argv.indexOf('--extra')
 const extra = extraAt >= 0 ? resolve(process.argv[extraAt + 1]) : null
 const out = resolve(join(repo, 'target/oracle'))
 await mkdir(out, { recursive: true })
-const sink = Bun.file(join(out, extra ? 'queries-extra.jsonl' : 'queries.jsonl')).writer()
+const outAt = process.argv.indexOf('--out')
+const target = outAt >= 0 ? resolve(process.argv[outAt + 1]) : join(out, extra ? 'queries-extra.jsonl' : 'queries.jsonl')
+// --brief: only the answers that are one, at the places identifiers start
+const brief = process.argv.includes('--brief')
+// (a writer does not cut a longer file of an earlier run short)
+await rm(target, { force: true })
+const sink = Bun.file(target).writer()
 const counts: Record<string, number> = {}
 const emit = (record: Record<string, unknown>) => {
+  if (brief && record.at !== undefined && record.out === null) return
   counts[record.cmd as string] = (counts[record.cmd as string] ?? 0) + 1
-  sink.write(`${JSON.stringify(record, bigintReplacer)}\n`)
+  // A path is written from the repository: the same wherever it is checked out
+  sink.write(`${JSON.stringify(record, bigintReplacer).split(`${repo}/`).join('')}\n`)
 }
 
 // As checkedInProgram of the CLI
@@ -58,7 +71,7 @@ function places(source: string): number[] {
   for (let i = 0; i < source.length; i++) {
     const inside = /[a-zA-Z0-9_-]/.test(source[i])
     const start = /[a-zA-Z_]/.test(source[i]) && (i === 0 || !/[a-zA-Z0-9_]/.test(source[i - 1]))
-    if (start || (inside && i % 5 === 0)) found.push(i)
+    if (start || (inside && i % 5 === 0 && !brief)) found.push(i)
   }
   return found
 }
@@ -78,8 +91,36 @@ for (const dir of dirs) {
     if (entry.name.endsWith('.ents')) files.push(relative(repo, join(entry.parentPath, entry.name)).split(sep).join('/'))
   }
 }
+files.sort()
 
-for (const file of files.sort()) {
+// Every ```ents block of the spec and the reference that parses as a module,
+// each as a file of target/oracle/blocks, asked what any file is
+if (!extra) {
+  const blocks = join(out, 'blocks')
+  await rm(blocks, { recursive: true, force: true })
+  await mkdir(blocks, { recursive: true })
+  const docs = [...(await readdir(join(repo, 'spec'))).filter(f => f.endsWith('.md')).sort().map(f => `spec/${f}`), 'docs/encantis.md']
+  for (const name of docs) {
+    const md = (await readFile(join(repo, name), 'utf8')).replace(/\r\n/g, '\n')
+    const lines = md.split('\n')
+    let open: number | null = null
+    for (const [i, line] of lines.entries()) {
+      if (open === null) {
+        if (/^```ents\b/.test(line)) open = i + 1
+      } else if (line.startsWith('```')) {
+        const source = lines.slice(open, i).join('\n')
+        const at = join(blocks, `${basename(name, '.md')}-${String(open).padStart(5, '0')}.ents`)
+        open = null
+        const parsed = tried(() => parse(source))
+        if ('threw' in parsed || parsed.errors.length > 0 || !parsed.module) continue
+        await writeFile(at, source)
+        files.push(relative(repo, at).split(sep).join('/'))
+      }
+    }
+  }
+}
+
+for (const file of files) {
   const abs = join(repo, file)
   const source = await readFile(abs, 'utf8')
   emit({ file, cmd: 'fmt', out: tried(() => formatEncantis(source)) })
@@ -107,28 +148,6 @@ for (const dir of dirs) {
   const root = resolve(repo, dir)
   for (const query of [undefined, 'e', 'Add']) {
     emit({ file: relative(repo, root).split(sep).join('/') || root, cmd: 'workspace', query: query ?? null, out: await workspaceSymbols(root, query) })
-  }
-}
-
-// Every ```ents block of the spec and the reference that parses as a module
-if (!extra) {
-  const docs = [...(await readdir(join(repo, 'spec'))).filter(f => f.endsWith('.md')).sort().map(f => `spec/${f}`), 'docs/encantis.md']
-  for (const name of docs) {
-    const md = (await readFile(join(repo, name), 'utf8')).replace(/\r\n/g, '\n')
-    const lines = md.split('\n')
-    let open: number | null = null
-    lines.forEach((line, i) => {
-      if (open === null) {
-        if (/^```ents\b/.test(line)) open = i + 1
-      } else if (line.startsWith('```')) {
-        const source = lines.slice(open, i).join('\n')
-        const line1 = open
-        open = null
-        const parsed = tried(() => parse(source))
-        if ('threw' in parsed || parsed.errors.length > 0 || !parsed.module) return
-        emit({ file: `${name}:${line1}`, cmd: 'fmt', source, out: tried(() => formatEncantis(source)) })
-      }
-    })
   }
 }
 

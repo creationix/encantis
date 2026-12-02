@@ -1,0 +1,2 @@
+func Vec(comptime T: type, n: u32) -> type => (T, u32)
+func f(v: Vec(u32)) -> u32 => 0

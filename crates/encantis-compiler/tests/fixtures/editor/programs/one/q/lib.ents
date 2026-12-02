@@ -1,0 +1,2 @@
+export func Box(comptime T: type) -> type => (v: T)
+export func open(comptime T: type, b: *Box(T)) -> T => b.v

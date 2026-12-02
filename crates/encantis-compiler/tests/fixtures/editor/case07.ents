@@ -1,0 +1,3 @@
+test "t" {
+  func id(comptime T: type, a: T) -> T => a
+}

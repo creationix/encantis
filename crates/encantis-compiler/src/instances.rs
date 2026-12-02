@@ -153,10 +153,6 @@ impl<'a> Src<'a> {
             Src::Wide(units) => String::from_utf16_lossy(&units[start..end]),
         }
     }
-    /// `source.slice(start)`
-    pub(crate) fn from(&self, start: i64) -> String {
-        self.slice(start, self.len())
-    }
     /// `source.indexOf(c, from)`
     pub(crate) fn index_of(&self, c: char, from: i64) -> Option<i64> {
         (from.max(0)..self.len()).find(|i| self.is(*i, c))

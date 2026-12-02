@@ -1,0 +1,2 @@
+func load(comptime T: type, p: *T) -> T => p
+export func f(p: *[3]i32) -> i32 => load(p)[0]

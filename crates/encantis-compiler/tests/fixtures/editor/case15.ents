@@ -1,0 +1,2 @@
+func id(comptime T: type, a: T) -> T => a
+func f(a: u32) -> u32 => id((v: u32), a)

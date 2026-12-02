@@ -1,0 +1,2 @@
+func make(comptime T: type, x: i32) -> T => T(u8)
+export func f() -> u32 => make(u32, 1)
