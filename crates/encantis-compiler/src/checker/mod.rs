@@ -2228,7 +2228,10 @@ impl ProgramCheck<'_> {
         ctx.tag = self.tags[path].clone();
         ctx.in_program = self.program_rank.contains_key(path);
         self.table.paths.borrow_mut().insert(Str::from(path), id);
-        ctx.check_module(&loaded.module);
+        {
+            let _span = crate::prof::span("check", path);
+            ctx.check_module(&loaded.module);
+        }
         // A program has one memory, declared in one module at most: the
         // modules are checked in order, each after those it imports.
         let memory = self.checked.iter().find_map(|earlier| self.table.run(earlier.ctx, |c| c.memory_at).map(|at| (earlier.ctx, earlier.path.clone(), at)));
@@ -2239,8 +2242,12 @@ impl ProgramCheck<'_> {
         }
         self.table.put(id, ctx);
         self.checked.push(Checked { path: Str::from(path), ctx: id, module: loaded.module.clone() });
-        let grown = self.drain();
+        let grown = {
+            let _span = crate::prof::span("instances", path);
+            self.drain()
+        };
         self.settle_sites();
+        let _span = crate::prof::span("finalize", path);
         for i in 0..self.checked.len() {
             let earlier = &self.checked[i];
             if earlier.ctx != id && grown.contains(&earlier.ctx) {

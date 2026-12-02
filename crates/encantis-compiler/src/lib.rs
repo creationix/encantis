@@ -11,6 +11,7 @@ pub mod ast_json;
 pub mod comments;
 pub mod parser;
 pub mod position;
+pub mod prof;
 pub mod utils;
 pub mod wide_int;
 pub mod loader;
