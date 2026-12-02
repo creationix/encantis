@@ -56,10 +56,13 @@ The compiler's command-line tool is `encantis`:
 | `encantis check <file>` | Parses and checks a program, its `test` blocks included; prints each error as `file:line:col: message` |
 | `encantis compile <file> [-o out.wat]` | Writes the program as WebAssembly text (WAT) |
 | `encantis wasm <file> [-o out.wasm]` | Writes the binary module; `-O` also optimizes it with binaryen, `--release` optimizes harder for size |
+| `encantis lib <file> [-o dir] [--checks auto\|guard\|bounds\|none]` | Writes the program as a C library for a native program to link (an Android or iOS app, a desktop program): wabt's `wasm2c`, installed separately, translates the binary module, and the directory gets its C, its header, wasm2c's runtime and a README that shows how to call it |
 | `encantis run <file> [args...]` | Compiles a WASI program, or takes a `.wasm` file as it is, and runs its `_start` export with standard input and output, the arguments after the file as the program's arguments and the environment as its own |
 | `encantis test <file or directory>` | Runs the `test` blocks of each file ([Tests](#12-tests)) |
 | `encantis fmt <file...>` | Formats source files in place; `fmt --check` only reports the files that need it |
 | `encantis ast <file>` | Prints the syntax tree as JSON |
+
+`lib --checks` chooses how the library checks each load and store. `guard` reserves address space around the module's memory, so an access outside it faults and traps, at no cost per access (64-bit only). `bounds` checks each access and traps, on any platform, a little slower. `none` checks no load or store and does not count the call depth: an access out of bounds reads or writes the host program's own memory, and very deep recursion crashes it. `auto`, the default, is guard pages on 64-bit and bounds checks elsewhere. Every other trap stays (`unreachable`, a failed `assert`, division by zero), and a trap returns to the host's `wasm_rt_impl_try()`. `-O` and `--release` optimize the module before it is translated.
 
 `wasm --size` prints the module's size before and after optimizing, compressed too, `-O --strict-opt` fails rather than write an unoptimized module, and `encantis --version` prints the compiler's version. Known bugs: `run` does nothing for a module without `_start` and prints a stack trace for one that does not export `memory`; `fmt` prints `[]?[]T` as `[] ? []T` and drops the indentation of an arrow body continued on the next line; `fmt f.ents -o out` formats `f.ents` in place and then fails on `-o`.
 
