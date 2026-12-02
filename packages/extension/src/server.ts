@@ -3,10 +3,12 @@
 // bundle) on stdin and stdout. (An editor or an agent that starts it as a
 // command runs `encantis lsp`.)
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { LanguageServer, loadWasm } from './wasm';
+import { dirname, join } from 'node:path';
+import { LanguageServer, loadWasm, type Message } from './wasm';
 
-loadWasm(readFileSync(join(__dirname, '..', 'encantis.wasm')));
+// dist/encantis.wasm, beside dist/node/server.js. (Not by __dirname: the
+// bundler writes the directory of this source file in its place.)
+loadWasm(readFileSync(join(dirname(process.argv[1]), '..', 'encantis.wasm')));
 
 // The server names a file by the path of its URI: on Windows /c:/dir/a.ents.
 const windows = process.platform === 'win32';
@@ -27,14 +29,22 @@ function exit(code: number): void {
   process.stdout.write('', () => process.exit(code));
 }
 
-function receive(message: string): void {
+function receive(text: string): void {
+  let message: Message;
+  try {
+    message = JSON.parse(text) as Message;
+  } catch {
+    // What is no JSON is not answered.
+    return;
+  }
   let out: string[];
   let exited: number | undefined;
   try {
-    out = server.handle(message);
+    out = server.handle(message, text);
     exited = server.exited();
   } catch (e) {
-    // The editor starts the server again, and gives it the open documents.
+    // A server that cannot be started again (src/wasm.ts starts another
+    // where the compiler stops): the editor starts the process again.
     console.error(e instanceof Error ? e.message : String(e));
     exit(1);
     return;

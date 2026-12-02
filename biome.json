@@ -18,6 +18,7 @@
       "!**/out",
       "!**/node_modules",
       "!**/*.bundle.ts",
+      "!packages/extension/wasm",
       "!**/*.vsix"
     ]
   }
