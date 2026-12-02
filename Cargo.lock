@@ -494,6 +494,7 @@ dependencies = [
  "num-traits",
  "regex",
  "serde_json",
+ "smallvec",
  "unicode-general-category",
 ]
 

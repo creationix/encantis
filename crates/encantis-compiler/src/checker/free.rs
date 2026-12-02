@@ -2908,7 +2908,7 @@ fn given_name(name: &Option<Str>) -> Option<&Str> {
 }
 
 // checker.ts:14574
-pub(crate) fn code_entries(node: &AnyNode) -> Vec<AnyNode> {
+pub(crate) fn code_entries(node: &AnyNode) -> smallvec::SmallVec<[AnyNode; 4]> {
     node.entries().into_iter().filter(|(key, _)| !NOT_CODE.contains(key)).map(|(_, child)| child).collect()
 }
 

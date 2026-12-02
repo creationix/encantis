@@ -1698,8 +1698,8 @@ impl CheckContext {
             let span = expr.span();
             let start = span.start % INSTANCE_STRIDE;
             let end = span.end - (span.start - start);
-            let from = byte_offset(source, start);
-            let to = byte_offset(source, end);
+            let from = self.source_byte(source, start);
+            let to = self.source_byte(source, end);
             return Some(if to > from { source[from..to].to_string() } else { String::new() });
         }
         expr_text(expr)

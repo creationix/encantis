@@ -680,7 +680,7 @@ impl CheckContext {
     // then it is the recovery type, which nothing lays out.
     // checker.ts:5770
     pub(crate) fn held_by_value(&mut self, ty: &Ty, at: Offset, shown: impl FnOnce(&mut Self) -> String) -> Ty {
-        if is_recovery(ty) || type_parts(ty, Some(&mut TyMap::new()), true) <= MAX_TYPE_PARTS {
+        if is_recovery(ty) || type_parts_known(ty, None, true, &mut self.table.parts_known.borrow_mut()) <= MAX_TYPE_PARTS {
             return ty.clone();
         }
         let shown = shown(self);

@@ -940,7 +940,7 @@ impl CheckContext {
         }
         // Applied to a type, a generic type can double it (D(T) = (a: T, b: T)),
         // and each application is a key made of its arguments written out.
-        if self.with_ctx(owner, |o| o.apply_too_large) || type_parts(&resolved, None, false) > MAX_TYPE_PARTS {
+        if self.with_ctx(owner, |o| o.apply_too_large) || type_parts_known(&resolved, None, false, &mut self.table.parts_known.borrow_mut()) > MAX_TYPE_PARTS {
             let outermost = self.with_ctx(owner, |o| {
                 o.apply_too_large = o.apply_depth > 0;
                 o.apply_depth == 0
@@ -2897,8 +2897,8 @@ impl CheckContext {
         }
         if let (Some(source), Some(ident)) = (self.source.as_ref().filter(|s| !s.is_empty()), ident) {
             // /^(?:inline\s+)?func\s+/.exec(source.slice(base, base + 200))
-            let from = byte_offset(source, base);
-            let to = byte_offset(source, base + 200);
+            let from = self.source_byte(source, base);
+            let to = self.source_byte(source, base + 200);
             let text = &source[from..to];
             let spaces = |text: &str| -> usize { text.chars().take_while(|c| is_js_space(*c)).map(char::len_utf8).sum() };
             let mut matched: Option<usize> = None;
@@ -3643,13 +3643,23 @@ impl CheckContext {
     // === Reference Tracking ===
 
     // checker.ts:12579
+    /// The byte of the source an offset (in UTF-16 code units) is at
+    pub(crate) fn source_byte(&self, source: &str, at: Offset) -> usize {
+        if self.source_ascii {
+            source.len().min(usize::try_from(at).unwrap_or(usize::MAX))
+        } else {
+            byte_offset(source, at)
+        }
+    }
+
     pub(crate) fn find_ident_offset(&mut self, decl_start: Offset, keyword: &str) -> Option<Offset> {
         let source = self.source.as_ref().filter(|s| !s.is_empty())?;
         let mut i = decl_start + utf16_len(keyword);
         // while (i < source.length && /\s/.test(source[i])) i++
         // (a space is one UTF-16 unit)
-        if i < utf16_len(source) {
-            i += source[byte_offset(source, i)..].chars().take_while(|c| is_js_space(*c)).count() as Offset;
+        let length = if self.source_ascii { source.len() as Offset } else { utf16_len(source) };
+        if i < length {
+            i += source[self.source_byte(source, i)..].chars().take_while(|c| is_js_space(*c)).count() as Offset;
         }
         Some(i)
     }

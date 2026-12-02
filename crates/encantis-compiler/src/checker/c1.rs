@@ -1768,7 +1768,7 @@ impl CheckContext {
             }
             let mut parts: Vec<Str> = Vec::new();
             type_names_in(&ty, &mut parts);
-            if parts.iter().any(|part| self.too_large_types.contains_key(part)) || type_parts(&ty, Some(&mut counted), false) > MAX_TYPE_PARTS {
+            if parts.iter().any(|part| self.too_large_types.contains_key(part)) || type_parts_known(&ty, Some(&mut counted), false, &mut self.table.parts_known.borrow_mut()) > MAX_TYPE_PARTS {
                 over.push(name.clone());
             }
         }

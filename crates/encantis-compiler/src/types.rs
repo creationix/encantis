@@ -551,6 +551,7 @@ impl ForwardRefRT {
     /// that checks, as the checker's tables do.
     pub fn set_target(&self, target: Ty) {
         *self.target.borrow_mut() = Some(target);
+        TARGETS_SET.with(|n| n.set(n.get() + 1));
     }
 }
 
@@ -2327,6 +2328,25 @@ pub const MAX_TYPE_PARTS: f64 = 65536.0; // 1 << 16
 /// JavaScript's Number.MAX_SAFE_INTEGER
 pub const MAX_SAFE_INTEGER: f64 = 9007199254740991.0;
 
+thread_local! {
+    // How many times a forward reference was given its target: the one way a
+    // type that is made changes, and so what a count kept of a type depends on
+    static TARGETS_SET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts of `type_parts` that hold whoever asks, kept from one call to the
+/// next (`type_parts_known`): those of types that lead to no type that refers
+/// to itself. The count of such a type is cut nowhere, so it is the same
+/// counted from any type that holds it, and counted alone. It is kept for as
+/// long as no forward reference is given a target, which is all that changes
+/// what a type is made of.
+#[derive(Default)]
+pub struct PartsKnown {
+    targets_set: u64,
+    // Held in memory, and held by value
+    known: [TyMap<f64>; 2],
+}
+
 // A type a type is made of where it stands: whether it is held by value
 // there, and how many times it is (an element of an array held by value)
 struct Part {
@@ -2347,6 +2367,18 @@ struct Part {
 // its length, and the parameters and results of a function type are held by
 // value wherever the function type is.
 pub fn type_parts(root: &Ty, counted: Option<&mut TyMap<f64>>, by_value: bool) -> f64 {
+    type_parts_known(root, counted, by_value, &mut PartsKnown::default())
+}
+
+/// `type_parts`, with the counts other calls left (see `PartsKnown`)
+pub fn type_parts_known(root: &Ty, counted: Option<&mut TyMap<f64>>, by_value: bool, kept: &mut PartsKnown) -> f64 {
+    let targets_set = TARGETS_SET.with(|n| n.get());
+    if kept.targets_set != targets_set {
+        *kept = PartsKnown { targets_set, known: [TyMap::new(), TyMap::new()] };
+    }
+    if let Some(n) = kept.known[if by_value { 1 } else { 0 }].get(root) {
+        return *n;
+    }
     // A walk with a stack of its own: a type can be deeper than the call stack,
     // through names that each add a level (type T0 = (n: ?*T1), ...).
     struct Frame {
@@ -2355,6 +2387,9 @@ pub fn type_parts(root: &Ty, counted: Option<&mut TyMap<f64>>, by_value: bool) -
         parts: Vec<Part>,
         next: usize,
         n: f64,
+        // Its count depends on where the walk came from: a part of it was cut
+        // where it came round, or was counted so
+        cut: bool,
     }
     let mut stack: Vec<Frame> = Vec::new();
     // What is known, and what is being counted, held by value and not
@@ -2365,22 +2400,28 @@ pub fn type_parts(root: &Ty, counted: Option<&mut TyMap<f64>>, by_value: bool) -
     let mode = |held: bool| if held { 1 } else { 0 };
     // The count of a type known already, or one cut where it comes round, or
     // None where it is to be counted from its parts (pushed)
-    fn enter(t: &Ty, held: bool, known: &[&mut TyMap<f64>; 2], open: &mut [TySet; 2], stack: &mut Vec<Frame>) -> Option<f64> {
+    // The count, and whether it depends on where the walk came from. A type
+    // whose count was kept leads to no type that refers to itself: it is not
+    // being counted here, and what this walk would count of it is that count.
+    fn enter(t: &Ty, held: bool, kept: &PartsKnown, known: &[&mut TyMap<f64>; 2], open: &mut [TySet; 2], stack: &mut Vec<Frame>) -> Option<(f64, bool)> {
         let mode = if held { 1 } else { 0 };
+        if let Some(n) = kept.known[mode].get(t) {
+            return Some((*n, false));
+        }
         if let Some(n) = known[mode].get(t) {
-            return Some(*n);
+            return Some((*n, true));
         }
         if open[mode].contains(t) {
-            return Some(1.0);
+            return Some((1.0, true));
         }
         open[mode].insert(t);
         let (parts, own) = parts_of(t, held);
-        stack.push(Frame { t: t.clone(), by_value: held, parts, next: 0, n: own });
+        stack.push(Frame { t: t.clone(), by_value: held, parts, next: 0, n: own, cut: false });
         None
     }
     // A count past any limit stays a number: it is only ever compared
     let add = |a: f64, b: f64| (a + b).min(MAX_SAFE_INTEGER);
-    if let Some(first) = enter(root, by_value, &known, &mut open, &mut stack) {
+    if let Some((first, _)) = enter(root, by_value, kept, &known, &mut open, &mut stack) {
         return first;
     }
     loop {
@@ -2391,19 +2432,24 @@ pub fn type_parts(root: &Ty, counted: Option<&mut TyMap<f64>>, by_value: bool) -
                 (part.t.clone(), part.by_value, part.times)
             };
             // Counted now, or when its frame is done (below)
-            let Some(n) = enter(&part_t, part_by_value, &known, &mut open, &mut stack) else { continue };
+            let Some((n, cut)) = enter(&part_t, part_by_value, kept, &known, &mut open, &mut stack) else { continue };
             let frame = stack.last_mut().expect("a frame");
             frame.n = add(frame.n, (n * times).min(MAX_SAFE_INTEGER));
+            frame.cut |= cut;
             frame.next += 1;
             continue;
         }
         let frame = stack.pop().expect("a frame");
         open[mode(frame.by_value)].remove(&frame.t);
         known[mode(frame.by_value)].insert(&frame.t, frame.n);
+        if !frame.cut {
+            kept.known[mode(frame.by_value)].insert(&frame.t, frame.n);
+        }
         let Some(parent) = stack.last_mut() else { return frame.n };
         let times = parent.parts[parent.next].times;
         parent.next += 1;
         parent.n = add(parent.n, (frame.n * times).min(MAX_SAFE_INTEGER));
+        parent.cut |= frame.cut;
     }
 }
 

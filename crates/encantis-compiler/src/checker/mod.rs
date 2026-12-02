@@ -1686,6 +1686,10 @@ pub struct ContextTable {
     /// while what was put in for its parameters is written in the module
     /// that applied it.
     pub expanded_in: RefCell<HashMap<NodeId, CtxId>>,
+    /// The parts of the types counted so far (see `types::PartsKnown`): the
+    /// types written in a program are mostly the same few, each counted
+    /// wherever it is written.
+    pub parts_known: RefCell<crate::types::PartsKnown>,
 }
 
 impl ContextTable {
@@ -1838,6 +1842,7 @@ pub(crate) fn context_for(options: Option<&TypecheckOptions>, table: &Rc<Context
     let opts = TypecheckOptions { default_int: Some(opts.default_int()), default_float: Some(opts.default_float()), ..opts };
     let mut ctx = CheckContext::new(table);
     ctx.source = opts.source.clone();
+    ctx.source_ascii = ctx.source.as_ref().is_some_and(|s| s.is_ascii());
     ctx.file_path = opts.file_path.clone();
     ctx.module_exports = opts.module_exports.clone();
     ctx.options = opts;
@@ -1869,12 +1874,20 @@ pub(crate) fn finalize(ctx: &mut CheckContext, module: &ast::Module) -> Finalize
     // a module finalized after each module that adds instances to it would
     // otherwise make all of its types again each time.
     let table = ctx.table.clone();
+    // The expressions of a module share most of their types (every use of a
+    // variable has the variable's): a type is made concrete once in a
+    // finalize, and the expressions that had one type have one again.
+    let made_of: RefCell<TyMap<Ty>> = RefCell::new(TyMap::new());
     let concrete = |ty: &Ty| -> Ty {
         if table.concretized.borrow().contains(ty) {
             return ty.clone();
         }
+        if let Some(made) = made_of.borrow().get(ty) {
+            return made.clone();
+        }
         let made = concretize_type(ty, &opts);
         table.concretized.borrow_mut().insert(&made);
+        made_of.borrow_mut().insert(ty, made.clone());
         made
     };
     // Concretize all comptime types to concrete types (single source of truth)
@@ -2546,6 +2559,22 @@ pub(crate) fn normalize_path(path: &str) -> String {
 
 /// Concretize a single type, replacing comptime types with concrete defaults.
 pub fn concretize_type(t: &Ty, options: &TypecheckOptions) -> Ty {
+    // A type that is made of no other and is no comptime one is itself
+    if !matches!(
+        &**t,
+        ResolvedType::ComptimeInt(_)
+            | ResolvedType::ComptimeFloat(_)
+            | ResolvedType::ComptimeList(_)
+            | ResolvedType::Tuple(_)
+            | ResolvedType::Slice(_)
+            | ResolvedType::Array(_)
+            | ResolvedType::Pointer(_)
+            | ResolvedType::Func(_)
+            | ResolvedType::Named(_)
+            | ResolvedType::ForwardRef(_)
+    ) {
+        return t.clone();
+    }
     concretize_parts(t, options, &mut TyMap::new(), &mut TySet::new())
 }
 
@@ -2983,6 +3012,8 @@ pub struct CheckContext {
 
     // checker.ts:1261
     pub source: Option<Rc<str>>,
+    /// The source is ASCII: an offset into it (UTF-16 code units) is a byte's
+    pub source_ascii: bool,
     // checker.ts:1262
     pub types: IndexMap<String, Ty>,
     pub expr_types: IndexMap<NodeId, Ty>,

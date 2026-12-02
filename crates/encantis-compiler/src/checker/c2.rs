@@ -2554,7 +2554,7 @@ impl CheckContext {
         self.resolving_type = true;
         let resolved = self.resolve_type_parts(ty);
         self.resolving_type = false;
-        if !is_recovery(&resolved) && type_parts(&resolved, None, false) > MAX_TYPE_PARTS {
+        if !is_recovery(&resolved) && type_parts_known(&resolved, None, false, &mut self.table.parts_known.borrow_mut()) > MAX_TYPE_PARTS {
             self.error(ty.span().start, &too_large(&type_text(ty)), None);
             return recovery();
         }
@@ -2751,7 +2751,7 @@ impl CheckContext {
                 let returns = self.type_to_fields(&t.output, false, true);
                 let made = func(params.clone(), returns.clone());
                 // One too large to write out has that error (resolveType).
-                if type_parts(&made, None, false) <= MAX_TYPE_PARTS {
+                if type_parts_known(&made, None, false, &mut self.table.parts_known.borrow_mut()) <= MAX_TYPE_PARTS {
                     self.check_signature_size(&t.input, &params, &t.output, &returns);
                 }
                 made
