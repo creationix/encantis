@@ -2,10 +2,9 @@
 //! ported, run on the built binary, and what the command line itself does
 //! before the compiler is asked anything.
 //!
-//! Not ported from cli.test.ts: the cases of commands that are not ported
-//! (`meta`, the queries, `symbols`, `lsp`, the plugin), and the three that
-//! put another binaryen in the command's place with a preloaded script
-//! (binaryen is compiled in here).
+//! Not ported from cli.test.ts: the cases of `lsp` and of the plugin, which
+//! are not ported, and the three that put another binaryen in the command's
+//! place with a preloaded script (binaryen is compiled in here).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -106,7 +105,7 @@ fn a_missing_file_argument_an_unknown_command_and_a_file_not_found() {
 
 #[test]
 fn commands_not_ported_say_so() {
-    for command in ["meta", "definition", "hover", "references", "signature", "rename", "symbols", "fmt", "lsp"] {
+    for command in ["lsp"] {
         let run = encantis(&[command, "a.ents:1:1"]);
         assert_eq!((run.exit_code, run.stdout.as_str()), (2, ""), "{command}");
         assert_eq!(run.stderr, format!("encantis {command}: not ported to Rust yet\n"));
@@ -204,7 +203,6 @@ fn on_shapes(command: &str, flags: &[&str]) -> (String, Ran) {
 const SHAPES_MESSAGE: &str = "'>' cannot be applied to Pt and Pt, in max(T = Pt)";
 
 #[test]
-#[ignore = "needs the checker/generator"]
 fn an_error_inside_an_instance_is_followed_by_the_calls_it_was_required_from() {
     let (file, run) = on_shapes("check", &[]);
     assert_eq!(run.exit_code, 1);
@@ -212,7 +210,6 @@ fn an_error_inside_an_instance_is_followed_by_the_calls_it_was_required_from() {
 }
 
 #[test]
-#[ignore = "needs the checker/generator"]
 fn check_json_carries_them_as_notes() {
     let (file, run) = on_shapes("check", &["--json"]);
     assert_eq!(run.exit_code, 1);
@@ -224,7 +221,6 @@ fn check_json_carries_them_as_notes() {
 
 // One printer serves every command that checks before it does its work.
 #[test]
-#[ignore = "needs the checker/generator"]
 fn compile_wasm_test_and_run_print_the_same_lines() {
     for command in ["compile", "wasm", "test", "run"] {
         let (file, run) = on_shapes(command, &[]);
@@ -256,7 +252,6 @@ fn across_modules(command: &str, flags: &[&str]) -> (PathBuf, Ran) {
 }
 
 #[test]
-#[ignore = "needs the checker/generator"]
 fn the_note_is_in_the_file_of_the_call_that_asked_and_that_call_has_an_error_of_its_own() {
     let (dir, run) = across_modules("check", &[]);
     let (lib, main) = (dir.join("lib.ents"), dir.join("main.ents"));
@@ -265,7 +260,6 @@ fn the_note_is_in_the_file_of_the_call_that_asked_and_that_call_has_an_error_of_
 }
 
 #[test]
-#[ignore = "needs the checker/generator"]
 fn check_json_carries_the_note_with_its_file() {
     let (dir, run) = across_modules("check", &["--json"]);
     let (lib, main) = (dir.join("lib.ents"), dir.join("main.ents"));
@@ -279,7 +273,6 @@ fn check_json_carries_the_note_with_its_file() {
 }
 
 #[test]
-#[ignore = "needs the checker/generator"]
 fn compile_and_wasm_stop_at_the_error_in_the_module_checked_first() {
     for command in ["compile", "wasm"] {
         let (_dir, run) = across_modules(command, &[]);
@@ -291,7 +284,6 @@ fn compile_and_wasm_stop_at_the_error_in_the_module_checked_first() {
 // #40: two modules that declared memory passed check, and compile and wasm
 // stopped with a stack trace.
 #[test]
-#[ignore = "needs the checker/generator"]
 fn two_memory_declarations_are_reported_at_the_second_and_nothing_is_written() {
     for command in ["check", "compile", "wasm"] {
         let (_dir, path) = dir_with(&[
@@ -318,7 +310,6 @@ fn two_memory_declarations_are_reported_at_the_second_and_nothing_is_written() {
 // Code nested deeper than wabt reads (reference 2.12) is one error, at its
 // function, where the module is written out; the assembler is not given it.
 #[test]
-#[ignore = "needs the checker/generator"]
 fn code_nested_deeper_than_wasm_text_tools_read_is_reported_at_the_function() {
     let mut body = "acc += 1".to_string();
     for i in (0..=74).rev() {
@@ -343,6 +334,320 @@ fn code_nested_deeper_than_wasm_text_tools_read_is_reported_at_the_function() {
         );
         assert!(!run.stderr.contains("WAT error"));
     }
+}
+
+// meta.json names the file it is of by the file's name, on every platform.
+#[test]
+fn meta_names_its_file() {
+    let (_file, run) = on_shapes("meta", &[]);
+    assert_eq!(run.exit_code, 0);
+    assert!(run.stdout.starts_with("{\n  \"src\": \"file://./shapes.ents\",\n"), "{}", run.stdout);
+}
+
+// As `ast`: on stdout with a newline, in a file without.
+#[test]
+fn meta_prints_json_or_writes_it() {
+    let (_dir, path) = dir_with(&[("a.ents", "export func f(a: i32) -> i32 => a + 1\n")]);
+    let file = path.join("a.ents");
+    let printed = encantis(&["meta", s(&file)]);
+    assert_eq!((printed.exit_code, printed.stderr.as_str()), (0, ""));
+    assert!(printed.stdout.ends_with("\n}\n"));
+    let out = path.join("a.meta.json");
+    let written = encantis(&["meta", s(&file), "-o", s(&out)]);
+    assert_eq!((written.exit_code, written.stdout.as_str(), written.stderr.as_str()), (0, "", ""));
+    assert_eq!(format!("{}\n", fs::read_to_string(&out).unwrap()), printed.stdout);
+
+    fs::write(&file, "func f( -> i32 => 1\n").unwrap();
+    let refused = encantis(&["meta", s(&file)]);
+    assert_eq!((refused.exit_code, refused.stdout.as_str()), (1, ""));
+    assert!(refused.stderr.starts_with(&format!("{}:1:9: ", s(&file))), "{}", refused.stderr);
+}
+
+#[test]
+fn a_query_on_a_file_that_imports_a_generic_answers_from_its_program() {
+    let main = format!("{MAIN}export func g(x: u32) -> u32 => x.bucket(16)\n");
+    let (_dir, path) = dir_with(&[("lib.ents", LIB), ("main.ents", &main)]);
+    let run = encantis(&["hover", &format!("{}:3:35", s(&path.join("main.ents")))]);
+    assert_eq!(run.stdout, "generic bucket: func(k: u32, n: u32) -> u32 — bucket(x, 16); calls bucket(K = u32)\n");
+}
+
+// A function of this module that another module's generic calls by its
+// name is found there, and renaming it here would leave that call with
+// nothing to find. The other file is named relative to the working
+// directory also where that directory is reached through a symbolic link,
+// as macOS's temporary directory is (/var is /private/var): the file was
+// named from the root.
+#[cfg(unix)]
+#[test]
+fn references_find_another_modules_instance_calling_the_function_and_rename_refuses() {
+    let (_dir, real) = dir_with(&[
+        ("lib.ents", "export func bucket(comptime K: type, k: K, n: u32) -> u32 => hash(k) % n\n"),
+        ("main.ents", "import \"./lib\" \"bucket\" func bucket(comptime K: type, k: K, n: u32) -> u32\nfunc hash(k: f64) -> u32 => 7\nexport func f(x: f64) -> u32 => bucket(x, 16)\n"),
+    ]);
+    let dir = PathBuf::from(format!("{}-link", s(&real)));
+    std::os::unix::fs::symlink(&real, &dir).unwrap();
+    let at = format!("{}:2:6", s(&dir.join("main.ents")));
+    let references = encantis_in(Some(&dir), &["references", &at, "--json"]);
+    let rename = encantis_in(Some(&dir), &["rename", &at, "--json"]);
+    fs::remove_file(&dir).unwrap();
+    assert_eq!(references.stdout, "[{\"file\":\"lib.ents\",\"line\":1,\"col\":62}]\n");
+    assert_eq!(rename.exit_code, 1);
+    assert_eq!(rename.stderr, "'hash' is called by its name from instances of other modules' generics (bucket(K = f64) in lib.ents): renamed, they would no longer find it\n");
+}
+
+// A refused global has no type to show, in a file's symbols and in a
+// directory's; a signature written over several lines is listed on one.
+#[test]
+fn symbols_of_a_refused_global_and_a_function_of_a_type_that_did_not_resolve_are_one_line_each() {
+    let (_dir, path) = dir_with(&[("sym.ents", "global gg = -true\nfunc z(\n  a: u32, // the a\n  b: Nope\n) -> u32 => a\n")]);
+    let file = path.join("sym.ents");
+    for target in [&file, &path] {
+        let run = encantis(&["symbols", s(target)]);
+        // A directory's symbols name their file by its whole path too
+        assert_eq!(run.stdout, format!("{0}:1:1 global gg\n{0}:2:1 func z: func(a: u32, b: Nope) -> u32\n", s(&file)));
+    }
+    let json = encantis(&["symbols", s(&file), "--json"]);
+    assert_eq!(
+        json.stdout,
+        format!(
+            "[{{\"name\":\"gg\",\"kind\":\"global\",\"type\":\"\",\"offset\":0,\"length\":2,\"exported\":false,\"filePath\":\"{0}\",\"line\":1,\"col\":1}},\
+             {{\"name\":\"z\",\"kind\":\"func\",\"type\":\"func(a: u32, b: Nope) -> u32\",\"offset\":18,\"length\":1,\"exported\":false,\"filePath\":\"{0}\",\"line\":2,\"col\":1}}]\n",
+            s(&file)
+        )
+    );
+}
+
+// The queries answer for the name where it stands: a local where it is
+// defined, the binding of an if let at its name, each name of a for, and a
+// field as a field. Before, each was looked up by name, and a rename from one
+// edited another (what the query layer answers is tested in the compiler
+// package).
+mod editor_queries_on_the_command_line {
+    use super::*;
+
+    const PROGRAM: &str = "global x: u32 = 7
+type Pt = (x: i32, y: i32)
+export func f(p: Pt, xs: []u32, o: ?*u32) -> u32 {
+  let s = p.x as u32
+  for i, v in xs {
+    s += v * i
+  }
+  if let q = o {
+    s += q.*
+  }
+  for i in 3 {
+    s += i
+  }
+  return s + x
+}
+";
+
+    fn query(command: &str, at: &str, flags: &[&str]) -> (String, Ran) {
+        let (_dir, path) = dir_with(&[("names.ents", PROGRAM)]);
+        let file = s(&path.join("names.ents")).to_string();
+        let mut args = vec![command.to_string(), format!("{file}:{at}")];
+        args.extend(flags.iter().map(|f| f.to_string()));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        (file, encantis(&args))
+    }
+
+    #[test]
+    fn a_local_defined_twice_in_a_function_is_found_from_each_definition() {
+        let (file, first) = query("references", "5:7", &[]);
+        assert_eq!(first.stdout, format!("{file}:6:14\n"));
+        let (file, second) = query("definition", "12:10", &[]);
+        assert_eq!(second.stdout, format!("{file}:11:7 i\n"));
+    }
+
+    #[test]
+    fn renaming_the_binding_of_an_if_let_leaves_the_value_it_is_taken_from() {
+        let (file, run) = query("rename", "8:10", &["--json"]);
+        assert_eq!(
+            run.stdout,
+            format!("{{\"oldName\":\"q\",\"locations\":[{{\"file\":\"{file}\",\"line\":8,\"col\":10,\"length\":1}},{{\"file\":\"{file}\",\"line\":9,\"col\":10,\"length\":1}}]}}\n")
+        );
+    }
+
+    #[test]
+    fn the_index_and_the_value_of_a_for_are_renamed_apart() {
+        let (file, run) = query("rename", "5:10", &[]);
+        assert_eq!(run.stdout, format!("v: 2 locations\n  {file}:5:10\n  {file}:6:10\n"));
+        assert_eq!(query("hover", "5:7", &[]).1.stdout, "local i: u32\n");
+    }
+
+    #[test]
+    fn a_field_named_like_a_global_is_not_the_global() {
+        let none = query("hover", "2:12", &[]).1;
+        assert_eq!((none.exit_code, none.stdout.as_str()), (1, "No info\n"));
+        // Renamed, the field is renamed where Pt declares it and where it is read
+        for at in ["2:12", "4:13"] {
+            let (file, field) = query("rename", at, &[]);
+            assert_eq!(field.stdout, format!("x: 2 locations\n  {file}:2:12\n  {file}:4:13\n"));
+        }
+        assert_eq!(query("hover", "4:13", &[]).1.stdout, "field x: i32\n");
+        let (file, global) = query("rename", "1:8", &[]);
+        assert_eq!(global.stdout, format!("x: 2 locations\n  {file}:1:8\n  {file}:14:14\n"));
+        // A field's place in JSON says that it is one
+        let (file, field) = query("rename", "2:12", &["--json"]);
+        assert_eq!(
+            field.stdout,
+            format!("{{\"oldName\":\"x\",\"locations\":[{{\"file\":\"{file}\",\"line\":2,\"col\":12,\"length\":1,\"field\":true}},{{\"file\":\"{file}\",\"line\":4,\"col\":13,\"length\":1,\"field\":true}}]}}\n")
+        );
+    }
+
+    // file:line:name finds the name on the line, and answers as file:line:col
+    #[test]
+    fn a_place_is_a_column_or_a_name_on_the_line() {
+        let (file, by_name) = query("definition", "14:x", &[]);
+        assert_eq!((by_name.exit_code, by_name.stdout), (0, format!("{file}:1:8 x\n")));
+        let (file, json) = query("definition", "14:14", &["--json"]);
+        assert_eq!(json.stdout, format!("{{\"name\":\"x\",\"file\":\"{file}\",\"line\":1,\"col\":8}}\n"));
+        let (file, missing) = query("hover", "14:zzz", &[]);
+        assert_eq!((missing.exit_code, missing.stdout.as_str(), missing.stderr), (1, "", format!("'zzz' not found on line 14 of {file}\n")));
+        // A line the file does not have: no place by a name, nothing at a column
+        let (_, beyond) = query("hover", "99:x", &[]);
+        assert_eq!((beyond.exit_code, beyond.stdout.as_str(), beyond.stderr.as_str()), (1, "", "Error: expected <file>:<line>:<col>\n"));
+        let (_, nothing) = query("hover", "99:1", &[]);
+        assert_eq!((nothing.exit_code, nothing.stdout.as_str(), nothing.stderr.as_str()), (1, "No info\n", ""));
+        let not_one = encantis(&["hover", "names.ents"]);
+        assert_eq!((not_one.exit_code, not_one.stdout.as_str(), not_one.stderr.as_str()), (1, "", "Error: expected <file>:<line>:<col>\n"));
+    }
+
+    #[test]
+    fn what_each_query_says_where_nothing_is_and_its_signature() {
+        for (command, nothing) in [("definition", "No definition found\n"), ("hover", "No info\n"), ("references", "No references found\n"), ("signature", "No signature found\n"), ("rename", "No symbol found\n")] {
+            let (_, run) = query(command, "15:1", &[]);
+            assert_eq!((run.exit_code, run.stdout.as_str(), run.stderr.as_str()), (1, nothing, ""), "{command}");
+        }
+        let (_dir, path) = dir_with(&[("sig.ents", "func add(a: i32, b: i32) -> i32 => a + b\nexport func f() -> i32 => add(1, 2)\n")]);
+        let at = format!("{}:2:27", s(&path.join("sig.ents")));
+        assert_eq!(encantis(&["signature", &at]).stdout, "add(a: i32, b: i32) -> i32\n");
+        assert_eq!(
+            encantis(&["signature", &at, "--json"]).stdout,
+            "{\"name\":\"add\",\"params\":[{\"name\":\"a\",\"type\":\"i32\"},{\"name\":\"b\",\"type\":\"i32\"}],\"returnType\":\"i32\"}\n"
+        );
+    }
+
+    // The first parse error's message, and nothing else
+    #[test]
+    fn a_query_on_a_file_that_does_not_parse() {
+        let (_dir, path) = dir_with(&[("bad.ents", "func f( -> i32 => 1\n")]);
+        let file = path.join("bad.ents");
+        let hover = encantis(&["hover", &format!("{}:1:6", s(&file))]);
+        assert_eq!((hover.exit_code, hover.stdout.as_str()), (1, ""));
+        assert!(hover.stderr.starts_with("Line 1, col 9:"), "{}", hover.stderr);
+        let symbols = encantis(&["symbols", s(&file)]);
+        assert_eq!((symbols.exit_code, symbols.stdout.as_str(), symbols.stderr.as_str()), (1, "", hover.stderr.as_str()));
+    }
+}
+
+// In a generic's body a name is what it is in each instance: hover prints the
+// type it is declared with and its type in each instance, and references
+// from one of several functions of a name list the calls that call it.
+mod generics_on_the_command_line {
+    use super::*;
+
+    const PROGRAM: &str = "func eq(a: u32, b: u32) -> bool => a == b
+func eq(a: f64, b: f64) -> bool => a == b
+func eq(a: i64, b: i64) -> bool => a == b
+func index_of(comptime T: type, xs: []T, x: T) -> u32 {
+  for i, y in xs {
+    return i when eq(y, x)
+  }
+  return xs.len
+}
+data us = [1:u32, 2, 3]
+data fs = [1.0:f64, 2.0]
+export func f() -> u32 => index_of(us, 2) + index_of(fs, 2.0)
+";
+
+    fn query(command: &str, at: &str, flags: &[&str]) -> (String, Ran) {
+        let (_dir, path) = dir_with(&[("generic.ents", PROGRAM)]);
+        let file = s(&path.join("generic.ents")).to_string();
+        let mut args = vec![command.to_string(), format!("{file}:{at}")];
+        args.extend(flags.iter().map(|f| f.to_string()));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        (file, encantis(&args))
+    }
+
+    #[test]
+    fn hover_in_a_generics_body() {
+        assert_eq!(query("hover", "4:42", &[]).1.stdout, "local x: T — in index_of(T = u32): u32; in index_of(T = f64): f64\n");
+        assert_eq!(query("hover", "4:24", &[]).1.stdout, "type parameter T: type — in index_of(T = u32): u32; in index_of(T = f64): f64\n");
+        assert_eq!(
+            query("hover", "6:19", &[]).1.stdout,
+            "func eq: func(a: u32, b: u32) -> bool — in index_of(T = u32): eq(a: u32, b: u32) -> bool; in index_of(T = f64): eq(a: f64, b: f64) -> bool\n"
+        );
+        assert_eq!(query("hover", "12:45", &[]).1.stdout, "generic index_of: func(xs: []f64, x: f64) -> u32 — calls index_of(T = f64)\n");
+        assert_eq!(
+            query("hover", "4:42", &["--json"]).1.stdout,
+            "{\"name\":\"x\",\"type\":\"T\",\"kind\":\"local\",\"instances\":[{\"in\":[\"index_of(T = u32)\"],\"type\":\"u32\"},{\"in\":[\"index_of(T = f64)\"],\"type\":\"f64\"}]}\n"
+        );
+    }
+
+    #[test]
+    fn references_from_one_of_several_functions_of_a_name() {
+        let (file, u32) = query("references", "1:6", &[]);
+        assert_eq!(u32.stdout, format!("{file}:6:19\n"));
+        // No instance has T = i64.
+        let none = query("references", "3:6", &[]).1;
+        assert_eq!((none.exit_code, none.stdout.as_str()), (0, ""));
+        let (file, call) = query("definition", "6:19", &[]);
+        assert_eq!(call.stdout, format!("{file}:1:1 eq\n"));
+    }
+}
+
+// `fmt` rewrites the files that are not formatted and names them; `--check`
+// names them, changes nothing and exits 1.
+#[test]
+fn fmt_in_place_and_fmt_check() {
+    let unformatted = "export func f(a:i32)->i32{\nreturn a+1\n}\n";
+    let (_dir, path) = dir_with(&[("a.ents", unformatted), ("b.ents", unformatted)]);
+    let (a, b) = (path.join("a.ents"), path.join("b.ents"));
+
+    let check = encantis(&["fmt", "--check", s(&a), s(&b)]);
+    assert_eq!((check.exit_code, check.stderr.as_str()), (1, ""));
+    assert_eq!(check.stdout, format!("needs formatting: {}\nneeds formatting: {}\n", s(&a), s(&b)));
+    assert_eq!(fs::read_to_string(&a).unwrap(), unformatted);
+
+    let fmt = encantis(&["fmt", s(&a)]);
+    assert_eq!((fmt.exit_code, fmt.stdout, fmt.stderr.as_str()), (0, format!("formatted: {}\n", s(&a)), ""));
+    let formatted = fs::read_to_string(&a).unwrap();
+    assert_ne!(formatted, unformatted);
+
+    // Formatted, a file is left alone, and --check says only the other
+    let again = encantis(&["fmt", s(&a)]);
+    assert_eq!((again.exit_code, again.stdout.as_str(), again.stderr.as_str()), (0, "", ""));
+    let check = encantis(&["fmt", s(&a), "--check", s(&b)]);
+    assert_eq!((check.exit_code, check.stdout), (1, format!("needs formatting: {}\n", s(&b))));
+    let clean = encantis(&["fmt", "--check", s(&a)]);
+    assert_eq!((clean.exit_code, clean.stdout.as_str()), (0, ""));
+
+    let none = encantis(&["fmt", "--check"]);
+    assert_eq!((none.exit_code, none.stdout.as_str(), none.stderr.as_str()), (2, "", "Error: fmt requires at least one file\n"));
+    let missing = encantis(&["fmt", s(&a), "nope.ents", s(&b)]);
+    assert_eq!((missing.exit_code, missing.stdout.as_str(), missing.stderr.as_str()), (2, "", "Error: File not found: nope.ents\n"));
+    assert_eq!(fs::read_to_string(&b).unwrap(), unformatted);
+}
+
+// `symbols` of a directory lists every file under it that parses, in the
+// order of their paths; with no argument it is a missing file argument.
+#[test]
+fn symbols_of_a_directory_and_of_nothing() {
+    let (_dir, path) = dir_with(&[("b.ents", "export func g() -> i32 => 2\n"), ("a.ents", "def one = 1\n"), ("bad.ents", "func f( -> i32 => 1\n"), ("note.txt", "func\n")]);
+    fs::create_dir(path.join("sub")).unwrap();
+    fs::write(path.join("sub/c.ents"), "\nglobal n: u32 = 0\n").unwrap();
+    let (a, b, c) = (path.join("a.ents"), path.join("b.ents"), path.join("sub/c.ents"));
+    let run = encantis_in(Some(&path), &["symbols", "."]);
+    assert_eq!((run.exit_code, run.stderr.as_str()), (0, ""));
+    assert_eq!(run.stdout, format!("{}:1:1 def one: i32\n{}:1:8 func g: func() -> i32 [exported]\n{}:2:1 global n: u32\n", s(&a), s(&b), s(&c)));
+    let json = encantis(&["symbols", s(&path.join("sub")), "--json"]);
+    assert_eq!(json.stdout, format!("[{{\"name\":\"n\",\"kind\":\"global\",\"type\":\"u32\",\"offset\":1,\"length\":1,\"exported\":false,\"filePath\":\"{}\",\"line\":2,\"col\":1}}]\n", s(&c)));
+
+    let usage = encantis(&[]).stdout;
+    let nothing = encantis(&["symbols"]);
+    assert_eq!((nothing.exit_code, nothing.stderr.as_str()), (1, "Error: Missing file argument\n"));
+    assert_eq!(nothing.stdout, usage);
 }
 
 // `wasm -O` and `wasm --release` optimize with binaryen in this process. The
@@ -384,7 +689,6 @@ fn wasm(flags: &[&str]) -> Built {
 
 // A build that does not optimize has no optimized line.
 #[test]
-#[ignore = "needs the checker/generator"]
 fn size_as_text_without_optimizing() {
     let plain = wasm(&["--size"]);
     let size = plain.written.unwrap().len();
@@ -403,7 +707,6 @@ mod optimized_builds {
     // The same source and the same encantis give the same bytes: nothing in a
     // release build depends on the run (an example with imports and generics).
     #[test]
-    #[ignore = "needs the checker/generator"]
     fn release_twice_gives_the_same_bytes() {
         let example = Some("examples/containers/main.ents");
         let first = wasm_of("", example, &["--release"]);
@@ -416,7 +719,6 @@ mod optimized_builds {
     // --release is never larger than the module unoptimized, nor than -O's.
     // --size --json says each size, and the optimized one is the file's.
     #[test]
-    #[ignore = "needs the checker/generator"]
     fn release_keeps_the_smallest_module_and_size_json_says_how_big_it_is() {
         let optimize = wasm(&["-O", "--size", "--json"]);
         let release = wasm(&["--release", "--size", "--json"]);
@@ -437,7 +739,6 @@ mod optimized_builds {
 
     // As text, a name and a number a line, the optimized size with its change.
     #[test]
-    #[ignore = "needs the checker/generator"]
     fn size_as_text() {
         let optimized = wasm(&["-O", "--size"]);
         let lines: Vec<&str> = optimized.run.stdout.lines().collect();
@@ -462,7 +763,6 @@ mod optimized_builds_run {
     // types are among its features) and keeps: the release build still hands
     // the host's values back as they came.
     #[test]
-    #[ignore = "needs the checker/generator"]
     fn release_keeps_host_references() {
         let built = wasm_of("", Some("examples/types/host.ents"), &["--release"]);
         assert_eq!(built.run.exit_code, 0, "{}", built.run.stderr);
@@ -509,7 +809,6 @@ mod optimized_builds_run {
     // first element past it (#161), and a pass that assigns i past a signed
     // count is the last (#257).
     #[test]
-    #[ignore = "needs the checker/generator"]
     fn a_release_build_keeps_what_a_loop_does() {
         let source = "
 export func count32(s: []u32) -> (n: u32) {
@@ -563,7 +862,6 @@ mod encantis_test_and_imported_globals {
     }
 
     #[test]
-    #[ignore = "needs the checker/generator"]
     fn a_module_that_imports_globals_has_its_tests_run() {
         let run = run_tests("type Canvas = host\nimport \"env\" (\n  \"c\" global c: ?Canvas\n  \"n\" global n: u32\n)\ntest \"zeros\" {\n  assert c == 0\n  assert n == 0\n}\n");
         assert!(run.stdout.contains("pass: zeros"), "{}{}", run.stdout, run.stderr);
@@ -573,7 +871,6 @@ mod encantis_test_and_imported_globals {
     // A plain host global is never null: the test host gives it a stand-in,
     // and the module's start check passes.
     #[test]
-    #[ignore = "needs the checker/generator"]
     fn a_module_that_imports_a_plain_host_global_has_its_tests_run() {
         let run = run_tests("type Canvas = host\nimport \"env\" \"c\" global c: Canvas\nexport func f() -> Canvas => c\nexport func add(a: i32, b: i32) -> i32 => a + b\ntest \"adds\" {\n  assert add(1, 2) == 3\n}\n");
         assert!(run.stdout.contains("pass: adds"), "{}{}", run.stdout, run.stderr);
@@ -583,7 +880,6 @@ mod encantis_test_and_imported_globals {
     // Data larger than a memory with a fixed maximum does not fit when the
     // module is instantiated.
     #[test]
-    #[ignore = "needs the checker/generator"]
     fn a_module_that_does_not_start_fails_its_tests_and_says_why() {
         let run = run_tests("memory 1 1\ndata big = [1:u8; 70000]\nexport func f() -> u32 => big.len\ntest \"never runs\" {\n  assert true\n}\n");
         assert!(run.stderr.contains("the module did not start"), "{}", run.stderr);

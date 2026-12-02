@@ -1,17 +1,29 @@
 //! Port of `packages/cli/src/cli.ts`: the `encantis` command.
 //!
 //! `main` is the whole command: it prints what the TypeScript command prints,
-//! to the same stream, and returns its exit code. Commands that are not
-//! ported yet say so and exit 2.
+//! to the same stream, and returns its exit code. `lsp` is not ported yet:
+//! it says so and exits 2.
+//!
+//! Where the TypeScript command ends in an exception nobody catches (a query
+//! on a file that is not there), Bun prints the error with its stack and
+//! exits 1: here the error's first line is printed, and the exit code is the
+//! same.
 
 use std::fs;
 use std::io::Write;
+use std::rc::Rc;
 
 use encantis_compiler::ast_json::{module_to_json, node_to_json};
 use encantis_compiler::checker::{typecheck_program, ProgramCheckResult, TypecheckOptions};
 use encantis_compiler::codegen::{checker_modules, program_to_wat, CodegenError};
+use encantis_compiler::formatter::format_encantis;
+use encantis_compiler::instances;
 use encantis_compiler::loader::{load_module, resolve, LoadOptions, LoadResult, LoadedModule};
+use encantis_compiler::meta::{build_meta, MetaOptions};
 use encantis_compiler::parser::{parse, ParseOptions};
+use encantis_compiler::position::{LineMap, Position};
+use encantis_compiler::program::{checked_in_program, Checked};
+use encantis_compiler::queries;
 use encantis_compiler::utils::js_number;
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
@@ -84,7 +96,10 @@ Options:
 ";
 
 /// The commands of cli.ts that are not ported yet
-const NOT_PORTED: &[&str] = &["meta", "definition", "hover", "references", "signature", "rename", "symbols", "fmt", "lsp"];
+const NOT_PORTED: &[&str] = &["lsp"];
+
+/// The commands that read their file themselves
+const QUERY_COMMANDS: &[&str] = &["definition", "hover", "references", "signature", "symbols", "rename", "fmt", "test"];
 
 /// A line on stdout, as `console.log`
 fn out(line: &str) {
@@ -113,13 +128,18 @@ pub fn version_line() -> String {
     format!("encantis {VERSION} ({binaryen})")
 }
 
-/// A file's text as JavaScript reads it: bytes that are not UTF-8 are
-/// replaced. `None` where there is no such file.
+/// A file's bytes as `Bun.file(path).text()` gives them: bytes that are not
+/// UTF-8 are replaced, and a byte order mark at the start is left out.
+fn decode(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).into_owned()
+}
+
+/// A file's text as JavaScript reads it. `None` where there is no such file.
 fn read_text(path: &str) -> Option<String> {
     if !is_file(path) {
         return None;
     }
-    fs::read(path).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    fs::read(path).ok().map(|bytes| decode(&bytes))
 }
 
 /// `Bun.file(path).exists()`: a file, not a directory
@@ -222,7 +242,7 @@ pub fn main(args: &[String]) -> i32 {
 
     // Read source for non-query commands
     let mut source = String::new();
-    if command != "test" {
+    if !QUERY_COMMANDS.contains(&command) {
         match read_text(&input_file) {
             Some(text) => source = text,
             None => {
@@ -237,6 +257,10 @@ pub fn main(args: &[String]) -> i32 {
     match command {
         "ast" => ast(&options, &source),
         "check" => check(&options),
+        "meta" => meta(&options, &source),
+        "definition" | "hover" | "references" | "signature" | "rename" => query(command, &options),
+        "symbols" => symbols(&options),
+        "fmt" => fmt(args),
         "compile" | "wasm" => compile(command, &options),
         "run" => run(&options, args),
         "test" => test(&options, args),
@@ -385,6 +409,452 @@ fn check(options: &Options) -> i32 {
         out(&format!("OK: {decl_count} declarations across {module_count} module{}", if module_count > 1 { "s" } else { "" }));
     }
     0
+}
+
+/// A file's text where TypeScript reads it with nothing to catch what
+/// `Bun.file(path).text()` throws: the text, or the exit code after the
+/// error's first line is printed.
+fn read_or_throw(path: &str) -> Result<String, i32> {
+    match fs::metadata(path) {
+        Ok(m) if m.is_dir() => {
+            err("error: Directories cannot be read like files");
+            Err(1)
+        }
+        _ => match fs::read(path) {
+            Ok(bytes) => Ok(decode(&bytes)),
+            Err(e) => {
+                err(&format!("{}, open '{path}'", errno_text(&e)));
+                Err(1)
+            }
+        },
+    }
+}
+
+/// An error of the file system as Node names it
+fn errno_text(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => "ENOENT: no such file or directory".to_string(),
+        std::io::ErrorKind::PermissionDenied => "EACCES: permission denied".to_string(),
+        std::io::ErrorKind::NotADirectory => "ENOTDIR: not a directory".to_string(),
+        _ => e.to_string(),
+    }
+}
+
+/// `checkedInProgram`: a file and its check for the queries, as part of its
+/// program where it imports other source files and they can be read.
+fn checked(file: &str, parsed: encantis_compiler::ast::Module) -> Checked {
+    checked_in_program(&resolve_path(file), Rc::new(parsed), &|path: &str| read_text(path))
+}
+
+fn meta(options: &Options, source: &str) -> i32 {
+    let file_path = &options.input_file;
+    let result = parse(source, &ParseOptions { file_path: Some(file_path.clone()), start_rule: None });
+
+    if !result.errors.is_empty() {
+        for error in &result.errors {
+            let loc = offset_to_line_col(source, error.span.start);
+            err(&format!("{file_path}:{}:{}: {}", loc.line, loc.column, error.short_message));
+            err(&error.message);
+        }
+        return 1;
+    }
+
+    let Some(module) = result.module else {
+        err("Error: Failed to parse module");
+        return 1;
+    };
+
+    // Generate meta.json
+    let src_path = format!("file://./{}", node_basename(file_path));
+    let checked = checked(file_path, module);
+    let meta_options = MetaOptions { src_path: Some(&src_path), check_result: Some(&checked.check), sources: checked.sources.as_ref() };
+    let meta = match instances::cached(&checked.module, &checked.check, || build_meta(&checked.module, source, Some(&meta_options))) {
+        Ok(meta) => meta,
+        Err(message) => {
+            // An exception nobody catches, in TypeScript
+            err(&format!("error: {message}"));
+            return 1;
+        }
+    };
+    let mut json = String::new();
+    stringify(&meta.to_json(), 0, &mut json);
+    output(options, &json)
+}
+
+/// Node's `path.basename(path)`
+fn node_basename(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('/');
+    match trimmed.rfind('/') {
+        None => trimmed,
+        Some(i) => &trimmed[i + 1..],
+    }
+}
+
+struct FilePos {
+    file: String,
+    // 0-indexed, and as JavaScript computes them: line 0 of the command line
+    // is line -1
+    line: i64,
+    col: i64,
+}
+
+/// `parseInt` of a run of digits
+fn parse_digits(digits: &str) -> i64 {
+    digits.parse::<i64>().unwrap_or_else(|_| digits.parse::<f64>().map_or(i64::MAX, |f| f as i64))
+}
+
+/// Parse file:line:col or file:line:name for query commands
+/// file:line:col — exact position (1-indexed)
+/// file:line:name — find symbol `name` on that line (LLM-friendly)
+///
+/// `Ok(None)` where the argument is not one, `Err` with the exit code where
+/// the command ends here.
+fn parse_file_pos(arg: &str) -> Result<Option<FilePos>, i32> {
+    // /^(.+):(\d+):(.+)$/: `.` is no line terminator, and the file is as
+    // long as it can be
+    if arg.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+        return Ok(None);
+    }
+    let matched = arg.char_indices().rev().filter(|(i, c)| *c == ':' && *i > 0).find_map(|(i, _)| {
+        let rest = &arg[i + 1..];
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let third = rest[digits..].strip_prefix(':')?;
+        (digits > 0 && !third.is_empty()).then(|| (&arg[..i], &rest[..digits], third))
+    });
+    let Some((file, line, third)) = matched else { return Ok(None) };
+    let line = parse_digits(line).saturating_sub(1);
+
+    // If third part is all digits, it's a column number
+    if third.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(Some(FilePos { file: file.to_string(), line, col: parse_digits(third).saturating_sub(1) }));
+    }
+
+    // Otherwise it's a symbol name — find it on the specified line
+    let source = read_or_throw(file)?;
+    let Some(line_text) = usize::try_from(line).ok().and_then(|line| source.split('\n').nth(line)) else { return Ok(None) };
+    let Some(name_idx) = line_text.find(third) else {
+        err(&format!("'{third}' not found on line {} of {file}", line + 1));
+        return Err(1);
+    };
+    // A column counts UTF-16 code units
+    let col = line_text[..name_idx].encode_utf16().count() as i64;
+    Ok(Some(FilePos { file: file.to_string(), line, col }))
+}
+
+/// A `{ file, line, col }` of a place, 1-indexed
+fn place(file: &str, p: Position) -> Map<String, Value> {
+    let mut o = Map::new();
+    o.insert("file".to_string(), json!(file));
+    o.insert("line".to_string(), json!(p.line + 1));
+    o.insert("col".to_string(), json!(p.col + 1));
+    o
+}
+
+fn query(command: &str, options: &Options) -> i32 {
+    let pos = match parse_file_pos(&options.input_file) {
+        Ok(Some(pos)) => pos,
+        Ok(None) => {
+            err("Error: expected <file>:<line>:<col>");
+            return 1;
+        }
+        Err(code) => return code,
+    };
+    let q_source = match read_or_throw(&pos.file) {
+        Ok(source) => source,
+        Err(code) => return code,
+    };
+    let q_result = parse(&q_source, &ParseOptions { file_path: Some(pos.file.clone()), start_rule: None });
+    if let Some(error) = q_result.errors.first() {
+        err(&error.message);
+        return 1;
+    }
+    let Some(parsed) = q_result.module else {
+        err("Error: Failed to parse module");
+        return 1;
+    };
+    let checked = checked(&pos.file, parsed);
+    let (module, check) = (&checked.module, &checked.check);
+    let line_map = LineMap::new(&q_source);
+    // A line the source does not have, or a place before its start: no
+    // offset of the source (TypeScript: -1, or NaN), where nothing is
+    let offset: Option<u64> = usize::try_from(pos.line)
+        .ok()
+        .and_then(|line| line_map.position_to_offset(Position { line, col: 0 }))
+        .and_then(|start| u64::try_from((start as i64).saturating_add(pos.col)).ok());
+    let file = &pos.file;
+    let json_output = options.json_output;
+
+    instances::cached(module, check, || match command {
+        "definition" => {
+            let Some(r) = offset.and_then(|offset| queries::goto_definition(&q_source, module, check, offset)) else {
+                out("No definition found");
+                return 1;
+            };
+            let def_pos = line_map.offset_to_position(r.location.offset);
+            if json_output {
+                let mut o = Map::new();
+                o.insert("name".to_string(), json!(r.name));
+                o.extend(place(file, def_pos));
+                out(&Value::Object(o).to_string());
+            } else {
+                out(&format!("{file}:{}:{} {}", def_pos.line + 1, def_pos.col + 1, r.name));
+            }
+            0
+        }
+        "hover" => {
+            let Some(r) = offset.and_then(|offset| queries::hover(&q_source, module, check, offset)) else {
+                out("No info");
+                return 1;
+            };
+            if json_output {
+                out(&r.to_json().to_string());
+            } else {
+                out(&queries::hover_text(&r));
+            }
+            0
+        }
+        "references" => {
+            let Some(r) = offset.and_then(|offset| queries::find_references(&q_source, module, check, offset)) else {
+                out("No references found");
+                return 1;
+            };
+            // Calls in other modules' instances that find the function by its
+            // name here, in those modules' files
+            let elsewhere: Vec<Map<String, Value>> = r
+                .elsewhere
+                .iter()
+                .flatten()
+                .map(|reference| {
+                    let source = checked.sources.as_ref().and_then(|sources| sources.get(&reference.path));
+                    let p = LineMap::new(source.map_or("", |s| s)).offset_to_position(reference.offset);
+                    place(&relative_to_cwd(&reference.path), p)
+                })
+                .collect();
+            if json_output {
+                let mut locs: Vec<Value> = r.references.iter().map(|reference| Value::Object(place(file, line_map.offset_to_position(reference.offset)))).collect();
+                locs.extend(elsewhere.into_iter().map(Value::Object));
+                out(&Value::Array(locs).to_string());
+            } else {
+                for reference in &r.references {
+                    let p = line_map.offset_to_position(reference.offset);
+                    out(&format!("{file}:{}:{}", p.line + 1, p.col + 1));
+                }
+                for reference in &elsewhere {
+                    out(&format!("{}:{}:{}", reference["file"].as_str().unwrap_or(""), reference["line"], reference["col"]));
+                }
+            }
+            0
+        }
+        "signature" => {
+            let Some(r) = offset.and_then(|offset| queries::signature_help(&q_source, module, check, offset)) else {
+                out("No signature found");
+                return 1;
+            };
+            if json_output {
+                out(&r.to_json().to_string());
+            } else {
+                let params: Vec<String> = r.params.iter().map(|p| format!("{}: {}", p.name, p.ty)).collect();
+                out(&format!("{}({}) -> {}", r.name, params.join(", "), r.return_type));
+            }
+            0
+        }
+        _ => {
+            let Some(r) = offset.and_then(|offset| queries::rename(&q_source, module, check, offset)) else {
+                out("No symbol found");
+                return 1;
+            };
+            if let Some(refused) = r.refused.as_deref().filter(|refused| !refused.is_empty()) {
+                err(refused);
+                return 1;
+            }
+            if json_output {
+                let locs: Vec<Value> = r
+                    .locations
+                    .iter()
+                    .map(|loc| {
+                        // A field's name (a struct's, a named result's): a shorthand there,
+                        // `x:`, is written out so that its variable keeps its name
+                        let mut o = place(file, line_map.offset_to_position(loc.offset));
+                        o.insert("length".to_string(), json!(loc.length));
+                        if loc.field {
+                            o.insert("field".to_string(), json!(true));
+                        }
+                        Value::Object(o)
+                    })
+                    .collect();
+                let mut o = Map::new();
+                o.insert("oldName".to_string(), json!(r.old_name));
+                o.insert("locations".to_string(), Value::Array(locs));
+                out(&Value::Object(o).to_string());
+            } else {
+                out(&format!("{}: {} locations", r.old_name, r.locations.len()));
+                for loc in &r.locations {
+                    let p = line_map.offset_to_position(loc.offset);
+                    out(&format!("  {file}:{}:{}", p.line + 1, p.col + 1));
+                }
+            }
+            0
+        }
+    })
+}
+
+/// A symbol's line of `symbols`
+fn symbol_line(file: &str, p: Position, s: &queries::SymbolInfo) -> String {
+    let exp = if s.exported { " [exported]" } else { "" };
+    let ty = if s.ty.is_empty() { String::new() } else { format!(": {}", s.ty) };
+    format!("{file}:{}:{} {} {}{ty}{exp}", p.line + 1, p.col + 1, s.kind, s.name)
+}
+
+fn symbols(options: &Options) -> i32 {
+    let target = &options.input_file;
+    let json_output = options.json_output;
+
+    if is_file(target) {
+        // Single file: document symbols
+        let s_source = match read_or_throw(target) {
+            Ok(source) => source,
+            Err(code) => return code,
+        };
+        let s_result = parse(&s_source, &ParseOptions { file_path: Some(target.clone()), start_rule: None });
+        if let Some(error) = s_result.errors.first() {
+            err(&error.message);
+            return 1;
+        }
+        let Some(parsed) = s_result.module else {
+            err("Error: Failed to parse module");
+            return 1;
+        };
+        let checked = checked(target, parsed);
+        let line_map = LineMap::new(&s_source);
+        let syms = queries::document_symbols(&s_source, &checked.module, &checked.check);
+        if json_output {
+            let listed: Vec<Value> = syms
+                .iter()
+                .map(|s| {
+                    let p = line_map.offset_to_position(s.offset);
+                    let mut o = s.to_json();
+                    if let Value::Object(o) = &mut o {
+                        o.insert("filePath".to_string(), json!(target));
+                        o.insert("line".to_string(), json!(p.line + 1));
+                        o.insert("col".to_string(), json!(p.col + 1));
+                    }
+                    o
+                })
+                .collect();
+            out(&Value::Array(listed).to_string());
+        } else {
+            for s in &syms {
+                out(&symbol_line(target, line_map.offset_to_position(s.offset), s));
+            }
+        }
+        return 0;
+    }
+
+    // Directory: workspace symbols
+    let root = resolve_path(target);
+    if let Err(e) = fs::read_dir(&root) {
+        // readdir throws, and nobody catches it
+        err(&format!("{}, open '{root}'", errno_text(&e)));
+        return 1;
+    }
+    let syms = queries::workspace_symbols(&root, None, &|dir: &str| files_under(dir), &|path: &str| read_text(path));
+    let mut listed: Vec<Value> = Vec::new();
+    for s in &syms {
+        let path = s.file_path.as_deref().unwrap_or("");
+        let src = match read_or_throw(path) {
+            Ok(source) => source,
+            Err(code) => return code,
+        };
+        let p = LineMap::new(&src).offset_to_position(s.offset);
+        if json_output {
+            let mut o = s.to_json();
+            if let Value::Object(o) = &mut o {
+                o.insert("line".to_string(), json!(p.line + 1));
+                o.insert("col".to_string(), json!(p.col + 1));
+            }
+            listed.push(o);
+        } else {
+            out(&symbol_line(path, p, s));
+        }
+    }
+    if json_output {
+        out(&Value::Array(listed).to_string());
+    }
+    0
+}
+
+/// Every entry under a directory, at any depth, as `readdir` with
+/// `recursive` lists them: a link to a directory is not followed.
+fn files_under(dir: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else { return found };
+    for entry in entries.flatten() {
+        let path = entry.path().to_string_lossy().into_owned();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            found.extend(files_under(&path));
+        }
+        found.push(path);
+    }
+    found
+}
+
+fn fmt(args: &[String]) -> i32 {
+    let check_only = args.iter().any(|a| a == "--check");
+    let files: Vec<&String> = args.iter().skip(1).filter(|a| *a != "--check").collect();
+    if files.is_empty() {
+        err("Error: fmt requires at least one file");
+        return 2;
+    }
+
+    let mut dirty = 0;
+    for file in files {
+        if !is_file(file) {
+            err(&format!("Error: File not found: {file}"));
+            return 2;
+        }
+        let source = match read_or_throw(file) {
+            Ok(source) => source,
+            Err(code) => return code,
+        };
+        let formatted = format_encantis(&source);
+        if source != formatted {
+            dirty += 1;
+            if check_only {
+                out(&format!("needs formatting: {file}"));
+            } else {
+                if let Err(e) = fs::write(file, &formatted) {
+                    err(&format!("{}, open '{file}'", errno_text(&e)));
+                    return 1;
+                }
+                out(&format!("formatted: {file}"));
+            }
+        }
+    }
+    if check_only && dirty > 0 {
+        return 1;
+    }
+    0
+}
+
+/// A path as it is printed for the working directory: relative to it. Both
+/// are taken with their symbolic links resolved, since the working directory
+/// is (macOS's temporary directory /var is /private/var) and a path given on
+/// the command line need not be: made relative to the other, one was named
+/// by way of the root.
+fn relative_to_cwd(path: &str) -> String {
+    let real = |p: &str| fs::canonicalize(p).map(|real| real.to_string_lossy().into_owned()).unwrap_or_else(|_| resolve_path(p));
+    relative(&real("."), &real(path))
+}
+
+/// Node's `path.posix.relative(from, to)`, of two absolute paths
+fn relative(from: &str, to: &str) -> String {
+    let (from, to) = (resolve("/", from), resolve("/", to));
+    let from: Vec<&str> = from.split('/').filter(|p| !p.is_empty()).collect();
+    let to: Vec<&str> = to.split('/').filter(|p| !p.is_empty()).collect();
+    let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut parts: Vec<&str> = vec![".."; from.len() - common];
+    parts.extend(&to[common..]);
+    parts.join("/")
 }
 
 /// A program's WAT, for `compile`, `wasm` and `run`: loaded, checked and

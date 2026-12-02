@@ -13,14 +13,11 @@ use std::io::{BufRead, BufReader};
 use std::rc::Rc;
 
 use encantis_compiler::ast::Module;
-use encantis_compiler::checker::{self, TypeCheckResult, TypecheckOptions};
 use encantis_compiler::formatter::format_encantis;
 use encantis_compiler::instances;
-use encantis_compiler::loader::{self, LoadOptions};
 use encantis_compiler::meta::{build_meta, MetaOptions};
 use encantis_compiler::parser::{parse, ParseOptions};
 use encantis_compiler::queries::{self, Location, SymbolInfo};
-use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 
 pub fn read(path: &str) -> Option<String> {
@@ -42,31 +39,11 @@ pub fn list(dir: &str) -> Vec<String> {
     }
     found
 }
+pub use encantis_compiler::program::Checked;
 
-/// A file and its check for the queries: as part of its program where it
-/// imports other source files and they can be read, so that what it imports
-/// is known; else on its own, by the signatures its imports write.
-pub struct Checked {
-    pub module: Rc<Module>,
-    pub check: TypeCheckResult,
-    pub sources: Option<IndexMap<String, Rc<str>>>,
-}
-
+/// `checkedInProgram` of packages/cli/src/cli.ts, reading the disk
 pub fn checked_in_program(file: &str, parsed: Rc<Module>) -> Checked {
-    if !loader::get_source_imports(&parsed, true).is_empty() {
-        let load = loader::load_module(file, LoadOptions { include_tests: true }, &read);
-        if load.errors.is_empty() {
-            let modules = encantis_compiler::codegen::checker_modules(&load.modules);
-            let options = TypecheckOptions { include_tests: Some(true), ..Default::default() };
-            let mut check = checker::typecheck_program(&modules, &load.entry.path, Some(&options));
-            if let Some(result) = check.results.shift_remove(load.entry.path.as_str()) {
-                let sources = load.modules.iter().map(|(path, loaded)| (path.clone(), loaded.source.clone())).collect();
-                return Checked { module: load.entry.module.clone(), check: result, sources: Some(sources) };
-            }
-        }
-    }
-    let check = checker::typecheck(&parsed, None);
-    Checked { module: parsed, check, sources: None }
+    encantis_compiler::program::checked_in_program(file, parsed, &read)
 }
 
 /// A file parsed and checked, or the first parse error's message
