@@ -1,0 +1,10 @@
+[package]
+name = "ents-syntax"
+description = "Encantis syntax: lexer, error-tolerant parser and lossless syntax tree"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rowan = "=0.16.1"
