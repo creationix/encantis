@@ -8729,7 +8729,7 @@ cannot match *u32 against int(0)
 
 Match is an expression. Used as a value, each arm needs one, unless it always exits, and the arms widen to one type, as the branches of an `if` do ([5.1](#51-conditionals)). Used as a statement, its arms can end in anything. A `match` with a `_` arm whose every arm returns counts as returning ([3.4](#34-functions)), and so does a `match` on an enum that handles every variant.
 
-An arm that exits can be written without its braces: `Fails => return 0` is `Fails => { return 0 }`, and `Fails => break` and `Fails => continue` are the same blocks of a `break` and a `continue` ([5.3](#53-control-statements)). Such an arm always exits, so it needs no value, whatever type the other arms give. A bare `return` ends at the end of its line, a comma or the `}` of the match, so it does not take the next arm as its value; a `return`'s value starts on its line. With `when` (`Fails => return 0 when done`) the arm is still that block: where the condition is false it ends without exiting and gives no value, which a `match` used as a value refuses, so `when` fits a `match` used as a statement.
+An arm that exits can be written without its braces: `Fails => return 0` is `Fails => { return 0 }`, and `Fails => break` and `Fails => continue` are the same blocks of a `break` and a `continue` ([5.3](#53-control-statements)). Such an arm always exits, so it needs no value, whatever type the other arms give. A bare `return` ends at the end of its line, a comma or the `}` of the match, so it does not take the next arm as its value; a `return`'s value starts on its line. Such an arm always leaves, so it takes no `when`: `Fails => return 0 when done` is a syntax error, ``a match arm that leaves always leaves: write `Fails => { return 0 when done }` ``. The braced form is an ordinary block arm: where the condition is false it ends without leaving and gives no value, which a `match` used as a value refuses, so it fits a `match` used as a statement.
 
 <!-- spec:begin compile -->
 
@@ -8785,6 +8785,21 @@ test "arms that exit" {
   note(Clears(5))
   assert last == 105
 }
+```
+
+```ents
+enum Taps { Fails, Clears(i32) }
+
+func note(t: Taps, done: bool) {
+  match t {
+    Fails => return when done
+    Clears(x) => {}
+  }
+}
+```
+
+```errors
+a match arm that leaves always leaves: write `Fails => { return when done }`
 ```
 
 <!-- spec:end -->

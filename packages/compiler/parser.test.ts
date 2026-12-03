@@ -266,9 +266,24 @@ describe('parser', () => {
       expect(armBodies(`func f(x: i32) -> i32 => match x {
   0 => return 1
   1 => break
-  2 => continue, 3 => return 0 when x > 0
+  2 => continue, 3 => { return 0 when x > 0 }
   _ => x
 }`)).toEqual([['ReturnStmt'], ['BreakStmt'], ['ContinueStmt'], ['ReturnStmt'], 'IdentExpr'])
+    })
+
+    test('an arm that leaves takes no when', () => {
+      for (const [arm, block] of [
+        ['Fails => return 0 when x', 'Fails => { return 0 when x }'],
+        ['A, B => return when x > 1', 'A, B => { return when x > 1 }'],
+        ['_ => break when x', '_ => { break when x }'],
+        ['_ => continue when x', '_ => { continue when x }'],
+      ]) {
+        const source = `func f(t: Taps, x: i32) -> i32 => match t {\n  ${arm}\n}`
+        const result = parse(source)
+        expect(result.errors.map((e) => e.shortMessage)).toEqual([`a match arm that leaves always leaves: write \`${block}\``])
+        // At the statement, after the =>
+        expect(result.errors[0].span.start).toBe(source.indexOf(arm) + arm.indexOf('=>') + 3)
+      }
     })
 
     test('a bare return does not take the next arm as its value', () => {

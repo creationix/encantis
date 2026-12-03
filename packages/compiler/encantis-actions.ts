@@ -1841,10 +1841,16 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   MatchArm(patterns, _arrow, body, _comma) {
+    const ast = body.toAST()
+    // An arm written as return, break or continue always leaves: one that
+    // may not leave is written as the block it is.
+    if (body.ctorName === 'ArmExit' && ((ast as AST.Block).stmts[0] as AST.ReturnStmt | AST.BreakStmt | AST.ContinueStmt).when) {
+      throw new LiteralError(`a match arm that leaves always leaves: write \`${patterns.sourceString} => { ${body.sourceString} }\``, span(body))
+    }
     return {
       kind: 'MatchArm',
       patterns: patterns.toAST(),
-      body: body.toAST(),
+      body: ast,
       span: span(this),
     } as AST.MatchArm
   },
