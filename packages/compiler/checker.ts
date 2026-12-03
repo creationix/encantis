@@ -13,6 +13,7 @@ import {
   type FieldPlace,
   type ArrayRT,
   type ComptimeArrayRT,
+  type ComptimeIntRT,
   type ArraySize,
   type PointerRT,
   type PrimitiveRT,
@@ -3807,7 +3808,11 @@ class CheckContext {
           // to hold for the value the program computes.
           case '<<':
           case '>>': {
-            const width = shiftWidth(this.exprTypes.get(expr))
+            // A count past the type's width is refused (4.2): what is proved
+            // from the shift is proved from its exact value, saying no more.
+            const type = this.exprTypes.get(expr)
+            const size = type && unwrap(type).kind === 'primitive' ? byteSize(type) : null
+            const width = size !== null && r >= BigInt(size * 8) ? null : shiftWidth(type)
             const count = width ? r & BigInt(width - 1) : r
             if (count < 0n || count > 512n) return null
             return { kind: 'int', value: expr.op === '<<' ? l << count : held(expr.left, l) >> count }
@@ -4776,7 +4781,9 @@ class CheckContext {
         let elemType: ResolvedType = primitive('u32') // default: unsigned index
         const pointee = iterableType.kind === 'pointer' ? unwrap(iterableType.pointee) : null
         if (iterableType.kind === 'comptime_int') {
-          const rangeMax = Number(iterableType.value)
+          // A count of several values (if c { 2 } else { 3 }) is below the largest.
+          const most = iterableType.values ? iterableType.values.reduce((a, b) => (b > a ? b : a)) : iterableType.value
+          const rangeMax = Number(most)
           elemType = primitive('u32', rangeMax > 0 ? rangeMax : undefined)
           // The variable counts up to the count as a u32, so a constant count
           // is one, not a constant of its default type: 3000000000 is no i64
@@ -4865,8 +4872,10 @@ class CheckContext {
       // A count is any integer; a constant one takes x's type.
       const valueType = this.inferExpr(stmt.value)
       const value = unwrap(valueType)
-      if (value.kind === 'comptime_int') this.coerce(stmt.value, valueType, stripMax(targetType))
-      else if (!isInteger(value)) {
+      if (value.kind === 'comptime_int') {
+        this.coerce(stmt.value, valueType, stripMax(targetType))
+        this.checkShiftCount(stmt.span.start, stmt.value, targetType)
+      } else if (!isInteger(value)) {
         this.error(stmt.value.span.start, `'${stmt.op}' needs an integer count, not ${typeToString(valueType)}`)
         return
       }
@@ -8345,6 +8354,7 @@ class CheckContext {
       }
       if (right.kind === 'comptime_int') {
         this.coerce(expr.right, rightType, stripMax(leftType))
+        this.checkShiftCount(expr.span.start, expr.right, leftType)
         return computeRange(leftType, expr.right, true)
       }
       // The count keeps its own type: only its low bits matter. The value is
@@ -8397,6 +8407,16 @@ class CheckContext {
     return comparison ? primitive('bool') : type
   }
 
+  // A constant count of a shift or rotation is below the width of the type
+  // shifted (4.2): `x >> 32` on a u32 is refused, not taken as `x >> 0`.
+  private checkShiftCount(at: number, countExpr: AST.Expr, type: ResolvedType): void {
+    const t = unwrap(type)
+    const size = t.kind === 'primitive' && isInteger(t) ? byteSize(t) : null
+    const count = size === null ? null : this.evalComptimeExpr(countExpr)
+    if (size === null || count?.kind !== 'int' || count.value < BigInt(size * 8)) return
+    this.error(at, `shift count ${count.value} is not below the width of ${typeToString(stripMax(type))}, ${size * 8} bits`)
+  }
+
   // The range of `base op constant` (or `constant op base`) for an unsigned
   // base and a constant K >= 0, as described in inferBinary; the plain type
   // when there is none.
@@ -8416,7 +8436,9 @@ class CheckContext {
         // The count as the shift takes it: modulo the width it's done in.
         const max = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
         const width = shiftWidth(base)
-        if (max !== null && width) return limit(((max - 1n) >> (operand & BigInt(width - 1))) + 1n)
+        // One at or past the type's width is refused (4.2), and taken exactly.
+        const past = operand >= BigInt((byteSize(base) ?? 0) * 8)
+        if (max !== null && width) return limit(((max - 1n) >> (past ? operand : operand & BigInt(width - 1))) + 1n)
       }
     }
     if (base.max === undefined) return stripMax(base)
@@ -8435,7 +8457,17 @@ class CheckContext {
       // Bitwise operators and shifts keep a bit pattern one: ~0 << 4, ~3 | 1.
       const bits = (left.bits || right.bits) && (BITWISE_OPS.has(expr.op) || SHIFT_OPS.has(expr.op))
       const steps = [...(left.steps ?? []), constantValue(left), ...(right.steps ?? []), constantValue(right)]
-      if (value?.kind !== 'int') return left
+      // An operand that is an if or a match of constants has no one value,
+      // and neither has the whole: it stands in by its operands, whose steps
+      // it keeps, and proves no count or range.
+      if (value?.kind !== 'int') {
+        const results = left.values || right.values ? eachValue(expr.op, left, right) : null
+        if (!results) return standIn([left, right])
+        // Each value it can have is computed, and has to fit as a step does.
+        const stand = standIn(results.map((v) => comptimeInt(v))) as ComptimeIntRT
+        const others = results.filter((v) => v !== stand.value).map((v) => comptimeInt(v))
+        return { ...comptimeInt(stand.value, false, [...steps, ...others]), values: results }
+      }
       return comptimeInt(value.value, !!bits, steps)
     }
     const number = (t: ResolvedType) => (t.kind === 'comptime_int' || t.kind === 'comptime_float' ? Number(t.value) : 0)
@@ -8825,6 +8857,7 @@ class CheckContext {
         // 7 % 2 can't be computed as a float, nor 1 / 3 as an i128 yet.
         const problem = operandProblem(expr.op, type)
         if (problem) this.error(expr.span.start, problem)
+        else if (SHIFT_OPS.has(expr.op)) this.checkShiftCount(expr.span.start, expr.right, type)
         again(expr.left)
         again(expr.right)
         break
@@ -8906,7 +8939,7 @@ class CheckContext {
       case '-':
         // A negated literal is that literal (-128 is an i8); the steps of a
         // computed one stay its steps.
-        if (operand.kind === 'comptime_int') return comptimeInt(-operand.value, false, operand.steps)
+        if (operand.kind === 'comptime_int') return keepInexact(operand, comptimeInt(-operand.value, false, operandSteps(operand)), (v) => -v)
         if (operand.kind === 'comptime_float') return comptimeFloat(-operand.value)
         if (!isNumeric(operand)) {
           // A refused value: what it is used for says nothing more
@@ -8917,7 +8950,7 @@ class CheckContext {
         return stripMax(operandType)
       case '~':
         // A bit pattern: ~3 is -4, and in a u32 it's 0xfffffffc.
-        if (operand.kind === 'comptime_int') return comptimeInt(~operand.value, true, operand.steps)
+        if (operand.kind === 'comptime_int') return keepInexact(operand, comptimeInt(~operand.value, true, operandSteps(operand)), (v) => ~v)
         if (!isInteger(operand)) {
           this.error(expr.span.start, `'~' needs an integer, not ${typeToString(operandType)}`)
           return RECOVERY
@@ -15663,14 +15696,65 @@ function standsInFor(a: ResolvedType, b: ResolvedType): boolean {
 }
 
 // The constant that stands in for all of these: a float if any of them is
-// one, or else the integer that stands in for the others.
+// one, or else the integer that stands in for the others, with the steps of
+// each of them, so that the type it takes holds every step (2.10).
 function standIn(constants: ResolvedType[]): ResolvedType {
   let type = constants[0]
   for (const t of constants) {
     if (type.kind === 'comptime_float') break
     if (t.kind === 'comptime_float' || standsInFor(t, type)) type = t
   }
-  return type
+  if (type.kind !== 'comptime_int' || constants.length < 2) return type
+  const ints = constants.filter((t): t is ComptimeIntRT => t.kind === 'comptime_int')
+  const steps = ints.flatMap((t) => t.steps ?? [])
+  const values = [...new Set(ints.flatMap((t) => t.values ?? [t.value]))]
+  const stood: ComptimeIntRT = steps.length ? comptimeInt(type.value, type.bits === true, steps) : constantValue(type)
+  return values.length > 1 ? { ...stood, values } : stood
+}
+
+// Each value of \`l op r\` where one of them is an if or a match of constants,
+// computed exactly; null where one can't be (a quotient by 0), or there
+// would be too many.
+function eachValue(op: string, l: ComptimeIntRT, r: ComptimeIntRT): bigint[] | null {
+  const ls = l.values ?? [l.value]
+  const rs = r.values ?? [r.value]
+  if (ls.length * rs.length > 256) return null
+  const results = new Set<bigint>()
+  for (const a of ls) {
+    for (const b of rs) {
+      const v = exactly(op, a, b)
+      if (v === null) return null
+      results.add(v)
+    }
+  }
+  return [...results]
+}
+
+function exactly(op: string, a: bigint, b: bigint): bigint | null {
+  switch (op) {
+    case '+': return a + b
+    case '-': return a - b
+    case '*': return a * b
+    case '/': return b !== 0n ? a / b : null
+    case '%': return b !== 0n ? a % b : null
+    case '&': return a & b
+    case '|': return a | b
+    case '^': return a ^ b
+    case '<<': return b >= 0n && b <= 512n ? a << b : null
+    case '>>': return b >= 0n && b <= 512n ? a >> b : null
+    default: return null
+  }
+}
+
+// The steps of a constant that is the operand of - or ~: a computed one is
+// itself a step, as its own steps are. A literal is none: -128 is an i8.
+function operandSteps(operand: ComptimeIntRT): ComptimeIntRT[] | undefined {
+  return operand.steps ? [...operand.steps, constantValue(operand)] : undefined
+}
+
+// A constant made from one with several values has several too.
+function keepInexact(from: ComptimeIntRT, to: ComptimeIntRT, f: (v: bigint) => bigint): ComptimeIntRT {
+  return from.values ? { ...to, values: from.values.map(f) } : to
 }
 
 // Whether a type is a constant's, or a tuple's with one among its fields.

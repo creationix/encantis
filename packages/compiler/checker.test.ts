@@ -1053,9 +1053,9 @@ describe('globals', () => {
       global byte: i32 = 200:u8 + 100:u8
       global word: u64 = 0xFFFFFFFF:u32 + 1
       global under: u32 = (7:u32 - 9:u32) / 2
-      global count: u32 = 1:u32 << 40
-      global down: i32 = -16:i32 >> 34
-      global far: u128 = 5:u128 >> 130
+      global count: u32 = 1:u32 << 8
+      global down: i32 = -16:i32 >> 2
+      global far: u128 = 5:u128 >> 2
       global single: f64 = 0.1:f32 + 0.2:f32
       global big: i64 = 1 << 40
     `)
@@ -1070,10 +1070,9 @@ describe('globals', () => {
       { kind: 'int', value: 44n },
       { kind: 'int', value: 0n },
       { kind: 'int', value: 2147483647n },
-      // A shift uses the low bits of its count.
+      // A shift, of a wide integer too.
       { kind: 'int', value: 256n },
       { kind: 'int', value: -4n },
-      // A wide integer's too: 130 is 2 in the 128 bits of a u128.
       { kind: 'int', value: 1n },
       { kind: 'float', value: Math.fround(Math.fround(0.1) + Math.fround(0.2)) },
       { kind: 'int', value: 1099511627776n },
@@ -2145,35 +2144,36 @@ describe('operand types', () => {
     expect(index('x & (~0 & 7 | 16)')).toEqual(['index type u32#24 may exceed *[16]u8 bounds (max index 23 >= 16) — narrow the index range to fit'])
   })
 
-  test('a range from a shift takes the count as the shift does: modulo its width', () => {
+  test('a constant shift count is below the width of the type shifted', () => {
     const index = (type: string, size: number, expr: string) => errs(`data t = [0:u8; ${size}]\nfunc f(x: ${type}) -> u8 => t[${expr}]`)
-    const exceeds = (type: string, size: number, max: number) =>
-      [`index type ${type}#${max} may exceed *[${size}]u8 bounds (max index ${max - 1} >= ${size}) — narrow the index range to fit`]
-    // A 32-bit shift by 32 is a shift by 0, however the count is written.
-    expect(index('u32', 16, 'x >> 32')).toEqual(exceeds('u32', 16, 4294967296))
-    expect(index('u32', 16, 'x >> (16 + 16)')).toEqual(exceeds('u32', 16, 4294967296))
-    expect(index('u32', 16, 'x >> 33')).toEqual(exceeds('u32', 16, 2147483648))
-    expect(index('u32', 16, 'x >> 60')).toEqual([])
-    expect(index('u32', 1, '(x & 63) >> 34')).toEqual(exceeds('u32', 1, 16))
-    // A u8 or u16 is shifted as the i32 it's held in.
-    expect(index('u8', 1, 'x >> 8')).toEqual([])
-    expect(index('u8', 1, 'x >> 32')).toEqual(exceeds('u8', 1, 256))
-    expect(index('u16', 1, 'x >> 16')).toEqual([])
-    expect(index('u16', 1, 'x >> 32')).toEqual(exceeds('u16', 1, 65536))
+    const past = (count: number, type: string, width: number) => [`shift count ${count} is not below the width of ${type}, ${width} bits`]
+    // A count at or past the width is refused, however it is written, and says nothing more.
+    expect(index('u32', 16, 'x >> 32')).toEqual(past(32, 'u32', 32))
+    expect(index('u32', 16, 'x >> (16 + 16)')).toEqual(past(32, 'u32', 32))
+    expect(index('u32', 16, 'x >> 60')).toEqual(past(60, 'u32', 32))
+    expect(index('u32', 16, 'x >> 28')).toEqual([])
+    expect(index('u8', 1, 'x >> 8')).toEqual(past(8, 'u8', 8))
+    expect(index('u8', 2, 'x >> 7')).toEqual([])
+    expect(index('u16', 1, 'x >> 16')).toEqual(past(16, 'u16', 16))
+    expect(errs('func f(x: u32) -> u32 => x >>> 32')).toEqual(past(32, 'u32', 32))
     // A rotation keeps every bit: no range.
     const unproven = (size: number) => [`runtime index on *[${size}]u8 requires 'if let' or '??' (no optional type for u8)`]
     expect(index('u32', 16, 'x >>> 28')).toEqual(unproven(16))
     expect(index('u32', 16, 'x <<< 4')).toEqual(unproven(16))
-    expect(index('u8', 1, 'x >>> 8')).toEqual(unproven(1))
-    // 64 bits, and the wide integers, whose helpers take the count modulo their width.
+    // 64 bits, and the wide integers.
     const ranged = (type: string, range: number, count: number) => errs(`func f(x: ${type}) { let i: ${type}#${range} = x >> ${count} }`)
     expect(ranged('u64', 16, 60)).toEqual([])
-    expect(ranged('u64', 16, 124)).toEqual([])
-    expect(ranged('u64', 1, 64)).toEqual(['cannot assign u64 to u64#1'])
+    expect(ranged('u64', 16, 64)).toEqual(past(64, 'u64', 64))
     expect(ranged('u128', 16, 124)).toEqual([])
-    expect(ranged('u128', 16, 252)).toEqual([])
-    expect(ranged('u128', 1, 128)).toEqual(['cannot assign u128 to u128#1'])
-    expect(ranged('u256', 1, 256)).toEqual(['cannot assign u256 to u256#1'])
+    expect(ranged('u128', 1, 128)).toEqual(past(128, 'u128', 128))
+    expect(ranged('u256', 1, 256)).toEqual(past(256, 'u256', 256))
+    // Both constants: the type the shift is used as; x <<= too.
+    expect(errs(`func f() -> u32 => 60 >> 34`)).toEqual(past(34, 'u32', 32))
+    expect(errs(`func f() -> u64 => 60 >> 34`)).toEqual([])
+    expect(errs(`data t = mut [0:u8; 16]\nfunc f() { t[16 >> 32] = 1 }`)).toEqual(past(32, 'u32', 32))
+    expect(errs(`func f(x: u32) -> u32 {\n  let y = x\n  y <<= 33\n  return y\n}`)).toEqual(past(33, 'u32', 32))
+    // A count known only at run time is taken modulo the width.
+    expect(errs(`func f(x: u32, n: u32) -> u32 => x >> n`)).toEqual([])
   })
 
   test('a loop count is an integer of at most 32 bits', () => {
@@ -2209,21 +2209,6 @@ describe('operand types', () => {
     expect(body('x', 'i += 1\ni <<= 3', 'x: u32').filter((e) => e.includes('the result'))).toEqual([])
   })
 
-  test('a constant with a shift in it has the value the shift gives in its type', () => {
-    const index = (expr: string) => errs(`data t = mut [0:u8; 16]\nfunc f(x: u32) -> u8 => t[${expr}]`)
-    // 65535 >> 32 as a u32 is 65535, and 1 >> 32 is 1.
-    expect(index('x & (65535 >> 32)')).toEqual(['index type u32#65536 may exceed *[16]u8 bounds (max index 65535 >= 16) — narrow the index range to fit'])
-    expect(index('(x & 15) + (1 >> 32)')).toEqual(['index type u32#17 may exceed *[16]u8 bounds (max index 16 >= 16) — narrow the index range to fit'])
-    expect(index('x % (4096 >> 40)')).toEqual([])
-    expect(index('16 >> 32')).toEqual(['index 16 out of bounds for *[16]u8'])
-    expect(index('60 >> 34')).toEqual([])
-    expect(errs(`data t = mut [0:u8; 16]\nfunc f() -> ?*mut u8 => &t[16 >> 32]`)).toEqual(['index 16 out of bounds for *[16]u8'])
-    expect(errs(`data t = mut [0:u8; 16]\nfunc f() { t[0..(64 >> 32)] = 1 }`)).toEqual(['range 0..64 is out of bounds for *[16]u8'])
-    expect(errs(`data t = mut [0:u8; 16]\nfunc f() { memset(t, 1, 64 >> 32) }`)).toEqual(['memset length 64 exceeds buffer size 16 bytes'])
-    expect(errs(`data t = mut [0:u8; 1]\nfunc f(x: u32) { if x < (16 >> 32) { t[x] = 1 } }`))
-      .toEqual(['index type u32#16 may exceed *[1]u8 bounds (max index 15 >= 1) — narrow the index range to fit'])
-  })
-
   test('every step of a constant is exact and has to fit its type', () => {
     const index = (expr: string) => errs(`data t = mut [0:u8; 16]\nfunc f(x: u32) -> u8 => t[${expr}]`)
     const step = ['cannot assign int(0) to u32: one of its steps is int(-1)']
@@ -2245,6 +2230,18 @@ describe('operand types', () => {
       .toEqual(["runtime index on *[3]u32 requires 'if let' or '??' (no optional type for u32)"])
     // A signed type holds -1 as it is: -64 / 4 + 17 is 1.
     expect(errs(`data t = mut [0:u8; 16]\nfunc f(x: i32) -> i32 { let i: i32 = (0 - 64) / 4 + 17\n return i }`)).toEqual([])
+    // The default holds the steps of every branch, nested ones too: these are i64s.
+    const wide = ['cannot assign i64 to i32']
+    expect(errs(`func f(c: bool) -> i32 { let v = if c { 2147483647 } else { (2147483647 + 1) / 2 }\n return v }`)).toEqual(wide)
+    expect(errs(`func f(c: bool, d: bool) -> i32 { let v = if c { 1 } else { match d { true => 2, false => (2147483647 + 1) / 2 } }\n return v }`)).toEqual(wide)
+    // An operand of several values: each value of the whole is computed.
+    expect(errs(`func f(c: bool) -> i32 { let v = 1 + (if c { 2147483648 } else { 2147483649 })\n return v }`)).toEqual(wide)
+    expect(errs(`func f(c: bool) -> i32 { let v = 2147483647 + (if c { 0 } else { 1 })\n return v }`)).toEqual(wide)
+    expect(errs(`func f(c: bool) -> i32 => 2147483647 + (if c { 0 } else { 1 })`)).toEqual(['cannot assign int(2147483648) to i32'])
+    // A computed operand of - or ~ is a step itself; a literal is not (-128 is an i8).
+    expect(errs(`func f() -> i32 => -(-2147483648 / -1)`)).toEqual(['cannot assign int(-2147483648) to i32: one of its steps is int(2147483648)'])
+    expect(errs(`func f() -> u32 => ~(0 - 1)`)).toEqual(step)
+    expect(errs(`func f() -> i8 => -128`)).toEqual([])
   })
 
   test('a range bound or a length is the value its constant has in its type', () => {

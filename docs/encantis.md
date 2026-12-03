@@ -1233,7 +1233,7 @@ A value has a range when the compiler can see one:
 - the index of a counted loop, `for i in 6` (a `u32#6`), or `for i in n` with `n` a `def` or a value parameter ([5.2](#52-loops));
 - an operator with a constant `K` that has no type of its own: a literal, an untyped `def`, a value parameter, the `.len` of a `*[N]T`, or arithmetic on these (`x & (n - 1)`, `x % (2 * 4)`, `x >> (32 - 3)`), but not an `if` of constants. A constant with a type is no `K`: with `7:u32`, a typed `def m: u32 = 7` or `sizeof(T)` (a `u32`, [10.4](#104-sizes)), `x & m` and `x % sizeof(u64)` are plain `u32`s, though a comparison narrows with any of them (below):
   - `x + K`, with `x` ranged (`#N`), is `#(N + K)`, and `x * K` (K above 0) is `#((N - 1) * K + 1)`: a `u32#4 * 2` is a `u32#7`. The constant may stand on either side;
-  - for any unsigned `x`, ranged or not, `x & K` (either side) is `#(K + 1)`, `x % K` (K above 0, on the right) is `#K`, and `x >> K` keeps the bits that are left, in every unsigned type: a `u32 >> 29` is a `u32#8`, a `u32#256 >> 5` a `u32#8`, a `u8 >> 2` a `u8#64`. A constant with a type is such an `x` too: `12:u32 & 7` is a `u32#8`. The count is the one the shift takes ([4.2](#42-bitwise-operators)): `x >> 32` on a `u32` is `x`, with no range. When `x` has a smaller range of its own, it keeps that one;
+  - for any unsigned `x`, ranged or not, `x & K` (either side) is `#(K + 1)`, `x % K` (K above 0, on the right) is `#K`, and `x >> K` keeps the bits that are left, in every unsigned type: a `u32 >> 29` is a `u32#8`, a `u32#256 >> 5` a `u32#8`, a `u8 >> 2` a `u8#64`. A constant with a type is such an `x` too: `12:u32 & 7` is a `u32#8`. A constant count is below the width of `x`'s type ([4.2](#42-bitwise-operators)): `x >> 32` on a `u32` is an error. When `x` has a smaller range of its own, it keeps that one;
   - a `u8` or a `u16` is bounded by its width, so a `u8` indexes a `*[256]T` with no check. Its arithmetic wraps, and the `x + K` and `x * K` rules above are for an `x` with a range of its own, so with `b: u8`, `b + 1` and `b * 3` are plain `u8`s, bounded by the width, and index a `*[256]T` with no check too. On a ranged `u8` or `u16` whose N + K passes the width, the compiler gives a bound past it (`u8#200 + 100` is called a `u8#300`), which proves nothing for a `*[256]T` although the sum wraps into it (a known bug);
 - `min` and `max` when every operand is ranged, or a constant inside the widest of those ranges: the result has the widest range. With `i: u32#4`, `min(i, 2)` is a `u32#4`, but `min(i, 7)` a plain `u32` ([10.1](#101-numeric-builtins));
 - a comparison that narrows it (below);
@@ -3282,7 +3282,7 @@ test "a constant is computed in the type it is used as" {
 
 Each step of a constant expression is then computed in that type. What the compiler proves from a constant (an index in bounds, a range, the count of a loop) it proves from that value: as a `u32`, `~0 >> 28` is 15, and `for k in n / 4` with `def n = 8` counts to 2, so `k` is a `u32#2`.
 
-In a constant expression of integers alone, every step is computed exactly, on integers of unbounded size, and has to be a value of the type the expression meets: its own value, and each number computed on the way to it, its untyped literals and `def`s among them. So no step wraps: whatever the type, the constant is the number the expression says. A literal with `:T` is a value of `T`, not one of these: `200:u8 + 100` is a `u8` addition in which only `100` has to fit, and it wraps to 44 as `x + 100` would. Where a `u32` is wanted, `2 - 3`, `0 - 1`, `(0 - 1) + 1` and `(0 - 1) / 4` are all errors, since -1 is no `u32`, while `3 - 2` is 1. Where a `u8` is wanted, `100 - 200` and `300 - 100` are errors. The message prints the value, and where only a step is outside the type, that step too (`cannot assign int(0) to u32: one of its steps is int(-1)`). A `def` is its expression written in its place, and its steps count as well:
+In a constant expression of integers alone, every step is computed exactly, on integers of unbounded size, and has to be a value of the type the expression meets: its own value, and each number computed on the way to it, its untyped literals and `def`s among them. So no step wraps: whatever the type, the constant is the number the expression says. A literal with `:T` is a value of `T`, not one of these: `200:u8 + 100` is a `u8` addition in which only `100` has to fit, and it wraps to 44 as `x + 100` would. Where a `u32` is wanted, `2 - 3`, `0 - 1`, `(0 - 1) + 1` and `(0 - 1) / 4` are all errors, since -1 is no `u32`, while `3 - 2` is 1. Where a `u8` is wanted, `100 - 200` and `300 - 100` are errors. The message prints the value, and where only a step is outside the type, that step too (`cannot assign int(0) to u32: one of its steps is int(-1)`). A computed operand of `-` or `~` is a step too: as an `i8`, `-(100 + 28)` is refused for its step 128, while `-128` and `-(128)` are a negated literal, which is -128. A `def` is its expression written in its place, and its steps count as well:
 
 <!-- spec:begin compile -->
 
@@ -3329,9 +3329,28 @@ test "a constant is its exact value" {
 
 <!-- spec:end -->
 
-With nothing to type it, a constant expression takes the default that holds its value and every step: `5000000000 - 4999999999` is an `i64` subtraction.
+With nothing to type it, a constant expression takes the default that holds its value and every step: `5000000000 - 4999999999` is an `i64` subtraction. An `if` or a `match` of constants has the steps of each branch, and an operator with one as an operand is computed for each value it can have, each of which has to fit as a step does:
 
-A step's exact value is computed as on integers of unbounded size: `(0 - 1) >> 1` is -1 (a right shift of a negative number keeps its sign), `(0 - 1) << 4` is -16 and `3 << 31` is 6442450944, so all three are errors where a `u32` is wanted. A `~` makes a bit pattern ([4.2](#42-bitwise-operators)), and so does a bitwise operator or a shift with a bit-pattern operand (`~0 << 12`, `~3 | 1`, `~(~0 << 4)`). Where the number checked is a bit pattern, it fits an unsigned type when the number it is the complement of does, and is not refused for being negative: as a `u32`, `~0 << 12` is 0xFFFFF000, while `~0 << 40` is `cannot assign int(-1099511627776) to u32`. Arithmetic on a bit pattern gives a plain number again: as a `u32`, `~0 - 1` and `~0 * 2` are checked as -2 and are errors (write `~1` for 0xFFFFFFFE), while `~0 + 1` is 0, and accepted, its step `~0` being a bit pattern.
+<!-- spec:begin compile -->
+
+```ents
+func f(c: bool) -> i32 {
+  let v = if c { 1 } else { (2147483647 + 1) / 2 }    // an i64: a step is 2147483648
+  return v
+}
+func g(c: bool) -> i32 => 2147483647 + (if c { 0 } else { 1 })
+func h() -> i32 => -(-2147483648 / -1)                // the quotient is a step
+```
+
+```errors
+cannot assign i64 to i32
+cannot assign int(2147483648) to i32
+cannot assign int(-2147483648) to i32: one of its steps is int(2147483648)
+```
+
+<!-- spec:end -->
+
+A step's exact value is computed as on integers of unbounded size: `(0 - 1) >> 1` is -1 (a right shift of a negative number keeps its sign), `(0 - 1) << 4` is -16 and `3 << 31` is 6442450944, so all three are errors where a `u32` is wanted. A shift's constant count has to be below the width of the type it is used as ([4.2](#42-bitwise-operators)): as a `u32`, `16 >> 32` is refused, not 0 nor the 16 a wasm shift by 32 would give. A `~` makes a bit pattern ([4.2](#42-bitwise-operators)), and so does a bitwise operator or a shift with a bit-pattern operand (`~0 << 12`, `~3 | 1`, `~(~0 << 4)`). Where the number checked is a bit pattern, it fits an unsigned type when the number it is the complement of does, and is not refused for being negative: as a `u32`, `~0 << 12` is 0xFFFFF000, while `~0 << 40` is `cannot assign int(-1099511627776) to u32`. Arithmetic on a bit pattern gives a plain number again: as a `u32`, `~0 - 1` and `~0 * 2` are checked as -2 and are errors (write `~1` for 0xFFFFFFFE), while `~0 + 1` is 0, and accepted, its step `~0` being a bit pattern.
 
 <!-- spec:begin compile -->
 
@@ -6588,22 +6607,48 @@ mismatched operands for '+': i32 and u32 (cast one side explicitly)
 
 `~` of a constant is a bit pattern in the type it's used as, so it fits an unsigned type that holds its operand: `~7` is `0xfffffff8` as a `u32`. As a signed type it is the number with those bits: `~0` is -1 as an `i8`, `~7` is -8 as an `i32`, and `let m = ~0` is the `i32` -1. A negative constant doesn't fit an unsigned type: `x & -8` needs a signed `x` (`cannot assign int(-8) to u32`).
 
-The count of a shift or rotate can be any integer type: it doesn't have to match the value, and only its low bits are used: the count modulo the width the value is shifted in, which is 32 bits for a value of 32 bits or fewer and the value's own width otherwise. So `x << 32` on a `u32` is `x`, and on a `u8` too, while `x << 8` on a `u8` is 0. Which type a shift is done in, and the type of its result:
+The count of a shift or rotate can be any integer type: it doesn't have to match the value, and only its low bits are used: the count modulo the width the value is shifted in, which is 32 bits for a value of 32 bits or fewer and the value's own width otherwise. So with a count `n: u32` of 32, `x << n` on a `u32` is `x`, and on a `u8` too, while with an `n` of 8 it is 0 on a `u8`. A constant count is different: it has to be below the width of the type shifted, as below. Which type a shift is done in, and the type of its result:
 
 | Value | Count | The shift is done in | Result |
 |-------|-------|----------------------|--------|
-| any integer | a constant | the value's type; the count has to be a value of it | the value's type |
+| any integer | a constant | the value's type; the count has to be a value of it, below its width | the value's type |
 | `u8`, `i8`, `u16`, `i16` | typed, no wider than the value | 32 bits, by the count modulo 32, then cut to the value's width | the value's type |
 | 32 bits or wider | typed, no wider than the value | the value's width, by the count modulo it | the value's type |
 | any integer | typed, wider than the value | the count's width with the value's signedness, the value widened first | that type |
 | a constant | typed | the count's type, without its range | the count's type |
-| a constant | a constant | exactly | the type the shift is used as |
+| a constant | a constant | exactly, by a count below the width of the type it is used as | the type the shift is used as |
 
 So on a `u8`, `x << n` with `n: u32` is a `u32` (returned as a `u8` it is `cannot assign u32 to u8`), and `1 << n` with `n: u8` is a `u8`, also in `let w: u32 = 1 << n`. `x <<= n` always keeps `x`'s type ([4.5](#45-assignment-and-compound-assignment)). The paragraphs below give the details.
 
 The result has the value's type, unless the count's type is wider. Then the shift is done in the integer type of the count's width and the value's signedness, the value widening to it first (sign-extended if it is signed), and that type is the result's. So with a `u8` value, a `u32` or an `i32` count gives a `u32`, and a `u64` or an `i64` count a `u64`; with an `i8` value, a `u32` count gives an `i32` (`i32.shr_s`), and a `u64` count an `i64`.
 
-A constant count takes the value's type and has to be a value of it: `x << 8` on a `u8` is a shift by the `u8` 8, and `x << 256` is `cannot assign int(256) to u8`. A negative count is taken by its low bits like any other, so `x << -3` on an `i32` is `x << 29`, and so is a negative count of a constant: `1 << -3` is 536870912 as an `i32`, its type where nothing gives one, and 2^61 as an `i64`. Otherwise two constants shift exactly, as other operators on constants do: `1 << 40` is 1099511627776, an `i64` where nothing gives it a type, and `1 << 33` is no `u32`. A shift whose exact value no `i64` holds, `1 << 64` with nothing to type it, should be refused as `18446744073709551616` is; the compiler takes it as an `i64` and gives 1 (a known bug).
+A constant count takes the value's type and has to be a value of it, below the width of that type, for every shift and rotation, `x <<= 40` too: on a `u32`, `x >> 31` is a shift by the `u32` 31, while `x >> 32` is `shift count 32 is not below the width of u32, 32 bits`, and on a `u8`, `x << 8` is refused as well (`x << 256` is `cannot assign int(256) to u8`). A count of a run-time value is taken modulo the width, as above; a constant one is never. A negative count is taken by its low bits like any other, so `x << -3` on an `i32` is `x << 29`, and so is a negative count of a constant: `1 << -3` is 536870912 as an `i32`, its type where nothing gives one, and 2^61 as an `i64`. Otherwise two constants shift exactly, as other operators on constants do ([Comptime Literal Promotion](#comptime-literal-promotion)), by a count below the width of the type the shift is used as: `1 << 40` is 1099511627776, an `i64` where nothing gives it a type, `1 << 33` is no `u32`, and `60 >> 34` is refused as a `u32` and is 0 as a `u64`. A shift whose exact value no `i64` holds, `1 << 64` with nothing to type it, has no default and is refused as `18446744073709551616` is.
+
+<!-- spec:begin compile -->
+
+```ents
+func top(x: u32) -> u32 => x >> 31             // OK: 31 is below 32
+func wide() -> u64 => 60 >> 34                 // OK: 0, below 64
+func past(x: u32) -> u32 => x >> 32
+func byte(x: u8) -> u8 => x << 8
+func spin(x: u32) -> u32 => x <<< 32
+func both() -> u32 => 60 >> 34
+func stored(x: u32) -> u32 {
+  let y = x
+  y <<= 33
+  return y
+}
+```
+
+```errors
+shift count 32 is not below the width of u32, 32 bits
+shift count 8 is not below the width of u8, 8 bits
+shift count 32 is not below the width of u32, 32 bits
+shift count 34 is not below the width of u32, 32 bits
+shift count 33 is not below the width of u32, 32 bits
+```
+
+<!-- spec:end -->
 
 A constant value shifted by a count that has a type takes the count's type, without its range, whatever the shift is used as: an exception to the rule that a constant takes the type it is used as ([Comptime Literal Promotion](#comptime-literal-promotion)). `1 << n` with a `u8` count is a `u8` shift also in `let x: u32 = 1 << n`, and with a `u32` count it is a 32-bit shift also beside a `u64`: `x | 1 << i`, with `x` a `u64` and `i` a `u32`, sets bit `i % 32`, not bit `i`. Give the value the result's type: `1:u32 << n`, `x | 1:u64 << i`.
 

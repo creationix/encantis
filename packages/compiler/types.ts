@@ -140,6 +140,9 @@ export interface ComptimeIntRT {
   // (2 - 3 has the steps 2 and 3). Each has to be a value of the type the
   // expression meets, as the value does (2.10).
   steps?: ComptimeIntRT[]
+  // The values an if or a match of constants can have, or an operator
+  // expression with one among its operands: `value` stands in for them.
+  values?: bigint[]
 }
 
 // Compile-time float - can coerce to f32 or f64
