@@ -111,7 +111,7 @@
   <div><b>1.6×</b><span>faster than the MoonBit WebAssembly it replaced</span></div>
   <div><b>11×</b><span>faster than the game's original JavaScript</span></div>
   <div><b>26%</b><span>smaller download than MoonBit's, compressed</span></div>
-  <div><b>−36.6k</b><span>lines of code: 49,055 removed, 12,488 added</span></div>
+  <div><b>−36.6k</b><span>lines in the repository: 49,057 removed, 12,494 added</span></div>
 </div>
 
 <article class="story">
@@ -186,7 +186,9 @@
 
 <h2>Less code</h2>
 
-<p>The change that replaced MoonBit adds 12,488 lines and removes 49,055: the MoonBit sources, both of its builds, the JavaScript fallback, and the tooling that kept three generators in step. What's left is one generator, written once, in 27 Encantis modules.</p>
+<p>The change that replaced MoonBit adds 12,494 lines and removes 49,057. Most of what it removes is built output: MoonBit's two builds were committed as 34,552 lines of generated JavaScript, plus their WebAssembly. Encantis's build is one binary, <code>core.wasm</code>.</p>
+
+<p>The source is about the same size on both sides: 10,923 lines of MoonBit and its glue, scripts and tests out, 11,031 lines of Encantis in 27 modules in. The JavaScript around the generator is now 72 lines. And the browser no longer loads the original JavaScript generator as a fallback; it stays in the repository, for Node only.</p>
 
 <h2>What the game gave the language</h2>
 
@@ -213,7 +215,7 @@
   <h2>Play it, or write your own</h2>
   <p class="muted">Monkey Fist is free to play in your browser. Encantis is free to use, under MIT or Apache-2.0.</p>
   <div class="actions">
-    <a class="button primary" href="https://monkey-fist.revision.site/">Play Monkey Fist</a>
+    <a class="button primary" href="https://monkey-fist.revision.site/web/">Play Monkey Fist</a>
     <a class="button" href="/learn/">Learn Encantis</a>
     <a class="button" href="https://revision.studio">Try revision</a>
   </div>
