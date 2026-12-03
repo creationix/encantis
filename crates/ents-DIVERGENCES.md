@@ -13,6 +13,10 @@ Each place where the new compiler (`ents-*`, [ents-README.md](ents-README.md)) d
 - **Syntax errors** say what the recursive-descent parser expected and found (`Expected "}" to close the block, found the end of the file`), where Ohm lists every token it could have taken. The token expected is quoted as Ohm quotes it (`"=>"`), and the messages the reference words (3.4, "There is no lambda": `there are no lambdas`, `a function is not a value`, `a function is declared with func`, `export is written at module level`, and the body left open, `Expected "}": the body that starts at line L does not end before this declaration`) are those words, at the places the reference gives. An assignment where an expression goes on (`for i in n => t += i`) is reported at its `=`, where Ohm stops. Design, question 2.
 - **What the skeleton does not have yet** is `... is not supported by the new compiler yet`, where the port compiles it: types other than numbers and bools, pointers, slices, data, arrays, structs, tuples within tuples, enums, `match`, imports, generics, builtins (`the builtin 'max' is not supported ...`), functions that share a name, functions of a test that use the test's variables, `for`, `defer`, `if let`, `??`, integers wider than 64 bits. Each goes away in the milestone that reaches it (design, section 12).
 
+## The language as decided after the reference
+
+- **Names take no hyphen** (the owner's decision, design 4.4): `n-1` is `n - 1`. Until the reference is rewritten for it, its blocks that name things with hyphens (`max-size`, `prime32-1`, `all-but-low`) fail here, and the port still reads them as names.
+
 ## Known bugs fixed
 
 None yet: the skeleton reaches none of the reference's known bugs. Each one fixed is listed here with the owner's answer from [ents-QUESTIONS.md](ents-QUESTIONS.md).

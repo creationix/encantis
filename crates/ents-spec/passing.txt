@@ -1,7 +1,6 @@
 # The spec's cases the new compiler passes (crates/ents-spec/tests/passing.rs).
 # Written by UPDATE_PASSING=1 cargo test -p ents-spec --test passing
 docs/encantis.md 01edce8f49580efe	docs/encantis.md:3241 Module: func d() -> u32 => (0 - 1) / 4   // checked as 4, computed as a u32
-docs/encantis.md 0274d31a4a82c06a	docs/encantis.md:6158 Module: def prime32-1 = 2654435761:u32
 docs/encantis.md 095d56a245f0e899	docs/encantis.md:575 Module: func f(n: i32) -> bool {
 docs/encantis.md 098151b6aad0a6fb	docs/encantis.md:5269 Module: global count: u32 = 0
 docs/encantis.md 0f7f741164a3b65f	docs/encantis.md:12529 Module: test "todo" {}
@@ -44,7 +43,6 @@ docs/encantis.md 97cbc3134fd7d207	docs/encantis.md:509 Module: func half(x: f64)
 docs/encantis.md 9b4e024ebf44d73e	docs/encantis.md:1011 Module: func f() -> u32 {
 docs/encantis.md 9f683e334cb21285	docs/encantis.md:12303 Module: def wide = 3
 docs/encantis.md 9ff73adc17efb86f	docs/encantis.md:6061 Module: func f(xs: []u32, n: u32) -> u32 => xs.count(func(x: u32) -> bool => x > n)
-docs/encantis.md a268556b2546a7cd	docs/encantis.md:207 Module: def max-size = 1024:u32
 docs/encantis.md a3997f72a692927d	docs/encantis.md:6403 Module: func align(n: u32) -> u32 => (n + 7) & ~7      // round up to a multiple of 8
 docs/encantis.md a5c4bbdf7124e065	docs/encantis.md:3227 Module: def page = 64 * 1024
 docs/encantis.md aa15d058afd5028b	docs/encantis.md:6069 Module: func f(n: u32) -> u32 {
@@ -53,7 +51,6 @@ docs/encantis.md b4bc5cc33928c090	docs/encantis.md:4659 Module: func maybe(c: bo
 docs/encantis.md b56221da208e6952	docs/encantis.md:6533 Module: func flag(b: bool) -> bool => -b
 docs/encantis.md b7eceac6a193e7cf	docs/encantis.md:3159 Module: func a() -> f32 => 1.0 + 42          // OK: 42 is an f32 exactly
 docs/encantis.md c064eab39e361c3e	docs/encantis.md:6348 Module: func mixed(a: i32, b: u32) -> i32 => a + b
-docs/encantis.md c2d0bb83093770d4	docs/encantis.md:3257 Module: func high() -> u32 => ~0 << 12          // a bit pattern: 0xFFFFF000
 docs/encantis.md c7d65f29b96b570b	docs/encantis.md:2993 Module: func triple(a: u8) -> u16 => a * 3             // a u8 product, then widened
 docs/encantis.md ca3a1c56a0db43a0	docs/encantis.md:6034 Module: func f(xs: []u32, n: u32) -> u32 => xs.count(|x| x > n)
 docs/encantis.md caf6dfc8f46f0c5c	docs/encantis.md:3320 Module: func f() -> f32 {

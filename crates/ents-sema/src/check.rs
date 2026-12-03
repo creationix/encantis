@@ -777,9 +777,6 @@ impl<'a> Checker<'a> {
             self.error(Site::Expr(e), format!("the builtin '{name}' is not supported by the new compiler yet"));
         } else if ents_syntax::kind::is_primitive_type_name(name) {
             self.error(Site::Expr(e), format!("'{name}' is a type; a type can only be passed for a comptime parameter"));
-        } else if name.contains('-') && !name.starts_with('-') {
-            let spaced = name.replace('-', " - ");
-            self.error(Site::Expr(e), format!("unknown identifier '{name}': a hyphen joins a name; for subtraction write {spaced}"));
         } else {
             self.error(Site::Expr(e), format!("unknown identifier '{name}'"));
         }

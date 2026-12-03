@@ -23,10 +23,11 @@ pub struct Lexed {
     pub errors: Vec<LexError>,
 }
 
-/// Whether a character goes on a name: a letter, a digit, `_` or `-`.
-/// Letters other than ASCII ones are taken (issue #45).
+/// Whether a character goes on a name: a letter, a digit or `_`. A hyphen
+/// does not: names no longer take one (the owner's decision, after #293),
+/// so `n-1` is `n - 1`. Letters other than ASCII ones are taken (issue #45).
 pub fn is_ident_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '-' || (!c.is_ascii() && c.is_alphanumeric())
+    c.is_ascii_alphanumeric() || c == '_' || (!c.is_ascii() && c.is_alphanumeric())
 }
 
 pub fn lex(text: &str) -> Lexed {
@@ -442,9 +443,10 @@ mod tests {
     }
 
     #[test]
-    fn names_take_hyphens_and_keywords_are_whole_words() {
-        assert_eq!(kinds("n-1 letter let"), [IDENT, IDENT, LET_KW]);
+    fn a_hyphen_ends_a_name_and_keywords_are_whole_words() {
+        assert_eq!(kinds("n-1 letter let"), [IDENT, MINUS, INT_NUMBER, IDENT, LET_KW]);
         assert_eq!(kinds("n - 1"), [IDENT, MINUS, INT_NUMBER]);
+        assert_eq!(kinds("max-wisps"), [IDENT, MINUS, IDENT]);
         assert_eq!(kinds("Point _ x\"ff\" b\"aA==\""), [TYPE_IDENT, UNDERSCORE, HEX_STRING, BASE64_STRING]);
     }
 

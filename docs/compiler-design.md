@@ -42,7 +42,7 @@ Inside a crate, modules are named after what the language has, so a feature is f
 
 ### 4.1 Lexer
 
-A hand-written lexer over bytes gives tokens with their kind and length, trivia included (whitespace, comments, a shebang). It never fails: what it cannot read is an `ERROR` token, and the parser reports it once. Keywords are recognized as whole words (`letter` is a name), `-` inside a name is part of it (`n-1`), and `test`, `assert` and `host` are names that the parser treats as keywords only where the grammar says. Number literals keep their text; their value is computed by `ents_sema::konst` (exactly, see 5.4).
+A hand-written lexer over bytes gives tokens with their kind and length, trivia included (whitespace, comments, a shebang). It never fails: what it cannot read is an `ERROR` token, and the parser reports it once. Keywords are recognized as whole words (`letter` is a name), a name is letters, digits and `_` (no hyphen: `n-1` is `n - 1`, 4.4), and `test`, `assert` and `host` are names that the parser treats as keywords only where the grammar says. Number literals keep their text; their value is computed by `ents_sema::konst` (exactly, see 5.4).
 
 ### 4.2 Parser
 
@@ -70,6 +70,8 @@ The grammar is close to LL(1) and a hand-written parser takes it as it is; the p
 2. **`^T` is a syntax error.** It parses and stops the compiler with an internal error; it is not a type of the language.
 3. **`mut` after the brackets of a fixed array (`[N]mut T`, `[!]mut T`) is a syntax error** that says to write `*mut [N]T`: today it is dropped without a word, so a reader believes the array writable through a pointer that is not.
 4. **A test without a name (`test { ... }`) and statements beside nested tests are errors**, since they parse and never run (reference 12.3); a check that is written and never runs reads as a check that passes.
+
+Decided by the owner: **names take no hyphen.** `n-1` is `n - 1`, as in most languages, and a `-` is always an operator or the sign of a literal. In the new compiler this is one character of the lexer and one hint fewer; what goes with it elsewhere is the reference's rules for a hyphen in a name, a member (`p.u32-1`), a length (`[n-1]T`) and a bound, the checker's hints that guess a subtraction was meant, and the editor's matching of names with hyphens and runs of them (`x--n`).
 
 The type and the expression grammars meet in a call's arguments (`max(u32, a, b)`, `head([]u8, xs)`). The parser parses an argument as an expression whose grammar also takes the type-only forms (`*T`, `[]T`, `?T`, `[N]T`, `u8#n`, `A -> B`), and the checker reads it as a type where the parameter is a type parameter and refuses it elsewhere (`a type is not a value`). That is no change to the language: it is how the parser avoids backtracking.
 
