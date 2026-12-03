@@ -1,9 +1,9 @@
 // SHA-512 (FIPS 180-4): the 64-byte (512-bit) hash of a message.
-// sha512-with-iv takes the initial hash value, so the variants that differ
+// sha512_with_iv takes the initial hash value, so the variants that differ
 // from SHA-512 only in it and in a shorter output (SHA-384, SHA-512/224,
-// SHA-512/256) use it too: sha512-256.ents beside this file.
+// SHA-512/256) use it too: sha512_256.ents beside this file.
 
-def block-size = 128
+def block_size = 128
 
 // The first 64 bits of the fractional parts of the square roots of the first 8 primes
 data iv = [
@@ -39,25 +39,25 @@ data k = [
 
 data state = mut [0:u64; 8]
 data w = mut [0:u64; 80]
-data pad-block = mut [0:u8; block-size]
+data pad_block = mut [0:u8; block_size]
 
 // The functions of FIPS 180-4 4.1.3
-func ch(x: u64, y: u64, z: u64) -> u64 => (x & y) ^ (~x & z)
-func maj(x: u64, y: u64, z: u64) -> u64 => (x & y) ^ (x & z) ^ (y & z)
-func big-sigma0(x: u64) -> u64 => (x >>> 28) ^ (x >>> 34) ^ (x >>> 39)
-func big-sigma1(x: u64) -> u64 => (x >>> 14) ^ (x >>> 18) ^ (x >>> 41)
-func small-sigma0(x: u64) -> u64 => (x >>> 1) ^ (x >>> 8) ^ (x >> 7)
-func small-sigma1(x: u64) -> u64 => (x >>> 19) ^ (x >>> 61) ^ (x >> 6)
+func ch(x:u64, y:u64, z:u64) -> u64 => (x & y) ^ (~x & z)
+func maj(x:u64, y:u64, z:u64) -> u64 => (x & y) ^ (x & z) ^ (y & z)
+func big_sigma0(x:u64) -> u64 => (x >>> 28) ^ (x >>> 34) ^ (x >>> 39)
+func big_sigma1(x:u64) -> u64 => (x >>> 14) ^ (x >>> 18) ^ (x >>> 41)
+func small_sigma0(x:u64) -> u64 => (x >>> 1) ^ (x >>> 8) ^ (x >> 7)
+func small_sigma1(x:u64) -> u64 => (x >>> 19) ^ (x >>> 61) ^ (x >> 6)
 
 // The big-endian u64 at ptr + offset
-func load-be64(ptr: [*]u8, offset: u32) -> u64 {
+func load_be64(ptr:[*]u8, offset:u32) -> u64 {
   let p = ptr + offset
   return (p[0]:u64 << 56) | (p[1]:u64 << 48) | (p[2]:u64 << 40) | (p[3]:u64 << 32)
     | (p[4]:u64 << 24) | (p[5]:u64 << 16) | (p[6]:u64 << 8) | p[7]
 }
 
 // Stores value big-endian at ptr + offset
-func store-be64(ptr: [*]mut u8, offset: u32, value: u64) {
+func store_be64(ptr:[*]mut u8, offset:u32, value:u64) {
   let p = ptr + offset
   p[0] = (value >> 56) as u8
   p[1] = (value >> 48) as u8
@@ -70,13 +70,13 @@ func store-be64(ptr: [*]mut u8, offset: u32, value: u64) {
 }
 
 // Mixes one block of the message into the state
-func compress(block: *[block-size]u8) {
+func compress(block:*[block_size]u8) {
   for i in 16 {
-    w[i] = load-be64(block.ptr, i * 8)
+    w[i] = load_be64(block.ptr, i * 8)
   }
   // w[t] for t from 16 to 79, from the words 16, 15, 7 and 2 before it
   for i in 64 {
-    w[i + 16] = small-sigma1(w[i + 14]) + w[i + 9] + small-sigma0(w[i + 1]) + w[i]
+    w[i + 16] = small_sigma1(w[i + 14]) + w[i + 9] + small_sigma0(w[i + 1]) + w[i]
   }
 
   let a = state[0]
@@ -89,8 +89,8 @@ func compress(block: *[block-size]u8) {
   let h = state[7]
 
   for t in k.len {
-    let t1 = h + big-sigma1(e) + ch(e, f, g) + k[t] + w[t]
-    let t2 = big-sigma0(a) + maj(a, b, c)
+    let t1 = h + big_sigma1(e) + ch(e, f, g) + k[t] + w[t]
+    let t2 = big_sigma0(a) + maj(a, b, c)
     set a, b, c, d, e, f, g, h = (t1 + t2, a, b, c, d + t1, e, f, g)
   }
 
@@ -104,40 +104,40 @@ func compress(block: *[block-size]u8) {
   state[7] += h
 }
 
-// Hashes input from the initial hash value hash-iv, and writes the whole
+// Hashes input from the initial hash value hash_iv, and writes the whole
 // 64-byte state to output
-export func sha512-with-iv(hash-iv: *[8]u64, input: []u8, output: *mut [64]u8) {
-  state[..] = hash-iv
+export func sha512_with_iv(hash_iv:*[8]u64, input:[]u8, output:*mut [64]u8) {
+  state[..] = hash_iv
 
   let ptr = input.ptr
-  for i in input.len / block-size {
-    compress(ptr as *[block-size]u8)
-    ptr += block-size
+  for i in input.len / block_size {
+    compress(ptr as *[block_size]u8)
+    ptr += block_size
   }
 
   // Padding: the bytes after the last whole block, the byte 0x80, zeros, and
   // the message's length in bits in the last 16 bytes of a block. When the
   // length does not fit after the 0x80, it takes a block of its own. A
   // slice's length in bits fits 64 bits, so the first 8 of those bytes stay 0.
-  let rest = input.len % block-size
-  pad-block[..] = 0
-  memcpy(pad-block, ptr, rest) // rest is less than block-size, so it fits
-  pad-block[rest] = 0x80
-  if rest >= block-size - 16 {
-    compress(pad-block)
-    pad-block[..] = 0
+  let rest = input.len % block_size
+  pad_block[..] = 0
+  memcpy(pad_block, ptr, rest) // rest is less than block_size, so it fits
+  pad_block[rest] = 0x80
+  if rest >= block_size - 16 {
+    compress(pad_block)
+    pad_block[..] = 0
   }
-  store-be64(pad-block, block-size - 8, input.len:u64 * 8)
-  compress(pad-block)
+  store_be64(pad_block, block_size - 8, input.len:u64 * 8)
+  compress(pad_block)
 
   for i in state.len {
-    store-be64(output, i * 8, state[i])
+    store_be64(output, i * 8, state[i])
   }
 }
 
 // Writes the SHA-512 hash of input to output
-export func sha512(input: []u8, output: *mut [64]u8) {
-  sha512-with-iv(iv, input, output)
+export func sha512(input:[]u8, output:*mut [64]u8) {
+  sha512_with_iv(iv, input, output)
 }
 
 test "sha512" {
@@ -145,35 +145,35 @@ test "sha512" {
   // bytes, little-endian.
   data out = mut [0:u8; 64]
 
-  data expected-abc = x"ddaf35a193617aba cc417349ae204131 12e6fa4e89a97ea2 0a9eeee64b55d39a 2192992a274fc1a8 36ba3c23a3feebbd 454d4423643ce80e 2a9ac94fa54ca49f"
+  data expected_abc = x"ddaf35a193617aba cc417349ae204131 12e6fa4e89a97ea2 0a9eeee64b55d39a 2192992a274fc1a8 36ba3c23a3feebbd 454d4423643ce80e 2a9ac94fa54ca49f"
 
   test "abc hashes to its known digest" {
     sha512("abc", out)
-    assert out.u512[0] == expected-abc.u512[0]
+    assert out.u512[0] == expected_abc.u512[0]
   }
 
-  data expected-empty = x"cf83e1357eefb8bd f1542850d66d8007 d620e4050b5715dc 83f4a921d36ce9ce 47d0d13c5d85f2b0 ff8318d2877eec2f 63b931bd47417a81 a538327af927da3e"
+  data expected_empty = x"cf83e1357eefb8bd f1542850d66d8007 d620e4050b5715dc 83f4a921d36ce9ce 47d0d13c5d85f2b0 ff8318d2877eec2f 63b931bd47417a81 a538327af927da3e"
 
   test "the empty message hashes to its known digest" {
     sha512("", out)
-    assert out.u512[0] == expected-empty.u512[0]
+    assert out.u512[0] == expected_empty.u512[0]
   }
 
-  data expected-448 = x"204a8fc6dda82f0a 0ced7beb8e08a416 57c16ef468b228a8 279be331a703c335 96fd15c13b1b07f9 aa1d3bea57789ca0 31ad85c7a71dd703 54ec631238ca3445"
+  data expected_448 = x"204a8fc6dda82f0a 0ced7beb8e08a416 57c16ef468b228a8 279be331a703c335 96fd15c13b1b07f9 aa1d3bea57789ca0 31ad85c7a71dd703 54ec631238ca3445"
 
   test "a 448-bit message hashes to its known digest" {
     sha512("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", out)
-    assert out.u512[0] == expected-448.u512[0]
+    assert out.u512[0] == expected_448.u512[0]
   }
 
   // 112 bytes: the length no longer fits the block, so it takes a second one
-  data expected-896 = x"8e959b75dae313da 8cf4f72814fc143f 8f7779c6eb9f7fa1 7299aeadb6889018 501d289e4900f7e4 331b99dec4b5433a c7d329eeb6dd2654 5e96e55b874be909"
+  data expected_896 = x"8e959b75dae313da 8cf4f72814fc143f 8f7779c6eb9f7fa1 7299aeadb6889018 501d289e4900f7e4 331b99dec4b5433a c7d329eeb6dd2654 5e96e55b874be909"
 
   test "an 896-bit message hashes to its known digest" {
     sha512(
       "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu",
       out
     )
-    assert out.u512[0] == expected-896.u512[0]
+    assert out.u512[0] == expected_896.u512[0]
   }
 }

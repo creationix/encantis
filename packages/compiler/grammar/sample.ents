@@ -9,23 +9,23 @@
 // ============================================================================
 
 type Point = (x:f64, y:f64)       // structural alias
-type @UniquePoint = (x:f64, y:f64) // unique type (@ in name)
+type @ UniquePoint = (x:f64, y:f64) // unique type (@ in name)
 
 // ============================================================================
 // Imports
 // ============================================================================
 
 // Normal function import
-import "math" "cos" func cos (x:f64):f64
+import "math" "cos" func cos(x:f64):f64
 
 // Grouped function imports
 import "fs" (
-  "read-file" func read-file (path:str):*[u8]
-  "write-file" func write-file (path:str, content:*[u8]):void
+  "read-file" func read_file(path:str):*[u8]
+  "write-file" func write_file(path:str, content:*[u8]):void
 )
 
 // Global variable import
-import "config" "max-connections" global max-connections:u32
+import "config" "max-connections" global max_connections:u32
 
 // Memory import
 import "memory" "main-mem" memory 1
@@ -40,7 +40,7 @@ export "main" func ():i32 {
 }
 
 // Export function with inner-name
-export "answer" func get-answer ():i32 {
+export "answer" func get_answer():i32 {
   return 42
 }
 
@@ -55,9 +55,8 @@ export "data-mem" memory 2
 // ============================================================================
 
 // Inline function example
-inline func clamp (value:i32, min:i32, max:i32):i32 {
+inline func clamp(value:i32, min:i32, max:i32):i32 {
   if (value < min) => min
   elif (value > max) => max
   else => value
 }
-

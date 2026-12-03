@@ -7,7 +7,7 @@ data greeting = "Hello World"
 test "measure data pack" {
   assert greeting == 8
   assert sizeof data == 8 + greeting.len
-  let mem: [*]u8 = 8
+  let mem:[*]u8 = 8
   for i in greeting.len {
     assert greeting[i] == mem[i]
   }

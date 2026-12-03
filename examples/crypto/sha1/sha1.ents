@@ -1,7 +1,7 @@
 // SHA-1 (FIPS 180-4): the 20-byte (160-bit) hash of a message. SHA-1 no
 // longer resists collisions: use it only where a format asks for it.
 
-def block-size = 64
+def block_size = 64
 
 // The initial hash value (FIPS 180-4 5.3.1)
 data iv = [
@@ -10,16 +10,16 @@ data iv = [
 
 data state = mut [0:u32; 5]
 data w = mut [0:u32; 80]
-data pad-block = mut [0:u8; block-size]
+data pad_block = mut [0:u8; block_size]
 
 // The big-endian u32 at ptr + offset
-func load-be32(ptr: [*]u8, offset: u32) -> u32 {
+func load_be32(ptr:[*]u8, offset:u32) -> u32 {
   let p = ptr + offset
   return (p[0]:u32 << 24) | (p[1]:u32 << 16) | (p[2]:u32 << 8) | p[3]
 }
 
 // Stores value big-endian at ptr + offset
-func store-be32(ptr: [*]mut u8, offset: u32, value: u32) {
+func store_be32(ptr:[*]mut u8, offset:u32, value:u32) {
   let p = ptr + offset
   p[0] = (value >> 24) as u8
   p[1] = (value >> 16) as u8
@@ -28,9 +28,9 @@ func store-be32(ptr: [*]mut u8, offset: u32, value: u32) {
 }
 
 // Mixes one block of the message into the state
-func compress(block: *[block-size]u8) {
+func compress(block:*[block_size]u8) {
   for i in 16 {
-    w[i] = load-be32(block.ptr, i * 4)
+    w[i] = load_be32(block.ptr, i * 4)
   }
   // w[t] for t from 16 to 79, from the words 16, 14, 8 and 3 before it
   for i in 64 {
@@ -44,7 +44,7 @@ func compress(block: *[block-size]u8) {
   let e = state[4]
 
   for t in w.len {
-    let (f, k): (u32, u32) = if t < 20 {
+    let (f, k):(u32, u32) = if t < 20 {
       ((b & c) | (~b & d), 0x5A827999)
     } elif t < 40 {
       (b ^ c ^ d, 0x6ED9EBA1)
@@ -64,33 +64,33 @@ func compress(block: *[block-size]u8) {
 }
 
 // Writes the SHA-1 hash of input to output
-export func sha1(input: []u8, output: *mut [20]u8) {
+export func sha1(input:[]u8, output:*mut [20]u8) {
   state[..] = iv
 
   let ptr = input.ptr
-  for i in input.len / block-size {
-    compress(ptr as *[block-size]u8)
-    ptr += block-size
+  for i in input.len / block_size {
+    compress(ptr as *[block_size]u8)
+    ptr += block_size
   }
 
   // Padding: the bytes after the last whole block, the byte 0x80, zeros, and
   // the message's length in bits in the last 8 bytes of a block. When the
   // length does not fit after the 0x80, it takes a block of its own.
-  let rest = input.len % block-size
-  pad-block[..] = 0
-  memcpy(pad-block, ptr, rest) // rest is less than block-size, so it fits
-  pad-block[rest] = 0x80
-  if rest >= block-size - 8 {
-    compress(pad-block)
-    pad-block[..] = 0
+  let rest = input.len % block_size
+  pad_block[..] = 0
+  memcpy(pad_block, ptr, rest) // rest is less than block_size, so it fits
+  pad_block[rest] = 0x80
+  if rest >= block_size - 8 {
+    compress(pad_block)
+    pad_block[..] = 0
   }
   let bits = input.len:u64 * 8
-  store-be32(pad-block, block-size - 8, (bits >> 32) as u32)
-  store-be32(pad-block, block-size - 4, bits as u32)
-  compress(pad-block)
+  store_be32(pad_block, block_size - 8, (bits >> 32) as u32)
+  store_be32(pad_block, block_size - 4, bits as u32)
+  compress(pad_block)
 
   for i in state.len {
-    store-be32(output, i * 4, state[i])
+    store_be32(output, i * 4, state[i])
   }
 }
 
@@ -99,7 +99,7 @@ test "sha1" {
 
   // Whether input hashes to expected, byte by byte: no integer type is 20
   // bytes wide
-  func hashes-to(input: []u8, expected: *[20]u8) -> bool {
+  func hashes_to(input:[]u8, expected:*[20]u8) -> bool {
     sha1(input, out)
     for i in out.len {
       return false when out[i] != expected[i]
@@ -107,32 +107,32 @@ test "sha1" {
     return true
   }
 
-  data expected-abc = x"a9993e364706816a ba3e25717850c26c 9cd0d89d"
+  data expected_abc = x"a9993e364706816a ba3e25717850c26c 9cd0d89d"
 
   test "abc hashes to its known digest" {
-    assert hashes-to("abc", expected-abc)
+    assert hashes_to("abc", expected_abc)
   }
 
-  data expected-empty = x"da39a3ee5e6b4b0d 3255bfef95601890 afd80709"
+  data expected_empty = x"da39a3ee5e6b4b0d 3255bfef95601890 afd80709"
 
   test "the empty message hashes to its known digest" {
-    assert hashes-to("", expected-empty)
+    assert hashes_to("", expected_empty)
   }
 
   // 56 bytes: the length no longer fits the block, so it takes a second one
-  data expected-448 = x"84983e441c3bd26e baae4aa1f95129e5 e54670f1"
+  data expected_448 = x"84983e441c3bd26e baae4aa1f95129e5 e54670f1"
 
   test "a 448-bit message hashes to its known digest" {
-    assert hashes-to("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", expected-448)
+    assert hashes_to("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", expected_448)
   }
 
   // 112 bytes: one whole block, then 48 bytes
-  data expected-896 = x"a49b2446a02c645b f419f995b6709125 3a04a259"
+  data expected_896 = x"a49b2446a02c645b f419f995b6709125 3a04a259"
 
   test "an 896-bit message hashes to its known digest" {
-    assert hashes-to(
+    assert hashes_to(
       "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu",
-      expected-896
+      expected_896
     )
   }
 }

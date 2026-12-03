@@ -607,7 +607,7 @@ describe('an enum: what the editor says where names meet', () => {
   })
 
   test("a type's name given for a comptime type parameter or as a receiver is the type", async () => {
-    const text = 'type Point = (x: i32, y: i32)\nfunc size-of(comptime T: type) -> u32 => sizeof(T)\nexport func f() -> u32 => size-of(Point) + Point.size-of()\n'
+    const text = 'type Point = (x: i32, y: i32)\nfunc size_of(comptime T: type) -> u32 => sizeof(T)\nexport func f() -> u32 => size_of(Point) + Point.size_of()\n'
     const s = server()
     await s.open(uri, text)
     for (const offset of [text.indexOf('Point)'), text.indexOf('Point.')]) {

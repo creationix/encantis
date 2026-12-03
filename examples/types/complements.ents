@@ -5,29 +5,29 @@
 def low = 7
 def high = ~low
 
-func align_down(n: u32) -> u32 => n & ~7
-func align_up(n: u32) -> u32 => (n + 7) & ~7
-func with_def(n: u32) -> u32 => n & high
-func clear_byte(x: u64) -> u64 => x & ~0xff
-func low_byte(x: u64) -> u64 => x & ~(~0 << 8)
-func even(x: u8) -> u8 => x & ~1
-func is_max(x: u32) -> bool => x == ~0
-func is_max_byte(x: u8) -> bool => x == ~0
-func flip(x: u32) -> u32 => x ^ ~0
-func wide(x: u128) -> u128 => x & ~1
-func signed(x: i32) -> i32 => x & ~3
+func align_down(n:u32) -> u32 => n & ~7
+func align_up(n:u32) -> u32 => (n + 7) & ~7
+func with_def(n:u32) -> u32 => n & high
+func clear_byte(x:u64) -> u64 => x & ~0xff
+func low_byte(x:u64) -> u64 => x & ~(~0 << 8)
+func even(x:u8) -> u8 => x & ~1
+func is_max(x:u32) -> bool => x == ~0
+func is_max_byte(x:u8) -> bool => x == ~0
+func flip(x:u32) -> u32 => x ^ ~0
+func wide(x:u128) -> u128 => x & ~1
+func signed(x:i32) -> i32 => x & ~3
 
 func all_ones() -> u64 {
-  let m: u64 = ~0
+  let m:u64 = ~0
   return m
 }
 
 func high_nibble() -> u8 {
-  let m: u8 = ~0 << 4
+  let m:u8 = ~0 << 4
   return m
 }
 
-func masked(x: u32) -> u32 {
+func masked(x:u32) -> u32 {
   x &= ~7
   x |= ~0 << 28
   return x

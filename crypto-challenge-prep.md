@@ -308,7 +308,7 @@ Once 1–7 are green and the docs in 8 exist, the seed repo is a packaging exerc
 
 ## Status & Context (updated 2026-05-04)
 
-*A log of the work as it stood on 2026-05-04. The test counts, the Ed25519 progress and the architecture notes below are of that date: `examples/crypto/ed25519/` has been rewritten since (points are a `[slots]Point` array of structs, scalar-mult works in place, signing hashes one transcript struct), so read its files for what they are now.*
+*A log of the work as it stood on 2026-05-04. The test counts, the Ed25519 progress and the architecture notes below are of that date: `examples/crypto/ed25519/` has been rewritten since (points are a `[slots]Point` array of structs, scalar_mult works in place, signing hashes one transcript struct), so read its files for what they are now.*
 
 **All 10 sections above are complete.** The checklist items are done. The work has shifted to stress-testing the compiler by writing real crypto code and fixing every bug that surfaces.
 
@@ -330,9 +330,9 @@ Ed25519 is being implemented step-by-step in `examples/crypto/ed25519/`:
 | 6. Verification | **Done** | `ed25519.ents` — both test vectors verify |
 
 New modules added:
-- `scalar.ents` — Scalar arithmetic mod L (group order). `sc-reduce` and `sc-muladd`. 6 tests.
-- `field.ents` — Added `fe-pow252m2` (exponentiation for sqrt) and `fe-sqrtm1` constant.
-- `point.ents` — Added `fe-frombytes` (deserialize 32 bytes → Fe) and `point-decode` (decompress encoded point).
+- `scalar.ents` — Scalar arithmetic mod L (group order). `sc_reduce` and `sc_muladd`. 6 tests.
+- `field.ents` — Added `fe_pow252m2` (exponentiation for sqrt) and `fe_sqrtm1` constant.
+- `point.ents` — Added `fe_frombytes` (deserialize 32 bytes → Fe) and `point_decode` (decompress encoded point).
 
 Other crypto modules used: `sha512/sha512.ents` (3 NIST vectors), `base64url/`, `blake2b.ents`, `gimli/`, `xxh64/`.
 
@@ -372,5 +372,5 @@ These were all found by writing Ed25519 and other crypto code:
 - **Cross-module linking**: All modules compile to a single wasm binary. Only the entry module's `export` declarations reach the wasm wall. Memory is auto-created — library modules should NOT declare memory.
 - **Scalar multiplication**: MSB-to-LSB double-and-add. Uses slot 4 as temp in the point buffer. Tested against known n*G encodings for n=1,2,3,4,8,255,256.
 - **SHA-512**: Imports work cross-module. The ed25519 module imports from both `./point` and `../sha512/sha512`.
-- **Scalar mod L**: TweetNaCl-style byte-level reduction with i64 intermediates. `scalar.ents` exports `sc-reduce` (512→256-bit reduction) and `sc-muladd` (s=a*b+c mod L).
+- **Scalar mod L**: TweetNaCl-style byte-level reduction with i64 intermediates. `scalar.ents` exports `sc_reduce` (512→256-bit reduction) and `sc_muladd` (s=a*b+c mod L).
 - **Signing**: Uses concat buffer + tuple-to-slice coercion for multi-part SHA-512 inputs. Module-level scratch buffers for all intermediates.

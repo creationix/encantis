@@ -3,7 +3,7 @@
 // back as one wide integer read from it through a type view, h.u256[0] or
 // h.u512[0], whose little-endian bytes are the digest's bytes.
 
-def block-size = 128
+def block_size = 128
 
 // SHA-512's initial hash value: the first 64 bits of the fractional parts of
 // the square roots of the first 8 primes
@@ -24,7 +24,7 @@ def params = 0x01010000:u64
 
 // The order in which each round takes the 16 words of a block. Rounds 10
 // and 11 take them as rounds 0 and 1 do.
-data sigma: *[12x16]u8#16 = [
+data sigma:*[12x16]u8#16 = [
   [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
   [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
   [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
@@ -44,7 +44,7 @@ data cv = mut [0:u64; 16]    // compress's working vector
 data pad = mut [0:u64; 16]   // the last block, filled out with zeros
 
 // G: mixes two message words, x and y, into four words of the working vector
-func g(v: *mut [16]u64, a: u32#16, b: u32#16, c: u32#16, d: u32#16, x: u64, y: u64) {
+func g(v:*mut [16]u64, a:u32#16, b:u32#16, c:u32#16, d:u32#16, x:u64, y:u64) {
   v[a] += v[b] + x
   v[d] = (v[d] ^ v[a]) >>> 32
   v[c] += v[d]
@@ -57,7 +57,7 @@ func g(v: *mut [16]u64, a: u32#16, b: u32#16, c: u32#16, d: u32#16, x: u64, y: u
 
 // F: mixes one block into the state. count is the number of bytes hashed
 // with this block, and last marks the final block.
-func compress(block: *[16]u64, count: u64, last: bool) {
+func compress(block:*[16]u64, count:u64, last:bool) {
   cv[0..8] = h
   cv[8..16] = iv
   // The count is 128 bits, in cv[12] and cv[13]. A slice holds fewer than
@@ -87,103 +87,103 @@ func compress(block: *[16]u64, count: u64, last: bool) {
   h.u512[0] ^= cv.u512[0] ^ cv.u512[1]
 }
 
-// Hashes input into h, for a digest of digest-len bytes
-func blake2b(input: []u8, digest-len: u64) {
+// Hashes input into h, for a digest of digest_len bytes
+func blake2b(input:[]u8, digest_len:u64) {
   h[..] = iv
-  h[0] ^= params | digest-len
+  h[0] ^= params | digest_len
 
   // Every block but the last, which is compressed as the last even when it
   // is whole
   let ptr = input.ptr
   let remaining = input.len
-  let count: u64 = 0
-  while remaining > block-size {
-    count += block-size
+  let count:u64 = 0
+  while remaining > block_size {
+    count += block_size
     compress(ptr as *[16]u64, count, false)
-    ptr += block-size
-    remaining -= block-size
+    ptr += block_size
+    remaining -= block_size
   }
 
   pad[..] = 0
-  memcpy(pad, ptr, remaining) // the loop leaves at most block-size bytes
+  memcpy(pad, ptr, remaining) // the loop leaves at most block_size bytes
   compress(pad, count + remaining, true)
 }
 
 // BLAKE2b-256: the first 32 bytes of the state
-func blake2b-256(input: []u8) -> u256 {
+func blake2b_256(input:[]u8) -> u256 {
   blake2b(input, 32)
   return h.u256[0]
 }
 
 // BLAKE2b-512: all 64 bytes of the state
-func blake2b-512(input: []u8) -> u512 {
+func blake2b_512(input:[]u8) -> u512 {
   blake2b(input, 64)
   return h.u512[0]
 }
 
 test "blake2b" {
-  data result-buf = mut [0:u8; 32]
+  data result_buf = mut [0:u8; 32]
 
   // Byte idx of the BLAKE2b-256 digest of input, through memory
-  func hash-byte(input: []u8, idx: u32#32) -> u8 {
-    result-buf.u256[0] = blake2b-256(input)
-    return result-buf[idx]
+  func hash_byte(input:[]u8, idx:u32#32) -> u8 {
+    result_buf.u256[0] = blake2b_256(input)
+    return result_buf[idx]
   }
 
   test "a 256-bit digest stored to memory is its bytes in order" {
     // BLAKE2b-256("") = 0e5751c026e543b2...
-    assert hash-byte("", 0) == 0x0e
-    assert hash-byte("", 1) == 0x57
-    assert hash-byte("", 2) == 0x51
-    assert hash-byte("", 3) == 0xc0
+    assert hash_byte("", 0) == 0x0e
+    assert hash_byte("", 1) == 0x57
+    assert hash_byte("", 2) == 0x51
+    assert hash_byte("", 3) == 0xc0
   }
 
   // Each digest read as the integer the functions return
-  data empty-256 = x"0e5751c026e543b2 e8ab2eb06099daa1 d1e5df47778f7787 faab45cdf12fe3a8"
-  data abc-256 = x"bddd813c63423972 3171ef3fee98579b 94964e3bb1cb3e42 7262c8c068d52319"
-  data empty-512 = x"786a02f742015903 c6c6fd852552d272 912f4740e1584761 8a86e217f71f5419 d25e1031afee5853 13896444934eb04b 903a685b1448b755 d56f701afe9be2ce"
-  data abc-512 = x"ba80a53f981c4d0d 6a2797b69f12f6e9 4c212f14685ac4b7 4b12bb6fdbffa2d1 7d87c5392aab792d c252d5de4533cc95 18d38aa8dbf1925a b92386edd4009923"
+  data empty_256 = x"0e5751c026e543b2 e8ab2eb06099daa1 d1e5df47778f7787 faab45cdf12fe3a8"
+  data abc_256 = x"bddd813c63423972 3171ef3fee98579b 94964e3bb1cb3e42 7262c8c068d52319"
+  data empty_512 = x"786a02f742015903 c6c6fd852552d272 912f4740e1584761 8a86e217f71f5419 d25e1031afee5853 13896444934eb04b 903a685b1448b755 d56f701afe9be2ce"
+  data abc_512 = x"ba80a53f981c4d0d 6a2797b69f12f6e9 4c212f14685ac4b7 4b12bb6fdbffa2d1 7d87c5392aab792d c252d5de4533cc95 18d38aa8dbf1925a b92386edd4009923"
 
   test "BLAKE2b-256 gives the known digests, the same on every call" {
-    assert blake2b-256("") == empty-256.u256[0]
-    assert blake2b-256("abc") == abc-256.u256[0]
-    assert blake2b-256("") == empty-256.u256[0]   // nothing of the last call is left
+    assert blake2b_256("") == empty_256.u256[0]
+    assert blake2b_256("abc") == abc_256.u256[0]
+    assert blake2b_256("") == empty_256.u256[0]   // nothing of the last call is left
   }
 
   // RFC 7693, Appendix A
   test "BLAKE2b-512 gives the known digests" {
-    assert blake2b-512("") == empty-512.u512[0]
-    assert blake2b-512("abc") == abc-512.u512[0]
+    assert blake2b_512("") == empty_512.u512[0]
+    assert blake2b_512("abc") == abc_512.u512[0]
   }
 
   // 112 bytes whose words 0 to 13 all differ: a round that takes two of
   // them in the wrong order changes the digest
-  data m896-256 = x"90a0bcf5e5a67ac1 578c2754617994cf c248109275a809a0 721feebd1e918738"
-  data m896-512 = x"ce741ac5930fe346 811175c5227bb7bf cd47f42612fae46c 0809514f9e0e3a11 ee1773287147cdea eedff50709aa7163 41fe65240f4ad677 7d6bfaf9726e5e52"
+  data m896_256 = x"90a0bcf5e5a67ac1 578c2754617994cf c248109275a809a0 721feebd1e918738"
+  data m896_512 = x"ce741ac5930fe346 811175c5227bb7bf cd47f42612fae46c 0809514f9e0e3a11 ee1773287147cdea eedff50709aa7163 41fe65240f4ad677 7d6bfaf9726e5e52"
 
   test "a 112-byte message whose words all differ gives the known digests" {
     let m = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
-    assert blake2b-256(m) == m896-256.u256[0]
-    assert blake2b-512(m) == m896-512.u512[0]
+    assert blake2b_256(m) == m896_256.u256[0]
+    assert blake2b_512(m) == m896_512.u512[0]
   }
 
   // 128 bytes: one whole block, which is compressed as the last
-  data m1024-256 = x"dc8b3f85e59c45a9 2c02e5a698886a6f fc373cd421839432 611db7a5eb49f65b"
-  data m1024-512 = x"eec14c7e99a04020 bd2993f49237fca1 51d8e94b65b9f94b 6f26f01dc41fe3ae 1db81b10ba15ffc0 6d80630763004cfa 6488a29e55384ad1 07aa0f2df84d0d05"
+  data m1024_256 = x"dc8b3f85e59c45a9 2c02e5a698886a6f fc373cd421839432 611db7a5eb49f65b"
+  data m1024_512 = x"eec14c7e99a04020 bd2993f49237fca1 51d8e94b65b9f94b 6f26f01dc41fe3ae 1db81b10ba15ffc0 6d80630763004cfa 6488a29e55384ad1 07aa0f2df84d0d05"
 
   test "one whole block, compressed as the last, gives the known digests" {
     let m = "abcdefghijklmnopabcdefghijklmnopabcdefghijklmnopabcdefghijklmnopabcdefghijklmnopabcdefghijklmnopabcdefghijklmnopabcdefghijklmnop"
-    assert blake2b-256(m) == m1024-256.u256[0]
-    assert blake2b-512(m) == m1024-512.u512[0]
+    assert blake2b_256(m) == m1024_256.u256[0]
+    assert blake2b_512(m) == m1024_512.u512[0]
   }
 
   // 200 bytes: a whole block, then a last block of 72
   data zeros = [0:u8; 200]
-  data zeros-256 = x"c978e85c0d32724e d4550cc0901a10e5 412f3dcf29fd20ff e35a419f097dd113"
-  data zeros-512 = x"ebf901427c25273f ae72776171b82d3b ae6fdd9a037b232d 32f4f9ab81f3ea6b 38fc8eb2f9be5b39 3cb3aef824a8087f 5b685752d397ab58 af969da8aae40f9b"
+  data zeros_256 = x"c978e85c0d32724e d4550cc0901a10e5 412f3dcf29fd20ff e35a419f097dd113"
+  data zeros_512 = x"ebf901427c25273f ae72776171b82d3b ae6fdd9a037b232d 32f4f9ab81f3ea6b 38fc8eb2f9be5b39 3cb3aef824a8087f 5b685752d397ab58 af969da8aae40f9b"
 
   test "a block and a last of 72 bytes give the known digests" {
-    assert blake2b-256(zeros) == zeros-256.u256[0]
-    assert blake2b-512(zeros) == zeros-512.u512[0]
+    assert blake2b_256(zeros) == zeros_256.u256[0]
+    assert blake2b_512(zeros) == zeros_512.u512[0]
   }
 }

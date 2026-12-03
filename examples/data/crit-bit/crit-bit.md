@@ -50,7 +50,7 @@ Internal Node                    External Node (Leaf)
 For n keys, there are exactly:
 
 - n external nodes (one per key)
-- n-1 internal nodes (one per decision point)
+- n_1 internal nodes (one per decision point)
 
 ## Bit Numbering
 
@@ -349,7 +349,7 @@ Removing "a":
 
 **Space:**
 
-- n leaves + (n-1) internal nodes
+- n leaves + (n_1) internal nodes
 - Internal nodes are tiny (just bit position + 2 pointers)
 
 **Ordering:**

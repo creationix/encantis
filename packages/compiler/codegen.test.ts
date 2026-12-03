@@ -3487,16 +3487,16 @@ describe('members named like a primitive type', () => {
 
   test('a field whose name is one and a hyphen is read and written as any field', () => {
     const wat = modWat(`
-      type S = (u32-count: u32, bool-ish: bool)
-      func u32-twice(n: u32) -> u32 => n * 2
+      type S = (u32_count: u32, bool_ish: bool)
+      func u32_twice(n: u32) -> u32 => n * 2
       export func f(s: *mut S, v: S, p: *u8) -> u32 {
-        s.u32-count = 7
-        return s.u32-count + v.u32-count + v.u32-count.u32-twice() + p.u32[0] - 1
+        s.u32_count = 7
+        return s.u32_count + v.u32_count + v.u32_count.u32_twice() + p.u32[0] - 1
       }
     `)
     expect(wat).toContain('(i32.store (local.get $s) (i32.const 7))')
-    expect(wat).toContain('(i32.add (i32.load (local.get $s)) (local.get $v_u32-count))')
-    expect(wat).toContain('(call $u32-twice (local.get $v_u32-count))')
+    expect(wat).toContain('(i32.add (i32.load (local.get $s)) (local.get $v_u32_count))')
+    expect(wat).toContain('(call $u32_twice (local.get $v_u32_count))')
     // p.u32[0] - 1, with spaces, is the subtraction.
     expect(wat).toMatch(/\(i32\.sub \(i32\.add .*\(i32\.load \(i32\.add \(local\.get \$p\) .*\(i32\.const 1\)\) \(return\)/)
   })
@@ -3822,7 +3822,7 @@ describe('a tuple literal with names gives each field by name', () => {
       data d: *[2]Pt = [(y: 3, x: 4), Pt(y: 5, x: 6)]
       data s: Small = (w: 300, b: 7)
       data words = [1:u8, 2, 3, 4]
-      func get-x(p: Pt) -> i32 => p.x
+      func get_x(p: Pt) -> i32 => p.x
       func ret() -> Pt {
         return (y: 7, x: 8)
       }
@@ -3837,7 +3837,7 @@ describe('a tuple literal with names gives each field by name', () => {
         let p: Pt = (y: 1, x: 2)
         return p.x * 10 + p.y
       }
-      export func arg() -> i32 => get-x((y: 1, x: 2))
+      export func arg() -> i32 => get_x((y: 1, x: 2))
       export func returned() -> i32 => ret().x * 100 + arrow().x
       export func global_() -> i32 => g.x * 10 + g.y
       export func data_() -> i32 => d[0].x * 10 + d[1].x
@@ -3856,7 +3856,7 @@ describe('a tuple literal with names gives each field by name', () => {
         p = (y: 3, x: 4)
         return p.x * 10 + p.y
       }
-      export func receiver() -> i32 => (y: 1, x: 2).get-x()
+      export func receiver() -> i32 => (y: 1, x: 2).get_x()
       export func branch(c: bool) -> i32 {
         let p: Pt = if c { (y: 1, x: 2) } else { (x: 3, y: 4) }
         return p.x
@@ -4690,10 +4690,10 @@ describe('an escape in a string', () => {
 
   test('so in a template literal', async () => {
     const { first, len } = await run(`
-      func first-of(t: [][]u8) -> u8 => if let s = t[0] { s[0] ?? 0 } else { 0 }
-      func len-of(t: [][]u8) -> u32 => if let s = t[0] { s.len } else { 0 }
-      export func first() -> u8 => first-of(\`\\xFF\`)
-      export func len() -> u32 => len-of(\`\\xFF\\u{e9}\`)
+      func first_of(t: [][]u8) -> u8 => if let s = t[0] { s[0] ?? 0 } else { 0 }
+      func len_of(t: [][]u8) -> u32 => if let s = t[0] { s.len } else { 0 }
+      export func first() -> u8 => first_of(\`\\xFF\`)
+      export func len() -> u32 => len_of(\`\\xFF\\u{e9}\`)
     `)
     expect([first(), len()]).toEqual([0xff, 3])
   })

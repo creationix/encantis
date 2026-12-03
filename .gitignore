@@ -1,5 +1,7 @@
 node_modules
 *.wasm
+# the games revision serves (examples/browser/build.ts writes them)
+!examples/browser/*.wasm
 *.wat
 *.ast.json
 dist/
@@ -17,3 +19,4 @@ packages/extension/wasm/
 
 # VS Code as the extension's smoke test runs it (packages/extension/test/run.mjs)
 .vscode-test/
+agent.mjs

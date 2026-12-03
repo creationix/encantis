@@ -188,7 +188,7 @@ export function nesting(source: string, limit = Infinity): { deepest: number; ov
       i = templateText(i + 1)
     } else if (/[A-Za-z0-9_]/.test(c)) {
       let j = i + 1
-      while (j < source.length && /[A-Za-z0-9_-]/.test(source[j])) j++
+      while (j < source.length && /[A-Za-z0-9_]/.test(source[j])) j++
       if (source.slice(i, j) === 'mut') prefix(i)
       else operand()
       i = j
@@ -276,17 +276,17 @@ export const EXPORT_IN_BODY = 'export is written at module level: a function dec
 const BAR_PARAMS = /^\|\s*[a-z_]\w*(\s*:\s*[^|,\n]+)?(\s*,\s*[a-z_]\w*(\s*:\s*[^|,\n]+)?)*\s*\|/
 // `fn` as the first token of a statement or an item, or after ( or ,
 // followed by a parameter list or a name and one (P4)
-const FN_DECL = /(^|[{;(,])\s*\bfn(\(|\s+[A-Za-z_][\w-]*\()/g
+const FN_DECL = /(^|[{;(,])\s*\bfn(\(|\s+[A-Za-z_]\w*\()/g
 // A function named fn, which P4 leaves alone
-const DECLARES_FN = /(^|[^\w-])func\s+fn\s*\(/
+const DECLARES_FN = /(^|\W)func\s+fn\s*\(/
 // `export` before a function, with or without its name (P6)
-const EXPORT_FUNC = /^export(\s+"(?:[^"\\\n]|\\.)*")?\s+(inline\s+)?func(?![\w-])/
+const EXPORT_FUNC = /^export(\s+"(?:[^"\\\n]|\\.)*")?\s+(inline\s+)?func(?!\w)/
 // A keyword that starts a declaration, which the missing-} rule looks for at
 // the start of the line where the error is
-const DECLARATION_START = /^(func|inline|export|import|global|type|def|data|memory|enum|test)(?![\w-])/
+const DECLARATION_START = /^(func|inline|export|import|global|type|def|data|memory|enum|test)(?!\w)/
 // What a line inside an open body starts with, at its first character, that
 // the missing-} rule takes as a function of the module
-const FUNCTION_START = /^(func|inline|export)(?![\w-])/
+const FUNCTION_START = /^(func|inline|export)(?!\w)/
 
 // Where a syntax error at `pos` comes from a body that is not closed (the
 // reference's rule 0 of the syntax errors for function syntax): `pos` is at
@@ -389,12 +389,12 @@ function unsupportedFunctionSyntax(source: string, pos: number, expected: string
   // P2: (x) => ..., x => ...
   if (here.startsWith('=>')) {
     const before = source.slice(0, pos).trimEnd()
-    if (/(\)|[A-Za-z_][\w-]*)$/.test(before) && !/(^|[^\w-])\d[\w-]*$/.test(before)) return NO_LAMBDAS
+    if (/(\)|[A-Za-z_]\w*)$/.test(before) && !/(^|\W)\d\w*$/.test(before)) return NO_LAMBDAS
   }
   // P3: the > of -> where a - was read as a minus: (x: u32) -> u32 => ...
   if (source[pos] === '>' && source[pos - 1] === '-') return NO_LAMBDAS
   // P5: func where an expression is wanted
-  if (/^func(?![\w-])/.test(here)) return FUNC_NOT_A_VALUE
+  if (/^func(?!\w)/.test(here)) return FUNC_NOT_A_VALUE
   // P6: export of a function inside a body or a test, where a } is expected
   if (EXPORT_FUNC.test(here) && expected.includes('"}"')) return EXPORT_IN_BODY
   return null

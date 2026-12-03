@@ -6,10 +6,10 @@ def step = 5
 def half = 0.5
 def bottom = -1
 
-func forward(x: i32) -> i32 => x + step
-func back(x: i32) -> i32 => x + -step
-func scaled(x: f64) -> f64 => x * half
-func mirrored(x: f64) -> f64 => x * -half
+func forward(x:i32) -> i32 => x + step
+func back(x:i32) -> i32 => x + -step
+func scaled(x:f64) -> f64 => x * half
+func mirrored(x:f64) -> f64 => x * -half
 func lowest() -> i64 => bottom
 func raised() -> i64 => -bottom
 
@@ -24,8 +24,8 @@ test "negating a def leaves its other uses alone" {
 
 // Each use takes the type it meets.
 func as_byte() -> u8 => step
-func as_wide(x: i64) -> i64 => x * step
-func as_float(x: f32) -> f32 => x / step
+func as_wide(x:i64) -> i64 => x * step
+func as_float(x:f32) -> f32 => x / step
 
 test "a def takes the type of each use" {
   assert as_byte() == 5

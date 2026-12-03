@@ -272,10 +272,12 @@ describe('generic types with value parameters', () => {
   })
 
   test('a mistake of the declaration is said once, where it is, and only once the type is applied', () => {
-    expect(errorsOf('func S(comptime n: u32) -> type => (items: *[n-1]u8, i: u32#n-1)\nexport func h(s: *S(4)) -> u32 => 0\nexport func k(s: *S(5)) -> u32 => 0')).toEqual([
-      "unknown identifier 'n-1': a hyphen joins a name; for subtraction write n - 1",
-      "unknown identifier 'n-1': a hyphen joins a name; for subtraction write n - 1",
+    expect(errorsOf('func S(comptime n: u32) -> type => (items: *[n_1]u8, i: u32#n_1)\nexport func h(s: *S(4)) -> u32 => 0\nexport func k(s: *S(5)) -> u32 => 0')).toEqual([
+      "unknown identifier 'n_1'",
+      "unknown identifier 'n_1'",
     ])
+    // n-1 subtracts, with or without spaces
+    expect(errorsOf('func S(comptime n: u32) -> type => (items: *[n-1]u8, i: u32#(n-1))\nexport func h(s: *S(4)) -> u32 => 0')).toEqual([])
     // No type is suggested for a length
     expect(errorsOf('func R(comptime n: u32) -> type => (items: *[m]u8)\nexport func f(r: *R(3)) -> u32 => 0')).toEqual(["unknown identifier 'm'"])
     expect(errorsOf('func R(comptime n: u32) -> type => (items: *[m]u8)\nexport func f() -> u32 => 0')).toEqual([])
@@ -480,7 +482,10 @@ describe('the grammar', () => {
   test('a bound is a number, a name, or an expression in parentheses', () => {
     expect(typeOf('u32#16')).toMatchObject({ kind: 'PrimitiveType', name: 'u32', max: 16 })
     expect(typeOf('u32#n')).toMatchObject({ kind: 'PrimitiveType', name: 'u32', bound: { kind: 'IdentExpr', name: 'n' } })
-    expect(typeOf('u32#n-1')).toMatchObject({ bound: { kind: 'IdentExpr', name: 'n-1' } })
+    expect(typeOf('u32#n_1')).toMatchObject({ bound: { kind: 'IdentExpr', name: 'n_1' } })
+    // A bound that subtracts is an expression, in parentheses
+    expect(parse('func f(x: u32#n-1) -> u32 => 0').errors).not.toEqual([])
+    expect(typeOf('u32#(n-1)')).toMatchObject({ bound: { kind: 'BinaryExpr', op: '-' } })
     expect(typeOf('u32#(n + 1)')).toMatchObject({ kind: 'PrimitiveType', name: 'u32', bound: { kind: 'BinaryExpr', op: '+' } })
   })
 

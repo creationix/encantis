@@ -12,26 +12,26 @@
 
 import "./stack" (
   "mark" func mark() -> u32
-  "reset" func reset(m: u32)
+  "reset" func reset(m:u32)
 )
 
 import "./containers" (
-  "Vec" func Vec(comptime T: type) -> type
-  "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
-  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
-  "items" func items(comptime T: type, v: *Vec(T)) -> []T
-  "Set" func Set(comptime K: type) -> type
-  "hashset" func hashset(comptime K: type, bits: u32) -> *mut Set(K)
-  "add" func add(comptime K: type, s: *mut Set(K), k: K) -> bool
+  "Vec" func Vec(comptime T:type) -> type
+  "vec" func vec(comptime T:type, cap:u32) -> *mut Vec(T)
+  "push" func push(comptime T:type, v:*mut Vec(T), x:T)
+  "items" func items(comptime T:type, v:*Vec(T)) -> []T
+  "Set" func Set(comptime K:type) -> type
+  "hashset" func hashset(comptime K:type, bits:u32) -> *mut Set(K)
+  "add" func add(comptime K:type, s:*mut Set(K), k:K) -> bool
 )
 
-type Cell = (x: i32, y: i32)
+type Cell = (x:i32, y:i32)
 
-func hash(c: Cell) -> u32 => ((c.x * 73856093) ^ (c.y * 19349663)) as u32
-func eq(a: Cell, b: Cell) -> bool => a.x == b.x && a.y == b.y
+func hash(c:Cell) -> u32 => ((c.x * 73856093) ^ (c.y * 19349663)) as u32
+func eq(a:Cell, b:Cell) -> bool => a.x == b.x && a.y == b.y
 
 // How many distinct cells a walk of n steps along a diagonal zigzag visits.
-export func visited(n: u32) -> u32 {
+export func visited(n:u32) -> u32 {
   let scope = mark()
   defer reset(scope)
   let path = vec(Cell, 4)
@@ -44,14 +44,14 @@ export func visited(n: u32) -> u32 {
   return seen.count
 }
 
-export func total(n: u32) -> u32 {
+export func total(n:u32) -> u32 {
   let scope = mark()
   defer reset(scope)
   let v = vec(u32, 2)
   for i in n {
     v.push(i)
   }
-  let s: u32 = 0
+  let s:u32 = 0
   for x in v.items() {
     s += x
   }

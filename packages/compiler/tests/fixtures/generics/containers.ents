@@ -8,20 +8,20 @@
 
 import "./stack" (
   "mark" func mark() -> u32
-  "alloc" func alloc(n: u32) -> u32
-  "extend" func extend(n: u32) -> u32
+  "alloc" func alloc(n:u32) -> u32
+  "extend" func extend(n:u32) -> u32
 )
 
-export func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
+export func Vec(comptime T:type) -> type => (ptr:[*]mut T, len:u32, cap:u32)
 
-export func vec(comptime T: type, cap: u32) -> *mut Vec(T) {
+export func vec(comptime T:type, cap:u32) -> *mut Vec(T) {
   let room = if cap == 0 { 1 } else { cap }
   let v = alloc(sizeof(Vec(T))) as *mut Vec(T)
   v.* = Vec(T)(alloc(room * sizeof(T)) as [*]mut T, 0, room)
   return v
 }
 
-export func push(comptime T: type, v: *mut Vec(T), x: T) {
+export func push(comptime T:type, v:*mut Vec(T), x:T) {
   if v.len == v.cap {
     let bytes = v.cap * sizeof(T)
     if (v.ptr as u32) + bytes == mark() {
@@ -39,32 +39,32 @@ export func push(comptime T: type, v: *mut Vec(T), x: T) {
   v.len += 1
 }
 
-export func items(comptime T: type, v: *Vec(T)) -> []T => v.ptr[0..v.len]
+export func items(comptime T:type, v:*Vec(T)) -> []T => v.ptr[0..v.len]
 
-func Slot(comptime K: type) -> type => (used: bool, hash: u32, key: K)
-export func Set(comptime K: type) -> type => (slots: [*]mut Slot(K), mask: u32, count: u32)
+func Slot(comptime K:type) -> type => (used:bool, hash:u32, key:K)
+export func Set(comptime K:type) -> type => (slots:[*]mut Slot(K), mask:u32, count:u32)
 
 // Private to this module, and still reachable from the instances of hashset and add.
-func zeroed(n: u32) -> u32 {
+func zeroed(n:u32) -> u32 {
   let p = alloc(n)
   let bytes = p as [*]mut u8
   bytes[0..n] = 0
   return p
 }
 
-func table(comptime K: type, s: *mut Set(K), size: u32) {
+func table(comptime K:type, s:*mut Set(K), size:u32) {
   s.slots = zeroed(size * sizeof(Slot(K))) as [*]mut Slot(K)
   s.mask = size - 1
   s.count = 0
 }
 
-export func hashset(comptime K: type, bits: u32) -> *mut Set(K) {
+export func hashset(comptime K:type, bits:u32) -> *mut Set(K) {
   let s = alloc(sizeof(Set(K))) as *mut Set(K)
   table(K, s, 1 << bits)
   return s
 }
 
-func slot(comptime K: type, s: *Set(K), h: u32, k: K) -> u32 {
+func slot(comptime K:type, s:*Set(K), h:u32, k:K) -> u32 {
   let i = h & s.mask
   loop {
     return i when !s.slots[i].used
@@ -73,7 +73,7 @@ func slot(comptime K: type, s: *Set(K), h: u32, k: K) -> u32 {
   }
 }
 
-export func add(comptime K: type, s: *mut Set(K), k: K) -> bool {
+export func add(comptime K:type, s:*mut Set(K), k:K) -> bool {
   let h = hash(k)
   let i = s.slot(h, k)
   return false when s.slots[i].used

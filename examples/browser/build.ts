@@ -1,5 +1,8 @@
 #!/usr/bin/env bun
-// Builds the browser games into dist/ and says what each part weighs.
+// Builds the browser games into dist/ and says what each part weighs. The
+// two .wasm files are also written beside index.html, where they are
+// committed: revision serves this directory as it is, with no build step
+// (game.test.ts checks they are the current release build).
 //
 //   bun examples/browser/build.ts           build lantern and starter
 //   bun examples/browser/build.ts --json    the same, the report as JSON
@@ -44,6 +47,7 @@ if (!host.success) {
   process.exit(1)
 }
 await Bun.write(join(dist, 'host.js'), await host.outputs[0].text())
+for (const game of ['lantern', 'starter']) await cp(join(dist, `${game}.wasm`), join(here, `${game}.wasm`))
 await cp(join(here, 'index.html'), join(dist, 'index.html'))
 
 type Size = { file: string; raw: number; gzip: number; brotli: number }

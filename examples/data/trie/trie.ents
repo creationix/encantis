@@ -14,9 +14,9 @@
 // not in the trie, and -2 when a node or an entry would lie past its end. A
 // leaf whose payload is all ones is the word -2 too, so no trie holds that
 // payload.
-export func walk-trie(trie: []u64, key: u64) -> i64 {
-  let at: u32 = 0               // the node's word index
-  let shift: u8 = 0             // where the symbol starts in the key
+export func walk_trie(trie:[]u64, key:u64) -> i64 {
+  let at:u32 = 0               // the node's word index
+  let shift:u8 = 0             // where the symbol starts in the key
   loop {
     let bits = if let w = trie[at] { w } else { return -2 }
     let bit = 1:u64 << ((key >> shift) & 0x3f)
@@ -34,18 +34,18 @@ test "walk-trie" {
   data sample = [0x22:u64, 10, (3 << 1) | 1, 0x4, 84]
 
   test "a key is walked to its leaf" {
-    assert walk-trie(sample, 1) == 10
-    assert walk-trie(sample, 5 | 2 << 6) == 84
+    assert walk_trie(sample, 1) == 10
+    assert walk_trie(sample, 5 | 2 << 6) == 84
   }
 
   test "a symbol with no child is not found" {
-    assert walk-trie(sample, 3) == -1
-    assert walk-trie(sample, 5) == -1        // symbol 0 below node 3
+    assert walk_trie(sample, 3) == -1
+    assert walk_trie(sample, 5) == -1        // symbol 0 below node 3
   }
 
   test "an entry past the end of the trie" {
-    assert walk-trie([], 1) == -2
-    assert walk-trie([0x22:u64], 1) == -2
-    assert walk-trie([0x22:u64, 10, 101], 5 | 2 << 6) == -2
+    assert walk_trie([], 1) == -2
+    assert walk_trie([0x22:u64], 1) == -2
+    assert walk_trie([0x22:u64, 10, 101], 5 | 2 << 6) == -2
   }
 }

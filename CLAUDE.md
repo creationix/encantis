@@ -2,6 +2,8 @@
 
 Encantis is a programming language that compiles to WebAssembly.
 
+The site is served by revision (https://revision.studio): see @AGENTS.md before changing what it serves or deploying it.
+
 ## Documentation
 
 - **[docs/grammar.md](docs/grammar.md)** - Formal grammar specification (EBNF). Source of truth for syntax.
@@ -89,7 +91,17 @@ node packages/extension/test/replay.mjs   # The bundled servers against the Type
 bun test                 # Run tests (the extension's need `bun run build:wasm` first)
 ```
 
+## Working Conventions
+
+- **The reference is complete on every branch.** `docs/encantis.md` must be up to date on main and on any branch that adds or changes a language feature: a fresh agent should understand the whole language's semantics by reading that file alone. Pin each rule with spec examples (`bun test spec`).
+- **Examples are correct and idiomatic.** The code in `examples/` must be correct and as idiomatic as possible, to show correct use of Encantis features.
+- **Record work on GitHub.** File an issue, with a repro, for each bug found along the way, so it doesn't get lost. File design questions for the owner as issues labelled `question for humans`. Issue #173 maps the open work.
+- **PR descriptions are concise.** A short summary, the proposed new syntax with examples, and a high-level explanation of the code change, with at most a few open questions and a line on testing. No pages of logs of changes or review rounds.
+- **Pre-1.0, breaking changes are fine.** Don't hold back a better design to keep old code compiling; note each breaking change in the release notes.
+
 ## Key Design Decisions
+
+**Little magic, zero cost:** Encantis should have little magic in the wasm translation: what a construct compiles to should be plain from the source. New features should be zero-cost where possible.
 
 **Value types are register-flattened:** Structs, tuples, and `[N]T` fixed arrays compile to multiple wasm locals/params — no memory, no pointers. `point.x` → `(local.get $point_x)`. Nested access works: `rect.origin.x` → `(local.get $rect_origin_x)`.
 

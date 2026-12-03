@@ -3,35 +3,35 @@
 
 export "mem" memory
 
-def prime64-1 = 11400714785074694791:u64
-def prime64-2 = 14029467366897019727:u64
-def prime64-3 = 1609587929392839161:u64
-def prime64-4 = 9650029242287828579:u64
-def prime64-5 = 2870177450012600261:u64
+def prime64_1 = 11400714785074694791:u64
+def prime64_2 = 14029467366897019727:u64
+def prime64_3 = 1609587929392839161:u64
+def prime64_4 = 9650029242287828579:u64
+def prime64_5 = 2870177450012600261:u64
 
 // Mixes one 64-bit lane of input into an accumulator
-func round64(acc: u64, lane: u64) -> (acc: u64) {
-  acc += lane * prime64-2
+func round64(acc:u64, lane:u64) -> (acc:u64) {
+  acc += lane * prime64_2
   acc <<<= 31
-  acc *= prime64-1
+  acc *= prime64_1
 }
 
 // Folds a finished accumulator into the hash
-func merge-round64(acc: u64, value: u64) -> (acc: u64) {
+func merge_round64(acc:u64, value:u64) -> (acc:u64) {
   acc ^= round64(0, value)
-  acc = acc * prime64-1 + prime64-4
+  acc = acc * prime64_1 + prime64_4
 }
 
 // The xxHash64 of input, with seed
-export func xxh64(input: []u8, seed: u64) -> (h64: u64) {
+export func xxh64(input:[]u8, seed:u64) -> (h64:u64) {
   let ptr = input.ptr
   let end = ptr + input.len
 
   if input.len >= 32 {
-    let v1 = seed + prime64-1 + prime64-2
-    let v2 = seed + prime64-2
+    let v1 = seed + prime64_1 + prime64_2
+    let v2 = seed + prime64_2
     let v3 = seed
-    let v4 = seed - prime64-1
+    let v4 = seed - prime64_1
 
     // Each 32-byte stripe gives each of the four accumulators one 64-bit
     // word; limit is the last place a whole stripe can start
@@ -46,12 +46,12 @@ export func xxh64(input: []u8, seed: u64) -> (h64: u64) {
     }
 
     h64 = (v1 <<< 1) + (v2 <<< 7) + (v3 <<< 12) + (v4 <<< 18)
-    h64 = merge-round64(h64, v1)
-    h64 = merge-round64(h64, v2)
-    h64 = merge-round64(h64, v3)
-    h64 = merge-round64(h64, v4)
+    h64 = merge_round64(h64, v1)
+    h64 = merge_round64(h64, v2)
+    h64 = merge_round64(h64, v3)
+    h64 = merge_round64(h64, v4)
   } else {
-    h64 = seed + prime64-5
+    h64 = seed + prime64_5
   }
 
   h64 += input.len
@@ -59,29 +59,29 @@ export func xxh64(input: []u8, seed: u64) -> (h64: u64) {
   // The 0 to 3 whole words left after the stripes
   while ptr + 8 <= end {
     h64 ^= round64(0, ptr.u64[0])
-    h64 = (h64 <<< 27) * prime64-1 + prime64-4
+    h64 = (h64 <<< 27) * prime64_1 + prime64_4
     ptr += 8
   }
 
   // A half word, when 4 or more bytes are left
   if ptr + 4 <= end {
-    h64 ^= ptr.u32[0] * prime64-1
-    h64 = (h64 <<< 23) * prime64-2 + prime64-3
+    h64 ^= ptr.u32[0] * prime64_1
+    h64 = (h64 <<< 23) * prime64_2 + prime64_3
     ptr += 4
   }
 
   // The 0 to 3 bytes left after them
   while ptr < end {
-    h64 ^= ptr[0] * prime64-5
-    h64 = (h64 <<< 11) * prime64-1
+    h64 ^= ptr[0] * prime64_5
+    h64 = (h64 <<< 11) * prime64_1
     ptr += 1
   }
 
   // Avalanche: every input bit reaches every output bit
   h64 ^= h64 >> 33
-  h64 *= prime64-2
+  h64 *= prime64_2
   h64 ^= h64 >> 29
-  h64 *= prime64-3
+  h64 *= prime64_3
   h64 ^= h64 >> 32
 }
 
