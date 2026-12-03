@@ -1,3 +1,6 @@
+---
+image: /site/share.png
+---
 # Comptime
 
 <!-- spec:begin compile -->

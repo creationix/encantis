@@ -1,3 +1,6 @@
+---
+image: /site/share.png
+---
 # Values and types
 
 <!-- spec:begin compile -->

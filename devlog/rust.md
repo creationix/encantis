@@ -1,6 +1,11 @@
+---
+kind: Work in progress
+date: 3 December 2026
+description: A native compiler, an edit loop under a fifth of a second, and why the first Rust attempt, which worked, isn't the one we're keeping.
+image: /site/share.png
+---
 # Writing Encantis again, in Rust
 
-<p class="kicker">Work in progress · 3 December 2026</p>
 
 Encantis's compiler is written in TypeScript. That was the right choice for finding out what the language should be: quick to change, easy to run anywhere, and the same code runs the command and the editor. It's the wrong choice for what comes next. We want a native `encantis` binary, an edit-and-check loop under a fifth of a second however large the program, and a core simple enough to keep correct. So we're writing the compiler again, in Rust.
 

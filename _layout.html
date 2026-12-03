@@ -7,7 +7,7 @@
 <script type="module" src="/site/highlight.js"></script>
 <script type="module" src="/site/doc.js"></script>
 </head>
-<body>
+<body data-path="{{path}}">
 <header class="site-header">
   <div class="wrap">
     <a class="brand" href="/"><img src="/site/mark.svg" alt="">Encantis</a>
@@ -21,8 +21,9 @@
   </div>
 </header>
 <div class="doc">
-  <aside class="contents"><details open><summary>Contents</summary><nav></nav></details></aside>
+  <aside class="contents"><details open><summary>Contents</summary><nav>{{toc}}</nav></details></aside>
   <article>
+<p class="kicker" data-kind="{{kind}}">{{date}}</p>
 {{content}}
   </article>
   <aside class="outline"><h2>On this page</h2><nav></nav></aside>

@@ -1,3 +1,6 @@
+---
+image: /site/share.png
+---
 # Functions
 
 <!-- spec:begin compile -->
