@@ -1411,9 +1411,9 @@ impl<'a> MetaBuilder<'a> {
         for key in keys {
             let Some(offset) = self.hint_offsets.get(&key).copied() else { continue };
             let hint = self.hints[&key].clone();
-            // /^[a-zA-Z_][a-zA-Z0-9_-]*/ on the hint's text
+            // /^[a-zA-Z_][a-zA-Z0-9_]*/ on the hint's text
             let text = self.slice(offset, offset + hint.len as Offset);
-            let name: String = text.chars().enumerate().take_while(|(i, c)| c.is_ascii_alphabetic() || *c == '_' || (*i > 0 && (c.is_ascii_digit() || *c == '-'))).map(|(_, c)| c).collect();
+            let name: String = text.chars().enumerate().take_while(|(i, c)| c.is_ascii_alphabetic() || *c == '_' || (*i > 0 && c.is_ascii_digit())).map(|(_, c)| c).collect();
             if name.is_empty() || name.len() != hint.len {
                 continue;
             }

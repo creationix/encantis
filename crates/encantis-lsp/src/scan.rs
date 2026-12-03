@@ -127,7 +127,7 @@ pub fn literal_at(text: &[u16], offset: usize) -> Option<Word> {
 }
 
 // Where a name is first written as a whole name in a text, from an offset on:
-// not as a part of a longer name (names have hyphens), or -1.
+// not as a part of a longer name, or -1.
 pub fn name_after(text: &Text, name: &str, from: usize) -> Option<usize> {
     name_after_in(&text.u, &units(name), from)
 }

@@ -1679,7 +1679,7 @@ fn posix_normalize(path: &str) -> String {
 // by the import's name: whether that is an identifier (7.1)
 pub fn is_callable_name(name: &str) -> bool {
     use unicode_general_category::{get_general_category, GeneralCategory::*};
-    // /^[a-z][\p{L}0-9_-]*$/u
+    // /^[a-z][\p{L}0-9_]*$/u
     let mut chars = name.chars();
     if !chars.next().is_some_and(|c| c.is_ascii_lowercase()) {
         return false;
@@ -1687,7 +1687,6 @@ pub fn is_callable_name(name: &str) -> bool {
     chars.all(|c| {
         c.is_ascii_digit()
             || c == '_'
-            || c == '-'
             || matches!(get_general_category(c), UppercaseLetter | LowercaseLetter | TitlecaseLetter | ModifierLetter | OtherLetter)
     })
 }

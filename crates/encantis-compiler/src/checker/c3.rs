@@ -532,22 +532,11 @@ impl SizeCount<'_> {
 }
 
 impl CheckContext {
-    // The message for a name nothing declares. `n-1` is one name (1.2): where
-    // `n` is one, a subtraction was meant.
+    // The message for a name nothing declares.
     // `constant`: the name is in a length, a bound or a value argument, where
     // no type is meant.
-    // checker.ts:5676
+    // checker.ts:5674
     pub(crate) fn unknown_identifier(&mut self, name: &str, constant: bool) -> String {
-        // /^(.+)-([0-9]+)$/
-        if let Some(cut) = name.rfind('-') {
-            let (head, digits) = (&name[..cut], &name[cut + 1..]);
-            if !head.is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-                let known = self.lookup(head).is_some() || self.signature_names.as_ref().is_some_and(|names| names.contains_key(head));
-                if known {
-                    return format!("unknown identifier '{name}': a hyphen joins a name; for subtraction write {head} - {digits}");
-                }
-            }
-        }
         let similar = self.find_similar(name, constant);
         match similar.filter(|s| !s.is_empty()) {
             Some(similar) => format!("unknown identifier '{name}' \u{2014} did you mean '{similar}'?"),

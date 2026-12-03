@@ -2219,8 +2219,7 @@ impl CheckContext {
         let signature_only = generic.signature_only;
         // The signature exists from here on, which is all a call needs. The body
         // waits for drainInstances. Its value parameters are numbers in it now;
-        // their names are known, for the message of a length that names one
-        // with a hyphen (n-1).
+        // their names are known, for the message of a length that names one.
         let value_names: IndexMap<Str, SigName> = comptime_params.iter().filter(|p| is_value_param(p)).map(|p| (ident_of(&p.ident), SigName::Value)).collect();
         self.with_ctx(owner, |o| {
             o.instances.push(inst.clone());

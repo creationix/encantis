@@ -85,7 +85,7 @@ pub fn refused_name(old: &str, name: &str) -> Option<String> {
     let ty = old.chars().next().is_some_and(|c| c.is_ascii_uppercase());
     let first = name.chars().next();
     let starts = first.is_some_and(|c| if ty { c.is_ascii_uppercase() } else { c.is_ascii_lowercase() });
-    let rest = name.chars().skip(1).all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    let rest = name.chars().skip(1).all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !starts || !rest || name.ends_with('-') {
         return Some(if ty {
             format!("'{name}' is not a type's name: it starts with an upper case letter, followed by letters, digits, _ and -")

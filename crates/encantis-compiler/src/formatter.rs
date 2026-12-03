@@ -85,9 +85,9 @@ fn word_start(c: Option<char>) -> bool {
     c.is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
 }
 
-// [a-zA-Z0-9_-]
+// [a-zA-Z0-9_]
 fn word_part(c: Option<char>) -> bool {
-    c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 // [0-9]

@@ -24,8 +24,7 @@ pub struct Lexed {
 }
 
 /// Whether a character goes on a name: a letter, a digit or `_`. A hyphen
-/// does not: names no longer take one (the owner's decision, after #293),
-/// so `n-1` is `n - 1`. Letters other than ASCII ones are taken (issue #45).
+/// does not: names take none since 0.5.0, so `n-1` is `n - 1`. Letters other than ASCII ones are taken (issue #45).
 pub fn is_ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || (!c.is_ascii() && c.is_alphanumeric())
 }

@@ -466,12 +466,12 @@ impl SignatureInfo {
     }
 }
 
-// [a-zA-Z_\-]
+// [a-zA-Z_]
 fn ident_first(c: Option<u16>) -> bool {
-    c.is_some_and(|c| matches!(c, 0x41..=0x5a | 0x61..=0x7a | 0x5f | 0x2d))
+    c.is_some_and(|c| matches!(c, 0x41..=0x5a | 0x61..=0x7a | 0x5f))
 }
 
-// [a-zA-Z0-9_\-]
+// [a-zA-Z0-9_]
 fn ident_part(c: Option<u16>) -> bool {
     ident_first(c) || c.is_some_and(|c| matches!(c, 0x30..=0x39))
 }

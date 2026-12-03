@@ -725,14 +725,14 @@ fn formatter_spacing() {
 
     assert_eq!(format_encantis("func max( comptime   T:type ,a :T)->T=>a\nfunc f(a:i32)->i32=>max (i32 , -a)\n"), "func max(comptime T:type, a:T) -> T => a\nfunc f(a:i32) -> i32 => max(i32, -a)\n");
 
-    // A member's name is a whole identifier, hyphens included: p.u32-1 is a
-    // member called u32-1. A subtraction is printed with spaces, so the two
-    // read apart, and the formatter never joins or splits a hyphenated name.
+    // A - is always an operator, and a binary one is printed with spaces: a
+    // member and a subtraction after it read apart.
     assert_eq!(
-        format_encantis("func f(p:*u8,s:[]u8,x:S)->u32=>p.u32 -1+s.len -1+x.u32-count+(p.u32)-1\n"),
-        "func f(p:*u8, s:[]u8, x:S) -> u32 => p.u32 - 1 + s.len - 1 + x.u32-count + (p.u32) - 1\n"
+        format_encantis("func f(p:*u8,s:[]u8,x:S)->u32=>p.u32 -1+s.len-1+x.u32_count+(p.u32)-1\n"),
+        "func f(p:*u8, s:[]u8, x:S) -> u32 => p.u32 - 1 + s.len - 1 + x.u32_count + (p.u32) - 1\n"
     );
-    assert_eq!(format_encantis("func f(p:*u8)->u32=>p.u32-1\n"), "func f(p:*u8) -> u32 => p.u32-1\n");
+    assert_eq!(format_encantis("func f(p:*u8)->u32=>p.u32-1\n"), "func f(p:*u8) -> u32 => p.u32 - 1\n");
+    assert_eq!(format_encantis("func f(a:u32, b:u32)->u32=>a-b\n"), "func f(a:u32, b:u32) -> u32 => a - b\n");
 
     // comptime is a word of the language, not a name.
     assert_eq!(format_encantis("func f(comptime(T): type) {}\n"), "func f(comptime (T):type) {}\n");

@@ -176,7 +176,7 @@ pub fn recover_parse(text: &Text, parse: &dyn Fn(&str) -> ParseResult, first: Op
     Some(Recovered { text: current, module: Rc::new(module), left_out: merged })
 }
 
-// The runs of [A-Za-z0-9_-] in a part of a text
+// The runs of [A-Za-z0-9_] in a part of a text
 fn words_in(text: &[u16], span: Span, mut each: impl FnMut(&[u16])) {
     let end = (span.end as usize).min(text.len());
     let mut i = (span.start as usize).min(end);
@@ -193,18 +193,12 @@ fn words_in(text: &[u16], span: Span, mut each: impl FnMut(&[u16])) {
     }
 }
 
-// The names written in parts of a text, and the parts of a name with a
-// hyphen in it
+// The names written in parts of a text
 pub fn names_in(text: &Text, spans: &[Span]) -> IndexSet<String> {
     let mut names = IndexSet::new();
     for span in spans {
         words_in(&text.u, *span, |name| {
             names.insert(string(name));
-            for part in name.split(|c| *c == b'-' as u16) {
-                if !part.is_empty() {
-                    names.insert(string(part));
-                }
-            }
         });
     }
     names
@@ -214,7 +208,7 @@ pub fn names_in(text: &Text, spans: &[Span]) -> IndexSet<String> {
 // can be told: the name after each keyword that declares one. (A local's
 // is seen in its function only, and its function was left out.)
 fn declared_in(text: &Text, spans: &[Span]) -> IndexSet<String> {
-    // /(?<![A-Za-z0-9_-])(?:func|type|enum|global|def|data)\s+([A-Za-z_][A-Za-z0-9_-]*)/g
+    // /(?<![A-Za-z0-9_])(?:func|type|enum|global|def|data)\s+([A-Za-z_][A-Za-z0-9_]*)/g
     const KEYWORDS: &[&str] = &["func", "type", "enum", "global", "def", "data"];
     let mut names = IndexSet::new();
     for span in spans {
