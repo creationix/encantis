@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- `if comptime C { ... }` and `elif comptime C`: an `if` decided when the program is compiled, of which only the branch taken is checked and compiled.
+- A match arm can be `return`, `break` or `continue` on its own: `Fails => return 0`.
+- Format Document writes a declaration's type after a colon and a space, `x: u32`, and keeps a typed value tight, `3:u32`. Hover and the outline show declarations the same way.
+
 ## 0.5.0
 
 - Names have no hyphens: a name is letters, digits and `_`, and a `-` is always minus, so `n-1` is `n` minus 1 and `p.u32-1` is `p.u32 - 1`. Double-click and word moves stop at a `-`.
