@@ -121,7 +121,7 @@ exports.run = async function run() {
   for (const e of [...(edits ?? [])].sort((a, b) => ugly.offsetAt(b.range.start) - ugly.offsetAt(a.range.start))) {
     formatted = formatted.slice(0, ugly.offsetAt(e.range.start)) + e.newText + formatted.slice(ugly.offsetAt(e.range.end));
   }
-  check('Format Document', formatted === 'export func g(a:i32) -> i32 => a + 1\n', JSON.stringify(formatted));
+  check('Format Document', formatted === 'export func g(a: i32) -> i32 => a + 1\n', JSON.stringify(formatted));
 
   // The WAT preview, beside main.ents
   await vscode.window.showTextDocument(main);
