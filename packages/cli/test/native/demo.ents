@@ -14,3 +14,10 @@ export func at(i: u32) -> u32 => table[i] ?? 0
 export func half(x: f64) -> f64 => x / 2.0
 
 export func peek(p: u32) -> u32 => (p as *u32).*
+
+data counter = mut [0:u32; 1]
+
+// A call that changes memory and gives nothing: after a trap it must not run.
+export func bump() { counter[0] += 1 }
+
+export func counter_at() -> u32 => counter as u32

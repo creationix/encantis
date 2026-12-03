@@ -147,7 +147,9 @@ describe.skipIf(process.platform === 'win32')('finding the runtime of a newer wa
 
 // A program with data, a checked index, and a read at any address, which is
 // out of bounds at 0xFFFFFFF0.
-const DEMO = `data table = [3:u32, 1, 4, 1, 5, 9, 2, 6]
+const DEMO = `export memory
+
+data table = [3:u32, 1, 4, 1, 5, 9, 2, 6]
 
 export func sum() -> (t: u32) {
   for x in table { t += x }
@@ -156,6 +158,12 @@ export func sum() -> (t: u32) {
 export func at(i: u32) -> u32 => table[i] ?? 0
 
 export func peek(p: u32) -> u32 => (p as *u32).*
+
+data counter = mut [0:u32; 1]
+
+export func bump() { counter[0] += 1 }
+
+export func counter_at() -> u32 => counter as u32
 `
 
 const MAIN = `#include <stdio.h>
@@ -295,10 +303,11 @@ u32 w2c_demo_long0x2Dname(w2c_demo*, u64);
   })
 })
 
-// The FFI layer run: a trap is the call's, and a call after it, or from
-// another thread, goes on.
+// The FFI layer run: a trap stays with the instance, so a call after it
+// returns 0 without running; a new instance, on another thread too, goes on.
 const FFI_MAIN = `#include <pthread.h>
 #include <stdio.h>
+#include <string.h>
 #include "demo-ffi.h"
 
 static void* other(void* p) {
@@ -312,11 +321,21 @@ int main(void) {
   /* one call a statement: C does not say in which order arguments are evaluated */
   uint32_t sum = demo_sum(p);
   uint32_t at4 = demo_at(p, 4);
+  demo_bump(p);
+  uint32_t at = demo_counter_at(p);
   printf("sum %u at4 %u trap %d\\n", sum, at4, demo_ffi_trap(p));
   uint32_t v = demo_peek(p, 0xFFFFFFF0u);
-  printf("peek %u trap %s\\n", v, demo_ffi_trap(p) ? demo_ffi_trap_text(demo_ffi_trap(p)) : "none");
+  int32_t trap = demo_ffi_trap(p);
+  printf("peek %u trap %s\\n", v, trap ? demo_ffi_trap_text(trap) : "none");
   at4 = demo_at(p, 4);
-  printf("after at4 %u trap %d\\n", at4, demo_ffi_trap(p));
+  demo_bump(p);
+  uint32_t counter;
+  memcpy(&counter, demo_ffi_memory(p) + at, sizeof counter);
+  printf("after at4 %u trap kept %d counter %u\\n", at4, trap != 0 && demo_ffi_trap(p) == trap, counter);
+  demo_ffi_delete(p);
+  p = demo_ffi_new();
+  at4 = demo_at(p, 4);
+  printf("new at4 %u trap %d\\n", at4, demo_ffi_trap(p));
 #ifndef NO_THREAD
   pthread_t t;
   pthread_create(&t, NULL, other, p);
@@ -350,7 +369,7 @@ describe.skipIf(!WASM2C)('the FFI layer with wasm2c', () => {
 
 describe.skipIf(!WASM2C || !CC || process.platform === 'win32')('the FFI layer with wasm2c and a C compiler', () => {
   for (const checks of ['bounds', 'guard'] as const) {
-    test(`--checks ${checks}: a trap is the call's, and the instance goes on, on another thread too`, async () => {
+    test(`--checks ${checks}: a trap stays with the instance, and a new one goes on, on another thread too`, async () => {
       const dir = await mkdtemp(join(tmpdir(), 'encantis-lib-'))
       try {
         await writeFile(join(dir, 'demo.ents'), DEMO)
@@ -370,7 +389,7 @@ describe.skipIf(!WASM2C || !CC || process.platform === 'win32')('the FFI layer w
         const run = Bun.spawnSync([exe])
         // With guard pages, macOS cannot tell the two apart: ", or call stack exhausted"
         expect(run.stdout.toString().replace(', or call stack exhausted', '')).toBe(
-          `sum 31 at4 5 trap 0\npeek 0 trap Out-of-bounds access in linear memory or a table\nafter at4 5 trap 0\n${threads ? 'thread sum 31\n' : ''}`,
+          `sum 31 at4 5 trap 0\npeek 0 trap Out-of-bounds access in linear memory or a table\nafter at4 0 trap kept 1 counter 1\nnew at4 5 trap 0\n${threads ? 'thread sum 31\n' : ''}`,
         )
       } finally {
         await rm(dir, { recursive: true, force: true })
