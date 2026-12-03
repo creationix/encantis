@@ -937,12 +937,16 @@ A generic type applied is an expression of the same kind: `first(Vec(u32), vs)` 
 ### If
 
 ```ebnf
-IfExpr     = "if" "let" MatchPattern "=" Expr Body ElifBranch* ElseBranch?   -- ifLet
-           | "if" Expr Body ElifBranch* ElseBranch?                          -- if
-ElifBranch = "elif" "let" MatchPattern "=" Expr Body                         -- elifLet
-           | "elif" Expr Body                                                -- elif
-ElseBranch = "else" Body
+IfExpr       = "comptime" "if" Expr Body ComptimeElif* ElseBranch?           -- comptime
+             | "if" "let" MatchPattern "=" Expr Body ElifBranch* ElseBranch?   -- ifLet
+             | "if" Expr Body ElifBranch* ElseBranch?                          -- if
+ComptimeElif = "elif" Expr Body
+ElifBranch   = "elif" "let" MatchPattern "=" Expr Body                         -- elifLet
+             | "elif" Expr Body                                                -- elif
+ElseBranch   = "else" Body
 ```
+
+A `comptime if` has no `let` form, after `if` or after `elif`. Its conditions are compile-time constants, and only the branch they choose is checked and compiled (the reference, 8.9).
 
 ```encantis
 if x > 0 {
@@ -956,6 +960,8 @@ let sign2 = if x > 0 => 1 elif x < 0 => -1 else => 0    // arrow bodies are expr
 
 if let name = names[i] { print(name) } else { print("none") }
 let n = if let p = maybe { p.* } else { 0 }
+
+comptime if size == 64 { return x >> 6 } else { return x >> 5 }
 ```
 
 A branch is a block or `=>` and one expression: `if c => r = 1` is a syntax error, as an assignment is a statement. An `elif let` branch binds its name in its own body, as an `if let` does. The pattern of an `if let` or `elif let` is a name, or a variant pattern of an enum, `if let Rgb(r, _, b) = c` (reference 6.4); the checker refuses any other.

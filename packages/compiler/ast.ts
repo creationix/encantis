@@ -563,6 +563,9 @@ export interface IfExpr extends BaseNode {
   thenBranch: FuncBody
   elifs: ElifBranch[]
   else_: FuncBody | null
+  // comptime if: decided when the module or the instance is checked, and
+  // then replaced by the branch it chose (see MatchExpr.comptimeIf)
+  comptime?: true
 }
 
 export interface ElifBranch extends BaseNode {
@@ -577,6 +580,11 @@ export interface MatchExpr extends BaseNode {
   kind: 'MatchExpr'
   subject: Expr
   arms: MatchArm[]
+  // A comptime if, decided: `match 0 { _ => branch }`, with the branch it
+  // chose as the one arm, which every pass already knows is the one taken.
+  // `taken` is that branch: 0 the first, then each elif, then the else; -1
+  // none, whose arm is an empty block.
+  comptimeIf?: { taken: number }
 }
 
 export interface MatchArm extends BaseNode {
