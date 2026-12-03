@@ -67,6 +67,7 @@ encantis compile <file.ents> -o out.wat   # Output to file
 encantis ast <file.ents>                  # Output AST as JSON
 encantis check <file.ents>                # Check for errors
 encantis lsp                              # Language server on stdin/stdout
+encantis lib <file.ents> -o out/ --checks bounds   # C library via wabt's wasm2c (guard|bounds|none|auto)
 ```
 
 ## Build Commands

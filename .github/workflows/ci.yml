@@ -38,6 +38,9 @@ jobs:
         shell: bash
         run: cargo install wasm-bindgen-cli --locked --version "$(grep -A1 '^name = "wasm-bindgen"' Cargo.lock | tail -1 | cut -d'"' -f2)"
       - run: bun run build:wasm
+      - name: Install wabt (its wasm2c runs the lib tests)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q wabt
       - run: bun run lint
       - run: bun run typecheck
       - run: bun run examples:all
