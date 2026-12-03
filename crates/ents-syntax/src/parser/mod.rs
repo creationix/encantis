@@ -7,6 +7,7 @@
 //! (reference 2.12), and chains (binary operators, suffixes, `elif`, arms)
 //! are loops.
 
+mod hints;
 mod exprs;
 mod items;
 mod patterns;
@@ -69,6 +70,33 @@ impl Parse {
     }
 }
 
+/// rowan frees a tree by recursion, one frame per level: a chain of a
+/// hundred thousand operators would overflow the stack. A large tree is
+/// freed parent first instead, each node held until its parent is gone, so
+/// no free reaches further than one level.
+impl Drop for Parse {
+    fn drop(&mut self) {
+        if u32::from(self.green.text_len()) < 16 * 1024 {
+            return;
+        }
+        let root = std::mem::replace(&mut self.green, GreenNode::new(SOURCE_FILE.into(), []));
+        let mut held: Vec<GreenNode> = Vec::new();
+        let mut stack = vec![root.clone()];
+        while let Some(n) = stack.pop() {
+            for child in n.children() {
+                if let rowan::NodeOrToken::Node(c) = child {
+                    stack.push(c.to_owned());
+                }
+            }
+            held.push(n);
+        }
+        drop(root);
+        // Parents come before their children in `held`, and a Vec drops its
+        // elements first to last
+        drop(held);
+    }
+}
+
 pub fn parse(text: &str, rule: Rule) -> Parse {
     let lexed = lex(text);
     let mut p = Parser::new(text, lexed.tokens);
@@ -89,6 +117,12 @@ pub fn parse(text: &str, rule: Rule) -> Parse {
     p.builder.finish_node();
     // Errors in the order of their places, the lexer's among the parser's
     p.errors.sort_by_key(|e| e.range.start());
+    if let Some(first) = p.errors.first_mut() {
+        if let Some((at, message)) = hints::first_error(text, &p.tokens, first.range.start().into()) {
+            *first = SyntaxError { range: TextRange::empty(TextSize::from(at)), message };
+            p.errors.sort_by_key(|e| e.range.start());
+        }
+    }
     Parse { green: p.builder.finish(), errors: p.errors }
 }
 
@@ -273,7 +307,13 @@ impl<'t> Parser<'t> {
         }
         let found = self.found();
         let suffix = if what_for.is_empty() { String::new() } else { format!(" {what_for}") };
-        self.error(format!("expected {}{suffix}, found {found}", kind.describe()));
+        // A token expected is quoted as the reference quotes it: `"=>"`
+        let d = kind.describe();
+        let d = match d.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
+            Some(inner) => format!("\"{inner}\""),
+            None => d.to_string(),
+        };
+        self.error(format!("expected {d}{suffix}, found {found}"));
         false
     }
 

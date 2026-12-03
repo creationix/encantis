@@ -394,6 +394,7 @@ pub struct ModuleItems {
     pub globals: Vec<GlobalItem>,
     pub defs: Vec<DefItem>,
     pub tests: Vec<TestItem>,
-    pub memory: Option<MemoryItem>,
+    /// The memory declarations: a second is an error
+    pub memory: Vec<MemoryItem>,
     pub unsupported: Vec<Unsupported>,
 }

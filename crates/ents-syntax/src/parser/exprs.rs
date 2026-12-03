@@ -53,8 +53,8 @@ impl Parser<'_> {
 
     fn expr_missing(&mut self) {
         match self.current() {
-            PIPE | PIPE2 => self.error("Encantis has no lambda: declare a nested function, `func f(x: u32) -> bool => ...`, and pass its name"),
-            FUNC_KW => self.error("a function is not an expression: declare it as a statement, `func f(x: u32) -> u32 => ...`, and use its name"),
+            PIPE | PIPE2 => self.error(super::hints::NO_LAMBDAS),
+            FUNC_KW => self.error(super::hints::NOT_A_VALUE),
             _ => self.error(format!("expected an expression, found {}", self.found())),
         }
         // A token no construct can continue with is skipped, so the caller
@@ -356,7 +356,7 @@ impl Parser<'_> {
             self.arg_value();
         }
         if self.at(FAT_ARROW) {
-            self.error("Encantis has no lambda: declare a nested function, `func f(x: u32) -> u32 => ...`, and pass its name");
+            self.error(super::hints::NO_LAMBDAS);
         }
         self.finish();
         named

@@ -268,16 +268,16 @@ The editor is a client of the same results. A position in a file maps to a token
 ## 10. How it is shown right
 
 - **The spec runner is the progress bar.** `cargo run -p ents-spec` prints, per chapter of the reference and per spec file, how many cases pass; `cargo test -p ents-spec` fails on a case that passed before (the list of passing cases is checked in, `crates/ents-spec/passing.txt`, and only grows).
-- **Differential runs against the port** (`target/release/encantis`): `check --json` on the spec, the repository's `.ents` files, monkey-fist and mutated sources; every difference is explained in `crates/ents-DIVERGENCES.md` as a bug of ours, a known bug fixed with the owner's agreement, or agreed wording.
+- **Differential runs against the port** (`target/release/encantis`): `check --json` on the spec, the repository's `.ents` files, monkey-fist and mutated sources; every difference is explained in `crates/ents-DIVERGENCES.md` as a bug of ours, a known bug fixed with the owner's agreement, or agreed wording. The first of them is `ents-spec --diff`: every module of the spec that the new compiler takes whole, accepted or refused by both, and each of its tests passing or failing in both.
 - **Behaviour, not bytes.** Where our module's bytes differ from the port's, the module is validated, its inline tests are run, and the exports of both are called on the same inputs. Size budgets (`scripts/size-budgets.json`) still hold.
-- **No panic on input.** A test feeds the compiler mutated sources (deleted, duplicated and swapped tokens of every spec block) and fails on any panic; it runs in CI from the first milestone.
+- **No panic on input.** A test feeds the compiler mutated sources (every spec block cut short, and with pieces put in and taken out, and chains and nesting past the limits) and fails on any panic; it runs in CI from the first milestone (`crates/ents-driver/tests/no_panic.rs`).
 
 ## 11. Questions for the owner
 
 Each has the proposed answer the code follows until told otherwise.
 
 1. **Where and what.** New crates `crates/ents-*`, command `ents`, renamed to `encantis-*` when the port is deleted; the port stays as the oracle until then. *Proposed: yes.*
-2. **Syntax errors.** New wording (4.2), keeping `Line L, col C` and the caret; rewrite the spec lines that match Ohm's `Expected "..."`. The command reports the first syntax error of a file and checks nothing of the program; the editor shows them all and analyses the rest. *Proposed: yes.*
+2. **Syntax errors.** New wording (4.2), keeping `Line L, col C` and the caret, with the token expected quoted as Ohm quotes it (`Expected "=>"`) and the reference's own messages where it words one (3.4), so the spec's lines hold as they are. The command reports the first syntax error of a file and checks nothing of the program; the editor shows them all and analyses the rest. *Proposed: yes.*
 3. **`encantis ast` and the `json ast` blocks.** Print the new syntax tree and rewrite the blocks, rather than an adapter to the TypeScript's shape. *Proposed: the new tree.*
 4. **Byte-identical output.** Equal behaviour, validity, same-wasm twins and size budgets replace the golden hashes; hashes are pinned again to the new compiler when it takes over. *Proposed: yes.*
 5. **Known bugs.** Collected in `crates/ents-QUESTIONS.md` with the reference's 59 places, the `bug` and `question for humans` issues and #290's open decisions, to be answered in batches; meanwhile the new compiler does what the reference describes as intended and nothing else, and where the reference does not say, it stops with an error that names the question.

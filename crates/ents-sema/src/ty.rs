@@ -36,6 +36,10 @@ pub enum TypeData {
     IntConst(BigInt),
     /// A float constant with no type of its own, `float(1.5)`
     FloatConst(FloatConst),
+    /// Constants with no type whose value is not known when the program is
+    /// compiled: `if c { 1 } else { 2 }`. Like a constant, it takes the type
+    /// it meets.
+    Untyped { float: bool },
     /// Several values, by position: a function's results
     Tuple(Box<[TypeId]>),
 }
@@ -148,7 +152,7 @@ impl Types {
 
     /// A constant with no type of its own
     pub fn is_untyped(&self, id: TypeId) -> bool {
-        matches!(self.get(id), TypeData::IntConst(_) | TypeData::FloatConst(_))
+        matches!(self.get(id), TypeData::IntConst(_) | TypeData::FloatConst(_) | TypeData::Untyped { .. })
     }
 
     /// Whether a message may print this type: never one with an error in it
@@ -171,6 +175,8 @@ impl Types {
             TypeData::Float(FloatTy::F64) => "f64".to_string(),
             TypeData::IntConst(v) => format!("int({v})"),
             TypeData::FloatConst(f) => format!("float({})", f.display()),
+            TypeData::Untyped { float: false } => "int".to_string(),
+            TypeData::Untyped { float: true } => "float".to_string(),
             TypeData::Tuple(parts) => {
                 let parts: Vec<String> = parts.iter().map(|&p| self.display(p)).collect();
                 format!("({})", parts.join(", "))

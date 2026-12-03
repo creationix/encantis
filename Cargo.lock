@@ -530,14 +530,32 @@ dependencies = [
 [[package]]
 name = "ents-cli"
 version = "0.4.0"
+dependencies = [
+ "ents-driver",
+ "wasmtime",
+]
 
 [[package]]
 name = "ents-codegen"
 version = "0.4.0"
+dependencies = [
+ "ents-sema",
+ "ents-syntax",
+ "num-bigint",
+ "num-traits",
+ "wasm-encoder",
+ "wasmparser",
+ "wasmprinter",
+]
 
 [[package]]
 name = "ents-driver"
 version = "0.4.0"
+dependencies = [
+ "ents-codegen",
+ "ents-sema",
+ "ents-syntax",
+]
 
 [[package]]
 name = "ents-sema"
@@ -552,6 +570,10 @@ dependencies = [
 [[package]]
 name = "ents-spec"
 version = "0.4.0"
+dependencies = [
+ "ents-cli",
+ "ents-driver",
+]
 
 [[package]]
 name = "ents-syntax"

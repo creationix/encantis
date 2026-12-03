@@ -90,11 +90,20 @@ jobs:
           cargo test --workspace
           --test parser --test spec_parse --test fixtures
           --test spec --test golden --test size --test examples --test test_host
+          --test passing --test no_panic
       # The compiler and the server alone (no file system, thread or clock)
       # build for the web: the extension's servers are this build
       # (crates/encantis-wasm).
       - name: Check the wasm32 build
         run: cargo check -p encantis-compiler -p encantis-lsp -p encantis-wasm --no-default-features --target wasm32-unknown-unknown
+      # The new compiler (issue #293, crates/ents-README.md): its core builds
+      # for the web as well, and the spec's cases it passes are shown per
+      # chapter. `cargo test` above holds it to them (crates/ents-spec).
+      - name: Check the new compiler's wasm32 build
+        run: cargo check -p ents-syntax -p ents-sema -p ents-codegen -p ents-driver --target wasm32-unknown-unknown
+      - name: The new compiler's progress through the spec
+        if: runner.os == 'Linux'
+        run: cargo run -q -p ents-spec
 
   package:
     name: Build release artifacts

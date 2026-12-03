@@ -1,8 +1,12 @@
 [package]
 name = "ents-driver"
+description = "Encantis compilation: source text through parsing, checking and code generation, with diagnostics placed in the file"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
+ents-syntax = { path = "../ents-syntax" }
+ents-sema = { path = "../ents-sema" }
+ents-codegen = { path = "../ents-codegen" }

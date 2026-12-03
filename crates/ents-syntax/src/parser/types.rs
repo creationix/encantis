@@ -224,7 +224,7 @@ impl Parser<'_> {
                 items::name(self);
                 self.bump();
             } else if self.at(COMPTIME_KW) {
-                self.error("'comptime' stands only in the parameters of a function or a generic type");
+                self.error("expected a type, found 'comptime': 'comptime' stands only in the parameters of a function or a generic type");
                 self.bump();
             }
             self.ty();

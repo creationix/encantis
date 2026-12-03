@@ -156,7 +156,12 @@ impl<'a> Lexer<'a> {
             }
             '\'' => {
                 self.pos += 1;
-                self.string_body('\'', start);
+                if self.peek() == Some('\'') {
+                    self.pos += 1;
+                    self.error(start, "'' holds no character: write one or more between single quotes, or \"\" for an empty string");
+                } else {
+                    self.string_body('\'', start);
+                }
                 CODEPOINT
             }
             '`' => {
@@ -300,16 +305,24 @@ impl<'a> Lexer<'a> {
                 if self.eat("{") {
                     let digits = self.pos;
                     self.eat_while(|c| c.is_ascii_hexdigit());
+                    let hex = &self.text[digits..self.pos];
                     let ok = self.pos > digits;
                     if !(ok && self.eat("}")) {
                         self.error(start, "\\u takes hex digits in braces: \\u{e9}");
+                    } else {
+                        match u32::from_str_radix(hex, 16) {
+                            Ok(0xD800..=0xDFFF) => self.error(start, format!("\\u{{{hex}}} is not a character: D800 to DFFF are UTF-16 surrogates, not codepoints")),
+                            Ok(v) if v > 0x10FFFF => self.error(start, format!("\\u{{{hex}}} is not a character: the last codepoint is 10FFFF")),
+                            Err(_) => self.error(start, format!("\\u{{{hex}}} is not a character: the last codepoint is 10FFFF")),
+                            _ => {}
+                        }
                     }
                 } else {
                     self.error(start, "\\u takes hex digits in braces: \\u{e9}");
                 }
             }
             Some(c) => {
-                self.error(start, format!("'\\{c}' is no escape: write \\n, \\t, \\r, \\\\, \\\", \\', \\xHH or \\u{{H..}}"));
+                self.error(start + 1, format!("'\\{c}' is no escape: write \\n, \\t, \\r, \\\\, \\\", \\', \\xHH or \\u{{H..}}"));
                 self.pos += c.len_utf8();
             }
             None => self.error(start, "a string ends in the middle of an escape"),

@@ -44,6 +44,10 @@ This is a bun workspace with four packages, and a Cargo workspace (`crates/`) wi
   - `tools/` - Differential tools: they ask the TypeScript implementation, which is still the one released, and compare
   - A change to the language is made in both implementations until the TypeScript one is retired: `cargo test --workspace` runs the same spec, golden hashes and size budgets
 
+- **`crates/ents-*`** - The new compiler (issue #293): the compiler, command and spec runner written again in Rust from the reference, beside the port, which stays the oracle. See `crates/ents-README.md` (crates, where it is, how it is held to the spec), `docs/compiler-design.md` (the design, questions for the owner, milestones), `crates/ents-DIVERGENCES.md` and `crates/ents-QUESTIONS.md`
+  - `ents-syntax`, `ents-sema`, `ents-codegen`, `ents-driver` (the core, builds for wasm32), `ents-cli` (the `ents` binary), `ents-spec` (cases passing per chapter; `passing.txt` is the ratchet, `--diff` runs the port's command on the same modules)
+  - What it does not have yet is an error, `... is not supported by the new compiler yet`
+
 - **`plugins/encantis/`** - Claude Code plugin: gives Claude Code's LSP tool `encantis lsp` for `.ents` files (`lspServers` in `.claude-plugin/plugin.json`). The repo is its marketplace (`.claude-plugin/marketplace.json`). Check both with `claude plugin validate ./` and `claude plugin validate ./plugins/encantis`.
 
 - **`examples/`** - Example programs

@@ -99,7 +99,7 @@ fn item(items: &mut ModuleItems, decl: ast::Decl, scope: Scope, export: Option<(
         ast::Decl::MemoryDecl(m) => {
             let numbers: Vec<Option<u64>> = m.numbers().iter().map(|t| konst::parse_int(t.text()).and_then(|v| u64::try_from(v).ok())).collect();
             let export = export.map(|(n, r)| (n.unwrap_or_else(|| Arc::from("memory")), r));
-            items.memory = Some(MemoryItem {
+            items.memory.push(MemoryItem {
                 min: numbers.first().copied().flatten(),
                 max: numbers.get(1).copied().flatten(),
                 export,

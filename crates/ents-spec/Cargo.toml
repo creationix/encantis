@@ -1,8 +1,16 @@
 [package]
 name = "ents-spec"
+description = "The executable spec run on the new compiler: cases passing per chapter"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = ["run"]
+# Run the tests of the modules in compile regions
+run = ["ents-cli/run"]
+
 [dependencies]
+ents-driver = { path = "../ents-driver" }
+ents-cli = { path = "../ents-cli", default-features = false }

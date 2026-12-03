@@ -12,6 +12,8 @@ The TypeScript implementation is still the one that is released. It is retired w
 - **`encantis-wasm`** (cdylib `encantis_wasm`, `wasm-bindgen`): the server and the compiler as one WebAssembly module, which the VS Code extension runs on desktop and on the web: `Server` (`new Server(readFile?)`, `handle(json) -> json[]`) with the host of either extension, and `compileToWat` for the WAT preview. Its stack is 64 MiB (`build.rs`). `packages/extension/scripts/wasm.ts` builds it and writes its JavaScript glue.
 - **[`tools/`](tools/README.md)**: the differential tools, which ask the TypeScript implementation and compare.
 
+The `ents-*` crates beside these are not the port: they are the compiler written again from the reference (issue #293), which the port is the oracle of. See [ents-README.md](ents-README.md).
+
 ## Building
 
 ```sh

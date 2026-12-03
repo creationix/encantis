@@ -58,19 +58,28 @@ impl ModuleEnv {
     /// What a name means where `scope` is: the test's own declarations, then
     /// those of the tests around it, then the module's
     pub fn lookup(&self, items: &ModuleItems, scope: Scope, name: &str) -> Option<(Ref, TextRange)> {
+        self.lookup_where(items, scope, name, |_| true)
+    }
+
+    /// The declaration a name means, from the innermost scope out, of those
+    /// `seen` takes: a test's `def` below the place is not seen there, and
+    /// the name is the one outside it
+    pub fn lookup_where(&self, items: &ModuleItems, scope: Scope, name: &str, seen: impl Fn(Ref) -> bool) -> Option<(Ref, TextRange)> {
         let mut at = scope;
         loop {
             match at {
                 Scope::Test(t) => {
                     if let Some(&r) = self.test_names.get(t.index()).and_then(|m| m.get(name)) {
-                        return Some(r);
+                        if seen(r.0) {
+                            return Some(r);
+                        }
                     }
                     at = match items.tests[t.index()].parent {
                         Some(p) => Scope::Test(p),
                         None => Scope::Module,
                     };
                 }
-                Scope::Module => return self.module_names.get(name).copied(),
+                Scope::Module => return self.module_names.get(name).copied().filter(|r| seen(r.0)),
             }
         }
     }
@@ -149,6 +158,9 @@ pub fn declare(items: &ModuleItems, types: &mut Types) -> ModuleEnv {
             Scope::Test(t) => &mut env.test_names[t.index()],
         };
         match table.get(&name) {
+            Some(&(Ref::Func(_), first)) if matches!(r, Ref::Func(_)) && scope == Scope::Module => {
+                diags.push(Diagnostic::error(Pass::Declarations, range, format!("functions that share a name ('{name}') are not supported by the new compiler yet")).first_declared(first));
+            }
             Some(&(_, first)) => {
                 diags.push(Diagnostic::error(Pass::Declarations, range, format!("'{name}' is already declared")).first_declared(first));
             }

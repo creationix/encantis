@@ -60,6 +60,7 @@ pub(crate) fn block(p: &mut Parser) {
 /// Skips what cannot start a statement, as one error
 pub(crate) fn recover_in_block(p: &mut Parser) {
     let message = match p.current() {
+        EXPORT_KW if matches!(p.nth(1), FUNC_KW | INLINE_KW | STRING) => super::hints::EXPORT_IN_BODY.to_string(),
         EXPORT_KW => "'export' stands at module level only, not in a body or a test".to_string(),
         TYPE_KW | ENUM_KW | GLOBAL_KW | MEMORY_KW | IMPORT_KW => format!("{} declarations stand at module level only", p.current().describe()),
         _ => format!("expected a statement or '}}', found {}", p.found()),

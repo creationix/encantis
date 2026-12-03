@@ -12,7 +12,7 @@ use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
 use rustc_hash::FxHashSet;
 
-use ents_syntax::TextRange;
+use ents_syntax::{TextRange, TextSize};
 
 use crate::diag::{self, Diagnostic, Pass};
 use crate::env::{self, DefValue, ModuleEnv, Ref};
@@ -91,63 +91,98 @@ pub fn check_module(items: &ModuleItems, types: &mut Types) -> CheckedModule {
     let mut env = env::declare(items, types);
     let mut diags = std::mem::take(&mut env.diagnostics);
 
-    // Defs, each after the defs it reads
-    for d in def_order(items, &env, &mut diags) {
-        let item = &items.defs[d];
-        let value = {
-            let mut c = Checker::new(items, &env, types, &item.value, &item.map, item.scope, Owner::Def, Pass::Declarations);
-            c.const_context = Some("def value must be a compile-time constant");
-            c.check_def(item)
-        };
-        diags.extend(value.types.diagnostics.iter().cloned());
-        env.defs[d] = Some(value);
+    // Defs and globals' initializers, in the order they are declared: a
+    // value worked out when the program is compiled sees what is declared
+    // above it (reference 3, "Order")
+    let mut order: Vec<(TextSize, bool, usize)> = Vec::new();
+    for (i, d) in items.defs.iter().enumerate() {
+        order.push((d.name_range.start(), true, i));
     }
-
-    // Globals' initializers, with the declarations
-    let mut globals = Vec::new();
-    let mut global_values = Vec::new();
     for (i, g) in items.globals.iter().enumerate() {
+        order.push((g.range.start(), false, i));
+    }
+    order.sort();
+    let mut globals: Vec<Option<BodyTypes>> = vec![None; items.globals.len()];
+    let mut global_values: Vec<Option<Const>> = vec![None; items.globals.len()];
+    for (start, is_def, i) in order {
+        if is_def {
+            let item = &items.defs[i];
+            let value = {
+                let mut c = Checker::new(items, &env, types, &item.value, &item.map, item.scope, Owner::Def, Pass::Declarations);
+                c.const_context = Some("def value must be a compile-time constant");
+                c.visible_before = Some(start);
+                c.check_def(item)
+            };
+            diags.extend(value.types.diagnostics.iter().cloned());
+            env.defs[i] = Some(value);
+            continue;
+        }
+        let g = &items.globals[i];
         match &g.value {
             Some((body, map)) => {
                 let declared = g.ty.as_ref().map(|_| env.globals[i].ty);
                 let (bt, ty, value) = {
                     let mut c = Checker::new(items, &env, types, body, map, Scope::Module, Owner::Global, Pass::Declarations);
                     c.const_context = Some("global initializer must be a compile-time constant");
+                    c.visible_before = Some(start);
                     c.check_global(declared, map)
                 };
                 if g.ty.is_none() {
                     env.globals[i].ty = ty;
                 }
                 diags.extend(bt.diagnostics.iter().cloned());
-                globals.push(Some(bt));
-                global_values.push(value);
+                globals[i] = Some(bt);
+                global_values[i] = value;
             }
             None => {
                 if g.ty.is_none() {
                     diags.push(Diagnostic::error(Pass::Declarations, g.range, "a global needs a type or a value"));
                 }
-                globals.push(None);
-                global_values.push(None);
             }
         }
     }
 
     // Exports
     let mut exported: rustc_hash::FxHashMap<Name, TextRange> = rustc_hash::FxHashMap::default();
+    if let [first, rest @ ..] = items.memory.as_slice() {
+        for m in rest {
+            diags.push(Diagnostic::error(Pass::Declarations, m.range, "memory is already declared: a program has one memory declaration at most").first_declared(first.range));
+        }
+    }
     let exports = items.funcs.iter().filter_map(|f| f.export.as_ref()).chain(items.globals.iter().filter_map(|g| g.export.as_ref())).chain(items.memory.iter().filter_map(|m| m.export.as_ref()));
     let mut exports: Vec<&(Name, TextRange)> = exports.collect();
     exports.sort_by_key(|e| e.1.start());
     for (name, range) in exports {
+        if name.starts_with("test:") {
+            diags.push(Diagnostic::error(Pass::Exports, *range, format!("export name '{name}' begins with 'test:', which the test build gives its tests: give it another name")));
+            continue;
+        }
         if exported.insert(name.clone(), *range).is_some() {
             diags.push(Diagnostic::error(Pass::Exports, *range, format!("export name '{name}' is used twice: give one an explicit name, as in export \"{name}_2\" func {name}(...)")));
         }
     }
 
-    // Test names
-    let mut seen_tests: rustc_hash::FxHashMap<Vec<String>, ()> = rustc_hash::FxHashMap::default();
+    // Test names: each test that runs is exported by its own name
+    let mut seen_tests: rustc_hash::FxHashMap<String, String> = rustc_hash::FxHashMap::default();
     for t in &items.tests {
-        if t.name.is_some() && seen_tests.insert(t.path.clone(), ()).is_some() {
-            diags.push(Diagnostic::error(Pass::Tests, t.name_range, format!("test name \"{}\" is used twice", t.name.as_deref().unwrap_or(""))));
+        if t.name.as_deref() == Some("") {
+            diags.push(Diagnostic::error(Pass::Tests, t.name_range, "a test's name is empty: give it one"));
+            continue;
+        }
+        if !t.runs() || t.path.iter().any(|p| p.is_empty()) {
+            continue;
+        }
+        let export = test_export_name(&t.path);
+        let title = t.path.join(" > ");
+        match seen_tests.get(&export) {
+            Some(first) => diags.push(Diagnostic::error(
+                Pass::Tests,
+                t.name_range,
+                format!("tests \"{first}\" and \"{title}\" are both exported as '{export}' in the test build: give each test a name of its own"),
+            )),
+            None => {
+                seen_tests.insert(export, title);
+            }
         }
     }
 
@@ -169,59 +204,8 @@ pub fn check_module(items: &ModuleItems, types: &mut Types) -> CheckedModule {
     CheckedModule { env, funcs, tests, globals, global_values, diagnostics: diags }
 }
 
-/// The defs in an order where each comes after the defs its value reads; a
-/// def that reads itself is an error
-fn def_order(items: &ModuleItems, env: &ModuleEnv, diags: &mut Vec<Diagnostic>) -> Vec<usize> {
-    let deps: Vec<Vec<usize>> = items
-        .defs
-        .iter()
-        .map(|d| {
-            d.value
-                .exprs
-                .iter()
-                .filter_map(|e| match e {
-                    Expr::Name(n) => match env.lookup(items, d.scope, n) {
-                        Some((Ref::Def(x), _)) => Some(x.index()),
-                        _ => None,
-                    },
-                    _ => None,
-                })
-                .collect()
-        })
-        .collect();
-    // 0: not seen, 1: on the stack, 2: done
-    let mut state = vec![0u8; items.defs.len()];
-    let mut order = Vec::new();
-    for start in 0..items.defs.len() {
-        if state[start] != 0 {
-            continue;
-        }
-        let mut stack = vec![(start, 0usize)];
-        state[start] = 1;
-        while let Some(&mut (d, ref mut next)) = stack.last_mut() {
-            if *next < deps[d].len() {
-                let x = deps[d][*next];
-                *next += 1;
-                match state[x] {
-                    0 => {
-                        state[x] = 1;
-                        stack.push((x, 0));
-                    }
-                    1 => {
-                        let item = &items.defs[x];
-                        diags.push(Diagnostic::error(Pass::Declarations, item.name_range, format!("def '{}' refers to itself", item.name)));
-                    }
-                    _ => {}
-                }
-            } else {
-                state[d] = 2;
-                order.push(d);
-                stack.pop();
-            }
-        }
-    }
-    order
-}
+/// The builtin functions (reference 10)
+const BUILTINS: [&str; 16] = ["sqrt", "ceil", "floor", "trunc", "nearest", "copysign", "abs", "min", "max", "clz", "ctz", "popcnt", "mul_hi", "memcpy", "memset", "memzero"];
 
 /// How an `if` is used
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,6 +241,11 @@ struct Checker<'a> {
     /// In a `def` or a global's initializer: the error of a value that is
     /// no constant
     const_context: Option<&'static str>,
+    /// In a `def` or a global's initializer: where it is declared, as it sees
+    /// only the defs declared above it
+    visible_before: Option<TextSize>,
+    /// A name was not found: a value that needs to be constant is not
+    saw_unknown: bool,
 }
 
 fn abs_gt(a: &BigInt, b: &BigInt) -> bool {
@@ -287,7 +276,7 @@ impl<'a> Checker<'a> {
             tail_value: None,
             diagnostics: Vec::new(),
         };
-        Checker { items, env, types, body, map, scope, owner, pass, out, ret: Types::UNIT, named_results: false, loops: 0, const_context: None }
+        Checker { items, env, types, body, map, scope, owner, pass, out, ret: Types::UNIT, named_results: false, loops: 0, const_context: None, visible_before: None, saw_unknown: false }
     }
 
     fn range(&self, site: Site) -> TextRange {
@@ -356,6 +345,9 @@ impl<'a> Checker<'a> {
             None => self.synth(root),
         };
         if self.types.is_error(ty) {
+            if self.saw_unknown {
+                self.error(Site::Expr(root), "def value must be a compile-time constant");
+            }
             return DefValue { ty, types: self.out, value: None };
         }
         if self.types.is_untyped(ty) {
@@ -385,6 +377,9 @@ impl<'a> Checker<'a> {
             None => self.value(root),
         };
         if self.types.is_error(ty) {
+            if self.saw_unknown {
+                self.error(Site::Expr(root), "global initializer must be a compile-time constant");
+            }
             return (self.out, ty, None);
         }
         let value = match eval::eval_typed(&self.ctx(), self.body, &self.out, root) {
@@ -706,11 +701,6 @@ impl<'a> Checker<'a> {
         };
         if locals.len() == 1 {
             let t = declared.unwrap_or(vt);
-            if t == Types::UNIT {
-                if let Some(v) = value {
-                    self.error(Site::Expr(v), "this has no value: there is nothing to give the variable");
-                }
-            }
             self.out.locals[locals[0].index()] = t;
         } else {
             match self.parts(vt, locals.len()) {
@@ -770,7 +760,22 @@ impl<'a> Checker<'a> {
     }
 
     fn unknown(&mut self, e: ExprId, name: &str) {
-        if ents_syntax::kind::is_primitive_type_name(name) {
+        self.saw_unknown = true;
+        // A function of a test that reads the test's variables
+        if let (Scope::Test(t), Owner::Func(_)) = (self.scope, self.owner) {
+            let mut test = Some(t);
+            while let Some(t) = test {
+                let item = &self.items.tests[t.index()];
+                if item.body.locals.iter().any(|l| &*l.name == name) {
+                    self.error(Site::Expr(e), format!("a function that uses its test's variables ('{name}') is not supported by the new compiler yet"));
+                    return;
+                }
+                test = item.parent;
+            }
+        }
+        if BUILTINS.contains(&name) {
+            self.error(Site::Expr(e), format!("the builtin '{name}' is not supported by the new compiler yet"));
+        } else if ents_syntax::kind::is_primitive_type_name(name) {
             self.error(Site::Expr(e), format!("'{name}' is a type; a type can only be passed for a comptime parameter"));
         } else if name.contains('-') && !name.starts_with('-') {
             let spaced = name.replace('-', " - ");
@@ -841,13 +846,20 @@ impl<'a> Checker<'a> {
             return self.settle(e, to, true);
         }
         match self.types.convert(from, to) {
-            Some(Conversion::Nothing) => true,
             Some(c) => {
                 self.out.coerce[e.index()] = Coerce::Convert(c, to);
                 true
             }
             None => {
-                let m = format!("cannot assign {} to {}", self.display(from), self.display(to));
+                let fields = match (self.types.get(from), self.types.get(to)) {
+                    (TypeData::Tuple(a), TypeData::Tuple(b)) => a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| self.types.convert(*x, *y).is_some()),
+                    _ => false,
+                };
+                let m = if fields {
+                    format!("cannot convert {} to {} implicitly: convert its fields", self.display(from), self.display(to))
+                } else {
+                    format!("cannot assign {} to {}", self.display(from), self.display(to))
+                };
                 self.error(Site::Expr(e), m);
                 false
             }
@@ -908,10 +920,7 @@ impl<'a> Checker<'a> {
                 self.error(Site::Expr(e), m);
                 false
             }
-            Err(EvalError::NotConstant) => {
-                self.error(Site::Expr(e), "this constant cannot be computed");
-                false
-            }
+            Err(EvalError::NotConstant) => self.retype(e, to),
         }
     }
 
@@ -955,6 +964,13 @@ impl<'a> Checker<'a> {
             return self.set(e, Types::ERROR);
         }
         let t = self.types.intern(TypeData::IntConst(value));
+        self.out.consts[e.index()] = Some(info);
+        self.set(e, t)
+    }
+
+    /// A constant with no type whose value is known only when it runs
+    fn unknown_const(&mut self, e: ExprId, info: ConstInfo) -> TypeId {
+        let t = self.types.intern(TypeData::Untyped { float: info.float });
         self.out.consts[e.index()] = Some(info);
         self.set(e, t)
     }
@@ -1040,7 +1056,21 @@ impl<'a> Checker<'a> {
     }
 
     fn name(&mut self, e: ExprId, n: &Name) -> TypeId {
-        match self.env.lookup(self.items, self.scope, n) {
+        let here = self.range(Site::Expr(e)).start();
+        let (items, env, visible_before) = (self.items, self.env, self.visible_before);
+        let seen = |r: Ref| match r {
+            Ref::Def(d) => {
+                let item = &items.defs[d.index()];
+                let above = match visible_before {
+                    Some(at) => item.name_range.start() < at,
+                    // A test's def is seen from its declaration on
+                    None => item.scope == Scope::Module || item.name_range.start() < here,
+                };
+                above && env.defs[d.index()].is_some()
+            }
+            _ => true,
+        };
+        match self.env.lookup_where(self.items, self.scope, n, seen) {
             Some((r @ Ref::Global(g), _)) => {
                 if matches!(self.owner, Owner::Global | Owner::Def) {
                     self.out.refs[e.index()] = Some(r);
@@ -1091,11 +1121,13 @@ impl<'a> Checker<'a> {
                     if info.float {
                         let v = match self.types.get(t) {
                             TypeData::FloatConst(f) => -f.value(),
-                            _ => 0.0,
+                            _ => return self.unknown_const(e, info),
                         };
                         return self.untyped_float(e, v, info.max_lit);
                     }
-                    let TypeData::IntConst(v) = self.types.get(t).clone() else { return self.set(e, Types::ERROR) };
+                    let TypeData::IntConst(v) = self.types.get(t).clone() else {
+                        return self.unknown_const(e, ConstInfo { witness: -&info.witness, ..info });
+                    };
                     let value = -v;
                     let (witness, wp) = pick(&[(&value, false), (&info.witness, info.witness_pattern)]);
                     let max_lit = info.max_lit.clone();
@@ -1107,7 +1139,9 @@ impl<'a> Checker<'a> {
                         self.error(Site::Expr(e), m);
                         return self.set(e, Types::ERROR);
                     }
-                    let TypeData::IntConst(v) = self.types.get(t).clone() else { return self.set(e, Types::ERROR) };
+                    let TypeData::IntConst(v) = self.types.get(t).clone() else {
+                        return self.unknown_const(e, ConstInfo { witness: -&info.witness - 1, pattern: true, witness_pattern: true, ..info });
+                    };
                     let value = -v - 1;
                     let (witness, wp) = pick(&[(&value, true), (&info.witness, info.witness_pattern)]);
                     let max_lit = info.max_lit.clone();
@@ -1202,11 +1236,16 @@ impl<'a> Checker<'a> {
     fn const_binary(&mut self, e: ExprId, op: BinOp, lhs: ExprId, rhs: ExprId, li: &ConstInfo, ri: &ConstInfo) -> Option<TypeId> {
         let lt = self.out.exprs[lhs.index()];
         let rt = self.out.exprs[rhs.index()];
+        let unknown = |t: &TypeData| matches!(t, TypeData::Untyped { .. });
+        let max_lit = if abs_gt(&ri.max_lit, &li.max_lit) { ri.max_lit.clone() } else { li.max_lit.clone() };
         if li.float || ri.float {
             if op == BinOp::Rem || op.is_bitwise() || op.is_shift() {
                 let m = format!("'{}' needs integer operands, not f64", op.text());
                 self.error(Site::Expr(e), m);
                 return Some(self.set(e, Types::ERROR));
+            }
+            if unknown(self.types.get(lt)) || unknown(self.types.get(rt)) {
+                return Some(self.unknown_const(e, ConstInfo { float: true, pattern: false, witness: BigInt::zero(), witness_pattern: false, max_lit }));
             }
             let f = |t: &TypeData| match t {
                 TypeData::FloatConst(f) => f.value(),
@@ -1220,8 +1259,15 @@ impl<'a> Checker<'a> {
                 BinOp::Mul | BinOp::SatMul => x * y,
                 _ => x / y,
             };
-            let max_lit = if abs_gt(&ri.max_lit, &li.max_lit) { ri.max_lit.clone() } else { li.max_lit.clone() };
             return Some(self.untyped_float(e, v, max_lit));
+        }
+        let pattern = (op.is_bitwise() || op.is_shift()) && (li.pattern || ri.pattern);
+        if unknown(self.types.get(lt)) || unknown(self.types.get(rt)) {
+            // Known when it runs: the number it must hold is the one its
+            // furthest operands give
+            let guess = eval::exact_binary(op, &li.witness, &ri.witness).ok().flatten().unwrap_or_else(|| if abs_gt(&ri.witness, &li.witness) { ri.witness.clone() } else { li.witness.clone() });
+            let (witness, wp) = pick(&[(&guess, pattern), (&li.witness, li.witness_pattern), (&ri.witness, ri.witness_pattern)]);
+            return Some(self.unknown_const(e, ConstInfo { float: false, pattern, witness, witness_pattern: wp, max_lit }));
         }
         let (TypeData::IntConst(a), TypeData::IntConst(b)) = (self.types.get(lt).clone(), self.types.get(rt).clone()) else { return None };
         let value = match eval::exact_binary(op, &a, &b) {
@@ -1236,9 +1282,7 @@ impl<'a> Checker<'a> {
                 return Some(self.set(e, Types::ERROR));
             }
         };
-        let pattern = (op.is_bitwise() || op.is_shift()) && (li.pattern || ri.pattern);
         let (witness, wp) = pick(&[(&value, pattern), (&li.witness, li.witness_pattern), (&ri.witness, ri.witness_pattern)]);
-        let max_lit = if abs_gt(&ri.max_lit, &li.max_lit) { ri.max_lit.clone() } else { li.max_lit.clone() };
         Some(self.untyped_int(e, value, ConstInfo { float: false, pattern, witness, witness_pattern: wp, max_lit }))
     }
 
@@ -1280,9 +1324,7 @@ impl<'a> Checker<'a> {
                 // if the integer widens to f64
                 if ci.float && self.types.as_int(ot).is_some() {
                     if let Some(conv) = self.types.convert(ot, Types::F64) {
-                        if conv != Conversion::Nothing {
-                            self.out.coerce[other.index()] = Coerce::Convert(conv, Types::F64);
-                        }
+                        self.out.coerce[other.index()] = Coerce::Convert(conv, Types::F64);
                         return if self.settle(c, Types::F64, true) { Types::F64 } else { Types::ERROR };
                     }
                 }
@@ -1303,9 +1345,7 @@ impl<'a> Checker<'a> {
                     Some(j) => {
                         for (x, xt) in [(lhs, lt), (rhs, rt)] {
                             if let Some(c) = self.types.convert(xt, j) {
-                                if c != Conversion::Nothing {
-                                    self.out.coerce[x.index()] = Coerce::Convert(c, j);
-                                }
+                                self.out.coerce[x.index()] = Coerce::Convert(c, j);
                             }
                         }
                         j
@@ -1340,7 +1380,7 @@ impl<'a> Checker<'a> {
         if op.is_arithmetic() && (is_bool(lt) || is_bool(rt)) {
             return self.bool_message(node, op);
         }
-        if op.is_comparison() && !matches!(op, BinOp::Eq | BinOp::Ne) && is_bool(lt) && is_bool(rt) {
+        if op.is_comparison() && !matches!(op, BinOp::Eq | BinOp::Ne) && (is_bool(lt) || is_bool(rt)) {
             return self.bool_message(node, op);
         }
         let t = self.meet(op, node, lhs, rhs);
@@ -1399,8 +1439,7 @@ impl<'a> Checker<'a> {
             (true, true) => {
                 // Shifts of two constants that are not computed exactly: in
                 // the default type
-                let t = self.meet(op, node, lhs, rhs);
-                t
+                self.meet(op, node, lhs, rhs)
             }
             (false, true) => {
                 if self.settle(rhs, lt, true) {
@@ -1436,9 +1475,7 @@ impl<'a> Checker<'a> {
                 } else {
                     let w = self.types.int(c.bits, v.signed);
                     if let Some(conv) = self.types.convert(lt, w) {
-                        if conv != Conversion::Nothing {
-                            self.out.coerce[lhs.index()] = Coerce::Convert(conv, w);
-                        }
+                        self.out.coerce[lhs.index()] = Coerce::Convert(conv, w);
                     }
                     w
                 }
@@ -1483,6 +1520,10 @@ impl<'a> Checker<'a> {
             || self.types.convert(from, to).is_some();
         if ok {
             self.set(e, to)
+        } else if to == Types::BOOL && self.types.is_numeric(from) {
+            let m = format!("cannot cast {} to bool: compare it instead (x != 0)", self.display(from));
+            self.error(Site::Expr(e), m);
+            self.set(e, Types::ERROR)
         } else {
             let m = format!("cannot cast {} to {}", self.display(from), self.display(to));
             self.error(Site::Expr(e), m);
@@ -1496,7 +1537,13 @@ impl<'a> Checker<'a> {
             Expr::Name(n) => n.clone(),
             Expr::Local(l) => {
                 let n = body.local(*l).name.clone();
-                self.error(Site::Expr(callee), format!("'{n}' is a variable, not a function"));
+                if BUILTINS.contains(&&*n) {
+                    // A variable hides the program's function of the name,
+                    // and the name is the builtin's again (reference 10)
+                    self.error(Site::Expr(callee), format!("the builtin '{n}' is not supported by the new compiler yet"));
+                } else {
+                    self.error(Site::Expr(callee), format!("'{n}' is a variable, not a function"));
+                }
                 for a in args {
                     self.value(a.value);
                 }
@@ -1667,8 +1714,7 @@ impl<'a> Checker<'a> {
         if tails.is_empty() {
             return self.set(e, Types::UNIT);
         }
-        // The typed branches meet at one type; constants take it, or the
-        // default that holds them all
+        // The typed branches meet at one type (reference 5.1, "As a value")
         let mut joined: Option<TypeId> = None;
         for &x in &tails {
             let t = self.out.exprs[x.index()];
@@ -1683,31 +1729,117 @@ impl<'a> Checker<'a> {
                 Some(j) => match self.types.join(j, t) {
                     Some(k) => Some(k),
                     None => {
-                        let m = format!("branches have different types: {} and {}", self.display(t), self.display(j));
+                        let m = format!("branches have different types: {} and {} (cast one explicitly)", self.display(t), self.display(j));
                         self.error(Site::Expr(x), m);
                         return self.set(e, Types::ERROR);
                     }
                 },
             };
         }
-        let t = match joined {
-            Some(j) => j,
-            None => {
-                let infos: Vec<ConstInfo> = tails.iter().filter_map(|x| self.out.consts[x.index()].clone()).collect();
-                let refs: Vec<&ConstInfo> = infos.iter().collect();
-                match self.default_of(&refs) {
-                    Ok(t) => t,
-                    Err(w) => {
-                        self.error(Site::Expr(e), format!("cannot assign int({w}) to i64"));
-                        return self.set(e, Types::ERROR);
-                    }
+        let Some(mut t) = joined else {
+            // Every branch a constant: the `if` is one, of a value known
+            // when it runs
+            let infos: Vec<ConstInfo> = tails.iter().filter_map(|x| self.out.consts[x.index()].clone()).collect();
+            let float = infos.iter().any(|i| i.float);
+            let mut witness = BigInt::zero();
+            let mut wp = false;
+            let mut max_lit = BigInt::zero();
+            for i in &infos {
+                if abs_gt(&i.witness, &witness) {
+                    witness = i.witness.clone();
+                    wp = i.witness_pattern;
+                }
+                if abs_gt(&i.max_lit, &max_lit) {
+                    max_lit = i.max_lit.clone();
                 }
             }
+            let pattern = infos.iter().any(|i| i.pattern);
+            let ty = self.types.intern(TypeData::Untyped { float });
+            self.out.consts[e.index()] = Some(ConstInfo { float, pattern, witness, witness_pattern: wp, max_lit });
+            return self.set(e, ty);
         };
+        // A constant takes the type of the others where it holds it, its own
+        // default otherwise, which the others widen to
+        for &x in &tails {
+            let Some(info) = self.out.consts[x.index()].clone() else { continue };
+            if self.witness_fits(&info, t) && !(info.float && self.types.as_int(t).is_some()) {
+                continue;
+            }
+            let d = match self.default_of(&[&info]) {
+                Ok(d) => d,
+                Err(w) => {
+                    self.error(Site::Expr(x), format!("cannot assign int({w}) to i64"));
+                    return self.set(e, Types::ERROR);
+                }
+            };
+            if self.types.convert(t, d).is_some() {
+                t = d;
+            } else {
+                let m = format!("branches have different types: {} and {} (cast one explicitly)", self.display(self.out.exprs[x.index()]), self.display(t));
+                self.error(Site::Expr(x), m);
+                return self.set(e, Types::ERROR);
+            }
+        }
         for &x in &tails {
             self.coerce(x, t);
         }
         self.set(e, t)
+    }
+
+    /// The tails of an `if`'s branches that give a value
+    fn if_tails(&self, e: ExprId) -> Vec<ExprId> {
+        let Expr::If { arms, else_branch } = self.body.expr(e) else { return Vec::new() };
+        arms.iter()
+            .map(|(_, b)| b)
+            .chain(else_branch.iter())
+            .filter_map(|b| match b {
+                Branch::Expr(x) => Some(*x),
+                Branch::Block(block) => match block.stmts.last().map(|&s| self.body.stmt(s)) {
+                    Some(Stmt::Expr(x)) => Some(*x),
+                    _ => None,
+                },
+            })
+            .collect()
+    }
+
+    /// A constant whose value is known only when it runs (an `if` of
+    /// constants) takes a type: each part that is known is computed in it,
+    /// the rest is done in it. Iterative, by a work list.
+    fn retype(&mut self, e: ExprId, to: TypeId) -> bool {
+        let mut work = vec![e];
+        let mut ok = true;
+        while let Some(x) = work.pop() {
+            if self.out.consts[x.index()].is_none() {
+                continue;
+            }
+            match eval::eval_in(&self.ctx(), self.body, &self.out, x, to) {
+                Ok(v) => {
+                    self.out.coerce[x.index()] = Coerce::Settle(to, v);
+                    continue;
+                }
+                Err(EvalError::Message(m)) => {
+                    self.error(Site::Expr(x), m);
+                    ok = false;
+                    continue;
+                }
+                Err(EvalError::NotConstant) => {}
+            }
+            self.out.consts[x.index()] = None;
+            self.out.exprs[x.index()] = to;
+            match self.body.expr(x) {
+                Expr::Paren(y) | Expr::Unary { expr: y, .. } => work.push(*y),
+                Expr::Binary { lhs, rhs, .. } => {
+                    work.push(*rhs);
+                    work.push(*lhs);
+                }
+                Expr::If { .. } => work.extend(self.if_tails(x)),
+                _ => {
+                    self.error(Site::Expr(x), "this constant cannot be computed");
+                    ok = false;
+                }
+            }
+        }
+        ok
     }
 
     fn branch_range(&self, b: &Branch) -> TextRange {
@@ -1741,4 +1873,18 @@ pub fn names_read(body: &Body) -> FxHashSet<Name> {
 #[allow(dead_code)]
 fn float_ty(t: &Types, id: TypeId) -> Option<FloatTy> {
     t.as_float(id)
+}
+
+/// The export name of a test: `test:` and its path, names joined by `__`,
+/// every character that is not a letter, digit or `_` made `_`
+pub fn test_export_name(path: &[String]) -> String {
+    let joined: Vec<String> = path.iter().map(|p| p.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()).collect();
+    format!("test:{}", joined.join("__"))
+}
+
+impl TestItem {
+    /// Whether the test runs: a group's statements never do, its tests do
+    pub fn runs(&self) -> bool {
+        self.children.is_empty()
+    }
 }
