@@ -2,6 +2,8 @@
 
 Encantis is a programming language that compiles to WebAssembly.
 
+The site is served by revision (https://revision.studio): see @AGENTS.md before changing what it serves or deploying it.
+
 ## Documentation
 
 - **[docs/grammar.md](docs/grammar.md)** - Formal grammar specification (EBNF). Source of truth for syntax.

@@ -1,5 +1,7 @@
 node_modules
 *.wasm
+# the games revision serves (examples/browser/build.ts writes them)
+!examples/browser/*.wasm
 *.wat
 *.ast.json
 dist/
@@ -8,3 +10,4 @@ out/
 release/
 *.orig
 *.rej
+agent.mjs

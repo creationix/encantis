@@ -23,7 +23,7 @@ python3 -m http.server --directory examples/browser/dist 8000
 
 Then open <http://localhost:8000>. Arrows or WASD move, space dashes, enter starts; on a gamepad, the left stick or the d-pad moves, A dashes, Start starts; on a touch screen, a tap starts, dragging a finger steers (from where it went down), and a second finger dashes.
 
-Or play it at <https://creationix.github.io/encantis/lantern/>: the [Pages workflow](../../.github/workflows/pages.yml) builds the same `dist/` on each push to `main` and publishes it at `lantern/` on the repository's Pages site, beside the rendered README and docs. Pages runs it once its source is "GitHub Actions" (Settings → Pages).
+Or play it at <https://encantis.revision.site/examples/browser/> (the starter at [`?game=starter`](https://encantis.revision.site/examples/browser/?game=starter)). [revision](https://revision.studio) serves this directory as it is in `main`, with no build step: `lantern.wasm` and `starter.wasm` are committed beside the page, and `build.ts` writes them (`game.test.ts` fails when they aren't the release build of the current source).
 
 ## What it weighs
 
