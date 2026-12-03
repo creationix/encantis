@@ -819,10 +819,10 @@ test('fmt -o formats into the output', async () => {
     const source = 'func f(xs:[] ? []u8)->u32=>xs.len\n'
     await writeFile(file, source)
     const out = Bun.spawnSync([process.execPath, CLI, 'fmt', file, '-o', '-'])
-    expect(out.stdout.toString()).toBe('func f(xs:[]?[]u8) -> u32 => xs.len\n')
+    expect(out.stdout.toString()).toBe('func f(xs: []?[]u8) -> u32 => xs.len\n')
     const toFile = Bun.spawnSync([process.execPath, CLI, 'fmt', file, '-o', join(dir, 'out.ents')])
     expect(toFile.exitCode).toBe(0)
-    expect(readFileSync(join(dir, 'out.ents'), 'utf8')).toBe('func f(xs:[]?[]u8) -> u32 => xs.len\n')
+    expect(readFileSync(join(dir, 'out.ents'), 'utf8')).toBe('func f(xs: []?[]u8) -> u32 => xs.len\n')
     expect(readFileSync(file, 'utf8')).toBe(source)
   } finally {
     await rm(dir, { recursive: true })

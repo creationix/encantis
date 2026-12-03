@@ -45,9 +45,9 @@ describe('hover', () => {
   test('a name of the module is shown where it is declared and where it is used', () => {
     const source = 'global x: u32 = 0\nexport func f(n: u32) -> u32 => n + x\n'
     const hover = hoverIn(source)
-    expect(hover(source.indexOf('x:'))).toContain('global x:u32')
-    expect(hover(source.indexOf('+ x') + 2)).toContain('global x:u32')
-    expect(hover(source.indexOf('n +'))).toContain('n:u32')
+    expect(hover(source.indexOf('x:'))).toContain('global x: u32')
+    expect(hover(source.indexOf('+ x') + 2)).toContain('global x: u32')
+    expect(hover(source.indexOf('n +'))).toContain('n: u32')
   })
 
   // A generic's own names are shown with the type they are declared with and,
@@ -79,20 +79,20 @@ func twice(n: u32) -> u32 => n * 2
         else expect(hover(offset)).toBeNull()
       }
       // The parameter x and its uses: not the global x.
-      declared(at('x: T'), 'input x:T')
-      own(at('= x') + 2, 'input x:T')
-      own(at('twice(x)') + 6, 'input x:T')
+      declared(at('x: T'), 'input x: T')
+      own(at('= x') + 2, 'input x: T')
+      own(at('twice(x)') + 6, 'input x: T')
       // A parameter and a local named like builtins.
-      declared(at('max: T'), 'input max:T')
-      own(at('> max') + 2, 'input max:T')
-      own(at('sqrt = x'), 'let sqrt:u32')
+      declared(at('max: T'), 'input max: T')
+      own(at('> max') + 2, 'input max: T')
+      own(at('sqrt = x'), 'let sqrt: u32')
       // The type parameter, where it is declared and where it is used.
-      declared(at('T: type'), 'comptime T:type')
-      declared(at('x: T') + 3, 'comptime T:type')
+      declared(at('T: type'), 'comptime T: type')
+      declared(at('x: T') + 3, 'comptime T: type')
       // What the body names in the module is still found, and so is the
       // global outside the generic.
       expect(hover(at('twice(x)'))).toContain('twice')
-      expect(hover(source.indexOf('x: u32'))).toContain('global x:u32')
+      expect(hover(source.indexOf('x: u32'))).toContain('global x: u32')
     })
   }
 
@@ -107,24 +107,24 @@ export func f(r: Range(u8)) -> u32 => r.len + len
     const hover = hoverIn(source)
     const at = (text: string) => source.indexOf(text, source.indexOf('func Range'))
     const shown = (text: string, details: string) => `\`\`\`encantis\n${text}\n\`\`\`\n\n- in \`Range(u8)\`: \`${details}\``
-    expect(hover(at('T: type'))).toBe(shown('comptime T:type', 'u8'))
-    expect(hover(at('min: T') + 5)).toBe(shown('comptime T:type', 'u8'))
-    expect(hover(at('min: T'))).toBe(shown('min:T', 'u8'))
-    expect(hover(at('max: T'))).toBe(shown('max:T', 'u8'))
-    expect(hover(at('len: u32'))).toBe(shown('len:u32', 'u32'))
+    expect(hover(at('T: type'))).toBe(shown('comptime T: type', 'u8'))
+    expect(hover(at('min: T') + 5)).toBe(shown('comptime T: type', 'u8'))
+    expect(hover(at('min: T'))).toBe(shown('min: T', 'u8'))
+    expect(hover(at('max: T'))).toBe(shown('max: T', 'u8'))
+    expect(hover(at('len: u32'))).toBe(shown('len: u32', 'u32'))
     // The generic type is shown by its name with its applications, where it
     // is declared and where it is applied, and the global outside it.
-    const range = shown('type Range = (comptime T:type) -> type => (min:T, max:T, len:u32)', '(min:u8, max:u8, len:u32)')
+    const range = shown('type Range = (comptime T: type) -> type => (min: T, max: T, len: u32)', '(min: u8, max: u8, len: u32)')
     expect(hover(at('Range(comptime'))).toBe(range)
     expect(hover(at('Range(u8)'))).toBe(range)
-    expect(hover(source.indexOf('+ len') + 2)).toContain('global len:u32')
+    expect(hover(source.indexOf('+ len') + 2)).toContain('global len: u32')
   })
 
   test('a type parameter of a generic type is not a type of the module with its name', () => {
     const source = 'type T = u64\nfunc Box(comptime T: type) -> type => (v: T)\n'
     const hover = hoverIn(source)
-    expect(hover(source.indexOf('T: type'))).toBe('```encantis\ncomptime T:type\n```')
-    expect(hover(source.indexOf('v: T') + 3)).toBe('```encantis\ncomptime T:type\n```')
+    expect(hover(source.indexOf('T: type'))).toBe('```encantis\ncomptime T: type\n```')
+    expect(hover(source.indexOf('v: T') + 3)).toBe('```encantis\ncomptime T: type\n```')
     expect(hover(source.indexOf('T = u64'))).toContain('u64')
   })
 
@@ -132,8 +132,8 @@ export func f(r: Range(u8)) -> u32 => r.len + len
     // The checker reports the clash; the editor still must not answer for the wrong T.
     const source = 'type T = u64\nfunc id(comptime T: type, x: T) -> T => x\n'
     const hover = hoverIn(source)
-    expect(hover(source.indexOf('T: type'))).toBe('```encantis\ncomptime T:type\n```')
-    expect(hover(source.indexOf('x: T') + 3)).toBe('```encantis\ncomptime T:type\n```')
+    expect(hover(source.indexOf('T: type'))).toBe('```encantis\ncomptime T: type\n```')
+    expect(hover(source.indexOf('x: T') + 3)).toBe('```encantis\ncomptime T: type\n```')
     expect(hover(source.indexOf('T = u64'))).toContain('u64')
   })
 
@@ -160,12 +160,12 @@ export func g(x: u8) -> u8 => x
     expect(hover(source.indexOf('x: i32'))).toBeNull()
     expect(hover(source.indexOf('y: i32'))).toBeNull()
     expect(hover(source.indexOf('p.x') + 2)).toContain('p.x:i32')
-    expect(hover(source.indexOf('i, v'))).toContain('let i:u32')
-    expect(hover(source.indexOf('v in'))).toContain('let v:u32')
-    expect(hover(source.indexOf('q = o'))).toContain('let q:*u32')
-    expect(hover(source.indexOf('x: u32'))).toContain('global x:u32')
-    expect(hover(source.indexOf('+ x') + 2)).toContain('global x:u32')
-    expect(hover(source.indexOf('x: u8'))).toContain('input x:u8')
+    expect(hover(source.indexOf('i, v'))).toContain('let i: u32')
+    expect(hover(source.indexOf('v in'))).toContain('let v: u32')
+    expect(hover(source.indexOf('q = o'))).toContain('let q: *u32')
+    expect(hover(source.indexOf('x: u32'))).toContain('global x: u32')
+    expect(hover(source.indexOf('+ x') + 2)).toContain('global x: u32')
+    expect(hover(source.indexOf('x: u8'))).toContain('input x: u8')
   })
 })
 
@@ -212,20 +212,20 @@ export func f() -> u32 => index_of(us, 2) + index_of(fs, 2.0) + (7:u32).twice()
   test('hover in a generic\'s body lists what a name is and what a call calls in each instance', () => {
     const server = serverFor(source)
     expect(value(server('onHover', source.indexOf('x: T')))).toBe(
-      '```encantis\ninput x:T\n```\n\n- in `index_of(T = u32)`: `u32`\n- in `index_of(T = f64)`: `f64`',
+      '```encantis\ninput x: T\n```\n\n- in `index_of(T = u32)`: `u32`\n- in `index_of(T = f64)`: `f64`',
     )
     expect(value(server('onHover', source.indexOf('eq(y')))).toBe(
-      '```encantis\nfunc eq(a:u32, b:u32) -> bool\n```\n\n- in `index_of(T = u32)`: `eq(a:u32, b:u32) -> bool`\n- in `index_of(T = f64)`: `eq(a:f64, b:f64) -> bool`',
+      '```encantis\nfunc eq(a: u32, b: u32) -> bool\n```\n\n- in `index_of(T = u32)`: `eq(a: u32, b: u32) -> bool`\n- in `index_of(T = f64)`: `eq(a: f64, b: f64) -> bool`',
     )
   })
 
   test('hover at a call says which instance it calls, and at a method the call it is', () => {
     const server = serverFor(source)
     expect(value(server('onHover', source.indexOf('index_of(fs')))).toBe(
-      '```encantis\nfunc index_of(xs:[]f64, x:f64) -> u32\n```\n\ncalls `index_of(T = f64)`',
+      '```encantis\nfunc index_of(xs: []f64, x: f64) -> u32\n```\n\ncalls `index_of(T = f64)`',
     )
     expect(value(server('onHover', source.indexOf('twice()')))).toBe(
-      '```encantis\nfunc twice(n:u32) -> u32\n```\n\nthe call `twice((7:u32))`',
+      '```encantis\nfunc twice(n: u32) -> u32\n```\n\nthe call `twice((7:u32))`',
     )
   })
 
@@ -263,8 +263,8 @@ test "t" {
     const shown = server('onHover', program.indexOf('f[0..1]')) as Hover | null
     expect(shown === null || !value(shown).includes('comptime')).toBe(true)
     // Where they have hints, they are themselves.
-    expect(value(server('onHover', program.indexOf('f: (T)')))).toStartWith('```encantis\ncomptime f:(T) -> T\n```')
-    expect(value(server('onHover', program.indexOf('f(x)')))).toStartWith('```encantis\ncomptime f:(T) -> T\n```')
+    expect(value(server('onHover', program.indexOf('f: (T)')))).toStartWith('```encantis\ncomptime f: (T) -> T\n```')
+    expect(value(server('onHover', program.indexOf('f(x)')))).toStartWith('```encantis\ncomptime f: (T) -> T\n```')
   })
 })
 
@@ -321,7 +321,7 @@ describe('a document with source imports', () => {
     const { diagnostics, hover } = await open([[mainUri, MAIN]], async (path) => files.get(path) ?? null)
     expect(diagnostics.map((d) => d.message)).toEqual([failed])
     // The call shows the instance it calls, with its signature.
-    expect(hover(MAIN.lastIndexOf('bucket('))).toBe('```encantis\nfunc bucket(k:u32, n:u32) -> u32\n```\n\ncalls `bucket(K = u32)`')
+    expect(hover(MAIN.lastIndexOf('bucket('))).toBe('```encantis\nfunc bucket(k: u32, n: u32) -> u32\n```\n\ncalls `bucket(K = u32)`')
   })
 
   // One function imported again, by another spelling of its file's path, is
@@ -494,7 +494,7 @@ describe('queries of edited text', () => {
     expect(shown(server.at('onHover', call))).toBe('```encantis\nfunc b() -> u32\n```')
     expect(start(server.at('onDefinition', call))).toBe('1:5')
     expect((server.at('onReferences', call, { context: { includeDeclaration: true } }) as unknown[]).map(start)).toEqual(['1:5', '4:9'])
-    expect(shown(server.at('onHover', broken.lastIndexOf('z')))).toBe('```encantis\nlet z:u32\n```')
+    expect(shown(server.at('onHover', broken.lastIndexOf('z')))).toBe('```encantis\nlet z: u32\n```')
     // What does not parse is not answered for.
     expect(server.at('onHover', broken.indexOf('let ='))).toBeNull()
     // Once it parses, it is answered from its own analysis.
@@ -542,7 +542,7 @@ export func k(n: u32) -> u32 => id2(n)
 export func s() -> []u8 => "abc"
 `
     const server = editedServer(before)
-    expect(shown(server.at('onHover', before.indexOf('q: P')))).toBe('```encantis\ninput q:(x:i32, y:i32)\n```')
+    expect(shown(server.at('onHover', before.indexOf('q: P')))).toBe('```encantis\ninput q: (x: i32, y: i32)\n```')
     expect(shown(server.at('onHover', before.indexOf('=> v') + 3))).toContain('in `id(T = P)`')
     expect(shown(server.at('onHover', before.indexOf('"abc"')))).toContain('"abc":[]u8 = 0x')
     const broken = `${before.replace('y: i32)\n', 'y:\n').replace('func gone() -> u64 => 1', 'func gone() -> u64 =>')}func h(x: f64) -> []u8 {\n  let min = "min"\n  return h(id2(1.5)\n}\n`
@@ -558,8 +558,8 @@ export func s() -> []u8 => "abc"
     }
     // What names none of it still is, but where data is laid out is not
     // known: what is left out can have data.
-    expect(shown(server.at('onHover', at('k(n')))).toBe('```encantis\nfunc k(n:u32) -> u32\n```')
-    expect(shown(server.at('onHover', at('(n)', 1)))).toBe('```encantis\ninput n:u32\n```')
+    expect(shown(server.at('onHover', at('k(n')))).toBe('```encantis\nfunc k(n: u32) -> u32\n```')
+    expect(shown(server.at('onHover', at('(n)', 1)))).toBe('```encantis\ninput n: u32\n```')
     expect(shown(server.at('onHover', at('"abc"')))).toBe('```encantis\n"abc":[]u8\n```')
     expect(start(server.at('onDefinition', at('two()')))).toBe('3:5')
   })
@@ -570,13 +570,13 @@ export func s() -> []u8 => "abc"
   test('a declaration that goes on into a line that does not parse is not answered for', () => {
     const before = 'def k = 1\n  + 2.5\nexport func f() -> f64 => k\nexport func g(x: u32) -> u32 => x\n'
     const server = editedServer(before)
-    expect(shown(server.at('onHover', before.lastIndexOf('k')))).toBe('```encantis\ndef k:f64 = 3.5\n```')
+    expect(shown(server.at('onHover', before.lastIndexOf('k')))).toBe('```encantis\ndef k: f64 = 3.5\n```')
     const broken = before.replace('2.5', '2.5 x')
     server.change(broken)
     expect(server.at('onHover', broken.lastIndexOf('k'))).toBeNull()
     expect(server.at('onDefinition', broken.lastIndexOf('k'))).toBeNull()
     expect(server.at('onHover', broken.indexOf('k'))).toBeNull()
-    expect(shown(server.at('onHover', broken.lastIndexOf('x')))).toBe('```encantis\ninput x:u32\n```')
+    expect(shown(server.at('onHover', broken.lastIndexOf('x')))).toBe('```encantis\ninput x: u32\n```')
   })
 
   // Checked on its own (the web's editor reads no files), a module that
@@ -588,7 +588,7 @@ export func s() -> []u8 => "abc"
     // Its program is read first (here it cannot be): no file is read, and
     // what is waited for is done before a timer is.
     await Bun.sleep(0)
-    expect(shown(server.at('onHover', before.indexOf('q: P')))).toBe('```encantis\ninput q:(x:i32, y:i32)\n```')
+    expect(shown(server.at('onHover', before.indexOf('q: P')))).toBe('```encantis\ninput q: (x: i32, y: i32)\n```')
     const broken = before.replace('y: i32)\n', 'y:\n')
     server.change(broken)
     await Bun.sleep(0)
@@ -620,7 +620,7 @@ describe('a def of a single-quoted literal', () => {
     const value = (hover: unknown) => ((hover as Hover).contents as MarkupContent).value
     const start = (location: unknown) => (location as { range: { start: { line: number; character: number } } }).range.start
     const use = source.indexOf('== lf') + 3
-    expect(value(server('onHover', use))).toBe('```encantis\ndef lf:u8 = 10\n```')
+    expect(value(server('onHover', use))).toBe('```encantis\ndef lf: u8 = 10\n```')
     expect(start(server('onDefinition', use))).toEqual({ line: 0, character: 4 })
     // Its references are where it is declared and where it is used; the
     // literal written in the body is no use of it.
@@ -647,16 +647,16 @@ describe('a def where it is used', () => {
     const references = (offset: number) => (server('onReferences', offset, { context: { includeDeclaration: true } }) as unknown[]).map(start)
     const n = [source.indexOf('n + n'), source.indexOf('n == 6')]
     for (const at of [source.indexOf('n ='), ...n]) {
-      if (at !== source.indexOf('n =')) expect(value(server('onHover', at))).toBe('```encantis\ndef n:i32 = 3\n```')
+      if (at !== source.indexOf('n =')) expect(value(server('onHover', at))).toBe('```encantis\ndef n: i32 = 3\n```')
       expect(start(server('onDefinition', at))).toBe('0:4')
       expect(references(at)).toEqual(['0:4', '3:55', '3:59'])
     }
     const nxt = source.indexOf('== nxt') + 3
-    expect(value(server('onHover', nxt))).toBe('```encantis\ndef nxt:u8 = 98\n```')
+    expect(value(server('onHover', nxt))).toBe('```encantis\ndef nxt: u8 = 98\n```')
     expect(start(server('onDefinition', nxt))).toBe('1:4')
     expect(references(nxt)).toEqual(['1:4', '3:37'])
     const lf = source.indexOf('== lf') + 3
-    expect(value(server('onHover', lf))).toBe('```encantis\ndef lf:u8 = 10\n```')
+    expect(value(server('onHover', lf))).toBe('```encantis\ndef lf: u8 = 10\n```')
     expect(references(lf)).toEqual(['2:4', '3:49'])
     // What the value holds is shown where the def is declared.
     expect(value(server('onHover', source.indexOf("'a'")))).toContain("'a':i32 = 97")
@@ -674,13 +674,13 @@ describe('a def where it is used', () => {
       return `${line}:${character}`
     }
     for (const at of [source.indexOf('-k'), source.indexOf('-k') + 1]) {
-      expect(value(server('onHover', at))).toBe('```encantis\ndef k:i32 = 5\n```')
+      expect(value(server('onHover', at))).toBe('```encantis\ndef k: i32 = 5\n```')
       expect(start(server('onDefinition', at))).toBe('0:4')
     }
     expect((server('onReferences', source.indexOf('-k') + 1, { context: { includeDeclaration: false } }) as unknown[]).map(start)).toEqual(['2:34', '2:38'])
     expect(start(server('onDefinition', source.indexOf('-h') + 1))).toBe('1:4')
     // A negated name of any other kind is the name.
-    expect(value(server('onHover', source.indexOf('-x') + 1))).toBe('```encantis\ninput x:i32\n```')
+    expect(value(server('onHover', source.indexOf('-x') + 1))).toBe('```encantis\ninput x: i32\n```')
   })
 
   // The count of a repeated value was shown as its type alone, and what a
@@ -695,12 +695,12 @@ describe('a def where it is used', () => {
       return `${line}:${character}`
     }
     for (const at of [source.indexOf('; k') + 2, source.indexOf('(k') + 1]) {
-      expect(value(server('onHover', at))).toBe('```encantis\ndef k:i32 = 4\n```')
+      expect(value(server('onHover', at))).toBe('```encantis\ndef k: i32 = 4\n```')
       expect(start(server('onDefinition', at))).toBe('0:4')
     }
     expect((server('onReferences', 4, { context: { includeDeclaration: false } }) as unknown[]).map(start)).toEqual(['1:22', '5:13'])
     expect(start(server('onDefinition', source.indexOf('bump(k')))).toBe('3:5')
-    expect(value(server('onHover', source.indexOf('+ x') + 2))).toBe('```encantis\ninput x:i32\n```')
+    expect(value(server('onHover', source.indexOf('+ x') + 2))).toBe('```encantis\ninput x: i32\n```')
   })
 
   // A range was not looked at, as a value or as what is filled or copied
@@ -716,11 +716,11 @@ describe('a def where it is used', () => {
       return `${line}:${character}`
     }
     for (const at of [source.indexOf('..k]') + 2, source.lastIndexOf('..k]') + 2]) {
-      expect(value(server('onHover', at))).toBe('```encantis\ndef k:u32 = 2\n```')
+      expect(value(server('onHover', at))).toBe('```encantis\ndef k: u32 = 2\n```')
       expect(start(server('onDefinition', at))).toBe('0:4')
     }
     expect((server('onReferences', 4, { context: { includeDeclaration: false } }) as unknown[]).map(start)).toEqual(['3:9', '4:25'])
-    expect(value(server('onHover', source.indexOf('[a..') + 1))).toBe('```encantis\ninput a:u32\n```')
+    expect(value(server('onHover', source.indexOf('[a..') + 1))).toBe('```encantis\ninput a: u32\n```')
     expect(start(server('onDefinition', source.indexOf('s[a')))).toBe('2:22')
     expect(start(server('onDefinition', source.indexOf('buf[0')))).toBe('1:5')
   })
@@ -928,7 +928,7 @@ test "a\`b" {
 `
     const hover = hoverIn(ticks)
     expect(hover(ticks.indexOf('gapply(plus'))).toContain('calls ``gapply(f = test "a`b".plus)``')
-    expect(hover(ticks.indexOf('f(x)'))).toContain('- in ``gapply(f = test "a`b".plus)``: ``test "a`b".plus(x:u32) -> u32``')
+    expect(hover(ticks.indexOf('f(x)'))).toContain('- in ``gapply(f = test "a`b".plus)``: ``test "a`b".plus(x: u32) -> u32``')
   })
 
   // A function and an import of one name in a test: the second is refused,
@@ -1042,7 +1042,7 @@ export func m() -> u32 {
     expect(def(refused.indexOf('hash(k: u32)'))).toBe(0)
     expect(refs(refused.indexOf('hash(k: u32)'))).toEqual([0, line(refused.indexOf('hash(2'))])
     expect(refs(refused.indexOf('log(x: u32)'))).toEqual([2, line(refused.indexOf('log(1)'))])
-    expect(hover(refused.indexOf('hash(k: f64)'))).toContain('func hash(k:f64) -> f64')
+    expect(hover(refused.indexOf('hash(k: f64)'))).toContain('func hash(k: f64) -> f64')
   })
 
   // A data block or a def only tests declare is no name of module code
@@ -1080,7 +1080,7 @@ func bf(x: u64) -> u64 => x
 export func m() -> u32 => gapply(u32, modf, 2) + gapply(u64, bf, 3) as u32
 `
     const shown = hoverIn(typed)(typed.indexOf('gh(y'))
-    expect(shown).toContain('func gh(y:u32) -> u32')
+    expect(shown).toContain('func gh(y: u32) -> u32')
     expect(shown).toContain('- in `gapply(T = u32, f = modf)`: `func(y: u32) -> u32`, captures v')
     expect(shown).toContain('- in `gapply(T = u64, f = bf)`: `func(y: u64) -> u64`, captures v')
   })
@@ -1170,10 +1170,10 @@ export func m() -> u32 {
 }
 `
     const at = hoverIn(source)
-    expect(at(source.indexOf('log(x: f32'))).toContain('func log(x:f32, y:f32)')
-    expect(at(source.indexOf('log(x: f64'))).toContain('func log(x:f64)')
-    expect(at(source.indexOf('hash(k: f32'))).toContain('func hash(k:f32) -> f32')
-    expect(at(source.indexOf('log(1)'))).toContain('func log(x:u32)')
+    expect(at(source.indexOf('log(x: f32'))).toContain('func log(x: f32, y: f32)')
+    expect(at(source.indexOf('log(x: f64'))).toContain('func log(x: f64)')
+    expect(at(source.indexOf('hash(k: f32'))).toContain('func hash(k: f32) -> f32')
+    expect(at(source.indexOf('log(1)'))).toContain('func log(x: u32)')
   })
 
   // A test's import or function refused a global's name is no name: module
@@ -1190,9 +1190,9 @@ test "t" {
 }
 `
     const at = hoverIn(source)
-    expect(at(source.indexOf('g + sg'))).toContain('g:u32')
+    expect(at(source.indexOf('g + sg'))).toContain('g: u32')
     expect(at(source.indexOf('g + sg'))).not.toContain('func')
-    expect(at(source.indexOf('sg\n'))).toContain('global sg:u32')
+    expect(at(source.indexOf('sg\n'))).toContain('global sg: u32')
     expect(at(source.indexOf('g: u32'))).toBeNull()
     const ask = serverFor(source)
     expect(ask('onDefinition', source.indexOf('g + sg'))).toBeNull()
@@ -1221,12 +1221,12 @@ export func m() -> u32 {
 }
 `
     const at = hoverIn(source)
-    expect(at(source.indexOf('hash(k: i64'))).toContain('func hash(k:i64) -> i64')
-    expect(at(source.indexOf('hash(z'))).toContain('func hash(z:f64) -> f64')
-    expect(at(source.indexOf('log(x: f64'))).toContain('func log(x:f64)')
-    expect(at(source.indexOf('log(x: f32'))).toContain('func log(x:f32, y:f32)')
-    expect(at(source.indexOf('pick(x'))).toContain('func pick(x:u64) -> u64')
-    expect(at(source.indexOf('pick(y'))).toContain('func pick(y:f32) -> f32')
+    expect(at(source.indexOf('hash(k: i64'))).toContain('func hash(k: i64) -> i64')
+    expect(at(source.indexOf('hash(z'))).toContain('func hash(z: f64) -> f64')
+    expect(at(source.indexOf('log(x: f64'))).toContain('func log(x: f64)')
+    expect(at(source.indexOf('log(x: f32'))).toContain('func log(x: f32, y: f32)')
+    expect(at(source.indexOf('pick(x'))).toContain('func pick(x: u64) -> u64')
+    expect(at(source.indexOf('pick(y'))).toContain('func pick(y: f32) -> f32')
     const ask = serverFor(source)
     expect((ask('onDefinition', source.indexOf('hash(k: i64')) as Location | null)?.range.start.line).toBe(5)
   })
@@ -1250,7 +1250,7 @@ test "u" {
     expect(at(source.indexOf('now: u32'))).toBeNull()
     expect(at(source.indexOf('now =>'))).toBeNull()
     // One whose later item of the name is a function is its own
-    expect(at(source.indexOf('two(x'))).toContain('func two(x:u64) -> u64')
+    expect(at(source.indexOf('two(x'))).toContain('func two(x: u64) -> u64')
     const ask = serverFor(source)
     const def = ask('onDefinition', source.indexOf('two(x')) as Location | null
     expect(def?.range.start).toEqual({ line: 7, character: 25 })
