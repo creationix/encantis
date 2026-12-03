@@ -15,6 +15,7 @@ import {
   type ComptimeArrayRT,
   type ArraySize,
   type PointerRT,
+  type PrimitiveRT,
   type TupleRT,
   type FuncRT,
   type HostRT,
@@ -57,6 +58,8 @@ import {
   MAX_MODULE_EXPORTS,
   watSafe,
   comptimeIntFits,
+  constantValue,
+  stepOutside,
   typeAssignable,
   unwrap,
   unwrapToCut,
@@ -3381,6 +3384,12 @@ class CheckContext {
       (expr as AST.ArrayExpr | AST.RepeatExpr | AST.LiteralExpr).dataId = expr.span.start
     }
     if (expr.kind !== 'ArrayExpr') this.checkStringElements(expr, expected, null, prefix)
+    // A string laid out whole for ranged bytes has bytes below the bound, as
+    // one among the elements of an array literal has.
+    if (expr.kind === 'LiteralExpr') {
+      const element = shape.kind === 'slice' ? shape.element : pointee?.kind === 'array' ? pointee : null
+      if (element) this.validateDataLiteralRange(expr, unwrap(element))
+    }
     // Propagate element type into array elements
     if (expr.kind === 'ArrayExpr') {
       const innerType = shape.kind === 'slice' ? shape.element
@@ -3505,8 +3514,8 @@ class CheckContext {
   // For string/hex literals in data contexts where the element has a max bound
   private validateDataLiteralRange(expr: AST.Expr, innerType: ResolvedType): void {
     // Unwrap array to get the element type (e.g., [16]u8#16 → u8#16)
-    let elemType = innerType
-    while (elemType.kind === 'array') elemType = elemType.element
+    let elemType = unwrap(innerType)
+    while (elemType.kind === 'array') elemType = unwrap(elemType.element)
     if (elemType.kind !== 'primitive' || elemType.max === undefined) return
     const max = elemType.max
     if (expr.kind === 'LiteralExpr' && expr.value.kind === 'string') {
@@ -5314,9 +5323,9 @@ class CheckContext {
   concretize(type: ResolvedType): ResolvedType {
     switch (type.kind) {
       case 'comptime_int': {
-        // Default: i32 if it fits, otherwise i64
+        // Default: i32 if it fits, with each of its steps, otherwise i64
         const i32Type = primitive('i32')
-        if (comptimeIntFits(type.value, i32Type)) {
+        if (comptimeIntFits(type.value, i32Type) && !stepOutside(i32Type, type)) {
           return i32Type
         }
         return primitive('i64')
@@ -5434,10 +5443,10 @@ class CheckContext {
 
     // Check if all are comptime_int - default to i32, widen if needed
     if (types.every((t) => t.kind === 'comptime_int')) {
-      const values = types.map((t) => (t as { kind: 'comptime_int'; value: bigint }).value)
-      // Default to i32 for integer literals (standard default)
+      // Default to i32 for integer literals (standard default), when each
+      // holds its value and its steps
       const i32Type = primitive('i32')
-      if (values.every((v) => comptimeIntFits(v, i32Type))) {
+      if (types.every((t) => t.kind === 'comptime_int' && comptimeIntFits(t.value, i32Type) && !stepOutside(i32Type, t))) {
         return i32Type
       }
       // Widen to i64 if values don't fit in i32
@@ -8416,17 +8425,18 @@ class CheckContext {
     return stripMax(base)
   }
 
-  // The type of a constant operator expression: its value when that can be
-  // computed, so that the context can check it fits. An operand further from
-  // zero stands in for it, so that the type the expression defaults to holds
-  // its operands too: 5000000000 - 4999999999 is an i64 subtraction.
+  // The type of a constant operator expression: its exact value when that
+  // can be computed, so that the context can check it fits, with each number
+  // computed on the way, which has to fit too (2.10): 2 - 3 is no u32, and
+  // 5000000000 - 4999999999 is an i64 subtraction.
   private constantResult(expr: AST.BinaryExpr, left: ResolvedType, right: ResolvedType): ResolvedType {
     if (left.kind === 'comptime_int' && right.kind === 'comptime_int') {
       const value = this.evalComptimeExpr(expr)
       // Bitwise operators and shifts keep a bit pattern one: ~0 << 4, ~3 | 1.
       const bits = (left.bits || right.bits) && (BITWISE_OPS.has(expr.op) || SHIFT_OPS.has(expr.op))
-      const result: ResolvedType = value?.kind === 'int' ? comptimeInt(value.value, bits) : left
-      return [left, right].reduce((widest, t) => (magnitude(t) > magnitude(widest) ? t : widest), result)
+      const steps = [...(left.steps ?? []), constantValue(left), ...(right.steps ?? []), constantValue(right)]
+      if (value?.kind !== 'int') return left
+      return comptimeInt(value.value, !!bits, steps)
     }
     const number = (t: ResolvedType) => (t.kind === 'comptime_int' || t.kind === 'comptime_float' ? Number(t.value) : 0)
     const l = number(left)
@@ -8482,8 +8492,9 @@ class CheckContext {
       const t = unwrap(type)
       return t.kind === 'comptime_int' && t.value === 0n
     }
-    const none = optionalSlice(leftType) && zero(rightType) ? expr.right
-      : zero(leftType) && optionalSlice(rightType) ? expr.left
+    // Only where 0 is written: nothing computed is none (1 - 1, 0 + 0).
+    const none = optionalSlice(leftType) && zero(rightType) && this.writtenZero(expr.right) ? expr.right
+      : zero(leftType) && optionalSlice(rightType) && this.writtenZero(expr.left) ? expr.left
       : null
     if (none && (expr.op === '==' || expr.op === '!=')) {
       this.coerce(none, none === expr.left ? leftType : rightType, primitive('u32'))
@@ -8627,9 +8638,16 @@ class CheckContext {
       this.error(expr.span.start, `${prefix}cannot assign ${typeToString(actual)} to ${typeToString(expected)}: ${noneIsWritten(to)}`)
       return
     }
+    // Nor of an optional slice.
+    if (to.kind === 'slice' && to.optional && from.kind === 'comptime_int' && !this.writtenZero(expr)) {
+      this.error(expr.span.start, `${prefix}cannot assign ${typeToString(actual)} to ${typeToString(expected)}`)
+      return
+    }
     if (!elementwise && !typeAssignable(expected, fitting)) {
       // 0 is none of a plain host reference, which is never null.
+      const step = from.kind === 'comptime_int' && to.kind === 'primitive' && comptimeIntFits(from.value, to) ? stepOutside(to, from) : null
       const why = to.kind === 'host' && !to.optional && from.kind === 'comptime_int' && from.value === 0n ? `: ${neverNull(to)}`
+        : step ? `: one of its steps is ${typeToString(step)}`
         : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}`
         : reordered(from, to, typeToString(expected))
       const [shownActual, shownExpected] = shownApart(actual, expected)
@@ -8705,6 +8723,15 @@ class CheckContext {
   // literals, and so does each element of a tuple literal, so
   // (3000000000, 1) is an (i64, i32) literal by literal as it is as a value.
   private typeDefault(expr: AST.Expr, type: ResolvedType, actual: ResolvedType): void {
+    // An integer constant with no type has the default that holds it, and
+    // with it each of its steps; one that fits no i64 has none (2.10).
+    const constant = unwrap(actual)
+    if (constant.kind === 'comptime_int' && isInteger(type) && !typeAssignable(type, constant)) {
+      const to = unwrap(type) as PrimitiveRT
+      const step = comptimeIntFits(constant.value, to) ? stepOutside(to, constant) : null
+      this.error(expr.span.start, `cannot assign ${typeToString(actual)} to ${typeToString(type)}${step ? `: one of its steps is ${typeToString(step)}` : ''}`)
+      return
+    }
     if (isComptimeNumber(actual)) {
       this.typeConstant(expr, type, actual, false)
       return
@@ -8877,7 +8904,9 @@ class CheckContext {
         this.requireBool(expr.operand, operandType, `operand of '!'`)
         return primitive('bool')
       case '-':
-        if (operand.kind === 'comptime_int') return comptimeInt(-operand.value)
+        // A negated literal is that literal (-128 is an i8); the steps of a
+        // computed one stay its steps.
+        if (operand.kind === 'comptime_int') return comptimeInt(-operand.value, false, operand.steps)
         if (operand.kind === 'comptime_float') return comptimeFloat(-operand.value)
         if (!isNumeric(operand)) {
           // A refused value: what it is used for says nothing more
@@ -8888,7 +8917,7 @@ class CheckContext {
         return stripMax(operandType)
       case '~':
         // A bit pattern: ~3 is -4, and in a u32 it's 0xfffffffc.
-        if (operand.kind === 'comptime_int') return comptimeInt(~operand.value, true)
+        if (operand.kind === 'comptime_int') return comptimeInt(~operand.value, true, operand.steps)
         if (!isInteger(operand)) {
           this.error(expr.span.start, `'~' needs an integer, not ${typeToString(operandType)}`)
           return RECOVERY

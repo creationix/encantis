@@ -1645,7 +1645,7 @@ index type u32#65536 may exceed *[16]u8 bounds
 index 16 out of bounds for *[16]u8
 ```
 
-A constant is worked out in the type it takes, step by step, as the program does it. As a `u32`, `0 - 1` is 4294967295, and that is what a division, a remainder or a right shift is given: `(0 - 1) / 268435455` is 16, `~0 >> 28` is 15.
+A constant is its exact value, and every step of it has to fit the type it takes: as a `u32`, `0 - 1` is an error wherever it is a step, also of a constant whose value fits. A bit pattern is all ones in its type: `~0 >> 28` is 15.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -1659,13 +1659,14 @@ func f() { memset(buf, 0, (1 - 2) / 4 + 16) }
 ```
 
 ```errors
-index 16 out of bounds for *[16]u8
-index type u32#17 may exceed *[16]u8 bounds
-index 16 out of bounds for *[16]u8
-memset length 1073741839 exceeds buffer size 16 bytes
+cannot assign int(0) to u32: one of its steps is int(-1)
+cannot assign int(0) to u32: one of its steps is int(-1)
+cannot assign int(0) to u32: one of its steps is int(-1)
+index -1 out of bounds for *[16]u8
+memset len: cannot assign int(16) to u32: one of its steps is int(-1)
 ```
 
-A range bound and a length are that value too: `~4294967200` is 95 as a `u32`, not a negative number that would fit anywhere.
+A range bound and a length are a bit pattern's value in their type too: `~4294967200` is 95 as a `u32`, not a negative number that would fit anywhere.
 
 ```ents
 data buf = mut [0:u8; 16]

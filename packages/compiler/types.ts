@@ -135,6 +135,11 @@ export interface ComptimeIntRT {
   // for the low bits of its negative value, so it also fits an unsigned type
   // that holds its complement: ~3 is a u8 (0xfc), ~300 isn't.
   bits?: true
+  // The other numbers computed on the way to it, each exactly, when it is
+  // the value of an operator expression: its operands and their steps
+  // (2 - 3 has the steps 2 and 3). Each has to be a value of the type the
+  // expression meets, as the value does (2.10).
+  steps?: ComptimeIntRT[]
 }
 
 // Compile-time float - can coerce to f32 or f64
@@ -417,8 +422,27 @@ export function func(
 
 export const VOID: VoidRT = { kind: 'void' }
 
-export function comptimeInt(value: bigint, bits = false): ComptimeIntRT {
-  return bits ? { kind: 'comptime_int', value, bits } : { kind: 'comptime_int', value }
+export function comptimeInt(value: bigint, bits = false, steps?: ComptimeIntRT[]): ComptimeIntRT {
+  const t: ComptimeIntRT = bits ? { kind: 'comptime_int', value, bits } : { kind: 'comptime_int', value }
+  if (steps) t.steps = steps
+  return t
+}
+
+// A computed constant as one of the steps of another: its number alone.
+export function constantValue(t: ComptimeIntRT): ComptimeIntRT {
+  return t.steps ? comptimeInt(t.value, t.bits === true) : t
+}
+
+// The step of a constant integer that is no value of `target`, if one is.
+export function stepOutside(target: PrimitiveRT, t: ComptimeIntRT): ComptimeIntRT | null {
+  for (const step of t.steps ?? []) if (!constantFits(target, step)) return step
+  return null
+}
+
+// Whether a constant integer is a value of a primitive type: a bit pattern
+// also when the number it is the complement of is, in a type with no range.
+function constantFits(t: PrimitiveRT, s: ComptimeIntRT): boolean {
+  return comptimeIntFits(s.value, t) || (s.bits === true && t.max === undefined && comptimeIntFits(~s.value, t))
 }
 
 export function comptimeFloat(value: number): ComptimeFloatRT {
@@ -767,6 +791,16 @@ function throughRef(t: ResolvedType): boolean {
 // is still to be compared on the way is compared elsewhere.
 const assigning: (readonly [ResolvedType, ResolvedType])[] = []
 
+// Whether every value of an integer type is below a ranged type's bound: a
+// ranged value's bound is its own, a plain unsigned one's is the number of
+// values of its type (a u8 is a u32#256), and a signed one has none.
+function fitsRange(t: PrimitiveRT, s: PrimitiveRT): boolean {
+  if (t.max === undefined) return true
+  const bounds = INT_BOUNDS[s.name]
+  const bound = s.max !== undefined ? BigInt(s.max) : bounds && bounds[0] === 0n ? bounds[1] + 1n : null
+  return bound !== null && bound <= BigInt(t.max)
+}
+
 // Check if source type can be assigned to target type
 // Returns lossiness and reinterpretability
 export function typeAssignResult(target: ResolvedType, source: ResolvedType): AssignResult {
@@ -795,22 +829,23 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // Exact match (after unwrapping aliases)
   if (typeEquals(t, s)) return lossless(true)
 
-  // Ranged integer widening: u8#8 → u8#16 → u8 (narrower range fits wider)
+  // Ranged integer widening: u8#8 → u8#16 → u8 (narrower range fits wider),
+  // and u8 → u8#256 (a plain unsigned value is bounded by its width).
   if (t.kind === 'primitive' && s.kind === 'primitive' && t.name === s.name) {
-    if (s.max !== undefined && (t.max === undefined || s.max <= t.max)) {
-      return lossless(true)
-    }
+    if (t.max === undefined) return lossless(true)
+    return fitsRange(t, s) ? lossless(true) : INCOMPATIBLE
   }
 
   // 0 is none for an optional slice, as for an optional pointer: its
   // pointer is 0 (and so is its length). Any other number is no slice.
-  if (s.kind === 'comptime_int' && s.value === 0n && t.kind === 'slice' && t.optional) {
+  // Nothing computed is that 0 (1 - 1, 0 + 0).
+  if (s.kind === 'comptime_int' && s.value === 0n && !s.steps && t.kind === 'slice' && t.optional) {
     return lossless(false)
   }
 
   // 0 is none for an optional host reference, as for an optional pointer.
   // A plain one is never null, and no number is one.
-  if (s.kind === 'comptime_int' && s.value === 0n && t.kind === 'host' && t.optional) {
+  if (s.kind === 'comptime_int' && s.value === 0n && !s.steps && t.kind === 'host' && t.optional) {
     return lossless(false)
   }
 
@@ -823,8 +858,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // that holds it exactly
   // Not reinterpretable: comptime has no bytes, concrete type does
   if (s.kind === 'comptime_int' && t.kind === 'primitive') {
-    const fits = comptimeIntFits(s.value, t) || (s.bits === true && t.max === undefined && comptimeIntFits(~s.value, t))
-    return fits ? lossless(false) : INCOMPATIBLE
+    return constantFits(t, s) && !stepOutside(t, s) ? lossless(false) : INCOMPATIBLE
   }
 
   // Comptime int can coerce to pointer types (raw address). A slice is two
@@ -973,7 +1007,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // Integer/float widening is lossless but not reinterpretable (extend instruction)
   if (t.kind === 'primitive' && s.kind === 'primitive') {
     if (isWideningConversion(s.name, t.name)) {
-      return lossless(false)
+      return t.max === undefined || fitsRange(t, s) ? lossless(false) : INCOMPATIBLE
     }
   }
 
@@ -1022,7 +1056,9 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     if (!mutCompatible(t.mutable, s.mutable)) return INCOMPATIBLE
     // A slice is a view of memory: its elements are read as they lie, so they
     // have to be laid out as the target's are. A []u8 isn't a []u16, though a
-    // u8 is a u16.
+    // u8 is a u16. What is written through a mutable one must be a value of
+    // its element type: a []mut u32#4 is no []mut u32.
+    if (t.mutable && !typeEquals(t.element, s.element)) return INCOMPATIBLE
     const elemResult = typeAssignResult(t.element, s.element)
     if (!elemResult.compatible || elemResult.lossiness !== 'lossless' || !elemResult.reinterpret) return INCOMPATIBLE
     return lossless(true)
@@ -1055,6 +1091,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // *[!]T would have to be scanned for it.
   if (t.kind === 'slice' && s.kind === 'pointer' && sPointee?.kind === 'array' && isFixedSizes(sPointee.sizes)) {
     if (!mutCompatible(t.mutable, s.mutable)) return INCOMPATIBLE
+    if (t.mutable && !typeEquals(t.element, sPointee.element)) return INCOMPATIBLE
     const elemResult = typeAssignResult(t.element, sPointee.element)
     if (elemResult.compatible && elemResult.lossiness === 'lossless' && elemResult.reinterpret) {
       return lossless(true)
@@ -1074,6 +1111,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   if (t.kind === 'pointer' && t.pointee.kind === 'array' && t.pointee.sizes === null &&
       s.kind === 'pointer' && sPointee?.kind === 'array' && sPointee.sizes !== null) {
     if (!mutCompatible(t.mutable, s.mutable)) return INCOMPATIBLE
+    if (t.mutable && !typeEquals(t.pointee.element, sPointee.element)) return INCOMPATIBLE
     const elemResult = typeAssignResult(t.pointee.element, sPointee.element)
     if (elemResult.compatible && elemResult.lossiness === 'lossless' && elemResult.reinterpret) {
       return lossless(true)

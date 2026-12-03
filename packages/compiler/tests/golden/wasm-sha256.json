@@ -73,7 +73,7 @@
   "examples/types/pointer-globals.ents": "b0750628059babb8f06549b8e57eee5edcd1b1b45e9a0e0d3a4a183cdccf1293",
   "examples/types/positional-destructuring.ents": "bd2ef4c73ed99aeb4da297113890801abada7c44c9f22235067fabfedf2dfa62",
   "examples/types/range-assign.ents": "03dd8af3a56d49b3d226d7041c56bad57eb10c0ed30f54b37024a2c69196f9c2",
-  "examples/types/ranged-writes.ents": "2f9c7cdacbcd64c3f118bd726cdc8ddf62c827f1afb90a948a0e823d0a84b2a2",
+  "examples/types/ranged-writes.ents": "1b0f3c9ca5a599716e238d12c19800702a945ced46ac4d041d18ade8ad76a3de",
   "examples/types/ranges.ents": "1b83f10864d5fdefd8540f2a6eda0c220f8e4b54b9dfdc218588330b0a4e7248",
   "examples/types/rotations.ents": "5b7367a44dc0911ca5e0604661211df8a25b9c764cd22626895732c911ae1129",
   "examples/types/struct-values.ents": "5bb9b4b6a942b7d690d9bdc207a7ad837aeb91a2f38808a366314ada71a5fa42",
