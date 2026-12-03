@@ -21,7 +21,7 @@ func mod-l() {
   // which give no range (reference 2.2): they index limbs, x-work as a
   // many-pointer, which checks no index (reference 4.7).
   let limbs = x-work as [*]mut i64
-  let carry: i64 = 0
+  let carry:i64 = 0
   for n in 32 {
     let i = 63 - n
     carry = 0
@@ -52,7 +52,7 @@ func mod-l() {
 }
 
 // s mod L for a 64-byte little-endian s, into its first 32 bytes
-export func sc-reduce(s: *mut [64]u8) {
+export func sc-reduce(s:*mut [64]u8) {
   for i in s.len {
     x-work[i] = s[i]
   }
@@ -63,7 +63,7 @@ export func sc-reduce(s: *mut [64]u8) {
 }
 
 // out = a * b + c mod L
-export func sc-muladd(out: *mut [32]u8, a: *[32]u8, b: *[32]u8, c: *[32]u8) {
+export func sc-muladd(out:*mut [32]u8, a:*[32]u8, b:*[32]u8, c:*[32]u8) {
   let limbs = x-work as [*]mut i64           // i + j is below 63, unproven
   x-work[..] = 0
   for i in a.len {
@@ -81,7 +81,7 @@ export func sc-muladd(out: *mut [32]u8, a: *[32]u8, b: *[32]u8, c: *[32]u8) {
 }
 
 // Whether s is below L, as RFC 8032 asks of the S of a signature
-export func sc-is-canonical(s: *[32]u8) -> bool {
+export func sc-is-canonical(s:*[32]u8) -> bool {
   for n in s.len {
     // The bytes from the top down: n is below 32, so the & changes nothing,
     // and it gives the index the range that s[...] needs.

@@ -22,11 +22,11 @@
 // The names are lib/vec's where they mean the same (push, clear): a module
 // that imports both renames one on import.
 
-export func Ring(comptime n: u32#2147483649, comptime T: type) -> type => (head: u32#n, count: u32, items: *mut [n]T)
+export func Ring(comptime n:u32#2147483649, comptime T:type) -> type => (head:u32#n, count:u32, items:*mut [n]T)
 
 // Adds x after the newest element; when the ring is full, x takes the
 // oldest one's place.
-export func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T) {
+export func push(comptime n:u32, comptime T:type, r:*mut Ring(n, T), x:T) {
   r.items[(r.head + r.count) % n] = x
   if r.count < n {
     r.count += 1
@@ -37,23 +37,23 @@ export func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T) {
 
 // The i-th oldest element. An i at or past count is an element that was
 // pushed and has been replaced, or none at all (a zero of the allocation).
-export func oldest(comptime n: u32, comptime T: type, r: *Ring(n, T), i: u32#n) -> T => r.items[(r.head + i) % n]
+export func oldest(comptime n:u32, comptime T:type, r:*Ring(n, T), i:u32#n) -> T => r.items[(r.head + i) % n]
 
 // The newest element. Traps when there is none.
-export func newest(comptime n: u32, comptime T: type, r: *Ring(n, T)) -> T {
+export func newest(comptime n:u32, comptime T:type, r:*Ring(n, T)) -> T {
   assert r.count > 0
   return r.items[(r.head + r.count - 1) % n]
 }
 
 // Empties it.
-export func clear(comptime n: u32, comptime T: type, r: *mut Ring(n, T)) {
+export func clear(comptime n:u32, comptime T:type, r:*mut Ring(n, T)) {
   r.head = 0
   r.count = 0
 }
 
 test "the ring keeps the last n" {
-  let cells: *mut [4]u32 = mut [0:u32; 4]
-  let r: *mut Ring(4, u32) = &mut (0, 0, cells)
+  let cells:*mut [4]u32 = mut [0:u32; 4]
+  let r:*mut Ring(4, u32) = &mut (0, 0, cells)
   for i in 3 {
     r.push(i)
   }
@@ -75,8 +75,8 @@ test "the ring keeps the last n" {
 }
 
 test "a capacity that is no power of two, and a Ring laid out as data" {
-  let cells: *mut [3]u64 = mut [0:u64; 3]
-  let r: *mut Ring(3, u64) = &mut (0, 0, cells)
+  let cells:*mut [3]u64 = mut [0:u64; 3]
+  let r:*mut Ring(3, u64) = &mut (0, 0, cells)
   for i in 7 {
     r.push((i * i) as u64)
   }
@@ -84,7 +84,7 @@ test "a capacity that is no power of two, and a Ring laid out as data" {
   assert r.oldest(1) == 25
   assert r.oldest(2) == 36
   data slots = mut [0:i32; 2]
-  data log: Ring(2, i32) = mut (0, 0, slots)
+  data log:Ring(2, i32) = mut (0, 0, slots)
   log.push(1)
   log.push(2)
   assert log.newest() == 2
@@ -96,9 +96,9 @@ test "the slots of a full ring of the largest capacities" {
   // is in the slot before head, and the next push goes to head's. Its items
   // are placed so that those two slots are the bytes of `at`: a slot found
   // by a sum that wrapped would be read from elsewhere.
-  let at: *mut [2]u8 = mut [7:u8, 9]
+  let at:*mut [2]u8 = mut [7:u8, 9]
   let items = ((at as u32) - 2147483645) as *mut [2147483647]u8
-  let r: *mut Ring(2147483647, u8) = &mut (2147483646, 2147483647, items)
+  let r:*mut Ring(2147483647, u8) = &mut (2147483646, 2147483647, items)
   assert r.newest() == 7
   r.push(5)
   assert at[1] == 5

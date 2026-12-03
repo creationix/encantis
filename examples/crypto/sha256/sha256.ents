@@ -33,21 +33,21 @@ data w = mut [0:u32; 64]
 data pad-block = mut [0:u8; block-size]
 
 // The functions of FIPS 180-4 4.1.2
-func ch(x: u32, y: u32, z: u32) -> u32 => (x & y) ^ (~x & z)
-func maj(x: u32, y: u32, z: u32) -> u32 => (x & y) ^ (x & z) ^ (y & z)
-func big-sigma0(x: u32) -> u32 => (x >>> 2) ^ (x >>> 13) ^ (x >>> 22)
-func big-sigma1(x: u32) -> u32 => (x >>> 6) ^ (x >>> 11) ^ (x >>> 25)
-func small-sigma0(x: u32) -> u32 => (x >>> 7) ^ (x >>> 18) ^ (x >> 3)
-func small-sigma1(x: u32) -> u32 => (x >>> 17) ^ (x >>> 19) ^ (x >> 10)
+func ch(x:u32, y:u32, z:u32) -> u32 => (x & y) ^ (~x & z)
+func maj(x:u32, y:u32, z:u32) -> u32 => (x & y) ^ (x & z) ^ (y & z)
+func big-sigma0(x:u32) -> u32 => (x >>> 2) ^ (x >>> 13) ^ (x >>> 22)
+func big-sigma1(x:u32) -> u32 => (x >>> 6) ^ (x >>> 11) ^ (x >>> 25)
+func small-sigma0(x:u32) -> u32 => (x >>> 7) ^ (x >>> 18) ^ (x >> 3)
+func small-sigma1(x:u32) -> u32 => (x >>> 17) ^ (x >>> 19) ^ (x >> 10)
 
 // The big-endian u32 at ptr + offset
-func load-be32(ptr: [*]u8, offset: u32) -> u32 {
+func load-be32(ptr:[*]u8, offset:u32) -> u32 {
   let p = ptr + offset
   return (p[0]:u32 << 24) | (p[1]:u32 << 16) | (p[2]:u32 << 8) | p[3]
 }
 
 // Stores value big-endian at ptr + offset
-func store-be32(ptr: [*]mut u8, offset: u32, value: u32) {
+func store-be32(ptr:[*]mut u8, offset:u32, value:u32) {
   let p = ptr + offset
   p[0] = (value >> 24) as u8
   p[1] = (value >> 16) as u8
@@ -56,7 +56,7 @@ func store-be32(ptr: [*]mut u8, offset: u32, value: u32) {
 }
 
 // Mixes one block of the message into the state
-func compress(block: *[block-size]u8) {
+func compress(block:*[block-size]u8) {
   for i in 16 {
     w[i] = load-be32(block.ptr, i * 4)
   }
@@ -91,7 +91,7 @@ func compress(block: *[block-size]u8) {
 }
 
 // Writes the SHA-256 hash of input to output
-export func sha256(input: []u8, output: *mut [32]u8) {
+export func sha256(input:[]u8, output:*mut [32]u8) {
   state[..] = iv
 
   let ptr = input.ptr

@@ -5,15 +5,15 @@ data scores = [95, 87, 42]:*[_]i32
 data bytes = [7:u8, 8, 9]
 
 // As a value: the bound element, or the fallback.
-func score_or(i: u32, fallback: i32) -> i32 {
+func score_or(i:u32, fallback:i32) -> i32 {
   let s = if let score = scores[i] { score } else { fallback }
   return s
 }
 
 // The branches widen to one type, like any if's.
-func byte_or(s: []u8, i: u32, fallback: i64) -> i64 => if let b = s[i] { b } else { fallback }
+func byte_or(s:[]u8, i:u32, fallback:i64) -> i64 => if let b = s[i] { b } else { fallback }
 
-func through(p: ?*i32, fallback: i32) -> i32 {
+func through(p:?*i32, fallback:i32) -> i32 {
   let v = if let q = p { q.* } else { fallback }
   return v
 }
@@ -28,7 +28,7 @@ test "an if let gives the value of the branch taken" {
 }
 
 // With elif branches, as a statement and as a value.
-func grade(i: u32, lenient: bool) -> i32 {
+func grade(i:u32, lenient:bool) -> i32 {
   if let score = scores[i] {
     return score
   } elif lenient {
@@ -38,7 +38,7 @@ func grade(i: u32, lenient: bool) -> i32 {
   }
 }
 
-func rank(i: u32, a: bool, b: bool) -> i32 => if let score = scores[i] { score / 10 } elif a { -1 } elif b { -2 } else { -3 }
+func rank(i:u32, a:bool, b:bool) -> i32 => if let score = scores[i] { score / 10 } elif a { -1 } elif b { -2 } else { -3 }
 
 test "an if let goes on to its elif branches" {
   assert grade(0, false) == 95
@@ -52,10 +52,10 @@ test "an if let goes on to its elif branches" {
 
 // Where a type is wanted, each branch widens to it, as in any if. An i32 and
 // a u32 have no type between them, but both are i64s.
-func wide_or(p: ?*i32, unsigned: u32) -> i64 => if let q = p { q.* } else { unsigned }
+func wide_or(p:?*i32, unsigned:u32) -> i64 => if let q = p { q.* } else { unsigned }
 
-func wide_let(i: u32, small: i8, unsigned: u32) -> i64 {
-  let v: i64 = if let score = scores[i] { score } elif i == 3 { small } else { unsigned }
+func wide_let(i:u32, small:i8, unsigned:u32) -> i64 {
+  let v:i64 = if let score = scores[i] { score } elif i == 3 { small } else { unsigned }
   return v
 }
 

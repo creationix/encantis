@@ -1,9 +1,9 @@
-func sum_4(xs: *[4]u32) -> (total: u32) {
+func sum_4(xs:*[4]u32) -> (total:u32) {
   for i in 4 {
     total += xs[i]
   }
 }
-func sum_8(xs: *[8]u32) -> (total: u32) {
+func sum_8(xs:*[8]u32) -> (total:u32) {
   for i in 8 {
     total += xs[i]
   }

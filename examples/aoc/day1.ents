@@ -6,11 +6,11 @@
 // bytes of a longer one past 64 KiB are not read, and its sum is wrong.
 
 import "../../lib/io" (
-  "read_all" func read_all(buf: []mut u8) -> []u8
-  "print_u64" func print_u64(n: u64)
+  "read_all" func read_all(buf:[]mut u8) -> []u8
+  "print_u64" func print_u64(n:u64)
 )
 import "../../lib/text" (
-  "next_line" func next_line(s: []u8) -> (line: []u8, rest: []u8)
+  "next_line" func next_line(s:[]u8) -> (line:[]u8, rest:[]u8)
 )
 
 export memory
@@ -19,9 +19,9 @@ data input = mut [0:u8; 65536]
 
 // The two-digit number of a line's first and last digits, or 0 for a line
 // with no digit.
-func calibration(line: []u8) -> u64 {
-  let first: u64 = 0
-  let last: u64 = 0
+func calibration(line:[]u8) -> u64 {
+  let first:u64 = 0
+  let last:u64 = 0
   let seen = false
   for c in line {
     continue when c < '0' || c > '9'
@@ -36,11 +36,11 @@ func calibration(line: []u8) -> u64 {
 }
 
 // The sum of the calibrations of the lines of text.
-func total(text: []u8) -> u64 {
-  let sum: u64 = 0
+func total(text:[]u8) -> u64 {
+  let sum:u64 = 0
   let rest = text
   while rest.len > 0 {
-    let (line:, rest: after) = next_line(rest)
+    let (line:, rest:after) = next_line(rest)
     sum += calibration(line)
     rest = after
   }

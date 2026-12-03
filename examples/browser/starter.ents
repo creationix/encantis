@@ -21,24 +21,24 @@ def op-text = 5    // a b c d = x y size align (0 left, 1 centre); p n = bytes
 def op-sound = 6   // a b c d = start Hz, end Hz, seconds, volume; p = wave
 
 // 32 bytes, read by the host at a fixed stride. Colours are 0xRRGGBBAA.
-type Cmd = (op: u32, a: f32, b: f32, c: f32, d: f32, color: u32, p: u32, n: u32)
+type Cmd = (op:u32, a:f32, b:f32, c:f32, d:f32, color:u32, p:u32, n:u32)
 
 def max-cmds = 256   // past these, commands are dropped
-type Commands = (count: u32, list: [max-cmds]Cmd)
-data cmds: Commands = mut (0, [(0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0); max-cmds])
+type Commands = (count:u32, list:[max-cmds]Cmd)
+data cmds:Commands = mut (0, [(0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0); max-cmds])
 
-func emit(op: u32, a: f32, b: f32, c: f32, d: f32, color: u32, p: u32, n: u32) {
+func emit(op:u32, a:f32, b:f32, c:f32, d:f32, color:u32, p:u32, n:u32) {
   if let k = &cmds.list[cmds.count] {
     k.* = Cmd(op, a, b, c, d, color, p, n)
     cmds.count += 1
   }
 }
 
-func clear(color: u32) { emit(op-clear, 0.0, 0.0, 0.0, 0.0, color, 0, 0) }
-func circle(x: f32, y: f32, r: f32, color: u32) { emit(op-circle, x, y, r, 0.0, color, 0, 0) }
+func clear(color:u32) { emit(op-clear, 0.0, 0.0, 0.0, 0.0, color, 0, 0) }
+func circle(x:f32, y:f32, r:f32, color:u32) { emit(op-circle, x, y, r, 0.0, color, 0, 0) }
 // Text is centred on x, with its baseline at y.
-func text(x: f32, y: f32, size: f32, color: u32, s: []u8) { emit(op-text, x, y, size, 1.0, color, s.ptr as u32, s.len) }
-func sound(from: f32, to: f32, secs: f32, volume: f32, wave: u32) { emit(op-sound, from, to, secs, volume, 0, wave, 0) }
+func text(x:f32, y:f32, size:f32, color:u32, s:[]u8) { emit(op-text, x, y, size, 1.0, color, s.ptr as u32, s.len) }
+func sound(from:f32, to:f32, secs:f32, volume:f32, wave:u32) { emit(op-sound, from, to, secs, volume, 0, wave, 0) }
 
 export func commands() -> u32 => (&cmds.list) as u32
 
@@ -52,8 +52,8 @@ def green = 0x6fe3b4ff
 def amber = 0xffcf6bff
 def pale = 0xfff4d6ff
 
-type Game = (x: f32, y: f32, tx: f32, ty: f32, hits: u32, seed: u32)
-data game: Game = mut (0.5, 0.5, 0.2, 0.3, 0, 1)
+type Game = (x:f32, y:f32, tx:f32, ty:f32, hits:u32, seed:u32)
+data game:Game = mut (0.5, 0.5, 0.2, 0.3, 0, 1)
 
 // A number in [0, 1), by xorshift32: the same seed places the same targets.
 func rand01() -> f32 {
@@ -67,13 +67,13 @@ func rand01() -> f32 {
 
 // The dot in the middle and the first target at (0.2, 0.3). xorshift keeps
 // a seed of 0 at 0, so that one starts from 1.
-export func init(seed: u32) {
+export func init(seed:u32) {
   game.* = Game(0.5, 0.5, 0.2, 0.3, 0, if seed == 0 { 1 } else { seed })
 }
 
 // Plays one frame. A time step counts up to 50 ms, and one that is NaN or
 // negative as none; a stick value outside [-1, 1] counts as 0.
-export func frame(dt-ms: f32, width: f32, height: f32, buttons: u32, ax: f32, ay: f32) -> u32 {
+export func frame(dt-ms:f32, width:f32, height:f32, buttons:u32, ax:f32, ay:f32) -> u32 {
   cmds.count = 0
   let dt = if dt-ms >= 0.0 { min(dt-ms, 50.0) * 0.001 } else { 0.0 }
   let dx = if ax >= -1.0 && ax <= 1.0 { ax } else { 0.0 }

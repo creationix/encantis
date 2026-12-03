@@ -12,31 +12,31 @@
 export memory
 
 import "../sha512/sha512" (
-  "sha512" func sha512(input: []u8, output: *mut [64]u8)
+  "sha512" func sha512(input:[]u8, output:*mut [64]u8)
 )
 
 import "./point" (
-  "pt-set-base" func pt-set-base(buf: *mut [slots]Point, i: u32#slots)
-  "scalar-mult" func scalar-mult(buf: *mut [slots]Point, out: u32#slots, base: u32#slots, scalar: *[32]u8)
-  "point-encode" func point-encode(out: *mut [32]u8, buf: *[slots]Point, i: u32#slots)
-  "point-eq" func point-eq(buf: *[slots]Point, p: u32#slots, q: u32#slots) -> bool
-  "point-decode" func point-decode(buf: *mut [slots]Point, i: u32#slots, encoded: *[32]u8) -> bool
-  "point-add" func point-add(buf: *mut [slots]Point, out: u32#slots, p: u32#slots, q: u32#slots)
+  "pt-set-base" func pt-set-base(buf:*mut [slots]Point, i:u32#slots)
+  "scalar-mult" func scalar-mult(buf:*mut [slots]Point, out:u32#slots, base:u32#slots, scalar:*[32]u8)
+  "point-encode" func point-encode(out:*mut [32]u8, buf:*[slots]Point, i:u32#slots)
+  "point-eq" func point-eq(buf:*[slots]Point, p:u32#slots, q:u32#slots) -> bool
+  "point-decode" func point-decode(buf:*mut [slots]Point, i:u32#slots, encoded:*[32]u8) -> bool
+  "point-add" func point-add(buf:*mut [slots]Point, out:u32#slots, p:u32#slots, q:u32#slots)
 )
 
 import "./scalar" (
-  "sc-reduce" func sc-reduce(s: *mut [64]u8)
-  "sc-muladd" func sc-muladd(out: *mut [32]u8, a: *[32]u8, b: *[32]u8, c: *[32]u8)
-  "sc-is-canonical" func sc-is-canonical(s: *[32]u8) -> bool
+  "sc-reduce" func sc-reduce(s:*mut [64]u8)
+  "sc-muladd" func sc-muladd(out:*mut [32]u8, a:*[32]u8, b:*[32]u8, c:*[32]u8)
+  "sc-is-canonical" func sc-is-canonical(s:*[32]u8) -> bool
 )
 
 type Fe = (u64, u64, u64, u64, u64)
-type Point = (x: Fe, y: Fe, z: Fe, t: Fe)
+type Point = (x:Fe, y:Fe, z:Fe, t:Fe)
 
 def slots = 6
 
 // The 64 bytes of a signature
-type Signature = (r: [32]u8, s: [32]u8)
+type Signature = (r:[32]u8, s:[32]u8)
 
 // The longest message that sign and verify take: sign traps on a longer one,
 // and so does verify, once A and R have decoded and S is below L
@@ -44,9 +44,9 @@ def max-msg = 4096
 
 // What SHA-512 hashes: the prefix and the message for r, then R, A and the
 // message for k. The message is copied in once, after the 64 bytes before it.
-type Transcript = (r: [32]u8, key: [32]u8, msg: [max-msg]u8)
+type Transcript = (r:[32]u8, key:[32]u8, msg:[max-msg]u8)
 
-data transcript: Transcript = mut ([0; 32], [0; 32], [0; max-msg])
+data transcript:Transcript = mut ([0; 32], [0; 32], [0; max-msg])
 
 // The SHA-512 of the private key, and those that give the scalars r and k.
 // Each scalar is the first 32 bytes of its 64, which `as *[32]u8` names: a
@@ -55,13 +55,13 @@ data expanded = mut [0:u8; 64]
 data r = mut [0:u8; 64]
 data k = mut [0:u8; 64]
 
-data points: *mut [slots]Point = mut [
+data points:*mut [slots]Point = mut [
   ((0, 0, 0, 0, 0), (0, 0, 0, 0, 0), (0, 0, 0, 0, 0), (0, 0, 0, 0, 0)); slots
 ]
 
 // Hashes the private key into expanded and clamps a: a multiple of 8 (the
 // curve's cofactor), below 2^255, with bit 254 set
-func expand(privkey: *[32]u8) {
+func expand(privkey:*[32]u8) {
   sha512(privkey, expanded)
   expanded[0] &= 248
   expanded[31] &= 127
@@ -70,13 +70,13 @@ func expand(privkey: *[32]u8) {
 
 // out = SHA-512 of the transcript from byte `from` to the end of a message of
 // n bytes, mod L
-func hash-mod-l(out: *mut [64]u8, from: u32, n: u32) {
+func hash-mod-l(out:*mut [64]u8, from:u32, n:u32) {
   sha512((transcript as [*]u8)[from..64 + n], out)
   sc-reduce(out)
 }
 
 // out = A = a B encoded, for the a that expand has made
-func encode-public-key(out: *mut [32]u8) {
+func encode-public-key(out:*mut [32]u8) {
   pt-set-base(points, 0)
   scalar-mult(points, 1, 0, expanded as *[32]u8)
   point-encode(out, points, 1)
@@ -84,7 +84,7 @@ func encode-public-key(out: *mut [32]u8) {
 
 // === Key derivation ===
 
-export func derive-pubkey(pubkey: *mut [32]u8, privkey: *[32]u8) {
+export func derive-pubkey(pubkey:*mut [32]u8, privkey:*[32]u8) {
   expand(privkey)
   encode-public-key(pubkey)
 }
@@ -93,7 +93,7 @@ export func derive-pubkey(pubkey: *mut [32]u8, privkey: *[32]u8) {
 
 // sign computes A from privkey, and traps when pubkey is another key: two
 // signatures of one message under two public keys share r, and give a away.
-export func sign(sig: *mut [64]u8, msg: []u8, privkey: *[32]u8, pubkey: *[32]u8) {
+export func sign(sig:*mut [64]u8, msg:[]u8, privkey:*[32]u8, pubkey:*[32]u8) {
   assert msg.len <= max-msg
   let signature = sig as *mut Signature
   expand(privkey)
@@ -126,7 +126,7 @@ export func sign(sig: *mut [64]u8, msg: []u8, privkey: *[32]u8, pubkey: *[32]u8)
 // === Verification (RFC 8032 5.1.7) ===
 
 // The point slots: 0 A, 1 R, 2 B, 3 S B, 4 k A, 5 R + k A
-export func verify(sig: *[64]u8, msg: []u8, pubkey: *[32]u8) -> bool {
+export func verify(sig:*[64]u8, msg:[]u8, pubkey:*[32]u8) -> bool {
   let signature = sig as *Signature
   return false when !point-decode(points, 0, pubkey)
   return false when !point-decode(points, 1, &signature.r)

@@ -9,11 +9,11 @@ data buf = mut [0:u8; 4096]
 // What reserve gives when the bytes asked for do not fit.
 def no_room = 0xFFFFFFFF:u32
 
-global cursor: u32 = 0
+global cursor:u32 = 0
 
 // Reserves size bytes: their offset into buf, or no_room. cursor is never
 // past buf.len, so buf.len - cursor does not wrap, where cursor + size can.
-export func reserve(size: u32) -> (offset: u32) {
+export func reserve(size:u32) -> (offset:u32) {
   return no_room when size > buf.len - cursor
   offset = cursor
   cursor += size
@@ -28,13 +28,13 @@ export func reset() {
 export func used() -> u32 => cursor
 
 // Writes a byte at an offset into buf; an offset past its end writes nothing.
-export func write(offset: u32, value: u8) {
+export func write(offset:u32, value:u8) {
   return when offset >= buf.len
   buf[offset] = value
 }
 
 // The byte at an offset into buf, or 0 past its end.
-export func read(offset: u32) -> u8 => buf[offset] ?? 0
+export func read(offset:u32) -> u8 => buf[offset] ?? 0
 
 test "reserve and read write" {
   assert used() == 0

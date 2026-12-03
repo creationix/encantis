@@ -175,7 +175,7 @@ test "find" {
     const built = buildMeta(result.module!, example)
     const lines = example.split('\n')
     const max = built.symbols.findIndex(s => s.name === 'max')
-    expect(built.types[built.symbols[max].type].type).toBe('(comptime T: type, a: T, b: T)->T')
+    expect(built.types[built.symbols[max].type].type).toBe('(comptime T:type, a:T, b:T)->T')
     const line = lines.findIndex(l => l.startsWith('export func max_u32'))
     const call = built.hints[`${line}:${lines[line].indexOf('max(a, b)')}`]
     expect(call.symbol).toBe(max)
@@ -186,7 +186,7 @@ test "find" {
     // function. Its type parameter is one too.
     const swap = lines.findIndex(l => l.startsWith('func swap('))
     const inSwap = built.symbols.filter(s => Number(s.def.split(':')[0]) >= swap && Number(s.def.split(':')[0]) <= swap + 4)
-    expect(inSwap.map(s => `${s.name}: ${built.types[s.type].type}`)).toEqual(['swap: (comptime T: type, a: *mut T, b: *mut T)->()', 'a: *mut T', 'b: *mut T', 'tmp: T', 'T: type'])
+    expect(inSwap.map(s => `${s.name}: ${built.types[s.type].type}`)).toEqual(['swap: (comptime T:type, a:*mut T, b:*mut T)->()', 'a: *mut T', 'b: *mut T', 'tmp: T', 'T: type'])
     for (const s of inSwap.slice(1)) {
       expect(s.refs.length).toBeGreaterThan(0)
       for (const ref of s.refs) {
