@@ -1,0 +1,14 @@
+/* Social cards, 1200×630: rendered to PNG by a browser (see README.md here). */
+html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; }
+body { background: #15131f; color: #f1ede4; font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; position: relative; }
+body::before { content: ""; position: absolute; inset: 0; background: radial-gradient(ellipse 70% 90% at 100% 0%, #2f2470 0%, transparent 60%), radial-gradient(ellipse 60% 70% at 0% 100%, #2a1f12 0%, transparent 60%); }
+.card { position: relative; height: 100%; box-sizing: border-box; padding: 64px 72px; display: flex; flex-direction: column; }
+.brand { display: flex; align-items: center; gap: 14px; font-size: 30px; font-weight: 600; }
+.brand img { width: 44px; height: 44px; }
+.kicker { font: 600 18px/1 system-ui, sans-serif; letter-spacing: 0.16em; text-transform: uppercase; color: #e7b84f; margin: 0 0 18px; }
+h1 { font-size: 66px; line-height: 1.04; letter-spacing: -0.02em; margin: 0 0 22px; font-weight: 600; }
+h1 em { color: #b9aaff; }
+p { font-size: 27px; line-height: 1.4; color: #cfc8ba; margin: 0; }
+code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+.k { color: #c79bff; font-weight: 600; } .t { color: #6fd0c8; } .n { color: #f0a06b; } .s { color: #a5d58b; } .c { color: #7f7a72; font-style: italic; } .f { color: #f3efe6; font-weight: 600; }
+.foot { margin-top: auto; display: flex; justify-content: space-between; align-items: center; font: 500 20px/1 system-ui, sans-serif; color: #9a9385; }

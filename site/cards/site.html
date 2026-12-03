@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="card.css">
+<style>
+.body { display: grid; grid-template-columns: 1fr 470px; gap: 48px; align-items: center; margin-top: auto; margin-bottom: auto; }
+pre { margin: 0; padding: 26px 28px; font-size: 19px; line-height: 1.6; background: rgb(255 255 255 / 0.05); border: 1px solid rgb(255 255 255 / 0.12); border-radius: 16px; }
+</style></head>
+<body><div class="card">
+  <div class="brand"><img src="../mark.svg" alt="">Encantis</div>
+  <div class="body">
+    <div>
+      <p class="kicker">A systems language for WebAssembly</p>
+      <h1>The module you would have <em>written by hand</em>.</h1>
+      <p>Types, tests and tools. No runtime, no garbage collector, no hidden allocation.</p>
+    </div>
+<pre><span class="c">// A byte can't miss a 256-entry</span>
+<span class="c">// table: no bounds check.</span>
+<span class="k">export</span> <span class="k">func</span> <span class="f">histogram</span>(
+  bytes: []<span class="t">u8</span>,
+  counts: *<span class="k">mut</span> [<span class="n">256</span>]<span class="t">u32</span>
+) {
+  <span class="k">for</span> b <span class="k">in</span> bytes {
+    counts[b] += <span class="n">1</span>
+  }
+}</pre>
+  </div>
+  <div class="foot"><span>encantis.revision.site</span><span>Pre-1.0 · MIT or Apache-2.0</span></div>
+</div></body></html>

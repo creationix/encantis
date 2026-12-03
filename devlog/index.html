@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Devlog · Encantis</title>
+<meta name="description" content="What changed in each release of Encantis, and why.">
+<link rel="icon" href="/site/mark.svg" type="image/svg+xml">
+<meta property="og:title" content="The Encantis devlog">
+<meta property="og:description" content="What changed in each release of Encantis, and why.">
+<meta property="og:image" content="https://encantis.revision.site/site/share.png">
+<meta name="twitter:card" content="summary_large_image">
+<script>try { const t = localStorage.getItem("theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t } catch {}</script>
+<link rel="stylesheet" href="/site/site.css">
+<script type="module" src="/site/theme.js"></script>
+<script>navigator.serviceWorker?.register("/_revision/sw.js", { scope: "/" }).catch(() => {})</script>
+<style>
+.intro { padding: 4.5rem 0 2.5rem; }
+.intro h1 { margin-bottom: 1rem; }
+.feature { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 2.5rem; align-items: center; padding: 2.2rem; border: 1px solid var(--rule); border-radius: 16px; background: var(--sheet); color: var(--ink); text-decoration: none; margin-bottom: 3.5rem; }
+.feature:hover { border-color: var(--accent); }
+.feature h2 { margin: 0 0 0.75rem; font-size: clamp(1.6rem, 3vw, 2.2rem); }
+.feature p { color: var(--ink-2); }
+.feature .read { font: 600 0.92rem/1 var(--sans); color: var(--accent); }
+.feature .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; }
+.feature .stats b { display: block; font: 600 2.3rem/1 var(--serif); font-variant-numeric: lining-nums; color: var(--accent); margin-bottom: 0.35rem; }
+.feature .stats span { display: block; font: 0.85rem/1.35 var(--sans); color: var(--muted); }
+.timeline { list-style: none; margin: 0; padding: 0; position: relative; }
+.timeline::before { content: ""; position: absolute; left: 7.25rem; top: 0.6rem; bottom: 0.6rem; width: 1px; background: var(--rule); }
+.timeline li { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: 2rem; padding: 0 0 2.6rem; position: relative; }
+.timeline li::before { content: ""; position: absolute; left: calc(7.25rem - 4px); top: 0.55rem; width: 9px; height: 9px; border-radius: 50%; background: var(--paper); border: 2px solid var(--accent); }
+.timeline time { font: 0.85rem/1.6 var(--sans); color: var(--muted); text-align: right; font-variant-numeric: tabular-nums lining-nums; padding-top: 0.15rem; }
+.timeline .tag { display: inline-block; font: 600 0.7rem/1 var(--sans); letter-spacing: 0.1em; text-transform: uppercase; color: var(--gold); margin-bottom: 0.4rem; }
+.timeline h2 { margin: 0 0 0.4rem; font-size: 1.4rem; }
+.timeline h2 a { color: var(--ink); text-decoration: none; }
+.timeline h2 a:hover { color: var(--accent); }
+.timeline p { margin: 0; color: var(--ink-2); }
+@media (max-width: 760px) {
+  .feature { grid-template-columns: minmax(0, 1fr); padding: 1.5rem; }
+  .timeline::before, .timeline li::before { display: none; }
+  .timeline li { grid-template-columns: minmax(0, 1fr); gap: 0.2rem; }
+  .timeline time { text-align: left; }
+}
+</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/site/mark.svg" alt="">Encantis</a>
+    <nav class="site-nav">
+      <a href="/learn/">Learn</a>
+      <a href="/docs/encantis.md">Reference</a>
+      <a href="/examples/">Examples</a>
+      <a href="/devlog/" aria-current="page">Devlog</a>
+      <a class="wide-only" href="https://github.com/creationix/encantis">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="narrow" style="width:min(52rem, 100% - 3rem)">
+  <div class="intro">
+    <p class="kicker">Devlog</p>
+    <h1>What changed, and why</h1>
+    <p class="lede">Encantis is pre-1.0 and changes quickly. Here is each release, the reasons behind it, and the stories of what people built with it.</p>
+  </div>
+
+  <a class="feature" href="monkey-fist.html">
+    <div>
+      <p class="kicker">Case study · 3 December 2026</p>
+      <h2>Monkey Fist: one module for every browser</h2>
+      <p>A puzzle game replaced its MoonBit level generator with Encantis: one plain WebAssembly module instead of two builds, smaller and faster. Its apps are next.</p>
+      <span class="read">Read the story →</span>
+    </div>
+    <div class="stats">
+      <div><b>1.6×</b><span>faster than MoonBit's WebAssembly</span></div>
+      <div><b>11×</b><span>faster than the original JavaScript</span></div>
+      <div><b>32.5 KB</b><span>compressed, down from 44 and 55 KB</span></div>
+      <div><b>1</b><span>build for every browser, from two</span></div>
+    </div>
+  </a>
+
+  <ol class="timeline">
+    <li>
+      <time datetime="2026-12-03">3 Dec 2026</time>
+      <div><span class="tag">Work in progress</span><h2><a href="rust.md">Writing Encantis again, in Rust</a></h2><p>A native compiler, an edit loop under a fifth of a second, and why the first Rust attempt, which worked, isn't the one we're keeping.</p></div>
+    </li>
+    <li>
+      <time datetime="2026-12-02">2 Dec 2026</time>
+      <div><span class="tag">Release 0.5</span><h2><a href="0.5.md">Enums, nested functions, and native libraries</a></h2><p>Tagged unions, functions inside functions, C libraries for Flutter apps, and a decision about hyphens we took back.</p></div>
+    </li>
+    <li>
+      <time datetime="2026-11-24">24 Nov 2026</time>
+      <div><span class="tag">Release 0.4</span><h2><a href="0.4.md">The whole language, written down</a></h2><p>A reference that is also a test suite, examples rewritten to match it, and a language server for every editor and agent.</p></div>
+    </li>
+    <li>
+      <time datetime="2026-11-19">19 Nov 2026</time>
+      <div><span class="tag">Release 0.3</span><h2><a href="0.3.md">Comptime, and a language that holds up</a></h2><p>Nineteen bugs from a real port fixed at the root, compile-time parameters in five stages, host references that are never null, and sixteen decisions.</p></div>
+    </li>
+    <li>
+      <time datetime="2026-11-16">16 Nov 2026</time>
+      <div><span class="tag">Release 0.2</span><h2><a href="0.2.md">Loops, ranges and proofs</a></h2><p>Walking over memory, slicing it, and letting the compiler prove an index is in range so it needn't check.</p></div>
+    </li>
+    <li>
+      <time datetime="2026-11-15">15 Nov 2026</time>
+      <div><span class="tag">Release 0.1</span><h2><a href="0.1.md">A language that ships</a></h2><p>From a notebook of ideas in 2021 to a compiler with releases, and the game that made it happen.</p></div>
+    </li>
+  </ol>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>Encantis · MIT or Apache-2.0</span>
+    <nav><a href="/learn/">Learn</a><a href="/docs/encantis.md">Reference</a><a href="/docs/grammar.md">Grammar</a><a href="/devlog/">Devlog</a><a href="https://github.com/creationix/encantis">GitHub</a><a href="https://revision.studio">Served by revision</a></nav>
+  </div>
+</footer>
+</body>
+</html>
