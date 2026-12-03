@@ -3,7 +3,7 @@
 // ranged globals, below the capacity, so every index is proven and compiles
 // to a plain load or store.
 
-export "mem" memory
+export memory
 
 def capacity = 256
 

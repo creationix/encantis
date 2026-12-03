@@ -1,7 +1,7 @@
 // xxHash32, from the xxHash specification by Yann Collet: a fast 32-bit
 // hash of bytes, not a cryptographic one.
 
-export "mem" memory
+export memory
 
 def prime32_1 = 2654435761:u32
 def prime32_2 = 2246822519:u32

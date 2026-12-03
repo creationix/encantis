@@ -2,7 +2,7 @@
 // memory instead of parameters: the host writes A at address 0 and B at 16,
 // each 16 bytes with the low half first, calls an export, and reads the
 // result at 32. The module lays out no data, so these bytes are the host's.
-export "mem" memory 1
+export memory 1
 
 def a_at = 0
 def b_at = 16
