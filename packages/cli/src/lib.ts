@@ -16,7 +16,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 
 // How the library checks the module's memory accesses (each load and store).
 // auto:   wasm2c's own choice: guard pages where they work (64-bit, mmap,
@@ -54,18 +54,37 @@ export interface Wasm2c {
 }
 
 // wasm2c and its runtime: the program given (--wasm2c, or WASM2C), else the
-// one on PATH; the runtime from the directory given (--wasm2c-runtime, or
-// WASM2C_RUNTIME), else from where wabt installs it beside that program.
+// first one on PATH that has its runtime; the runtime from the directory given
+// (--wasm2c-runtime, or WASM2C_RUNTIME), else from where wabt installs it
+// beside that program. A wasm2c on PATH without its runtime is passed over:
+// the npm package wabt puts one in node_modules/.bin, which bun run scripts
+// have on PATH before the wabt installed on the system.
 export function findWasm2c(given?: string, runtimeGiven?: string): Wasm2c {
   const named = given ?? process.env.WASM2C
-  const bin = named ?? Bun.which('wasm2c')
-  if (!bin || (named && !existsSync(named) && !Bun.which(named))) {
-    throw new LibError(
-      named
-        ? `wasm2c not found at ${named}`
-        : 'wasm2c not found: install wabt, which has it, or give its path with --wasm2c or WASM2C',
-    )
+  if (named) {
+    if (!existsSync(named) && !Bun.which(named)) throw new LibError(`wasm2c not found at ${named}`)
+    return wasm2cAt(named, runtimeGiven)
   }
+  const found = new Map<string, string>()
+  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+    const bin = dir ? Bun.which('wasm2c', { PATH: dir }) : null
+    if (bin && !found.has(realpathSync(bin))) found.set(realpathSync(bin), bin)
+  }
+  if (found.size === 0) throw new LibError('wasm2c not found: install wabt, which has it, or give its path with --wasm2c or WASM2C')
+  let first: LibError | null = null
+  for (const bin of found.values()) {
+    try {
+      return wasm2cAt(bin, runtimeGiven)
+    } catch (e) {
+      if (!(e instanceof LibError)) throw e
+      first ??= e
+    }
+  }
+  throw first
+}
+
+// The wasm2c at bin, with its runtime
+function wasm2cAt(bin: string, runtimeGiven?: string): Wasm2c {
   const run = spawnSync(bin, ['--version'], { encoding: 'utf8' })
   if (run.error || run.status !== 0) throw new LibError(`${bin} --version failed: ${run.error?.message ?? run.stderr.trim()}`)
   const version = run.stdout.trim()

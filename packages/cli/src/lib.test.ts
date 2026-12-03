@@ -3,7 +3,7 @@
 // installed (CI installs wabt on Linux).
 
 import { describe, expect, test } from 'bun:test'
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CHECKS, checksDefines, ffiExports, ffiFiles, findWasm2c, LibError, libName, sources, uncheckMemory } from './lib'
@@ -108,6 +108,29 @@ describe.skipIf(process.platform === 'win32')('finding the runtime of a newer wa
         'wasm-rt-mem-impl.c',
       ])
     } finally {
+      await rm(prefix, { recursive: true, force: true })
+    }
+  })
+
+  // As in a bun run script of a project with the npm package wabt: its
+  // wasm2c, without the runtime, is first on PATH.
+  test('a wasm2c on PATH without its runtime is passed over for one with it', async () => {
+    const npm = await mkdtemp(join(tmpdir(), 'encantis-npm-wabt-'))
+    const { prefix, bin } = await install(true)
+    const { PATH, WASM2C } = process.env
+    try {
+      await writeFile(join(npm, 'wasm2c'), '#!/bin/sh\necho 1.0.37\n')
+      await chmod(join(npm, 'wasm2c'), 0o755)
+      delete process.env.WASM2C
+      process.env.PATH = [npm, join(prefix, 'bin'), PATH].join(':')
+      expect(findWasm2c().bin).toBe(bin)
+      // With no whole one, the error is the first one's.
+      process.env.PATH = npm
+      expect(() => findWasm2c()).toThrow(`wasm2c's runtime file wasm-rt.h was not found beside ${await realpath(join(npm, 'wasm2c'))}`)
+    } finally {
+      process.env.PATH = PATH
+      if (WASM2C !== undefined) process.env.WASM2C = WASM2C
+      await rm(npm, { recursive: true, force: true })
       await rm(prefix, { recursive: true, force: true })
     }
   })
