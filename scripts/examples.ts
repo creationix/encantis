@@ -17,6 +17,14 @@ if (!command || !['check', 'all', 'clean'].includes(command)) {
 
 const examplesDir = resolve(import.meta.dir, '../examples')
 
+// The files under examples/ that git tracks. A tracked .wasm is a served
+// build (examples/browser's games, the release build that build.ts writes),
+// not this script's output: it is never overwritten or removed here.
+const tracked = new Set(
+  Bun.spawnSync(['git', 'ls-files', '-z', '--', '.'], { cwd: examplesDir })
+    .stdout.toString().split('\0').filter(Boolean).map((f) => resolve(examplesDir, f)),
+)
+
 async function findEntryFiles(): Promise<string[]> {
   const entries: string[] = []
   const dirEntries = new Map<string, string[]>()
@@ -59,7 +67,7 @@ async function findArtifacts(): Promise<string[]> {
       const full = resolve(dir, entry.name)
       if (entry.isDirectory()) {
         await walk(full)
-      } else if (entry.name.endsWith('.wat') || entry.name.endsWith('.wasm')) {
+      } else if ((entry.name.endsWith('.wat') || entry.name.endsWith('.wasm')) && !tracked.has(full)) {
         artifacts.push(full)
       }
     }
@@ -139,7 +147,7 @@ for (const entry of entries) {
   const { buffer } = wasmModule.toBinary({})
   wasmModule.destroy()
   const wasmPath = entry.replace(/\.ents$/, '.wasm')
-  await Bun.write(wasmPath, buffer)
+  if (!tracked.has(wasmPath)) await Bun.write(wasmPath, buffer)
 
   console.log(`  ok ${rel} → ${buffer.length} bytes`)
   passed++
