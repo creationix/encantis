@@ -48,7 +48,7 @@ upperStart = "A".."Z"
 identChar  = letter | digit | "_"
 ```
 
-An identifier (a function, a variable, a parameter, a field) starts with a lower-case letter; a type identifier starts with a capital. Both go on with letters, digits, `_` and `-`:
+An identifier (a function, a variable, a parameter, a field) starts with a lower-case letter; a type identifier starts with a capital. Both go on with letters, digits and `_`:
 
 ```encantis
 count
