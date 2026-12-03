@@ -974,7 +974,7 @@ MatchExpr        = "match" Expr "{" MatchArm* "}"
 MatchArm         = NonemptyListOf<MatchPattern, ","> "=>" (Block | ArmExit | Expr) ","?
 ArmExit          = "return" #armEnds                    -- bare
                  | ReturnStmt | BreakStmt | ContinueStmt
-armEnds          = &((" " | "\t")* ("\n" | "\r" | "," | "}" | "//"))
+armEnds          = &((" " | "\t" | blockComment)* ("\n" | "\r" | "," | "}" | "//"))
 MatchPattern     = typeIdent "(" MatchPatternList ")"   -- constructor
                  | "(" MatchPatternList ")"             -- tuple
                  | typeIdent                            -- variant

@@ -479,7 +479,7 @@ Encantis {
           | BreakStmt
           | ContinueStmt
 
-  armEnds = &((" " | "\t")* ("\n" | "\r" | "," | "}" | "//"))
+  armEnds = &((" " | "\t" | blockComment)* ("\n" | "\r" | "," | "}" | "//"))
 
   MatchPatterns = NonemptyListOf<MatchPattern, ",">
 

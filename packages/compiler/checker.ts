@@ -3657,29 +3657,44 @@ class CheckContext {
       if (left === null) return null
       const right = this.comptimeNumber(expr.right, fail)
       if (right === null) return null
-      const order = typeof left === 'bigint' && typeof right === 'bigint' ? (left < right ? -1 : left > right ? 1 : 0)
-        : Number(left) < Number(right) ? -1 : Number(left) > Number(right) ? 1 : 0
+      // Compared as at run time: a float is compared as a float, so NaN is
+      // unordered, equal to nothing and neither below nor above anything.
+      const [a, b] = typeof left === 'bigint' && typeof right === 'bigint' ? [left, right] : [Number(left), Number(right)]
       switch (expr.op) {
-        case '==': return order === 0
-        case '!=': return order !== 0
-        case '<': return order < 0
-        case '<=': return order <= 0
-        case '>': return order > 0
-        default: return order >= 0
+        case '==': return a === b
+        case '!=': return a !== b
+        case '<': return a < b
+        case '<=': return a <= b
+        case '>': return a > b
+        default: return a >= b
       }
     }
-    if (expr.kind === 'LiteralExpr' && expr.value.kind === 'bool') return expr.value.value
-    const value = this.comptimeNumber(expr, fail)
+    const value = this.comptimeConstant(expr, fail)
     if (value === null) return null
-    return fail(expr.span.start, `a comptime condition is a bool: this is ${typeof value === 'bigint' ? `int(${value})` : `float(${value})`}`)
+    if (value.kind === 'bool') return value.value
+    return fail(expr.span.start, `a comptime condition is a bool: this is ${value.kind === 'int' ? `int(${value.value})` : `float(${value.value})`}`)
   }
 
   // A number in a comptime condition: an integer exactly, or a float
   private comptimeNumber(side: AST.Expr, fail: (at: number, message: string) => null): bigint | number | null {
+    const value = this.comptimeConstant(side, fail)
+    if (value === null) return null
+    if (value.kind === 'int' || value.kind === 'float') return value.value
+    return fail(side.span.start, 'a comptime condition compares numbers: this is a bool')
+  }
+
+  // A constant in a comptime condition. A typed constant is what it is in
+  // any expression, as in a length (typeNumber): `(300:u8)` and `(1:Nope)`
+  // are errors, and a `def mask: u8 = ~0` is 255.
+  private comptimeConstant(side: AST.Expr, fail: (at: number, message: string) => null): Extract<ComptimeValue, { kind: 'int' | 'float' | 'bool' }> | null {
     if (this.refusedDefUse(ungrouped(side))) return null
+    this.collectDefsIn(side)
+    const before = this.errorsReported
+    this.inferFloatAnnotations(side)
+    for (const annotated of annotationsIn(side)) if (this.evalComptimeExpr(annotated)) this.inferExpr(annotated)
+    if (this.errorsReported > before) return null
     const value = this.evalComptimeExpr(side)
-    if (value?.kind === 'int') return value.value
-    if (value?.kind === 'float') return value.value
+    if (value?.kind === 'int' || value?.kind === 'float' || value?.kind === 'bool') return value
     const what = notConstantIn(side)
     return fail(what.span.start, `a comptime condition must be a compile-time constant: ${what.said}`)
   }
@@ -4821,6 +4836,8 @@ class CheckContext {
         // A nested function's loops are its own (N26).
         if (this.loopDepth === 0 && this.frame?.kind === 'nested') {
           this.error(stmt.span.start, `cannot ${what} out of a nested function`)
+        } else if (this.loopDepth === 0) {
+          this.error(stmt.span.start, `cannot ${what} outside a loop`)
         } else if (this.deferLoopDepth !== null && this.loopDepth <= this.deferLoopDepth) {
           this.error(stmt.span.start, `cannot ${what} out of a deferred expression`)
         }
@@ -8611,6 +8628,10 @@ class CheckContext {
     // Its error is already reported: what it is used for says nothing more.
     // Nor does what is assigned to something of a type that did not resolve.
     if (actual === RECOVERY || unresolved(expected)) return
+    // Nothing is nothing: the call of a function with no result, or an `if`
+    // with no `else`, is the body of a function with no result, or returned
+    // from one (`return log(x)`).
+    if (isUnit(actual) && isUnit(expected)) return
     // A value that holds a refused part fits where the rest of it does.
     const fitting = fillRefused(actual, expected)
     const from = unwrap(actual)
