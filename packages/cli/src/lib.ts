@@ -366,7 +366,7 @@ export interface FfiExport {
 // than one result, which wasm2c returns as a struct wasm_multi_...).
 // wasm2c's own C name of the module is read from the header: it mangles the
 // name it is given (my_lib is w2c_my__lib), which differs by version.
-export function ffiExports(name: string, header: string): { prefix: string; exports: FfiExport[]; memory: string | null; imports: boolean; skipped: string[] } {
+export function ffiExports(name: string, header: string): { prefix: string; exports: FfiExport[]; memory: string | null; imports: boolean; skipped: string[]; held: HeldField[] } {
   const exports: FfiExport[] = []
   const skipped: string[] = []
   let memory: string | null = null
@@ -387,7 +387,32 @@ export function ffiExports(name: string, header: string): { prefix: string; expo
       skipped.push(c)
     }
   }
-  return { prefix, exports, memory, imports, skipped }
+  return { prefix, exports, memory, imports, skipped, held: heldFields(prefix, header) }
+}
+
+// A memory or a table of the instance, and the runtime's function that frees it.
+export interface HeldField {
+  field: string
+  free: string
+}
+
+const FREES: Record<string, string> = {
+  wasm_rt_memory_t: 'wasm_rt_free_memory',
+  wasm_rt_shared_memory_t: 'wasm_rt_free_memory_shared',
+  wasm_rt_funcref_table_t: 'wasm_rt_free_funcref_table',
+  wasm_rt_externref_table_t: 'wasm_rt_free_externref_table',
+}
+
+// What instantiating allocates, read from the instance's struct in the header:
+// its memories and tables.
+function heldFields(prefix: string, header: string): HeldField[] {
+  const body = header.match(new RegExp(`^typedef struct w2c_${prefix} \\{\\n([^}]*)\\} w2c_${prefix};`, 'm'))
+  if (!body) return []
+  const held: HeldField[] = []
+  for (const [, type, field] of body[1].matchAll(/^\s*([A-Za-z_][A-Za-z0-9_]*) ([A-Za-z_][A-Za-z0-9_]*);$/gm)) {
+    if (FREES[type]) held.push({ field, free: FREES[type] })
+  }
+  return held
 }
 
 // The FFI layer's lifecycle functions: <name>_ffi_<one of these>
@@ -396,7 +421,7 @@ const FFI_OWN = ['new', 'delete', 'trap', 'trap_text', 'memory', 'memory_size', 
 // threads: whether the runtime sets up a thread of its own (wasm_rt_init_thread,
 // wabt 1.0.35 and later); an older one is set up on the first thread only.
 export function ffiFiles(name: string, header: string, threads = true): { h: string; c: string } | null {
-  const { prefix: w, exports, memory, imports, skipped } = ffiExports(name, header)
+  const { prefix: w, exports, memory, imports, skipped, held } = ffiExports(name, header)
   if (imports) return null
   const n = name
   const T = (t: string) => FFI_TYPES[t]
@@ -525,11 +550,24 @@ ${threads ? `  if (!thread_ready) return;
   thread_ready = 0;` : '  /* this wabt sets up the first thread only, and nothing for it */'}
 }
 
+/* What instantiating allocated before it trapped (a data or element segment
+ * that does not fit). Its memories and tables are allocated one by one, into
+ * an instance that starts zeroed, so one with no data was not allocated, and
+ * is not freed (wasm2c_${w}_free() frees each; with guard pages, a wabt that
+ * frees a memory that was never mapped unmaps its reservation from address 0). */
+static void free_started(w2c_${w}* m) {
+${held.map((f) => `  if (m->${f.field}.data) ${f.free}(&m->${f.field});\n`).join('') || '  (void)m;\n'}}
+
 ${n}_ffi* ${n}_ffi_new(void) {
   ready();
+  /* volatile: set before wasm_rt_impl_try(), a setjmp, and read after a trap */
   ${n}_ffi* volatile p = calloc(1, sizeof(${n}_ffi));
   if (!p) return NULL;
-  if (wasm_rt_impl_try() != WASM_RT_TRAP_NONE) return NULL; /* a trap while starting: left as it is */
+  if (wasm_rt_impl_try() != WASM_RT_TRAP_NONE) {
+    free_started(&p->m);
+    free(p);
+    return NULL;
+  }
   wasm2c_${w}_instantiate(&p->m);
   return p;
 }
