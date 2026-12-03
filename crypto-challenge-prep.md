@@ -190,13 +190,13 @@ What we ship is three reference allocators that span the spectrum from "everythi
 
 - [x] **No "standard exports."** State explicitly in the docs that beyond `mem`, *nothing* is fixed. The program declares whatever entrypoints and buffers it wants; the host harness discovers them by reading the wasm export table.
 
-- [x] **Docs.** Write `docs/memory.md` covering: the no-conventions principle (front and center), the three reference patterns with one-line guidance on when to pick each, the static-reservation syntax, and the host-discovery pattern. Make it unambiguous that these are libraries, not language features — the language is the four primitives above.
+- [x] **Docs.** Write `docs/memory.md` (since removed, #246: the reference's [3.2](docs/encantis.md#32-data-declarations-data), [7.3](docs/encantis.md#73-memory-declarations), [9](docs/encantis.md#9-memory-model) and [13](docs/encantis.md#13-the-library) cover it, with `examples/alloc/`) covering: the no-conventions principle (front and center), the three reference patterns with one-line guidance on when to pick each, the static-reservation syntax, and the host-discovery pattern. Make it unambiguous that these are libraries, not language features — the language is the four primitives above.
 
 ### Exit criteria
 
 - [x] All three patterns compile, have unit tests, and are usable via `import` across files.
 - [x] One example each: a primitive that uses static reservation only (e.g. base64url), a primitive that uses malloc/free directly, and a primitive that uses an arena.
-- [x] An agent reading only `docs/memory.md` can pick the right pattern for their algorithm and wire it to the host without any prior coordination on offsets.
+- [x] An agent reading only `docs/memory.md` (since removed, see above) can pick the right pattern for their algorithm and wire it to the host without any prior coordination on offsets.
 
 ---
 
@@ -206,7 +206,7 @@ Crypto wants branchless code on secret data. Encantis hasn't said which construc
 
 ### Subtasks
 
-- [x] **Document in `docs/constant-time.md`** which patterns are reliably constant-time on current codegen:
+- [x] **Document in `docs/constant-time.md`** (since removed, #246: see the reference's [11](docs/encantis.md#11-webassembly-reference)) which patterns are reliably constant-time on current codegen:
   - Bitwise ops, shifts, rotates → always
   - `match` on a small `u8` → likely `br_table`, branches but uniform
   - `if` on secret data → DO NOT
