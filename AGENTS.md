@@ -84,6 +84,8 @@ Each is one page of Markdown. Read it before the work it's about, not all of the
 
 - The site is the repository as it is: the README and the docs are Markdown pages (`encantis.revision.site/docs/encantis.md`),
   and the browser games are `examples/browser/` (`encantis.revision.site/examples/browser/`). It replaced GitHub Pages and its Jekyll build.
+- The site's pages share the root `_head.html` (icon, theme, `site/site.css`, the service worker) and the Markdown pages `_layout.html`.
+  `examples/browser/` (the games) and `site/cards/` (the social cards, rendered to PNG) have empty ones of their own, to keep them out.
 - Main is what's deployed: after a merge to main on GitHub, `git push revision main`.
 - The one built thing served is the games' wasm. `bun examples/browser/build.ts` writes `examples/browser/lantern.wasm` and
   `starter.wasm`, which are committed; `examples/browser/game.test.ts` fails when they aren't the release build of the current source,
