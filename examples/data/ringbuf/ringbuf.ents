@@ -37,8 +37,8 @@ export func peek() -> u8 {
 }
 
 export func size() -> u32 => count
-export func is-empty() -> bool => count == 0
-export func is-full() -> bool => count >= capacity
+export func is_empty() -> bool => count == 0
+export func is_full() -> bool => count >= capacity
 
 func reset() {
   head = 0
@@ -56,7 +56,7 @@ test "ring buffer" {
     assert pop() == 10
     assert pop() == 20
     assert pop() == 30
-    assert is-empty()
+    assert is_empty()
   }
 
   test "peek does not consume" {
@@ -76,7 +76,7 @@ test "ring buffer" {
     for i in 200 {
       pop()
     }
-    assert is-empty()
+    assert is_empty()
     // Now push again: this wraps around the end of the buffer
     for i in 100 {
       push((i + 50) as u8)
@@ -90,7 +90,7 @@ test "ring buffer" {
     for i in capacity {
       assert push(i as u8)
     }
-    assert is-full()
+    assert is_full()
     assert !push(99)
     assert size() == capacity
   }
@@ -98,6 +98,6 @@ test "ring buffer" {
   test "empty pop returns zero" {
     reset()
     assert pop() == 0
-    assert is-empty()
+    assert is_empty()
   }
 }

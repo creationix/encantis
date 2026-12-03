@@ -14,7 +14,7 @@ import "sys" "print" func print(parts:[][]u8)
 export memory
 
 // Writes a number in decimal into a buffer, and returns the text
-import "./write-float" "write-float" func write-float(buf:[]mut u8, val:f64) -> []u8
+import "./write-float" "write_float" func write_float(buf:[]mut u8, val:f64) -> []u8
 
 // The room each number's text is written in
 def room = 10
@@ -35,8 +35,8 @@ export func main() {
   // Each buffer literal is a cell of its own, so the texts written into
   // them don't overwrite one another.
   let (d:, a:) = to_polar((x:, y:))
-  print(`Polar coordinates: (${write-float(mut [0:u8; room], d)}, ${write-float(mut [0:u8; room], a)})`)
+  print(`Polar coordinates: (${write_float(mut [0:u8; room], d)}, ${write_float(mut [0:u8; room], a)})`)
 
   set (x:, y:) = from_polar((d:, a:))
-  print(`Cartesian coordinates: (${write-float(mut [0:u8; room], x)}, ${write-float(mut [0:u8; room], y)})`)
+  print(`Cartesian coordinates: (${write_float(mut [0:u8; room], x)}, ${write_float(mut [0:u8; room], y)})`)
 }

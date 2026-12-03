@@ -6,26 +6,26 @@ export memory
 
 // === The host's side: input bits and drawing commands (as in lantern.ents) ===
 
-def btn-left = 1
-def btn-right = 2
-def btn-up = 4
-def btn-down = 8
-def btn-dash = 16
-def btn-start = 32
+def btn_left = 1
+def btn_right = 2
+def btn_up = 4
+def btn_down = 8
+def btn_dash = 16
+def btn_start = 32
 
-def op-clear = 1   // the whole canvas in `color`
-def op-rect = 2    // a b c d = x y w h
-def op-circle = 3  // a b c = x y radius
-def op-ring = 4    // a b c d = x y radius width
-def op-text = 5    // a b c d = x y size align (0 left, 1 centre); p n = bytes
-def op-sound = 6   // a b c d = start Hz, end Hz, seconds, volume; p = wave
+def op_clear = 1   // the whole canvas in `color`
+def op_rect = 2    // a b c d = x y w h
+def op_circle = 3  // a b c = x y radius
+def op_ring = 4    // a b c d = x y radius width
+def op_text = 5    // a b c d = x y size align (0 left, 1 centre); p n = bytes
+def op_sound = 6   // a b c d = start Hz, end Hz, seconds, volume; p = wave
 
 // 32 bytes, read by the host at a fixed stride. Colours are 0xRRGGBBAA.
 type Cmd = (op:u32, a:f32, b:f32, c:f32, d:f32, color:u32, p:u32, n:u32)
 
-def max-cmds = 256   // past these, commands are dropped
-type Commands = (count:u32, list:[max-cmds]Cmd)
-data cmds:Commands = mut (0, [(0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0); max-cmds])
+def max_cmds = 256   // past these, commands are dropped
+type Commands = (count:u32, list:[max_cmds]Cmd)
+data cmds:Commands = mut (0, [(0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0); max_cmds])
 
 func emit(op:u32, a:f32, b:f32, c:f32, d:f32, color:u32, p:u32, n:u32) {
   if let k = &cmds.list[cmds.count] {
@@ -34,11 +34,11 @@ func emit(op:u32, a:f32, b:f32, c:f32, d:f32, color:u32, p:u32, n:u32) {
   }
 }
 
-func clear(color:u32) { emit(op-clear, 0.0, 0.0, 0.0, 0.0, color, 0, 0) }
-func circle(x:f32, y:f32, r:f32, color:u32) { emit(op-circle, x, y, r, 0.0, color, 0, 0) }
+func clear(color:u32) { emit(op_clear, 0.0, 0.0, 0.0, 0.0, color, 0, 0) }
+func circle(x:f32, y:f32, r:f32, color:u32) { emit(op_circle, x, y, r, 0.0, color, 0, 0) }
 // Text is centred on x, with its baseline at y.
-func text(x:f32, y:f32, size:f32, color:u32, s:[]u8) { emit(op-text, x, y, size, 1.0, color, s.ptr as u32, s.len) }
-func sound(from:f32, to:f32, secs:f32, volume:f32, wave:u32) { emit(op-sound, from, to, secs, volume, 0, wave, 0) }
+func text(x:f32, y:f32, size:f32, color:u32, s:[]u8) { emit(op_text, x, y, size, 1.0, color, s.ptr as u32, s.len) }
+func sound(from:f32, to:f32, secs:f32, volume:f32, wave:u32) { emit(op_sound, from, to, secs, volume, 0, wave, 0) }
 
 export func commands() -> u32 => (&cmds.list) as u32
 
@@ -73,15 +73,15 @@ export func init(seed:u32) {
 
 // Plays one frame. A time step counts up to 50 ms, and one that is NaN or
 // negative as none; a stick value outside [-1, 1] counts as 0.
-export func frame(dt-ms:f32, width:f32, height:f32, buttons:u32, ax:f32, ay:f32) -> u32 {
+export func frame(dt_ms:f32, width:f32, height:f32, buttons:u32, ax:f32, ay:f32) -> u32 {
   cmds.count = 0
-  let dt = if dt-ms >= 0.0 { min(dt-ms, 50.0) * 0.001 } else { 0.0 }
+  let dt = if dt_ms >= 0.0 { min(dt_ms, 50.0) * 0.001 } else { 0.0 }
   let dx = if ax >= -1.0 && ax <= 1.0 { ax } else { 0.0 }
   let dy = if ay >= -1.0 && ay <= 1.0 { ay } else { 0.0 }
-  if buttons & btn-left != 0 { dx -= 1.0 }
-  if buttons & btn-right != 0 { dx += 1.0 }
-  if buttons & btn-up != 0 { dy -= 1.0 }
-  if buttons & btn-down != 0 { dy += 1.0 }
+  if buttons & btn_left != 0 { dx -= 1.0 }
+  if buttons & btn_right != 0 { dx += 1.0 }
+  if buttons & btn_up != 0 { dy -= 1.0 }
+  if buttons & btn_down != 0 { dy += 1.0 }
   game.x = min(max(game.x + dx * speed * dt, 0.0), 1.0)
   game.y = min(max(game.y + dy * speed * dt, 0.0), 1.0)
 
@@ -112,16 +112,16 @@ test "the dot reaches the target" {
 
 test "a bad time step or stick moves nothing" {
   init(5)
-  frame(0.0 / 0.0, 640.0, 480.0, btn-right, 0.0, 0.0)
-  frame(-16.0, 640.0, 480.0, btn-right, 0.0, 0.0)
+  frame(0.0 / 0.0, 640.0, 480.0, btn_right, 0.0, 0.0)
+  frame(-16.0, 640.0, 480.0, btn_right, 0.0, 0.0)
   frame(16.0, 640.0, 480.0, 0, 5.0, 0.0 / 0.0)
   assert game.x == 0.5 && game.y == 0.5
-  frame(16.0, 640.0, 480.0, btn-right, 0.0, 0.0)
+  frame(16.0, 640.0, 480.0, btn_right, 0.0, 0.0)
   assert game.x > 0.5
 }
 
 test "the dot stays on the canvas" {
   init(5)
-  for i in 200 { frame(50.0, 640.0, 480.0, btn-left | btn-up, 0.0, 0.0) }
+  for i in 200 { frame(50.0, 640.0, 480.0, btn_left | btn_up, 0.0, 0.0) }
   assert game.x == 0.0 && game.y == 0.0
 }

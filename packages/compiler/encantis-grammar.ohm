@@ -306,9 +306,9 @@ Encantis {
 
   LValue = ident AccessSuffix*
 
-  // A member's name is a whole identifier, hyphens included, and it is a
-  // type pun only when that whole name is a primitive type's: `.u32` is one,
-  // `.u32s`, `.boolish` and `.u32-1` are a field or a method. The check is
+  // A member's name is a whole identifier, and it is a type pun only when
+  // that whole name is a primitive type's: `.u32` is one, `.u32s`,
+  // `.boolish` and `.u32_1` are a field or a method. The check is
   // lexical, so that what follows on the next line is not taken for the
   // rest of the name.
   AccessSuffix = "." digit+        -- tupleIndex
@@ -600,7 +600,7 @@ Encantis {
 
   upperStart = "A".."Z"
 
-  identChar = letter | digit | "_" | "-"
+  identChar = letter | digit | "_"
 
   // hexDigit is built-in, but we need these custom ones
   binaryDigit = "0" | "1"

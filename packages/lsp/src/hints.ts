@@ -125,7 +125,7 @@ function namer(check: TypeCheckResult): (type: ResolvedType) => string {
   }
   // A name whose types are all names of this module (Vec(Cell), not Vec(Pt)
   // of the module that declares Vec)
-  const known = (name: string) => (name.match(/[A-Z][A-Za-z0-9_-]*/g) ?? []).every((part) => check.symbols.has(part));
+  const known = (name: string) => (name.match(/[A-Z][A-Za-z0-9_]*/g) ?? []).every((part) => check.symbols.has(part));
   const write = (type: ResolvedType): string => {
     const shape = unwrap(type);
     const candidates = [...(names.get(typeToString(structure(shape))) ?? [])].filter(known);

@@ -81,15 +81,9 @@ export function literalAt(text: string, offset: number): { word: string; start: 
   return { word: text.slice(piece.start, piece.end), start: piece.start, end: piece.end };
 }
 
-// Whether text[at, at + length) is a whole name, not a part of a longer one. Names have
-// hyphens anywhere after their first letter (x-n, even x--n), so a hyphen run before
-// the match joins it to a name when a name's letter is before the run; at the start,
-// or after a space or an operator, the run is minus signs (-n, a --n).
+// Whether text[at, at + length) is a whole name, not a part of a longer one.
 export function wholeName(text: string, at: number, length: number): boolean {
-  if (/[A-Za-z0-9_-]/.test(text[at + length] ?? ' ')) return false;
-  let before = at - 1;
-  while (text[before] === '-') before--;
-  return !/[A-Za-z0-9_]/.test(text[before] ?? ' ');
+  return !/[A-Za-z0-9_]/.test(text[at - 1] ?? ' ') && !/[A-Za-z0-9_]/.test(text[at + length] ?? ' ');
 }
 
 // Where a name is first written as a whole name in a text, from an offset on:

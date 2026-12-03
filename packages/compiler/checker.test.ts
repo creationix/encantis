@@ -2712,68 +2712,27 @@ describe('struct constructors', () => {
   })
 })
 
-// The name after a dot is a whole identifier, hyphens included, as it is
-// everywhere else (reference 1.2, 4.6).
-describe('members whose name holds a hyphen', () => {
-  const errs = (source: string) => checkModule(source).errors.map(e => e.message)
-
-  test('a field named like a type pun and a hyphen is reached as a member', () => {
+// The name after a dot is a whole identifier, as it is everywhere else
+// (reference 1.2, 4.6), and a - after it is a subtraction.
+describe('members and a subtraction after them', () => {
+  test('a field named like a type pun and more is reached as a member', () => {
     const src = `
-      type S = (u32-count: u32, bool-ish: bool)
-      func f(x: S, p: *S) -> u32 => if x.bool-ish { x.u32-count } else { p.u32-count }
+      type S = (u32_count: u32, bool_ish: bool)
+      func f(x: S, p: *S) -> u32 => if x.bool_ish { x.u32_count } else { p.u32_count }
     `
     const result = checkModule(src)
     expect(result.errors.map(e => e.message)).toEqual([])
-    const at = src.indexOf('x.u32-count')
+    const at = src.indexOf('x.u32_count')
     const member = [...result.exprTypes].find(([e]) => e.kind === 'MemberExpr' && e.span.start === at)
     expect(member && typeToString(member[1])).toBe('u32')
   })
 
-  test('a member that is not there, where a subtraction was likely meant, says how to write one', () => {
-    expect(errs(`func f(p: *u8) {
-  let q = p.u32-1
-}`)).toEqual(["no field 'u32-1' on type *u8: for a subtraction write `p.u32 - 1`"])
-    expect(errs(`func f(s: []u8) {
-  let n = s.len-1
-}`)).toEqual(["no field 'len-1' on type []u8: for a subtraction write `s.len - 1`"])
-    // The longest part before a hyphen that is a member is the one meant.
-    expect(errs(`type S = (a: u32, a-b: u32)
-func f(x: S) {
-  let n = x.a-b-c
-}`))
-      .toEqual(["no field 'a-b-c' on type S: for a subtraction write `x.a-b - c`"])
-    // Nothing before a hyphen is a member: nothing to suggest.
-    expect(errs(`type S = (a: u32)
-func f(x: S) {
-  let n = x.zz-1
-}`)).toEqual(["no field 'zz-1' on type S"])
-    // An assignment to one is the same mistake.
-    expect(errs(`func f(p: *mut u8) { p.u32-1 = 3 }`)).toEqual(["no field 'u32-1' on type *mut u8: for a subtraction write `p.u32 - 1`"])
-  })
-
-  test('the hint writes out what the member is of, however that is written', () => {
+  test('a - after a member, with no spaces, subtracts', () => {
     const src = `type Pt = (x: u32, y: u32)
 func get(p: Pt) -> Pt => p
-func f(p: Pt, ps: []Pt, q: *Pt, t: (Pt, u8)) -> u32 => get(p).y-2 + ps[0].x-1 + q.*.x-1 + (p).y-1 + t.0.x-1
+func f(p: Pt, q: *Pt, t: (Pt, u8), b: *u8, s: []u8) -> u32 => get(p).y-2 + q.*.x-1 + (p).y-1 + t.0.x-1 + b.u32-1 + s.len-1
 `
-    const hints = (messages: string[]) => messages.filter((m) => m.startsWith('no field'))
-    const expected = [
-      "no field 'y-2' on type Pt: for a subtraction write `get(p).y - 2`",
-      "no field 'x-1' on type Pt: for a subtraction write `ps[0].x - 1`",
-      "no field 'x-1' on type Pt: for a subtraction write `q.*.x - 1`",
-      "no field 'y-1' on type Pt: for a subtraction write `(p).y - 1`",
-      "no field 'x-1' on type Pt: for a subtraction write `t.0.x - 1`",
-    ]
-    // As the command line checks a program: from its files, with their text.
-    const path = '/virtual/hint.ents'
-    const program = typecheckProgram(new Map([[path, { module: parse(src).module!, source: src }]]), path)
-    expect(hints(program.errors.map((e) => e.message))).toEqual(expected)
-    // And from the syntax tree alone.
-    expect(hints(checkModule(src).errors.map((e) => e.message))).toEqual(expected)
-    // What cannot be written out from the tree is left out of the hint.
-    expect(hints(checkModule(`type Pt = (x: u32, y: u32)
-func f(c: bool, p: Pt) -> u32 => (if c { p } else { p }).x-1
-`).errors.map((e) => e.message))).toEqual(["no field 'x-1' on type Pt: for a subtraction write the - with spaces, as in `x - 1`"])
+    expect(checkModule(src).errors.map(e => e.message)).toEqual([])
   })
 })
 
@@ -3068,9 +3027,9 @@ describe('builtins', () => {
       func min(comptime T: type, a: T, b: T) -> T => a
       import "env" "abs" func abs(x: i32) -> i32
       func maximum(a: u32) -> u32 => a
-      func clz-of(a: u32) -> u32 => a
+      func clz_of(a: u32) -> u32 => a
       export func f(a: u32, b: f64, sqrt: f64) -> f64 {
-        let popcnt = max(a, a) + min(a, a) + maximum(a) + clz-of(a) + abs(1) as u32
+        let popcnt = max(a, a) + min(a, a) + maximum(a) + clz_of(a) + abs(1) as u32
         return max(b, b) + sqrt(sqrt) + popcnt as f64
       }
       test "t" {

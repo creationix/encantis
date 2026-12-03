@@ -755,7 +755,7 @@ test('the Claude Code plugin runs `encantis lsp` for .ents files', () => {
 })
 
 // file:line:name finds the name where it is a whole word of code: not inside
-// a longer name, a comment or a string, and a minus before it is no hyphen.
+// a longer name, a comment or a string.
 describe('a query by name', () => {
   const SOURCE = `data marks = mut [0:i32; 4]
 
@@ -766,7 +766,7 @@ export func main(s: i32) -> i32 {
   return size(s) + t + -s + (marks[0] ?? 0)
 }
 
-func join(x--n: i32, n: i32) -> i32 => x--n + n
+func join(x_n: i32, n: i32) -> i32 => x_n-n
 
 export func greet(who: []u8) -> [][]u8 => \`hello // ' \${who}\`
 `
@@ -796,11 +796,10 @@ export func greet(who: []u8) -> [][]u8 => \`hello // ' \${who}\`
     expect(await hoverAt('1:marks')).toBe('data marks: *mut [4]i32\n')
   })
 
-  // A run of hyphens after a name's letter is part of that name (x--n), so the
-  // n at its end is not the n after it.
-  test('not the end of a name with a hyphen run', async () => {
+  // The n at the end of x_n is part of that name; a - is no part of a name.
+  test('not the end of a longer name', async () => {
     expect(await hoverAt('10:n')).toBe('local n: i32\n')
-    expect(await hoverAt('10:x--n')).toBe('local x--n: i32\n')
+    expect(await hoverAt('10:x_n')).toBe('local x_n: i32\n')
   })
 
   // A template's text names nothing, but what its ${...} holds is code, even

@@ -126,23 +126,23 @@
       "patterns": [
         {
           "name": "keyword.control.loop.encantis",
-          "match": "\\b(loop|while|for|in)(?![a-zA-Z0-9_-])"
+          "match": "\\b(loop|while|for|in)(?![a-zA-Z0-9_])"
         },
         {
           "name": "keyword.control.conditional.encantis",
-          "match": "\\b(if|elif|else|when|match)(?![a-zA-Z0-9_-])"
+          "match": "\\b(if|elif|else|when|match)(?![a-zA-Z0-9_])"
         },
         {
           "name": "keyword.control.flow.encantis",
-          "match": "\\b(return|break|continue|defer)(?![a-zA-Z0-9_-])"
+          "match": "\\b(return|break|continue|defer)(?![a-zA-Z0-9_])"
         },
         {
           "name": "keyword.control.flow.encantis",
-          "match": "\\bassert(?![a-zA-Z0-9_-])"
+          "match": "\\bassert(?![a-zA-Z0-9_])"
         },
         {
           "comment": "A host type's declaration: host is a type there only, and not reserved. Here, before the type keyword, so that it is tried first",
-          "match": "\\b(type)\\s+([A-Z][0-9A-Za-z_-]*)\\s*(=)\\s*(host)(?![a-zA-Z0-9_-])",
+          "match": "\\b(type)\\s+([A-Z][0-9A-Za-z_]*)\\s*(=)\\s*(host)(?![a-zA-Z0-9_])",
           "captures": {
             "1": { "name": "storage.type.encantis" },
             "2": { "name": "entity.name.type.encantis" },
@@ -152,7 +152,7 @@
         },
         {
           "name": "storage.type.encantis",
-          "match": "\\b(func|inline|memory|import|export|data|def|type|enum|global|let|set|as|mut|test|comptime)(?![a-zA-Z0-9_-])"
+          "match": "\\b(func|inline|memory|import|export|data|def|type|enum|global|let|set|as|mut|test|comptime)(?![a-zA-Z0-9_])"
         },
         {
           "comment": "How the editor's hovers name a parameter, a result or a builtin (input x: T, builtin memset(...)); in code these are ordinary names",
@@ -234,31 +234,31 @@
       "patterns": [
         {
           "name": "constant.language.boolean.encantis",
-          "match": "\\b(true|false)(?![a-zA-Z0-9_-])"
+          "match": "\\b(true|false)(?![a-zA-Z0-9_])"
         },
         {
           "name": "constant.numeric.hex.encantis",
-          "match": "-?0x[0-9a-fA-F]+(?![a-zA-Z0-9_-])"
+          "match": "-?0x[0-9a-fA-F]+(?![a-zA-Z0-9_])"
         },
         {
           "name": "constant.numeric.binary.encantis",
-          "match": "-?0b[01]+(?![a-zA-Z0-9_-])"
+          "match": "-?0b[01]+(?![a-zA-Z0-9_])"
         },
         {
           "name": "constant.numeric.octal.encantis",
-          "match": "-?0o[0-7]+(?![a-zA-Z0-9_-])"
+          "match": "-?0o[0-7]+(?![a-zA-Z0-9_])"
         },
         {
           "name": "constant.numeric.dozenal.encantis",
-          "match": "-?0d[0-9a-bA-B]+(?![a-zA-Z0-9_-])"
+          "match": "-?0d[0-9a-bA-B]+(?![a-zA-Z0-9_])"
         },
         {
           "name": "constant.numeric.float.encantis",
-          "match": "-?[0-9]+\\.[0-9]+([eE][+-]?[0-9]+)?(?![a-zA-Z0-9_-])"
+          "match": "-?[0-9]+\\.[0-9]+([eE][+-]?[0-9]+)?(?![a-zA-Z0-9_])"
         },
         {
           "name": "constant.numeric.decimal.encantis",
-          "match": "-?[0-9]+(?![a-zA-Z0-9_-])"
+          "match": "-?[0-9]+(?![a-zA-Z0-9_])"
         }
       ]
     },
@@ -266,7 +266,7 @@
       "patterns": [
         {
           "comment": "A range bound written as a name (u32#n, a def or a value parameter) is a value; u32#( is the type of u32#(n + 1)",
-          "match": "\\b(u8|u16|u32|u64|u128|u256|u512)(#)(?:([a-z][0-9A-Za-z_-]*)|(?=\\())",
+          "match": "\\b(u8|u16|u32|u64|u128|u256|u512)(#)(?:([a-z][0-9A-Za-z_]*)|(?=\\())",
           "captures": {
             "1": { "name": "entity.name.type.encantis" },
             "2": { "name": "entity.name.type.encantis" },
@@ -275,7 +275,7 @@
         },
         {
           "name": "entity.name.type.encantis",
-          "match": "\\b(u8|i8|u16|i16|u32|i32|u64|i64|u128|i128|u256|i256|u512|i512|f32|f64|bool)(#[0-9]+)?(?![a-zA-Z0-9_-])"
+          "match": "\\b(u8|i8|u16|i16|u32|i32|u64|i64|u128|i128|u256|i256|u512|i512|f32|f64|bool)(#[0-9]+)?(?![a-zA-Z0-9_])"
         },
         {
           "name": "support.type.comptime.encantis",
@@ -283,15 +283,15 @@
         },
         {
           "name": "support.type.nominal.encantis",
-          "match": "@[A-Z][0-9A-Za-z_-]*"
+          "match": "@[A-Z][0-9A-Za-z_]*"
         },
         {
           "name": "support.type.encantis",
-          "match": "\\b([A-Z][0-9A-Za-z_-]*)"
+          "match": "\\b([A-Z][0-9A-Za-z_]*)"
         },
         {
           "name": "support.function.encantis",
-          "match": "\\b(sizeof|memzero|memset|memcpy|sqrt|abs|ceil|floor|trunc|nearest|min|max|copysign|clz|ctz|popcnt|mul_hi|memory-size|memory-grow)(?![a-zA-Z0-9_-])"
+          "match": "\\b(sizeof|memzero|memset|memcpy|sqrt|abs|ceil|floor|trunc|nearest|min|max|copysign|clz|ctz|popcnt|mul_hi|memory-size|memory-grow)(?![a-zA-Z0-9_])"
         },
         {
           "name": "punctuation.accessor.tuple.encantis",
@@ -299,28 +299,28 @@
         },
         {
           "name": "punctuation.accessor.typepun.encantis",
-          "match": "(?<=[a-zA-Z0-9_*\\]])\\.(u8|i8|u16|i16|u32|i32|u64|i64|u128|i128|u256|i256|u512|i512|f32|f64|bool)(?![a-zA-Z0-9_-])",
+          "match": "(?<=[a-zA-Z0-9_*\\]])\\.(u8|i8|u16|i16|u32|i32|u64|i64|u128|i128|u256|i256|u512|i512|f32|f64|bool)(?![a-zA-Z0-9_])",
           "captures": {
             "1": { "name": "entity.name.type.encantis" }
           }
         },
         {
           "name": "punctuation.accessor.typepun.user.encantis",
-          "match": "(?<=[a-zA-Z0-9_*\\]])\\.[A-Z][0-9A-Za-z_-]*",
+          "match": "(?<=[a-zA-Z0-9_*\\]])\\.[A-Z][0-9A-Za-z_]*",
           "captures": {
             "0": { "name": "support.type.encantis" }
           }
         },
         {
           "name": "punctuation.accessor.method.encantis",
-          "match": "(?<=[a-zA-Z0-9_*\\]))])\\.([a-z][0-9A-Za-z_-]*)(?=\\()",
+          "match": "(?<=[a-zA-Z0-9_*\\]))])\\.([a-z][0-9A-Za-z_]*)(?=\\()",
           "captures": {
             "1": { "name": "entity.name.function.encantis" }
           }
         },
         {
           "name": "punctuation.accessor.property.encantis",
-          "match": "(?<=[a-zA-Z0-9_*\\]))])\\.[a-z][0-9A-Za-z_-]*"
+          "match": "(?<=[a-zA-Z0-9_*\\]))])\\.[a-z][0-9A-Za-z_]*"
         },
         {
           "name": "punctuation.accessor.pointer.encantis",
@@ -328,7 +328,7 @@
         },
         {
           "name": "variable.other.encantis",
-          "match": "\\b[a-z][0-9A-Za-z_-]*"
+          "match": "\\b[a-z][0-9A-Za-z_]*"
         }
       ]
     }

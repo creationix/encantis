@@ -5666,18 +5666,13 @@ class CheckContext {
   }
 
   // The names of the parameters of the signature being resolved, which a
-  // length in it may name by mistake (or, in an instance, by a hyphen)
+  // length in it may name by mistake
   signatureNames: Map<string, 'param' | 'value'> | null = null
 
-  // The message for a name nothing declares. `n-1` is one name (1.2): where
-  // `n` is one, a subtraction was meant.
+  // The message for a name nothing declares.
   // `constant`: the name is in a length, a bound or a value argument, where
   // no type is meant.
   unknownIdentifier(name: string, constant = false): string {
-    const hyphen = /^(.+)-([0-9]+)$/.exec(name)
-    if (hyphen && (this.lookup(hyphen[1]) || this.signatureNames?.has(hyphen[1]))) {
-      return `unknown identifier '${name}': a hyphen joins a name; for subtraction write ${hyphen[1]} - ${hyphen[2]}`
-    }
     const similar = this.findSimilar(name, constant)
     return `unknown identifier '${name}'${similar ? ` — did you mean '${similar}'?` : ''}`
   }
@@ -9034,7 +9029,7 @@ class CheckContext {
           this.error(expr.span.start, `no field '${expr.member.name}' on type ${typeToString(objType)}: take a variant apart with match or if let`)
           return RECOVERY
         }
-        this.error(expr.span.start, `no field '${expr.member.name}' on type ${typeToString(objType)}${this.subtractionHint(expr.object, expr.member.name, objType)}`)
+        this.error(expr.span.start, `no field '${expr.member.name}' on type ${typeToString(objType)}`)
         return primitive('i32')
       }
 
@@ -9103,22 +9098,6 @@ class CheckContext {
         return punType
       }
     }
-  }
-
-  // A member's name is a whole identifier, hyphens included, so `p.u32-1`
-  // asks for a member called u32-1. Where a part of the name before a hyphen
-  // is a member (a field, .len, or a type pun), a subtraction was likely
-  // meant, and the hint shows it written with spaces.
-  private subtractionHint(object: AST.Expr, name: string, type: ResolvedType): string {
-    for (let at = name.lastIndexOf('-'); at > 0; at = name.lastIndexOf('-', at - 1)) {
-      const head = name.slice(0, at)
-      const rest = name.slice(at + 1)
-      if (rest === '' || !(PRIMITIVE_NAMES.has(head) || hasMember(type, head))) continue
-      const text = this.textOf(object)
-      if (text === null) return `: for a subtraction write the - with spaces, as in \`${head} - ${rest}\``
-      return `: for a subtraction write \`${text}.${head} - ${rest}\``
-    }
-    return ''
   }
 
   // The source of an expression as written, where the checker has the source
@@ -11649,8 +11628,7 @@ class CheckContext {
     if (!sym.signatureOnly) owner.instanceQueue.push(inst)
     // The signature exists from here on, which is all a call needs. The body
     // waits for drainInstances. Its value parameters are numbers in it now;
-    // their names are known, for the message of a length that names one
-    // with a hyphen (n-1).
+    // their names are known, for the message of a length that names one.
     const before = owner.signatureNames
     owner.signatureNames = new Map(comptimeParams.filter(isValueParam).map((p) => [p.ident as string, 'value']))
     try {
@@ -13737,7 +13715,7 @@ function spelledAlike(module: string): string {
 // Whether a function an import brings in without a local name can be called
 // by the import's name: whether that is an identifier (7.1)
 export function isCallableName(name: string): boolean {
-  return /^[a-z][\p{L}0-9_-]*$/u.test(name)
+  return /^[a-z][\p{L}0-9_]*$/u.test(name)
 }
 
 // The name the checker knows a function import by: its local name, or the

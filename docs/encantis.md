@@ -193,28 +193,29 @@ test "the first line is skipped" {
 
 ### 1.2 Identifiers
 
-An identifier (a name) starts with a lowercase ASCII letter `a`–`z` and goes on with ASCII letters, digits, `_` and `-`. It names a variable, a parameter, a function, a field, a `def`, a `data` block or a global: `count`, `prime32-1`, `merge-round64`, `my_var_2`, `x2`.
+An identifier (a name) starts with a lowercase ASCII letter `a`–`z` and goes on with ASCII letters, digits and `_`. It names a variable, a parameter, a function, a field, a `def`, a `data` block or a global: `count`, `prime32_1`, `merge_round64`, `my_var_2`, `x2`.
 
 - A name never starts with `_`, a digit or an uppercase letter: `_count`, `2x` and `Count` are not names (`Count` is a type name, [1.3](#13-type-identifiers)). `_` alone is not a name either: it is the wildcard of a match arm ([6.3](#63-patterns-in-match-arms)) and the length left to the compiler in `[_]T`.
-- A hyphen after the first letter is part of the name, wherever the name stands: `n-1` is one name, not `n` minus 1, and after a dot `x.u32-count` is the member `u32-count`. So subtraction is written with spaces, `n - 1`, and the formatter prints every binary `-` that way.
+- A `-` is never part of a name: `n-1` is `n` minus 1, with or without spaces, and the formatter prints every binary `-` with them.
 - Names are ASCII: write no other letter in a name. The compiler accepts one (`let größe = 1`) and writes a module that does not assemble (a known bug).
-- A keyword is reserved only as a whole word: `if-x`, `memory-size`, `true-ish` and `format` are names ([1.4](#14-reserved-keywords)). The names of the primitive types (`u8`, `i32`, `f64`, `bool`, …) and of the builtins (`max`, `memcpy`, …) are not reserved, though naming a variable `u8` only confuses its reader.
+- A keyword is reserved only as a whole word: `if_x`, `memory_size`, `true_ish` and `format` are names ([1.4](#14-reserved-keywords)). The names of the primitive types (`u8`, `i32`, `f64`, `bool`, …) and of the builtins (`max`, `memcpy`, …) are not reserved, though naming a variable `u8` only confuses its reader.
 
-Both `snake_case` and hyphens are written; hyphens are common in constants and in names that end in a number (`prime32-1`, `max-wisps`).
+Names are written in `snake_case`: `prime32_1`, `max_wisps`.
 
 <!-- spec:begin compile -->
 
 ```ents
-def max-size = 1024:u32
+def max_size = 1024:u32
 
-func room(used-bytes: u32) -> u32 => max-size - used-bytes   // two names, one subtraction
+func room(used_bytes: u32) -> u32 => max_size - used_bytes   // two names, one subtraction
 
-test "a hyphen joins a name" {
+test "an underscore joins a name, a minus subtracts" {
   let n = 10:u32
-  let n-1 = 3:u32
+  let n_1 = 3:u32
   assert room(24) == 1000
   assert n - 1 == 9
-  assert n-1 == 3
+  assert n-1 == 9
+  assert n_1 == 3
 }
 ```
 
@@ -345,8 +346,8 @@ Three words have a meaning only where they stand, and are names everywhere else:
 func pick(test: u32, host: u32) -> u32 => max(test, host)
 
 test "test and host are names here" {
-  let assert-count = pick(2, 5)
-  assert assert-count == 5
+  let assert_count = pick(2, 5)
+  assert assert_count == 5
 }
 ```
 
@@ -428,7 +429,7 @@ An integer literal is decimal, or has a prefix that names its radix:
 - Leading zeros change nothing: `007` is the decimal 7, not octal.
 - There are no digit separators: `1_000` is a syntax error.
 - Each digit is one of its radix: `0b2` and `0o8` are not literals. A literal is meant to be an error there; the compiler ends it at the first character that cannot continue it instead, so `0b102` is read as `0b10` followed by `2`, and `0o8` as `0` followed by the name `o8` (a known bug).
-- Where an operand starts (at the start of an expression, or after an operator, `(`, `[`, `,` or `=>`), a `-` before a literal is part of the literal, with or without a space: `-0x10` is the constant -16, `n * -1` multiplies by the constant -1, and `-2147483648` and `- 2147483648` are `i32` constants, not the negation of a number too large for one. After an operand, `-` is subtraction, also with no space before the number: `n -1` is `n - 1`, and `n - -1` subtracts the constant -1. Directly after a name, with no space, it is part of the name ([1.2](#12-identifiers)): `n-1` is a name.
+- Where an operand starts (at the start of an expression, or after an operator, `(`, `[`, `,` or `=>`), a `-` before a literal is part of the literal, with or without a space: `-0x10` is the constant -16, `n * -1` multiplies by the constant -1, and `-2147483648` and `- 2147483648` are `i32` constants, not the negation of a number too large for one. After an operand, `-` is subtraction, also with no space before the number: `n -1` is `n - 1`, and `n - -1` subtracts the constant -1. Directly after a name, with no space, it is part of the name ([1.2](#12-identifiers)): `n_1` is a name.
 - A literal is a number, not a bit pattern: `0xFFFFFFFF` is 4294967295, which a `u32` holds and an `i32` does not (for the `i32` with those bits, write `-1`, or `0xFFFFFFFF as i32`).
 
 An integer constant takes the type of where it is used, and has to fit it. Where nothing gives it a type, it is an `i32` when it fits one, and an `i64` when it fits that: `2147483647` is an `i32`, `2147483648` an `i64`. Give a larger one its type: `18446744073709551615:u64`, or `let x: u128 = 18446744073709551616`. An integer becomes an `i32.const` or `i64.const` in WebAssembly (and several `i64` values for the wide types of [2.2](#22-primitive-types)).
@@ -886,7 +887,7 @@ A literal with run-time parts, and every `mut` or `&` literal, is a cell of its 
 <!-- spec:begin compile -->
 
 ```ents
-func next-id() -> u32 {
+func next_id() -> u32 {
   let n = &0:u32
   n.* += 1
   return n.*
@@ -895,8 +896,8 @@ func next-id() -> u32 {
 func pair(x: u32) -> *[2]u32 => [x, x * 2]
 
 test "a literal in memory is one cell for its place in the source" {
-  assert next-id() == 1
-  assert next-id() == 2
+  assert next_id() == 1
+  assert next_id() == 2
   let a = pair(1)
   let b = pair(5)
   assert b[1] == 10
@@ -1207,7 +1208,7 @@ popcnt requires i32, u32, i64 or u64, got u128
 
 An unsigned integer type can carry an upper bound: `u32#N` holds the values 0 through N - 1. The bound is a compile-time fact and nothing more: a `u32#6` is a plain `u32` in WebAssembly, and no instruction checks it. What it buys is an index that needs no bounds check ([4.7](#47-bounds-checked-indexing)).
 
-The `#` follows an unsigned type name (`u8` to `u512`) directly, with no space on either side. The bound written after it is decimal digits or a name — a `def` or a comptime value parameter ([8.7](#87-comptime-value-parameters)) — and any other constant is written in parentheses: `u32#(0x10)`, `u32#(n - 1)`. It is computed exactly, as a length is ([2.4](#24-fixed-arrays-value-type)). A bound is at least 1 (`range bound must be at least 1: u32#0 has no values`) and at most the number of values the type has: `u8#256` is every `u8`, and `u8#300` is `range bound 300 is too large for u8, which has 256 values`. Signed and float types take no bound, and `i32#4`, `u32 #6`, `u32#0x10` are syntax errors; `u32#n-1` names `n-1` (a hyphen joins a name, [1.2](#12-identifiers)).
+The `#` follows an unsigned type name (`u8` to `u512`) directly, with no space on either side. The bound written after it is decimal digits or a name — a `def` or a comptime value parameter ([8.7](#87-comptime-value-parameters)) — and any other constant is written in parentheses: `u32#(0x10)`, `u32#(n - 1)`. It is computed exactly, as a length is ([2.4](#24-fixed-arrays-value-type)). A bound is at least 1 (`range bound must be at least 1: u32#0 has no values`) and at most the number of values the type has: `u8#256` is every `u8`, and `u8#300` is `range bound 300 is too large for u8, which has 256 values`. Signed and float types take no bound, and `i32#4`, `u32 #6`, `u32#0x10` and `u32#n-1` are syntax errors: write `u32#(n - 1)`.
 
 A value has a range when the compiler can see one:
 
@@ -1512,17 +1513,17 @@ A range is an upper bound only, so `m - 1` has none, even where `m` is known to 
 data days = [31:u8, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 
 // The days of month m, from 1 to 12, or 0 for no such month.
-func days-in(m: u32) -> u8 {
+func days_in(m: u32) -> u8 {
   let i = m - 1                  // a month of 0 wraps to 4294967295
   return 0 when i >= days.len
   return days[i]                 // i is a u32#12
 }
 
 test "a number counted from 1 is moved to 0, then compared" {
-  assert days-in(1) == 31
-  assert days-in(2) == 28
-  assert days-in(0) == 0
-  assert days-in(13) == 0
+  assert days_in(1) == 31
+  assert days_in(2) == 28
+  assert days_in(0) == 0
+  assert days_in(13) == 0
 }
 ```
 
@@ -1575,7 +1576,7 @@ test "a value is copied, a reference shares" {
 
 `[N]T` is N elements of `T`, held by value: like a tuple, it is N times the wasm values of `T` (`[4]u8` is four `i32`s, `[2]u128` four `i64`s), in no memory. It is copied when it is passed, returned or assigned.
 
-**Lengths.** A length is a compile-time constant: a number, a `def` (`def size = 64` makes `[size]u8` and `*mut [size]u8` types), a comptime value parameter ([8.7](#87-comptime-value-parameters)), `sizeof` of a type ([10.4](#104-sizes)), the `.len` of a `*[N]T`, or arithmetic on these, `[k * 2]u8`, `[sizeof(Pt) * 4]u8`. In a signature, a length reads the function's comptime parameters and none of its others: beside `p: *[4]u32`, a parameter `q: *[p.len]u32` is `array length must be a compile-time constant` (in the body, `*[p.len]u32` is a `*[4]u32`). A length is computed exactly, as no type, and the type has the number in it: `[2 + 2]u8` is `[4]u8`. A number with a radix prefix is a length too, `[0x10]u8` is sixteen bytes; the `x` of a packed array's dimensions ([Nesting](#nesting)) is read only between decimal numbers. A length is at least 0 (`[0]u8` holds nothing; `array length cannot be negative: it is -1`), an integer (`array length must be an integer: it is float(2)`) and at most 4294967295 (`*[4294967296]u8` is `array length 4294967296 is too large: an array has at most 4294967295 elements`), and an array, wherever it is (in registers, in memory or behind a pointer), has at most 4294967295 bytes: `sizeof` of an array is a `u32`, and so is the byte offset of every element a proven index reaches. `*[1000000000]u64` is `array [1000000000]u64 is too large: 8000000000 bytes, more than the 4294967295 a 32-bit memory addresses`. So does a struct, whose `sizeof` and field offsets are `u32`s too. The compiler checks this for arrays only: a larger struct, `(a: [4294967295]u8, b: u8)`, is accepted behind a pointer, and `sizeof` of it gives a module that does not assemble (a known bug). Behind a pointer or a slice, an array of fixed arrays is a table ([Nesting](#nesting)), `n` row pointers, so its size is theirs: `*[65536][65537]u8` is 65536 pointers to rows of 65537 bytes, as `*[65536]*[65537]u8` is. A typed constant is what it is in any expression: `[300:u8]u8` is `cannot assign int(300) to u8`, and `[~0:u8]u8` is `[255]u8`. A length that divides by zero, `[64 / 0]u8`, is `array length divides by zero`. A hyphen joins a name ([1.2](#12-identifiers)), so `[n-1]u8` names `n-1`: write `[n - 1]u8`.
+**Lengths.** A length is a compile-time constant: a number, a `def` (`def size = 64` makes `[size]u8` and `*mut [size]u8` types), a comptime value parameter ([8.7](#87-comptime-value-parameters)), `sizeof` of a type ([10.4](#104-sizes)), the `.len` of a `*[N]T`, or arithmetic on these, `[k * 2]u8`, `[sizeof(Pt) * 4]u8`. In a signature, a length reads the function's comptime parameters and none of its others: beside `p: *[4]u32`, a parameter `q: *[p.len]u32` is `array length must be a compile-time constant` (in the body, `*[p.len]u32` is a `*[4]u32`). A length is computed exactly, as no type, and the type has the number in it: `[2 + 2]u8` is `[4]u8`. A number with a radix prefix is a length too, `[0x10]u8` is sixteen bytes; the `x` of a packed array's dimensions ([Nesting](#nesting)) is read only between decimal numbers. A length is at least 0 (`[0]u8` holds nothing; `array length cannot be negative: it is -1`), an integer (`array length must be an integer: it is float(2)`) and at most 4294967295 (`*[4294967296]u8` is `array length 4294967296 is too large: an array has at most 4294967295 elements`), and an array, wherever it is (in registers, in memory or behind a pointer), has at most 4294967295 bytes: `sizeof` of an array is a `u32`, and so is the byte offset of every element a proven index reaches. `*[1000000000]u64` is `array [1000000000]u64 is too large: 8000000000 bytes, more than the 4294967295 a 32-bit memory addresses`. So does a struct, whose `sizeof` and field offsets are `u32`s too. The compiler checks this for arrays only: a larger struct, `(a: [4294967295]u8, b: u8)`, is accepted behind a pointer, and `sizeof` of it gives a module that does not assemble (a known bug). Behind a pointer or a slice, an array of fixed arrays is a table ([Nesting](#nesting)), `n` row pointers, so its size is theirs: `*[65536][65537]u8` is 65536 pointers to rows of 65537 bytes, as `*[65536]*[65537]u8` is. A typed constant is what it is in any expression: `[300:u8]u8` is `cannot assign int(300) to u8`, and `[~0:u8]u8` is `[255]u8`. A length that divides by zero, `[64 / 0]u8`, is `array length divides by zero`. `[n - 1]u8` (or `[n-1]u8`) is one shorter than `[n]u8`.
 
 **A length from the literal.** `[_]` in the type given to a literal with `:` takes its length from the literal: `[95, 87, 42]:*[_]i32` is a `*[3]i32`, and `data scores = [95, 87, 42]:*[_]i32` names one. Not implemented: `[_]` as the declared type of a variable, a global or a `data` (`data d: *[_]u8 = [1, 2, 3]`), and a `[_]T` held by value; write the type on the literal instead.
 
@@ -1789,18 +1790,18 @@ type Node = (next: ?*Node, value: u32)
 data tail: Node = (0, 30)
 data head: Node = (tail, 10)
 
-func value-after(n: *Node) -> u32 {
+func value_after(n: *Node) -> u32 {
   if let next = n.next {
     return next.value
   }
   return 0
 }
-func next-or-self(n: *Node) -> *Node => n.next ?? n
+func next_or_self(n: *Node) -> *Node => n.next ?? n
 
 test "if let and ?? give the plain pointer" {
-  assert value-after(head) == 30
-  assert value-after(tail) == 0
-  assert next-or-self(tail).value == 30
+  assert value_after(head) == 30
+  assert value_after(tail) == 0
+  assert next_or_self(tail).value == 30
 }
 ```
 
@@ -1893,12 +1894,12 @@ type Heap = (len: u32, items: [*]mut u32)
 data cells = mut [0:u32; 4]
 data heap: Heap = mut (0, 0)
 
-func clear-top(h: *Heap) { h.items[3] = 0 }    // h is read-only; h.items is not
+func clear_top(h: *Heap) { h.items[3] = 0 }    // h is read-only; h.items is not
 
 test "mut belongs to one pointer" {
   heap.items = cells
   cells[3] = 9
-  clear-top(heap)
+  clear_top(heap)
   assert cells[3] == 0
 }
 ```
@@ -1960,7 +1961,7 @@ data board: *mut [2][3]i32 = mut [[0; 3]; 2]
 data spare = mut [9:i32, 9, 9]
 
 func cell(i: u32#2, j: u32#3) -> i32 => grid[i][j]
-func row-sum(i: u32) -> i32 => if let r = grid[i] { r[0] + r[1] + r[2] } else { 0 }
+func row_sum(i: u32) -> i32 => if let r = grid[i] { r[0] + r[1] + r[2] } else { 0 }
 func second(i: u32) -> i32 => (rows[i] ?? [-1, -1])[1]
 func total(m: *[2][3]i32) -> (t: i32) {
   for row in m {
@@ -1970,8 +1971,8 @@ func total(m: *[2][3]i32) -> (t: i32) {
 
 test "a table is row pointers" {
   assert cell(1, 2) == 5
-  assert row-sum(0) == 10
-  assert row-sum(5) == 0
+  assert row_sum(0) == 10
+  assert row_sum(5) == 0
   assert second(1) == 4
   assert second(3) == -1
   assert total(grid) == 22
@@ -2079,17 +2080,17 @@ A tuple is held as its parts, each in registers of its own: no memory, no pointe
 ```ents
 type Fe = (u64, u64, u64, u64, u64)
 
-func fe-zero() -> Fe => (0, 0, 0, 0, 0)
+func fe_zero() -> Fe => (0, 0, 0, 0, 0)
 
-func fe-add(a: Fe, b: Fe) -> Fe => (
+func fe_add(a: Fe, b: Fe) -> Fe => (
   a.0 + b.0, a.1 + b.1, a.2 + b.2, a.3 + b.3, a.4 + b.4
 )
 
 test "a tuple is its values" {
   let one: Fe = (1, 0, 0, 0, 2)
-  let two = fe-add(one, one)
+  let two = fe_add(one, one)
   assert two.0 == 2 && two.4 == 4
-  assert fe-add(fe-zero(), one).4 == 2
+  assert fe_add(fe_zero(), one).4 == 2
 }
 ```
 
@@ -2584,12 +2585,12 @@ enum Json { Null, Boolean(bool), Number(f64), String([]u8), Array([]Json), Objec
 
 data spot = mut [Grey(7)]
 
-func is-north(d: Dir) -> bool => d == North
-func tag-of(p: *Color) -> u8 => (p as *u8).*
+func is_north(d: Dir) -> bool => d == North
+func tag_of(p: *Color) -> u8 => (p as *u8).*
 
 test "equality, pointer casts and sizes" {
-  assert is-north(North) && !is-north(West) && East != South
-  assert tag-of(&spot[0]) == 5
+  assert is_north(North) && !is_north(West) && East != South
+  assert tag_of(&spot[0]) == 5
   assert sizeof(Dir) == 1 && sizeof(Color) == 5 && sizeof(Json) == 9
 }
 ```
@@ -2823,7 +2824,7 @@ enum Wide { B0, B1, B2, B3, B4, B5, B6, B7, B8, B9, B10, B11, B12, B13, B14, B15
 data bytes = mut [A255, A0]
 data wides = mut [B256, B1]
 
-func is-last(p: *Wide) -> bool => match p.* {
+func is_last(p: *Wide) -> bool => match p.* {
   B256 => true
   _ => false
 }
@@ -2834,7 +2835,7 @@ test "a tag is a u8 up to 256 variants, then a u16" {
   assert b[0] == 255 && b[1] == 0
   let w = wides as [*]u8
   assert w[0] == 0 && w[1] == 1 && w[2] == 1 && w[3] == 0
-  assert is-last(&wides[0]) && !is-last(&wides[1])
+  assert is_last(&wides[0]) && !is_last(&wides[1])
 }
 ```
 
@@ -3256,13 +3257,13 @@ A step's exact value is computed on integers of unbounded size: `(0 - 1) >> 1` i
 
 ```ents
 func high() -> u32 => ~0 << 12          // a bit pattern: 0xFFFFF000
-func all-but-low() -> u32 => ~1         // 0xFFFFFFFE
-func low-nibble(x: u32) -> u32 => x & ~(~0 << 4)
+func all_but_low() -> u32 => ~1         // 0xFFFFFFFE
+func low_nibble(x: u32) -> u32 => x & ~(~0 << 4)
 
 test "a bit pattern stays one through bitwise steps" {
   assert high() == 0xFFFFF000
-  assert all-but-low() == 0xFFFFFFFE
-  assert low-nibble(0x1234) == 4
+  assert all_but_low() == 0xFFFFFFFE
+  assert low_nibble(0x1234) == 4
 }
 ```
 
@@ -3853,7 +3854,7 @@ type Tagged = (c: Canvas, n: i32)
 export func tag(c: Canvas, n: i32) -> Tagged => Tagged(c, n + 1)
 
 // A plain one comes out of an optional one with ?? as well.
-export func or-else(maybe: ?Canvas, other: Canvas) -> Canvas => maybe ?? other
+export func or_else(maybe: ?Canvas, other: Canvas) -> Canvas => maybe ?? other
 
 test "nothing is drawn before there is a context" {
   assert !started()
@@ -3894,7 +3895,7 @@ type Canvas = host
 type Pair = (cs: [2]?Canvas, n: i32)
 def nothing = 0
 
-global both-none: [2]?Canvas = [0, 0]
+global both_none: [2]?Canvas = [0, 0]
 
 export func pair(c: Canvas) -> [2]?Canvas => [c, 0]
 export func three() -> [3]?Canvas => [0; 3]
@@ -3910,8 +3911,8 @@ export func untyped(c: ?Canvas) -> ?Canvas {
   let ys = [0, c]
   return if xs[1] == 0 { ys[0] } else { c }
 }
-func with-none(comptime T: type, x: T) -> [2]?T => [x, 0]
-export func generic(c: Canvas) -> [2]?Canvas => with-none(c)
+func with_none(comptime T: type, x: T) -> [2]?T => [x, 0]
+export func generic(c: Canvas) -> [2]?Canvas => with_none(c)
 func given(comptime n: i32) -> ?Canvas => n
 data seven = 7:u32
 export func signed() -> [2]?Canvas => [-0, given(1 - 1)]
@@ -3922,7 +3923,7 @@ export func neither(p: ?*u32, x: ?Canvas) -> bool => x == (if let v = p { 0 } el
 func none(a: [2]?Canvas) -> bool => a[0] == 0 && a[1] == 0
 test "none is 0 in each place" {
   assert none([0, 0])
-  assert none(both-none)
+  assert none(both_none)
   assert none([nothing, (0)])
   assert pick(0, 0) == 0
   assert pick(2, 0) == 0
@@ -4048,7 +4049,7 @@ func vars() {
   let ok: ?Canvas
 }
 func result() -> (r: Canvas) {}
-func optional-result() -> (r: ?Canvas) {}
+func optional_result() -> (r: ?Canvas) {}
 func leak(b: bool, given: Canvas) -> Canvas {
   if b {
     let c: Canvas = given
@@ -4062,7 +4063,7 @@ func arm(n: i32, given: Canvas) -> Tagged {
   }
   return t
 }
-func none-passes(n: u32, given: Canvas) -> [2]Canvas {
+func none_passes(n: u32, given: Canvas) -> [2]Canvas {
   for i in n {
     let a = [given, given]
   }
@@ -6156,13 +6157,13 @@ What the compiler does check is where `inline` stands: right before `func`, afte
 <!-- spec:begin compile -->
 
 ```ents
-def prime32-1 = 2654435761:u32
-def prime32-2 = 2246822519:u32
+def prime32_1 = 2654435761:u32
+def prime32_2 = 2246822519:u32
 
 inline func round32(acc: u32, lane: u32) -> (acc: u32) {
-  acc += lane * prime32-2
+  acc += lane * prime32_2
   acc <<<= 13
-  acc *= prime32-1
+  acc *= prime32_1
 }
 
 test "an inline function is called as any function is" {
@@ -6960,21 +6961,7 @@ Write a view on a pointer. On a slice, write it on the slice's pointer, `s.ptr.u
 
 > **Not implemented:** a view as the single value at `p`. `p.u32` is the pointer, not the `u32` it points at, so assigning to it is an error (`cannot assign to .u32: it is the pointer as [*]mut u32, not the u32 it points at — write .u32[0] = value to store one`): read `p.u32[0]` and write `p.u32[0] = v`. Views of a compound type (a struct, a slice) are not implemented either and do not parse; cast the pointer instead (`p as *Point`, [Explicit Casts](#explicit-casts)).
 
-A member is a type view only when its whole name is a primitive type's. The name after the dot is a whole identifier, hyphens included ([1.2](#12-identifiers)), so a name that merely starts like one, `s.boolish`, `p.i8_le`, `v.u32s()`, `x.u32-count`, `p.u32-1`, is a field or a method ([4.9](#49-method-call-syntax)). The view minus one is written with spaces, `p.u32 - 1`, which is how the formatter prints a subtraction. Without a member of that name the error shows the subtraction:
-
-<!-- spec:begin compile -->
-
-```ents
-func f(p: *u8) {
-  let q = p.u32-1
-}
-```
-
-```errors
-no field 'u32-1' on type *u8: for a subtraction write `p.u32 - 1`
-```
-
-<!-- spec:end -->
+A member is a type view only when its whole name is a primitive type's. The name after the dot is a whole identifier ([1.2](#12-identifiers)), so a name that merely starts like one, `s.boolish`, `p.i8_le`, `v.u32s()`, `x.u32_count`, is a field or a method ([4.9](#49-method-call-syntax)). A `-` after the view subtracts from it: `p.u32-1` is `p.u32 - 1`, which is how the formatter prints it.
 
 ### 4.7 Bounds-Checked Indexing
 
@@ -9169,7 +9156,7 @@ A `match` on an enum compiles as any `match` does ([11.3](#113-control-flow-inst
 ```ents
 enum Color { Red, Blue, Green, Rgb(r: u8, g: u8, b: u8), Hsl(h: u8, s: u8, l: u8), Grey(b: u8), Darker(c: *Color) }
 
-export func red-part(c: Color) -> u8 => match c {
+export func red_part(c: Color) -> u8 => match c {
   Red => 255
   Rgb(r, _, _) => r
   Grey(b) => b
@@ -9319,7 +9306,7 @@ func shade(color: Color) -> u8 {
   return 0
 }
 
-func grey-of(c: Color) -> u8 => if let Grey(b) = c { b } elif let Rgb(g:) = c { g } else { 0 }
+func grey_of(c: Color) -> u8 => if let Grey(b) = c { b } elif let Rgb(g:) = c { g } else { 0 }
 
 // Counts its calls, and gives a Hsl.
 func next() -> Color {
@@ -9343,7 +9330,7 @@ func at(i: u32) -> u8 {
 
 test "if let and elif let test a variant" {
   assert shade(Rgb(1, 9, 3)) == 9 && shade(Hsl(0, 0, 70)) == 70 && shade(Red) == 255 && shade(Grey(5)) == 0
-  assert grey-of(Grey(7)) == 7 && grey-of(Rgb(1, 2, 3)) == 2 && grey-of(Red) == 0
+  assert grey_of(Grey(7)) == 7 && grey_of(Rgb(1, 2, 3)) == 2 && grey_of(Red) == 0
   assert lazy(Grey(4)) == 4 && tried == 0
   assert lazy(Red) == 1 && tried == 1
   assert at(1) == 40 && at(0) == 0 && at(5) == 0
@@ -10767,7 +10754,6 @@ In an instance, `n` is the number the call gave, written in place of the name, e
 - **In a type** it is a length or a bound: `[n]T`, `*[n]T`, `*mut [n]T`, `[n][m]T`, `*[n][m]T` (a table, [Nesting](#nesting)), `u32#n`, and an argument of a generic type, `Ring(n, T)`. Any constant expression may stand there: `[n * 2]T`, `[(n + 31) / 32]u32`, `[n * sizeof(T)]u8`, `u32#(n + 1)`. A length is written between the brackets; a bound follows `#` directly when it is a name or a number, and in parentheses otherwise.
 - **Every rule about a number holds for it**, because in the instance it is one: `for i in n` counts with `i: u32#n` ([Ranged Integers](#ranged-integers)); for an unsigned `x`, `x % n` is a `u32#n` and `x & (n - 1)` is a `u32#n`; `v[n - 1]` is a constant index; `[0:u8; n]` is `n` zeros; `sizeof([n]T)` is `n * sizeof(T)`; `.len` of a `*[n]T` is `n`. So does every rule about the number `0`, where a body is instantiated with it ([Bounds](#bounds)).
 - **A test of it is an ordinary `if`.** There is no compile-time `if`: `if n == 0 { ... } else { ... }` is in every instance with both branches, each checked there, and compiles to the test of a constant that the instance written by hand would have.
-- **A hyphen joins a name** ([1.2](#12-identifiers)): `n-1` is one name, not `n` minus 1. Write `v[n - 1]`, `[n - 1]T`, `u32#(n - 1)`.
 - **A field's name is not a use of it.** In `func G(comptime n: u32) -> type => (n: u32, items: [n]u8)`, `G(3)` is `(n: u32, items: [3]u8)`, and in a body `p.n` and the literal `(n: 1, m: n)` name the field `n`. The shorthand `P(n:)` is the one place where the name gives both the field and its value.
 
 ```ents
@@ -11226,7 +11212,7 @@ data pair = [7:u32, 8]
 data tag: *[!]u8 = "ok"
 data lo = "llo"
 
-func free-start() -> u32 => sizeof data
+func free_start() -> u32 => sizeof data
 
 test "data is laid out from address 8, one entry after another" {
   assert tag == 8                   // a *[!]T first: "ok" and its zero byte
@@ -11234,7 +11220,7 @@ test "data is laid out from address 8, one entry after another" {
   assert pair == 16                 // right after the 5 bytes of greeting: no alignment
   assert pair[1] == 8
   assert lo == 13                   // the last three bytes of "Hello"
-  assert free-start() == 24
+  assert free_start() == 24
 }
 ```
 
@@ -11674,7 +11660,7 @@ func spawn(x: i32, y: i32) -> ?*mut Entity {
   return 0
 }
 
-func x-of(i: u32) -> i32 => (pool.items[i] ?? Entity(-1, -1, false)).x
+func x_of(i: u32) -> i32 => (pool.items[i] ?? Entity(-1, -1, false)).x
 func move(k: u32#64, dx: i32) { pool.items[k].x += dx }
 
 func alive() -> (n: u32) {
@@ -11684,30 +11670,30 @@ func alive() -> (n: u32) {
 }
 
 func all() -> *mut [64]Entity => &pool.items
-func count-cell() -> *mut u32 => &pool.count
-func set-tile(r: u32#3, c: u32#4, v: u8) { map.tiles[r][c] = v }
+func count_cell() -> *mut u32 => &pool.count
+func set_tile(r: u32#3, c: u32#4, v: u8) { map.tiles[r][c] = v }
 func sum(s: []u8) -> (t: u32) {
   for x in s { t += x }
 }
-func row-sum(r: u32#3) -> u32 => sum(map.tiles[r])   // a run-time row: a *mut [4]u8
+func row_sum(r: u32#3) -> u32 => sum(map.tiles[r])   // a run-time row: a *mut [4]u8
 
 test "an array field in memory is indexed there" {
   assert spawn(3, 4) != 0
   assert spawn(5, 6) != 0
   move(1, 10)
-  assert x-of(1) == 15
-  assert x-of(99) == -1
+  assert x_of(1) == 15
+  assert x_of(99) == -1
   assert alive() == 2
   assert all()[0].y == 4
-  set-tile(2, 3, 9)
+  set_tile(2, 3, 9)
   assert map.tiles[2][3] == 9
-  assert row-sum(2) == 9 && sum(&map.tiles[2]) == 9   // a constant row is passed by &
+  assert row_sum(2) == 9 && sum(&map.tiles[2]) == 9   // a constant row is passed by &
   for i in 70 { spawn(1, 1) }
   assert pool.count == 64
-  let n = count-cell()
+  let n = count_cell()
   n.* = 0
   assert spawn(7, 7) != 0
-  assert x-of(0) == 7
+  assert x_of(0) == 7
 }
 ```
 
@@ -11739,14 +11725,14 @@ An index costs what it does on the `*[N]T` written out by hand:
 type Cell = (x: i32, live: bool)
 type Pool = (n: u32, cells: [8]Cell)
 
-export func x-of(p: *Pool, k: u32#8) -> i32 => p.cells[k].x
+export func x_of(p: *Pool, k: u32#8) -> i32 => p.cells[k].x
 ```
 
 ```ents same-wasm
 type Cell = (x: i32, live: bool)
 type Pool = (n: u32, cells: [8]Cell)
 
-export func x-of(p: *Pool, k: u32#8) -> i32 => (((p as u32) + 4) as *[8]Cell)[k].x
+export func x_of(p: *Pool, k: u32#8) -> i32 => (((p as u32) + 4) as *[8]Cell)[k].x
 ```
 
 The array's place decides, not its type:
@@ -11976,7 +11962,7 @@ data bytes = mut [0:u8; 8]
 data words = mut [1:u32, 2, 3, 4]
 
 func stamp(upper: bool) { memcpy(bytes, if upper { "ABCD" } else { "abcd" }, 4) }
-func copy-from(s: []u8, n: u32) { memcpy(bytes, s.ptr, n) }   // a length known at run time
+func copy_from(s: []u8, n: u32) { memcpy(bytes, s.ptr, n) }   // a length known at run time
 
 test "memcpy, memset and memzero" {
   stamp(true)
@@ -11984,7 +11970,7 @@ test "memcpy, memset and memzero" {
   memset(bytes, 7, 2)                   // two bytes
   assert bytes[1] == 7
   assert bytes[2] == 67
-  copy-from("hello", 5)
+  copy_from("hello", 5)
   assert bytes[4] == 111
   memcpy(bytes, bytes[2..8].ptr, 6)     // overlapping: the bytes move down by two
   assert bytes[0] == 108
@@ -12034,7 +12020,7 @@ memcpy length 20 exceeds buffer size 4 bytes
 ```ents
 type Pt = (x: i32, y: i32)
 
-def pt-size = sizeof(Pt)
+def pt_size = sizeof(Pt)
 data buf = mut [0:u8; sizeof(Pt) * 4]       // room for four
 global top: u32 = 0
 
@@ -12053,7 +12039,7 @@ test "sizes" {
   assert sizeof([]u8) == 8
   assert sizeof((a: u8, b: u32)) == 5
   assert sizeof([3]u16) == 6
-  assert pt-size == 8
+  assert pt_size == 8
   assert buf.len == 32
   let wide: u64 = sizeof(Pt)                // a u32 widens
   assert wide == 8
