@@ -2,11 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="app-update" content="manual">
 <title>Lantern</title>
 <style>
-  html, body { margin: 0; height: 100%; background: #07080f; }
-  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  html, body { margin: 0; height: 100%; background: #07080f; overscroll-behavior: none; touch-action: pan-x pan-y; }
+  /* The background fills the whole screen (viewport-fit=cover); the game stays inside the safe
+     area, clear of a notch, rounded corners and the home indicator. */
+  body { box-sizing: border-box; height: 100dvh; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 </style>
 </head>
 <body>
@@ -16,6 +20,14 @@
   // ?game=starter runs the template instead of Lantern.
   const name = new URLSearchParams(location.search).get('game') === 'starter' ? 'starter' : 'lantern'
   start({ canvas: document.getElementById('game'), wasm: `${name}.wasm` })
+  // Served by revision (https://revision.studio): its service worker keeps the game on the device,
+  // and a new version is taken when the page is hidden, never in the middle of a round.
+  if (window.appUpdate) {
+    navigator.serviceWorker?.register('/_revision/sw.js', { scope: '/examples/browser/' }).catch(() => {})
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && window.appUpdate.waiting) window.appUpdate.reload()
+    })
+  }
 </script>
 </body>
 </html>
