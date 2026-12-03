@@ -4653,7 +4653,7 @@ test "a let without a value starts at zero and is never reset" {
 
 `counts` shows the rule; it is no way to write a loop. A value carried from one pass to the next is declared before the loop (`let seen: u32 = 0` above the `for`), where a reader sees that it lives across passes.
 
-A `let` declares a variable of its function, seen from the `let` to the function's end, also after the block it is in has ended. The branch of an `if let` or an `elif let` is the one exception ([`if let` Bindings](#if-let-bindings)): a `let` anywhere in it, also in an `if`, a loop or a `match` nested there, is seen up to the end of that branch only, and within the branch the function's rule holds (in `if let v = xs[i] { if c { let w = v }  return w }`, `w` is read after the inner `if`). A `let` in another branch of the same `if`, a plain `elif` or the `else`, and one in a branch whose value is used (`let r = if c { let y = ... }`), is a variable of the function like any other, seen after the `if`. So no two blocks of a function can each declare a variable of one name, whether two branches, two match arms or the bodies of two loops one after the other: the second `let t` is `'t' is already declared in this scope`. A `let` in a loop's body is seen after the loop too. Declare the variable once before the blocks, give it the `if` as its value, `let t: u32 = if c { 1 } else { 2 }`, or give the two variables different names. A `let` in a branch that did not run has set nothing: after the branch the variable holds what it held, zero if nothing has set it yet, and in a loop what an earlier pass left (with `if i == 0 { let seen: u32 = 7 }` in a loop body, `seen` is 7 on every later pass). A variable of a type that has no default, one that holds a plain host reference ([2.13](#213-host-references)), is seen in the block it is declared in alone: after a branch, a loop's body or a match arm, that block may not have run, and the variable would have no value. Its name is its own: it can't be the name of a parameter, a named result or another variable seen there, nor of a global, `def`, `data` block, function or import of the module (`'count' is already declared in this scope`), nor of a nested function of its function, declared before or after it (`'count' is already declared in 'f': a nested function's name is its own in the whole function that declares it`, [Nested Functions](#nested-functions)). The error ends with where the first declaration of the name is, as the line and column of the name there (the name a `let`, a parameter or a binding declares; the name after the keywords of a declaration of the module, the `k` of `def k`; an import's local name): `'t' is already declared in this scope (first declared at 3:9)`, also where that declaration is in a block that has ended, as in `pick` below. So do the errors of a loop variable, an `if let` or `elif let` binding and a match binding that take a name already seen ([5.2](#52-loops)), of a parameter or a named result with a def's name ([3.4](#34-functions)), and of a nested function, or a parameter, named result or variable of one, that takes a name already declared ([Nested Functions](#nested-functions)). A third declaration of the name, and every later one, is told the place of the first, not of the one refused before it. In an instance of a generic the place is in the generic's source; told in another module, as the error of an instance of an imported generic is told at the call that asked for it ([8.8](#88-generics-across-modules)), it names its file, `(first declared at lib.ents:3:7)`, or, where another module of the program has a file of that name, its path from the directory of the file the program is built from, `(first declared at x/lib.ents:3:7)`. A nested function reads and assigns the variables of the function around it that are seen where it is declared ([Nested Functions](#nested-functions)). The variables of a loop, an `if let` or `elif let` and a match arm are different: they are seen in their body only, and they may take a function's name, which they hide there ([5.2](#52-loops)).
+A `let` declares a variable of its function, seen from the `let` to the function's end, also after the block it is in has ended. The branch of an `if let` or an `elif let` is the one exception ([`if let` Bindings](#if-let-bindings)): a `let` anywhere in it, also in an `if`, a loop or a `match` nested there, is seen up to the end of that branch only, and within the branch the function's rule holds (in `if let v = xs[i] { if c { let w = v }  return w }`, `w` is read after the inner `if`). A `let` in another branch of the same `if`, a plain `elif` or the `else`, and one in a branch whose value is used (`let r = if c { let y = ... }`), is a variable of the function like any other, seen after the `if`. So no two blocks of a function can each declare a variable of one name, whether two branches, two match arms or the bodies of two loops one after the other: the second `let t` is `'t' is already declared in this scope`. A `let` in a loop's body is seen after the loop too. Declare the variable once before the blocks, give it the `if` as its value, `let t: u32 = if c { 1 } else { 2 }`, or give the two variables different names. A `let` in a branch that did not run has set nothing: after the branch the variable holds what it held, zero if nothing has set it yet, and in a loop what an earlier pass left (with `if i == 0 { let seen: u32 = 7 }` in a loop body, `seen` is 7 on every later pass). A variable of a type that has no default, one that holds a plain host reference ([2.13](#213-host-references)), is seen in the block it is declared in alone: after a branch, a loop's body or a match arm, that block may not have run, and the variable would have no value. Its name is its own: it can't be the name of a parameter, a named result or another variable seen there, nor of a global, `def`, `data` block, function or import of the module (`'count' is already declared in this scope`), nor of a nested function of its function, declared before or after it (`'count' is already declared in 'f': a nested function's name is its own in the whole function that declares it`, [Nested Functions](#nested-functions)). The error ends with where the first declaration of the name is, as the line and column of the name there (the name a `let`, a parameter or a binding declares; the name after the keywords of a declaration of the module, the `k` of `def k`; an import's local name): `'t' is already declared in this scope (first declared at 3:9)`, also where that declaration is in a block that has ended, as in `pick` below. So do the errors of a loop variable, an `if let` or `elif let` binding and a match binding that take a name already seen ([5.2](#52-loops)), of a parameter or a named result with a def's name ([3.4](#34-functions)), and of a nested function, or a parameter, named result or variable of one, that takes a name already declared ([Nested Functions](#nested-functions)). A third declaration of the name, and every later one, is told the place of the first, not of the one refused before it. In an instance of a generic the place is in the generic's source; told in another module, as the error of an instance of an imported generic is told at the call that asked for it ([8.8](#88-generics-across-modules)), it names its file, `(first declared at lib.ents:3:7)`, or, where another module of the program has a file of that name, its path from the directory of the file the program is built from, `(first declared at x/lib.ents:3:7)`. A nested function reads and assigns the variables of the function around it that are seen where the first nested function of its block is declared ([Nested Functions](#nested-functions)). The variables of a loop, an `if let` or `elif let` and a match arm are different: they are seen in their body only, and they may take a function's name, which they hide there ([5.2](#52-loops)).
 
 <!-- spec:begin compile -->
 
@@ -5439,29 +5439,44 @@ cannot break out of a nested function
 
 In a test the two generic messages say `not inside a test`, wherever in the test the function is.
 
-**Where it is seen.** From its declaration, itself included, to the end of the block it is declared in, with the blocks inside that block. So it calls itself, and the nested functions declared before it, but not one declared after it: two nested functions do not call each other (declare those at module level, with what they share passed to them). After its block its name is not seen. A `let` is different: it is seen to the end of its function ([3.3](#33-variables)), since it is a variable, which holds a value after its block. But a nested function's name is its own in the whole function that declares it, as a `let`'s is: no variable of that function and no other nested function of it, declared before or after it, in its block or another, has that name.
+**Where it is seen.** The nested functions declared directly in one block are seen together: each from the declaration of the first of them to the end of the block, with the blocks inside that block. So each calls itself and every other nested function of its block, declared before or after it, as the functions of the module call each other in any order: two of them can be mutually recursive. The statements between them call any of them too. Code before the first of them sees none of them: a call there could run before the variables they use are declared (below). After its block its name is not seen. A nested function in a block inside that block is of another block: it sees those of the outer block, and they do not see it. A `let` is different: it is seen to the end of its function ([3.3](#33-variables)), since it is a variable, which holds a value after its block. But a nested function's name is its own in the whole function that declares it, as a `let`'s is: no variable of that function and no other nested function of it, declared before or after it, in its block or another, has that name.
 
 <!-- spec:begin compile -->
 
 ```ents
+export func parity(n: u32) -> bool {
+  func even(k: u32) -> bool => if k == 0 { true } else { odd(k - 1) }
+  func odd(k: u32) -> bool => if k == 0 { false } else { even(k - 1) }
+  return even(n)
+}
+
+test "two nested functions call each other" {
+  assert parity(10)
+  assert !parity(7)
+}
+```
+
+```ents
 func f(n: u32) -> u32 {
-  let a = twice(n)                       // not seen yet
-  func twice(x: u32) -> u32 => x * 2
+  let a = twice(n)                       // not seen yet: before the first of the block
+  func inc(x: u32) -> u32 => x + 1
+  let b = twice(n)                       // seen: after the first of the block
+  func twice(x: u32) -> u32 => inc(x) * 2
   if n > 3 {
     func half(x: u32) -> u32 => x / 2
   }
-  return half(a)                         // its block has ended
+  return half(a + b)                     // its block has ended
 }
 ```
 
 ```errors
-'twice' is used before its declaration: a nested function is seen from its declaration to the end of its block
+'twice' is used before its declaration: the nested functions of a block are seen from the first of them to the end of the block
 'half' is seen only in the block it is declared in
 ```
 
 <!-- spec:end -->
 
-These two messages are given in place of `unknown identifier` where the function (or test) being checked, or one around it, declares a nested function of the name: the first where the use is before a declaration of the name whose block holds the use, the second otherwise.
+These two messages are given in place of `unknown identifier` where the function (or test) being checked, or one around it, declares a nested function of the name: the first where the use is in the block of a nested function of the name, before the first nested function of that block, the second otherwise.
 
 **Its name** is new where it is declared: not the name of a function, generic function, global, `def`, `data` block or import of the module, nor of a variable or nested function seen there (in a test, the functions, `def`s, `data` and imports the test declares count as the module's); and, in its own function, nothing else takes it, a loop variable included. Where the earlier of the two is a variable seen at the nested function, the message names what that is, as below; otherwise it is `a nested function's name is its own in the whole function that declares it`, said at the later of the two declarations. A builtin's name replaces the builtin where the function is seen, with the warning `'max' replaces the builtin max in the body of 'f'` ([10](#10-builtin-functions)).
 
@@ -5536,7 +5551,7 @@ func h() -> u32 {
 
 <!-- spec:end -->
 
-Its own parameters, named results and variables take no name of a variable it could use (below), nor of a nested function seen where it is declared, so in its body every name means one thing. They can have the name of a global, a function, an import or a `data` block of the module, which they hide there, as a module function's parameters can. As with a module function's, no parameter or named result of it has a def's name ([3.4](#34-functions)): a `def` of the module, or one its test declares before it, also for a function at the top of a test that uses the test's variables. A name the function around it declares after the nested function is not seen at the nested function, so its own variables may have that name.
+Its own parameters, named results and variables take no name of a variable it could use (below), nor of a nested function seen where it is declared, so in its body every name means one thing. They can have the name of a global, a function, an import or a `data` block of the module, which they hide there, as a module function's parameters can. As with a module function's, no parameter or named result of it has a def's name ([3.4](#34-functions)): a `def` of the module, or one its test declares before it, also for a function at the top of a test that uses the test's variables. A name the function around it declares after the first nested function of the block is not seen at the nested function, so its own variables may have that name; the names of the other nested functions of its block are seen there, so they may not.
 
 <!-- spec:begin compile -->
 
@@ -5578,7 +5593,7 @@ test "a def of the test" {
 
 (A result says `a result of a nested function cannot ...`.)
 
-**What it uses.** A nested function sees what the function around it sees where the nested function is declared: the names of the module, the parameters and named results, the `let`s declared before it (also in an earlier block, since a `let` is seen to the end of its function), and the variables of the loops, `if let`s and match arms around it. A variable declared after it is not seen in it, even where it is called after that variable. Globals, `def`s and `data` are the module's, and it uses them as any function does: they are not captured.
+**What it uses.** The nested functions of a block see what the function around them sees where the first of them is declared: the names of the module, the parameters and named results, the `let`s declared before it (also in an earlier block, since a `let` is seen to the end of its function), the variables of the loops, `if let`s and match arms around it, and the nested functions of the blocks around it and of their own block. A variable declared after the first of them, between them or after the last, is not seen in any of them, even where one is called after that variable: an earlier one could call it before the variable is declared. The message names the first nested function of the block. Globals, `def`s and `data` are the module's, and it uses them as any function does: they are not captured.
 
 <!-- spec:begin compile -->
 
@@ -5591,16 +5606,53 @@ func f() -> u32 {
 ```
 
 ```errors
-'late' is declared after 'early': a nested function uses only the variables declared before it
+'late' is declared after 'early': the nested functions of a block use only the variables declared before the first of them
+```
+
+```ents
+func g() -> u32 {
+  let a: u32 = 1
+  func one() -> u32 => a + two()
+  let b: u32 = 2                         // after one: no nested function of the block uses it
+  func two() -> u32 => b
+  return one()
+}
+```
+
+```errors
+'b' is declared after 'one': the nested functions of a block use only the variables declared before the first of them
+```
+
+<!-- spec:end -->
+
+So all the nested functions of a block are checked as if they stood where the first of them does: the narrowing of a variable by a comparison between them ([Ranged Integers](#ranged-integers)) does not reach the later ones, since an earlier one could call them before the comparison runs.
+
+<!-- spec:begin compile -->
+
+```ents
+data buf = [1:u32, 2, 3, 4]
+
+func at(i: u32) -> u32 {
+  func first() -> u32 => get()           // runs get before the guard below
+  if i >= 4 { return 0 }
+  func get() -> u32 => buf[i]            // i is not known to be below 4 here
+  return first()
+}
+```
+
+```errors
+runtime index on *[4]u32 requires 'if let' or '??'
 ```
 
 <!-- spec:end -->
 
 What it *captures*, and which of those it *writes*, is worked out where it is declared, from the names in its body (the bodies of the functions declared in it included):
 
-- it captures each variable seen at its declaration that its body names (as an operand, an argument, a receiver, a callee, the root of an assignment's target, a name in a `set` pattern, or the name of a shorthand argument `f(x:)`; a member after `.` and a label `(a: v)` name nothing);
+- it captures each variable it sees (above) that its body names (as an operand, an argument, a receiver, a callee, the root of an assignment's target, a name in a `set` pattern, or the name of a shorthand argument `f(x:)`; a member after `.` and a label `(a: v)` name nothing);
 - it writes those of them its body assigns: as a name in a `set` pattern, or as the root of a target that assigns its root. A target assigns its root where every step from the root is a field or a tuple element of a struct or tuple held by value, an index of a fixed array held by value, or the `ptr` or `len` of a slice: `x = v`, `x += v`, `p.x = v`, `b.arr[1] = v`, `a[1][0] = v` (for `a: [2][2]u32`), `s.len = n`. A step through memory (`.*`, a type view such as `.u32`, a range, an index of a slice, a many-pointer or what a pointer points to, a field of what a pointer points to) writes memory, and the target only reads the variable: `q.x = v` for `q: *mut Point`, `q.* = v`, `s[i] = v`;
-- and it captures and writes, besides, what each nested function seen at its declaration that its body calls, calls as a method or gives for a comptime function parameter captures and writes. In a generic's body, a comptime function parameter it calls or passes on counts as the function given for it ([8.6](#86-comptime-function-parameters)).
+- and it captures and writes, besides, what each nested function it sees that its body calls, calls as a method or gives for a comptime function parameter captures and writes. In a generic's body, a comptime function parameter it calls or passes on counts as the function given for it ([8.6](#86-comptime-function-parameters)).
+
+Since the nested functions of a block can call each other in any order, the last rule goes round: what one captures and writes is what its own body uses, with what every function it reaches through a chain of calls uses, itself included. Of the sets that hold all three rules, each function takes the least: it captures a variable only where some chain of calls from it reaches a body that names the variable. So two functions that call each other capture the same variables, and one of their block that calls neither captures none of theirs: a nested function never takes a variable that no call from it can use, and none takes what the whole block captures. (The compiler starts from what each body names and adds what each function calls captures, until nothing more is added.)
 
 So a variable named only in a nested function that it declares and never calls still counts for it (and that function gets the warning `'h' is never used`). A struct, a tuple, a fixed array, a slice or a wide integer is captured as a whole, its parts all, whatever part the body uses.
 
@@ -5620,6 +5672,64 @@ func tally(xs: []u32) -> u32 {
 
 test "a nested function calls an earlier one" {
   assert tally([1, 2, 3]) == 12
+}
+```
+
+```ents
+// How many steps bring n down to 0, halving it when even and taking 1 when odd
+export func steps(n: u32) -> (count: u32) {
+  func halve(k: u32) {                   // captures and writes count, by itself and through next
+    count += 1
+    next(k / 2)
+  }
+  func drop(k: u32) {
+    count += 1
+    next(k - 1)
+  }
+  func next(k: u32) {                    // names no variable: writes count through halve and drop
+    if k == 0 { return }
+    if k % 2 == 0 { halve(k) } else { drop(k) }
+  }
+  func tens(k: u32) -> u32 => k * 10     // calls none of them: captures nothing
+  next(n)
+  count = tens(count) / 10
+}
+
+test "nested functions that call each other" {
+  assert steps(6) == 4                   // 6, 3, 2, 1, 0
+  assert steps(0) == 0
+}
+```
+
+The module is the one with each of them written at module level, `halve`, `drop` and `next` taking `count` and giving it back, and `tens` taking nothing more:
+
+```ents same-wasm
+// How many steps bring n down to 0, halving it when even and taking 1 when odd
+export func steps(n: u32) -> (count: u32) {
+  count = next(n, count)
+  count = tens(count) / 10
+}
+
+func halve(k: u32, count: u32) -> (count: u32) {
+  count += 1
+  count = next(k / 2, count)
+}
+
+func drop(k: u32, count: u32) -> (count: u32) {
+  count += 1
+  count = next(k - 1, count)
+}
+
+func next(k: u32, count: u32) -> (count: u32) {
+  if k == 0 { return }
+  if k % 2 == 0 { count = halve(k, count) } else { count = drop(k, count) }
+}
+
+func tens(k: u32) -> u32 => k * 10
+
+test "nested functions that call each other" {
+  assert steps(6) == 4
+  assert steps(0) == 0
 }
 ```
 
@@ -12481,7 +12591,7 @@ A test can declare `def`, `data`, functions and imports, and these are the test'
 
 - A `def` or a `data` block declared in a test replaces a module name of the same name inside that test only, below its declaration. The rest of the module reads the name as if the test were not there.
 - A function declared in a test is called by its name in the test, below its declaration, and there it replaces a module function of that name. Module code, a generic's instances included, calls the module's function. The compiler gets this wrong in two ways (known bugs). In the test build a `data` block or a function declared in a test is what its name means in the whole test, above its declaration too, where the checker took the name for the module's: such a call calls the test's function, in the test's statements, its nested functions and the tests nested in it. A function of the test that captures nothing ([3.4](#34-functions)), declared above the test's function, is the exception: a call in it calls the module's function, as the checker said. Where a call calls the test's function and the wasm types of the two signatures differ (an `i64` for an `i32`, or another number of values), the test build mostly does not assemble: a type mismatch at the call, where its value is used, or at the end of the function the call is in. It assembles, and runs the test's function, where the call's value is dropped (a call as a statement) or is returned with values left under it (`return f(1, 2)` where the test's `f` takes one parameter). Where the wasm types are the same (`u32` and `i32`, `u8` and `i32`, `bool` and `i32`), it assembles, and the test runs the test's function in the module's place. It gives the test's function to the tests that come after it in the file: a call written in one of them calls the test's function, while module code they call still calls the module's. Each function keeps its own signature: the module's function of the name, and another test's, whatever their parameters and results. What is safe: give each function and `data` a test declares a name no module declaration has, and declare it at the top of the test.
-- A function declared at the top of a test that uses the test's variables (or calls a function that does) is a nested function of the test ([Nested Functions](#nested-functions)), in a test that holds no tests: it is seen in that test alone, from its declaration to its end, it takes no name of the module (`'helper' is already declared: a function that uses its test's variables cannot reuse the name of a function of the module`), nor of a function or import its group declares, but it may take the name of one another test declares, as a function of the test may, it is one of the names of the test as its other functions and imports are (no other function or import of the test can take its name, below), and none of the known bugs above concern it. One at the top of a group cannot use the group's variables ([12.3](#123-groups)). A function declared in a block of a test (a branch, a loop body) is a nested function of the test too. What a function at the top of a test is, is decided where it is declared: one that captures nothing is a function of the test, as above. A name the function declares itself (a parameter, a named result, a `let` of its body, a loop, `if let` or match binding around the use, or a parameter of a function nested in it) is its own there, and no use of a variable of the test of that name: `func double(x: u32) -> u32 => x * 2` after `let x` is a function of the test.
+- A function declared at the top of a test that uses the test's variables (or calls a function that does) is a nested function of the test ([Nested Functions](#nested-functions)), in a test that holds no tests: it is seen in that test alone, from its declaration to its end (not from the first such function of the test, as the nested functions of a block are: what each is, is decided where it is declared, below), it takes no name of the module (`'helper' is already declared: a function that uses its test's variables cannot reuse the name of a function of the module`), nor of a function or import its group declares, but it may take the name of one another test declares, as a function of the test may, it is one of the names of the test as its other functions and imports are (no other function or import of the test can take its name, below), and none of the known bugs above concern it. One at the top of a group cannot use the group's variables ([12.3](#123-groups)). A function declared in a block of a test (a branch, a loop body) is a nested function of the test too. What a function at the top of a test is, is decided where it is declared: one that captures nothing is a function of the test, as above. A name the function declares itself (a parameter, a named result, a `let` of its body, a loop, `if let` or match binding around the use, or a parameter of a function nested in it) is its own there, and no use of a variable of the test of that name: `func double(x: u32) -> u32 => x * 2` after `let x` is a function of the test.
 - A function declared in a test can be given for a comptime function parameter in that test ([8.6](#86-comptime-function-parameters)): a nested one as any nested function, one that captures nothing by the name its test gives it. So can a function the test imports from the host: the instance calls the import. Such an instance exists in the test build of the test's own file only: building the tests of a module that imports this one leaves it out, with the tests it serves and the instances given a function nested in it ([12.5](#125-running-tests)). A function the test imports from another source module is that module's function, as one the module imports is: its instance is the one that module code giving the function gets ([8.4](#84-instances)). Outside the test (in module code, a generic's instances and the other tests) a name given for a comptime function parameter is the module's function of that name, also after a test that declares or imports a function of the name: the known bugs above concern calls, not this. Where the module has no function of the name, the name is none there, as in a build without tests (`argument 1 of 'apply' must be the name of a function: k is a comptime function parameter`).
 - An import declared in a test is part of the test build only: a host function, a host global or a source file ([7.1](#71-imports)) that only tests use is no part of the compiled program, nor of a program that imports the module. A host global imported there gets the stand-in of [12.6](#126-the-test-host), so a test can take a plain host reference to pass to the code it tests. The compiler gets an import wrong as it does a function (known bugs): in the test build an import is what its name means in the whole test, above its declaration too, and it is given to the tests that come after it in the file. A function a test imports keeps its own signature, as the module's function of the name and another test's import of it keep theirs, so a call above the import, which the checker took for the module's function, calls the import where a call above a test's function calls that function (not in a function of the test that captures nothing, declared above the import, which calls the module's function), and the wasm types of the two signatures decide, as for a function, whether the test build assembles and runs the import in the module function's place.
 

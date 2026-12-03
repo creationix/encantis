@@ -326,12 +326,27 @@ export interface NestedFunc extends CaptureSets {
   hidden: Set<number>
   // The function or test whose body declares it
   parent: AST.FuncDecl | AST.TestDecl
+  // The first nested function of its block, where they are all declared
+  // and from which they are seen (N5): it uses the variables seen there.
+  // Itself at the top of a test (N36).
+  first: AST.FuncDecl
   // Where its name is written
   nameAt: number
   sym: Symbol & { kind: 'func' }
   // Refused the name of a variable, a global, a def or a data block seen
   // there (N7): the name stays theirs, so their uses say nothing more
   unbound?: true
+}
+
+// What a nested function's body uses by itself, before the functions it
+// calls are known in full (see Checker.captureUses): the variables it names
+// (with the offsets of the names) and assigns, and the capture sets of the
+// functions it calls or gives
+interface CaptureUses {
+  used: Map<number, CapturedVar>
+  named: Map<number, number[]>
+  written: Set<number>
+  called: CaptureSets[]
 }
 
 // A call of a nested function, or of an instance that threads captures:
@@ -371,6 +386,9 @@ interface OwnName {
   at: number
   func: AST.FuncDecl | null
   block: AST.Span
+  // For a nested function, where it is seen from: the first nested
+  // function of its block (N5)
+  from: number
 }
 
 interface VarInfo {
@@ -4220,7 +4238,7 @@ class CheckContext {
               const from = this.errors.length
               const nested = this.declareNested(item, true, sets)
               const own = this.ownNames(frame).get(item.ident) ?? []
-              if (!own.some((e) => e.func === item)) this.ownNames(frame).set(item.ident, [...own, { at: nested.nameAt, func: item, block: decl.span }])
+              if (!own.some((e) => e.func === item)) this.ownNames(frame).set(item.ident, [...own, { at: nested.nameAt, func: item, block: decl.span, from: item.span.start }])
               // It is one of the test's names all the same, $__test<n>.<name>
               // in the output as a function of the test is, unless its name
               // was refused, which leaves the name with what had it (N7).
@@ -12334,6 +12352,15 @@ class CheckContext {
   // there that its body names, and the captures of the nested functions and
   // comptime function parameters seen there that it calls or gives.
   private captureSets(decl: AST.FuncDecl): CaptureSets & { named: Map<number, number[]>; hidden: Set<number> } {
+    const uses = this.captureUses(decl)
+    return { ...this.orderCaptures(uses), named: uses.named }
+  }
+
+  // What a nested function's body uses by itself (see captureSets): the
+  // variables it names and assigns, and the capture sets of the functions
+  // it calls or gives, which may still grow where it is one of a block's
+  // nested functions (see declareGroup)
+  private captureUses(decl: AST.FuncDecl): CaptureUses {
     const names = namesInBody(decl.body)
     // A name the function declares itself, where that declaration is seen,
     // is not one of the scope around it (a function of a test whose
@@ -12367,13 +12394,21 @@ class CheckContext {
       const info = sym && this.varInfo.get(sym)
       if (info && (target === null || assignsItsRoot(target, info.v.type))) written.add(info.v.id)
     }
-    for (const sets of called) {
+    return { used, named, written, called }
+  }
+
+  // What a function captures and writes: what its body uses, and what the
+  // functions it calls or gives capture and write as they stand now. In
+  // order: the variables of its own functions, outer first and each in the
+  // order its text declares them, then those an instance's comptime function
+  // parameters bring, in the instance's order.
+  private orderCaptures(uses: CaptureUses): CaptureSets & { hidden: Set<number> } {
+    const used = new Map(uses.used)
+    const written = new Set(uses.written)
+    for (const sets of uses.called) {
       for (const v of sets.captures) if (!used.has(v.id)) used.set(v.id, v)
       for (const v of sets.writes) written.add(v.id)
     }
-    // In order: the variables of its own functions, outer first and each in
-    // the order its text declares them, then those an instance's comptime
-    // function parameters bring, in the instance's order
     const chain = new Set<FuncFrame>()
     for (let f = this.frame; f; f = f.parent) chain.add(f)
     const hiddenOrder = this.frame ? [...chain].at(-1)?.instance?.hidden.captures ?? [] : []
@@ -12387,13 +12422,80 @@ class CheckContext {
     const keyed = [...used.values()].map((v) => ({ v, k: key(v) }))
     keyed.sort((a, b) => a.k[0] - b.k[0] || a.k[1] - b.k[1])
     const captures = keyed.map(({ v }) => v)
-    return { captures, writes: captures.filter((v) => written.has(v.id)), named, hidden }
+    return { captures, writes: captures.filter((v) => written.has(v.id)), hidden }
+  }
+
+  // Declares the nested functions of a block where the first of them stands
+  // (N5): each is seen from there to the end of the block, so they call each
+  // other in any order. Each captures and writes what its body uses and what
+  // the functions it calls capture and write, through any chain of calls,
+  // itself included: the least sets that hold that, reached by growing them
+  // until none grows. All their bodies are checked there, with the variables
+  // and narrowings seen at the first of them; what the body of a later one is
+  // told is said where that one stands (toldLater).
+  private declareGroup(group: readonly AST.FuncDecl[]): void {
+    const fresh = !this.nestedFuncs.has(group[0])
+    // What a later one is told is kept for where it stands
+    const told = (i: number, step: () => void) => {
+      const errors = this.errors.length
+      const warnings = this.warnings.length
+      step()
+      if (i === 0) return
+      const kept = this.toldLater.get(group[i]) ?? { errors: [], warnings: [] }
+      kept.errors.push(...this.errors.splice(errors))
+      kept.warnings.push(...this.warnings.splice(warnings))
+      this.toldLater.set(group[i], kept)
+    }
+    const members: NestedFunc[] = []
+    for (const [i, decl] of group.entries()) told(i, () => members.push(this.declareNested(decl, false, { captures: [], writes: [], hidden: new Set() }, group[0])))
+    if (fresh) {
+      const uses = group.map((decl) => this.captureUses(decl))
+      for (let grew = true; grew; ) {
+        grew = false
+        for (const [i, nested] of members.entries()) {
+          const next = this.orderCaptures(uses[i])
+          if (next.captures.length !== nested.captures.length || next.writes.length !== nested.writes.length) grew = true
+          nested.captures = next.captures
+          nested.writes = next.writes
+          nested.hidden = next.hidden
+        }
+      }
+      for (const [i, nested] of members.entries()) told(i, () => this.checkCaptureRegisters(nested))
+    }
+    for (const [i, nested] of members.entries()) told(i, () => this.checkFuncBody(nested.decl, nested))
+  }
+
+  // What the body of a nested function after the first of its block was
+  // told, checked where the first stands (declareGroup), to be said where it
+  // stands, in the order of the source
+  private readonly toldLater = new Map<AST.FuncDecl, { errors: TypeError[]; warnings: TypeError[] }>()
+
+  // The nested functions declared directly in a block being checked, in
+  // order, by each of them (see inBlock)
+  private readonly groups = new WeakMap<AST.FuncDecl, readonly AST.FuncDecl[]>()
+
+  // Its wasm function takes its parameters and the registers of what it
+  // captures, and gives back its results and those of what it writes (N40)
+  private checkCaptureRegisters(nested: NestedFunc): void {
+    const { type, name, nameAt } = nested
+    const memo = new Map<ResolvedType, number>()
+    const count = (types: readonly ResolvedType[]) => types.reduce((a, t) => Math.min(a + (t === RECOVERY ? 0 : typeRegisters(t, memo)), Number.MAX_SAFE_INTEGER), 0)
+    const params = count(type.params.map((p) => p.type))
+    const results = count(type.returns.map((r) => r.type))
+    const taken = params + count(nested.captures.map((v) => v.type))
+    const given = results + count(nested.writes.map((v) => v.type))
+    if (params <= MAX_PARAM_REGISTERS && taken > MAX_PARAM_REGISTERS) {
+      this.error(nameAt, `the parameters are ${taken} registers with the variables '${name}' captures, more than the ${MAX_PARAM_REGISTERS} a wasm function takes — pass a large value by pointer`)
+    }
+    if (results <= MAX_RESULT_REGISTERS && given > MAX_RESULT_REGISTERS) {
+      this.error(nameAt, `the results are ${given} registers with the variables '${name}' writes, more than the ${MAX_RESULT_REGISTERS} a wasm function gives back — give a large value back through a pointer`)
+    }
   }
 
   // Declares a nested function in the scope being checked (N5 to N10, N13,
   // N40), once: met again (a block checked twice), it is the same function.
   // `testTop`: at the top of a test, where it uses the test's variables (N36)
-  private declareNested(decl: AST.FuncDecl, testTop = false, sets = this.captureSets(decl)): NestedFunc {
+  private declareNested(decl: AST.FuncDecl, testTop = false, sets: CaptureSets & { hidden: Set<number> } = this.captureSets(decl), first = decl): NestedFunc {
     const known = this.nestedFuncs.get(decl)
     if (known) {
       if (!known.unbound) this.currentScope.symbols.set(known.name, known.sym)
@@ -12430,7 +12532,7 @@ class CheckContext {
     const sym: Symbol & { kind: 'func' } = { kind: 'func', type, inline: decl.inline }
     const nested: NestedFunc = {
       decl, name, path: `${frame.path}.${name}`, shown: `${frame.shownPath}.${name}`, type,
-      captures: sets.captures, writes: sets.writes, hidden: sets.hidden, parent: frame.owner, nameAt, sym,
+      captures: sets.captures, writes: sets.writes, hidden: sets.hidden, parent: frame.owner, nameAt, sym, first,
     }
     sym.nested = nested
     sym.sets = nested
@@ -12439,20 +12541,7 @@ class CheckContext {
     siblings.push(decl)
     siblings.sort((a, b) => a.span.start - b.span.start)
     this.nestedOf.set(frame.owner, siblings)
-    // Its wasm function takes its parameters and the registers of what it
-    // captures, and gives back its results and those of what it writes (N40)
-    const memo = new Map<ResolvedType, number>()
-    const count = (types: readonly ResolvedType[]) => types.reduce((a, t) => Math.min(a + (t === RECOVERY ? 0 : typeRegisters(t, memo)), Number.MAX_SAFE_INTEGER), 0)
-    const params = count(type.params.map((p) => p.type))
-    const results = count(type.returns.map((r) => r.type))
-    const taken = params + count(sets.captures.map((v) => v.type))
-    const given = results + count(sets.writes.map((v) => v.type))
-    if (params <= MAX_PARAM_REGISTERS && taken > MAX_PARAM_REGISTERS) {
-      this.error(nameAt, `the parameters are ${taken} registers with the variables '${name}' captures, more than the ${MAX_PARAM_REGISTERS} a wasm function takes — pass a large value by pointer`)
-    }
-    if (results <= MAX_RESULT_REGISTERS && given > MAX_RESULT_REGISTERS) {
-      this.error(nameAt, `the results are ${given} registers with the variables '${name}' writes, more than the ${MAX_RESULT_REGISTERS} a wasm function gives back — give a large value back through a pointer`)
-    }
+    this.checkCaptureRegisters(nested)
     if (kind && existing?.kind !== 'func') {
       // The name stays what had it, which a later clash with the name, in
       // the function's own names, is told the place of (see ownFirst)
@@ -12488,15 +12577,27 @@ class CheckContext {
       this.error(decl.span.start, `a function declared in a function body needs a name: func name(x: T) -> R => ...`)
       return
     }
-    const nested = this.declareNested(decl)
-    this.checkFuncBody(decl, nested)
+    // The first nested function of its block declares them all (N5); a
+    // later one says where it stands what its body was told
+    const group = this.groups.get(decl) ?? [decl]
+    if (group[0] === decl) {
+      this.declareGroup(group)
+      return
+    }
+    const told = this.toldLater.get(decl)
+    this.toldLater.delete(decl)
+    for (const e of told?.errors ?? []) if (!this.errors.some((k) => k.offset === e.offset && k.message === e.message)) this.errors.push(e)
+    for (const w of told?.warnings ?? []) if (!this.warnings.some((k) => k.offset === w.offset && k.message === w.message)) this.warnings.push(w)
   }
 
   // Checks the statements of a block in a scope of its own where it
-  // declares a nested function, which is seen to the end of the block (N5).
-  // A `let` there still goes to the scope of its function (N10).
+  // declares nested functions, which are seen from the first of them to the
+  // end of the block (N5). A `let` there still goes to the scope of its
+  // function (N10).
   private inBlock<T>(stmts: readonly AST.Statement[], check: () => T): T {
     if (!stmts.some((st) => st.kind === 'FuncDecl' || st.kind === 'TypeFuncDecl')) return check()
+    const group = nestedGroup(stmts)
+    for (const decl of group) this.groups.set(decl, group)
     const outer = this.currentScope
     this.currentScope = { parent: outer, symbols: new Map(), bindings: true }
     try {
@@ -12551,16 +12652,16 @@ class CheckContext {
     for (let f = this.frame; f; f = f.parent) {
       const funcs = (this.ownNames(f).get(name) ?? []).filter((e) => e.func !== null)
       if (funcs.length === 0) continue
-      const before = funcs.some((e) => e.at > at && at >= e.block.start && at < e.block.end)
+      const before = funcs.some((e) => e.from > at && at >= e.block.start && at < e.block.end)
       return before
-        ? `'${name}' is used before its declaration: a nested function is seen from its declaration to the end of its block`
+        ? `'${name}' is used before its declaration: the nested functions of a block are seen from the first of them to the end of the block`
         : `'${name}' is seen only in the block it is declared in`
     }
     for (let child = this.frame, f = child?.parent ?? null; child && f; child = f, f = f.parent) {
-      const declared = child.nested?.decl.span.start
-      if (declared === undefined) continue
-      if ((this.ownNames(f).get(name) ?? []).some((e) => e.func === null && e.at > declared)) {
-        return `'${name}' is declared after '${child.nested?.name}': a nested function uses only the variables declared before it`
+      const first = child.nested?.first
+      if (first === undefined) continue
+      if ((this.ownNames(f).get(name) ?? []).some((e) => e.func === null && e.at > first.span.start)) {
+        return `'${name}' is declared after '${first.ident}': the nested functions of a block use only the variables declared before the first of them`
       }
     }
     return null
@@ -15033,10 +15134,10 @@ function ownNamesOf(
   signature: AST.FuncSignature | null, body: AST.FuncBody | readonly AST.TestItem[], span: AST.Span, nameAt: (decl: AST.FuncDecl) => number,
 ): Map<string, OwnName[]> {
   const names = new Map<string, OwnName[]>()
-  const add = (name: string, at: number, block: AST.Span, func: AST.FuncDecl | null = null) => {
+  const add = (name: string, at: number, block: AST.Span, func: AST.FuncDecl | null = null, from = at) => {
     const list = names.get(name)
-    if (list) list.push({ at, func, block })
-    else names.set(name, [{ at, func, block }])
+    if (list) list.push({ at, func, block, from })
+    else names.set(name, [{ at, func, block, from }])
   }
   for (const t of signature ? [signature.input, signature.output] : []) {
     if (t.kind === 'CompositeType') for (const f of t.fields) if (f.ident && !f.comptime) add(f.ident, f.span.start, span)
@@ -15076,7 +15177,11 @@ function ownNamesOf(
         return
       case 'Block': {
         const b = node as AST.Block
-        for (const st of b.stmts) walk(st, b.span)
+        const from = nestedGroup(b.stmts)[0]?.span.start
+        for (const st of b.stmts) {
+          if (st.kind === 'FuncDecl' && st.ident && from !== undefined && !isGenericDecl(st)) add(st.ident, nameAt(st), b.span, st, from)
+          else walk(st, b.span)
+        }
         return
       }
       case 'LetStmt':
@@ -15103,6 +15208,13 @@ function ownNamesOf(
     walk(body, (body as AST.FuncBody).kind === 'Block' ? (body as AST.FuncBody).span : span)
   }
   return names
+}
+
+// The nested functions a block declares, in order: those that are seen
+// from the first of them to the end of the block, and call each other in
+// any order (N5). One without a name, or generic, is refused and none.
+function nestedGroup(stmts: readonly AST.Statement[]): AST.FuncDecl[] {
+  return stmts.filter((st): st is AST.FuncDecl => st.kind === 'FuncDecl' && !!st.ident && !isGenericDecl(st))
 }
 
 // The kinds of statement, which a test's body holds among its declarations
