@@ -35,6 +35,7 @@ The plugin runs `encantis lsp`, the same language server as the [VS Code extensi
 ## Notes
 
 - **Terminal sessions only.** Claude Code doesn't start plugin language servers in cloud sessions.
+- **Not in the scratchpad.** Claude Code doesn't start language servers for files in its own scratchpad folder, so a `.ents` file there gets no diagnostics. That is no broken install: try the plugin on a file in a project folder.
 - **`Executable not found in $PATH: "encantis"`** in the `/plugin` Errors tab means the binary isn't on the `PATH` of the shell `claude` was started from.
 - **If the server keeps crashing,** check `encantis --version`: a release without `encantis lsp` prints its usage instead of serving.
 - **Updates.** Claude Code doesn't update third-party marketplaces on its own. Run `/plugin marketplace update encantis`, or turn on auto-update under `/plugin` > Marketplaces. The plugin has no version number, so each commit to it counts as an update.
