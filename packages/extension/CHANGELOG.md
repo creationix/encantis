@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+- Names have no hyphens: a name is letters, digits and `_`, and a `-` is always minus, so `n-1` is `n` minus 1 and `p.u32-1` is `p.u32 - 1`. Double-click and word moves stop at a `-`.
+- Enums: hover, Go to Definition, references, highlight and rename for enums, their variants and payload fields, and their colouring.
+- Nested functions: hover shows what one captures and writes, and Go to Definition, references, rename and the outline cover them.
+- Highlight marks a type name before `=` or `=>` as a read, and the targets of `set` as writes.
+- Format Document: optional types (`?[]u8`), a keyword after an index (`x[i] as u8`), a pointer type after brackets (`[]*u8`), `sizeof(T)`, an end-of-line comment's column, continued lines indented, and an assertion's prefix operator kept next to its operand.
+- Hover and other lookups ignore words in comments and strings, and call a `data` block `data`.
+
 ## 0.4.0
 
 - Rename a struct's field or a function's named result: where it is declared and wherever it is named (`p.x`, constructors, literals and patterns), a shorthand written out so its variable keeps its name. Refused where a value is given to another struct with the same fields, or where another file of the workspace would no longer check. Rename is no longer offered on the keyword a test's `data` starts with.
