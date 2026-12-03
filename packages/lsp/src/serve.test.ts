@@ -368,7 +368,7 @@ describe('a document with source imports', () => {
   })
 
   test('an export read from disk, and a global', async () => {
-    const lib = 'global unused: u32 = 0\nexport "limit" global max-items: u32 = 4\n'
+    const lib = 'global unused: u32 = 0\nexport "limit" global max_items: u32 = 4\n'
     const main = 'import "./lib" "limit" global limit: u32\nexport func f() -> u32 => limit\n'
     const files = new Map([[pathOf(libUri), lib]])
     const { at, handlers } = await open([[mainUri, main]], async (path) => files.get(path) ?? null)

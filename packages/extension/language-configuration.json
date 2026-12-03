@@ -3,8 +3,8 @@
     "lineComment": "//",
     "blockComment": ["/*", "*/"]
   },
-  // A name has hyphens: prime64-1, my-func (double-click and word moves)
-  "wordPattern": "[a-zA-Z_][a-zA-Z0-9_-]*",
+  // A name is letters, digits and _ (double-click and word moves)
+  "wordPattern": "[a-zA-Z_][a-zA-Z0-9_]*",
   "brackets": [
     ["{", "}"],
     ["[", "]"],

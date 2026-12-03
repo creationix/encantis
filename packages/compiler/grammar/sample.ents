@@ -20,12 +20,12 @@ import "math" "cos" func cos(x:f64):f64
 
 // Grouped function imports
 import "fs" (
-  "read-file" func read-file(path:str):*[u8]
-  "write-file" func write-file(path:str, content:*[u8]):void
+  "read-file" func read_file(path:str):*[u8]
+  "write-file" func write_file(path:str, content:*[u8]):void
 )
 
 // Global variable import
-import "config" "max-connections" global max-connections:u32
+import "config" "max-connections" global max_connections:u32
 
 // Memory import
 import "memory" "main-mem" memory 1
@@ -40,7 +40,7 @@ export "main" func ():i32 {
 }
 
 // Export function with inner-name
-export "answer" func get-answer():i32 {
+export "answer" func get_answer():i32 {
   return 42
 }
 

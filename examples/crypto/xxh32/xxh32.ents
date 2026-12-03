@@ -3,17 +3,17 @@
 
 export "mem" memory
 
-def prime32-1 = 2654435761:u32
-def prime32-2 = 2246822519:u32
-def prime32-3 = 3266489917:u32
-def prime32-4 = 668265263:u32
-def prime32-5 = 374761393:u32
+def prime32_1 = 2654435761:u32
+def prime32_2 = 2246822519:u32
+def prime32_3 = 3266489917:u32
+def prime32_4 = 668265263:u32
+def prime32_5 = 374761393:u32
 
 // Mixes one 32-bit lane of input into an accumulator
 func round32(acc:u32, lane:u32) -> (acc:u32) {
-  acc += lane * prime32-2
+  acc += lane * prime32_2
   acc <<<= 13
-  acc *= prime32-1
+  acc *= prime32_1
 }
 
 // The xxHash32 of input, with seed
@@ -22,10 +22,10 @@ export func xxh32(input:[]u8, seed:u32) -> (h32:u32) {
   let end = ptr + input.len
 
   if input.len >= 16 {
-    let v1 = seed + prime32-1 + prime32-2
-    let v2 = seed + prime32-2
+    let v1 = seed + prime32_1 + prime32_2
+    let v2 = seed + prime32_2
     let v3 = seed
-    let v4 = seed - prime32-1
+    let v4 = seed - prime32_1
 
     // Each 16-byte stripe gives each of the four accumulators one 32-bit
     // word; limit is the last place a whole stripe can start
@@ -41,30 +41,30 @@ export func xxh32(input:[]u8, seed:u32) -> (h32:u32) {
 
     h32 = (v1 <<< 1) + (v2 <<< 7) + (v3 <<< 12) + (v4 <<< 18)
   } else {
-    h32 = seed + prime32-5
+    h32 = seed + prime32_5
   }
 
   h32 += input.len
 
   // The 0 to 3 whole words left after the stripes
   while ptr + 4 <= end {
-    h32 += ptr.u32[0] * prime32-3
-    h32 = (h32 <<< 17) * prime32-4
+    h32 += ptr.u32[0] * prime32_3
+    h32 = (h32 <<< 17) * prime32_4
     ptr += 4
   }
 
   // The 0 to 3 bytes left after them
   while ptr < end {
-    h32 += ptr[0] * prime32-5
-    h32 = (h32 <<< 11) * prime32-1
+    h32 += ptr[0] * prime32_5
+    h32 = (h32 <<< 11) * prime32_1
     ptr += 1
   }
 
   // Avalanche: every input bit reaches every output bit
   h32 ^= h32 >> 15
-  h32 *= prime32-2
+  h32 *= prime32_2
   h32 ^= h32 >> 13
-  h32 *= prime32-3
+  h32 *= prime32_3
   h32 ^= h32 >> 16
 }
 

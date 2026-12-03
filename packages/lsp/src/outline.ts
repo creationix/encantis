@@ -161,7 +161,7 @@ function quotedText(written: string): string {
 // yet, see recoverParse), read from the words it starts with, so that the
 // outline keeps it while it is written. A test is named as one that parses
 // is, its name written as a string is.
-const HEAD = /^(export\s+(?:"[^"\n]*"\s+)?)?(?:inline\s+)?(func|type|enum|data|def|global|test|import|memory)\b\s*(?:"((?:[^"\\\n]|\\.)*)"|([A-Za-z_][A-Za-z0-9_-]*))?/;
+const HEAD = /^(export\s+(?:"[^"\n]*"\s+)?)?(?:inline\s+)?(func|type|enum|data|def|global|test|import|memory)\b\s*(?:"((?:[^"\\\n]|\\.)*)"|([A-Za-z_][A-Za-z0-9_]*))?/;
 
 const HEAD_KIND: Record<string, SymbolKind> = {
   func: SymbolKind.Function,

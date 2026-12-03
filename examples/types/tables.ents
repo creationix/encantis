@@ -30,12 +30,12 @@ func total(xs:[]i32) -> i32 {
 export func cell(i:u32#2, j:u32#3) -> i32 => grid[i][j]
 
 // A row index only known at run time is resolved where it is taken.
-export func row-sum(i:u32) -> i32 => if let r = grid[i] { sum(r) } else { -1 }
+export func row_sum(i:u32) -> i32 => if let r = grid[i] { sum(r) } else { -1 }
 
 // A slice's rows are checked against its length. ?? and if let resolve the
 // index they are given: in rows[i][j] ?? 0 the row index would be unchecked,
 // so that is an error, and the row is resolved first.
-export func slice-cell(i:u32, j:u32#2) -> i32 => if let r = rows[i] { r[j] } else { -1 }
+export func slice_cell(i:u32, j:u32#2) -> i32 => if let r = rows[i] { r[j] } else { -1 }
 
 test "a cell is read through its row pointer" {
   assert cell(0, 0) == 7
@@ -67,16 +67,16 @@ test "len, wid and sizeof" {
 }
 
 test "a row index checked at run time" {
-  assert row-sum(0) == 10
-  assert row-sum(1) == 12
-  assert row-sum(2) == -1
+  assert row_sum(0) == 10
+  assert row_sum(1) == 12
+  assert row_sum(2) == -1
 }
 
 test "a slice of rows" {
   assert rows.len == 3
-  assert slice-cell(0, 1) == 1
-  assert slice-cell(2, 0) == 5
-  assert slice-cell(3, 0) == -1
+  assert slice_cell(0, 1) == 1
+  assert slice_cell(2, 0) == 5
+  assert slice_cell(3, 0) == -1
 }
 
 test "a many-pointer to rows" {

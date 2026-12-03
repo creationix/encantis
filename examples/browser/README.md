@@ -89,7 +89,7 @@ Nothing in Lantern allocates after it starts: it has no heap. Each kind of thing
 | `cmds.list` | 1024 | Commands past the last are dropped; the frame still ends. |
 | `scratch` (per-frame text) | 256 bytes | Text that doesn't fit is left out. |
 
-The pools are arrays inside structs, indexed where they lie: `world.wisps[i]` with `i` from `for i in max-wisps` is proven in range and is one address computation, and `&cmds.list[cmds.count]` is the next free command or none when the list is full ([reference: Fixed Arrays in Place](../../docs/encantis.md#fixed-arrays-in-place)).
+The pools are arrays inside structs, indexed where they lie: `world.wisps[i]` with `i` from `for i in max_wisps` is proven in range and is one address computation, and `&cmds.list[cmds.count]` is the next free command or none when the list is full ([reference: Fixed Arrays in Place](../../docs/encantis.md#fixed-arrays-in-place)).
 
 The levels are not loaded or parsed: they are `data`, laid out when the module is compiled. Each is a start position and a table of 14 rows written as strings, `rows: *[14][24]u8`, read as `m.rows[y][x] == '#'`. A row is a pointer to its bytes ([reference: Nesting](../../docs/encantis.md#nesting)), so a row written in several levels, like a wall, is stored once, and a row that isn't 24 bytes is a compile error.
 
@@ -101,7 +101,7 @@ What makes storage that lasts, and nothing else does:
 
 Everything else, `let` variables and struct values included, is held in registers.
 
-Starting over is `init(seed)`: it zeroes the world in one `memory.fill` (`world-bytes[..] = 0`) and keeps the best score, and `game.test.ts` checks that a restarted game plays frame for frame as a new one does.
+Starting over is `init(seed)`: it zeroes the world in one `memory.fill` (`world_bytes[..] = 0`) and keeps the best score, and `game.test.ts` checks that a restarted game plays frame for frame as a new one does.
 
 ## Start your own
 

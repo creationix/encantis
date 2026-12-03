@@ -271,15 +271,11 @@ export function formatEncantis(source: string): string {
     while (previous !== undefined && previous >= 0) {
       const ch = source[previous]
       if ('{)}]"\'`'.includes(ch) || (ch === '*' && previousCodeAt.has(previous))) return !afterAssert
-      if ('.=+*/%<>!~&|^,:#'.includes(ch) || (ch === '?' && source[previous - 1] === '?')) return afterAssert
-      if (!/[a-zA-Z0-9_-]/.test(ch)) return undefined
+      if ('.=+-*/%<>!~&|^,:#'.includes(ch) || (ch === '?' && source[previous - 1] === '?')) return afterAssert
+      if (!/[a-zA-Z0-9_]/.test(ch)) return undefined
       let start = previous
-      while (start > 0 && /[a-zA-Z0-9_-]/.test(source[start - 1])) start--
-      const run = source.slice(start, previous + 1)
-      // A leading minus is a prefix, not part of a name. A trailing
-      // minus after a numeral still awaits its right-hand operand.
-      const word = run.replace(/^-+/, '')
-      if (word !== run) return !word || /^\d.*-$/.test(word) ? afterAssert : !afterAssert
+      while (start > 0 && /[a-zA-Z0-9_]/.test(source[start - 1])) start--
+      const word = source.slice(start, previous + 1)
       if (word === 'assert') {
         // Adjacent `assert`s alternate between a keyword and its operand,
         // starting with the role the first one takes in this context.
@@ -292,11 +288,11 @@ export function formatEncantis(source: string): string {
         // itself can introduce a declaration in a test.
         const prefix = previousCodeAt.get(start)
         if (prefix !== undefined && source.slice(prefix - 5, prefix + 1) === 'sizeof'
-          && !/[a-zA-Z0-9_-]/.test(source[prefix - 6] ?? '')) return !afterAssert
+          && !/[a-zA-Z0-9_]/.test(source[prefix - 6] ?? '')) return !afterAssert
         return undefined
       }
       if (word === 'break' || word === 'continue' || word === 'true' || word === 'false') return !afterAssert
-      if (KEYWORDS.has(word) || word === 'defer' || /^\d.*-$/.test(word)) return afterAssert
+      if (KEYWORDS.has(word) || word === 'defer') return afterAssert
       if (/^[a-zA-Z0-9_]/.test(word)) return !afterAssert
       return undefined
     }
@@ -455,13 +451,13 @@ export function formatEncantis(source: string): string {
 
       if (/[a-zA-Z_]/.test(line[j])) {
         const start = j
-        while (j < line.length && /[a-zA-Z0-9_-]/.test(line[j])) j++
+        while (j < line.length && /[a-zA-Z0-9_]/.test(line[j])) j++
         // A ranged type is one word: u32#16, u32#n, and u32# before the
         // parenthesis of u32#(n + 1).
         if (line[j] === '#' && /^u(8|16|32|64|128|256|512)$/.test(line.slice(start, j)) && /[0-9a-z(]/.test(line[j + 1] ?? '')) {
           j++
           if (/[0-9]/.test(line[j])) while (j < line.length && /[0-9]/.test(line[j])) j++
-          else if (line[j] !== '(') while (j < line.length && /[a-zA-Z0-9_-]/.test(line[j])) j++
+          else if (line[j] !== '(') while (j < line.length && /[a-zA-Z0-9_]/.test(line[j])) j++
         }
         const text = line.slice(start, j)
         tokens.push({ kind: 'word', text, assertPosition: text === 'assert' ? lineStart + start : undefined })

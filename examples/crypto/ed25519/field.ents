@@ -2,31 +2,31 @@
 //
 // An element is five limbs of 51 bits, least significant first:
 // f = f.0 + f.1 * 2^51 + f.2 * 2^102 + f.3 * 2^153 + f.4 * 2^204.
-// A sum or a product may leave limbs above 51 bits: fe-carry brings them
-// back, and fe-reduce gives the one representation below p.
+// A sum or a product may leave limbs above 51 bits: fe_carry brings them
+// back, and fe_reduce gives the one representation below p.
 
 type Fe = (u64, u64, u64, u64, u64)
 
 def mask51 = 0x7FFFFFFFFFFFF:u64 // 2^51 - 1
 
-// The limbs of 2p, which fe-sub adds so that no limb goes below zero
-def two-p0 = 0xFFFFFFFFFFFDA:u64 // 2 * (2^51 - 19)
-def two-p = 0xFFFFFFFFFFFFE:u64 // 2 * (2^51 - 1)
+// The limbs of 2p, which fe_sub adds so that no limb goes below zero
+def two_p0 = 0xFFFFFFFFFFFDA:u64 // 2 * (2^51 - 19)
+def two_p = 0xFFFFFFFFFFFFE:u64 // 2 * (2^51 - 1)
 
-func fe-zero() -> Fe => (0, 0, 0, 0, 0)
-func fe-one() -> Fe => (1, 0, 0, 0, 0)
+func fe_zero() -> Fe => (0, 0, 0, 0, 0)
+func fe_one() -> Fe => (1, 0, 0, 0, 0)
 
 // === Addition and subtraction: limb by limb, with no carry ===
 
-export func fe-add(f:Fe, g:Fe) -> Fe => (f.0 + g.0, f.1 + g.1, f.2 + g.2, f.3 + g.3, f.4 + g.4)
+export func fe_add(f:Fe, g:Fe) -> Fe => (f.0 + g.0, f.1 + g.1, f.2 + g.2, f.3 + g.3, f.4 + g.4)
 
 // f + 2p - g
-export func fe-sub(f:Fe, g:Fe) -> Fe => (
-  f.0 + two-p0 - g.0,
-  f.1 + two-p - g.1,
-  f.2 + two-p - g.2,
-  f.3 + two-p - g.3,
-  f.4 + two-p - g.4
+export func fe_sub(f:Fe, g:Fe) -> Fe => (
+  f.0 + two_p0 - g.0,
+  f.1 + two_p - g.1,
+  f.2 + two_p - g.2,
+  f.3 + two_p - g.3,
+  f.4 + two_p - g.4
 )
 
 // === Carrying ===
@@ -34,7 +34,7 @@ export func fe-sub(f:Fe, g:Fe) -> Fe => (
 // Each limb keeps its low 51 bits and passes the rest up. What passes out of
 // the top limb, at 2^255, comes back in at the bottom times 19, since 2^255
 // is 19 mod p.
-export func fe-carry(h:Fe) -> Fe {
+export func fe_carry(h:Fe) -> Fe {
   let (h0, h1, h2, h3, h4) = h
   h1 += h0 >> 51
   h0 &= mask51
@@ -57,20 +57,20 @@ export func fe-carry(h:Fe) -> Fe {
 // product of limbs i and j with i + j >= 5 lies at 2^255 and above, so it
 // comes back at limb i + j - 5 times 19: g's limbs are multiplied by 19 for
 // those.
-export func fe-mul(f:Fe, g:Fe) -> Fe {
+export func fe_mul(f:Fe, g:Fe) -> Fe {
   let (f0, f1, f2, f3, f4) = f
   let (g0, g1, g2, g3, g4) = g
-  let g1-19 = g1 * 19
-  let g2-19 = g2 * 19
-  let g3-19 = g3 * 19
-  let g4-19 = g4 * 19
-  let t0 = f0:u128 * g0 + f1:u128 * g4-19 + f2:u128 * g3-19 + f3:u128 * g2-19 + f4:u128 * g1-19
-  let t1 = f0:u128 * g1 + f1:u128 * g0 + f2:u128 * g4-19 + f3:u128 * g3-19 + f4:u128 * g2-19
-  let t2 = f0:u128 * g2 + f1:u128 * g1 + f2:u128 * g0 + f3:u128 * g4-19 + f4:u128 * g3-19
-  let t3 = f0:u128 * g3 + f1:u128 * g2 + f2:u128 * g1 + f3:u128 * g0 + f4:u128 * g4-19
+  let g1_19 = g1 * 19
+  let g2_19 = g2 * 19
+  let g3_19 = g3 * 19
+  let g4_19 = g4 * 19
+  let t0 = f0:u128 * g0 + f1:u128 * g4_19 + f2:u128 * g3_19 + f3:u128 * g2_19 + f4:u128 * g1_19
+  let t1 = f0:u128 * g1 + f1:u128 * g0 + f2:u128 * g4_19 + f3:u128 * g3_19 + f4:u128 * g2_19
+  let t2 = f0:u128 * g2 + f1:u128 * g1 + f2:u128 * g0 + f3:u128 * g4_19 + f4:u128 * g3_19
+  let t3 = f0:u128 * g3 + f1:u128 * g2 + f2:u128 * g1 + f3:u128 * g0 + f4:u128 * g4_19
   let t4 = f0:u128 * g4 + f1:u128 * g3 + f2:u128 * g2 + f3:u128 * g1 + f4:u128 * g0
 
-  // Carry as fe-carry does, each carry a u64
+  // Carry as fe_carry does, each carry a u64
   t1 += (t0 >> 51) as u64
   t2 += (t1 >> 51) as u64
   t3 += (t2 >> 51) as u64
@@ -86,16 +86,16 @@ export func fe-mul(f:Fe, g:Fe) -> Fe {
 }
 
 // f * f
-export func fe-sq(f:Fe) -> Fe => fe-mul(f, f)
+export func fe_sq(f:Fe) -> Fe => fe_mul(f, f)
 
-export func fe-mul-small(f:Fe, s:u64) -> Fe => fe-carry((f.0 * s, f.1 * s, f.2 * s, f.3 * s, f.4 * s))
+export func fe_mul_small(f:Fe, s:u64) -> Fe => fe_carry((f.0 * s, f.1 * s, f.2 * s, f.3 * s, f.4 * s))
 
 // === Reduction and equality ===
 
 // The representation of f below p: carried twice, and then less p where it
 // is p or more, chosen with a mask rather than a branch
-export func fe-reduce(f:Fe) -> Fe {
-  let h = fe-carry(fe-carry(f))
+export func fe_reduce(f:Fe) -> Fe {
+  let h = fe_carry(fe_carry(f))
 
   // t = h - p, the borrow of each limb taken from the next
   let t0 = h.0 - (mask51 - 18)
@@ -115,55 +115,55 @@ export func fe-reduce(f:Fe) -> Fe {
   )
 }
 
-export func fe-eq(f:Fe, g:Fe) -> bool {
-  let a = fe-reduce(f)
-  let b = fe-reduce(g)
+export func fe_eq(f:Fe, g:Fe) -> bool {
+  let a = fe_reduce(f)
+  let b = fe_reduce(g)
   return a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3 && a.4 == b.4
 }
 
 // === Powers ===
 
 // f squared n times: f^(2^n)
-func fe-sq-n(f:Fe, n:u32) -> Fe {
+func fe_sq_n(f:Fe, n:u32) -> Fe {
   for i in n {
-    f = fe-sq(f)
+    f = fe_sq(f)
   }
   return f
 }
 
 // z^(2^250 - 1), and z^11 on the way: the start that the inverse and the
 // square root share
-func fe-pow250m1(z:Fe) -> (Fe, Fe) {
-  let z2 = fe-sq(z)
-  let z9 = fe-mul(fe-sq(fe-sq(z2)), z)
-  let z11 = fe-mul(z9, z2)
-  let z-5-0 = fe-mul(fe-sq(z11), z9) // z^(2^5 - 1)
-  let z-10-0 = fe-mul(fe-sq-n(z-5-0, 5), z-5-0)
-  let z-20-0 = fe-mul(fe-sq-n(z-10-0, 10), z-10-0)
-  let z-40-0 = fe-mul(fe-sq-n(z-20-0, 20), z-20-0)
-  let z-50-0 = fe-mul(fe-sq-n(z-40-0, 10), z-10-0)
-  let z-100-0 = fe-mul(fe-sq-n(z-50-0, 50), z-50-0)
-  let z-200-0 = fe-mul(fe-sq-n(z-100-0, 100), z-100-0)
-  let z-250-0 = fe-mul(fe-sq-n(z-200-0, 50), z-50-0) // z^(2^250 - 1)
-  return (z-250-0, z11)
+func fe_pow250m1(z:Fe) -> (Fe, Fe) {
+  let z2 = fe_sq(z)
+  let z9 = fe_mul(fe_sq(fe_sq(z2)), z)
+  let z11 = fe_mul(z9, z2)
+  let z_5_0 = fe_mul(fe_sq(z11), z9) // z^(2^5 - 1)
+  let z_10_0 = fe_mul(fe_sq_n(z_5_0, 5), z_5_0)
+  let z_20_0 = fe_mul(fe_sq_n(z_10_0, 10), z_10_0)
+  let z_40_0 = fe_mul(fe_sq_n(z_20_0, 20), z_20_0)
+  let z_50_0 = fe_mul(fe_sq_n(z_40_0, 10), z_10_0)
+  let z_100_0 = fe_mul(fe_sq_n(z_50_0, 50), z_50_0)
+  let z_200_0 = fe_mul(fe_sq_n(z_100_0, 100), z_100_0)
+  let z_250_0 = fe_mul(fe_sq_n(z_200_0, 50), z_50_0) // z^(2^250 - 1)
+  return (z_250_0, z11)
 }
 
 // 1/z, as z^(p - 2) by Fermat's little theorem: p - 2 = 2^255 - 21
-export func fe-inv(z:Fe) -> Fe {
-  let (t, z11) = fe-pow250m1(z)
-  return fe-mul(fe-sq-n(t, 5), z11)
+export func fe_inv(z:Fe) -> Fe {
+  let (t, z11) = fe_pow250m1(z)
+  return fe_mul(fe_sq_n(t, 5), z11)
 }
 
 // z^((p + 3) / 8) = z^(2^252 - 2), the candidate square root of z
-export func fe-pow252m2(z:Fe) -> Fe {
-  let t = fe-pow250m1(z).0
-  return fe-sq(fe-mul(fe-sq(t), z)) // (z^(2^251 - 1))^2
+export func fe_pow252m2(z:Fe) -> Fe {
+  let t = fe_pow250m1(z).0
+  return fe_sq(fe_mul(fe_sq(t), z)) // (z^(2^251 - 1))^2
 }
 
 // === Constants ===
 
 // d = -121665/121666 mod p, of the curve
-export func fe-d() -> Fe => (
+export func fe_d() -> Fe => (
   0x34DCA135978A3,
   0x1A8283B156EBD,
   0x5E7A26001C029,
@@ -172,10 +172,10 @@ export func fe-d() -> Fe => (
 )
 
 // 2d
-export func fe-2d() -> Fe => fe-carry(fe-add(fe-d(), fe-d()))
+export func fe_2d() -> Fe => fe_carry(fe_add(fe_d(), fe_d()))
 
 // sqrt(-1) mod p = 2^((p - 1) / 4) mod p
-export func fe-sqrtm1() -> Fe => (
+export func fe_sqrtm1() -> Fe => (
   0x61B274A0EA0B0,
   0xD5A5FC8F189D,
   0x7EF5E9CBD0C60,
@@ -190,7 +190,7 @@ test "field arithmetic" {
   def p0 = 0x7FFFFFFFFFFED // 2^51 - 19
 
   test "1 + 1 is 2" {
-    let c = fe-carry(fe-add(fe-one(), fe-one()))
+    let c = fe_carry(fe_add(fe_one(), fe_one()))
     assert c.0 == 2
     assert c.1 == 0
   }
@@ -198,105 +198,105 @@ test "field arithmetic" {
   test "a - a is zero" {
     let a:Fe = (100, 200, 300, 400, 500)
     // a - a is 2p before it is reduced
-    assert fe-eq(fe-sub(a, a), fe-zero())
+    assert fe_eq(fe_sub(a, a), fe_zero())
   }
 
   test "42 times 1 is 42" {
-    let result = fe-mul((42, 0, 0, 0, 0), fe-one())
+    let result = fe_mul((42, 0, 0, 0, 0), fe_one())
     assert result.0 == 42
   }
 
   test "a times 0 is 0" {
     let a:Fe = (12345, 67890, 0, 0, 0)
-    assert fe-eq(fe-mul(a, fe-zero()), fe-zero())
+    assert fe_eq(fe_mul(a, fe_zero()), fe_zero())
   }
 
   test "a times b is b times a" {
     let a:Fe = (7, 0, 0, 0, 0)
     let b:Fe = (13, 0, 0, 0, 0)
-    assert fe-eq(fe-mul(a, b), fe-mul(b, a))
+    assert fe_eq(fe_mul(a, b), fe_mul(b, a))
   }
 
   test "mul carries across limbs" {
     // 2^50 * 2^50 = 2^100, limb 1 at bit 49
-    let r = fe-mul((1 << 50, 0, 0, 0, 0), (1 << 50, 0, 0, 0, 0))
+    let r = fe_mul((1 << 50, 0, 0, 0, 0), (1 << 50, 0, 0, 0, 0))
     assert r.0 == 0 && r.1 == 1 << 49 && r.2 == 0
     // 2^204 * 2^51 = 2^255, which is 19
-    let w = fe-mul((0, 0, 0, 0, 1), (0, 1, 0, 0, 0))
+    let w = fe_mul((0, 0, 0, 0, 1), (0, 1, 0, 0, 0))
     assert w.0 == 19 && w.4 == 0
   }
 
   test "7 times the small 6 is 42" {
-    let result = fe-mul-small((7, 0, 0, 0, 0), 6)
+    let result = fe_mul_small((7, 0, 0, 0, 0), 6)
     assert result.0 == 42
   }
 
   test "a squared is a times a" {
     let a:Fe = (123, 456, 0, 0, 0)
-    assert fe-eq(fe-sq(a), fe-mul(a, a))
+    assert fe_eq(fe_sq(a), fe_mul(a, a))
   }
 
   test "2^255 reduces to 19" {
     // 2^255 is 19 mod p: a limb 4 of 2^51 carries 19 into limb 0
-    let reduced = fe-carry((0, 0, 0, 0, mask51 + 1))
+    let reduced = fe_carry((0, 0, 0, 0, mask51 + 1))
     assert reduced.0 == 19
     assert reduced.4 == 0
   }
 
   test "p reduces to zero, p + 5 to 5" {
-    let zero = fe-reduce((p0, mask51, mask51, mask51, mask51))
+    let zero = fe_reduce((p0, mask51, mask51, mask51, mask51))
     assert zero.0 == 0 && zero.1 == 0 && zero.2 == 0 && zero.3 == 0 && zero.4 == 0
-    let five = fe-reduce((p0 + 5, mask51, mask51, mask51, mask51))
+    let five = fe_reduce((p0 + 5, mask51, mask51, mask51, mask51))
     assert five.0 == 5 && five.1 == 0 && five.4 == 0
-    let below = fe-reduce((p0 - 1, mask51, mask51, mask51, mask51))
+    let below = fe_reduce((p0 - 1, mask51, mask51, mask51, mask51))
     assert below.0 == p0 - 1 && below.4 == mask51
   }
 
   test "inverse of 1 is 1" {
-    assert fe-eq(fe-inv(fe-one()), fe-one())
+    assert fe_eq(fe_inv(fe_one()), fe_one())
   }
 
   test "42 times its inverse is 1" {
     let x:Fe = (42, 0, 0, 0, 0)
-    assert fe-eq(fe-mul(x, fe-inv(x)), fe-one())
+    assert fe_eq(fe_mul(x, fe_inv(x)), fe_one())
   }
 
   test "a large value times its inverse is 1" {
     let x:Fe = (0x123456789ABCD, 0xFEDCBA987654, 0, 0, 0)
-    assert fe-eq(fe-mul(x, fe-inv(x)), fe-one())
+    assert fe_eq(fe_mul(x, fe_inv(x)), fe_one())
   }
 
   test "d is not zero" {
-    assert !fe-eq(fe-d(), fe-zero())
+    assert !fe_eq(fe_d(), fe_zero())
   }
 
   test "d times 121666 is -121665" {
-    let lhs = fe-mul(fe-d(), (121666, 0, 0, 0, 0))
-    assert fe-eq(lhs, fe-sub(fe-zero(), (121665, 0, 0, 0, 0)))
+    let lhs = fe_mul(fe_d(), (121666, 0, 0, 0, 0))
+    assert fe_eq(lhs, fe_sub(fe_zero(), (121665, 0, 0, 0, 0)))
   }
 
   test "sqrtm1 squared is -1" {
-    let s2 = fe-carry(fe-sq(fe-sqrtm1()))
-    let neg1 = fe-carry(fe-sub(fe-zero(), fe-one()))
-    assert fe-eq(s2, neg1)
+    let s2 = fe_carry(fe_sq(fe_sqrtm1()))
+    let neg1 = fe_carry(fe_sub(fe_zero(), fe_one()))
+    assert fe_eq(s2, neg1)
   }
 
   test "pow252m2 recovers sqrt of 49" {
     let seven:Fe = (7, 0, 0, 0, 0)
-    let a = fe-carry(fe-sq(seven))
-    let beta = fe-carry(fe-pow252m2(a))
-    let beta2 = fe-carry(fe-sq(beta))
+    let a = fe_carry(fe_sq(seven))
+    let beta = fe_carry(fe_pow252m2(a))
+    let beta2 = fe_carry(fe_sq(beta))
     // beta^2 is a or -a (p is 5 mod 8); times sqrt(-1), -a becomes a
     let root = beta
-    if !fe-eq(beta2, a) {
-      assert fe-eq(beta2, fe-carry(fe-sub(fe-zero(), a)))
-      root = fe-carry(fe-mul(beta, fe-sqrtm1()))
+    if !fe_eq(beta2, a) {
+      assert fe_eq(beta2, fe_carry(fe_sub(fe_zero(), a)))
+      root = fe_carry(fe_mul(beta, fe_sqrtm1()))
     }
-    assert fe-eq(fe-carry(fe-sq(root)), a)
+    assert fe_eq(fe_carry(fe_sq(root)), a)
     // and the root is 7 or -7
-    let r = fe-reduce(fe-carry(root))
-    if !fe-eq(r, fe-reduce(seven)) {
-      assert fe-eq(r, fe-reduce(fe-carry(fe-sub(fe-zero(), seven))))
+    let r = fe_reduce(fe_carry(root))
+    if !fe_eq(r, fe_reduce(seven)) {
+      assert fe_eq(r, fe_reduce(fe_carry(fe_sub(fe_zero(), seven))))
     }
   }
 }
