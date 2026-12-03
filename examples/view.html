@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Example · Encantis</title>
+<link rel="icon" href="/site/mark.svg" type="image/svg+xml">
+<script>try { const t = localStorage.getItem("theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t } catch {}</script>
+<link rel="stylesheet" href="/site/site.css">
+<script type="module" src="/site/theme.js"></script>
+<script>navigator.serviceWorker?.register("/_revision/sw.js", { scope: "/" }).catch(() => {})</script>
+<style>
+.source { width: min(64rem, 100% - 3rem); margin: 3rem auto 0; }
+.crumbs { font: 0.88rem/1.4 var(--sans); color: var(--muted); margin-bottom: 0.8rem; }
+.crumbs a { color: var(--ink-2); }
+.source h1 { font-size: clamp(1.8rem, 4vw, 2.6rem); margin: 0 0 1rem; font-family: var(--mono); font-weight: 600; letter-spacing: -0.02em; }
+.about { max-width: var(--measure); color: var(--ink-2); margin-bottom: 1.5rem; }
+.about p { margin: 0 0 0.8rem; }
+.tools { display: flex; flex-wrap: wrap; gap: 0.6rem 1.4rem; font: 0.88rem/1.4 var(--sans); margin-bottom: 1.2rem; }
+.tools span { color: var(--muted); }
+.code { display: grid; grid-template-columns: auto minmax(0, 1fr); border: 1px solid var(--rule); border-radius: 12px; background: var(--sheet); overflow: hidden; }
+.code pre { margin: 0; border: 0; border-radius: 0; background: none; overflow-x: auto; font-size: 0.86rem; line-height: 1.6; }
+.code .lines { padding-right: 0.9rem; color: var(--muted); text-align: right; user-select: none; border-right: 1px solid var(--rule); background: var(--wash); opacity: 0.8; }
+.missing { padding: 3rem 0; }
+</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/site/mark.svg" alt="">Encantis</a>
+    <nav class="site-nav">
+      <a href="/learn/">Learn</a>
+      <a href="/docs/encantis.md">Reference</a>
+      <a href="/examples/" aria-current="page">Examples</a>
+      <a href="/devlog/">Devlog</a>
+      <a class="wide-only" href="https://github.com/creationix/encantis">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="source">
+  <p class="crumbs"><a href="/examples/">Examples</a> <span id="dir"></span></p>
+  <h1 id="name">Loading…</h1>
+  <div class="about" id="about"></div>
+  <p class="tools" id="tools"></p>
+  <div class="code" id="code" hidden><pre class="lines" id="lines"></pre><pre><code class="language-ents" id="text"></code></pre></div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>Encantis · MIT or Apache-2.0</span>
+    <nav><a href="/learn/">Learn</a><a href="/docs/encantis.md">Reference</a><a href="/docs/grammar.md">Grammar</a><a href="/devlog/">Devlog</a><a href="https://github.com/creationix/encantis">GitHub</a><a href="https://revision.studio">Served by revision</a></nav>
+  </div>
+</footer>
+
+<script type="module">
+// Shows one example's source: ?f=<path under examples/>. The comment that opens
+// the file is shown as prose above the code, and the code keeps it too.
+import { highlight } from '/site/highlight.js'
+
+const $ = (id) => document.getElementById(id)
+const path = new URLSearchParams(location.search).get('f') ?? ''
+
+function fail(message) {
+  $('name').textContent = 'Not found'
+  $('about').textContent = message
+}
+
+// The lines of the opening comment, as paragraphs: a #! line is skipped, a blank
+// comment line ends a paragraph, and the comment ends at the first line of code.
+function opening(source) {
+  const paras = [[]]
+  for (const line of source.split('\n')) {
+    if (line.startsWith('#!')) continue
+    const m = /^\s*\/\/ ?(.*)$/.exec(line)
+    if (!m) break
+    if (m[1].trim() === '') { if (paras.at(-1).length) paras.push([]) } else paras.at(-1).push(m[1])
+  }
+  return paras.filter((p) => p.length).map((p) => p.join(' '))
+}
+
+if (!/^[\w+-]+(?:\/[\w+-]+)*\.ents$/.test(path)) {
+  fail('Choose an example from the list.')
+} else {
+  const parts = path.split('/')
+  const name = parts.pop()
+  document.title = `${name} · Encantis examples`
+  $('name').textContent = name
+  $('dir').textContent = parts.length ? `/ ${parts.join(' / ')}` : ''
+  try {
+    const response = await fetch(`/examples/${path}`)
+    if (!response.ok) throw new Error(String(response.status))
+    const source = await response.text()
+    for (const text of opening(source)) {
+      const p = document.createElement('p')
+      p.textContent = text
+      $('about').append(p)
+    }
+    const count = source.replace(/\n$/, '').split('\n').length
+    $('tools').innerHTML = `<span>${count} lines</span><a href="/examples/${path}" download>Download</a>` +
+      `<a href="https://github.com/creationix/encantis/blob/main/examples/${path}">On GitHub</a>`
+    $('lines').textContent = Array.from({ length: count }, (_, i) => i + 1).join('\n')
+    $('text').textContent = source.replace(/\n$/, '')
+    highlight($('code'))
+    $('code').hidden = false
+  } catch {
+    fail(`There is no example at examples/${path}.`)
+  }
+}
+</script>
+</body>
+</html>
