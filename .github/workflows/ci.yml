@@ -25,6 +25,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*   # the latest Node LTS, for every tool that runs on node (npx too)
+          check-latest: true   # the newest patch, not one the runner has cached
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
@@ -45,6 +46,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*   # the latest Node LTS, for every tool that runs on node (npx too)
+          check-latest: true   # the newest patch, not one the runner has cached
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
@@ -82,6 +84,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*   # the latest Node LTS, for every tool that runs on node (npx too)
+          check-latest: true   # the newest patch, not one the runner has cached
       - uses: actions/checkout@v4
         with:
           sparse-checkout: examples
@@ -129,6 +132,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*   # the latest Node LTS, for every tool that runs on node (npx too)
+          check-latest: true   # the newest patch, not one the runner has cached
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
