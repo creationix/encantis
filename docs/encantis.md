@@ -4950,7 +4950,7 @@ func use() -> u32 => pick(lt, 1, 2)
 
 <!-- spec:end -->
 
-**Returning.** An expression body is the function's result, so a function with no result has a block body, or an expression body that gives nothing (`=> ()`, or an `if` with an `else` whose branches end in a statement, `=> if c { n += 1 } else { n = 0 }`): `func f() => id(3)` is `cannot assign u32 to ()`. `func f() => bump()`, where `bump` has no result either, is refused too, and so are an `if` whose branch ends in such a call and an `if` without an `else`, `func f(c: bool) => if c { n += 1 }` (`cannot assign () to ()`, known bugs). A block body gives an unnamed result with `return value`, and every way out of the block must be one. The compiler decides this by the block's last statement, which must be:
+**Returning.** An expression body is the function's result, so a function with no result has a block body, or an expression body that gives nothing (`=> ()`; a call of a function with no result, `=> bump()`; or an `if` that gives none, `=> if c { n += 1 }`, `=> if c { bump() } else { n = 0 }`): `func f() => id(3)` is `cannot assign u32 to ()`. `return` takes such a value too: `return bump()` calls `bump` and returns. A block body gives an unnamed result with `return value`, and every way out of the block must be one. The compiler decides this by the block's last statement, which must be:
 
 - a `return` (not `return ... when ...`),
 - a `loop` with no `break` out of it (a `break` in a loop nested inside it leaves only that loop, [`break` and `continue`](#break-and-continue), and does not count),
@@ -4991,6 +4991,28 @@ test "every path returns" {
   assert steps(6) == 8
   assert steps(1) == 0
   assert pick(false) == 2
+}
+```
+
+A function with no result can have the call of another as its body, or return it:
+
+```ents
+global total: u32 = 0
+
+func add(x: u32) { total += x }
+func add_twice(x: u32) => add(x * 2)
+func add_odd(x: u32) => if x % 2 == 1 { add(x) }
+func add_if(c: bool, x: u32) {
+  return add(x) when c
+}
+
+test "nothing is nothing" {
+  add_twice(1)
+  add_odd(3)
+  add_odd(4)
+  add_if(true, 5)
+  add_if(false, 7)
+  assert total == 10
 }
 ```
 
@@ -8091,7 +8113,7 @@ A `for` binds one variable, `for x in xs`, or two, `for i, x in xs`: the index f
 
 #### Counting
 
-`for i in n` runs its body `n` times, with `i` counting from 0 up to `n - 1`. The count is an integer of at most 32 bits (`a loop count must be an integer of at most 32 bits, not i64`, or `... not f64` for a float), evaluated once, before the loop: changing what it was computed from inside the loop doesn't change how often it runs. `i` is a `u32` that starts at 0. Before the first pass the loop tests whether the count is above 0, signed for a signed count, so a negative count runs the loop zero times, and a count that isn't negative is the same number as a `u32`. After each pass, one a `continue` ends too, `i` is stepped by 1, wrapping at 2^32, and the next pass runs while the stepped `i` is below the count, the two compared as `u32`s for either kind of count ([11.3](#113-control-flow-instructions)). So whatever the count's type, a pass that sets `i` to a value from the count minus 1 up to `0xFFFFFFFE` is the last one; one that sets it to a smaller value, or to `0xFFFFFFFF`, which the step wraps to 0, is followed by a pass with the stepped `i` ([Loop Variables](#loop-variables)). With `n: i32` of 5, an `i = 0x80000000` in the body ends the loop, as it does with `n: u32`, and an `i = 0xFFFFFFFF` in the first pass is followed by five more, with `i` from 0 to 4. With a constant count `N`, `i` is a `u32#N` ([Ranged Integers](#ranged-integers)), which proves an index into a `*[N]T` with no run-time check. A count that is a variable gives `i` no range, a ranged one too: with `n: u32#4`, `for i in n` makes `i` a plain `u32`. To index with it, count to the constant and stop at the variable, `for i in 4 { break when i >= n ... }`, where `i` is a `u32#4`. A constant count that isn't negative is a `u32` too: `for i in 3000000000` counts to it as a `u32` (not as the `i64` the constant is on its own), and a count no `u32` holds, such as `5000000000`, is an error (`cannot assign int(5000000000) to u32`). A negative constant count is an `i32` count, as a negative `i32` variable is: `for i in -3` runs no pass, and its `i` is a plain `u32`. A count computed from constants with operators should be its value; the compiler takes the number furthest from zero among its operands instead (the number [Comptime Literal Promotion](#comptime-literal-promotion) checks; for a count, a known bug). So `for k in n / 4` with `def n = 8` gives `k` the range `u32#8`, and `two[k]` on a `*[2]u32` is refused. A negative count whose largest operand is positive, such as `2 - 3`, runs as the `u32` 4294967295 with `i` taken as a `u32#3`, so an index that range claims to prove is read past the array with no check. Write a constant count as a literal, a `.len`, or a `def` whose value is a literal (`def half = 4`).
+`for i in n` runs its body `n` times, with `i` counting from 0 up to `n - 1`. The count is an integer of at most 32 bits (`a loop count must be an integer of at most 32 bits, not i64`, or `... not f64` for a float), evaluated once, before the loop: changing what it was computed from inside the loop doesn't change how often it runs. `i` is a `u32` that starts at 0. Before the first pass the loop tests whether the count is above 0, signed for a signed count (a constant count needs no test: [11.3](#113-control-flow-instructions)), so a negative count runs the loop zero times, and a count that isn't negative is the same number as a `u32`. After each pass, one a `continue` ends too, `i` is stepped by 1, wrapping at 2^32, and the next pass runs while the stepped `i` is below the count, the two compared as `u32`s for either kind of count ([11.3](#113-control-flow-instructions)). So whatever the count's type, a pass that sets `i` to a value from the count minus 1 up to `0xFFFFFFFE` is the last one; one that sets it to a smaller value, or to `0xFFFFFFFF`, which the step wraps to 0, is followed by a pass with the stepped `i` ([Loop Variables](#loop-variables)). With `n: i32` of 5, an `i = 0x80000000` in the body ends the loop, as it does with `n: u32`, and an `i = 0xFFFFFFFF` in the first pass is followed by five more, with `i` from 0 to 4. With a constant count `N`, `i` is a `u32#N` ([Ranged Integers](#ranged-integers)), which proves an index into a `*[N]T` with no run-time check. A count that is a variable gives `i` no range, a ranged one too: with `n: u32#4`, `for i in n` makes `i` a plain `u32`. To index with it, count to the constant and stop at the variable, `for i in 4 { break when i >= n ... }`, where `i` is a `u32#4`. A constant count that isn't negative is a `u32` too: `for i in 3000000000` counts to it as a `u32` (not as the `i64` the constant is on its own), and a count no `u32` holds, such as `5000000000`, is an error (`cannot assign int(5000000000) to u32`). A negative constant count is an `i32` count, as a negative `i32` variable is: `for i in -3` runs no pass, and its `i` is a plain `u32`. A count computed from constants with operators should be its value; the compiler takes the number furthest from zero among its operands instead (the number [Comptime Literal Promotion](#comptime-literal-promotion) checks; for a count, a known bug). So `for k in n / 4` with `def n = 8` gives `k` the range `u32#8`, and `two[k]` on a `*[2]u32` is refused. A negative count whose largest operand is positive, such as `2 - 3`, runs as the `u32` 4294967295 with `i` taken as a `u32#3`, so an index that range claims to prove is read past the array with no check. Write a constant count as a literal, a `.len`, or a `def` whose value is a literal (`def half = 4`).
 
 There is no range form: `for i in 2..10` is a syntax error. Count from 0 and add the start, or loop over the elements of a range of an array or slice ([4.8](#48-slicerange-syntax)). A count loop has one variable; with two, `for i, j in n`, the first is never set (a known bug).
 
@@ -8495,7 +8517,7 @@ test "assigning a loop's variables" {
 
 #### `break` and `continue`
 
-`break` leaves the innermost loop around it, and `continue` ends that loop's pass ([5.2](#52-loops)). Written in the branch of an `if` or a match arm inside a loop, they act on that loop. Neither takes a value, and neither names a loop: to leave several loops at once, `return` from a function that holds them, or set a variable that the outer loop tests (`break when found`). Both are written inside a loop: one outside every loop is accepted and gives a module that does not assemble (a known bug). Neither leaves a nested function: in one, they act on its own loops, and one outside them is `cannot break out of a nested function` (`cannot continue out of a nested function`), even where the function around it is in a loop ([Nested Functions](#nested-functions)). Each runs the deferred expressions of the blocks it leaves, up to and including the loop's body.
+`break` leaves the innermost loop around it, and `continue` ends that loop's pass ([5.2](#52-loops)). Written in the branch of an `if` or a match arm inside a loop, they act on that loop. Neither takes a value, and neither names a loop: to leave several loops at once, `return` from a function that holds them, or set a variable that the outer loop tests (`break when found`). Both are written inside a loop: one outside every loop is `cannot break outside a loop` (`cannot continue outside a loop`), also after a loop has ended. Neither leaves a nested function: in one, they act on its own loops, and one outside them is `cannot break out of a nested function` (`cannot continue out of a nested function`), even where the function around it is in a loop ([Nested Functions](#nested-functions)). Each runs the deferred expressions of the blocks it leaves, up to and including the loop's body.
 
 <!-- spec:begin compile -->
 
@@ -8527,6 +8549,22 @@ test "break leaves the innermost loop" {
   assert row_of(4) == 1
   assert row_of(9) == 3
 }
+```
+
+```ents
+func skip(c: bool) -> u32 {
+  for i in 3 { break when c }
+  break when c
+  return 1
+}
+func again() {
+  continue
+}
+```
+
+```errors
+cannot break outside a loop
+cannot continue outside a loop
 ```
 
 <!-- spec:end -->
@@ -8839,7 +8877,7 @@ cannot match *u32 against int(0)
 
 Match is an expression. Used as a value, each arm needs one, unless it always exits, and the arms widen to one type, as the branches of an `if` do ([5.1](#51-conditionals)). Used as a statement, its arms can end in anything. A `match` with a `_` arm whose every arm returns counts as returning ([3.4](#34-functions)), and so does a `match` on an enum that handles every variant.
 
-An arm that exits can be written without its braces: `Fails => return 0` is `Fails => { return 0 }`, and `Fails => break` and `Fails => continue` are the same blocks of a `break` and a `continue` ([5.3](#53-control-statements)). Such an arm always exits, so it needs no value, whatever type the other arms give. A bare `return` ends at the end of its line, a comma or the `}` of the match, so it does not take the next arm as its value; a `return`'s value starts on its line. Such an arm always leaves, so it takes no `when`: `Fails => return 0 when done` is a syntax error, ``a match arm that leaves always leaves: write `Fails => { return 0 when done }` ``. The braced form is an ordinary block arm: where the condition is false it ends without leaving and gives no value, which a `match` used as a value refuses, so it fits a `match` used as a statement.
+An arm that exits can be written without its braces: `Fails => return 0` is `Fails => { return 0 }`, and `Fails => break` and `Fails => continue` are the same blocks of a `break` and a `continue` ([5.3](#53-control-statements)). Such an arm always exits, so it needs no value, whatever type the other arms give. A bare `return` ends at the end of its line, a comma or the `}` of the match, a comment after it too (`Fails => return /* done */`, and a block comment that goes on past the line ends the line), so it does not take the next arm as its value; a `return`'s value starts on its line. Such an arm always leaves, so it takes no `when`: `Fails => return 0 when done` is a syntax error, ``a match arm that leaves always leaves: write `Fails => { return 0 when done }` ``. The braced form is an ordinary block arm: where the condition is false it ends without leaving and gives no value, which a `match` used as a value refuses, so it fits a `match` used as a statement.
 
 <!-- spec:begin compile -->
 
@@ -8879,7 +8917,7 @@ global last: i32 = 0
 
 func note(t: Taps) {
   match t {
-    Fails => return
+    Fails => return /* last stays */
     Clears(x) => { last = x }
   }
   last += 100
@@ -11349,7 +11387,7 @@ test "cube" {
 Rules:
 
 1. `comptime` binds the whole expression after it: `if comptime n > 0 && m < 4` is `if comptime (n > 0 && m < 4)`. It is written after `if` or `elif`. There is no `if comptime let` (a syntax error). Anywhere else, `comptime expr` is reserved for evaluation at compile time ([15.2](#152-comptime-evaluation)) and refused: `comptime is only an if's or an elif's condition, for now`.
-2. A comptime condition is a `bool` that is a compile-time constant: a comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) of two compile-time constants, the kind of expression a length may be ([8.7](#87-comptime-value-parameters)), or `true`, `false`, a `def` of a `bool`, and `!`, `&&` and `||` of these. Numbers are compared exactly, as no type: with `n = 4`, `n - 10 < 0` is true.
+2. A comptime condition is a `bool` that is a compile-time constant: a comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) of two compile-time constants, the kind of expression a length may be ([8.7](#87-comptime-value-parameters)), or `true`, `false`, a `def` of a `bool` (`def tracing = false`, `def tracing: bool = false`), and `!`, `&&` and `||` of these. Numbers are compared exactly, as no type: with `n = 4`, `n - 10 < 0` is true. A typed constant is what it is in any expression, as in a length: with `def mask: u8 = ~0`, `mask == 255` is true, `(256:u8) == 256` is `cannot assign int(256) to u8`, and a float given `f32` is rounded to it, so `(1.0e-50:f32) == 0.0` is true, as at run time, while the untyped `1.0e-50 == 0.0` is false. Floats are compared as at run time ([4.3](#43-comparison-operators)): NaN is unordered, so `nan == nan`, `nan < 1.0` and `nan >= 1.0` are false and `nan != nan` is true, with `def nan = 0.0 / 0.0`.
 3. The branches are tried in order, as at run time. A branch whose comptime condition is false is gone. The first whose comptime condition is true is taken: it ends the chain, and the branches after it, and the `else`, are gone. When none is true, the `else` is taken, if there is one. The right side of a `&&` or `||` that its left side decides is not looked at.
 4. A chain can mix comptime and run-time conditions. The run-time branches before the one taken stay, as an ordinary `if` and `elif`s with the branch taken as their `else`: `if x == 0 { a } elif comptime wide { b } else { c }` with `wide` true is `if x == 0 { a } else { b }`. With no run-time branch before it, the branch taken is what the program has where the `if` is written, with its own block of names: no test and no `if` in the WebAssembly, exactly as if only that branch were written. When nothing is taken, there is nothing there.
 5. The branches that are gone are not checked: an unknown name, a mistake of types or a call of a generic in one of them is no error and asks for no instance. In a generic, a branch that one instance does not take is checked in each instance that does.
@@ -11386,6 +11424,32 @@ test "decided when compiled" {
 }
 ```
 
+A typed constant keeps its type, and a float its IEEE comparisons:
+
+```ents
+def mask: u8 = ~0
+def verbose: bool = false
+def nan = 0.0 / 0.0
+
+func full() -> bool => if comptime mask == 255 { true } else { false }
+func quiet() -> bool => if comptime !verbose && (true:bool) { true } else { false }
+func underflows() -> bool => if comptime (1.0e-50:f32) == 0.0 { true } else { false }
+func at_run_time() -> bool => (1.0e-50:f32) == 0.0
+func unordered() -> u32 {
+  let n: u32 = 0
+  if comptime nan == nan { n |= 1 }
+  if comptime nan != nan { n |= 2 }
+  if comptime nan < 1.0 || nan >= 1.0 { n |= 4 }
+  return n
+}
+
+test "typed and float conditions" {
+  assert full() && quiet()
+  assert underflows() && at_run_time()
+  assert unordered() == 2
+}
+```
+
 A condition that is not a compile-time constant names the first part of it that isn't, and a number is no condition:
 
 ```ents
@@ -11396,12 +11460,14 @@ func h() -> u32 => if comptime 3 { 1 } else { 2 }
 func k(comptime T: type) -> u32 => if comptime T == u32 { 1 } else { 2 }
 func m() -> u32 => k(u32)
 func n() -> u32 => comptime 2 * 3
+func p() -> u32 => if comptime (256:u8) == 256 { 1 } else { 2 }
 ```
 
 ```errors
 a comptime condition must be a compile-time constant: 'x' is not one
 a comptime condition must be a compile-time constant: 'calls' is not one
 a comptime condition is a bool: this is int(3)
+cannot assign int(256) to u8
 a comptime condition compares numbers, not types, in k(T = u32)
 comptime is only an if's or an elif's condition, for now
 ```
@@ -12430,7 +12496,7 @@ A float truncates toward zero, and the `trunc` instructions trap on NaN, an infi
 | `match` | one comparison per arm in the order written, as nested `if`/`else`; with no `_` arm the last `else` is `unreachable`. More than 64 arms (one test each, whatever its patterns), or arms that nested would put code more than 100 `if`s, `block`s and `loop`s deep, are flat instead where that nests less: one `block` holds an `if` for each, whose `then` leaves the block with its value (`br`), and then what the last `else` would be, where that is a flat `match` (a `match` in the `_` arm of a `match`) its `if`s in the same `block`. Nested, the code of the kth arm is k `if`s deep; flat, 2 (the `block` and its `if`). A function whose code would still be more than 100 deep (such a `match` inside loops, or in the arms of other matches), or past the limit of [2.12](#212-limits), is written again with each `match` in the form that nests less. A text tool (wabt, which the command line assembles with) reads nested code to a depth of only about 150, and a function nested deeper than it reads is an error ([2.12](#212-limits)); the tests of an enum's load and store are written the same way |
 | `while c { ... }` | `(block $break (loop $continue (br_if $break (i32.eqz c)) ... (br $continue)))` |
 | `loop { ... }` | `(block $break (loop $continue ... (br $continue)))` |
-| `for i in n { ... }` | `(local.set $i (i32.const 0)) (if $break G (then (loop $next (block $continue ...) (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) n)))))`. The guard `G` is `n` for an unsigned count and for a count that is a constant and not negative, of any type (binaryen folds such a guard away), and `(i32.gt_s n (i32.const 0))` for any other signed count, a negative constant among them. `n` is read where it is written when it is a number (a literal, a `def` of one, the `.len` of a fixed array, `*[N]T` or `[N]T`), or a variable or a field of one, held in a local or a global, that the body does not change (a global only when the body calls nothing); anything else is evaluated once, into a local of its own, before `$i` is set |
+| `for i in n { ... }` | `(local.set $i (i32.const 0)) (if $break G (then (loop $next (block $continue ...) (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) n)))))`. The guard `G` is `n` for an unsigned count, and `(i32.gt_s n (i32.const 0))` for a signed one. A constant count has no guard: above 0 it is `(local.set $i (i32.const 0))` and the `loop` alone, in a `(block $break ...)` where the body breaks, and 0 or a negative one is nothing at all. `n` is read where it is written when it is a number (a literal, a `def` of one, the `.len` of a fixed array, `*[N]T` or `[N]T`), or a variable or a field of one, held in a local or a global, that the body does not change (a global only when the body calls nothing); anything else is evaluated once, into a local of its own, before `$i` is set |
 | `for x in s { ... }`, `s` a slice | `s` (its address and length) `(local.set $left) (local.set $p) (block $break (loop $next (br_if $break (i32.eqz (local.get $left))) X (block $continue ...) (local.set $p (i32.add (local.get $p) (i32.const W))) (local.set $left (i32.sub (local.get $left) (i32.const 1))) (br $next)))`, where `W` is the element's size and `X` loads the element at `$p` into `x` ([11.4](#114-memory-access)) |
 | `for x in p { ... }`, `p` a `*[N]T` | `(local.set $p p) (local.set $end (i32.add (local.get $p) (i32.const N*W))) (block $break (loop $next X (block $continue ...) (br_if $next (i32.ne (local.tee $p (i32.add (local.get $p) (i32.const W))) (local.get $end)))))`; for `N` = 0, `(drop p)` and no loop |
 | `for i, x in ...` | as without `i`, after `(local.set $i (i32.const 0))`, which comes before the slice or pointer is evaluated (for a `*[0]T` too, before its `(drop p)`), and with `(local.set $i (i32.add (local.get $i) (i32.const 1)))` after the step of `$left` in a slice walk and before the `br_if` in a `*[N]T` walk |
@@ -12444,7 +12510,7 @@ A float truncates toward zero, and the `trunc` instructions trap on NaN, an infi
 
 A `match` is never a `br_table`: its arms are compared one after another. A function's code may end in an `unreachable` that never runs: every path through a function with results returns a value, as the checker requires.
 
-Every count loop has the one form above, whatever its count. It tests the count once, before its first pass, and then the stepped `$i` at the bottom, in the `br_if` that branches back, which reads `$i` from the step's `local.tee`. In a release build this is smaller than a loop tested at its top for a constant count, whose guard folds away, and for a computed one, and it can be a few bytes larger for a variable count (a signed one most) and for some bodies, such as one that starts with a `break when`. Past its guard a signed count is above 0, so the bottom test is unsigned for it too, and `$i` is compared as the `u32` it is, whatever the body assigns it ([Loop Variables](#loop-variables)). An element walk never compares the pointer with an address past the elements by size: a `*[N]T` with `N` above 0 has a first pass, so its walk is tested after each pass, for the pointer being at the end address, `i32.ne` and not `i32.lt_u`, and a slice walk counts the elements it has left. Each runs one pass per element from any address, also when the address after the last element wraps past 2^32, and `len * W` is never computed ([Elements](#elements)). The labels are those of the other loops: `break` branches to `$break`, which is the `if` of a count loop, and `continue` to the end of the `$continue` block, which is followed by the step.
+Every count loop has the one form above, whatever its count, but for the guard a constant count does without. It tests the count once, before its first pass, and then the stepped `$i` at the bottom, in the `br_if` that branches back, which reads `$i` from the step's `local.tee`. In a release build this is smaller than a loop tested at its top for a constant count and for a computed one, and it can be a few bytes larger for a variable count (a signed one most) and for some bodies, such as one that starts with a `break when`. Past its guard a signed count is above 0, so the bottom test is unsigned for it too, and `$i` is compared as the `u32` it is, whatever the body assigns it ([Loop Variables](#loop-variables)). An element walk never compares the pointer with an address past the elements by size: a `*[N]T` with `N` above 0 has a first pass, so its walk is tested after each pass, for the pointer being at the end address, `i32.ne` and not `i32.lt_u`, and a slice walk counts the elements it has left. Each runs one pass per element from any address, also when the address after the last element wraps past 2^32, and `len * W` is never computed ([Elements](#elements)). The labels are those of the other loops: `break` branches to `$break`, which is the `if` of a count loop (the `block` around the `loop` of a constant count), and `continue` to the end of the `$continue` block, which is followed by the step.
 
 ### 11.4 Memory Access
 

@@ -100,6 +100,29 @@ cannot convert (u32, u32) to (u64, u64) implicitly: convert its fields
 cannot assign (u32, u32) to (lo: u32, hi: u32, top: u32)
 ```
 
+A bare `return` arm ends at its line: a block comment on the line is skipped, and one that goes on to the next line ends the line as a line break does, so the next arm is not the return's value. A `return`'s value may follow a comment on its line.
+
+```ents
+enum Taps { Fails, Clears(i32) }
+
+global last: i32 = 0
+
+func note(t: Taps) {
+  match t {
+    Fails => return /* this comment goes
+      on past the line */ Clears(x) => { last = x }
+  }
+}
+
+func first(t: Taps) -> i32 {
+  let n = match t {
+    Fails => return /* none */ 0
+    Clears(x) => x
+  }
+  return n
+}
+```
+
 ## Operands
 
 The two operands of an arithmetic, bitwise or comparison operator end up in one type: the narrower one widens to the other's. An integer widens to a wider integer that holds all its values, `f32` to `f64`, and an integer to a float whose mantissa holds it.
