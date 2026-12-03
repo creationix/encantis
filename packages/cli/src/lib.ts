@@ -19,8 +19,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 // How the library checks the module's memory accesses (each load and store).
-// auto:   wasm2c's own choice: guard pages where they work (64-bit, mmap),
-//         bounds checks elsewhere.
+// auto:   wasm2c's own choice: guard pages where they work (64-bit, mmap,
+//         a gcc-like compiler), bounds checks elsewhere (MSVC too).
 // guard:  guard pages: 8 GiB of address space is reserved for the module's
 //         memory, and an access outside it faults; a signal handler turns the
 //         fault into a trap. No cost per access. 64-bit only.
@@ -271,7 +271,7 @@ when the memory grows. Build the FFI as a shared library, for example:
 - macOS: \`cc -O2 -shared -fvisibility=hidden -o lib${n}.dylib ${files.join(' ')}\`
 - Android (NDK, each ABI): \`$CC -O2 -shared -fPIC -fvisibility=hidden -o lib${n}.so ${files.join(' ')} -lm\`
 - iOS: compile the same files into the app or a static framework (\`--checks bounds\`)
-- Windows (MSVC): \`cl /O2 /LD /D${n.toUpperCase()}_FFI_DLL ${files.join(' ')} /Fe${n}.dll\`
+- Windows (MSVC): \`cl /O2 /LD /D${n.toUpperCase()}_FFI_DLL ${files.join(' ')} /Fe${n}.dll\` (\`--checks bounds\`)
 ` : ''}
 ## From C
 
@@ -296,16 +296,18 @@ A trap jumps back to the last \`wasm_rt_impl_try()\`; with none, it aborts the p
 and slices in the program are offsets into its own memory (\`w2c_${n}_memory(&m)->data\`), not the
 program's pointers: copy data in and out through that memory.
 
-Checks (\`--checks\`): \`auto\` is wasm2c's own choice (guard pages on 64-bit, bounds checks
-elsewhere); \`guard\` reserves 8 GiB of address space and catches an access out of bounds with
+Checks (\`--checks\`): \`auto\` is wasm2c's own choice (guard pages on 64-bit with a gcc-like
+compiler, bounds checks elsewhere, MSVC too); \`guard\` reserves 8 GiB of address space and catches an access out of bounds with
 a signal handler, at no cost per access (64-bit only); \`bounds\` checks each access (works
 everywhere, slower); \`none\` checks no load or store and does not count the call depth, so an
 access out of bounds reads or writes the program's own memory and very deep recursion crashes.
 
 Which to use: \`guard\` on 64-bit desktops and Android arm64-v8a and x86_64, where the app may
 install a signal handler; \`bounds\` on 32-bit (armeabi-v7a, which has no guard pages), on iOS
-(whose apps get far less than 8 GiB of address space), and in a process whose signal handlers
-belong to someone else. \`auto\` picks guard pages wherever they compile, so name the checks for
+(whose apps get far less than 8 GiB of address space), with MSVC (whose guard pages wabt allows
+only with \`/DWASM_RT_NONCONFORMING_ALLOW_OOB_READ_ELIMINATION=1\`, under which a read whose value
+is not used can be compiled away and not trap), and in a process whose signal handlers belong to
+someone else. \`auto\` picks guard pages wherever they compile, so name the checks for
 a build that goes to more than one platform.
 `
 }

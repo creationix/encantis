@@ -75,9 +75,9 @@ jobs:
       - name: Install wabt (macOS)
         if: runner.os == 'macOS'
         run: brew install wabt
-      - name: Write the library, checked by bounds and by guard pages
+      - name: Write the library, checked by bounds, by guard pages and by wasm2c's choice
         run: |
-          for c in bounds guard; do
+          for c in bounds guard auto; do
             bun packages/cli/src/cli.ts lib packages/cli/test/native/demo.ents -o "lib-$c" --checks "$c"
           done
       - uses: ilammy/msvc-dev-cmd@v1
@@ -86,7 +86,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          foreach ($c in 'bounds', 'guard') {
+          # MSVC has no guard pages (wabt's wasm-rt.h refuses them without the
+          # nonconforming WASM_RT_NONCONFORMING_ALLOW_OOB_READ_ELIMINATION):
+          # bounds, and auto, which falls back to bounds there
+          foreach ($c in 'bounds', 'auto') {
             Push-Location "lib-$c"
             cl /nologo /O2 /LD /DDEMO_FFI_DLL demo.c wasm-rt-exceptions-impl.c wasm-rt-impl.c wasm-rt-mem-impl.c demo-ffi.c /Fedemo.dll
             if ($LASTEXITCODE -ne 0) { exit 1 }
