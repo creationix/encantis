@@ -335,7 +335,12 @@ Encantis {
   // Expressions (by precedence, lowest to highest)
   // ============================================================================
 
-  Expr = CoalesceExpr
+  // comptime expr: evaluated when the program is compiled. It binds the
+  // whole expression after it: `if comptime n > 0 && m < 4` is
+  // `if comptime (n > 0 && m < 4)`. For now it is only an if's or an elif's
+  // condition; the checker refuses it anywhere else.
+  Expr = comptime Expr  -- comptime
+       | CoalesceExpr   -- plain
 
   // Coalesce: arr[i] ?? default (bounds-checked index with fallback)
   CoalesceExpr = PostfixExpr "??" OrExpr  -- coalesce
