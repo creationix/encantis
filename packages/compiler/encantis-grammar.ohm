@@ -472,7 +472,8 @@ Encantis {
   MatchArm = MatchPatterns "=>" (Block | ArmExit | Expr) ","?
 
   // A return's value starts on its line: a bare `return` that ends the line
-  // does not take the next arm as its value.
+  // does not take the next arm as its value. The arm always leaves: one with
+  // `when` is read only to say to write the block (reference 5.4).
   ArmExit = return #armEnds  -- bare
           | ReturnStmt
           | BreakStmt

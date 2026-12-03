@@ -73,7 +73,8 @@ export function parse(source: string, options: ParseOptions = {}): ParseResult {
     }
   } catch (e) {
     if (e instanceof RangeError) return { module: null, errors: [nestingError(source, null)] }
-    // A literal the grammar accepts but the language does not ('').
+    // A literal the grammar accepts but the language does not (''), or a
+    // form it reads only to say what to write instead.
     if (e instanceof LiteralError) {
       const before = source.slice(0, e.span.start)
       const line = before.split('\n').length

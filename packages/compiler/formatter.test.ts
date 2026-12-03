@@ -471,7 +471,7 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
   })
 
   test('an arm that exits stays on its line', () => {
-    const source = 'func f() -> i32 {\n  let n = match g() {\n    Clears(x) => x\n    Fails => return 0\n  }\n  match g() { Fails => return, _ => {} }\n  return n\n}\n'
+    const source = 'func f() -> i32 {\n  let n = match g() {\n    Clears(x) => x\n    Fails => return 0\n  }\n  match g() { Fails => return, _ => {} }\n  match g() { Fails => { return when done }, _ => {} }\n  return n\n}\n'
     expect(formatEncantis(source)).toBe(source)
   })
 })
