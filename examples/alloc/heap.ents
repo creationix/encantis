@@ -8,7 +8,7 @@
 
 export "mem" memory
 
-type Header = (size: u32, free: u32)    // free is 1 for a free block, 0 in use
+type Header = (size:u32, free:u32)    // free is 1 for a free block, 0 in use
 
 data heap = mut [0:u8; 65536]
 
@@ -18,7 +18,7 @@ def no_room = 0xFFFFFFFF:u32
 global ready = false
 
 // The header at an offset into heap.
-func header(at: u32) -> *mut Header => ((heap as [*]mut u8) + at) as *mut Header
+func header(at:u32) -> *mut Header => ((heap as [*]mut u8) + at) as *mut Header
 
 // Makes the whole heap one free block, the first time it is used.
 func init() {
@@ -29,9 +29,9 @@ func init() {
 }
 
 // Allocates size bytes: the offset of the first of them, or no_room.
-export func malloc(size: u32) -> u32 {
+export func malloc(size:u32) -> u32 {
   init()
-  let at: u32 = 0
+  let at:u32 = 0
   while at < heap.len {
     let block = header(at)
     if block.free != 0 && block.size >= size {
@@ -55,16 +55,16 @@ export func malloc(size: u32) -> u32 {
 // is ignored: one below the first block, or one past heap.len - sizeof(Header),
 // since the last block holds 8 bytes at least. So free(no_room) does nothing,
 // like C's free(NULL).
-export func free(ptr: u32) {
+export func free(ptr:u32) {
   return when ptr < sizeof(Header) || ptr > heap.len - sizeof(Header)
   let block = header(ptr - sizeof(Header))
   block.free = 1
 }
 
 // How many bytes the blocks in use hold.
-export func heap_used() -> (total: u32) {
+export func heap_used() -> (total:u32) {
   init()
-  let at: u32 = 0
+  let at:u32 = 0
   while at < heap.len {
     let block = header(at)
     if block.free == 0 { total += block.size }

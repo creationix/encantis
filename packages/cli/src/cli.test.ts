@@ -753,3 +753,79 @@ test('the Claude Code plugin runs `encantis lsp` for .ents files', () => {
   const listed = read('.claude-plugin/marketplace.json').plugins.find((p: { name: string }) => p.name === plugin.name)
   expect(listed?.source).toBe('./plugins/encantis')
 })
+
+// file:line:name finds the name where it is a whole word of code: not inside
+// a longer name, a comment or a string, and a minus before it is no hyphen.
+describe('a query by name', () => {
+  const SOURCE = `data marks = mut [0:i32; 4]
+
+func size(n: i32) -> i32 => n + 1
+
+export func main(s: i32) -> i32 {
+  let t = 1  // size
+  return size(s) + t + -s + (marks[0] ?? 0)
+}
+
+func join(x--n: i32, n: i32) -> i32 => x--n + n
+
+export func greet(who: []u8) -> [][]u8 => \`hello // ' \${who}\`
+`
+  async function hoverAt(at: string) {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+    try {
+      const file = join(dir, 'names.ents')
+      await writeFile(file, SOURCE)
+      const run = Bun.spawnSync([process.execPath, CLI, 'hover', `${file}:${at}`])
+      return (run.stdout.toString() + run.stderr.toString()).replace(`${file}`, 'names.ents')
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  }
+
+  test('not the letters of a longer name', async () => {
+    expect(await hoverAt('3:n')).toBe('local n: i32\n')
+    expect(await hoverAt('7:s')).toBe('local s: i32\n')
+  })
+
+  test('not a word of a comment', async () => {
+    expect(await hoverAt('6:size')).toBe("'size' not found on line 6 of names.ents\n")
+    expect(await hoverAt('6:17')).toBe('No info\n')
+  })
+
+  test('a data block is data', async () => {
+    expect(await hoverAt('1:marks')).toBe('data marks: *mut [4]i32\n')
+  })
+
+  // A run of hyphens after a name's letter is part of that name (x--n), so the
+  // n at its end is not the n after it.
+  test('not the end of a name with a hyphen run', async () => {
+    expect(await hoverAt('10:n')).toBe('local n: i32\n')
+    expect(await hoverAt('10:x--n')).toBe('local x--n: i32\n')
+  })
+
+  // A template's text names nothing, but what its ${...} holds is code, even
+  // after a // or a quote in the text.
+  test('the code of a template, not its text', async () => {
+    expect(await hoverAt('12:who')).toBe('local who: []u8\n')
+    expect(await hoverAt('12:hello')).toBe("'hello' not found on line 12 of names.ents\n")
+  })
+})
+
+// fmt -o writes the one file it formats there, or to stdout for -, and leaves
+// the file as it is
+test('fmt -o formats into the output', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+  try {
+    const file = join(dir, 'f.ents')
+    const source = 'func f(xs:[] ? []u8)->u32=>xs.len\n'
+    await writeFile(file, source)
+    const out = Bun.spawnSync([process.execPath, CLI, 'fmt', file, '-o', '-'])
+    expect(out.stdout.toString()).toBe('func f(xs:[]?[]u8) -> u32 => xs.len\n')
+    const toFile = Bun.spawnSync([process.execPath, CLI, 'fmt', file, '-o', join(dir, 'out.ents')])
+    expect(toFile.exitCode).toBe(0)
+    expect(readFileSync(join(dir, 'out.ents'), 'utf8')).toBe('func f(xs:[]?[]u8) -> u32 => xs.len\n')
+    expect(readFileSync(file, 'utf8')).toBe(source)
+  } finally {
+    await rm(dir, { recursive: true })
+  }
+})

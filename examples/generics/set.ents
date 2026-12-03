@@ -3,27 +3,27 @@
 // each instance of slot, has and add calls the pair for its own K, directly.
 
 data space = mut [0:u8; 8192]
-global top: u32 = 0
+global top:u32 = 0
 
 // A bump allocator: n bytes of space. It traps when space has no room for
 // them. Unlike methods.ents and vec.ents it does not round to 8: a wasm load
 // or store takes any address, and a Slot(K) of a u32 key is 9 bytes, so its
 // slots could not all be aligned anyway.
-func alloc(n: u32) -> u32 {
+func alloc(n:u32) -> u32 {
   assert n <= space.len - top
   let p = (space as u32) + top
   top += n
   return p
 }
 
-func Slot(comptime K: type) -> type => (used: bool, hash: u32, key: K)
-func Set(comptime K: type) -> type => (slots: [*]mut Slot(K), mask: u32, count: u32)
+func Slot(comptime K:type) -> type => (used:bool, hash:u32, key:K)
+func Set(comptime K:type) -> type => (slots:[*]mut Slot(K), mask:u32, count:u32)
 
 // An empty set of 2^bits slots. It does not grow, and it holds 2^bits - 1
 // keys at most: a slot that stays empty is what ends a search in slot.
-func hashset(comptime K: type, bits: u32) -> *mut Set(K) {
+func hashset(comptime K:type, bits:u32) -> *mut Set(K) {
   let s = alloc(sizeof(Set(K))) as *mut Set(K)
-  let size: u32 = 1 << bits
+  let size:u32 = 1 << bits
   let bytes = size * sizeof(Slot(K))
   let p = alloc(bytes)
   let raw = p as [*]mut u8
@@ -33,7 +33,7 @@ func hashset(comptime K: type, bits: u32) -> *mut Set(K) {
 }
 
 // The slot of k: its own, or the empty one where it would go.
-func slot(comptime K: type, s: *Set(K), h: u32, k: K) -> u32 {
+func slot(comptime K:type, s:*Set(K), h:u32, k:K) -> u32 {
   let i = h & s.mask
   loop {
     return i when !s.slots[i].used
@@ -42,34 +42,34 @@ func slot(comptime K: type, s: *Set(K), h: u32, k: K) -> u32 {
   }
 }
 
-func has(comptime K: type, s: *Set(K), k: K) -> bool => s.slots[s.slot(k.hash(), k)].used
+func has(comptime K:type, s:*Set(K), k:K) -> bool => s.slots[s.slot(k.hash(), k)].used
 
 // Adds k. True where it was not in the set; traps where it was not and the
 // set holds all it can.
-func add(comptime K: type, s: *mut Set(K), k: K) -> bool {
+func add(comptime K:type, s:*mut Set(K), k:K) -> bool {
   let h = k.hash()
   let i = s.slot(h, k)
   return false when s.slots[i].used
   assert s.count < s.mask
-  s.slots[i] = (used: true, hash: h, key: k)
+  s.slots[i] = (used:true, hash:h, key:k)
   s.count += 1
   return true
 }
 
-func hash(k: u32) -> (h: u32) {
+func hash(k:u32) -> (h:u32) {
   h = (k ^ (k >> 16)) * 0x45d9f3b
   h ^= h >> 16
 }
-func eq(a: u32, b: u32) -> bool => a == b
+func eq(a:u32, b:u32) -> bool => a == b
 
 // FNV-1a over the words
-func hash(k: []u32) -> (h: u32) {
+func hash(k:[]u32) -> (h:u32) {
   h = 0x811c9dc5
   for w in k {
     h = (h ^ w) * 0x01000193
   }
 }
-func eq(a: []u32, b: []u32) -> bool {
+func eq(a:[]u32, b:[]u32) -> bool {
   return false when a.len != b.len
   for i in a.len {
     return false when a.ptr[i] != b.ptr[i]

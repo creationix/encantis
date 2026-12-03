@@ -10,6 +10,8 @@ import { bigintReplacer } from '@encantis/compiler/utils'
 import { formatEncantis } from '@encantis/compiler/formatter'
 import { gotoDefinition, hover, hoverText, findReferences, documentSymbols, signatureHelp, workspaceSymbols, rename } from '@encantis/compiler/queries'
 import { LineMap } from '@encantis/compiler/position'
+import { inCommentOrQuote } from '@encantis/compiler/comments'
+import { wholeName } from '@encantis/compiler/scan'
 import { createTestHost } from '@encantis/compiler/test-host'
 import { realpathSync } from 'node:fs'
 import { basename, join, relative, resolve } from 'node:path'
@@ -48,6 +50,7 @@ Commands:
   run <file> [args...]                   Compile and run with WASI
   test <file>                           Run inline tests
   fmt <file...>                        Format source files in place
+  fmt <file> -o <out|->                Write one file formatted to out (- for stdout)
   fmt --check <file...>                Check formatting without changing
   lsp                                  Run the language server on stdin and stdout
 
@@ -178,8 +181,14 @@ async function parseFilePos(arg: string): Promise<{ file: string; line: number; 
   const source = await Bun.file(file).text()
   const lines = source.split('\n')
   if (line < 0 || line >= lines.length) return null
+  // The first place on the line where the name is a whole word of code: not
+  // part of a longer name (the n of func), and not in a comment or a string.
   const lineText = lines[line]
-  const nameIdx = lineText.indexOf(third)
+  const lineStart = lines.slice(0, line).reduce((n, l) => n + l.length + 1, 0)
+  let nameIdx = -1
+  for (let at = lineText.indexOf(third); at !== -1; at = lineText.indexOf(third, at + 1)) {
+    if (wholeName(lineText, at, third.length) && !inCommentOrQuote(source, lineStart + at)) { nameIdx = at; break }
+  }
   if (nameIdx === -1) {
     console.error(`'${third}' not found on line ${line + 1} of ${file}`)
     process.exit(1)
@@ -730,10 +739,27 @@ switch (command) {
 
   case 'fmt': {
     const checkOnly = args.includes('--check')
-    const files = args.slice(1).filter(a => a !== '--check')
+    const files = args.slice(1).filter((a, k, all) => a !== '--check' && a !== '-o' && all[k - 1] !== '-o')
     if (files.length === 0) {
       console.error('Error: fmt requires at least one file')
       process.exit(2)
+    }
+    // With -o, one file is formatted into the output (- for stdout) and is
+    // itself left as it is
+    if (outputFile !== undefined && !checkOnly) {
+      if (files.length !== 1) {
+        console.error('Error: fmt -o formats one file')
+        process.exit(2)
+      }
+      const f = Bun.file(files[0])
+      if (!(await f.exists())) {
+        console.error(`Error: File not found: ${files[0]}`)
+        process.exit(2)
+      }
+      const formatted = formatEncantis(await f.text())
+      if (outputFile === '-') process.stdout.write(formatted)
+      else await Bun.write(outputFile, formatted)
+      break
     }
 
     let dirty = 0

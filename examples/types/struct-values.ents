@@ -3,11 +3,11 @@
 
 data space = mut [0:i32; 16]
 
-type Point = (x: i32, y: i32)
-type Rect = (origin: Point, size: Point)
-type Lists = (tight: []i32, chain: []i32)
+type Point = (x:i32, y:i32)
+type Rect = (origin:Point, size:Point)
+type Lists = (tight:[]i32, chain:[]i32)
 
-global made: u32 = 0
+global made:u32 = 0
 
 func rect() -> Rect {
   made += 1
@@ -25,7 +25,7 @@ func chains() -> u32 => lists().chain.len
 test "a slice field of a call's result" {
   assert chains() == 2
   assert lists().tight.len == 1
-  assert (lists().chain[1] ?? 0) == 42
+  assert(lists().chain[1] ?? 0) == 42
 }
 
 test "a field of a field of a call's result" {
@@ -67,7 +67,7 @@ test "a struct rebuilt from its own fields" {
   assert r.origin.y == 1
 }
 
-func flipped(p: Point, s: []i32) -> i32 {
+func flipped(p:Point, s:[]i32) -> i32 {
   p = Point(p.y, p.x)
   s = lists().chain
   return p.x * 10 + p.y + s.len as i32 * 100

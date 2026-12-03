@@ -78,35 +78,35 @@
 // reused; `clear` empties the tree and the pool.
 
 data pool = mut [0:u8; 65536]
-global used: u32 = 1  // word 0 stays unused, so no node has reference 0
-global root: u32 = 0
-global count: u32 = 0
+global used:u32 = 1  // word 0 stays unused, so no node has reference 0
+global root:u32 = 0
+global count:u32 = 0
 
 // A node of `words` words, or 0 when the pool is full.
-func alloc(words: u32) -> u32 {
+func alloc(words:u32) -> u32 {
   return 0 when used + words > pool.len / sizeof(u32)
   let at = used
   used += words
   return at
 }
 
-func is_external(node: u32) -> bool => node & 1 == 1
-func index(node: u32) -> u32 => node >> 1
+func is_external(node:u32) -> bool => node & 1 == 1
+func index(node:u32) -> u32 => node >> 1
 
 // The key an external node holds.
-func key_of(leaf: u32) -> []u8 {
+func key_of(leaf:u32) -> []u8 {
   let q = index(leaf)
   return (pool.u32[q] as [*]u8, pool.u32[q + 1])
 }
 
 // Symbol i of a key: 0x100 | key[i], or 0 past the end.
-func symbol(key: []u8, i: u32) -> u32 => if let b = key[i] { 0x100 | b:u32 } else { 0 }
+func symbol(key:[]u8, i:u32) -> u32 => if let b = key[i] { 0x100 | b:u32 } else { 0 }
 
-func direction(otherbits: u32, c: u32) -> u32 => (1 + (otherbits | c)) >> 9
+func direction(otherbits:u32, c:u32) -> u32 => (1 + (otherbits | c)) >> 9
 
 // The first index at which the symbols of two keys differ: at most the longer
 // length, where only one of them, or for equal keys neither, has a byte.
-func first_difference(a: []u8, b: []u8) -> u32 {
+func first_difference(a:[]u8, b:[]u8) -> u32 {
   let end = max(a.len, b.len)
   for i in end {
     return i when symbol(a, i) != symbol(b, i)
@@ -115,14 +115,14 @@ func first_difference(a: []u8, b: []u8) -> u32 {
 }
 
 // The word index of the child slot an internal node takes for a key.
-func child_slot(node: u32, key: []u8) -> u32 {
+func child_slot(node:u32, key:[]u8) -> u32 {
   let q = index(node)
   let c = symbol(key, pool.u32[q])
   return q + 2 + direction(pool.u32[q + 1], c)
 }
 
 // The external node a search for this key ends at (the tree must be nonempty).
-func best_match(key: []u8) -> u32 {
+func best_match(key:[]u8) -> u32 {
   let p = root
   while !is_external(p) {
     p = pool.u32[child_slot(p, key)]
@@ -131,7 +131,7 @@ func best_match(key: []u8) -> u32 {
 }
 
 // Whether two keys hold the same bytes.
-func same(a: []u8, b: []u8) -> bool {
+func same(a:[]u8, b:[]u8) -> bool {
   return false when a.len != b.len
   for i in a.len {                         // a count, since i indexes both
     return false when a.ptr[i] != b.ptr[i]  // b is as long as a
@@ -140,13 +140,13 @@ func same(a: []u8, b: []u8) -> bool {
 }
 
 // Whether the tree holds this key.
-export func contains(key: []u8) -> bool {
+export func contains(key:[]u8) -> bool {
   return false when root == 0
   return same(key_of(best_match(key)), key)
 }
 
 // Add a key. Returns false when it was already there or the pool is full.
-export func insert(key: []u8) -> bool {
+export func insert(key:[]u8) -> bool {
   if root == 0 {
     let only = alloc(2)
     return false when only == 0
@@ -180,7 +180,7 @@ export func insert(key: []u8) -> bool {
 
   // Walk down again to where the new node belongs: above the first node that
   // tests a later byte, or a lower bit of the same byte.
-  let slot: u32 = 0  // 0 means root
+  let slot:u32 = 0  // 0 means root
   let p = root
   loop {
     break when is_external(p)
@@ -201,13 +201,13 @@ export func insert(key: []u8) -> bool {
 }
 
 // Remove a key. Returns false when it wasn't there.
-export func delete(key: []u8) -> bool {
+export func delete(key:[]u8) -> bool {
   return false when root == 0
 
   // Track the slot holding p and the internal node above it.
-  let slot: u32 = 0
-  let parent: u32 = 0
-  let parent_slot: u32 = 0
+  let slot:u32 = 0
+  let parent:u32 = 0
+  let parent_slot:u32 = 0
   let p = root
   while !is_external(p) {
     parent_slot = slot
@@ -304,7 +304,7 @@ test "first is the smallest key" {
   assert insert("figs")
   let k = first()
   assert k.len == 3
-  assert (k[0] ?? 0) == 'f'
+  assert(k[0] ?? 0) == 'f'
 }
 
 test "an insert the pool has no room for takes none of it" {

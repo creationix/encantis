@@ -1,6 +1,8 @@
 // Comment extraction utility for Encantis
 // Extracts comments with positions for doc comment support
 
+import { pieceAt } from './scan'
+
 export interface Comment {
   // Comment text (without // or /* */)
   text: string
@@ -135,4 +137,13 @@ export function findDocComment(comments: Comment[], declLine: number): string | 
 
   // Join doc comment texts
   return docComments.map((c) => c.text).join('\n')
+}
+
+/**
+ * Whether `offset` lies in a comment or in a literal: a string, a codepoint
+ * literal such as 'ok', or a template's text (what its ${...} holds is code).
+ * Text there names nothing.
+ */
+export function inCommentOrQuote(source: string, offset: number): boolean {
+  return pieceAt(source, offset) !== null
 }
