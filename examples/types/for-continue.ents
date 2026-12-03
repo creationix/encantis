@@ -1,8 +1,8 @@
 // continue in a count loop moves on to the next number.
 
 // The sum of the numbers below n, skipping the multiples of three.
-export func skip_threes(n:u32) -> u32 {
-  let s:u32 = 0
+export func skip_threes(n: u32) -> u32 {
+  let s: u32 = 0
   for i in n {
     continue when i % 3 == 0
     s += i
@@ -12,8 +12,8 @@ export func skip_threes(n:u32) -> u32 {
 
 // The ordered pairs of two different numbers below n. In nested loops,
 // continue applies to the innermost one.
-export func pairs(n:u32) -> u32 {
-  let count:u32 = 0
+export func pairs(n: u32) -> u32 {
+  let count: u32 = 0
   for i in n {
     for j in n {
       continue when i == j

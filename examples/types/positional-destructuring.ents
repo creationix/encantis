@@ -1,30 +1,30 @@
 // Multiple values bind by position, with or without parentheses:
 //   let (a, b) = f()    let a, b = f()    set a, b = f()
 
-export func pair(n:u32) -> (count:u32, clipped:bool) {
+export func pair(n: u32) -> (count: u32, clipped: bool) {
   count = n + 1
   clipped = n > 5
 }
 
 // Unnamed results: positional is the only way to bind them.
-export func divmod(a:u32, b:u32) -> (u32, u32) => (a / b, a % b)
+export func divmod(a: u32, b: u32) -> (u32, u32) => (a / b, a % b)
 
-export func paren(n:u32) -> u32 {
+export func paren(n: u32) -> u32 {
   let (a, b) = pair(n)
   return a + if b { 100 } else { 0 }
 }
 
-export func bare(n:u32) -> u32 {
+export func bare(n: u32) -> u32 {
   let a, b = pair(n)
   return a + if b { 100 } else { 0 }
 }
 
-export func unnamed(a:u32, b:u32) -> u32 {
+export func unnamed(a: u32, b: u32) -> u32 {
   let q, r = divmod(a, b)
   return q * 10 + r
 }
 
-export func reassigned(n:u32) -> u32 {
+export func reassigned(n: u32) -> u32 {
   let a, b = pair(n)
   set a, b = pair(n + 10)
   return a + if b { 100 } else { 0 }

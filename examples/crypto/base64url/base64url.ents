@@ -9,11 +9,11 @@ data encode_table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456
 
 // The length of the encoding of n bytes: 4 characters for each 3 bytes, and
 // 2 or 3 for the 1 or 2 bytes left
-func encoded_len(n:u32) -> u32 => n / 3 * 4 + match n % 3 { 1 => 2, 2 => 3, _ => 0 }
+func encoded_len(n: u32) -> u32 => n / 3 * 4 + match n % 3 { 1 => 2, 2 => 3, _ => 0 }
 
 // Encodes input into output and returns the number of characters written,
 // or `failed`, writing nothing, when output is too short for them
-export func encode(input:[]u8, output:[]mut u8) -> (written:u32) {
+export func encode(input: []u8, output: []mut u8) -> (written: u32) {
   written = encoded_len(input.len)
   return failed when written > output.len
 
@@ -65,13 +65,13 @@ func init_decode() {
 
 // The length of what n characters decode to: 3 bytes for each 4, and 1 or 2
 // for the 2 or 3 left
-func decoded_len(n:u32) -> u32 => n / 4 * 3 + match n % 4 { 2 => 1, 3 => 2, _ => 0 }
+func decoded_len(n: u32) -> u32 => n / 4 * 3 + match n % 4 { 2 => 1, 3 => 2, _ => 0 }
 
 // The n characters at src as one number, 6 bits each, the first highest, or
 // `failed` when one of them is outside the alphabet
-func sextets(src:[*]u8, n:u32) -> u32 {
-  let bits:u32 = 0
-  let seen:u8 = 0
+func sextets(src: [*]u8, n: u32) -> u32 {
+  let bits: u32 = 0
+  let seen: u8 = 0
   for k in n {
     let v = decode_table[src[k]]
     seen |= v
@@ -85,7 +85,7 @@ func sextets(src:[*]u8, n:u32) -> u32 {
 // `failed` when input is no base64url or output is too short. When input
 // goes wrong after its first 4 characters, the bytes of the groups before
 // are already written.
-export func decode(input:[]u8, output:[]mut u8) -> (written:u32) {
+export func decode(input: []u8, output: []mut u8) -> (written: u32) {
   written = decoded_len(input.len)
   return failed when written > output.len
   init_decode()
@@ -121,13 +121,13 @@ export func decode(input:[]u8, output:[]mut u8) -> (written:u32) {
 }
 
 test "base64url" {
-  import "../../../lib/text" "starts_with" func starts_with(s:[]u8, prefix:[]u8) -> bool
+  import "../../../lib/text" "starts_with" func starts_with(s: []u8, prefix: []u8) -> bool
 
   data enc_buf = mut [0:u8; 4096]
   data dec_buf = mut [0:u8; 4096]
 
   // Whether input encodes to code, and code decodes back to input
-  func round_trip(input:[]u8, code:[]u8) -> bool {
+  func round_trip(input: []u8, code: []u8) -> bool {
     return false when encode(input, enc_buf) != code.len || !starts_with(enc_buf, code)
     return false when decode(code, dec_buf) != input.len || !starts_with(dec_buf, input)
     return true

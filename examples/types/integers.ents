@@ -5,21 +5,21 @@ export "mem" memory
 
 // === Scalar operations ===
 
-func add_u8(a:u8, b:u8) -> u8 => a + b
-func add_i8(a:i8, b:i8) -> i8 => a + b
-func add_u16(a:u16, b:u16) -> u16 => a + b
-func add_i16(a:i16, b:i16) -> i16 => a + b
-func add_u32(a:u32, b:u32) -> u32 => a + b
-func add_i32(a:i32, b:i32) -> i32 => a + b
-func add_u64(a:u64, b:u64) -> u64 => a + b
-func add_i64(a:i64, b:i64) -> i64 => a + b
+func add_u8(a: u8, b: u8) -> u8 => a + b
+func add_i8(a: i8, b: i8) -> i8 => a + b
+func add_u16(a: u16, b: u16) -> u16 => a + b
+func add_i16(a: i16, b: i16) -> i16 => a + b
+func add_u32(a: u32, b: u32) -> u32 => a + b
+func add_i32(a: i32, b: i32) -> i32 => a + b
+func add_u64(a: u64, b: u64) -> u64 => a + b
+func add_i64(a: i64, b: i64) -> i64 => a + b
 
 // === Widening and narrowing ===
 
-func widen_u8_u32(x:u8) -> u32 => x
-func widen_u32_u64(x:u32) -> u64 => x
-func narrow_u64_u32(x:u64) -> u32 => x as u32
-func narrow_u32_u8(x:u32) -> u8 => x as u8
+func widen_u8_u32(x: u8) -> u32 => x
+func widen_u32_u64(x: u32) -> u64 => x
+func narrow_u64_u32(x: u64) -> u32 => x as u32
+func narrow_u32_u8(x: u32) -> u8 => x as u8
 
 // === Loads and stores in memory ===
 
@@ -30,41 +30,41 @@ data buf_u64 = mut [0:u64; 2]
 data buf_u128 = mut [0:u128; 1]
 
 // Each index is ranged by its buffer's length, so it needs no bounds check.
-func store_u8(i:u32#(buf_u8.len), v:u8) { buf_u8[i] = v }
-func load_u8(i:u32#(buf_u8.len)) -> u8 => buf_u8[i]
+func store_u8(i: u32#(buf_u8.len), v: u8) { buf_u8[i] = v }
+func load_u8(i: u32#(buf_u8.len)) -> u8 => buf_u8[i]
 
-func store_u16(i:u32#(buf_u16.len), v:u16) { buf_u16[i] = v }
-func load_u16(i:u32#(buf_u16.len)) -> u16 => buf_u16[i]
+func store_u16(i: u32#(buf_u16.len), v: u16) { buf_u16[i] = v }
+func load_u16(i: u32#(buf_u16.len)) -> u16 => buf_u16[i]
 
-func store_u32(i:u32#(buf_u32.len), v:u32) { buf_u32[i] = v }
-func load_u32(i:u32#(buf_u32.len)) -> u32 => buf_u32[i]
+func store_u32(i: u32#(buf_u32.len), v: u32) { buf_u32[i] = v }
+func load_u32(i: u32#(buf_u32.len)) -> u32 => buf_u32[i]
 
-func store_u64(i:u32#(buf_u64.len), v:u64) { buf_u64[i] = v }
-func load_u64(i:u32#(buf_u64.len)) -> u64 => buf_u64[i]
+func store_u64(i: u32#(buf_u64.len), v: u64) { buf_u64[i] = v }
+func load_u64(i: u32#(buf_u64.len)) -> u64 => buf_u64[i]
 
-func store_u128(i:u32#(buf_u128.len), v:u128) { buf_u128[i] = v }
-func load_u128(i:u32#(buf_u128.len)) -> u128 => buf_u128[i]
+func store_u128(i: u32#(buf_u128.len), v: u128) { buf_u128[i] = v }
+func load_u128(i: u32#(buf_u128.len)) -> u128 => buf_u128[i]
 
 // === Type punning ===
 
 // A type view reads the bytes of a buffer as another integer type. Its index
 // is never checked.
-func pun_u8_as_u32(i:u32) -> u32 => buf_u8.u32[i]
-func pun_u32_as_u8(i:u32) -> u8 => buf_u32.u8[i]
+func pun_u8_as_u32(i: u32) -> u32 => buf_u8.u32[i]
+func pun_u32_as_u8(i: u32) -> u8 => buf_u32.u8[i]
 
 // === Bitwise ===
 
-func xor_u32(a:u32, b:u32) -> u32 => a ^ b
-func and_u64(a:u64, b:u64) -> u64 => a & b
-func or_u32(a:u32, b:u32) -> u32 => a | b
-func not_u32(a:u32) -> u32 => ~a
-func rotl_u32(x:u32, n:u32) -> u32 => x <<< n
-func shr_u64(x:u64, n:u64) -> u64 => x >> n
+func xor_u32(a: u32, b: u32) -> u32 => a ^ b
+func and_u64(a: u64, b: u64) -> u64 => a & b
+func or_u32(a: u32, b: u32) -> u32 => a | b
+func not_u32(a: u32) -> u32 => ~a
+func rotl_u32(x: u32, n: u32) -> u32 => x <<< n
+func shr_u64(x: u64, n: u64) -> u64 => x >> n
 
 // === Passing between functions ===
 
-func identity_u64(x:u64) -> u64 => x
-func chain_u32(x:u32) -> u32 => add_u32(add_u32(x, 1), 2)
+func identity_u64(x: u64) -> u64 => x
+func chain_u32(x: u32) -> u32 => add_u32(add_u32(x, 1), 2)
 
 // === Tests ===
 
@@ -72,7 +72,7 @@ test "integers" {
   test "values of different sizes meet in a type that holds both" {
     // A signed and an unsigned value meet in a type that holds both: neither
     // i8 nor u8 holds the other, so one of them is widened first.
-    let small:i8 = 123
+    let small: i8 = 123
     assert small:i16 == 123:u8
     assert small:i64 == 123:u32
     assert 12345:u32 == 12345:i64
@@ -120,16 +120,16 @@ test "integers" {
     assert add_i8(127, 1) == -128  // signed overflow wraps
     assert 100:i8 + 27:i8 == 127:i8
     assert 127:i8 + 1:i8 == -128:i8
-    let expected:i8 = -128
-    let a:i8 = 127
-    let b:i8 = 1
+    let expected: i8 = -128
+    let a: i8 = 127
+    let b: i8 = 1
     assert a + b == expected
   }
 
   test "a u8 sum is held wrapped: 44, not 300" {
     // An operation can't leave a value outside its type's range
-    let x:u8 = 200
-    let y:u8 = 100
+    let x: u8 = 200
+    let y: u8 = 100
     let sum = x + y  // 300 wraps to 44
     assert sum == 44
     assert sum:u32 < 256  // the i32 that holds the u8 holds 44, not 300
@@ -245,45 +245,45 @@ test "integers" {
   // === Wide integer types (two, four or eight i64s) ===
 
   test "100 + 200 is 300 in a u128" {
-    let a:u128 = 100
-    let b:u128 = 200
+    let a: u128 = 100
+    let b: u128 = 200
     assert a + b == 300:u128
   }
 
   test "100 + 200 is 300 in an i128" {
-    let a:i128 = 100
-    let b:i128 = 200
+    let a: i128 = 100
+    let b: i128 = 200
     assert a + b == 300:i128
   }
 
   test "0xFF ^ 0x0F is 0xF0 in a u128" {
-    let a:u128 = 0xFF
-    let b:u128 = 0x0F
+    let a: u128 = 0xFF
+    let b: u128 = 0x0F
     assert a ^ b == 0xF0:u128
   }
 
   test "0xFF ^ 0x0F is 0xF0 in a u256" {
-    let a:u256 = 0xFF
-    let b:u256 = 0x0F
+    let a: u256 = 0xFF
+    let b: u256 = 0x0F
     assert a ^ b == 0xF0:u256
   }
 
   test "1000 + 2000 is 3000 in an i256" {
-    let a:i256 = 1000
-    let b:i256 = 2000
+    let a: i256 = 1000
+    let b: i256 = 2000
     assert a + b == 3000:i256
   }
 
   test "~0 in a u512 is all ones, and one more wraps to 0" {
-    let zero:u512 = 0
+    let zero: u512 = 0
     let all_ones = ~zero
     assert all_ones != zero
     assert all_ones + 1 == zero  // wraps at 512 bits
   }
 
   test "0xAB ^ 0xCD is 0x66 in an i512" {
-    let a:i512 = 0xAB
-    let b:i512 = 0xCD
+    let a: i512 = 0xAB
+    let b: i512 = 0xCD
     assert a ^ b == 0x66:i512
     assert 0xAB:i512 ^ 0xCD:i512 == 0x66:i512
   }

@@ -347,6 +347,9 @@ export function formatEncantis(source: string): string {
   // gap: for a comment after code, the spaces written before it
   interface Tok { kind: TokKind; text: string; gap?: number; assertPosition?: number; operatorIndex?: number }
 
+  // Words a declared name follows; input, output and variant start the editor's labels
+  const DECLARES = new Set(['let', 'def', 'data', 'global', 'comptime', 'input', 'output', 'variant'])
+
   const KEYWORDS = new Set([
     'if', 'elif', 'else', 'while', 'for', 'in', 'loop', 'match',
     'break', 'continue', 'return', 'when',
@@ -519,6 +522,17 @@ export function formatEncantis(source: string): string {
     return false
   }
 
+  // Whether the name at i, followed by a colon, is declared or named there:
+  // it starts the line, a list's item, or a declaration (let, def, data, global, comptime)
+  function declaresName(tokens: Tok[], i: number): boolean {
+    const name = tokens[i]
+    if (name?.kind !== 'word' || KEYWORDS.has(name.text)) return false
+    const before = previousCodeToken(tokens, i - 1)
+    if (!before) return true
+    if (before.kind === 'comma' || (before.kind === 'open' && before.text === '(')) return true
+    return before.kind === 'word' && DECLARES.has(before.text)
+  }
+
   function previousCodeToken(tokens: Tok[], index: number): Tok | undefined {
     while (tokens[index]?.kind === 'comment') index--
     return tokens[index]
@@ -551,8 +565,13 @@ export function formatEncantis(source: string): string {
       // Never space after
       if (L.kind === 'open' && L.text !== '{' && L.text !== '${') { result += R.text; continue }
       if (L.kind === 'dot') { result += R.text; continue }
-      // Never space after colon
-      if (L.kind === 'colon') { result += R.text; continue }
+      // A colon after a name that a declaration or a list starts declares or
+      // names it, and takes a space: x: u32, let n: i64, P(n: 8). Any other
+      // colon types a value and is followed directly: 3:u32, a[i]:i64, y = x:u32
+      if (L.kind === 'colon') {
+        result += (declaresName(tokens, k - 2) ? ' ' : '') + R.text
+        continue
+      }
 
       // {} pair — no space inside empty braces
       if (R.kind === 'close' && R.text === '}' && L.kind === 'open' && (L.text === '{' || L.text === '${')) { result += R.text; continue }

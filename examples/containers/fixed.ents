@@ -9,40 +9,40 @@
 
 import "../../lib/stack" (
   "mark" func mark() -> u32
-  "reset" func reset(m:u32)
+  "reset" func reset(m: u32)
 )
-import "../../lib/fixedalloc" "fixedvec" func fixedvec(comptime n:u32, comptime T:type) -> *mut FixedVec(n, T)
+import "../../lib/fixedalloc" "fixedvec" func fixedvec(comptime n: u32, comptime T: type) -> *mut FixedVec(n, T)
 
 import "../../lib/vec" (
-  "Vec" func Vec(comptime T:type) -> type
-  "vec" func vec(comptime T:type, cap:u32) -> *mut Vec(T)
-  "push" func push(comptime T:type, v:*mut Vec(T), x:T)
+  "Vec" func Vec(comptime T: type) -> type
+  "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
+  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
 )
 
 import "../../lib/fixedvec" (
-  "FixedVec" func FixedVec(comptime n:u32, comptime T:type) -> type
-  "push" func fixed_push(comptime n:u32, comptime T:type, v:*mut FixedVec(n, T), x:T) -> bool
+  "FixedVec" func FixedVec(comptime n: u32, comptime T: type) -> type
+  "push" func fixed_push(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T), x: T) -> bool
 )
 
 import "../../lib/ring" (
-  "Ring" func Ring(comptime n:u32#2147483649, comptime T:type) -> type
-  "push" func record(comptime n:u32, comptime T:type, r:*mut Ring(n, T), x:T)
-  "oldest" func oldest(comptime n:u32, comptime T:type, r:*Ring(n, T), i:u32#n) -> T
+  "Ring" func Ring(comptime n: u32#2147483649, comptime T: type) -> type
+  "push" func record(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T)
+  "oldest" func oldest(comptime n: u32, comptime T: type, r: *Ring(n, T), i: u32#n) -> T
 )
 
 import "../../lib/bits" (
-  "set_bit" func set_bit(comptime w:u32, b:*mut [w]u32, i:u32#(w * 32))
-  "count_bits" func count_bits(comptime w:u32, b:*[w]u32) -> u32
+  "set_bit" func set_bit(comptime w: u32, b: *mut [w]u32, i: u32#(w * 32))
+  "count_bits" func count_bits(comptime w: u32, b: *[w]u32) -> u32
 )
 
-type Cell = (x:i32, y:i32)
+type Cell = (x: i32, y: i32)
 
 // The board is `side` by `side` cells.
 def side = 16
 
 // The neighbours of a cell on the board: at most four, so a FixedVec(4, Cell)
 // holds them with no growing.
-export func neighbours(c:Cell) -> u32 {
+export func neighbours(c: Cell) -> u32 {
   let scope = mark()
   defer reset(scope)
   let out = fixedvec(4, Cell)
@@ -58,7 +58,7 @@ data visited = mut [0:u32; side * side / 32]
 
 // The bit of a cell of the board, row by row. The % changes nothing for a
 // cell of the board: it proves the index is below side * side.
-func bit(c:Cell) -> u32#(side * side) => ((c.y * side + c.x) as u32) % (side * side)
+func bit(c: Cell) -> u32#(side * side) => ((c.y * side + c.x) as u32) % (side * side)
 
 // How many cells a walk of `steps` steps sees, x going up by 7 and y by 3 at
 // each step and wrapping at the edge: each cell it reaches is marked in
@@ -67,7 +67,7 @@ func bit(c:Cell) -> u32#(side * side) => ((c.y * side + c.x) as u32) % (side * s
 // goes, on lib/stack's 256 KiB, which holds a walk of 16384 steps; a longer
 // walk traps for want of space, runs no defer and leaves the space taken, so
 // that every later call that takes stack space traps too.
-export func walk(steps:u32) -> u32 {
+export func walk(steps: u32) -> u32 {
   let scope = mark()
   defer reset(scope)
   visited[..] = 0
@@ -83,9 +83,9 @@ export func walk(steps:u32) -> u32 {
 // The last moves, in a Ring laid out as data.
 def kept = 8
 data moves = mut [0:u32; kept]
-data last_moves:Ring(kept, u32) = mut (0, 0, moves)
+data last_moves: Ring(kept, u32) = mut (0, 0, moves)
 
-export func move(m:u32) { last_moves.record(m) }
+export func move(m: u32) { last_moves.record(m) }
 
 // The oldest move the ring holds: once there have been eight, the eighth last.
 export func eighth_last() -> u32 => last_moves.oldest(0)

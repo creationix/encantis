@@ -4,16 +4,16 @@
 // module's call says so too.
 
 import "./containers" (
-  "Set" func Set(comptime K:type) -> type
-  "hashset" func hashset(comptime K:type, bits:u32) -> *mut Set(K)
-  "add" func add(comptime K:type, s:*mut Set(K), k:K) -> bool
+  "Set" func Set(comptime K: type) -> type
+  "hashset" func hashset(comptime K: type, bits: u32) -> *mut Set(K)
+  "add" func add(comptime K: type, s: *mut Set(K), k: K) -> bool
 )
 
-type Cell = (x:i32, y:i32)
+type Cell = (x: i32, y: i32)
 
-func eq(a:Cell, b:Cell) -> bool => a.x == b.x && a.y == b.y
+func eq(a: Cell, b: Cell) -> bool => a.x == b.x && a.y == b.y
 
-export func once(x:i32) -> bool {
+export func once(x: i32) -> bool {
   let seen = hashset(Cell, 2)
   return seen.add(Cell(x, 1))
 }

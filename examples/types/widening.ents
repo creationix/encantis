@@ -4,17 +4,17 @@
 // integers to a float whose mantissa holds them: up to 16 bits for f32, up to
 // 32 bits for f64.
 
-type Sample = (count:i64, mean:f64)
+type Sample = (count: i64, mean: f64)
 
 // Operands of arithmetic and comparisons.
-func scale(r:f64, n:i32) -> f64 => r * n
-func ratio(n:i32, d:u32) -> f64 => 1.0 * n / d
-func total(a:u8, b:i16, c:i32, d:i64) -> i64 => a + b + c + d
-func above(covered:i32, goal:f64) -> bool => covered >= goal
-func below(goal:f64, covered:i32) -> bool => goal < covered
-func halves(n:i32) -> f64 => n * 0.5
-func promoted(x:f32, y:f64) -> f64 => x + y
-func small(x:f32, n:i16) -> f32 => x * n
+func scale(r: f64, n: i32) -> f64 => r * n
+func ratio(n: i32, d: u32) -> f64 => 1.0 * n / d
+func total(a: u8, b: i16, c: i32, d: i64) -> i64 => a + b + c + d
+func above(covered: i32, goal: f64) -> bool => covered >= goal
+func below(goal: f64, covered: i32) -> bool => goal < covered
+func halves(n: i32) -> f64 => n * 0.5
+func promoted(x: f32, y: f64) -> f64 => x + y
+func small(x: f32, n: i16) -> f32 => x * n
 
 test "an integer operand widens to the float beside it" {
   assert scale(1.5, 4) == 6.0
@@ -39,24 +39,24 @@ test "comparisons widen their operands the same way" {
 
 // A value meeting a declared type: let, assignment, compound assignment,
 // arguments, results, constructor fields and tuple elements.
-func halve(x:f64) -> f64 => x / 2.0
-func widen(n:i32) -> i64 => n
-func widen_unsigned(n:u32) -> i64 => n
-func to_float(n:u32) -> f64 { return n }
+func halve(x: f64) -> f64 => x / 2.0
+func widen(n: i32) -> i64 => n
+func widen_unsigned(n: u32) -> i64 => n
+func to_float(n: u32) -> f64 { return n }
 
-func declared(n:i32) -> f64 {
-  let x:f64 = n
+func declared(n: i32) -> f64 {
+  let x: f64 = n
   return x
 }
 
-func assigned(n:i16) -> i64 {
-  let x:i64 = 0
+func assigned(n: i16) -> i64 {
+  let x: i64 = 0
   x = n
   return x
 }
 
-func accumulated(n:i32, f:f32) -> f64 {
-  let x:f64 = 1.0
+func accumulated(n: i32, f: f32) -> f64 {
+  let x: f64 = 1.0
   x += n
   x *= f
   x -= 2
@@ -64,10 +64,10 @@ func accumulated(n:i32, f:f32) -> f64 {
   return x
 }
 
-func argument(n:i32) -> f64 => halve(n)
-func sample(n:i32, sum:i32) -> Sample => Sample(n, sum)
-func named(count:i32, mean:f32) -> Sample => Sample(count:, mean:)
-func pair(n:i32) -> (i64, f64) => (n, n)
+func argument(n: i32) -> f64 => halve(n)
+func sample(n: i32, sum: i32) -> Sample => Sample(n, sum)
+func named(count: i32, mean: f32) -> Sample => Sample(count:, mean:)
+func pair(n: i32) -> (i64, f64) => (n, n)
 
 test "a value widens to the type it's declared, assigned or returned as" {
   assert widen(-7) == -7
@@ -93,19 +93,19 @@ test "arguments, constructor fields and tuple elements widen" {
 
 // The branches of an if or match widen to one type, with or without a
 // declared one.
-func chosen(c:bool, n:i32, x:f64) -> f64 => if c { n } else { x }
+func chosen(c: bool, n: i32, x: f64) -> f64 => if c { n } else { x }
 
-func inferred(c:bool, n:i32, big:i64) -> i64 {
+func inferred(c: bool, n: i32, big: i64) -> i64 {
   let v = if c { n } else { big }
   return v
 }
 
-func with_literal(c:bool, big:i64) -> i64 {
+func with_literal(c: bool, big: i64) -> i64 {
   let v = if c { 5 } else { big }
   return v
 }
 
-func matched(k:i32, n:i8, big:i64) -> i64 => match k {
+func matched(k: i32, n: i8, big: i64) -> i64 => match k {
   0 => n
   1 => big
   _ => -1
@@ -125,7 +125,7 @@ test "the branches of an if or match widen to one type" {
 
 // A constant takes the type it's used as, all the way down.
 func third() -> f32 {
-  let x:f32 = 1.0 / 3
+  let x: f32 = 1.0 / 3
   return x
 }
 
@@ -134,7 +134,7 @@ func big() -> i64 {
   return x
 }
 
-func plus_four(n:i64) -> i64 => n + (3 - 1) * 2
+func plus_four(n: i64) -> i64 => n + (3 - 1) * 2
 
 test "a constant expression is computed in the type it's used as" {
   assert third() == 1.0:f32 / 3.0:f32
@@ -144,9 +144,9 @@ test "a constant expression is computed in the type it's used as" {
 
 // A shift's count is any integer type. The result has the value's type, or the
 // count's when the count is wider: then the value widens to it first.
-func shifted(x:i64, n:u8) -> i64 => x << n
-func arithmetic(x:i32, n:u32) -> i32 => x >> n
-func counted(x:u32, n:u64) -> u64 => x << n
+func shifted(x: i64, n: u8) -> i64 => x << n
+func arithmetic(x: i32, n: u32) -> i32 => x >> n
+func counted(x: u32, n: u64) -> u64 => x << n
 
 test "a shift takes a count of any integer type" {
   assert shifted(-1, 40) == -1099511627776
@@ -157,15 +157,15 @@ test "a shift takes a count of any integer type" {
 // The elements of an array literal widen to the element type, in registers
 // and in the data section.
 data weights = [1:f64, 2, 3.5]
-data wide:*[3]i64 = [1, -2, 5000000000]
+data wide: *[3]i64 = [1, -2, 5000000000]
 
-func in_registers(n:i32) -> f64 {
-  let a:[3]f64 = [n, 2, 0.5]
+func in_registers(n: i32) -> f64 {
+  let a: [3]f64 = [n, 2, 0.5]
   return a[0] + a[1] + a[2]
 }
 
 func repeated() -> i64 {
-  let a:[2]i64 = [7; 2]
+  let a: [2]i64 = [7; 2]
   return a[0] + a[1]
 }
 
@@ -180,18 +180,18 @@ test "array literal elements widen to the element type" {
 }
 
 // A trailing expression that supplies a named result widens to it.
-func named_result(c:bool, n:i32) -> (r:i64) {
+func named_result(c: bool, n: i32) -> (r: i64) {
   if c { n } else { 5000000000 }
 }
 
 // A match compares its literal patterns in the subject's type.
-func bucket(x:i64) -> i32 => match x {
+func bucket(x: i64) -> i32 => match x {
   0 => 1
   5000000000 => 2
   _ => 3
 }
 
-func is_half(x:f64) -> bool => match x {
+func is_half(x: f64) -> bool => match x {
   0.5 => true
   _ => false
 }

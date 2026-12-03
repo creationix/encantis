@@ -11,7 +11,7 @@ export memory
 data plain = [10, 20, 30, 40]
 
 // Explicit type annotation
-data typed:*[4]i32 = [100, 200, 300, 400]
+data typed: *[4]i32 = [100, 200, 300, 400]
 
 // Repeat literal: N copies of a value
 data zeros = [0:u8; 16]
@@ -23,32 +23,32 @@ data mutable_buf = mut [0:u8; 64]
 // === String / byte data: what the written type makes of the bytes ===
 
 // A slice: the address and the length, 12
-data as_slice:[]u8 = "hello, world"
+data as_slice: []u8 = "hello, world"
 
 // Null-terminated: appends \0, .len scans for null at runtime
-data as_cstr:*[!]u8 = "hello, world"
+data as_cstr: *[!]u8 = "hello, world"
 
 // [!]u8 without the * is the same type, laid out the same way
-data as_cstr_slice:[!]u8 = "hello, world"
+data as_cstr_slice: [!]u8 = "hello, world"
 
 // Many-pointer: raw pointer, no length info
-data as_many_ptr:[*]u8 = "hello, world"
+data as_many_ptr: [*]u8 = "hello, world"
 
 // Explicit fixed-size pointer
-data as_fixed:*[12]u8 = "hello, world"
+data as_fixed: *[12]u8 = "hello, world"
 
 // === Multi-dimensional packed arrays: *[NxM]T ===
 
 // 3x3 matrix: 9 contiguous i32 values
 // Indexing peels one dimension: matrix[row] -> *[3]i32
-data matrix:*[3x3]i32 = [
+data matrix: *[3x3]i32 = [
   [1, 2, 3],
   [4, 5, 6],
   [7, 8, 9],
 ]
 
 // 4x4 byte grid with ranged elements
-data grid:*[4x4]u8#16 = [
+data grid: *[4x4]u8#16 = [
   x"00 01 02 03",
   x"04 05 06 07",
   x"08 09 0a 0b",
@@ -58,10 +58,10 @@ data grid:*[4x4]u8#16 = [
 // === Nested pointer arrays: [][]T, [][!]T ===
 
 // Slice of slices: each inner string is a slice (ptr + len)
-data names:[][]u8 = ["alice", "bob", "charlie"]
+data names: [][]u8 = ["alice", "bob", "charlie"]
 
 // Slice of null-terminated strings
-data c_names:[][!]u8 = ["alice", "bob", "charlie"]
+data c_names: [][!]u8 = ["alice", "bob", "charlie"]
 
 // === Tests ===
 

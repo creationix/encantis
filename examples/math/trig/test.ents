@@ -30,10 +30,10 @@ export func return_slice_of_slices() -> [][]u8 => ["Hello", "World"]
 export func return_nested_cstr() -> *[2][!]u8 => ["Hello", "World"]
 
 // Five slices: three of constant text, name's and color's
-export func template_literal(name:[]u8, color:[]u8) -> [][]u8 => `Welcome ${name} who likes ${color}.`
+export func template_literal(name: []u8, color: []u8) -> [][]u8 => `Welcome ${name} who likes ${color}.`
 
 // Five zero-terminated texts
-export func template_null_literal(name:*[!]u8, color:*[!]u8) -> []*[!]u8 => `Welcome ${name} who likes ${color}.`
+export func template_null_literal(name: *[!]u8, color: *[!]u8) -> []*[!]u8 => `Welcome ${name} who likes ${color}.`
 
 test "each kind of string has its length" {
   assert return_slice().len == 4

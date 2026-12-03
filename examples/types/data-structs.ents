@@ -2,15 +2,15 @@
 // other literal: field after field, with no padding. A tuple gives the fields
 // by position, or by name where it names them, as a constructor does.
 
-type Point = (x:i32, y:i32)
-type Named = (name:[]u8, at:Point, dims:[3]u16, last:u8)
+type Point = (x: i32, y: i32)
+type Named = (name: []u8, at: Point, dims: [3]u16, last: u8)
 
 data pairs = [(1, 2), (3, 4)]
-data points:*[2]Point = [Point(x:5, y:6), Point(y:8, x:7)]
-data swapped:*[1]Point = [(y:8, x:7)]
+data points: *[2]Point = [Point(x: 5, y: 6), Point(y: 8, x: 7)]
+data swapped: *[1]Point = [(y: 8, x: 7)]
 data mixed = [(1:u8, 2:i16, 3:u64), (4, 5, 6)]
 data nested = [((1, 2), 3:u8), ((4, 5), 6)]
-data people:*[2]Named = [("ab", (1, 2), [3, 4, 5], 6), Named("cde", Point(7, 8), [9, 10, 11], 12)]
+data people: *[2]Named = [("ab", (1, 2), [3, 4, 5], 6), Named("cde", Point(7, 8), [9, 10, 11], 12)]
 
 test "an array of tuples" {
   assert pairs[0].0 == 1
@@ -32,9 +32,9 @@ test "an array of structs, a constructor's fields by name in any order" {
 test "a tuple with names gives each field by name, one without by position" {
   assert swapped[0].x == 7
   assert swapped[0].y == 8
-  let local:Point = (y:8, x:7)
+  let local: Point = (y: 8, x: 7)
   assert local.x == 7
-  let placed:Point = (8, 7)
+  let placed: Point = (8, 7)
   assert placed.x == 8
 }
 
@@ -43,14 +43,14 @@ test "a slice field points at its own literal" {
   assert(people[0].name[1] ?? 0) == 'b'
   assert people[1].name.len == 3
   assert(people[1].name[2] ?? 0) == 'e'
-  let n:u32 = 0
+  let n: u32 = 0
   for p in people { n += p.name.len }
   assert n == 5
 }
 
-type Entry = (key:*[!]u8, bytes:*[3]u8, code:u8)
+type Entry = (key: *[!]u8, bytes: *[3]u8, code: u8)
 
-data entries:*[2]Entry = [("ab", "xyz", 1), Entry("hij", [7, 8, 9], 2)]
+data entries: *[2]Entry = [("ab", "xyz", 1), Entry("hij", [7, 8, 9], 2)]
 
 test "a pointer field points at its own literal too" {
   assert entries[0].key.len == 2       // scanned for the zero byte "ab" ends with
@@ -86,8 +86,8 @@ test "tuples in tuples" {
   assert nested[1].1 == 6
 }
 
-func corner(a:i32) -> i32 {
-  let local:*[2]Point = [(x:1, y:2), (x:a, y:4)]
+func corner(a: i32) -> i32 {
+  let local: *[2]Point = [(x: 1, y: 2), (x: a, y: 4)]
   return local[1].x + local[1].y * 10 + local[0].y * 100
 }
 
@@ -95,10 +95,10 @@ test "a tuple with a runtime field is filled in when the literal is reached" {
   assert corner(7) == 247
 }
 
-type Mixed = (a:u64, b:u8, c:f32)
+type Mixed = (a: u64, b: u8, c: f32)
 
-func widths(x:u8) -> f32 {
-  let ms:*[2]Mixed = [(5, x, 1.5), Mixed(7, 2, 2.5)]
+func widths(x: u8) -> f32 {
+  let ms: *[2]Mixed = [(5, x, 1.5), Mixed(7, 2, 2.5)]
   return ms[0].a as f32 + ms[0].b + ms[0].c + ms[1].c + ms[1].a as f32   // a u8 widens to f32
 }
 

@@ -13,14 +13,14 @@
 
 import "./stack" (
   "mark" func mark() -> u32
-  "reset" func reset(m:u32)
-  "alloc" func alloc(n:u32) -> u32
+  "reset" func reset(m: u32)
+  "alloc" func alloc(n: u32) -> u32
 )
-import "./fixedvec" "FixedVec" func FixedVec(comptime n:u32, comptime T:type) -> type
-import "./ring" "Ring" func Ring(comptime n:u32#2147483649, comptime T:type) -> type
+import "./fixedvec" "FixedVec" func FixedVec(comptime n: u32, comptime T: type) -> type
+import "./ring" "Ring" func Ring(comptime n: u32#2147483649, comptime T: type) -> type
 
 // An empty FixedVec(n, T) of fixedvec.ents.
-export func fixedvec(comptime n:u32, comptime T:type) -> *mut FixedVec(n, T) {
+export func fixedvec(comptime n: u32, comptime T: type) -> *mut FixedVec(n, T) {
   let at = alloc(sizeof(FixedVec(n, T)) + n * sizeof(T))
   let v = at as *mut FixedVec(n, T)
   v.* = FixedVec(n, T)(0, (at + sizeof(FixedVec(n, T))) as *mut [n]T)
@@ -28,21 +28,21 @@ export func fixedvec(comptime n:u32, comptime T:type) -> *mut FixedVec(n, T) {
 }
 
 // An empty Ring(n, T) of ring.ents.
-export func ring(comptime n:u32, comptime T:type) -> *mut Ring(n, T) {
+export func ring(comptime n: u32, comptime T: type) -> *mut Ring(n, T) {
   let at = alloc(sizeof(Ring(n, T)) + n * sizeof(T))
   let r = at as *mut Ring(n, T)
   r.* = Ring(n, T)(0, 0, (at + sizeof(Ring(n, T))) as *mut [n]T)
   return r
 }
 
-type Pt = (x:i32, y:i32)
+type Pt = (x: i32, y: i32)
 
 test "a FixedVec: its elements lie right after the header" {
   import "./fixedvec" (
-    "push" func push(comptime n:u32, comptime T:type, v:*mut FixedVec(n, T), x:T) -> bool
-    "last" func last(comptime n:u32, comptime T:type, v:*FixedVec(n, T)) -> T
-    "pop" func pop(comptime n:u32, comptime T:type, v:*mut FixedVec(n, T)) -> T
-    "items" func items(comptime n:u32, comptime T:type, v:*FixedVec(n, T)) -> []T
+    "push" func push(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T), x: T) -> bool
+    "last" func last(comptime n: u32, comptime T: type, v: *FixedVec(n, T)) -> T
+    "pop" func pop(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T)) -> T
+    "items" func items(comptime n: u32, comptime T: type, v: *FixedVec(n, T)) -> []T
   )
   let scope = mark()
   defer reset(scope)
@@ -69,9 +69,9 @@ test "a FixedVec: its elements lie right after the header" {
 
 test "a Ring" {
   import "./ring" (
-    "push" func ring_push(comptime n:u32, comptime T:type, r:*mut Ring(n, T), x:T)
-    "oldest" func oldest(comptime n:u32, comptime T:type, r:*Ring(n, T), i:u32#n) -> T
-    "newest" func newest(comptime n:u32, comptime T:type, r:*Ring(n, T)) -> T
+    "push" func ring_push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T)
+    "oldest" func oldest(comptime n: u32, comptime T: type, r: *Ring(n, T), i: u32#n) -> T
+    "newest" func newest(comptime n: u32, comptime T: type, r: *Ring(n, T)) -> T
   )
   let scope = mark()
   defer reset(scope)

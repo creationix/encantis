@@ -18,10 +18,10 @@ func fe_one() -> Fe => (1, 0, 0, 0, 0)
 
 // === Addition and subtraction: limb by limb, with no carry ===
 
-export func fe_add(f:Fe, g:Fe) -> Fe => (f.0 + g.0, f.1 + g.1, f.2 + g.2, f.3 + g.3, f.4 + g.4)
+export func fe_add(f: Fe, g: Fe) -> Fe => (f.0 + g.0, f.1 + g.1, f.2 + g.2, f.3 + g.3, f.4 + g.4)
 
 // f + 2p - g
-export func fe_sub(f:Fe, g:Fe) -> Fe => (
+export func fe_sub(f: Fe, g: Fe) -> Fe => (
   f.0 + two_p0 - g.0,
   f.1 + two_p - g.1,
   f.2 + two_p - g.2,
@@ -34,7 +34,7 @@ export func fe_sub(f:Fe, g:Fe) -> Fe => (
 // Each limb keeps its low 51 bits and passes the rest up. What passes out of
 // the top limb, at 2^255, comes back in at the bottom times 19, since 2^255
 // is 19 mod p.
-export func fe_carry(h:Fe) -> Fe {
+export func fe_carry(h: Fe) -> Fe {
   let (h0, h1, h2, h3, h4) = h
   h1 += h0 >> 51
   h0 &= mask51
@@ -57,7 +57,7 @@ export func fe_carry(h:Fe) -> Fe {
 // product of limbs i and j with i + j >= 5 lies at 2^255 and above, so it
 // comes back at limb i + j - 5 times 19: g's limbs are multiplied by 19 for
 // those.
-export func fe_mul(f:Fe, g:Fe) -> Fe {
+export func fe_mul(f: Fe, g: Fe) -> Fe {
   let (f0, f1, f2, f3, f4) = f
   let (g0, g1, g2, g3, g4) = g
   let g1_19 = g1 * 19
@@ -86,15 +86,15 @@ export func fe_mul(f:Fe, g:Fe) -> Fe {
 }
 
 // f * f
-export func fe_sq(f:Fe) -> Fe => fe_mul(f, f)
+export func fe_sq(f: Fe) -> Fe => fe_mul(f, f)
 
-export func fe_mul_small(f:Fe, s:u64) -> Fe => fe_carry((f.0 * s, f.1 * s, f.2 * s, f.3 * s, f.4 * s))
+export func fe_mul_small(f: Fe, s: u64) -> Fe => fe_carry((f.0 * s, f.1 * s, f.2 * s, f.3 * s, f.4 * s))
 
 // === Reduction and equality ===
 
 // The representation of f below p: carried twice, and then less p where it
 // is p or more, chosen with a mask rather than a branch
-export func fe_reduce(f:Fe) -> Fe {
+export func fe_reduce(f: Fe) -> Fe {
   let h = fe_carry(fe_carry(f))
 
   // t = h - p, the borrow of each limb taken from the next
@@ -115,7 +115,7 @@ export func fe_reduce(f:Fe) -> Fe {
   )
 }
 
-export func fe_eq(f:Fe, g:Fe) -> bool {
+export func fe_eq(f: Fe, g: Fe) -> bool {
   let a = fe_reduce(f)
   let b = fe_reduce(g)
   return a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3 && a.4 == b.4
@@ -124,7 +124,7 @@ export func fe_eq(f:Fe, g:Fe) -> bool {
 // === Powers ===
 
 // f squared n times: f^(2^n)
-func fe_sq_n(f:Fe, n:u32) -> Fe {
+func fe_sq_n(f: Fe, n: u32) -> Fe {
   for i in n {
     f = fe_sq(f)
   }
@@ -133,7 +133,7 @@ func fe_sq_n(f:Fe, n:u32) -> Fe {
 
 // z^(2^250 - 1), and z^11 on the way: the start that the inverse and the
 // square root share
-func fe_pow250m1(z:Fe) -> (Fe, Fe) {
+func fe_pow250m1(z: Fe) -> (Fe, Fe) {
   let z2 = fe_sq(z)
   let z9 = fe_mul(fe_sq(fe_sq(z2)), z)
   let z11 = fe_mul(z9, z2)
@@ -149,13 +149,13 @@ func fe_pow250m1(z:Fe) -> (Fe, Fe) {
 }
 
 // 1/z, as z^(p - 2) by Fermat's little theorem: p - 2 = 2^255 - 21
-export func fe_inv(z:Fe) -> Fe {
+export func fe_inv(z: Fe) -> Fe {
   let (t, z11) = fe_pow250m1(z)
   return fe_mul(fe_sq_n(t, 5), z11)
 }
 
 // z^((p + 3) / 8) = z^(2^252 - 2), the candidate square root of z
-export func fe_pow252m2(z:Fe) -> Fe {
+export func fe_pow252m2(z: Fe) -> Fe {
   let t = fe_pow250m1(z).0
   return fe_sq(fe_mul(fe_sq(t), z)) // (z^(2^251 - 1))^2
 }
@@ -196,7 +196,7 @@ test "field arithmetic" {
   }
 
   test "a - a is zero" {
-    let a:Fe = (100, 200, 300, 400, 500)
+    let a: Fe = (100, 200, 300, 400, 500)
     // a - a is 2p before it is reduced
     assert fe_eq(fe_sub(a, a), fe_zero())
   }
@@ -207,13 +207,13 @@ test "field arithmetic" {
   }
 
   test "a times 0 is 0" {
-    let a:Fe = (12345, 67890, 0, 0, 0)
+    let a: Fe = (12345, 67890, 0, 0, 0)
     assert fe_eq(fe_mul(a, fe_zero()), fe_zero())
   }
 
   test "a times b is b times a" {
-    let a:Fe = (7, 0, 0, 0, 0)
-    let b:Fe = (13, 0, 0, 0, 0)
+    let a: Fe = (7, 0, 0, 0, 0)
+    let b: Fe = (13, 0, 0, 0, 0)
     assert fe_eq(fe_mul(a, b), fe_mul(b, a))
   }
 
@@ -232,7 +232,7 @@ test "field arithmetic" {
   }
 
   test "a squared is a times a" {
-    let a:Fe = (123, 456, 0, 0, 0)
+    let a: Fe = (123, 456, 0, 0, 0)
     assert fe_eq(fe_sq(a), fe_mul(a, a))
   }
 
@@ -257,12 +257,12 @@ test "field arithmetic" {
   }
 
   test "42 times its inverse is 1" {
-    let x:Fe = (42, 0, 0, 0, 0)
+    let x: Fe = (42, 0, 0, 0, 0)
     assert fe_eq(fe_mul(x, fe_inv(x)), fe_one())
   }
 
   test "a large value times its inverse is 1" {
-    let x:Fe = (0x123456789ABCD, 0xFEDCBA987654, 0, 0, 0)
+    let x: Fe = (0x123456789ABCD, 0xFEDCBA987654, 0, 0, 0)
     assert fe_eq(fe_mul(x, fe_inv(x)), fe_one())
   }
 
@@ -282,7 +282,7 @@ test "field arithmetic" {
   }
 
   test "pow252m2 recovers sqrt of 49" {
-    let seven:Fe = (7, 0, 0, 0, 0)
+    let seven: Fe = (7, 0, 0, 0, 0)
     let a = fe_carry(fe_sq(seven))
     let beta = fe_carry(fe_pow252m2(a))
     let beta2 = fe_carry(fe_sq(beta))

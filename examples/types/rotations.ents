@@ -1,20 +1,20 @@
 // <<< rotates left and >>> rotates right, within the width of the value:
 // the bits that leave one end come back at the other.
 
-func rotl32(x:u32, n:u32) -> u32 => x <<< n
-func rotr32(x:u32, n:u32) -> u32 => x >>> n
-func rotr64(x:u64, n:u64) -> u64 => x >>> n
-func rotr_signed(x:i32, n:i32) -> i32 => x >>> n
+func rotl32(x: u32, n: u32) -> u32 => x <<< n
+func rotr32(x: u32, n: u32) -> u32 => x >>> n
+func rotr64(x: u64, n: u64) -> u64 => x >>> n
+func rotr_signed(x: i32, n: i32) -> i32 => x >>> n
 
-func rotl8(x:u8, n:u8) -> u8 => x <<< n
-func rotr8(x:u8, n:u8) -> u8 => x >>> n
-func rotl16(x:u16, n:u32) -> u16 => x <<< n
-func rotr16(x:u16, n:u32) -> u16 => x >>> n
-func rotl_i8(x:i8, n:u8) -> i8 => x <<< n
+func rotl8(x: u8, n: u8) -> u8 => x <<< n
+func rotr8(x: u8, n: u8) -> u8 => x >>> n
+func rotl16(x: u16, n: u32) -> u16 => x <<< n
+func rotr16(x: u16, n: u32) -> u16 => x >>> n
+func rotl_i8(x: i8, n: u8) -> i8 => x <<< n
 
-func rotr128(x:u128, n:u128) -> u128 => x >>> n
+func rotr128(x: u128, n: u128) -> u128 => x >>> n
 
-func in_place(x:u32) -> u32 {
+func in_place(x: u32) -> u32 {
   x <<<= 8
   x >>>= 4
   return x

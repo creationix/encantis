@@ -24,7 +24,7 @@ def params = 0x01010000:u64
 
 // The order in which each round takes the 16 words of a block. Rounds 10
 // and 11 take them as rounds 0 and 1 do.
-data sigma:*[12x16]u8#16 = [
+data sigma: *[12x16]u8#16 = [
   [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
   [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
   [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
@@ -44,7 +44,7 @@ data cv = mut [0:u64; 16]    // compress's working vector
 data pad = mut [0:u64; 16]   // the last block, filled out with zeros
 
 // G: mixes two message words, x and y, into four words of the working vector
-func g(v:*mut [16]u64, a:u32#16, b:u32#16, c:u32#16, d:u32#16, x:u64, y:u64) {
+func g(v: *mut [16]u64, a: u32#16, b: u32#16, c: u32#16, d: u32#16, x: u64, y: u64) {
   v[a] += v[b] + x
   v[d] = (v[d] ^ v[a]) >>> 32
   v[c] += v[d]
@@ -57,7 +57,7 @@ func g(v:*mut [16]u64, a:u32#16, b:u32#16, c:u32#16, d:u32#16, x:u64, y:u64) {
 
 // F: mixes one block into the state. count is the number of bytes hashed
 // with this block, and last marks the final block.
-func compress(block:*[16]u64, count:u64, last:bool) {
+func compress(block: *[16]u64, count: u64, last: bool) {
   cv[0..8] = h
   cv[8..16] = iv
   // The count is 128 bits, in cv[12] and cv[13]. A slice holds fewer than
@@ -88,7 +88,7 @@ func compress(block:*[16]u64, count:u64, last:bool) {
 }
 
 // Hashes input into h, for a digest of digest_len bytes
-func blake2b(input:[]u8, digest_len:u64) {
+func blake2b(input: []u8, digest_len: u64) {
   h[..] = iv
   h[0] ^= params | digest_len
 
@@ -96,7 +96,7 @@ func blake2b(input:[]u8, digest_len:u64) {
   // is whole
   let ptr = input.ptr
   let remaining = input.len
-  let count:u64 = 0
+  let count: u64 = 0
   while remaining > block_size {
     count += block_size
     compress(ptr as *[16]u64, count, false)
@@ -110,13 +110,13 @@ func blake2b(input:[]u8, digest_len:u64) {
 }
 
 // BLAKE2b-256: the first 32 bytes of the state
-func blake2b_256(input:[]u8) -> u256 {
+func blake2b_256(input: []u8) -> u256 {
   blake2b(input, 32)
   return h.u256[0]
 }
 
 // BLAKE2b-512: all 64 bytes of the state
-func blake2b_512(input:[]u8) -> u512 {
+func blake2b_512(input: []u8) -> u512 {
   blake2b(input, 64)
   return h.u512[0]
 }
@@ -125,7 +125,7 @@ test "blake2b" {
   data result_buf = mut [0:u8; 32]
 
   // Byte idx of the BLAKE2b-256 digest of input, through memory
-  func hash_byte(input:[]u8, idx:u32#32) -> u8 {
+  func hash_byte(input: []u8, idx: u32#32) -> u8 {
     result_buf.u256[0] = blake2b_256(input)
     return result_buf[idx]
   }

@@ -8,17 +8,17 @@ type Element = host
 type Timer = host
 
 import "dom" (
-  "show" func show(e:Element, n:u32)
-  "every" func every(ms:u32) -> Timer
-  "stop" func stop(t:Timer)
+  "show" func show(e: Element, n: u32)
+  "every" func every(ms: u32) -> Timer
+  "stop" func stop(t: Timer)
 )
 
-global label:?Element = 0
-global ticker:?Timer = 0
-global count:u32
+global label: ?Element = 0
+global ticker: ?Timer = 0
+global count: u32
 
 // The host calls this once, with the element to count into.
-export func mount(e:Element) {
+export func mount(e: Element) {
   label = e
   ticker = every(1000)
   show(e, count)

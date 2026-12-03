@@ -3,12 +3,12 @@
 // call of an imported function is a direct call.
 
 import "./util" (
-  "add" func add(a:i32, b:i32) -> i32
-  "mul" func mul(a:i32, b:i32) -> i32
+  "add" func add(a: i32, b: i32) -> i32
+  "mul" func mul(a: i32, b: i32) -> i32
 )
 
 // (a + b) squared.
-export func square_sum(a:i32, b:i32) -> i32 {
+export func square_sum(a: i32, b: i32) -> i32 {
   let sum = add(a, b)
   return mul(sum, sum)
 }

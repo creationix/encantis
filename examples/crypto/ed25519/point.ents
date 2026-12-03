@@ -9,23 +9,23 @@
 // result, so the result may go to an operand's slot.
 
 import "./field" (
-  "fe_add" func fe_add(f:Fe, g:Fe) -> Fe
-  "fe_sub" func fe_sub(f:Fe, g:Fe) -> Fe
-  "fe_mul" func fe_mul(f:Fe, g:Fe) -> Fe
-  "fe_sq" func fe_sq(f:Fe) -> Fe
-  "fe_carry" func fe_carry(h:Fe) -> Fe
-  "fe_reduce" func fe_reduce(f:Fe) -> Fe
-  "fe_inv" func fe_inv(z:Fe) -> Fe
-  "fe_eq" func fe_eq(f:Fe, g:Fe) -> bool
+  "fe_add" func fe_add(f: Fe, g: Fe) -> Fe
+  "fe_sub" func fe_sub(f: Fe, g: Fe) -> Fe
+  "fe_mul" func fe_mul(f: Fe, g: Fe) -> Fe
+  "fe_sq" func fe_sq(f: Fe) -> Fe
+  "fe_carry" func fe_carry(h: Fe) -> Fe
+  "fe_reduce" func fe_reduce(f: Fe) -> Fe
+  "fe_inv" func fe_inv(z: Fe) -> Fe
+  "fe_eq" func fe_eq(f: Fe, g: Fe) -> bool
   "fe_d" func fe_d() -> Fe
-  "fe_pow252m2" func fe_pow252m2(z:Fe) -> Fe
+  "fe_pow252m2" func fe_pow252m2(z: Fe) -> Fe
   "fe_sqrtm1" func fe_sqrtm1() -> Fe
 )
 
 type Fe = (u64, u64, u64, u64, u64)
 
 // 160 bytes in memory: four elements of five u64 limbs each
-type Point = (x:Fe, y:Fe, z:Fe, t:Fe)
+type Point = (x: Fe, y: Fe, z: Fe, t: Fe)
 
 def slots = 6
 
@@ -39,7 +39,7 @@ func identity() -> Point => (fe_zero(), fe_one(), fe_one(), fe_zero())
 
 // === Doubling and addition (Hisil, Wong, Carter and Dawson 2008, for a = -1) ===
 
-export func point_double(buf:*mut [slots]Point, out:u32#slots, p:u32#slots) {
+export func point_double(buf: *mut [slots]Point, out: u32#slots, p: u32#slots) {
   // Field by field: `let (x:, y:, z:) = buf[p]` would load t as well, since a
   // pattern takes the whole value apart (reference 6.5)
   let x = buf[p].x
@@ -57,9 +57,9 @@ export func point_double(buf:*mut [slots]Point, out:u32#slots, p:u32#slots) {
   buf[out] = (fe_mul(e, f), fe_mul(g, h), fe_mul(f, g), fe_mul(e, h))
 }
 
-export func point_add(buf:*mut [slots]Point, out:u32#slots, p:u32#slots, q:u32#slots) {
-  let (x:x1, y:y1, z:z1, t:t1) = buf[p]
-  let (x:x2, y:y2, z:z2, t:t2) = buf[q]
+export func point_add(buf: *mut [slots]Point, out: u32#slots, p: u32#slots, q: u32#slots) {
+  let (x: x1, y: y1, z: z1, t: t1) = buf[p]
+  let (x: x2, y: y2, z: z2, t: t2) = buf[q]
   let a = fe_mul(x1, x2)
   let b = fe_mul(y1, y2)
   let c = fe_mul(fe_mul(t1, t2), fe_d())
@@ -74,13 +74,13 @@ export func point_add(buf:*mut [slots]Point, out:u32#slots, p:u32#slots, q:u32#s
   buf[out] = (fe_mul(e, f), fe_mul(g, h), fe_mul(f, g), fe_mul(e, h))
 }
 
-export func point_neg(buf:*mut [slots]Point, out:u32#slots, p:u32#slots) {
+export func point_neg(buf: *mut [slots]Point, out: u32#slots, p: u32#slots) {
   let (x:, y:, z:, t:) = buf[p]
   buf[out] = (fe_sub(fe_zero(), x), y, z, fe_sub(fe_zero(), t))
 }
 
 // x1/z1 == x2/z2 and y1/z1 == y2/z2, multiplied out
-export func point_eq(buf:*[slots]Point, p:u32#slots, q:u32#slots) -> bool {
+export func point_eq(buf: *[slots]Point, p: u32#slots, q: u32#slots) -> bool {
   let x1 = buf[p].x
   let y1 = buf[p].y
   let z1 = buf[p].z
@@ -110,7 +110,7 @@ func base_y() -> Fe => (
   0x6666666666666
 )
 
-export func pt_set_base(buf:*mut [slots]Point, i:u32#slots) {
+export func pt_set_base(buf: *mut [slots]Point, i: u32#slots) {
   buf[i] = (base_x(), base_y(), fe_one(), fe_carry(fe_mul(base_x(), base_y())))
 }
 
@@ -118,7 +118,7 @@ export func pt_set_base(buf:*mut [slots]Point, i:u32#slots) {
 
 // out = scalar times the point in slot base, by doubling and adding from the
 // top bit down. scalar is 32 bytes, little-endian. out is any slot but base.
-export func scalar_mult(buf:*mut [slots]Point, out:u32#slots, base:u32#slots, scalar:*[32]u8) {
+export func scalar_mult(buf: *mut [slots]Point, out: u32#slots, base: u32#slots, scalar: *[32]u8) {
   buf[out] = identity()
   for i in scalar.len {
     // The bytes from the last down: i is below 32, so the & changes nothing,
@@ -137,7 +137,7 @@ export func scalar_mult(buf:*mut [slots]Point, out:u32#slots, base:u32#slots, sc
 
 // f as 32 bytes, little-endian, after reducing it below p: the five 51-bit
 // limbs packed into four u64 words
-export func fe_tobytes(out:*mut [32]u8, f:Fe) {
+export func fe_tobytes(out: *mut [32]u8, f: Fe) {
   let (h0, h1, h2, h3, h4) = fe_reduce(fe_carry(f))
   out.u64[0] = h0 | h1 << 51
   out.u64[1] = h1 >> 13 | h2 << 38
@@ -146,7 +146,7 @@ export func fe_tobytes(out:*mut [32]u8, f:Fe) {
 }
 
 // The 32 bytes of an encoding as an element, leaving out bit 255
-export func fe_frombytes(s:*[32]u8) -> Fe => (
+export func fe_frombytes(s: *[32]u8) -> Fe => (
   s.u64[0] & mask51,
   (s.u64[0] >> 51 | s.u64[1] << 13) & mask51,
   (s.u64[1] >> 38 | s.u64[2] << 26) & mask51,
@@ -155,7 +155,7 @@ export func fe_frombytes(s:*[32]u8) -> Fe => (
 )
 
 // A point is encoded as its y, with the low bit of x in bit 255
-export func point_encode(out:*mut [32]u8, buf:*[slots]Point, i:u32#slots) {
+export func point_encode(out: *mut [32]u8, buf: *[slots]Point, i: u32#slots) {
   let x = buf[i].x
   let y = buf[i].y
   let zinv = fe_inv(buf[i].z)
@@ -168,7 +168,7 @@ export func point_encode(out:*mut [32]u8, buf:*[slots]Point, i:u32#slots) {
 // x is a square root of (y^2 - 1) / (d y^2 + 1), and bit 255 says which.
 // Each point has one encoding, and decode refuses the others, as RFC 8032
 // 5.1.3 does.
-export func point_decode(buf:*mut [slots]Point, i:u32#slots, encoded:*[32]u8) -> bool {
+export func point_decode(buf: *mut [slots]Point, i: u32#slots, encoded: *[32]u8) -> bool {
   let x_sign = encoded[31] >> 7
   let y = fe_frombytes(encoded)
   // y is below p, whose limbs are 2^51 - 19 and then four of 2^51 - 1: the 19
@@ -203,7 +203,7 @@ export func point_decode(buf:*mut [slots]Point, i:u32#slots, encoded:*[32]u8) ->
 
 test "point operations" {
   // The tests share these slots, and each sets the slots it reads.
-  data b:*mut [slots]Point = mut [
+  data b: *mut [slots]Point = mut [
     ((0, 0, 0, 0, 0), (0, 0, 0, 0, 0), (0, 0, 0, 0, 0), (0, 0, 0, 0, 0)); slots
   ]
   data s = mut [0:u8; 32]
@@ -211,7 +211,7 @@ test "point operations" {
   data enc2 = mut [0:u8; 32]
 
   // The scalar n, little-endian, in s
-  func set_scalar(n:u64) {
+  func set_scalar(n: u64) {
     s[..] = 0
     s.u64[0] = n
   }

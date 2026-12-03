@@ -17,7 +17,7 @@ def long_jump_0 = 0xd2a98b26625eee7b:u64
 def long_jump_1 = 0xdddf9b1090aa7ac1:u64
 
 // Returns the next number, and steps the state on in place
-export func next(state:*mut [2]u64) -> (result:u64) {
+export func next(state: *mut [2]u64) -> (result: u64) {
   let s0 = state[0]
   let s1 = state[1]
 
@@ -32,11 +32,11 @@ export func next(state:*mut [2]u64) -> (result:u64) {
 // word1's, each from its lowest: at each set bit the state is XORed into
 // the sum, and at every bit the state steps as next steps it. The state is
 // held in registers meanwhile, and the sum stored in its place at the end.
-func jump_by(state:*mut [2]u64, word0:u64, word1:u64) {
+func jump_by(state: *mut [2]u64, word0: u64, word1: u64) {
   let s0 = state[0]
   let s1 = state[1]
-  let t0:u64 = 0
-  let t1:u64 = 0
+  let t0: u64 = 0
+  let t1: u64 = 0
   for w in 2 {
     let word = if w == 0 { word0 } else { word1 }
     for b in 64 {
@@ -55,13 +55,13 @@ func jump_by(state:*mut [2]u64, word0:u64, word1:u64) {
 
 // Jump function - equivalent to 2^64 calls to next()
 // Used to generate non-overlapping subsequences for parallel computations
-export func jump(state:*mut [2]u64) {
+export func jump(state: *mut [2]u64) {
   jump_by(state, jump_0, jump_1)
 }
 
 // Long-jump function - equivalent to 2^96 calls to next()
 // Used to generate 2^32 starting points for distributed computations
-export func long_jump(state:*mut [2]u64) {
+export func long_jump(state: *mut [2]u64) {
   jump_by(state, long_jump_0, long_jump_1)
 }
 
@@ -69,7 +69,7 @@ export func long_jump(state:*mut [2]u64) {
 test "xoroshiro128+" {
   data tv_state = mut [0:u64; 2]
 
-  func seed(s0:u64, s1:u64) {
+  func seed(s0: u64, s1: u64) {
     tv_state[0] = s0
     tv_state[1] = s1
   }

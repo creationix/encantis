@@ -4,11 +4,11 @@
 
 export memory
 
-data names:[][]u8 = ["Alice", "Bob", "Charlie"]
+data names: [][]u8 = ["Alice", "Bob", "Charlie"]
 data scores = [95, 87, 42]:*[_]i32
 
 // An optional pointer, resolved with if let.
-export func deref_or_zero(p:?*u32) -> u32 {
+export func deref_or_zero(p: ?*u32) -> u32 {
   if let val = p {
     return val.*
   }
@@ -16,12 +16,12 @@ export func deref_or_zero(p:?*u32) -> u32 {
 }
 
 // An optional slice, resolved with ??.
-export func slice_len(s:?[]u8) -> u32 => (s ?? "empty").len
+export func slice_len(s: ?[]u8) -> u32 => (s ?? "empty").len
 
 // An element of a [][]u8 at a run-time index is a ?[]u8: none past the end.
-export func get_name(i:u32) -> []u8 => names[i] ?? "Unknown"
+export func get_name(i: u32) -> []u8 => names[i] ?? "Unknown"
 
-export func name_len(i:u32) -> u32 {
+export func name_len(i: u32) -> u32 {
   if let name = names[i] {
     return name.len
   }
@@ -30,9 +30,9 @@ export func name_len(i:u32) -> u32 {
 
 // A number has no none, so an element of a *[N]i32 at a run-time index is
 // resolved where it is read, with ?? or if let.
-export func get_score(i:u32) -> i32 => scores[i] ?? -1
+export func get_score(i: u32) -> i32 => scores[i] ?? -1
 
-export func has_score(i:u32) -> bool {
+export func has_score(i: u32) -> bool {
   if let score = scores[i] {
     return score > 0
   }
@@ -40,7 +40,7 @@ export func has_score(i:u32) -> bool {
 }
 
 // A ?[]u8 can be kept in a variable and resolved later.
-export func find_name(i:u32) -> u32 {
+export func find_name(i: u32) -> u32 {
   let maybe = names[i]
   let resolved = maybe ?? "nobody"
   return resolved.len

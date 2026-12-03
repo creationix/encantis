@@ -1,7 +1,7 @@
 // This is a module-level doc, it shouldn't be attached to anything
 
 // This should be attached to the "double" function
-export "double" func double(x:i32) -> i32 {
+export "double" func double(x: i32) -> i32 {
   return x * 2
 }
 

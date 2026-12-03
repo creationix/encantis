@@ -20,15 +20,15 @@
 
 import "./stack" (
   "mark" func mark() -> u32
-  "reset" func reset(m:u32)
-  "alloc" func alloc(n:u32) -> u32
-  "extend" func extend(n:u32) -> u32
+  "reset" func reset(m: u32)
+  "alloc" func alloc(n: u32) -> u32
+  "extend" func extend(n: u32) -> u32
 )
 
-export func Vec(comptime T:type) -> type => (ptr:[*]mut T, len:u32, cap:u32)
+export func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 
 // An empty Vec with room for cap elements (at least one).
-export func vec(comptime T:type, cap:u32) -> *mut Vec(T) {
+export func vec(comptime T: type, cap: u32) -> *mut Vec(T) {
   let room = if cap == 0 { 1 } else { cap }
   let v = alloc(sizeof(Vec(T))) as *mut Vec(T)
   v.* = Vec(T)(alloc(room * sizeof(T)) as [*]mut T, 0, room)
@@ -36,7 +36,7 @@ export func vec(comptime T:type, cap:u32) -> *mut Vec(T) {
 }
 
 // Adds x at the end, growing the storage when it is full.
-export func push(comptime T:type, v:*mut Vec(T), x:T) {
+export func push(comptime T: type, v: *mut Vec(T), x: T) {
   if v.len == v.cap {
     let bytes = v.cap * sizeof(T)
     if (v.ptr as u32) + bytes == mark() {
@@ -55,31 +55,31 @@ export func push(comptime T:type, v:*mut Vec(T), x:T) {
 }
 
 // Takes the last element off. Traps when there is none.
-export func pop(comptime T:type, v:*mut Vec(T)) -> T {
+export func pop(comptime T: type, v: *mut Vec(T)) -> T {
   assert v.len > 0
   v.len -= 1
   return v.ptr[v.len]
 }
 
 // The last element. Traps when there is none.
-export func last(comptime T:type, v:*Vec(T)) -> T {
+export func last(comptime T: type, v: *Vec(T)) -> T {
   assert v.len > 0
   return v.ptr[v.len - 1]
 }
 
 // The elements, in the order they were pushed. Valid until the next push.
-export func items(comptime T:type, v:*Vec(T)) -> []T => v.ptr[0..v.len]
+export func items(comptime T: type, v: *Vec(T)) -> []T => v.ptr[0..v.len]
 
 // The elements, to change in place (to sort them, say). Valid until the
 // next push.
-export func items_mut(comptime T:type, v:*mut Vec(T)) -> []mut T => v.ptr[0..v.len]
+export func items_mut(comptime T: type, v: *mut Vec(T)) -> []mut T => v.ptr[0..v.len]
 
 // Empties the Vec and keeps its storage.
-export func clear(comptime T:type, v:*mut Vec(T)) {
+export func clear(comptime T: type, v: *mut Vec(T)) {
   v.len = 0
 }
 
-type Pt = (x:i32, y:i32)
+type Pt = (x: i32, y: i32)
 
 test "numbers, growing in place at the top of the stack" {
   let scope = mark()
@@ -90,7 +90,7 @@ test "numbers, growing in place at the top of the stack" {
   }
   assert v.len == 10
   assert v.cap == 16
-  let total:u32 = 0
+  let total: u32 = 0
   for x in v.items() {
     total += x
   }
@@ -138,7 +138,7 @@ test "structs" {
 
 // A fixed array is a table of rows when it is an element; in a struct of one
 // field it lies in place.
-type Row = (cells:[3]i32)
+type Row = (cells: [3]i32)
 
 test "packed rows through a struct of one field" {
   let scope = mark()

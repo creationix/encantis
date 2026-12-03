@@ -1,4 +1,4 @@
-func join(comptime a:u32, comptime b:u32, x:*[a]u8, y:*[b]u8, out:*mut [a + b]u8) {
+func join(comptime a: u32, comptime b: u32, x: *[a]u8, y: *[b]u8, out: *mut [a + b]u8) {
   for i in a {
     out[i] = x[i]
   }

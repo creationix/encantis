@@ -20,35 +20,35 @@
 // before top moves.
 
 data space = mut [0:u8; 262144]
-global top:u32 = 0
+global top: u32 = 0
 
 // The current top, as an address.
 export func mark() -> u32 => (space as u32) + top
 
 // Frees everything allocated since the mark m was taken. Traps for an
 // address outside the stack, which no mark is.
-export func reset(m:u32) {
+export func reset(m: u32) {
   let at = m - (space as u32)
   assert at <= space.len
   top = at
 }
 
 // n bytes, 8-byte aligned. Traps when they do not fit.
-export func alloc(n:u32) -> u32 {
+export func alloc(n: u32) -> u32 {
   top = (top + 7) & 0xFFFFFFF8
   return extend(n)
 }
 
 // n more bytes at the top, directly after what is there (no alignment).
 // Traps when they do not fit.
-export func extend(n:u32) -> (p:u32) {
+export func extend(n: u32) -> (p: u32) {
   assert n <= space.len - top
   p = (space as u32) + top
   top += n
 }
 
 // n bytes, all zero.
-export func zeroed(n:u32) -> (p:u32) {
+export func zeroed(n: u32) -> (p: u32) {
   p = alloc(n)
   let bytes = p as [*]mut u8
   bytes[0..n] = 0

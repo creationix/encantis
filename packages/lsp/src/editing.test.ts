@@ -101,7 +101,7 @@ describe('the outline', () => {
     // A name is selected where it is written, and an export says so.
     const area = symbols.find((x) => x.name === 'area') as DocumentSymbol
     expect(area.selectionRange.start).toEqual({ line: 10, character: 12 })
-    expect(area.detail).toBe('export (p:(x:i32, y:i32), k:i32) -> i32')
+    expect(area.detail).toBe('export (p: (x: i32, y: i32), k: i32) -> i32')
   })
 
   test('lists the functions declared in a body inside the function', async () => {
@@ -536,7 +536,7 @@ func g() -> u8 => f(mk(1)) + f(gl) + f(Red)
     const s = server()
     await s.open(uri, COLORS)
     for (const offset of [nth('r:', 0), nth('r:', 1), nth('r:', 2)]) {
-      expect(s.at<{ contents: { value: string } }>('onHover', uri, COLORS, offset).contents.value).toBe('```encantis\nr:u8\n```')
+      expect(s.at<{ contents: { value: string } }>('onHover', uri, COLORS, offset).contents.value).toBe('```encantis\nr: u8\n```')
     }
     // A shorthand is the binding it declares
     expect(s.at<{ contents: { value: string } }>('onHover', uri, COLORS, nth('g:', 2)).contents.value).toContain('let g')
@@ -567,7 +567,7 @@ describe('an enum: what the editor says where names meet', () => {
     const s = server({ findFiles: async () => [json, main], readFile: async (path) => files.get(path) ?? null })
     await s.open(main, mainText)
     const pattern = mainText.indexOf('None =>')
-    expect(hovered(s, main, mainText, pattern)).toBe('```encantis\nvariant None:Json = 0\n```')
+    expect(hovered(s, main, mainText, pattern)).toBe('```encantis\nvariant None: Json = 0\n```')
     expect(s.at('onDefinition', main, mainText, pattern)).toBeNull()
     expect(s.at('onReferences', main, mainText, pattern, { context: { includeDeclaration: true } })).toBeNull()
     await expect(s.at<Promise<WorkspaceEdit>>('onRenameRequest', main, mainText, pattern, { newName: 'Nothing' })).rejects.toThrow(
@@ -593,7 +593,7 @@ describe('an enum: what the editor says where names meet', () => {
     const text = 'enum Light { Red, Green }\nenum Color { Blue }\nfunc c() -> Color => Green\n'
     const s = server()
     await s.open(uri, text)
-    expect(hovered(s, uri, text, text.indexOf('Green\n'))).toBe('```encantis\nvariant Green:Light = 1\n```')
+    expect(hovered(s, uri, text, text.indexOf('Green\n'))).toBe('```encantis\nvariant Green: Light = 1\n```')
   })
 
   test("a constructor's shorthand argument is the variable it reads; with a value, the field", async () => {
@@ -601,7 +601,7 @@ describe('an enum: what the editor says where names meet', () => {
     const s = server()
     await s.open(uri, text)
     const shorthand = text.indexOf('r:,')
-    expect(hovered(s, uri, text, shorthand)).toBe('```encantis\ninput r:u8\n```')
+    expect(hovered(s, uri, text, shorthand)).toBe('```encantis\ninput r: u8\n```')
     expect(at(s.at<Place>('onDefinition', uri, text, shorthand))).toBe('1:14')
     expect(at(s.at<Place>('onDefinition', uri, text, text.indexOf('b: 0')))).toBe('0:36')
   })
@@ -611,7 +611,7 @@ describe('an enum: what the editor says where names meet', () => {
     const s = server()
     await s.open(uri, text)
     for (const offset of [text.indexOf('Point)'), text.indexOf('Point.')]) {
-      expect(hovered(s, uri, text, offset)).toBe('```encantis\ntype Point = (x:i32, y:i32)\n```')
+      expect(hovered(s, uri, text, offset)).toBe('```encantis\ntype Point = (x: i32, y: i32)\n```')
       expect(at(s.at<Place>('onDefinition', uri, text, offset))).toBe('0:5')
     }
   })
@@ -638,9 +638,9 @@ describe('an enum: what the editor says where names meet', () => {
     await s.open(uri, text)
     expect(hovered(s, uri, text, text.indexOf('gg'))).toBe('```encantis\nglobal gg\n```')
     expect(hovered(s, uri, text, text.indexOf('dd +'))).toBe('```encantis\ndef dd\n```')
-    expect(hovered(s, uri, text, text.indexOf('f('))).toBe('```encantis\nfunc f(t:bool, q:Unknown) -> u32\n```')
+    expect(hovered(s, uri, text, text.indexOf('f('))).toBe('```encantis\nfunc f(t: bool, q: Unknown) -> u32\n```')
     const items = s.at<CompletionItem[]>('onCompletion', uri, text, text.indexOf('  \n') + 2)
-    expect(['q', 'b', 'f'].map((label) => items.find((i) => i.label === label)?.detail)).toEqual([undefined, undefined, '(t:bool, q:Unknown) -> u32'])
+    expect(['q', 'b', 'f'].map((label) => items.find((i) => i.label === label)?.detail)).toEqual([undefined, undefined, '(t: bool, q: Unknown) -> u32'])
   })
 
   test('an enum declared second declares nothing: no answer at its variants or fields, and the first stands', async () => {
@@ -666,7 +666,7 @@ describe('an enum: what the editor says where names meet', () => {
     const declared = text.indexOf('Red }')
     const pattern = text.indexOf('Red =>')
     for (const offset of [declared, pattern]) {
-      expect(hovered(s, uri, text, offset)).toBe('```encantis\nvariant Red:B = 1\n```')
+      expect(hovered(s, uri, text, offset)).toBe('```encantis\nvariant Red: B = 1\n```')
       expect(at(s.at<Place>('onDefinition', uri, text, offset))).toBe('1:15')
       expect(s.at<Place[]>('onReferences', uri, text, offset, { context: { includeDeclaration: true } }).map(at)).toEqual(['1:15', '4:2'])
     }
@@ -705,7 +705,7 @@ describe('an enum: what the editor says where names meet', () => {
     expect(s.at<Place[]>('onReferences', main, mainText, n, { context: { includeDeclaration: true } }).map(at)).toEqual(['2:17', '2:43'])
     const edit = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', main, mainText, mainText.indexOf('comptime n') + 9, { newName: 'k' })
     expect(applied(mainText, edit, main)).toContain('func mk(comptime k: u32, x: u32) -> P => P(n: k, x:)')
-    expect(hovered(s, main, mainText, mainText.indexOf('Number(v)'))).toBe('```encantis\nvariant Number:(f64) -> Json = 1\n```')
+    expect(hovered(s, main, mainText, mainText.indexOf('Number(v)'))).toBe('```encantis\nvariant Number: (f64) -> Json = 1\n```')
   })
 })
 
@@ -744,7 +744,7 @@ describe('highlights', () => {
     expect(s.at<Highlight[]>('onDocumentHighlight', uri, text, text.indexOf('Point =')).map(at)).toEqual(['0:5:write', '3:9:read', '3:17:read'])
     expect(s.at<Highlight[]>('onDocumentHighlight', uri, text, text.indexOf('q: u32')).map(at)).toEqual(['4:6:write', '6:7:write', '7:6:write', '8:9:read'])
     const target = text.indexOf('q, r)')
-    expect(s.at<{ contents: { value: string } }>('onHover', uri, text, target)?.contents.value).toBe('```encantis\nlet q:u32\n```')
+    expect(s.at<{ contents: { value: string } }>('onHover', uri, text, target)?.contents.value).toBe('```encantis\nlet q: u32\n```')
   })
 
   test('a field and a builtin have none', async () => {
@@ -862,14 +862,14 @@ describe('refused values, clashes and left-out declarations in the editor', () =
     const s = server()
     await s.open(file, text)
     const red = text.indexOf('Red(r: u8)')
-    expect(hoverAt(s, file, text, red)).toBe('variant Red:(r:u8) -> B = 1')
+    expect(hoverAt(s, file, text, red)).toBe('variant Red: (r: u8) -> B = 1')
     expect((await tokensOf(s, file)).get('2:23')).toBe((await tokensOf(s, file)).get('2:10'))
     // a declaration, as Blue's is; Red in the pattern is not one
     const modifiers = await tokensOf(s, file, 4)
     expect([modifiers.get('2:23'), modifiers.get('2:10'), modifiers.get('4:3')]).toEqual([1, 1, 0])
     const symbols = s.ask<DocumentSymbol[]>('onDocumentSymbol', { textDocument: { uri: file } })
     const b = symbols.find((d) => d.name === 'B')
-    expect(b?.children?.map((c) => [c.name, c.detail])).toEqual([['Blue', '(x:u8) -> B'], ['Red', '(r:u8) -> B']])
+    expect(b?.children?.map((c) => [c.name, c.detail])).toEqual([['Blue', '(x: u8) -> B'], ['Red', '(r: u8) -> B']])
   })
 
   test('an enum or a type declared second declares nothing: nothing is answered at its name', async () => {
@@ -956,7 +956,7 @@ describe('refused values, clashes and left-out declarations in the editor', () =
     const text = 'func u(p: Nope) -> (r: Nope) { r = p }\nexport func f() -> u32 {\n  let r1 = u(1)\n  return 0\n}\n'
     const s = server()
     await s.open(file, text)
-    expect(hoverAt(s, file, text, text.indexOf('u(1)'))).toBe('func u(p:Nope) -> (r:Nope)')
+    expect(hoverAt(s, file, text, text.indexOf('u(1)'))).toBe('func u(p: Nope) -> (r: Nope)')
   })
 
   test('at a call it is the function the call means that hovers as written', async () => {
@@ -966,10 +966,10 @@ describe('refused values, clashes and left-out declarations in the editor', () =
     const text = 'func v(a: u32, b: Nope) -> u32 => a\nfunc w(a: u32) -> u32 => a\nfunc w(a: u32, b: Nope2) -> u32 => a\nfunc gen(comptime T: type, x: T, y: Nope) -> T => x\nfunc u(p: Nope) -> u32 => 0\nexport func f(z: u32) -> u32 => z.v(3) + w(z, 1) + gen(z, 1) + u(1)\ntest "t" {\n  func u(q: Nope3, r: u32) -> u32 => r\n  assert u(1, 2) == 2\n}\n'
     const s = server()
     await s.open(file, text)
-    expect(hoverAt(s, file, text, text.indexOf('v(3)'))).toStartWith('func v(a:u32, b:Nope) -> u32\n')
-    expect(hoverAt(s, file, text, text.indexOf('w(z, 1)'))).toBe('func w(a:u32, b:Nope2) -> u32')
-    expect(hoverAt(s, file, text, text.indexOf('gen(z, 1)'))).toStartWith('func gen(x:u32, y:Nope) -> u32\n')
-    expect(hoverAt(s, file, text, text.indexOf('u(1, 2)'))).toBe('func u(q:Nope3, r:u32) -> u32')
+    expect(hoverAt(s, file, text, text.indexOf('v(3)'))).toStartWith('func v(a: u32, b: Nope) -> u32\n')
+    expect(hoverAt(s, file, text, text.indexOf('w(z, 1)'))).toBe('func w(a: u32, b: Nope2) -> u32')
+    expect(hoverAt(s, file, text, text.indexOf('gen(z, 1)'))).toStartWith('func gen(x: u32, y: Nope) -> u32\n')
+    expect(hoverAt(s, file, text, text.indexOf('u(1, 2)'))).toBe('func u(q: Nope3, r: u32) -> u32')
   })
 
   test('a generic type declared second answers nothing at its name, and is listed with no type', async () => {
@@ -982,7 +982,7 @@ describe('refused values, clashes and left-out declarations in the editor', () =
     expect(s.at('onDefinition', file, text, second)).toBeNull()
     expect(s.at<unknown[] | null>('onReferences', file, text, second, { context: { includeDeclaration: true } }) ?? []).toEqual([])
     const symbols = s.ask<DocumentSymbol[]>('onDocumentSymbol', { textDocument: { uri: file } })
-    expect(symbols.filter((d) => d.name === 'G' || d.name === 'Q').map((d) => d.detail ?? '')).toEqual(['(comptime U:type) -> type => (v:U)', '', 'enum { A }', ''])
+    expect(symbols.filter((d) => d.name === 'G' || d.name === 'Q').map((d) => d.detail ?? '')).toEqual(['(comptime U: type) -> type => (v: U)', '', 'enum { A }', ''])
   })
 })
 

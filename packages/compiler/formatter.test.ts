@@ -144,34 +144,39 @@ describe('formatter', () => {
 
   // No space comes between a receiver, the dot and the method, nor between
   // the method and its arguments.
+  test('a name is followed by a colon and a space, a typed literal by neither', () => {
+    const formatted = formatEncantis("def k:u32 = 3\ndata t = [3 : u32, 1]\nfunc f(a:i32, c:*mut u8) -> (s:i32) {\n  let p = P(x:1.5, y:-2 :f32, n:)\n  let c = 'a':u8\n  let w = a[0] : i64 * b:i64 + (a):u32\n  assert w:i64 == 3:i64\n}\nfunc g(\n  x:u32,\n  y:u32,\n) {}\n")
+    expect(formatted).toBe("def k: u32 = 3\ndata t = [3:u32, 1]\nfunc f(a: i32, c: *mut u8) -> (s: i32) {\n  let p = P(x: 1.5, y: -2:f32, n:)\n  let c = 'a':u8\n  let w = a[0]:i64 * b:i64 + (a):u32\n  assert w:i64 == 3:i64\n}\nfunc g(\n  x: u32,\n  y: u32,\n) {}\n")
+  })
+
   test('a method call is spaced like a member followed by a call', () => {
-    const formatted = formatEncantis('func f(v:*mut V)->u32=>v . items( ) .hash ( ).min( v.u32s ,2 )\n')
-    expect(formatted).toBe('func f(v:*mut V) -> u32 => v.items().hash().min(v.u32s, 2)\n')
+    const formatted = formatEncantis('func f(v: *mut V)->u32=>v . items( ) .hash ( ).min( v.u32s ,2 )\n')
+    expect(formatted).toBe('func f(v: *mut V) -> u32 => v.items().hash().min(v.u32s, 2)\n')
   })
 
   // No space is put between a generic type's name and its arguments, where
   // one would make the application no application.
   test('a type function and a type applied are spaced like a function and a call', () => {
-    const formatted = formatEncantis('func Vec( comptime T:type )->type=>( ptr:[*]mut T ,len:u32 )\nfunc f(v:*Vec( u32 ))->u32=>Vec(u32)( v.ptr ,0 ).len\n')
-    expect(formatted).toBe('func Vec(comptime T:type) -> type => (ptr:[*]mut T, len:u32)\nfunc f(v:*Vec(u32)) -> u32 => Vec(u32)(v.ptr, 0).len\n')
+    const formatted = formatEncantis('func Vec( comptime T: type )->type=>( ptr: [*]mut T ,len: u32 )\nfunc f(v: *Vec( u32 ))->u32=>Vec(u32)( v.ptr ,0 ).len\n')
+    expect(formatted).toBe('func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32)\nfunc f(v: *Vec(u32)) -> u32 => Vec(u32)(v.ptr, 0).len\n')
   })
 
   // A host type and its optional form are spaced as any type and ?*T are.
   test('a host type and an optional one are spaced like any other type', () => {
-    const formatted = formatEncantis('type Canvas=host\nglobal c : ?Canvas=0\nfunc f(x :?Canvas ,y:Canvas)->Canvas=>x??y\n')
-    expect(formatted).toBe('type Canvas = host\nglobal c:?Canvas = 0\nfunc f(x:?Canvas, y:Canvas) -> Canvas => x ?? y\n')
+    const formatted = formatEncantis('type Canvas=host\nglobal c : ?Canvas=0\nfunc f(x :?Canvas ,y: Canvas)->Canvas=>x??y\n')
+    expect(formatted).toBe('type Canvas = host\nglobal c: ?Canvas = 0\nfunc f(x: ?Canvas, y: Canvas) -> Canvas => x ?? y\n')
     expect(formatEncantis(formatted)).toBe(formatted)
     expect(shape(formatted)).toEqual(shape('type Canvas = host\nglobal c: ?Canvas = 0\nfunc f(x: ?Canvas, y: Canvas) -> Canvas => x ?? y\n'))
   })
 
   test('a comptime parameter and a type argument are spaced like any other', () => {
-    const formatted = formatEncantis('func max( comptime   T:type ,a :T)->T=>a\nfunc f(a:i32)->i32=>max (i32 , -a)\n')
-    expect(formatted).toBe('func max(comptime T:type, a:T) -> T => a\nfunc f(a:i32) -> i32 => max(i32, -a)\n')
+    const formatted = formatEncantis('func max( comptime   T: type ,a :T)->T=>a\nfunc f(a: i32)->i32=>max (i32 , -a)\n')
+    expect(formatted).toBe('func max(comptime T: type, a: T) -> T => a\nfunc f(a: i32) -> i32 => max(i32, -a)\n')
   })
 
   test('prefix operators in assertions stay next to their operands', () => {
-    const source = `func ok(x:u32) -> bool => x > 1
-func f(n:i32, x:u32) {
+    const source = `func ok(x: u32) -> bool => x > 1
+func f(n: i32, x: u32) {
   assert ! ok(0)
   assert - n < 1
   assert ~ x != 0
@@ -181,8 +186,8 @@ func f(n:i32, x:u32) {
 }
 test "neg" { assert - 0x10 == -16 }
 `
-    const expected = `func ok(x:u32) -> bool => x > 1
-func f(n:i32, x:u32) {
+    const expected = `func ok(x: u32) -> bool => x > 1
+func f(n: i32, x: u32) {
   assert !ok(0)
   assert -n < 1
   assert ~x != 0
@@ -199,16 +204,16 @@ test "neg" { assert -0x10 == -16 }
   })
 
   test('assert used as an identifier keeps call and binary operator spacing', () => {
-    const source = `func assert(x:i32) -> i32 => x
-func f(x:i32) -> i32 => assert(x) - 1
-func g(assert:i32, n:i32) -> i32 {
+    const source = `func assert(x: i32) -> i32 => x
+func f(x: i32) -> i32 => assert(x) - 1
+func g(assert: i32, n: i32) -> i32 {
   return
   assert - n
 }
-func h(assert:i32, n:i32) -> i32 {
+func h(assert: i32, n: i32) -> i32 {
   return assert /* subtraction */ - n
 }
-func i(assert:i32, n:i32) -> i32 {
+func i(assert: i32, n: i32) -> i32 {
   let pair = (0,
   assert - n)
   return pair.1
@@ -220,14 +225,14 @@ func i(assert:i32, n:i32) -> i32 {
   })
 
   test('block comments stay intact next to assertions and their operators', () => {
-    const source = `func f(n:i32) {
+    const source = `func f(n: i32) {
   assert /*  gap */ - n < 0
   /* α */ assert - n < 0
   assert - /* operand */ n < 0
   /* assert - n */ let unformatted=1
 }
 `
-    const expected = `func f(n:i32) {
+    const expected = `func f(n: i32) {
   assert /*  gap */ -n < 0
   /* α */ assert -n < 0
   assert - /* operand */ n < 0
@@ -241,7 +246,7 @@ func i(assert:i32, n:i32) -> i32 {
   })
 
   test('incomplete blocks keep the gap after an ambiguous assert operator', () => {
-    const broken = `func f(n:i32) {
+    const broken = `func f(n: i32) {
   assert !ok(0)
   foo()
   assert -n < 0
@@ -259,7 +264,7 @@ func i(assert:i32, n:i32) -> i32 {
   })
 
   test('unary spacing looks past inline comments while binary spacing stays binary', () => {
-    const source = `func f(n:i32) {
+    const source = `func f(n: i32) {
   assert -n == f(1, /* c */ /* d */ -2, /* e */ ! false, /* f */ & &n, n /* g */ -2)
 }
 `
@@ -277,7 +282,7 @@ func i(assert:i32, n:i32) -> i32 {
   })
 
   test('large blocks distinguish assertions from continuation expressions', () => {
-    const source = `func f(n:i32, assert:i32) {
+    const source = `func f(n: i32, assert: i32) {
 ${'  foo()\n'.repeat(300)}  if true {
     assert & n != 0
   }
@@ -302,7 +307,7 @@ ${'  foo()\n'.repeat(300)}  if true {
   defer /* continuation */
   assert -n
 }
-func arms(n:i32, assert:i32) -> i32 {
+func arms(n: i32, assert: i32) -> i32 {
 ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
 }
 `
@@ -321,7 +326,7 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
 
   test('comments with more text than a probe can use do not change its classification', () => {
     const padding = 'words not code '.repeat(300)
-    const source = `func f(n:i32, assert:i32) {
+    const source = `func f(n: i32, assert: i32) {
   /* ${padding} */
   let name = assert
   assert - n < 0
@@ -338,10 +343,10 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
   // A - is always an operator, and a binary one is printed with spaces: a
   // member and a subtraction after it read apart.
   test('a subtraction after a member is spaced', () => {
-    const formatted = formatEncantis('func f(p:*u8,s:[]u8,x:S)->u32=>p.u32 -1+s.len-1+x.u32_count+(p.u32)-1\n')
-    expect(formatted).toBe('func f(p:*u8, s:[]u8, x:S) -> u32 => p.u32 - 1 + s.len - 1 + x.u32_count + (p.u32) - 1\n')
-    expect(formatEncantis('func f(p:*u8)->u32=>p.u32-1\n')).toBe('func f(p:*u8) -> u32 => p.u32 - 1\n')
-    expect(formatEncantis('func f(a:u32, b:u32)->u32=>a-b\n')).toBe('func f(a:u32, b:u32) -> u32 => a - b\n')
+    const formatted = formatEncantis('func f(p: *u8,s: []u8,x: S)->u32=>p.u32 -1+s.len-1+x.u32_count+(p.u32)-1\n')
+    expect(formatted).toBe('func f(p: *u8, s: []u8, x: S) -> u32 => p.u32 - 1 + s.len - 1 + x.u32_count + (p.u32) - 1\n')
+    expect(formatEncantis('func f(p: *u8)->u32=>p.u32-1\n')).toBe('func f(p: *u8) -> u32 => p.u32 - 1\n')
+    expect(formatEncantis('func f(a: u32, b: u32)->u32=>a-b\n')).toBe('func f(a: u32, b: u32) -> u32 => a - b\n')
     // What it prints parses as it reads: a subtraction and a member.
     const result = parse('p.u32 - 1', { startRule: 'Expr' })
     expect(result.errors).toEqual([])
@@ -380,7 +385,7 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
     const template = ['`x${n}', '    y ${n}   ', 'z`']
     const hex = ['x"01', '        02 03"']
     const program = (indent: (line: string) => string) => [
-      'export func f(n:u32) -> u32 {',
+      'export func f(n: u32) -> u32 {',
       `${indent('let a =')} ${literal.join('\n')}`,
       `${indent('let b =')} ${template.join('\n')}.len`,
       `${indent('let c =')} ${hex.join('\n')}`,
@@ -398,9 +403,9 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
   // A literal in single quotes is codepoints, not a string, and stays as it
   // is written: its quotes, its characters and its escapes.
   test('a literal in single quotes is kept as written', () => {
-    const source = "def tab = '\\t'\nfunc f(c:u8)->bool=>c=='a'||c==   '\\''||c=='é'||c=='\\u{e9}'\nfunc g()->i32{\n  let (o,k)='o k'\n  return o -'\\x30'\n}\n"
+    const source = "def tab = '\\t'\nfunc f(c: u8)->bool=>c=='a'||c==   '\\''||c=='é'||c=='\\u{e9}'\nfunc g()->i32{\n  let (o,k)='o k'\n  return o -'\\x30'\n}\n"
     const once = formatEncantis(source)
-    expect(once).toBe("def tab = '\\t'\nfunc f(c:u8) -> bool => c == 'a' || c == '\\'' || c == 'é' || c == '\\u{e9}'\nfunc g() -> i32 {\n  let (o, k) = 'o k'\n  return o - '\\x30'\n}\n")
+    expect(once).toBe("def tab = '\\t'\nfunc f(c: u8) -> bool => c == 'a' || c == '\\'' || c == 'é' || c == '\\u{e9}'\nfunc g() -> i32 {\n  let (o, k) = 'o k'\n  return o - '\\x30'\n}\n")
     expect(formatEncantis(once)).toBe(once)
     expect(shape(once)).toEqual(shape(source))
   })
@@ -415,9 +420,9 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
   // A ranged type is one word with its bound, a number, a name or the
   // parenthesis of an expression: split at the #, it would not parse.
   test('a length and a bound that are expressions, and a value argument, keep their meaning', () => {
-    const source = 'func Ring(comptime n:u32, comptime T:type)->type=>(head:u32#n, count:u32#(n+1), items:*mut [n*2]T, b:[0x10]mut u8)\nfunc f(comptime n:u32, x:*Ring(n*2,u32), y:Ring( 8 ,u32 ), i:u32#16)->u32=>sizeof(Ring(4+4,u32))\n'
+    const source = 'func Ring(comptime n: u32, comptime T: type)->type=>(head: u32#n, count: u32#(n+1), items: *mut [n*2]T, b: [0x10]mut u8)\nfunc f(comptime n: u32, x: *Ring(n*2,u32), y: Ring( 8 ,u32 ), i: u32#16)->u32=>sizeof(Ring(4+4,u32))\n'
     const once = formatEncantis(source)
-    expect(once).toBe('func Ring(comptime n:u32, comptime T:type) -> type => (head:u32#n, count:u32#(n + 1), items:*mut [n * 2]T, b:[0x10]mut u8)\nfunc f(comptime n:u32, x:*Ring(n * 2, u32), y:Ring(8, u32), i:u32#16) -> u32 => sizeof(Ring(4 + 4, u32))\n')
+    expect(once).toBe('func Ring(comptime n: u32, comptime T: type) -> type => (head: u32#n, count: u32#(n + 1), items: *mut [n * 2]T, b: [0x10]mut u8)\nfunc f(comptime n: u32, x: *Ring(n * 2, u32), y: Ring(8, u32), i: u32#16) -> u32 => sizeof(Ring(4 + 4, u32))\n')
     expect(formatEncantis(once)).toBe(once)
     expect(shape(once)).toEqual(shape(source))
   })
@@ -429,16 +434,16 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
   })
 
   test('an optional type keeps its ? against what it makes optional', () => {
-    const source = 'func first(paths:[] ? []u8, p:? *u32, q:[*]?[]u8, s:[]? Pt)->? []u8 {\n  return paths[0] ?? 0\n}\n'
+    const source = 'func first(paths: [] ? []u8, p: ? *u32, q: [*]?[]u8, s: []? Pt)->? []u8 {\n  return paths[0] ?? 0\n}\n'
     const once = formatEncantis(source)
-    expect(once).toBe('func first(paths:[]?[]u8, p:?*u32, q:[*]?[]u8, s:[]?Pt) -> ?[]u8 {\n  return paths[0] ?? 0\n}\n')
+    expect(once).toBe('func first(paths: []?[]u8, p: ?*u32, q: [*]?[]u8, s: []?Pt) -> ?[]u8 {\n  return paths[0] ?? 0\n}\n')
     expect(formatEncantis(once)).toBe(once)
   })
 
   test('after an index a keyword is spaced, after a type it is not', () => {
-    const source = 'func f(xs:[]u8, p:[*]u8, i:u32, a:[]mut u8)->[]*[!]u8 {\n  a[0] = xs[i]as u8\n  let q = p[..i]when i > 0\n  let t = xs[0] * xs[1] + a[i]*2\n  return 0\n}\n'
+    const source = 'func f(xs: []u8, p: [*]u8, i: u32, a: []mut u8)->[]*[!]u8 {\n  a[0] = xs[i]as u8\n  let q = p[..i]when i > 0\n  let t = xs[0] * xs[1] + a[i]*2\n  return 0\n}\n'
     const once = formatEncantis(source)
-    expect(once).toBe('func f(xs:[]u8, p:[*]u8, i:u32, a:[]mut u8) -> []*[!]u8 {\n  a[0] = xs[i] as u8\n  let q = p[..i] when i > 0\n  let t = xs[0] * xs[1] + a[i] * 2\n  return 0\n}\n')
+    expect(once).toBe('func f(xs: []u8, p: [*]u8, i: u32, a: []mut u8) -> []*[!]u8 {\n  a[0] = xs[i] as u8\n  let q = p[..i] when i > 0\n  let t = xs[0] * xs[1] + a[i] * 2\n  return 0\n}\n')
     expect(formatEncantis(once)).toBe(once)
   })
 
@@ -447,21 +452,21 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
   })
 
   test('a comment after code keeps the spaces before it', () => {
-    const source = 'global top:u32 = 0      // aligned\nglobal n:u32 = 0 // one\nglobal k:u32 = 0  // two\n'
+    const source = 'global top: u32 = 0      // aligned\nglobal n: u32 = 0 // one\nglobal k: u32 = 0  // two\n'
     expect(formatEncantis(source)).toBe(source)
   })
 
   test('a line that goes on with an operator is one level in', () => {
-    const source = 'func f(a:u32, b:u32) -> u32 {\n  return (a << 8)\n| b\n    | 1\n}\nfunc g(a:bool, b:bool) -> bool => a\n&& b\n'
+    const source = 'func f(a: u32, b: u32) -> u32 {\n  return (a << 8)\n| b\n    | 1\n}\nfunc g(a: bool, b: bool) -> bool => a\n&& b\n'
     const once = formatEncantis(source)
-    expect(once).toBe('func f(a:u32, b:u32) -> u32 {\n  return (a << 8)\n    | b\n    | 1\n}\nfunc g(a:bool, b:bool) -> bool => a\n  && b\n')
+    expect(once).toBe('func f(a: u32, b: u32) -> u32 {\n  return (a << 8)\n    | b\n    | 1\n}\nfunc g(a: bool, b: bool) -> bool => a\n  && b\n')
     expect(formatEncantis(once)).toBe(once)
   })
 
   test('an arrow body on the next line is one level in', () => {
-    const source = 'func f(a:u32) -> u32 =>\na * 2\nfunc g(a:u32) -> u32 {\n  let b = a +\n  1\n  return b\n}\n'
+    const source = 'func f(a: u32) -> u32 =>\na * 2\nfunc g(a: u32) -> u32 {\n  let b = a +\n  1\n  return b\n}\n'
     const once = formatEncantis(source)
-    expect(once).toBe('func f(a:u32) -> u32 =>\n  a * 2\nfunc g(a:u32) -> u32 {\n  let b = a +\n    1\n  return b\n}\n')
+    expect(once).toBe('func f(a: u32) -> u32 =>\n  a * 2\nfunc g(a: u32) -> u32 {\n  let b = a +\n    1\n  return b\n}\n')
     expect(formatEncantis(once)).toBe(once)
   })
 })
