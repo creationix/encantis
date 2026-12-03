@@ -347,7 +347,8 @@ export function formatEncantis(source: string): string {
   // gap: for a comment after code, the spaces written before it
   interface Tok { kind: TokKind; text: string; gap?: number; assertPosition?: number; operatorIndex?: number }
 
-  const DECLARES = new Set(['let', 'def', 'data', 'global', 'comptime'])
+  // Words a declared name follows; input, output and variant start the editor's labels
+  const DECLARES = new Set(['let', 'def', 'data', 'global', 'comptime', 'input', 'output', 'variant'])
 
   const KEYWORDS = new Set([
     'if', 'elif', 'else', 'while', 'for', 'in', 'loop', 'match',
@@ -529,8 +530,7 @@ export function formatEncantis(source: string): string {
     const before = previousCodeToken(tokens, i - 1)
     if (!before) return true
     if (before.kind === 'comma' || (before.kind === 'open' && before.text === '(')) return true
-    // or another name: the editor's labels, input r: u8, variant Red: ...
-    return before.kind === 'word' && (DECLARES.has(before.text) || !KEYWORDS.has(before.text))
+    return before.kind === 'word' && DECLARES.has(before.text)
   }
 
   function previousCodeToken(tokens: Tok[], index: number): Tok | undefined {
