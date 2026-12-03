@@ -1,0 +1,3 @@
+import "env" "x" func x()
+export memory
+export "_start" func main() { x() }

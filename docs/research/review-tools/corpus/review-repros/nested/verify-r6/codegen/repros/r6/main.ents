@@ -1,0 +1,9 @@
+global no: bool = false
+test "t1 imports f" {
+  import "env" "f" func f(x: u64) -> u64
+  if no { assert f(1:u64) == 2:u64 }
+}
+test "t2 declares f" {
+  func f(x: i32) -> i32 => x - 1
+  assert f(5:i32) == 4:i32
+}

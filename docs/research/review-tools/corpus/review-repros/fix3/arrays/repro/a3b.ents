@@ -1,0 +1,2 @@
+data xs = [1:i32, 2, 3, 4]
+func r64(a: u64) -> u32 => if let s = xs[a..] { s.len } else { 99 }

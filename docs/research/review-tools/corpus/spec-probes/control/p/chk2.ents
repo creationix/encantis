@@ -1,0 +1,24 @@
+func clamp(x: i32, lo: i32, hi: i32) -> i32 => if x < lo { lo } elif x > hi { hi } else { x }
+
+func widest(small: bool, n: u8, big: u64) -> u64 {
+  let v = if small { n } else { big }    // a u64: n widens to it
+  return v
+}
+
+func values(c: bool, xs: []i32) -> []i32 => if c { xs } else { [7, 8] }
+
+func first_positive(xs: []i32) -> i32 {
+  for x in xs {
+    let v = if x > 0 { x } else { continue }
+    return v
+  }
+  return 0
+}
+
+test "an if with an else is a value" {
+  assert clamp(15, 0, 10) == 10
+  assert clamp(-3, 0, 10) == 0
+  assert widest(true, 200, 9) == 200
+  assert values(false, [1]).len == 2
+  assert first_positive([-1, 0, 4]) == 4
+}

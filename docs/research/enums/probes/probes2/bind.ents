@@ -1,0 +1,4 @@
+func g(x: u32) -> u32 => match x {
+  Bar(y) => y + 1
+  _ => 2
+}

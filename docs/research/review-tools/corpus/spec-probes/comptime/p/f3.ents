@@ -1,0 +1,14 @@
+global total: u32 = 0
+func each(comptime visit: (u32) -> (), k: u32) {
+  for i in k {
+    visit(i)
+  }
+}
+func add(x: u32) {
+  total += x
+}
+export func a() -> u32 {
+  each(add, 4)
+  return total
+}
+test "t" { assert a() == 6 }

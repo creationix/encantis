@@ -1,0 +1,84 @@
+// p19: def, data and globals — an untyped def in several types, a typed one
+// widening, a bool def, .len and .wid of data in a def, data that shares the
+// bytes of earlier data, initializers computed in the global's type.
+// Expected: checks, and every assert holds.
+
+def page = 64 * 1024
+def mask: u32 = 0xff
+def inf = 1.0 / 0.0
+def next = 'a' + 1
+def neg = -5
+def shifted = 1 << 40
+def debug = false
+
+data table = [1:u16, 2, 3]
+data words = [10:u32, 20, 30, 40]
+def words-bytes = words.len * words.wid
+data abc = "abc"
+data bc = "bc"
+data counter = mut 0:u32
+data limit: u32 = 100
+data scores = [95, 87, 42]:*[_]i32
+
+global limit-g: u32 = 4 * page
+global ratio: f64 = 2 / 3.0
+global halves: f64 = 7 / 2
+global pairs: i64 = 7 / 2 * 2
+global halves2: f64 = 7 / 2 * 2
+global wrapped: u32 = (0 - 1) / 4
+global low: u8 = 300 as u8
+global bits: u32 = -1 as u32
+global both: u32 = 200:u8 + 100:u8
+global start: [*]u8 = abc
+global tally: (n: u32, sum: u64)
+global big = 2147483648
+
+func pages(bytes: u64) -> u64 => (bytes + page - 1) / page
+func fraction(bytes: f64) -> f64 => bytes / page
+func bump() -> u32 {
+  counter.* += 1
+  tally.n += 1
+  tally.sum += counter.*
+  return counter.*
+}
+func widen-mask(x: u64) -> u64 => x & mask
+
+test "defs are their value at each use" {
+  assert pages(100000) == 2
+  assert fraction(32768.0) == 0.5
+  assert widen-mask(0x1ff) == 0xff
+  assert inf > 1.0e308
+  assert next == 98
+  let n8: i8 = neg
+  assert n8 == -5
+  let s: u64 = shifted
+  assert s == 1099511627776
+  assert words-bytes == 16
+  let r = 0
+  if debug { r = 1 }
+  assert r == 0
+}
+
+test "data is an address" {
+  assert (bc as u32) == (abc as u32) + 1
+  assert limit.* == 100
+  assert scores.len == 3 && scores[2] == 42
+  assert table[2] == 3
+  assert bump() == 1
+  assert bump() == 2
+  assert tally.n == 2 && tally.sum == 3
+}
+
+test "globals start as their constant" {
+  assert limit-g == 262144
+  assert ratio > 0.66 && ratio < 0.67
+  assert halves == 3.5
+  assert pairs == 6
+  assert halves2 == 7.0
+  assert wrapped == 1073741823
+  assert low == 44
+  assert bits == 4294967295
+  assert both == 44
+  assert start[1] == 'b'
+  assert big == 2147483648
+}

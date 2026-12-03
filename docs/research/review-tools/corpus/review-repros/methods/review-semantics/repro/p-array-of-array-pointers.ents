@@ -1,0 +1,6 @@
+// AJ02 array literal of data pointers of different lengths: plain
+data d1 = [1:u32, 2]
+data d2 = [3:u32, 4, 5]
+func count(xs: [][]u32) -> u32 => xs.len
+export func f() -> u32 => count([d1, d2])
+//! e.f() === 2

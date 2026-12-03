@@ -1,0 +1,15 @@
+type P3 = (x: i32, y: i32, z: u8)
+type Point = (x: i32, y: i32)
+func f(p: P3) -> i32 {
+  let (z:, b) = p
+  return b
+}
+func g() -> i32 {
+  let p = Point(1, 2)
+  let (y:, b) = p
+  return y
+}
+test "t" {
+  assert f(P3(1, 2, 3)) == 2
+  assert g() == 2
+}

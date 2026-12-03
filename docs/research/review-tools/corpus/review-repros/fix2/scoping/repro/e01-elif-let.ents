@@ -1,0 +1,10 @@
+func f(c: bool, p: ?*u32) -> u32 {
+  if c {
+    return 1
+  } elif let v = p {
+    return v.*
+  }
+  return 0
+}
+data one = [5:u32]
+test "x" { assert f(false, one as *u32) == 5 }

@@ -1,0 +1,2 @@
+func deep(comptime n: u32) -> u32 => deep(n + 1)
+export func f() -> u32 => deep(0)

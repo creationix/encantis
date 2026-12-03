@@ -1,0 +1,16 @@
+func is_letter(c: u8) -> bool => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+
+// The number of words in text: runs of letters
+export func words(text: []u8) -> (n: u32) {
+  let inside = false
+  for c in text {
+    let letter = is_letter(c)
+    if letter && !inside { n += 1 }
+    inside = letter
+  }
+}
+
+test "words" {
+  assert words("Hello, wide world!") == 3
+  assert words("  ") == 0
+}

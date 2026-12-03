@@ -1,0 +1,51 @@
+// p18: test blocks — a def in a test replaces the module's inside that test
+// only, a function in a test replaces the module's inside it, a group's data
+// and function are seen by its tests, `return when` ends a test as passed,
+// and the tests run in order on one instance.
+// Expected: checks; six tests pass (the group reports "groups > first" and
+// "groups > second sees what first left").
+
+def size = 4
+global hits: u32 = 0
+
+func area() -> u32 => size * size
+func helper() -> u32 => 1
+func bump() -> u32 {
+  hits += 1
+  return hits
+}
+
+test "a def in a test replaces the name in that test only" {
+  def size = 10
+  assert size == 10
+  assert area() == 16
+}
+
+test "a function in a test replaces the module's in that test" {
+  func helper() -> u32 => 2
+  assert helper() == 2
+}
+
+test "groups" {
+  data seen = mut [0:u32; 2]
+  func note(i: u32#2) { seen[i] += 1 }
+
+  test "first" {
+    note(0)
+    assert seen[0] == 1
+  }
+  test "second sees what first left" {
+    note(0)
+    return when seen[0] == 2
+    assert false
+  }
+}
+
+test "tests share one instance" {
+  assert bump() == 1
+}
+
+test "and run in the order written" {
+  assert bump() == 2
+  assert hits == 2
+}

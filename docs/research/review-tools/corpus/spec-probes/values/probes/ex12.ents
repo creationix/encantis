@@ -1,0 +1,20 @@
+type Point = (x: i32, y: i32)
+
+data origin: Point = mut (0, 0)
+
+func moved(p: Point) -> Point {
+  p.x += 1                       // the function's own copy
+  return p
+}
+func move(p: *mut Point) {
+  p.x += 1                       // the memory p points at
+}
+
+test "a value is copied, a reference shares" {
+  let p = Point(1, 2)
+  let q = moved(p)
+  assert p.x == 1 && q.x == 2
+  move(origin)
+  move(origin)
+  assert origin.x == 2
+}

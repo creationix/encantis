@@ -1,0 +1,8 @@
+enum Color { Red, Blue }
+def k = Red
+def j: u32 = Red
+func f() -> u32 {
+  let a: Color = k
+  let b: u32 = j
+  return j + 1
+}

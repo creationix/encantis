@@ -1,0 +1,25 @@
+def newline = '\n'
+
+func is_lower(c: u8) -> bool => c >= 'a' && c <= 'z'
+func digit(c: u8) -> u8 => c - '0'
+func vowel(c: u8) -> bool => match c {
+  'a', 'e', 'i', 'o', 'u' => true
+  _ => false
+}
+func pair() -> (u8, u8) => 'ok'
+test "cp" {
+  assert 'a' == 97
+  assert 'é' == 233
+  assert 'ā' == 257
+  assert newline == 10
+  assert '\x7F' == 127
+  assert '\u{1F600}' == 128512
+  assert is_lower('q')
+  assert digit('7') == 7
+  assert vowel('e')
+  let (x, y) = 'ok'
+  assert x == 111 && y == 107
+  assert pair().1 == 107
+  assert '"' == 34
+  assert '\'' == 39
+}

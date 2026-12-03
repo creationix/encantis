@@ -1,0 +1,26 @@
+// B4 (board-builder bug 20): for i in n with a negative i32 count runs zero times
+export memory 1
+export func count(n: i32) -> i32 {
+  let t = 0
+  for i in n {
+    t += 1
+    break when t > 1000
+  }
+  return t
+}
+export func small(n: i8) -> i32 {
+  let t = 0
+  for i in n { t += 1 }
+  return t
+}
+export func unsigned(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n {
+    t += 1
+    break when t > 1000
+  }
+  return t
+}
+//> [count(3), count(0), count(-1), count(-2147483648)].join(' ') = 3 0 0 0
+//> [small(5), small(-3)].join(' ') = 5 0
+//> [unsigned(3), unsigned(0), unsigned(-1)].join(' ') = 3 0 1001

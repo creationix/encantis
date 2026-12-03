@@ -1,0 +1,2 @@
+global (a, b) = (1, 2)
+export func g() -> i32 => a

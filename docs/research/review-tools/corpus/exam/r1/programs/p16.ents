@@ -1,0 +1,27 @@
+// Expected to be refused: an inferred length that the next argument contradicts,
+// and a write at an unproven index inside a generic's instance.
+
+func matmul(comptime n: u32, comptime k: u32, comptime m: u32,
+            a: *[n][k]i32, b: *[k][m]i32, out: *mut [n][m]i32) {
+  for i in n {
+    for j in m {
+      let s: i32 = 0
+      for t in k {
+        s += a[i][t] * b[t][j]
+      }
+      out[i][j] = s
+    }
+  }
+}
+
+func fill(comptime T: type, xs: []mut T, v: T) {
+  for i in xs.len {
+    xs[i] = v
+  }
+}
+
+data left: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
+data square: *mut [2][2]i32 = mut [[0; 2]; 2]
+
+export func wrong_shape() { matmul(left, left, square) }
+export func zero(xs: []mut u32) { fill(xs, 0) }

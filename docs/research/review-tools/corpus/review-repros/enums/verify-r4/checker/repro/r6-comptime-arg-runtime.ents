@@ -1,0 +1,4 @@
+data d = [1:u32, 2]
+func idf(comptime n: u32) -> u32 => n
+export func f1(i: u32) -> u32 => idf(d[i])
+export func f2(s: []u32) -> u32 => idf(s[0])

@@ -1,0 +1,10 @@
+export func f(b: bool) -> u32 => b as u32
+export func g() -> bool => true
+data flags = [true, false, true]
+test "t" {
+  assert sizeof(bool) == 1
+  assert f(true) == 1
+  assert f(false) == 0
+  assert flags.len == 3
+  assert sizeof data - (flags as u32) == 3
+}

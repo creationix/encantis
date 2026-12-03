@@ -1,0 +1,61 @@
+// p03: shifts, rotations and bitwise operators — count types, counts taken
+// modulo the width, a constant value taking the count's type, bools under & ^.
+// Expected: checks, and every assert holds.
+
+global hits: u32 = 0
+
+func hit() -> bool {
+  hits += 1
+  return true
+}
+
+func shl8(s: u8, n: u32) -> u8 {
+  s <<= n                        // shifted as a u32, the low 8 bits kept
+  return s
+}
+func spread(b: u8, n: u32) -> u32 => b << n      // the count is wider: a u32
+func sar8(x: i8, n: u64) -> i64 => x >> n        // an i64, sign-extended
+func rotl8(b: u8) -> u8 => b <<< 1               // within the u8's own width
+func shl-neg(x: i32) -> i32 => x << -3           // x << 29
+func shl32(x: u32) -> u32 => x << 32             // the count modulo 32
+func shl8-8(x: u8) -> u8 => x << 8               // shifted in 32 bits, low 8 kept
+func bit(n: u8) -> u8 => 1 << n                  // the 1 is a u8
+func bit32(n: u8) -> u32 => 1:u32 << n
+func low-bit(x: u64, i: u32) -> u64 => x | 1 << i   // a u32 shift: bit i % 32
+func mask(x: i32) -> i32 => x & -8
+func not7() -> u32 => ~7
+func bools(a: bool, b: bool) -> bool => a ^ b
+
+test "shifts" {
+  assert shl8(0x81, 1) == 2
+  assert shl8(1, 8) == 0
+  assert shl8(1, 33) == 2
+  assert spread(0x80, 4) == 0x800
+  assert sar8(-128, 4) == -8
+  assert sar8(-1, 63) == -1
+  assert rotl8(0x81) == 0x03
+  assert shl-neg(1) == 536870912
+  assert shl32(5) == 5
+  assert shl8-8(1) == 0
+  assert bit(7) == 128
+  assert bit(8) == 0
+  assert bit32(8) == 256
+  assert low-bit(0, 40) == 0x100
+  let big = 1 << 40
+  assert big == 1099511627776
+  let f: u32 = ~0 >> 28
+  assert f == 15
+  let g = ~0 >> 28                 // an i32: -1 shifted arithmetically
+  assert g == -1
+}
+
+test "bitwise" {
+  assert mask(13) == 8
+  assert mask(-1) == -8
+  assert not7() == 0xFFFFFFF8
+  assert bools(true, false) && !bools(true, true)
+  assert !(false & hit())          // & on bools evaluates both sides
+  assert hits == 1
+  assert !(false && hit())         // && does not
+  assert hits == 1
+}

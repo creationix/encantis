@@ -1,0 +1,3 @@
+// Passes the check; compile, wasm and test crash in the data packer
+// (TypeError: Cannot serialize float literal to type primitive).
+data d: u32 = 1.5

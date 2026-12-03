@@ -1,0 +1,12 @@
+// n is a parameter and m a variable (run-time values) whose types are
+// refused. A repeat count, an array length and a comptime argument take
+// constants only: neither is one, whatever its type.
+func id(comptime k: u32) -> u32 => k
+func f(n: Nope) -> u32 {
+  let m = -true
+  let a = [0; n]
+  let b = [0; m]
+  let c: [n]u8 = [1]
+  let d: [m]u8 = [1]
+  return id(n) + id(m)
+}

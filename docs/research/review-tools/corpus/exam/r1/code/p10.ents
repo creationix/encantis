@@ -1,0 +1,22 @@
+// Ranges the compiler must refuse. d is expected to be accepted.
+
+data four = [1, 2, 3, 4]
+data buf = mut [0:u8; 8]
+
+func a() -> u32 => four[3..1].len
+
+func b() {
+  buf[0..4] += 1
+}
+
+func c(n: u32) {
+  buf[..n] = 0
+}
+
+func d(p: [*]u8) -> []u8 => p[..3]
+
+func e(s: []u8, t: []u8) -> u32 => (s[1..] ?? t[2..]).len
+
+func f(s: []mut u8) {
+  s[0..2] = [1, 2]
+}

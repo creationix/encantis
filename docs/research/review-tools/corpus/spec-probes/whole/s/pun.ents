@@ -1,0 +1,6 @@
+data buf = mut [0:u8; 16]
+export func g() -> u32 {
+  buf.u32[1] = 7
+  return buf.u32[1]
+}
+test "pun" { assert g() == 7 }

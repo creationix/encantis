@@ -1,0 +1,7 @@
+ok hover p: "input p:(x:i32, y:i32)"
+ok hover c: "let c:u64"
+broken hover p: null
+broken hover q: null
+broken hover c: null
+broken hover x: null
+broken hover g: null

@@ -1,0 +1,33 @@
+export memory 1
+data one: *@Row@ = [8, 9, 10]
+data four: *[4]i32 = [1, 2, 3, 4]
+data same: *[3]i32 = [4, 5, 6]
+data grid: *@Grid@ = [[1, 2, 3], [4, 5, 6]]
+data mrow: *mut @Row@ = mut [0, 0, 0]
+func many(comptime T: type, p: [*]T) -> T => p[1]
+func sl(comptime T: type, s: []T) -> u32 => s.len
+func rows(comptime T: type, g: *[2]T) -> u32 => g.len
+func fixed3(comptime T: type, p: *[3]T) -> T => p[2]
+func lens(xs: [][]i32) -> u32 => xs.len
+func lenp(xs: []*@Row@) -> u32 => xs.len
+func plainmany(p: [*]i32) -> i32 => p[0]
+func cpy(d: *mut @Row@, s: *@Row@) {
+  memcpy(d, s, 12)
+}
+test "inference and lists" {
+  assert many(one.ptr) == 9
+  assert sl(one) == 3
+  assert sl(grid) == 2
+  assert rows(grid) == 2
+  assert fixed3(one) == 10
+  let a = [one, four]
+  assert a[1].len == 4
+  assert a[0].len == 3
+  let b = [one, same]
+  assert b[1][0] == 4
+  assert lens([one, four]) == 2
+  assert lenp([one, same]) == 2
+  assert plainmany(one) == 8
+  cpy(mrow, one)
+  assert mrow[2] == 10
+}

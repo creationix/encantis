@@ -1,0 +1,43 @@
+// if let, element reads and element writes that are refused.
+// Expected: refused, one error per function.
+
+global total: u32 = 0
+data cells = [7:u32, 8, 9]
+
+func f01(p: ?*u32) -> u32 {
+  if let p = p { return p.* }
+  return 0
+}
+func f02(i: u32) -> u32 {
+  let v: u32 = 5
+  if let v = cells[i] { return v }
+  return v
+}
+func f03(i: u32) -> u32 {
+  if let total = cells[i] { return total }
+  return 0
+}
+func f04(n: u32) -> u32 {
+  if let m = n { return m }
+  return 0
+}
+func f05(p: [*]u32, i: u32) -> u32 {
+  if let v = p[i] { return v }
+  return 0
+}
+func f06(i: u32) -> u32 {
+  if let v = cells[i] { }
+  return v
+}
+func f07(p: ?*u32) -> u32 {
+  return 0 when p == 0
+  return p.*
+}
+func f08(i: u32) -> u32 {
+  if let cells = cells[i] { return cells }
+  return 0
+}
+func f09(s: []mut u8, i: u32) {
+  s[i] = 1
+}
+func f10(i: u32) -> u32 => cells[i]

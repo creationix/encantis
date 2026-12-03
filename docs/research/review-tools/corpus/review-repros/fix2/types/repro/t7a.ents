@@ -1,0 +1,9 @@
+// T7: a parenthesised many-pointer where a slice is expected
+data buf = mut [0:u8; 16]
+func len(s: []mut u8) -> u32 => s.len
+export func f() -> u32 => len((buf as [*]mut u8))
+export func g() -> u32 => len(buf as [*]mut u8)
+export func h() -> u32 {
+  let s: []mut u8 = (buf as [*]mut u8)
+  return s.len
+}

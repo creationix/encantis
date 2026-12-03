@@ -1,0 +1,94 @@
+global log: u32 = 0
+func note(d: u32) { log = log * 10 + d }
+
+func order() {
+  defer note(1)
+  defer note(2)
+  note(3)
+}
+
+func late() {
+  let i: u32 = 1
+  defer note(i)
+  i = 7
+}
+
+func early(c: bool) -> u32 {
+  defer note(1)
+  return 5 when c
+  defer note(2)
+  return 6
+}
+
+func value() -> u32 {
+  let x: u32 = 4
+  defer if true { x = 9 }
+  return x
+}
+
+func named() -> (r: u32) {
+  defer note(r)
+  r = 3
+}
+
+func trailing() -> (r: u32) {
+  defer note(r)
+  8
+}
+
+func loops() {
+  for i in 3 {
+    defer note(i)
+    continue when i == 1
+    note(5)
+  }
+}
+
+func brk() {
+  loop {
+    defer note(4)
+    if true {
+      defer note(6)
+      break
+    }
+  }
+}
+
+func inner(c: bool) {
+  if c {
+    defer note(1)
+    note(2)
+  }
+  note(3)
+}
+
+test "defer" {
+  log = 0
+  order()
+  assert log == 321
+  log = 0
+  late()
+  assert log == 7
+  log = 0
+  assert early(true) == 5
+  assert log == 1
+  log = 0
+  assert early(false) == 6
+  assert log == 21
+  assert value() == 4
+  log = 0
+  assert named() == 3
+  assert log == 3
+  log = 0
+  assert trailing() == 8
+  assert log == 8
+  log = 0
+  loops()
+  assert log == 50152
+  log = 0
+  brk()
+  assert log == 64
+  log = 0
+  inner(true)
+  assert log == 213
+}

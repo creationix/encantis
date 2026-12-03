@@ -1,0 +1,9 @@
+func f(b: u8, h: u16, x: u8) -> u32 {
+  let s = b >> 2
+  let t = h >> 10
+  let k = 12:u32 & 7
+  let a8 = x >> 8
+  let a32 = x >> 32
+  let a33 = x >> 33
+  return 0
+}

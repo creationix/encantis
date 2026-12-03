@@ -1,0 +1,2 @@
+func Ring(comptime n: u32#2147483649, comptime T: type) -> type => (head: u32#n, count: u32, items: *mut [n]T)
+func f(r: *Ring(3000000000, u8)) -> u32 => 0

@@ -1,0 +1,16 @@
+func f() -> u32 => 1
+
+test "g" {
+  import "env" (
+    "a" func f() -> u32
+    "b" func f() -> u32
+  )
+  test "n" {
+    import "env" "c" func f() -> u32
+    assert f() > 0
+  }
+  test "m" {
+    let f: u32 = 5
+    assert f == 5
+  }
+}

@@ -1,0 +1,12 @@
+type Point = (x: f32, y: f32)
+func length(p: Point) -> f32 => sqrt(p.x * p.x + p.y * p.y)
+func modify(p: *mut Point) {
+  p.x = 0.0
+  p.y = 0.0
+}
+func a(ptr: *Point) -> f32 => length(ptr)
+func b(ptr: *Point) -> f32 => length(ptr.*)
+func c() {
+  let p = Point(3.0, 4.0)
+  modify(&p)
+}

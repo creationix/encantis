@@ -1,0 +1,23 @@
+data buf = mut [0:u8; 12]
+
+func put(x: u32, v: u8) {
+  if x < 12 {
+    buf[x] = v                   // x is a u32#12 in this branch
+  }
+}
+func get(x: u32) -> u8 {
+  return 0 when x >= 12
+  return buf[x]                  // and here: the return above guards it
+}
+func sum(x: u32, y: u32) -> u8 {
+  if x >= 12 || y >= 12 { return 0 }
+  return buf[x] + buf[y]         // both are below 12 when the || is false
+}
+
+test "a comparison with a constant narrows" {
+  put(3, 7)
+  put(40, 9)
+  assert get(3) == 7
+  assert get(40) == 0
+  assert sum(3, 3) == 14
+}

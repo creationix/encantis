@@ -1,0 +1,6 @@
+export func h() -> i64 {
+  let x: i32 = 5
+  let (a, b): (i64, i64) = (x, 2)
+  let t: (i64, f64) = if x > 2 { (x, 2) } else { (1, x) }
+  return a + b + t.0
+}

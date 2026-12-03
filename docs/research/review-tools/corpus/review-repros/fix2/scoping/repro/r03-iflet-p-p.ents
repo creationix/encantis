@@ -1,0 +1,10 @@
+func get(p: ?*u32) -> u32 {
+  if let p = p {
+    return p.*
+  }
+  return 0
+}
+
+test "if let p = p" {
+  assert get(0) == 0
+}

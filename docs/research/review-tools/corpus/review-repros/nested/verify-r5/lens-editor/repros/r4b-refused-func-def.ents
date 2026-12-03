@@ -1,0 +1,5 @@
+test "t" {
+  import "env" "c1" func c1() -> u32
+  func c1() -> u32 => 4
+  assert c1() == 4
+}

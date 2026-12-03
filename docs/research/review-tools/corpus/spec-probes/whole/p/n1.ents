@@ -1,0 +1,11 @@
+def size = 4
+func hash(k: u32) -> u32 => k
+func hash(k: u64) -> u32 => 1
+
+test "t" {
+  func size() -> u32 => 4
+  func hash(k: u32) -> u32 => 0
+  func pick(comptime T: type, a: T) -> T => a
+  func Box(comptime T: type) -> type => (v: T)
+  assert 1 == 1
+}

@@ -1,0 +1,3 @@
+func f(x: u32) {
+  assert x < 10, "too big"
+}

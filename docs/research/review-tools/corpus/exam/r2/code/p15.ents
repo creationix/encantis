@@ -1,0 +1,100 @@
+// match: literal patterns of each kind, several to an arm, as a value and as a statement.
+
+global calls: u32 = 0
+
+func next() -> i32 {
+  calls += 1
+  return 2
+}
+
+func direction(d: i32) -> u32 => match d {
+  1 => 10,
+  -1 => 20,
+  0x2A, -0x2A => 42,
+  _ => 0,
+}
+
+func classify(c: u8) -> u32 => match c {
+  'a', 'e', 'i', 'o', 'u' => 1
+  '0' => 2
+  '\n' => 3
+  _ => 0
+}
+
+func flag(b: bool) -> u32 => match b {
+  true => 1
+  false => 0
+}
+
+func half(x: f64) -> u32 => match x {
+  0.5 => 1
+  1.5 => 3
+  _ => 0
+}
+
+func first-wins(k: u32) -> u32 => match k {
+  1, 1 => 10
+  1 => 20
+  _ => 0
+}
+
+func widened(k: u32, small: u8, big: u64) -> u64 => match k {
+  0 => small
+  _ => big
+}
+
+func once() -> u32 => match next() {
+  1 => 1
+  2 => 2
+  _ => 3
+}
+
+func arms(k: i32) -> i32 {
+  match k {
+    0 => { return 100 }
+    _ => {
+      let d = k * 2
+      return d
+    }
+  }
+}
+
+func untyped() -> u32 => match 7 {
+  7 => 1
+  _ => 0
+}
+
+func depth(s: []u8) -> i32 {
+  let d = 0
+  for c in s {
+    match c {
+      '(' => { d += 1 }
+      ')' => { d -= 1 }
+      _ => {}
+    }
+  }
+  return d
+}
+
+test "match" {
+  assert direction(-1) == 20
+  assert direction(42) == 42
+  assert direction(-42) == 42
+  assert direction(5) == 0
+  assert classify('e') == 1
+  assert classify('0') == 2
+  assert classify(10) == 3
+  assert flag(true) == 1
+  assert flag(false) == 0
+  assert half(1.5) == 3
+  assert half(2.0) == 0
+  assert first-wins(1) == 10
+  assert widened(0, 200, 9) == 200
+  assert widened(1, 200, 9) == 9
+  assert once() == 2
+  assert calls == 1
+  assert arms(0) == 100
+  assert arms(21) == 42
+  assert untyped() == 1
+  assert depth("(()") == 1
+}

@@ -1,0 +1,13 @@
+export memory 1
+type RU = (rows: [][2]u16, base: u32)
+type SU = (xs: []u16, base: u32)
+func Rows(comptime R: type) -> type => (rows: []R, base: u32)
+data b: *[2][2]u16 = [[100, 200], [300, 400]]
+data pk: *[2x2]u16 = [[1, 2], [3, 4]]
+data c: *[3]u16 = [5, 6, 7]
+func glen(comptime R: type, r: Rows(R)) -> u32 => r.rows.len
+func lenr(r: RU) -> u32 => r.rows.len
+func lens(s: SU) -> u32 => s.xs.len
+export func p2() -> u32 => lens(SU(pk, 0))
+func s(x: []u16) -> u32 => x.len
+export func p3() -> u32 => s(pk)

@@ -1,0 +1,11 @@
+// A named result starts at zero and is returned when the function ends
+export func sum(xs: []i32) -> (total: i32) {
+  for x in xs {
+    total += x
+  }
+}
+
+test "sum" {
+  assert sum([1, 2, 3]) == 6
+  assert sum([]) == 0
+}

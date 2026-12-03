@@ -1,0 +1,16 @@
+// Imports from p12_geo.ents that do not match what it exports.
+// Expected: refused, with these errors in order:
+//   'origin' in './p12_geo' is not a function
+//   'length' is not exported from './p12_geo'
+
+type Vec2 = (x: f32, y: f32)
+
+import "./p12_geo" (
+  "add" func add(a: Vec2, b: Vec2) -> Vec2
+  "origin" func origin() -> Vec2
+  "length" func length(v: Vec2) -> f32
+  "made" global made: u32
+)
+
+export func count() -> u32 => made
+export func moved(d: Vec2) -> Vec2 => add((1.0, 2.0), d)

@@ -1,0 +1,7 @@
+test "a" {
+  import "env" "now" func now() -> u32
+  assert 1 == 1
+}
+test "b" {
+  assert now() == 0
+}

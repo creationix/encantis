@@ -1,0 +1,28 @@
+data bytes = mut [1:u8, 2, 3, 4]
+data word: *[!]u8 = "hey"
+
+func sum(s: []u8) -> u32 {
+  let n: u32 = 0
+  for b in s { n += b }
+  return n
+}
+func first(p: [*]u8) -> u8 => p[0]
+func peek(p: *u8) -> u8 => p.*
+func size(s: ?[]u8) -> u32 => if let t = s { t.len } else { 0 }
+func one(p: *[4]u8) -> *u8 => &p[0]
+func open(p: [*]u8, n: u32) -> []u8 => (p, n)
+func scan(z: *[!]u8) -> []u8 => (z.ptr, z.len)
+func shrink(p: *[8]u8) -> *[4]u8 => p as *[4]u8
+func many(s: []u8) -> [*]u8 => s.ptr
+
+test "pointers and slices convert where nothing is lost" {
+  assert sum(bytes) == 10
+  assert first(bytes) == 1
+  assert peek(bytes.ptr) == 1
+  assert size(bytes) == 4
+  assert size(0) == 0
+  assert sum((bytes.ptr, 2)) == 3
+  assert peek(one(bytes)) == 1
+  assert sum(open(bytes, 3)) == 6
+  assert sum(scan(word)) == 104 + 101 + 121
+}

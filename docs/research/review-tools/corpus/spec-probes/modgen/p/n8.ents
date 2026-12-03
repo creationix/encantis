@@ -1,0 +1,2 @@
+import "env" "größe" func size() -> i32
+export func g() -> i32 => size()

@@ -1,0 +1,13 @@
+export func f() -> i64 {
+  let a: i64 = 0
+  let b: i64 = 0
+  set (a, b) = (1, 2)
+  return a + b
+}
+
+export func g() -> f32 {
+  let a: f32 = 0
+  let b: u64 = 0
+  set (a, b) = (1, 2)
+  return a
+}

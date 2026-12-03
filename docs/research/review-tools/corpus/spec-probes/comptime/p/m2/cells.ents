@@ -1,0 +1,30 @@
+import "./lib/stack" (
+  "mark" func mark() -> u32
+  "reset" func reset(m: u32)
+)
+import "./lib/set" (
+  "Set" func Set(comptime K: type) -> type
+  "hashset" func hashset(comptime K: type, bits: u32) -> *mut Set(K)
+  "add" func add(comptime K: type, s: *mut Set(K), k: K) -> bool
+)
+
+type Cell = (x: i32, y: i32)
+
+func hash(c: Cell) -> u32 => ((c.x * 73856093) ^ (c.y * 19349663)) as u32
+func eq(a: Cell, b: Cell) -> bool => a.x == b.x && a.y == b.y
+
+// How many distinct cells a walk of n steps over a 5 by 3 board visits.
+export func visited(n: u32) -> u32 {
+  let scope = mark()
+  defer reset(scope)
+  let seen = hashset(Cell, 2)
+  for i in n {
+    seen.add(Cell((i % 5) as i32, (i % 3) as i32))
+  }
+  return seen.count
+}
+
+test "visited" {
+  assert visited(4) == 4
+  assert visited(100) == 15
+}

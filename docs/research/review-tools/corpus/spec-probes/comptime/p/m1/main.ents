@@ -1,0 +1,31 @@
+import "./lib" (
+  "Box" func Box(comptime T: type) -> type
+  "bump" func bump(comptime T: type, b: *mut Box(T))
+  "keyed" func keyed(comptime K: type, k: K) -> u32
+  "apply" func apply(comptime f: (u32) -> u32, x: u32) -> u32
+  "fill" func fill(comptime n: u32, p: *mut [n]u8, v: u8)
+  "size" func size(comptime n: u32) -> u32
+)
+type Cell = (x: i32, y: i32)
+func hash(c: Cell) -> u32 => (c.x + c.y) as u32
+func hash(k: u64) -> u32 => 99
+func dbl(x: u32) -> u32 => x * 2
+def width = 4
+data buf = mut [0:u8; 4]
+export func a() -> u32 => keyed(7:u32)
+export func b() -> u32 => keyed(Cell(2, 3))
+export func c() -> u32 => apply(dbl, 5)
+export func d() -> u8 {
+  fill(buf, 9)
+  return buf[3]
+}
+export func e() -> u32 => size(width)
+export func f() -> u32 => keyed(5:u64)
+test "t" {
+  assert a() == 22
+  assert b() == 6
+  assert c() == 10
+  assert d() == 9
+  assert e() == 8
+  assert f() == 100
+}

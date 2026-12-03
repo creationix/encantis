@@ -1,0 +1,4 @@
+export func p() -> i32 {
+  let p: *(i32, i32) = (1, 2)
+  return p.0
+}

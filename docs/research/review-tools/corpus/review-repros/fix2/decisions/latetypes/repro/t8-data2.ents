@@ -1,0 +1,22 @@
+export memory 1
+type SU = (xs: []u16, base: u32)
+type RU = (rows: [][2]u16, base: u32)
+type Outer = (inner: SU, k: u32)
+data b: *[2][2]u16 = [[100, 200], [300, 400]]
+data c: *[3]u16 = [5, 6, 7]
+data rs: *[1]RU = [(b, 0)]
+data r2: *[1]RU = [([[1, 2], [3, 4]], 0)]
+data os: *[1]Outer = [((c, 0), 1)]
+data hm: *mut [1]RU = mut [(b, 0)]
+global gs: SU = (c, 0)
+test "data tables" {
+  assert rs[0].rows.len == 2
+  assert (rs[0].rows[1][0] ?? 0) == 300
+  assert r2[0].rows.len == 2
+  assert (r2[0].rows[1][1] ?? 0) == 4
+  assert os[0].inner.xs.len == 3
+  assert os[0].k == 1
+  hm[0] = RU(b, 5)
+  assert hm[0].rows.len == 2
+  assert gs.xs.len == 3
+}

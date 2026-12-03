@@ -1,0 +1,84 @@
+// A writer that appends values little-endian to a 64-byte buffer, with one
+// `put` for each type it writes.
+// Probes: functions that share a name chosen by typed literals, by a cast and
+// by a string (a slice is the only one taking it), method-call syntax on a
+// data pointer to a struct, a pointer field pointing at other data, pointer
+// arithmetic in bytes, type views written through a [*]mut u8, the address
+// of an element of an array that a pointer field points to.
+
+type Writer = (buf: *mut [64]u8, at: u32)
+
+data space = mut [0:u8; 64]
+data out: Writer = mut (space, 0)
+
+func put(w: *mut Writer, x: u8) -> bool {
+  if let p = &w.buf[w.at] {
+    p.* = x
+    w.at += 1
+    return true
+  }
+  return false
+}
+
+func put(w: *mut Writer, x: u16) -> bool {
+  return false when w.at > 62
+  let p = w.buf as [*]mut u8 + w.at
+  p.u16[0] = x
+  w.at += 2
+  return true
+}
+
+func put(w: *mut Writer, x: u32) -> bool {
+  return false when w.at > 60
+  let p = w.buf as [*]mut u8 + w.at
+  p.u32[0] = x
+  w.at += 4
+  return true
+}
+
+func put(w: *mut Writer, x: u64) -> bool {
+  return false when w.at > 56
+  let p = w.buf as [*]mut u8 + w.at
+  p.u64[0] = x
+  w.at += 8
+  return true
+}
+
+// A string as its length (a u16) and then its bytes.
+func put(w: *mut Writer, s: []u8) -> bool {
+  return false when w.at + 2 + s.len > 64
+  put(w, s.len as u16)
+  for b in s {
+    put(w, b)
+  }
+  return true
+}
+
+test "values are written little-endian" {
+  assert out.put(7:u8)
+  assert out.put(0x0102:u16)
+  assert out.put(0xA0B0C0D0:u32)
+  assert out.put("hi")
+  assert out.at == 11
+  assert space[0] == 7
+  assert space[1] == 0x02 && space[2] == 0x01
+  assert space[3] == 0xD0 && space[6] == 0xA0
+  assert space.u16[0] == 0x0207
+  assert (space as [*]u8 + 3).u32[0] == 0xA0B0C0D0
+  assert space[7] == 2 && space[8] == 0
+  assert space[10] == 'i'
+}
+
+test "a full writer refuses" {
+  let n: u32 = 0
+  while out.put(0x1122334455667788:u64) {
+    n += 1
+  }
+  assert n == 6
+  assert out.at == 59
+  assert !out.put("hello")
+  assert out.put("abc")
+  assert out.at == 64
+  assert !out.put(1:u8)
+  assert space[63] == 'c'
+}

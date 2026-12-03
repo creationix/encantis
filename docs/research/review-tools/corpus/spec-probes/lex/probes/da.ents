@@ -1,0 +1,8 @@
+type Pool = (a: u32, b: u32)
+data cells: *[3]i32 = [1, 2, 3]
+data pool: Pool = mut (1, 2)
+data p: *mut Pool = mut (1, 2)
+data n: u32 = 5
+data s: []u8 = "abc"
+func b(x: bool) -> bool => x
+export func f() -> bool => b(cells) || b(pool) || b(p) || b(n) || b(s)

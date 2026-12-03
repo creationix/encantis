@@ -1,0 +1,6 @@
+import "env" "console.log" func(msg: []u8)
+export memory
+export func console(msg: []u8) -> u32 {
+  func log() -> u32 => msg.len
+  return log()
+}

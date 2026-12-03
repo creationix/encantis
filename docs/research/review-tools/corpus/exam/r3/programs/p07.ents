@@ -1,0 +1,65 @@
+// Probe p07: a little-endian binary header read and written through type
+// views and pointer casts. The header is the magic "ENTS", a u16 version, a
+// u16 count, then count u32 entries; nothing is aligned.
+
+type Header = (magic: u32, version: u16, count: u16)
+
+data blob = x"454e5453 0200 0300 0a000000 14000000 1e000000"
+data out = mut [0:u8; 16]
+
+func read_magic(p: [*]u8) -> u32 => p.u32[0]
+func read_version(p: [*]u8) -> u16 => p.u16[2]
+func read_count(p: [*]u8) -> u16 => p.u16[3]
+func entry(p: [*]u8, i: u32) -> u32 => (p + 8).u32[i]
+
+func total(p: [*]u8) -> (t: u32) {
+  for i in read_count(p) {
+    t += entry(p, i)
+  }
+}
+
+func write_header(dst: *mut [16]u8, version: u16, n: u16) {
+  dst.u32[0] = 0x53544E45
+  dst.u16[2] = version
+  dst.u16[3] = n
+}
+
+func byte_sum(s: []u8) -> (t: u32) {
+  for b in s { t += b }
+}
+
+test "the header is read through views" {
+  assert read_magic(blob) == 0x53544E45
+  assert read_version(blob) == 2
+  assert read_count(blob) == 3
+  assert entry(blob, 2) == 30
+  assert total(blob) == 60
+}
+
+test "and through a pointer to a struct" {
+  let h = blob as *Header
+  assert h.version == 2 && h.count == 3
+  let (magic:, count: n) = h.*
+  assert magic == 0x53544E45 && n == 3
+  assert sizeof(Header) == 8
+}
+
+test "a header is written through views" {
+  write_header(out, 7, 1)
+  assert out[0] == 'E' && out[3] == 'S'
+  assert out[4] == 7 && out[5] == 0 && out[6] == 1
+  assert byte_sum(out.u8[0..4]) == 'E' + 'N' + 'T' + 'S'
+  out.f32[2] = 1.5
+  assert out.u32[2] == 0x3FC00000
+  assert ((out as [*]u8) + 1).u32[0] == 0x0753544E
+}
+
+test "data is laid out from address 8, unaligned" {
+  assert blob == 8
+  assert out == 28
+  assert sizeof data >= 44
+  let first = blob as [*]u8
+  let third = first + 16
+  assert (third as u32) - (first as u32) == 16
+  assert third.u32[0] == 30
+}

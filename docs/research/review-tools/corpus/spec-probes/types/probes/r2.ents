@@ -1,0 +1,9 @@
+data t = [10:u32, 20, 30, 40]
+data u = [99:u32]
+func get(i: u32#4) -> u32 => t[i]
+func f(x: u8) -> u32 => get(x)
+func g(x: u8#200) -> u32 => get(x)
+test "u8 passed for u32#4" {
+  assert f(4) == 99
+  assert g(4) == 99
+}

@@ -1,0 +1,13 @@
+type Pt = (q: i32, r: i32)
+type Mix = (q: i32, w: f64)
+func take(p: Pt) -> i32 => p.q
+
+export func h() -> i32 {
+  let p: Pt = (q: 1, r: 2)
+  let s: Pt = (a: 1, b: 2)
+  let t: Pt = (q: 1, 2)
+  let m: Mix = (w: 1.5, q: 2)
+  return p.q + s.q + t.q + take((r: 2, q: 1))
+}
+data dd: *[1]Pt = [(r: 1, q: 2)]
+global gg: Pt = (r: 1, q: 2)

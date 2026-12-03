@@ -1,0 +1,1 @@
+export func f(c: u8) -> bool => c == "a"

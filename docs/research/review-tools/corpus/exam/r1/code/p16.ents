@@ -1,0 +1,59 @@
+// def, data and globals: untyped and typed defs at several uses, defs of defs,
+// a def of a data block's length, a repeat count from a def, a parameter
+// that hides a global, a def in a test that replaces the module's.
+
+def page = 64 * 1024
+def mask: u8 = 0xF0
+def half = page / 2
+def big = 1 << 40
+def letter = 'a' + 2
+def neg = -page
+
+data table = [1:u16, 2, 3]
+data count = 5:u8
+data zeroes = mut [0:u32; half / 8192]
+
+def tlen = table.len
+
+global limit: u32 = page * 4
+global ratio: f32 = 1 / 4.0
+global wide: u64 = page
+global tiny: u16 = mask
+global hops: i64 = neg
+global cells: u32 = tlen * 2
+
+func low(x: u32) -> u32 => x & mask
+func far() -> u64 => big + page
+
+func slots() -> u32 {
+  let t: u32 = 0
+  for i in zeroes.len {
+    zeroes[i] = i
+    t += 1
+  }
+  return t
+}
+
+func hide(limit: u32) -> u32 => limit + 1
+
+test "defs, data and globals" {
+  assert limit == 262144
+  assert ratio == 0.25
+  assert wide == 65536
+  assert tiny == 0xF0
+  assert hops == -65536
+  assert cells == 6
+  assert low(0x1FF) == 0xF0
+  assert far() == 1099511693312
+  assert letter == 'c'
+  assert count.* == 5
+  assert slots() == 4 && zeroes[3] == 3
+  assert hide(1) == 2
+  assert table.len == 3
+}
+
+test "a def in a test replaces the module's in that test only" {
+  def page = 10
+  assert page == 10
+  assert limit == 262144
+}

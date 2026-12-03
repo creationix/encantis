@@ -1,0 +1,26 @@
+type Pt = (x: i32, y: i32)
+data cells = mut [10:i32, 20, 30, 40]
+data pts = mut [Pt(1, 2), Pt(3, 4)]
+
+func get(p: *i32) -> i32 => p.*
+func put(p: *mut Pt) { p.x = 9 }
+
+export func many(i: u32) -> i32 {
+  let list = cells as [*]mut i32
+  let q = &list[i]
+  return get(q) + get(&list[i + 1])
+}
+export func many_struct() -> i32 {
+  let list = pts as [*]mut Pt
+  put(&list[1])
+  return pts[1].x * 10 + pts[1].y
+}
+export func fixed() -> i32 => get(&cells[2])
+export func lit() -> i32 => get(&5)
+
+test "addresses" {
+  assert many(1) == 50
+  assert many_struct() == 94
+  assert fixed() == 30
+  assert lit() == 5
+}

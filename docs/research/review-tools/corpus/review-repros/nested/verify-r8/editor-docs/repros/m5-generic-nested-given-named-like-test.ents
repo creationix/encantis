@@ -1,0 +1,10 @@
+func apply(comptime T: type, comptime k: (T) -> T, x: T) -> T => k(x)
+func gen(comptime T: type, x: T) -> T {
+  func other(y: T) -> T => y
+  return apply(T, other, x)
+}
+export func a() -> u32 => gen(u32, 1)
+test "t" {
+  func other(x: u32) -> u32 => x + 1
+  assert other(1) == 2 && gen(u32, 3) == 3
+}

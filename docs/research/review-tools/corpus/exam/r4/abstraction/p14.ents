@@ -1,0 +1,29 @@
+// p14: source imports: renaming, a generic and a generic type, an import
+// whose signature is written wrong (the export's own counts), a global that is
+// the other module's own, two exports imported under one name, and one file
+// imported under two paths.
+// Expect: checks; every assert passes.
+
+import "./p14_lib" (
+  "Pair" func Pair(comptime T: type) -> type
+  "sum" func add(comptime T: type, p: Pair(T)) -> T
+  "count" func tally(x: u32) -> u64
+  "hits" global hits: u32
+  "bump" func bump()
+  "hash" func hash(k: u32) -> u32
+  "hash64" func hash(k: u64) -> u32
+)
+import "./p14_lib.ents" "bump" func bump-again()
+
+test "what another source module exports" {
+  assert add(Pair(u8)(200, 100)) == 44      // T = u8: the sum wraps
+  assert add(Pair(u32)(200, 100)) == 300
+  assert tally() == 3                       // called as the export is: no argument, a u32
+  bump()
+  bump-again()                              // the same function: one module, however its path is written
+  assert hits == 2
+  hits = 10                                 // a source module's global is written as any global
+  assert hits == 10
+  assert hash(5:u32) == 10
+  assert hash(5:u64) == 7
+}

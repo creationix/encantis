@@ -1,0 +1,8 @@
+// The length k is refused; the element type u8 and the mut are known
+def k = -true
+data d1: *mut [k]u8 = [1, 2, 3, 4]
+data d2: []mut [k]u8 = [[1, 2]]
+data d3: *[k]u8 = [true, 2]
+global g1: *mut [k]u8 = [1, 2, 3, 4]
+global g3: *[k]u8 = [true, 2]
+export func f() -> u32 => 0

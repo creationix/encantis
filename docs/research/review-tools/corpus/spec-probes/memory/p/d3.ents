@@ -1,0 +1,4 @@
+func sum(p: *[3]i32) -> i32 => p[0] + p[1] + p[2]
+export func f() -> i32 => sum([4, 5, 6])
+export func h() -> u32 => sizeof data
+test "end" { assert h() == 20 }

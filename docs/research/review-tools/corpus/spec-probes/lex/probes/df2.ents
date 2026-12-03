@@ -1,0 +1,13 @@
+def mask51 = 0x7FFFFFFFFFFFF:u64
+def pi = 3.14159265
+def size = 4 * 1024
+def tab = '\t'
+def debug = false
+data buf = mut [0:u8; size]
+export func f() -> u32 => buf.len
+test "t" {
+  assert f() == 4096
+  assert mask51 == 2251799813685247
+  assert tab == 9
+  assert !debug
+}

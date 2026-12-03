@@ -1,0 +1,24 @@
+// p17: imports that are refused, and one written wrong that is not.
+// Expected errors, in this order (gists):
+//   'bucket' in './p16-lib' is not a global
+//   'nothing' is not exported from './p16-lib'
+//   'uses' in './p16-lib' is not a function
+//   a host import cannot have comptime parameters
+//   cannot assign to 'width': a global imported from the host is read-only
+// The import of Bag writes two comptime parameters where the export has one:
+// only the kind and the names count, so b, which applies Bag to one type, is
+// accepted (a guess).
+
+import "./p16-lib" (
+  "bucket" global bucket: u32
+  "nothing" func nothing()
+  "uses" func uses() -> u32
+  "Bag" func Bag(comptime T: type, comptime U: type) -> type
+)
+import "env" "pick" func pick(comptime T: type, x: T) -> T
+import "env" (
+  "width" global width: i32
+)
+
+func a() { width = 2 }
+func b(x: *Bag(u32)) -> u32 => x.n

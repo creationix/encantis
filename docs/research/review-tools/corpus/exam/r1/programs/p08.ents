@@ -1,0 +1,68 @@
+// Points and boxes: named results that are a struct, structural coercion,
+// set by field name, and the conversions between integers and floats.
+
+type Pt = (x: i32, y: i32)
+type Small = (x: i8, y: i8)
+type Box = (lo: Pt, hi: Pt)
+
+data pts = [Pt(1, 5), Pt(-2, 3), Pt(4, -1)]
+
+func bounds(ps: []Pt) -> (lo: Pt, hi: Pt) {
+  let first = ps[0] ?? Pt(0, 0)
+  lo = first
+  hi = first
+  for p in ps {
+    lo = Pt(min(lo.x, p.x), min(lo.y, p.y))
+    hi = Pt(max(hi.x, p.x), max(hi.y, p.y))
+  }
+}
+
+func area(b: Box) -> u32 => ((b.hi.x - b.lo.x) * (b.hi.y - b.lo.y)) as u32
+
+func centroid(ps: []Pt) -> (x: f64, y: f64) {
+  return (0.0, 0.0) when ps.len == 0
+  let sx = 0
+  let sy = 0
+  for p in ps {
+    sx += p.x
+    sy += p.y
+  }
+  return (sx / ps.len as f64, sy / ps.len as f64)
+}
+
+func scaled(p: Pt, k: i32) -> Pt => Pt(p.x * k, p.y * k)
+
+func dist(a: Pt, b: Pt) -> f32 {
+  let dx = (a.x - b.x) as f32
+  let dy = (a.y - b.y) as f32
+  return sqrt(dx * dx + dy * dy)
+}
+
+func swap_axes(p: Pt) -> Pt {
+  let x: i32 = 0
+  let y: i32 = 0
+  set (x: y, y: x) = p
+  return Pt(x, y)
+}
+
+test "a box around the points" {
+  let (lo:, hi:) = bounds(pts)
+  assert lo.x == -2 && lo.y == -1
+  assert hi.x == 4 && hi.y == 5
+  assert area(bounds(pts)) == 36
+  let c = centroid(pts)
+  assert c.x == 1.0
+  assert c.y == 7.0 / 3.0
+  assert centroid([]).x == 0.0
+}
+
+test "conversions" {
+  let s = Small(-3, 4)
+  assert scaled(s, 2).x == -6
+  assert dist(Pt(0, 0), Pt(3, 4)) == 5.0
+  assert swap_axes(Pt(1, 2)).x == 2
+  assert (-3.7 as i32) == -3
+  assert nearest(2.5) == 2.0 && nearest(-2.5) == -2.0
+  let big = 300.0
+  assert big as u8 == 44
+}

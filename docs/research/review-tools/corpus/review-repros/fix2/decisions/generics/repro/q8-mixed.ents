@@ -1,0 +1,5 @@
+// typed args exact, the literal fits only one
+func put(a: u8, b: u8) -> u32 => 1
+func put(a: u8, b: u32) -> u32 => 2
+export func f(x: u8) -> u32 => put(x, 300)
+export func g(x: u8) -> u32 => put(x, 3)

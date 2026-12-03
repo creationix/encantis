@@ -1,0 +1,2 @@
+export func f(test: u32) -> u32 => test
+export func g(assert: u32) -> u32 => assert + 1

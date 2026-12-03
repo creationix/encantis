@@ -1,0 +1,6 @@
+func head(comptime T: type, xs: []T) -> T => xs.ptr[0]
+func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func first(comptime n: u32, comptime T: type, xs: *[n]T) -> T => xs[0]
+export func a(xs: [][]u8) -> []u8 => head(xs)
+export func b(x: u32, y: u32) -> u32 => max(x, y)
+export func c(xs: *[8]u32) -> u32 => first(xs)

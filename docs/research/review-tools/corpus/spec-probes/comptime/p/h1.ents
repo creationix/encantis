@@ -1,0 +1,11 @@
+func sum(comptime n: u32, xs: *[n]u32) -> (total: u32) {
+  for i in n {
+    total += xs[i]
+  }
+}
+func app(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
+func inc(x: u32) -> u32 => x + 1
+func dec(x: u32) -> u32 => x - 1
+data a4 = [1:u32, 2, 3, 4]
+data a8 = [1:u32, 2, 3, 4, 5, 6, 7, 8]
+export func a() -> u32 => sum(a4) + sum(a8) + app(inc, 1) + app(dec, 1)

@@ -1,0 +1,5 @@
+// *[2x3]i32 .len in a ranged context: checker type
+export memory 1
+data m: *[2x3]i32 = [[7, 1, 2], [3, 4, 5]]
+export func f() -> u32#3 => m.len
+//> f() = 2

@@ -1,0 +1,29 @@
+// p17: builtins at their edges — a bit count is a u8 and wraps, min and max
+// keep a range (also as a method), abs of an unsigned value, mul_hi of
+// literals, a literal receiver in parentheses, an integer literal for a float
+// builtin, negative zero.
+// Expected: checks; every assert holds.
+
+data table = [10:u8, 20, 30, 40]
+
+func clamped(i: u32#4) -> u8 => table[min(i, 2)]
+func top(i: u32#4) -> u8 => table[i.max(1)]
+
+test "builtins" {
+  assert clz(0:u32) + 250 == 26                 // u8 arithmetic: 282 wraps to 26
+  assert (clz(0:u32) as u32) + 250 == 282
+  assert popcnt(0xF0F0:u32) == 8
+  assert abs(7:u32) == 7
+  assert abs(-5) == 5
+  assert mul_hi(0x10000000000, 0x10000000000) == 65536
+  assert clamped(3) == 30
+  assert top(0) == 20
+  assert (9.0).sqrt() == 3.0
+  assert sqrt(16) == 4.0
+  assert copysign(3.0, -0.0) == -3.0
+  assert nearest(-2.5) == -2.0
+  assert 1.0 / min(-0.0, 0.0) < 0.0             // -0.0 is below 0.0
+  let n: i32 = -7
+  let big: i64 = 5000000000
+  assert max(n, big) == big
+}

@@ -1,0 +1,12 @@
+data bytes = [1:u8, 2, 3, 4]
+
+func count(s: []u8) -> u32 => s.len
+func view(p: [*]u8, n: u32) -> []u8 => (p, n)
+
+test "conversions between array types" {
+  assert count(bytes) == 4
+  let s = view(bytes.ptr, 2)
+  assert count(s) == 2
+  let p = s.ptr
+  assert p[1] == 2
+}

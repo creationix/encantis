@@ -1,0 +1,104 @@
+// p15: match.
+// Expected: checks; every assert holds.
+
+global asked: u32 = 0
+
+func subject() -> u32 {
+  asked += 1
+  return 2
+}
+
+func once() -> u32 => match subject() {
+  1 => 10
+  2 => 20
+  _ => 30
+}
+
+func ranged(x: u32) -> u32 => match x & 3 {
+  5 => 99                            // accepted for a u32#4, never runs
+  3 => 3
+  _ => 0
+}
+
+func zero(x: f64) -> u32 => match x {
+  0.0 => 1                           // -0.0 too
+  1 => 2                             // an integer constant is an f64 exactly
+  _ => 3                             // NaN lands here
+}
+
+func byte(b: i8) -> u32 => match b {
+  -128 => 1,
+  -1 => 2,
+  127 => 3,
+  _ => 0,
+}
+
+func accent(c: u8) -> bool => match c {
+  'é', 'è' => true
+  _ => false
+}
+
+func pick(on: bool) -> u32 => match on {      // no _ arm: fine in an expression body
+  true => 1
+  false => 0
+}
+
+func first-wins(k: u32) -> u32 => match k {
+  1, 1 => 5
+  1 => 6
+  _ => 7
+}
+
+func big(x: u64) -> u32 => match x {
+  0xFFFFFFFFFFFFFFFF => 1
+  _ => 0
+}
+
+func scaled(k: u32) -> u32 => 1 + match k { 0 => 1, _ => 2 } * 10
+
+func pair(k: u32) -> (lo: u32, hi: u32) {
+  match k {
+    0 => (1, 2)                      // by position
+    _ => (hi: 3, lo: 4)              // by name
+  }
+}
+
+func depth(s: []u8) -> i32 {
+  let d: i32 = 0
+  for c in s {
+    match c {
+      '(' => { d += 1 }
+      ')' => {
+        d -= 1
+        break when d < 0             // leaves the for
+      }
+      _ => {}
+    }
+  }
+  return d
+}
+
+test "the subject is evaluated once" {
+  assert once() == 20
+  assert asked == 1
+}
+
+test "patterns in the subject's type" {
+  assert ranged(7) == 3 && ranged(5) == 0
+  assert zero(-0.0) == 1
+  assert zero(1.0) == 2
+  assert zero(0.0 / 0.0) == 3
+  assert byte(-128) == 1 && byte(-1) == 2 && byte(127) == 3 && byte(5) == 0
+  assert accent('é') && !accent('e')
+  assert big(0xFFFFFFFFFFFFFFFF) == 1 && big(1) == 0
+}
+
+test "arms" {
+  assert pick(true) == 1 && pick(false) == 0
+  assert first-wins(1) == 5
+  assert scaled(0) == 11 && scaled(4) == 21
+  assert pair(0).lo == 1 && pair(0).hi == 2
+  assert pair(9).lo == 4 && pair(9).hi == 3
+  assert depth("(()") == 1
+  assert depth("())(((") == -1
+}

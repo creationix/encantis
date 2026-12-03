@@ -1,0 +1,5 @@
+func gapply(comptime T: type, x: T) -> u32 {
+  func h(a: (T), g: (T) -> T, e: T) -> (T) => e
+  return 0
+}
+export func two() -> u32 => gapply(u32, 2) + gapply(u64, 3)

@@ -1,0 +1,2 @@
+func T2(comptime T: type) -> type => (a: *T2(*T), b: *T2([]T))
+export func f(t: *T2(u8)) -> u32 => 0

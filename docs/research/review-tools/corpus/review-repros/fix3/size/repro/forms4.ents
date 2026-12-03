@@ -1,0 +1,8 @@
+type S = (n: u32, body: [4]u8)
+func a(p: *mut [4]u8, q: *[4]u8) { p.* = q.* }
+func b(c: bool, p: *[4]u8, q: *[4]u8) -> u8 => (if c { p.* } else { q.* })[3]
+func d(p: *[4]u8) { p.* }
+func e(p: *mut S, q: *S) { p.body = q.body }
+func f(p: *mut [4]u8) { p.* = [0:u8; 4] }
+func g(p: *mut S, q: *S) { p.* = q.* }
+func j(c: u32, p: *[4]u8, q: *[4]u8) -> u8 => (match c { 0 => p.*, _ => q.* })[2]

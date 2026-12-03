@@ -1,0 +1,16 @@
+type P = (x: u32, y: u32)
+func a(s: ?[]u8) -> u32 => s.len
+func b(p: ?[*]u8) -> ?[*]u8 => p + 4
+func c(s: ?[]u8) -> u32 {
+  let n: u32 = 0
+  for x in s { n += 1 }
+  return n
+}
+func d(p: ?*P) -> u32 => p.x
+func e(q: ?*[3]i32) -> i32 => q[0]
+func f(s: ?[]u8) -> ?[]u8 => s[1..]
+func g(p: ?*u8) -> [*]u32 => p.u32
+func h(p: ?*u8, q: ?*u8) -> bool => p == q
+func k(p: ?*u8, q: *u8) -> bool => p == q
+func m(p: ?*u8) -> bool => p < 0
+func n(s: ?[]u8, t: ?[]u8) -> bool => s == t

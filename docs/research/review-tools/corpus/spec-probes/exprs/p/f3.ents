@@ -1,0 +1,11 @@
+type Point = (x: f64, y: f64)
+
+func pair() -> (i32, f32) => (1, 2.0)
+
+func f(p: Point) {
+  let wide: i64 = 0
+  let ratio: f32 = 0
+  set (wide, ratio) = pair()
+  set (z: ratio) = p
+  set (sum, ratio) = (1, 2.0)
+}

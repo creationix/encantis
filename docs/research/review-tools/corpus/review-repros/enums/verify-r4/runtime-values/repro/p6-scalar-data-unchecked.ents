@@ -1,0 +1,10 @@
+// A number laid out by itself is not checked against the type written for
+// the data: each of these passes the check. 300:u32 is laid out as the u8 44.
+def h: u16 = 300
+def w: f64 = 0.1
+
+data a: u8 = 300:u32
+data b: u8 = h
+data c: f32 = w
+
+test "a" { assert a.* == 44 }

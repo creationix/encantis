@@ -1,0 +1,14 @@
+// .len of an array whose type did not resolve: each line below is a
+// compile-time constant where the type resolves (def k = 3, or Nope = [4]u8)
+def k = -true
+global xs: [k]u8
+global ys: Nope
+def m = xs.len
+global g: u32 = ys.len
+data d = [xs.len, 1:u32]
+export func f(p: *[k]u8, q: *Nope) -> u32 {
+  let a = [0:u8; p.len]
+  let b = [0:u8; q.len]
+  let c = [0:u8; ys.len]
+  return m + g
+}

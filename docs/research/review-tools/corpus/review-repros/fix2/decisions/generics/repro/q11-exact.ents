@@ -1,0 +1,5 @@
+func twice(comptime T: type, comptime f: (T) -> T, x: T) -> T => f(f(x))
+func widen(x: u64) -> u32 => x as u32
+func narrow(x: u32) -> u8 => x as u8
+export func a(x: u32) -> u32 => twice(u32, widen, x)
+export func b(x: u32) -> u32 => twice(u32, narrow, x)

@@ -1,0 +1,29 @@
+// A typed f64 def whose value is an f32 (a typed f32 def, or a literal
+// written :f32), or (x:f32):f64 written out, laid out in memory is the f64
+// nearest the number written, where code and a global hold the f32 widened.
+def tenth: f32 = 0.1
+def wide: f64 = tenth
+def wide2: f64 = 0.1:f32
+def nwide: f64 = -tenth
+
+enum V { A(x: f64) }
+type P = (a: f64, b: u8)
+
+data arr: *[4]f64 = [wide, wide2, (0.1:f32):f64, nwide]
+data vs: *[1]V = [A(wide)]
+data ps: *[1]P = [(wide, 1)]
+global g: f64 = wide
+global gv: V = A(wide)
+
+func code() -> f64 => wide
+func payload(p: *V) -> f64 => if let A(x) = p.* { x } else { 9.0 }
+
+test "code" { assert code() == 0.1:f32 }
+test "global" { assert g == code() }
+test "global variant" { assert (if let A(x) = gv { x } else { 9.0 }) == code() }
+test "data wide" { assert arr[0] == code() }
+test "data wide2" { assert arr[1] == code() }
+test "data (0.1:f32):f64" { assert arr[2] == code() }
+test "data nwide" { assert arr[3] == -code() }
+test "data variant" { assert payload(&vs[0]) == code() }
+test "data struct" { assert ps[0].a == code() }

@@ -1,0 +1,10 @@
+errors []
+warnings [
+  [ 0, "'ten' is never used" ], [ 13, "'n' is never used" ], [ 27, "'nxt' is never used" ], [ 45, "'lf' is never used" ]
+]
+refs [
+  [ 0, [] ], [ 13, [] ], [ 27, [] ], [ 45, [] ], [ 70, [] ], [ 122, [] ], [ 77, [ 95, 107 ] ], [ 166, [] ]
+]
+defs [
+  [ "ten", 0 ], [ "n", 13 ], [ "nxt", 27 ], [ "lf", 45 ], [ "f", 70 ], [ "g", 122 ], [ "tab", 166 ]
+]

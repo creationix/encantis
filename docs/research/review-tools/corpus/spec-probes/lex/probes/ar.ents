@@ -1,0 +1,13 @@
+func sum(xs: []i32) -> i32 {
+  let s = 0
+  for x in xs { s += x }
+  return s
+}
+export func f() -> i32 {
+  let a = [1, 2, 3]
+  return sum(a)
+}
+export func g() -> i32 {
+  let a = [1, 2, 3]
+  return sum(&a)
+}

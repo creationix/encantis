@@ -1,0 +1,12 @@
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
+export func g() -> u32 {
+  let q: u32 = 0
+  let r: u32 = 0
+  set (q, r) = divmod(17, 5)
+  let (a, b) = divmod(9, 4)
+  let c, d = divmod(9, 4)
+  let (q: qq, r: rr) = divmod(7, 2)
+  set q, r = divmod(18, 5)
+  return q + r + a + b + c + d + qq + rr
+}
+test "destructuring" { assert g() == 3 + 3 + 2 + 1 + 2 + 1 + 3 + 1 }

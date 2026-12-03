@@ -1,0 +1,43 @@
+// Probe p18 (refused): writes the type system forbids. Expected, in order:
+//   a literal is constant: write `mut [0, 0]` for a []mut u32               (data sums, declarations pass)
+//   cannot write through const pointer — use *mut for mutable access       (a)
+//   argument 1: a literal is constant: write `mut "abc"` for a []mut u8    (b)
+//   argument 1: cannot assign *[2]u8 to []mut u8                           (c)
+//   argument 1: cannot assign [3]u8 to []mut u8                            (d: mut on a value changes nothing)
+//   'x' has no address: a variable is held in registers                    (e)
+//   writing to an element of a slice needs its index checked: use if let on its address (&s[i])   (f)
+//   copying into a range needs both lengths known at compile time; use memcpy for a runtime length   (g)
+//   memzero dest: expected *[N]T, got *mut Point                           (h)
+//   cannot cast []u8 to []mut u8                                           (k)
+//   cannot write through const pointer — use *mut for mutable access       (m: the inner pointer is const)
+//   cannot assign to 'text': it is not a variable                          (n)
+//   cannot assign *u8 to *mut u8                                           (o)
+//   receiver: a literal is constant: write `(mut "ab")` for a []mut u8     (q)
+//   cannot assign to 'width': a global imported from the host is read-only (r)
+
+type Point = (x: i32, y: i32)
+
+import "env" "width" global width: i32
+
+data text = "hi"
+data sums: []mut u32 = [0, 0]
+
+func fill(buf: []mut u8) -> u32 => buf.len
+
+func a(p: *Point) { p.x = 1 }
+func b() -> u32 => fill("abc")
+func c() -> u32 => fill(text)
+func d() -> u32 {
+  let buf = mut [0:u8; 3]
+  return fill(buf)
+}
+func e(x: i32) -> *i32 => &x
+func f(s: []mut u8, i: u32) { s[i] = 0 }
+func g(d: []mut u8, s: []u8) { d[..] = s }
+func h(p: *mut Point) { memzero(p) }
+func k(s: []u8) -> []mut u8 => s as []mut u8
+func m(p: *mut *u8) { p.*.* = 1 }
+func n() { text = "ho" }
+func o(p: *u8) -> *mut u8 => p
+func q() -> u32 => "ab".fill()
+func r() { width += 1 }

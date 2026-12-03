@@ -1,0 +1,3 @@
+export func f() {
+  let x = 'abc' == 1
+}

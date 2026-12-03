@@ -1,0 +1,5 @@
+type V = (x: f64, y: f64)
+export func h() -> f64 {
+  let v: V = (V(1.0, 2.0))
+  return v.x
+}

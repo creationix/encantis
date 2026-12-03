@@ -1,0 +1,4 @@
+func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
+type PP = Pair(u8, u32)
+func take(p: PP) -> u32 => p.second
+export func go() -> u32 => take(PP(1, 5))

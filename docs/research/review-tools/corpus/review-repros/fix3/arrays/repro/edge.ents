@@ -1,0 +1,19 @@
+type Pt = (x: i32, y: i32)
+data cells = mut [0:u8; 64]
+global calls: u32 = 0
+func make() -> Pt {
+  calls += 1
+  return (x: 4, y: 5)
+}
+func fillCall() {
+  let p = cells as [*]mut Pt
+  p[0..3] = make()
+}
+func get(s: ?[]u8) -> ?[]u8 => s
+func cmpCall() -> bool => get(0) == 0 && get("a") != 0
+test "edges" {
+  fillCall()
+  assert calls == 1
+  assert (cells as [*]Pt)[2].y == 5
+  assert cmpCall()
+}

@@ -1,0 +1,8 @@
+// Same class on the base (no overloads needed): the test's function replaces the module's symbol.
+func h(k: u32) -> u32 => 1
+export func f() -> u32 => h(1:u32)
+test "t" {
+  func h(k: u64) -> u32 => 5
+  assert h(1:u64) == 5
+  assert f() == 1
+}

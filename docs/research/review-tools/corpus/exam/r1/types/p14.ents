@@ -1,0 +1,32 @@
+// What tuples and structs refuse.
+// Expected: refused. Errors, in order:
+//   a  cannot assign Point to (f32, f32)
+//   b  cannot assign float(1) to Wrap                 (a guess: (1.0) is grouping, not a tuple)
+//   c  cannot convert BigPoint to Wide implicitly: convert its fields
+//   d  cannot assign BigPoint to Flipped              (its fields have Flipped's names in another order)
+//   e  invalid tuple index
+//   f  Point expects 2 fields, got 1: no value for y
+//   g  tuple has 2 fields, but pattern has 3
+//   h  '==' cannot be applied to Point and Point
+//   i  cannot assign (i32, i32) to [2]i32
+//   j  field 'z' not found in Wide, whose fields are x and y
+
+type Point = (x: f32, y: f32)
+type Wrap = (v: f64)
+type BigPoint = (x: i32, y: i32)
+type Wide = (x: i64, y: i64)
+type Flipped = (y: i32, x: i32)
+
+func a(p: Point) -> (f32, f32) => p
+func b() -> Wrap => (1.0)
+func c(p: BigPoint) -> Wide => p
+func d(p: BigPoint) -> Flipped => p
+func e(t: (u32, u32)) -> u32 => t.2
+func f() -> Point => Point(1.0)
+func g() -> u32 {
+  let (one, two, three) = (1, 2)
+  return one
+}
+func h(p: Point, q: Point) -> bool => p == q
+func i(t: (i32, i32)) -> [2]i32 => t
+func j() -> Wide => (x: 1, z: 2)

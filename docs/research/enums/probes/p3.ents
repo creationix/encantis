@@ -1,0 +1,5 @@
+enum Color { Red, Green }
+func g() -> u32 {
+  let c = Red
+  return 0
+}

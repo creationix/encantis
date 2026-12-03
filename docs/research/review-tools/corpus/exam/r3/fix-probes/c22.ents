@@ -1,0 +1,29 @@
+func mixed(c: bool) -> (n: u32) {
+  n = 1
+  if c { 5 } else { n = 3 }
+}
+func both(c: bool) -> (n: u32) {
+  n = 1
+  if c { 5 } else { 6 }
+}
+func noelse(c: bool) -> (n: u32) {
+  n = 1
+  if c { 5 }
+}
+global hits: u32 = 0
+func bump() -> u32 { hits += 1  return hits }
+func tail() -> (n: u32) {
+  n = 10
+  bump()
+}
+func m(k: u32) -> (n: u32) {
+  n = 1
+  match k { 1 => { n = 7 }  _ => 9 }
+}
+test "t" {
+  assert mixed(true) == 1  assert mixed(false) == 3
+  assert both(true) == 5  assert both(false) == 6
+  assert noelse(true) == 1
+  assert tail() == 1
+  assert m(1) == 7  assert m(2) == 1
+}

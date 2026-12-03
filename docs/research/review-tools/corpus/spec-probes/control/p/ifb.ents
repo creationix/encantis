@@ -1,0 +1,8 @@
+func a(p: bool, q: bool, xs: []i32) -> u32 {
+  let ys = if p { xs } else { if q { [1] } else { [] } }
+  return ys.len
+}
+func b(p: bool, q: bool, xs: []i32) -> u32 {
+  let ys = if p { xs } else { if q { [1] } else { [2] } }
+  return ys.len
+}

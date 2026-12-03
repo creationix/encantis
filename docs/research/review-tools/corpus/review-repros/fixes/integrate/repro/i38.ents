@@ -1,0 +1,3 @@
+def limit = 7
+export func f(limit: i32) -> i32 => limit + 1
+test "f" { assert f(100) == 101 }

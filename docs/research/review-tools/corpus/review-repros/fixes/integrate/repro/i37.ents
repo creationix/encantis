@@ -1,0 +1,8 @@
+type Pt = (q: i32, r: i32)
+data words = mut [5, 12, 8, 9:i32]
+
+export func written() -> i32 {
+  let base = words as [*]mut i32
+  let view = &base[1] as [*]Pt
+  return (view as u32) as i32
+}

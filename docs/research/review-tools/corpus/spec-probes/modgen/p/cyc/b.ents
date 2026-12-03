@@ -1,0 +1,2 @@
+import "./a" "f" func f() -> i32
+export func g() -> i32 => 1

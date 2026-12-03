@@ -1,0 +1,38 @@
+// Optional pointers and slices: none is 0, a plain value widens, if let and ?? resolve.
+// Expected: checks, and every test passes.
+
+type Node = (next: ?*Node, v: u32)
+type Name = []u8
+
+data cell = [7:u32]                        // the first data: address 8
+data tail: Node = (0, 30)
+data head: Node = (tail, 10)
+data names: [][]u8 = ["ab", "cde"]
+
+global last: ?[]u8
+
+func read(p: ?*u32) -> u32 => if let q = p { q.* } else { 99 }
+func size(s: ?Name) -> u32 => if let t = s { t.len } else { 99 }
+func next-v(n: *Node) -> u32 => (n.next ?? n).v
+func same(p: ?*u32, q: ?*u32) -> bool => p == q
+func at(i: u32) -> ?[]u8 => names[i]
+
+test "none is 0, and a plain value widens to an optional" {
+  assert read(0) == 99
+  assert read(&cell[0]) == 7
+  let fixed: ?*u32 = 8                     // an address, not none
+  assert read(fixed) == 7
+  assert fixed != 0
+  let empty: ?*u32 = 0
+  assert same(empty, 0) && !same(fixed, empty)
+  assert size("abc") == 3
+  assert size(0) == 99
+  assert size("") == 0                     // an empty slice of real memory is not none
+  assert last == 0 && size(last) == 99
+  assert next-v(head) == 30
+  assert next-v(tail) == 30
+  assert at(1) != 0 && at(2) == 0
+  assert size(at(1)) == 3 && size(at(5)) == 99
+  let held = at(0)
+  assert (held ?? "xyz").len == 2
+}

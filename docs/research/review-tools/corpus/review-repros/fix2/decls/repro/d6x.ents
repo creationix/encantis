@@ -1,0 +1,2 @@
+func f() -> i32 => 1
+export func g() -> u32 => (f) as u32

@@ -1,0 +1,19 @@
+type Size = (w: i32, h: i32)
+global order: []i32
+global size: Size = Size(3, 4)
+global scratch: Size
+global wide: u128 = 5
+func keep(list: []i32) -> u32 {
+  order = list
+  size.h += 1
+  scratch = size
+  return order.len
+}
+data nums = [1:i32, 2, 3]
+test "t" {
+  assert order.len == 0
+  assert scratch.w == 0
+  assert keep(nums) == 3
+  assert scratch.h == 5
+  assert wide == 5
+}

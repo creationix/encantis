@@ -1,0 +1,20 @@
+global g: u32 = 1
+def k = 3
+data d = [1:u8, 2]
+func h() -> u32 => 1
+func f() -> u32 {
+  let g: u32 = 2
+  return g
+}
+func f2() -> u32 {
+  let k: u32 = 2
+  return k
+}
+func f3() -> u32 {
+  let h: u32 = 2
+  return h
+}
+func f4() -> u32 {
+  let d: u32 = 2
+  return d
+}

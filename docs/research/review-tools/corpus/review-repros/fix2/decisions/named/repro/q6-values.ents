@@ -1,0 +1,12 @@
+type Pt = (x: i32, y: i32)
+func f() -> Pt {
+  let t = (y: 1, x: 2)
+  let p: Pt = t
+  return p
+}
+func g() -> Pt {
+  let t = (1, 2)
+  let p: Pt = t
+  return p
+}
+func h(t: (y: i32, x: i32)) -> Pt => t

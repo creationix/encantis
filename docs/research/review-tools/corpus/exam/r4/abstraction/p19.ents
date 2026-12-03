@@ -1,0 +1,36 @@
+// p19: test blocks: a group's def, data and function shared by its nested
+// tests, one instance of the module across tests, an early return.
+// Expect: checks; four tests pass:
+//   group > inner a, group > inner b, after the group, a test can end early
+
+global log: u32 = 0
+
+func step() -> u32 => 1
+func run() -> u32 => step() * 10
+
+test "group" {
+  def k = 5
+  data seen = mut [0:u32; 2]
+  func helper(x: u32) -> u32 => x + k
+
+  test "inner a" {
+    log += helper(1)
+    seen[0] = 1
+    assert log == 6
+  }
+  test "inner b" {
+    assert helper(0) == 5
+    assert seen[0] == 1                 // what inner a wrote
+    log += 1
+  }
+}
+
+test "after the group" {
+  assert log == 7
+  assert run() == 10
+}
+
+test "a test can end early" {
+  return when log == 7
+  assert false
+}

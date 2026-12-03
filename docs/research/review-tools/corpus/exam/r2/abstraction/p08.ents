@@ -1,0 +1,25 @@
+// p08: generic calls that are refused.
+// Expected errors: the module's own first, in source order, then the
+// instances' in the order of the calls that first asked for them:
+//   cannot infer T for 'max' from untyped literals: write max(i32, ...) or give a literal its type (1:i32)    (b)
+//   cannot infer T for 'first' ...        (c: *T does not match a [*]u8)
+//   cannot infer T for 'tag': write the type argument, as in tag(u32)        (d)
+//   generic function 'max' must be called                                   (f)
+//   argument 2: cannot assign u32 to u8                                      (g)
+//   '>' cannot be applied to Pt and Pt, in max(T = Pt)                       (instance from a)
+//   cannot assign int(0) to Pt, in zero(T = Pt)                              (instance from e)
+
+type Pt = (q: i32, r: i32)
+
+func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func zero(comptime T: type) -> T => 0
+func first(comptime T: type, p: *T) -> T => p.*
+func tag(comptime T: type, x: u32) -> u32 => x + sizeof(T)
+
+func a(p: Pt, q: Pt) -> Pt => max(p, q)
+func b() -> i32 => max(1, 2)
+func c(p: [*]u8) -> u8 => first(p)
+func d() -> u32 => tag(5)
+func e() -> Pt => zero(Pt)
+func f() -> u32 => max
+func g(x: u8, y: u32) -> u32 => max(x, y)

@@ -1,0 +1,23 @@
+== hover 10:T#1 (col 20)
+No info
+== hover 10:before#1 (col 51)
+No info
+== hover 15:before#1 (col 20)
+local before: func(a: i32, b: i32) -> bool
+== hover 13:x#1 (col 9)
+local x: i32
+== hover 23:f:#1 (col 39)
+No info
+== hover 23:f(f#1 (col 66)
+local f: func(x: u32) -> u32
+== hover 23:f(x#1 (col 68)
+local f: func(x: u32) -> u32
+== hover 31:sort(#1 (col 38)
+generic sort: func(xs: []mut i32)
+== hover 30:sort(#1 (col 40)
+generic sort: func(xs: []mut i32)
+== hover 10:sort#1 (col 6)
+generic sort: generic func(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool)
+== references 25:ascending#1 (col 6)
+sort.ents:31:52
+sort.ents:39:17

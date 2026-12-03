@@ -1,0 +1,9 @@
+// B7: .wid of a slice is the width of an element (reference 2.5: s.wid // 8)
+export memory 1
+data words: []u64 = [1, 2, 3]
+data rows: [][3]i32 = [[1, 2, 3], [4, 5, 6]]
+data bytes: []u8 = [1, 2]
+export func f() -> u32 => words.wid * 100 + rows.wid * 10 + bytes.wid
+export func size(s: []u64) -> u32 => s.len * s.wid
+//> f() = 841
+//> size(0, 5) = 40

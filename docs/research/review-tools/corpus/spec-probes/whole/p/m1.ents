@@ -1,0 +1,2 @@
+data buf = mut [0:u8; 16]
+export func f() -> u8 => buf[0]

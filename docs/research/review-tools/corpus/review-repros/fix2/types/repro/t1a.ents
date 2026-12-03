@@ -1,0 +1,9 @@
+// T1: (T) is T in every type position
+func id(comptime T: type, a: T) -> T => a
+export func f(x: (u32)) -> u32 => x
+export func g(a: u32) -> u32 {
+  let y: (u32) = a
+  return y + id((u32), a)
+}
+type W = (u32)
+export func h(a: W) -> u32 => a + 1

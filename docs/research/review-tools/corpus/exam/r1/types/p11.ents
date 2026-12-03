@@ -1,0 +1,35 @@
+// What optionals refuse, and what they allow.
+// Expected: refused. Errors (the first comes first, as type names are resolved first):
+//   a  cannot make Count optional: only a pointer, a slice or a host reference has a none
+//   c  cannot dereference ?*u32: it may be none — resolve it with 'if let' or '??' first
+//   d  cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+//   e  '==' cannot be applied to []u8 and int(0)          (wording a guess)
+//   f  '==' cannot be applied to ?[]u8 and ?[]u8          (wording a guess)
+//   i  cannot cast ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first
+//   k  cannot assign int(5) to ?[]u8
+//   l  cannot use '+' on ?*u32: it may be none — resolve it with 'if let' or '??' first
+//   m  cannot iterate over ?[]u8: it may be none — resolve it with 'if let' or '??' first
+// Accepted: b, g (optional pointers compare as pointers), h (a guess), j, n
+
+type Count = u32
+type P = *u8
+
+func a(c: ?Count) {}
+func b(p: ?P) -> bool => p == 0
+func c(p: ?*u32) -> u32 {
+  return 0 when p == 0
+  return p.*
+}
+func d(s: ?[]u8) -> u32 => s.len
+func e(s: []u8) -> bool => s == 0
+func f(s: ?[]u8, t: ?[]u8) -> bool => s == t
+func g(p: ?*u8, q: ?*u8) -> bool => p < q
+func h(s: ?[]mut u8) -> ?[]u8 => s
+func i(s: ?[]u8) -> []u8 => s as []u8
+func j(p: ?*u8) -> *u8 => p as *u8
+func k() -> ?[]u8 => 5
+func l(p: ?*u32) -> ?*u32 => p + 4
+func m(s: ?[]u8) {
+  for x in s {}
+}
+func n(p: *mut u32) -> ?*u32 => p

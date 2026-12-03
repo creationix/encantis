@@ -1,0 +1,7 @@
+import "env" "x.y" func(a: i32)
+import "./lib" "x y" func(a: f32)
+export func m() {}
+test "t" {
+  import "env" "a.b" func(x: u32)
+  assert true
+}

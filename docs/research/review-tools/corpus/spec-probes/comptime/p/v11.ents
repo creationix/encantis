@@ -1,0 +1,3 @@
+type Canvas = host
+func none(comptime n: u32, c: ?Canvas) -> bool => c == n
+export func a(c: ?Canvas) -> bool => none(1, c)

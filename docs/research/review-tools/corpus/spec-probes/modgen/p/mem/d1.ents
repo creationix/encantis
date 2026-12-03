@@ -1,0 +1,2 @@
+data big = mut [1:u8; 65528]
+export func f() -> u8 => big[0]

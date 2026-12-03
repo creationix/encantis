@@ -1,0 +1,20 @@
+// -zf for a def of the integer 0 typed as a named float type F: +0 in code,
+// a global and data, where the same def typed f32 (z) gives -0. 3.2: "The
+// integer 0 written as a float (def z: f32 = 0) negated is the float -0, as
+// -t is for a variable t that holds 0" (variable() gives -0 for t: F).
+type F = f32
+def z: f32 = 0
+def zf: F = 0
+def za = 0:F
+global g: F = -zf
+data d: *[2]F = [-zf, -za]
+export memory 1
+export func plain() -> f32 => -z
+export func named() -> F => -zf
+export func annotated() -> F => -za
+export func glob() -> F => g
+export func dat() -> F => d[0]
+export func variable() -> F {
+  let t: F = 0
+  return -t
+}

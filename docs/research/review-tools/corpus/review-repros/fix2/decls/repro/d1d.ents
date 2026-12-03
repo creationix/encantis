@@ -1,0 +1,18 @@
+global g1: i64 = 0
+global g2: f32 = 0
+
+export func f() -> i64 {
+  let a: i64 = 0
+  let b: i64 = 0
+  let c: u64 = 0
+  set (a, (b, c)) = (1, (2, 3))
+  set (g1, g2) = (4, 5)
+  return a + b + (c as i64) + g1
+}
+
+export func n() -> i64 {
+  let a: i64 = 0
+  let b: i64 = 0
+  set (x: a, y: b) = (x: 1, y: 2)
+  return a + b
+}

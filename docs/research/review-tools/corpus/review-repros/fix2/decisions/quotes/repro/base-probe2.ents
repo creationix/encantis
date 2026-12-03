@@ -1,0 +1,4 @@
+export func m(a: u8, b: u8) -> u32 => match (a, b) {
+  (1, 2) => 1
+  _ => 0
+}

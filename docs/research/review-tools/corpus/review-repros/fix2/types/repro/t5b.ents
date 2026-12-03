@@ -1,0 +1,10 @@
+type S = []u16
+data shorts = mut [1:u16, 2, 3, 4]
+export func f() -> u32 {
+  let s: S = shorts
+  return s.len
+}
+export func g() -> u32 {
+  let s: []u16 = shorts
+  return s.len
+}

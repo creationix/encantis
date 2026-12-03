@@ -1,0 +1,12 @@
+func pick(comptime ok: bool, a: u32, b: u32) -> u32 => a
+func count(comptime s: u32) -> u32 => s
+func zero(comptime T: type) -> T => 0
+func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func pow(comptime e: u32, x: u64) -> u64 => if e == 0 { 1 } else { x * pow(e - 1, x) }
+
+data name = "abc"
+
+func a() -> u32 => count(name)
+func b() -> u64 => zero()
+func c() -> u32 => max
+func d(x: u64) -> u64 => pow(2, x)

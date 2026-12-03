@@ -1,0 +1,112 @@
+// Probe p06: deferred expressions on every way out of a block. Each note
+// appends a digit to a log, so the order of the digits is the order things
+// ran: a defer in a loop body runs at the end of each pass, on continue and
+// on break; one in a branch or a match arm at the end of that block; a
+// return runs every open block's, newest first; and a deferred `if`
+// chooses at exit.
+
+global trace: u64 = 0
+global dirty: bool = false
+
+func note(d: u32) { trace = trace * 10 + d }
+
+func scan(xs: []u32) -> u32 {
+  defer note(9)
+  let found: u32 = 0
+  for i, x in xs {
+    defer note(x)
+    if x == 0 {
+      continue
+    }
+    if x > 5 {
+      found = i
+      break
+    }
+    note(1)
+  }
+  return found
+}
+
+func branch(c: bool) {
+  note(1)
+  if c {
+    defer note(2)
+    note(3)
+  }
+  note(4)
+}
+
+func edit(n: u32) -> u32 {
+  defer if dirty { note(8) } else { note(5) }
+  dirty = false
+  return n when n == 0
+  dirty = true
+  return n + 1
+}
+
+func arm(k: u32) {
+  match k {
+    0 => {
+      defer note(1)
+      note(2)
+    }
+    _ => { note(3) }
+  }
+  note(4)
+}
+
+func nested() -> u32 {
+  defer note(1)
+  for i in 3 {
+    defer note(2)
+    if i == 1 {
+      defer note(3)
+      return 7
+    }
+  }
+  return 0
+}
+
+func late(k: u32) {
+  let d = k
+  defer note(d)
+  d += 1
+}
+
+test "a loop body's defer runs on each way out of a pass" {
+  trace = 0
+  assert scan([2, 0, 7, 3]) == 2
+  assert trace == 12079
+}
+
+test "a branch and an arm are blocks" {
+  trace = 0
+  branch(true)
+  assert trace == 1324
+  trace = 0
+  branch(false)
+  assert trace == 14
+  trace = 0
+  arm(0)
+  assert trace == 214
+  trace = 0
+  arm(5)
+  assert trace == 34
+}
+
+test "a deferred if chooses at exit" {
+  trace = 0
+  assert edit(0) == 0
+  assert trace == 5
+  assert edit(3) == 4
+  assert trace == 58
+}
+
+test "a return runs every open block, newest first" {
+  trace = 0
+  assert nested() == 7
+  assert trace == 2321
+  trace = 0
+  late(4)
+  assert trace == 5
+}

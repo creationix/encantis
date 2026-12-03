@@ -1,0 +1,15 @@
+func apply(comptime f: () -> u32) -> u32 => f()
+func apply1(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
+func gen(comptime T: type, x: T) -> u32 => apply(two) + apply(three)
+func two() -> u32 => 2
+func three() -> u32 => 3
+test "takes" {
+  func two(a: u32) -> u32 => a * 20
+  import "env" "three" func three(a: u32) -> u32
+  assert apply1(two, 1) == 20
+}
+export func after() -> u32 => apply(two) + apply(three)
+test "later" {
+  assert apply(two) + apply(three) == 5
+  assert gen(1:u32) == 5
+}

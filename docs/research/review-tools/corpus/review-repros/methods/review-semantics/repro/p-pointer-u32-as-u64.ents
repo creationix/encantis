@@ -1,0 +1,8 @@
+data cell = mut [5:u32]
+data next = mut [7:u32]
+func peek_u64(p: *u64) -> u64 => p.*
+export func f() -> u64 => peek_u64(&cell[0])
+test "a pointer to a u32 element is passed for *u64" {
+  assert next[0] == 7
+  assert peek_u64(&cell[0]) == 5
+}

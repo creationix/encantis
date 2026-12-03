@@ -1,0 +1,3 @@
+func u32(x: u64) -> u32 => 7
+export func a(x: u64) -> u32 => u32(x)
+test "the declared u32 is called" { assert a(3) == 7 }

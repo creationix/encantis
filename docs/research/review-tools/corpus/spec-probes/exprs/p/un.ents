@@ -1,0 +1,6 @@
+func a(b: bool) -> bool => -b
+func c(b: bool) -> bool => ~b
+func d(x: u32) -> bool => !x
+func e(p: *u8) -> *u8 => -p
+func f(x: f64) -> f64 => ~x
+func g(x: f64) -> f64 => -x

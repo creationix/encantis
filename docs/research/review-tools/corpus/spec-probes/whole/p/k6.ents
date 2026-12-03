@@ -1,0 +1,5 @@
+func f() -> u32 => 1
+test "group" {
+  test "a b" { assert f() == 1 }
+  test "c-d" { assert f() == 1 }
+}

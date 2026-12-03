@@ -1,0 +1,4 @@
+export func f() -> i32 {
+  let Abc = 1
+  return 1
+}

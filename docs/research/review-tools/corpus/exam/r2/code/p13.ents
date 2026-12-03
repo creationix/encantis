@@ -1,0 +1,54 @@
+// Loops that are refused.
+// Expected: refused, one error per function.
+
+def k = 4
+global total: u32 = 0
+
+func f01(n: u32) -> u32 {
+  let t: u32 = 0
+  for n in 3 { t += 1 }
+  return t
+}
+func f02() {
+  for k in 3 { }
+}
+func f03() {
+  for total in 3 { }
+}
+func f04(v: [3]u32) -> u32 {
+  let t: u32 = 0
+  for x in v { t += x }
+  return t
+}
+func f05(n: i64) {
+  for i in n { }
+}
+func f06() {
+  for i in 5000000000 { }
+}
+func f07() {
+  for i in 4 {
+    i += 1
+  }
+}
+func f08(o: ?[]u8) {
+  for x in o { }
+}
+func f09(z: *[!]u8) {
+  for c in z { }
+}
+func f10(p: *u32) {
+  for x in p { }
+}
+func f11(xs: []u32) -> u32 {
+  let t: u32 = 0
+  for x in xs {
+    let d = x * 2
+    t += d
+  }
+  for x in xs {
+    let d = x * 3                    // a let is the function's: d is declared already
+    t += d
+  }
+  return t
+}

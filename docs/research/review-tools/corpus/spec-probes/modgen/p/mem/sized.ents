@@ -1,0 +1,2 @@
+memory 8 256
+export func f() -> i32 => 1

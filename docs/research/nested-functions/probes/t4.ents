@@ -1,0 +1,4 @@
+func outer(xs: []u32) -> u32 {
+  let f = (x) => x + 1
+  return 0
+}

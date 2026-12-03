@@ -1,0 +1,18 @@
+func apply(comptime f: () -> u32) -> u32 => f()
+test "blocks" {
+  let z: u32 = 1
+  if z == 1 {
+    func inif() -> u32 => z
+    assert apply(inif) == 1
+  } else {
+    func inelse() -> u32 => z
+    assert inelse() == 1
+  }
+  match z {
+    1 => {
+      func inarm() -> u32 => z
+      assert inarm() == 1
+    }
+    _ => { }
+  }
+}

@@ -1,0 +1,10 @@
+export func halve(n: u32) -> u32 {
+  assert n % 2 == 0
+  return n / 2
+}
+test "halve" {
+  assert halve(8) == 4
+}
+test "odd traps" {
+  assert halve(3) == 1
+}

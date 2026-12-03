@@ -1,0 +1,34 @@
+global calls: u32 = 0
+func a() -> u32 {
+  calls += 1
+  return 7
+}
+func first(c: bool) -> u32 {
+  return a() when c
+  return 0
+}
+global seen: u32 = 0
+func note(x: u32) {
+  return when x == 0
+  seen += x
+}
+func evens(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n {
+    continue when i % 2 == 1
+    break when i > 6
+    t += i
+  }
+  return t
+}
+test "when" {
+  calls = 0
+  assert first(false) == 0
+  assert calls == 0
+  assert first(true) == 7
+  assert calls == 1
+  note(0)
+  note(5)
+  assert seen == 5
+  assert evens(100) == 12
+}

@@ -1,0 +1,15 @@
+test "u" {
+  import "env" "c1" func c1(y: i32) -> i64
+  func c1() -> u8 => 3
+  assert c1(1) == 1
+}
+test "v" {
+  func c2(y: i32) -> i64 => 1
+  func c2() -> u8 => 3
+  assert c2(1) == 1
+}
+test "w" {
+  func c3() -> u8 => 3
+  import "env" "c3" func c3(y: i32) -> i64
+  assert c3() == 3
+}

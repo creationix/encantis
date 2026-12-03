@@ -1,0 +1,4 @@
+data src = [1:u8, 2, 3, 4]
+data dst = [0:u8; 4]
+func f() { memcpy(dst, src, 4) }
+func g() { memset(dst, 7, 4) }

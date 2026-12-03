@@ -1,0 +1,3 @@
+// Only main's test imports this module
+import "./gen" "cell" func cell(comptime T: type) -> *mut u32
+export func ocell() -> u32 => cell(u64) as u32

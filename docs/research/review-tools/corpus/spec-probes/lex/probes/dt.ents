@@ -1,0 +1,8 @@
+data table = [1:u64, 2, 3, 4]
+data key = x"9d61b19deffd5a60"
+data buf = mut [0:u8; 1024]
+data count = 5:i32
+data tally = mut 5:i32
+data origin = (0.0, 0.0)
+func b(x: bool) -> bool => x
+export func f() -> bool => b(table) || b(key) || b(buf) || b(count) || b(tally) || b(origin)

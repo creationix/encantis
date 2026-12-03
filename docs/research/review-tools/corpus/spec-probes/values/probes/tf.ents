@@ -1,0 +1,7 @@
+data words: *[3][!]u8 = ["ab", "cde", "f"]
+func size(i: u32#3) -> u32 => words[i].len
+test "framed rows" {
+  assert size(1) == 3
+  assert size(2) == 1
+  assert (words[1][2] ?? 0) == 'e'
+}

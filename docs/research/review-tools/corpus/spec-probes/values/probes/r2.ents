@@ -1,0 +1,23 @@
+data b4 = [1:u32, 2, 3, 4]
+func a(x: u32) -> u32 {
+  let i: u32#6 = 5
+  let j: u32#6 = 6
+  let kk: u32#6 = x
+  let m = x & 15
+  m += 1
+  m &= 3
+  m = 2
+  m = x
+  return 0
+}
+func c(x: u32) -> u32#4 => x as u32#4
+func d(x: u32#4) -> u32 => b4[x]
+func e(x: u32#4) -> u8#4 => x as u8#4
+func f(x: u8#4) -> u32#4 => x
+func g(x: u32#4) -> u32#8 => x
+func h(x: u32#8) -> u32#4 => x
+func k(x: u32#4) -> u32 => x + 100
+func l(x: u32#4) -> i64 => x
+test "cast" {
+  assert d(c(2)) == 3
+}

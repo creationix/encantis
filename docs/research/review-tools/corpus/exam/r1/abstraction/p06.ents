@@ -1,0 +1,29 @@
+// p06: names that hide a function. A parameter may take a function's name and
+// hides it in the body (3.4); a loop variable may too (5.2); a `let` may not
+// (3.3). Method-call syntax "is only syntax" (4.9), so `double.double()` is
+// `double(double)`.
+// Expected errors, in this order:
+//   cannot call non-function type: u32                    (a)
+//   cannot call non-function type: u32                    (b — guess: the method form may still find the function)
+//   cannot call non-function type: u32                    (c)
+//   'double' is already declared in this scope            (d)
+
+func double(n: u32) -> u32 => n * 2
+func scale(n: u32) -> u32 => n * 10
+
+func a(double: u32) -> u32 => double(double)
+
+func b(double: u32) -> u32 => double.double()
+
+func c(n: u32) -> u32 {
+  let t: u32 = 0
+  for scale in n {
+    t += scale(scale)
+  }
+  return t
+}
+
+func d() -> u32 {
+  let double = 3
+  return double
+}

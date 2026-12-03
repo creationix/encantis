@@ -1,0 +1,7 @@
+global n: u32 = 0
+func bump() { n += 1 }
+func twice() => bump()
+export func f() -> u32 {
+  twice()
+  return n
+}

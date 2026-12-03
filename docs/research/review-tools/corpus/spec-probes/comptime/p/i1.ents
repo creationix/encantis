@@ -1,0 +1,5 @@
+func last(comptime n: u32, xs: *[n]u32) -> u32 => if n == 0 { 0 } else { xs[n - 1] }
+data none: *[0]u32 = []
+data four = [1:u32, 2, 3, 4]
+export func a() -> u32 => last(four)
+export func b() -> u32 => last(none)

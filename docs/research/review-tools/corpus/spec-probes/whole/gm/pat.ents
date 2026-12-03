@@ -1,0 +1,5 @@
+type Point = (x: f64, y: f64)
+export func g(point: Point) -> f64 {
+  let (x:, y: pos_y) = point
+  return x + pos_y
+}

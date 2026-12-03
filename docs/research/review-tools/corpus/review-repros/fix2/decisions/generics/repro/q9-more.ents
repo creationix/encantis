@@ -1,0 +1,20 @@
+func keep(comptime T: type, p: (T, T)) -> T => p.0
+func two(comptime T: type, comptime U: type, p: (T, U)) -> U => p.1
+func deep(comptime T: type, p: ((T, u8), T)) -> T => p.1
+func ref(comptime T: type, p: *(T, T)) -> T => p.0
+func keep2(comptime T: type, p: (T, T), q: T) -> T => q
+
+export func a(i: u32) -> u32 => keep((i, 1))
+export func b(i: u32) -> u32 => keep((1, i))
+export func d(i: u16) -> u16 => deep(((i, 2), 3))
+export func e(i: u16) -> u16 => deep(((1, 2), i))
+export func f(i: u32) -> u32 => keep2((i, 1), 7)
+export func g(i: u32, big: u64) -> u64 => keep2((1, 2), big)
+export func h(i: u32) -> u32 => ref(&(i, 1))
+test "typed parts" {
+  assert a(5) == 5
+  assert b(6) == 1
+  assert d(4) == 3
+  assert f(2) == 7
+  assert g(1, 8) == 8
+}

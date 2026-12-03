@@ -1,0 +1,48 @@
+// p05: method-call syntax in its corners: a many-pointer has no .len so
+// p.len() is a function, untyped literal receivers, a receiver laid out for a
+// pointer, a generic whose first non-comptime parameter comes before T, a
+// generic whose only comptime parameter is a function, a field that shadows
+// a function, and builtins.
+// Expected: checks; the test passes.
+
+data zword: *[!]u8 = "hey"
+
+// A many-pointer has no .len member, so p.len() calls this.
+func len(p: [*]u8) -> u32 {
+  let n: u32 = 0
+  while p[n] != 0 { n += 1 }
+  return n
+}
+
+func double(n: u32) -> u32 => n * 2
+func sum3(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
+
+// The receiver is the first parameter that is not comptime: x, before T.
+func scale(x: T, comptime T: type, k: T) -> T => x * k
+
+// The only comptime parameter is a function, which counts as comptime: the
+// receiver is x.
+func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
+
+type Box = (size: u32, n: u32)
+func area(b: Box) -> u32 => b.size * b.n
+func size(b: Box) -> u32 => 99
+
+test "receivers" {
+  let p: [*]u8 = zword
+  assert p.len() == 3                  // the function len
+  assert zword.len == 3                // the member, scanned for
+  assert 7.double() == 14              // an untyped number is a receiver as it is
+  assert 2.25.sqrt() == 1.5
+  assert (4:u32).double().double() == 16
+  assert [1, 2, 3].sum3() == 6         // laid out for the *[3]i32
+  assert (3:u64).scale(5) == 15        // scale(3:u64, 5): T = u64
+  assert (3:u64).scale(u64, 5) == 15   // scale(3:u64, u64, 5)
+  assert 3.apply(double) == 6          // apply(double, 3)
+  let b = Box(3, 4)
+  assert b.area() == 12
+  assert size(b) == 99                 // the function, called plainly
+  assert b.size == 3                   // the field
+  let x: i32 = -7
+  assert x.abs() == 7 && x.min(2) == -7 && x.max(2) == 2
+}

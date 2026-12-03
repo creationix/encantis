@@ -1,0 +1,7 @@
+type P = (x: i32, y: i32)
+
+export func f() -> i32 {
+  let a_x: f64 = 2.5
+  let a = P(1, 2)
+  return a.x
+}

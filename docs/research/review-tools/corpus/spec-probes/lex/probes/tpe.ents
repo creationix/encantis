@@ -1,0 +1,4 @@
+export func f(x: u32) {
+  let t: [][]u8 = `abc`
+  let q: bool = t[0] ?? ""
+}

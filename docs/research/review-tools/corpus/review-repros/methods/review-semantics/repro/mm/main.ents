@@ -1,0 +1,5 @@
+// importing from a lib whose two exports share a name
+import "./libbad" (
+  "hash" func hash(k: u32) -> u32
+)
+export func f() -> u32 => hash(1:u32)

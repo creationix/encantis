@@ -1,0 +1,4 @@
+func f(c: bool) -> u32 {
+  let x: u32 = 1 when c
+ return x
+}

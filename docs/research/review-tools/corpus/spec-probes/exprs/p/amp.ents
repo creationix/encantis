@@ -1,0 +1,30 @@
+type Vec2 = (x: f32, y: f32)
+type Body = (pos: Vec2, mass: f32)
+data bodies = mut [Body(Vec2(1.0, 2.0), 3.0)]
+func get(p: *i32) -> i32 => p.*
+func third(p: [*]i32) -> i32 => get(&p[2])
+func cell() -> i32 => get(&5)
+func bump(p: *mut u32) -> u32 {
+  p.* += 1
+  return p.*
+}
+func counter() -> u32 => bump(&0)
+func posx(b: *mut Body) -> f32 {
+  let p = &b.pos
+  p.x = 7.0
+  return b.pos.x
+}
+func tup() -> i32 {
+  let t = &(4, 5)
+  t.1 = 9
+  return t.0 + t.1
+}
+data nums = [1, 2, 3, 4]
+test "t" {
+  assert third(nums) == 3
+  assert cell() == 5
+  assert counter() == 1
+  assert counter() == 1
+  assert posx(&bodies[0]) == 7.0
+  assert tup() == 13
+}

@@ -1,0 +1,24 @@
+type Spot = (c:i32, di:i32, room:i32)
+
+func sum(s:Spot) -> i32 => s.c + s.di + s.room
+
+func demo(list:[*]mut Spot, k:u32, p:*mut Spot, all:[]Spot) -> i32 {
+  list[k] = Spot(20, 1, 2)       // store a whole struct
+  let s = list[k]                // load one: s is a copy, in registers
+  p.* = s                        // through a pointer to one struct
+  p.di += 1                      // one field through the pointer (p.* is implied)
+  list[k + 1] = list[k]          // copy from one place to another
+  let t = sum(p.*) + sum(list[k])   // pass by value
+  for spot in all {              // each element in turn
+    t += spot.room
+  }
+  return t
+}
+type Lane = (cells:[]i32, free:i32)
+type Option = (d:i32, lane:Lane)
+type Mixed = (a:u8, b:i16, c:u64)
+test "sizes" {
+  assert sizeof(Lane) == 12
+  assert sizeof(Option) == 16
+  assert sizeof(Mixed) == 11
+}

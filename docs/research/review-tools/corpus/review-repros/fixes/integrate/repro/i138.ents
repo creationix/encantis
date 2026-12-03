@@ -1,0 +1,6 @@
+def limit = 10
+func doubled() -> (limit: u32) {
+  limit = 3
+  return limit * 2
+}
+test "doubled" { assert doubled() == 6 }

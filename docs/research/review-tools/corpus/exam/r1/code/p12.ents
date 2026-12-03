@@ -1,0 +1,33 @@
+// if and return forms the compiler must refuse.
+
+func a(c: bool) -> u32 => if c { 1 } elif !c { 2 }
+
+func b(c: bool, xs: []i32) -> []i32 => if c { xs } else { if c { [1] } else { [] } }
+
+func d(c: bool) -> u32 {
+  let x: u32 = if c { 1 } else { 2 }
+  x
+}
+
+func e(c: bool, n: u32) -> u32 => if c { n } else { n += 1 }
+
+func f(x: u32) {
+  return
+  x + 1
+}
+
+func g(x: u32) -> u32 {
+  return x when x > 3
+}
+
+func h(xs: []u32) -> u32 {
+  for x in xs {
+    defer if x > 3 { break }
+  }
+  return 0
+}
+
+func k(c: bool, a: u8, b: i8) -> u32 {
+  let v = if c { a } else { b }
+  return 0
+}

@@ -1,0 +1,18 @@
+global calls: u32 = 0
+func tick() -> u32 {
+  calls += 1
+  return calls
+}
+func fill() -> [3]u32 => [tick(); 3]
+test "t" {
+  assert "é".len == 2
+  assert "\u{e9}"[1] == 0xA9
+  assert "abc".len == 3
+  let f = fill()
+  assert calls == 3
+  assert f[2] == 3
+  let m = 0xFFFFFFFF as i32
+  assert m == -1
+  let inf = 1.0 / 0.0
+  assert inf > 1.0e308
+}

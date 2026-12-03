@@ -1,0 +1,51 @@
+// match patterns and subjects that are refused.
+// Expected: refused, one error per function.
+
+def size = 4
+
+func f01(x: u8) -> u32 => match x {
+  300 => 1
+  _ => 0
+}
+func f02(x: u32) -> u32 => match x {
+  -1 => 1
+  _ => 0
+}
+func f03(x: i32) -> u32 => match x {
+  1.5 => 1
+  _ => 0
+}
+func f04(k: u32) -> u32 => match k {
+  size => 1
+  _ => 0
+}
+func f05(p: (i32, i32)) -> u32 => match p {
+  (0, 0) => 1
+  _ => 0
+}
+func f06(x: u128) -> u32 => match x {
+  0 => 1
+  _ => 0
+}
+func f07(p: *u32) -> u32 => match p {
+  0 => 1
+  _ => 0
+}
+func f08() -> u32 => match 7 {
+  3000000000 => 1
+  _ => 0
+}
+func f09(k: u32) -> u32 {
+  match k {
+    0 => { return 1 }
+    1 => { return 2 }
+  }
+}
+func f10(c: u8) -> u32 => match c {
+  "a" => 1
+  _ => 0
+}
+func f11(i: u32#4) -> u32 => match i {
+  5 => 1
+  _ => 0
+}

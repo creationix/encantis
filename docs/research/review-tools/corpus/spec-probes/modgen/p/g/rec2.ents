@@ -1,0 +1,2 @@
+func deep(comptime T: type, x: *T) -> u32 => deep(*T, &x)
+export func f(p: *u8) -> u32 => deep(p)

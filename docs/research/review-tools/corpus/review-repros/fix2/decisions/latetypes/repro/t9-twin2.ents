@@ -1,0 +1,33 @@
+export memory 1
+data one: *@Row@ = [8, 9, 10]
+data four: *[4]i32 = [1, 2, 3, 4]
+data same: *[3]i32 = [4, 5, 6]
+data grid: *@Grid@ = [[1, 2, 3], [4, 5, 6]]
+data bytes: *@Bytes@ = [1, 2, 3, 4]
+func last(r: *@Row@) -> i32 => r[r.len - 1]
+func lastrow(g: *@Grid@) -> i32 => g[g.len - 1][0]
+func pick2(f: bool) -> i32 {
+  let p = if f { one } else { same }
+  return p[2]
+}
+func ov(p: *@Row@) -> i32 => p[0]
+func ov(p: *[4]i32) -> i32 => p[3]
+func id(comptime T: type, p: *T) -> *T => p
+func elem(comptime T: type, p: *[3]T) -> T => p[1]
+func bsum(b: *@Bytes@) -> u32 {
+  let n: u32 = 0
+  for x in b { n += x }
+  return n
+}
+func word(b: *@Bytes@) -> u32 => b.u32[0]
+func mz(m: *mut @Grid@) -> u32 => m.wid
+test "more sites" {
+  assert last(one) == 10
+  assert lastrow(grid) == 4
+  assert pick2(false) == 6
+  assert ov(one) == 8
+  assert id(one)[1] == 9
+  assert elem(one) == 9
+  assert bsum(bytes) == 10
+  assert word(bytes) == 0x04030201
+}

@@ -1,0 +1,107 @@
+// defer with return: named results, deferred ifs that change them, blocks of
+// branches, loops and match arms, the order on a return from deep inside.
+
+global log: u32 = 0
+global evals: u32 = 0
+
+func note(d: u32) {
+  log = log * 10 + d
+}
+
+func ret-named() -> (n: u32) {
+  defer if true { n += 1 }
+  return 5
+}
+
+func trail-named() -> (n: u32) {
+  defer if true { n += 1 }
+  5
+}
+
+func fall-named() -> (n: u32) {
+  defer if true { n += 1 }
+  n = 5
+}
+
+func branch(c: bool) {
+  if c {
+    defer note(1)
+    note(2)
+  }
+  note(3)
+}
+
+func nest() -> u32 {
+  defer note(1)
+  for i in 2 {
+    defer note(2)
+    if i == 1 {
+      defer note(3)
+      return 9
+    }
+  }
+  return 0
+}
+
+func snapshot() -> u32 {
+  defer note(7)
+  return log
+}
+
+func cost() -> u32 {
+  evals += 1
+  return 4
+}
+
+func guarded(c: bool) -> u32 {
+  return cost() when c
+  return 0
+}
+
+func arm(k: u32) {
+  match k {
+    0 => {
+      defer note(5)
+      note(6)
+    }
+    _ => {}
+  }
+  note(8)
+}
+
+test "return with a value, then a defer that changes the named result" {
+  assert ret-named() == 5
+}
+
+test "a trailing value or an assignment, then the defer" {
+  assert trail-named() == 6
+  assert fall-named() == 6
+}
+
+test "defer in blocks" {
+  log = 0
+  branch(true)
+  assert log == 213
+  log = 0
+  branch(false)
+  assert log == 3
+  log = 0
+  assert nest() == 9
+  assert log == 2321
+  log = 42
+  assert snapshot() == 42
+  assert log == 427
+  log = 0
+  arm(0)
+  assert log == 658
+  log = 0
+  arm(1)
+  assert log == 8
+}
+
+test "return when evaluates its value only when the condition holds" {
+  assert guarded(false) == 0
+  assert evals == 0
+  assert guarded(true) == 4
+  assert evals == 1
+}

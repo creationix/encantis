@@ -1,0 +1,70 @@
+// p17: if let and scope — a binding that hides a function, a let in the first
+// branch seen there alone while one in the else is the function's, if let as
+// a value with elif, a proven index given to if let, parameters and results
+// named like a global, a local with a builtin's name.
+// Expected: checks, and every assert holds.
+
+data cells = [7:u32, 8, 9]
+data names = ["ab", "cde"]
+global total: u32 = 100
+
+func fallback() -> u32 => 10
+
+func value(i: u32) -> u32 {
+  if let fallback = cells[i] {
+    return fallback                        // the binding hides the function here
+  }
+  return fallback()
+}
+func scoped(i: u32) -> u32 {
+  if let v = cells[i] {
+    let w: u32 = v * 2                     // seen in this branch alone
+    return w
+  } else {
+    let z: u32 = 5                         // a variable of the function
+  }
+  let w: u32 = 1
+  let v: u32 = 2
+  return z + w + v
+}
+func as-value(i: u32) -> i64 => if let s = cells[i] { s } elif i == 7 { -7 } else { 0 }
+func proven() -> u32 => if let c = cells[2] { c } else { 0 }
+func ptr(p: ?*u32) -> u32 => if let q = p { q.* } else { 42 }
+func hide(total: u32) -> u32 => total + 1   // the parameter hides the global
+func result() -> (total: u32) {
+  total = 3                                 // the named result, not the global
+}
+func builtin-name(a: u32, b: u32) -> u32 {
+  let max: u32 = 3
+  return max(a, b) + max                    // still the builtin
+}
+func lengths(i: u32) -> u32 {
+  let n: u32 = 0
+  if let v = cells[i] { n += v }
+  if let v = names[i] { n += v.len }        // the name is free again, with another type
+  return n
+}
+func addr(s: []mut u32, i: u32) -> bool {
+  if let p = &s[i] {
+    p.* += 1
+    return true
+  }
+  return false
+}
+
+test "if let bindings and scopes" {
+  assert value(1) == 8 && value(9) == 10
+  assert scoped(0) == 14 && scoped(9) == 8
+  assert as-value(1) == 8 && as-value(7) == -7 && as-value(5) == 0
+  assert proven() == 9
+  assert ptr(0) == 42 && ptr(&cells[0]) == 7
+  assert hide(5) == 6
+  assert result() == 3
+  assert total == 100
+  assert builtin-name(3, 9) == 12
+  assert lengths(1) == 11 && lengths(2) == 9 && lengths(5) == 0
+  let s: []mut u32 = mut [1, 2]
+  assert addr(s, 1)
+  assert !addr(s, 2)
+  assert (s[1] ?? 0) == 3
+}

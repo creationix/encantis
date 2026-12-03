@@ -1,0 +1,14 @@
+type Big = (tag: u32, body: [16777216]u8)
+data a = mut [0:u8; 16777216]
+data b = [0:u32; 4194304]
+data c: *[4096x4096]u8 = [[0; 4096]; 4096]
+data d = [0:u8; 16777216]
+data e = [0:u8, 0, 0]
+data f = [1:u8, 0]
+data g: *mut [1]Big = mut [(7, [0; 16777216])]
+data h: *[2][4194304]u8 = [[0; 4194304]; 2]
+export func first() -> u32 {
+  let local: *mut [16777216]u8 = mut [0; 16777216]
+  local[5] = 1
+  return (a[0] as u32) + b[1] + (c[1][2] as u32) + (d[3] as u32) + (e[1] as u32) + (f[0] as u32) + g[0].tag + (local[5] as u32) + (if let r = h[1] { r[0] as u32 } else { 0 })
+}

@@ -1,0 +1,2 @@
+func id(x: Q) -> u32 => 0
+export func f() -> u32 => id(1)

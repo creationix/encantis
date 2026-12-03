@@ -1,0 +1,2 @@
+import "./lib.ents" ( "bump" func bump() -> u32 )
+test "a" { assert bump() == 1 }

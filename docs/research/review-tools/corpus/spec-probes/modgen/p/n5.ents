@@ -1,0 +1,2 @@
+export "a\"b" func f() -> i32 => 1
+export "über" func g() -> i32 => 2

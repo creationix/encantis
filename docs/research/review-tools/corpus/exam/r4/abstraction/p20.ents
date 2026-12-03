@@ -1,0 +1,22 @@
+// p20: inline functions: with an export name, named results, a generic,
+// functions that share a name. inline changes nothing the program computes.
+// Expect: checks; every assert passes.
+// (hash(k:u64) would name an argument; (k):u64 is the annotation.)
+
+export "tri" inline func triangle(n: u32) -> (t: u32) {
+  for i in n {
+    t += i + 1
+  }
+}
+inline func pick(comptime T: type, c: bool, a: T, b: T) -> T => if c { a } else { b }
+inline func hash(k: u32) -> u32 => k * 3
+inline func hash(k: u64) -> u32 => 7
+export inline func both(k: u32) -> u32 => hash(k) + hash((k):u64)
+
+test "inline changes nothing a program can see" {
+  assert triangle(4) == 10
+  assert pick(true, 1:u8, 2) == 1
+  assert pick(false, 1:u8, 200) == 200
+  assert hash(2:u32) + hash(2:u64) == 13
+  assert both(2) == 13
+}

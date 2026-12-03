@@ -1,0 +1,38 @@
+// p13 -- expected: checks, every test passes.
+// Optionals: none is 0 (and a def of 0), a plain value widens to an optional,
+// an optional pointer is an address that casts and compares.
+
+type P = *u32
+type S = []u8
+def nothing = 0
+
+data cells = [7:u32, 8]
+
+global last: ?S
+
+func pick(p: ?P) -> u32 => if let q = p { q.* } else { 0 }
+func size(s: ?S) -> u32 => (s ?? "none").len
+func first(s: ?[]u32) -> u32 => if let t = s { t[0] ?? 0 } else { 99 }
+func addr(p: ?*u32) -> *u32 => p as *u32                // checks nothing
+func earlier(p: ?*u32, q: ?*u32) -> bool => p < q       // compares as a pointer does
+func keep(s: S) -> ?S => s
+
+test "none is 0, and a plain value widens to an optional" {
+  assert pick(&cells[1]) == 8
+  assert pick(0) == 0
+  assert size(0) == 4
+  assert size(nothing) == 4
+  assert size("ab") == 2
+  assert size(keep("")) == 0               // an empty slice of real memory is not none
+  assert first(cells) == 7                 // *[2]u32 to ?[]u32
+  assert first(0) == 99
+  assert addr(&cells[0]).* == 7
+  assert earlier(&cells[0], &cells[1])
+  assert last == 0
+  let gone: ?*u32 = 4 - 4                  // any constant is an address: none
+  assert gone == 0
+  let some: ?*u32 = 8
+  assert some != 0
+  let unset: ?S
+  assert unset == 0
+}

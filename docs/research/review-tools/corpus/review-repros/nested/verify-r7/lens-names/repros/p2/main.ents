@@ -1,0 +1,6 @@
+import "lib.ents" "f" func f(x: u32) -> u32
+export func use() -> u32 => f(1)
+test "t" {
+  import "./lib" "f" func f(x: u32) -> u32
+  assert f(1) > 0
+}

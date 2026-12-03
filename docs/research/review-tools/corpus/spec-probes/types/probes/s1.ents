@@ -1,0 +1,8 @@
+type XY = (x: i32, y: i32)
+type YX = (y: i32, x: i32)
+func swap(t: XY) -> YX => t
+test "same names in another order" {
+  let r = swap(XY(1, 2))
+  assert r.x == 1
+  assert r.y == 2
+}

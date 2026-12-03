@@ -1,0 +1,2 @@
+inline func sq(x: i32) -> i32 => x * x
+export func g(x: i32) -> i32 => sq(x)

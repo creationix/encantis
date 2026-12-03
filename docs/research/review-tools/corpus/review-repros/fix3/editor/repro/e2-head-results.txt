@@ -1,0 +1,18 @@
+HEAD use of lf: hover="def lf:u8 = 10" def=0:4 refs=0:4,1:37
+HEAD lf decl: hover="def lf:i32 = 10" def=0:4 refs=0:4,1:37
+HEAD written '\n' in body: hover="'\\n':u8 = 10" def=null refs=null
+HEAD typed def: hover="def cr:u8 = 13" def=0:4 refs=0:4,1:37
+HEAD def of def: hover="def r:u8 = 120" def=1:4 refs=1:4,2:37
+HEAD generic body: hover="def sp:u8 = 32" def=0:4 refs=0:4,1:48
+HEAD test block: hover="def tab:u8 = 9" def=0:4 refs=0:4,3:11
+HEAD as index: hover="def one:u32 = 1" def=0:4 refs=0:4,2:29
+HEAD in arithmetic: hover="def a0:u8 = 97" def=0:4 refs=0:4,1:34
+HEAD second use: hover="def q:u8 = 63" def=0:4 refs=0:4,1:37,1:42
+HEAD in template: hover="def nl:u8 = 10" def=0:4 refs=0:4,2:35
+HEAD number def: hover="def ten:u8 = 10" def=0:4 refs=0:4,1:37
+HEAD quote cast: hover="def big:u32 = 0" def=0:4 refs=0:4,1:26
+HEAD number cast: hover="def big:u32 = 0" def=0:4 refs=0:4,1:26
+HEAD quote cast: hover="def big:u32 = 0" def=0:4 refs=0:4,1:26
+HEAD quote plus: hover="def nxt:u8 = 98" def=0:4 refs=0:4,1:25
+HEAD neg number: hover="def m:i32 = -3" def=0:4 refs=0:4,1:26
+HEAD def n = 1 + 2: hover="def n:i32 = 3" def=0:4 refs=0:4,1:26

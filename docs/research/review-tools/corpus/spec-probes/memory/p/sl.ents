@@ -1,0 +1,20 @@
+data buffer = mut [0:u8; 16]
+data text = "hello"
+data z: *[!]u8 = "abc"
+func a() -> [*]u8 => buffer
+func b() -> [*]u8 => buffer.ptr
+func c() -> [*]u8 => z.ptr
+func d() -> []u8 => (z.ptr, z.len)
+func e(p: *u8) -> []u8 => (p, 4)
+func f(p: [*]u8) -> []u8 => p
+func g(s: []u8) -> u32 {
+  let (ptr, len) = s
+  let (ptr:, len:) = s
+  return len
+}
+func h(s: []u8) -> [*]u8 => s
+func i(s: []u8) -> u32 => s
+func j() -> []u8 => buffer as []u8
+func k(p: [*]u8, n: u32) -> []u8 => p[0..n]
+func l(p: []mut u8) -> []u8 => p
+func m(p: *[!]u8) -> []u8 => p

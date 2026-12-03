@@ -1,0 +1,13 @@
+func z(s: [!]u8) -> u32 => s.len
+func m(p: [*]u8) -> u8 => p[1]
+func sl(s: []u8) -> u32 => s.len
+func lp(s: *[?]u8) -> u32 => 1
+export func a() -> bool => ("abc" as u32) == ("abc" as u32)
+export func b() -> bool => ((mut "abc") as u32) == ((mut "abc") as u32)
+test "t" {
+  assert z("hello") == 5
+  assert m("hello") == 'e'
+  assert sl("hello") == 5
+  assert a()
+  assert !b()
+}

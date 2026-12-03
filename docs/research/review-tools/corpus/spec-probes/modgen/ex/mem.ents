@@ -1,0 +1,15 @@
+export memory 1 16
+
+data names = ["ada", "grace", "edsger"]
+
+// The length of the longest name
+export func longest() -> (n: u32) {
+  for name in names {
+    if name.len > n { n = name.len }
+  }
+}
+
+test "data lies in the memory" {
+  assert longest() == 6
+  assert sizeof data > 8
+}

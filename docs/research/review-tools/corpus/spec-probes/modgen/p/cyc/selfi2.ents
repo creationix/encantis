@@ -1,0 +1,2 @@
+import "./selfi2" "f" func f2() -> i32
+export func f() -> i32 => 1

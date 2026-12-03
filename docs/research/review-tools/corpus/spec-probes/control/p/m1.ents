@@ -1,0 +1,30 @@
+func a(n: i32) -> i32 => match n { 0 => 1 1 => 2 _ => 3 }
+func b(n: i32) -> i32 => match n { -1 => 1, 0x10 => 2, 0b11 => 3, _ => { 4 } }
+func c(x: f64) -> i32 => match x { 1.5 => 1 _ => 0 }
+func d(b: bool) -> i32 => match b { true => 1 false => 0 }
+func e(c: u8) -> bool => match c {
+  'a', 'e', 'i', 'o', 'u' => true
+  _ => false
+}
+func f(n: u32) -> u32 => match n {
+  _ => 9
+  1 => 1
+}
+func g(n: i64) -> i64 => match n { 5000000000 => 1, _ => 0 }
+func h(n: u32) -> u32 => match n { 1, _ => 5 }
+test "t" {
+  assert a(1) == 2
+  assert a(7) == 3
+  assert b(-1) == 1
+  assert b(16) == 2
+  assert b(3) == 3
+  assert b(2) == 4
+  assert c(1.5) == 1
+  assert d(false) == 0
+  assert d(true) == 1
+  assert e('e')
+  assert !e('z')
+  assert f(1) == 9
+  assert g(5000000000) == 1
+  assert h(3) == 5
+}

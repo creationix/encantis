@@ -1,0 +1,5 @@
+type H = (magic: u32, version: u16, count: u16)
+func f(h: H) -> u32 {
+  let (size:) = h
+  return 0
+}

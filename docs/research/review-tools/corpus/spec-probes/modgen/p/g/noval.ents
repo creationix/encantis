@@ -1,0 +1,3 @@
+func id(comptime T: type, x: T) -> T => x
+func nothing() { }
+export func f() { id(nothing()) }

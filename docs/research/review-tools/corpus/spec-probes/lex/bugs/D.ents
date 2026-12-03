@@ -1,0 +1,3 @@
+def small: u8 = 300
+def unused: u8 = 1000
+export func f() -> u32 => small

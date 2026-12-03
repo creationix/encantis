@@ -1,0 +1,4 @@
+export func f() -> u32 {
+  let x: int(5) = 5
+  return x
+}

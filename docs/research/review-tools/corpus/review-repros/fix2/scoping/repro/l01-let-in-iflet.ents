@@ -1,0 +1,25 @@
+func f(p: ?*u32) -> u32 {
+  if let v = p {
+    let x: u32 = v.*
+  }
+  let x: u32 = 2
+  return x
+}
+func g(p: ?*u32) -> u32 {
+  if let v = p {
+    let y: u32 = v.*
+  }
+  return y
+}
+func h(c: bool) -> u32 {
+  for i in 3 {
+    let z: u32 = i
+  }
+  return z
+}
+func k(c: bool) -> u32 {
+  if c {
+    let w: u32 = 4
+  }
+  return w
+}

@@ -1,0 +1,2 @@
+func walk(visitor: *u8 -> u32) -> u32 => 0
+export func g(x: u32) -> u32 => x

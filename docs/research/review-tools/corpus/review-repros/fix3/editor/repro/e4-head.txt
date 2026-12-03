@@ -1,0 +1,44 @@
+== p3-template.ts
+HEAD review quote: "'"->"'a':u8 = 97"  "a"->"'a':u8 = 97"  "'"->"'a':u8 = 97"
+HEAD review text <: "<"->"\"<\":[]u8 = 0xa (1 bytes)"
+HEAD review text >: ">"->"\">\":[]u8 = 0xb (1 bytes)"
+HEAD review take: "t"->"func take(c:u8) -> []u8"  "e"->"func take(c:u8) -> []u8"
+HEAD two interps: "'"->"'b':u8 = 98"  "b"->"'b':u8 = 98"  "'"->"'b':u8 = 98"
+HEAD two interps text: "-"->"\"-\":[]u8 = 0xa (1 bytes)"
+HEAD two interps text2: "="->"\"=\":[]u8 = 0xb (1 bytes)"
+HEAD brace in quote: "'"->"'}':u8 = 125"  "}"->"'}':u8 = 125"  "'"->"'}':u8 = 125"
+HEAD brace in quote then text: ">"->"\">\":[]u8 = 0xb (1 bytes)"
+HEAD backtick in quote: "'"->"'`':u8 = 96"  "`"->"'`':u8 = 96"  "'"->"'`':u8 = 96"
+HEAD backtick in quote then text: ">"->"\">\":[]u8 = 0xb (1 bytes)"
+HEAD brace in string: "'"->"'q':u8 = 113"  "q"->"'q':u8 = 113"  "'"->"'q':u8 = 113"
+HEAD backtick in string: "'"->"'q':u8 = 113"  "q"->"'q':u8 = 113"  "'"->"'q':u8 = 113"
+HEAD apostrophe in text: "'"->"'k':u8 = 107"  "k"->"'k':u8 = 107"  "'"->"'k':u8 = 107"
+HEAD apostrophe text piece: "i"->"\"it's \":[]u8 = 0xa (5 bytes)"  "'"->"\"it's \":[]u8 = 0xa (5 bytes)"  "s"->"\"it's \":[]u8 = 0xa (5 bytes)"
+HEAD slashes in text: "'"->"'h':u8 = 104"  "h"->"'h':u8 = 104"  "'"->"'h':u8 = 104"
+HEAD slashes in string: "'"->"'h':u8 = 104"  "h"->"'h':u8 = 104"  "'"->"'h':u8 = 104"
+HEAD escaped backslash end: "'"->"'e':u8 = 101"  "e"->"'e':u8 = 101"  "'"->"'e':u8 = 101"
+HEAD escape quote literal: "'"->"'\\'':u8 = 39"  "\\"->"'\\'':u8 = 39"  "'"->"'\\'':u8 = 39"
+HEAD two args: "'"->"'n':u8 = 110"  "n"->"'n':u8 = 110"  "'"->"'n':u8 = 110"
+HEAD after template: "'"->null  "z"->null  "'"->null
+HEAD comment after: "c"->null
+HEAD nested template: "'"->"'n':u8 = 110"  "n"->"'n':u8 = 110"  "'"->"'n':u8 = 110"
+HEAD nested template inner text: "c"->"\"c\":u8"
+HEAD nested template outer text: "d"->"\"d\":[]u8 = 0xe (1 bytes)"
+HEAD plain quote: "'"->"'p':u8 = 112"  "p"->"'p':u8 = 112"  "'"->"'p':u8 = 112"
+HEAD quote in string: "d"->"\"don't\":[]u8 = 0xa (5 bytes)"  "'"->"\"don't\":[]u8 = 0xa (5 bytes)"
+== p3b.ts
+HEAD 'a' null  null  null
+HEAD 'z' null  null  null
+HEAD b` null  null  null
+HEAD multiline 'm' "'m':u8 = 109"  "'m':u8 = 109"  "'m':u8 = 109"
+HEAD multiline end "\" end\":[]u8 = 0x14 (4 bytes)"  "\" end\":[]u8 = 0x14 (4 bytes)"  "\" end\":[]u8 = 0x14 (4 bytes)"
+HEAD multiline it's "\"first\\nit's \":[]u8 = 0x9 (11 bytes)"  "\"first\\nit's \":[]u8 = 0x9 (11 bytes)"  "\"first\\nit's \":[]u8 = 0x9 (11 bytes)"
+== p3c.ts
+HEAD 'a' "'a':u8 = 97"  "'a':u8 = 97"  "'a':u8 = 97"
+HEAD 'z' "'z':i32 = 122"  "'z':i32 = 122"  "'z':i32 = 122"
+HEAD b` "\"b\":*[1]u8 = 0xa"  "\"b\":*[1]u8 = 0xa"  null
+HEAD multiline-noapos 'm' "'m':u8 = 109"  "'m':u8 = 109"  "'m':u8 = 109"
+HEAD multiline-noapos end "\" end\":[]u8 = 0x11 (4 bytes)"  "\" end\":[]u8 = 0x11 (4 bytes)"  "\" end\":[]u8 = 0x11 (4 bytes)"
+HEAD multiline-noapos x $ "\"first\\nx \":[]u8 = 0x9 (8 bytes)"  "\"first\\nx \":[]u8 = 0x9 (8 bytes)"  null
+HEAD oneline 'm' "'m':u8 = 109"  "'m':u8 = 109"  "'m':u8 = 109"
+HEAD oneline end "\" end\":[]u8 = 0xe (4 bytes)"  "\" end\":[]u8 = 0xe (4 bytes)"  "\" end\":[]u8 = 0xe (4 bytes)"

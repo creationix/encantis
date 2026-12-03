@@ -1,0 +1,2 @@
+data d = b"Q=Q="
+export func f() -> u32 => d.len

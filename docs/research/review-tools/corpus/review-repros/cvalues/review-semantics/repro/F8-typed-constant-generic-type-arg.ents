@@ -1,0 +1,9 @@
+func small(comptime n: u8, xs: *[n]u8) -> u32 => 0
+func Small(comptime n: u8) -> type => (items: *[n]u8)
+export func a(p: *[4]u8) -> u32 => small(4:u32, p)
+export func b(s: Small(4:u32)) -> u32 => 0
+export func c(p: *[8]u8) -> u8 {
+  let x: u8 = p.len
+  return x
+}
+export func d(s: Small(sizeof(u64))) -> u32 => s.items.len

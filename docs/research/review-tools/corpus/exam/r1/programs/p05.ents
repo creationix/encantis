@@ -1,0 +1,49 @@
+// Tables of row pointers: a transpose, rows shared by pointer, and a packed block.
+
+data m: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
+data t: *mut [3][2]i32 = mut [[0; 2]; 3]
+data packed: *[2x3]i32 = [[1, 2, 3], [4, 5, 6]]
+data spare = mut [7:i32, 8]
+
+func transpose() {
+  for i in 2 {
+    for j in 3 {
+      t[j][i] = m[i][j]            // i: u32#2, j: u32#3, both proven
+    }
+  }
+}
+
+func packed_sum() -> i32 {
+  let s = 0
+  for i in packed.len {
+    for x in packed[i] {
+      s += x
+    }
+  }
+  return s
+}
+
+func table_bytes() -> u32 => m.len * m.wid
+func row_sum(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
+func row(i: u32) -> i32 => if let r = m[i] { row_sum(r) } else { -1 }
+
+test "a transpose through row pointers" {
+  transpose()
+  assert t[0][1] == 4
+  assert t[2][0] == 3
+  assert t.len == 3 && t[0].len == 2
+  assert table_bytes() == 8
+  assert packed_sum() == 21
+  assert row(1) == 15
+  assert row(2) == -1
+}
+
+test "a stored row pointer shares its cells" {
+  t[0] = spare
+  t[1] = spare
+  t[0][1] = 99
+  assert t[1][1] == 99
+  assert spare[1] == 99
+  t[2].* = [5, 6]
+  assert t[2][1] == 6
+}

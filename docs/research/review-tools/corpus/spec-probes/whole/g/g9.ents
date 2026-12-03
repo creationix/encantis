@@ -1,0 +1,6 @@
+data xs = [1:u32, 2, 3]
+func f(c: bool) -> u32 {
+  let r: u32 = 0
+  if c => r += 1
+  return r
+}

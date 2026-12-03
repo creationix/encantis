@@ -1,0 +1,6 @@
+func f(x: u32) -> u32 => x + 1
+test "a" {
+  assert f(1) == 2
+  func f(x: u64) -> u64 => x + 10
+  assert f(1) == 11
+}

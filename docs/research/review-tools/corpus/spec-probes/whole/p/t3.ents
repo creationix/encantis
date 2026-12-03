@@ -1,0 +1,19 @@
+func helper() -> u32 => 1
+
+test "a" {
+  func helper(x: u32) -> u32 => x
+  assert helper(3) == 3
+}
+
+test "b" {
+  assert helper() == 1
+}
+
+test "c" {
+  func only() -> u32 => 7
+  assert only() == 7
+}
+
+test "d" {
+  assert only() == 7
+}

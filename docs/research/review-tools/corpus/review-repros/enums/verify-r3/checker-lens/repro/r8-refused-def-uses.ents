@@ -1,0 +1,10 @@
+// bad is a def of a type's name: its one error is at the def, and (reference
+// 1.3) "a def and each use of it" say nothing more.
+type Point = (x: i32, y: i32)
+def bad = Point
+func id(comptime n: u32) -> u32 => n
+func Buf(comptime n: u32) -> type => (items: [n]u8)
+func f(r: Buf(bad)) -> u32 {
+  let a = id(bad)
+  return a
+}

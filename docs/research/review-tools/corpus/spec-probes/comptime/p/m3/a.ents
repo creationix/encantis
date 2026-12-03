@@ -1,0 +1,3 @@
+import "./lib" "apply" func apply(comptime f: (u32) -> u32, x: u32) -> u32
+import "./c" "dbl" func dbl(x: u32) -> u32
+export func fa(x: u32) -> u32 => apply(dbl, x)

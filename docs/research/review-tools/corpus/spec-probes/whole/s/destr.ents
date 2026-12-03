@@ -1,0 +1,7 @@
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
+export func g() -> u32 {
+  let q: u32 = 0
+  let r: u32 = 0
+  (q, r) = divmod(17, 5)
+  return q
+}

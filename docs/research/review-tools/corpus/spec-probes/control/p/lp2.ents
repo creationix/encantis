@@ -1,0 +1,5 @@
+func pair() -> (u32, u32) => (1, 2)
+func f() -> u32 {
+  let (_, b) = pair()
+  return b
+}

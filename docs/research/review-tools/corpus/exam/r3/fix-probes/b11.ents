@@ -1,0 +1,22 @@
+func f() -> u32 {
+  let t: u32 = 0
+  for i in -3 { t += 1 }
+  return t
+}
+func g(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n { i = 100  t += 1 }
+  return t
+}
+func h(n: u32) -> u32 {
+  let t: u32 = 0
+  let s: u32 = 0
+  for i in n {
+    t += 1
+    s += i
+    break when t == 5
+    i = 0xFFFFFFFF
+  }
+  return s
+}
+test "t" { assert f() == 0  assert g(10) == 1  assert h(10) == 0 }

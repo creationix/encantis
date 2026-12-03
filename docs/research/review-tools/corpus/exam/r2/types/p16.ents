@@ -1,0 +1,44 @@
+// p16 -- expected: refused. Ranges that do not hold, and names for types.
+// Expected errors, in this order:
+//   cannot assign u32#8 to i32
+//   cannot assign u32#8 to u8
+//   runtime index on *[8]u16 requires 'if let' or '??' (no optional type for u16)   (c: a name for a range proves nothing, known bug)
+//   runtime index on *[8]u16 requires 'if let' or '??' (no optional type for u16)   (d: 3 == x narrows nothing, known bug)
+//   cannot assign u32#17 to u32#16 (the result of '+=')
+//   runtime index on *[8]u16 requires 'if let' or '??' (no optional type for u16)   (f: a variable bound)
+//   Count(n) is no cast: write n as Count                                             (wording guessed)
+//   cannot assign u32 to Small
+//   cannot assign int(4) to Small
+//   runtime index on *[8]u16 requires 'if let' or '??' (no optional type for u16)   (m: i - 1 has no range)
+//   runtime index on *[8]u16 requires 'if let' or '??' (no optional type for u16)   (n: a signed variable)
+
+type Slot = u32#8
+type Count = u32
+type Small = u8#4
+
+data table = [1:u16, 2, 3, 4, 5, 6, 7, 8]
+
+func a(i: u32#8) -> i32 => i
+func b(i: u32#8) -> u8 => i
+func c(s: Slot) -> u16 => table[s]
+func d(x: u32) -> u16 {
+  if 3 == x { return table[x] }
+  return 0
+}
+func e(x: u32) -> u32 {
+  let k = x >> 28
+  k += 1
+  return k
+}
+func f(x: u32, n: u32) -> u16 {
+  return 0 when x >= n
+  return table[x]
+}
+func g(n: u64) -> Count => Count(n)
+func h(x: u32) -> Small => x
+func k() -> Small => 4
+func m(i: u32#8) -> u16 => table[i - 1]
+func n(x: i32) -> u16 {
+  if x >= 0 && x < 8 { return table[x] }
+  return 0
+}

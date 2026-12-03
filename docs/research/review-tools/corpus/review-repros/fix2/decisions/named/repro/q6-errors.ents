@@ -1,0 +1,6 @@
+type Pt = (x: i32, y: i32)
+func a() -> Pt => (x: 1, z: 2)
+func b() -> Pt => (x: 1)
+func c() -> Pt => (x: 1, x: 2)
+func d() -> Pt => (1, y: 2)
+func e() -> Pt => (y: 1, 2)

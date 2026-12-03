@@ -1,0 +1,3 @@
+global h = 18446744073709551615
+
+export func f(a: i64, b: i64) -> i64 => a + b + h

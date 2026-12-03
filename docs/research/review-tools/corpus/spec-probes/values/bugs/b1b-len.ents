@@ -1,0 +1,2 @@
+data list: *[!x!]u8 = ["ab", "cd"]
+export func n() -> u32 => list.len

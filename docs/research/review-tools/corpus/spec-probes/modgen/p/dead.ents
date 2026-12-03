@@ -1,0 +1,4 @@
+func unused() -> i32 => 7
+data blob = [1:u8, 2, 3]
+global g: i32 = 3
+export func f() -> i32 => 1

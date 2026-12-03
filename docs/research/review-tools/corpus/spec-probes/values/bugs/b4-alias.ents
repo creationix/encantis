@@ -1,0 +1,4 @@
+type Slot = u32#8
+data squares = [0:u32, 1, 4, 9, 16, 25, 36, 49]
+export func a(i: u32#8) -> u32 => squares[i]
+export func b(i: Slot) -> u32 => squares[i]

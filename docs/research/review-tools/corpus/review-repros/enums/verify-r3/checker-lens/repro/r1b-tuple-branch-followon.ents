@@ -1,0 +1,7 @@
+// The branches agree but for a refused value, (-true, 1), whose '-' is its
+// one error; the if is reported as well.
+func f(a: u32, c: bool) -> u32 {
+  let v = if c { (a, 2) } else { (-true, 1) }
+  let w = [(a, 2), (Nope, 1)]
+  return 0
+}

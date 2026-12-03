@@ -1,0 +1,5 @@
+// T1: the callee of a constructor in parentheses
+func Pt(comptime T: type) -> type => (x: T, y: T)
+type Q = (x: i32, y: i32)
+export func f(a: i32, b: i32) -> i32 => (Pt(i32))(a, b).x
+export func g(a: i32, b: i32) -> i32 => (Q)(a, b).y

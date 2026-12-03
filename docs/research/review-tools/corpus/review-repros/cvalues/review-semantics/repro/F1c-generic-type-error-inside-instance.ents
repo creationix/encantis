@@ -1,0 +1,10 @@
+func Ring(comptime n: u32, comptime T: type) -> type => (head: u32#n, count: u32, items: *mut [n]T)
+func f(comptime n: u32, p: *mut [8]u32) -> u32 {
+  let r: Ring(n - 9, u32) = (0, 0, p)
+  return r.count
+}
+func g(comptime n: u32, p: *mut [8]u32) -> u32 {
+  let r: Ring(n - 8, u32) = (0, 0, p)
+  return r.count
+}
+export func a(p: *mut [8]u32) -> u32 => f(8, p) + g(8, p)

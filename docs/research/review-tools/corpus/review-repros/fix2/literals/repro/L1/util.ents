@@ -1,0 +1,4 @@
+// xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+data ubuf = mut [0:u8; 8]
+export func ustamp() -> u8 { memcpy(ubuf, "abcd", 4)
+  return ubuf[0] }

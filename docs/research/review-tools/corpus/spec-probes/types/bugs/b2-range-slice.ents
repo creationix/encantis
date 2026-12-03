@@ -1,0 +1,11 @@
+data t = [10:u32, 20, 30, 40]
+data u = [99:u32]
+data cells: *mut [1]u32#4 = mut [0]
+func put(s: []mut u32) {
+  if let p = &s[0] { p.* = 4 }
+}
+export func f() -> u32 {
+  put(cells)
+  return t[cells[0]]
+}
+test "a []mut u32#4 written through as a []mut u32" { assert f() == 99 }

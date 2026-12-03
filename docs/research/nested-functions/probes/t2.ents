@@ -1,0 +1,4 @@
+func outer(a: u32) -> u32 {
+  func inner(b: u32) -> u32 => a + b
+  return inner(1)
+}

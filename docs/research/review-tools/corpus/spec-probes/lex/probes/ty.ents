@@ -1,0 +1,4 @@
+type My-Type = u32
+type Pair_2 = (a: My-Type, b: u32)
+export func if-x(a: My-Type) -> u32 => a
+test "t" { assert if-x(3) == 3 }

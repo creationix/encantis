@@ -1,0 +1,13 @@
+func a() -> ?*u8 => 8
+func a() -> ?[*]u8 => 8
+func a() -> ?[]u8 => "abc"
+func a() -> [!]u8 => "abc"
+func a() -> *[?]u8 => "abc"
+func a() -> ?*[3]u8 => "abc"
+func a() -> ?[]u32 => [1, 2]
+func a() -> ?*[2]u32 => [1, 2]
+func a() -> ?[*]u32 => [1, 2]
+func a(x: u8) -> u32#256 => x
+func a(x: f64) -> f64 => x - 2.0 * (x / 2.0).trunc()
+func a(x: f64) -> f64 => trunc(x)
+func a(t: (i32, i32)) -> i64 => t.0

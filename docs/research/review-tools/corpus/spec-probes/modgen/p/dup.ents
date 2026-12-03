@@ -1,0 +1,2 @@
+export "f" func a() -> i32 => 1
+export "f" func b() -> i32 => 2

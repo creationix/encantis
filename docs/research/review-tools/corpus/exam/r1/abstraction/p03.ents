@@ -1,0 +1,24 @@
+// p03: functions that share a name — the exact match first, else the only
+// function the arguments can be passed to; the method form picks the same way.
+// Expected: checks; every assert holds.
+
+func at4(p: *[4]u8) -> u32 => 4
+func at4(s: []u8) -> u32 => 0
+
+func pick(x: u32) -> u32 => 32
+func pick(x: u64) -> u32 => 64
+func pick(s: []u8) -> u32 => s.len
+
+data four = [1:u8, 2, 3, 4]
+data five = [1:u8, 2, 3, 4, 5]
+
+test "the exact overload, else the only one" {
+  assert at4(four) == 4            // *[4]u8 exactly
+  assert at4(five) == 0            // only []u8 takes a *[5]u8
+  assert four.at4() == 4           // the method form chooses the same way
+  assert at4(four[0..2]) == 0      // a range with constant bounds is a []u8
+  assert pick(7:u64) == 64
+  assert pick(5000000000) == 64    // the literal fits only a u64
+  assert pick("hello") == 5        // a string is no number
+  assert "abc".pick() == 3
+}

@@ -1,0 +1,50 @@
+== hover 32:K#1 (col 20)
+No info
+== hover 32:s:#1 (col 29)
+local s: *(slots: [*]mut (used: u32, hash: u32, key: u32), mask: u32, count: u32)
+== hover 32:k:#1 (col 49)
+local k: u32
+== hover 33:i#1 (col 7)
+local i: u32
+== hover 36:eq#1 (col 45)
+func eq: func(a: u32, b: u32) -> bool
+== hover 41:slot(#1 (col 69)
+generic slot: func(s: *(slots: [*]mut (used: u32, hash: u32, key: u32), mask: u32, count: u32), h: u32, k: u32) -> u32
+== hover 41:hash#1 (col 76)
+func hash: func(k: u32) -> (h: u32)
+== hover 44:hash#1 (col 11)
+func hash: func(k: u32) -> (h: u32)
+== hover 44:h#1 (col 7)
+local h: u32
+== hover 45:slot#1 (col 13)
+generic slot: func(s: *(slots: [*]mut (used: u32, hash: u32, key: u32), mask: u32, count: u32), h: u32, k: u32) -> u32
+== hover 16:Set#1 (col 6)
+typefunc Set: generic type(comptime K: type) -> type => (slots: [*]mut Slot(K), mask: u32, count: u32)
+== hover 16:K#1 (col 19)
+No info
+== hover 16:Slot#1 (col 54)
+typefunc Slot: generic type(comptime K: type) -> type => (used: u32, hash: u32, key: K)
+== hover 15:key#1 (col 63)
+No info
+== hover 19:alloc#1 (col 11)
+func alloc: func(n: u32) -> u32
+== hover 19:Set#1 (col 24)
+typefunc Set: generic type(comptime K: type) -> type => (slots: [*]mut Slot(K), mask: u32, count: u32)
+== hover 78:add#1 (col 0)
+No info
+== hover 18:hashset#1 (col 6)
+generic hashset: generic func(comptime K: type, bits: u32) -> *mut Set(K)
+== references 58:eq#1 (col 6)
+set.ents:36:45
+== references 66:eq#1 (col 6)
+set.ents:36:45
+== references 54:hash#1 (col 6)
+set.ents:41:76
+set.ents:44:11
+set.ents:95:10
+set.ents:95:25
+== references 60:hash#1 (col 6)
+set.ents:41:76
+set.ents:44:11
+== definition 41:hash#1 (col 76)
+set.ents:54:1 hash

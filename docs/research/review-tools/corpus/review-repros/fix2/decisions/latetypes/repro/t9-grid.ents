@@ -1,0 +1,15 @@
+export memory 1
+type Row = [3]i32
+type Grid = [2]Row
+type G2 = [2][3]i32
+data gg: *Grid = [[1, 2, 3], [4, 5, 6]]
+data hh: *G2 = [[1, 2, 3], [4, 5, 6]]
+data kk: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
+data one: *Row = [8, 9, 10]
+export func c() -> i32 => (kk[1] ?? one)[0]
+export func d() -> i32 {
+  if let r = gg[1] { return r[0] }
+  return 0
+}
+export func e() -> u32 => gg.len
+export func f() -> u32 => hh.len

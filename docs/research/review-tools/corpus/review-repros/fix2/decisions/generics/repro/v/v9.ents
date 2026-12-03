@@ -1,0 +1,10 @@
+func keep(comptime T: type, p: (T, T)) -> T => p.0
+func snd(comptime T: type, p: (T, T)) -> T => p.1
+export func a(i: u32) -> u32 => (i, 1).keep() + (1, i).snd()
+export func b() -> u8 => keep((1:u8, 2))
+export func c(i: i64) -> i64 => keep((-1, i))
+test "v9" {
+  assert a(5) == 5 + 5
+  assert b() == 1
+  assert c(4) == -1
+}

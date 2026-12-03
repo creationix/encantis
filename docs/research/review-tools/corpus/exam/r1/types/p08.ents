@@ -1,0 +1,39 @@
+// Pointers: one value, many values, arrays behind a pointer, addresses as constants.
+// Expected: checks, and every test passes.
+
+type Pair = (a: u16, b: u16)
+
+data words = mut [10:u32, 20, 30, 40]      // the first data: address 8
+data pairs: *[2]Pair = [(1, 2), (3, 4)]
+data count = mut 0:u32
+data limit: u32 = 100
+
+func second(p: [*]u32) -> u32 => p[1]
+func at(p: *u32) -> u32 => p.*
+func whole(p: *[4]u32) -> [4]u32 => p.*
+func bump(p: *mut u32) -> u32 {
+  p.* += 1
+  return p.*
+}
+func b-of(p: *Pair) -> u16 => p.b
+
+test "pointers convert where nothing is lost" {
+  assert second(words) == 20                  // *mut [4]u32 to [*]u32
+  let many: [*]u32 = words
+  assert at(many + 8) == 30                   // moved by bytes; [*]u32 to *u32
+  assert at(&words[3]) == 40
+  assert whole(words)[2] == 30
+  assert words.len * words.wid == 16
+  let first: *u32 = 8                         // an integer constant is an address
+  assert first.* == 10
+  let top: [*]u8 = -1                         // the 32-bit pattern: 4294967295
+  assert top as u32 == 4294967295
+  assert bump(count) == 1 && bump(count) == 2
+  assert limit.* == 100
+  assert b-of(&pairs[1]) == 4
+  assert pairs[0].a == 1
+  assert sizeof(Pair) == 4 && sizeof(*Pair) == 4
+  let nowhere: *u32
+  assert nowhere == 0                         // a plain pointer compares with 0 as an address
+  assert many < many + 4
+}

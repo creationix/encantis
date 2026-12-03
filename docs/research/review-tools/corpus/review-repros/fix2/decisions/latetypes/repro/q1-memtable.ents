@@ -1,0 +1,15 @@
+export memory 1
+data mg: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
+data after: *mut [2]i32 = mut [77, 88]
+export func z() -> i32 {
+  memzero(mg)
+  return after[0]
+}
+export func c(src: *[2][3]i32) {
+  memcpy(mg, src, 24)
+}
+export func w() -> u32 => mg.wid
+export func s() -> u32 => sizeof([2][3]i32)
+test "memzero of a table" {
+  assert z() == 77
+}

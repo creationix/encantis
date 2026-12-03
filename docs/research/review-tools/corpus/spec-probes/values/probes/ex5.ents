@@ -1,0 +1,12 @@
+func wide(a: u64, b: u64) -> u128 => (a as u128) * b
+func low(x: u128) -> u64 => x as u64
+func high(x: u128) -> u64 => (x >> 64) as u64
+func less(a: i128, b: i128) -> bool => a < b
+
+test "a u128 holds the whole product of two u64s" {
+  let p = wide(0xFFFFFFFFFFFFFFFF, 3)
+  assert high(p) == 2
+  assert low(p) == 0xFFFFFFFFFFFFFFFD
+  assert less(-1, 0)
+  assert min(p, 7) == 7
+}

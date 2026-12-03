@@ -1,0 +1,33 @@
+// p13: comptime value parameters — n from a string's length with a ranged
+// index proven by it, the method form, a value parameter whose type carries a
+// range, n in a length, n inferred from a value array, a signed value
+// parameter whose negation is a number, and a literal that is one buffer per n.
+// Expected: checks; every assert holds.
+
+func at(comptime n: u32, s: *[n]u8, i: u32#n) -> u8 => s[i]
+
+func lanes(comptime k: u32#5) -> u32 => k * 8
+
+func rows(comptime n: u32, comptime T: type) -> u32 => sizeof([n * 2]T)
+
+func last(comptime n: u32, comptime T: type, v: [n]T) -> T => v[n - 1]
+
+func shift(comptime k: i32, x: i32) -> i32 => if k < 0 { x >> (-k & 31) } else { x << (k & 31) }
+
+func scratch(comptime n: u32) -> *mut [n]u8 => mut [0:u8; n]
+
+test "value parameters" {
+  assert at("hello", 4) == 'o'            // n = 5 from the string; 4 is a u32#5
+  assert "abc".at(0) == 'a'
+  assert lanes(4) == 32
+  assert rows(3, u16) == 12
+  let v: [3]f64 = [1.0, 2.0, 3.5]
+  assert last(v) == 3.5
+  assert shift(-3, 64) == 8               // -k is the number 3
+  assert shift(2, 3) == 12
+  let s = scratch(4)
+  s[3] = 9
+  assert scratch(4)[3] == 9               // one buffer for each n, kept between calls
+  assert scratch(2 + 2).len == 4
+  assert scratch(5)[3] == 0               // another n, another buffer
+}

@@ -1,0 +1,5 @@
+export func f() -> u32 => now()
+test "a" {
+  import "env" "now" func now() -> u32
+  assert 1 == 1
+}

@@ -1,0 +1,8 @@
+global g: u32 = 0
+export func v(k: u32) -> u32 => match k { 0 => 1 1 => 2 }
+export func s(k: u32) {
+  match k {
+    0 => { g = 1 }
+    1 => { g = 2 }
+  }
+}

@@ -1,0 +1,4 @@
+func Box(comptime T: type) -> type => *T
+type B = Box(u32)
+func a(b: ?B) -> u32 => 0
+func c(b: ?Box(u32)) -> u32 => 0

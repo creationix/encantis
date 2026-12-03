@@ -1,0 +1,24 @@
+// p04: where the choice among functions that share a name runs out.
+// Rule 1 wants the parameter types to BE the argument types; a ranged
+// integer, a narrower integer, a `*mut` array pointer and an array literal
+// are each only convertible to both candidates.
+// Expected errors, in this order:
+//   'pick' is ambiguous for (u32#8)            (a — guess: the range may count as exact)
+//   'pick' is ambiguous for (u8)               (b)
+//   'at4' is ambiguous for (...)               (c — the array literal decides nothing)
+//   'at4' is ambiguous for (*mut [4]u8)        (d)
+// and no error for e (a string is a *[4]u8, exact — guess).
+
+func pick(x: u32) -> u32 => 32
+func pick(x: u64) -> u32 => 64
+
+func at4(p: *[4]u8) -> u32 => 4
+func at4(s: []u8) -> u32 => 0
+
+data bytes = mut [0:u8; 4]
+
+func a(k: u32) -> u32 => pick(k & 7)
+func b(x: u8) -> u32 => pick(x)
+func c() -> u32 => at4([1, 2, 3, 4])
+func d() -> u32 => at4(bytes)
+func e() -> u32 => at4("abcd")

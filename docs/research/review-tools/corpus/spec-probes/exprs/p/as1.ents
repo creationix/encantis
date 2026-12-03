@@ -1,0 +1,21 @@
+type Point = (x: i32, y: i32)
+data cells = mut [1:u32, 2, 3, 4]
+global total: u32 = 0
+func get() -> *mut [4]u32 => cells
+func flip(p: Point, q: *mut Point) -> Point {
+  p = Point(p.y, p.x)
+  q.* = Point(q.y, q.x)
+  return p
+}
+func f() -> u32 {
+  let p = get()
+  p[1] = 5
+  p.u32[2] = 6
+  cells.u8[12] = 7
+  total += p[1]
+  return p[1] + p[2] + p[3]
+}
+test "t" {
+  assert f() == 18
+  assert total == 5
+}

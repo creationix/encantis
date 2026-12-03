@@ -1,0 +1,120 @@
+// p14: defer and when.
+// Expected: checks; every assert holds.
+
+global log: u32 = 0
+
+func note(d: u32) -> u32 {
+  log = log * 10 + d
+  return d
+}
+
+func value-first() -> u32 {
+  defer note(1)
+  return note(9)                     // the value is computed, then the defer runs
+}
+
+func branch-block(c: bool) {
+  if c {
+    defer note(2)                    // runs at the end of the branch
+    note(3)
+  }
+  note(4)
+}
+
+func arm(k: u32) {
+  match k {
+    0 => {
+      defer note(5)                  // runs at the end of the arm
+      note(6)
+    }
+    _ => { note(7) }
+  }
+  note(8)
+}
+
+func breaking() {
+  for i in 5 {
+    defer note(1)
+    break when i == 1                // runs this pass's defer
+    note(2)
+  }
+}
+
+func nested() {
+  defer note(9)
+  for i in 2 {
+    defer note(i)
+    for j in 2 {
+      defer note(5)
+      break                          // runs the inner body's defer only
+    }
+  }
+}
+
+func choice(dirty: bool) {
+  let d = dirty
+  defer if d { note(1) } else { note(2) }
+  d = !d                             // the choice is made at exit
+}
+
+func guarded(x: u32) -> u32 {
+  defer note(3)
+  return note(x) when x > 5
+  defer note(4)
+  return 0
+}
+
+func while-defer(n: u32) {
+  let i: u32 = 0
+  while i < n {
+    i += 1
+    defer note(i)
+    continue when i == 2
+    note(5)
+  }
+}
+
+test "a return's value comes first" {
+  log = 0
+  assert value-first() == 9
+  assert log == 91
+}
+
+test "branches and arms are blocks" {
+  log = 0
+  branch-block(true)
+  assert log == 324
+  log = 0
+  branch-block(false)
+  assert log == 4
+  log = 0
+  arm(0)
+  assert log == 658
+  log = 0
+  arm(1)
+  assert log == 78
+}
+
+test "break and continue run the pass's defers" {
+  log = 0
+  breaking()
+  assert log == 211
+  log = 0
+  nested()
+  assert log == 50519
+  log = 0
+  while-defer(3)
+  assert log == 51253
+}
+
+test "a deferred if, and when" {
+  log = 0
+  choice(true)
+  assert log == 2
+  log = 0
+  assert guarded(7) == 7
+  assert log == 73
+  log = 0
+  assert guarded(2) == 0
+  assert log == 43
+}

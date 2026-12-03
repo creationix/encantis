@@ -1,0 +1,24 @@
+def k = 1
+data d = [1:u8, 2]
+
+test "a" {
+  def k = 5
+  data d = [9:u8]
+  assert k == 5
+  assert d[0] == 9
+  assert d.len == 1
+}
+
+test "b" {
+  assert k == 1
+  assert d.len == 2
+}
+
+test "c" {
+  def only = 3
+  assert only == 3
+}
+
+test "d" {
+  assert only == 3
+}

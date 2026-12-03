@@ -1,0 +1,44 @@
+// p19: test blocks: their own defs and functions, groups, return.
+// Expected: checks; all five tests pass.
+//  - in a test, its def and function replace the module's; module code still
+//    reads the module's def and calls the module's function
+//  - a group's data and function are seen by its nested tests
+//  - `return when c` ends a test, which passes; tests share one instance
+//  - "after the first test" asserts the documented known bug: the compiler
+//    gives the test's base to the tests after it, so base() is 100 there
+
+global calls: u32 = 0
+def wide = 3
+
+func base() -> u32 => 1
+func twice() -> u32 => base() * 2
+func w() -> u32 => wide
+
+test "a test's def and function are its own" {
+  def wide = 10
+  func base() -> u32 => 100
+  assert wide == 10
+  assert w() == 3
+  assert base() == 100
+  assert twice() == 2
+}
+
+test "group" {
+  data local = [5:u8, 6]
+  func pair() -> u32 => local[0] + local[1]
+
+  test "inner one" {
+    assert pair() == 11
+    calls += 1
+    return when calls == 1
+    assert false
+  }
+  test "inner two" {
+    assert local.len == 2
+    assert calls == 1
+  }
+}
+
+test "after the first test" {
+  assert base() == 100
+}

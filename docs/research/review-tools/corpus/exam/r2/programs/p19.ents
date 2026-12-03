@@ -1,0 +1,72 @@
+// A fixed-width table printer: cells cut or padded to their column's width,
+// written into an 80-byte line buffer that a struct in data points at.
+// Probes: `mut` before a struct constructor call in data (the literal table
+// of 1.5 lists Point(1.0, 2.0) as a struct literal); a repeat literal of a
+// typed codepoint; a range of a mutable pointer field with a run-time end,
+// resolved with a constant fallback for a []u8 result; a range fill with a
+// codepoint; a method call on a string literal and on a data pointer; ??
+// with a codepoint fallback.
+
+type Column = (title: []u8, width: u32)
+type Line = (buf: *mut [80]u8, len: u32)
+
+data line-bytes = mut [' ':u8; 80]
+data line: Line = mut Line(line-bytes, 0)
+data columns: *[3]Column = [("name", 8), ("qty", 4), ("price", 6)]
+
+// Appends text, cut or padded with spaces to width; what does not fit is dropped.
+func cell(l: *mut Line, text: []u8, width: u32) {
+  for i in width {
+    let c = text[i] ?? ' '
+    if let p = &l.buf[l.len] {
+      p.* = c
+      l.len += 1
+    }
+  }
+}
+
+func clear(l: *mut Line) {
+  l.buf[..] = ' '
+  l.len = 0
+}
+
+func text(l: *Line) -> []u8 => l.buf[..l.len] ?? ""
+
+func header(l: *mut Line) -> []u8 {
+  l.clear()
+  for col in columns {
+    l.cell(col.title, col.width)
+  }
+  return l.text()
+}
+
+func count(s: []u8, c: u8) -> (n: u32) {
+  for b in s {
+    if b == c {
+      n += 1
+    }
+  }
+}
+
+test "a header row" {
+  assert line-bytes[79] == ' '
+  let h = header(line)
+  assert h.len == 18
+  assert (h[0] ?? 0) == 'n'
+  assert (h[4] ?? 0) == ' '
+  assert (h[8] ?? 0) == 'q'
+  assert (h[12] ?? 0) == 'p'
+  assert h.count(' ') == 6
+  assert "banana".count('a') == 3
+}
+
+test "a long cell is cut at the end of the line" {
+  line.clear()
+  for i in 9 {
+    line.cell("0123456789", 10)
+  }
+  assert line.len == 80
+  line.cell("x", 1)
+  assert line.len == 80
+  assert line.text().count('9') == 8            // eight whole cells fit; the ninth is dropped
+}

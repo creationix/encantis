@@ -1,0 +1,9 @@
+func g(k: u32) -> u32 => k
+func g(k: []u8) -> u32 => k.len
+export func f(c: bool, x: u32) -> u32 {
+  let t = 5:u32
+  return g(if c {
+    let t = 1:u32
+    t
+  } else { x })
+}

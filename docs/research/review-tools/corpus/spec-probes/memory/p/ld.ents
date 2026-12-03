@@ -1,0 +1,7 @@
+export func a(p: *i16) -> i16 => p.*
+export func b(p: *u128) -> u128 => p.*
+export func c(p: *mut u128, v: u128) { p.* = v }
+export func d(p: *[]u8) -> []u8 => p.*
+export func e(x: bool, y: bool) -> bool => x && y
+export func f(x: bool, y: bool) -> bool => x || y
+export func g(p: *f64) -> f64 => p.*

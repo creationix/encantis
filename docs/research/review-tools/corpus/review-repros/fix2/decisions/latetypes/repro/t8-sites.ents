@@ -1,0 +1,100 @@
+// T8: every place a *[N]T (or a table *[N][M]T) meets a []T field it converts to
+export memory 1
+type RU = (rows: [][2]u16, base: u32)
+type SU = (xs: []u16, base: u32)
+type Outer = (inner: SU, k: u32)
+type Deep = (o: Outer, rs: RU)
+func Rows(comptime R: type) -> type => (rows: []R, base: u32)
+data b: *[2][2]u16 = [[100, 200], [300, 400]]
+data c: *[3]u16 = [5, 6, 7]
+func lenr(r: RU) -> u32 => r.rows.len
+func lens(r: SU) -> u32 => r.xs.len
+func getc() -> *[3]u16 => c
+func getb() -> *[2][2]u16 => b
+func glen(comptime R: type, r: Rows(R)) -> u32 => r.rows.len
+func mk1() -> SU => (c, 1)
+func mk2() -> SU { return SU(c, 1) }
+func mk3() -> RU => RU(rows: b, base: 0)
+func pick(f: bool) -> SU => if f { (c, 1) } else { SU(getc(), 2) }
+func viaparam(p: *[3]u16) -> u32 => lens(SU(p, 0))
+func outer(o: Outer) -> u32 => o.inner.xs.len + o.k
+func tup(t: ([]u16, u32)) -> u32 => t.0.len + t.1
+func sumx(s: SU) -> u32 {
+  let t: u32 = 0
+  for x in s.xs { t += x }
+  return t
+}
+func opt(s: ?[]u16) -> u32 {
+  if let v = s { return v.len }
+  return 99
+}
+data ss: *[2]SU = [(c, 1), SU(c, 2)]
+data held: *mut [2]SU = mut [([1:u16, 2], 0), ([3:u16], 0)]
+
+test "constructor and literal fields" {
+  assert lenr(RU(b, 0)) == 2
+  assert lenr(RU(rows: b, base: 0)) == 2
+  assert lenr((b, 0)) == 2
+  assert lenr((rows: b, base: 0)) == 2
+  assert lens(SU(c, 0)) == 3
+  assert lens((xs: c, base: 0)) == 3
+  let r: RU = (b, 0)
+  assert r.rows.len == 2
+  let s: SU = (xs: c, base: 5)
+  assert s.xs.len == 3
+  assert sumx(s) == 18
+  assert lens(SU(getc(), 0)) == 3
+  assert lenr(RU(getb(), 0)) == 2
+  assert viaparam(c) == 3
+}
+
+test "returned and branches" {
+  assert mk1().xs.len == 3
+  assert mk2().xs.len == 3
+  assert mk3().rows.len == 2
+  assert pick(true).xs.len == 3
+  assert pick(false).xs.len == 3
+  let q: SU = if c[0] == 5 { (c, 1) } else { (c, 2) }
+  assert q.xs.len == 3
+}
+
+test "nested" {
+  assert outer(Outer(SU(c, 0), 1)) == 4
+  assert outer(Outer((c, 0), 1)) == 4
+  assert outer(((c, 0), 1)) == 4
+  let o: Outer = ((xs: c, base: 0), 1)
+  assert o.inner.xs.len == 3
+  let d: Deep = (((c, 0), 1), (b, 2))
+  assert d.o.inner.xs.len == 3
+  assert d.rs.rows.len == 2
+  assert (d.rs.rows[1][0] ?? 0) == 300
+  assert tup((c, 1)) == 4
+}
+
+test "generic" {
+  assert glen(Rows([2]u16)(b, 0)) == 2
+  assert glen(Rows(u16)(c, 0)) == 3
+  assert glen(Rows([2]u16)(rows: b, base: 0)) == 2
+  let g: Rows(u16) = (c, 9)
+  assert g.rows.len == 3
+}
+
+test "data and memory" {
+  assert ss[0].xs.len == 3
+  assert ss[1].xs.len == 3
+  assert held[0].xs.len == 2
+  held[1] = SU(c, 7)
+  assert held[1].xs.len == 3
+  held[0] = (c, 7)
+  assert held[0].xs.len == 3
+  held[0].xs = c
+  assert held[0].xs.len == 3
+}
+
+test "arrays in registers and optionals" {
+  let xs: [2]SU = [SU(c, 0), SU(c, 1)]
+  assert xs[1].xs.len == 3
+  assert opt(c) == 3
+  let sl: [2][]u16 = [c, c]
+  assert sl[0].len == 3
+}

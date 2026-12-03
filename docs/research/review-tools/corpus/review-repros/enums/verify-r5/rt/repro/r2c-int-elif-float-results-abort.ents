@@ -1,0 +1,285 @@
+export "f"
+func f(x: i32) -> f64 {
+  if x == 3 {
+    return 0.25
+  } elif x == 10 {
+    return 1.25
+  } elif x == 17 {
+    return 2.25
+  } elif x == 24 {
+    return 3.25
+  } elif x == 31 {
+    return 4.25
+  } elif x == 38 {
+    return 5.25
+  } elif x == 45 {
+    return 6.25
+  } elif x == 52 {
+    return 7.25
+  } elif x == 59 {
+    return 8.25
+  } elif x == 66 {
+    return 9.25
+  } elif x == 73 {
+    return 10.25
+  } elif x == 80 {
+    return 11.25
+  } elif x == 87 {
+    return 12.25
+  } elif x == 94 {
+    return 13.25
+  } elif x == 101 {
+    return 14.25
+  } elif x == 108 {
+    return 15.25
+  } elif x == 115 {
+    return 16.25
+  } elif x == 122 {
+    return 17.25
+  } elif x == 129 {
+    return 18.25
+  } elif x == 136 {
+    return 19.25
+  } elif x == 143 {
+    return 20.25
+  } elif x == 150 {
+    return 21.25
+  } elif x == 157 {
+    return 22.25
+  } elif x == 164 {
+    return 23.25
+  } elif x == 171 {
+    return 24.25
+  } elif x == 178 {
+    return 25.25
+  } elif x == 185 {
+    return 26.25
+  } elif x == 192 {
+    return 27.25
+  } elif x == 199 {
+    return 28.25
+  } elif x == 206 {
+    return 29.25
+  } elif x == 213 {
+    return 30.25
+  } elif x == 220 {
+    return 31.25
+  } elif x == 227 {
+    return 32.25
+  } elif x == 234 {
+    return 33.25
+  } elif x == 241 {
+    return 34.25
+  } elif x == 248 {
+    return 35.25
+  } elif x == 255 {
+    return 36.25
+  } elif x == 262 {
+    return 37.25
+  } elif x == 269 {
+    return 38.25
+  } elif x == 276 {
+    return 39.25
+  } elif x == 283 {
+    return 40.25
+  } elif x == 290 {
+    return 41.25
+  } elif x == 297 {
+    return 42.25
+  } elif x == 304 {
+    return 43.25
+  } elif x == 311 {
+    return 44.25
+  } elif x == 318 {
+    return 45.25
+  } elif x == 325 {
+    return 46.25
+  } elif x == 332 {
+    return 47.25
+  } elif x == 339 {
+    return 48.25
+  } elif x == 346 {
+    return 49.25
+  } elif x == 353 {
+    return 50.25
+  } elif x == 360 {
+    return 51.25
+  } elif x == 367 {
+    return 52.25
+  } elif x == 374 {
+    return 53.25
+  } elif x == 381 {
+    return 54.25
+  } elif x == 388 {
+    return 55.25
+  } elif x == 395 {
+    return 56.25
+  } elif x == 402 {
+    return 57.25
+  } elif x == 409 {
+    return 58.25
+  } elif x == 416 {
+    return 59.25
+  } elif x == 423 {
+    return 60.25
+  } elif x == 430 {
+    return 61.25
+  } elif x == 437 {
+    return 62.25
+  } elif x == 444 {
+    return 63.25
+  } elif x == 451 {
+    return 64.25
+  } elif x == 458 {
+    return 65.25
+  } elif x == 465 {
+    return 66.25
+  } elif x == 472 {
+    return 67.25
+  } elif x == 479 {
+    return 68.25
+  } elif x == 486 {
+    return 69.25
+  } elif x == 493 {
+    return 70.25
+  } elif x == 500 {
+    return 71.25
+  } elif x == 507 {
+    return 72.25
+  } elif x == 514 {
+    return 73.25
+  } elif x == 521 {
+    return 74.25
+  } elif x == 528 {
+    return 75.25
+  } elif x == 535 {
+    return 76.25
+  } elif x == 542 {
+    return 77.25
+  } elif x == 549 {
+    return 78.25
+  } elif x == 556 {
+    return 79.25
+  } elif x == 563 {
+    return 80.25
+  } elif x == 570 {
+    return 81.25
+  } elif x == 577 {
+    return 82.25
+  } elif x == 584 {
+    return 83.25
+  } elif x == 591 {
+    return 84.25
+  } elif x == 598 {
+    return 85.25
+  } elif x == 605 {
+    return 86.25
+  } elif x == 612 {
+    return 87.25
+  } elif x == 619 {
+    return 88.25
+  } elif x == 626 {
+    return 89.25
+  } elif x == 633 {
+    return 90.25
+  } elif x == 640 {
+    return 91.25
+  } elif x == 647 {
+    return 92.25
+  } elif x == 654 {
+    return 93.25
+  } elif x == 661 {
+    return 94.25
+  } elif x == 668 {
+    return 95.25
+  } elif x == 675 {
+    return 96.25
+  } elif x == 682 {
+    return 97.25
+  } elif x == 689 {
+    return 98.25
+  } elif x == 696 {
+    return 99.25
+  } elif x == 703 {
+    return 100.25
+  } elif x == 710 {
+    return 101.25
+  } elif x == 717 {
+    return 102.25
+  } elif x == 724 {
+    return 103.25
+  } elif x == 731 {
+    return 104.25
+  } elif x == 738 {
+    return 105.25
+  } elif x == 745 {
+    return 106.25
+  } elif x == 752 {
+    return 107.25
+  } elif x == 759 {
+    return 108.25
+  } elif x == 766 {
+    return 109.25
+  } elif x == 773 {
+    return 110.25
+  } elif x == 780 {
+    return 111.25
+  } elif x == 787 {
+    return 112.25
+  } elif x == 794 {
+    return 113.25
+  } elif x == 801 {
+    return 114.25
+  } elif x == 808 {
+    return 115.25
+  } elif x == 815 {
+    return 116.25
+  } elif x == 822 {
+    return 117.25
+  } elif x == 829 {
+    return 118.25
+  } elif x == 836 {
+    return 119.25
+  } elif x == 843 {
+    return 120.25
+  } elif x == 850 {
+    return 121.25
+  } elif x == 857 {
+    return 122.25
+  } elif x == 864 {
+    return 123.25
+  } elif x == 871 {
+    return 124.25
+  } elif x == 878 {
+    return 125.25
+  } elif x == 885 {
+    return 126.25
+  } elif x == 892 {
+    return 127.25
+  } elif x == 899 {
+    return 128.25
+  } elif x == 906 {
+    return 129.25
+  } elif x == 913 {
+    return 130.25
+  } elif x == 920 {
+    return 131.25
+  } elif x == 927 {
+    return 132.25
+  } elif x == 934 {
+    return 133.25
+  } elif x == 941 {
+    return 134.25
+  } elif x == 948 {
+    return 135.25
+  } elif x == 955 {
+    return 136.25
+  } elif x == 962 {
+    return 137.25
+  } elif x == 969 {
+    return 138.25
+  } elif x == 976 {
+    return 139.25
+  }
+  return 0.5
+}

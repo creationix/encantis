@@ -1,0 +1,2 @@
+// T1: x.0 on a (u32) must be refused (no tuple)
+export func f(x: (u32)) -> u32 => x.0

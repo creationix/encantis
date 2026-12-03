@@ -1,0 +1,8 @@
+func g(x: u32) -> u32 => x * 10
+export func f() -> u32 {
+  let x: u32 = 2
+  let z = g
+  (x)
+  return z
+}
+test "t" { assert f() == 20 }

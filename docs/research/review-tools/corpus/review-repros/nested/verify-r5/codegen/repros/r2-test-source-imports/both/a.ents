@@ -1,0 +1,2 @@
+data adata = "a's data"
+export func addr_a() -> u32 => adata as u32

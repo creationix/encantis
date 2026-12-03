@@ -1,0 +1,4 @@
+// The same call outside a generic, to a function that does not share its name: accepted (head and base).
+func slen(s: []u8) -> u32 => s.len
+export func f(k: bool) -> u32 => slen(if k { "yes" } else { "no" })
+test "runs" { assert f(true) == 3 }

@@ -1,0 +1,7 @@
+import "./gen.ents" ("apply" func apply(comptime k: (u32) -> u32, x: u32) -> u32)
+import "env" "hf" func hf(x: u32) -> u32
+export func m(x: u32) -> u32 => apply(hf, x)
+test "a test imports the module's hf again" {
+  import "env" "hf" func hf(x: u32) -> u32
+  func never(x: u32) -> u32 => apply(hf, x)
+}

@@ -1,0 +1,9 @@
+test "t" {
+  def n = 99
+  assert true
+}
+func Buf(comptime n: u32) -> type => (items: [n]u8)
+export func size() -> u32 => sizeof(Buf(4))
+test "u" {
+  assert size() == 4
+}

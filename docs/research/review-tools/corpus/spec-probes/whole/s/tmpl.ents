@@ -1,0 +1,5 @@
+export func g(name: []u8) -> u32 {
+  let parts = `hi ${name}!`
+  return parts.len
+}
+test "template" { assert g("x") == 3 }

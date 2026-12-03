@@ -1,0 +1,4 @@
+export func g(x: i32) -> i32 => match x {
+  n if n > 3 => 1
+  _ => 0
+}

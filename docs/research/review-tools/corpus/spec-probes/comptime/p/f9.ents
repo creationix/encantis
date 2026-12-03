@@ -1,0 +1,5 @@
+func f(comptime T: type, x: T, comptime g: (T) -> T) -> T => g(x)
+func inc(x: u32) -> u32 => x + 1
+export func a() -> u32 => f(5, inc)
+export func b() -> u32 => 5.f(inc)
+test "t" { assert a() == 6 }

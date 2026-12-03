@@ -1,0 +1,59 @@
+// Structs by value across a module boundary: p12_geo.ents exports functions
+// that take and return points, and two globals; this module declares the
+// types again (types are structural), reads and writes the imported global.
+// Expected: checks; every test passes (p12_geo's own test is not run here,
+// so `made` starts at 0).
+
+type Vec2 = (x: f32, y: f32)
+type Box = (lo: Vec2, hi: Vec2)
+
+import "./p12_geo" (
+  "add" func add(a: Vec2, b: Vec2) -> Vec2
+  "scale" func scale(v: Vec2, k: f32) -> Vec2
+  "span" func span(a: Vec2, b: Vec2) -> (lo: Vec2, hi: Vec2)
+  "area" func area(b: Box) -> f32
+  "origin" global origin: Vec2
+  "made" global made: u32
+)
+
+data path: *[4]Vec2 = [(0.0, 0.0), (3.0, 4.0), (-1.0, 2.0), (5.0, -2.0)]
+
+// The box around the origin and every point of pts
+export func bounds(pts: []Vec2) -> Box {
+  let b = Box(origin, origin)
+  for p in pts {
+    let s = span(b.lo, p)
+    let t = span(b.hi, p)
+    b = (s.lo, t.hi)
+  }
+  return b
+}
+
+// The mean of the points
+export func centroid(pts: []Vec2) -> Vec2 {
+  let total: Vec2 = (0.0, 0.0)
+  for p in pts {
+    total = add(total, p)
+  }
+  return scale(total, 1.0 / pts.len as f32)
+}
+
+// Moves the shared origin by d, and gives back where it was
+export func shift(d: Vec2) -> Vec2 {
+  let was = origin
+  origin = add(origin, d)
+  return was
+}
+
+test "values cross the module boundary" {
+  let b = bounds(path)
+  assert b.lo.x == -1.0 && b.lo.y == -2.0
+  assert b.hi.x == 5.0 && b.hi.y == 4.0
+  assert area(b) == 36.0
+  assert area(span((0.0, 0.0), (2.0, 3.0))) == 6.0
+  assert made == 9
+  let c = centroid(path)
+  assert c.x == 1.75 && c.y == 1.0
+  assert shift((1.0, 1.0)).x == 0.0
+  assert origin.x == 1.0 && origin.y == 1.0
+}

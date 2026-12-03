@@ -1,0 +1,30 @@
+// Constant expressions: "Each step of a constant expression is then computed
+// in that type, as it would be for values" (2.10), versus "computed exactly ...
+// with no width to wrap in" (4.1). The doc's own examples, written as code.
+
+func q() -> u32 => (0 - 1) / 4
+func r() -> u32 => ~0 >> 28
+func s() -> u8 => ~0
+func t() -> i64 => 5000000000 + 1 - 5000000000
+
+global mask: u32 = ~0 << 12
+global low: u8 = 300 as u8
+global half: f64 = 7 / 2
+global whole: i32 = 7 / 2
+
+test "0 - 1 as a u32, then divided" {
+  assert q() == 1073741823
+}
+
+test "bit patterns of constants" {
+  assert r() == 15
+  assert s() == 255
+  assert mask == 0xFFFFF000
+}
+
+test "constants in other types" {
+  assert t() == 1
+  assert low == 44
+  assert half == 3.5
+  assert whole == 3
+}

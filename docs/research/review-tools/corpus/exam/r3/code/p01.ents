@@ -1,0 +1,57 @@
+// p01: precedence corners — where Encantis differs from C, braced vs arrow
+// branches as operands, ?? loosest, and line continuation.
+// Expected: checks, and every assert holds.
+
+data nums = [10:u32, 20, 30]
+
+func even(x: u32) -> bool => x & 1 == 0                      // (x & 1) == 0
+func setbit(x: u32) -> u32 => x | 1 << 4 + 1                 // x | (1 << 5)
+func xorand(a: u32, b: u32, c: u32) -> u32 => a ^ b & c      // a ^ (b & c)
+func notand(a: bool, b: bool) -> bool => !a && b             // (!a) && b
+func notgt(x: u32) -> bool => !x > 3                         // !(x > 3)
+func notbitand(a: bool, b: bool) -> bool => !a & b           // !(a & b): & binds tighter than !
+func orand(a: bool, b: bool, c: bool) -> bool => a || b && c // a || (b && c)
+func negnot(x: i32) -> i32 => -~x                            // -(~x)
+func neg-cast(x: u32) -> i32 => -x as i32                    // -(x as i32)
+func left(a: i32, b: i32, c: i32) -> i32 => a / b * c        // (a / b) * c
+func braced(c: bool, x: u32) -> u32 => x + if c { 1 } else { 10 } * 2
+func arrowed(c: bool, x: u32) -> u32 => x + if c => 1 else => 10 * 2
+func matched(k: u32) -> u32 => match k { 0 => 1, _ => 2 } * 10
+func fallback(i: u32) -> u32 => nums[i] ?? 0 + 1             // nums[i] ?? (0 + 1)
+func eqeq(a: bool, b: bool, c: bool) -> bool => a == b == c  // (a == b) == c, legal on bools
+func top-bit(n: u32) -> bool => n as i32 < 0                 // (n as i32) < 0
+
+test "precedence" {
+  assert even(6) && !even(7)
+  assert setbit(1) == 33
+  assert xorand(6, 3, 5) == 7
+  assert notand(false, false) == false
+  assert notand(false, true)
+  assert notgt(2) && !notgt(4)
+  assert notbitand(false, false)
+  assert !notbitand(true, true)
+  assert orand(true, false, false)
+  assert negnot(5) == 6
+  assert neg-cast(5) == -5
+  assert left(7, 2, 2) == 6
+  assert braced(true, 5) == 7
+  assert braced(false, 5) == 25
+  assert arrowed(true, 5) == 6
+  assert arrowed(false, 5) == 25
+  assert matched(0) == 10 && matched(3) == 20
+  assert fallback(1) == 20
+  assert fallback(5) == 1
+  assert eqeq(true, false, false)
+  assert !eqeq(true, true, false)
+  assert top-bit(0x80000000) && !top-bit(1)
+}
+
+test "a line that starts with an operator continues the one before" {
+  let a: u32 = 10
+  let b = a
+    - 1
+  let c = a
+    -1
+  assert b == 9
+  assert c == 9
+}

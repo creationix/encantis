@@ -1,0 +1,54 @@
+// p13: comptime function parameters.
+// Expected: checks; every assert holds.
+//  - a function that lists a struct's fields as its results is one that
+//    returns the struct (add for Stats)
+//  - a name for a function type types the parameter (Cmp)
+//  - the parameter hides a module function of its name (run's step)
+//  - passed on to another generic, called as a method; a result's name is no
+//    part of the type (dbl)
+//  - a parameter with a builtin's name is the function given (pick2's max)
+
+type Stats = (sum: f64, n: u32)
+type Cmp = (i32, i32) -> bool
+
+func fold(comptime step: (Stats, f64) -> Stats, xs: []f64) -> (s: Stats) {
+  for x in xs {
+    s = step(s, x)
+  }
+}
+func add(s: Stats, x: f64) -> (sum: f64, n: u32) => (s.sum + x, s.n + 1)
+
+func best(xs: []i32, comptime better: Cmp) -> i32 {
+  let b = xs[0] ?? 0
+  for x in xs {
+    if better(x, b) { b = x }
+  }
+  return b
+}
+func more(a: i32, b: i32) -> bool => a > b
+func less(a: i32, b: i32) -> bool => a < b
+
+func step(x: u32) -> u32 => 1000
+func run(comptime step: (u32) -> u32, x: u32) -> u32 => step(x)
+func inc(x: u32) -> u32 => x + 1
+
+func twice(comptime f: (u32) -> u32, x: u32) -> u32 => x.f().f()
+func both(comptime f: (u32) -> u32, x: u32) -> u32 => twice(f, x) + f(x)
+func dbl(n: u32) -> (r: u32) => n * 2
+
+func pick2(comptime max: (u32, u32) -> u32, a: u32, b: u32) -> u32 => max(a, b)
+func first(a: u32, b: u32) -> u32 => a
+
+data samples = [1.5, 2.5, 4.0]
+data nums = [3:i32, -7, 12, 0]
+
+test "comptime function parameters" {
+  let s = fold(add, samples)
+  assert s.n == 3 && s.sum == 8.0
+  assert best(nums, more) == 12
+  assert nums.best(less) == -7
+  assert run(inc, 5) == 6
+  assert run(step, 5) == 1000
+  assert both(dbl, 3) == 18
+  assert pick2(first, 3, 9) == 3
+}

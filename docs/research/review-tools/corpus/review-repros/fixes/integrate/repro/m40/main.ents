@@ -1,0 +1,7 @@
+import "./lib" (
+  "one" func one() -> i32
+)
+
+export memory 1
+
+export func two() -> i32 => one() + 1

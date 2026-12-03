@@ -1,0 +1,23 @@
+type Point = (x: f32, y: f32)
+
+export memory
+
+// The point of `points` nearest to `to`, and its squared distance
+export func nearest(points: []Point, to: Point) -> (index: u32, dist: f32) {
+  dist = 3.4e38
+  for i, p in points {
+    let dx = p.x - to.x
+    let dy = p.y - to.y
+    let d = dx * dx + dy * dy
+    if d < dist {
+      index = i
+      dist = d
+    }
+  }
+}
+
+test "nearest" {
+  let (index:, dist:) = nearest([(x: 0.0, y: 0.0), (x: 3.0, y: 4.0), (x: 1.0, y: 1.0)], (x: 3.0, y: 3.0))
+  assert index == 1
+  assert dist == 1.0
+}

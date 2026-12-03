@@ -1,0 +1,12 @@
+func a() -> ?*u32 {
+  return 0
+}
+func b() -> ?[]u8 {
+  return 0
+}
+func c() -> u32 {
+  let p: ?*u32 = 0
+  let s: ?[]u8 = 0
+  return if p == 0 { 1 } else { 0 }
+}
+func d(s: ?[]u8) -> bool => s == 0

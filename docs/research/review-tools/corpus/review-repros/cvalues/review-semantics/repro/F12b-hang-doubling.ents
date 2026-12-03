@@ -1,0 +1,2 @@
+func T2(comptime n: u32) -> type => (a: *T2(n * 2), b: *T2(n * 2 + 1))
+export func f(t: *T2(1)) -> u32 => 0

@@ -1,0 +1,70 @@
+// Probe p02: base64 over whole blocks, generic in the number of blocks.
+// Every index is proven by a range, so nothing is checked at run time:
+// i: u32#n gives i * 3 + 2 below 3n and i * 4 + 3 below 4n, a u8 >> 2 is
+// below 64, x & 63 is below 64, and a plain u8 indexes a *[256]u8.
+
+data alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+data decoding = mut [255:u8; 256]
+
+// n blocks of three bytes as n blocks of four characters
+func encode(comptime n: u32, src: *[n * 3]u8, out: *mut [n * 4]u8) {
+  for i in n {
+    let b0 = src[i * 3]
+    let b1 = src[i * 3 + 1]
+    let b2 = src[i * 3 + 2]
+    out[i * 4] = alphabet[b0 >> 2]
+    out[i * 4 + 1] = alphabet[(b0 << 4 | b1 >> 4) & 63]
+    out[i * 4 + 2] = alphabet[(b1 << 2 | b2 >> 6) & 63]
+    out[i * 4 + 3] = alphabet[b2 & 63]
+  }
+}
+
+func init_decoding() {
+  for i in alphabet.len {
+    decoding[alphabet[i]] = i as u8
+  }
+}
+
+// n blocks of four characters as n blocks of three bytes; false at a
+// character that is not in the alphabet
+func decode(comptime n: u32, src: *[n * 4]u8, out: *mut [n * 3]u8) -> bool {
+  for i in n {
+    let v0 = decoding[src[i * 4]]
+    let v1 = decoding[src[i * 4 + 1]]
+    let v2 = decoding[src[i * 4 + 2]]
+    let v3 = decoding[src[i * 4 + 3]]
+    return false when v0 == 255 || v1 == 255 || v2 == 255 || v3 == 255
+    out[i * 3] = v0 << 2 | v1 >> 4
+    out[i * 3 + 1] = v1 << 4 | v2 >> 2
+    out[i * 3 + 2] = v2 << 6 | v3
+  }
+  return true
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+data four = mut [0:u8; 4]
+data eight = mut [0:u8; 8]
+data three = mut [0:u8; 3]
+
+test "whole blocks encode" {
+  encode(1, "Man", four)
+  assert same(four, "TWFu")
+  encode(2, x"000000ffffff", eight)
+  assert same(eight, "AAAA////")
+  assert alphabet.len == 64
+}
+
+test "and decode back" {
+  init_decoding()
+  assert decoding['A'] == 0 && decoding['/'] == 63 && decoding['='] == 255
+  assert decode(1, "TWFu", three)
+  assert same(three, "Man")
+  assert !decode(1, "TW=u", three)
+}

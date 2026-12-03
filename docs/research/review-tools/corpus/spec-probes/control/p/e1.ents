@@ -1,0 +1,5 @@
+func sum(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n => t += i
+  return t
+}

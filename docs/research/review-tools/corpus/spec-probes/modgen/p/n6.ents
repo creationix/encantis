@@ -1,0 +1,2 @@
+import "e\"nv" "a\\b" func ab()
+export func f() { ab() }

@@ -1,0 +1,6 @@
+type P = (x: u32, y: u32)
+func g() -> P => P(1, 2)
+func f() -> u32 {
+  let P(x, y) = g()
+  return x
+}

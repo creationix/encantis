@@ -1,0 +1,49 @@
+// Decoding UTF-8 into a buffer of codepoints, giving an optional slice:
+// none where the input is malformed or the buffer too short. The range
+// out[..n] of a []mut u32 is a ?[]mut u32, returned as a ?[]u32.
+// Expected: checks; every test passes.
+
+data lengths = [1:u8, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 2, 2, 3, 4]
+data masks = [0x7F:u8, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0, 0, 0, 0, 0x1F, 0x1F, 0x0F, 0x07]
+
+// The codepoints of s in out (overlong forms and surrogates are not looked for)
+export func decode_all(s: []u8, out: []mut u32) -> ?[]u32 {
+  let n: u32 = 0
+  let i: u32 = 0
+  while i < s.len {
+    let lead = s.ptr[i]                        // i < s.len: read unchecked
+    let size = lengths[lead >> 4]
+    return 0 when size == 0
+    let cp: u32 = lead & masks[lead >> 4]
+    for k in size - 1 {
+      let b = s[i + 1 + k] ?? 0
+      return 0 when b >> 6 != 2
+      cp = cp << 6 | b & 0x3F
+    }
+    if let slot = &out[n] {
+      slot.* = cp
+    } else {
+      return 0
+    }
+    n += 1
+    i += size
+  }
+  return out[..n]
+}
+
+data buf = mut [0:u32; 8]
+
+test "decoding into a buffer" {
+  if let cps = decode_all("h\u{e9}\u{20AC}\u{1F600}", buf) {
+    assert cps.len == 4
+    assert (cps[0] ?? 0) == 'h'
+    assert (cps[1] ?? 0) == 0xE9
+    assert (cps[2] ?? 0) == 0x20AC
+    assert (cps[3] ?? 0) == 0x1F600
+  } else {
+    assert false
+  }
+  assert decode_all("ab\xFF", buf) == 0
+  assert decode_all("123456789", buf) == 0     // nine codepoints, room for eight
+  assert decode_all("", buf) != 0              // an empty slice, not none
+}

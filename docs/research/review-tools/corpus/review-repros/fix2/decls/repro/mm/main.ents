@@ -1,0 +1,14 @@
+import "./lib" (
+  "g" global g: (x: i32, y: i32)
+  "g_x" global gx: f64
+  "bump" func bump()
+)
+
+export func f() -> f64 {
+  bump()
+  return gx + (g.x as f64)
+}
+
+test "two modules" {
+  assert f() == 13.5
+}

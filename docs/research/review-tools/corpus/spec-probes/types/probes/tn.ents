@@ -1,0 +1,17 @@
+type Meters = u32
+type Feet = u32
+type Count = u32
+type Small = u32#8
+type Scale = (u32) -> u32
+
+func feet(m: Meters) -> Feet => m * 3
+func clamp(x: u32) -> Small => if x < 8 { x } else { 7 }
+func twice(comptime f: Scale, x: u32) -> u32 => f(f(x))
+func count(n: u64) -> Count => n as Count
+
+test "a name is the type it names" {
+  assert feet(2) == 6
+  assert clamp(9) == 7
+  assert twice(feet, 1) == 9
+  assert count(4294967297) == 1
+}

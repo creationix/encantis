@@ -1,0 +1,26 @@
+// T6: *[N]T to []T in a return, an arrow body, a struct field and an if branch
+data text = "abc"
+data more = "hello"
+type S = []u8
+type Holder = (s: []u8, n: u32)
+func ret() -> []u8 { return text }
+func arrow() -> []u8 => text
+func pick(c: bool) -> []u8 => if c { text } else { more }
+func pick2(c: bool) -> []u8 {
+  let s: []u8 = if c { text } else { more }
+  return s
+}
+func field() -> Holder => Holder(text, 1)
+func field2() -> Holder => (s: text, n: 2)
+func tup() -> ([]u8, u32) => (text, 3)
+test "an array pointer meets a slice" {
+  assert ret().len == 3
+  assert arrow().len == 3
+  assert pick(true).len == 3
+  assert pick(false).len == 5
+  assert pick2(false).len == 5
+  assert field().s.len == 3
+  assert field2().s.len == 3
+  let (a, b) = tup()
+  assert a.len == 3
+}

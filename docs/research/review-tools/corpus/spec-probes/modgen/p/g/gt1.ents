@@ -1,0 +1,13 @@
+export func first(p: Pair(u8, u32)) -> u8 => p.a
+func Pair(comptime A: type, comptime B: type) -> type => (a: A, b: B)
+func Duo(comptime A: type, comptime B: type) -> type => (a: A, b: B)
+func get_b(comptime A: type, comptime B: type, p: *Pair(A, B)) -> B => p.b
+export func x(p: *Duo(u8, u32)) -> u32 => get_b(p)
+export func y(p: *Pair(u8, u32)) -> u32 => get_b(p)
+export func z() -> u32 => sizeof((bool, u32, []u32))
+func mk(comptime T: type) -> T => T(1, 2)
+export func w() -> u32 => mk(Pair(u32, u32)).b
+test "t" {
+  assert z() == 13
+  assert w() == 2
+}

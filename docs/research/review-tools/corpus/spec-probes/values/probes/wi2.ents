@@ -1,0 +1,9 @@
+func d(a: u128, b: u128) -> u128 => a / b
+func m(a: i128, b: i128) -> i128 => a % b
+func f(a: u128) -> f64 => a as f64
+func g(a: f64) -> i128 => a as i128
+func h(a: u256, b: u256) -> u256 => a +| b
+func k(a: u512, b: u512) -> u512 => a * b
+func cl(a: u128) -> u8 => clz(a)
+func mx(a: i256, b: i256) -> i256 => max(a, b)
+func dd(a: u128) -> u128 => a / 2

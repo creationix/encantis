@@ -1,0 +1,27 @@
+func add8(a: u8, b: u8) -> u8 => a + b
+func addi8(a: i8, b: i8) -> i8 => a + b
+func mul16(a: u16, b: u16) -> u16 => a * b
+func neg(a: u32) -> u32 => -a
+func div(a: i32, b: i32) -> i32 => a / b
+func rem(a: i32, b: i32) -> i32 => a % b
+func divu(a: u32, b: u32) -> u32 => a / b
+func remu(a: u32, b: u32) -> u32 => a % b
+func fdiv(a: f64, b: f64) -> f64 => a / b
+func wrap(x: u32) -> u32 => x + 1
+func div8(a: i8, b: i8) -> i8 => a / b
+test "t" {
+  assert add8(200, 100) == 44
+  assert addi8(100, 100) == -56
+  assert mul16(300, 300) == 24464
+  assert neg(1) == 4294967295
+  assert div(-7, 2) == -3
+  assert rem(-7, 2) == -1
+  assert rem(7, -2) == 1
+  assert divu(7, 2) == 3
+  assert remu(0xFFFFFFFF, 10) == 5
+  assert fdiv(1.0, 0.0) > 1.0e308
+  assert wrap(0xFFFFFFFF) == 0
+  assert div8(-128, -1) == -128
+  let n = fdiv(0.0, 0.0)
+  assert n != n
+}

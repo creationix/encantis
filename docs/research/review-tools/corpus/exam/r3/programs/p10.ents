@@ -1,0 +1,89 @@
+// Probe p10: a reverse-Polish calculator over a generic stack whose items lie
+// in place in a struct in memory. push and pop narrow their indexes with
+// `return ... when`, so each access is proven; pop gives its value through
+// named results, with a bare `return when` for an empty stack.
+
+func Stack(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: [n]T)
+
+func push(comptime n: u32, comptime T: type, s: *mut Stack(n, T), x: T) -> bool {
+  let i = s.len
+  return false when i >= n
+  s.items[i] = x
+  s.len = i + 1
+  return true
+}
+
+func pop(comptime n: u32, comptime T: type, s: *mut Stack(n, T)) -> (ok: bool, v: T) {
+  let i = s.len
+  return when i == 0
+  let j = i - 1
+  return when j >= n
+  v = s.items[j]
+  s.len = j
+  ok = true
+}
+
+data st: Stack(16, i64) = mut (0, [0; 16])
+
+// Pops two, pushes the result of op on them
+func apply(op: u8) -> bool {
+  let (ok:, v: b) = st.pop()
+  let (ok: ok2, v: a) = st.pop()
+  return false when !ok || !ok2
+  let r: i64 = match op {
+    '+' => a + b
+    '-' => a - b
+    _ => a * b
+  }
+  return st.push(r)
+}
+
+func eval(text: []u8) -> (ok: bool, value: i64) {
+  st.len = 0
+  let num: i64 = 0
+  let in_num = false
+  for c in text {
+    if c >= '0' && c <= '9' {
+      num = num * 10 + (c - '0')
+      in_num = true
+      continue
+    }
+    if in_num {
+      return when !st.push(num)
+      num = 0
+      in_num = false
+    }
+    match c {
+      '+', '-', '*' => {
+        return when !apply(c)
+      }
+      _ => {}
+    }
+  }
+  if in_num {
+    return when !st.push(num)
+  }
+  let (ok: got, v: top) = st.pop()
+  return when !got || st.len != 0
+  set (ok, value) = (true, top)
+}
+
+test "the stack lies in place" {
+  assert sizeof(Stack(16, i64)) == 132
+  assert sizeof(Stack(3, u8)) == 7
+}
+
+test "expressions in reverse Polish notation" {
+  let (ok:, value:) = eval("3 4 + 2 *")
+  assert ok && value == 14
+  assert eval("5 1 2 + 4 * + 3 -").value == 14
+  assert eval("2 3 4 * -").value == -10
+  assert eval("1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 + + + + + + + + + + + + + + +").value == 16
+}
+
+test "and the ones that fail" {
+  assert !eval("1 +").ok
+  assert !eval("1 2").ok
+  assert !eval("").ok
+  assert !eval("1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1").ok
+}

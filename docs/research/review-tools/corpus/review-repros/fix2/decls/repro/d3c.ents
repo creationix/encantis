@@ -1,0 +1,23 @@
+data xs = [7:u32, 8, 9]
+
+export func f(i: u32) -> u32 {
+  let q: u32 = 5
+  if let q = xs[i] {
+    assert q == 8
+  }
+  return q
+}
+
+export func g(i: u32) -> u32 {
+  if let v = xs[i] {
+    assert v == 8
+  }
+  if let v = xs[i + 0] {
+    assert v == 8
+  }
+  return 0
+}
+
+test "shadow" {
+  assert f(1) == 5
+}

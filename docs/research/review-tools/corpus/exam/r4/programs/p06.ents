@@ -1,0 +1,81 @@
+// A priority queue of fixed capacity: the capacity is a comptime value in
+// the type, the order a comptime function, and the slots a comparison or a
+// range proves are read and written with no check.
+// Expected: checks; every test passes.
+
+func Pq(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: *mut [n]T)
+
+// Adds x; false, with nothing changed, when it is full.
+func push(comptime n: u32, comptime T: type, h: *mut Pq(n, T), x: T, comptime before: (T, T) -> bool) -> bool {
+  let at = h.len
+  return false when at >= n                    // at is a u32#n from here on
+  h.len = at + 1
+  let hole: u32 = at
+  loop {
+    break when hole == 0
+    let up = (hole - 1) / 2
+    break when up >= n
+    let above = h.items[up]                    // up is a u32#n here: no check
+    break when !before(x, above)
+    if let slot = &h.items[hole] { slot.* = above }
+    hole = up
+  }
+  if let slot = &h.items[hole] { slot.* = x }
+  return true
+}
+
+// Takes the first element off; traps when there is none.
+func pop(comptime n: u32, comptime T: type, h: *mut Pq(n, T), comptime before: (T, T) -> bool) -> T {
+  let count = h.len
+  assert count > 0
+  let end = (count - 1) as u32#n               // the assert says it is below n
+  let first = h.items[0]
+  let x = h.items[end]
+  h.len = end
+  let hole: u32 = 0
+  loop {
+    let l = hole * 2 + 1
+    break when l >= end
+    let r = l + 1
+    let c = if r < end && before(h.items[r] ?? x, h.items[l] ?? x) { r } else { l }
+    let y = h.items[c] ?? x
+    break when !before(y, x)
+    if let slot = &h.items[hole] { slot.* = y }
+    hole = c
+  }
+  if let slot = &h.items[hole] { slot.* = x }
+  return first
+}
+
+func lt(a: u32, b: u32) -> bool => a < b
+func gt(a: u32, b: u32) -> bool => a > b
+
+data cells = mut [0:u32; 8]
+data small: Pq(8, u32) = mut (0, cells)
+data more = mut [0:u32; 3]
+data big: Pq(3, u32) = mut (0, more)
+
+test "least first, eight at most" {
+  for x in &[5:u32, 3, 8, 1, 9, 2, 7, 4] {
+    assert small.push(x, lt)
+  }
+  assert !small.push(6, lt)
+  assert small.len == 8
+  let order: u32 = 0
+  for i in 8 {
+    order = order * 10 + small.pop(lt)
+  }
+  assert order == 12345789
+  assert small.len == 0
+}
+
+test "greatest first, in a queue of three" {
+  assert big.push(4, gt) && big.push(10, gt) && big.push(7, gt)
+  assert !big.push(1, gt)
+  assert big.pop(gt) == 10
+  assert big.pop(gt) == 7
+  assert big.push(12, gt)
+  assert big.pop(gt) == 12
+  assert big.pop(gt) == 4
+  assert big.len == 0
+}

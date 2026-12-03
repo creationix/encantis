@@ -1,0 +1,4 @@
+func g(x: u32) -> u32 => match x {
+  n if n > 1 => 1
+  _ => 0
+}

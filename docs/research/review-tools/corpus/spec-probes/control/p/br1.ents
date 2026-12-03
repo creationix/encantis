@@ -1,0 +1,4 @@
+export func f(c: bool) -> u32 {
+  break when c
+  return 1
+}

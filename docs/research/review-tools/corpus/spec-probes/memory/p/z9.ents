@@ -1,0 +1,2 @@
+data g = "ab"
+func f(p: *[sizeof data]u8) -> u8 => p[0]

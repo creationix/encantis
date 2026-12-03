@@ -1,0 +1,13 @@
+type Pt = (x: u8, y: u32)
+data p: Pt = (y: 1, x: 2)
+data q: Pt = (3, 4)
+func r() -> *Pt => &(y: 5, x: 6)
+test "data tuple" {
+  assert p.x == 2
+  assert p.y == 1
+  assert q.y == 4
+  assert sizeof(Pt) == 5
+}
+test "address of a literal" {
+  assert r().x == 6
+}

@@ -1,0 +1,35 @@
+// p12: a comptime function argument must have exactly the declared type, and
+// a call in a generic body is answered by the module's functions (or the
+// site's plain ones), not by a function a test declares.
+// Expected errors, module errors first, then the instance's:
+//   'plain' is (u32) -> u32, but 'apply' needs f: (u32#8) -> u32       (a)
+//   'show' is (u32) -> u32, but 'each' needs visit: (u32) -> ()         (b)
+//   'inc8' is (u8) -> u8, but 'table' needs f: (u32) -> u32             (c)
+//   no function 'hash' accepts (Pt), in bucket(K = Pt)                  (the test — guess)
+
+type Pt = (x: i32, y: i32)
+
+func apply(comptime f: (u32#8) -> u32, x: u32#8) -> u32 => f(x)
+func plain(x: u32) -> u32 => x + 1
+
+func each(comptime T: type, xs: []T, comptime visit: (T) -> ()) {
+  for x in xs { visit(x) }
+}
+func show(x: u32) -> u32 => x
+
+func table(comptime T: type, x: T, comptime f: (T) -> T) -> T => f(x)
+func inc8(x: u8) -> u8 => x + 1
+
+func bucket(comptime K: type, k: K, n: u32) -> u32 => k.hash() % n
+func hash(x: u32) -> u32 => x
+
+data nums = [1:u32, 2]
+
+func a(k: u32) -> u32 => apply(plain, k & 7)
+func b() { nums.each(show) }
+func c(x: u32) -> u32 => table(x, inc8)
+
+test "a test's own function answers no requirement" {
+  func hash(p: Pt) -> u32 => (p.x + p.y) as u32
+  assert bucket(Pt(1, 2), 4) == 3
+}

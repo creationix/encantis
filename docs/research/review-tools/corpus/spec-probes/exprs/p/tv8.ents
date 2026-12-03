@@ -1,0 +1,4 @@
+export func f(x: u8) -> u32 {
+  let a = [x, 2, 3, 4]
+  return a.u32[0]
+}

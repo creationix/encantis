@@ -1,0 +1,2 @@
+enum Color { Red, Green, RGB(r: u8, g: u8, b: u8) }
+export func f() -> u32 => 1

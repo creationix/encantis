@@ -1,0 +1,7 @@
+type Pt = (q: i32, r: i32)
+
+export func f() -> i32 {
+  let p = Pt(1, 2)
+  let s = p(3, 4)
+  return s.q
+}

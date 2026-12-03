@@ -1,0 +1,8 @@
+func f(x: u32) -> u64 {
+  let y = x:u64
+  return y
+}
+func g(x: u64) -> u32 => x:u32
+func h(x: u32) -> u64 => (x + 1):u64 * 2
+test "t" { assert f(3) == 3
+ assert h(0xFFFFFFFF) == 0 }

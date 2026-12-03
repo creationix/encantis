@@ -1,0 +1,48 @@
+// p09: when two calls share an instance, seen through a cell that each
+// instance lays out for itself (a & literal in a generic body is one cell for
+// each instance). Aliases, a struct and its name, host types by name, and
+// value arguments computed to the same number share; a struct with its
+// fields in another order does not.
+// Expected: checks; the test passes.
+
+type Pt = (q: i32, r: i32)
+type Meters = u32
+type Canvas = host
+type Screen = Canvas
+
+func tick(comptime T: type) -> u32 {
+  let c = &0:u32
+  c.* += 1
+  return c.*
+}
+
+func tock(comptime n: u8) -> u32 {
+  let c = &0:u32
+  c.* += 1
+  return c.*
+}
+
+func run(comptime f: (u32) -> u32) -> u32 {
+  let c = &0:u32
+  c.* += f(1)
+  return c.*
+}
+
+func inc(x: u32) -> u32 => x + 1
+
+test "equal comptime arguments share one instance" {
+  assert tick(u32) == 1
+  assert tick(Meters) == 2              // an alias is the type it names
+  assert tick(u64) == 1
+  assert tick(Pt) == 1
+  assert tick((q: i32, r: i32)) == 2    // the struct Pt names
+  assert tick((r: i32, q: i32)) == 1    // other order, other type
+  assert tick(Canvas) == 1
+  assert tick(Screen) == 2              // a host type by its one name
+  assert tock(255) == 1
+  assert tock(~0) == 2                  // ~0 as a u8 is 255
+  assert tock(200 + 55) == 3
+  assert tock(0xFF:u8) == 4
+  assert run(inc) == 2
+  assert run(inc) == 4
+}

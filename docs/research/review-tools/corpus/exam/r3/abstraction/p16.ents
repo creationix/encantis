@@ -1,0 +1,32 @@
+// p16: a program over p16-lib. The library's generic finds this module's hash
+// for a type of this module, and its own hash for u32 although this module
+// also has one; an import whose written signature differs from the export's
+// is called by the export's; a generic is renamed on import; a global of
+// another module is that global.
+// Expected: checks (as a program, with p16-lib); the test passes.
+
+import "./p16-lib" (
+  "Bag" func Bag(comptime T: type) -> type
+  "bucket" func bucket(comptime K: type, k: K, n: u32) -> u32
+  "put" func add(comptime T: type, b: *mut Bag(T), x: T) -> bool
+  "tally" func tally(x: u32) -> u64
+  "uses" global uses: u32
+)
+
+type Cell = (x: i32, y: i32)
+
+func hash(c: Cell) -> u32 => (c.x * 10 + c.y) as u32
+func hash(k: u32) -> u32 => 1000          // never called by bucket: the library's comes first
+
+data nums = mut [0:u32; 4]
+data bag: Bag(u32) = mut (nums, 0)
+
+test "a generic finds the site's function, and its own module's first" {
+  assert bucket(Cell(2, 3), 100) == 23     // this module's hash(c: Cell)
+  assert bucket(5:u32, 7) == 1             // the library's hash(k: u32): 15 % 7
+  assert uses == 2
+  assert tally() == 2                       // the export's signature: no argument, a u32
+  assert bag.add(9)
+  assert bag.add(8)
+  assert bag.n == 2 && nums[1] == 8
+}

@@ -1,0 +1,14 @@
+type P = (x: i32, y: i32)
+func a(s: []u8) -> i32 => match s { "ab" => 1 _ => 0 }
+func b(p: P) -> i32 => match p { 0 => 1 _ => 0 }
+func c(p: *u8) -> i32 => match p { 0 => 1 _ => 0 }
+func d(p: ?*u8) -> i32 => match p { 0 => 1 _ => 0 }
+func e(n: u8) -> i32 => match n { 300 => 1 _ => 0 }
+func f(n: i32) -> i32 => match n { 1.5 => 1 _ => 0 }
+func g(n: u32) -> i32 => match n { -1 => 1 _ => 0 }
+func h(n: u32) -> i32 => match n { true => 1 _ => 0 }
+func k(n: f32) -> i32 => match n { 1 => 1 _ => 0 }
+func l(n: i128) -> i32 => match n { 1 => 1 _ => 0 }
+func m(s: []u8) -> i32 => match s { _ => 0 }
+func n(c: u8) -> i32 => match c { 'é' => 1 _ => 0 }
+func o(c: u8) -> i32 => match c { 'ā' => 1 _ => 0 }

@@ -1,0 +1,42 @@
+// REFUSED. A small statistics module over data arrays, with a fold that takes
+// its step as a comptime function, and five mistakes, two of which are
+// guesses about rules the reference implies without stating.
+// Probes: a name several functions share given for a comptime function
+// parameter; a call of overloads with literals alone; whether the index of
+// `for i, x` over a *[N]T is ranged (it is said to be a u32); an untyped let
+// of an if whose branches are strings of two lengths; a builtin given for a
+// comptime function parameter.
+
+data samples = [4:u32, 8, 15, 16, 23, 42]
+data weights = [1:u32, 1, 2, 2, 3, 3]
+
+func add(acc: u32, x: u32) -> u32 => acc + x
+func add(acc: u64, x: u64) -> u64 => acc + x
+func plus(acc: u32, x: u32) -> u32 => acc + x
+
+func fold(comptime T: type, xs: []T, comptime step: (T, T) -> T) -> (acc: T) {
+  for x in xs {
+    acc = step(acc, x)
+  }
+}
+
+export func ok-total() -> u32 => fold(samples, plus)
+
+export func total() -> u32 => fold(samples, add)
+
+export func seed() -> u32 => add(0, 0)
+
+export func weighted() -> u32 {
+  let t: u32 = 0
+  for i, x in samples {
+    t += x * weights[i]
+  }
+  return t
+}
+
+export func label(big: bool) -> u32 {
+  let s = if big { "large" } else { "small!" }
+  return s.len
+}
+
+export func biggest() -> u32 => fold(samples, max)

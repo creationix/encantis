@@ -1,0 +1,4 @@
+export func f(x: u32) -> u32 {
+  return x
+  x += 1
+}

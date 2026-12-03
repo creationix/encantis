@@ -1,0 +1,6 @@
+import "./lib" "x y" func(a: f32)
+import "./lib" ("x y" func(a: f32))
+test "t" {
+  import "./lib" "x y" func(a: i32)
+  assert true
+}

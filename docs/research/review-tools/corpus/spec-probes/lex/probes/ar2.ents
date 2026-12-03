@@ -1,0 +1,15 @@
+func sum(xs: []i32) -> i32 {
+  let s = 0
+  for x in xs { s += x }
+  return s
+}
+export func f() -> i32 => sum([1, 2, 3])
+export func g() -> i32 {
+  let a: []i32 = [4, 5]
+  let v = [1, 2, 3]
+  return sum(a) + v[0] + v[2] + v.len
+}
+test "t" {
+  assert f() == 6
+  assert g() == 16
+}

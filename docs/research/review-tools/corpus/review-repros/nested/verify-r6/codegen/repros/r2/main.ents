@@ -1,0 +1,11 @@
+import "./x" "one" func one() -> u32
+import "./a" "pa" func pa() -> u32
+import "./c" "pc" func pc() -> u32
+export func addr_a() -> u32 => pa()
+export func addr_c() -> u32 => pc()
+test "the program's cells keep their addresses" {
+  // Without tests: addr_a() is 8 and addr_c() is 12
+  assert one() == 1
+  assert addr_a() == 8
+  assert addr_c() == 12
+}

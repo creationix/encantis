@@ -1,0 +1,2 @@
+type Count = u32
+export func f(x: u64) -> Count => Count(x)

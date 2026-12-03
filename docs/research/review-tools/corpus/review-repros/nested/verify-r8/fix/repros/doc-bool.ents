@@ -1,0 +1,6 @@
+func f(x: bool) -> bool => x
+export func m() -> bool => f(true)
+test "a" {
+  assert f(true)
+  func f(x: i32) -> i32 => 0
+}

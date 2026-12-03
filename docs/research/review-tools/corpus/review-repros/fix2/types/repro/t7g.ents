@@ -1,0 +1,15 @@
+data room = mut [0:u8; 64]
+export func a1() -> u32 {
+  let xs: [][]u8 = [(room as [*]u8)]
+  return xs.len
+}
+export func a3() -> u32 {
+  let xs: *[2][]u8 = [(room as [*]u8), room]
+  return xs.len
+}
+global gs: [][]u8 = [(room as [*]u8)]
+data ds: [][]u8 = [(room as [*]u8)]
+export func a4() -> u32 {
+  let xs: [][]mut u8 = [((room as [*]mut u8))]
+  return xs.len
+}

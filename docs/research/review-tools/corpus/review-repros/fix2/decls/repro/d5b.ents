@@ -1,0 +1,10 @@
+func f(a: i32, b: i32) -> i32 => a - b
+func h(k: u32) -> u32 => k
+func h(k: u64) -> u32 => 1
+
+export func g() -> i32 => f(b: 1, a: 2)
+export func g2(b: i32) -> i32 => f(b:, 3)
+export func g3(x: u32) -> u32 => h(k: x)
+export func g4(x: i32) -> i32 => x.f(b: 2)
+export func g5(x: i32, y: i32) -> i32 => min(a: x, b: y)
+export func g6(x: f64) -> f64 => sqrt(v: x)

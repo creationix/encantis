@@ -1,0 +1,2 @@
+import "env" ("tick" func() -> u32 "tick" func(x: u32) -> u32)
+export func lt() -> u32 => tick() + tick(1)

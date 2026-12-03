@@ -1,0 +1,2 @@
+import "./lib.ents" ("later" func later(x: u32) -> u32)
+test "main t" { assert later(2) == 6 }

@@ -1,0 +1,9 @@
+data h = x"de /* c */ ad"
+data g = x"dead"
+export func f() -> u32 => h.len
+test "c" {
+  assert g.len == 2
+  assert h.len == 2
+  assert h[0] == 0xde
+  assert h[1] == 0xad
+}

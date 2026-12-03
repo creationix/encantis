@@ -1,0 +1,7 @@
+
+data table = [1:u64, 2, 3, 4]      // table: *[4]u64 (const)
+data key = x"9d61b19deffd5a60"      // key: *[8]u8 (const)
+data buf = mut [0:u8; 1024]         // buf: *mut [1024]u8 (mutable)
+data count = 5:i32                  // count: *i32 (const, embedded as 4 bytes)
+data tally = mut 5:i32              // tally: *mut i32 (mutable)
+data origin = (0.0, 0.0)           // origin: *(f64, f64) (const)

@@ -1,0 +1,6 @@
+func h(comptime n: u32, x: u32) -> u32#n => x % n
+func m(comptime n: u32, x: u32) -> u32#n => x & (n - 1)
+func z(comptime n: u32) -> u32 => sizeof([n]u64)
+func w(comptime n: u32) -> *[n]u8 => [0:u8; n]
+export func c(x: u32) -> u32 => h(10, x) + m(6, x) + z(3) + w(5).len
+test "t" { assert c(13) == 3 + 5 + 24 + 5 }

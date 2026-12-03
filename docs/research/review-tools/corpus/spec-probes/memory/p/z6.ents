@@ -1,0 +1,7 @@
+data greeting = "Hello"
+global heap: u32 = sizeof data
+func end() -> u32 => sizeof data
+test "sizeof data" {
+  assert end() == 13
+  assert heap == 13
+}

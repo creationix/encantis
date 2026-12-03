@@ -1,0 +1,46 @@
+// What ranges refuse, and where narrowing may reach.
+// Expected: refused. Errors (b and c may come first, as types are resolved first):
+//   a  cannot assign u32#5 to u32#4 (the result of '+=')       (let j = i keeps i's range)
+//   b  range bound must be at least 1: u32#0 has no values
+//   c  range bound 300 is too large for u8, which has 256 values
+//   d  runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)   (the known bug)
+//   e  runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)   (signed: no range)
+//   f  cannot assign int(4) to u32#4
+//   k  runtime index on *[12]u8 requires 'if let' or '??' (no optional type for u8)    (x is assigned)
+// Accepted (guesses): g (<= narrows), h (the constant on the left narrows), m (a u8 is a u8#256)
+
+data squares = [0:u32, 1, 4, 9, 16, 25, 36, 49]
+data buf = mut [0:u8; 12]
+
+type Slot = u32#8
+
+func a() -> u32 {
+  let t: u32 = 0
+  for i in 4 {
+    let j = i
+    j += 1
+    t += j
+  }
+  return t
+}
+func b(x: u32#0) -> u32 => x
+func c(x: u8#300) -> u32 => x
+func d(i: Slot) -> u32 => squares[i]
+func e(x: i8) -> u32 => squares[x]
+func f() -> u32#4 => 4
+func g(x: u32) -> u8 {
+  if x <= 11 { return buf[x] }
+  return 0
+}
+func h(x: u32) -> u8 {
+  if 12 > x { return buf[x] }
+  return 0
+}
+func k(x: u32) -> u8 {
+  if x < 12 {
+    x = 3
+    return buf[x]
+  }
+  return 0
+}
+func m(x: u8) -> u8#256 => x

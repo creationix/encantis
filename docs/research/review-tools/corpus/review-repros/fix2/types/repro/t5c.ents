@@ -1,0 +1,33 @@
+type MS = []mut u16
+type PA = *mut [3]u32
+type P = *mut u32
+type O = ?*u32
+type M = [*]mut u8
+data cells = mut [0:u32; 8]
+data shorts = mut [1:u16, 2, 3, 4]
+func writes(s: MS, pa: PA, p: P, m: M) -> u32 {
+  if let v = s[1] { s[1] = v * 2 }
+  pa[2] = 9
+  p.* += 1
+  m[0] = 7
+  let total: u32 = 0
+  for x in s { total += x }
+  for y in pa { total += y }
+  return total + pa.wid + s.len
+}
+func range(pa: PA) -> u32 {
+  let part = pa[0..2]
+  return part.len
+}
+func chain(o: O, q: O) -> u32 => if let a = o { a.* } else { if let b = q { b.* } else { 0 } }
+test "writes, loops, puns and ranges through names" {
+  let s: MS = shorts
+  let pa = cells as PA
+  pa[0] = 1
+  pa[1] = 2
+  let p = cells as P
+  assert writes(s, pa, p, (cells as u32 + 16) as M) == 1 + 4 + 3 + 4 + 2 + 2 + 9 + 4 + 4
+  assert cells[0] == 2
+  assert range(pa) == 2
+  assert chain(0 as O, p) == 2
+}

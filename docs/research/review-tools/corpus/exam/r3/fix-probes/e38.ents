@@ -1,0 +1,8 @@
+func tick(comptime T: type) -> u32 => 1
+func tk2(comptime T: type) -> u32 => sizeof(T)
+func id(comptime T: type, x: T) -> T => x
+func inc(x: u32) -> u32 => x + 1
+func a() -> u32 => tick((a: u32) -> u32)
+func b() -> u32 => tick(u32 -> u32)
+func c() -> u32 => tk2(u32 -> u32)
+func d() -> u32 => id((u32) -> u32, inc)(3)

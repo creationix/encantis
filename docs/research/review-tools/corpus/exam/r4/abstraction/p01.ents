@@ -1,0 +1,52 @@
+// p01: named and multiple results.
+// Expect: checks; every assert in the test passes.
+
+type Pt = (x: i32, y: i32)
+type Box = (lo: Pt, hi: Pt)
+
+// A tuple literal with names fills the results by name.
+func split(n: u32) -> (hi: u32, lo: u32) => (lo: n & 0xff, hi: n >> 8)
+
+// A value that ends the body fills the results in order, whatever its fields
+// are called: split's hi goes to lo, its lo to hi.
+func swapped(n: u32) -> (lo: u32, hi: u32) {
+  split(n)
+}
+
+// A result named like a parameter is that parameter; a trailing value replaces it.
+func grow(acc: u32, v: u32) -> (acc: u32) {
+  acc += v
+  acc * 2
+}
+
+// A match with an arm that ends in a statement is a statement: its 5 is dropped.
+func either(k: u32) -> (n: u32) {
+  n = 1
+  match k {
+    0 => 5
+    _ => { n = 3 }
+  }
+}
+
+// A tuple literal without names fills by position.
+func bounds(a: Pt, b: Pt) -> (lo: Pt, hi: Pt) => (Pt(min(a.x, b.x), min(a.y, b.y)), Pt(max(a.x, b.x), max(a.y, b.y)))
+
+func width(b: Box) -> i32 => b.hi.x - b.lo.x
+
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
+
+test "named results" {
+  let (hi:, lo:) = split(0x1234)
+  assert hi == 0x12 && lo == 0x34
+  assert swapped(0x1234).lo == 0x12
+  assert swapped(0x1234).hi == 0x34
+  assert grow(1, 2) == 6
+  assert either(0) == 1
+  assert either(7) == 3
+  assert width(bounds(Pt(5, 1), Pt(2, 9))) == 3     // the call is passed whole for a Box
+  let d = divmod(17, 5)
+  assert d.q == 3 && d.r == 2
+  assert divmod(7, 2).r == 1
+  let q, r = divmod(9, 4)
+  assert q * 10 + r == 21
+}

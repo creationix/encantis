@@ -1,0 +1,78 @@
+// p05: assignment forms — compound assignment evaluates its target once,
+// set by position, by name, nested and from a call with fewer parts, a
+// value rebuilt from itself, widening and wrapping in compound assignment.
+// Expected: checks, and every assert holds.
+
+type Point = (x: i32, y: i32)
+
+data cells = mut [0:u32; 4]
+data spot: Point = mut (1, 2)
+global calls: u32 = 0
+
+func next() -> u32#4 {
+  calls += 1
+  return calls & 3
+}
+
+func bump() {
+  cells[next()] += 1
+  cells[next()] += 10
+}
+
+func pair() -> (u32, u32) => (7, 8)
+func triple() -> (u32, u32, u32) => (1, 2, 3)
+
+func shift(p: Point) -> Point {
+  p = Point(p.y, p.x)
+  p.x += 100
+  return p
+}
+
+test "compound assignment evaluates its target once" {
+  bump()
+  assert calls == 2
+  assert cells[1] == 1
+  assert cells[2] == 10
+  assert cells[3] == 0
+}
+
+test "set takes values apart into variables that exist" {
+  let a: u32 = 1
+  let b: u32 = 2
+  set a, b = (b, a)
+  assert a == 2 && b == 1
+  let q: u32 = 0
+  set (q) = pair()                       // parentheses around one name: the first element
+  assert q == 7
+  let r: u32 = 0
+  let s: u32 = 0
+  set (r, s) = triple()                  // fewer parts than the call has results
+  assert r == 1 && s == 2
+  let x: i32 = 0
+  let y: i32 = 0
+  set (x:, y:) = Point(5, 6)
+  assert x == 5 && y == 6
+  let t: i32 = 0
+  set (y: t) = Point(7, 8)
+  assert t == 8
+  let wide: i64 = 0
+  let low: u8 = 0
+  set (low, (t, wide)) = (1, (2, 5000000000))
+  assert low == 1 && t == 2 && wide == 5000000000
+  set x = 9
+  assert x == 9
+}
+
+test "an assignment reads the whole value first" {
+  let p = shift(Point(3, 4))
+  assert p.x == 104 && p.y == 3
+  spot.* = Point(spot.y, spot.x)
+  spot.x += 10
+  assert spot.x == 12 && spot.y == 1
+  let small: u8 = 200
+  let total: u32 = 100
+  total += small                         // small widens to u32
+  small += 100                           // a u8 addition: wraps
+  assert total == 300
+  assert small == 44
+}

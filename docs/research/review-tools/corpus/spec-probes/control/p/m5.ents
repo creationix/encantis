@@ -1,0 +1,18 @@
+func a(x: i8) -> u32 => match x { -1 => 1, 127 => 2, -128 => 3, _ => 0 }
+func b(x: u64) -> u32 => match x { 18446744073709551615 => 1, _ => 0 }
+func c(x: i16) -> u32 => match x { -300 => 1, _ => 0 }
+func d(x: u32) -> u32 => match x { 4294967295 => 1, 0xFFFFFFFE => 2, _ => 0 }
+func e(x: f32) -> u32 => match x { 0.1 => 1, _ => 0 }
+func g(x: i8, y: i8) -> u32 => match x + y { -2 => 1, _ => 0 }
+test "t" {
+  assert a(-1) == 1
+  assert a(127) == 2
+  assert a(-128) == 3
+  assert b(18446744073709551615) == 1
+  assert c(-300) == 1
+  assert d(4294967295) == 1
+  assert d(4294967294) == 2
+  assert e(0.1) == 1
+  assert g(-1, -1) == 1
+  assert g(-128, -128) == 0
+}

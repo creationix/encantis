@@ -1,0 +1,26 @@
+// p14: comptime function parameters that are refused.
+// Expected errors, in this order:
+//   comptime parameter 'visit' is ...: a comptime parameter is a type (comptime T: type), an integer (comptime n: u32) or a function (comptime f: (T) -> T)
+//        ([]u8 -> () is a slice of functions, [](u8 -> ()), not a function type)
+//   'widen' is (u64) -> u32, but 'twice' needs f: (u32) -> u32                          (a)
+//   argument 2 of 'twice' must be the name of a function: f is a comptime function parameter   (b: a builtin)
+//   argument 2 of 'twice' must be the name of a function: f is a comptime function parameter   (c: a generic)
+//   argument 1 of 'twice' must be a function declared at module level: 'helper' is declared inside a test
+//   no field 'y' on type (u32, u32), in second(f = pair)                                 (instance from d)
+
+func twice(comptime T: type, comptime f: (T) -> T, x: T) -> T => f(f(x))
+func inc(x: u32) -> u32 => x + 1
+func widen(x: u64) -> u32 => x as u32
+func each(comptime visit: []u8 -> (), xs: []u8) {}
+func pair(n: u32) -> (u32, u32) => (n, n + 1)
+func second(comptime f: (u32) -> (x: u32, y: u32), n: u32) -> u32 => f(n).y
+
+func a(x: u32) -> u32 => twice(u32, widen, x)
+func b(x: f64) -> f64 => twice(f64, sqrt, x)
+func c(x: u32) -> u32 => twice(u32, twice, x)
+func d(x: u32) -> u32 => second(pair, x)
+
+test "a function a test declares" {
+  func helper(x: u32) -> u32 => x
+  assert twice(helper, 1:u32) == 1
+}

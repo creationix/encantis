@@ -1,0 +1,13 @@
+type Node = (next: ?*Node, v: u32)
+data n3: *[1]Node = [(next: 0 as ?*Node, v: 3)]
+global head: ?*Node = 0 as ?*Node
+func id(comptime T: type, x: T) -> T => x
+export func f(h: *Node) -> u32 {
+  head = h
+  let q = id(h.next)
+  let r = id(h)
+  let size = sizeof(Node)
+  let s: []Node = n3
+  if let a = q { return a.v + r.v + size + s.len }
+  return match h.v { 0 => 1, _ => 2 }
+}

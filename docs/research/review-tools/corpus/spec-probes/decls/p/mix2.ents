@@ -1,0 +1,10 @@
+func k() -> (a: u32, u32) => (3, 4)
+func m() -> (a: u32, u32) {
+  return (5, 6)
+}
+test "t" {
+  let p, q = k()
+  assert q == 4
+  let r, s = m()
+  assert s == 6
+}

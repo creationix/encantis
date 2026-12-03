@@ -1,0 +1,9 @@
+test "t" {
+  def n = 99
+  assert true
+}
+func f(comptime n: u32) -> u32 => n
+export func a() -> u32 => f(4)
+test "u" {
+  assert a() == 4
+}

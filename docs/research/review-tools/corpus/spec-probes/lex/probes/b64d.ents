@@ -1,0 +1,3 @@
+data d = b"QQ"
+export func f() -> u32 => d.len
+test "t" { assert f() == 1 }

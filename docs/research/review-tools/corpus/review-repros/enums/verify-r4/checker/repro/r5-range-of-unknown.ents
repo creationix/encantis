@@ -1,0 +1,7 @@
+func takes(x: []u8) -> u32 => x.len
+export func f(t: *[4]Nope, r: *mut [4]u8, p: *Nope, q: *u8) -> u32 {
+  r[0..2] = t[0..2]
+  let a: []u8 = t[0..2]
+  let x = [(p, 1), (q, 2)]
+  return takes(t[1..3])
+}

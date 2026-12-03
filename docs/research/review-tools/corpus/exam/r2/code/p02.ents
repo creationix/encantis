@@ -1,0 +1,74 @@
+// Integer wrapping, division and shifts at the edges of their types.
+
+func div8(a: i8, b: i8) -> i8 => a / b
+func rem32(a: i32, b: i32) -> i32 => a % b
+func div64(a: i64, b: i64) -> i64 => a / b
+func mul16(a: i16, b: i16) -> i16 => a * b
+func neg8(a: i8) -> i8 => -a
+func negu(a: u32) -> u32 => -a
+
+func triple(b: u8) -> u16 {
+  let z: u16 = b * 3            // a u8 product, widened after
+  return z
+}
+
+func triple-wide(b: u8) -> u16 {
+  let z: u16 = b
+  z *= 3                        // a u16 product
+  return z
+}
+
+func bump(b: u8) -> u8 {
+  b += 10
+  return b
+}
+
+func shl8(b: u8, n: u32) -> u8 {
+  b <<= n                       // shifted as a u32, the low 8 bits kept
+  return b
+}
+
+func sar8(x: i8, n: u32) -> i32 => x >> n
+
+func shift-u8(n: u8) -> u32 {
+  let x: u32 = 1 << n           // the 1 takes the count's type: a u8 shift
+  return x
+}
+
+func far() -> u64 {
+  let m: u64 = 1 << 40          // two constants shift exactly
+  return m
+}
+
+func rot8(b: u8) -> u8 => b <<< 1
+
+func all-ones() -> i8 {
+  let m: i8 = ~0
+  return m
+}
+
+global wrapped: u32 = 200:u8 + 100:u8
+
+test "wrapping, division and shifts" {
+  assert div8(-128, -1) == -128
+  assert rem32(-7, 2) == -1
+  assert rem32(7, -2) == 1
+  assert rem32(-2147483648, -1) == 0
+  assert div64(-9, 4) == -2
+  assert mul16(300, 300) == 24464
+  assert mul16(200, 200) == -25536
+  assert neg8(-128) == -128
+  assert negu(1) == 0xFFFFFFFF
+  assert triple(100) == 44
+  assert triple-wide(100) == 300
+  assert bump(250) == 4
+  assert shl8(0x81, 1) == 2
+  assert shl8(0x81, 33) == 2
+  assert sar8(-128, 4) == -8
+  assert shift-u8(7) == 128
+  assert shift-u8(8) == 0
+  assert far() == 1099511627776
+  assert rot8(0x81) == 0x03
+  assert all-ones() == -1
+  assert wrapped == 44
+}

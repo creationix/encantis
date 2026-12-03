@@ -1,0 +1,4 @@
+type S = (b: u8, a: [1073741824]u8)
+func f(p: *mut S, q: *S) {
+  p.a = q.a
+}

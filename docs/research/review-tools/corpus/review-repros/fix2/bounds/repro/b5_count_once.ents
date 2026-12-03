@@ -1,0 +1,43 @@
+// B5: the count of for i in expr is evaluated once, before the loop
+export memory 1
+global calls: i32 = 0
+global limit: u32 = 3
+func next() -> u32 {
+  calls += 1
+  return 4
+}
+export func call() -> i32 {
+  calls = 0
+  let t = 0
+  for i in next() { t += 1 }
+  return calls * 100 + t
+}
+export func local(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n {
+    n = 0
+    t += 1
+  }
+  return t
+}
+export func shadow(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n {
+    t += 1
+    for n in 1 { t += 0 }
+  }
+  return t
+}
+export func glob() -> u32 {
+  limit = 3
+  let t: u32 = 0
+  for i in limit {
+    limit = 1
+    t += 1
+  }
+  return t
+}
+//> call() = 104
+//> local(5) = 5
+//> shadow(4) = 4
+//> glob() = 3

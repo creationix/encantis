@@ -1,0 +1,2 @@
+export func g() -> i32 => log2(3)
+import "env" "log2" func log2(x: i32) -> i32

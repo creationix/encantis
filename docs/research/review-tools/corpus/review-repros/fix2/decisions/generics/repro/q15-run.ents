@@ -1,0 +1,12 @@
+type Pt = (q: i32, r: i32)
+func size(comptime T: type) -> u32 => sizeof(T)
+func pick(comptime T: type, first: bool, a: T, b: T) -> T => if first { a } else { b }
+func id(comptime T: type, v: T) -> T => v
+export func f() -> u32 => size((v: f64)) + size((at: Pt)) + size((at: Pt, n: u8)) + size((n: u8, at: Pt)) + size((p: ?*Pt))
+export func g(c: bool, s: []u8, p: Pt) -> i32 => pick((name: []u8, at: Pt), c, (name: s, at: p), (name: "b", at: p)).at.r
+export func h(p: Pt) -> i32 => id((at: Pt), (at: p)).at.q
+test "struct types in place" {
+  assert f() == 8 + 8 + 9 + 9 + 4
+  assert g(true, "a", (q: 1, r: 2)) == 2
+  assert h((q: 5, r: 6)) == 5
+}

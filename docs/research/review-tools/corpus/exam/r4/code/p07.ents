@@ -1,0 +1,60 @@
+// p07: indexes the compiler cannot prove.
+// Expected errors, in this order:
+//   a: writing to an element needs an index known to be in range   (i is assigned in the region the break covers)
+//   b: runtime index on *[8]u8 requires 'if let' or '??' (no optional type for u8)   (a while condition narrows nothing)
+//   c: runtime index on *[8]u8 requires 'if let' or '??'           (3 == x narrows nothing: known bug)
+//   d: index type u32#100 may exceed *[8]u8 bounds
+//   e: an index must be an integer of at most 32 bits, not i64
+//   f: runtime index on *[8]u8 requires 'if let' or '??'           (x is assigned in the branch)
+//   g: runtime index on *[8]u8 requires 'if let' or '??'           (x - 1 has no range)
+// (The array may be printed as *mut [8]u8.)
+
+data eight = mut [0:u8; 8]
+
+func a() {
+  let i: u32 = 0
+  loop {
+    break when i >= 8
+    eight[i] = 1
+    i += 1
+  }
+}
+
+func b() -> u32 {
+  let i: u32 = 0
+  let t: u32 = 0
+  while i < 8 {
+    t += eight[i]
+    i += 1
+  }
+  return t
+}
+
+func c(x: u32) -> u8 {
+  if 3 == x {
+    return eight[x]
+  }
+  return 0
+}
+
+func d(x: u32, y: u32) -> u8 {
+  if x < 8 && y < 100 {
+    return eight[y]
+  }
+  return 0
+}
+
+func e(n: i64) -> u8 => eight[n] ?? 0
+
+func f(x: u32) -> u8 {
+  if x < 8 {
+    x = x + 0
+    return eight[x]
+  }
+  return 0
+}
+
+func g(x: u32) -> u8 {
+  return 0 when x >= 8
+  return eight[x - 1]
+}

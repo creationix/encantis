@@ -1,0 +1,2 @@
+export func g(x: u32) -> u32 => x * 3
+export func h(x: u32) -> u32 => x * 5

@@ -1,0 +1,1 @@
+func a(x: u32) -> u16 => x as u8 as u16

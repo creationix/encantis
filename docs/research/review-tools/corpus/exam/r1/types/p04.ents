@@ -1,0 +1,33 @@
+// Every widening that loses nothing is implicit, for values, ranges and structs held alike.
+// Expected: checks, and every test passes.
+
+type Small = (x: i8, y: u8)
+type Big = (x: i32, y: i16)
+
+func to-i16(x: u8) -> i16 => x
+func to-i64(x: u32) -> i64 => x
+func to-f32(x: u16) -> f32 => x
+func to-f64(x: i32) -> f64 => x
+func ranged-f64(x: u32#8) -> f64 => x
+func ranged-wider(x: u32#8) -> u32#16 => x
+func byte-range(b: u8) -> u32#256 => b           // a u8 is a u32#256
+func lanes(v: [3]u8) -> [3]u32 => v              // elements held the same way
+func grow(s: Small) -> Big => s                  // fields held the same way
+func scaled(x: i32) -> i64 => x:i64 * 3000000000 // the annotation widens x first
+func mixed(a: u8, b: i32, c: f64) -> f64 => a + b + c
+
+test "where nothing is lost, a value widens" {
+  assert to-i16(255) == 255
+  assert to-i64(4294967295) == 4294967295
+  assert to-f32(65535) == 65535.0
+  assert to-f64(-7) == -7.0
+  assert ranged-f64(7) == 7.0
+  assert ranged-wider(7) == 7
+  assert byte-range(200) == 200
+  let v = lanes([1, 2, 255])
+  assert v[2] == 255
+  let g = grow((x: -3, y: 200))
+  assert g.x == -3 && g.y == 200
+  assert scaled(2) == 6000000000
+  assert mixed(200, -300, 0.5) == -99.5
+}

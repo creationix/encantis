@@ -1,0 +1,9 @@
+// The reference's own example of an import without a local name (7.1): it
+// cannot be called, and is declared all the same
+import "env" "console.log" func(msg: []u8)
+
+// A function console with a nested function log: its WAT name is console.log
+export func console(msg: []u8) -> u32 {
+  func log() -> u32 => msg.len
+  return log()
+}

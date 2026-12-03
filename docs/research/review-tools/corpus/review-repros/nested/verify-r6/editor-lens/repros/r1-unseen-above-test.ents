@@ -1,0 +1,6 @@
+func apply(comptime k: () -> u32) -> u32 => k()
+export func above() -> u32 => apply(tf)
+test "declares tf" {
+  func tf() -> u32 => 2
+  assert apply(tf) == 2
+}

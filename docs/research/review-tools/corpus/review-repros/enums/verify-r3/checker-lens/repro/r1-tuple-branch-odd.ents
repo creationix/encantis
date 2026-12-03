@@ -1,0 +1,6 @@
+// The two branches (a, 2) and (b, 3) disagree (u32 against i32); the first
+// branch is a refused value, (-true, 1), which has its own error.
+func f(a: u32, b: i32, c: bool, d: bool) -> u32 {
+  let t = if c { (-true, 1) } elif d { (a, 2) } else { (b, 3) }
+  return 0
+}

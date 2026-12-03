@@ -1,0 +1,17 @@
+export memory 1
+def k = 4
+data d1: *[3]u32 = [sizeof(u16), k + 1, 1 << 3]
+data tt: *[2][2]u32 = [[sizeof(u64), k * 2], [~0, 3]]
+func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
+func gen(comptime T: type) -> u32 {
+  let m: *[2][2]u32 = [[sizeof(T), 1], [2, sizeof(Pair(T, T))]]
+  return m[0][0] * 100 + m[1][1]
+}
+export func a() -> u32 => d1[0] * 100 + d1[1] * 10 + d1[2]
+export func b() -> u32 => tt[0][0] * 100 + tt[0][1]
+export func c() -> u32 => tt[1][0]
+export func g() -> u32 => gen(u16) * 1000 + gen(u64)
+export func l() -> u32 {
+  let v: *[3]u32 = [sizeof(u16), k + 1, 1 << 3]
+  return v[0] * 100 + v[1] * 10 + v[2]
+}

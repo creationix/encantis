@@ -1,0 +1,2 @@
+func lz(b: u8) -> u32 => clz(b:u32) - 24
+func mean(a: u8, b: u8) -> u32 => clz((a:u16 + b))

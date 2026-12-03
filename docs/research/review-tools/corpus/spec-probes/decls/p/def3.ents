@@ -1,0 +1,10 @@
+def size = 4
+export func f() -> u32 => size
+test "own" {
+  def size = 9
+  assert size == 9
+  assert f() == 4
+}
+test "module" {
+  assert size == 4
+}

@@ -1,0 +1,11 @@
+export func f() -> i32 {
+  let u8 = 3
+  let i32 = 4
+  return u8 + i32
+}
+export func g(x: i32) -> u8 {
+  let bool = 5:u8
+  return bool
+}
+test "t" { assert f() == 7 
+ assert g(1) == 5 }

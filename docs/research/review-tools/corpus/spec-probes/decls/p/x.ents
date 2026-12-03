@@ -1,0 +1,5 @@
+test "a" {
+  def k = 9
+  assert k == 9
+}
+export func f() -> u32 => k

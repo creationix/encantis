@@ -1,0 +1,12 @@
+data cell = mut 5:u32
+data arr = mut [1:u32, 2, 3]
+data sl: *mut []u8 = mut "hi"
+func a(p: *u32) -> u32 => p.* + p[0]
+func b(p: *[3]u32) -> [3]u32 => p.*
+func c(s: []u8) -> u8 => s.*
+func d(p: [*]u32) -> u32 => p.*
+func e(pp: **u32) -> u32 => pp.*.*
+func f(p: *mut [3]u32) { p.* = [7, 8, 9] }
+func g(p: *[]u8) -> u32 => p.len
+func h(p: *[]u8) -> u32 => p.*.len
+func k(p: *(x: u32, y: u32)) -> u32 => p.x + p.*.y

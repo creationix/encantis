@@ -1,0 +1,59 @@
+// p09: generic types are their bodies.
+// Expected: checks; every assert holds.
+//  - Pair(u32, u64) is the struct Rec names
+//  - a generic type's body can be an array, a pointer or a function type,
+//    and one whose body is a function type types a comptime function parameter
+//  - a generic type refers to itself through a pointer
+
+func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
+func Arr(comptime n: u32, comptime T: type) -> type => [n]T
+func Ptr(comptime T: type) -> type => *T
+func Pred(comptime T: type) -> type => (T) -> bool
+func List(comptime T: type) -> type => (head: T, next: ?*List(T))
+
+type Bytes3 = Arr(3, u8)
+type Rec = (first: u32, second: u64)
+
+func swap(comptime A: type, comptime B: type, p: Pair(A, B)) -> Pair(B, A) => (p.second, p.first)
+
+func count(comptime T: type, xs: []T, comptime keep: Pred(T)) -> (n: u32) {
+  for x in xs {
+    if keep(x) { n += 1 }
+  }
+}
+func odd(x: u32) -> bool => x % 2 == 1
+
+func length(comptime T: type, l: *List(T)) -> (n: u32) {
+  n = 1
+  let at = l
+  loop {
+    if let next = at.next {
+      at = next
+      n += 1
+    } else {
+      return
+    }
+  }
+}
+
+data tail: List(u32) = (30, 0)
+data mid: List(u32) = (20, tail)
+data head: List(u32) = (10, mid)
+data primes = [2:u32, 3, 5, 7, 9]
+
+test "a generic type is its body" {
+  let p = Pair(u8, u64)(1, 2)
+  let s = swap(p)
+  assert s.first == 2 && s.second == 1
+  let r: Rec = Pair(u32, u64)(5, 6)
+  assert r.second == 6
+  assert sizeof(Bytes3) == 3
+  assert sizeof(Arr(2, u16)) == 4
+  assert sizeof(Pair(u8, Arr(3, u32))) == 13
+  let v: Bytes3 = [1, 2, 3]
+  assert v[2] == 3 && v.len == 3
+  let q: Ptr(u32) = &7:u32
+  assert q.* == 7
+  assert primes.count(odd) == 4
+  assert length(head) == 3
+}

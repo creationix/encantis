@@ -1,0 +1,25 @@
+// Probe p14, the library half: imported by p14.ents. It exports a global, a
+// generic type, two generic functions and a plain one. `total` calls `weight`
+// for each element: its own weight(u32) first, else the site's.
+
+export global calls: u32 = 0
+
+export func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
+
+export func swap(comptime A: type, comptime B: type, p: Pair(A, B)) -> Pair(B, A) => (p.second, p.first)
+
+func weight(x: u32) -> u32 => x
+
+export func total(comptime T: type, xs: []T) -> (t: u32) {
+  calls += 1
+  for x in xs {
+    t += weight(x)
+  }
+}
+
+export func width() -> u32 => 7
+
+test "the library's own weight" {
+  assert total(u32, [1, 2, 3]) == 6
+  assert calls == 1
+}

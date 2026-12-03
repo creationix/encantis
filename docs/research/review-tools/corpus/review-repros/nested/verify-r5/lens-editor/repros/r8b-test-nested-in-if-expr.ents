@@ -1,0 +1,22 @@
+test "exprs" {
+  let z: u32 = 1
+  let r: u32 = if z == 1 {
+    func inlet() -> u32 => z + 1
+    inlet()
+  } else { 0 }
+  assert r == 2
+  assert (match z {
+    1 => {
+      func inmatchexpr() -> u32 => z
+      inmatchexpr()
+    }
+    _ => 0
+  }) == 1
+}
+export func modf(z: u32) -> u32 {
+  let r: u32 = if z == 1 {
+    func minlet() -> u32 => z + 1
+    minlet()
+  } else { 0 }
+  return r
+}

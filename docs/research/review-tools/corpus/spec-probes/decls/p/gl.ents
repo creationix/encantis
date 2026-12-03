@@ -1,0 +1,40 @@
+def page = 64 * 1024
+data table = [1:u16, 2, 3]
+
+global limit: u32 = 4 * page     // 262144
+global ratio: f64 = 2 / 3.0
+global mask: u32 = ~0 << 12
+global span: (u32, f64) = (4 * page, 1 / 4.0)
+global bits: u32 = -1 as u32     // 4294967295
+global low: u8 = 300 as u8       // 44, as the cast gives at run time
+global bytes: [*]u8 = table as [*]u8
+global big = 2147483648
+global seven = 7 / 2
+global h7: f64 = 7 / 2
+global w: u32 = 200:u8 + 100:u8
+global addr: u32 = table as u32
+global sz: u32 = sizeof(u64)
+global tl: u32 = table.len
+global flag = true
+global neg: i32 = -5
+global cp: u8 = 'a'
+
+test "t" {
+  assert limit == 262144
+  assert mask == 0xFFFFF000
+  assert span.0 == 262144
+  assert span.1 == 0.25
+  assert bits == 4294967295
+  assert low == 44
+  assert bytes[0] == 1
+  assert big == 2147483648
+  assert seven == 3
+  assert h7 == 3.5
+  assert w == 44
+  assert addr == 8
+  assert sz == 8
+  assert tl == 3
+  assert flag
+  assert neg == -5
+  assert cp == 97
+}

@@ -1,0 +1,6 @@
+data cell = mut [(1:u8, 2:u8, 3:u8)]
+test "t" {
+  let b = cell as [*]u8
+  cell[0] = (0, 2, 3)
+  assert b[0] == 0 && b[1] == 2
+}

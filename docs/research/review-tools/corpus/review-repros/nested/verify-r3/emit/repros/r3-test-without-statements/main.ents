@@ -1,0 +1,6 @@
+test "only a declaration" {
+  func helper() -> u32 => 1
+}
+test "with a statement" {
+  assert 1 == 1
+}

@@ -1,0 +1,81 @@
+##### r1-rename-shorthand @ prev
+     1	type P = (x: u32, y: u32)
+     2	export func f(x: bool, y: u32) -> u32 {
+     3	  let p: P = P(x:, y:)
+     4	  return p.y
+     5	}
+-- check: sh1.ents:3:16: field x: cannot assign bool to u32
+-- rename sh1.ents:2:15=z
+rename sh1.ents:2:15 -> z: 2 edits, written
+check sh1.ents after:  sh1.ents:3:19: field x: cannot assign bool to u32
+-- rename sh1.ents:1:11=w
+rename sh1.ents:1:11 -> w: 2 edits, written
+check sh1.ents after:  sh1.ents:3:19: field w: cannot assign bool to u32
+##### r1-rename-shorthand @ head
+     1	type P = (x: u32, y: u32)
+     2	export func f(x: bool, y: u32) -> u32 {
+     3	  let p: P = P(x:, y:)
+     4	  return p.y
+     5	}
+-- check: sh1.ents:3:16: field x: cannot assign bool to u32
+-- rename sh1.ents:2:15=z
+rename sh1.ents:2:15 -> z: REFUSED renamed to 'z', the program would not check: field x: cannot assign bool to u32
+-- rename sh1.ents:1:11=w
+rename sh1.ents:1:11 -> w: REFUSED renamed to 'w', the program would not check: field w: cannot assign bool to u32
+##### r1-rename-shorthand @ $MAIN
+     1	type P = (x: u32, y: u32)
+     2	export func f(x: bool, y: u32) -> u32 {
+     3	  let p: P = P(x:, y:)
+     4	  return p.y
+     5	}
+-- check: sh1.ents:3:16: field x: cannot assign bool to u32
+-- rename sh1.ents:2:15=z
+rename sh1.ents:2:15 -> z: 2 edits, written
+check sh1.ents after:  sh1.ents:3:19: field x: cannot assign bool to u32
+-- rename sh1.ents:1:11=w
+rename sh1.ents:1:11 -> w: REFUSED renamed to 'w', the program would not check: field w: cannot assign bool to u32
+##### r3-symbols-line-comment @ prev
+func u(
+  p: Nope,   // the p, (left) as it is
+  q: u32
+) -> (r: Nope) { r = p }
+sg2.ents:1:1 func u: func(
+##### r3-symbols-line-comment @ head
+func u(
+  p: Nope,   // the p, (left) as it is
+  q: u32
+) -> (r: Nope) { r = p }
+sg2.ents:1:1 func u: func(p: Nope, // the p, (left) as it is q: u32) -> (r: Nope)
+##### r3-symbols-line-comment @ $MAIN
+func u(
+  p: Nope,   // the p, (left) as it is
+  q: u32
+) -> (r: Nope) { r = p }
+sg2.ents:1:1 func u: func(p: i32, q: u32) -> (r: i32)
+##### r5-doc-tuple-element @ prev
+data a: *[2]u32 = [(1, 2), 7]
+export func g() -> u32 => a[0] + a[1]
+test "t" {
+  assert a[1] == 7
+}
+check: OK: 3 declarations across 1 module
+  (data (i32.const 8) "\00\00\00\00\07")  ;; a: *[2]u32
+one-number data: OK: 1 declarations across 1 module
+##### r5-doc-tuple-element @ head
+data a: *[2]u32 = [(1, 2), 7]
+export func g() -> u32 => a[0] + a[1]
+test "t" {
+  assert a[1] == 7
+}
+check: OK: 3 declarations across 1 module
+  (data (i32.const 8) "\00\00\00\00\07")  ;; a: *[2]u32
+one-number data: t1.ents:1:15: cannot assign (int(1), int(2)) to u32
+##### r5-doc-tuple-element @ main
+data a: *[2]u32 = [(1, 2), 7]
+export func g() -> u32 => a[0] + a[1]
+test "t" {
+  assert a[1] == 7
+}
+check: OK: 3 declarations across 1 module
+  (data (i32.const 8) "\00\00\00\00\07")  ;; a: *[2]u32
+one-number data: OK: 1 declarations across 1 module

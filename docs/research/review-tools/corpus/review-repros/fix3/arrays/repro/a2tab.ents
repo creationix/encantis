@@ -1,0 +1,10 @@
+data grid: *[2][2]i32 = [[1, 2], [3, 4]]
+data board: *mut [2][2]i32 = mut [[0, 0], [0, 0]]
+func f() {
+  board[0..2] = grid
+  board[0][0] = 99
+}
+test "const rows written through a mutable table" {
+  f()
+  assert grid[0][0] == 1
+}

@@ -1,0 +1,20 @@
+func f() -> (u8, i32) => (1, 2)
+func g() -> (i32, i32) => (1, 2)
+func h() -> u32 {
+  let x: u32 = 0
+  let y: i32 = 0
+  set (x, y) = f()
+  return x
+}
+func k() -> u32 {
+  let x: u32 = 0
+  let y: i32 = 0
+  set (x, y) = g()
+  return x
+}
+func m() -> i64 {
+  let x: i64 = 0
+  let y: i32 = 0
+  set (x, y) = g()
+  return x
+}

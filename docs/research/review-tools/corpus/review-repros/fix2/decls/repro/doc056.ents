@@ -1,0 +1,2 @@
+data buf = [0:u8; 1024]             // *[1024]u8 (best practice)
+data view: []u8 = [0:u8; 1024]      // []u8 (slice, loses compile-time length)

@@ -1,0 +1,7 @@
+type Named = (name: []u8, n: u32)
+data buf = mut [1:u8, 2, 3, 4]
+func get() -> *[4]u8 => buf
+test "p" {
+  let v: Named = (get(), 2)
+  assert v.name.len == 4
+}

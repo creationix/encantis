@@ -1,0 +1,27 @@
+func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
+func get(comptime T: type, v: *Vec(T), i: u32) -> T => v.ptr[i]
+func get2(comptime T: type, v: *Vec(T), i: u32) -> T {
+  let x: T = v.ptr[i]
+  return x
+}
+func put(comptime T: type, v: *Vec(T), i: u32, x: T) {
+  v.ptr[i] = x
+}
+func keep(comptime T: type, x: T) -> T => x
+func pass(comptime T: type, v: *Vec(T), i: u32) -> T => keep(T, v.ptr[i])
+func first(comptime T: type, s: []T) -> T => s[0] ?? s[0]
+func each(comptime T: type, s: []T) -> u32 {
+  let n: u32 = 0
+  for e in s {
+    let x: T = e
+    n += 1
+  }
+  return n
+}
+func fixed(comptime T: type, p: *[2]T) -> T => p[1]
+export func a(v: *Vec([3]i32)) -> i32 => get(v, 0)[1] + get2(v, 0)[1] + pass(v, 0)[0]
+export func b(v: *Vec([3]i32)) {
+  put(v, 0, [1, 2, 3])
+}
+export func c(s: [][3]i32) -> u32 => each(s)
+export func d(p: *[2][3]i32) -> i32 => fixed(p)[0]

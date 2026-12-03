@@ -1,0 +1,8 @@
+type Canvas = host
+import "env" "make" func make() -> Canvas
+import "env" "g" global g: Canvas
+global keep: ?Canvas
+export func take(c: Canvas) -> u32 => 1
+export func opt(c: ?Canvas) -> bool => c == 0
+export func give() -> Canvas => make()
+export func inner(c: Canvas) -> u32 => take(c) + 1

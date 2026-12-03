@@ -1,0 +1,2 @@
+import "env" "log-it" func(x: i32)
+export func f() { log-it(1) }

@@ -1,0 +1,2 @@
+type Point = (x: f32, y: f32)
+export func a(p: Point, s: []u8, w: u128, b: bool, v: [3]u16, q: *u8, t: (i8, u64)) -> u32 => 0

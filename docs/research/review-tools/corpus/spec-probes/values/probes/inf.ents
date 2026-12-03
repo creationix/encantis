@@ -1,0 +1,18 @@
+data d = [1, 2, 3]:*[_]u8
+data scores = [95, 87, 42]:*[_]i32
+def k = 2
+func a() -> u32 => d.len
+func b() -> u32 {
+  let x = [1, 2]:*[_]u16
+  return x.len * x.wid
+}
+func e() -> []u8 => [7, 8]:*[_]u8
+func f(i: u32#4) -> u32 => d[i >> 1]
+func g(i: u32#1) -> u32 => d[i + k]
+test "inferred" {
+  assert a() == 3
+  assert b() == 4
+  assert e().len == 2
+  assert f(3) == 2
+  assert g(0) == 3
+}

@@ -1,0 +1,13 @@
+func apply(f: (u32) -> u32, x: u32) -> u32 => x
+func inc(x: u32) -> u32 => x + 1
+
+func g(comptime f: (u32) -> u32, x: u32) -> u32 => apply(f, x)
+func h(comptime f: (u32) -> u32, x: u32) -> bool => f == inc
+func k(comptime f: (u32) -> u32, x: u32) -> u32 {
+  let saved = f
+  return saved(x)
+}
+
+export func a(x: u32) -> u32 => g(inc, x)
+export func b(x: u32) -> bool => h(inc, x)
+export func c(x: u32) -> u32 => k(inc, x)

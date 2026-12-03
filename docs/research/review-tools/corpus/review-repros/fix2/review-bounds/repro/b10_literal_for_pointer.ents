@@ -1,0 +1,9 @@
+// Pre-existing (main 5fdf003, 9c5b079, head): an array literal is accepted for *[3]i32 whatever its length or
+// nesting. a() reads past a 2-cell literal; c() lays a table literal out flat. With functions that share a name,
+// total(*[2][3]i32) | total(*[3]i32), a table literal is therefore 'ambiguous'.
+func sum(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
+export func a() -> i32 => sum([1, 2])
+export func b() -> i32 => sum([1, 2, 3, 4])
+export func c() -> i32 => sum([[1, 2, 3], [4, 5, 6]])
+//!2 argument 1: cannot assign [3]i32 to i32
+// a() and b() (a literal of the wrong length) are refused by claude/fix2-literals 93dbd1b (checkLiteralCount), not here

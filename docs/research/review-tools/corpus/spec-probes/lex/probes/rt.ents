@@ -1,0 +1,11 @@
+global count: u32 = 0
+export func f(x: u32) {
+  if x == 0 {
+    return
+  }
+  count += 1
+}
+export func g(x: u32) {
+  return
+  count += 1
+}

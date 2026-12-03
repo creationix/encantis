@@ -1,0 +1,38 @@
+func gapply(comptime f: (u32) -> u32, x: u32) -> u32 {
+  let v: u32 = x
+  func gh(y: u32) -> u32 => f(y + v)
+  return gh(x)
+}
+func gtwo(comptime f: (u32) -> u32, comptime g: () -> u32, x: u32) -> u32 {
+  func both(y: u32) -> u32 => f(y) + g()
+  return both(x)
+}
+func outerg(comptime f: (u32) -> u32, x: u32) -> u32 {
+  func og(y: u32) -> u32 => gapply(f, y)
+  return og(x)
+}
+func modf(x: u32) -> u32 => x + 1
+export func usemod(n: u32) -> u32 {
+  func addn(x: u32) -> u32 => x + n
+  return gapply(addn, 1) + gapply(modf, 2) + outerg(addn, 3)
+}
+test "t" {
+  let z: u32 = 1
+  import "env" "hostf" func hostf(x: u32) -> u32
+  func plus(x: u32) -> u32 => x + z
+  func plain(x: u32) -> u32 => x
+  func k() -> u32 => z
+  assert gapply(plus, 1) + gapply(plain, 1) + gtwo(plus, k, 1) + outerg(plus, 1) + gapply(hostf, 1) > 0
+  func helper(a: u32) -> u32 {
+    func inner(y: u32) -> u32 => y + a + z
+    return gapply(inner, a)
+  }
+  assert helper(1) > 0
+}
+test "g" {
+  test "inner one" {
+    let w: u32 = 2
+    func plusw(x: u32) -> u32 => x + w
+    assert gapply(plusw, 1) > 0
+  }
+}

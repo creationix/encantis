@@ -1,0 +1,5 @@
+func inc(x: i32) -> i32 => x + 1
+export func g() -> i32 {
+  let f: (i32) -> i32 = inc
+  return f(1)
+}

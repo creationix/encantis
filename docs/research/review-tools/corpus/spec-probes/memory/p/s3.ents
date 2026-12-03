@@ -1,0 +1,8 @@
+data a = [1:u8, 2]
+data b = "hello"
+export func end() -> u32 => sizeof data
+export func at() -> u32 => a as u32
+export func bt() -> u32 => b as u32
+test "end" { assert end() == 15
+ assert at() == 8
+ assert bt() == 10 }

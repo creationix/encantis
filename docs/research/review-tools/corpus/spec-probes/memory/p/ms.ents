@@ -1,0 +1,2 @@
+func pages() -> i32 => memory-size()
+func grow(n: i32) -> i32 => memory-grow(n)

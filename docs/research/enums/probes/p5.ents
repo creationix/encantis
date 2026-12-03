@@ -1,0 +1,7 @@
+type Point = (x: i32, y: i32)
+data pts = [Point(1, 2), Point(3, 4)]
+func first() -> i32 => pts[0].x
+global gs: [2]Point
+func k(p: Point) -> i32 => match p { _ => 1 }
+export func u(x: u32) -> u32 => x
+func uu() -> u32 => u(Point)

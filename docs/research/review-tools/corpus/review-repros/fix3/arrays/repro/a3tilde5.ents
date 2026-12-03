@@ -1,0 +1,10 @@
+data buf = mut [5:u8; 16]
+func w() -> u8 => buf[~4294967294]
+func x() -> u8 {
+  let p = &buf[~4294967294]
+  return p.*
+}
+test "bit pattern index" {
+  assert w() == 5
+  assert x() == 5
+}

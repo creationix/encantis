@@ -1,0 +1,4 @@
+data h = x"48 65 6c"
+data b = b"SGVs bG8="
+export func f() -> u32 => h.len + b.len
+test "x" { assert f() == 8 }

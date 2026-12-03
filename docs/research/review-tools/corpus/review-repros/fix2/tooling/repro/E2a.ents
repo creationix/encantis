@@ -1,0 +1,4 @@
+global x: u32 = 0
+type Pt = (x: i32, y: i32)
+func g(y: u32) -> u32 => y + x
+export func f(p: Pt) -> i32 => p.x + p.y

@@ -1,0 +1,9 @@
+data buf = mut [1:u8, 2, 3, 4, 5, 6, 7, 8]
+func shift() { memcpy(buf, (buf as u32 + 2) as *[6]u8, 6) }
+func shift2() { memcpy(((buf as u32) + 2) as *mut [6]u8, buf, 6) }
+test "overlap" {
+  shift()
+  assert buf[0] == 3
+  assert buf[5] == 8
+  assert buf[6] == 7
+}

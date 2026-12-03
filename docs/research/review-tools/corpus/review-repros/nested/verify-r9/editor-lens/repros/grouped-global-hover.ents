@@ -1,0 +1,6 @@
+test "t" {
+  let y: u32 = 1
+  import "env" ("x" func now() -> u32 "z" global now: u32)
+  match y { now => {} _ => {} }
+  assert true
+}

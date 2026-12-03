@@ -1,0 +1,15 @@
+type Rgba = [4]u8
+
+func gray(c: Rgba) -> u8 => ((c[0] as u32 + c[1] + c[2]) / 3) as u8
+func opaque(c: Rgba) -> Rgba {
+  c[3] = 255
+  return c
+}
+
+test "a fixed array is values in registers" {
+  let c: Rgba = [30, 60, 90, 0]
+  assert gray(c) == 60
+  assert opaque(c)[3] == 255
+  assert c[3] == 0
+  assert c.len == 4 && c.wid == 1
+}

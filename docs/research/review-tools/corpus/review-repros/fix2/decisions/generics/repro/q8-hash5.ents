@@ -1,0 +1,4 @@
+func hash(k: u32) -> u32 => k
+func hash(k: u64) -> u32 => 1
+
+export func g() -> u32 => hash(5)

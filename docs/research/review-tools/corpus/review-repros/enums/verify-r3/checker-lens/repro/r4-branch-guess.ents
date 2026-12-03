@@ -1,0 +1,12 @@
+// One branch or arm is refused; its error is the one error. The if and the
+// match are then typed by the constant alone, as an i32, and their uses err.
+func f(a: u32, c: bool) -> u32 {
+  let x = if c { -true } else { 1 }
+  let p: u8 = x
+  let y = match a {
+    0 => Point
+    _ => 1
+  }
+  let q: u8 = y
+  return x + a
+}

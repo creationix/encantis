@@ -1,0 +1,4 @@
+func w(n: u32) -> u32 {
+  let i: u32 = 0
+  while i < n { i += 1 }
+}

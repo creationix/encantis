@@ -1,0 +1,6 @@
+func one() -> u32 => 1
+
+test "same" { assert one() == 1 }
+test "same" { assert one() == 1 }
+test "a b" { assert one() == 1 }
+test "a_b" { assert one() == 1 }

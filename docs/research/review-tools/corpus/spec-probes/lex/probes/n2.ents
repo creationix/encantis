@@ -1,0 +1,21 @@
+func is_i32(x: i32) -> bool => true
+func is_i32(x: i64) -> bool => false
+export func f() -> bool {
+  let a = 2147483647
+  let b = 2147483648
+  let c = -2147483648
+  let d = -2147483649
+  let e = 0xFFFFFFFF
+  let g = 0x7FFFFFFF
+  return is_i32(a) && !is_i32(b) && is_i32(c) && !is_i32(d) && !is_i32(e) && is_i32(g)
+}
+test "defaults" {
+  assert f()
+  assert 0d1a == 22
+  assert 0o755 == 493
+  assert 0b1010 == 10
+  assert 0xff == 255
+  assert 00012 == 12
+  assert -0x10 == -16
+  assert 0dB == 11
+}

@@ -1,0 +1,11 @@
+type P = (x: f32, y: f32)
+type Q = (x: f32, y: f32)
+type R = (y: f32, x: f32)
+type S8 = (x: i8, y: i8)
+type S32 = (x: i32, y: i32)
+func a(p: P) -> Q => p
+func b(p: (x: f32, y: f32)) -> P => p
+func c(p: P) -> R => p
+func d(s: S8) -> S32 => s
+func e(n: i8) -> S32 => (x: n, y: n)
+func f(p: *P) -> *Q => p

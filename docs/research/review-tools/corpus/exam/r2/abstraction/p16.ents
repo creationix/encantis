@@ -1,0 +1,37 @@
+// p16: imports and exports that are refused (uses p15_lib.ents).
+// Expected errors (the order of the import and export errors relative to each
+// other, and to the body errors, is a guess):
+//   'log' is already declared with parameters (i32)
+//   a host import cannot have comptime parameters
+//   'hash' is not exported from './p15_lib'
+//   'used' in './p15_lib' is not a function
+//   'bucket' in './p15_lib' is not a global
+//   export name 'f' is used twice ...                          (exact wording a guess)
+//   cannot assign to 'width': a global imported from the host is read-only     (a)
+//   'log' is already declared in this scope                                    (d)
+// (b writes through an imported *mut pointer, c calls an import without a
+// local name: both are accepted.)
+
+import "env" (
+  "width" global width: i32
+  "cells" global cells: *mut [4]i32
+  "now" func() -> f64
+  "log" func log(x: i32)
+  "log_twice" func log(x: i32)
+)
+import "env" "pick" func pick(comptime T: type, a: T) -> T
+import "./p15_lib" (
+  "hash" func hash(k: u32) -> u32
+  "used" func used() -> u32
+  "bucket" global bucket: u32
+)
+
+export func f() -> i32 => 1
+export "f" func g() -> i32 => 2
+
+func a() { width = 3 }
+func b() { cells[0] = width }
+func c() -> f64 => now()
+func d() {
+  let log = 1
+}

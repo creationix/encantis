@@ -1,0 +1,28 @@
+type Planet = (name: []u8, moons: u32)
+
+data planets: *[4]Planet = [("Mercury", 0), ("Venus", 0), ("Earth", 1), ("Mars", 2)]
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+// The planet of that name, or none
+func find(name: []u8) -> ?*Planet {
+  for i in planets.len {
+    let p = &planets[i]
+    return p when same(p.name, name)
+  }
+  return 0
+}
+
+export func moons(name: []u8) -> u32 => if let p = find(name) { p.moons } else { 0 }
+
+test "a planet is found by name" {
+  assert moons("Mars") == 2
+  assert moons("Pluto") == 0
+  assert find("Venus") != 0
+}

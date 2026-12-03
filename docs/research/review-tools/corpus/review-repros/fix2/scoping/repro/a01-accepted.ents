@@ -1,0 +1,68 @@
+data cells = [7:u32, 8, 9]
+data wides = [1.5, 2.5]
+data names = ["ab", "cde"]
+
+type Acc = (n: u32)
+func add(a: Acc, k: u32) -> Acc => Acc(a.n + k)
+func twice(k: u32) -> u32 => k * 2
+
+// Two loops one after the other, of different element types.
+func two_loops() -> f64 {
+  let s: f64 = 0
+  for v in cells { s += v as f64 }
+  for v in wides { s += v }
+  for v in names { s += v.len as f64 }
+  return s
+}
+
+// A let after a loop of the same name, of another wasm type.
+func then_let() -> i64 {
+  let t: u32 = 0
+  for c in 3 { t += c }
+  let c: i64 = 5000000000
+  return c + (t as i64)
+}
+
+// Sibling if lets of one name and different types, then a let of it.
+func siblings(i: u32, p: ?*f64) -> f64 {
+  let s: f64 = 0
+  if let v = cells[i] { s += v as f64 }
+  if let v = p { s += v.* }
+  if let v = names[i] { s += v.len as f64 }
+  let v: u32 = 100
+  return s + (v as f64)
+}
+
+// A loop variable as a method-call receiver, and a let in the body seen after.
+func receivers() -> u32 {
+  let a = Acc(0)
+  let t: u32 = 0
+  for k in 4 {
+    a = a.add(k)
+    t += k.twice()
+    let last = k
+  }
+  for i, x in cells {
+    t += x.twice() + i
+  }
+  return a.n * 1000 + t
+}
+
+func gen_sum(comptime T: type, xs: []T) -> T {
+  let t: T = 0
+  for x in xs { t += x }
+  for x in xs { t += x }
+  return t
+}
+
+test "accepted forms" {
+  assert two_loops() == 33
+  assert then_let() == 5000000003
+  assert siblings(1, 0) == 108 + 3
+  assert receivers() == 6 * 1000 + 12 + 48 + 3
+  assert gen_sum(u32, cells[..]) == 48
+  for i in 3 { assert i < 3 }
+  for i in 2 { assert i < 2 }
+  let i: u32 = 4
+  assert i == 4
+}

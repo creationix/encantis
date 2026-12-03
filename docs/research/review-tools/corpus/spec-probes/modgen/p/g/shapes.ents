@@ -1,0 +1,4 @@
+type Pt = (q: i32, r: i32)
+func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+
+export func f(a: Pt, b: Pt) -> Pt => max(a, b)

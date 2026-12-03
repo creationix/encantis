@@ -1,0 +1,5 @@
+func k(x: f32) -> f32 => x
+export func f() -> f32 {
+  let z = 1.3
+  return k(z)
+}

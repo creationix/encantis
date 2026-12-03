@@ -1,0 +1,11 @@
+type Num = u32
+func gapply(comptime f: (u32) -> u32, x: u32) -> u32 {
+  let v: u32 = x
+  func gh(y: Num,
+          // the second
+          z: Num) -> Num => f(y) + v + z
+  return gh(x, x)
+}
+func modf(x: u32) -> u32 => x + 1
+func bf(x: u32) -> u32 => x
+export func agree(n: u32) -> u32 => gapply(modf, 2) + gapply(bf, 3)

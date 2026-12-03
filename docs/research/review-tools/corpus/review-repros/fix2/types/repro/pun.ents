@@ -1,0 +1,2 @@
+func pun(s: []mut u16) -> u32 => s.u8[0]
+func pun2(s: []u16) -> u8 => s.u8[1]

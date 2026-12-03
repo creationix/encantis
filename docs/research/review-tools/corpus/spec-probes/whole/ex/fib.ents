@@ -1,0 +1,16 @@
+// Recursive, with an expression body
+export func fib(n: u32) -> u32 => if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+
+// Iterative: the pair (a, b) steps along the sequence, both at once
+export func fib_fast(n: u32) -> (a: u64) {
+  let b: u64 = 1
+  for i in n {
+    set (a, b) = (b, a + b)
+  }
+}
+
+test "the two agree" {
+  assert fib(10) == 55
+  assert fib_fast(10) == 55
+  assert fib_fast(90) == 2880067194370816120
+}

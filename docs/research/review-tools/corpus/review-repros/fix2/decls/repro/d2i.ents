@@ -1,0 +1,8 @@
+global h = 18446744073709551615
+global k = 5
+
+export func f() -> i64 {
+  let u = (18446744073709551615, 1)
+  let w: u8 = k
+  return u.0 + h
+}

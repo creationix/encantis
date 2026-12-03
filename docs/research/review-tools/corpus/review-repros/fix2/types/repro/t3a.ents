@@ -1,0 +1,14 @@
+// T3: a chain of forward references between type declarations
+type A = B
+type B = C
+type C = u32
+type S = (t: T, v: A)
+type T = (u: U, w: B)
+type U = (x: C)
+export func f(a: A) -> u32 => a + 1
+export func g(s: S) -> u32 => s.t.u.x + s.t.w + s.v
+export func h(x: u32) -> A => x
+export func k() -> u32 => sizeof(S)
+global one: A = 1
+global pair: S = (t: (u: (x: 1), w: 2), v: 3)
+export func m() -> u32 => one + pair.t.w

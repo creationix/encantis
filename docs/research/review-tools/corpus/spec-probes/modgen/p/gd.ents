@@ -1,0 +1,4 @@
+data t = [1:u8, 2]
+export global tp: *[2]u8 = t
+export func f() -> u8 => tp[1]
+test "t" { assert f() == 2 }

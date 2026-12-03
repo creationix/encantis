@@ -1,0 +1,6 @@
+func t() -> u8 {
+  let s: u8 = 200:u8 + 100
+  return s
+}
+func w() -> u8 => 255:u8 * 255
+test "t" { assert t() == 44  assert w() == 1 }

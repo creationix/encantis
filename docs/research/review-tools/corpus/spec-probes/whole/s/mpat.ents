@@ -1,0 +1,14 @@
+type P = (x: i32, y: i32)
+export func a(k: u32) -> u32 => match k {
+  0 => 1
+  n => n + 10
+}
+export func b(p: P) -> u32 => match p.x {
+  P(0, y) => 1
+  Red => 2
+  _ => 3
+}
+test "m" {
+  assert a(5) == 15
+  assert b(P(0, 1)) == 3
+}

@@ -1,0 +1,90 @@
+type Pt = (x: i32, y: i32)
+
+data cells = mut [0:u8; 128]
+data grid: *mut [3][2]i32 = mut [[1, 2], [3, 4], [5, 6]]
+data spare: *mut [2]i32 = mut [9, 8]
+data words = mut [0:u128; 4]
+
+func points(v: Pt) {
+  let p = cells as [*]mut Pt
+  p[0..3] = v
+}
+func lists(xs: []i32) {
+  let p = cells as [*]mut []i32
+  p[0..3] = xs
+}
+func strings() {
+  let p = cells as [*]mut []u8
+  p[1..3] = "abc"
+}
+func lit() {
+  let p = cells as [*]mut []i32
+  p[0..2] = [7, 8, 9]
+}
+func rows() {
+  grid[0..2] = spare
+}
+func wide() {
+  words[1..3] = 5
+}
+func numbers(v: i32) {
+  let p = cells as [*]mut i32
+  p[0..3] = v
+}
+func ptrs(q: *i32) {
+  let p = cells as [*]mut *i32
+  p[0..3] = q
+}
+
+test "struct fill" {
+  points((x: 3, y: -4))
+  let p = cells as [*]Pt
+  assert p[0].x == 3
+  assert p[2].y == -4
+  assert (cells as [*]i32)[6] == 0
+}
+test "slice fill" {
+  memzero(cells)
+  lists([1, 2, 3, 4])
+  let p = cells as [*][]i32
+  assert p[2].len == 4
+  assert p[2].ptr[3] == 4
+  assert (cells as [*]i32)[6] == 0
+}
+test "string fill" {
+  memzero(cells)
+  strings()
+  let p = cells as [*][]u8
+  assert p[0].len == 0
+  assert p[1].len == 3
+  assert p[2].ptr[2] == 99
+}
+test "literal fill" {
+  memzero(cells)
+  lit()
+  let p = cells as [*][]i32
+  assert p[1].len == 3
+  assert p[1].ptr[2] == 9
+}
+test "table rows fill" {
+  rows()
+  assert grid[0][0] == 9
+  assert grid[1][1] == 8
+  assert grid[2][0] == 5
+  grid[0][0] = 1
+  assert grid[1][0] == 1
+}
+test "wide fill" {
+  wide()
+  assert words[0] == 0
+  assert words[1] == 5
+  assert words[2] == 5
+  assert words[3] == 0
+}
+test "pointer fill" {
+  memzero(cells)
+  let x: *i32 = &42
+  ptrs(x)
+  let p = cells as [*]*i32
+  assert p[2].* == 42
+}

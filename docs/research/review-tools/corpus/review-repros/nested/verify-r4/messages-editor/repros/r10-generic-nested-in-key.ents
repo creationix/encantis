@@ -1,0 +1,10 @@
+func gapply(comptime f: (u32) -> u32, x: u32) -> u32 {
+  let v: u32 = x
+  func gh(y: u32) -> u32 => f(y + v)
+  return gh(x)
+}
+test "t" {
+  let z: u32 = 1
+  func plus(x: u32) -> u32 => x + z
+  assert gapply(plus, 1) == 3
+}

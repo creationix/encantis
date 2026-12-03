@@ -1,0 +1,9 @@
+// Pre-existing (main 5fdf003, 9c5b079, head): with type Row = [3]i32, *Row is not an array pointer: no .len, and
+// r[1] is a Row. `type Tab = *[2]Row` cannot annotate a data or have .len. (*[2]Row itself works since the table rule.)
+type Row = [3]i32
+type Tab = *[2]Row
+data grid: *[2]Row = [[7, 1, 2], [3, 4, 5]]
+func size(r: *Row) -> u32 => r.len
+func at(r: *Row) -> i32 => r[1]
+func rows(t: Tab) -> u32 => t.len
+data g2: Tab = [[1, 2, 3], [4, 5, 6]]

@@ -1,0 +1,4 @@
+func app(comptime max: (u32, u32) -> u32, x: u32) -> u32 => max(x, 3)
+func add(a: u32, b: u32) -> u32 => a + b
+export func a(x: u32) -> u32 => app(add, x)
+test "t" { assert a(1) == 4 }

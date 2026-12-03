@@ -1,0 +1,15 @@
+type Point = (x: i32, y: i32)
+func g() -> i32 {
+  let p = Point(1, 2)
+  let (y:, b) = p
+  return y
+}
+func h() -> i32 {
+  let p = Point(1, 2)
+  let (y:, b) = p
+  return b
+}
+test "t" {
+  assert g() == 0
+  assert h() == 2
+}

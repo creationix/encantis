@@ -1,0 +1,4 @@
+func bad(c: bool) -> (n: u32) {
+  n = 1
+  if c { 5 } else { true }
+}

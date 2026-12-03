@@ -1,0 +1,22 @@
+func idx(xs: []u32) -> u32 {
+  let last: u32 = 0
+  let sum: u32 = 0
+  for i, x in xs {
+    sum += x
+    last = i
+    i = 20
+  }
+  return last * 1000 + sum
+}
+func cnt(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n {
+    t = t * 10 + i
+    i += 2
+  }
+  return t
+}
+test "t" {
+  assert idx([1, 2, 3]) == 21006
+  assert cnt(10) == 369
+}

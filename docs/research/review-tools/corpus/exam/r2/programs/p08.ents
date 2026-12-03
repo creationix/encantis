@@ -1,0 +1,88 @@
+// A binary heap whose capacity is part of its type, Heap(n, T), laid out in
+// data with its items in place, ordered by a comptime function.
+// Probes: a generic type with a value parameter and an array field in place,
+// inference of n and T through *mut Heap(n, T) by a method call, a comptime
+// function parameter after ordinary ones, a ranged length narrowed by
+// `return false when`, a many-pointer cast from &h.items for sifting,
+// a cast to a ranged type, one heap of numbers and one of structs.
+
+func Heap(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: [n]T)
+
+// Adds x; false, with nothing changed, when the heap is full.
+func push(comptime n: u32, comptime T: type, h: *mut Heap(n, T), x: T, comptime before: (T, T) -> bool) -> bool {
+  let at = h.len
+  return false when at >= n
+  h.len = at + 1                           // at is a u32#n here, at + 1 a u32#(n + 1)
+  let p = (&h.items) as [*]mut T
+  let i: u32 = at
+  while i > 0 {
+    let parent = (i - 1) / 2
+    break when !before(x, p[parent])
+    p[i] = p[parent]
+    i = parent
+  }
+  p[i] = x
+  return true
+}
+
+// Takes the first element off; the heap must not be empty.
+func pop(comptime n: u32, comptime T: type, h: *mut Heap(n, T), comptime before: (T, T) -> bool) -> T {
+  assert h.len > 0
+  let p = (&h.items) as [*]mut T
+  let top = p[0]
+  let count: u32 = h.len - 1
+  h.len = count as u32#(n + 1)
+  let last = p[count]
+  let i: u32 = 0
+  loop {
+    let child = i * 2 + 1
+    break when child >= count
+    if child + 1 < count && before(p[child + 1], p[child]) {
+      child += 1
+    }
+    break when !before(p[child], last)
+    p[i] = p[child]
+    i = child
+  }
+  p[i] = last
+  return top
+}
+
+func peek(comptime n: u32, comptime T: type, h: *Heap(n, T)) -> T => h.items[0]
+
+func less(a: u32, b: u32) -> bool => a < b
+
+type Job = (priority: u8, id: u32)
+func urgent(a: Job, b: Job) -> bool => a.priority > b.priority
+
+data input = [5:u32, 3, 8, 1, 9, 2, 7, 4]
+data mins: Heap(8, u32) = mut (0, [0; 8])
+data jobs: Heap(4, Job) = mut (0, [(0, 0); 4])
+
+test "a min-heap gives its elements in order" {
+  for x in input {
+    assert mins.push(x, less)
+  }
+  assert !mins.push(10, less)
+  assert mins.len == 8
+  assert mins.peek() == 1
+  let prev: u32 = 0
+  for i in 8 {
+    let x = mins.pop(less)
+    assert x >= prev
+    prev = x
+  }
+  assert prev == 9
+  assert mins.len == 0
+  assert sizeof(Heap(8, u32)) == 36
+}
+
+test "jobs by priority" {
+  assert jobs.push(Job(2, 100), urgent)
+  assert jobs.push(Job(7, 101), urgent)
+  assert jobs.push(Job(5, 102), urgent)
+  assert jobs.peek().id == 101
+  assert jobs.pop(urgent).id == 101
+  assert jobs.pop(urgent).id == 102
+  assert jobs.len == 1
+}

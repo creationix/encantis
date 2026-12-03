@@ -1,0 +1,11 @@
+func gapply(comptime T: type, comptime f: (T) -> T, x: T) -> T {
+  let v: T = x
+  func gh(y: T) -> T => f(y) + v
+  return gh(x)
+}
+func modf(x: u32) -> u32 => x + 1
+func bf(x: u64) -> u64 => x
+export func usemod(n: u32) -> u32 {
+  func addn(x: u32) -> u32 => x + n
+  return gapply(u32, addn, 1) + gapply(u32, modf, 2) + gapply(u64, bf, 3) as u32
+}

@@ -1,0 +1,9 @@
+type Node = (v: i32, next: ?*Node)
+func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
+func get(comptime T: type, v: *Vec(T), i: u32) -> T => v.ptr[i]
+func push(comptime T: type, v: *mut Vec(T), x: T) {
+  v.ptr[v.len] = x
+  v.len += 1
+}
+export func f(v: *Vec(*Node)) -> *Node => get(v, 0)
+export func g(v: *mut Vec(*Node), n: *Node) { push(v, n) }

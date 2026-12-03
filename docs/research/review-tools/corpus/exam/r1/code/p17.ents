@@ -1,0 +1,74 @@
+// match: several patterns to an arm, codepoints past ASCII, negative and
+// i64 patterns, arms that widen to f64, the subject evaluated once, a bool
+// match with no _, float patterns, a match whose every arm returns.
+
+global calls: u32 = 0
+
+func next() -> i32 {
+  calls += 1
+  return 3
+}
+
+func kind(c: u8) -> u32 => match c {
+  'a', 'e', 'i', 'o', 'u' => 1,
+  '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' => 2,
+  'é' => 3,
+  _ => 0,
+}
+
+func ratio(k: i32) -> f64 => match k {
+  -1 => 0.5
+  0 => 1
+  _ => 2.5
+}
+
+func once() -> u32 => match next() {
+  1 => 10
+  2 => 20
+  3 => 30
+  _ => 0
+}
+
+func wide(x: i64) -> u32 => match x {
+  5000000000 => 1
+  -5000000000 => 2
+  _ => 0
+}
+
+func flag(b: bool) -> u32 => match b { true => 1, false => 0 }
+
+func float(x: f64) -> u32 => match x {
+  1.5 => 1
+  -0.0 => 2
+  _ => 3
+}
+
+func last(code: u32) -> u32 {
+  match code {
+    0 => {
+      return 100
+    }
+    _ => {
+      return code
+    }
+  }
+}
+
+test "match" {
+  assert kind('e') == 1
+  assert kind('7') == 2
+  assert kind(233) == 3
+  assert kind('z') == 0
+  assert ratio(-1) == 0.5 && ratio(0) == 1.0 && ratio(9) == 2.5
+  assert once() == 30
+  assert calls == 1
+  assert wide(5000000000) == 1 && wide(-5000000000) == 2 && wide(5) == 0
+  assert flag(true) == 1 && flag(false) == 0
+  assert last(0) == 100 && last(7) == 7
+}
+
+test "float patterns compare as floats do" {
+  assert float(1.5) == 1
+  assert float(0.0) == 2
+  assert float(0.0 / 0.0) == 3
+}

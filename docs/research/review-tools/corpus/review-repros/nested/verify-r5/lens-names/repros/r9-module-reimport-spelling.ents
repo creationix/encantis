@@ -1,0 +1,3 @@
+import "./lib" "dbl" func dbl(x: u32) -> u32
+import "./lib.ents" "dbl" func dbl(x: u32) -> u32
+export func m() -> u32 => dbl(1)

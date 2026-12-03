@@ -1,0 +1,9 @@
+global count: u32 = 7
+data table = [1:u32, 2]
+func helper() -> u32 => 1
+export func f(count: u32, helper: u32) -> u32 => count + helper
+export func g(table: u32) -> u32 => table
+test "t" {
+  assert f(1, 2) == 3
+  assert g(5) == 5
+}

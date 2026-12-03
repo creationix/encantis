@@ -1,0 +1,5 @@
+func a(p: [*]u8) -> []u8 => p
+func b(s: []u8) -> u32 {
+  let (p, n) = s
+  return 0
+}

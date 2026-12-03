@@ -1,0 +1,109 @@
+// p12: loops — a negative count, a count evaluated once, assigning the loop
+// variables, a let without a value kept between passes, a later element written
+// before the loop reaches it, the slice evaluated once, arrow bodies,
+// continue and break in nested loops.
+// Expected: checks, and every assert holds.
+
+global ticks: u32 = 0
+
+func tick() { ticks += 1 }
+
+func count-neg(n: i32) -> u32 {
+  let t: u32 = 0
+  for i in n { t += 1 }
+  return t
+}
+func count-once(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n {
+    n += 1                                 // the count was evaluated before the loop
+    t += 1
+  }
+  return t
+}
+func jump() -> u32 {
+  let t: u32 = 0
+  for i in 10 {
+    t += 1
+    if i == 2 { i = 8 }                    // the next pass is 9
+  }
+  return t
+}
+func index-on(xs: []u32) -> u32 {
+  let t: u32 = 0
+  for i, x in xs {
+    if i == 0 { i = 10 }                   // the index counts on from 10
+    t += i * 100 + x
+  }
+  return t
+}
+func keep(n: u32) -> u32 {
+  let total: u32 = 0
+  for i in n {
+    let seen: u32                          // not reset on each pass
+    seen += 2
+    total += seen
+  }
+  return total
+}
+func reread(xs: []mut u32) -> u32 {
+  let t: u32 = 0
+  for i, x in xs {
+    if let p = &xs[i + 1] { p.* = 100 }
+    t += x
+  }
+  return t
+}
+func swap-src(xs: []u32, ys: []u32) -> u32 {
+  let t: u32 = 0
+  for x in xs {
+    xs = ys                                // changes nothing about the loop
+    t += x
+  }
+  return t
+}
+func spin(n: u32) -> u32 {
+  ticks = 0
+  while ticks < n => tick()
+  return ticks
+}
+func taps(n: u32) -> u32 {
+  ticks = 0
+  for i in n => tick()
+  return ticks
+}
+func until(n: u32) -> u32 {
+  let k: u32 = 1
+  loop {
+    k *= 2
+    break when k >= n
+  }
+  return k
+}
+func grid() -> u32 {
+  let t: u32 = 0
+  for i in 3 {
+    for j in 4 {
+      continue when j == 1
+      break when j == 3                    // leaves the inner loop only
+      t += 1
+    }
+  }
+  return t
+}
+
+test "loops" {
+  assert count-neg(-3) == 0
+  assert count-neg(4) == 4
+  assert count-once(3) == 3
+  assert jump() == 4
+  assert index-on([1, 2, 3]) == 3306
+  assert keep(3) == 12
+  let xs: []mut u32 = mut [1, 2, 3]
+  assert reread(xs) == 201
+  assert swap-src([1, 2], [10, 20, 30]) == 3
+  assert spin(5) == 5
+  assert taps(4) == 4
+  assert until(10) == 16
+  assert grid() == 6
+}

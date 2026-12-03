@@ -1,0 +1,11 @@
+func f(c: bool) -> i64 {
+  let i: i64 = 5000000000
+  if c {
+    for i in 3 {}
+  }
+  return i
+}
+test "x" {
+  assert f(true) == 5000000000
+  assert f(false) == 5000000000
+}

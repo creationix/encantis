@@ -1,0 +1,6 @@
+func f() -> u32 {
+  let t: u32 = 0
+  for i, j in 5 { t += i * 10 + j }
+  return t
+}
+test "t" { assert f() == 10 }

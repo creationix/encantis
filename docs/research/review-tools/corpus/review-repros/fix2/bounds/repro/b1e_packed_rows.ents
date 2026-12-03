@@ -1,0 +1,10 @@
+// B1: the row index of a packed *[NxM]T is checked against N like any other
+export memory 1
+data m: *[2x3]i32 = [[7, 1, 2], [3, 4, 5]]
+data zeros: *[3]i32 = [0, 0, 0]
+export func f(i: u32) -> i32 => if let r = m[i] { r[0] * 10 + r[2] } else { -1 }
+export func g(i: u32) -> i32 => (m[i] ?? zeros)[1]
+export func h(i: u32#2, j: u32#3) -> i32 => m[i][j]
+//> [f(0), f(1), f(2), f(1000)].join(' ') = 72 35 -1 -1
+//> [g(0), g(1), g(2)].join(' ') = 1 4 0
+//> [h(1, 2), h(0, 0)].join(' ') = 5 7

@@ -1,0 +1,5 @@
+import "./lib" "apply" func apply(comptime f: (u32) -> u32, x: u32) -> u32
+import "./c" "dbl" func twice(x: u32) -> u32
+import "./a" "fa" func fa(x: u32) -> u32
+export func fm(x: u32) -> u32 => apply(twice, x) + fa(x)
+test "t" { assert fm(3) == 12 }

@@ -1,0 +1,5 @@
+// The module p15.ents imports: a generic whose body calls hash.
+
+func hash(k: u32) -> u32 => k
+
+export func bucket(comptime K: type, k: K, n: u32) -> u32 => hash(k) % n

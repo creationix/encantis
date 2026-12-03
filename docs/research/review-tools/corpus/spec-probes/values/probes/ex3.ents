@@ -1,0 +1,11 @@
+func add8(a: u8, b: u8) -> u8 => a + b
+func inc8(a: i8) -> i8 => a + 1
+func dec(a: u32) -> u32 => a - 1
+func bit(b: bool) -> u32 => b as u32
+
+test "integers wrap at their width" {
+  assert add8(250, 10) == 4
+  assert inc8(127) == -128
+  assert dec(0) == 4294967295
+  assert bit(3 > 2) == 1
+}

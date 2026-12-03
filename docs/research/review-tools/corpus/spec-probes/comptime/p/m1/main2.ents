@@ -1,0 +1,16 @@
+import "./lib" (
+  "keyed" func keyed(comptime K: type, k: K) -> u32
+  "size" func size(comptime n: u8) -> u32
+  "fill" func fill(comptime T: type, p: *mut [8]u8, v: u8)
+)
+func hash(k: u32) -> u32 => 1000
+func hash(k: i64) -> u32 => 5
+data buf = mut [0:u8; 4]
+export func a() -> u32 => keyed(7:u32)
+export func e() -> u32 => size(300)
+export func g() -> u32 => keyed(1:i64)
+export func h() { fill(buf, 1) }
+test "t" {
+  assert a() == 22
+  assert g() == 6
+}

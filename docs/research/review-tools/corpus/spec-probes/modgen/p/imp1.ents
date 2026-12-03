@@ -1,0 +1,13 @@
+import "env" "log" func(x: i32)
+import "env" "log2" func(i32, i32)
+import "env" "x" func lx i32
+import "env" (
+  "a" func fa(x: i32) -> i32 "b" func fb(x: i32) -> i32
+  "g" global gg: i32
+)
+export func f() -> i32 {
+  log(1)
+  log2(1, 2)
+  lx(3)
+  return fa(1) + fb(2) + gg
+}

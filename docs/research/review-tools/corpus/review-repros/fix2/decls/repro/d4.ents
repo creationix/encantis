@@ -1,0 +1,11 @@
+type Pt = (q: i32, r: i32)
+
+export func f(q: i32) -> i32 {
+  let p = Pt(q, r: 2)
+  return p.r
+}
+
+export func g() -> i32 {
+  let p = Pt(r: 2, q: 1)
+  return p.q
+}

@@ -1,0 +1,11 @@
+type Point = (x: f64, y: f64)
+func trio() -> (u32, u32, u32) => (1, 2, 3)
+func f(p: Point) -> f64 {
+  let (a, (b, c)) = (1, (2, 3))
+  let (m, n): (u32, u32) = (1, 2)
+  let q, r, s = trio()
+  let (x:, y:) = p
+  let (x: px, y: py) = p
+  return x + y + px + py + ((a + b + c) as f64) + ((m + n + q + r + s) as f64)
+}
+test "t" { assert f(Point(1.0, 2.0)) == 21.0 }

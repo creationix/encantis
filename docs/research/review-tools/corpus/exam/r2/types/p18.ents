@@ -1,0 +1,27 @@
+// p18 -- expected: refused. What a host reference cannot be or do.
+// Expected errors, in this order:
+//   '==' cannot be applied to Canvas and Canvas: Canvas is a host reference, which is not compared
+//   cannot assign Canvas to Other
+//   cannot take the size of (c: Canvas, n: i32): it holds Canvas ...      (wording guessed)
+//   cannot assign int(0) to Canvas: a Canvas is never null ...           (d; wording guessed)
+//   cannot lay out (Canvas, i32): it holds Canvas, and a host reference has no bytes ...  (guessed)
+//   cannot assign int(0) to Canvas: a Canvas is never null (a host reference that may be null is a ?Canvas)
+//   '==' cannot be applied to ?Canvas and int(0): none of a ?Canvas is written 0, the literal, and nothing computed is one
+//   dynamic index on value type [2]Canvas — ... a host reference is never in memory
+//   cannot assign Canvas to ?Other
+
+type Canvas = host
+type Other = host
+
+func a(c: Canvas) -> bool => c == c
+func b(c: Canvas) -> Other => c
+func c(t: (c: Canvas, n: i32)) -> u32 => sizeof((c: Canvas, n: i32))
+func d(c: Canvas) -> Canvas => if true { c } else { 0 }
+func e(c: Canvas) -> u32 {
+  let p = &(c, 1)
+  return 0
+}
+func f(c: ?Canvas) -> Canvas => c ?? 0
+func g(c: ?Canvas) -> bool => c == 0 + 0
+func h(cs: [2]Canvas, i: u32) -> Canvas => cs[i]
+func k(c: Canvas) -> ?Other => c

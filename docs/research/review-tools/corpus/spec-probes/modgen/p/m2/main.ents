@@ -1,0 +1,9 @@
+import "./geo" (
+  "mid" func mid(a: Point, b: Point) -> Point
+  "origin" global origin: Point
+)
+export func f() -> i32 {
+  let m = mid((x: 2, y: 4), (x: 4, y: 8))
+  return m.x + m.y + origin.x
+}
+test "mid" { assert f() == 9 }

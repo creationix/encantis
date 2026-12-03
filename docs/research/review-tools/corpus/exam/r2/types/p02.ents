@@ -1,0 +1,43 @@
+// p02 -- expected: checks, every test passes.
+// Narrow integers wrap at their width; a shift's count may be any integer
+// type, and a wider count widens the shift (width of the count, signedness
+// of the value).
+
+func add8(a: u8, b: u8) -> u8 => a + b
+func neg8(a: i8) -> i8 => -a
+func div8(a: i8, b: i8) -> i8 => a / b
+func neg32(x: u32) -> u32 => -x
+func shl8(x: u8, n: u8) -> u8 => x << n
+func shl_by_u32(x: u8, n: u32) -> u32 => x << n
+func shl_by_u64(x: u8, n: u64) -> u64 => x << n
+func sar_by_u64(x: i8, n: u64) -> i64 => x >> n
+func shl_assign(x: u8, n: u32) -> u8 {
+  x <<= n                          // keeps x's type: the low 8 bits
+  return x
+}
+func bit(i: u32) -> u64 => 1 << i          // a u32 shift: the 1 takes the count's type
+func bit64(i: u32) -> u64 => 1:u64 << i
+func rot8(x: u8) -> u8 => x <<< 1
+
+test "narrow integers wrap at their width" {
+  assert add8(200, 100) == 44
+  assert neg8(-128) == -128
+  assert div8(-128, -1) == -128            // divided in 32 bits, wrapped back: no trap
+  assert neg32(1) == 0xFFFFFFFF
+}
+
+test "a shift counts modulo 32, or the value's width" {
+  assert shl8(1, 7) == 128
+  assert shl8(1, 8) == 0
+  assert shl8(3, 32) == 3
+  assert shl_by_u32(0xFF, 4) == 0xFF0
+  assert shl_by_u64(1, 40) == 0x10000000000
+  assert sar_by_u64(-16, 2) == -4
+  assert shl_assign(0xFF, 4) == 0xF0
+  assert rot8(0x81) == 0x03
+}
+
+test "a constant shifted by a typed count takes the count's type" {
+  assert bit(40) == 256                    // bit 40 % 32
+  assert bit64(40) == 0x10000000000
+}

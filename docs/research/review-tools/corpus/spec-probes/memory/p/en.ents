@@ -1,0 +1,15 @@
+data word = [0x01020304:u32]
+data text = "abc"
+func poke() {
+  let w = text as *mut [3]u8
+  w[0] = 120
+}
+func same() -> []u8 => "abc"
+test "le" {
+  let b = word as [*]u8
+  assert b[0] == 4
+  assert b[3] == 1
+  poke()
+  assert text[0] == 120
+  assert (same()[0] ?? 0) == 120
+}

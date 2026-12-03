@@ -1,0 +1,25 @@
+type Canvas = host
+type Pt = (x: i32, y: i32)
+test "sizes" {
+  assert sizeof(u8) == 1
+  assert sizeof(i16) == 2
+  assert sizeof(f32) == 4
+  assert sizeof(u64) == 8
+  assert sizeof(u128) == 16
+  assert sizeof(i512) == 64
+  assert sizeof(bool) == 1
+  assert sizeof(*u64) == 4
+  assert sizeof([*]u8) == 4
+  assert sizeof(*[!]u8) == 4
+  assert sizeof([]u8) == 8
+  assert sizeof(?[]u8) == 8
+  assert sizeof(?*u8) == 4
+  assert sizeof(()) == 0
+  assert sizeof(Pt) == 8
+  assert sizeof((a: u8, b: u32)) == 5
+  assert sizeof([3]u16) == 6
+  assert sizeof([2][3]u8) == 6
+  assert sizeof(*[2][3]u8) == 4
+  assert sizeof(u32#6) == 4
+  assert sizeof data == 8
+}

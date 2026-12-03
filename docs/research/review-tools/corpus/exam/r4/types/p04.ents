@@ -1,0 +1,22 @@
+// p04: wide or 64-bit integers where at most 64 (or 32) bits are taken.
+// Expected: refused. Errors, in order:
+//   cannot match u128 against int(0)
+//   a loop count must be an integer of at most 32 bits, not u64
+//   an index must be an integer of at most 32 bits, not i64
+//   cannot assign int(-1) to u128
+//   '%' on u128 is not supported yet
+
+data cells = [1:u32, 2, 3, 4]
+
+func a(x: u128) -> u32 => match x {
+  0 => 1
+  _ => 2
+}
+func b(n: u64) -> u32 {
+  let t: u32 = 0
+  for i in n { t += 1 }
+  return t
+}
+func c(i: i64) -> u32 => cells[i] ?? 0
+func d() -> u128 => -1
+func e(x: u128) -> u128 => x % 10

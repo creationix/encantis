@@ -1,0 +1,12 @@
+// Source imports without a local name, so not callable (7.1)
+import "./lib" ("console.log" func(x: u32) -> u32
+  "__test1.f" func(x: u32) -> u32)
+export func console(x: u32) -> u32 {
+  func log(y: u32) -> u32 => y + 1
+  return log(x)
+}
+test "t" {
+  let k: u32 = 1
+  func f(x: u32) -> u32 => x + k
+  assert f(5) == 6 && console(5) == 6
+}

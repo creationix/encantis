@@ -1,0 +1,2 @@
+data big = mut [0:u8; 2147483648]
+export func f() -> u32 => big.len

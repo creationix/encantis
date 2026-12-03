@@ -1,0 +1,5 @@
+func f(pairs: [](u32, u32)) -> u32 {
+  let t: u32 = 0
+  for (a, b) in pairs { t += a * b }
+  return t
+}

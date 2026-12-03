@@ -1,0 +1,2 @@
+export func f() -> u8 { let c: u8 = '' 
+ return c }

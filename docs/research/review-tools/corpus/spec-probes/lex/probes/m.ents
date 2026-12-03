@@ -1,0 +1,4 @@
+export func f() -> bool {
+  let q = &'a'
+  return q
+}

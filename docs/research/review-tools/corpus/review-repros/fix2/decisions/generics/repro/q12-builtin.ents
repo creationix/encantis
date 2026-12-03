@@ -1,0 +1,7 @@
+func max(a: u32, b: u32) -> u32 => a
+func min(comptime T: type, a: T, b: T) -> T => a
+import "env" "abs" func abs(x: i32) -> i32
+export func f(a: u32, b: u32) -> u32 {
+  let sqrt = 3
+  return max(a, b) + min(a, b) + sqrt
+}

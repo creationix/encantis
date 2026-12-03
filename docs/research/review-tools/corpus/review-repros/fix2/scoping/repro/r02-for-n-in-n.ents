@@ -1,0 +1,11 @@
+func count(n: u32) -> u32 {
+  let t: u32 = 0
+  for n in n {
+    t += 1
+  }
+  return t
+}
+
+test "for n in n" {
+  assert count(4) == 4
+}

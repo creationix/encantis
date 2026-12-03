@@ -1,0 +1,2 @@
+export func hash(k: u32) -> u32 => k * 0x9e3779b1
+export func hash(k: u64) -> u32 => hash(k as u32)

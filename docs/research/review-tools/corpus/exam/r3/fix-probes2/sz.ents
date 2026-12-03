@@ -1,0 +1,1 @@
+func g() -> u32 => sizeof((u32) -> u32)

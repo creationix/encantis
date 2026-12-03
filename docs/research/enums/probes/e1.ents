@@ -1,0 +1,5 @@
+type Point = (x: i32, y: i32)
+def p = Point(1, 2)
+func f() -> i32 => Purple(1)
+func g(q: Point) -> i32 => q.z
+func h(q: *Point) -> i32 => match q { _ => 1 }

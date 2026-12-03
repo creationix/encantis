@@ -1,0 +1,10 @@
+data d: [][]u8 = [[1; 2]; 3]
+func rows(x: []u8) -> u32 {
+  let a: *[3][]u8 = [x; 3]
+  return a[2].len
+}
+test "a repeat of slices" {
+  assert d.len == 3
+  assert d[2].len == 2
+  assert rows("ab") == 2
+}

@@ -1,0 +1,7 @@
+type S = (n: u32, body: [4]u8)
+func mk() -> [4]u8 => [1, 2, 3, 4]
+func a(p: *mut [4]u8) { p.* = mk() }
+func b(c: bool, p: *mut [4]u8, q: *[4]u8) { p.* = if c { q.* } else { mk() } }
+func d(p: *mut S, q: *S) { let x = q.*  p.* = x }
+func e(p: *mut [4]u8) { let x: [4]u8 = mk()  let y = x  p.* = y }
+func f(c: bool, p: *mut [4]u8, q: *[4]u8) -> [4]u8 => if c { q.* } else { mk() }

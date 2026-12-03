@@ -1,0 +1,57 @@
+// p01: named and multiple results.
+// Expected: checks; every assert holds.
+//  - a result named like a parameter is that parameter (step's acc)
+//  - the last value of a block body fills named results: by name where the
+//    literal has names, in order where not (order)
+//  - a value that is not a literal fills them in order, whatever its fields
+//    are called (flip, rename)
+//  - `return value` does not assign the named result; a deferred expression
+//    reads it as it is (early)
+//  - a call of a function with several named results is a struct of them,
+//    which passes where a struct of those names is wanted (total)
+
+global seen: u32 = 0
+
+func note(v: u32) { seen = seen * 10 + v }
+
+func step(acc: u32, x: u32) -> (acc: u32, carry: u32) {
+  acc += x
+  if acc >= 10 {
+    carry = acc / 10
+    acc = acc % 10
+  }
+}
+
+func order(a: u32, b: u32) -> (lo: u32, hi: u32) {
+  if a < b { (hi: b, lo: a) } else { (b, a) }
+}
+
+func flip(p: (u32, u32)) -> (y: u32, x: u32) => p
+func rename(p: (a: u32, b: u32)) -> (x: u32, y: u32) => p
+
+func early(k: u32) -> (n: u32) {
+  defer note(n)
+  n = 4
+  return k when k > 5
+}
+
+type QR = (q: u32, r: u32)
+
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
+func total(d: QR) -> u32 => d.q * 10 + d.r
+
+test "named results" {
+  let (acc:, carry:) = step(7, 5)
+  assert acc == 2 && carry == 1
+  assert step(3, 4).acc == 7 && step(3, 4).carry == 0
+  let lo, hi = order(5, 2)
+  assert lo == 2 && hi == 5
+  assert order(1, 7).lo == 1 && order(1, 7).hi == 7
+  assert flip((1, 2)).y == 1
+  assert rename((a: 3, b: 4)).x == 3
+  assert early(9) == 9
+  assert seen == 4
+  assert early(2) == 4
+  assert seen == 44
+  assert total(divmod(17, 5)) == 32
+}

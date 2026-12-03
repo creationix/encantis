@@ -1,0 +1,16 @@
+export func Box(comptime T: type) -> type => (v: T, n: u32)
+export func bump(comptime T: type, b: *mut Box(T)) {
+  b.n += 1
+  note(b.n)
+}
+global seen: u32 = 0
+func note(x: u32) { seen = x }
+export func keyed(comptime K: type, k: K) -> u32 => hash(k) + 1
+func hash(k: u32) -> u32 => k * 3
+export func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
+export func fill(comptime n: u32, p: *mut [n]u8, v: u8) {
+  for i in n {
+    p[i] = v
+  }
+}
+export func size(comptime n: u32) -> u32 => n * 2

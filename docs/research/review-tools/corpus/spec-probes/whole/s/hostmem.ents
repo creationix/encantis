@@ -1,0 +1,2 @@
+type Canvas = host
+export func g(p: *Canvas) {}

@@ -1,0 +1,6 @@
+import "./lib2" (
+  "lib-end" func lib-end() -> u32
+)
+data maindata = "MAIN"
+test "same" { assert lib-end() == sizeof data
+ assert sizeof data == 15 }

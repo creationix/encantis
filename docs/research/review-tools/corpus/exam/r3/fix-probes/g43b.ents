@@ -1,0 +1,5 @@
+func w(a: u8, b: u8) -> u16 => ((a):u16 + b) * 2
+func x(a: u8, b: u8) -> u16 => (a as u16 + b) * 2
+func y(a: u8, b: u8) -> u16 => a:u16 + b
+func z(a: u8, b: u8) -> u32 => (a as u32 + b) / 2
+test "t" { assert w(200, 100) == 600  assert x(200, 100) == 600  assert y(200, 100) == 300  assert z(200, 100) == 150 }

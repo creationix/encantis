@@ -1,0 +1,65 @@
+// Probe p13 (refused): indexes that are not proven, and ranges that are no
+// types. Expected, in this order (signatures first, then bodies):
+//   range bound must be at least 1: u32#0 has no values          (m)
+//   range bound 300 is too large for u8, which has 256 values    (n2)
+//   range bound divides by zero                                   (o)
+//   index type u32#16 may exceed *[8]u32 bounds                   (a: k keeps its declared u32#16)
+//   runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)   (c: 3 == x narrows nothing)
+//   cannot assign u32#9 to u32#8 (the result of '+=')            (d)
+//   writing to an element needs an index known to be in range    (e: x assigned in the branch)
+//   index type u32#15 may exceed *[8]u32 bounds                   (f)
+//   runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)   (g: signed)
+//   runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)   (h: count not constant)
+//   runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)   (q: assert)
+//   runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)   (p: a name for a range, known bug)
+// and NO error for b(): `8 <= x` narrows, the constant may stand on the left.
+
+type Slot = u32#8
+
+data squares = [0:u32, 1, 4, 9, 16, 25, 36, 49]
+data buf = mut [0:u8; 8]
+
+func a(x: u32) -> u32 {
+  let k = x & 15
+  k &= 7
+  return squares[k]
+}
+func b(x: u32) -> u32 {
+  return 0 when 8 <= x
+  return squares[x]
+}
+func c(x: u32) -> u32 {
+  if 3 == x { return squares[x] }
+  return 0
+}
+func d(x: u32) -> u32 {
+  let i: u32#8 = x & 7
+  i += 1
+  return squares[i]
+}
+func e(x: u32, v: u8) {
+  if x < 8 {
+    buf[x] = v
+    x += 1
+  }
+}
+func f(i: u32#8) -> u32 => squares[i * 2]
+func g(x: i32) -> u32 {
+  return 0 when x < 0 || x >= 8
+  return squares[x]
+}
+func h(n: u32) -> u32 {
+  for i in n {
+    return squares[i]
+  }
+  return 0
+}
+func q(x: u32) -> u32 {
+  assert x < 8
+  return squares[x]
+}
+func p(i: Slot) -> u32 => squares[i]
+
+func m(i: u32#0) -> u32 => 0
+func n2(i: u8#300) -> u32 => 0
+func o(i: u32#(4 / 0)) -> u32 => 0

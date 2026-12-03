@@ -1,0 +1,15 @@
+type Point = (x: i32, y: i32)
+func a(p: *Point) { p.x = 1 }
+func b(small: u8, total: u32) { small += total }
+func c(s: []u8) {
+  let p: [*]u8 = s.ptr
+  let n: u32 = 0
+  set (p, n) = s
+}
+func d(q: *Point) {
+  let x: i32 = 0
+  let y: i32 = 0
+  set (x:, y:) = q
+}
+func e(a: u128) -> u128 => a +| 1
+func f(s: []mut u8) { s[0] = 1 }

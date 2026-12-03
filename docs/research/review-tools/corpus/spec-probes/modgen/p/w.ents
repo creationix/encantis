@@ -1,0 +1,2 @@
+export func f(p: [*]u8, n: u32) -> u8 => p[0]
+export func g(p: [*]mut u32) { p[0] = 1 }

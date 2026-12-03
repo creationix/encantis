@@ -1,0 +1,30 @@
+== q10-ident.ents
+$SCRATCH/fix2/decisions/generics/repro/q10-ident.ents:1:26: unknown identifier 'n-1' — did you mean 'n'?
+$SCRATCH/fix2/decisions/generics/repro/q10-ident.ents:1:26: cannot assign i32 to u32
+== q10-members.ents
+$SCRATCH/fix2/decisions/generics/repro/q10-members.ents:2:30: unknown identifier 'count'
+$SCRATCH/fix2/decisions/generics/repro/q10-members.ents:2:24: mismatched operands for '-': u32 and i32 (cast one side explicitly)
+$SCRATCH/fix2/decisions/generics/repro/q10-members.ents:4:27: no field 'len-1' on type []u8
+$SCRATCH/fix2/decisions/generics/repro/q10-members.ents:4:27: cannot assign i32 to u32
+== q12-builtin.ents
+$SCRATCH/fix2/decisions/generics/repro/q12-builtin.ents:6:10: mismatched operands for '+': u32 and i32 (cast one side explicitly)
+== q15-struct-arg.ents
+$SCRATCH/fix2/decisions/generics/repro/q15-struct-arg.ents: Line 4, col 36:
+  3 | export func f(a: Pt) -> i32 {
+> 4 |   let r = pick((name: []u8, at: Pt), ("a", a), ("b", a))
+                                         ^
+  5 |   return r.at.x
+Expected "->"
+== q16-sizeof.ents
+OK: 1 declarations across 1 module
+== q8-gt.ents
+$SCRATCH/fix2/decisions/generics/repro/q8-gt.ents:4:34: 'gt' is ambiguous for (u32, int(10))
+$SCRATCH/fix2/decisions/generics/repro/q8-gt.ents:6:34: 'gt' is ambiguous for (int(10), u32)
+== q8-hash5.ents
+$SCRATCH/fix2/decisions/generics/repro/q8-hash5.ents:4:27: 'hash' is ambiguous for (int(5))
+== q8-mixed.ents
+$SCRATCH/fix2/decisions/generics/repro/q8-mixed.ents:5:32: 'put' is ambiguous for (u8, int(3))
+== q9-keep.ents
+$SCRATCH/fix2/decisions/generics/repro/q9-keep.ents:3:33: cannot infer T for 'keep' from untyped literals: write keep(u32, ...) or give a literal its type
+$SCRATCH/fix2/decisions/generics/repro/q9-keep.ents:4:33: cannot infer T for 'keep' from untyped literals: write keep(i32, ...) or give a literal its type
+$SCRATCH/fix2/decisions/generics/repro/q9-keep.ents:5:27: cannot infer T for 'keep' from untyped literals: write keep(i32, ...) or give a literal its type

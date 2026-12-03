@@ -1,0 +1,45 @@
+// A WASI report: a number written in decimal into a buffer, and a template
+// literal of the name, the digits and fixed text given to fd_write as its
+// list of byte ranges; the test host's fd_write counts what it writes.
+// Expected: checks; every test passes (two lines are printed by the tests).
+
+import "wasi_snapshot_preview1" "fd_write" func fd_write(fd: i32, iovs: [][]u8, written: *mut u32) -> i32
+
+export memory
+
+data digits = mut [0:u8; 10]
+
+// n in decimal, in the digits buffer: valid until the next call
+func decimal(n: u32) -> []u8 {
+  let i: u32 = digits.len
+  loop {
+    i -= 1
+    if let d = &digits[i] { d.* = '0' + (n % 10) as u8 }
+    n /= 10
+    break when n == 0
+  }
+  return digits[i..] ?? ""
+}
+
+// Writes "name: n codepoints" and a newline; the bytes written, or 0 where fd_write failed
+export func report(name: []u8, n: u32) -> u32 {
+  let written = &0:u32
+  let err = fd_write(1, `${name}: ${decimal(n)} codepoints\n`, written)
+  return if err == 0 { written.* } else { 0 }
+}
+
+export "_start" func main() {
+  report("hello", 5)
+}
+
+test "numbers in decimal" {
+  assert decimal(0).len == 1 && (decimal(0)[0] ?? 0) == '0'
+  assert decimal(4294967295).len == 10
+  let d = decimal(907)
+  assert d.len == 3 && (d[0] ?? 0) == '9' && (d[2] ?? 0) == '7'
+}
+
+test "a report goes to standard output" {
+  assert report("caf\u{e9}", 4) == 20
+  assert report("", 12) == 16
+}

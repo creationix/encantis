@@ -1,0 +1,18 @@
+// p15_lib: a source module that p15, p16 and p17 import.
+// Expected on its own: checks; its test passes.
+// Its hash is not exported: a call in bucket's body finds it here first.
+
+func hash(k: u32) -> u32 => k * 2654435761
+
+export func bucket(comptime K: type, k: K, n: u32) -> u32 => k.hash() % n
+
+export global used: u32 = 0
+
+export "count" func tally() -> u32 {
+  used += 1
+  return used
+}
+
+test "a u32 key uses this module's hash" {
+  assert bucket(3:u32, 1000) == 987        // 3 * 2654435761 wraps to 3668339987
+}

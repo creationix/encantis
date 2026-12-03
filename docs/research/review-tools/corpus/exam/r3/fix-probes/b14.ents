@@ -1,0 +1,8 @@
+global log: u32 = 0
+func note(d: u32) { log = log * 10 + d }
+test "a" {
+  defer note(1)
+  note(2)
+  assert log == 2
+}
+test "b" { assert log == 21 }

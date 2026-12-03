@@ -1,0 +1,28 @@
+// REFUSED. A fixed-capacity stack, Stack(n, T), used rightly once and wrongly
+// four times.
+// Probes: a generic type applied with too few arguments in a signature
+// (second pass), a call that writes some comptime arguments, a method call on
+// a value held in registers, and an error inside an instance (a run-time index
+// into an array field held in registers), listed after the module's own.
+
+func Stack(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: [n]T)
+
+func push(comptime n: u32, comptime T: type, s: *mut Stack(n, T), x: T) -> bool {
+  let at = s.len
+  return false when at >= n
+  s.items[at] = x
+  s.len = at + 1
+  return true
+}
+
+// The top element of a stack passed by value.
+func top(comptime n: u32, comptime T: type, s: Stack(n, T)) -> T => s.items[s.len - 1]
+
+data st: Stack(4, u32) = mut (0, [0; 4])
+
+export func a(x: u32) -> bool => st.push(x)
+export func b() -> u32 => top(st.*)
+export func c(x: u32) -> bool => push(4, st, x)
+export func d(v: Stack(4, u32)) -> bool => v.push(1)
+
+func e(s: *Stack(u32)) -> u32 => 0

@@ -1,0 +1,17 @@
+export func f() -> u32 {
+  let t: []u8 = `abc`
+  return t.len
+}
+export func g() -> u32 {
+  let t: []u8 = ["abc"]
+  return t.len
+}
+export func k() -> u32 {
+  let t: []u8 = ["ab", "cd"]
+  return t.len
+}
+test "t" {
+  assert f() == 3
+  assert g() == 3
+  assert k() == 4
+}

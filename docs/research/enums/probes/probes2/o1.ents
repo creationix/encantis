@@ -1,0 +1,21 @@
+type P = (x: u8)
+func a(p: P) -> u8 => p + 1
+func b(p: P) -> P => -p
+func c(p: P) -> bool => !p
+func d(p: P) -> P => ~p
+func e(p: P) {
+  let q = p
+  q += 1
+}
+func f(p: P) -> P => min(p, p)
+func g(xs: *[4]u8, p: P) -> u8 => xs[p]
+func h(p: P) {
+  for i in p { }
+}
+func k(p: P) -> u8 => if p { 1 } else { 0 }
+func m(p: P) -> P => abs(p)
+func n(p: P) {
+  while p { }
+}
+func t(p: P) -> []u8 => "a${p}"
+func s(p: P) -> P => p << 1

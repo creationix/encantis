@@ -1,0 +1,4 @@
+import "./util" (
+  "add" func add(a: i64) -> f32
+)
+export func f() -> i32 => add(1, 2)

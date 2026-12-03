@@ -1,0 +1,31 @@
+// Wide integers: limbs of 64 bits, widening into them, casts out of them.
+// Expected: checks, and every test passes.
+
+func wide(a: u64, b: u64) -> u128 => (a as u128) * b
+func high(x: u128) -> u64 => (x >> 64) as u64
+func low(x: u128) -> u64 => x as u64
+func signed(x: u64) -> i128 => x                 // an unsigned value widens to a wider signed one
+
+test "a u128 is two u64 limbs" {
+  let big: u128 = 18446744073709551616           // 2^64 needs its type written
+  assert high(big) == 1 && low(big) == 0
+  let m = big - 1
+  assert high(m) == 0 && low(m) == 0xFFFFFFFFFFFFFFFF
+  let w: u128 = low(m)
+  assert w == 18446744073709551615
+  let p = wide(1 << 63, 4)
+  assert high(p) == 2 && low(p) == 0
+  assert (big | 1) & 3 == 1
+}
+
+test "signed wide integers compare signed" {
+  let n: i128 = -1
+  assert n < 0
+  assert n as u128 > 18446744073709551616
+  assert n as u64 == 0xFFFFFFFFFFFFFFFF
+  assert signed(0xFFFFFFFFFFFFFFFF) > 0
+  assert -signed(1) < 0
+  assert max(n, 3) == 3
+  assert abs(n) == 1
+  assert sizeof(u128) == 16 && sizeof(i256) == 32 && sizeof(u512) == 64
+}

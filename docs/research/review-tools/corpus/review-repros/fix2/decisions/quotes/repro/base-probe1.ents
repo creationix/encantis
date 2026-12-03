@@ -1,0 +1,4 @@
+export func a() -> u8 {
+  let x: [3]u8 = (1, 2, 3)
+  return x[0]
+}

@@ -1,0 +1,5 @@
+data z: *[!]u8 = "abc"
+export func d() -> u32 {
+  let x = z.*
+  return x.len
+}

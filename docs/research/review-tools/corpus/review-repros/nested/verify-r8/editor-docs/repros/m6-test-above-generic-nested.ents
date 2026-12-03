@@ -1,0 +1,11 @@
+test "declares tf" {
+  func tf() -> u32 => 2
+  assert gen(1 as u32) == 3
+  assert tf() == 2
+}
+func gen(comptime T: type, x: T) -> u32 {
+  func tf() -> u32 => 3
+  return tf() + x.tff()
+}
+func tff(comptime T: type, x: T) -> u32 => 0
+export func above() -> u32 => gen(1 as u32)

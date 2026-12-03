@@ -1,0 +1,7 @@
+// A type that refers to itself through a pointer cannot be assigned to itself. The plan's
+// way to a linked structure with a generic type (through a `type`) meets the same error.
+func Cell(comptime T: type, comptime N: type) -> type => (head: T, next: ?*N)
+type IntList = Cell(u32, IntList)
+type Plain = (head: u32, next: ?*Plain)
+func rest(l: *IntList) -> ?*IntList => l.next
+func rest2(l: *Plain) -> ?*Plain => l.next

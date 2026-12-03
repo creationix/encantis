@@ -1,0 +1,34 @@
+global hits: u32 = 0
+func bump() -> u32 { hits += 1
+ return hits }
+func tail() -> (n: u32) {
+  n = 10
+  bump()
+}
+func mixed(c: bool) -> (n: u32) {
+  n = 1
+  if c { 5 } else { n = 3 }
+}
+func both(c: bool) -> (n: u32) {
+  n = 1
+  if c { 5 } else { 6 }
+}
+func noelse(c: bool) -> (n: u32) {
+  n = 1
+  if c { 5 }
+}
+func arms(k: u32) -> (n: u32) {
+  n = 1
+  match k { 0 => { n = 7 }, _ => 9 }
+}
+func arms2(k: u32) -> (n: u32) {
+  match k { 0 => { n = 7 }, _ => { n = 9 } }
+}
+test "t" {
+  assert tail() == 1
+  assert mixed(true) == 1 && mixed(false) == 3
+  assert both(true) == 5 && both(false) == 6
+  assert noelse(true) == 1
+  assert arms(0) == 7 && arms(3) == 1
+  assert arms2(0) == 7 && arms2(3) == 9
+}

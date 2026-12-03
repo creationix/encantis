@@ -1,0 +1,37 @@
+// p04: calls of shared names that are refused, a generic that shares a name,
+// an export name used twice, and a declared function that takes a builtin's
+// place.
+// Expected errors, in this order:
+//   'dup' is already declared: a generic function's name is unique in its module
+//   export name 'total' is used twice: give one an explicit name ...
+//   'pick' is ambiguous for (int(3))
+//   'width' is ambiguous for (u8)
+//   'width' is ambiguous for (int(300))
+//   argument 1: cannot assign int(-3) to []u8
+//   'width' takes positional arguments
+//   'pick' is the name of several functions: it can only be called, where the arguments say which one
+
+func pick(x: u32#4) -> u32 => 4
+func pick(x: u64) -> u32 => 64
+
+func width(x: u16) -> i32 => 16
+func width(x: i16) -> i32 => -16
+
+// The only abs of the module now: the builtin is gone here.
+func abs(s: []u8) -> u32 => s.len
+
+func dup(comptime T: type, a: T) -> T => a
+func dup(a: u32) -> u32 => a
+
+export global total: u32 = 0
+export "total" func sum-all() -> u32 => total
+
+func a() -> u32 => pick(3)                 // 3 fits a u32#4 and a u64
+func b(x: u8) -> i32 => width(x)           // a u8 widens to both
+func c() -> i32 => width(300)              // 300 fits both
+func d() -> u32 => abs(-3)
+func e(x: u16) -> i32 => width(x:i16)      // a name and a colon name the argument
+func f() -> u32 {
+  let g = pick
+  return 0
+}

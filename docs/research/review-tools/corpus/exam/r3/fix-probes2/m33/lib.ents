@@ -1,0 +1,2 @@
+export func hash(k: u32) -> u32 => 1
+export func bucket(comptime T: type, k: T, n: u32) -> u32 => hash(k) % n

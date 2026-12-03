@@ -1,0 +1,34 @@
+// What host references refuse.
+// Expected: refused. Errors (those about layout may come first):
+//   held  cannot lay out Slot: it holds ?Canvas                       (wording a guess)
+//   a     cannot take the size of Slot: it holds ?Canvas ...          (wording a guess)
+//   b     cannot point to Slot: it holds ?Canvas, and a host reference has no bytes, so it is never in memory
+//   c     cannot assign Screen to Context                             (or "Canvas to Context")
+//   d     '==' cannot be applied to ?Canvas and int(0): none of a ?Canvas is written 0, the literal, and nothing computed is one
+//   e     '==' cannot be applied to Canvas and int(0): a Canvas is never null
+//   f     '==' cannot be applied to ?Canvas and ?Canvas: ?Canvas is a host reference that may be none, which is only compared with 0
+//   g     cannot cast int(0) to Canvas: a Canvas is never null
+//   i     'cv' needs a value where it is declared: a Canvas has no default
+//   j     result 'r' cannot start with a default: a Canvas has no default (a ?Canvas starts as none); return the value instead
+// Accepted: h (a guess: a match with only `_`), k
+
+type Canvas = host
+type Context = host
+type Screen = Canvas
+type Slot = (c: ?Canvas, n: i32)
+
+data held: Slot = (0, 1)
+
+func a() -> u32 => sizeof(Slot)
+func b(p: *Slot) {}
+func c(s: Screen) -> Context => s
+func d(x: ?Canvas) -> bool => x == 1 - 1
+func e(cv: Canvas) -> bool => cv == 0
+func f(x: ?Canvas, y: ?Canvas) -> bool => x == y
+func g() -> ?Canvas => 0 as Canvas
+func h(cv: Canvas) -> u32 => match cv { _ => 1 }
+func i() {
+  let cv: Canvas
+}
+func j() -> (r: Canvas) {}
+func k(cv: Canvas) -> ?Screen => cv

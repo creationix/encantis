@@ -1,0 +1,5 @@
+data t = [10:u32, 20, 30, 40]
+data u = [99:u32]
+func get(i: u32#4) -> u32 => t[i]
+export func f(x: u8) -> u32 => get(x)
+test "a u8 passed for a u32#4" { assert f(4) == 99 }

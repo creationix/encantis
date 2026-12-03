@@ -1,0 +1,13 @@
+func a(x: u8) -> u32#100 => x
+func a(x: u8) -> u8#100 => x
+func a(x: u16) -> u32#100 => x
+func a(x: u32) -> u32#100 => x
+func a(x: u8#200) -> u32#100 => x
+func a(p: []mut u32#4) -> []mut u32 => p
+func a(p: [*]u32#4) -> [*]u32 => p
+func a(p: *[3]u32#4) -> *[3]u32 => p
+func a(p: *[3]u32#4) -> []u32 => p
+func a(x: u32#4) -> u64#4 => x
+func a(x: u64#4) -> u32#4 => x
+func a(x: u64#4) -> u32 => x
+func a(x: i8) -> u32#4 => x

@@ -1,0 +1,25 @@
+// p14: what a null-terminated array refuses.
+// Expected: refused. Errors, in order:
+//   index 0 on *[!]u8 requires 'if let' or '??': its length is only found at run time, by a scan   (a)
+//   cannot take a range of *[!]u8: use a slice or a pointer to an array                           (b)
+//   cannot iterate over *[!]u8: use a count, a slice, or a pointer to a fixed-size array          (c)
+//   cannot find the length of *[!]Rgb: the scan for its zero end needs elements of 1, 2, 4 or 8 bytes  (d)
+//   cannot assign *[!]u8 to []u8                                                                   (e)
+//   memzero dest: *mut [!]u8 has no size known at compile time                                     (f)
+// The declaration of colors itself gives no error.
+
+type Rgb = (r: u8, g: u8, b: u8)
+
+data name: *[!]u8 = "ada"
+data colors: *[!]Rgb = [(1, 2, 3), (4, 5, 6)]
+
+func a() -> u8 => name[0]
+func b() -> []u8 => name[1..]
+func c() -> u32 {
+  let t: u32 = 0
+  for x in name { t += x }
+  return t
+}
+func d() -> u32 => colors.len
+func e() -> []u8 => name
+func f(z: *mut [!]u8) { memzero(z) }

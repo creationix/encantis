@@ -1,0 +1,18 @@
+// 1 + 2^-24 = 1.000000059604644775390625 is the midpoint of the f32s 1 and
+// 1 + 2^-23 = 1.00000011920928955078125. The literal `above` is a little above
+// it, so the f32 nearest it is 1 + 2^-23; `below` is a little below it, so
+// the f32 nearest it is 1. Both are the same f64 (the midpoint).
+def above: f32 = 1.0000000596046448
+def below: f32 = 1.0000000596046447
+global ga: f32 = 1.0000000596046448
+global gb: f32 = 1.0000000596046447
+data d: *[2]f32 = [1.0000000596046448, 1.0000000596046447]
+
+export "code_above" func ca() -> f32 => 1.0000000596046448
+export "def_above" func da() -> f32 => above
+export "global_above" func ga1() -> f32 => ga
+export "data_above" func dd1() -> f32 => d[0]
+export "code_below" func cb() -> f32 => 1.0000000596046447
+export "def_below" func db() -> f32 => below
+export "global_below" func gb1() -> f32 => gb
+export "data_below" func dd2() -> f32 => d[1]

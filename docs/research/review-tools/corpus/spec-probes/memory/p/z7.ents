@@ -1,0 +1,3 @@
+data greeting = "Hello"
+def e = sizeof data
+func end() -> u32 => e

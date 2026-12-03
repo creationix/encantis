@@ -1,0 +1,14 @@
+type Canvas = host
+import "env" "make" func make() -> Canvas
+import "env" "g" global g: Canvas
+import "env" "o" global o: ?Canvas
+import "env" "n" global n: u32
+func keep(c: Canvas) -> Canvas => c
+test "globals keep their promise" {
+  assert o == 0
+  assert n == 0
+  let c = keep(g)
+}
+test "an import throws" {
+  let c = make()
+}

@@ -1,0 +1,35 @@
+[
+ {
+  "round": 1,
+  "graders": 4,
+  "probes": 80,
+  "matched": 66,
+  "issues": 74,
+  "major": 15,
+  "fixed": {
+   "major": 15,
+   "minor": 59
+  }
+ },
+ {
+  "round": 2,
+  "graders": 4,
+  "probes": 80,
+  "matched": 68,
+  "issues": 76,
+  "major": 16,
+  "fixed": {
+   "major": 14,
+   "minor": 53
+  }
+ },
+ {
+  "round": 3,
+  "graders": 3,
+  "probes": 71,
+  "matched": 65,
+  "issues": 56,
+  "major": 3,
+  "fixed": null
+ }
+]

@@ -1,0 +1,7 @@
+def kk = 2
+export func f(comptime n: u32, p: *[n * kk]u8) -> u32 => n * kk + p.len
+export func sum(comptime n: u32, xs: *[n]u32) -> (total: u32) {
+  for i in n {
+    total += xs[i]
+  }
+}

@@ -1,0 +1,7 @@
+export func f(xs: []u32) -> u32 {
+  let s: u32 = 0
+  for i, v in xs {
+    s += v * i
+  }
+  return s
+}

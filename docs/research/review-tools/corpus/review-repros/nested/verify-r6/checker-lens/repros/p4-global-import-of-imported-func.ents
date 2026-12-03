@@ -1,0 +1,9 @@
+import "./lib" "dbl" func dbl(x: u32) -> u32
+import "env" "hf" func hf() -> u32
+export func f() -> u32 => dbl(1) + hf()
+
+test "t" {
+  import "./lib" "g" global dbl: u32
+  import "env" "x" global hf: u32
+  assert true
+}

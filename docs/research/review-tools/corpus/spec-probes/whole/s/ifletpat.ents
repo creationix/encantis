@@ -1,0 +1,5 @@
+type P = (x: i32, y: i32)
+export func g(p: P) -> i32 {
+  if let P(x, y) = p { return x }
+  return 0
+}

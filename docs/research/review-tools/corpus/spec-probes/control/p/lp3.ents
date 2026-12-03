@@ -1,0 +1,5 @@
+type B = (pos: (x: i32, y: i32), n: i32)
+func f(b: B) -> i32 {
+  let (pos: (x:, y:), n:) = b
+  return x
+}

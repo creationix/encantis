@@ -1,0 +1,4 @@
+type P = (x: i32, y: i32)
+export global g: P = P(1, 2)
+export global g_x: f64 = 2.5
+export func bump() { g.x += 10 }

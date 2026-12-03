@@ -1,0 +1,5 @@
+def k = 4
+export func f() {
+  let x = [1, 300:i64]
+  let y: bool = x
+}

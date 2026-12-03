@@ -1,0 +1,30 @@
+// p10 -- expected: refused. Fixed arrays held in registers.
+// Expected errors, in this order:
+//   cannot convert [3]u8 to [3]u64 implicitly: convert its fields   (wording guessed)
+//   index -1 out of bounds for [4]u8                                (wording guessed)
+//   '==' cannot be applied to [3]i32 and [3]i32
+//   cannot assign (i32, i32) to [2]u16
+//   dynamic index on value type [4]u8 — use a pointer or slice for dynamic access
+//   cannot assign [2]u32 to []u32
+//   cannot assign [3]i32 to []i32
+//   rows of different lengths
+
+func a(c: [3]u8) -> [3]u64 => c
+func b(v: [4]u8) -> u8 => v[-1]
+func c(v: [3]i32, w: [3]i32) -> bool => v == w
+func d() -> u32 {
+  let t = (1, 2)
+  let arr: [2]u16 = t
+  return 0
+}
+func e(v: [4]u8, k: u32#4) -> u8 => v[k]
+func f(v: [2]u32) -> []u32 => v
+func g() -> u32 {
+  let v = [1, 2, 3]
+  let s: []i32 = v
+  return 0
+}
+func h() -> u32 {
+  let rows = [[1, 2], [3]]
+  return 0
+}

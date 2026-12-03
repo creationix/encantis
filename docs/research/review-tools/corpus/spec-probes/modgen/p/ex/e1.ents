@@ -1,0 +1,9 @@
+export func add(a: i32, b: i32) -> i32 => a + b
+export "_start" func main() { }
+export global counter: i32 = 0
+export global size: (w: i32, h: i32) = (3, 4)
+export global order: []i32
+export "pos" global p: (i32, i32) = (1, 2)
+export func id(comptime T: type, x: T) -> T => x
+export func Pair(comptime A: type) -> type => (a: A, b: A)
+export memory

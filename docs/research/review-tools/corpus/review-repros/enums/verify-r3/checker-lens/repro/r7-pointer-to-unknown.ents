@@ -1,0 +1,17 @@
+// p, q and s point to a type that did not resolve (one error each, at the
+// type). What is wrong below is wrong whatever they point to: p is const, q is
+// a many-pointer, *[4]T has 4 elements, no pointer casts to a struct, a slice
+// is no number, and a function's name has no run-time value to cast.
+type Point = (x: i32, y: i32)
+func g() -> u32 => 1
+func f(p: *[4]Nope, q: [*]Nope, s: []Nope, m: *mut [4]u8) {
+  p[0] = 5
+  memset(p, 0, 4)
+  memzero(p)
+  memcpy(q, m, 4)
+  let a = p[5..9]
+  let b = q[1..]
+  let c = p as Point
+  let d = s as u32
+  let e = g as *Nope
+}

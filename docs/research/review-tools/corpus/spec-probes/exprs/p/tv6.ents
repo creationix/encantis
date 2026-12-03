@@ -1,0 +1,2 @@
+export func sl(s: []u8) -> u16 => s.ptr.u16[1]
+test "t" { assert sl(x"01020304") == 0x0403 }

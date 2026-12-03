@@ -1,0 +1,5 @@
+data a: *[2]u32 = [(1, 2), 7]
+export func g() -> u32 => a[0] + a[1]
+test "t" {
+  assert a[1] == 7
+}

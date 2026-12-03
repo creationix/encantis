@@ -1,0 +1,35 @@
+// A heap's requirements broken: a type with no less, an operator on a struct,
+// and a header held by value. Expected: refused, with these errors in order
+// (the module's own error first, then the instances, in the order of the calls):
+//   push takes *mut Heap(u32) first; the receiver is a Heap(u32), which is held in registers and has no address
+//   no function 'less' accepts (f64, f64), in first(T = f64)
+//   '<' cannot be applied to Job and Job, in least(T = Job)
+
+type Job = (prio: u32, id: u32)
+
+func Heap(comptime T: type) -> type => (items: [*]mut T, len: u32, cap: u32)
+
+func less(a: u32, b: u32) -> bool => a < b
+
+func push(comptime T: type, h: *mut Heap(T), x: T) -> bool {
+  return false when h.len >= h.cap
+  h.items[h.len] = x
+  h.len += 1
+  return true
+}
+
+func least(comptime T: type, a: T, b: T) -> T => if a < b { a } else { b }
+
+// The least element by a linear scan
+func first(comptime T: type, h: *Heap(T)) -> T {
+  let best = h.items[0]
+  for i in h.len {
+    if less(h.items[i], best) { best = h.items[i] }
+  }
+  return best
+}
+
+export func a(h: *mut Heap(f64)) -> f64 => first(h)
+export func b(x: Job, y: Job) -> Job => least(x, y)
+export func c(h: *mut Heap(Job), j: Job) -> bool => h.push(j)
+func d(h: Heap(u32)) -> bool => h.push(1)

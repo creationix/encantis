@@ -1,0 +1,1 @@
+func a(p: *mut [2][]mut u8) -> []mut []u8 => p

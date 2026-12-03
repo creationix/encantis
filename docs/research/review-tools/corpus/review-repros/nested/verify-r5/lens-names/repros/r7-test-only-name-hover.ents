@@ -1,0 +1,15 @@
+func apply(comptime k: () -> u32) -> u32 => k()
+
+test "declares tf" {
+  func tf() -> u32 => 2
+  assert apply(tf) == 2
+}
+
+export func below() -> u32 => apply(tf)
+
+func gen(comptime T: type) -> u32 => apply(tf)
+
+test "a later test" {
+  assert apply(tf) == 2
+  assert gen(u32) == 2
+}

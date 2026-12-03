@@ -1,0 +1,8 @@
+import "./lib" "where_lib" func where_lib() -> u32
+import "./a" "addr_a" func addr_a() -> u32
+import "./b" "addr_b" func addr_b() -> u32
+test "the program's data keeps its addresses (8, 11 and 19 without tests)" {
+  assert where_lib() == 8
+  assert addr_a() == 11
+  assert addr_b() == 19
+}

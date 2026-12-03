@@ -1,0 +1,14 @@
+global calls: u32 = 0
+func next() -> u32 {
+  calls += 1
+  return calls
+}
+func a() -> u32 => match next() { 1 => 10 2 => 20 _ => 30 }
+func b() -> u32 => match next() { _ => 5 }
+test "t" {
+  calls = 1
+  assert a() == 20
+  assert calls == 2
+  assert b() == 5
+  assert calls == 3
+}

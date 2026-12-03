@@ -1,0 +1,13 @@
+func Box(comptime n: u32) -> type => (len: u32, items: [n]u32)
+func get(comptime n: u32, b: *Box(n), i: u32) -> u32 => b.items[i] ?? 0
+type B3 = (len: u32, items: [3]u32)
+func get2(p: *B3, i: u32) -> u32 => p.items[i] ?? 0
+data bx: Box(3) = (3, [1, 2, 3])
+export func f(i: u32) -> u32 => get(bx, i)
+export func g(i: u32) -> u32 => get2(bx, i)
+func h(b: B3, i: u32) -> u32 => b.items[i] ?? 0
+test "t" {
+  assert f(2) == 3
+  assert f(9) == 0
+  assert g(1) == 2
+}

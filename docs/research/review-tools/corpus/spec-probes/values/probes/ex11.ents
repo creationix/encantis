@@ -1,0 +1,15 @@
+data buf = mut [0:u8; 12]
+type Cursor = (at: u32)
+
+func a(x: i32) -> u8 {
+  return 0 when x < 0 || x >= 12
+  return buf[x]
+}
+func b(c: Cursor) -> u8 {
+  return 0 when c.at >= 12
+  return buf[c.at]
+}
+func c(x: u32, n: u32) -> u8 {
+  return 0 when x >= n
+  return buf[x]
+}

@@ -1,0 +1,3 @@
+func a(x: int(5)) -> u32 => x
+func b() -> u32 => a(5)
+def k: int(7) = 7

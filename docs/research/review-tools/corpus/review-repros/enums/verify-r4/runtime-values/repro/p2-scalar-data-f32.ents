@@ -1,0 +1,20 @@
+// A number laid out by itself (`data x: f64 = ...`) that is an f32 (0.1:f32,
+// a typed f32 def, negated or in parentheses) is the f64 nearest the number
+// written; in an array, in code and in a global it is the f32 widened (3.1).
+def tenth: f32 = 0.1
+
+data a: f64 = tenth
+data b: f64 = 0.1:f32
+data c: f64 = (tenth)
+data d: f64 = -tenth
+data e: *[1]f64 = [tenth]
+global g: f64 = tenth
+
+func code() -> f64 => tenth
+
+test "array" { assert e[0] == code() }
+test "global" { assert g == code() }
+test "scalar tenth" { assert a.* == code() }
+test "scalar 0.1:f32" { assert b.* == code() }
+test "scalar (tenth)" { assert c.* == code() }
+test "scalar -tenth" { assert d.* == -code() }

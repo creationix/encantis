@@ -1,0 +1,2 @@
+func id(comptime T: type, x: Q) -> T => 0
+export func f() -> u32 => id(u32, 1)

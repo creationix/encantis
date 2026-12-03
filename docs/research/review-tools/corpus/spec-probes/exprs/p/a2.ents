@@ -1,0 +1,8 @@
+func div(a: i32, b: i32) -> i32 => a / b
+func rem(a: i32, b: i32) -> i32 => a % b
+func rem64(a: i64, b: i64) -> i64 => a % b
+test "minrem" { assert rem(-2147483648, -1) == 0 }
+test "minrem64" { assert rem64(-9223372036854775808, -1) == 0 }
+test "mindiv" { assert div(-2147483648, -1) == 0 }
+test "zero" { assert div(1, 0) == 0 }
+test "zerorem" { assert rem(1, 0) == 0 }

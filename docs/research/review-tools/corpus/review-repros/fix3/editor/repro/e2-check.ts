@@ -1,0 +1,10 @@
+const root = process.argv[2]
+const { parse } = await import(`${root}/packages/compiler/parser.ts`)
+const { typecheck } = await import(`${root}/packages/compiler/checker.ts`)
+const src = await Bun.file(process.argv[3]).text()
+const p = parse(src)
+const r = typecheck(p.module!, src)
+console.log('errors', r.errors.map((e: any) => [e.offset, e.message]))
+console.log('warnings', r.warnings.map((e: any) => [e.offset, e.message]))
+console.log('refs', [...r.references])
+console.log('defs', [...r.symbolDefOffsets])

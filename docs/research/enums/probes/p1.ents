@@ -1,0 +1,9 @@
+enum Color { Red, Green, Rgb(r: u8, g: u8, b: u8) }
+type P = (x: i32, y: i32)
+
+export func f(p: P) -> i32 => match p {
+  P(0, 0) => 1
+  _ => 0
+}
+export func g(x: u32) -> u32 => match x { Foo => 1, Bar(y) => y, _ => 2 }
+export func h(x: u32) -> u32 => match x { n => 1, _ => 2 }

@@ -1,0 +1,11 @@
+type Pt = (x: i32, y: i32)
+data pt = mut (1, 2):Pt
+func a(p: *mut Pt) { memzero(p) }
+func b(p: *mut [!]u8) { memzero(p) }
+func c(p: *mut [4]u32) { memset(p, 1, 16) }
+func d(p: *mut [4]u32, q: [*]u32) { memcpy(p, q, 16) }
+func e(p: *mut [4]u32, n: u32) { memset(p, 0, n) }
+func f(p: *mut [4]u32, v: u32) { memset(p, v, 4) }
+func g(p: *mut [2][3]u8) { memset(p, 0, 8) }
+func h(p: *mut [2x3]u8) { memzero(p) }
+func i(p: *mut [4]u8, q: *[!]u8) { memcpy(p, q, 4) }

@@ -1,0 +1,68 @@
+export memory 1
+data grid: *@Grid@ = [[1, 2, 3], [4, 5, 6]]
+data mg: *mut @Grid@ = mut [[1, 2, 3], [4, 5, 6]]
+data one: *@Row@ = [8, 9, 10]
+data mone: *mut @Row@ = mut [8, 9, 10]
+func at(g: *@Grid@, i: u32, j: u32) -> i32 {
+  if let r = g[i] { return r[j] ?? -1 }
+  return -2
+}
+func fixed(g: *@Grid@) -> i32 => g[1][2] + g[0][0]
+func total(g: *@Grid@) -> i32 {
+  let n = 0
+  for row in g {
+    for x in row { n += x }
+  }
+  return n
+}
+func wid(g: *@Grid@) -> u32 => g.wid + g.len
+func addr(g: *@Grid@) -> i32 => (&g[1]).*[0]
+func part(g: *@Grid@) -> u32 => g[1..].len
+func sl(s: [][3]i32) -> u32 => s.len + 4
+func mp(p: [*][3]i32) -> i32 => p[1][0]
+func setc(m: *mut @Grid@, v: i32) {
+  m[1][2] = v
+}
+func widen(m: *mut @Row@) -> i32 {
+  let r: *@Row@ = m
+  return r[1]
+}
+func plain(r: *[3]i32) -> i32 => r[2]
+func named(r: *@Row@) -> i32 => r[0]
+func pick(f: bool) -> i32 {
+  let p = if f { one } else { mone }
+  return p[0]
+}
+func copy() {
+  memcpy(mone, one, 12)
+  memzero(mone)
+}
+func lit() -> i32 => total([[1, 1, 1], [2, 2, 2]])
+func opt(g: ?*@Grid@) -> u32 {
+  if let v = g { return v.len }
+  return 0
+}
+export func run() -> i32 {
+  setc(mg, 9)
+  copy()
+  return at(grid, 1, 2) + fixed(grid) + total(grid) + (wid(grid) as i32) + addr(grid) + (part(grid) as i32) + (sl(grid) as i32) + mp(grid.ptr) + widen(mone) + plain(one) + named(one) + pick(true) + lit() + (opt(grid) as i32) + mg[1][2]
+}
+test "aliases behind pointers" {
+  assert at(grid, 1, 2) == 6
+  assert fixed(grid) == 7
+  assert total(grid) == 21
+  assert wid(grid) == 6
+  assert addr(grid) == 4
+  assert part(grid) == 1
+  assert sl(grid) == 6
+  assert mp(grid.ptr) == 4
+  setc(mg, 9)
+  assert mg[1][2] == 9
+  assert widen(mone) == 9
+  assert plain(one) == 10
+  assert named(one) == 8
+  assert pick(true) == 8
+  assert lit() == 9
+  assert opt(grid) == 2
+  assert sizeof(@Grid@) == 24
+}

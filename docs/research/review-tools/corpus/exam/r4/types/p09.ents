@@ -1,0 +1,31 @@
+// p09: pointer conversions: one row of the table, with mut dropped and an optional at the end.
+// Expected: checks; every assert holds.
+
+data bytes = mut [1:u8, 2, 3, 4]
+data words = mut [10:u32, 20, 30, 40]
+
+func first(p: [*]u8) -> u8 => p[0]
+func size(s: ?[]u8) -> u32 => if let t = s { t.len } else { 0 }
+func one(p: ?*u8) -> u8 => if let q = p { q.* } else { 0 }
+func count(s: ?[]u32) -> u32 => if let t = s { t.len } else { 99 }
+func maybe(p: ?*[4]u32) -> ?[]u32 => p
+func cell(p: ?*u32) -> u32 => if let q = p { q.* } else { 7 }
+func view(s: []mut u8) -> []u8 => s
+func back(p: [*]mut u32) -> *u32 => p
+
+test "one conversion, mut dropped, an optional at the end" {
+  assert first(bytes) == 1                  // *mut [4]u8 to [*]u8
+  assert size(bytes) == 4                   // *mut [4]u8 to ?[]u8
+  let m: [*]mut u8 = bytes
+  assert one(m) == 1                        // [*]mut u8 to ?*u8
+  assert count(maybe(words)) == 4           // ?*[4]u32 to ?[]u32
+  assert count(maybe(0)) == 99
+  assert cell(&words[2]) == 30              // *mut u32 to ?*u32
+  assert cell(0) == 7
+  assert view(bytes).len == 4               // *mut [4]u8 to []mut u8, then to []u8
+  assert back(words).* == 10                // [*]mut u32 to *u32
+  let addr: *u32 = 64                       // a constant is an address
+  assert addr as u32 == 64
+  let top: [*]u8 = -1                       // its 32-bit pattern
+  assert top as u32 == 4294967295
+}

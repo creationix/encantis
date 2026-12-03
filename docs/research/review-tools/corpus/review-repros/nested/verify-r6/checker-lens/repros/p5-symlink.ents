@@ -1,0 +1,7 @@
+import "./lib" "g" global g: u32
+import "./link" "g" global g2: u32
+export func bump() { g = g + 1 }
+test "one file through two paths" {
+  bump()
+  assert g2 == 8
+}

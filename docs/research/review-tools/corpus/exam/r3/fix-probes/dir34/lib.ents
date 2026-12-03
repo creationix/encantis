@@ -1,0 +1,2 @@
+global count: u32 = 0
+export func bump() -> u32 { count += 1  return count }

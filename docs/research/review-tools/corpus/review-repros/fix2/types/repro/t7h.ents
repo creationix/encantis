@@ -1,0 +1,12 @@
+data text = "abc"
+data more = "hello"
+func total(xs: [][]u8) -> u32 {
+  let n: u32 = 0
+  for x in xs { n += x.len }
+  return n
+}
+test "values in parentheses among slices" {
+  let s: []u8 = more
+  let xs: [][]u8 = [(text), ("ab"), (s), ((text as [*]u8, 2))]
+  assert total(xs) == 3 + 2 + 5 + 2
+}

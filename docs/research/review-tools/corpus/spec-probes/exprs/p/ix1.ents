@@ -1,0 +1,9 @@
+data nums = [10:i32, 20, 30, 40]
+func third(arr: [*]i32) -> i32 => arr[2]
+func viaderef(arr: [*]i32) -> i32 => (arr + 8).*
+func one(p: *i32) -> i32 => p[0]
+test "t" {
+  assert third(nums) == 30
+  assert one(&nums[1]) == 20
+  assert viaderef(nums) == 30
+}

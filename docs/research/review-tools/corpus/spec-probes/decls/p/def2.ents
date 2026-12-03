@@ -1,0 +1,18 @@
+func early() -> u32 => later
+def later: u32 = 7
+def k: u8 = 200
+def u = 200
+export func twice() -> u32 => k + k
+export func twice2() -> u32 => u + u
+export func wide() -> u64 => k
+func cnt() -> u32 {
+  let n = later
+  return n
+}
+test "t" {
+  assert early() == 7
+  assert twice() == 144
+  assert twice2() == 400
+  assert wide() == 200
+  assert cnt() == 7
+}

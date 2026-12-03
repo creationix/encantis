@@ -1,0 +1,2 @@
+export func f(a: u32, a: u32) -> u32 => a
+test "t" { assert f(1, 2) == 2 }

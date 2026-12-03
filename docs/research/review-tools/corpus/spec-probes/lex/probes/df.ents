@@ -1,0 +1,2 @@
+def a = 0x7FFFFFFFFFFFF:u64
+export func f() {}

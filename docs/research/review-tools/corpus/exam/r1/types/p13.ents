@@ -1,0 +1,34 @@
+// Tuples and structs: positions, names, grouping, one-field structs, a struct result.
+// Expected: checks, and every test passes.
+
+type Point = (x: f32, y: f32)
+type Pt = Point
+type Wrap = (v: f64)
+type Body = (pos: (x: f64, y: f64), vel: (x: f64, y: f64))
+
+func divmod(a: u32, b: u32) -> ((q: u32, r: u32)) => (q: a / b, r: a % b)
+func by-name() -> Point => (y: 2.0, x: 1.0)
+func by-place() -> Point => (2.0, 1.0)
+func one(x: (u32)) -> u32 => x + 1
+func body() -> Body => ((1.0, 2.0), (3.0, 4.0))
+
+test "a struct is a tuple with names" {
+  let p = Pt(1.0, 2.0)
+  assert p.0 == p.x && p.1 == 2.0
+  assert by-name().x == 1.0 && by-place().x == 2.0
+  let d = divmod(17, 5)
+  assert d.q == 3 && d.r == 2
+  let w = Wrap(2.5)
+  assert w.v == 2.5 && w.0 == 2.5
+  let w2: Wrap = (v: 4.0)
+  assert w2.v == 4.0
+  assert one(4) == 5
+  let (a, b) = (1, 2, 3)
+  assert a + b == 3
+  let t = ((1, 2), (3, (4, 5)))
+  assert t.1.1.0 == 4
+  let (pos:, vel: v) = body()
+  assert pos.y + v.x == 5.0
+  let q = Point(y: 6.0, x: 5.0)
+  assert q.x == 5.0
+}

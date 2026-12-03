@@ -1,0 +1,15 @@
+// p11: what a fixed array held by value does not do.
+// Expected: refused. Errors, in order:
+//   dynamic index on value type [4]u8 — use a pointer or slice for dynamic access   (a: a ranged index too)
+//   cannot convert [3]u32 to [3]u64 implicitly: convert its fields                  (b: wording guessed)
+//   '==' cannot be applied to [2]u8 and [2]u8                                        (c)
+//   cannot assign (int(1), int(2)) to [2]u16                                         (d)
+//   cannot assign (int(97), int(98)) to [2]u8                                        (e: wording guessed)
+//   cannot take .ptr of [3]u8: a fixed array held by value has no address           (f)
+
+func a(v: [4]u8, k: u32#4) -> u8 => v[k]
+func b(v: [3]u32) -> [3]u64 => v
+func c(v: [2]u8, w: [2]u8) -> bool => v == w
+func d() -> [2]u16 => (1, 2)
+func e() -> [2]u8 => 'ab'
+func f(v: [3]u8) -> u32 => v.len + v.ptr as u32

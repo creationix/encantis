@@ -1,0 +1,13 @@
+global g = 5
+global h = 2147483648
+global k = 1.5
+
+export func f() -> i32 {
+  g = 7
+  return g
+}
+export func f2() -> i64 {
+  h = 1
+  return h
+}
+export func f3() -> f64 => k

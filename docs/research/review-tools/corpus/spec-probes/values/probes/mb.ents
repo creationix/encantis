@@ -1,0 +1,28 @@
+data arr: *[4]u64 = [1, 2, 3, 4]
+data pk: *[2x3]u16 = [[1, 2, 3], [4, 5, 6]]
+data tb: *[2][3]u16 = [[1, 2, 3], [4, 5, 6]]
+data z: *[!]u16 = [7, 8, 9]
+func v_len(v: [3]u16) -> u32 => v.len
+func v_wid(v: [3]u16) -> u32 => v.wid
+func a_len() -> u32 => arr.len * arr.wid
+func a_ptr() -> [*]u64 => arr.ptr
+func pk_m() -> u32 => pk.len * 100 + pk.wid
+func pk_ptr() -> [*]u16 => pk.ptr
+func tb_m() -> u32 => tb.len * 100 + tb.wid
+func tb_ptr() -> [*][3]u16 => tb.ptr
+func z_m() -> u32 => z.len * 100 + z.wid
+func z_ptr() -> [*]u16 => z.ptr
+func m_wid(p: [*]u16) -> u32 => p.wid
+func m_ptr(p: [*]u16) -> [*]u16 => p.ptr
+func s_m(s: []u32) -> u32 => s.len * 100 + s.wid
+func s_ptr(s: []u32) -> [*]u32 => s.ptr
+test "members" {
+  assert v_len([1, 2, 3]) == 3
+  assert v_wid([1, 2, 3]) == 2
+  assert a_len() == 32
+  assert pk_m() == 202
+  assert tb_m() == 204
+  assert z_m() == 302
+  assert m_wid(z.ptr) == 2
+  assert s_m(((arr as [*]u32), 3)) == 304
+}

@@ -1,0 +1,12 @@
+func helper() -> u32 => 1
+export func use() -> u32 => helper()
+
+test "helper replaced" {
+  func helper() -> u32 => 2
+  assert helper() == 2
+  assert use() == 1
+}
+
+test "helper back" {
+  assert helper() == 1
+}

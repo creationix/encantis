@@ -1,0 +1,9 @@
+data c: []i32 = [20, 8]
+data s: []mut i32 = [20, 8]
+data t: *mut [2][2]i32 = [[1, 2], [1, 2]]
+test "a literal made mutable by its type is its own" {
+  s[0] = 5
+  assert c[0] == 20
+  t[0][0] = 9
+  assert t[1][0] == 1
+}

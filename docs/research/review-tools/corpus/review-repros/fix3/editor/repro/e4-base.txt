@@ -1,0 +1,44 @@
+== p3-template.ts
+BASE review quote: "'"->"'a':u8 = 97"  "a"->"'a':u8 = 97"  "'"->"'a':u8 = 97"
+BASE review text <: "<"->"\"<\":[]u8 = 0xa (1 bytes)"
+BASE review text >: ">"->"\">\":[]u8 = 0xb (1 bytes)"
+BASE review take: "t"->"func take(c:u8) -> []u8"  "e"->"func take(c:u8) -> []u8"
+BASE two interps: "'"->"'b':u8 = 98"  "b"->"'b':u8 = 98"  "'"->"'b':u8 = 98"
+BASE two interps text: "-"->"\"-\":[]u8 = 0xa (1 bytes)"
+BASE two interps text2: "="->"\"=\":[]u8 = 0xb (1 bytes)"
+BASE brace in quote: "'"->"'}':u8 = 125"  "}"->"'}':u8 = 125"  "'"->"'}':u8 = 125"
+BASE brace in quote then text: ">"->"\">\":[]u8 = 0xb (1 bytes)"
+BASE backtick in quote: "'"->"'`':u8 = 96"  "`"->"'`':u8 = 96"  "'"->"'`':u8 = 96"
+BASE backtick in quote then text: ">"->"\">\":[]u8 = 0xb (1 bytes)"
+BASE brace in string: "'"->"'q':u8 = 113"  "q"->"'q':u8 = 113"  "'"->"'q':u8 = 113"
+BASE backtick in string: "'"->"'q':u8 = 113"  "q"->"'q':u8 = 113"  "'"->"'q':u8 = 113"
+BASE apostrophe in text: "'"->"'k':u8 = 107"  "k"->"'k':u8 = 107"  "'"->"'k':u8 = 107"
+BASE apostrophe text piece: "i"->"\"it's \":[]u8 = 0xa (5 bytes)"  "'"->"\"it's \":[]u8 = 0xa (5 bytes)"  "s"->"\"it's \":[]u8 = 0xa (5 bytes)"
+BASE slashes in text: "'"->"'h':u8 = 104"  "h"->"'h':u8 = 104"  "'"->"'h':u8 = 104"
+BASE slashes in string: "'"->"'h':u8 = 104"  "h"->"'h':u8 = 104"  "'"->"'h':u8 = 104"
+BASE escaped backslash end: "'"->"'e':u8 = 101"  "e"->"'e':u8 = 101"  "'"->"'e':u8 = 101"
+BASE escape quote literal: "'"->"'\\'':u8 = 39"  "\\"->"'\\'':u8 = 39"  "'"->"'\\'':u8 = 39"
+BASE two args: "'"->"'n':u8 = 110"  "n"->"'n':u8 = 110"  "'"->"'n':u8 = 110"
+BASE after template: "'"->null  "z"->null  "'"->null
+BASE comment after: "c"->null
+BASE nested template: "'"->"'n':u8 = 110"  "n"->"'n':u8 = 110"  "'"->"'n':u8 = 110"
+BASE nested template inner text: "c"->"\"c\":u8"
+BASE nested template outer text: "d"->"\"d\":[]u8 = 0xe (1 bytes)"
+BASE plain quote: "'"->"'p':u8 = 112"  "p"->"'p':u8 = 112"  "'"->"'p':u8 = 112"
+BASE quote in string: "d"->"\"don't\":[]u8 = 0xa (5 bytes)"  "'"->"\"don't\":[]u8 = 0xa (5 bytes)"
+== p3b.ts
+BASE 'a' null  null  null
+BASE 'z' null  null  null
+BASE b` null  null  null
+BASE multiline 'm' null  null  null
+BASE multiline end null  null  null
+BASE multiline it's null  null  null
+== p3c.ts
+BASE 'a' "'a':u8 = 97"  "'a':u8 = 97"  "'a':u8 = 97"
+BASE 'z' "'z':i32 = 122"  "'z':i32 = 122"  "'z':i32 = 122"
+BASE b` "\"b\":*[1]u8 = 0xa"  "\"b\":*[1]u8 = 0xa"  null
+BASE multiline-noapos 'm' "'m':u8 = 109"  "'m':u8 = 109"  "'m':u8 = 109"
+BASE multiline-noapos end null  null  null
+BASE multiline-noapos x $ null  null  null
+BASE oneline 'm' "'m':u8 = 109"  "'m':u8 = 109"  "'m':u8 = 109"
+BASE oneline end "\" end\":[]u8 = 0xe (4 bytes)"  "\" end\":[]u8 = 0xe (4 bytes)"  "\" end\":[]u8 = 0xe (4 bytes)"

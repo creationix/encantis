@@ -1,0 +1,36 @@
+// p06: comptime function parameters: a type for one that is an applied
+// generic type, passing one on, a host import given for one, and a module
+// function that has a builtin's name.
+// Expect: checks (with a warning that 'abs' replaces the builtin); every assert passes.
+
+import "env" "tick" func host-tick(x: u32) -> u32
+
+func Op(comptime T: type) -> type => (T, T) -> T
+
+func fold(comptime T: type, xs: []T, comptime op: Op(T), start: T) -> T {
+  let acc = start
+  for x in xs {
+    acc = op(acc, x)
+  }
+  return acc
+}
+func twice(comptime T: type, comptime f: (T) -> T, x: T) -> T => f(f(x))
+func four(comptime f: (u32) -> u32, x: u32) -> u32 => twice(f, twice(f, x))
+
+func add(a: u32, b: u32) -> u32 => a + b
+func mul(a: u32, b: u32) -> u32 => a * b
+func inc(x: u32) -> u32 => x + 1
+func abs(x: i32) -> i32 => x + 100           // takes the builtin's place in this module
+
+data nums = [1:u32, 2, 3, 4]
+
+// Not called by the test: the test host's import would throw.
+export func ticks(x: u32) -> u32 => four(host-tick, x)
+
+test "functions given at compile time" {
+  assert nums.fold(add, 0) == 10             // fold(nums, add, 0)
+  assert fold(nums, mul, 1) == 24
+  assert fold(u32, nums, add, 5) == 15
+  assert four(inc, 0) == 4
+  assert twice(abs, -5) == 195               // T = i32 from the module's abs
+}

@@ -1,0 +1,32 @@
+export memory 1
+type S = (g: *@Grid@, k: i32)
+data grid: *@Grid@ = [[1, 2, 3], [4, 5, 6]]
+data mg: *mut @Grid@ = mut [[0, 0, 0], [0, 0, 0]]
+data pairs: *[2]@Pair@ = [[1, 2], [3, 4]]
+func field(s: S) -> i32 => s.g[1][2] + s.k
+func opt(g: ?*@Grid@) -> i32 {
+  if let h = g { return h[0][1] }
+  return -1
+}
+func many(p: [*]@Row@, i: u32) -> i32 => p[i][0]
+func sl(s: []@Row@) -> i32 {
+  let n = 0
+  for r in s { n += r[2] }
+  return n
+}
+func rowof(g: *@Grid@) -> *@Row@ => g[1]
+func put(m: *mut @Grid@) {
+  m[0][0] = 5
+  m[1] = m[0]
+}
+func pr(p: *[2]@Pair@) -> u16 => p[1][1] + p.len
+test "more alias sites" {
+  assert field((grid, 1)) == 7
+  assert opt(grid) == 2
+  assert many(grid.ptr, 1) == 4
+  assert sl(grid) == 9
+  assert rowof(grid)[0] == 4
+  put(mg)
+  assert mg[1][0] == 5
+  assert pr(pairs) == 6
+}

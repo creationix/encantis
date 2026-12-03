@@ -1,0 +1,12 @@
+func max(a: u32, b: u32) -> u32 => a
+func f(x: u32) -> u32 {
+  return max(x, 7)
+}
+func g(x: i32) -> i32 {
+  let min = 3
+  return min(x, min)
+}
+test "own max" {
+  assert f(2) == 2
+  assert g(9) == 3
+}

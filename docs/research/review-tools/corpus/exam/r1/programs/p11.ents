@@ -1,0 +1,48 @@
+// A byte histogram: a u8 indexes a *[256]T with no check.
+
+data counts = mut [0:u32; 256]
+
+func tally(s: []u8) {
+  memzero(counts)
+  for b in s {
+    counts[b] += 1
+  }
+}
+
+// The most frequent byte and how often it occurs; the smaller byte wins a tie.
+func top() -> (byte: u8, n: u32) {
+  for i, c in counts {
+    if c > n {
+      n = c
+      byte = i as u8
+    }
+  }
+}
+
+// How many distinct bytes occurred.
+func distinct() -> u32 {
+  let d: u32 = 0
+  for i in 256 {
+    d += (counts[i] != 0) as u32
+  }
+  return d
+}
+
+// The share of b in percent.
+func share(b: u8, total: u32) -> f64 => counts[b] as f64 * 100.0 / total
+
+test "the most frequent byte" {
+  tally("mississippi")
+  let (byte:, n:) = top()
+  assert byte == 'i' && n == 4
+  assert counts['s'] == 4 && counts['p'] == 2
+  assert distinct() == 4
+  assert share('p', 4) == 50.0
+}
+
+test "an empty text" {
+  tally("")
+  let t = top()
+  assert t.n == 0 && t.byte == 0
+  assert distinct() == 0
+}

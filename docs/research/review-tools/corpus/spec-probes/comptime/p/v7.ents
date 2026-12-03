@@ -1,0 +1,11 @@
+data buf = [1:u8, 2, 3, 4, 5, 6, 7, 8]
+func first(comptime n: u32, p: (*[n]u8, u32)) -> u32 => n + p.1
+func viaf(comptime n: u32, comptime f: (*[n]u8) -> u32) -> u32 => f(buf)
+func g(p: *[8]u8) -> u32 => p.len
+func r(comptime n: u32, i: u32#n) -> u32 => n
+export func a() -> u32 => first((buf, 1))
+export func b() -> u32 => viaf(g)
+test "t" {
+  assert a() == 9
+  assert b() == 8
+}

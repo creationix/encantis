@@ -1,0 +1,7 @@
+data blob = "hello"
+func top() -> u32 => sizeof data
+test "t" {
+  let s = "abcdefghij"
+  assert s.len == 10
+  assert top() == 23
+}

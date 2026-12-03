@@ -1,0 +1,42 @@
+// Host references held in registers: optional ones start as none, plain ones come from the host.
+// Expected: checks, and every test passes (the test host gives the imported global a stand-in).
+
+type Canvas = host
+type Screen = Canvas
+type Slot = (c: ?Canvas, n: i32)
+type Tagged = (c: Canvas, n: i32)
+
+import "env" "screen" global screen: Canvas
+
+global slot: Slot = (0, 5)
+global spare: Slot
+global pair: [2]?Screen = [0, (0)]
+
+def nothing = 0
+
+func keep(c: Canvas) { slot = Slot(c, slot.n + 1) }
+func pick(a: ?Screen, b: Canvas) -> Canvas => a ?? b
+func held() -> bool => slot.c != 0
+func tagged(c: Canvas) -> Tagged => Tagged(c, 1)
+func first(cs: [2]?Canvas) -> ?Canvas => cs[0]
+
+test "an optional host reference starts as none" {
+  assert !held()
+  assert slot.n == 5
+  assert spare.c == 0 && spare.n == 0
+  assert pair[0] == 0 && pair[1] == 0
+  let blank: ?Canvas
+  assert blank == 0
+  let also: ?Screen = nothing
+  assert also == 0
+}
+
+test "a plain one is never none" {
+  keep(screen)
+  assert held() && slot.n == 6
+  let got: ?Canvas = pick(0, screen)
+  assert got != 0
+  assert first([screen, 0]) != 0
+  assert first([0, screen]) == 0
+  assert tagged(screen).n == 1
+}

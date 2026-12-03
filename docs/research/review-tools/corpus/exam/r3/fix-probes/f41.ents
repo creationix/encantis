@@ -1,0 +1,5 @@
+func kind(x: u32) -> u32 => 1
+func kind(p: *[4]u8) -> u32 => 2
+func a() -> u32 => kind(7)
+func b() -> u32 => kind(0)
+func c() -> u32 => kind(7:u32)

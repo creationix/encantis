@@ -1,0 +1,10 @@
+func mixed(x: u32) -> u32 {
+  let t = &(x, 0:u32)
+  t.1 += 1
+  return t.0 * 10 + t.1
+}
+test "a" {
+  assert mixed(3) == 31
+  let b = mixed(4)
+  assert b == 41
+}

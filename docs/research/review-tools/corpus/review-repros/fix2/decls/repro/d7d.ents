@@ -1,0 +1,18 @@
+data cells = [7:u32, 8, 9]
+
+export func leak() -> u32 {
+  for i in 3 {
+  }
+  return i
+}
+export func shadow_for(n: u32) -> u32 {
+  let s: u32 = 0
+  for n in n {
+    s += n
+  }
+  return s
+}
+test "loops" {
+  assert leak() == 3
+  assert shadow_for(4) == 6
+}

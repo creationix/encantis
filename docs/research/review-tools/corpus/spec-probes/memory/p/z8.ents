@@ -1,0 +1,4 @@
+data greeting = "Hello"
+data d: *[1]u32 = [sizeof data]
+func end() -> u32 => d[0]
+test "t" { assert end() == 13 }

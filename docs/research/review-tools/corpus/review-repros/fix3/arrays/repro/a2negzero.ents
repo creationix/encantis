@@ -1,0 +1,6 @@
+data fbuf = mut [1.0:f64; 2]
+func f() { fbuf[0..2] = -0.0 }
+test "negative zero fill" {
+  f()
+  assert 1.0 / fbuf[1] < 0.0
+}

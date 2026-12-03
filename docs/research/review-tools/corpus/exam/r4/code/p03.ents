@@ -1,0 +1,62 @@
+// p03: integers wrap at their width, division truncates toward zero.
+// Expected: checks; every assert holds.
+
+func avg8(a: u8, b: u8) -> u8 => (a + b) / 2             // the sum wraps as a u8
+func avg16(a: u8, b: u8) -> u16 => (a + b) / 2           // still a u8 sum, widened afterwards
+func avg-wide(a: u8, b: u8) -> u16 => (a as u16 + b) / 2
+func div8(a: i8, b: i8) -> i8 => a / b
+func rem8(a: i8, b: i8) -> i8 => a % b
+func sub8(a: u8, b: u8) -> u8 => a - b
+func neg8(x: i8) -> i8 => -x
+func mul(a: i32, b: i32) -> i32 => a * b
+func quot(a: i32, b: i32) -> i32 => a / b
+func rem(a: i32, b: i32) -> i32 => a % b
+func udiv(a: u32, b: u32) -> u32 => a / b
+func next64(x: i64) -> i64 => x + 1
+func neg(x: u32) -> u32 => -x
+func typed() -> u8 => 200:u8 + 100                         // a u8 addition: wraps to 44
+func sar(x: i32) -> i32 => x >> 1
+func shr(x: u8) -> u8 => x >> 7
+func spill(x: u16) -> u16 => x * 2
+func mix16(a: i16, b: u8) -> i16 => a + b                  // u8 widens to i16
+func scale16(a: f32, b: i16) -> f32 => a * b               // i16 widens to f32
+func below(a: u32, b: i64) -> bool => a < b                // u32 widens to i64
+func never(x: u32) -> u32 => x / 0                         // compiles: it traps only when run
+func boom() -> i32 => 1 / 0                                // the same, with constants
+
+test "small integers wrap" {
+  assert avg8(200, 100) == 22
+  assert avg16(200, 100) == 22
+  assert avg-wide(200, 100) == 150
+  assert sub8(3, 5) == 254
+  assert neg8(-128) == -128
+  assert typed() == 44
+  assert shr(0x80) == 1
+  assert spill(0x8001) == 2
+  assert mix16(-300, 255) == -45
+}
+
+test "division of small signed integers is done in 32 bits" {
+  assert div8(-128, -1) == -128
+  assert rem8(-128, -1) == 0
+  assert div8(-7, 2) == -3
+  assert rem8(-7, 2) == -1
+}
+
+test "32 and 64 bits" {
+  assert mul(65536, 65536) == 0
+  assert mul(-2147483648, -1) == -2147483648
+  assert quot(7, -2) == -3
+  assert rem(7, -2) == 1
+  assert rem(-7, -2) == -1
+  assert udiv(0xFFFFFFFF, 0x10) == 0x0FFFFFFF
+  assert next64(9223372036854775807) == -9223372036854775808
+  assert neg(1) == 0xFFFFFFFF
+  assert sar(-7) == -4
+}
+
+test "mixed widths widen" {
+  assert scale16(0.5, -4) == -2.0
+  assert !below(0xFFFFFFFF, -1)
+  assert below(0xFFFFFFFF, 0x100000000)
+}

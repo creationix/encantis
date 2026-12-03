@@ -1,0 +1,117 @@
+// p04: assignment, set and compound assignment.
+// Expected: checks; every assert holds.
+
+type Point = (x: i32, y: i32)
+
+data cells = mut [0:u32; 8]
+data spot: Point = mut (1, 2)
+global calls: u32 = 0
+
+func next() -> u32#8 {
+  calls += 1
+  return calls & 7
+}
+
+func bump() {
+  cells[next()] += 5                 // next() runs once
+}
+
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
+func tagged() -> (u32#4, u8, bool) => (3, 200, true)
+
+func swap-in-memory(p: *mut Point) {
+  p.* = Point(p.y, p.x)              // read whole before it is written
+}
+
+func flipped(p: Point) -> Point {
+  p = (y: p.x, x: p.y)               // a literal with names gives fields by name
+  return p
+}
+
+func parts() -> u32 {
+  let a: u32 = 0
+  let b: u32 = 0
+  set a, b = tagged()                // a u32#4 and a u8 field set u32 variables; the bool is left
+  return a * 1000 + b
+}
+
+func only-first() -> u32 {
+  let q: u32 = 7
+  let r: u32 = 9
+  set (q) = divmod(17, 5)            // parentheses around one name: the first field
+  return q * 10 + r
+}
+
+func by-name(p: Point) -> i32 {
+  let x: i32 = 0
+  let y: i32 = 0
+  set (y:, x:) = p
+  return x - y
+}
+
+func literal-set() -> i64 {
+  let wide: i64 = 0
+  let small: u8 = 0
+  set (wide, small) = (5000000000, 255)   // each constant takes its variable's type
+  return wide + small
+}
+
+func shifts(s: u8, n: u32) -> u8 {
+  s <<= n                            // shifted, keeps the low 8 bits
+  return s
+}
+
+func rotates(s: u8) -> u8 {
+  s <<<= 1                           // within the u8's own width
+  return s
+}
+
+func accumulate(xs: []u8) -> u32 {
+  let total: u32 = 0
+  for x in xs {
+    total += x                       // a u8 widens to u32
+    total <<= 1
+  }
+  return total
+}
+
+func walk(p: [*]u32, n: u32) -> u32 {
+  let end = p + n * p.wid
+  let t: u32 = 0
+  while p < end {
+    t += p[0]
+    p += p.wid                       // bytes, not elements
+  }
+  return t
+}
+
+test "the target is evaluated once" {
+  bump()
+  bump()
+  assert calls == 2
+  assert cells[1] == 5 && cells[2] == 5
+  assert walk(cells, 8) == 10
+}
+
+test "a value is read whole before it is written" {
+  swap-in-memory(spot)
+  assert spot.x == 2 && spot.y == 1
+  let f = flipped(Point(3, 4))
+  assert f.x == 4 && f.y == 3
+}
+
+test "set" {
+  assert parts() == 3200
+  assert only-first() == 39
+  assert by-name(Point(10, 3)) == 7
+  assert literal-set() == 5000000255
+  set calls = 0                      // set with one name is =
+  assert calls == 0
+}
+
+test "compound assignment" {
+  assert shifts(0x81, 1) == 2
+  assert shifts(1, 33) == 2
+  assert rotates(0x81) == 0x03
+  assert accumulate("ab") == 584
+}

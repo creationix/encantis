@@ -1,0 +1,26 @@
+// p06: method calls that are refused.
+// Expected errors, in this order (gists):
+//   receiver: cannot assign *Point to Point
+//   cannot call non-function type: u32 ('size' is a field here, and a field wins over the function 'size': write size(...))
+//   no field 'x' on type **Point
+//   'double' expected 0 arguments after the receiver, got 1
+//   the receiver is a [3]u32, which is held in registers and has no address (total takes []u32 first)
+//   no field 'double' on type u32, and no function 'double' accepts (u32)
+//   the receiver is a u32, which is held in registers and has no address (bump takes *mut u32 first)
+
+type Point = (x: f64, y: f64)
+type Box = (size: u32, n: u32)
+
+func norm2(p: Point) -> f64 => p.x * p.x + p.y * p.y
+func size(b: Box) -> u32 => b.size * b.n
+func double(n: u32) -> u32 => n * 2
+func total(xs: []u32) -> u32 => xs.len
+func bump(p: *mut u32) { p.* += 1 }
+
+func a(p: *Point) -> f64 => p.norm2()          // no pointer is followed for a receiver
+func b(bx: Box) -> u32 => bx.size()            // the field wins
+func c(pp: **Point) -> f64 => pp.x             // no field through two pointers
+func d(n: u32) -> u32 => n.double(1)           // counted after the receiver
+func e(v: [3]u32) -> u32 => v.total()          // an array in registers is no slice
+func f(double: u32) -> u32 => double.double()  // the parameter hides the function
+func g(k: u32) { k.bump() }                    // no address is taken of a receiver

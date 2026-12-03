@@ -1,0 +1,3 @@
+type V = []u8 -> ()
+func walk(v: V) -> u32 => v.len
+export func g(x: u32) -> u32 => x

@@ -1,0 +1,10 @@
+def ten = 10
+def n = 1 + 2
+def nxt = 'a' + 1
+def lf: u8 = '\n'
+export func f(c: u8) -> bool => c == ten || c == lf
+export func g() -> i32 => n + n + nxt
+test "t" {
+  def tab = '\t'
+  assert(tab == 9)
+}

@@ -1,0 +1,10 @@
+data xs = [1:u32, 2, 3]
+func sum() -> u32 {
+  let v: u32 = 100
+  let t: u32 = 0
+  for i, v in xs {
+    t += v + i
+  }
+  return t + v
+}
+test "x" { assert sum() == 109 }

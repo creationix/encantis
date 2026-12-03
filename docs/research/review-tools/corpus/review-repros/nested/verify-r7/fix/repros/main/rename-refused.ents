@@ -1,0 +1,10 @@
+// A test's function refused the name that two functions of the module
+// share (12.4). Rename and references at the test's own declaration (5:8)
+// go to the module's functions and leave the test's declaration as it is.
+func hash(k: u32) -> u32 => k
+func hash(k: u64) -> u32 => 1
+test "declares a name it cannot" {
+  func hash(k: f64) -> f64 => k
+  assert hash(1.0) == 1.0
+}
+export func m() -> u32 => hash(2:u32)

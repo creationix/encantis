@@ -1,0 +1,15 @@
+// The same with a generic type whose body names an unknown type: said
+// once, at its first application, which keepOwn's resolution is here.
+func Wrap(comptime T: type) -> type => (v: T, w: Nope)
+global f: u32 = 0
+export func get() -> u32 => f
+
+test "t" {
+  func f(b: Wrap(u8)) -> u32 => 1
+  assert 1 == 1
+}
+
+export func use() -> u32 {
+  let b: Wrap(u8) = 0
+  return 0
+}

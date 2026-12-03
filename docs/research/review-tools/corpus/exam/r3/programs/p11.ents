@@ -1,0 +1,79 @@
+// Probe p11: comptime function parameters. A fold whose accumulator type is
+// decided by the step it is given (the start is an untyped tuple, which
+// decides nothing), a step that lists the struct's fields as its results,
+// an in-place map, predicates passed on from one generic to another, and the
+// explicit and method forms of the same calls.
+
+type Stats = (n: u32, sum: i64, lo: i64, hi: i64)
+
+func fold(comptime T: type, comptime A: type, xs: []T, start: A, comptime step: (A, T) -> A) -> A {
+  let acc = start
+  for x in xs {
+    acc = step(acc, x)
+  }
+  return acc
+}
+
+func observe(s: Stats, x: i64) -> (n: u32, sum: i64, lo: i64, hi: i64) {
+  n = s.n + 1
+  sum = s.sum + x
+  lo = if s.n == 0 || x < s.lo { x } else { s.lo }
+  hi = if s.n == 0 || x > s.hi { x } else { s.hi }
+}
+
+func map(comptime T: type, xs: []mut T, comptime f: (T) -> T) {
+  for i in xs.len {
+    if let p = &xs[i] { p.* = f(p.*) }
+  }
+}
+
+func any(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> bool {
+  for x in xs {
+    return true when keep(x)
+  }
+  return false
+}
+
+func count(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> (n: u32) {
+  for x in xs {
+    if keep(x) { n += 1 }
+  }
+}
+
+// Passes its predicate on to another generic
+func none(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> bool => !any(xs, keep)
+
+global seen: i64 = 0
+
+func each(comptime T: type, xs: []T, comptime visit: (T) -> ()) {
+  for x in xs { visit(x) }
+}
+
+func double(x: i64) -> i64 => x * 2
+func negative(x: i64) -> bool => x < 0
+func big(x: i64) -> bool => x > 100
+func add(x: i64) { seen += x }
+
+data samples = mut [5:i64, -3, 12, 40, -7]
+
+test "a fold decided by its step" {
+  let s = fold(samples, (0, 0, 0, 0), observe)
+  assert s.n == 5 && s.sum == 47 && s.lo == -7 && s.hi == 40
+  let t = fold(i64, Stats, samples, (n: 0, sum: 0, lo: 0, hi: 0), observe)
+  assert t.sum == s.sum
+}
+
+test "map, and predicates passed on" {
+  samples.map(double)
+  assert samples[2] == 24
+  assert samples.count(negative) == 2
+  assert samples.any(big) == false
+  map(i64, samples, double)
+  samples.map(i64, double)
+  assert samples[3] == 320
+  assert samples.any(big)
+  assert !none(samples, big)
+  assert !samples.none(negative)
+  samples.each(add)
+  assert seen == 376
+}

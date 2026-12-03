@@ -1,0 +1,6 @@
+type Cmp = (i32, i32) -> bool
+func CmpOf(comptime T: type) -> type => (T, T) -> bool
+func pick(a: i32, b: i32, comptime before: Cmp) -> i32 => if before(a, b) { a } else { b }
+func pick2(comptime T: type, a: T, b: T, comptime before: CmpOf(T)) -> T => if before(a, b) { a } else { b }
+func lt(a: i32, b: i32) -> bool => a < b
+export func go(a: i32, b: i32) -> i32 => pick(a, b, lt) + pick2(a, b, lt)

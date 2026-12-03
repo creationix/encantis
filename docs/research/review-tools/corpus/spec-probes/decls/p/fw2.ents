@@ -1,0 +1,7 @@
+type Buf = [n]u8
+func f(x: Buf) -> u32 => sizeof(Buf)
+func g(x: u32#m) -> u32 => x
+def n = 4
+def m = 10
+export func h() -> u32 => f([1, 2, 3, 4]) + g(9)
+test "t" { assert h() == 13 }

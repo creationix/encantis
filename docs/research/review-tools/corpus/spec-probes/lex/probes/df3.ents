@@ -1,0 +1,4 @@
+def a: u8 = 300
+export func f() -> u32 => a
+export func g() -> u8 => a
+test "t" { assert f() == 300 }

@@ -1,0 +1,12 @@
+// The module p14.ents imports. It has no tests of its own.
+
+export func Pair(comptime T: type) -> type => (a: T, b: T)
+export func sum(comptime T: type, p: Pair(T)) -> T => p.a + p.b
+
+export "count" func tally() -> u32 => 3
+
+export global hits: u32 = 0
+export func bump() { hits += 1 }
+
+export func hash(k: u32) -> u32 => k * 2
+export "hash64" func hash(k: u64) -> u32 => 7

@@ -1,0 +1,2 @@
+type Pt = (q: i32, r: i32)
+func f(p: Pt) { p(3, 4) }

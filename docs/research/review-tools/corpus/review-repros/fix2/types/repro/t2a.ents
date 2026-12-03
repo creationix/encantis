@@ -1,0 +1,36 @@
+// T2: a type that refers to itself through a pointer
+type Node = (next: ?*Node, v: u32)
+data cells = mut [0:u8; 64]
+
+export func next(h: *Node) -> ?*Node => h.next
+export func sum(h: ?*Node) -> u32 {
+  let total: u32 = 0
+  let p = h
+  while true {
+    if let n = p {
+      total += n.v
+      p = n.next
+    } else {
+      return total
+    }
+  }
+  return total
+}
+func third(h: *Node) -> u32 {
+  if let a = h.next {
+    if let b = a.next { return b.v }
+  }
+  return 0
+}
+
+test "a list of three" {
+  let a = cells as *mut Node
+  let b = (cells as u32 + 8) as *mut Node
+  let c = (cells as u32 + 16) as *mut Node
+  a.* = Node(b, 1)
+  b.* = Node(c, 2)
+  c.* = Node(0 as ?*Node, 3)
+  assert sum(a) == 6
+  assert third(a) == 3
+  assert sum(next(a)) == 5
+}

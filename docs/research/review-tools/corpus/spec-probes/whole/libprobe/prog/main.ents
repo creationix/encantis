@@ -1,0 +1,37 @@
+import "../lib/stack" (
+  "mark" func mark() -> u32
+  "reset" func reset(m: u32)
+)
+import "../lib/vec" (
+  "Vec" func Vec(comptime T: type) -> type
+  "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
+  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
+  "items" func items(comptime T: type, v: *Vec(T)) -> []T
+)
+import "../lib/text" (
+  "next_line" func next_line(s: []u8) -> (line: []u8, rest: []u8)
+  "parse_u64" func parse_u64(s: []u8) -> (value: u64, rest: []u8, ok: bool)
+)
+
+// The numbers of text, one per line, from the largest down: each line
+// that holds a number is kept, the others are skipped.
+export func largest(text: []u8) -> (best: u64) {
+  let scope = mark()
+  defer reset(scope)
+  let found = vec(u64, 8)
+  let rest = text
+  while rest.len > 0 {
+    let (line:, rest: after) = next_line(rest)
+    let (value:, ok:) = parse_u64(line)
+    if ok { found.push(value) }
+    rest = after
+  }
+  for x in found.items() {
+    if x > best { best = x }
+  }
+}
+
+test "largest" {
+  assert largest("12\nabc\n7\n40") == 40
+  assert largest("") == 0
+}

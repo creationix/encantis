@@ -1,0 +1,1 @@
+func f(t: type) -> u32 => 1

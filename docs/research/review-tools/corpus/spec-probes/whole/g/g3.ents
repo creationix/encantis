@@ -1,0 +1,5 @@
+export func g(c: bool) -> i32 {
+  let r = 0
+  if c => r = 1
+  return r
+}

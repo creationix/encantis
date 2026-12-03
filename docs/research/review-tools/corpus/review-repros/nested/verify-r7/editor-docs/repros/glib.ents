@@ -1,0 +1,2 @@
+export func apply(comptime k: () -> u32) -> u32 => k()
+export func one() -> u32 => 1

@@ -1,0 +1,17 @@
+func pair() -> (i32, f32) => (1, 2)
+
+func parts(n: i32) -> f64 {
+  let wide: i64 = 0
+  let ratio: f32 = 0
+  let mean: f64 = 0
+  let (low, high) = (0, 0)
+  set (wide, ratio, mean) = (5000000000, 1, n)   // an i64, an f32 and n widened to an f64
+  set (low, (high, wide)) = (1, (2, 3))
+  return mean + ((low + high) as f64)
+}
+export func g() -> f64 {
+  let wide: i64 = 0
+  let ratio: f32 = 0
+  set (wide, ratio) = pair()
+  return parts(4)
+}

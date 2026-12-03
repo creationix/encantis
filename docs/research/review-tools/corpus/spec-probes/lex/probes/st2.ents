@@ -1,0 +1,9 @@
+func want_bool(b: bool) -> bool => b
+export func f() -> bool {
+  let a = "abc"
+  let b = mut "abc"
+  let c = &"abc"
+  let d = x"0102"
+  let e = ""
+  return want_bool(a) && want_bool(b) && want_bool(c) && want_bool(d) && want_bool(e)
+}

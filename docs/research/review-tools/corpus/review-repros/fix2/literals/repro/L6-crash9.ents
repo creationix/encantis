@@ -1,0 +1,16 @@
+// buildMeta: Expected ArrayExpr for separate brackets, got LiteralExpr
+type Pt = (q: i32, r: i32)
+func head(comptime T: type, xs: []T) -> T => xs.ptr[0]
+func counter(comptime T: type, step: T) -> T {
+  let cell = &mut 0:u32
+  cell.* += 1
+  return step
+}
+func scratch(comptime T: type) -> *mut [4][]u8 => mut "abcd"
+func label(comptime T: type) -> []u8 => "same text"
+export func d(xs: [][]u8) -> []u8 => head([]u8, xs)
+export func e(xs: []*mut Pt) -> *mut Pt => head(*mut Pt, xs)
+export func s1() -> *mut [4]u8 => scratch(u8)
+export func s2() -> *mut [4]u8 => scratch(u16)
+export func l1() -> []u8 => label(u8)
+export func l2() -> []u8 => label(u16)

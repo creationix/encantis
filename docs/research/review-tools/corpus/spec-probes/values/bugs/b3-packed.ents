@@ -1,0 +1,5 @@
+data grid: [2x3]u8 = [[1, 2, 3], [4, 5, 6]]
+data same: *[2x3]u8 = [[1, 2, 3], [4, 5, 6]]
+export func a() -> u8 => grid[1][2]
+export func b() -> u8 => same[1][2]
+func c(p: *[2x3]u8) -> [2x3]u8 => p

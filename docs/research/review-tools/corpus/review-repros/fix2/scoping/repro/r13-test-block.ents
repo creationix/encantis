@@ -1,0 +1,6 @@
+test "loop in test" {
+  let i: u32 = 9
+  let t: u32 = 0
+  for i in 3 { t += 1 }
+  assert i == 9
+}

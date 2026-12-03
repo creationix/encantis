@@ -1,0 +1,26 @@
+global calls: u32 = 0
+
+export func area(w: u32, h: u32) -> u32 {
+  calls += 1
+  return w * h
+}
+
+test "a square" {
+  assert area(3, 3) == 9
+}
+
+test "rectangles" {
+  def wide = 10
+  func strip(h: u32) -> u32 => area(wide, h)
+
+  test "one row" {
+    assert strip(1) == wide
+  }
+  test "no rows" {
+    assert strip(0) == 1
+  }
+}
+
+test "the tests share one instance of the module" {
+  assert calls == 3
+}

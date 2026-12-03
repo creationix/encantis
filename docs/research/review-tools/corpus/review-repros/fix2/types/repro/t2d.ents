@@ -1,0 +1,2 @@
+type N = (a: N, v: u32)
+export func f(n: N) -> u32 => n.v

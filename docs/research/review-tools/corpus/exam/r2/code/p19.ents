@@ -1,0 +1,76 @@
+// def, data and globals, and which names hide which.
+
+def page = 64 * 1024
+def mask: u32 = 0xff
+def next-letter = 'a' + 1
+def neg = -5
+
+data limit: u32 = 100
+data origin = (0.5, 0.25)
+data counter = mut 0:u32
+
+global start: u32 = page / 1024
+global ratio: f64 = 7 / 2
+global count: i32 = 7 / 2
+global bits: u32 = ~0 << 12
+global total: u32 = 0
+
+func pages(bytes: u64) -> u64 => (bytes + page - 1) / page
+func fraction(bytes: f64) -> f64 => bytes / page
+func low(x: u32) -> u32 => x & mask
+func shadow(total: u32) -> u32 => total * 2          // the parameter hides the global
+
+func result-hides() -> (total: u32) {
+  total = 5                                          // the result, not the global
+}
+
+func bump() -> u32 {
+  counter.* += 1
+  return counter.*
+}
+
+func scale() -> u32 => 3
+
+func loop-hides() -> u32 {
+  let t: u32 = 0
+  for scale in 4 {
+    t += scale                                       // the loop variable
+  }
+  return t + scale()                                 // the function again
+}
+
+func neg-use() -> i64 => -neg + 1                    // -(-5) + 1
+
+func maybe(c: bool) -> u32 {
+  if c {
+    let t: u32 = 1
+  }
+  return t                                           // 0 when the branch did not run
+}
+
+test "def, data and globals" {
+  assert pages(100000) == 2
+  assert fraction(32768.0) == 0.5
+  assert low(0x1234) == 0x34
+  assert next-letter == 'b'
+  assert limit.* == 100
+  assert origin.1 == 0.25
+  assert start == 64
+  assert ratio == 3.5
+  assert count == 3
+  assert bits == 0xFFFFF000
+  assert shadow(4) == 8
+  assert result-hides() == 5
+  assert total == 0
+  assert bump() == 1 && bump() == 2
+  assert loop-hides() == 9
+  assert neg-use() == 6
+  assert maybe(true) == 1
+  assert maybe(false) == 0
+}
+
+test "a def in a test is the test's" {
+  def page = 10
+  assert page == 10
+  assert pages(100000) == 2
+}

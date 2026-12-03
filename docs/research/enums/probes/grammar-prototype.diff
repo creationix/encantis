@@ -1,0 +1,48 @@
+diff --git a/packages/compiler/checker.ts b/packages/compiler/checker.ts
+index 0ff9050..f43f11b 100644
+--- a/packages/compiler/checker.ts
++++ b/packages/compiler/checker.ts
+@@ -10685,6 +10685,7 @@ function typeOfArg(expr: AST.Expr, apply?: ApplyOf): AST.Type | null {
+     case 'TypeExpr':
+       return expr.type
+     case 'IdentExpr':
++      if (/^[A-Z]/.test(expr.name)) return { kind: 'TypeRef', name: expr.name, span: expr.span } as AST.Type
+       return PRIMITIVE_NAMES.has(expr.name)
+         ? { kind: 'PrimitiveType', name: expr.name as AST.PrimitiveType['name'], span: expr.span }
+         : null
+diff --git a/packages/compiler/encantis-actions.ts b/packages/compiler/encantis-actions.ts
+index fa82843..fedf918 100644
+--- a/packages/compiler/encantis-actions.ts
++++ b/packages/compiler/encantis-actions.ts
+@@ -1719,6 +1719,10 @@ export const semanticsActions: Record<string, SemanticAction> = {
+     } as AST.SizeofExpr
+   },
+ 
++  PrimaryExpr_variant(typeName) {
++    return { kind: 'IdentExpr', name: typeName.sourceString, span: span(typeName) } as AST.IdentExpr
++  },
++
+   PrimaryExpr_constructor(typeName, _lp, argsOpt, _rp) {
+     return {
+       kind: 'CallExpr',
+diff --git a/packages/compiler/encantis-grammar.ohm b/packages/compiler/encantis-grammar.ohm
+index 7ae4c43..2fef3f4 100644
+--- a/packages/compiler/encantis-grammar.ohm
++++ b/packages/compiler/encantis-grammar.ohm
+@@ -413,6 +413,7 @@ Encantis {
+               | "(" Expr ")"         -- group
+               | "(" ")"              -- unit
+               | typeIdent "(" ArgList? ")"  -- constructor
++              | typeIdent                   -- variant
+               | literal
+               | ident
+ 
+@@ -507,7 +508,7 @@ Encantis {
+   // where the parameter is one.
+   TypeLit = &typeOnlyStart BaseType
+ 
+-  typeOnlyStart = "?" | "*" | "[*]" | "[]" | arrayPrefix | rangedHead | rangedUnsigned | bareTypeIdent
++  typeOnlyStart = "?" | "*" | "[*]" | "[]" | arrayPrefix | rangedHead | rangedUnsigned
+   arrayPrefix = "[" arrayFramings "]"
+   bareTypeIdent = typeIdent ~"("
+ 

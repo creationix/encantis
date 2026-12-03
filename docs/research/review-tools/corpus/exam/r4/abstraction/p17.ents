@@ -1,0 +1,19 @@
+// p17: a memory declaration with sizes and an export name, and where data lies.
+// Expect: checks; every assert passes.
+//   c (a *[!]u8) comes first: "hi" and its zero at 8..10
+//   a at 11..13, b (mutable, its own) at 14..21, so sizeof data is 22
+
+export "mem" memory 2 4
+
+data a = [1:u8, 2, 3]
+data b = mut [0:u32; 2]
+data c: *[!]u8 = "hi"
+
+func free() -> u32 => sizeof data
+
+test "data from address 8, framed arrays first" {
+  assert c == 8
+  assert a == 11
+  assert b == 14
+  assert free() == 22
+}

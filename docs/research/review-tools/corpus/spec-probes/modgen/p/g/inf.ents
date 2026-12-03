@@ -1,0 +1,9 @@
+func opt(comptime T: type, p: ?*T) -> u32 => sizeof(T)
+func one(comptime T: type, p: *T) -> u32 => sizeof(T)
+func ap(comptime T: type, f: (T) -> T, x: T) -> u32 => sizeof(T)
+func inc(x: u16) -> u16 => x + 1
+func arr(comptime T: type, xs: []T) -> u32 => sizeof(T)
+export func a(p: *u64) -> u32 => opt(p)
+export func b(p: [*]u64) -> u32 => one(p)
+export func c() -> u32 => ap(inc, 1)
+export func d() -> u32 => arr([1:u8, 2, 3])

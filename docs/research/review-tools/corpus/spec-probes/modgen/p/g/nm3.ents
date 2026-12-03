@@ -1,0 +1,4 @@
+export func f() -> u32 {
+ let t: type = u32
+ return 1
+}

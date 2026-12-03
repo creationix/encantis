@@ -1,0 +1,15 @@
+type Point = (x: f32, y: f32)
+type Size = (w: f32, h: f32)
+type Rect = (origin: Point, size: Size)
+
+func area(r: Rect) -> f32 => r.size.w * r.size.h
+func at(x: f32, y: f32) -> Point => (x:, y:)
+
+test "constructors" {
+  let p = Point(1.0, 2.0)                       // positional
+  let q = Point(y: 4.0, x: 3.0)                 // by name, any order
+  let r = Rect(p, (w: 10.0, h: 5.0))            // nested
+  assert q.x == 3.0
+  assert area(r) == 50.0
+  assert at(5.0, 6.0).y == 6.0
+}

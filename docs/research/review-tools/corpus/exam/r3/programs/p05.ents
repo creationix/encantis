@@ -1,0 +1,86 @@
+// Probe p05: Conway's life on a 6x6 torus. The board is a struct in memory
+// whose [6][6]u8 field lies in place, packed; the next generation is a packed
+// *mut [6x6]u8 of its own. Every index is a u32#6, from a counted loop or
+// from `% side`, so each read and write is proven; a row of the next grid is
+// copied back into a row of the field with one range copy.
+
+def side = 6
+
+type Board = (gen: u32, cells: [side][side]u8)
+
+data board: Board = mut (0, [[0; side]; side])
+data next: *mut [6x6]u8 = mut [[0; 6]; 6]
+
+func neighbours(r: u32#6, c: u32#6) -> u32 {
+  let n: u32 = 0
+  for dr in 3 {
+    for dc in 3 {
+      continue when dr == 1 && dc == 1
+      let rr = (r + dr + 5) % side
+      let cc = (c + dc + 5) % side
+      n += board.cells[rr][cc]
+    }
+  }
+  return n
+}
+
+func step() {
+  for r in side {
+    for c in side {
+      let n = neighbours(r, c)
+      let alive = board.cells[r][c] == 1
+      next[r][c] = if n == 3 || (alive && n == 2) { 1 } else { 0 }
+    }
+  }
+  for r in side {
+    board.cells[r][..] = next[r]
+  }
+  board.gen += 1
+}
+
+func clear() {
+  board.* = (0, [[0; side]; side])
+}
+
+func put(r: u32#6, c: u32#6) { board.cells[r][c] = 1 }
+
+func population() -> (n: u32) {
+  for r in side {
+    for c in side {
+      n += board.cells[r][c]
+    }
+  }
+}
+
+test "the board's layout" {
+  assert sizeof(Board) == 40
+  assert next.len == 6
+}
+
+test "a blinker turns and turns back" {
+  clear()
+  put(2, 1)
+  put(2, 2)
+  put(2, 3)
+  step()
+  assert population() == 3
+  assert board.cells[1][2] == 1 && board.cells[3][2] == 1 && board.cells[2][1] == 0
+  step()
+  assert board.cells[2][1] == 1 && board.cells[1][2] == 0
+  assert board.gen == 2
+}
+
+test "a glider goes round the torus in 24 generations" {
+  clear()
+  put(0, 1)
+  put(1, 2)
+  put(2, 0)
+  put(2, 1)
+  put(2, 2)
+  for i in 4 { step() }
+  assert population() == 5
+  assert board.cells[3][3] == 1 && board.cells[0][1] == 0
+  for i in 20 { step() }
+  assert board.cells[0][1] == 1 && board.cells[2][0] == 1 && board.cells[3][3] == 0
+  assert board.gen == 24
+}

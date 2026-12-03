@@ -1,0 +1,2 @@
+func T3(comptime n: u32) -> type => (a: *T3(n + 1), b: *T3(n + 2), c: u32)
+export func f(t: *T3(1)) -> u32 => t.c

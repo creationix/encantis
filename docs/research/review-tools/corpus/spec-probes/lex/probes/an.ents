@@ -1,0 +1,17 @@
+func w(x: i64) -> bool => true
+func w(x: i32) -> bool => false
+export func f(x: i32) -> bool {
+  let y = x:i64
+  return w(y)
+}
+export func g(x: i64) -> i32 {
+  let y = x:i32
+  return y
+}
+export func h() -> bool => w((1 + 2):i64)
+export func k() -> bool => w(-5:i64)
+export func m() -> u8 => - 5:u8
+test "t" { assert f(1)
+  assert h()
+  assert k()
+ }

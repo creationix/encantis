@@ -1,0 +1,4 @@
+import "wasi_snapshot_preview1" "fd_write" func fd_write(fd: i32, iovs: [][]u8, written: *mut u32) -> i32
+test "write without exported memory" {
+  assert fd_write(1, ["x\n"], &0:u32) == 0
+}

@@ -1,0 +1,42 @@
+// Loops the compiler must refuse.
+
+func a() -> u32 {
+  let t: u32 = 0
+  for i in 10 {
+    i = 20
+  }
+  return t
+}
+
+func b(n: u64) {
+  for i in n {}
+}
+
+func c(p: [*]u32) {
+  for x in p {}
+}
+
+func d() -> u32 {
+  while true {
+    return 3
+  }
+}
+
+func e(k: u32) -> u32 {
+  let i: u32 = 0
+  for i in k {}
+  return i
+}
+
+func f() -> u32 {
+  let t: u32 = 0
+  for i in 5000000000 {
+    t += 1
+  }
+  return t
+}
+
+func g(xs: []u32) -> u32 {
+  for i, x in xs {}
+  return i
+}

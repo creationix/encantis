@@ -1,0 +1,2 @@
+func len(s: [*]u8) -> u32 => 3
+export func f(s: [*]u8) -> u32 => s.len()

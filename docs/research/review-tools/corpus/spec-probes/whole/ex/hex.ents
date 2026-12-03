@@ -1,0 +1,20 @@
+data digits = "0123456789abcdef"
+
+// The 4 bytes of a word as 8 hex digits. Every index is proven in range:
+// i is a u32#4, b >> 4 and b & 15 are below 16, and no check is emitted.
+export func to_hex(bytes: *[4]u8, out: *mut [8]u8) {
+  for i in bytes.len {
+    let b = bytes[i]
+    out[i * 2] = digits[b >> 4]
+    out[i * 2 + 1] = digits[b & 15]
+  }
+}
+
+data word = [0xde:u8, 0xad, 0xbe, 0xef]
+data text = mut [0:u8; 8]
+
+test "to_hex" {
+  to_hex(word, text)
+  assert text[0] == 'd'
+  assert text[7] == 'f'
+}

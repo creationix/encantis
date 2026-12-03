@@ -1,0 +1,9 @@
+// Compiles and runs on origin/claude/generic-types (f(1,1) = 3); rejected on claude/method-calls.
+func slen(s: []u8) -> u32 => s.len
+func g(comptime T: type, c: T, k: bool) -> u32 => slen(if k { "yes" } else { "no" })
+export func f(c: u32, k: bool) -> u32 => g(c, k)
+
+test "runs" {
+  assert f(1, true) == 3
+  assert f(1, false) == 2
+}

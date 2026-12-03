@@ -1,0 +1,10 @@
+type Point = (x: f32, y: f32)
+func get(p: *Point) -> f32 => p.x
+func a() -> f32 => get(&(1.0, 2.0))
+func b(q: *i32) -> [*]i32 => q as [*]i32
+func c(p: *mut [!]u8) { memset(p, 0, 4) }
+func d(p: *mut [!]u8, q: *[4]u8) { memcpy(p, q, 4) }
+func e(p: *mut [4]u8) -> *[4]u8 => p
+func f(p: []mut u8) -> []u8 => p
+func g(p: [*]mut u8) -> [*]u8 => p
+test "t" { assert a() == 1.0 }

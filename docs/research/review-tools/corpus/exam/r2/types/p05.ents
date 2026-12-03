@@ -1,0 +1,37 @@
+// p05 -- expected: checks, every test passes.
+// Implicit widening where values meet: operators, branches with a declared
+// type, array literals, compound assignment. Arithmetic is in the operands'
+// type, never the result's.
+
+func mix(a: u8, b: i16) -> i16 => a + b
+func wide(a: u32, b: i64) -> i64 => a * b
+func flt(a: u16, b: f32) -> f32 => a + b
+func dbl(a: u32, b: f64) -> f64 => a + b
+func pick(c: bool, a: u8, b: i8) -> i16 => if c { a } else { b }
+func signed-pair() -> i32 {
+  let xs = [1:u8, -1]              // -1 is no u8: a [2]i32
+  return xs[0] + xs[1]
+}
+func longs() -> i64 {
+  let xs = [1, 5000000000]         // a [2]i64
+  return xs[0] + xs[1]
+}
+func total(a: u8, b: u16) -> u32 {
+  let t: u32 = a
+  t += b
+  return t
+}
+func narrow-sum(a: u8, b: u8) -> u32 => a + b     // a u8 sum, widened after
+
+test "the narrower operand widens" {
+  assert mix(255, -300) == -45
+  assert wide(4000000000, -2) == -8000000000
+  assert flt(3, 0.5) == 3.5
+  assert dbl(4000000000, 0.5) == 4000000000.5
+  assert pick(true, 200, -5) == 200
+  assert pick(false, 200, -5) == -5
+  assert signed-pair() == 0
+  assert longs() == 5000000001
+  assert total(255, 65535) == 65790
+  assert narrow-sum(200, 100) == 44
+}

@@ -1,0 +1,8 @@
+func gt(a: u32, b: u32) -> bool => a > b
+func gt(a: f64, b: f64) -> bool => a > b
+export func f(x: u32) -> u32 {
+  let b = gt(x, 10)
+  if gt(x, 10) { return 1 }
+  let c: bool = gt(x, 10) && b
+  return if x.gt(10) { 2 } else { 3 }
+}

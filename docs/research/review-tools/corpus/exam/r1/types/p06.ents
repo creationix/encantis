@@ -1,0 +1,55 @@
+// Constants without a type: where each is accepted, and what it is refused as.
+// Expected: refused. Errors, in order:
+//   a  cannot assign int(16777217) to f32          (each literal must be a value of f32)
+//   b  cannot assign int(256) to u8
+//   c  cannot assign int(-1) to u32                (a guess: see below)
+//   e  '%' needs integer operands, not f64         (a guess: the literals become f64s)
+//   f  cannot assign float(1) to u32
+//   g  cannot assign int(9007199254740993) to f64
+//   h  cannot assign float(3.5e38) to f32          (the printing of the number is a guess)
+//   i  cannot assign int(-5) to u8
+//   k  cannot assign int(300) to u8                (a guess: the typed element decides)
+//   l  cannot assign int(300) to u8
+//   m  cannot assign int(300) to u8                (a typed def is reported at its use)
+//   n  cannot assign int(-1) to u32
+//   o  cannot assign f64 to f32                    (a guess: a float literal beside an integer is an f64)
+//   q  cannot assign int(7) to int(5)
+// Accepted: d (1073741823, as the reference says), j (15), p (a guess), r (a guess: 0, each step wraps in u16)
+
+def tiny: u8 = 300
+def neg = -1
+def page = 64 * 1024
+
+func a() -> f32 => 16777217 - 1
+func b() -> u8 => 255 + 1
+func c() -> u32 => 0 - 1
+func d() -> u32 => (0 - 1) / 4
+func e() -> f64 => 7 % 2
+func f() -> u32 => 1.0
+func g() -> f64 => 9007199254740993
+func h() -> f32 => 3.5e38
+func i() -> u8 => -5:u8
+func j() -> u32 => ~0 >> 28
+func k() -> u8 {
+  let xs = [1:u8, 300]
+  return xs[0]
+}
+func l(x: u8) -> u8 => x + 300
+func m() -> u32 => tiny
+func n() -> u32 => neg
+func o(x: u8) -> f32 => x * 0.5
+func p() -> i32 {
+  let five: int(5) = 5
+  return five + 1
+}
+func q() {
+  let seven: int(5) = 7
+}
+func r() -> u16 => page / 2
+
+test "the accepted ones" {
+  assert d() == 1073741823
+  assert j() == 15
+  assert p() == 6
+  assert r() == 0
+}

@@ -1,0 +1,3 @@
+data xs = [1:i32, 2, 3, 4]
+func neg() -> i32 => xs[-1]
+func negr() -> u32 => xs[-1..2].len

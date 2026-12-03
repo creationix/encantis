@@ -1,0 +1,16 @@
+type Stats = (sum: f64, n: u32)
+
+func fold(comptime step: (Stats, f64) -> Stats, xs: []f64) -> (s: Stats) {
+  for x in xs {
+    s = step(s, x)
+  }
+}
+func add(s: Stats, x: f64) -> (sum: f64, n: u32) => (s.sum + x, s.n + 1)
+
+data samples = [1.5, 2.5, 4.0]
+
+test "a step that returns Stats by its fields" {
+  let s = fold(add, samples)
+  assert s.n == 3
+  assert s.sum == 8.0
+}

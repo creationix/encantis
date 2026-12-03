@@ -1,0 +1,12 @@
+export func grey(level: u8) -> (u32, u32, u32, u32) => (5, level, 0, 0)
+export func turn(d: u32) -> u32 => match d {
+  0 => 1
+  1 => 2
+  2 => 3
+  3 => 0
+}
+export func classify(tag: u32, a: u64, b: u32) -> u32 => match tag {
+  0 => 0
+  2 => 1
+  _ => 2
+}

@@ -1,0 +1,46 @@
+func apply(comptime f: () -> u32) -> u32 => f()
+test "q\"uote" {
+  let z: u32 = 1
+  func plus() -> u32 => z
+  assert apply(plus) == 1
+}
+test "back\\slash" {
+  let z: u32 = 1
+  func plus() -> u32 => z
+  assert apply(plus) == 1
+}
+test "ctl\x01\x7f\u{85}" {
+  let z: u32 = 1
+  func plus() -> u32 => z
+  assert apply(plus) == 1
+}
+test "emoji \u{1F600}" {
+  let z: u32 = 1
+  func plus() -> u32 => z
+  assert apply(plus) == 1
+}
+test "\u{301}comb" {
+  let z: u32 = 1
+  func plus() -> u32 => z
+  assert apply(plus) == 1
+}
+test "nl\n\ttab\r" {
+  let z: u32 = 1
+  func plus() -> u32 => z
+  assert apply(plus) == 1
+}
+test "bad\xff" {
+  let z: u32 = 1
+  func plus() -> u32 => z
+  assert apply(plus) == 1
+}
+test "ls\u{2028}zw\u{200b}bom\u{feff}" {
+  let z: u32 = 1
+  func plus() -> u32 => z
+  assert apply(plus) == 1
+}
+test "sq'x" {
+  let z: u32 = 1
+  func plus() -> u32 => z
+  assert apply(plus) == 1
+}

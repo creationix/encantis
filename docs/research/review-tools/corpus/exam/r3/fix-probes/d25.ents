@@ -1,0 +1,9 @@
+func total(xs: []u32) -> u32 => 0
+func sum(r: *[3]i32) -> i32 => 0
+func sp(r: [*]i32) -> i32 => 0
+func tot(xs: []i32) -> i32 => 0
+func a(v: [3]u32) -> u32 => v.total()
+func b(v: [3]i32) -> i32 => v.sum()
+func c(v: [3]i32) -> i32 => v.sp()
+func d(k: u32) -> i32 => k.tot()
+func e(v: [3]u32) -> u32 => total(v)

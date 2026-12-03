@@ -1,0 +1,4 @@
+def k = 5
+export func a(x: i32) -> i32 => x * -k
+export func b(x: i32) -> i32 => x + ~k
+export func c(x: i64) -> i64 => x * -k

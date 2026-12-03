@@ -1,0 +1,20 @@
+// A struct-by-value module's mistakes. Expected: refused, with these errors in order
+// (declarations first, then export names, then bodies):
+//   global initializer must be a compile-time constant
+//   data value must be a literal (array, string, tuple, or scalar)
+//   export name 'f' is used twice ...
+//   'c' has no address: a variable is held in registers
+//   '==' cannot be applied to Rgb and Rgb
+//   receiver: cannot assign *Rgb to Rgb
+
+type Rgb = (r: u8, g: u8, b: u8)
+
+global brush: Rgb = (0, 0, 0)
+global spare: Rgb = brush
+data origin = Rgb(1, 2, 3)
+
+func light(c: Rgb) -> u8 => c.r
+export func f(c: Rgb) -> *Rgb => &c
+export func g(c: Rgb, d: Rgb) -> bool => c == d
+export func h(p: *Rgb) -> u8 => p.light()
+export "f" func k(c: Rgb) -> u8 => c.g

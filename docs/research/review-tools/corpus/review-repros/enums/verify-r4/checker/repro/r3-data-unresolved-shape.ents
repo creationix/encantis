@@ -1,0 +1,9 @@
+// Wrong whatever Nope is: element counts, a missing mut, a pair for a slice
+data d1: *[4]Nope = [1, 2]
+data d2: *mut [4]Nope = [1, 2, 3, 4]
+data d3: *[2]Nope = [1, 2, 3]
+data d4: []mut Nope = [1, 2]
+data d5: []Nope = (1, 2)
+global g1: *[4]Nope = [1, 2]
+global g2: *mut [4]Nope = [1, 2, 3, 4]
+export func f() -> u32 => 0

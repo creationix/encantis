@@ -1,0 +1,63 @@
+// p16: match patterns and subjects the checker must refuse.
+// Expected errors, in this order:
+//   a: cannot match u8 against int(256)
+//   b: cannot match u32 against int(-1)
+//   c: cannot match i32 against float(1.5)
+//   d: cannot match u8 against int(257)
+//   e: 'size' is already declared: a match binding cannot reuse the name of a def
+//   f: match cannot compare a tuple pattern yet: compare one field at a time
+//   g: cannot match u8 against a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')
+//   h: cannot match u128 against int(0)
+//   i: cannot match i32 against int(3000000000)
+//   j: branches have different types: i8 and u8 (cast one explicitly)
+//   l: cannot match ?[]u8 against int(0)
+
+def size = 4
+
+func a(x: u8) -> u32 => match x {
+  256 => 1
+  _ => 0
+}
+func b(x: u32) -> u32 => match x {
+  -1 => 1
+  _ => 0
+}
+func c(x: i32) -> u32 => match x {
+  1.5 => 1
+  _ => 0
+}
+func d(c: u8) -> u32 => match c {
+  'ā' => 1
+  _ => 0
+}
+func e(k: u32) -> u32 => match k {
+  size => 1
+  _ => 0
+}
+func f(p: (i32, i32)) -> u32 => match p {
+  (0, 0) => 1
+  _ => 0
+}
+func g(c: u8) -> u32 => match c {
+  "a" => 1
+  _ => 0
+}
+func h(x: u128) -> u32 => match x {
+  0 => 1
+  _ => 0
+}
+func i(k: u32) -> u32 => match 7 {
+  3000000000 => k
+  _ => 0
+}
+func j(c: bool, a: u8, b: i8) -> i32 {
+  let v = match c {
+    true => a
+    _ => b
+  }
+  return v
+}
+func l(s: ?[]u8) -> u32 => match s {
+  0 => 1
+  _ => 0
+}

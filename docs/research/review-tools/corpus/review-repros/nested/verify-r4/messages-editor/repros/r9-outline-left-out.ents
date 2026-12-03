@@ -1,0 +1,10 @@
+export func f() -> u32 => 1
+test "q\"uote" {
+  assert f( == 1
+}
+test "c\x01" {
+  assert f( == 1
+}
+test "ok\x01" {
+  assert f() == 1
+}

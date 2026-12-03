@@ -1,0 +1,9 @@
+def debug = false
+def n = 64
+def bytes = n * 8
+export func a() -> bool => debug
+export func b() -> u32 => bytes
+test "t" {
+  assert !a()
+  assert b() == 512
+}

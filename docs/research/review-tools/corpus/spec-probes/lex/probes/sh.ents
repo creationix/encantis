@@ -1,0 +1,3 @@
+#!/usr/bin/env encantis run
+export func f() -> u32 => 1
+test "t" { assert f() == 1 }

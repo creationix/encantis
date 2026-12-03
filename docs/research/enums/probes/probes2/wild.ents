@@ -1,0 +1,11 @@
+type P = (x: u32, y: u32)
+func g() -> u32 => 3
+export func f(p: *P) -> u32 => match p.x {
+  _ => 1
+}
+export func h() -> u32 => match g() {
+  _ => 1
+}
+export func k(p: *P) -> u32 => match p.* {
+  _ => 1
+}

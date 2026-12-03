@@ -1,0 +1,29 @@
+test "blocks" {
+  let z: u32 = 1
+  for i in 2 {
+    func inloop() -> u32 => z + i
+    assert inloop() >= 1
+  }
+  while z == 0 {
+    func inwhile() -> u32 => z
+    assert inwhile() == 1
+  }
+  match z {
+    1 => {
+      func inarm() -> u32 => z
+      assert inarm() == 1
+    }
+    _ => { }
+  }
+  if z == 0 {
+  } else {
+    func inelse() -> u32 => z
+    assert inelse() == 1
+  }
+  for j in 2 {
+    if j == 1 {
+      func deep() -> u32 => z + j
+      assert deep() == 2
+    }
+  }
+}

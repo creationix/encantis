@@ -1,0 +1,5 @@
+func f(k: u32) -> u32 {
+  let t: u32 = 0
+  match k { 1 => t = 6  _ => {} }
+  return t
+}

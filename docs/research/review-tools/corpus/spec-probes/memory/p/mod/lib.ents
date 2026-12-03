@@ -1,0 +1,3 @@
+data libdata = "LIB"
+export func lib-lit() -> []u8 => "lit-in-lib"
+export func lib-addr() -> u32 => libdata as u32

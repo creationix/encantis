@@ -1,0 +1,12 @@
+global g: u32 = 1
+def k = 3
+import "./lib" "dbl" func dbl(x: u32) -> u32
+type Num = u32
+test "a" {
+  func g(x: f32) -> f32 => x
+  func k(y: Num) {}
+  import "./lib" "half" func dbl(x: f64) -> f64
+  import "env" "w" func g(z: Num) -> Num
+  assert true
+}
+export func m() -> u32 => g + k + dbl(1)

@@ -1,0 +1,75 @@
+// UTF-8 validation with a table: the top four bits of a byte say how long
+// its sequence is, and a u8 shifted right by 4 indexes a 16-entry table
+// with no check.
+// Expected: checks; every test passes.
+
+// The length of a sequence by the top four bits of its first byte; 0 for a
+// byte that starts none
+data lengths = [1:u8, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 2, 2, 3, 4]
+
+// Whether s is whole UTF-8 sequences (overlong forms and surrogates are not looked for)
+export func valid(s: []u8) -> bool {
+  let need: u32 = 0
+  for b in s {
+    if need > 0 {
+      return false when b >> 6 != 2
+      need -= 1
+      continue
+    }
+    let n = lengths[b >> 4]                    // b >> 4 is a u8#16: no check
+    return false when n == 0
+    need = n - 1
+  }
+  return need == 0
+}
+
+// The index of the first byte where s stops being UTF-8: a bad byte, or the
+// start of a sequence cut short; s.len where there is none
+export func first_bad(s: []u8) -> u32 {
+  let need: u32 = 0
+  let start: u32 = 0
+  for i, b in s {
+    if need > 0 {
+      return start when b >> 6 != 2
+      need -= 1
+    } else {
+      let size = lengths[b >> 4]
+      return i when size == 0
+      need = size - 1
+      start = i
+    }
+  }
+  return if need == 0 { s.len } else { start }
+}
+
+// The payload bits of a sequence's first byte
+func payload(b: u8) -> u8 => match b >> 4 {
+  12, 13 => b & 0x1F
+  14 => b & 0x0F
+  15 => b & 0x07
+  _ => b
+}
+
+test "whole sequences are valid" {
+  assert valid("plain")
+  assert valid("h\u{e9}llo \u{20AC} \u{1F600}")
+  assert valid("")
+  assert !valid(x"80")
+  assert !valid(x"E282")
+  assert !valid(x"C3 28")
+  assert !valid(x"F8 80 80 80 80")
+}
+
+test "the first bad byte" {
+  assert first_bad("ab\xFFcd") == 2
+  assert first_bad("abc\xE2\x82") == 3
+  assert first_bad("\u{e9}\u{e9}") == 4
+  assert first_bad("x\xC3(") == 1
+}
+
+test "payload bits" {
+  assert payload(0xC3) == 3
+  assert payload(0xE2) == 2
+  assert payload(0xF0) == 0
+  assert payload('a') == 'a'
+}

@@ -1,0 +1,2 @@
+data xs = [10:u32, 20, 30]
+func a(i: u32, j: u32) -> u32 => xs[i] ?? xs[j] ?? 7

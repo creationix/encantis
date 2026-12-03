@@ -1,0 +1,34 @@
+// Ranges: a slice of a range, an empty range at the end, a reversed range
+// at run time, a fill and a copy into ranges with constant bounds.
+
+data bytes = mut [1:u8, 2, 3, 4, 5, 6, 7, 8]
+
+func total(s: []u8) -> u32 {
+  let t: u32 = 0
+  for b in s {
+    t += b
+  }
+  return t
+}
+
+func tail(s: []u8, i: u32) -> u32 => if let r = s[i..] { r.len } else { 999 }
+
+func mid(s: []u8, a: u32, b: u32) -> u32 => (s[a..b] ?? "").len
+
+test "ranges read" {
+  assert total(bytes[2..5]) == 12
+  assert total(bytes[..]) == 36
+  assert tail(bytes, 8) == 0
+  assert tail(bytes, 9) == 999
+  assert mid(bytes, 3, 2) == 0
+  assert mid(bytes, 2, 6) == 4
+  let inner = bytes[2..6]
+  assert total(inner[1..3] ?? "") == 9
+}
+
+test "ranges written" {
+  bytes[0..2] = [9, 9]
+  assert bytes[0] == 9 && bytes[1] == 9
+  bytes[6..] = 0
+  assert bytes[6] == 0 && bytes[7] == 0 && bytes[5] == 6
+}

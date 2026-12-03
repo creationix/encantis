@@ -1,0 +1,9 @@
+func a(c: bool, xs: []i32) -> u32 {
+  let ys = if c { xs } else { [] }
+  let zs = if c { xs } else { [7, 8] }
+  return ys.len + zs.len
+}
+test "t" {
+  assert a(false, [1]) == 2
+  assert a(true, [1]) == 2
+}

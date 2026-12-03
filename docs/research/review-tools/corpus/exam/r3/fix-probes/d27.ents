@@ -1,0 +1,4 @@
+data squares: *[8]u32 = [0, 1, 4, 9, 16, 25, 36, 49]
+func keep(comptime T: type, x: T) -> T => x
+func f(k: u32) -> u32 => squares[keep(u32#8, k & 7)]
+test "t" { assert f(13) == 25 }

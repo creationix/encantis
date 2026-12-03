@@ -1,0 +1,48 @@
+// p03: which of several functions that share a name a call reaches, with
+// ranged values, literals that only have to fit, an annotated name in an
+// argument list, strings, and tuples with typed parts.
+// Expected: checks; both tests pass.
+
+func pick(x: u32#4) -> u32 => 4
+func pick(x: u64) -> u32 => 64
+
+func width(x: u8) -> i32 => 8
+func width(x: u16) -> i32 => 16
+func width(x: i16) -> i32 => -16
+
+func size(p: *[3]u8) -> u32 => 3
+func size(s: []u8) -> u32 => 0
+
+func far(p: (u32, u32)) -> u32 => 32
+func far(p: (u64, u64)) -> u32 => 64
+
+func gt(a: u32, b: u32) -> bool => a > b
+func gt(a: f64, b: f64) -> bool => a > b
+
+test "a range is exact for its own range, and otherwise converts" {
+  let t: u32 = 0
+  for i in 4 {
+    t += pick(i)                 // i is a u32#4: exact for pick(x: u32#4)
+  }
+  assert t == 16
+  let k: u32 = 13
+  assert pick(k & 7) == 64       // a u32#8 is no u32#4: only the u64 takes it
+  assert pick(5) == 64           // 5 does not fit a u32#4
+}
+
+test "typed arguments decide, literals only have to fit" {
+  let b: u8 = 200
+  assert width(b) == 8
+  assert width(b + 1) == 8       // still a u8
+  assert width(-1) == -16        // fits only the i16
+  assert width(40000) == 16      // fits only the u16
+  assert width((b):u16) == 16    // the annotation, the name in parentheses
+  assert size("abc") == 3        // a *[3]u8: exact
+  assert size("abcd") == 0       // a *[4]u8: only the slice takes it
+  let w: u64 = 2
+  assert far((w, 1)) == 64
+  let n: u32 = 2
+  assert far((n, 1)) == 32
+  assert !gt(n, 2.5)             // 2.5 is no u32: the f64 one, n converted
+  assert gt(n, 1)
+}

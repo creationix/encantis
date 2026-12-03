@@ -1,0 +1,6 @@
+func g(k: u64) -> u32 => 1
+func g(k: []u8) -> u32 => k.len
+func h(k: u32) -> u32 => k
+func h(k: f64) -> u32 => 2
+export func f(c: bool, x: u16, y: u8) -> u32 => g(if c { x } else { y }) + g((x, y).0) + h(x as u32) + g("abc") + g(if c { "ab" } else { "cd" })
+export func k(c: bool, x: u16) -> u32 => g(match x { 0 => 1, _ => x }) + h(max(x, 3) as u32) + g(max(x, 3))

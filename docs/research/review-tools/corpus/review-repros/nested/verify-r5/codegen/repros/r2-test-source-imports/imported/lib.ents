@@ -1,0 +1,6 @@
+data libdata = "lib"
+export func where_lib() -> u32 => libdata as u32
+test "lib's test imports b, which the program imports too" {
+  import "./b" "addr_b" func addr_b() -> u32
+  assert addr_b() > 0
+}

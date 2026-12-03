@@ -1,0 +1,19 @@
+data two = "a
+b"
+export func f() -> u32 => two.len
+export func g() -> u8 => two[1]
+data crlf = "x\r\n"
+data e1 = "\xE9"
+data e2 = "\u{e9}"
+data e3 = "é"
+data q = "say \"hi\"\t'ok'\\"
+test "t" {
+  assert f() == 3
+  assert g() == '\n'
+  assert crlf.len == 3
+  assert e1.len == 1
+  assert e2.len == 2
+  assert e3.len == 2
+  assert e2[0] == 0xC3
+  assert q.len == 16
+}

@@ -1,0 +1,14 @@
+type H = (magic: u32, version: u16, count: u16)
+func f(h: H) -> u32 {
+  let (count: n, magic:) = h
+  return magic + n
+}
+func g(h: H) -> u16 {
+  let (count:, v) = h
+  return v
+}
+func k(h: H) -> u32 {
+  let (y, count:) = h
+  return y
+}
+test "t" { let h = H(1, 2, 3)  assert f(h) == 4  assert g(h) == 2  assert k(h) == 1 }

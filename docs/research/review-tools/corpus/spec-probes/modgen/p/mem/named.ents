@@ -1,0 +1,2 @@
+export "mem" memory 2
+export func f() -> i32 => 1

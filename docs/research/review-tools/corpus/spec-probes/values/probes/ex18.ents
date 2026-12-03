@@ -1,0 +1,11 @@
+data space = mut [0:u32; 4]
+
+global words: [*]mut u32 = 0          // an address, set before it is used
+
+func setup() { words = space as [*]mut u32 }
+
+test "a constant address for a plain pointer" {
+  setup()
+  words[1] = 5
+  assert space[1] == 5
+}

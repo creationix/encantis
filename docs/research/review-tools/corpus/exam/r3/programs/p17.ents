@@ -1,0 +1,87 @@
+// Probe p17: tables. Keywords in a table of framed strings, each row a
+// *[!]u8 whose length is scanned for; a mutable table whose row pointer is
+// pointed at another array, so the two share their cells; a row copied by
+// value; a packed array seen as a slice of all its cells; and a template
+// held in registers as a [3][]u8.
+
+data words: *[6][!]u8 = ["if", "elif", "else", "while", "for", "loop"]
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+// The index of the keyword w, or words.len
+func keyword(w: []u8) -> u32 {
+  for i in words.len {
+    let k = words[i]
+    let s: []u8 = (k.ptr, k.len)
+    return i when same(s, w)
+  }
+  return words.len
+}
+
+func letters() -> (t: u32) {
+  for w in words {
+    t += w.len
+  }
+}
+
+data board: *mut [2][3]i32 = mut [[0; 3]; 2]
+data spare = mut [7:i32, 8, 9]
+
+func share() {
+  board[1] = spare
+  board[1][0] = 70
+  board[0].* = [1, 2, 3]
+}
+
+func clear() {
+  for row in board {
+    memzero(row)
+  }
+}
+
+data packed: *[2x3]i32 = [[1, 2, 3], [4, 5, 6]]
+
+func total(xs: []i32) -> (t: i32) {
+  for x in xs { t += x }
+}
+
+func greeting(name: []u8) -> u32 {
+  let t = `Hi ${name}!`
+  return t[0].len * 100 + t[1].len * 10 + t[2].len
+}
+
+test "a table of framed strings" {
+  assert words.len == 6 && words.wid == 4
+  assert keyword("while") == 3
+  assert keyword("loop") == 5
+  assert keyword("let") == 6
+  assert letters() == 22
+  assert words[1].len == 4
+}
+
+test "rows are pointers, and can be shared" {
+  share()
+  assert spare[0] == 70
+  assert board[1][2] == 9
+  assert board[0][2] == 3
+  clear()
+  assert spare[2] == 0
+  assert sizeof(*[2][3]i32) == 4 && sizeof([2][3]i32) == 24
+}
+
+test "a packed array is all its cells" {
+  assert packed.len == 2
+  assert total(packed) == 21
+  assert packed[1][0] == 4
+  assert total(packed[1]) == 15
+}
+
+test "a template with no type is an array in registers" {
+  assert greeting("bob") == 331
+}

@@ -1,0 +1,27 @@
+func count() -> u32 {
+  let n = &0:u32
+  n.* += 1
+  return n.*
+}
+func k() -> u32 {
+  let p: *mut [2]u32 = mut [0, 0]
+  p[0] += 1
+  return p[0]
+}
+func r(x: u32) -> u32 {
+  let p: *mut [2]u32 = mut [x, 0]
+  p[1] += 1
+  return p[0] + p[1]
+}
+func keep(x: u32) -> *[1]u32 => &[x]
+test "cells" {
+  assert count() == 1
+  assert count() == 2
+  assert k() == 1
+  assert k() == 2
+  assert r(10) == 11
+  assert r(10) == 12
+  let a = keep(1)
+  let b = keep(2)
+  assert a[0] == 2
+}

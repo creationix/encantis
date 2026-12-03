@@ -1,0 +1,8 @@
+func take(x: u32) {}
+// The elements are pointers: their read at an unknown index is optional,
+// whatever Nope is, and each of these is wrong whatever Nope is.
+func f(xs: *[4]*[2]Nope, ys: *[4][]Nope, i: u32) {
+  if let p = xs[i] { p[0] = p[1] }    // writes through a const pointer
+  if xs[i] { return }                  // an optional pointer is no bool
+  if let s = ys[i] { take(s) }         // a slice given for a u32
+}

@@ -1,0 +1,25 @@
+// Exported as "add", its own name
+export func add(a: i32, b: i32) -> i32 => a + b
+
+// Exported as "area"; in the module it is still rect_area
+export "area" func rect_area(w: u32, h: u32) -> u32 => w * h
+
+// Functions that share a name are exported under names of their own
+export "hash_u32" func hash(k: u32) -> u32 => k * 0x9e3779b1
+export "hash_u64" func hash(k: u64) -> u32 => hash((k ^ (k >> 32)) as u32)
+
+// A global the host can read and write, as "frames"
+export global frames: u32 = 0
+
+// A struct is one wasm global per field: "size_w" and "size_h"
+export global size: (w: u32, h: u32) = (640, 480)
+
+// The memory, as "memory"
+export memory
+
+test "exported functions are ordinary functions here" {
+  assert add(2, 3) == 5
+  assert rect_area(3, 4) == 12
+  assert hash(1:u64) == hash(1:u32)
+  assert size.w * size.h == 307200
+}

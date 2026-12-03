@@ -1,0 +1,6 @@
+type CartesianPoint = (x: f64, y: f64)
+type PolarPoint = (d: f64, a: f64)
+func to_polar CartesianPoint(x, y) -> PolarPoint(d, a) {
+  d = x
+  a = y
+}

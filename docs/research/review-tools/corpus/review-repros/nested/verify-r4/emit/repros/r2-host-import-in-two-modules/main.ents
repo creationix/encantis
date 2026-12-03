@@ -1,0 +1,3 @@
+import "./lib.ents" ("lib_code" func lib_code(x: u32) -> u32)
+import "env" "b" func f(x: u32) -> u32
+export func m(x: u32) -> u32 => f(x) + lib_code(x)

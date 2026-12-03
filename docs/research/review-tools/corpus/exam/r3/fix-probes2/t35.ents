@@ -1,0 +1,4 @@
+test "t" { let x = (v: 41)
+ assert x.v == 41
+ let y = (41)
+ assert y == 41 }

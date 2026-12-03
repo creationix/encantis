@@ -1,0 +1,11 @@
+export memory 1
+data three: *[3]i32 = [1, 2, 3]
+data four: *[4]i32 = [1, 2, 3, 4]
+data d = [three, four]
+data e: *[2][]i32 = [three, four]
+test "a data list of data names" {
+  assert d.len == 2
+  assert d[1].len == 4
+  assert d[0].len == 3
+  assert e[1].len == 4
+}

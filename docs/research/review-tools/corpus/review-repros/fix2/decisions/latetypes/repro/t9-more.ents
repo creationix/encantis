@@ -1,0 +1,49 @@
+export memory 1
+type Row = [3]i32
+type Row2 = Row
+type Tab = *[2]Row
+type Tab2 = *[2]Row2
+type S = (r: Row, k: i32)
+type Grid = [2]Row
+data grid: *[2]Row = [[7, 1, 2], [3, 4, 5]]
+data g3: Tab2 = [[1, 2, 3], [4, 5, 6]]
+data one: *Row = [8, 9, 10]
+data mone: *mut Row = mut [8, 9, 10]
+data ss: *[1]S = [([1, 2, 3], 4)]
+data gg: *Grid = [[1, 2, 3], [4, 5, 6]]
+data rr: *[2]Row2 = [[1, 2, 3], [4, 5, 6]]
+func sl(s: []i32) -> u32 => s.len
+func many(p: [*]i32) -> i32 => p[1]
+func sum(r: *Row) -> i32 {
+  let n = 0
+  for x in r { n += x }
+  return n
+}
+func sub(r: *Row) -> u32 => r[1..].len
+func dyn(r: *Row, i: u32) -> i32 => r[i] ?? -1
+func opt(r: ?*Row) -> u32 {
+  if let v = r { return v.len }
+  return 0
+}
+func w(r: *mut Row) {
+  r[0] = 42
+}
+test "more" {
+  assert sl(one) == 3
+  assert many(one.ptr) == 9
+  assert sum(one) == 27
+  assert sub(one) == 2
+  assert dyn(one, 2) == 10
+  assert dyn(one, 3) == -1
+  assert opt(one) == 3
+  w(mone)
+  assert mone[0] == 42
+  assert ss[0].r.len == 3
+  assert ss[0].r[2] == 3
+  assert gg.len == 2
+  assert (gg[1] ?? one)[0] == 4
+  assert g3.len == 2
+  assert rr.len == 2
+  assert sizeof(Row) == 12
+  assert sizeof(Tab) == 4
+}

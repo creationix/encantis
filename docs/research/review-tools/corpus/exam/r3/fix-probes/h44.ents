@@ -1,0 +1,15 @@
+data ws = mut [0:u32; 8]
+type Slot = (next: ?*Slot, v: u32)
+data slots: *mut [8]Slot = mut [(0, 0); 8]
+func set5(i: u32#8) {
+  if let p = &ws[i + 1] { p.* = 5 }
+}
+func link(i: u32#8) { slots[i].next = &slots[i + 1] }
+test "t" {
+  set5(2)
+  assert (ws[3] ?? 0) == 5
+  link(7)
+  link(0)
+  assert slots[7].next == 0
+  assert slots[0].next != 0
+}

@@ -1,0 +1,12 @@
+func cstrs(parts: [][!]u8) -> u32 => parts.len
+func fixed(parts: *[3][]u8) -> u32 => parts[1].len
+func vals(parts: [3][]u8) -> u32 => parts[2].len
+export func a(name: [!]u8) -> u32 => cstrs(`Hi ${name}!`)
+export func b(name: []u8) -> u32 => fixed(`Hi ${name}!`)
+export func c(name: []u8) -> u32 => vals(`Hi ${name}!`)
+export func d(n: u32) -> u32 => vals(`Hi ${"x"}!`)
+test "t" {
+  assert a("bob") == 3
+  assert b("bob") == 3
+  assert c("bob") == 1
+}

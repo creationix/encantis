@@ -1,0 +1,2 @@
+data a: *[_]u8 = "abc"
+export func f() -> u32 => a.len

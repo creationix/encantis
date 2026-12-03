@@ -1,0 +1,7 @@
+def q = -7 / 2
+def r = -7 % 2
+def big = 0xFFFFFFFF + 1
+export func f() -> i32 => q * 10 + r
+export func g() -> u64 => big
+test "t" { assert f() == -31
+ assert g() == 4294967296 }

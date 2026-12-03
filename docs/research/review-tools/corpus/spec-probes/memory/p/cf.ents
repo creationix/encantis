@@ -1,0 +1,45 @@
+global g: i32 = 0
+func bump() { g += 1 }
+export func a(n: u32) -> u32 {
+  let t: u32 = 0
+  while t < n {
+    t += 2
+    continue when t == 4
+    break when t > 10
+  }
+  return t
+}
+export func b(n: u32) -> u32 {
+  let t: u32 = 0
+  loop {
+    t += 1
+    break when t >= n
+  }
+  return t
+}
+export func c(k: i32) -> i32 => match k {
+  0 => 10
+  1 => 11
+  2 => 12
+  _ => 0
+}
+export func d(k: i32) -> i32 => match k {
+  0 => 10
+  1 => 11
+}
+export func e(s: []u8) -> u32 {
+  let n: u32 = 0
+  for x in s { n += x }
+  return n
+}
+export func f(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n { t += i }
+  return t
+}
+export func h(x: i32) -> i32 {
+  defer bump()
+  return 0 when x < 0
+  assert x != 5
+  return x
+}

@@ -1,0 +1,9 @@
+export func f(c: bool) -> f64 {
+  if c {
+    let t: i32 = 1
+    return t as f64
+  } else {
+    let t: f64 = 2.5
+    return t
+  }
+}

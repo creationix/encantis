@@ -1,0 +1,25 @@
+// p12: comptime value parameters that are refused.
+// Expected errors:
+//   comptime parameter 'size' has the name of a def declared in this module      (bad, never called: a guess that it is said anyway)
+//   argument 1: cannot assign int(65) to u32#65                                   (a)
+//   argument 1 of 'sum' must be a compile-time constant: n is a comptime value parameter   (b: a variable)
+//   argument 1 of 'sum' must be a compile-time constant: n is a comptime value parameter   (c: a cast)
+//   too many nested instantiations (64) while instantiating 'pow'                 (d: e is signed, so -1, -2, ... are all i32s)
+//   'width' is ambiguous for (int(7)), in kind(n = 7)                             (e: n is an untyped literal in the instance)
+
+def size = 4
+
+func below(comptime n: u32#65, x: u32) -> bool => x < n
+func sum(comptime n: u32, xs: *[n]u32) -> u32 => 0
+func pow(comptime e: i32, x: u64) -> u64 => if e == 0 { 1 } else { x * pow(e - 1, x) }
+func bad(comptime size: u32) -> u32 => size
+
+func width(x: i32) -> u32 => 32
+func width(x: i64) -> u32 => 64
+func kind(comptime n: u64) -> u32 => width(n)
+
+func a() -> bool => below(65, 1)
+func b(x: u32, p: *[4]u32) -> u32 => sum(x, p)
+func c(p: *[4]u32) -> u32 => sum(4 as u32, p)
+func d(x: u64) -> u64 => pow(2, x)
+func e() -> u32 => kind(7)

@@ -1,0 +1,3 @@
+import "env" "size" global size: (w: i32, h: i32)
+import "env" "name" global name: []u8
+export func f() -> i32 => size.w + name.len as i32

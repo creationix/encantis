@@ -1,0 +1,7 @@
+type Pt = (x: i32, y: i32)
+func px(p: *mut Pt) -> i32 {
+  p.x += 1
+  return p.x
+}
+export func c() -> i32 => px(mut (4, 5))
+export func d() -> i32 => px((4, 5))

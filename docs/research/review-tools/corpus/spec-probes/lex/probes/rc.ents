@@ -1,0 +1,9 @@
+func zeros(comptime n: u32) -> [n]u8 => [0; n]
+export func f() -> u32 {
+  let a = zeros(5)
+  let b = [0:u8; sizeof(u64)]
+  return a.len + b.len
+}
+export func g() -> u32 => [1, 2].len
+export func h() -> u32 => zeros(3).len
+test "t" { assert f() == 13 }

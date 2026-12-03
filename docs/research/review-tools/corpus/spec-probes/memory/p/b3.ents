@@ -1,0 +1,10 @@
+func bits(x: u64) -> u32 => ctz(x) * 8
+func bits2(x: u64) -> u32 => (ctz(x) as u32) * 8
+func bits3(x: u64) -> u64 => u64(ctz(x)) * 8
+test "u8 arithmetic" {
+  assert bits(0) == 0
+  assert bits2(0) == 512
+  assert bits3(0) == 512
+  let w: u8 = 255
+  assert clz(w as u32) - 24 == 0
+}

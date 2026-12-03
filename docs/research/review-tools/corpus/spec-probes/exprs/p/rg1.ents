@@ -1,0 +1,41 @@
+data arr = mut [0:u8; 16]
+data src = [1:u8, 2, 3, 4, 5, 6, 7, 8]
+func lens() -> u32 => arr[2..8].len * 1000 + arr[8..].len * 100 + arr[..4].len * 10 + (arr[..].len - 10)
+func rest(s: []u8, i: u32) -> u32 => (s[i..] ?? "").len
+func pre(i: u32#8) -> u32 => arr[..i].len
+func many(p: [*]u8, n: u32) -> u32 => p[0..n].len
+func neg(i: i32) -> u32 => (arr[i..] ?? mut "").len
+func fill() -> u32 {
+  arr[0..16] = 7
+  arr[8..16] = src
+  arr[0..2] = [9, 9]
+  let total: u32 = 0
+  for b in arr { total += b }
+  return total
+}
+func fillrt(n: u32#17) -> u32 {
+  arr[..] = 0
+  arr[..n] = 1
+  let total: u32 = 0
+  for b in arr { total += b }
+  return total
+}
+func mutr(i: u32) -> u32 {
+  if let r = arr[i..] {
+    r[..] = 5
+    return r.len
+  }
+  return 99
+}
+test "t" {
+  assert lens() == 6846
+  assert rest("hello", 2) == 3
+  assert rest("hello", 9) == 0
+  assert pre(5) == 5
+  assert many(src, 3) == 3
+  assert neg(-1) == 0
+  assert fill() == 18 + 6 * 7 + 36
+  assert fillrt(5) == 5
+  assert mutr(14) == 2
+  assert mutr(17) == 99
+}

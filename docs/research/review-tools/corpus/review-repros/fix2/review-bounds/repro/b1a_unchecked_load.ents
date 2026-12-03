@@ -1,0 +1,9 @@
+// B1: let n = names[i] on [][]u8 is ?[]u8 and must be none (0) out of range, not an unchecked load
+export memory 1
+data names: [][]u8 = ["Alice", "Bob", "Charlie"]
+export func f(i: u32) -> u32 {
+  let n = names[i]
+  if let s = n { return s.len }
+  return 99
+}
+//> [f(0), f(2), f(3), f(1000000)].join(' ') = 5 7 99 99

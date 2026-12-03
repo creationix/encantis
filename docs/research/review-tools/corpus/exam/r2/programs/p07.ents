@@ -1,0 +1,71 @@
+// Dates: days in a month, day of the year, and the day of the week by
+// Sakamoto's method, with names from a table of slices.
+// Probes: narrowing a fresh variable after `return ... when`, narrowing kept
+// across a later `return when` that does not narrow, narrowing after an
+// `if` with no else that always exits, a function whose result is a ranged
+// type (x % 7), indexing a *[7][]u8 (an array of slices, not a table) with it,
+// assigning a parameter outside the narrowed variable.
+
+data month-days = [31:u8, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+data offsets = [0:u32, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+data names: *[7][]u8 = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+func leap(y: u32) -> bool => y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+
+// The days of month m (1 to 12) of year y, or 0 for no such month.
+export func days-in(y: u32, m: u32) -> u32 {
+  let i = m - 1                   // a month of 0 wraps past the table
+  return 0 when i >= 12
+  return 29 when i == 1 && leap(y)
+  return month-days[i]            // i is a u32#12 here
+}
+
+// The day of the year, 1 for the first of January.
+export func day-of-year(y: u32, m: u32, d: u32) -> u32 {
+  let total: u32 = d
+  for k in 12 {
+    break when k + 1 >= m
+    total += days-in(y, k + 1)
+  }
+  return total
+}
+
+// The day of the week, 0 for Sunday; a month past 12 gives 0.
+func weekday(y: u32, m: u32, d: u32) -> u32#7 {
+  let i = m - 1
+  if i >= 12 {
+    return 0
+  }
+  if m < 3 {
+    y -= 1
+  }
+  return (y + y / 4 - y / 100 + y / 400 + offsets[i] + d) % 7
+}
+
+export func day-name(y: u32, m: u32, d: u32) -> []u8 => names[weekday(y, m, d)]
+
+test "months" {
+  assert days-in(2024, 2) == 29
+  assert days-in(2023, 2) == 28
+  assert days-in(1900, 2) == 28
+  assert days-in(2000, 2) == 29
+  assert days-in(2024, 12) == 31
+  assert days-in(2024, 0) == 0
+  assert days-in(2024, 13) == 0
+}
+
+test "days of the year" {
+  assert day-of-year(2024, 1, 1) == 1
+  assert day-of-year(2024, 2, 29) == 60
+  assert day-of-year(2026, 11, 19) == 323
+  assert day-of-year(2023, 12, 31) == 365
+}
+
+test "days of the week" {
+  assert weekday(2000, 1, 1) == 6
+  assert weekday(1970, 1, 1) == 4
+  assert weekday(2024, 2, 29) == 4
+  assert day-name(2026, 11, 19).len == 8           // Thursday
+  assert (day-name(2000, 1, 1)[0] ?? 0) == 'S'
+  assert day-name(2000, 13, 1).len == 6            // Sunday, for no month
+}

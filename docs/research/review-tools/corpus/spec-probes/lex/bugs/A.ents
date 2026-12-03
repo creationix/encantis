@@ -1,0 +1,3 @@
+data h = x"de /* note */ ad"
+export func f() -> u32 => h.len
+test "t" { assert f() == 2 }

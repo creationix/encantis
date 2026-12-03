@@ -1,0 +1,5 @@
+func a(p: *u8) -> *mut u8 => p as *mut u8
+func b(s: []u8) -> []mut u8 => s as []mut u8
+func c(s: []u8) -> [*]mut u8 => s.ptr as [*]mut u8
+func d(p: *mut *u8, q: *u8) { p.* = q }
+func e(p: *mut *u8) { p.*.* = 1 }

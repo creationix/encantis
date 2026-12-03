@@ -1,0 +1,25 @@
+func add(a: u32, b: u32) -> u32 => a + b
+export func pick(c: bool) -> i32 => if c => 1 else => 2
+export func sum(n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n { t = add(t, i) }
+  return t
+}
+global g: u32 = 0
+func bump() { g += 1 }
+export func runs(n: u32) -> u32 {
+  g = 0
+  for i in n => bump()
+  return g
+}
+export func w(n: u32) -> u32 {
+  g = 0
+  while g < n => bump()
+  return g
+}
+test "bodies" {
+  assert pick(true) == 1
+  assert pick(false) == 2
+  assert runs(4) == 4
+  assert w(3) == 3
+}

@@ -1,0 +1,14 @@
+func v() -> i32 {
+  let x: [2][2]i32 = [[1, 2], [3, 4]]
+  return x[1][0]
+}
+func w(a: [2][2]u8) -> u8 => a[1][1]
+func z() -> u8 => w([[1, 2], [3, 4]])
+func y() -> u8 {
+  let r: [2]u8 = [1, 2]
+  let x: [2][2]u8 = [r, r]
+  return x[1][0]
+}
+test "v" { assert v() == 3 }
+test "z" { assert z() == 4 }
+test "y" { assert y() == 1 }

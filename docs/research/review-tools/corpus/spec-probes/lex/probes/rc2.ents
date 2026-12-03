@@ -1,0 +1,5 @@
+export func g() -> u32 => (1, 2).0
+export func h() -> u32 => [5:u32, 6][1]
+export func k() -> u32 => "abc".len
+export func m() -> u32 => ([1, 2]).len
+test "t" { assert h() == 6 }

@@ -1,0 +1,18 @@
+type Node = (next: ?*Node, value: u32)
+
+data tail: Node = (0, 30)
+data head: Node = (tail, 10)
+
+func value-after(n: *Node) -> u32 {
+  if let next = n.next {
+    return next.value
+  }
+  return 0
+}
+func next-or-self(n: *Node) -> *Node => n.next ?? n
+
+test "if let and ?? give the plain pointer" {
+  assert value-after(head) == 30
+  assert value-after(tail) == 0
+  assert next-or-self(tail).value == 30
+}

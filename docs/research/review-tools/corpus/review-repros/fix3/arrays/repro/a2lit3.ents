@@ -1,0 +1,7 @@
+data ibuf = mut [0:i32; 4]
+data board: *mut [2][2]i32 = mut [[0, 0], [0, 0]]
+func t() { board[0..2] = [[1, 2], [3, 4]] }
+func v() {
+  let a: [2]i32 = [1, 2]
+  ibuf[0..2] = a
+}

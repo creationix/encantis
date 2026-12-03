@@ -1,0 +1,4 @@
+func d(x: f64) -> f64 {
+  if x < 0.0 => -x else => x
+}
+test "t" { assert d(-2.0) == 2.0 }

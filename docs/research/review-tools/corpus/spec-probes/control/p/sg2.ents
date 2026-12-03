@@ -1,0 +1,2 @@
+type P = (x: i32, y: i32)
+func to_polar P(x, y) -> P => (x, y)

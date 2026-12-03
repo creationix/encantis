@@ -1,0 +1,3 @@
+test "g" {
+  global x: u32 = 0
+}

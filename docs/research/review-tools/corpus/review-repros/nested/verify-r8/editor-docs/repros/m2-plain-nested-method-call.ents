@@ -1,0 +1,9 @@
+func outer(x: u32) -> u32 {
+  func other(y: u32) -> u32 => y
+  return x.other()
+}
+export func a() -> u32 => outer(1)
+test "t" {
+  func other(x: u32) -> u32 => x + 1
+  assert other(1) == 2 && outer(3) == 3
+}

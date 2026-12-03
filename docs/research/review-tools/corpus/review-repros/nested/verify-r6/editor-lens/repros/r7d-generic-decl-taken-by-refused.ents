@@ -1,0 +1,10 @@
+// a test's function takes a module generic's name
+func apply(comptime k: () -> u32) -> u32 => k()
+func pick(comptime T: type) -> u32 => 1
+
+test "takes pick" {
+  func pick() -> u32 => 2
+  assert apply(pick) == 2
+}
+
+export func m() -> u32 => apply(pick) + pick(u32)

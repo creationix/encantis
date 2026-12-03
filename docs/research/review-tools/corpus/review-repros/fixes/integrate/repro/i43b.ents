@@ -1,0 +1,11 @@
+func pick(a: bool, x: ?[]i32) -> u32 {
+  if a {
+    return 1
+  } elif let y = x {
+    return 7
+  } else {
+    return 0
+  }
+}
+
+export func none() -> u32 => pick(false, 0)

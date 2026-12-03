@@ -1,0 +1,52 @@
+// REFUSED. A marks table over 64 cells written in the ways that look like they
+// prove an index but do not.
+// Probes: a variable assigned in the region after `break when` does not
+// narrow; `assert` does not narrow; a field does not narrow; an array literal
+// written in place is not looped over; a compound assignment that leaves a
+// ranged variable's range.
+
+def limit = 64
+
+data marks = mut [0:u8; limit]
+
+// Marks every multiple of k below limit.
+func mark-all(k: u32) {
+  let m = k
+  loop {
+    break when m >= limit
+    marks[m] = 1                     // m is assigned below, so it is not narrowed
+    m += k
+  }
+}
+
+func get(i: u32) -> u8 {
+  assert i < limit                   // an assert is a check, not a narrowing
+  return marks[i]
+}
+
+type Cursor = (at: u32)
+
+func peek(c: Cursor) -> u8 {
+  if c.at < limit {
+    return marks[c.at]               // a field is not narrowed
+  }
+  return 0
+}
+
+func first-three() -> i32 {
+  let t = 0
+  for x in [1, 2, 3] {
+    t += x
+  }
+  return t
+}
+
+func walk(start: u32) -> u32 {
+  let i = start & 63                 // a u32#64
+  let t: u32 = 0
+  for step in 4 {
+    t += marks[i]
+    i += 1                           // leaves the range
+  }
+  return t
+}

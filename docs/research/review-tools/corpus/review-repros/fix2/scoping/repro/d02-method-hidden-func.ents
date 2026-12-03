@@ -1,0 +1,13 @@
+func twice(k: u32) -> u32 => k * 2
+data xs = [1:u32, 2]
+func f() -> u32 {
+  let t: u32 = 0
+  for twice in xs { t += twice }
+  return t
+}
+func g() -> u32 {
+  defer twice(1)
+  let t: u32 = 0
+  for twice in xs { return 5 when twice == 2 }
+  return t
+}

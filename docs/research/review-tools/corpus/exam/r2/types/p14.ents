@@ -1,0 +1,32 @@
+// p14 -- expected: refused. What an optional cannot be or do.
+// Expected errors, in this order (parameter types first, then bodies):
+//   cannot make Count optional: only a pointer, a slice or a host reference has a none
+//   cannot make Bytes optional: only a pointer, a slice or a host reference has a none
+//   cannot make Point optional: only a pointer, a slice or a host reference has a none
+//   '==' cannot be applied to ?[]u8 and int(0)        (2 - 2 is no written 0; wording guessed)
+//   cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+//   cannot index ?*u32: it may be none — resolve it with 'if let' or '??' first
+//   '!=' cannot be applied to ?[]u8 and int(1)        (or cannot assign int(1) to ?[]u8; guessed)
+//   cannot dereference ?*u32: it may be none — resolve it with 'if let' or '??' first
+//   cannot iterate over ?[]u8: it may be none — resolve it with 'if let' or '??' first
+//   cannot assign ?*u8 to *u8: it may be none — resolve it with 'if let' or '??' first
+
+type Count = u32
+type Bytes = [4]u8
+type Point = (x: i32, y: i32)
+
+func a(x: ?Count) {}
+func b(x: ?Bytes) {}
+func c(x: ?Point) {}
+func d(s: ?[]u8) -> bool => s == 2 - 2
+func e(s: ?[]u8) -> u32 => s.len
+func f(p: ?*u32) -> u32 => p[0]
+func g(s: ?[]u8) -> bool => s != 1
+func h(p: ?*u32) -> u32 {
+  return 0 when p == 0                     // asks, resolves nothing
+  return p.*
+}
+func k(s: ?[]u8) {
+  for x in s {}
+}
+func m(p: ?*u8) -> *u8 => p

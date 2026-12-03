@@ -1,0 +1,16 @@
+// p16: a declared function with a builtin's name takes its place for every
+// call in the module, and shares the name with declared functions only; a
+// builtin is no comptime function argument.
+// Expected errors, in this order:
+//   no function 'max' accepts (f64, f64)                                       (a)
+//   no function 'max' accepts (f64, f64)  (worded for the receiver)            (b)
+//   argument 1 of 'twice' must be the name of a function: f is a comptime function parameter   (d)
+// and none for c.
+
+func max(a: u32, b: u32) -> u32 => if a > b { a } else { b }
+func twice(comptime f: (f64) -> f64, x: f64) -> f64 => f(f(x))
+
+func a(x: f64, y: f64) -> f64 => max(x, y)
+func b(x: f64, y: f64) -> f64 => x.max(y)
+func c(x: u32, y: u32) -> u32 => x.max(y) + max(1, 2) + min(x, 0)
+func d(x: f64) -> f64 => twice(sqrt, x)

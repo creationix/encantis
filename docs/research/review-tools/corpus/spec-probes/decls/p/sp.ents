@@ -1,0 +1,4 @@
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
+func add(a: u32, b: u32) -> u32 => a + b
+export func f() -> u32 => add(divmod(7, 2))
+test "t" { assert f() == 4 }

@@ -1,0 +1,12 @@
+test "t" {
+  let y: u32 = 1
+  import "env" ("a" global f: u32 "a" global f: u32)
+  let f: u32 = 1
+  assert true
+}
+test "u" {
+  let y: u32 = 1
+  import "env" ("a" global f: u32 "a" global f: u32)
+  func f() -> u32 => y
+  assert true
+}

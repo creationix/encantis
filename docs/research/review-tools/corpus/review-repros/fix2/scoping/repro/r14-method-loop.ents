@@ -1,0 +1,24 @@
+type Acc = (n: u32)
+func add(a: Acc, k: u32) -> Acc => Acc(a.n + k)
+func twice(k: u32) -> u32 => k * 2
+data cells = [7:u32, 8, 9]
+
+func f(c: bool) -> u32 {
+  let a = Acc(0)
+  let t: u32 = 0
+  for k in 4 {
+    a = a.add(k)
+    t += k.twice()
+  }
+  for i, x in cells {
+    t += x.twice() + i.twice()
+    t += (if c { for j in 2 { t += j }
+      let j: u32 = 1
+      j } else { 2 }).twice()
+  }
+  return a.n * 1000 + t
+}
+test "receivers in loops" {
+  assert f(false) == 6 * 1000 + 12 + 48 + 6 + 12
+  assert f(true) == 6 * 1000 + 12 + 48 + 6 + 6
+}

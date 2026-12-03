@@ -1,0 +1,2 @@
+import "env" "log" func(message: *[!]u8)
+export func f() {}

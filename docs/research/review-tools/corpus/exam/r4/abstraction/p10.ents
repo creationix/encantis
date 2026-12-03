@@ -1,0 +1,22 @@
+// p10: in an instance a value parameter is a literal, so ranges and
+// overloads follow from the number. kind has three functions, one for a range.
+// Expect: checks; every assert passes.
+//   n = 8: x & 7 is a u32#8, exact for kind(x: u32#8);  (8):u64 picks kind(x: u64)
+//   n = 4: x & 3 is a u32#4, exact for no range given, so for kind(x: u32)
+// (kind(n:u64) would be a named argument, 'kind' takes positional arguments.)
+
+func kind(x: u32) -> u32 => 32
+func kind(x: u64) -> u32 => 64
+func kind(x: u32#8) -> u32 => 8
+
+func probe(comptime n: u32, x: u32) -> u32 => kind(x & (n - 1)) * 100 + kind((n):u64)
+
+test "an instance picks among functions that share a name" {
+  assert probe(8, 13) == 864
+  assert probe(4, 13) == 3264
+  let t: u32 = 0
+  for i in 8 {
+    t += kind(i)                        // i is a u32#8
+  }
+  assert t == 64
+}

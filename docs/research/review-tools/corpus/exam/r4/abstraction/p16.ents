@@ -1,0 +1,17 @@
+// p16: imports and exports that are refused. Expect REFUSED, in this order
+// (declarations, then export names, then bodies):
+//   a host import cannot have comptime parameters
+//   export name 'add' is used twice: give one an explicit name, ...
+//   generic function 'max' must be called
+// The exported generic max is accepted (and emits nothing), with a warning
+// that it replaces the builtin; biggest calls it.
+
+import "env" "make" func make(comptime T: type, x: T) -> T
+
+export "add" func plus(a: i32, b: i32) -> i32 => a + b
+export func add(a: i32, b: i32) -> i32 => a - b
+
+export func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+export func biggest(a: i32, b: i32) -> i32 => max(a, b)
+
+func c() -> i32 => max

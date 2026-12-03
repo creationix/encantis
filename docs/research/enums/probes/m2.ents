@@ -1,0 +1,20 @@
+type Rgb = (r: u8, g: u8, b: u8)
+type Mix = (a: u8, p: *u32)
+
+data cells: *mut [2]Rgb = mut [(1, 2, 3), (4, 5, 6)]
+
+func get() -> u32 => 7
+
+export func f() -> u32 => match get() {
+  0 => 1
+  _ => 2
+}
+
+export func put(p: *mut Rgb, k: u8) { p.* = Rgb(k, 2, 3) }
+export func load(p: *Rgb) -> u8 {
+  let c = p.*
+  return c.g
+}
+export func at(i: u32#2) -> u8 => cells[i].b
+global m: Mix
+export func flt(x: f32) -> i32 => (x as i32)

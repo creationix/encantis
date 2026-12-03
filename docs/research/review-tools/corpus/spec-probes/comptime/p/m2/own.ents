@@ -1,0 +1,18 @@
+import "./lib/set" (
+  "Set" func Set(comptime K: type) -> type
+  "hashset" func hashset(comptime K: type, bits: u32) -> *mut Set(K)
+  "add" func add(comptime K: type, s: *mut Set(K), k: K) -> bool
+  "has" func has(comptime K: type, s: *Set(K), k: K) -> bool
+)
+global calls: u32 = 0
+func hash(k: u32) -> u32 {
+  calls += 1
+  return 0
+}
+export func f() -> u32 {
+  let s = hashset(u32, 2)
+  s.add(5)
+  s.add(7)
+  return calls
+}
+test "t" { assert f() == 0 }

@@ -1,0 +1,75 @@
+// p11: if / elif / else as a statement and as a value — widening of branches,
+// constant branches taking a common default, an array literal beside a slice,
+// a branch that exits, lets in branches seen after the if.
+// Expected: checks, and every assert holds.
+
+func pick(c: bool, a: u8, b: i8) -> i16 {
+  let v: i16 = if c { a } else { b }       // each branch widens to the i16
+  return v
+}
+func mixed(c: bool) -> f64 {
+  let v = if c { 1 } else { 2.5 }          // constant branches: an f64
+  return v
+}
+func big(c: bool) -> i64 {
+  let v = if c { -2147483648 } else { 2147483648 }   // an i64
+  return v
+}
+func slices(c: bool, xs: []i32) -> u32 {
+  let v = if c { xs } else { [7, 8, 9] }   // a []i32
+  return v.len
+}
+func chain(x: i32) -> u32 => if x < 0 { 1 } elif x == 0 { 2 } elif x < 10 { 3 } else { 4 }
+func first-pos(xs: []i32) -> i32 {
+  for x in xs {
+    let v = if x > 0 { x } else { continue }
+    return v * 10
+  }
+  return -1
+}
+func block-value(c: bool) -> u32 {
+  let t = if c {
+    let k: u32 = 5
+    k * 2
+  } else {
+    3
+  }
+  return t + k                              // k is a variable of the function
+}
+func stmt(c: bool) -> u32 {
+  if c {
+    let seen: u32 = 7
+  }
+  return seen                               // 0 when the branch did not run
+}
+func dropped(c: bool) -> u32 {
+  if c { 5 }                                // a statement: its value is dropped
+  return 1
+}
+func early(c: bool, n: u32) -> u32 {
+  let v = if c { return 99 } else { n + 1 }
+  return v
+}
+func nested(a: bool, b: bool, xs: []i32) -> []i32 => if a { xs } else { if b { [1] } else { [] } }
+
+test "if as a value" {
+  assert pick(true, 200, -5) == 200
+  assert pick(false, 200, -5) == -5
+  assert mixed(true) == 1.0
+  assert mixed(false) == 2.5
+  assert big(true) == -2147483648
+  assert big(false) == 2147483648
+  assert slices(true, [1]) == 1
+  assert slices(false, [1]) == 3
+  assert chain(-5) == 1 && chain(0) == 2 && chain(5) == 3 && chain(50) == 4
+  assert first-pos([-1, 0, 4, 7]) == 40
+  assert first-pos([-3]) == -1
+  assert block-value(true) == 15
+  assert block-value(false) == 3
+  assert stmt(true) == 7 && stmt(false) == 0
+  assert dropped(true) == 1
+  assert early(true, 1) == 99 && early(false, 1) == 2
+  assert nested(false, false, [5, 6]).len == 0
+  assert nested(false, true, [5, 6]).len == 1
+  assert nested(true, true, [5, 6]).len == 2
+}

@@ -1,0 +1,80 @@
+// A colour module: colours are passed and returned by value, three
+// registers each, beside exported globals and a data table of swatches.
+// Expected: checks; every test passes.
+
+type Rgb = (r: u8, g: u8, b: u8)
+type Swatch = (name: []u8, color: Rgb)
+
+data palette: *[4]Swatch = [
+  ("red", (255, 0, 0)),
+  ("lime", (0, 255, 0)),
+  ("navy", (0, 0, 128)),
+  ("gray", (128, 128, 128)),
+]
+
+export global brush: Rgb = (0, 0, 0)
+export global picks: u32 = 0
+
+// The colour of the swatch at i, or gray past the end; each call is counted
+export func pick(i: u32) -> Rgb {
+  picks += 1
+  return (palette[i] ?? palette[3]).color
+}
+
+// The mean of a and b, channel by channel, rounded down
+export func blend(a: Rgb, b: Rgb) -> Rgb => (
+  ((a.r as u16 + b.r) / 2) as u8,
+  ((a.g as u16 + b.g) / 2) as u8,
+  ((a.b as u16 + b.b) / 2) as u8
+)
+
+// Each channel times k / 255
+export func scale(c: Rgb, k: u8) -> Rgb => Rgb(
+  (c.r as u32 * k / 255) as u8,
+  (c.g as u32 * k / 255) as u8,
+  (c.b as u32 * k / 255) as u8
+)
+
+// Perceived brightness, from 0 to 255
+export func luma(c: Rgb) -> u32 => (c.r:u32 * 299 + c.g:u32 * 587 + c.b:u32 * 114) / 1000
+
+// Sets the brush, and gives back the colour it had
+export func swap_brush(c: Rgb) -> Rgb {
+  let old = brush
+  brush = c
+  return old
+}
+
+// The brightest channel, and which it is: 0 red, 1 green, 2 blue
+export func brightest(c: Rgb) -> (level: u8, channel: u32) {
+  level = c.r
+  if c.g > level { set (level, channel) = (c.g, 1) }
+  if c.b > level { set (level, channel) = (c.b, 2) }
+}
+
+// A struct that holds a slice is passed by value too: three registers
+export func name_len(s: Swatch) -> u32 => s.name.len
+
+test "colours go in and come out by value" {
+  let red = pick(0)
+  let navy = pick(2)
+  let m = blend(red, navy)
+  assert m.r == 127 && m.g == 0 && m.b == 64
+  assert red.r == 255
+  let s = scale(Rgb(200, 100, 50), 128)
+  assert s.r == 100 && s.g == 50 && s.b == 25
+  assert pick(99).r == 128
+  assert picks == 3
+  assert luma(palette[3].color) == 128
+  assert luma(pick(1)) == 149
+}
+
+test "the brush is a global of three registers" {
+  assert swap_brush(Rgb(1, 2, 3)).r == 0
+  assert brush.g == 2
+  assert swap_brush((r: 9, g: 8, b: 7)).b == 3
+  let (level:, channel:) = brightest(Rgb(10, 200, 30))
+  assert level == 200 && channel == 1
+  assert brightest(brush).channel == 0
+  assert name_len(palette[1]) == 4
+}

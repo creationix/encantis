@@ -1,0 +1,18 @@
+func arr(x: u32) -> u32 {
+  let t: *mut [2]u32 = &[x, 0]
+  t[1] += 1
+  return t[1]
+}
+func tup(x: u32) -> u32 {
+  let t = &(x, 0:u32)
+  t.1 += 1
+  return t.1
+}
+test "array cell keeps its constant part" {
+  assert arr(3) == 1
+  assert arr(4) == 2
+}
+test "tuple cell keeps its constant part" {
+  assert tup(3) == 1
+  assert tup(4) == 2
+}

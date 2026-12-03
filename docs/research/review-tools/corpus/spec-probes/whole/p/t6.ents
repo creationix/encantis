@@ -1,0 +1,7 @@
+test "a" {
+  data d = [9:u8]
+  assert d[0] == 9
+}
+test "b" {
+  assert d[0] == 9
+}

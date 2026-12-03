@@ -1,0 +1,10 @@
+global g: u32 = 4
+data primes = [2:u32, 3, 5, 7]
+func id(comptime n: u32) -> u32 => n
+func k() -> u32 => 4
+export func a(x: u32) -> u32 => id(x)
+export func b() -> u32 => id(g)
+export func c() -> u32 => id(k())
+export func d() -> u32 => id(primes as u32)
+export func e() -> u32 => id(4 as u32)
+export func f() -> u32 => id(if true { 1 } else { 2 })

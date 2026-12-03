@@ -1,0 +1,1 @@
+export func o(x: f32) -> f32 => x * 1.0e39

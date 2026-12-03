@@ -1,0 +1,29 @@
+// p10: ranges the checker must refuse.
+// Expected errors, in this order:
+//   a: range 3..1 is out of bounds for *[4]i32
+//   b: range -1..2 is out of bounds for *[4]i32
+//   c: a range on a many-pointer needs an end: it has no length
+//   d: cannot take a range of *[!]u8: use a slice or a pointer to an array
+//   e: copying into a range needs both lengths known at compile time; use memcpy for a runtime length
+//   f: writing to a range needs bounds known to fit: use constant or ranged bounds (on a slice, only s[..])
+//   g: cannot copy 3 elements into a range of 4
+//   h: ?? requires an optional expression or bounds-checked index
+//   k: cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+//   m: a literal is constant: write `mut ""` for a []mut u8
+
+data four = [1, 2, 3, 4]
+data buf = mut [0:u8; 8]
+
+func a() -> u32 => four[3..1].len
+func b() -> u32 => four[-1..2].len
+func c(p: [*]u8) -> []u8 => p[2..]
+func d(z: *[!]u8) -> []u8 => z[1..]
+func e(s: []mut u8, t: []u8) { s[..] = t }
+func f(s: []mut u8, n: u32) { s[..n] = 0 }
+func g() { buf[0..4] = [1, 2, 3] }
+func h() -> []u8 => buf[1..3] ?? ""
+func k(s: []u8) -> u32 => s[1..].len
+func m(i: u32) -> u32 {
+  let s = buf[i..] ?? ""
+  return s.len
+}

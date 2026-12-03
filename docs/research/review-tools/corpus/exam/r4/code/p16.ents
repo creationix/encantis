@@ -1,0 +1,45 @@
+// p16: match and defer, refused.
+// Expected errors, in this order:
+//   a: cannot match u8 against int(257)
+//   b: unknown identifier 'other'                   (a name pattern binds nothing)
+//   c: cannot match ?*u32 against int(0)
+//   d: (guess on wording) cannot match i64 against int(9223372036854775808)
+//   e: cannot return from inside a deferred expression
+//   f: cannot break out of a deferred expression
+//   g: cannot match u32 against float(1.5)
+
+func a(c: u8) -> u32 => match c {
+  'ā' => 1
+  _ => 0
+}
+
+func b(k: u32) -> u32 => match k {
+  0 => 1
+  other => other + 1
+  _ => 0
+}
+
+func c(p: ?*u32) -> u32 => match p {
+  0 => 1
+  _ => 0
+}
+
+func d(x: i64) -> u32 => match x {
+  9223372036854775808 => 1
+  _ => 0
+}
+
+func e(flag: bool) {
+  defer if flag { return }
+}
+
+func f() {
+  for i in 3 {
+    defer if i == 1 { break }
+  }
+}
+
+func g(k: u32) -> u32 => match k {
+  1.5 => 1
+  _ => 0
+}

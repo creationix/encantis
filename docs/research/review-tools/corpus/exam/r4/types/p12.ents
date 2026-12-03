@@ -1,0 +1,35 @@
+// p12: a packed *[NxM]T against a table *[N][M]T, and a [N][M]T field in place.
+// Expected: checks; every assert holds.
+
+type Map = (cols: u8, tiles: [2][3]u8)
+
+data packed: *[2x3]u8 = [[1, 2, 3], [4, 5, 6]]
+data table: *[2][3]u8 = [[1, 2, 3], [4, 5, 6]]
+data spare = mut [7:u8, 8, 9]
+data board: *mut [2][3]u8 = mut [[0; 3]; 2]
+data map: Map = mut (cols: 3, tiles: [[1, 2, 3], [4, 5, 6]])
+
+func count(s: []u8) -> u32 => s.len
+func rows(s: [][3]u8) -> u32 => s.len
+func sum(s: []u8) -> (t: u32) {
+  for x in s { t += x }
+}
+func cell(i: u32#2, j: u32#3) -> u8 => packed[i][j]
+
+test "a packed array is one block, a table is row pointers" {
+  assert packed.len == 2 && packed.wid == 1
+  assert table.len == 2 && table.wid == 4
+  assert count(packed) == 6                 // the slice of all six elements
+  assert rows(table) == 2                   // the slice of its two row pointers
+  assert sum(packed) == 21
+  assert sum(packed[1]) == 15               // a row is a *[3]u8
+  assert cell(1, 2) == 6
+  assert table[1].*[0] == 4
+  board[1] = spare                          // row 1 now points at spare's cells
+  spare[0] = 70
+  assert board[1][0] == 70
+  assert sizeof(Map) == 7
+  assert map.tiles[1][2] == 6               // in place: packed
+  assert sum(map.tiles[0]) == 6
+  assert sizeof(*[2x3]u8) == 4
+}

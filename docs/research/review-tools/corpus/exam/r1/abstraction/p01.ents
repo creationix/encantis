@@ -1,0 +1,41 @@
+// p01: named results — zero at the start, bare `return when`, a result named
+// like a parameter, a block body that falls off its end, and a literal with
+// names that fills results by name.
+// Expected: checks; every assert holds.
+
+func clamp-add(acc: u32, v: u32) -> (acc: u32) {
+  return when v == 0             // acc still holds the argument
+  acc += v
+  return when acc < 100
+  acc = 100
+}
+
+func split(n: u32) -> (hi: u32, lo: u32) {
+  lo = n & 0xffff
+  return when n < 0x10000        // hi is still 0
+  hi = n >> 16
+}
+
+func minmax(xs: []i32) -> (lo: i32, hi: i32, n: u32) {
+  for x in xs {
+    if n == 0 || x < lo { lo = x }
+    if n == 0 || x > hi { hi = x }
+    n += 1
+  }
+}
+
+func reorder(n: u32) -> (lo: u32, hi: u32) => (hi: n >> 16, lo: n & 0xffff)
+
+test "named results" {
+  assert clamp-add(5, 0) == 5
+  assert clamp-add(5, 10) == 15
+  assert clamp-add(95, 10) == 100
+  let (hi:, lo:) = split(0x1234)
+  assert hi == 0 && lo == 0x1234
+  assert split(0x12345678).hi == 0x1234
+  let m = minmax([3, -7, 12, 0])
+  assert m.lo == -7 && m.hi == 12 && m.n == 4
+  let (lo: a, hi: b) = minmax([])
+  assert a == 0 && b == 0
+  assert reorder(0x00050007).lo == 7
+}

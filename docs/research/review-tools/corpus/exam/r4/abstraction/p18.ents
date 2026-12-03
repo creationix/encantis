@@ -1,0 +1,25 @@
+// p18: builtins: a local with a builtin's name hides nothing, method form on
+// untyped and typed literals, the u8 of a bit count, a range kept by max,
+// abs of an unsigned value, mul_hi of constants.
+// Expect: checks; every assert passes.
+
+data table = [10:u8, 20, 30, 40]
+
+func double(n: u32) -> u32 => n * 2
+func pick(i: u32#4) -> u8 => table[max(i, 1)]   // still a u32#4: no check
+
+test "builtins" {
+  let max = 3
+  assert max(max, 7) == 7                 // the builtin, given the local
+  assert 2.25.sqrt() == 1.5
+  assert 7.double() == 14
+  assert clz(1) == 31                     // an i32
+  assert popcnt(0xFF:u32) + 250 == 2      // a u8 sum: 258 wraps
+  assert pick(0) == 20
+  assert pick(3) == 40
+  assert abs(5:u32) == 5
+  assert mul_hi(1 << 63, 4) == 2
+  let f: f32 = 2.0
+  assert f.copysign(-1.0) == -2.0
+  assert (9.0:f32).sqrt() == 3.0
+}

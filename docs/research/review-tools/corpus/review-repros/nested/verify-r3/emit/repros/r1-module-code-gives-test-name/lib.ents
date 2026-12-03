@@ -1,0 +1,11 @@
+export func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
+test "declares" {
+  func helper(x: u32) -> u32 => x * 3
+  import "env" "hf" func hf(x: u32) -> u32
+  import "./slib.ents" ("g" func tri(x: u32) -> u32)
+  assert apply(helper, 2) == 6
+}
+// Module code, after the test: none of these names is the module's
+export func later(x: u32) -> u32 => apply(helper, x)
+export func later_host(x: u32) -> u32 => if x == 99 { apply(hf, x) } else { 0 }
+export func later_src(x: u32) -> u32 => apply(tri, x)

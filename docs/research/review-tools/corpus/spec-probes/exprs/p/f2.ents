@@ -1,0 +1,2 @@
+func flag(b: bool) -> bool => -b
+func invert(x: f64) -> f64 => ~x

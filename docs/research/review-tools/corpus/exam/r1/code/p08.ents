@@ -1,0 +1,30 @@
+// What the reference does not say: ?? and if let on an index that is already
+// proven (a ranged or a constant one), and narrowing with the constant on the left.
+
+data table = [10:u32, 20, 30, 40]
+
+func a(i: u32#4) -> u32 => table[i] ?? 0
+
+func b() -> u32 => table[2] ?? 0
+
+func c(i: u32#4) -> u32 {
+  if let v = table[i] {
+    return v
+  }
+  return 0
+}
+
+func d(i: u32) -> u32 {
+  if 4 > i {
+    return table[i]
+  }
+  return 0
+}
+
+test "proven indexes and a constant on the left" {
+  assert a(3) == 40
+  assert b() == 30
+  assert c(1) == 20
+  assert d(2) == 30
+  assert d(4) == 0
+}

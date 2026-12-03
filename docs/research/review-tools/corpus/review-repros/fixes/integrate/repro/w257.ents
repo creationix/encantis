@@ -1,0 +1,3 @@
+export func f(n: i32) -> (t: u32) {
+  for i in n { t += i }
+}

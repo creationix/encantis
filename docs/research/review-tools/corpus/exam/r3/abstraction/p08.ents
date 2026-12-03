@@ -1,0 +1,28 @@
+// p08: generic calls that are refused at the call: a range lost through T, a
+// later argument that does not fit the T the first decided, an array literal
+// that decides nothing, *T against a many-pointer, an argument with no value,
+// and a type parameter a generic type does not use.
+// Expected errors, in this order (gists):
+//   runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
+//   argument 2: cannot assign u32 to u8
+//   cannot infer T for 'count' from untyped literals ...
+//   cannot infer T for 'first' ... (a [*]u32 does not match *T)
+//   argument 1 of 'keep' has no value
+//   cannot infer T for 'tag': 'Tagged(T)' does not use T in its fields; write the type argument
+
+data squares = [0:u32, 1, 4, 9, 16, 25, 36, 49]
+
+func keep(comptime T: type, x: T) -> T => x
+func max2(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func count(comptime T: type, xs: []T) -> u32 => xs.len
+func first(comptime T: type, p: *T) -> T => p.*
+func nothing() {}
+func Tagged(comptime T: type) -> type => (id: u32)
+func tag(comptime T: type, t: Tagged(T)) -> u32 => t.id
+
+func a(k: u32) -> u32 => squares[keep(k & 7)]
+func b(x: u8, y: u32) -> u32 => max2(x, y)
+func c() -> u32 => count([1, 2, 3])
+func d(p: [*]u32) -> u32 => first(p)
+func e() -> u32 => keep(nothing())
+func f(t: Tagged(u8)) -> u32 => tag(t)

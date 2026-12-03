@@ -1,0 +1,37 @@
+// 128-bit integers: whole products of two u64s, factorials past 64 bits, and signed ones.
+
+func wide_mul(a: u64, b: u64) -> u128 => (a as u128) * b
+
+func hi(x: u128) -> u64 => (x >> 64) as u64
+func lo(x: u128) -> u64 => x as u64
+
+// n!, in 128 bits.
+func fact(n: u32) -> (r: u128) {
+  r = 1
+  for i in n {
+    r *= i + 1
+  }
+}
+
+test "128-bit products" {
+  let p = wide_mul(0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+  assert hi(p) == 0xFFFFFFFFFFFFFFFE
+  assert lo(p) == 1
+  assert hi(p) == mul_hi(0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+  assert hi(1 << 100) == 1 << 36
+  assert min(p, 7) == 7
+}
+
+test "factorials past 64 bits" {
+  assert hi(fact(20)) == 0
+  assert lo(fact(20)) == 2432902008176640000
+  assert hi(fact(25)) == 840864
+  assert lo(fact(25)) == 7034535277573963776
+}
+
+test "signed 128-bit" {
+  let m: i128 = -1
+  assert m < 0
+  assert hi(m as u128) == 0xFFFFFFFFFFFFFFFF
+  assert m * m == 1
+}

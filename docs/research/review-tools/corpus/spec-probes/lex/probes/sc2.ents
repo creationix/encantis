@@ -1,0 +1,5 @@
+func lp(s: [?]u8) -> u32 => s.len
+func lp2(s: *[?]u8) -> u32 => 1
+export func a() -> u32 => lp("hello")
+export func b() -> u32 => lp2("hello")
+test "t" { assert a() == 5 }

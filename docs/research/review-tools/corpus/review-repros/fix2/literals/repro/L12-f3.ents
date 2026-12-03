@@ -1,0 +1,10 @@
+export memory 1
+type Ref = (p: *[3]i32, k: u32)
+data ones: *[3]i32 = [1, 1, 1]
+data twos: *[3]i32 = [2, 2, 2]
+data refs: *[2]Ref = [(ones, 5), Ref(twos, 6)]
+data inl: *[1]Ref = [([9, 9, 9], 7)]
+export func a() -> u32 => (refs[0].p as u32) * 1000 + refs[0].k
+export func b() -> u32 => (refs[1].p as u32) * 1000 + refs[1].k
+export func c() -> i32 => inl[0].p[2]
+export func d() -> u32 => (ones as u32) * 1000 + (twos as u32)

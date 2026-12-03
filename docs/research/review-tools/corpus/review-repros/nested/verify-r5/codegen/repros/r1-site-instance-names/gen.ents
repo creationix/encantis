@@ -1,0 +1,6 @@
+// tick is looked up at the site
+export func site(comptime T: type, x: T) -> *mut u32 {
+  let c = &mut 0:u32
+  c.* = tick(x)
+  return c
+}

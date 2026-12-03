@@ -1,0 +1,30 @@
+// p03: method-call syntax.
+// Expect: checks; every assert passes.
+
+type Box = (size: u32, n: u32)
+
+func size(b: Box) -> u32 => b.size * b.n
+func sum(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
+func fill(buf: []mut u8, v: u8) -> u32 {
+  buf[..] = v
+  return buf.len                      // the slice's own member, not the function len
+}
+func len(p: [*]u8) -> u32 => 99
+func count(b: *Box) -> u32 => b.n
+func twice(comptime T: type, comptime f: (T) -> T, x: T) -> T => x.f().f()
+func inc(x: u16) -> u16 => x + 1
+
+data cell: Box = mut (5, 6)
+
+test "method calls" {
+  let b = Box(3, 4)
+  assert b.size == 3                  // the field wins
+  assert size(b) == 12
+  assert [1, 2, 3].sum() == 6         // an array written out is laid out for the pointer
+  assert (mut "abc").fill('x') == 3   // the receiver in parentheses
+  let p = "abc" as [*]u8
+  assert p.len() == 99                // a many-pointer has no .len: the function is called
+  assert cell.count() == 6            // *mut Box passes for *Box
+  assert cell.n == 6                  // a field through one pointer
+  assert (5:u16).twice(inc) == 7      // the receiver is x, the first parameter that is not comptime
+}

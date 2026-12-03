@@ -1,0 +1,46 @@
+// Fixed arrays are values in registers; lengths are constants computed exactly; sizes.
+// Expected: checks, and every test passes.
+
+type Pt = (x: i32, y: i32)
+type Rgba = [4]u8
+
+def k = 3
+
+func opaque(c: Rgba) -> Rgba {
+  c[3] = 255
+  return c
+}
+
+test "a fixed array is values, copied" {
+  let c: Rgba = [30, 60, 90, 0]
+  let d = opaque(c)
+  assert c[3] == 0 && d[3] == 255
+  let e = c
+  e[0] = 1
+  assert c[0] == 30 && e[0] == 1
+  assert c.len == 4 && c.wid == 1
+}
+
+test "lengths are constants, computed exactly" {
+  let a: [2 + 2]u16 = [1, 2, 3, 4]
+  assert a.len == 4 && a.wid == 2
+  let b: [0x10]u8 = [7; 16]
+  assert b.len == 16 && b[15] == 7
+  let c: [k * 2]u8 = [0; k * 2]
+  assert c.len == 6
+  let m: [2][3]u8 = [[1, 2, 3], [4, 5, 6]]
+  assert m[1][2] == 6 && m.len == 2
+  assert m.wid == 3                       // sizeof([3]u8), where a table's .wid is 4
+}
+
+test "sizes" {
+  assert sizeof([~0:u8]u8) == 255
+  assert sizeof([sizeof(Pt) * 2]u8) == 16
+  assert sizeof([0]u64) == 0
+  assert sizeof([2][3]u8) == 6 && sizeof(*[2][3]u8) == 4
+  assert sizeof((bool, u32, []u32)) == 13
+  assert sizeof((a: u8, b: (c: i16, d: u64))) == 11
+  assert sizeof(?[]u8) == 8 && sizeof(?*u64) == 4
+  assert sizeof(u32#5) == 4
+  assert sizeof(()) == 0
+}

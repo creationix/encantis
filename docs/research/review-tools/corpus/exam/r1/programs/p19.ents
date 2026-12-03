@@ -1,0 +1,35 @@
+// Decimal digits into a buffer, printed through WASI's fd_write with a template.
+
+import "wasi_snapshot_preview1" "fd_write"
+  func fd_write(fd: i32, iovs: [][]u8, written: *mut u32) -> i32
+
+export memory
+
+data digits = mut [0:u8; 10]
+
+// The decimal digits of n, written into digits from the right.
+func decimal(n: u32) -> []u8 {
+  let i: u32 = 10
+  loop {
+    i -= 1
+    if let d = &digits[i] {
+      d.* = '0' + (n % 10) as u8
+    }
+    n /= 10
+    break when n == 0 || i == 0
+  }
+  return digits[i..] ?? ""
+}
+
+test "digits" {
+  assert decimal(0).len == 1
+  assert (decimal(907)[0] ?? 0) == '9'
+  assert decimal(4294967295).len == 10
+}
+
+test "printing through the test host" {
+  let cell = &0:u32
+  let r = fd_write(1, `n = ${decimal(42)}\n`, cell)
+  assert r == 0
+  assert cell.* == 7
+}

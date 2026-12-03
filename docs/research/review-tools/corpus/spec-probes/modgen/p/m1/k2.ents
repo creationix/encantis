@@ -1,0 +1,3 @@
+import "./util" "Pair" func pair() -> i32
+import "./util" "twice" func twice(x: u32) -> u32
+export func f() -> i32 => 1

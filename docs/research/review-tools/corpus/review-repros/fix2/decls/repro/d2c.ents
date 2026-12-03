@@ -1,0 +1,16 @@
+export func b() -> i64 {
+  let t = (3000000000, 2147483648)
+  return t.1
+}
+export func c() -> i64 {
+  let (p, q) = (3000000000, 1)
+  return p
+}
+export func d() -> i64 {
+  let t = (x: 3000000000, y: 1)
+  return t.x
+}
+export func e(k: bool) -> i64 {
+  let t = if k { (3000000000, 1) } else { (1, 2) }
+  return t.0
+}

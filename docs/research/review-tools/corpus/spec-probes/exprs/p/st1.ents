@@ -1,0 +1,43 @@
+type Point = (x: f64, y: f64)
+func divmod(a: u32, b: u32) -> (u32, u32) => (a / b, a % b)
+func parts(n: i32) -> f64 {
+  let wide: i64 = 0
+  let ratio: f32 = 0
+  let mean: f64 = 0
+  let (low, high) = (0, 0)
+  set (wide, ratio, mean) = (5000000000, 1, n)
+  set (low, (high, wide)) = (1, (2, 3))
+  return mean + ((low + high) as f64)
+}
+func swap(a: u32, b: u32) -> u32 {
+  set a, b = (b, a)
+  return a * 10 + b
+}
+func dm() -> u32 {
+  let q: u32 = 0
+  let r: u32 = 0
+  set (q, r) = divmod(17, 5)
+  set q, r = divmod(17, 5)
+  return q * 10 + r
+}
+func named(p: Point) -> f64 {
+  let a: f64 = 0
+  let b: f64 = 0
+  set (x: a, y: b) = p
+  let (x:, y:) = p
+  let (x: px, y: py) = p
+  return a + b + x + y + px + py
+}
+func short(p: Point) -> f64 {
+  let x: f64 = 0
+  let y: f64 = 0
+  set (x:, y:) = p
+  return x - y
+}
+test "t" {
+  assert parts(2) == 5.0
+  assert swap(1, 2) == 21
+  assert dm() == 32
+  assert named(Point(1.0, 2.0)) == 9.0
+  assert short(Point(5.0, 1.0)) == 4.0
+}

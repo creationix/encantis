@@ -1,0 +1,9 @@
+func second(comptime f: (u32) -> (x: u32, y: u32), n: u32) -> u32 => f(n).1
+func pair(n: u32) -> (u32, u32) => (n, n + 1)
+func named(n: u32) -> (x: u32, y: u32) => (n, n + 2)
+export func a(n: u32) -> u32 => second(pair, n)
+export func b(n: u32) -> u32 => second(named, n)
+test "t" {
+  assert a(1) == 2
+  assert b(1) == 3
+}

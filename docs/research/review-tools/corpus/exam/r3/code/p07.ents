@@ -1,0 +1,73 @@
+// p07: indexes the compiler proves — narrowing by comparison in each place the
+// reference lists, the operators that keep a range, and a ranged index that may
+// pass the length resolved with ??.
+// Expected: checks, and every assert holds.
+
+data squares = [0:u32, 1, 4, 9, 16, 25, 36, 49]
+data idx = [3:u32, 7, 9]
+
+func guarded(x: u32) -> u32 {
+  if x >= squares.len { return 0 }
+  return squares[x]                         // after an exiting if with no else
+}
+func negated(x: u32) -> u32 => if !(x >= 8) { squares[x] } else { 1000 }
+func both(x: u32, y: u32) -> u32 => if x < 8 && y <= 7 { squares[x] + squares[y] } else { 0 }
+func either(x: u32, y: u32) -> u32 {
+  return 0 when x > 7 || y > 7
+  return squares[x] * squares[y]           // where the || is false
+}
+func later(x: u32) -> u32 {
+  if x >= 8 {
+    return 0
+  } elif x == 3 {
+    return 333
+  } else {
+    return squares[x]                      // the earlier conditions are false here
+  }
+}
+func flipped(x: u32) -> u32 => if 8 > x { squares[x] } else { 0 }
+func bound(x: u32) -> u32 => squares[(x & 7) + 1] ?? 99   // a u32#9: resolved
+func through(i: u32) -> u32 {
+  if let v = idx[i] {
+    if v < 8 {
+      return squares[v]                    // an if let binding narrows
+    }
+    return 500
+  }
+  return 600
+}
+func loop-narrow(k: u32) -> u32 {
+  let m: u32 = 0
+  let t: u32 = 0
+  loop {
+    m += k
+    break when m >= 8
+    t += squares[m]                        // assigned before the comparison
+  }
+  return t
+}
+func skip(xs: []u32) -> (t: u32) {
+  for x in xs {
+    continue when x >= 8
+    t += squares[x]
+  }
+}
+func minned(i: u32#8) -> u32 => squares[min(i, 3)]
+func modded(x: u32) -> u32 => squares[x % 8]
+func top(x: u32) -> u32 => squares[x >> 29]
+
+test "narrowed and ranged indexes" {
+  assert guarded(5) == 25 && guarded(8) == 0
+  assert negated(3) == 9 && negated(8) == 1000
+  assert both(2, 7) == 53 && both(8, 1) == 0
+  assert either(2, 3) == 36 && either(8, 0) == 0
+  assert later(3) == 333 && later(5) == 25 && later(9) == 0
+  assert flipped(2) == 4 && flipped(8) == 0
+  assert bound(7) == 99 && bound(0) == 1 && bound(6) == 49
+  assert through(0) == 9 && through(1) == 49 && through(2) == 500 && through(5) == 600
+  assert loop-narrow(3) == 45
+  assert skip([1, 9, 2]) == 5
+  assert minned(7) == 9 && minned(2) == 4
+  assert modded(13) == 25
+  assert top(0xFFFFFFFF) == 49
+}

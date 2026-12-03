@@ -1,0 +1,6 @@
+type Pt = (x: i32, y: i32)
+func pick(comptime T: type, a: T, b: T) -> T => a
+export func f(a: Pt) -> i32 {
+  let r = pick((name: []u8, at: Pt), ("a", a), ("b", a))
+  return r.at.x
+}

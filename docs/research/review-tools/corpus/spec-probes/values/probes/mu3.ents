@@ -1,0 +1,9 @@
+func a(s: []mut u8) -> []u8 => s as []u8
+func b(s: []u8) -> []u16 => s as []u16
+func c(p: *[4]u8) -> *[2]u16 => p as *[2]u16
+func d(p: *[4]u8) -> []u8 => p as []u8
+func e(p: [*]u8) -> *u32 => p as *u32
+func f(p: *u8) -> u32 => p as u32
+func g(p: *u8) -> u64 => p as u64
+func h(p: *u8) -> i32 => p as i32
+func k(p: ?*u8) -> u32 => p as u32

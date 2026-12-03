@@ -1,0 +1,12 @@
+def four = 4
+data primes = [2:u32, 3, 5, 7]
+data grid: *[2][3]u8 = [[1, 2, 3], [4, 5, 6]]
+func id(comptime n: u32) -> u32 => n
+func outer(comptime m: u32, comptime T: type) -> u32 => id(m * sizeof(T))
+export func a() -> u32 => id(four) + id('a') + id(8:u32) + id(primes.len) + id(primes.wid) + id(1 << 3) + id(~0 & 7) + id(sizeof(u64))
+export func b() -> u32 => outer(3, u16)
+export func c() -> u32 => id(grid.len)
+test "t" {
+  assert a() == 4 + 97 + 8 + 4 + 4 + 8 + 7 + 8
+  assert b() == 6
+}

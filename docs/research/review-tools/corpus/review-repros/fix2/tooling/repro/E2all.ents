@@ -1,0 +1,21 @@
+global x: u32 = 7
+type Pt = (x: i32, y: i32)
+func scale(y: u32) -> u32 => y * x
+export func f(p: Pt, xs: []u32, o: ?*u32, w: ?*u64) -> u64 {
+  let s: u64 = (p.x + Pt(x: 1, y: 2).y) as u64
+  for i, /* each */ v in xs {
+    s += (v * i) as u64
+  }
+  for i in 3 {
+    s += i as u64
+  }
+  if let q = o {
+    s += q.* as u64
+  }
+  if let q = w {
+    s += q.*
+  }
+  let (x: a, y:) = p
+  return s + (a + y) as u64 + scale(2) as u64
+}
+export func g(x: u8, i: u64) -> u64 => x as u64 + i

@@ -1,0 +1,33 @@
+data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]
+data rows: [][2]i32 = [[7, 1], [3, 4], [5, 6]]
+data board: *mut [2][3]i32 = mut [[0; 3]; 2]
+data spare = mut [9:i32, 9, 9]
+
+func cell(i: u32#2, j: u32#3) -> i32 => grid[i][j]
+func row-sum(i: u32) -> i32 => if let r = grid[i] { r[0] + r[1] + r[2] } else { 0 }
+func sizes() -> u32 => grid.len * 100 + grid.wid * 10 + grid[1].len
+func total() -> i32 {
+  let t = 0
+  for row in grid {
+    for v in row { t += v }
+  }
+  return t
+}
+func whole(i: u32#2) -> [3]i32 => grid[i].*
+func swap() { board[1] = spare }
+func put(v: i32) { board[0][2] = v }
+func first(i: u32) -> i32 => (rows[i] ?? [-1, -1])[1]
+test "nesting" {
+  assert cell(1, 2) == 5
+  assert row-sum(0) == 10
+  assert row-sum(5) == 0
+  assert sizes() == 243
+  assert total() == 22
+  assert whole(1)[2] == 5
+  swap()
+  assert board[1][0] == 9
+  assert first(1) == 4
+  assert first(3) == -1
+  put(4)
+  assert board[0][2] == 4
+}

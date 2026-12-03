@@ -1,0 +1,5 @@
+type C = (t: u8, a: u8, b: u8, c: u8, d: u8)
+type J = (t: u8, p: []u8)
+data palette: *[3]C = [(0, 0, 0, 0, 0), (3, 10, 20, 30, 0), (5, 7, 0, 0, 0)]
+data doc: *[2]J = [(3, "hi"), (2, "")]
+export func f(i: u32#2) -> u8 => doc[i].t + palette[i].a

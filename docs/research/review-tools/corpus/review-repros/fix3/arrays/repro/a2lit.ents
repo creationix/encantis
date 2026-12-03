@@ -1,0 +1,7 @@
+data ibuf = mut [0:i32; 4]
+data buf = mut [0:u8; 4]
+func f() { ibuf[0..2] = [1, 2] }
+func g(x: i32) { ibuf[0..2] = [x, 2] }
+func h() { buf[0..2] = [1, 2] }
+func k() { buf[0..2] = "ab" }
+func m() { ibuf[0..2] = [1:i32, 2] }

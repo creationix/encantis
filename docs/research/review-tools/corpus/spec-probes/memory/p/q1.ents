@@ -1,0 +1,30 @@
+type Point = (x: f32, y: f32)
+data dst = mut [0:u8; 8]
+data spot: Point = mut (3.0, 4.0)
+func cp(s: []u8) { memcpy(dst, s.ptr, 4) }
+func r(x: f32) -> f32 => sqrt(2.0:f32) * x
+func moved(p: Point) -> Point {
+  p.x += 1.0
+  return p
+}
+func length(p: Point) -> f32 => sqrt(p.x * p.x + p.y * p.y)
+test "q" {
+  cp("abcd")
+  assert dst[3] == 100
+  let p = Point(3.0, 4.0)
+  assert moved(p).x == 4.0
+  assert p.x == 3.0
+  assert length(spot.*) == 5.0
+  let z = 0.0
+  assert 1.0 / z > 1.0e308
+  assert 1.0 / 0.0 > 1.0e308
+  let big: u8 = 255
+  assert big + 1 == 0
+  let f = 300.0
+  assert f as u8 == 44
+  assert min(-0.0, 0.0) == 0.0
+  assert copysign(1.0, min(-0.0, 0.0)) == -1.0
+  assert sqrt(-1.0) != sqrt(-1.0)
+  let nan = z / z
+  assert max(nan, 1.0) != max(nan, 1.0)
+}

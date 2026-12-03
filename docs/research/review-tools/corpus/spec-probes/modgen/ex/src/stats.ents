@@ -1,0 +1,15 @@
+// stats.ents
+export global calls: u32 = 0
+
+// How many times c occurs in s
+export func count(s: []u8, c: u8) -> (n: u32) {
+  calls += 1
+  for b in s {
+    if b == c { n += 1 }
+  }
+}
+
+test "count" {
+  assert count("banana", 'a') == 3
+  assert calls == 1
+}

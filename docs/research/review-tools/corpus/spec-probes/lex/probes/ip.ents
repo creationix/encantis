@@ -1,0 +1,4 @@
+func read(p: *u32) -> u32 => p.*
+export func f() -> u32 => read(0)
+export func g() -> u32 => read(12)
+export func h(n: u32) -> u32 => read(n)

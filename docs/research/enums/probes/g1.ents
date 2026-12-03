@@ -1,0 +1,3 @@
+type Point = (x: i32, y: i32)
+func f(comptime Point: type, x: Point) -> Point => x
+export func g() -> u32 => f(u32, 3)

@@ -1,0 +1,23 @@
+data bytes = [1:u8, 2, 3]
+data wides = [1.5, 2.5]
+
+export func param_then_for(x: f64) -> u32 {
+  let before = x as u32
+  for x in 3 {
+  }
+  return before * 10 + x
+}
+export func two_loops() -> f64 {
+  let s: f64 = 0
+  for v in bytes {
+    s += v as f64
+  }
+  for v in wides {
+    s += v
+  }
+  return s
+}
+test "loops of one name" {
+  assert param_then_for(7.0) == 73
+  assert two_loops() == 10.0
+}

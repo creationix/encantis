@@ -1,0 +1,17 @@
+// A test's function refused a global's name: keepOwn resolves its signature
+// for the editor and takes the errors back, but Box(u8)'s failure is cached
+// (RECOVERY) by then, so neither this signature nor module code below that
+// applies Box(u8) ever says what is wrong with it.
+func Box(comptime T: type) -> type => (v: T, w: [sizeof(T) - 2]u8)
+global f: u32 = 0
+export func get() -> u32 => f
+
+test "t" {
+  func f(b: Box(u8)) -> u32 => 1
+  assert 1 == 1
+}
+
+export func use() -> u32 {
+  let b: Box(u8) = 0
+  return 0
+}

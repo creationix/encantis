@@ -1,0 +1,41 @@
+// p01 -- expected: checks, every test passes.
+// The type an untyped constant takes where nothing gives it one.
+// Overloads by exact type tell which default a variable got.
+
+func width(x: i32) -> u32 => 32
+func width(x: i64) -> u32 => 64
+func width(x: f64) -> u32 => 164
+
+def big = 3000000000
+
+test "an integer constant is an i32 where it fits one, else an i64" {
+  let a = 2147483647
+  let b = -2147483648              // the - is part of the literal: an i32
+  let c = -2147483649
+  let d = 1 << 31                  // constants shift exactly: 2147483648, no i32
+  let e = 5000000000 - 4999999999  // the default holds the operands too
+  let f = big - big                // a def counts as its own number
+  let g = ~0                       // the i32 -1
+  let h = 0o17 + 0d10 + 0b1        // 15 + 12 + 1
+  let q = 'é'                      // a codepoint is its integer literal
+  assert width(a) == 32
+  assert width(b) == 32
+  assert width(c) == 64
+  assert width(d) == 64 && d == 2147483648
+  assert width(e) == 64 && e == 1
+  assert width(f) == 64 && f == 0
+  assert width(g) == 32 && g == -1
+  assert width(h) == 32 && h == 28
+  assert width(q) == 32 && q == 233
+}
+
+test "a float constant is an f64, and an integer meets a float exactly" {
+  let x = 1.0 + 1
+  let y: f32 = 16777216            // 2^24: an f32 exactly
+  let z: f64 = 7 / 2               // an f64 division
+  let w = 7 / 2                    // an i32 division
+  assert width(x) == 164 && x == 2.0
+  assert y == 16777216.0
+  assert z == 3.5
+  assert width(w) == 32 && w == 3
+}

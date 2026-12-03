@@ -1,0 +1,27 @@
+// Constants that do not fit where they are used, and comparisons that are refused.
+// Expected: refused.
+
+def big = 0xFFFFFFFF
+def page = 64 * 1024
+
+func f01(x: u32) -> u32 => x - -1                 // -1 is no u32
+func f02() -> u32 => big + 1                      // checked as 4294967296
+func f03() -> u16 => page / 2                     // page is checked as 65536
+func f04(x: u8) -> bool => x < 256                // 256 is no u8
+func f05(x: u32) -> u32 => x & -8                 // -8 is no u32
+func f06() -> u32 {
+  let wide = 0xFFFFFFFF                           // an i64 where nothing types it
+  return wide
+}
+func f07(x: i32) -> i32 => x / 0                  // accepted: traps when it runs
+func f08() -> u32 {
+  let s: u32 = 1 << 33                            // two constants shift exactly
+  return s
+}
+func f09(x: i8, y: u8) -> bool => x < y           // neither holds the other
+func f10(x: i32, y: u32) -> bool => x == y
+func f11(x: u32, y: u32, z: u32) -> bool => x < y < z
+func f12(x: i32, y: i32, z: i32) -> bool => x == y == z
+func f13(x: u32) -> bool => !x
+func f14(x: u32) -> bool => x != -1
+func f15() -> u8 => -5:u8                         // (-5):u8

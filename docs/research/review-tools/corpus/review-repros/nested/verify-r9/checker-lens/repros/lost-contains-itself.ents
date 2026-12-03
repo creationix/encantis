@@ -1,0 +1,15 @@
+// The same through a refused test import: the generic type's own
+// declaration error ("contains itself") is never said.
+func Loop(comptime T: type) -> type => (v: T, next: Loop(T))
+global f: u32 = 0
+export func get() -> u32 => f
+
+test "t" {
+  import "env" "h" func f(b: *Loop(u8)) -> u32
+  assert 1 == 1
+}
+
+test "u" {
+  let p: Loop(u8) = 0
+  assert 1 == 1
+}

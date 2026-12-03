@@ -1,0 +1,40 @@
+// p12: comptime value parameters: the number in its place (negated when
+// negative), a constant bit pattern held in the parameter's type, a ranged
+// parameter type, inference from a string and from a value array, an index
+// proven by x & (n - 1) for an n that is no power of two, and a length that is
+// arithmetic on n.
+// Expected: checks; the test passes.
+
+func neg(comptime n: i32) -> i32 => -n
+func as-u8(comptime m: u8) -> u32 => m
+func below(comptime n: u32#65, x: u32) -> bool => x < n
+func size-of(comptime n: u32, p: *[n]u8) -> u32 => n
+func last(comptime n: u32, comptime T: type, v: [n]T) -> T => v[n - 1]
+func slot(comptime n: u32, comptime T: type, xs: *[n]T, k: u32) -> T => xs[k & (n - 1)]
+
+// n is decided by p; out's length is then n * 2, checked as any argument.
+func pad(comptime n: u32, p: *[n]u8, out: *mut [n * 2]u8) {
+  for i in n {
+    out[i * 2] = p[i]
+    out[i * 2 + 1] = ' '
+  }
+}
+
+data abc = "abc"
+data out6 = mut [0:u8; 6]
+data six = [10:u32, 11, 12, 13, 14, 15]
+
+test "a value parameter is its number" {
+  assert neg(-3) == 3
+  assert neg(5) == -5
+  assert as-u8(~0) == 255
+  assert below(64, 63)
+  assert !below(0, 0)
+  assert size-of("hello") == 5
+  assert size-of(abc) == 3
+  let v: [3]f64 = [1.0, 2.0, 3.5]
+  assert last(v) == 3.5
+  assert slot(six, 7) == 15        // n = 6: 7 & 5 is 5, a u32#6
+  pad(abc, out6)
+  assert out6[0] == 'a' && out6[1] == ' ' && out6[4] == 'c'
+}

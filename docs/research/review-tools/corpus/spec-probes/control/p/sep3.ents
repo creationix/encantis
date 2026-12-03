@@ -1,0 +1,5 @@
+func f(x: u32) -> u32 {
+  let a = x
+  -1
+  return a
+}

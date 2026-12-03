@@ -1,0 +1,5 @@
+func a(comptime n: u32#65, x: u32) -> u32 => x + n
+export func fa(x: u32) -> u32 => a(65, x)
+func g(comptime b: bool) -> u32 => 0
+func h(comptime f: f64) -> u32 => 0
+func k(comptime T: type, comptime n: T) -> u32 => 0

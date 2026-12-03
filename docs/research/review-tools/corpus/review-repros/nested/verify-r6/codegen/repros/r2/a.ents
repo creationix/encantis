@@ -1,0 +1,3 @@
+import "./gen" "site" func site(comptime T: type, x: T) -> *mut u32
+import "./t" "tick" func tick(x: u32) -> u32
+export func pa() -> u32 => site(1:u32) as u32

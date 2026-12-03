@@ -1,0 +1,7 @@
+import "./lib.ents" ( "bucket" func bucket(comptime T: type, k: T, n: u32) -> u32 )
+type Cell = (x: u32, y: u32)
+func hash(c: Cell) -> u32 => c.x * 10 + c.y
+test "t" {
+  assert bucket(Cell(2, 3), 100) == 23
+  assert bucket(5:u32, 7) == 1
+}

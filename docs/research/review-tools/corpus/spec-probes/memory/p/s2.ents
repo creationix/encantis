@@ -1,0 +1,1 @@
+export func end() -> u32 => sizeof data
