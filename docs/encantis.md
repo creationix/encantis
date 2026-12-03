@@ -1006,6 +1006,7 @@ data n = mut 5                     // a *mut i32: data lays it out
 
 func f() -> i32 {
   let a = bump(mut 5)
+  let b = bump((mut 5))              // parentheses change nothing
   let t = mut (1, 2)
   let q = mut [1, 2, 3]
   return t.0 + q[0] + n.*
@@ -1014,6 +1015,7 @@ func f() -> i32 {
 
 ```errors
 `mut` before a number lays nothing out: write `&5` for a writable cell of it, or drop the `mut`
+`mut` before a number lays nothing out
 `mut` before a literal held in registers changes nothing
 `mut` before a literal held in registers changes nothing
 ```
@@ -5326,9 +5328,13 @@ func f(c: bool) -> (n: u32) {
   n = 1
   if c { 5 } else { n = 3 }
 }
+func g(c: bool) -> (n: u32) {
+  (if c { 5 } else { n = 3 })
+}
 ```
 
 ```errors
+this branch ends in no value, while another gives the results one
 this branch ends in no value, while another gives the results one
 ```
 
@@ -5461,7 +5467,14 @@ func at4(s: []u8) -> u32 => 0
 
 data bytes = mut [0:u8; 4]
 
+type Bytes = *mut [4]u8
+
+func pair(a: *mut [4]u8, b: *[4]u8) -> u32 => 1
+func pair(a: []u8, b: []u8) -> u32 => 2
+
 func f() -> u32 => at4(bytes)                // *mut [4]u8: exact for *[4]u8
+func h(b: Bytes) -> u32 => at4(b)            // and under a name for it
+func k() -> u32 => pair(bytes, bytes)        // exact for the *mut, then for the const
 func g() -> u32 => at4([1, 2, 3, 4])
 ```
 
@@ -6664,7 +6677,7 @@ The two operands have one type, after [implicit widening](#implicit-widening), a
 - an integer `/` or `%` by zero;
 - an `i32` or `i64` `/` of its most negative value by -1, whose quotient does not fit (`%` of the same is 0).
 
-An `i8` or `i16` is divided in 32 bits, so `-128:i8 / -1` does not trap: it is 128, wrapped back to -128. A divisor that is the constant 0 of an integer always traps, so it is an error wherever it is written: `x / 0`, `x % zero` for `def zero = 0`, and `x /= 0`, with `x` an integer, are each `integer '/' by zero: it always traps` (with its operator), in a generic's instance too, where a comptime value parameter is 0 (`x / n` in `part(0, x)`). A quotient of two constants is otherwise checked as any constant is: where an `i32` is wanted, `-2147483648 / -1` is `cannot assign int(2147483648) to i32`, not a trap (as an `i64` it is 2147483648), and `-2147483648 % -1` is 0. Where the value has to be a constant (a `def`, a global's initializer, a length or a bound), a division by zero is an error: `def value must be a compile-time constant`, `array length divides by zero`, `range bound divides by zero` (`u32#(4 / 0)`), and for the count of a repeat literal (`[0:u8; 4 / 0]`), `repeat count must be a compile-time integer`.
+An `i8` or `i16` is divided in 32 bits, so `-128:i8 / -1` does not trap: it is 128, wrapped back to -128. An integer division by a divisor whose constant value is 0 always traps, so it is an error wherever it is written: `x / 0`, `x / (0:u32)`, `x % zero` for `def zero = 0` or `def zero: u32 = 0`, and `x /= 0`, with `x` an integer, are each `integer '/' by zero: it always traps` (with its operator), in a generic's instance too, where a comptime value parameter is 0 (`x / n` in `part(0, x)`). Two constants divided by 0 are the same error once their type is settled as an integer (`1 / 0` returned as an `i32`); as a float they divide as floats, to infinity or NaN. A quotient of two constants is otherwise checked as any constant is: where an `i32` is wanted, `-2147483648 / -1` is `cannot assign int(2147483648) to i32`, not a trap (as an `i64` it is 2147483648), and `-2147483648 % -1` is 0. Where the value has to be a constant (a `def`, a global's initializer, a length or a bound), a division by zero is an error: `def value must be a compile-time constant`, `array length divides by zero`, `range bound divides by zero` (`u32#(4 / 0)`), and for the count of a repeat literal (`[0:u8; 4 / 0]`), `repeat count must be a compile-time integer`.
 
 **Floats** follow IEEE 754, as wasm's `f64.div` does, and never trap: `1.0 / 0.0` is infinity and `0.0 / 0.0` is NaN. `%` takes integers only (`'%' needs integer operands, not f64`).
 
@@ -6718,13 +6731,21 @@ func c(x: i32) -> i32 {
 }
 func part(comptime n: u32, x: u32) -> u32 => x / n
 func d(x: u32) -> u32 => part(0, x)
+def none: u32 = 0
+func e(x: u32) -> u32 => x / (0:u32)
+func g(x: u32) -> u32 => x % none
+func h() -> i32 => 1 / 0
+func half() -> f64 => 1 / 0                     // a float division: infinity
 ```
 
 ```errors
 integer '/' by zero: it always traps
 integer '%' by zero: it always traps
 integer '/=' by zero: it always traps
+integer '/' by zero: it always traps
+integer '%' by zero: it always traps
 integer '/' by zero: it always traps, in part(n = 0)
+integer '/' by zero: it always traps
 ```
 
 <!-- spec:end -->
@@ -9051,7 +9072,7 @@ Line 3, col 6
 
 <!-- spec:end -->
 
-The subject is evaluated once, before the first test. Then the arms are tried in order: the first arm with a pattern that matches the subject runs, and no later arm is tried. The arms cover every value of the subject, or it is an error, for a `match` used as a value and as a statement alike: `match on u32 does not handle every value: add a _ arm`. `_` matches any value, so an arm `_ => ...` last makes the `match` cover everything. An arm that lists `_` among its patterns (`1, _ =>`) is a `_` arm. Without one, a `bool` subject is covered by arms for `true` and for `false`, a ranged subject (`u32#4`) by an arm for each of its values, and an enum by an arm for each variant ([6.3](#pattern-matching-on-enums)). A statement `match` that does nothing for the other values ends in `_ => {}`.
+The subject is evaluated once, before the first test. Then the arms are tried in order: the first arm with a pattern that matches the subject runs, and no later arm is tried. The arms cover every value of the subject, or it is an error, for a `match` used as a value and as a statement alike: `match on u32 does not handle every value: add a _ arm`. A subject that takes no literal pattern (a pointer, a slice, a struct) is covered only by `_`. `_` matches any value, so an arm `_ => ...` last makes the `match` cover everything. An arm that lists `_` among its patterns (`1, _ =>`) is a `_` arm. Without one, a `bool` subject is covered by arms for `true` and for `false`, a ranged subject (`u32#4`) by an arm for each of its values, and an enum by an arm for each variant ([6.3](#pattern-matching-on-enums)). A statement `match` that does nothing for the other values ends in `_ => {}`.
 
 These are the patterns that are implemented:
 
@@ -9064,7 +9085,7 @@ These are the patterns that are implemented:
 | `_` | any value |
 | `Red`, `Rgb(r, _, b)`, `Hsl(l:)` | on an enum, that variant, its parts bound to names ([6.3](#pattern-matching-on-enums)) |
 
-A pattern is compared in the subject's type, so it has to be a value of that type, or it is an error: `300` for a `u8` is `cannot match u8 against int(300)`, and so are `-1` for a `u32` and `1.5` for an `i32`. A ranged subject's patterns are in its range: `5` for a `u32#4` is `cannot match u32#4 against int(5): a u32#4 is below 4, so this arm would never run`. In a generic's instance, where the range comes from a comptime parameter, such an arm is accepted and never runs. A string is not a pattern: on a `[]u8` it is `cannot match []u8 against a string`, and on an integer `cannot match u8 against a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')`. The subject of a literal pattern is an integer, a float or a `bool`, of at most 64 bits; a subject of any other type, a pointer, an optional, a host reference, a struct, a slice or an enum, takes no literal pattern (`cannot match *u32 against int(0)`), and neither does one wider than 64 bits (`cannot match u128 against int(0)`). A variant pattern takes an enum alone: on anything else it is `cannot match u32 against the variant pattern Foo: only an enum has variants`. A constant subject with no type of its own (`7`, an untyped `def`, a fixed array's `.len`) is compared in the default type of its value, an `i32` for 7, so `match 7 { 3000000000 => ... }` is `cannot match i32 against int(3000000000)`; a typed `def` is compared in its type. A pattern that an earlier one already matches, the same value again (`1, 1 =>`, or `1` in two arms, or a variant twice) or any pattern after a `_`, is a warning, `this pattern never matches: an earlier pattern matches 1 already` (or `an earlier _ matches every value`), and the first arm with the value runs.
+A pattern is compared in the subject's type, so it has to be a value of that type, or it is an error: `300` for a `u8` is `cannot match u8 against int(300)`, and so are `-1` for a `u32` and `1.5` for an `i32`. A ranged subject's patterns are in its range: `5` for a `u32#4` is `cannot match u32#4 against int(5): a u32#4 is below 4, so this arm would never run`. In a generic's instance, where the range comes from a comptime parameter, such an arm is accepted and never runs. A string is not a pattern: on a `[]u8` it is `cannot match []u8 against a string`, and on an integer `cannot match u8 against a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')`. The subject of a literal pattern is an integer, a float or a `bool`, of at most 64 bits; a subject of any other type, a pointer, an optional, a host reference, a struct, a slice or an enum, takes no literal pattern (`cannot match *u32 against int(0)`), and neither does one wider than 64 bits (`cannot match u128 against int(0)`). A variant pattern takes an enum alone: on anything else it is `cannot match u32 against the variant pattern Foo: only an enum has variants`. A constant subject with no type of its own (`7`, an untyped `def`, a fixed array's `.len`) is compared in the default type of its value, an `i32` for 7, so `match 7 { 3000000000 => ... }` is `cannot match i32 against int(3000000000)`; a typed `def` is compared in its type. A pattern that an earlier one already matches, the same value again (`1, 1 =>`, or `1` in two arms, or a variant twice, by its name or by a pattern that only binds its parts, `Some(x)` then `Some(y)`) or any pattern after a `_`, is a warning, `this pattern never matches: an earlier pattern matches 1 already` (or `an earlier _ matches every value`), and the first arm with the value runs.
 
 A `def`'s name is not a pattern: a name in a pattern would be a binding ([6.3](#63-patterns-in-match-arms)), and a binding cannot take a def's name. Write the def's value, or compare with `if` and `elif`. The other patterns of [6.1](#61-pattern-forms), names, tuples, struct constructors and guards, are not implemented.
 
@@ -9162,17 +9183,28 @@ func tally(k: u32) {
     1 => {}
   }
 }
+
+func address(p: *u32) -> u32 => match p {
+}
+
+func sign(b: bool) -> i32 {                    // covered: the match returns on every path
+  match b {
+    true => return 1
+    false => return -1
+  }
+}
 ```
 
 ```errors
 match on u32 does not handle every value: add a _ arm
 cannot match u32#4 against int(5): a u32#4 is below 4, so this arm would never run
 match on u32 does not handle every value: add a _ arm
+match on *u32 does not handle every value: add a _ arm
 ```
 
 <!-- spec:end -->
 
-Match is an expression. Used as a value, each arm needs one, unless it always exits, and the arms widen to one type, as the branches of an `if` do ([5.1](#51-conditionals)). Used as a statement, its arms can end in anything. A `match` with a `_` arm whose every arm returns counts as returning ([3.4](#34-functions)), and so does a `match` on an enum that handles every variant.
+Match is an expression. Used as a value, each arm needs one, unless it always exits, and the arms widen to one type, as the branches of an `if` do ([5.1](#51-conditionals)). Used as a statement, its arms can end in anything. A `match` that covers every value and whose every arm returns counts as returning ([3.4](#34-functions)): one with a `_` arm, one on an enum that handles every variant, one on a `bool` with arms for `true` and `false`, and one on a ranged subject with an arm for each value.
 
 An arm that exits can be written without its braces: `Fails => return 0` is `Fails => { return 0 }`, and `Fails => break` and `Fails => continue` are the same blocks of a `break` and a `continue` ([5.3](#53-control-statements)). Such an arm always exits, so it needs no value, whatever type the other arms give. A bare `return` ends at the end of its line, a comma or the `}` of the match, a comment after it too (`Fails => return /* done */`, and a block comment that goes on past the line ends the line), so it does not take the next arm as its value; a `return`'s value starts on its line. Such an arm always leaves, so it takes no `when`: `Fails => return 0 when done` is a syntax error, ``a match arm that leaves always leaves: write `Fails => { return 0 when done }` ``. The braced form is an ordinary block arm: where the condition is false it ends without leaving and gives no value, which a `match` used as a value refuses, so it fits a `match` used as a statement.
 

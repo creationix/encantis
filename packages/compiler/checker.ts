@@ -16,6 +16,7 @@ import {
   type ComptimeIntRT,
   type ArraySize,
   type PointerRT,
+  type SliceRT,
   type PrimitiveRT,
   type TupleRT,
   type FuncRT,
@@ -752,6 +753,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     ctx.exprTypes.set(expr, concrete(type))
   }
   ctx.refuseIdleMut()
+  ctx.refuseZeroDivisors()
   // Symbols derive their types from the concretized types map
   for (const [name, sym] of ctx.moduleScope.symbols) {
     if (sym.kind === 'generic' || sym.kind === 'typefunc') continue
@@ -1524,6 +1526,19 @@ class CheckContext {
       if (sym && this.declaredInTest.has(sym) && !this.seenAs(sym)) this.unseen.add(at)
     }
   }
+  // Divisions of two constants by 0, told where their type is an integer
+  readonly constantZeroDivisions = new Set<AST.BinaryExpr>()
+  private readonly zeroDivisionsTold = new Set<AST.BinaryExpr>()
+  refuseZeroDivisors(): void {
+    for (const expr of this.constantZeroDivisions) {
+      const type = this.coercions.get(expr) ?? this.exprTypes.get(expr)
+      if (!type || !isInteger(type) || this.zeroDivisionsTold.has(expr)) continue
+      // Where it is refused already (a comptime argument that divides by zero)
+      if (this.errors.some((e) => e.offset >= expr.span.start && e.offset <= expr.span.end)) continue
+      this.zeroDivisionsTold.add(expr)
+      this.error(expr.right.span.start, `integer '${expr.op}' by zero: it always traps`)
+    }
+  }
   // The value of each `data`, which is laid out whatever it is (mut 5 too)
   readonly dataValues = new Set<AST.Expr>()
   private readonly mutRefused = new Set<AST.Expr>()
@@ -1546,8 +1561,10 @@ class CheckContext {
     for (const [expr, type] of this.exprTypes) {
       if (expr.kind === 'UnaryExpr' && expr.op === '&') lay(expr.operand)
       const u = unwrap(type)
-      // A number for a pointer is an address, nothing laid out (bump(mut 5))
-      const number = expr.kind === 'LiteralExpr' && expr.value.kind !== 'string'
+      // A number for a pointer is an address, nothing laid out (bump(mut 5)),
+      // also in parentheses or with a type written (bump((mut 5)))
+      const literal = addressedLiteral(expr)
+      const number = literal.kind === 'LiteralExpr' && literal.value.kind !== 'string'
       if ((u.kind === 'pointer' || u.kind === 'slice') && !number) lay(expr)
     }
     for (const [expr, type] of this.exprTypes) {
@@ -4640,7 +4657,8 @@ class CheckContext {
   // A body with named results that ends in an if or a match of which one
   // branch ends in a value and another neither in a value nor in an exit
   // would drop the value silently: refused at that branch (#211).
-  private halfValued(expr: AST.Expr): void {
+  private halfValued(written: AST.Expr): void {
+    const expr = ungrouped(written)
     const branches: (AST.FuncBody | AST.Expr)[] = expr.kind === 'IfExpr' && expr.else_
       ? [expr.thenBranch, ...expr.elifs.map((e) => e.thenBranch), expr.else_]
       : expr.kind === 'MatchExpr' && !expr.comptimeIf ? expr.arms.map((a) => a.body) : []
@@ -7797,25 +7815,35 @@ class CheckContext {
     // A tuple literal with names gives a struct's fields by name, in any
     // order (2.8): (y: 2, x: n) is a (x: u8, y: u8) as (x: n, y: 2) is.
     const laid = (param: ResolvedType, i: number, type: ResolvedType) => (namedLiteral(args[i]) ? byFieldNames(param, type) : type)
-    const exactParts = (param: ResolvedType, arg: ResolvedType | null, as: (type: ResolvedType) => ResolvedType) => {
+    // `as` sees each argument's type beside its parameter's
+    type As = (type: ResolvedType, param: ResolvedType) => ResolvedType
+    const exactParts = (param: ResolvedType, arg: ResolvedType | null, as: As) => {
       if (arg === null) return true
       const filled = literalsAs(param, arg)
-      return !hasOwnType(filled) || same(param, as(filled))
+      return !hasOwnType(filled) || same(param, as(filled, param))
     }
-    const exact = (as: (type: ResolvedType) => ResolvedType, lay = laid) =>
+    const exact = (as: As, lay = laid) =>
       candidates.filter(
         (c) =>
-          c.params.every((p, i) => own[i] === null || same(p.type, as(lay(p.type, i, own[i] as ResolvedType)))) &&
+          c.params.every((p, i) => own[i] === null || same(p.type, as(lay(p.type, i, own[i] as ResolvedType), p.type))) &&
           c.params.every((p, i) => own[i] !== null ||
             (this.fits(args[i], p.type) && exactParts(p.type, alone[i] && lay(p.type, i, alone[i]), as))),
       )
     let found = exact((type) => type)
     if (found.length !== 1) found = exact(withoutRanges)
-    // A *mut argument is exact for the const parameter where no function
-    // takes the *mut (#222), as a ranged value is for the plain type.
-    const asConst = (type: ResolvedType): ResolvedType => type.kind === 'pointer' && type.mutable ? { ...type, mutable: false }
-      : type.kind === 'slice' && type.mutable ? { ...type, mutable: false } : type
-    if (found.length !== 1) found = exact((type) => withoutRanges(asConst(type)))
+    // A *mut argument is exact for a const parameter where no function takes
+    // the *mut (#222), as a ranged value is for the plain type: argument by
+    // argument, so that one given for a *mut parameter stays exact there.
+    // A name for the pointer or slice type is seen through.
+    const mutable = (type: ResolvedType) => {
+      const u = unwrap(type)
+      return (u.kind === 'pointer' || u.kind === 'slice') && !!u.mutable
+    }
+    const asConst: As = (type, param) => {
+      if (!mutable(type) || mutable(param)) return withoutRanges(type)
+      return withoutRanges({ ...(unwrap(type) as PointerRT | SliceRT), mutable: false })
+    }
+    if (found.length !== 1) found = exact(asConst)
     // A tuple literal gives a struct's fields by name or by place wherever it
     // stands, inside another literal and behind & too, and with no names at
     // all: s((n: k, at: (y: 1, x: 2))), k(&(y: 1, x: n)) and g((n, 1)) are
@@ -8383,9 +8411,13 @@ class CheckContext {
     const left = unwrap(leftType)
     const right = unwrap(rightType)
     // An integer division by the constant 0 always traps (#226)
-    // (of an integer type: two constants divide as floats where a float is wanted)
-    if ((op === '/' || op === '%') && right.kind === 'comptime_int' && right.value === 0n && isInteger(left)) {
-      this.error(expr.right.span.start, `integer '${op}' by zero: it always traps`)
+    // (of an integer type: two constants divide as floats where a float is
+    // wanted, so theirs is told once their type is settled, refuseZeroDivisors)
+    if ((op === '/' || op === '%') && (isInteger(left) || left.kind === 'comptime_int') && (isInteger(right) || right.kind === 'comptime_int')) {
+      const divisor = right.kind === 'comptime_int' ? right.value : this.evalComptimeExpr(expr.right)
+      const zero = typeof divisor === 'bigint' ? divisor === 0n : divisor?.kind === 'int' && divisor.value === 0n
+      if (zero && isInteger(left)) this.error(expr.right.span.start, `integer '${op}' by zero: it always traps`)
+      else if (zero && this.frame) this.constantZeroDivisions.add(expr)
     }
     const comparison = COMPARISON_OPS.has(op)
     // The type the expression keeps when its operands are rejected: the wider
@@ -10504,6 +10536,7 @@ class CheckContext {
     // The literal values the arms match so far (#212, #213), and whether a
     // pattern was refused: what the arms cover is then not known.
     const values = new Set<string>()
+    const wholeVariants = new Set<number>()
     let anyRefused = false
     const ranged = unwrap(subjectType)
     const max = ranged.kind === 'primitive' ? ranged.max : undefined
@@ -10563,7 +10596,12 @@ class CheckContext {
         if (pattern.kind === 'variant' || pattern.kind === 'constructor') {
           const found = this.variantPattern(pattern, subjectType, expr.subject, 'match', error)
           if (found.unknown) unknownCover = true
-          if (found.index !== null && covered.has(found.index) && pattern.kind === 'variant' && !catchAll) unreached(arm, `an earlier pattern matches ${pattern.type} already`, said)
+          // A variant's name, or its constructor that only binds names or
+          // _, matches the whole variant: once is enough (#213)
+          const whole = pattern.kind === 'variant' || pattern.elements.every((e) =>
+            e.kind === 'namedShort' || e.pattern.kind === 'binding' || e.pattern.kind === 'wildcard')
+          if (found.index !== null && wholeVariants.has(found.index) && !catchAll) unreached(arm, `an earlier pattern matches ${pattern.type} already`, said)
+          if (found.index !== null && whole) wholeVariants.add(found.index)
           if (found.index !== null) covered.add(found.index)
           if (found.bindings === null) refused = true
           else {
@@ -10619,13 +10657,18 @@ class CheckContext {
         this.error(expr.span.start, `match on ${typeToString(subjectType)} does not handle ${spoken(missing)}: add an arm for each, or a _ arm`)
       }
       this.declare(expr)
-    } else if (!catchAll && !unknownCover && !anyRefused && !expr.comptimeIf && subject.kind === 'primitive') {
+    } else if (!catchAll && !unknownCover && !anyRefused && !expr.comptimeIf && subjectType !== RECOVERY && !unresolved(subjectType)) {
       // Any other match covers every value too (#212): a _ arm, both bools,
-      // or each value of a small ranged subject
-      const all = isBool(subject) ? values.has('btrue') && values.has('bfalse')
+      // or each value of a small ranged subject. Any other subject (a
+      // pointer, a slice, a struct) takes no literal pattern: only _ covers it.
+      const all = subject.kind !== 'primitive' ? false
+        : isBool(subject) ? values.has('btrue') && values.has('bfalse')
         : max !== undefined && max <= 4096 && Array.from({ length: max }, (_, k) => values.has(`i${k}`)).every(Boolean)
-      if (!all && !this.declared.has(expr)) {
-        this.error(expr.span.start, `match on ${typeToString(subjectType)} does not handle every value: add a _ arm${isBool(subject) ? ', or an arm for true and one for false' : ''}`)
+      // Such a match ends where its every arm does (blockTerminates)
+      if (all) this.exhaustive.add(expr)
+      else if (!this.declared.has(expr)) {
+        const bool = subject.kind === 'primitive' && isBool(subject)
+        this.error(expr.span.start, `match on ${typeToString(subjectType)} does not handle every value: add a _ arm${bool ? ', or an arm for true and one for false' : ''}`)
       }
       this.declare(expr)
     }

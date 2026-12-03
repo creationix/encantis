@@ -5021,3 +5021,18 @@ describe('a memcpy length of a ranged type (#237)', () => {
       .toEqual(['memcpy length is not a compile-time constant — cannot verify bounds (buffer is 64 bytes)'])
   })
 })
+
+describe('a pattern an earlier one already matches warns (#213)', () => {
+  const warnings = (source: string) => checkModule(source).warnings.map((w) => w.message).filter((m) => m.startsWith('this pattern'))
+  test('a value again, an arm after _, and a variant again, by name or by a pattern that only binds', () => {
+    expect(warnings("func f(c: u8) -> u32 => match c {\n  'a', 'e' => 1\n  'o', 'a' => 2\n  _ => 0\n  'y' => 4\n}")).toEqual([
+      'this pattern never matches: an earlier pattern matches 97 already',
+      'this pattern never matches: an earlier _ matches every value',
+    ])
+    const opt = 'enum Opt { None, Some(v: u32) }\n'
+    expect(warnings(`${opt}func f(o: Opt) -> u32 => match o {\n  Some(x) => x\n  Some(y) => y + 1\n  None => 0\n}`))
+      .toEqual(['this pattern never matches: an earlier pattern matches Some already'])
+    expect(warnings(`${opt}func f(o: Opt) -> u32 => match o {\n  Some(_) => 1\n  None => 0\n  None => 2\n}`))
+      .toEqual(['this pattern never matches: an earlier pattern matches None already'])
+  })
+})
