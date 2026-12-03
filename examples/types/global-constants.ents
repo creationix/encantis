@@ -13,7 +13,7 @@ global ratio: f64 = 3 / 2.0
 global third: f32 = 1.0 / 3
 global count: i64 = table.len
 global whole: f64 = 7
-global low: i8 = -(100 + 28)
+global low: i8 = -100 - 28
 global mask: u8 = ~0 << 4
 global ones: u64 = ~0
 global first: [*]u8 = table
@@ -30,7 +30,7 @@ global second: [*]u16 = table as [*]u16
 global halves: f64 = 7 / 2
 global pairs: i32 = 7 / 2
 global wrapped: i32 = 200:u8 + 100:u8
-global shifted: u32 = 1:u32 << 33
+global shifted: u32 = 1:u32 << 31
 
 // The same casts and operations, done at run time.
 func cut(n: i32) -> u8 => n as u8
@@ -83,6 +83,6 @@ test "a constant is worked out in the type it has" {
   assert pairs == 3
   assert wrapped == 44
   assert wrapped == sum(200, 100)
-  assert shifted == 2
-  assert shifted == shift(1, 33)
+  assert shifted == 0x80000000
+  assert shifted == shift(1, 31)
 }

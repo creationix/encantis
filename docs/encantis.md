@@ -655,7 +655,24 @@ Line 1, col 15
 
 A slice counts elements, so a string is only a slice of one-byte elements: `"abc"` for a `[]u32` is a compile error, as three bytes are not three `u32`s. Write the elements as an array literal (`[1, 2, 3]`).
 
-Laid out for a pointer to ranged bytes, `*[3]u8#16`, each byte is meant to be below the bound, as each element of an array literal must be (`[97]` there is `cannot assign int(97) to u8#4`). The compiler does not check a string's bytes there (a known bug), and an index the range proves can then read past its array: write such an array as an array literal.
+Laid out for a pointer to ranged bytes, `*[3]u8#16`, or a slice of them, each byte has to be below the bound, as each element of an array literal must be (`[97]` there is `cannot assign int(97) to u8#4`): `"a"` for a `*[1]u8#4` is `byte 0 value 0x61 exceeds u8#4 range`.
+
+<!-- spec:begin compile -->
+
+```ents
+data codes: *[1]u8#4 = "a"
+data low: *[2]u8#4 = x"0103"       // OK: both bytes are below 4
+
+func count(s: []u8#4) -> u32 => s.len
+func pick() -> u32 => count("z")
+```
+
+```errors
+byte 0 value 0x61 exceeds u8#4 range
+byte 0 value 0x7a exceeds u8#4 range
+```
+
+<!-- spec:end -->
 
 A string is never a character: next to a number, given for one or matched against one it is an error, which shows how the character is written (`'==' cannot be applied to u8 and a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')`).
 
@@ -1216,7 +1233,7 @@ A value has a range when the compiler can see one:
 - the index of a counted loop, `for i in 6` (a `u32#6`), or `for i in n` with `n` a `def` or a value parameter ([5.2](#52-loops));
 - an operator with a constant `K` that has no type of its own: a literal, an untyped `def`, a value parameter, the `.len` of a `*[N]T`, or arithmetic on these (`x & (n - 1)`, `x % (2 * 4)`, `x >> (32 - 3)`), but not an `if` of constants. A constant with a type is no `K`: with `7:u32`, a typed `def m: u32 = 7` or `sizeof(T)` (a `u32`, [10.4](#104-sizes)), `x & m` and `x % sizeof(u64)` are plain `u32`s, though a comparison narrows with any of them (below):
   - `x + K`, with `x` ranged (`#N`), is `#(N + K)`, and `x * K` (K above 0) is `#((N - 1) * K + 1)`: a `u32#4 * 2` is a `u32#7`. The constant may stand on either side;
-  - for any unsigned `x`, ranged or not, `x & K` (either side) is `#(K + 1)`, `x % K` (K above 0, on the right) is `#K`, and `x >> K` keeps the bits that are left, in every unsigned type: a `u32 >> 29` is a `u32#8`, a `u32#256 >> 5` a `u32#8`, a `u8 >> 2` a `u8#64`. A constant with a type is such an `x` too: `12:u32 & 7` is a `u32#8`. The count is the one the shift takes ([4.2](#42-bitwise-operators)): `x >> 32` on a `u32` is `x`, with no range. When `x` has a smaller range of its own, it keeps that one;
+  - for any unsigned `x`, ranged or not, `x & K` (either side) is `#(K + 1)`, `x % K` (K above 0, on the right) is `#K`, and `x >> K` keeps the bits that are left, in every unsigned type: a `u32 >> 29` is a `u32#8`, a `u32#256 >> 5` a `u32#8`, a `u8 >> 2` a `u8#64`. A constant with a type is such an `x` too: `12:u32 & 7` is a `u32#8`. A constant count is below the width of `x`'s type ([4.2](#42-bitwise-operators)): `x >> 32` on a `u32` is an error. When `x` has a smaller range of its own, it keeps that one;
   - a `u8` or a `u16` is bounded by its width, so a `u8` indexes a `*[256]T` with no check. Its arithmetic wraps, and the `x + K` and `x * K` rules above are for an `x` with a range of its own, so with `b: u8`, `b + 1` and `b * 3` are plain `u8`s, bounded by the width, and index a `*[256]T` with no check too. On a ranged `u8` or `u16` whose N + K passes the width, the compiler gives a bound past it (`u8#200 + 100` is called a `u8#300`), which proves nothing for a `*[256]T` although the sum wraps into it (a known bug);
 - `min` and `max` when every operand is ranged, or a constant inside the widest of those ranges: the result has the widest range. With `i: u32#4`, `min(i, 2)` is a `u32#4`, but `min(i, 7)` a plain `u32` ([10.1](#101-numeric-builtins));
 - a comparison that narrows it (below);
@@ -1276,7 +1293,7 @@ runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
 
 <!-- spec:end -->
 
-**Assigning.** A ranged type takes a value whose bound fits in it. A ranged value's bound is its own; a plain unsigned value's is the number of values of its type, 256 for a `u8`. So `u8#8` fits `u8#16`, which fits `u8`; a `u8` fits a `u32#256` and a `u32#300`; and a plain `u32` fits no `u32#N` below `u32#4294967296` (`cannot assign u32 to u32#6`), nor does a constant too large (`cannot assign int(6) to u32#6`). A ranged type widens to its plain type and on, like it (`u32#4` to `u32` to `i64`). Two known bugs break this: a plain `u8` is refused for a `u8#256` (`cannot assign u8 to u8#256`, and likewise a `u16` for a `u16#65536`), although that type holds every `u8`; and a plain or wider-ranged value of a narrower unsigned type is accepted for a ranged type it does not fit (a `u8` or a `u8#200` for a `u32#4`), so an index proven by it is not checked. A variable keeps the type it is declared with, also one `let` infers: `let k = x & 15` is a `u32#16`, so `k = x` is refused, and a compound assignment has to leave the result in the range (`k &= 7`, `k >>= 1` and `k %= 4` do; `k += 1` does not). It does not narrow the variable: after `k &= 7`, `k` is still a `u32#16` and indexes no `*[8]T` (`index type u32#16 may exceed *[8]u32 bounds`), so index with `k & 7` or bind it, `let j = k & 7`. A variable meant to take any value is given its plain type, `let k: u32 = x & 15`.
+**Assigning.** A ranged type takes a value whose bound fits in it. A ranged value's bound is its own; a plain unsigned value's is the number of values of its type, 256 for a `u8`. So `u8#8` fits `u8#16`, which fits `u8`; a `u8` fits a `u32#256` and a `u32#300`; and a plain `u32` fits no `u32#N` below `u32#4294967296` (`cannot assign u32 to u32#6`), nor does a constant too large (`cannot assign int(6) to u32#6`). A `u8` fits a `u8#256`, which holds every `u8`, and a `u8` or a `u8#200` fits no `u32#4` (`cannot assign u8 to u32#4`). A ranged type widens to its plain type and on, like it (`u32#4` to `u32` to `i64`). A variable keeps the type it is declared with, also one `let` infers: `let k = x & 15` is a `u32#16`, so `k = x` is refused, and a compound assignment has to leave the result in the range (`k &= 7`, `k >>= 1` and `k %= 4` do; `k += 1` does not). It does not narrow the variable: after `k &= 7`, `k` is still a `u32#16` and indexes no `*[8]T` (`index type u32#16 may exceed *[8]u32 bounds`), so index with `k & 7` or bind it, `let j = k & 7`. A variable meant to take any value is given its plain type, `let k: u32 = x & 15`.
 
 <!-- spec:begin compile -->
 
@@ -1296,6 +1313,19 @@ cannot assign int(6) to u32#6
 cannot assign u32 to u32#6
 cannot assign u32#17 to u32#16 (the result of '+=')
 cannot assign u32 to u32#16
+```
+
+```ents
+func whole(x: u8) -> u8#256 => x          // OK: every u8
+func wide(x: u8) -> u32#256 => x          // OK
+func four(x: u8#4) -> u32#4 => x          // OK
+func narrow(x: u8) -> u32#4 => x
+func past(x: u8#200) -> u32#100 => x
+```
+
+```errors
+cannot assign u8 to u32#4
+cannot assign u8#200 to u32#100
 ```
 
 <!-- spec:end -->
@@ -1735,7 +1765,7 @@ A pointer, a slice and a host reference ([2.13](#213-host-references)) can be **
 **None** is written `0` wherever an optional is wanted — a `let`, a result, an argument, a field, a global, an element of a literal or of `data` — and in a cast, `0 as ?[]u8` as `0 as ?*u8`. An optional slice that is none is the pointer 0 with the length 0; any slice whose pointer is 0 is none once it is optional. Program data starts at address 8 ([9.0](#90-data-layout)), so no `data` and no literal has the address 0, and an empty slice of real memory (`""`, `p[0..0]`) is not none.
 
 - `x == 0` and `x != 0` ask whether it is none (an optional slice compares its pointer). An optional slice compares with nothing but `0`, and with `==` and `!=` only; an optional pointer compares as a pointer does.
-- What none is written as depends on the kind. An optional pointer is none when its address is 0, and every integer constant is an address, so `let p: ?*u32 = 4 - 4` is none and `= 8` is not. An optional slice and an optional host reference are none only where 0 is written: the literal `0`, also as `-0` or `(0)`, or a `def` whose value is that literal (`def none = 0`). No other constant is: `s == 0:u32` is `'==' cannot be applied to ?[]u8 and u32`, and `s == 1 - 1`, `s == zero` with `def zero = 1 - 1`, `let t: ?[]u8 = 1 - 1` and any other number are errors too. For a computed constant the message prints the operand furthest from zero, not the value, `'==' cannot be applied to ?[]u8 and int(1)` and `cannot assign int(1) to ?[]u8` (a known bug). (The compiler takes `0 + 0` as none of an optional slice, a known bug.)
+- What none is written as depends on the kind. An optional pointer is none when its address is 0, and every integer constant is an address, so `let p: ?*u32 = 4 - 4` is none and `= 8` is not. An optional slice and an optional host reference are none only where 0 is written: the literal `0`, also as `-0` or `(0)`, or a `def` whose value is that literal (`def none = 0`). No other constant is: `s == 0:u32` is `'==' cannot be applied to ?[]u8 and u32`, and `s == 1 - 1`, `s == zero` with `def zero = 1 - 1`, `let t: ?[]u8 = 1 - 1` and any other number are errors too. The message prints the constant's value: `'==' cannot be applied to ?[]u8 and int(0)` for `s == 1 - 1`, and `cannot assign int(0) to ?[]u8` for `let t: ?[]u8 = 0 + 0`.
 - A plain value widens to an optional implicitly: a `*T` passes for a `?*T`, a `[]T` for a `?[]T`, also as an argument or a result.
 - A global of an optional type given no value starts as none. A `let` of an optional pointer or slice given no value is none when the function starts, as every variable of a function is zero then, and it is not reset when control reaches the `let` again: in a loop it keeps what the last pass left in it ([3.3](#33-variables)). (A `let` of an optional host reference starts as none, [2.13](#never-null-and-optional).)
 - In WebAssembly an optional is held as its plain form is: an `i32` for a pointer, two for a slice, an `externref` for a host reference.
@@ -1776,6 +1806,20 @@ test "none is 0 for an optional pointer and an optional slice" {
   assert cell(0) == 0
   assert unnamed().name == 0
 }
+```
+
+```ents
+def zero = 1 - 1
+
+func a(s: ?[]u8) -> bool => s == 1 - 1
+func b(s: ?[]u8) -> bool => s == zero
+func c() -> ?[]u8 => 0 + 0
+```
+
+```errors
+'==' cannot be applied to ?[]u8 and int(0)
+'==' cannot be applied to ?[]u8 and int(0)
+cannot assign int(0) to ?[]u8
 ```
 
 <!-- spec:end -->
@@ -3059,7 +3103,24 @@ This is the whole list. Each conversion applies wherever a value meets a declare
 | a struct, tuple or fixed array value | one with the same names whose fields convert with no change in wasm value | `(x: i8, y: i8)` → `(x: i32, y: i32)`, `[3]u8` → `[3]u32` ([9.2](#structural-coercion)) |
 | `[]T`, and what converts to a `[]T` | `[]U`, const, when each `T` is read in memory as a `U` is | `[]mut []mut u8` → `[][]u8`, `[]u32#4` → `[]u32`, `*[4]u32#4` → `[]u32`, `[]*mut u8` → `[]*u8`. A slice only: a pointer and a many-pointer keep their element type (`*u32#4` is no `*u32`, `[*]u32#4` no `[*]u32`), and `[](x: i8, y: i8)` is no `[](x: i32, y: i32)`, whose elements are wider in memory |
 
-The row for slices of other elements gives a const slice only: a mutable slice or many-pointer keeps its element type, also when it is made from a `*mut [N]T`, since what is written through it must be a value of that type: a `[]mut u32#4` (or a `*mut [4]u32#4`) is no `[]mut u32`, and a `[]mut []mut u8` no `[]mut []u8`. The compiler accepts these conversions (a known bug), and a write through the result can break the range or the const promise, so do not write one. Otherwise a pointer's target type does not change, but for the outer `mut`: `*[8]u8` is no `*[4]u8`, `*[4]u8` no `*u8`, and `*u8` no `*u16`. Function types convert only to the same function type.
+The row for slices of other elements gives a const slice only: a mutable slice or many-pointer keeps its element type, also when it is made from a `*mut [N]T`, since what is written through it must be a value of that type: a `[]mut u32#4` (or a `*mut [4]u32#4`) is no `[]mut u32`, and a `[]mut []mut u8` no `[]mut []u8`. Otherwise a pointer's target type does not change, but for the outer `mut`: `*[8]u8` is no `*[4]u8`, `*[4]u8` no `*u8`, and `*u8` no `*u16`. Function types convert only to the same function type.
+
+<!-- spec:begin compile -->
+
+```ents
+func ranged(s: []mut u32#4) -> []mut u32 => s
+func rows(s: []mut []mut u8) -> []mut []u8 => s
+func cells(p: *mut [4]u32#4) -> [*]mut u32 => p
+func read(s: []mut u32#4) -> []u32 => s           // OK: a const slice
+```
+
+```errors
+cannot assign []mut u32#4 to []mut u32
+cannot assign []mut []mut u8 to []mut []u8
+cannot assign *mut [4]u32#4 to [*]mut u32
+```
+
+<!-- spec:end -->
 
 Each row is one conversion, applied once: the rows do not chain. A `*[1]u32` is no `*u32` (that would be `*[1]u32` → `[*]u32` → `*u32`; write `&p[0]`), and a `*[4]u32` is no `?*u32`. Two steps go with any one row: dropping the outer `mut`, and ending in an optional. So a `*mut [4]u8` is a `[*]u8`, a `[]u8` and a `?[]u8`, a `[*]mut u8` is a `*u8` and a `?*u8`, and a `*mut u32` is a `?*u32`. An optional converts to the optional of what its plain type converts to, and none stays none: `?[]mut u8` → `?[]u8`, `?*mut T` → `?*T`, and `?*[4]u32` → `?[]u32` or `?[*]u32`.
 
@@ -3219,39 +3280,77 @@ test "a constant is computed in the type it is used as" {
 
 <!-- spec:end -->
 
-Each step of a constant expression is then computed in that type, and wraps as it would for values. What the compiler proves from a constant (an index in bounds, a range) it proves from that value: as a `u32`, `(0 - 1) / 4` is 1073741823, not 0, and `~0 >> 28` is 15.
+Each step of a constant expression is then computed in that type. What the compiler proves from a constant (an index in bounds, a range, the count of a loop) it proves from that value: as a `u32`, `~0 >> 28` is 15, and `for k in n / 4` with `def n = 8` counts to 2, so `k` is a `u32#2`.
 
-In a constant expression of integers alone, one number has to be a value of the type: the one furthest from zero among its untyped literals and `def`s, the exact value of each step, and its own exact value. A literal with `:T` is a value of `T`, not one of these: `200:u8 + 100` is a `u8` addition in which only `100` has to fit, and it wraps to 44 as `x + 100` would. (So the type an expression defaults to holds its operands too: `5000000000 - 4999999999` is an `i64` subtraction.) Between two numbers as far from zero, a step's value counts before its operands, and the left operand before the right; the message prints the number. Where a `u8` is wanted, `255 + 1` is checked as 256 and `300 - 100` as 300, and both are errors. Where a `u32` is wanted, `0 - 1` and `0 - 1 + 1` are both checked as -1 and are errors, while `(0 - 1) / 4` is checked as 4 and is accepted. A `def` counts as the number its own expression is checked as:
+In a constant expression of integers alone, every step is computed exactly, on integers of unbounded size, and has to be a value of the type the expression meets: its own value, and each number computed on the way to it, its untyped literals and `def`s among them. So no step wraps: whatever the type, the constant is the number the expression says. A literal with `:T` is a value of `T`, not one of these: `200:u8 + 100` is a `u8` addition in which only `100` has to fit, and it wraps to 44 as `x + 100` would. Where a `u32` is wanted, `2 - 3`, `0 - 1`, `(0 - 1) + 1` and `(0 - 1) / 4` are all errors, since -1 is no `u32`, while `3 - 2` is 1. Where a `u8` is wanted, `100 - 200` and `300 - 100` are errors. The message prints the value, and where only a step is outside the type, that step too (`cannot assign int(0) to u32: one of its steps is int(-1)`). A computed operand of `-` or `~` is a step too: as an `i8`, `-(100 + 28)` is refused for its step 128, while `-128` and `-(128)` are a negated literal, which is -128. A `def` is its expression written in its place, and its steps count as well:
 
 <!-- spec:begin compile -->
 
 ```ents
 def page = 64 * 1024
 
-func a() -> u8 => 300 - 100      // ERROR: 300 is no u8
-func b() -> u32 => 0 - 1         // ERROR: -1 is no u32
-func c() -> u16 => page / 2      // ERROR: page is checked as 65536
+func a() -> u32 => 2 - 3                // ERROR: -1 is no u32
+func b() -> u32 => (0 - 1) + 1          // ERROR: a step is -1
+func c() -> u8 => 300 - 100             // ERROR: a step is 300
+func d() -> u16 => page / 2             // ERROR: a step is 65536
+func e() -> u32 => 5000000000 - 4999999999
 ```
 
 ```errors
-cannot assign int(300) to u8
 cannot assign int(-1) to u32
-cannot assign int(65536) to u16
+cannot assign int(0) to u32: one of its steps is int(-1)
+cannot assign int(200) to u8: one of its steps is int(300)
+cannot assign int(32768) to u16: one of its steps is int(65536)
+cannot assign int(1) to u32: one of its steps is int(5000000000)
 ```
 
 ```ents
-func d() -> u32 => (0 - 1) / 4   // checked as 4, computed as a u32
+def n = 8
+data two = [7:u32, 9]
 
-test "a step wraps in its type" {
-  assert d() == 1073741823
+func one() -> u32 => 3 - 2
+func quarter() -> u32 {
+  let t: u32 = 0
+  for k in n / 4 { t += two[k] }        // k is a u32#2: two[k] needs no check
+  return t
+}
+func passes() -> u32 {
+  let t: u32 = 0
+  for i in 2 - 3 { t += 1 }             // the count -1: no pass
+  return t
+}
+
+test "a constant is its exact value" {
+  assert one() == 1
+  assert quarter() == 16
+  assert passes() == 0
 }
 ```
 
 <!-- spec:end -->
 
-This makes whether a constant expression fits depend on how large its operands are, not only on its value. Where a `u32` is wanted, `2 - 3` is checked as 3 and accepted, and is 4294967295, while `0 - 1` is refused. Where a `u8` is wanted, `100 - 200` is accepted and is 156. Whether the number checked should be the expression's value alone is not decided, and [Optional Types](#optional-types) and [Counting](#counting) list effects of this rule among known bugs: write a constant expression whose operands and value all fit the type it meets.
+With nothing to type it, a constant expression takes the default that holds its value and every step: `5000000000 - 4999999999` is an `i64` subtraction. An `if` or a `match` of constants has the steps of each branch, and an operator with one as an operand is computed for each value it can have, each of which has to fit as a step does:
 
-A step's exact value is computed on integers of unbounded size: `(0 - 1) >> 1` is -1 (a right shift of a negative number keeps its sign), `(0 - 1) << 4` is -16 and `3 << 31` is 6442450944, so all three are errors where a `u32` is wanted. A `~` makes a bit pattern ([4.2](#42-bitwise-operators)), and so does a bitwise operator or a shift with a bit-pattern operand (`~0 << 12`, `~3 | 1`, `~(~0 << 4)`). Where the number checked is a bit pattern, it fits an unsigned type when the number it is the complement of does, and is not refused for being negative: as a `u32`, `~0 << 12` is 0xFFFFF000, while `~0 << 40` is `cannot assign int(-1099511627776) to u32`. Arithmetic on a bit pattern gives a plain number again: as a `u32`, `~0 - 1` and `~0 * 2` are checked as -2 and are errors (write `~1` for 0xFFFFFFFE), while `~0 + 1` is accepted, the number furthest from zero in it being the bit pattern `~0`.
+<!-- spec:begin compile -->
+
+```ents
+func f(c: bool) -> i32 {
+  let v = if c { 1 } else { (2147483647 + 1) / 2 }    // an i64: a step is 2147483648
+  return v
+}
+func g(c: bool) -> i32 => 2147483647 + (if c { 0 } else { 1 })
+func h() -> i32 => -(-2147483648 / -1)                // the quotient is a step
+```
+
+```errors
+cannot assign i64 to i32
+cannot assign int(2147483648) to i32
+cannot assign int(-2147483648) to i32: one of its steps is int(2147483648)
+```
+
+<!-- spec:end -->
+
+A step's exact value is computed as on integers of unbounded size: `(0 - 1) >> 1` is -1 (a right shift of a negative number keeps its sign), `(0 - 1) << 4` is -16 and `3 << 31` is 6442450944, so all three are errors where a `u32` is wanted. A shift's constant count has to be below the width of the type it is used as ([4.2](#42-bitwise-operators)): as a `u32`, `16 >> 32` is refused, not 0 nor the 16 a wasm shift by 32 would give. A `~` makes a bit pattern ([4.2](#42-bitwise-operators)), and so does a bitwise operator or a shift with a bit-pattern operand (`~0 << 12`, `~3 | 1`, `~(~0 << 4)`). Where the number checked is a bit pattern, it fits an unsigned type when the number it is the complement of does, and is not refused for being negative: as a `u32`, `~0 << 12` is 0xFFFFF000, while `~0 << 40` is `cannot assign int(-1099511627776) to u32`. Arithmetic on a bit pattern gives a plain number again: as a `u32`, `~0 - 1` and `~0 * 2` are checked as -2 and are errors (write `~1` for 0xFFFFFFFE), while `~0 + 1` is 0, and accepted, its step `~0` being a bit pattern.
 
 <!-- spec:begin compile -->
 
@@ -3312,7 +3411,27 @@ test "constant branches take the default that holds them all" {
 
 <!-- spec:end -->
 
-An integer constant with no type that fits no `i64` has no default: `let d = 99999999999999999999` is `cannot assign int(99999999999999999999) to i64`, and the fix is a type, `let x: u128 = 18446744073709551616`. One from 2^63 to 2^64 − 1 should be refused the same way, but is taken as an `i64` and becomes negative with no error (a known bug): give it its type, `18446744073709551615:u64`. Nor have branches of which one is negative and another past an `i64`: `if c { -1 } else { 18446744073709551615 }` needs a type that holds both.
+An integer constant with no type that fits no `i64` has no default: `let d = 99999999999999999999` is `cannot assign int(99999999999999999999) to i64`, and so are one from 2^63 to 2^64 − 1 and a constant expression with such a value or step (`let e = 1 << 64`). The fix is a type: `let x: u128 = 18446744073709551616`, `18446744073709551615:u64`. Nor have branches of which one is negative and another past an `i64`: `if c { -1 } else { 18446744073709551615 }` needs a type that holds both.
+
+<!-- spec:begin compile -->
+
+```ents
+global g = 10000000000 * 10000000000
+
+func f() -> i64 {
+  let a = 9223372036854775808
+  let b = 1 << 64
+  return 0
+}
+```
+
+```errors
+cannot assign int(100000000000000000000) to i64
+cannot assign int(9223372036854775808) to i64
+cannot assign int(18446744073709551616) to i64
+```
+
+<!-- spec:end -->
 
 Once a value has a type, it converts only as values do. A `let` without a type gives its constant the default, and from then on it is a value of that type:
 
@@ -3982,14 +4101,14 @@ cannot cast int(0) to Canvas: a Canvas is never null
 '!=' cannot be applied to Canvas and Canvas: Canvas is a host reference, which is not compared
 elements have different types: int(0) and Canvas
 cannot assign int(0) to ?Canvas: none of a ?Canvas is written 0, the literal, and nothing computed is one
-'==' cannot be applied to ?Canvas and int(1): none of a ?Canvas is written 0, the literal
+'==' cannot be applied to ?Canvas and int(0): none of a ?Canvas is written 0, the literal
 cannot cast int(0) to ?Canvas: none of a ?Canvas is written 0, the literal
 cannot cast Canvas to Context: they are two host types, and neither is the other
 cannot cast ?Canvas to Canvas: it may be none — resolve it with 'if let' or '??' first
 cannot assign int(0) to Element: an Element is never null (a host reference that may be null is a ?Element)
 cannot assign int(0) to ?Canvas: none of a ?Canvas is written 0, the literal, and nothing computed is one
 '==' cannot be applied to ?Canvas and int(0): none of a ?Canvas is written 0, the literal, and nothing computed is one
-'==' cannot be applied to ?Canvas and int(1): none of a ?Canvas is written 0, the literal, and nothing computed is one
+'==' cannot be applied to ?Canvas and int(0): none of a ?Canvas is written 0, the literal, and nothing computed is one
 ```
 
 A reference is asked nothing but, for an optional one, whether it is none; and an array of them held in registers is reached by a constant index alone:
@@ -6510,22 +6629,48 @@ mismatched operands for '+': i32 and u32 (cast one side explicitly)
 
 `~` of a constant is a bit pattern in the type it's used as, so it fits an unsigned type that holds its operand: `~7` is `0xfffffff8` as a `u32`. As a signed type it is the number with those bits: `~0` is -1 as an `i8`, `~7` is -8 as an `i32`, and `let m = ~0` is the `i32` -1. A negative constant doesn't fit an unsigned type: `x & -8` needs a signed `x` (`cannot assign int(-8) to u32`).
 
-The count of a shift or rotate can be any integer type: it doesn't have to match the value, and only its low bits are used: the count modulo the width the value is shifted in, which is 32 bits for a value of 32 bits or fewer and the value's own width otherwise. So `x << 32` on a `u32` is `x`, and on a `u8` too, while `x << 8` on a `u8` is 0. Which type a shift is done in, and the type of its result:
+The count of a shift or rotate can be any integer type: it doesn't have to match the value, and only its low bits are used: the count modulo the width the value is shifted in, which is 32 bits for a value of 32 bits or fewer and the value's own width otherwise. So with a count `n: u32` of 32, `x << n` on a `u32` is `x`, and on a `u8` too, while with an `n` of 8 it is 0 on a `u8`. A constant count is different: it has to be below the width of the type shifted, as below. Which type a shift is done in, and the type of its result:
 
 | Value | Count | The shift is done in | Result |
 |-------|-------|----------------------|--------|
-| any integer | a constant | the value's type; the count has to be a value of it | the value's type |
+| any integer | a constant | the value's type; the count has to be a value of it, below its width | the value's type |
 | `u8`, `i8`, `u16`, `i16` | typed, no wider than the value | 32 bits, by the count modulo 32, then cut to the value's width | the value's type |
 | 32 bits or wider | typed, no wider than the value | the value's width, by the count modulo it | the value's type |
 | any integer | typed, wider than the value | the count's width with the value's signedness, the value widened first | that type |
 | a constant | typed | the count's type, without its range | the count's type |
-| a constant | a constant | exactly | the type the shift is used as |
+| a constant | a constant | exactly, by a count below the width of the type it is used as | the type the shift is used as |
 
 So on a `u8`, `x << n` with `n: u32` is a `u32` (returned as a `u8` it is `cannot assign u32 to u8`), and `1 << n` with `n: u8` is a `u8`, also in `let w: u32 = 1 << n`. `x <<= n` always keeps `x`'s type ([4.5](#45-assignment-and-compound-assignment)). The paragraphs below give the details.
 
 The result has the value's type, unless the count's type is wider. Then the shift is done in the integer type of the count's width and the value's signedness, the value widening to it first (sign-extended if it is signed), and that type is the result's. So with a `u8` value, a `u32` or an `i32` count gives a `u32`, and a `u64` or an `i64` count a `u64`; with an `i8` value, a `u32` count gives an `i32` (`i32.shr_s`), and a `u64` count an `i64`.
 
-A constant count takes the value's type and has to be a value of it: `x << 8` on a `u8` is a shift by the `u8` 8, and `x << 256` is `cannot assign int(256) to u8`. A negative count is taken by its low bits like any other, so `x << -3` on an `i32` is `x << 29`, and so is a negative count of a constant: `1 << -3` is 536870912 as an `i32`, its type where nothing gives one, and 2^61 as an `i64`. Otherwise two constants shift exactly, as other operators on constants do: `1 << 40` is 1099511627776, an `i64` where nothing gives it a type, and `1 << 33` is no `u32`. A shift whose exact value no `i64` holds, `1 << 64` with nothing to type it, should be refused as `18446744073709551616` is; the compiler takes it as an `i64` and gives 1 (a known bug).
+A constant count takes the value's type and has to be a value of it, below the width of that type, for every shift and rotation, `x <<= 40` too: on a `u32`, `x >> 31` is a shift by the `u32` 31, while `x >> 32` is `shift count 32 is not below the width of u32, 32 bits`, and on a `u8`, `x << 8` is refused as well (`x << 256` is `cannot assign int(256) to u8`). A count of a run-time value is taken modulo the width, as above; a constant one is never. A negative count is taken by its low bits like any other, so `x << -3` on an `i32` is `x << 29`, and so is a negative count of a constant: `1 << -3` is 536870912 as an `i32`, its type where nothing gives one, and 2^61 as an `i64`. Otherwise two constants shift exactly, as other operators on constants do ([Comptime Literal Promotion](#comptime-literal-promotion)), by a count below the width of the type the shift is used as: `1 << 40` is 1099511627776, an `i64` where nothing gives it a type, `1 << 33` is no `u32`, and `60 >> 34` is refused as a `u32` and is 0 as a `u64`. A shift whose exact value no `i64` holds, `1 << 64` with nothing to type it, has no default and is refused as `18446744073709551616` is.
+
+<!-- spec:begin compile -->
+
+```ents
+func top(x: u32) -> u32 => x >> 31             // OK: 31 is below 32
+func wide() -> u64 => 60 >> 34                 // OK: 0, below 64
+func past(x: u32) -> u32 => x >> 32
+func byte(x: u8) -> u8 => x << 8
+func spin(x: u32) -> u32 => x <<< 32
+func both() -> u32 => 60 >> 34
+func stored(x: u32) -> u32 {
+  let y = x
+  y <<= 33
+  return y
+}
+```
+
+```errors
+shift count 32 is not below the width of u32, 32 bits
+shift count 8 is not below the width of u8, 8 bits
+shift count 32 is not below the width of u32, 32 bits
+shift count 34 is not below the width of u32, 32 bits
+shift count 33 is not below the width of u32, 32 bits
+```
+
+<!-- spec:end -->
 
 A constant value shifted by a count that has a type takes the count's type, without its range, whatever the shift is used as: an exception to the rule that a constant takes the type it is used as ([Comptime Literal Promotion](#comptime-literal-promotion)). `1 << n` with a `u8` count is a `u8` shift also in `let x: u32 = 1 << n`, and with a `u32` count it is a 32-bit shift also beside a `u64`: `x | 1 << i`, with `x` a `u64` and `i` a `u32`, sets bit `i % 32`, not bit `i`. Give the value the result's type: `1:u32 << n`, `x | 1:u64 << i`.
 
@@ -8113,7 +8258,7 @@ A `for` binds one variable, `for x in xs`, or two, `for i, x in xs`: the index f
 
 #### Counting
 
-`for i in n` runs its body `n` times, with `i` counting from 0 up to `n - 1`. The count is an integer of at most 32 bits (`a loop count must be an integer of at most 32 bits, not i64`, or `... not f64` for a float), evaluated once, before the loop: changing what it was computed from inside the loop doesn't change how often it runs. `i` is a `u32` that starts at 0. Before the first pass the loop tests whether the count is above 0, signed for a signed count (a constant count needs no test: [11.3](#113-control-flow-instructions)), so a negative count runs the loop zero times, and a count that isn't negative is the same number as a `u32`. After each pass, one a `continue` ends too, `i` is stepped by 1, wrapping at 2^32, and the next pass runs while the stepped `i` is below the count, the two compared as `u32`s for either kind of count ([11.3](#113-control-flow-instructions)). So whatever the count's type, a pass that sets `i` to a value from the count minus 1 up to `0xFFFFFFFE` is the last one; one that sets it to a smaller value, or to `0xFFFFFFFF`, which the step wraps to 0, is followed by a pass with the stepped `i` ([Loop Variables](#loop-variables)). With `n: i32` of 5, an `i = 0x80000000` in the body ends the loop, as it does with `n: u32`, and an `i = 0xFFFFFFFF` in the first pass is followed by five more, with `i` from 0 to 4. With a constant count `N`, `i` is a `u32#N` ([Ranged Integers](#ranged-integers)), which proves an index into a `*[N]T` with no run-time check. A count that is a variable gives `i` no range, a ranged one too: with `n: u32#4`, `for i in n` makes `i` a plain `u32`. To index with it, count to the constant and stop at the variable, `for i in 4 { break when i >= n ... }`, where `i` is a `u32#4`. A constant count that isn't negative is a `u32` too: `for i in 3000000000` counts to it as a `u32` (not as the `i64` the constant is on its own), and a count no `u32` holds, such as `5000000000`, is an error (`cannot assign int(5000000000) to u32`). A negative constant count is an `i32` count, as a negative `i32` variable is: `for i in -3` runs no pass, and its `i` is a plain `u32`. A count computed from constants with operators should be its value; the compiler takes the number furthest from zero among its operands instead (the number [Comptime Literal Promotion](#comptime-literal-promotion) checks; for a count, a known bug). So `for k in n / 4` with `def n = 8` gives `k` the range `u32#8`, and `two[k]` on a `*[2]u32` is refused. A negative count whose largest operand is positive, such as `2 - 3`, runs as the `u32` 4294967295 with `i` taken as a `u32#3`, so an index that range claims to prove is read past the array with no check. Write a constant count as a literal, a `.len`, or a `def` whose value is a literal (`def half = 4`).
+`for i in n` runs its body `n` times, with `i` counting from 0 up to `n - 1`. The count is an integer of at most 32 bits (`a loop count must be an integer of at most 32 bits, not i64`, or `... not f64` for a float), evaluated once, before the loop: changing what it was computed from inside the loop doesn't change how often it runs. `i` is a `u32` that starts at 0. Before the first pass the loop tests whether the count is above 0, signed for a signed count (a constant count needs no test: [11.3](#113-control-flow-instructions)), so a negative count runs the loop zero times, and a count that isn't negative is the same number as a `u32`. After each pass, one a `continue` ends too, `i` is stepped by 1, wrapping at 2^32, and the next pass runs while the stepped `i` is below the count, the two compared as `u32`s for either kind of count ([11.3](#113-control-flow-instructions)). So whatever the count's type, a pass that sets `i` to a value from the count minus 1 up to `0xFFFFFFFE` is the last one; one that sets it to a smaller value, or to `0xFFFFFFFF`, which the step wraps to 0, is followed by a pass with the stepped `i` ([Loop Variables](#loop-variables)). With `n: i32` of 5, an `i = 0x80000000` in the body ends the loop, as it does with `n: u32`, and an `i = 0xFFFFFFFF` in the first pass is followed by five more, with `i` from 0 to 4. With a constant count `N`, `i` is a `u32#N` ([Ranged Integers](#ranged-integers)), which proves an index into a `*[N]T` with no run-time check. A count that is a variable gives `i` no range, a ranged one too: with `n: u32#4`, `for i in n` makes `i` a plain `u32`. To index with it, count to the constant and stop at the variable, `for i in 4 { break when i >= n ... }`, where `i` is a `u32#4`. A constant count that isn't negative is a `u32` too: `for i in 3000000000` counts to it as a `u32` (not as the `i64` the constant is on its own), and a count no `u32` holds, such as `5000000000`, is an error (`cannot assign int(5000000000) to u32`). A negative constant count is an `i32` count, as a negative `i32` variable is: `for i in -3` runs no pass, and its `i` is a plain `u32`. A count computed from constants with operators is its value ([Comptime Literal Promotion](#comptime-literal-promotion)): `for k in n / 4` with `def n = 8` gives `k` the range `u32#2`, and `for i in 2 - 3` is the count -1 and runs no pass.
 
 There is no range form: `for i in 2..10` is a syntax error. Count from 0 and add the start, or loop over the elements of a range of an array or slice ([4.8](#48-slicerange-syntax)). A count loop has one variable; with two, `for i, j in n`, the first is never set (a known bug).
 

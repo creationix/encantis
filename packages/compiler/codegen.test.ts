@@ -3387,7 +3387,7 @@ describe('module codegen', () => {
       global third: f32 = 1 / 3
       global byte: i32 = 200:u8 + 100:u8
       global word: u64 = 0xFFFFFFFF:u32 + 1
-      global count: u32 = 1:u32 << 40
+      global count: u32 = 1:u32 << 8
       global zero: f64 = 0.0 * -1.0
     `)
     expect(wat).toContain('(global $real (mut f64) (f64.const 3.5))')
