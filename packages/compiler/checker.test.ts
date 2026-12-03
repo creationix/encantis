@@ -4614,6 +4614,7 @@ describe('the export names of tests', () => {
   const both = (first: string, second: string, name: string) =>
     `tests "${first}" and "${second}" are both exported as 'test:${name}' in the test build: give each test a name of its own`
 
+  const NAMELESS = 'a test needs a name: test "what it checks" { ... }'
   test('two tests of one export name are an error at the second', () => {
     expect(errs('test "same" { assert true }\ntest "same" { assert true }')).toEqual([both('same', 'same', 'same')])
     // Each character that is not a letter, a digit or _ is _ in the name.
@@ -4626,8 +4627,8 @@ describe('the export names of tests', () => {
     // A group and its tests are joined by __.
     expect(errs('test "a" {\n  test "b" { assert true }\n}\ntest "a__b" { assert true }')).toEqual([both('a > b', 'a__b', 'a__b')])
     expect(errs('test "g" {\n  test "x" { assert true }\n  test "x" { assert true }\n}')).toEqual([both('g > x', 'g > x', 'g__x')])
-    // A test without a name passes its group's name on to its tests.
-    expect(errs('test "g" {\n  test {\n    test "x" { assert true }\n  }\n  test "x" { assert true }\n}')).toEqual([both('g > x', 'g > x', 'g__x')])
+    // A test without a name is refused (#220), and passes its group's name on to its tests.
+    expect(errs('test "g" {\n  test {\n    test "x" { assert true }\n  }\n  test "x" { assert true }\n}')).toEqual([both('g > x', 'g > x', 'g__x'), NAMELESS])
     // A test that is empty is a test all the same.
     expect(errs('test "todo" {}\ntest "todo" {}')).toEqual([both('todo', 'todo', 'todo')])
   })
@@ -4636,8 +4637,8 @@ describe('the export names of tests', () => {
     const empty = "a test's name is empty: give it one"
     expect(errs('test "" { assert false }\ntest "g" {\n  test "" { assert false }\n}')).toEqual([empty, empty])
     expect(errs('test "a" { assert true }\ntest "a" { assert true }\ntest "" {\n  test "x" { assert true }\n}')).toEqual([both('a', 'a', 'a'), empty])
-    // A test without a name is no test whose name is empty.
-    expect(errs('test {\n  test "x" { assert true }\n}')).toEqual([])
+    // A test without a name is no test whose name is empty: it is refused as nameless (#220).
+    expect(errs('test {\n  test "x" { assert true }\n}')).toEqual([NAMELESS])
   })
 
   test('a group is no export: its name may be that of a test', () => {
@@ -5008,5 +5009,30 @@ describe('a refused value says nothing more where it is used', () => {
       "'+' cannot be applied to bool: cast it to an integer first",
       "argument 1 of 'id' must be a compile-time constant: n is a comptime value parameter",
     ])
+  })
+})
+
+describe('a memcpy length of a ranged type (#237)', () => {
+  const warnings = (source: string) => checkModule(source).warnings.map((w) => w.message)
+  test('one whose largest value fits is verified, with no warning', () => {
+    const pad = 'data pad = mut [0:u8; 64]\n'
+    expect(warnings(`${pad}export func f(src: []u8) -> u8 {\n  memcpy(pad, src.ptr, src.len % 64)\n  return pad[0]\n}`)).toEqual([])
+    expect(warnings(`${pad}export func f(src: []u8) -> u8 {\n  memcpy(pad, src.ptr, src.len % 66)\n  return pad[0]\n}`))
+      .toEqual(['memcpy length is not a compile-time constant — cannot verify bounds (buffer is 64 bytes)'])
+  })
+})
+
+describe('a pattern an earlier one already matches warns (#213)', () => {
+  const warnings = (source: string) => checkModule(source).warnings.map((w) => w.message).filter((m) => m.startsWith('this pattern'))
+  test('a value again, an arm after _, and a variant again, by name or by a pattern that only binds', () => {
+    expect(warnings("func f(c: u8) -> u32 => match c {\n  'a', 'e' => 1\n  'o', 'a' => 2\n  _ => 0\n  'y' => 4\n}")).toEqual([
+      'this pattern never matches: an earlier pattern matches 97 already',
+      'this pattern never matches: an earlier _ matches every value',
+    ])
+    const opt = 'enum Opt { None, Some(v: u32) }\n'
+    expect(warnings(`${opt}func f(o: Opt) -> u32 => match o {\n  Some(x) => x\n  Some(y) => y + 1\n  None => 0\n}`))
+      .toEqual(['this pattern never matches: an earlier pattern matches Some already'])
+    expect(warnings(`${opt}func f(o: Opt) -> u32 => match o {\n  Some(_) => 1\n  None => 0\n  None => 2\n}`))
+      .toEqual(['this pattern never matches: an earlier pattern matches None already'])
   })
 })

@@ -71,17 +71,17 @@ When generating code or explaining semantics:
 ## Documentation
 
 ### Sources of Truth
-1. **Grammar**: `packages/compiler/src/grammar/encantis.ohm` (Ohm grammar - actual source of truth)
+1. **Grammar**: `packages/compiler/encantis-grammar.ohm` (the Ohm grammar the parser runs: the source of truth for syntax)
 2. **Semantics**: `docs/encantis.md` (language reference)
-3. **Grammar Docs**: `docs/grammar.md` (EBNF documentation - outdated, reference only)
-4. **Implementation**: Parser uses encantis.ohm directly
+3. **Grammar Docs**: `docs/grammar.md` (mirrors the .ohm rule for rule, with examples; keep it in step)
+4. **Implementation**: Parser uses encantis-grammar.ohm directly
 
 ### When Adding Features
-1. Update `packages/compiler/src/grammar/encantis.ohm` with Ohm grammar rule
-2. Update semantic actions (`packages/compiler/src/grammar/actions.ts`)
-3. Update AST types (`packages/compiler/src/ast.ts`)
-4. Update codegen (`packages/compiler/src/codegen.ts`)
-5. (Optional) Update `docs/grammar.md` if maintaining EBNF documentation
+1. Update `packages/compiler/encantis-grammar.ohm` with Ohm grammar rule
+2. Update semantic actions (`packages/compiler/encantis-actions.ts`)
+3. Update AST types (`packages/compiler/ast.ts`)
+4. Update codegen (`packages/compiler/codegen.ts`)
+5. Update `docs/grammar.md`, which mirrors the .ohm, and `docs/encantis.md`
 
 ## Common Issues to Avoid
 
@@ -93,9 +93,9 @@ When generating code or explaining semantics:
 
 ✅ **Do** use workspace imports (`@encantis/compiler`)
 ✅ **Do** use bun commands (`bun run`, `bun test`)
-✅ **Do** follow `encantis.ohm` grammar exactly when parsing
+✅ **Do** follow `encantis-grammar.ohm` exactly when parsing
 ✅ **Do** flatten structs to multiple values in WAT output
-✅ **Do** read `packages/compiler/src/grammar/encantis.ohm` for syntax and `docs/encantis.md` for semantics
+✅ **Do** read `packages/compiler/encantis-grammar.ohm` for syntax and `docs/encantis.md` for semantics
 
 ## Testing
 
@@ -112,7 +112,7 @@ When generating code or explaining semantics:
 ## When In Doubt
 
 1. Check `.github/skills/encantis-compiler/SKILL.md` for detailed context
-2. Reference `packages/compiler/src/grammar/encantis.ohm` for syntax questions
+2. Reference `packages/compiler/encantis-grammar.ohm` for syntax questions
 3. Reference `docs/encantis.md` for semantic questions
 4. Look at existing examples in `examples/` directory
-5. Note: `docs/grammar.md` is outdated EBNF documentation, use encantis.ohm instead
+5. `docs/grammar.md` mirrors the .ohm rule for rule, with examples

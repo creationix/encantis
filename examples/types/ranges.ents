@@ -5,10 +5,8 @@
 data text = "hello, world"
 data nums = mut [1:u32, 2, 3, 4, 5]
 
-func sum(s: []u32) -> u32 {
-  let t: u32 = 0
+func sum(s: []u32) -> (t: u32) {
   for x in s { t += x }
-  return t
 }
 // Whether a and b hold the same bytes.
 func eq(a: []u8, b: []u8) -> bool {
@@ -59,11 +57,9 @@ export func rest_len(s: []u8, i: u32) -> u32 => (s[i..] ?? "").len
 // The number of bytes of s before its first zero, plus the length of
 // s[1..]: an index of a parameter in a loop's condition, and a range of one
 // in a loop's header.
-export func count(s: []u8) -> u32 {
-  let n: u32 = 0
+export func count(s: []u8) -> (n: u32) {
   while (s[n] ?? 0) != 0 { n += 1 }
   for c in s[1..] ?? "" { n += 1 }
-  return n
 }
 test "the length of a range or of a ??, and ranges in loops" {
   assert tail_len() == 5

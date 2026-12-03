@@ -1092,7 +1092,7 @@ export memory 1
     const same = async (a: string, b: string) => expect(Buffer.from(await binary(a)).equals(Buffer.from(await binary(b)))).toBe(true)
     await same(
       'enum Dir { North, East, South, West }\nexport func turn(d: Dir) -> Dir => match d {\n  North => East\n  East => South\n  South => West\n  West => North\n}\n',
-      'export func turn(d: u32) -> u32 => match d {\n  0 => 1\n  1 => 2\n  2 => 3\n  3 => 0\n}\n',
+      'export func turn(d: u32#4) -> u32 => match d {\n  0 => 1\n  1 => 2\n  2 => 3\n  3 => 0\n}\n',
     )
     await same(
       `${JSON_ENUM}export func classify(j: Json) -> u32 => match j {\n  Null => 0\n  Number(_) => 1\n  _ => 2\n}\n`,

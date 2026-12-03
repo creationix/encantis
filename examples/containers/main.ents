@@ -82,10 +82,15 @@ export func busiest(n: u32) -> u32 {
 // The first cell of the walk of n steps from step 7, in reading order, as
 // y * columns + x; columns * rows, past the board, for an empty walk. The walk
 // and the copy that sort makes of it share lib/stack's 256 KiB, which holds a
-// walk of 16382 steps; a longer walk traps for want of space, runs no defer
-// and leaves the space taken, so that every later call traps too.
+// walk of 16382 steps (a count that follows from lib/stack's size and
+// lib/vec's doubling). A longer walk would trap for want of space with the
+// space taken, since a trap runs no defer, and every later call would trap
+// too: so it traps before it takes any.
+def longest_reading_walk = 16382
+
 export func first_in_reading_order(n: u32) -> u32 {
   return columns * rows when n == 0
+  assert n <= longest_reading_walk
   let scope = mark()
   defer reset(scope)
   let path = vec(Cell, 4)

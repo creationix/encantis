@@ -1,7 +1,10 @@
 // SHA-512 (FIPS 180-4): the 64-byte (512-bit) hash of a message.
 // sha512_with_iv takes the initial hash value, so the variants that differ
 // from SHA-512 only in it and in a shorter output (SHA-384, SHA-512/224,
-// SHA-512/256) use it too: sha512_256.ents beside this file.
+// SHA-512/256) use it too: sha512-256.ents beside this file.
+//
+// A library: it declares no memory, so that a program that imports it
+// (ed25519.ents, sha512-256.ents) declares its own.
 
 def block_size = 128
 

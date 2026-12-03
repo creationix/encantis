@@ -864,10 +864,11 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     return constantFits(t, s) && !stepOutside(t, s) ? lossless(false) : INCOMPATIBLE
   }
 
-  // Comptime int can coerce to pointer types (raw address). A slice is two
-  // values, a pointer and a length: an address alone isn't one.
+  // Comptime int can coerce to pointer types (raw address), from 0 to
+  // 0xFFFFFFFF (#197). A slice is two values, a pointer and a length: an
+  // address alone isn't one.
   if (s.kind === 'comptime_int' && t.kind === 'pointer') {
-    return lossless(false)
+    return s.value >= 0n && s.value <= 0xFFFFFFFFn ? lossless(false) : INCOMPATIBLE
   }
 
   // Comptime float can coerce to f32 or f64
@@ -1083,6 +1084,18 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
       if (innerResult.compatible && innerResult.lossiness === 'lossless') {
         return lossless(true)
       }
+    }
+  }
+
+  // Under a const pointer, what it points to converts as a const slice's
+  // elements do (#201): **mut u8 -> **u8, *u32#4 -> *u32. Nothing can be
+  // written through it, so this is sound; under *mut it is not.
+  if (t.kind === 'pointer' && s.kind === 'pointer' && !t.mutable && !(s.optional && !t.optional)) {
+    const tp = unwrap(t.pointee)
+    const sp = unwrap(s.pointee)
+    if ((tp.kind === 'pointer' && sp.kind === 'pointer') || (tp.kind === 'primitive' && sp.kind === 'primitive')) {
+      const inner = typeAssignResult(t.pointee, s.pointee)
+      if (inner.compatible && inner.lossiness === 'lossless' && inner.reinterpret) return lossless(true)
     }
   }
 

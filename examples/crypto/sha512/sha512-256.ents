@@ -1,5 +1,10 @@
 // SHA-512/256 (FIPS 180-4 6.7): SHA-512 from another initial hash value,
 // cut to its first 32 bytes.
+//
+// A module for a host: it exports its memory, where the host puts the input
+// and the output and passes their addresses.
+
+export memory
 
 import "./sha512" (
   "sha512_with_iv" func sha512_with_iv(hash_iv: *[8]u64, input: []u8, output: *mut [64]u8)

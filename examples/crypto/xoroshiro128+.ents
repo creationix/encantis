@@ -7,6 +7,11 @@
 // it is not everywhere zero.
 //
 // For more info: http://prng.di.unimi.it/xoroshiro128plus.c
+//
+// A module for a host: it exports its memory, where the host keeps the
+// state and passes its address.
+
+export memory
 
 // Jump constants for 2^64 steps ahead
 def jump_0 = 0xdf900294d8f554a5:u64

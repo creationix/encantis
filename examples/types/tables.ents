@@ -18,12 +18,10 @@ data tagged: *[2]Tagged = [(1, [7, 8]), (2, [9, 10])]
 
 func sum(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
 
-func total(xs: []i32) -> i32 {
-  let t = 0
+func total(xs: []i32) -> (t: i32) {
   for x in xs {
     t += x
   }
-  return t
 }
 
 // Both indexes known to be in range: no check at run time.

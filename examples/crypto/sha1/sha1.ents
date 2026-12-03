@@ -1,5 +1,10 @@
 // SHA-1 (FIPS 180-4): the 20-byte (160-bit) hash of a message. SHA-1 no
 // longer resists collisions: use it only where a format asks for it.
+//
+// A module for a host: it exports its memory, where the host puts the input
+// and the output and passes their addresses.
+
+export memory
 
 def block_size = 64
 
