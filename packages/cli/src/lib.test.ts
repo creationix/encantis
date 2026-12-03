@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test'
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CHECKS, checksDefines, ffiExports, ffiFiles, findWasm2c, LibError, libName, sources, uncheckMemory } from './lib'
+import { CHECKS, type Checks, checksDefines, ffiExports, ffiFiles, findWasm2c, LibError, libName, sources, uncheckMemory } from './lib'
 
 const CLI = join(import.meta.dir, 'cli.ts')
 
@@ -50,6 +50,15 @@ describe('lib without wasm2c', () => {
     const run = Bun.spawnSync([process.execPath, CLI, 'lib', 'x.ents', '--checks', 'some'])
     expect(run.exitCode).toBe(1)
     expect(run.stderr.toString()).toContain(`--checks is one of ${CHECKS.join(', ')}, not some`)
+  })
+
+  test('--debug is for lib, and does not go with an optimizing flag', () => {
+    const lib = Bun.spawnSync([process.execPath, CLI, 'lib', 'x.ents', '--debug', '--release'])
+    expect(lib.exitCode).toBe(1)
+    expect(lib.stderr.toString()).toContain('--debug translates the unoptimized module')
+    const wasm = Bun.spawnSync([process.execPath, CLI, 'wasm', 'x.ents', '--debug'])
+    expect(wasm.exitCode).toBe(1)
+    expect(wasm.stderr.toString()).toContain('--debug is for lib')
   })
 
   test('a wasm2c that is not there is told before anything is compiled', () => {
@@ -190,16 +199,21 @@ const WASM2C = Bun.which('wasm2c')
 const CC = Bun.which('cc') ?? Bun.which('clang') ?? Bun.which('gcc')
 
 describe.skipIf(!WASM2C || !CC || process.platform === 'win32')('lib with wasm2c and a C compiler', () => {
-  for (const checks of CHECKS) {
-    test(`--checks ${checks}: the library compiles, runs, and ${checks === 'none' ? 'checks no access' : 'traps out of bounds'}`, async () => {
+  // Each way of checking the release build, and the unoptimized module (--debug)
+  const builds: [Checks, string[]][] = [...CHECKS.map((c): [Checks, string[]] => [c, []]), ['bounds', ['--debug']]]
+  for (const [checks, debug] of builds) {
+    test(`--checks ${checks}${debug.map((f) => ` ${f}`).join('')}: the library compiles, runs, and ${checks === 'none' ? 'checks no access' : 'traps out of bounds'}`, async () => {
       const dir = await mkdtemp(join(tmpdir(), 'encantis-lib-'))
       try {
         await writeFile(join(dir, 'demo.ents'), DEMO)
         await writeFile(join(dir, 'main.c'), MAIN)
         const out = join(dir, 'out')
-        const lib = Bun.spawnSync([process.execPath, CLI, 'lib', join(dir, 'demo.ents'), '-o', out, '--checks', checks])
+        const lib = Bun.spawnSync([process.execPath, CLI, 'lib', join(dir, 'demo.ents'), '-o', out, '--checks', checks, ...debug])
         expect(lib.stderr.toString()).toContain(`checks ${checks}`)
+        expect(lib.stderr.toString().includes('Optimized for release')).toBe(debug.length === 0)
         expect(lib.exitCode).toBe(0)
+        const readme = await readFile(join(out, 'README.md'), 'utf8')
+        expect(readme).toContain(debug.length === 0 ? 'its release wasm module' : 'its unoptimized wasm module')
 
         const header = await readFile(join(out, 'wasm-rt.h'), 'utf8')
         for (const d of checksDefines(checks)) expect(header).toContain(`#define ${d}`)
@@ -263,6 +277,17 @@ u32 w2c_demo_long0x2Dname(w2c_demo*, u64);
     expect(files?.c).not.toContain('wasm_rt_init_thread')
     expect(files?.h).toContain('only that one may')
     expect(ffiFiles('demo', HEADER)?.c).toContain('wasm_rt_init_thread();')
+  })
+
+  test('an instance that traps while starting frees each memory and table it allocated', () => {
+    const header = `typedef struct w2c_demo {\n  wasm_rt_funcref_table_t w2c_T0;\n  wasm_rt_memory_t w2c_M0;\n  u32 w2c_g0;\n} w2c_demo;\n\n${HEADER}`
+    expect(ffiExports('demo', header).held).toEqual([
+      { field: 'w2c_T0', free: 'wasm_rt_free_funcref_table' },
+      { field: 'w2c_M0', free: 'wasm_rt_free_memory' },
+    ])
+    const c = ffiFiles('demo', header)?.c
+    expect(c).toContain('  if (m->w2c_T0.data) wasm_rt_free_funcref_table(&m->w2c_T0);\n  if (m->w2c_M0.data) wasm_rt_free_memory(&m->w2c_M0);\n}')
+    expect(c).toContain('free_started(&p->m);\n    free(p);\n    return NULL;')
   })
 
   test('a module that takes imports has no FFI layer', () => {
@@ -391,6 +416,67 @@ describe.skipIf(!WASM2C || !CC || process.platform === 'win32')('the FFI layer w
         expect(run.stdout.toString().replace(', or call stack exhausted', '')).toBe(
           `sum 31 at4 5 trap 0\npeek 0 trap Out-of-bounds access in linear memory or a table\nafter at4 0 trap kept 1 counter 1\nnew at4 5 trap 0\n${threads ? 'thread sum 31\n' : ''}`,
         )
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    }, 60_000)
+  }
+
+  // A module whose instantiation traps: its data does not fit its memory.
+  // demo_ffi_new() gives NULL each time and keeps nothing it allocated: the
+  // library is compiled with malloc, calloc, realloc, free, mmap and munmap
+  // renamed to functions of the test that count them.
+  const TRAPS = 'memory 0\ndata bytes = [1:u8]\nexport func get() -> u8 => bytes[0]\n'
+  const COUNTED = ['malloc', 'calloc', 'realloc', 'free', 'mmap', 'munmap']
+  const COUNT_MAIN = `#include <stdio.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include "demo-ffi.h"
+
+static long blocks, maps;
+void* counted_malloc(size_t n) { void* p = malloc(n); if (p) blocks++; return p; }
+void* counted_calloc(size_t n, size_t s) { void* p = calloc(n, s); if (p) blocks++; return p; }
+void* counted_realloc(void* q, size_t n) { void* p = realloc(q, n); if (p && !q) blocks++; return p; }
+void counted_free(void* p) { if (p) blocks--; free(p); }
+void* counted_mmap(void* a, size_t n, int prot, int flags, int fd, off_t o) {
+  void* p = mmap(a, n, prot, flags, fd, o);
+  if (p != MAP_FAILED) maps++;
+  return p;
+}
+int counted_munmap(void* a, size_t n) { int r = munmap(a, n); if (r == 0) maps--; return r; }
+
+int main(void) {
+  demo_ffi* p = demo_ffi_new(); /* the first call sets up the runtime too */
+  long b = blocks, m = maps;
+  int made = p != NULL;
+  for (int i = 0; i < 3; i++) made += demo_ffi_new() != NULL;
+  printf("made %d, kept %ld blocks and %ld maps\\n", made, blocks - b, maps - m);
+  return 0;
+}
+`
+  for (const checks of ['bounds', 'guard'] as const) {
+    test(`--checks ${checks}: an instance that traps while starting is freed`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'encantis-lib-'))
+      try {
+        await writeFile(join(dir, 'demo.ents'), TRAPS)
+        await writeFile(join(dir, 'main.c'), COUNT_MAIN)
+        const out = join(dir, 'out')
+        const lib = Bun.spawnSync([process.execPath, CLI, 'lib', join(dir, 'demo.ents'), '-o', out, '--checks', checks])
+        expect(lib.exitCode).toBe(0)
+        const said = (lib.stderr.toString().match(/Compile (.*) with the program/) as RegExpMatchArray)[1].split(' ')
+        const objects: string[] = []
+        for (const f of said) {
+          const o = join(dir, `${f}.o`)
+          const cc = Bun.spawnSync([CC as string, '-O1', '-c', ...COUNTED.map((c) => `-D${c}=counted_${c}`), '-o', o, join(out, f)])
+          expect(cc.stderr.toString()).not.toContain('error')
+          expect(cc.exitCode).toBe(0)
+          objects.push(o)
+        }
+        const exe = join(dir, 'demo')
+        const build = Bun.spawnSync([CC as string, '-O1', '-I', out, '-o', exe, join(dir, 'main.c'), ...objects, '-lm', '-lpthread'])
+        expect(build.stderr.toString()).not.toContain('error')
+        expect(build.exitCode).toBe(0)
+        expect(Bun.spawnSync([exe]).stdout.toString()).toBe('made 0, kept 0 blocks and 0 maps\n')
       } finally {
         await rm(dir, { recursive: true, force: true })
       }

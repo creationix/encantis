@@ -94,7 +94,7 @@ The VS Code extension, in each release, shows errors as you type, the type of an
 | `encantis wasm file.ents -O` | optimized with binaryen |
 | `encantis wasm file.ents --release` | optimized harder, for size |
 | `encantis wasm file.ents --release --size` | and prints its size before and after, compressed too |
-| `encantis lib file.ents -o dir` | a C library, for native apps |
+| `encantis lib file.ents -o dir` | the release build as a C library, for native apps (`--debug`: unoptimized) |
 | `encantis run file.ents` | runs a WASI program |
 
 Encantis's output is already close to what you'd write by hand, so the optimizer mostly removes what's left: unused functions, and the locals that WebAssembly's structured control flow needs. A small program like [Lantern](../examples/browser/), a whole game, is 7 KB.
