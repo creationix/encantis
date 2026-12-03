@@ -25,6 +25,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*   # the latest Node LTS, for every tool that runs on node (npx too)
+          check-latest: true   # the newest patch, not one the runner has cached
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
@@ -33,10 +34,108 @@ jobs:
       - name: Install wabt (its wasm2c runs the lib tests)
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q wabt
+      - name: Install wabt (its wasm2c runs the lib tests)
+        if: runner.os == 'macOS'
+        run: brew install wabt
       - run: bun run lint
       - run: bun run typecheck
       - run: bun run examples:all
       - run: bun test
+
+  # `encantis lib` on the native targets an app ships to: the C library and
+  # its FFI layer (packages/cli/test/native) built by each target's own
+  # compiler, and run where the runner can run it. On Linux and macOS the
+  # host's C compiler runs it in the test job too (lib.test.ts).
+  lib-native:
+    name: C library (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows MSVC x64, os: windows-latest }
+          - { name: Android NDK, os: ubuntu-latest }
+          - { name: iOS and macOS, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      WABT: '1.0.42'
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*   # the latest Node LTS, for every tool that runs on node (npx too)
+          check-latest: true   # the newest patch, not one the runner has cached
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - name: Install wabt (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          # (Git Bash's tar reads D:\... as a remote host: give it the Unix path)
+          curl -sSfL "https://github.com/WebAssembly/wabt/releases/download/$WABT/wabt-$WABT-windows-x64.tar.gz" | tar -xz -C "$(cygpath -u "$RUNNER_TEMP")"
+          echo "WASM2C=$RUNNER_TEMP/wabt-$WABT/bin/wasm2c.exe" >> "$GITHUB_ENV"
+      - name: Install wabt (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q wabt
+      - name: Install wabt (macOS)
+        if: runner.os == 'macOS'
+        run: brew install wabt
+      - name: Write the library, checked by bounds, by guard pages and by wasm2c's choice
+        run: |
+          for c in bounds guard auto; do
+            bun packages/cli/src/cli.ts lib packages/cli/test/native/demo.ents -o "lib-$c" --checks "$c"
+          done
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Build a DLL with MSVC and call it
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # MSVC has no guard pages (wabt's wasm-rt.h refuses them without the
+          # nonconforming WASM_RT_NONCONFORMING_ALLOW_OOB_READ_ELIMINATION):
+          # bounds, and auto, which falls back to bounds there
+          foreach ($c in 'bounds', 'auto') {
+            Push-Location "lib-$c"
+            cl /nologo /O2 /LD /DDEMO_FFI_DLL demo.c wasm-rt-exceptions-impl.c wasm-rt-impl.c wasm-rt-mem-impl.c demo-ffi.c /Fedemo.dll
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            cl /nologo /O2 /I. ..\packages\cli\test\native\main.c demo.lib /Femain.exe
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            .\main.exe | Out-File -Encoding ascii got.txt
+            $want = (Get-Content ..\packages\cli\test\native\expected.txt) -join "`n"
+            $got = (Get-Content got.txt) -join "`n"
+            if ($got -ne $want) { Write-Output "--checks ${c}:"; Write-Output $got; exit 1 }
+            Write-Output "--checks ${c}: as expected"
+            Pop-Location
+          }
+      - name: Build shared libraries with the Android NDK (arm64-v8a, armeabi-v7a, x86_64)
+        if: runner.os == 'Linux'
+        run: |
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          # armeabi-v7a is 32-bit: no guard pages
+          for t in aarch64-linux-android24:bounds aarch64-linux-android24:guard armv7a-linux-androideabi24:bounds \
+                   x86_64-linux-android24:bounds x86_64-linux-android24:guard; do
+            triple="${t%%:*}"; c="${t##*:}"
+            (cd "lib-$c" && "$bin/$triple-clang" -O2 -shared -fPIC -fvisibility=hidden -o "libdemo-$triple.so" \
+              demo.c wasm-rt-*.c demo-ffi.c -lm)
+            "$bin/llvm-nm" -D --defined-only "lib-$c/libdemo-$triple.so" | grep -q ' demo_ffi_new$'
+            echo "$triple --checks $c: built"
+          done
+      - name: Build for iOS (device and simulator), and run on macOS
+        if: runner.os == 'macOS'
+        run: |
+          for c in bounds guard; do
+            cd "lib-$c"
+            xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -O2 -c demo.c wasm-rt-*.c demo-ffi.c
+            xcrun --sdk iphonesimulator clang -target arm64-apple-ios15.0-simulator -O2 -c demo.c wasm-rt-*.c demo-ffi.c
+            clang -O2 -shared -fvisibility=hidden -o libdemo.dylib demo.c wasm-rt-*.c demo-ffi.c
+            clang -O2 -I. -o main ../packages/cli/test/native/main.c libdemo.dylib
+            ./main | diff - ../packages/cli/test/native/expected.txt
+            echo "--checks $c: as expected"
+            cd ..
+          done
 
   package:
     name: Build release artifacts
@@ -45,6 +144,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*   # the latest Node LTS, for every tool that runs on node (npx too)
+          check-latest: true   # the newest patch, not one the runner has cached
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
@@ -53,7 +153,7 @@ jobs:
       - name: Build (version from package.json, plus the commit)
         id: version
         run: |
-          version="$(bun -p 'require("./package.json").version')-dev.${GITHUB_SHA::7}"
+          version="$(bun -p 'require("./package.json").version')-dev.g${GITHUB_SHA::7}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           bun scripts/build-release.ts "$version"
       - uses: actions/upload-artifact@v4
@@ -82,6 +182,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*   # the latest Node LTS, for every tool that runs on node (npx too)
+          check-latest: true   # the newest patch, not one the runner has cached
       - uses: actions/checkout@v4
         with:
           sparse-checkout: examples
@@ -129,6 +230,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*   # the latest Node LTS, for every tool that runs on node (npx too)
+          check-latest: true   # the newest patch, not one the runner has cached
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:

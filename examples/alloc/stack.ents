@@ -2,11 +2,11 @@
 // scope frees everything it allocated by resetting to a mark on every exit.
 
 data space = mut [0:u8; 65536]
-global top: u32 = 0
+global top:u32 = 0
 
 // The last notes of order, and how many it has made since traced was set to 0.
 data trace = mut [0:u32; 8]
-global traced: u32 = 0
+global traced:u32 = 0
 
 // What alloc gives when the bytes asked for do not fit.
 def no_room = 0xFFFFFFFF:u32
@@ -15,14 +15,14 @@ def no_room = 0xFFFFFFFF:u32
 export func mark() -> u32 => top
 
 // Frees everything allocated since the mark m was taken.
-export func reset(m: u32) {
+export func reset(m:u32) {
   top = m
 }
 
 // The address of n bytes, or no_room when they do not fit in what is left of
 // space. alloc keeps top a multiple of 8, and space is the first data, at
 // address 8, so the address is a multiple of 8 too.
-export func alloc(n: u32) -> u32 {
+export func alloc(n:u32) -> u32 {
   let size = (n + 7) & ~7          // wraps only for an n past space.len
   return no_room when n > space.len || size > space.len - top
   let p = (space as u32) + top
@@ -30,14 +30,14 @@ export func alloc(n: u32) -> u32 {
   return p
 }
 
-func note(n: u32) {
+func note(n:u32) {
   trace[traced % trace.len] = n
   traced += 1
 }
 
 // The sum of 0 to n - 1, through a scratch array on the stack: nothing
 // outlives the call.
-export func sum_scratch(n: u32) -> u32 {
+export func sum_scratch(n:u32) -> u32 {
   let m = mark()
   defer reset(m)
   return 0 when n == 0
@@ -48,7 +48,7 @@ export func sum_scratch(n: u32) -> u32 {
   for i in n {
     a[i] = i
   }
-  let s: u32 = 0
+  let s:u32 = 0
   for i in n {
     s += a[i]
   }
@@ -57,12 +57,12 @@ export func sum_scratch(n: u32) -> u32 {
 
 // Records the order deferred expressions run in: on every way out of a block,
 // newest first.
-export func order(x: u32) -> u32 {
+export func order(x:u32) -> u32 {
   note(1)
   defer note(100)
   return 7 when x == 0
   defer note(200)
-  let k: u32 = 10
+  let k:u32 = 10
   for i in 4 {
     defer note(k)                  // k as it is when the pass ends: 11, 12, 13
     k += 1
@@ -80,7 +80,7 @@ export func order(x: u32) -> u32 {
 
 // Whether the notes since traced was set to 0 are these, in this order (at
 // most trace.len of them).
-func traced_is(expected: []u32) -> bool {
+func traced_is(expected:[]u32) -> bool {
   return false when traced != expected.len || traced > trace.len
   for i, n in expected {
     return false when (trace[i] ?? 0) != n

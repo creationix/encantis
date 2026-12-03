@@ -1461,3 +1461,31 @@ describe('a function with a type that did not resolve, as written', () => {
     expect(documentSymbols(code, result.module!, check).filter((s) => s.name === 'G').map((s) => s.type)).toEqual(['generic type(comptime U: type) -> type => (v: U)', ''])
   })
 })
+
+// A word of a comment or of a string is text: no query reads it as a name
+// (the CLI's file:line:col, and the editor's hover and go-to-definition).
+describe('words that are text', () => {
+  const code = `data msg = "size // n"\nfunc size(n: i32) -> i32 => n + 1 // size of n\n/* size */ export func f() -> i32 => size(1)`
+  const { source, module, check } = setup(code)
+  const at = (word: string, nth: number) => {
+    let i = -1
+    for (let k = 0; k <= nth; k++) i = code.indexOf(word, i + 1)
+    return i
+  }
+
+  test('in a comment', () => {
+    expect(hover(source, module, check, at('size', 2))).toBeNull()
+    expect(gotoDefinition(source, module, check, at('size', 3))).toBeNull()
+    expect(findReferences(source, module, check, code.indexOf('of n') + 3)).toBeNull()
+  })
+
+  test('in a string, a // in it too', () => {
+    expect(hover(source, module, check, at('size', 0))).toBeNull()
+    expect(hover(source, module, check, at('size', 1))?.kind).toBe('func')
+  })
+
+  test('code after them is still read', () => {
+    expect(hover(source, module, check, at('size', 4))?.kind).toBe('func')
+    expect(hover(source, module, check, at('msg', 0))?.kind).toBe('data')
+  })
+})

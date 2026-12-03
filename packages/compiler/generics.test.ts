@@ -5747,9 +5747,9 @@ describe('examples/generics', () => {
     expect((await runTestsOfSource(methodCalls)).failed).toEqual([])
     const set = await text('set.ents')
     const explicitSet = edit(set, [
-      ['(used: bool, hash: u32, key: K)', '(used: u32, hash: u32, key: K)'],
+      ['(used:bool, hash:u32, key:K)', '(used:u32, hash:u32, key:K)'],
       ['  s.* = Set(K)(p as [*]mut Slot(K), size - 1, 0)\n', '  s.slots = p as [*]mut Slot(K)\n  s.mask = size - 1\n  s.count = 0\n'],
-      ['  s.slots[i] = (used: true, hash: h, key: k)\n', '  s.slots[i].used = 1\n  s.slots[i].hash = h\n  s.slots[i].key = k\n'],
+      ['  s.slots[i] = (used:true, hash:h, key:k)\n', '  s.slots[i].used = 1\n  s.slots[i].hash = h\n  s.slots[i].key = k\n'],
       ['return i when !s.slots[i].used', 'return i when s.slots[i].used == 0'],
       ['return false when s.slots[i].used\n', 'return false when s.slots[i].used != 0\n'],
       ['s.slot(k.hash(), k)].used\n', 's.slot(k.hash(), k)].used != 0\n'],

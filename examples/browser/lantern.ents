@@ -36,46 +36,46 @@ def op-text = 5    // a b c d = x y size align (0 left, 1 centre); p n = bytes
 def op-sound = 6   // a b c d = start Hz, end Hz, seconds, volume; p = wave
 
 // 32 bytes, read by the host at a fixed stride. Colours are 0xRRGGBBAA.
-type Cmd = (op: u32, a: f32, b: f32, c: f32, d: f32, color: u32, p: u32, n: u32)
+type Cmd = (op:u32, a:f32, b:f32, c:f32, d:f32, color:u32, p:u32, n:u32)
 
 // A frame that asks for more than max-cmds commands loses the ones past
 // the last: they are dropped, and the frame still ends.
 def max-cmds = 1024
-type Commands = (count: u32, list: [max-cmds]Cmd)
-data cmds: Commands = mut (0, [(0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0); max-cmds])
+type Commands = (count:u32, list:[max-cmds]Cmd)
+data cmds:Commands = mut (0, [(0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0); max-cmds])
 
 // Text made during a frame (a score, the sparks left) is written here and
 // lives until the next frame starts. Text that doesn't fit is left out.
 def arena-bytes = 256
-type Arena = (used: u32, bytes: [arena-bytes]u8)
-data scratch: Arena = mut (0, [0; arena-bytes])
+type Arena = (used:u32, bytes:[arena-bytes]u8)
+data scratch:Arena = mut (0, [0; arena-bytes])
 
-func emit(op: u32, a: f32, b: f32, c: f32, d: f32, color: u32, p: u32, n: u32) {
+func emit(op:u32, a:f32, b:f32, c:f32, d:f32, color:u32, p:u32, n:u32) {
   if let k = &cmds.list[cmds.count] {
     k.* = Cmd(op, a, b, c, d, color, p, n)
     cmds.count += 1
   }
 }
 
-func clear(color: u32) { emit(op-clear, 0.0, 0.0, 0.0, 0.0, color, 0, 0) }
-func rect(x: f32, y: f32, w: f32, h: f32, color: u32) { emit(op-rect, x, y, w, h, color, 0, 0) }
-func circle(x: f32, y: f32, r: f32, color: u32) { emit(op-circle, x, y, r, 0.0, color, 0, 0) }
-func ring(x: f32, y: f32, r: f32, width: f32, color: u32) { emit(op-ring, x, y, r, width, color, 0, 0) }
+func clear(color:u32) { emit(op-clear, 0.0, 0.0, 0.0, 0.0, color, 0, 0) }
+func rect(x:f32, y:f32, w:f32, h:f32, color:u32) { emit(op-rect, x, y, w, h, color, 0, 0) }
+func circle(x:f32, y:f32, r:f32, color:u32) { emit(op-circle, x, y, r, 0.0, color, 0, 0) }
+func ring(x:f32, y:f32, r:f32, width:f32, color:u32) { emit(op-ring, x, y, r, width, color, 0, 0) }
 
-func text(x: f32, y: f32, size: f32, centre: bool, color: u32, s: []u8) {
+func text(x:f32, y:f32, size:f32, centre:bool, color:u32, s:[]u8) {
   emit(op-text, x, y, size, centre as f32, color, s.ptr as u32, s.len)
 }
 
 // Waves: 0 sine, 1 square, 2 triangle, 3 sawtooth.
-func sound(from: f32, to: f32, secs: f32, volume: f32, wave: u32) {
+func sound(from:f32, to:f32, secs:f32, volume:f32, wave:u32) {
   emit(op-sound, from, to, secs, volume, 0, wave, 0)
 }
 
 // The decimal digits of n, in the frame's text arena, or an empty slice
 // where they don't fit.
-func digits(n: u32) -> []u8 {
+func digits(n:u32) -> []u8 {
   let at = scratch.used
-  let len: u32 = 1
+  let len:u32 = 1
   let rest = n / 10
   while rest > 0 {
     len += 1
@@ -123,9 +123,9 @@ def level-count = 5
 // a wall, anything else floor. A table: each row is a pointer to its string,
 // so a row written in several levels is stored once, and a row that isn't 24
 // bytes is a compile error.
-type Level = (sx: u8, sy: u8, rows: *[map-h][map-w]u8)
+type Level = (sx:u8, sy:u8, rows:*[map-h][map-w]u8)
 
-data levels: *[level-count]Level = [
+data levels:*[level-count]Level = [
   // First Light
   (2, 2, [
     "########################",
@@ -236,20 +236,20 @@ def light-radius = 4.5   // the reach of the lantern's light
 
 // The lantern: where it is, how fast it goes, the way it faces (a vector
 // 1 long), what is left of a dash, and how long until the next.
-type Player = (x: f32, y: f32, vx: f32, vy: f32, fx: f32, fy: f32, dash: f32, cool: f32)
+type Player = (x:f32, y:f32, vx:f32, vy:f32, fx:f32, fy:f32, dash:f32, cool:f32)
 // A wisp younger than `forming` is harmless and drawn as a ring.
-type Wisp = (x: f32, y: f32, vx: f32, vy: f32, age: f32, alive: bool)
-type Spark = (x: f32, y: f32, age: f32, alive: bool)
-type Mote = (x: f32, y: f32, vx: f32, vy: f32, life: f32, color: u32)
+type Wisp = (x:f32, y:f32, vx:f32, vy:f32, age:f32, alive:bool)
+type Spark = (x:f32, y:f32, age:f32, alive:bool)
+type Mote = (x:f32, y:f32, vx:f32, vy:f32, life:f32, color:u32)
 
 type World = (
-  mode: u32, level: u32#level-count, round: u32, score: u32, best: u32, goal: u32,
-  clock: f32, spawn: f32, seed: u32, held: u32, shake: f32,
-  map: *Level, player: Player,
-  wisps: [max-wisps]Wisp,     // full: no more wisps come out of the dark
-  sparks: [max-sparks]Spark,  // full: more wait until one is collected
-  next-mote: u32#max-motes,
-  motes: [max-motes]Mote      // full: a new mote replaces the oldest
+  mode:u32, level:u32#level-count, round:u32, score:u32, best:u32, goal:u32,
+  clock:f32, spawn:f32, seed:u32, held:u32, shake:f32,
+  map:*Level, player:Player,
+  wisps:[max-wisps]Wisp,     // full: no more wisps come out of the dark
+  sparks:[max-sparks]Spark,  // full: more wait until one is collected
+  next-mote:u32#max-motes,
+  motes:[max-motes]Mote      // full: a new mote replaces the oldest
 )
 
 // Every field starts at zero; init() sets what needs more.
@@ -270,7 +270,7 @@ func rand() -> u32 {
 func rand01() -> f32 => (rand() >> 8) as f32 * (1.0 / 16777216.0)
 
 // Whether a point stops the lantern and the wisps: a wall, or off the map.
-func solid(x: f32, y: f32) -> bool {
+func solid(x:f32, y:f32) -> bool {
   // Also true for NaN: no comparison with it holds.
   return true when !(x >= 0.0 && y >= 0.0 && x < map-w && y < map-h)
   let tx = x as u32
@@ -280,12 +280,12 @@ func solid(x: f32, y: f32) -> bool {
 }
 
 // Whether a circle of radius r at (x, y) overlaps a wall.
-func blocked(x: f32, y: f32, r: f32) -> bool {
+func blocked(x:f32, y:f32, r:f32) -> bool {
   return solid(x - r, y - r) || solid(x + r, y - r) || solid(x - r, y + r) || solid(x + r, y + r)
 }
 
 // Moves a circle by (dx, dy), one axis at a time, stopping at walls.
-func slide(x: f32, y: f32, dx: f32, dy: f32, r: f32) -> (nx: f32, ny: f32, hit-x: bool, hit-y: bool) {
+func slide(x:f32, y:f32, dx:f32, dy:f32, r:f32) -> (nx:f32, ny:f32, hit-x:bool, hit-y:bool) {
   nx = x + dx
   ny = y
   hit-x = blocked(nx, ny, r)
@@ -297,8 +297,8 @@ func slide(x: f32, y: f32, dx: f32, dy: f32, r: f32) -> (nx: f32, ny: f32, hit-x
 
 // A random floor tile at least `away` tiles from the lantern, as the centre
 // of the tile. After 64 tries it settles for where the lantern is.
-func open-tile(away: f32) -> (x: f32, y: f32) {
-  let p: *Player = &world.player
+func open-tile(away:f32) -> (x:f32, y:f32) {
+  let p:*Player = &world.player
   for i in 64 {
     x = (rand() % map-w) as f32 + 0.5
     y = (rand() % map-h) as f32 + 0.5
@@ -311,7 +311,7 @@ func open-tile(away: f32) -> (x: f32, y: f32) {
 }
 
 // Sends n motes flying out of (x, y) in random directions, at about `speed`.
-func burst(x: f32, y: f32, n: u32, speed: f32, color: u32) {
+func burst(x:f32, y:f32, n:u32, speed:f32, color:u32) {
   for i in n {
     let k = world.next-mote
     let m = &world.motes[k]
@@ -324,17 +324,17 @@ func burst(x: f32, y: f32, n: u32, speed: f32, color: u32) {
 
 // cos and sin by a short polynomial: plenty for motes and flicker, and no
 // imports.
-func sin(a: f32) -> f32 {
+func sin(a:f32) -> f32 {
   let x = a - floor(a * 0.15915494 + 0.5) * 6.2831853   // into [-pi, pi]
   let y = x * (1.2732395 - 0.40528473 * abs(x))
   return y * (0.775 + 0.225 * abs(y))
 }
-func cos(a: f32) -> f32 => sin(a + 1.5707963)
+func cos(a:f32) -> f32 => sin(a + 1.5707963)
 
 // === Rules ===
 
 // The lantern at the middle of the level's start tile, facing right.
-func enter(lv: *Level) {
+func enter(lv:*Level) {
   world.map = lv
   world.player = Player(lv.sx as f32 + 0.5, lv.sy as f32 + 0.5, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
 }
@@ -359,7 +359,7 @@ func new-game() {
 
 // Starts over from nothing but the best score: the same seed then plays the
 // same game as a module just loaded.
-export func init(seed: u32) {
+export func init(seed:u32) {
   let best = world.best
   world-bytes[..] = 0
   world.best = best
@@ -367,11 +367,11 @@ export func init(seed: u32) {
   enter(&levels[0])
 }
 
-func pressed(buttons: u32, bit: u32) -> bool => buttons & bit != 0 && world.held & bit == 0
+func pressed(buttons:u32, bit:u32) -> bool => buttons & bit != 0 && world.held & bit == 0
 
 // Moves the lantern by the stick (ix, iy) and the arrows held, and starts a
 // dash when it is pressed and ready.
-func update-player(dt: f32, buttons: u32, ix: f32, iy: f32) {
+func update-player(dt:f32, buttons:u32, ix:f32, iy:f32) {
   let p = &world.player
   if buttons & btn-left != 0 { ix -= 1.0 }
   if buttons & btn-right != 0 { ix += 1.0 }
@@ -410,10 +410,10 @@ func update-player(dt: f32, buttons: u32, ix: f32, iy: f32) {
   if hy { p.vy = 0.0 }
 }
 
-func update-wisps(dt: f32) {
-  let p: *Player = &world.player
+func update-wisps(dt:f32) {
+  let p:*Player = &world.player
   let pace = 1.4 + world.round as f32 * 0.3 + world.level as f32 * 0.12
-  let alive: u32 = 0
+  let alive:u32 = 0
   for i in max-wisps {
     let w = &world.wisps[i]
     continue when !w.alive
@@ -467,9 +467,9 @@ func update-wisps(dt: f32) {
 
 // Lights a spark in an empty slot while fewer are shown than are left to
 // collect, so the room never shows more sparks than the count says.
-func update-sparks(dt: f32) {
-  let p: *Player = &world.player
-  let shown: u32 = 0
+func update-sparks(dt:f32) {
+  let p:*Player = &world.player
+  let shown:u32 = 0
   for i in max-sparks {
     if world.sparks[i].alive { shown += 1 }
   }
@@ -501,7 +501,7 @@ func update-sparks(dt: f32) {
   }
 }
 
-func update-motes(dt: f32) {
+func update-motes(dt:f32) {
   for i in max-motes {
     let m = &world.motes[i]
     continue when m.life <= 0.0
@@ -516,7 +516,7 @@ func update-motes(dt: f32) {
 // Plays one frame: dt-ms since the last one (at most 50 ms counts), the
 // canvas in CSS pixels, the buttons held and an analog stick in [-1, 1].
 // Gives the number of commands written; commands() is where they are.
-export func frame(dt-ms: f32, width: f32, height: f32, buttons: u32, ax: f32, ay: f32) -> u32 {
+export func frame(dt-ms:f32, width:f32, height:f32, buttons:u32, ax:f32, ay:f32) -> u32 {
   cmds.count = 0
   scratch.used = 0
   let dt = if dt-ms >= 0.0 { min(dt-ms, 50.0) * 0.001 } else { 0.0 }
@@ -559,12 +559,12 @@ export func mode() -> u32 => world.mode
 def hud = 40.0           // the height of the strip along the top, in CSS pixels
 
 // An RGBA colour with its alpha scaled by a in [0, 1].
-func fade(color: u32, a: f32) -> u32 {
+func fade(color:u32, a:f32) -> u32 {
   let alpha = (color & 0xff) as f32 * max(min(a, 1.0), 0.0)
   return (color & 0xffffff00) | alpha as u32
 }
 
-func draw(width: f32, height: f32) {
+func draw(width:f32, height:f32) {
   clear(ink)
   let m = world.map
   let w = max(width, 64.0)
@@ -573,7 +573,7 @@ func draw(width: f32, height: f32) {
   let shake = world.shake * ts * 0.3
   let ox = (w - ts * map-w) * 0.5 + (rand01() - 0.5) * shake
   let oy = hud + (h - ts * map-h) * 0.5 + (rand01() - 0.5) * shake
-  let p: *Player = &world.player
+  let p:*Player = &world.player
   let light = if world.mode == mode-dead { max(light-radius - world.clock * 6.0, 0.0) } else { light-radius }
 
   // The floor, and the walls as far as the lantern lights them.
@@ -685,8 +685,8 @@ test "every room is walled in, and starts the lantern on floor" {
 test "a game starts from the title and plays" {
   // Plays n frames of 16 ms with the buttons held, and gives the most
   // commands any of them wrote.
-  func play(n: u32, buttons: u32) -> u32 {
-    let most: u32 = 0
+  func play(n:u32, buttons:u32) -> u32 {
+    let most:u32 = 0
     for i in n { most = max(most, frame(16.0, 800.0, 600.0, buttons, 0.0, 0.0)) }
     return most
   }
@@ -732,7 +732,7 @@ test "the room never shows more sparks than are left to collect" {
   world.player.x = 2.5                     // away from the other two
   world.player.y = 2.5
   update-sparks(0.0)
-  let shown: u32 = 0
+  let shown:u32 = 0
   for s in world.sparks {
     if s.alive { shown += 1 }
   }

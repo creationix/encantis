@@ -1,0 +1,3 @@
+sum 31 at4 5 at99 0 half 0.050000000000000003 trap 0
+peek 0 trapped 1
+after at4 5 trap 0 memory 65536
