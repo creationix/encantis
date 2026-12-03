@@ -479,7 +479,10 @@ Encantis {
           | BreakStmt
           | ContinueStmt
 
-  armEnds = &((" " | "\t")* ("\n" | "\r" | "," | "}" | "//"))
+  // A comment on the line is skipped; one that goes on to the next line
+  // ends it, as a line break does.
+  armEnds = &((" " | "\t" | inlineComment)* ("\n" | "\r" | "," | "}" | "//" | "/*"))
+  inlineComment = "/*" (~"*/" ~"\n" ~"\r" any)* "*/"
 
   MatchPatterns = NonemptyListOf<MatchPattern, ",">
 

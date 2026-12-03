@@ -100,6 +100,29 @@ cannot convert (u32, u32) to (u64, u64) implicitly: convert its fields
 cannot assign (u32, u32) to (lo: u32, hi: u32, top: u32)
 ```
 
+A bare `return` arm ends at its line: a block comment on the line is skipped, and one that goes on to the next line ends the line as a line break does, so the next arm is not the return's value. A `return`'s value may follow a comment on its line.
+
+```ents
+enum Taps { Fails, Clears(i32) }
+
+global last: i32 = 0
+
+func note(t: Taps) {
+  match t {
+    Fails => return /* this comment goes
+      on past the line */ Clears(x) => { last = x }
+  }
+}
+
+func first(t: Taps) -> i32 {
+  let n = match t {
+    Fails => return /* none */ 0
+    Clears(x) => x
+  }
+  return n
+}
+```
+
 ## Operands
 
 The two operands of an arithmetic, bitwise or comparison operator end up in one type: the narrower one widens to the other's. An integer widens to a wider integer that holds all its values, `f32` to `f64`, and an integer to a float whose mantissa holds it.
@@ -1624,7 +1647,7 @@ writing to an element needs an index known to be in range
 writing to an element needs an index known to be in range
 ```
 
-A shift takes its count modulo the width it's done in, 32 bits for a `u32` or anything narrower. So `x >> 32` is `x`, not 0, and bounds nothing, while `x >> 60` shifts by 28. A constant with a shift inside it has the value the shift gives it: `65535 >> 32` is 65535 as a `u32`, and 16 is no index into 16 elements.
+A constant shift count has to be below the width of the type shifted: `x >> 32` and `x >> 60` on a `u32` are errors, also with constants on both sides (`16 >> 32`), and say nothing more. A count known only at run time is taken modulo the width, so it bounds nothing; `x >> 28` bounds `x` to 16 values.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -1635,16 +1658,21 @@ func c(x: u32) { buf[x >> (16 + 16)] = 3 }
 func d(x: u32) { buf[x & (65535 >> 32)] = 4 }
 func e() { buf[16 >> 32] = 5 }
 func f(b: u8) { buf[b >> 36] = 6 }
+func g(x: u32, n: u32) { buf[x >> n] = 7 }
+func h(x: u32) { buf[x >> 28] = 8 }
 ```
 
 ```errors
-index type u32#4294967296 may exceed *mut [16]u8 bounds
-index type u32#4294967296 may exceed *mut [16]u8 bounds
-index type u32#65536 may exceed *mut [16]u8 bounds
-index 16 out of bounds for *mut [16]u8
+shift count 60 is not below the width of u32, 32 bits
+shift count 32 is not below the width of u32, 32 bits
+shift count 32 is not below the width of u32, 32 bits
+shift count 32 is not below the width of u32, 32 bits
+shift count 32 is not below the width of u32, 32 bits
+shift count 36 is not below the width of u8, 8 bits
+writing to an element needs an index known to be in range
 ```
 
-A constant is worked out in the type it takes, step by step, as the program does it. As a `u32`, `0 - 1` is 4294967295, and that is what a division, a remainder or a right shift is given: `(0 - 1) / 268435455` is 16, `~0 >> 28` is 15.
+A constant is its exact value, and every step of it has to fit the type it takes: as a `u32`, `0 - 1` is an error wherever it is a step, also of a constant whose value fits. A bit pattern is all ones in its type: `~0 >> 28` is 15.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -1658,13 +1686,14 @@ func f() { memset(buf, 0, (1 - 2) / 4 + 16) }
 ```
 
 ```errors
-index 16 out of bounds for *mut [16]u8
-index type u32#17 may exceed *mut [16]u8 bounds
-index 16 out of bounds for *mut [16]u8
-memset length 1073741839 exceeds buffer size 16 bytes
+cannot assign int(0) to u32: one of its steps is int(-1)
+cannot assign int(0) to u32: one of its steps is int(-1)
+cannot assign int(0) to u32: one of its steps is int(-1)
+index -1 out of bounds for *mut [16]u8
+memset len: cannot assign int(16) to u32: one of its steps is int(-1)
 ```
 
-A range bound and a length are that value too: `~4294967200` is 95 as a `u32`, not a negative number that would fit anywhere.
+A range bound and a length are a bit pattern's value in their type too: `~4294967200` is 95 as a `u32`, not a negative number that would fit anywhere.
 
 ```ents
 data buf = mut [0:u8; 16]

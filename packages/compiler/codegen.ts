@@ -3784,8 +3784,8 @@ function forToWat(stmt: AST.ForStmt, ctx: CodegenContext): string {
     //       (block $continue BODY)
     //       (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) COUNT)))))
     // `continue` leaves the $continue block for the step, `break` leaves the
-    // `if`. The guard is the count itself for an unsigned count (for a
-    // constant one binaryen folds it away), and (i32.gt_s COUNT (i32.const 0))
+    // `if`. The guard is the count itself for an unsigned count (a constant
+    // one has none, below), and (i32.gt_s COUNT (i32.const 0))
     // for a signed one, so a negative count runs no pass. Past the guard the
     // count is above 0, so the step compares i unsigned, as the u32 it is:
     // whatever value the body assigns i, the next pass runs only while i + 1
@@ -3800,14 +3800,25 @@ function forToWat(stmt: AST.ForStmt, ctx: CodegenContext): string {
     const signed = iterType.kind === 'primitive' && RT.isSigned(iterType) && !(constant && Number(constant[1]) >= 0)
     const guard = signed ? `(i32.gt_s ${count} (i32.const 0))` : count
     const i = `$${valueName}`
-    return `${local ? `(local.set ${local} ${iterWat})\n` : ''}(local.set ${i} (i32.const 0))
-(if $break ${guard} (then
-  (loop $next
+    const loop = `(loop $next
     (block $continue
       ${body}
     )
     (br_if $next (i32.lt_u (local.tee ${i} (i32.add (local.get ${i}) (i32.const 1))) ${count}))
-  )
+  )`
+    if (constant) {
+      // A constant count has its guard decided: a count of 0 (or a negative
+      // one) runs no pass and is nothing, and any other is the loop alone,
+      // in a $break block where the body breaks.
+      const n = BigInt(constant[1])
+      if (signed ? n <= 0n : n === 0n) return ''
+      const breaks = /\$break\b/.test(body)
+      return `(local.set ${i} (i32.const 0))
+${breaks ? `(block $break\n  ${loop}\n)` : loop}`
+    }
+    return `${local ? `(local.set ${local} ${iterWat})\n` : ''}(local.set ${i} (i32.const 0))
+(if $break ${guard} (then
+  ${loop}
 ))`
   }
 
