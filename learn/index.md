@@ -1,0 +1,23 @@
+# Learn Encantis
+
+Encantis is a small language for writing WebAssembly modules. You write functions, types and data. The compiler checks them and turns them into a module that does exactly what the source says and nothing more: no runtime, no garbage collector, no allocation you didn't write.
+
+It's for the code where size and speed matter and where you'd otherwise reach for C, Rust or hand-written WebAssembly text. That includes a game's inner loop, a hash or a cipher, a parser, or the compute core of an app that runs in the browser and natively. A host calls what the module exports, in JavaScript or through WASI.
+
+## How this guide works
+
+Each chapter builds on the last, and each example is a whole program you can paste into a file and run. Most end with a `test` block that says what the code computes. `encantis test` runs it, and the site runs every example in this guide against the compiler, so they stay correct.
+
+1. [A first program](first-program.md): install, write, test, run, and look at what it became.
+2. [Values and types](values.md): integers of every width, floats, booleans, and how they convert.
+3. [Control flow](control-flow.md): `if` as a value, loops, `match`.
+4. [Functions](functions.md): parameters, results, named results, nested functions.
+5. [Memory, pointers and slices](memory.md): `data`, pointers that are read-only unless they say `mut`, slices, and indexes the compiler proves.
+6. [Structs, tuples and enums](structs.md): values made of values, held in registers.
+7. [Comptime](comptime.md): functions and types with compile-time parameters, compiled once for each.
+8. [Modules and the host](modules.md): programs of several files, imports, exports, WASI and JavaScript.
+9. [Testing and tools](testing.md): tests, the formatter, the editor, and building for release.
+
+The guide teaches. [The reference](../docs/encantis.md) is the complete, precise description of the language: every rule, with what's accepted, what's refused and what each construct compiles to. When the guide simplifies, the reference is right.
+
+Encantis is pre-1.0. The language still changes between releases, and the [devlog](../devlog/) says what changed and why.

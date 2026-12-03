@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Examples · Encantis</title>
+<meta name="description" content="Programs written in Encantis: a browser game, cryptography, generics, data structures and allocators, each tested.">
+<meta property="og:title" content="Encantis examples">
+<meta property="og:description" content="A browser game, cryptography, generics, data structures and allocators, each tested.">
+<meta property="og:image" content="https://encantis.revision.site/site/share.png">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+.intro { padding: 4.5rem 0 2rem; }
+.intro h1 { margin-bottom: 1rem; }
+.intro .lede { max-width: 40rem; }
+.jump { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; font: 0.92rem/1.4 var(--sans); margin-top: 1.5rem; }
+.jump a { color: var(--ink-2); }
+
+.feature { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 2.5rem; align-items: center; margin: 1.5rem 0 4rem; padding: 2.2rem; border: 1px solid var(--rule); border-radius: 16px; background: var(--sheet); }
+.feature h2 { margin: 0 0 0.75rem; font-size: clamp(1.7rem, 3vw, 2.3rem); }
+.feature p { color: var(--ink-2); }
+.feature .actions { margin-top: 1.4rem; }
+.feature .facts { display: flex; gap: 2rem; margin-top: 1.2rem; font-family: var(--sans); }
+.feature .facts b { display: block; font: 600 1.8rem/1 var(--serif); color: var(--accent); margin-bottom: 0.3rem; font-variant-numeric: lining-nums; }
+.feature .facts span { font-size: 0.82rem; color: var(--muted); }
+.feature pre { margin: 0; font-size: 0.82rem; max-height: 22rem; overflow: hidden; mask-image: linear-gradient(to bottom, #000 75%, transparent); }
+
+section { margin: 0 0 4rem; scroll-margin-top: 5rem; }
+section > header { max-width: 44rem; margin-bottom: 1.5rem; }
+section > header h2 { margin: 0 0 0.5rem; }
+section > header p { color: var(--ink-2); margin: 0; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: 1rem; }
+.ex { position: relative; padding: 1.2rem 1.3rem 1.1rem; border: 1px solid var(--rule); border-radius: 12px; background: var(--sheet); transition: border-color 0.15s; }
+.ex:hover { border-color: var(--accent); }
+.ex h3 { font: 600 1.15rem/1.3 var(--serif); margin: 0 0 0.4rem; }
+.ex h3 a { color: var(--ink); text-decoration: none; }
+.ex h3 a::after { content: ""; position: absolute; inset: 0; }
+.ex p { font: 0.9rem/1.5 var(--sans); color: var(--ink-2); margin: 0; }
+.ex .files { position: relative; z-index: 1; display: block; margin-top: 0.7rem; font: 0.78rem/1.6 var(--mono); color: var(--muted); }
+.ex .files a { color: var(--accent); text-decoration: none; }
+.ex .files a:hover { text-decoration: underline; }
+
+.tour { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.tour a { padding: 0.4rem 0.8rem; border: 1px solid var(--rule); border-radius: 999px; background: var(--sheet); font: 0.85rem/1.2 var(--sans); color: var(--ink-2); text-decoration: none; }
+.tour a:hover { border-color: var(--accent); color: var(--accent); }
+.tour a:first-child { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+@media (max-width: 860px) { .feature { grid-template-columns: minmax(0, 1fr); padding: 1.5rem; } }
+</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/site/mark.svg" alt="">Encantis</a>
+    <nav class="site-nav">
+      <a href="/learn/">Learn</a>
+      <a href="/docs/encantis.md">Reference</a>
+      <a href="/examples/" aria-current="page">Examples</a>
+      <a href="/devlog/">Devlog</a>
+      <a class="wide-only" href="https://github.com/creationix/encantis">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="intro">
+    <p class="kicker">Examples</p>
+    <h1>Programs written in Encantis</h1>
+    <p class="lede">Each is written the way the reference says Encantis should be written, and each is tested: <code>encantis test</code> runs the <code>test</code> blocks beside the code on every change to the compiler.</p>
+    <nav class="jump"><a href="#game">A browser game</a><a href="#crypto">Cryptography</a><a href="#generics">Comptime</a><a href="#data">Data structures</a><a href="#wasi">Programs and numbers</a><a href="#tour">The language, feature by feature</a></nav>
+  </div>
+
+  <div class="feature" id="game">
+    <div>
+      <p class="kicker">A browser game</p>
+      <h2>Lantern</h2>
+      <p>Collect the sparks, dash through the wisps. Animation, keyboard, gamepad and touch, sound, any canvas size, and five levels written as data, in one module with no imports. A small JavaScript host draws what the game leaves in memory.</p>
+      <div class="facts"><div><b>7 KB</b><span>of WebAssembly</span></div><div><b>0</b><span>dependencies</span></div></div>
+      <div class="actions">
+        <a class="button primary" href="/examples/browser/">Play it</a>
+        <a class="button" href="view.html?f=browser/lantern.ents">Read the source</a>
+        <a class="button" href="view.html?f=browser/starter.ents">Start your own</a>
+      </div>
+    </div>
+<pre><code class="language-ents">// Where the lantern starts (column and row), and the rows of the room: `#` is
+// a wall, anything else floor. A table: each row is a pointer to its string,
+// so a row written in several levels is stored once, and a row that isn't 24
+// bytes is a compile error.
+type Level = (sx:u8, sy:u8, rows:*[map_h][map_w]u8)
+
+data levels:*[level_count]Level = [
+  // First Light
+  (2, 2, [
+    "########################",
+    "#......................#",
+    "#......................#",
+    "#......#........#......#",
+    "#......#........#......#",
+    "#......................#",
+    "#.........####.........#",
+    "#.........####.........#",
+    "#......................#",
+    "#......#........#......#",
+    "#......#........#......#",
+    "#......................#",
+    "#......................#",
+    "########################"
+  ]),
+  …</code></pre>
+  </div>
+
+  <section id="crypto">
+    <header><h2>Cryptography and hashing</h2><p>Bit-exact algorithms from their standards, each checked against known answers in <code>test</code> blocks. Wide integers, rotations and fixed arrays in registers do the work.</p></header>
+    <div class="grid">
+      <article class="ex"><h3><a href="view.html?f=crypto/ed25519/ed25519.ents">Ed25519</a></h3><p>Signatures from RFC 8032, in four modules: field arithmetic mod 2<sup>255</sup>−19, curve points, scalars, and signing.</p><span class="files"><a href="view.html?f=crypto/ed25519/ed25519.ents">ed25519.ents</a> · <a href="view.html?f=crypto/ed25519/field.ents">field.ents</a> · <a href="view.html?f=crypto/ed25519/point.ents">point.ents</a> · <a href="view.html?f=crypto/ed25519/scalar.ents">scalar.ents</a></span></article>
+      <article class="ex"><h3><a href="view.html?f=crypto/blake2b.ents">BLAKE2b</a></h3><p>RFC 7693, with 32- and 64-byte digests.</p></article>
+      <article class="ex"><h3><a href="view.html?f=crypto/sha256/sha256.ents">SHA-256</a></h3><p>FIPS 180-4, the 32-byte hash.</p></article>
+      <article class="ex"><h3><a href="view.html?f=crypto/sha512/sha512.ents">SHA-512</a></h3><p>FIPS 180-4 on 64-bit words, and SHA-512/256 built on it.</p><span class="files"><a href="view.html?f=crypto/sha512/sha512.ents">sha512.ents</a> · <a href="view.html?f=crypto/sha512/sha512-256.ents">sha512-256.ents</a></span></article>
+      <article class="ex"><h3><a href="view.html?f=crypto/sha1/sha1.ents">SHA-1</a></h3><p>For the protocols that still need it.</p></article>
+      <article class="ex"><h3><a href="view.html?f=crypto/gimli/gimli.ents">Gimli</a></h3><p>A 384-bit permutation and the hash built on it.</p></article>
+      <article class="ex"><h3><a href="view.html?f=crypto/pow/pow.ents">Proof of work</a></h3><p>Challenge solvers on Gimli hash chains.</p><span class="files"><a href="view.html?f=crypto/pow/pow.ents">pow.ents</a> · <a href="view.html?f=crypto/pow/pow-sequential.ents">pow-sequential.ents</a></span></article>
+      <article class="ex"><h3><a href="view.html?f=crypto/xxh32/xxh32.ents">xxHash</a></h3><p>The fast non-cryptographic hashes, 32- and 64-bit.</p><span class="files"><a href="view.html?f=crypto/xxh32/xxh32.ents">xxh32.ents</a> · <a href="view.html?f=crypto/xxh64/xxh64.ents">xxh64.ents</a></span></article>
+      <article class="ex"><h3><a href="view.html?f=crypto/xoroshiro128+.ents">xoroshiro128+</a></h3><p>A small, fast pseudorandom generator.</p></article>
+      <article class="ex"><h3><a href="view.html?f=crypto/base64url/base64url.ents">base64url</a></h3><p>RFC 4648 encoding and decoding, without padding.</p></article>
+    </div>
+  </section>
+
+  <section id="generics">
+    <header><h2>Comptime and generics</h2><p>A function or type with <code>comptime</code> parameters is compiled once for each distinct argument, to the same bytes you would have written by hand.</p></header>
+    <div class="grid">
+      <article class="ex"><h3><a href="view.html?f=generics/pick.ents">The smallest generic</a></h3><p>One type parameter, in parameters and result.</p></article>
+      <article class="ex"><h3><a href="view.html?f=generics/minmax.ents">max, min, clamp, swap</a></h3><p>Operators on <code>T</code>, checked for each type it is used with.</p></article>
+      <article class="ex"><h3><a href="view.html?f=generics/slices.ents">Over slices</a></h3><p><code>T</code> found inside the type of a parameter.</p></article>
+      <article class="ex"><h3><a href="view.html?f=generics/sort.ents">A stable sort</a></h3><p>The comparator is a comptime function: a direct call, never an indirect one.</p></article>
+      <article class="ex"><h3><a href="view.html?f=generics/vec.ents">A growable vector</a></h3><p>A generic type, <code>Vec(T)</code>, written with plain calls…</p></article>
+      <article class="ex"><h3><a href="view.html?f=generics/methods.ents">…and with methods</a></h3><p><code>v.push(x)</code> is <code>push(v, x)</code> when <code>v</code> has no field <code>push</code>.</p></article>
+      <article class="ex"><h3><a href="view.html?f=generics/set.ents">A hash set by overloads</a></h3><p><code>Set(K)</code> calls the <code>hash</code> and <code>eq</code> for its <code>K</code>.</p></article>
+      <article class="ex"><h3><a href="view.html?f=generics/lengths.ents">Comptime values</a></h3><p>A number given at compile time sizes arrays and proves indexes in range.</p></article>
+    </div>
+  </section>
+
+  <section id="data">
+    <header><h2>Data structures and memory</h2><p>Plain structs in plain memory, with the allocator you choose.</p></header>
+    <div class="grid">
+      <article class="ex"><h3><a href="view.html?f=data/crit-bit/crit-bit.ents">Crit-bit tree</a></h3><p>A compact binary trie for string keys.</p></article>
+      <article class="ex"><h3><a href="view.html?f=data/trie/trie.ents">Packed trie</a></h3><p>Nodes packed into 64-bit words, walked six bits at a time with <code>popcnt</code>.</p></article>
+      <article class="ex"><h3><a href="view.html?f=data/ringbuf/ringbuf.ents">Ring buffer</a></h3><p>A circular queue of bytes.</p></article>
+      <article class="ex"><h3><a href="view.html?f=containers/main.ents">The library&#x27;s containers</a></h3><p><code>Vec</code>, <code>Set</code> and <code>Map</code> from another module, and the fixed-capacity ones.</p><span class="files"><a href="view.html?f=containers/main.ents">main.ents</a> · <a href="view.html?f=containers/fixed.ents">fixed.ents</a></span></article>
+      <article class="ex"><h3><a href="view.html?f=alloc/static.ents">Static buffers</a></h3><p>Memory whose size is fixed when the program is compiled.</p></article>
+      <article class="ex"><h3><a href="view.html?f=alloc/stack.ents">A stack freed by scope</a></h3><p>A pointer bump to allocate; <code>defer</code> gives it back on every way out.</p></article>
+      <article class="ex"><h3><a href="view.html?f=alloc/arena.ents">An arena</a></h3><p>One chunk from the heap, freed all at once.</p></article>
+      <article class="ex"><h3><a href="view.html?f=alloc/heap.ents">A first-fit heap</a></h3><p><code>malloc</code> and <code>free</code> over a static buffer.</p></article>
+    </div>
+  </section>
+
+  <section id="wasi">
+    <header><h2>Programs and numbers</h2><p>Run a WASI program with <code>encantis run</code>; the ones with a <code>#!</code> line run as scripts.</p></header>
+    <div class="grid">
+      <article class="ex"><h3><a href="view.html?f=wasi/tee/tee.ents">tee</a></h3><p>Standard input to standard output and standard error, with WASI's errors reported.</p></article>
+      <article class="ex"><h3><a href="view.html?f=aoc/day1.ents">Advent of Code</a></h3><p>2023, day 1: read the input, sum the digits.</p></article>
+      <article class="ex"><h3><a href="view.html?f=modular/main.ents">Two modules</a></h3><p>A program that imports functions from another file.</p><span class="files"><a href="view.html?f=modular/main.ents">main.ents</a> · <a href="view.html?f=modular/util.ents">util.ents</a></span></article>
+      <article class="ex"><h3><a href="view.html?f=math/trig/trig.ents">Polar coordinates</a></h3><p>Trigonometry, and writing a float in decimal for the host.</p><span class="files"><a href="view.html?f=math/trig/trig.ents">trig.ents</a> · <a href="view.html?f=math/trig/write-float.ents">write-float.ents</a> · <a href="view.html?f=math/trig/strcmp.ents">strcmp.ents</a> · <a href="view.html?f=math/trig/test.ents">test.ents</a></span></article>
+      <article class="ex"><h3><a href="view.html?f=wide-int/u128ops.ents">u128 by hand</a></h3><p>Wide integers as two <code>i64</code>s, next to the built-in <code>u128</code>.</p><span class="files"><a href="view.html?f=wide-int/u128ops.ents">u128ops.ents</a> · <a href="view.html?f=wide-int/u128test.ents">u128test.ents</a></span></article>
+      <article class="ex"><h3><a href="view.html?f=math/builtins.ents">The builtins</a></h3><p>Every builtin function: what it computes and what it compiles to.</p></article>
+      <article class="ex"><h3><a href="view.html?f=math/arithmetic.ents">Wrapping arithmetic</a></h3><p>Integers wrap at the width of their type.</p></article>
+      <article class="ex"><h3><a href="view.html?f=math/own-max.ents">Your own max</a></h3><p>Builtin names aren't reserved: a declared function wins.</p></article>
+    </div>
+  </section>
+
+  <section id="tour">
+    <header><h2>The language, feature by feature</h2><p>Short programs that each show one part of the language and pin its edge cases. Start with the tour.</p></header>
+    <nav class="tour">
+      <a href="view.html?f=types/language-features.ents">Language features</a>
+      <a href="view.html?f=types/array-literals.ents">Array literals</a>
+      <a href="view.html?f=types/arrays.ents">Arrays</a>
+      <a href="view.html?f=types/complements.ents">Complements</a>
+      <a href="view.html?f=types/constant-branches.ents">Constant branches</a>
+      <a href="view.html?f=types/constructors.ents">Constructors</a>
+      <a href="view.html?f=types/data-cells.ents">Data cells</a>
+      <a href="view.html?f=types/data-pack.ents">Data pack</a>
+      <a href="view.html?f=types/data-structs.ents">Data structs</a>
+      <a href="view.html?f=types/defer.ents">Defer</a>
+      <a href="view.html?f=types/defs.ents">Defs</a>
+      <a href="view.html?f=types/enums.ents">Enums</a>
+      <a href="view.html?f=types/for-continue.ents">For continue</a>
+      <a href="view.html?f=types/for-elements.ents">For elements</a>
+      <a href="view.html?f=types/global-constants.ents">Global constants</a>
+      <a href="view.html?f=types/host.ents">Host</a>
+      <a href="view.html?f=types/if-let-values.ents">If let values</a>
+      <a href="view.html?f=types/integers.ents">Integers</a>
+      <a href="view.html?f=types/linked-list.ents">Linked list</a>
+      <a href="view.html?f=types/match-subject.ents">Match subject</a>
+      <a href="view.html?f=types/named-results.ents">Named results</a>
+      <a href="view.html?f=types/narrowing-casts.ents">Narrowing casts</a>
+      <a href="view.html?f=types/nested-operands.ents">Nested operands</a>
+      <a href="view.html?f=types/optional.ents">Optional</a>
+      <a href="view.html?f=types/pointer-globals.ents">Pointer globals</a>
+      <a href="view.html?f=types/positional-destructuring.ents">Positional destructuring</a>
+      <a href="view.html?f=types/range-assign.ents">Range assign</a>
+      <a href="view.html?f=types/ranged-writes.ents">Ranged writes</a>
+      <a href="view.html?f=types/ranges.ents">Ranges</a>
+      <a href="view.html?f=types/rotations.ents">Rotations</a>
+      <a href="view.html?f=types/struct-values.ents">Struct values</a>
+      <a href="view.html?f=types/structs-in-memory.ents">Structs in memory</a>
+      <a href="view.html?f=types/tables.ents">Tables</a>
+      <a href="view.html?f=types/test-destructuring.ents">Test destructuring</a>
+      <a href="view.html?f=types/wide-casts.ents">Wide casts</a>
+      <a href="view.html?f=types/widening.ents">Widening</a>
+      <a href="view.html?f=types/aggregate-globals/aggregate-globals.ents">Aggregate globals</a>
+    </nav>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>Encantis · MIT or Apache-2.0</span>
+    <nav><a href="/learn/">Learn</a><a href="/docs/encantis.md">Reference</a><a href="/docs/grammar.md">Grammar</a><a href="/devlog/">Devlog</a><a href="https://github.com/creationix/encantis">GitHub</a><a href="https://revision.studio">Served by revision</a></nav>
+  </div>
+</footer>
+<script type="module" src="/site/highlight.js"></script>
+</body>
+</html>

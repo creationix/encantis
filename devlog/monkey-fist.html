@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monkey Fist: one module for every browser · Encantis</title>
+<meta name="description" content="A puzzle game replaced its MoonBit level generator with Encantis: one plain WebAssembly module instead of two builds, 1.6× faster and 26% smaller.">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Monkey Fist: one module for every browser">
+<meta property="og:description" content="A puzzle game moved its level generator to Encantis: one plain WebAssembly module instead of two builds, 1.6× faster than MoonBit and 11× faster than the original JavaScript.">
+<meta property="og:image" content="https://encantis.revision.site/devlog/monkey-fist/share.png">
+<meta property="og:url" content="https://encantis.revision.site/devlog/monkey-fist.html">
+<meta property="article:published_time" content="2026-12-03">
+<meta name="twitter:card" content="summary_large_image">
+<script type="module" src="/site/highlight.js"></script>
+<style>
+.story { width: min(var(--measure), 100% - 3rem); margin: 0 auto; }
+.story > h2 { margin-top: 3.5rem; }
+.head { padding: 4.5rem 0 2.5rem; text-align: center; }
+.head .wrap { max-width: 50rem; }
+.head h1 { font-size: clamp(2.5rem, 6vw, 4.2rem); margin-bottom: 1.2rem; }
+.head .lede { max-width: 38rem; margin: 0 auto 1.5rem; }
+.byline { font: 0.9rem/1.4 var(--sans); color: var(--muted); }
+.byline img { width: 1.5rem; height: 1.5rem; border-radius: 6px; vertical-align: middle; margin-right: 0.35rem; }
+.shot { width: min(64rem, 100% - 3rem); margin: 1rem auto 3.5rem; }
+.shot img { display: block; width: 100%; border-radius: 14px; border: 1px solid var(--rule); box-shadow: 0 30px 70px -35px rgb(20 10 60 / 0.55); }
+.shot figcaption { text-align: center; font: 0.85rem/1.5 var(--sans); color: var(--muted); margin-top: 0.8rem; }
+
+.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; width: min(64rem, 100% - 3rem); margin: 0 auto 2rem; background: var(--rule); border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; }
+.stats div { background: var(--sheet); padding: 1.6rem 1.4rem; }
+.stats b { display: block; font: 600 clamp(2rem, 4vw, 2.8rem)/1 var(--serif); font-variant-numeric: lining-nums; color: var(--accent); margin-bottom: 0.5rem; }
+.stats span { display: block; font: 0.88rem/1.4 var(--sans); color: var(--ink-2); }
+
+/* Charts: a row per entry, its bar's width the value over the largest */
+.chart { margin: 2rem 0 2.5rem; padding: 1.5rem 1.6rem 1.3rem; border: 1px solid var(--rule); border-radius: 14px; background: var(--sheet); font-family: var(--sans); }
+.chart h3 { font: 600 1rem/1.3 var(--sans); margin: 0 0 0.25rem; }
+.chart .note { font-size: 0.82rem; color: var(--muted); margin: 0 0 1.2rem; }
+.chart .row { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); align-items: center; gap: 1rem; margin: 0.55rem 0; font-size: 0.88rem; }
+.chart .label { color: var(--ink-2); text-align: right; line-height: 1.25; }
+.chart .label small { display: block; color: var(--muted); font-size: 0.75rem; }
+.chart .track { display: flex; align-items: center; gap: 0.6rem; }
+.chart .bar { height: 1.6rem; border-radius: 4px; background: color-mix(in srgb, var(--muted) 45%, transparent); min-width: 3px; }
+.chart .row.us .bar { background: var(--accent); }
+.chart .row.us .label { color: var(--ink); font-weight: 600; }
+.chart .value { white-space: nowrap; font-variant-numeric: tabular-nums lining-nums; color: var(--ink-2); }
+.chart .row.us .value { color: var(--accent); font-weight: 600; }
+@media (max-width: 560px) { .chart .row { grid-template-columns: 6.5rem minmax(0, 1fr); } }
+
+/* Before and after: what each browser downloads */
+.compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; margin: 2rem 0 2.5rem; font-family: var(--sans); }
+.compare > div { border: 1px solid var(--rule); border-radius: 14px; padding: 1.3rem 1.4rem; background: var(--sheet); }
+.compare h3 { font: 600 0.75rem/1 var(--sans); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); margin: 0 0 1rem; }
+.compare .after { border-color: var(--accent); }
+.compare .after h3 { color: var(--accent); }
+.file { display: flex; justify-content: space-between; gap: 1rem; align-items: baseline; padding: 0.6rem 0; border-top: 1px solid var(--rule); font-size: 0.9rem; }
+.file:first-of-type { border-top: 0; }
+.file code { white-space: normal; }
+.file span { color: var(--muted); font-size: 0.82rem; text-align: right; }
+
+.gave { list-style: none; padding: 0; margin: 1.5rem 0 2rem; border-left: 2px solid var(--rule); }
+.gave li { padding: 0 0 1.1rem 1.4rem; position: relative; }
+.gave li::before { content: ""; position: absolute; left: -6px; top: 0.55rem; width: 10px; height: 10px; border-radius: 50%; background: var(--paper); border: 2px solid var(--accent); }
+.gave b { font-family: var(--sans); font-size: 0.8rem; color: var(--gold); letter-spacing: 0.06em; text-transform: uppercase; display: block; }
+
+.pull { font: italic 1.5rem/1.45 var(--serif); color: var(--accent); border: 0; padding: 0; margin: 2.5rem 0; text-align: center; }
+.cta { margin: 4rem auto 0; padding: 2.2rem; border: 1px solid var(--rule); border-radius: 16px; background: var(--wash); text-align: center; }
+.cta h2 { margin: 0 0 0.6rem; }
+.cta .actions { justify-content: center; margin-top: 1.4rem; }
+@media (max-width: 760px) {
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .compare { grid-template-columns: minmax(0, 1fr); }
+}
+</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/site/mark.svg" alt="">Encantis</a>
+    <nav class="site-nav">
+      <a href="/learn/">Learn</a>
+      <a href="/docs/encantis.md">Reference</a>
+      <a href="/examples/">Examples</a>
+      <a href="/devlog/" aria-current="page">Devlog</a>
+      <a class="wide-only" href="https://github.com/creationix/encantis">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<header class="head">
+  <div class="wrap">
+    <p class="kicker">Case study</p>
+    <h1>Monkey Fist: one module for every browser</h1>
+    <p class="lede">A rope puzzle that makes its own levels moved its level generator from MoonBit to Encantis. It shipped two builds of the generator before. Now it ships one small WebAssembly module, and it's faster.</p>
+    <p class="byline"><img src="monkey-fist/icon.png" alt="">The Encantis devlog · <time datetime="2026-12-03">3 December 2026</time></p>
+  </div>
+</header>
+
+<figure class="shot">
+  <img src="monkey-fist/board.jpg" width="1600" height="1030" alt="A Monkey Fist level: braided ropes of many colours tangled on a square grid, with mirrors and springs">
+  <figcaption>The last of Monkey Fist's 120 Journey levels. Every board is made on the player's device.</figcaption>
+</figure>
+
+<div class="stats">
+  <div><b>1.6×</b><span>faster than the MoonBit WebAssembly it replaced</span></div>
+  <div><b>11×</b><span>faster than the game's original JavaScript</span></div>
+  <div><b>26%</b><span>smaller download than MoonBit's, compressed</span></div>
+  <div><b>−36.6k</b><span>lines in the repository: 49,057 removed, 12,494 added</span></div>
+</div>
+
+<article class="story">
+
+<h2>A puzzle that builds its own levels</h2>
+
+<p><a href="https://monkey-fist.revision.site/">Monkey Fist</a> is a calm puzzle about braided rope. Every tap slides a rope along its path, unless another is in the way, and the goal is to clear the board in as few taps as you can. There are 120 Journey levels on square and hexagonal grids, with mirrors and springs, and endless custom sets made for whatever size and difficulty you choose.</p>
+
+<p>None of those levels is stored. Each one is generated on the player's device: the generator lays out the ropes, then proves the board can be solved, works out its par by searching for the fewest taps, and plays it many times to measure how hard it feels. That's a lot of computation for the moment between tapping a level and seeing it, and it has to run on whatever phone, tablet or laptop the player has.</p>
+
+<h2>Three generators</h2>
+
+<p>The first generator was JavaScript. It worked, but its biggest boards took over two seconds each to make. So it was ported to <a href="https://www.moonbitlang.com/">MoonBit</a>, a language with a WebAssembly backend, and it got several times faster.</p>
+
+<p>MoonBit's fast build uses WebAssembly's garbage collection, which Safari only supports from version 18.2. Older iPhones and iPads couldn't run it. So the game shipped MoonBit's JavaScript build too, as a fallback, and the original JavaScript generator behind that: three copies of the same logic, chosen by what the browser could do.</p>
+
+<p>Encantis was born out of that problem. Its first feature was written for this generator, as an experiment: could a small language with no runtime and no garbage collector do the job in one plain WebAssembly module? In the eighteen days that followed, porting the generator drove every Encantis release, and now the port replaces MoonBit in the game.</p>
+
+<div class="compare">
+  <div>
+    <h3>Before: what a browser downloaded</h3>
+    <div class="file"><div>Safari 18.2+, Chrome, Firefox<br><code>gen.wasm</code> (MoonBit, wasm-gc)</div><span>44.0 KB<br>131 KB raw</span></div>
+    <div class="file"><div>Older Safari<br><code>gen.js</code> (MoonBit's JavaScript)</div><span>55.4 KB<br>552 KB raw</span></div>
+    <div class="file"><div>Without either<br><code>grid-generator.js</code></div><span>the original</span></div>
+  </div>
+  <div class="after">
+    <h3>After: every browser</h3>
+    <div class="file"><div>Safari 15+, Chrome, Firefox<br><code>core.wasm</code> (Encantis)</div><span>32.5 KB<br>83 KB raw</span></div>
+    <div class="file"><div>The game itself already needs Safari 15.4, so every browser that can play it runs the WebAssembly. No fallback needed.</div><span></span></div>
+  </div>
+</div>
+
+<h2>Faster</h2>
+
+<p>The fairest race is one where everyone makes the same boards. Square levels come out identical from every generator, so here are 102 of them, made by each:</p>
+
+<figure class="chart">
+  <h3>Time to generate 102 identical square levels</h3>
+  <p class="note">Seconds, lower is better. Node 26 on the same machine.</p>
+  <div class="row"><span class="label">Original JavaScript</span><span class="track"><span class="bar" style="width:100%"></span><span class="value">18.09 s</span></span></div>
+  <div class="row"><span class="label">MoonBit<small>JavaScript build</small></span><span class="track"><span class="bar" style="width:27.3%"></span><span class="value">4.93 s</span></span></div>
+  <div class="row"><span class="label">MoonBit<small>wasm-gc build</small></span><span class="track"><span class="bar" style="width:14.3%"></span><span class="value">2.58 s</span></span></div>
+  <div class="row us"><span class="label">Encantis</span><span class="track"><span class="bar" style="width:8.7%"></span><span class="value">1.58 s</span></span></div>
+</figure>
+
+<p>The whole Journey tells the same story. Each generator's Journey is a little different, because the Hex levels differ between them, so read this one as a feel for the whole game rather than a race:</p>
+
+<figure class="chart">
+  <h3>Time to generate all 120 Journey levels</h3>
+  <p class="note">Seconds, lower is better. Each generator's own Journey.</p>
+  <div class="row"><span class="label">Original JavaScript</span><span class="track"><span class="bar" style="width:100%"></span><span class="value">54.1 s</span></span></div>
+  <div class="row"><span class="label">MoonBit<small>JavaScript build</small></span><span class="track"><span class="bar" style="width:25.7%"></span><span class="value">13.9 s</span></span></div>
+  <div class="row"><span class="label">MoonBit<small>wasm-gc build</small></span><span class="track"><span class="bar" style="width:13.3%"></span><span class="value">7.2 s</span></span></div>
+  <div class="row us"><span class="label">Encantis</span><span class="track"><span class="bar" style="width:5.7%"></span><span class="value">3.1 s</span></span></div>
+</figure>
+
+<p>Nothing about this is magic. Encantis has no garbage collector to feed and no runtime to start. Boards, ropes and moves are plain values in registers or plain structs in memory, scratch space is a stack given back with <code>defer</code> (94 times in the generator), and an index the compiler can prove in range carries no check. What's left is the work itself.</p>
+
+<h2>Smaller</h2>
+
+<figure class="chart">
+  <h3>The generator a browser downloads</h3>
+  <p class="note">Kilobytes with brotli, as served. Lower is better.</p>
+  <div class="row"><span class="label">MoonBit<small>JavaScript build</small></span><span class="track"><span class="bar" style="width:100%"></span><span class="value">55.4 KB</span></span></div>
+  <div class="row"><span class="label">MoonBit<small>wasm-gc build</small></span><span class="track"><span class="bar" style="width:79.4%"></span><span class="value">44.0 KB</span></span></div>
+  <div class="row us"><span class="label">Encantis</span><span class="track"><span class="bar" style="width:58.7%"></span><span class="value">32.5 KB</span></span></div>
+</figure>
+
+<p>And it reaches more devices. Encantis's module uses only two WebAssembly features beyond the first version, multiple results and bulk memory, which every major browser has had since Safari 15. MoonBit's wasm-gc build needed Safari 18.2. The game's other code already needs Safari 15.4, so the generator is no longer what decides which devices can play.</p>
+
+<blockquote class="pull">One module, one code path, every browser.</blockquote>
+
+<h2>Less code</h2>
+
+<p>The change that replaced MoonBit adds 12,494 lines and removes 49,057. Most of what it removes is built output: MoonBit's two builds were committed as 34,552 lines of generated JavaScript, plus their WebAssembly. Encantis's build is one binary, <code>core.wasm</code>.</p>
+
+<p>The source is about the same size on both sides: 10,923 lines of MoonBit and its glue, scripts and tests out, 11,031 lines of Encantis in 27 modules in. The JavaScript around the generator is now 72 lines. And the browser no longer loads the original JavaScript generator as a fallback; it stays in the repository, for Node only.</p>
+
+<h2>What the game gave the language</h2>
+
+<p>The port was the best thing that happened to Encantis. A real program with real performance needs found what was missing and what was wrong:</p>
+
+<ul class="gave">
+  <li><b><a href="0.1.md">0.1</a></b><code>defer</code>, so the search could give back its scratch space on every way out.</li>
+  <li><b><a href="0.3.md">0.3</a></b>Nineteen bugs, found by the port and fixed at their root, and comptime for the generator's containers.</li>
+  <li><b><a href="0.5.md">0.5</a></b>Enums and nested functions, which the port asked for and is moving onto now, and <code>encantis lib</code>, for the apps.</li>
+  <li><b><a href="0.5.md#names-without-hyphens">0.5</a></b>Names without hyphens, after the port showed what they cost.</li>
+</ul>
+
+<h2>What's next</h2>
+
+<p>Monkey Fist is also an app for iPhone, iPad and Android, written in Flutter. Next, the apps get the same generator: <code>encantis lib</code> turns the same Encantis source into a C library, which Flutter calls through <code>dart:ffi</code>. One generator, written once, for the web and for every app.</p>
+
+<p>Meanwhile, the Encantis compiler itself is <a href="rust.md">being written again in Rust</a>, and Monkey Fist's levels are part of how it's tested: the new compiler must make exactly the same boards.</p>
+
+<h2>Made with revision</h2>
+
+<p>Both Monkey Fist's site and this one are served by <a href="https://revision.studio">revision</a>, which serves a git repository as it is, with no build step: a push is a deploy, and every page works offline. This article is a page in the Encantis repository, like the language's reference.</p>
+
+<aside class="cta">
+  <h2>Play it, or write your own</h2>
+  <p class="muted">Monkey Fist is free to play in your browser. Encantis is free to use, under MIT or Apache-2.0.</p>
+  <div class="actions">
+    <a class="button primary" href="https://monkey-fist.revision.site/web/">Play Monkey Fist</a>
+    <a class="button" href="/learn/">Learn Encantis</a>
+    <a class="button" href="https://revision.studio">Try revision</a>
+  </div>
+</aside>
+
+</article>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>Encantis · MIT or Apache-2.0</span>
+    <nav><a href="/learn/">Learn</a><a href="/docs/encantis.md">Reference</a><a href="/docs/grammar.md">Grammar</a><a href="/devlog/">Devlog</a><a href="https://github.com/creationix/encantis">GitHub</a><a href="https://revision.studio">Served by revision</a></nav>
+  </div>
+</footer>
+</body>
+</html>

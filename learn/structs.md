@@ -1,0 +1,132 @@
+# Structs, tuples and enums
+
+<!-- spec:begin compile -->
+
+## Structs
+
+A struct type is a list of named fields. `type` gives it a name, and the name called like a function builds one.
+
+```ents
+type Point = (x: f32, y: f32)
+
+func midpoint(a: Point, b: Point) -> Point =>
+  Point((a.x + b.x) / 2, (a.y + b.y) / 2)
+
+func length2(p: Point) -> f32 => p.x * p.x + p.y * p.y
+
+test "structs" {
+  let m = midpoint(Point(0, 0), Point(4, 2))
+  assert m.x == 2 && m.y == 1
+  assert length2(Point(3, 4)) == 25
+}
+```
+
+A struct is a value, and like every value it lives in registers. A `Point` is two `f32`s: as a parameter it's two WebAssembly parameters, as a result two results, and as a variable two locals. `midpoint` compiles to a function of four `f32` parameters and two `f32` results, with no memory, no pointer and no copy. `m.x` is just a local.
+
+## Tuples
+
+A tuple is a struct whose fields have no names: `(u32, u32)`, built as `(1, 2)`. Function results are tuples, and `let` takes one apart by position. A struct can be taken apart by field name too.
+
+```ents
+type Point = (x: f32, y: f32)
+
+func bounds(xs: []f32) -> (lo: f32, hi: f32) {
+  lo = xs[0] ?? 0
+  hi = lo
+  for x in xs {
+    lo = min(lo, x)
+    hi = max(hi, x)
+  }
+}
+
+test "taking values apart" {
+  let lo, hi = bounds([2, 7, -1])
+  assert lo == -1 && hi == 7
+  let (x:, y: up) = Point(3, 5)
+  assert x == 3 && up == 5
+}
+```
+
+`let (x:, y: up) = ...` binds the field `x` as `x` and the field `y` as `up`.
+
+## Structs in memory
+
+In memory, a struct is laid out field after field. A table of structs in `data` is laid out when the program is compiled, strings and all, and a pointer to a struct reads one field at a time.
+
+```ents
+type Item = (name: []u8, price: u16)
+
+data menu = [
+  Item("tea", 300),
+  Item("coffee", 350),
+  Item("cake", 425),
+]
+
+func total(items: *[3]Item) -> (sum: u32) {
+  for i in 3 {
+    sum += items[i].price
+  }
+}
+
+test "a table of structs" {
+  assert total(menu) == 1075
+  assert menu[1].name.len == 6
+  assert (menu[2].name[0] ?? 0) == 'c'
+}
+```
+
+`items[i].price` is one 16-bit load, from the address of the element plus the offset of `price`. Only the field you read is loaded.
+
+## Enums
+
+An enum is one of several variants, and each variant can carry fields. `match` takes it apart, and the compiler checks that every variant is handled.
+
+```ents
+enum Shape {
+  Circle(r: f32)
+  Rect(w: f32, h: f32)
+  Empty
+}
+
+func area(s: Shape) -> f32 => match s {
+  Circle(r) => 3.14159 * r * r
+  Rect(w, h) => w * h
+  Empty => 0
+}
+
+func is_round(s: Shape) -> bool {
+  if let Circle(r) = s { return r > 0 }
+  return false
+}
+
+test "enums" {
+  assert area(Rect(2, 3)) == 6
+  assert area(Empty) == 0
+  assert is_round(Circle(1))
+  assert !is_round(Rect(1, 1))
+}
+```
+
+A `Shape` in registers is a tag and room for its largest variant: an `i32` and two `f32`s. `match` tests the tag. Leave out a variant without a `_` arm and the program doesn't compile, so adding a variant shows you every `match` that has to handle it. `if let` takes one variant when that's the only one you care about.
+
+## Methods
+
+`x.f(a)` calls `f(x, a)` when `x` has no field named `f`. There are no classes and no method declarations: any function whose first parameter fits can be called this way. It reads well for chains of calls.
+
+```ents
+type Vec2 = (x: f32, y: f32)
+
+func add(a: Vec2, b: Vec2) -> Vec2 => Vec2(a.x + b.x, a.y + b.y)
+func scale(v: Vec2, k: f32) -> Vec2 => Vec2(v.x * k, v.y * k)
+func dot(a: Vec2, b: Vec2) -> f32 => a.x * b.x + a.y * b.y
+
+test "methods are calls" {
+  let v = Vec2(1, 2).add(Vec2(3, 4)).scale(2)
+  assert v.x == 8 && v.y == 12
+  assert v.dot(Vec2(1, 0)) == 8
+}
+```
+
+Next: [comptime](comptime.md).
+
+<!-- spec:end -->

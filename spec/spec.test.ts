@@ -105,9 +105,14 @@ const dir = import.meta.dir
 // one, and its closing fence then opened a block that swallowed the markers.
 const readText = async (path: string) => (await readFile(path, 'utf8')).replace(/\r\n/g, '\n')
 const specFiles = (await readdir(dir)).filter(f => f.endsWith('.md') && f !== 'README.md').sort()
+// The site's guide and devlog teach with examples, marked as regions like the
+// reference's, so that what they show stays what the compiler does.
+const pages = async (folder: string) =>
+  (await readdir(join(dir, '..', folder))).filter(f => f.endsWith('.md')).sort().map(f => `${folder}/${f}`)
 const specs = [
   ...specFiles.map(file => ({ name: file, path: join(dir, file), regionsOnly: false })),
   { name: 'docs/encantis.md', path: join(dir, '../docs/encantis.md'), regionsOnly: true },
+  ...[...(await pages('learn')), ...(await pages('devlog'))].map(name => ({ name, path: join(dir, '..', name), regionsOnly: true })),
 ]
 
 type Rewrite = { start: number; end: number; text: string }

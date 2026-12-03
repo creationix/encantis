@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="release" content="dev">
+<title>Encantis: a systems language for WebAssembly</title>
+<meta name="description" content="Encantis is a small systems programming language that compiles to WebAssembly you could have written by hand: explicit types, direct control of memory, no runtime.">
+<meta property="og:title" content="Encantis">
+<meta property="og:description" content="A systems language for WebAssembly: the module you would have written by hand, with types, tests and tools.">
+<meta property="og:image" content="https://encantis.revision.site/site/share.png">
+<meta property="og:url" content="https://encantis.revision.site/">
+<meta name="twitter:card" content="summary_large_image">
+<script type="module" src="/site/highlight.js"></script>
+<style>
+.hero { padding: 5.5rem 0 4.5rem; }
+.hero .wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 4rem; align-items: center; }
+.hero h1 { font-size: clamp(2.6rem, 5.4vw, 4.1rem); margin-bottom: 1.4rem; }
+.hero h1 em { font-style: italic; color: var(--accent); }
+.hero .lede { margin-bottom: 2rem; max-width: 34rem; }
+.hero .release { margin-top: 1.25rem; font: 0.85rem/1.4 var(--sans); color: var(--muted); }
+.hero .status { margin-top: 1rem; max-width: 34rem; padding: 0.75rem 1rem; border-left: 3px solid var(--gold); background: var(--wash); border-radius: 0 8px 8px 0; font: 0.88rem/1.5 var(--sans); color: var(--ink-2); }
+.hero .status b { color: var(--ink); }
+
+.listing { border: 1px solid var(--rule); border-radius: 14px; background: var(--sheet); box-shadow: 0 1px 0 var(--rule), 0 24px 60px -30px rgb(40 30 90 / 0.35); overflow: hidden; }
+.listing header { display: flex; justify-content: space-between; align-items: baseline; padding: 0.7rem 1.2rem; border-bottom: 1px solid var(--rule); font: 500 0.78rem/1 var(--sans); color: var(--muted); }
+.listing header b { color: var(--ink-2); font-weight: 600; font-family: var(--mono); }
+.listing pre { border: 0; border-radius: 0; margin: 0; font-size: 0.82rem; }
+.listing .out { border-top: 1px solid var(--rule); }
+.listing .out pre { background: var(--wash); }
+.tablist { display: flex; gap: 0.25rem; padding: 0.5rem 0.6rem 0; border-bottom: 1px solid var(--rule); overflow-x: auto; background: var(--wash); }
+.tablist button { font: 500 0.82rem/1 var(--sans); color: var(--muted); background: none; border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; padding: 0.6rem 0.85rem; cursor: pointer; white-space: nowrap; margin-bottom: -1px; }
+.tablist button:hover { color: var(--ink); }
+.tablist button[aria-selected="true"] { color: var(--accent); background: var(--sheet); border-color: var(--rule); font-weight: 600; }
+
+section { padding: 4.5rem 0; }
+section > .wrap > h2 { font-size: clamp(1.9rem, 3.4vw, 2.5rem); margin: 0 0 0.8rem; }
+section > .wrap > .lede { max-width: 40rem; margin-bottom: 3rem; }
+.band { background: var(--wash); border-block: 1px solid var(--rule); }
+
+.principles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3.5rem 4rem; }
+.principle h3 { margin: 0 0 0.5rem; font-size: 1.35rem; }
+.principle p { color: var(--ink-2); margin-bottom: 1.1rem; }
+.principle pre { margin: 0; }
+
+.made { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; }
+.card { display: block; border: 1px solid var(--rule); border-radius: 14px; background: var(--sheet); padding: 1.8rem; color: var(--ink); text-decoration: none; transition: border-color 0.15s; }
+.card:hover { border-color: var(--accent); }
+.card h3 { margin: 0 0 0.5rem; }
+.card p { color: var(--ink-2); margin: 0 0 1.2rem; }
+.card .figures { display: flex; gap: 2rem; font-family: var(--sans); }
+.card .figures b { display: block; font: 600 1.6rem/1.1 var(--serif); font-variant-numeric: lining-nums; color: var(--accent); }
+.card .figures span { font-size: 0.8rem; color: var(--muted); }
+.card .more { display: inline-block; margin-top: 1.2rem; font: 600 0.9rem/1 var(--sans); color: var(--accent); }
+
+.tools { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.5rem; }
+.tool h3 { font-size: 1.1rem; margin: 0 0 0.4rem; }
+.tool p { font-size: 0.95rem; color: var(--ink-2); margin: 0; }
+
+.install { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 3rem; align-items: start; }
+.install pre { margin-bottom: 1rem; }
+
+.posts { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--rule); }
+.posts li { display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: 1.5rem; padding: 1.1rem 0; border-bottom: 1px solid var(--rule); }
+.posts time { font: 0.85rem/1.9 var(--sans); color: var(--muted); font-variant-numeric: tabular-nums lining-nums; }
+.posts a { font-weight: 600; text-decoration: none; color: var(--ink); }
+.posts a:hover { color: var(--accent); }
+.posts p { margin: 0.2rem 0 0; color: var(--ink-2); font-size: 0.95rem; }
+
+@media (max-width: 960px) {
+  .hero .wrap, .principles, .install { grid-template-columns: minmax(0, 1fr); gap: 2.5rem; }
+  .hero { padding-top: 3rem; }
+  .made { grid-template-columns: minmax(0, 1fr); }
+  .tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .tools { grid-template-columns: minmax(0, 1fr); }
+  .posts li { grid-template-columns: minmax(0, 1fr); gap: 0.2rem; }
+}
+</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/site/mark.svg" alt="">Encantis</a>
+    <nav class="site-nav">
+      <a href="/learn/">Learn</a>
+      <a href="/docs/encantis.md">Reference</a>
+      <a href="/examples/">Examples</a>
+      <a href="/devlog/">Devlog</a>
+      <a class="wide-only" href="https://github.com/creationix/encantis">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<section class="hero">
+  <div class="wrap">
+    <div>
+      <p class="kicker">A systems language for WebAssembly</p>
+      <h1>The module you would have <em>written by hand</em>.</h1>
+      <p class="lede">Encantis gives WebAssembly the types, tests and tools of a real language, and keeps nothing between your code and the machine: no runtime, no garbage collector, no hidden allocation.</p>
+      <div class="actions">
+        <a class="button primary" href="/learn/">Learn Encantis</a>
+        <a class="button" href="#install">Install</a>
+        <a class="button" href="/docs/encantis.md">Reference</a>
+      </div>
+      <p class="release">Latest release <a id="release" href="https://github.com/creationix/encantis/releases/latest">0.5.0</a> · MIT or Apache-2.0</p>
+      <p class="status"><b>Pre-1.0, in active development.</b> The language still changes between releases, sometimes in ways that break code. Each change is in the <a href="/devlog/">devlog</a> with why it was made.</p>
+    </div>
+    <figure class="listing tabs">
+      <div class="tablist" role="tablist" aria-label="Examples">
+        <button role="tab" aria-selected="true" aria-controls="ex-hello">Hello, WASI</button>
+        <button role="tab" aria-selected="false" aria-controls="ex-proof">Proofs</button>
+        <button role="tab" aria-selected="false" aria-controls="ex-regs">Registers</button>
+        <button role="tab" aria-selected="false" aria-controls="ex-gen">Comptime</button>
+        <button role="tab" aria-selected="false" aria-controls="ex-opt">Optionals</button>
+      </div>
+
+      <div class="panel" id="ex-hello" role="tabpanel">
+        <header><b>hello.ents</b><span><code>encantis run hello.ents</code> → Hello, world!</span></header>
+<pre><code class="language-ents">import "wasi_snapshot_preview1" (
+  "fd_write" func fd_write(fd: i32, iovs: [][]u8,
+                           written: *mut u32) -> i32
+)
+export memory
+
+// A [][]u8 is a list of (pointer, length) pairs: WASI's iovecs.
+// The strings and the list are packed into memory as it compiles.
+export "_start" func main() {
+  fd_write(1, ["Hello, ", "world!\n"], &amp;mut 0)
+}</code></pre>
+        <div class="out">
+          <header><b>hello.wasm</b><span>→ 151 bytes with <code>--release</code>, names restored</span></header>
+<pre><code class="language-wat">(module
+  (import "wasi_snapshot_preview1" "fd_write"
+    (func $fd_write (param $fd i32)
+      (param $iovs_ptr i32) (param $iovs_len i32)
+      (param $written i32) (result i32)))
+  (memory (export "memory") 1)
+  (func $main (export "_start")
+    (drop (call $fd_write (i32.const 1) (i32.const 22) (i32.const 2)
+                          (i32.const 38))))
+  (data (i32.const 8) "Hello, ")
+  (data (i32.const 15) "world!\0a")
+  ;; the iovecs: (8, 7) and (15, 7)
+  (data (i32.const 22) "\08\00\00\00\07\00\00\00\0f\00\00\00\07"))</code></pre>
+        </div>
+      </div>
+
+      <div class="panel" id="ex-proof" role="tabpanel" hidden>
+        <header><b>histogram.ents</b><span>a byte can't miss a 256-entry table</span></header>
+<pre><code class="language-ents">// A u8 is below 256, so it indexes a [256] table with no check.
+export func histogram(bytes: []u8, counts: *mut [256]u32) {
+  for b in bytes { counts[b] += 1 }
+}
+
+// i counts below n, so its type is u32#n: no check either.
+func dot(comptime n: u32, a: *[n]f32, b: *[n]f32) -> (sum: f32) {
+  for i in n { sum += a[i] * b[i] }
+}</code></pre>
+        <div class="out">
+          <header><b>histogram</b><span>→ <code>--release</code>, names restored: no bounds check</span></header>
+<pre><code class="language-wat">(func $histogram
+  (param $bytes_ptr i32) (param $bytes_len i32) (param $counts i32)
+  (local $b i32)
+  (loop $next
+    (if (local.get $bytes_len)
+      (then
+        (i32.store
+          (i32.add (local.get $counts)
+            (i32.shl (local.tee $b (i32.load8_u (local.get $bytes_ptr)))
+                     (i32.const 2)))
+          (i32.add
+            (i32.load (i32.add (local.get $counts)
+                               (i32.shl (local.get $b) (i32.const 2))))
+            (i32.const 1)))
+        (local.set $bytes_ptr (i32.add (local.get $bytes_ptr) (i32.const 1)))
+        (local.set $bytes_len (i32.sub (local.get $bytes_len) (i32.const 1)))
+        (br $next)))))</code></pre>
+        </div>
+      </div>
+
+      <div class="panel" id="ex-regs" role="tabpanel" hidden>
+        <header><b>point.ents</b><span>a struct is its fields</span></header>
+<pre><code class="language-ents">type Point = (x: f32, y: f32)
+
+// A Point is two f32s: passed as two parameters,
+// returned as two results. No memory, no pointer.
+export func midpoint(a: Point, b: Point) -> Point =>
+  Point((a.x + b.x) / 2, (a.y + b.y) / 2)</code></pre>
+        <div class="out">
+          <header><b>midpoint</b><span>→ 66 bytes with <code>--release</code>, names restored</span></header>
+<pre><code class="language-wat">(func $midpoint (export "midpoint")
+  (param $a_x f32) (param $a_y f32) (param $b_x f32) (param $b_y f32)
+  (result f32 f32)
+  (f32.mul (f32.add (local.get $a_x) (local.get $b_x)) (f32.const 0.5))
+  (f32.mul (f32.add (local.get $a_y) (local.get $b_y)) (f32.const 0.5)))</code></pre>
+        </div>
+      </div>
+
+      <div class="panel" id="ex-gen" role="tabpanel" hidden>
+        <header><b>bounds.ents</b><span>types and sizes are compile-time parameters</span></header>
+<pre><code class="language-ents">// A type is a function, run by the compiler.
+func Pair(comptime T: type) -> type => (lo: T, hi: T)
+
+// T is a type and n a size, both known as it compiles.
+func bounds(comptime T: type, comptime n: u32, xs: *[n]T) -> Pair(T) {
+  let lo = xs[0]
+  let hi = xs[0]
+  for x in xs {
+    lo = min(lo, x)
+    hi = max(hi, x)
+  }
+  return Pair(T)(lo, hi)
+}
+
+export func span(xs: *[8]f32) -> f32 {
+  let p = bounds(xs)   // bounds&lt;f32|8&gt;
+  return p.hi - p.lo
+}</code></pre>
+        <div class="out">
+          <header><b>span</b><span>→ 100 bytes with <code>--release</code>, names restored</span></header>
+<pre><code class="language-wat">(func $span (export "span") (param $xs i32) (result f32)
+  (local $hi f32) (local $lo f32) (local $x f32) (local $end i32)
+  (local.set $lo (local.tee $hi (f32.load (local.get $xs))))
+  (local.set $end (i32.add (local.get $xs) (i32.const 32)))  ;; 8 × f32
+  (loop $next
+    (local.set $lo (f32.min (local.tee $x (f32.load (local.get $xs)))
+                            (local.get $lo)))
+    (local.set $hi (f32.max (local.get $hi) (local.get $x)))
+    (br_if $next (i32.ne (local.tee $xs (i32.add (local.get $xs) (i32.const 4)))
+                         (local.get $end))))
+  (f32.sub (local.get $hi) (local.get $lo)))</code></pre>
+        </div>
+      </div>
+
+      <div class="panel" id="ex-opt" role="tabpanel" hidden>
+        <header><b>lookup.ents</b><span>what can't be proven is spelled out</span></header>
+<pre><code class="language-ents">// A slice's length is known only at run time, so an index
+// may miss: the type says so, and ?? says what then.
+export func at(xs: []u32, i: u32) -> u32 => xs[i] ?? 0
+
+// if let names the value only where it exists.
+export func first_or(xs: []u32, fallback: u32) -> u32 {
+  if let x = xs[0] { return x }
+  return fallback
+}</code></pre>
+        <div class="out">
+          <header><b>at</b><span>→ <code>--release</code>, names restored: one compare, no trap</span></header>
+<pre><code class="language-wat">(func $at (export "at")
+  (param $xs_ptr i32) (param $xs_len i32) (param $i i32) (result i32)
+  (if (result i32) (i32.gt_u (local.get $xs_len) (local.get $i))
+    (then
+      (i32.load (i32.add (local.get $xs_ptr)
+                         (i32.shl (local.get $i) (i32.const 2)))))
+    (else (i32.const 0))))</code></pre>
+        </div>
+      </div>
+    </figure>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <h2>A type system that pays its way</h2>
+    <p class="lede">Every type says what the WebAssembly will be, and what the compiler can prove it doesn't have to check at run time. Each construct has one translation, and the reference says what it is.</p>
+    <div class="principles">
+      <div class="principle">
+        <h3>Integers that know their range</h3>
+        <p>A <code>u32#4</code> is a number below 4. Remainders, masks and comparisons give one, and an index of that type into a table of that size needs no check at run time.</p>
+<pre><code class="language-ents">data palette = [0x1d1b18:u32, 0x4a37a6, 0x9c6f12, 0xfbfaf6]
+
+// i % 4 is a u32#4: no check
+func color(i: u32) -> u32 => palette[i % 4]
+
+// After the comparison, i is known to be below 4
+func shade(i: u32) -> u32 => if i < 4 { palette[i] } else { 0 }</code></pre>
+      </div>
+      <div class="principle">
+        <h3>Pointers are read-only until you say otherwise</h3>
+        <p>A <code>*T</code> or <code>[]T</code> only reads. Writing takes <code>*mut T</code> or <code>[]mut T</code>, so a signature tells you what a function may change, and the compiler holds it to that.</p>
+<pre><code class="language-ents">func reset(counts: *[4]u32) {
+  counts[0] = 0
+}</code></pre>
+<pre class="language-errors"><code>cannot write through const pointer — use *mut for mutable access</code></pre>
+      </div>
+      <div class="principle">
+        <h3>Data is laid out for you</h3>
+        <p>A literal that lives in memory is packed into the module's data section as it compiles: structs, the strings their slices point to, tables of them. Nothing runs at start-up to build it.</p>
+<pre><code class="language-ents">type Item = (name: []u8, price: u16)
+
+data menu = [
+  Item("tea", 300),
+  Item("coffee", 350),
+  Item("cake", 425),
+]
+
+export func price(i: u32) -> u16 => menu[i % 3].price</code></pre>
+      </div>
+      <div class="principle">
+        <h3>Tests live beside the code</h3>
+        <p>A <code>test</code> block sits next to what it tests and runs with <code>encantis test</code>. Tests are never part of the module you ship.</p>
+<pre><code class="language-ents">func clamp(x: i32, lo: i32, hi: i32) -> i32 =>
+  min(max(x, lo), hi)
+
+test "clamp keeps a value in range" {
+  assert clamp(5, 0, 10) == 5
+  assert clamp(-3, 0, 10) == 0
+  assert clamp(42, 0, 10) == 10
+}</code></pre>
+      </div>
+      <div class="principle">
+        <h3>Enums, with payloads</h3>
+        <p>Tagged unions and <code>match</code>, checked for every variant. In registers an enum is its tag and room for its largest variant: a <code>Shape</code> is an <code>i32</code> and two <code>f32</code>s.</p>
+<pre><code class="language-ents">enum Shape {
+  Circle(r: f32)
+  Rect(w: f32, h: f32)
+}
+
+func area(s: Shape) -> f32 => match s {
+  Circle(r) => 3.14159 * r * r
+  Rect(w, h) => w * h
+}</code></pre>
+      </div>
+      <div class="principle">
+        <h3>The host is a first-class citizen</h3>
+        <p>Imports and exports are declarations, and the host's objects are typed references that are never null unless you say so. The same module runs in a browser, on a server, or natively as a C library.</p>
+<pre><code class="language-ents">type Canvas = host
+
+import "canvas" (
+  "fill_rect" func fill_rect(c: Canvas, x: f32, y: f32,
+                             w: f32, h: f32)
+)
+
+export func draw(c: Canvas, t: f32) {
+  fill_rect(c, t * 10, 20, 32, 32)
+}</code></pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Made with Encantis</h2>
+    <p class="lede">Real programs, written in Encantis and running today.</p>
+    <div class="made">
+      <a class="card" href="/devlog/monkey-fist.html">
+        <p class="kicker">Case study</p>
+        <h3>Monkey Fist's level generator</h3>
+        <p>A rope puzzle game moved its level generator from MoonBit to Encantis: one plain WebAssembly module for every browser, and faster than before.</p>
+        <div class="figures">
+          <div><b>1.6×</b><span>faster than MoonBit's wasm</span></div>
+          <div><b>32.5 KB</b><span>compressed, for every browser</span></div>
+        </div>
+        <span class="more">Read the story →</span>
+      </a>
+      <a class="card" href="/examples/browser/">
+        <p class="kicker">Play it</p>
+        <h3>Lantern</h3>
+        <p>A small arcade game written in Encantis: all of its rules and its drawing, which a small JavaScript host puts on a canvas and plays as sound.</p>
+        <div class="figures">
+          <div><b>7 KB</b><span>of WebAssembly</span></div>
+          <div><b>0</b><span>dependencies</span></div>
+        </div>
+        <span class="more">Play Lantern →</span>
+      </a>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <h2>Tools that come with it</h2>
+    <p class="lede">One command does everything, and the editor knows what the compiler knows.</p>
+    <div class="tools">
+      <div class="tool"><h3>The compiler</h3><p><code>encantis</code> checks, compiles, tests, formats and optimizes, as one self-contained binary for Linux, macOS and Windows.</p></div>
+      <div class="tool"><h3>VS Code</h3><p>Diagnostics as you type, hover, completion, rename, inlay hints and a live preview of the WebAssembly, on the desktop and on the web.</p></div>
+      <div class="tool"><h3>Any editor</h3><p><code>encantis lsp</code> is a language server for any editor, and a plugin gives Claude Code the same view of your program.</p></div>
+      <div class="tool"><h3>Native libraries</h3><p><code>encantis lib</code> turns a program into a C library, with an FFI layer that Flutter's <code>dart:ffi</code> can call.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap install">
+    <div>
+      <h2>Install</h2>
+      <p class="lede">Download the archive for your platform from the <a href="https://github.com/creationix/encantis/releases/latest">latest release</a>, unpack it, and put <code>encantis</code> on your <code>PATH</code>. It needs nothing else.</p>
+      <p>Builds for Linux (x64, arm64), macOS (Apple silicon, Intel) and Windows (x64), each with a <code>SHA256SUMS</code> to check. The VS Code extension is <a href="https://marketplace.visualstudio.com/items?itemName=creationix.encantis-vscode-ext">Encantis Language</a> on the Marketplace.</p>
+    </div>
+    <div>
+<pre><code>encantis test gcd.ents               # run its tests
+encantis wasm gcd.ents -o gcd.wasm   # compile it
+encantis wasm gcd.ents --release     # as small as it gets
+encantis fmt gcd.ents                # format it</code></pre>
+<pre><code>code --install-extension creationix.encantis-vscode-ext</code></pre>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <h2>From the devlog</h2>
+    <p class="lede">What changed in each release, and why.</p>
+    <ul class="posts">
+      <li><time datetime="2026-12-03">3 December 2026</time><div><a href="/devlog/monkey-fist.html">Monkey Fist: one module for every browser</a><p>What porting a game's level generator taught the language, and what the language gave the game back.</p></div></li>
+      <li><time datetime="2026-12-02">2 December 2026</time><div><a href="/devlog/0.5.md">Encantis 0.5: enums, nested functions, and native libraries</a><p>Tagged unions, functions inside functions, C libraries for Flutter, and names without hyphens.</p></div></li>
+      <li><time datetime="2026-11-24">24 November 2026</time><div><a href="/devlog/0.4.md">Encantis 0.4: a reference, and an editor that knows the language</a><p>The whole language written down, examples to match it, and a language server for every editor.</p></div></li>
+    </ul>
+    <p style="margin-top:1.5rem"><a href="/devlog/">All posts →</a></p>
+  </div>
+</section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>Encantis · MIT or Apache-2.0</span>
+    <nav><a href="/learn/">Learn</a><a href="/docs/encantis.md">Reference</a><a href="/docs/grammar.md">Grammar</a><a href="/devlog/">Devlog</a><a href="https://github.com/creationix/encantis">GitHub</a><a href="https://revision.studio">Served by revision</a></nav>
+  </div>
+</footer>
+
+<script>
+// The example tabs
+for (const tab of document.querySelectorAll('.tablist [role="tab"]')) {
+  tab.addEventListener("click", () => {
+    for (const other of tab.parentElement.children) {
+      other.setAttribute("aria-selected", String(other === tab))
+      document.getElementById(other.getAttribute("aria-controls")).hidden = other !== tab
+    }
+  })
+}
+// The release revision says this deploy is (the nearest tag), where it has one
+const release = document.querySelector('meta[name="release"]')?.content ?? "dev"
+if (/^v\d/.test(release)) document.getElementById("release").textContent = release.replace(/^v/, "").replace(/\+\d+$/, "")
+</script>
+</body>
+</html>

@@ -1,0 +1,203 @@
+# Memory, pointers and slices
+
+<!-- spec:begin compile -->
+
+Variables live in registers. WebAssembly locals and globals hold numbers and nothing else, so anything bigger, like a string, a table or a buffer, lives in the module's linear memory, and the code reaches it through an address. Encantis gives those addresses types.
+
+## Data
+
+`data` lays out values in the module's data section when the program is compiled, and names the address they're at.
+
+```ents
+data primes = [2:u32, 3, 5, 7, 11, 13]
+data greeting = "hello"
+data scratch = mut [0:u8; 256]
+
+test "data" {
+  assert primes[4] == 11
+  assert primes.len == 6
+  assert greeting[0] == 'h'
+  scratch[0] = 42
+  assert scratch[0] == 42
+}
+```
+
+`primes` is a `*[6]u32`, a pointer to six `u32`s, and `greeting` is a `*[5]u8`. Data is read-only unless it says `mut`. `[0:u8; 256]` is 256 zero bytes, and `mut` lets the program write to them.
+
+The compiler places everything for you: data starts at address 8, each value aligned for its type, so `0` is never a valid address. A string written anywhere in a program, as an argument for example, is laid out the same way.
+
+## Pointers
+
+A pointer type says what it points to and whether it may be written through.
+
+| Type | What it is |
+|---|---|
+| `*T` | the address of one `T`, read-only |
+| `*mut T` | the address of one `T`, writable |
+| `*[N]T` | the address of `N` `T`s in a row |
+| `[*]T` | the address of a run of `T`s of unknown length |
+| `[]T` | a slice: an address and a length |
+
+Pointers are read-only unless they say `mut`. Writing through a `*T` is an error, so a function that takes one promises not to change what it points to. A `*mut T` is accepted wherever a `*T` is wanted.
+
+```ents
+func reset(counts: *[4]u32) {
+  counts[0] = 0
+}
+```
+
+```errors
+cannot write through const pointer — use *mut for mutable access
+```
+
+`p.*` is the value a pointer points to, and `&p[i]` is an element's address.
+
+```ents
+data counter = mut [0:u32]
+
+func bump(p: *mut u32) {
+  p.* += 1
+}
+
+test "through a pointer" {
+  bump(&counter[0])
+  bump(&counter[0])
+  assert counter[0] == 2
+}
+```
+
+## Slices
+
+A slice, `[]T`, is a pointer and a length, held in two registers. `.len` is its length, and a pointer to an array is accepted wherever a slice is wanted. A slice is how a function takes "some bytes" or "some numbers" without caring where they came from.
+
+```ents
+func sum(xs: []u32) -> (total: u32) {
+  for x in xs { total += x }
+}
+
+data weights = [3:u32, 1, 4, 1, 5]
+
+test "slices" {
+  assert sum(weights) == 14
+  assert sum(weights[1..3]) == 5
+  assert sum(weights[3..]) == 6
+  assert sum([]) == 0
+}
+```
+
+`xs[a..b]` is the slice of the elements from `a` up to `b`, sharing the same memory. Leave out either end to go to the start or the end. A range can be assigned too: `buf[a..b] = v` fills the range with `v`, and `buf[a..b] = src` copies `src` into it, each with one bulk memory instruction.
+
+```ents
+data buf = mut [0:u8; 8]
+
+func clear(b: []mut u8) {
+  b[..] = 0
+}
+
+test "fill and copy" {
+  buf[0..4] = 7
+  assert buf[3] == 7 && buf[4] == 0
+  buf[4..8] = "abcd"
+  assert buf[5] == 'b'
+  clear(buf)
+  assert buf[5] == 0
+}
+```
+
+## Indexes the compiler proves
+
+Reading past the end of an array is a bug. Most languages either check every index when the program runs, or check none. Encantis checks an index when the program is compiled if it can, and makes you say what should happen when it can't.
+
+An array's length is part of its type, `*[4]u32`, and an integer can carry a range too: a `u32#4` is a `u32` known to be below 4. The compiler works these ranges out for you. `i % 4` is a `u32#4`, a `u8` is below 256, a `for i in 4` counts with a `u32#4`, and after `if i < 4` the `i` inside is known to be below 4. An index with such a range needs no check, and gets none.
+
+```ents
+data palette = [0x1d1b18:u32, 0x4a37a6, 0x9c6f12, 0xfbfaf6]
+
+// i % 4 is below 4: no check
+func color(i: u32) -> u32 => palette[i % 4]
+
+// After the comparison, i is below 4: no check
+func shade(i: u32) -> u32 => if i < 4 { palette[i] } else { 0 }
+
+// A byte can't miss a table of 256: no check
+func histogram(bytes: []u8, counts: *mut [256]u32) {
+  for b in bytes { counts[b] += 1 }
+}
+
+test "proven indexes" {
+  assert color(5) == 0x4a37a6
+  assert shade(9) == 0
+  data counts = mut [0:u32; 256]
+  histogram("abca", counts)
+  assert counts['a'] == 2
+}
+```
+
+When the compiler can't prove an index is in range, like any index into a slice, whose length is only known at run time, the index gives an optional value. `??` says what to use when it misses, and `if let` runs code only when it hits.
+
+```ents
+func at(xs: []u32, i: u32) -> u32 => xs[i] ?? 0
+
+func first_or(xs: []u32, fallback: u32) -> u32 {
+  if let x = xs[0] { return x }
+  return fallback
+}
+
+test "checked indexes" {
+  assert at([1, 2, 3], 1) == 2
+  assert at([1, 2, 3], 7) == 0
+  assert first_or([], 9) == 9
+}
+```
+
+Leaving it out is an error, not a hidden check:
+
+```ents
+func at(xs: []u32, i: u32) -> u32 => xs[i]
+```
+
+```errors
+runtime index on []u32 requires 'if let' or '??' (no optional type for u32)
+```
+
+So every index into an array or a slice is one of two kinds: proven, and free, or checked, with the fallback written where you can see it. The one exception is in the type: a many-pointer, `[*]T`, has no length, so indexing it checks nothing, like a pointer in C.
+
+## defer
+
+`defer` runs an expression when the block it's in ends, however it ends: at its last line, by `return`, or by `break`. With several, the newest runs first. It's how Encantis gives back memory: take a mark, defer going back to it, and every way out of the function frees what it used. What's deferred is an expression, such as a call: `defer top = mark` is a syntax error.
+
+```ents
+data space = mut [0:u8; 4096]
+global top: u32 = 0
+
+func alloc(n: u32) -> [*]mut u8 {
+  let p = (space as [*]mut u8) + top
+  top += (n + 7) & ~7
+  return p
+}
+
+func release(mark: u32) {
+  top = mark
+}
+
+func sum_to(n: u32) -> u32 {
+  let mark = top
+  defer release(mark)
+  let a = alloc(n * 4) as [*]mut u32
+  for i in n { a[i] = i }
+  let s: u32 = 0
+  for i in n { s += a[i] }
+  return s
+}
+
+test "defer gives the memory back" {
+  assert sum_to(10) == 45
+  assert top == 0
+}
+```
+
+That's a complete allocator: a bump of a pointer to allocate, and a `defer` to free. (It doesn't check that `space` has room, to stay short.) The library has it ready made as `stack`, along with an arena and a heap. Encantis never allocates by itself, so the only allocator in your program is the one you chose.
+
+Next: [structs, tuples and enums](structs.md).
+
+<!-- spec:end -->

@@ -1,4 +1,4 @@
-<!-- From https://revision.studio/usage.md, version e5f03e21. -->
+<!-- From https://revision.studio/usage.md, version 6f006f92. -->
 ## Live preview
 
 This repository is served by revision, https://revision.studio: each save is live at a URL within a second, and each push is a deploy that stays up.
@@ -38,7 +38,7 @@ Start the agent before anything else: the first time on a machine, it waits on t
 1. Commit, then push to the `revision` remote the agent added: `git push revision main`. The push prints the URL.
 2. Before saying it's live, check it: `curl -sI <url> | grep -i x-revision-commit` is the commit being served, which should be `git rev-parse HEAD`.
 
-Main is served at `<project>.revision.site`, any other branch at `<project>--<branch>.revision.site`, a pushed tag at `<project>--<tag>.revision.site`, and
+Main (or master) is served at `<project>.revision.site`, any other branch at `<project>--<branch>.revision.site`, a pushed tag at `<project>--<tag>.revision.site`, and
 any pushed commit at `<project>--<first 7 characters of its id>.revision.site`. In a name, anything but letters and digits becomes a dash:
 `v1.0` is `--v1-0`. Deploys stay up without the agent.
 
@@ -84,6 +84,8 @@ Each is one page of Markdown. Read it before the work it's about, not all of the
 
 - The site is the repository as it is: the README and the docs are Markdown pages (`encantis.revision.site/docs/encantis.md`),
   and the browser games are `examples/browser/` (`encantis.revision.site/examples/browser/`). It replaced GitHub Pages and its Jekyll build.
+- The site's pages share the root `_head.html` (icon, theme, `site/site.css`, the service worker) and the Markdown pages `_layout.html`.
+  `examples/browser/` (the games) and `site/cards/` (the social cards, rendered to PNG) have empty ones of their own, to keep them out.
 - Main is what's deployed: after a merge to main on GitHub, `git push revision main`.
 - The one built thing served is the games' wasm. `bun examples/browser/build.ts` writes `examples/browser/lantern.wasm` and
   `starter.wasm`, which are committed; `examples/browser/game.test.ts` fails when they aren't the release build of the current source,
