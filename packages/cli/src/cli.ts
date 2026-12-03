@@ -11,6 +11,7 @@ import { formatEncantis } from '@encantis/compiler/formatter'
 import { gotoDefinition, hover, hoverText, findReferences, documentSymbols, signatureHelp, workspaceSymbols, rename } from '@encantis/compiler/queries'
 import { LineMap } from '@encantis/compiler/position'
 import { inCommentOrQuote } from '@encantis/compiler/comments'
+import { wholeName } from '@encantis/compiler/scan'
 import { createTestHost } from '@encantis/compiler/test-host'
 import { realpathSync } from 'node:fs'
 import { basename, join, relative, resolve } from 'node:path'
@@ -184,14 +185,9 @@ async function parseFilePos(arg: string): Promise<{ file: string; line: number; 
   // part of a longer name (the n of func), and not in a comment or a string.
   const lineText = lines[line]
   const lineStart = lines.slice(0, line).reduce((n, l) => n + l.length + 1, 0)
-  const nameChar = /[a-zA-Z0-9_-]/
   let nameIdx = -1
   for (let at = lineText.indexOf(third); at !== -1; at = lineText.indexOf(third, at + 1)) {
-    // A hyphen joins a name (x-n) but a minus before one negates it (-n)
-    const before = lineText[at - 1] ?? ' '
-    const joined = before === '-' ? /[a-zA-Z0-9_]/.test(lineText[at - 2] ?? ' ') : nameChar.test(before)
-    const whole = !joined && !nameChar.test(lineText[at + third.length] ?? ' ')
-    if (whole && !inCommentOrQuote(source, lineStart + at)) { nameIdx = at; break }
+    if (wholeName(lineText, at, third.length) && !inCommentOrQuote(source, lineStart + at)) { nameIdx = at; break }
   }
   if (nameIdx === -1) {
     console.error(`'${third}' not found on line ${line + 1} of ${file}`)

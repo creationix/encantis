@@ -765,6 +765,10 @@ export func main(s: i32) -> i32 {
   let t = 1  // size
   return size(s) + t + -s + (marks[0] ?? 0)
 }
+
+func join(x--n: i32, n: i32) -> i32 => x--n + n
+
+export func greet(who: []u8) -> [][]u8 => \`hello // ' \${who}\`
 `
   async function hoverAt(at: string) {
     const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
@@ -790,6 +794,20 @@ export func main(s: i32) -> i32 {
 
   test('a data block is data', async () => {
     expect(await hoverAt('1:marks')).toBe('data marks: *mut [4]i32\n')
+  })
+
+  // A run of hyphens after a name's letter is part of that name (x--n), so the
+  // n at its end is not the n after it.
+  test('not the end of a name with a hyphen run', async () => {
+    expect(await hoverAt('10:n')).toBe('local n: i32\n')
+    expect(await hoverAt('10:x--n')).toBe('local x--n: i32\n')
+  })
+
+  // A template's text names nothing, but what its ${...} holds is code, even
+  // after a // or a quote in the text.
+  test('the code of a template, not its text', async () => {
+    expect(await hoverAt('12:who')).toBe('local who: []u8\n')
+    expect(await hoverAt('12:hello')).toBe("'hello' not found on line 12 of names.ents\n")
   })
 })
 
