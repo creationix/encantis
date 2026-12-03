@@ -175,6 +175,27 @@ export interface LibOptions {
   checks: Checks
   wasm2c: Wasm2c
   encantisVersion: string
+  // The wasm module translated: the release build (the default), binaryen's
+  // -Oz (-O), or the unoptimized module (--debug)
+  build?: 'release' | 'optimize' | 'debug'
+}
+
+// The command that wrote the library, as the user would type it.
+function libCommand(o: LibOptions): string {
+  const flag = { release: '', optimize: ' -O', debug: ' --debug' }[o.build ?? 'release']
+  return `encantis lib --checks ${o.checks}${flag}`
+}
+
+// The module translated, in words.
+function buildText(o: LibOptions): string {
+  switch (o.build ?? 'release') {
+    case 'release':
+      return 'its release wasm module (as `encantis wasm --release` writes it)'
+    case 'optimize':
+      return 'its wasm module optimized with `-O`'
+    case 'debug':
+      return 'its unoptimized wasm module (`--debug`: the release build is smaller and faster)'
+  }
 }
 
 // Writes the library for a wasm module into outDir, and returns the files.
@@ -196,7 +217,7 @@ export function writeLib(wasm: Uint8Array, o: LibOptions): string[] {
 
   const defines = checksDefines(o.checks)
   const banner = [
-    `/* Set up by \`encantis lib --checks ${o.checks}\` (encantis ${o.encantisVersion}, ${o.wasm2c.version}).`,
+    `/* Set up by \`${libCommand(o)}\` (encantis ${o.encantisVersion}, ${o.wasm2c.version}).`,
     ' * Every file of this library includes this header first, so all of them',
     ' * agree. Link one copy of this runtime into a program. */',
     ...defines.flatMap((d) => {
@@ -263,8 +284,8 @@ function readmeText(o: LibOptions, ffi: boolean): string {
   const files = [...sources(o), ...(ffi ? [`${n}-ffi.c`] : [])]
   return `# ${n}: an Encantis program as a C library
 
-Written by \`encantis lib --checks ${o.checks}\` (encantis ${o.encantisVersion}, ${o.wasm2c.version}).
-\`${n}.c\` and \`${n}.h\` are the program, translated from its wasm module by wabt's wasm2c;
+Written by \`${libCommand(o)}\` (encantis ${o.encantisVersion}, ${o.wasm2c.version}).
+\`${n}.c\` and \`${n}.h\` are the program, translated from ${buildText(o)} by wabt's wasm2c;
 the \`wasm-rt*\` files are wasm2c's runtime, set up at the top of \`wasm-rt.h\` for the checks
 chosen.${ffi ? ` \`${n}-ffi.h\` and \`${n}-ffi.c\` are the same exports as plain functions for an FFI.` : ''}
 Compile the C files with the program (\`cc -O2 -c ${files.join(' ')}\`), link with \`-lm\`

@@ -42,9 +42,9 @@ jobs:
       - run: bun run examples:all
       - run: bun test
 
-  # `encantis lib` on the native targets an app ships to: the C library and
-  # its FFI layer (packages/cli/test/native) built by each target's own
-  # compiler, and run where the runner can run it. On Linux and macOS the
+  # `encantis lib` on the native targets an app ships to: the C library of the
+  # release build (lib's default) and its FFI layer (packages/cli/test/native)
+  # built by each target's own compiler, and run where the runner can run it. On Linux and macOS the
   # host's C compiler runs it in the test job too (lib.test.ts).
   lib-native:
     name: C library (${{ matrix.name }})

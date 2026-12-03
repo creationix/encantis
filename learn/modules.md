@@ -116,7 +116,7 @@ The module can hold a `Canvas`, pass it along and give it back, but not look ins
 
 ## Native apps
 
-`encantis lib` turns a program into a C library: WebAssembly translated to C by wabt's `wasm2c`, with a small C interface for each export that a native program can call. That's how one Encantis module runs in a web page and in an iOS, Android or desktop app, from the same source.
+`encantis lib` turns a program into a C library: WebAssembly translated to C by wabt's `wasm2c`, with a small C interface for each export that a native program can call. It translates the release build, the same program `encantis wasm --release` gives a web page, so one Encantis module runs in a web page and in an iOS, Android or desktop app, from the same source. `--debug` translates the unoptimized module instead.
 
 ```sh
 encantis lib generator.ents -o generator-lib

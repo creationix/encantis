@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test'
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CHECKS, checksDefines, ffiExports, ffiFiles, findWasm2c, LibError, libName, sources, uncheckMemory } from './lib'
+import { CHECKS, type Checks, checksDefines, ffiExports, ffiFiles, findWasm2c, LibError, libName, sources, uncheckMemory } from './lib'
 
 const CLI = join(import.meta.dir, 'cli.ts')
 
@@ -50,6 +50,15 @@ describe('lib without wasm2c', () => {
     const run = Bun.spawnSync([process.execPath, CLI, 'lib', 'x.ents', '--checks', 'some'])
     expect(run.exitCode).toBe(1)
     expect(run.stderr.toString()).toContain(`--checks is one of ${CHECKS.join(', ')}, not some`)
+  })
+
+  test('--debug is for lib, and does not go with an optimizing flag', () => {
+    const lib = Bun.spawnSync([process.execPath, CLI, 'lib', 'x.ents', '--debug', '--release'])
+    expect(lib.exitCode).toBe(1)
+    expect(lib.stderr.toString()).toContain('--debug translates the unoptimized module')
+    const wasm = Bun.spawnSync([process.execPath, CLI, 'wasm', 'x.ents', '--debug'])
+    expect(wasm.exitCode).toBe(1)
+    expect(wasm.stderr.toString()).toContain('--debug is for lib')
   })
 
   test('a wasm2c that is not there is told before anything is compiled', () => {
@@ -190,16 +199,21 @@ const WASM2C = Bun.which('wasm2c')
 const CC = Bun.which('cc') ?? Bun.which('clang') ?? Bun.which('gcc')
 
 describe.skipIf(!WASM2C || !CC || process.platform === 'win32')('lib with wasm2c and a C compiler', () => {
-  for (const checks of CHECKS) {
-    test(`--checks ${checks}: the library compiles, runs, and ${checks === 'none' ? 'checks no access' : 'traps out of bounds'}`, async () => {
+  // Each way of checking the release build, and the unoptimized module (--debug)
+  const builds: [Checks, string[]][] = [...CHECKS.map((c): [Checks, string[]] => [c, []]), ['bounds', ['--debug']]]
+  for (const [checks, debug] of builds) {
+    test(`--checks ${checks}${debug.map((f) => ` ${f}`).join('')}: the library compiles, runs, and ${checks === 'none' ? 'checks no access' : 'traps out of bounds'}`, async () => {
       const dir = await mkdtemp(join(tmpdir(), 'encantis-lib-'))
       try {
         await writeFile(join(dir, 'demo.ents'), DEMO)
         await writeFile(join(dir, 'main.c'), MAIN)
         const out = join(dir, 'out')
-        const lib = Bun.spawnSync([process.execPath, CLI, 'lib', join(dir, 'demo.ents'), '-o', out, '--checks', checks])
+        const lib = Bun.spawnSync([process.execPath, CLI, 'lib', join(dir, 'demo.ents'), '-o', out, '--checks', checks, ...debug])
         expect(lib.stderr.toString()).toContain(`checks ${checks}`)
+        expect(lib.stderr.toString().includes('Optimized for release')).toBe(debug.length === 0)
         expect(lib.exitCode).toBe(0)
+        const readme = await readFile(join(out, 'README.md'), 'utf8')
+        expect(readme).toContain(debug.length === 0 ? 'its release wasm module' : 'its unoptimized wasm module')
 
         const header = await readFile(join(out, 'wasm-rt.h'), 'utf8')
         for (const d of checksDefines(checks)) expect(header).toContain(`#define ${d}`)

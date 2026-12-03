@@ -16,7 +16,7 @@ import { createTestHost } from '@encantis/compiler/test-host'
 import { realpathSync } from 'node:fs'
 import { basename, join, relative, resolve } from 'node:path'
 import wabt from 'wabt'
-import { CHECKS, type Checks, findWasm2c, LibError, libName, sourcesWritten, writeLib } from './lib'
+import { CHECKS, type Checks, findWasm2c, LibError, type LibOptions, libName, sourcesWritten, writeLib } from './lib'
 import { BINARYEN_VERSION, brotliSize, gzipSize, OptimizeError, type OptimizeMode, optimizeWasm, watToWasm } from './wasm'
 
 type WabtModule = ReturnType<Awaited<ReturnType<typeof wabt>>['parseWat']>
@@ -39,8 +39,9 @@ Commands:
   compile <file> [-o out]         Compile file to WAT
   wasm <file> [-o out] [-O]        Compile file to WASM binary (-O optimizes)
   wasm <file> --release [--size]  Compile to the smallest WASM binary, or fail
-  lib <file> [-o dir] [--checks auto|guard|bounds|none]
-                                  Compile to a C library with wabt's wasm2c (installed separately)
+  lib <file> [-o dir] [--checks auto|guard|bounds|none] [--debug]
+                                  Compile the release build to a C library with wabt's wasm2c
+                                  (installed separately)
   definition <file>:<line>:<col|name>  Go to definition of symbol
   hover <file>:<line>:<col|name>       Show type info for symbol
   references <file>:<line>:<col|name>  Find all references to symbol
@@ -64,6 +65,7 @@ Options:
   --checks <mode> With lib: how memory accesses are checked (default auto: guard pages
                   on 64-bit, else bounds checks; none checks no load or store)
   --name <name>   With lib: the module's C name (default: the file's name)
+  --debug         With lib: translate the unoptimized module, not the release build
   --wasm2c <path>, --wasm2c-runtime <dir>
                   With lib: wasm2c and its runtime (default: wasm2c on PATH, and its runtime beside it)
   -s, --start <rule>  Start rule for parsing (default: Module)
@@ -101,6 +103,7 @@ let startRule: string | undefined
 let jsonOutput = false
 let optimizeMode: OptimizeMode | undefined
 let strictOpt = false
+let debugBuild = false
 let sizeReport = false
 let checks: Checks = 'auto'
 let libNameGiven: string | undefined
@@ -136,6 +139,8 @@ for (let i = 1; i < args.length; i++) {
     optimizeMode ??= 'optimize'
   } else if (args[i] === '--release') {
     optimizeMode = 'release'
+  } else if (args[i] === '--debug') {
+    debugBuild = true
   } else if (args[i] === '--strict-opt') {
     strictOpt = true
   } else if (args[i] === '--size') {
@@ -160,6 +165,19 @@ for (let i = 1; i < args.length; i++) {
 
 // --strict-opt is a request to optimize; a release build is always strict.
 if (strictOpt) optimizeMode ??= 'optimize'
+// lib translates the release build, unless told otherwise.
+if (debugBuild) {
+  if (command !== 'lib') {
+    console.error('Error: --debug is for lib (the other commands do not optimize unless asked)')
+    process.exit(1)
+  }
+  if (optimizeMode) {
+    console.error('Error: --debug translates the unoptimized module: it does not go with -O, --release or --strict-opt')
+    process.exit(1)
+  }
+} else if (command === 'lib') {
+  optimizeMode ??= 'release'
+}
 if (optimizeMode === 'release') strictOpt = true
 
 // Parse file:line:col or file:line:name for query commands
@@ -377,7 +395,9 @@ switch (command) {
         const name = libName(libNameGiven ?? stem)
         const outDir = outputFile ?? inputFile.replace(/\.ents$/, '-lib')
         try {
-          const lib = { name, outDir, checks, wasm2c, encantisVersion: version }
+          // (-O that could not optimize translated the unoptimized module)
+          const build: LibOptions['build'] = optimized && optimizeMode ? optimizeMode : 'debug'
+          const lib = { name, outDir, checks, wasm2c, encantisVersion: version, build }
           const files = writeLib(buffer, lib)
           console.error(`Wrote ${files.length} files to ${outDir} (C name ${name}, checks ${checks}): ${files.map((f) => basename(f)).join(', ')}`)
           console.error(`Compile ${sourcesWritten(lib).join(' ')} with the program; ${join(outDir, 'README.md')} says how to call it`)
