@@ -25,9 +25,9 @@ impl PartialEq for Text {
     }
 }
 
-/// `[A-Za-z0-9_-]`
+/// `[A-Za-z0-9_]`
 pub fn is_word(c: u16) -> bool {
-    is_alnum(c) || c == b'_' as u16 || c == b'-' as u16
+    is_alnum(c) || c == b'_' as u16
 }
 
 /// `[A-Za-z0-9]`

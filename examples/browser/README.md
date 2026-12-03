@@ -23,7 +23,7 @@ python3 -m http.server --directory examples/browser/dist 8000
 
 Then open <http://localhost:8000>. Arrows or WASD move, space dashes, enter starts; on a gamepad, the left stick or the d-pad moves, A dashes, Start starts; on a touch screen, a tap starts, dragging a finger steers (from where it went down), and a second finger dashes.
 
-Or play it at <https://creationix.github.io/encantis/lantern/>: the [Pages workflow](../../.github/workflows/pages.yml) builds the same `dist/` on each push to `main` and publishes it at `lantern/` on the repository's Pages site, beside the rendered README and docs. Pages runs it once its source is "GitHub Actions" (Settings → Pages).
+Or play it at <https://encantis.revision.site/examples/browser/> (the starter at [`?game=starter`](https://encantis.revision.site/examples/browser/?game=starter)). [revision](https://revision.studio) serves this directory as it is in `main`, with no build step: `lantern.wasm` and `starter.wasm` are committed beside the page, and `build.ts` writes them (`game.test.ts` fails when they aren't the release build of the current source).
 
 ## What it weighs
 
@@ -89,7 +89,7 @@ Nothing in Lantern allocates after it starts: it has no heap. Each kind of thing
 | `cmds.list` | 1024 | Commands past the last are dropped; the frame still ends. |
 | `scratch` (per-frame text) | 256 bytes | Text that doesn't fit is left out. |
 
-The pools are arrays inside structs, indexed where they lie: `world.wisps[i]` with `i` from `for i in max-wisps` is proven in range and is one address computation, and `&cmds.list[cmds.count]` is the next free command or none when the list is full ([reference: Fixed Arrays in Place](../../docs/encantis.md#fixed-arrays-in-place)).
+The pools are arrays inside structs, indexed where they lie: `world.wisps[i]` with `i` from `for i in max_wisps` is proven in range and is one address computation, and `&cmds.list[cmds.count]` is the next free command or none when the list is full ([reference: Fixed Arrays in Place](../../docs/encantis.md#fixed-arrays-in-place)).
 
 The levels are not loaded or parsed: they are `data`, laid out when the module is compiled. Each is a start position and a table of 14 rows written as strings, `rows: *[14][24]u8`, read as `m.rows[y][x] == '#'`. A row is a pointer to its bytes ([reference: Nesting](../../docs/encantis.md#nesting)), so a row written in several levels, like a wall, is stored once, and a row that isn't 24 bytes is a compile error.
 
@@ -101,7 +101,7 @@ What makes storage that lasts, and nothing else does:
 
 Everything else, `let` variables and struct values included, is held in registers.
 
-Starting over is `init(seed)`: it zeroes the world in one `memory.fill` (`world-bytes[..] = 0`) and keeps the best score, and `game.test.ts` checks that a restarted game plays frame for frame as a new one does.
+Starting over is `init(seed)`: it zeroes the world in one `memory.fill` (`world_bytes[..] = 0`) and keeps the best score, and `game.test.ts` checks that a restarted game plays frame for frame as a new one does.
 
 ## Start your own
 

@@ -185,7 +185,7 @@ function item(symbol: MetaSymbol, source: Source, sort: string): CompletionItem 
 export function complete(text: string, offset: number, current: Source | null, parsed: Source | null, answers: (offset: number) => boolean): CompletionItem[] {
   if (inCommentOrLiteral(text, offset)) return [];
   let start = offset;
-  while (start > 0 && /[A-Za-z0-9_-]/.test(text[start - 1])) start--;
+  while (start > 0 && /[A-Za-z0-9_]/.test(text[start - 1])) start--;
   // After a number's digits, a point starts its fraction.
   if (/^[0-9]/.test(text.slice(start, offset))) return [];
   if (text[start - 1] === '.') return members(text, start - 1, current, parsed, answers);
@@ -272,7 +272,7 @@ function chainBefore(text: string, dot: number): { head: string; at: number; ste
       continue;
     }
     let s = i;
-    while (s > 0 && /[A-Za-z0-9_-]/.test(text[s - 1])) s--;
+    while (s > 0 && /[A-Za-z0-9_]/.test(text[s - 1])) s--;
     const word = text.slice(s, i);
     if (!/^[A-Za-z_]/.test(word)) return null;
     if (text[s - 1] === '.') {
@@ -317,7 +317,7 @@ function nameType(text: string, source: Source, func: FuncDecl | null, name: str
 function writtenLet(text: string, func: FuncDecl | null, name: string, offset: number): { at: number; type?: string; value?: string } | null {
   const from = func ? func.span.start : Math.max(0, text.lastIndexOf('\nfunc', offset), text.lastIndexOf('\nexport', offset));
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = new RegExp(`\\blet\\s+${escaped}(?![A-Za-z0-9_-])\\s*(?::\\s*([^=\\n]+?))?\\s*=\\s*([^\\n;]+)`, 'g');
+  const pattern = new RegExp(`\\blet\\s+${escaped}(?![A-Za-z0-9_])\\s*(?::\\s*([^=\\n]+?))?\\s*=\\s*([^\\n;]+)`, 'g');
   pattern.lastIndex = from;
   let found: { at: number; type?: string; value?: string } | null = null;
   for (let m = pattern.exec(text); m && m.index < offset; m = pattern.exec(text)) {
@@ -329,13 +329,13 @@ function writtenLet(text: string, func: FuncDecl | null, name: string, offset: n
 function writtenType(text: string, source: Source, func: FuncDecl | null, written: { at: number; type?: string; value?: string }, depth: number): ResolvedType | null {
   // A type written as a name: a type of the module
   if (written.type) {
-    const symbol = /^[A-Z][A-Za-z0-9_-]*$/.test(written.type) ? source.check.symbols.get(written.type) : undefined;
+    const symbol = /^[A-Z][A-Za-z0-9_]*$/.test(written.type) ? source.check.symbols.get(written.type) : undefined;
     return symbol?.kind === 'type' ? symbol.type : null;
   }
   const value = written.value ?? '';
   // A call: what the function returns, and a generic's result as its
   // declaration writes it, with the comptime arguments written here
-  const call = /^([a-z][A-Za-z0-9_-]*)\((.*)\)\s*$/.exec(value);
+  const call = /^([a-z][A-Za-z0-9_]*)\((.*)\)\s*$/.exec(value);
   if (call) {
     const symbol = source.check.symbols.get(call[1]);
     if (symbol?.kind === 'func') return symbol.type.returns.length === 1 ? symbol.type.returns[0].type : null;
@@ -343,7 +343,7 @@ function writtenType(text: string, source: Source, func: FuncDecl | null, writte
     return null;
   }
   // A name and its fields: what the last field is
-  const chain = /^([a-z][A-Za-z0-9_-]*)((?:\.[a-z][A-Za-z0-9_-]*)*)\s*$/.exec(value);
+  const chain = /^([a-z][A-Za-z0-9_]*)((?:\.[a-z][A-Za-z0-9_]*)*)\s*$/.exec(value);
   if (!chain) return null;
   let type = nameType(text, source, func, chain[1], written.at, depth + 1);
   for (const field of chain[2].split('.').filter((f) => f)) type = type && step(type, { field });
@@ -406,7 +406,7 @@ function splitArguments(written: string): string[] {
 
 // Each whole name in a type as written replaced by what it is given
 function substituted(written: string, given: Map<string, string>): string {
-  return written.replace(/[A-Za-z_][A-Za-z0-9_-]*/g, (name) => given.get(name) ?? name);
+  return written.replace(/[A-Za-z_][A-Za-z0-9_]*/g, (name) => given.get(name) ?? name);
 }
 
 // What a generic returns as its declaration writes it, with these arguments
@@ -538,7 +538,7 @@ function callAround(text: string, offset: number): { name: string; at: number; m
         continue;
       }
       let s = i;
-      while (s > 0 && /[A-Za-z0-9_-]/.test(text[s - 1])) s--;
+      while (s > 0 && /[A-Za-z0-9_]/.test(text[s - 1])) s--;
       const name = text.slice(s, i);
       if (!/^[A-Za-z_]/.test(name)) return null;
       return { name, at: s, method: text[s - 1] === '.', argument: commas };

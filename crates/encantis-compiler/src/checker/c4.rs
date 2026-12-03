@@ -1582,8 +1582,7 @@ impl CheckContext {
                     );
                     return recovery();
                 }
-                let hint = self.subtraction_hint(&expr.object, field_name, &obj_type);
-                self.error(expr.span.start, &format!("no field '{field_name}' on type {}{hint}", type_to_string(&obj_type)), None);
+                self.error(expr.span.start, &format!("no field '{field_name}' on type {}", type_to_string(&obj_type)), None);
                 primitive(PrimitiveName::I32, None)
             }
 
@@ -1662,30 +1661,6 @@ impl CheckContext {
                 }
             }
         }
-    }
-
-    // A member's name is a whole identifier, hyphens included, so `p.u32-1`
-    // asks for a member called u32-1. Where a part of the name before a hyphen
-    // is a member (a field, .len, or a type pun), a subtraction was likely
-    // meant, and the hint shows it written with spaces.
-    // checker.ts:9112
-    pub(crate) fn subtraction_hint(&mut self, object: &Expr, name: &str, ty: &Ty) -> String {
-        let mut at = name.rfind('-');
-        while let Some(a) = at {
-            if a == 0 {
-                break;
-            }
-            let head = &name[..a];
-            let rest = &name[a + 1..];
-            if !(rest.is_empty() || !(is_primitive_name(head) || has_member(ty, head))) {
-                return match self.text_of(object) {
-                    None => format!(": for a subtraction write the - with spaces, as in `{head} - {rest}`"),
-                    Some(text) => format!(": for a subtraction write `{text}.{head} - {rest}`"),
-                };
-            }
-            at = name[..a].rfind('-');
-        }
-        String::new()
     }
 
     // The source of an expression as written, where the checker has the source

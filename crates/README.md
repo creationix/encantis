@@ -12,6 +12,8 @@ The TypeScript implementation is still the one that is released. It is retired w
 - **`encantis-wasm`** (cdylib `encantis_wasm`, `wasm-bindgen`): the server and the compiler as one WebAssembly module, which the VS Code extension runs on desktop and on the web: `Server` (`new Server(readFile?)`, `handle(json) -> json[]`) with the host of either extension, and `compileToWat` for the WAT preview. Its stack is 64 MiB (`build.rs`). `packages/extension/scripts/wasm.ts` builds it and writes its JavaScript glue.
 - **[`tools/`](tools/README.md)**: the differential tools, which ask the TypeScript implementation and compare.
 
+The `ents-*` crates beside these are not the port: they are the compiler written again from the reference (issue #293), which the port is the oracle of. See [ents-README.md](ents-README.md).
+
 ## Building
 
 ```sh
@@ -62,7 +64,7 @@ What holds the port to the language, in `encantis-cli/tests/`:
 - **`examples.rs`**: every entry file of `examples/` compiles to a valid module (`scripts/examples.ts`); every inline test of `examples/` and `lib/` passes, and generics compile to direct calls only (`examples/examples.test.ts`).
 - `cli.rs`: the cases of `packages/cli/src/cli.test.ts`, run on the built binary. `test_host.rs`: the test host on modules written by hand. `oracle.rs`: the command's own pieces on the TypeScript compiler's WAT, where `bun crates/tools/oracle.ts` has written it (skipped without).
 
-In `encantis-compiler/tests/`: `spec_parse.rs` (the parser's half of the spec, without the checker), `parser.rs`, `fixtures.rs` (types, utils and wide integers against what TypeScript gives) and `editor.rs` (hover, definition, references, rename, symbols, meta and the formatter against recorded TypeScript answers). In `encantis-lsp/tests/`: the TypeScript server's own tests replayed (`replay.rs`), the server as a state machine (`server.rs`), `recover.rs`, and the server over stdio (`stdio.rs`).
+In `encantis-compiler/tests/`: `spec_parse.rs` (the parser's half of the spec, without the checker), `parser.rs`, `fixtures.rs` (types, utils and wide integers against what TypeScript gives) and `editor.rs` (hover, definition, references, rename, symbols, meta and the formatter against recorded TypeScript answers, the formatter on every `.ents` file of the repository too: `tools/fmt-oracle.ts`). In `encantis-lsp/tests/`: the TypeScript server's own tests replayed (`replay.rs`), the server as a state machine (`server.rs`), `recover.rs`, and the server over stdio (`stdio.rs`).
 
 The extension's own tests are the TypeScript ones (`bun test packages/extension`, with the module built): the server on no transport and what happens where the compiler stops (`src/wasm.test.ts`), and the WAT preview. `node packages/extension/test/replay.mjs` gives the two bundled servers, started as the editor starts them, the sessions `crates/tools/lsp-oracle.ts` recorded of the TypeScript server and compares; `node packages/extension/test/run.mjs desktop|web <file.vsix>` runs the packaged extension in VS Code.
 
@@ -81,6 +83,7 @@ Ported, and the same as TypeScript on everything the tests above cover: the pars
 Not there yet:
 
 - **The command's editor commands.** `meta`, `definition`, `hover`, `references`, `signature`, `rename`, `symbols`, `fmt` and `lsp` are in the libraries but not all wired into `encantis` yet: one that is not says `not ported to Rust yet` and exits 2.
+- **`encantis lib`**, a program as a C library through wabt's `wasm2c` with its FFI layer (`packages/cli/src/lib.ts`, `lib.test.ts`, the `lib-native` CI job): the port's command says `Unknown command: lib`. It is a tool around the compiled module, not the language.
 - **The extension on Windows is not verified.** The paths of a Windows disk reach the Rust loader and server as the paths of their URIs (`/c:/dir/a.ents`), which was not run there; see the next entry.
 - **Windows paths.** The loader and the language server read POSIX paths only (no drive, backslash or UNC host), so on Windows the command does not load a file by its path. The tests that name a file by its path from the repository's root (the spec, golden hashes, size budgets, examples) do not depend on it.
 - **Releases.** `release.yml` and `pages.yml` build and ship the TypeScript command.

@@ -4,6 +4,7 @@
 // don't depend on the optimizer.
 
 import { describe, expect, test } from 'bun:test'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compileToWasm } from '@encantis/compiler/test-utils'
 import { BUTTON, readCommands } from './host.js'
@@ -203,4 +204,20 @@ describe('host.js', () => {
     }
     expect(sounds).toEqual([{ op: 6, a: 440, b: 880, c: expect.closeTo(0.15, 5), d: expect.closeTo(0.2, 5), color: 0, wave: 'sine' }])
   })
+})
+
+// revision serves this directory as it is: the .wasm files beside index.html
+// are committed, and must be what build.ts makes of the current source.
+describe('the served games', () => {
+  for (const game of ['lantern', 'starter']) {
+    test(`${game}.wasm is the release build of ${game}.ents (bun examples/browser/build.ts writes it)`, async () => {
+      const cli = join(dir, '../../packages/cli/src/cli.ts')
+      const out = join(tmpdir(), `encantis-${game}-${process.pid}.wasm`)
+      const proc = Bun.spawnSync([process.execPath, cli, 'wasm', join(dir, `${game}.ents`), '--release', '-o', out])
+      expect(proc.exitCode).toBe(0)
+      const built = new Uint8Array(await Bun.file(out).arrayBuffer())
+      const served = new Uint8Array(await Bun.file(join(dir, `${game}.wasm`)).arrayBuffer())
+      expect(Buffer.compare(served, built)).toBe(0)
+    }, 60_000)
+  }
 })

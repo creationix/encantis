@@ -25,7 +25,7 @@ export interface Recovered {
 // A declaration starts a line, with its keyword in the first column, as
 // the declarations of a module are written. (The keywords that can start
 // one: Module in encantis-grammar.ohm.)
-const DECLARATION = /^(?:export|import|inline|func|type|enum|data|def|global|memory|test)(?![A-Za-z0-9_-])/;
+const DECLARATION = /^(?:export|import|inline|func|type|enum|data|def|global|memory|test)(?![A-Za-z0-9_])/;
 
 // How many times the text is parsed again at most: each one reads all of it.
 const MAX_PARSES = 8;
@@ -130,15 +130,11 @@ export function recoverParse(text: string, parse: (text: string) => ParseResult,
   return { text: current, module, leftOut: merged };
 }
 
-// The names written in parts of a text, and the parts of a name with a
-// hyphen in it
+// The names written in parts of a text
 export function namesIn(text: string, spans: Span[]): Set<string> {
   const names = new Set<string>();
   for (const span of spans) {
-    for (const name of text.slice(span.start, span.end).match(/[A-Za-z0-9_-]+/g) ?? []) {
-      names.add(name);
-      for (const part of name.split('-')) if (part) names.add(part);
-    }
+    for (const name of text.slice(span.start, span.end).match(/[A-Za-z0-9_]+/g) ?? []) names.add(name);
   }
   return names;
 }
@@ -149,7 +145,7 @@ export function namesIn(text: string, spans: Span[]): Set<string> {
 function declaredIn(text: string, spans: Span[]): Set<string> {
   const names = new Set<string>();
   for (const span of spans) {
-    for (const [, name] of text.slice(span.start, span.end).matchAll(/(?<![A-Za-z0-9_-])(?:func|type|enum|global|def|data)\s+([A-Za-z_][A-Za-z0-9_-]*)/g)) names.add(name);
+    for (const [, name] of text.slice(span.start, span.end).matchAll(/(?<![A-Za-z0-9_])(?:func|type|enum|global|def|data)\s+([A-Za-z_][A-Za-z0-9_]*)/g)) names.add(name);
   }
   return names;
 }

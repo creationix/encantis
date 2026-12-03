@@ -1,0 +1,154 @@
+# The spec's cases the new compiler passes (crates/ents-spec/tests/passing.rs).
+# Written by UPDATE_PASSING=1 cargo test -p ents-spec --test passing
+docs/encantis.md 01edce8f49580efe	docs/encantis.md:3242 Module: func d() -> u32 => (0 - 1) / 4   // checked as 4, computed as a u32
+docs/encantis.md 095d56a245f0e899	docs/encantis.md:576 Module: func f(n: i32) -> bool {
+docs/encantis.md 098151b6aad0a6fb	docs/encantis.md:5270 Module: global count: u32 = 0
+docs/encantis.md 0f7f741164a3b65f	docs/encantis.md:12515 Module: test "todo" {}
+docs/encantis.md 10ab7ed1a1aaf2d9	docs/encantis.md:6238 Module: func even(x: u32) -> bool => x & 1 == 0           // (x & 1) == 0
+docs/encantis.md 14128bdba70b6d4b	docs/encantis.md:4354 Module: def origin = (0.0, 0.0)
+docs/encantis.md 14eee754dac3f7be	docs/encantis.md:9678 Module: export func test_xor(a: u32, b: u32) -> u32 => a ^ b
+docs/encantis.md 21e1b8380b61addc	docs/encantis.md:1023 Module: global count: u32 = 0
+docs/encantis.md 29e2817af0dcce67	docs/encantis.md:12222 Module: global calls: u32 = 0
+docs/encantis.md 2b39be13ef33027f	docs/encantis.md:3178 Module: def big = 33554432
+docs/encantis.md 2d50e6547634ca6b	docs/encantis.md:12466 Module: test "a b" { assert true }
+docs/encantis.md 328e34ee9d53048b	docs/encantis.md:8631 Module: func direction(d: i32) -> []u8 => match d {
+docs/encantis.md 32ca3905e92fb157	docs/encantis.md:245 Module: type point = (x: f32, y: f32)
+docs/encantis.md 3475f7bda747555a	docs/encantis.md:183 Module: #!/usr/bin/env encantis run
+docs/encantis.md 36cc8885d8cb4fe1	docs/encantis.md:3197 Module: func third() -> f32 {
+docs/encantis.md 37a52a0707e702b8	docs/encantis.md:6051 Module: func f(n: u32) -> u32 {
+docs/encantis.md 386fec3aa8aeab2a	docs/encantis.md:488 Module: def million = 1_000_000
+docs/encantis.md 3ba3973b84e397a2	docs/encantis.md:9807 Module: memory 1
+docs/encantis.md 3ebbae2714297b25	docs/encantis.md:358 Module: func f() -> u32 {
+docs/encantis.md 413d0aa8686a3150	docs/encantis.md:7914 Module: func f(c: bool) -> i32 {
+docs/encantis.md 4809f707b81cdca3	docs/encantis.md:12493 Module: func f() -> u32 => true
+docs/encantis.md 48d1f81237052348	docs/encantis.md:529 Module: func f() -> f32 {
+docs/encantis.md 4ec52df76aa96605	docs/encantis.md:4966 Module: func sign(x: i32) -> i32 {
+docs/encantis.md 4f3a6edea3fd8b7a	docs/encantis.md:6159 Module: def prime32_1 = 2654435761:u32
+docs/encantis.md 5223b27556a1ab60	docs/encantis.md:473 Module: func f() -> u32 {
+docs/encantis.md 5923ce1c87a2c900	docs/encantis.md:12310 Module: test "a parameter named like a variable of the test is the function's own" {
+docs/encantis.md 5cf2334c7e2dc068	docs/encantis.md:226 Module: func f() -> u32 {
+docs/encantis.md 6303e0c61c004ad0	docs/encantis.md:3258 Module: func high() -> u32 => ~0 << 12          // a bit pattern: 0xFFFFF000
+docs/encantis.md 6a3a7d664732a86d	docs/encantis.md:167 Module: func f() -> u32 {
+docs/encantis.md 6cad07c4e9f9149a	docs/encantis.md:6327 Module: func add8(a: u8, b: u8) -> u8 => a + b
+docs/encantis.md 70ce43d057046c38	docs/encantis.md:4997 Module: func one() -> u32 { 1 }
+docs/encantis.md 723ea15f8f1dbe79	docs/encantis.md:4837 Module: global calls: u32 = 0
+docs/encantis.md 734d38310d555253	docs/encantis.md:3510 Module: func f(x: u16) -> u32 => x as u8 as u32
+docs/encantis.md 7d7cd119f43f06ef	docs/encantis.md:7825 Module: global warnings: u32 = 0
+docs/encantis.md 7da563c69d1e4431	docs/encantis.md:7860 Module: func f(n: u32) -> u32 {
+docs/encantis.md 86085fd9ace30ccf	docs/encantis.md:992 Module: func g(x: u32) -> u32 => x * 10
+docs/encantis.md 891424658f57ab0f	docs/encantis.md:6043 Module: func f(xs: []u32, n: u32) -> u32 => xs.count((x) => x > n)
+docs/encantis.md 8ebae11a03cba2e8	docs/encantis.md:4240 Module: global limit: i32 = step * 4
+docs/encantis.md 903a6e0a7192d4c7	docs/encantis.md:646 Module: data nul = "a\0b"
+docs/encantis.md 91c58bd6b987ea11	docs/encantis.md:3343 Module: func a(x: i32, y: f32) -> f32 => x + y    // an i32 doesn't fit f32's mantissa
+docs/encantis.md 9271a12d74a479c6	docs/encantis.md:6260 Module: func between(a: u32, b: u32, c: u32) -> bool => a < b < c
+docs/encantis.md 97cbc3134fd7d207	docs/encantis.md:510 Module: func half(x: f64) -> f64 => x * 0.5
+docs/encantis.md 9b4e024ebf44d73e	docs/encantis.md:1012 Module: func f() -> u32 {
+docs/encantis.md 9f683e334cb21285	docs/encantis.md:12289 Module: def wide = 3
+docs/encantis.md 9ff73adc17efb86f	docs/encantis.md:6062 Module: func f(xs: []u32, n: u32) -> u32 => xs.count(func(x: u32) -> bool => x > n)
+docs/encantis.md a3997f72a692927d	docs/encantis.md:6404 Module: func align(n: u32) -> u32 => (n + 7) & ~7      // round up to a multiple of 8
+docs/encantis.md a5c4bbdf7124e065	docs/encantis.md:3228 Module: def page = 64 * 1024
+docs/encantis.md aa15d058afd5028b	docs/encantis.md:6070 Module: func f(n: u32) -> u32 {
+docs/encantis.md b2b261f3ede6c24c	docs/encantis.md:540 Module: func one() -> f64 => 1.
+docs/encantis.md b4bc5cc33928c090	docs/encantis.md:4660 Module: func maybe(c: bool) -> u32 {
+docs/encantis.md b56221da208e6952	docs/encantis.md:6534 Module: func flag(b: bool) -> bool => -b
+docs/encantis.md b7eceac6a193e7cf	docs/encantis.md:3160 Module: func a() -> f32 => 1.0 + 42          // OK: 42 is an f32 exactly
+docs/encantis.md c064eab39e361c3e	docs/encantis.md:6349 Module: func mixed(a: i32, b: u32) -> i32 => a + b
+docs/encantis.md c7d65f29b96b570b	docs/encantis.md:2994 Module: func triple(a: u8) -> u16 => a * 3             // a u8 product, then widened
+docs/encantis.md ca3a1c56a0db43a0	docs/encantis.md:6035 Module: func f(xs: []u32, n: u32) -> u32 => xs.count(|x| x > n)
+docs/encantis.md caf6dfc8f46f0c5c	docs/encantis.md:3321 Module: func f() -> f32 {
+docs/encantis.md d015cde6f4ae84eb	docs/encantis.md:12178 Module: export func area(w: u32, h: u32) -> u32 => w * h
+docs/encantis.md d3c1a4728e09a22d	docs/encantis.md:3270 Module: func a() -> u32 => ~0 - 1               // arithmetic: a number again, -2
+docs/encantis.md d7de1ba9109ef8b8	docs/encantis.md:7953 Module: func gcd(a: u32, b: u32) -> u32 {
+docs/encantis.md d957dcb8c59dfe22	docs/encantis.md:5072 Module: func round(acc: u64, v: u64) -> (acc: u64) {
+docs/encantis.md deab04c1c6befcc9	docs/encantis.md:4227 Module: export func area() -> u32 => side * side     // side is declared below: a body sees it
+docs/encantis.md dfe6ec8f9da23386	docs/encantis.md:7805 Module: func sum(n: u32) -> u32 {
+docs/encantis.md ebf66218ce945803	docs/encantis.md:1158 Module: func ready(n: u32) -> bool {
+docs/encantis.md ec4068cc70625f73	docs/encantis.md:729 Module: func none() -> u8 => ''
+docs/encantis.md f3522e1d64ef4e14	docs/encantis.md:7846 Module: func pick(a: bool, b: bool) -> i32 => if a { 1 } else if b { 2 } else { 3 }
+docs/encantis.md f580a6cad5093915	docs/encantis.md:1136 Module: func add8(a: u8, b: u8) -> u8 => a + b
+docs/encantis.md f5a2725b54c7c03a	docs/encantis.md:6081 Module: func first(xs: []u32) -> u32 {
+docs/encantis.md fcab260fc06d8738	docs/encantis.md:12200 Module: // Half of an even number; an odd one is a mistake of the caller's
+docs/encantis.md ff0866d858f8a077	docs/encantis.md:6433 Module: func mask(x: u32) -> u32 => x & -8
+docs/encantis.md fff289b925b09d68	docs/encantis.md:207 Module: def max_size = 1024:u32
+spec/checks.md 08132f3522651de1	spec/checks.md:213 Module: func a(x: i64, n: u8) -> i64 => x >> n
+spec/checks.md 08334963f3153517	spec/checks.md:141 Module: func c() -> f32 {
+spec/checks.md 2177f0b87c6311ac	spec/checks.md:37 Module: func divmod(a: u32, b: u32) -> (q: u32, r: u32) {
+spec/checks.md 2665f0221cabfd71	spec/checks.md:132 Module: func a(x: f64) -> bool => x > 0
+spec/checks.md 2e1938fb7501a4b3	spec/checks.md:2603 Module: func max(a: i32, b: i32, c: i32) -> i32 => a + b + c
+spec/checks.md 40e4b98cc60bbe3b	spec/checks.md:2273 Module: func f() -> u8 => ''
+spec/checks.md 43f9dc2a21c8b059	spec/checks.md:59 Module: func clamp(x: i32) -> (r: i32) {
+spec/checks.md 443ac37241e29629	spec/checks.md:162 Module: func a(x: u32) -> u32 => x & -8
+spec/checks.md 51fe02bf8547957f	spec/checks.md:271 Module: func a(c: bool, x: i32, y: u32) -> i64 {
+spec/checks.md 600bd8eb3a9150e3	spec/checks.md:9 Module: func sign(x: i32) -> i32 {
+spec/checks.md 68ab3686675706f4	spec/checks.md:658 Module: global halves: f64 = 7 / 2
+spec/checks.md 728a38a9e3a5da70	spec/checks.md:196 Module: func a(flag: bool) -> i32 => flag as i32
+spec/checks.md 78630df4cc9c59ad	spec/checks.md:701 Module: func one() -> i32 => 1
+spec/checks.md 96912bd8acf89b7b	spec/checks.md:241 Module: func a(x: i64) -> i32 => x
+spec/checks.md a9bff2930c3b4fc6	spec/checks.md:2822 Module: func hash(k: u32) -> u32 => k
+spec/checks.md b44a316cc801d9d0	spec/checks.md:177 Module: func a(x: f64) -> f64 => x % 2.0
+spec/checks.md b7a64f49ae91d66e	spec/checks.md:2281 Module: func f() -> u32 => '\u{d800}'
+spec/checks.md bf7e7b95e17e28d9	spec/checks.md:73 Module: func pair(n: u32) -> (u32, u32) => (n, n + 1)
+spec/checks.md c0b427a0509d988c	spec/checks.md:46 Module: func sign(x: i32) -> i32 {
+spec/checks.md d3a0b847676f1db0	spec/checks.md:118 Module: func a(x: i32, y: u32) -> bool => x < y
+spec/checks.md d454de112d16123a	spec/checks.md:505 Module: func one() -> i32 => 1
+spec/checks.md d617890216dfb445	spec/checks.md:21 Module: func sign(x: i32) -> i32 {
+spec/checks.md eadedc2066aa33ea	spec/checks.md:201 Module: func a(n: i32) -> bool => n as bool
+spec/checks.md eca263a0f85782f3	spec/checks.md:107 Module: func a(r: f64, n: i32) -> f64 => r * n
+spec/checks.md eddb01348224198e	spec/checks.md:154 Module: func align(n: u32) -> u32 => (n + 7) & ~7
+spec/generics.md 0decf384762bb64c	spec/generics.md:1482 Type: Vec(u8) -> Pair(u8, u8)
+spec/generics.md 0fd39ed4e9553f67	spec/generics.md:1345 Type: []Vec(u8)
+spec/generics.md 1b0b6693789dfc0b	spec/generics.md:80 Module: func f(a: u32) -> (comptime T: type) => a
+spec/generics.md 2580713dda02c5a1	spec/generics.md:320 Expr: max(u32, a, b)
+spec/generics.md 2797f4fb030387fd	spec/generics.md:2550 Expr: v.u32s()
+spec/generics.md 300f0b5aaf256c1e	spec/generics.md:1303 Type: *mut Vec(T)
+spec/generics.md 3e627d06cd038fc8	spec/generics.md:112 Expr: first(Pt, ps)
+spec/generics.md 3fb8bca2164fc920	spec/generics.md:2227 FuncDecl: func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
+spec/generics.md 410dbb5edc865cbf	spec/generics.md:1284 Type: Vec(u32)
+spec/generics.md 47910d58f1285e07	spec/generics.md:362 Expr: first((i32, i32), ps)
+spec/generics.md 49ae4c013d069677	spec/generics.md:267 Expr: apply((u32) -> u32, f)
+spec/generics.md 53b62cd96212878a	spec/generics.md:229 Expr: first(u8#16, ps)
+spec/generics.md 66de46e5f913c8a2	spec/generics.md:100 Module: func comptime(a: i32) -> i32 => a
+spec/generics.md 70e5875002fdc5f9	spec/generics.md:1518 Module: func f(v: Vec (u32)) -> u32 => 0
+spec/generics.md 734a8ef287d94815	spec/generics.md:413 Expr: f([], x)
+spec/generics.md 772553c98f2dc651	spec/generics.md:70 Module: type P = (comptime T: type, x: T)
+spec/generics.md 783dba56f546ea52	spec/generics.md:1233 FuncDecl: func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32)
+spec/generics.md 7b5aaf76c7c3615e	spec/generics.md:1962 Module: func Vec(comptime T: type) -> type { }
+spec/generics.md 88490d2f8f9ab07f	spec/generics.md:1324 Type: ?*Vec(u8)
+spec/generics.md 8e4631744c6f8d2c	spec/generics.md:1528 Expr: first(Vec(u32), Pair(A, B)(1, 2))
+spec/generics.md 96a4460124086f4a	spec/generics.md:1395 Type: [4]Pair(u8, u16)
+spec/generics.md ac2ffa7509f98ce3	spec/generics.md:1367 Type: [*]mut Pair(u8, u16)
+spec/generics.md bdb3b94264b88cbb	spec/generics.md:2505 Expr: v.push(u32, 7)
+spec/generics.md c09afac14eb6e4f5	spec/generics.md:445 Expr: f([4], x)
+spec/generics.md cb5ee588fafd1725	spec/generics.md:3434 Module: func f(comptime n: u32, comptime m: u32, p: *[n x m]u8) -> u32 => 0
+spec/generics.md d2fd5e73d054a578	spec/generics.md:188 Expr: first(*mut Pt, ps)
+spec/generics.md ee1fe94d93a19e37	spec/generics.md:146 Expr: first([]u8, ps)
+spec/generics.md ef4c7e300852af58	spec/generics.md:1421 Type: Map(K, Vec(V))
+spec/generics.md f2d2d2032950c9a0	spec/generics.md:1448 Type: (first: Vec(u8), second: u32)
+spec/generics.md f8503735ef76a0bb	spec/generics.md:2590 Expr: p.u32 - 1
+spec/generics.md fb5ef4b4764fefd6	spec/generics.md:2572 Expr: p.u32_1
+spec/generics.md fbe43ab31e65b112	spec/generics.md:13 FuncDecl: func max(comptime T: type, a: T, b: T) -> T => a
+spec/syntax.md 008ab2fb91c93127	spec/syntax.md:45 Expr: 0x2a
+spec/syntax.md 08b7a4de04e86d9b	spec/syntax.md:96 Expr: 0d36
+spec/syntax.md 0ee21dddd0e579ab	spec/syntax.md:165 Expr: "\xE9\u{e9}é\n"
+spec/syntax.md 28e626f88b74a9dc	spec/syntax.md:11 Expr: 42
+spec/syntax.md 299fc18c89bf87b1	spec/syntax.md:529 FuncDecl: func colorToHex(color: Color) -> u32 => match color {
+spec/syntax.md 2cd10cf31814e29a	spec/syntax.md:451 EnumDecl: enum Color {
+spec/syntax.md 2f8532c44d29bf77	spec/syntax.md:191 Expr: 'a'
+spec/syntax.md 3aceffbc9108238b	spec/syntax.md:473 Expr: [Red, Green, Dark(Blue), Light(Orange)]
+spec/syntax.md 3d1990c4dfcd68ce	spec/syntax.md:181 Module: test "it doesn't choke on quotes" {
+spec/syntax.md 462f6cc5c09fd42b	spec/syntax.md:241 Expr: '"'
+spec/syntax.md 5443fda474f57a78	spec/syntax.md:28 Expr: -17
+spec/syntax.md 5a04f2e4ab13f056	spec/syntax.md:113 Expr: 3.14
+spec/syntax.md 6b2ffe5de1cd637f	spec/syntax.md:133 Expr: "Hello, world!"
+spec/syntax.md 6d98a74b342452fa	spec/syntax.md:300 Expr: match c {
+spec/syntax.md 7824f1633fcfbcd4	spec/syntax.md:209 Expr: 'é'
+spec/syntax.md 81c71d8f4950a333	spec/syntax.md:418 Module: import 'env' 'f' func()
+spec/syntax.md 84f38771899347a3	spec/syntax.md:408 Expr: ''
+spec/syntax.md 878bb5dea599763e	spec/syntax.md:62 Expr: 0b101010
+spec/syntax.md a6a5393488b66dea	spec/syntax.md:432 Expr: Red
+spec/syntax.md c9dbff0e5ab7fde0	spec/syntax.md:445 Expr: RGB(255,0,0)
+spec/syntax.md cd2e084b31dd248b	spec/syntax.md:462 EnumDecl: enum Color {
+spec/syntax.md cda039ee316146b1	spec/syntax.md:259 Expr: 'ok'
+spec/syntax.md cdb18dad60593533	spec/syntax.md:225 Expr: '\u{1F600}'
+spec/syntax.md f37c052ed15e9c29	spec/syntax.md:149 Expr: "don't"
+spec/syntax.md f754c5fa2c81cb4d	spec/syntax.md:79 Expr: 0o52

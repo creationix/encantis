@@ -289,7 +289,7 @@ func des(c: Color) -> u32 {
 
   test('== and != compare the enums of unit variants (E19)', () => {
     const source = `${COLOR}enum Dir { North, East, South, West }
-func is-north(d: Dir) -> bool => d == North
+func is_north(d: Dir) -> bool => d == North
 func ne(d: Dir, e: Dir) -> bool => d != e
 func eqc(a: Color, b: Color) -> bool => a == b
 `
@@ -327,7 +327,7 @@ func cond(d: Dir) -> u32 => if d { 1 } else { 0 }
 func a(c: Color) -> u32 => c as u32
 func b() -> Dir => 3 as Dir
 func c(c: Color) -> Color => c as Color
-func tag-of(p: *Color) -> u8 => (p as *u8).*
+func tag_of(p: *Color) -> u8 => (p as *u8).*
 func at(a: u32) -> *Color => a as *Color
 func bytes(p: *mut Color) -> [*]mut u8 => p as [*]mut u8
 `
@@ -380,9 +380,9 @@ func e() -> i32 => Point.length()
   })
 
   test('an enum is a type argument, and a generic constructs no enum', () => {
-    const source = `${COLOR}func first-or(comptime T: type, xs: []T, d: T) -> T => xs[0] ?? d
+    const source = `${COLOR}func first_or(comptime T: type, xs: []T, d: T) -> T => xs[0] ?? d
 func make(comptime T: type) -> T => T(1, 2)
-func f(cs: []Color) -> Color => first-or(cs, Blue)
+func f(cs: []Color) -> Color => first_or(cs, Blue)
 func g() -> Color => make(Color)
 `
     expect(errors(source)).toEqual([
@@ -401,7 +401,7 @@ func f(a: A) -> B => a
 
 describe('match on an enum', () => {
   test('every pattern form, an arm of several patterns, a _ arm', () => {
-    const source = `${COLOR}func red-part(c: Color) -> u8 => match c {
+    const source = `${COLOR}func red_part(c: Color) -> u8 => match c {
   Red => 255
   Rgb(r, _, _) => r
   Grey(b) => b
@@ -615,7 +615,7 @@ func b(n: u32) -> u32 => pick(n)
 
 describe('if let and elif let on an enum', () => {
   test('each pattern form', () => {
-    const source = `${COLOR}func grey-of(c: Color) -> u8 => if let Grey(b) = c { b } elif let Rgb(g:) = c { g } else { 0 }
+    const source = `${COLOR}func grey_of(c: Color) -> u8 => if let Grey(b) = c { b } elif let Rgb(g:) = c { g } else { 0 }
 func red(c: Color) -> bool => if let Red = c { true } else { false }
 func at(p: *Color) -> bool => if let Rgb = p.* { true } else { false }
 func parts(c: Color) -> u8 => if let Hsl(h, _, l) = c { h + l } else { 0 }
@@ -707,11 +707,11 @@ export func number(x: f64) -> Json => Number(x)
 export func flag(b: bool) -> Json => Boolean(b)
 export func text(s: []u8) -> Json => String(s)
 export func disk(p: Point, r: f32) -> Shape => Circle(p, r)
-func make-color() -> Color => Grey(3)
-func make-point() -> Point => (1.0, 2.0)
-export func solid() -> Paint => Solid(make-color())
-export func dot() -> Shape => Dot(make-point())
-export func is-north(d: Dir) -> bool => d == North
+func make_color() -> Color => Grey(3)
+func make_point() -> Point => (1.0, 2.0)
+export func solid() -> Paint => Solid(make_color())
+export func dot() -> Shape => Dot(make_point())
+export func is_north(d: Dir) -> bool => d == North
 global last: Json = Number(1.5)
 global start: Shape = Dot((1.0, 2.0))
 global none: Json
@@ -726,16 +726,16 @@ global minus: M = A(-1)
     expect(watOf(SOURCE, '(func $flag')).toBe(lines('(func $flag (param $b i32) (result i32 i64 i32)', '(i32.const 1) (i64.extend_i32_u (local.get $b)) (i32.const 0)', ')'))
     expect(watOf(SOURCE, '(func $text')).toBe(lines('(func $text (param $s_ptr i32) (param $s_len i32) (result i32 i64 i32)', '(i32.const 3) (i64.extend_i32_u (local.get $s_ptr)) (local.get $s_len)', ')'))
     expect(watOf(SOURCE, '(func $disk')).toBe(lines('(func $disk (param $p_x f32) (param $p_y f32) (param $r f32) (result i32 i32 i32 f32)', '(i32.const 1) (i32.reinterpret_f32 (local.get $p_x)) (i32.reinterpret_f32 (local.get $p_y)) (local.get $r)', ')'))
-    expect(watOf(SOURCE, '(func $is-north')).toBe(lines('(func $is-north (param $d i32) (result i32)', '(i32.eq (local.get $d) (i32.const 0))', ')'))
+    expect(watOf(SOURCE, '(func $is_north')).toBe(lines('(func $is_north (param $d i32) (result i32)', '(i32.eq (local.get $d) (i32.const 0))', ')'))
   })
 
   test('a payload computed whole goes through scratch locals only where a value is converted', () => {
-    expect(watOf(SOURCE, '(func $solid')).toBe(lines('(func $solid  (result i32 i32 i32 i32 i32 i32 i32 i32 i32)', '(i32.const 1) (call $make-color) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0)', ')'))
+    expect(watOf(SOURCE, '(func $solid')).toBe(lines('(func $solid  (result i32 i32 i32 i32 i32 i32 i32 i32 i32)', '(i32.const 1) (call $make_color) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0)', ')'))
     expect(watOf(SOURCE, '(func $dot')).toBe(lines(
       '(func $dot  (result i32 i32 i32 f32)',
       '(local $__tmp_0 f32)',
       '(local $__tmp_1 f32)',
-      '(i32.const 0) (call $make-point)',
+      '(i32.const 0) (call $make_point)',
       '(local.set $__tmp_1)',
       '(local.set $__tmp_0)',
       '(i32.reinterpret_f32 (local.get $__tmp_0)) (i32.reinterpret_f32 (local.get $__tmp_1)) (f32.const 0)',
@@ -834,14 +834,14 @@ describe('an enum in memory (4.1 to 4.6)', () => {
   const SOURCE = `${COLOR}enum Dir { North, East, South, West }
 type Pixel = (c: Color, a: u8)
 export func load(p: *Color) -> Color => p.*
-export func load-dir(p: *Dir) -> Dir => p.*
+export func load_dir(p: *Dir) -> Dir => p.*
 export func put(p: *mut Color, k: u8) { p.* = Grey(k) }
 export func copy(p: *mut Color, c: Color) { p.* = c }
-export func load-px(q: *Pixel) -> Pixel => q.*
-export func store-px(q: *mut Pixel, px: Pixel) { q.* = px }
-export func put-px(q: *mut Pixel, k: u8) { q.* = Pixel(Grey(k), 9) }
-func make-px() -> Pixel => Pixel(Rgb(1, 2, 3), 4)
-export func call-px(q: *mut Pixel) { q.* = make-px() }
+export func load_px(q: *Pixel) -> Pixel => q.*
+export func store_px(q: *mut Pixel, px: Pixel) { q.* = px }
+export func put_px(q: *mut Pixel, k: u8) { q.* = Pixel(Grey(k), 9) }
+func make_px() -> Pixel => Pixel(Rgb(1, 2, 3), 4)
+export func call_px(q: *mut Pixel) { q.* = make_px() }
 export func clear(xs: *mut [4]Color) { xs[..] = Red }
 export func greys(xs: *mut [4]Color, k: u8) { xs[..] = Grey(k) }
 export func fill(xs: *mut [4]Color, c: Color) { xs[..] = c }
@@ -876,7 +876,7 @@ export memory 1
 
   test('a load reads the tag, then the fields of the variant it names', () => {
     expect(watOf(SOURCE, '(func $load ')).toBe(lines('(func $load (param $p i32) (result i32 i32 i32 i32)', '(local $__tmp_0 i32)', ...LOAD, ')'))
-    expect(watOf(SOURCE, '(func $load-dir')).toBe(lines('(func $load-dir (param $p i32) (result i32)', '(i32.load8_u (local.get $p))', ')'))
+    expect(watOf(SOURCE, '(func $load_dir')).toBe(lines('(func $load_dir (param $p i32) (result i32)', '(i32.load8_u (local.get $p))', ')'))
   })
 
   test('a store writes the tag and that variant\'s fields, never the padding', () => {
@@ -889,30 +889,30 @@ export memory 1
   })
 
   test('a struct that holds an enum is loaded and stored part by part', () => {
-    expect(watOf(SOURCE, '(func $load-px')).toBe(lines(
-      '(func $load-px (param $q i32) (result i32 i32 i32 i32 i32)',
+    expect(watOf(SOURCE, '(func $load_px')).toBe(lines(
+      '(func $load_px (param $q i32) (result i32 i32 i32 i32 i32)',
       '(local $__tmp_0 i32)',
       ...LOAD.map((l) => l.replaceAll('$p)', '$q)')).map((l, i, all) => (i === all.length - 1 ? `${l} (i32.load8_u offset=5 (local.get $q))` : l)),
       ')',
     ))
-    expect(watOf(SOURCE, '(func $store-px')).toBe(lines(
-      '(func $store-px (param $q i32) (param $px_c_tag i32) (param $px_c_0 i32) (param $px_c_1 i32) (param $px_c_2 i32) (param $px_a i32)',
+    expect(watOf(SOURCE, '(func $store_px')).toBe(lines(
+      '(func $store_px (param $q i32) (param $px_c_tag i32) (param $px_c_0 i32) (param $px_c_1 i32) (param $px_c_2 i32) (param $px_a i32)',
       ...STORE('$q', (n) => `(local.get $px_c_${n})`),
       '(i32.store8 offset=5 (local.get $q) (local.get $px_a))',
       ')',
     ))
-    expect(watOf(SOURCE, '(func $put-px')).toBe(lines(
-      '(func $put-px (param $q i32) (param $k i32)',
+    expect(watOf(SOURCE, '(func $put_px')).toBe(lines(
+      '(func $put_px (param $q i32) (param $k i32)',
       '(i32.store8 (local.get $q) (i32.const 5))',
       '(i32.store8 offset=1 (local.get $q) (local.get $k))',
       '(i32.store8 offset=5 (local.get $q) (i32.const 9))',
       ')',
     ))
     const temps = ['tag', '0', '1', '2'].map((n, i) => [n, `(local.get $__tmp_${i})`])
-    expect(watOf(SOURCE, '(func $call-px')).toBe(lines(
-      '(func $call-px (param $q i32)',
+    expect(watOf(SOURCE, '(func $call_px')).toBe(lines(
+      '(func $call_px (param $q i32)',
       ...[0, 1, 2, 3, 4].map((i) => `(local $__tmp_${i} i32)`),
-      '(call $make-px)',
+      '(call $make_px)',
       ...[4, 3, 2, 1, 0].map((i) => `(local.set $__tmp_${i})`),
       ...STORE('$q', (n) => Object.fromEntries(temps)[n]),
       '(i32.store8 offset=5 (local.get $q) (local.get $__tmp_4))',
@@ -953,10 +953,10 @@ export memory 1
     // A load after a store gives the value; a struct that holds one too.
     call('put', 400, 42)
     expect(call('load', 400)).toEqual([5, 42, 0, 0])
-    call('put-px', 410, 8)
-    expect(call('load-px', 410)).toEqual([5, 8, 0, 0, 9])
-    call('call-px', 420)
-    expect(call('load-px', 420)).toEqual([3, 1, 2, 3, 4])
+    call('put_px', 410, 8)
+    expect(call('load_px', 410)).toEqual([5, 8, 0, 0, 9])
+    call('call_px', 420)
+    expect(call('load_px', 420)).toEqual([3, 1, 2, 3, 4])
     expect(call('size')).toBe(5 + 6 * 10)
   })
 
@@ -980,14 +980,14 @@ data xs: *[?]Dir = [North, East]
 
 describe('match, if let and elif let on an enum (5.1 to 5.8)', () => {
   const SOURCE = `${COLOR}${JSON_ENUM}enum Dir { North, East, South, West }
-export func red-part(c: Color) -> u8 => match c {
+export func red_part(c: Color) -> u8 => match c {
   Red => 255
   Rgb(r, _, _) => r
   Grey(b) => b
   _ => 0
 }
 func pick() -> Json => Number(2.5)
-export func as-number(j: Json) -> f64 => match j {
+export func as_number(j: Json) -> f64 => match j {
   Number(x) => x
   Boolean(b) => if b { 1.0 } else { 0.0 }
   _ => 0.0
@@ -1006,15 +1006,15 @@ export func level(p: *Color) -> u8 => match p.* {
   Grey(b) => b
   _ => 0
 }
-export func grey-of(c: Color) -> u8 => if let Grey(b) = c { b } elif let Rgb(g:) = c { g } else { 0 }
-export func is-red-at(p: *Color) -> bool => if let Red = p.* { true } else { false }
-export func dir-at(p: *mut u8) -> u32 => match (p as *mut Dir).* {
+export func grey_of(c: Color) -> u8 => if let Grey(b) = c { b } elif let Rgb(g:) = c { g } else { 0 }
+export func is_red_at(p: *Color) -> bool => if let Red = p.* { true } else { false }
+export func dir_at(p: *mut u8) -> u32 => match (p as *mut Dir).* {
   North => 1
   East => 2
   South => 3
   West => 4
 }
-export func dir-or(p: *mut u8) -> u32 => match (p as *mut Dir).* {
+export func dir_or(p: *mut u8) -> u32 => match (p as *mut Dir).* {
   North => 1
   East => 2
   South => 3
@@ -1032,8 +1032,8 @@ export memory 1
 `
 
   test('the arms are nested ifs on the tag; bindings are set from their slots', () => {
-    expect(watOf(SOURCE, '(func $red-part')).toBe(lines(
-      '(func $red-part (param $c_tag i32) (param $c_0 i32) (param $c_1 i32) (param $c_2 i32) (result i32)',
+    expect(watOf(SOURCE, '(func $red_part')).toBe(lines(
+      '(func $red_part (param $c_tag i32) (param $c_0 i32) (param $c_1 i32) (param $c_2 i32) (result i32)',
       '(local $r i32)',
       '(local $b i32)',
       '(if (result i32) (i32.eq (local.get $c_tag) (i32.const 0))',
@@ -1045,8 +1045,8 @@ export memory 1
       '(else (i32.const 0)))))))',
       ')',
     ))
-    expect(watOf(SOURCE, '(func $as-number')).toBe(lines(
-      '(func $as-number (param $j_tag i32) (param $j_0 i64) (param $j_1 i32) (result f64)',
+    expect(watOf(SOURCE, '(func $as_number')).toBe(lines(
+      '(func $as_number (param $j_tag i32) (param $j_0 i64) (param $j_1 i32) (result f64)',
       '(local $x f64)',
       '(local $b i32)',
       '(if (result f64) (i32.eq (local.get $j_tag) (i32.const 2))',
@@ -1080,12 +1080,12 @@ export memory 1
     const level = watOf(SOURCE, '(func $level')
     expect(level).toContain('(local.tee $__tmp_0 (i32.load8_u (local.get $p)))')
     expect(level).toMatch(/\(local\.set \$__tmp_4\)\n\(local\.set \$__tmp_3\)\n\(local\.set \$__tmp_2\)\n\(local\.set \$__tmp_1\)\n\(if \(result i32\) \(i32\.eq \(local\.get \$__tmp_1\) \(i32\.const 5\)\)\n\(then \(local\.set \$b \(local\.get \$__tmp_2\)\) \(local\.get \$b\)\)\n\(else \(i32\.const 0\)\)\)/)
-    expect(watOf(SOURCE, '(func $is-red-at')).toContain('(if (result i32) (i32.eq (local.get $__tmp_1) (i32.const 0)) (then (i32.const 1)) (else (i32.const 0)))')
+    expect(watOf(SOURCE, '(func $is_red_at')).toContain('(if (result i32) (i32.eq (local.get $__tmp_1) (i32.const 0)) (then (i32.const 1)) (else (i32.const 0)))')
   })
 
   test('an exhaustive match tests every variant, the last too, and traps on a tag no variant has', () => {
     expect(watOf(SOURCE, '(func $turn')).toContain('(i32.eq (local.get $d) (i32.const 3))\n(then (i32.const 0))\n(else (unreachable))')
-    expect(watOf(SOURCE, '(func $grey-of')).toContain('(if (result i32) (i32.eq (local.get $c_tag) (i32.const 5)) (then (local.set $b (local.get $c_0)) (local.get $b)) (else (if (result i32) (i32.eq (local.get $c_tag) (i32.const 3)) (then (local.set $g (local.get $c_1)) (local.get $g)) (else (i32.const 0)))))')
+    expect(watOf(SOURCE, '(func $grey_of')).toContain('(if (result i32) (i32.eq (local.get $c_tag) (i32.const 5)) (then (local.set $b (local.get $c_0)) (local.get $b)) (else (if (result i32) (i32.eq (local.get $c_tag) (i32.const 3)) (then (local.set $g (local.get $c_1)) (local.get $g)) (else (i32.const 0)))))')
   })
 
   test('the same modules as the numbers written out', async () => {
@@ -1105,11 +1105,11 @@ export memory 1
     const memory = new Uint8Array((exports.memory as WebAssembly.Memory).buffer)
     const call = (name: string, ...args: (number | bigint)[]) => (exports[name] as (...a: (number | bigint)[]) => unknown)(...args)
     memory[100] = 2
-    expect(call('dir-at', 100)).toBe(3)
+    expect(call('dir_at', 100)).toBe(3)
     memory[100] = 9
-    expect(() => call('dir-at', 100)).toThrow()
-    expect(call('dir-or', 100)).toBe(5)
-    expect(call('red-part', 9, 0, 0, 0)).toBe(0)
+    expect(() => call('dir_at', 100)).toThrow()
+    expect(call('dir_or', 100)).toBe(5)
+    expect(call('red_part', 9, 0, 0, 0)).toBe(0)
     expect(() => call('light', 9, 0, 0, 0)).toThrow()
   })
 
@@ -1117,15 +1117,15 @@ export memory 1
     const exports = await instance(SOURCE)
     const memory = new Uint8Array((exports.memory as WebAssembly.Memory).buffer)
     const call = (name: string, ...args: (number | bigint)[]) => (exports[name] as (...a: (number | bigint)[]) => unknown)(...args)
-    expect([call('red-part', 0, 0, 0, 0), call('red-part', 3, 7, 8, 9), call('red-part', 5, 6, 0, 0), call('red-part', 1, 0, 0, 0)]).toEqual([255, 7, 6, 0])
+    expect([call('red_part', 0, 0, 0, 0), call('red_part', 3, 7, 8, 9), call('red_part', 5, 6, 0, 0), call('red_part', 1, 0, 0, 0)]).toEqual([255, 7, 6, 0])
     expect(call('picked')).toBe(2.5)
-    expect(call('as-number', 1, 1n, 0)).toBe(1)
+    expect(call('as_number', 1, 1n, 0)).toBe(1)
     expect([call('turn', 0), call('turn', 3)]).toEqual([1, 0])
     memory.set([5, 33, 0, 0, 0], 200)
     expect(call('level', 200)).toBe(33)
     memory.set([4, 1, 2, 30, 0], 210)
-    expect([call('grey-of', 5, 4, 0, 0), call('grey-of', 3, 1, 2, 3), call('grey-of', 0, 0, 0, 0)]).toEqual([4, 2, 0])
-    expect([call('is-red-at', 200), call('light', 4, 1, 2, 30)]).toEqual([0, 30])
+    expect([call('grey_of', 5, 4, 0, 0), call('grey_of', 3, 1, 2, 3), call('grey_of', 0, 0, 0, 0)]).toEqual([4, 2, 0])
+    expect([call('is_red_at', 200), call('light', 4, 1, 2, 30)]).toEqual([0, 30])
     memory.set([3, 10, 40, 20, 0], 220)
     expect(call('light', 6, 220, 0, 0)).toBe(20)
   })
@@ -1321,7 +1321,7 @@ func g() -> Color => Red
 `
   const parsed = parse(SOURCE)
   const result = typecheck(parsed.module!, { source: SOURCE })
-  // The offset of the n-th `word` (from 0) as a whole name
+  // The offset of the n_th `word` (from 0) as a whole name
   const at = (word: string, n = 0) => {
     const re = new RegExp(`(?<![A-Za-z0-9_-])${word}(?![A-Za-z0-9_-])`, 'g')
     let m: RegExpExecArray | null = null

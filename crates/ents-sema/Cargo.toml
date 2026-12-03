@@ -1,0 +1,13 @@
+[package]
+name = "ents-sema"
+description = "Encantis semantic analysis: items, names, types, constants, checking"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ents-syntax = { path = "../ents-syntax" }
+num-bigint = "0.4"
+num-traits = "0.2"
+rustc-hash = "2"

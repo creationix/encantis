@@ -187,3 +187,10 @@ mod tests {
         assert_eq!(find_doc_comment(&comments, 0), None);
     }
 }
+
+/// Whether `offset` lies in a comment or in a literal: a string, a codepoint
+/// literal such as 'ok', or a template's text (what its ${...} holds is code).
+/// Text there names nothing. `source` is the text's UTF-16 code units.
+pub fn in_comment_or_quote(source: &[u16], offset: usize) -> bool {
+    crate::scan::piece_at(source, offset).is_some()
+}

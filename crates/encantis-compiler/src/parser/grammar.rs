@@ -904,7 +904,7 @@ pub static RULES: [RuleInfo; 338] = [
     // upperStart
     RuleInfo { key: "upperStart", name: "upperStart", description: None, action: false, arity: 1, body: Range("A", "Z") },
     // identChar
-    RuleInfo { key: "identChar", name: "identChar", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::letter), Apply(Rule::digit), Terminal("_"), Terminal("-")]) },
+    RuleInfo { key: "identChar", name: "identChar", description: None, action: false, arity: 1, body: Alt(&[Apply(Rule::letter), Apply(Rule::digit), Terminal("_")]) },
     // binaryDigit
     RuleInfo { key: "binaryDigit", name: "binaryDigit", description: None, action: false, arity: 1, body: Alt(&[Terminal("0"), Terminal("1")]) },
     // octalDigit

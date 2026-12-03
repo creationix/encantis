@@ -388,7 +388,7 @@ function importedIn(text: string): string[] {
     code += text.slice(at, piece.start);
     at = piece.end;
     if (piece.kind === 'comment') continue;
-    if (piece.kind === 'quoted' && !piece.open && text[piece.start] === '"' && /(?<![A-Za-z0-9_-])import\s*$/.test(code)) {
+    if (piece.kind === 'quoted' && !piece.open && text[piece.start] === '"' && /(?<![A-Za-z0-9_])import\s*$/.test(code)) {
       const spec = text.slice(piece.start + 1, piece.end - 1);
       if (isSourceImport(spec)) found.push(spec);
     }
@@ -740,7 +740,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       const lines = text.split('\n');
       if (line >= lines.length) return 1;
       const rest = lines[line].slice(col);
-      const m = rest.match(/^[a-zA-Z_-][a-zA-Z0-9_-]*/);
+      const m = rest.match(/^[a-zA-Z_][a-zA-Z0-9_]*/);
       return m ? m[0].length : Math.max(1, rest.match(/^\S+/)?.[0]?.length ?? 1);
     };
 
@@ -1174,7 +1174,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     // The names are put back either way: the new name may be another's in
     // the message as well (`argument 1 of 'n' ...: n is a comptime value
     // parameter`, for `idf` renamed to its parameter's name).
-    const named = (n: string) => new RegExp(`(?<![\\w-])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'g');
+    const named = (n: string) => new RegExp(`(?<!\\w)${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\w)`, 'g');
     const renamedName = named(name);
     const oldNamed = named(oldName);
     const said = (offset: number, message: string) => `${offset} ${withoutPlaces(message)}`;
@@ -1601,7 +1601,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   }
 
   function isWordChar(ch: string): boolean {
-    return /[a-zA-Z0-9_-]/.test(ch);
+    return /[a-zA-Z0-9_]/.test(ch);
   }
 
   // -----------------------------------------------------------------------------

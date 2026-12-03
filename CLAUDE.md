@@ -2,6 +2,8 @@
 
 Encantis is a programming language that compiles to WebAssembly.
 
+The site is served by revision (https://revision.studio): see @AGENTS.md before changing what it serves or deploying it.
+
 ## Documentation
 
 - **[docs/grammar.md](docs/grammar.md)** - Formal grammar specification (EBNF). Source of truth for syntax.
@@ -44,6 +46,10 @@ This is a bun workspace with four packages, and a Cargo workspace (`crates/`) wi
   - `tools/` - Differential tools: they ask the TypeScript implementation, which is still the one released, and compare
   - A change to the language is made in both implementations until the TypeScript one is retired: `cargo test --workspace` runs the same spec, golden hashes and size budgets
 
+- **`crates/ents-*`** - The new compiler (issue #293): the compiler, command and spec runner written again in Rust from the reference, beside the port, which stays the oracle. See `crates/ents-README.md` (crates, where it is, how it is held to the spec), `docs/compiler-design.md` (the design, questions for the owner, milestones), `crates/ents-DIVERGENCES.md` and `crates/ents-QUESTIONS.md`
+  - `ents-syntax`, `ents-sema`, `ents-codegen`, `ents-driver` (the core, builds for wasm32), `ents-cli` (the `ents` binary), `ents-spec` (cases passing per chapter; `passing.txt` is the ratchet, `--diff` runs the port's command on the same modules)
+  - What it does not have yet is an error, `... is not supported by the new compiler yet`
+
 - **`plugins/encantis/`** - Claude Code plugin: gives Claude Code's LSP tool `encantis lsp` for `.ents` files (`lspServers` in `.claude-plugin/plugin.json`). The repo is its marketplace (`.claude-plugin/marketplace.json`). Check both with `claude plugin validate ./` and `claude plugin validate ./plugins/encantis`.
 
 - **`examples/`** - Example programs
@@ -67,6 +73,7 @@ encantis compile <file.ents> -o out.wat   # Output to file
 encantis ast <file.ents>                  # Output AST as JSON
 encantis check <file.ents>                # Check for errors
 encantis lsp                              # Language server on stdin/stdout
+encantis lib <file.ents> -o out/ --checks bounds   # C library via wabt's wasm2c (guard|bounds|none|auto)
 ```
 
 ## Build Commands
@@ -84,7 +91,17 @@ node packages/extension/test/replay.mjs   # The bundled servers against the Type
 bun test                 # Run tests (the extension's need `bun run build:wasm` first)
 ```
 
+## Working Conventions
+
+- **The reference is complete on every branch.** `docs/encantis.md` must be up to date on main and on any branch that adds or changes a language feature: a fresh agent should understand the whole language's semantics by reading that file alone. Pin each rule with spec examples (`bun test spec`).
+- **Examples are correct and idiomatic.** The code in `examples/` must be correct and as idiomatic as possible, to show correct use of Encantis features.
+- **Record work on GitHub.** File an issue, with a repro, for each bug found along the way, so it doesn't get lost. File design questions for the owner as issues labelled `question for humans`. Issue #173 maps the open work.
+- **PR descriptions are concise.** A short summary, the proposed new syntax with examples, and a high-level explanation of the code change, with at most a few open questions and a line on testing. No pages of logs of changes or review rounds.
+- **Pre-1.0, breaking changes are fine.** Don't hold back a better design to keep old code compiling; note each breaking change in the release notes.
+
 ## Key Design Decisions
+
+**Little magic, zero cost:** Encantis should have little magic in the wasm translation: what a construct compiles to should be plain from the source. New features should be zero-cost where possible.
 
 **Value types are register-flattened:** Structs, tuples, and `[N]T` fixed arrays compile to multiple wasm locals/params — no memory, no pointers. `point.x` → `(local.get $point_x)`. Nested access works: `rect.origin.x` → `(local.get $rect_origin_x)`.
 

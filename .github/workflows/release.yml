@@ -21,6 +21,10 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*   # the latest Node LTS, for every tool that runs on node (npx too)
+          check-latest: true   # the newest patch, not one the runner has cached
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
@@ -57,6 +61,8 @@ jobs:
         shell: bash
         run: cargo install wasm-bindgen-cli --locked --version "$(grep -A1 '^name = "wasm-bindgen"' Cargo.lock | tail -1 | cut -d'"' -f2)"
       - run: bun run build:wasm
+      - name: Install wabt (its wasm2c runs the lib tests)
+        run: sudo apt-get update -q && sudo apt-get install -y -q wabt
       - run: bun run ci
       - run: bun scripts/build-release.ts "${{ steps.version.outputs.version }}"
       - uses: actions/upload-artifact@v4
@@ -79,6 +85,10 @@ jobs:
           - { platform: windows-x64, os: windows-latest }
     runs-on: ${{ matrix.os }}
     steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*   # the latest Node LTS, for every tool that runs on node (npx too)
+          check-latest: true   # the newest patch, not one the runner has cached
       - uses: actions/checkout@v4
         with:
           sparse-checkout: examples
@@ -153,6 +163,10 @@ jobs:
     permissions:
       contents: read
     steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*   # the latest Node LTS, for every tool that runs on node (npx too)
+          check-latest: true   # the newest patch, not one the runner has cached
       - uses: actions/download-artifact@v4
         with:
           name: release

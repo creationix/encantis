@@ -45,21 +45,21 @@ ident      = ~keyword lowerStart identChar*
 typeIdent  = upperStart identChar*
 lowerStart = "a".."z"
 upperStart = "A".."Z"
-identChar  = letter | digit | "_" | "-"
+identChar  = letter | digit | "_"
 ```
 
-An identifier (a function, a variable, a parameter, a field) starts with a lower-case letter; a type identifier starts with a capital. Both go on with letters, digits, `_` and `-`:
+An identifier (a function, a variable, a parameter, a field) starts with a lower-case letter; a type identifier starts with a capital. Both go on with letters, digits and `_`:
 
 ```encantis
 count
-user-name
+user_name
 my_value
-prime32-1
+prime32_1
 Point
 Vector3D
 ```
 
-A hyphen is part of a name, so `n-1` is one identifier: a subtraction is written with spaces, `n - 1`. The letters are ASCII.
+A `-` is never part of a name: `n-1` is `n` minus 1. The letters are ASCII.
 
 ### Keywords
 
@@ -353,7 +353,7 @@ DefDecl = "def" ident ":" Type "=" Expr   -- typed
 
 ```encantis
 def pi = 3.14159:f64
-def max-size: u32 = 1024
+def max_size: u32 = 1024
 def enabled = true
 def next = 'a' + 1
 ```
@@ -506,7 +506,7 @@ u32#n                  // a bound that is a name: a def, or a value parameter
 u32#(n + 1)            // any other constant, in parentheses
 ```
 
-A name after `#` is lexical, as an identifier is, so `u32#n-1` is the bound named `n-1`: write `u32#(n - 1)`. There is no space before or after the `#`.
+A name after `#` is lexical, as an identifier is, so `u32#n_1` is the bound named `n_1`: write `u32#(n - 1)`. There is no space before or after the `#`.
 
 ### Tuples and Structs
 
@@ -849,7 +849,7 @@ s[2..5]                       // a range: elements 2 to 4
 s[..n]    s[n..]    s[..]     // from the start, to the end, all
 ```
 
-The name after the dot is a whole identifier, by the same rule as everywhere else: letters, digits, `_` and `-`. A member is a type pun only when that whole name is a primitive type's: `p.u32` and `p.u8[4]` are; `s.boolish`, `p.i8_le`, `v.u32s()`, `x.u32-count` and `p.u32-1` name a field or a method (`u32-count`, `u32-1`). A subtraction needs spaces, `p.u32 - 1`, as it does after a name (`n-1` is one identifier), and the formatter prints every binary `-` with spaces, so the two read differently. Where a member such as `u32-1` does not exist but the part before a hyphen does, the error says ``for a subtraction write `p.u32 - 1` ``.
+The name after the dot is a whole identifier, by the same rule as everywhere else: letters, digits and `_`. A member is a type pun only when that whole name is a primitive type's: `p.u32` and `p.u8[4]` are; `s.boolish`, `p.i8_le`, `v.u32s()` and `p.u32_1` name a field or a method. A `-` after a member is a subtraction: `p.u32-1` is `p.u32 - 1`.
 
 ### Primary Expressions
 

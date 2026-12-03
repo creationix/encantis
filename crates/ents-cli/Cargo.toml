@@ -1,0 +1,24 @@
+[package]
+name = "ents-cli"
+description = "The ents command: check, compile and test Encantis modules with the new compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ents_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ents"
+path = "src/main.rs"
+
+[features]
+default = ["run"]
+# `test`: the wasmtime engine
+run = ["dep:wasmtime"]
+
+[dependencies]
+ents-driver = { path = "../ents-driver" }
+wasmtime = { version = "51", optional = true, default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc", "anyhow"] }

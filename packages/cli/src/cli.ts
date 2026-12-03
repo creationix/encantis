@@ -10,10 +10,13 @@ import { bigintReplacer } from '@encantis/compiler/utils'
 import { formatEncantis } from '@encantis/compiler/formatter'
 import { gotoDefinition, hover, hoverText, findReferences, documentSymbols, signatureHelp, workspaceSymbols, rename } from '@encantis/compiler/queries'
 import { LineMap } from '@encantis/compiler/position'
+import { inCommentOrQuote } from '@encantis/compiler/comments'
+import { wholeName } from '@encantis/compiler/scan'
 import { createTestHost } from '@encantis/compiler/test-host'
 import { realpathSync } from 'node:fs'
-import { basename, relative, resolve } from 'node:path'
+import { basename, join, relative, resolve } from 'node:path'
 import wabt from 'wabt'
+import { CHECKS, type Checks, findWasm2c, LibError, libName, sourcesWritten, writeLib } from './lib'
 import { BINARYEN_VERSION, brotliSize, gzipSize, OptimizeError, type OptimizeMode, optimizeWasm, watToWasm } from './wasm'
 
 type WabtModule = ReturnType<Awaited<ReturnType<typeof wabt>>['parseWat']>
@@ -36,6 +39,8 @@ Commands:
   compile <file> [-o out]         Compile file to WAT
   wasm <file> [-o out] [-O]        Compile file to WASM binary (-O optimizes)
   wasm <file> --release [--size]  Compile to the smallest WASM binary, or fail
+  lib <file> [-o dir] [--checks auto|guard|bounds|none]
+                                  Compile to a C library with wabt's wasm2c (installed separately)
   definition <file>:<line>:<col|name>  Go to definition of symbol
   hover <file>:<line>:<col|name>       Show type info for symbol
   references <file>:<line>:<col|name>  Find all references to symbol
@@ -45,6 +50,7 @@ Commands:
   run <file> [args...]                   Compile and run with WASI
   test <file>                           Run inline tests
   fmt <file...>                        Format source files in place
+  fmt <file> -o <out|->                Write one file formatted to out (- for stdout)
   fmt --check <file...>                Check formatting without changing
   lsp                                  Run the language server on stdin and stdout
 
@@ -55,6 +61,11 @@ Options:
   --strict-opt    With -O: if it can't optimize, exit 1 and write nothing
   --size          With wasm: print unoptimized, optimized, gzip and brotli sizes
   --json          Output as JSON (for query commands and --size)
+  --checks <mode> With lib: how memory accesses are checked (default auto: guard pages
+                  on 64-bit, else bounds checks; none checks no load or store)
+  --name <name>   With lib: the module's C name (default: the file's name)
+  --wasm2c <path>, --wasm2c-runtime <dir>
+                  With lib: wasm2c and its runtime (default: wasm2c on PATH, and its runtime beside it)
   -s, --start <rule>  Start rule for parsing (default: Module)
   --help          Show this help
   --version       Show the compiler version and the binaryen it optimizes with
@@ -91,6 +102,20 @@ let jsonOutput = false
 let optimizeMode: OptimizeMode | undefined
 let strictOpt = false
 let sizeReport = false
+let checks: Checks = 'auto'
+let libNameGiven: string | undefined
+let wasm2cGiven: string | undefined
+let wasm2cRuntimeGiven: string | undefined
+
+// The value after a flag, or an error that names the flag.
+function flagValue(flag: string, i: number): string {
+  const value = args[i]
+  if (value === undefined || value.startsWith('-')) {
+    console.error(`Error: ${flag} requires a value`)
+    process.exit(1)
+  }
+  return value
+}
 
 for (let i = 1; i < args.length; i++) {
   if (args[i] === '-o') {
@@ -115,6 +140,19 @@ for (let i = 1; i < args.length; i++) {
     strictOpt = true
   } else if (args[i] === '--size') {
     sizeReport = true
+  } else if (args[i] === '--checks') {
+    const mode = flagValue('--checks', ++i)
+    if (!(CHECKS as readonly string[]).includes(mode)) {
+      console.error(`Error: --checks is one of ${CHECKS.join(', ')}, not ${mode}`)
+      process.exit(1)
+    }
+    checks = mode as Checks
+  } else if (args[i] === '--name') {
+    libNameGiven = flagValue('--name', ++i)
+  } else if (args[i] === '--wasm2c') {
+    wasm2cGiven = flagValue('--wasm2c', ++i)
+  } else if (args[i] === '--wasm2c-runtime') {
+    wasm2cRuntimeGiven = flagValue('--wasm2c-runtime', ++i)
   } else if (!inputFile) {
     inputFile = args[i]
   }
@@ -143,8 +181,14 @@ async function parseFilePos(arg: string): Promise<{ file: string; line: number; 
   const source = await Bun.file(file).text()
   const lines = source.split('\n')
   if (line < 0 || line >= lines.length) return null
+  // The first place on the line where the name is a whole word of code: not
+  // part of a longer name (the n of func), and not in a comment or a string.
   const lineText = lines[line]
-  const nameIdx = lineText.indexOf(third)
+  const lineStart = lines.slice(0, line).reduce((n, l) => n + l.length + 1, 0)
+  let nameIdx = -1
+  for (let at = lineText.indexOf(third); at !== -1; at = lineText.indexOf(third, at + 1)) {
+    if (wholeName(lineText, at, third.length) && !inCommentOrQuote(source, lineStart + at)) { nameIdx = at; break }
+  }
   if (nameIdx === -1) {
     console.error(`'${third}' not found on line ${line + 1} of ${file}`)
     process.exit(1)
@@ -267,8 +311,21 @@ switch (command) {
   }
 
   case 'compile':
-  case 'wasm': {
+  case 'wasm':
+  case 'lib': {
     const entryPath = resolve(inputFile)
+    // lib needs wasm2c: find it before the program is compiled, so that a missing
+    // one is told at once.
+    let wasm2c: ReturnType<typeof findWasm2c> | undefined
+    if (command === 'lib') {
+      try {
+        wasm2c = findWasm2c(wasm2cGiven, wasm2cRuntimeGiven)
+      } catch (e) {
+        if (!(e instanceof LibError)) throw e
+        console.error(`Error: ${e.message}`)
+        process.exit(1)
+      }
+    }
     const load = await loadModule(entryPath)
 
     if (load.errors.length > 0) {
@@ -288,7 +345,7 @@ switch (command) {
     const wat = orNestingError(() => programToWat(load.modules, check.results, entryPath), load.modules, entryPath)
     if (wat === null) process.exit(1)
 
-    if (command === 'wasm') {
+    if (command === 'wasm' || command === 'lib') {
       let unoptimized: Uint8Array
       try {
         unoptimized = await watToWasm(inputFile, wat)
@@ -313,6 +370,23 @@ switch (command) {
           }
           console.error(`Warning: ${e.message}; writing the unoptimized module (--strict-opt makes this an error)`)
         }
+      }
+
+      if (wasm2c) {
+        const stem = basename(inputFile).replace(/\.ents$/, '')
+        const name = libName(libNameGiven ?? stem)
+        const outDir = outputFile ?? inputFile.replace(/\.ents$/, '-lib')
+        try {
+          const lib = { name, outDir, checks, wasm2c, encantisVersion: version }
+          const files = writeLib(buffer, lib)
+          console.error(`Wrote ${files.length} files to ${outDir} (C name ${name}, checks ${checks}): ${files.map((f) => basename(f)).join(', ')}`)
+          console.error(`Compile ${sourcesWritten(lib).join(' ')} with the program; ${join(outDir, 'README.md')} says how to call it`)
+        } catch (e) {
+          if (!(e instanceof LibError)) throw e
+          console.error(`Error: ${e.message}`)
+          process.exit(1)
+        }
+        break
       }
 
       const outPath = outputFile ?? inputFile.replace(/\.ents$/, '.wasm')
@@ -665,10 +739,27 @@ switch (command) {
 
   case 'fmt': {
     const checkOnly = args.includes('--check')
-    const files = args.slice(1).filter(a => a !== '--check')
+    const files = args.slice(1).filter((a, k, all) => a !== '--check' && a !== '-o' && all[k - 1] !== '-o')
     if (files.length === 0) {
       console.error('Error: fmt requires at least one file')
       process.exit(2)
+    }
+    // With -o, one file is formatted into the output (- for stdout) and is
+    // itself left as it is
+    if (outputFile !== undefined && !checkOnly) {
+      if (files.length !== 1) {
+        console.error('Error: fmt -o formats one file')
+        process.exit(2)
+      }
+      const f = Bun.file(files[0])
+      if (!(await f.exists())) {
+        console.error(`Error: File not found: ${files[0]}`)
+        process.exit(2)
+      }
+      const formatted = formatEncantis(await f.text())
+      if (outputFile === '-') process.stdout.write(formatted)
+      else await Bun.write(outputFile, formatted)
+      break
     }
 
     let dirty = 0

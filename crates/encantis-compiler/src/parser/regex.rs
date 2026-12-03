@@ -294,17 +294,18 @@ mod tests {
         assert!(bar.test(&units("|a, b: u32 | a")));
         assert!(bar.test(&units("|x: |")));
         assert!(!bar.test(&units("| 1")));
-        let func = Regex::new(r"^func(?![\w-])");
+        let func = Regex::new(r"^func(?!\w)");
         assert!(func.test(&units("func (")));
-        assert!(!func.test(&units("func-a")));
-        let fn_decl = Regex::new(r"(^|[{;(,])\s*\bfn(\(|\s+[A-Za-z_][\w-]*\()");
+        assert!(func.test(&units("func-a")));
+        assert!(!func.test(&units("func_a")));
+        let fn_decl = Regex::new(r"(^|[{;(,])\s*\bfn(\(|\s+[A-Za-z_]\w*\()");
         let all = fn_decl.match_all(&units("xs.any(fn(x) { fn y("));
         assert_eq!(all.len(), 2);
         assert_eq!((all[0].start, all[0].groups[0]), (6, Some((6, 7))));
-        let export = Regex::new(r#"^export(\s+"(?:[^"\\\n]|\\.)*")?\s+(inline\s+)?func(?![\w-])"#);
+        let export = Regex::new(r#"^export(\s+"(?:[^"\\\n]|\\.)*")?\s+(inline\s+)?func(?!\w)"#);
         assert!(export.test(&units(r#"export "a\"b" inline func f()"#)));
-        assert!(Regex::new(r"(\)|[A-Za-z_][\w-]*)$").test(&units("f(x)")));
-        assert!(!Regex::new(r"(^|[^\w-])\d[\w-]*$").test(&units("a1")));
-        assert!(Regex::new(r"(^|[^\w-])\d[\w-]*$").test(&units("= 1x")));
+        assert!(Regex::new(r"(\)|[A-Za-z_]\w*)$").test(&units("f(x)")));
+        assert!(!Regex::new(r"(^|[^\w])\d\w*$").test(&units("a1")));
+        assert!(Regex::new(r"(^|[^\w])\d\w*$").test(&units("= 1x")));
     }
 }

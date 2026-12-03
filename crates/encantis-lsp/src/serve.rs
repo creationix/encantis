@@ -378,7 +378,7 @@ fn imported_in(text: &[u16]) -> Vec<String> {
             return;
         }
         if piece.kind == PieceKind::Quoted && !piece.open && text[piece.start] == b'"' as u16 {
-            // /(?<![A-Za-z0-9_-])import\s*$/
+            // /(?<![A-Za-z0-9_])import\s*$/
             let written = crate::text::trim_end(&code);
             let import = units("import");
             if written.ends_with(&import) && !written[..written.len() - import.len()].last().is_some_and(|c| is_word(*c)) {
@@ -398,7 +398,7 @@ fn imported_in(text: &[u16]) -> Vec<String> {
 fn without_places(message: &str) -> String {
     // /\b\d+:\d+\b/g
     let u = units(message);
-    let word = |c: u16| is_word(c) && c != b'-' as u16;
+    let word = is_word;
     let mut out: Vec<u16> = Vec::new();
     let mut i = 0;
     while i < u.len() {
@@ -424,7 +424,7 @@ fn without_places(message: &str) -> String {
 }
 
 // A message with each whole `name` in it written as `other`:
-// message.replace(/(?<![\w-])name(?![\w-])/g, other)
+// message.replace(/(?<!\w)name(?!\w)/g, other)
 fn renamed_in(message: &str, name: &str, other: &str) -> String {
     let (u, name) = (units(message), units(name));
     if name.is_empty() {
@@ -518,10 +518,14 @@ fn get_word_at_offset(text: &Text, offset: usize) -> Option<Word> {
     while text.at(start) == b'-' as u16 && is_name_start(text.at(start + 1)) && start + 1 < text.len() {
         start += 1;
     }
-    if start >= end {
+    // Past the minus of a negated name the word is empty, and starts at the
+    // name (`text.slice(start, end)` of a start past its end): what is asked
+    // there is asked of the name.
+    if start == end {
         return None;
     }
-    Some(Word { word: text.units(start, end).to_vec(), start, end })
+    let word = if start < end { text.units(start, end).to_vec() } else { Vec::new() };
+    Some(Word { word, start, end })
 }
 
 /// A request the server refuses: a JSON-RPC error
@@ -1156,8 +1160,8 @@ impl Inner {
         let token_len = |line: usize, col: usize| -> usize {
             let Some(line) = lines.get(line) else { return 1 };
             let rest = &line[col.min(line.len())..];
-            // /^[a-zA-Z_-][a-zA-Z0-9_-]*/
-            if rest.first().is_some_and(|c| is_alpha(*c) || *c == b'_' as u16 || *c == b'-' as u16) {
+            // /^[a-zA-Z_][a-zA-Z0-9_]*/
+            if rest.first().is_some_and(|c| is_alpha(*c) || *c == b'_' as u16) {
                 return rest.iter().take_while(|c| is_word(**c)).count();
             }
             rest.iter().take_while(|c| !is_space(**c)).count().max(1)
@@ -2212,7 +2216,7 @@ fn names_module(text: &Text, name: &str) -> bool {
     let u = &text.u[..];
     let name = units(name);
     let quote = b'"' as u16;
-    let word = |c: u16| is_word(c) && c != b'-' as u16;
+    let word = is_word;
     let mut open = 0;
     while let Some(q) = u[open..].iter().position(|c| *c == quote).map(|i| i + open) {
         open = q + 1;

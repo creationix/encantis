@@ -20,6 +20,7 @@ use crate::checker::{
     declared_name, field_named_at, foreign_variant_at, generic_around, generic_declaring, is_refused_type, read_as_module_name, refused_binding_at, shown_type_text, spell_string, typecheck,
     ComptimeValue, FuncLike, LoweredCall, NestedFunc, Sym, Symbol, TypeCheckResult, INSTANCE_STRIDE,
 };
+use crate::comments::in_comment_or_quote;
 use crate::codegen::type_to_wasm;
 use crate::instances::{
     applications_listed, binding_type_at, cached, call_of, file_name, ident_type_at, instances_listed, js_slice, last_call, member_in, member_type_at, own_name, write_plain, GenericInfo, PerInstance, Src,
@@ -466,12 +467,12 @@ impl SignatureInfo {
     }
 }
 
-// [a-zA-Z_\-]
+// [a-zA-Z_]
 fn ident_first(c: Option<u16>) -> bool {
-    c.is_some_and(|c| matches!(c, 0x41..=0x5a | 0x61..=0x7a | 0x5f | 0x2d))
+    c.is_some_and(|c| matches!(c, 0x41..=0x5a | 0x61..=0x7a | 0x5f))
 }
 
-// [a-zA-Z0-9_\-]
+// [a-zA-Z0-9_]
 fn ident_part(c: Option<u16>) -> bool {
     ident_first(c) || c.is_some_and(|c| matches!(c, 0x30..=0x39))
 }
@@ -485,6 +486,10 @@ fn letter(c: Option<u16>) -> bool {
 fn ident_at_offset(source: &Src, offset: Offset) -> Option<String> {
     let offset = offset as i64;
     if offset < 0 || offset >= source.len() {
+        return None;
+    }
+    // A word of a comment or a string is text, not a name
+    if in_comment_or_quote(&source.units(), offset as usize) {
         return None;
     }
     if !ident_first(source.at(offset)) {
@@ -1107,7 +1112,8 @@ fn hover_in(text: &str, module: &Module, check_result: &TypeCheckResult, offset:
             Symbol::Global { ty, .. } if is_refused_type(Some(&ty.get())) => return Some(HoverResult::new(name, "", "global")),
             _ => {}
         }
-        let mut result = HoverResult::new(name, symbol_type_string(sym, source, Some(name), None), sym.kind());
+        let kind = if matches!(&**sym, Symbol::Def { value: ComptimeValue::DataPtr { .. }, .. }) { "data" } else { sym.kind() };
+        let mut result = HoverResult::new(name, symbol_type_string(sym, source, Some(name), None), kind);
         // A generic is shown with its instances, a generic type with its
         // applications.
         match &**sym {

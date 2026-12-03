@@ -506,7 +506,7 @@ struct Written {
     value: Option<String>,
 }
 
-// /\blet\s+NAME(?![A-Za-z0-9_-])\s*(?::\s*([^=\n]+?))?\s*=\s*([^\n;]+)/ at
+// /\blet\s+NAME(?![A-Za-z0-9_])\s*(?::\s*([^=\n]+?))?\s*=\s*([^\n;]+)/ at
 // `i`: where the match ends, and its two groups
 fn let_at(u: &[u16], name: &[u16], i: usize) -> Option<(usize, Option<(usize, usize)>, (usize, usize))> {
     let at = |i: usize| u.get(i).copied().unwrap_or(0);
@@ -516,8 +516,7 @@ fn let_at(u: &[u16], name: &[u16], i: usize) -> Option<(usize, Option<(usize, us
         }
         i
     };
-    let word_char = |c: u16| is_word(c) && c != b'-' as u16;
-    if i > 0 && word_char(u[i - 1]) {
+    if i > 0 && is_word(u[i - 1]) {
         return None;
     }
     let l = units("let");
@@ -632,7 +631,7 @@ fn written_type(text: &Text, source: &Analysis, func: Option<&FuncDecl>, written
     let value = units(written.value.as_deref().unwrap_or(""));
     // A call: what the function returns, and a generic's result as its
     // declaration writes it, with the comptime arguments written here
-    // /^([a-z][A-Za-z0-9_-]*)\((.*)\)\s*$/
+    // /^([a-z][A-Za-z0-9_]*)\((.*)\)\s*$/
     let name_end = value.iter().take_while(|c| is_word(**c)).count();
     let no_break = |part: &[u16]| !part.iter().any(|c| matches!(*c, 10 | 13 | 0x2028 | 0x2029));
     if name_end > 0 && lower(value[0]) && value.get(name_end) == Some(&(b'(' as u16)) {
@@ -651,7 +650,7 @@ fn written_type(text: &Text, source: &Analysis, func: Option<&FuncDecl>, written
         }
     }
     // A name and its fields: what the last field is
-    // /^([a-z][A-Za-z0-9_-]*)((?:\.[a-z][A-Za-z0-9_-]*)*)\s*$/
+    // /^([a-z][A-Za-z0-9_]*)((?:\.[a-z][A-Za-z0-9_]*)*)\s*$/
     let body = crate::text::trim_end(&value);
     let mut parts = body.split(|c| *c == b'.' as u16);
     let head = parts.next()?;
@@ -974,7 +973,7 @@ fn starts_declaration(window: &[u16]) -> bool {
     }
     ["func", "type", "global", "data", "def", "test", "import"].iter().any(|keyword| {
         let end = i + keyword.len();
-        word(i, keyword) && !window.get(end).is_some_and(|c| is_word(*c) && *c != b'-' as u16)
+        word(i, keyword) && !window.get(end).is_some_and(|c| is_word(*c))
     })
 }
 

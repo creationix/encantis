@@ -2,8 +2,9 @@
 //! ported, run on the built binary, and what the command line itself does
 //! before the compiler is asked anything.
 //!
-//! Not ported from cli.test.ts: the cases of the plugin, and the three that put another binaryen in the command's
-//! place with a preloaded script (binaryen is compiled in here).
+//! Not ported from cli.test.ts: the cases of the plugin, the three that put another binaryen in the command's
+//! place with a preloaded script (binaryen is compiled in here), and those of `lib`, which the port has not
+//! (crates/README.md).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -905,4 +906,80 @@ mod encantis_test_and_imported_globals {
         assert!(run.stdout.contains("0 passed, 1 failed"));
         assert_eq!(run.exit_code, 1);
     }
+}
+
+// === Queries by name ===
+
+// file:line:name finds the name where it is a whole word of code: not inside
+// a longer name, a comment or a string.
+mod a_query_by_name {
+    use super::*;
+
+    const SOURCE: &str = "data marks = mut [0:i32; 4]
+
+func size(n: i32) -> i32 => n + 1
+
+export func main(s: i32) -> i32 {
+  let t = 1  // size
+  return size(s) + t + -s + (marks[0] ?? 0)
+}
+
+func join(x_n: i32, n: i32) -> i32 => x_n-n
+
+export func greet(who: []u8) -> [][]u8 => `hello // ' ${who}`
+";
+
+    fn hover_at(at: &str) -> String {
+        let (_dir, path) = dir_with(&[("names.ents", SOURCE)]);
+        let file = path.join("names.ents");
+        let run = encantis(&["hover", &format!("{}:{at}", s(&file))]);
+        (run.stdout + &run.stderr).replacen(s(&file), "names.ents", 1)
+    }
+
+    #[test]
+    fn not_the_letters_of_a_longer_name() {
+        assert_eq!(hover_at("3:n"), "local n: i32\n");
+        assert_eq!(hover_at("7:s"), "local s: i32\n");
+    }
+
+    #[test]
+    fn not_a_word_of_a_comment() {
+        assert_eq!(hover_at("6:size"), "'size' not found on line 6 of names.ents\n");
+        assert_eq!(hover_at("6:17"), "No info\n");
+    }
+
+    #[test]
+    fn a_data_block_is_data() {
+        assert_eq!(hover_at("1:marks"), "data marks: *mut [4]i32\n");
+    }
+
+    // The n at the end of x_n is part of that name; a - is no part of a name.
+    #[test]
+    fn not_the_end_of_a_longer_name() {
+        assert_eq!(hover_at("10:n"), "local n: i32\n");
+        assert_eq!(hover_at("10:x_n"), "local x_n: i32\n");
+    }
+
+    // A template's text names nothing, but what its ${...} holds is code, even
+    // after a // or a quote in the text.
+    #[test]
+    fn the_code_of_a_template_not_its_text() {
+        assert_eq!(hover_at("12:who"), "local who: []u8\n");
+        assert_eq!(hover_at("12:hello"), "'hello' not found on line 12 of names.ents\n");
+    }
+}
+
+// fmt -o writes the one file it formats there, or to stdout for -, and leaves
+// the file as it is
+#[test]
+fn fmt_o_formats_into_the_output() {
+    let source = "func f(xs:[] ? []u8)->u32=>xs.len\n";
+    let (_dir, path) = dir_with(&[("f.ents", source)]);
+    let file = path.join("f.ents");
+    let out = encantis(&["fmt", s(&file), "-o", "-"]);
+    assert_eq!(out.stdout, "func f(xs:[]?[]u8) -> u32 => xs.len\n");
+    let to_file = encantis(&["fmt", s(&file), "-o", s(&path.join("out.ents"))]);
+    assert_eq!(to_file.exit_code, 0);
+    assert_eq!(fs::read_to_string(path.join("out.ents")).unwrap(), "func f(xs:[]?[]u8) -> u32 => xs.len\n");
+    assert_eq!(fs::read_to_string(&file).unwrap(), source);
 }

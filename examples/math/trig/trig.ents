@@ -2,41 +2,41 @@
 // host's trigonometry, and prints it in both forms.
 
 import "math" (
-  "sin" func sin(x: f64) -> f64
-  "cos" func cos(x: f64) -> f64
-  "atan2" func atan2(y: f64, x: f64) -> f64
+  "sin" func sin(x:f64) -> f64
+  "cos" func cos(x:f64) -> f64
+  "atan2" func atan2(y:f64, x:f64) -> f64
 )
 
 // The host prints the fragments of a text one after another
-import "sys" "print" func print(parts: [][]u8)
+import "sys" "print" func print(parts:[][]u8)
 
 // The host reads the fragments print is given
 export memory
 
 // Writes a number in decimal into a buffer, and returns the text
-import "./write-float" "write-float" func write-float(buf: []mut u8, val: f64) -> []u8
+import "./write-float" "write_float" func write_float(buf:[]mut u8, val:f64) -> []u8
 
 // The room each number's text is written in
 def room = 10
 
 // A point as its distance from the origin and its angle, in radians
-type PolarPoint = (d: f64, a: f64)
+type PolarPoint = (d:f64, a:f64)
 // A point as its x and y coordinates
-type CartesianPoint = (x: f64, y: f64)
+type CartesianPoint = (x:f64, y:f64)
 
-export func to_polar(c: CartesianPoint) -> PolarPoint => (d: sqrt(c.x * c.x + c.y * c.y), a: atan2(c.y, c.x))
+export func to_polar(c:CartesianPoint) -> PolarPoint => (d:sqrt(c.x * c.x + c.y * c.y), a:atan2(c.y, c.x))
 
-export func from_polar(p: PolarPoint) -> CartesianPoint => (x: cos(p.a) * p.d, y: sin(p.a) * p.d)
+export func from_polar(p:PolarPoint) -> CartesianPoint => (x:cos(p.a) * p.d, y:sin(p.a) * p.d)
 
 export func main() {
-  let x: f64 = 3.1
-  let y: f64 = 4.2
+  let x:f64 = 3.1
+  let y:f64 = 4.2
 
   // Each buffer literal is a cell of its own, so the texts written into
   // them don't overwrite one another.
   let (d:, a:) = to_polar((x:, y:))
-  print(`Polar coordinates: (${write-float(mut [0:u8; room], d)}, ${write-float(mut [0:u8; room], a)})`)
+  print(`Polar coordinates: (${write_float(mut [0:u8; room], d)}, ${write_float(mut [0:u8; room], a)})`)
 
   set (x:, y:) = from_polar((d:, a:))
-  print(`Cartesian coordinates: (${write-float(mut [0:u8; room], x)}, ${write-float(mut [0:u8; room], y)})`)
+  print(`Cartesian coordinates: (${write_float(mut [0:u8; room], x)}, ${write_float(mut [0:u8; room], y)})`)
 }

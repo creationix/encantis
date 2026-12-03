@@ -1,0 +1,16 @@
+[package]
+name = "ents-codegen"
+description = "Encantis code generation: checked bodies lowered to WebAssembly, validated, printed as WAT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ents-syntax = { path = "../ents-syntax" }
+ents-sema = { path = "../ents-sema" }
+num-bigint = "0.4"
+num-traits = "0.2"
+wasm-encoder = "0.263"
+wasmparser = "0.263"
+wasmprinter = "0.263"

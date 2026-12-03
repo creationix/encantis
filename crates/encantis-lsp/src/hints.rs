@@ -179,7 +179,7 @@ impl Namer<'_> {
     // A name whose types are all names of this module (Vec(Cell), not Vec(Pt)
     // of the module that declares Vec)
     fn known(&self, name: &str) -> bool {
-        // Every /[A-Z][A-Za-z0-9_-]*/g of it
+        // Every /[A-Z][A-Za-z0-9_]*/g of it
         let u = units(name);
         let mut i = 0;
         while i < u.len() {

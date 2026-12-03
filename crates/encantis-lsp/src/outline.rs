@@ -304,7 +304,7 @@ fn quoted_text(written: &str) -> String {
 // yet, see recoverParse), read from the words it starts with, so that the
 // outline keeps it while it is written. A test is named as one that parses
 // is, its name written as a string is.
-// /^(export\s+(?:"[^"\n]*"\s+)?)?(?:inline\s+)?(func|type|enum|data|def|global|test|import|memory)\b\s*(?:"((?:[^"\\\n]|\\.)*)"|([A-Za-z_][A-Za-z0-9_-]*))?/
+// /^(export\s+(?:"[^"\n]*"\s+)?)?(?:inline\s+)?(func|type|enum|data|def|global|test|import|memory)\b\s*(?:"((?:[^"\\\n]|\\.)*)"|([A-Za-z_][A-Za-z0-9_]*))?/
 struct Head {
     // The length of all that matched
     length: usize,
@@ -362,7 +362,7 @@ fn head(text: &[u16]) -> Option<Head> {
     let (at_keyword, keyword) = keyword_at(i)?;
     i = at_keyword + keyword.len();
     // \b: the keyword ends there
-    if is_word(at(i)) && at(i) != b'-' as u16 {
+    if is_word(at(i)) {
         return None;
     }
     i = spaces(i);

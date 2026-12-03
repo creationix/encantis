@@ -62,7 +62,7 @@ export function planRename(text: string, module: Module, check: TypeCheckResult,
 // and neither is a word of the language or a builtin.
 export function refusedName(old: string, name: string): string | null {
   const type = /^[A-Z]/.test(old);
-  const pattern = type ? /^[A-Z][A-Za-z0-9_-]*$/ : /^[a-z][A-Za-z0-9_-]*$/;
+  const pattern = type ? /^[A-Z][A-Za-z0-9_]*$/ : /^[a-z][A-Za-z0-9_]*$/;
   if (!pattern.test(name) || name.endsWith('-')) {
     return type
       ? `'${name}' is not a type's name: it starts with an upper case letter, followed by letters, digits, _ and -`

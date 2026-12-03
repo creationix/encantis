@@ -1,7 +1,7 @@
 // Edge cases for defer: locals inside a deferred expression, arrow loop bodies,
 // and named results set by a trailing value.
 
-global g: i32 = 0
+global g:i32 = 0
 
 func cleanup() { g += 1 }
 
@@ -10,7 +10,7 @@ func cleanup() { g += 1 }
 export func locals() -> i32 {
   g = 0
   defer if true {
-    let x: i32 = 5
+    let x:i32 = 5
     g = x
   }
   return g
@@ -23,7 +23,7 @@ export func arrow_loop() -> i32 {
   return g
 }
 
-export func named() -> (r: i32) {
+export func named() -> (r:i32) {
   g = 0
   defer cleanup()
   42

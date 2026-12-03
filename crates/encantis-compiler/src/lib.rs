@@ -9,6 +9,7 @@ pub mod data_pack;
 pub mod types;
 pub mod ast_json;
 pub mod comments;
+pub mod scan;
 pub mod parser;
 pub mod position;
 pub mod prof;

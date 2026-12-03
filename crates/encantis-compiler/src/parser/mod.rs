@@ -316,7 +316,7 @@ fn nesting_of(source: &[u16], limit: Option<usize>) -> Nesting {
             i = s.template_text(i + 1);
         } else if c.is_ascii_alphanumeric() || c == b'_' {
             let mut j = i + 1;
-            while j < source.len() && ascii(source[j]).is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
+            while j < source.len() && ascii(source[j]).is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_') {
                 j += 1;
             }
             if j - i == 3 && starts_with(source, i, "mut") {
@@ -417,17 +417,17 @@ pub const EXPORT_IN_BODY: &str = "export is written at module level: a function 
 const BAR_PARAMS: &str = r"^\|\s*[a-z_]\w*(\s*:\s*[^|,\n]+)?(\s*,\s*[a-z_]\w*(\s*:\s*[^|,\n]+)?)*\s*\|";
 // `fn` as the first token of a statement or an item, or after ( or ,
 // followed by a parameter list or a name and one (P4)
-const FN_DECL: &str = r"(^|[{;(,])\s*\bfn(\(|\s+[A-Za-z_][\w-]*\()";
+const FN_DECL: &str = r"(^|[{;(,])\s*\bfn(\(|\s+[A-Za-z_]\w*\()";
 // A function named fn, which P4 leaves alone
-const DECLARES_FN: &str = r"(^|[^\w-])func\s+fn\s*\(";
+const DECLARES_FN: &str = r"(^|[^\w])func\s+fn\s*\(";
 // `export` before a function, with or without its name (P6)
-const EXPORT_FUNC: &str = r#"^export(\s+"(?:[^"\\\n]|\\.)*")?\s+(inline\s+)?func(?![\w-])"#;
+const EXPORT_FUNC: &str = r#"^export(\s+"(?:[^"\\\n]|\\.)*")?\s+(inline\s+)?func(?!\w)"#;
 // A keyword that starts a declaration, which the missing-} rule looks for at
 // the start of the line where the error is
-const DECLARATION_START: &str = r"^(func|inline|export|import|global|type|def|data|memory|enum|test)(?![\w-])";
+const DECLARATION_START: &str = r"^(func|inline|export|import|global|type|def|data|memory|enum|test)(?!\w)";
 // What a line inside an open body starts with, at its first character, that
 // the missing-} rule takes as a function of the module
-const FUNCTION_START: &str = r"^(func|inline|export)(?![\w-])";
+const FUNCTION_START: &str = r"^(func|inline|export)(?!\w)";
 
 // Where a syntax error at `pos` comes from a body that is not closed (the
 // reference's rule 0 of the syntax errors for function syntax): `pos` is at
@@ -568,7 +568,7 @@ fn unsupported_function_syntax(source: &[u16], pos: usize, expected: &str) -> Op
             end -= 1;
         }
         let before = &source[..end];
-        if Regex::new(r"(\)|[A-Za-z_][\w-]*)$").test(before) && !Regex::new(r"(^|[^\w-])\d[\w-]*$").test(before) {
+        if Regex::new(r"(\)|[A-Za-z_]\w*)$").test(before) && !Regex::new(r"(^|[^\w])\d\w*$").test(before) {
             return Some(NO_LAMBDAS);
         }
     }
@@ -577,7 +577,7 @@ fn unsupported_function_syntax(source: &[u16], pos: usize, expected: &str) -> Op
         return Some(NO_LAMBDAS);
     }
     // P5: func where an expression is wanted
-    if Regex::new(r"^func(?![\w-])").test(here) {
+    if Regex::new(r"^func(?!\w)").test(here) {
         return Some(FUNC_NOT_A_VALUE);
     }
     // P6: export of a function inside a body or a test, where a } is expected

@@ -163,6 +163,27 @@ fn hover_shows_types_and_values() {
     });
 }
 
+// A word of a comment or of a string is text: no query reads it as a name
+// (the CLI's file:line:col, and the editor's hover and go-to-definition).
+#[test]
+fn words_that_are_text() {
+    deep(|| {
+        let s = setup("data msg = \"size // n\"\nfunc size(n: i32) -> i32 => n + 1 // size of n\n/* size */ export func f() -> i32 => size(1)");
+        let at = |word: &str, nth: usize| s.source.match_indices(word).nth(nth).unwrap().0 as u64;
+        let kind = |at: u64| hover(&s.source, &s.module, &s.check, at).map(|r| r.kind);
+        // In a comment
+        assert_eq!(s.hover(at("size", 2)), Value::Null);
+        assert_eq!(s.definition(at("size", 3)), None);
+        assert_eq!(s.references(s.at("of n") + 3), None);
+        // In a string, a // in it too
+        assert_eq!(s.hover(at("size", 0)), Value::Null);
+        assert_eq!(kind(at("size", 1)).as_deref(), Some("func"));
+        // Code after them is still read
+        assert_eq!(kind(at("size", 4)).as_deref(), Some("func"));
+        assert_eq!(kind(at("msg", 0)).as_deref(), Some("data"));
+    });
+}
+
 const GENERIC_TYPES_CODE: &str = "func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 func last(comptime T: type, v: *Vec(T)) -> T => v.ptr[v.len - 1]
 func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
@@ -725,14 +746,14 @@ fn formatter_spacing() {
 
     assert_eq!(format_encantis("func max( comptime   T:type ,a :T)->T=>a\nfunc f(a:i32)->i32=>max (i32 , -a)\n"), "func max(comptime T:type, a:T) -> T => a\nfunc f(a:i32) -> i32 => max(i32, -a)\n");
 
-    // A member's name is a whole identifier, hyphens included: p.u32-1 is a
-    // member called u32-1. A subtraction is printed with spaces, so the two
-    // read apart, and the formatter never joins or splits a hyphenated name.
+    // A - is always an operator, and a binary one is printed with spaces: a
+    // member and a subtraction after it read apart.
     assert_eq!(
-        format_encantis("func f(p:*u8,s:[]u8,x:S)->u32=>p.u32 -1+s.len -1+x.u32-count+(p.u32)-1\n"),
-        "func f(p:*u8, s:[]u8, x:S) -> u32 => p.u32 - 1 + s.len - 1 + x.u32-count + (p.u32) - 1\n"
+        format_encantis("func f(p:*u8,s:[]u8,x:S)->u32=>p.u32 -1+s.len-1+x.u32_count+(p.u32)-1\n"),
+        "func f(p:*u8, s:[]u8, x:S) -> u32 => p.u32 - 1 + s.len - 1 + x.u32_count + (p.u32) - 1\n"
     );
-    assert_eq!(format_encantis("func f(p:*u8)->u32=>p.u32-1\n"), "func f(p:*u8) -> u32 => p.u32-1\n");
+    assert_eq!(format_encantis("func f(p:*u8)->u32=>p.u32-1\n"), "func f(p:*u8) -> u32 => p.u32 - 1\n");
+    assert_eq!(format_encantis("func f(a:u32, b:u32)->u32=>a-b\n"), "func f(a:u32, b:u32) -> u32 => a - b\n");
 
     // comptime is a word of the language, not a name.
     assert_eq!(format_encantis("func f(comptime(T): type) {}\n"), "func f(comptime (T):type) {}\n");
@@ -780,7 +801,7 @@ fn formatter_keeps_what_types_and_literals_mean() {
         let once = format_encantis(source);
         assert_eq!(
             once,
-            "func Ring(comptime n:u32, comptime T:type) -> type => (head:u32#n, count:u32#(n + 1), items:*mut [n * 2]T, b:[0x10]mut u8)\nfunc f(comptime n:u32, x:*Ring(n * 2, u32), y:Ring(8, u32), i:u32#16) -> u32 => sizeof (Ring(4 + 4, u32))\n"
+            "func Ring(comptime n:u32, comptime T:type) -> type => (head:u32#n, count:u32#(n + 1), items:*mut [n * 2]T, b:[0x10]mut u8)\nfunc f(comptime n:u32, x:*Ring(n * 2, u32), y:Ring(8, u32), i:u32#16) -> u32 => sizeof(Ring(4 + 4, u32))\n"
         );
         assert_eq!(format_encantis(&once), once);
         assert_eq!(shape(&once), shape(source));
@@ -813,6 +834,286 @@ fn a_string_or_a_template_that_goes_on_over_lines_keeps_its_text() {
         assert_eq!(formatted, program(&|line| format!("  {line}")));
         assert_eq!(shape(&formatted), shape(&program(&|line| line.to_string())));
         assert_eq!(format_encantis(&formatted), formatted);
+    });
+}
+
+// Formatted, the source is the expected text, formatting that again changes
+// nothing, and it is the same program.
+fn formats_to(source: &str, expected: &str) {
+    let formatted = format_encantis(source);
+    assert_eq!(formatted, expected);
+    assert_eq!(format_encantis(&formatted), formatted);
+    assert_eq!(shape(&formatted), shape(source));
+}
+
+#[test]
+fn prefix_operators_in_assertions_stay_next_to_their_operands() {
+    deep(|| {
+        let source = r#"func ok(x:u32) -> bool => x > 1
+func f(n:i32, x:u32) {
+  assert ! ok(0)
+  assert - n < 1
+  assert ~ x != 0
+  assert & n != & n
+  assert((-n as i64) < 1)
+  if true { assert ! ok(0) }
+}
+test "neg" { assert - 0x10 == -16 }
+"#;
+        let expected = r#"func ok(x:u32) -> bool => x > 1
+func f(n:i32, x:u32) {
+  assert !ok(0)
+  assert -n < 1
+  assert ~x != 0
+  assert &n != &n
+  assert((-n as i64) < 1)
+  if true { assert !ok(0) }
+}
+test "neg" { assert -0x10 == -16 }
+"#;
+        formats_to(source, expected);
+    });
+}
+
+#[test]
+fn assert_used_as_an_identifier_keeps_call_and_binary_operator_spacing() {
+    deep(|| {
+        let source = "func assert(x:i32) -> i32 => x
+func f(x:i32) -> i32 => assert(x) - 1
+func g(assert:i32, n:i32) -> i32 {
+  return
+  assert - n
+}
+func h(assert:i32, n:i32) -> i32 {
+  return assert /* subtraction */ - n
+}
+func i(assert:i32, n:i32) -> i32 {
+  let pair = (0,
+  assert - n)
+  return pair.1
+}
+";
+        assert_eq!(format_encantis(source), source);
+        assert_eq!(shape(&format_encantis(source)), shape(source));
+    });
+}
+
+#[test]
+fn block_comments_stay_intact_next_to_assertions_and_their_operators() {
+    deep(|| {
+        let source = "func f(n:i32) {
+  assert /*  gap */ - n < 0
+  /* α */ assert - n < 0
+  assert - /* operand */ n < 0
+  /* assert - n */ let unformatted=1
+}
+";
+        let expected = "func f(n:i32) {
+  assert /*  gap */ -n < 0
+  /* α */ assert -n < 0
+  assert - /* operand */ n < 0
+  /* assert - n */ let unformatted=1
+}
+";
+        formats_to(source, expected);
+    });
+}
+
+#[test]
+fn incomplete_blocks_keep_the_gap_after_an_ambiguous_assert_operator() {
+    deep(|| {
+        let broken = "func f(n:i32) {
+  assert !ok(0)
+  foo()
+  assert -n < 0
+  assert &  n != &n
+  let =
+}
+";
+        assert_eq!(format_encantis(broken), broken);
+        let unclosed = broken.replacen("  let =\n}\n", "", 1);
+        assert_eq!(format_encantis(&unclosed), unclosed);
+        let complete = broken.replacen("let =", "let x = 1", 1);
+        let formatted = format_encantis(&complete);
+        assert_eq!(formatted, complete.replacen("&  n", "&n", 1));
+        assert_eq!(shape(&formatted), shape(&complete));
+    });
+}
+
+#[test]
+fn unary_spacing_looks_past_inline_comments_while_binary_spacing_stays_binary() {
+    deep(|| {
+        let source = "func f(n:i32) {
+  assert -n == f(1, /* c */ /* d */ -2, /* e */ ! false, /* f */ & &n, n /* g */ -2)
+}
+";
+        let expected = source.replacen("! false", "!false", 1).replacen("/* g */ -2", "/* g */ - 2", 1);
+        formats_to(source, &expected);
+    });
+}
+
+#[test]
+fn a_block_comment_closing_before_a_multiline_literal_stays_intact() {
+    deep(|| {
+        let source = "func f() {\n  /* comment\n  end */ let s = `abc  \ndef`\n  /* next\nend */ let q = \"a\n b\"\n}\n";
+        assert_eq!(format_encantis(source), source);
+        assert_eq!(shape(&format_encantis(source)), shape(source));
+    });
+}
+
+#[test]
+fn large_blocks_distinguish_assertions_from_continuation_expressions() {
+    deep(|| {
+        let calls = "  foo()\n".repeat(300);
+        let source = format!(
+            "func f(n:i32, assert:i32) {{
+{calls}  if true {{
+    assert & n != 0
+  }}
+  assert - n < 0
+  break
+  assert - n < 1
+  return n
+  assert - n < 2
+  let n = assert
+  assert - n < 3
+  let size = sizeof /* data size */ data
+  assert - n < 4
+  let negated = -1
+  assert - n < 5
+  let ranged = n as u32#assert
+  assert - n < 6
+  let other = n ??
+  assert &n
+  let cell = p. *
+  assert & n != 0
+  assert assert &n
+  defer /* continuation */
+  assert -n
+}}
+func arms(n:i32, assert:i32) -> i32 {{
+{calls}  return match n {{ 1 => assert -n, _ => n }}
+}}
+"
+        );
+        let expected = source
+            .replace("assert & n", "assert &n")
+            .replace("assert - n <", "assert -n <")
+            .replacen("  assert &n\n", "    assert & n\n", 1)
+            .replacen("assert assert &n", "assert assert & n", 1)
+            .replacen("p. *", "p.*", 1)
+            .replacen("  assert -n\n", "  assert - n\n", 1)
+            .replacen("=> assert -n", "=> assert - n", 1);
+        formats_to(&source, &expected);
+    });
+}
+
+#[test]
+fn comments_with_more_text_than_a_probe_can_use_do_not_change_its_classification() {
+    deep(|| {
+        let padding = "words not code ".repeat(300);
+        let source = format!(
+            "func f(n:i32, assert:i32) {{
+  /* {padding} */
+  let name = assert
+  assert - n < 0
+  return /* continuation */
+  assert -n
+}}
+"
+        );
+        let expected = source.replacen("assert - n < 0", "assert -n < 0", 1).replacen("  assert -n\n", "  assert - n\n", 1);
+        formats_to(&source, &expected);
+    });
+}
+
+#[test]
+fn an_optional_type_keeps_its_question_mark_against_what_it_makes_optional() {
+    let source = "func first(paths:[] ? []u8, p:? *u32, q:[*]?[]u8, s:[]? Pt)->? []u8 {\n  return paths[0] ?? 0\n}\n";
+    let once = format_encantis(source);
+    assert_eq!(once, "func first(paths:[]?[]u8, p:?*u32, q:[*]?[]u8, s:[]?Pt) -> ?[]u8 {\n  return paths[0] ?? 0\n}\n");
+    assert_eq!(format_encantis(&once), once);
+}
+
+#[test]
+fn after_an_index_a_keyword_is_spaced_after_a_type_it_is_not() {
+    let source = "func f(xs:[]u8, p:[*]u8, i:u32, a:[]mut u8)->[]*[!]u8 {\n  a[0] = xs[i]as u8\n  let q = p[..i]when i > 0\n  let t = xs[0] * xs[1] + a[i]*2\n  return 0\n}\n";
+    let once = format_encantis(source);
+    assert_eq!(once, "func f(xs:[]u8, p:[*]u8, i:u32, a:[]mut u8) -> []*[!]u8 {\n  a[0] = xs[i] as u8\n  let q = p[..i] when i > 0\n  let t = xs[0] * xs[1] + a[i] * 2\n  return 0\n}\n");
+    assert_eq!(format_encantis(&once), once);
+}
+
+#[test]
+fn sizeof_is_written_as_a_call() {
+    assert_eq!(format_encantis("def n = sizeof ( u32 ) + sizeof(u8)\n"), "def n = sizeof(u32) + sizeof(u8)\n");
+}
+
+#[test]
+fn a_comment_after_code_keeps_the_spaces_before_it() {
+    let source = "global top:u32 = 0      // aligned\nglobal n:u32 = 0 // one\nglobal k:u32 = 0  // two\n";
+    assert_eq!(format_encantis(source), source);
+}
+
+#[test]
+fn a_line_that_goes_on_with_an_operator_is_one_level_in() {
+    let source = "func f(a:u32, b:u32) -> u32 {\n  return (a << 8)\n| b\n    | 1\n}\nfunc g(a:bool, b:bool) -> bool => a\n&& b\n";
+    let once = format_encantis(source);
+    assert_eq!(once, "func f(a:u32, b:u32) -> u32 {\n  return (a << 8)\n    | b\n    | 1\n}\nfunc g(a:bool, b:bool) -> bool => a\n  && b\n");
+    assert_eq!(format_encantis(&once), once);
+}
+
+#[test]
+fn an_arrow_body_on_the_next_line_is_one_level_in() {
+    let source = "func f(a:u32) -> u32 =>\na * 2\nfunc g(a:u32) -> u32 {\n  let b = a +\n  1\n  return b\n}\n";
+    let once = format_encantis(source);
+    assert_eq!(once, "func f(a:u32) -> u32 =>\n  a * 2\nfunc g(a:u32) -> u32 {\n  let b = a +\n    1\n  return b\n}\n");
+    assert_eq!(format_encantis(&once), once);
+}
+
+// The TypeScript formatter on every .ents file git tracks, as
+// crates/tools/fmt-oracle.ts recorded it in tests/fixtures/fmt.jsonl:
+//
+//   bun crates/tools/fmt-oracle.ts
+//
+// A file that is no longer the text that was recorded (or is gone) is not
+// compared: it is listed, to be recorded again.
+#[test]
+fn formatter_is_the_typescript_one_on_the_repository() {
+    use sha2::{Digest, Sha256};
+    deep(|| {
+        let repo = repo();
+        let sha256 = |text: &str| -> String { Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect() };
+        let fixture = std::fs::read_to_string(format!("{repo}/crates/encantis-compiler/tests/fixtures/fmt.jsonl")).unwrap();
+        let (mut compared, mut stale, mut different) = (0, Vec::new(), Vec::new());
+        for line in fixture.lines() {
+            let record: Value = serde_json::from_str(line).unwrap();
+            let file = record["file"].as_str().unwrap();
+            let source = std::fs::read_to_string(format!("{repo}/{file}")).ok().filter(|source| sha256(source) == record["sha256"]);
+            let Some(source) = source else {
+                stale.push(file.to_string());
+                continue;
+            };
+            compared += 1;
+            let formatted = format_encantis(&source);
+            if sha256(&formatted) == record["out"] {
+                continue;
+            }
+            // Where the two first part
+            let wanted = match (&record["out"], record["text"].as_str()) {
+                (Value::String(_), Some(text)) => text.to_string(),
+                (Value::String(_), None) => source.clone(),
+                (threw, _) => format!("{threw}"),
+            };
+            let at = formatted.split('\n').zip(wanted.split('\n')).position(|(a, b)| a != b).unwrap_or(0);
+            let line_of = |text: &str| text.split('\n').nth(at).unwrap_or("").to_string();
+            different.push(format!("{file}:{}\n  rust {:?}\n  ts   {:?}", at + 1, line_of(&formatted), line_of(&wanted)));
+        }
+        if !stale.is_empty() {
+            println!("not the text recorded, so not compared (`bun crates/tools/fmt-oracle.ts` records them again):\n  {}", stale.join("\n  "));
+        }
+        println!("{compared} files compared, {} differ", different.len());
+        assert!(different.is_empty(), "{} files are formatted otherwise than TypeScript formats them:\n\n{}", different.len(), different.join("\n\n"));
+        assert!(compared > 150, "only {compared} files compared: record the fixture again");
     });
 }
 

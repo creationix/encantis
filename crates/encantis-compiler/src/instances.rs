@@ -118,6 +118,13 @@ impl<'a> Src<'a> {
             Src::Wide(source.encode_utf16().collect())
         }
     }
+    /// The code units themselves
+    pub(crate) fn units(&self) -> std::borrow::Cow<'_, [u16]> {
+        match self {
+            Src::Ascii(bytes) => std::borrow::Cow::Owned(bytes.iter().map(|b| *b as u16).collect()),
+            Src::Wide(units) => std::borrow::Cow::Borrowed(units),
+        }
+    }
     /// `source.length`
     pub(crate) fn len(&self) -> i64 {
         match self {

@@ -552,13 +552,17 @@ describe('parser', () => {
       expect(expr('p. u32')).toMatchObject(pun('u32'))
     })
 
-    test('a name with a hyphen is one member, as it is one identifier anywhere', () => {
+    test('a name that starts like a type is one member, as it is one identifier anywhere', () => {
       // docs/grammar.md: the name after a dot follows the identifier rule.
-      expect(expr('x.u32-count')).toMatchObject({ kind: 'MemberExpr', member: { kind: 'field', name: 'u32-count' } })
-      expect(expr('p.u32-1')).toMatchObject({ kind: 'MemberExpr', member: { kind: 'field', name: 'u32-1' } })
-      expect(expr('p.bool-ish')).toMatchObject({ kind: 'MemberExpr', member: { kind: 'field', name: 'bool-ish' } })
-      expect(expr('v.u32-count()')).toMatchObject({ kind: 'CallExpr', callee: { kind: 'MemberExpr', member: { kind: 'field', name: 'u32-count' } } })
-      expect(expr('s.len-1')).toMatchObject({ kind: 'MemberExpr', member: { kind: 'field', name: 'len-1' } })
+      expect(expr('x.u32_count')).toMatchObject({ kind: 'MemberExpr', member: { kind: 'field', name: 'u32_count' } })
+      expect(expr('p.bool_ish')).toMatchObject({ kind: 'MemberExpr', member: { kind: 'field', name: 'bool_ish' } })
+      expect(expr('v.u32_count()')).toMatchObject({ kind: 'CallExpr', callee: { kind: 'MemberExpr', member: { kind: 'field', name: 'u32_count' } } })
+    })
+
+    test('a - after a member is a subtraction, spaced or not', () => {
+      expect(expr('p.u32-1')).toMatchObject({ kind: 'BinaryExpr', op: '-', left: { kind: 'MemberExpr', member: { kind: 'type' } } })
+      expect(expr('s.len-1')).toMatchObject({ kind: 'BinaryExpr', op: '-', left: { kind: 'MemberExpr', member: { kind: 'field', name: 'len' } } })
+      expect(expr('x.a-b')).toMatchObject({ kind: 'BinaryExpr', op: '-', left: { kind: 'MemberExpr', member: { name: 'a' } }, right: { kind: 'IdentExpr', name: 'b' } })
     })
 
     test('a type pun does not take the next line for the rest of its name', () => {
@@ -578,7 +582,7 @@ describe('parser', () => {
       }
       expect(target('p.u32s = 1')).toMatchObject({ kind: 'AssignmentStmt', target: { member: { kind: 'field', name: 'u32s' } } })
       expect(target('p.u32 = 1')).toMatchObject({ kind: 'AssignmentStmt', target: { member: { kind: 'type' } } })
-      expect(target('p.u32-1 = 1')).toMatchObject({ kind: 'AssignmentStmt', target: { member: { kind: 'field', name: 'u32-1' } } })
+      expect(target('p.u32_1 = 1')).toMatchObject({ kind: 'AssignmentStmt', target: { member: { kind: 'field', name: 'u32_1' } } })
     })
 
     test('a literal with its type written is a receiver only in parentheses', () => {
@@ -594,8 +598,9 @@ describe('parser', () => {
       const pun = (source: string) => (rule ? new RegExp(rule.match).exec(source)?.[0] ?? null : 'no rule')
       expect(pun('p.u32')).toBe('.u32')
       expect(pun('p.u32 - 1')).toBe('.u32')
-      expect(pun('p.u32-1')).toBeNull()
-      expect(pun('p.u32-count')).toBeNull()
+      expect(pun('p.u32-1')).toBe('.u32')
+      expect(pun('p.u32_1')).toBeNull()
+      expect(pun('p.u32_count')).toBeNull()
       expect(pun('s.boolish')).toBeNull()
       expect(pun('v.u32s()')).toBeNull()
       expect(pun('p.i8_le')).toBeNull()
