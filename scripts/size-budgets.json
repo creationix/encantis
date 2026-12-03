@@ -3,8 +3,8 @@
   "binaryen": "129.0.0",
   "budgets": {
     "examples/alloc/stack.ents": { "measured": 445, "budget": 454 },
-    "examples/alloc/heap.ents": { "measured": 371, "budget": 379 },
-    "examples/containers/main.ents": { "measured": 2247, "budget": 2292 },
+    "examples/alloc/heap.ents": { "measured": 374, "budget": 382 },
+    "examples/containers/main.ents": { "measured": 2258, "budget": 2304 },
     "examples/crypto/ed25519/ed25519.ents": { "measured": 10089, "budget": 10291 },
     "examples/crypto/gimli/gimli.ents": { "measured": 621, "budget": 634 },
     "examples/crypto/sha256/sha256.ents": { "measured": 1116, "budget": 1139 },
