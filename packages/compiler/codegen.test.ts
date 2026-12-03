@@ -2094,6 +2094,24 @@ describe('what the editor is told adds no memory', () => {
   })
 })
 
+describe('code that reaches memory has a memory', () => {
+  // The types the checker recorded have no pointer here: the load is the
+  // module's only reason for a memory (#289, #67).
+  test('a load through a pointer a match pattern binds', async () => {
+    const { shade } = await run(`enum Color { Red, Darker(c: *u8) }
+export func shade(x: Color) -> u8 => match x {
+  Darker(c: inner) => inner.*
+  _ => 0
+}`)
+    expect(shade(0, 0)).toBe(0)
+  })
+
+  test('a load through a pointer cast from an integer', async () => {
+    const { z } = await run('export func z(p: u32) -> u32 => (p as *u32).*')
+    expect(z(0)).toBe(0)
+  })
+})
+
 describe('bools in memory', () => {
   const FLAGS = `
     data space = mut [0:u8; 16]

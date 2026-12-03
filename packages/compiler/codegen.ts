@@ -4699,19 +4699,11 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): s
     }
   }
 
-  // Add memory if needed
-  if (hasMemory) {
-    const implicitMin = Math.max(1, Math.ceil(dataSection.totalSize / 65536))
-    const memDecl = getMemoryDecl(module)
-    const min = memDecl ? (memDecl.min ?? implicitMin) : implicitMin
-    const max = memDecl?.max ?? null
-    const maxStr = max !== null ? ` ${max}` : ''
-    if (memDecl?.exportName) {
-      parts.push(`  (memory (export ${watString(memDecl.exportName)}) ${min}${maxStr})`)
-    } else {
-      parts.push(`  (memory ${min}${maxStr})`)
-    }
-  }
+  // Add memory if needed: here, or where it goes once the code is known to
+  // reach memory (needsMemory)
+  const memoryAt = parts.length
+  const memoryWat = (): string => memoryDeclWat(getMemoryDecl(module), dataSection.totalSize)
+  if (hasMemory) parts.push(memoryWat())
 
   // Collect function declarations
   const exported = hostExports(module)
@@ -4759,6 +4751,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): s
     parts.push(MUL_HI_WAT)
   }
 
+  if (!hasMemory && needsMemory(parts)) parts.splice(memoryAt, 0, memoryWat())
   parts.push(')')
   return tidyRawWat(parts.join('\n'))
 }
@@ -4894,6 +4887,27 @@ function usesMemory(checkResult: TypeCheckResult): boolean {
     if (u.kind === 'pointer' || u.kind === 'slice') return true
   }
   return false
+}
+
+// Whether the code emitted reads or writes memory. usesMemory answers from
+// the types the checker recorded, before any code is emitted, and misses a
+// pointer it has no entry for (one bound by a pattern, one cast from an
+// integer): the code is the answer for those.
+const MEMORY_OP = /(?<![\w$.])(?:(?:i32|i64|f32|f64|v128)\.(?:atomic\.)?(?:load|store)|memory\.(?:size|grow|copy|fill|init))/
+function needsMemory(parts: string[]): boolean {
+  return parts.some(p => MEMORY_OP.test(p))
+}
+
+// The memory a module declares, or that its program is given: at least the
+// pages its data takes.
+function memoryDeclWat(memDecl: { exportName: string | null; min: number | null; max: number | null } | null, dataSize: number): string {
+  const implicitMin = Math.max(1, Math.ceil(dataSize / 65536))
+  const min = memDecl ? (memDecl.min ?? implicitMin) : implicitMin
+  const max = memDecl?.max ?? null
+  const maxStr = max !== null ? ` ${max}` : ''
+  return memDecl?.exportName
+    ? `  (memory (export ${watString(memDecl.exportName)}) ${min}${maxStr})`
+    : `  (memory ${min}${maxStr})`
 }
 
 // The names of the tests of a test build (testBuildNames).
@@ -5637,17 +5651,8 @@ export function programToWat(
       memDeclModule = path
     }
   }
-  if (hasMemory) {
-    const implicitMin = Math.max(1, Math.ceil(dataSection.totalSize / 65536))
-    const min = memDecl ? (memDecl.min ?? implicitMin) : implicitMin
-    const max = memDecl?.max ?? null
-    const maxStr = max !== null ? ` ${max}` : ''
-    if (memDecl?.exportName) {
-      parts.push(`  (memory (export ${watString(memDecl.exportName)}) ${min}${maxStr})`)
-    } else {
-      parts.push(`  (memory ${min}${maxStr})`)
-    }
-  }
+  const memoryAt = parts.length
+  if (hasMemory) parts.push(memoryDeclWat(memDecl, dataSection.totalSize))
 
   // Emit functions from all modules. The entry module's exports are the
   // host's to call.
@@ -5730,6 +5735,7 @@ export function programToWat(
     parts.push(MUL_HI_WAT)
   }
 
+  if (!hasMemory && needsMemory(parts)) parts.splice(memoryAt, 0, memoryDeclWat(memDecl, dataSection.totalSize))
   parts.push(')')
   const wat = tidyRawWat(parts.join('\n'))
   if (options?.includeTests) {

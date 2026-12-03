@@ -467,7 +467,18 @@ Encantis {
 
   MatchExpr = match Expr "{" MatchArm* "}"
 
-  MatchArm = MatchPatterns "=>" (Block | Expr) ","?
+  // An arm that exits is the statement without its braces: `Fails =>
+  // return 0` is `Fails => { return 0 }` (reference 5.4).
+  MatchArm = MatchPatterns "=>" (Block | ArmExit | Expr) ","?
+
+  // A return's value starts on its line: a bare `return` that ends the line
+  // does not take the next arm as its value.
+  ArmExit = return #armEnds  -- bare
+          | ReturnStmt
+          | BreakStmt
+          | ContinueStmt
+
+  armEnds = &((" " | "\t")* ("\n" | "\r" | "," | "}" | "//"))
 
   MatchPatterns = NonemptyListOf<MatchPattern, ",">
 

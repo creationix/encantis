@@ -469,4 +469,9 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
     expect(once).toBe('func f(a: u32) -> u32 =>\n  a * 2\nfunc g(a: u32) -> u32 {\n  let b = a +\n    1\n  return b\n}\n')
     expect(formatEncantis(once)).toBe(once)
   })
+
+  test('an arm that exits stays on its line', () => {
+    const source = 'func f() -> i32 {\n  let n = match g() {\n    Clears(x) => x\n    Fails => return 0\n  }\n  match g() { Fails => return, _ => {} }\n  return n\n}\n'
+    expect(formatEncantis(source)).toBe(source)
+  })
 })
