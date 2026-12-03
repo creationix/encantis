@@ -72,15 +72,13 @@ test "the subject is an expression like any other" {
 }
 
 // As a statement in a loop: one draw per turn.
-func count_ones(turns: u32) -> u32 {
-  let ones: u32 = 0
+func count_ones(turns: u32) -> (ones: u32) {
   for i in turns {
     match next() {
       1 => { ones += 1 }
       _ => {}
     }
   }
-  return ones
 }
 
 test "a match statement draws its subject once per turn" {

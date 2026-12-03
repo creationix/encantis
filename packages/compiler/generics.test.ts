@@ -2980,7 +2980,7 @@ func tag(comptime T: type, t: Tagged(T)) -> u32 => t.id + sizeof(T)
     ['with too few arguments', `${PAIR}func f(v: *Pair(u32)) -> u32 => 0`, ['Pair expects 2 type arguments, got 1']],
     ['a type that is not generic, applied', 'type Point = (x: i32, y: i32)\nfunc f(v: *Point(u32)) -> u32 => 0', ["'Point' is not a generic type"]],
     ['a name that is no type, applied', `${VEC}func f(v: *Vex(u32)) -> u32 => 0`, ["unknown generic type 'Vex' — did you mean 'Vec'?"]],
-    ['an argument that is not a concrete type', `${VEC}func f(v: *Vec(int(5))) -> u32 => 0`, ["type argument T of 'Vec' must be a concrete type"]],
+    ['an argument that is not a concrete type', `${VEC}func f(v: *Vec(int(5))) -> u32 => 0`, ['int(5) is how messages name an untyped constant, not a type: write a number type, such as i32']],
     [
       'a generic type that refers to itself with an argument that grows',
       'func List(comptime T: type) -> type => (head: T, next: ?*List(*T))\nfunc f(a: *List(u32), b: *List(u8)) -> u32 => 0',
@@ -5531,14 +5531,13 @@ func corner_row(r: *mut [3]i32) -> i32 => r[0] * 10000
     // the table is a slice of 2 rows; the packed block and the flat array are 6 elements
     expect(b()).toBe(25007006)
     expect(c(1)).toBe(16104)
-    // None of the three is the other, and a row of a mutable table is taken by both of these.
+    // None of the three is the other, and a row of a mutable table is exact for the const pointer.
     expect(errorsOf(`func f(m: *[2x3]i32) -> u32 => 2\nfunc f(m: *[6]i32) -> u32 => 3\n${data}export func a() -> u32 => t.f()`)).toEqual([
       "no function 'f' accepts (*[2][3]i32)",
     ])
     expect(errorsOf(`func f(m: *[2x3]i32) -> u32 => 2\n${data}export func a() -> u32 => t.f()`)).toEqual(['receiver: cannot assign *[2][3]i32 to *[2x3]i32'])
-    expect(errorsOf(`func pick(r: *[3]i32) -> i32 => r[2]\nfunc pick(r: []i32) -> i32 => 1\n${data}export func a() -> i32 => u[1].pick()`)).toEqual([
-      "'pick' is ambiguous for (*mut [3]i32)",
-    ])
+    // A *mut row is exact for the const pointer where nothing takes the *mut (#222).
+    expect(errorsOf(`func pick(r: *[3]i32) -> i32 => r[2]\nfunc pick(r: []i32) -> i32 => 1\n${data}export func a() -> i32 => u[1].pick()`)).toEqual([])
   })
 
   test('a row decides T of a generic *[3]T or []T, and a table decides T of *[2][3]T and R of *[2]R', async () => {

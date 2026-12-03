@@ -64,10 +64,15 @@ func bit(c: Cell) -> u32#(side * side) => ((c.y * side + c.x) as u32) % (side * 
 // each step and wrapping at the edge: each cell it reaches is marked in
 // visited, cleared first. The walk is also kept in path, a Vec, to show the
 // one container here whose capacity is not in its type. It grows as the walk
-// goes, on lib/stack's 256 KiB, which holds a walk of 16384 steps; a longer
-// walk traps for want of space, runs no defer and leaves the space taken, so
-// that every later call that takes stack space traps too.
+// goes, on lib/stack's 256 KiB, which holds a walk of 16384 steps (a count
+// that follows from lib/stack's size and lib/vec's doubling). A longer walk
+// would trap for want of space with the space taken, since a trap runs no
+// defer, and every later call that takes stack space would trap too: so it
+// traps before it takes any.
+def longest_walk = 16384
+
 export func walk(steps: u32) -> u32 {
+  assert steps <= longest_walk
   let scope = mark()
   defer reset(scope)
   visited[..] = 0

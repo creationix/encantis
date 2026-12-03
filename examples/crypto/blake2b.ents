@@ -2,6 +2,10 @@
 // (BLAKE2b-512). The state is eight u64 words in memory, and a digest comes
 // back as one wide integer read from it through a type view, h.u256[0] or
 // h.u512[0], whose little-endian bytes are the digest's bytes.
+//
+// Neither a library nor a module for a host: it exports no function and
+// declares no memory, since a digest is a wide integer, which a host cannot
+// take. Its tests show its use.
 
 def block_size = 128
 

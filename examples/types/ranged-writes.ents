@@ -49,13 +49,11 @@ export func elif_else(x: u32) -> u8 {
   }
 }
 
-export func in_loop(n: u32) -> u32 {
-  let t: u32 = 0
+export func in_loop(n: u32) -> (t: u32) {
   for i in n {
     break when i >= buf.len
     t += buf[i]
   }
-  return t
 }
 
 test "writes land where they should" {

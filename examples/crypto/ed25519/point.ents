@@ -167,7 +167,9 @@ export func point_encode(out: *mut [32]u8, buf: *[slots]Point, i: u32#slots) {
 // The point an encoding names, into slot i, or false when it names none:
 // x is a square root of (y^2 - 1) / (d y^2 + 1), and bit 255 says which.
 // Each point has one encoding, and decode refuses the others, as RFC 8032
-// 5.1.3 does.
+// 5.1.3 does. That is stricter than OpenSSL, which accepts some
+// non-canonical encodings of a public key (a y from p up): a signature such
+// a key checks there is refused here.
 export func point_decode(buf: *mut [slots]Point, i: u32#slots, encoded: *[32]u8) -> bool {
   let x_sign = encoded[31] >> 7
   let y = fe_frombytes(encoded)
