@@ -10,8 +10,8 @@ def rounds = 24
 def round_constant = 0x9e377900
 
 // The Gimli permutation, in place
-export func gimli(state:*mut [12]u32) {
-  let round:u32 = rounds              // 24 down to 1, as the specification counts
+export func gimli(state: *mut [12]u32) {
+  let round: u32 = rounds              // 24 down to 1, as the specification counts
   loop {
     // The SP-box, on each column
     for col in 4 {
@@ -27,11 +27,11 @@ export func gimli(state:*mut [12]u32) {
     // constant every fourth round, a big swap two rounds after each
     match round & 3 {
       0 => {
-        let small:[4]u32 = [state[1] ^ (round_constant | round), state[0], state[3], state[2]]
+        let small: [4]u32 = [state[1] ^ (round_constant | round), state[0], state[3], state[2]]
         state[0..4] = small
       }
       2 => {
-        let big:[4]u32 = [state[2], state[3], state[0], state[1]]
+        let big: [4]u32 = [state[2], state[3], state[0], state[1]]
         state[0..4] = big
       }
       _ => {}
@@ -51,7 +51,7 @@ data hash_state = mut [0:u32; 12]
 
 // Gimli-Hash of input, as many bytes of it as output holds: an extendable
 // output, so a longer output starts with the bytes of a shorter one
-export func gimli_hash(input:[]u8, output:[]mut u8) {
+export func gimli_hash(input: []u8, output: []mut u8) {
   hash_state[..] = 0
 
   // Absorb each full block, then the last bytes and the padding
@@ -87,7 +87,7 @@ export func gimli_hash(input:[]u8, output:[]mut u8) {
 }
 
 test "gimli" {
-  import "../../../lib/text" "starts_with" func starts_with(s:[]u8, prefix:[]u8) -> bool
+  import "../../../lib/text" "starts_with" func starts_with(s: []u8, prefix: []u8) -> bool
 
   data tv_state = mut [0:u32; 12]
   data digest = mut [0:u8; 48]

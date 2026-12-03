@@ -42,22 +42,22 @@ data w = mut [0:u64; 80]
 data pad_block = mut [0:u8; block_size]
 
 // The functions of FIPS 180-4 4.1.3
-func ch(x:u64, y:u64, z:u64) -> u64 => (x & y) ^ (~x & z)
-func maj(x:u64, y:u64, z:u64) -> u64 => (x & y) ^ (x & z) ^ (y & z)
-func big_sigma0(x:u64) -> u64 => (x >>> 28) ^ (x >>> 34) ^ (x >>> 39)
-func big_sigma1(x:u64) -> u64 => (x >>> 14) ^ (x >>> 18) ^ (x >>> 41)
-func small_sigma0(x:u64) -> u64 => (x >>> 1) ^ (x >>> 8) ^ (x >> 7)
-func small_sigma1(x:u64) -> u64 => (x >>> 19) ^ (x >>> 61) ^ (x >> 6)
+func ch(x: u64, y: u64, z: u64) -> u64 => (x & y) ^ (~x & z)
+func maj(x: u64, y: u64, z: u64) -> u64 => (x & y) ^ (x & z) ^ (y & z)
+func big_sigma0(x: u64) -> u64 => (x >>> 28) ^ (x >>> 34) ^ (x >>> 39)
+func big_sigma1(x: u64) -> u64 => (x >>> 14) ^ (x >>> 18) ^ (x >>> 41)
+func small_sigma0(x: u64) -> u64 => (x >>> 1) ^ (x >>> 8) ^ (x >> 7)
+func small_sigma1(x: u64) -> u64 => (x >>> 19) ^ (x >>> 61) ^ (x >> 6)
 
 // The big-endian u64 at ptr + offset
-func load_be64(ptr:[*]u8, offset:u32) -> u64 {
+func load_be64(ptr: [*]u8, offset: u32) -> u64 {
   let p = ptr + offset
   return (p[0]:u64 << 56) | (p[1]:u64 << 48) | (p[2]:u64 << 40) | (p[3]:u64 << 32)
     | (p[4]:u64 << 24) | (p[5]:u64 << 16) | (p[6]:u64 << 8) | p[7]
 }
 
 // Stores value big-endian at ptr + offset
-func store_be64(ptr:[*]mut u8, offset:u32, value:u64) {
+func store_be64(ptr: [*]mut u8, offset: u32, value: u64) {
   let p = ptr + offset
   p[0] = (value >> 56) as u8
   p[1] = (value >> 48) as u8
@@ -70,7 +70,7 @@ func store_be64(ptr:[*]mut u8, offset:u32, value:u64) {
 }
 
 // Mixes one block of the message into the state
-func compress(block:*[block_size]u8) {
+func compress(block: *[block_size]u8) {
   for i in 16 {
     w[i] = load_be64(block.ptr, i * 8)
   }
@@ -106,7 +106,7 @@ func compress(block:*[block_size]u8) {
 
 // Hashes input from the initial hash value hash_iv, and writes the whole
 // 64-byte state to output
-export func sha512_with_iv(hash_iv:*[8]u64, input:[]u8, output:*mut [64]u8) {
+export func sha512_with_iv(hash_iv: *[8]u64, input: []u8, output: *mut [64]u8) {
   state[..] = hash_iv
 
   let ptr = input.ptr
@@ -136,7 +136,7 @@ export func sha512_with_iv(hash_iv:*[8]u64, input:[]u8, output:*mut [64]u8) {
 }
 
 // Writes the SHA-512 hash of input to output
-export func sha512(input:[]u8, output:*mut [64]u8) {
+export func sha512(input: []u8, output: *mut [64]u8) {
   sha512_with_iv(iv, input, output)
 }
 

@@ -6,22 +6,22 @@ def low = -2147483648
 def high = 2147483648
 
 // 2147483648 isn't an i32, so both branches are i64 constants.
-func either(c:bool) -> i64 {
+func either(c: bool) -> i64 {
   let v = if c { -2147483648 } else { 2147483648 }
   return v
 }
 
-func flipped(c:bool) -> i64 {
+func flipped(c: bool) -> i64 {
   let v = if c { 2147483648 } else { -2147483648 }
   return v
 }
 
-func named(c:bool) -> i64 {
+func named(c: bool) -> i64 {
   let v = if c { low } else { high }
   return v
 }
 
-func by_arm(k:i32) -> i64 {
+func by_arm(k: i32) -> i64 {
   let v = match k {
     0 => -2147483648
     1 => 5
@@ -32,30 +32,30 @@ func by_arm(k:i32) -> i64 {
 
 // An if nested in a branch, written so rather than as an elif, is one more
 // constant branch.
-func nested(c:bool, d:bool) -> i64 {
+func nested(c: bool, d: bool) -> i64 {
   let v = if c { low } else { if d { 1 } else { 1073741824 * 2 } }
   return v
 }
 
 // As an operand of other constants, and as an element.
-func scaled(c:bool) -> i64 {
+func scaled(c: bool) -> i64 {
   let v = (if c { low } else { high }) * 2
   return v
 }
 
-func listed(c:bool) -> i64 {
+func listed(c: bool) -> i64 {
   let pair = [if c { low } else { high }, 1]
   return pair[0] + pair[1]
 }
 
 // Every branch fits an i32: the variable is one.
-func small(c:bool) -> i32 {
+func small(c: bool) -> i32 {
   let v = if c { -2147483648 } else { 2147483647 }
   return v
 }
 
 // A float branch makes them all f64.
-func mixed(c:bool) -> f64 {
+func mixed(c: bool) -> f64 {
   let v = if c { 0.5 } else { 2147483648 }
   return v
 }
@@ -82,7 +82,7 @@ test "constant branches default to a type that holds each of them" {
 }
 
 // The subject of a match is typed the same way.
-func subject(c:bool) -> i32 => match if c { low } else { high } {
+func subject(c: bool) -> i32 => match if c { low } else { high } {
   -2147483648 => 2
   2147483648 => 1
   _ => 3
@@ -94,7 +94,7 @@ test "a match on constant branches compares in the type that holds them" {
 }
 
 // Tuples of constants agree field by field, each field as it would by itself.
-func step(d:i32) -> i32 {
+func step(d: i32) -> i32 {
   let (dx, dy) = match d {
     0 => (1, 0)
     1 => (0, 1)
@@ -103,13 +103,13 @@ func step(d:i32) -> i32 {
   return dx * 10 + dy
 }
 
-func span(c:bool) -> i64 {
+func span(c: bool) -> i64 {
   let t = if c { (-2147483648, 1) } else { (2147483648, 2) }
   return t.0 + t.1
 }
 
 // A field that is a value in one branch has that value's type in them all.
-func offset(c:bool, x:i64) -> i64 {
+func offset(c: bool, x: i64) -> i64 {
   let (a, b) = if c { (1, 2) } else { (x, 4) }
   return a * 10 + b
 }

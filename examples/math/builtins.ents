@@ -3,18 +3,18 @@
 
 // === Operands that are expressions ===
 
-type Pair = (lo:u32, hi:u32)
+type Pair = (lo: u32, hi: u32)
 
 data words = [0x80000000:u32, 1, 2, 3]
 data reals = [-1.5:f64, 2.5]
 data lone = -2.5:f64
 
-func gap(a:f64, b:f64) -> f64 => abs(a - b)
-func gap32(a:i32, b:i32) -> i32 => abs(a - b)
-func gap64(a:i64, b:i64) -> i64 => abs(a - b)
-func size(p:(x:f32, y:f32)) -> f32 => abs(p.x) + abs(p.y)
-func real(i:u32#2) -> f64 => abs(reals[i])
-func deref(p:*f64) -> f64 => abs(p.*)
+func gap(a: f64, b: f64) -> f64 => abs(a - b)
+func gap32(a: i32, b: i32) -> i32 => abs(a - b)
+func gap64(a: i64, b: i64) -> i64 => abs(a - b)
+func size(p: (x: f32, y: f32)) -> f32 => abs(p.x) + abs(p.y)
+func real(i: u32#2) -> f64 => abs(reals[i])
+func deref(p: *f64) -> f64 => abs(p.*)
 
 test "abs of a difference, a field, an element and a dereference" {
   assert gap(1.0, 2.5) == 1.5
@@ -28,15 +28,15 @@ test "abs of a difference, a field, an element and a dereference" {
 
 // === Signedness comes from the operands' type ===
 
-func top(p:Pair) -> u32 => max(p.lo, p.hi)
-func bottom(p:Pair) -> u32 => min(p.lo, p.hi)
-func word_max(i:u32#4, j:u32#4) -> u32 => max(words[i], words[j])
-func next_or(a:u32, b:u32) -> u32 => max(a + 1, b)
-func shortest(a:[]u8, b:[]u8) -> u32 => min(a.len, b.len)
-func max_u64(a:u64, b:u64) -> u64 => max(a, b)
-func magnitude(x:u32) -> u32 => abs(x)
-func min_i64(a:i64, b:i64) -> i64 => min(a - 1, b)
-func max_f64(a:f64, b:f64) -> f64 => max(a - b, b)
+func top(p: Pair) -> u32 => max(p.lo, p.hi)
+func bottom(p: Pair) -> u32 => min(p.lo, p.hi)
+func word_max(i: u32#4, j: u32#4) -> u32 => max(words[i], words[j])
+func next_or(a: u32, b: u32) -> u32 => max(a + 1, b)
+func shortest(a: []u8, b: []u8) -> u32 => min(a.len, b.len)
+func max_u64(a: u64, b: u64) -> u64 => max(a, b)
+func magnitude(x: u32) -> u32 => abs(x)
+func min_i64(a: i64, b: i64) -> i64 => min(a - 1, b)
+func max_f64(a: f64, b: f64) -> f64 => max(a - b, b)
 
 test "min and max compare unsigned operands unsigned" {
   assert top(Pair(0x80000000, 1)) == 0x80000000
@@ -60,8 +60,8 @@ test "min and max of signed, 64-bit and float expressions" {
 
 // === Each operand is evaluated once, in order ===
 
-global calls:i32 = 0
-global trail:i32 = 0
+global calls: i32 = 0
+global trail: i32 = 0
 
 func next() -> i32 {
   calls += 1
@@ -69,7 +69,7 @@ func next() -> i32 {
 }
 
 // Records the order it was called in: 1 then 2 leaves 12.
-func mark(n:i32) -> i32 {
+func mark(n: i32) -> i32 {
   trail = trail * 10 + n
   return n
 }
@@ -107,7 +107,7 @@ test "nested builtins evaluate each operand once" {
 
 // The second operand changes what the first one read. The value the first
 // operand had when it was evaluated is the one compared and returned.
-func first_read(x:i32) -> i32 => max(x, if x > 0 {
+func first_read(x: i32) -> i32 => max(x, if x > 0 {
   x = -100
   3
 } else { 0 })
@@ -126,11 +126,11 @@ test "an operand is read before the next one is evaluated" {
 
 // === Literals, in any position ===
 
-func at_least_one(x:f64) -> f64 => max(1.0, x)
-func at_most_one(x:f32) -> f32 => min(x, 1.0)
-func not_negative(x:i64) -> i64 => max(0, x)
-func capped(x:u8) -> u8 => min(200, x)
-func signed_one(x:f32) -> f32 => copysign(1.0, x)
+func at_least_one(x: f64) -> f64 => max(1.0, x)
+func at_most_one(x: f32) -> f32 => min(x, 1.0)
+func not_negative(x: i64) -> i64 => max(0, x)
+func capped(x: u8) -> u8 => min(200, x)
+func signed_one(x: f32) -> f32 => copysign(1.0, x)
 
 test "a literal takes the type of the other operand" {
   assert at_least_one(0.5) == 1.0
@@ -146,14 +146,14 @@ test "a literal takes the type of the other operand" {
 
 // === An `if` or a `match` as an operand ===
 
-func mirror(x:i64, flip:bool) -> i64 => max(x, if flip { -x } else { x })
-func mirror_first(x:i64, flip:bool) -> i64 => max(if flip { -x } else { x }, x)
-func stepped(x:i64, k:i32) -> i64 => max(x, match k {
+func mirror(x: i64, flip: bool) -> i64 => max(x, if flip { -x } else { x })
+func mirror_first(x: i64, flip: bool) -> i64 => max(if flip { -x } else { x }, x)
+func stepped(x: i64, k: i32) -> i64 => max(x, match k {
   0 => x + 1
   _ => 5
 })
-func widened(x:i64, a:i32, small:bool) -> i64 => max(x, if small { a } else { 5 })
-func at_least(x:i32, bail:bool) -> i32 {
+func widened(x: i64, a: i32, small: bool) -> i64 => max(x, if small { a } else { 5 })
+func at_least(x: i32, bail: bool) -> i32 {
   let m = max(x, if bail { return -1 } else { 1 })
   return m
 }
@@ -172,7 +172,7 @@ test "an if or a match operand is typed arm by arm" {
 
 def limit = 5
 
-func within(x:i64) -> i64 => max(-limit, min(x, limit))
+func within(x: i64) -> i64 => max(-limit, min(x, limit))
 
 test "a negated constant operand leaves the constant as it is" {
   assert within(100) == 5
@@ -195,12 +195,12 @@ test "with only literals the operands take their default type" {
 
 // === Operands of different widths meet at the wider type ===
 
-func widest(a:i32, b:i64) -> i64 => max(a, b)
-func widest_first(a:i64, b:i32) -> i64 => max(a, b)
-func least(a:u32, b:u64) -> u64 => min(a, b)
-func least_f(a:f32, b:f64) -> f64 => min(a, b)
-func with_sign(a:f32, b:f64) -> f64 => copysign(a, b)
-func high(a:u32, b:u64) -> u64 => mul_hi(a, b)
+func widest(a: i32, b: i64) -> i64 => max(a, b)
+func widest_first(a: i64, b: i32) -> i64 => max(a, b)
+func least(a: u32, b: u64) -> u64 => min(a, b)
+func least_f(a: f32, b: f64) -> f64 => min(a, b)
+func with_sign(a: f32, b: f64) -> f64 => copysign(a, b)
+func high(a: u32, b: u64) -> u64 => mul_hi(a, b)
 
 test "a narrower operand is widened, by its own signedness" {
   assert widest(-1, -2) == -1
@@ -214,9 +214,9 @@ test "a narrower operand is widened, by its own signedness" {
 
 // A length has no type of its own: it takes the other operand's type, as a
 // literal does (reference 2.5). A bit count is a u8 that widens (reference 10).
-func at_least_a_row(x:i64, row:*[4]u32) -> i64 => max(x, row.len)
-func rows_or_fewer(x:f64, row:*[4]u32) -> f64 => min(row.len, x)
-func bits_or(x:u64, n:u64) -> u64 => max(popcnt(x), n)
+func at_least_a_row(x: i64, row: *[4]u32) -> i64 => max(x, row.len)
+func rows_or_fewer(x: f64, row: *[4]u32) -> f64 => min(row.len, x)
+func bits_or(x: u64, n: u64) -> u64 => max(popcnt(x), n)
 
 test "a length takes the other operand's type, a bit count widens" {
   assert at_least_a_row(1, words) == 4
@@ -229,10 +229,10 @@ test "a length takes the other operand's type, a bit count widens" {
 
 // === Small integers stay in their type ===
 
-func abs8(x:i8) -> i8 => abs(x)
-func abs16(x:i16) -> i16 => abs(x)
-func max8(a:i8, b:i8) -> i8 => max(a, b)
-func min_u8(a:u8, b:u8) -> u8 => min(a, b)
+func abs8(x: i8) -> i8 => abs(x)
+func abs16(x: i16) -> i16 => abs(x)
+func max8(a: i8, b: i8) -> i8 => max(a, b)
+func min_u8(a: u8, b: u8) -> u8 => min(a, b)
 
 test "abs, min and max on small integers" {
   assert abs8(-5) == 5
@@ -245,11 +245,11 @@ test "abs, min and max on small integers" {
 
 // === Bit counts are u8, whatever the operand's width ===
 
-func leading(x:u32) -> u8 => clz(x)
-func trailing(x:u64) -> u8 => ctz(x)
-func ones(x:u64) -> u32 => popcnt(x)
-func strip(x:u64) -> u64 => x >> ctz(x)
-func log2(x:u64) -> u8 => 63 - clz(x)
+func leading(x: u32) -> u8 => clz(x)
+func trailing(x: u64) -> u8 => ctz(x)
+func ones(x: u64) -> u32 => popcnt(x)
+func strip(x: u64) -> u64 => x >> ctz(x)
+func log2(x: u64) -> u8 => 63 - clz(x)
 
 test "clz, ctz and popcnt" {
   assert leading(0b00001000) == 28
@@ -266,12 +266,12 @@ test "clz, ctz and popcnt" {
 
 // === Wide integers ===
 
-func pow2(n:u64) -> i128 => 1:i128 << n
-func max128(a:i128, b:i128) -> i128 => max(a, b)
-func min128(a:i128, b:i128) -> i128 => min(a, b)
-func max_u128(a:u128, b:u128) -> u128 => max(a, b)
-func abs128(a:i128) -> i128 => abs(a)
-func widen128(a:i64, b:i128) -> i128 => min(a, b)
+func pow2(n: u64) -> i128 => 1:i128 << n
+func max128(a: i128, b: i128) -> i128 => max(a, b)
+func min128(a: i128, b: i128) -> i128 => min(a, b)
+func max_u128(a: u128, b: u128) -> u128 => max(a, b)
+func abs128(a: i128) -> i128 => abs(a)
+func widen128(a: i64, b: i128) -> i128 => min(a, b)
 
 test "min, max and abs on wide integers" {
   let big = pow2(100)
@@ -294,7 +294,7 @@ test "min, max and abs on wide integers" {
 
 data table = [10:u8, 20, 30, 40]
 
-func clamped(i:u32#4) -> u8 => table[min(i, 2)]
+func clamped(i: u32#4) -> u8 => table[min(i, 2)]
 
 test "min of a ranged index needs no bounds check" {
   assert clamped(1) == 20
@@ -306,10 +306,10 @@ test "min of a ranged index needs no bounds check" {
 data bytes = mut [0:u8; 8]
 data quad = mut [1:u32, 2, 3, 4]
 
-func stamp(upper:bool) { memcpy(bytes, if upper { "ABCD" } else { "abcd" }, 4) }
+func stamp(upper: bool) { memcpy(bytes, if upper { "ABCD" } else { "abcd" }, 4) }
 
 // The source is chosen by whether `at` is an index of `text`.
-func stamp_found(text:[]u8, at:u32) { memcpy(bytes, if let found = text[at] { "ABCD" } else { "abcd" }, 4) }
+func stamp_found(text: []u8, at: u32) { memcpy(bytes, if let found = text[at] { "ABCD" } else { "abcd" }, 4) }
 
 test "memcpy, memset and memzero" {
   stamp(true)

@@ -1,4 +1,4 @@
-func sum(comptime n:u32, xs:*[n]u32) -> (total:u32) {
+func sum(comptime n: u32, xs: *[n]u32) -> (total: u32) {
   for i in n {
     total += xs[i]
   }

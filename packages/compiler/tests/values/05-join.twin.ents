@@ -1,4 +1,4 @@
-func join_3_2(x:*[3]u8, y:*[2]u8, out:*mut [5]u8) {
+func join_3_2(x: *[3]u8, y: *[2]u8, out: *mut [5]u8) {
   for i in 3 {
     out[i] = x[i]
   }

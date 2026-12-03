@@ -4,7 +4,7 @@
 
 data seen = mut [0:u32; 4]
 
-export func l(x:u32) { seen.set_bit(x & 127) }
-export func m(x:u32) { seen.clear_bit(x & 127) }
-export func n(x:u32) -> bool => seen.has_bit(x & 127)
+export func l(x: u32) { seen.set_bit(x & 127) }
+export func m(x: u32) { seen.clear_bit(x & 127) }
+export func n(x: u32) -> bool => seen.has_bit(x & 127)
 export func o() -> u32 => seen.count_bits()

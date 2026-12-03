@@ -14,9 +14,9 @@
 // not in the trie, and -2 when a node or an entry would lie past its end. A
 // leaf whose payload is all ones is the word -2 too, so no trie holds that
 // payload.
-export func walk_trie(trie:[]u64, key:u64) -> i64 {
-  let at:u32 = 0               // the node's word index
-  let shift:u8 = 0             // where the symbol starts in the key
+export func walk_trie(trie: []u64, key: u64) -> i64 {
+  let at: u32 = 0               // the node's word index
+  let shift: u8 = 0             // where the symbol starts in the key
   loop {
     let bits = if let w = trie[at] { w } else { return -2 }
     let bit = 1:u64 << ((key >> shift) & 0x3f)

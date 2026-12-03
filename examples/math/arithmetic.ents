@@ -1,12 +1,12 @@
 // Integer arithmetic wraps at the width of its type (reference 4.1), and a
 // rotation is an operator of its own, one wasm instruction (4.2).
 
-func add(a:i32, b:i32) -> i32 => a + b
-func mul(a:i32, b:i32) -> i32 => a * b
+func add(a: i32, b: i32) -> i32 => a + b
+func mul(a: i32, b: i32) -> i32 => a * b
 
 // The bits shifted out at the top come back in at the bottom; the count is
 // taken modulo 64.
-func rotl64(x:u64, n:u64) -> u64 => x <<< n
+func rotl64(x: u64, n: u64) -> u64 => x <<< n
 
 test "addition wraps at the i32 bounds" {
   assert add(0, 0) == 0

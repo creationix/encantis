@@ -3,7 +3,7 @@
 
 data buf = mut [0:u8; 16]
 
-func put(p:*mut u32, v:u32) {
+func put(p: *mut u32, v: u32) {
   p.* = v
 }
 

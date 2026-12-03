@@ -5,53 +5,53 @@
 
 import "../../lib/stack" (
   "mark" func mark() -> u32
-  "reset" func reset(m:u32)
+  "reset" func reset(m: u32)
 )
 
 import "../../lib/vec" (
-  "Vec" func Vec(comptime T:type) -> type
-  "vec" func vec(comptime T:type, cap:u32) -> *mut Vec(T)
-  "push" func push(comptime T:type, v:*mut Vec(T), x:T)
-  "items" func items(comptime T:type, v:*Vec(T)) -> []T
-  "items_mut" func items_mut(comptime T:type, v:*mut Vec(T)) -> []mut T
+  "Vec" func Vec(comptime T: type) -> type
+  "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
+  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
+  "items" func items(comptime T: type, v: *Vec(T)) -> []T
+  "items_mut" func items_mut(comptime T: type, v: *mut Vec(T)) -> []mut T
 )
 
 import "../../lib/set" (
-  "Set" func Set(comptime K:type) -> type
-  "hashset" func hashset(comptime K:type, bits:u32) -> *mut Set(K)
-  "add" func add(comptime K:type, s:*mut Set(K), k:K) -> bool
+  "Set" func Set(comptime K: type) -> type
+  "hashset" func hashset(comptime K: type, bits: u32) -> *mut Set(K)
+  "add" func add(comptime K: type, s: *mut Set(K), k: K) -> bool
 )
 
 import "../../lib/map" (
-  "Map" func Map(comptime K:type, comptime V:type) -> type
-  "map" func map(comptime K:type, comptime V:type, bits:u32) -> *mut Map(K, V)
-  "insert" func insert(comptime K:type, comptime V:type, m:*mut Map(K, V), k:K, v:V) -> bool
-  "lookup" func lookup(comptime K:type, comptime V:type, m:*Map(K, V), k:K) -> ?*mut V
-  "get_or" func get_or(comptime K:type, comptime V:type, m:*Map(K, V), k:K, fallback:V) -> V
+  "Map" func Map(comptime K: type, comptime V: type) -> type
+  "map" func map(comptime K: type, comptime V: type, bits: u32) -> *mut Map(K, V)
+  "insert" func insert(comptime K: type, comptime V: type, m: *mut Map(K, V), k: K, v: V) -> bool
+  "lookup" func lookup(comptime K: type, comptime V: type, m: *Map(K, V), k: K) -> ?*mut V
+  "get_or" func get_or(comptime K: type, comptime V: type, m: *Map(K, V), k: K, fallback: V) -> V
 )
 
 import "../../lib/sort" (
-  "sort" func sort(comptime T:type, xs:[]mut T, comptime before:(T, T) -> bool)
+  "sort" func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool)
 )
 
-type Cell = (x:i32, y:i32)
+type Cell = (x: i32, y: i32)
 
 // The walks are over a board of 5 columns and 3 rows.
 def columns = 5
 def rows = 3
 
-func hash(c:Cell) -> u32 => ((c.x * 73856093) ^ (c.y * 19349663)) as u32
-func eq(a:Cell, b:Cell) -> bool => a.x == b.x && a.y == b.y
+func hash(c: Cell) -> u32 => ((c.x * 73856093) ^ (c.y * 19349663)) as u32
+func eq(a: Cell, b: Cell) -> bool => a.x == b.x && a.y == b.y
 
 // Row by row, then by column
-func reading_order(a:Cell, b:Cell) -> bool => if a.y != b.y { a.y < b.y } else { a.x < b.x }
+func reading_order(a: Cell, b: Cell) -> bool => if a.y != b.y { a.y < b.y } else { a.x < b.x }
 
 // The cell of step i of a walk that goes one column right and one row down
 // at each step, wrapping at the edges: in 15 steps it reaches every cell.
-func step(i:u32) -> Cell => Cell((i % columns) as i32, (i % rows) as i32)
+func step(i: u32) -> Cell => Cell((i % columns) as i32, (i % rows) as i32)
 
 // How many distinct cells a walk of n steps visits
-export func visited(n:u32) -> u32 {
+export func visited(n: u32) -> u32 {
   let scope = mark()
   defer reset(scope)
   let seen = hashset(Cell, 2)
@@ -62,11 +62,11 @@ export func visited(n:u32) -> u32 {
 }
 
 // How often the walk is at its most visited cell
-export func busiest(n:u32) -> u32 {
+export func busiest(n: u32) -> u32 {
   let scope = mark()
   defer reset(scope)
   let visits = map(Cell, u32, 2)
-  let most:u32 = 0
+  let most: u32 = 0
   for i in n {
     let c = step(i)
     if let count = visits.lookup(c) {
@@ -84,7 +84,7 @@ export func busiest(n:u32) -> u32 {
 // and the copy that sort makes of it share lib/stack's 256 KiB, which holds a
 // walk of 16382 steps; a longer walk traps for want of space, runs no defer
 // and leaves the space taken, so that every later call traps too.
-export func first_in_reading_order(n:u32) -> u32 {
+export func first_in_reading_order(n: u32) -> u32 {
   return columns * rows when n == 0
   let scope = mark()
   defer reset(scope)

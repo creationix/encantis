@@ -1,24 +1,24 @@
 // Struct constructors check each argument against its field, so literals and
 // expressions inside them get their field's type.
 
-type Point = (x:i32, y:i32)
-type Move = (rope:u32, to:i32, order:i32)
+type Point = (x: i32, y: i32)
+type Move = (rope: u32, to: i32, order: i32)
 
-export func doubled(n:i32) -> Point => Point(n, n * 2)
+export func doubled(n: i32) -> Point => Point(n, n * 2)
 
 export func origin() -> Point => Point(0, -1)
 
-export func by_name(n:i32) -> Point => Point(y:n + 1, x:7)
+export func by_name(n: i32) -> Point => Point(y: n + 1, x: 7)
 
 // A struct-valued named result, set from a constructor with literals.
-export func moved(n:i32) -> (p:Point, steps:u32) {
+export func moved(n: i32) -> (p: Point, steps: u32) {
   p = Point(n, n * 2)
   steps = 3
 }
 
-export func first_move(rope:u32) -> Move => Move(rope, -1, 2 * 3)
+export func first_move(rope: u32) -> Move => Move(rope, -1, 2 * 3)
 
-export func sum(p:Point) -> i32 => p.x + p.y
+export func sum(p: Point) -> i32 => p.x + p.y
 
 test "constructor arguments may be literals and expressions" {
   assert sum(doubled(4)) == 12
@@ -44,8 +44,8 @@ test "a three-field constructor with a negative literal" {
   assert m.order == 6
 }
 
-func shorthand(x:i32, y:i32) -> Point => Point(x:, y:)
-func mixed(x:i32) -> Point => Point(y:5, x:)
+func shorthand(x: i32, y: i32) -> Point => Point(x:, y:)
+func mixed(x: i32) -> Point => Point(y: 5, x:)
 
 test "shorthand fields" {
   let p = shorthand(3, 4)

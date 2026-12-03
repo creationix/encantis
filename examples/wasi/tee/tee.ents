@@ -5,9 +5,9 @@
 // Usage: echo "hello" | ./tee.ents
 
 import "wasi_snapshot_preview1" (
-  "fd_read" func fd_read(fd:i32, iovs:[][]mut u8, nread:*mut u32) -> i32
-  "fd_write" func fd_write(fd:i32, iovs:[][]u8, nwritten:*mut u32) -> i32
-  "proc_exit" func proc_exit(code:i32)
+  "fd_read" func fd_read(fd: i32, iovs: [][]mut u8, nread: *mut u32) -> i32
+  "fd_write" func fd_write(fd: i32, iovs: [][]u8, nwritten: *mut u32) -> i32
+  "proc_exit" func proc_exit(code: i32)
 )
 
 export memory
@@ -41,11 +41,11 @@ def eio = 29:i32
 
 data buffer = mut [0:u8; 0x4000]
 
-func errno_name(code:i32) -> []u8 => errnos[code] ?? "UNKNOWN"
+func errno_name(code: i32) -> []u8 => errnos[code] ?? "UNKNOWN"
 
 // Reports a WASI error on standard error and exits with its code; nothing
 // for 0, which is no error.
-func try(msg:[]u8, code:i32) {
+func try(msg: []u8, code: i32) {
   return when code == 0
   fd_write(stderr, `Error ${msg}: ${errno_name(code)}\n`, &0)
   proc_exit(code)
@@ -54,10 +54,10 @@ func try(msg:[]u8, code:i32) {
 // Writes all of bytes to fd, in as many calls as that takes: 0, or the error
 // code of the call that failed. A call that succeeds but writes none of what
 // is left fails as EIO: the next call would ask for the same bytes again.
-func write_all(fd:i32, bytes:[]u8) -> i32 {
+func write_all(fd: i32, bytes: []u8) -> i32 {
   let left = bytes
   let written = &0:u32
-  let iov:*mut [1][]u8 = mut [bytes]
+  let iov: *mut [1][]u8 = mut [bytes]
   while left.len > 0 {
     iov[0] = left
     let err = fd_write(fd, iov, written)
@@ -70,7 +70,7 @@ func write_all(fd:i32, bytes:[]u8) -> i32 {
 
 export "_start" func main() {
   let nread = &0:u32
-  let iov:*mut [1][]mut u8 = mut [buffer]
+  let iov: *mut [1][]mut u8 = mut [buffer]
   loop {
     try("reading from stdin", fd_read(stdin, iov, nread))
     break when nread.* == 0
@@ -83,7 +83,7 @@ export "_start" func main() {
 }
 
 test "the names of error codes" {
-  import "../../../lib/text" "eq" func eq(a:[]u8, b:[]u8) -> bool
+  import "../../../lib/text" "eq" func eq(a: []u8, b: []u8) -> bool
   assert eq(errno_name(8), "EBADF")
   assert eq(errno_name(eio), "EIO")
   assert eq(errno_name(76), "ENOTCAPABLE")

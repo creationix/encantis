@@ -27,30 +27,30 @@
 
 import "./stack" (
   "mark" func mark() -> u32
-  "reset" func reset(m:u32)
-  "alloc" func alloc(n:u32) -> u32
-  "zeroed" func zeroed(n:u32) -> u32
+  "reset" func reset(m: u32)
+  "alloc" func alloc(n: u32) -> u32
+  "zeroed" func zeroed(n: u32) -> u32
 )
 
-func Slot(comptime K:type) -> type => (used:bool, hash:u32, key:K)
-export func Set(comptime K:type) -> type => (slots:[*]mut Slot(K), mask:u32, count:u32)
+func Slot(comptime K: type) -> type => (used: bool, hash: u32, key: K)
+export func Set(comptime K: type) -> type => (slots: [*]mut Slot(K), mask: u32, count: u32)
 
 // Gives s an empty table of size slots (a power of two).
-func table(comptime K:type, s:*mut Set(K), size:u32) {
+func table(comptime K: type, s: *mut Set(K), size: u32) {
   s.slots = zeroed(size * sizeof(Slot(K))) as [*]mut Slot(K)
   s.mask = size - 1
   s.count = 0
 }
 
 // An empty set with 2^bits slots to start with.
-export func hashset(comptime K:type, bits:u32) -> *mut Set(K) {
+export func hashset(comptime K: type, bits: u32) -> *mut Set(K) {
   let s = alloc(sizeof(Set(K))) as *mut Set(K)
   table(K, s, 1 << bits)
   return s
 }
 
 // The slot of k: its own, or the empty one where it would go.
-func slot(comptime K:type, s:*Set(K), h:u32, k:K) -> u32 {
+func slot(comptime K: type, s: *Set(K), h: u32, k: K) -> u32 {
   let i = h & s.mask
   loop {
     return i when !s.slots[i].used
@@ -60,10 +60,10 @@ func slot(comptime K:type, s:*Set(K), h:u32, k:K) -> u32 {
 }
 
 // Whether k is in the set.
-export func has(comptime K:type, s:*Set(K), k:K) -> bool => s.slots[s.slot(hash(k), k)].used
+export func has(comptime K: type, s: *Set(K), k: K) -> bool => s.slots[s.slot(hash(k), k)].used
 
 // Adds k. True where it was not in the set.
-export func add(comptime K:type, s:*mut Set(K), k:K) -> bool {
+export func add(comptime K: type, s: *mut Set(K), k: K) -> bool {
   let h = hash(k)
   let i = s.slot(h, k)
   return false when s.slots[i].used
@@ -79,36 +79,36 @@ export func add(comptime K:type, s:*mut Set(K), k:K) -> bool {
     }
     i = s.slot(h, k)
   }
-  s.slots[i] = (used:true, hash:h, key:k)
+  s.slots[i] = (used: true, hash: h, key: k)
   s.count += 1
   return true
 }
 
 // hash and eq for the common key types
 
-export "hash_u32" func hash(k:u32) -> (h:u32) {
+export "hash_u32" func hash(k: u32) -> (h: u32) {
   h = (k ^ (k >> 16)) * 0x45d9f3b
   h = h ^ (h >> 16)
 }
-export "eq_u32" func eq(a:u32, b:u32) -> bool => a == b
+export "eq_u32" func eq(a: u32, b: u32) -> bool => a == b
 
-export "hash_u64" func hash(k:u64) -> u32 => hash(((k >> 32) as u32) * 0x01000193 ^ (k as u32))
-export "eq_u64" func eq(a:u64, b:u64) -> bool => a == b
+export "hash_u64" func hash(k: u64) -> u32 => hash(((k >> 32) as u32) * 0x01000193 ^ (k as u32))
+export "eq_u64" func eq(a: u64, b: u64) -> bool => a == b
 
-export "hash_i32" func hash(k:i32) -> u32 => hash(k as u32)
-export "eq_i32" func eq(a:i32, b:i32) -> bool => a == b
+export "hash_i32" func hash(k: i32) -> u32 => hash(k as u32)
+export "eq_i32" func eq(a: i32, b: i32) -> bool => a == b
 
-export "hash_i64" func hash(k:i64) -> u32 => hash(k as u64)
-export "eq_i64" func eq(a:i64, b:i64) -> bool => a == b
+export "hash_i64" func hash(k: i64) -> u32 => hash(k as u64)
+export "eq_i64" func eq(a: i64, b: i64) -> bool => a == b
 
 // FNV-1a over the bytes
-export "hash_bytes" func hash(k:[]u8) -> (h:u32) {
+export "hash_bytes" func hash(k: []u8) -> (h: u32) {
   h = 0x811c9dc5
   for c in k {
     h = (h ^ (c as u32)) * 0x01000193
   }
 }
-export "eq_bytes" func eq(a:[]u8, b:[]u8) -> bool {
+export "eq_bytes" func eq(a: []u8, b: []u8) -> bool {
   return false when a.len != b.len
   for i in a.len {
     return false when a.ptr[i] != b.ptr[i]
@@ -117,13 +117,13 @@ export "eq_bytes" func eq(a:[]u8, b:[]u8) -> bool {
 }
 
 // FNV-1a over the words
-export "hash_words" func hash(k:[]u32) -> (h:u32) {
+export "hash_words" func hash(k: []u32) -> (h: u32) {
   h = 0x811c9dc5
   for w in k {
     h = (h ^ w) * 0x01000193
   }
 }
-export "eq_words" func eq(a:[]u32, b:[]u32) -> bool {
+export "eq_words" func eq(a: []u32, b: []u32) -> bool {
   return false when a.len != b.len
   for i in a.len {
     return false when a.ptr[i] != b.ptr[i]

@@ -4,8 +4,8 @@
 // in the digits that fit is left out, and so is one of zero. Where buf is too
 // short the text is cut off at its end. The whole part is converted to a u64,
 // so an infinity, NaN or a value of 2^64 or more traps.
-export func write_float(buf:[]mut u8, val:f64) -> []u8 {
-  let i:u32 = 0
+export func write_float(buf: []mut u8, val: f64) -> []u8 {
+  let i: u32 = 0
   // Each write through the many-pointer comes after a check of i against
   // buf.len.
   let ptr = buf.ptr
@@ -27,7 +27,7 @@ export func write_float(buf:[]mut u8, val:f64) -> []u8 {
     i += 1
   } else {
     // The highest power of 10 in whole, to write its digits first to last
-    let pow:u64 = 1
+    let pow: u64 = 1
     let tmp = whole
     while tmp >= 10 {
       pow *= 10
@@ -67,7 +67,7 @@ export func write_float(buf:[]mut u8, val:f64) -> []u8 {
 }
 
 test "write-float" {
-  import "./strcmp" "strcmp" func strcmp(a:[]u8, b:[]u8) -> i32
+  import "./strcmp" "strcmp" func strcmp(a: []u8, b: []u8) -> i32
 
   // Most tests write into these 20 bytes; the tests of short and empty buffers
   // make their own.
@@ -109,11 +109,11 @@ test "write-float" {
 
   test "a short buffer cuts the text off at its end" {
     // tiny buffers
-    let b1:[]mut u8 = mut [0:u8; 1]
+    let b1: []mut u8 = mut [0:u8; 1]
     assert strcmp(write_float(b1, 5.0), "5") == 0
     assert strcmp(write_float(b1, 99.0), "9") == 0
     assert strcmp(write_float(b1, -3.0), "-") == 0
-    let b2:[]mut u8 = mut [0:u8; 2]
+    let b2: []mut u8 = mut [0:u8; 2]
     assert strcmp(write_float(b2, 3.1), "3") == 0
     assert strcmp(write_float(b2, 3.5), "3") == 0
     assert strcmp(write_float(b2, -5.0), "-5") == 0
@@ -122,13 +122,13 @@ test "write-float" {
 
     // 3-byte buffer: one digit fits after "3."; after "42" a '.' would leave no
     // room for one, so it is left out
-    let b3:[]mut u8 = mut [0:u8; 3]
+    let b3: []mut u8 = mut [0:u8; 3]
     assert strcmp(write_float(b3, 3.14), "3.1") == 0
     assert strcmp(write_float(b3, 42.5), "42") == 0
     assert strcmp(write_float(b3, 123.0), "123") == 0
 
     // 4-byte buffer
-    let b4:[]mut u8 = mut [0:u8; 4]
+    let b4: []mut u8 = mut [0:u8; 4]
     assert strcmp(write_float(b4, 3.14), "3.14") == 0
     assert strcmp(write_float(b4, 12.34), "12.3") == 0
     assert strcmp(write_float(b4, -1.5), "-1.5") == 0
@@ -137,7 +137,7 @@ test "write-float" {
     assert strcmp(write_float(b4, 0.001), "0") == 0          // below 0.01, the smallest two digits show
 
     // 6-byte buffer
-    let b6:[]mut u8 = mut [0:u8; 6]
+    let b6: []mut u8 = mut [0:u8; 6]
     assert strcmp(write_float(b6, 3.14), "3.14") == 0
     assert strcmp(write_float(b6, 0.1), "0.1") == 0
     assert strcmp(write_float(b6, 0.025), "0.025") == 0
@@ -145,20 +145,20 @@ test "write-float" {
     assert strcmp(write_float(b6, -3.14), "-3.14") == 0
 
     // 8-byte buffer
-    let b8:[]mut u8 = mut [0:u8; 8]
+    let b8: []mut u8 = mut [0:u8; 8]
     assert strcmp(write_float(b8, 123.456), "123.456") == 0
     assert strcmp(write_float(b8, -3.14), "-3.14") == 0
     assert strcmp(write_float(b8, 0.03125), "0.03125") == 0
 
     // 10-byte buffer, the size trig.ents writes with
-    let b10:[]mut u8 = mut [0:u8; 10]
+    let b10: []mut u8 = mut [0:u8; 10]
     assert strcmp(write_float(b10, 3.14), "3.14") == 0
     assert strcmp(write_float(b10, -123.456), "-123.456") == 0
     assert strcmp(write_float(b10, 0.00390625), "0.00390625") == 0
   }
 
   test "an empty buffer gets nothing written" {
-    let b0:[]mut u8 = mut []
+    let b0: []mut u8 = mut []
     assert write_float(b0, 1.5).len == 0
     assert write_float(b0, -1.5).len == 0
   }

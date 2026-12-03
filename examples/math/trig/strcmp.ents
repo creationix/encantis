@@ -2,7 +2,7 @@
 // when a comes first, positive when b does. The first byte where they differ
 // decides, by the difference of the two bytes; where one is the start of the
 // other, the shorter comes first, by the difference of the lengths.
-export func strcmp(a:[]u8, b:[]u8) -> i32 {
+export func strcmp(a: []u8, b: []u8) -> i32 {
   // i is below both lengths, so the many-pointers need no check
   for i in min(a.len, b.len) {
     let diff = i32(a.ptr[i]) - i32(b.ptr[i])

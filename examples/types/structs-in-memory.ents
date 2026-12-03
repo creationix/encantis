@@ -4,13 +4,13 @@
 
 data space = mut [0:u8; 1024]
 
-type Spot = (c:i32, di:i32, room:i32)
-type Lane = (cells:[]i32, free:i32)
-type Choice = (d:i32, lane:Lane)
-type Mixed = (a:u8, b:i16, c:u64, d:f32)
-type Row = (tag:u8, v:[3]i32)
+type Spot = (c: i32, di: i32, room: i32)
+type Lane = (cells: []i32, free: i32)
+type Choice = (d: i32, lane: Lane)
+type Mixed = (a: u8, b: i16, c: u64, d: f32)
+type Row = (tag: u8, v: [3]i32)
 
-global calls:u32 = 0
+global calls: u32 = 0
 
 // An index with an effect: every use below must evaluate it exactly once.
 func next() -> u32 {
@@ -22,8 +22,8 @@ func spots() -> [*]mut Spot => space as [*]mut Spot
 func words() -> [*]mut i32 => (&space[512]) as [*]mut i32
 func choices() -> [*]mut Choice => (&space[256]) as [*]mut Choice
 
-func sum(s:Spot) -> i32 => s.c + s.di * 10 + s.room * 100
-func make(n:i32) -> Spot => Spot(n, n + 1, n + 2)
+func sum(s: Spot) -> i32 => s.c + s.di * 10 + s.room * 100
+func make(n: i32) -> Spot => Spot(n, n + 1, n + 2)
 func pair() -> []i32 {
   let w = words()
   w[0] = 11
@@ -62,7 +62,7 @@ test "an element is passed by value and returned" {
   let fixed = space as *[4]Spot
   assert sum(at(fixed, 1)) == 321
 }
-func at(list:*[4]Spot, i:u32#4) -> Spot => list[i]
+func at(list: *[4]Spot, i: u32#4) -> Spot => list[i]
 
 test "a call's result is stored directly" {
   let list = spots()
@@ -95,7 +95,7 @@ test "elements of a slice are bounds-checked" {
 
 // === Through a pointer to one struct ===
 
-func turn(p:*mut Spot) -> i32 {
+func turn(p: *mut Spot) -> i32 {
   p.c = 5
   p.di += 2
   return p.di
@@ -173,7 +173,7 @@ test "an element is destructured" {
   assert c + di * 10 + room * 100 == 321
   set (c, di, room) = list[2]
   assert c + di * 10 + room * 100 == 654
-  let p:*Spot = &list[1]
+  let p: *Spot = &list[1]
   set (room:, c:) = p.*
   assert c + di * 10 + room * 100 == 351
 }
@@ -268,7 +268,7 @@ test "a tuple with a wide integer" {
 
 // === Bools ===
 
-type Cell = (open:bool, seen:bool, id:u16)
+type Cell = (open: bool, seen: bool, id: u16)
 
 test "a bool takes one byte" {
   let flags = spots() as [*]mut bool
@@ -302,7 +302,7 @@ test "a loop over the structs of a slice" {
   list[0] = Spot(1, 0, 0)
   list[1] = Spot(0, 2, 0)
   list[2] = Spot(0, 0, 3)
-  let all:[]Spot = list[..3]
+  let all: []Spot = list[..3]
   let t = 0
   for s in all {
     t += s.c + s.di + s.room

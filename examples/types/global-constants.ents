@@ -8,37 +8,37 @@ def page = 64 * 1024
 
 data table = [3:u8, 5, 8]
 
-global limit:u32 = 4 * page
-global ratio:f64 = 3 / 2.0
-global third:f32 = 1.0 / 3
-global count:i64 = table.len
-global whole:f64 = 7
-global low:i8 = -(100 + 28)
-global mask:u8 = ~0 << 4
-global ones:u64 = ~0
-global first:[*]u8 = table
+global limit: u32 = 4 * page
+global ratio: f64 = 3 / 2.0
+global third: f32 = 1.0 / 3
+global count: i64 = table.len
+global whole: f64 = 7
+global low: i8 = -(100 + 28)
+global mask: u8 = ~0 << 4
+global ones: u64 = ~0
+global first: [*]u8 = table
 
-global bits:u32 = -1 as u32
-global byte:u8 = 300 as u8
-global small:i8 = i8(200)
-global truncated:i32 = 2.9 as i32
-global wide:i64 = page as i64
-global single:f64 = (0.1 as f32) as f64
-global start:u32 = table as u32
-global second:[*]u16 = table as [*]u16
+global bits: u32 = -1 as u32
+global byte: u8 = 300 as u8
+global small: i8 = i8(200)
+global truncated: i32 = 2.9 as i32
+global wide: i64 = page as i64
+global single: f64 = (0.1 as f32) as f64
+global start: u32 = table as u32
+global second: [*]u16 = table as [*]u16
 
-global halves:f64 = 7 / 2
-global pairs:i32 = 7 / 2
-global wrapped:i32 = 200:u8 + 100:u8
-global shifted:u32 = 1:u32 << 33
+global halves: f64 = 7 / 2
+global pairs: i32 = 7 / 2
+global wrapped: i32 = 200:u8 + 100:u8
+global shifted: u32 = 1:u32 << 33
 
 // The same casts and operations, done at run time.
-func cut(n:i32) -> u8 => n as u8
-func signed(n:i32) -> i8 => n as i8
-func truncate(x:f64) -> i32 => x as i32
-func rounded(x:f64) -> f64 => (x as f32) as f64
-func sum(a:u8, b:u8) -> i32 => a + b
-func shift(n:u32, by:u32) -> u32 => n << by
+func cut(n: i32) -> u8 => n as u8
+func signed(n: i32) -> i8 => n as i8
+func truncate(x: f64) -> i32 => x as i32
+func rounded(x: f64) -> f64 => (x as f32) as f64
+func sum(a: u8, b: u8) -> i32 => a + b
+func shift(n: u32, by: u32) -> u32 => n << by
 
 test "a constant expression starts a global with its value" {
   assert limit == 262144

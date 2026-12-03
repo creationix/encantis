@@ -3,8 +3,8 @@
 
 data digits = [3:u8, 1, 4, 1, 5]
 
-global calls:u32 = 0
-global cursor:u32 = 0
+global calls: u32 = 0
+global cursor: u32 = 0
 
 func next() -> u8 {
   calls += 1
@@ -36,20 +36,20 @@ test "a call in the subject runs once" {
 }
 
 // The subject can be any expression, with scratch values of its own.
-func bucket(s:[]u8, i:u32) -> i64 => match (s[i] ?? 255) / 2 {
+func bucket(s: []u8, i: u32) -> i64 => match (s[i] ?? 255) / 2 {
   0 => 5000000000
   1, 2 => -1
   _ => 7
 }
 
-func wide(a:i64, b:i64) -> i32 => match a * b {
+func wide(a: i64, b: i64) -> i32 => match a * b {
   10000000000 => 1
   0 => 2
   _ => 3
 }
 
 // As an operand, and one match inside another.
-func nested(k:i32, n:i32) -> i32 => 100 + match k + 1 {
+func nested(k: i32, n: i32) -> i32 => 100 + match k + 1 {
   1 => match n * 2 {
     4 => 1
     _ => 2
@@ -72,8 +72,8 @@ test "the subject is an expression like any other" {
 }
 
 // As a statement in a loop: one draw per turn.
-func count_ones(turns:u32) -> u32 {
-  let ones:u32 = 0
+func count_ones(turns: u32) -> u32 {
+  let ones: u32 = 0
   for i in turns {
     match next() {
       1 => { ones += 1 }
@@ -102,13 +102,13 @@ func nothing() {
   calls += 1
 }
 
-func any_slice(s:[]u8) -> i32 => match s { _ => 1 }
+func any_slice(s: []u8) -> i32 => match s { _ => 1 }
 
 func any_fresh() -> i32 => match fresh() { _ => 2 }
 
 func any_two() -> i32 => match two() { _ => 3 }
 
-func any_wide(x:u128) -> i32 => match x + 1 { _ => 4 }
+func any_wide(x: u128) -> i32 => match x + 1 { _ => 4 }
 
 func any_nothing() -> i32 => match nothing() { _ => 5 }
 
@@ -142,14 +142,14 @@ test "a match statement on a slice" {
 // A tuple read from memory is several values too: each field is loaded, once.
 data pairs = [(1:u8, 2:u64), (3:u8, 4:u64)]
 
-func stored(at:u32) -> u32 {
+func stored(at: u32) -> u32 {
   calls += 1
   return at
 }
 
 func any_element() -> i32 => match pairs[stored(1)] ?? (0, 0) { _ => 6 }
 
-func any_behind(pair:*(u8, u64)) -> i32 => match pair.* { _ => 7 }
+func any_behind(pair: *(u8, u64)) -> i32 => match pair.* { _ => 7 }
 
 test "a subject of several values loaded from memory" {
   reset()
@@ -174,7 +174,7 @@ func by_def() -> i32 => match level {
   _ => 3
 }
 
-func by_len(items:[3]u8) -> i32 => match items.len {
+func by_len(items: [3]u8) -> i32 => match items.len {
   3 => 2
   _ => 3
 }
@@ -191,7 +191,7 @@ func by_f64() -> i32 => match half * 3 {
   _ => 3
 }
 
-func by_choice(c:bool) -> i32 => match if c { level } else { 7 } {
+func by_choice(c: bool) -> i32 => match if c { level } else { 7 } {
   1 => 2
   7 => 4
   _ => 3

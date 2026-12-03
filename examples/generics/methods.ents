@@ -4,11 +4,11 @@
 // returns a pointer to it; `v.len` reads the field through the pointer.
 
 data space = mut [0:u8; 4096]
-global top:u32 = 0
+global top: u32 = 0
 
 // A bump allocator: n bytes of space, at an offset rounded up to a multiple
 // of 8. Where space has no room for them it traps, and top stays as it was.
-func alloc(n:u32) -> (p:u32) {
+func alloc(n: u32) -> (p: u32) {
   let at = (top + 7) & ~7
   assert n <= space.len - at       // not at + n <= space.len, which can wrap
   p = (space as u32) + at
@@ -16,13 +16,13 @@ func alloc(n:u32) -> (p:u32) {
 }
 
 // Gives back the space taken since top was mark.
-func reset(mark:u32) { top = mark }
+func reset(mark: u32) { top = mark }
 
-func Vec(comptime T:type) -> type => (ptr:[*]mut T, len:u32, cap:u32)
+func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 
 // An empty vector with room for cap elements, and for one at least, as push
 // doubles the room.
-func vec(comptime T:type, cap:u32) -> *mut Vec(T) {
+func vec(comptime T: type, cap: u32) -> *mut Vec(T) {
   let room = max(cap, 1)
   assert room <= space.len / sizeof(T)   // so that room * sizeof(T) can't wrap
   let v = alloc(sizeof(Vec(T))) as *mut Vec(T)
@@ -31,7 +31,7 @@ func vec(comptime T:type, cap:u32) -> *mut Vec(T) {
 }
 
 // Adds x at the end, moving the elements to twice the room when it is full.
-func push(comptime T:type, v:*mut Vec(T), x:T) {
+func push(comptime T: type, v: *mut Vec(T), x: T) {
   if v.len == v.cap {
     let moved = alloc(v.cap * 2 * sizeof(T)) as [*]mut T
     for i in v.len {
@@ -45,32 +45,32 @@ func push(comptime T:type, v:*mut Vec(T), x:T) {
 }
 
 // Takes the last element off. Traps when there is none.
-func pop(comptime T:type, v:*mut Vec(T)) -> T {
+func pop(comptime T: type, v: *mut Vec(T)) -> T {
   assert v.len > 0
   v.len -= 1
   return v.ptr[v.len]
 }
 
-func get(comptime T:type, v:*Vec(T), i:u32) -> T {
+func get(comptime T: type, v: *Vec(T), i: u32) -> T {
   assert i < v.len
   return v.ptr[i]
 }
 
-func items(comptime T:type, v:*Vec(T)) -> []T => v.ptr[0..v.len]
+func items(comptime T: type, v: *Vec(T)) -> []T => v.ptr[0..v.len]
 
 // The index of the first x in xs, or xs.len when there is none.
-func find(comptime T:type, xs:[]T, x:T) -> u32 {
+func find(comptime T: type, xs: []T, x: T) -> u32 {
   for i, e in xs {
     return i when e == x
   }
   return xs.len
 }
 
-func contains(comptime T:type, xs:[]T, x:T) -> bool => find(xs, x) < xs.len
-func double(n:u32) -> u32 => n * 2
+func contains(comptime T: type, xs: []T, x: T) -> bool => find(xs, x) < xs.len
+func double(n: u32) -> u32 => n * 2
 
 // The first occurrence of each element of xs, in order.
-func unique(comptime T:type, xs:[]T) -> *mut Vec(T) {
+func unique(comptime T: type, xs: []T) -> *mut Vec(T) {
   let out = vec(T, xs.len)
   for x in xs {
     if !out.items().contains(x) {
@@ -86,7 +86,7 @@ data letters = "mississippi"
 // The sum of 0 to n - 1, pushed onto a vector and read back. The space the
 // vector takes is given back on the way out; a call that traps for want of
 // space runs no defer, and leaves it taken.
-export func sum_to(n:u32) -> (s:u32) {
+export func sum_to(n: u32) -> (s: u32) {
   let mark = top
   defer reset(mark)
   let v = vec(u32, 4)
