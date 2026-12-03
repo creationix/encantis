@@ -915,15 +915,15 @@ A literal is constant unless it is written with `mut`, wherever it is: where a m
 
 `mut` makes the literal writable and its own, shared with no other literal: what it lays out apart too, the rows of a table (`data t: *mut [2][3]i32 = mut [[0; 3]; 2]` is two rows of zeros), the elements of a slice of slices (`mut [[1, 2], [1, 2]]` for a `[][]mut u8`) and the slice fields of its structs. `mut` goes before a literal: a number, a string, a template, an array or a tuple, a tuple given for a struct among them. Before anything else, a constructor call included, it is a syntax error: `mut Point(1, 2)` is `mut goes before a literal (an array, a string or a tuple), not before Point(1, 2)`, and `mut (1, 2)` is what to write where a `Point` is wanted.
 
-`mut` does not choose where a literal lives; the type it meets does, as for any literal. A string is always in memory, so `mut "hello"` is a `*mut [5]u8`. An array literal given for a `*mut [N]T` or a `[]mut T` is laid out in a writable cell. With nothing to give it a type, a number, a tuple or an array stays a value in registers, where it is a variable's own and writable anyway, and `mut` changes nothing: `let q = mut [1, 2, 3]` is the `[3]i32` that `[1, 2, 3]` is. To keep a writable buffer in a variable, give the variable the pointer or slice type, which lays the literal out, `let buf: []mut u8 = mut [0:u8; 3]`, or write `let buf = &[0:u8; 3]` for a `*mut [3]u8`. Either is one cell for its place in the source, kept from one evaluation to the next ([Literals in Memory](#literals-in-memory)). `let buf = mut [0:u8; 3]` is a `[3]u8` in registers, and passing it for a `[]mut u8` is `argument 1: cannot assign [3]u8 to []mut u8`. For a writable cell, write `&` before the literal: `&0:u32` is a `*mut u32`, `&[1, 2, 3]` a `*mut [3]i32`, `&(1.0, 2.0)` a `*mut (f64, f64)`, each a cell of its own, so `&[1, 2]` given for a `*mut [2]i32` needs no `mut`. A number or a tuple is laid out only by `&`: for a `*mut u32`, write `&5`. `mut 5` there is the number 5, and an integer constant where a pointer is wanted is an address ([An address as a constant](#25-pointer-types)). So `bump(mut 5)`, for `bump(p: *mut u32)`, passes the address 5 with no error, as `bump(5)` does. Where a `*mut P` is wanted, `mut (1, 2)` is refused (`cannot assign (int(1), int(2)) to *mut P`). `&` before a string is not needed: a string is already its address.
+`mut` does not choose where a literal lives; the type it meets does, as for any literal. A string is always in memory, so `mut "hello"` is a `*mut [5]u8`. An array literal given for a `*mut [N]T` or a `[]mut T` is laid out in a writable cell. With nothing to give it a type, a tuple or an array stays a value in registers, where it is a variable's own and writable anyway, so `mut` before it would change nothing, and is an error: `let q = mut [1, 2, 3]` is ``mut` before a literal held in registers changes nothing: drop the `mut`, or write `&` before the literal for a writable cell of it``. To keep a writable buffer in a variable, give the variable the pointer or slice type, which lays the literal out, `let buf: []mut u8 = mut [0:u8; 3]`, or write `let buf = &[0:u8; 3]` for a `*mut [3]u8`. Either is one cell for its place in the source, kept from one evaluation to the next ([Literals in Memory](#literals-in-memory)). `let buf = mut [0:u8; 3]` would be a `[3]u8` in registers, and is the same error. For a writable cell, write `&` before the literal: `&0:u32` is a `*mut u32`, `&[1, 2, 3]` a `*mut [3]i32`, `&(1.0, 2.0)` a `*mut (f64, f64)`, each a cell of its own, so `&[1, 2]` given for a `*mut [2]i32` needs no `mut`. A number or a tuple is laid out only by `&`: for a `*mut u32`, write `&5`. `mut` before a number lays nothing out anywhere but as the value of a `data` (`data n = mut 5`, a `*mut i32`), so it is an error everywhere else: `bump(mut 5)`, for `bump(p: *mut u32)`, is ``mut` before a number lays nothing out: write `&5` for a writable cell of it, or drop the `mut``, where without the `mut` the 5 would be the address 5 ([An address as a constant](#25-pointer-types)). Where a `*mut P` is wanted, `mut (1, 2)` is refused (`cannot assign (int(1), int(2)) to *mut P`). `&` before a string is not needed: a string is already its address.
 
 | Written | With nothing to give it a type |
 |---------|--------------------------------|
-| `5`, `mut 5` | `i32`: a value in a register |
+| `5` | `i32`: a value in a register (`mut 5` is an error) |
 | `&5` | `*mut i32`: a cell of its own in the data section |
-| `(1.0, 2.0)`, `mut (1.0, 2.0)` | `(f64, f64)`: two registers |
+| `(1.0, 2.0)` | `(f64, f64)`: two registers (`mut (1.0, 2.0)` is an error) |
 | `&(1.0, 2.0)` | `*mut (f64, f64)` |
-| `[1, 2, 3]`, `mut [1, 2, 3]` | `[3]i32`: three registers |
+| `[1, 2, 3]` | `[3]i32`: three registers (`mut [1, 2, 3]` is an error) |
 | `&[1, 2, 3]` | `*mut [3]i32` |
 | `"hello"` | `*[5]u8`: constant bytes in the data section, maybe shared with an equal string |
 | `mut "hello"` | `*mut [5]u8`: a writable copy of its own |
@@ -971,6 +971,34 @@ func f() -> u32 {
 a literal is constant: write `mut [0:u8; 20]` for a []mut u8
 argument 1: a literal is constant: write `mut "abc"` for a []mut u8
 receiver: a literal is constant: write `(mut "ab")` for a []mut u8
+```
+
+<!-- spec:end -->
+
+`mut` before a literal that nothing lays out is an error:
+
+<!-- spec:begin compile -->
+
+```ents
+func bump(p: *mut u32) -> u32 {
+  p.* += 1
+  return p.*
+}
+
+data n = mut 5                     // a *mut i32: data lays it out
+
+func f() -> i32 {
+  let a = bump(mut 5)
+  let t = mut (1, 2)
+  let q = mut [1, 2, 3]
+  return t.0 + q[0] + n.*
+}
+```
+
+```errors
+`mut` before a number lays nothing out: write `&5` for a writable cell of it, or drop the `mut`
+`mut` before a literal held in registers changes nothing
+`mut` before a literal held in registers changes nothing
 ```
 
 <!-- spec:end -->
@@ -1692,7 +1720,7 @@ test "pointers" {
 
 <!-- spec:end -->
 
-**An address as a constant.** A plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) is an address, and an integer constant that fits 32 bits stands for one with no cast: `global words: [*]mut u32 = 0` is a pointer that a function sets before it is used. A constant that fits an `i32` or a `u32` is taken as its 32-bit pattern (`-1` is the address 4294967295), and one that fits neither is an error (`cannot assign int(5000000000) to u32`). A value of an integer type needs a cast, `x as *u32` ([2.10](#explicit-casts)). A slice is never a number: `cannot assign int(0) to []u8`. A plain pointer 0 is an address like any other, not none, so nothing stops a read through it; where "no pointer" is meant, use an optional, `?*T` (below).
+**An address as a constant.** A plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) is an address, and an integer constant from 0 to 0xFFFFFFFF stands for one with no cast: `global words: [*]mut u32 = 0` is a pointer that a function sets before it is used. A constant outside that range is an error that names the pointer type: `let p: *u8 = -1` is `cannot assign int(-1) to *u8`, and `5000000000` for a `*u8` is `cannot assign int(5000000000) to *u8`. A value of an integer type needs a cast, `x as *u32` ([2.10](#explicit-casts)). A slice is never a number: `cannot assign int(0) to []u8`. A plain pointer 0 is an address like any other, not none, so nothing stops a read through it; where "no pointer" is meant, use an optional, `?*T` (below).
 
 <!-- spec:begin compile -->
 
@@ -1718,6 +1746,16 @@ func g() -> []u8 => 0
 ```errors
 cannot assign u32 to *u32
 cannot assign int(0) to []u8
+```
+
+```ents
+func f() -> *u8 => -1
+func g() -> *u8 => 5000000000
+```
+
+```errors
+cannot assign int(-1) to *u8
+cannot assign int(5000000000) to *u8
 ```
 
 <!-- spec:end -->
@@ -3332,7 +3370,24 @@ cannot assign f64 to f32
 
 <!-- spec:end -->
 
-`int(N)` and `float(X)` are how messages name an untyped constant. The compiler also takes them as written types, though a program has little use for one. `let x: int(5) = 5` holds the one value, and `let x: int(5) = 7` is `cannot assign int(7) to int(5)`. A variable of such a type converts as its constant does: `x + 1` is 6, and `x` passes for a `u8`, while a variable of `int(300)` does not (`cannot assign int(300) to u8`). At run time it is held as its constant's default type (an `i32` for `int(5)`), so a parameter of type `int(5)` in an exported function is an `i32` the host may give any value. It is no concrete type for a type argument (`type argument T of 'max' must be a concrete type`). Write a number type instead.
+`int(N)` and `float(X)` are how messages name an untyped constant, and never a type a program writes: `func f(x: int(5))` is `int(5) is how messages name an untyped constant, not a type: write a number type, such as i32`. Write a number type instead.
+
+<!-- spec:begin -->
+
+```ents
+func f(x: int(5)) -> u32 => 0
+func g() -> f64 {
+  let y: float(1.5) = 1.5
+  return y
+}
+```
+
+```errors
+int(5) is how messages name an untyped constant, not a type
+float(1.5) is how messages name an untyped constant, not a type
+```
+
+<!-- spec:end -->
 
 #### Type Errors
 
@@ -3424,7 +3479,7 @@ A cast converts a single value: a number, a bool or a pointer. What it gives:
 | `f64` → `f32` | the nearest `f32`; past its range, infinity | `f32.demote_f64` |
 | `f32` → `f64` | the same value | `f64.promote_f32` |
 | `bool` → number | 0 or 1 | nothing, or a convert to a float |
-| pointer → number, number → pointer, pointer → pointer | the address as a `u32`, cast from or to the other type as a `u32` is | nothing between a pointer and a 32-bit integer |
+| pointer → integer, integer → pointer, pointer → pointer | the address as a `u32`, cast from or to the other type as a `u32` is | nothing between a pointer and a 32-bit integer |
 | a type → itself, or one it converts to implicitly | the implicit conversion: `p as ?*u8`, `c as ?Canvas` | as implicit |
 
 **Float to integer traps.** The truncated value has to fit the wasm integer the target is held in: an `i32` for a signed target of 32 bits or fewer, a `u32`'s range for an unsigned one, and 64 bits for `i64` and `u64`. NaN, an infinity, or a value outside that range traps (wasm's `trunc` instructions, [11.2](#112-narrowing-instructions-explicit-cast)). So `3000000000.0 as i32` traps and `3000000000.0 as u32` is 3000000000. A target of 8 or 16 bits is truncated to 32 bits first and then keeps its low bits as an integer cast does: `300.0 as u8` is 44, `200.0 as i8` is -56, and `-1.0 as u8` traps (it is no `u32`), while `-0.5 as u8` is 0. Compare before a cast that may be out of range: `if x >= 0.0 && x < 256.0 { x as u8 }`.
@@ -3470,14 +3525,15 @@ A cast is required for:
 - integer to float where the float may not hold every value (`i32` → `f32`, `i64` → `f64`), and float to integer;
 - `f64` to `f32`;
 - a bool to a number;
-- a number to a pointer (other than a constant) and a pointer to a number;
+- an integer to a pointer (other than a constant) and a pointer to an integer;
 - a pointer to a pointer of another target type (`p as *u32`, `p as [*]u16`, `buf as *[4]u8`): the same address, read as the new type. The type views `p.u32` and `p.u8` are another way to write this ([Type-Punned Memory Access](#type-punned-memory-access)).
 
 What a cast refuses:
 
 - **To `bool`.** A bool is 0 or 1, and cutting a number down to a bit doesn't make one: write the comparison (`x != 0`). A bool casts to a number, and to itself.
 - **Several values to or from one.** A slice, a struct, a tuple and a fixed array held by value are several values. They are cast only to a type they convert to implicitly and are held the same way as (`s as []u8` for a `[]mut u8`); otherwise use `.ptr`, `.len` or the fields (`cannot cast []u8 to [*]u8`, `cannot cast P to Q`).
-- **An optional slice or host reference to its plain form.** It may be none: `cannot cast ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first`. An optional pointer is an address, and casts as a plain pointer does, to any pointer and to and from an integer: `p as *u8` with `p: ?*u8` checks nothing, and `p as u32` is its address, 0 for none. An optional slice casts to no number (`cannot cast ?[]u8 to u32`).
+- **An optional slice, pointer or host reference to its plain form.** It may be none: `cannot cast ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first`. An optional pointer may be none too, so it casts to no plain pointer: `p as *u32` with `p: ?*u32` is `cannot cast ?*u32 to *u32: it may be none — resolve it with 'if let' or '??' first, or cast its address, (p as u32) as *u32`. It is an address, and casts to another optional pointer and to and from an integer: `p as u32` is its address, 0 for none, and `(p as u32) as *u32` is the raw escape that checks nothing. An optional slice casts to no number (`cannot cast ?[]u8 to u32`).
+- **Between a pointer and a float.** An address is no float: `p as f32` is `cannot cast *u8 to f32: an address is no float — cast through u32, (x as u32) as f32`, and the same for a float to a pointer.
 - **A host reference** to or from anything but its optional form ([2.13](#213-host-references)).
 - **A function's name** to a number or an address: a function has no run-time value ([Function Types and Pointers](#function-types-and-pointers)).
 - **Between an integer of 128 bits or more and a float**: `cannot cast u128 to f64: not supported yet`. *Not implemented.* Cast through `u64` or `i64` where the value fits one.
@@ -3495,6 +3551,10 @@ func b(s: []u8) -> [*]u8 => s as [*]u8
 func c(p: P) -> Q => p as Q
 func d(x: u128) -> f64 => x as f64
 func e(x: u64) -> u32 => u32(x, 0)
+func g(p: ?*u32) -> *u32 => p as *u32
+func h(p: ?*u32) -> *u32 => (p as u32) as *u32
+func i(p: *u8) -> f32 => p as f32
+func j(x: f64) -> *u8 => x as *u8
 ```
 
 ```errors
@@ -3503,6 +3563,9 @@ cannot cast []u8 to [*]u8
 cannot cast P to Q
 cannot cast u128 to f64: not supported yet
 type cast 'u32' expects 1 argument, got 2
+cannot cast ?*u32 to *u32: it may be none
+cannot cast *u8 to f32: an address is no float
+cannot cast f64 to *u8: an address is no float
 ```
 
 A second `as`, or a postfix operator after the type, needs the cast in parentheses:
@@ -5017,9 +5080,11 @@ return needs a value: the function returns u32
 **Named results.** Named results are variables of the function, declared in the signature, `-> (name: Type)`. Each starts at zero, as every variable of a function does ([3.3](#33-variables)). How the result is made:
 
 - **The body ends, or a bare `return`:** the results are returned as they are.
-- **The body ends in an expression with a value:** that value replaces what the body assigned, and widens to the results' types as a `return` value does. Only the last statement counts, and only when it is an expression with a value, of any kind: arithmetic (`acc * 2`), a field (`p.x`), a comparison, a cast, an index, a call with a result, a literal, a variable, or an `if` with an `else` or a `match` whose every branch ends in a value or exits. So `n = 10` followed by `bump()` returns what `bump()` gives. A statement leaves the results as the body set them, and drops a value inside it: an assignment, a `let`, a loop, a call with no result, an `if` without an `else` (it is `()`), and an `if` or a `match` with a branch that ends in a statement, so `n = 1` followed by `if c { 5 } else { n = 3 }` returns 1 or 3, never 5. A last line that starts with `(` or an operator continues the line before it ([1.6](#16-statements-and-line-breaks)): `n = 1` followed by a line `-v` is `n = 1 - v`. With several results, the value fills them *by position*, whatever its own fields are called, as `let a, b = f()` binds: in `func flip(p: (u32, u32)) -> (y: u32, x: u32) => p`, `y` gets `p.0`, and a `(y: u32, x: u32)` value that ends a body with the results `(x: u32, y: u32)` puts its `y` in `x`. Only a tuple literal written with names fills them *by name* ([2.8](#struct-constructors)), also as the value of a branch of an `if` or a `match` (each branch is a value of its own, as in `picked` below). An expression body is such a value.
-- **`return value`:** returns its value and does not assign the results, so a deferred expression that reads them sees them as they were; whether a deferred expression that assigns one changes the result depends on the exit (a known bug, [Defer](#defer)). The value meets the results *as one struct meets another* ([Structural Coercion](#structural-coercion)): a literal fills them by position or by name, and a value that already exists must have the results' names. In `flip` written with a block, `return p` is `cannot assign (u32, u32) to (y: u32, x: u32)`: end the block with `p`, or return a literal, `return (p.0, p.1)`.
+- **The body ends in an expression with a value:** that value replaces what the body assigned, and widens to the results' types as a `return` value does. Only the last statement counts, and only when it is an expression with a value, of any kind: arithmetic (`acc * 2`), a field (`p.x`), a comparison, a cast, an index, a call with a result, a literal, a variable, or an `if` with an `else` or a `match` whose every branch ends in a value or exits. So `n = 10` followed by `bump()` returns what `bump()` gives. A statement leaves the results as the body set them, and drops a value inside it: an assignment, a `let`, a loop, a call with no result, an `if` without an `else` (it is `()`). An `if` or a `match` last, of which one branch ends in a value and another in neither a value nor an exit, would drop that value on some paths, and is an error at the branch with no value: `n = 1` followed by `if c { 5 } else { n = 3 }` is `this branch ends in no value, while another gives the results one, which would be dropped: end it in a value too, or make the last statement no value`. A last line that starts with `(` or an operator continues the line before it ([1.6](#16-statements-and-line-breaks)): `n = 1` followed by a line `-v` is `n = 1 - v`. With several results, named or not, the value fills them *by position*, whatever its own fields are called, as `let a, b = f()` binds (an expression body and `return value` alike, so `func plain(n: u32) -> (u32, u32) => split(n)` returns `split`'s `hi` and `lo`): in `func flip(p: (u32, u32)) -> (y: u32, x: u32) => p`, `y` gets `p.0`, and a `(y: u32, x: u32)` value that ends a body with the results `(x: u32, y: u32)` puts its `y` in `x`. Only a tuple literal written with names fills them *by name* ([2.8](#struct-constructors)), also as the value of a branch of an `if` or a `match` (each branch is a value of its own, as in `picked` below). An expression body is such a value.
+- **`return value`:** returns its value and does not assign the results, so a deferred expression that reads them sees them as they were; whether a deferred expression that assigns one changes the result depends on the exit (a known bug, [Defer](#defer)). With several results, the value fills them *by position*, as a value that ends the body does, whatever its own fields are called: in `flip` written with a block, `return p` gives `y` `p.0`. Only a tuple literal written with names fills them by name.
 - **A result named like a parameter** is that parameter (below).
+
+A function that builds its result in a loop names it, `-> (total: u32)`, and adds to it, rather than declaring a variable and returning it (`total` and `sign` below): the result is the variable.
 
 <!-- spec:begin compile -->
 
@@ -5035,6 +5100,12 @@ func swapped(n: u32) -> (lo: u32, hi: u32) {
 }
 
 func named(n: u32) -> (hi: u32, lo: u32) => (lo: n & 0xffff, hi: n >> 16)  // a literal with names, by name
+
+func plain(n: u32) -> (u32, u32) => split(n)           // unnamed results by position too
+
+func flip(p: (u32, u32)) -> (y: u32, x: u32) {
+  return p                               // y gets p.0, as a trailing p would
+}
 
 func picked(c: bool, n: u32) -> (lo: u32, hi: u32) {
   if c { split(n) } else { (hi: 1, lo: 2) }   // in order in one branch, by name in the other
@@ -5057,6 +5128,9 @@ test "named results" {
   assert wide == 0x12 && ratio == 52.0
   assert swapped(0x12345678).lo == 0x5678
   assert named(0x12345678).hi == 0x1234
+  let a, b = plain(0x12345678)
+  assert a == 0x1234 && b == 0x5678
+  assert flip((3, 4)).y == 3
   assert picked(false, 0).hi == 1
   assert total([1, 2, 3]) == 6
   assert sign(-5) == -1 && sign(0) == 0
@@ -5083,14 +5157,21 @@ test "a result named like a parameter starts as the argument" {
 func grow(n: u32) -> (n: u64) {
   n = n + 1
 }
-func flip(p: (u32, u32)) -> (y: u32, x: u32) {
-  return p
-}
 ```
 
 ```errors
 result 'n' is the parameter 'n', so it has its type: u32, not u64
-cannot assign (u32, u32) to (y: u32, x: u32)
+```
+
+```ents
+func f(c: bool) -> (n: u32) {
+  n = 1
+  if c { 5 } else { n = 3 }
+}
+```
+
+```errors
+this branch ends in no value, while another gives the results one
 ```
 
 <!-- spec:end -->
@@ -5194,7 +5275,7 @@ func f(x: u8) -> u32 => put(x, 3)
 
 `put(x, 3:u32)` says which, and `put(x, 300)` needs no help: 300 fits only a `u32`.
 
-An integer constant also fits a plain pointer parameter, since one that fits 32 bits stands for an address ([An address as a constant](#25-pointer-types)): beside `kind(x: u32)` and `kind(p: *[4]u8)`, `kind(7)` is `'kind' is ambiguous for (int(7))`, and so is `kind(0)`; `kind(7:u32)` says which. A constant past 32 bits is no address, so beside `kind(x: u64)` and `kind(p: *[4]u8)`, `kind(5000000000)` is the first. A slice never takes a number, so beside `kind(s: []u8)` a literal goes to the number.
+An integer constant also fits a plain pointer parameter, since one from 0 to 0xFFFFFFFF stands for an address ([An address as a constant](#25-pointer-types)): beside `kind(x: u32)` and `kind(p: *[4]u8)`, `kind(7)` is `'kind' is ambiguous for (int(7))`, and so is `kind(0)`; `kind(7:u32)` says which. A constant past 32 bits, or a negative one, is no address, so beside `kind(x: u64)` and `kind(p: *[4]u8)`, `kind(5000000000)` is the first. A slice never takes a number, so beside `kind(s: []u8)` a literal goes to the number.
 
 A value known to lie in a range ([Ranged Integers](#ranged-integers)), such as a loop counter or `k & 7`, is exact for a parameter of that very range, and otherwise for its type without the range: beside `pick(x: u32)` and `pick(x: u64)`, `pick(k & 7)` is `pick(x: u32)`, and beside `pick(x: u32#8)` and `pick(x: u32)`, `pick(k & 7)` is the first while a `u32#4` is the second. A literal has no range, so beside `pick(x: u32#4)` and `pick(x: u64)` (or `pick(x: u32)`), `pick(3)` fits both and should be ambiguous; the compiler calls the unranged one (a known bug), so write `pick(3:u64)`, or give the value its range. A string is typed: `"abcd"` is a `*[4]u8` ([String Literals](#string-literals)), so beside `at4(p: *[4]u8)` and `at4(s: []u8)`, `at4("abcd")` is the first and `at4("abc")` the second. A `*mut` pointer is exact only for a `*mut` parameter: a `*mut [4]u8` converts to both of those functions, and the call is ambiguous. A message shows an array literal with its elements' default type, `[4]i32`, or with the type one of its elements is given.
 
@@ -6426,7 +6507,7 @@ The two operands have one type, after [implicit widening](#implicit-widening), a
 - an integer `/` or `%` by zero;
 - an `i32` or `i64` `/` of its most negative value by -1, whose quotient does not fit (`%` of the same is 0).
 
-An `i8` or `i16` is divided in 32 bits, so `-128:i8 / -1` does not trap: it is 128, wrapped back to -128. A divisor that is the constant 0 is not caught in a function: `x / 0`, and `1 / 0` too, compile to a division that traps when it runs. A quotient of two constants is otherwise checked as any constant is: where an `i32` is wanted, `-2147483648 / -1` is `cannot assign int(2147483648) to i32`, not a trap (as an `i64` it is 2147483648), and `-2147483648 % -1` is 0. Where the value has to be a constant (a `def`, a global's initializer, a length or a bound), a division by zero is an error: `def value must be a compile-time constant`, `array length divides by zero`, `range bound divides by zero` (`u32#(4 / 0)`), and for the count of a repeat literal (`[0:u8; 4 / 0]`), `repeat count must be a compile-time integer`.
+An `i8` or `i16` is divided in 32 bits, so `-128:i8 / -1` does not trap: it is 128, wrapped back to -128. A divisor that is the constant 0 of an integer always traps, so it is an error wherever it is written: `x / 0`, `x % zero` for `def zero = 0`, and `x /= 0`, with `x` an integer, are each `integer '/' by zero: it always traps` (with its operator), in a generic's instance too, where a comptime value parameter is 0 (`x / n` in `part(0, x)`). A quotient of two constants is otherwise checked as any constant is: where an `i32` is wanted, `-2147483648 / -1` is `cannot assign int(2147483648) to i32`, not a trap (as an `i64` it is 2147483648), and `-2147483648 % -1` is 0. Where the value has to be a constant (a `def`, a global's initializer, a length or a bound), a division by zero is an error: `def value must be a compile-time constant`, `array length divides by zero`, `range bound divides by zero` (`u32#(4 / 0)`), and for the count of a repeat literal (`[0:u8; 4 / 0]`), `repeat count must be a compile-time integer`.
 
 **Floats** follow IEEE 754, as wasm's `f64.div` does, and never trap: `1.0 / 0.0` is infinity and `0.0 / 0.0` is NaN. `%` takes integers only (`'%' needs integer operands, not f64`).
 
@@ -6466,6 +6547,27 @@ func frac(x: f64) -> f64 => x % 1.0
 mismatched operands for '+': i32 and u32 (cast one side explicitly)
 '+' cannot be applied to bool: cast it to an integer first
 '%' needs integer operands, not f64
+```
+
+```ents
+def zero = 0
+
+func a(x: u32) -> u32 => x / 0
+func b(x: u32) -> u32 => x % zero
+func c(x: i32) -> i32 {
+  let y = x
+  y /= 0
+  return y
+}
+func part(comptime n: u32, x: u32) -> u32 => x / n
+func d(x: u32) -> u32 => part(0, x)
+```
+
+```errors
+integer '/' by zero: it always traps
+integer '%' by zero: it always traps
+integer '/=' by zero: it always traps
+integer '/' by zero: it always traps, in part(n = 0)
 ```
 
 <!-- spec:end -->
@@ -8752,7 +8854,7 @@ Line 3, col 6
 
 <!-- spec:end -->
 
-The subject is evaluated once, before the first test. Then the arms are tried in order: the first arm with a pattern that matches the subject runs, and no later arm is tried. When no arm matches, the program traps (wasm `unreachable`): the compiler does not check that the arms cover every value, but on an enum ([6.3](#pattern-matching-on-enums)), and this holds for a `match` used as a statement too. `_` matches any value, so an arm `_ => ...` last makes the `match` cover everything; an arm after it is never tried. An arm that lists `_` among its patterns (`1, _ =>`) is a `_` arm. A statement `match` that may match nothing ends in `_ => {}`.
+The subject is evaluated once, before the first test. Then the arms are tried in order: the first arm with a pattern that matches the subject runs, and no later arm is tried. The arms cover every value of the subject, or it is an error, for a `match` used as a value and as a statement alike: `match on u32 does not handle every value: add a _ arm`. `_` matches any value, so an arm `_ => ...` last makes the `match` cover everything. An arm that lists `_` among its patterns (`1, _ =>`) is a `_` arm. Without one, a `bool` subject is covered by arms for `true` and for `false`, a ranged subject (`u32#4`) by an arm for each of its values, and an enum by an arm for each variant ([6.3](#pattern-matching-on-enums)). A statement `match` that does nothing for the other values ends in `_ => {}`.
 
 These are the patterns that are implemented:
 
@@ -8765,7 +8867,7 @@ These are the patterns that are implemented:
 | `_` | any value |
 | `Red`, `Rgb(r, _, b)`, `Hsl(l:)` | on an enum, that variant, its parts bound to names ([6.3](#pattern-matching-on-enums)) |
 
-A pattern is compared in the subject's type, so it has to be a value of that type, or it is an error: `300` for a `u8` is `cannot match u8 against int(300)`, and so are `-1` for a `u32` and `1.5` for an `i32`. A ranged subject is compared as its plain type: `5` for a `u32#4` is accepted, and its arm never runs. A string is not a pattern: on a `[]u8` it is `cannot match []u8 against a string`, and on an integer `cannot match u8 against a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')`. The subject of a literal pattern is an integer, a float or a `bool`, of at most 64 bits; a subject of any other type, a pointer, an optional, a host reference, a struct, a slice or an enum, takes no literal pattern (`cannot match *u32 against int(0)`), and neither does one wider than 64 bits (`cannot match u128 against int(0)`). A variant pattern takes an enum alone: on anything else it is `cannot match u32 against the variant pattern Foo: only an enum has variants`. A constant subject with no type of its own (`7`, an untyped `def`, a fixed array's `.len`) is compared in the default type of its value, an `i32` for 7, so `match 7 { 3000000000 => ... }` is `cannot match i32 against int(3000000000)`; a typed `def` is compared in its type. Patterns are not checked against one another: a value that two patterns match (`1, 1 =>`, or `1` in two arms) is no error, and the first arm with it runs.
+A pattern is compared in the subject's type, so it has to be a value of that type, or it is an error: `300` for a `u8` is `cannot match u8 against int(300)`, and so are `-1` for a `u32` and `1.5` for an `i32`. A ranged subject's patterns are in its range: `5` for a `u32#4` is `cannot match u32#4 against int(5): a u32#4 is below 4, so this arm would never run`. In a generic's instance, where the range comes from a comptime parameter, such an arm is accepted and never runs. A string is not a pattern: on a `[]u8` it is `cannot match []u8 against a string`, and on an integer `cannot match u8 against a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')`. The subject of a literal pattern is an integer, a float or a `bool`, of at most 64 bits; a subject of any other type, a pointer, an optional, a host reference, a struct, a slice or an enum, takes no literal pattern (`cannot match *u32 against int(0)`), and neither does one wider than 64 bits (`cannot match u128 against int(0)`). A variant pattern takes an enum alone: on anything else it is `cannot match u32 against the variant pattern Foo: only an enum has variants`. A constant subject with no type of its own (`7`, an untyped `def`, a fixed array's `.len`) is compared in the default type of its value, an `i32` for 7, so `match 7 { 3000000000 => ... }` is `cannot match i32 against int(3000000000)`; a typed `def` is compared in its type. A pattern that an earlier one already matches, the same value again (`1, 1 =>`, or `1` in two arms, or a variant twice) or any pattern after a `_`, is a warning, `this pattern never matches: an earlier pattern matches 1 already` (or `an earlier _ matches every value`), and the first arm with the value runs.
 
 A `def`'s name is not a pattern: a name in a pattern would be a binding ([6.3](#63-patterns-in-match-arms)), and a binding cannot take a def's name. Write the def's value, or compare with `if` and `elif`. The other patterns of [6.1](#61-pattern-forms), names, tuples, struct constructors and guards, are not implemented.
 
@@ -8833,6 +8935,42 @@ cannot match u8 against int(300)
 cannot match []u8 against a string
 'size' is already declared: a match binding cannot reuse the name of a def (first declared at 1:5)
 cannot match *u32 against int(0)
+```
+
+A `match` covers every value, and a ranged subject's patterns are in its range:
+
+```ents
+func name(k: u32) -> u32 => match k {
+  1 => 10
+  2 => 20
+}
+
+func flag(b: bool) -> u32 => match b {
+  true => 1
+  false => 0
+}
+
+func quarter(k: u32#4) -> u32 => match k {
+  0, 1, 2, 3 => k * 10
+}
+
+func label(k: u32#4) -> u32 => match k {
+  0 => 10
+  5 => 15
+  _ => 0
+}
+
+func tally(k: u32) {
+  match k {
+    1 => {}
+  }
+}
+```
+
+```errors
+match on u32 does not handle every value: add a _ arm
+cannot match u32#4 against int(5): a u32#4 is below 4, so this arm would never run
+match on u32 does not handle every value: add a _ arm
 ```
 
 <!-- spec:end -->
@@ -12132,7 +12270,7 @@ Encantis provides built-in functions that map directly to WASM instructions. The
 | `mul_hi` | two `u64` | `u64` | [10.2](#102-integer-builtins) |
 | `memcpy` | `*mut [N]T`, `*[M]U` or `[*]U`, `u32` | nothing | [10.3](#103-memory-builtins) |
 | `memset` | `*mut [N]T`, `u8`, `u32` | nothing | [10.3](#103-memory-builtins) |
-| `memzero` | `*mut [N]T` | nothing | [10.3](#103-memory-builtins) |
+| `memzero` | `*mut [N]T` or `*mut T` | nothing | [10.3](#103-memory-builtins) |
 | `sizeof(T)` | a type | `u32` | [10.4](#104-sizes) |
 | `sizeof data` | none | `u32` | [10.4](#104-sizes) |
 
@@ -12251,16 +12389,16 @@ sqrt requires a float type, got i32
 |----------|-------|---------|-------------|------|
 | `memcpy(dest, src, len)` | `*mut [N]T`, `*[M]U` or `[*]U`, `u32` | — | Copy `len` bytes from `src` to `dest`; the two may overlap | `memory.copy` |
 | `memset(dest, value, len)` | `*mut [N]T`, `u8`, `u32` | — | Set `len` bytes to `value` | `memory.fill` |
-| `memzero(dest)` | `*mut [N]T` | — | Set all `N × sizeof(T)` bytes of `dest` to zero | `memory.fill` |
+| `memzero(dest)` | `*mut [N]T` or `*mut T` | — | Set all `N × sizeof(T)` (or `sizeof(T)`) bytes of `dest` to zero | `memory.fill` |
 
 The destination is a pointer to an array of a size known at compile time, of any element type, and it is written, so it is a `*mut`:
 
-- a slice is not one (`memcpy dest: expected *[N]T, got []mut u8`), nor a pointer to one value (`memzero dest: expected *[N]T, got *mut Point`: write `p.* = Point(0, 0)`);
+- a slice is not one (`memcpy dest: expected *[N]T, got []mut u8`), nor, for `memcpy` and `memset`, a pointer to one value. `memzero` also takes a pointer to one value, a `*mut T`, and zeroes its `sizeof(T)` bytes, one `memory.fill`;
 - a `*[!]T` has no size known at compile time: `memcpy` and `memset` take one and check no length against it, and `memzero`, which has no length of its own, refuses it (`memzero dest: *mut [!]u8 has no size known at compile time`);
 - a many-pointer has no size to check (`memset dest: many-pointer has no bounds — use a sized pointer for safe memory operations`); to write through one, cast it to the `*mut [N]T` it is known to point to;
 - a const pointer is not written through (`memcpy dest: cannot write through const pointer *[4]u8 — use *mut for mutable access`).
 
-The source of a `memcpy` is a pointer to an array, or a many-pointer, which has no size to check; a slice is passed as its `.ptr`. `len` counts bytes, whatever the element types (`memset(words, 0, 16)` clears four `u32`), and `value` is the byte each is set to (`memset value: cannot assign int(256) to u8`). With a constant `len`, the compiler checks it against the size of the destination and of a sized source (`memcpy length 20 exceeds buffer size 16 bytes`). A `len` known only at run time is not checked: it warns that it can't be, and a length past the array but inside memory writes over what follows it, silently; past the end of memory it traps ([9.7](#97-traps)).
+The source of a `memcpy` is a pointer to an array, or a many-pointer, which has no size to check; a slice is passed as its `.ptr`. `len` counts bytes, whatever the element types (`memset(words, 0, 16)` clears four `u32`), and `value` is the byte each is set to (`memset value: cannot assign int(256) to u8`). With a constant `len`, the compiler checks it against the size of the destination and of a sized source (`memcpy length 20 exceeds buffer size 16 bytes`). A `len` of a ranged type whose largest value fits both sides is checked by its range and does not warn: with `src: []u8`, `memcpy(pad, src.ptr, src.len % 64)` into a `*mut [64]u8` (`src.len % 64` is a `u32#64`, [Ranged Integers](#ranged-integers)). Any other `len` known only at run time is not checked: it warns that it can't be, and a length past the array but inside memory writes over what follows it, silently; past the end of memory it traps ([9.7](#97-traps)).
 
 The size of a table (`*[N][M]T`) is its N row pointers, 4 bytes each, and `memzero` of a table is an error, since it would clear the row pointers: `memzero dest: *mut [2][2]u8 is a table, its elements pointers to rows (reference 2.5): zero each row, for row in grid { memzero(row) }` ([Nesting](#nesting)). A length past a table's bytes is an error, and a runtime length for a table warns, each with a note that the rows lie apart: `n * sizeof(T)` for a `T` that is a fixed array counts the rows' cells, not the table.
 
@@ -12290,6 +12428,9 @@ test "memcpy, memset and memzero" {
   assert words[2] == 3
   memzero(words)
   assert words[3] == 0
+  let p = &(3:i32, 4:i32)
+  memzero(p)                            // a *mut T: its sizeof(T) bytes
+  assert p.0 == 0 && p.1 == 0
 }
 ```
 
@@ -12300,7 +12441,7 @@ data small = [1:u8, 2, 3, 4]
 data buf = mut [0:u8; 16]
 
 func a(d: []mut u8, s: []u8) { memcpy(d, s, 4) }
-func b(p: *mut Point) { memzero(p) }
+func b(p: *Point) { memzero(p) }
 func c(d: [*]mut u8) { memset(d, 0, 4) }
 func e() { memcpy(small, buf, 4) }
 func f() { memcpy(buf, small, 20) }
@@ -12309,7 +12450,7 @@ func f() { memcpy(buf, small, 20) }
 ```errors
 memcpy dest: expected *[N]T, got []mut u8
 memcpy src: expected *[N]T, got []u8
-memzero dest: expected *[N]T, got *mut Point
+memzero dest: cannot write through const pointer *Point
 memset dest: many-pointer has no bounds — use a sized pointer for safe memory operations
 memcpy dest: cannot write through const pointer *[4]u8 — use *mut for mutable access
 memcpy length 20 exceeds buffer size 16 bytes
@@ -12561,7 +12702,31 @@ test "the tests share one instance of the module" {
 
 <!-- spec:end -->
 
-A group holds declarations and tests. Statements written in a group, beside its tests, are checked but never run, and neither is a test without a name, `test { ... }`: both parse, and the compiler should run them or refuse them (a known bug). Give every test a name, and put statements only in a test that holds no tests. Since a group's statements never run, its variables never get a value: the tests nested in a group cannot use them, and a function declared at its top cannot either. The tests nested in it see the group's `def`s, `data`, functions and imports, not its variables:
+A group holds declarations and tests, and runs only its tests. A statement written in a group, beside its tests, is an error, said at the group's first one (`a test that holds tests runs only them: move this statement into a test of its own`), and so is a test without a name, `test { ... }` (`a test needs a name: test "what it checks" { ... }`), which nothing would report. Put statements only in a test that holds no tests:
+
+<!-- spec:begin compile -->
+
+```ents
+test {
+  assert 1 + 1 == 2
+}
+
+test "group" {
+  assert true
+  test "inner" {
+    assert true
+  }
+}
+```
+
+```errors
+a test needs a name
+a test that holds tests runs only them: move this statement into a test of its own
+```
+
+<!-- spec:end -->
+
+Since a group's statements are refused, its variables never get a value: the tests nested in a group cannot use them, and a function declared at its top cannot either. The tests nested in it see the group's `def`s, `data`, functions and imports, not its variables:
 
 <!-- spec:begin compile -->
 
@@ -12577,6 +12742,7 @@ test "rectangles" {
 ```
 
 ```errors
+a test that holds tests runs only them
 'base' is a variable of the group "rectangles", whose statements are never run (12.3): a function declared at its top cannot use it
 'base' is a variable of the group "rectangles", whose statements are never run (12.3): a test nested in it cannot use it
 ```
@@ -12745,7 +12911,7 @@ Tests run without the program's host. `encantis test` gives each import of the m
 - Any other imported function throws when it is called, which fails the test that called it. The functions that do not reach it are tested as usual.
 - An imported global is the zero of its type: 0 for a number, none for an optional host reference. One of a plain host type, which is never null, is a stand-in object ([2.13](#213-host-references)).
 
-In the test build each test that is run, one with a name that holds no tests, is a function exported as `test:` followed by its name: the names of its groups and its own joined by `__`, with each character that is not an ASCII letter, an ASCII digit or `_` replaced by `_`. A character is a code point, so `é`, `😀` and the Arabic digit `٣` are one `_` each. The test `rectangles > one row` of [12.5](#125-running-tests) is exported as `test:rectangles__one_row`. A test without a name adds nothing to the names of the tests it holds; a test whose name is empty, `test "" { ... }`, is an error (`a test's name is empty: give it one`), so that no test is left out of the build with nothing said. A group is not exported, so a group and a test beside it can share a name. Two tests exported under one name are an error at the second, whether their names are the same or become the same this way (`tests "a b" and "a_b" are both exported as 'test:a_b' in the test build: give each test a name of its own`). As any error in a test, these are reported where the tests are checked, by `encantis check` and `encantis test`, and not by `encantis compile`. The exports of the tests come in the order the tests run, so a host can run the tests itself: it calls each export whose name begins with `test:`, in turn.
+In the test build each test that is run, one with a name that holds no tests, is a function exported as `test:` followed by its name: the names of its groups and its own joined by `__`, with each character that is not an ASCII letter, an ASCII digit or `_` replaced by `_`. A character is a code point, so `é`, `😀` and the Arabic digit `٣` are one `_` each. The test `rectangles > one row` of [12.5](#125-running-tests) is exported as `test:rectangles__one_row`. A test needs a name (above); a test whose name is empty, `test "" { ... }`, is an error (`a test's name is empty: give it one`), so that no test is left out of the build with nothing said. A group is not exported, so a group and a test beside it can share a name. Two tests exported under one name are an error at the second, whether their names are the same or become the same this way (`tests "a b" and "a_b" are both exported as 'test:a_b' in the test build: give each test a name of its own`). As any error in a test, these are reported where the tests are checked, by `encantis check` and `encantis test`, and not by `encantis compile`. The exports of the tests come in the order the tests run, so a host can run the tests itself: it calls each export whose name begins with `test:`, in turn.
 
 No export of the module begins with `test:` ([7.2](#72-exports)). In the WAT, each test's function, and each function the test declares and each function and global it imports from the host, has a name of the test's own, which no declaration of the module or of another test can have. A function or a global a test imports from another source module is that module's, in the program once whatever names the tests give it. So the module names its functions and exports as it likes, and each test what it declares and imports: a function `test_xor` and an export `"test_and"` stand beside the tests `"xor"` and `"and"`, and two tests each import the host's `f` and `level` beside the module's function `f`:
 

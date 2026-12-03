@@ -1006,6 +1006,7 @@ func f() -> i32 => max(Five, 5, 5)
 ```
 
 ```errors
+int(5) is how messages name an untyped constant, not a type
 type argument T of 'max' must be a concrete type
 ```
 
@@ -2125,7 +2126,7 @@ func f(v: *Vec(int(5))) -> u32 => 0
 ```
 
 ```errors
-type argument T of 'Vec' must be a concrete type
+int(5) is how messages name an untyped constant, not a type
 ```
 
 In the declaration of a generic function these are found where it is declared, once, whatever its calls are.

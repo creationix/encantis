@@ -2980,7 +2980,7 @@ func tag(comptime T: type, t: Tagged(T)) -> u32 => t.id + sizeof(T)
     ['with too few arguments', `${PAIR}func f(v: *Pair(u32)) -> u32 => 0`, ['Pair expects 2 type arguments, got 1']],
     ['a type that is not generic, applied', 'type Point = (x: i32, y: i32)\nfunc f(v: *Point(u32)) -> u32 => 0', ["'Point' is not a generic type"]],
     ['a name that is no type, applied', `${VEC}func f(v: *Vex(u32)) -> u32 => 0`, ["unknown generic type 'Vex' — did you mean 'Vec'?"]],
-    ['an argument that is not a concrete type', `${VEC}func f(v: *Vec(int(5))) -> u32 => 0`, ["type argument T of 'Vec' must be a concrete type"]],
+    ['an argument that is not a concrete type', `${VEC}func f(v: *Vec(int(5))) -> u32 => 0`, ['int(5) is how messages name an untyped constant, not a type: write a number type, such as i32']],
     [
       'a generic type that refers to itself with an argument that grows',
       'func List(comptime T: type) -> type => (head: T, next: ?*List(*T))\nfunc f(a: *List(u32), b: *List(u8)) -> u32 => 0',

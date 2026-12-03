@@ -7,20 +7,16 @@ data words = mut [0:u32; 8]
 data src = [1:u8, 2, 3, 4, 5, 6, 7, 8]
 data wsrc = [9:u32, 8, 7]
 
-func sum8(s: []u8) -> u32 {
-  let t: u32 = 0
+func sum8(s: []u8) -> (t: u32) {
   for c in s {
     t += c
   }
-  return t
 }
 
-func sum32(s: []u32) -> u32 {
-  let t: u32 = 0
+func sum32(s: []u32) -> (t: u32) {
   for x in s {
     t += x
   }
-  return t
 }
 
 test "fill bytes" {

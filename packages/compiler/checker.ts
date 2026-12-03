@@ -747,6 +747,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
   for (const [expr, type] of ctx.exprTypes) {
     ctx.exprTypes.set(expr, concrete(type))
   }
+  ctx.refuseIdleMut()
   // Symbols derive their types from the concretized types map
   for (const [name, sym] of ctx.moduleScope.symbols) {
     if (sym.kind === 'generic' || sym.kind === 'typefunc') continue
@@ -1517,6 +1518,46 @@ class CheckContext {
     for (const { at, name } of this.namedNothing) {
       const sym = this.moduleScope.symbols.get(name)
       if (sym && this.declaredInTest.has(sym) && !this.seenAs(sym)) this.unseen.add(at)
+    }
+  }
+  // The value of each `data`, which is laid out whatever it is (mut 5 too)
+  readonly dataValues = new Set<AST.Expr>()
+  private readonly mutRefused = new Set<AST.Expr>()
+  // `mut` before a literal that nothing lays out: a number anywhere but as
+  // a data's value (an integer where a pointer is wanted is an address), or
+  // a tuple or array held in registers. Reference 1.5 (#190).
+  refuseIdleMut(): void {
+    // What & lays out, as a data's value is (&mut (0, cells)), and what a
+    // literal laid out holds: all of it is in memory.
+    const laidOut = new Set<AST.Expr>()
+    const lay = (expr: AST.Expr): void => {
+      const e = addressedLiteral(expr)
+      if (laidOut.has(e)) return
+      laidOut.add(e)
+      if (e.kind === 'ArrayExpr') e.elements.forEach(lay)
+      else if (e.kind === 'RepeatExpr') lay(e.value)
+      else if (e.kind === 'TupleExpr') for (const a of e.elements) if (a.value) lay(a.value)
+    }
+    for (const expr of this.dataValues) lay(expr)
+    for (const [expr, type] of this.exprTypes) {
+      if (expr.kind === 'UnaryExpr' && expr.op === '&') lay(expr.operand)
+      const u = unwrap(type)
+      // A number for a pointer is an address, nothing laid out (bump(mut 5))
+      const number = expr.kind === 'LiteralExpr' && expr.value.kind !== 'string'
+      if ((u.kind === 'pointer' || u.kind === 'slice') && !number) lay(expr)
+    }
+    for (const [expr, type] of this.exprTypes) {
+      if (this.mutRefused.has(expr) || !writtenMut(expr) || laidOut.has(expr)) continue
+      const u = unwrap(type)
+      const held = u.kind === 'tuple' || u.kind === 'array' || u.kind === 'comptime_list' || u.kind === 'comptime_array'
+      if (expr.kind === 'LiteralExpr' && expr.value.kind !== 'string') {
+        const shown = expr.value.kind === 'bool' ? String(expr.value.value) : expr.value.kind === 'int' ? expr.value.value.toString() : String(expr.value.value)
+        this.mutRefused.add(expr)
+        this.error(expr.span.start, `\`mut\` before a number lays nothing out: write \`&${shown}\` for a writable cell of it, or drop the \`mut\``)
+      } else if ((expr.kind === 'TupleExpr' || expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr') && held) {
+        this.mutRefused.add(expr)
+        this.error(expr.span.start, `\`mut\` before a literal held in registers changes nothing: drop the \`mut\`, or write \`&\` before the literal for a writable cell of it`)
+      }
     }
   }
   // What each function declaration is (TypeCheckResult)
@@ -2982,6 +3023,7 @@ class CheckContext {
   collectData(decl: AST.DataDecl): void {
     if (this.currentScope === this.moduleScope && this.takenByGeneric(decl.ident, decl.span.start)) return
     if (this.currentScope === this.moduleScope && this.takenByAnother(decl.ident, decl.span.start, 'value')) return
+    this.dataValues.add(addressedLiteral(decl.value))
     // With a declared type the value is checked against it below: an array
     // literal's elements are not settled on a type of their own here.
     const inferredType = decl.type ? this.inferExprInner(decl.value, true) : this.inferExpr(decl.value)
@@ -4119,6 +4161,8 @@ class CheckContext {
     // (testIds, emitTestDecl)
     const id = this.testIdOf.get(decl) ?? '__test'
     const isGroup = decl.children.some((item) => item.kind === 'TestDecl')
+    // A test without a name is never run (#220)
+    if (decl.name === null) this.error(decl.span.start, `a test needs a name: test "what it checks" { ... }`)
     // Messages, hover and an instance's label name what it declares under
     // the test as the test runner names it, its groups' names and its own,
     // written as a string is: test "t".helper, test "g > t".helper, and
@@ -4157,6 +4201,7 @@ class CheckContext {
     // each under the test (reference 12.6), and two would be one name. One
     // the module's names refused already (takenByAnother) takes none.
     const named = new Set<string>()
+    let stray = false
     // What took each of those names first, where it is an import: what a
     // refused second import of the name is told (below)
     const firstImported = new Map<string, Symbol>()
@@ -4297,6 +4342,11 @@ class CheckContext {
           this.collectDef(item)
           break
         default:
+          // A group runs only its tests (#220): said at its first statement
+          if (isGroup && !stray) {
+            stray = true
+            this.error(item.span.start, `a test that holds tests runs only them: move this statement into a test of its own`)
+          }
           this.checkStmt(item)
           break
       }
@@ -4327,7 +4377,7 @@ class CheckContext {
   }
 
   // A many-pointer is refused where it's written through; memcpy may read from one.
-  private checkMemOpPtr(expr: AST.Expr, context: string, allowManyPointer = false, written = false): ResolvedType {
+  private checkMemOpPtr(expr: AST.Expr, context: string, allowManyPointer = false, written = false, oneValue = false): ResolvedType {
     const type = this.inferExpr(expr)
     // A refused value has its error, and so has a pointer to a type that
     // did not resolve, which may or may not be an array. A pointer to an
@@ -4352,7 +4402,12 @@ class CheckContext {
       if (value.kind === 'LiteralExpr' || value.kind === 'IfExpr' || value.kind === 'MatchExpr') this.checkExpr(value, type)
       return type
     }
-    this.error(expr.span.start, `${context}: expected *[N]T, got ${typeToString(type)}`)
+    // memzero of a *mut T: the sizeof(T) bytes of the one value
+    if (oneValue && u.kind === 'pointer' && !u.optional && unwrap(u.pointee).kind !== 'array' && byteSize(u.pointee) !== null) {
+      if (!u.mutable) this.error(expr.span.start, `${context}: cannot write through const pointer ${typeToString(type)} — use *mut for mutable access`)
+      return type
+    }
+    this.error(expr.span.start, `${context}: expected *[N]T${oneValue ? ' or *mut T' : ''}, got ${typeToString(type)}`)
     return type
   }
 
@@ -4387,6 +4442,10 @@ class CheckContext {
 
     // Length must be a comptime constant to verify bounds
     const len = this.constantInType(lenExpr)
+    // A ranged length whose largest value fits is verified as well (#237)
+    const lenType = this.exprTypes.get(lenExpr)
+    const ranged = lenType ? unwrap(lenType) : null
+    if ((!len || len.kind !== 'int') && ranged?.kind === 'primitive' && ranged.max !== undefined && ranged.max - 1 <= bufferSize) return
     if (!len || len.kind !== 'int') {
       this.warn(lenExpr.span.start, `${op} length is not a compile-time constant — cannot verify bounds (buffer is ${bufferSize} bytes)`, notes)
       return
@@ -4512,6 +4571,7 @@ class CheckContext {
       if (!byName && tail?.kind === 'ExpressionStmt' && tailType && tailType.kind !== 'void' && !(tailType.kind === 'tuple' && tailType.fields.length === 0)) {
         this.coerce(tail.expr, tailType, this.resultsFilledBy(tailType))
       }
+      if (tail?.kind === 'ExpressionStmt') this.halfValued(tail.expr)
       // A block body with unnamed results has to return on every path: there
       // are no named locals to return when it falls off the end.
       const resultType = this.currentReturnType
@@ -4527,7 +4587,8 @@ class CheckContext {
       // several named ones are filled in order, whatever the value's own
       // fields are called. checkExpr knows the value by this copy of them.
       const results = this.returnValueType()
-      const named = results.kind === 'tuple' && results.fields.some(f => f.name)
+      // Several results, named or not, are filled by position (#205)
+      const named = results.kind === 'tuple' && (results.fields.some(f => f.name) || results.fields.length > 1)
       const prevResults = this.resultsInOrder
       this.resultsInOrder = named ? tuple(results.fields) : null
       this.checkExpr(decl.body.expr, this.resultsInOrder ?? results)
@@ -4542,6 +4603,28 @@ class CheckContext {
     const name = inst ? inst.of.ident : decl.ident
     this.checkSize(`function '${name ?? 'anonymous'}'`, decl.span, decl.body.kind === 'Block' ? decl.body.stmts : decl.body.expr)
     this.variables = prevVariables
+  }
+
+  // A body with named results that ends in an if or a match of which one
+  // branch ends in a value and another neither in a value nor in an exit
+  // would drop the value silently: refused at that branch (#211).
+  private halfValued(expr: AST.Expr): void {
+    const branches: (AST.FuncBody | AST.Expr)[] = expr.kind === 'IfExpr' && expr.else_
+      ? [expr.thenBranch, ...expr.elifs.map((e) => e.thenBranch), expr.else_]
+      : expr.kind === 'MatchExpr' && !expr.comptimeIf ? expr.arms.map((a) => a.body) : []
+    if (branches.length === 0) return
+    const valued = (type: ResolvedType | undefined) => !!type && type.kind !== 'void' && !(type.kind === 'tuple' && type.fields.length === 0)
+    const kinds = branches.map((b): 'value' | 'exit' | 'none' => {
+      if (b.kind === 'ArrowBody') return valued(this.exprTypes.get(b.expr)) ? 'value' : 'none'
+      if (b.kind !== 'Block') return valued(this.exprTypes.get(b)) ? 'value' : 'none'
+      if (blockTerminates(b.stmts, this.exhaustive)) return 'exit'
+      const last = b.stmts.at(-1)
+      return last?.kind === 'ExpressionStmt' && valued(this.exprTypes.get(last.expr)) ? 'value' : 'none'
+    })
+    if (!kinds.includes('value')) return
+    branches.forEach((b, i) => {
+      if (kinds[i] === 'none') this.error(b.span.start, `this branch ends in no value, while another gives the results one, which would be dropped: end it in a value too, or make the last statement no value`)
+    })
   }
 
   // The type a returned value is checked against: for a single named result
@@ -4668,7 +4751,16 @@ class CheckContext {
         if (stmt.value) {
           const checkType = this.currentReturnType ? this.returnValueType() : undefined
           if (checkType && checkType.kind !== 'void') {
-            this.checkExpr(stmt.value, checkType)
+            // `return value` fills several results by position, as a
+            // trailing value does (#210)
+            const ordered = checkType.kind === 'tuple' && checkType.fields.length > 1 ? tuple(checkType.fields) : null
+            const prevResults = this.resultsInOrder
+            this.resultsInOrder = ordered
+            try {
+              this.checkExpr(stmt.value, ordered ?? checkType)
+            } finally {
+              this.resultsInOrder = prevResults
+            }
           } else {
             this.inferExpr(stmt.value)
           }
@@ -4866,6 +4958,11 @@ class CheckContext {
     }
     const reported = this.errorsReported
     this.checkExpr(stmt.value, targetType)
+    // An integer division by the constant 0 always traps (#226)
+    if ((op === '/' || op === '%') && !isFloat(target) && this.errorsReported === reported) {
+      const divisor = this.evalComptimeExpr(stmt.value)
+      if (divisor?.kind === 'int' && divisor.value === 0n) this.error(stmt.value.span.start, `integer '${stmt.op}' by zero: it always traps`)
+    }
     if (this.errorsReported === reported) this.checkResultInRange(stmt, op, targetType)
   }
 
@@ -5631,10 +5728,13 @@ class CheckContext {
         return tuple(fields)
       }
 
+      // How messages name an untyped constant, never a type to write (#191)
       case 'ComptimeIntType':
+        this.error(type.span.start, `int(${type.value}) is how messages name an untyped constant, not a type: write a number type, such as i32`)
         return comptimeInt(type.value)
 
       case 'ComptimeFloatType':
+        this.error(type.span.start, `float(${type.value}) is how messages name an untyped constant, not a type: write a number type, such as f64`)
         return comptimeFloat(type.value)
 
       case 'TypeRef': {
@@ -7986,7 +8086,8 @@ class CheckContext {
           this.error(expr.span.start, `memzero expects 1 argument (dest), got ${args.length}`)
           return VOID
         }
-        const dest = unwrap(this.checkMemOpPtr(args[0].value, 'memzero dest', false, true))
+        // A pointer to one value zeroes its sizeof(T) bytes (#219).
+        const dest = unwrap(this.checkMemOpPtr(args[0].value, 'memzero dest', false, true, true))
         // memzero has no length operand: the destination's type gives it.
         const zeroed = pointeeArray(dest)
         if (zeroed && zeroed.sizes !== null && byteSize(zeroed) === null) {
@@ -8238,6 +8339,11 @@ class CheckContext {
 
     const left = unwrap(leftType)
     const right = unwrap(rightType)
+    // An integer division by the constant 0 always traps (#226)
+    // (of an integer type: two constants divide as floats where a float is wanted)
+    if ((op === '/' || op === '%') && right.kind === 'comptime_int' && right.value === 0n && isInteger(left)) {
+      this.error(expr.right.span.start, `integer '${op}' by zero: it always traps`)
+    }
     const comparison = COMPARISON_OPS.has(op)
     // The type the expression keeps when its operands are rejected: the wider
     // operand's, which is the likeliest to let checking go on without a
@@ -10304,6 +10410,16 @@ class CheckContext {
     const subject = unwrap(stripMax(subjectType))
     const covered = new Set<number>()
     let catchAll = false
+    // The literal values the arms match so far (#212, #213), and whether a
+    // pattern was refused: what the arms cover is then not known.
+    const values = new Set<string>()
+    let anyRefused = false
+    const ranged = unwrap(subjectType)
+    const max = ranged.kind === 'primitive' ? ranged.max : undefined
+    const inSource = expr.span.start < INSTANCE_STRIDE
+    const unreached = (arm: AST.MatchArm, why: string, said: boolean) => {
+      if (inSource && !said) this.warn(arm.span.start, `this pattern never matches: ${why}`)
+    }
     // An unknown variant or a name as the whole pattern leaves what the
     // arms cover unknown: no coverage error is added to it.
     let unknownCover = false
@@ -10331,6 +10447,7 @@ class CheckContext {
       }
       let refused = false
       for (const pattern of arm.patterns) {
+        if (catchAll) unreached(arm, 'an earlier _ matches every value', said)
         if (pattern.kind === 'wildcard') {
           catchAll = true
           continue
@@ -10355,6 +10472,7 @@ class CheckContext {
         if (pattern.kind === 'variant' || pattern.kind === 'constructor') {
           const found = this.variantPattern(pattern, subjectType, expr.subject, 'match', error)
           if (found.unknown) unknownCover = true
+          if (found.index !== null && covered.has(found.index) && pattern.kind === 'variant' && !catchAll) unreached(arm, `an earlier pattern matches ${pattern.type} already`, said)
           if (found.index !== null) covered.add(found.index)
           if (found.bindings === null) refused = true
           else {
@@ -10373,7 +10491,19 @@ class CheckContext {
           const shown = type ? typeToString(type) : 'a string'
           const hint = value.kind === 'string' && isInteger(subject) ? ` — ${notACharacter(value.bytes)}` : ''
           error(`cannot match ${typeToString(subjectType)} against ${shown}${hint}${nullQuestion(subjectType)}`)
+          anyRefused = true
+          continue
         }
+        // A value outside a ranged subject's range would never match: an
+        // error in the source, a dead arm in an instance (#214)
+        if (max !== undefined && value.kind === 'int' && (value.value < 0n || value.value >= BigInt(max)) && inSource) {
+          error(`cannot match ${typeToString(subjectType)} against ${typeToString(type)}: a ${typeToString(subjectType)} is below ${max}, so this arm would never run`)
+          anyRefused = true
+          continue
+        }
+        const key = value.kind === 'int' ? `i${value.value}` : value.kind === 'bool' ? `b${value.value}` : value.kind === 'float' ? `f${value.value}` : ''
+        if (values.has(key) && !catchAll) unreached(arm, `an earlier pattern matches ${key.slice(1)} already`, said)
+        values.add(key)
       }
       // An arm of several patterns matches where any of them does, and
       // binds nothing: which pattern matched is not known in its body.
@@ -10385,6 +10515,7 @@ class CheckContext {
       // A refused pattern still declares the names it would bind, as refused
       // values: their uses say nothing more.
       if (refused) {
+        anyRefused = true
         return onceEach(arm.patterns.flatMap((p) => patternBindings(p, arm.span.start)).map((b) => ({ ...b, type: RECOVERY })), twice)
       }
       return onceEach(bindings, twice)
@@ -10395,6 +10526,15 @@ class CheckContext {
       if (catchAll || missing.length === 0) this.exhaustive.add(expr)
       else if (!unknownCover && !this.declared.has(expr)) {
         this.error(expr.span.start, `match on ${typeToString(subjectType)} does not handle ${spoken(missing)}: add an arm for each, or a _ arm`)
+      }
+      this.declare(expr)
+    } else if (!catchAll && !unknownCover && !anyRefused && !expr.comptimeIf && subject.kind === 'primitive') {
+      // Any other match covers every value too (#212): a _ arm, both bools,
+      // or each value of a small ranged subject
+      const all = isBool(subject) ? values.has('btrue') && values.has('bfalse')
+        : max !== undefined && max <= 4096 && Array.from({ length: max }, (_, k) => values.has(`i${k}`)).every(Boolean)
+      if (!all && !this.declared.has(expr)) {
+        this.error(expr.span.start, `match on ${typeToString(subjectType)} does not handle every value: add a _ arm${isBool(subject) ? ', or an arm for true and one for false' : ''}`)
       }
       this.declare(expr)
     }
@@ -14624,6 +14764,11 @@ function castProblem(from: ResolvedType, to: ResolvedType): string | null {
   const wide = (x: ResolvedType) => x.kind === 'primitive' && (byteSize(x) ?? 0) >= 16
   const float = (x: ResolvedType) => isFloat(x) || x.kind === 'comptime_float'
   if ((wide(f) && float(t)) || (float(f) && wide(t))) return `${cannot}: not supported yet`
+  // An address is no float (#200), and an optional pointer may be none (#199)
+  if ((f.kind === 'pointer' && float(t)) || (float(f) && t.kind === 'pointer')) return `${cannot}: an address is no float — cast through u32, (x as u32) as ${typeToString(to)}`
+  if (f.kind === 'pointer' && f.optional && t.kind === 'pointer' && !t.optional) {
+    return `${cannot}: it may be none — resolve it with 'if let' or '??' first, or cast its address, (p as u32) as ${typeToString(to)}`
+  }
   // A bool is 0 or 1. Cutting a number down to its low bits doesn't make one
   // (256 isn't false), and which test is meant is for the program to say.
   if (isBool(t) && !isBool(f)) return `${cannot}: compare it instead (x != 0)`

@@ -827,10 +827,11 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     return fits ? lossless(false) : INCOMPATIBLE
   }
 
-  // Comptime int can coerce to pointer types (raw address). A slice is two
-  // values, a pointer and a length: an address alone isn't one.
+  // Comptime int can coerce to pointer types (raw address), from 0 to
+  // 0xFFFFFFFF (#197). A slice is two values, a pointer and a length: an
+  // address alone isn't one.
   if (s.kind === 'comptime_int' && t.kind === 'pointer') {
-    return lossless(false)
+    return s.value >= 0n && s.value <= 0xFFFFFFFFn ? lossless(false) : INCOMPATIBLE
   }
 
   // Comptime float can coerce to f32 or f64

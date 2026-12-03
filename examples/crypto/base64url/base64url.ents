@@ -1,4 +1,9 @@
 // base64url encoding and decoding (RFC 4648 §5), without padding
+//
+// A module for a host: it exports its memory, where the host puts the input
+// and the output and passes them as slices.
+
+export memory
 
 // What encode and decode return when the output is too short, and decode
 // when its input is no base64url
