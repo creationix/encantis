@@ -1,0 +1,123 @@
+# Functions
+
+<!-- spec:begin compile -->
+
+## Parameters and results
+
+A function names its parameters with their types, and gives its result type after `->`. A body is a block, or `=>` and one expression.
+
+```ents
+func area(w: f32, h: f32) -> f32 {
+  return w * h
+}
+
+func perimeter(w: f32, h: f32) -> f32 => 2 * (w + h)
+
+func fact(n: u64) -> u64 => if n <= 1 { 1 } else { n * fact(n - 1) }
+
+test "functions" {
+  assert area(3, 4) == 12
+  assert perimeter(3, 4) == 14
+  assert fact(10) == 3628800
+}
+```
+
+Each becomes one WebAssembly function with the same parameters and result, and a call is a direct `call`.
+
+## Several results
+
+WebAssembly functions can return several values, and so can Encantis functions. The results are a tuple, and `let` takes them apart by position.
+
+```ents
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
+
+func minmax(xs: []i32) -> (lo: i32, hi: i32) {
+  lo = xs[0] ?? 0
+  hi = lo
+  for x in xs {
+    lo = min(lo, x)
+    hi = max(hi, x)
+  }
+}
+
+test "several results" {
+  let q, r = divmod(17, 5)
+  assert q == 3 && r == 2
+  let lo, hi = minmax([4, -2, 9])
+  assert lo == -2 && hi == 9
+}
+```
+
+No memory is involved. `divmod` returns two `i32`s on the WebAssembly stack, and the caller pops them into two locals.
+
+## Named results
+
+When the results have names, they're variables of the function. Each starts at zero, and whatever they hold when the function ends is returned. `minmax` above works that way: it sets `lo` and `hi`, and has no `return`. A `return` with no value returns them as they are, and a `return` with a value returns that instead.
+
+```ents
+// The index of the first zero byte, or the length when there is none.
+func strlen(s: []u8) -> (n: u32) {
+  for b in s {
+    return when b == 0
+    n += 1
+  }
+}
+
+test "named results" {
+  assert strlen("abc") == 3
+  assert strlen([104, 105, 0, 33]) == 2
+}
+```
+
+## Exports
+
+A function is private to its module unless it's exported. `export func` makes it callable from the host under its own name, and `export "name" func` gives it another name. A function the host never calls doesn't need to be exported, and `-O` or `--release` removes one that nothing calls.
+
+```ents
+export func add(a: i32, b: i32) -> i32 => a + b
+
+export "_start" func main() {
+  add(1, 2)
+}
+```
+
+## Functions that share a name
+
+Two functions can have the same name when their parameter types differ. A call picks the one whose parameters its arguments fit.
+
+```ents
+func describe(x: u32) -> u8 => 'u'
+func describe(x: f64) -> u8 => 'f'
+
+test "the arguments pick the function" {
+  assert describe(3:u32) == 'u'
+  assert describe(2.5) == 'f'
+}
+```
+
+In the module they're two functions with two names, the second named after its parameter types. Each call is a direct call of one of them, chosen when the program is compiled.
+
+## Nested functions
+
+A function declared inside another can read and change the variables of the function around it.
+
+```ents
+func count_over(xs: []u32, limit: u32) -> u32 {
+  let n: u32 = 0
+  func note(x: u32) {
+    if x > limit { n += 1 }
+  }
+  for x in xs { note(x) }
+  return n
+}
+
+test "a nested function" {
+  assert count_over([3, 9, 12, 1], 5) == 2
+}
+```
+
+A nested function can only be called, or given to a function's compile-time parameter (see [comptime](comptime.md)). It can't be stored or returned, so it never outlives the call it's in. That's why it costs nothing: it compiles to a plain WebAssembly function, with no closure object, table or indirect call. The variables it uses are passed to it as parameters, and the ones it changes come back as results: `note(x)` above is `(call $count_over.note (local.get $x) (local.get $limit) (local.get $n)) (local.set $n)`.
+
+Next: [memory, pointers and slices](memory.md).
+
+<!-- spec:end -->

@@ -1,0 +1,112 @@
+# A first program
+
+<!-- spec:begin compile -->
+
+## Install
+
+Download the `encantis` command for your system from the [latest release](https://github.com/creationix/encantis/releases/latest), unpack it, and put it on your `PATH`. Then:
+
+```sh
+encantis --version
+```
+
+The release also has a VS Code extension (`encantis-vscode-*.vsix`). Install it with **Extensions: Install from VSIX…** to get errors, types and completions as you type.
+
+## Hello, world
+
+Save this as `hello.ents`:
+
+```ents
+import "wasi_snapshot_preview1" "fd_write"
+  func fd_write(fd: i32, iovs: [][]u8, written: *mut u32) -> i32
+
+export memory
+
+export "_start" func main() {
+  fd_write(1, ["Hello, ", "world!\n"], &mut 0)
+}
+```
+
+And run it:
+
+```sh
+$ encantis run hello.ents
+Hello, world!
+```
+
+That's a complete WASI program, and every line of it is visible in the module it compiles to:
+
+- `import` declares a function the host provides: WASI's `fd_write`, which writes a list of byte ranges to a file descriptor.
+- `export memory` lets the host read the module's memory, which is where those bytes are.
+- `export "_start"` names `main` as the function a WASI host runs.
+- `["Hello, ", "world!\n"]` is a list of two strings: a `[][]u8`, a slice of slices of bytes. The compiler lays out the strings and the list of their addresses and lengths in the module's data section, where `fd_write` expects them. `&mut 0` is a cell of memory for the count `fd_write` writes back.
+
+## A function and its test
+
+Most Encantis code isn't a program a host runs, but functions a host calls. Save this as `vowels.ents`:
+
+```ents
+func is_vowel(c: u8) -> bool => match c {
+  'a', 'e', 'i', 'o', 'u' => true
+  _ => false
+}
+
+// The number of vowels in text
+export func vowels(text: []u8) -> (n: u32) {
+  for c in text {
+    if is_vowel(c) { n += 1 }
+  }
+}
+
+test "vowels counts a, e, i, o and u" {
+  assert vowels("encantis") == 3
+  assert vowels("") == 0
+}
+```
+
+```sh
+$ encantis test vowels.ents
+  pass: vowels counts a, e, i, o and u
+
+1 passed, 0 failed
+```
+
+`vowels` takes a slice of bytes, `[]u8`, and counts the ones `is_vowel` accepts. Its result is named `n`. A named result starts at zero and is returned when the function ends, so there's no `return`. `'a'` is the number 97, and `match` compares `c` with each arm in turn.
+
+The `test` block lives next to the code it tests. `encantis test` compiles it with the module and runs it. A normal build leaves it out.
+
+## What it became
+
+`encantis compile` prints the module as WebAssembly text:
+
+```sh
+encantis compile vowels.ents
+```
+
+```wat
+(func $vowels (param $text_ptr i32) (param $text_len i32) (result i32)
+  (local $c i32)
+  (local $__for_ptr_171 i32)
+  (local $__for_left_171 i32)
+  (local $n i32)
+  (local.get $text_ptr) (local.get $text_len)
+  (local.set $__for_left_171)
+  (local.set $__for_ptr_171)
+  (block $break
+    (loop $next
+      (br_if $break (i32.eqz (local.get $__for_left_171)))
+      (local.set $c (i32.load8_u (local.get $__for_ptr_171)))
+      (if (call $is_vowel (local.get $c))
+        (then (local.set $n (i32.add (local.get $n) (i32.const 1)))))
+      (local.set $__for_ptr_171 (i32.add (local.get $__for_ptr_171) (i32.const 1)))
+      (local.set $__for_left_171 (i32.sub (local.get $__for_left_171) (i32.const 1)))
+      (br $next)))
+  (local.get $n))
+(export "vowels" (func $vowels))
+```
+
+The slice became two parameters, its address and its length, and the `for` walks a pointer along the bytes until none are left. `n` is a local, returned at the end. `is_vowel` is a plain call, and the test isn't in the module at all. There's no allocator, runtime or startup code, because the program didn't ask for any. For the binary, use `encantis wasm vowels.ents -o vowels.wasm`, and add `--release` to optimize it for size.
+
+That's the idea of Encantis: you can read the cost of each line from the line itself. The rest of this guide is the language that makes that comfortable.
+
+<!-- spec:end -->

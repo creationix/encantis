@@ -13,7 +13,7 @@ export const GUIDE = [
   ['/learn/functions.md', 'Functions'],
   ['/learn/memory.md', 'Memory, pointers and slices'],
   ['/learn/structs.md', 'Structs, tuples and enums'],
-  ['/learn/generics.md', 'Generics'],
+  ['/learn/comptime.md', 'Comptime'],
   ['/learn/modules.md', 'Modules and the host'],
   ['/learn/testing.md', 'Testing and tools'],
 ]
