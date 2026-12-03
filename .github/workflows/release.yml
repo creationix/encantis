@@ -61,6 +61,8 @@ jobs:
         shell: bash
         run: cargo install wasm-bindgen-cli --locked --version "$(grep -A1 '^name = "wasm-bindgen"' Cargo.lock | tail -1 | cut -d'"' -f2)"
       - run: bun run build:wasm
+      - name: Install wabt (its wasm2c runs the lib tests)
+        run: sudo apt-get update -q && sudo apt-get install -y -q wabt
       - run: bun run ci
       - run: bun scripts/build-release.ts "${{ steps.version.outputs.version }}"
       - uses: actions/upload-artifact@v4
