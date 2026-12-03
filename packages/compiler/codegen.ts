@@ -2094,6 +2094,14 @@ function memberOfStackValue(expr: AST.Expr, ctx: CodegenContext): string | null 
 
 function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
   const member = expr.member
+  // The length of an array literal ([1, 2].len) is the constant the checker
+  // worked out: nothing of the literal is evaluated.
+  const constant = member.kind === 'field' && member.name === 'len' ? ctx.constants.get(expr) : undefined
+  const type = constant && valueType(expr, ctx)
+  if (constant && type) {
+    const wat = constantToWat(constant, type)
+    if (wat) return wat
+  }
 
   if (member.kind === 'field' || member.kind === 'index') {
     // Struct field access: flatten to local.get with field suffix

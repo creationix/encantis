@@ -4522,7 +4522,7 @@ export func f(seed: u32) -> u32 => seed${'.inc()'.repeat(calls)}`
     expect(errorsOf(`${count}(if k { [1, 2, 3] } else { [4, 5] }).count(4)`)).toEqual(errorsOf(`${count}count(if k { [1, 2, 3] } else { [4, 5] }, 4)`))
     // Where nothing takes it, what is wrong with it is all that is said.
     expect(errorsOf(`${DOUBLE}export func f(k: bool) -> u32 => (if k { [1, 2, 3] } else { [4, 5] }).double()`)).toEqual([
-      'branches have different types: [2]i32 and [3]i32 (cast one explicitly)',
+      'branches have different types: [2]i32 and [3]i32: give the value its type, as in let v: T = ..., and each branch is checked against T',
     ])
   })
 
@@ -4677,7 +4677,7 @@ export func f(c: u32, k: bool) -> u32 => g_u32(c, k)`
     // Nothing is required of T here: what is wrong is in the arguments.
     expect(errorsOf(`func eq(a: u32, b: u32) -> bool => a == b
 func g(comptime T: type, x: T) -> bool => eq(x, nope)
-export func f(x: u32) -> bool => g(x)`)).toEqual(["unknown identifier 'nope', in g(T = u32)", 'argument 2: cannot assign i32 to u32, in g(T = u32)'])
+export func f(x: u32) -> bool => g(x)`)).toEqual(["unknown identifier 'nope', in g(T = u32)"])
   })
 
   test('a function value is not called in an instance either', () => {

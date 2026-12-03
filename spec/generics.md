@@ -2836,7 +2836,6 @@ func g(b: Box) -> u32 => b.n()
 ```errors
 cannot call non-function type: u32 ('size' is a field here, and a field wins over the function 'size': write size(...))
 cannot call non-function type: u32
-cannot assign i32 to u32
 ```
 
 A receiver with an error of its own is that error alone, however long the chain.
