@@ -975,7 +975,6 @@ test "named result" {
   assert two() + r == 6
 }
 test "group" {
-  let x: u32 = 4
   func triple(x: u32) -> u32 => x * 3
   test "inner" {
     assert triple(3) == 9
@@ -1103,6 +1102,7 @@ test "rectangles" {
     assert base == 1
   }
 }`)).toEqual([
+      'a test that holds tests runs only them: move this statement into a test of its own',
       '\'base\' is a variable of the group "rectangles", whose statements are never run (12.3): a function declared at its top cannot use it',
       '\'base\' is a variable of the group "rectangles", whose statements are never run (12.3): a test nested in it cannot use it',
     ])
@@ -1172,25 +1172,27 @@ test "nested twice" {
   test('a test\'s nested functions are named under the test, $__test<n>', async () => {
     const source = `func twice(comptime f: (u32) -> u32, x: u32) -> u32 => f(f(x))
 test "g" {
-  let k: u32 = 1
-  if true {
-    func f(x: u32) -> u32 => x + k
-    assert twice(f, 1) == 3
+  test "x" {
+    let k: u32 = 1
+    if true {
+      func f(x: u32) -> u32 => x + k
+      assert twice(f, 1) == 3
+    }
   }
-  test "x" { assert true }
 }
 test "g" {
-  let k: u32 = 2
-  if true {
-    func f(x: u32) -> u32 => x + k
-    assert twice(f, 1) == 5
+  test "y" {
+    let k: u32 = 2
+    if true {
+      func f(x: u32) -> u32 => x + k
+      assert twice(f, 1) == 5
+    }
   }
-  test "y" { assert true }
 }`
     const result = check(source)
     expect(result.errors).toEqual([])
-    expect([...result.nested.values()].map((n) => n.path)).toEqual(['__test1.f', '__test3.f'])
-    expect(result.instances.map((i) => i.name)).toEqual(['twice<__test1.f>', 'twice<__test3.f>'])
+    expect([...result.nested.values()].map((n) => n.path)).toEqual(['__test2.f', '__test4.f'])
+    expect(result.instances.map((i) => i.name)).toEqual(['twice<__test2.f>', 'twice<__test4.f>'])
     expect(await runTestsOfSource(source)).toEqual({ ran: ['g > x', 'g > y'], failed: [] })
   })
 })
@@ -2505,10 +2507,10 @@ test "t" {
   })
 
   // As the test runner names a test: its groups' names before its own, a
-  // name written as a string is, and a test without a name as `test`
+  // name written as a string is
   test('the test is named as the runner names it, with its groups, its name written as a string', () => {
     const src = `func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
-test {
+test "a" {
   let k: u32 = 1
   func step(x: u32) -> u32 => x + k
   assert apply(step, 1) == 2
@@ -2536,7 +2538,7 @@ test "say \\"hi\\"" {
     const result = typecheck(module, { source: src, includeTests: true })
     expect(result.errors).toEqual([])
     expect(result.instances.map((i) => [i.name, i.label])).toEqual([
-      ['apply<__test1.step>', 'apply(f = test.step)'],
+      ['apply<__test1.step>', 'apply(f = test "a".step)'],
       ['apply<__test3.step>', 'apply(f = test "g1 > inner".step)'],
       ['apply<__test5.step>', 'apply(f = test "g2 > inner".step)'],
       ['apply<__test6.step>', 'apply(f = test "say \\"hi\\"".step)'],
@@ -2844,8 +2846,11 @@ func g(comptime T: type, x: T) -> T {
     }
   }
 }`)).toEqual([
+      'a test that holds tests runs only them: move this statement into a test of its own',
       '\'base\' is a variable of the group "out > in \\"x\\"", whose statements are never run (12.3): a test nested in it cannot use it',
       '\'base\' is a variable of the group "out > in \\"x\\"", whose statements are never run (12.3): a function declared at its top cannot use it',
+      'a test needs a name: test "what it checks" { ... }',
+      'a test that holds tests runs only them: move this statement into a test of its own',
       '\'b2\' is a variable of a group without a name in "out", whose statements are never run (12.3): a test nested in it cannot use it',
     ])
   })
@@ -2867,6 +2872,7 @@ test "" {
     expect(result.errors.map((e) => e.message)).toEqual([
       "a test's name is empty: give it one",
       "a test's name is empty: give it one",
+      'a test that holds tests runs only them: move this statement into a test of its own',
       '\'gv\' is a variable of the group "", whose statements are never run (12.3): a test nested in it cannot use it',
     ])
     expect(hover(src, module, result, src.indexOf('plus()'))?.nestedIn).toBe('test ""')
@@ -2911,7 +2917,7 @@ test "g" {
     assert apply(plus, 1) == 3
   }
 }
-test {
+test "t3" {
   let z: u32 = 4
   func plus(x: u32) -> u32 => x + z
   assert apply(plus, 1) == 5
@@ -2926,7 +2932,7 @@ test {
     expect(hoverText(hover(src, module, result, at('z\n', 0))!)).toBe('local z: u32 — captured from test "say \\"hi\\"\\u{1}"')
     expect(hoverText(hover(src, module, result, at('y + x') + 4)!)).toBe('local x: u32 — captured from test "say \\"hi\\"\\u{1}".plain')
     expect(hoverText(hover(src, module, result, at('z\n', 1))!)).toBe('local z: u32 — captured from test "g > inner > b"')
-    expect(hoverText(hover(src, module, result, at('z\n', 2))!)).toBe('local z: u32 — captured from test')
+    expect(hoverText(hover(src, module, result, at('z\n', 2))!)).toBe('local z: u32 — captured from test "t3"')
     expect(hoverText(hover(src, module, result, at('plus(x', 1))!)).toBe('func plus: func(x: u32) -> u32 — nested in test "g > inner > b"; captures z')
   })
 

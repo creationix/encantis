@@ -5074,7 +5074,7 @@ describe('the functions and exports of tests', () => {
 
   test('the functions tests declare are told apart, whatever the names of the tests', async () => {
     // test "a" with b_f, test "a_b" with f; a group and a test of one name;
-    // a test without a name that declares what its group does.
+    // a nested test that declares what its group does.
     expect(await runTests(`
       test "a" {
         func b_f() -> u32 => 1
@@ -5086,7 +5086,7 @@ describe('the functions and exports of tests', () => {
       }
       test "g" {
         func h() -> u32 => 3
-        test {
+        test "inner" {
           func h() -> u32 => 3
         }
         test "x" { assert h() == 3 }
@@ -5095,7 +5095,7 @@ describe('the functions and exports of tests', () => {
         func h() -> u32 => 3
         assert h() == 3
       }
-    `)).toEqual({ ran: ['a', 'a_b', 'g > x', 'g'], failed: [] })
+    `)).toEqual({ ran: ['a', 'a_b', 'g > inner', 'g > x', 'g'], failed: [] })
     // A function without a name is left out, as at module level.
     expect(await runTests(`
       test "a" {
