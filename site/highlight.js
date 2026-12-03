@@ -23,14 +23,14 @@ const WAT = new RegExp([
   String.raw`((?<=\()[a-z][\w.]*)`, // 5 the instruction or form after a parenthesis
 ].join('|'), 'g')
 
-const escape = (text) => text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])
-const span = (cls, text) => `<span class="${cls}">${escape(text)}</span>`
+const escapeHtml = (text) => text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])
+const span = (cls, text) => `<span class="${cls}">${escapeHtml(text)}</span>`
 
 function ents(source) {
   let html = ''
   let at = 0
   for (const m of source.matchAll(ENTS)) {
-    html += escape(source.slice(at, m.index))
+    html += escapeHtml(source.slice(at, m.index))
     at = m.index + m[0].length
     const [word, comment, string, number, called, other] = m
     if (comment) html += span('c', comment)
@@ -41,17 +41,17 @@ function ents(source) {
       if (KEYWORDS.has(name)) html += span('k', name)
       else if (TYPES.test(name) || /^[A-Z]/.test(name)) html += span('t', name)
       else if (called) html += span('f', name)
-      else html += escape(word)
+      else html += escapeHtml(word)
     }
   }
-  return html + escape(source.slice(at))
+  return html + escapeHtml(source.slice(at))
 }
 
 function wat(source) {
   let html = ''
   let at = 0
   for (const m of source.matchAll(WAT)) {
-    html += escape(source.slice(at, m.index))
+    html += escapeHtml(source.slice(at, m.index))
     at = m.index + m[0].length
     const [, comment, string, number, name, op] = m
     if (comment) html += span('c', comment)
@@ -60,7 +60,7 @@ function wat(source) {
     else if (name) html += span('f', name)
     else html += span(/^(?:module|func|param|result|local|export|import|memory|data|global|type|block|loop|if|then|else)$/.test(op) ? 'k' : 't', op)
   }
-  return html + escape(source.slice(at))
+  return html + escapeHtml(source.slice(at))
 }
 
 export function highlight(root = document) {

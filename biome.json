@@ -18,7 +18,8 @@
       "!**/out",
       "!**/node_modules",
       "!**/*.bundle.ts",
-      "!**/*.vsix"
+      "!**/*.vsix",
+      "!**/_layout.html"
     ]
   }
 }
