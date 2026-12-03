@@ -163,6 +163,27 @@ fn hover_shows_types_and_values() {
     });
 }
 
+// A word of a comment or of a string is text: no query reads it as a name
+// (the CLI's file:line:col, and the editor's hover and go-to-definition).
+#[test]
+fn words_that_are_text() {
+    deep(|| {
+        let s = setup("data msg = \"size // n\"\nfunc size(n: i32) -> i32 => n + 1 // size of n\n/* size */ export func f() -> i32 => size(1)");
+        let at = |word: &str, nth: usize| s.source.match_indices(word).nth(nth).unwrap().0 as u64;
+        let kind = |at: u64| hover(&s.source, &s.module, &s.check, at).map(|r| r.kind);
+        // In a comment
+        assert_eq!(s.hover(at("size", 2)), Value::Null);
+        assert_eq!(s.definition(at("size", 3)), None);
+        assert_eq!(s.references(s.at("of n") + 3), None);
+        // In a string, a // in it too
+        assert_eq!(s.hover(at("size", 0)), Value::Null);
+        assert_eq!(kind(at("size", 1)).as_deref(), Some("func"));
+        // Code after them is still read
+        assert_eq!(kind(at("size", 4)).as_deref(), Some("func"));
+        assert_eq!(kind(at("msg", 0)).as_deref(), Some("data"));
+    });
+}
+
 const GENERIC_TYPES_CODE: &str = "func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 func last(comptime T: type, v: *Vec(T)) -> T => v.ptr[v.len - 1]
 func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {

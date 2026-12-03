@@ -16,6 +16,7 @@ use std::rc::Rc;
 use encantis_compiler::ast_json::{module_to_json, node_to_json};
 use encantis_compiler::checker::{typecheck_program, ProgramCheckResult, TypecheckOptions};
 use encantis_compiler::codegen::{checker_modules, program_to_wat, CodegenError};
+use encantis_compiler::comments::in_comment_or_quote;
 use encantis_compiler::formatter::format_encantis;
 use encantis_compiler::instances;
 use encantis_compiler::loader::{load_module, resolve, LoadOptions, LoadResult, LoadedModule};
@@ -24,6 +25,7 @@ use encantis_compiler::parser::{parse, ParseOptions};
 use encantis_compiler::position::{LineMap, Position};
 use encantis_compiler::program::{checked_in_program, Checked};
 use encantis_compiler::queries;
+use encantis_compiler::scan::whole_name;
 use encantis_compiler::utils::js_number;
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
@@ -80,6 +82,7 @@ Commands:
   run <file> [args...]                   Compile and run with WASI
   test <file>                           Run inline tests
   fmt <file...>                        Format source files in place
+  fmt <file> -o <out|->                Write one file formatted to out (- for stdout)
   fmt --check <file...>                Check formatting without changing
   lsp                                  Run the language server on stdin and stdout
 
@@ -260,7 +263,7 @@ pub fn main(args: &[String]) -> i32 {
         "meta" => meta(&options, &source),
         "definition" | "hover" | "references" | "signature" | "rename" => query(command, &options),
         "symbols" => symbols(&options),
-        "fmt" => fmt(args),
+        "fmt" => fmt(args, options.output_file.as_deref()),
         "compile" | "wasm" => compile(command, &options),
         "run" => run(&options, args),
         "test" => test(&options, args),
@@ -531,14 +534,23 @@ fn parse_file_pos(arg: &str) -> Result<Option<FilePos>, i32> {
 
     // Otherwise it's a symbol name — find it on the specified line
     let source = read_or_throw(file)?;
-    let Some(line_text) = usize::try_from(line).ok().and_then(|line| source.split('\n').nth(line)) else { return Ok(None) };
-    let Some(name_idx) = line_text.find(third) else {
+    let lines: Vec<&str> = source.split('\n').collect();
+    let Some(index) = usize::try_from(line).ok().filter(|line| *line < lines.len()) else { return Ok(None) };
+    // The first place on the line where the name is a whole word of code: not
+    // part of a longer name (the n of func), and not in a comment or a string.
+    // Places count UTF-16 code units, as a column does.
+    let units: Vec<u16> = source.encode_utf16().collect();
+    let line_text: Vec<u16> = lines[index].encode_utf16().collect();
+    let line_start: usize = lines[..index].iter().map(|l| l.encode_utf16().count() + 1).sum();
+    let name: Vec<u16> = third.encode_utf16().collect();
+    let name_idx = (0..line_text.len())
+        .filter(|at| line_text[*at..].starts_with(&name))
+        .find(|at| whole_name(&line_text, *at, name.len()) && !in_comment_or_quote(&units, line_start + at));
+    let Some(name_idx) = name_idx else {
         err(&format!("'{third}' not found on line {} of {file}", line + 1));
         return Err(1);
     };
-    // A column counts UTF-16 code units
-    let col = line_text[..name_idx].encode_utf16().count() as i64;
-    Ok(Some(FilePos { file: file.to_string(), line, col }))
+    Ok(Some(FilePos { file: file.to_string(), line, col: name_idx as i64 }))
 }
 
 /// A `{ file, line, col }` of a place, 1-indexed
@@ -798,12 +810,37 @@ fn files_under(dir: &str) -> Vec<String> {
     found
 }
 
-fn fmt(args: &[String]) -> i32 {
+fn fmt(args: &[String], output_file: Option<&str>) -> i32 {
     let check_only = args.iter().any(|a| a == "--check");
-    let files: Vec<&String> = args.iter().skip(1).filter(|a| *a != "--check").collect();
+    let files: Vec<&String> = args.iter().enumerate().skip(1).filter(|(k, a)| *a != "--check" && *a != "-o" && args[k - 1] != "-o").map(|(_, a)| a).collect();
     if files.is_empty() {
         err("Error: fmt requires at least one file");
         return 2;
+    }
+    // With -o, one file is formatted into the output (- for stdout) and is
+    // itself left as it is
+    if let (Some(output_file), false) = (output_file, check_only) {
+        if files.len() != 1 {
+            err("Error: fmt -o formats one file");
+            return 2;
+        }
+        if !is_file(files[0]) {
+            err(&format!("Error: File not found: {}", files[0]));
+            return 2;
+        }
+        let formatted = match read_or_throw(files[0]) {
+            Ok(source) => format_encantis(&source),
+            Err(code) => return code,
+        };
+        if output_file == "-" {
+            let mut stdout = std::io::stdout().lock();
+            let _ = stdout.write_all(formatted.as_bytes());
+            let _ = stdout.flush();
+        } else if let Err(e) = fs::write(output_file, &formatted) {
+            err(&format!("{}, open '{output_file}'", errno_text(&e)));
+            return 1;
+        }
+        return 0;
     }
 
     let mut dirty = 0;

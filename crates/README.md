@@ -83,6 +83,7 @@ Ported, and the same as TypeScript on everything the tests above cover: the pars
 Not there yet:
 
 - **The command's editor commands.** `meta`, `definition`, `hover`, `references`, `signature`, `rename`, `symbols`, `fmt` and `lsp` are in the libraries but not all wired into `encantis` yet: one that is not says `not ported to Rust yet` and exits 2.
+- **`encantis lib`**, a program as a C library through wabt's `wasm2c` with its FFI layer (`packages/cli/src/lib.ts`, `lib.test.ts`, the `lib-native` CI job): the port's command says `Unknown command: lib`. It is a tool around the compiled module, not the language.
 - **The extension on Windows is not verified.** The paths of a Windows disk reach the Rust loader and server as the paths of their URIs (`/c:/dir/a.ents`), which was not run there; see the next entry.
 - **Windows paths.** The loader and the language server read POSIX paths only (no drive, backslash or UNC host), so on Windows the command does not load a file by its path. The tests that name a file by its path from the repository's root (the spec, golden hashes, size budgets, examples) do not depend on it.
 - **Releases.** `release.yml` and `pages.yml` build and ship the TypeScript command.
