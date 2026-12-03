@@ -135,7 +135,7 @@ A source file is UTF-8 text: comments, whitespace and the tokens between them, w
 
 ### 1.1 Comments and Whitespace
 
-Whitespace is the space, the tab, the line feed and the carriage return, so a line may end in `\n` or `\r\n`. No other character is whitespace: a form feed or a non-breaking space outside a comment, a string or a template is a syntax error. Whitespace separates tokens and means nothing else, line breaks included ([1.6](#16-statements-and-line-breaks)). It is needed only where two tokens would otherwise run together: `let x`, not `letx`; `a+b` and `a + b` are the same, but `a-b` is one name ([1.2](#12-identifiers)).
+Whitespace is the space, the tab, the line feed and the carriage return, so a line may end in `\n` or `\r\n`. No other character is whitespace: a form feed or a non-breaking space outside a comment, a string or a template is a syntax error. Whitespace separates tokens and means nothing else, line breaks included ([1.6](#16-statements-and-line-breaks)). It is needed only where two tokens would otherwise run together: `let x`, not `letx`; `a+b` and `a + b` are the same, and so are `a-b` and `a - b` ([1.2](#12-identifiers)).
 
 There are two comments:
 
@@ -429,7 +429,7 @@ An integer literal is decimal, or has a prefix that names its radix:
 - Leading zeros change nothing: `007` is the decimal 7, not octal.
 - There are no digit separators: `1_000` is a syntax error.
 - Each digit is one of its radix: `0b2` and `0o8` are not literals. A literal is meant to be an error there; the compiler ends it at the first character that cannot continue it instead, so `0b102` is read as `0b10` followed by `2`, and `0o8` as `0` followed by the name `o8` (a known bug).
-- Where an operand starts (at the start of an expression, or after an operator, `(`, `[`, `,` or `=>`), a `-` before a literal is part of the literal, with or without a space: `-0x10` is the constant -16, `n * -1` multiplies by the constant -1, and `-2147483648` and `- 2147483648` are `i32` constants, not the negation of a number too large for one. After an operand, `-` is subtraction, also with no space before the number: `n -1` is `n - 1`, and `n - -1` subtracts the constant -1. Directly after a name, with no space, it is part of the name ([1.2](#12-identifiers)): `n_1` is a name.
+- Where an operand starts (at the start of an expression, or after an operator, `(`, `[`, `,` or `=>`), a `-` before a literal is part of the literal, with or without a space: `-0x10` is the constant -16, `n * -1` multiplies by the constant -1, and `-2147483648` and `- 2147483648` are `i32` constants, not the negation of a number too large for one. After an operand, `-` is subtraction, also with no space before the number: `n -1` is `n - 1`, and `n - -1` subtracts the constant -1. Directly after a name it is subtraction too, since a name has no `-` ([1.2](#12-identifiers)): `n-1` is `n - 1`.
 - A literal is a number, not a bit pattern: `0xFFFFFFFF` is 4294967295, which a `u32` holds and an `i32` does not (for the `i32` with those bits, write `-1`, or `0xFFFFFFFF as i32`).
 
 An integer constant takes the type of where it is used, and has to fit it. Where nothing gives it a type, it is an `i32` when it fits one, and an `i64` when it fits that: `2147483647` is an `i32`, `2147483648` an `i64`. Give a larger one its type: `18446744073709551615:u64`, or `let x: u128 = 18446744073709551616`. An integer becomes an `i32.const` or `i64.const` in WebAssembly (and several `i64` values for the wide types of [2.2](#22-primitive-types)).
