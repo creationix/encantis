@@ -5,7 +5,7 @@ image: /site/share.png
 
 <!-- spec:begin compile -->
 
-A parameter marked `comptime` is given when the program is compiled, not when it runs. The function is compiled once for each distinct value it's given: each copy is a plain function with that value written in, exactly as if you had written it by hand. That one idea gives Encantis generic functions, generic types, sizes known in advance, and callbacks with no indirect calls.
+A parameter marked `comptime` is given when the program is compiled, not when it runs. The function is compiled once for each distinct value it's given: each copy is a plain function with that value written in, exactly as if you had written it by hand. That one idea gives Encantis generic functions, generic types, sizes known in advance, callbacks with no indirect calls, and code chosen while compiling.
 
 ## Types as parameters
 
@@ -102,9 +102,47 @@ test "functions as parameters" {
 
 `sort(a, ascending)` is a copy of `sort` with `ascending` written in where `before` is called. `by_distance` gives a nested function that reads its `center`, and that copy passes `center` along to it.
 
+## Decided at compile time
+
+`if comptime` is an `if` the compiler decides. Its condition is a compile-time constant, usually built from a comptime parameter, and only the branch it takes is compiled: the others aren't checked or emitted. In a generic it's decided separately in each copy.
+
+```ents
+func pow(comptime e: u32, x: u64) -> u64 {
+  if comptime e == 0 {
+    return 1
+  } else {
+    return x * pow(e - 1, x)
+  }
+}
+
+// One switch for the whole program: true checks every index.
+def checked = true
+
+func at(xs: []u32, i: u32) -> u32 {
+  if comptime checked {
+    return xs[i] ?? 0
+  } else {
+    return xs.ptr[i]
+  }
+}
+
+test "decided at compile time" {
+  assert pow(3, 2) == 8
+  assert pow(0, 7) == 1
+  assert at([3, 9, 2], 1) == 9
+  assert at([3, 9, 2], 5) == 0
+}
+```
+
+`pow(3, x)` is four copies: `pow<3>` calls `pow<2>`, and so on down to `pow<0>`, which is just `return 1`. With an ordinary `if`, `pow<0>` would still contain the call `pow(e - 1, x)`, so it would ask for `pow<-1>`, and the chain would never end. With `if comptime`, the copy for 0 has no such call.
+
+`at` is compiled with one branch or the other, never both: with `checked` set to `false`, it's a plain unchecked load, with no test left behind.
+
+`comptime` goes in front of the whole condition, so `if comptime n > 0 && m < 4` is decided as one. It can follow an `elif` too, and a chain can mix compile-time and run-time conditions. For now, an `if` or `elif` condition is the only place `comptime` can be written. Tables computed at compile time will use the same prefix.
+
 ## Why it's called comptime
 
-Other languages call these generics or templates. Encantis calls them comptime because the parameters are values the compiler knows: types, numbers and functions, all handled the same way, by substitution. There's no runtime type information, boxing or dictionary of methods. What a generic function compiles to is the function you'd have written for that one case.
+Other languages call these generics or templates. Encantis calls them comptime because the parameters are values the compiler knows: types, numbers and functions, all handled the same way, by substitution, and decided on with `if comptime`. There's no runtime type information, boxing or dictionary of methods. What a generic function compiles to is the function you'd have written for that one case.
 
 Next: [modules and the host](modules.md).
 
