@@ -223,7 +223,7 @@ u32 w2c_demo_long0x2Dname(w2c_demo*, u64);
     expect(skipped).toEqual(['canvas', 'draw'])
     const files = ffiFiles('demo', HEADER)
     expect(files?.h).toContain('DEMO_FFI_API double demo_scale(demo_ffi* p, double a0, uint32_t a1);')
-    expect(files?.h).toContain('Left out (an argument or result that is no number): canvas, draw.')
+    expect(files?.h).toContain('result): canvas, draw.')
     expect(files?.c).toContain('if (p->trap == WASM_RT_TRAP_NONE) r = w2c_demo_scale(&p->m, a0, a1);')
   })
 
@@ -238,8 +238,37 @@ u32 w2c_demo_long0x2Dname(w2c_demo*, u64);
     expect(ffiFiles('demo', 'void wasm2c_demo_instantiate(w2c_demo*, struct w2c_host*);\nu32 w2c_demo_sum(w2c_demo*);\n')).toBeNull()
   })
 
-  test('an export named like a function of the layer is an error', () => {
+  test('an export named like a function of the layer, or like its instance type, is an error', () => {
     expect(() => ffiFiles('demo', 'void wasm2c_demo_instantiate(w2c_demo*);\nu32 w2c_demo_ffi_new(w2c_demo*);\n')).toThrow(LibError)
+    expect(() => ffiFiles('demo', 'void wasm2c_demo_instantiate(w2c_demo*);\nu32 w2c_demo_ffi_thread_end(w2c_demo*);\n')).toThrow(LibError)
+    // demo_ffi is the instance's type
+    expect(() => ffiFiles('demo', 'void wasm2c_demo_instantiate(w2c_demo*);\nu32 w2c_demo_ffi(w2c_demo*);\n')).toThrow(LibError)
+  })
+
+  test("wasm2c's own C name of the module is read from the header (my_lib is w2c_my__lib)", () => {
+    const header = 'void wasm2c_my__lib_instantiate(w2c_my__lib*);\nwasm_rt_memory_t* w2c_my__lib_memory(w2c_my__lib* instance);\nu32 w2c_my__lib_one(w2c_my__lib*, u32);\n'
+    const { prefix, exports, memory } = ffiExports('my_lib', header)
+    expect(prefix).toBe('my__lib')
+    expect(exports).toEqual([{ c: 'one', result: 'u32', params: ['u32'] }])
+    expect(memory).toBe('memory')
+    const files = ffiFiles('my_lib', header)
+    expect(files?.h).toContain('MY_LIB_FFI_API uint32_t my_lib_one(my_lib_ffi* p, uint32_t a0);')
+    expect(files?.c).toContain('w2c_my__lib m;')
+    expect(files?.c).toContain('r = w2c_my__lib_one(&p->m, a0);')
+    expect(files?.c).not.toContain('w2c_my_lib')
+  })
+
+  test('an export of more than one result (a struct wasm_multi_...) is left out and named', () => {
+    const header = 'void wasm2c_demo_instantiate(w2c_demo*);\nstruct wasm_multi_id w2c_demo_two(w2c_demo*, u32);\nu32 w2c_demo_one(w2c_demo*);\n'
+    const { exports, skipped } = ffiExports('demo', header)
+    expect(exports.map((e) => e.c)).toEqual(['one'])
+    expect(skipped).toEqual(['two'])
+  })
+
+  test('a thread frees what the runtime set up for it with <name>_ffi_thread_end', () => {
+    expect(ffiFiles('demo', HEADER)?.h).toContain('DEMO_FFI_API void demo_ffi_thread_end(void);')
+    expect(ffiFiles('demo', HEADER)?.c).toContain('wasm_rt_free_thread();')
+    expect(ffiFiles('demo', HEADER, false)?.c).not.toContain('wasm_rt_free_thread')
   })
 })
 
@@ -251,6 +280,7 @@ const FFI_MAIN = `#include <pthread.h>
 
 static void* other(void* p) {
   printf("thread sum %u\\n", demo_sum((demo_ffi*)p));
+  demo_ffi_thread_end();
   return NULL;
 }
 
@@ -273,6 +303,27 @@ int main(void) {
   return 0;
 }
 `
+
+describe.skipIf(!WASM2C)('the FFI layer with wasm2c', () => {
+  test('written again for a module that now takes imports, the old FFI files are removed', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-lib-'))
+    try {
+      const out = join(dir, 'out')
+      const lib = () => Bun.spawnSync([process.execPath, CLI, 'lib', join(dir, 'demo.ents'), '-o', out])
+      await writeFile(join(dir, 'demo.ents'), DEMO)
+      expect(lib().exitCode).toBe(0)
+      expect(await Bun.file(join(out, 'demo-ffi.c')).exists()).toBe(true)
+      await writeFile(join(dir, 'demo.ents'), `import "env" (\n  "tick" func tick(n:u32) -> u32\n)\n${DEMO}export func ticked(n:u32) -> u32 => tick(n)\n`)
+      const again = lib()
+      expect(again.exitCode).toBe(0)
+      expect(again.stderr.toString()).not.toContain('demo-ffi.c')
+      expect(await Bun.file(join(out, 'demo-ffi.c')).exists()).toBe(false)
+      expect(await Bun.file(join(out, 'demo-ffi.h')).exists()).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
+})
 
 describe.skipIf(!WASM2C || !CC || process.platform === 'win32')('the FFI layer with wasm2c and a C compiler', () => {
   for (const checks of ['bounds', 'guard'] as const) {

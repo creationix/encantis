@@ -207,9 +207,13 @@ export function writeLib(wasm: Uint8Array, o: LibOptions): string[] {
 
   // The FFI layer, for a module that takes no imports
   const rt = o.wasm2c.runtime.get('wasm-rt.h')
-  const threads = rt !== undefined && readFileSync(rt, 'utf8').includes('wasm_rt_init_thread')
+  const rtText = rt === undefined ? '' : readFileSync(rt, 'utf8')
+  const threads = rtText.includes('wasm_rt_init_thread') && rtText.includes('wasm_rt_free_thread')
   const ffi = ffiFiles(o.name, readFileSync(join(o.outDir, `${o.name}.h`), 'utf8'), threads)
-  if (ffi) {
+  if (!ffi) {
+    // A module that had one when written here before, and now takes imports
+    for (const ext of ['h', 'c']) rmSync(join(o.outDir, `${o.name}-ffi.${ext}`), { force: true })
+  } else {
     for (const [ext, text] of [['h', ffi.h], ['c', ffi.c]] as const) {
       const to = join(o.outDir, `${o.name}-ffi.${ext}`)
       writeFileSync(to, text)
@@ -262,8 +266,11 @@ ${n}_ffi_delete(p);
 \`\`\`
 
 Each export catches its own trap, so a trap never ends the process. The runtime is set up on
-the first call from each thread. Use an instance from one thread at a time. A Dart isolate
-that makes its own instance and calls only that one is enough. Values go in and out as
+the first call from each thread; before a thread that called in ends, call
+\`${n}_ffi_thread_end()\` on it, which frees what was set up for it (a signal stack with guard
+pages). Use an instance from one thread at a time. A Dart isolate that makes its own instance
+and calls only that one is enough. An export that takes or gives a host reference, or gives
+more than one result, has no FFI function: \`${n}-ffi.h\` names them. Values go in and out as
 arguments and results. Where the program gives a pointer or a slice, that is an offset into
 its memory (\`${n}_ffi_memory(p)\`, \`${n}_ffi_memory_size(p)\` bytes), whose address can change
 when the memory grows. Build the FFI as a shared library, for example:
@@ -334,14 +341,18 @@ export interface FfiExport {
 
 // The exported functions the FFI layer can wrap, the exported memory's C
 // name, and whether instantiating takes imports; and the exports it leaves
-// out (a parameter or result that is no number: a host reference).
-export function ffiExports(name: string, header: string): { exports: FfiExport[]; memory: string | null; imports: boolean; skipped: string[] } {
+// out (a parameter or result that is no number: a host reference; or more
+// than one result, which wasm2c returns as a struct wasm_multi_...).
+// wasm2c's own C name of the module is read from the header: it mangles the
+// name it is given (my_lib is w2c_my__lib), which differs by version.
+export function ffiExports(name: string, header: string): { prefix: string; exports: FfiExport[]; memory: string | null; imports: boolean; skipped: string[] } {
   const exports: FfiExport[] = []
   const skipped: string[] = []
   let memory: string | null = null
-  const inst = header.match(new RegExp(`^void wasm2c_${name}_instantiate\\(([^)]*)\\);`, 'm'))
-  const imports = inst !== null && inst[1].split(',').length > 1
-  const decl = new RegExp(`^([A-Za-z_][A-Za-z0-9_]*\\*?) w2c_${name}_([A-Za-z0-9_]+)\\(w2c_${name}\\*(?: instance)?((?:, [^,)]+)*)\\);$`, 'gm')
+  const inst = header.match(/^void wasm2c_([A-Za-z0-9_]+)_instantiate\(([^)]*)\);/m)
+  const prefix = inst ? inst[1] : name
+  const imports = inst !== null && inst[2].split(',').length > 1
+  const decl = new RegExp(`^((?:struct )?[A-Za-z_][A-Za-z0-9_]*\\*?) w2c_${prefix}_([A-Za-z0-9_]+)\\(w2c_${prefix}\\*(?: instance)?((?:, [^,)]+)*)\\);$`, 'gm')
   for (const m of header.matchAll(decl)) {
     const [, result, c, rest] = m
     if (result === 'wasm_rt_memory_t*') {
@@ -355,23 +366,26 @@ export function ffiExports(name: string, header: string): { exports: FfiExport[]
       skipped.push(c)
     }
   }
-  return { exports, memory, imports, skipped }
+  return { prefix, exports, memory, imports, skipped }
 }
 
 // The FFI layer's lifecycle functions: <name>_ffi_<one of these>
-const FFI_OWN = ['new', 'delete', 'trap', 'trap_text', 'memory', 'memory_size']
+const FFI_OWN = ['new', 'delete', 'trap', 'trap_text', 'memory', 'memory_size', 'thread_end']
 
 // threads: whether the runtime sets up a thread of its own (wasm_rt_init_thread,
 // wabt 1.0.35 and later); an older one is set up on the first thread only.
 export function ffiFiles(name: string, header: string, threads = true): { h: string; c: string } | null {
-  const { exports, memory, imports, skipped } = ffiExports(name, header)
+  const { prefix: w, exports, memory, imports, skipped } = ffiExports(name, header)
   if (imports) return null
   const n = name
   const T = (t: string) => FFI_TYPES[t]
   const args = (e: FfiExport) => e.params.map((p, i) => `, ${T(p)} a${i}`).join('')
   const sig = (e: FfiExport) => `${T(e.result)} ${n}_${e.c}(${n}_ffi* p${args(e)})`
   for (const e of exports) {
-    if (FFI_OWN.some((o) => `ffi_${o}` === e.c)) throw new LibError(`the export ${e.c} has the name of a function of the FFI layer (${n}_${e.c})`)
+    // ${n}_ffi is the instance's type, and ${n}_ffi_<own> its functions
+    if (e.c === 'ffi' || FFI_OWN.some((o) => `ffi_${o}` === e.c)) {
+      throw new LibError(`the export ${e.c} has the name of ${e.c === 'ffi' ? 'the FFI layer\'s instance type' : 'a function of the FFI layer'} (${n}_${e.c})`)
+    }
   }
   const h = `/* ${n}-ffi.h: the program's exports as plain C functions, for an FFI
  * (dart:ffi, JNI, Swift, ctypes) or C. Written by encantis lib.
@@ -380,7 +394,8 @@ export function ffiFiles(name: string, header: string, threads = true): { h: str
  * function of the instance and the export's own arguments. A call that traps
  * returns 0, and ${n}_ffi_trap() says why (0 when the last call of the
  * instance did not trap); after a trap, make a new instance. An instance is
- * used by one thread at a time; ${threads ? 'each thread that calls one is set up for the\n * runtime on its first call' : "this wabt's runtime is set up for the first thread that\n * calls in, and only that one may"}.${skipped.length > 0 ? `\n *\n * Left out (an argument or result that is no number): ${skipped.join(', ')}.` : ''}
+ * used by one thread at a time; ${threads ? 'each thread that calls one is set up for the\n * runtime on its first call' : "this wabt's runtime is set up for the first thread that\n * calls in, and only that one may"}.${skipped.length > 0 ? `\n *\n * Left out (an argument or result that is no number, or more than one
+ * result): ${skipped.join(', ')}.` : ''}
  */
 #ifndef ${n.toUpperCase()}_FFI_H_
 #define ${n.toUpperCase()}_FFI_H_
@@ -407,6 +422,10 @@ ${n.toUpperCase()}_FFI_API void ${n}_ffi_delete(${n}_ffi* p);
 ${n.toUpperCase()}_FFI_API int32_t ${n}_ffi_trap(const ${n}_ffi* p);
 /* What a trap code means, in English */
 ${n.toUpperCase()}_FFI_API const char* ${n}_ffi_trap_text(int32_t trap);
+/* Frees what the runtime set up for the calling thread. Call it before a
+ * thread that called in ends (a worker, an isolate's thread), when its
+ * instances are no longer used; a later call on the thread sets it up again. */
+${n.toUpperCase()}_FFI_API void ${n}_ffi_thread_end(void);
 ${memory ? `/* The program's memory: pointers and slices it gives are offsets into it.
  * The address can change when the memory grows. */
 ${n.toUpperCase()}_FFI_API uint8_t* ${n}_ffi_memory(${n}_ffi* p);
@@ -430,9 +449,18 @@ ${exports.map((e) => `${n.toUpperCase()}_FFI_API ${sig(e)};`).join('\n')}
 #include "${n}-ffi.h"
 
 struct ${n}_ffi {
-  w2c_${n} m;
+  w2c_${w} m;
   int32_t trap;
 };
+
+/* (A wabt before 1.0.33 has no WASM_RT_THREAD_LOCAL) */
+#ifndef WASM_RT_THREAD_LOCAL
+#if defined(_MSC_VER)
+#define WASM_RT_THREAD_LOCAL __declspec(thread)
+#else
+#define WASM_RT_THREAD_LOCAL __thread
+#endif
+#endif
 
 /* The runtime is set up once per process, and once per other thread that
  * calls in. */
@@ -465,18 +493,27 @@ ${threads ? `  if (!thread_ready) {
   }` : '  thread_ready = 1;'}
 }
 
+/* What the runtime set up for this thread (with guard pages,
+ * a signal stack). Not done when a thread ends by itself: the runtime
+ * keeps that in thread-local storage, which a platform may free first. */
+void ${n}_ffi_thread_end(void) {
+${threads ? `  if (!thread_ready) return;
+  wasm_rt_free_thread();
+  thread_ready = 0;` : '  /* this wabt sets up the first thread only, and nothing for it */'}
+}
+
 ${n}_ffi* ${n}_ffi_new(void) {
   ready();
   ${n}_ffi* volatile p = calloc(1, sizeof(${n}_ffi));
   if (!p) return NULL;
   if (wasm_rt_impl_try() != WASM_RT_TRAP_NONE) return NULL; /* a trap while starting: left as it is */
-  wasm2c_${n}_instantiate(&p->m);
+  wasm2c_${w}_instantiate(&p->m);
   return p;
 }
 
 void ${n}_ffi_delete(${n}_ffi* p) {
   if (!p) return;
-  wasm2c_${n}_free(&p->m);
+  wasm2c_${w}_free(&p->m);
   free(p);
 }
 
@@ -484,14 +521,14 @@ int32_t ${n}_ffi_trap(const ${n}_ffi* p) { return p->trap; }
 
 const char* ${n}_ffi_trap_text(int32_t trap) { return wasm_rt_strerror((wasm_rt_trap_t)trap); }
 ${memory ? `
-uint8_t* ${n}_ffi_memory(${n}_ffi* p) { return w2c_${n}_${memory}(&p->m)->data; }
+uint8_t* ${n}_ffi_memory(${n}_ffi* p) { return w2c_${w}_${memory}(&p->m)->data; }
 
-uint64_t ${n}_ffi_memory_size(${n}_ffi* p) { return w2c_${n}_${memory}(&p->m)->size; }
+uint64_t ${n}_ffi_memory_size(${n}_ffi* p) { return w2c_${w}_${memory}(&p->m)->size; }
 ` : ''}${exports.map((e) => `
 ${sig(e)} {
   ready();
 ${e.result === 'void' ? '' : `  volatile ${T(e.result)} r = 0;\n`}  p->trap = (int32_t)wasm_rt_impl_try();
-  if (p->trap == WASM_RT_TRAP_NONE) ${e.result === 'void' ? '' : 'r = '}w2c_${n}_${e.c}(&p->m${e.params.map((_, i) => `, a${i}`).join('')});
+  if (p->trap == WASM_RT_TRAP_NONE) ${e.result === 'void' ? '' : 'r = '}w2c_${w}_${e.c}(&p->m${e.params.map((_, i) => `, a${i}`).join('')});
 ${e.result === 'void' ? '' : '  return r;\n'}}
 `).join('')}`
   return { h, c }
