@@ -56,7 +56,7 @@ func f(n: u32) -> u32 {
   }
   return half(a)
 }`)).toEqual([
-        "'twice' is used before its declaration: a nested function is seen from its declaration to the end of its block",
+        "'twice' is used before its declaration: the nested functions of a block are seen from the first of them to the end of the block",
         "'half' is seen only in the block it is declared in",
       ])
     })
@@ -70,13 +70,56 @@ export func f(n: u32) -> u32 {
 }`)).toEqual([])
     })
 
-    test('no mutual recursion: the first does not see the second', () => {
-      expect(errorsOf(`
+    test('the nested functions of a block see each other in any order', async () => {
+      const source = `
+export func parity(n: u32) -> bool {
+  func even(k: u32) -> bool => if k == 0 { true } else { odd(k - 1) }
+  func odd(k: u32) -> bool => if k == 0 { false } else { even(k - 1) }
+  return even(n)
+}
+test "parity" {
+  assert parity(4)
+  assert !parity(7)
+}`
+      expect(errorsOf(source)).toEqual([])
+      expect((await runTestsOfSource(source)).failed).toEqual([])
+    })
+
+    test('from the first of them to the end of the block, statements between them included', async () => {
+      const source = `
 export func f(n: u32) -> u32 {
-  func a(k: u32) -> u32 => if k == 0 { 0 } else { b(k - 1) }
-  func b(k: u32) -> u32 => a(k)
-  return a(n)
-}`)).toEqual(["'b' is used before its declaration: a nested function is seen from its declaration to the end of its block"])
+  let a = later(n)
+  func first() -> u32 => later(1)
+  let b = later(n)
+  func later(x: u32) -> u32 => x * 2
+  return a + b + first()
+}`
+      expect(errorsOf(source)).toEqual([
+        "'later' is used before its declaration: the nested functions of a block are seen from the first of them to the end of the block",
+      ])
+      expect(errorsOf(source.replace('let a = later(n)', 'let a = n'))).toEqual([])
+    })
+
+    test('a parameter of one cannot take the name of another of its block, declared before or after it', () => {
+      expect(errorsOf(`
+func f() -> u32 {
+  func a(b: u32) -> u32 => b
+  func b() -> u32 => 1
+  return a(b())
+}`)).toEqual([
+        "'b' is already declared: a parameter of a nested function cannot reuse the name of a nested function in scope (first declared at 4:8)",
+      ])
+    })
+
+    test('the nested functions of different blocks are apart', () => {
+      expect(errorsOf(`
+func f(n: u32) -> u32 {
+  if n > 1 {
+    func a() -> u32 => b()
+  }
+  func b() -> u32 => 1
+  return b()
+}`)).toEqual(["'b' is used before its declaration: the nested functions of a block are seen from the first of them to the end of the block"])
     })
 
     test('in every block, and nested to any depth', () => {
@@ -317,7 +360,29 @@ func f() -> u32 {
   func early() -> u32 => late
   let late: u32 = 5
   return early()
-}`)).toEqual(["'late' is declared after 'early': a nested function uses only the variables declared before it"])
+}`)).toEqual(["'late' is declared after 'early': the nested functions of a block use only the variables declared before the first of them"])
+  })
+
+  test('nor a variable declared between the nested functions of its block (N11)', () => {
+    expect(errorsOf(`
+func f() -> u32 {
+  let a: u32 = 1
+  func one() -> u32 => a + two()
+  let b: u32 = 2
+  let c = b + one()
+  func two() -> u32 => b
+  return c
+}`)).toEqual(["'b' is declared after 'one': the nested functions of a block use only the variables declared before the first of them"])
+  })
+
+  test('what a later nested function of a block is told is said where it stands', () => {
+    expect(errorsOf(`
+func f() -> u32 {
+  func one() -> u32 => two()
+  let x: u32 = absent
+  func two() -> u32 => missing
+  return one() + x
+}`).filter((m) => m.startsWith('unknown'))).toEqual(["unknown identifier 'absent'", "unknown identifier 'missing'"])
   })
 
   test('the refused forms (N4) and break out of it (N26)', () => {
@@ -419,6 +484,27 @@ export func f() -> u32 {
 })
 
 describe('nested functions: captures and writes (N13)', () => {
+  test('through calls in any order: each its own closure, not the whole block\'s', () => {
+    const result = check(`
+export func f(n: u32) -> u32 {
+  let x: u32 = 1
+  let y: u32 = 0
+  func a(k: u32) -> u32 => if k == 0 { x } else { b(k - 1) }
+  func b(k: u32) -> u32 {
+    y += 1
+    return a(k)
+  }
+  func c() -> u32 => a(n)
+  func d() -> u32 => 7
+  return c() + d() + y
+}`)
+    expect(result.errors).toEqual([])
+    expect(setsOf(result, 'f.a')).toEqual({ captures: ['x', 'y'], writes: ['y'] })
+    expect(setsOf(result, 'f.b')).toEqual({ captures: ['x', 'y'], writes: ['y'] })
+    expect(setsOf(result, 'f.c')).toEqual({ captures: ['n', 'x', 'y'], writes: ['y'] })
+    expect(setsOf(result, 'f.d')).toEqual({ captures: [], writes: [] })
+  })
+
   test('through the functions it calls, in its own functions\' order', () => {
     const result = check(`
 export func tally(xs: []u32) -> u32 {
@@ -1178,6 +1264,32 @@ func walk(left: u32, ways: u32, calls: u32) -> (ways: u32, calls: u32) {
 }`)
   })
 
+  test('mutual recursion with written captures', async () => {
+    await sameBytes(`
+export func steps(n: u32) -> (calls: u32) {
+  func even(k: u32) {
+    calls += 1
+    if k > 0 { odd(k - 1) }
+  }
+  func odd(k: u32) {
+    calls += 2
+    if k > 0 { even(k - 1) }
+  }
+  even(n)
+}`, `
+export func steps(n: u32) -> (calls: u32) {
+  calls = even(n, calls)
+}
+func even(k: u32, calls: u32) -> (calls: u32) {
+  calls += 1
+  if k > 0 { calls = odd(k - 1, calls) }
+}
+func odd(k: u32, calls: u32) -> (calls: u32) {
+  calls += 2
+  if k > 0 { calls = even(k - 1, calls) }
+}`)
+  })
+
   test('placed after their function, in pre-order (E21)', async () => {
     await sameBytes(`
 export func a() -> u32 {
@@ -1596,6 +1708,53 @@ test "sorted" {
     const wat = watOfSource(source)
     expect(signatureOf(wat, 'sort<i32|by_distance.closer>')).toBe('(func $sort<i32|by_distance.closer> (param $xs_ptr i32) (param $xs_len i32) (param $center i32) (param $compared i32) (result i32)')
     expect(signatureOf(wat, 'by_distance.closer')).toBe('(func $by_distance.closer (param $a i32) (param $b i32) (param $center i32) (param $compared i32) (result i32 i32)')
+    expect((await runTestsOfSource(source)).failed).toEqual([])
+  })
+
+  test('mutually recursive nested functions: given for a comptime parameter, and in a generic', async () => {
+    const source = `${SORT}
+// Evens first, each part in increasing order; how many comparisons that took
+export func evens_first(xs: []mut u32) -> u32 {
+  let compared: u32 = 0
+  func before(a: u32, b: u32) -> bool {
+    compared += 1
+    if is_even(a) != is_even(b) { return is_even(a) }
+    return a < b
+  }
+  func is_even(k: u32) -> bool => if k == 0 { true } else { is_odd(k - 1) }
+  func is_odd(k: u32) -> bool => if k == 0 { false } else { is_even(k - 1) }
+  xs.sort(before)
+  return compared
+}
+func hops(comptime T: type, n: T, comptime step: (T) -> T) -> u32 {
+  let count: u32 = 0
+  func ping(k: T) {
+    if k == 0 { return }
+    count += 1
+    pong(step(k))
+  }
+  func pong(k: T) {
+    if k == 0 { return }
+    count += 1
+    ping(step(k))
+  }
+  ping(n)
+  return count
+}
+func down(k: u32) -> u32 => k - 1
+func down64(k: u64) -> u64 => k - 1
+data nums = mut [5:u32, 2, 3, 4]
+test "sorted" {
+  assert evens_first(nums) > 0
+  assert nums[0] == 2 && nums[1] == 4 && nums[2] == 3 && nums[3] == 5
+  assert hops(5:u32, down) == 5
+  assert hops(3:u64, down64) == 3
+}`
+    const result = check(source)
+    expect(result.errors).toEqual([])
+    expect(setsOf(result, 'evens_first.before')).toEqual({ captures: ['compared'], writes: ['compared'] })
+    expect(setsOf(result, 'evens_first.is_even')).toEqual({ captures: [], writes: [] })
+    expect(setsOf(result, 'hops<u32|down>.ping')).toEqual({ captures: ['count'], writes: ['count'] })
     expect((await runTestsOfSource(source)).failed).toEqual([])
   })
 
@@ -2230,6 +2389,27 @@ export func by_distance(xs: []mut i32, center: i32) -> u32 {
       expect(h.captures).toBe('center, compared (writes compared)')
     }
     expect(hoverText(hover(source, module, result, at('plain(1)'))!)).toBe('func plain: func(a: i32) -> i32 — nested in by_distance')
+  })
+
+  test('a call of a later nested function of the block: hover, definition and references', () => {
+    const src = `export func outer(n: u32) -> bool {
+  let calls: u32 = 0
+  func even(k: u32) -> bool {
+    calls += 1
+    return if k == 0 { true } else { odd(k - 1) }
+  }
+  func odd(k: u32) -> bool => if k == 0 { false } else { even(k - 1) }
+  return even(n)
+}`
+    const module = parse(src).module!
+    const result = typecheck(module, { source: src })
+    expect(result.errors).toEqual([])
+    const call = src.indexOf('odd(k - 1)')
+    const def = src.indexOf('odd(k: u32)')
+    expect(hoverText(hover(src, module, result, call)!)).toBe('func odd: func(k: u32) -> bool — nested in outer; captures calls (writes calls)')
+    expect(gotoDefinition(src, module, result, call)?.location.offset).toBe(def)
+    expect(findReferences(src, module, result, def)?.references.map((r) => r.offset)).toEqual([call])
+    expect(hoverText(hover(src, module, result, src.indexOf('calls += 1'))!)).toBe('local calls: u32 — captured from outer')
   })
 
   test('hover on a captured variable inside it', () => {
