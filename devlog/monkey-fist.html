@@ -134,7 +134,7 @@
   </div>
   <div class="after">
     <h3>After: every browser</h3>
-    <div class="file"><div>Safari 15+, Chrome, Firefox<br><code>core.wasm</code> (Encantis)</div><span>32.5 KB<br>83 KB raw</span></div>
+    <div class="file"><div>Safari 15+, Chrome, Firefox<br><code>core.wasm</code> (Encantis)</div><span>32.5 KB<br>82 KB raw</span></div>
     <div class="file"><div>The game itself already needs Safari 15.4, so every browser that can play it runs the WebAssembly. No fallback needed.</div><span></span></div>
   </div>
 </div>
@@ -183,7 +183,7 @@
 
 <p>The change that replaced MoonBit adds 12,494 lines and removes 49,057. Most of what it removes is built output: MoonBit's two builds were committed as 34,552 lines of generated JavaScript, plus their WebAssembly. Encantis's build is one binary, <code>core.wasm</code>.</p>
 
-<p>The source is about the same size on both sides: 10,923 lines of MoonBit and its glue, scripts and tests out, 11,031 lines of Encantis in 27 modules in. The JavaScript around the generator is now 72 lines. And the browser no longer loads the original JavaScript generator as a fallback; it stays in the repository, for Node only.</p>
+<p>The source is about the same size on both sides: 10,923 lines of MoonBit and its glue, scripts and tests out, 11,031 lines of Encantis in 27 modules in. A second pass then rewrote the generator with enums and nested functions, which took it to 10,899 lines and 947 bytes off the module, with every board unchanged. The JavaScript around the generator is now 72 lines. And the browser no longer loads the original JavaScript generator as a fallback; it stays in the repository, for Node only.</p>
 
 <h2>What the game gave the language</h2>
 
@@ -192,7 +192,7 @@
 <ul class="gave">
   <li><b><a href="0.1.md">0.1</a></b><code>defer</code>, so the search could give back its scratch space on every way out.</li>
   <li><b><a href="0.3.md">0.3</a></b>Nineteen bugs, found by the port and fixed at their root, and comptime for the generator's containers.</li>
-  <li><b><a href="0.5.md">0.5</a></b>Enums and nested functions, which the port asked for and is moving onto now, and <code>encantis lib</code>, for the apps.</li>
+  <li><b><a href="0.5.md">0.5</a></b>Enums and nested functions, which the port asked for and now uses, and <code>encantis lib</code>, for the apps.</li>
   <li><b><a href="0.5.md#names-without-hyphens">0.5</a></b>Names without hyphens, after the port showed what they cost.</li>
 </ul>
 
