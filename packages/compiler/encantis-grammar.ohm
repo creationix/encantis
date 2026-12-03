@@ -335,7 +335,12 @@ Encantis {
   // Expressions (by precedence, lowest to highest)
   // ============================================================================
 
-  Expr = CoalesceExpr
+  // comptime expr: evaluated when the program is compiled. It binds the
+  // whole expression after it: `if comptime n > 0 && m < 4` is
+  // `if comptime (n > 0 && m < 4)`. For now it is only an if's or an elif's
+  // condition; the checker refuses it anywhere else.
+  Expr = comptime Expr  -- comptime
+       | CoalesceExpr   -- plain
 
   // Coalesce: arr[i] ?? default (bounds-checked index with fallback)
   CoalesceExpr = PostfixExpr "??" OrExpr  -- coalesce
@@ -448,13 +453,8 @@ Encantis {
   // If Expression / Branches
   // ============================================================================
 
-  // comptime if: its conditions are compile-time constants, and only the
-  // branch they choose is checked and compiled. It has no `if let` form.
-  IfExpr = comptime if Expr Body ComptimeElif* ElseBranch?              -- comptime
-         | if let MatchPattern "=" Expr Body ElifBranch* ElseBranch?  -- ifLet
+  IfExpr = if let MatchPattern "=" Expr Body ElifBranch* ElseBranch?  -- ifLet
          | if Expr Body ElifBranch* ElseBranch?                       -- if
-
-  ComptimeElif = elif Expr Body
 
   ElifBranch = elif let MatchPattern "=" Expr Body  -- elifLet
              | elif Expr Body                       -- elif

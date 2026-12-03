@@ -1799,9 +1799,9 @@ class CheckContext {
     if (this.options.includeTests !== false) this.checkTestNames(module)
     this.testIdOf = testIds(module.decls)
 
-    // A comptime if outside a generic is decided before any body is
-    // checked: from here on it is the branch it chose. A generic's are
-    // decided in each instance (instantiate).
+    // An if with a comptime condition outside a generic is decided before
+    // any body is checked: from here on it is the branch it chose. A
+    // generic's are decided in each instance (instantiate).
     for (const decl of module.decls) {
       const item = decl.kind === 'ExportDecl' ? decl.item : decl
       if (item.kind === 'FuncDecl' && isGeneric(item)) continue
@@ -3538,11 +3538,14 @@ class CheckContext {
   // time: each value is held in the type the checker gave its expression, so
   // arithmetic wraps, divides and shifts as that type does (`7 / 2` is 3.5
   // as an f64), and a cast of a constant is a constant too.
-  // Each comptime if in a body, in place, replaced by the branch its
-  // conditions choose: `match 0 { _ => branch }` (MatchExpr.comptimeIf),
-  // which every later pass treats as that branch, and codegen emits as it.
-  // The branches not chosen are gone, so nothing in them is checked or
-  // compiled; a comptime if in the chosen one is decided in turn.
+  // Each if in a body with a comptime condition (`if comptime C`, `elif
+  // comptime C`), decided in place: the branches whose comptime condition is
+  // false are gone, and the first whose comptime condition is true ends the
+  // chain, as its else. What is left with no run-time condition before it
+  // is `match 0 { _ => branch }` (MatchExpr.comptimeIf), which every later
+  // pass treats as that branch, and codegen emits as it; run-time branches
+  // before it stay an ordinary if. Nothing in a branch that is gone is
+  // checked or compiled; an if in the branch kept is decided in turn.
   decideComptimeIfs(root: unknown): void {
     const visit = (node: unknown): unknown => {
       if (Array.isArray(node)) {
@@ -3553,40 +3556,63 @@ class CheckContext {
       const n = node as Record<string, unknown>
       // A type put in for a type parameter is a resolved one, no source
       if (n.kind === 'BoundType' || n.kind === 'TypeExpr' || n.kind === 'IdentExpr' || n.kind === 'LiteralExpr') return node
-      if (n.kind === 'IfExpr' && (n as unknown as AST.IfExpr).comptime) return visit(this.decideComptimeIf(n as unknown as AST.IfExpr))
+      if (n.kind === 'IfExpr' && hasComptimeCondition(n as unknown as AST.IfExpr)) return visit(this.decideComptimeIf(n as unknown as AST.IfExpr))
       for (const [key, value] of Object.entries(n)) if (key !== 'span') n[key] = visit(value)
       return n
     }
     visit(root)
   }
 
-  private decideComptimeIf(expr: AST.IfExpr): AST.MatchExpr {
-    const arms = [{ condition: expr.condition, body: expr.thenBranch }, ...expr.elifs.map((e) => ({ condition: e.condition, body: e.thenBranch }))]
-    let taken = -1
-    let refused = false
-    for (let i = 0; i < arms.length && taken < 0 && !refused; i++) {
-      const truth = this.comptimeTruth(arms[i].condition)
-      if (truth === null) refused = true
-      else if (truth) taken = i
+  private decideComptimeIf(expr: AST.IfExpr): AST.Expr {
+    type Branch = { pattern: AST.MatchPattern | null; condition: AST.Expr; body: AST.FuncBody; at: number }
+    const branches: Branch[] = [
+      { pattern: expr.pattern, condition: expr.condition, body: expr.thenBranch, at: expr.span.start },
+      ...expr.elifs.map((e) => ({ pattern: e.pattern, condition: e.condition, body: e.thenBranch, at: e.span.start })),
+    ]
+    const kept: Branch[] = []
+    let chosen: AST.FuncBody | null = expr.else_
+    let taken = expr.else_ ? branches.length : -1
+    for (let i = 0; i < branches.length; i++) {
+      const branch = branches[i]
+      if (branch.condition.kind !== 'ComptimeExpr') {
+        kept.push(branch)
+        continue
+      }
+      const truth = this.comptimeTruth(branch.condition.expr)
+      // A condition that was refused has its error, and its branch is
+      // checked as if chosen, so that what is wrong in it is said too and
+      // nothing else is: the first branch ends a recursion, usually.
+      if (truth === false) continue
+      chosen = branch.body
+      taken = i
+      break
     }
-    if (taken < 0 && !refused && expr.else_) taken = arms.length
-    // A condition that was refused has its error, and the first branch is
-    // checked in its place, as the branch that ends a recursion usually is,
-    // so that what is wrong in it is said too and nothing else is.
-    if (refused) taken = 0
-    const at = expr.span
-    const body: AST.FuncBody = taken < 0 ? { kind: 'Block', stmts: [], span: { start: at.end, end: at.end } } as AST.FuncBody
-      : taken < arms.length ? arms[taken].body : expr.else_ as AST.FuncBody
+    if (kept.length === 0) {
+      const at = expr.span
+      const body: AST.FuncBody = chosen ?? ({ kind: 'Block', stmts: [], span: { start: at.end, end: at.end } } as AST.FuncBody)
+      return {
+        kind: 'MatchExpr',
+        subject: { kind: 'LiteralExpr', value: { kind: 'int', value: 0n, radix: 10 }, span: { start: at.start, end: at.start } } as AST.LiteralExpr,
+        arms: [{ kind: 'MatchArm', patterns: [{ kind: 'wildcard' }], body, span: body.span } as AST.MatchArm],
+        comptimeIf: { taken },
+        span: at,
+      }
+    }
+    // Run-time conditions before the one chosen: an ordinary if of them,
+    // with the branch chosen as its else
+    const [first, ...rest] = kept
     return {
-      kind: 'MatchExpr',
-      subject: { kind: 'LiteralExpr', value: { kind: 'int', value: 0n, radix: 10 }, span: { start: at.start, end: at.start } } as AST.LiteralExpr,
-      arms: [{ kind: 'MatchArm', patterns: [{ kind: 'wildcard' }], body, span: body.span } as AST.MatchArm],
-      comptimeIf: { taken },
-      span: at,
+      kind: 'IfExpr',
+      pattern: first.pattern,
+      condition: first.condition,
+      thenBranch: first.body,
+      elifs: rest.map((b) => ({ kind: 'ElifBranch', pattern: b.pattern, condition: b.condition, thenBranch: b.body, span: { start: b.at, end: b.body.span.end } }) as AST.ElifBranch),
+      else_: chosen,
+      span: { start: first.at, end: expr.span.end },
     }
   }
 
-  // What a comptime if's condition is: true or false, computed exactly, as
+  // What a comptime condition is: true or false, computed exactly, as
   // a length is. Null, with the error reported (where `report`), for one
   // that is no compile-time constant, or no bool.
   private comptimeTruth(cond: AST.Expr, report = true): boolean | null {
@@ -3608,7 +3634,7 @@ class CheckContext {
     }
     if (expr.kind === 'BinaryExpr' && ['==', '!=', '<', '<=', '>', '>='].includes(expr.op)) {
       const types = [expr.left, expr.right].find((side) => isTypeOperand(ungrouped(side)))
-      if (types) return fail(types.span.start, 'a comptime if compares numbers, not types')
+      if (types) return fail(types.span.start, 'a comptime condition compares numbers, not types')
       const left = this.comptimeNumber(expr.left, fail)
       if (left === null) return null
       const right = this.comptimeNumber(expr.right, fail)
@@ -3627,17 +3653,17 @@ class CheckContext {
     if (expr.kind === 'LiteralExpr' && expr.value.kind === 'bool') return expr.value.value
     const value = this.comptimeNumber(expr, fail)
     if (value === null) return null
-    return fail(expr.span.start, `a comptime if's condition is a bool: this is ${typeof value === 'bigint' ? `int(${value})` : `float(${value})`}`)
+    return fail(expr.span.start, `a comptime condition is a bool: this is ${typeof value === 'bigint' ? `int(${value})` : `float(${value})`}`)
   }
 
-  // A number in a comptime if's condition: an integer exactly, or a float
+  // A number in a comptime condition: an integer exactly, or a float
   private comptimeNumber(side: AST.Expr, fail: (at: number, message: string) => null): bigint | number | null {
     if (this.refusedDefUse(ungrouped(side))) return null
     const value = this.evalComptimeExpr(side)
     if (value?.kind === 'int') return value.value
     if (value?.kind === 'float') return value.value
     const what = notConstantIn(side)
-    return fail(what.span.start, `a comptime if's condition must be a compile-time constant: ${what.said}`)
+    return fail(what.span.start, `a comptime condition must be a compile-time constant: ${what.said}`)
   }
 
   evalComptimeExpr(expr: AST.Expr, typed = false): ComptimeValue | null {
@@ -6895,6 +6921,13 @@ class CheckContext {
 
       case 'CoalesceExpr':
         return this.inferCoalesce(expr)
+
+      // Where it is an if's or an elif's condition, it was decided before
+      // the body was checked (decideComptimeIfs): one that is left is
+      // anywhere else, which is reserved for evaluation at compile time.
+      case 'ComptimeExpr':
+        this.error(expr.span.start, COMPTIME_ONLY_CONDITION)
+        return this.inferExpr(expr.expr)
 
       case 'TupleExpr':
         return this.inferTuple(expr)
@@ -14158,6 +14191,13 @@ function valueLiteral(name: string, value: bigint): AST.LiteralExpr {
 // What a comptime parameter's name is replaced by, for what is bound to it:
 // a type is put in as itself, a number (held as an int(N) type while a call's
 // arguments are found) as its literal.
+export const COMPTIME_ONLY_CONDITION = "comptime is only an if's or an elif's condition, for now"
+
+// Whether an if or one of its elifs has a comptime condition
+function hasComptimeCondition(expr: AST.IfExpr): boolean {
+  return expr.condition.kind === 'ComptimeExpr' || expr.elifs.some((e) => e.condition.kind === 'ComptimeExpr')
+}
+
 // Whether a function is a generic one: it has a comptime parameter
 function isGeneric(decl: AST.FuncDecl): boolean {
   return (decl.signature.input.kind === 'CompositeType' ? decl.signature.input.fields : []).some((f) => f.comptime)
@@ -14237,9 +14277,12 @@ export function instanceNodes(of: AST.FuncDecl, decl: AST.FuncDecl): Map<object,
       return
     }
     if (node === null || copy === null || typeof node !== 'object' || typeof copy !== 'object' || node instanceof Uint8Array) return
-    // A comptime if is, in the copy, the branch it chose (decideComptimeIfs)
-    const decided = (copy as AST.MatchExpr).comptimeIf
-    if ((node as AST.IfExpr).kind === 'IfExpr' && decided) {
+    // An if with comptime conditions is, in the copy, the branch it chose
+    // (decideComptimeIfs), or what is left of the chain, which is paired
+    // with nothing: its shape is no longer the generic's.
+    if ((node as AST.IfExpr).kind === 'IfExpr' && hasComptimeCondition(node as AST.IfExpr)) {
+      const decided = (copy as AST.MatchExpr).comptimeIf
+      if (!decided) return
       const ifExpr = node as AST.IfExpr
       const branches = [ifExpr.thenBranch, ...ifExpr.elifs.map((e) => e.thenBranch), ifExpr.else_]
       const taken = decided.taken < 0 ? null : branches[decided.taken]

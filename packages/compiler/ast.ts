@@ -374,6 +374,15 @@ export type Expr =
   | GroupExpr
   | SizeofExpr
   | SizeofDataExpr
+  | ComptimeExpr
+
+// comptime expr: evaluated when the program is compiled. For now only the
+// condition of an if or an elif, which is then decided when the module or
+// the instance is checked (see MatchExpr.comptimeIf); refused anywhere else.
+export interface ComptimeExpr extends BaseNode {
+  kind: 'ComptimeExpr'
+  expr: Expr
+}
 
 // left op right
 export interface BinaryExpr extends BaseNode {
@@ -563,9 +572,6 @@ export interface IfExpr extends BaseNode {
   thenBranch: FuncBody
   elifs: ElifBranch[]
   else_: FuncBody | null
-  // comptime if: decided when the module or the instance is checked, and
-  // then replaced by the branch it chose (see MatchExpr.comptimeIf)
-  comptime?: true
 }
 
 export interface ElifBranch extends BaseNode {
@@ -580,10 +586,10 @@ export interface MatchExpr extends BaseNode {
   kind: 'MatchExpr'
   subject: Expr
   arms: MatchArm[]
-  // A comptime if, decided: `match 0 { _ => branch }`, with the branch it
-  // chose as the one arm, which every pass already knows is the one taken.
-  // `taken` is that branch: 0 the first, then each elif, then the else; -1
-  // none, whose arm is an empty block.
+  // An if with comptime conditions, decided: `match 0 { _ => branch }`,
+  // with the branch it chose as the one arm, which every pass already knows
+  // is the one taken. `taken` is that branch: 0 the if's, then each elif's,
+  // then the else; -1 none, whose arm is an empty block.
   comptimeIf?: { taken: number }
 }
 
@@ -1148,6 +1154,9 @@ function walkExpr(expr: Expr, visitor: ASTVisitor): void {
       if (visitor.visitGroupExpr?.(expr) !== false) {
         walkExpr(expr.expr, visitor)
       }
+      break
+    case 'ComptimeExpr':
+      walkExpr(expr.expr, visitor)
       break
     case 'SizeofExpr':
       visitor.visitSizeofExpr?.(expr)

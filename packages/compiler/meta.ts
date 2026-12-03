@@ -1658,6 +1658,7 @@ class MetaBuilder {
       }
 
       case 'GroupExpr':
+      case 'ComptimeExpr':
         this.generateHintsForExpr(expr.expr)
         break
 

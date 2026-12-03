@@ -1420,7 +1420,11 @@ export const semanticsActions: Record<string, SemanticAction> = {
   // Expressions
   // ============================================================================
 
-  Expr(expr): AST.Expr {
+  Expr_comptime(_comptime, expr): AST.ComptimeExpr {
+    return { kind: 'ComptimeExpr', expr: expr.toAST(), span: span(this) }
+  },
+
+  Expr_plain(expr): AST.Expr {
     return expr.toAST()
   },
 
@@ -1774,29 +1778,6 @@ export const semanticsActions: Record<string, SemanticAction> = {
   // ============================================================================
   // If Expression
   // ============================================================================
-
-  IfExpr_comptime(_comptime, _if, condition, then, elifs, elseOpt) {
-    return {
-      kind: 'IfExpr',
-      pattern: null,
-      condition: condition.toAST(),
-      thenBranch: then.toAST(),
-      elifs: elifs.children.map((e: ohm.Node) => e.toAST()),
-      else_: first(elseOpt),
-      comptime: true,
-      span: span(this),
-    } as AST.IfExpr
-  },
-
-  ComptimeElif(_elif, condition, then) {
-    return {
-      kind: 'ElifBranch',
-      pattern: null,
-      condition: condition.toAST(),
-      thenBranch: then.toAST(),
-      span: span(this),
-    } as AST.ElifBranch
-  },
 
   IfExpr_ifLet(_if, _let, pattern, _eq, condition, then, elifs, elseOpt) {
     return {
