@@ -256,10 +256,14 @@ static void* other(void* p) {
 
 int main(void) {
   demo_ffi* p = demo_ffi_new();
-  printf("sum %u at4 %u trap %d\\n", demo_sum(p), demo_at(p, 4), demo_ffi_trap(p));
+  /* one call a statement: C does not say in which order arguments are evaluated */
+  uint32_t sum = demo_sum(p);
+  uint32_t at4 = demo_at(p, 4);
+  printf("sum %u at4 %u trap %d\\n", sum, at4, demo_ffi_trap(p));
   uint32_t v = demo_peek(p, 0xFFFFFFF0u);
   printf("peek %u trap %s\\n", v, demo_ffi_trap(p) ? demo_ffi_trap_text(demo_ffi_trap(p)) : "none");
-  printf("after at4 %u trap %d\\n", demo_at(p, 4), demo_ffi_trap(p));
+  at4 = demo_at(p, 4);
+  printf("after at4 %u trap %d\\n", at4, demo_ffi_trap(p));
 #ifndef NO_THREAD
   pthread_t t;
   pthread_create(&t, NULL, other, p);

@@ -66,7 +66,8 @@ jobs:
       - name: Install wabt (Windows)
         if: runner.os == 'Windows'
         run: |
-          curl -sSfL "https://github.com/WebAssembly/wabt/releases/download/$WABT/wabt-$WABT-windows-x64.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          # (Git Bash's tar reads D:\... as a remote host: give it the Unix path)
+          curl -sSfL "https://github.com/WebAssembly/wabt/releases/download/$WABT/wabt-$WABT-windows-x64.tar.gz" | tar -xz -C "$(cygpath -u "$RUNNER_TEMP")"
           echo "WASM2C=$RUNNER_TEMP/wabt-$WABT/bin/wasm2c.exe" >> "$GITHUB_ENV"
       - name: Install wabt (Linux)
         if: runner.os == 'Linux'
