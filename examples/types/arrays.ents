@@ -18,24 +18,24 @@ data zeros = [0:u8; 16]
 data pattern = [0xAB:u8; 8]
 
 // Mutable data (writable memory)
-data mutable-buf = mut [0:u8; 64]
+data mutable_buf = mut [0:u8; 64]
 
 // === String / byte data: what the written type makes of the bytes ===
 
 // A slice: the address and the length, 12
-data as-slice:[]u8 = "hello, world"
+data as_slice:[]u8 = "hello, world"
 
 // Null-terminated: appends \0, .len scans for null at runtime
-data as-cstr:*[!]u8 = "hello, world"
+data as_cstr:*[!]u8 = "hello, world"
 
 // [!]u8 without the * is the same type, laid out the same way
-data as-cstr-slice:[!]u8 = "hello, world"
+data as_cstr_slice:[!]u8 = "hello, world"
 
 // Many-pointer: raw pointer, no length info
-data as-many-ptr:[*]u8 = "hello, world"
+data as_many_ptr:[*]u8 = "hello, world"
 
 // Explicit fixed-size pointer
-data as-fixed:*[12]u8 = "hello, world"
+data as_fixed:*[12]u8 = "hello, world"
 
 // === Multi-dimensional packed arrays: *[NxM]T ===
 
@@ -61,14 +61,14 @@ data grid:*[4x4]u8#16 = [
 data names:[][]u8 = ["alice", "bob", "charlie"]
 
 // Slice of null-terminated strings
-data c-names:[][!]u8 = ["alice", "bob", "charlie"]
+data c_names:[][!]u8 = ["alice", "bob", "charlie"]
 
 // === Tests ===
 
 test "sizeof data is past the end of every data block" {
   assert sizeof data >= plain as u32 + plain.len * plain.wid
-  assert sizeof data >= mutable-buf as u32 + mutable-buf.len
-  assert sizeof data >= as-fixed as u32 + as-fixed.len
+  assert sizeof data >= mutable_buf as u32 + mutable_buf.len
+  assert sizeof data >= as_fixed as u32 + as_fixed.len
   assert sizeof data >= matrix as u32 + matrix.len * 3 * matrix.wid
 }
 
@@ -87,28 +87,28 @@ test "repeat literals" {
 }
 
 test "mutable data" {
-  mutable-buf[0] = 42
-  mutable-buf[1] = 99
-  assert mutable-buf[0] == 42
-  assert mutable-buf[1] == 99
+  mutable_buf[0] = 42
+  mutable_buf[1] = 99
+  assert mutable_buf[0] == 42
+  assert mutable_buf[1] == 99
 }
 
 test "slices" {
-  assert as-slice.len == 12
-  assert(as-slice[7] ?? 0) == 'w'     // a slice's index is checked at run time
+  assert as_slice.len == 12
+  assert(as_slice[7] ?? 0) == 'w'     // a slice's index is checked at run time
 }
 
 test "null-terminated" {
-  assert(as-cstr[0] ?? 0) == 'h'
-  assert as-cstr.len == 12             // scans for the null terminator
-  assert as-cstr.ptr[12] == 0          // which a [*]u8 reads unchecked
-  assert as-cstr-slice.len == 12
+  assert(as_cstr[0] ?? 0) == 'h'
+  assert as_cstr.len == 12             // scans for the null terminator
+  assert as_cstr.ptr[12] == 0          // which a [*]u8 reads unchecked
+  assert as_cstr_slice.len == 12
 }
 
 test "a many-pointer and a fixed-size pointer" {
-  assert as-many-ptr[4] == 'o'         // no length: not checked
-  assert as-fixed.len == 12
-  assert as-fixed[11] == 'd'           // a constant index below 12: proven
+  assert as_many_ptr[4] == 'o'         // no length: not checked
+  assert as_fixed.len == 12
+  assert as_fixed[11] == 'd'           // a constant index below 12: proven
 }
 
 test "multi-dimensional" {
@@ -127,6 +127,6 @@ test "ranged grid" {
 test "nested string arrays" {
   assert names.len == 3
   assert(names[1] ?? "").len == 3
-  assert c-names.len == 3
-  assert(c-names[2] ?? "").len == 7        // scanned for its zero byte
+  assert c_names.len == 3
+  assert(c_names[2] ?? "").len == 7        // scanned for its zero byte
 }

@@ -2545,7 +2545,7 @@ v.push(u32, 7)
 }
 ```
 
-A member whose name only starts like a primitive type is a field or a method. A member's name is a whole identifier, hyphens included, so `p.u32-1` is a member called `u32-1`; only a name that is a primitive type's and nothing more is a type pun. A subtraction is written with spaces, as the formatter prints it.
+A member whose name only starts like a primitive type is a field or a method. A member's name is a whole identifier, so `p.u32_1` is a member called `u32_1`; only a name that is a primitive type's and nothing more is a type pun. A `-` after one is a subtraction, written with spaces as the formatter prints it.
 
 ```ents Expr
 v.u32s()
@@ -2570,7 +2570,7 @@ v.u32s()
 ```
 
 ```ents Expr
-p.u32-1
+p.u32_1
 ```
 
 ```json ast
@@ -2582,7 +2582,7 @@ p.u32-1
   },
   "member": {
     "kind": "field",
-    "name": "u32-1"
+    "name": "u32_1"
   }
 }
 ```
@@ -3760,20 +3760,6 @@ export func a(p: *[8]u8) -> u32 => chunk(0, p)
 array length divides by zero, in chunk(n = 0)
 ```
 
-A hyphen joins a name: `n-1` is no subtraction. In a signature that is found where the generic is declared, and in its body in each instance.
-
-```ents
-func f(comptime n: u32, p: *[n]u8, q: *[n-1]u8) -> u8 => 0
-func last(comptime n: u32, p: *[n]u8) -> u8 => p[n-1] ?? 0
-
-export func g(p: *[4]u8) -> u8 => last(p)
-```
-
-```errors
-unknown identifier 'n-1': a hyphen joins a name; for subtraction write n - 1
-unknown identifier 'n-1': a hyphen joins a name; for subtraction write n - 1, in last(n = 4)
-```
-
 ### Rejected in any type
 
 A length or a bound is a constant, an integer, and within its limits, also written by hand.
@@ -3814,16 +3800,6 @@ export func g(p: *[7 / 0]u8) -> u32 => p.len
 ```errors
 cannot assign int(300) to u8
 array length divides by zero
-```
-
-A hyphen where a subtraction was meant, with `n` a name in scope.
-
-```ents
-export func f(n: u32, v: *[8]u8) -> u8 => v[n-1] ?? 0
-```
-
-```errors
-unknown identifier 'n-1': a hyphen joins a name; for subtraction write n - 1
 ```
 
 A repeat literal is an array too.

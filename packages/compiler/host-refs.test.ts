@@ -38,8 +38,8 @@ export func draw(n: u32) {
 export func same(c: Canvas) -> Canvas => c
 export func pick(a: Canvas, b: Canvas, first: bool) -> Canvas => if first { a } else { b }
 export func both(c: Canvas, n: i32) -> (c: Canvas, n: i32) => (c, n + 1)
-export func kept-one() -> ?Canvas => kept
-export func the-screen() -> Screen => screen
+export func kept_one() -> ?Canvas => kept
+export func the_screen() -> Screen => screen
 
 type Tagged = (c: Canvas, n: i32)
 func untag(t: Tagged) -> Canvas => t.c
@@ -93,15 +93,15 @@ describe('host references', () => {
     const calls: unknown[][] = []
     const screen = { name: 'screen' }
     const m = await instance(await wasmOfSource(SOURCE), calls, screen)
-    expect(m['kept-one']()).toBe(null)
+    expect(m['kept_one']()).toBe(null)
     const canvas = { name: 'canvas' }
     m.start(canvas)
-    expect(m['kept-one']()).toBe(canvas)
+    expect(m['kept_one']()).toBe(canvas)
     m.draw(2)
     expect(calls).toEqual([[{ of: canvas }, 0], [{ of: canvas }, 1]])
     // The context the host made is the one it is given back each time.
     expect(calls[0][0]).toBe(calls[1][0])
-    expect(m['the-screen']()).toBe(screen)
+    expect(m['the_screen']()).toBe(screen)
   })
 
   test('none of an optional one is 0 in the module and null in JavaScript', async () => {
@@ -119,11 +119,11 @@ export func start(c: ?Canvas) {
 export func ready() -> bool => ctx != 0
 export func reset() { ctx = 0 }
 export func none() -> ?Canvas => 0
-export func cast-none() -> ?Canvas => 0 as ?Canvas
-export func is-null(c: ?Canvas) -> bool => c == 0
-export func not-null(c: ?Canvas) -> bool => 0 != c
-export func given-none() -> ?Context => maybe(0)
-export func or-else(c: ?Canvas, d: Canvas) -> Canvas => c ?? d
+export func cast_none() -> ?Canvas => 0 as ?Canvas
+export func is_null(c: ?Canvas) -> bool => c == 0
+export func not_null(c: ?Canvas) -> bool => 0 != c
+export func given_none() -> ?Context => maybe(0)
+export func or_else(c: ?Canvas, d: Canvas) -> Canvas => c ?? d
 export func widened(c: Canvas) -> ?Canvas => c
 export func unset() -> ?Canvas {
   let c: ?Canvas
@@ -139,14 +139,14 @@ export func unset() -> ?Canvas {
     })
     const m = instance.exports as Record<string, CallableFunction>
     expect(m.none()).toBe(null)
-    expect(m['cast-none']()).toBe(null)
+    expect(m['cast_none']()).toBe(null)
     expect(m.unset()).toBe(null)
-    expect(m['is-null'](null)).toBe(1)
-    expect(m['is-null']({})).toBe(0)
-    expect(m['not-null'](null)).toBe(0)
-    expect(m['not-null']({})).toBe(1)
+    expect(m['is_null'](null)).toBe(1)
+    expect(m['is_null']({})).toBe(0)
+    expect(m['not_null'](null)).toBe(0)
+    expect(m['not_null']({})).toBe(1)
     // undefined is a value of the host's, not null.
-    expect(m['is-null'](undefined)).toBe(0)
+    expect(m['is_null'](undefined)).toBe(0)
     m.start(null)
     expect(m.ready()).toBe(0)
     expect(given).toEqual([])
@@ -154,12 +154,12 @@ export func unset() -> ?Canvas {
     expect(m.ready()).toBe(1)
     m.reset()
     expect(m.ready()).toBe(0)
-    expect(m['given-none']()).toBe(null)
+    expect(m['given_none']()).toBe(null)
     expect(given.at(-1)).toBe(null)
     const a = { name: 'a' }
     const d = { name: 'd' }
-    expect(m['or-else'](a, d)).toBe(a)
-    expect(m['or-else'](null, d)).toBe(d)
+    expect(m['or_else'](a, d)).toBe(a)
+    expect(m['or_else'](null, d)).toBe(d)
     expect(m.widened(a)).toBe(a)
   })
 
@@ -353,8 +353,8 @@ export func tag(t: Tagged) -> i32 => t.n
 export func second(a: [2]Canvas) -> Canvas => a[1]
 export func made(n: i32) -> Canvas => make(n)
 export func paired(n: i32) -> i32 => pair(n).n
-export func maybe-none(n: i32) -> bool => maybe(n) == 0
-export func the-screen() -> Canvas => screen
+export func maybe_none(n: i32) -> bool => maybe(n) == 0
+export func the_screen() -> Canvas => screen
 export func optional(c: ?Canvas) -> bool => c == 0
 `
     const wasm = await wasmOfSource(source)
@@ -383,9 +383,9 @@ export func optional(c: ?Canvas) -> bool => c == 0
     expect(m.paired(2)).toBe(2)
     expect(() => m.paired(0)).toThrow(/nreachable/)
     // Nothing is checked for an optional one.
-    expect(m['maybe-none'](0)).toBe(1)
+    expect(m['maybe_none'](0)).toBe(1)
     expect(m.optional(null)).toBe(1)
-    expect(m['the-screen']()).toBe(screen)
+    expect(m['the_screen']()).toBe(screen)
     // An imported global is checked when the module starts.
     await expect(WebAssembly.instantiate(wasm, env(null))).rejects.toThrow(/nreachable/)
   })

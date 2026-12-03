@@ -1034,7 +1034,7 @@ class MetaBuilder {
     for (const [key, hint] of Object.entries(this.hints)) {
       const offset = this.hintOffsets.get(key)
       if (offset === undefined) continue
-      const name = /^[a-zA-Z_][a-zA-Z0-9_-]*/.exec(this.source.slice(offset, offset + hint.len))?.[0]
+      const name = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(this.source.slice(offset, offset + hint.len))?.[0]
       if (!name || name.length !== hint.len) continue
       const info = this.genericInfo(offset, name, hint, compact)
       if (!info) continue

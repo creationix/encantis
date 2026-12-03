@@ -335,22 +335,19 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
     expect(shape(formatted)).toEqual(shape(source))
   })
 
-  // A member's name is a whole identifier, hyphens included: p.u32-1 is a
-  // member called u32-1. A subtraction is printed with spaces, so the two
-  // read apart, and the formatter never joins or splits a hyphenated name.
-  test('a subtraction after a member is spaced, a hyphenated member is not', () => {
-    const formatted = formatEncantis('func f(p:*u8,s:[]u8,x:S)->u32=>p.u32 -1+s.len -1+x.u32-count+(p.u32)-1\n')
-    expect(formatted).toBe('func f(p:*u8, s:[]u8, x:S) -> u32 => p.u32 - 1 + s.len - 1 + x.u32-count + (p.u32) - 1\n')
-    expect(formatEncantis('func f(p:*u8)->u32=>p.u32-1\n')).toBe('func f(p:*u8) -> u32 => p.u32-1\n')
+  // A - is always an operator, and a binary one is printed with spaces: a
+  // member and a subtraction after it read apart.
+  test('a subtraction after a member is spaced', () => {
+    const formatted = formatEncantis('func f(p:*u8,s:[]u8,x:S)->u32=>p.u32 -1+s.len-1+x.u32_count+(p.u32)-1\n')
+    expect(formatted).toBe('func f(p:*u8, s:[]u8, x:S) -> u32 => p.u32 - 1 + s.len - 1 + x.u32_count + (p.u32) - 1\n')
+    expect(formatEncantis('func f(p:*u8)->u32=>p.u32-1\n')).toBe('func f(p:*u8) -> u32 => p.u32 - 1\n')
+    expect(formatEncantis('func f(a:u32, b:u32)->u32=>a-b\n')).toBe('func f(a:u32, b:u32) -> u32 => a - b\n')
     // What it prints parses as it reads: a subtraction and a member.
-    const expr = (source: string) => {
-      const result = parse(source, { startRule: 'Expr' })
-      expect(result.errors).toEqual([])
-      return result.module as unknown
-    }
-    expect(expr('p.u32 - 1')).toMatchObject({ kind: 'BinaryExpr', op: '-', left: { kind: 'MemberExpr', member: { kind: 'type' } } })
-    expect(expr('p.u32-1')).toMatchObject({ kind: 'MemberExpr', member: { kind: 'field', name: 'u32-1' } })
+    const result = parse('p.u32 - 1', { startRule: 'Expr' })
+    expect(result.errors).toEqual([])
+    expect(result.module as unknown).toMatchObject({ kind: 'BinaryExpr', op: '-', left: { kind: 'MemberExpr', member: { kind: 'type' } } })
   })
+
 
   // comptime is a word of the language, not a name. No valid program has a
   // parenthesis or a bracket right after it, but a line being typed may, and

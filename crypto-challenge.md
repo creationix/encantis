@@ -34,7 +34,7 @@ You are expected to:
 
 - `base64url`
 - `sha512`
-- `sha512-256`
+- `sha512_256`
 - `ed25519` (sign + verify)
 - `jws` (compact encoding, EdDSA only)
 

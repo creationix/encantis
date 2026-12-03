@@ -13,7 +13,7 @@
  * Key properties:
  *
  *   - Space efficient: Internal nodes store only a bit position, not key prefixes.
- *     For n keys, there are exactly n external nodes and n-1 internal nodes.
+ *     For n keys, there are exactly n external nodes and n_1 internal nodes.
  *
  *   - Time efficient: Lookup, insert, and delete are O(k) where k is key length
  *     in bits. No key comparisons during tree traversal - just bit tests.

@@ -202,10 +202,10 @@ function identAtOffset(source: string, offset: number): string | null {
   // A word of a comment or a string is text, not a name
   if (inCommentOrQuote(source, offset)) return null
   const ch = source[offset]
-  if (!/[a-zA-Z_\-]/.test(ch)) return null
+  if (!/[a-zA-Z_]/.test(ch)) return null
   const start = wordStart(source, offset)
   let end = offset
-  while (end < source.length && /[a-zA-Z0-9_\-]/.test(source[end])) end++
+  while (end < source.length && /[a-zA-Z0-9_]/.test(source[end])) end++
   if (start >= end) return null
   const word = source.slice(start, end)
   // A keyword is no name. A declaration's first one is where the checker
@@ -221,7 +221,7 @@ const DECLARATION_KEYWORDS: ReadonlySet<string> = new Set(['func', 'inline', 'ex
 // with a letter: a minus before it negates it (-k).
 function wordStart(source: string, offset: number): number {
   let start = offset
-  while (start > 0 && /[a-zA-Z0-9_-]/.test(source[start - 1])) start--
+  while (start > 0 && /[a-zA-Z0-9_]/.test(source[start - 1])) start--
   while (source[start] === '-' && /[a-zA-Z_]/.test(source[start + 1] ?? '')) start++
   return start
 }
