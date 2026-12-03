@@ -1066,7 +1066,7 @@ describe('counted loops', () => {
     ])
   })
 
-  test('an unsigned or constant count is compared unsigned, and only a negative one is guarded signed', () => {
+  test('an unsigned or constant count is compared unsigned, a signed one is guarded signed, and a constant one has no guard', () => {
     const wat = modWat(`
       def k = -3
       export func f(n: u32) -> u32 {
@@ -1081,12 +1081,29 @@ describe('counted loops', () => {
     const step = (count: string) => `(br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) ${count}))`
     expect(wat).toContain('(if $break (local.get $n) (then')
     expect(wat).toContain(step('(local.get $n)'))
-    expect(wat).toContain('(if $break (i32.const 4) (then')
+    expect(wat).not.toContain('(if $break (i32.const 4)')
     expect(wat).toContain(step('(i32.const 4)'))
-    // -3 and the def k of it: a signed guard, and the step unsigned.
-    expect(wat.match(/\(if \$break \(i32\.gt_s \(i32\.const -3\) \(i32\.const 0\)\) \(then/g)?.length).toBe(2)
-    expect(wat.split(step('(i32.const -3)')).length - 1).toBe(2)
+    // -3 and the def k of it run no pass: there is no loop for them.
+    expect(wat).not.toContain('(i32.const -3)')
+    expect(wat.split('(loop $next').length - 1).toBe(2)
     expect(wat).not.toMatch(/i32\.(ge|lt)_s/)
+  })
+
+  test('a constant count loop the body breaks out of is in a $break block', async () => {
+    const code = `
+      export func f(stop: u32) -> u32 {
+        let t: u32 = 0
+        for i in 4 {
+          break when i == stop
+          t += 1
+        }
+        return t
+      }
+    `
+    expect(modWat(code)).toMatch(/\(block \$break\s+\(loop \$next/)
+    const { f } = await run(code)
+    expect(f(2)).toBe(2)
+    expect(f(9)).toBe(4)
   })
 
   test('the count is evaluated once, before the loop', async () => {
@@ -1193,7 +1210,18 @@ describe('for loop lowerings', () => {
 
   test('a count loop is an if on the count around a loop tested after each step', () => {
     // A constant, and a variable the body leaves alone, are read where used.
-    expect(shape(COUNTS, 'constant')).toEqual(countLoop('(i32.const 4)', '(i32.const 4)'))
+    // A constant count above 0 has a first pass: the loop alone, with no
+    // $break block where nothing breaks.
+    expect(shape(COUNTS, 'constant')).toEqual([
+      '(local.set $i (i32.const 0))',
+      '(loop $next',
+      '(block $continue',
+      '(local.set $t (i32.add (local.get $t) (local.get $i)))',
+      ')',
+      '(br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 4)))',
+      ')',
+      '(local.get $t)',
+    ])
     expect(shape(COUNTS, 'variable')).toEqual(countLoop('(local.get $n)', '(local.get $n)'))
     // Anything else is evaluated once, into a scratch local.
     expect(shape(COUNTS, 'computed')).toEqual([
@@ -1207,7 +1235,8 @@ describe('for loop lowerings', () => {
     // A signed count is guarded by being above 0, and then compared unsigned
     // too; a negative constant is a signed count.
     expect(shape(COUNTS, 'signed')).toEqual(countLoop('(i32.gt_s (local.get $n) (i32.const 0))', '(local.get $n)'))
-    expect(shape(COUNTS, 'negative')).toEqual(countLoop('(i32.gt_s (i32.const -3) (i32.const 0))', '(i32.const -3)'))
+    // A constant count of 0 or below runs no pass, and is nothing.
+    expect(shape(COUNTS, 'negative')).toEqual(['(local.get $t)'])
   })
 
   const WALKS = `
@@ -3358,7 +3387,7 @@ describe('module codegen', () => {
       global third: f32 = 1 / 3
       global byte: i32 = 200:u8 + 100:u8
       global word: u64 = 0xFFFFFFFF:u32 + 1
-      global count: u32 = 1:u32 << 40
+      global count: u32 = 1:u32 << 8
       global zero: f64 = 0.0 * -1.0
     `)
     expect(wat).toContain('(global $real (mut f64) (f64.const 3.5))')

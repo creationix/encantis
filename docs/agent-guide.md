@@ -90,22 +90,22 @@ The formatter normalizes indentation and collapses multiple blank lines, and lea
 
 ## Memory reservation pattern
 
-Static buffers are the most common pattern. Declare them with `def`:
+Static buffers are the most common pattern. Declare them with `data`, which lays the value out in the data section and names a pointer to it:
 
 ```encantis
-def state:[8]u64              // 64 bytes, zeroed, mutable
-def block:[128]u8             // 128 bytes, zeroed, mutable
-def constants:*[80]u64 = [    // read-only, initialized with values
-  0x428a2f98d728ae22:u64,
+data state = mut [0:u64; 8]   // 64 bytes, zeroed, mutable: a *mut [8]u64
+data block = mut [0:u8; 128]  // 128 bytes, zeroed, mutable: a *mut [128]u8
+data constants: *[80]u64 = [  // read-only, initialized with values
+  0x428a2f98d728ae22,
   // ...
 ]
 ```
 
-`def name:[N]T` reserves N×sizeof(T) zero bytes. The result type is `*[N]T` (pointer to array) with compile-time `.ptr` and `.len`. It coerces automatically:
+`data name = mut [0:T; N]` reserves N×sizeof(T) zero bytes, and the name is a `*mut [N]T` with a compile-time `.len`. Without `mut` the data is read-only. `def` is no storage: it is a compile-time constant, a number or a bool, with no address. A `data` pointer converts where it is used:
 
-- Pass to `func(data: []u8)` → coerces to slice (ptr + len)
-- Pass to `func(data: *[N]u8)` → coerces to pointer
-- Index with `state[i]` → loads element at offset
+- Pass to `func(bytes: []u8)` → becomes a slice (ptr + len)
+- Pass to `func(p: *[N]u8)` → stays the pointer
+- Index with `state[i]` → loads the element at its offset
 
 ## Module imports
 
@@ -133,7 +133,7 @@ import "./sha512" (
 
 - **Forgetting `export memory`** — if your wasm needs host-accessible memory, export it.
 - **Mixed-width arithmetic** — `u32 * u64` widens to u64. If you need u32 result, cast explicitly.
-- **Array vs pointer** — `def buf:[N]T` allocates memory. `def ptr:*[N]T = expr` stores a pointer. Different things.
+- **`def` vs `data`** — `def` is a compile-time constant with no memory (`def size = 64`). `data buf = mut [0:u8; 64]` reserves memory and names a pointer to it.
 - **Named returns** — `func foo() -> (result: u32) { result = 42 }` — `result` is a local you assign to. Bare `return` pushes it automatically.
 - **Lifting a helper or writing a lambda** — there are no lambdas, but a function declared in a body shares the variables of the function around it: `func closer(a: i32, b: i32) -> bool => abs(a - c) < abs(b - c)` then `xs.sort(closer)` with lib/sort. It costs what the lifted helper with extra parameters would, so no need to pass `c` by hand or move it to a global.
 
