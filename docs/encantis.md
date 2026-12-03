@@ -9763,7 +9763,7 @@ export "_start" func main() {
 
 ### 7.3 Memory Declarations
 
-A program has at most one linear memory, measured in pages of 64 KiB (65536 bytes). It has one when it uses memory: when it has data (a `data` declaration, or a literal laid out in memory), when a pointer or slice is anywhere in it (a parameter, a load or a store), or when a module declares the memory. A program that uses none has no memory. A load or store through a pointer cast from an integer, `(p as *u32).*`, is not counted (a known bug): in a program with nothing else that uses memory it gives a module that does not assemble.
+A program has at most one linear memory, measured in pages of 64 KiB (65536 bytes). It has one when it uses memory: when it has data (a `data` declaration, or a literal laid out in memory), when a pointer or slice is anywhere in it (a parameter, a local, a global), when its code loads or stores (through a pointer cast from an integer, `(p as *u32).*`, or one a pattern binds, `Darker(c: inner) => inner.*`), or when a module declares the memory. A program that uses none has no memory.
 
 A memory declaration, `memory`, then optionally a minimum and a maximum in pages, chooses the memory's size; `export` before it also gives it to the host:
 
@@ -9801,6 +9801,23 @@ export func fill(v: u8) -> u8 {
 test "the data ends at sizeof data" {
   assert fill(7) == 7
   assert sizeof data == 100008
+}
+```
+
+```ents
+// No pointer in a parameter or a local: the loads alone give it a memory
+enum Shade { Plain, At(c: *u8) }
+
+export func shade(s: Shade) -> u8 => match s {
+  At(c: inner) => inner.*
+  _ => 0
+}
+
+export func peek(p: u32) -> u32 => (p as *u32).*
+
+test "the loads read memory" {
+  assert shade(Plain) == 0
+  assert peek(0) == 0
 }
 ```
 
