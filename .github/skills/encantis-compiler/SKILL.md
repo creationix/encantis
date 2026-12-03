@@ -12,11 +12,11 @@ This is a **Bun monorepo** with three packages:
 
 ### `packages/compiler/` (@encantis/compiler)
 Core language implementation exported as a library:
-- `src/parser.ts` - Parser (ohm-js based, matches grammar spec in docs/grammar.md)
+- `parser.ts` - Parser (ohm-js based, runs encantis-grammar.ohm, which docs/grammar.md mirrors)
 - `src/codegen.ts` - WAT code generation
 - `src/checker.ts` - Type checker and semantic analysis
 - `src/ast.ts` - AST type definitions
-- `src/grammar/` - Grammar definitions (encantis.ohm, actions.ts)
+- `encantis-grammar.ohm`, `encantis-actions.ts` - Grammar and its semantic actions
 
 **Exports:** `parser`, `checker`, `codegen`, `ast` as named exports
 
@@ -33,7 +33,7 @@ VS Code extension with dual-mode support:
 
 ### Other Directories
 - `examples/` - Example .ents programs with .ast.json, .wat, .wasm outputs
-- `docs/` - Language documentation (grammar.md is EBNF spec, encantis.md is language reference)
+- `docs/` - Language documentation (grammar.md mirrors the .ohm, encantis.md is the language reference)
 
 ## Build Commands
 
@@ -94,7 +94,7 @@ import * as AST from '@encantis/compiler/ast'
 ## Compiler Status
 
 ### Working Features
-- ✅ Parser fully matches grammar spec (docs/grammar.md)
+- ✅ Parser runs encantis-grammar.ohm, which docs/grammar.md mirrors
 - ✅ Type checker with basic semantic analysis
 - ✅ WAT codegen for:
   - Imports, exports, functions
@@ -118,21 +118,21 @@ import * as AST from '@encantis/compiler/ast'
 ## Documentation Sources
 
 **Source of Truth:**
-1. `packages/compiler/src/grammar/encantis.ohm` - Ohm grammar specification (actual source of truth for syntax)
+1. `packages/compiler/encantis-grammar.ohm` - Ohm grammar specification (actual source of truth for syntax)
 2. `docs/encantis.md` - Language reference for semantics, type system, behavior
-3. `docs/grammar.md` - EBNF documentation (outdated, reference only)
+3. `docs/grammar.md` - mirrors the .ohm rule for rule, with examples
 
 **Implementation:**
-- Parser uses `encantis.ohm` as the definitive grammar
-- Semantic actions in `packages/compiler/src/grammar/actions.ts` build AST from Ohm parse tree
+- Parser uses `encantis-grammar.ohm` as the definitive grammar
+- Semantic actions in `packages/compiler/encantis-actions.ts` build AST from Ohm parse tree
 - Type checker implements semantics from encantis.md
 - Code generator produces WAT according to design decisions
 
 ## Common Tasks
 
 ### Adding Parser Features
-1. Update `packages/compiler/src/grammar/encantis.ohm` with ohm-js grammar rule
-2. Update `packages/compiler/src/grammar/actions.ts` with semantic actions
+1. Update `packages/compiler/encantis-grammar.ohm` with ohm-js grammar rule
+2. Update `packages/compiler/encantis-actions.ts` with semantic actions
 3. Update `packages/compiler/src/ast.ts` with AST node types
 4. (Optional) Update `docs/grammar.md` if maintaining EBNF documentation
 5. Test with example .ents file

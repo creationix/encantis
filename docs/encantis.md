@@ -913,7 +913,7 @@ Rows written in place (`let p: *[2x2]i32 = [[x, 1], [2, 3]]`) are filled the sam
 
 A literal is constant unless it is written with `mut`, wherever it is: where a mutable pointer or slice is wanted, a literal without `mut` is an error that shows it written with the keyword. `let buf: []mut u8 = [0:u8; 20]` is ``a literal is constant: write `mut [0:u8; 20]` for a []mut u8``; the same goes for `data s: []mut i32 = [20, 8]`, an argument `"abc"` for a `[]mut u8` parameter (`mut "abc"`), a slice field of a struct (`Buf(mut [0:u8; 4], 0)`), an element of a slice of mutable slices (`data q: *[2][]mut u8 = [mut "ab", mut "cd"]`), the table literal of a `*mut [N][M]T` and a template literal for a `[]mut []u8` (``mut `a${x}b` ``). The receiver of a method call is shown in parentheses, ``receiver: a literal is constant: write `(mut "abc")` for a []mut u8``, as `mut` goes on the literal itself: `mut "abc".fill()` would be `mut` of the call, and is a syntax error that says so. Only where a mutable pointer or slice is wanted: the fallback of `??` is given for what the whole is given for ([4.7](#the--operator)), so in `println(digits[i..] ?? "")`, with `digits` a `*mut [24]u8` and `println` taking a `[]u8`, `""` needs no `mut`.
 
-`mut` makes the literal writable and its own, shared with no other literal: what it lays out apart too, the rows of a table (`data t: *mut [2][3]i32 = mut [[0; 3]; 2]` is two rows of zeros), the elements of a slice of slices (`mut [[1, 2], [1, 2]]` for a `[][]mut u8`) and the slice fields of its structs. `mut` goes before a literal: a number, a string, a template, an array or a tuple, a tuple given for a struct among them. Before anything else, a constructor call included, it is a syntax error: `mut Point(1, 2)` is `mut goes before a literal (an array, a string or a tuple), not before Point(1, 2)`, and `mut (1, 2)` is what to write where a `Point` is wanted.
+`mut` makes the literal writable and its own, shared with no other literal: what it lays out apart too, the rows of a table (`data t: *mut [2][3]i32 = mut [[0; 3]; 2]` is two rows of zeros), the elements of a slice of slices (`mut [[1, 2], [1, 2]]` for a `[][]mut u8`) and the slice fields of its structs. `mut` goes before a literal: a number, a string, a template, an array or a tuple, a tuple given for a struct among them. A constructor call is a tuple literal too, so `mut Point(1, 2)` is meant as `mut (1, 2)` for a `Point`; the compiler refuses it as a syntax error (a known bug), `mut goes before a literal (an array, a string or a tuple), not before Point(1, 2)`: write `mut (1, 2)` where a `Point` is wanted. Before anything else `mut` is a syntax error.
 
 `mut` does not choose where a literal lives; the type it meets does, as for any literal. A string is always in memory, so `mut "hello"` is a `*mut [5]u8`. An array literal given for a `*mut [N]T` or a `[]mut T` is laid out in a writable cell. With nothing to give it a type, a tuple or an array stays a value in registers, where it is a variable's own and writable anyway, so `mut` before it would change nothing, and is an error: `let q = mut [1, 2, 3]` is ``mut` before a literal held in registers changes nothing: drop the `mut`, or write `&` before the literal for a writable cell of it``. To keep a writable buffer in a variable, give the variable the pointer or slice type, which lays the literal out, `let buf: []mut u8 = mut [0:u8; 3]`, or write `let buf = &[0:u8; 3]` for a `*mut [3]u8`. Either is one cell for its place in the source, kept from one evaluation to the next ([Literals in Memory](#literals-in-memory)). `let buf = mut [0:u8; 3]` would be a `[3]u8` in registers, and is the same error. For a writable cell, write `&` before the literal: `&0:u32` is a `*mut u32`, `&[1, 2, 3]` a `*mut [3]i32`, `&(1.0, 2.0)` a `*mut (f64, f64)`, each a cell of its own, so `&[1, 2]` given for a `*mut [2]i32` needs no `mut`. A number or a tuple is laid out only by `&`: for a `*mut u32`, write `&5`. `mut` before a number lays nothing out anywhere but as the value of a `data` (`data n = mut 5`, a `*mut i32`), so it is an error everywhere else: `bump(mut 5)`, for `bump(p: *mut u32)`, is ``mut` before a number lays nothing out: write `&5` for a writable cell of it, or drop the `mut``, where without the `mut` the 5 would be the address 5 ([An address as a constant](#25-pointer-types)). Where a `*mut P` is wanted, `mut (1, 2)` is refused (`cannot assign (int(1), int(2)) to *mut P`). `&` before a string is not needed: a string is already its address.
 
@@ -1113,7 +1113,7 @@ test "taken apart by position or by name" {
 
 The four kinds are related, but no one of them is another:
 
-- A struct's fields have positions as a tuple's do (`p.0` is `p.x`), but a struct value is not a tuple value without names, nor the other way round: `cannot assign Point to (f32, f32)`. A tuple literal without names gives a struct its fields by position ([2.8](#struct-constructors)).
+- A struct's fields have positions as a tuple's do (`p.0` is `p.x`), but a struct value is not a tuple value without names, nor the other way round: `cannot assign Point to (f32, f32)`. A tuple literal without names gives a struct its fields by position ([2.8](#struct-constructors)), and a function's several results are filled by position from any value ([Named results](#34-functions)).
 - A fixed array and a tuple of the same element type are different types: a tuple literal is no array (`cannot assign (int(1), int(2)) to [2]u16`), and an array has no `.0`.
 - A slice is made from a tuple of a pointer and a length, `(p, n)` or `(ptr: p, len: n)`, wherever a slice is wanted ([2.6](#26-slices)), but it is not a struct: a pattern does not take it apart (`cannot destructure non-tuple type: []u8`), and it does not convert to or from a struct of the same layout. Read its `.ptr` and `.len`.
 - A tuple is one value: given to a function of two parameters it is one argument, not two.
@@ -1126,7 +1126,10 @@ type Span = (ptr: [*]u8, len: u32)
 func divmod(a: u32, b: u32) -> (u32, u32) => (a / b, a % b)
 func scale(q: u32, r: u32) -> u32 => q * 10 + r
 
-func a(p: Point) -> (f32, f32) => p
+func a(p: Point) -> f32 {
+  let t: (f32, f32) = p
+  return t.0
+}
 func b(s: []u8) -> u32 {
   let (p, n) = s
   return 0
@@ -1242,7 +1245,7 @@ A value has a range when the compiler can see one:
 
 - a constant that fits it: `let i: u32#6 = 5`;
 - the index of a counted loop, `for i in 6` (a `u32#6`), or `for i in n` with `n` a `def` or a value parameter ([5.2](#52-loops));
-- an operator with a constant `K` that has no type of its own: a literal, an untyped `def`, a value parameter, the `.len` of a `*[N]T`, or arithmetic on these (`x & (n - 1)`, `x % (2 * 4)`, `x >> (32 - 3)`), but not an `if` of constants. A constant with a type is no `K`: with `7:u32`, a typed `def m: u32 = 7` or `sizeof(T)` (a `u32`, [10.4](#104-sizes)), `x & m` and `x % sizeof(u64)` are plain `u32`s, though a comparison narrows with any of them (below):
+- an operator with a constant `K` whose value is known: a literal, a `def`, typed or not, a value parameter, the `.len` of a `*[N]T`, `sizeof(T)`, a typed literal (`7:u32`), or arithmetic on these (`x & (n - 1)`, `x % (2 * 4)`, `x >> (32 - 3)`), but not an `if` of constants. The compiler takes only a constant with no type of its own for a `K` (a known bug): with `7:u32`, a typed `def m: u32 = 7` or `sizeof(T)` (a `u32`, [10.4](#104-sizes)), `x & m` and `x % sizeof(u64)` are plain `u32`s there, though a comparison narrows with any of them (below):
   - `x + K`, with `x` ranged (`#N`), is `#(N + K)`, and `x * K` (K above 0) is `#((N - 1) * K + 1)`: a `u32#4 * 2` is a `u32#7`. The constant may stand on either side;
   - for any unsigned `x`, ranged or not, `x & K` (either side) is `#(K + 1)`, `x % K` (K above 0, on the right) is `#K`, and `x >> K` keeps the bits that are left, in every unsigned type: a `u32 >> 29` is a `u32#8`, a `u32#256 >> 5` a `u32#8`, a `u8 >> 2` a `u8#64`. A constant with a type is such an `x` too: `12:u32 & 7` is a `u32#8`. The count is the one the shift takes ([4.2](#42-bitwise-operators)): `x >> 32` on a `u32` is `x`, with no range. When `x` has a smaller range of its own, it keeps that one;
   - a `u8` or a `u16` is bounded by its width, so a `u8` indexes a `*[256]T` with no check. Its arithmetic wraps, and the `x + K` and `x * K` rules above are for an `x` with a range of its own, so with `b: u8`, `b + 1` and `b * 3` are plain `u8`s, bounded by the width, and index a `*[256]T` with no check too. On a ranged `u8` or `u16` whose N + K passes the width, the compiler gives a bound past it (`u8#200 + 100` is called a `u8#300`), which proves nothing for a `*[256]T` although the sum wraps into it (a known bug);
@@ -2154,7 +2157,7 @@ A struct is held as its fields, in registers, in the order they are declared ([9
 
 #### Struct Constructors
 
-A struct type's name called like a function makes one, with a value for every field: positionally in declaration order, or by name in any order. A field whose value is a variable of the field's name is written with a trailing colon, `(x:, y:)` for `(x: x, y: y)`. Every field gets a value: there are no defaults (`Point expects 2 fields, got 1: no value for y`). A value that does not fit its field is reported for that field: with `k: i64`, `Point(p.x * k, p.y * k)` for `(x: i32, y: i32)` is `field x: cannot assign i64 to i32`, and the same for `y`.
+A struct type's name called like a function makes one, with a value for every field: positionally in declaration order, or by name in any order. A field whose value is a variable of the field's name is written with a trailing colon, `(x:, y:)` for `(x: x, y: y)`. Every field gets a value: there are no defaults (`Point expects 2 fields, got 1: no value for y`). A value that does not fit its field is reported for that field: with `k: i64`, `Point(p.x * k, p.y * k)` for `(x: i32, y: i32)` is `field x: cannot assign i64 to i32`, and the same for `y`. A constructor call is a tuple literal of its type, and goes wherever one goes: behind `&` (`&Point(1, 2)`, a `*mut Point`), after `mut` (`mut Point(1, 2)`), and as the whole value of a `data` (`data origin = Point(1, 2)`, a `*Point`). The compiler refuses all three (a known bug): `&Point(1, 2)` and `data origin = Point(1, 2)` with follow-on errors at each use of the name, and `mut Point(1, 2)` as a syntax error. Until it is fixed, write the tuple literal with the type: `&(1, 2)` where a `*mut Point` is wanted, `data origin: Point = (1, 2)`.
 
 <!-- spec:begin compile -->
 
@@ -3080,7 +3083,7 @@ This is the whole list. Each conversion applies wherever a value meets a declare
 | a narrower number | a wider number that holds all its values | [Implicit Widening](#implicit-widening) |
 | `u32#N` | `u32#M` with M ≥ N, and what `u32` widens to | the same for each unsigned type; a plain unsigned type is bounded by its width, so a `u8` is a `u32#256`, and a ranged value of a narrower unsigned type is a wider one whose bound is at least its own: a `u8#8` is a `u32#8` |
 | an untyped constant | any number type that holds its value exactly | [Comptime Literal Promotion](#comptime-literal-promotion) |
-| `*mut T`, `[]mut T`, `[*]mut T` | `*T`, `[]T`, `[*]T` | mutable to const ([Mutability](#mutability)), at the outer level only: a `*mut *mut u8` is no `**u8`. A table's rows follow the table: a `*mut [N][M]T` is a `*[N][M]T` ([Nesting](#nesting)) |
+| `*mut T`, `[]mut T`, `[*]mut T` | `*T`, `[]T`, `[*]T` | mutable to const ([Mutability](#mutability)); inside, a const pointer's target converts as a const slice's element does (below): a `*mut *mut u8` is a `**u8`. A table's rows follow the table: a `*mut [N][M]T` is a `*[N][M]T` ([Nesting](#nesting)) |
 | `*[N]T` | `[]T` | the slice of its N elements; `*mut [N]T` gives a `[]mut T` or a `[]T` ([9.5](#95-array-type-conversions)) |
 | `*[N]T` | `[*]T` | the same address; a `*mut [N]T` gives a `[*]mut T` or a `[*]T` |
 | `*[NxM]T` | `[]T` | the slice of its N×M elements ([Nesting](#nesting)) |
@@ -3095,9 +3098,27 @@ This is the whole list. Each conversion applies wherever a value meets a declare
 | an array literal | `[N]T`, `*[N]T` (a table `*[N][M]T` too), `*[NxM]T`, `*[!]T`, `[]T`, `[*]T` and their optionals | in registers for `[N]T`, laid out in memory for the rest ([2.4](#24-fixed-arrays-value-type)). For a `*[!]T` it is laid out with one element of zeros after it, so `data shorts: *[!]u16 = [1, 2, 3]` has `.len` 3, and an element of zeros in the literal ends it early |
 | a tuple literal | a struct or tuple type | by name where it has names, by position where not ([2.8](#struct-constructors)), each element converted |
 | a struct, tuple or fixed array value | one with the same names whose fields convert with no change in wasm value | `(x: i8, y: i8)` → `(x: i32, y: i32)`, `[3]u8` → `[3]u32` ([9.2](#structural-coercion)) |
-| `[]T`, and what converts to a `[]T` | `[]U`, const, when each `T` is read in memory as a `U` is | `[]mut []mut u8` → `[][]u8`, `[]u32#4` → `[]u32`, `*[4]u32#4` → `[]u32`, `[]*mut u8` → `[]*u8`. A slice only: a pointer and a many-pointer keep their element type (`*u32#4` is no `*u32`, `[*]u32#4` no `[*]u32`), and `[](x: i8, y: i8)` is no `[](x: i32, y: i32)`, whose elements are wider in memory |
+| `[]T`, and what converts to a `[]T` | `[]U`, const, when each `T` is read in memory as a `U` is | `[]mut []mut u8` → `[][]u8`, `[]u32#4` → `[]u32`, `*[4]u32#4` → `[]u32`, `[]*mut u8` → `[]*u8`. A const pointer to a number or a pointer does the same (`*u32#4` → `*u32`, `**mut u8` → `**u8`); a `*mut` keeps its target type (`*mut u32#4` is no `*mut u32`), and so does a many-pointer (`[*]u32#4` is no `[*]u32`), and `[](x: i8, y: i8)` is no `[](x: i32, y: i32)`, whose elements are wider in memory |
 
-The row for slices of other elements gives a const slice only: a mutable slice or many-pointer keeps its element type, also when it is made from a `*mut [N]T`, since what is written through it must be a value of that type: a `[]mut u32#4` (or a `*mut [4]u32#4`) is no `[]mut u32`, and a `[]mut []mut u8` no `[]mut []u8`. The compiler accepts these conversions (a known bug), and a write through the result can break the range or the const promise, so do not write one. Otherwise a pointer's target type does not change, but for the outer `mut`: `*[8]u8` is no `*[4]u8`, `*[4]u8` no `*u8`, and `*u8` no `*u16`. Function types convert only to the same function type.
+The row for slices of other elements gives a const slice only: a mutable slice or many-pointer keeps its element type, also when it is made from a `*mut [N]T`, since what is written through it must be a value of that type: a `[]mut u32#4` (or a `*mut [4]u32#4`) is no `[]mut u32`, and a `[]mut []mut u8` no `[]mut []u8`. The compiler accepts these conversions (a known bug), and a write through the result can break the range or the const promise, so do not write one. Otherwise a pointer's target type does not change, but for the outer `mut` and the const conversions above: `*[8]u8` is no `*[4]u8`, `*[4]u8` no `*u8`, and `*u8` no `*u16`. Function types convert only to the same function type.
+
+<!-- spec:begin compile -->
+
+```ents
+func first(p: **u8) -> u8 => p.*.*
+func read(p: *u32) -> u32 => p.*
+func write(p: *mut u32) { p.* = 9 }
+
+func f(p: *mut *mut u8) -> u8 => first(p)          // **mut u8 -> **u8, under a const pointer
+func g(p: *u32#4) -> u32 => read(p)                // *u32#4 -> *u32
+func h(p: *mut u32#4) { write(p) }                 // refused: a write could break the range
+```
+
+```errors
+argument 1: cannot assign *mut u32#4 to *mut u32
+```
+
+<!-- spec:end -->
 
 Each row is one conversion, applied once: the rows do not chain. A `*[1]u32` is no `*u32` (that would be `*[1]u32` → `[*]u32` → `*u32`; write `&p[0]`), and a `*[4]u32` is no `?*u32`. Two steps go with any one row: dropping the outer `mut`, and ending in an optional. So a `*mut [4]u8` is a `[*]u8`, a `[]u8` and a `?[]u8`, a `[*]mut u8` is a `*u8` and a `?*u8`, and a `*mut u32` is a `?*u32`. An optional converts to the optional of what its plain type converts to, and none stays none: `?[]mut u8` → `?[]u8`, `?*mut T` → `?*T`, and `?*[4]u32` → `?[]u32` or `?[*]u32`.
 
@@ -3372,7 +3393,7 @@ cannot assign f64 to f32
 
 `int(N)` and `float(X)` are how messages name an untyped constant, and never a type a program writes: `func f(x: int(5))` is `int(5) is how messages name an untyped constant, not a type: write a number type, such as i32`. Write a number type instead.
 
-<!-- spec:begin -->
+<!-- spec:begin compile -->
 
 ```ents
 func f(x: int(5)) -> u32 => 0
@@ -3484,7 +3505,7 @@ A cast converts a single value: a number, a bool or a pointer. What it gives:
 
 **Float to integer traps.** The truncated value has to fit the wasm integer the target is held in: an `i32` for a signed target of 32 bits or fewer, a `u32`'s range for an unsigned one, and 64 bits for `i64` and `u64`. NaN, an infinity, or a value outside that range traps (wasm's `trunc` instructions, [11.2](#112-narrowing-instructions-explicit-cast)). So `3000000000.0 as i32` traps and `3000000000.0 as u32` is 3000000000. A target of 8 or 16 bits is truncated to 32 bits first and then keeps its low bits as an integer cast does: `300.0 as u8` is 44, `200.0 as i8` is -56, and `-1.0 as u8` traps (it is no `u32`), while `-0.5 as u8` is 0. Compare before a cast that may be out of range: `if x >= 0.0 && x < 256.0 { x as u8 }`.
 
-A cast of a constant is computed when the program is compiled, with the value the run-time cast gives: `300 as u8` is the constant 44, `-1 as u32` is 4294967295. A float constant that would trap as an integer is no constant (`global g: i32 = 1.0e30 as i32` is `global initializer must be a compile-time constant`), and in a function it traps where it runs.
+A cast of a constant is computed when the program is compiled, with the value the run-time cast gives: `300 as u8` is the constant 44, `-1 as u32` is 4294967295. It is a constant wherever one is wanted: a global's initializer, a `def`'s value (`def four = 4 as u32`), a length (`*[4 as u32]u8`), a range bound and a comptime argument. The compiler takes it only in a global's initializer and in code, and refuses the others (`def value must be a compile-time constant`, `array length must be a compile-time constant`; a known bug): write the type with `:` there, `4:u32`. A float constant that would trap as an integer is no constant (`global g: i32 = 1.0e30 as i32` is `global initializer must be a compile-time constant`), and in a function it traps where it runs.
 
 <!-- spec:begin compile -->
 
@@ -4539,7 +4560,7 @@ cannot assign (int(1), int(2)) to u32
 
 <!-- spec:end -->
 
-An element can be a struct. A tuple gives its fields by position, or by name where it names them, as anywhere a tuple becomes a struct ([2.8](#struct-constructors)); so does a constructor. A constructor is not the whole value of a `data`, though: `data origin = Point(1, 2)` is refused (`data value must be a literal (array, string, tuple, or scalar)`), and each later use of the name then adds a misleading error (a known bug). Write the type and a tuple literal, `data origin: Point = (1, 2)`. A slice field written as a string or an array literal points at that literal, which is laid out on its own.
+An element can be a struct. A tuple gives its fields by position, or by name where it names them, as anywhere a tuple becomes a struct ([2.8](#struct-constructors)); so does a constructor. A constructor is the whole value of a `data` as a tuple literal is ([Struct Constructors](#struct-constructors)), but the compiler refuses `data origin = Point(1, 2)` (`data value must be a literal (array, string, tuple, or scalar)`), and each later use of the name then adds a misleading error (a known bug). Write the type and a tuple literal, `data origin: Point = (1, 2)`. A slice field written as a string or an array literal points at that literal, which is laid out on its own.
 
 Data is laid out when the program is compiled, so each value in it is known by then: a literal, a constant expression (`1 + 1`, `k * 2` with `def k = 4`, `sizeof(u64)`, `~0`), or the name of other data declared before it, which is that data's address (for a slice field, its address and length). Anything else is an error, `data 'xs' is laid out at compile time: its values must be constants`.
 
@@ -4637,7 +4658,7 @@ A `let` declares a variable of a function; a `global` declares a variable of the
 | `set a, b = v`, `set (x:, y:) = v` | assigns variables that exist, with the same patterns ([4.5](#45-assignment-and-compound-assignment)) |
 | `global x: T = v`, `global x = v`, `global x: T` | a variable of the module |
 
-A `let` needs a type or a value (`let needs type annotation or initializer`), and so does a `global` (`global needs type annotation or initializer`). A pattern by position may bind fewer elements than the value has, `let (a, b) = (1, 2, 3)` binds the first two, but not more (`tuple has 2 fields, but pattern has 3`). A named part binds a plain name, not a pattern. The list without parentheses takes no type (`let a, b: u32 = ...` is a syntax error): write `let (a, b): (u32, u32) = ...`. A global binds one name. **Not implemented:** destructuring a global, `global (lo, hi) = (1:u32, 2:u32)`: it is refused (`global destructuring is not supported yet`). Declare a global for each part.
+A `let` needs a type or a value (`let needs type annotation or initializer`), and so does a `global` (`global needs type annotation or initializer`). A pattern by position has a part for each element of the value, `_` for one it does not bind ([6.5](#65-let-destructuring)): `let (a, _, c) = (1, 2, 3)`; more parts than elements is an error (`tuple has 2 fields, but pattern has 3`). Fewer parts should be an error too, and `_` a part; the compiler accepts fewer, binding the first ones (`let (a, b) = (1, 2, 3)`), and refuses `_` as a syntax error (known bugs). A named part binds a plain name, not a pattern. The list without parentheses takes no type (`let a, b: u32 = ...` is a syntax error): write `let (a, b): (u32, u32) = ...`. A global binds one name. **Not implemented:** destructuring a global, `global (lo, hi) = (1:u32, 2:u32)`: it is refused (`global destructuring is not supported yet`). Declare a global for each part.
 
 <!-- spec:begin compile -->
 
@@ -5277,7 +5298,7 @@ func f(x: u8) -> u32 => put(x, 3)
 
 An integer constant also fits a plain pointer parameter, since one from 0 to 0xFFFFFFFF stands for an address ([An address as a constant](#25-pointer-types)): beside `kind(x: u32)` and `kind(p: *[4]u8)`, `kind(7)` is `'kind' is ambiguous for (int(7))`, and so is `kind(0)`; `kind(7:u32)` says which. A constant past 32 bits, or a negative one, is no address, so beside `kind(x: u64)` and `kind(p: *[4]u8)`, `kind(5000000000)` is the first. A slice never takes a number, so beside `kind(s: []u8)` a literal goes to the number.
 
-A value known to lie in a range ([Ranged Integers](#ranged-integers)), such as a loop counter or `k & 7`, is exact for a parameter of that very range, and otherwise for its type without the range: beside `pick(x: u32)` and `pick(x: u64)`, `pick(k & 7)` is `pick(x: u32)`, and beside `pick(x: u32#8)` and `pick(x: u32)`, `pick(k & 7)` is the first while a `u32#4` is the second. A literal has no range, so beside `pick(x: u32#4)` and `pick(x: u64)` (or `pick(x: u32)`), `pick(3)` fits both and should be ambiguous; the compiler calls the unranged one (a known bug), so write `pick(3:u64)`, or give the value its range. A string is typed: `"abcd"` is a `*[4]u8` ([String Literals](#string-literals)), so beside `at4(p: *[4]u8)` and `at4(s: []u8)`, `at4("abcd")` is the first and `at4("abc")` the second. A `*mut` pointer is exact only for a `*mut` parameter: a `*mut [4]u8` converts to both of those functions, and the call is ambiguous. A message shows an array literal with its elements' default type, `[4]i32`, or with the type one of its elements is given.
+A value known to lie in a range ([Ranged Integers](#ranged-integers)), such as a loop counter or `k & 7`, is exact for a parameter of that very range, and otherwise for its type without the range: beside `pick(x: u32)` and `pick(x: u64)`, `pick(k & 7)` is `pick(x: u32)`, and beside `pick(x: u32#8)` and `pick(x: u32)`, `pick(k & 7)` is the first while a `u32#4` is the second. A literal has no range, so beside `pick(x: u32#4)` and `pick(x: u64)` (or `pick(x: u32)`), `pick(3)` fits both and should be ambiguous; the compiler calls the unranged one (a known bug), so write `pick(3:u64)`, or give the value its range. A string is typed: `"abcd"` is a `*[4]u8` ([String Literals](#string-literals)), so beside `at4(p: *[4]u8)` and `at4(s: []u8)`, `at4("abcd")` is the first and `at4("abc")` the second. A `*mut` pointer (or slice) is exact for a `*mut` parameter of its type, and where no function takes that, for the const one: beside those two `at4`s, `at4(bytes)` with a `*mut [4]u8` is the first, as a ranged value is exact for its type without the range. A message shows an array literal with its elements' default type, `[4]i32`, or with the type one of its elements is given.
 
 ```ents
 func pick(x: u32) -> u32 => 32
@@ -5303,12 +5324,11 @@ func at4(s: []u8) -> u32 => 0
 
 data bytes = mut [0:u8; 4]
 
-func f() -> u32 => at4(bytes)
+func f() -> u32 => at4(bytes)                // *mut [4]u8: exact for *[4]u8
 func g() -> u32 => at4([1, 2, 3, 4])
 ```
 
 ```errors
-'at4' is ambiguous for (*mut [4]u8)
 'at4' is ambiguous for ([4]i32)
 ```
 
@@ -6598,16 +6618,16 @@ The count of a shift or rotate can be any integer type: it doesn't have to match
 | `u8`, `i8`, `u16`, `i16` | typed, no wider than the value | 32 bits, by the count modulo 32, then cut to the value's width | the value's type |
 | 32 bits or wider | typed, no wider than the value | the value's width, by the count modulo it | the value's type |
 | any integer | typed, wider than the value | the count's width with the value's signedness, the value widened first | that type |
-| a constant | typed | the count's type, without its range | the count's type |
+| a constant | typed | the type the shift is used as, as any constant takes (the compiler uses the count's type, without its range: a known bug, below) | that type |
 | a constant | a constant | exactly | the type the shift is used as |
 
-So on a `u8`, `x << n` with `n: u32` is a `u32` (returned as a `u8` it is `cannot assign u32 to u8`), and `1 << n` with `n: u8` is a `u8`, also in `let w: u32 = 1 << n`. `x <<= n` always keeps `x`'s type ([4.5](#45-assignment-and-compound-assignment)). The paragraphs below give the details.
+So on a `u8`, `x << n` with `n: u32` is a `u32` (returned as a `u8` it is `cannot assign u32 to u8`), and `1 << n` takes the type it is used as, a `u32` in `let w: u32 = 1 << n` (the compiler makes it a `u8` for `n: u8`: a known bug, below). `x <<= n` always keeps `x`'s type ([4.5](#45-assignment-and-compound-assignment)). The paragraphs below give the details.
 
 The result has the value's type, unless the count's type is wider. Then the shift is done in the integer type of the count's width and the value's signedness, the value widening to it first (sign-extended if it is signed), and that type is the result's. So with a `u8` value, a `u32` or an `i32` count gives a `u32`, and a `u64` or an `i64` count a `u64`; with an `i8` value, a `u32` count gives an `i32` (`i32.shr_s`), and a `u64` count an `i64`.
 
 A constant count takes the value's type and has to be a value of it: `x << 8` on a `u8` is a shift by the `u8` 8, and `x << 256` is `cannot assign int(256) to u8`. A negative count is taken by its low bits like any other, so `x << -3` on an `i32` is `x << 29`, and so is a negative count of a constant: `1 << -3` is 536870912 as an `i32`, its type where nothing gives one, and 2^61 as an `i64`. Otherwise two constants shift exactly, as other operators on constants do: `1 << 40` is 1099511627776, an `i64` where nothing gives it a type, and `1 << 33` is no `u32`. A shift whose exact value no `i64` holds, `1 << 64` with nothing to type it, should be refused as `18446744073709551616` is; the compiler takes it as an `i64` and gives 1 (a known bug).
 
-A constant value shifted by a count that has a type takes the count's type, without its range, whatever the shift is used as: an exception to the rule that a constant takes the type it is used as ([Comptime Literal Promotion](#comptime-literal-promotion)). `1 << n` with a `u8` count is a `u8` shift also in `let x: u32 = 1 << n`, and with a `u32` count it is a 32-bit shift also beside a `u64`: `x | 1 << i`, with `x` a `u64` and `i` a `u32`, sets bit `i % 32`, not bit `i`. Give the value the result's type: `1:u32 << n`, `x | 1:u64 << i`.
+A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it takes the count's type, without its range. The compiler instead always gives it the count's type (a known bug): `1 << n` with a `u8` count is a `u8` shift also in `let x: u32 = 1 << n`, and `x | 1 << i` above sets bit `i % 32`. Until it is fixed, give the value the result's type: `1:u32 << n`, `x | 1:u64 << i`.
 
 A rotation is always within the value's own width, whatever the count's type: `x <<< 1` on a `u8` moves its top bit to the bottom.
 
@@ -6620,9 +6640,8 @@ func halve(x: i32) -> i32 => x >> 1            // keeps the sign
 func spread(b: u8, n: u32) -> u32 => b << n    // shifted as a u32: the count is wider
 func sar(x: i8, n: u32) -> i32 => x >> n       // an i32, shifted with x's sign
 func sar64(x: i8, n: u64) -> i64 => x >> n     // an i64: the count is 64 bits
-func bit(n: u8) -> u8 => 1 << n                // the 1 takes the count's type
+func bit(n: u8) -> u8 => 1 << n                // a u8 shift
 func with_bit(x: u64, i: u32) -> u64 => x | 1:u64 << i
-func low_bit(x: u64, i: u32) -> u64 => x | 1 << i   // a u32 shift: bit i % 32
 func rotr(x: u32, n: u32) -> u32 => x >>> n
 func swap_nibbles(b: u8) -> u8 => b <<< 4
 
@@ -6636,7 +6655,6 @@ test "bits" {
   assert bit(7) == 128
   assert bit(8) == 0
   assert with_bit(0, 40) == 0x10000000000
-  assert low_bit(0, 40) == 0x100
   assert rotr(1, 1) == 0x80000000
   assert swap_nibbles(0x12) == 0x21
 }
@@ -6969,7 +6987,7 @@ cannot set 'sum': not defined (use 'let' to create a new binding)
 
 <!-- spec:end -->
 
-A pattern with more parts than the value has fields is an error (for a `let`, `tuple has 2 fields, but pattern has 3`); for a `set` from a call the compiler accepts it and leaves the extra variables as they were (a known bug), so write only as many parts as the value has. A pattern with fewer parts sets the first fields and leaves the rest. With a tuple literal written out, a shorter pattern should set the first fields too, as `let (a, b) = (1, 2, 3)` does, but it is refused (`cannot assign (int(1), int(2), int(3)) to (u32, u32)`, a known bug): write only the parts that are set.
+A pattern by position has exactly one part for each field of the value, `_` for a field it leaves ([6.5](#65-let-destructuring)): `set (a, _, c) = f()`. The compiler gets this wrong (known bugs): for a `set` from a call it accepts more parts than the value has and leaves the extra variables as they were; it accepts fewer parts and sets the first fields; with a tuple literal written out it refuses a shorter pattern (`cannot assign (int(1), int(2), int(3)) to (u32, u32)`); and `_` is a syntax error. So write exactly as many parts as the value has, each a name.
 
 #### Compound Assignment
 
@@ -7211,7 +7229,7 @@ index type u32#5 may exceed *[4]i32 bounds
 
 <!-- spec:end -->
 
-A proven index can still be given to `??` or `if let`, which take any index into a slice or a `*[N]T`. It is then checked when the program runs like any other, so `table[2] ?? 0` compiles to a comparison that always holds, and its fallback is never used: where an index is proven, read the element directly. A range is different: one proven when the program is compiled (constant bounds within a `*[N]T`, `buf[1..3]`, [4.8](#48-slicerange-syntax)) is a plain slice with nothing to resolve, so `buf[1..3] ?? ""` is `?? requires an optional expression or bounds-checked index`, and `if let` refuses it alike. Use it directly. The two differ because a range has a type of its own, `[]T` when it is proven and `?[]T` when it is not, and `??` and `if let` take an optional. An element has no optional type (there is no `?u32`), so they take the index expression itself, proven or not.
+A proven index can still be given to `??` or `if let`, which take any index into a slice or a `*[N]T`. It is then checked when the program runs like any other, so `table[2] ?? 0` compiles to a comparison that always holds, and its fallback is never used: where an index is proven, read the element directly. A range proven when the program is compiled (constant bounds within a `*[N]T`, `buf[1..3]`, [4.8](#48-slicerange-syntax)) is taken the same way: `buf[1..3] ?? ""` and `if let s = buf[1..3]` accept it, its fallback never used and its `else` never run. The compiler refuses both (`?? requires an optional expression or bounds-checked index`, a known bug): a proven range is a plain `[]T` with nothing to resolve, so use it directly.
 
 A slice's length is only known at run time, so a constant index into a slice is checked like any run-time one: `s[0] ?? 0`, or `if let`. A ranged index whose range may pass `N` proves nothing, and is checked like any run-time index: its element is an optional where it can be one, and `if let` or `??` resolves it; anywhere else it is an error.
 
@@ -8193,7 +8211,7 @@ A `for` binds one variable, `for x in xs`, or two, `for i, x in xs`: the index f
 
 #### Counting
 
-`for i in n` runs its body `n` times, with `i` counting from 0 up to `n - 1`. The count is an integer of at most 32 bits (`a loop count must be an integer of at most 32 bits, not i64`, or `... not f64` for a float), evaluated once, before the loop: changing what it was computed from inside the loop doesn't change how often it runs. `i` is a `u32` that starts at 0. Before the first pass the loop tests whether the count is above 0, signed for a signed count, so a negative count runs the loop zero times, and a count that isn't negative is the same number as a `u32`. After each pass, one a `continue` ends too, `i` is stepped by 1, wrapping at 2^32, and the next pass runs while the stepped `i` is below the count, the two compared as `u32`s for either kind of count ([11.3](#113-control-flow-instructions)). So whatever the count's type, a pass that sets `i` to a value from the count minus 1 up to `0xFFFFFFFE` is the last one; one that sets it to a smaller value, or to `0xFFFFFFFF`, which the step wraps to 0, is followed by a pass with the stepped `i` ([Loop Variables](#loop-variables)). With `n: i32` of 5, an `i = 0x80000000` in the body ends the loop, as it does with `n: u32`, and an `i = 0xFFFFFFFF` in the first pass is followed by five more, with `i` from 0 to 4. With a constant count `N`, `i` is a `u32#N` ([Ranged Integers](#ranged-integers)), which proves an index into a `*[N]T` with no run-time check. A count that is a variable gives `i` no range, a ranged one too: with `n: u32#4`, `for i in n` makes `i` a plain `u32`. To index with it, count to the constant and stop at the variable, `for i in 4 { break when i >= n ... }`, where `i` is a `u32#4`. A constant count that isn't negative is a `u32` too: `for i in 3000000000` counts to it as a `u32` (not as the `i64` the constant is on its own), and a count no `u32` holds, such as `5000000000`, is an error (`cannot assign int(5000000000) to u32`). A negative constant count is an `i32` count, as a negative `i32` variable is: `for i in -3` runs no pass, and its `i` is a plain `u32`. A count computed from constants with operators should be its value; the compiler takes the number furthest from zero among its operands instead (the number [Comptime Literal Promotion](#comptime-literal-promotion) checks; for a count, a known bug). So `for k in n / 4` with `def n = 8` gives `k` the range `u32#8`, and `two[k]` on a `*[2]u32` is refused. A negative count whose largest operand is positive, such as `2 - 3`, runs as the `u32` 4294967295 with `i` taken as a `u32#3`, so an index that range claims to prove is read past the array with no check. Write a constant count as a literal, a `.len`, or a `def` whose value is a literal (`def half = 4`).
+`for i in n` runs its body `n` times, with `i` counting from 0 up to `n - 1`. The count is an integer of at most 32 bits (`a loop count must be an integer of at most 32 bits, not i64`, or `... not f64` for a float), evaluated once, before the loop: changing what it was computed from inside the loop doesn't change how often it runs. `i` is a `u32` that starts at 0. Before the first pass the loop tests whether the count is above 0, signed for a signed count, so a negative count runs the loop zero times, and a count that isn't negative is the same number as a `u32`. After each pass, one a `continue` ends too, `i` is stepped by 1, wrapping at 2^32, and the next pass runs while the stepped `i` is below the count, the two compared as `u32`s for either kind of count ([11.3](#113-control-flow-instructions)). So whatever the count's type, a pass that sets `i` to a value from the count minus 1 up to `0xFFFFFFFE` is the last one; one that sets it to a smaller value, or to `0xFFFFFFFF`, which the step wraps to 0, is followed by a pass with the stepped `i` ([Loop Variables](#loop-variables)). With `n: i32` of 5, an `i = 0x80000000` in the body ends the loop, as it does with `n: u32`, and an `i = 0xFFFFFFFF` in the first pass is followed by five more, with `i` from 0 to 4. With a constant count `N`, `i` is a `u32#N` ([Ranged Integers](#ranged-integers)), which proves an index into a `*[N]T` with no run-time check. A count that is a plain variable gives `i` no range. A ranged one gives `i` the range below the count's largest value, since the count is tested before each pass: with `n: u32#5`, `for i in n` makes `i` a `u32#4`. The compiler makes it a plain `u32` (a known bug); until it is fixed, count to the constant and stop at the variable, `for i in 4 { break when i >= n ... }`, where `i` is a `u32#4`. A constant count that isn't negative is a `u32` too: `for i in 3000000000` counts to it as a `u32` (not as the `i64` the constant is on its own), and a count no `u32` holds, such as `5000000000`, is an error (`cannot assign int(5000000000) to u32`). A negative constant count is an `i32` count, as a negative `i32` variable is: `for i in -3` runs no pass, and its `i` is a plain `u32`. A count computed from constants with operators should be its value; the compiler takes the number furthest from zero among its operands instead (the number [Comptime Literal Promotion](#comptime-literal-promotion) checks; for a count, a known bug). So `for k in n / 4` with `def n = 8` gives `k` the range `u32#8`, and `two[k]` on a `*[2]u32` is refused. A negative count whose largest operand is positive, such as `2 - 3`, runs as the `u32` 4294967295 with `i` taken as a `u32#3`, so an index that range claims to prove is read past the array with no check. Write a constant count as a literal, a `.len`, or a `def` whose value is a literal (`def half = 4`).
 
 There is no range form: `for i in 2..10` is a syntax error. Count from 0 and add the start, or loop over the elements of a range of an array or slice ([4.8](#48-slicerange-syntax)). A count loop has one variable; with two, `for i, j in n`, the first is never set (a known bug).
 
@@ -8287,7 +8305,7 @@ test "counting" {
 
 #### Elements
 
-`for x in xs` runs its body once for each element of `xs`, first to last, with `x` a copy of the element; `for i, x in xs` also gives the element's index `i`, a plain `u32` from 0, even over a `*[N]T`: it has no range, so it proves no index into another array (`runtime index on *[3]u32 requires 'if let' or '??'`). To walk two arrays of one length together, count instead: `for i in xs.len` makes `i` a `u32#N` ([Counting](#counting)). These have elements a loop walks:
+`for x in xs` runs its body once for each element of `xs`, first to last, with `x` a copy of the element; `for i, x in xs` also gives the element's index `i`, a `u32` from 0. Over a `*[N]T` the index is a `u32#N`, as a loop's own variables are read-only ([Loop Variables](#loop-variables)), so it proves an index into another array of N elements. The compiler gives it no range (a known bug): over a `*[3]u32`, `ys[i]` is `runtime index on *[3]u32 requires 'if let' or '??'`. Until it is fixed, walk two arrays of one length together by counting: `for i in xs.len` makes `i` a `u32#N` ([Counting](#counting)). These have elements a loop walks:
 
 - a slice, `[]T` or `[]mut T`;
 - a pointer to a fixed array, `*[N]T` or `*mut [N]T`: a `data` block, a string literal, or a fixed array that lies in memory, such as the field `p.cells` of the struct a pointer `p` points to;
@@ -8369,7 +8387,7 @@ Nothing else is looped over, and each has its way:
 
 - a many-pointer, `[*]T`, has no length: make a slice of it and a length, `let s: []T = (p, n)`;
 - a `*[!]T` has its length only when it is scanned for: make the slice once, `(z.ptr, z.len)`, and loop over that;
-- a packed `*[NxM]T`: loop over the row index, `for i in p.len`, and then over the row `p[i]`;
+- a packed `*[NxM]T` is looped over by row, `for row in p`, each row the `*[M]T` that `p[i]` gives; the compiler refuses that loop, with a misleading message and a follow-on error (a known bug), so until it is fixed loop over the row index, `for i in p.len`, and then over the row `p[i]`;
 - an array held in registers, a `[N]T` variable or an array literal written in place, is indexed by constants only ([2.4](#24-fixed-arrays-value-type)): a loop needs it in memory, so write `for x in &[1, 2, 3]` (a cell of its own, [Literals in Memory](#literals-in-memory)), give the variable a slice type, `let xs: []i32 = [1, 2, 3]`, or lay the array out with `data`;
 - an optional slice, `?[]T`, may be none: resolve it with `if let` or `??` first;
 - a pointer to one value, `*T`, and a number that isn't an integer of at most 32 bits.
@@ -8747,7 +8765,7 @@ test "deferred expressions run at exit, newest first" {
 
 - The deferred expression is evaluated when the block exits, not when `defer` runs: `defer note(d)` notes `d` as it is at exit.
 - A `return` computes its value first; deferred expressions run after, and the value is returned unchanged. With named results, `return value` does not assign them, so a deferred expression reads them as they were. A trailing expression's value is stored in them before deferred expressions run.
-- A deferred expression that assigns a named result changes what the caller gets at some exits and not at others (a known bug). At a bare `return` (`return when c` too) the named results are read before the deferred expressions run; at the end of the body, after a trailing value too, they are read after. So with `defer if n > 3 { n = 3 }`, a body that ends with `n = k` returns 3 for a `k` of 5, and the same body with a last `return` returns 5. Do not assign a named result in a deferred expression.
+- A deferred expression that assigns a named result changes what the caller gets at every exit that returns the results: at a bare `return` (`return when c` too) and at the end of the body the deferred expressions run and then the results are read, while `return value` fixes its value before they run. The compiler reads the results before the deferred expressions at a bare `return` (a known bug); at the end of the body, after a trailing value too, they are read after. So with `defer if n > 3 { n = 3 }`, a body that ends with `n = k` returns 3 for a `k` of 5, and the same body with a last `return` returns 5. Do not assign a named result in a deferred expression.
 - `defer` takes an expression, most often a call, and drops its value. An `if` defers a choice made at exit, `defer if dirty { flush() }`, and its blocks may hold statements. An assignment is a statement, so `defer x = 0` is a syntax error.
 - A deferred expression can't `return`, or `break` or `continue` a loop outside it (`cannot return from inside a deferred expression`, `cannot break out of a deferred expression`). A loop inside it can use `break` and `continue` as usual.
 - A trap is not an exit of a block: it ends the whole call into wasm, and no deferred expression runs ([9.7](#97-traps)).
@@ -9708,6 +9726,8 @@ runtime index on []Color requires 'if let' or '??'
 ### 6.5 Let Destructuring
 
 `let` and `set` take a value apart with a binding pattern ([6.1](#61-pattern-forms)): by position, by field name, nested by position, or as names after `let` without parentheses. A `let` declares the variables ([3.3](#33-variables)); a `set` assigns variables that exist ([4.5](#45-assignment-and-compound-assignment)). Both take apart tuples, structs and the several results of a call. They do not take apart a slice (`cannot destructure non-tuple type: []u8`: read its `.ptr` and `.len`) or a pointer (`cannot destructure non-tuple type: *Point`): take apart what the pointer points at, `let (x, y) = p.*`. The whole value is computed before any variable is given its part.
+
+**Every part, and `_`.** A pattern by position has a part for each field of what it takes apart, no more and no fewer: `let (a, b) = triple()`, for a function with three results, is an error, as `let (a, b, c, d) = triple()` is. A part that binds nothing is written `_`: `let (_, b, _) = triple()`, `let q, _ = divmod(n, 5)`, `set (x, _) = p`. `_` is no name: it can be written several times and nothing reads it. It is also a loop variable that binds nothing, `for _ in n`. The compiler accepts a pattern with fewer parts, binding the first fields, and refuses `_` as a syntax error, in a pattern and as a loop variable (known bugs): until they are fixed, give each part a name, and the loop a variable it does not read.
 
 <!-- spec:begin compile -->
 
@@ -12465,7 +12485,7 @@ memcpy length 20 exceeds buffer size 4 bytes
 
 `sizeof(T)` is the number of bytes a value of type `T` takes in memory ([9.6](#96-structs-and-slices-in-memory)): 1 for a `u8` or a `bool`, 4 for any pointer, 8 for any slice, the sum of the fields for a struct, N times the element for `[N]T`, the tag and its largest payload for an enum ([Memory Representation](#memory-representation)), 0 for `()`. Its operand is a type, never a value: `sizeof(x)` of a variable is a syntax error, so the size of what a variable holds is the size of its type. It is a `u32` constant, which widens as a `u32` does (to a `u64`, not to an `i32` or a `u8`: `cannot assign u32 to u8`), and the compiler knows it wherever a constant is wanted: a length (`[sizeof(Pt) * 4]u8`), a range (`u32#(sizeof(Pt))`), a `def`, a global's initializer, a value in `data`. A type with no size is an error: a host reference, which is never in memory (`cannot take the size of Canvas: a host reference has no bytes, so it is never in memory ...`). `[!]T` is the pointer `*[!]T`, whose size is 4, but `sizeof([!]u8)` is refused (`sizeof: cannot compute size of dynamically sized type`) and a struct field written `[!]T` is given no size (a known bug): write `*[!]T` there.
 
-`sizeof data`, written without parentheses (`sizeof(data)` is a syntax error), is the address just past the last byte of the program's data: where memory that nothing is laid out in begins ([9.0](#90-data-layout)). It is a `u32`, the same in every module of a program (larger in the test build than in the compiled program, [9.0](#90-data-layout)), and known only once the whole program is laid out: it is read in a function, but it is no constant of the source, so it starts no global, `def` or `data` and is no length (`global initializer must be a compile-time constant`).
+`sizeof data`, written without parentheses (`sizeof(data)` is a syntax error), is the address just past the last byte of the program's data: where memory that nothing is laid out in begins ([9.0](#90-data-layout)). It is a `u32`, the same in every module of a program (larger in the test build than in the compiled program, [9.0](#90-data-layout)), and known only once the whole program is laid out: it is read in a function, and it also starts a global (`global heap: u32 = sizeof data`) and is a value in `data`, both laid out once the program's data is; it is no constant of the source, so it is no `def`'s value and no length. The compiler refuses it in a global's initializer and in `data` (`global initializer must be a compile-time constant`; a known bug): set such a global in a function, `heap = sizeof data`.
 
 <!-- spec:begin compile -->
 

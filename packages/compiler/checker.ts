@@ -7773,6 +7773,11 @@ class CheckContext {
       )
     let found = exact((type) => type)
     if (found.length !== 1) found = exact(withoutRanges)
+    // A *mut argument is exact for the const parameter where no function
+    // takes the *mut (#222), as a ranged value is for the plain type.
+    const asConst = (type: ResolvedType): ResolvedType => type.kind === 'pointer' && type.mutable ? { ...type, mutable: false }
+      : type.kind === 'slice' && type.mutable ? { ...type, mutable: false } : type
+    if (found.length !== 1) found = exact((type) => withoutRanges(asConst(type)))
     // A tuple literal gives a struct's fields by name or by place wherever it
     // stands, inside another literal and behind & too, and with no names at
     // all: s((n: k, at: (y: 1, x: 2))), k(&(y: 1, x: n)) and g((n, 1)) are
