@@ -277,14 +277,16 @@ ${ffi ? `
 
 \`\`\`c
 ${n}_ffi* p = ${n}_ffi_new();          // NULL if it could not be made
-uint32_t r = ${n}_<export>(p, ...);    // 0 if the call trapped
-if (${n}_ffi_trap(p) != 0) {          // the trap of the instance's last call, 0 for none
+uint32_t r = ${n}_<export>(p, ...);    // 0 if the call trapped, or an earlier one did
+if (${n}_ffi_trap(p) != 0) {          // the instance's first trap, 0 for none
   /* ${n}_ffi_trap_text(code) says why; delete the instance and make a new one */
 }
 ${n}_ffi_delete(p);
 \`\`\`
 
-Each export catches its own trap, so a trap never ends the process. The runtime is set up on
+Each export catches its own trap, so a trap never ends the process. A trap stays with the
+instance: each later call returns 0 without running, so one check after a series of calls sees
+a trap in any of them. The runtime is set up on
 the first call from each thread; before a thread that called in ends, call
 \`${n}_ffi_thread_end()\` on it, which frees what was set up for it (a signal stack with guard
 pages). Use an instance from one thread at a time. A Dart isolate that makes its own instance
@@ -411,8 +413,10 @@ export function ffiFiles(name: string, header: string, threads = true): { h: str
  *
  * ${n}_ffi_new() makes an instance (NULL if that fails); each export is a
  * function of the instance and the export's own arguments. A call that traps
- * returns 0, and ${n}_ffi_trap() says why (0 when the last call of the
- * instance did not trap); after a trap, make a new instance. An instance is
+ * returns 0, and ${n}_ffi_trap() says why (0 while the instance has not
+ * trapped). The trap stays: every later call of the instance returns 0
+ * without running, so checking once after many calls is enough; delete the
+ * instance and make a new one to go on. An instance is
  * used by one thread at a time; ${threads ? 'each thread that calls one is set up for the\n * runtime on its first call' : "this wabt's runtime is set up for the first thread that\n * calls in, and only that one may"}.${skipped.length > 0 ? `\n *\n * Left out (an argument or result that is no number, or more than one
  * result): ${skipped.join(', ')}.` : ''}
  */
@@ -437,7 +441,7 @@ typedef struct ${n}_ffi ${n}_ffi;
 
 ${n.toUpperCase()}_FFI_API ${n}_ffi* ${n}_ffi_new(void);
 ${n.toUpperCase()}_FFI_API void ${n}_ffi_delete(${n}_ffi* p);
-/* The trap of the instance's last call: 0 for none, else wasm2c's trap code */
+/* The instance's trap: 0 for none, else wasm2c's code for its first trap */
 ${n.toUpperCase()}_FFI_API int32_t ${n}_ffi_trap(const ${n}_ffi* p);
 /* What a trap code means, in English */
 ${n.toUpperCase()}_FFI_API const char* ${n}_ffi_trap_text(int32_t trap);
@@ -546,6 +550,7 @@ uint64_t ${n}_ffi_memory_size(${n}_ffi* p) { return w2c_${w}_${memory}(&p->m)->s
 ` : ''}${exports.map((e) => `
 ${sig(e)} {
   ready();
+  if (p->trap != WASM_RT_TRAP_NONE) return${e.result === 'void' ? '' : ' 0'}; /* trapped before: it stays so */
 ${e.result === 'void' ? '' : `  volatile ${T(e.result)} r = 0;\n`}  p->trap = (int32_t)wasm_rt_impl_try();
   if (p->trap == WASM_RT_TRAP_NONE) ${e.result === 'void' ? '' : 'r = '}w2c_${w}_${e.c}(&p->m${e.params.map((_, i) => `, a${i}`).join('')});
 ${e.result === 'void' ? '' : '  return r;\n'}}
