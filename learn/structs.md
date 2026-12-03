@@ -1,3 +1,6 @@
+---
+image: /site/share.png
+---
 # Structs, tuples and enums
 
 <!-- spec:begin compile -->

@@ -60,13 +60,16 @@ p, ul, ol, dl, table, pre, blockquote, figure { margin: 0 0 1.1em; }
 hr { border: 0; border-top: 1px solid var(--rule); margin: 3rem 0; }
 .lede { font-size: 1.3rem; line-height: 1.5; color: var(--ink-2); }
 .kicker { font: 600 0.78rem/1 var(--sans); letter-spacing: 0.14em; text-transform: uppercase; color: var(--gold); margin: 0 0 1rem; }
+/* A post's date and kind, from its front matter (_layout.html): "Release · 2 December 2026" */
+.kicker:empty { display: none; }
+.kicker[data-kind]:not([data-kind=""])::before { content: attr(data-kind) " · "; }
 .muted { color: var(--muted); }
 .wrap { width: min(var(--wide), 100% - 3rem); margin-inline: auto; }
 .narrow { width: min(var(--measure), 100% - 3rem); margin-inline: auto; }
 
 /* Code */
 code, pre, kbd { font-family: var(--mono); font-variant-numeric: normal; font-variant-ligatures: none; }
-:not(pre) > code { font-size: 0.84em; padding: 0.1em 0.32em; border-radius: 4px; background: var(--wash); border: 1px solid var(--rule); white-space: nowrap; }
+:not(pre) > code { font-size: 0.84em; padding: 0.1em 0.32em; border-radius: 4px; background: var(--wash); border: 1px solid var(--rule); overflow-wrap: break-word; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 pre {
   font-size: 0.8rem; line-height: 1.6;
   background: var(--sheet); border: 1px solid var(--rule); border-radius: 10px;
@@ -90,6 +93,9 @@ pre:has(> code.language-wat), pre.wat { background: var(--wash); }
 .site-nav { display: flex; gap: 1.6rem; margin-left: auto; font: 500 0.92rem/1 var(--sans); }
 .site-nav a { color: var(--ink-2); text-decoration: none; }
 .site-nav a:hover, .site-nav a[aria-current] { color: var(--accent); }
+/* The section a prose page is in, from its path (_layout.html), before any script runs */
+[data-path^="/learn/"] .site-nav a[href="/learn/"], [data-path^="/docs/"] .site-nav a[href^="/docs/"],
+[data-path^="/examples/"] .site-nav a[href="/examples/"], [data-path^="/devlog/"] .site-nav a[href="/devlog/"] { color: var(--accent); }
 .site-footer { border-top: 1px solid var(--rule); margin-top: 6rem; padding: 2.5rem 0 3.5rem; font: 0.88rem/1.6 var(--sans); color: var(--muted); }
 .site-footer .wrap { display: flex; flex-wrap: wrap; gap: 1rem 2.5rem; justify-content: space-between; }
 .site-footer nav { display: flex; flex-wrap: wrap; gap: 1.5rem; }
@@ -125,6 +131,7 @@ blockquote { margin-left: 0; padding: 0.2rem 0 0.2rem 1.25rem; border-left: 3px 
 .doc aside h2 { font: 600 0.72rem/1 var(--sans); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); margin: 0 0 0.9rem; }
 .doc aside ol, .doc aside ul { list-style: none; padding: 0; margin: 0; }
 .doc aside li { margin: 0; }
+.doc .contents ul ul { display: none; } /* {{toc}}'s parts: the outline shows those of the section being read */
 .doc aside a { display: block; padding: 0.28rem 0 0.28rem 0.8rem; border-left: 2px solid transparent; color: var(--ink-2); text-decoration: none; }
 .doc aside a:hover { color: var(--accent); }
 .doc aside a.here { color: var(--accent); border-left-color: var(--accent); }

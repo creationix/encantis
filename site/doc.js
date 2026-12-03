@@ -58,8 +58,9 @@ for (const h of article.querySelectorAll('h2[id], h3[id], h4[id]')) {
 const h2s = [...article.querySelectorAll('h2[id]')]
 const chapter = GUIDE.findIndex(([href]) => href === path)
 
+// Elsewhere the contents are the page's sections, which revision writes ({{toc}}).
 if (chapter >= 0) {
-  contents.append(list(GUIDE.map(([href, text], i) => {
+  contents.replaceChildren(list(GUIDE.map(([href, text], i) => {
     const li = link(href, `${i === 0 ? '' : `${i}. `}${text}`)
     if (i === chapter) li.firstChild.classList.add('here')
     return li
@@ -71,8 +72,6 @@ if (chapter >= 0) {
   if (prev) pager.insertAdjacentHTML('beforeend', `<a class="prev" href="${prev[0]}"><small>Previous</small>${prev[1]}</a>`)
   if (next) pager.insertAdjacentHTML('beforeend', `<a class="next" href="${next[0]}"><small>Next</small>${next[1]}</a>`)
   article.append(pager)
-} else {
-  contents.append(list(h2s.map((h) => link(`#${h.id}`, title(h)))))
 }
 
 // The section being read: the last heading above the top of the window

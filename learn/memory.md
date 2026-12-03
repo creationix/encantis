@@ -1,3 +1,6 @@
+---
+image: /site/share.png
+---
 # Memory, pointers and slices
 
 <!-- spec:begin compile -->

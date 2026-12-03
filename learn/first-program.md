@@ -1,3 +1,6 @@
+---
+image: /site/share.png
+---
 # A first program
 
 <!-- spec:begin compile -->

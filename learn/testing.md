@@ -1,3 +1,6 @@
+---
+image: /site/share.png
+---
 # Testing and tools
 
 <!-- spec:begin compile -->

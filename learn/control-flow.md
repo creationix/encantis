@@ -1,3 +1,6 @@
+---
+image: /site/share.png
+---
 # Control flow
 
 <!-- spec:begin compile -->

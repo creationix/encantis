@@ -1,3 +1,6 @@
+---
+image: /site/share.png
+---
 # Learn Encantis
 
 Encantis is a small language for writing WebAssembly modules. You write functions, types and data. The compiler checks them and turns them into a module that does exactly what the source says and nothing more: no runtime, no garbage collector, no allocation you didn't write.

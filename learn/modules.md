@@ -1,3 +1,6 @@
+---
+image: /site/share.png
+---
 # Modules and the host
 
 <!-- spec:begin compile -->
