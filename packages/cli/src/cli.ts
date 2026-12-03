@@ -14,7 +14,7 @@ import { createTestHost } from '@encantis/compiler/test-host'
 import { realpathSync } from 'node:fs'
 import { basename, join, relative, resolve } from 'node:path'
 import wabt from 'wabt'
-import { CHECKS, type Checks, findWasm2c, LibError, libName, sources, writeLib } from './lib'
+import { CHECKS, type Checks, findWasm2c, LibError, libName, sourcesWritten, writeLib } from './lib'
 import { BINARYEN_VERSION, brotliSize, gzipSize, OptimizeError, type OptimizeMode, optimizeWasm, watToWasm } from './wasm'
 
 type WabtModule = ReturnType<Awaited<ReturnType<typeof wabt>>['parseWat']>
@@ -371,7 +371,7 @@ switch (command) {
           const lib = { name, outDir, checks, wasm2c, encantisVersion: version }
           const files = writeLib(buffer, lib)
           console.error(`Wrote ${files.length} files to ${outDir} (C name ${name}, checks ${checks}): ${files.map((f) => basename(f)).join(', ')}`)
-          console.error(`Compile ${sources(lib).join(' ')} with the program; ${join(outDir, 'README.md')} says how to call it`)
+          console.error(`Compile ${sourcesWritten(lib).join(' ')} with the program; ${join(outDir, 'README.md')} says how to call it`)
         } catch (e) {
           if (!(e instanceof LibError)) throw e
           console.error(`Error: ${e.message}`)
