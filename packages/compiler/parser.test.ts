@@ -251,6 +251,37 @@ describe('parser', () => {
       const result = parse(source)
       expect(result.errors).toHaveLength(0)
     })
+
+    // The arms of the match `f` returns, each body as the kinds of its statements.
+    const armBodies = (source: string) => {
+      const result = parse(source)
+      expect(result.errors).toHaveLength(0)
+      const fn = result.module?.decls[0] as FuncDecl
+      const match = (fn.body as ArrowBody).expr
+      if (match.kind !== 'MatchExpr') throw new Error('no match')
+      return match.arms.map((a) => (a.body.kind === 'Block' ? a.body.stmts.map((s) => s.kind) : a.body.kind))
+    }
+
+    test('an arm that exits is the block of its statement', () => {
+      expect(armBodies(`func f(x: i32) -> i32 => match x {
+  0 => return 1
+  1 => break
+  2 => continue, 3 => return 0 when x > 0
+  _ => x
+}`)).toEqual([['ReturnStmt'], ['BreakStmt'], ['ContinueStmt'], ['ReturnStmt'], 'IdentExpr'])
+    })
+
+    test('a bare return does not take the next arm as its value', () => {
+      expect(armBodies(`func f(x: i32) => match x {
+  0 => return
+  (y) => {}
+}`)).toEqual([['ReturnStmt'], []])
+      expect(armBodies('func f(x: i32) => match x { 0 => return, _ => return }')).toEqual([['ReturnStmt'], ['ReturnStmt']])
+      expect(armBodies(`func f(x: i32) => match x {
+  0 => return // done
+  _ => {}
+}`)).toEqual([['ReturnStmt'], []])
+    })
   })
 
   describe('if-let expressions', () => {

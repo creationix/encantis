@@ -8611,7 +8611,7 @@ A trap ends the call into wasm at once: nothing after it runs, deferred expressi
 
 ### 5.4 Match Expressions
 
-`match subject { arms }` compares a value with patterns. Each arm is one or more patterns separated by commas, `=>`, and an expression or a block. Arms are separated by whitespace, and a comma may follow an arm, so `match k { 0 => 1, 1 => 2, _ => 3 }` fits on one line. An arm's value is an expression, and an expression goes on across a line break when the next line starts with an operator ([1.6](#16-statements-and-line-breaks)). So an arm whose first pattern is a negative number joins the value of the arm on the line before it: `1 => "up"` followed by a line `-1 => "down"` is read as `"up" - 1`, and the `=>` after it is a syntax error. End the arm before such a pattern with a comma:
+`match subject { arms }` compares a value with patterns. Each arm is one or more patterns separated by commas, `=>`, and an expression, a block, or a `return`, `break` or `continue` (below). Arms are separated by whitespace, and a comma may follow an arm, so `match k { 0 => 1, 1 => 2, _ => 3 }` fits on one line. An arm's value is an expression, and an expression goes on across a line break when the next line starts with an operator ([1.6](#16-statements-and-line-breaks)). So an arm whose first pattern is a negative number joins the value of the arm on the line before it: `1 => "up"` followed by a line `-1 => "down"` is read as `"up" - 1`, and the `=>` after it is a syntax error. End the arm before such a pattern with a comma:
 
 <!-- spec:begin compile -->
 
@@ -8728,6 +8728,66 @@ cannot match *u32 against int(0)
 <!-- spec:end -->
 
 Match is an expression. Used as a value, each arm needs one, unless it always exits, and the arms widen to one type, as the branches of an `if` do ([5.1](#51-conditionals)). Used as a statement, its arms can end in anything. A `match` with a `_` arm whose every arm returns counts as returning ([3.4](#34-functions)), and so does a `match` on an enum that handles every variant.
+
+An arm that exits can be written without its braces: `Fails => return 0` is `Fails => { return 0 }`, and `Fails => break` and `Fails => continue` are the same blocks of a `break` and a `continue` ([5.3](#53-control-statements)). Such an arm always exits, so it needs no value, whatever type the other arms give. A bare `return` ends at the end of its line, a comma or the `}` of the match, so it does not take the next arm as its value; a `return`'s value starts on its line. With `when` (`Fails => return 0 when done`) the arm is still that block: where the condition is false it ends without exiting and gives no value, which a `match` used as a value refuses, so `when` fits a `match` used as a statement.
+
+<!-- spec:begin compile -->
+
+```ents
+enum Taps { Fails, Clears(i32) }
+
+func first_clear(t: Taps) -> i32 {
+  let n = match t {
+    Clears(x) => x
+    Fails => return 0
+  }
+  return n * 10
+}
+
+// The sum of the clears before the first fail
+func sum(ts: []Taps) -> (total: i32) {
+  for t in ts {
+    total += match t {
+      Clears(x) => x
+      Fails => break
+    }
+  }
+}
+
+// The sum of all the clears
+func sum_all(ts: []Taps) -> (total: i32) {
+  for t in ts {
+    let v = match t {
+      Fails => continue
+      Clears(x) => x
+    }
+    total += v
+  }
+}
+
+global last: i32 = 0
+
+func note(t: Taps) {
+  match t {
+    Fails => return
+    Clears(x) => { last = x }
+  }
+  last += 100
+}
+
+test "arms that exit" {
+  assert first_clear(Fails) == 0
+  assert first_clear(Clears(3)) == 30
+  assert sum([Clears(1), Clears(2), Fails, Clears(4)]) == 3
+  assert sum_all([Clears(1), Clears(2), Fails, Clears(4)]) == 7
+  note(Fails)
+  assert last == 0
+  note(Clears(5))
+  assert last == 105
+}
+```
+
+<!-- spec:end -->
 
 A `match` compiles to nested wasm `if`s, one for each arm before the first `_` arm, the first arm outermost, each testing the subject's equality with the arm's patterns (several patterns are or-ed); the first `_` arm is the innermost `else`, and the arms after it are not compiled; with no `_` arm the innermost `else` is `unreachable`. A subject that is more than a variable's read is computed into locals first. On an enum the test is of the tag (`(i32.eq tag (i32.const k))`), every variant an arm names is tested, the last one too, and the `then` of an arm with a variant pattern starts by setting its names from their slots ([Stack Representation](#stack-representation)); a subject in memory is loaded whole first ([Memory Representation](#memory-representation)).
 

@@ -971,7 +971,10 @@ A branch is a block or `=>` and one expression: `if c => r = 1` is a syntax erro
 
 ```ebnf
 MatchExpr        = "match" Expr "{" MatchArm* "}"
-MatchArm         = NonemptyListOf<MatchPattern, ","> "=>" (Block | Expr) ","?
+MatchArm         = NonemptyListOf<MatchPattern, ","> "=>" (Block | ArmExit | Expr) ","?
+ArmExit          = "return" #armEnds                    -- bare
+                 | ReturnStmt | BreakStmt | ContinueStmt
+armEnds          = &((" " | "\t")* ("\n" | "\r" | "," | "}" | "//"))
 MatchPattern     = typeIdent "(" MatchPatternList ")"   -- constructor
                  | "(" MatchPatternList ")"             -- tuple
                  | typeIdent                            -- variant
@@ -997,9 +1000,16 @@ match status {
   404 => { handle_not_found() }
   _ => { handle_error() }
 }
+
+let n = match t {
+  Clears(x) => x
+  Fails => return 0      // the block { return 0 }
+}
 ```
 
 The compiler compares numbers, codepoints and bools, `_` matches anything, and on an enum a variant pattern (`-- variant`, or `-- constructor` with each part a name, `_` or `field:`) matches a variant and binds its fields (reference 6.3). **Not implemented:** binding, tuple and struct constructor patterns parse, and are refused by the checker (reference 6.3). There is no guard: `n if n > 3 => ...` is a syntax error.
+
+An `ArmExit` is the block of its one statement, `Fails => return 0` is `Fails => { return 0 }`, and needs no value (reference 5.4). A bare `return` (`-- bare`) ends at the end of its line, a `,` or the match's `}`, before a comment too, so the next arm is not its value.
 
 ---
 

@@ -1849,6 +1849,19 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.MatchArm
   },
 
+  // The block of the one statement: the arm is that block without braces.
+  ArmExit(stmt) {
+    return {
+      kind: 'Block',
+      stmts: [stmt.toAST()],
+      span: span(this),
+    } as AST.Block
+  },
+
+  ArmExit_bare(_return, _end) {
+    return { kind: 'ReturnStmt', value: null, when: null, span: span(this) } as AST.ReturnStmt
+  },
+
   MatchPatterns(list) {
     return list.asIteration().children.map((p: ohm.Node) => p.toAST())
   },
