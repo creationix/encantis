@@ -3105,6 +3105,24 @@ func f(xs: []u8, i: u32) { let a: [xs[i]]u8 }
 array length must be a compile-time constant
 ```
 
+The length of an array literal is a constant only where nothing in it calls a function: a call is never skipped, and a constructor is no call.
+
+```ents
+type P = (a: u32, b: u32)
+func one() -> u32 => 1
+func a() -> u32 => [one(), 2].len
+func b() -> u32 => [one(); 3].len
+def c = [one()].len
+func e() -> u32 => [P(1, 2), P(3, 4)].len
+func f(x: u32) -> u32 => [x, x + 1].len
+```
+
+```errors
+the length of a literal with calls is not a constant: write the count
+the length of a literal with calls is not a constant: write the count
+the length of a literal with calls is not a constant: write the count
+```
+
 A comptime value argument or a length that names nothing, or that calls a builtin wrongly, gets the error it would get in any code.
 
 ```ents

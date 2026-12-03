@@ -3872,6 +3872,7 @@ class CheckContext {
         const recorded = this.constants.get(expr)
         if (recorded) return recorded
         const literal = ungrouped(expr.object)
+        if ((literal.kind === 'ArrayExpr' || literal.kind === 'RepeatExpr') && this.callsIn(literal)) return null
         if (literal.kind === 'ArrayExpr' && !literal.template) return { kind: 'int', value: BigInt(literal.elements.length) }
         if (literal.kind === 'RepeatExpr') {
           const count = this.comptimeValue(literal.count, false)
@@ -9281,7 +9282,13 @@ class CheckContext {
         }
         // An array literal's length is the number of its elements, as a
         // variable's of it is: [1, 2].len is 2, compiled as that constant.
+        // Nothing of the literal is evaluated, so one with a call in it has
+        // none: no call is skipped.
         if ((unwrappedType.kind === 'comptime_array' || unwrappedType.kind === 'comptime_list') && expr.member.name === 'len') {
+          if (this.callsIn(expr.object)) {
+            this.error(expr.span.start, 'the length of a literal with calls is not a constant: write the count')
+            return RECOVERY
+          }
           const n = BigInt(unwrappedType.kind === 'comptime_array' ? unwrappedType.count : unwrappedType.elements.length)
           this.constants.set(expr, { kind: 'int', value: n })
           return comptimeInt(n)
@@ -11729,6 +11736,17 @@ class CheckContext {
   // names are: Ring(8, u32) is a type where Ring is a generic type in scope,
   // its 8 given to a value parameter. Any other call with value arguments is
   // a value, as Cell(1, 2) is. Null where it is no type.
+  // Whether an expression calls something, which has an effect: a call
+  // that builds a struct or a variant (Point(1, 2)) does not count.
+  private callsIn(expr: AST.Expr): boolean {
+    return holdsNode(expr, (node) => {
+      if (node.kind !== 'CallExpr') return false
+      const callee = (node as AST.CallExpr).callee
+      const kind = callee.kind === 'IdentExpr' ? this.lookup(callee.name)?.kind : undefined
+      return kind !== 'type' && kind !== 'typefunc' && kind !== 'variant'
+    })
+  }
+
   // A name alone that is read as a type and names nothing: `Nope`
   private namesNothing(expr: AST.Expr): boolean {
     const e = ungrouped(expr)
