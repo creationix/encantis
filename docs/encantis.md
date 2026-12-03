@@ -42,7 +42,7 @@ Source code is shown in `ents` code blocks. The examples that the compiler can p
   6. the bodies of functions and tests. With a function's body come the checks that tie its signature to it, such as `result 'n' is the parameter 'n', so it has its type: u32, not u64`, and the errors at its calls of generics, such as a comptime function argument of the wrong type ([8.6](#86-comptime-function-parameters));
   7. the instances of generics, in the order they are made ([8.3](#83-requirements)).
 
-  So an error in a later function's parameter type is listed before one in an earlier function's body. A generic type's body is checked where the type is applied, so the body of one never applied is not checked at all ([8.5](#85-generic-types)). An expression that is refused takes a type that fits wherever it is used, so its uses add no error of their own. After a few errors the compiler still reports a second, misleading one at the same place (`cannot assign i32 to u32` after `unknown identifier 'n'` in a function that returns a `u32`: known bugs); the examples here avoid them.
+  So an error in a later function's parameter type is listed before one in an earlier function's body. A generic type's body is checked where the type is applied, so the body of one never applied is not checked at all ([8.5](#85-generic-types)). An expression that is refused takes a type that fits wherever it is used, so its uses add no error of their own: one mistake is one error. That holds for a name nothing declares, a member or a tuple index the value has not, a call of what is no function, a builtin given the wrong number or kind of operands, an index or a range bound that is no integer, a range of what has none, branches that disagree, and the names of a pattern that does not fit its value, which are declared all the same. A type that holds a part that did not resolve is shown as it is written (`*[4]Nope`), and the suggestion of an unknown name (`did you mean 'Pair'?`) is a name that could stand there: a type's for a type, and for any other name one of its own case.
 - A code block marked `ents same-wasm` after an example is a second program that compiles to exactly the same `.wasm` file. This is how the reference shows that a feature costs nothing.
 - A `text` block holds output, a grammar summary or code for another language, and a `wat` block the WebAssembly text a program compiles to.
 - A feature that is designed but not implemented is labelled **Not implemented** where it is described, and its examples are not working code. [Implementation Status](#implementation-status) lists every such feature.
@@ -1472,13 +1472,13 @@ func g(x: u32) -> u8 => match x { 3 => buf[x], _ => 0 }
 ```
 
 ```errors
-runtime index on *[12]u8 requires 'if let' or '??' (no optional type for u8)
-runtime index on *[12]u8 requires 'if let' or '??' (no optional type for u8)
-runtime index on *[12]u8 requires 'if let' or '??' (no optional type for u8)
-runtime index on *[12]u8 requires 'if let' or '??' (no optional type for u8)
-runtime index on *[12]u8 requires 'if let' or '??' (no optional type for u8)
-runtime index on *[12]u8 requires 'if let' or '??' (no optional type for u8)
-runtime index on *[12]u8 requires 'if let' or '??' (no optional type for u8)
+runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
+runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
+runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
+runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
+runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
+runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
+runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
 ```
 
 An assignment in a later operand of the condition, in an earlier condition of the chain, or in a `set` pattern counts as well:
@@ -1645,7 +1645,7 @@ test "a value is copied, a reference shares" {
 
 **Indexing.** The elements are registers, which wasm cannot index by a run-time value, so an array held in registers is indexed only by a compile-time constant, checked against N when the program is compiled. A run-time index, a ranged one too, is an error: an array that is indexed at run time belongs in memory, behind a pointer or a slice. An element of an array variable can be assigned, `v[1] = 9`. An array that lies in memory as a field of a struct a pointer points to (`p.items`) has an address, and there it is indexed by any index as the `*[N]T` it is: see [Fixed Arrays in Place](#fixed-arrays-in-place). An array literal indexed where it is written is such an array: `[10:u32, 20, 30][i]` is `dynamic index on an array literal — its elements are held in registers and picked by a constant index: lay it out in memory with & to index it at run time`. Lay it out with `&`, `(&[10:u32, 20, 30])[i] ?? 0`, or name it with `data`.
 
-**Members.** `v.len` is N and `v.wid` is `sizeof(T)`. Both are constants with no type of their own, as a literal is ([Comptime Literal Promotion](#comptime-literal-promotion)): each takes the type of where it is used (`let b: u8 = v.len`), and where nothing gives one it is an `i32`. So `let n = v.len` makes an `i32`, and `i < n` with `i: u32` is `mismatched operands for '<': u32 and i32`: write `let n: u32 = v.len`, or compare with `v.len` itself. `v.ptr` is an error: an array held by value is its elements and has no address, also where it was read out of memory (`p.*`). One that lies in memory has the address of its place, `(&p.items).ptr`. The `.len` of an array literal written in place, `[1, 2].len`, is refused (`no field 'len' on type [2]i32`, a known bug): name the array first.
+**Members.** `v.len` is N and `v.wid` is `sizeof(T)`. Both are constants with no type of their own, as a literal is ([Comptime Literal Promotion](#comptime-literal-promotion)): each takes the type of where it is used (`let b: u8 = v.len`), and where nothing gives one it is an `i32`. So `let n = v.len` makes an `i32`, and `i < n` with `i: u32` is `mismatched operands for '<': u32 and i32`: write `let n: u32 = v.len`, or compare with `v.len` itself. `v.ptr` is an error: an array held by value is its elements and has no address, also where it was read out of memory (`p.*`). One that lies in memory has the address of its place, `(&p.items).ptr`. The `.len` of an array literal written in place is the number of its elements, `[1, 2].len` and `[0:u8; 8].len` are 2 and 8, constants as above, also as a `def`'s value, a global's or a length. Such a length is only a constant where nothing in the literal calls a function (a constructor such as `Point(1, 2)` is no such call): `[next(), 2].len` and `[next(); 3].len` are errors (`the length of a literal with calls is not a constant: write the count`), so that no call is ever skipped.
 
 **No address.** Since it has none, an array held in registers is not passed where a pointer or a slice is wanted: `sum(v)` with `v: [3]i32` and `sum(r: *[3]i32)` is `cannot assign [3]i32 to *[3]i32`, and `v.sum()` is `the receiver is a [3]i32, which is held in registers and has no address`; for a slice parameter both are the plain message, `receiver: cannot assign [3]u32 to []u32` for `v.total()` with `total(xs: []u32)`. An element loop needs a slice or a pointer (`cannot iterate over [3]u32`), and `==` does not compare arrays. An array literal is laid out in memory where a pointer or a slice is wanted, so `sum([1, 2, 3])` is fine; its elements are the pointer's elements, so `[[1, 2, 3], [4, 5, 6]]` is no `*[3]i32` (`cannot assign [3]i32 to i32`), and a string is one among them only where an element is a byte.
 
@@ -1668,6 +1668,7 @@ test "a fixed array is values in registers" {
   assert opaque(c)[3] == 255
   assert c[3] == 0
   assert c.len == 4 && c.wid == 1
+  assert [1, 2].len == 2 && [0:u8; 8].len == 8
 }
 ```
 
@@ -3579,7 +3580,7 @@ A message about two types names them in this order. For an operator, the left op
 A cast is written two ways:
 
 - `x as T`, for any target type `T`.
-- `T(x)`, for a primitive type's own name only: `u32(x)`, `f64(n)`, `i8(b)`. A function the module declares with a primitive type's name, `func u32(x: u64) -> u32`, is accepted and never called this way: `u32(x)` stays the cast (a known bug), so do not name a function after a type. It takes exactly one argument (`type cast 'u32' expects 1 argument, got 2`). It is a call in form, so it binds as one: `u32(x).double()` calls `double` on the cast. A name for a primitive type (`type Count = u32`) has no such call: `Count(x)` is an error, and `x as Count` is the cast (the compiler reports `Count(x)` as `cannot call non-function type: u32` and then types the call as an `i32`, so where another type is wanted a second, misleading error follows, `cannot assign i32 to Count`: a known bug). Nor has a ranged type or a type parameter (`T(x)` in a generic says to write `x as T`). A capitalised name with arguments is a struct constructor ([2.8](#struct-constructors)), which builds a value, not a cast.
+- `T(x)`, for a primitive type's own name only: `u32(x)`, `f64(n)`, `i8(b)`. A function the module declares with a primitive type's name, `func u32(x: u64) -> u32`, is accepted and never called this way: `u32(x)` stays the cast (a known bug), so do not name a function after a type. It takes exactly one argument (`type cast 'u32' expects 1 argument, got 2`). It is a call in form, so it binds as one: `u32(x).double()` calls `double` on the cast. A name for a primitive type (`type Count = u32`) has no such call: `Count(x)` is an error (`Count is u32, which has no constructor: to convert a number write x as Count`), and `x as Count` is the cast. Nor has a ranged type or a type parameter (`T(x)` in a generic says to write `x as T`). A capitalised name with arguments is a struct constructor ([2.8](#struct-constructors)), which builds a value, not a cast.
 
 `as` applies to a postfix expression: a name, a literal, a call, a field, an index, a dereference, or anything in parentheses. Its result takes no postfix operator, no second `as` and no `:T` without parentheses, and an annotated operand takes no `as`: `x as u32.double()`, `1 as u8 as u16` and `0.1:f32 as f64` are syntax errors, and `(x as u32).double()`, `(b as u16) as u32` and `(0.1:f32) as f64` are what is meant. A unary operator before it applies to the cast: `-x as i32` is `-(x as i32)`. Every binary operator binds looser, so `x as i32 + 1` is `(x as i32) + 1`, and `n as i32 < 0` is `(n as i32) < 0`.
 
@@ -4445,7 +4446,6 @@ def step = 2
 
 ```errors
 unknown identifier 'step'
-global initializer must be a compile-time constant
 ```
 
 <!-- spec:end -->
@@ -4677,7 +4677,7 @@ cannot assign (int(1), int(2)) to u32
 
 <!-- spec:end -->
 
-An element can be a struct. A tuple gives its fields by position, or by name where it names them, as anywhere a tuple becomes a struct ([2.8](#struct-constructors)); so does a constructor. A constructor is the whole value of a `data` as a tuple literal is ([Struct Constructors](#struct-constructors)), but the compiler refuses `data origin = Point(1, 2)` (`data value must be a literal (array, string, tuple, or scalar)`), and each later use of the name then adds a misleading error (a known bug). Write the type and a tuple literal, `data origin: Point = (1, 2)`. A slice field written as a string or an array literal points at that literal, which is laid out on its own.
+An element can be a struct. A tuple gives its fields by position, or by name where it names them, as anywhere a tuple becomes a struct ([2.8](#struct-constructors)); so does a constructor. A constructor is the whole value of a `data` as a tuple literal is ([Struct Constructors](#struct-constructors)), but the compiler refuses `data origin = Point(1, 2)` (`data value must be a literal (array, string, tuple, or scalar)`, a known bug); the name is declared all the same, a `*Point`, so its uses say nothing more. Write the type and a tuple literal, `data origin: Point = (1, 2)`. A slice field written as a string or an array literal points at that literal, which is laid out on its own.
 
 Data is laid out when the program is compiled, so each value in it is known by then: a literal, a constant expression (`1 + 1`, `k * 2` with `def k = 4`, `sizeof(u64)`, `~0`), or the name of other data declared before it, which is that data's address (for a slice field, its address and length). Anything else is an error, `data 'xs' is laid out at compile time: its values must be constants`.
 
@@ -7932,7 +7932,7 @@ A range makes a slice over part of an array or slice, with no copying. It is wri
 | `xs[..b]` | the first `b` |
 | `xs[..]` | all of them, as a slice |
 
-A range is taken of a slice, a pointer to an array `*[N]T` (a table too, whose elements are its row pointers), and a many-pointer `[*]T`. A `*[!]T` and a packed `*[NxM]T` take none (`cannot take a range of *[!]u8: use a slice or a pointer to an array`): range the slice made from one instead, `let s: []u8 = (z.ptr, z.len)` and then `s[1..]`, or the `[]T` a packed array converts to, or one of its rows, `p[1][1..]`.
+A range is taken of a slice, a pointer to an array `*[N]T` (a table too, whose elements are its row pointers), and a many-pointer `[*]T`. A `*[!]T` and a packed `*[NxM]T` take none (`cannot take a range of *[!]u8: use a slice or a pointer to an array of N elements, *[N]T`): range the slice made from one instead, `let s: []u8 = (z.ptr, z.len)` and then `s[1..]`, or the `[]T` a packed array converts to, or one of its rows, `p[1][1..]`.
 
 Ranges follow the same bounds rules as indexing. A bound is an integer as an index is, of at most 32 bits, signed or not (`a range bound must be an integer of at most 32 bits, not i64`), and a negative one is out of range as a negative index is: `xs[a..b]` with `a = -1` is none, and on a `*[N]T` a negative constant bound is an error (`range -1..2 is out of bounds for *[4]i32`).
 

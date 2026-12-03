@@ -1218,7 +1218,14 @@ function sizesToString(sizes: ArraySize[] | null): string {
   return sizes.map(s => typeof s === 'number' ? String(s) : s).join('x')
 }
 
+// A type that holds a part that did not resolve (*[4]Nope), as it was
+// written: the part's own type is the checker's recovery type, which has no
+// name of its own to show.
+export const writtenAs = new WeakMap<ResolvedType, string>()
+
 export function typeToString(t: ResolvedType, opts?: { compact?: boolean }): string {
+  const written = writtenAs.get(t)
+  if (written !== undefined) return written
   const compact = opts?.compact ?? false
   const sep = compact ? ',' : ', '
   const arrow = compact ? '->' : ' -> '

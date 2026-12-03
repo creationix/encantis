@@ -1439,7 +1439,7 @@ describe('indexes not known to be in range', () => {
     ])
     // Only the element written to: the row it is in is read.
     expect(errs('m[i][0] = 1', 'm: *mut [2][3]u8, i: u32')).toEqual([
-      "runtime index on *[2][3]u8 requires 'if let' or '??' (rows are not optional)",
+      "runtime index on *mut [2][3]u8 requires 'if let' or '??' (rows are not optional)",
     ])
     expect(errs('if let p = &s[i] { p.* = 1 }\nb[i & 15] = 1', 's: []mut u8, b: *mut [16]u8, i: u32')).toEqual([])
   })
@@ -1504,7 +1504,7 @@ describe('indexes not known to be in range', () => {
     expect(errs('let a = bytes[j] ?? 0\nif let b = bytes[j] { }\nif let r = packed[k] { }', 'j: u32#5, k: u32#3')).toEqual([])
     // Elsewhere the range was what was meant to prove it.
     expect(errs('let a = bytes[j]', 'j: u32#5')).toEqual([
-      'index type u32#5 may exceed *[4]u8 bounds (max index 4 >= 4) — narrow the index range to fit',
+      'index type u32#5 may exceed *mut [4]u8 bounds (max index 4 >= 4) — narrow the index range to fit',
     ])
   })
 })
@@ -2221,7 +2221,7 @@ describe('operand types', () => {
     expect(errs(`func f() -> u32 => 5000000000 - 4999999999`)).toEqual(['cannot assign int(1) to u32: one of its steps is int(5000000000)'])
     expect(errs(`func f() -> u32 => 3 - 2`)).toEqual([])
     // A bit pattern is its complement's bits in an unsigned type.
-    expect(index('(~0 >> 28) + 1')).toEqual(['index 16 out of bounds for *[16]u8'])
+    expect(index('(~0 >> 28) + 1')).toEqual(['index 16 out of bounds for *mut [16]u8'])
     expect(index('~0 >> 28')).toEqual([])
     expect(index('x & (~0 >> 28)')).toEqual([])
     // A range and a count come from the exact value.
@@ -2247,7 +2247,7 @@ describe('operand types', () => {
   test('a range bound or a length is the value its constant has in its type', () => {
     // ~4294967200 is 95 as a u32. As a bare number it is negative, which
     // passed for a bound or a length that fits anything.
-    const past = ['range 0..95 is out of bounds for *[16]u8']
+    const past = ['range 0..95 is out of bounds for *mut [16]u8']
     expect(errs(`data t = mut [0:u8; 16]\nfunc f() { t[~4294967295..~4294967200] = 1 }`)).toEqual(past)
     expect(errs(`data t = mut [0:u8; 16]\nfunc f() { t[0..~4294967200] = 1 }`)).toEqual(past)
     expect(errs(`data t = mut [0:u8; 16]\nfunc f() -> []u8 => t[~4294967295..~4294967200]`)).toEqual(past)
@@ -3305,7 +3305,7 @@ describe('functions that share a name', () => {
     // it by itself is what there is to say.
     expect(errs(`func slen(n: f64) -> u32 => 8\nfunc slen(n: u64) -> u32 => 8\n${use}`)).toEqual(['branches have different types: *[2]u8 and *[3]u8 (cast one explicitly)'])
     expect(errs('func total(xs: []u32) -> u32 => 1\nfunc total(xs: []u64) -> u32 => 2\nfunc f(k: bool) -> u32 => total(if k { [1, 2, 3] } else { [4, 5] })')).toEqual([
-      'branches have different types: [2]i32 and [3]i32 (cast one explicitly)',
+      'branches have different types: [2]i32 and [3]i32: give the value its type, as in let v: T = ..., and each branch is checked against T',
     ])
   })
 
@@ -3971,7 +3971,7 @@ func k(s: S) -> f64 {
     expect(errs(`${names}func a(s: S) -> f64 => s.*`)).toEqual(['cannot use .* on S - use [0] to access the first element'])
     expect(errs(`${names}func a(x: A, i: u32) -> i8 => x[i]`)).toEqual(['dynamic index on value type [4]i8 — use a pointer or slice for dynamic access'])
     expect(errs(`${names}func a(m: M) -> u32 => m.len`)).toEqual(['cannot get .len on unbounded array [*]u32 - length is unknown'])
-    expect(errs(`${names}func a(p: P) -> u32 => p[0..2].len`)).toEqual(['cannot take a range of *mut u16: use a slice or a pointer to an array'])
+    expect(errs(`${names}func a(p: P) -> u32 => p[0..2].len`)).toEqual(['cannot take a range of *mut u16: use a slice or a pointer to an array of N elements, *[N]T'])
   })
 })
 
@@ -4774,7 +4774,7 @@ describe('a refused value says nothing more where it is used', () => {
     expect(placed('func takes(x: []u8) -> u32 => x.len\nexport func f(t: *[4]Nope, r: *mut [4]u8, p: *Nope, q: *u8) -> u32 {\n  r[0..2] = t[0..2]\n  let a: []u8 = t[0..2]\n  let x = [(p, 1), (q, 2)]\n  let b = t[5]\n  return takes(t[1..3])\n}')).toEqual([
       "2:22 unknown type 'Nope'",
       "2:47 unknown type 'Nope'",
-      '6:13 index 5 out of bounds for *[4]i32',
+      '6:13 index 5 out of bounds for *[4]Nope',
     ])
   })
   test('a cast of what holds a type that did not resolve is checked as the cast of what it is', () => {
@@ -4783,16 +4783,16 @@ describe('a refused value says nothing more where it is used', () => {
       "1:33 unknown type 'Nope'",
       "1:45 unknown type 'Nope'",
       "1:55 unknown type 'Nope'",
-      '2:12 cannot cast []i32 to *u8',
-      '3:12 cannot cast *[4]i32 to []u8',
+      '2:12 cannot cast []Nope to *u8',
+      '3:12 cannot cast *[4]Nope to []u8',
     ])
   })
   test('data of a type that did not resolve is checked in what does not depend on it', () => {
     expect(placed('data d1: *[4]Nope = [1, 2]\ndata d2: *mut [4]Nope = [1, 2, 3, 4]\ndata d3: []Nope = (1, 2)\ndef k = -true\ndata d4: []mut [k]u8 = [[1, 2]]')).toEqual([
       "1:14 unknown type 'Nope'",
-      '1:21 cannot assign 2 elements to *[4]i32',
+      '1:21 cannot assign 2 elements to *[4]Nope',
       "2:18 unknown type 'Nope'",
-      '2:25 a literal is constant: write `mut [1, 2, 3, 4]` for a *mut [4]i32',
+      '2:25 a literal is constant: write `mut [1, 2, 3, 4]` for a *mut [4]Nope',
       "3:12 unknown type 'Nope'",
       '3:1 data value must be a literal to lay out: a (ptr, len) pair is a slice already',
       "4:9 '-' needs a number, not bool",
@@ -4851,7 +4851,7 @@ describe('a refused value says nothing more where it is used', () => {
     expect(placed('export func f(t: *[4]*u8, u: *[4]Nope, w: *mut [4]Nope, n: u32) -> u32 {\n  let a = t[n]\n  let b = u[n]\n  let c = u[5]\n  w[n] = 5\n  return 0\n}')).toEqual([
       "1:34 unknown type 'Nope'",
       "1:51 unknown type 'Nope'",
-      '4:13 index 5 out of bounds for *[4]i32',
+      '4:13 index 5 out of bounds for *[4]Nope',
       '5:5 writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])',
     ])
   })
@@ -4963,16 +4963,16 @@ describe('a refused value says nothing more where it is used', () => {
       "unknown type 'Nope'",
       "unknown type 'Nope'",
       "unknown type 'Nope'",
-      'memset dest: cannot write through const pointer *[4]i32 — use *mut for mutable access',
-      'memzero dest: cannot write through const pointer *[4]i32 — use *mut for mutable access',
+      'memset dest: cannot write through const pointer *[4]Nope — use *mut for mutable access',
+      'memzero dest: cannot write through const pointer *[4]Nope — use *mut for mutable access',
       'memcpy dest: many-pointer has no bounds — use a sized pointer for safe memory operations',
-      'memcpy dest: cannot write through const pointer [*]i32 — use *mut for mutable access',
-      'range 5..9 is out of bounds for *[4]i32',
+      'memcpy dest: cannot write through const pointer [*]Nope — use *mut for mutable access',
+      'range 5..9 is out of bounds for *[4]Nope',
       'a range on a many-pointer needs an end: it has no length',
-      'cannot cast *[4]i32 to Point',
-      'cannot cast []i32 to u32',
+      'cannot cast *[4]Nope to Point',
+      'cannot cast []Nope to u32',
       "unknown type 'Nope'",
-      "cannot cast func() -> u32 to *i32: 'g' is a function, which has no run-time value yet",
+      "cannot cast func() -> u32 to *Nope: 'g' is a function, which has no run-time value yet",
     ])
   })
   test('a value read when the program runs is no constant, whether or not its type resolved', () => {

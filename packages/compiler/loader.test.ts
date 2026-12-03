@@ -552,7 +552,6 @@ export func up(xs: []mut i32) { xs.sort(ascending) }
       const { check } = await program(join(dir, 'main.ents'))
       expect(check.errors.map((e) => e.message)).toEqual([
         "no field 'len' on type i32, in apply(T = i32, f = twice (main.ents))",
-        "cannot assign i32 to u32, in apply(T = i32, f = twice (main.ents))",
         "apply(T = i32, f = twice (main.ents)) cannot be instantiated: no field 'len' on type i32 (lib.ents:1:75)",
       ])
     })

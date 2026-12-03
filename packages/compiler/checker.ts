@@ -87,6 +87,7 @@ import {
   isOptional,
   unwrapOptional,
   PRIMITIVE_NAMES,
+  writtenAs,
   type PrimitiveName,
 } from './types'
 
@@ -3181,13 +3182,14 @@ class CheckContext {
     // value (`data dk = -true`) neither: the data is declared all the same,
     // refused, so its uses say nothing more either. With a type written, it
     // is of the type that says (`data dk: u32 = -true` is a *u32), whatever
-    // the value: a pointer or a slice written is the name's own type.
-    if (!unresolved(inferredType)) {
-      this.error(decl.span.start, `data value must be a literal (array, string, tuple, or scalar)`)
-      return
-    }
+    // the value: a pointer or a slice written is the name's own type. A
+    // value that is no literal (`data a = Point(1, 2)`) is declared the same
+    // way, as a pointer to what the value is where no type is written.
+    const refusedValue = unresolved(inferredType)
+    if (!refusedValue) this.error(decl.span.start, `data value must be a literal (array, string, tuple, or scalar)`)
     const addressed = declaredType && (unwrap(declaredType).kind === 'pointer' || unwrap(declaredType).kind === 'slice')
-    const refusedType = !declaredType ? RECOVERY : addressed ? declaredType : pointer(declaredType, false, isMut)
+    const refusedType = !declaredType ? (refusedValue ? RECOVERY : pointer(this.concretize(inferredType), false, isMut))
+      : addressed ? declaredType : pointer(declaredType, false, isMut)
     const sym = { kind: 'def' as const, type: refusedType, value: { kind: 'data_ptr' as const, id: value.span.start } }
     this.moduleScope.symbols.set(dataKey, sym)
     this.currentScope.symbols.set(decl.ident, sym)
@@ -3923,6 +3925,19 @@ class CheckContext {
 
     // Handle member access: .len and .wid on pointer-to-array types
     if (expr.kind === 'MemberExpr' && expr.member.kind === 'field') {
+      // An array literal's length, [1, 2].len, is the number of its
+      // elements, also before the literal is inferred (a def's value)
+      if (expr.member.name === 'len') {
+        const recorded = this.constants.get(expr)
+        if (recorded) return recorded
+        const literal = ungrouped(expr.object)
+        if ((literal.kind === 'ArrayExpr' || literal.kind === 'RepeatExpr') && this.callsIn(literal)) return null
+        if (literal.kind === 'ArrayExpr' && !literal.template) return { kind: 'int', value: BigInt(literal.elements.length) }
+        if (literal.kind === 'RepeatExpr') {
+          const count = this.comptimeValue(literal.count, false)
+          if (count?.kind === 'int' && count.value >= 0n) return count
+        }
+      }
       const objType = this.exprTypes.get(expr.object)
         ?? (expr.object.kind === 'IdentExpr' ? typeOfSymbol(this.lookup(expr.object.name)) : undefined)
       if (objType) {
@@ -5144,7 +5159,11 @@ class CheckContext {
       // Codegen reads the type of a variable set by name, as it does the
       // place of an assignment.
       if (stmt.pattern.kind === 'IdentPattern') this.types.set(typeKey(stmt.pattern.span.start, stmt.pattern.kind), target)
-      this.validatePatternBindingsExist(stmt.pattern, this.checkExpr(stmt.value, target))
+      // A value refused against the variables' types has said what was
+      // wrong: its fields are not checked against them again.
+      const before = this.errorsReported
+      const checked = this.checkExpr(stmt.value, target)
+      this.validatePatternBindingsExist(stmt.pattern, this.errorsReported > before ? RECOVERY : checked)
       return
     }
     // A constant left in the value takes its default type, which is then
@@ -5162,8 +5181,10 @@ class CheckContext {
   // which field a name picks.
   private setTarget(pattern: AST.Pattern, value: AST.Expr | null): ResolvedType | null {
     if (pattern.kind === 'IdentPattern') {
+      // A name that is no variable is reported where the pattern is
+      // checked: what it is given says nothing more.
       const sym = this.lookup(pattern.name)
-      if (!sym || !isVariable(sym)) return null
+      if (!sym || !isVariable(sym)) return RECOVERY
       return sym.type
     }
     const literal = value ? ungrouped(value) : null
@@ -5210,8 +5231,13 @@ class CheckContext {
       }
       case 'TuplePattern': {
         const unwrappedType = unwrap(type)
-        if (unwrappedType.kind !== 'tuple') {
-          this.error(pattern.span.start, `cannot destructure non-tuple type in set: ${typeToString(type)}`)
+        // A refused value: only the names the pattern sets are looked at.
+        if (type === RECOVERY || unwrappedType.kind !== 'tuple') {
+          if (type !== RECOVERY) this.error(pattern.span.start, `cannot destructure non-tuple type in set: ${typeToString(type)}`)
+          for (const element of pattern.elements) {
+            if (element.kind === 'positional') this.validatePatternBindingsExist(element.pattern, RECOVERY)
+            else this.validatePatternBindingsExist({ kind: 'IdentPattern', name: element.binding ?? element.field, span: { ...pattern.span, start: namedPartAt(element) } }, RECOVERY)
+          }
           break
         }
         // A field goes from the stack straight into its variable, so it has
@@ -5386,31 +5412,37 @@ class CheckContext {
       }
       case 'TuplePattern': {
         // A value whose type has an error of its own (one too large to hold,
-        // heldByValue) has no parts to tell apart: each name is the recovery
-        // type, and there is nothing more to say.
-        if (type === RECOVERY) {
+        // heldByValue), or that is no tuple, has no parts to tell apart: each
+        // name is the recovery type, so that its uses say nothing more.
+        const refusedParts = (): void => {
           for (const element of pattern.elements) {
             if (element.kind === 'positional') this.bindPattern(element.pattern, RECOVERY)
             else this.bindNamedPart(pattern, element, RECOVERY)
           }
+        }
+        if (type === RECOVERY) {
+          refusedParts()
           break
         }
         // Unwrap named types to get the underlying tuple
         const unwrappedType = unwrap(type)
         if (unwrappedType.kind !== 'tuple') {
           this.error(pattern.span.start, `cannot destructure non-tuple type: ${typeToString(type)}`)
+          refusedParts()
           break
         }
         // Codegen reads the whole tuple's type here, for positional and named
         // elements alike.
         this.types.set(typeKey(pattern.span.start, pattern.kind), unwrappedType)
 
+        let tooMany = false
         for (const element of pattern.elements) {
           if (element.kind === 'named') {
             // Named pattern: (x: a, y: b) or shorthand (x:, y:)
             const tupleField = unwrappedType.fields.find((f) => f.name === element.field)
             if (!tupleField) {
               this.error(pattern.span.start, `field '${element.field}' not found in ${typeToString(type)}`)
+              this.bindNamedPart(pattern, element, RECOVERY)
               continue
             }
             this.usedField(tupleField, element.span.start)
@@ -5419,7 +5451,10 @@ class CheckContext {
             // Positional pattern: (a, b) - match by index
             const index = pattern.elements.indexOf(element)
             if (index >= unwrappedType.fields.length) {
-              this.error(pattern.span.start, `tuple has ${unwrappedType.fields.length} fields, but pattern has ${pattern.elements.length}`)
+              // Said once, at the first part too many
+              if (!tooMany) this.error(pattern.span.start, `tuple has ${unwrappedType.fields.length} fields, but pattern has ${pattern.elements.length}`)
+              tooMany = true
+              this.bindPattern(element.pattern, RECOVERY)
               continue
             }
             const fieldType = unwrappedType.fields[index].type
@@ -5672,6 +5707,9 @@ class CheckContext {
       this.error(type.span.start, tooLarge(typeText(type)))
       return RECOVERY
     }
+    // One that holds a type's name that did not resolve is shown as it is
+    // written, *[4]Nope
+    if (resolved !== RECOVERY && unresolved(resolved) && typeUses(type).length > 0) writtenAs.set(resolved, typeText(type))
     return resolved
   }
 
@@ -5821,7 +5859,7 @@ class CheckContext {
           this.forwardRefs.set(type.name, [...(this.forwardRefs.get(type.name) ?? []), ref])
           return ref
         }
-        const similar = this.findSimilar(type.name)
+        const similar = this.findSimilar(type.name, 'type')
         const hint = similar ? ` — did you mean '${similar}'?` : ''
         // A refused type: what its values are used for says nothing more
         this.error(type.span.start, `unknown type '${type.name}'${hint}`)
@@ -5923,6 +5961,20 @@ class CheckContext {
       this.error(expr.span.start, `${what} divides by zero`)
       return null
     }
+    // A value refused for an error of its own (a builtin given the wrong
+    // operands, min(true, 1)) has that one error.
+    // An index in it is not told it needs an if let (xs[i]): it is no
+    // constant either way, which is the error below.
+    if (unknownNames(expr).every((n) => this.lookup(n.name))) {
+      const reported = this.errorsReported
+      this.runTimeArgument++
+      try {
+        this.inferExpr(expr)
+      } finally {
+        this.runTimeArgument--
+      }
+      if (this.errorsReported > reported) return null
+    }
     const name = ungrouped(expr)
     const param = name.kind === 'IdentExpr' && (this.signatureNames?.get(name.name) === 'param' || this.lookup(name.name)?.kind === 'param')
     const hint = param && name.kind === 'IdentExpr' ? `: '${name.name}' is a parameter; to give it at compile time, write comptime ${name.name}: u32` : ''
@@ -5984,7 +6036,7 @@ class CheckContext {
   // `constant`: the name is in a length, a bound or a value argument, where
   // no type is meant.
   unknownIdentifier(name: string, constant = false): string {
-    const similar = this.findSimilar(name, constant)
+    const similar = this.findSimilar(name, constant ? 'constant' : 'name')
     return `unknown identifier '${name}'${similar ? ` — did you mean '${similar}'?` : ''}`
   }
 
@@ -6314,7 +6366,9 @@ class CheckContext {
         }
         case 'MemberExpr':
           own()
-          value(expr.object, n, true)
+          // The .len of an array literal is its constant: nothing of the
+          // literal is compiled.
+          if (!this.constants.has(expr)) value(expr.object, n, true)
           return
         case 'IndexExpr':
           own()
@@ -7213,9 +7267,7 @@ class CheckContext {
       // constant (besidesLeftOut), it is the number it stands for.
       if (this.leftOutVariants.has(expr.name)) return this.leftOutValue !== null ? comptimeInt(this.leftOutValue) : RECOVERY
       this.error(expr.span.start, this.unknownIdentifier(expr.name))
-      // A capitalised name stands for a variant or a type: called, it is
-      // no function either.
-      return /^[A-Z]/.test(expr.name) ? RECOVERY : primitive('i32')
+      return RECOVERY
     }
 
     // Record this as a reference to the symbol
@@ -7518,6 +7570,16 @@ class CheckContext {
       if (expr.args.some((a) => a.name !== null)) this.constructAsTuple(expr, given)
       return calleeType
     }
+    // A name for a number (type Count = u32) has no constructor: the cast
+    // converts to it.
+    if (namesType && struct.kind === 'primitive' && calleeType !== RECOVERY) {
+      const name = (expr.callee as AST.IdentExpr).name
+      this.error(expr.span.start, `${name} is ${typeToString(struct)}, which has no constructor: to convert a number write x as ${name}`)
+      for (const arg of expr.args) {
+        if (arg.value && !this.typeApplied(arg.value)) this.inferExpr(arg.value)
+      }
+      return RECOVERY
+    }
 
     if (calleeType === RECOVERY) return RECOVERY
     // x.f(a) where f is a field of x that cannot be called, and a function f
@@ -7536,7 +7598,7 @@ class CheckContext {
       return RECOVERY
     }
     this.error(expr.span.start, `cannot call non-function type: ${typeToString(calleeType)}`)
-    return primitive('i32')
+    return RECOVERY
   }
 
   // A variant's constructor, Rgb(1, 2, 3): its payload's fields given as a
@@ -8219,7 +8281,7 @@ class CheckContext {
         const arity = name === 'copysign' ? 2 : 1
         if (args.length !== arity) {
           this.error(expr.span.start, `${name} expects ${arity} argument${arity === 1 ? '' : 's'}, got ${args.length}`)
-          return primitive('f64')
+          return RECOVERY
         }
         return this.builtinOperandType(expr, name, args, 'float')
       }
@@ -8229,7 +8291,7 @@ class CheckContext {
       case 'max': {
         if (args.length !== 2) {
           this.error(expr.span.start, `${name} expects 2 arguments, got ${args.length}`)
-          return primitive('i32')
+          return RECOVERY
         }
         return this.builtinOperandType(expr, name, args, 'numeric')
       }
@@ -8238,7 +8300,7 @@ class CheckContext {
       case 'abs': {
         if (args.length !== 1) {
           this.error(expr.span.start, `abs expects 1 argument, got ${args.length}`)
-          return primitive('i32')
+          return RECOVERY
         }
         return this.builtinOperandType(expr, name, args, 'numeric')
       }
@@ -8250,7 +8312,7 @@ class CheckContext {
       case 'popcnt': {
         if (args.length !== 1) {
           this.error(expr.span.start, `${name} expects 1 argument, got ${args.length}`)
-          return primitive('u8')
+          return RECOVERY
         }
         const operandType = this.builtinOperandType(expr, name, args, 'integer')
         // The count is of the operand's own bits, and wasm counts in 32 or 64.
@@ -8296,7 +8358,7 @@ class CheckContext {
       case 'mul_hi': {
         if (args.length !== 2) {
           this.error(expr.span.start, `mul_hi expects 2 arguments, got ${args.length}`)
-          return primitive('u64')
+          return RECOVERY
         }
         // The product is of two u64s, so that is the type the operands meet at.
         this.builtinOperandType(expr, name, args, 'integer', primitive('u64'))
@@ -8912,8 +8974,12 @@ class CheckContext {
       }
     } else if (!sameRepresentation(unwrap(fitting), to)) {
       // Any other struct or tuple value is several wasm values already on
-      // the stack: its fields can't be widened in place.
-      this.error(expr.span.start, `${prefix}cannot convert ${typeToString(actual)} to ${typeToString(expected)} implicitly: convert its fields`)
+      // the stack: its fields can't be widened in place. An array held in
+      // registers has no address for a slice to point at.
+      const why = (from.kind === 'array' || from.kind === 'comptime_array') && to.kind === 'slice'
+        ? 'an array held in registers has no address for a slice: give the value its type where it is written, as in let v: T = ...'
+        : 'convert its fields'
+      this.error(expr.span.start, `${prefix}cannot convert ${typeToString(actual)} to ${typeToString(expected)} implicitly: ${why}`)
     }
   }
 
@@ -9357,6 +9423,19 @@ class CheckContext {
           }
           if (expr.member.name === 'wid') return width(sliceType)
         }
+        // An array literal's length is the number of its elements, as a
+        // variable's of it is: [1, 2].len is 2, compiled as that constant.
+        // Nothing of the literal is evaluated, so one with a call in it has
+        // none: no call is skipped.
+        if ((unwrappedType.kind === 'comptime_array' || unwrappedType.kind === 'comptime_list') && expr.member.name === 'len') {
+          if (this.callsIn(expr.object)) {
+            this.error(expr.span.start, 'the length of a literal with calls is not a constant: write the count')
+            return RECOVERY
+          }
+          const n = BigInt(unwrappedType.kind === 'comptime_array' ? unwrappedType.count : unwrappedType.elements.length)
+          this.constants.set(expr, { kind: 'int', value: n })
+          return comptimeInt(n)
+        }
         // Array type built-in fields: .ptr, .len, .wid
         if (unwrappedType.kind === 'array') {
           if (expr.member.name === 'ptr') {
@@ -9421,7 +9500,7 @@ class CheckContext {
           return RECOVERY
         }
         this.error(expr.span.start, `no field '${expr.member.name}' on type ${typeToString(objType)}`)
-        return primitive('i32')
+        return RECOVERY
       }
 
       case 'index': {
@@ -9443,7 +9522,7 @@ class CheckContext {
           }
         }
         this.error(expr.span.start, `invalid tuple index`)
-        return primitive('i32')
+        return RECOVERY
       }
 
       case 'deref': {
@@ -9462,7 +9541,7 @@ class CheckContext {
           return unwrappedType.element
         }
         this.error(expr.span.start, `cannot dereference non-pointer type ${typeToString(objType)}`)
-        return primitive('i32')
+        return RECOVERY
       }
 
       case 'type': {
@@ -9515,9 +9594,12 @@ class CheckContext {
     const objType = unwrap(this.resolvedFirst(expr.span.start, ranged, 'take a range of'))
     // A bound is what an index is: an integer of at most 32 bits, signed or
     // not. A negative one is, as an unsigned number, past any length.
+    let refusedBound = false
     const bound = (e: AST.Expr | null): { value: bigint | null; max: bigint | null } => {
       if (!e) return { value: null, max: null }
-      const t = unwrap(this.inferIndexValue(e, 'a range bound'))
+      const type = this.inferIndexValue(e, 'a range bound')
+      if (type === RECOVERY) refusedBound = true
+      const t = unwrap(type)
       const c = this.constantInType(e) as unknown as { kind: string; value?: bigint } | null
       if (c && c.kind === 'int' && typeof c.value === 'bigint') return { value: c.value, max: c.value + 1n }
       const limit = t.kind === 'primitive' ? (t.max !== undefined ? BigInt(t.max) : unsignedLimit(t)) : null
@@ -9555,7 +9637,7 @@ class CheckContext {
       const startFits = s.value === 0n || (e.value !== null && s.max !== null && s.max <= e.value + 1n)
       proven = endFits && startFits
       if (s.value !== null && e.value !== null && (s.value < 0n || s.value > e.value || e.value > n)) {
-        this.error(expr.span.start, `range ${s.value}..${e.value} is out of bounds for *[${n}]${typeToString(elem)}`)
+        this.error(expr.span.start, `range ${s.value}..${e.value} is out of bounds for ${typeToString(objType)}`)
         proven = true // already reported; don't add a second error
       }
     } else {
@@ -9564,12 +9646,12 @@ class CheckContext {
       const element = objType.kind === 'array' || objType.kind === 'comptime_array' ? objType.element : null
       this.error(expr.span.start, element && hostIn(element)
         ? `cannot take a range of ${typeToString(objType)}: an array held in registers has no range, and a host reference is never in memory: reach each element by a constant index`
-        : `cannot take a range of ${typeToString(objType)}: use a slice or a pointer to an array`)
+        : `cannot take a range of ${typeToString(objType)}: use a slice or a pointer to an array of N elements, *[N]T`)
       return RECOVERY
     }
     // A refused bound (a type's name) has its error: whether the range fits
     // is not asked as well.
-    if ([expr.start, expr.end].some((e) => e !== null && this.exprTypes.get(e) === RECOVERY)) return RECOVERY
+    if (refusedBound || [expr.start, expr.end].some((e) => e !== null && this.exprTypes.get(e) === RECOVERY)) return RECOVERY
     return slice(elem, mutable, !proven)
   }
 
@@ -9703,6 +9785,8 @@ class CheckContext {
   // converted to it, element by element.
   private settleLiteral(expr: AST.Expr, type: ResolvedType): void {
     const value = ungrouped(expr)
+    // A refused if or match has its error: its branches say nothing more.
+    if (this.exprTypes.get(value) === RECOVERY) return
     if (value.kind === 'ArrayExpr' || value.kind === 'RepeatExpr' || value.kind === 'TupleExpr') {
       const own = this.exprTypes.get(value)
       if (own && settles(value, type) && this.rowsAlike(value, type)) this.coerce(value, own, type)
@@ -9808,7 +9892,7 @@ class CheckContext {
     if (size !== null) {
       if (idx && idx.kind === 'int') {
         if (idx.value < 0n || idx.value >= BigInt(size)) {
-          this.error(expr.index.span.start, `index ${idx.value} out of bounds for *[${size}]${typeToString(elem)}`)
+          this.error(expr.index.span.start, `index ${idx.value} out of bounds for ${typeToString(objType)}`)
         }
         proven = true
       } else {
@@ -9839,6 +9923,8 @@ class CheckContext {
       this.coerce(index, type, addressType(t))
     } else if (!isInteger(t) || (byteSize(t) ?? 8) > 4) {
       this.error(index.span.start, `${what} must be an integer of at most 32 bits, not ${typeToString(type)}`)
+      // Refused: whether it is in range is not asked as well
+      return RECOVERY
     }
     return type
   }
@@ -9929,7 +10015,7 @@ class CheckContext {
       // range, a constant one either.
       const elem = objType.element
       const idx = this.evalComptimeExpr(expr.index)
-      const shown = `[]${typeToString(elem)}`
+      const shown = typeToString(objType)
       return idx?.kind === 'int'
         ? unproven(elem, `index ${idx.value} on ${shown}`, `: a slice's length is only known at run time`)
         : unproven(elem, `runtime index on ${shown}`)
@@ -10002,7 +10088,7 @@ class CheckContext {
         // other, and like a row of a table it has no optional type.
         const packed = sizes !== null && sizes.length > 1
         const elem = packed ? pointer(array(arrayType.element, sizes.slice(1)), false, objType.mutable) : arrayType.element
-        const shown = packed ? typeToString(pointer(arrayType)) : `*[${sizes?.[0]}]${typeToString(elem)}`
+        const shown = typeToString(objType)
         const notOptional = (problem: string): ResolvedType => {
           if (!this.insideIfLetCondition && this.runTimeArgument === 0) this.error(expr.index.span.start, `${problem} requires 'if let' or '??' (rows are not optional)`)
           return elem
@@ -10046,7 +10132,7 @@ class CheckContext {
     }
 
     this.error(expr.span.start, `cannot index type ${typeToString(indexed)} — indexing requires an array, slice, or pointer type`)
-    return primitive('i32')
+    return RECOVERY
   }
 
   // if let and ?? on an index check it against a length: a many-pointer
@@ -10073,7 +10159,10 @@ class CheckContext {
     this.checksSomething(expr.expr, '??')
     // Determine the unwrapped type
     let elemType: ResolvedType
-    if (isOptional(leftType)) {
+    if (leftType === RECOVERY) {
+      // A refused value has its error already
+      elemType = RECOVERY
+    } else if (isOptional(leftType)) {
       elemType = unwrapOptional(leftType)
     } else if (expr.expr.kind === 'IndexExpr') {
       // Primitive element: leftType is already the unwrapped element type
@@ -10114,6 +10203,14 @@ class CheckContext {
     }
     // (x) is grouping, not a 1-element tuple
     if (fields.length === 1 && !fields[0].name) return fields[0].type
+    // A primitive type's name among the parts, refused, says the whole was
+    // likely meant as something else, (x:i64) as the annotation x:i64: the
+    // tuple is refused with it, and its uses say nothing more.
+    const typeNamed = (arg: AST.Arg) => {
+      const value = argValue(arg)
+      return value?.kind === 'IdentExpr' && PRIMITIVE_NAMES.has(value.name) && !this.lookup(value.name)
+    }
+    if (expr.elements.some(typeNamed)) return RECOVERY
     return tuple(fields)
   }
 
@@ -10262,13 +10359,17 @@ class CheckContext {
     if (odd) {
       if (!valueUsed) return VOID
       const at = bodyValue(odd.body) ?? odd.body
-      // A struct or tuple can't be cast: the fix is to say what it is.
-      const fix = unwrap(odd.type).kind === 'tuple' && unwrap(type).kind === 'tuple'
+      // A struct, a tuple or an array can't be cast: the fix is to say what
+      // the value is.
+      const uncast = (t: ResolvedType) => ['tuple', 'array', 'comptime_array', 'comptime_list', 'slice'].includes(unwrap(t).kind)
+      const fix = uncast(odd.type) || uncast(type)
         ? ': give the value its type, as in let v: T = ..., and each branch is checked against T'
         : ' (cast one explicitly)'
       this.error(at.span.start, `branches have different types: ${typeToString(odd.type)} and ${typeToString(type)}${fix}`)
-      return type
+      // Refused: what it is used for says nothing more.
+      return RECOVERY
     }
+    const before = this.errorsReported
     for (const b of valued) {
       const value = bodyValue(b.body)
       if (!value) continue
@@ -10280,7 +10381,8 @@ class CheckContext {
       if (laidOutLiteral(value, b.type, type)) this.checkExpr(value, type)
       else this.coerce(value, b.type, type)
     }
-    return type
+    // A branch refused for the type of the others refuses the whole.
+    return this.errorsReported > before ? RECOVERY : type
   }
 
   // The one type several values, not all of them constants, widen to: the
@@ -10403,7 +10505,10 @@ class CheckContext {
     this.checksSomething(arm.condition, 'if let')
     // Determine the unwrapped type
     let elemType: ResolvedType
-    if (isOptional(condType)) {
+    if (condType === RECOVERY) {
+      // A refused value has its error already
+      elemType = RECOVERY
+    } else if (isOptional(condType)) {
       elemType = unwrapOptional(condType)
     } else if (arm.condition.kind === 'IndexExpr') {
       // Primitive element: condType is already the unwrapped element type
@@ -11096,7 +11201,7 @@ class CheckContext {
       // whether it was meant as a generic type is not known.
       if (this.contested.has(name)) return null
       if (sym?.kind === 'type' || this.pendingTypeNames.has(name)) return `'${name}' is not a generic type`
-      const similar = this.findSimilar(name)
+      const similar = this.findSimilar(name, 'type')
       return `unknown generic type '${name}'${similar ? ` — did you mean '${similar}'?` : ''}`
     }
     const params = sym.decl.params.length
@@ -11143,7 +11248,11 @@ class CheckContext {
     // variant of an enum left out the clash.
     if (this.refusedDefUse(arg.kind === 'ValueArg' ? ungrouped(arg.value) : arg)) return null
     if (arg.kind === 'ValueArg' ? this.namesLeftOut(arg.value) && this.constantBesidesLeftOut(arg.value) : this.namesLeftOut(arg)) return null
-    if (arg.kind !== 'ValueArg') return fail(`${place} must be a compile-time constant: ${param.ident} is a comptime value parameter`)
+    if (arg.kind !== 'ValueArg') {
+      // A capitalised name that names nothing is unknown, as in any code
+      if (arg.kind === 'TypeRef' && !this.lookup(arg.name) && !this.pendingTypeNames.has(arg.name) && !PRIMITIVE_NAMES.has(arg.name)) return fail(this.unknownIdentifier(arg.name, true))
+      return fail(`${place} must be a compile-time constant: ${param.ident} is a comptime value parameter`)
+    }
     // As in a length: a def declared further down is a number here too
     this.collectDefsIn(arg.value)
     this.inferFloatAnnotations(arg.value)
@@ -11187,7 +11296,9 @@ class CheckContext {
     const sym = this.moduleScope.symbols.get(name)
     if (sym?.kind === 'typefunc' && sym.valid && !sym.named) sym.owner.checkNamesOf(sym)
     const typefunc = sym?.kind === 'typefunc' && sym.valid ? sym : null
-    const args = typefunc
+    // With the wrong number of arguments, which parameter each was meant
+    // for is not known: each is only resolved as what it is.
+    const args = typefunc && !problem
       ? this.typeFuncArgs(type, typefunc.decl.params, typefunc.owner)
       : type.args.map((a) => (a.kind === 'ValueArg' ? 0n : this.resolveType(a)))
     if (problem) this.error(at, problem)
@@ -11337,7 +11448,7 @@ class CheckContext {
       if (used.kind !== 'TypeRef' || params.has(used.name) || this.pendingTypeNames.has(used.name)) continue
       const known = this.moduleScope.symbols.get(used.name)
       if (known?.kind === 'type' || known?.kind === 'typefunc') continue
-      const similar = this.findSimilar(used.name)
+      const similar = this.findSimilar(used.name, 'type')
       reject(used.span.start, `unknown type '${used.name}'${similar ? ` — did you mean '${similar}'?` : ''}`)
     }
     const prevNames = this.signatureNames
@@ -11813,6 +11924,23 @@ class CheckContext {
   // names are: Ring(8, u32) is a type where Ring is a generic type in scope,
   // its 8 given to a value parameter. Any other call with value arguments is
   // a value, as Cell(1, 2) is. Null where it is no type.
+  // Whether an expression calls something, which has an effect: a call
+  // that builds a struct or a variant (Point(1, 2)) does not count.
+  private callsIn(expr: AST.Expr): boolean {
+    return holdsNode(expr, (node) => {
+      if (node.kind !== 'CallExpr') return false
+      const callee = (node as AST.CallExpr).callee
+      const kind = callee.kind === 'IdentExpr' ? this.lookup(callee.name)?.kind : undefined
+      return kind !== 'type' && kind !== 'typefunc' && kind !== 'variant'
+    })
+  }
+
+  // A name alone that is read as a type and names nothing: `Nope`
+  private namesNothing(expr: AST.Expr): boolean {
+    const e = ungrouped(expr)
+    return e.kind === 'IdentExpr' && !this.lookup(e.name) && !this.pendingTypeNames.has(e.name) && !PRIMITIVE_NAMES.has(e.name)
+  }
+
   typeApplied(expr: AST.Expr): AST.Type | null {
     return typeOfArg(expr, (call) => this.applicationOf(call), (name) => this.lookup(name)?.kind === 'variant')
   }
@@ -11868,7 +11996,8 @@ class CheckContext {
           if (this.refusedValue(arg)) return null
         }
         const unknown = constant === null ? unknownNames(arg).find((n) => !this.lookup(n.name) && !this.isLeftOut(n.name)) : undefined
-        if (unknown && !this.typeApplied(arg)) {
+        // A capitalised name read as a type, which names nothing either
+        if (unknown && (!this.typeApplied(arg) || this.namesNothing(arg))) {
           this.error(unknown.span.start, this.unknownIdentifier(unknown.name, true))
           return null
         }
@@ -12961,16 +13090,23 @@ class CheckContext {
   // === Error Reporting ===
 
   // `values`: no type is meant, nor a generic type
-  private findSimilar(name: string, values = false): string | null {
+  // A name like `name` that could have been meant there: for a type, a
+  // type's or a generic type's; for a constant, no type's; and for any other
+  // name, one of the same case, since the case tells a type or a variant
+  // from a variable or a function (1.3).
+  private findSimilar(name: string, wanted: 'name' | 'constant' | 'type' = 'name'): string | null {
     let best: string | null = null
     let bestDist = 3
-    const meant = (sym: Symbol) => !values || (sym.kind !== 'type' && sym.kind !== 'typefunc')
+    const isType = (sym: Symbol) => sym.kind === 'type' || sym.kind === 'typefunc'
+    const capital = (n: string) => /^%?[A-Z]/.test(n)
+    const meant = (sym: Symbol, candidate: string) => wanted === 'type' ? isType(sym)
+      : capital(candidate) === capital(name) && (wanted === 'name' || !isType(sym))
     // What a look at an expression declares goes into a scope of its own,
     // which is no reason to suggest another name than the check will.
     let local = this.currentScope
     while (local.parent && this.lookScopes.has(local)) local = local.parent
     for (const [candidate, sym] of local.symbols) {
-      if (!meant(sym)) continue
+      if (!meant(sym, candidate)) continue
       const dist = editDistance(name, candidate)
       if (dist < bestDist) {
         bestDist = dist
@@ -12983,7 +13119,7 @@ class CheckContext {
       // an instance calls, or one the code being checked cannot see. An
       // import that cannot be called is named as the import writes it, not
       // by the % the checker knows it by (callableName).
-      if (known.includes('<') || known.includes(':') || known.includes('@') || !this.lookup(known) || !meant(sym)) continue
+      if (known.includes('<') || known.includes(':') || known.includes('@') || !this.lookup(known) || !meant(sym, known)) continue
       const candidate = known.startsWith('%') ? known.slice(1) : known
       const dist = editDistance(name, candidate)
       if (dist < bestDist) {
@@ -13514,7 +13650,9 @@ export function typeText(type: AST.Type): string {
     case 'IndexedType': {
       const size = type.manyPointer ? '*' : type.size === null ? '' : Array.isArray(type.size) ? type.size.join('x') : type.size === 'inferred' ? '_'
         : type.size === 'expr' ? lengthText(type.length as AST.Expr) : `${type.size}`
-      return `${type.optional ? '?' : ''}[${size}]${type.mutable ? 'mut ' : ''}${typeText(type.element)}`
+      // Its framing too: *[!]u8 is a type of its own (2.5)
+      const sizes = [...(size ? [size] : []), ...type.specifiers.map((s) => (s.kind === 'null' ? '!' : '?'))].join('x')
+      return `${type.optional ? '?' : ''}[${sizes}]${type.mutable ? 'mut ' : ''}${typeText(type.element)}`
     }
     case 'CompositeType':
       return `(${type.fields.map((f) => (f.ident ? `${f.ident}: ` : '') + typeText(f.type)).join(', ')})`
@@ -14775,6 +14913,9 @@ function unknownNames(expr: unknown, found: AST.IdentExpr[] = [], skip?: (node: 
     if (n.kind === 'IdentExpr') found.push(n as AST.IdentExpr)
     // A member's name and a type's are no names of values.
     if (n.kind === 'SizeofExpr') return found
+    // Nor is a builtin's, called (min(a, b)): only its arguments are looked at.
+    const call = n as Partial<AST.CallExpr>
+    if (n.kind === 'CallExpr' && call.callee?.kind === 'IdentExpr' && BUILTIN_NAMES.has(call.callee.name)) return unknownNames(call.args, found, skip)
     for (const [key, value] of Object.entries(n)) if (key !== 'span' && key !== 'member') unknownNames(value, found, skip)
   }
   return found

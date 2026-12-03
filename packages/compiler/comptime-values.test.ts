@@ -553,8 +553,6 @@ describe('lengths and bounds in hand-written code', () => {
     // A name in a round of defs, met again once a name like it is declared
     expect(errorsOf('export func f(p: *[k]u8) -> u32 => p.len\ndef k = j + 1\ndef j = k + 1')).toEqual([
       "unknown identifier 'j'",
-      'def value must be a compile-time constant',
-      'def value must be a compile-time constant',
     ])
   })
 

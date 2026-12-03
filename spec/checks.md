@@ -403,7 +403,6 @@ func c(p: ?*u8, u: u32) -> i64 => if let q = p { 1 } else { q.* }
 ```errors
 branches have different types: u32 and i32
 unknown identifier 'q'
-cannot dereference non-pointer type
 ```
 
 The elements of an array literal settle on a type the same way: each widens to the declared element type, or, without one, to the widest of them.
@@ -1690,7 +1689,7 @@ func f() { memset(buf, 0, (1 - 2) / 4 + 16) }
 cannot assign int(0) to u32: one of its steps is int(-1)
 cannot assign int(0) to u32: one of its steps is int(-1)
 cannot assign int(0) to u32: one of its steps is int(-1)
-index -1 out of bounds for *[16]u8
+index -1 out of bounds for *mut [16]u8
 memset len: cannot assign int(16) to u32: one of its steps is int(-1)
 ```
 
@@ -1705,7 +1704,7 @@ func c() { buf[~4294967295..~4294967279] = 1 }
 ```
 
 ```errors
-range 0..95 is out of bounds for *[16]u8
+range 0..95 is out of bounds for *mut [16]u8
 memset length 95 exceeds buffer size 16 bytes
 ```
 
@@ -1743,7 +1742,7 @@ func d(x: u32) { if x < 12 || x == 50 { buf[x] = 1 } }
 ```
 
 ```errors
-index type u32#13 may exceed *[12]u8 bounds
+index type u32#13 may exceed *mut [12]u8 bounds
 writing to an element needs an index known to be in range
 writing to an element needs an index known to be in range
 writing to an element needs an index known to be in range
@@ -2949,4 +2948,233 @@ func h(a: f64) -> f64 {
 ```errors
 cannot assign f64 to (v: f64)
 cannot assign (v: f64) to f64
+```
+
+## One error per mistake
+
+An expression that is refused takes a type that fits wherever it is used, so what it is used for says nothing more: a member or a tuple index the value has not, a call of what is no function, a builtin given the wrong operands, and a name nothing declares.
+
+```ents
+type Count = u32
+func a(t: (u32, u8)) -> u32 => t.2
+func b(p: *u64) -> u32 => p.wid
+func c(x: u64) -> Count => Count(x)
+func d(x: u32) -> u32 => abs(x, x)
+func e() -> i32 => memory_size()
+func f() -> u32 => nope(1)
+func g(p: ?*u8) -> u64 => if let q = p { 1 } else { r.* }
+```
+
+```errors
+invalid tuple index
+no field 'wid' on type *u64
+Count is u32, which has no constructor: to convert a number write x as Count
+abs expects 1 argument, got 2
+unknown identifier 'memory_size'
+unknown identifier 'nope'
+unknown identifier 'r'
+```
+
+An index or a range bound that is no integer is not also called unproven, and a range of what has none is not also no optional for `??`.
+
+```ents
+type P = (a: u32, b: u32)
+data xs = [1:u32, 2]
+data w = mut [0:u32; 2]
+data word: *[!]u8 = "hey"
+func a(p: P) -> u32 => xs[p]
+func b() -> u32 => xs[true]
+func c(v: [2]u32) -> u32 => v[true]
+func d() { w[true] = 1 }
+func e() -> u32 => (word[1..] ?? []).len
+func f() -> u32 => xs[true..].len
+```
+
+```errors
+an index must be an integer of at most 32 bits, not P
+an index must be an integer of at most 32 bits, not bool
+an index must be an integer of at most 32 bits, not bool
+an index must be an integer of at most 32 bits, not bool
+cannot take a range of *[!]u8: use a slice or a pointer to an array of N elements, *[N]T
+a range bound must be an integer of at most 32 bits, not bool
+```
+
+A pattern that does not fit its value declares its names all the same, so their uses say nothing more; a `set` whose value is refused, or that names no variable, checks no field against the variables.
+
+```ents
+type Point = (x: f64, y: f64)
+func a(s: []u8) -> u32 {
+  let (p, n) = s
+  return n
+}
+func b(p: Point) -> f64 {
+  let (z:) = p
+  return z
+}
+func c() -> u32 {
+  let (x, y, z, w) = (1:u32, 2:u32)
+  return z + w
+}
+func d() {
+  let i: u32 = 0
+  let j: u32 = 0
+  let k: u32 = 0
+  let r: f32 = 0
+  set (i, j, k) = (1, 2)
+  set (sum, r) = (1, 2.0)
+}
+```
+
+```errors
+cannot destructure non-tuple type: []u8
+field 'z' not found in Point
+tuple has 2 fields, but pattern has 4
+cannot assign (int(1), int(2)) to (u32, u32, u32)
+cannot set 'sum': not defined
+```
+
+Branches that disagree refuse the whole `if`: its uses, and the literals in it, say nothing more.
+
+```ents
+func a(a: bool, b: bool, xs: []i32) -> u32 {
+  let v = if a { xs } else { if b { [1] } else { [] } }
+  return v.len
+}
+func b(a: bool, b: bool, xs: []i32) -> u32 {
+  let v = if a { xs } else { if b { [1, 2] } else { [3, 4] } }
+  return v.len
+}
+```
+
+```errors
+branches have different types: [] and [1]i32: give the value its type, as in let v: T = ...
+cannot convert [2]i32 to []i32 implicitly: an array held in registers has no address for a slice
+```
+
+A tuple with a primitive type's name among its parts is refused with it: `(x:i64)` was likely meant as the annotation `x:i64`, and what the tuple is given to says nothing more.
+
+```ents
+func h(x: i32) -> i64 {
+  let y = (x:i64)
+  return y
+}
+func k() -> i64 {
+  let z = (u8, 1)
+  return z
+}
+```
+
+```errors
+'i64' is a type
+'u8' is a type
+```
+
+A generic type given the wrong number of arguments has that one error: which parameter each was meant for is not known.
+
+```ents
+func Stack(comptime n: u32, comptime T: type) -> type => (len: u32, items: [n]T)
+func Ring(comptime T: type, comptime n: u32) -> type => (len: u32, items: [n]T)
+func e(s: *Stack(u32)) -> u32 => 0
+func f(s: *Ring(4)) -> u32 => 0
+```
+
+```errors
+Stack expects 2 arguments, got 1
+Ring expects 2 arguments, got 1
+```
+
+A `data` whose value is no literal is declared all the same, so its uses are checked against what it is.
+
+```ents
+type Point = (x: i32, y: i32)
+data a = Point(1, 2)
+func ax() -> i32 => a.x
+```
+
+```errors
+data value must be a literal
+```
+
+A length read at run time is that one error: the index in it is not also told it needs an `if let`.
+
+```ents
+func f(xs: []u8, i: u32) { let a: [xs[i]]u8 }
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+The length of an array literal is a constant only where nothing in it calls a function: a call is never skipped, and a constructor is no call.
+
+```ents
+type P = (a: u32, b: u32)
+func one() -> u32 => 1
+func a() -> u32 => [one(), 2].len
+func b() -> u32 => [one(); 3].len
+def c = [one()].len
+func e() -> u32 => [P(1, 2), P(3, 4)].len
+func f(x: u32) -> u32 => [x, x + 1].len
+```
+
+```errors
+the length of a literal with calls is not a constant: write the count
+the length of a literal with calls is not a constant: write the count
+the length of a literal with calls is not a constant: write the count
+```
+
+A comptime value argument or a length that names nothing, or that calls a builtin wrongly, gets the error it would get in any code.
+
+```ents
+func idf(comptime n: u32) -> u32 => n
+func Buf(comptime n: u32) -> type => (items: [n]u8)
+func f1() -> u32 => idf(Nope)
+func f2() -> u32 => idf(min(true, 1))
+func f3(b: Buf(Nope)) -> u32 => 0
+global g: [min(true, 1)]u8
+```
+
+```errors
+unknown identifier 'Nope'
+min requires a numeric type, got bool
+unknown identifier 'Nope'
+min requires a numeric type, got bool
+```
+
+A type that holds a part that did not resolve is shown as it is written, and a pointer's `mut` is part of it.
+
+```ents
+func f(p: *[4]Nope, q: []Nope, r: *mut [4]u32, s: []mut u32) {
+  memset(p, 0, 4)
+  let d = q as u32
+  let e = r[4]
+  let g = s[0]
+}
+```
+
+```errors
+unknown type 'Nope'
+unknown type 'Nope'
+cannot write through const pointer *[4]Nope
+cannot cast []Nope to u32
+index 4 out of bounds for *mut [4]u32
+index 0 on []mut u32
+```
+
+The name an unknown one may have meant is one that could stand there: a type's for a type (never the function `f` or the parameter `n`), and for a value a name of its own case (never the type `B`).
+
+```ents
+type Pair = (a: u32, b: u32)
+type B = u32
+func f(n: u32) -> u32 {
+  let x: K = 0
+  let p: Pare = (1, 2)
+  return y
+}
+```
+
+```errors
+unknown type 'K' — did you mean 'B'?
+did you mean 'Pair'?
+unknown identifier 'y' — did you mean 'n'?
 ```
