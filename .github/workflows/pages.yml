@@ -27,6 +27,9 @@ jobs:
     name: Build the site and the games
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*   # the latest Node LTS, for every tool that runs on node (npx too)
       - uses: actions/checkout@v4
       # The site as the branch mode builds it, from the clean checkout (before
       # node_modules exists).
