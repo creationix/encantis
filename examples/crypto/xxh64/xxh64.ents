@@ -1,7 +1,7 @@
 // xxHash64, from the xxHash specification by Yann Collet: a fast 64-bit
 // hash of bytes, not a cryptographic one.
 
-export "mem" memory
+export memory
 
 def prime64_1 = 11400714785074694791:u64
 def prime64_2 = 14029467366897019727:u64

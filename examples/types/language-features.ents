@@ -1,7 +1,7 @@
 // A tour of the basic constructs: struct types, named results, globals,
 // control flow, loops, floats, a table in data and sizeof.
 
-export "mem" memory
+export memory
 
 // === Struct types ===
 

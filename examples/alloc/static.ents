@@ -2,7 +2,7 @@
 // compiled, laid out as data, and hands out pieces of it by bumping a cursor.
 // It needs no heap, since nothing is freed piece by piece: reset frees all.
 
-export "mem" memory
+export memory
 
 data buf = mut [0:u8; 4096]
 

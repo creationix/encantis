@@ -23,7 +23,7 @@
 
 import "../gimli/gimli" "gimli" func gimli(state: *mut [12]u32)
 
-export "mem" memory
+export memory
 
 data hash_state = mut [0:u32; 12]
 

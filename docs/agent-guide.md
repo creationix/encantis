@@ -131,7 +131,7 @@ import "./sha512" (
 
 ## Common mistakes
 
-- **Forgetting `export "mem" memory`** — if your wasm needs host-accessible memory, export it.
+- **Forgetting `export memory`** — if your wasm needs host-accessible memory, export it.
 - **Mixed-width arithmetic** — `u32 * u64` widens to u64. If you need u32 result, cast explicitly.
 - **Array vs pointer** — `def buf:[N]T` allocates memory. `def ptr:*[N]T = expr` stores a pointer. Different things.
 - **Named returns** — `func foo() -> (result: u32) { result = 42 }` — `result` is a local you assign to. Bare `return` pushes it automatically.

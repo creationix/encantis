@@ -200,6 +200,8 @@
 
 <p>Monkey Fist is also an app for iPhone, iPad and Android, written in Flutter. Next, the apps get the same generator: <code>encantis lib</code> turns the same Encantis source into a C library, which Flutter calls through <code>dart:ffi</code>. One generator, written once, for the web and for every app.</p>
 
+<p><b>Update, 3 December 2026:</b> Monkey Fist's source now does this. <a href="https://github.com/creationix/monkey-fist/commit/ebf155357d3a08905d5935461f1513271234c9d6">The native integration</a> is merged: each app compiles the C library that <code>encantis lib</code> writes from the generator, and <a href="https://github.com/creationix/monkey-fist/blob/b3554046efb0f410b8d7d75a67ab9c3fe154bf54/flutter/lib/core/generator.dart">the Flutter code</a> calls it through <code>dart:ffi</code>. An app in the stores has it only if it was built from that source or later: earlier releases still run the old generator.</p>
+
 <p>Meanwhile, the Encantis compiler itself is <a href="rust.md">being written again in Rust</a>, and Monkey Fist's levels are part of how it's tested: the new compiler must make exactly the same boards.</p>
 
 <h2>Made with revision</h2>

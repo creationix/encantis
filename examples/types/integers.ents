@@ -1,7 +1,7 @@
 // Every integer type, from u8 to u512: wrapping arithmetic, widening and
 // narrowing, loads and stores in memory, type views and bitwise operators.
 
-export "mem" memory
+export memory
 
 // === Scalar operations ===
 
