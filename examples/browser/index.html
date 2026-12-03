@@ -7,7 +7,10 @@
 <title>Lantern</title>
 <style>
   html, body { margin: 0; height: 100%; background: #07080f; overscroll-behavior: none; touch-action: pan-x pan-y; }
-  canvas { display: block; width: 100vw; height: 100dvh; touch-action: none; }
+  /* The background fills the whole screen (viewport-fit=cover); the game stays inside the safe
+     area, clear of a notch, rounded corners and the home indicator. */
+  body { box-sizing: border-box; height: 100dvh; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 </style>
 </head>
 <body>
