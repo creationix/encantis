@@ -5206,3 +5206,25 @@ describe('the functions and exports of tests', () => {
     }
   })
 })
+
+describe('the length of an array literal', () => {
+  const runTests = async (source: string) => (await import('./test-utils')).runTestsOfSource(source)
+
+  test('is a constant wherever one is asked for, and nothing of the literal is compiled', async () => {
+    const result = await runTests(`
+      def n = [1, 2].len
+      def m = [0:u8; 8].len
+      global g: u32 = [1, 2, 3].len
+      global h: u32 = ([0:u8; 5]).len
+      data buf: *[[7, 7].len]u8 = [1, 2]
+      export func big() -> u32 => [0:u8; 60000].len
+      export func f(x: u32) -> u32 => n + m + g + h + buf.len + [x, x, x].len
+      test "lengths" {
+        assert f(9) == 2 + 8 + 3 + 5 + 2 + 3
+        assert big() == 60000
+      }
+    `)
+    expect(result.failed).toEqual([])
+    expect(result.ran).toEqual(['lengths'])
+  })
+})

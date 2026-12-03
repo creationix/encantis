@@ -3866,6 +3866,18 @@ class CheckContext {
 
     // Handle member access: .len and .wid on pointer-to-array types
     if (expr.kind === 'MemberExpr' && expr.member.kind === 'field') {
+      // An array literal's length, [1, 2].len, is the number of its
+      // elements, also before the literal is inferred (a def's value)
+      if (expr.member.name === 'len') {
+        const recorded = this.constants.get(expr)
+        if (recorded) return recorded
+        const literal = ungrouped(expr.object)
+        if (literal.kind === 'ArrayExpr' && !literal.template) return { kind: 'int', value: BigInt(literal.elements.length) }
+        if (literal.kind === 'RepeatExpr') {
+          const count = this.comptimeValue(literal.count, false)
+          if (count?.kind === 'int' && count.value >= 0n) return count
+        }
+      }
       const objType = this.exprTypes.get(expr.object)
         ?? (expr.object.kind === 'IdentExpr' ? typeOfSymbol(this.lookup(expr.object.name)) : undefined)
       if (objType) {
@@ -5832,9 +5844,16 @@ class CheckContext {
     }
     // A value refused for an error of its own (a builtin given the wrong
     // operands, min(true, 1)) has that one error.
+    // An index in it is not told it needs an if let (xs[i]): it is no
+    // constant either way, which is the error below.
     if (unknownNames(expr).every((n) => this.lookup(n.name))) {
       const reported = this.errorsReported
-      this.inferExpr(expr)
+      this.runTimeArgument++
+      try {
+        this.inferExpr(expr)
+      } finally {
+        this.runTimeArgument--
+      }
       if (this.errorsReported > reported) return null
     }
     const name = ungrouped(expr)
@@ -6228,7 +6247,9 @@ class CheckContext {
         }
         case 'MemberExpr':
           own()
-          value(expr.object, n, true)
+          // The .len of an array literal is its constant: nothing of the
+          // literal is compiled.
+          if (!this.constants.has(expr)) value(expr.object, n, true)
           return
         case 'IndexExpr':
           own()
@@ -8809,8 +8830,12 @@ class CheckContext {
       }
     } else if (!sameRepresentation(unwrap(fitting), to)) {
       // Any other struct or tuple value is several wasm values already on
-      // the stack: its fields can't be widened in place.
-      this.error(expr.span.start, `${prefix}cannot convert ${typeToString(actual)} to ${typeToString(expected)} implicitly: convert its fields`)
+      // the stack: its fields can't be widened in place. An array held in
+      // registers has no address for a slice to point at.
+      const why = (from.kind === 'array' || from.kind === 'comptime_array') && to.kind === 'slice'
+        ? 'an array held in registers has no address for a slice: give the value its type where it is written, as in let v: T = ...'
+        : 'convert its fields'
+      this.error(expr.span.start, `${prefix}cannot convert ${typeToString(actual)} to ${typeToString(expected)} implicitly: ${why}`)
     }
   }
 

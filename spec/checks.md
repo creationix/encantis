@@ -3048,7 +3048,7 @@ func b(a: bool, b: bool, xs: []i32) -> u32 {
 
 ```errors
 branches have different types: [] and [1]i32: give the value its type, as in let v: T = ...
-cannot convert [2]i32 to []i32 implicitly
+cannot convert [2]i32 to []i32 implicitly: an array held in registers has no address for a slice
 ```
 
 A tuple with a primitive type's name among its parts is refused with it: `(x:i64)` was likely meant as the annotation `x:i64`, and what the tuple is given to says nothing more.
@@ -3093,6 +3093,16 @@ func ax() -> i32 => a.x
 
 ```errors
 data value must be a literal
+```
+
+A length read at run time is that one error: the index in it is not also told it needs an `if let`.
+
+```ents
+func f(xs: []u8, i: u32) { let a: [xs[i]]u8 }
+```
+
+```errors
+array length must be a compile-time constant
 ```
 
 A comptime value argument or a length that names nothing, or that calls a builtin wrongly, gets the error it would get in any code.
