@@ -3720,11 +3720,14 @@ class CheckContext {
 
   private comptimeValue(expr: AST.Expr, typed: boolean): ComptimeValue | null {
     // Handle annotation expression (e.g., 42:u32). An integer it has been
-    // checked as is the value that type holds: ~0:u8 is 255.
+    // checked as is the value that type holds: ~0:u8 is 255. So is a float
+    // given a float type: 1.0e-50:f32 is 0, as at run time.
     if (expr.kind === 'AnnotationExpr') {
       const value = this.evalComptimeExpr(expr.expr, typed)
       const type = this.exprTypes.get(expr)
-      return !typed && value?.kind === 'int' && type && isInteger(unwrap(type)) ? constantIn(value, type) : value
+      if (typed || !value || !type) return value
+      const held = unwrap(type)
+      return (value.kind === 'int' && isInteger(held)) || (value.kind === 'float' && isFloat(held)) ? constantIn(value, type) : value
     }
 
     // Handle literal expression

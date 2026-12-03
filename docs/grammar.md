@@ -974,7 +974,8 @@ MatchExpr        = "match" Expr "{" MatchArm* "}"
 MatchArm         = NonemptyListOf<MatchPattern, ","> "=>" (Block | ArmExit | Expr) ","?
 ArmExit          = "return" #armEnds                    -- bare
                  | ReturnStmt | BreakStmt | ContinueStmt
-armEnds          = &((" " | "\t" | blockComment)* ("\n" | "\r" | "," | "}" | "//"))
+armEnds          = &((" " | "\t" | inlineComment)* ("\n" | "\r" | "," | "}" | "//" | "/*"))
+inlineComment    = "/*" (~"*/" ~"\n" ~"\r" any)* "*/"
 MatchPattern     = typeIdent "(" MatchPatternList ")"   -- constructor
                  | "(" MatchPatternList ")"             -- tuple
                  | typeIdent                            -- variant
@@ -1009,7 +1010,7 @@ let n = match t {
 
 The compiler compares numbers, codepoints and bools, `_` matches anything, and on an enum a variant pattern (`-- variant`, or `-- constructor` with each part a name, `_` or `field:`) matches a variant and binds its fields (reference 6.3). **Not implemented:** binding, tuple and struct constructor patterns parse, and are refused by the checker (reference 6.3). There is no guard: `n if n > 3 => ...` is a syntax error.
 
-An `ArmExit` is the block of its one statement, `Fails => return 0` is `Fails => { return 0 }`, and needs no value (reference 5.4). It always leaves: one with a `WhenClause` is an error that says to write the block, `Fails => { return 0 when x }`. A bare `return` (`-- bare`) ends at the end of its line, a `,` or the match's `}`, before a comment too, so the next arm is not its value.
+An `ArmExit` is the block of its one statement, `Fails => return 0` is `Fails => { return 0 }`, and needs no value (reference 5.4). It always leaves: one with a `WhenClause` is an error that says to write the block, `Fails => { return 0 when x }`. A bare `return` (`-- bare`) ends at the end of its line, a `,` or the match's `}`, before a comment too; a block comment on its line is skipped, and one that goes on past the line ends it, so the next arm is not its value.
 
 ---
 

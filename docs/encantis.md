@@ -8877,7 +8877,7 @@ cannot match *u32 against int(0)
 
 Match is an expression. Used as a value, each arm needs one, unless it always exits, and the arms widen to one type, as the branches of an `if` do ([5.1](#51-conditionals)). Used as a statement, its arms can end in anything. A `match` with a `_` arm whose every arm returns counts as returning ([3.4](#34-functions)), and so does a `match` on an enum that handles every variant.
 
-An arm that exits can be written without its braces: `Fails => return 0` is `Fails => { return 0 }`, and `Fails => break` and `Fails => continue` are the same blocks of a `break` and a `continue` ([5.3](#53-control-statements)). Such an arm always exits, so it needs no value, whatever type the other arms give. A bare `return` ends at the end of its line, a comma or the `}` of the match, a comment after it too (`Fails => return /* done */`), so it does not take the next arm as its value; a `return`'s value starts on its line. Such an arm always leaves, so it takes no `when`: `Fails => return 0 when done` is a syntax error, ``a match arm that leaves always leaves: write `Fails => { return 0 when done }` ``. The braced form is an ordinary block arm: where the condition is false it ends without leaving and gives no value, which a `match` used as a value refuses, so it fits a `match` used as a statement.
+An arm that exits can be written without its braces: `Fails => return 0` is `Fails => { return 0 }`, and `Fails => break` and `Fails => continue` are the same blocks of a `break` and a `continue` ([5.3](#53-control-statements)). Such an arm always exits, so it needs no value, whatever type the other arms give. A bare `return` ends at the end of its line, a comma or the `}` of the match, a comment after it too (`Fails => return /* done */`, and a block comment that goes on past the line ends the line), so it does not take the next arm as its value; a `return`'s value starts on its line. Such an arm always leaves, so it takes no `when`: `Fails => return 0 when done` is a syntax error, ``a match arm that leaves always leaves: write `Fails => { return 0 when done }` ``. The braced form is an ordinary block arm: where the condition is false it ends without leaving and gives no value, which a `match` used as a value refuses, so it fits a `match` used as a statement.
 
 <!-- spec:begin compile -->
 
@@ -11387,7 +11387,7 @@ test "cube" {
 Rules:
 
 1. `comptime` binds the whole expression after it: `if comptime n > 0 && m < 4` is `if comptime (n > 0 && m < 4)`. It is written after `if` or `elif`. There is no `if comptime let` (a syntax error). Anywhere else, `comptime expr` is reserved for evaluation at compile time ([15.2](#152-comptime-evaluation)) and refused: `comptime is only an if's or an elif's condition, for now`.
-2. A comptime condition is a `bool` that is a compile-time constant: a comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) of two compile-time constants, the kind of expression a length may be ([8.7](#87-comptime-value-parameters)), or `true`, `false`, a `def` of a `bool` (`def tracing = false`, `def tracing: bool = false`), and `!`, `&&` and `||` of these. Numbers are compared exactly, as no type: with `n = 4`, `n - 10 < 0` is true. A typed constant is what it is in any expression, as in a length: with `def mask: u8 = ~0`, `mask == 255` is true, and `(256:u8) == 256` is `cannot assign int(256) to u8`. Floats are compared as at run time ([4.3](#43-comparison-operators)): NaN is unordered, so `nan == nan`, `nan < 1.0` and `nan >= 1.0` are false and `nan != nan` is true, with `def nan = 0.0 / 0.0`.
+2. A comptime condition is a `bool` that is a compile-time constant: a comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) of two compile-time constants, the kind of expression a length may be ([8.7](#87-comptime-value-parameters)), or `true`, `false`, a `def` of a `bool` (`def tracing = false`, `def tracing: bool = false`), and `!`, `&&` and `||` of these. Numbers are compared exactly, as no type: with `n = 4`, `n - 10 < 0` is true. A typed constant is what it is in any expression, as in a length: with `def mask: u8 = ~0`, `mask == 255` is true, `(256:u8) == 256` is `cannot assign int(256) to u8`, and a float given `f32` is rounded to it, so `(1.0e-50:f32) == 0.0` is true, as at run time, while the untyped `1.0e-50 == 0.0` is false. Floats are compared as at run time ([4.3](#43-comparison-operators)): NaN is unordered, so `nan == nan`, `nan < 1.0` and `nan >= 1.0` are false and `nan != nan` is true, with `def nan = 0.0 / 0.0`.
 3. The branches are tried in order, as at run time. A branch whose comptime condition is false is gone. The first whose comptime condition is true is taken: it ends the chain, and the branches after it, and the `else`, are gone. When none is true, the `else` is taken, if there is one. The right side of a `&&` or `||` that its left side decides is not looked at.
 4. A chain can mix comptime and run-time conditions. The run-time branches before the one taken stay, as an ordinary `if` and `elif`s with the branch taken as their `else`: `if x == 0 { a } elif comptime wide { b } else { c }` with `wide` true is `if x == 0 { a } else { b }`. With no run-time branch before it, the branch taken is what the program has where the `if` is written, with its own block of names: no test and no `if` in the WebAssembly, exactly as if only that branch were written. When nothing is taken, there is nothing there.
 5. The branches that are gone are not checked: an unknown name, a mistake of types or a call of a generic in one of them is no error and asks for no instance. In a generic, a branch that one instance does not take is checked in each instance that does.
@@ -11433,6 +11433,8 @@ def nan = 0.0 / 0.0
 
 func full() -> bool => if comptime mask == 255 { true } else { false }
 func quiet() -> bool => if comptime !verbose && (true:bool) { true } else { false }
+func underflows() -> bool => if comptime (1.0e-50:f32) == 0.0 { true } else { false }
+func at_run_time() -> bool => (1.0e-50:f32) == 0.0
 func unordered() -> u32 {
   let n: u32 = 0
   if comptime nan == nan { n |= 1 }
@@ -11443,6 +11445,7 @@ func unordered() -> u32 {
 
 test "typed and float conditions" {
   assert full() && quiet()
+  assert underflows() && at_run_time()
   assert unordered() == 2
 }
 ```
