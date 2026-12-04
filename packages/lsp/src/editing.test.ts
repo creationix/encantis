@@ -1333,13 +1333,38 @@ describe('the program as it is', () => {
   test('a file imported through a link is read as it is open', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'encantis-open-'))
     try {
-      await writeFile(join(dir, 'lib.ents'), 'export func dbl(x: u32) -> u32 => x * 2\n')
+      await writeFile(join(dir, 'lib.ents'), 'export func dbl(x: u32) -> u32 => x * 2\nexport func one() -> u32 => 1\n')
       await symlink('lib.ents', join(dir, 'link.ents'))
       const s = server({ readFile: (path) => readFile(path, 'utf8').catch(() => null) })
-      await s.open(uriOf(join(dir, 'lib.ents')), 'export func dbl(x: u64) -> u64 => x * 2\n')
+      await s.open(uriOf(join(dir, 'lib.ents')), 'export func dbl(x: u64) -> u64 => x * 2\nexport func one() -> u32 => 1\n')
       const main = uriOf(join(dir, 'main.ents'))
-      await s.open(main, 'import "./link" "dbl" func dbl(x: u32) -> u32\nexport func f(n: u32) -> u32 => dbl(n)\n')
+      // The link read first, and the file it links to after it: both are
+      // the open document
+      await s.open(main, 'import "./link" "dbl" func dbl(x: u32) -> u32\nimport "./lib" "one" func one() -> u32\nexport func f(n: u32) -> u32 => dbl(n) + one()\n')
       expect(s.sent.get(main)?.map((d) => d.message).join('\n')).toContain('dbl')
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
+  // A module that reads this one through a link, before it reads it by its
+  // own path, uses it all the same: a field it needs is not renamed
+  test('a field a module reading the file through a link needs is not renamed', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-rename-'))
+    try {
+      const libText = 'export func pair(n: u32) -> (count: u32, clipped: bool) => (count: n, clipped: n > 9)\nexport func one() -> u32 => 1\n'
+      const mainText = 'import "./link" "pair" func pair(n: u32) -> (count: u32, clipped: bool)\nimport "./lib" "one" func one() -> u32\nexport func f() -> u32 => pair(3).count + one()\n'
+      await writeFile(join(dir, 'lib.ents'), libText)
+      await writeFile(join(dir, 'main.ents'), mainText)
+      await symlink('lib.ents', join(dir, 'link.ents'))
+      const lib = uriOf(join(dir, 'lib.ents'))
+      const main = uriOf(join(dir, 'main.ents'))
+      const s = server({ findFiles: async () => [lib, main], readFile: (path) => readFile(path, 'utf8').catch(() => null) })
+      await s.open(lib, libText)
+      const rename = (offset: number, newName: string) => s.at<Promise<WorkspaceEdit>>('onRenameRequest', lib, libText, offset, { newName })
+      await expect(rename(libText.indexOf('count:'), 'total')).rejects.toThrow("renamed to 'total', main.ents, which uses this module, would not check")
+      // A field main.ents only names in its import is renamed
+      expect(applied(libText, await rename(libText.indexOf('clipped:'), 'cut'), lib)).toContain('(count: u32, cut: bool)')
     } finally {
       await rm(dir, { recursive: true })
     }

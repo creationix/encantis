@@ -1335,10 +1335,16 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     if (!own) return null;
     const file = (path: string) => path.replace(/^.*[\\/]/, '');
     const ownName = file(own).replace(/\.ents$/, '');
+    // A path that names this file: its own, or for a file of this
+    // computer's, one with the same real path (an import through a link,
+    // which a program reads first)
+    const ownReal = uri.startsWith('file:') ? realPathOf(own) ?? own : null;
+    const isOwn = (path: string) => path === own || (ownReal !== null && (realPathOf(path) ?? path) === ownReal);
+    const holdsOwn = (sources: ReadonlyMap<string, string> | undefined) => [...(sources?.keys() ?? [])].find(isOwn);
     const others = new Set([...documents.all().map((d) => d.uri), ...(await workspaceFiles(true))]);
     for (const other of others) {
       const path = pathFor(other);
-      if (!path || path === own || !sameFileSystem(other, uri)) continue;
+      if (!path || isOwn(path) || !sameFileSystem(other, uri)) continue;
       const text = await textOf(other);
       if (text === null) return `${path} could not be read, so whether it uses this module could not be checked`;
       // The module as far as it parses: its source imports, a test's
@@ -1354,18 +1360,18 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         continue;
       }
       const imports = getSourceImports(module, true);
-      const direct = imports.some((decl) => resolveModulePath(decl.module, path) === own);
+      const direct = imports.some((decl) => isOwn(resolveModulePath(decl.module, path)));
       if (recovered) {
         // What recovery left out may import it too: a test whose brace is not
         // closed yet, an import being written. Its imports are read from the
         // text left out, and a module one of them names holds it where that
         // module's program does.
         const omitted = recovered.leftOut.flatMap((span) => importedIn(text.slice(span.start, span.end))).map((spec) => resolveModulePath(spec, path));
-        let holds = direct || omitted.includes(own) || (imports.length > 0 && (await programOf(other, recovered.text))?.sources?.has(own));
+        let holds = direct || omitted.some(isOwn) || (imports.length > 0 && holdsOwn((await programOf(other, recovered.text))?.sources) !== undefined);
         for (const dep of omitted) {
           if (holds) break;
           const depText = await textOf(uriFor(dep, other));
-          holds = depText !== null && (await programOf(uriFor(dep, other), depText))?.sources?.has(own);
+          holds = depText !== null && holdsOwn((await programOf(uriFor(dep, other), depText))?.sources) !== undefined;
         }
         if (holds) return `${file(path)}, which uses this module, does not parse yet, so it could not be checked`;
         continue;
@@ -1376,8 +1382,10 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         if (direct) return `${file(path)}, which imports this module, could not be checked: its program does not load`;
         continue;
       }
-      if (!now.sources?.has(own)) continue;
-      const then = await programOf(other, text, new Map([[own, renamed]]));
+      // The renamed text in place of the file, by the path the program reads it by
+      const read = holdsOwn(now.sources);
+      if (read === undefined) continue;
+      const then = await programOf(other, text, new Map([[read, renamed]]));
       const errors = (program: ProgramCheckResult) => [...program.results.values()].flatMap((r) => r.errors.map((e) => e.message));
       const before = errors(now.program).map(withoutPlaces);
       const after = then ? errors(then.program) : ['the renamed program does not load'];
