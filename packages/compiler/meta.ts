@@ -385,7 +385,7 @@ class MetaBuilder {
         // the name is, or not at all.
         const last = [...decl.items].reverse().find((later) => later.item.kind !== 'ImportTypeFunc' && (later.item.ident ?? later.name) === name)
         const replaced = last !== item && last?.item.kind === 'ImportGlobal'
-        const own = this.checkResult.takenOver.get(item.item.span.start) ?? (replaced ? undefined : this.checkResult.funcSyms?.get(item.item))
+        const own = replaced ? undefined : this.checkResult.funcSyms?.get(item.item)
         const sym = own ?? this.checkResult.symbols.get(known)
         const refused = this.checkResult.refusedOwn?.get(item.item)
         // The same function imported again is the first import's, found at
@@ -517,7 +517,7 @@ class MetaBuilder {
       const checked = this.checked(decl)
       const recorded = this.checkResult.references.has(checked.span.start) ? checked.span.start : undefined
       // (or one refused its name, which has a type of its own all the same)
-      const own = this.checkResult.takenOver.get(checked.span.start) ?? this.checkResult.funcSyms?.get(checked) ?? this.checkResult.refusedOwn?.get(checked)
+      const own = this.checkResult.funcSyms?.get(checked)
       const type = own?.kind === 'func' ? own.type : sym.type
       // A parameter or result of a type that did not resolve has no type to
       // show: the signature is shown as it is written.
@@ -637,7 +637,9 @@ class MetaBuilder {
     const nested = this.checkResult.nested.get(this.checked(decl))
     if (!nested || !decl.ident) return
     const offset = this.findFuncIdentOffset(decl)
-    const index = this.addSymbol(decl.ident, 'func', nested.type, offset, undefined, decl.inline, nested.path, offset)
+    const type = nested.type
+    const refused = type.kind === 'func' && [...type.params, ...type.returns].some((f) => isRefusedType(f.type))
+    const index = this.addSymbol(decl.ident, 'func', refused ? this.writtenSignature(decl.signature) : type, offset, undefined, decl.inline, nested.path, offset)
     this.collectFuncBody(decl, index)
   }
 
@@ -1408,9 +1410,6 @@ class MetaBuilder {
         break
 
       case 'IdentExpr': {
-        // A name that is none where it is used (a function only a test
-        // declares, given outside the test) has nothing to show
-        if (this.checkResult.unseen?.has(expr.span.start)) break
         const symbolIndex = this.usedSymbol(expr)
         // A refused value has no type to show: the use of a refused local is
         // that local (MetaSymbol.refused), a type's name where a value is

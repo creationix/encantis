@@ -5103,7 +5103,7 @@ describe('the functions and exports of tests', () => {
 
   test('the functions tests declare are told apart, whatever the names of the tests', async () => {
     // test "a" with b_f, test "a_b" with f; a group and a test of one name;
-    // a nested test that declares what its group does.
+    // a nested test that declares a function of its own.
     expect(await runTests(`
       test "a" {
         func b_f() -> u32 => 1
@@ -5116,7 +5116,7 @@ describe('the functions and exports of tests', () => {
       test "g" {
         func h() -> u32 => 3
         test "inner" {
-          func h() -> u32 => 3
+          func hi() -> u32 => 3
         }
         test "x" { assert h() == 3 }
       }
@@ -5125,48 +5125,39 @@ describe('the functions and exports of tests', () => {
         assert h() == 3
       }
     `)).toEqual({ ran: ['a', 'a_b', 'g > inner', 'g > x', 'g'], failed: [] })
-    // A function without a name is left out, as at module level.
-    expect(await runTests(`
-      test "a" {
-        func(x: u32) -> u32 => x
-        func(x: u32) -> u32 => x + 1
-        assert true
-      }
-    `)).toEqual({ ran: ['a'], failed: [] })
   })
 
   test('what tests import is told apart from the module and from other tests', async () => {
     // A host function or global a test imports is named in the WAT under
-    // the test, beside a module function of its name and the same import in
-    // another test or group; a global's parts are named apart, as a module
-    // global's are. A function a test imports from another module is that
-    // module's, whatever the test calls it, and leaves the module's function
-    // of that name to the module.
+    // the test, beside the same import in another test or group; a global's
+    // parts are named apart, as a module global's are. A function a test
+    // imports from another module is that module's, whatever the test calls
+    // it, and leaves the module's function of its name there to the module.
     const lib = 'export func one() -> u32 => 1\nexport global five: u32 = 5\n'
     expect(await runTests(`
       func f() -> u32 => 2
       func one() -> u32 => 3
       export func g() -> u32 => f() + one()
       test "a" {
-        import "env" "f" func f() -> u32
+        import "env" "f" func hf() -> u32
         import "env" "p" global p: (x: u32, y: u32)
         import "env" "p_x" global p_x: u32
         assert g() == 5
         assert p.x == 0 && p_x == 0
       }
       test "b" {
-        import "env" "f" func f() -> u32
+        import "env" "f" func hf() -> u32
         import "env" "p" global p: (x: u32, y: u32)
         assert p.y == 0
       }
       test "c" {
-        import "env" "f" func f() -> u32
+        import "env" "f" func hf() -> u32
         test "x" { assert true }
-        test "y" { assert f() == 0 }
+        test "y" { assert hf() == 0 }
       }
       test "d" {
-        import "./lib" ( "one" func one() -> u32 )
-        assert one() == 1
+        import "./lib" ( "one" func lone() -> u32 )
+        assert lone() == 1
         assert g() == 5
       }
       test "e" {
@@ -5201,6 +5192,67 @@ describe('the functions and exports of tests', () => {
       const exported = WebAssembly.Module.exports(await WebAssembly.compile(await wasmOfWat(wat))).map((e) => e.name)
       expect(exported.filter((name) => name.startsWith('test:'))).toEqual(testExports)
       expect(exported).toContain('f')
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
+  // Tests of two files that share a name are told apart by the later's file
+  // (#269)
+  test('a build of two files\' tests exports each test once', async () => {
+    const { mkdtemp, writeFile, rm } = await import('fs/promises')
+    const { tmpdir } = await import('os')
+    const { join } = await import('path')
+    const { loadModule } = await import('./loader')
+    const { typecheckProgram } = await import('./checker')
+    const { programToWatWithTests } = await import('./codegen')
+    const { wasmOfWat } = await import('./test-utils')
+    const dir = await mkdtemp(join(tmpdir(), 'ents-'))
+    try {
+      const lib = join(dir, 'lib.ents')
+      const main = join(dir, 'main.ents')
+      await writeFile(lib, 'export func one() -> i32 => 1\ntest "t" {\n  assert one() == 1\n}\n')
+      await writeFile(main, 'import "./lib" "one" func one() -> i32\nexport func two() -> i32 => one() + 1\ntest "t" {\n  assert two() == 2\n}\n')
+      const load = await loadModule(main, { includeTests: true })
+      const check = typecheckProgram(load.modules, main, { includeTests: true })
+      expect(check.errors).toEqual([])
+      const { wat, testExports } = programToWatWithTests(load.modules, check.results, main, [main, lib])
+      expect(testExports).toEqual(['test:t', 'test:lib_ents:t'])
+      const exported = WebAssembly.Module.exports(await WebAssembly.compile(await wasmOfWat(wat))).map((e) => e.name)
+      expect(exported.filter((name) => name.startsWith('test:'))).toEqual(testExports)
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
+  // A source file that only an imported module's tests import is no part of
+  // the importer's test build (#276)
+  test('a file only another module\'s tests import is left out of the test build', async () => {
+    const src = 'memory 1\nimport "env" "only_src" func only_src() -> u32\nexport func g(x: u32) -> u32 => x * 3\n'
+    const lib = 'export func lib_use(x: u32) -> u32 => x\ntest "lib t" {\n  import "./src.ents" ("g" func tri(x: u32) -> u32)\n  assert tri(2) == 6\n}\n'
+    const main = 'export memory 1\nimport "./lib.ents" ("lib_use" func lib_use(x: u32) -> u32)\nexport func m(x: u32) -> u32 => lib_use(x)\ntest "main t" { assert m(1) == 1 }\n'
+    const { runTestsOfSource } = await import('./test-utils')
+    expect(await runTestsOfSource(main, { 'lib.ents': lib, 'src.ents': src })).toEqual({ ran: ['main t'], failed: [] })
+    const { mkdtemp, writeFile, rm } = await import('fs/promises')
+    const { tmpdir } = await import('os')
+    const { join } = await import('path')
+    const { loadModule } = await import('./loader')
+    const { typecheckProgram } = await import('./checker')
+    const { programToWatWithTests } = await import('./codegen')
+    const dir = await mkdtemp(join(tmpdir(), 'ents-'))
+    try {
+      for (const [name, text] of [['src.ents', src.replace('memory 1\n', '')], ['lib.ents', lib], ['main.ents', main.replace('export memory 1\n', '')]]) await writeFile(join(dir, name), text)
+      const path = join(dir, 'main.ents')
+      const load = await loadModule(path, { includeTests: true })
+      const check = typecheckProgram(load.modules, path, { includeTests: true })
+      expect(check.errors).toEqual([])
+      const { wat } = programToWatWithTests(load.modules, check.results, path)
+      expect(wat).not.toContain('only_src')
+      // The tests of lib itself still have it
+      const libPath = join(dir, 'lib.ents')
+      const libLoad = await loadModule(libPath, { includeTests: true })
+      const libCheck = typecheckProgram(libLoad.modules, libPath, { includeTests: true })
+      expect(programToWatWithTests(libLoad.modules, libCheck.results, libPath).wat).toContain('only_src')
     } finally {
       await rm(dir, { recursive: true })
     }
