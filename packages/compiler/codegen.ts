@@ -3647,26 +3647,25 @@ function returnToWat(stmt: AST.ReturnStmt, ctx: CodegenContext): string {
   // deferred expressions have run (N25, N27).
   const writesBack = ctx.writesBack ? `${ctx.writesBack} ` : ''
   const run = `${deferred ? `${deferred} ` : ''}${writesBack}`
-  // A bare return reads the named results after the deferred expressions
-  // have run, as the end of the body does (5.3).
+  // Named results are read after the deferred expressions have run, at
+  // every exit (5.3): a bare return reads them as the end of the body does,
+  // and `return value` stores its value in them by position first. With no
+  // deferred expression to see them, the value is returned as it is.
   const named = ctx.namedReturnLocals?.length > 0 ? `${ctx.namedReturnLocals.join(' ')} ` : ''
   const bare = `${deferred ? `${deferred} ` : ''}${named}${writesBack}(return)`
+  const valued = (): string => {
+    const value = exprToWat(stmt.value as AST.Expr, ctx)
+    if (!named || !deferred) return `${value} ${run}(return)`
+    const stores = [...ctx.namedReturnLocals].reverse().map((get) => get.replace('(local.get ', '(local.set ')).join(' ')
+    return `${value} ${stores} ${bare}`
+  }
 
   if (stmt.when) {
     const cond = exprToWat(stmt.when, ctx)
-    if (stmt.value) {
-      const value = exprToWat(stmt.value, ctx)
-      return `(if ${cond} (then ${value} ${run}(return)))`
-    }
-    return `(if ${cond} (then ${bare}))`
+    return `(if ${cond} (then ${stmt.value ? valued() : bare}))`
   }
 
-  if (stmt.value) {
-    const value = exprToWat(stmt.value, ctx)
-    return `${value} ${run}(return)`
-  }
-
-  return bare
+  return stmt.value ? valued() : bare
 }
 
 function whileToWat(stmt: AST.WhileStmt, ctx: CodegenContext): string {

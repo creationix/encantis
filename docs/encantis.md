@@ -5264,7 +5264,7 @@ return needs a value: the function returns u32
 
 - **The body ends, or a bare `return`:** the results are returned as they are.
 - **The body ends in an expression with a value:** that value replaces what the body assigned, and widens to the results' types as a `return` value does. Only the last statement counts, and only when it is an expression with a value, of any kind: arithmetic (`acc * 2`), a field (`p.x`), a comparison, a cast, an index, a call with a result, a literal, a variable, or an `if` with an `else` or a `match` whose every branch ends in a value or exits. So `n = 10` followed by `bump()` returns what `bump()` gives. A statement leaves the results as the body set them, and drops a value inside it: an assignment, a `let`, a loop, a call with no result, an `if` without an `else` (it is `()`). An `if` or a `match` last, of which one branch ends in a value and another in neither a value nor an exit, would drop that value on some paths, and is an error at the branch with no value: `n = 1` followed by `if c { 5 } else { n = 3 }` is `this branch ends in no value, while another gives the results one, which would be dropped: end it in a value too, or make the last statement no value`. A last line that starts with `(` or an operator continues the line before it ([1.6](#16-statements-and-line-breaks)): `n = 1` followed by a line `-v` is `n = 1 - v`. With several results, named or not, the value fills them *by position*, whatever its own fields are called, as `let a, b = f()` binds (an expression body and `return value` alike, so `func plain(n: u32) -> (u32, u32) => split(n)` returns `split`'s `hi` and `lo`): in `func flip(p: (u32, u32)) -> (y: u32, x: u32) => p`, `y` gets `p.0`, and a `(y: u32, x: u32)` value that ends a body with the results `(x: u32, y: u32)` puts its `y` in `x`. Only a tuple literal written with names fills them *by name* ([2.8](#struct-constructors)), also as the value of a branch of an `if` or a `match` (each branch is a value of its own, as in `picked` below). An expression body is such a value.
-- **`return value`:** returns its value and does not assign the results, so a deferred expression that reads them sees them as they were, and one that assigns them does not change what is returned ([Defer](#defer)). With several results, the value fills them *by position*, as a value that ends the body does, whatever its own fields are called: in `flip` written with a block, `return p` gives `y` `p.0`. Only a tuple literal written with names fills them by name.
+- **`return value`:** stores its value in the results, then the deferred expressions run, and the results are returned as they then are, as at every exit ([Defer](#defer)): with `defer if n > 0 { n += 1 }`, `return 5` returns 6. With several results, the value fills them *by position*, as a value that ends the body does, whatever its own fields are called: in `flip` written with a block, `return p` gives `y` `p.0`. Only a tuple literal written with names fills them by name.
 - **A result named like a parameter** is that parameter (below).
 
 A function that builds its result in a loop names it, `-> (total: u32)`, and adds to it, rather than declaring a variable and returning it (`total` and `sign` below): the result is the variable.
@@ -9012,7 +9012,7 @@ func passes() {
 
 func named(k: u32) -> (n: u32) {
   defer note(n)
-  return k                     // does not assign n
+  return k                     // assigns n, then note(n) runs
 }
 
 test "deferred expressions run at exit, newest first" {
@@ -9029,15 +9029,15 @@ test "deferred expressions run at exit, newest first" {
   assert log == 50152          // the end of each pass, continue included
   log = 9
   assert named(5) == 5
-  assert log == 90             // the defer noted n as 0
+  assert log == 95             // the defer noted n as 5
 }
 ```
 
 <!-- spec:end -->
 
 - The deferred expression is evaluated when the block exits, not when `defer` runs: `defer note(d)` notes `d` as it is at exit.
-- A `return` computes its value first; deferred expressions run after, and the value is returned unchanged. With named results, `return value` does not assign them, so a deferred expression reads them as they were. A trailing expression's value is stored in them before deferred expressions run.
-- Named results are read after the deferred expressions run, at every exit that returns them: at a bare `return` (`return when c` too) and at the end of the body, after a trailing value too. So a deferred expression that assigns a named result changes what the caller gets there, while `return value` fixes its value before they run. With `defer if n > 3 { n = 3 }`, a body that ends with `n = k` returns 3 for a `k` of 5, and so does the same body with a last `return`:
+- A `return` computes its value first; deferred expressions run after. With unnamed results the value is returned unchanged. With named results, `return value` stores its value in them by position, as a trailing expression's value is stored, before the deferred expressions run.
+- Named results are read after the deferred expressions run, at every exit: at the end of the body (after a trailing value too), at a bare `return` (`return when c` too) and at `return value`. So a deferred expression that assigns a named result changes what the caller gets at each of them. With `defer if n > 3 { n = 3 }`, a body that ends with `n = k` returns 3 for a `k` of 5, and so does the same body with a last `return`, or with `return k`:
 
 <!-- spec:begin compile -->
 
@@ -9060,11 +9060,33 @@ func early(k: u32) -> (n: u32) {
   n = 0
 }
 
+func valued(k: u32) -> (n: u32) {
+  defer if n > 3 { n = 3 }
+  return k
+}
+
+func bumped() -> (n: u32) {
+  defer if n > 0 { n += 1 }
+  return 5
+}
+
+func pair(c: bool) -> (lo: u32, hi: u32) {
+  defer if lo > 0 { lo += 1 }
+  return (10, 20) when c                      // by position: lo is 10
+  lo = 1
+  hi = 2
+}
+
 test "named results are read after the deferred expressions" {
   assert capped(5) == 3
   assert returned(5) == 3
   assert early(5) == 3
   assert early(4) == 0
+  assert valued(5) == 3
+  assert valued(2) == 2
+  assert bumped() == 6
+  assert pair(true).lo == 11 && pair(true).hi == 20
+  assert pair(false).lo == 2 && pair(false).hi == 2
 }
 ```
 
