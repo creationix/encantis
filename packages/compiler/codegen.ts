@@ -1020,9 +1020,11 @@ function storeToMemory(type: ResolvedType, ptr: string, value: string, ctx: Code
   if (parts.length === 1) return `(${storeOp(parts[0].type)}${atOffset(base + parts[0].offset)} ${ptr} ${value})`
 
   const values = trySplitMultiValue(value, parts.length)
-  // The helper stores at the address it is given: a field's offset is added
-  // to it first.
-  if (nw > 0 && !values) return `(call ${wideHelperName(nw, 'store')} ${base === 0 ? ptr : `(i32.add ${ptr} (i32.const ${base}))`} ${value})`
+  // The helper stores at the address it is given. A field at an offset is
+  // stored limb by limb from scratch locals below instead, each store taking
+  // the offset as its immediate, so that an address past the end of memory
+  // traps as any field's does, where an add before the call would wrap.
+  if (nw > 0 && !values && base === 0) return `(call ${wideHelperName(nw, 'store')} ${ptr} ${value})`
 
   const repeat = (isSimple(ptr) ||
     ((nw > 0 || u.kind === 'slice') && isRepeatable(ptr) && !loadsMemory(ptr) && !(readsGlobal(ptr) && !isRepeatable(value)))) &&

@@ -5387,3 +5387,23 @@ export func f() -> bool {
 `)
   expect(f()).toBe(1)
 })
+
+// Reference 11.4: the address and a field's offset are added without
+// wrapping, so a field past the end of a 32-bit address traps. So does a wide
+// integer stored whole from a call, which is not given to its store helper at
+// an address that an add would wrap to 0.
+test('a field past the end of a 32-bit address traps, a wide one from a call too', async () => {
+  const { put, put_wide, get_wide } = await run(`
+type P = (x: u64, y: u128, z: u32)
+data cell = mut [0:u8; 32]
+func get() -> u128 => 5
+export func put(p: *mut P) { p.z = 1 }
+export func put_wide(p: *mut P) { p.y = get() }
+export func get_wide(p: *P) -> bool => p.y == 5
+`)
+  const top = 0xfffffff8 | 0
+  expect(() => put(top)).toThrow()
+  expect(() => put_wide(top)).toThrow()
+  expect(() => get_wide(top)).toThrow()
+  expect(modWat('type P = (x: u64, y: u128)\nfunc get() -> u128 => 5\nexport func f(p: *mut P) { p.y = get() }')).not.toContain('(i32.const 8))')
+})
