@@ -3233,6 +3233,25 @@ describe('functions that share a name', () => {
     expect(errs(`${g}${id}func f(b: bool, x: u32) -> u32 => g(if b {\n let y = x\n id(y)\n } else { 2.5 }) + g(if b {\n let y = x\n y\n } else { 2.5 })`))
       .toEqual([refused.replace('x as f64', 'id(y) as f64'), refused.replace('x as f64', 'y as f64')])
     expect(errs(`${g}func f(b: bool) -> u32 => g(if b {\n let y = 1.5\n y\n } else { 2.5 })`)).toEqual([])
+    // A branch whose value cannot reach the call gives it nothing
+    expect(errs(`${g}func f(b: bool, x: u32) -> u32 {\n let t = g(if b {\n return 7\n x\n } else { 2.5 })\n return t\n}`)).toEqual([])
+    expect(errs(`${g}func f(b: bool, x: u32) -> u32 {\n let t = g(if b {\n return 7\n } else { 2.5 })\n return t\n}`)).toEqual([])
+    // Nor is an integer a part of a literal gives made a float, at any depth:
+    // a tuple, a struct's constructor, an array, a repeat
+    const parts = `type V = (a: f64, b: f64)
+func t(a: (f64, f64)) -> u32 => 1
+func t(a: bool) -> u32 => 2
+func k(a: V) -> u32 => 1
+func k(a: bool) -> u32 => 2
+func m(a: [2]f64) -> u32 => 1
+func m(a: bool) -> u32 => 2
+func n(a: (f64, (u32, f64))) -> u32 => 1
+func n(a: bool) -> u32 => 2
+`
+    const why = 'an integer is made a float only with as, as in x as f64'
+    expect(errs(`${parts}func f(x: u32) -> u32 => t((x, 2.5)) + k(V(x, 2.5)) + m([x, 2.5]) + m([x; 2]) + n((1.5, (x, x)))`).map((e) => e.split(': ').at(-1)))
+      .toEqual([why, why, why, why, why].map((w) => w.split(': ').at(-1)))
+    expect(errs(`${parts}func f(x: u32) -> u32 => t((1, 2.5)) + k(V(x as f64, 2.5)) + m([1, 2.5]) + n((1.5, (x, 2)))`)).toEqual([])
     // (g(f64) is the first of its name, which a call names as it is)
     expect(called(g, 'func f(b: bool, x: u32) -> u32 => g(if b { 1 } else { 2.5 }) + g(if b { x as f64 } else { 2.5 }) + g(b)', 'g')).toEqual(['g:bool'])
     // A single function of its name still widens (2.10).

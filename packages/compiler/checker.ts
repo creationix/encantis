@@ -8359,14 +8359,41 @@ class CheckContext {
     // gt(f64, f64). An argument that takes its type from the parameter (an
     // if, a match, a ??) makes a float of each typed integer it gives as
     // well: g(if b { x } else { 2.5 }) is no call of g(f64) either.
-    // Each leaf's type is the one the look at its argument found, in its
-    // branch, where the names the branch declares are seen.
+    // So does a part of a literal for a float part of the parameter, at any
+    // depth: g((x, 2.5)) is no call of g((f64, f64)). Each leaf's type is
+    // the one the look at its argument found, in its branch, where the names
+    // the branch declares are seen.
     const leafType = (leaf: AST.Expr): ResolvedType | undefined => this.exprTypes.get(leaf)
-    const intLeaf = args.map((arg) => valueLeaves(arg).find((leaf) => {
+    // A branch whose value cannot be reached gives none: one that exits, or
+    // that leaves before its last statement (if b { return 7  x })
+    const exits = (body: AST.FuncBody | AST.Expr) => bodyExits(body, this.exhaustive) ||
+      (body.kind === 'Block' && body.stmts.some((st) => bodyExits({ ...body, stmts: [st] }, this.exhaustive)))
+    // The integer in `arg` that `param` would make a float, if any
+    const floatedIn = (arg: AST.Expr, param: ResolvedType): AST.Expr | undefined => {
+      const p = unwrap(param)
+      for (const leaf of valueLeaves(arg, exits)) {
+        const parts = partsFor(leaf, p, this.isConstructor(leaf))
+        if (parts) {
+          const found = parts.map(([part, type]) => floatedIn(part, type)).find((e) => e)
+          if (found) return found
+          continue
+        }
+        const type = leafType(leaf)
+        if (type !== undefined && hasOwnType(type) && intWhereFloat(type, p)) return leaf
+      }
+      return undefined
+    }
+    const floatedAt = new Map<(typeof offered)[number], AST.Expr[]>()
+    const floated = (c: (typeof offered)[number]) => {
+      const leaves = floatedAt.get(c) ?? c.params.map((p, i) => floatedIn(args[i], p.type) as AST.Expr)
+      floatedAt.set(c, leaves)
+      return leaves.findIndex((leaf) => leaf !== undefined)
+    }
+    // For a message: an if or a match is shown as the integer it gives
+    const intLeaf = args.map((arg) => valueLeaves(arg, exits).find((leaf) => {
       const type = leafType(leaf)
-      return type !== undefined && hasOwnType(type) && isInteger(type)
+      return leaf !== arg && type !== undefined && hasOwnType(type) && isInteger(type)
     }))
-    const floated = (c: (typeof offered)[number]) => c.params.findIndex((p, i) => intLeaf[i] !== undefined && isFloat(p.type))
     const candidates = offered.filter((c) => floated(c) < 0)
     // The type of a value that is only known to lie in a range (a loop
     // counter that is a u32#12) is its type without the range, unless a
@@ -8443,9 +8470,9 @@ class CheckContext {
         return type ? this.shownArg(type === alone[i] ? arg : (leaf as AST.Expr), () => type) : (exprText(arg) ?? '...')
       }
       const shown = args.map(shownAt).join(', ')
-      const leaf = convert < 0 ? undefined : intLeaf[convert]
+      const leaf = convert < 0 ? undefined : floatedAt.get(fitting[0])?.[convert]
       const why = !leaf ? ''
-        : `: an integer is made a float only with as, as in ${exprText(leaf) ?? this.place(expr, convert)} as ${typeToString(fitting[0].params[convert].type)}`
+        : `: an integer is made a float only with as, as in ${exprText(leaf) ?? this.place(expr, convert)} as ${typeToString(floatOf(leafType(leaf), fitting[0].params[convert].type, args[convert], leaf))}`
       return fail(found.length === 0 ? `no function '${name}' accepts (${shown})${why}` : `'${name}' is ambiguous for (${shown})`)
     }
     this.picked.set(expr, found[0].member)
@@ -15095,13 +15122,15 @@ function bindTypes(of: AST.FuncDecl, params: AST.Field[], values: ComptimeValue[
 // arm of a `match`, the value `??` falls back to and the one it takes
 // (an element read in bounds), the value in parentheses. Itself
 // where it is none of these.
-function valueLeaves(expr: AST.Expr): AST.Expr[] {
+// A branch that always exits gives nothing (`exits`, as unifyBranches
+// leaves it out).
+function valueLeaves(expr: AST.Expr, exits: (body: AST.FuncBody | AST.Expr) => boolean): AST.Expr[] {
   const ofBody = (body: AST.FuncBody | AST.Expr | null): AST.Expr[] => {
-    if (!body) return []
-    if (body.kind === 'ArrowBody') return valueLeaves(body.expr)
-    if (body.kind !== 'Block') return valueLeaves(body as AST.Expr)
+    if (!body || exits(body)) return []
+    if (body.kind === 'ArrowBody') return valueLeaves(body.expr, exits)
+    if (body.kind !== 'Block') return valueLeaves(body as AST.Expr, exits)
     const last = body.stmts.at(-1)
-    return last?.kind === 'ExpressionStmt' ? valueLeaves(last.expr) : []
+    return last?.kind === 'ExpressionStmt' ? valueLeaves(last.expr, exits) : []
   }
   switch (expr.kind) {
     case 'IfExpr':
@@ -15109,14 +15138,64 @@ function valueLeaves(expr: AST.Expr): AST.Expr[] {
     case 'MatchExpr':
       return expr.arms.flatMap((arm) => ofBody(arm.body))
     case 'GroupExpr':
-      return valueLeaves(expr.expr)
+      return valueLeaves(expr.expr, exits)
     case 'CoalesceExpr':
-      return [expr.expr, ...valueLeaves(expr.fallback)]
+      return [expr.expr, ...valueLeaves(expr.fallback, exits)]
     case 'TupleExpr':
-      return expr.elements.length === 1 && !expr.elements[0].name && expr.elements[0].value ? valueLeaves(expr.elements[0].value) : [expr]
+      return expr.elements.length === 1 && !expr.elements[0].name && expr.elements[0].value ? valueLeaves(expr.elements[0].value, exits) : [expr]
     default:
       return [expr]
   }
+}
+
+// The parts of a literal, each with the part of `param` it gives: a tuple's
+// elements by name or place, a constructor's arguments (`constructs`: the
+// call makes a struct), an array's elements and a repeat's value,
+// the operand of & for a pointer. Null where it is no such literal.
+function partsFor(expr: AST.Expr, param: ResolvedType, constructs: boolean): [AST.Expr, ResolvedType][] | null {
+  const byFields = (elements: AST.Arg[], fields: ResolvedField[]): [AST.Expr, ResolvedType][] =>
+    elements.flatMap((e, i): [AST.Expr, ResolvedType][] => {
+      const f = e.name ? fields.find((field) => field.name === e.name) : fields[i]
+      return e.value && f ? [[e.value, f.type]] : []
+    })
+  if (expr.kind === 'TupleExpr' && param.kind === 'tuple') return byFields(expr.elements, param.fields)
+  if (expr.kind === 'CallExpr' && param.kind === 'tuple' && constructs) return byFields(expr.args, param.fields)
+  const element = param.kind === 'array' ? param.element : param.kind === 'slice' ? param.element : null
+  if (expr.kind === 'ArrayExpr' && element) return expr.elements.map((e): [AST.Expr, ResolvedType] => [e, element])
+  if (expr.kind === 'RepeatExpr' && element) return [[expr.value, element]]
+  if (expr.kind === 'UnaryExpr' && expr.op === '&' && param.kind === 'pointer') return [[expr.operand, unwrap(param.pointee)]]
+  return null
+}
+
+// Whether a value of `type` would have an integer made a float to be a
+// `param`: the integer itself, or one of its parts, at any depth.
+function intWhereFloat(type: ResolvedType, param: ResolvedType): boolean {
+  const t = unwrap(type)
+  const p = unwrap(param)
+  if (isInteger(t)) return isFloat(p)
+  if (t.kind === 'tuple' && p.kind === 'tuple') return t.fields.some((f, i) => i < p.fields.length && intWhereFloat(f.type, p.fields[i].type))
+  if (t.kind === 'array' && p.kind === 'array') return intWhereFloat(t.element, p.element)
+  return false
+}
+
+// The float type an integer leaf is made, for the message: the parameter's
+// own type where the leaf is the argument, else the float part it fills.
+function floatOf(leafType: ResolvedType | undefined, param: ResolvedType, arg: AST.Expr, leaf: AST.Expr): ResolvedType {
+  if (leaf === arg || isFloat(unwrap(param))) return param
+  const find = (p: ResolvedType): ResolvedType | null => {
+    const u = unwrap(p)
+    if (isFloat(u)) return u
+    if (u.kind === 'tuple') {
+      for (const f of u.fields) {
+        const found = find(f.type)
+        if (found) return found
+      }
+    }
+    if (u.kind === 'array' || u.kind === 'slice') return find(u.element)
+    if (u.kind === 'pointer') return find(u.pointee)
+    return null
+  }
+  return find(param) ?? leafType ?? param
 }
 
 // The marks the checker leaves on the literals of an expression (that it is
