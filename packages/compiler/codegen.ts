@@ -840,15 +840,19 @@ function flatTail(otherwise: string, resultStr: string): { before: string; insid
 // label inside a `then` is its own block's (a label shadows the one outside
 // it). In a function written again to nest less (ctx.shallow), each chain is
 // in the form that nests less.
+// A test of a chain: the test, what runs where it holds, and what runs before
+// it (none where absent).
+type ChainTest = [test: string, then: string, setup?: string]
+
 function testChain(
-  tests: [string, string][],
+  tests: ChainTest[],
   otherwise: string,
   resultStr: string,
-  nested: (test: string, then: string, rest: string) => string,
+  nested: (test: string, then: string, rest: string, setup: string) => string,
   ctx: CodegenContext,
 ): string {
   if (tests.length === 0) return otherwise
-  const holds = tests.map(([test, then]) => Math.max(controlDepth(test), controlDepth(then)))
+  const holds = tests.map(([test, then, setup = '']) => Math.max(controlDepth(setup), controlDepth(test), controlDepth(then)))
   const asNested = Math.max(tests.length + controlDepth(otherwise), ...holds.map((d, k) => k + 1 + d))
   const tail = flatTail(otherwise, resultStr)
   const last = tail ? Math.max(controlDepth(tail.before), controlDepth(tail.inside)) : controlDepth(otherwise)
@@ -856,8 +860,8 @@ function testChain(
   const nest = ctx.shallow
     ? asNested <= asFlat
     : (tests.length <= MAX_NESTED_TESTS && asNested <= MAX_NESTED_DEPTH) || asNested < asFlat
-  if (nest) return tests.reduceRight((rest, [test, then]) => nested(test, then, rest), otherwise)
-  const ifs = tests.map(([test, then]) => `(if ${test} (then ${then} (br $__tests)))`)
+  if (nest) return tests.reduceRight((rest, [test, then, setup = '']) => nested(test, then, rest, setup), otherwise)
+  const ifs = tests.map(([test, then, setup]) => `${setup ? `${setup}\n` : ''}(if ${test} (then ${then} (br $__tests)))`)
   const rest = tail ? [tail.before, tail.inside] : [otherwise]
   return `(block $__tests ${resultStr}\n${[...ifs, ...rest].filter((x) => x !== '').join('\n')})`
 }
@@ -953,23 +957,27 @@ function aggregateParts(type: ResolvedType): RT.MemoryPart[] | null {
 // that has no effects, as their loads always have. A struct can have many
 // parts, so an address that is more than a local or a constant goes into a
 // scratch local with the first load.
-function loadFromMemory(type: ResolvedType, ptr: string, ctx: CodegenContext): string {
+//
+// The value lies at `ptr` plus `offset`, a constant that each load takes as
+// its offset= immediate (reference 11.4): p.y of a *Point is
+// (f32.load offset=4 p).
+function loadFromMemory(type: ResolvedType, ptr: string, ctx: CodegenContext, offset = 0): string {
   // What holds an enum has no one list of parts: which bytes it has
   // depends on its variant.
-  if (RT.enumIn(type)) return loadHolding(type, ptr, ctx)
+  if (RT.enumIn(type)) return loadHolding(type, ptr, ctx, offset)
   const nw = wideIntParts(type)
   const u = unwrap(type)
   if (nw > 0 || u.kind === 'slice') {
     const loads = (p: string) => nw > 0
-      ? Array.from({ length: nw }, (_, i) => `(i64.load offset=${i * 8} ${p})`).join(' ')
+      ? Array.from({ length: nw }, (_, i) => `(i64.load offset=${offset + i * 8} ${p})`).join(' ')
       // Slice: load ptr + len (two i32s) — same layout as tuple (ptr, len)
-      : `(i32.load ${p}) (i32.load offset=4 ${p})`
+      : `(i32.load${atOffset(offset)} ${p}) (i32.load offset=${offset + 4} ${p})`
     if (isRepeatable(ptr)) return loads(ptr)
     const tmp = scratchLocal(ctx, 'i32')
     return `(block (result ${typeToWasm(type).join(' ')}) (local.set ${tmp} ${ptr}) ${loads(`(local.get ${tmp})`)})`
   }
   const parts = aggregateParts(type)
-  if (!parts) return `(${loadOp(type)} ${ptr})`
+  if (!parts) return `(${loadOp(type)}${atOffset(offset)} ${ptr})`
   let first = ptr
   let rest = ptr
   if (parts.length > 1 && !isSimple(ptr)) {
@@ -977,7 +985,7 @@ function loadFromMemory(type: ResolvedType, ptr: string, ctx: CodegenContext): s
     first = `(local.tee ${tmp} ${ptr})`
     rest = `(local.get ${tmp})`
   }
-  return parts.map((p, i) => `(${loadOp(p.type)}${atOffset(p.offset)} ${i === 0 ? first : rest})`).join(' ')
+  return parts.map((p, i) => `(${loadOp(p.type)}${atOffset(offset + p.offset)} ${i === 0 ? first : rest})`).join(' ')
 }
 
 // Writes a value of any type to memory at `ptr`: one store per part, as
@@ -1002,17 +1010,21 @@ function loadFromMemory(type: ResolvedType, ptr: string, ctx: CodegenContext): s
 // repeated instead, and a slice or wide integer repeats an address that reads
 // no memory, has no effects, and reads no global while the value has effects;
 // but only when the value sets no local the address reads.
-function storeToMemory(type: ResolvedType, ptr: string, value: string, ctx: CodegenContext, valueExpr?: AST.Expr): string {
-  if (RT.enumIn(type)) return storeHolding(type, ptr, value, valueExpr, ctx)
+function storeToMemory(type: ResolvedType, ptr: string, value: string, ctx: CodegenContext, valueExpr?: AST.Expr, base = 0): string {
+  if (RT.enumIn(type)) return storeHolding(type, ptr, value, valueExpr, ctx, base)
   const nw = wideIntParts(type)
   const u = unwrap(type)
   const parts = nw > 0 || u.kind === 'slice' ? RT.memoryParts(u) : aggregateParts(type)
-  if (!parts) return `(${storeOp(type)} ${ptr} ${value})`
+  if (!parts) return `(${storeOp(type)}${atOffset(base)} ${ptr} ${value})`
   if (parts.length === 0) return value
-  if (parts.length === 1) return `(${storeOp(parts[0].type)} ${ptr} ${value})`
+  if (parts.length === 1) return `(${storeOp(parts[0].type)}${atOffset(base + parts[0].offset)} ${ptr} ${value})`
 
   const values = trySplitMultiValue(value, parts.length)
-  if (nw > 0 && !values) return `(call ${wideHelperName(nw, 'store')} ${ptr} ${value})`
+  // The helper stores at the address it is given. A field at an offset is
+  // stored limb by limb from scratch locals below instead, each store taking
+  // the offset as its immediate, so that an address past the end of memory
+  // traps as any field's does, where an add before the call would wrap.
+  if (nw > 0 && !values && base === 0) return `(call ${wideHelperName(nw, 'store')} ${ptr} ${value})`
 
   const repeat = (isSimple(ptr) ||
     ((nw > 0 || u.kind === 'slice') && isRepeatable(ptr) && !loadsMemory(ptr) && !(readsGlobal(ptr) && !isRepeatable(value)))) &&
@@ -1026,7 +1038,7 @@ function storeToMemory(type: ResolvedType, ptr: string, value: string, ctx: Code
   }
   const at = (i: number) => (i === 0 ? first : rest)
   // Wide integers have always spelled out the first limb's offset.
-  const offset = (i: number) => (nw > 0 ? ` offset=${parts[i].offset}` : atOffset(parts[i].offset))
+  const offset = (i: number) => (nw > 0 ? ` offset=${base + parts[i].offset}` : atOffset(base + parts[i].offset))
   const store = (i: number, operands: string) => `(${storeOp(parts[i].type)}${offset(i)}${operands})`
 
   if (values) {
@@ -1069,8 +1081,8 @@ function addressOnce(ptr: string, ctx: CodegenContext): () => string {
 // Reads a value that holds an enum, at any depth, from memory (reference
 // 2.9): part by part, in field order, an enum part by its tag and then the
 // fields of the variant the tag names. The address is evaluated once.
-function loadHolding(type: ResolvedType, ptr: string, ctx: CodegenContext): string {
-  return loadAt(type, addressOnce(ptr, ctx), 0, ctx)
+function loadHolding(type: ResolvedType, ptr: string, ctx: CodegenContext, offset = 0): string {
+  return loadAt(type, addressOnce(ptr, ctx), offset, ctx)
 }
 
 function loadAt(type: ResolvedType, addr: () => string, offset: number, ctx: CodegenContext): string {
@@ -1139,8 +1151,8 @@ type StoredPart = { offset: number; type: RT.PrimitiveRT | RT.PointerRT; value: 
 // variant (nested, or flat for many: testChain), which stores that variant's
 // fields from its slots. The padding of an enum is never written. The
 // address is computed first.
-function storeHolding(type: ResolvedType, ptr: string, value: string, valueExpr: AST.Expr | undefined, ctx: CodegenContext): string {
-  const fixed = valueExpr ? fixedParts(type, valueExpr, 0, ctx) : null
+function storeHolding(type: ResolvedType, ptr: string, value: string, valueExpr: AST.Expr | undefined, ctx: CodegenContext, offset = 0): string {
+  const fixed = valueExpr ? fixedParts(type, valueExpr, offset, ctx) : null
   if (fixed) return storeParts(fixed, ptr, ctx)
   const [setup, regs] = registersHeld(value, typeToWasm(type), ctx)
   let pre = ''
@@ -1150,7 +1162,7 @@ function storeHolding(type: ResolvedType, ptr: string, value: string, valueExpr:
     pre = `(local.set ${tmp} ${ptr})`
     base = `(local.get ${tmp})`
   }
-  const stores = storeRegsAt(type, base, 0, regs, { next: 0 }, ctx)
+  const stores = storeRegsAt(type, base, offset, regs, { next: 0 }, ctx)
   return [pre, setup, stores].filter((x) => x !== '').join('\n')
 }
 
@@ -2157,8 +2169,8 @@ function memberOfStackValue(expr: AST.Expr, ctx: CodegenContext): string | null 
 // The pointer (0) or the length (1) of the slice expr.object.
 function slicePartToWat(expr: AST.MemberExpr, idx: 0 | 1, ctx: CodegenContext): string {
   // A slice in memory: load the one part.
-  const addr = lvalueAddressOf(expr.object, ctx)
-  if (addr !== null) return `(i32.load${atOffset(idx * 4)} ${addr})`
+  const place = memoryPlace(expr.object, ctx)
+  if (place) return `(i32.load${atOffset(place.offset + idx * 4)} ${place.base()})`
   const full = exprToWat(expr.object, ctx)
   const parts = trySplitMultiValue(full, 2)
   if (parts && isDroppable(parts[1 - idx])) return parts[idx]
@@ -2282,9 +2294,9 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
   if (member.kind === 'field' || member.kind === 'index') {
     // A member of a struct in memory (iovecs[0].len, p.x through a pointer,
     // xs[i].b.c): load it from its offset.
-    const addr = lvalueAddressOf(expr, ctx)
-    const type = addr === null ? undefined : lookupExprType(expr, ctx)
-    if (addr !== null && type) return loadFromMemory(type, addr, ctx)
+    const place = memoryPlace(expr, ctx)
+    const type = place && lookupExprType(expr, ctx)
+    if (place && type) return loadFromMemory(type, place.base(), ctx, place.offset)
     return exprToWat(expr.object, ctx)
   }
 
@@ -2355,9 +2367,9 @@ function indexToWat(expr: AST.IndexExpr, ctx: CodegenContext): string {
   // Multi-dim indexing returns a pointer — just compute address, don't load
   if (isRowIndex(expr, ctx)) return elementAddress(expr, ctx)
   if (ctx.unproven.has(expr)) return checkedIndexToWat(expr, type, ctx)
-  const addr = lvalueAddressOf(expr, ctx)
-  if (addr === null) throw new Error(`Cannot index this expression at offset ${expr.span.start}`)
-  return loadFromMemory(type, addr, ctx)
+  const place = memoryPlace(expr, ctx)
+  if (!place) throw new Error(`Cannot index this expression at offset ${expr.span.start}`)
+  return loadFromMemory(type, place.base(), ctx, place.offset)
 }
 
 // xs[i] with an index not known to be in range, on a slice or a *[N]T of
@@ -2758,21 +2770,25 @@ function coalesceIndexToWat(indexExpr: AST.IndexExpr, elemType: ResolvedType, fa
   return `${parts.join('\n')}\n(if ${resultStr} ${boundsCheck} (then ${loadVal}) (else ${fallbackVal}))`
 }
 
-// An `if let` or `elif let` branch: its value tested for having one, and
-// its branch run with the name bound to it, else what `otherwise` gives
-// (empty for nothing). `resultStr` is the result of the whole if, whose
-// value each branch leaves on the stack.
-function ifLetArmToWat(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, resultStr: string, otherwise: () => string): string {
+// A branch of an if: what runs before its test (`setup`, empty for none),
+// its test, and its `body`, with the names a pattern binds set first. An `if
+// let` or `elif let` branch tests its value for having one, or its tag for a
+// variant pattern.
+interface Arm {
+  setup: string
+  test: string
+  body: string
+}
+
+function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResult: boolean): Arm {
   const pattern = arm.pattern
   // A variant pattern: the value's tag is tested, as a match arm's is.
   if (pattern && (pattern.kind === 'variant' || pattern.kind === 'constructor')) {
     const e = enumOf(lookupExprType(arm.condition, ctx))
     const [setup, regs] = enumRegisters(arm.condition, e, ctx)
     const sets = patternBindingsToWat(pattern, e, regs, ctx)
-    const thenBody = withPatternBindings(pattern, ctx, () => bodyToWat(arm.thenBranch, ctx, resultStr !== ''))
-    const elseBody = otherwise()
-    const test = `(if ${resultStr} ${variantTest(pattern, regs[0], ctx)} (then ${[...sets, thenBody].join(' ')})${elseBody ? ` (else ${elseBody})` : ''})`
-    return setup ? `${setup}\n${test}` : test
+    const thenBody = withPatternBindings(pattern, ctx, () => bodyToWat(arm.thenBranch, ctx, hasResult))
+    return { setup, test: variantTest(pattern, regs[0], ctx), body: [...sets, thenBody].join(' ') }
   }
   if (!pattern || pattern.kind !== 'binding') {
     throw new Error('Invalid if-let expression')
@@ -2785,8 +2801,7 @@ function ifLetArmToWat(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, re
   const found = ctx.bindings?.get(arm)
   if (!found) throw new Error(`Missing local for if-let binding '${pattern.name}'`)
   const bindingNames = found
-  const thenBody = withBinding(ctx, pattern.name, bindingNames, () => bodyToWat(arm.thenBranch, ctx, resultStr !== ''))
-  const elseBody = otherwise()
+  const thenBody = withBinding(ctx, pattern.name, bindingNames, () => bodyToWat(arm.thenBranch, ctx, hasResult))
   function makeBind(loadVal: string): string {
     if (bindingNames.length === 1) {
       return `(local.set $${bindingNames[0]} ${loadVal})`
@@ -2843,106 +2858,66 @@ function ifLetArmToWat(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, re
     const loadVal = isRowIndex(indexExpr, ctx)
       ? indexOffset(indexExpr.object, `(local.get $${ptrLocal})`, `(local.get $${idxLocal})`, ctx).offset
       : loadFromMemory(elemType, offset, ctx)
-    const bindWat = makeBind(loadVal)
-
-    if (elseBody) {
-      return `${parts.join('\n')}\n(if ${resultStr} ${boundsCheck} (then ${bindWat}\n${thenBody}) (else ${elseBody}))`
-    }
-    return `${parts.join('\n')}\n(if ${resultStr} ${boundsCheck} (then ${bindWat}\n${thenBody}))`
+    return { setup: parts.join('\n'), test: boundsCheck, body: `${makeBind(loadVal)}\n${thenBody}` }
   }
 
   // A range proven in bounds is a plain slice: it always binds.
   const condType = lookupExprType(arm.condition, ctx)
   if (condType && unwrap(condType).kind === 'slice' && !RT.isOptional(condType)) {
-    const otherwise = elseBody ? ` (else ${elseBody})` : ''
-    return `(if ${resultStr} (i32.const 1) (then ${makeBind(exprToWat(arm.condition, ctx))}
-${thenBody})${otherwise})`
+    return { setup: '', test: '(i32.const 1)', body: `${makeBind(exprToWat(arm.condition, ctx))}\n${thenBody}` }
   }
 
   // Generic optional expression: null check (ptr != 0)
   const uid = scratchId(arm.span.start)
   const ptrLocal = `__iflet_ptr_${uid}`
-  const parts: string[] = []
   const condWat = exprToWat(arm.condition, ctx)
 
   if (bindingNames.length >= 2) {
     // Slice optional: (ptr, len) — check ptr, bind both
     const lenLocal = `__iflet_len_${uid}`
-    parts.push(`${condWat}\n(local.set $${lenLocal})\n(local.set $${ptrLocal})`)
     const bindWat = bindingNames.map((n, i) =>
       `(local.set $${n} (local.get $${i === 0 ? ptrLocal : lenLocal}))`
     ).join('\n')
-    if (elseBody) {
-      return `${parts.join('\n')}\n(if ${resultStr} (local.get $${ptrLocal}) (then ${bindWat}\n${thenBody}) (else ${elseBody}))`
-    }
-    return `${parts.join('\n')}\n(if ${resultStr} (local.get $${ptrLocal}) (then ${bindWat}\n${thenBody}))`
+    return { setup: `${condWat}\n(local.set $${lenLocal})\n(local.set $${ptrLocal})`, test: `(local.get $${ptrLocal})`, body: `${bindWat}\n${thenBody}` }
   }
 
   // Optional host reference: an externref, none where it is null
   if (unwrap(elemType).kind === 'host') {
     const refLocal = `__iflet_ref_${uid}`
-    const test = `(i32.eqz (ref.is_null (local.get $${refLocal})))`
     const bindRef = `(local.set $${bindingNames[0]} (local.get $${refLocal}))`
-    const otherwise = elseBody ? ` (else ${elseBody})` : ''
-    return `(local.set $${refLocal} ${condWat})\n(if ${resultStr} ${test} (then ${bindRef}\n${thenBody})${otherwise})`
+    return { setup: `(local.set $${refLocal} ${condWat})`, test: `(i32.eqz (ref.is_null (local.get $${refLocal})))`, body: `${bindRef}\n${thenBody}` }
   }
 
   // Pointer optional: single i32
-  parts.push(`(local.set $${ptrLocal} ${condWat})`)
   const bindWat = `(local.set $${bindingNames[0]} (local.get $${ptrLocal}))`
-  if (elseBody) {
-    return `${parts.join('\n')}\n(if ${resultStr} (local.get $${ptrLocal}) (then ${bindWat}\n${thenBody}) (else ${elseBody}))`
-  }
-  return `${parts.join('\n')}\n(if ${resultStr} (local.get $${ptrLocal}) (then ${bindWat}\n${thenBody}))`
+  return { setup: `(local.set $${ptrLocal} ${condWat})`, test: `(local.get $${ptrLocal})`, body: `${bindWat}\n${thenBody}` }
 }
 
-function ifLetToWat(expr: AST.IfExpr, ctx: CodegenContext): string {
-  // As a value, each branch leaves its last expression on the stack.
-  const type = lookupExprType(expr, ctx)
-  const resultTypes = type ? typeToWasm(type) : []
-  const resultStr = resultTypes.length > 0 ? `(result ${resultTypes.join(' ')})` : ''
-  return ifLetArmToWat(expr, ctx, resultStr, () => elseToWat(expr, ctx, resultTypes.length > 0, resultStr))
+function ifArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResult: boolean): Arm {
+  if (arm.pattern) return ifLetArm(arm, ctx, hasResult)
+  const test = exprToWat(arm.condition, ctx)
+  return { setup: '', test, body: bodyToWat(arm.thenBranch, ctx, hasResult) }
 }
 
+// An if, with its elif branches and its else: the branches tried in turn,
+// as testChain writes them, so a long chain of elifs nests no deeper than a
+// long match does (#277). The else is written before the elifs, last first.
 function ifExprToWat(expr: AST.IfExpr, ctx: CodegenContext): string {
-  if (expr.pattern) {
-    return ifLetToWat(expr, ctx)
-  }
-
-  const cond = exprToWat(expr.condition, ctx)
-
-  // Get result type
   const type = lookupExprType(expr, ctx)
   const resultTypes = type ? typeToWasm(type) : []
   const resultStr = resultTypes.length > 0 ? `(result ${resultTypes.join(' ')})` : ''
   const hasResult = resultTypes.length > 0
-
-  const thenBody = bodyToWat(expr.thenBranch, ctx, hasResult)
-  const elseBody = elseToWat(expr, ctx, hasResult, resultStr)
-
-  if (elseBody) {
-    return `(if ${resultStr} ${cond} (then ${thenBody}) (else ${elseBody}))`
-  }
-  return `(if ${resultStr} ${cond} (then ${thenBody}))`
-}
-
-// What an if or if-let does when its first test fails: the elif branches,
-// as nested ifs, then the else branch. Empty when it has neither. An
-// `elif let` is tested as an `if let` is.
-function elseToWat(expr: AST.IfExpr, ctx: CodegenContext, hasResult: boolean, resultStr: string): string {
-  let current = expr.else_ ? bodyToWat(expr.else_, ctx, hasResult) : ''
-  for (let i = expr.elifs.length - 1; i >= 0; i--) {
-    const elif = expr.elifs[i]
-    if (elif.pattern) {
-      const rest = current
-      current = ifLetArmToWat(elif, ctx, resultStr, () => rest)
-      continue
-    }
-    const elifCond = exprToWat(elif.condition, ctx)
-    const elifThen = bodyToWat(elif.thenBranch, ctx, hasResult)
-    current = `(if ${resultStr} ${elifCond} (then ${elifThen}) (else ${current}))`
-  }
-  return current
+  const first = ifArm(expr, ctx, hasResult)
+  const otherwise = expr.else_ ? bodyToWat(expr.else_, ctx, hasResult) : ''
+  const elifs: Arm[] = []
+  for (let i = expr.elifs.length - 1; i >= 0; i--) elifs.unshift(ifArm(expr.elifs[i], ctx, hasResult))
+  return testChain(
+    [first, ...elifs].map((arm): ChainTest => [arm.test, arm.body, arm.setup]),
+    otherwise,
+    resultStr,
+    (test, then, rest, setup) => `${setup ? `${setup}\n` : ''}(if ${resultStr} ${test} (then ${then})${rest ? ` (else ${rest})` : ''})`,
+    ctx,
+  )
 }
 
 // A tuple's values, field after field. Its elements are computed in the order
@@ -3690,11 +3665,12 @@ function assignToWat(stmt: AST.AssignmentStmt, ctx: CodegenContext): string {
     let assign = (result: string) => assignLvalue(stmt.target, result, ctx)
     // x op= v reads and writes one place, so its address is evaluated once:
     // one with effects (xs[next()] += 1) goes into a scratch local.
-    const addr = isPlace ? lvalueAddressOf(stmt.target as AST.Expr, ctx) : null
-    if (addr !== null && placeType && !isRepeatable(addr)) {
+    const place = isPlace ? memoryPlace(stmt.target as AST.Expr, ctx) : null
+    const addr = place?.base()
+    if (place && addr !== undefined && placeType && !isRepeatable(addr)) {
       const tmp = scratchLocal(ctx, 'i32')
-      current = loadFromMemory(placeType, `(local.get ${tmp})`, ctx)
-      assign = (result) => `(local.set ${tmp} ${addr})\n${storeToMemory(placeType, `(local.get ${tmp})`, result, ctx)}`
+      current = loadFromMemory(placeType, `(local.get ${tmp})`, ctx, place.offset)
+      assign = (result) => `(local.set ${tmp} ${addr})\n${storeToMemory(placeType, `(local.get ${tmp})`, result, ctx, undefined, place.offset)}`
     }
     // x op= v is x = x op v in x's type: the checker has widened v to it.
     const type = placeType
@@ -3732,13 +3708,13 @@ function assignLvalue(target: AST.LValue, value: string, ctx: CodegenContext, va
   if (target.kind !== 'IdentExpr' && target.kind !== 'MemberExpr' && target.kind !== 'IndexExpr') return ''
   const regs = registersOf(target, ctx)
   if (regs) return setRegisters(regs, value)
-  const addr = lvalueAddressOf(target, ctx)
-  if (addr !== null) {
+  const place = memoryPlace(target, ctx)
+  if (place) {
     const type = lookupExprType(target, ctx)
     if (!type) {
       throw new Error(`Missing type for store at offset ${target.span.start}`)
     }
-    return storeToMemory(type, addr, value, ctx, valueExpr)
+    return storeToMemory(type, place.base(), value, ctx, valueExpr, place.offset)
   }
   if (target.kind === 'IdentExpr') return `(local.set $${target.name} ${value})`
   throw new Error(`Cannot assign to this expression at offset ${target.span.start}`)
@@ -4631,7 +4607,7 @@ function collectLocals(
     if (arm.pattern?.kind !== 'binding') return
     const elemType = checkResult.types.get(typeKey(arm.condition.span.start, 'IfLetBinding'))
     if (!elemType) return
-    // The binding's locals, seen in the then-branch only (ifLetArmToWat):
+    // The binding's locals, seen in the then-branch only (ifLetArm):
     // after it, its name can be another variable's.
     ctx.bindings ??= new Map()
     ctx.bindings.set(arm, claimLocals(ctx, arm.pattern.name, elemType, locals, true, 'if let '))

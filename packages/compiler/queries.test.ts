@@ -1513,10 +1513,9 @@ describe('what a test imports, at a call', () => {
   })
 })
 
-// A known bug of this compiler, pinned: the test fails while the bug is there
-// and is to lose its `.failing` with the fix.
-describe('known bugs', () => {
-  test.failing('#282: renaming a field edits a generic body that has no instance', () => {
+describe('renaming a field in a generic body', () => {
+  // #282: a body with no instance is not checked, and names the field still
+  test('edits one that has no instance, where its struct is known', () => {
     const program = `type P = (n: u32, x: u32)
 func mk0(comptime T: type, x: u32) -> P => P(n: 1, x: x)
 func mk1(comptime T: type, x: u32) -> P => P(n: 1, x: x)
@@ -1531,5 +1530,52 @@ export func c(x: u32) -> u32 => mk1(u8, x).n
       program.indexOf('n: 1', program.indexOf('func mk1')),
       program.indexOf('.n') + 1,
     ])
+  })
+  test('edits a field of a parameter whose type is written', () => {
+    const program = `type P = (n: u32, x: u32)
+func get(comptime T: type, p: *P, t: T) -> u32 => p.n
+export func c(p: *P) -> u32 => p.n
+`
+    const { source, module, check } = setup(program)
+    const field = program.indexOf('n: u32')
+    const offsets = rename(source, module, check, field)?.locations.map(l => l.offset)
+    expect(offsets).toEqual([field, program.indexOf('.n') + 1, program.lastIndexOf('.n') + 1])
+  })
+  test('edits a field of a parameter whose type is an alias, of the struct or of a pointer to it', () => {
+    const program = `type P = (n: u32, x: u32)
+type Q = P
+type R = Q
+type Ptr = *P
+type Ptr2 = Ptr
+func Box(comptime T: type) -> type => (v: T, at: *P)
+func get(comptime T: type, a: Q, b: R, c: Ptr, d: Ptr2, e: *R, f: Box(u8), t: T) -> u32 => a.n + b.n + c.n + d.n + e.n + f.at.n
+`
+    const { source, module, check } = setup(program)
+    const field = program.indexOf('n: u32')
+    const offsets = rename(source, module, check, field)?.locations.map(l => l.offset)
+    const uses = [...program.matchAll(/\.n\b/g)].map((m) => (m.index ?? 0) + 1)
+    expect(uses.length).toBe(6)
+    expect(offsets).toEqual([field, ...uses])
+  })
+  test('edits a field reached through .*, parentheses or a field of a field', () => {
+    const program = `type P = (n: u32, x: u32)
+type Q = (at: P, to: *P)
+func get(comptime T: type, p: *P, q: *Q, t: T) -> u32 => p.n + p.*.n + (p).n + (p.*).n + q.at.n + q.to.n + q.*.to.*.n
+`
+    const { source, module, check } = setup(program)
+    const field = program.indexOf('n: u32')
+    const offsets = rename(source, module, check, field)?.locations.map(l => l.offset)
+    const uses = [...program.matchAll(/\.n\b/g)].map((m) => (m.index ?? 0) + 1)
+    expect(uses.length).toBe(7)
+    expect(offsets).toEqual([field, ...uses])
+  })
+  test("edits a variant's payload field in one that has no instance", () => {
+    const program = `enum Color { Rgb(r: u8, g: u8), Off }
+func mk(comptime T: type, v: u8) -> Color => Rgb(r: v, g: 0)
+`
+    const { source, module, check } = setup(program)
+    const field = program.indexOf('r: u8')
+    const offsets = rename(source, module, check, field)?.locations.map(l => l.offset)
+    expect(offsets).toEqual([field, program.indexOf('r: v')])
   })
 })

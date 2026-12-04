@@ -3201,15 +3201,15 @@ did you mean 'Pair'?
 unknown identifier 'y' — did you mean 'n'?
 ```
 
-## Known bugs of the TypeScript compiler
+## Long chains of branches
 
 Examples of rules the reference states, too long for it.
 
-A chain of `elif`s takes any number of branches ([11.3](../docs/encantis.md#113-control-flow-instructions)). The compiler nests each `elif` in the `else` of the one before, and a chain of about 150 is deeper than wabt reads ([#277](https://github.com/creationix/encantis/issues/277)).
+A chain of `elif`s takes any number of branches ([11.3](../docs/encantis.md#113-control-flow-instructions)): one of 200, of `elif let`s too, and one that gives a value, compiles and runs as a short one does.
 
 <!-- spec:begin compile -->
 
-```ents known-bug=#277
+```ents
 export func code(d: u32) -> u32 {
   if d == 0 { return 0 }
   elif d == 1 { return 1 }
@@ -3418,6 +3418,426 @@ test "a chain of 200 branches" {
   assert code(7) == 7
   assert code(199) == 199
   assert code(200) == 9999
+}
+```
+
+<!-- spec:end -->
+
+<!-- spec:begin compile -->
+
+```ents
+data table = [5:u32, 6, 7]
+
+func pick(t: []u32) -> u32 => if let v = t[0] { v }
+  elif let v = t[1] { v + 1 }
+  elif let v = t[2] { v + 2 }
+  elif let v = t[3] { v + 3 }
+  elif let v = t[4] { v + 4 }
+  elif let v = t[5] { v + 5 }
+  elif let v = t[6] { v + 6 }
+  elif let v = t[7] { v + 7 }
+  elif let v = t[8] { v + 8 }
+  elif let v = t[9] { v + 9 }
+  elif let v = t[10] { v + 10 }
+  elif let v = t[11] { v + 11 }
+  elif let v = t[12] { v + 12 }
+  elif let v = t[13] { v + 13 }
+  elif let v = t[14] { v + 14 }
+  elif let v = t[15] { v + 15 }
+  elif let v = t[16] { v + 16 }
+  elif let v = t[17] { v + 17 }
+  elif let v = t[18] { v + 18 }
+  elif let v = t[19] { v + 19 }
+  elif let v = t[20] { v + 20 }
+  elif let v = t[21] { v + 21 }
+  elif let v = t[22] { v + 22 }
+  elif let v = t[23] { v + 23 }
+  elif let v = t[24] { v + 24 }
+  elif let v = t[25] { v + 25 }
+  elif let v = t[26] { v + 26 }
+  elif let v = t[27] { v + 27 }
+  elif let v = t[28] { v + 28 }
+  elif let v = t[29] { v + 29 }
+  elif let v = t[30] { v + 30 }
+  elif let v = t[31] { v + 31 }
+  elif let v = t[32] { v + 32 }
+  elif let v = t[33] { v + 33 }
+  elif let v = t[34] { v + 34 }
+  elif let v = t[35] { v + 35 }
+  elif let v = t[36] { v + 36 }
+  elif let v = t[37] { v + 37 }
+  elif let v = t[38] { v + 38 }
+  elif let v = t[39] { v + 39 }
+  elif let v = t[40] { v + 40 }
+  elif let v = t[41] { v + 41 }
+  elif let v = t[42] { v + 42 }
+  elif let v = t[43] { v + 43 }
+  elif let v = t[44] { v + 44 }
+  elif let v = t[45] { v + 45 }
+  elif let v = t[46] { v + 46 }
+  elif let v = t[47] { v + 47 }
+  elif let v = t[48] { v + 48 }
+  elif let v = t[49] { v + 49 }
+  elif let v = t[50] { v + 50 }
+  elif let v = t[51] { v + 51 }
+  elif let v = t[52] { v + 52 }
+  elif let v = t[53] { v + 53 }
+  elif let v = t[54] { v + 54 }
+  elif let v = t[55] { v + 55 }
+  elif let v = t[56] { v + 56 }
+  elif let v = t[57] { v + 57 }
+  elif let v = t[58] { v + 58 }
+  elif let v = t[59] { v + 59 }
+  elif let v = t[60] { v + 60 }
+  elif let v = t[61] { v + 61 }
+  elif let v = t[62] { v + 62 }
+  elif let v = t[63] { v + 63 }
+  elif let v = t[64] { v + 64 }
+  elif let v = t[65] { v + 65 }
+  elif let v = t[66] { v + 66 }
+  elif let v = t[67] { v + 67 }
+  elif let v = t[68] { v + 68 }
+  elif let v = t[69] { v + 69 }
+  elif let v = t[70] { v + 70 }
+  elif let v = t[71] { v + 71 }
+  elif let v = t[72] { v + 72 }
+  elif let v = t[73] { v + 73 }
+  elif let v = t[74] { v + 74 }
+  elif let v = t[75] { v + 75 }
+  elif let v = t[76] { v + 76 }
+  elif let v = t[77] { v + 77 }
+  elif let v = t[78] { v + 78 }
+  elif let v = t[79] { v + 79 }
+  elif let v = t[80] { v + 80 }
+  elif let v = t[81] { v + 81 }
+  elif let v = t[82] { v + 82 }
+  elif let v = t[83] { v + 83 }
+  elif let v = t[84] { v + 84 }
+  elif let v = t[85] { v + 85 }
+  elif let v = t[86] { v + 86 }
+  elif let v = t[87] { v + 87 }
+  elif let v = t[88] { v + 88 }
+  elif let v = t[89] { v + 89 }
+  elif let v = t[90] { v + 90 }
+  elif let v = t[91] { v + 91 }
+  elif let v = t[92] { v + 92 }
+  elif let v = t[93] { v + 93 }
+  elif let v = t[94] { v + 94 }
+  elif let v = t[95] { v + 95 }
+  elif let v = t[96] { v + 96 }
+  elif let v = t[97] { v + 97 }
+  elif let v = t[98] { v + 98 }
+  elif let v = t[99] { v + 99 }
+  elif let v = t[100] { v + 100 }
+  elif let v = t[101] { v + 101 }
+  elif let v = t[102] { v + 102 }
+  elif let v = t[103] { v + 103 }
+  elif let v = t[104] { v + 104 }
+  elif let v = t[105] { v + 105 }
+  elif let v = t[106] { v + 106 }
+  elif let v = t[107] { v + 107 }
+  elif let v = t[108] { v + 108 }
+  elif let v = t[109] { v + 109 }
+  elif let v = t[110] { v + 110 }
+  elif let v = t[111] { v + 111 }
+  elif let v = t[112] { v + 112 }
+  elif let v = t[113] { v + 113 }
+  elif let v = t[114] { v + 114 }
+  elif let v = t[115] { v + 115 }
+  elif let v = t[116] { v + 116 }
+  elif let v = t[117] { v + 117 }
+  elif let v = t[118] { v + 118 }
+  elif let v = t[119] { v + 119 }
+  elif let v = t[120] { v + 120 }
+  elif let v = t[121] { v + 121 }
+  elif let v = t[122] { v + 122 }
+  elif let v = t[123] { v + 123 }
+  elif let v = t[124] { v + 124 }
+  elif let v = t[125] { v + 125 }
+  elif let v = t[126] { v + 126 }
+  elif let v = t[127] { v + 127 }
+  elif let v = t[128] { v + 128 }
+  elif let v = t[129] { v + 129 }
+  elif let v = t[130] { v + 130 }
+  elif let v = t[131] { v + 131 }
+  elif let v = t[132] { v + 132 }
+  elif let v = t[133] { v + 133 }
+  elif let v = t[134] { v + 134 }
+  elif let v = t[135] { v + 135 }
+  elif let v = t[136] { v + 136 }
+  elif let v = t[137] { v + 137 }
+  elif let v = t[138] { v + 138 }
+  elif let v = t[139] { v + 139 }
+  elif let v = t[140] { v + 140 }
+  elif let v = t[141] { v + 141 }
+  elif let v = t[142] { v + 142 }
+  elif let v = t[143] { v + 143 }
+  elif let v = t[144] { v + 144 }
+  elif let v = t[145] { v + 145 }
+  elif let v = t[146] { v + 146 }
+  elif let v = t[147] { v + 147 }
+  elif let v = t[148] { v + 148 }
+  elif let v = t[149] { v + 149 }
+  elif let v = t[150] { v + 150 }
+  elif let v = t[151] { v + 151 }
+  elif let v = t[152] { v + 152 }
+  elif let v = t[153] { v + 153 }
+  elif let v = t[154] { v + 154 }
+  elif let v = t[155] { v + 155 }
+  elif let v = t[156] { v + 156 }
+  elif let v = t[157] { v + 157 }
+  elif let v = t[158] { v + 158 }
+  elif let v = t[159] { v + 159 }
+  elif let v = t[160] { v + 160 }
+  elif let v = t[161] { v + 161 }
+  elif let v = t[162] { v + 162 }
+  elif let v = t[163] { v + 163 }
+  elif let v = t[164] { v + 164 }
+  elif let v = t[165] { v + 165 }
+  elif let v = t[166] { v + 166 }
+  elif let v = t[167] { v + 167 }
+  elif let v = t[168] { v + 168 }
+  elif let v = t[169] { v + 169 }
+  elif let v = t[170] { v + 170 }
+  elif let v = t[171] { v + 171 }
+  elif let v = t[172] { v + 172 }
+  elif let v = t[173] { v + 173 }
+  elif let v = t[174] { v + 174 }
+  elif let v = t[175] { v + 175 }
+  elif let v = t[176] { v + 176 }
+  elif let v = t[177] { v + 177 }
+  elif let v = t[178] { v + 178 }
+  elif let v = t[179] { v + 179 }
+  elif let v = t[180] { v + 180 }
+  elif let v = t[181] { v + 181 }
+  elif let v = t[182] { v + 182 }
+  elif let v = t[183] { v + 183 }
+  elif let v = t[184] { v + 184 }
+  elif let v = t[185] { v + 185 }
+  elif let v = t[186] { v + 186 }
+  elif let v = t[187] { v + 187 }
+  elif let v = t[188] { v + 188 }
+  elif let v = t[189] { v + 189 }
+  elif let v = t[190] { v + 190 }
+  elif let v = t[191] { v + 191 }
+  elif let v = t[192] { v + 192 }
+  elif let v = t[193] { v + 193 }
+  elif let v = t[194] { v + 194 }
+  elif let v = t[195] { v + 195 }
+  elif let v = t[196] { v + 196 }
+  elif let v = t[197] { v + 197 }
+  elif let v = t[198] { v + 198 }
+  elif let v = t[199] { v + 199 }
+  else { 9999 }
+
+func twice(d: u32) -> u32 => if d == 0 { 0 }
+  elif d == 1 { 2 }
+  elif d == 2 { 4 }
+  elif d == 3 { 6 }
+  elif d == 4 { 8 }
+  elif d == 5 { 10 }
+  elif d == 6 { 12 }
+  elif d == 7 { 14 }
+  elif d == 8 { 16 }
+  elif d == 9 { 18 }
+  elif d == 10 { 20 }
+  elif d == 11 { 22 }
+  elif d == 12 { 24 }
+  elif d == 13 { 26 }
+  elif d == 14 { 28 }
+  elif d == 15 { 30 }
+  elif d == 16 { 32 }
+  elif d == 17 { 34 }
+  elif d == 18 { 36 }
+  elif d == 19 { 38 }
+  elif d == 20 { 40 }
+  elif d == 21 { 42 }
+  elif d == 22 { 44 }
+  elif d == 23 { 46 }
+  elif d == 24 { 48 }
+  elif d == 25 { 50 }
+  elif d == 26 { 52 }
+  elif d == 27 { 54 }
+  elif d == 28 { 56 }
+  elif d == 29 { 58 }
+  elif d == 30 { 60 }
+  elif d == 31 { 62 }
+  elif d == 32 { 64 }
+  elif d == 33 { 66 }
+  elif d == 34 { 68 }
+  elif d == 35 { 70 }
+  elif d == 36 { 72 }
+  elif d == 37 { 74 }
+  elif d == 38 { 76 }
+  elif d == 39 { 78 }
+  elif d == 40 { 80 }
+  elif d == 41 { 82 }
+  elif d == 42 { 84 }
+  elif d == 43 { 86 }
+  elif d == 44 { 88 }
+  elif d == 45 { 90 }
+  elif d == 46 { 92 }
+  elif d == 47 { 94 }
+  elif d == 48 { 96 }
+  elif d == 49 { 98 }
+  elif d == 50 { 100 }
+  elif d == 51 { 102 }
+  elif d == 52 { 104 }
+  elif d == 53 { 106 }
+  elif d == 54 { 108 }
+  elif d == 55 { 110 }
+  elif d == 56 { 112 }
+  elif d == 57 { 114 }
+  elif d == 58 { 116 }
+  elif d == 59 { 118 }
+  elif d == 60 { 120 }
+  elif d == 61 { 122 }
+  elif d == 62 { 124 }
+  elif d == 63 { 126 }
+  elif d == 64 { 128 }
+  elif d == 65 { 130 }
+  elif d == 66 { 132 }
+  elif d == 67 { 134 }
+  elif d == 68 { 136 }
+  elif d == 69 { 138 }
+  elif d == 70 { 140 }
+  elif d == 71 { 142 }
+  elif d == 72 { 144 }
+  elif d == 73 { 146 }
+  elif d == 74 { 148 }
+  elif d == 75 { 150 }
+  elif d == 76 { 152 }
+  elif d == 77 { 154 }
+  elif d == 78 { 156 }
+  elif d == 79 { 158 }
+  elif d == 80 { 160 }
+  elif d == 81 { 162 }
+  elif d == 82 { 164 }
+  elif d == 83 { 166 }
+  elif d == 84 { 168 }
+  elif d == 85 { 170 }
+  elif d == 86 { 172 }
+  elif d == 87 { 174 }
+  elif d == 88 { 176 }
+  elif d == 89 { 178 }
+  elif d == 90 { 180 }
+  elif d == 91 { 182 }
+  elif d == 92 { 184 }
+  elif d == 93 { 186 }
+  elif d == 94 { 188 }
+  elif d == 95 { 190 }
+  elif d == 96 { 192 }
+  elif d == 97 { 194 }
+  elif d == 98 { 196 }
+  elif d == 99 { 198 }
+  elif d == 100 { 200 }
+  elif d == 101 { 202 }
+  elif d == 102 { 204 }
+  elif d == 103 { 206 }
+  elif d == 104 { 208 }
+  elif d == 105 { 210 }
+  elif d == 106 { 212 }
+  elif d == 107 { 214 }
+  elif d == 108 { 216 }
+  elif d == 109 { 218 }
+  elif d == 110 { 220 }
+  elif d == 111 { 222 }
+  elif d == 112 { 224 }
+  elif d == 113 { 226 }
+  elif d == 114 { 228 }
+  elif d == 115 { 230 }
+  elif d == 116 { 232 }
+  elif d == 117 { 234 }
+  elif d == 118 { 236 }
+  elif d == 119 { 238 }
+  elif d == 120 { 240 }
+  elif d == 121 { 242 }
+  elif d == 122 { 244 }
+  elif d == 123 { 246 }
+  elif d == 124 { 248 }
+  elif d == 125 { 250 }
+  elif d == 126 { 252 }
+  elif d == 127 { 254 }
+  elif d == 128 { 256 }
+  elif d == 129 { 258 }
+  elif d == 130 { 260 }
+  elif d == 131 { 262 }
+  elif d == 132 { 264 }
+  elif d == 133 { 266 }
+  elif d == 134 { 268 }
+  elif d == 135 { 270 }
+  elif d == 136 { 272 }
+  elif d == 137 { 274 }
+  elif d == 138 { 276 }
+  elif d == 139 { 278 }
+  elif d == 140 { 280 }
+  elif d == 141 { 282 }
+  elif d == 142 { 284 }
+  elif d == 143 { 286 }
+  elif d == 144 { 288 }
+  elif d == 145 { 290 }
+  elif d == 146 { 292 }
+  elif d == 147 { 294 }
+  elif d == 148 { 296 }
+  elif d == 149 { 298 }
+  elif d == 150 { 300 }
+  elif d == 151 { 302 }
+  elif d == 152 { 304 }
+  elif d == 153 { 306 }
+  elif d == 154 { 308 }
+  elif d == 155 { 310 }
+  elif d == 156 { 312 }
+  elif d == 157 { 314 }
+  elif d == 158 { 316 }
+  elif d == 159 { 318 }
+  elif d == 160 { 320 }
+  elif d == 161 { 322 }
+  elif d == 162 { 324 }
+  elif d == 163 { 326 }
+  elif d == 164 { 328 }
+  elif d == 165 { 330 }
+  elif d == 166 { 332 }
+  elif d == 167 { 334 }
+  elif d == 168 { 336 }
+  elif d == 169 { 338 }
+  elif d == 170 { 340 }
+  elif d == 171 { 342 }
+  elif d == 172 { 344 }
+  elif d == 173 { 346 }
+  elif d == 174 { 348 }
+  elif d == 175 { 350 }
+  elif d == 176 { 352 }
+  elif d == 177 { 354 }
+  elif d == 178 { 356 }
+  elif d == 179 { 358 }
+  elif d == 180 { 360 }
+  elif d == 181 { 362 }
+  elif d == 182 { 364 }
+  elif d == 183 { 366 }
+  elif d == 184 { 368 }
+  elif d == 185 { 370 }
+  elif d == 186 { 372 }
+  elif d == 187 { 374 }
+  elif d == 188 { 376 }
+  elif d == 189 { 378 }
+  elif d == 190 { 380 }
+  elif d == 191 { 382 }
+  elif d == 192 { 384 }
+  elif d == 193 { 386 }
+  elif d == 194 { 388 }
+  elif d == 195 { 390 }
+  elif d == 196 { 392 }
+  elif d == 197 { 394 }
+  elif d == 198 { 396 }
+  elif d == 199 { 398 }
+  else { 9999 }
+
+test "a chain of 200 elif lets, and one that gives a value" {
+  assert pick(table) == 5
+  assert pick(table[..0]) == 9999
+  assert twice(7) == 14
+  assert twice(199) == 398
+  assert twice(200) == 9999
 }
 ```
 

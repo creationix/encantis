@@ -252,6 +252,13 @@ const MAX_APPLY_DEPTH = 1000
 // identity, so that what the expression is used for stays silent about it.
 const RECOVERY: ResolvedType = primitive('i32')
 
+// What the looks being made have marked as said, as a way to take each mark
+// back (see unsaid): null outside a look.
+let lookMarks: (() => void)[] | null = null
+function marked(undo: () => void): void {
+  lookMarks?.push(undo)
+}
+
 // Whether the binding of a pattern declared at `offset` (a match arm's, an if
 // let's) is a refused value: a name of a refused pattern. The editor shows it
 // with no type, where it is bound and where it is used.
@@ -2589,28 +2596,31 @@ class CheckContext {
       if (exported.kind === 'func') this.refusedOwn.set(decl, { kind: 'func', type: exported.type })
       return
     }
+    this.refusedOwn.set(decl, { kind: 'func', type: this.unsaid(() => this.resolveSignature(decl.signature)) })
+  }
+
+  // Runs `look` and takes back what it said: its errors, and the marks of
+  // what is said once, which are marked as said: a generic type's
+  // application that fails (cached as nothing), its declaration found wrong
+  // (not valid, its names checked), an unknown name in a length. The next
+  // use (the function's body, module code, a later test) says them.
+  // Each mark is logged where it is made (marked), in whichever module's
+  // context it is made: a look at an imported generic type says its errors
+  // in the module that declares it.
+  private unsaid<T>(look: () => T): T {
     const errors = this.errors.length
     const reported = this.errorsReported
-    // What is said once is marked as said: a generic type's application
-    // that fails (cached as nothing), its declaration found wrong (not
-    // valid, its names checked), an unknown name in a length. The errors
-    // are taken back, and so are the marks, for the next use (the
-    // function's body, module code, a later test) to say them.
-    const typeFuncs = [...this.moduleScope.symbols.values()].flatMap((sym) => (sym.kind === 'typefunc' ? [{ sym, valid: sym.valid, named: sym.named, cached: new Set(sym.cache.keys()) }] : []))
-    const unknown = new Set(this.unknownInTypes)
-    this.refusedOwn.set(decl, { kind: 'func', type: this.resolveSignature(decl.signature) })
-    if (this.errorsReported > reported) {
-      for (const { sym, valid, named, cached } of typeFuncs) {
-        if (valid && !sym.valid) {
-          sym.valid = true
-          sym.named = named
-        }
-        for (const [key, type] of sym.cache) if (type === RECOVERY && !cached.has(key)) sym.cache.delete(key)
-      }
-      this.unknownInTypes = unknown
+    const outer = lookMarks
+    lookMarks = []
+    try {
+      return look()
+    } finally {
+      const marks = lookMarks
+      lookMarks = outer
+      for (const undo of marks.reverse()) undo()
+      this.errors.length = errors
+      this.errorsReported = reported
     }
-    this.errors.length = errors
-    this.errorsReported = reported
   }
 
   // A parameter and a named result are variables of the body, where a def's
@@ -6376,6 +6386,7 @@ class CheckContext {
     const unknown = unknownNames(expr).find((name) => !this.lookup(name.name) && !this.isLeftOut(name.name) && !this.signatureNames?.has(name.name) && !this.valueNames.has(name.name))
     if (unknown) {
       if (!this.unknownInTypes.has(unknown.span.start)) this.error(unknown.span.start, this.unknownIdentifier(unknown.name, true))
+      if (!this.unknownInTypes.has(unknown.span.start)) marked(() => this.unknownInTypes.delete(unknown.span.start))
       this.unknownInTypes.add(unknown.span.start)
       return null
     }
@@ -7477,8 +7488,11 @@ class CheckContext {
     if (expr.kind === 'TupleExpr' || expr.kind === 'CallExpr') {
       // A struct inside a nested literal is checked as any struct value is;
       // (x) around anything else is grouping.
+      // (x) is grouping, unless a type is written on it: ((a + b)):f32 is
+      // an f32, computed in f32, which then meets the element type (#280).
+      const annotated = value !== expr && hasAnnotation(value)
       if (t.kind === 'tuple') this.checkExpr(expr, type)
-      else if (expr.kind === 'TupleExpr' && expr.elements.length === 1 && expr.elements[0].value) {
+      else if (!annotated && expr.kind === 'TupleExpr' && expr.elements.length === 1 && expr.elements[0].value) {
         this.checkStringElements(expr.elements[0].value, type, counted, prefix, among)
       } else if (among) this.checkExpr(value, type)
       return
@@ -7941,9 +7955,11 @@ class CheckContext {
         if (atSite.length > 1) {
           const member = this.pickOverload(expr, name, atSite)
           if (member === null) return RECOVERY
+          this.calledAtSite(expr, member)
           named = this.moduleScope.symbols.get(member) as Symbol & { kind: 'func' }
           this.calls.set(expr, { ...expr, callee: { ...expr.callee, name: member } })
         } else {
+          this.calledAtSite(expr, atSite[0])
           const only = this.moduleScope.symbols.get(atSite[0]) as Symbol & { kind: 'func' }
           named = only
           this.calls.set(expr, { ...expr, callee: { ...expr.callee, name: atSite[0] } })
@@ -8625,16 +8641,34 @@ class CheckContext {
     // has nothing of the name: another site may have the function.
     const members = this.atSite(inst, name)
     if (members.length === 0) return null
+    const bound = new Map<string, string>()
+    this.siteMembers.set(expr, bound)
     return members.map((member) => {
       const sym = site.moduleScope.symbols.get(member) as Symbol & { kind: 'func' }
       const alias = this.externFunc(site, member)
       if (!this.moduleScope.symbols.has(alias)) this.moduleScope.symbols.set(alias, { kind: 'func', type: sym.type })
-      const calls = site.calledFromInstances.get(member) ?? []
-      const call = { path: this.filePath ?? '', offset: expr.callee.span.start % INSTANCE_STRIDE, label: inst.label }
-      if (!calls.some((c) => c.path === call.path && c.offset === call.offset)) calls.push(call)
-      site.calledFromInstances.set(member, calls)
+      bound.set(alias, member)
       return alias
     })
+  }
+
+  // For each call callAtSite looked up, the site's name each alias it gave
+  // stands for there. Per call: one function the site imports under two
+  // names is one alias, and the name is the one this call used.
+  private siteMembers = new WeakMap<AST.CallExpr, Map<string, string>>()
+
+  // The site's function a call of an instance's body is, by the alias it is
+  // called by here: used by the instance, though nothing in its own module
+  // calls it. Only the one the call picks, of the functions of its name (#139).
+  private calledAtSite(expr: AST.CallExpr, alias: string): void {
+    const inst = this.currentInstance
+    const site = inst?.site
+    const member = this.siteMembers.get(expr)?.get(alias)
+    if (!inst || !site || member === undefined) return
+    const calls = site.calledFromInstances.get(member) ?? []
+    const call = { path: this.filePath ?? '', offset: expr.callee.span.start % INSTANCE_STRIDE, label: inst.label }
+    if (!calls.some((c) => c.path === call.path && c.offset === call.offset)) calls.push(call)
+    site.calledFromInstances.set(member, calls)
   }
 
   // The functions of the name an instance's site has for a call of its body,
@@ -11931,7 +11965,7 @@ class CheckContext {
     for (const sym of this.typeFuncs) {
       const { decl } = sym
       const reject = (offset: number, message: string) => {
-        sym.valid = false
+        this.invalid(sym)
         this.error(offset, message)
       }
       // A parameter is a type or a number: comptime T: type, comptime n: u32.
@@ -11991,7 +12025,7 @@ class CheckContext {
       if (!growing) continue
       this.error(growing.span.start, `generic type '${sym.decl.ident}' refers to itself with a type argument that grows, ${typeText(growing)}: applying it would never end`)
       // One error for the whole round: the others on it are part of the same mistake.
-      for (const member of round) member.valid = false
+      for (const member of round) this.invalid(member)
     }
   }
 
@@ -12194,7 +12228,7 @@ class CheckContext {
     if (refs.length > 0 && containsByValue(resolved.type, refs)) {
       for (const ref of refs) ref.target = RECOVERY
       if (typefunc.valid) owner.declarationError(typefunc.decl.span.start, `generic type '${name}' contains itself: a type can only refer to itself through a pointer or a slice`)
-      typefunc.valid = false
+      this.invalid(typefunc)
       return RECOVERY
     }
     for (const ref of refs) ref.target = resolved
@@ -12219,6 +12253,7 @@ class CheckContext {
     // more. The error was reported once, for the first use; another use of
     // the same application gets the same nothing.
     if (failed) {
+      if (settled && !typefunc.cache.has(key)) marked(() => typefunc.cache.delete(key))
       if (settled) typefunc.cache.set(key, RECOVERY)
       // Another module that applied it is told too, at its use, as it is
       // of an instance it asked for (reportToRequesters)
@@ -12249,11 +12284,12 @@ class CheckContext {
   // each application would say it for its own arguments, and one nobody
   // applies is only parsed. Every type name a body can use is known by then.
   checkNamesOf(sym: Symbol & { kind: 'typefunc' }): void {
+    if (!sym.named) marked(() => delete sym.named)
     sym.named = true
     const { decl } = sym
     const params = new Map(decl.params.map((p) => [p.ident as string, isTypeParam(p) ? 'param' : 'value'] as const))
     const reject = (offset: number, message: string) => {
-      sym.valid = false
+      this.invalid(sym)
       this.declarationError(offset, message)
     }
     for (const used of typeUses(decl.body)) {
@@ -12728,14 +12764,12 @@ class CheckContext {
   // a no is an answer and not yet a mistake. A call that fails in one is not
   // remembered as failed (see `picked`): its error is yet to be reported.
   attempt<T>(expr: AST.Expr | null, look: () => T): T {
-    const errors = this.errors.length
-    const reported = this.errorsReported
     this.attempting++
-    const found = this.untraced(expr, look)
-    this.attempting--
-    this.errors.length = errors
-    this.errorsReported = reported
-    return found
+    try {
+      return this.unsaid(() => this.untraced(expr, look))
+    } finally {
+      this.attempting--
+    }
   }
 
   // A call argument or callee read as a type, by its syntax and by what its
@@ -13236,6 +13270,7 @@ class CheckContext {
         if (called && def !== undefined) this.guessedCalls.push({ generic: decl, def, use: offset })
       }
     }
+    this.fieldsNamedIn(decl, locals)
     // A type parameter is in no instance: the copy is made without it, and
     // with the type in the place of every use. Where it is declared and used
     // is read off the declaration too, for the editor to find; so are the
@@ -13248,6 +13283,95 @@ class CheckContext {
       this.references.set(declared, uses)
       for (const use of uses) this.symbolRefs.set(use, declared)
     }
+  }
+
+  // The fields of the module's structs that a generic's body names where the
+  // struct is known without types: a constructor of a struct the module
+  // declares, P(n: 1), or of a variant, Rgb(r: 1, g: 2, b: 3), and a field
+  // of a parameter whose type is such a struct or a pointer to one, p.n and
+  // p.*.n with p: *P, and of a field of it that is one, p.at.n. Uses of the fields, instantiated or
+  // not, for rename to find in a body no instance checks (#282). A name the
+  // body declares again is not followed.
+  private fieldsNamedIn(decl: AST.FuncDecl, locals: Set<string>): void {
+    const typeParams = new Set(genericParams(decl).filter((p) => p.comptime).map((p) => p.ident))
+    const structNamed = (name: string): TupleRT | null => {
+      if (typeParams.has(name)) return null
+      const sym = this.moduleScope.symbols.get(name)
+      if (sym?.kind !== 'type') return null
+      const u = unwrap(sym.type)
+      return u.kind === 'tuple' ? u : null
+    }
+    // A variant's payload, Rgb(r: 1, g: 2, b: 3)
+    const variantFields = (name: string): ResolvedField[] | undefined => {
+      const sym = this.moduleScope.symbols.get(name)
+      if (sym?.kind !== 'variant') return undefined
+      const e = unwrap(sym.type)
+      return e.kind === 'enum' ? (e.variants[sym.index].fields ?? undefined) : undefined
+    }
+    // A struct, and whether it is reached through a pointer to it
+    type Reached = { struct: TupleRT; pointer: boolean }
+    const reach = (type: ResolvedType): Reached | null => {
+      const u = unwrap(type)
+      if (u.kind === 'tuple') return { struct: u, pointer: false }
+      const pointee = u.kind === 'pointer' && !u.optional ? unwrap(u.pointee) : null
+      return pointee?.kind === 'tuple' ? { struct: pointee, pointer: true } : null
+    }
+    // A parameter's type written without the type parameters is the type it
+    // is in every instance: resolved in full, through aliases and applied
+    // generic types, as a look whose errors the signature reports
+    const mentions = (node: unknown): boolean => {
+      if (Array.isArray(node)) return node.some(mentions)
+      if (node === null || typeof node !== 'object') return false
+      const n = node as { kind?: string; name?: string }
+      if (n.kind === 'TypeRef' && n.name !== undefined && typeParams.has(n.name)) return true
+      return Object.entries(node).some(([key, value]) => key !== 'span' && mentions(value))
+    }
+    const params = new Map<string, Reached>()
+    for (const param of genericParams(decl)) {
+      if (param.comptime || !param.ident || mentions(param.type)) continue
+      const reached = reach(this.attempt(null, () => this.resolveType(param.type)))
+      if (reached) params.set(param.ident, reached)
+    }
+    // The struct a receiver is, or points to: a parameter, in parentheses,
+    // through .* of a pointer, or a field of one that is a struct or a
+    // pointer to one (p.*.n, (p).n, p.at.n)
+    const reachedBy = (expr: AST.Expr): Reached | null => {
+      if (expr.kind === 'IdentExpr') return params.get(expr.name) ?? null
+      if (expr.kind === 'GroupExpr') return reachedBy(expr.expr)
+      const one = expr.kind === 'TupleExpr' && expr.elements.length === 1 && !expr.elements[0].name ? expr.elements[0].value : null
+      if (one) return reachedBy(one)
+      if (expr.kind !== 'MemberExpr') return null
+      const outer = reachedBy(expr.object)
+      if (!outer) return null
+      if (expr.member.kind === 'deref') return outer.pointer ? { struct: outer.struct, pointer: false } : null
+      if (expr.member.kind !== 'field') return null
+      const name = expr.member.name
+      const type = outer.struct.fields.find((f) => f.name === name)?.type
+      return type ? reach(type) : null
+    }
+    const visit = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        node.forEach(visit)
+        return
+      }
+      if (node === null || typeof node !== 'object' || node instanceof Uint8Array) return
+      const n = node as AST.Expr
+      if (n.kind === 'CallExpr' && n.callee.kind === 'IdentExpr' && !locals.has(n.callee.name)) {
+        const fields = structNamed(n.callee.name)?.fields ?? variantFields(n.callee.name)
+        for (const arg of n.args) {
+          const field = arg.name ? fields?.find((f) => f.name === arg.name) : undefined
+          if (field) this.usedField(field, arg.span.start)
+        }
+      }
+      if (n.kind === 'MemberExpr' && n.member.kind === 'field') {
+        const struct = reachedBy(n.object)?.struct
+        const name = n.member.name
+        const field = struct?.fields.find((f) => f.name === name)
+        if (field) this.usedField(field, n.span.end - name.length)
+      }
+      for (const [key, value] of Object.entries(n)) if (key !== 'span') visit(value)
+    }
+    visit(decl.body)
   }
 
   // The literals of an instance body are registered when the body is checked,
@@ -13972,6 +14096,16 @@ class CheckContext {
     return best
   }
 
+  // A generic type found wrong where it is declared, which a look takes back
+  private invalid(sym: Symbol & { kind: 'typefunc' }): void {
+    if (sym.valid) {
+      marked(() => {
+        sym.valid = true
+      })
+    }
+    sym.valid = false
+  }
+
   error(offset: number, message: string, notes?: NonNullable<TypeError['notes']>): void {
     this.errorsReported++
     // In the body of a generic type, an error of the application being made
@@ -13988,6 +14122,10 @@ class CheckContext {
     const said = withoutHint(error.message)
     if (!this.errors.some((e) => e.offset === error.offset && withoutHint(e.message) === said)) {
       this.errors.push(error)
+      marked(() => {
+        const at = this.errors.indexOf(error)
+        if (at >= 0) this.errors.splice(at, 1)
+      })
     }
     const inst = offset >= INSTANCE_STRIDE ? this.instances[Math.floor(offset / INSTANCE_STRIDE) - 1] : undefined
     if (inst) this.errorsIn.set(error, { inst, message })
@@ -17113,6 +17251,16 @@ function unmarkMut(expr: AST.Expr): void {
   if (!impliedMut.has(expr)) return
   impliedMut.delete(expr)
   ;(expr as { mut?: boolean }).mut = false
+}
+
+// Whether a type is written on an expression, through parentheses:
+// ((a + b)):f32, ((x:u8)).
+function hasAnnotation(expr: AST.Expr): boolean {
+  for (;;) {
+    if (expr.kind === 'AnnotationExpr') return true
+    if (expr.kind !== 'GroupExpr') return false
+    expr = expr.expr
+  }
 }
 
 // Whether a literal is written with `mut` (mut [1, 2], mut "ab":[]mut u8).

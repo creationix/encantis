@@ -1508,8 +1508,8 @@ describe('structs in memory', () => {
     `, 'turn')
     expect(body.slice(0, 3)).toEqual([
       '(i32.store (local.get $p) (i32.const 5))',
-      '(i32.store (i32.add (local.get $p) (i32.const 4)) (i32.add (i32.load (i32.add (local.get $p) (i32.const 4))) (i32.const 2)))',
-      '(i32.load (i32.add (local.get $p) (i32.const 8))) (return)',
+      '(i32.store offset=4 (local.get $p) (i32.add (i32.load offset=4 (local.get $p)) (i32.const 2)))',
+      '(i32.load offset=8 (local.get $p)) (return)',
     ])
   })
 
@@ -1519,9 +1519,9 @@ describe('structs in memory', () => {
       func len(opts: [*]Option, i: u32) -> u32 => opts[i].lane.cells.len
       func lane(p: *Option) -> Lane => p.lane
     `)
-    expect(wat).toContain('(i32.store (i32.add (i32.add (local.get $opts) (i32.mul (local.get $i) (i32.const 16))) (i32.const 12)) (i32.const 1))')
-    expect(wat).toContain('(i32.load offset=4 (i32.add (i32.add (local.get $opts) (i32.mul (local.get $i) (i32.const 16))) (i32.const 4)))')
-    expect(wat).toContain('(i32.load (local.tee $__tmp_0 (i32.add (local.get $p) (i32.const 4)))) (i32.load offset=4 (local.get $__tmp_0)) (i32.load offset=8 (local.get $__tmp_0))')
+    expect(wat).toContain('(i32.store offset=12 (i32.add (local.get $opts) (i32.mul (local.get $i) (i32.const 16))) (i32.const 1))')
+    expect(wat).toContain('(i32.load offset=8 (i32.add (local.get $opts) (i32.mul (local.get $i) (i32.const 16))))')
+    expect(wat).toContain('(i32.load offset=4 (local.get $p)) (i32.load offset=8 (local.get $p)) (i32.load offset=12 (local.get $p))')
   })
 
   test("a call's result is stored from scratch locals", () => {
@@ -1552,7 +1552,7 @@ describe('structs in memory', () => {
       func swap(p: *mut (i32, i32)) { p.* = (p.1, p.0) }
     `, 'swap')
     expect(body).toEqual([
-      '(local.get $p) (i32.load (i32.add (local.get $p) (i32.const 4)))',
+      '(local.get $p) (i32.load offset=4 (local.get $p))',
       '(local.get $p) (i32.load (local.get $p))',
       '(i32.store offset=4)',
       '(i32.store)',
@@ -1810,7 +1810,7 @@ describe('structs in memory', () => {
       func room(ps: [*]*Spot, i: u32) -> i32 => ps[i].room
       func cell(m: *[4x8]u8, i: u32#4, j: u32#8) -> u8 => m[i][j]
     `)
-    expect(wat).toContain('(i32.load (i32.add (i32.load (i32.add (local.get $ps) (i32.mul (local.get $i) (i32.const 4)))) (i32.const 8)))')
+    expect(wat).toContain('(i32.load offset=8 (i32.load (i32.add (local.get $ps) (i32.mul (local.get $i) (i32.const 4)))))')
     expect(wat).toContain('(i32.load8_u (i32.add (i32.add (local.get $m) (i32.mul (local.get $i) (i32.const 8))) (local.get $j)))')
   })
 
@@ -2094,7 +2094,7 @@ describe('bools in memory', () => {
     expect(wat).toContain('(i32.load8_u (i32.add (local.get $flags) (local.get $i)))')
     expect(wat).toContain('(i32.store8 (i32.add (local.get $flags) (local.get $i)) (i32.const 1))')
     expect(wat).toContain('(i32.load8_u (local.get $p)) (i32.load8_u offset=1 (local.get $p)) (i32.load16_u offset=2 (local.get $p))')
-    expect(wat).toContain('(i32.store8 (i32.add (local.get $p) (i32.const 1)) (i32.const 1))')
+    expect(wat).toContain('(i32.store8 offset=1 (local.get $p) (i32.const 1))')
   })
 
   test('neighbouring bools keep their values', async () => {
@@ -5035,7 +5035,7 @@ describe('a value in memory', () => {
     const at = Array.from({ length: 30 }, (_, i) => (i % 2 ? '[0]' : '[1]')).join('')
     const wat = modWat(`type S = (b: u8, a: ${'[2]'.repeat(30)}u8)\nexport func f(p: *S) -> u8 => p.a${at}`)
     // b, then 1 at each even level: 1 + 2^29 + 2^27 + ... + 2^1
-    expect(wat).toContain('(i32.load8_u (i32.add (local.get $p) (i32.const 715827883)))')
+    expect(wat).toContain('(i32.load8_u offset=715827883 (local.get $p))')
   })
 })
 
@@ -5337,15 +5337,73 @@ describe('memory sizes', () => {
   })
 })
 
-// A known bug of this compiler, pinned: the test fails while the bug is there
-// and is to lose its `.failing` with the fix.
-describe('known bugs', () => {
-  // Reference 11.4: a constant offset is the instruction's offset= immediate.
-  test.failing('#158: a field read or written through a pointer is at its offset= immediate', () => {
-    const wat = modWat(`type Point = (x: f32, y: f32)
+// Reference 11.4: a constant offset is the instruction's offset= immediate
+// (#158), for a field read or written by itself as for a whole struct.
+test('a field read or written through a pointer is at its offset= immediate', () => {
+  const wat = modWat(`type Point = (x: f32, y: f32)
+type Rect = (a: Point, b: Point)
 export func get(p: *Point) -> f32 => p.y
-export func put(p: *mut Point, v: f32) { p.y = v }`)
-    expect(wat).toContain('(f32.load offset=4 (local.get $p))')
-    expect(wat).toContain('(f32.store offset=4 (local.get $p) (local.get $v))')
-  })
+export func put(p: *mut Point, v: f32) { p.y = v }
+export func bump(p: *mut Point, v: f32) { p.y += v }
+export func corner(r: *Rect) -> Point => r.b
+export func at(xs: *[4]Point, i: u32#4) -> f32 => xs[i].y`)
+  expect(wat).toContain('(f32.load offset=4 (local.get $p))')
+  expect(wat).toContain('(f32.store offset=4 (local.get $p) (local.get $v))')
+  expect(wat).toContain('(f32.load offset=8 (local.get $r)) (f32.load offset=12 (local.get $r))')
+  expect(wat).toContain('(f32.load offset=4 (i32.add (local.get $xs) (i32.mul (local.get $i) (i32.const 8))))')
+  expect(wat).not.toContain('(i32.const 4))')
+})
+
+// Each kind of value at a field's offset is read and written there, whatever
+// it is written from: a wide integer from a call, which its store helper
+// takes whole, a fixed array, a struct held by value, a slice, an enum.
+test('every kind of field through a pointer is read and written at its offset', async () => {
+  const { f } = await run(`
+type Inner = (a: u16, b: u32)
+enum E { A, B(v: u32) }
+type P = (x: u64, y: u128, arr: [3]u8, s: Inner, sl: []u8, e: E, z: u32)
+data cell = mut [0:u8; 128]
+data text = "hey"
+func get() -> u128 => 0x112233445566778899aabbccddeeff00
+func wide(n: u64) -> u128 => (n as u128) << 64
+export func f() -> bool {
+  let p = cell as *mut P
+  p.x = 7
+  p.z = 9
+  p.y = get()
+  if p.x != 7 || p.y != get() { return false }
+  p.y = wide(3)
+  p.y += 1
+  if p.x != 7 || p.y != wide(3) + 1 { return false }
+  p.arr = [1, 2, 3]
+  p.s = (a: 4, b: 5)
+  p.sl = text
+  p.e = B(6)
+  let arr = p.arr
+  let s = p.s
+  if arr[2] != 3 || s.a != 4 || s.b != 5 || p.sl.len != 3 || p.x != 7 || p.z != 9 { return false }
+  return match p.e { B(v) => v == 6, A => false }
+}
+`)
+  expect(f()).toBe(1)
+})
+
+// Reference 11.4: the address and a field's offset are added without
+// wrapping, so a field past the end of a 32-bit address traps. So does a wide
+// integer stored whole from a call, which is not given to its store helper at
+// an address that an add would wrap to 0.
+test('a field past the end of a 32-bit address traps, a wide one from a call too', async () => {
+  const { put, put_wide, get_wide } = await run(`
+type P = (x: u64, y: u128, z: u32)
+data cell = mut [0:u8; 32]
+func get() -> u128 => 5
+export func put(p: *mut P) { p.z = 1 }
+export func put_wide(p: *mut P) { p.y = get() }
+export func get_wide(p: *P) -> bool => p.y == 5
+`)
+  const top = 0xfffffff8 | 0
+  expect(() => put(top)).toThrow()
+  expect(() => put_wide(top)).toThrow()
+  expect(() => get_wide(top)).toThrow()
+  expect(modWat('type P = (x: u64, y: u128)\nfunc get() -> u128 => 5\nexport func f(p: *mut P) { p.y = get() }')).not.toContain('(i32.const 8))')
 })
