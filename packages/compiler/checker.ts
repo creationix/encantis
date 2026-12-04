@@ -3830,15 +3830,25 @@ class CheckContext {
     if (!value || !this.hasInferredSize(type)) return type
     let literal = ungrouped(value)
     while (literal.kind === 'UnaryExpr' && literal.op === '&') literal = ungrouped(literal.operand)
-    const n = this.getLiteralSize(literal)
-    if (n === 'inferred') return type
+    const size = this.getLiteralSize(literal)
+    if (size === 'inferred') return type
     const fill = (t: ResolvedType): ResolvedType => {
       if (t.kind === 'pointer') {
         const pointee = fill(t.pointee)
         return pointee === t.pointee ? t : { ...t, pointee }
       }
-      if (t.kind === 'array' && t.sizes?.[0] === '_') return { ...t, sizes: [n, ...t.sizes.slice(1)] }
-      return t
+      if (t.kind !== 'array' || t.sizes?.[0] !== '_') return t
+      // Strings among the elements of a byte array are their bytes, one
+      // after another, as the literal is checked: ["ab", "cd"] is 4 (2.4)
+      let n = size
+      if (literal.kind === 'ArrayExpr' && t.sizes.length === 1 && isInteger(unwrap(t.element))) {
+        n = 0
+        for (const e of literal.elements) {
+          const u = ungrouped(e)
+          n += u.kind === 'LiteralExpr' && u.value.kind === 'string' ? u.value.bytes.length : 1
+        }
+      }
+      return { ...t, sizes: [n, ...t.sizes.slice(1)] }
     }
     return fill(type)
   }
@@ -6892,6 +6902,13 @@ class CheckContext {
     // is given only for a comptime function parameter, which is not checked
     // here.
     if (this.functionNamed(expr) !== null) return this.functionAsValue(expr)
+    // ...nor as a part taken from a literal: (inc, 0).0
+    const projected = ungrouped(expr)
+    if ((projected.kind === 'MemberExpr' || projected.kind === 'IndexExpr') && isLiteralAggregate(projected.object)) {
+      const reported = this.errorsReported
+      this.inferExpr(expr)
+      if (this.errorsReported === reported && this.refuseFunctionsHeld(expr)) return RECOVERY
+    }
 
     // A name for a pointer, a slice or an array is the type it names: what
     // the value has to be is read off that. (It is still recorded, and said,
@@ -8226,7 +8243,10 @@ class CheckContext {
       // A literal filled to the parameter is exact there in every step: only
       // what is typed in it is seen through (#134).
       const filled = literalsAs(param, arg)
-      return !hasOwnType(filled) || same(param, filled) || same(param, as(filled, param))
+      // `as` sees the typed parts before the literals are filled, so it
+      // takes no range a literal is filled to: (a, 3) with a: u32#8 is
+      // exact for a (u32, u32#4).
+      return !hasOwnType(filled) || same(param, filled) || same(param, as(filled, param)) || same(param, literalsAs(param, as(arg, param)))
     }
     const exact = (as: As, lay = laid) =>
       candidates.filter(
@@ -9267,9 +9287,26 @@ class CheckContext {
   // `(run: inc, n: 1)`, `[inc]`.
   private inferValue(expr: AST.Expr): ResolvedType {
     if (this.functionNamed(expr) !== null) return this.functionAsValue(expr)
-    const held: AST.Expr[] = []
-    const walk = (e: AST.Expr): void => {
+    const reported = this.errorsReported
+    const type = this.inferExpr(expr)
+    if (this.errorsReported !== reported) return type
+    return this.refuseFunctionsHeld(expr) ? RECOVERY : type
+  }
+
+  // The functions a value holds as parts of a literal, as the value of a
+  // branch, or in a literal a part is taken from (`(inc, 0).0`), once the
+  // value is inferred: a name is the symbol inference read it as, so a
+  // branch's own binding (`if let inc = s[0] { inc }`) is no function.
+  // Each is an error; whether there was one.
+  private refuseFunctionsHeld(expr: AST.Expr): boolean {
+    const held: AST.IdentExpr[] = []
+    const walk = (e: AST.Expr, top: boolean): void => {
       const u = ungrouped(e)
+      if (!top && u.kind === 'IdentExpr') {
+        const sym = this.readAs.get(u)
+        if (sym?.kind === 'func' && !sym.alias && !sym.nested) held.push(u)
+        return
+      }
       const parts = u.kind === 'TupleExpr' ? u.elements.map(argValue)
         : u.kind === 'ArrayExpr' ? u.elements
         : u.kind === 'RepeatExpr' ? [u.value]
@@ -9277,22 +9314,15 @@ class CheckContext {
         // The value of a branch is the value too
         : u.kind === 'IfExpr' ? [u.thenBranch, ...u.elifs.map((b) => b.thenBranch), ...(u.else_ ? [u.else_] : [])].map(bodyValue)
         : u.kind === 'MatchExpr' ? u.arms.map((arm) => bodyValue(arm.body))
+        : (u.kind === 'MemberExpr' || u.kind === 'IndexExpr') && isLiteralAggregate(u.object) ? [u.object]
         : []
-      for (const part of parts) {
-        if (!part) continue
-        if (this.functionNamed(part) !== null) held.push(part)
-        else walk(part)
-      }
+      for (const part of parts) if (part) walk(part, false)
     }
-    walk(expr)
-    if (held.length === 0) return this.inferExpr(expr)
-    const reported = this.errorsReported
-    this.inferExpr(expr)
-    if (this.errorsReported !== reported) return RECOVERY
+    walk(expr, true)
     for (const part of held) {
-      this.error(part.span.start, `'${this.functionNamed(part)}' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter`)
+      this.error(part.span.start, `'${declaredName(part.name)}' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter`)
     }
-    return RECOVERY
+    return held.length > 0
   }
 
   private functionAsValue(expr: AST.Expr): ResolvedType {
@@ -16730,6 +16760,12 @@ function standIn(constants: ResolvedType[]): ResolvedType {
 // Each value of \`l op r\` where one of them is an if or a match of constants,
 // computed exactly; null where one can't be (a quotient by 0), or there
 // would be too many.
+// A tuple or array literal, in parentheses or not
+function isLiteralAggregate(expr: AST.Expr): boolean {
+  const u = ungrouped(expr)
+  return u.kind === 'TupleExpr' || u.kind === 'ArrayExpr' || u.kind === 'RepeatExpr'
+}
+
 function eachValue(op: string, l: ComptimeIntRT, r: ComptimeIntRT): bigint[] | null {
   const ls = l.values ?? [l.value]
   const rs = r.values ?? [r.value]

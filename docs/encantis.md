@@ -1971,14 +1971,16 @@ array [1000000000]u64 is too large: 8000000000 bytes, more than the 4294967295 a
 
 ```ents
 data thrice: *[_]u8 = [1; 2 + 1]               // a *[3]u8: the count is worked out
+data joined: *[_]u8 = ["ab", "cd"]             // a *[4]u8: the strings' bytes
 
 func lengths() -> u32 {
   let y: [_]u8 = [1; 2 + 1]
-  return thrice.len + y.len
+  return thrice.len + y.len + joined.len
 }
 
 test "[_] from a computed repeat count" {
-  assert lengths() == 6
+  assert lengths() == 10
+  assert joined[2] == 'c'
 }
 ```
 
@@ -5933,9 +5935,16 @@ func far(p: (u64, u64)) -> u32 => 0
 export func k(x: u32) -> u32 => far((x, 1))       // far(p: (u32, u32))
 export func m(x: u64) -> u32 => far((1, x))       // far(p: (u64, u64))
 
+func pick(v: (u32, u32#4)) -> u32 => 1
+func pick(v: (u64, u32)) -> u32 => 2
+
+// a is a u32 in a range, and 3 fits the u32#4 it is given for
+export func n(a: u32#8) -> u32 => pick((a, 3))   // pick(v: (u32, u32#4))
+
 test "a tuple's typed parts say which" {
   assert k(2) == 3
   assert m(2) == 0
+  assert n(5) == 1
 }
 ```
 
@@ -7039,6 +7048,14 @@ func again(c: bool) -> i32 {
   let j = if c { inc } else { dec }
   return 0
 }
+func bound(s: []i32) -> i32 {
+  let n = if let inc = s[0] { inc } else { 0 }  // the branch's own inc: no error
+  return n
+}
+func part() -> i32 {
+  let k = (inc, 0).0
+  return 0
+}
 type Handler = (run: (i32) -> i32, n: u32)
 func size() -> u32 => sizeof(Handler)
 ```
@@ -7054,6 +7071,7 @@ cannot cast func(x: i32) -> i32 to u32: 'inc' is a function, which has no run-ti
 cannot cast func(x: i32) -> i32 to F: 'inc' is a function, which has no run-time value yet
 'inc' is a function, which has no run-time value yet
 'dec' is a function, which has no run-time value yet
+'inc' is a function, which has no run-time value yet
 cannot take sizeof of Handler: it holds a func(i32) -> i32, and a function has no run-time value yet
 ```
 
