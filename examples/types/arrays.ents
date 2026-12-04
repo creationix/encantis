@@ -29,7 +29,7 @@ data as_slice: []u8 = "hello, world"
 data as_cstr: *[!]u8 = "hello, world"
 
 // [!]u8 without the * is the same type, laid out the same way
-data as_cstr_slice: [!]u8 = "hello, world"
+data as_cstr_slice: *[!]u8 = "hello, world"
 
 // Many-pointer: raw pointer, no length info
 data as_many_ptr: [*]u8 = "hello, world"

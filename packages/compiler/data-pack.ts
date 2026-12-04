@@ -193,6 +193,11 @@ export class DataSectionBuilder {
    *  each constructor (see TypeCheckResult.variants and payloads). */
   variants?: ReadonlyMap<AST.Expr, number>
   payloads?: ReadonlyMap<AST.CallExpr, AST.TupleExpr>
+  /** `sizeof data`, where data reads it (#218): known only once all of it is
+   *  laid out, so the data is laid out twice, the second time with it. A
+   *  value of it is a u32 whatever it is, so the layout is the same. */
+  dataEnd?: number
+  readsDataEnd = false
   private internedMap = new Map<string, DataEntry>()
   /** Mutable entries that skip deduplication */
   private mutEntries: DataEntry[] = []
@@ -784,8 +789,9 @@ function buildMergedBytes(expr: AST.Expr, targetType: ArrayRT, builder: DataSect
     return combined
   }
 
-  // A single tuple (data origin = (0.0, 0.0)): its fields, as for an element
-  if (expr.kind === 'TupleExpr' && unwrap(elementType).kind === 'tuple') {
+  // A single tuple (data origin = (0.0, 0.0)) or constructor (data origin =
+  // Point(0, 0)): its fields, as for an element
+  if ((expr.kind === 'TupleExpr' || expr.kind === 'CallExpr') && unwrap(elementType).kind === 'tuple') {
     return buildElementBytes(expr, elementType, [], builder)
   }
 
@@ -929,8 +935,9 @@ function buildElementBytes(
   const inner = ungroup(expr)
   if (inner !== expr) return buildElementBytes(inner, elementType, framings, builder)
 
-  // A value the checker worked out: 1 + 1, sizeof(u64), ~0, a def, data.
-  const constant = builder.constants?.get(expr)
+  // A value the checker worked out: 1 + 1, sizeof(u64), ~0, a def, data;
+  // and sizeof data, once the data is laid out.
+  const constant = expr.kind === 'SizeofDataExpr' ? constantOf(expr, builder) : builder.constants?.get(expr)
   const bytes = constant && constantBytes(constant, elementType, builder)
   if (bytes) return applyFramings(bytesOf(bytes), framings, getElementSize(elementType))
 
@@ -1102,6 +1109,10 @@ function isNone(expr: AST.Expr, type: ResolvedType, builder: DataSectionBuilder)
 function constantOf(expr: AST.Expr, builder: DataSectionBuilder): ComptimeValue | undefined {
   let e = ungroup(expr)
   while (e.kind === 'AnnotationExpr') e = ungroup(e.expr)
+  if (e.kind === 'SizeofDataExpr') {
+    builder.readsDataEnd = true
+    return { kind: 'int', value: BigInt(builder.dataEnd ?? 0) }
+  }
   return builder.constants?.get(e)
 }
 
@@ -1507,7 +1518,18 @@ export function buildProgramDataSection(
   sources: LiteralSource[],
   options: DataSectionOptions = {},
 ): { dataBuilder: DataSectionBuilder; literalRefs: Map<number, DataRef>[] } {
+  const first = layOutProgramData(sources, options)
+  if (!first.dataBuilder.readsDataEnd) return first
+  return layOutProgramData(sources, options, first.dataBuilder.result().totalSize)
+}
+
+function layOutProgramData(
+  sources: LiteralSource[],
+  options: DataSectionOptions,
+  dataEnd?: number,
+): { dataBuilder: DataSectionBuilder; literalRefs: Map<number, DataRef>[] } {
   const dataBuilder = new DataSectionBuilder()
+  dataBuilder.dataEnd = dataEnd
   dataBuilder.built = options.calls
   dataBuilder.constants = options.constants
   dataBuilder.fieldOrder = options.fieldOrder

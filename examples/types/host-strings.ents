@@ -24,16 +24,16 @@ export func return_cstr() -> *[!]u8 => "c style string"
 export func return_lstr() -> *[?]u8 => "length-prefixed string"
 
 // The address and length of two slices, each an address and a length
-export func return_slice_of_slices() -> [][]u8 => ["Hello", "World"]
+export func return_slice_of_slices() -> [][]u8 => &["Hello", "World"]
 
 // The address of two row pointers, each the address of a zero-terminated text
-export func return_nested_cstr() -> *[2][!]u8 => ["Hello", "World"]
+export func return_nested_cstr() -> *[2][!]u8 => &["Hello", "World"]
 
 // Five slices: three of constant text, name's and color's
-export func template_literal(name: []u8, color: []u8) -> [][]u8 => `Welcome ${name} who likes ${color}.`
+export func template_literal(name: []u8, color: []u8) -> [][]u8 => &`Welcome ${name} who likes ${color}.`
 
 // Five zero-terminated texts
-export func template_null_literal(name: *[!]u8, color: *[!]u8) -> []*[!]u8 => `Welcome ${name} who likes ${color}.`
+export func template_null_literal(name: *[!]u8, color: *[!]u8) -> []*[!]u8 => &`Welcome ${name} who likes ${color}.`
 
 test "each kind of string has its length" {
   assert return_slice().len == 4

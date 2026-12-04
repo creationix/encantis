@@ -47,7 +47,7 @@ func errno_name(code: i32) -> []u8 => errnos[code] ?? "UNKNOWN"
 // for 0, which is no error.
 func try(msg: []u8, code: i32) {
   return when code == 0
-  fd_write(stderr, `Error ${msg}: ${errno_name(code)}\n`, &0)
+  fd_write(stderr, &`Error ${msg}: ${errno_name(code)}\n`, &0)
   proc_exit(code)
 }
 

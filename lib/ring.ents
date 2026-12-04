@@ -2,7 +2,7 @@
 // place of its oldest element for each new one.
 //
 //   data cells = mut [0:u32; 8]
-//   data log: Ring(8, u32) = mut (0, 0, cells)
+//   data log: *mut Ring(8, u32) = mut (0, 0, cells)
 //   log.push(x)
 //   log.oldest(0), log.newest()
 //
@@ -84,7 +84,7 @@ test "a capacity that is no power of two, and a Ring laid out as data" {
   assert r.oldest(1) == 25
   assert r.oldest(2) == 36
   data slots = mut [0:i32; 2]
-  data log: Ring(2, i32) = mut (0, 0, slots)
+  data log: *mut Ring(2, i32) = mut (0, 0, slots)
   log.push(1)
   log.push(2)
   assert log.newest() == 2

@@ -26,7 +26,7 @@ import "wasi_snapshot_preview1" "fd_write"
 export memory
 
 export "_start" func main() {
-  fd_write(1, ["Hello, ", "world!\n"], &mut 0)
+  fd_write(1, &["Hello, ", "world!\n"], &mut 0)
 }
 ```
 

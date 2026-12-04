@@ -543,27 +543,27 @@ data three = [4:i32, 5, 6]
 data pair = [1:i32, 2]
 
 func empty(c: bool, xs: []i32) -> u32 {
-  let ys = if c { xs } else { [] }
+  let ys = if c { xs } else { &[] }
   return ys.len
 }
 func listed(c: bool, xs: []i32) -> i32 {
-  let ys = if c { [7, 8] } else { xs }
+  let ys = if c { &[7, 8] } else { xs }
   return (ys[1] ?? 0) + ys.len as i32 * 100
 }
 func arms(k: u32, xs: []i32) -> u32 {
   let ys = match k {
     0 => xs
-    1 => [9]
-    _ => [0; 4]
+    1 => &[9]
+    _ => &[0; 4]
   }
   return ys.len
 }
 func ptr(c: bool) -> i32 {
-  let p = if c { pair } else { [7, 8] }
+  let p = if c { pair } else { &[7, 8] }
   return p[1]
 }
 func found(i: u32, xss: [][]i32) -> u32 {
-  let ys = if let x = xss[i] { x } else { [3, 3] }
+  let ys = if let x = xss[i] { x } else { &[3, 3] }
   return ys.len
 }
 
@@ -574,7 +574,7 @@ test "a literal branch is of the typed branch's type" {
   assert listed(false, three) == 305
   assert arms(0, three) + arms(1, three) + arms(2, three) == 8
   assert ptr(true) * 10 + ptr(false) == 28
-  assert found(0, [three]) + found(1, [three]) == 5
+  assert found(0, &[three]) + found(1, &[three]) == 5
 }
 ```
 
@@ -583,27 +583,27 @@ data three = [4:i32, 5, 6]
 data pair = [1:i32, 2]
 
 func empty(c: bool, xs: []i32) -> u32 {
-  let ys: []i32 = if c { xs } else { [] }
+  let ys: []i32 = if c { xs } else { &[] }
   return ys.len
 }
 func listed(c: bool, xs: []i32) -> i32 {
-  let ys: []i32 = if c { [7, 8] } else { xs }
+  let ys: []i32 = if c { &[7, 8] } else { xs }
   return (ys[1] ?? 0) + ys.len as i32 * 100
 }
 func arms(k: u32, xs: []i32) -> u32 {
   let ys: []i32 = match k {
     0 => xs
-    1 => [9]
-    _ => [0; 4]
+    1 => &[9]
+    _ => &[0; 4]
   }
   return ys.len
 }
 func ptr(c: bool) -> i32 {
-  let p: *[2]i32 = if c { pair } else { [7, 8] }
+  let p: *[2]i32 = if c { pair } else { &[7, 8] }
   return p[1]
 }
 func found(i: u32, xss: [][]i32) -> u32 {
-  let ys: []i32 = if let x = xss[i] { x } else { [3, 3] }
+  let ys: []i32 = if let x = xss[i] { x } else { &[3, 3] }
   return ys.len
 }
 ```
@@ -1047,7 +1047,7 @@ type Mixed = (a: u64, b: u8, name: []u8)
 data table: *[2]Mixed = [(1, 2, "x"), Mixed(name: "yz", a: 3, b: 4)]
 
 func f(n: u8) -> u64 {
-  let local: *[2]Mixed = [(1, n, "x"), (5, 6, "y")]
+  let local: *[2]Mixed = &[(1, n, "x"), (5, 6, "y")]
   return local[0].a + table[1].a
 }
 ```
@@ -1182,7 +1182,7 @@ data zeros: *mut [4]u8 = mut [0; 4]
 data rows: [][]u32 = [[1, 2], [3, 4]]
 
 func f(n: i32) -> i64 {
-  let wide: *[3]i64 = [n; 3]
+  let wide: *[3]i64 = &[n; 3]
   return wide[2]
 }
 ```
@@ -1192,7 +1192,7 @@ data flags: []u32 = [true; 3]
 data rows: [][]u8 = [[300, 1], [2, 3]]
 
 func f(n: i32) -> u8 {
-  let bytes: *[3]u8 = [n; 3]
+  let bytes: *[3]u8 = &[n; 3]
   return bytes[0]
 }
 ```
@@ -1215,9 +1215,9 @@ data refs: *[2]Ref = [(ones, 3), Ref(ones, k)]
 data names: [][]i32 = [ones, [k, 1]]
 
 func f(x: i32) -> i32 {
-  let a: *[2]i32 = [x, 2]
-  let p: *[2x2]i32 = [[x, 1], [2, 3]]
-  let s: [][]i32 = [ones, [x, 1]]
+  let a: *[2]i32 = &[x, 2]
+  let p: *[2x2]i32 = &[[x, 1], [2, 3]]
+  let s: [][]i32 = &[ones, [x, 1]]
   return a[0] + p[0][0]
 }
 ```
@@ -1299,11 +1299,11 @@ data b: Triple = [1, 2, 3, 4]
 data c: *Three = "ab"
 
 func first(p: *Three) -> i32 => p[0]
-func short() -> i32 => first([1, 2])
+func short() -> i32 => first(&[1, 2])
 
 func rows(x: i32) -> i32 {
-  let s: []Row = [[x, 2], [3]]
-  let t: *[2]Pair = [[x, 2], [3, 4]]
+  let s: []Row = &[[x, 2], [3]]
+  let t: *[2]Pair = &[[x, 2], [3, 4]]
   return 0
 }
 ```
@@ -1329,7 +1329,7 @@ data d: *[2]*[2]u8 = ["abc", "de"]
 data e: *[1]*Pt = [(1, 2)]
 
 func f(x: i32) -> i32 {
-  let p: *[2]*[2]i32 = [[x, 2], ones]
+  let p: *[2]*[2]i32 = &[[x, 2], ones]
   return p[0][0]
 }
 ```
@@ -1429,8 +1429,8 @@ So is an element of a literal of slices: a value in parentheses is that value, a
 data room = mut [0:u8; 64]
 
 func f() -> u32 {
-  let xs: [][]u8 = [(room as [*]u8)]
-  let ys: [][]mut u8 = [((room as [*]mut u8)), room]
+  let xs: [][]u8 = &[(room as [*]u8)]
+  let ys: [][]mut u8 = &[((room as [*]mut u8)), room]
   return xs.len + ys.len
 }
 ```
@@ -1454,7 +1454,7 @@ func total(xs: [][]u8) -> u32 {
 
 test "values in parentheses among slices" {
   let s: []u8 = more
-  let xs: [][]u8 = [(text), ("ab"), (s), ((text as [*]u8, 2))]
+  let xs: [][]u8 = &[(text), ("ab"), (s), ((text as [*]u8, 2))]
   assert total(xs) == 3 + 2 + 5 + 2
 }
 ```
@@ -1839,7 +1839,7 @@ A table literal is laid out when the program is compiled, its rows apart from it
 
 ```ents
 func f(a: i32) -> i32 {
-  let t: *[2][3]i32 = [[a, 2, 3], [4, 5, 6]]
+  let t: *[2][3]i32 = &[[a, 2, 3], [4, 5, 6]]
   return t[0][0]
 }
 ```
@@ -2169,7 +2169,7 @@ func total(s: []u16) -> u32 => s.len
 func bytes(s: []u8) -> u32 => s.len
 
 func a(s: []mut u8) -> u32 => bytes(s)
-func b(n: u8) -> u32 => total([n, 2, 3])
+func b(n: u8) -> u32 => total(&[n, 2, 3])
 ```
 
 ```ents
@@ -2385,7 +2385,7 @@ test "a range is filled with a struct, a slice, a row pointer, a wide integer" {
   points((x: 3, y: -4))
   assert (cells as [*]Pt)[2].y == -4
   assert (cells as [*]i32)[6] == 0
-  lists([1, 2, 3, 4])
+  lists(&[1, 2, 3, 4])
   assert (cells as [*][]i32)[2].len == 4
   assert ((cells as [*][]i32)[2].ptr)[3] == 4
   names()
@@ -2714,7 +2714,7 @@ data four = [1:u8, 2, 3, 4]
 
 func widened(a: u8, b: u32) -> u32 => show(a) + show(b) + show(7)
 func strings() -> u32 => show("text") + show(four)
-func literals() -> u32 => fill([1, 300]) + fill("ab")       // 300 is no u8; a string is no []u32
+func literals() -> u32 => fill(&[1, 300]) + fill("ab")       // 300 is no u8; a string is no []u32
 ```
 
 No function that takes the arguments is one error, and so is more than one that could.
@@ -3087,7 +3087,8 @@ A `data` whose value is no literal is declared all the same, so its uses are che
 
 ```ents
 type Point = (x: i32, y: i32)
-data a = Point(1, 2)
+func origin() -> Point => (0, 0)
+data a: *Point = origin()
 func ax() -> i32 => a.x
 ```
 

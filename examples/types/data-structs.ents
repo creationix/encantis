@@ -87,7 +87,7 @@ test "tuples in tuples" {
 }
 
 func corner(a: i32) -> i32 {
-  let local: *[2]Point = [(x: 1, y: 2), (x: a, y: 4)]
+  let local: *[2]Point = &[(x: 1, y: 2), (x: a, y: 4)]
   return local[1].x + local[1].y * 10 + local[0].y * 100
 }
 
@@ -98,7 +98,7 @@ test "a tuple with a runtime field is filled in when the literal is reached" {
 type Mixed = (a: u64, b: u8, c: f32)
 
 func widths(x: u8) -> f32 {
-  let ms: *[2]Mixed = [(5, x, 1.5), Mixed(7, 2, 2.5)]
+  let ms: *[2]Mixed = &[(5, x, 1.5), Mixed(7, 2, 2.5)]
   return ms[0].a as f32 + ms[0].b + ms[0].c + ms[1].c + ms[1].a as f32   // a u8 widens to f32
 }
 

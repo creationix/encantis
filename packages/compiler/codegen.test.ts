@@ -1952,9 +1952,9 @@ describe('structs in memory', () => {
       type T = (p: *[1]u128, s: []i32)
       func wide() -> u128 => 5
       export func f() -> u32 {
-        let t: T = T([wide()], pair())
+        let t: T = T(&[wide()], pair())
         let ts = ((space as u32) + 64) as [*]mut T
-        ts[1] = T([wide()], pair())
+        ts[1] = T(&[wide()], pair())
         return t.s.len + (t.p[0] as u32) * 10 + ts[1].s.len * 100 + (ts[1].p[0] as u32) * 1000
       }
     `)
@@ -2445,7 +2445,7 @@ describe('tables', () => {
       export func rows() -> u32 => (if let r = rs[1] { r.len } else { 9 }) * 10 + (if let r = rs[0] { r.len } else { 9 })
       export func words(i: u32) -> u32 => ws.len * 10 + (if let x = ws[i] { x.len } else { 9 })
       export func local() -> u32 {
-        let z: *[!]Pr = [(a: 5, b: 6), (a: 7, b: 8)]
+        let z: *[!]Pr = &[(a: 5, b: 6), (a: 7, b: 8)]
         return z.len
       }
     `)
@@ -2644,8 +2644,8 @@ describe('literals where a pointer is wanted', () => {
     const { t, f } = await run(`
       func total(m: *[2][3]i32) -> i32 => m[0][0] + m[1][2]
       func total(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
-      export func t() -> i32 => total([[1, 2, 3], [4, 5, 6]])
-      export func f() -> i32 => total([1, 2, 3])
+      export func t() -> i32 => total(&[[1, 2, 3], [4, 5, 6]])
+      export func f() -> i32 => total(&[1, 2, 3])
     `)
     expect([t(), f()]).toEqual([7, 6])
   })
@@ -2664,12 +2664,12 @@ describe('structs in data arrays', () => {
       type Wide = f64
       export func pair() -> i32 => pairs[1].second * 10 + pairs[0].first
       export func short() -> i32 {
-        let s: []Short = [5, 6, 7]
+        let s: []Short = &[5, 6, 7]
         return s[2] ?? 0
       }
       export func real() -> f64 => reals[1]
       export func repeat() -> i32 {
-        let r: *[3]Short = [-2:Short; 3]
+        let r: *[3]Short = &[-2:Short; 3]
         return r[2]
       }
     `)
@@ -2735,7 +2735,7 @@ describe('structs in data arrays', () => {
       data points: *[2]Point = [(y: 8, x: 7), (8, 7)]
       export func f(a: i32) -> i32 {
         let p: Point = (y: 8, x: 7)
-        let local: *[1]Point = [(y: a, x: 7)]
+        let local: *[1]Point = &[(y: a, x: 7)]
         return p.x + points[0].x * 10 + local[0].x * 100 + points[1].x * 1000
       }
     `)
@@ -2749,7 +2749,7 @@ describe('structs in data arrays', () => {
       data points: *[2]Point = [(Point(1, 2)), ((3, 4))]
       data rows: *[1]Row = [(Row(([4, 5, 6]), ("ab"), ((7, 8)), (9)))]
       data xs: []i32 = ([4, 5, 6])
-      data k: i32 = (5)
+      data k: *i32 = (5)
       data names: [][]u8 = [("ab"), ("cde")]
       export func elems() -> i32 => points[0].x * 1000 + points[0].y * 100 + points[1].x * 10 + points[1].y
       export func fields() -> u32 {
@@ -2800,7 +2800,7 @@ describe('structs in data arrays', () => {
     const code = `
       type Point = (x: i32, y: i32)
       export func corner(a: i32) -> i32 {
-        let local: *[3]Point = [(x: 1, y: 2), (x: a, y: 4), Point(5, 6)]
+        let local: *[3]Point = &[(x: 1, y: 2), (x: a, y: 4), Point(5, 6)]
         return local[1].x + local[1].y * 10 + local[0].y * 100 + local[2].x * 1000
       }
     `
@@ -2816,7 +2816,7 @@ describe('structs in data arrays', () => {
       type Row = (s: []i32, tag: u8)
       type Outer = (row: Row, name: ?[]u8)
       data rows: *[2]Row = [((64, 3), 7), Row((0, 4), 8)]
-      data outer: Outer = (((128, 5), 6), ("abc", 2))
+      data outer: *Outer = (((128, 5), 6), ("abc", 2))
       data lists: [][]i32 = [(64, 3), [1, 2], ((128, 4))]
       export func field() -> u32 {
         let name = outer.name ?? "?"
@@ -2824,12 +2824,12 @@ describe('structs in data arrays', () => {
         return both + outer.row.s.len * 10 + name.len
       }
       export func local() -> u32 {
-        let two: []Row = [((64, 3), 7), Row((0, 4), 8)]
+        let two: []Row = &[((64, 3), 7), Row((0, 4), 8)]
         return two.ptr[0].s.len * 1000 + (two.ptr[0].tag as u32) * 100 + two.ptr[1].s.len * 10 + (two.ptr[1].tag as u32)
       }
       export func slices() -> u32 => (lists.ptr[0].ptr as u32) * 1000 + lists.ptr[0].len * 100 + lists.ptr[1].len * 10 + lists.ptr[2].len
       export func mixed(p: [*]i32, n: u32) -> u32 {
-        let three: [][]i32 = [(p, n), (64, 2), [7, 8, 9]]
+        let three: [][]i32 = &[(p, n), (64, 2), [7, 8, 9]]
         return three.ptr[0].len * 100 + three.ptr[1].len * 10 + three.ptr[2].len
       }
     `)
@@ -2849,7 +2849,7 @@ describe('structs in data arrays', () => {
       func sum(s: []i32) -> i32 => s.ptr[0] * 100 + s.ptr[1] * 10 + s.ptr[2]
       func read(r: Row) -> i32 => r.v[0] * 1000 + r.v[1] * 100 + r.v[2] * 10 + r.tag
       export func field(n: i32) -> i32 {
-        let rows: *[1]Row = [Row([n + 1; 3], 7)]
+        let rows: *[1]Row = &[Row([n + 1; 3], 7)]
         return read(rows[0])
       }
       export func mutable(n: i32) -> i32 {
@@ -2857,24 +2857,24 @@ describe('structs in data arrays', () => {
         return read(rows[0])
       }
       export func slice(n: i32) -> i32 {
-        let rows: []Named = [(([n; 3]), 7)]
+        let rows: []Named = &[(([n; 3]), 7)]
         return sum(rows.ptr[0].s) * 10 + rows.ptr[0].tag
       }
       export func whole(n: i32) -> i32 {
-        let xs: *[3]i32 = [n + 1; 3]
+        let xs: *[3]i32 = &[n + 1; 3]
         let last = xs[2]
-        let rows: *[2]Row = [Row([n; 3], n); 2]
+        let rows: *[2]Row = &[Row([n; 3], n); 2]
         let both = rows[1].v[2] * 100 + rows[1].tag * 10 + rows[0].tag
-        return sum([n; 3]) * 10000 + last * 1000 + both
+        return sum(&[n; 3]) * 10000 + last * 1000 + both
       }
       export func each() -> i32 {
         // The value is computed for every slot, as in a repeat that is a value.
-        let rows: *[1]Row = [Row([next(); 3], 0)]
+        let rows: *[1]Row = &[Row([next(); 3], 0)]
         let value: [3]i32 = [next(); 3]
         return read(rows[0]) + value[0] * 100 + value[1] * 10 + value[2]
       }
       export func fixed() -> i32 {
-        let rows: *[1]Row = [Row([4; 3], 7)]
+        let rows: *[1]Row = &[Row([4; 3], 7)]
         return read(rows[0])
       }
     `
@@ -2883,8 +2883,8 @@ describe('structs in data arrays', () => {
     // A repeat of constants stays in the data section, with no stores.
     expect(modWat(`
       type Row = (v: [3]i32, tag: i32)
-      func fixed() -> *[1]Row => [Row([4; 3], 7)]
-      func zeros() -> []u8 => [0; 16]
+      func fixed() -> *[1]Row => &[Row([4; 3], 7)]
+      func zeros() -> []u8 => &[0; 16]
     `)).not.toContain('store')
   })
 
@@ -2894,7 +2894,7 @@ describe('structs in data arrays', () => {
       type Row = (v: []i64, tag: u8)
       func last(s: []i64) -> i64 => s[2] ?? 9
       export func wide(n: i32) -> i64 {
-        let d: *[3]i64 = [n; 3]
+        let d: *[3]i64 = &[n; 3]
         return d[0] + d[2]
       }
       export func real(n: i32) -> f64 {
@@ -2902,10 +2902,10 @@ describe('structs in data arrays', () => {
         return d[1]
       }
       export func field(n: i32) -> i64 {
-        let rows: *[1]Row = [([n; 3], 7)]
+        let rows: *[1]Row = &[([n; 3], 7)]
         return last(rows[0].v) + rows[0].tag
       }
-      export func arg(n: u8) -> i64 => last([n; 3])
+      export func arg(n: u8) -> i64 => last(&[n; 3])
     `)
     expect([wide(-5), real(-5), field(-5), arg(200)]).toEqual([-10n, -5, 2n, 200n])
   })
@@ -2914,7 +2914,7 @@ describe('structs in data arrays', () => {
     const { f } = await run(`
       type Mixed = (a: u64, b: u8, c: f32)
       export func f(x: u8) -> f32 {
-        let l: *[2]Mixed = [(5, x, 1.5), (7, 2, 2.5)]
+        let l: *[2]Mixed = &[(5, x, 1.5), (7, 2, 2.5)]
         return (l[0].a as f32) + (l[0].b as f32) + l[0].c + l[1].c
       }
     `)
@@ -2927,10 +2927,10 @@ describe('a slice from an array literal', () => {
     const code = `
       type Pair = (a: i32, b: i32)
       export func f(n: i32) -> u32 {
-        let s: []i32 = [1, 2, 3]
-        let r: []i32 = [1, n]
-        let p: []Pair = [(1, 2), (n, 4)]
-        let z: []u16 = [0:u16; 7]
+        let s: []i32 = &[1, 2, 3]
+        let r: []i32 = &[1, n]
+        let p: []Pair = &[(1, 2), (n, 4)]
+        let z: []u16 = &[0:u16; 7]
         let b: []u8 = "abcd"
         return s.len + r.len * 10 + p.len * 100 + z.len * 1000 + b.len * 10000
       }
@@ -2946,7 +2946,7 @@ describe('a slice from an array literal', () => {
       func take(s: []u8) -> u32 => s.len
       export func f() -> u32 {
         let signed: []i8 = "abc"
-        let joined: []u8 = ["ab", "c"]
+        let joined: []u8 = &["ab", "c"]
         return take("abcd") + signed.len * 10 + joined.len * 100 + names.ptr[1].len * 1000 + names.len * 10000
       }
     `
@@ -2967,7 +2967,7 @@ describe('a slice from an array literal', () => {
           for x in l { t += x }
           t += (l.len as i32) * 100
         }
-        return t + (lists.len as i32) * 1000 + (table.len as i32) * 10000 + (take([4, 5, 6, 7]) as i32) * 100000
+        return t + (lists.len as i32) * 1000 + (table.len as i32) * 10000 + (take(&[4, 5, 6, 7]) as i32) * 100000
       }
     `)
     expect(f()).toBe(6 + 300 + 2000 + 30000 + 400000)
@@ -2981,7 +2981,7 @@ describe('a slice from a pointer and a length', () => {
       global word: []u8 = ("abc")
       func take(s: []u8) -> u32 => s.len
       export func f() -> u32 {
-        let nums: []i32 = ([1, 2, 3])
+        let nums: []i32 = (&[1, 2, 3])
         let named = Named(("ab"), 1)
         return take(("abcd")) + word.len * 10 + nums.len * 100 + (nums.ptr[2] as u32) * 1000 + named.name.len * 10000
       }
@@ -3867,7 +3867,7 @@ describe('a tuple literal with names gives each field by name', () => {
       type Small = (b: u8, w: u32)
       global g: Pt = (y: 1, x: 2)
       data d: *[2]Pt = [(y: 3, x: 4), Pt(y: 5, x: 6)]
-      data s: Small = (w: 300, b: 7)
+      data s: *Small = (w: 300, b: 7)
       data words = [1:u8, 2, 3, 4]
       func get_x(p: Pt) -> i32 => p.x
       func ret() -> Pt {
@@ -4164,7 +4164,7 @@ describe('the address of an element, where a pointer is expected', () => {
         let p: *[2]Pt = &[(y: 5, x: 6), Pt(7, 8)]
         return pts(p)
       }
-      export func own() -> i32 => put(&[1, 2]) * 100 + row([1, 2])
+      export func own() -> i32 => put(&[1, 2]) * 100 + row(&[1, 2])
     `)
     expect(x.ints(5)).toBe(123354)
     expect(x.structs()).toBe(6578)
@@ -4739,8 +4739,8 @@ describe('an escape in a string', () => {
     const { first, len } = await run(`
       func first_of(t: [][]u8) -> u8 => if let s = t[0] { s[0] ?? 0 } else { 0 }
       func len_of(t: [][]u8) -> u32 => if let s = t[0] { s.len } else { 0 }
-      export func first() -> u8 => first_of(\`\\xFF\`)
-      export func len() -> u32 => len_of(\`\\xFF\\u{e9}\`)
+      export func first() -> u8 => first_of(&\`\\xFF\`)
+      export func len() -> u32 => len_of(&\`\\xFF\\u{e9}\`)
     `)
     expect([first(), len()]).toEqual([0xff, 3])
   })
@@ -4849,7 +4849,7 @@ describe('a mut literal given for a mutable pointer or slice', () => {
         }
         if let e = &q[0][0] { e.* = v }
         if let b = r[0] { if let e = &b[0] { e.* = v } }
-        let s: [][]mut u8 = [mut [1, 2], mut [1, 2]]
+        let s: [][]mut u8 = &[mut [1, 2], mut [1, 2]]
         if let d = s[0] { if let e = &d[0] { e.* = v } }
         let rows = (if let e = r[1] { e[0] ?? 0 } else { 0 }) * 10 + (if let f = s[1] { f[0] ?? 0 } else { 0 })
         return (c[0] as u32) * 100000 + (cc[0] as u32) * 10000 + ((q[1][0] ?? 0) as u32) * 100 + (rows as u32)
@@ -4870,7 +4870,7 @@ describe('values of literals laid out in memory', () => {
       data fs: *[2]f32 = [1 / 4, k * 0.5]
       func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
       func gen(comptime T: type) -> u32 {
-        let m: *[2][2]u32 = [[sizeof(T), 1], [2, sizeof(Pair(T, T))]]
+        let m: *[2][2]u32 = &[[sizeof(T), 1], [2, sizeof(Pair(T, T))]]
         return m[0][0] * 100 + m[1][1]
       }
       export func list() -> i32 => xs[0] * 100 + xs[1] * 10 + xs[2]
@@ -4900,7 +4900,7 @@ describe('values of literals laid out in memory', () => {
       export func d() -> u32 => (ones as u32) * 1000 + (twos as u32)
       export func e() -> i32 => if let s = names[1] { (s[0] ?? 0) * 10 + (s.len as i32) } else { 0 }
       export func local() -> i32 {
-        let r: *[1]Ref = [(twos, 9)]
+        let r: *[1]Ref = &[(twos, 9)]
         return r[0].p[0] * 10 + (r[0].k as i32)
       }
     `)
@@ -4918,7 +4918,7 @@ describe('values of literals laid out in memory', () => {
       export func f() -> u32 => a.len * 10 + (b[3] as u32)
       export func g(x: i32) -> i32 {
         let v: [4]i32 = [x; k]
-        let p: *[4]i32 = [x + 1; 2 * 2]
+        let p: *[4]i32 = &[x + 1; 2 * 2]
         return v[3] * 10 + p[3]
       }
     `)
@@ -4935,8 +4935,8 @@ describe('values of literals laid out in memory', () => {
       export func counts() -> u32 => d.len * 1000 + (d[2] ?? "").len * 100 + (e[1].len) * 10 + f.len
       export func local(n: u32) -> u32 {
         let x: []u8 = "abc"
-        let a: *[3][]u8 = [x; 3]
-        let s: [][]u8 = [x; 2]
+        let a: *[3][]u8 = &[x; 3]
+        let s: [][]u8 = &[x; 2]
         return a[2].len * 100 + s.len * 10 + (if let r = s[n] { r.len } else { 0 })
       }
     `)
@@ -4946,14 +4946,14 @@ describe('values of literals laid out in memory', () => {
   test('a literal with values only known at run time is a cell of its own', async () => {
     const { two, packed } = await run(`
       export func two(x: i32, y: i32) -> i32 {
-        let a: *[2]i32 = [x, 2]
-        let b: *[2]i32 = [y, 2]
-        let c: *[2]i32 = [1 + 1, 2]
+        let a: *[2]i32 = &[x, 2]
+        let b: *[2]i32 = &[y, 2]
+        let c: *[2]i32 = &[1 + 1, 2]
         return a[0] * 100 + b[0] * 10 + c[0]
       }
       export func packed(x: i32) -> i32 {
-        let p: *[2x2]i32 = [[x, 1], [2, x + 1]]
-        let q: *[2x3]i32 = [[x; 3], [7; 3]]
+        let p: *[2x2]i32 = &[[x, 1], [2, x + 1]]
+        let q: *[2x3]i32 = &[[x; 3], [7; 3]]
         return p[0][0] * 10000 + p[0][1] * 1000 + p[1][1] * 100 + q[0][2] * 10 + q[1][1]
       }
     `)
@@ -4977,8 +4977,8 @@ describe('values of literals laid out in memory', () => {
         return pm[1][0] * 10 + pa[0][0]
       }
       export func e(x: *[2]i32) -> i32 {
-        let p: *[3]*[2]u8 = ["AB", [7; 2], "CD"]
-        let q: *[2]*[2]i32 = [[5, 6], x]
+        let p: *[3]*[2]u8 = &["AB", [7; 2], "CD"]
+        let q: *[2]*[2]i32 = &[[5, 6], x]
         return (p[2][1] as i32) * 1000 + (p[1][0] as i32) * 100 + q[0][1] * 10 + q[1][0]
       }
       export func pa1() -> *[2]i32 => pa[1]
@@ -4997,19 +4997,19 @@ describe('values of literals laid out in memory', () => {
       data twos: *[3]i32 = [2, 2, 2]
       data many: [][]i32 = [twos, twos]
       func param(ones: *[3]i32) -> i32 {
-        let held: *[1]*[3]i32 = [ones]
-        let r: *[1]R = [(ones, 1)]
+        let held: *[1]*[3]i32 = &[ones]
+        let r: *[1]R = &[(ones, 1)]
         return held[0][0] * 10 + r[0].p[1]
       }
       func binding(o: ?*[3]i32) -> i32 {
         if let one = o {
-          let held: *[1]*[3]i32 = [one]
+          let held: *[1]*[3]i32 = &[one]
           return held[0][2]
         }
         return 0
       }
       func slices(ones: []i32) -> u32 {
-        let held: [][]i32 = [ones, ones]
+        let held: [][]i32 = &[ones, ones]
         return if let r = held[1] { r.len } else { 0 }
       }
       export func a() -> i32 => param(twos)
@@ -5018,7 +5018,7 @@ describe('values of literals laid out in memory', () => {
       export func d() -> i32 {
         let t: i32 = 0
         for one in many {
-          let held: [][]i32 = [one]
+          let held: [][]i32 = &[one]
           t = t + (if let r = held[0] { r[0] ?? 0 } else { 0 })
         }
         return t
@@ -5068,7 +5068,7 @@ describe('a constant expression as the index of a value array', () => {
   test('a field of a struct in registers and in memory', () => {
     twinOf('type Buf = (len: u32, items: [3]u8)\nexport func f(b: Buf) -> u8 => b.items[INDEX]', '1 + 1')
     twinOf('type Buf = (len: u32, items: [3]u8)\nexport func f(b: *Buf) -> u8 => b.items[INDEX]', '1 + 1')
-    twinOf('type Buf = (len: u32, items: [3]u8)\ndata held: Buf = (3, [1, 2, 3])\nexport func f() -> u8 => held.items[INDEX]', '(2)')
+    twinOf('type Buf = (len: u32, items: [3]u8)\ndata held: *Buf = (3, [1, 2, 3])\nexport func f() -> u8 => held.items[INDEX]', '(2)')
   })
   test('a store', () => {
     twinOf('export func f() -> u32 {\n  let w: [3]u32 = [1, 2, 3]\n  w[INDEX] = 7\n  return w[2]\n}', '1 + 1')

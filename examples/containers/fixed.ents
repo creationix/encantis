@@ -88,7 +88,7 @@ export func walk(steps: u32) -> u32 {
 // The last moves, in a Ring laid out as data.
 def kept = 8
 data moves = mut [0:u32; kept]
-data last_moves: Ring(kept, u32) = mut (0, 0, moves)
+data last_moves: *mut Ring(kept, u32) = mut (0, 0, moves)
 
 export func move(m: u32) { last_moves.record(m) }
 

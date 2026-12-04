@@ -42,13 +42,13 @@ type Cmd = (op: u32, a: f32, b: f32, c: f32, d: f32, color: u32, p: u32, n: u32)
 // the last: they are dropped, and the frame still ends.
 def max_cmds = 1024
 type Commands = (count: u32, list: [max_cmds]Cmd)
-data cmds: Commands = mut (0, [(0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0); max_cmds])
+data cmds: *mut Commands = mut (0, [(0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0); max_cmds])
 
 // Text made during a frame (a score, the sparks left) is written here and
 // lives until the next frame starts. Text that doesn't fit is left out.
 def arena_bytes = 256
 type Arena = (used: u32, bytes: [arena_bytes]u8)
-data scratch: Arena = mut (0, [0; arena_bytes])
+data scratch: *mut Arena = mut (0, [0; arena_bytes])
 
 func emit(op: u32, a: f32, b: f32, c: f32, d: f32, color: u32, p: u32, n: u32) {
   if let k = &cmds.list[cmds.count] {

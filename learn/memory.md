@@ -84,7 +84,7 @@ test "slices" {
   assert sum(weights) == 14
   assert sum(weights[1..3]) == 5
   assert sum(weights[3..]) == 6
-  assert sum([]) == 0
+  assert sum(&[]) == 0
 }
 ```
 
@@ -147,9 +147,9 @@ func first_or(xs: []u32, fallback: u32) -> u32 {
 }
 
 test "checked indexes" {
-  assert at([1, 2, 3], 1) == 2
-  assert at([1, 2, 3], 7) == 0
-  assert first_or([], 9) == 9
+  assert at(&[1, 2, 3], 1) == 2
+  assert at(&[1, 2, 3], 7) == 0
+  assert first_or(&[], 9) == 9
 }
 ```
 

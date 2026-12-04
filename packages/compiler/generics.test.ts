@@ -379,8 +379,8 @@ export func d(c: bool, p: Pt, q: Pt) -> Pt => pick((q: i32, r: i32), c, p, q)`
     expect(errorsOf(`${COUNT}func f() -> u32 => count([3:u32, 5, 5], 5)`)).toEqual([
       "cannot infer T for 'count' from untyped literals: write count(u32, ...) or give a literal its type",
     ])
-    expect(instancesOf(`${COUNT}export func f() -> u32 => count(u32, [3, 5, 5], 5)`)).toEqual(['count<u32>'])
-    expect(instancesOf(`${COUNT}export func f() -> u32 => count([3, 5, 5]:[]u32, 5)`)).toEqual(['count<u32>'])
+    expect(instancesOf(`${COUNT}export func f() -> u32 => count(u32, &[3, 5, 5], 5)`)).toEqual(['count<u32>'])
+    expect(instancesOf(`${COUNT}export func f() -> u32 => count(&[3, 5, 5]:[]u32, 5)`)).toEqual(['count<u32>'])
   })
 
   test('a type parameter no argument mentions has to be written', () => {
@@ -437,7 +437,7 @@ func keep(comptime T: type, f: (T) -> T) -> u32 => sizeof(T)
     const source = `func same(comptime T: type, a: []T, b: []T) -> bool => a.len == b.len
 func pick(comptime T: type, first: bool, a: T, b: T) -> T => if first { a } else { b }
 export func a(xs: []u8) -> bool => same(xs, "hello")
-export func b(xs: []u16) -> bool => same(xs, [1, 2, 3])
+export func b(xs: []u16) -> bool => same(xs, &[1, 2, 3])
 export func c(x: u64, c: bool) -> u64 => pick(c, x, if c { 1 } else { 2 })`
     const result = check(source)
     expect(result.errors).toEqual([])
@@ -534,11 +534,11 @@ export func b(k: u32, x: u64) -> u64 => max(match k {
     // The value of `[n; 2]` is an element of the literal: it widens to the
     // slots of this instance or is an error of this instance, and an argument
     // that was looked at reports it once.
-    const WIDE = 'func wide(comptime T: type, n: i32) -> T {\n  let d: *[2]T = [n; 2]\n  return d[1]\n}\n'
+    const WIDE = 'func wide(comptime T: type, n: i32) -> T {\n  let d: *[2]T = &[n; 2]\n  return d[1]\n}\n'
     expect(errorsOf(`${WIDE}export func f(n: i32) -> f64 => wide(f64, n) + (wide(i64, n) as f64)`)).toEqual([])
     expect(errorsOf(`${WIDE}export func f(n: i32) -> u8 => wide(u8, n)`)).toEqual(['cannot assign i32 to u8, in wide(T = u8)'])
     const LAST = 'func last(comptime T: type, s: []T) -> T => s[1] ?? 9\n'
-    expect(errorsOf(`${LAST}export func f(n: i32) -> i64 => last(i64, [n; 2])`)).toEqual([])
+    expect(errorsOf(`${LAST}export func f(n: i32) -> i64 => last(i64, &[n; 2])`)).toEqual([])
     expect(errorsOf(`${LAST}export func f(n: i32) -> u8 => last(u8, [n; 2])`)).toEqual(['cannot assign i32 to u8'])
   })
 
@@ -4093,7 +4093,7 @@ data table = [Pair(u8, u16)(1, 2), Pair(u8, u16)(3, 4)]
 export func a() -> f64 => origin.second
 export func b() -> u32 => (table as [*]Pair(u8, u16))[1].second as u32
 export func c(x: u16) -> u32 {
-  let local: []Pair(u8, u16) = [Pair(u8, u16)(1, x), Pair(u8, u16)(3, 4)]
+  let local: []Pair(u8, u16) = &[Pair(u8, u16)(1, x), Pair(u8, u16)(3, 4)]
   return (local.ptr[0].second as u32) * 10 + (local.ptr[1].second as u32)
 }
 `
@@ -4105,7 +4105,7 @@ data table = [P(1, 2), P(3, 4)]
 export func a() -> f64 => origin.second
 export func b() -> u32 => (table as [*]P)[1].second as u32
 export func c(x: u16) -> u32 {
-  let local: []P = [P(1, x), P(3, 4)]
+  let local: []P = &[P(1, x), P(3, 4)]
   return (local.ptr[0].second as u32) * 10 + (local.ptr[1].second as u32)
 }
 `
@@ -4511,8 +4511,8 @@ export func f(seed: u32) -> u32 => seed${'.inc()'.repeat(calls)}`
   }
 }
 `
-    const method = `${total}export func f(k: bool) -> u32 => (if k { [1, 2, 3] } else { [4, 5] }).total()`
-    const plain = `${total}export func f(k: bool) -> u32 => total(if k { [1, 2, 3] } else { [4, 5] })`
+    const method = `${total}export func f(k: bool) -> u32 => (if k { &[1, 2, 3] } else { &[4, 5] }).total()`
+    const plain = `${total}export func f(k: bool) -> u32 => total(if k { &[1, 2, 3] } else { &[4, 5] })`
     await expectSameWasm(method, plain)
     // The same where the name is shared, and where the function is generic
     // as far as a plain call of it goes.
@@ -4528,12 +4528,12 @@ export func f(seed: u32) -> u32 => seed${'.inc()'.repeat(calls)}`
 
   test('a literal receiver is data where the function takes a pointer, as the same literal is as an argument', async () => {
     const first = 'func first(a: *[2]f64) -> f64 => a[0]\n'
-    await expectSameWasm(`${first}export func f() -> f64 => [1, 2.5].first()`, `${first}export func f() -> f64 => first([1, 2.5])`)
+    await expectSameWasm(`${first}export func f() -> f64 => (&[1, 2.5]).first()`, `${first}export func f() -> f64 => first(&[1, 2.5])`)
     const len = 'func len3(a: *[3]u8) -> u32 => a.len\n'
-    await expectSameWasm(`${len}export func f() -> u32 => "abc".len3() + [1:u8, 2, 3].len3()`, `${len}export func f() -> u32 => len3("abc") + len3([1:u8, 2, 3])`)
+    await expectSameWasm(`${len}export func f() -> u32 => "abc".len3() + (&[1:u8, 2, 3]).len3()`, `${len}export func f() -> u32 => len3("abc") + len3(&[1:u8, 2, 3])`)
     // With the type argument of a generic written, the pointer type is known.
     const head = 'func head3(comptime T: type, a: *[3]T) -> T => a[0]\n'
-    await expectSameWasm(`${head}export func f() -> u8 => [1:u8, 2, 3].head3(u8)`, `${head}export func f() -> u8 => head3(u8, [1:u8, 2, 3])`)
+    await expectSameWasm(`${head}export func f() -> u8 => (&[1:u8, 2, 3]).head3(u8)`, `${head}export func f() -> u8 => head3(u8, &[1:u8, 2, 3])`)
   })
 
   test('the method is used, and found from its name in the call', () => {
@@ -4662,7 +4662,7 @@ func total(xs: []u32) -> (s: u32) {
 }
 func first(p: (u32, u64)) -> u32 => p.0
 `
-    const body = 'slen(if k { "yes" } else { "no" }) + total(match k { true => [7], false => [8, 9] }) + first(if k { (1, 2) } else { (3, 4) })'
+    const body = 'slen(if k { "yes" } else { "no" }) + total(match k { true => &[7], false => &[8, 9] }) + first(if k { (1, 2) } else { (3, 4) })'
     const generic = `${helpers}func g(comptime T: type, c: T, k: bool) -> u32 => ${body}
 export func f(c: u32, k: bool) -> u32 => g(c, k)`
     const byHand = `${helpers}func g_u32(c: u32, k: bool) -> u32 => ${body}
@@ -4818,15 +4818,15 @@ export func f(a: i32, b: i32) -> i32 => Pt(a, b).x * 100 + Pt(a, b).y * 10 + Box
 
   test('a repeat literal of constructors stores what is only known when the program runs', async () => {
     const generic = `${POINT}func fill(comptime T: type, a: T, b: T) -> T {
-  let d: *[3]Pt(T) = [Pt(T)(a, b); 3]
+  let d: *[3]Pt(T) = &[Pt(T)(a, b); 3]
   return d[2].y
 }
 func wide(comptime T: type, n: i32) -> T {
-  let d: *[2]Box(T) = [Box(T)(n); 2]
+  let d: *[2]Box(T) = &[Box(T)(n); 2]
   return d[1].v
 }
 func rep(comptime T: type, v: T) -> T {
-  let d: []T = [(v); 2]
+  let d: []T = &[(v); 2]
   return d[1] ?? v
 }
 export func f(a: u8, b: u8, n: i32) -> i64 {
@@ -4838,15 +4838,15 @@ export func f(a: u8, b: u8, n: i32) -> i64 {
 type Pt32 = (x: i32, y: i32)
 type Box = (v: i64)
 func fill(a: u8, b: u8) -> u8 {
-  let d: *[3]Pt8 = [Pt8(a, b); 3]
+  let d: *[3]Pt8 = &[Pt8(a, b); 3]
   return d[2].y
 }
 func wide(n: i32) -> i64 {
-  let d: *[2]Box = [Box(n); 2]
+  let d: *[2]Box = &[Box(n); 2]
   return d[1].v
 }
 func rep(v: Pt32) -> Pt32 {
-  let d: []Pt32 = [(v); 2]
+  let d: []Pt32 = &[(v); 2]
   return d[1] ?? v
 }
 export func f(a: u8, b: u8, n: i32) -> i64 {
@@ -4860,9 +4860,9 @@ export func f(a: u8, b: u8, n: i32) -> i64 {
     expect(f(5, 6, -2)).toBe(-2000n + 600n - 21n)
     // The repeated value is an element of the instance's literal.
     const bad = (body: string) => errorsOf(`${POINT}func bad(comptime T: type, n: i32) -> u32 {\n  ${body}\n  return d.len\n}\nexport func f(n: i32) -> u32 => bad(i64, n)`)
-    expect(bad('let d: []Box(T) = [Box(T)(true); 3]')).toEqual(['field v: cannot assign bool to i64, in bad(T = i64)'])
+    expect(bad('let d: []Box(T) = &[Box(T)(true); 3]')).toEqual(['field v: cannot assign bool to i64, in bad(T = i64)'])
     expect(bad('let d: []Box(T) = [n; 3]')).toEqual(['cannot assign i32 to Box(i64), in bad(T = i64)'])
-    expect(bad('let d: []Box(T) = [Box(T)(n); 3]')).toEqual([])
+    expect(bad('let d: []Box(T) = &[Box(T)(n); 3]')).toEqual([])
   })
 
   test('a slice field takes a (ptr, len) pair in a constructor, in a function and in data', async () => {
@@ -4935,7 +4935,7 @@ func whole(comptime T: type, v: *Vec(T)) -> u32 => match v.* { _ => 5 }
 func built(comptime T: type, x: T) -> u32 => match Pair(T, u32)(x, bump()) { _ => calls }
 func mark(comptime T: type, v: *mut Vec(T), x: T) -> T {
   v.ptr[(match bump() { 2 => 1:u32, _ => 2 }) & 3] = x
-  let d: *[2]T = [(match v.len { 0 => x, _ => v.ptr[1] }); 2]
+  let d: *[2]T = &[(match v.len { 0 => x, _ => v.ptr[1] }); 2]
   return d[1]
 }
 export func f(n: u32, x: u16) -> u32 {
@@ -4952,7 +4952,7 @@ func whole(v: *Vec) -> u32 => match v.* { _ => 5 }
 func built(x: u16) -> u32 => match Pair(x, bump()) { _ => calls }
 func mark(v: *mut Vec, x: u16) -> u16 {
   v.ptr[(match bump() { 2 => 1:u32, _ => 2 }) & 3] = x
-  let d: *[2]u16 = [(match v.len { 0 => x, _ => v.ptr[1] }); 2]
+  let d: *[2]u16 = &[(match v.len { 0 => x, _ => v.ptr[1] }); 2]
   return d[1]
 }
 export func f(n: u32, x: u16) -> u32 {

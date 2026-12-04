@@ -33,7 +33,7 @@ func words(comptime w: u32, b: *Words(w)) -> u32 => w
 data nums = mut [5:i32, 3, 8, 1, 9, 2, 7, 4]
 data bytes = mut [0:u8; 8]
 data ws = mut [0:u32; 3]
-data seen: Words(3) = mut (ws, 0)
+data seen: *mut Words(3) = mut (ws, 0)
 
 export func up() { nums.sort(ascending) }
 export func up2() { sort(8, i32, nums, ascending) }

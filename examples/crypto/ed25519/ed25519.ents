@@ -46,7 +46,7 @@ def max_msg = 4096
 // message for k. The message is copied in once, after the 64 bytes before it.
 type Transcript = (r: [32]u8, key: [32]u8, msg: [max_msg]u8)
 
-data transcript: Transcript = mut ([0; 32], [0; 32], [0; max_msg])
+data transcript: *mut Transcript = mut ([0; 32], [0; 32], [0; max_msg])
 
 // The SHA-512 of the private key, and those that give the scalars r and k.
 // Each scalar is the first 32 bytes of its 64, which `as *[32]u8` names: a

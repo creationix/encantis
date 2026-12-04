@@ -129,8 +129,8 @@ func at(xs: []u32, i: u32) -> u32 {
 test "decided at compile time" {
   assert pow(3, 2) == 8
   assert pow(0, 7) == 1
-  assert at([3, 9, 2], 1) == 9
-  assert at([3, 9, 2], 5) == 0
+  assert at(&[3, 9, 2], 1) == 9
+  assert at(&[3, 9, 2], 5) == 0
 }
 ```
 
