@@ -2780,8 +2780,8 @@ func g(x: i32) -> i32 => (&[[1, 2, 3], [x; 3]]).tsum()
 ```
 
 ```errors
-a row of *mut [2][3]i32 is laid out at compile time: its values must be constants
-a row of *mut [2][3]i32 is laid out at compile time: its values must be constants
+a row of *[2][3]i32 is laid out at compile time: its values must be constants
+a row of *[2][3]i32 is laid out at compile time: its values must be constants
 ```
 
 Nor is a pointer followed for a value: the receiver is an argument like any other.

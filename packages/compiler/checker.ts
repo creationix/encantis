@@ -1587,7 +1587,7 @@ class CheckContext {
       if (expr.kind === 'LiteralExpr' && expr.value.kind !== 'string') {
         const shown = expr.value.kind === 'bool' ? String(expr.value.value) : expr.value.kind === 'int' ? expr.value.value.toString() : String(expr.value.value)
         this.mutRefused.add(expr)
-        this.error(expr.span.start, `\`mut\` before a number lays nothing out: write \`&${shown}\` for a writable cell of it, or drop the \`mut\``)
+        this.error(expr.span.start, `\`mut\` before a number lays nothing out: write \`&mut ${shown}\` for a writable cell of it, or drop the \`mut\``)
       } else if ((expr.kind === 'TupleExpr' || expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr' || expr.kind === 'CallExpr') && held) {
         this.mutRefused.add(expr)
         this.error(expr.span.start, `\`mut\` before a literal held in registers changes nothing: drop the \`mut\`, or write \`&mut\` before the literal for a writable cell of it`)
@@ -3158,7 +3158,8 @@ class CheckContext {
     // A number negated is one number too: -z for a `def z: f32 = 0` is -0,
     // which the parser leaves to the checker to work out (3.2).
     const negated = expr.kind === 'UnaryExpr' && expr.op === '-' && expr.operand.kind === 'AnnotationExpr' && isNumberLiteral(expr.operand)
-    if (expr.kind === 'LiteralExpr' || expr.kind === 'TupleExpr' || negated || this.isConstructor(expr)) {
+    // `sizeof data` is a number once the data is laid out (10.4).
+    if (expr.kind === 'LiteralExpr' || expr.kind === 'TupleExpr' || expr.kind === 'SizeofDataExpr' || negated || this.isConstructor(expr)) {
       // A number written with its type (0.1:f32, or a def's value put in
       // where its name is written) is laid out as that value: the f32
       // nearest it, widened in an f64. It is the block of this data: one
@@ -3173,7 +3174,7 @@ class CheckContext {
       // array is. A *mut needs a `mut` literal.
       const reported = this.errors.length
       if (declaredType) this.layOut(() => this.checkExpr(value, type))
-      if (declaredShape?.kind === 'pointer' && declaredShape.mutable && this.errors.length === reported) this.requireMutLiteral(expr, declaredType!, '')
+      if (declaredShape?.kind === 'pointer' && declaredShape.mutable && this.errors.length === reported && expr.kind !== 'SizeofDataExpr') this.requireMutLiteral(expr, declaredType!, '')
       if (this.errors.length === reported) {
         const arrType: ArrayRT = { kind: 'array', element: type, sizes: [1] }
         this.addLiteral(dataId, laidOut, arrType)
@@ -3495,10 +3496,10 @@ class CheckContext {
           // for a field or a let, (1, 2) is not a *Pt.
           // Nor among numbers, where it is the value it is checked as: (1, 2)
           // is no u32 (#287).
-          const asValue = elem.kind === 'TupleExpr' && (inner === 'tuple' || inner === 'pointer' || ((inner === 'primitive' || inner === 'slice') && !groupedExpr(elem)))
           // (x) is x: a value in parentheses is checked as that value, and
-          // only a literal is laid out as one.
+          // only a literal is laid out as one; ((1, 2)) is the tuple.
           const literal = ungrouped(elem)
+          const asValue = literal.kind === 'TupleExpr' && (inner === 'tuple' || inner === 'pointer' || inner === 'primitive' || inner === 'slice')
           // A tuple is not an array, so it is no row of a table and no
           // element of a slice of arrays: ['abc', 'xyz'] for a *[2][3]u8 is
           // codepoints, where ["abc", "xyz"] is the bytes.
@@ -3566,7 +3567,7 @@ class CheckContext {
       for (const element of expr.kind === 'ArrayExpr' ? expr.elements : [expr.value]) {
         let inner = ungrouped(element)
         while (inner.kind === 'AnnotationExpr') inner = ungrouped(inner.expr)
-        if ((inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr') && this.literalLeaves(inner).some(leaf => !this.evalComptimeExpr(leaf, true))) {
+        if ((inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr') && this.literalLeaves(inner).some(leaf => ungrouped(leaf).kind !== 'SizeofDataExpr' && !this.evalComptimeExpr(leaf, true))) {
           this.error(element.span.start, `an element of ${typeToString(expected)} is laid out at compile time: its values must be constants`)
         }
       }
@@ -6714,7 +6715,7 @@ class CheckContext {
       const written = writtenMut(operand)
       const prefix = errorContext ? `${errorContext}: ` : ''
       // (A tuple is laid out by `&` only: `&mut (1, 2)`.)
-      const ref = operand.kind === 'TupleExpr' || operand.kind === 'CallExpr' ? '&' : ''
+      const ref = operand.kind === 'TupleExpr' || operand.kind === 'CallExpr' || (operand.kind === 'LiteralExpr' && operand.value.kind !== 'string') ? '&' : ''
       if (shape.mutable && !written) this.requireMutLiteral(operand, expected, prefix, ref)
       // An array written out where a pointer to an array is wanted is laid
       // out in the data section as it is without the `&`, and `&` of it is

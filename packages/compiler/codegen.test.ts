@@ -4162,7 +4162,7 @@ describe('the address of an element, where a pointer is expected', () => {
         let p: *[2]Pt = &[(y: 5, x: 6), Pt(7, 8)]
         return pts(p)
       }
-      export func own() -> i32 => put(&[1, 2]) * 100 + row(&[1, 2])
+      export func own() -> i32 => put(mut [1, 2]) * 100 + row(&[1, 2])
     `)
     expect(x.ints(5)).toBe(123354)
     expect(x.structs()).toBe(6578)

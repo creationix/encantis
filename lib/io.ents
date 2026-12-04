@@ -13,7 +13,7 @@ data digits = mut [0:u8; 24]
 // Input longer than buf is cut off at buf.len.
 export func read_all(buf: []mut u8) -> []u8 {
   let total: u32 = 0
-  let nread = &0:u32
+  let nread = &mut 0:u32
   let iov: *mut [1][]mut u8 = mut [buf]
   // total never passes buf.len, so the ?? fallbacks below never apply.
   loop {
@@ -29,7 +29,7 @@ export func read_all(buf: []mut u8) -> []u8 {
 // Writes s to standard output.
 export func print(s: []u8) {
   let left = s
-  let n = &0:u32
+  let n = &mut 0:u32
   let iov: *mut [1][]u8 = mut [s]
   while left.len > 0 {
     iov[0] = left

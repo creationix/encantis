@@ -1650,6 +1650,11 @@ export const semanticsActions: Record<string, SemanticAction> = {
       expr.mut = true
       return expr
     }
+    // With its type written, mut Point(1, 2):Point, as a tuple is.
+    if (expr.kind === 'AnnotationExpr' && expr.expr.kind === 'CallExpr' && (expr.expr.callee.kind === 'IdentExpr' || expr.expr.callee.kind === 'CallExpr')) {
+      expr.expr.mut = true
+      return expr
+    }
     // mut "ab".fill() is mut of the call: the literal it is meant for is
     // written in parentheses with it.
     let receiver: AST.Expr = expr

@@ -284,6 +284,14 @@ function flattenType(t: ResolvedType): Array<{ suffix: string; wasmType: string 
 // === Expression Codegen ===
 
 export function exprToWat(expr: AST.Expr, ctx: CodegenContext): string {
+  // `sizeof data` is a constant once the data is laid out: widened, it is
+  // that constant in the wider type, which a global's initializer needs
+  // (global end: u64 = sizeof data), in an aggregate too.
+  const widened = expr.kind === 'SizeofDataExpr' && ctx.coercions.get(expr)
+  if (widened) {
+    const constant = constantToWat({ kind: 'int', value: BigInt(ctx.dataSectionSize ?? 0) }, widened)
+    if (constant) return constant
+  }
   const wat = wideningOf(expr, ctx)(exprValueToWat(expr, ctx))
   // A constant in a global's initializer has to be constant instructions.
   // Where it isn't as written (1 + 1, an integer widened to a float), the
