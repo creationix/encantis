@@ -8630,17 +8630,21 @@ class CheckContext {
     // has nothing of the name: another site may have the function.
     const members = this.atSite(inst, name)
     if (members.length === 0) return null
+    const bound = new Map<string, string>()
+    this.siteMembers.set(expr, bound)
     return members.map((member) => {
       const sym = site.moduleScope.symbols.get(member) as Symbol & { kind: 'func' }
       const alias = this.externFunc(site, member)
       if (!this.moduleScope.symbols.has(alias)) this.moduleScope.symbols.set(alias, { kind: 'func', type: sym.type })
-      this.siteMembers.set(alias, member)
+      bound.set(alias, member)
       return alias
     })
   }
 
-  // The site's function each alias callAtSite made stands for
-  private siteMembers = new Map<string, string>()
+  // For each call callAtSite looked up, the site's name each alias it gave
+  // stands for there. Per call: one function the site imports under two
+  // names is one alias, and the name is the one this call used.
+  private siteMembers = new WeakMap<AST.CallExpr, Map<string, string>>()
 
   // The site's function a call of an instance's body is, by the alias it is
   // called by here: used by the instance, though nothing in its own module
@@ -8648,7 +8652,7 @@ class CheckContext {
   private calledAtSite(expr: AST.CallExpr, alias: string): void {
     const inst = this.currentInstance
     const site = inst?.site
-    const member = this.siteMembers.get(alias)
+    const member = this.siteMembers.get(expr)?.get(alias)
     if (!inst || !site || member === undefined) return
     const calls = site.calledFromInstances.get(member) ?? []
     const call = { path: this.filePath ?? '', offset: expr.callee.span.start % INSTANCE_STRIDE, label: inst.label }

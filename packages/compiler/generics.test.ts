@@ -3,7 +3,7 @@
 // in spec/generics.md. These tests pin the rules one by one.
 
 import { describe, expect, test } from 'bun:test'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from './parser'
@@ -5815,6 +5815,34 @@ export func g(x: u32) -> u32 => bucket(Cell(x, 1), 10)
       const program = typecheckProgram(load.modules, entry, { includeTests: false })
       expect(program.errors).toEqual([])
       expect(program.results.get(entry)?.warnings.map(w => w.message)).toEqual(["'hash' is never used"])
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+  // The site imports one function under two names: each call is of the name
+  // it was looked up by, also where one is an argument of the other.
+  test('is the name the call used, of one function imported under two', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-generics-'))
+    try {
+      await writeFile(join(dir, 'lib.ents'), 'export func apply(comptime K: type, k: K) -> u32 => foo(bar(k))\n')
+      await writeFile(join(dir, 'util.ents'), 'export func inc(k: u32) -> u32 => k + 1\n')
+      const entry = join(dir, 'main.ents')
+      await writeFile(
+        entry,
+        `import "./lib" "apply" func apply(comptime K: type, k: K) -> u32
+import "./util" "inc" func foo(k: u32) -> u32
+import "./util" "inc" func bar(k: u32) -> u32
+func foo(k: u64) -> u32 => 0
+export func f(x: u32) -> u32 => apply(x)
+`,
+      )
+      const load = await loadModule(entry)
+      const program = typecheckProgram(load.modules, entry, { includeTests: false })
+      expect(program.errors).toEqual([])
+      // foo is two functions here, so its call is picked after bar(k) is
+      // looked up: the u64 one is the one nothing calls.
+      const source = await readFile(entry, 'utf8')
+      expect(program.results.get(entry)?.warnings).toEqual([{ offset: source.indexOf('func foo(k: u64)'), message: "'foo' is never used" }])
     } finally {
       await rm(dir, { recursive: true })
     }
