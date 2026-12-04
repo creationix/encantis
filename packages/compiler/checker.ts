@@ -13276,8 +13276,9 @@ class CheckContext {
 
   // The fields of the module's structs that a generic's body names where the
   // struct is known without types: a constructor of a struct the module
-  // declares, P(n: 1), or of a variant, Rgb(r: 1, g: 2, b: 3), and a field of a parameter whose type is such a struct
-  // or a pointer to one, p.n with p: *P. Uses of the fields, instantiated or
+  // declares, P(n: 1), or of a variant, Rgb(r: 1, g: 2, b: 3), and a field
+  // of a parameter whose type is such a struct or a pointer to one, p.n and
+  // p.*.n with p: *P, and of a field of it that is one, p.at.n. Uses of the fields, instantiated or
   // not, for rename to find in a body no instance checks (#282). A name the
   // body declares again is not followed.
   private fieldsNamedIn(decl: AST.FuncDecl, locals: Set<string>): void {
@@ -13296,14 +13297,38 @@ class CheckContext {
       const e = unwrap(sym.type)
       return e.kind === 'enum' ? (e.variants[sym.index].fields ?? undefined) : undefined
     }
-    const structOf = (type: AST.Type): TupleRT | null =>
-      type.kind === 'TypeRef' ? structNamed(type.name)
-        : type.kind === 'PointerType' && type.pointee.kind === 'TypeRef' ? structNamed(type.pointee.name)
-        : null
-    const params = new Map<string, TupleRT>()
+    // A struct, and whether it is reached through a pointer to it
+    type Reached = { struct: TupleRT; pointer: boolean }
+    const structOf = (type: AST.Type): Reached | null => {
+      const pointer = type.kind === 'PointerType'
+      const named = type.kind === 'PointerType' ? type.pointee : type
+      const struct = named.kind === 'TypeRef' ? structNamed(named.name) : null
+      return struct && { struct, pointer }
+    }
+    const params = new Map<string, Reached>()
     for (const param of genericParams(decl)) {
-      const struct = !param.comptime && param.ident ? structOf(param.type) : null
-      if (struct && param.ident) params.set(param.ident, struct)
+      const reached = !param.comptime && param.ident ? structOf(param.type) : null
+      if (reached && param.ident) params.set(param.ident, reached)
+    }
+    // The struct a receiver is, or points to: a parameter, in parentheses,
+    // through .* of a pointer, or a field of one that is a struct or a
+    // pointer to one (p.*.n, (p).n, p.at.n)
+    const reachedBy = (expr: AST.Expr): Reached | null => {
+      if (expr.kind === 'IdentExpr') return params.get(expr.name) ?? null
+      if (expr.kind === 'GroupExpr') return reachedBy(expr.expr)
+      const one = expr.kind === 'TupleExpr' && expr.elements.length === 1 && !expr.elements[0].name ? expr.elements[0].value : null
+      if (one) return reachedBy(one)
+      if (expr.kind !== 'MemberExpr') return null
+      const outer = reachedBy(expr.object)
+      if (!outer) return null
+      if (expr.member.kind === 'deref') return outer.pointer ? { struct: outer.struct, pointer: false } : null
+      if (expr.member.kind !== 'field') return null
+      const name = expr.member.name
+      const type = outer.struct.fields.find((f) => f.name === name)?.type
+      const u = type && unwrap(type)
+      if (u?.kind === 'tuple') return { struct: u, pointer: false }
+      const pointee = u?.kind === 'pointer' && !u.optional ? unwrap(u.pointee) : null
+      return pointee?.kind === 'tuple' ? { struct: pointee, pointer: true } : null
     }
     const visit = (node: unknown): void => {
       if (Array.isArray(node)) {
@@ -13319,8 +13344,8 @@ class CheckContext {
           if (field) this.usedField(field, arg.span.start)
         }
       }
-      if (n.kind === 'MemberExpr' && n.member.kind === 'field' && n.object.kind === 'IdentExpr') {
-        const struct = params.get(n.object.name)
+      if (n.kind === 'MemberExpr' && n.member.kind === 'field') {
+        const struct = reachedBy(n.object)?.struct
         const name = n.member.name
         const field = struct?.fields.find((f) => f.name === name)
         if (field) this.usedField(field, n.span.end - name.length)

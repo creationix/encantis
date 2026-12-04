@@ -1541,6 +1541,18 @@ export func c(p: *P) -> u32 => p.n
     const offsets = rename(source, module, check, field)?.locations.map(l => l.offset)
     expect(offsets).toEqual([field, program.indexOf('.n') + 1, program.lastIndexOf('.n') + 1])
   })
+  test('edits a field reached through .*, parentheses or a field of a field', () => {
+    const program = `type P = (n: u32, x: u32)
+type Q = (at: P, to: *P)
+func get(comptime T: type, p: *P, q: *Q, t: T) -> u32 => p.n + p.*.n + (p).n + (p.*).n + q.at.n + q.to.n + q.*.to.*.n
+`
+    const { source, module, check } = setup(program)
+    const field = program.indexOf('n: u32')
+    const offsets = rename(source, module, check, field)?.locations.map(l => l.offset)
+    const uses = [...program.matchAll(/\.n\b/g)].map((m) => (m.index ?? 0) + 1)
+    expect(uses.length).toBe(7)
+    expect(offsets).toEqual([field, ...uses])
+  })
   test("edits a variant's payload field in one that has no instance", () => {
     const program = `enum Color { Rgb(r: u8, g: u8), Off }
 func mk(comptime T: type, v: u8) -> Color => Rgb(r: v, g: 0)
