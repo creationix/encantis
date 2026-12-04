@@ -194,7 +194,7 @@ An identifier (a name) starts with a lowercase ASCII letter `a`–`z` and goes o
 
 - A name never starts with `_`, a digit or an uppercase letter: `_count`, `2x` and `Count` are not names (`Count` is a type name, [1.3](#13-type-identifiers)). `_` alone is not a name either: it is the wildcard of a match arm ([6.3](#63-patterns-in-match-arms)) and the length left to the compiler in `[_]T`.
 - A `-` is never part of a name: `n-1` is `n` minus 1, with or without spaces, and the formatter prints every binary `-` with them.
-- Names are ASCII: write no other letter in a name. The compiler accepts one (`let größe = 1`) and writes a module that does not assemble (a known bug).
+- Names are ASCII: another letter in a name is a syntax error where it stands (`let größe = 1`, at the `ö`). A wasm name is ASCII, and so is a name of the module's exports and imports.
 - A keyword is reserved only as a whole word: `if_x`, `memory_size`, `true_ish` and `format` are names ([1.4](#14-reserved-keywords)). The names of the primitive types (`u8`, `i32`, `f64`, `bool`, …) and of the builtins (`max`, `memcpy`, …) are not reserved, though naming a variable `u8` only confuses its reader.
 
 Names are written in `snake_case`: `prime32_1`, `max_wisps`.
@@ -229,6 +229,17 @@ func f() -> u32 {
 
 ```errors
 Line 2, col 7
+```
+
+```ents
+func f() -> u32 {
+  let größe: u32 = 1
+  return größe
+}
+```
+
+```errors
+Line 2, col 9
 ```
 
 <!-- spec:end -->
@@ -640,8 +651,8 @@ Any other character after a backslash is a syntax error, `\0` among them: a zero
 
 Two prefixes write bytes rather than text, both with double quotes only:
 
-- `x"…"` holds hex digits, two to a byte, either case, with whitespace allowed between bytes: `x"9d61 b19d"` is the four bytes 0x9D, 0x61, 0xB1, 0x9D. An odd number of digits, or a byte's two digits split by whitespace (`x"a bc"`), is no hex string. As a `data` value it is a syntax error, and in a function the `x` is read as a name and the rest as a string after it (`unknown identifier 'x'`, a known bug). A comment inside the quotes is read as hex digits (a known bug): write none there.
-- `b"…"` holds base64 (`A`–`Z`, `a`–`z`, `0`–`9`, `+`, `/`), its `=` padding optional, whitespace allowed: `b"SGVsbG8="` and `b"SGVsbG8"` are both the five bytes of `Hello`. A base64 string whose length or padding is wrong, `b"A"`, stops the compiler with `Internal parser error: The string contains invalid characters.` and no position (a known bug).
+- `x"…"` holds hex digits, two to a byte, either case, with whitespace allowed between bytes: `x"9d61 b19d"` is the four bytes 0x9D, 0x61, 0xB1, 0x9D. Between the quotes stand only hex digits and whitespace: an odd number of digits, a byte's two digits split by whitespace (`x"a bc"`) and a comment (`x"de /* note */ ad"`) are each a syntax error at the literal, `x"abc" is no hex string`, wherever it is written.
+- `b"…"` holds base64 (`A`–`Z`, `a`–`z`, `0`–`9`, `+`, `/`), its `=` padding optional, whitespace allowed: `b"SGVsbG8="` and `b"SGVsbG8"` are both the five bytes of `Hello`. A base64 string whose length or padding is wrong (`b"A"`, `b"QQ="`, `=` before the end) is a syntax error at the literal, `b"A" is no base64 string: its length or its = padding is wrong`, and so is one that holds another character (`b"S!"`).
 
 A string is bytes in memory: the compiler lays them out in the data section ([9.0](#90-data-layout)) when it builds the module, and the string's value is their address. A string is constant: nothing writes it, and equal strings may share their bytes. With nothing to give it a type (`let s = "abc"`, the source of `buf[0..3] = "abc"`, a branch of an untyped `if`), a string is a `*[N]u8`, a pointer to its N bytes, whose `.len` is N. It converts to the pointer and slice types of bytes: a `[]u8` (its address and length), a `[*]u8`, and a `*[!]u8`, for which it is laid out with a zero byte after it ([2.5](#25-pointer-types)). `mut "abc"` is a `*mut [3]u8`, a writable copy of its own ([The `mut` Keyword on Literals](#the-mut-keyword-on-literals)).
 
@@ -671,6 +682,47 @@ test "strings" {
   assert count("two
 lines", '\n') == 1
 }
+```
+
+<!-- spec:end -->
+
+<!-- spec:begin compile -->
+
+A prefixed string that holds anything else is refused where it is written, in `data` and in a function alike:
+
+```ents
+data h = x"de /* note */ ad"
+```
+
+```errors
+x"de /* note */ ad" is no hex string
+```
+
+```ents
+export func f() -> u32 {
+  let k = x"abc"
+  return k.len
+}
+```
+
+```errors
+x"abc" is no hex string
+```
+
+```ents
+data d = b"QQ="
+```
+
+```errors
+b"QQ=" is no base64 string: its length or its = padding is wrong
+```
+
+```ents
+export func f() -> u32 => b"S!".len
+```
+
+```errors
+b"S!" is no base64 string
 ```
 
 <!-- spec:end -->
@@ -800,7 +852,7 @@ func none() -> u8 => ''
 
 #### Template Literals
 
-A template literal is written in backticks. Its text is static, and each `${expr}` in it stands for the value of `expr`; it may span lines. The text takes the escapes of a string, and two of its own: `` \` `` is a backtick and `\${` is the two characters `${`. A `}` in the text is a syntax error (a known bug); write it as `\x7D`.
+A template literal is written in backticks. Its text is static, and each `${expr}` in it stands for the value of `expr`; it may span lines. The text takes the escapes of a string, and two of its own: `` \` `` is a backtick and `\${` is the two characters `${`. Only `${` starts an interpolation, and the first `}` after its expression ends it: a `}` elsewhere in the text is text, `` `{"a": ${n}}` ``.
 
 A template is the array literal of its fragments: `` `Hi ${name}!` `` is `["Hi ", name, "!"]`, the static text as constant strings and each `${e}` the value of `e`, in the order written. A fragment with no text is left out, so `` `${a}${b}` `` has two elements and ``` `` ``` none. Everything an array literal does, a template does ([Array Literals](#array-literals)), and its type comes from where it is used, as an array literal's does:
 
@@ -827,6 +879,7 @@ test "a template is the array literal of its fragments" {
   assert total(&`Hi ${name}!`) == 7
   assert total(&["Hi ", name, "!"]) == 7
   assert count(&`Hi ${name}!`) == 3
+  assert total(&`{"a": ${name}}`) == 10   // {"a":  then bob then }
   assert count(&`${name}${name}`) == 2
   assert count(&``) == 0
   assert total(&`a \` and a \${`) == 12     // the text a ` and a ${
@@ -1433,7 +1486,7 @@ cannot assign int(1) to bool
 
 <!-- spec:end -->
 
-**Wide integers.** An `i128` or `u128` is two `i64`s, an `i256` or `u256` four, an `i512` or `u512` eight, least significant first, in registers and in memory alike (in memory, little-endian 64-bit limbs one after another, [9.6](#96-structs-and-slices-in-memory)). These work on them, through helper functions the compiler adds to the module or short `i64` sequences: `+`, `-` and `*` (wrapping, as on any integer), negation, `~`, `&`, `|`, `^`, the shifts and rotations, all six comparisons (signed or unsigned as the type is), widening from a narrower integer and between wide types, casts to a narrower integer (the low bits) and between signed and unsigned, and the builtins `min`, `max` and `abs` ([10.1](#101-numeric-builtins)). **Not implemented** on them, each a compile error: `/` and `%`, the saturating operators, casts to and from a float, and the bit counts `clz`, `ctz` and `popcnt`.
+**Wide integers.** An `i128` or `u128` is two `i64`s, an `i256` or `u256` four, an `i512` or `u512` eight, least significant first, in registers and in memory alike (in memory, little-endian 64-bit limbs one after another, [9.6](#96-structs-and-slices-in-memory)). These work on them, through helper functions the compiler adds to the module or, for the bitwise operators and `==` and `!=`, one `i64` instruction a limb ([11.5](#115-functions-the-compiler-adds)): `+`, `-` and `*` (wrapping, as on any integer), negation, `~`, `&`, `|`, `^`, the shifts and rotations, all six comparisons (signed or unsigned as the type is), widening from a narrower integer and between wide types, casts to a narrower integer (the low bits) and between signed and unsigned, and the builtins `min`, `max` and `abs` ([10.1](#101-numeric-builtins)). **Not implemented** on them, each a compile error: `/` and `%`, the saturating operators, casts to and from a float, and the bit counts `clz`, `ctz` and `popcnt`.
 
 <!-- spec:begin compile -->
 
@@ -2052,7 +2105,7 @@ func names(list: [][!]u8) -> u32 => list.len
 
 #### Optional Types
 
-A pointer, a slice and a host reference ([2.13](#213-host-references)) can be **optional**: it then holds a value or none. `?` is written directly before `*`, `[]`, `[*]` or a type name: `?*T`, `?*mut T`, `?*[N]T`, `?*[!]T`, `?[*]T`, `?[]T`, `?[]mut T`, `?Name`. Anything else after `?` is a syntax error: `?u32`, `?[4]u8`, `?[!]u8`, `?(*u8)`, `??*u8`. A number has no none, since every bit pattern of a `u8` is a value, and neither has a tuple, a struct or a fixed array. A name is made optional when it names a pointer, a slice or a host type: with `type P = *u8`, `?P` is a `?*u8`, and with `type Count = u32`, `?Count` is `cannot make Count optional: only a pointer, a slice or a host reference has a none`. An applied generic type is meant to be made optional the same way, but `?Box(u32)` is a syntax error (a known bug): name it first, `type B = Box(u32)`, and write `?B`. A type parameter is checked the same way in each instance: `?T` given `T = u32` is that error, `in keep(T = u32)`.
+A pointer, a slice and a host reference ([2.13](#213-host-references)) can be **optional**: it then holds a value or none. `?` is written directly before `*`, `[]`, `[*]` or a type name: `?*T`, `?*mut T`, `?*[N]T`, `?*[!]T`, `?[*]T`, `?[]T`, `?[]mut T`, `?Name`. Anything else after `?` is a syntax error: `?u32`, `?[4]u8`, `?[!]u8`, `?(*u8)`, `??*u8`. A number has no none, since every bit pattern of a `u8` is a value, and neither has a tuple, a struct or a fixed array. A name is made optional when it names a pointer, a slice or a host type: with `type P = *u8`, `?P` is a `?*u8`, and with `type Count = u32`, `?Count` is `cannot make Count optional: only a pointer, a slice or a host reference has a none`. An applied generic type is made optional the same way: with `func Box(comptime T: type) -> type => *T`, `?Box(u32)` is a `?*u32`, as `?B` is for `type B = Box(u32)`. A type parameter is checked the same way in each instance: `?T` given `T = u32` is that error, `in keep(T = u32)`.
 
 **None** is written `0` wherever an optional is wanted — a `let`, a result, an argument, a field, a global, an element of a literal or of `data` — and in a cast, `0 as ?[]u8` as `0 as ?*u8`. An optional slice that is none is the pointer 0 with the length 0; any slice whose pointer is 0 is none once it is optional. Program data starts at address 8 ([9.0](#90-data-layout)), so no `data` and no literal has the address 0, and an empty slice of real memory (`""`, `p[0..0]`) is not none.
 
@@ -2082,8 +2135,12 @@ func cell(p: ?*u32) -> u32 => if p == 0 { 0 } else { 1 }
 func unnamed() -> Entry => Entry(9, 0)                     // the field gives the 0 its type
 func named(s: ?Name) -> u32 => if let x = s { x.len } else { 99 }
 func keep(comptime T: type, x: ?T) -> ?T => x
+func Box(comptime T: type) -> type => *T
+func open(b: ?Box(u32)) -> u32 => if let p = b { p.* } else { 0 }   // a ?*u32
 
 test "none is 0 for an optional pointer and an optional slice" {
+  assert open(0) == 0
+  assert open(&7) == 7
   assert named("ab") == 2
   assert named(0) == 99
   assert size(keep(find(2))) == 3
@@ -2198,7 +2255,7 @@ A pointer is **read-only** unless it is written with `mut`, and so is a slice an
 
 Only a `mut` one is written through: with `p` read-only, an assignment to `p.*`, to an element `p[i]`, to a field `p.x`, or through the address `&p[i]` of an element is `cannot write through const pointer — use *mut for mutable access`. A mutable pointer passes where a read-only one of the same type is wanted (the same holds for a slice and a many-pointer, and a `*mut [N]T` becomes a `[]mut T` or a `[]T`), and never the other way round. So a function takes a read-only pointer or slice unless it writes, and then any caller can pass what it has.
 
-`mut` belongs to one pointer: in `*mut *u8` the pointer that is pointed at can be replaced (`p.* = q`), but the byte it points at cannot be written (`p.*.* = 1` is refused). The other way round, a read-only pointer reads a mutable pointer, and that one is written through: with `p: **mut u8`, `p.*.* = 1` writes the byte and `p.* = q` is refused; with `h: *Heap`, whose field `items` is a `[*]mut u32`, `h.items[i] = x` writes an element and `h.items = q` is refused. A `data` without `mut` is read-only, and so is a literal: where a mutable pointer or slice is wanted, a literal is written with `mut`, which gives it memory of its own ([The `mut` Keyword on Literals](#the-mut-keyword-on-literals)). A cast between pointer types converts the address, and the type it gives may be `mut` (`p as *mut u8`); a slice is not cast (`cannot cast []u8 to []mut u8`). `mut` is written after `*`, `[]` and `[*]` only. After the brackets of a fixed array or a framing, as in `[3]mut u8` or `*[3]mut u8`, it is accepted and dropped (a known bug): `[3]mut u8` is a `[3]u8`, and `*[3]mut u8` a read-only `*[3]u8`. Write `*mut [3]u8`. `^T` is parsed as a type and stops the compiler with an internal error (`Missing semantic action for 'BaseType_boundaryPointer'`, a known bug): it is not a type of the language.
+`mut` belongs to one pointer: in `*mut *u8` the pointer that is pointed at can be replaced (`p.* = q`), but the byte it points at cannot be written (`p.*.* = 1` is refused). The other way round, a read-only pointer reads a mutable pointer, and that one is written through: with `p: **mut u8`, `p.*.* = 1` writes the byte and `p.* = q` is refused; with `h: *Heap`, whose field `items` is a `[*]mut u32`, `h.items[i] = x` writes an element and `h.items = q` is refused. A `data` without `mut` is read-only, and so is a literal: where a mutable pointer or slice is wanted, a literal is written with `mut`, which gives it memory of its own ([The `mut` Keyword on Literals](#the-mut-keyword-on-literals)). A cast between pointer types converts the address, and the type it gives may be `mut` (`p as *mut u8`); a slice is not cast (`cannot cast []u8 to []mut u8`). `mut` is written after `*`, `[]` and `[*]` only. After the brackets of a fixed array or a framing, as in `[3]mut u8` or `*[3]mut u8`, it is a syntax error, `[3]mut u8 is no type: mut is written after *, [] or [*], as in *mut [3]u8`: an array is as writable as the place it is in. `^T` is no type either (a syntax error).
 
 <!-- spec:begin compile -->
 
@@ -2257,6 +2314,22 @@ argument 1: a literal is constant: write `mut "hi"` for a []mut u8
 cannot write through const pointer — use *mut for mutable access
 cannot assign *u8 to *mut u8
 cannot write through const pointer — use *mut for mutable access
+```
+
+```ents
+func f(p: *[3]mut u8) { p[0] = 1 }
+```
+
+```errors
+[3]mut u8 is no type: mut is written after *, [] or [*], as in *mut [3]u8
+```
+
+```ents
+export func f(p: ^u8) -> u8 => 0
+```
+
+```errors
+Line 1, col 18
 ```
 
 <!-- spec:end -->
@@ -4809,6 +4882,29 @@ test "an f32 def widens from its own type, in data as in code" {
   assert cast == casted()
   assert casts[0] == casted()
   assert casted() == 1.0
+}
+```
+
+<!-- spec:end -->
+
+An `f32` worked out from an expression, `(16777217.0 + 0.1):f32`, is computed in `f32` step by step, in code and wherever it is laid out in data: as an element, repeated, in a row of a table or of a packed array. The compiler lays out the last three from the `f64` value of the expression, rounded once (a known bug, [#280](https://github.com/creationix/encantis/issues/280)):
+
+<!-- spec:begin compile -->
+
+```ents known-bug=#280
+data flat: *[1]f64 = [(16777217.0 + 0.1):f32]
+data rep: *[2]f64 = [(16777217.0 + 0.1):f32; 2]
+data table: *[1][2]f64 = [[(16777217.0 + 0.1):f32, 0.0]]
+data packed: *[1x2]f64 = [[(16777217.0 + 0.1):f32, 0.0]]
+
+func code() -> f64 => (16777217.0 + 0.1):f32
+
+test "an f32 expression is computed in f32, in data as in code" {
+  assert code() == 16777216.0
+  assert flat[0] == code()
+  assert rep[0] == code()
+  assert table[0][0] == code()
+  assert (packed as *[2]f64)[0] == code()
 }
 ```
 
@@ -13326,7 +13422,7 @@ A float truncates toward zero, and the `trunc` instructions trap on NaN, an infi
 
 | Encantis | WASM |
 |----------|------|
-| `if`/`elif`/`else` | `if`/`else`, an `elif` as an `if` in the `else` (an `elif let` as the test of an `if let` there); `(if (result T) ...)` where it gives a value. A chain of about 150 `elif` or `elif let` branches nests deeper than wabt reads, and the command line cannot assemble it (a known bug) |
+| `if`/`elif`/`else` | `if`/`else`, an `elif` as an `if` in the `else` (an `elif let` as the test of an `if let` there); `(if (result T) ...)` where it gives a value. A chain of about 150 `elif` or `elif let` branches nests deeper than wabt reads, and the command line cannot assemble it (a known bug, [#277](https://github.com/creationix/encantis/issues/277), pinned in `spec/checks.md`) |
 | `match` | one comparison per arm in the order written, as nested `if`/`else`; with no `_` arm the last `else` is `unreachable`. More than 64 arms (one test each, whatever its patterns), or arms that nested would put code more than 100 `if`s, `block`s and `loop`s deep, are flat instead where that nests less: one `block` holds an `if` for each, whose `then` leaves the block with its value (`br`), and then what the last `else` would be, where that is a flat `match` (a `match` in the `_` arm of a `match`) its `if`s in the same `block`. Nested, the code of the kth arm is k `if`s deep; flat, 2 (the `block` and its `if`). A function whose code would still be more than 100 deep (such a `match` inside loops, or in the arms of other matches), or past the limit of [2.12](#212-limits), is written again with each `match` in the form that nests less. A text tool (wabt, which the command line assembles with) reads nested code to a depth of only about 150, and a function nested deeper than it reads is an error ([2.12](#212-limits)); the tests of an enum's load and store are written the same way |
 | `while c { ... }` | `(block $break (loop $continue (br_if $break (i32.eqz c)) ... (br $continue)))` |
 | `loop { ... }` | `(block $break (loop $continue ... (br $continue)))` |
@@ -13362,14 +13458,14 @@ A value in memory is read and written one wasm value at a time, at its offset ([
 | a wide integer | one `i64.load` per limb, from the lowest | one `i64.store` per limb |
 | a slice, a struct, a fixed array | one access per part, each at its offset | the same |
 
-A constant offset is the instruction's `offset=` immediate: `p.y` of a `*Point` with `type Point = (x: f32, y: f32)` is `(f32.load offset=4 p)`. An index computes the address as the start plus the index times the element's size. The alignment the instructions declare is the natural one, which is only a hint: data is not aligned ([9.0](#90-data-layout)), and an unaligned access gives the same result.
+A constant offset is the instruction's `offset=` immediate: `p.y` of a `*Point` with `type Point = (x: f32, y: f32)` is `(f32.load offset=4 p)`. The compiler adds the offset to the address instead, `(f32.load (i32.add p (i32.const 4)))`, for a field read or written by itself, and uses the immediate only where it reads or writes a whole struct (a known bug, [#158](https://github.com/creationix/encantis/issues/158), pinned in `packages/compiler/codegen.test.ts`). An index computes the address as the start plus the index times the element's size. The alignment the instructions declare is the natural one, which is only a hint: data is not aligned ([9.0](#90-data-layout)), and an unaligned access gives the same result.
 
 ### 11.5 Functions the Compiler Adds
 
 A few operations are calls of a function that the compiler adds to the module, once, where the program uses them:
 
 - `$__mul_hi`, for `mul_hi` ([10.2](#102-integer-builtins));
-- `$__w…`, one for each operation on a wide integer (`i128` to `u512`) that the program uses: arithmetic, bitwise operations, shifts and rotations, comparisons, negation, `min`, `max`, `abs`, sign extension, and the store of one into an array literal;
+- `$__w…`, one for each operation on a wide integer (`i128` to `u512`) that the program uses: arithmetic, shifts and rotations, the comparisons `<`, `<=`, `>` and `>=`, negation, `min`, `max`, `abs`, sign extension, and the store of one into an array literal. `&`, `|`, `^`, `~`, `==` and `!=` are written in place, one `i64` instruction for each limb (`==` joins the limbs' `i64.eq`s with `i32.and`), where each operand is a variable, a field or a constant; with an operand that is a call or another computed value they are a `$__w…` call too;
 - `$__host_globals`, the module's start function, where it imports a global of a plain host type: it traps when the host gave null ([2.13](#213-host-references)).
 
 `encantis test` compiles each `test` block as a function of its own, and imports `__assert_fail` from the module `test`: there a false `assert` calls it with the source position before it traps, so the runner can say where. The position is the offset of the `assert` in its file, passed as a constant: nothing is laid out for it. A program built otherwise has neither.
@@ -13961,13 +14057,13 @@ A stack of 256 KiB in the module's memory. Allocating moves its top up; nothing 
 |---|---|
 | `mark() -> u32` | The top of the stack, as an address |
 | `reset(m: u32)` | Frees everything allocated since the mark `m` was taken. Traps for an address outside the stack, below it or past its end, which no mark is |
-| `alloc(n: u32) -> u32` | The address of `n` bytes, aligned to 8. Traps when they do not fit in the room left, for any `n`: an `n` near 2^32 traps too, and the stack is left as it was, but for the padding to 8. The 8 is counted from the start of the stack, not from address 0, so the address is a multiple of 8 only when the stack starts at one, which data laid out before it, such as a `*[!]T` anywhere in the program, can prevent (a known bug) |
+| `alloc(n: u32) -> u32` | The address of `n` bytes, a multiple of 8 wherever the stack starts (data laid out before it, such as a `*[!]T`, can leave its start at any address). Traps when they do not fit in the room left, for any `n`: an `n` near 2^32 traps too, and the stack is left as it was, but for the padding to 8 |
 | `zeroed(n: u32) -> u32` | The same, the bytes set to zero |
 | `extend(n: u32) -> u32` | `n` more bytes right after the top, not aligned: grows the topmost allocation in place. Traps when they do not fit, as `alloc` does |
 
 An address is cast to the pointer it is used as: `alloc(sizeof(Pt) * 4) as [*]mut Pt`. A program that needs a larger stack copies the file and makes its `space` larger, keeping its length a multiple of 8.
 
-`n` is checked against the room left, the length of the stack less its top, which does not wrap, since the top is never past the end; the top plus `n` could. A size that a caller works out, such as a count times `sizeof(T)`, can wrap before `alloc` sees it: `alloc` then gets the wrapped size, which may fit, so it is for the caller to check the count. The containers of the library do not (a known bug): `vec(u64, 0x20000000)` asks for 2^32 bytes, which is 0 bytes, and its first `push` writes where the next allocation goes; a set or a map whose table, 2^`bits` slots times the size of a slot, is 2^32 bytes or more asks for that size wrapped, and where the size is a multiple of 2^32 (2^28 slots of 16 bytes) that is a table of no bytes, past which it writes its entries. `1 << bits` takes `bits` mod 32, so a `bits` of 32 is a table of one slot.
+`n` is checked against the room left, the length of the stack less its top, which does not wrap, since the top is never past the end; the top plus `n` could. A size that a caller works out, such as a count times `sizeof(T)`, can wrap before `alloc` sees it: `alloc` then gets the wrapped size, which may fit, so it is for the caller to check the count. The containers of the library do: `vec(u64, 0x20000000)`, whose 2^32 bytes a `u32` does not count, traps, as does a `push` that would double its storage past that, and so does a set or a map whose table, 2^`bits` slots times the size of a slot, would be 2^32 bytes or more, or whose `bits` is 32 or more.
 
 ### 13.5 `vec`: A Growable Array
 

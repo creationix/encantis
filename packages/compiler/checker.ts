@@ -3062,7 +3062,7 @@ class CheckContext {
       }
 
       case 'pointer':
-        return pointer(this.resolveForwardRefsInType(t.pointee, made), t.boundary, t.mutable, t.optional)
+        return pointer(this.resolveForwardRefsInType(t.pointee, made), t.mutable, t.optional)
 
       case 'array':
         return array(this.resolveForwardRefsInType(t.element, made), t.sizes)
@@ -3222,7 +3222,7 @@ class CheckContext {
       let ptrType = dataLiteral.ptrType
       const shape = unwrap(ptrType)
       if (isMut && shape.kind === 'pointer') {
-        ptrType = pointer(shape.pointee, shape.boundary, true)
+        ptrType = pointer(shape.pointee, true)
       } else if (isMut && shape.kind === 'slice') {
         ptrType = slice(shape.element, true)
       }
@@ -3277,7 +3277,7 @@ class CheckContext {
         this.addLiteral(dataId, laidOut, arrType)
         this.requireConstants(decl.ident, laidOut)
       }
-      const named = declaredShape?.kind === 'pointer' ? declaredType! : pointer(type, false, isMut)
+      const named = declaredShape?.kind === 'pointer' ? declaredType! : pointer(type, isMut)
       const sym = {
         kind: 'def' as const,
         type: named,
@@ -3300,8 +3300,8 @@ class CheckContext {
     const refusedValue = unresolved(inferredType)
     if (!refusedValue) this.error(decl.span.start, `data value must be a literal (array, string, tuple, or scalar)`)
     const addressed = declaredType && (unwrap(declaredType).kind === 'pointer' || unwrap(declaredType).kind === 'slice')
-    const refusedType = !declaredType ? (refusedValue ? RECOVERY : pointer(this.concretize(inferredType), false, isMut))
-      : addressed ? declaredType : pointer(declaredType, false, isMut)
+    const refusedType = !declaredType ? (refusedValue ? RECOVERY : pointer(this.concretize(inferredType), isMut))
+      : addressed ? declaredType : pointer(declaredType, isMut)
     const sym = { kind: 'def' as const, type: refusedType, value: { kind: 'data_ptr' as const, id: value.span.start } }
     this.moduleScope.symbols.set(dataKey, sym)
     this.currentScope.symbols.set(decl.ident, sym)
@@ -3316,7 +3316,7 @@ class CheckContext {
   private dataType(decl: AST.DataDecl, type: ResolvedType): ResolvedType {
     const shape = unwrap(type)
     if (unresolved(type) || shape.kind === 'pointer' || shape.kind === 'slice') return type
-    const named = pointer(type, false, this.exprHasMut(ungrouped(decl.value)))
+    const named = pointer(type, this.exprHasMut(ungrouped(decl.value)))
     this.error(decl.type!.span.start, `the type written on data is the name's, a pointer to what is laid out: write \`${typeToString(named)}\``)
     return named
   }
@@ -3733,7 +3733,7 @@ class CheckContext {
     // Where nothing wants a pointer, a number or a tuple needs one written.
     const laid = held && ['pointer', 'slice'].includes(unwrap(held).kind)
     const typed = held && !laid && literal.kind !== 'ArrayExpr' && literal.kind !== 'RepeatExpr'
-      ? ` where a ${typeToString(pointer(this.concretize(held), false, true))} is wanted: drop the & and give the value that type`
+      ? ` where a ${typeToString(pointer(this.concretize(held), true))} is wanted: drop the & and give the value that type`
       : ' already: drop the &'
     this.error(ref.span.start, `${prefix}\`${text}\` is a writable cell of its own${typed}`)
   }
@@ -5731,7 +5731,7 @@ class CheckContext {
       }
       case 'pointer': {
         const ct = this.concretize(type.pointee)
-        return ct !== type.pointee ? pointer(ct, type.boundary, type.mutable) : type
+        return ct !== type.pointee ? pointer(ct, type.mutable) : type
       }
       default:
         return type
@@ -5913,7 +5913,7 @@ class CheckContext {
           // elements already
           const held = pointee.kind === 'array' && !isValueArray(pointee) && !pointee.sizes?.includes('_')
           if (!held) this.neverInMemory(pointee, type.span.start, 'point to')
-          return pointer(pointee, false, type.mutable, type.optional)
+          return pointer(pointee, type.mutable, type.optional)
         } finally {
           this.pointee = outer
         }
@@ -6768,7 +6768,7 @@ class CheckContext {
     const u = unwrap(type)
     if (u.kind !== 'array') {
       const held = u.kind === 'tuple' || u.kind === 'primitive' || u.kind === 'pointer' || u.kind === 'slice'
-      return held ? pointer(type, false, mutable) : null
+      return held ? pointer(type, mutable) : null
     }
     const sizes: number[] = []
     let element: ResolvedType = type
@@ -6776,7 +6776,7 @@ class CheckContext {
       sizes.push(a.sizes?.[0] as number)
       element = a.element
     }
-    return sizes.length === 0 ? null : pointer(array(element, sizes), false, mutable)
+    return sizes.length === 0 ? null : pointer(array(element, sizes), mutable)
   }
 
   // Reaches a fixed array that lies in memory through its address, from
@@ -6864,7 +6864,7 @@ class CheckContext {
         (operand as AST.LiteralExpr | AST.ArrayExpr | AST.RepeatExpr).dataId = operand.span.start
       }
       this.addLiteral(operand.span.start, operand, { kind: 'array', element: cell, sizes: [1] })
-      const result = pointer(cell, false, !!shape.mutable)
+      const result = pointer(cell, !!shape.mutable)
       this.exprTypes.set(expr, result)
       return result
     }
@@ -6895,7 +6895,7 @@ class CheckContext {
       }
       if (cellLiteral.kind === 'LiteralExpr') (cellLiteral as AST.LiteralExpr).dataId = cellLiteral.span.start
       if (this.errorsReported === said) this.addLiteral(cellLiteral.span.start, cellLiteral, { kind: 'array', element: cell, sizes: [1] })
-      const result = pointer(cell, false, true)
+      const result = pointer(cell, true)
       // A look takes it back with the literal it registered (see untraced).
       if (!this.cells.has(expr)) this.cellLog.push(expr)
       this.cells.set(expr, result)
@@ -7361,7 +7361,7 @@ class CheckContext {
       const said = this.errorsReported
       const held = this.layOut(() => this.inferExprOf(expr, false))
       const cell = this.errorsReported === said && !hostIn(held) ? this.concretize(held) : null
-      if (cell && unwrap(cell).kind === 'array') return this.checkExpr(expr, pointer(cell, false, true))
+      if (cell && unwrap(cell).kind === 'array') return this.checkExpr(expr, pointer(cell, true))
       return held
     }
     // What a `mut` literal holds is writable with it (see requireMutLiteral).
@@ -7477,7 +7477,6 @@ class CheckContext {
           if (typeof literalSize === 'number') {
             annotationType = pointer(
               array(annotationType.pointee.element, annotationType.pointee.sizes.map(s => s === '_' ? literalSize : s)),
-              annotationType.boundary,
               annotationType.mutable,
             )
           }
@@ -7501,7 +7500,7 @@ class CheckContext {
         // writable copy of its own, a *mut [N]u8.
         const len = expr.value.bytes.length
         if (!typedByContext && expr.dataId === undefined) this.unplaced.push(expr)
-        return pointer(array(primitive('u8'), [len]), false, !!expr.mut)
+        return pointer(array(primitive('u8'), [len]), !!expr.mut)
       }
 
       case 'bool':
@@ -9459,7 +9458,7 @@ class CheckContext {
         this.error(expr.span.start, `cannot take the address of an element of ${typeToString(object)}: make a slice of it first, (${text}.ptr, ${text}.len), and take the address of the slice's element`)
         this.inferIndexValue(expr.operand.index)
         const u = unwrap(object)
-        return pointer(framed.element, false, u.kind === 'pointer' && !!u.mutable, true)
+        return pointer(framed.element, u.kind === 'pointer' && !!u.mutable, true)
       }
     }
     const said = this.errorsReported
@@ -9565,13 +9564,13 @@ class CheckContext {
           const settled = this.errorsReported === said && !hostIn(operandType)
           if (settled && (litExpr.kind === 'ArrayExpr' || litExpr.kind === 'RepeatExpr') && operandType.kind === 'comptime_array') {
             const cell = this.concretize(operandType)
-            if (unwrap(cell).kind === 'array') return this.checkExpr(expr, pointer(cell, false, writtenMut(litExpr)))
+            if (unwrap(cell).kind === 'array') return this.checkExpr(expr, pointer(cell, writtenMut(litExpr)))
           }
           const arrType: ArrayRT = { kind: 'array', element: operandType, sizes: [1] }
           // &literal is a constant cell, which may share its bytes with an
           // equal one; &mut literal a writable one of its own.
           this.addLiteral(dataId, litExpr, arrType)
-          return pointer(operandType, false, writtenMut(litExpr))
+          return pointer(operandType, writtenMut(litExpr))
         }
         // A variable is held in registers (9.2), and so is a field of one.
         const held = ungrouped(innerExpr)
@@ -9590,7 +9589,7 @@ class CheckContext {
           this.error(expr.span.start, `& requires a literal, a value in memory, or an element of an array, slice or many-pointer${hint}`)
           if (hint) return operandType
         }
-        return pointer(operandType, false, true)
+        return pointer(operandType, true)
       }
     }
   }
@@ -10024,7 +10023,7 @@ class CheckContext {
         this.checkExpr(value, held)
         this.exprTypes.set(value, held)
       } else {
-        this.checkExpr(value, pointer(held, false, !!tableRow(dst) && dst.mutable))
+        this.checkExpr(value, pointer(held, !!tableRow(dst) && dst.mutable))
       }
       lengths(BigInt(valueType.count))
       return
@@ -10187,7 +10186,7 @@ class CheckContext {
       const element = this.rowOf(objType) ?? arr.element
       this.inferIndexValue(expr.index)
       this.exprTypes.set(expr, element)
-      return pointer(element, false, !!objType.mutable)
+      return pointer(element, !!objType.mutable)
     } else {
       return null
     }
@@ -10207,7 +10206,7 @@ class CheckContext {
         proven = this.indexInRange(expr, size)
       }
     }
-    return pointer(elem, false, mutable, !proven)
+    return pointer(elem, mutable, !proven)
   }
 
   private indexInRange(expr: AST.IndexExpr, arraySize: number): boolean {
@@ -10395,7 +10394,7 @@ class CheckContext {
         // nothing is loaded, but the row index is checked against N as any
         // other, and like a row of a table it has no optional type.
         const packed = sizes !== null && sizes.length > 1
-        const elem = packed ? pointer(array(arrayType.element, sizes.slice(1)), false, objType.mutable) : arrayType.element
+        const elem = packed ? pointer(array(arrayType.element, sizes.slice(1)), objType.mutable) : arrayType.element
         const shown = typeToString(objType)
         const notOptional = (problem: string): ResolvedType => {
           if (!this.insideIfLetCondition && this.runTimeArgument === 0) this.error(expr.index.span.start, `${problem} requires 'if let' or '??' (rows are not optional)`)
@@ -10695,7 +10694,7 @@ class CheckContext {
         if (u.kind !== 'comptime_list' && u.kind !== 'comptime_array') return typeToString(t)
         const count = u.kind === 'comptime_list' ? u.elements.length : u.count
         const held = array(elementOf(u) ?? known, [count])
-        return typeToString(t.kind === 'pointer' ? pointer(held, false, t.mutable) : held)
+        return typeToString(t.kind === 'pointer' ? pointer(held, t.mutable) : held)
       }
       this.error(at.span.start, `branches have different types: ${shown(odd.type)} and ${shown(type)}${fix}`)
       // Refused: what it is used for says nothing more.

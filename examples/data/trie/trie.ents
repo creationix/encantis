@@ -11,13 +11,16 @@
 // (fewer where they pass the top bit).
 
 // The leaf the key leads to, its word with the tag bit; -1 when the key is
-// not in the trie, and -2 when a node or an entry would lie past its end. A
+// not in the trie, and -2 when a node or an entry would lie past its end, or
+// the walk goes round a cycle. A
 // leaf whose payload is all ones is the word -2 too, so no trie holds that
 // payload.
 export func walk_trie(trie: []u64, key: u64) -> i64 {
   let at: u32 = 0               // the node's word index
   let shift: u8 = 0             // where the symbol starts in the key
-  loop {
+  // A walk of a trie with no cycle reads each node once at most, and each
+  // node takes a word at least: a walk longer than that has met a cycle.
+  for step in trie.len {
     let bits = if let w = trie[at] { w } else { return -2 }
     let bit = 1:u64 << ((key >> shift) & 0x3f)
     shift = (shift + 6) % 64
@@ -26,6 +29,7 @@ export func walk_trie(trie: []u64, key: u64) -> i64 {
     return entry as i64 when entry & 1 == 0
     at = (entry >> 1) as u32
   }
+  return -2
 }
 
 test "walk-trie" {
@@ -47,5 +51,9 @@ test "walk-trie" {
     assert walk_trie(&[], 1) == -2
     assert walk_trie(&[0x22:u64], 1) == -2
     assert walk_trie(&[0x22:u64, 10, 101], 5 | 2 << 6) == -2
+  }
+
+  test "an entry that points back to the root" {
+    assert walk_trie(&[0x1:u64, 1], 0) == -2
   }
 }
