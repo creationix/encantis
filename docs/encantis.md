@@ -984,7 +984,7 @@ argument 1: cannot assign (x: u32, y: u32) to *Point: write `&Point(3, 4)` to la
 
 <!-- spec:end -->
 
-A literal laid out in a function is one cell for its place in the source, in the data section. The compiler writes its constant parts there once, when it builds the module, and never again; the parts known only at run time (`[x, 2]`) are stored into the cell each time the literal is evaluated, in the order written. A tuple or struct literal is the same, written with a constructor too, and so is an array inside one: `mut (x, 0:u32)` stores `x` each time, and its `0` was written when the module was built; `mut (items: [next(), 0:u32], tag: 0:u32)` calls `next` and stores its result each time, and nothing else. Nothing is allocated when the function runs, and so:
+A literal laid out in a function is one cell for its place in the source, in the data section. The compiler writes its constant parts there once, when it builds the module, and never again; the parts known only at run time (`[x, 2]`) are stored into the cell each time the literal is evaluated, in the order written. A tuple or struct literal is the same, written with a constructor too, also beside an enum field, and so is an array or a repeat inside one: `mut (x, 0:u32)` stores `x` each time, and its `0` was written when the module was built; `mut (items: [next(), 0:u32], tag: 0:u32)` calls `next` and stores its result each time, and nothing else. Nothing is allocated when the function runs, and so:
 
 - A cell outlives the call: a pointer to it can be returned and kept.
 - What is written through a pointer to a cell stays there: the next evaluation, the next call and a recursive call all see the same cell, like a `static` in C. A cell that must start from its literal's value on each call is set there (`n.* = 0`), or is a variable instead, when it needs no address.
@@ -1041,7 +1041,23 @@ func bag() -> u32 {
   return b.items[0] + b.items[1]
 }
 
+enum Mark { Plain, Seen }
+
+func marked(x: u32) -> u32 {
+  let c: *mut (start: u32, seen: u32, mark: Mark) = mut (start: x, seen: 0:u32, mark: Plain)
+  c.seen += 1
+  return c.seen
+}
+
+func pairs(x: u32) -> u32 {
+  let r: *mut (items: [2](u32, u32), n: u32) = mut (items: [(x, 0:u32); 2], n: 0:u32)
+  r.items[1].1 += 1                              // x is stored each time, the 0 kept
+  return r.items[1].1
+}
+
 test "a tuple's constant parts are written once, as an array's are" {
+  assert marked(1) == 1 && marked(2) == 2
+  assert pairs(5) == 1 && pairs(6) == 2
   assert tally(3) == 1
   assert tally(4) == 2
   assert counted(3) == 1
@@ -7079,7 +7095,7 @@ integer '/' by zero: it always traps
 
 <!-- spec:end -->
 
-**Saturating arithmetic.** `+|`, `-|` and `*|` (and `+|=`, `-|=`, `*|=`) clamp at the bounds of the type instead of wrapping: the result is the exact sum, difference or product when it fits, else the bound it went past. `250:u8 +| 10` is 255, `3:u8 -| 5` is 0, `-100:i8 -| 100` is -128. They take integers of 64 bits or fewer (a float is `'+|' needs integer operands, not f64`; on a wide integer they are not implemented: `'+|' on u128 is not supported yet`), and bind as `+` and `*` do. Each is a call of a small function the compiler adds to the module, one per operator and type used (`$__sat_add_u8`), which computes the exact result in an `i64` for 32 bits or fewer, and checks the wrapped one for overflow at 64 bits. Of constants of a type it is a constant, clamped as at run time; with no type it has no bounds, so it is computed once it has one.
+**Saturating arithmetic.** `+|`, `-|` and `*|` (and `+|=`, `-|=`, `*|=`) clamp at the bounds of the type instead of wrapping: the result is the exact sum, difference or product when it fits, else the bound it went past. `250:u8 +| 10` is 255, `3:u8 -| 5` is 0, `-100:i8 -| 100` is -128. They take integers of 64 bits or fewer (a float is `'+|' needs integer operands, not f64`; on a wide integer they are not implemented: `'+|' on u128 is not supported yet`), and bind as `+` and `*` do. Each is a call of a small function the compiler adds to the module, one per operator and type used (`$__sat_add_u8`), which computes the exact result in an `i64` for 32 bits or fewer, and checks the wrapped one for overflow at 64 bits. Of constants of a type it is a constant, clamped as at run time, and so it is where a type is given for it: a `def` with its type, `def full: u8 = 250 +| 10`, or the argument for a `comptime n: u8`. With no type at all it has no bounds and is no constant: `[2 +| 1]u8` is `array length must be a compile-time constant`.
 
 <!-- spec:begin compile -->
 
@@ -7089,6 +7105,9 @@ func drop(level: u8, by: u8) -> u8 => level -| by
 func scale(x: i32, k: i32) -> i32 => x *| k
 
 def full = 250:u8 +| 10
+def also: u8 = 250 +| 10                        // computed at the def's type
+
+func times(comptime n: u8) -> u32 => n as u32
 
 func clamped() -> u32 {
   let a: [250:u8 +| 10]u8 = [0:u8; 255]    // a length: the constant 255
@@ -7104,6 +7123,7 @@ test "saturating arithmetic clamps at the bounds" {
   assert scale(-3, 4) == -12
   assert full == 255
   assert clamped() == 255
+  assert also == 255 && times(250 +| 10) == 255
   let t: i64 = -9223372036854775807
   t -|= 5
   assert t == -9223372036854775808

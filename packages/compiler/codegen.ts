@@ -1610,7 +1610,9 @@ function cellStores(expr: AST.Expr, type: ResolvedType, at: number, ctx: Codegen
   let literal = ungroup(expr)
   while (literal.kind === 'AnnotationExpr') literal = ungroup(literal.expr)
   const u = unwrap(type)
-  if (RT.enumIn(type)) return null
+  // An enum is stored whole, its tag and payload together; a struct that
+  // holds one stores its other run-time fields alone all the same.
+  if (u.kind === 'enum') return null
   if (literal.kind === 'CallExpr') {
     const built = ctx.calls.get(literal)
     if (built?.kind === 'TupleExpr') literal = built
@@ -1618,11 +1620,14 @@ function cellStores(expr: AST.Expr, type: ResolvedType, at: number, ctx: Codegen
       literal = { kind: 'TupleExpr', elements: literal.args, span: literal.span }
     }
   }
-  if (literal.kind === 'ArrayExpr' && u.kind === 'array' && RT.isValueArray(u)) {
+  if ((literal.kind === 'ArrayExpr' || literal.kind === 'RepeatExpr') && u.kind === 'array' && RT.isValueArray(u)) {
     const size = byteSize(u.element)
     if (size === null) return null
     const stores: string[] = []
-    for (const [k, element] of literal.elements.entries()) {
+    // A repeat's value is each element in turn, evaluated for each (1.4)
+    const repeated = literal.kind === 'RepeatExpr' ? literal.value : null
+    const elements = literal.kind === 'ArrayExpr' ? literal.elements : Array.from({ length: u.sizes?.[0] as number }, () => repeated as AST.Expr)
+    for (const [k, element] of elements.entries()) {
       if (!isRuntimeField(element, ctx)) continue
       const place = at + k * size
       stores.push(cellStores(element, u.element, place, ctx) ?? storeToMemory(u.element, `(i32.const ${place})`, exprToWat(element, ctx), ctx, element))

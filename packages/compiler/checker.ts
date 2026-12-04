@@ -3121,7 +3121,10 @@ class CheckContext {
     // (value):type: (7 / 2):f64 is 3.5, and (1 / 0):f64 infinity (3.1). A
     // cast is computed in the type it has been given (`122 as u32`).
     let value = laidOut ? null : this.evalComptimeExpr(decl.value) ?? this.evalComptimeExpr(decl.value, true)
-    if (!laidOut && decl.type && declaredType && isFloat(unwrap(declaredType)) && !isFloat(unwrap(inferredType))) {
+    // So is a saturating operation, which has a value once it has a type:
+    // `def full: u8 = 250 +| 10` is 255 (4.1).
+    const computedAt = declaredType && ((isFloat(unwrap(declaredType)) && !isFloat(unwrap(inferredType))) || (value === null && isInteger(unwrap(declaredType))))
+    if (!laidOut && decl.type && declaredType && computedAt) {
       const annotated: AST.AnnotationExpr = { kind: 'AnnotationExpr', expr: decl.value, type: decl.type, span: decl.value.span }
       this.attempt(null, () => this.inferExpr(annotated))
       value = this.evalComptimeExpr(annotated) ?? value
@@ -11592,7 +11595,7 @@ class CheckContext {
     // As in a length: a def declared further down is a number here too
     this.collectDefsIn(arg.value)
     this.inferFloatAnnotations(arg.value)
-    const value = this.evalComptimeExpr(arg.value)
+    const value = this.evalComptimeExpr(arg.value) ?? this.saturatedAt(arg.value, () => owner.resolveType(param.type))
     if (value === null) {
       const unknown = unknownNames(arg.value).find((name) => !this.lookup(name.name) && !this.isLeftOut(name.name) && !this.signatureNames?.has(name.name))
       if (unknown) return fail(this.unknownIdentifier(unknown.name, true))
@@ -12303,6 +12306,22 @@ class CheckContext {
     return { kind: 'TypeApply', name: call.callee.name, args, span: call.span }
   }
 
+  // The value of a constant with a saturating operator in it, which has one
+  // once it has a type (4.1): at the type of the parameter it is given for.
+  private saturatedAt(expr: AST.Expr, type: () => ResolvedType): ComptimeValue | null {
+    const saturating = (e: AST.Expr): boolean => {
+      const u = ungrouped(e)
+      if (u.kind === 'BinaryExpr') return ['+|', '-|', '*|'].includes(u.op) || saturating(u.left) || saturating(u.right)
+      if (u.kind === 'UnaryExpr') return saturating(u.operand)
+      return false
+    }
+    if (!saturating(expr)) return null
+    const wanted = type()
+    if (!isInteger(unwrap(wanted))) return null
+    this.attempt(null, () => this.checkExpr(expr, wanted))
+    return this.evalComptimeExpr(expr)
+  }
+
   // The one place a comptime argument is evaluated. A type argument is read as
   // a type because of where it stands, as after a colon, and resolved in the
   // calling module.
@@ -12313,7 +12332,7 @@ class CheckContext {
       // is. The instance gets the value it has in that type: ~0 for a
       // `comptime m: u8` is 255.
       if (!this.typeApplied(arg)) this.inferFloatAnnotations(arg)
-      const constant = this.typeApplied(arg) ? null : this.evalComptimeExpr(arg)
+      const constant = this.typeApplied(arg) ? null : this.evalComptimeExpr(arg) ?? this.saturatedAt(arg, () => owner.resolveType(param.type))
       if (constant === null || constant.kind === 'data_ptr' || constant.kind === 'type' || constant.kind === 'func') {
         // A refused value (a refused operator, a use of a refused def, a
         // variant of an enum left out) has its one error: that it is no
