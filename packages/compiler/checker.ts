@@ -105,7 +105,7 @@ export type ComptimeValue =
   | { kind: 'type'; type: ResolvedType }  // the argument of `comptime T: type`
   // The argument of a comptime function parameter: a function of the module,
   // by the name it is called by
-  | { kind: 'func'; name: string; type: ResolvedType & { kind: 'func' }; inline: boolean; sets?: CaptureSets; shown?: string }
+  | { kind: 'func'; name: string; type: ResolvedType & { kind: 'func' }; sets?: CaptureSets; shown?: string }
 
 export type Symbol =
   | { kind: 'type'; type: ResolvedType; unique: boolean }
@@ -116,7 +116,7 @@ export type Symbol =
   // `nested`: a function declared in a body (reference 3.4). `sets`: what a
   // call of it captures and writes, for a nested function and for a
   // comptime function parameter given a function that captures (N13, N30).
-  | { kind: 'func'; type: ResolvedType & { kind: 'func' }; inline: boolean; alias?: string; host?: true; nested?: NestedFunc; sets?: CaptureSets; shown?: string }
+  | { kind: 'func'; type: ResolvedType & { kind: 'func' }; alias?: string; host?: true; nested?: NestedFunc; sets?: CaptureSets; shown?: string }
   // `fromHost`: imported from the host, which gives its value once: an
   // immutable wasm global, read-only here
   | { kind: 'global'; type: ResolvedType; fromHost?: true }
@@ -2092,7 +2092,7 @@ class CheckContext {
   firstDeclared(offset: number, file?: string): string {
     let at = offset % INSTANCE_STRIDE
     if (!this.source) return file ? ` (first declared in ${file})` : ''
-    const keywords = /^(?:(?:export|inline|func|def|data|global|memory)\s+)+/.exec(this.source.slice(at, at + 64))
+    const keywords = /^(?:(?:export|func|def|data|global|memory)\s+)+/.exec(this.source.slice(at, at + 64))
     if (keywords && /^[A-Za-z_]/.test(this.source.slice(at + keywords[0].length))) at += keywords[0].length
     return ` (first declared at ${file ? `${file}:` : ''}${lineAndColumn(this.source, at)})`
   }
@@ -2174,10 +2174,10 @@ class CheckContext {
               this.errors.push({ offset: item.span.start, message: `'${item.name}' in '${decl.module}' is not a function` })
               break
             }
-            this.declareFunc(item.item, name, { kind: 'func', type: exported.type, inline: exported.inline }, inTest, `${from}:${item.name}`)
+            this.declareFunc(item.item, name, { kind: 'func', type: exported.type }, inTest, `${from}:${item.name}`)
           } else {
             const sig = this.resolveSignature(item.item.signature)
-            const sym: Symbol = isSource ? { kind: 'func', type: sig, inline: false } : { kind: 'func', type: sig, inline: false, host: true }
+            const sym: Symbol = isSource ? { kind: 'func', type: sig } : { kind: 'func', type: sig, host: true }
             this.declareFunc(item.item, name, sym, inTest, isSource ? `${from}:${item.name}` : undefined)
           }
           break
@@ -2288,7 +2288,6 @@ class CheckContext {
   private importSignature(name: string, imported: AST.ImportFunc): void {
     const decl: AST.FuncDecl = {
       kind: 'FuncDecl',
-      inline: false,
       ident: name,
       signature: imported.signature,
       body: { kind: 'Block', stmts: [], span: { start: imported.span.end, end: imported.span.end } },
@@ -2465,7 +2464,7 @@ class CheckContext {
     }
     for (const { at, message } of this.defNamedFields(decl)) this.error(at, message)
     const sig = this.resolveSignature(decl.signature)
-    this.declareFunc(decl, decl.ident, { kind: 'func', type: sig, inline: decl.inline }, inTest)
+    this.declareFunc(decl, decl.ident, { kind: 'func', type: sig }, inTest)
   }
 
   // A test's function or import refused its name has a type of its own all
@@ -2476,7 +2475,7 @@ class CheckContext {
   private keepOwn(decl: AST.FuncDecl | AST.ImportFunc, exported?: Symbol): void {
     if (isGenericSignature(decl.signature)) return
     if (exported) {
-      if (exported.kind === 'func') this.refusedOwn.set(decl, { kind: 'func', type: exported.type, inline: exported.inline })
+      if (exported.kind === 'func') this.refusedOwn.set(decl, { kind: 'func', type: exported.type })
       return
     }
     const errors = this.errors.length
@@ -2488,7 +2487,7 @@ class CheckContext {
     // function's body, module code, a later test) to say them.
     const typeFuncs = [...this.moduleScope.symbols.values()].flatMap((sym) => (sym.kind === 'typefunc' ? [{ sym, valid: sym.valid, named: sym.named, cached: new Set(sym.cache.keys()) }] : []))
     const unknown = new Set(this.unknownInTypes)
-    this.refusedOwn.set(decl, { kind: 'func', type: this.resolveSignature(decl.signature), inline: decl.kind === 'FuncDecl' && decl.inline })
+    this.refusedOwn.set(decl, { kind: 'func', type: this.resolveSignature(decl.signature) })
     if (this.errorsReported > reported) {
       for (const { sym, valid, named, cached } of typeFuncs) {
         if (valid && !sym.valid) {
@@ -2589,9 +2588,11 @@ class CheckContext {
   // A function the module declares or imports with the name of a builtin is
   // what that name calls in the module: said once, where it is declared. A
   // variable of the name is no function, and calls of the name still reach
-  // the builtin (reference 10).
+  // the builtin (reference 10). A primitive type's name is no function's:
+  // u32(x) would read as a cast (#92).
   private replacesBuiltin(name: string, offset: number): void {
-    if (BUILTIN_NAMES.has(name)) this.warn(offset, `'${name}' replaces the builtin ${name} in this module`)
+    if (PRIMITIVE_NAMES.has(name)) this.error(offset, primitiveNamed(name))
+    else if (BUILTIN_NAMES.has(name)) this.warn(offset, `'${name}' replaces the builtin ${name} in this module`)
   }
 
   // A test's function takes over the name of the module's function, for the
@@ -2753,7 +2754,7 @@ class CheckContext {
   // (see firstDeclared)
   private nameAt(offset: number): number {
     if (!this.source) return offset
-    const keywords = /^(?:(?:export|inline|func|def|data|global|memory)\s+)+/.exec(this.source.slice(offset, offset + 64))
+    const keywords = /^(?:(?:export|func|def|data|global|memory)\s+)+/.exec(this.source.slice(offset, offset + 64))
     return keywords && /^[A-Za-z_]/.test(this.source.slice(offset + keywords[0].length)) ? offset + keywords[0].length : offset
   }
 
@@ -4459,7 +4460,7 @@ class CheckContext {
   }
 
   // A many-pointer is refused where it's written through; memcpy may read from one.
-  private checkMemOpPtr(expr: AST.Expr, context: string, allowManyPointer = false, written = false, oneValue = false): ResolvedType {
+  private checkMemOpPtr(expr: AST.Expr, context: string, allowManyPointer = false, written = false): ResolvedType {
     const type = this.inferExpr(expr)
     // A refused value has its error, and so has a pointer to a type that
     // did not resolve, which may or may not be an array. A pointer to an
@@ -4484,12 +4485,7 @@ class CheckContext {
       if (value.kind === 'LiteralExpr' || value.kind === 'IfExpr' || value.kind === 'MatchExpr') this.checkExpr(value, type)
       return type
     }
-    // memzero of a *mut T: the sizeof(T) bytes of the one value
-    if (oneValue && u.kind === 'pointer' && !u.optional && unwrap(u.pointee).kind !== 'array' && byteSize(u.pointee) !== null) {
-      if (!u.mutable) this.error(expr.span.start, `${context}: cannot write through const pointer ${typeToString(type)} — use *mut for mutable access`)
-      return type
-    }
-    this.error(expr.span.start, `${context}: expected *[N]T${oneValue ? ' or *mut T' : ''}, got ${typeToString(type)}`)
+    this.error(expr.span.start, `${context}: expected *[N]T, got ${typeToString(type)}`)
     return type
   }
 
@@ -4517,7 +4513,7 @@ class CheckContext {
     // A length counted in rows (n * sizeof(T) for a T that is a fixed array)
     // is past a table's bytes: the note says why, and what to write instead.
     const advice = ptrExpr.span.start >= INSTANCE_STRIDE ? rowsAdvice(row?.pointee ?? arrType)
-      : `${op === 'memset' ? 'set' : 'copy'} the rows one by one, as the arrays they are`
+      : 'copy the rows one by one, as the arrays they are'
     const notes = row
       ? [{ offset: ptrExpr.span.start, message: `a ${typeToString(srcType)} is a table of ${totalCount} pointers to rows, which lie apart (reference 2.5): ${advice}` }]
       : undefined
@@ -5821,7 +5817,10 @@ class CheckContext {
         this.pointee = type.pointee
         try {
           const pointee = this.resolveType(type.pointee)
-          this.neverInMemory(pointee, type.span.start, 'point to')
+          // An array held as its pointer ([!]T, [NxM]T) said so of its
+          // elements already
+          const held = pointee.kind === 'array' && !isValueArray(pointee) && !pointee.sizes?.includes('_')
+          if (!held) this.neverInMemory(pointee, type.span.start, 'point to')
           return pointer(pointee, false, type.mutable, type.optional)
         } finally {
           this.pointee = outer
@@ -5829,6 +5828,15 @@ class CheckContext {
       }
 
       case 'IndexedType': {
+        // An array held as its pointer, framed ([!]T) or packed ([NxM]T),
+        // is written right after its *: no other type is it (#84, #202)
+        const framed = type.specifiers.some((s) => s.kind === 'null')
+        const packed = (Array.isArray(type.size) ? type.size.length : type.size !== null ? 1 : 0) + type.specifiers.length > 1
+        if ((framed || packed) && this.pointee !== type) {
+          this.error(type.span.start, `${typeText(type)} is ${packed ? 'a packed' : 'a framed'} array, held as its pointer: write *${typeText(type)}`)
+          // What was meant, so that its uses say nothing more
+          return this.resolveTypeParts({ kind: 'PointerType', pointee: type, span: type.span })
+        }
         const element = this.resolveType(type.element)
 
         // Many-pointer [*]T or [*]mut T
@@ -7560,17 +7568,14 @@ class CheckContext {
       const builtinResult = declared ? null : this.inferBuiltin(expr, expr.callee.name)
       if (builtinResult !== null) return builtinResult
 
-      // Primitive type cast: u64(x), f32(x), etc.
+      // A primitive type has no constructor: u32(x) is no cast, x as u32 is.
       if (PRIMITIVE_NAMES.has(expr.callee.name)) {
-        const args = expr.args.filter((a): a is AST.Arg & { value: AST.Expr } => a.value !== null)
-        const to = primitive(expr.callee.name as PrimitiveName)
-        if (args.length !== 1) {
-          this.error(expr.span.start, `type cast '${expr.callee.name}' expects 1 argument, got ${args.length}`)
-        } else {
-          const problem = this.castProblemOf(args[0].value, this.inferExpr(args[0].value), to)
-          if (problem) this.error(expr.span.start, problem)
+        const name = expr.callee.name
+        this.error(expr.span.start, `${name} is a primitive type, which has no constructor: to convert a value write x as ${name}`)
+        for (const arg of expr.args) {
+          if (arg.value && !this.typeApplied(arg.value)) this.inferExpr(arg.value)
         }
-        return to
+        return RECOVERY
       }
 
       // In an instance, a name that is nothing at all is a function the type
@@ -8179,7 +8184,7 @@ class CheckContext {
     return members.map((member) => {
       const sym = site.moduleScope.symbols.get(member) as Symbol & { kind: 'func' }
       const alias = this.externFunc(site, member)
-      if (!this.moduleScope.symbols.has(alias)) this.moduleScope.symbols.set(alias, { kind: 'func', type: sym.type, inline: sym.inline })
+      if (!this.moduleScope.symbols.has(alias)) this.moduleScope.symbols.set(alias, { kind: 'func', type: sym.type })
       const calls = site.calledFromInstances.get(member) ?? []
       const call = { path: this.filePath ?? '', offset: expr.callee.span.start % INSTANCE_STRIDE, label: inst.label }
       if (!calls.some((c) => c.path === call.path && c.offset === call.offset)) calls.push(call)
@@ -8283,7 +8288,7 @@ class CheckContext {
     return wanted && pointsTo(wanted) ? typeToString(wanted) : null
   }
 
-  // Handle builtin functions: memset, memcpy, zero
+  // Handle builtin functions: memcpy, sqrt, min, ...
   // Returns null if not a builtin, otherwise returns the result type.
   // The BuiltinCall entry each one records is what tells codegen that the call
   // is to the builtin: the name alone could be a function of the program's.
@@ -8301,47 +8306,6 @@ class CheckContext {
     const args = expr.args.filter((a): a is AST.Arg & { value: AST.Expr } => a.value !== null)
 
     switch (name) {
-      case 'memzero': {
-        // memzero(dest: *[N]T) -> ()
-        if (args.length !== 1) {
-          this.error(expr.span.start, `memzero expects 1 argument (dest), got ${args.length}`)
-          return VOID
-        }
-        // A pointer to one value zeroes its sizeof(T) bytes (#219).
-        const dest = unwrap(this.checkMemOpPtr(args[0].value, 'memzero dest', false, true, true))
-        // memzero has no length operand: the destination's type gives it.
-        const zeroed = pointeeArray(dest)
-        if (zeroed && zeroed.sizes !== null && byteSize(zeroed) === null) {
-          this.error(args[0].value.span.start, `memzero dest: ${typeToString(dest)} has no size known at compile time`)
-        } else if (zeroed && tableRow(dest)) {
-          // A table holds pointers to its rows, not their cells (2.5): zeroing
-          // it would point every row at address 0.
-          const value = ungrouped(args[0].value)
-          const table = value.kind === 'IdentExpr' ? value.name : 't'
-          const at = args[0].value.span.start
-          const advice = at >= INSTANCE_STRIDE ? [{ offset: at, message: rowsAdvice(tableRow(dest)?.pointee ?? zeroed) }] : undefined
-          this.error(at, `memzero dest: ${typeToString(dest)} is a table, its elements pointers to rows (reference 2.5): zero each row, ${zeroRows(dest, table)}`, advice)
-        }
-        this.types.set(typeKey(expr.span.start, 'BuiltinCall'), VOID)
-        return VOID
-      }
-
-      case 'memset': {
-        // memset(dest: *[N]T, value: u8, len: u32) -> ()
-        if (args.length !== 3) {
-          this.error(expr.span.start, `memset expects 3 arguments (dest, value, len), got ${args.length}`)
-          return VOID
-        }
-
-        this.checkMemOpPtr(args[0].value, 'memset dest', false, true)
-        this.checkExpr(args[1].value, primitive('u8'), 'memset value')
-        this.checkExpr(args[2].value, primitive('u32'), 'memset len')
-        this.checkMemOpBounds(args[0].value, args[2].value, 'memset')
-
-        this.types.set(typeKey(expr.span.start, 'BuiltinCall'), VOID)
-        return VOID
-      }
-
       case 'memcpy': {
         // memcpy(dest: *[_]u8, src: *[_]u8, len: u32) -> ()
         if (args.length !== 3) {
@@ -9801,6 +9765,19 @@ class CheckContext {
     const valueType = unwrap(this.inferExpr(value))
     const isScalar = valueType.kind === 'primitive' || valueType.kind === 'comptime_int' || valueType.kind === 'comptime_float'
     if (isScalar) {
+      // A number fills no pointers: `t[..] = 0` would point every row of a
+      // table at the address 0. A plain pointer element still takes an
+      // address written as one (`0 as *u8`), and an optional one takes 0 as none.
+      const ptr = unwrap(cell)
+      if (valueType.kind === 'comptime_int' && ptr.kind === 'pointer' && !ptr.optional) {
+        const t = exprText(target.object) ?? 't'
+        const n = exprText(value) ?? 'n'
+        this.error(value.span.start, tableRow(dst)
+          ? `a fill of ${t}'s rows takes a row pointer, not a number: to fill each row, write for row in ${t} { row[..] = ${n} }`
+          : `a fill of pointers takes a pointer, not a number: for an address, write ${n} as ${typeToString(cell)}`)
+        this.inferExpr(value)
+        return
+      }
       fill()
       return
     }
@@ -10775,10 +10752,7 @@ class CheckContext {
         // Only a number, a bool or _ is compared: a tuple pattern would
         // never match.
         if (pattern.kind === 'tuple') {
-          const what = pattern.quoted
-            ? `${spellCodepoints(pattern.elements.map((e) => e.kind === 'positional' && e.pattern.kind === 'literal' && e.pattern.value.kind === 'int' ? Number(e.pattern.value.value) : 0), "'")} is a tuple of codepoints, and `
-            : ''
-          error(`${what}match cannot compare a tuple pattern yet: compare one field at a time`)
+          error(`match cannot compare a tuple pattern yet: compare one field at a time`)
           refused = true
           continue
         }
@@ -12154,18 +12128,18 @@ class CheckContext {
       // every name of one function makes one instance (8.4).
       if (target.nested) {
         const sets = target.nested.captures.length > 0 ? target.nested : undefined
-        return { kind: 'func', name: target.nested.path, type: target.type, inline: target.inline, sets, shown: target.nested.shown }
+        return { kind: 'func', name: target.nested.path, type: target.type, sets, shown: target.nested.shown }
       }
       const imported = this.testOrigins.get(target)
       const origin = imported === undefined ? null : this.originAt(imported)
       if (origin) {
         const name = this.externName(origin)
         if (origin.ctx !== this) this.externs.set(name, { module: origin.ctx.filePath as string, name: origin.name })
-        return { kind: 'func', name, type: target.type, inline: target.inline }
+        return { kind: 'func', name, type: target.type }
       }
       const ofTest = this.testFuncNames.get(target)
-      if (ofTest) return { kind: 'func', name: ofTest.name, type: target.type, inline: target.inline, shown: ofTest.shown }
-      return { kind: 'func', name: target.alias ?? arg.name, type: target.type, inline: target.inline, sets: target.sets, shown: target.shown }
+      if (ofTest) return { kind: 'func', name: ofTest.name, type: target.type, shown: ofTest.shown }
+      return { kind: 'func', name: target.alias ?? arg.name, type: target.type, sets: target.sets, shown: target.shown }
     }
     const ast = this.typeApplied(arg)
     if (!ast) {
@@ -12431,7 +12405,7 @@ class CheckContext {
       const value = inst.args[i]
       if (value.kind !== 'func') return
       const name = param.ident as string
-      const sym: Symbol = { kind: 'func', type: value.type, inline: value.inline, alias: value.name, sets: value.sets, shown: value.shown }
+      const sym: Symbol = { kind: 'func', type: value.type, alias: value.name, sets: value.sets, shown: value.shown }
       scope.symbols.set(name, sym)
       // For the editor: the parameter is defined at its name, which stands
       // after the `comptime` its span starts with.
@@ -12759,7 +12733,7 @@ class CheckContext {
     if (at < INSTANCE_STRIDE && !this.varFrames.has(at)) this.varFrames.set(at, info.frame.shownPath)
   }
 
-  // Where a function's name is written: after `func`, or `inline func`
+  // Where a function's name is written: after `func`
   private funcNameAt(decl: AST.FuncDecl): number {
     const source = this.source
     const base = decl.span.start % INSTANCE_STRIDE
@@ -12767,7 +12741,7 @@ class CheckContext {
     // Where the parser saw the name, at the instance's offsets in an instance
     if (decl.ident && decl.identSpan) return shift + (decl.identSpan.start % INSTANCE_STRIDE)
     if (source && decl.ident) {
-      const found = /^(?:inline\s+)?func\s+/.exec(source.slice(base, base + 200))
+      const found = /^func\s+/.exec(source.slice(base, base + 200))
       if (found && source.startsWith(decl.ident, base + found[0].length)) return shift + base + found[0].length
     }
     return decl.ident ? Math.max(decl.span.start, decl.signature.span.start - decl.ident.length) : decl.span.start
@@ -13035,6 +13009,8 @@ class CheckContext {
       this.error(nameAt, `'${name}' is already declared: ${what} cannot reuse the name of ${kind}${this.declaredFirst(name, existing)}`)
     } else if (ownFirst) {
       this.error(nameAt, this.ownNameError(name, frame, ownFirst))
+    } else if (PRIMITIVE_NAMES.has(name)) {
+      this.error(nameAt, primitiveNamed(name))
     } else if (!existing && BUILTIN_NAMES.has(name)) {
       this.warn(nameAt, `'${name}' replaces the builtin ${name} in the body of ${frame.shown}`)
     }
@@ -13044,7 +13020,7 @@ class CheckContext {
     // generic is declared (skipGenericBody), and not in each instance.
     if (!this.currentInstance) for (const { at, message } of this.defNamedFields(decl)) this.error(at, message)
     const type = this.resolveSignature(decl.signature)
-    const sym: Symbol & { kind: 'func' } = { kind: 'func', type, inline: decl.inline }
+    const sym: Symbol & { kind: 'func' } = { kind: 'func', type }
     const nested: NestedFunc = {
       decl, name, path: `${frame.path}.${name}`, shown: `${frame.shownPath}.${name}`, type,
       captures: sets.captures, writes: sets.writes, hidden: sets.hidden, parent: frame.owner, nameAt, sym, first,
@@ -13490,7 +13466,7 @@ class CheckContext {
 // The names inferBuiltin answers to. What is asked of a name before a call
 // of it is inferred (whether x.sqrt() can be the call sqrt(x)) is asked here.
 export const BUILTIN_NAMES: ReadonlySet<string> = new Set([
-  'memzero', 'memset', 'memcpy',
+  'memcpy',
   'sqrt', 'ceil', 'floor', 'trunc', 'nearest', 'copysign',
   'min', 'max', 'abs',
   'clz', 'ctz', 'popcnt',
@@ -15344,19 +15320,6 @@ function laidOutLiteral(value: AST.Expr, own: ResolvedType, type: ResolvedType):
     && (to.kind === 'slice' || to.kind === 'pointer')
 }
 
-// The loops that zero each row of a table, one for each table in it: a row
-// of *[2][2][2]i32 is a table itself, whose rows are the cells.
-function zeroRows(table: ResolvedType, name: string): string {
-  let depth = 0
-  for (let row = tableRow(table); row; row = tableRow(row)) depth++
-  const binders = depth === 1 ? ['row'] : ['row', ...Array.from({ length: depth - 2 }, (_, i) => `row${i + 2}`), 'cells']
-  // A binder with the table's own name would hide it: row is r there.
-  const own = binders.map((b) => (b === name ? `${b[0]}${b.replace(/\D/g, '')}` : b))
-  let body = `memzero(${own[own.length - 1]})`
-  for (let i = own.length - 1; i >= 0; i--) body = `for ${own[i]} in ${i === 0 ? name : own[i - 1]} { ${body} }`
-  return body
-}
-
 // What to write instead where a type parameter that is a fixed array made a
 // table (2.5): rows in place are a struct's array field, or say pointers.
 function rowsAdvice(row: ResolvedType): string {
@@ -16035,7 +15998,12 @@ export function addressedLiteral(operand: AST.Expr): AST.Expr {
   return inner.kind === 'AnnotationExpr' ? ungrouped(inner.expr) : inner
 }
 
-// The codepoints of a literal written in single quotes ('a', 'ok'), seen
+// A function cannot take a primitive type's name (#92)
+function primitiveNamed(name: string): string {
+  return `'${name}' is a primitive type's name: a function cannot take it`
+}
+
+// The codepoint of a literal written in single quotes ('a'), seen
 // through parentheses and a type annotation; null for anything else.
 function quotedCodepoints(expr: AST.Expr): number[] | null {
   let e = ungrouped(expr)
@@ -16043,7 +16011,6 @@ function quotedCodepoints(expr: AST.Expr): number[] | null {
   const value = (lit: AST.Expr | null) =>
     lit?.kind === 'LiteralExpr' && lit.value.kind === 'int' ? Number(lit.value.value) : Number.NaN
   if (e.kind === 'LiteralExpr' && e.quoted) return [value(e)]
-  if (e.kind === 'TupleExpr' && e.quoted) return e.elements.map((arg) => value(arg.value))
   return null
 }
 
@@ -16115,8 +16082,7 @@ function writtenLiteral(expr: AST.Expr, typeOf: (e: AST.Expr) => ResolvedType | 
       case 'RepeatExpr':
         return `[${text(e.value)}; ${text(e.count)}]`
       case 'TupleExpr':
-        return e.quoted ? spellCodepoints(e.elements.map((a) => (a.value?.kind === 'LiteralExpr' && a.value.value.kind === 'int' ? Number(a.value.value.value) : 0)), "'")
-          : `(${e.elements.map((a) => (a.name ? `${a.name}: ${text(a.value)}` : text(a.value))).join(', ')})`
+        return `(${e.elements.map((a) => (a.name ? `${a.name}: ${text(a.value)}` : text(a.value))).join(', ')})`
       case 'AnnotationExpr': {
         const type = e.type.kind === 'PrimitiveType' || e.type.kind === 'TypeRef' ? e.type.name : typeOf(e) && typeToString(typeOf(e)!)
         return type ? `${text(e.expr)}:${type}` : text(e.expr)
@@ -16162,7 +16128,7 @@ function spellTemplate(e: AST.ArrayExpr, text: (e: AST.Expr) => string): string 
 // What a single-quoted literal that meets an address type is told: it is no
 // string, and how the string it looks like is written.
 function notAString(codepoints: number[]): string {
-  return `a single-quoted literal is codepoints, not a string: a string is written with double quotes (${spellCodepoints(codepoints, '"')})`
+  return `a single-quoted literal is a codepoint, not a string: a string is written with double quotes (${spellCodepoints(codepoints, '"')})`
 }
 
 // What a string that meets a number is told: how the character it looks like

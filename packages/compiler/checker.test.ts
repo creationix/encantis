@@ -1091,7 +1091,6 @@ describe('globals', () => {
     expect(errs(`func one() -> i32 => 1\nglobal g: i32 = one()`)).toEqual([message])
     expect(errs(`global a: i32 = 1\nglobal b: i32 = a`)).toEqual([message])
     expect(errs(`func one() -> i32 => 1\nglobal g: i64 = one() as i64`)).toEqual([message])
-    expect(errs(`func one() -> i32 => 1\nglobal g: i64 = i64(one())`)).toEqual([message])
     expect(errs(`global g: u8 = 200 + 100`)).toEqual(['cannot assign int(300) to u8'])
   })
 
@@ -1102,7 +1101,7 @@ describe('globals', () => {
       global bits: u32 = -1 as u32
       global wide: i64 = k as i64
       global byte: u8 = 300 as u8
-      global small: i8 = i8(200)
+      global small: i8 = 200 as i8
       global whole: i32 = 2.9 as i32
       global down: i32 = -2.9 as i32
       global real: f64 = k as f64
@@ -1136,7 +1135,6 @@ describe('globals', () => {
       global words: [*]i32 = table as [*]i32
       global bytes: [*]mut u8 = table as [*]mut u8
       global start: u32 = table as u32
-      global also: u32 = u32(table)
       global name: [*]u8 = "name" as [*]u8
       global fixed: *mut i32 = 4096 as *mut i32
     `)).toEqual([])
@@ -1333,7 +1331,6 @@ describe('tables', () => {
     // x % K is a u32#K, which pins the constant down.
     const value = (expr: string, params = '') => errs(`let n: u32#1 = x % ${expr}`, `x: u32, ${params}`)
     expect(value('p.len', 'p: *[2x3]i32')).toEqual(['cannot assign u32#2 to u32#1'])
-    expect(value('v.len', 'v: [2x3]i32')).toEqual(['cannot assign u32#2 to u32#1'])
     expect(value('rows.len', 'rows: *[2][3]i32')).toEqual(['cannot assign u32#2 to u32#1'])
     expect(value('s.wid', 's: []u64')).toEqual(['cannot assign u32#8 to u32#1'])
     expect(value('rows.wid', 'rows: []mut [3]i32')).toEqual(['cannot assign u32#4 to u32#1'])
@@ -1465,8 +1462,8 @@ describe('indexes not known to be in range', () => {
     expect(errs('let a = z[i]', 'z: *[!]i32, i: u32')).toEqual(["runtime index on *[!]i32 requires 'if let' or '??' (no optional type for i32)"])
     expect(errs('let a = z[1]', 'z: *[!]i32')).toEqual([`index 1 on *[!]i32 requires 'if let' or '??': ${scan} (no optional type for i32)`])
     expect(errs('let a = z[1] ?? 0\nlet n = z.len\nif let b = z[i] { }', 'z: *[!]i32, i: u32')).toEqual([])
-    expect(errs('let r = m[0][1] ?? 0\nlet s = m[i]', 'm: *[2][!]u8, i: u32')).toEqual([
-      "runtime index on *[2][!]u8 requires 'if let' or '??' (rows are not optional)",
+    expect(errs('let r = m[0][1] ?? 0\nlet s = m[i]', 'm: *[2][3]u8, i: u32')).toEqual([
+      "runtime index on *[2][3]u8 requires 'if let' or '??' (rows are not optional)",
     ])
     expect(errs('let n = s.len', 's: *[!]Pt')).toEqual([])
     expect(errs('let n = s.len', 's: *[!](i32, i32, i32)')).toEqual([
@@ -1530,17 +1527,24 @@ describe('arrays where a pointer is wanted', () => {
     ])
     // A literal is laid out in memory.
     expect(errs(`${prelude}func f() -> i32 => sum([1, 2, 3]) + len([1, 2]) as i32`)).toEqual([])
-    // A [!]T is held as its pointer, but has no length to make a slice with
-    // until it is scanned for: (v.ptr, v.len) is the slice (9.5).
-    expect(errs('func n(s: []u8) -> u32 => s.len\nfunc f(v: [!]u8) -> u32 => n(v)\nfunc g(v: [!]u8) -> u32 {\n  let s: []u8 = v\n  return s.len\n}')).toEqual([
-      'argument 1: cannot assign [!]u8 to []u8',
-      'cannot assign [!]u8 to []u8',
+    // A *[!]T has no length to make a slice with until it is scanned for:
+    // (v.ptr, v.len) is the slice (9.5).
+    expect(errs('func n(s: []u8) -> u32 => s.len\nfunc f(v: *[!]u8) -> u32 => n(v)\nfunc g(v: *[!]u8) -> u32 {\n  let s: []u8 = v\n  return s.len\n}')).toEqual([
+      'argument 1: cannot assign *[!]u8 to []u8',
+      'cannot assign *[!]u8 to []u8',
     ])
-    expect(errs('func m(p: [*]u8) -> u8 => p[1]\nfunc z(p: *[!]u8) -> u32 => p.len\nfunc f(v: [!]u8) -> u32 => m(v) as u32 + z(v)')).toEqual([])
-    // Nor does a packed [NxM]T written without the *, which is held the same
-    // way: the call passed its pointer alone, an invalid module.
-    expect(errs('func n(s: []i32) -> u32 => s.len\nfunc f(v: [2x3]i32) -> u32 => n(v)')).toEqual([
-      'argument 1: cannot assign [2x3]i32 to []i32',
+    expect(errs('func m(p: [*]u8) -> u8 => p[1]\nfunc z(p: *[!]u8) -> u32 => p.len\nfunc f(v: *[!]u8) -> u32 => m(v) as u32 + z(v)')).toEqual([])
+    // A framed or packed array is written with its * (#84, #202), and is
+    // what was meant all the same: its uses say nothing more.
+    expect(errs('func f(v: [2x3]i32, z: [!]u8) -> u32 => v.len + z.len')).toEqual([
+      '[2x3]i32 is a packed array, held as its pointer: write *[2x3]i32',
+      '[!]u8 is a framed array, held as its pointer: write *[!]u8',
+    ])
+    expect(errs('type E = (name: [!]u8, n: u32)\ndata t: *[2][!]u8 = ["a", "b"]\nfunc f() -> u32 => sizeof([!]u8) + sizeof([2x2]u8)')).toEqual([
+      '[!]u8 is a framed array, held as its pointer: write *[!]u8',
+      '[!]u8 is a framed array, held as its pointer: write *[!]u8',
+      '[!]u8 is a framed array, held as its pointer: write *[!]u8',
+      '[2x2]u8 is a packed array, held as its pointer: write *[2x2]u8',
     ])
   })
 
@@ -1638,32 +1642,26 @@ describe('what a literal error says, wherever the literal is', () => {
   const errs = (source: string) => checkModule(source).errors.map(e => e.message)
   const constant = (literal: string, type: string) => `a literal is constant: write \`mut ${literal}\` for a ${type}`
   const notAString = (quoted: string, type: string) =>
-    `cannot assign '${quoted}' to ${type} — a single-quoted literal is codepoints, not a string: a string is written with double quotes ("${quoted}")`
+    `cannot assign '${quoted}' to ${type} — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("${quoted}")`
 
   test('a data slice of a single-quoted literal is told to use double quotes', () => {
-    expect(errs("data d: []u8 = 'hi'")).toEqual([notAString('hi', '[]u8')])
-    expect(errs("data d: []u8 = ('hi')")).toEqual([notAString('hi', '[]u8')])
-    expect(errs("data d: []u8 = 'hi':[]u8")).toEqual([notAString('hi', '[]u8')])
+    expect(errs("data d: []u8 = 'h'")).toEqual([notAString('h', '[]u8')])
+    expect(errs("data d: []u8 = ('h')")).toEqual([notAString('h', '[]u8')])
+    expect(errs("data d: []u8 = 'h':[]u8")).toEqual([notAString('h', '[]u8')])
     // A (ptr, len) pair written as numbers is still one.
     expect(errs('data d: []u8 = (104, 105)')).toEqual(['data value must be a literal to lay out: a (ptr, len) pair is a slice already'])
   })
 
-  // A tuple is not an array (2.7), whether it is written in parentheses or
-  // in single quotes. At 0f1b047 one given for a row of a table, an element
-  // of a slice of arrays, an array pointer or a framed array was accepted
-  // and laid out as zeros: ['abc', 'xyz'] for a *[2][3]u8 read 0, where
-  // ["abc", "xyz"] reads the bytes (and 'xyz' was such a string before Q4).
+  // A tuple is not an array (2.7). At 0f1b047 one given for a row of a
+  // table, an element of a slice of arrays, an array pointer or a framed
+  // array was accepted and laid out as zeros.
   test('a tuple given for an array behind a pointer or as a row is refused', () => {
-    expect(errs("data g: *[2][3]u8 = [[97, 98, 99], 'xyz']")).toEqual([notAString('xyz', '[3]u8')])
-    expect(errs("func f() -> u8 {\n  let t: *[2][3]u8 = ['abc', 'xyz']\n  return t[1][0] ?? 0\n}"))
-      .toEqual([notAString('abc', '[3]u8'), notAString('xyz', '[3]u8')])
-    expect(errs("data d: [][3]u8 = ['abc', 'xyz']\nfunc f() -> u32 => d.len")).toEqual([notAString('abc', '[3]u8'), notAString('xyz', '[3]u8')])
     expect(errs('data g: *[2][3]u8 = [[97, 98, 99], (120, 121, 122)]')).toEqual(['cannot assign (int(120), int(121), int(122)) to [3]u8'])
     expect(errs('data d: [][2]u8 = [(1, 2)]\nfunc f() -> u32 => d.len')).toEqual(['cannot assign (int(1), int(2)) to [2]u8'])
     expect(errs('data r: *[3]u8 = (1, 2, 3)')).toEqual(['cannot assign (int(1), int(2), int(3)) to *[3]u8'])
     expect(errs('func put(p: *[3]u8) -> u8 => p[0]\nfunc f() -> u8 => put((1, 2, 3))')).toEqual(['argument 1: cannot assign (int(1), int(2), int(3)) to *[3]u8'])
     expect(errs('func f() -> u32 {\n  let s: []*[2]u8 = [(1, 2)]\n  return s.len\n}')).toEqual(['cannot assign (int(1), int(2)) to *[2]u8'])
-    expect(errs('func f() -> u32 {\n  let s: [!]u8 = (1, 2)\n  return 0\n}')).toEqual(['cannot assign (int(1), int(2)) to [!]u8'])
+    expect(errs('func f() -> u32 {\n  let s: *[!]u8 = (1, 2)\n  return 0\n}')).toEqual(['cannot assign (int(1), int(2)) to *[!]u8'])
     // What is right stays so: strings as rows, tuples for struct elements,
     // a slice built from its fields.
     expect(errs('type Pt = (x: i32, y: i32)\ndata ok: *[2][3]u8 = [[97, 98, 99], "xyz"]\ndata pts: *[2]Pt = [(1, 2), (y: 4, x: 3)]\nfunc first(p: [*]u8, n: u32) -> []u8 => (len: n, ptr: p)')).toEqual([])
@@ -1690,11 +1688,11 @@ describe('what a literal error says, wherever the literal is', () => {
     const source = 'func fill(s: []mut u8) -> u32 => s.len\nfunc greet(s: []u8) -> u32 => s.len\nfunc take(c: u8) -> u8 => c\nfunc first(p: *u8) -> u8 => p.*\n'
     expect(errs(`${source}func h(comptime T: type, x: T) -> u32 => fill("ab")\nfunc f() -> u32 => h(u8, 1)`))
       .toEqual([`argument 1: ${constant('"ab"', '[]mut u8')}, in h(T = u8)`])
-    expect(errs(`${source}func h(comptime T: type, x: T) -> u32 => greet('hi') + take("a") + first('a')\nfunc f() -> u32 => h(u8, 1)`))
+    expect(errs(`${source}func h(comptime T: type, x: T) -> u32 => greet('h') + take("a") + first('a')\nfunc f() -> u32 => h(u8, 1)`))
       .toEqual([
-        `argument 1: ${notAString('hi', '[]u8')}, in h(T = u8)`,
+        `argument 1: ${notAString('h', '[]u8')}, in h(T = u8)`,
         `argument 1: cannot assign *[1]u8 to u8 — a string is bytes in memory, not a character: a character is written in single quotes ('a'), in h(T = u8)`,
-        `argument 1: cannot assign 'a' to *u8 — a single-quoted literal is codepoints, not a string: a string is written with double quotes ("a"), in h(T = u8)`,
+        `argument 1: cannot assign 'a' to *u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("a"), in h(T = u8)`,
       ])
     // What the type argument does not bring is still a requirement.
     expect(errs(`${source}func h(comptime T: type, x: T) -> u32 => greet(x)\nfunc f() -> u32 => h(u8, 1)`))
@@ -2258,10 +2256,10 @@ describe('operand types', () => {
     expect(errs(`data t = mut [0:u8; 16]\nfunc f() { t[0..~4294967200] = 1 }`)).toEqual(past)
     expect(errs(`data t = mut [0:u8; 16]\nfunc f() -> []u8 => t[~4294967295..~4294967200]`)).toEqual(past)
     expect(errs(`data t = mut [0:u8; 16]\nfunc f() { t[~4294967295..~4294967279] = 1 }`)).toEqual([])
-    expect(errs(`data t = mut [0:u8; 16]\nfunc f() { memset(t, 1, ~4294967200) }`)).toEqual(['memset length 95 exceeds buffer size 16 bytes'])
-    expect(errs(`data t = mut [0:u8; 16]\nfunc f() { memset(t, 1, ~0) }`)).toEqual(['memset length 4294967295 exceeds buffer size 16 bytes'])
+    expect(errs(`data t = mut [0:u8; 16]\ndata s = [0:u8; 16]\nfunc f() { memcpy(t, s, ~4294967200) }`)).toEqual(['memcpy length 95 exceeds buffer size 16 bytes'])
+    expect(errs(`data t = mut [0:u8; 16]\ndata s = [0:u8; 16]\nfunc f() { memcpy(t, s, ~0) }`)).toEqual(['memcpy length 4294967295 exceeds buffer size 16 bytes'])
     expect(errs(`data t = mut [0:u8; 16]\ndata s = [0:u8; 128]\nfunc f() { memcpy(t, s, ~4294967200) }`)).toEqual(['memcpy length 95 exceeds buffer size 16 bytes'])
-    expect(errs(`data t = mut [0:u8; 16]\nfunc f() { memset(t, 1, ~4294967279) }`)).toEqual([])
+    expect(errs(`data t = mut [0:u8; 16]\nfunc f() { memcpy(t, t, ~4294967279) }`)).toEqual([])
   })
 
   test('pointer arithmetic takes 32-bit integers', () => {
@@ -2278,13 +2276,14 @@ describe('operand types', () => {
   test('casts convert between numbers, bools and addresses', () => {
     expect(errs(`func f(a: f64, p: *u8, b: bool) -> i64 => (a as i64) + (p as u32) + (b as u8)`)).toEqual([])
     expect(errs(`func f(a: i32) -> []u8 => a as []u8`)).toEqual(['cannot cast i32 to []u8'])
-    expect(errs(`func f(a: []u8) -> u32 => u32(a)`)).toEqual(['cannot cast []u8 to u32'])
+    expect(errs(`func f(a: []u8) -> u32 => a as u32`)).toEqual(['cannot cast []u8 to u32'])
+    // A primitive type has no constructor: the call form is no cast
+    expect(errs(`func f(a: i64) -> u32 => u32(a)`)).toEqual(['u32 is a primitive type, which has no constructor: to convert a value write x as u32'])
     expect(errs(`func f(a: u128) -> f64 => a as f64`)).toEqual(['cannot cast u128 to f64: not supported yet'])
   })
 
   test('a number is not cast to a bool', () => {
     expect(errs(`func f(a: i32) -> bool => a as bool`)).toEqual(['cannot cast i32 to bool: compare it instead (x != 0)'])
-    expect(errs(`func f(a: f64) -> bool => bool(a)`)).toEqual(['cannot cast f64 to bool: compare it instead (x != 0)'])
     expect(errs(`func f(p: *u8) -> bool => p as bool`)).toEqual(['cannot cast *u8 to bool: compare it instead (x != 0)'])
     expect(errs(`func f(a: bool) -> bool => (a as bool) == (a as u8 != 0)`)).toEqual([])
   })
@@ -3103,25 +3102,6 @@ describe('builtins', () => {
     expect(errs(`func f(a: u64, b: u128) -> u64 => mul_hi(a, b)`)).toEqual(['mul_hi: cannot assign u128 to u64'])
     expect(errs(`func f(a: u64) -> u64 => mul_hi(-1, a)`)).toEqual(['mul_hi: cannot assign int(-1) to u64'])
     expect(errs(`func f(a: u64, x: f64) -> u64 => mul_hi(a, x)`)).toEqual(['mul_hi requires an integer type, got f64'])
-  })
-
-  test('memzero needs a destination whose size is known', () => {
-    expect(errs(`func f(p: *mut [4]u32) { memzero(p) }`)).toEqual([])
-    expect(errs(`func f(p: *mut [!]u8) { memzero(p) }`)).toEqual(['memzero dest: *mut [!]u8 has no size known at compile time'])
-  })
-
-  test('memzero of a table names loops that zero each row, one for each table in it', () => {
-    const say = (type: string, loops: string) =>
-      `memzero dest: ${type} is a table, its elements pointers to rows (reference 2.5): zero each row, ${loops}`
-    expect(errs(`func f(t: *mut [2][3]i32) { memzero(t) }`)).toEqual([say('*mut [2][3]i32', 'for row in t { memzero(row) }')])
-    expect(errs(`func f(t: *mut [2][2][2]i32) { memzero(t) }`))
-      .toEqual([say('*mut [2][2][2]i32', 'for row in t { for cells in row { memzero(cells) } }')])
-    expect(errs(`func f(t: *mut [2][2][2][2]i32) { memzero(t) }`))
-      .toEqual([say('*mut [2][2][2][2]i32', 'for row in t { for row2 in row { for cells in row2 { memzero(cells) } } }')])
-    // A loop variable with the table's own name would hide the table.
-    expect(errs(`func f(row: *mut [2][3]i32) { memzero(row) }`)).toEqual([say('*mut [2][3]i32', 'for r in row { memzero(r) }')])
-    expect(errs(`func f(t: *mut [2][2][2]i32) { for row in t { memzero(row) } }`))
-      .toEqual([say('*mut [2][2]i32', 'for r in row { memzero(r) }')])
   })
 
   test('memcpy checks its source like its destination', () => {
@@ -4223,7 +4203,7 @@ describe('a function named where a value is', () => {
     expect(errs(`
       func f() -> i32 => 1
       func a() -> i64 => f as i64
-      func b() -> u32 => u32(f)
+      func b() -> u32 => f as u32
       func c(p: *u8) -> bool => f == p
       func d() -> bool => (f) != f
     `)).toEqual([
@@ -4898,7 +4878,7 @@ describe('a refused value says nothing more where it is used', () => {
     ])
   })
   test('cast, given to a builtin, ranged', () => {
-    expect(errs('type P = (x: u32, y: u32)\ndata buf = mut [0:u8; 8]\nfunc a(b: bool) -> bool => (-b) as bool\nfunc c(b: bool) -> P => (-b) as P\nfunc d(b: bool) { memset(-b, 0, 4) }\nfunc e(b: bool) { memcpy(buf, -b, 4) }\nfunc f(b: bool) -> u32 {\n  let q = (-b)[0..1]\n  return 0\n}')).toEqual(Array(5).fill("'-' needs a number, not bool"))
+    expect(errs('type P = (x: u32, y: u32)\ndata buf = mut [0:u8; 8]\nfunc a(b: bool) -> bool => (-b) as bool\nfunc c(b: bool) -> P => (-b) as P\nfunc d(b: bool) { memcpy(-b, buf, 4) }\nfunc e(b: bool) { memcpy(buf, -b, 4) }\nfunc f(b: bool) -> u32 {\n  let q = (-b)[0..1]\n  return 0\n}')).toEqual(Array(5).fill("'-' needs a number, not bool"))
   })
   test('in a constant: data, a global, a def and its uses', () => {
     expect(errs('type Point = (x: f32, y: f32)\ndata d: *[2]u32 = [-true, 1]\ndata e = [-true, 1:u32]\ndata f = [Point, 1:u32]\nglobal g: u32 = -true\nglobal h: u32 = u32\ndef k: u32 = -true\ndef unit: u32 = Point\ndef n = Point\ndef t = u32\nfunc u() -> u32 => k + unit + 1\nfunc v() -> [n]u8 => [0; n]\nfunc w() -> u32 => t')).toEqual([
@@ -4964,13 +4944,12 @@ describe('a refused value says nothing more where it is used', () => {
     ])
   })
   test('a pointer to a type that did not resolve is checked as a pointer all the same', () => {
-    expect(errs('type Point = (x: i32, y: i32)\nfunc g() -> u32 => 1\nfunc f(p: *[4]Nope, q: [*]Nope, s: []Nope, m: *mut [4]u8, r: *Nope) {\n  memset(p, 0, 4)\n  memzero(p)\n  memcpy(q, m, 4)\n  let a = p[5..9]\n  let b = q[1..]\n  let c = p as Point\n  let d = s as u32\n  let e = g as *Nope\n  let h = p as *u8\n  let i = r[0..2]\n  memset(r, 0, 4)\n}')).toEqual([
+    expect(errs('type Point = (x: i32, y: i32)\nfunc g() -> u32 => 1\nfunc f(p: *[4]Nope, q: [*]Nope, s: []Nope, m: *mut [4]u8, r: *Nope) {\n  memcpy(p, m, 4)\n  memcpy(q, m, 4)\n  let a = p[5..9]\n  let b = q[1..]\n  let c = p as Point\n  let d = s as u32\n  let e = g as *Nope\n  let h = p as *u8\n  let i = r[0..2]\n  memcpy(r, m, 4)\n}')).toEqual([
       "unknown type 'Nope'",
       "unknown type 'Nope'",
       "unknown type 'Nope'",
       "unknown type 'Nope'",
-      'memset dest: cannot write through const pointer *[4]Nope — use *mut for mutable access',
-      'memzero dest: cannot write through const pointer *[4]Nope — use *mut for mutable access',
+      'memcpy dest: cannot write through const pointer *[4]Nope — use *mut for mutable access',
       'memcpy dest: many-pointer has no bounds — use a sized pointer for safe memory operations',
       'memcpy dest: cannot write through const pointer [*]Nope — use *mut for mutable access',
       'range 5..9 is out of bounds for *[4]Nope',

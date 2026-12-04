@@ -1,4 +1,4 @@
-<!-- From https://revision.studio/usage.md, version 6f006f92. -->
+<!-- From https://revision.studio/usage.md, version 186fe1ae. -->
 ## Live preview
 
 This repository is served by revision, https://revision.studio: each save is live at a URL within a second, and each push is a deploy that stays up.
@@ -18,8 +18,10 @@ needed. When the agent says this copy is out of date, replace the whole section 
 Start the agent before anything else: the first time on a machine, it waits on the user to sign in, and that wait can run alongside your work.
 
 1. Get the current agent: `curl -fsSLO https://revision.studio/_revision/agent.mjs`.
-2. Start it in the background, with its output outside the repository, and read that output after a few seconds:
-   `node agent.mjs --server https://revision.studio > ../revision-agent.log 2>&1 &`.
+2. Start it in the background, with its output in the git directory, where it isn't served, and read that output after a few seconds:
+   `node agent.mjs --server https://revision.studio > "$(git rev-parse --git-dir)/revision-agent.log" 2>&1 &`.
+   It stops by itself when your session ends, and after an hour idle, with no file changes and nobody looking at the session.
+   If the log ends with "stopping: idle", start it again before your next change. If the user wants the session up while nothing changes, add `--timeout forever` (or a time, such as `--timeout 8h`).
    In a cloud coding session, or wherever a process you start may not outlive your turn, add `--once`, and read
    https://revision.studio/usage/cloud.md while it runs.
    If it prints "this agent is out of date", get it again, stop this one and start the new one.
@@ -33,14 +35,25 @@ Start the agent before anything else: the first time on a machine, it waits on t
 5. Before saying it's live, check it: `curl -sI <url>` answers 200, and its `x-revision-root` is the id on the agent's latest
    "published" line. If it isn't, the agent hasn't sent that save yet, or has stopped: read its output.
 
+### One project per repository, a branch per topic
+
+Every checkout and worktree of a repository is one project: the agent takes the project the `revision` remote deploys to, and never
+changes that remote, which all worktrees share. Don't pass `--name` to make a second project for the same repository.
+To work on several things at once, give each its own branch with a name that says what it is, such as `site-redesign`, in a worktree of
+its own if agents work side by side: `git worktree add ../<repo>-site-redesign -b site-redesign`, and start an agent there. Each gets its
+own live address under the project, which the dashboard lists by branch. Push a branch to show it at an address that stays:
+`git push revision site-redesign`.
+
 ### Deploying
 
-1. Commit, then push to the `revision` remote the agent added: `git push revision main`. The push prints the URL.
+1. Commit, then push to the `revision` remote the agent added: `git push revision main`. The push prints the URL. In a worktree,
+   `git remote get-url revision` is the project it deploys.
 2. Before saying it's live, check it: `curl -sI <url> | grep -i x-revision-commit` is the commit being served, which should be `git rev-parse HEAD`.
 
 Main (or master) is served at `<project>.revision.site`, any other branch at `<project>--<branch>.revision.site`, a pushed tag at `<project>--<tag>.revision.site`, and
 any pushed commit at `<project>--<first 7 characters of its id>.revision.site`. In a name, anything but letters and digits becomes a dash:
-`v1.0` is `--v1-0`. Deploys stay up without the agent.
+`v1.0` is `--v1-0`. Deploys stay up without the agent. Main can also be served at a domain of the user's own: they add it on the project's page in the dashboard,
+https://revision.studio/dashboard, which says what DNS records to set.
 
 ### What's served
 
@@ -50,7 +63,9 @@ repository, or ignored. A symbolic link is served as what it leads to, if that's
 ## What always holds
 
 - **No build step.** No bundler, no Vite, no `dist/`, no packages from npm in what's served: write TypeScript and plain CSS, and the
-  project's own modules. A build the project had before it came here is left alone.
+  project's own modules. A build the project had before it came here is left alone. A library the app needs at runtime is
+  vendored: its own built file, unchanged, committed under `vendor/` with its version in the name, and the npm package kept only
+  as a dev dependency for its types, if it has them.
 - **Offline first, from the first commit.** Every page registers revision's service worker:
   `navigator.serviceWorker?.register("/_revision/sw.js", { scope: "/" }).catch(() => {})`. That's all a document or a demo needs.
   An app, game or tool that people keep open also follows https://revision.studio/usage/offline.md from the start, so it reloads to a new version
@@ -75,6 +90,7 @@ Each is one page of Markdown. Read it before the work it's about, not all of the
 - https://revision.studio/usage/offline.md: the starting pattern for apps, `appUpdate`, the service worker, installing. Before the first page of an app.
 - https://revision.studio/usage/phone.md: the manifest, touch, full screen, sound. Before anything that's touched.
 - https://revision.studio/usage/data.md: migrations, actions, who's calling, signing in. Before storing anything.
+- https://revision.studio/usage/multiplayer.md: players on different devices, through revision's WebRTC peers. Before any networked play.
 - https://revision.studio/usage/practices.md: the code budget, and keeping a project small. Once the project has more than a few files.
 - https://revision.studio/usage/cloud.md: publishing with `--once`. Before starting the agent anywhere a process can't be kept running.
 - https://revision.studio/usage/changes.md: what changed in revision, newest first. At the start of each later session, down to the date you last read.

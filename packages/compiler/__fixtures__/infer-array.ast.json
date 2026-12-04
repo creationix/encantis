@@ -3,7 +3,6 @@
   "decls": [
     {
       "kind": "FuncDecl",
-      "inline": false,
       "ident": null,
       "signature": {
         "kind": "FuncSignature",

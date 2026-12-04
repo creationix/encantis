@@ -17,7 +17,6 @@ func max(comptime T: type, a: T, b: T) -> T => a
 ```json ast
 {
   "kind": "FuncDecl",
-  "inline": false,
   "ident": "max",
   "signature": {
     "kind": "FuncSignature",
@@ -1198,7 +1197,7 @@ export func g(v: *Vec(u32)) -> u32 => get(v, 1)
 cannot assign *mut [3]i32 to [3]i32, in get(T = [3]i32)
 ```
 
-Bytes counted with `sizeof(T)` are the rows, not a table of them. A table's bytes are its row pointers, so `memcpy` checks a length against those, and `memzero`, which would point every row at address 0, is refused. The same code is right for a `T` that is no fixed array.
+Bytes counted with `sizeof(T)` are the rows, not a table of them. A table's bytes are its row pointers, so `memcpy` checks a length against those. The same code is right for a `T` that is no fixed array.
 
 ```ents
 data a: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
@@ -1208,23 +1207,16 @@ data n: *mut [2]u32 = mut [1, 2]
 func copy(comptime T: type, d: *mut [2]T, s: *[2]T) {
   memcpy(d, s, 2 * sizeof(T))
 }
-func clear(comptime T: type, p: *mut [2]T) {
-  memzero(p)
-}
-
 export func f() {
   copy(a, b)
-  clear(a)
 }
 export func g() {
   copy(n, n)
-  clear(n)
 }
 ```
 
 ```errors
 memcpy length 24 exceeds buffer size 8 bytes, in copy(T = [3]i32)
-memzero dest: *mut [2][3]i32 is a table, its elements pointers to rows (reference 2.5): zero each row, for row in p { memzero(row) }, in clear(T = [3]i32)
 ```
 
 ## Generic types
@@ -2232,7 +2224,6 @@ func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
 ```json ast
 {
   "kind": "FuncDecl",
-  "inline": false,
   "ident": "apply",
   "signature": {
     "kind": "FuncSignature",

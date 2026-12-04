@@ -675,7 +675,7 @@ describe('expression codegen', () => {
 
     test('a float cast to an 8- or 16-bit type is cut to its width', () => {
       expect(funcWat('func f(x: f64) -> u8 => x as u8')).toContain('(i32.and (i32.trunc_f64_u (local.get $x)) (i32.const 255))')
-      expect(funcWat('func f(x: f32) -> i8 => i8(x)')).toContain('(i32.shr_s (i32.shl (i32.trunc_f32_s (local.get $x)) (i32.const 24)) (i32.const 24))')
+      expect(funcWat('func f(x: f32) -> i8 => x as i8')).toContain('(i32.shr_s (i32.shl (i32.trunc_f32_s (local.get $x)) (i32.const 24)) (i32.const 24))')
     })
 
     test('a cast to a 32-bit type needs no cut', () => {
@@ -1668,7 +1668,7 @@ describe('structs in memory', () => {
       export func fill(c: bool) -> i32 {
         let p: *mut Point = &cells[0]
         p.* = Point(1, if c {
-          memset(cells, 7, 4)
+          cells[..] = Point(7, 7)
           2
         } else { 2 })
         return p.x * 10 + p.y
@@ -2268,7 +2268,7 @@ describe('globals of several wasm values', () => {
       type Out = (tag: u8, pos: In, w: i64, big: u128)
       global o: Out = Out(w: 1 << 33, tag: 1 + 1, pos: In(y: 1, x: 2 * 3), big: 1 << 100)
       global row: [3]f64 = [1 + 1, 5:i32, 0.5]
-      export func f() -> f64 => f64(o.tag) * 100.0 + f64(o.pos.x) * 10.0 + o.pos.y + f64(o.w) + f64((o.big >> 98) as u64) + row[0] + row[1] + row[2]
+      export func f() -> f64 => (o.tag as f64) * 100.0 + (o.pos.x as f64) * 10.0 + o.pos.y + (o.w as f64) + (((o.big >> 98) as u64) as f64) + row[0] + row[1] + row[2]
     `)
     expect(f()).toBe(200 + 60 + 1 + 2 ** 33 + 4 + 7.5)
   })
@@ -2341,9 +2341,9 @@ describe('tables', () => {
 
   test('rows that are framed or packed are row pointers too, and a *[!]T is checked against its scanned length', async () => {
     const { row, name, cell, lens, wide, framed } = await run(`
-      data m: *[2][!]u8 = ["ab", "cde"]
-      data names: [][!]u8 = ["alice", "bob"]
-      data k: *[2][2x2]i32 = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
+      data m: *[2]*[!]u8 = ["ab", "cde"]
+      data names: []*[!]u8 = ["alice", "bob"]
+      data k: *[2]*[2x2]i32 = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
       data t: *[!][2]i32 = [[7, 1], [3, 4]]
       data z: *[!]i32 = [7, 1, 3]
       data w: *[!]u64 = [7, 1, 3]
@@ -2372,7 +2372,7 @@ describe('tables', () => {
       data after: *[4]u8 = [7, 7, 7, 7]
       data wa: *[!]W = [1, 2]
       data after2: *[4]u8 = [7, 7, 7, 7]
-      data rs: *[2][!]Pr = [[(a: 1, b: 1)], [(a: 2, b: 2), (a: 3, b: 0)]]
+      data rs: *[2]*[!]Pr = [[(a: 1, b: 1)], [(a: 2, b: 2), (a: 3, b: 0)]]
       data after3: *[4]u8 = [7, 7, 7, 7]
       data ws: *[!][]u8 = ["ab", "f", "cde"]
       data after4: *[4]u8 = [7, 7, 7, 7]
@@ -3222,7 +3222,7 @@ describe('sizeof', () => {
     expect(sizes(`type Pt = (q: i32, r: i32)
 type List = (next: ?*List, v: u64)
 export func a() -> u32 => sizeof(Pt) + sizeof(*Pt) + sizeof([]u8) + sizeof([4]u32)
-export func b() -> u32 => sizeof([2x3]f32) + sizeof(u8#16) + sizeof((u8, u64)) + sizeof(?*u8)
+export func b() -> u32 => sizeof([2][3]f32) + sizeof(u8#16) + sizeof((u8, u64)) + sizeof(?*u8)
 export func c() -> u32 => sizeof(List) + sizeof(u512) + sizeof(bool) + sizeof(?[]u8) + sizeof(())
 `)).toEqual([8, 4, 8, 16, 24, 1, 9, 4, 12, 64, 1, 8, 0])
   })
@@ -3284,7 +3284,6 @@ describe('module codegen', () => {
       def k = 7
       data table = mut [1:i32, 2, 3, 4]
       global same: u32 = 5 as u32
-      global call: u32 = u32(5)
       global bits: u32 = -1 as u32
       global real: f64 = 1.5 as f64
       global named: u32 = k as u32
@@ -3301,7 +3300,6 @@ describe('module codegen', () => {
     `)
     // What 0.2.1 emitted for these, when the cast left the wasm value alone.
     expect(wat).toContain('(global $same (mut i32) (i32.const 5))')
-    expect(wat).toContain('(global $call (mut i32) (i32.const 5))')
     expect(wat).toContain('(global $bits (mut i32) (i32.const -1))')
     expect(wat).toContain('(global $real (mut f64) (f64.const 1.5))')
     expect(wat).toContain('(global $named (mut i32) (i32.const 7))')
@@ -4607,7 +4605,6 @@ describe('a literal in single quotes is codepoints', () => {
   const quoted = `
     def newline = '\\n'
     func take(c: u8) -> u8 => c
-    func tag(t: (u8, u8, u8, u8)) -> u32 => (t.0 as u32) * 1000000 + (t.1 as u32) * 10000 + (t.2 as u32) * 100 + t.3
     export func is_a(c: u8) -> bool => c == 'a'
     export func offset(c: u8) -> u8 => c - 'a'
     export func put() -> u8 {
@@ -4622,16 +4619,15 @@ describe('a literal in single quotes is codepoints', () => {
     }
     export func lower(c: u8) -> bool => c >= 'a' && c <= 'z' || c == newline
     export func pair() -> i32 {
-      let (o, k) = 'ok'
+      let (o, k) = ('o', 'k')
       return o * 1000 + k
     }
-    export func riff() -> u32 => tag('RIFF')
     export func wide() -> u32 => '😀'
   `
   const numbers = quoted
     .replace("'\\n'", '10').replaceAll("'a'", '97').replace("'é'", '233').replace("'\\x7f'", '127')
     .replace("'e', 'i', 'o', 'u'", '101, 105, 111, 117').replace("'\\u{e9}', '\\''", '233, 39')
-    .replace("'z'", '122').replace("'ok'", '(111, 107)').replace("'RIFF'", '(82, 73, 70, 70)').replace("'😀'", '128512')
+    .replace("'z'", '122').replace("('o', 'k')", '(111, 107)').replace("'😀'", '128512')
 
   test('compile to what their numbers do', () => {
     expect(numbers).not.toContain("'")
@@ -4643,7 +4639,7 @@ describe('a literal in single quotes is codepoints', () => {
     expect([f.is_a(97), f.is_a(98), f.offset(100), f.put(), f.give()]).toEqual([1, 0, 3, 233, 127])
     expect([f.vowel(111), f.vowel(233), f.vowel(39), f.vowel(98)]).toEqual([1, 2, 2, 0])
     expect([f.lower(109), f.lower(10), f.lower(65)]).toEqual([1, 1, 0])
-    expect([f.pair(), f.riff(), f.wide()]).toEqual([111107, 82737070, 128512])
+    expect([f.pair(), f.wide()]).toEqual([111107, 128512])
   })
 })
 
@@ -4776,7 +4772,7 @@ describe('a mut literal given for a mutable pointer or slice', () => {
     const { run: go } = await run(`
       data c = "ab"
       data cc: *[2]u8 = [1, 2]
-      data p: *mut [2][!]u8 = mut ["ab", "ab"]
+      data p: *mut [2]*mut [!]u8 = mut ["ab", "ab"]
       data q: *[2][]mut u8 = [mut "ab", mut "ab"]
       data r: [][]mut u8 = mut [[1, 2], [1, 2]]
       export func run(v: u8) -> u32 {

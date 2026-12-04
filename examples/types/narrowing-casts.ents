@@ -6,7 +6,7 @@
 func low_byte(x: i64) -> u8 => x as u8
 func low_word(x: u64) -> u16 => x as u16
 func signed_byte(x: i64) -> i8 => x as i8
-func signed_word(x: i64) -> i16 => i16(x)          // the call form of x as i16
+func signed_word(x: i64) -> i16 => x as i16
 func float_byte(x: f64) -> u8 => x as u8
 func float_signed(x: f32) -> i8 => x as i8
 

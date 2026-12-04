@@ -94,7 +94,6 @@ export interface ExportDecl extends BaseNode {
 // func name(params) -> returns { body }
 export interface FuncDecl extends BaseNode {
   kind: 'FuncDecl'
-  inline: boolean
   ident: string | null
   // Where its name stands, when it has one
   identSpan?: Span
@@ -529,7 +528,7 @@ export interface LiteralExpr extends BaseNode {
 }
 
 export type LiteralValue =
-  | { kind: 'int'; value: bigint; radix: 10 | 16 | 2 | 8 | 12 }
+  | { kind: 'int'; value: bigint; radix: 10 | 16 | 2 | 8 }
   // f32: the f32 nearest the decimals written, where it is not the f32
   // nearest `value` (a decimal just past halfway between two f32s)
   | { kind: 'float'; value: number; f32?: number }
@@ -602,7 +601,7 @@ export interface MatchArm extends BaseNode {
 // `span` of a constructor or variant pattern is where its name is written
 export type MatchPattern =
   | { kind: 'constructor'; type: string; elements: MatchPatternElement[]; span: Span }
-  | { kind: 'tuple'; elements: MatchPatternElement[]; quoted?: true }
+  | { kind: 'tuple'; elements: MatchPatternElement[] }
   | { kind: 'variant'; type: string; span: Span }
   // `span` is where the name stands: an if let defines it there
   | { kind: 'binding'; name: string; span: Span }
@@ -628,8 +627,6 @@ export function partBinding(part: MatchPatternElement): { name: string; at: numb
 export interface TupleExpr extends BaseNode {
   kind: 'TupleExpr'
   elements: Arg[]
-  // Written in single quotes ('ok'): a tuple of codepoints, never a string.
-  quoted?: true
   mut?: boolean  // mutable data, skip deduplication in data section
 }
 

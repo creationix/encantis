@@ -200,7 +200,7 @@ type Canvas2 = host
 enum E { A, B(u8) }
 func f(c: Red) -> u32 => 1
 func g(c: ?Color) -> u32 => 1
-func h(p: *[!]Color, q: *[!]Cell, r: *[2][!]Color) -> u32 => 1
+func h(p: *[!]Color, q: *[!]Cell, r: *[2]*[!]Color) -> u32 => 1
 func i(p: *[?]Color, q: *[!]u8) -> u32 => 1
 func j(p: *[!]Later) -> u32 => 1
 type Later = [2]E
@@ -210,7 +210,7 @@ type Later = [2]E
       '13:11 cannot make Color optional: only a pointer, a slice or a host reference has a none',
       '14:12 a null-terminated array of an enum is not supported yet: Color',
       '14:26 a null-terminated array of an enum is not supported yet: Cell holds E',
-      '14:42 a null-terminated array of an enum is not supported yet: Color',
+      '14:43 a null-terminated array of an enum is not supported yet: Color',
       '16:12 a null-terminated array of an enum is not supported yet: Later holds E',
     ])
   })
