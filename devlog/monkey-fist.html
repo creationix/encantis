@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Monkey Fist: one module for every browser · Encantis</title>
-<meta name="description" content="A puzzle game replaced its MoonBit level generator with Encantis: one plain WebAssembly module instead of two builds, 1.6× faster and 26% smaller. Its apps now run the same source as C.">
+<meta name="description" content="A puzzle game replaced its MoonBit level generator with Encantis: 1.6× faster and 26% smaller. Its rules of play moved too, and one plain WebAssembly module now runs all of the game's logic. Its apps run the same source as C.">
 <meta property="og:type" content="article">
 <meta property="og:title" content="Monkey Fist: one module for every browser">
-<meta property="og:description" content="A puzzle game moved its level generator to Encantis: one plain WebAssembly module instead of two builds, 1.6× faster than MoonBit and 11× faster than the original JavaScript. Its apps now run the same source as C, 5× faster than their Dart port.">
+<meta property="og:description" content="A puzzle game moved its level generator to Encantis: one plain WebAssembly module instead of two builds, 1.6× faster than MoonBit and 11× faster than the original JavaScript. Then its rules of play moved too, and the same source, compiled to C, runs all of the game's logic in its apps.">
 <meta property="og:image" content="https://encantis.revision.site/devlog/monkey-fist/share.png">
 <meta property="og:url" content="https://encantis.revision.site/devlog/monkey-fist.html">
 <meta property="article:published_time" content="2026-12-03">
@@ -92,7 +92,7 @@
   <div class="wrap">
     <p class="kicker">Case study</p>
     <h1>Monkey Fist: one module for every browser</h1>
-    <p class="lede">A rope puzzle that makes its own levels moved its level generator from MoonBit to Encantis. It shipped two builds of the generator before. Now it ships one small WebAssembly module, and it's faster. Its apps run the same source, compiled to C.</p>
+    <p class="lede">A rope puzzle that makes its own levels moved its level generator from MoonBit to Encantis, and then its rules of play. It shipped two builds of the generator before. Now one small WebAssembly module runs all of the game's logic, and it's faster. Its apps run the same source, compiled to C.</p>
     <p class="byline"><img src="monkey-fist/icon.png" alt="">The Encantis devlog · <time datetime="2026-12-03">3 December 2026</time></p>
   </div>
 </header>
@@ -183,7 +183,7 @@
 
 <p>The change that replaced MoonBit adds 12,494 lines and removes 49,057. Most of what it removes is built output: MoonBit's two builds were committed as 34,552 lines of generated JavaScript, plus their WebAssembly. Encantis's build is one binary, <code>core.wasm</code>.</p>
 
-<p>The source is about the same size on both sides: 10,923 lines of MoonBit and its glue, scripts and tests out, 11,031 lines of Encantis in 27 modules in. A second pass then rewrote the generator with enums and nested functions, which took it to 10,899 lines and 947 bytes off the module, with every board unchanged. The JavaScript around the generator is now 72 lines. And the browser no longer loads the original JavaScript generator as a fallback; it stays in the repository, for Node only.</p>
+<p>The source is about the same size on both sides: 10,923 lines of MoonBit and its glue, scripts and tests out, 11,031 lines of Encantis in 27 modules in. A second pass then rewrote the generator with enums and nested functions, which took it to 10,899 lines and 947 bytes off the module, with every board unchanged. The JavaScript around the generator was 72 lines, and the browser no longer loads the original JavaScript generator as a fallback. Since then that generator has been deleted too, with the rest of the game's rules in JavaScript: <a href="#the-rules-too">the rules moved as well</a>.</p>
 
 <h2>What the game gave the language</h2>
 
@@ -211,11 +211,28 @@
   <div class="row us"><span class="label">Encantis<small>as C, through dart:ffi</small></span><span class="track"><span class="bar" style="width:18.8%"></span><span class="value">3.55 s</span></span></div>
 </figure>
 
-<p>That's about five times faster than the Dart it replaced, and the apps make every one of the 120 Journey levels exactly as the browser does, in grid, layout and par: a test checks each one. The apps' Dart core went from 4,475 lines to about 1,500, leaving only the rules of play, and the compiled library is about 350 KB for each Android processor and 280 KB on a Mac.</p>
+<p>That's about five times faster than the Dart it replaced, and the apps make every one of the 120 Journey levels exactly as the browser does, in grid, layout and par: a test checks each one. The apps' Dart core went from 4,475 lines to about 1,500, leaving the rules of play (which <a href="#the-rules-too">have since moved too</a>), and the compiled library is about 350 KB for each Android processor and 280 KB on a Mac.</p>
 
 <p>The C in an app checks every memory access against the bounds, which costs some speed: the same module runs the Journey in 2.3 seconds as WebAssembly in Node. <code>wasm2c</code> can check bounds with guard pages instead, and that build takes 1.9 seconds, but it catches faults with a signal handler for the whole process, and in an app the signal handlers belong to Flutter and Android. One build of C with bounds checks runs on every platform.</p>
 
 <p>An app in the stores has the new generator only if it was built from this source or later: earlier releases still run the Dart port.</p>
+
+<h2 id="the-rules-too">The rules, too</h2>
+
+<p>After the generator came the rules of play. Where a tap sends a rope, how mirrors and springs route it, knots and frozen ropes, whether every rope is free, replays, the routes Hint and Solve show, and the features a level can use: all of it now comes from the Encantis core, on every platform. The core exports <code>tap</code>, <code>all_free</code>, <code>replay</code> and <code>frozen</code> beside the generator's <code>guide</code>, <code>knotted</code> and <code>features</code>.</p>
+
+<p>That made the core the only implementation of the game. The JavaScript generator and rules, 2,236 lines, were deleted with the playground, tools, tests and research docs that existed only for them: about 13,000 lines in all. The apps' Dart rules and solvers went too. The web game's own JavaScript fell from 68,168 tokens, right at its budget, to 33,193. The core's guide takes at most 42 milliseconds, where the JavaScript took up to 2 seconds. The rules' test used to check every call against the JavaScript, which took about four and a half minutes; with one implementation left, it checks properties of every move instead, in under a second. And the builder of the Journey now scores levels with the core's own measures: rebuilt, all 120 levels came out byte for byte the same.</p>
+
+<figure class="chart">
+  <h3>How much of each app is Encantis</h3>
+  <p class="note">Share of each app's code in tokens, counted by one tokenizer for all three languages, without comments, tests or generated level tables.</p>
+  <div class="row us"><span class="label">Web<small>81% by lines</small></span><span class="track"><span class="bar" style="width:66%"></span><span class="value">66%</span></span></div>
+  <div class="row us"><span class="label">Apps<small>Flutter, 59% by lines</small></span><span class="track"><span class="bar" style="width:60%"></span><span class="value">60%</span></span></div>
+</figure>
+
+<p>The core is 68,707 tokens in 7,473 lines of code. What isn't Encantis is the work that belongs to each platform: drawing, animation, touch, sound, menus and saves. In the apps that's 45,741 tokens of Dart, about half of it the interface, and the Dart core that talks to the Encantis library is down to 438 lines of code: set codes, level specs, board geometry and the <code>dart:ffi</code> glue. The web's share is lower by tokens than by lines because its JavaScript packs about 20 tokens into a line, against about 9 for Encantis; Dart is about as dense as Encantis.</p>
+
+<p>The C build has been played by hand on a Pixel 8 Pro, as far as level 50, and on an iPad mini.</p>
 
 <p>Meanwhile, the Encantis compiler itself is <a href="rust.md">being written again in Rust</a>, and Monkey Fist's levels are part of how it's tested: the new compiler must make exactly the same boards.</p>
 
