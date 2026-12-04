@@ -9026,7 +9026,7 @@ func shifted(xs: []u32) -> (t: u32) {
 }
 
 test "a copy of a loop variable is a variable" {
-  assert shifted([7, 7, 7]) == 303
+  assert shifted(&[7, 7, 7]) == 303
 }
 ```
 
