@@ -5324,13 +5324,14 @@ class CheckContext {
   // name places it where a tuple literal `value` has a field of that name.
   // Null where a part names no variable, or where only the value's type says
   // which field a name picks.
-  // `seen`: the type of the part of the value the pattern stands for, where
-  // the value is no literal written out to that depth.
-  private setTarget(pattern: AST.Pattern, value: AST.Expr | null, seen?: ResolvedType | null): ResolvedType | null {
+  // `source`: where the value is no literal written out to the pattern's
+  // depth, the value that is, and the path of fields down to the part the
+  // pattern stands for.
+  private setTarget(pattern: AST.Pattern, value: AST.Expr | null, source?: { root: AST.Expr; path: number[] }): ResolvedType | null {
     // What _ is given is the value's own to say: its type by itself, and the
     // other parts still give theirs (`set (a, _) = (1, 2)` with a: i64).
     if (pattern.kind === 'IdentPattern' && pattern.name === '_') {
-      const own = value ? this.alone(value) : seen
+      const own = value ? this.alone(value) : source ? this.discardedPart(source.root, source.path) : null
       return own ? this.concretize(own) : null
     }
     if (pattern.kind === 'IdentPattern') {
@@ -5342,16 +5343,6 @@ class CheckContext {
     }
     const literal = value ? ungrouped(value) : null
     const given = literal?.kind === 'TupleExpr' && literal.elements.length === pattern.elements.length ? literal.elements : null
-    // The value's own type, looked at only for a _ that is not in a literal
-    let whole: ResolvedType | null | undefined
-    const partSeen = (i: number): ResolvedType | null => {
-      if (whole === undefined) whole = value ? this.alone(value) : (seen ?? null)
-      const u = whole ? unwrap(whole) : null
-      if (u?.kind === 'tuple') return u.fields[i]?.type ?? null
-      // Branches that differ as wholes (x: i32 in one, y: u32 in the other,
-      // each to meet the variable's type) agree on this field alone.
-      return value ? this.branchField(value, i) : null
-    }
     const fields: ResolvedField[] = []
     for (const [i, element] of pattern.elements.entries()) {
       if (element.kind === 'named') {
@@ -5359,8 +5350,7 @@ class CheckContext {
         break
       }
       const type = given ? this.setTarget(element.pattern, argValue(given[i]))
-        : patternHasDiscard(element.pattern) ? this.setTarget(element.pattern, null, partSeen(i))
-        : this.setTarget(element.pattern, null)
+        : this.setTarget(element.pattern, null, value ? { root: value, path: [i] } : source && { root: source.root, path: [...source.path, i] })
       if (!type) return null
       fields.push(field(null, type))
     }
@@ -5379,35 +5369,24 @@ class CheckContext {
     return tuple(fields)
   }
 
-  // The type the field `i` of each branch of an if or a match has by
-  // itself, unified: what a _ in a set takes from them.
-  private branchField(value: AST.Expr, i: number): ResolvedType | null {
-    const e = ungrouped(value)
-    const ends = e.kind === 'IfExpr' && e.else_ ? [e.thenBranch, ...e.elifs.map((b) => b.thenBranch), e.else_].map(bodyValue)
-      : e.kind === 'MatchExpr' ? e.arms.map((arm) => bodyValue(arm.body))
-      : null
-    if (!ends) return null
-    const types: ResolvedType[] = []
-    for (const end of ends) {
-      if (!end) return null
-      const literal = ungrouped(end)
-      let type: ResolvedType | null = null
-      if (literal.kind === 'TupleExpr') {
-        const element = literal.elements[i]
-        const part = element && !element.name ? argValue(element) : null
-        type = part ? this.alone(part) : null
-      } else {
-        const own = this.alone(end)
-        const u = own ? unwrap(own) : null
-        type = u?.kind === 'tuple' ? (u.fields[i]?.type ?? null) : this.branchField(end, i)
-      }
-      if (!type) return null
-      types.push(type)
+  // The type of the part at `path` of a value that is no literal written
+  // out to that depth: what a _ in a set takes. Where the value is an if or
+  // a match, its branches each give only that part, in their own scopes
+  // (an if let's binding) and agreeing as branches do: their other parts,
+  // which each meet a variable's type, may differ (x: i32 in one, y: u32 in
+  // the other).
+  private discardedPart(root: AST.Expr, path: number[]): ResolvedType | null {
+    const projected = projectBranches(root, path)
+    if (projected && projected !== root) {
+      const own = this.alone(projected)
+      if (own) return own
     }
-    // As the branches of an if agree: 1:u8 and 300 on an i32
-    if (types.every(isComptimeNumber)) return this.unifyTypes(types)
-    const { type, odd } = this.commonType(types)
-    return odd ? null : type
+    let type = this.alone(root)
+    for (const i of path) {
+      const u = type ? unwrap(type) : null
+      type = u?.kind === 'tuple' ? (u.fields[i]?.type ?? null) : null
+    }
+    return type
   }
 
   private validatePatternBindingsExist(pattern: AST.Pattern, type: ResolvedType): void {
@@ -16489,10 +16468,47 @@ function standIn(constants: ResolvedType[]): ResolvedType {
 // Each value of \`l op r\` where one of them is an if or a match of constants,
 // computed exactly; null where one can't be (a quotient by 0), or there
 // would be too many.
-// Whether a pattern has a _ part at any depth
-function patternHasDiscard(pattern: AST.Pattern): boolean {
-  if (pattern.kind === 'IdentPattern') return pattern.name === '_'
-  return pattern.elements.some((e) => e.kind === 'positional' && patternHasDiscard(e.pattern))
+// A value with each tuple literal it ends in, through the branches of ifs
+// and matches, taken down to its part at `path`: null where an end is no
+// literal written out to that depth. The branches are new nodes around the
+// statements of the old.
+function projectBranches(expr: AST.Expr, path: number[]): AST.Expr | null {
+  if (path.length === 0) return expr
+  const u = ungrouped(expr)
+  if (u.kind === 'TupleExpr') {
+    const element = u.elements[path[0]]
+    const part = element && !element.name ? argValue(element) : null
+    return part ? projectBranches(part, path.slice(1)) : null
+  }
+  const body = (b: AST.FuncBody): AST.FuncBody | null => {
+    if (b.kind === 'ArrowBody') {
+      const e = projectBranches(b.expr, path)
+      return e && { ...b, expr: e }
+    }
+    const last = b.stmts.at(-1)
+    if (b.kind !== 'Block' || last?.kind !== 'ExpressionStmt') return null
+    const e = projectBranches(last.expr, path)
+    return e && { ...b, stmts: [...b.stmts.slice(0, -1), { ...last, expr: e }] }
+  }
+  if (u.kind === 'IfExpr' && u.else_) {
+    const then = body(u.thenBranch)
+    const elifs = u.elifs.map((elif) => {
+      const b = body(elif.thenBranch)
+      return b && { ...elif, thenBranch: b }
+    })
+    const otherwise = body(u.else_)
+    if (!then || !otherwise || elifs.some((b) => !b)) return null
+    return { ...u, thenBranch: then, elifs: elifs as AST.ElifBranch[], else_: otherwise }
+  }
+  if (u.kind === 'MatchExpr') {
+    const arms = u.arms.map((arm) => {
+      const b = arm.body.kind === 'Block' || arm.body.kind === 'ArrowBody' ? body(arm.body) : projectBranches(arm.body as AST.Expr, path)
+      return b && { ...arm, body: b }
+    })
+    if (arms.some((a) => !a)) return null
+    return { ...u, arms: arms as AST.MatchArm[] }
+  }
+  return null
 }
 
 function eachValue(op: string, l: ComptimeIntRT, r: ComptimeIntRT): bigint[] | null {

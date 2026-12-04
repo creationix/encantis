@@ -10454,7 +10454,24 @@ func either(c: bool, x: i32, y: u32) -> i64 {
   return a
 }
 
+func nested(c: bool, x: i32, y: u32) -> i64 {
+  let a: i64 = 0
+  let b: i64 = 0
+  set (a, (b, _)) = if c { (1, (x, 1)) } else { (2, (y, 2)) }
+  return a + b
+}
+
+func bound(p: ?*u8, x: i32, y: u32) -> i64 {
+  let a: i64 = 0
+  set (a, _) = if let q = p { (x, q.*) } else { (y, 0:u8) }   // q is seen in its branch
+  return a
+}
+
+data nine = [9:u8]
+
 test "a _ beside branches that differ" {
+  assert nested(true, -3, 4) == -2 && nested(false, -3, 4) == 6
+  assert bound(nine as *u8, -3, 4) == -3 && bound(0, -3, 4) == 4
   assert either(true, -3, 4) == -3
   assert either(false, -3, 4) == 4
 }
