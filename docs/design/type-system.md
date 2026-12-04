@@ -1,0 +1,397 @@
+# Design note: the type system and its inference
+
+**Status:** a draft for the owner's review, which opens the language audit (#367, #293). Nothing here is decided. Each section ends with options, a table of their pros and cons, and a recommendation. The owner chooses.
+
+**Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
+- speculative checks that write and then undo;
+- one rule enforced at many sites;
+- generic bodies checked only through their instances.
+
+The Rust compiler (#293) should start from an inference algorithm chosen on purpose. Several later audit questions follow from the choice: overloading, generics, literals and ranges.
+
+**How to read it:**
+- [Section 1](#1-what-encantis-asks-of-a-type-system) is what the language needs.
+- [Section 2](#2-how-encantis-is-used-today) is how real code uses it.
+- [Section 3](#3-the-algorithm-today) is the algorithm today.
+- [Section 4](#4-the-core-algorithm-options) compares core algorithms, including Hindley–Milner.
+- [Section 5](#5-decisions-for-each-encantis-feature) takes each Encantis feature in turn.
+- [Section 6](#6-the-recommended-design-worked-through) works the recommended design through an example.
+- [Section 7](#7-what-the-recommendation-would-change) lists what it would change in the language.
+
+---
+
+## 1. What Encantis asks of a type system
+
+These hold today and are not up for change here. They are the constraints any design must meet.
+
+1. **Every function signature is written.** Exports become wasm signatures, so a function's parameter and result types are part of its ABI, and today every function declares them. Inference is needed *inside* function bodies.
+2. **Zero cost, little magic** (CLAUDE.md). A type exists only at compile time. Generics are monomorphized: each instance is the function written by hand, byte for byte. No type information exists at run time, and there are no vtables or boxing.
+3. **Widening without casts.** A `u8` is used as a `u32`, an `i32` as an `f64`, a `*mut T` as a `*T`, a `*T` as a `?*T`, and a `*[4]u8` as a `[]u8`. Anything that loses information needs `as`.
+4. **Untyped constants are exact.** `255` is a `u8` and `256` is not. `16777217` is not an `f32`, and constants never overflow.
+5. **Compile-time parameters**, `comptime T: type`, `comptime n: u32` and `comptime f: (T, T) -> bool`, put values into types: `[n]T`, `u32#n`, `*[a + b]u8`.
+6. **Ranged integers**, such as `u32#8`, prove indexes in bounds with no run-time check.
+7. **Flow facts:** `if let` resolves an optional, `x < 12` narrows a range, and an assignment ends narrowing.
+
+## 2. How Encantis is used today
+
+These are counts over the examples and `lib/` (97 files, 11,712 lines), and over Monkey Fist (27 files, 11,028 lines), taken from main on 2026-12-04. They come from the parser's AST, or from a grep where marked with an asterisk.
+
+| Feature | examples + lib | Monkey Fist | What it suggests |
+|---|---:|---:|---|
+| `let` with no type, `let x = e` | 712 | 1571 | Local inference carries most code already |
+| `let` with a type | 180 | 76 | |
+| …of which only type a number: `let x: u32 = 0`* | 87 | 59 | Today's untyped `let x = 0` is an `i32` at once. These would be inferred |
+| Typed literals, `5:u8` | 453 | 110 | Many are there to steer inference |
+| `as` casts* | 412 | 863 | |
+| Method-form calls, `x.f(a)` | 181 | 888 | The receiver's type must be known where the call stands |
+| Generic functions | 77 | 54 | |
+| `comptime T: type` parameters* | 127 | 213 | |
+| Generic types, `-> type`* | 20 | 30 | |
+| Comptime function parameters, `comptime f: (T, T) -> bool`* | 8 | 24 | Already an explicit way to pass an operation |
+| Comptime value parameters, `comptime n: u32`* | 44 | 16 | |
+| `if comptime`* | **0** | **0** | Used only in the reference and tests |
+| Names shared by several functions (overloads) | 2 names: `hash`, `eq` | 2 names: `hash`, `eq` | Both only in `set.ents`, as the key operations a generic set calls |
+| Ranged types written, `u32#N`* | 84 | 12 | |
+| `if let` / `??`* | 53 / 71 | 125 / 47 | |
+| Optional types, `?T`* | 21 | 248 | |
+
+Three of these findings shape the options below:
+- **Overloading has one real use:** giving a generic set `hash` and `eq` for each key type. A user type's `hash` and `eq` live in its own module, such as Monkey Fist's `mech.ents` and `codes.ents`, and the set's generic body finds them at the *call site* (`callAtSite`, `usedSite` in CLAUDE.md). That is a type class in all but name, resolved by the most complex lookup in the checker.
+- **`if comptime` is unused in real code,** yet it's the feature that keeps a generic body from being checked once, by itself (§5.6).
+- **Generics are almost all containers or take their operation as a parameter:** `Vec(T)`, `Map(K, V)` and `Set(K)` treat `T` as opaque, and `sort` takes `comptime before`. The exceptions need `==` (`find` and `contains` in the examples) and `hash`/`eq` (sets and maps).
+
+## 3. The algorithm today
+
+The TypeScript checker is **bidirectional in spirit, without type variables**:
+- Each expression is inferred with an optional *expected type* passed down.
+- A literal takes the expected type if it has one, or else a default the moment it's seen: `let total = 0` is an `i32` there and then.
+- A generic call decides `T` from "the first argument that can decide it" (reference §8.2) and never from the expected result type.
+
+Where the answer depends on something not yet known, the checker *tries*. A "look" (`alone`, `fits`, `peek`, `attempt`) checks an expression speculatively, then rolls back what checking wrote. It does this for:
+- overloads;
+- method calls;
+- branches that must agree;
+- generic bodies nothing instantiates (`probeGenerics`).
+
+A generic body is never checked as itself, only as each instance with its parameters replaced.
+
+Consequences, from the burn-down (#367):
+- Speculation needs rollback, and every new table is a new leak.
+- Rules about conversion must be repeated in every construct a value passes through.
+- Facts about generics exist only per instance.
+- The first use of an untyped `let` can't inform its type:
+
+```ents
+func sum(xs: []u32) -> u32 {
+  let total = 0             // an i32, decided here
+  for x in xs { total += x }  // today: cannot assign u32 to i32
+  return total              // today: cannot assign i32 to u32
+}
+```
+
+That function is wrong today and needs `let total: u32 = 0`, or `0:u32`. 146 lets in our code are written that way.
+
+## 4. The core algorithm: options
+
+### What Hindley–Milner gives, and where Encantis departs from it
+
+Classic HM (Damas–Milner, Algorithm W):
+1. Give every unknown type a **type variable**.
+2. Walk the program and **generate equality constraints**.
+3. **Solve them by unification.**
+4. **Generalize** what's left over at each `let`, making it polymorphic.
+
+It needs no annotations at all and finds the most general (principal) type.
+
+| HM ingredient | Fit for Encantis |
+|---|---|
+| Type variables and unification | **Yes.** This is the missing piece in §3: `total`'s type becomes a variable that its uses decide. |
+| Constraints gathered, then solved | **Yes.** It ends speculation. Nothing is tried and undone; constraints are collected, and the solver answers once. |
+| Let-generalization, implicit polymorphism | **No.** Polymorphism in Encantis is explicit (`comptime T: type`) and monomorphized, and signatures are written for the ABI. A local `let` never needs to be polymorphic. |
+| Whole-program inference of signatures | **No.** Exports need concrete types, and errors would surface far from their cause. |
+| Equality only, no subtyping | **This is the real tension.** Widening (§1.3) is a subtype relation, and HM with subtyping loses principal types unless it's restricted (§5.2). |
+
+So the question is not "HM or not". It's **how much of HM's machinery to put inside function bodies, and how to fit widening into it.**
+
+### The candidates
+
+- **A. Today's design, formalized.** Expected types are passed down, and literals default at once. Speculation is kept, but each look becomes a pure function returning its result, so nothing needs rollback.
+- **B. Bidirectional checking with local inference variables.** Bidirectional checking *with* local type variables inside each body. Constraints are solved per function. Widening is handled by *bounds on variables over the number lattice* (§5.2). Each signature is a fixed type. This is close to Rust, Swift and C#, plus Encantis's widening. It's Pierce and Turner's "local type inference" (2000), with HM's unification inside a body.
+- **C. Full HM with algebraic subtyping (MLsub, Dolan 2017).** Principal types *with* subtyping, which could infer signatures. Sound and elegant, but types are shown as unions and intersections of bounds, so error messages are hard.
+- **D. Plain HM, equality only.** Unification with no widening inside inference: every widening becomes an `as`, or a coercion only where both types are already known.
+
+| | A. Today, formalized | **B. Local variables, bounded (recommended)** | C. MLsub | D. Plain HM |
+|---|---|---|---|---|
+| `let total = 0; total += x` | Refused, as today | Infers `u32` | Infers `u32` | Infers `u32` |
+| Widening (`u8` passed as `u32`, joined branches) | As today | As today: variables have lower and upper bounds | Yes, fully general | Lost inside inference: more `as` |
+| Order of statements matters | Yes: the first use decides a literal | No: bounds are solved together (§5.2) | No | No, but more is refused |
+| Error messages | Local, as today | Local: "`total` gets a `u32` here and must be an `i32` there" | Hard: inferred types are bounds | Local |
+| Annotations needed | More than now | Fewer than now | Fewest | Fewer, but more casts |
+| Speculation and rollback | Kept, as pure looks | **None** | None | None |
+| Fit with `comptime` types and monomorphization | As today | Good: parameters are fixed types inside a body (§5.5) | Poor: it wants polymorphic, not monomorphized, generics | Good |
+| Research risk | None | Low: a well-trodden design | High | Low |
+| **Cost to implement cleanly** (#367) | Patterns 1 and 3 stay; pure looks are still many checks | Low: one constraint generator and one solver per body, and one coercion point | High: a novel solver and a novel error presentation | Lowest, but it gives up a §1 requirement |
+
+**Recommendation: B.** It keeps every §1 requirement, removes speculation entirely, and needs fewer annotations than today. What it asks of the language is in §5 and §7.
+
+## 5. Decisions for each Encantis feature
+
+Each subsection shows the feature today, the options and a recommendation. The choices are mostly independent, but §5.3 and §5.5 go together.
+
+### 5.1 Untyped literals and constants
+
+**Today:** a constant with no type is exact until it meets a type, and then it must fit that type exactly. Where nothing gives it a type, it defaults at once: `i32`, `i64` if it doesn't fit, or `f64`. A constant expression takes the type it meets "all the way down to its literals" (`7 / 2` is 3.5 where an `f64` is wanted).
+
+**Options:**
+- **L1, today's rule:** the default is applied at the literal.
+- **L2, a literal is a type variable with a class**, `{int}` or `{float}`, as in Rust and Haskell. Its value is exact, and it's checked against its type when the type is solved. It defaults (`i32`/`i64`, `f64`) only if the end of the function leaves it unsolved.
+
+| | L1 | **L2 (recommended)** |
+|---|---|---|
+| `let total = 0` then a `u32` use | Error | `u32` |
+| `let n = 5; let m: u64 = n` | Error today (`cannot assign i32 to u64`) | `u64` |
+| Exactness (`256` no `u8`) | Kept | Kept: checked when solved |
+| `7 / 2` is 3.5 where an `f64` is wanted | Kept | Kept for constant expressions: the expression is one variable |
+| Defaults that surprise | At the literal, often | Only for values nothing constrains |
+| Cost to implement cleanly | Many sites decide early (pattern 3) | One rule in the solver |
+
+**Recommendation: L2.** It also shrinks the 146 lets typed only to type a number, and many of the 563 typed literals.
+
+**A rough edge to review separately:** "a constant expression takes the type it's used as, down to its literals", so `7 / 2` is 3.5 where an `f64` is wanted and 3 where an `i32` is. That's a semantics question, not an inference one. L2 can keep it or drop it.
+
+### 5.2 Widening: subtyping, coercion sites or bounds
+
+Widening is a partial order: `u8 ≤ u16 ≤ u32 ≤ u64`, `u32 ≤ i64`, `i32 ≤ f64`, `*mut T ≤ *T`, `*T ≤ ?*T`, and so on (reference §2.10, "Every Implicit Conversion"). Inference has to say what an unknown type is when values of several types flow into it.
+
+**Options:**
+- **W1, coercion only at sites where both types are known.** An unknown target is *unified* with the first type that reaches it (Rust). Simple, but order-dependent: `let v = a_u8; v = b_u16` is refused, while the reverse order is accepted.
+- **W2, bounds on variables, solved over the lattice.** Each variable collects *lower bounds* (types flowing in: an initializer, assignments, branch results) and *upper bounds* (where it flows: arguments, returns, typed lets). When the body is done:
+  - the variable is the least upper bound of its lower bounds;
+  - with none, it's the greatest lower bound of its upper bounds;
+  - with neither, a literal default applies;
+  - the solution must satisfy every bound.
+
+  The lattice is small and fixed: numbers, `mut` to const, plain to optional and array to slice. Structured types (tuples, structs, pointers' targets) take part as their parts do, as today, or are unified exactly (see the open question).
+- **W3, general subtyping** (MLsub, option C above).
+
+| | W1 | **W2 (recommended)** | W3 |
+|---|---|---|---|
+| `if c { a_u8 } else { b_u16 }` | Error, or the first branch's type | `u16`, as today | `u16` |
+| `let v = 0; f_u8(v); g_u64(v)` | Depends on order | `u8`, the greatest lower bound of the uses | `u8` |
+| `let v = a_u8; v = b_u16` | Error | `u16` | `u16` |
+| Errors | "expected u8, found u16" | "`v` takes a `u16` at line 3, but goes to a `u8` at line 5" | Hard to state |
+| Order-independent | No | Yes | Yes |
+| One place enforces conversion rules (pattern 3) | Coercion function | Solver plus coercion function, one lattice | Solver |
+| Cost to implement cleanly | Lowest | Low: one lattice, which already exists as a table | High |
+
+**Recommendation: W2.** It's what Encantis already promises (branches join to the widest type, values widen where they flow), stated once as a solver. The lattice table in the reference becomes the solver's definition, which helps the reference too.
+
+**Open question:** should struct, tuple and array *values* widen field by field? Today the rule is "only when no wasm value changes" (`(x: i8, y: i8)` to `(x: i32, y: i32)`). W2 can carry that as "a struct is in the lattice if all its fields are, with the same names". Or it can unify structures exactly and keep widening for literals, which are converted element by element anyway. The second is simpler, and the feature review should ask whether any code relies on the first.
+
+### 5.3 Overloading (functions that share a name)
+
+**Today:** any functions may share a name if their parameter types differ. A call picks one by argument types, with literals adapting, and refuses ambiguity. Generic bodies also find functions at the instance's *call site*. That's how `Set(K)` finds `hash(k: Cell)` in Monkey Fist's `mech.ents`.
+
+**Why it matters for inference:** picking an overload needs the argument types, while the arguments' types (literals, `let`s still unsolved) may depend on which overload is picked. That cycle is why today's checker speculates. Under B, an overloaded call is a *deferred constraint*: it's resolved when its argument types are solved, or it reports "type annotations needed". That's workable (Swift does it, with a known cost: exponential solver time on some expressions), but it's the one part of B that isn't straightforward.
+
+**Options:**
+- **O1, keep overloading as it is,** resolved as a deferred constraint.
+- **O2, no overloading.** Each name is one function. Sets and maps take `hash` and `eq` as comptime function parameters, which already exist: `Set(K, hash_cell, eq_cell)`, or `hashset(K, bits, hash_cell, eq_cell)`.
+- **O3, no free overloading, but named requirements** (traits-lite, §5.5 R2). The set says `comptime K: type where hash(K) -> u32, eq(K, K) -> bool`, and the operations are resolved once `K` is known, by the type's declared operations. Overloading becomes "one function per name *per type in a requirement*", and nowhere else.
+
+| | O1 | O2 | **O3 (recommended, with R2)** |
+|---|---|---|---|
+| Real uses kept | All (2 names) | Sets and maps pass two functions | All, written as requirements |
+| How `Set(K)` finds `hash(k: Cell)` | Site lookup (`callAtSite`), today's most complex rule | It is passed in | Declared on the type, found by `K` |
+| Effect on inference | Deferred constraints, and a solver that can blow up | None | Resolved after `K` is solved: one lookup, no search |
+| Errors | "ambiguous for (u8)" | Ordinary | "Cell has no `hash`, required by Set(K)" |
+| Breaking change | None | `set.ents`'s callers, and Monkey Fist's three key types | `set.ents`, and how a key type gives its `hash` |
+| Cost to implement cleanly | High (patterns 1 and 3) | Lowest | Low |
+
+**Recommendation: O3 if R2 is chosen in §5.5, else O2.** O1 makes B considerably harder for a feature used for two names.
+
+### 5.4 Method-form calls, `x.f(a)`
+
+**Today:** if `x`'s type has no member `f`, `x.f(a)` is the call `f(x, a)`. It's used 888 times in Monkey Fist.
+
+Under B, the receiver's type must be known *where the call stands*, because it decides between a field and a function. The rule is Rust's: at a `.`, solve the receiver's variable with the bounds so far, and if it's still unknown, report "the type of `x` must be known here". In practice receivers are parameters, struct-typed `let`s and calls, all known. This isn't a language change, only a stated rule, and it's the one place where order matters, as an error and never as a different meaning.
+
+**Recommendation:** keep the feature, and state the rule in the reference. (A later feature review can ask whether `f` should be found only among functions whose first parameter is `x`'s type. With O2 or O3 there's one `f` anyway.)
+
+### 5.5 Generics: checked once, or per instance
+
+**Today:** generic bodies are templates. They state no requirements (reference §8.3), and each instance is checked with its arguments substituted. An error shows "in larger(T = Pt)". The editor knows nothing inside an uninstantiated body except what #366's probe recovers.
+
+**Options:**
+- **R1, templates, as today.** Check per instance, and make the editor's view a best-effort symbolic check that may say nothing.
+- **R2, checked once against stated requirements.** A type parameter is a *rigid* type variable inside the body, opaque except for what its declaration says:
+  - built-in classes, for the few operator uses: `T: eq` (`==`, `!=`), `T: ord` (`<` and the rest), `T: int`, `T: num`;
+  - user requirements, which name functions, as in §5.3 O3.
+
+  The body is checked once. An instance only substitutes, and can't fail except through range proofs (§5.8). Still monomorphized, still zero cost.
+- **R3, hybrid:** check once with rigid variables, and let an operation the declaration doesn't cover fall back to per-instance checking, as C++ concepts are optional.
+
+| | R1 | **R2 (recommended)** | R3 |
+|---|---|---|---|
+| Errors | At the call, "in sort(T = Pt)" | At the generic's declaration, or at the call, "Pt is not ord" | Both kinds |
+| Editor facts in unused generics | Probe (pattern 4: the #366 bugs) | Complete, from the one check | Partial |
+| What a generic needs is visible | Only by reading the body | In its signature | Partly |
+| Code to change | None | Generics that use `==`, `<` or `hash`/`eq` on `T` gain a requirement. Containers (`Vec`, `Map`'s storage) need none, since they treat `T` as opaque | Few |
+| `if comptime` on a type parameter | Works | Needs §5.6 | Works, unchecked |
+| Cost to implement cleanly | High: per-instance facts, probes, site lookup | Low: one check, and instances substitute | Highest: both paths |
+
+**Recommendation: R2.** The usage data says almost every generic is a container, or already takes its operation as a comptime function, so the requirement lists would be short and few. Monkey Fist's 54 generic functions would mostly need none.
+
+**Comptime values in types.** Inside a body checked once, `[a + b]u8` and `[b + a]u8` must be recognised as the same type without numbers. The recommendation is to **normalize lengths as linear expressions over the comptime parameters** (sums of a constant times a parameter, plus a constant). Equal normal forms are the same type; anything else isn't, and needs a cast or a different signature. That covers every length in our code (`a + b`, `n * 2`, `n - 1`), and is decidable and simple. Non-linear lengths (`a * b`) compare only as written.
+
+### 5.6 `if comptime`
+
+**Today:** only the branch taken exists in the instance, so the branches may have different types, and the other branch may call what doesn't exist for that instance. That's how `pow(e - 1, x)` stops at `e == 0`. It has no uses outside the reference and tests.
+
+**Options:**
+- **C1, keep it as it is.** Then R2 can't check a body containing one without choosing a branch, which brings pattern 4 back for those bodies.
+- **C2, both branches are checked**, and must agree in type with each other and with the rest of the body. Only the chosen branch is *emitted*, and instances are only requested on the taken path, so recursion still ends at `e == 0`.
+- **C3, remove it.** Recursion on values is written with a run-time `if`, or not at all.
+
+| | C1 | **C2 (recommended)** | C3 |
+|---|---|---|---|
+| `pow(comptime e, x)` | Works | Works: both branches have type `u64` | Not expressible as a zero-cost chain |
+| A branch that wouldn't type-check for some instance | Allowed | Refused | n/a |
+| Fit with R2 | Breaks it | Fits | Fits |
+| Real uses | 0 | 0 | 0 |
+| Cost to implement cleanly | High | Low | Lowest |
+
+**Recommendation: C2,** keeping the zero-cost recursion that's its reason to exist. Revisit C3 in the feature review if no use appears.
+
+### 5.7 Optionals and flow facts
+
+`if let`, `??`, `== 0` on host references, and "narrowing ends at the first assignment" are **flow typing**. They depend on where in the body a value is, not just on its type.
+
+**Recommendation:** keep flow facts **outside the solver**. Inference solves `?*T` and `*T` as types. A separate pass over the typed body knows, at each point, which optionals are resolved and which ranges are narrowed (TypeScript's control-flow analysis, run after the types are known instead of mixed into them). This doesn't change the language. It fixes where the rule lives, so the 'one rule at many sites' pattern can't recur.
+
+### 5.8 Ranged integers
+
+A range, `u32#8`, is a refinement of `u32`: the same type, with a proof attached. Options:
+- **N1, ranges are types inside inference,** as today: `x & 7` has type `u32#8`, and every operator has a range rule in the type checker.
+- **N2, ranges are erased for inference and proven by an analysis.** Inference sees `u32`. An abstract-interpretation pass over the typed, monomorphized body computes each value's interval, using today's rules (`x & K`, `x % K`, `x >> K`, `x + K`, the loop counter, comparisons). It checks every index and every place a `u32#N` is required. A written `u32#N` in a signature is a requirement the pass checks at call sites, and an assumption inside the body.
+- **N3, refinement types with a solver** (Liquid types): general, needs an SMT solver. Out of proportion.
+
+| | N1 | **N2 (recommended)** | N3 |
+|---|---|---|---|
+| What can be proven | Today's rules | Today's rules, plus narrowing that's easier to state | Much more |
+| Interaction with inference | Ranges in every bound and join | None: inference stays on plain types | Heavy |
+| Errors | "index type u32#9 may exceed *[8]u32 bounds" | The same, from the analysis, which can show why: "`i + 1` is at most 8" | Solver output |
+| Generics checked once (R2) | Needs symbolic ranges in the body | The analysis runs on each instance, with numbers | Symbolic |
+| Cost to implement cleanly | High (pattern 3: every operator) | Low: one interval domain, one pass | High |
+
+**Recommendation: N2.** It also means range errors in generics are found per instance, which is the one place R2 keeps instance errors. They're bounds errors, not type errors.
+
+### 5.9 Linear and affine types
+
+Encantis has resources the type system doesn't track: `*mut` aliasing, allocator marks (`lib/stack.ents`), `defer`, and host references. Affine types (use at most once) could stop aliased `*mut` writes or a stack mark released twice. Linear types (exactly once) could make sure a host handle is released.
+
+**Recommendation: not now.** Add it as a row in the feature review of pointers and host references. It needs no decision before the Rust compiler, provided the core design leaves room for a *usage* analysis after inference. N2's interval pass is already that kind of pass.
+
+### 5.10 Row polymorphism: generics over "any struct with these fields"
+
+**Today:** because generic bodies are templates (R1), a generic can read `v.len` or `p.x` on a `T`, and any struct with that field works. That's duck typing, checked per instance. Under R2 a rigid `T` is opaque, so such a body would be refused unless its requirement says what fields `T` has.
+
+**Options:**
+- **P1, no field access on a type parameter.** Generics reach fields only through generic types they define themselves, such as `Vec(T)`'s `.len`, which is a concrete struct with `T` inside.
+- **P2, field requirements (row polymorphism, restricted):** `comptime T: type where T has (x: f32, y: f32)`. Inside the body, `p.x` is known to be an `f32`. Each instance still compiles to the concrete field offset or register, so it stays zero cost and needs no vtable.
+- **P3, full row polymorphism** with row variables in inferred types. It would only pay off with inferred signatures, which §1.1 rules out.
+
+| | P1 | **P2 (recommended, if any code needs it)** | P3 |
+|---|---|---|---|
+| Generic over structs that share fields | Not expressible | Yes, stated in the signature | Yes, inferred |
+| Fit with R2 | Fits | Fits: a requirement like any other | Needs inferred row types |
+| Cost to implement cleanly | Lowest | Low: one more kind of requirement | High |
+
+**Count:** no generic body in the examples, `lib/` or Monkey Fist reads a field of a value whose type is a type parameter. The 42 places that look like one are method-form calls on such a value:
+- in Monkey Fist, `s.put(x)` in `abi.ents` and `codes.ents` calls the comptime function parameter `put: (S, i32) -> S`;
+- in the examples, `k.hash()` in `generics/set.ents` calls the `hash` overload.
+
+Both resolve under R2: a method on a type parameter's value finds a comptime function parameter or a requirement (§5.4).
+
+**Recommendation: P1,** leaving room for P2 if code ever needs it.
+
+### 5.11 Effects
+
+An effect system would put in a function's type what it does: write memory, call the host, trap, or loop forever. Encantis has places it could pay off:
+- the **host boundary**, where imports already list what a module may call;
+- **comptime evaluation**, which needs functions with no effects;
+- **`defer`** and **traps**.
+
+**Recommendation: not now.** Module imports already state a module's capabilities at its boundary, which is what WASI-style safety needs. A per-function effect system is a large addition that should earn its place in the feature review. The one effect worth deciding early is **purity, for compile-time evaluation**, if `comptime` grows beyond conditions and constants. It can be inferred per function, without new syntax.
+
+## 6. The recommended design, worked through
+
+B (bidirectional, local variables), L2 (literal classes), W2 (bounds over the lattice), O3 with R2 (requirements), C2, N2 and flow facts in their own pass. A function body is checked in four steps:
+
+1. **Resolve names** to declarations, which fixes pattern 2 by itself.
+2. **Generate constraints** bidirectionally:
+   - *Checking* an expression against a known type pushes the type in: literals, `[]`, `0` as none, string and array literals laid out in memory, tuples given for structs.
+   - *Synthesizing* gives a type, or a fresh variable, for everything else.
+   - Where a synthesized type meets a known one, the result is a bound, never a conversion done on the spot.
+3. **Solve** each variable over the lattice (§5.2). Defaults apply only where nothing constrained a variable. Then **elaborate**: every place a bound was satisfied by widening becomes an explicit conversion node. This is the single place conversions are decided (pattern 3).
+4. **Analyse** the typed body: flow facts (§5.7) and intervals (§5.8). For a generic, intervals are analysed per instance.
+
+Example:
+
+```ents
+func mean(xs: []u32) -> f64 {
+  let total = 0                    // total: α, lower bound {int}(0)
+  for x in xs { total += x }       // x: u32; u32 ≤ α
+  return total / xs.len            // α and u32 meet at '/': the result β ≥ α, u32; β ≤ f64
+}
+```
+
+- Solving gives α = lub({int}(0), u32) = **`u32`**: a literal adds no type to the join, it only has to fit the solution.
+- The division is a `u32` division, so β = `u32`. Then `u32 ≤ f64` holds, and elaboration inserts one `f64.convert_i32_u` at the `return`.
+- The program means what today's reference says an operator means ("an operator works in the type its own operands meet at"), and needs no annotation.
+- Today it is three errors.
+
+If the author meant a float mean, they write `total as f64 / xs.len`, as today. Inference doesn't guess that.
+
+The same body with an overloaded call would be resolved under O3 only by *requirements* on generic parameters, after their types are solved. There is no search.
+
+## 7. What the recommendation would change
+
+**Breaking changes:**
+1. **Overloading** (O3): free overloading goes away. `hash` and `eq` become requirements of `Set` and `Map`, and the key types (Monkey Fist's three, the examples' two) declare them.
+2. **Generic requirements** (R2): generics that use `==`, `<`, arithmetic or `hash` on a type parameter say so in their signature. Reference §8.3, "a generic states no requirements", is replaced.
+3. **`if comptime`** (C2): both branches are type-checked. No code uses it today.
+4. **Structural widening of values** (open question in §5.2): possibly only literals widen field by field.
+
+**Not breaking, but it changes what's accepted:**
+- Untyped `let`s are inferred from their uses (L2, W2). Code that compiles today means the same; some code refused today compiles.
+- Range proofs come from an analysis (N2), with the same rules as today, and its errors can explain themselves.
+
+**Unchanged:**
+- Every signature is written.
+- Monomorphization and zero cost.
+- Every implicit conversion in the reference's table: it becomes the solver's lattice.
+- Exact constants, casts, optionals, host references and method-form calls.
+
+## 8. Questions for the owner
+
+1. **The core: B** (bidirectional with local variables, recommended), **A** (today's, formalized), **C** (MLsub) or **D** (plain HM)?
+2. **Widening in inference: W2** (bounds over the lattice, recommended) or **W1** (Rust-style, order-dependent)?
+3. **Overloading: O3** (requirements, recommended with R2), **O2** (none: pass functions) or **O1** (keep)?
+4. **Generics: R2** (checked once against requirements, recommended), **R1** (templates) or **R3** (hybrid)?
+5. **`if comptime`: C2** (both branches checked, recommended), **C1** (keep) or **C3** (remove)?
+6. **Ranges: N2** (an analysis after inference, recommended), **N1** (in the types) or **N3** (refinement solver)?
+7. **Should struct and array values widen field by field** (§5.2 open question), or only literals?
+8. **Field requirements on type parameters: P1** (none, recommended: no code reads a field of a `T`) **or P2** (restricted row polymorphism)?
+9. **Linear and affine types, and effects:** confirm they're deferred to the feature review (§5.9, §5.11).
+
+## References
+
+- Damas and Milner, *Principal type-schemes for functional programs* (1982): Hindley–Milner and Algorithm W.
+- Pierce and Turner, *Local Type Inference* (2000): bidirectional checking with local inference variables, option B's basis.
+- Dunfield and Krishnaswami, *Bidirectional Typing* (survey, 2021).
+- Dolan, *Algebraic Subtyping* (2017): MLsub, option C.
+- Rondon, Kawaguchi and Jhala, *Liquid Types* (2008): refinement types, option N3.
+- Rust's type inference (`rustc_infer`), integer and float inference variables: L2 and W1's model.
+- Swift's constraint solver and its exponential cases with overloads: §5.3's warning.
+- #367: the code patterns this design is meant to avoid. #293: the Rust compiler.
