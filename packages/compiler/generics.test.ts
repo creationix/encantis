@@ -757,14 +757,15 @@ test "group" {
     expect(errorsOf(source.replace('twice(a as u32) as T', 'a\nfunc g(comptime T: type, a: T) { probe(1) }\nexport func h() { g(u8, 1) }'))).toEqual([
       "no function 'probe' accepts (int(1)), in g(T = u8)",
     ])
-    // A function of the module that a test declares again is still the module's.
+    // A test takes no name of a function of the module: the instance calls
+    // the module's.
     const shadowed = `func twice(a: u32) -> u32 => a + a
 func apply(comptime T: type, a: T) -> T => twice(a as u32) as T
 test "group" {
   func twice(a: u32) -> u32 => a * 2
   assert apply(u8, 21) == 42
 }`
-    expect(errorsOf(shadowed)).toEqual([])
+    expect(errorsOf(shadowed)).toEqual(["'twice' is already declared: a function declared in a test cannot reuse the name of a function of the module"])
   })
 
   test('a call in a global initializer is no constant, a generic\'s no more than another\'s', () => {
@@ -3392,19 +3393,19 @@ test "t" {
     expect(result.warnings.map(w => w.message).filter(m => m.includes('by_low_bits'))).toEqual([])
   })
 
-  // The test's function replaces the module's in scope, and the instance it
-  // is given to is another one than the module's.
-  test("also a test's function that has the name of a function of the module", () => {
+  // The instance a test's function is given to is another one than the
+  // module's function's.
+  test("also a test's function beside a function of the module", () => {
     const source = `func twice(comptime T: type, comptime f: (T) -> T, x: T) -> T => f(f(x))
 func helper(x: u32) -> u32 => x + 1
 export func go() -> u32 => twice(helper, 1)
 test "t" {
-  func helper(x: u32) -> u32 => x + 10
-  assert helper(1) == 11
-  assert twice(helper, 1) == 21
+  func ten(x: u32) -> u32 => x + 10
+  assert ten(1) == 11
+  assert twice(ten, 1) == 21
 }`
     expect(check(source).errors).toEqual([])
-    expect(check(source).instances.map((i) => i.name)).toEqual(['twice<u32|helper>', 'twice<u32|__test1.helper>'])
+    expect(check(source).instances.map((i) => i.name)).toEqual(['twice<u32|helper>', 'twice<u32|__test1.ten>'])
     expect(check(source, { includeTests: false }).errors).toEqual([])
   })
 
@@ -4298,10 +4299,10 @@ export func f(xs: []u8) -> u32 => xs.len + four.len + (four.ptr as u32) + xs.wid
     // .wid of a slice is the width of an element (reference 2.5), so a call of
     // it is the field, as for any member.
     expect(errorsOf(`func wid(xs: []u8) -> u32 => 9\nfunc f(xs: []u8) -> u32 => xs.wid()`)).toEqual([
-      "cannot call non-function type: int(1) ('wid' is a field here, and a field wins over the function 'wid': write wid(...))",
+      "cannot call non-function type: u32 ('wid' is a field here, and a field wins over the function 'wid': write wid(...))",
     ])
     expect(errorsOf(`func wid(xs: [][3]i32) -> u32 => 9\nfunc f(rows: [][3]i32) -> u32 => rows.wid()`)).toEqual([
-      "cannot call non-function type: int(4) ('wid' is a field here, and a field wins over the function 'wid': write wid(...))",
+      "cannot call non-function type: u32 ('wid' is a field here, and a field wins over the function 'wid': write wid(...))",
     ])
   })
 
@@ -5486,7 +5487,7 @@ export func c(i: u32) -> u32 => double(grid.len) * 100 + double(grid.wid) * 10 +
     // .len is 2 rows, .wid the 4 bytes of a row pointer
     expect([c(0), c(3)]).toEqual([4171483, 4171480])
     expect(errorsOf(`func len(m: *[2][3]i32) -> u32 => 9\ndata grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]\nexport func f() -> u32 => grid.len()`)).toEqual([
-      "cannot call non-function type: int(2) ('len' is a field here, and a field wins over the function 'len': write len(...))",
+      "cannot call non-function type: u32 ('len' is a field here, and a field wins over the function 'len': write len(...))",
     ])
   })
 

@@ -108,18 +108,16 @@ test "integers" {
     assert 100:u8 + 50:u8 == 150:u8
     assert add_u8(200, 50) == 250
     assert 200:u8 + 50:u8 == 250:u8
-    // Overflow wraps at 256
+    // Overflow wraps at 256 for values; a constant never overflows, so
+    // 255:u8 + 1:u8 is an error (256 is no u8)
     assert add_u8(255, 1) == 0
-    assert 255:u8 + 1:u8 == 0:u8
     assert add_u8(200, 100) == 44  // 300 & 0xFF
-    assert 200:u8 + 100:u8 == 44:u8
   }
 
   test "i8 addition wraps from 127 to -128" {
     assert add_i8(100, 27) == 127
     assert add_i8(127, 1) == -128  // signed overflow wraps
-    assert 100:i8 + 27:i8 == 127:i8
-    assert 127:i8 + 1:i8 == -128:i8
+    assert 100:i8 + 27:i8 == 127:i8   // 127:i8 + 1:i8 would be an error
     let expected: i8 = -128
     let a: i8 = 127
     let b: i8 = 1

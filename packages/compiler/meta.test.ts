@@ -587,3 +587,20 @@ test "two" {
     }
   })
 })
+
+// A generic and a generic type a test imports are listed, at their imports,
+// with the uses in the test (12.4)
+describe('what a test imports', () => {
+  test('a generic and a generic type a test imports are listed', () => {
+    const source = `test "t" {
+  import "./lib" ( "pick" func f(comptime T: type, x: T) -> T "Pair" func P(comptime T: type) -> type )
+  assert f(u32, 1) == 1
+}
+`
+    const parsed = parse(source, { filePath: 'test.ents' })
+    const meta = buildMeta(parsed.module!, source)
+    const listed = (name: string) => meta.symbols.filter((s) => s.name === name).map((s) => [s.kind, s.def, s.refs])
+    expect(listed('f')).toEqual([['func', '1:31', ['2:9']]])
+    expect(listed('P')).toEqual([['type', '1:74', []]])
+  })
+})

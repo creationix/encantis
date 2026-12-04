@@ -847,6 +847,19 @@ describe('refused values, clashes and left-out declarations in the editor', () =
     expect(help.signatures[0].label).toBe('u(p: Nope) -> (r: Nope)')
   })
 
+  // A test's own function, a function and a generic a test imports, and a
+  // nested function have signature help, as the module's functions do (12.4)
+  test('signature help at a call of a function a test declares or imports', async () => {
+    const file = 'file:///ws/sh.ents'
+    const text = 'export func m(a: u32) -> u32 {\n  func twice(x: u32) -> u32 => x * 2\n  return twice(a)\n}\ntest "t" {\n  import "env" "probe" func probe(v: u32, w: u32)\n  func helper(x: u32, y: u64) -> u32 => x\n  probe(1, 2)\n  assert helper(1, 2) == 1\n}\n'
+    const s = server()
+    await s.open(file, text)
+    const label = (call: string) => s.at<SignatureHelp>('onSignatureHelp', file, text, text.indexOf(call) + call.length).signatures[0].label
+    expect(label('helper(1, ')).toBe('helper(x: u32, y: u64) -> u32')
+    expect(label('probe(1, ')).toBe('probe(v: u32, w: u32)')
+    expect(label('twice(')).toBe('twice(x: u32) -> u32')
+  })
+
   test('a comptime value parameter is a parameter, a comptime function parameter a function', async () => {
     const file = 'file:///ws/ct.ents'
     const text = 'func ap(comptime f: (x: u32) -> u32, comptime n: u32, x: u32) -> u32 => f(x) + n\nfunc inc(x: u32) -> u32 => x + 1\nexport func g(x: u32) -> u32 => ap(inc, 2, x)\n'
@@ -961,15 +974,15 @@ describe('refused values, clashes and left-out declarations in the editor', () =
 
   test('at a call it is the function the call means that hovers as written', async () => {
     // A method call, one of several functions of a name, an instance of a
-    // generic, and a test's own function of a module function's name
+    // generic, and a test's own function
     const file = 'file:///ws/sm.ents'
-    const text = 'func v(a: u32, b: Nope) -> u32 => a\nfunc w(a: u32) -> u32 => a\nfunc w(a: u32, b: Nope2) -> u32 => a\nfunc gen(comptime T: type, x: T, y: Nope) -> T => x\nfunc u(p: Nope) -> u32 => 0\nexport func f(z: u32) -> u32 => z.v(3) + w(z, 1) + gen(z, 1) + u(1)\ntest "t" {\n  func u(q: Nope3, r: u32) -> u32 => r\n  assert u(1, 2) == 2\n}\n'
+    const text = 'func v(a: u32, b: Nope) -> u32 => a\nfunc w(a: u32) -> u32 => a\nfunc w(a: u32, b: Nope2) -> u32 => a\nfunc gen(comptime T: type, x: T, y: Nope) -> T => x\nfunc u(p: Nope) -> u32 => 0\nexport func f(z: u32) -> u32 => z.v(3) + w(z, 1) + gen(z, 1) + u(1)\ntest "t" {\n  func tu(q: Nope3, r: u32) -> u32 => r\n  assert tu(1, 2) == 2\n}\n'
     const s = server()
     await s.open(file, text)
     expect(hoverAt(s, file, text, text.indexOf('v(3)'))).toStartWith('func v(a: u32, b: Nope) -> u32\n')
     expect(hoverAt(s, file, text, text.indexOf('w(z, 1)'))).toBe('func w(a: u32, b: Nope2) -> u32')
     expect(hoverAt(s, file, text, text.indexOf('gen(z, 1)'))).toStartWith('func gen(x: u32, y: Nope) -> u32\n')
-    expect(hoverAt(s, file, text, text.indexOf('u(1, 2)'))).toBe('func u(q: Nope3, r: u32) -> u32')
+    expect(hoverAt(s, file, text, text.indexOf('tu(1, 2)'))).toBe('func tu(q: Nope3, r: u32) -> u32\n\nnested in `test "t"`')
   })
 
   test('a generic type declared second answers nothing at its name, and is listed with no type', async () => {

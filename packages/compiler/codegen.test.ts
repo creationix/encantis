@@ -538,7 +538,7 @@ describe('expression codegen', () => {
 
     test('a constant with a fixed form is converted like a value', () => {
       const wat = funcWat('func f(p: *[4]i32) -> i64 { let n: i64 = p.len\n return n }')
-      expect(wat).toContain('(local.set $n (i64.extend_i32_s (i32.const 4)))')
+      expect(wat).toContain('(local.set $n (i64.extend_i32_u (i32.const 4)))')
     })
   })
 
@@ -1012,30 +1012,25 @@ describe('counted loops', () => {
       func five() -> i32 => 5
       global g: i32 = 5
       type L = (n: i8, m: u32)
-      export func c_assign_signed(n: i32) -> u32 {
-        let t: u32 = 0
-        for i in n { t += 1  if t == 1 { i = 0x80000000 }  break when t > 10 }
-        return t
-      }
       export func call() -> u32 {
         let t: u32 = 0
-        for i in five() { t += 1  if t == 1 { i = 0x80000000 }  break when t > 10 }
+        for i in five() { t += 1 }
         return t
       }
       export func changed(n: i32) -> u32 {
         let t: u32 = 0
-        for i in n { n = -1  t += 1  if t == 1 { i = 0x80000000 }  break when t > 10 }
+        for i in n { n = -1  t += 1 }
         return t
       }
       export func glob() -> u32 {
         let t: u32 = 0
-        for i in g { t += 1  if t == 1 { i = 0x80000000 }  break when t > 10 }
+        for i in g { t += 1 }
         return t
       }
       export func field(n: i32) -> u32 {
         let l = L(n as i8, 0)
         let t: u32 = 0
-        for i in l.n { t += 1  if t == 1 { i = 200 }  break when t > 10 }
+        for i in l.n { t += 1 }
         return t
       }
       export func steps(n: i32) -> u32 {
@@ -1044,10 +1039,10 @@ describe('counted loops', () => {
         return t
       }
     `
-    const { c_assign_signed, call, changed, glob, field, steps } = await run(code)
-    expect([c_assign_signed(5), call(), changed(5), glob(), field(5)]).toEqual([1, 1, 1, 1, 1])
-    // A negative count still runs no pass, and one that isn't runs as many.
-    expect([c_assign_signed(-1), c_assign_signed(0), changed(-5), field(-3), steps(4), steps(-4), steps(-2147483648)]).toEqual([0, 0, 0, 0, 6, 0, 0])
+    const { call, changed, glob, field, steps } = await run(code)
+    expect([call(), changed(5), glob(), field(5)]).toEqual([5, 5, 5, 5])
+    // A negative count runs no pass, and one that isn't runs as many.
+    expect([changed(-5), changed(0), field(-3), steps(4), steps(-4), steps(-2147483648)]).toEqual([0, 0, 0, 6, 0, 0])
     // The count is tested for being above 0 once, before the first pass,
     // and i is compared unsigned with it after each pass (11.3).
     expect(bodyOf('func steps(n: i32) -> u32 {\n let t: u32 = 0\n for i in n { t += i }\n return t\n}', 'steps')).toEqual([
@@ -1324,17 +1319,17 @@ describe('for loop lowerings', () => {
       export func passes(n: u32) -> (t: u32) {
         for i in n { t += 1 }
       }
-      // After i = 2999999996 the passes for 2999999997 to 2999999999 follow.
+      // A count past 2^31 runs, as a u32: its first four passes
       export func big() -> (t: u32) {
         for i in 3000000000 {
           t += 1
-          if t == 1 { i = 2999999996 }
+          break when t == 4
         }
       }
       export func bigvar(n: u32) -> (t: u32) {
         for i in n {
           t += 1
-          if t == 1 { i = 2999999996 }
+          break when t == 4
         }
       }
       export func negative() -> (t: u32) {
@@ -1347,56 +1342,6 @@ describe('for loop lowerings', () => {
     expect([passes(0), passes(1), passes(3)]).toEqual([0, 1, 3])
     expect([big(), bigvar(3000000000), negative()]).toEqual([4, 4, 0])
     expect([span(2, 5), span(5, 2), span(-2, 2)]).toEqual([9, 0, -2])
-  })
-
-  test('assigning i changes the passes that follow; the step is compared unsigned', async () => {
-    const { far, wrap, signedFar, signedWrap, high, highUnsigned } = await run(`
-      export func far(n: u32) -> (t: u32) {
-        for i in n {
-          t += 1
-          if t == 1 { i = 100 }
-        }
-      }
-      export func wrap(n: u32) -> (t: u32) {
-        for i in n {
-          t += 1
-          if t == 1 { i = 0xFFFFFFFF }
-        }
-      }
-      export func signedFar(n: i32) -> (t: u32) {
-        for i in n {
-          t += 1
-          if t == 1 { i = 100 }
-        }
-      }
-      export func signedWrap(n: i32) -> (t: u32) {
-        for i in n {
-          t += 1
-          if t == 1 { i = 0xFFFFFFFF }
-        }
-      }
-      export func high(n: i32) -> (t: u32) {
-        for i in n {
-          t += 1
-          if t == 1 { i = 0x80000000 }
-          break when t > 10
-        }
-      }
-      export func highUnsigned(n: u32) -> (t: u32) {
-        for i in n {
-          t += 1
-          if t == 1 { i = 0x80000000 }
-          break when t > 10
-        }
-      }
-    `)
-    // Past the count: that pass is the last.
-    expect([far(5), far(200), signedFar(5), signedFar(200)]).toEqual([1, 100, 1, 100])
-    // The step wraps: after 0xFFFFFFFF the next pass has i = 0.
-    expect([wrap(3), signedWrap(3)]).toEqual([4, 4])
-    // 0x80000001 is past a signed count of 5 as it is past an unsigned one
-    // (#257: the step was compared signed, and the loop went on).
-    expect([high(5), highUnsigned(5)]).toEqual([1, 1])
   })
 
   test('continue, break and defer, in count loops, walks and nested loops', async () => {
@@ -1488,12 +1433,6 @@ describe('for loop lowerings', () => {
           break when t == 100000
         }
       }
-      export func assigned(s: []u8) -> (n: u32) {
-        for i, x in s {
-          n += 1
-          i = 0
-        }
-      }
     `)
     const end = 65536
     // A slice that ends at 2^32, and one whose len * 4 is past it.
@@ -1503,9 +1442,6 @@ describe('for loop lowerings', () => {
     // whose end address 4096 + 4 * (2^30 - 1) wraps to 4092, below it.
     expect(() => m.arr(0xfffffff8 | 0)).toThrow('Out of bounds')
     expect(() => m.huge(4096)).toThrow('Out of bounds')
-    // A loop that assigns its index walks the elements as before.
-    expect(() => m.assigned(0xfffffff0 | 0, 32)).toThrow('Out of bounds')
-    expect(m.assigned(8, 3)).toBe(3)
     // Up to the end of memory, and one element past it.
     expect([m.count8(end - 6, 6), m.count32(end - 16, 4), m.arr(end - 16)]).toEqual([6, 4, 4])
     expect(() => m.count8(end - 6, 7)).toThrow('Out of bounds')
@@ -3162,11 +3098,12 @@ describe('builtin codegen', () => {
       expect(body('func f(a: u32, b: u64) -> u64 => mul_hi(a, b)')).toBe('(call $__mul_hi (i64.extend_i32_u (local.get $a)) (local.get $b))')
     })
 
-    test('a length, a constant with a form of its own, is widened once', () => {
+    test('a length, a u32 constant, is widened once', () => {
       expect(body('func f(x: i64, p: *[4]i32) -> i64 => max(x, p.len)'))
-        .toBe('(select (local.get $x) (i64.extend_i32_s (i32.const 4)) (i64.gt_s (local.get $x) (i64.extend_i32_s (i32.const 4))))')
-      expect(body('func f(x: f64, p: *[4]i32) -> f64 => min(p.len, x)')).toBe('(f64.min (f64.convert_i32_s (i32.const 4)) (local.get $x))')
-      expect(body('func f(p: *[4]i32) -> i64 => abs(p.len)')).toStartWith('(i64.extend_i32_s (select (i32.const 4) ')
+        .toBe('(select (local.get $x) (i64.extend_i32_u (i32.const 4)) (i64.gt_s (local.get $x) (i64.extend_i32_u (i32.const 4))))')
+      expect(body('func f(x: f64, p: *[4]i32) -> f64 => min(p.len, x)')).toBe('(f64.min (f64.convert_i32_u (i32.const 4)) (local.get $x))')
+      // abs of a u32 is the u32 itself
+      expect(body('func f(p: *[4]i32) -> i64 => abs(p.len)')).toBe('(i64.extend_i32_u (i32.const 4))')
     })
 
     test('the literal arms of an if or a match operand take its type, and it is widened as a whole', () => {
@@ -3379,19 +3316,19 @@ describe('module codegen', () => {
     expect(wat).toContain('(global $cut (mut i32) (i32.const 705032704))')
   })
 
-  test('a global starts as what its expression gives at run time', () => {
+  test('a global starts as the exact value of its expression', () => {
     const wat = modWat(`
       global real: f64 = 7 / 2
       global third: f32 = 1 / 3
-      global byte: i32 = 200:u8 + 100:u8
-      global word: u64 = 0xFFFFFFFF:u32 + 1
+      global byte: i32 = 200:u8 + 55:u8
+      global word: u64 = 0xFFFFFFFE:u32 + 1
       global count: u32 = 1:u32 << 8
       global zero: f64 = 0.0 * -1.0
     `)
     expect(wat).toContain('(global $real (mut f64) (f64.const 3.5))')
     expect(wat).toContain('(global $third (mut f32) (f32.const 0.3333333432674408))')
-    expect(wat).toContain('(global $byte (mut i32) (i32.const 44))')
-    expect(wat).toContain('(global $word (mut i64) (i64.const 0))')
+    expect(wat).toContain('(global $byte (mut i32) (i32.const 255))')
+    expect(wat).toContain('(global $word (mut i64) (i64.const 4294967295))')
     expect(wat).toContain('(global $count (mut i32) (i32.const 256))')
     expect(wat).toContain('(global $zero (mut f64) (f64.const -0))')
   })
@@ -5099,7 +5036,7 @@ describe('the functions and exports of tests', () => {
 
   test('the functions tests declare are told apart, whatever the names of the tests', async () => {
     // test "a" with b_f, test "a_b" with f; a group and a test of one name;
-    // a nested test that declares what its group does.
+    // a nested test that declares a function of its own.
     expect(await runTests(`
       test "a" {
         func b_f() -> u32 => 1
@@ -5112,7 +5049,7 @@ describe('the functions and exports of tests', () => {
       test "g" {
         func h() -> u32 => 3
         test "inner" {
-          func h() -> u32 => 3
+          func hi() -> u32 => 3
         }
         test "x" { assert h() == 3 }
       }
@@ -5121,48 +5058,39 @@ describe('the functions and exports of tests', () => {
         assert h() == 3
       }
     `)).toEqual({ ran: ['a', 'a_b', 'g > inner', 'g > x', 'g'], failed: [] })
-    // A function without a name is left out, as at module level.
-    expect(await runTests(`
-      test "a" {
-        func(x: u32) -> u32 => x
-        func(x: u32) -> u32 => x + 1
-        assert true
-      }
-    `)).toEqual({ ran: ['a'], failed: [] })
   })
 
   test('what tests import is told apart from the module and from other tests', async () => {
     // A host function or global a test imports is named in the WAT under
-    // the test, beside a module function of its name and the same import in
-    // another test or group; a global's parts are named apart, as a module
-    // global's are. A function a test imports from another module is that
-    // module's, whatever the test calls it, and leaves the module's function
-    // of that name to the module.
+    // the test, beside the same import in another test or group; a global's
+    // parts are named apart, as a module global's are. A function a test
+    // imports from another module is that module's, whatever the test calls
+    // it, and leaves the module's function of its name there to the module.
     const lib = 'export func one() -> u32 => 1\nexport global five: u32 = 5\n'
     expect(await runTests(`
       func f() -> u32 => 2
       func one() -> u32 => 3
       export func g() -> u32 => f() + one()
       test "a" {
-        import "env" "f" func f() -> u32
+        import "env" "f" func hf() -> u32
         import "env" "p" global p: (x: u32, y: u32)
         import "env" "p_x" global p_x: u32
         assert g() == 5
         assert p.x == 0 && p_x == 0
       }
       test "b" {
-        import "env" "f" func f() -> u32
+        import "env" "f" func hf() -> u32
         import "env" "p" global p: (x: u32, y: u32)
         assert p.y == 0
       }
       test "c" {
-        import "env" "f" func f() -> u32
+        import "env" "f" func hf() -> u32
         test "x" { assert true }
-        test "y" { assert f() == 0 }
+        test "y" { assert hf() == 0 }
       }
       test "d" {
-        import "./lib" ( "one" func one() -> u32 )
-        assert one() == 1
+        import "./lib" ( "one" func lone() -> u32 )
+        assert lone() == 1
         assert g() == 5
       }
       test "e" {
@@ -5173,6 +5101,45 @@ describe('the functions and exports of tests', () => {
         assert uno() == 1 && five == 5
       }
     `, { 'lib.ents': lib })).toEqual({ ran: ['a', 'b', 'c > x', 'c > y', 'd', 'e'], failed: ['c > y'] })
+  })
+
+  // Two tests that import two modules' generics under one name call each
+  // their own, also a generic type's
+  test('two tests import two modules\' generics under one name', async () => {
+    const a = 'export func pick(comptime T: type, x: T) -> T => x + 1\nexport func Pair(comptime T: type) -> type => (a: T, b: T)\n'
+    const b = 'export func pick(comptime T: type, x: T) -> T => x + 2\nexport func Pair(comptime T: type) -> type => (a: T, b: T, c: T)\n'
+    expect(await runTests(`
+      export func m() -> u32 => 0
+      test "a" {
+        import "./a" ( "pick" func f(comptime T: type, x: T) -> T "Pair" func P(comptime T: type) -> type )
+        let p: P(u32) = (1, 2)
+        assert f(u32, p.b) == 3
+      }
+      test "b" {
+        import "./b" ( "pick" func f(comptime T: type, x: T) -> T "Pair" func P(comptime T: type) -> type )
+        let p: P(u32) = (1, 2, 3)
+        assert f(u32, p.c) == 5
+      }
+    `, { 'a.ents': a, 'b.ents': b })).toEqual({ ran: ['a', 'b'], failed: [] })
+  })
+
+  // A set of a test's imported globals writes each one, by position and by
+  // name (a binding's own place says which it is)
+  test('a set of the globals a test imports writes them', async () => {
+    const lib = 'export global ga: u32 = 0\nexport global gb: u32 = 0\nexport func sum() -> u32 => ga * 10 + gb\n'
+    expect(await runTests(`
+      export func m() -> u32 => 0
+      test "by position" {
+        import "./lib" ( "ga" global a: u32 "gb" global b: u32 "sum" func sum() -> u32 )
+        set (a, b) = (1, 2)
+        assert a == 1 && b == 2 && sum() == 12
+      }
+      test "by name" {
+        import "./lib" ( "ga" global a: u32 "gb" global b: u32 "sum" func sum() -> u32 )
+        set (x: a, y: b) = (x: 3, y: 4)
+        assert sum() == 34
+      }
+    `, { 'lib.ents': lib })).toEqual({ ran: ['by position', 'by name'], failed: [] })
   })
 
   test('the test build exports each test as test: and its name', async () => {
@@ -5197,6 +5164,77 @@ describe('the functions and exports of tests', () => {
       const exported = WebAssembly.Module.exports(await WebAssembly.compile(await wasmOfWat(wat))).map((e) => e.name)
       expect(exported.filter((name) => name.startsWith('test:'))).toEqual(testExports)
       expect(exported).toContain('f')
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
+  // Tests of two files that share a name are told apart by the later's file
+  // (#269)
+  test('a build of two files\' tests exports each test once', async () => {
+    const { mkdtemp, writeFile, rm } = await import('fs/promises')
+    const { tmpdir } = await import('os')
+    const { join } = await import('path')
+    const { loadModule } = await import('./loader')
+    const { typecheckProgram } = await import('./checker')
+    const { programToWatWithTests } = await import('./codegen')
+    const { wasmOfWat } = await import('./test-utils')
+    const dir = await mkdtemp(join(tmpdir(), 'ents-'))
+    try {
+      const lib = join(dir, 'lib.ents')
+      const main = join(dir, 'main.ents')
+      await writeFile(lib, 'export func one() -> i32 => 1\ntest "t" {\n  assert one() == 1\n}\n')
+      await writeFile(main, 'import "./lib" "one" func one() -> i32\nexport func two() -> i32 => one() + 1\ntest "t" {\n  assert two() == 2\n}\n')
+      const load = await loadModule(main, { includeTests: true })
+      const check = typecheckProgram(load.modules, main, { includeTests: true })
+      expect(check.errors).toEqual([])
+      const { wat, testExports } = programToWatWithTests(load.modules, check.results, main, [main, lib])
+      expect(testExports).toEqual(['test:t', 'test:lib_ents:t'])
+      const exported = WebAssembly.Module.exports(await WebAssembly.compile(await wasmOfWat(wat))).map((e) => e.name)
+      expect(exported.filter((name) => name.startsWith('test:'))).toEqual(testExports)
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
+  // A source file that only an imported module's tests import is no part of
+  // the importer's test build (#276)
+  test('a file only another module\'s tests import is left out of the test build', async () => {
+    const src = 'memory 1\nimport "env" "only_src" func only_src() -> u32\nexport func g(x: u32) -> u32 => x * 3\n'
+    const lib = 'export func lib_use(x: u32) -> u32 => x\ntest "lib t" {\n  import "./src.ents" ("g" func tri(x: u32) -> u32)\n  assert tri(2) == 6\n}\n'
+    const main = 'export memory 1\nimport "./lib.ents" ("lib_use" func lib_use(x: u32) -> u32)\nexport func m(x: u32) -> u32 => lib_use(x)\ntest "main t" { assert m(1) == 1 }\n'
+    const { runTestsOfSource } = await import('./test-utils')
+    expect(await runTestsOfSource(main, { 'lib.ents': lib, 'src.ents': src })).toEqual({ ran: ['main t'], failed: [] })
+    const { mkdtemp, writeFile, rm } = await import('fs/promises')
+    const { tmpdir } = await import('os')
+    const { join } = await import('path')
+    const { loadModule } = await import('./loader')
+    const { typecheckProgram } = await import('./checker')
+    const { programToWatWithTests } = await import('./codegen')
+    const dir = await mkdtemp(join(tmpdir(), 'ents-'))
+    try {
+      for (const [name, text] of [['src.ents', src.replace('memory 1\n', '')], ['lib.ents', lib], ['main.ents', main.replace('export memory 1\n', '')]]) await writeFile(join(dir, name), text)
+      const path = join(dir, 'main.ents')
+      const load = await loadModule(path, { includeTests: true })
+      const check = typecheckProgram(load.modules, path, { includeTests: true })
+      expect(check.errors).toEqual([])
+      const { wat } = programToWatWithTests(load.modules, check.results, path)
+      expect(wat).not.toContain('only_src')
+      // The tests of lib itself still have it
+      const libPath = join(dir, 'lib.ents')
+      const libLoad = await loadModule(libPath, { includeTests: true })
+      const libCheck = typecheckProgram(libLoad.modules, libPath, { includeTests: true })
+      expect(programToWatWithTests(libLoad.modules, libCheck.results, libPath).wat).toContain('only_src')
+      // A file whose tests are built is in the build, also where only
+      // another module's tests import it
+      await writeFile(join(dir, 'src.ents'), `${src.replace('memory 1\n', '')}test "src t" { assert g(1) == 3 }\n`)
+      const both = await loadModule(path, { includeTests: true })
+      const bothCheck = typecheckProgram(both.modules, path, { includeTests: true })
+      const built = programToWatWithTests(both.modules, bothCheck.results, path, [path, join(dir, 'src.ents')])
+      expect(built.testExports).toEqual(['test:main_t', 'test:src_t'])
+      const { wasmOfWat } = await import('./test-utils')
+      const exported = WebAssembly.Module.exports(await WebAssembly.compile(await wasmOfWat(built.wat))).map((e) => e.name)
+      expect(exported.filter((name) => name.startsWith('test:'))).toEqual(built.testExports)
     } finally {
       await rm(dir, { recursive: true })
     }

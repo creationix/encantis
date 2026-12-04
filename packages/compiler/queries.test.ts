@@ -1437,16 +1437,15 @@ describe('a function with a type that did not resolve, as written', () => {
   })
   test('signature help at a call shows the function the call means as written', () => {
     // A method call, one of several functions of a name, an instance of a
-    // generic, a test's own function of a module function's name, and the
-    // module function called beside it
-    const text = 'func v(a: u32, b: Nope) -> u32 => a\nfunc w(a: u32) -> u32 => a\nfunc w(a: u32, b: Nope2) -> u32 => a\nfunc gen(comptime T: type, x: T, y: Nope) -> T => x\nfunc u(p: Nope) -> u32 => 0\nexport func f(z: u32) -> u32 => z.v(3) + w(z, 1) + gen(z, 1) + u(1)\ntest "t" {\n  func u(q: Nope3, r: u32) -> u32 => r\n  assert u(1, 2) == 2\n}\n'
+    // generic, a test's own function, and the module function called beside it
+    const text = 'func v(a: u32, b: Nope) -> u32 => a\nfunc w(a: u32) -> u32 => a\nfunc w(a: u32, b: Nope2) -> u32 => a\nfunc gen(comptime T: type, x: T, y: Nope) -> T => x\nfunc u(p: Nope) -> u32 => 0\nexport func f(z: u32) -> u32 => z.v(3) + w(z, 1) + gen(z, 1) + u(1)\ntest "t" {\n  func tu(q: Nope3, r: u32) -> u32 => r\n  assert tu(1, 2) == 2\n}\n'
     const parsed = parse(text)
     const checked = typecheck(parsed.module!)
     const at = (call: string) => signatureHelp(text, parsed.module!, checked, text.indexOf(call))
     expect(at('v(3)')?.params).toEqual([{ name: 'a', type: 'u32' }, { name: 'b', type: 'Nope' }])
     expect(at('w(z, 1)')?.params).toEqual([{ name: 'a', type: 'u32' }, { name: 'b', type: 'Nope2' }])
     expect(at('gen(z, 1)')?.params).toEqual([{ name: 'x', type: 'u32' }, { name: 'y', type: 'Nope' }])
-    expect(at('u(1, 2)')?.params).toEqual([{ name: 'q', type: 'Nope3' }, { name: 'r', type: 'u32' }])
+    expect(at('tu(1, 2)')?.params).toEqual([{ name: 'q', type: 'Nope3' }, { name: 'r', type: 'u32' }])
     expect(at('u(1)')?.params).toEqual([{ name: 'p', type: 'Nope' }])
   })
   test('the outline lists it on one line, however many it is written over', () => {
@@ -1487,5 +1486,29 @@ describe('words that are text', () => {
   test('code after them is still read', () => {
     expect(hover(source, module, check, at('size', 4))?.kind).toBe('func')
     expect(hover(source, module, check, at('msg', 0))?.kind).toBe('data')
+  })
+})
+
+// A function and a generic a test imports, at their calls (12.4)
+describe('what a test imports, at a call', () => {
+  const text = `test "t" {
+  import "env" "h" func h(x: u32, y: Nope) -> u32
+  import "env" "k" func k(x: u32) -> u32
+  import "./lib" ( "pick" func f(comptime T: type, x: T) -> T )
+  assert h(1, 2) == k(3) + f(u32, 4)
+}
+`
+  const parsed = parse(text)
+  const checked = typecheck(parsed.module!)
+  test('hover shows it as a function, as written where a type did not resolve', () => {
+    const at = (call: string) => hover(text, parsed.module!, checked, text.indexOf(call))
+    expect(at('h(1, 2)')).toMatchObject({ name: 'h', kind: 'func', type: 'func(x: u32, y: Nope) -> u32' })
+    expect(at('k(3)')).toMatchObject({ name: 'k', kind: 'func', type: 'func(x: u32) -> u32' })
+    expect(at('f(u32, 4)')).toMatchObject({ name: 'f', kind: 'generic' })
+  })
+  test('signature help shows its signature, an instance\'s for a generic', () => {
+    const at = (call: string) => signatureHelp(text, parsed.module!, checked, text.indexOf(call))
+    expect(at('h(1, 2)')?.params).toEqual([{ name: 'x', type: 'u32' }, { name: 'y', type: 'Nope' }])
+    expect(at('f(u32, 4)')?.params).toEqual([{ name: 'x', type: 'u32' }])
   })
 })

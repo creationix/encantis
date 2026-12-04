@@ -701,12 +701,20 @@ global mask: u8 = ~0 << 4
 global base: [*]u8 = table
 ```
 
-The value is the one the expression has at run time, in the types its parts have: `7 / 2` is 3.5 as an `f64` and 3 as an `i32`, and `200:u8 + 100:u8` wraps to 44 before it widens.
+The value is the one the expression has in the types its parts have: `7 / 2` is 3.5 as an `f64` and 3 as an `i32`. A constant never overflows, so `200:u8 + 100:u8` is an error (300 is no `u8`), where the same sum of two `u8` variables would wrap.
 
 ```ents
 global halves: f64 = 7 / 2
 global pairs: i32 = 7 / 2
+global bytes: i32 = 200:u8 + 55:u8
+```
+
+```ents
 global wrapped: i32 = 200:u8 + 100:u8
+```
+
+```errors
+cannot assign int(300) to u8
 ```
 
 A cast of a constant is a constant: the value the cast gives at run time. An address stays one as another pointer type or as a 32-bit integer.
@@ -1669,7 +1677,7 @@ func f(x: u32, b: u8) {
 }
 ```
 
-The constant has to have a value of its own. An `if` or `match` of constants is typed like one but can be any of them, and a complement has all its high bits set: neither bounds the result.
+The constant has to have a value of its own. An `if` or `match` of constants is typed like one but can be any of them, so it bounds nothing; a complement has all its high bits set, `~15` as a `u32` is 4294967280, so it bounds the result to that.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -1680,7 +1688,7 @@ func b(x: u32) { buf[x & ~15] = 2 }
 
 ```errors
 writing to an element needs an index known to be in range
-writing to an element needs an index known to be in range
+index type u32#4294967281 may exceed *mut [16]u8 bounds
 ```
 
 A constant shift count has to be below the width of the type shifted: `x >> 32` and `x >> 60` on a `u32` are errors, also with constants on both sides (`16 >> 32`), and say nothing more. A count known only at run time is taken modulo the width, so it bounds nothing; `x >> 28` bounds `x` to 16 values.
@@ -2870,18 +2878,7 @@ export name 'hash' is used twice: give one an explicit name, as in export "hash_
 export name 'hash' is used twice: give one an explicit name, as in export "hash_2" global seed
 ```
 
-A function declared in a `test` block does not share: it takes over the name, as it always has.
-
-```ents
-func hash(k: u32) -> u32 => k
-
-test "its own hash" {
-  func hash(k: u64) -> u32 => 1
-  assert hash(1:u64) == 1
-}
-```
-
-A name that several functions of the module share cannot be taken over: there is no one function to stand in for, and the module's own calls would choose among other functions in a test build than in the build that ships.
+A function declared in a `test` block does not share, nor take a name of the module: it is a nested function of the test (12.4).
 
 ```ents
 func hash(k: u32) -> u32 => k
@@ -2894,7 +2891,7 @@ test "its own hash" {
 ```
 
 ```errors
-'hash' is the name of several functions of the module: a function declared in a test cannot take it over
+'hash' is already declared: a function declared in a test cannot reuse the name of a function of the module (first declared at 1:6)
 ```
 
 The name of several functions is no function value: only the arguments of a call say which one is meant.

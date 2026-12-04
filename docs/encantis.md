@@ -423,10 +423,10 @@ An integer literal is decimal, or has a prefix that names its radix:
 | `0b` | 2 | `0`, `1` | `0b1010` is 10 |
 | `0o` | 8 | `0`–`7` | `0o755` is 493 |
 
-- The prefixes are lowercase: `0X1F` is a syntax error. There is no other: `0d1a` is a syntax error.
+- The prefixes are lowercase: `0X1F` is `0X1F is no number: a number is digits, and a name cannot start with one`. There is no other: dozenal literals were removed, and `0d1a` is `0d1a is no number: dozenal literals (0d) were removed: write the number in decimal or hex`.
 - Leading zeros change nothing: `007` is the decimal 7, not octal.
-- There are no digit separators: `1_000` is a syntax error.
-- Each digit is one of its radix: `0b2` and `0o8` are not literals. A literal is meant to be an error there; the compiler ends it at the first character that cannot continue it instead, so `0b102` is read as `0b10` followed by `2`, and `0o8` as `0` followed by the name `o8` (a known bug).
+- There are no digit separators: `1_000` is `1_000 is no number: a number is digits, and a name cannot start with one`.
+- Each digit is one of its radix: `0b102` is `0b102 is no number: a binary literal is 0b and digits 0 and 1`, `0o8` is `0o8 is no number: an octal literal is 0o and digits 0 to 7`, and `0x1g` is `0x1g is no number: a hex literal is 0x and digits 0 to 9 and a to f`. A number never ends early: where a letter, a digit or `_` follows what would be one, all of it is one malformed number (`12a` too), never a number followed by a name.
 - Where an operand starts (at the start of an expression, or after an operator, `(`, `[`, `,` or `=>`), a `-` before a literal is part of the literal, with or without a space: `-0x10` is the constant -16, `n * -1` multiplies by the constant -1, and `-2147483648` and `- 2147483648` are `i32` constants, not the negation of a number too large for one. After an operand, `-` is subtraction, also with no space before the number: `n -1` is `n - 1`, and `n - -1` subtracts the constant -1. Directly after a name it is subtraction too, since a name has no `-` ([1.2](#12-identifiers)): `n-1` is `n - 1`.
 - A literal is a number, not a bit pattern: `0xFFFFFFFF` is 4294967295, which a `u32` holds and an `i32` does not (for the `i32` with those bits, write `-1`, or `0xFFFFFFFF as i32`).
 
@@ -462,6 +462,38 @@ test "an untyped integer constant is an i32 when it fits, else an i64" {
 }
 ```
 
+```ents
+func dozen() -> u32 => 0d12
+```
+
+```errors
+0d12 is no number: dozenal literals (0d) were removed: write the number in decimal or hex
+```
+
+```ents
+func bits() -> u32 => 0b102
+```
+
+```errors
+0b102 is no number: a binary literal is 0b and digits 0 and 1
+```
+
+```ents
+func mode() -> u32 => 0o8
+```
+
+```errors
+0o8 is no number: an octal literal is 0o and digits 0 to 7
+```
+
+```ents
+func rgb() -> u32 => 0x1g
+```
+
+```errors
+0x1g is no number: a hex literal is 0x and digits 0 to 9 and a to f
+```
+
 <!-- spec:end -->
 
 <!-- spec:begin compile -->
@@ -486,7 +518,15 @@ def million = 1_000_000
 ```
 
 ```errors
-Line 1, col 16
+1_000_000 is no number: a number is digits, and a name cannot start with one
+```
+
+```ents
+def big = 1e10
+```
+
+```errors
+1e10 is no number: a float has digits on both sides of its point: write 1.0e10
 ```
 
 <!-- spec:end -->
@@ -495,7 +535,7 @@ Line 1, col 16
 
 A float literal is digits, a point, digits, and an optional exponent: `e` or `E`, an optional sign, and digits. Both sides of the point need a digit: `3.14`, `0.5`, `1.0`, `1.5e3`, `6.022E23`, `2.5e-10`.
 
-- `1.`, `.5` and `1e10` are not floats: write `1.0`, `0.5` and `1.0e10`.
+- `1.`, `.5` and `1e10` are not floats: write `1.0`, `0.5` and `1.0e10` (`1e10 is no number: a float has digits on both sides of its point: write 1.0e10`).
 - There are no hexadecimal floats, and no literal for infinity or NaN: `1.0 / 0.0` is infinity.
 - A `-` before the literal is part of it, as for integers, so `-0.0` is negative zero.
 
@@ -1285,7 +1325,7 @@ argument 1: cannot assign (u32, u32) to u32
 | Floating point | `f32`, `f64` | `f32`, `f64` | 4, 8 |
 | Boolean | `bool` | `i32`, 0 or 1 | 1 |
 
-Integer `+`, `-`, `*`, `<<` and negation wrap: the result is reduced to its type's width, in two's complement, and never traps. Division and remainder trap on a zero divisor, and an `i32` or `i64` division of the most negative value by -1 traps too, as wasm's does ([4.1](#41-arithmetic-operators)). A type narrower than 32 bits is held in an `i32` that always holds a value of that type, so the compiler masks (unsigned) or sign-extends (signed) what an operation leaves there: `250:u8 + 10` is 4, and `127:i8 + 1` is -128. Whether an integer is signed is its type's affair: `i32` and `u32` are the same wasm `i32`, and the operator picks the signed or the unsigned instruction (`/`, `%`, `>>`, the comparisons, widening). The operators themselves are in chapter 4.
+Integer `+`, `-`, `*`, `<<` and negation wrap: the result is reduced to its type's width, in two's complement, and never traps. Division and remainder trap on a zero divisor, and an `i32` or `i64` division of the most negative value by -1 traps too, as wasm's does ([4.1](#41-arithmetic-operators)). A type narrower than 32 bits is held in an `i32` that always holds a value of that type, so the compiler masks (unsigned) or sign-extends (signed) what an operation leaves there: with `b: u8` of 250 and `c: i8` of 127, `b + 10` is 4 and `c + 1` is -128. A constant never wraps: `250:u8 + 10` is an error ([Comptime Literal Promotion](#comptime-literal-promotion)). Whether an integer is signed is its type's affair: `i32` and `u32` are the same wasm `i32`, and the operator picks the signed or the unsigned instruction (`/`, `%`, `>>`, the comparisons, widening). The operators themselves are in chapter 4.
 
 <!-- spec:begin compile -->
 
@@ -1369,8 +1409,8 @@ The `#` follows an unsigned type name (`u8` to `u512`) directly, with no space o
 A value has a range when the compiler can see one:
 
 - a constant that fits it: `let i: u32#6 = 5`;
-- the index of a counted loop, `for i in 6` (a `u32#6`), or `for i in n` with `n` a `def` or a value parameter ([5.2](#52-loops));
-- an operator with a constant `K` whose value is known: a literal, a `def`, typed or not, a value parameter, the `.len` of a `*[N]T`, `sizeof(T)`, a typed literal (`7:u32`), or arithmetic on these (`x & (n - 1)`, `x % (2 * 4)`, `x >> (32 - 3)`), but not an `if` of constants. The compiler takes only a constant with no type of its own for a `K` (a known bug): with `7:u32`, a typed `def m: u32 = 7` or `sizeof(T)` (a `u32`, [10.4](#104-sizes)), `x & m` and `x % sizeof(u64)` are plain `u32`s there, though a comparison narrows with any of them (below):
+- a loop's counter or index: `for i in 6` is a `u32#6`, as `for i in n` is with `n` a constant (a `def`, a value parameter, `p.len`), `for i in n` with a ranged `n: u32#4` a `u32#3`, and the index of `for i, x in p` over a `*[N]T` a `u32#N` ([5.2](#52-loops));
+- an operator with a constant `K` whose value is known: a literal, a `def`, typed or not, a value parameter, the `.len` of a `*[N]T`, `sizeof(T)`, a typed literal (`7:u32`), or arithmetic on these (`x & (n - 1)`, `x % (2 * 4)`, `x >> (32 - 3)`), but not an `if` of constants. With a typed `def m: u32 = 7`, `x & m` is a `u32#8`, and `x % sizeof(u64)` a `u32#8`. A constant is its exact value, since none overflows ([Comptime Literal Promotion](#comptime-literal-promotion)): `(0:u8 - 1:u8) + 2:u32` is an error, not 257, and `~15`, a `u32` beside `x`, is 4294967280. A constant count, typed or not, is below the width shifted (`x >> 32:u32` is an error, [4.2](#42-bitwise-operators)). A ranged operand widened to the other operand's type keeps its range: with `i: u8#4`, `i * p.len` for a `*[2]T` is a `u32#7`; so `let k = x & m` is a `u32#8`, which `k = x` and `k += 1` cannot assign (**Assigning**, below):
   - `x + K`, with `x` ranged (`#N`), is `#(N + K)`, and `x * K` (K above 0) is `#((N - 1) * K + 1)`: a `u32#4 * 2` is a `u32#7`. The constant may stand on either side;
   - for any unsigned `x`, ranged or not, `x & K` (either side) is `#(K + 1)`, `x % K` (K above 0, on the right) is `#K`, and `x >> K` keeps the bits that are left, in every unsigned type: a `u32 >> 29` is a `u32#8`, a `u32#256 >> 5` a `u32#8`, a `u8 >> 2` a `u8#64`. A constant with a type is such an `x` too: `12:u32 & 7` is a `u32#8`. A constant count is below the width of `x`'s type ([4.2](#42-bitwise-operators)): `x >> 32` on a `u32` is an error. When `x` has a smaller range of its own, it keeps that one;
   - a `u8` or a `u16` is bounded by its width, so a `u8` indexes a `*[256]T` with no check. Its arithmetic wraps, and the `x + K` and `x * K` rules above are for an `x` with a range of its own, so with `b: u8`, `b + 1` and `b * 3` are plain `u8`s, bounded by the width, and index a `*[256]T` with no check too. On a ranged `u8` or `u16` whose N + K passes the width, the compiler gives a bound past it (`u8#200 + 100` is called a `u8#300`), which proves nothing for a `*[256]T` although the sum wraps into it (a known bug);
@@ -1398,6 +1438,8 @@ func evens() -> (t: u32) {
 func last(i: u32#(size - 1)) -> u32 => squares[i + 1]
 func nibble(x: u32#(0x10)) -> u32 => squares[x >> 1]
 func after(i: u32#size) -> u32 => squares[i + 1] ?? 0    // i + 1 may pass the end
+def mask: u32 = 7
+func typed(x: u32) -> u32 => squares[x & mask] + squares[x % sizeof(u64)] + squares[x >> 29:u32]
 
 test "a ranged index needs no check" {
   assert square(3) == 9
@@ -1409,6 +1451,7 @@ test "a ranged index needs no check" {
   assert last(6) == 49
   assert nibble(15) == 49
   assert after(6) == 49 && after(7) == 0
+  assert typed(9) == 1 + 1 + 0
 }
 ```
 
@@ -1473,9 +1516,10 @@ cannot assign u8#200 to u32#100
 
 - inside an `if` or `elif` branch (it holds), and in the later `elif` and `else` branches (the earlier conditions are false), also in an `if` with `if let` or `elif let` branches, whose values are no conditions and narrow nothing;
 - in the rest of a block after `return ... when c`, `break when c` or `continue when c` (`c` is false);
-- in the rest of a block after an `if c { ... }` that has no `elif` and no `else` and whose branch always exits (`c` is false).
+- in the rest of a block after an `if`, where it holds in every branch of the `if` that can reach its end. A branch that always exits (its last statement is a `return`, `break` or `continue` with no `when`) reaches no end. One that does knows its own condition and the earlier ones' being false, and an `if` with no `else` also ends where all its conditions are false. So `c` is false after `if c { return 0 }`, `x` is a `u32#12` after `if x < 12 { ... } else { return 0 }`, and after `if x < 4 { ... } elif x < 8 { ... } else { return 0 }` it is a `u32#8`, the wider of the two that end. A branch of an `if let` or `elif let` that can reach the end narrows nothing after the `if`;
+- in a `match` arm whose patterns are all numbers, where the subject is a variable: `3 => ...` makes it a `u32#4` in the arm, and `1, 5 => ...` a `u32#6`, below the largest of them.
 
-Nowhere else: an `if` with an `elif` or an `else` narrows nothing after it, even when its other branches exit, so write `return 0 when x >= 12` rather than `if x < 12 { ... } else { return 0 }`. `!` turns a whole condition around, a comparison or an `&&` or `||` of comparisons: inside `if !(x >= 12 || y >= 12)` both are below 12, and so they are after `if !(x < 12 && y < 12) { return 0 }`. `&&` combines bounds, each side narrowing its own variable whatever the other side is (`x < 8 && y < n` narrows `x` though `n` is a variable). `||` narrows only where it is false: inside `if x < 4 || y < 4` neither is narrowed. The comparison written is the bounds check, so nothing else runs. With the constant on the left of `==` or `!=`, `3 == x` narrows nothing (a known bug): write the variable first.
+`!` turns a whole condition around, a comparison or an `&&` or `||` of comparisons: inside `if !(x >= 12 || y >= 12)` both are below 12, and so they are after `if !(x < 12 && y < 12) { return 0 }`. `&&` combines bounds, each side narrowing its own variable whatever the other side is (`x < 8 && y < n` narrows `x` though `n` is a variable). `||` narrows only where it is false: inside `if x < 4 || y < 4` neither is narrowed. The comparison written is the bounds check, so nothing else runs.
 
 <!-- spec:begin compile -->
 
@@ -1501,6 +1545,15 @@ func total(xs: []u32) -> (t: u32) {
     t += buf[x]                  // a loop's variable narrows too
   }
 }
+func first(x: u32) -> u8 {
+  if x < buf.len { buf[x] += 1 } else { return 0 }
+  return buf[x]                  // the else exits: x < 12 is all that reaches here
+}
+func third(x: u32) -> u8 => match x { 3 => buf[x], 1, 5 => buf[x] + 1, _ => 0 }
+func flipped(x: u32) -> u8 {
+  if 3 == x { return buf[x] }    // the constant on the left narrows too
+  return 0
+}
 
 test "a comparison with a constant narrows" {
   put(3, 7)
@@ -1509,6 +1562,9 @@ test "a comparison with a constant narrows" {
   assert get(40) == 0
   assert sum(3, 3) == 14
   assert total(&[3, 40, 3]) == 14
+  assert first(3) == 8 && first(40) == 0
+  assert third(3) == 8 && third(5) == 1 && third(4) == 0
+  assert flipped(3) == 8
 }
 ```
 
@@ -1540,9 +1596,15 @@ test "an if let among the branches narrows nothing" {
 
 Compare with the array's own `.len`, or with the `def` that sizes it, rather than writing its length again.
 
-Nothing else narrows: a signed variable, a field (`c.at < 12`), a comparison with a variable, a `while` condition, a `match` arm (in `match x { 3 => buf[x], _ => 0 }`, `x` is a plain `u32`), and an `assert` (`assert x < 12` traps when it is false, but the code after it still sees a plain `u32`: write `return ... when x >= 12`). A `let` that copies a field is a variable of the field's type, its range included, and narrows like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
+Nothing else narrows: a signed variable, a field (`c.at < 12`), a comparison with a variable, a `while` condition, a `match` arm with a pattern that is no number (`_ =>` or a name), and an `assert` (`assert x < 12` traps when it is false, but the code after it still sees a plain `u32`: write `return ... when x >= 12`). A `let` that copies a field is a variable of the field's type, its range included, and narrows like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
 
-Nor does a comparison narrow a variable that is assigned anywhere in the region it covers, even where the assignment comes after the index it would prove. The region is the code it narrows together with every condition the bounds come from, since code later in a condition runs after the comparison: for `if c { ... }` and the first branch of an `if` with `elif` or `else`, `c` and the branch; for an `elif`, its condition, its branch and the conditions before it in the chain; for the `else`, every condition of the chain and the `else`; for a guard (`... when c`, or an `if c { ... }` whose branch always exits), `c` and the rest of the block. A variable is assigned there where it is the root of an assignment's target that assigns it (`x = v`, `x += v`, also inside a function declared there), a name in a `set` pattern (`set (i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). A comparison around a nested function's declaration narrows the variable in its body too. So the loop that tests, indexes and then steps, `loop { break when i >= buf.len  buf[i] = 1  i += 1 }`, is refused (`writing to an element needs an index known to be in range`), and a copy taken after the test does not help (`let j = i`, `i += 1`, `buf[j] = 1`), since `i` was never narrowed. An assignment before the comparison does not count, even one earlier in the same loop body, since the comparison runs again on each pass: in `loop { m += k  break when m >= 12  buf[m] = 1 }`, `m` is narrowed at `buf[m]`. So a loop that counts by one is a `for`, whose variable has the count's range ([5.2](#52-loops)); a fixed step is a count times the step; and a step known only at run time compares a copy that nothing assigns, `let at = m`, `break when at >= buf.len`, `buf[at] = 1`, then `m += k`. Where the program's own logic keeps an index in range, say so this way, or by a cast after an `assert` (**A cast is a promise**, below), rather than with an `if let` that has no `else`, which skips the write silently.
+**How long it lasts.** A narrowing lasts from the comparison up to the variable's first assignment after it, in the order the code is written. A variable is assigned where it is the root of an assignment's target that assigns it (`x = v`, `x += v`), a name in a `set` pattern (`set (i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in, and in the branches written after it. Three places end it earlier:
+
+- a loop that assigns the variable anywhere in it ends the narrowing where the loop starts, since a later pass reads what an earlier one wrote: after `return when x >= 12`, `loop { buf[x] = 1  x += 1 }` is refused;
+- a block's nested functions, where one of them writes the variable, end it at the first of them, since any of them can be called from there;
+- code that may run later than it is written, the body of a nested function declared where the variable is narrowed and a deferred expression ([Defer](#defer)), is narrowed only where nothing the comparison narrows assigns the variable at all.
+
+What the comparison narrows starts with the conditions the bounds come from, since code later in a condition runs after the comparison: for a branch, its own condition and the conditions before it in the chain; for the rest of a block, the guard's condition or the whole `if`. An assignment before the comparison does not count, even one earlier in the same loop body, since the comparison runs again on each pass: in `loop { m += k  break when m >= 12  buf[m] = 1 }`, `m` is narrowed at `buf[m]`. So the loop that tests, indexes and then steps, `loop { break when i >= buf.len  buf[i] = 1  i += 1 }`, is proven, and so is a step known only at run time, `m += k`, after the index. Where the program's own logic keeps an index in range, say so this way, or by a cast after an `assert` (**A cast is a promise**, below), rather than with an `if let` that has no `else`, which skips the write silently.
 
 ```ents
 data buf = mut [0:u8; 12]
@@ -1566,15 +1628,28 @@ func d(x: u32) -> u8 {
 }
 func e(x: u32) -> u8 {
   return 0 when x >= 12
-  let v = buf[x]
-  x = 50                         // assigned in the region the comparison covers
-  return v
+  let v = buf[x]                 // before the assignment: proven
+  x = v
+  return buf[x]                  // after it: x is a plain u32 again
 }
-func f(x: u32) -> u8 {
-  if x < 12 { buf[x] = 1 } else { return 0 }
-  return buf[x]                  // an if with an else narrows nothing after it
+func f(x: u32, c: bool) -> u8 {
+  return 0 when x >= 12
+  if c { x = 50 }
+  return buf[x]                  // after an assignment in a branch, too
 }
-func g(x: u32) -> u8 => match x { 3 => buf[x], _ => 0 }
+func g(x: u32) {
+  return when x >= 12
+  loop {
+    buf[x] = 1                   // the loop assigns x: a later pass reads it
+    x += 1
+  }
+}
+func keep(v: u8) {}
+func h(x: u32) {
+  return when x >= 12
+  defer keep(buf[x])             // runs at the end, after the assignment
+  x = 50
+}
 ```
 
 ```errors
@@ -1584,6 +1659,7 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
 runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
 runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
 runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
+writing to an element needs an index known to be in range
 runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
 ```
 
@@ -1629,7 +1705,7 @@ runtime index on *[4]u32 requires 'if let' or '??'
 runtime index on *[4]u32 requires 'if let' or '??'
 ```
 
-A loop proves its indexes when nothing assigns what it compares:
+A loop proves its indexes where its comparison comes before them and its step after them:
 
 ```ents
 data buf = mut [0:u8; 12]
@@ -1643,9 +1719,8 @@ func thirds() {
 func marks(step: u32) {
   let m: u32 = 0
   loop {
-    let at = m                           // a copy the loop does not assign
-    break when at >= buf.len
-    buf[at] = 4
+    break when m >= buf.len
+    buf[m] = 4                           // before m's next assignment
     m += step
   }
 }
@@ -1657,23 +1732,6 @@ test "each index is proven" {
   marks(5)
   assert buf[5] == 4 && buf[10] == 4 && buf[11] == 1
 }
-```
-
-```ents
-data buf = mut [0:u8; 12]
-
-func a() {
-  let i: u32 = 0
-  loop {
-    break when i >= buf.len
-    buf[i] = 1                           // i is assigned below, in the region the break covers
-    i += 1
-  }
-}
-```
-
-```errors
-writing to an element needs an index known to be in range
 ```
 
 A range is an upper bound only, so `m - 1` has none, even where `m` is known to be from 1 to 12. To index a table from 0 by a number counted from 1, move the number first and then compare it; a 0 wraps to the largest `u32` and fails the same comparison:
@@ -1751,7 +1809,7 @@ test "a value is copied, a reference shares" {
 
 **Indexing.** The elements are registers, which wasm cannot index by a run-time value, so an array held in registers is indexed only by a compile-time constant, checked against N when the program is compiled. A run-time index, a ranged one too, is an error: an array that is indexed at run time belongs in memory, behind a pointer or a slice. An element of an array variable can be assigned, `v[1] = 9`. An array that lies in memory as a field of a struct a pointer points to (`p.items`) has an address, and there it is indexed by any index as the `*[N]T` it is: see [Fixed Arrays in Place](#fixed-arrays-in-place). An array literal indexed where it is written is such an array: `[10:u32, 20, 30][i]` is `dynamic index on an array literal — its elements are held in registers and picked by a constant index: lay it out in memory with & to index it at run time`. Lay it out with `&`, `(&[10:u32, 20, 30])[i] ?? 0`, or name it with `data`.
 
-**Members.** `v.len` is N and `v.wid` is `sizeof(T)`. Both are constants with no type of their own, as a literal is ([Comptime Literal Promotion](#comptime-literal-promotion)): each takes the type of where it is used (`let b: u8 = v.len`), and where nothing gives one it is an `i32`. So `let n = v.len` makes an `i32`, and `i < n` with `i: u32` is `mismatched operands for '<': u32 and i32`: write `let n: u32 = v.len`, or compare with `v.len` itself. `v.ptr` is an error: an array held by value is its elements and has no address, also where it was read out of memory (`p.*`). One that lies in memory has the address of its place, `(&p.items).ptr`. The `.len` of an array literal written in place is the number of its elements, `[1, 2].len` and `[0:u8; 8].len` are 2 and 8, constants as above, also as a `def`'s value, a global's or a length. Such a length is only a constant where nothing in the literal calls a function (a constructor such as `Point(1, 2)` is no such call): `[next(), 2].len` and `[next(); 3].len` are errors (`the length of a literal with calls is not a constant: write the count`), so that no call is ever skipped.
+**Members.** `v.len` is N and `v.wid` is `sizeof(T)`. Both are `u32` constants, as `sizeof(T)` is ([2.5](#25-pointer-types)): `let n = v.len` makes a `u32`, `i < n` with `i: u32` compares two `u32`s, and `let b: u8 = v.len` is `cannot assign u32 to u8` (cast it, `v.len as u8`). `v.ptr` is an error: an array held by value is its elements and has no address, also where it was read out of memory (`p.*`). One that lies in memory has the address of its place, `(&p.items).ptr`. The `.len` of an array literal written in place is the number of its elements, `[1, 2].len` and `[0:u8; 8].len` are 2 and 8, constants with no type of their own, as a literal is ([Comptime Literal Promotion](#comptime-literal-promotion)), also as a `def`'s value, a global's or a length. Such a length is only a constant where nothing in the literal calls a function (a constructor such as `Point(1, 2)` is no such call): `[next(), 2].len` and `[next(); 3].len` are errors (`the length of a literal with calls is not a constant: write the count`), so that no call is ever skipped.
 
 **No address.** Since it has none, an array held in registers is not passed where a pointer or a slice is wanted: `sum(v)` with `v: [3]i32` and `sum(r: *[3]i32)` is `cannot assign [3]i32 to *[3]i32`, and `v.sum()` is `the receiver is a [3]i32, which is held in registers and has no address`; for a slice parameter both are the plain message, `receiver: cannot assign [3]u32 to []u32` for `v.total()` with `total(xs: []u32)`. An element loop needs a slice or a pointer (`cannot iterate over [3]u32`), and `==` does not compare arrays. An array literal written with `&` is laid out in memory, so `sum(&[1, 2, 3])` is fine; its elements are the pointer's elements, so `[[1, 2, 3], [4, 5, 6]]` is no `*[3]i32` (`cannot assign [3]i32 to i32`), and a string is one among them only where an element is a byte.
 
@@ -1794,10 +1852,7 @@ func total(v: [3]u32) -> u32 {
 func sum(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
 func pass(v: [3]i32) -> i32 => sum(v)
 func literal() -> i32 => sum(&[1, 2, 3])
-func below(v: [3]i32, i: u32) -> bool {
-  let n = v.len                  // an i32: nothing gives the constant 3 a type
-  return i < n
-}
+func small(v: [3]i32) -> i8 => v.len     // a u32 constant, as sizeof(T) is
 ```
 
 ```errors
@@ -1807,7 +1862,7 @@ index 4 out of bounds for [4]u8
 cannot take .ptr of [4]u8: a fixed array held by value has no address
 cannot iterate over [3]u32: use a count, a slice, or a pointer to a fixed-size array
 argument 1: cannot assign [3]i32 to *[3]i32
-mismatched operands for '<': u32 and i32
+cannot assign u32 to i8
 ```
 
 <!-- spec:end -->
@@ -1827,7 +1882,7 @@ A pointer is an address in the module's one 32-bit linear memory: one wasm `i32`
 | `[]T` | a slice: pointer and length ([2.6](#26-slices)) | at run time | `sizeof(T)` | `[*]T` | checked against `.len` |
 | `[N]T` | (a value, [2.4](#24-fixed-arrays-value-type)) | N | `sizeof(T)` | — | constant index only |
 
-`.len` is the number of elements (of rows, for `*[NxM]T` and a table) and `.wid` the bytes of one element (a row pointer's 4 in a table). Where the type has the number (`.len` of a `*[N]T`, `.wid` wherever there is one), each is a constant with no type of its own, which takes the type it meets as `4` would ([2.4](#24-fixed-arrays-value-type)); where the number is known only at run time (`.len` of a slice or of a `*[!]T`), it is a `u32`. `p.len * p.wid` is the bytes a `*[N]T` points at, and `p.len * M * p.wid` those of a packed `*[NxM]T`. A `*T` has no `.len` or `.wid` (`no field 'wid' on type *u64`): `sizeof(T)` is its size. `.ptr` is the address as a many-pointer, `[*]T`, or `[*]mut T` for a mutable pointer or slice (for a `*mut [N]T` the compiler gives a read-only `[*]T`, a known bug: cast it, `p as [*]mut T`); a `[*]T` has no `.len`. Besides these, a pointer to a struct reaches its fields (`p.x`), a pointer to a tuple its parts (`p.0`), through the one pointer ([9.6](#96-structs-and-slices-in-memory)), and every pointer has the type views `p.u8` ... `p.f64` ([4.6](#type-punned-memory-access)).
+`.len` is the number of elements (of rows, for `*[NxM]T` and a table) and `.wid` the bytes of one element (a row pointer's 4 in a table). Each is a `u32`. Where the type has the number (`.len` of a `*[N]T` or a `[N]T`, `.wid` wherever there is one), it is a `u32` constant, as `sizeof(T)` is ([10.4](#104-sizes)): `let n = p.len` is a `u32`, `i < p.len` compares two `u32`s, and `-> i8 => p.len` is `cannot assign u32 to i8`. Its value is known, so it sizes a type (`[p.len]u8`), bounds a range and gives an operator one (`x % p.len`, [Ranged Integers](#ranged-integers)). Where the number is known only at run time (`.len` of a slice or of a `*[!]T`), it is a plain `u32`. `p.len * p.wid` is the bytes a `*[N]T` points at, and `p.len * M * p.wid` those of a packed `*[NxM]T`. A `*T` has no `.len` or `.wid` (`no field 'wid' on type *u64`): `sizeof(T)` is its size. `.ptr` is the address as a many-pointer, `[*]T`, or `[*]mut T` for a mutable pointer or slice (for a `*mut [N]T` the compiler gives a read-only `[*]T`, a known bug: cast it, `p as [*]mut T`); a `[*]T` has no `.len`. Besides these, a pointer to a struct reaches its fields (`p.x`), a pointer to a tuple its parts (`p.0`), through the one pointer ([9.6](#96-structs-and-slices-in-memory)), and every pointer has the type views `p.u8` ... `p.f64` ([4.6](#type-punned-memory-access)).
 
 <!-- spec:begin compile -->
 
@@ -3391,7 +3446,7 @@ test "each fix says what the conversion could not" {
 
 #### Comptime Literal Promotion
 
-A constant with no type of its own — an integer or float literal written without `:T`, a `def` of one, the `.len` and `.wid` that a type gives as a number ([2.5](#25-pointer-types)), or an operator applied to these — has no type until it meets one. Messages print it by its value, `int(300)` or `float(1.5)`: `cannot assign int(300) to u8`. It becomes a value of the type it meets when that type holds its value exactly:
+A constant with no type of its own — an integer or float literal written without `:T`, a `def` of one, the `.len` of an array literal written in place (`[1, 2].len`), or an operator applied to these (the `.len` and `.wid` a type gives are `u32` constants, [2.5](#25-pointer-types)) — has no type until it meets one. Messages print it by its value, `int(300)` or `float(1.5)`: `cannot assign int(300) to u8`. It becomes a value of the type it meets when that type holds its value exactly:
 
 - an integer type holds it when it is in the type's range: `255` is a `u8`, `300` and `-1` are not;
 - a float type holds an integer constant within the range its mantissa counts exactly: from -2^24 to 2^24 (16777216) for `f32`, from -2^53 to 2^53 for `f64`. Past that the constant is refused, also one the float happens to hold (`16777218` is no `f32` constant: cast it, `16777218 as f32`);
@@ -3467,7 +3522,7 @@ test "a constant is computed in the type it is used as" {
 
 Each step of a constant expression is then computed in that type. What the compiler proves from a constant (an index in bounds, a range, the count of a loop) it proves from that value: as a `u32`, `~0 >> 28` is 15, and `for k in n / 4` with `def n = 8` counts to 2, so `k` is a `u32#2`.
 
-In a constant expression of integers alone, every step is computed exactly, on integers of unbounded size, and has to be a value of the type the expression meets: its own value, and each number computed on the way to it, its untyped literals and `def`s among them. So no step wraps: whatever the type, the constant is the number the expression says. A literal with `:T` is a value of `T`, not one of these: `200:u8 + 100` is a `u8` addition in which only `100` has to fit, and it wraps to 44 as `x + 100` would. Where a `u32` is wanted, `2 - 3`, `0 - 1`, `(0 - 1) + 1` and `(0 - 1) / 4` are all errors, since -1 is no `u32`, while `3 - 2` is 1. Where a `u8` is wanted, `100 - 200` and `300 - 100` are errors. The message prints the value, and where only a step is outside the type, that step too (`cannot assign int(0) to u32: one of its steps is int(-1)`). A computed operand of `-` or `~` is a step too: as an `i8`, `-(100 + 28)` is refused for its step 128, while `-128` and `-(128)` are a negated literal, which is -128. A `def` is its expression written in its place, and its steps count as well:
+In a constant expression of integers alone, every step is computed exactly, on integers of unbounded size, and has to be a value of the type the expression meets: its own value, and each number computed on the way to it, its untyped literals and `def`s among them. So no step wraps: whatever the type, the constant is the number the expression says. A constant never overflows, whether its type is written or taken from where it is used: an operator of constants with a type, `200:u8 + 100`, `0:u8 - 1:u8` or `0xffffffff:u32 * 2`, is computed exactly too, and its value has to be one of its type (`cannot assign int(300) to u8`). Only arithmetic on values known at run time wraps ([4.1](#41-arithmetic-operators)): `x + 100` with `x: u8` of 200 is 44. A constant meant to have all its bits set is written so, `0xffffffff` or `~0:u32` (`~` never overflows). Where a `u32` is wanted, `2 - 3`, `0 - 1`, `(0 - 1) + 1` and `(0 - 1) / 4` are all errors, since -1 is no `u32`, while `3 - 2` is 1. Where a `u8` is wanted, `100 - 200` and `300 - 100` are errors. The message prints the value, and where only a step is outside the type, that step too (`cannot assign int(0) to u32: one of its steps is int(-1)`). A computed operand of `-` or `~` is a step too: as an `i8`, `-(100 + 28)` is refused for its step 128, while `-128` and `-(128)` are a negated literal, which is -128. A `def` is its expression written in its place, and its steps count as well:
 
 <!-- spec:begin compile -->
 
@@ -3479,6 +3534,9 @@ func b() -> u32 => (0 - 1) + 1          // ERROR: a step is -1
 func c() -> u8 => 300 - 100             // ERROR: a step is 300
 func d() -> u16 => page / 2             // ERROR: a step is 65536
 func e() -> u32 => 5000000000 - 4999999999
+func f() -> u8 => 200:u8 + 100          // ERROR: typed, and 300 is no u8
+func g() -> u32 => (0:u8 - 1:u8) + 2:u32  // ERROR: the step 0:u8 - 1:u8
+func h() -> u32 => 0xffffffff:u32 * 2   // ERROR: past the largest u32
 ```
 
 ```errors
@@ -3487,6 +3545,9 @@ cannot assign int(0) to u32: one of its steps is int(-1)
 cannot assign int(200) to u8: one of its steps is int(300)
 cannot assign int(32768) to u16: one of its steps is int(65536)
 cannot assign int(1) to u32: one of its steps is int(5000000000)
+cannot assign int(300) to u8
+cannot assign int(-1) to u8
+cannot assign int(8589934590) to u32
 ```
 
 ```ents
@@ -3494,6 +3555,8 @@ def n = 8
 data two = [7:u32, 9]
 
 func one() -> u32 => 3 - 2
+func ones() -> u32 => ~0:u32 - 0xfffffffe:u32     // exact: 1
+func wraps(x: u8) -> u8 => x + 100                 // a value wraps at run time
 func quarter() -> u32 {
   let t: u32 = 0
   for k in n / 4 { t += two[k] }        // k is a u32#2: two[k] needs no check
@@ -3506,7 +3569,8 @@ func passes() -> u32 {
 }
 
 test "a constant is its exact value" {
-  assert one() == 1
+  assert one() == 1 && ones() == 1
+  assert wraps(200) == 44
   assert quarter() == 16
   assert passes() == 0
 }
@@ -4321,7 +4385,7 @@ cannot cast int(0) to Canvas: a Canvas is never null
 elements have different types: int(0) and Canvas
 cannot assign int(0) to ?Canvas: none of a ?Canvas is written 0, the literal, and nothing computed is one
 '==' cannot be applied to ?Canvas and int(0): none of a ?Canvas is written 0, the literal
-cannot cast int(0) to ?Canvas: none of a ?Canvas is written 0, the literal
+cannot cast u32 to ?Canvas: Canvas is a host reference, which is no number and no address
 cannot cast Canvas to Context: they are two host types, and neither is the other
 cannot cast ?Canvas to Canvas: it may be none — resolve it with 'if let' or '??' first
 cannot assign int(0) to Element: an Element is never null (a host reference that may be null is a ?Element)
@@ -4596,7 +4660,7 @@ unknown identifier 'step'
 
 The value is one scalar: an integer, a float, `true` or `false`, a codepoint (`'a'`), or an expression of these and of other defs with `+ - * / %`, `& | ^`, the shifts `<<` and `>>`, unary `-` and `~`, `sizeof(T)`, and the `.len` or `.wid` of a `data` array. A rotate, a comparison, `&&`, `||`, `!`, an `if`, a call (of a builtin too), an integer division by zero, a global and a variable are not constants (`def value must be a compile-time constant`). An enum's variant is no scalar: `def c = Red` is `def value must be a number or a bool: Red is a value of the enum Color; use a global` ([2.9](#29-enum-types-algebraic-data-types)). A float division by zero is a constant, infinity or NaN, as when it runs: `def inf = 1.0 / 0.0`. A `def` always has a value: `def buf: [4096]u8` is a syntax error.
 
-With no type written, a `def` is the constant its value is. It is untyped when its value is (literals, the `.len` of a `data` array, operators on these): each use takes the type that use wants, as the literal itself would, and where nothing says, the literal's default type ([Integer Literals](#integer-literals)). Each use is checked on its own, so a `def page = 64 * 1024` is a `u64` in one place and an `f64` in another, and used as a `u16` it is `cannot assign int(65536) to u16`. With a type written, `def mask: u32 = 0xff`, or a typed value, `def mask = 0xff:u32` or `def s = sizeof(Pt)` (a `u32`, [10.4](#104-sizes)), it is of that type at every use, and widens from there as any `u32` does: `s` used as a `u8` is `cannot assign u32 to u8`.
+With no type written, a `def` is the constant its value is. It is untyped when its value is (literals, operators on these): each use takes the type that use wants, as the literal itself would, and where nothing says, the literal's default type ([Integer Literals](#integer-literals)). Each use is checked on its own, so a `def page = 64 * 1024` is a `u64` in one place and an `f64` in another, and used as a `u16` it is `cannot assign int(65536) to u16`. With a type written, `def mask: u32 = 0xff`, or a typed value, `def mask = 0xff:u32`, `def s = sizeof(Pt)` or `def n = buf.len` (each a `u32`, [10.4](#104-sizes)), it is of that type at every use, and widens from there as any `u32` does: `s` used as a `u8` is `cannot assign u32 to u8`.
 
 <!-- spec:begin compile -->
 
@@ -5096,7 +5160,7 @@ func use() -> u32 => g(u32, 5)
 'total' is already declared in this scope (first declared at 5:31)
 'limit' is already declared in this scope (first declared at 7:5)
 'count' is already declared in this scope (first declared at 8:8)
-'helper' is already declared in this scope (first declared at 19:8)
+'helper' is already declared in test "t": a nested function's name is its own in the whole test that declares it (first declared at 19:8)
 'x' is already declared in this scope (first declared at 22:26), in g(T = u32)
 ```
 
@@ -5181,7 +5245,7 @@ test "an initializer is worked out as the program would" {
 
 <!-- spec:end -->
 
-The value is the one the expression has at run time, in the types its parts have: `7 / 2` starts an `f64` global as 3.5 and an `i32` one as 3, and `200:u8 + 100:u8` is 44 whatever the global's type.
+The value is the one the expression has in the types its parts have: `7 / 2` starts an `f64` global as 3.5 and an `i32` one as 3. A constant never overflows, so `200:u8 + 100:u8` is `cannot assign int(300) to u8`, whatever the global's type.
 
 A cast of an address is a constant when it keeps the address whole: to another pointer type, or to `i32` or `u32`. A value that needs a call or another global isn't a constant: assign it in a function.
 
@@ -5501,7 +5565,7 @@ this branch ends in no value, while another gives the results one
 
 <!-- spec:end -->
 
-**A function has a name.** A `func(x: i32) -> i32 => x + 1` without one, at module level or in a test, is accepted and left out of the module, and `export "inc" func(...)` gives a module that does not assemble: both are known bugs, so name every function. A nested function without one is an error (`a function declared in a function body needs a name: func name(x: T) -> R => ...`, [Nested Functions](#nested-functions)). An import item can leave the name out ([7.1](#71-imports)). A function's name starts with a lower-case letter. `func Area(w: u32) -> u32 => w * w` is read as a function without a name whose parameter is the type `Area(w: u32)`, and is reported as `unknown identifier 'w'` (a known bug: the message should say that a function's name is lower-case).
+**A function has a name.** A `func(x: i32) -> i32 => x + 1` without one at module level is accepted and left out of the module, and `export "inc" func(...)` gives a module that does not assemble: both are known bugs, so name every function. A nested function without one is an error (`a function declared in a function body needs a name: func name(x: T) -> R => ...`, [Nested Functions](#nested-functions)), and so is one in a test (`a function declared in a test needs a name`). An import item can leave the name out ([7.1](#71-imports)). A function's name starts with a lower-case letter. `func Area(w: u32) -> u32 => w * w` is read as a function without a name whose parameter is the type `Area(w: u32)`, and is reported as `unknown identifier 'w'` (a known bug: the message should say that a function's name is lower-case).
 
 A function that takes a type as a parameter, `func larger(comptime T: type, a: T, b: T) -> T`, is generic: see [8. Generics](#8-generics).
 
@@ -5675,7 +5739,7 @@ export func hash(k: u64) -> u32 => 1
 export name 'hash' is used twice: give one an explicit name, as in export "hash_u64" func hash(...)
 ```
 
-Three things do not share. A generic function's name is unique in its module ([8.1](#81-compile-time-parameters)). A function declared in a `test` block takes over the name of the module's function inside that test ([Declarations in a Test](#124-declarations-in-a-test)); a name that several functions of the module share cannot be taken over (`'hash' is the name of several functions of the module: a function declared in a test cannot take it over`). And a function declared with the name of a builtin (`min`, `max`, `abs`, ...) takes the builtin's place in its module ([10. Builtin Functions](#10-builtin-functions)): it shares the name with other declared functions, never with the builtin.
+Three things do not share. A generic function's name is unique in its module ([8.1](#81-compile-time-parameters)). A function declared in a `test` block is a nested function of the test, which takes no name of the module, shared or not ([Declarations in a Test](#124-declarations-in-a-test)). And a function declared with the name of a builtin (`min`, `max`, `abs`, ...) takes the builtin's place in its module ([10. Builtin Functions](#10-builtin-functions)): it shares the name with other declared functions, never with the builtin.
 
 Nothing but functions shares a name. A global, `def`, `data` or import has its name to itself in its module, and a function cannot take the name of one, nor can a function or an import declared in a `test`:
 
@@ -5890,7 +5954,7 @@ func f(n: u32) -> u32 {
 
 These two messages are given in place of `unknown identifier` where the function (or test) being checked, or one around it, declares a nested function of the name: the first where the use is in the block of a nested function of the name, before the first nested function of that block, the second otherwise.
 
-**Its name** is new where it is declared: not the name of a function, generic function, global, `def`, `data` block or import of the module, nor of a variable or nested function seen there (in a test, the functions, `def`s, `data` and imports the test declares count as the module's); and, in its own function, nothing else takes it, a loop variable included. Where the earlier of the two is a variable seen at the nested function, the message names what that is, as below; otherwise it is `a nested function's name is its own in the whole function that declares it`, said at the later of the two declarations. A builtin's name replaces the builtin where the function is seen, with the warning `'max' replaces the builtin max in the body of 'f'` ([10](#10-builtin-functions)).
+**Its name** is new where it is declared: not the name of a function, generic function, global, `def`, `data` block or import of the module, nor of a variable or nested function seen there (in a test, the `def`s, `data` and imports the test and its groups declare, and their functions, count as the module's); and, in its own function, nothing else takes it, a loop variable included. Where the earlier of the two is a variable seen at the nested function, the message names what that is, as below; otherwise it is `a nested function's name is its own in the whole function that declares it` (`... the whole test ...` in a test), said at the later of the two declarations. A builtin's name replaces the builtin where the function is seen, with the warning `'max' replaces the builtin max in the body of 'f'` ([10](#10-builtin-functions)).
 
 <!-- spec:begin compile -->
 
@@ -6189,7 +6253,7 @@ test "a nested function shares its function's variables" {
 }
 ```
 
-A parameter or a named result of the function around it is a variable like any other, and so are the variables of loops and `if let`s: assigning a count loop's variable changes the passes that follow, as in the loop's body ([Loop Variables](#loop-variables)). A struct is captured as its fields, and a write through its fields or an array in it writes it. A pointer is the value captured: writing through it writes memory.
+A parameter or a named result of the function around it is a variable like any other, and so are the variables of loops and `if let`s, which a nested function reads; a loop's variables are read-only in it too ([Loop Variables](#loop-variables)). A struct is captured as its fields, and a write through its fields or an array in it writes it. A pointer is the value captured: writing through it writes memory.
 
 ```ents
 type Point = (x: i32, y: i32)
@@ -6198,8 +6262,9 @@ data cells = [7:u32, 8, 9]
 
 // 0, 3, 6 and 9: every third index below n
 func thirds(n: u32) -> (count: u32) {
-  for i in n {
-    func skip() { i += 2 }               // assigns the loop's counter
+  let i: u32 = 0
+  func skip() { i += 3 }                 // assigns the function's variable
+  while i < n {
     count += 1
     skip()
   }
@@ -6820,14 +6885,14 @@ A trailing comma is accepted after the last element of an array literal (`[1, 2,
 
 The two operands have one type, after [implicit widening](#implicit-widening), and that is the type of the result: a `u8` and a `u32` add as `u32`s, an `i32` and an `f64` as `f64`s. Types neither of which holds the other, such as `i32` and `u32`, need a cast (`mismatched operands for '+': i32 and u32 (cast one side explicitly)`). A constant takes the type of the other operand, and has to fit it: `x + 1` with a `u8` `x` is a `u8` addition. An operation on constants alone is checked when the program is compiled: its value, worked out in the type it is used as, has to fit that type ([Comptime Literal Promotion](#comptime-literal-promotion) says which of its numbers is checked), so `0xFFFFFFFF + 1` is 4294967296, an error where a `u32` is wanted, not 0. A literal with `:T` is a value of `T`, not such a constant: `200:u8 + 100` is a `u8` addition in which only `100` has to fit, and it wraps, as below. In a function body it is still compiled as the operation written, as a `def`'s value is ([3.1](#31-definitions-def)): `1 << 40` for a `u64` is an `i64.shl` of two constants, which an optimizer folds. A `bool` takes no arithmetic (`'+' cannot be applied to bool: cast it to an integer first`), and a pointer takes `+` and `-` of an integer ([4.6](#46-pointer-operations)).
 
-**Integers wrap.** `+`, `-` and `*` on integers never trap: the result is reduced to the width of its type, in two's complement, as wasm's `i32.add` and `i64.mul` do. An `i8`, `u8`, `i16` or `u16` is computed in an `i32` and brought back to its width after each operation ([2.2](#22-primitive-types)): `200:u8 + 100` is 44, `100:i8 + 100` is -56. Negation is `0 - x`, so it is allowed on an unsigned type and wraps too: `-x` with a `u32` of 1 is 4294967295.
+**Integers wrap.** `+`, `-` and `*` on integers never trap: the result is reduced to the width of its type, in two's complement, as wasm's `i32.add` and `i64.mul` do. An `i8`, `u8`, `i16` or `u16` is computed in an `i32` and brought back to its width after each operation ([2.2](#22-primitive-types)): with `a: u8` of 200 and `b: i8` of 100, `a + 100` is 44 and `b + 100` is -56. This is arithmetic on values: a constant never wraps, so `200:u8 + 100` is an error ([Comptime Literal Promotion](#comptime-literal-promotion)). Negation is `0 - x`, so it is allowed on an unsigned type and wraps too: `-x` with a `u32` of 1 is 4294967295.
 
 **Division.** `/` and `%` are signed or unsigned as the operands' type is (`i32.div_s` or `i32.div_u`, `i32.rem_s` or `i32.rem_u`). Integer division truncates toward zero, and the remainder has the sign of the dividend: `-7 / 2` is -3, `-7 % 2` is -1, `7 % -2` is 1. These trap ([9.7](#97-traps)):
 
 - an integer `/` or `%` by zero;
 - an `i32` or `i64` `/` of its most negative value by -1, whose quotient does not fit (`%` of the same is 0).
 
-An `i8` or `i16` is divided in 32 bits, so `-128:i8 / -1` does not trap: it is 128, wrapped back to -128. An integer division by a divisor whose constant value is 0 always traps, so it is an error wherever it is written: `x / 0`, `x / (0:u32)`, `x % zero` for `def zero = 0` or `def zero: u32 = 0`, and `x /= 0`, with `x` an integer, are each `integer '/' by zero: it always traps` (with its operator), in a generic's instance too, where a comptime value parameter is 0 (`x / n` in `part(0, x)`). Two constants divided by 0 are the same error once their type is settled as an integer (`1 / 0` returned as an `i32`); as a float they divide as floats, to infinity or NaN. A quotient of two constants is otherwise checked as any constant is: where an `i32` is wanted, `-2147483648 / -1` is `cannot assign int(2147483648) to i32`, not a trap (as an `i64` it is 2147483648), and `-2147483648 % -1` is 0. Where the value has to be a constant (a `def`, a global's initializer, a length or a bound), a division by zero is an error: `def value must be a compile-time constant`, `array length divides by zero`, `range bound divides by zero` (`u32#(4 / 0)`), and for the count of a repeat literal (`[0:u8; 4 / 0]`), `repeat count must be a compile-time integer`.
+An `i8` or `i16` is divided in 32 bits, so `x / -1` with `x: i8` of -128 does not trap: it is 128, wrapped back to -128 (as constants, `-128:i8 / -1` is `cannot assign int(128) to i8`). An integer division by a divisor whose constant value is 0 always traps, so it is an error wherever it is written: `x / 0`, `x / (0:u32)`, `x % zero` for `def zero = 0` or `def zero: u32 = 0`, and `x /= 0`, with `x` an integer, are each `integer '/' by zero: it always traps` (with its operator), in a generic's instance too, where a comptime value parameter is 0 (`x / n` in `part(0, x)`). Two constants divided by 0 are the same error once their type is settled as an integer (`1 / 0` returned as an `i32`); as a float they divide as floats, to infinity or NaN. A quotient of two constants is otherwise checked as any constant is: where an `i32` is wanted, `-2147483648 / -1` is `cannot assign int(2147483648) to i32`, not a trap (as an `i64` it is 2147483648), and `-2147483648 % -1` is 0. Where the value has to be a constant (a `def`, a global's initializer, a length or a bound), a division by zero is an error: `def value must be a compile-time constant`, `array length divides by zero`, `range bound divides by zero` (`u32#(4 / 0)`), and for the count of a repeat literal (`[0:u8; 4 / 0]`), `repeat count must be a compile-time integer`.
 
 **Floats** follow IEEE 754, as wasm's `f64.div` does, and never trap: `1.0 / 0.0` is infinity and `0.0 / 0.0` is NaN. `%` takes integers only (`'%' needs integer operands, not f64`).
 
@@ -8565,9 +8630,9 @@ A `for` binds one variable, `for x in xs`, or two, `for i, x in xs`: the index f
 
 #### Counting
 
-`for i in n` runs its body `n` times, with `i` counting from 0 up to `n - 1`. The count is an integer of at most 32 bits (`a loop count must be an integer of at most 32 bits, not i64`, or `... not f64` for a float), evaluated once, before the loop: changing what it was computed from inside the loop doesn't change how often it runs. `i` is a `u32` that starts at 0. Before the first pass the loop tests whether the count is above 0, signed for a signed count (a constant count needs no test: [11.3](#113-control-flow-instructions)), so a negative count runs the loop zero times, and a count that isn't negative is the same number as a `u32`. After each pass, one a `continue` ends too, `i` is stepped by 1, wrapping at 2^32, and the next pass runs while the stepped `i` is below the count, the two compared as `u32`s for either kind of count ([11.3](#113-control-flow-instructions)). So whatever the count's type, a pass that sets `i` to a value from the count minus 1 up to `0xFFFFFFFE` is the last one; one that sets it to a smaller value, or to `0xFFFFFFFF`, which the step wraps to 0, is followed by a pass with the stepped `i` ([Loop Variables](#loop-variables)). With `n: i32` of 5, an `i = 0x80000000` in the body ends the loop, as it does with `n: u32`, and an `i = 0xFFFFFFFF` in the first pass is followed by five more, with `i` from 0 to 4. With a constant count `N`, `i` is a `u32#N` ([Ranged Integers](#ranged-integers)), which proves an index into a `*[N]T` with no run-time check. A count that is a plain variable gives `i` no range. A ranged one gives `i` the range below the count's largest value, since the count is tested before each pass: with `n: u32#5`, `for i in n` makes `i` a `u32#4`. The compiler makes it a plain `u32` (a known bug); until it is fixed, count to the constant and stop at the variable, `for i in 4 { break when i >= n ... }`, where `i` is a `u32#4`. A constant count that isn't negative is a `u32` too: `for i in 3000000000` counts to it as a `u32` (not as the `i64` the constant is on its own), and a count no `u32` holds, such as `5000000000`, is an error (`cannot assign int(5000000000) to u32`). A negative constant count is an `i32` count, as a negative `i32` variable is: `for i in -3` runs no pass, and its `i` is a plain `u32`. A count computed from constants with operators is its value ([Comptime Literal Promotion](#comptime-literal-promotion)): `for k in n / 4` with `def n = 8` gives `k` the range `u32#2`, and `for i in 2 - 3` is the count -1 and runs no pass.
+`for i in n` runs its body `n` times, with `i` counting from 0 up to `n - 1`. The count is an integer of at most 32 bits (`a loop count must be an integer of at most 32 bits, not i64`, or `... not f64` for a float), evaluated once, before the loop: changing what it was computed from inside the loop doesn't change how often it runs. `i` is a `u32` that starts at 0, and the body cannot assign it ([Loop Variables](#loop-variables)). Before the first pass the loop tests whether the count is above 0, signed for a signed count (a constant count needs no test: [11.3](#113-control-flow-instructions)), so a negative count runs the loop zero times, and a count that isn't negative is the same number as a `u32`. After each pass, one a `continue` ends too, `i` is stepped by 1, and the next pass runs while `i` is below the count, the two compared as `u32`s for either kind of count ([11.3](#113-control-flow-instructions)). With a constant count `N` (a number, a `def`, a value parameter, `p.len` or `sizeof(T)`), `i` is a `u32#N` ([Ranged Integers](#ranged-integers)), which proves an index into a `*[N]T` with no run-time check. A count that is a plain variable gives `i` no range. A ranged one gives `i` the range below the count's largest value, since the count is tested before each pass: with `n: u32#5`, `for i in n` makes `i` a `u32#4`, and `for i in k & 7` (a `u32#8`) a `u32#7`; a count of `u32#1`, whose largest value is 0, runs no pass and leaves `i` a plain `u32`. A constant count that isn't negative is a `u32` too: `for i in 3000000000` counts to it as a `u32` (not as the `i64` the constant is on its own), and a count no `u32` holds, such as `5000000000`, is an error (`cannot assign int(5000000000) to u32`). A negative constant count is an `i32` count, as a negative `i32` variable is: `for i in -3` runs no pass, and its `i` is a plain `u32`. A count computed from constants with operators is its value ([Comptime Literal Promotion](#comptime-literal-promotion)): `for k in n / 4` with `def n = 8` gives `k` the range `u32#2`, and `for i in 2 - 3` is the count -1 and runs no pass.
 
-There is no range form: `for i in 2..10` is a syntax error. Count from 0 and add the start, or loop over the elements of a range of an array or slice ([4.8](#48-slicerange-syntax)). A count loop has one variable; with two, `for i, j in n`, the first is never set (a known bug).
+There is no range form: `for i in 2..10` is a syntax error. Count from 0 and add the start, or loop over the elements of a range of an array or slice ([4.8](#48-slicerange-syntax)). A count loop has one variable: `for i, j in n` is `a count loop has one variable: for j in n counts, and an index is for an element loop over an array or slice`.
 
 <!-- spec:begin compile -->
 
@@ -8606,32 +8671,18 @@ func none() -> (t: u32) {
   }
 }
 
-// A u32 count past the largest i32: the first pass moves i to 2999999996,
-// and the passes for 2999999997 to 2999999999 follow.
+// The weights of the first n kinds: n is at most 3, so i is a u32#3.
+func first(n: u32#4) -> (t: u32) {
+  for i in n {
+    t += weights[i]
+  }
+}
+
+// A u32 count past the largest i32
 func past() -> (t: u32) {
   for i in 3000000000 {
     t += 1
-    if t == 1 {
-      i = 2999999996
-    }
-  }
-}
-
-// How many passes run when the first one sets i to 2^31.
-func c_assign_signed(n: i32) -> (t: u32) {
-  for i in n {
-    t += 1
-    if t == 1 { i = 0x80000000 }   // past any i32 count: the loop ends
-    break when t > 10
-  }
-}
-
-// How many passes run when the first one sets i to v.
-func c_assign(n: i32, v: u32) -> (t: u32) {
-  for i in n {
-    t += 1
-    if t == 1 { i = v }
-    break when t > 10
+    break when t == 4
   }
 }
 
@@ -8646,26 +8697,38 @@ test "counting" {
   assert signed_passes(-3) == 0
   assert none() == 0
   assert past() == 4
-  assert c_assign_signed(5) == 1
-  assert c_assign_signed(-5) == 0
-  assert c_assign(5, 4) == 1            // the count minus 1: stepped to the count
-  assert c_assign(5, 3) == 2
-  assert c_assign(5, 0xFFFFFFFE) == 1
-  assert c_assign(5, 0xFFFFFFFF) == 6   // stepped to 0: five more passes
+  assert first(2) == 11 && first(3) == 111
 }
+```
+
+```ents
+func pairs() -> (t: u32) {
+  for i, j in 5 { t += j }
+}
+func skip() -> (t: u32) {
+  for i in 10 {
+    if i == 2 { i = 7 }
+    t += 1
+  }
+}
+```
+
+```errors
+a count loop has one variable
+cannot assign to 'i': a loop variable is read-only: copy it into a let to change it
 ```
 
 <!-- spec:end -->
 
 #### Elements
 
-`for x in xs` runs its body once for each element of `xs`, first to last, with `x` a copy of the element; `for i, x in xs` also gives the element's index `i`, a `u32` from 0. Over a `*[N]T` the index is a `u32#N`, as a loop's own variables are read-only ([Loop Variables](#loop-variables)), so it proves an index into another array of N elements. The compiler gives it no range (a known bug): over a `*[3]u32`, `ys[i]` is `runtime index on *[3]u32 requires 'if let' or '??'`. Until it is fixed, walk two arrays of one length together by counting: `for i in xs.len` makes `i` a `u32#N` ([Counting](#counting)). These have elements a loop walks:
+`for x in xs` runs its body once for each element of `xs`, first to last, with `x` a copy of the element; `for i, x in xs` also gives the element's index `i`, a `u32` from 0. Over a `*[N]T` the index is a `u32#N`, as a loop's own variables are read-only ([Loop Variables](#loop-variables)), so it proves an index into another array of N elements: over `xs: *[3]u32`, `ys[i]` needs no check for `ys: *[3]u32`. Over a slice it is a plain `u32`. These have elements a loop walks:
 
 - a slice, `[]T` or `[]mut T`;
 - a pointer to a fixed array, `*[N]T` or `*mut [N]T`: a `data` block, a string literal, or a fixed array that lies in memory, such as the field `p.cells` of the struct a pointer `p` points to;
 - a table, `*[N][M]T`, whose elements are its row pointers, each a `*[M]T` ([Nesting](#nesting)). An array of pointers to framed or packed rows, `*[N]*[!]T`, is a pointer to a fixed array, each element a `*[!]T`.
 
-The loop walks a pointer from the first element to the end of the array, loading each element into the variable as it gets there, so it needs no bounds checks. It runs one pass for each element, `N` for a `*[N]T` and `len` for a slice, from whatever address it starts at: a `*[N]T` walk stops when the pointer reaches the address `N` elements past its start, and a slice walk counts the elements it has left ([11.3](#113-control-flow-instructions)). A slice or array pointer is not checked against memory, so one that reaches past the end of memory, made from a number (`(0xFFFFFFF0 as [*]u8, 32)`, `4096 as *[1073741823]u32`) or with a length too large for its address, traps at the first element past the end, as a load there does ([9.7](#97-traps)), after the passes over the elements before it. (In a memory of 65536 pages, which every 32-bit address is in, the pointer goes on from the last address to 0 instead, and only an element that straddles 2^32 traps.) The slice or pointer is evaluated once, before the loop: assigning another slice to the variable it came from changes nothing about the loop. The elements are read one pass at a time, so a write to a later element in the body is what the loop reads when it gets there. An element can be of any type: a struct or a slice is loaded whole, each of its values into a register, and since the variable is a copy, assigning to it doesn't change the array.
+The loop walks a pointer from the first element to the end of the array, loading each element into the variable as it gets there, so it needs no bounds checks. It runs one pass for each element, `N` for a `*[N]T` and `len` for a slice, from whatever address it starts at: a `*[N]T` walk stops when the pointer reaches the address `N` elements past its start, and a slice walk counts the elements it has left ([11.3](#113-control-flow-instructions)). A slice or array pointer is not checked against memory, so one that reaches past the end of memory, made from a number (`(0xFFFFFFF0 as [*]u8, 32)`, `4096 as *[1073741823]u32`) or with a length too large for its address, traps at the first element past the end, as a load there does ([9.7](#97-traps)), after the passes over the elements before it. (In a memory of 65536 pages, which every 32-bit address is in, the pointer goes on from the last address to 0 instead, and only an element that straddles 2^32 traps.) The slice or pointer is evaluated once, before the loop: assigning another slice to the variable it came from changes nothing about the loop. The elements are read one pass at a time, so a write to a later element in the body is what the loop reads when it gets there. An element can be of any type: a struct or a slice is loaded whole, each of its values into a register. The variable is a copy, and read-only: to change it, copy it into a `let`.
 
 <!-- spec:begin compile -->
 
@@ -8715,6 +8778,14 @@ func name_len() -> (t: u32) {
   }
 }
 
+data weights = [1:u32, 10, 100]
+
+func dot(xs: *[3]u32) -> (t: u32) {
+  for i, x in xs {
+    t += x * weights[i]            // i is a u32#3: no check
+  }
+}
+
 data nothing: *[0]u32 = []
 
 func empty() -> (t: u32) {
@@ -8725,6 +8796,7 @@ func empty() -> (t: u32) {
 
 test "element loops" {
   assert empty() == 0
+  assert dot(&[3, 2, 1]) == 123
   assert total(&[Spot(1, 2, 3), Spot(4, 5, 6)]) == 21
   assert find("hello", 'l') == 2
   assert find("hello", 'z') == 5
@@ -8755,9 +8827,6 @@ func c(m: *[2x3]i32) { for r in m { } }
 func d(v: [3]u32) { for x in v { } }
 func e(o: ?[]u32) { for x in o { } }
 func f(n: i64) { for i in n { } }
-func g(xs: *[3]u32, ys: *[3]u32) -> (t: u32) {
-  for i, x in xs { t += x * ys[i] }
-}
 ```
 
 ```errors
@@ -8767,7 +8836,6 @@ cannot iterate over *[2x3]i32: use a count, a slice, or a pointer to a fixed-siz
 cannot iterate over [3]u32: use a count, a slice, or a pointer to a fixed-size array
 cannot iterate over ?[]u32: it may be none — resolve it with 'if let' or '??' first
 a loop count must be an integer of at most 32 bits, not i64
-runtime index on *[3]u32 requires 'if let' or '??' (no optional type for u32)
 ```
 
 ```ents
@@ -8916,46 +8984,49 @@ test "a loop's variables are its body's" {
 
 <!-- spec:end -->
 
-The body can assign its loop's variables, also from a nested function the body calls ([Nested Functions](#nested-functions)). The element is a copy, so assigning to it changes nothing else. A count's variable is the one the loop steps: after each pass it goes up by one from the value it holds and is compared with the count as a `u32`, a signed count too, so assigning to it changes the passes that follow, never the rest of the pass it is in: `i = n - 1` makes the pass the last, and so does any value past it up to `0xFFFFFFFE`, `i = 0x80000000` with a count of 5 among them. The step wraps, so after `i = 0xFFFFFFFF` the next pass has `i` 0. An element loop's index counts on from a value assigned to it, while the elements are walked as before: as many passes, over the same elements. A `u32#N` variable takes only values below `N` (`cannot assign int(20) to u32#10`).
+A loop's variables are read-only: its counter, its index and its element. Assigning one, with `=`, a compound assignment or `set`, in the body or in a nested function the body declares, is `cannot assign to 'i': a loop variable is read-only: copy it into a let to change it` (`cannot set 'i': ...` for `set`). So a count's variable is the pass's number, an index is the element's position, and each is in its range ([Counting](#counting), [Elements](#elements)). A loop is steered with `break`, `continue` and `break when`; a value that changes is a `let`, before the loop or in its body, which may start as a copy of a loop variable:
 
 <!-- spec:begin compile -->
 
 ```ents
-// The passes of a loop whose first pass sets i to `to`.
-func passes(n: u32, to: u32) -> (t: u32) {
-  for i in n {
-    t += 1
-    if t == 1 {
-      i = to
-    }
+func steer() -> (passes: u32) {
+  for i in 10 {
+    passes += 1
+    if i == 2 { i = 7 }
+  }
+}
+func shift(xs: []u32) -> (last: u32) {
+  for i, x in xs {
+    i += 100
+    last = i
+  }
+}
+func zero(xs: []u32) -> (t: u32) {
+  for x in xs {
+    set x = 0
+    t += x
+  }
+}
+```
+
+```errors
+cannot assign to 'i': a loop variable is read-only: copy it into a let to change it
+cannot assign to 'i': a loop variable is read-only: copy it into a let to change it
+cannot set 'x': a loop variable is read-only: copy it into a let to change it
+```
+
+```ents
+// Each index plus 100: a copy changes, the index does not.
+func shifted(xs: []u32) -> (t: u32) {
+  for i, x in xs {
+    let k = i
+    k += 100
+    t += k
   }
 }
 
-func signed_passes(n: i32, to: u32) -> (t: u32) {
-  for i in n {
-    t += 1
-    if t == 1 {
-      i = to
-    }
-  }
-}
-
-// Each index, as a digit, after the first pass sets it to 5.
-func marks(s: []u8) -> (t: u32) {
-  for i, x in s {
-    t = t * 10 + i
-    i = 5
-  }
-}
-
-test "assigning a loop's variables" {
-  assert passes(5, 100) == 1
-  assert passes(5, 3) == 2         // i = 3, then the pass for 4
-  assert passes(3, 0xFFFFFFFF) == 4  // then the passes for 0, 1 and 2
-  assert signed_passes(5, 100) == 1
-  assert signed_passes(5, 0x80000000) == 1
-  assert signed_passes(3, 0xFFFFFFFF) == 4
-  assert marks("abc") == 66        // i is 0, 6, 6: three passes, one per byte
+test "a copy of a loop variable is a variable" {
+  assert shifted([7, 7, 7]) == 303
 }
 ```
 
@@ -13086,7 +13157,7 @@ test "half of an even number" {
 
 ### 12.3 Groups
 
-A test that holds other tests is a group. Its nested tests are run, each reported by its name after the group's: `rectangles > one row`. What a group declares is seen by the tests nested after the declaration, so a group declares what its tests share before them. The tests of a file run in the order they are written, on one instance of the module, so what one test leaves in a global or in memory is there for the next:
+A test that holds other tests is a group. Its nested tests are run, each reported by its name after the group's: `rectangles > one row`. What a group declares is seen by the tests nested after the declaration (its functions, after the first of them, [12.4](#124-declarations-in-a-test)), so a group declares what its tests share before them. The tests of a file run in the order they are written, on one instance of the module, so what one test leaves in a global or in memory is there for the next:
 
 <!-- spec:begin compile -->
 
@@ -13172,13 +13243,12 @@ a test that holds tests runs only them
 
 ### 12.4 Declarations in a Test
 
-A test can declare `def`, `data`, functions and imports, and these are the test's own. They are seen in the test from the declaration to its end, and in the tests nested after it. Above the declaration the name is the module's, or unknown (`unknown identifier 'f'`) where the module has none. Module code cannot use them.
+A test is a scope of its own. It can declare `def`, `data`, functions and imports, and these are the test's own: they are seen inside the test, and in the tests nested in it, and nowhere else. Module code, a generic's instances and the other tests never see them, and what a test declares changes what no name means outside it: a later test that uses a name only an earlier test declares is told `unknown identifier 'f'`, as in a build without tests.
 
-- A `def` or a `data` block declared in a test replaces a module name of the same name inside that test only, below its declaration. The rest of the module reads the name as if the test were not there.
-- A function declared in a test is called by its name in the test, below its declaration, and there it replaces a module function of that name. Module code, a generic's instances included, calls the module's function. The compiler gets this wrong in two ways (known bugs). In the test build a `data` block or a function declared in a test is what its name means in the whole test, above its declaration too, where the checker took the name for the module's: such a call calls the test's function, in the test's statements, its nested functions and the tests nested in it. A function of the test that captures nothing ([3.4](#34-functions)), declared above the test's function, is the exception: a call in it calls the module's function, as the checker said. Where a call calls the test's function and the wasm types of the two signatures differ (an `i64` for an `i32`, or another number of values), the test build mostly does not assemble: a type mismatch at the call, where its value is used, or at the end of the function the call is in. It assembles, and runs the test's function, where the call's value is dropped (a call as a statement) or is returned with values left under it (`return f(1, 2)` where the test's `f` takes one parameter). Where the wasm types are the same (`u32` and `i32`, `u8` and `i32`, `bool` and `i32`), it assembles, and the test runs the test's function in the module's place. It gives the test's function to the tests that come after it in the file: a call written in one of them calls the test's function, while module code they call still calls the module's. Each function keeps its own signature: the module's function of the name, and another test's, whatever their parameters and results. What is safe: give each function and `data` a test declares a name no module declaration has, and declare it at the top of the test.
-- A function declared at the top of a test that uses the test's variables (or calls a function that does) is a nested function of the test ([Nested Functions](#nested-functions)), in a test that holds no tests: it is seen in that test alone, from its declaration to its end (not from the first such function of the test, as the nested functions of a block are: what each is, is decided where it is declared, below), it takes no name of the module (`'helper' is already declared: a function that uses its test's variables cannot reuse the name of a function of the module`), nor of a function or import its group declares, but it may take the name of one another test declares, as a function of the test may, it is one of the names of the test as its other functions and imports are (no other function or import of the test can take its name, below), and none of the known bugs above concern it. One at the top of a group cannot use the group's variables ([12.3](#123-groups)). A function declared in a block of a test (a branch, a loop body) is a nested function of the test too. What a function at the top of a test is, is decided where it is declared: one that captures nothing is a function of the test, as above. A name the function declares itself (a parameter, a named result, a `let` of its body, a loop, `if let` or match binding around the use, or a parameter of a function nested in it) is its own there, and no use of a variable of the test of that name: `func double(x: u32) -> u32 => x * 2` after `let x` is a function of the test.
-- A function declared in a test can be given for a comptime function parameter in that test ([8.6](#86-comptime-function-parameters)): a nested one as any nested function, one that captures nothing by the name its test gives it. So can a function the test imports from the host: the instance calls the import. Such an instance exists in the test build of the test's own file only: building the tests of a module that imports this one leaves it out, with the tests it serves and the instances given a function nested in it ([12.5](#125-running-tests)). A function the test imports from another source module is that module's function, as one the module imports is: its instance is the one that module code giving the function gets ([8.4](#84-instances)). Outside the test (in module code, a generic's instances and the other tests) a name given for a comptime function parameter is the module's function of that name, also after a test that declares or imports a function of the name: the known bugs above concern calls, not this. Where the module has no function of the name, the name is none there, as in a build without tests (`argument 1 of 'apply' must be the name of a function: k is a comptime function parameter`).
-- An import declared in a test is part of the test build only: a host function, a host global or a source file ([7.1](#71-imports)) that only tests use is no part of the compiled program, nor of a program that imports the module. A host global imported there gets the stand-in of [12.6](#126-the-test-host), so a test can take a plain host reference to pass to the code it tests. The compiler gets an import wrong as it does a function (known bugs): in the test build an import is what its name means in the whole test, above its declaration too, and it is given to the tests that come after it in the file. A function a test imports keeps its own signature, as the module's function of the name and another test's import of it keep theirs, so a call above the import, which the checker took for the module's function, calls the import where a call above a test's function calls that function (not in a function of the test that captures nothing, declared above the import, which calls the module's function), and the wasm types of the two signatures decide, as for a function, whether the test build assembles and runs the import in the module function's place.
+- A `def` or a `data` block declared in a test is seen from its declaration to the end of the test. It may take a name of the module, which then means the test's inside that test only, below its declaration. The rest of the module, and the test above the declaration, read the name as the module's.
+- A function declared in a test is a nested function of the test ([Nested Functions](#nested-functions)), the test's body being the body it is nested in. The functions declared directly in a test are seen together, from the first of them to the end of the test, with the tests nested in it, so they call each other in any order; code above the first of them sees none of them (`'f' is used before its declaration: ...`). One declared in a block of the test (a branch, a loop body) is seen in that block. Each reads and assigns the test's variables, and its own parameters, results and variables take no name of a variable it could use. One at the top of a group cannot use the group's variables ([12.3](#123-groups)). A function declared in a test needs a name (`a function declared in a test needs a name: func name(x: T) -> R => ...`).
+- A function declared in a test can be given for a comptime function parameter in that test ([8.6](#86-comptime-function-parameters)), as any nested function. So can a function the test imports from the host: the instance calls the import. Such an instance exists in the test build of the test's own file only: building the tests of a module that imports this one leaves it out, with the tests it serves ([12.5](#125-running-tests)). A function the test imports from another source module is that module's function, as one the module imports is: its instance is the one that module code giving the function gets ([8.4](#84-instances)). Outside the test a name only the test declares is none (`argument 1 of 'apply' must be the name of a function: k is a comptime function parameter`).
+- An import declared in a test is part of the test build only: a host function, a host global or a source file ([7.1](#71-imports)) that only tests use is no part of the compiled program, nor of a program that imports the module, nor of the test build of a module that imports this one. A host global imported there gets the stand-in of [12.6](#126-the-test-host), so a test can take a plain host reference to pass to the code it tests. It is seen from its declaration to the end of the test.
 
 <!-- spec:begin compile -->
 
@@ -13204,12 +13274,16 @@ test "a function declared in a test uses the test's variables" {
 ```
 
 ```ents
-test "a parameter named like a variable of the test is the function's own" {
-  let x: u32 = 4
-  func double(x: u32) -> u32 => x * 2
-  func two() -> (x: u32) { x = 2 }
-  assert double(x) == 8
-  assert two() + x == 6
+test "the functions of a test call each other in any order" {
+  func is_even(n: u32) -> bool => if n == 0 { true } else { is_odd(n - 1) }
+  func is_odd(n: u32) -> bool => if n == 0 { false } else { is_even(n - 1) }
+  assert is_even(10)
+  assert !is_odd(4)
+}
+
+test "another test declares its own of the names" {
+  func is_even(n: u32) -> bool => n % 2 == 0
+  assert is_even(6)
 }
 ```
 
@@ -13240,10 +13314,44 @@ test "a test sorts with a comparator that captures" {
 }
 ```
 
+What one test declares, the next does not see, and module code never does:
+
+```ents
+test "a" {
+  func helper() -> u32 => 1
+  data table = [1:u8, 2]
+  assert helper() == 1 && table[0] == 1
+}
+
+test "b" {
+  assert helper() == 1
+  assert table[0] == 1
+}
+
+export func use() -> u32 => helper()
+```
+
+```errors
+unknown identifier 'helper'
+unknown identifier 'table'
+unknown identifier 'helper'
+```
+
+```ents
+test "a function's parameter takes no name of the test's variables" {
+  let x: u32 = 4
+  func double(x: u32) -> u32 => x * 2
+  assert double(x) == 8
+}
+```
+
+```errors
+'x' is already declared: a parameter of a nested function cannot reuse the name of a variable in scope (first declared at 2:7)
+```
+
 <!-- spec:end -->
 
-
-A test cannot declare a `global`, a `type`, a `memory` or an `export` (a syntax error), a generic function or a generic type ([8. Generics](#8-generics)). A function or an import declared in a test cannot take the name of a global, `def`, `data` block or import of the module, nor a name that several functions of the module share ([Functions That Share a Name](#functions-that-share-a-name)). The error for an import's name ends with where the import's local name is, as [3.3](#33-variables) says. The one exception is a function or a global of another source module imported again under the name the module imports it by, which is that one again ([3.4](#34-functions)), also where the two imports spell the file's path differently (`./lib`, `./lib.ents`). The same host function imported again under the name is refused, whatever its parameters: the functions of a test share no name, and at module level a second import of one name with the same parameter types is refused too ([7.1](#71-imports)). Nor do two functions or imports of one test share a name, whatever their parameters: the functions of a test do not share a name as the module's do. The second is refused (`'twice' is already declared in this test`) and is the name all the same, so that the calls written for it say nothing more; a later declaration of the name, a `let` or a function of a test nested in it, is told the kind and place of the first, as [3.3](#33-variables) says. A test nested in it can declare its own of the name, and so can another test.
+A test cannot declare a `global`, a `type`, a `memory` or an `export` (a syntax error), a generic function or a generic type ([8. Generics](#8-generics)). A function or an import declared in a test takes a name that nothing seen there has: no name of the module (a function, a name several functions share, a global, a `def`, a `data` block, an import) and none of what the test and the groups around it declare. So a test cannot stand in for a module function, and the module's code means in the test build what it means in the build that ships. The error ends with where the first declaration of the name is, as [3.3](#33-variables) says. The one exception is a function or a global of another source module imported again under the name the module imports it by, which is that one again ([3.4](#34-functions)), also where the two imports spell the file's path differently (`./lib`, `./lib.ents`). The same host function imported again under the name is refused, whatever its parameters, as at module level a second import of one name with the same parameter types is ([7.1](#71-imports)). Nor do two functions or imports of one test share a name, whatever their parameters: the functions of a test do not share a name as the module's do. The second is refused, and the first is the name all the same, so that the calls written for it say nothing more. A test nested in another cannot declare again what the other declares; two tests side by side can each declare a function of one name.
 
 <!-- spec:begin compile -->
 
@@ -13264,20 +13372,24 @@ test "what a test cannot declare" {
   func twice(x: u32) -> u32 => x * 2
   func twice(x: u64) -> u64 => x * 2
   import "env" "twice" func twice(x: f64) -> f64
-  assert size == 4
+  test "nested" {
+    func twice(x: u32) -> u32 => x
+    assert true
+  }
 }
 ```
 
 ```errors
-'size' is already declared
+'size' is already declared: a function declared in a test cannot reuse the name of a def (first declared at 1:5)
 'log' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 4:25)
-'log' is already declared: an import in a test cannot reuse the name of an import of the module (first declared at 4:25)
-'log' is already declared: an import in a test cannot reuse the name of an import of the module (first declared at 4:25)
-'hash' is the name of several functions of the module: a function declared in a test cannot take it over
+'log' is already declared: an import in a test cannot reuse the name of an import (first declared at 4:25)
+'log' is already declared: an import in a test cannot reuse the name of an import (first declared at 4:25)
+'hash' is already declared: a function declared in a test cannot reuse the name of a function of the module (first declared at 2:6)
 a generic function is declared at module level, not inside a test
 a generic type is declared at module level, not inside a test
-'twice' is already declared in this test
-'twice' is already declared in this test
+'twice' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 14:8)
+'twice' is already declared: an import in a test cannot reuse the name of a nested function in scope (first declared at 14:8)
+'twice' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 14:8)
 ```
 
 A name that only a test declares or imports is no function outside that test, even below it:
@@ -13330,9 +13442,9 @@ Tests run without the program's host. `encantis test` gives each import of the m
 - Any other imported function throws when it is called, which fails the test that called it. The functions that do not reach it are tested as usual.
 - An imported global is the zero of its type: 0 for a number, none for an optional host reference. One of a plain host type, which is never null, is a stand-in object ([2.13](#213-host-references)).
 
-In the test build each test that is run, one with a name that holds no tests, is a function exported as `test:` followed by its name: the names of its groups and its own joined by `__`, with each character that is not an ASCII letter, an ASCII digit or `_` replaced by `_`. A character is a code point, so `é`, `😀` and the Arabic digit `٣` are one `_` each. The test `rectangles > one row` of [12.5](#125-running-tests) is exported as `test:rectangles__one_row`. A test needs a name (above); a test whose name is empty, `test "" { ... }`, is an error (`a test's name is empty: give it one`), so that no test is left out of the build with nothing said. A group is not exported, so a group and a test beside it can share a name. Two tests exported under one name are an error at the second, whether their names are the same or become the same this way (`tests "a b" and "a_b" are both exported as 'test:a_b' in the test build: give each test a name of its own`). As any error in a test, these are reported where the tests are checked, by `encantis check` and `encantis test`, and not by `encantis compile`. The exports of the tests come in the order the tests run, so a host can run the tests itself: it calls each export whose name begins with `test:`, in turn.
+In the test build each test that is run, one with a name that holds no tests, is a function exported as `test:` followed by its name: the names of its groups and its own joined by `__`, with each character that is not an ASCII letter, an ASCII digit or `_` replaced by `_`. A character is a code point, so `é`, `😀` and the Arabic digit `٣` are one `_` each. The test `rectangles > one row` of [12.5](#125-running-tests) is exported as `test:rectangles__one_row`. A test needs a name (above); a test whose name is empty, `test "" { ... }`, is an error (`a test's name is empty: give it one`), so that no test is left out of the build with nothing said. A group is not exported, so a group and a test beside it can share a name. Two tests exported under one name are an error at the second, whether their names are the same or become the same this way (`tests "a b" and "a_b" are both exported as 'test:a_b' in the test build: give each test a name of its own`). A build of the tests of several files, which the compiler's library makes (`programToWatWithTests` given several files), exports a test whose export name a test of an earlier file has with its file's name too, its characters replaced the same way: `test:lib_ents:t` for the test `t` of `lib.ents`. As any error in a test, these are reported where the tests are checked, by `encantis check` and `encantis test`, and not by `encantis compile`. The exports of the tests come in the order the tests run, so a host can run the tests itself: it calls each export whose name begins with `test:`, in turn.
 
-No export of the module begins with `test:` ([7.2](#72-exports)). In the WAT, each test's function, and each function the test declares and each function and global it imports from the host, has a name of the test's own, which no declaration of the module or of another test can have. A function or a global a test imports from another source module is that module's, in the program once whatever names the tests give it. So the module names its functions and exports as it likes, and each test what it declares and imports: a function `test_xor` and an export `"test_and"` stand beside the tests `"xor"` and `"and"`, and two tests each import the host's `f` and `level` beside the module's function `f`:
+No export of the module begins with `test:` ([7.2](#72-exports)). In the WAT, each test's function, and each function the test declares and each function and global it imports from the host, has a name of the test's own, which no declaration of the module or of another test can have. A function or a global a test imports from another source module is that module's, in the program once whatever names the tests give it. So the module names its functions and exports as it likes, and each test what it declares and imports: a function `test_xor` and an export `"test_and"` stand beside the tests `"xor"` and `"and"`, and two tests each import the host's `f` (as `host_f`, since a test takes no name of the module, [12.4](#124-declarations-in-a-test)) and `level` beside the module's function `f`:
 
 <!-- spec:begin compile -->
 
@@ -13348,12 +13460,12 @@ test "and" {
   assert both(5, 3) == 1
 }
 test "imports" {
-  import "env" "f" func f() -> u32
+  import "env" "f" func host_f() -> u32
   import "env" "level" global level: u32
   assert level == 0
 }
 test "a group's imports" {
-  import "env" "f" func f() -> u32
+  import "env" "f" func host_f() -> u32
   import "env" "level" global level: u32
   test "seen by its tests" { assert level == 0 }
 }

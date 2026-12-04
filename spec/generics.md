@@ -2354,8 +2354,8 @@ func helper(x: u32) -> u32 => x + 1
 export func go() -> u32 => twice(helper, 1)
 
 test "t" {
-  func helper(x: u32) -> u32 => x + 10
-  assert twice(helper, 1) == 21
+  func ten(x: u32) -> u32 => x + 10
+  assert twice(ten, 1) == 21
   assert go() == 3
 }
 ```

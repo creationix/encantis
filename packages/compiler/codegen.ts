@@ -3,7 +3,7 @@
 
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType } from './ast'
-import { typeKey, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
+import { typeKey, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
 import { isSourceImport, resolveModulePath } from './loader'
 import type { LoadedModule } from './loader'
 import {
@@ -590,6 +590,21 @@ function variantToWat(expr: AST.Expr, k: number, payload: AST.TupleExpr | null, 
   return out.join(' ')
 }
 
+// What a name is where it is used: a def, a data block or a global a test
+// declares or imports is the test's (`name$offset`, where the checker found
+// it declared), and any other name of the module the module's. By name alone
+// it would be the module's above the test's declaration too, or another test's.
+function namedSymbol(expr: AST.IdentExpr, ctx: CodegenContext): CheckSymbol | undefined {
+  const def = expr.span.start < INSTANCE_STRIDE ? ctx.symbolRefs?.get(expr.span.start) : undefined
+  return (def !== undefined ? ctx.symbols.get(`${expr.name}$${def}`) : undefined) ?? ctx.symbols.get(expr.name)
+}
+
+// The global an import declares: one a test imports is known by where it is
+// imported (namedSymbol)
+function importedGlobal(item: AST.ImportGlobal, symbols: Map<string, CheckSymbol>): CheckSymbol | undefined {
+  return symbols.get(`${item.ident}$${item.span.start}`) ?? symbols.get(item.ident)
+}
+
 function identToWat(expr: AST.IdentExpr, ctx: CodegenContext): string {
   const name = expr.name
 
@@ -608,7 +623,7 @@ function identToWat(expr: AST.IdentExpr, ctx: CodegenContext): string {
   }
 
   // Check module symbols
-  const sym = ctx.symbols.get(name)
+  const sym = namedSymbol(expr, ctx)
   if (sym) {
     if (sym.kind === 'func') {
       const watName = ctx.nameMap.get(name) ?? name
@@ -1933,7 +1948,7 @@ function registersOf(expr: AST.Expr, ctx: CodegenContext): Registers | null {
   if (expr.kind === 'IdentExpr') {
     const names = ctx.locals.get(expr.name) ?? ctx.params.get(expr.name)
     if (names) return { names, global: false }
-    const sym = ctx.symbols.get(expr.name)
+    const sym = namedSymbol(expr, ctx)
     if (sym?.kind === 'global') return { names: globalNames(expr.name, sym.type, ctx), global: true }
     return null
   }
@@ -3439,13 +3454,14 @@ function tuplePatternSets(
   pattern: AST.TuplePattern,
   tupleType: RT.TupleRT,
   ctx: CodegenContext,
-  registers: (name: string) => Registers | null = (name) => ({ names: ctx.locals.get(name) ?? [name], global: false }),
+  // `at`: where the name is written, which the checker found it from
+  registers: (name: string, at: number) => Registers | null = (name) => ({ names: ctx.locals.get(name) ?? [name], global: false }),
 ): string {
   const partFor = new Map<number, AST.Pattern>()
   pattern.elements.forEach((elem, position) => {
     if (elem.kind === 'named') {
       const index = tupleType.fields.findIndex((f) => f.name === elem.field)
-      if (index >= 0) partFor.set(index, { kind: 'IdentPattern', name: elem.binding ?? elem.field, span: pattern.span })
+      if (index >= 0) partFor.set(index, { kind: 'IdentPattern', name: elem.binding ?? elem.field, span: { ...elem.span, start: namedPartAt(elem) } })
     } else {
       partFor.set(position, elem.pattern)
     }
@@ -3460,7 +3476,7 @@ function tuplePatternSets(
       continue
     }
     const slots = typeToWasm(fieldType).length
-    const regs = part?.kind === 'IdentPattern' ? registers(part.name) : null
+    const regs = part?.kind === 'IdentPattern' ? registers(part.name, part.span.start) : null
     for (let k = slots - 1; k >= 0; k--) {
       const name = regs?.names[k]
       sets.push(regs && name ? `(${regs.global ? 'global' : 'local'}.set $${name})` : '(drop)')
@@ -3534,12 +3550,13 @@ function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
 
 function setToWat(stmt: AST.SetStmt, ctx: CodegenContext): string {
   const value = exprToWat(stmt.value, ctx)
-  // set names variables that are there already: locals or globals.
-  const registers = (name: string) => registersOf({ kind: 'IdentExpr', name, span: stmt.pattern.span }, ctx)
+  // set names variables that are there already: locals or globals, each
+  // found where its name is written (a test's import by its declaration)
+  const registers = (name: string, at: number) => registersOf({ kind: 'IdentExpr', name, span: { start: at, end: at + name.length } }, ctx)
 
   if (stmt.pattern.kind === 'IdentPattern') {
     // set x = v is x = v.
-    const regs = registers(stmt.pattern.name)
+    const regs = registers(stmt.pattern.name, stmt.pattern.span.start)
     if (regs) return setRegisters(regs, value)
     return `(local.set $${stmt.pattern.name} ${value})`
   }
@@ -4209,7 +4226,7 @@ function hostGlobalChecks(module: AST.Module, ctx: CodegenContext, testNames?: M
       if (decl.kind !== 'ImportDecl' || isSourceImport(decl.module)) continue
       for (const item of decl.items) {
         if (item.item.kind !== 'ImportGlobal') continue
-        const sym = ctx.symbols.get(item.item.ident)
+        const sym = importedGlobal(item.item, ctx.symbols)
         if (sym?.kind !== 'global') continue
         const checked = nonNullSlots(sym.type)
         const names = globalNames(item.item.ident, sym.type, ctx, testNames?.get(item))
@@ -4971,7 +4988,8 @@ function testBuildNames(
         if (imported.item.kind === 'ImportFunc') names.imports.set(imported, `${id}.${imported.item.ident ?? unnamedImportWat(imported.name)}`)
         if (imported.item.kind === 'ImportGlobal') {
           const ident = imported.item.ident
-          const sym = checkResults.get(path)?.symbols.get(ident)
+          const symbols = checkResults.get(path)?.symbols
+          const sym = symbols && importedGlobal(imported.item, symbols)
           const type = sym?.kind === 'global' ? sym.type : resolveAstType(imported.item.type)
           globals.set(`${id}.${ident}`, claimGlobalNames(ident, type, claimed).map((w) => `${id}.${w}`))
           names.imports.set(imported, `${id}.${ident}`)
@@ -4983,9 +5001,30 @@ function testBuildNames(
     const decls = modules.get(path)?.module.decls ?? []
     const ids = testIds(decls)
     for (const decl of decls) if (decl.kind === 'TestDecl') visit(path, decl, ids)
-    for (const { decl, exportName } of testsToRun(decls)) names.exports.set(decl, exportName)
   }
+  for (const { decl, exportName } of testsOfBuild(tested, modules)) names.exports.set(decl, exportName)
   return names
+}
+
+// The tests a build runs, of the files it tests in turn, each with the name
+// it is exported under. Two files' tests of one name are told apart by the
+// later's file: test:lib_ents:t.
+function testsOfBuild(tested: Iterable<string>, modules: Map<string, LoadedModule>): { decl: AST.TestDecl; exportName: string; title: string }[] {
+  const taken = new Set<string>()
+  const tests: { decl: AST.TestDecl; exportName: string; title: string }[] = []
+  for (const path of tested) {
+    for (const test of testsToRun(modules.get(path)?.module.decls ?? [])) {
+      let exportName = test.exportName
+      if (taken.has(exportName)) {
+        const qualified = `test:${basename(path).replace(/[^A-Za-z0-9_]/g, '_')}:${exportName.slice('test:'.length)}`
+        exportName = qualified
+        for (let n = 2; taken.has(exportName); n++) exportName = `${qualified}_${n}`
+      }
+      taken.add(exportName)
+      tests.push({ ...test, exportName })
+    }
+  }
+  return tests
 }
 
 // The name a test knows what an import imports by
@@ -4995,7 +5034,11 @@ function importedAs(item: AST.ImportItem): string | undefined {
   return undefined
 }
 
-// A test's function and what it declares, named as testBuildNames says.
+// A test's function and what it declares, named as testBuildNames says. A
+// def, a data block or a global the test declares is found where it is used
+// by where the checker found it declared (namedSymbol); its functions are
+// nested functions of its function (nestedToWat); its imports are its names
+// while it and the tests it holds are emitted.
 function emitTestDecl(
   decl: AST.TestDecl,
   ctx: CodegenContext,
@@ -5006,21 +5049,7 @@ function emitTestDecl(
 ): void {
   const watId = names.ids.get(decl) as string
 
-  // Process defs and data decls first so they're available to functions and
-  // statements: in this test and the tests it holds alone, so what the name
-  // was is put back after it (another test's function of the name is found
-  // by it, funcToWat)
-  const shadowed = new Map<string, CheckSymbol | undefined>()
-  for (const item of decl.children) {
-    if (item.kind === 'DefDecl' || item.kind === 'DataDecl') {
-      const defKey = `${item.ident}$${item.span.start}`
-      const sym = checkResult.symbols.get(defKey) ?? checkResult.symbols.get(item.ident)
-      if (!shadowed.has(item.ident)) shadowed.set(item.ident, ctx.symbols.get(item.ident))
-      if (sym) ctx.symbols.set(item.ident, sym)
-    }
-  }
-
-  // Separate children into declarations (shared) and test cases (leaf)
+  const shadowed = new Map<string, string | undefined>()
   const stmts: AST.Statement[] = []
   let hasNestedTests = false
 
@@ -5036,24 +5065,11 @@ function emitTestDecl(
         // One that cannot be called is left out: its name can be a key of
         // another declaration, a nested function's path (unnamedImportWat).
         if (imported.item.kind === 'ImportFunc' && !imported.item.ident && unnamedImportWat(imported.name) !== imported.name) continue
-        if (local !== undefined && wat !== undefined) ctx.nameMap.set(local, wat)
+        if (local === undefined || wat === undefined) continue
+        if (!shadowed.has(local)) shadowed.set(local, ctx.nameMap.get(local))
+        ctx.nameMap.set(local, wat)
       }
-    } else if (item.kind === 'FuncDecl') {
-      // One that uses the test's variables is a nested function of the
-      // test's function, emitted after it (N36)
-      if (checkResult.nested.has(item)) continue
-      // A function without a name is left out, as at module level (Not
-      // implemented, reference 3.4): nothing can call it.
-      if (!item.ident) continue
-      const watName = `${watId}.${item.ident}`
-      ctx.nameMap.set(item.ident, watName)
-      parts.push(funcToWat(item, checkResult, literalRefs, ctx.nameMap, watName, ctx.symbols, ctx.dataSectionSize))
-      parts.push(...nestedToWat(item, checkResult, literalRefs, ctx.nameMap, ctx.dataSectionSize, ctx.symbols))
-    } else if (item.kind === 'DefDecl' || item.kind === 'DataDecl') {
-      // Already processed above
-    } else if (item.kind === 'TypeFuncDecl') {
-      // The checker has refused it: a generic type is declared at module level
-    } else {
+    } else if (item.kind !== 'FuncDecl' && item.kind !== 'TypeFuncDecl' && item.kind !== 'DefDecl' && item.kind !== 'DataDecl') {
       stmts.push(item)
     }
   }
@@ -5103,9 +5119,9 @@ function emitTestDecl(
   // group's and an anonymous test's are emitted too, though their statements
   // never run: an instance may have been given one (N36, N37).
   parts.push(...nestedToWat(decl, checkResult, literalRefs, ctx.nameMap, ctx.dataSectionSize, ctx.symbols))
-  for (const [name, sym] of shadowed) {
-    if (sym) ctx.symbols.set(name, sym)
-    else ctx.symbols.delete(name)
+  for (const [name, wat] of shadowed) {
+    if (wat !== undefined) ctx.nameMap.set(name, wat)
+    else ctx.nameMap.delete(name)
   }
 }
 
@@ -5201,7 +5217,7 @@ function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenC
 
   if (imp.kind === 'ImportGlobal') {
     // As exported: one wasm global per value, named with its part's suffix.
-    const sym = ctx.symbols.get(imp.ident)
+    const sym = importedGlobal(imp, ctx.symbols)
     const type = sym?.kind === 'global' ? sym.type : resolveAstType(imp.type)
     const wasmTypes = typeToWasm(type)
     const names = globalNames(imp.ident, type, ctx, watName)
@@ -5408,8 +5424,8 @@ function unnamedImportName(item: AST.ImportItem, funcNames: ReadonlyMap<AST.Func
 }
 
 export function programToWat(
-  modules: Map<string, LoadedModule>,
-  checkResults: Map<string, TypeCheckResult>,
+  loadedModules: Map<string, LoadedModule>,
+  checkedModules: Map<string, TypeCheckResult>,
   entryPath: string,
   // standIns: filled in, in a test build, with the imported globals that
   // hold a plain host reference (see hostGlobalChecks)
@@ -5418,6 +5434,11 @@ export function programToWat(
   // The modules whose tests are built: only their test blocks' imports are
   // part of the program.
   const tested = new Set(options?.includeTests ? options.testFiles ?? [entryPath] : [])
+  // A module that only the tests of a module not tested import was loaded
+  // and checked for those tests, and is no part of this build (12.4)
+  const build = modulesOfTestBuild(loadedModules, entryPath, tested)
+  const modules = new Map([...loadedModules].filter(([path]) => build.has(path)))
+  const checkResults = new Map([...checkedModules].filter(([path]) => build.has(path)))
   // Build name map: for each module, collect function/global names and mangle them
   const nameMap = new Map<string, string>()
   const allCalls: TypeCheckResult['calls'] = new Map()
@@ -5767,11 +5788,9 @@ export function programToWatWithTests(
   const testExports: string[] = []
   const testTitles: string[] = []
   const filesToTest = testFiles ?? [entryPath]
-  for (const filePath of filesToTest) {
-    for (const { exportName, title } of testsToRun(modules.get(filePath)?.module.decls ?? [])) {
-      testExports.push(exportName)
-      testTitles.push(title)
-    }
+  for (const { exportName, title } of testsOfBuild(new Set(filesToTest), modules)) {
+    testExports.push(exportName)
+    testTitles.push(title)
   }
   // The imported globals of a plain host type: a test host gives each one a
   // value that is not null (createTestHost), as the host promises to.

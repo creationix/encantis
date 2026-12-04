@@ -320,8 +320,9 @@ test "the loop variable is a copy" {
   fixed[1] = Spot(2, 2, 2)
   let t = 0
   for s in fixed {
-    s.c = 100
-    t += s.c + s.di
+    let mine = s                   // the loop's variable is read-only: change a copy
+    mine.c = 100
+    t += mine.c + s.di
   }
   assert t == 203
   assert fixed[0].c == 1
