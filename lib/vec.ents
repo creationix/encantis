@@ -27,17 +27,21 @@ import "./stack" (
 
 export func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 
-// An empty Vec with room for cap elements (at least one).
+// An empty Vec with room for cap elements (at least one). Traps when their
+// bytes are more than a u32 counts.
 export func vec(comptime T: type, cap: u32) -> *mut Vec(T) {
   let room = if cap == 0 { 1 } else { cap }
+  assert room <= 0xFFFFFFFF / sizeof(T)
   let v = alloc(sizeof(Vec(T))) as *mut Vec(T)
   v.* = Vec(T)(alloc(room * sizeof(T)) as [*]mut T, 0, room)
   return v
 }
 
-// Adds x at the end, growing the storage when it is full.
+// Adds x at the end, growing the storage when it is full. Traps when twice
+// the storage is more bytes than a u32 counts.
 export func push(comptime T: type, v: *mut Vec(T), x: T) {
   if v.len == v.cap {
+    assert v.cap <= 0x7FFFFFFF / sizeof(T)
     let bytes = v.cap * sizeof(T)
     if (v.ptr as u32) + bytes == mark() {
       extend(bytes)

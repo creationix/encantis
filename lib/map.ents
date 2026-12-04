@@ -35,15 +35,18 @@ import "./set" (
 func Entry(comptime K: type, comptime V: type) -> type => (used: bool, hash: u32, key: K, value: V)
 export func Map(comptime K: type, comptime V: type) -> type => (slots: [*]mut Entry(K, V), mask: u32, count: u32)
 
-// Gives m an empty table of size slots (a power of two).
+// Gives m an empty table of size slots (a power of two). Traps when the
+// table's bytes are more than a u32 counts.
 func retable(comptime K: type, comptime V: type, m: *mut Map(K, V), size: u32) {
+  assert size != 0 && size <= 0xFFFFFFFF / sizeof(Entry(K, V))
   m.slots = zeroed(size * sizeof(Entry(K, V))) as [*]mut Entry(K, V)
   m.mask = size - 1
   m.count = 0
 }
 
-// An empty map with 2^bits slots to start with.
+// An empty map with 2^bits slots to start with. Traps for a bits of 32 or more.
 export func map(comptime K: type, comptime V: type, bits: u32) -> *mut Map(K, V) {
+  assert bits < 32
   let m = alloc(sizeof(Map(K, V))) as *mut Map(K, V)
   retable(K, V, m, 1 << bits)
   return m

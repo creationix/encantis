@@ -35,15 +35,18 @@ import "./stack" (
 func Slot(comptime K: type) -> type => (used: bool, hash: u32, key: K)
 export func Set(comptime K: type) -> type => (slots: [*]mut Slot(K), mask: u32, count: u32)
 
-// Gives s an empty table of size slots (a power of two).
+// Gives s an empty table of size slots (a power of two). Traps when the
+// table's bytes are more than a u32 counts.
 func table(comptime K: type, s: *mut Set(K), size: u32) {
+  assert size != 0 && size <= 0xFFFFFFFF / sizeof(Slot(K))
   s.slots = zeroed(size * sizeof(Slot(K))) as [*]mut Slot(K)
   s.mask = size - 1
   s.count = 0
 }
 
-// An empty set with 2^bits slots to start with.
+// An empty set with 2^bits slots to start with. Traps for a bits of 32 or more.
 export func hashset(comptime K: type, bits: u32) -> *mut Set(K) {
+  assert bits < 32
   let s = alloc(sizeof(Set(K))) as *mut Set(K)
   table(K, s, 1 << bits)
   return s
