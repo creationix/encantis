@@ -1,6 +1,19 @@
 # Design note: the type system and its inference
 
-**Status:** a draft for the owner's review, which opens the language audit (#367, #293). Nothing here is decided. Each section ends with options, a table of their pros and cons, and a recommendation. The owner chooses.
+**Status:** a draft under the owner's review, which opens the language audit (#367, #293). Each section ends with options, a table of their pros and cons, and a recommendation. The owner chooses. Decisions so far, made on 2026-12-04:
+
+| Question | Decision |
+|---|---|
+| Core (§4) | **B:** bidirectional checking with local type variables, solved per function |
+| Widening (§5.2) | **W2:** bounds solved over the conversion lattice |
+| Struct widening (§5.2) | **A field declared with a concrete type never widens.** Abstract types stay through generic types (`Pair(T)`, inferred from uses) and through literals with no declared type, whose fields are decided by their uses (L2) |
+| Literals (§5.1) | **L2:** a literal is typed by its uses |
+| Overloading (§5.3) | **O2:** none. Operations reach a generic as comptime function parameters |
+| Generics (§5.5) | **R2:** checked once. The requirements are built-in operator classes (`T: eq`, `T: ord`, `T: num`) |
+| `if comptime` (§5.6) | **C3:** removed |
+| Ranges (§5.8) | **N2:** an interval analysis after inference |
+| Spatial safety (§5.12) | **S2:** pointers valid by construction, with `unsafe` hatches. Full Rust semantics ruled out |
+| Linear types and effects (§5.9, §5.11) | To be designed now, to see how hard they are: drafts below |
 
 **Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
 - speculative checks that write and then undo;
@@ -286,11 +299,104 @@ A range, `u32#8`, is a refinement of `u32`: the same type, with a proof attached
 
 **Recommendation: N2.** It also means range errors in generics are found per instance, which is the one place R2 keeps instance errors. They're bounds errors, not type errors.
 
-### 5.9 Linear and affine types
+### 5.9 Linear types: allocator marks, and how far toward regions
 
-Encantis has resources the type system doesn't track: `*mut` aliasing, allocator marks (`lib/stack.ents`), `defer`, and host references. Affine types (use at most once) could stop aliased `*mut` writes or a stack mark released twice. Linear types (exactly once) could make sure a host handle is released.
+The owner asked for this to be designed now, to see how hard it is (2026-12-04). The goal is **correctness**, not native safety: §5.12 S2 already keeps every access inside linear memory.
 
-**Recommendation: not now.** Add it as a row in the feature review of pointers and host references. It needs no decision before the Rust compiler, provided the core design leaves room for a *usage* analysis after inference. N2's interval pass is already that kind of pass.
+#### What real code does
+
+Monkey Fist allocates almost entirely from the bump stack (`lib/stack.ents`):
+
+| | Monkey Fist |
+|---|---:|
+| Marks taken, `let m = mark()` | 111 |
+| `reset(...)` | 111 |
+| Other reads of `mark()`, such as `assert mark() == settled` | 11 |
+| `defer reset(...)` | 96 |
+| `alloc(...)` | 196 |
+| `free` of an allocation | 0 |
+| A mark kept in a global across calls (`settled` in `weave.ents`) | 1 global, 4 assignments |
+
+The discipline is: take a mark, `defer reset(scope)`, and allocate anything that must outlive the scope *before* taking the mark. The examples' `lib/` follows the same discipline. Host references appear in one example (`examples/types/host.ents`) and have nothing to release.
+
+There are four bug classes, from cheapest to catch to dearest:
+1. **A mark never reset:** a leak until an outer reset.
+2. **A mark reset twice.**
+3. **Marks reset out of order:** resetting an outer mark, then an inner one, moves the top *up* into freed space.
+4. **A pointer used after the reset that freed it.**
+
+#### Layer 1: linear tokens (catches 1 and 2)
+
+A type can be declared **linear**: each value of it must be used *exactly once* on every path through a body.
+
+```ents
+linear type Mark = u32               // in lib/stack.ents
+
+export func mark() -> Mark => ...
+export func reset(m: Mark) { ... }   // takes it: m is used up
+
+func knotted(g: *mut Geo, paths: []?[]Pt) -> bool {
+  let scope = mark()
+  defer reset(scope)                 // uses scope on every way out
+  ...
+}
+```
+
+**Rules:**
+- Passing a linear value by value, returning it, or storing it in a struct field *uses it up*.
+- A `defer` that uses it counts on every exit.
+- Using it again, or reaching the end of its scope unused on any path, is an error:
+  - "`scope` is never reset on the path through `return` at line 40";
+  - "`scope` was used up at line 12".
+- A struct or tuple with a linear field is linear.
+- **Inside the module that declares it, the type is its representation:** `lib/stack.ents` does arithmetic on a `Mark` as a `u32`. Outside, it's opaque.
+- Reading a linear value without using it up, like `assert mark() == settled`, needs a non-consuming parameter. Two choices:
+  - a parameter mode, `func same(keep a: Mark, b: Mark) -> bool`;
+  - or no special mode, and the function hands the value back, `func at(m: Mark) -> (Mark, u32)`.
+
+  The mode is simpler to use.
+- **Globals can't hold a linear value,** since no path analysis covers them. `weave.ents`'s `settled` would keep a plain address: one explicit `unmark(m) -> u32`, and one marked `unsafe` way back.
+- **Generics:** a type parameter can't be a linear type unless it's declared `comptime T: linear type`. A container that copies its `T` is otherwise unsound.
+
+**How it's checked:** a flow pass over the typed body, the same kind as §5.7 (flow facts) and §5.8 (intervals). It tracks, at each point, which linear values are live. Loops must leave the set as it was, and `break`, `continue`, `return`, `when` and `match` arms are paths like any other. It's one more fact in the existing flow pass, not a new kind of analysis.
+
+**Cost:** about one pass plus `defer`'s exits, which codegen already enumerates. It doesn't touch inference. It's moderate work, and none of #367's patterns: it's one rule in one pass.
+
+**What it costs code:**
+- `let scope = mark()` with `defer reset(scope)` is unchanged.
+- Two marks in Monkey Fist are never reset by name, both in tests. Both are read as addresses: `weave.ents`'s `before` is compared with a later `mark()`, and `lib/stack.ents`'s `start` is the base of the array `extend` builds. They'd need `keep` reads or `unmark`; every other mark is reset already.
+- The global mark needs `unmark` and `unsafe`.
+
+**Not caught:** out-of-order resets (class 3), since two live marks are each used exactly once. A runtime `assert` in `reset` catches those today, and can stay.
+
+#### Layer 2: regions (catches 3 and 4)
+
+Every pointer from `alloc` would carry the mark, or region, it was allocated under. A reset of that region would end every pointer into it, and an inner region would have to be reset before an outer one.
+
+```ents
+export func guide(g: *mut Geo, paths: []?[]Pt, budget: i32, prefer: []i32) -> Solved {
+  let moves = vec(i32, prefer.len)   // in the caller's region
+  let scope = mark()                 // region r opens
+  ...
+  moves.push(i)                      // push may grow moves: in which region?
+  ...
+  reset(scope)                       // r closes
+  return Solved(Yes, moves.items(), 0) when done
+}
+```
+
+This is where it gets hard, and Monkey Fist shows why:
+1. **Every allocating function needs a region in its signature.** `vec`, `push`, `alloc`, `zeroed` and each function that returns memory, 196 allocations' worth of call chains, would say which region they allocate in. `fn push<'r>(v: &'r mut Vec<T>)` in Rust terms.
+2. **The bump stack always allocates at the top, the innermost region.** So `moves.push(i)` inside `scope` is a real use-after-reset bug *if* `push` grows the vector: the new buffer is freed by `reset(scope)`. `guide` is correct only because `vec(i32, prefer.len)` reserved enough room. A region checker can't see capacity, so it would refuse this correct code unless `push` is split into a growing and a non-growing form, the second trapping if it's full.
+3. **A global mark** (`settled`) has no region a body can see.
+
+**Cost:** region variables in signatures, region inference inside bodies, and an outlives check. That's Rust's lifetime system for one allocator, and it would refuse correct code that depends on capacity. This is the line the owner drew: "full rust semantics are overkill".
+
+#### Recommendation
+
+- **Layer 1, linear marks: yes**, if the `keep` parameter mode is acceptable. It's a small, explicit feature that catches leaks and double resets with no run-time cost, and it fits `defer` exactly. Host resources can use the same `linear type` when they appear.
+- **Layer 2, regions: no.** Keep the runtime `assert` against out-of-order resets. A cheap debugging aid could be a `--checks` mode that poisons freed stack memory, so a use after reset fails loudly in tests at no cost in release.
+- **Affine, without linear,** catches only double resets, which `defer` already makes rare. Linear is the useful one here.
 
 ### 5.10 Row polymorphism: generics over "any struct with these fields"
 
@@ -317,12 +423,47 @@ Both resolve under R2: a method on a type parameter's value finds a comptime fun
 
 ### 5.11 Effects
 
-An effect system would put in a function's type what it does: write memory, call the host, trap, or loop forever. Encantis has places it could pay off:
-- the **host boundary**, where imports already list what a module may call;
-- **comptime evaluation**, which needs functions with no effects;
-- **`defer`** and **traps**.
+The owner asked for this to be designed now too. An effect is something a function does besides return a value. Encantis has six that matter:
 
-**Recommendation: not now.** Module imports already state a module's capabilities at its boundary, which is what WASI-style safety needs. A per-function effect system is a large addition that should earn its place in the feature review. The one effect worth deciding early is **purity, for compile-time evaluation**, if `comptime` grows beyond conditions and constants. It can be inferred per function, without new syntax.
+| Effect | Comes from |
+|---|---|
+| `writes` | stores to memory, assignments to globals; `alloc` and `reset` write the stack top |
+| `reads` | loads from memory, reads of mutable globals |
+| `host` | calls of imported functions |
+| `traps` | `assert`, `unreachable`, division by zero, an integer cast that traps, and memory checks in `--checks bounds` |
+| `allocates` | a write to an allocator, a subset of `writes` worth naming |
+| `loops` | possible non-termination (a `loop`/`while` with no bound, recursion) |
+
+**What they'd be used for:**
+- **Comptime evaluation** needs functions with no `host` and no `writes` outside their own locals. Today comptime evaluates constants and conditions only, and `if comptime` is gone (C3), so this matters only if comptime grows to call functions.
+- **`encantis lib` and FFI:** the C header could say which exports may trap, so a caller knows which need `wasm_rt_impl_try()`. That's useful under S2, where loads can't go out of bounds, so "doesn't trap" becomes a real property.
+- **Documentation and the editor:** hover shows "reads memory, may trap".
+- **Optimisation:** binaryen already infers what it needs, so this adds nothing here.
+
+#### Options
+
+- **E1, inferred effects, no syntax.** The compiler computes each function's effects from its body and its callees, over the call graph's strongly connected components, so recursion works. Instances of generics and comptime function parameters are *monomorphized*, so each instance's effects are concrete: `sort(i32, xs, ascending)` is pure in `ascending`'s effects with no effect variables at all. Effects show in hover and in the C header, and are required only where a rule needs them, such as comptime evaluation.
+- **E2, declared effects, checked.** A signature states them, `func f(x: u32) -> u32 !traps`, and the body is checked against them. A comptime function parameter then needs an effect *variable*, so that `sort` traps only if `before` does: effect polymorphism, Koka-style.
+- **E3, algebraic effects and handlers** (Koka, OCaml 5). Functions *perform* effects and callers *handle* them: exceptions, generators and async as one feature. Compiling them needs stack switching, which wasm 1.0 doesn't have, or a CPS transform. That costs at run time and isn't "little magic".
+
+| | **E1 (recommended)** | E2 | E3 |
+|---|---|---|---|
+| New syntax | None | An effect list on signatures | Effects, `perform`, handlers |
+| Effect polymorphism needed | No: instances are concrete | Yes, for comptime function parameters | Yes |
+| What it gives | Facts in hover, the C header, comptime | Guarantees stated in signatures, as an API contract | New control flow |
+| Breaks code | No | Only where annotations are written | No, but it's a large feature |
+| Zero cost | Yes | Yes | No: stack switching or CPS |
+| Cost to implement cleanly | Low: a call-graph pass after checking | Moderate: effect variables in the checker | High |
+
+**How hard is E1?** One pass after type checking:
+1. Collect each body's direct effects.
+2. Propagate them over the call graph to a fixpoint.
+
+Function values are only comptime and monomorphized, so there are no indirect calls to be imprecise about. Host imports are `host`, and may be declared with fewer effects if the host promises it. It's about the size of today's unused-function warning, which already walks the call graph.
+
+**How hard is E2?** It's E1 plus a check against the declared set, plus effect variables for comptime function parameters. The variables are the hard part: a signature like `sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool ! e) ! e + writes` is where effect systems become hard to read.
+
+**Recommendation: E1.** It's nearly free given monomorphization, it answers the practical questions (which exports trap, what comptime may call), and it leaves room for E2 later. A function could then *declare* what E1 infers, as a checked promise, without effect variables, by refusing declared effects on generics with function parameters.
 
 ### 5.12 Spatial safety for native code with no checks
 
