@@ -1669,7 +1669,7 @@ func f(x: u32, b: u8) {
 }
 ```
 
-The constant has to have a value of its own. An `if` or `match` of constants is typed like one but can be any of them, and a complement has all its high bits set: neither bounds the result.
+The constant has to have a value of its own. An `if` or `match` of constants is typed like one but can be any of them, so it bounds nothing; a complement has all its high bits set, `~15` as a `u32` is 4294967280, so it bounds the result to that.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -1680,7 +1680,7 @@ func b(x: u32) { buf[x & ~15] = 2 }
 
 ```errors
 writing to an element needs an index known to be in range
-writing to an element needs an index known to be in range
+index type u32#4294967281 may exceed *mut [16]u8 bounds
 ```
 
 A constant shift count has to be below the width of the type shifted: `x >> 32` and `x >> 60` on a `u32` are errors, also with constants on both sides (`16 >> 32`), and say nothing more. A count known only at run time is taken modulo the width, so it bounds nothing; `x >> 28` bounds `x` to 16 values.

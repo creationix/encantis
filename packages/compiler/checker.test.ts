@@ -2144,7 +2144,8 @@ describe('operand types', () => {
     expect(index('x >> (if c { 1 } else { 28 })')).toEqual(unproven)
     expect(index('x >> (match k { 0 => 28\n _ => 0 })')).toEqual(unproven)
     expect(index('x & (if c { 3 } else { 15 })')).toEqual(unproven)
-    expect(index('x & ~15')).toEqual(unproven)
+    // ~15 as the u32 it is: 4294967280, which bounds nothing below 16
+    expect(index('x & ~15')).toEqual(['index type u32#4294967281 may exceed *[16]u8 bounds (max index 4294967280 >= 16) — narrow the index range to fit'])
     expect(index('x & (~0 & 7 | 16)')).toEqual(['index type u32#24 may exceed *[16]u8 bounds (max index 23 >= 16) — narrow the index range to fit'])
   })
 
@@ -5085,5 +5086,26 @@ describe('typed constants give a range (#194)', () => {
   test('a typed literal, a typed def and sizeof are each a K', () => {
     expect(errs('def mask: u32 = 7\nfunc f(x: u32) -> u32 => sq[x & 7:u32] + sq[x & mask] + sq[x % sizeof(u64)] + sq[x >> 29:u32]')).toEqual([])
     expect(errs('def mask: u32 = 7\nfunc f(x: u32) {\n  let k = x & mask\n  k += 1\n}')).toEqual(["cannot assign u32#9 to u32#8 (the result of '+=')"])
+  })
+
+  test('a typed shift count at or past the width is refused, and gives no range', () => {
+    expect(errs('data one = [5:u8]\nfunc f(x: u32) -> u8 => one[x >> 32:u32]')).toEqual([
+      'shift count 32 is not below the width of u32, 32 bits',
+      "runtime index on *[1]u8 requires 'if let' or '??' (no optional type for u8)",
+    ])
+    expect(errs('func f(x: u32) -> u32 => x << 40:u32')).toEqual(['shift count 40 is not below the width of u32, 32 bits'])
+  })
+
+  test('a typed constant is the value its type computes: 0:u8 - 1:u8 is 255', () => {
+    const big = '((0:u8 - 1:u8) + 2:u32)'
+    expect(errs(`func f(x: u32) {\n  let k: u32#1 = x % ${big}\n}`)).toEqual(['cannot assign u32#257 to u32#1'])
+    expect(errs(`func f() {\n  for i in ${big} {\n    let k: u32#1 = i\n  }\n}`)).toEqual(['cannot assign u32#257 to u32#1'])
+    expect(errs(`func f(x: u32) {\n  if x < ${big} {\n    let k: u32#1 = x\n  }\n}`)).toEqual(['cannot assign u32#257 to u32#1'])
+  })
+
+  test('a ranged operand widened to the other operand\'s type keeps its range', () => {
+    expect(errs('data eight = [1:u8; 8]\nfunc f(i: u8#4, p: *[2]u8) -> u8 => eight[i * p.len]')).toEqual([])
+    expect(errs('data eight = [1:u8; 8]\nfunc f(i: u8#4) -> u8 => eight[i + 4:u32]')).toEqual([])
+    expect(errs('data eight = [1:u8; 8]\nfunc f(i: u8#4) -> u8 => eight[i + 5:u32]')).toEqual(['index type u32#9 may exceed *[8]u8 bounds (max index 8 >= 8) — narrow the index range to fit'])
   })
 })

@@ -4975,7 +4975,7 @@ class CheckContext {
         } else if (iterableType.kind === 'primitive' && isInteger(iterableType) && (byteSize(iterableType) ?? 8) <= 4) {
           // A typed constant count (p.len, sizeof(T), 7:u32) is a constant
           // count; a ranged one is below the count's largest value (#231).
-          const known = this.evalComptimeExpr(stmt.iterable)
+          const known = this.evalComptimeExpr(stmt.iterable, true)
           const most = known?.kind === 'int' ? known.value : iterableType.max !== undefined ? BigInt(iterableType.max - 1) : 0n
           if (most > 0n && most <= 0xFFFFFFFFn) elemType = primitive('u32', Number(most))
         } else if (iterableType.kind !== 'primitive') {
@@ -8640,12 +8640,19 @@ class CheckContext {
       // A rotation is always within the value's own width.
       const width = byteSize(right) ?? 0
       const rotation = op === '<<<' || op === '>>>'
+      // A constant count with a type is below the width it shifts in, as one
+      // without a type is (4.2): wasm would take `x >> 32` as `x >> 0`.
+      const known = this.evalComptimeExpr(expr.right, true)?.kind === 'int'
       if (rotation || width <= (byteSize(left) ?? 0)) {
-        // A count with a type and a known value keeps the bits left (#194)
-        if (op === '>>' && this.evalComptimeExpr(expr.right)?.kind === 'int') return this.operatorRange(op, unwrap(leftType), expr.right, true)
+        if (!known) return stripMax(leftType)
+        const reported = this.errorsReported
+        this.checkShiftCount(expr.span.start, expr.right, leftType)
+        // and keeps the bits left (#194)
+        if (op === '>>' && this.errorsReported === reported) return this.operatorRange(op, unwrap(leftType), expr.right, true)
         return stripMax(leftType)
       }
       const type = primitive(`${isSigned(left) ? 'i' : 'u'}${width * 8}` as PrimitiveName)
+      if (known) this.checkShiftCount(expr.span.start, expr.right, type)
       this.coerce(expr.left, leftType, type)
       return type
     }
@@ -8693,8 +8700,16 @@ class CheckContext {
   // typed literal, a typed def or sizeof(T), as one with no type gives (#194).
   // Null where neither operand's value is known.
   private typedConstantRange(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType, type: ResolvedType): ResolvedType | null {
-    const known = (e: AST.Expr) => this.evalComptimeExpr(e)?.kind === 'int'
-    const base = (t: ResolvedType) => (typeEquals(unwrap(stripMax(t)), unwrap(type)) ? unwrap(t) : unwrap(type))
+    const known = (e: AST.Expr) => this.evalComptimeExpr(e, true)?.kind === 'int'
+    // An operand widened to the common type keeps its range: a u8#4 is a
+    // u32#4 as a u32 (the widening keeps its value)
+    const base = (t: ResolvedType): ResolvedType => {
+      const own = unwrap(t)
+      const common = unwrap(type)
+      if (typeEquals(unwrap(stripMax(t)), common)) return own
+      const keeps = own.kind === 'primitive' && own.max !== undefined && common.kind === 'primitive' && isUnsignedName(own.name) && isUnsignedName(common.name)
+      return keeps ? primitive(common.name, own.max) : common
+    }
     const ranged = (r: ResolvedType) => (r.kind === 'primitive' && r.max !== undefined ? r : null)
     if (known(expr.right)) return ranged(this.operatorRange(expr.op, base(leftType), expr.right, true))
     if (known(expr.left)) return ranged(this.operatorRange(expr.op, base(rightType), expr.left, false))
@@ -8715,7 +8730,7 @@ class CheckContext {
   // base and a constant K >= 0, as described in inferBinary; the plain type
   // when there is none.
   private operatorRange(op: string, base: ResolvedType, constant: AST.Expr, constantOnRight: boolean): ResolvedType {
-    const value = this.evalComptimeExpr(constant)
+    const value = this.evalComptimeExpr(constant, true)
     if (base.kind !== 'primitive' || value?.kind !== 'int' || value.value < 0n) return stripMax(base)
     const operand = value.value
     const limit = (bound: bigint): ResolvedType => {
@@ -12672,7 +12687,7 @@ class CheckContext {
     const flip: Record<string, string> = { '<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==', '!=': '!=' }
     if (!flip[e.op]) return out
     const constantOf = (x: AST.Expr) => {
-      const v = this.evalComptimeExpr(x)
+      const v = this.evalComptimeExpr(x, true)
       return v?.kind === 'int' ? v.value : null
     }
     const right = e.left.kind === 'IdentExpr' ? constantOf(e.right) : null
