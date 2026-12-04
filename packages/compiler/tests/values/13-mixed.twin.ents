@@ -32,7 +32,7 @@ func words_3(b: *Words3) -> u32 => 3
 data nums = mut [5:i32, 3, 8, 1, 9, 2, 7, 4]
 data bytes = mut [0:u8; 8]
 data ws = mut [0:u32; 3]
-data seen: Words3 = mut (ws, 0)
+data seen: *mut Words3 = mut (ws, 0)
 
 export func up() { sort_8(nums) }
 export func up2() { sort_8(nums) }

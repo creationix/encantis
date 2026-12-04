@@ -193,6 +193,15 @@ export class DataSectionBuilder {
    *  each constructor (see TypeCheckResult.variants and payloads). */
   variants?: ReadonlyMap<AST.Expr, number>
   payloads?: ReadonlyMap<AST.CallExpr, AST.TupleExpr>
+  /** `mut` literals laid out in cells of their own where a pointer is
+   *  wanted (TypeCheckResult.cells): in data, the pointer is the cell's
+   *  address. */
+  cells?: ReadonlyMap<AST.Expr, unknown>
+  /** `sizeof data`, where data reads it (#218): known only once all of it is
+   *  laid out, so the data is laid out twice, the second time with it. A
+   *  value of it is a u32 whatever it is, so the layout is the same. */
+  dataEnd?: number
+  readsDataEnd = false
   private internedMap = new Map<string, DataEntry>()
   /** Mutable entries that skip deduplication */
   private mutEntries: DataEntry[] = []
@@ -738,7 +747,8 @@ function buildMergedBytes(expr: AST.Expr, targetType: ArrayRT, builder: DataSect
   // 0.1:f32`, a def's value): as an element is, its value as the checker
   // worked it out where it did (the f32 nearest 0.1, widened)
   // So is a number negated (-z, for a `def z: f32 = 0`, is -0).
-  if (expr.kind === 'AnnotationExpr' || expr.kind === 'UnaryExpr') return buildElementBytes(expr, elementType, framings, builder)
+  // `sizeof data` by itself is the number it is once the data is laid out.
+  if (expr.kind === 'AnnotationExpr' || expr.kind === 'UnaryExpr' || expr.kind === 'SizeofDataExpr') return buildElementBytes(expr, elementType, framings, builder)
 
   // For array expressions, serialize each element then apply outer framings
   if (expr.kind === 'ArrayExpr') {
@@ -784,8 +794,9 @@ function buildMergedBytes(expr: AST.Expr, targetType: ArrayRT, builder: DataSect
     return combined
   }
 
-  // A single tuple (data origin = (0.0, 0.0)): its fields, as for an element
-  if (expr.kind === 'TupleExpr' && unwrap(elementType).kind === 'tuple') {
+  // A single tuple (data origin = (0.0, 0.0)) or constructor (data origin =
+  // Point(0, 0)): its fields, as for an element
+  if ((expr.kind === 'TupleExpr' || expr.kind === 'CallExpr') && unwrap(elementType).kind === 'tuple') {
     return buildElementBytes(expr, elementType, [], builder)
   }
 
@@ -822,7 +833,26 @@ function structFieldValues(expr: AST.Expr, struct: TupleRT, builder: DataSection
 
 // The bytes of one field of a struct. A slice or array-pointer field given as
 // a literal points at that literal, which is laid out on its own.
+// The address of the cell a `mut` literal is laid out in where a pointer is
+// wanted (`data ps: *[1]*mut u32 = [mut 5]`), or null for anything else.
+function cellAddress(expr: AST.Expr, builder: DataSectionBuilder): Bytes | null {
+  if (!builder.cells) return null
+  let e = expr
+  for (;;) {
+    if (builder.cells.has(e)) break
+    const inner = e.kind === 'AnnotationExpr' ? e.expr : ungroup(e)
+    if (inner === e) return null
+    e = inner
+  }
+  let lit = ungroup(e)
+  while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
+  const ref = builder.dataRef?.((lit as { dataId?: number }).dataId ?? lit.span.start)
+  return ref ? bytesOf(serializeI32(ref.ptr)) : null
+}
+
 function buildFieldBytes(expr: AST.Expr, fieldType: ResolvedType, builder: DataSectionBuilder): Bytes {
+  const cell = cellAddress(expr, builder)
+  if (cell) return cell
   const t = unwrap(fieldType)
   let lit = ungroup(expr)
   while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
@@ -854,6 +884,8 @@ function buildElementBytes(
   framings: ArraySize[],
   builder: DataSectionBuilder,
 ): Bytes {
+  const cell = cellAddress(expr, builder)
+  if (cell) return framings.length === 0 ? cell : applyFramings(cell, framings, 4)
   // Unwrap AnnotationExpr (e.g., 0:u32 in [0:u32;12]), unless the checker
   // worked out its value: 0.1:f32 is the f32 nearest 0.1, also in an f64.
   if (expr.kind === 'AnnotationExpr') {
@@ -929,8 +961,9 @@ function buildElementBytes(
   const inner = ungroup(expr)
   if (inner !== expr) return buildElementBytes(inner, elementType, framings, builder)
 
-  // A value the checker worked out: 1 + 1, sizeof(u64), ~0, a def, data.
-  const constant = builder.constants?.get(expr)
+  // A value the checker worked out: 1 + 1, sizeof(u64), ~0, a def, data;
+  // and sizeof data, once the data is laid out.
+  const constant = expr.kind === 'SizeofDataExpr' ? constantOf(expr, builder) : builder.constants?.get(expr)
   const bytes = constant && constantBytes(constant, elementType, builder)
   if (bytes) return applyFramings(bytesOf(bytes), framings, getElementSize(elementType))
 
@@ -1102,6 +1135,10 @@ function isNone(expr: AST.Expr, type: ResolvedType, builder: DataSectionBuilder)
 function constantOf(expr: AST.Expr, builder: DataSectionBuilder): ComptimeValue | undefined {
   let e = ungroup(expr)
   while (e.kind === 'AnnotationExpr') e = ungroup(e.expr)
+  if (e.kind === 'SizeofDataExpr') {
+    builder.readsDataEnd = true
+    return { kind: 'int', value: BigInt(builder.dataEnd ?? 0) }
+  }
   return builder.constants?.get(e)
 }
 
@@ -1483,6 +1520,7 @@ interface DataSectionOptions {
   late?: (source: number, id: number) => boolean
   variants?: ReadonlyMap<AST.Expr, number>
   payloads?: ReadonlyMap<AST.CallExpr, AST.TupleExpr>
+  cells?: ReadonlyMap<AST.Expr, unknown>
 }
 
 /**
@@ -1507,12 +1545,24 @@ export function buildProgramDataSection(
   sources: LiteralSource[],
   options: DataSectionOptions = {},
 ): { dataBuilder: DataSectionBuilder; literalRefs: Map<number, DataRef>[] } {
+  const first = layOutProgramData(sources, options)
+  if (!first.dataBuilder.readsDataEnd) return first
+  return layOutProgramData(sources, options, first.dataBuilder.result().totalSize)
+}
+
+function layOutProgramData(
+  sources: LiteralSource[],
+  options: DataSectionOptions,
+  dataEnd?: number,
+): { dataBuilder: DataSectionBuilder; literalRefs: Map<number, DataRef>[] } {
   const dataBuilder = new DataSectionBuilder()
+  dataBuilder.dataEnd = dataEnd
   dataBuilder.built = options.calls
   dataBuilder.constants = options.constants
   dataBuilder.fieldOrder = options.fieldOrder
   dataBuilder.variants = options.variants
   dataBuilder.payloads = options.payloads
+  dataBuilder.cells = options.cells
   // Address 0 means "none" for optional pointers and slices, so program data
   // never starts there: the first 8 bytes stay unused, keeping 8-byte alignment.
   dataBuilder.setAutoDataStart(NULL_PAGE)

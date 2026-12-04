@@ -39,7 +39,7 @@
   "examples/math/builtins.ents": "2a2862f0efe4c51027e6592347cf23de9d89b3f4ae8213204c8659875566df47",
   "examples/math/own-max.ents": "74bc1aa840a0677949ed7d0da34bcd50601715c65a612e4daf58110f7b98fbde",
   "examples/math/trig/strcmp.ents": "f1a897affb19341989751c3a639ff70ca518d6faf962561a0f96107ebcecff5a",
-  "examples/math/trig/trig.ents": "75d54da7d0a547feaf6f6cb59125f2bdec90c22c879b78c22bbac8d0942d17f4",
+  "examples/math/trig/trig.ents": "d772bd7d0be55ea9fea2ec1499c2c4212f781ace7d316a1d20632e5e80efb4cb",
   "examples/math/trig/write-float.ents": "fc9824d0b4b85291ab0a55d59dc0b58c37e7cc88c1e5f5b32c81c9d8262a3dcc",
   "examples/modular/main.ents": "243a654a51d0edf269d3f7afb663e96348e9ca8a95fb9d5b7db6ee97b6c923ec",
   "examples/modular/util.ents": "6763d0ea382fe2848bd172da63cd42f5c98e56513a5d1d7435ac8230c3cdb38e",

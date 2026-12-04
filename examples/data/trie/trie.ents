@@ -44,8 +44,8 @@ test "walk-trie" {
   }
 
   test "an entry past the end of the trie" {
-    assert walk_trie([], 1) == -2
-    assert walk_trie([0x22:u64], 1) == -2
-    assert walk_trie([0x22:u64, 10, 101], 5 | 2 << 6) == -2
+    assert walk_trie(&[], 1) == -2
+    assert walk_trie(&[0x22:u64], 1) == -2
+    assert walk_trie(&[0x22:u64, 10, 101], 5 | 2 << 6) == -2
   }
 }

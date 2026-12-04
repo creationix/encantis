@@ -238,7 +238,7 @@ describe('type inference', () => {
     test('array literal with annotation gets concrete type', () => {
       const result = checkModule(`
         func main() {
-          let arr:*[3]i32 = [1, 2, 3]
+          let arr:*[3]i32 = &[1, 2, 3]
         }
       `)
       expect(result.errors).toHaveLength(0)
@@ -279,7 +279,7 @@ describe('type inference', () => {
     test('array element overflow is caught', () => {
       const result = checkModule(`
         func main() {
-          let arr:*[4]u8 = [1, 10, 100, 1000]
+          let arr:*[4]u8 = &[1, 10, 100, 1000]
         }
       `)
       expect(result.errors).toHaveLength(1)
@@ -1328,10 +1328,10 @@ describe('tables', () => {
 
   test('the rows of a table literal are constants: they are laid out apart, at compile time', () => {
     const row = (type: string) => `a row of ${type} is laid out at compile time: its values must be constants`
-    expect(errs('let t: *[2][3]i32 = [[a, 2, 3], [4, 5, 6]]\nlet u: *[2][3]i32 = [v, [1, 2, 3]]\nlet w: [][2]i32 = [[a; 2]; 3]', 'a: i32, v: [3]i32')).toEqual([
+    expect(errs('let t: *[2][3]i32 = &[[a, 2, 3], [4, 5, 6]]\nlet u: *[2][3]i32 = &[v, [1, 2, 3]]\nlet w: [][2]i32 = &[[a; 2]; 3]', 'a: i32, v: [3]i32')).toEqual([
       row('*[2][3]i32'), row('*[2][3]i32'), row('[][2]i32'),
     ])
-    expect(errs('let t: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]\nlet u: *[1][1](x: i32, y: i32) = [[(1, -2)]]\nlet r: *mut [3]i32 = mut [a, 2, 3]', 'a: i32')).toEqual([])
+    expect(errs('let t: *[2][3]i32 = &[[1, 2, 3], [4, 5, 6]]\nlet u: *[1][1](x: i32, y: i32) = &[[(1, -2)]]\nlet r: *mut [3]i32 = mut [a, 2, 3]', 'a: i32')).toEqual([])
   })
 
   test('len of a packed *[NxM]T is N, its rows; wid of a slice is the width of an element', () => {
@@ -1532,8 +1532,8 @@ describe('arrays where a pointer is wanted', () => {
     expect(errs(`${prelude}func f(x: i32) -> i32 {\n  let v: [3]i32 = [x, 2, 3]\n  return v.sum()\n}`)).toEqual([
       'sum takes *[3]i32 first; the receiver is a [3]i32, which is held in registers and has no address',
     ])
-    // A literal is laid out in memory.
-    expect(errs(`${prelude}func f() -> i32 => sum([1, 2, 3]) + len([1, 2]) as i32`)).toEqual([])
+    // A literal after & is laid out in memory.
+    expect(errs(`${prelude}func f() -> i32 => sum(&[1, 2, 3]) + len(&[1, 2]) as i32`)).toEqual([])
     // A *[!]T has no length to make a slice with until it is scanned for:
     // (v.ptr, v.len) is the slice (9.5).
     expect(errs('func n(s: []u8) -> u32 => s.len\nfunc f(v: *[!]u8) -> u32 => n(v)\nfunc g(v: *[!]u8) -> u32 {\n  let s: []u8 = v\n  return s.len\n}')).toEqual([
@@ -1556,16 +1556,16 @@ describe('arrays where a pointer is wanted', () => {
   })
 
   test('the elements of a literal for a *[N]T are its elements, not arrays or strings', () => {
-    expect(errs(`${prelude}func f() -> i32 => sum([[1, 2, 3], [4, 5, 6], [7, 8, 9]])`)).toEqual([
+    expect(errs(`${prelude}func f() -> i32 => sum(&[[1, 2, 3], [4, 5, 6], [7, 8, 9]])`)).toEqual([
       'argument 1: cannot assign [3]i32 to i32', 'argument 1: cannot assign [3]i32 to i32', 'argument 1: cannot assign [3]i32 to i32',
     ])
     expect(errs(`${prelude}func f() -> i32 => sum(["ab", "c", "d"])`)).toEqual(Array(3).fill(
       'argument 1: cannot use a string literal among i32 elements — a string is bytes ([]u8); write the i32 elements as an array literal ([1, 2, 3])',
     ))
     // Among bytes a string is its bytes.
-    expect(errs('func b(r: *[3]u8) -> u8 => r[0]\nfunc f() -> u8 => b(["ab", "c"])')).toEqual([])
+    expect(errs('func b(r: *[3]u8) -> u8 => r[0]\nfunc f() -> u8 => b(&["ab", "c"])')).toEqual([])
     // So a table literal is no flat one, and picks the overload for a table.
-    expect(errs('func total(m: *[2][3]i32) -> i32 => m[0][0]\nfunc total(r: *[3]i32) -> i32 => r[0]\nfunc f() -> i32 => total([[1, 2, 3], [4, 5, 6]]) + total([1, 2, 3])')).toEqual([])
+    expect(errs('func total(m: *[2][3]i32) -> i32 => m[0][0]\nfunc total(r: *[3]i32) -> i32 => r[0]\nfunc f() -> i32 => total(&[[1, 2, 3], [4, 5, 6]]) + total(&[1, 2, 3])')).toEqual([])
   })
 })
 
@@ -1582,8 +1582,8 @@ describe('struct elements of an array literal', () => {
       'cannot assign float(1.5) to u64',
     ])
     expect(check('data bad: *[1]Mixed = [(1, 300, "x")]').errors.length).toBe(1)
-    expect(check('func f(n: u8) { let l: *[1]Mixed = [(1, n, "x")] }').errors).toEqual([])
-    expect(check('func f(n: u64) { let l: *[1]Mixed = [(1, n, "x")] }').errors.map(e => e.message)).toEqual([
+    expect(check('func f(n: u8) { let l: *[1]Mixed = &[(1, n, "x")] }').errors).toEqual([])
+    expect(check('func f(n: u64) { let l: *[1]Mixed = &[(1, n, "x")] }').errors.map(e => e.message)).toEqual([
       'cannot assign u64 to u8',
     ])
   })
@@ -1634,14 +1634,42 @@ describe('a literal for a mutable pointer or slice', () => {
       .toEqual([`${constant('[n; 4]', '[]mut u8')}, in zeros(T = u8)`])
   })
 
-  test('& before a literal is a writable cell of its own', () => {
-    expect(errs('func f() -> u32 {\n  let n = &0:u32\n  n.* = 1\n  let p: *mut i32 = &5\n  return n.*\n}')).toEqual([])
-    // Also an array laid out where a pointer to an array is wanted, as it
-    // is without the & (at the merge of claude/dec-named, which lays it out
-    // so, it asked for mut): what it lays out apart is writable too.
-    const put = 'type Pt = (x: i32, y: i32)\nfunc put(p: *mut [2]i32) -> i32 => p[0]\nfunc pts(p: *mut [1]Pt) -> i32 => p[0].x\nfunc rows(p: *mut [1][]mut u8) -> u32 => p.len\n'
-    expect(errs(`${put}func f() -> i32 => put(&[1, 2]) + put(&[3; 2]) + pts(&[(y: 5, x: 6)]) + rows(&[[1:u8, 2]]) as i32`)).toEqual([])
-    expect(errs(`${put}func f() -> i32 => put([1, 2])`)).toEqual([`argument 1: ${constant('[1, 2]', '*mut [2]i32')}`])
+  test('& before a literal is a constant cell, mut before it a writable one', () => {
+    expect(errs('func f() -> u32 {\n  let n: *mut u32 = mut 0\n  n.* = 1\n  let p: *mut i32 = mut 5\n  let a = mut [1, 2]\n  a[0] = 3\n  return n.*\n}')).toEqual([])
+    expect(errs('func f() {\n  let n = &0:u32\n  n.* = 1\n  let a = &[1, 2]\n  a[0] = 3\n}')).toEqual([
+      'cannot write through const pointer — use *mut for mutable access',
+      'cannot write through const pointer — use *mut for mutable access',
+    ])
+    // Where a writable pointer is wanted, any literal is written `mut`.
+    const put = 'type Pt = (x: i32, y: i32)\nfunc put(p: *mut [2]i32) -> i32 => p[0]\nfunc pts(p: *mut [1]Pt) -> i32 => p[0].x\nfunc rows(p: *mut [1][]mut u8) -> u32 => p.len\nfunc one(p: *mut Pt) -> i32 => p.x\nfunc cell(p: *mut u32) -> u32 => p.*\n'
+    expect(errs(`${put}func f() -> i32 => put(mut [1, 2]) + put(mut [3; 2]) + pts(mut [(y: 5, x: 6)]) + rows(mut [mut [1:u8, 2]]) as i32 + one(mut (1, 2)) + one(mut Pt(1, 2)) + cell(mut 1) as i32`)).toEqual([])
+    expect(errs(`${put}func f() -> i32 => put(&[1, 2]) + one(&(1, 2)) + cell(&1) as i32 + put([1, 2]) + one((1, 2))`)).toEqual([
+      `argument 1: ${constant('[1, 2]', '*mut [2]i32')}`,
+      `argument 1: ${constant('(1, 2)', '*mut Pt')}`,
+      `argument 1: ${constant('1', '*mut u32')}`,
+      `argument 1: ${constant('[1, 2]', '*mut [2]i32')}`,
+      'argument 1: cannot assign (int(1), int(2)) to *mut Pt: write `mut (1, 2)` to lay it out in memory',
+    ])
+    // What a const `&` holds is constant too (#353 review).
+    expect(errs('func f() -> u32 {\n  let p: *[1][]mut u8 = &["x"]\n  let q: *[1][]mut u8 = &[mut "x"]\n  return p.len + q.len\n}')).toEqual([
+      'a literal is constant: write `mut "x"` for a []mut u8',
+    ])
+    // A look at a function that would take the cell leaves no cell behind.
+    expect(errs('func pick(p: *mut u64, b: bool) -> u32 => 1\nfunc pick(a: u32, b: u32) -> u32 => a + b\nexport func f() -> u32 => pick(mut 1, 2)')).toEqual([
+      '`mut` lays out a number only where a pointer is wanted: drop the `mut`, or give it a pointer type such as `*mut u32`',
+    ])
+    // A cell's contents meet what the pointer points to: no second cell.
+    expect(errs('func f() -> *mut *mut (u32, u32) => mut (1, 2)')).toEqual(['cannot assign (int(1), int(2)) to *mut (u32, u32)'])
+    // Nor before a string, or an array with its type written.
+    expect(errs('func f() -> u32 {\n  let p = &mut "abc"\n  let q = &mut [1, 2]:[2]u8\n  return p.len + q.len\n}')).toEqual([
+      '`mut "abc"` is a writable cell of its own already: drop the &',
+      '`mut [1, 2]` is a writable cell of its own already: drop the &',
+    ])
+    // `&mut` before a literal is no spelling of its own.
+    expect(errs(`${put}func f() -> i32 {\n  let n = &mut 0:u32\n  return one(&mut (1, 2))\n}`)).toEqual([
+      '`mut 0` is a writable cell of its own where a *mut u32 is wanted: drop the & and give the value that type',
+      'argument 1: `mut (1, 2)` is a writable cell of its own already: drop the &',
+    ])
   })
 })
 
@@ -1793,17 +1821,17 @@ describe('the values in a literal that is laid out', () => {
     expect(errs('data d: *[3]u32 = [1.5; 3]')).toEqual(['cannot assign float(1.5) to u32'])
     expect(errs('data d: []u8 = [300; 3]')).toEqual(['cannot assign int(300) to u8'])
     expect(errs('data d: []Pt = [5; 3]')).toEqual(['cannot assign int(5) to Pt'])
-    expect(errs('func f() -> u32 { let d: []u32 = [true; 3]\n return d.len }')).toEqual(['cannot assign bool to u32'])
+    expect(errs('func f() -> u32 { let d: []u32 = &[true; 3]\n return d.len }')).toEqual(['cannot assign bool to u32'])
     expect(errs('type R = (v: []u32, n: i32)\ndata rs: []R = [([true; 3], 1)]')).toEqual(['cannot assign bool to u32'])
     expect(errs('data z: *mut [4]u8 = mut [0; 4]\ndata w: []f32 = [1; 2]\ndata t: []u32 = [7:u8; 3]\ndata b: []bool = [true; 2]\ndata p: []Pt = [(1, 2); 2]')).toEqual([])
   })
 
   test('a value known at run time widens to the element type or is an error', () => {
-    const result = checkModule('func f(n: i32) -> i64 { let d: *[3]i64 = [n; 3]\n return d[2] }')
+    const result = checkModule('func f(n: i32) -> i64 { let d: *[3]i64 = &[n; 3]\n return d[2] }')
     expect(result.errors).toEqual([])
     const widened = [...result.coercions].find(([expr]) => expr.kind === 'IdentExpr' && expr.name === 'n')
     expect(widened && typeToString(widened[1])).toBe('i64')
-    expect(errs('func take(s: []f64) -> u32 => s.len\nfunc f(n: i32) -> u32 => take([n; 3])')).toEqual([])
+    expect(errs('func take(s: []f64) -> u32 => s.len\nfunc f(n: i32) -> u32 => take(&[n; 3])')).toEqual([])
     expect(errs('func f(n: i32) -> u8 { let d: *[3]u8 = [n; 3]\n return d[2] }')).toEqual(['cannot assign i32 to u8'])
     expect(errs('func f(x: f64) -> u32 { let d: []i32 = [x; 3]\n return d.len }')).toEqual(['cannot assign f64 to i32'])
   })
@@ -1816,11 +1844,19 @@ describe('the values in a literal that is laid out', () => {
     expect(errs('data d: [][]u32 = [[1, 2], [3, 4]]\ndata e: *[2][2]u8 = [[1, 2], [3, 4]]')).toEqual([])
   })
 
-  test('a tuple given for data of a number or a bool meets it; one given for a pointer is the known bug', () => {
-    expect(errs('data t: u32 = (1, 2)\ndata b: bool = (1, 2)')).toEqual(['cannot assign (int(1), int(2)) to u32', 'cannot assign (int(1), int(2)) to bool'])
-    // 3.2: `data p: *mut Pt = mut (0, 0)` is a cell that holds a pointer,
-    // left 0, and no error (a known bug)
-    expect(errs('data p: *mut Pt = mut (0, 0)\ndata q: *(u32, u32) = (1, 2)\ndata s: Pt = (1, 2)')).toEqual([])
+  test('a tuple given for data of a number or a bool meets it; one given for a pointer to a struct is laid out', () => {
+    expect(errs('data t: *u32 = (1, 2)\ndata b: *bool = (1, 2)')).toEqual(['cannot assign (int(1), int(2)) to u32', 'cannot assign (int(1), int(2)) to bool'])
+    // 3.2: the type written is the name's (#204, #80)
+    expect(errs('data p: *mut Pt = mut (0, 0)\ndata q: *(u32, u32) = (1, 2)\ndata s: *Pt = (1, 2)')).toEqual([])
+    // and the value's type is refused, with the pointer to write (#71)
+    expect(errs('data s: Pt = (1, 2)\ndata c: [3]i32 = mut [1, 2, 3]')).toEqual([
+      "the type written on data is the name's, a pointer to what is laid out: write `*Pt`",
+      "the type written on data is the name's, a pointer to what is laid out: write `*mut [3]i32`",
+    ])
+    // A *mut needs a mut literal
+    expect(errs('data p: *mut Pt = (0, 0)')).toEqual(['a literal is constant: write `mut (0, 0)` for a *mut Pt'])
+    // A tuple is no element of numbers (#287)
+    expect(errs('data a: *[2]u32 = [(1, 2), 7]')).toEqual(['cannot assign (int(1), int(2)) to u32'])
   })
 })
 
@@ -1872,7 +1908,7 @@ describe('a slice from a pointer and a length', () => {
     expect(errs('data s = ((64, 3)):[]i32')).toEqual([message])
     expect(errs('type Bytes = []u8\ndata s: Bytes = (64, 3)')).toEqual([message])
     // A struct of two fields is a literal, and so is an array of pairs.
-    expect(errs('type Point = (x: i32, y: i32)\ndata p: Point = (1, 2)\ndata q = (1, 2)\ndata lists: [][]i32 = [(64, 3)]')).toEqual([])
+    expect(errs('type Point = (x: i32, y: i32)\ndata p: *Point = (1, 2)\ndata q = (1, 2)\ndata lists: [][]i32 = [(64, 3)]')).toEqual([])
   })
 
   test('an element of an array of slices is checked as a slice too', () => {
@@ -1883,7 +1919,7 @@ describe('a slice from a pointer and a length', () => {
       'slice length: cannot assign float(2.5) to u32',
     ])
     expect(errs('data lists: [][]i32 = [(0, 3, 4)]')).toEqual(['cannot assign (int(0), int(3), int(4)) to []i32'])
-    expect(errs('func f(n: u64) { let lists: [][]u8 = [("ab", n)] }')).toEqual(['slice length: cannot assign u64 to u32'])
+    expect(errs('func f(n: u64) { let lists: [][]u8 = &[("ab", n)] }')).toEqual(['slice length: cannot assign u64 to u32'])
   })
 
   test('(x) is x: a slice, a string, an array literal or a pair in parentheses is that slice', () => {
@@ -1892,7 +1928,7 @@ describe('a slice from a pointer and a length', () => {
       func take(s: []u8) -> u32 => s.len
       func f(s: []u8, p: [*]u8) -> u32 {
         let a: []u8 = (s)
-        let b: []i32 = ([1, 2, 3])
+        let b: []i32 = &([1, 2, 3])
         let c: []u8 = ((p, 2))
         return take((s)) + take(("ab")) + a.len + b.len + c.len
       }
@@ -3273,13 +3309,13 @@ describe('functions that share a name', () => {
       func hash(k: []u8) -> u32 => k.len
     `
     // A u8 widens to a u64, a string is a []u8, and a literal fits one of the two.
-    expect(called(two, 'func f(a: u8) -> u32 => hash(a) + hash("abc") + hash(5) + hash([1, 2])')).toEqual(["hash:''u8", "hash:''u8"])
+    expect(called(two, 'func f(a: u8) -> u32 => hash(a) + hash("abc") + hash(5) + hash(&[1, 2])')).toEqual(["hash:''u8", "hash:''u8"])
     // A literal is checked against the parameter it would be passed for, as an argument is.
     const sized = `
       func put(b: []u8) -> u32 => 1
       func put(b: []u32) -> u32 => 2
     `
-    expect(called(sized, 'func f() -> u32 => put([1, 300])', 'put')).toEqual(["put:''u32"])
+    expect(called(sized, 'func f() -> u32 => put(&[1, 300])', 'put')).toEqual(["put:''u32"])
   })
 
   test('an argument that is one value only once a parameter says of what type goes to the only function that takes it', () => {
@@ -3291,7 +3327,7 @@ describe('functions that share a name', () => {
     expect(called('func slen(n: u64) -> u32 => 8\nfunc slen(s: []u8) -> u32 => s.len', use, 'slen')).toEqual(["slen:''u8"])
     // So is a tuple of literals, and the arms of a match.
     const total = 'func total(n: u64) -> u32 => 8\nfunc total(xs: []u32) -> u32 => xs.len\nfunc total(p: (u8, f64)) -> u32 => 2'
-    expect(called(total, 'func f(k: bool) -> u32 => total(match k { true => [7], false => [8, 9] }) + total(if k { (1, 2) } else { (3, 4.5) })', 'total')).toEqual([
+    expect(called(total, 'func f(k: bool) -> u32 => total(match k { true => &[7], false => &[8, 9] }) + total(if k { (1, 2) } else { (3, 4.5) })', 'total')).toEqual([
       "total:''u32",
       'total:<u8|f64>',
     ])
@@ -3750,12 +3786,12 @@ describe('the size of a function', () => {
     expect(errs(`${S}func f(p: *[1073741824]u8, s: *S) -> u8 => (p.*)[3] + p.*[4] + s.body[5] + s.*.body[6]`)).toEqual([])
     expect(errs(`${S}func f(p: *mut [1073741824]u8, s: *mut S) {\n  p.*[3] = 1\n  s.body[4] = 2\n  &p[5]\n  p[..] = 0\n}`)).toEqual([])
     // Nor is a literal laid out in memory, unless a value in it is only known when the program runs
-    expect(errs('func sum(p: *[100000]u8) -> u8 => p[0]\nfunc f() -> u8 => sum([0; 100000])')).toEqual([])
-    expect(errs('func sum(p: *[100000]u8) -> u8 => p[0]\nfunc k(x: u32) -> u8 => x as u8\nfunc f(a: u32) -> u8 => sum([k(a); 100000])')).toEqual([over('u8, written out 100000 times, is 100000')])
+    expect(errs('func sum(p: *[100000]u8) -> u8 => p[0]\nfunc f() -> u8 => sum(&[0; 100000])')).toEqual([])
+    expect(errs('func sum(p: *[100000]u8) -> u8 => p[0]\nfunc k(x: u32) -> u8 => x as u8\nfunc f(a: u32) -> u8 => sum(&[k(a); 100000])')).toEqual([over('u8, written out 100000 times, is 100000')])
     // What a def is copied in with is said where the def is used
     expect(at('def t = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)\nfunc f() -> u8 {\n  let x: [49995]u8\n  return t.3\n}').at(-1)).toEqual(`t.3: ${over(null)}`)
     // A field written (a:) is the variable a
-    expect(errs('func f() -> u8 {\n  let a: [20000]u8\n  let p: *[2](a: [20000]u8) = [(a:), (a:)]\n  return p[1].a[0]\n}')).toEqual([over('[20000]u8 is 20000')])
+    expect(errs('func f() -> u8 {\n  let a: [20000]u8\n  let p: *[2](a: [20000]u8) = &[(a:), (a:)]\n  return p[1].a[0]\n}')).toEqual([over('[20000]u8 is 20000')])
   })
 
   test('a deferred expression counts at each exit that writes it out', () => {
@@ -3941,7 +3977,7 @@ func k(s: S) -> f64 {
     // pointer it names)
     expect(errs(`${names}type B = [3]u16\ntype PB = *B\ndata s: S = [1.5, 2.5]\ndata pa: PA = mut [1, 2, 3]\ndata pb: PB = [4, 5, 6]\ndata ms = mut [0:f64; 4]:S\nfunc f() -> u32 => s.len + pa[1] + pb.len + ms.len`)).toEqual([])
     // A pointer to a name for an array, whatever names the pointer
-    expect(errs(`${names}type B = [3]u16\ntype PB = *B\nfunc f() -> []u16 {\n  let q: *B = [1, 2, 3]\n  let r: PB = q\n  let m: [*]u16 = r\n  let s: []u16 = r\n  return q\n}`)).toEqual([])
+    expect(errs(`${names}type B = [3]u16\ntype PB = *B\nfunc f() -> []u16 {\n  let q: *B = &[1, 2, 3]\n  let r: PB = q\n  let m: [*]u16 = r\n  let s: []u16 = r\n  return q\n}`)).toEqual([])
     // Not as writable as a slice that is: the same refusal as written out
     expect(errs(`${names}type B = [3]u16\nfunc f(q: *B) -> []mut u16 => q`)).toEqual(['cannot assign *B to []mut u16'])
   })
@@ -4053,9 +4089,9 @@ describe('arguments by place and by name', () => {
   test('a tuple laid out as a struct in data gives each field a value of its type', () => {
     expect(errs(`
       type Small = (b: u8, w: u32)
-      data s: Small = (300, 1)
-      data t: Small = (w: 1.5, b: 2)
-      data u: Small = (w: 1, b: 2)
+      data s: *Small = (300, 1)
+      data t: *Small = (w: 1.5, b: 2)
+      data u: *Small = (w: 1, b: 2)
     `)).toEqual(['cannot assign int(300) to u8', 'cannot assign float(1.5) to u32'])
   })
 
@@ -4554,7 +4590,7 @@ describe('elif let', () => {
     // With no type given, the branches settle on one type together, as an elif's do.
     expect(errs('func f(c: bool, p: ?*u32) -> i64 {\n let r = if c { 1:u8 } elif let v = p { v.* } else { 5000000000 }\n return r\n}')).toEqual([])
     expect(errs('func f(c: bool, p: ?*u32) -> u32 {\n let r = if c { 1:u8 } elif let v = p { v.* } else { 5000000000 }\n return r\n}')).toEqual(['cannot assign i64 to u32'])
-    expect(errs('func f(c: bool, p: ?*u32, xs: []i32) -> u32 {\n let v = if c { xs } elif let q = p { [1] } else { [] }\n return v.len\n}')).toEqual([])
+    expect(errs('func f(c: bool, p: ?*u32, xs: []i32) -> u32 {\n let v = if c { xs } elif let q = p { &[1] } else { &[] }\n return v.len\n}')).toEqual([])
     expect(errs('func f(c: bool, p: ?*u32, x: i32) -> u32 {\n let v = if c { 1 } elif let q = p { q.* } else { x }\n return 0\n}'))
       .toEqual(['branches have different types: i32 and u32 (cast one explicitly)'])
   })
@@ -4810,8 +4846,8 @@ describe('a refused value says nothing more where it is used', () => {
     expect(placed('data dk = -true\nexport func f() -> u32 {\n  let m = dk\n  return 0\n}')).toEqual(["1:11 '-' needs a number, not bool"])
   })
   test('data of a type written, given a refused value, is of that type all the same', () => {
-    expect(placed('data dk: u32 = -true\ndata dp: *[2]u8 = -true\nexport func h() -> bool => dk\nexport func i() -> *[2]u8 => dp')).toEqual([
-      "1:16 '-' needs a number, not bool",
+    expect(placed('data dk: *u32 = -true\ndata dp: *[2]u8 = -true\nexport func h() -> bool => dk\nexport func i() -> *[2]u8 => dp')).toEqual([
+      "1:17 '-' needs a number, not bool",
       "2:19 '-' needs a number, not bool",
       '3:28 cannot assign *u32 to bool',
     ])

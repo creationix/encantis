@@ -99,16 +99,16 @@ test "a scope frees what it allocated on every return" {
 test "an early return runs only the defers reached" {
   traced = 0
   assert order(0) == 7
-  assert traced_is([1, 100])
+  assert traced_is(&[1, 100])
 }
 
 test "break, continue and return run the blocks they leave, newest first" {
   traced = 0
   assert order(5) == 10
-  assert traced_is([1, 11, 22, 12, 13, 300, 200, 100])
+  assert traced_is(&[1, 11, 22, 12, 13, 300, 200, 100])
   traced = 0
   assert order(9) == 9
-  assert traced_is([1, 11, 22, 12, 13, 300, 200, 100])
+  assert traced_is(&[1, 11, 22, 12, 13, 300, 200, 100])
 }
 
 test "the trace keeps the last notes, however many are made" {

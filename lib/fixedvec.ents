@@ -3,7 +3,7 @@
 // capacity in the type.
 //
 //   data cells = mut [0:u32; 8]
-//   data v: FixedVec(8, u32) = mut (0, cells)
+//   data v: *mut FixedVec(8, u32) = mut (0, cells)
 //   v.push(7)                    // false when it is full
 //   for x in v.items() { ... }
 //
@@ -70,7 +70,7 @@ export func full(comptime n: u32, comptime T: type, v: *FixedVec(n, T)) -> bool 
 
 test "at most n, and nothing changes when full" {
   let cells: *mut [4]u32 = mut [0:u32; 4]
-  let v: *mut FixedVec(4, u32) = &mut (0, cells)
+  let v: *mut FixedVec(4, u32) = mut (0, cells)
   for i in 6 {
     let added = v.push(i * 10)
     assert added == (i < 4)
@@ -94,7 +94,7 @@ test "at most n, and nothing changes when full" {
 
 test "the elements change in place" {
   data cells = mut [0:u64; 3]
-  data v: FixedVec(3, u64) = mut (0, cells)
+  data v: *mut FixedVec(3, u64) = mut (0, cells)
   assert v.push(1)
   assert v.push(2)
   let xs = v.items_mut()

@@ -1781,7 +1781,7 @@ export func total_twice(xs: []u32) -> u32 {
   each_twice(add, xs)
   return total
 }
-test "twice" { assert total_twice([1, 2, 3]) == 12 }`
+test "twice" { assert total_twice(&[1, 2, 3]) == 12 }`
     expect(signatureOf(watOfSource(source), 'each_twice<total_twice.add>.both')).toBe('(func $each_twice<total_twice.add>.both (param $x i32) (param $total i32) (result i32)')
     expect((await runTestsOfSource(source)).failed).toEqual([])
   })
@@ -1804,7 +1804,7 @@ export func over_limit(xs: []u32, limit: u32) -> u32 {
   func big(x: u32) -> bool => x > limit
   return xs.count_seen(big)
 }
-test "t" { assert over_limit([1, 5, 9], 4) == 5 }`
+test "t" { assert over_limit(&[1, 5, 9], 4) == 5 }`
     const wat = watOfSource(source)
     expect(signatureOf(wat, 'count_seen<u32|over_limit.big>.k2')).toBe('(func $count_seen<u32|over_limit.big>.k2 (param $x i32) (param $seen i32) (param $limit i32) (result i32 i32)')
     expect(signatureOf(wat, 'count_if<u32|count_seen<u32|over_limit.big>.k2>')).toBe('(func $count_if<u32|count_seen<u32|over_limit.big>.k2> (param $xs_ptr i32) (param $xs_len i32) (param $seen i32) (param $limit i32) (result i32 i32)')
@@ -1902,7 +1902,7 @@ func count_lim(comptime keep: (u32) -> bool, xs: []u32, limit: u32) -> u32 {
 }
 export func by_param(limit: u32) -> u32 {
   func keep(x: u32) -> bool => x > limit
-  return count_lim(keep, [1, 5, 9, 2, 7], 8)
+  return count_lim(keep, &[1, 5, 9, 2, 7], 8)
 }
 test "sorted" {
   argsort(vals, idx)
@@ -1963,7 +1963,7 @@ export func by_nested(k: u32) -> u32 {
   return outer_g(f, k) * 100 + acc
 }
 test "t" {
-  assert total_twice([1, 2], 10) == 46
+  assert total_twice(&[1, 2], 10) == 46
   assert by_nested(3) == 1704
 }`
       const wat = watOfSource(source)
@@ -2286,7 +2286,7 @@ export func over_limit(xs: []u32, limit: u32) -> u32 {
   func big(x: u32) -> bool => x > limit
   return xs.count_seen(big)
 }
-test "t" { assert over_limit([1, 5, 9], 4) == 5 }`,
+test "t" { assert over_limit(&[1, 5, 9], 4) == 5 }`,
     })
     expect(failed).toEqual([])
     expect(signatureOf(wat, 'lib$count_seen<u32|over_limit.big@main>.k2')).toBe('(func $lib$count_seen<u32|over_limit.big@main>.k2 (param $x i32) (param $seen i32) (param $limit i32) (result i32 i32)')
@@ -3160,7 +3160,7 @@ test "the program's data keeps its addresses" {
 func tick(x: u32) -> u32 => x + ${n}`
     const files = {
       'gen.ents': `export func site(comptime T: type, x: T) -> *mut u32 {
-  let c = &mut 0:u32
+  let c: *mut u32 = mut 0
   c.* = tick(x)
   return c
 }`,
@@ -3494,7 +3494,7 @@ describe('nested functions: test builds, names and the editor (sixth review)', (
   // a module a test above the imports checks first (8.8, 9.0)
   test('an instance several modules share keeps its place, whoever asks for it first', async () => {
     const gen = `export func site(comptime T: type, x: T) -> *mut u32 {
-  let c = &mut 0:u32
+  let c: *mut u32 = mut 0
   c.* = tick(x)
   return c
 }`
@@ -3556,7 +3556,7 @@ test "the program's cells keep their addresses" {
   // own data is (9.0)
   test('an instance only a module that tests import asks for comes after the program\'s data', async () => {
     const files = {
-      'gen.ents': 'export func cell(comptime T: type) -> *mut u32 => &mut 0:u32',
+      'gen.ents': 'export func cell(comptime T: type) -> *mut u32 => mut 0:u32',
       'only.ents': `import "./gen" "cell" func cell(comptime T: type) -> *mut u32
 export func ocell() -> u32 => cell(u64) as u32`,
       'main.ents': `import "./gen" "cell" func cell(comptime T: type) -> *mut u32
@@ -3579,7 +3579,7 @@ test "the program's data keeps its addresses" {
   test('two files of one name keep their tags when a test imports the second first', async () => {
     const files = {
       'gen.ents': `export func apply(comptime f: () -> u32) -> *mut u32 {
-  let c = &mut 0:u32
+  let c: *mut u32 = mut 0
   c.* = f()
   return c
 }`,
