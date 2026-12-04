@@ -10467,9 +10467,16 @@ func bound(p: ?*u8, x: i32, y: u32) -> i64 {
   return a
 }
 
+func stops(stop: bool, c: bool, x: i32, y: u32) -> i64 {
+  let a: i64 = 0
+  set (a, _) = if stop { return 0 } elif c { (x, 1) } else { (y, 2) }   // a branch that exits gives nothing
+  return a
+}
+
 data nine = [9:u8]
 
 test "a _ beside branches that differ" {
+  assert stops(true, true, -3, 4) == 0 && stops(false, true, -3, 4) == -3 && stops(false, false, -3, 4) == 4
   assert nested(true, -3, 4) == -2 && nested(false, -3, 4) == 6
   assert bound(nine as *u8, -3, 4) == -3 && bound(0, -3, 4) == 4
   assert either(true, -3, 4) == -3

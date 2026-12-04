@@ -5376,7 +5376,7 @@ class CheckContext {
   // which each meet a variable's type, may differ (x: i32 in one, y: u32 in
   // the other).
   private discardedPart(root: AST.Expr, path: number[]): ResolvedType | null {
-    const projected = projectBranches(root, path)
+    const projected = projectBranches(root, path, (body) => bodyExits(body, this.exhaustive))
     if (projected && projected !== root) {
       const own = this.alone(projected)
       if (own) return own
@@ -16465,29 +16465,28 @@ function standIn(constants: ResolvedType[]): ResolvedType {
   return values.length > 1 ? { ...stood, values } : stood
 }
 
-// Each value of \`l op r\` where one of them is an if or a match of constants,
-// computed exactly; null where one can't be (a quotient by 0), or there
-// would be too many.
 // A value with each tuple literal it ends in, through the branches of ifs
 // and matches, taken down to its part at `path`: null where an end is no
 // literal written out to that depth. The branches are new nodes around the
-// statements of the old.
-function projectBranches(expr: AST.Expr, path: number[]): AST.Expr | null {
+// statements of the old. A branch that exits (`return 0`) gives no value,
+// and is kept as it is.
+function projectBranches(expr: AST.Expr, path: number[], exits: (body: AST.FuncBody | AST.Expr) => boolean): AST.Expr | null {
   if (path.length === 0) return expr
   const u = ungrouped(expr)
   if (u.kind === 'TupleExpr') {
     const element = u.elements[path[0]]
     const part = element && !element.name ? argValue(element) : null
-    return part ? projectBranches(part, path.slice(1)) : null
+    return part ? projectBranches(part, path.slice(1), exits) : null
   }
   const body = (b: AST.FuncBody): AST.FuncBody | null => {
+    if (exits(b)) return b
     if (b.kind === 'ArrowBody') {
-      const e = projectBranches(b.expr, path)
+      const e = projectBranches(b.expr, path, exits)
       return e && { ...b, expr: e }
     }
     const last = b.stmts.at(-1)
     if (b.kind !== 'Block' || last?.kind !== 'ExpressionStmt') return null
-    const e = projectBranches(last.expr, path)
+    const e = projectBranches(last.expr, path, exits)
     return e && { ...b, stmts: [...b.stmts.slice(0, -1), { ...last, expr: e }] }
   }
   if (u.kind === 'IfExpr' && u.else_) {
@@ -16502,7 +16501,8 @@ function projectBranches(expr: AST.Expr, path: number[]): AST.Expr | null {
   }
   if (u.kind === 'MatchExpr') {
     const arms = u.arms.map((arm) => {
-      const b = arm.body.kind === 'Block' || arm.body.kind === 'ArrowBody' ? body(arm.body) : projectBranches(arm.body as AST.Expr, path)
+      const b = arm.body.kind === 'Block' || arm.body.kind === 'ArrowBody' ? body(arm.body)
+        : exits(arm.body) ? arm.body : projectBranches(arm.body as AST.Expr, path, exits)
       return b && { ...arm, body: b }
     })
     if (arms.some((a) => !a)) return null
@@ -16511,6 +16511,9 @@ function projectBranches(expr: AST.Expr, path: number[]): AST.Expr | null {
   return null
 }
 
+// Each value of `l op r` where one of them is an if or a match of constants,
+// computed exactly; null where one can't be (a quotient by 0), or there
+// would be too many.
 function eachValue(op: string, l: ComptimeIntRT, r: ComptimeIntRT): bigint[] | null {
   const ls = l.values ?? [l.value]
   const rs = r.values ?? [r.value]
