@@ -3218,8 +3218,13 @@ describe('functions that share a name', () => {
     expect(called(gt, 'func f(x: f64) -> bool => gt(x, 10) || gt(1.5, x)', 'gt')).toEqual(['gt:f64|f64', 'gt:f64|f64'])
     // A loop counter in a range is exact as its type, as it is without a literal.
     expect(called(gt, 'func f() -> (n: u32) { for i in 12 { if gt(i, 3) { n += 1 } } }', 'gt')).toEqual([])
-    // A literal that does not fit the exact one leaves the conversion.
-    expect(called(gt, 'func f(x: u32) -> bool => gt(x, 2.5)', 'gt')).toEqual(['gt:f64|f64'])
+    // A literal that does not fit the exact one does not make x a float
+    // (#364): only as does.
+    expect(errs(`${gt}\nfunc f(x: u32) -> bool => gt(x, 2.5)`))
+      .toEqual(["no function 'gt' accepts (u32, float(2.5)): an integer is made a float only with as, as in x as f64"])
+    expect(called(gt, 'func f(x: u32) -> bool => gt(x as f64, 2.5) || gt(2, 2.5)', 'gt')).toEqual(['gt:f64|f64', 'gt:f64|f64'])
+    // A single function of its name still widens (2.10).
+    expect(errs('func half(a: f64) -> f64 => a / 2.0\nfunc f(x: u32) -> f64 => half(x)')).toEqual([])
     // Two that are exact alike are still ambiguous: the typed u8 is a u8 for
     // both, and 3 fits both.
     const put = `
@@ -3510,9 +3515,10 @@ describe('functions that share a name', () => {
       func f(p: Pt, x: f64) -> f64 => max(p, p).q as f64 + max(x, 1.5)
     `
     expect(called(src, '', 'max')).toEqual(['max:f64|f64'])
-    // The builtin is gone from the module: two u32s are widened for the one
-    // declared function that takes them, and two i64s have none.
-    expect(called(`${src}\nfunc g(a: u32) -> f64 => max(a, a)`, '', 'max')).toEqual(['max:f64|f64', 'max:f64|f64'])
+    // The builtin is gone from the module: two u32s are no f64s to a
+    // function that shares its name (#364), and two i64s have none either.
+    expect(errs(`${src}\nfunc g(a: u32) -> f64 => max(a, a)`))
+      .toEqual(["no function 'max' accepts (u32, u32): an integer is made a float only with as, as in a as f64"])
     expect(errs(`${src}\nfunc g(a: i64) -> i64 => max(a, a)`)).toEqual(["no function 'max' accepts (i64, i64)"])
   })
 
@@ -3725,10 +3731,10 @@ describe('types too large to write out', () => {
     expect(errs(`func f(p: *${big}) -> u8 {\n  let x = p.*\n  return 0\n}`)).toEqual([large(big)])
     // A pattern of it is one error, whatever names it binds
     expect(errs(`func f(p: *${big}) -> u8 {\n  let (a, b) = (p.*, 1)\n  return b\n}`)).toEqual([large(`(${big}, i32)`)])
-    // and its names are declared as a let's are: seen past a loop around the
-    // let, and never taking the name of a variable already declared
+    // and its names are declared as a let's are: seen to the end of the
+    // block, and never taking the name of a variable already declared
     const named = large(`(a: ${big}, b: i32)`)
-    expect(errs(`func f(p: *${big}) -> i32 {\n  for i in 2 {\n    let (a:, b:) = (a: p.*, b: 1)\n  }\n  return b\n}`)).toEqual([named])
+    expect(errs(`func f(p: *${big}) -> i32 {\n  for i in 2 {\n    let (a:, b:) = (a: p.*, b: 1)\n    return b\n  }\n  return 0\n}`)).toEqual([named])
     expect(errs(`func f(p: *${big}) -> i32 {\n  let b = 2\n  let (a:, b:) = (a: p.*, b: 1)\n  return b\n}`)).toEqual([named, "'b' is already declared in this scope"])
     expect(errs(`global g: ${big}\nfunc f() -> u8 => 0`)).toEqual([large(big)])
     expect(errs(`import "m" "g" global g: ${big}\nimport "m" "h" func h(x: ${big}) -> u8\nfunc f() -> u8 => 0`)).toEqual([large(big), large(big)])
@@ -4321,8 +4327,8 @@ describe('a name declared again says where the first declaration is', () => {
   const errs = (src: string) => typecheck(parse(src).module!, { source: src }).errors.map(e => e.message)
 
   test('a let, at the name of the variable, the parameter or the module\'s declaration', () => {
-    expect(errs('func f(c: bool) -> u32 {\n  if c {\n    let t: u32 = 1\n  } else {\n    let t: u32 = 2\n  }\n  return t\n}'))
-      .toEqual(["'t' is already declared in this scope (first declared at 3:9)"])
+    expect(errs('func f(c: bool) -> u32 {\n  let t: u32 = 0\n  if c {\n    let t: u32 = 1\n  }\n  return t\n}'))
+      .toEqual(["'t' is already declared in this scope (first declared at 2:7)"])
     expect(errs('func f(n: u32) -> u32 {\n  let n: u32 = 2\n  return n\n}')).toEqual(["'n' is already declared in this scope (first declared at 1:8)"])
     expect(errs('func f() -> (r: u32) {\n  let r: u32 = 2\n}')).toEqual(["'r' is already declared in this scope (first declared at 1:14)"])
     // Names of the module: at the name after the keywords
@@ -4443,10 +4449,10 @@ describe('the variables of a for, an if let or a match arm', () => {
     expect(errs('func f(n: u32) -> u32 {\n let t: u32 = 0\n for n in n { t += 1 }\n return t\n}')).toEqual([loop('n', 'a parameter')])
     expect(errs('func f() -> (n: u32) {\n for n in 3 { }\n}')).toEqual([loop('n', 'a named result')])
     expect(errs('func f() {\n for i in 3 {\n for i in 4 { }\n }\n}')).toEqual([loop('i', 'a loop variable in scope')])
-    // A let is seen to the end of its function, past its block.
+    // A let is seen in the blocks inside its own, and not after it.
     expect(errs('func f(c: bool) -> i64 {\n let i: i64 = 5000000000\n if c {\n for i in 3 { }\n }\n return i\n}'))
       .toEqual([loop('i', 'a variable in scope')])
-    expect(errs('func f(c: bool) {\n if c {\n let k: u32 = 1\n }\n for k in 3 { }\n}')).toEqual([loop('k', 'a variable in scope')])
+    expect(errs('func f(c: bool) {\n if c {\n let k: u32 = 1\n }\n for k in 3 { }\n}')).toEqual([])
     expect(errs('global g: u32 = 1\nfunc f() {\n for g in 3 { }\n}')).toEqual([loop('g', 'a global')])
     // A def stands for its value wherever it is written: the loop's would never be seen.
     expect(errs('def k = 30\nfunc f() -> u32 {\n let t: u32 = 0\n for k in 3 { t += k }\n return t\n}')).toEqual([loop('k', 'a def')])
@@ -4552,12 +4558,14 @@ describe('the variables of a for, an if let or a match arm', () => {
     expect(errs(`${P}func f(p: P, z: i64, c: bool) -> i64 => max(if c {\n let (x:, y:) = p\n 5\n } else { 2 }, z)`)).toEqual([])
   })
 
-  test('a let keeps its rules: in a loop body it is seen to the end of the function', () => {
-    expect(errs('func f() -> u32 {\n for i in 3 {\n let last = i\n }\n return last\n}')).toEqual([])
-    expect(errs('func f() {\n for i in 3 {\n let x = i\n }\n let x = 2\n}')).toEqual(["'x' is already declared in this scope"])
+  test('a let keeps its rules: in a loop body it is seen to the end of the body', () => {
+    expect(errs('func f() -> u32 {\n for i in 3 {\n let last = i\n }\n return last\n}'))
+      .toEqual(["unknown identifier 'last': a let is seen to the end of its block only"])
+    expect(errs('func f() {\n for i in 3 {\n let x = i\n }\n let x = 2\n}')).toEqual([])
+    expect(errs('func f() {\n let x = 2\n for i in 3 {\n let x = i\n }\n}')).toEqual(["'x' is already declared in this scope"])
     expect(errs('func f() {\n for i in 3 {\n let i = 2\n }\n}')).toEqual(["'i' is already declared in this scope"])
     expect(errs('global g: u32 = 1\nfunc f() {\n let g: u32 = 2\n}')).toEqual(["'g' is already declared in this scope"])
-    // A let in the first branch of an if let is seen there alone, as it was.
+    // A let in the first branch of an if let is seen there alone.
     expect(errs('func f(p: ?*u32) -> u32 {\n if let v = p {\n let x: u32 = v.*\n }\n let x: u32 = 2\n return x\n}')).toEqual([])
   })
 
@@ -4604,8 +4612,9 @@ describe('elif let', () => {
     expect(errs('func f(c: bool, p: ?*u32) -> u32 {\n if c { } elif let v = p {\n let t = v.*\n }\n return t\n}')[0]).toContain("unknown identifier 't'")
     // So two of them can each bind a name and declare a variable of one name.
     expect(errs('func f(p: ?*u32, q: ?*f64) -> f64 {\n if let v = p {\n let t = v.* as f64\n return t\n } elif let v = q {\n let t = v.*\n return t\n }\n return 0.0\n}')).toEqual([])
-    // A let in a later plain branch is the function's.
-    expect(errs('func f(c: bool, p: ?*u32) -> u32 {\n if c { } elif let v = p { } else {\n let t: u32 = 4\n }\n return t\n}')).toEqual([])
+    // So is a let in a later plain branch.
+    expect(errs('func f(c: bool, p: ?*u32) -> u32 {\n if c { } elif let v = p { } else {\n let t: u32 = 4\n }\n return t\n}'))
+      .toEqual(["unknown identifier 't': a let is seen to the end of its block only"])
   })
 
   test('takes what an if let takes, with its messages', () => {

@@ -274,14 +274,14 @@ export func lengths(i: u32#2) -> u32 => (&["ab", "cde"])[i].len
   // plain reference only in its block: after a branch or a loop that did
   // not run it would be null. Read where it is declared, it is the value it
   // was given, and an optional one read after its block is none.
-  test('a plain one declared in a block is seen in that block alone', async () => {
+  test('a plain one declared in a block is seen in that block alone, as any let is', async () => {
     for (const body of ['if b {\n    let c = given\n  }\n  return c', 'for i in n {\n    let c = (given, 1)\n  }\n  return c.0', 'match n {\n    0 => { let c = [given] }\n    _ => {}\n  }\n  return c[0]']) {
       const source = `type Canvas = host\nexport func f(b: bool, n: u32, given: Canvas) -> Canvas {\n  ${body}\n}\n`
-      expect(() => watOfSource(source)).toThrow("'c' is seen only in the block it is declared in: that block may not have run here")
+      expect(() => watOfSource(source)).toThrow(/unknown identifier 'c': (a let|the let at \d+:\d+) is seen to the end of its block only/)
     }
     // A test's statements are a body of their own, with the same rule.
     const tested = `type Canvas = host\nimport "env" "screen" global screen: Canvas\ntest "t" {\n  let n = 1\n  if n == 2 {\n    let c = screen\n  }\n  let o: ?Canvas = c\n  assert o != 0\n}\n`
-    await expect(runTestsOfSource(tested)).rejects.toThrow("'c' is seen only in the block it is declared in: that block may not have run here")
+    await expect(runTestsOfSource(tested)).rejects.toThrow(/unknown identifier 'c': (a let|the let at \d+:\d+) is seen to the end of its block only/)
     const source = `type Canvas = host
 import "env" "show" func show(c: Canvas) -> i32
 export func inside(b: bool, given: Canvas) -> i32 {
@@ -295,8 +295,9 @@ export func inside(b: bool, given: Canvas) -> i32 {
   return total
 }
 export func optional(b: bool, given: Canvas) -> ?Canvas {
+  let o: ?Canvas
   if b {
-    let o: ?Canvas = given
+    o = given
   }
   return o
 }
@@ -311,7 +312,8 @@ export func optional(b: bool, given: Canvas) -> ?Canvas {
   })
 
   // Wasm sets a local to null once per call: a let given no value is none
-  // on each pass of a loop all the same, in a struct or an array too.
+  // on each pass of a loop all the same, in a struct or an array too, as a
+  // let of any type given no value is its zero.
   test('an optional one given no value is none on every pass of a loop', async () => {
     const source = `type Canvas = host
 type Pair = (c: ?Canvas, n: i32)

@@ -291,14 +291,19 @@ export const isRefusedType = (type: ResolvedType | undefined): boolean => type =
 export interface Scope {
   parent: Scope | null
   symbols: Map<string, Symbol>
-  // The variables of a `for`, seen in its body only. A `let` in that body
-  // is declared in the scope around it: a `let` is seen in the rest of its
-  // function (see letScope).
+  // The variables of a `for`, seen in its body only, or the nested
+  // functions of a block. A `let` is declared in the block's scope around
+  // it, and seen to the end of that block (see letScope, inBlock).
   bindings?: true
   // The scope of a test nested in a group: the group's variables, which its
   // statements never give a value (12.3), are left out of it (N36). `group`:
   // the group as messages name it (see groupShown)
   cut?: { group: string; names: Set<string> }
+  // The variables of the blocks in it that have ended, at their names
+  // (see unknownIdentifier)
+  ended?: Map<string, number>
+  // The scope of a block (inBlock)
+  block?: true
 }
 
 // === Nested functions (reference 3.4) ===
@@ -4600,7 +4605,6 @@ class CheckContext {
     // A test of statements is a function of its own (nested tests and the
     // functions it declares are theirs).
     const stmts = decl.children.filter((item): item is AST.Statement => STATEMENT_KINDS.has(item.kind))
-    this.seenInItsBlock(stmts)
     this.checkSize(`test "${decl.name ?? ''}"`, decl.span, stmts)
     this.variables = prevVariables
   }
@@ -4907,7 +4911,6 @@ class CheckContext {
     // The literals of a nested function are the outermost function's to
     // settle, at its end (they are in its body).
     if (!nested) this.settleLiterals()
-    this.seenInItsBlock(decl.body)
     const name = inst ? inst.of.ident : decl.ident
     this.checkSize(`function '${name ?? 'anonymous'}'`, decl.span, decl.body.kind === 'Block' ? decl.body.stmts : decl.body.expr)
     this.variables = prevVariables
@@ -5654,53 +5657,11 @@ class CheckContext {
   // Where each variable a let declares is declared
   private letAt = new WeakMap<Symbol, number>()
 
-  // A let is seen to the end of its function, also after the block it is in
-  // has ended (3.3). A variable of a type that has no default (noDefault: it
-  // holds a plain host reference, and so will a plain function value) gets
-  // its value where it is declared, so after a block that may not have run
-  // (a branch, a loop's body, a match arm) it may have none. Such a variable
-  // is seen in the block it is declared in alone. Checked once the body is,
-  // from the variable each name was read as.
-  private seenInItsBlock(body: AST.FuncBody | readonly AST.Statement[]): void {
-    const blocks: AST.Block[] = []
-    const reads: AST.IdentExpr[] = []
-    const visitor: AST.ASTVisitor = {
-      visitBlock: (block) => {
-        blocks.push(block)
-      },
-      visitIdentExpr: (read) => {
-        reads.push(read)
-      },
-    }
-    if ('kind' in body) walkFuncBody(body, visitor)
-    else for (const stmt of body) walkStatement(stmt, visitor)
-    // The body itself always runs.
-    const inner = blocks.filter((block) => block !== body)
-    if (inner.length === 0) return
-    const innermost = (at: number): AST.Block | null => {
-      let found: AST.Block | null = null
-      for (const block of inner) {
-        if (at < block.span.start || at >= block.span.end) continue
-        if (!found || block.span.start >= found.span.start) found = block
-      }
-      return found
-    }
-    for (const read of reads) {
-      const sym = this.readAs.get(read)
-      const at = sym && this.letAt.get(sym)
-      if (sym?.kind !== 'local' || at === undefined) continue
-      const why = noDefault(sym.type)
-      const block = why && innermost(at)
-      if (!block || (read.span.start >= block.span.start && read.span.start < block.span.end)) continue
-      this.error(read.span.start, `'${read.name}' is seen only in the block it is declared in: that block may not have run here, and ${why}; declare it before the block, with its value`)
-    }
-  }
-
   // Declares a variable that a `for`, an `if let` or a match arm binds, in
   // `scope`, the scope its body is checked in. It never has the name of a
   // variable the body would see without it: a parameter, a named result, a
-  // variable declared before it (a `let` is seen in the rest of its
-  // function), the variable of a `for`, `if let` or match arm around it, or
+  // variable declared before it in a block around it (a `let` is seen to
+  // the end of its block), the variable of a `for`, `if let` or match arm around it, or
   // a global, whose name a `let` cannot have either. Nor does it have the
   // name of a `def` or a `data` block, which stand for a value wherever
   // they are written (a def's is put in by the parser, and a deferred
@@ -6467,6 +6428,13 @@ class CheckContext {
   // `constant`: the name is in a length, a bound or a value argument, where
   // no type is meant.
   unknownIdentifier(name: string, constant = false): string {
+    // A variable of a block that has ended (3.3)
+    for (let scope: Scope | null = this.currentScope; scope; scope = scope.parent) {
+      const at = scope.ended?.get(name)
+      if (at === undefined) continue
+      const which = this.source ? `the let at ${lineAndColumn(this.source, at % INSTANCE_STRIDE)}` : 'a let'
+      return `unknown identifier '${name}': ${which} is seen to the end of its block only`
+    }
     const similar = this.findSimilar(name, constant ? 'constant' : 'name')
     return `unknown identifier '${name}'${similar ? ` — did you mean '${similar}'?` : ''}`
   }
@@ -8444,13 +8412,21 @@ class CheckContext {
     const deep = (param: ResolvedType, i: number, type: ResolvedType) => laidLiteral(args[i], param, type)
     if (found.length !== 1) found = exact((type) => type, deep)
     if (found.length !== 1) found = exact(withoutRanges, deep)
-    if (found.length !== 1) found = candidates.filter((c) => args.every((arg, i) => this.fits(arg, c.params[i].type)))
+    // Else the one function the arguments can be passed to, but a typed
+    // integer is never made a float to pick one: only an untyped literal
+    // adapts (#364). gt(x, 2.5) with x a u32 is no call of gt(f64, f64).
+    const floated = (c: (typeof candidates)[number]) => c.params.findIndex((p, i) => own[i] !== null && isInteger(own[i] as ResolvedType) && isFloat(p.type))
+    const fitting = found.length === 1 ? found : candidates.filter((c) => args.every((arg, i) => this.fits(arg, c.params[i].type)))
+    if (found.length !== 1) found = fitting.filter((c) => floated(c) < 0)
     if (found.length !== 1) {
       // An argument that is nothing by itself, and that no one function gives
       // a type: what is wrong with it is what there is to say.
       if (!typed) return fail()
       const shown = args.map((arg, i) => this.shownArg(arg, () => types[i])).join(', ')
-      return fail(found.length === 0 ? `no function '${name}' accepts (${shown})` : `'${name}' is ambiguous for (${shown})`)
+      const convert = found.length === 0 && fitting.length > 0 ? floated(fitting[0]) : -1
+      const why = convert < 0 ? ''
+        : `: an integer is made a float only with as, as in ${exprText(args[convert]) ?? this.place(expr, convert)} as ${typeToString(fitting[0].params[convert].type)}`
+      return fail(found.length === 0 ? `no function '${name}' accepts (${shown})${why}` : `'${name}' is ambiguous for (${shown})`)
     }
     this.picked.set(expr, found[0].member)
     return found[0].member
@@ -13800,18 +13776,32 @@ class CheckContext {
 
   // Checks the statements of a block in a scope of its own where it
   // declares nested functions, which are seen from the first of them to the
-  // end of the block (N5). A `let` there still goes to the scope of its
-  // function (N10).
+  // end of the block (N5). A `let` there goes to the block's own scope.
   private inBlock<T>(stmts: readonly AST.Statement[], check: () => T): T {
-    if (!stmts.some((st) => st.kind === 'FuncDecl' || st.kind === 'TypeFuncDecl')) return check()
-    const group = nestedGroup(stmts)
-    for (const decl of group) this.groups.set(decl, group)
+    // A block is a scope: a `let` in it is seen to the end of the block (3.3).
     const outer = this.currentScope
-    this.currentScope = { parent: outer, symbols: new Map(), bindings: true }
+    const block: Scope = { parent: outer, symbols: new Map(), block: true }
+    this.currentScope = block
     try {
+      if (!stmts.some((st) => st.kind === 'FuncDecl' || st.kind === 'TypeFuncDecl')) return check()
+      const group = nestedGroup(stmts)
+      for (const decl of group) this.groups.set(decl, group)
+      this.currentScope = { parent: block, symbols: new Map(), bindings: true }
       return check()
     } finally {
       this.currentScope = outer
+      // Its variables, and those of the blocks that ended in it, for a later
+      // use of one of their names to be told where the one it meant was
+      // seen: kept by the block around it, or the function's scope, which
+      // outlive the scope of a loop's or a branch's binding
+      let keeper = outer
+      while (!keeper.block && keeper.parent && keeper.parent !== this.moduleScope) keeper = keeper.parent
+      const ended = new Map(block.ended)
+      for (const [name, sym] of block.symbols) {
+        const at = this.letAt.get(sym)
+        if (at !== undefined) ended.set(name, at)
+      }
+      if (ended.size > 0) keeper.ended = new Map([...(keeper.ended ?? []), ...ended])
     }
   }
 

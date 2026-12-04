@@ -3587,12 +3587,17 @@ function dropped(value: string, type: ResolvedType | undefined): string {
 function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
   if (!stmt.value) {
     enterDeclared(stmt, ctx)
-    // An optional host reference given no value is none, on every pass of
-    // a loop too: wasm sets a local to null once per call. (A number given
-    // no value is uninitialized, 3.3, and gets nothing.)
+    // A variable given no value starts at zero, or none, each time its
+    // declaration runs (3.3). Wasm zeroes a local once per call, so only in
+    // a loop is it set again, on every pass; an optional host reference is
+    // set to none wherever it is declared.
+    const inLoop = ctx.deferFrames?.some((frame) => frame.loop) ?? false
     const sets: string[] = []
     for (const [, names] of ctx.declared?.get(stmt) ?? []) {
-      for (const n of names) if (ctx.claimed?.get(n)?.endsWith(' externref')) sets.push(`(local.set $${n} (ref.null extern))`)
+      for (const n of names) {
+        const wasm = ctx.claimed?.get(n)?.split(' ').at(-1)
+        if (wasm && (inLoop || wasm === 'externref')) sets.push(`(local.set $${n} ${zeroOf(wasm)})`)
+      }
     }
     return sets.join('\n')
   }
@@ -4491,12 +4496,12 @@ function collectLocals(
   const locals: LocalDecl[] = []
 
   // A variable `stmt` declares: its locals, which its name stands for from
-  // `stmt` on when the code is emitted (enterDeclared). A `let`'s name is
-  // the one variable of that name in its function (the checker refuses a
-  // second), so it stands for it everywhere already. A `for`'s names stand
-  // for its variables in its body only (forToWat): the checker refuses them
-  // the name of anything the body sees, and after the loop the name can be
-  // a `let`'s or another loop's.
+  // `stmt` on when the code is emitted (enterDeclared). A `let` is seen to
+  // the end of its block (3.3), so two blocks can each declare a variable of
+  // one name, and its name stands for the one declared last before the code
+  // that names it. A `for`'s names stand for its variables in its body only
+  // (forToWat): the checker refuses them the name of anything the body sees,
+  // and after the loop the name can be a `let`'s or another loop's.
   function declare(stmt: AST.LetStmt | AST.ForStmt, name: string, names: string[]) {
     ctx.declared ??= new Map()
     ctx.declared.set(stmt, [...(ctx.declared.get(stmt) ?? []), [name, names]])

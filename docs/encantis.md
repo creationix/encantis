@@ -2258,7 +2258,7 @@ A pointer, a slice and a host reference ([2.13](#213-host-references)) can be **
 - `x == 0` and `x != 0` ask whether it is none (an optional slice compares its pointer). An optional slice compares with nothing but `0`, and with `==` and `!=` only; an optional pointer compares as a pointer does.
 - What none is written as depends on the kind. An optional pointer is none when its address is 0, and every integer constant is an address, so `let p: ?*u32 = 4 - 4` is none and `= 8` is not. An optional slice and an optional host reference are none only where 0 is written: the literal `0`, also as `-0` or `(0)`, or a `def` whose value is that literal (`def none = 0`). No other constant is: `s == 0:u32` is `'==' cannot be applied to ?[]u8 and u32`, and `s == 1 - 1`, `s == zero` with `def zero = 1 - 1`, `let t: ?[]u8 = 1 - 1` and any other number are errors too. The message prints the constant's value: `'==' cannot be applied to ?[]u8 and int(0)` for `s == 1 - 1`, and `cannot assign int(0) to ?[]u8` for `let t: ?[]u8 = 0 + 0`.
 - A plain value widens to an optional implicitly: a `*T` passes for a `?*T`, a `[]T` for a `?[]T`, also as an argument or a result.
-- A global of an optional type given no value starts as none. A `let` of an optional pointer or slice given no value is none when the function starts, as every variable of a function is zero then, and it is not reset when control reaches the `let` again: in a loop it keeps what the last pass left in it ([3.3](#33-variables)). (A `let` of an optional host reference starts as none, [2.13](#never-null-and-optional).)
+- A global of an optional type given no value starts as none. A `let` of an optional given no value is none each time control reaches it, on every pass of a loop too ([3.3](#33-variables)).
 - In WebAssembly an optional is held as its plain form is: an `i32` for a pointer, two for a slice, an `externref` for a host reference.
 
 <!-- spec:begin compile -->
@@ -3090,7 +3090,7 @@ a null-terminated array of an enum is not supported yet: Cell holds E
 
 #### Zero
 
-The zero of an enum is its first variant, every part of its payload zero: in registers tag 0 and every slot 0. A `global` without a value is the zero, so is a named result when its function starts, and a `let` without a value holds it when its function is entered (a `let` sets nothing where it stands, so in a loop it holds what the last pass left, as a `let x: u32` does, [3.3](#33-variables)). Bytes that are all zero load as the zero: `data` the value does not set, a fill of bytes with 0 (`(p as *mut [8]u8)[..] = 0`). Storing the zero is not zeroing the bytes: it writes tag 0 and the first variant's fields, and the other bytes keep what they held. A program that wants no default variant puts a unit variant first (`enum Slot { Empty, Full(u32) }`).
+The zero of an enum is its first variant, every part of its payload zero: in registers tag 0 and every slot 0. A `global` without a value is the zero, so is a named result when its function starts, and so is a `let` without a value, each time control reaches it, on every pass of a loop too ([3.3](#33-variables)). Bytes that are all zero load as the zero: `data` the value does not set, a fill of bytes with 0 (`(p as *mut [8]u8)[..] = 0`). Storing the zero is not zeroing the bytes: it writes tag 0 and the first variant's fields, and the other bytes keep what they held. A program that wants no default variant puts a unit variant first (`enum Slot { Empty, Full(u32) }`).
 
 <!-- spec:begin compile -->
 
@@ -3113,14 +3113,14 @@ test "zeroed memory and a global without a value are the zero" {
   assert if let Red = none { true } else { false }
 }
 
-test "a let without a value holds the zero when the function is entered" {
+test "a let without a value is the zero where it is declared" {
   let seen: u32 = 0
   for i in 3 {
     let c: Color
     if let Red = c { seen += 1 }
     c = Grey(1)
   }
-  assert seen == 1                 // passes 1 and 2 see the Grey(1) the pass before left
+  assert seen == 3                 // each pass's c is Red again
 }
 ```
 
@@ -4517,7 +4517,6 @@ A plain host type is never null: a `Canvas` is always a value the host gave. So 
 - a `let` of one gets its value where it is declared, and so does one of a struct or a fixed array that holds one (`'c' needs a value where it is declared: a Canvas has no default (a ?Canvas starts as none)`);
 - a global's value is a constant, and no constant is a `Canvas`, so a global of one (or of a struct or array that holds one) is imported from the host, which gives its value; the module's own global holds a `?Canvas`, none until it is set (`global 'g' needs a value: ..., and no constant is a Canvas: import the global from the host, or make it hold a ?Canvas, which starts as none`);
 - a named result cannot hold one, since a named result starts with a default: return the value instead;
-- a `let` of one in a block that may not run (a branch, a loop's body, a match arm) is seen in that block alone, not after it as another variable is ([3.3](#33-variables)): after the block, it may never have been given its value (`'c' is seen only in the block it is declared in: that block may not have run here, ...`);
 - `0` is no `Canvas`, and neither is any other number: `c == 0` on a plain `Canvas` is an error that says to use `?Canvas`.
 
 A reference that may be null is a `?Canvas`, the optional form, written as `?*T` is for a pointer ([Optional Types](#optional-types)); `?Screen` is the same type through another name for it. It follows the rules of `?*T`:
@@ -4776,31 +4775,6 @@ func vars() {
 }
 func result() -> (r: Canvas) {}
 func optional_result() -> (r: ?Canvas) {}
-func leak(b: bool, given: Canvas) -> Canvas {
-  if b {
-    let c: Canvas = given
-  }
-  return c
-}
-func arm(n: i32, given: Canvas) -> Tagged {
-  match n {
-    0 => { let t: Tagged = Tagged(given, 1) }
-    _ => {}
-  }
-  return t
-}
-func none_passes(n: u32, given: Canvas) -> [2]Canvas {
-  for i in n {
-    let a = [given, given]
-  }
-  return a
-}
-func optional(b: bool, given: Canvas) -> ?Canvas {
-  if b {
-    let o: ?Canvas = given
-  }
-  return o
-}
 ```
 
 ```errors
@@ -4811,9 +4785,6 @@ global initializer must be a compile-time constant, and no constant is a Canvas
 'cs' needs a value where it is declared: [2]Canvas holds Canvas, which has no default
 this let needs a value where it is declared: (Canvas, i32) holds Canvas, which has no default
 result 'r' cannot start with a default: a Canvas has no default (a ?Canvas starts as none); return the value instead
-'c' is seen only in the block it is declared in: that block may not have run here, and a Canvas has no default (a ?Canvas starts as none); declare it before the block, with its value
-'t' is seen only in the block it is declared in: that block may not have run here, and Tagged holds Canvas, which has no default
-'a' is seen only in the block it is declared in: that block may not have run here, and [2]Canvas holds Canvas, which has no default
 ```
 
 None is in memory, also inside a struct, and also when the type is declared after it is named:
@@ -5422,7 +5393,7 @@ tuple has 3 fields, but pattern has 2
 
 <!-- spec:end -->
 
-**Zero at the start.** Every variable of a function, each `let` and each named result ([3.4](#34-functions)), is zero when the function is entered: 0, `false`, a null pointer, an empty slice, none for an optional, and each part of a struct or array zero. A `let` with a value sets it each time control reaches the `let`. A `let` without one sets nothing: it holds what it held, so in a loop it holds what the last pass left. A `let` of an optional host reference is the exception: it is none on every pass ([2.13](#213-host-references)).
+**Zero where it is declared.** A `let` without a value is zero each time control reaches it: 0, `false`, a null pointer, an empty slice, none for an optional, and each part of a struct or array zero. In a loop's body it is zero again on every pass. A `let` with a value sets it each time control reaches the `let`, and a named result is zero when its function is entered ([3.4](#34-functions)). Wasm zeroes a local once per call, so a `let` without a value costs nothing but in a loop's body, where it is a `local.set` of zero for each wasm value it holds, on each pass.
 
 <!-- spec:begin compile -->
 
@@ -5440,53 +5411,39 @@ func last_even(xs: []u32) -> u32 {
 func counts(n: u32) -> u32 {
   let total: u32 = 0
   for i in n {
-    let seen: u32                  // not reset: it keeps the last pass's value
+    let seen: u32                  // zero on every pass
     seen += 1
     total += seen
   }
   return total
 }
 
-test "a let without a value starts at zero and is never reset" {
+test "a let without a value is zero where it is declared" {
   assert last_even(&[3, 8, 5, 4, 7]) == 4
   assert last_even(&[1, 3]) == 0
-  assert counts(3) == 1 + 2 + 3
+  assert counts(3) == 3
 }
 ```
 
 <!-- spec:end -->
 
-`counts` shows the rule; it is no way to write a loop. A value carried from one pass to the next is declared before the loop (`let seen: u32 = 0` above the `for`), where a reader sees that it lives across passes.
+A value carried from one pass to the next is declared before the loop, as `total` is.
 
-A `let` declares a variable of its function, seen from the `let` to the function's end, also after the block it is in has ended. The branch of an `if let` or an `elif let` is the one exception ([`if let` Bindings](#if-let-bindings)): a `let` anywhere in it, also in an `if`, a loop or a `match` nested there, is seen up to the end of that branch only, and within the branch the function's rule holds (in `if let v = xs[i] { if c { let w = v }  return w }`, `w` is read after the inner `if`). A `let` in another branch of the same `if`, a plain `elif` or the `else`, and one in a branch whose value is used (`let r = if c { let y = ... }`), is a variable of the function like any other, seen after the `if`. So no two blocks of a function can each declare a variable of one name, whether two branches, two match arms or the bodies of two loops one after the other: the second `let t` is `'t' is already declared in this scope`. A `let` in a loop's body is seen after the loop too. Declare the variable once before the blocks, give it the `if` as its value, `let t: u32 = if c { 1 } else { 2 }`, or give the two variables different names. A `let` in a branch that did not run has set nothing: after the branch the variable holds what it held, zero if nothing has set it yet, and in a loop what an earlier pass left (with `if i == 0 { let seen: u32 = 7 }` in a loop body, `seen` is 7 on every later pass). A variable of a type that has no default, one that holds a plain host reference ([2.13](#213-host-references)), is seen in the block it is declared in alone: after a branch, a loop's body or a match arm, that block may not have run, and the variable would have no value. Its name is its own: it can't be the name of a parameter, a named result or another variable seen there, nor of a global, `def`, `data` block, function or import of the module (`'count' is already declared in this scope`), nor of a nested function of its function, declared before or after it (`'count' is already declared in 'f': a nested function's name is its own in the whole function that declares it`, [Nested Functions](#nested-functions)). The error ends with where the first declaration of the name is, as the line and column of the name there (the name a `let`, a parameter or a binding declares; the name after the keywords of a declaration of the module, the `k` of `def k`; an import's local name): `'t' is already declared in this scope (first declared at 3:9)`, also where that declaration is in a block that has ended, as in `pick` below. So do the errors of a loop variable, an `if let` or `elif let` binding and a match binding that take a name already seen ([5.2](#52-loops)), of a parameter or a named result with a def's name ([3.4](#34-functions)), and of a nested function, or a parameter, named result or variable of one, that takes a name already declared ([Nested Functions](#nested-functions)). A third declaration of the name, and every later one, is told the place of the first, not of the one refused before it. In an instance of a generic the place is in the generic's source; told in another module, as the error of an instance of an imported generic is told at the call that asked for it ([8.8](#88-generics-across-modules)), it names its file, `(first declared at lib.ents:3:7)`, or, where another module of the program has a file of that name, its path from the directory of the file the program is built from, `(first declared at x/lib.ents:3:7)`. A nested function reads and assigns the variables of the function around it that are seen where the first nested function of its block is declared ([Nested Functions](#nested-functions)). The variables of a loop, an `if let` or `elif let` and a match arm are different: they are seen in their body only, and they may take a function's name, which they hide there ([5.2](#52-loops)).
+A `let` declares a variable seen from the `let` to the end of the block it is in: the function's body, a branch of an `if` (`if let`, `elif`, `elif let` and `else` too), a loop's body, a match arm's block, or a block whose value is used (`let r = if c { let y = ... }`). Once the block has ended the name is free again: two blocks one after the other, or side by side, can each declare a variable of one name, of one type or of two (two branches, two match arms, the bodies of two loops). A variable is used only where it is seen: the name after its block is `unknown identifier 't': the let at 3:9 is seen to the end of its block only`. A value the code after a block needs is declared before the block, or is the block's value, `let t: u32 = if c { 1 } else { 2 }`. Its name is its own: it can't be the name of a parameter, a named result or another variable seen there, nor of a global, `def`, `data` block, function or import of the module (`'count' is already declared in this scope`), nor of a nested function of its function, declared before or after it (`'count' is already declared in 'f': a nested function's name is its own in the whole function that declares it`, [Nested Functions](#nested-functions)). The error ends with where the first declaration of the name is, as the line and column of the name there (the name a `let`, a parameter or a binding declares; the name after the keywords of a declaration of the module, the `k` of `def k`; an import's local name): `'t' is already declared in this scope (first declared at 3:9)`. A `let` in an inner block cannot take the name of a variable of a block around it, as in `hide` below: it would hide that variable for the rest of the block. So do the errors of a loop variable, an `if let` or `elif let` binding and a match binding that take a name already seen ([5.2](#52-loops)), of a parameter or a named result with a def's name ([3.4](#34-functions)), and of a nested function, or a parameter, named result or variable of one, that takes a name already declared ([Nested Functions](#nested-functions)). A third declaration of the name, and every later one, is told the place of the first, not of the one refused before it. In an instance of a generic the place is in the generic's source; told in another module, as the error of an instance of an imported generic is told at the call that asked for it ([8.8](#88-generics-across-modules)), it names its file, `(first declared at lib.ents:3:7)`, or, where another module of the program has a file of that name, its path from the directory of the file the program is built from, `(first declared at x/lib.ents:3:7)`. A nested function reads and assigns the variables of the function around it that are seen where the first nested function of its block is declared ([Nested Functions](#nested-functions)). The variables of a loop, an `if let` or `elif let` and a match arm are seen in their body only too, and may also take a function's name, which they hide there ([5.2](#52-loops)).
 
 <!-- spec:begin compile -->
-
-```ents
-func maybe(c: bool) -> u32 {
-  if c {
-    let t: u32 = 1
-  }
-  return t                         // 0 when the branch did not run
-}
-
-test "a let is a variable of its function" {
-  assert maybe(true) == 1
-  assert maybe(false) == 0
-}
-```
-
-`maybe` shows the rule. Written for a reader, the variable takes the `if` as its value, `let t: u32 = if c { 1 } else { 0 }`, or is declared before the `if` with the value it has when the branch does not run.
 
 ```ents
 func pick(c: bool) -> u32 {
   if c {
     let t: u32 = 1
+    return t
   } else {
-    let t: u32 = 2
+    let t: u64 = 2                 // another t, of another type
+    return t as u32
   }
-  return t
 }
+
 func widest(xs: []u32, ys: []u32) -> u32 {
   let w: u32 = 0
   for x in xs {
@@ -5494,21 +5451,40 @@ func widest(xs: []u32, ys: []u32) -> u32 {
     w = max(w, d)
   }
   for y in ys {
-    let d = y * 3                // a second d of the function
-    w = max(w, d)
-  }
-  for z in xs {
-    let d = z * 4                // a third: the first is still the one said
+    let d = y * 3                  // the first d is no longer seen
     w = max(w, d)
   }
   return w
 }
+
+test "a let is seen to the end of its block" {
+  assert pick(true) == 1 && pick(false) == 2
+  assert widest(&[1, 4], &[3]) == 9
+}
+```
+
+```ents
+func maybe(c: bool) -> u32 {
+  if c {
+    let t: u32 = 1
+  }
+  return t
+}
+
+func hide(c: bool) -> u32 {
+  let t: u32 = 1
+  if c {
+    let t: u32 = 2
+  }
+  let t: u32 = 3
+  return t
+}
 ```
 
 ```errors
-'t' is already declared in this scope (first declared at 3:9)
-'d' is already declared in this scope (first declared at 12:9)
-'d' is already declared in this scope (first declared at 12:9)
+unknown identifier 't': the let at 3:9 is seen to the end of its block only
+'t' is already declared in this scope (first declared at 9:7)
+'t' is already declared in this scope (first declared at 9:7)
 ```
 
 A declaration of the module's that a name clashes with is said where its name is written, an import's local name too, from the host or from another module, and a function a `test` declares as well:
@@ -6021,7 +5997,7 @@ test "each call reaches its own function" {
 ```
 
 1. **The function whose parameter types are the argument types is the one called.** `hash(n)` with `n: u32` is `hash(k: u32)`, although a `u32` could also be passed for the `u64` of the second. An untyped literal has no type of its own: beside typed arguments, or typed parts of a tuple, it only has to fit its parameter (see below).
-2. **Otherwise it is the only function the arguments can be passed to.** `hash("salt")` is `hash(k: []u8)`: a string is not a number. The argument is then converted as for any call.
+2. **Otherwise it is the only function the arguments can be passed to.** `hash("salt")` is `hash(k: []u8)`: a string is not a number. The argument is then converted as for any call. A function that would make a typed integer argument a float is not one it can be passed to (below).
 3. **Anything else is an error**, whether no function takes the arguments or more than one could:
 
 ```ents
@@ -6041,7 +6017,7 @@ no function 'hash' accepts (f64)
 
 These are the messages of a name that several functions share. A name that only one function has leaves no choice, and its call is checked argument by argument (in an instance of a generic, arguments it refuses give the one error of [8.3](#83-requirements) instead): with only `func min(a: u32, b: u32)` declared (it takes the builtin's place, [10](#10-builtin-functions)), `min(x, y)` for two `f64`s is `argument 1: cannot assign f64 to u32` and the same for argument 2.
 
-`hash(5:u64)` says which. A typed argument that is no parameter's exact type is ambiguous in the same way when more than one function could take it: a `u8` widens to the `u32` and to the `u64`. A cast says which: `hash(b as u32)`. A literal has no type of its own and never decides by itself. Beside arguments that have a type it decides nothing either: a function whose typed arguments are exactly its parameter types, and whose literals fit their parameters, is the one called, before any function that would convert an argument. `gt(x, 10)` with `x: u32` is `gt(a: u32, b: u32)`: `x` is a `u32` and `10` fits one, while `gt(a: f64, b: f64)` would convert `x`.
+`hash(5:u64)` says which. A typed argument that is no parameter's exact type is ambiguous in the same way when more than one function could take it: a `u8` widens to the `u32` and to the `u64`. A cast says which: `hash(b as u32)`. A literal has no type of its own and never decides by itself. Beside arguments that have a type it decides nothing either: a function whose typed arguments are exactly its parameter types, and whose literals fit their parameters, is the one called, before any function that would convert an argument. `gt(x, 10)` with `x: u32` is `gt(a: u32, b: u32)`: `x` is a `u32` and `10` fits one, while `gt(a: f64, b: f64)` would convert `x`. A typed integer is never made a float to pick a function, though: only a literal adapts, so `gt(x, 2.5)` calls neither (`no function 'gt' accepts (u32, float(2.5)): an integer is made a float only with as, as in x as f64`), and `gt(x as f64, 2.5)` says which. A name that only one function has still widens a `u32` it is given for an `f64` ([2.10](#210-type-conversions)).
 
 ```ents
 func gt(a: u32, b: u32) -> bool => a > b
@@ -6049,7 +6025,7 @@ func gt(a: f64, b: f64) -> bool => a > b
 
 export func f(x: u32) -> bool => gt(x, 10)        // gt(a: u32, b: u32)
 export func g(x: f64) -> bool => gt(x, 10)        // gt(a: f64, b: f64)
-export func h(x: u32) -> bool => gt(x, 2.5)       // 2.5 is no u32: gt(a: f64, b: f64), x converted
+export func h(x: u32) -> bool => gt(x as f64, 2.5) // gt(a: f64, b: f64): x is made a float by as
 
 test "the typed argument says which" {
   assert f(11)
@@ -6057,6 +6033,19 @@ test "the typed argument says which" {
   assert g(10.5)
   assert !h(2)
 }
+```
+
+```ents
+func gt(a: u32, b: u32) -> bool => a > b
+func gt(a: f64, b: f64) -> bool => a > b
+func half(a: f64) -> f64 => a / 2
+
+export func h(x: u32) -> bool => gt(x, 2.5)
+export func k(x: u32) -> f64 => half(x)            // the one half: x widens
+```
+
+```errors
+no function 'gt' accepts (u32, float(2.5)): an integer is made a float only with as, as in x as f64
 ```
 
 The same holds inside a tuple, a struct literal or `&` of one: its typed parts are exact where they are the parameter's parts, and its literals only have to fit. `far((x, 1))` with `x: u32` is `far(p: (u32, u32))`, and `far((x, 1))` with `x: u64` is the other one. A tuple literal gives a struct's fields by name, or by place where an element has no name ([2.8](#struct-constructors)), and its parts are the fields they give, however deep the literal stands: `(y: 1, x: n)` and `(n, 1)` are as exact for a `(x: u32, y: u32)` as `(x: n, y: 1)` is, and so are `&(y: 1, x: n)` for a `*(x: u32, y: u32)` and `(n: k, at: (y: 1, x: 2))` for a `(at: (x: i32, y: i32), n: u8)`. Laying a literal out this way only settles a call that is not settled without it: where one function is exact for the literal as it is written, that one is called. An array literal is untyped as a whole, even where an element has a type.
@@ -6512,7 +6501,7 @@ test "a def of the test" {
 
 (A result says `a result of a nested function cannot ...`.)
 
-**What it uses.** The nested functions of a block see what the function around them sees where the first of them is declared: the names of the module, the parameters and named results, the `let`s declared before it (also in an earlier block, since a `let` is seen to the end of its function), the variables of the loops, `if let`s and match arms around it, and the nested functions of the blocks around it and of their own block. A variable declared after the first of them, between them or after the last, is not seen in any of them, even where one is called after that variable: an earlier one could call it before the variable is declared. The message names the first nested function of the block. Globals, `def`s and `data` are the module's, and it uses them as any function does: they are not captured.
+**What it uses.** The nested functions of a block see what the function around them sees where the first of them is declared: the names of the module, the parameters and named results, the `let`s declared before it in its block and the blocks around it, the variables of the loops, `if let`s and match arms around it, and the nested functions of the blocks around it and of their own block. A variable declared after the first of them, between them or after the last, is not seen in any of them, even where one is called after that variable: an earlier one could call it before the variable is declared. The message names the first nested function of the block. Globals, `def`s and `data` are the module's, and it uses them as any function does: they are not captured.
 
 <!-- spec:begin compile -->
 
@@ -8466,7 +8455,7 @@ test "if let unwraps an optional pointer" {
 
 <!-- spec:begin compile -->
 
-The binding is a variable of its own, seen in the first branch only, and so is a `let` in that branch. Like the variables of a loop ([5.2](#52-loops)), it cannot have the name of a variable seen where it is written (a parameter, a named result, a `let`, or the variable of a loop, `if let` or match arm it is in), nor of a global, `def` or `data` block, nor of a nested function of its function, declared before or after it ([Nested Functions](#nested-functions)) (`'total' is already declared: an if let binding cannot reuse the name of a global`, `... of a data block`, `... of a def`). So it never hides a variable and never changes one. A function of the module has no value: a binding of its name hides the function in the first branch, and after the branch the name calls the function again (`value` below).
+The binding is a variable of its own, seen in the first branch only, as a `let` in that branch is. Like the variables of a loop ([5.2](#52-loops)), it cannot have the name of a variable seen where it is written (a parameter, a named result, a `let`, or the variable of a loop, `if let` or match arm it is in), nor of a global, `def` or `data` block, nor of a nested function of its function, declared before or after it ([Nested Functions](#nested-functions)) (`'total' is already declared: an if let binding cannot reuse the name of a global`, `... of a data block`, `... of a def`). So it never hides a variable and never changes one. A function of the module has no value: a binding of its name hides the function in the first branch, and after the branch the name calls the function again (`value` below).
 
 ```ents
 data cells = [7:u32, 8, 9]
@@ -9279,7 +9268,7 @@ branches have different types: *[0]i32 and *[1]i32: give the value its type
 
 <!-- spec:end -->
 
-Used as a statement, an `if` has no value to agree on: its branches can end in anything, and a value one of them leaves is dropped. A `let` in a branch declares a variable of the function, seen after the `if` as well, but for the exceptions [3.3](#33-variables) lists; the binding of an `if let` or `elif let`, and a `let` in its branch, are seen in that branch alone.
+Used as a statement, an `if` has no value to agree on: its branches can end in anything, and a value one of them leaves is dropped. A `let` in a branch is seen to the end of that branch ([3.3](#33-variables)), as the binding of an `if let` or `elif let` is.
 
 ### 5.2 Loops
 

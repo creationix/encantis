@@ -806,7 +806,7 @@ func f() {
 
 ## Variables of a loop, an if let and a match arm
 
-A variable that a `for`, an `if let` or a match arm binds is seen in its body only, and never has the name of a variable seen where it is written: it neither hides a variable nor changes one. That is a parameter, a named result, a `let` before it (seen to the end of its function, also past its block), a variable of a loop, `if let` or match arm around it, a global, or a `def` or `data` block, whose name stands for a value wherever it is written.
+A variable that a `for`, an `if let` or a match arm binds is seen in its body only, and never has the name of a variable seen where it is written: it neither hides a variable nor changes one. That is a parameter, a named result, a `let` before it in its block or a block around it, a variable of a loop, `if let` or match arm around it, a global, or a `def` or `data` block, whose name stands for a value wherever it is written.
 
 ```ents
 global g: u32 = 1
@@ -891,7 +891,7 @@ func arm(n: u32, m: u32) -> u32 => match m {
 'n' is already declared: a match binding cannot reuse the name of a parameter (first declared at 62:10)
 ```
 
-After the body the names are free again: two loops one after the other can both use `i`, a `let` after a `for c` declares a variable of its own, and `if let`s in turn can bind one name to values of different types. A `let` in a loop's body is still seen to the end of the function. A function has no value, and a binding of its name hides it in the body.
+After the body the names are free again: two loops one after the other can both use `i`, a `let` after a `for c` declares a variable of its own, and `if let`s in turn can bind one name to values of different types. A `let` in a loop's body is seen to the end of the body, as a `let` in any block is. A function has no value, and a binding of its name hides it in the body.
 
 ```ents
 data bytes = [1:u8, 2, 3]
@@ -905,14 +905,15 @@ func total(p: ?*f64) -> f64 {
   for i in 3 { s += i as f64 }
   for i in 4 { s += i as f64 }
   for v in bytes {
-    s += v as f64
     let last = v
+    s += last as f64
   }
   for v in wides { s += v }
   if let q = cells[1] { s += q as f64 }
   if let q = p { s += q.* }
   for scale in 2 { s += scale as f64 }
-  let c: u8 = last
+  let last: u8 = 3
+  s += last as f64
   let i: i64 = 5000000000
   let v: f64 = 0.5
   return s * scale() + v
@@ -3198,7 +3199,7 @@ func f(n: u32) -> u32 {
 ```errors
 unknown type 'K' — did you mean 'B'?
 did you mean 'Pair'?
-unknown identifier 'y' — did you mean 'n'?
+unknown identifier 'y' — did you mean 'x'?
 ```
 
 ## Known bugs of the TypeScript compiler
