@@ -75,6 +75,12 @@ export interface CodegenContext {
   // The current function's wasm locals and params, each with the variable
   // part it holds (see claimLocals).
   claimed?: Map<string, string>
+  // How many loop conditions the code being emitted is in: code that runs
+  // on every pass, outside the loop's body (see letToWat)
+  repeated?: number
+  // For each block being emitted, the names its lets changed, with what each
+  // stood for before (see bodyToWat)
+  blockNames?: Map<string, string[] | undefined>[]
   // The locals of the variable an `if let` binds, which is seen only in its
   // then-branch (see withBinding).
   bindings?: Map<AST.IfExpr | AST.ElifBranch, string[]>
@@ -1589,7 +1595,7 @@ function cellStores(expr: AST.Expr, type: ResolvedType, at: number, ctx: Codegen
     for (const [k, element] of elements.entries()) {
       if (!isRuntimeField(element, ctx)) continue
       const place = at + k * size
-      stores.push(partStores(element, u.element, place, ctx))
+      stores.push(repeated ? repeatedly(ctx, () => partStores(element, u.element, place, ctx)) : partStores(element, u.element, place, ctx))
     }
     return stores.join('\n')
   }
@@ -3114,6 +3120,10 @@ function emitRuntimeSlots(expr: AST.ArrayExpr | AST.RepeatExpr, ref: { ptr: numb
 
 // What one element of an array literal is: a row of [NxM]T is a [M]T, which
 // lies in place.
+// The names a block's end has put back, counted for a test that they grow
+// with the blocks and not with the function.
+export const blockWork = { restored: 0 }
+
 function packedRow(t: RT.ArrayRT): ResolvedType {
   const sizes = t.sizes
   if (sizes && sizes.length > 1 && sizes.every((s) => typeof s === 'number')) return { kind: 'array', element: t.element, sizes: sizes.slice(1) }
@@ -3139,8 +3149,10 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
   if (expr.kind === 'RepeatExpr' && !inPlace(expr.value) && !isRuntimeExpr(expr.value, ctx)) return
   const elements = expr.kind === 'ArrayExpr' ? expr.elements
     : Array<AST.Expr>(repeatCount(expr, ctx) ?? 0).fill(expr.value)
-  for (let i = 0; i < elements.length; i++) {
-    const elem = elements[i]
+  // A repeat's value runs once per slot
+  if (expr.kind === 'RepeatExpr') repeatedly(ctx, () => elements.forEach(storeSlot))
+  else elements.forEach(storeSlot)
+  function storeSlot(elem: AST.Expr, i: number): void {
     const at = base + i * elemSize
     const row = inPlace(elem)
     if (row && u.kind === 'array') {
@@ -3214,7 +3226,7 @@ function repeatToWat(expr: AST.RepeatExpr, ctx: CodegenContext): string {
   // Value repeat literal: emit element N times
   const countVal = repeatCount(expr, ctx)
   if (countVal !== null) {
-    const elem = exprToWat(expr.value, ctx)
+    const elem = repeatedly(ctx, () => exprToWat(expr.value, ctx))
     return Array(countVal).fill(elem).join(' ')
   }
   return `(i32.const 0)`
@@ -3550,7 +3562,11 @@ function tuplePatternSets(
 // of a `for` in its body, as the checker has them: a `for` of a name in one
 // branch and a `let` of it in another are two variables.
 function enterDeclared(stmt: AST.LetStmt | AST.ForStmt, ctx: CodegenContext): void {
-  for (const [name, names] of ctx.declared?.get(stmt) ?? []) ctx.locals.set(name, names)
+  const block = ctx.blockNames?.at(-1)
+  for (const [name, names] of ctx.declared?.get(stmt) ?? []) {
+    if (block && !block.has(name)) block.set(name, ctx.locals.get(name))
+    ctx.locals.set(name, names)
+  }
 }
 
 // A value computed for _, and dropped: each wasm value it is
@@ -3562,12 +3578,17 @@ function dropped(value: string, type: ResolvedType | undefined): string {
 function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
   if (!stmt.value) {
     enterDeclared(stmt, ctx)
-    // An optional host reference given no value is none, on every pass of
-    // a loop too: wasm sets a local to null once per call. (A number given
-    // no value is uninitialized, 3.3, and gets nothing.)
+    // A variable given no value starts at zero, or none, each time its
+    // declaration runs (3.3). Wasm zeroes a local once per call, so only in
+    // a loop is it set again, on every pass; an optional host reference is
+    // set to none wherever it is declared.
+    const inLoop = (ctx.repeated ?? 0) > 0 || (ctx.deferFrames?.some((frame) => frame.loop) ?? false)
     const sets: string[] = []
     for (const [, names] of ctx.declared?.get(stmt) ?? []) {
-      for (const n of names) if (ctx.claimed?.get(n)?.endsWith(' externref')) sets.push(`(local.set $${n} (ref.null extern))`)
+      for (const n of names) {
+        const wasm = ctx.claimed?.get(n)?.split(' ').at(-1)
+        if (wasm && (inLoop || wasm === 'externref')) sets.push(`(local.set $${n} ${zeroOf(wasm)})`)
+      }
     }
     return sets.join('\n')
   }
@@ -3749,8 +3770,21 @@ function returnToWat(stmt: AST.ReturnStmt, ctx: CodegenContext): string {
   return stmt.value ? valued() : bare
 }
 
+// Emits code that runs more than once where it stands, outside a loop's
+// body: a loop's condition, a repeated value. A let without a value in it is
+// zero each time (letToWat).
+function repeatedly<T>(ctx: CodegenContext, emit: () => T): T {
+  ctx.repeated = (ctx.repeated ?? 0) + 1
+  try {
+    return emit()
+  } finally {
+    ctx.repeated--
+  }
+}
+
 function whileToWat(stmt: AST.WhileStmt, ctx: CodegenContext): string {
-  const cond = exprToWat(stmt.condition, ctx)
+  // The condition runs on every pass, as the body does
+  const cond = repeatedly(ctx, () => exprToWat(stmt.condition, ctx))
   const body = bodyToWat(stmt.body, ctx, false, true)
 
   return `(block $break
@@ -4036,6 +4070,12 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
   if (!ctx.deferFrames) ctx.deferFrames = []
   const frames = ctx.deferFrames
   frames.push({ loop, defers: [] })
+  // A let is seen to the end of its block (3.3): after it, its name is what
+  // it was before, also where the block is a defer's, emitted again later.
+  // What the block's lets changed is noted (enterDeclared) and put back.
+  ctx.blockNames ??= []
+  const outside = new Map<string, string[] | undefined>()
+  ctx.blockNames.push(outside)
   try {
     // Where nothing takes an arrow body's value, as in a loop, it is dropped.
     if (body.kind === 'ArrowBody') {
@@ -4068,6 +4108,12 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
     return init.filter(Boolean).join('\n')
   } finally {
     frames.pop()
+    ctx.blockNames.pop()
+    for (const [name, names] of outside) {
+      if (names) ctx.locals.set(name, names)
+      else ctx.locals.delete(name)
+      blockWork.restored++
+    }
   }
 }
 
@@ -4467,12 +4513,12 @@ function collectLocals(
   const locals: LocalDecl[] = []
 
   // A variable `stmt` declares: its locals, which its name stands for from
-  // `stmt` on when the code is emitted (enterDeclared). A `let`'s name is
-  // the one variable of that name in its function (the checker refuses a
-  // second), so it stands for it everywhere already. A `for`'s names stand
-  // for its variables in its body only (forToWat): the checker refuses them
-  // the name of anything the body sees, and after the loop the name can be
-  // a `let`'s or another loop's.
+  // `stmt` on when the code is emitted (enterDeclared). A `let` is seen to
+  // the end of its block (3.3), so two blocks can each declare a variable of
+  // one name, and its name stands for the one declared last before the code
+  // that names it. A `for`'s names stand for its variables in its body only
+  // (forToWat): the checker refuses them the name of anything the body sees,
+  // and after the loop the name can be a `let`'s or another loop's.
   function declare(stmt: AST.LetStmt | AST.ForStmt, name: string, names: string[]) {
     ctx.declared ??= new Map()
     ctx.declared.set(stmt, [...(ctx.declared.get(stmt) ?? []), [name, names]])

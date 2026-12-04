@@ -316,14 +316,22 @@ export const isRefusedType = (type: ResolvedType | undefined): boolean => type =
 export interface Scope {
   parent: Scope | null
   symbols: Map<string, Symbol>
-  // The variables of a `for`, seen in its body only. A `let` in that body
-  // is declared in the scope around it: a `let` is seen in the rest of its
-  // function (see letScope).
+  // The variables of a `for`, seen in its body only, or the nested
+  // functions of a block. A `let` is declared in the block's scope around
+  // it, and seen to the end of that block (see letScope, inBlock).
   bindings?: true
   // The scope of a test nested in a group: the group's variables, which its
   // statements never give a value (12.3), are left out of it (N36). `group`:
   // the group as messages name it (see groupShown)
   cut?: { group: string; names: Set<string> }
+  // The variables of the blocks in it that have ended, at their names
+  // (see unknownIdentifier): held by the scope of a function or a test
+  ended?: Map<string, number>
+  // The scope of a block (inBlock)
+  block?: true
+  // The scope of a function's or a test's parameters, where the blocks of
+  // its body hand their ended variables
+  func?: true
 }
 
 // === Nested functions (reference 3.4) ===
@@ -4600,7 +4608,7 @@ class CheckContext {
     const around: Scope = group
       ? { parent: group.scope.parent, symbols: new Map([...group.scope.symbols].filter(([name]) => !group.vars.has(name))), cut: { group: group.name, names: group.vars } }
       : this.currentScope
-    const testScope: Scope = { parent: around, symbols: new Map() }
+    const testScope: Scope = { parent: around, symbols: new Map(), func: true }
     const prevScope = this.currentScope
     this.currentScope = testScope
     const prevVariables = this.variables
@@ -4634,7 +4642,6 @@ class CheckContext {
     // A test of statements is a function of its own (nested tests and the
     // functions it declares are theirs).
     const stmts = decl.children.filter((item): item is AST.Statement => STATEMENT_KINDS.has(item.kind))
-    this.seenInItsBlock(stmts)
     this.checkSize(`test "${decl.name ?? ''}"`, decl.span, stmts)
     this.variables = prevVariables
   }
@@ -4868,7 +4875,7 @@ class CheckContext {
     const prevVariables = this.variables
     this.variables = new Map()
     // Create function scope with params and named returns
-    const funcScope: Scope = { parent: this.currentScope, symbols: new Map() }
+    const funcScope: Scope = { parent: this.currentScope, symbols: new Map(), func: true }
 
     // Add parameters and named returns to scope
     const values = inst ? genericParams(inst.of).filter(isValueParam).map((p) => p.ident as string) : []
@@ -4941,7 +4948,6 @@ class CheckContext {
     // The literals of a nested function are the outermost function's to
     // settle, at its end (they are in its body).
     if (!nested) this.settleLiterals()
-    this.seenInItsBlock(decl.body)
     const name = inst ? inst.of.ident : decl.ident
     this.checkSize(`function '${name ?? 'anonymous'}'`, decl.span, decl.body.kind === 'Block' ? decl.body.stmts : decl.body.expr)
     this.variables = prevVariables
@@ -5688,53 +5694,11 @@ class CheckContext {
   // Where each variable a let declares is declared
   private letAt = new WeakMap<Symbol, number>()
 
-  // A let is seen to the end of its function, also after the block it is in
-  // has ended (3.3). A variable of a type that has no default (noDefault: it
-  // holds a plain host reference, and so will a plain function value) gets
-  // its value where it is declared, so after a block that may not have run
-  // (a branch, a loop's body, a match arm) it may have none. Such a variable
-  // is seen in the block it is declared in alone. Checked once the body is,
-  // from the variable each name was read as.
-  private seenInItsBlock(body: AST.FuncBody | readonly AST.Statement[]): void {
-    const blocks: AST.Block[] = []
-    const reads: AST.IdentExpr[] = []
-    const visitor: AST.ASTVisitor = {
-      visitBlock: (block) => {
-        blocks.push(block)
-      },
-      visitIdentExpr: (read) => {
-        reads.push(read)
-      },
-    }
-    if ('kind' in body) walkFuncBody(body, visitor)
-    else for (const stmt of body) walkStatement(stmt, visitor)
-    // The body itself always runs.
-    const inner = blocks.filter((block) => block !== body)
-    if (inner.length === 0) return
-    const innermost = (at: number): AST.Block | null => {
-      let found: AST.Block | null = null
-      for (const block of inner) {
-        if (at < block.span.start || at >= block.span.end) continue
-        if (!found || block.span.start >= found.span.start) found = block
-      }
-      return found
-    }
-    for (const read of reads) {
-      const sym = this.readAs.get(read)
-      const at = sym && this.letAt.get(sym)
-      if (sym?.kind !== 'local' || at === undefined) continue
-      const why = noDefault(sym.type)
-      const block = why && innermost(at)
-      if (!block || (read.span.start >= block.span.start && read.span.start < block.span.end)) continue
-      this.error(read.span.start, `'${read.name}' is seen only in the block it is declared in: that block may not have run here, and ${why}; declare it before the block, with its value`)
-    }
-  }
-
   // Declares a variable that a `for`, an `if let` or a match arm binds, in
   // `scope`, the scope its body is checked in. It never has the name of a
   // variable the body would see without it: a parameter, a named result, a
-  // variable declared before it (a `let` is seen in the rest of its
-  // function), the variable of a `for`, `if let` or match arm around it, or
+  // variable declared before it in a block around it (a `let` is seen to
+  // the end of its block), the variable of a `for`, `if let` or match arm around it, or
   // a global, whose name a `let` cannot have either. Nor does it have the
   // name of a `def` or a `data` block, which stand for a value wherever
   // they are written (a def's is put in by the parser, and a deferred
@@ -6502,6 +6466,13 @@ class CheckContext {
   // `constant`: the name is in a length, a bound or a value argument, where
   // no type is meant.
   unknownIdentifier(name: string, constant = false): string {
+    // A variable of a block that has ended (3.3)
+    for (let scope: Scope | null = this.currentScope; scope; scope = scope.func ? null : scope.parent) {
+      const at = scope.ended?.get(name)
+      if (at === undefined) continue
+      const which = this.source ? `the let at ${lineAndColumn(this.source, at % INSTANCE_STRIDE)}` : 'a let'
+      return `unknown identifier '${name}': ${which} is seen to the end of its block only`
+    }
     const similar = this.findSimilar(name, constant ? 'constant' : 'name')
     return `unknown identifier '${name}'${similar ? ` — did you mean '${similar}'?` : ''}`
   }
@@ -8422,10 +8393,55 @@ class CheckContext {
     const types = alone.flatMap((type) => type ?? [])
     const typed = types.length === args.length
 
-    const candidates = members.flatMap((member) => {
+    const offered = members.flatMap((member) => {
       const sym = this.moduleScope.symbols.get(member)
       return sym?.kind === 'func' && sym.type.params.length === args.length ? [{ member, params: sym.type.params }] : []
     })
+    // A typed integer is never made a float to pick a function: only an
+    // untyped literal adapts (#364). gt(x, 2.5) with x a u32 is no call of
+    // gt(f64, f64). An argument that takes its type from the parameter (an
+    // if, a match, a ??) makes a float of each typed integer it gives as
+    // well: g(if b { x } else { 2.5 }) is no call of g(f64) either.
+    // So does a part of a literal for a float part of the parameter, at any
+    // depth: g((x, 2.5)) is no call of g((f64, f64)). Each leaf's type is
+    // the one the look at its argument found, in its branch, where the names
+    // the branch declares are seen.
+    const leafType = (leaf: AST.Expr): ResolvedType | undefined => this.exprTypes.get(leaf)
+    // A branch whose value cannot be reached gives none: one that exits, or
+    // that leaves before its last statement (if b { return 7  x })
+    const exits = (body: AST.FuncBody | AST.Expr) => bodyExits(body, this.exhaustive) ||
+      (body.kind === 'Block' && body.stmts.some((st) => bodyExits({ ...body, stmts: [st] }, this.exhaustive)))
+    // The integer in `arg` that `param` would make a float, if any
+    // The integer in `arg` that `param` would make a float, if any, and the
+    // float it would be made
+    type Floated = { leaf: AST.Expr; float: ResolvedType }
+    const floatedIn = (arg: AST.Expr, param: ResolvedType): Floated | undefined => {
+      const p = unwrap(param)
+      for (const leaf of valueLeaves(arg, exits)) {
+        const parts = partsFor(leaf, p, this.isConstructor(leaf))
+        if (parts) {
+          const found = parts.map(([part, type]) => floatedIn(part, type)).find((e) => e)
+          if (found) return found
+          continue
+        }
+        const type = leafType(leaf)
+        const float = type !== undefined && hasOwnType(type) ? intWhereFloat(type, p) : null
+        if (float) return { leaf, float }
+      }
+      return undefined
+    }
+    const floatedAt = new Map<(typeof offered)[number], (Floated | undefined)[]>()
+    const floated = (c: (typeof offered)[number]) => {
+      const leaves = floatedAt.get(c) ?? c.params.map((p, i) => floatedIn(args[i], p.type))
+      floatedAt.set(c, leaves)
+      return leaves.findIndex((leaf) => leaf !== undefined)
+    }
+    // For a message: an if or a match is shown as the integer it gives
+    const intLeaf = args.map((arg) => valueLeaves(arg, exits).find((leaf) => {
+      const type = leafType(leaf)
+      return leaf !== arg && type !== undefined && hasOwnType(type) && isInteger(type)
+    }))
+    const candidates = offered.filter((c) => floated(c) < 0)
     // The type of a value that is only known to lie in a range (a loop
     // counter that is a u32#12) is its type without the range, unless a
     // parameter asks for that very range.
@@ -8484,13 +8500,28 @@ class CheckContext {
     const deep = (param: ResolvedType, i: number, type: ResolvedType) => laidLiteral(args[i], param, type)
     if (found.length !== 1) found = exact((type) => type, deep)
     if (found.length !== 1) found = exact(withoutRanges, deep)
-    if (found.length !== 1) found = candidates.filter((c) => args.every((arg, i) => this.fits(arg, c.params[i].type)))
+    // Else the one function the arguments can be passed to (that makes no
+    // integer a float)
+    const fitting = found.length === 1 ? found : offered.filter((c) => args.every((arg, i) => this.fits(arg, c.params[i].type)))
+    if (found.length !== 1) found = fitting.filter((c) => floated(c) < 0)
     if (found.length !== 1) {
+      const convert = found.length === 0 && fitting.length > 0 ? floated(fitting[0]) : -1
       // An argument that is nothing by itself, and that no one function gives
       // a type: what is wrong with it is what there is to say.
-      if (!typed) return fail()
-      const shown = args.map((arg, i) => this.shownArg(arg, () => types[i])).join(', ')
-      return fail(found.length === 0 ? `no function '${name}' accepts (${shown})` : `'${name}' is ambiguous for (${shown})`)
+      if (!typed && convert < 0) return fail()
+      // An argument whose integer is what no function takes is shown as that
+      // integer: g(if b { x } else { 2.5 }) is a g(u32) as g(x) is.
+      const shownAt = (arg: AST.Expr, i: number): string => {
+        const leaf = intLeaf[i]
+        const type = leaf && !(alone[i] && isInteger(alone[i] as ResolvedType)) ? withoutRanges(leafType(leaf) as ResolvedType) : alone[i]
+        return type ? this.shownArg(type === alone[i] ? arg : (leaf as AST.Expr), () => type) : (exprText(arg) ?? '...')
+      }
+      const shown = args.map(shownAt).join(', ')
+      const floatedHere = convert < 0 ? undefined : floatedAt.get(fitting[0])?.[convert]
+      const leaf = floatedHere?.leaf
+      const why = !floatedHere || !leaf ? ''
+        : `: an integer is made a float only with as, as in ${exprText(leaf) ?? this.place(expr, convert)} as ${typeToString(floatedHere.float)}`
+      return fail(found.length === 0 ? `no function '${name}' accepts (${shown})${why}` : `'${name}' is ambiguous for (${shown})`)
     }
     this.picked.set(expr, found[0].member)
     return found[0].member
@@ -14035,18 +14066,33 @@ class CheckContext {
 
   // Checks the statements of a block in a scope of its own where it
   // declares nested functions, which are seen from the first of them to the
-  // end of the block (N5). A `let` there still goes to the scope of its
-  // function (N10).
+  // end of the block (N5). A `let` there goes to the block's own scope.
   private inBlock<T>(stmts: readonly AST.Statement[], check: () => T): T {
-    if (!stmts.some((st) => st.kind === 'FuncDecl' || st.kind === 'TypeFuncDecl')) return check()
-    const group = nestedGroup(stmts)
-    for (const decl of group) this.groups.set(decl, group)
+    // A block is a scope: a `let` in it is seen to the end of the block (3.3).
     const outer = this.currentScope
-    this.currentScope = { parent: outer, symbols: new Map(), bindings: true }
+    const block: Scope = { parent: outer, symbols: new Map(), block: true }
+    this.currentScope = block
     try {
+      if (!stmts.some((st) => st.kind === 'FuncDecl' || st.kind === 'TypeFuncDecl')) return check()
+      const group = nestedGroup(stmts)
+      for (const decl of group) this.groups.set(decl, group)
+      this.currentScope = { parent: block, symbols: new Map(), bindings: true }
       return check()
     } finally {
       this.currentScope = outer
+      // Its variables, for a later use of one of their names to be told
+      // where the one it meant was seen: kept by the function's scope (or
+      // the test's), which every later use in the function is inside, and
+      // which no nested function's use walks past to
+      let keeper = outer
+      while (!keeper.func && keeper.parent && keeper.parent !== this.moduleScope) keeper = keeper.parent
+      const ended = keeper.ended ?? new Map<string, number>()
+      for (const [name, sym] of block.symbols) {
+        const at = this.letAt.get(sym)
+        if (at !== undefined) ended.set(name, at)
+        blockWork.ended++
+      }
+      if (ended.size > 0) keeper.ended = ended
     }
   }
 
@@ -15326,6 +15372,93 @@ function bindTypes(of: AST.FuncDecl, params: AST.Field[], values: ComptimeValue[
   const input = decl.signature.input as AST.CompositeType
   input.fields = input.fields.filter((f) => !f.comptime)
   return decl
+}
+
+// The expressions that give an expression's value where it takes its type
+// from where it is used: the last expression of each branch of an `if` or
+// arm of a `match`, the value `??` falls back to and the one it takes
+// (an element read in bounds), the value in parentheses. Itself
+// where it is none of these.
+// A branch that always exits gives nothing (`exits`, as unifyBranches
+// leaves it out).
+// The names a block's end has handed on to the block around it, counted for
+// a test that they grow with the blocks and not with the function.
+export const blockWork = { ended: 0 }
+
+function valueLeaves(expr: AST.Expr, exits: (body: AST.FuncBody | AST.Expr) => boolean): AST.Expr[] {
+  const ofBody = (body: AST.FuncBody | AST.Expr | null): AST.Expr[] => {
+    if (!body || exits(body)) return []
+    if (body.kind === 'ArrowBody') return valueLeaves(body.expr, exits)
+    if (body.kind !== 'Block') return valueLeaves(body as AST.Expr, exits)
+    const last = body.stmts.at(-1)
+    return last?.kind === 'ExpressionStmt' ? valueLeaves(last.expr, exits) : []
+  }
+  switch (expr.kind) {
+    case 'IfExpr':
+      return [expr.thenBranch, ...expr.elifs.map((e) => e.thenBranch), expr.else_].flatMap(ofBody)
+    case 'MatchExpr':
+      return expr.arms.flatMap((arm) => ofBody(arm.body))
+    case 'GroupExpr':
+      return valueLeaves(expr.expr, exits)
+    case 'CoalesceExpr':
+      return [expr.expr, ...valueLeaves(expr.fallback, exits)]
+    case 'TupleExpr':
+      return expr.elements.length === 1 && !expr.elements[0].name && expr.elements[0].value ? valueLeaves(expr.elements[0].value, exits) : [expr]
+    default:
+      return [expr]
+  }
+}
+
+// The parts of a literal, each with the part of `param` it gives: a tuple's
+// elements by name or place (a shorthand field (x:) is the variable x), a
+// constructor's arguments (`constructs`: the call makes a struct), an
+// array's elements and a repeat's value (a row of a packed array, the
+// element of a slice, a many-pointer, a table or a framed array), the
+// operand of & for a pointer or a slice. Null where it is no such literal.
+function partsFor(expr: AST.Expr, param: ResolvedType, constructs: boolean): [AST.Expr, ResolvedType][] | null {
+  const byFields = (elements: AST.Arg[], fields: ResolvedField[]): [AST.Expr, ResolvedType][] =>
+    elements.flatMap((e, i): [AST.Expr, ResolvedType][] => {
+      const f = e.name ? fields.find((field) => field.name === e.name) : fields[i]
+      const value = argValue(e)
+      return value && f ? [[value, f.type]] : []
+    })
+  if (expr.kind === 'TupleExpr' && param.kind === 'tuple') return byFields(expr.elements, param.fields)
+  if (expr.kind === 'CallExpr' && param.kind === 'tuple' && constructs) return byFields(expr.args, param.fields)
+  const element = param.kind === 'array' ? rowOf(param) : param.kind === 'slice' ? unwrap(param.element) : null
+  if (expr.kind === 'ArrayExpr' && element) return expr.elements.map((e): [AST.Expr, ResolvedType] => [e, element])
+  if (expr.kind === 'RepeatExpr' && element) return [[expr.value, element]]
+  if (expr.kind === 'UnaryExpr' && expr.op === '&') {
+    // What & lays out: the array a pointer or many-pointer points to, the
+    // elements of a slice
+    const target = param.kind === 'pointer' ? unwrap(param.pointee)
+      : param.kind === 'slice' ? ({ kind: 'array', element: param.element, sizes: null } as ResolvedType)
+      : null
+    return target ? [[expr.operand, target]] : null
+  }
+  return null
+}
+
+// An element of an array: a row of a packed array ([2x2]T: a [2]T), else
+// the element
+function rowOf(array: ResolvedType & { kind: 'array' }): ResolvedType {
+  const sizes = array.sizes
+  return sizes && sizes.length > 1 ? { kind: 'array', element: array.element, sizes: sizes.slice(1) } : unwrap(array.element)
+}
+
+// The float a value of `type` would have an integer made to be a `param`:
+// the integer itself, or one of its parts, at any depth. Null where none.
+function intWhereFloat(type: ResolvedType, param: ResolvedType): ResolvedType | null {
+  const t = unwrap(type)
+  const p = unwrap(param)
+  if (isInteger(t)) return isFloat(p) ? p : null
+  if (t.kind === 'tuple' && p.kind === 'tuple') {
+    for (const [i, f] of t.fields.entries()) {
+      const float = i < p.fields.length ? intWhereFloat(f.type, p.fields[i].type) : null
+      if (float) return float
+    }
+  }
+  if (t.kind === 'array' && p.kind === 'array') return intWhereFloat(t.element, p.element)
+  return null
 }
 
 // The marks the checker leaves on the literals of an expression (that it is

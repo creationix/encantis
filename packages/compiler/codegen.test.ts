@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { parse } from './parser'
-import { typecheck } from './checker'
+import { blockWork as checkerWork, typecheck } from './checker'
 import type * as AST from './ast'
 import {
   exprToWat,
@@ -9,8 +9,10 @@ import {
   moduleToWat,
   typeToWasm,
   BuildError,
+  blockWork,
 } from './codegen'
 import { primitive, comptimeInt, comptimeFloat, tuple, field, VOID } from './types'
+import { runTestsOfSource, watOfSource } from './test-utils'
 
 // === Test Helpers ===
 
@@ -5406,4 +5408,95 @@ export func get_wide(p: *P) -> bool => p.y == 5
   expect(() => put_wide(top)).toThrow()
   expect(() => get_wide(top)).toThrow()
   expect(modWat('type P = (x: u64, y: u128)\nfunc get() -> u128 => 5\nexport func f(p: *mut P) { p.y = get() }')).not.toContain('(i32.const 8))')
+})
+
+describe('a let is seen to the end of its block (3.3)', () => {
+  // After a block its name is the variable before it, also where the block
+  // is a defer's, emitted again at a return before the value returned.
+  test('a later variable of its name is that one, after every kind of block', async () => {
+    const source = `func f(c: bool, p: ?*i64, n: u32) -> i32 {
+  defer if c { let x: i64 = 5 }
+  if c { let x: i64 = 5 } elif n > 2 { let x: f64 = 1.5 } else { let x: i64 = 6 }
+  if let v = p { let x: i64 = v.* }
+  match n {
+    0 => { let x: i64 = 1 }
+    _ => { let x: f32 = 2.0 }
+  }
+  for i in n { let x: i64 = i as i64 }
+  while n > 100 { let x: i64 = 2 }
+  let y = if c {
+    let x: i64 = 7
+    x as i32
+  } else { 0 }
+  let x: i32 = 3
+  return x + y
+}
+test "x is the i32" { assert f(true, &9, 3) == 10 && f(false, 0, 0) == 3 }`
+    expect(await runTestsOfSource(source)).toEqual({ ran: ['x is the i32'], failed: [] })
+  })
+
+  // A repeated value is computed for each element: a let without a value in
+  // it is zero for each, in registers and laid out in memory alike.
+  test('a let without a value in a repeated value is zero for each element', async () => {
+    const value = `if true {
+    let x: u32
+    x += 1
+    x
+  } else { 0 }`
+    const source = `func f() -> [3]u32 => [${value}; 3]
+func g() -> *[3]u32 => &[${value}; 3]
+test "each is 1" {
+  let a = f()
+  let p = g()
+  assert a[0] == 1 && a[1] == 1 && a[2] == 1
+  assert p[0] == 1 && p[1] == 1 && p[2] == 1
+}`
+    expect(await runTestsOfSource(source)).toEqual({ ran: ['each is 1'], failed: [] })
+  })
+
+  // What a block's lets declare is taken back at its end with work that
+  // grows with the block and not with the function: the checker hands on and
+  // codegen puts back a few names for each block, however many came before.
+  test('the names of many blocks are taken back in linear work', () => {
+    const work = (n: number) => {
+      const body = Array.from({ length: n }, (_, k) => `  if c { let v${k}: u32 = ${k} }`).join('\n')
+      const [ended, restored] = [checkerWork.ended, blockWork.restored]
+      watOfSource(`export func f(c: bool) -> u32 {\n${body}\n  return 0\n}\n`)
+      return [checkerWork.ended - ended, blockWork.restored - restored]
+    }
+    const [small, large] = [work(500), work(2000)]
+    // Nested, each block inside the one before
+    const nested = (n: number) => {
+      const body = `${Array.from({ length: n }, (_, k) => `if c { let v${k}: u32 = ${k}`).join('\n')}\n${'}'.repeat(n)}`
+      const [ended, restored] = [checkerWork.ended, blockWork.restored]
+      watOfSource(`export func f(c: bool) -> u32 {\n${body}\n  return 0\n}\n`)
+      return [checkerWork.ended - ended, blockWork.restored - restored]
+    }
+    const [shallow, deep] = [nested(20), nested(80)]
+    for (const k of [0, 1]) {
+      expect(small[k]).toBeGreaterThan(0)
+      expect(large[k]).toBeLessThanOrEqual(4 * small[k] + 8)
+      expect(shallow[k]).toBeGreaterThan(0)
+      expect(deep[k]).toBeLessThanOrEqual(4 * shallow[k] + 8)
+    }
+  })
+
+  // A let without a value is zero each time it is reached: in a loop's
+  // condition too, which runs on every pass.
+  test('a let without a value in a while condition is zero on every pass', async () => {
+    const source = `func f() -> u32 {
+  let n: u32 = 0
+  while if true {
+    let x: u32
+    x += 1
+    x == 1
+  } else { false } {
+    n += 1
+    if n == 5 { break }
+  }
+  return n
+}
+test "five passes" { assert f() == 5 }`
+    expect(await runTestsOfSource(source)).toEqual({ ran: ['five passes'], failed: [] })
+  })
 })
