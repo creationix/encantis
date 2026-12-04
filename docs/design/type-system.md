@@ -521,9 +521,9 @@ Function values are only comptime and monomorphized, so there are no indirect ca
 
 **Call depth:** `none` also doesn't count recursion, so unbounded recursion overflows the host's native stack. That's separate from types. Either a stack check at each export's entry, using an estimated worst depth, or a rule that `none` refuses recursion the compiler can't bound. It's for the feature review of `encantis lib`.
 
-## 6. The recommended design, worked through
+## 6. The chosen design, worked through
 
-B (bidirectional, local variables), L2 (literal classes), W2 (bounds over the lattice), O3 with R2 (requirements), C2, N2 and flow facts in their own pass. A function body is checked in four steps:
+B (bidirectional, local variables), L2 (literal classes), W2 (bounds over the lattice), O2 (no overloading), R2 (generics checked once against built-in operator classes), N2 and flow facts, including linear marks, in their own pass. A function body is checked in four steps:
 
 1. **Resolve names** to declarations, which fixes pattern 2 by itself.
 2. **Generate constraints** bidirectionally:
@@ -550,38 +550,32 @@ func mean(xs: []u32) -> f64 {
 
 If the author meant a float mean, they write `total as f64 / xs.len`, as today. Inference doesn't guess that.
 
-The same body with an overloaded call would be resolved under O3 only by *requirements* on generic parameters, after their types are solved. There is no search.
+With no overloading (O2), every call names one function, so there is no search.
 
-## 7. What the recommendation would change
+## 7. What the decisions change
 
 **Breaking changes:**
-1. **Overloading** (O3): free overloading goes away. `hash` and `eq` become requirements of `Set` and `Map`, and the key types (Monkey Fist's three, the examples' two) declare them.
-2. **Generic requirements** (R2): generics that use `==`, `<`, arithmetic or `hash` on a type parameter say so in their signature. Reference §8.3, "a generic states no requirements", is replaced.
-3. **`if comptime`** (C2): both branches are type-checked. No code uses it today.
-4. **Structural widening of values** (open question in §5.2): possibly only literals widen field by field.
+1. **Overloading is removed (O2).** `hash` and `eq` reach `Set` and `Map` as comptime function parameters. The key types (Monkey Fist's three, the examples' two) give theirs by name, and the call-site lookup (`callAtSite`) goes away.
+2. **Generic requirements (R2).** Generics that use `==`, `<` or arithmetic on a type parameter say so in the signature (`T: eq`, `T: ord`, `T: num`). Reference §8.3, "a generic states no requirements", is replaced. A type parameter is opaque: no fields (P1).
+3. **`if comptime` is removed (C3).** No code uses it.
+4. **Struct values don't widen.** A field declared with a concrete type never widens. Literals with no declared type, and generic types, stay abstract until their uses decide them.
+5. **Pointers are valid by construction (S2).** Allocation is typed (`alloc(T, n)`), host buffers are read through checked views, and integer-to-pointer casts, many-pointer indexing and arithmetic, and frame scans are `unsafe`.
+6. **Linear marks (§5.9).** `lib/stack.ents`'s `Mark` is linear, a `keep` parameter mode reads one without using it up, and a global keeps a plain address through `unmark` and `unsafe`.
 
 **Not breaking, but it changes what's accepted:**
 - Untyped `let`s are inferred from their uses (L2, W2). Code that compiles today means the same; some code refused today compiles.
 - Range proofs come from an analysis (N2), with the same rules as today, and its errors can explain themselves.
+- Effects are inferred (E1), and show in hover and in `encantis lib`'s header.
 
 **Unchanged:**
 - Every signature is written.
 - Monomorphization and zero cost.
-- Every implicit conversion in the reference's table: it becomes the solver's lattice.
+- Every implicit conversion of a single value in the reference's table: it becomes the solver's lattice.
 - Exact constants, casts, optionals, host references and method-form calls.
 
-## 8. Questions for the owner
+## 8. Decisions
 
-1. **The core: B** (bidirectional with local variables, recommended), **A** (today's, formalized), **C** (MLsub) or **D** (plain HM)?
-2. **Widening in inference: W2** (bounds over the lattice, recommended) or **W1** (Rust-style, order-dependent)?
-3. **Overloading: O3** (requirements, recommended with R2), **O2** (none: pass functions) or **O1** (keep)?
-4. **Generics: R2** (checked once against requirements, recommended), **R1** (templates) or **R3** (hybrid)?
-5. **`if comptime`: C2** (both branches checked, recommended), **C1** (keep) or **C3** (remove)?
-6. **Ranges: N2** (an analysis after inference, recommended), **N1** (in the types) or **N3** (refinement solver)?
-7. **Should struct and array values widen field by field** (§5.2 open question), or only literals?
-8. **Field requirements on type parameters: P1** (none, recommended: no code reads a field of a `T`) **or P2** (restricted row polymorphism)?
-9. **Linear and affine types, and effects:** confirm they're deferred to the feature review (§5.9, §5.11).
-10. **Spatial safety for `--checks none`: S2** (pointers valid by construction, with `unsafe` hatches, recommended), **S3** (checked hatches) or **S1** (trust, as today)?
+Every question is decided; see the table at the top. The options not taken, and their pros and cons, stay in §4 and §5 as the record of why.
 
 ## References
 
