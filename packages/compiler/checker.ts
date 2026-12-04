@@ -8350,10 +8350,21 @@ class CheckContext {
     const types = alone.flatMap((type) => type ?? [])
     const typed = types.length === args.length
 
-    const candidates = members.flatMap((member) => {
+    const offered = members.flatMap((member) => {
       const sym = this.moduleScope.symbols.get(member)
       return sym?.kind === 'func' && sym.type.params.length === args.length ? [{ member, params: sym.type.params }] : []
     })
+    // A typed integer is never made a float to pick a function: only an
+    // untyped literal adapts (#364). gt(x, 2.5) with x a u32 is no call of
+    // gt(f64, f64). An argument that takes its type from the parameter (an
+    // if, a match, a ??) makes a float of each typed integer it gives as
+    // well: g(if b { x } else { 2.5 }) is no call of g(f64) either.
+    const intLeaf = args.map((arg) => valueLeaves(arg).find((leaf) => {
+      const type = this.alone(leaf)
+      return type !== null && hasOwnType(type) && isInteger(type)
+    }))
+    const floated = (c: (typeof offered)[number]) => c.params.findIndex((p, i) => intLeaf[i] !== undefined && isFloat(p.type))
+    const candidates = offered.filter((c) => floated(c) < 0)
     // The type of a value that is only known to lie in a range (a loop
     // counter that is a u32#12) is its type without the range, unless a
     // parameter asks for that very range.
@@ -8412,20 +8423,26 @@ class CheckContext {
     const deep = (param: ResolvedType, i: number, type: ResolvedType) => laidLiteral(args[i], param, type)
     if (found.length !== 1) found = exact((type) => type, deep)
     if (found.length !== 1) found = exact(withoutRanges, deep)
-    // Else the one function the arguments can be passed to, but a typed
-    // integer is never made a float to pick one: only an untyped literal
-    // adapts (#364). gt(x, 2.5) with x a u32 is no call of gt(f64, f64).
-    const floated = (c: (typeof candidates)[number]) => c.params.findIndex((p, i) => own[i] !== null && isInteger(own[i] as ResolvedType) && isFloat(p.type))
-    const fitting = found.length === 1 ? found : candidates.filter((c) => args.every((arg, i) => this.fits(arg, c.params[i].type)))
+    // Else the one function the arguments can be passed to (that makes no
+    // integer a float)
+    const fitting = found.length === 1 ? found : offered.filter((c) => args.every((arg, i) => this.fits(arg, c.params[i].type)))
     if (found.length !== 1) found = fitting.filter((c) => floated(c) < 0)
     if (found.length !== 1) {
+      const convert = found.length === 0 && fitting.length > 0 ? floated(fitting[0]) : -1
       // An argument that is nothing by itself, and that no one function gives
       // a type: what is wrong with it is what there is to say.
-      if (!typed) return fail()
-      const shown = args.map((arg, i) => this.shownArg(arg, () => types[i])).join(', ')
-      const convert = found.length === 0 && fitting.length > 0 ? floated(fitting[0]) : -1
-      const why = convert < 0 ? ''
-        : `: an integer is made a float only with as, as in ${exprText(args[convert]) ?? this.place(expr, convert)} as ${typeToString(fitting[0].params[convert].type)}`
+      if (!typed && convert < 0) return fail()
+      // An argument whose integer is what no function takes is shown as that
+      // integer: g(if b { x } else { 2.5 }) is a g(u32) as g(x) is.
+      const shownAt = (arg: AST.Expr, i: number): string => {
+        const leaf = intLeaf[i]
+        const type = leaf && !(alone[i] && isInteger(alone[i] as ResolvedType)) ? this.alone(leaf) : alone[i]
+        return type ? this.shownArg(type === alone[i] ? arg : (leaf as AST.Expr), () => type) : (exprText(arg) ?? '...')
+      }
+      const shown = args.map(shownAt).join(', ')
+      const leaf = convert < 0 ? undefined : intLeaf[convert]
+      const why = !leaf ? ''
+        : `: an integer is made a float only with as, as in ${exprText(leaf) ?? this.place(expr, convert)} as ${typeToString(fitting[0].params[convert].type)}`
       return fail(found.length === 0 ? `no function '${name}' accepts (${shown})${why}` : `'${name}' is ambiguous for (${shown})`)
     }
     this.picked.set(expr, found[0].member)
@@ -15067,6 +15084,35 @@ function bindTypes(of: AST.FuncDecl, params: AST.Field[], values: ComptimeValue[
   const input = decl.signature.input as AST.CompositeType
   input.fields = input.fields.filter((f) => !f.comptime)
   return decl
+}
+
+// The expressions that give an expression's value where it takes its type
+// from where it is used: the last expression of each branch of an `if` or
+// arm of a `match`, the value `??` falls back to and the one it takes
+// (an element read in bounds), the value in parentheses. Itself
+// where it is none of these.
+function valueLeaves(expr: AST.Expr): AST.Expr[] {
+  const ofBody = (body: AST.FuncBody | AST.Expr | null): AST.Expr[] => {
+    if (!body) return []
+    if (body.kind === 'ArrowBody') return valueLeaves(body.expr)
+    if (body.kind !== 'Block') return valueLeaves(body as AST.Expr)
+    const last = body.stmts.at(-1)
+    return last?.kind === 'ExpressionStmt' ? valueLeaves(last.expr) : []
+  }
+  switch (expr.kind) {
+    case 'IfExpr':
+      return [expr.thenBranch, ...expr.elifs.map((e) => e.thenBranch), expr.else_].flatMap(ofBody)
+    case 'MatchExpr':
+      return expr.arms.flatMap((arm) => ofBody(arm.body))
+    case 'GroupExpr':
+      return valueLeaves(expr.expr)
+    case 'CoalesceExpr':
+      return [expr.expr, ...valueLeaves(expr.fallback)]
+    case 'TupleExpr':
+      return expr.elements.length === 1 && !expr.elements[0].name && expr.elements[0].value ? valueLeaves(expr.elements[0].value) : [expr]
+    default:
+      return [expr]
+  }
 }
 
 // The marks the checker leaves on the literals of an expression (that it is

@@ -11,6 +11,7 @@ import {
   BuildError,
 } from './codegen'
 import { primitive, comptimeInt, comptimeFloat, tuple, field, VOID } from './types'
+import { runTestsOfSource } from './test-utils'
 
 // === Test Helpers ===
 
@@ -5347,5 +5348,50 @@ export func get(p: *Point) -> f32 => p.y
 export func put(p: *mut Point, v: f32) { p.y = v }`)
     expect(wat).toContain('(f32.load offset=4 (local.get $p))')
     expect(wat).toContain('(f32.store offset=4 (local.get $p) (local.get $v))')
+  })
+})
+
+describe('a let is seen to the end of its block (3.3)', () => {
+  // After a block its name is the variable before it, also where the block
+  // is a defer's, emitted again at a return before the value returned.
+  test('a later variable of its name is that one, after every kind of block', async () => {
+    const source = `func f(c: bool, p: ?*i64, n: u32) -> i32 {
+  defer if c { let x: i64 = 5 }
+  if c { let x: i64 = 5 } elif n > 2 { let x: f64 = 1.5 } else { let x: i64 = 6 }
+  if let v = p { let x: i64 = v.* }
+  match n {
+    0 => { let x: i64 = 1 }
+    _ => { let x: f32 = 2.0 }
+  }
+  for i in n { let x: i64 = i as i64 }
+  while n > 100 { let x: i64 = 2 }
+  let y = if c {
+    let x: i64 = 7
+    x as i32
+  } else { 0 }
+  let x: i32 = 3
+  return x + y
+}
+test "x is the i32" { assert f(true, &9, 3) == 10 && f(false, 0, 0) == 3 }`
+    expect(await runTestsOfSource(source)).toEqual({ ran: ['x is the i32'], failed: [] })
+  })
+
+  // A let without a value is zero each time it is reached: in a loop's
+  // condition too, which runs on every pass.
+  test('a let without a value in a while condition is zero on every pass', async () => {
+    const source = `func f() -> u32 {
+  let n: u32 = 0
+  while if true {
+    let x: u32
+    x += 1
+    x == 1
+  } else { false } {
+    n += 1
+    if n == 5 { break }
+  }
+  return n
+}
+test "five passes" { assert f() == 5 }`
+    expect(await runTestsOfSource(source)).toEqual({ ran: ['five passes'], failed: [] })
   })
 })

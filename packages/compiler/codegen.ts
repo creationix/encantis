@@ -75,6 +75,9 @@ export interface CodegenContext {
   // The current function's wasm locals and params, each with the variable
   // part it holds (see claimLocals).
   claimed?: Map<string, string>
+  // How many loop conditions the code being emitted is in: code that runs
+  // on every pass, outside the loop's body (see letToWat)
+  repeated?: number
   // The locals of the variable an `if let` binds, which is seen only in its
   // then-branch (see withBinding).
   bindings?: Map<AST.IfExpr | AST.ElifBranch, string[]>
@@ -3591,7 +3594,7 @@ function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
     // declaration runs (3.3). Wasm zeroes a local once per call, so only in
     // a loop is it set again, on every pass; an optional host reference is
     // set to none wherever it is declared.
-    const inLoop = ctx.deferFrames?.some((frame) => frame.loop) ?? false
+    const inLoop = (ctx.repeated ?? 0) > 0 || (ctx.deferFrames?.some((frame) => frame.loop) ?? false)
     const sets: string[] = []
     for (const [, names] of ctx.declared?.get(stmt) ?? []) {
       for (const n of names) {
@@ -3779,7 +3782,14 @@ function returnToWat(stmt: AST.ReturnStmt, ctx: CodegenContext): string {
 }
 
 function whileToWat(stmt: AST.WhileStmt, ctx: CodegenContext): string {
-  const cond = exprToWat(stmt.condition, ctx)
+  // The condition runs on every pass, as the body does
+  ctx.repeated = (ctx.repeated ?? 0) + 1
+  let cond: string
+  try {
+    cond = exprToWat(stmt.condition, ctx)
+  } finally {
+    ctx.repeated--
+  }
   const body = bodyToWat(stmt.body, ctx, false, true)
 
   return `(block $break
@@ -4065,6 +4075,9 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
   if (!ctx.deferFrames) ctx.deferFrames = []
   const frames = ctx.deferFrames
   frames.push({ loop, defers: [] })
+  // A let is seen to the end of its block (3.3): after it, its name is what
+  // it was before, also where the block is a defer's, emitted again later.
+  const outside = new Map(ctx.locals)
   try {
     // Where nothing takes an arrow body's value, as in a loop, it is dropped.
     if (body.kind === 'ArrowBody') {
@@ -4097,6 +4110,8 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
     return init.filter(Boolean).join('\n')
   } finally {
     frames.pop()
+    ctx.locals.clear()
+    for (const [name, names] of outside) ctx.locals.set(name, names)
   }
 }
 

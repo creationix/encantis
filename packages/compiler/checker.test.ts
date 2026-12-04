@@ -3223,6 +3223,13 @@ describe('functions that share a name', () => {
     expect(errs(`${gt}\nfunc f(x: u32) -> bool => gt(x, 2.5)`))
       .toEqual(["no function 'gt' accepts (u32, float(2.5)): an integer is made a float only with as, as in x as f64"])
     expect(called(gt, 'func f(x: u32) -> bool => gt(x as f64, 2.5) || gt(2, 2.5)', 'gt')).toEqual(['gt:f64|f64', 'gt:f64|f64'])
+    // Nor through an argument that takes its type from the parameter: an
+    // if or a match that gives x in a branch.
+    const g = 'func g(a: f64) -> u32 => 1\nfunc g(a: bool) -> u32 => 2\n'
+    const refused = "no function 'g' accepts (u32): an integer is made a float only with as, as in x as f64"
+    expect(errs(`${g}func f(b: bool, x: u32) -> u32 => g(if b { x } else { 2.5 }) + g(match x { 0 => x _ => 1.5 })`)).toEqual([refused, refused])
+    // (g(f64) is the first of its name, which a call names as it is)
+    expect(called(g, 'func f(b: bool, x: u32) -> u32 => g(if b { 1 } else { 2.5 }) + g(if b { x as f64 } else { 2.5 }) + g(b)', 'g')).toEqual(['g:bool'])
     // A single function of its name still widens (2.10).
     expect(errs('func half(a: f64) -> f64 => a / 2.0\nfunc f(x: u32) -> f64 => half(x)')).toEqual([])
     // Two that are exact alike are still ambiguous: the typed u8 is a u8 for

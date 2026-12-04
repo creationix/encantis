@@ -6017,7 +6017,7 @@ no function 'hash' accepts (f64)
 
 These are the messages of a name that several functions share. A name that only one function has leaves no choice, and its call is checked argument by argument (in an instance of a generic, arguments it refuses give the one error of [8.3](#83-requirements) instead): with only `func min(a: u32, b: u32)` declared (it takes the builtin's place, [10](#10-builtin-functions)), `min(x, y)` for two `f64`s is `argument 1: cannot assign f64 to u32` and the same for argument 2.
 
-`hash(5:u64)` says which. A typed argument that is no parameter's exact type is ambiguous in the same way when more than one function could take it: a `u8` widens to the `u32` and to the `u64`. A cast says which: `hash(b as u32)`. A literal has no type of its own and never decides by itself. Beside arguments that have a type it decides nothing either: a function whose typed arguments are exactly its parameter types, and whose literals fit their parameters, is the one called, before any function that would convert an argument. `gt(x, 10)` with `x: u32` is `gt(a: u32, b: u32)`: `x` is a `u32` and `10` fits one, while `gt(a: f64, b: f64)` would convert `x`. A typed integer is never made a float to pick a function, though: only a literal adapts, so `gt(x, 2.5)` calls neither (`no function 'gt' accepts (u32, float(2.5)): an integer is made a float only with as, as in x as f64`), and `gt(x as f64, 2.5)` says which. A name that only one function has still widens a `u32` it is given for an `f64` ([2.10](#210-type-conversions)).
+`hash(5:u64)` says which. A typed argument that is no parameter's exact type is ambiguous in the same way when more than one function could take it: a `u8` widens to the `u32` and to the `u64`. A cast says which: `hash(b as u32)`. A literal has no type of its own and never decides by itself. Beside arguments that have a type it decides nothing either: a function whose typed arguments are exactly its parameter types, and whose literals fit their parameters, is the one called, before any function that would convert an argument. `gt(x, 10)` with `x: u32` is `gt(a: u32, b: u32)`: `x` is a `u32` and `10` fits one, while `gt(a: f64, b: f64)` would convert `x`. A typed integer is never made a float to pick a function, though: only a literal adapts, so `gt(x, 2.5)` calls neither (`no function 'gt' accepts (u32, float(2.5)): an integer is made a float only with as, as in x as f64`), and `gt(x as f64, 2.5)` says which. So does an integer an argument gives where it takes its type from the parameter, from a branch of an `if` or an arm of a `match`: with `g(a: f64)` and `g(a: bool)`, `g(if b { x } else { 2.5 })` is `no function 'g' accepts (u32): ...`. A name that only one function has still widens a `u32` it is given for an `f64` ([2.10](#210-type-conversions)).
 
 ```ents
 func gt(a: u32, b: u32) -> bool => a > b
@@ -6040,12 +6040,17 @@ func gt(a: u32, b: u32) -> bool => a > b
 func gt(a: f64, b: f64) -> bool => a > b
 func half(a: f64) -> f64 => a / 2
 
+func g(a: f64) -> u32 => 1
+func g(a: bool) -> u32 => 2
+
 export func h(x: u32) -> bool => gt(x, 2.5)
 export func k(x: u32) -> f64 => half(x)            // the one half: x widens
+export func m(b: bool, x: u32) -> u32 => g(if b { x } else { 2.5 })
 ```
 
 ```errors
 no function 'gt' accepts (u32, float(2.5)): an integer is made a float only with as, as in x as f64
+no function 'g' accepts (u32): an integer is made a float only with as, as in x as f64
 ```
 
 The same holds inside a tuple, a struct literal or `&` of one: its typed parts are exact where they are the parameter's parts, and its literals only have to fit. `far((x, 1))` with `x: u32` is `far(p: (u32, u32))`, and `far((x, 1))` with `x: u64` is the other one. A tuple literal gives a struct's fields by name, or by place where an element has no name ([2.8](#struct-constructors)), and its parts are the fields they give, however deep the literal stands: `(y: 1, x: n)` and `(n, 1)` are as exact for a `(x: u32, y: u32)` as `(x: n, y: 1)` is, and so are `&(y: 1, x: n)` for a `*(x: u32, y: u32)` and `(n: k, at: (y: 1, x: 2))` for a `(at: (x: i32, y: i32), n: u8)`. Laying a literal out this way only settles a call that is not settled without it: where one function is exact for the literal as it is written, that one is called. An array literal is untyped as a whole, even where an element has a type.
