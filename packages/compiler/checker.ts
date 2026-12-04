@@ -3945,6 +3945,9 @@ class CheckContext {
     return fail(what.span.start, `a comptime condition must be a compile-time constant: ${what.said}`)
   }
 
+  // The saturating constants being given a type (coerce)
+  private saturatedCoercing = new WeakSet<AST.Expr>()
+
   // The saturating operations whose type is being looked at by themselves
   private sizingSaturated = new WeakSet<AST.Expr>()
 
@@ -3972,7 +3975,18 @@ class CheckContext {
     // checked as is the value that type holds: ~0:u8 is 255. So is a float
     // given a float type: 1.0e-50:f32 is 0, as at run time.
     if (expr.kind === 'AnnotationExpr') {
-      const value = this.evalComptimeExpr(expr.expr, typed)
+      let value = this.evalComptimeExpr(expr.expr, typed)
+      // A saturating operation is a constant at the type written for it,
+      // (250 +| 10):u8, once that type is seen (4.1)
+      if (!value && hasSaturating(expr.expr) && !this.exprTypes.has(expr) && !this.sizingSaturated.has(expr)) {
+        this.sizingSaturated.add(expr)
+        try {
+          this.alone(expr)
+        } finally {
+          this.sizingSaturated.delete(expr)
+        }
+        value = this.evalComptimeExpr(expr.expr, typed)
+      }
       const type = this.exprTypes.get(expr)
       if (typed || !value || !type) return value
       const held = unwrap(type)
@@ -9177,6 +9191,23 @@ class CheckContext {
   }
 
   private coerce(expr: AST.Expr, actual: ResolvedType, expected: ResolvedType, prefix = ''): void {
+    // A saturating operation of constants is judged by the value it has at
+    // the type it is given, once given it: 250 +| 10 is 255 as a u8, which is
+    // no u8#252 (4.1).
+    if (actual.kind === 'comptime_int' && !this.saturatedCoercing.has(expr) && hasSaturating(expr)) {
+      this.saturatedCoercing.add(expr)
+      const reported = this.errorsReported
+      try {
+        this.coerce(expr, actual, expected, prefix)
+      } finally {
+        this.saturatedCoercing.delete(expr)
+      }
+      const value = this.errorsReported === reported ? this.evalComptimeExpr(expr) : null
+      if (value?.kind === 'int' && !typeAssignable(expected, comptimeInt(value.value))) {
+        this.error(expr.span.start, `${prefix}cannot assign int(${value.value}) to ${typeToString(expected)}`)
+      }
+      return
+    }
     // Its error is already reported: what it is used for says nothing more.
     // Nor does what is assigned to something of a type that did not resolve.
     if (actual === RECOVERY || unresolved(expected)) return
@@ -12308,13 +12339,7 @@ class CheckContext {
   // The value of a constant with a saturating operator in it, which has one
   // once it has a type (4.1): at the type of the parameter it is given for.
   private saturatedAt(expr: AST.Expr, type: () => ResolvedType): ComptimeValue | null {
-    const saturating = (e: AST.Expr): boolean => {
-      const u = ungrouped(e)
-      if (u.kind === 'BinaryExpr') return ['+|', '-|', '*|'].includes(u.op) || saturating(u.left) || saturating(u.right)
-      if (u.kind === 'UnaryExpr') return saturating(u.operand)
-      return false
-    }
-    if (!saturating(expr)) return null
+    if (!hasSaturating(expr)) return null
     const wanted = type()
     if (!isInteger(unwrap(wanted))) return null
     this.attempt(null, () => this.checkExpr(expr, wanted))
@@ -16447,6 +16472,16 @@ function standIn(constants: ResolvedType[]): ResolvedType {
 // Each value of \`l op r\` where one of them is an if or a match of constants,
 // computed exactly; null where one can't be (a quotient by 0), or there
 // would be too many.
+// Whether a saturating operator is in an expression, through operators,
+// parentheses and types written for its parts
+function hasSaturating(e: AST.Expr): boolean {
+  const u = ungrouped(e)
+  if (u.kind === 'BinaryExpr') return ['+|', '-|', '*|'].includes(u.op) || hasSaturating(u.left) || hasSaturating(u.right)
+  if (u.kind === 'UnaryExpr') return hasSaturating(u.operand)
+  if (u.kind === 'AnnotationExpr') return hasSaturating(u.expr)
+  return false
+}
+
 function eachValue(op: string, l: ComptimeIntRT, r: ComptimeIntRT): bigint[] | null {
   const ls = l.values ?? [l.value]
   const rs = r.values ?? [r.value]

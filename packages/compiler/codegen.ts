@@ -1529,7 +1529,13 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
 }
 
 function unaryToWat(expr: AST.UnaryExpr, ctx: CodegenContext): string {
-  const operand = exprToWat(expr.operand, ctx)
+  // Generated where it is used: a literal laid out in a cell stores only its
+  // run-time parts, which the whole operand would generate again.
+  let generated: string | undefined
+  const operand = (): string => {
+    if (generated === undefined) generated = exprToWat(expr.operand, ctx)
+    return generated
+  }
 
   // Get type from checker - must be recorded
   const type = lookupExprType(expr, ctx)
@@ -1542,26 +1548,26 @@ function unaryToWat(expr: AST.UnaryExpr, ctx: CodegenContext): string {
     case '-': {
       // Negate: 0 - x for integers, neg for floats
       if (isFloat(type)) {
-        return `(${wt}.neg ${operand})`
+        return `(${wt}.neg ${operand()})`
       }
       const nw = wideIntParts(type)
-      if (nw > 1) return wideCall(nw, 'neg', operand)
-      return truncateSubWord(`(${wt}.sub (${wt}.const 0) ${operand})`, type)
+      if (nw > 1) return wideCall(nw, 'neg', operand())
+      return truncateSubWord(`(${wt}.sub (${wt}.const 0) ${operand()})`, type)
     }
 
     case '~': {
       // Bitwise NOT
       const nw = wideIntParts(type)
       if (nw > 1) {
-        const parts = trySplitMultiValue(operand, nw)
-        return parts ? parts.map(p => `(i64.xor ${p} (i64.const -1))`).join(' ') : wideCall(nw, 'not', operand)
+        const parts = trySplitMultiValue(operand(), nw)
+        return parts ? parts.map(p => `(i64.xor ${p} (i64.const -1))`).join(' ') : wideCall(nw, 'not', operand())
       }
-      return truncateSubWord(`(${wt}.xor ${operand} (${wt}.const -1))`, type)
+      return truncateSubWord(`(${wt}.xor ${operand()} (${wt}.const -1))`, type)
     }
 
     case '!':
       // Logical NOT: x == 0
-      return `(i32.eqz ${operand})`
+      return `(i32.eqz ${operand()})`
 
     case '&': {
       if (expr.operand.kind === 'IndexExpr') {
@@ -1573,7 +1579,7 @@ function unaryToWat(expr: AST.UnaryExpr, ctx: CodegenContext): string {
       // refuses & before any other pointer.
       const innerType = lookupExprType(expr.operand, ctx)
       if (innerType && (innerType.kind === 'pointer' || innerType.kind === 'slice')) {
-        return operand
+        return operand()
       }
       // Anonymous data allocation: look up data section ref
       const innerExpr = addressedLiteral(expr.operand)
@@ -1585,13 +1591,13 @@ function unaryToWat(expr: AST.UnaryExpr, ctx: CodegenContext): string {
       const cell = lookupExprType(expr, ctx)
       if (ref && cell?.kind === 'pointer' && innerExpr.kind !== 'ArrayExpr' && innerExpr.kind !== 'RepeatExpr' &&
           isRuntimeExpr(innerExpr, ctx)) {
-        const stores = cellStores(innerExpr, cell.pointee, ref.ptr, ctx) ?? storeToMemory(cell.pointee, `(i32.const ${ref.ptr})`, operand, ctx)
+        const stores = cellStores(innerExpr, cell.pointee, ref.ptr, ctx) ?? storeToMemory(cell.pointee, `(i32.const ${ref.ptr})`, operand(), ctx)
         return `${stores}\n(i32.const ${ref.ptr})`
       }
       if (ref) {
         return `(i32.const ${ref.ptr})`
       }
-      return operand
+      return operand()
     }
 
     default:

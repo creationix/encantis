@@ -1108,7 +1108,13 @@ func pairs(x: u32) -> u32 {
   return r.items[1].1
 }
 
+func deep(x: u32) -> u32 {                      // each cell stores its x once
+  let p = &(x, &(x, &(x, &(x, &(x, &(x, &(x, &(x, &(x, &(x, &(x, &(x, &(x, &(x, &(x, &(x, &(x, &(x, 0:u32))))))))))))))))))
+  return p.1.*.1.*.0
+}
+
 test "a tuple's constant parts are written once, as an array's are" {
+  assert deep(3) == 3
   assert marked(1) == 1 && marked(2) == 2
   assert pairs(5) == 1 && pairs(6) == 2
   assert tally(3) == 1
@@ -7191,7 +7197,7 @@ integer '/' by zero: it always traps
 
 <!-- spec:end -->
 
-**Saturating arithmetic.** `+|`, `-|` and `*|` (and `+|=`, `-|=`, `*|=`) clamp at the bounds of the type instead of wrapping: the result is the exact sum, difference or product when it fits, else the bound it went past. `250:u8 +| 10` is 255, `3:u8 -| 5` is 0, `-100:i8 -| 100` is -128. They take integers of 64 bits or fewer (a float is `'+|' needs integer operands, not f64`; on a wide integer they are not implemented: `'+|' on u128 is not supported yet`), and bind as `+` and `*` do. Each is a call of a small function the compiler adds to the module, one per operator and type used (`$__sat_add_u8`), which computes the exact result in an `i64` for 32 bits or fewer, and checks the wrapped one for overflow at 64 bits. Of constants of a type it is a constant, clamped as at run time, and so it is where a type is given for it: a `def` with its type, `def full: u8 = 250 +| 10`, or the argument for a `comptime n: u8`. With no type at all it has no bounds and is no constant: `[2 +| 1]u8` is `array length must be a compile-time constant`.
+**Saturating arithmetic.** `+|`, `-|` and `*|` (and `+|=`, `-|=`, `*|=`) clamp at the bounds of the type instead of wrapping: the result is the exact sum, difference or product when it fits, else the bound it went past. `250:u8 +| 10` is 255, `3:u8 -| 5` is 0, `-100:i8 -| 100` is -128. They take integers of 64 bits or fewer (a float is `'+|' needs integer operands, not f64`; on a wide integer they are not implemented: `'+|' on u128 is not supported yet`), and bind as `+` and `*` do. Each is a call of a small function the compiler adds to the module, one per operator and type used (`$__sat_add_u8`), which computes the exact result in an `i64` for 32 bits or fewer, and checks the wrapped one for overflow at 64 bits. Of constants of a type it is a constant, clamped as at run time, and so it is where a type is given for it: a `def` with its type, `def full: u8 = 250 +| 10`, or the argument for a `comptime n: u8`, also with the type written, `(250 +| 10):u8`. Where it is given a ranged type, the value it has there is what must fit: `250 +| 10` is 255 as a `u8`, so it is no `u8#252`. With no type at all it has no bounds and is no constant: `[2 +| 1]u8` is `array length must be a compile-time constant`.
 
 <!-- spec:begin compile -->
 
@@ -7220,6 +7226,7 @@ test "saturating arithmetic clamps at the bounds" {
   assert full == 255
   assert clamped() == 255
   assert also == 255 && times(250 +| 10) == 255
+  assert times((250 +| 10):u8) == 255
   let t: i64 = -9223372036854775807
   t -|= 5
   assert t == -9223372036854775808
@@ -7230,10 +7237,12 @@ test "saturating arithmetic clamps at the bounds" {
 
 ```ents
 func f(x: f64) -> f64 => x +| 1.0
+func g() -> u8#252 => 250 +| 10                 // 255 as a u8: no u8#252
 ```
 
 ```errors
 '+|' needs integer operands, not f64
+cannot assign int(255) to u8#252
 ```
 
 <!-- spec:end -->
