@@ -1375,6 +1375,8 @@ class CheckContext {
   addressed = new Set<AST.Expr>()
   // `mut` literals laid out where a pointer is wanted (TypeCheckResult.cells)
   cells = new Map<AST.Expr, PointerRT>()
+  // The `mut` literals whose cell's contents are being checked
+  private readonly filling = new Set<AST.Expr>()
   // The cells in the order they were marked, for a look to take back its own
   cellLog: AST.Expr[] = []
   // The casts written right after &, `&p[k] as T` (see castPrecedence)
@@ -6843,10 +6845,19 @@ class CheckContext {
     // Inside a literal being laid out it is that literal's pointer-valued
     // part, laid out apart: `data ps: *[1]*mut u32 = [mut 5]` holds the
     // address of a cell of 5.
-    if (cellKind && shape.kind === 'pointer' && writtenMut(cellLiteral)) {
+    // (Its contents are checked against what the pointer points to with no
+    // second cell for the same literal: `mut (1, 2)` for a *mut *mut T is
+    // a tuple given for a *mut T, refused. A part of it is a literal of its
+    // own: `mut (mut 5, 3)` lays out two cells.)
+    if (cellKind && shape.kind === 'pointer' && writtenMut(cellLiteral) && !this.filling.has(cellLiteral)) {
       const cell = (shape as PointerRT).pointee
       const said = this.errorsReported
-      this.layOut(() => this.checkExpr(expr, cell, errorContext))
+      this.filling.add(cellLiteral)
+      try {
+        this.layOut(() => this.checkExpr(expr, cell, errorContext))
+      } finally {
+        this.filling.delete(cellLiteral)
+      }
       if (cellLiteral.kind === 'LiteralExpr') (cellLiteral as AST.LiteralExpr).dataId = cellLiteral.span.start
       if (this.errorsReported === said) this.addLiteral(cellLiteral.span.start, cellLiteral, { kind: 'array', element: cell, sizes: [1] })
       const result = pointer(cell, false, true)
@@ -9115,8 +9126,12 @@ class CheckContext {
       : typeAssignable(to.pointee, actual)
     if (!fits) return null
     const text = literal.kind === 'TupleExpr' ? writtenLiteral(literal, (e) => this.exprTypes.get(e)) : exprText(literal)
-    // Said here, `mut` before it is not said again.
-    if (writtenMut(literal)) this.mutRefused.add(literal)
+    // Said here, `mut` before it is not said again. A `mut` literal that is
+    // laid out already (mut (1, 2) for a *mut *mut T) has no fix to show.
+    if (writtenMut(literal)) {
+      this.mutRefused.add(literal)
+      if (this.filling.has(literal)) return null
+    }
     const bare = text?.replace(/^mut /, '')
     return bare ? `: write \`${to.mutable ? 'mut ' : '&'}${bare}\` to lay it out in memory` : null
   }

@@ -1658,6 +1658,8 @@ describe('a literal for a mutable pointer or slice', () => {
     expect(errs('func pick(p: *mut u64, b: bool) -> u32 => 1\nfunc pick(a: u32, b: u32) -> u32 => a + b\nexport func f() -> u32 => pick(mut 1, 2)')).toEqual([
       '`mut` lays out a number only where a pointer is wanted: drop the `mut`, or give it a pointer type such as `*mut u32`',
     ])
+    // A cell's contents meet what the pointer points to: no second cell.
+    expect(errs('func f() -> *mut *mut (u32, u32) => mut (1, 2)')).toEqual(['cannot assign (int(1), int(2)) to *mut (u32, u32)'])
     // Nor before a string, or an array with its type written.
     expect(errs('func f() -> u32 {\n  let p = &mut "abc"\n  let q = &mut [1, 2]:[2]u8\n  return p.len + q.len\n}')).toEqual([
       '`mut "abc"` is a writable cell of its own already: drop the &',

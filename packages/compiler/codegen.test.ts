@@ -4110,6 +4110,16 @@ describe('the address of an element, where a pointer is expected', () => {
     expect(x.held()).toBe(427)
     expect(x.inner()).toBe(5)
     expect(x.inner()).toBe(6)
+    // A part given for a pointer is a cell of its own, in a function too.
+    const y = await run(`
+      func g() -> *mut (p: *mut u32, n: u32) => mut (mut 5, 3)
+      export func h() -> u32 {
+        let c = g()
+        c.p.* += 1
+        return c.p.* * 10 + c.n
+      }
+    `)
+    expect(y.h()).toBe(63)
   })
 
   test('a mut literal among fields given by name is one address, evaluated in order', async () => {
