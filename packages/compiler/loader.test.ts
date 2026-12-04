@@ -619,6 +619,10 @@ export func up(xs: []mut i32) { xs.sort(ascending) }
       ['import "./lib" "pair" func pair(d: f64) -> u32\nexport func f() -> u32 => pair(1.0, 2.0)\n', ["import 'pair' of './lib' writes func(d: f64) -> u32, but the module exports func(d: f64, e: f64) -> (p: u32)"]],
       ['import "./lib" "count" global count: u8\nexport func f() -> u32 => count\n', ["import 'count' of './lib' writes u8, but the module exports u32"]],
       ['import "./lib" ("pair" func pair(a: f64, b: f64) -> u32  "width" func w() -> u32  "count" global n: u32)\nexport func f() -> u32 => pair(1.0, 2.0) + w() + n\n', []],
+      // The same global imported again is checked again
+      ['import "./lib" ("count" global count: u32  "count" global count: u8)\nexport func f() -> u32 => count\n', ["import 'count' of './lib' writes u8, but the module exports u32"]],
+      // A type that does not resolve is its own error, as in the file alone
+      ['import "./lib" "width" func width() -> Missing\nexport func f() -> u32 => width()\n', ["unknown type 'Missing'"]],
     ]
     for (const [main, messages] of cases) {
       const errors = await inDir({ 'lib.ents': LIB, 'main.ents': main }, async (dir) => (await program(join(dir, 'main.ents'))).check.errors)

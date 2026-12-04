@@ -2184,7 +2184,13 @@ class CheckContext {
           // Importing a global of another module twice is the same global
           // again, as it is for a function (declareFunc).
           const origin = isSource ? `${from}:${item.name}` : undefined
-          if (origin !== undefined && this.globalOrigins.get(item.item.ident) === origin) break
+          const writtenType = item.item.type
+          if (origin !== undefined && this.globalOrigins.get(item.item.ident) === origin) {
+            // The same global again: what this import writes is checked too
+            const again = depExports?.get(item.name)
+            if (again?.kind === 'global') this.writtenAsExported(item, decl.module, again.type, () => this.resolveHeld(writtenType))
+            break
+          }
           if (this.takenByAnother(item.item.ident, item.span.start, 'value', inTest, true)) break
           if (origin !== undefined && !inTest) this.globalOrigins.set(item.item.ident, origin)
           if (!inTest && !this.importedGlobals.has(item.item.ident)) this.importedGlobals.set(item.item.ident, item.item.span.start)
@@ -2198,10 +2204,7 @@ class CheckContext {
               this.errors.push({ offset: item.span.start, message: `'${item.name}' in '${decl.module}' is not a global` })
               break
             }
-            if (item.item.kind === 'ImportGlobal') {
-              const written = item.item.type
-              this.writtenAsExported(item, decl.module, exported.type, () => this.resolveHeld(written))
-            }
+            this.writtenAsExported(item, decl.module, exported.type, () => this.resolveHeld(writtenType))
             const sym: Symbol = { kind: 'global', type: exported.type }
             this.importedGlobalSyms.add(sym)
             this.importedGlobalAt.set(item.item, sym)
@@ -2223,15 +2226,12 @@ class CheckContext {
 
   // A source import writes the export's types: a parameter's, a result's or
   // a global's that differs is refused at the import, with both. Names are
-  // not compared. A written type this module cannot resolve is left alone.
+  // not compared. A written type that does not resolve has its own error,
+  // as when the file is checked alone, and is compared with nothing.
   private writtenAsExported(item: AST.ImportItem, module: string, exported: ResolvedType, resolve: () => ResolvedType): void {
-    let written: ResolvedType | null = null
-    this.attempt(null, () => {
-      const before = this.errors.length
-      const type = resolve()
-      if (this.errors.length === before) written = type
-    })
-    if (written === null) return
+    const before = this.errors.length
+    const written = resolve()
+    if (this.errors.length !== before) return
     const unnamed = (t: ResolvedType): ResolvedType => {
       const f = unwrap(t)
       return f.kind === 'func' ? func(f.params.map((p) => ({ ...p, name: null })), f.returns.map((r) => ({ ...r, name: null }))) : t

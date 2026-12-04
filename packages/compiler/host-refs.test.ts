@@ -356,6 +356,7 @@ export func paired(n: i32) -> i32 => pair(n).n
 export func maybe_none(n: i32) -> bool => maybe(n) == 0
 export func the_screen() -> Canvas => screen
 export func optional(c: ?Canvas) -> bool => c == 0
+export func ignore(Canvas, n: i32) -> i32 => n
 `
     const wasm = await wasmOfSource(source)
     const env = (screen: unknown) => ({
@@ -382,6 +383,9 @@ export func optional(c: ?Canvas) -> bool => c == 0
     expect(() => m.made(0)).toThrow(/nreachable/)
     expect(m.paired(2)).toBe(2)
     expect(() => m.paired(0)).toThrow(/nreachable/)
+    // A parameter without a name is checked too, though nothing reads it
+    expect(m.ignore(a, 4)).toBe(4)
+    expect(() => m.ignore(null, 4)).toThrow(/nreachable/)
     // Nothing is checked for an optional one.
     expect(m['maybe_none'](0)).toBe(1)
     expect(m.optional(null)).toBe(1)

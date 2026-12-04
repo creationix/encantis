@@ -4089,10 +4089,15 @@ function funcToWatOnce(
   const localStr = declareUsedLocals([...dedupedLocals, ...(ctx.scratch ?? [])], `${body}\n${epilogue}`, '\n  ')
   const paramsStr = params.join(' ')
   const emitName = watName ?? name
+  // Every wasm param a value from the host comes in by, by its name, or by
+  // its index where it has none: one without a name is checked too, though
+  // nothing reads it.
+  let slot = 0
   const entry = exported ? paramTypes.flatMap((param) => {
     const names = param.name ? ctx.params.get(param.name) ?? [] : []
-    const checked = nonNullSlots(param.type)
-    return names.filter((_, i) => checked[i]).map((n) => nullTrap(`(local.get $${n})`))
+    const checks = nonNullSlots(param.type).flatMap((checked, i) => (checked ? [nullTrap(`(local.get ${names[i] ? `$${names[i]}` : slot + i})`)] : []))
+    slot += typeToWasm(param.type).length
+    return checks
   }) : []
   return `(func $${emitName} ${paramsStr} ${resultStr}
   ${localStr}
