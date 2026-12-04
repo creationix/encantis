@@ -194,7 +194,7 @@ test "a struct inside a struct" {
   assert lane.free == 10
   assert lane.cells.len == 2
   picks[2].lane = lane
-  assert(picks[2].lane.cells[1] ?? 0) == 4
+  assert (picks[2].lane.cells[1] ?? 0) == 4
 }
 
 test "a slice field of a nested struct" {
@@ -215,7 +215,7 @@ test "a returned slice is stored directly" {
   let lists = spots() as [*]mut []i32
   lists[1] = pair()
   assert lists[1].len == 2
-  assert(lists[1][1] ?? 0) == 22
+  assert (lists[1][1] ?? 0) == 22
   let picks = choices()
   picks[3].lane.cells = pair()
   assert picks[3].lane.cells.len == 2
