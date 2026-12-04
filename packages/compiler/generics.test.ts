@@ -5848,3 +5848,29 @@ export func f(x: u32) -> u32 => apply(x)
     }
   })
 })
+
+describe('a look at an imported generic type', () => {
+  // Rename looks at the parameter types of a generic no instance checks: an
+  // imported type that fails there, in a helper of its module, is said
+  // where the program applies it, as it is without the look.
+  test('takes back what it said in the module that declares the type', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-generics-'))
+    try {
+      await writeFile(join(dir, 'lib.ents'), 'func Inner(comptime n: u32) -> type => [10 / n]u8\nexport func Bad(comptime n: u32) -> type => (a: Inner(n), b: u8)\n')
+      const entry = join(dir, 'main.ents')
+      const messages = async (main: string) => {
+        await writeFile(entry, main)
+        const load = await loadModule(entry)
+        const program = typecheckProgram(load.modules, entry, { includeTests: false })
+        return program.errors.map((e) => `${e.path === entry ? 'main' : 'lib'}: ${e.message} ${(e.notes ?? []).map((n) => n.message).join(', ')}`)
+      }
+      const head = 'import "./lib" "Bad" func Bad(comptime n: u32) -> type\n'
+      const use = 'export func f() -> u32 => sizeof(Bad(0))\n'
+      const alone = await messages(head + use)
+      expect(alone.length).toBeGreaterThan(0)
+      expect(await messages(`${head}func g(comptime T: type, p: *Bad(0), t: T) -> u32 => 0\n${use}`)).toEqual(alone)
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+})
