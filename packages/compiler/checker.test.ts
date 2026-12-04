@@ -1330,22 +1330,28 @@ describe('tables', () => {
   })
 
   test('len of a packed *[NxM]T is N, its rows; wid of a slice is the width of an element', () => {
-    const value = (expr: string, params = '') => errs(`let n: u32#1 = ${expr}`, params)
-    // A constant has to fit a ranged type, which pins it down.
-    expect(value('p.len', 'p: *[2x3]i32')).toEqual(['cannot assign int(2) to u32#1'])
-    expect(value('v.len', 'v: [2x3]i32')).toEqual(['cannot assign int(2) to u32#1'])
-    expect(value('s.wid', 's: []u64')).toEqual(['cannot assign int(8) to u32#1'])
-    expect(value('rows.wid', 'rows: []mut [3]i32')).toEqual(['cannot assign int(4) to u32#1'])
-    expect(value('q.wid', 'q: *[]u16')).toEqual(['cannot assign int(2) to u32#1'])
+    // x % K is a u32#K, which pins the constant down.
+    const value = (expr: string, params = '') => errs(`let n: u32#1 = x % ${expr}`, `x: u32, ${params}`)
+    expect(value('p.len', 'p: *[2x3]i32')).toEqual(['cannot assign u32#2 to u32#1'])
+    expect(value('v.len', 'v: [2x3]i32')).toEqual(['cannot assign u32#2 to u32#1'])
+    expect(value('rows.len', 'rows: *[2][3]i32')).toEqual(['cannot assign u32#2 to u32#1'])
+    expect(value('s.wid', 's: []u64')).toEqual(['cannot assign u32#8 to u32#1'])
+    expect(value('rows.wid', 'rows: []mut [3]i32')).toEqual(['cannot assign u32#4 to u32#1'])
+    expect(value('q.wid', 'q: *[]u16')).toEqual(['cannot assign u32#2 to u32#1'])
   })
 
-  test('len and wid are constants', () => {
-    // A constant has to fit a ranged type, which pins it down: n < 3, w < 5.
-    expect(errs('let n: u32#3 = grid.len\nlet w: u32#5 = grid.wid\nlet c: u32#5 = cube.wid\nlet r: u32#4 = grid[0].len')).toEqual([])
-    expect(errs('let n: u32#2 = grid.len\nlet w: u32#4 = grid.wid\nlet c: u32#4 = cube.wid')).toEqual([
-      'cannot assign int(2) to u32#2',
-      'cannot assign int(4) to u32#4',
-      'cannot assign int(4) to u32#4',
+  test('len and wid are u32 constants (#203)', () => {
+    // x % K is a u32#K, which pins the constant down: n < 3, w < 5.
+    expect(errs('let n: u32#2 = x % grid.len\nlet w: u32#4 = x % grid.wid\nlet c: u32#4 = x % cube.wid\nlet r: u32#3 = x % grid[0].len', 'x: u32')).toEqual([])
+    expect(errs('let n: u32#1 = x % grid.len\nlet w: u32#3 = x % grid.wid\nlet c: u32#3 = x % cube.wid', 'x: u32')).toEqual([
+      'cannot assign u32#2 to u32#1',
+      'cannot assign u32#4 to u32#3',
+      'cannot assign u32#4 to u32#3',
+    ])
+    // A u32 whatever it is used as, as sizeof(T) is
+    expect(errs('let n = grid.len\nlet i: u32 = 0\nlet b = i < n\nlet s: i8 = grid.len\nlet w: i32 = s8.wid', 's8: []u16')).toEqual([
+      'cannot assign u32 to i8',
+      'cannot assign u32 to i32',
     ])
   })
 
@@ -2201,9 +2207,9 @@ describe('operand types', () => {
     // A result that stays in the range is fine.
     expect(body('x & 15', 'i &= 7\ni >>= 1\ni %= 9\ni += 0')).toEqual([])
     expect(body('x & 15', 'i *= 1\ni >>= 0')).toEqual([])
-    // Through a parameter, a loop variable and an element of a ranged type.
+    // Through a parameter, a copy of a loop variable and an element of a ranged type.
     expect(errs('data buf = mut [0:u8; 16]\nfunc f(i: u32#16) {\n  i += 1\n  buf[i] = 1\n}')).toEqual(over('u32#17', 'u32#16', '+='))
-    expect(errs('data buf = mut [0:u8; 16]\nfunc f() {\n  for i in 16 {\n    i += 1\n    buf[i] = 1\n  }\n}')).toEqual(over('u32#17', 'u32#16', '+='))
+    expect(errs('data buf = mut [0:u8; 16]\nfunc f() {\n  for i in 16 {\n    let j = i\n    j += 1\n    buf[j] = 1\n  }\n}')).toEqual(over('u32#17', 'u32#16', '+='))
     expect(errs('data g = mut [0:u8#4; 4]\nfunc f(k: u32#4) {\n  g[k] += 1\n}')).toEqual(over('u8#5', 'u8#4', '+='))
     // Without a range nothing changes.
     expect(body('x', 'i += 1\ni <<= 3', 'x: u32').filter((e) => e.includes('the result'))).toEqual([])
@@ -5034,5 +5040,71 @@ describe('a pattern an earlier one already matches warns (#213)', () => {
       .toEqual(['this pattern never matches: an earlier pattern matches Some already'])
     expect(warnings(`${opt}func f(o: Opt) -> u32 => match o {\n  Some(_) => 1\n  None => 0\n  None => 2\n}`))
       .toEqual(['this pattern never matches: an earlier pattern matches None already'])
+  })
+})
+
+describe('narrowing lasts up to the first assignment (#195, #196)', () => {
+  const errs = (src: string) => checkModule(`data buf = mut [0:u8; 12]\n${src}`).errors.map(e => e.message)
+  const unproven = "runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)"
+
+  test('an assignment reads a narrowed variable, and ends the narrowing', () => {
+    expect(errs('func f(x: u32) -> u8 {\n  return 0 when x >= 12\n  x = buf[x]\n  return buf[x]\n}')).toEqual([unproven])
+    expect(errs('func f(x: u32) {\n  return when x >= 12\n  x += buf[x]\n}')).toEqual([])
+  })
+
+  test('a nested function narrows only where nothing after the comparison assigns', () => {
+    expect(errs('func f(x: u32) -> u8 {\n  return 0 when x >= 12\n  func get() -> u8 => buf[x]\n  return get()\n}')).toEqual([])
+    expect(errs('func f(x: u32) -> u8 {\n  return 0 when x >= 12\n  func get() -> u8 => buf[x]\n  x = 40\n  return get()\n}')).toEqual([unproven])
+    expect(errs('func f(x: u32) -> u8 {\n  return 0 when x >= 12\n  func bump() { x = 40 }\n  bump()\n  return buf[x]\n}')).toEqual([unproven])
+  })
+
+  test('after an if, what holds in every branch that ends', () => {
+    expect(errs('func f(x: u32, c: bool) -> u8 {\n  if c { return 0 } elif x < 12 { } else { return 0 }\n  return buf[x]\n}')).toEqual([])
+    expect(errs('func f(x: u32) -> u8 {\n  if x < 4 { } elif x < 20 { } else { return 0 }\n  return buf[x]\n}')).toEqual(['index type u32#20 may exceed *mut [12]u8 bounds (max index 19 >= 12) — narrow the index range to fit'])
+    expect(errs('func f(x: u32, p: ?*u8) -> u8 {\n  if let b = p { } elif x < 12 { } else { return 0 }\n  return buf[x]\n}')).toEqual([unproven])
+  })
+
+  test('a match arm of numbers narrows a variable subject', () => {
+    expect(errs('func f(x: u32) -> u8 => match x { 11 => buf[x], _ => 0 }')).toEqual([])
+    expect(errs('func f(x: u32) -> u8 => match x { 1, 12 => buf[x], _ => 0 }')).toEqual(['index type u32#13 may exceed *mut [12]u8 bounds (max index 12 >= 12) — narrow the index range to fit'])
+  })
+
+  test('the constant on either side (#120)', () => {
+    expect(errs('def n: u32 = 12\nfunc f(x: u32) -> u8 {\n  if n > x { return buf[x] }\n  if 3 == x { return buf[x] }\n  if 3 != x { return 0 }\n  return buf[x]\n}')).toEqual([])
+  })
+})
+
+describe('loop variables (#232, #230, #231, #105)', () => {
+  const errs = (src: string) => checkModule(src).errors.map(e => e.message)
+  const readOnly = (name: string) => `cannot assign to '${name}': a loop variable is read-only: copy it into a let to change it`
+
+  test('a loop variable is read-only, also in a nested function', () => {
+    expect(errs('func f() {\n  for i in 4 { i = 2 }\n}')).toEqual([readOnly('i')])
+    expect(errs('func f() {\n  for i in 4 {\n    func g() { i += 1 }\n    g()\n  }\n}')).toEqual([readOnly('i')])
+    expect(errs('type P = (x: i32, y: i32)\nfunc f(ps: []P) {\n  for p in ps { p.x = 1 }\n}')).toEqual([readOnly('p')])
+  })
+
+  test('the index of a loop over a *[N]T is a u32#N; over a slice, a u32', () => {
+    expect(errs('data ys = [1:u8, 2, 3]\nfunc f(xs: *[3]u8) -> (t: u8) {\n  for i, x in xs { t += ys[i] }\n}')).toEqual([])
+    expect(errs('data ys = [1:u8, 2, 3]\nfunc f(xs: []u8) -> (t: u8) {\n  for i, x in xs { t += ys[i] }\n}')).toEqual(["runtime index on *[3]u8 requires 'if let' or '??' (no optional type for u8)"])
+  })
+
+  test('a ranged count gives the counter the range below its largest value', () => {
+    expect(errs('data ys = [1:u8, 2, 3]\nfunc f(n: u32#4) -> (t: u8) {\n  for i in n { t += ys[i] }\n}')).toEqual([])
+    expect(errs('data ys = [1:u8, 2, 3]\nfunc f(n: u32#5) -> (t: u8) {\n  for i in n { t += ys[i] }\n}')).toEqual(['index type u32#4 may exceed *[3]u8 bounds (max index 3 >= 3) — narrow the index range to fit'])
+    expect(errs('data ys = [1:u8, 2, 3]\nfunc f() -> (t: u8) {\n  for i in ys.len { t += ys[i] }\n  for i in sizeof(u16) { t += ys[i] }\n}')).toEqual([])
+  })
+
+  test('a count loop has one variable', () => {
+    expect(errs('func f() {\n  for i, j in 5 { }\n}')).toEqual(['a count loop has one variable: for j in n counts, and an index is for an element loop over an array or slice'])
+  })
+})
+
+describe('typed constants give a range (#194)', () => {
+  const errs = (src: string) => checkModule(`data sq = [0:u32, 1, 4, 9, 16, 25, 36, 49]\n${src}`).errors.map(e => e.message)
+
+  test('a typed literal, a typed def and sizeof are each a K', () => {
+    expect(errs('def mask: u32 = 7\nfunc f(x: u32) -> u32 => sq[x & 7:u32] + sq[x & mask] + sq[x % sizeof(u64)] + sq[x >> 29:u32]')).toEqual([])
+    expect(errs('def mask: u32 = 7\nfunc f(x: u32) {\n  let k = x & mask\n  k += 1\n}')).toEqual(["cannot assign u32#9 to u32#8 (the result of '+=')"])
   })
 })

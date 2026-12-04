@@ -522,8 +522,6 @@ export func huge(a: u32) -> (t: u32) {
 export func high(n: i32) -> (t: u32) {
   for i in n {
     t += 1
-    if t == 1 { i = 0x80000000 }
-    break when t > 10
   }
 }
 `
@@ -533,7 +531,7 @@ export func high(n: i32) -> (t: u32) {
       expect(m.count32(65536 - 16, 4)).toBe(4)
       expect(() => m.count32(64, 0x40000001)).toThrow('Out of bounds')
       expect(() => m.huge(4096)).toThrow('Out of bounds')
-      expect(m.high(5)).toBe(1)
+      expect([m.high(5), m.high(-5)]).toEqual([5, 0])
     }
   }, 60_000)
 

@@ -538,7 +538,7 @@ describe('expression codegen', () => {
 
     test('a constant with a fixed form is converted like a value', () => {
       const wat = funcWat('func f(p: *[4]i32) -> i64 { let n: i64 = p.len\n return n }')
-      expect(wat).toContain('(local.set $n (i64.extend_i32_s (i32.const 4)))')
+      expect(wat).toContain('(local.set $n (i64.extend_i32_u (i32.const 4)))')
     })
   })
 
@@ -1012,30 +1012,25 @@ describe('counted loops', () => {
       func five() -> i32 => 5
       global g: i32 = 5
       type L = (n: i8, m: u32)
-      export func c_assign_signed(n: i32) -> u32 {
-        let t: u32 = 0
-        for i in n { t += 1  if t == 1 { i = 0x80000000 }  break when t > 10 }
-        return t
-      }
       export func call() -> u32 {
         let t: u32 = 0
-        for i in five() { t += 1  if t == 1 { i = 0x80000000 }  break when t > 10 }
+        for i in five() { t += 1 }
         return t
       }
       export func changed(n: i32) -> u32 {
         let t: u32 = 0
-        for i in n { n = -1  t += 1  if t == 1 { i = 0x80000000 }  break when t > 10 }
+        for i in n { n = -1  t += 1 }
         return t
       }
       export func glob() -> u32 {
         let t: u32 = 0
-        for i in g { t += 1  if t == 1 { i = 0x80000000 }  break when t > 10 }
+        for i in g { t += 1 }
         return t
       }
       export func field(n: i32) -> u32 {
         let l = L(n as i8, 0)
         let t: u32 = 0
-        for i in l.n { t += 1  if t == 1 { i = 200 }  break when t > 10 }
+        for i in l.n { t += 1 }
         return t
       }
       export func steps(n: i32) -> u32 {
@@ -1044,10 +1039,10 @@ describe('counted loops', () => {
         return t
       }
     `
-    const { c_assign_signed, call, changed, glob, field, steps } = await run(code)
-    expect([c_assign_signed(5), call(), changed(5), glob(), field(5)]).toEqual([1, 1, 1, 1, 1])
-    // A negative count still runs no pass, and one that isn't runs as many.
-    expect([c_assign_signed(-1), c_assign_signed(0), changed(-5), field(-3), steps(4), steps(-4), steps(-2147483648)]).toEqual([0, 0, 0, 0, 6, 0, 0])
+    const { call, changed, glob, field, steps } = await run(code)
+    expect([call(), changed(5), glob(), field(5)]).toEqual([5, 5, 5, 5])
+    // A negative count runs no pass, and one that isn't runs as many.
+    expect([changed(-5), changed(0), field(-3), steps(4), steps(-4), steps(-2147483648)]).toEqual([0, 0, 0, 6, 0, 0])
     // The count is tested for being above 0 once, before the first pass,
     // and i is compared unsigned with it after each pass (11.3).
     expect(bodyOf('func steps(n: i32) -> u32 {\n let t: u32 = 0\n for i in n { t += i }\n return t\n}', 'steps')).toEqual([
@@ -1324,17 +1319,17 @@ describe('for loop lowerings', () => {
       export func passes(n: u32) -> (t: u32) {
         for i in n { t += 1 }
       }
-      // After i = 2999999996 the passes for 2999999997 to 2999999999 follow.
+      // A count past 2^31 runs, as a u32: its first four passes
       export func big() -> (t: u32) {
         for i in 3000000000 {
           t += 1
-          if t == 1 { i = 2999999996 }
+          break when t == 4
         }
       }
       export func bigvar(n: u32) -> (t: u32) {
         for i in n {
           t += 1
-          if t == 1 { i = 2999999996 }
+          break when t == 4
         }
       }
       export func negative() -> (t: u32) {
@@ -1347,56 +1342,6 @@ describe('for loop lowerings', () => {
     expect([passes(0), passes(1), passes(3)]).toEqual([0, 1, 3])
     expect([big(), bigvar(3000000000), negative()]).toEqual([4, 4, 0])
     expect([span(2, 5), span(5, 2), span(-2, 2)]).toEqual([9, 0, -2])
-  })
-
-  test('assigning i changes the passes that follow; the step is compared unsigned', async () => {
-    const { far, wrap, signedFar, signedWrap, high, highUnsigned } = await run(`
-      export func far(n: u32) -> (t: u32) {
-        for i in n {
-          t += 1
-          if t == 1 { i = 100 }
-        }
-      }
-      export func wrap(n: u32) -> (t: u32) {
-        for i in n {
-          t += 1
-          if t == 1 { i = 0xFFFFFFFF }
-        }
-      }
-      export func signedFar(n: i32) -> (t: u32) {
-        for i in n {
-          t += 1
-          if t == 1 { i = 100 }
-        }
-      }
-      export func signedWrap(n: i32) -> (t: u32) {
-        for i in n {
-          t += 1
-          if t == 1 { i = 0xFFFFFFFF }
-        }
-      }
-      export func high(n: i32) -> (t: u32) {
-        for i in n {
-          t += 1
-          if t == 1 { i = 0x80000000 }
-          break when t > 10
-        }
-      }
-      export func highUnsigned(n: u32) -> (t: u32) {
-        for i in n {
-          t += 1
-          if t == 1 { i = 0x80000000 }
-          break when t > 10
-        }
-      }
-    `)
-    // Past the count: that pass is the last.
-    expect([far(5), far(200), signedFar(5), signedFar(200)]).toEqual([1, 100, 1, 100])
-    // The step wraps: after 0xFFFFFFFF the next pass has i = 0.
-    expect([wrap(3), signedWrap(3)]).toEqual([4, 4])
-    // 0x80000001 is past a signed count of 5 as it is past an unsigned one
-    // (#257: the step was compared signed, and the loop went on).
-    expect([high(5), highUnsigned(5)]).toEqual([1, 1])
   })
 
   test('continue, break and defer, in count loops, walks and nested loops', async () => {
@@ -1488,12 +1433,6 @@ describe('for loop lowerings', () => {
           break when t == 100000
         }
       }
-      export func assigned(s: []u8) -> (n: u32) {
-        for i, x in s {
-          n += 1
-          i = 0
-        }
-      }
     `)
     const end = 65536
     // A slice that ends at 2^32, and one whose len * 4 is past it.
@@ -1503,9 +1442,6 @@ describe('for loop lowerings', () => {
     // whose end address 4096 + 4 * (2^30 - 1) wraps to 4092, below it.
     expect(() => m.arr(0xfffffff8 | 0)).toThrow('Out of bounds')
     expect(() => m.huge(4096)).toThrow('Out of bounds')
-    // A loop that assigns its index walks the elements as before.
-    expect(() => m.assigned(0xfffffff0 | 0, 32)).toThrow('Out of bounds')
-    expect(m.assigned(8, 3)).toBe(3)
     // Up to the end of memory, and one element past it.
     expect([m.count8(end - 6, 6), m.count32(end - 16, 4), m.arr(end - 16)]).toEqual([6, 4, 4])
     expect(() => m.count8(end - 6, 7)).toThrow('Out of bounds')
@@ -3162,11 +3098,12 @@ describe('builtin codegen', () => {
       expect(body('func f(a: u32, b: u64) -> u64 => mul_hi(a, b)')).toBe('(call $__mul_hi (i64.extend_i32_u (local.get $a)) (local.get $b))')
     })
 
-    test('a length, a constant with a form of its own, is widened once', () => {
+    test('a length, a u32 constant, is widened once', () => {
       expect(body('func f(x: i64, p: *[4]i32) -> i64 => max(x, p.len)'))
-        .toBe('(select (local.get $x) (i64.extend_i32_s (i32.const 4)) (i64.gt_s (local.get $x) (i64.extend_i32_s (i32.const 4))))')
-      expect(body('func f(x: f64, p: *[4]i32) -> f64 => min(p.len, x)')).toBe('(f64.min (f64.convert_i32_s (i32.const 4)) (local.get $x))')
-      expect(body('func f(p: *[4]i32) -> i64 => abs(p.len)')).toStartWith('(i64.extend_i32_s (select (i32.const 4) ')
+        .toBe('(select (local.get $x) (i64.extend_i32_u (i32.const 4)) (i64.gt_s (local.get $x) (i64.extend_i32_u (i32.const 4))))')
+      expect(body('func f(x: f64, p: *[4]i32) -> f64 => min(p.len, x)')).toBe('(f64.min (f64.convert_i32_u (i32.const 4)) (local.get $x))')
+      // abs of a u32 is the u32 itself
+      expect(body('func f(p: *[4]i32) -> i64 => abs(p.len)')).toBe('(i64.extend_i32_u (i32.const 4))')
     })
 
     test('the literal arms of an if or a match operand take its type, and it is widened as a whole', () => {
