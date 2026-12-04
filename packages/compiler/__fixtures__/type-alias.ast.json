@@ -60,7 +60,6 @@
     },
     {
       "kind": "FuncDecl",
-      "inline": false,
       "ident": "make_point",
       "signature": {
         "kind": "FuncSignature",

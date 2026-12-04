@@ -4,7 +4,6 @@
   "decls": [
     {
       "kind": "FuncDecl",
-      "inline": false,
       "ident": "add",
       "signature": {
         "kind": "FuncSignature",

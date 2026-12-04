@@ -543,7 +543,7 @@ function callAround(text: string, offset: number): { name: string; at: number; m
       if (!/^[A-Za-z_]/.test(name)) return null;
       return { name, at: s, method: text[s - 1] === '.', argument: commas };
     } else if (ch === ',' && depth === 0) commas++;
-    else if (ch === '\n' && /^\s*(?:export\s+|inline\s+)*(?:func|type|global|data|def|test|import)\b/.test(text.slice(i + 1, i + 40))) return null;
+    else if (ch === '\n' && /^\s*(?:export\s+)*(?:func|type|global|data|def|test|import)\b/.test(text.slice(i + 1, i + 40))) return null;
   }
   return null;
 }
