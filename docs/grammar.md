@@ -67,7 +67,7 @@ A `-` is never part of a name: `n-1` is `n` minus 1. The letters are ASCII.
 keyword = ( "if" | "elif" | "else" | "while" | "for" | "in" | "loop" | "match"
           | "break" | "continue" | "return" | "when" | "defer"
           | "func" | "let" | "set" | "global" | "data" | "def" | "type" | "enum"
-          | "import" | "export" | "memory" | "inline" | "mut"
+          | "import" | "export" | "memory" | "mut"
           | "as" | "true" | "false" | "int" | "float" | "sizeof" | "comptime" ) ~identChar
 ```
 
@@ -77,12 +77,11 @@ A keyword is not an identifier, though a longer name that starts with one is (`f
 
 ```ebnf
 numberLiteral  = floatLiteral | intLiteral
-intLiteral     = "-"? ( hexLiteral | binaryLiteral | octalLiteral | dozenalLiteral | decimalLiteral )
+intLiteral     = "-"? ( hexLiteral | binaryLiteral | octalLiteral | decimalLiteral )
 decimalLiteral = digit+
 hexLiteral     = "0x" hexDigit+                 -- hexDigit: 0-9, a-f, A-F
 binaryLiteral  = "0b" ("0" | "1")+
 octalLiteral   = "0o" ("0".."7")+
-dozenalLiteral = "0d" (digit | "a".."b" | "A".."B")+
 floatLiteral   = "-"? digit+ "." digit+ exponent?
 exponent       = ("e" | "E") ("+" | "-")? digit+
 ```
@@ -92,7 +91,6 @@ exponent       = ("e" | "E") ("+" | "-")? digit+
 0xFF            // hexadecimal (255)
 0b1010          // binary (10)
 0o755           // octal (493)
-0d10B           // dozenal, base 12: a or A is 10, b or B is 11 (155)
 -123            // negative
 
 3.14159
@@ -137,13 +135,12 @@ codepointLiteral = "'" sqChar* "'"
 sqChar           = escapeSeq | ~("'" | "\\") any
 ```
 
-Single quotes hold codepoints, not a string: each character or escape between them is one codepoint. One codepoint is the integer literal of its value; several are a tuple of them. The escapes are a string's, with `\xHH` the codepoint HH. `''` is an error, and so is a `\u{..}` that names no character (a surrogate, or past `10FFFF`).
+Single quotes hold one codepoint, not a string: one character or escape, which is the integer literal of its value. The escapes are a string's, with `\xHH` the codepoint HH. `''` and several characters (`'ok'`) are errors, and so is a `\u{..}` that names no character (a surrogate, or past `10FFFF`).
 
 ```encantis
 'a'             // 97
 'é'             // 233
 '\u{1F600}'     // 128512
-'ok'            // the tuple (111, 107)
 ```
 
 ### Template Literals
@@ -243,8 +240,8 @@ An export without a string takes the declaration's name. A function without a na
 
 ```ebnf
 FuncDecl      = "func" typeIdent ParamList "->" "type" "=>" Type   -- typeFunc: a generic type
-              | "inline"? "func" typeIdent ParamList ("->" Type)? Body  -- upperName: a near miss
-              | "inline"? "func" ident? FuncSignature Body        -- func
+              | "func" typeIdent ParamList ("->" Type)? Body       -- upperName: a near miss
+              | "func" ident? FuncSignature Body                  -- func
 FuncSignature = ParamList ("->" Type)?                             -- params
               | BaseType ("->" Type)?                              -- plain: an unnamed input
 ParamList     = "(" ListOf<Param, ","> ")"
@@ -279,7 +276,6 @@ func get_pi() -> f64 => 3.14159
 func reset() { }                                  // no result
 
 func negate i32 -> i32 => 0                       // the plain form: an unnamed input
-inline func square(x: f32) -> f32 => x * x        // inline is accepted and has no effect
 ```
 
 There is no lambda: a function is declared at module level, in a test, or as a statement in a body (a nested function, reference 3.4). The result after `->` is a type; `-> (q: i32, r: i32)` lists two named results.
@@ -469,7 +465,7 @@ BaseType = "?" "[*]" "mut" Type                          -- optManyPointerMut
 BracketForm    = "[" ("*" | "!" | "?")
 arrayFramings  = arrayFraming ("x" arrayFraming)*
 arrayFraming   = "_"                                     -- inferred
-               | ~("0" ("x" | "o" | "b" | "d")) digit+   -- explicit
+               | ~("0" ("x" | "o" | "b")) digit+         -- explicit
                | "!"                                     -- nullTerminated
                | "?"                                     -- leb128Prefixed
 typeApplyHead  = typeIdent "("
@@ -485,7 +481,7 @@ ComptimeType   = "int" "(" intLiteral ")"                -- int
                | "float" "(" floatLiteral ")"            -- float
 ```
 
-`mut` after `[]`, `[*]` and `*` makes a pointer or slice writable. `mut` after the brackets of a fixed array (`[N]mut T`, `[!]mut T`) parses and means nothing: the compiler drops it, so write `*mut [N]T`. `^T` parses, and the compiler stops on it with an internal error: it is not a type of the language.
+`mut` after `[]`, `[*]` and `*` makes a pointer or slice writable. `mut` after the brackets of a fixed array (`[N]mut T`, `*[!]mut T`) parses and means nothing: the compiler drops it, so write `*mut [N]T`. `^T` parses, and the compiler stops on it with an internal error: it is not a type of the language.
 
 **Nesting.** Brackets (`(`, `[`, `{`, and the `${` of a template literal), and prefixes before what they apply to (`-`, `~`, `!`, `&`, `*`, `?`, `^`, `mut`, `[]`, `[*]`, `[N]`), nest at most 128 deep: a prefix counts until its operand, and one before a bracket as long as the bracket is open. Deeper source is the error `nested more than 128 deep` at the first place it goes deeper, and is not parsed.
 
@@ -547,7 +543,6 @@ An array type is a bracket form followed by the element type. A length is a deci
 *[16]u8                // a pointer to 16 bytes
 *mut [16]u8            // the same, writable
 *[!]u8                 // a pointer to bytes ending at a zero byte
-[!]u8                  // the same pointer, written without the *
 *[?]u8                 // a pointer to bytes after their LEB128 length
 *[2x3]i32              // a pointer to 2 rows of 3, packed
 *[2][3]i32             // a pointer to a table: 2 pointers to rows of 3
@@ -556,7 +551,7 @@ An array type is a bracket form followed by the element type. A length is a deci
 *[_]u8                 // a length inferred from the value: data a: *[_]u8 = "abc"
 ```
 
-Only `[N]T` with a length is a value; every other bracket form is a pointer or a slice. Behind a pointer or a slice, an element that is a fixed array is a row of its own, reached through a row pointer (a table); `[NxM]` lays rows out packed (reference 2.5).
+Only `[N]T` with a length is a value; every other bracket form is a pointer or a slice. Behind a pointer or a slice, an element that is a fixed array is a row of its own, reached through a row pointer (a table); `[NxM]` lays rows out packed (reference 2.5). A framed (`[!]T`) or packed (`[NxM]T`) array is held as its pointer, and the checker takes one only right after a `*`: `[!]u8`, `[2x3]i32` and `[][!]u8` are errors that say to write the `*` (`*[!]u8`, `*[2x3]i32`, `[]*[!]u8`).
 
 ### Generic Types Applied
 
@@ -592,7 +587,7 @@ Statement = FuncDecl | LetStmt | SetStmt | WhileStmt | ForStmt | LoopStmt
           | AssignmentStmt | ExpressionStmt
 ```
 
-A `func` in a body declares a nested function (reference 3.4); it has the module rule's forms, and the checker refuses the generic ones there. `func` and `inline` are keywords, so no other statement starts with them.
+A `func` in a body declares a nested function (reference 3.4); it has the module rule's forms, and the checker refuses the generic ones there. `func` is a keyword, so no other statement starts with it.
 
 Function syntax Encantis does not have gets a syntax error that says what to write instead, in place of the list of what was expected: a lambda (`|x| x > n`, `|| true`, `(x) => x + 1`, `x => x + 1`, `(x: u32) -> u32 => ...`), `fn` where a declaration or an argument starts (`fn twice(x: u32) ...`, `fn(x) { ... }`), `func` where an expression is wanted, and `export` inside a body or a test. Reference 3.4 lists the rules; every other syntax error keeps the list.
 
@@ -828,7 +823,6 @@ xs[i] ?? 0                                            // the element, or 0 when 
 42:i32                        // a constant given its type
 value as u32                  // a conversion
 ptr as *u8                    // a pointer cast
-u32(value)                    // a conversion written as a call
 ```
 
 ### Accesses

@@ -1576,25 +1576,6 @@ function builtinToWat(name: string, expr: AST.CallExpr, ctx: CodegenContext): st
   const args = expr.args.filter((a): a is AST.Arg & { value: AST.Expr } => a.value !== null)
 
   switch (name) {
-    case 'memzero': {
-      // memzero(dest) -> memory.fill with 0, size from type
-      if (args.length !== 1) return null
-      const dest = exprToWat(args[0].value, ctx)
-      const destType = lookupExprType(args[0].value, ctx)
-      const size = destType ? byteSize(destType.kind === 'pointer' ? destType.pointee : destType) : null
-      if (size === null) return null
-      return `(memory.fill ${dest} (i32.const 0) (i32.const ${size}))`
-    }
-
-    case 'memset': {
-      // memset(dest, value, len) -> memory.fill
-      if (args.length !== 3) return null
-      const dest = exprToWat(args[0].value, ctx)
-      const value = exprToWat(args[1].value, ctx)
-      const len = exprToWat(args[2].value, ctx)
-      return `(memory.fill ${dest} ${value} ${len})`
-    }
-
     case 'memcpy': {
       // memcpy(dest, src, len) -> memory.copy
       if (args.length !== 3) return null
@@ -1721,18 +1702,6 @@ function callToWat(expr: AST.CallExpr, ctx: CodegenContext): string {
   const isBuiltin = ctx.types.has(typeKey(expr.span.start, 'BuiltinCall'))
   const builtin = isBuiltin ? builtinToWat(funcName, expr, ctx) : null
   if (builtin !== null) return builtin
-
-  // Primitive type cast: u64(x), f32(x), etc.
-  if (RT.PRIMITIVE_NAMES.has(funcName)) {
-    const arg = expr.args.find((a) => a.value)
-    if (arg?.value) {
-      const inner = exprToWat(arg.value, ctx)
-      const fromType = lookupExprType(arg.value, ctx)
-      const toType = lookupExprType(expr, ctx)
-      if (!fromType || !toType) return inner
-      return emitConversion(inner, fromType, toType)
-    }
-  }
 
   // Struct constructor: a type used as a function. Structs are register-flattened,
   // so constructing one pushes its fields' values in declaration order. One

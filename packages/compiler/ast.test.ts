@@ -18,7 +18,6 @@ describe('AST types', () => {
     test('creates a function declaration', () => {
       const funcDecl: AST.FuncDecl = {
         kind: 'FuncDecl',
-        inline: false,
         ident: 'main',
         signature: {
           kind: 'FuncSignature',

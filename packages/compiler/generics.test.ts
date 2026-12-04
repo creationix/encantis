@@ -935,12 +935,13 @@ export func f() -> (i32, i32) => make((i32, i32), 1)`
 
   test('a warning in an instance is placed in the generic and names the instance', () => {
     const source = `data buf = mut [0:u8; 16]
+global src: [*]u8 = 0
 func clear(comptime T: type, n: u32, x: T) -> T {
-  memset(buf, 0, n)
+  memcpy(buf, src, n)
   return x
 }
 export func f(n: u32) -> u32 => clear(n, n) + (clear(n, 1:u8) as u32)`
-    const warning = 'memset length is not a compile-time constant — cannot verify bounds (buffer is 16 bytes)'
+    const warning = 'memcpy length is not a compile-time constant — cannot verify bounds (buffer is 16 bytes)'
     const offset = source.indexOf('n)\n  return')
     expect(check(source).warnings.map(place)).toEqual([
       { offset, message: `${warning}, in clear(T = u32)` },
@@ -3642,8 +3643,9 @@ export func h(x: u32) -> bool => f4(x)`
 
   test('a warning in an instance has them too, and an error outside an instance has none', () => {
     const source = `data buf = mut [0:u8; 16]
+global src: [*]u8 = 0
 func clear(comptime T: type, n: u32, x: T) -> T {
-  memset(buf, 0, n)
+  memcpy(buf, src, n)
   return x
 }
 export func f(n: u32) -> u32 => clear(n, n) + nope`
@@ -3737,31 +3739,24 @@ export func f(p: *[3]i32) -> i32 => load(p)[0]`
     expect(result.errors[0].notes).toEqual([{ offset: source.indexOf('load(p)'), message: 'required from' }])
   })
 
-  test('bytes counted with sizeof(T) are not the table: memcpy is checked against its pointers, memzero is refused', () => {
+  test('bytes counted with sizeof(T) are not the table: memcpy is checked against its pointers', () => {
     const source = `data a: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
 data b: *[2][3]i32 = [[7, 8, 9], [10, 11, 12]]
 data n: *mut [2]u32 = mut [1, 2]
 func copy(comptime T: type, d: *mut [2]T, s: *[2]T) {
   memcpy(d, s, 2 * sizeof(T))
 }
-func clear(comptime T: type, p: *mut [2]T) {
-  memzero(p)
-}
 export func f() {
   copy(a, b)
-  clear(a)
   copy(n, n)
-  clear(n)
 }`
     const result = check(source)
     expect(result.errors.map(e => e.message)).toEqual([
       'memcpy length 24 exceeds buffer size 8 bytes, in copy(T = [3]i32)',
-      'memzero dest: *mut [2][3]i32 is a table, its elements pointers to rows (reference 2.5): zero each row, for row in p { memzero(row) }, in clear(T = [3]i32)',
     ])
     const advice = 'for packed rows use a struct with an array field, (cells: [3]i32), or *[3]i32 for the pointers'
     expect(result.errors.map(e => e.notes?.[0])).toEqual([
       { offset: source.indexOf('d, s, 2'), message: `a *mut [2][3]i32 is a table of 2 pointers to rows, which lie apart (reference 2.5): ${advice}` },
-      { offset: source.indexOf('p)\n}'), message: advice },
     ])
   })
 
@@ -3791,13 +3786,14 @@ export func f(k: u32) {
 
   test('outside a generic too, the note says to go row by row', () => {
     const source = `data a: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
+data b = [0:u8; 24]
 export func f() {
-  memset(a, 0, 24)
+  memcpy(a, b, 24)
 }`
     expect(check(source).errors).toEqual([{
-      offset: source.indexOf('24'),
-      message: 'memset length 24 exceeds buffer size 8 bytes',
-      notes: [{ offset: source.indexOf('a, 0'), message: 'a *mut [2][3]i32 is a table of 2 pointers to rows, which lie apart (reference 2.5): set the rows one by one, as the arrays they are' }],
+      offset: source.indexOf('24)'),
+      message: 'memcpy length 24 exceeds buffer size 8 bytes',
+      notes: [{ offset: source.indexOf('a, b'), message: 'a *mut [2][3]i32 is a table of 2 pointers to rows, which lie apart (reference 2.5): copy the rows one by one, as the arrays they are' }],
     }])
   })
 })

@@ -354,7 +354,7 @@ export function formatEncantis(source: string): string {
     'if', 'elif', 'else', 'while', 'for', 'in', 'loop', 'match',
     'break', 'continue', 'return', 'when',
     'func', 'let', 'set', 'global', 'data', 'def', 'type', 'enum',
-    'import', 'export', 'memory', 'inline', 'mut',
+    'import', 'export', 'memory', 'mut',
     'as', 'true', 'false', 'int', 'float', 'sizeof', 'comptime',
   ])
 
