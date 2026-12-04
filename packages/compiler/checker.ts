@@ -10472,11 +10472,27 @@ class CheckContext {
       const at = bodyValue(odd.body) ?? odd.body
       // A struct, a tuple or an array can't be cast: the fix is to say what
       // the value is.
-      const uncast = (t: ResolvedType) => ['tuple', 'array', 'comptime_array', 'comptime_list', 'slice'].includes(unwrap(t).kind)
+      const kinds = ['tuple', 'array', 'comptime_array', 'comptime_list', 'slice']
+      const uncast = (t: ResolvedType) => kinds.includes(unwrap(t).kind) || (t.kind === 'pointer' && ['comptime_array', 'comptime_list'].includes(unwrap(t.pointee).kind))
       const fix = uncast(odd.type) || uncast(type)
         ? ': give the value its type, as in let v: T = ..., and each branch is checked against T'
         : ' (cast one explicitly)'
-      this.error(at.span.start, `branches have different types: ${typeToString(odd.type)} and ${typeToString(type)}${fix}`)
+      // An `&` array is shown as the array it lays out: `&[]` beside `&[1]`
+      // is a *mut [0]i32, not a pointer to a literal not yet typed.
+      const elementOf = (t: ResolvedType): ResolvedType | null => {
+        const u = unwrap(t.kind === 'pointer' ? t.pointee : t)
+        if (u.kind === 'comptime_list') return u.elements.length > 0 ? concretizeType(u.elements[0]) : null
+        return u.kind === 'comptime_array' ? concretizeType(u.element) : null
+      }
+      const known = elementOf(odd.type) ?? elementOf(type) ?? primitive('i32')
+      const shown = (t: ResolvedType): string => {
+        const u = unwrap(t.kind === 'pointer' ? t.pointee : t)
+        if (u.kind !== 'comptime_list' && u.kind !== 'comptime_array') return typeToString(t)
+        const count = u.kind === 'comptime_list' ? u.elements.length : u.count
+        const held = array(elementOf(u) ?? known, [count])
+        return typeToString(t.kind === 'pointer' ? pointer(held, false, t.mutable) : held)
+      }
+      this.error(at.span.start, `branches have different types: ${shown(odd.type)} and ${shown(type)}${fix}`)
       // Refused: what it is used for says nothing more.
       return RECOVERY
     }

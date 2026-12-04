@@ -3047,7 +3047,7 @@ func b(a: bool, b: bool, xs: []i32) -> u32 {
 ```
 
 ```errors
-branches have different types: [] and [1]i32: give the value its type, as in let v: T = ...
+branches have different types: [0]i32 and [1]i32: give the value its type, as in let v: T = ...
 cannot convert [2]i32 to []i32 implicitly: an array held in registers has no address for a slice
 ```
 
