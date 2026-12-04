@@ -3,7 +3,7 @@
 
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType } from './ast'
-import { typeKey, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
+import { typeKey, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
 import { isSourceImport, resolveModulePath } from './loader'
 import type { LoadedModule } from './loader'
 import {
@@ -3431,13 +3431,14 @@ function tuplePatternSets(
   pattern: AST.TuplePattern,
   tupleType: RT.TupleRT,
   ctx: CodegenContext,
-  registers: (name: string) => Registers | null = (name) => ({ names: ctx.locals.get(name) ?? [name], global: false }),
+  // `at`: where the name is written, which the checker found it from
+  registers: (name: string, at: number) => Registers | null = (name) => ({ names: ctx.locals.get(name) ?? [name], global: false }),
 ): string {
   const partFor = new Map<number, AST.Pattern>()
   pattern.elements.forEach((elem, position) => {
     if (elem.kind === 'named') {
       const index = tupleType.fields.findIndex((f) => f.name === elem.field)
-      if (index >= 0) partFor.set(index, { kind: 'IdentPattern', name: elem.binding ?? elem.field, span: pattern.span })
+      if (index >= 0) partFor.set(index, { kind: 'IdentPattern', name: elem.binding ?? elem.field, span: { ...elem.span, start: namedPartAt(elem) } })
     } else {
       partFor.set(position, elem.pattern)
     }
@@ -3452,7 +3453,7 @@ function tuplePatternSets(
       continue
     }
     const slots = typeToWasm(fieldType).length
-    const regs = part?.kind === 'IdentPattern' ? registers(part.name) : null
+    const regs = part?.kind === 'IdentPattern' ? registers(part.name, part.span.start) : null
     for (let k = slots - 1; k >= 0; k--) {
       const name = regs?.names[k]
       sets.push(regs && name ? `(${regs.global ? 'global' : 'local'}.set $${name})` : '(drop)')
@@ -3526,12 +3527,13 @@ function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
 
 function setToWat(stmt: AST.SetStmt, ctx: CodegenContext): string {
   const value = exprToWat(stmt.value, ctx)
-  // set names variables that are there already: locals or globals.
-  const registers = (name: string) => registersOf({ kind: 'IdentExpr', name, span: stmt.pattern.span }, ctx)
+  // set names variables that are there already: locals or globals, each
+  // found where its name is written (a test's import by its declaration)
+  const registers = (name: string, at: number) => registersOf({ kind: 'IdentExpr', name, span: { start: at, end: at + name.length } }, ctx)
 
   if (stmt.pattern.kind === 'IdentPattern') {
     // set x = v is x = v.
-    const regs = registers(stmt.pattern.name)
+    const regs = registers(stmt.pattern.name, stmt.pattern.span.start)
     if (regs) return setRegisters(regs, value)
     return `(local.set $${stmt.pattern.name} ${value})`
   }

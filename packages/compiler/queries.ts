@@ -589,6 +589,18 @@ export function hover(
   // test's own, which the checker keeps under its name and place (name$offset)
   const declaredHere = defined ?? valueDeclaredAt(module, start, name)
   const testOwn = declaredHere === undefined ? undefined : checkResult.symbols.get(`${name}$${declaredHere}`)
+  // A function or a generic a test imports, where it is called: what the
+  // call means (an instance's signature), or the import's own, as written
+  // where a type of it did not resolve
+  const imported = defined === undefined ? null : calledDecl(module, checkResult, start)
+  const importedSym = imported?.kind === 'ImportFunc' ? checkResult.funcSyms.get(imported) : undefined
+  if (imported && (importedSym?.kind === 'func' || importedSym?.kind === 'generic') && importedSym !== checkResult.symbols.get(name)) {
+    const called = calledType(module, checkResult, start)
+    const type = called ?? (importedSym.kind === 'func' ? importedSym.type : undefined)
+    const refused = type?.kind === 'func' && [...type.params, ...type.returns].some((f) => isRefusedType(f.type))
+    if (refused || !type) return { name, type: `${importedSym.kind === 'generic' && !called ? 'generic ' : ''}func${writtenSignature(source, imported.signature)}`, kind: importedSym.kind }
+    return { name, type: typeToString(type), kind: importedSym.kind, ...(called ? callOf(source, module, checkResult, start, name) : {}) }
+  }
   if (!testOwn && defined !== undefined && localDefinedAt(checkResult, defined)) {
     // A name of a refused pattern is a refused value, and so is a variable
     // given one or of a type that did not resolve: it has no type to show
@@ -1049,7 +1061,8 @@ export function signatureHelp(
   // A generic has the signature of the instance this call uses, which the
   // checker recorded as the type of the callee; of functions that share a
   // name, the call uses the one recorded there.
-  const called = sym?.kind === 'generic' || sym?.kind === 'func' ? calledType(module, checkResult, start) : undefined
+  // The same for a generic a test imports, of no module symbol
+  const called = !sym || sym.kind === 'generic' || sym.kind === 'func' ? calledType(module, checkResult, start) : undefined
   // A nested function (a test's own too), and a function a test imports, by
   // where the call's name is defined
   const def = sym ? undefined : checkResult.symbolRefs.get(start) ?? (checkResult.references.has(start) ? start : undefined)

@@ -1022,8 +1022,8 @@ export function typecheckProgram(
 const MEMORY_TWICE = 'memory is already declared: a program has one memory declaration at most'
 
 // The modules of the build of `entryPath` that runs the tests of the files
-// `tested`: the program's, and those the tests of those files import, with
-// what they import outside tests. A module that only another module's tests
+// `tested`: the program's, the files tested, and those their tests import, each
+// with what it imports outside tests. A module that only another module's tests
 // import is not in it (12.4).
 export function modulesOfTestBuild(modules: ReadonlyMap<string, { module: AST.Module }>, entryPath: string, tested: Iterable<string>): Set<string> {
   const build = new Set(modulesWithoutTests(modules, entryPath))
@@ -1035,7 +1035,11 @@ export function modulesOfTestBuild(modules: ReadonlyMap<string, { module: AST.Mo
       }
     }
   }
-  for (const path of tested) testImports(path, modules.get(path)?.module.decls ?? [])
+  for (const path of tested) {
+    // A file whose tests are built is in it, whoever imports it
+    for (const dep of modulesWithoutTests(modules, path)) build.add(dep)
+    testImports(path, modules.get(path)?.module.decls ?? [])
+  }
   return build
 }
 
@@ -2101,7 +2105,7 @@ class CheckContext {
           }
           if (isSource) this.typeNamesUsedIn(item.item.signature)
           if (!depExports && isGenericSignature(item.item.signature)) {
-            this.importSignature(name, item.item)
+            this.importSignature(name, item.item, inTest)
             break
           }
           if (isSource && depExports) {
@@ -2111,7 +2115,7 @@ class CheckContext {
               // A generic is then known by the signature the import writes,
               // as in a file checked on its own, so that its calls say
               // nothing more of what is one mistake.
-              if (isGenericSignature(item.item.signature)) this.importSignature(name, item.item)
+              if (isGenericSignature(item.item.signature)) this.importSignature(name, item.item, inTest)
               break
             }
             // What the other module exports under the name is what is
@@ -2119,6 +2123,8 @@ class CheckContext {
             // not compared with it.
             if (exported.kind === 'generic') {
               this.importGeneric(name, exported, item.span.start, inTest)
+              // The editor finds one a test imports by its import
+              if (inTest) this.funcSyms.set(item.item, exported)
               break
             }
             if (exported.kind !== 'func') {
@@ -2136,7 +2142,7 @@ class CheckContext {
         case 'ImportTypeFunc':
           // A module's own are registered with its type names (see
           // preRegisterTypes); one a test imports, where the test is.
-          if (inTest) this.importTypeFunc(decl, item, item.item, depExports)
+          if (inTest) this.importTypeFunc(decl, item, item.item, depExports, true)
           break
         case 'ImportGlobal': {
           const ident = item.item.ident
@@ -2251,7 +2257,7 @@ class CheckContext {
   // signature with their types filled in, as calls of the generic itself
   // would be; what its body requires of them is found out when the program
   // is checked.
-  private importSignature(name: string, imported: AST.ImportFunc): void {
+  private importSignature(name: string, imported: AST.ImportFunc, inTest = false): void {
     const decl: AST.FuncDecl = {
       kind: 'FuncDecl',
       ident: name,
@@ -2260,11 +2266,19 @@ class CheckContext {
       span: imported.span,
     }
     const valid = this.checkGenericDecl(decl)
+    const sym: Symbol = { kind: 'generic', decl, owner: this, instances: new Map(), valid, signatureOnly: true }
+    // One a test imports is the test's (see importGeneric)
+    if (inTest) {
+      this.currentScope.symbols.set(name, sym)
+      this.recordDefinition(name, imported.span.start, sym)
+      this.funcSyms.set(imported, sym)
+      return
+    }
     if (this.moduleScope.symbols.has(name)) {
       this.error(imported.span.start, `'${name}' is already declared: a generic function's name is unique in its module`)
       return
     }
-    this.moduleScope.symbols.set(name, { kind: 'generic', decl, owner: this, instances: new Map(), valid, signatureOnly: true })
+    this.moduleScope.symbols.set(name, sym)
     this.recordDefinition(name, imported.span.start)
     this.replacesBuiltin(name, imported.span.start)
   }
@@ -2273,7 +2287,9 @@ class CheckContext {
   // body is resolved in the module that declares it, as a generic type of
   // this module's is. A type can be named anywhere in a module, so the
   // generic types it imports are known before any type is resolved.
-  private importTypeFunc(decl: AST.ImportDecl, item: AST.ImportItem, imported: AST.ImportTypeFunc, depExports: Map<string, Symbol> | undefined): void {
+  // One a test imports is the test's: in its scope, which the test's types
+  // are resolved in (typeFuncNamed).
+  private importTypeFunc(decl: AST.ImportDecl, item: AST.ImportItem, imported: AST.ImportTypeFunc, depExports: Map<string, Symbol> | undefined, inTest = false): void {
     const name = imported.ident
     const at = item.span.start
     if (!isSourceImport(decl.module)) {
@@ -2285,7 +2301,7 @@ class CheckContext {
       // known by name, so that its uses say nothing, and the module is
       // checked as part of its program.
       this.typesFromElsewhere ??= at
-      this.unknownTypeFunc(imported, at)
+      this.unknownTypeFunc(imported, at, inTest)
       return
     }
     // A failed import is the one error: the name is known, and its uses
@@ -2293,12 +2309,18 @@ class CheckContext {
     const exported = depExports.get(item.name)
     if (!exported) {
       this.error(at, `'${item.name}' is not exported from '${decl.module}'`)
-      this.unknownTypeFunc(imported, at)
+      this.unknownTypeFunc(imported, at, inTest)
       return
     }
     if (exported.kind !== 'typefunc') {
       this.error(at, `'${item.name}' in '${decl.module}' is not a generic type`)
-      this.unknownTypeFunc(imported, at)
+      this.unknownTypeFunc(imported, at, inTest)
+      return
+    }
+    if (inTest) {
+      if (this.takenInTest(item, name)) return
+      this.currentScope.symbols.set(name, exported)
+      this.recordDefinition(name, at, exported)
       return
     }
     if (this.declaredSecond.has(imported) || this.moduleScope.symbols.has(name) || this.pendingTypeNames.has(name)) return
@@ -2307,12 +2329,26 @@ class CheckContext {
   }
 
   // A generic type of which only the name is known: its uses say nothing.
-  private unknownTypeFunc(imported: AST.ImportTypeFunc, at: number): void {
+  private unknownTypeFunc(imported: AST.ImportTypeFunc, at: number, inTest = false): void {
     const name = imported.ident
-    if (this.moduleScope.symbols.has(name)) return
     const decl: AST.TypeFuncDecl = { kind: 'TypeFuncDecl', ident: name, params: imported.params, body: { kind: 'TypeRef', name, span: imported.span }, span: imported.span }
-    this.moduleScope.symbols.set(name, { kind: 'typefunc', decl, owner: this, cache: new Map(), valid: false })
+    const sym: Symbol = { kind: 'typefunc', decl, owner: this, cache: new Map(), valid: false }
+    if (inTest) {
+      if (this.lookup(name)) return
+      this.currentScope.symbols.set(name, sym)
+      this.recordDefinition(name, at, sym)
+      return
+    }
+    if (this.moduleScope.symbols.has(name)) return
+    this.moduleScope.symbols.set(name, sym)
     this.recordDefinition(name, at)
+  }
+
+  // The generic type a type names: one a test imports where the test is
+  // (importTypeFunc), else the module's
+  private typeFuncNamed(name: string): Symbol | undefined {
+    const seen = this.lookup(name)
+    return seen?.kind === 'typefunc' ? seen : this.moduleScope.symbols.get(name)
   }
 
   // The source module an import names, and what it exports, where the
@@ -5701,10 +5737,10 @@ class CheckContext {
         return comptimeFloat(type.value)
 
       case 'TypeRef': {
-        // Record reference to type: the module's, whatever is in scope
-        this.recordReference(type.name, type.span.start, false)
-
-        const sym = this.moduleScope.symbols.get(type.name)
+        // Record reference to type: the module's, whatever is in scope, but
+        // for a generic type a test imports, where the test is
+        const sym = this.typeFuncNamed(type.name)
+        this.recordReference(type.name, type.span.start, sym !== this.moduleScope.symbols.get(type.name))
         if (sym && sym.kind === 'type') {
           // Wrap with named to preserve the alias/unique name
           return named(type.name, sym.type)
@@ -10913,7 +10949,7 @@ class CheckContext {
   }
 
   private isTypeName(name: string): boolean {
-    const kind = this.moduleScope.symbols.get(name)?.kind
+    const kind = this.typeFuncNamed(name)?.kind
     return kind === 'type' || kind === 'typefunc' || this.pendingTypeNames.has(name)
   }
 
@@ -11027,8 +11063,7 @@ class CheckContext {
   private typeFuncProblem(used: AST.TypeRef | AST.TypeApply): string | null {
     const { name } = used
     // A refused one a body declares is known where it is seen (checkNestedDecl)
-    const seen = this.lookup(name)
-    const sym = seen?.kind === 'typefunc' ? seen : this.moduleScope.symbols.get(name)
+    const sym = this.typeFuncNamed(name)
     if (used.kind === 'TypeRef') {
       const bare = sym?.kind === 'typefunc' && sym.valid && !this.contested.has(name)
       return bare ? `'${name}' is a generic type: write ${typeFuncForm(sym.decl)}` : null
@@ -11125,12 +11160,12 @@ class CheckContext {
   private applyTypeFunc(type: AST.TypeApply): ResolvedType {
     const { name } = type
     const at = type.span.start
-    this.recordReference(name, at, false)
+    this.recordReference(name, at, this.typeFuncNamed(name) !== this.moduleScope.symbols.get(name))
     // Inside the body of an application that is cut short (below)
     if (this.applyDepth > 0 && (this.applyTooDeep || this.applyTooLarge || this.applyFailed)) return RECOVERY
     const before = this.errorsReported
     const problem = this.typeFuncProblem(type)
-    const sym = this.moduleScope.symbols.get(name)
+    const sym = this.typeFuncNamed(name)
     if (sym?.kind === 'typefunc' && sym.valid && !sym.named) sym.owner.checkNamesOf(sym)
     const typefunc = sym?.kind === 'typefunc' && sym.valid ? sym : null
     // With the wrong number of arguments, which parameter each was meant
@@ -12108,9 +12143,12 @@ class CheckContext {
   // (push<u32> of ./containers, imported as append, is append<u32> here):
   // no name of this module's has that shape, and two generics imported
   // under two names cannot meet in it.
+  // One a test imports is known by its module's name too (append@lib<u32>):
+  // two tests can import two modules' generics under one name.
   private calleeOf(inst: Instance, sym: Symbol & { kind: 'generic' }, name: string): string {
     if (sym.owner === this || !sym.owner.filePath) return inst.name
-    const known = `${name}${inst.name.slice((inst.of.ident as string).length)}`
+    const scoped = this.moduleScope.symbols.get(name) !== sym ? `@${sym.owner.moduleTag()}` : ''
+    const known = `${name}${scoped}${inst.name.slice((inst.of.ident as string).length)}`
     this.externs.set(known, { module: sym.owner.filePath, name: inst.name, label: inst.label })
     return known
   }

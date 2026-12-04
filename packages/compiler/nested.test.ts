@@ -4384,3 +4384,35 @@ test "nested functions and enums" {
     expect(watOfSource(source)).toContain('(call $total.add (call $total.make (local.get $i)) (local.get $sum) (local.get $last_tag) (local.get $last_0) (local.get $last_1)) (local.set $last_1) (local.set $last_0) (local.set $last_tag) (local.set $sum)')
   })
 })
+
+// What a test imports is the test's alone: a generic's signature in a file
+// checked on its own, and a generic type (12.4)
+describe('a test is its own scope', () => {
+  test('a generic a test imports is seen in that test alone', () => {
+    expect(errorsOf(`test "a" {
+  import "./lib" ( "pick" func f(comptime T: type, x: T) -> T )
+  assert f(u32, 1) == 1
+}
+test "b" {
+  assert f(u32, 1) == 1
+}
+export func main() -> u32 => f(u32, 1)`)).toEqual([
+      "unknown identifier 'f'",
+      "unknown identifier 'f'",
+    ])
+  })
+
+  test('a generic type a test imports is seen in that test alone', async () => {
+    const lib = 'export func Pair(comptime T: type) -> type => (a: T, b: T)\n'
+    await expect(runTestsOfSource(`export func m() -> u32 => 0
+test "a" {
+  import "./lib" ( "Pair" func P(comptime T: type) -> type )
+  let p: P(u32) = (1, 2)
+  assert p.b == 2
+}
+test "b" {
+  let p: P(u32) = (1, 2)
+  assert p.b == 2
+}`, { 'lib.ents': lib })).rejects.toThrow(/^Type errors:\nunknown generic type 'P'$/)
+  })
+})

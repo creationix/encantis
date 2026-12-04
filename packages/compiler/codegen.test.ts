@@ -5166,6 +5166,45 @@ describe('the functions and exports of tests', () => {
     `, { 'lib.ents': lib })).toEqual({ ran: ['a', 'b', 'c > x', 'c > y', 'd', 'e'], failed: ['c > y'] })
   })
 
+  // Two tests that import two modules' generics under one name call each
+  // their own, also a generic type's
+  test('two tests import two modules\' generics under one name', async () => {
+    const a = 'export func pick(comptime T: type, x: T) -> T => x + 1\nexport func Pair(comptime T: type) -> type => (a: T, b: T)\n'
+    const b = 'export func pick(comptime T: type, x: T) -> T => x + 2\nexport func Pair(comptime T: type) -> type => (a: T, b: T, c: T)\n'
+    expect(await runTests(`
+      export func m() -> u32 => 0
+      test "a" {
+        import "./a" ( "pick" func f(comptime T: type, x: T) -> T "Pair" func P(comptime T: type) -> type )
+        let p: P(u32) = (1, 2)
+        assert f(u32, p.b) == 3
+      }
+      test "b" {
+        import "./b" ( "pick" func f(comptime T: type, x: T) -> T "Pair" func P(comptime T: type) -> type )
+        let p: P(u32) = (1, 2, 3)
+        assert f(u32, p.c) == 5
+      }
+    `, { 'a.ents': a, 'b.ents': b })).toEqual({ ran: ['a', 'b'], failed: [] })
+  })
+
+  // A set of a test's imported globals writes each one, by position and by
+  // name (a binding's own place says which it is)
+  test('a set of the globals a test imports writes them', async () => {
+    const lib = 'export global ga: u32 = 0\nexport global gb: u32 = 0\nexport func sum() -> u32 => ga * 10 + gb\n'
+    expect(await runTests(`
+      export func m() -> u32 => 0
+      test "by position" {
+        import "./lib" ( "ga" global a: u32 "gb" global b: u32 "sum" func sum() -> u32 )
+        set (a, b) = (1, 2)
+        assert a == 1 && b == 2 && sum() == 12
+      }
+      test "by name" {
+        import "./lib" ( "ga" global a: u32 "gb" global b: u32 "sum" func sum() -> u32 )
+        set (x: a, y: b) = (x: 3, y: 4)
+        assert sum() == 34
+      }
+    `, { 'lib.ents': lib })).toEqual({ ran: ['by position', 'by name'], failed: [] })
+  })
+
   test('the test build exports each test as test: and its name', async () => {
     const { mkdtemp, writeFile, rm } = await import('fs/promises')
     const { tmpdir } = await import('os')
@@ -5249,6 +5288,16 @@ describe('the functions and exports of tests', () => {
       const libLoad = await loadModule(libPath, { includeTests: true })
       const libCheck = typecheckProgram(libLoad.modules, libPath, { includeTests: true })
       expect(programToWatWithTests(libLoad.modules, libCheck.results, libPath).wat).toContain('only_src')
+      // A file whose tests are built is in the build, also where only
+      // another module's tests import it
+      await writeFile(join(dir, 'src.ents'), `${src.replace('memory 1\n', '')}test "src t" { assert g(1) == 3 }\n`)
+      const both = await loadModule(path, { includeTests: true })
+      const bothCheck = typecheckProgram(both.modules, path, { includeTests: true })
+      const built = programToWatWithTests(both.modules, bothCheck.results, path, [path, join(dir, 'src.ents')])
+      expect(built.testExports).toEqual(['test:main_t', 'test:src_t'])
+      const { wasmOfWat } = await import('./test-utils')
+      const exported = WebAssembly.Module.exports(await WebAssembly.compile(await wasmOfWat(built.wat))).map((e) => e.name)
+      expect(exported.filter((name) => name.startsWith('test:'))).toEqual(built.testExports)
     } finally {
       await rm(dir, { recursive: true })
     }

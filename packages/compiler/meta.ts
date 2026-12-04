@@ -388,14 +388,18 @@ class MetaBuilder {
           // Another module's generic is listed as one of this module's is,
           // with the signature written here: the editor then finds its name
           // at the import and at its calls.
-          const index = this.addSymbol(name, 'func', this.writtenSignature(item.item.signature), this.findImportFuncOffset(item, name))
+          // One a test imports is defined where the test imports it
+          const recorded = own ? [item.span.start, item.item.span.start].find((at) => this.checkResult.references.has(at)) : undefined
+          const index = this.addSymbol(name, 'func', this.writtenSignature(item.item.signature), this.findImportFuncOffset(item, name), undefined, name, recorded)
           if (this.inTest) this.testSymbols.set(item.item, index)
         }
       } else if (item.item.kind === 'ImportTypeFunc') {
         const name = item.item.ident
-        if (this.checkResult.symbols.get(name)?.kind !== 'typefunc') continue
+        // One a test imports is the test's, defined at its import
+        const scoped = this.inTest && this.checkResult.references.has(item.span.start)
+        if (!scoped && this.checkResult.symbols.get(name)?.kind !== 'typefunc') continue
         const offset = this.findImportFuncOffset(item, name)
-        this.addSymbol(name, 'type', this.source.slice(offset + name.length, item.item.span.end), offset)
+        this.addSymbol(name, 'type', this.source.slice(offset + name.length, item.item.span.end), offset, undefined, name, scoped ? item.span.start : undefined)
       }
     }
   }
