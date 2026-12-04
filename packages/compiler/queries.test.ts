@@ -1561,6 +1561,19 @@ func pick(comptime T: type, comptime before: (T, T) -> bool, x: u32, t: T, u: T)
     expect(uses.length).toBe(4)
     expect(offsets).toEqual([field, program.indexOf('n: x'), ...uses])
   })
+  test('edits a field of a constructor\'s, a call\'s and a method\'s result', () => {
+    const program = `type P = (n: u32, x: u32)
+func mk(x: u32) -> P => P(n: x, x: x)
+func next(p: P) -> P => P(n: p.n + 1, x: p.x)
+func g(comptime T: type, t: T, x: u32) -> u32 => P(n: 1, x: 0).n + mk(x).n + mk(x).next().n
+`
+    const { source, module, check } = setup(program)
+    const field = program.indexOf('n: u32')
+    const offsets = rename(source, module, check, field)?.locations.map(l => l.offset).sort((a, b) => a - b)
+    const named = [...program.matchAll(/\bn\b(?=:)|(?<=\.)n\b/g)].map((m) => m.index ?? 0)
+    expect(named.length).toBe(8)
+    expect(offsets).toEqual(named)
+  })
   test('a generic nothing instantiates says nothing and makes nothing', () => {
     const program = `type P = (n: u32, x: u32)
 func g(comptime T: type, comptime k: u32, t: T) -> T {
