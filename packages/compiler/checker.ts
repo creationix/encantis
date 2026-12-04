@@ -2757,6 +2757,7 @@ class CheckContext {
   // the host sees and for a module that imports by it.
   private checkExportNames(module: AST.Module): void {
     const used = new Set<string>()
+    const written = new Set<string>()
     // Of several memory declarations the first is the module's memory.
     const memory = module.decls.find((d) => d.kind === 'MemoryDecl' || (d.kind === 'ExportDecl' && d.item.kind === 'MemoryDecl'))
     for (const decl of module.decls) {
@@ -2785,7 +2786,10 @@ class CheckContext {
         for (const n of names) used.add(n)
         continue
       }
-      const taken = names.find((n) => used.has(n))
+      // The name written is one too, which a source import finds the
+      // global by, whatever its parts are called.
+      const taken = written.has(decl.name) ? decl.name : names.find((n) => used.has(n))
+      written.add(decl.name)
       if (taken === undefined) {
         for (const n of names) used.add(n)
         continue
@@ -3846,6 +3850,9 @@ class CheckContext {
       if (expr.count.kind === 'LiteralExpr' && expr.count.value.kind === 'int') {
         return Number(expr.count.value.value)
       }
+      // A computed count, [1; 2 + 1], is its value
+      const count = this.evalComptimeExpr(expr.count)
+      if (count?.kind === 'int' && count.value >= 0n && count.value <= 0xFFFFFFFFn) return Number(count.value)
     }
     if (expr.kind === 'ArrayExpr') {
       // [a, b, c] - count elements
@@ -7466,7 +7473,11 @@ class CheckContext {
         return this.inferCall(expr)
 
       case 'BinaryExpr':
-        return this.constantFits(expr, this.inferBinary(expr))
+        {
+          const type = this.inferBinary(expr)
+          // 1 << (8:u32) is checked at the type it ends up with (settleShift)
+          return this.constantShifts.has(expr) ? type : this.constantFits(expr, type)
+        }
 
       case 'UnaryExpr':
         return this.constantFits(expr, this.inferUnary(expr))
@@ -8756,16 +8767,30 @@ class CheckContext {
   // own type: each takes the type it is used as.
   private constantShifts = new WeakMap<AST.Expr, ResolvedType>()
 
-  private unsettledShifts: { shift: AST.BinaryExpr; type: ResolvedType }[] = []
+  private unsettledShifts: { shift: AST.BinaryExpr; type: ResolvedType; fits: boolean }[] = []
 
   // The constant shifts that kept the count's type: their constant has to
-  // fit it.
+  // fit it, and a constant count be below its width.
   private settleShifts(): void {
     const shifts = this.unsettledShifts
     this.unsettledShifts = []
-    for (const { shift, type } of shifts) {
-      if (this.exprTypes.get(shift) === type) this.coerce(shift.left, this.constantShifts.get(shift) as ResolvedType, type)
+    for (const { shift, type, fits } of shifts) {
+      if (this.exprTypes.get(shift) !== type) continue
+      if (!fits) this.coerce(shift.left, this.constantShifts.get(shift) as ResolvedType, type)
+      this.settleShift(shift, type)
     }
+  }
+
+  // A constant shift at the type it ends up with: a constant count below its
+  // width (4.2, #163), and then a constant result that is a value of it.
+  private shiftsSettled = new WeakMap<AST.BinaryExpr, string>()
+  private settleShift(shift: AST.BinaryExpr, type: ResolvedType): void {
+    const key = typeToString(type)
+    if (this.shiftsSettled.get(shift) === key) return
+    this.shiftsSettled.set(shift, key)
+    const reported = this.errorsReported
+    this.checkShiftCount(shift.span.start, shift.right, type)
+    if (this.errorsReported === reported) this.constantFits(shift, type)
   }
 
   private shiftOf(expr: AST.Expr): AST.BinaryExpr | null {
@@ -8786,6 +8811,7 @@ class CheckContext {
       this.coercions.delete(e)
       if (e === shift) break
     }
+    if (this.looking === 0) this.settleShift(shift, plain)
     return true
   }
 
@@ -8945,8 +8971,9 @@ class CheckContext {
         // A constant the count's type does not hold (256 << n, n a u8) is
         // checked against it only if nothing gives the shift another type
         // by the end of the function (settleShifts).
-        if (typeAssignable(type, left)) this.coerce(expr.left, leftType, type)
-        else if (this.looking === 0) this.unsettledShifts.push({ shift: expr, type })
+        const fits = typeAssignable(type, left)
+        if (fits) this.coerce(expr.left, leftType, type)
+        if (this.looking === 0) this.unsettledShifts.push({ shift: expr, type, fits })
         return type
       }
       if (right.kind === 'comptime_int') {
@@ -9248,6 +9275,9 @@ class CheckContext {
         : u.kind === 'ArrayExpr' ? u.elements
         : u.kind === 'RepeatExpr' ? [u.value]
         : u.kind === 'UnaryExpr' && u.op === '&' ? [u.operand]
+        // The value of a branch is the value too
+        : u.kind === 'IfExpr' ? [u.thenBranch, ...u.elifs.map((b) => b.thenBranch), ...(u.else_ ? [u.else_] : [])].map(bodyValue)
+        : u.kind === 'MatchExpr' ? u.arms.map((arm) => bodyValue(arm.body))
         : []
       for (const part of parts) {
         if (!part) continue
@@ -9337,8 +9367,9 @@ class CheckContext {
       if (fromHost.kind === 'host' && toHost.kind === 'host') return `cannot cast ${shownFrom} to ${shownTo}: they are two host types, and neither is the other`
       return `cannot cast ${shownFrom} to ${shownTo}: ${host.name} is a host reference, which is no number and no address`
     }
+    // Not even as its own type: a function is no value to convert
     const named = this.functionNamed(operand)
-    if (named && unwrap(to).kind !== 'func') {
+    if (named) {
       return `cannot cast ${typeToString(from)} to ${typeToString(to)}: '${named}' is a function, which has no run-time value yet`
     }
     // A pointer, a slice or an array of a type that did not resolve is one

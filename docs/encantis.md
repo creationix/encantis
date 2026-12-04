@@ -1917,6 +1917,19 @@ array [1000000000]u64 is too large: 8000000000 bytes, more than the 4294967295 a
 ```
 
 ```ents
+data thrice: *[_]u8 = [1; 2 + 1]               // a *[3]u8: the count is worked out
+
+func lengths() -> u32 {
+  let y: [_]u8 = [1; 2 + 1]
+  return thrice.len + y.len
+}
+
+test "[_] from a computed repeat count" {
+  assert lengths() == 6
+}
+```
+
+```ents
 type Later = (a: Tail, b: u8)                  // measured once Tail is declared
 type Tail = [4294967295]u8
 ```
@@ -6906,7 +6919,7 @@ test "a function given at compile time" {
 
 <!-- spec:end -->
 
-> **No function values at run time.** A function has no run-time value: no variable, parameter, global, field or memory holds one, and nothing calls through one (an indirect call). They are not planned ([#167](https://github.com/creationix/encantis/issues/167)): a function is given at compile time instead, for a comptime function parameter ([8.6](#86-comptime-function-parameters)). Calling a variable or a parameter of a function type is an error, and so is casting or comparing a function's name. A function's name is a value nowhere else either: given for a parameter that is not `comptime`, stored in a variable, a global or a field (also as a part of a literal, `(run: inc, n: 1)` or `[inc]`), or returned, it is `'inc' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter`. A function type written for a global, a parameter or a field compiles to an `i32` that nothing can call. A function type can be given for a `comptime T: type`, `tick((u32) -> u32)`, but nothing can be done with a value of that `T`: in the instance, calling one is an error, and `sizeof` of a function type, or of a type that holds one, is `cannot take sizeof of func(u32) -> u32: a function has no run-time value yet`. A nested function is never a value: its name anywhere but as a callee, a method or a comptime argument is `'inc' is a nested function: it can only be called, or given for a comptime function parameter` ([Nested Functions](#nested-functions)).
+> **No function values at run time.** A function has no run-time value: no variable, parameter, global, field or memory holds one, and nothing calls through one (an indirect call). They are not planned ([#167](https://github.com/creationix/encantis/issues/167)): a function is given at compile time instead, for a comptime function parameter ([8.6](#86-comptime-function-parameters)). Calling a variable or a parameter of a function type is an error, and so is casting or comparing a function's name. A function's name is a value nowhere else either: given for a parameter that is not `comptime`, stored in a variable, a global or a field (also as a part of a literal, `(run: inc, n: 1)` or `[inc]`, or as the value of an `if` or a `match`), cast (even to a function type, `inc as F`), or returned, it is `'inc' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter`. A function type written for a global, a parameter or a field compiles to an `i32` that nothing can call. A function type can be given for a `comptime T: type`, `tick((u32) -> u32)`, but nothing can be done with a value of that `T`: in the instance, calling one is an error, and `sizeof` of a function type, or of a type that holds one, is `cannot take sizeof of func(u32) -> u32: a function has no run-time value yet`. A nested function is never a value: its name anywhere but as a callee, a method or a comptime argument is `'inc' is a nested function: it can only be called, or given for a comptime function parameter` ([Nested Functions](#nested-functions)).
 
 <!-- spec:begin compile -->
 
@@ -6924,6 +6937,12 @@ func held() -> i32 {
   let fs = [inc]
   return 0
 }
+type F = (i32) -> i32
+func again(c: bool) -> i32 {
+  let k = inc as F
+  let j = if c { inc } else { dec }
+  return 0
+}
 type Handler = (run: (i32) -> i32, n: u32)
 func size() -> u32 => sizeof(Handler)
 ```
@@ -6936,6 +6955,9 @@ cannot cast func(x: i32) -> i32 to u32: 'inc' is a function, which has no run-ti
 'dec' is a function, which has no run-time value yet
 'inc' is a function, which has no run-time value yet
 'inc' is a function, which has no run-time value yet
+cannot cast func(x: i32) -> i32 to F: 'inc' is a function, which has no run-time value yet
+'inc' is a function, which has no run-time value yet
+'dec' is a function, which has no run-time value yet
 cannot take sizeof of Handler: it holds a func(i32) -> i32, and a function has no run-time value yet
 ```
 
@@ -7232,7 +7254,7 @@ shift count 33 is not below the width of u32, 32 bits
 
 <!-- spec:end -->
 
-A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it takes the count's type, without its range: `let m = 1 << n` is a `u32` for `n: u32`. `let w: u32 = 1 << n` with `n: u8` is a 32-bit shift, 256 for `n = 8`, and `256 << n` returned as a `u32` is one too: the constant has to fit only the type the shift ends up with. That type has no range, so `1 << n` returned as a `u32#4` is `cannot assign u32 to u32#4`.
+A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it takes the count's type, without its range: `let m = 1 << n` is a `u32` for `n: u32`. `let w: u32 = 1 << n` with `n: u8` is a 32-bit shift, 256 for `n = 8`, and `256 << n` returned as a `u32` is one too: the constant has to fit only the type the shift ends up with, and so does a constant count and the result: `1 << (32:u32)` returned as a `u64` is 4294967296, and `1 << (8:u32)` returned as a `u8` is `shift count 8 is not below the width of u8, 8 bits`. That type has no range, so `1 << n` returned as a `u32#4` is `cannot assign u32 to u32#4`.
 
 A rotation is always within the value's own width, whatever the count's type: `x <<< 1` on a `u8` moves its top bit to the bottom.
 
@@ -7254,6 +7276,7 @@ func wide(n: u8) -> u32 {
 func rotr(x: u32, n: u32) -> u32 => x >>> n
 func swap_nibbles(b: u8) -> u8 => b <<< 4
 func page(n: u8) -> u32 => 256 << n            // a u32 shift: 256 needs no u8
+func big() -> u64 => 1 << (32:u32)             // a u64 shift, as it is used
 
 test "bits" {
   assert align(9) == 16
@@ -7269,17 +7292,20 @@ test "bits" {
   assert rotr(1, 1) == 0x80000000
   assert swap_nibbles(0x12) == 0x21
   assert page(2) == 1024
+  assert big() == 4294967296
 }
 ```
 
 ```ents
 func slot(n: u8) -> u32#4 => 1 << n
 func byte(n: u8) -> u8 => 256 << n
+func top() -> u8 => 1 << (8:u32)
 ```
 
 ```errors
 cannot assign u32 to u32#4
 cannot assign int(256) to u8
+shift count 8 is not below the width of u8, 8 bits
 ```
 
 ```ents
@@ -10868,6 +10894,15 @@ export global g: (a_b: u32, a: (b: u32, c: u32)) = (1, (2, 3))
 export name 'g_a_b' is given to two parts of global 'g': rename one of the fields whose names make it
 ```
 
+```ents
+export "g" global a: u32 = 1
+export "g" global b: (x: u32, y: u32) = (2, 3)
+```
+
+```errors
+export name 'g' is used twice: give one an explicit name, as in export "g_2" global b
+```
+
 <!-- spec:end -->
 
 An export name cannot begin with `test:`, which the test build gives the module's tests ([12.6](#126-the-test-host)), so no export of a module is ever named as one of its tests is. Only a name written in quotes can begin so, since a declaration's own name holds no `:`; the rule holds for every `export "..."`, of a function, a generic, a global or the memory, in every module of a program, tests or none. A name that merely starts with `test`, such as `test_xor` or `"test"`, is like any other:
@@ -11055,6 +11090,22 @@ memory size -1 is negative: a size is a number of pages
 
 ```ents
 memory -0x1
+```
+
+```errors
+memory size -1 is negative: a size is a number of pages
+```
+
+```ents
+memory -0b1
+```
+
+```errors
+memory size -1 is negative: a size is a number of pages
+```
+
+```ents
+memory -0o1
 ```
 
 ```errors
