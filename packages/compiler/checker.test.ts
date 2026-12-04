@@ -3266,6 +3266,37 @@ func n(a: bool) -> u32 => 2
     expect(called(put, 'func f(x: u8) -> u32 => put(x, 300) + put(x, 3:u32)', 'put')).toEqual(['put:u8|u32', 'put:u8|u32'])
   })
 
+  test('a shorthand field is the variable it names, among the parts of a literal', () => {
+    const k = `type V = (a: f64, b: f64)
+func k(a: V) -> u32 => 1
+func k(a: bool) -> u32 => 2
+`
+    // A shorthand field (a:) is the variable a, in a tuple and a constructor
+    expect(errs(`${k}func f(a: u32) -> u32 => k((a:, b: 2.5)) + k(V(a:, b: 2.5))`).map((e) => e.split(': ').at(-1)))
+      .toEqual(['an integer is made a float only with as, as in a as f64', 'an integer is made a float only with as, as in a as f64'])
+    expect(errs(`${k}func f(a: f64) -> u32 => k((a:, b: 2.5)) + k(V(a:, b: 2.5))`)).toEqual([])
+  })
+
+  test('what & lays out is the parts of the pointer, slice or array it is given for', () => {
+    const why = 'an integer is made a float only with as, as in x as f64'.split(': ').at(-1)
+    // A slice's, a many-pointer's, a pointer's, a framed array's and a
+    // packed array's elements, a table's rows
+    const shapes = ['[]f64', '[*]f64', '*[2]f64', '*[!]f64', '*[2x2]f64', '*[2][2]f64', '[][]f64']
+    const laid = shapes.map((t, i) => `func s${i}(a: ${t}) -> u32 => 1\nfunc s${i}(a: bool) -> u32 => 2\n`).join('')
+    const args = (x: string) => [`&[${x}, 2.5]`, `&[${x}, 2.5]`, `&[${x}, 2.5]`, `&[${x}, 2.5]`, `&[[${x}, 2.5], [1.0, 2.0]]`, `&[[${x}, 2.5], [1.0, 2.0]]`, `&[[${x}, 2.5]]`]
+    const calls = (x: string) => args(x).map((a, i) => `s${i}(${a})`).join(' + ')
+    const refusals = (src: string) => errs(src).filter((e) => e.includes('no function')).map((e) => e.split(': ').at(-1))
+    // (the rows of a table and of a slice of slices are laid out apart, at
+    // compile time, so a variable is no part of them anyway)
+    expect(refusals(`${laid}func f(x: u32) -> u32 => ${calls('x')}`)).toEqual(shapes.slice(0, 5).map(() => why))
+    expect(errs(`${laid}func f() -> u32 => ${calls('1')}`)).toEqual([])
+  })
+
+  test('the float an integer is suggested as is the one of the part that needs it', () => {
+    const w = 'func w(a: (f32, f64)) -> u32 => 1\nfunc w(a: bool) -> u32 => 2\n'
+    expect(errs(`${w}func f(x: u32) -> u32 => w((1.5:f32, x))`).map((e) => e.split(': ').at(-1))).toEqual(['an integer is made a float only with as, as in x as f64'.split(': ').at(-1)])
+  })
+
   test('a literal inside a tuple beside typed values is exact where it fits', () => {
     // (i, 1) is a (u32, u32) for f((u32, u32)) as it stands, and a
     // conversion of i for f((u64, u64)): the same rule as for gt(x, 10), in

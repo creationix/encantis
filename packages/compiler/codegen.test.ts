@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { parse } from './parser'
-import { typecheck } from './checker'
+import { blockWork as checkerWork, typecheck } from './checker'
 import type * as AST from './ast'
 import {
   exprToWat,
@@ -9,6 +9,7 @@ import {
   moduleToWat,
   typeToWasm,
   BuildError,
+  blockWork,
 } from './codegen'
 import { primitive, comptimeInt, comptimeFloat, tuple, field, VOID } from './types'
 import { runTestsOfSource, watOfSource } from './test-utils'
@@ -5395,19 +5396,22 @@ test "each is 1" {
     expect(await runTestsOfSource(source)).toEqual({ ran: ['each is 1'], failed: [] })
   })
 
-  // What a block's lets declare is taken back at its end, in time that grows
-  // with the block and not with the function: a function of 4 times the
-  // blocks, each with a let of a name of its own, takes about 4 times as long.
-  test('the names of many blocks are taken back in linear time', () => {
-    const time = (n: number) => {
+  // What a block's lets declare is taken back at its end with work that
+  // grows with the block and not with the function: the checker hands on and
+  // codegen puts back a few names for each block, however many came before.
+  test('the names of many blocks are taken back in linear work', () => {
+    const work = (n: number) => {
       const body = Array.from({ length: n }, (_, k) => `  if c { let v${k}: u32 = ${k} }`).join('\n')
-      const start = performance.now()
+      const [ended, restored] = [checkerWork.ended, blockWork.restored]
       watOfSource(`export func f(c: bool) -> u32 {\n${body}\n  return 0\n}\n`)
-      return performance.now() - start
+      return [checkerWork.ended - ended, blockWork.restored - restored]
     }
-    time(500)
-    expect(time(12000) / time(3000)).toBeLessThan(7)
-  }, 60000)
+    const [small, large] = [work(500), work(2000)]
+    for (const k of [0, 1]) {
+      expect(small[k]).toBeGreaterThan(0)
+      expect(large[k]).toBeLessThanOrEqual(4 * small[k] + 8)
+    }
+  })
 
   // A let without a value is zero each time it is reached: in a loop's
   // condition too, which runs on every pass.

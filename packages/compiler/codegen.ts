@@ -3145,6 +3145,10 @@ function emitRuntimeSlots(expr: AST.ArrayExpr | AST.RepeatExpr, ref: { ptr: numb
 
 // What one element of an array literal is: a row of [NxM]T is a [M]T, which
 // lies in place.
+// The names a block's end has put back, counted for a test that they grow
+// with the blocks and not with the function.
+export const blockWork = { restored: 0 }
+
 function packedRow(t: RT.ArrayRT): ResolvedType {
   const sizes = t.sizes
   if (sizes && sizes.length > 1 && sizes.every((s) => typeof s === 'number')) return { kind: 'array', element: t.element, sizes: sizes.slice(1) }
@@ -4132,6 +4136,7 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
     for (const [name, names] of outside) {
       if (names) ctx.locals.set(name, names)
       else ctx.locals.delete(name)
+      blockWork.restored++
     }
   }
 }
