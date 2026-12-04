@@ -1602,11 +1602,34 @@ function unaryToWat(expr: AST.UnaryExpr, ctx: CodegenContext): string {
 // The stores of a tuple or struct literal's parts known only at run time,
 // into its cell at `at`, in the order they are written: its constant parts
 // were laid out there when the module was built, as an array literal's are
-// (1.5, #103). Null for any other value, which is stored whole.
+// (1.5, #103). A constructor (`Count(x, 0)`, `Vec(T)(p, 0, n)`) and a typed
+// literal are the tuple of their fields, and an array written out in place
+// stores its run-time elements alone. Null for any other value, which is
+// stored whole.
 function cellStores(expr: AST.Expr, type: ResolvedType, at: number, ctx: CodegenContext): string | null {
-  const literal = ungroup(expr)
+  let literal = ungroup(expr)
+  while (literal.kind === 'AnnotationExpr') literal = ungroup(literal.expr)
   const u = unwrap(type)
-  if (literal.kind !== 'TupleExpr' || u.kind !== 'tuple' || RT.enumIn(type)) return null
+  if (RT.enumIn(type)) return null
+  if (literal.kind === 'CallExpr') {
+    const built = ctx.calls.get(literal)
+    if (built?.kind === 'TupleExpr') literal = built
+    else if (!built && literal.callee.kind === 'IdentExpr' && /^[A-Z]/.test(literal.callee.name)) {
+      literal = { kind: 'TupleExpr', elements: literal.args, span: literal.span }
+    }
+  }
+  if (literal.kind === 'ArrayExpr' && u.kind === 'array' && RT.isValueArray(u)) {
+    const size = byteSize(u.element)
+    if (size === null) return null
+    const stores: string[] = []
+    for (const [k, element] of literal.elements.entries()) {
+      if (!isRuntimeField(element, ctx)) continue
+      const place = at + k * size
+      stores.push(cellStores(element, u.element, place, ctx) ?? storeToMemory(u.element, `(i32.const ${place})`, exprToWat(element, ctx), ctx, element))
+    }
+    return stores.join('\n')
+  }
+  if (literal.kind !== 'TupleExpr' || u.kind !== 'tuple') return null
   const offsets: number[] = []
   let offset = 0
   for (const f of u.fields) {
@@ -1618,7 +1641,7 @@ function cellStores(expr: AST.Expr, type: ResolvedType, at: number, ctx: Codegen
   const stores: string[] = []
   for (const [k, element] of literal.elements.entries()) {
     const value = argValue(element)
-    if (!value || !isRuntimeExpr(value, ctx)) continue
+    if (!value || !isRuntimeField(value, ctx)) continue
     const i = element.name ? u.fields.findIndex((f) => f.name === element.name) : k
     if (i < 0) return null
     const field = u.fields[i].type

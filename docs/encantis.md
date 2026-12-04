@@ -984,7 +984,7 @@ argument 1: cannot assign (x: u32, y: u32) to *Point: write `&Point(3, 4)` to la
 
 <!-- spec:end -->
 
-A literal laid out in a function is one cell for its place in the source, in the data section. The compiler writes its constant parts there once, when it builds the module, and never again; the parts known only at run time (`[x, 2]`) are stored into the cell each time the literal is evaluated, in the order written. A tuple or struct literal is the same: `mut (x, 0:u32)` stores `x` each time, and its `0` was written when the module was built. Nothing is allocated when the function runs, and so:
+A literal laid out in a function is one cell for its place in the source, in the data section. The compiler writes its constant parts there once, when it builds the module, and never again; the parts known only at run time (`[x, 2]`) are stored into the cell each time the literal is evaluated, in the order written. A tuple or struct literal is the same, written with a constructor too, and so is an array inside one: `mut (x, 0:u32)` stores `x` each time, and its `0` was written when the module was built; `mut (items: [next(), 0:u32], tag: 0:u32)` calls `next` and stores its result each time, and nothing else. Nothing is allocated when the function runs, and so:
 
 - A cell outlives the call: a pointer to it can be returned and kept.
 - What is written through a pointer to a cell stays there: the next evaluation, the next call and a recursive call all see the same cell, like a `static` in C. A cell that must start from its literal's value on each call is set there (`n.* = 0`), or is a variable instead, when it needs no address.
@@ -1020,9 +1020,34 @@ func tally(x: u32) -> u32 {
   return c.seen
 }
 
+global calls: u32 = 0
+
+func next() -> u32 {
+  calls += 1
+  return calls
+}
+
+type Bag = (items: [2]u32, tag: u32)
+
+func counted(x: u32) -> u32 {
+  let c: *mut Count = mut Count(x, 0)            // a constructor is the same
+  c.seen += 1
+  return c.seen
+}
+
+func bag() -> u32 {
+  let b: *mut Bag = mut (items: [next(), 0:u32], tag: 0:u32)   // next() each time
+  b.items[1] += 10
+  return b.items[0] + b.items[1]
+}
+
 test "a tuple's constant parts are written once, as an array's are" {
   assert tally(3) == 1
   assert tally(4) == 2
+  assert counted(3) == 1
+  assert counted(4) == 2
+  assert bag() == 11
+  assert bag() == 22
 }
 ```
 
@@ -7065,6 +7090,12 @@ func scale(x: i32, k: i32) -> i32 => x *| k
 
 def full = 250:u8 +| 10
 
+func clamped() -> u32 {
+  let a: [250:u8 +| 10]u8 = [0:u8; 255]    // a length: the constant 255
+  if comptime 250:u8 +| 10 == 255 { return a.len }
+  return 0
+}
+
 test "saturating arithmetic clamps at the bounds" {
   assert brighten(250, 10) == 255 && brighten(5, 10) == 15
   assert drop(3, 5) == 0
@@ -7072,6 +7103,7 @@ test "saturating arithmetic clamps at the bounds" {
   assert scale(-2147483647, 2) == -2147483648
   assert scale(-3, 4) == -12
   assert full == 255
+  assert clamped() == 255
   let t: i64 = -9223372036854775807
   t -|= 5
   assert t == -9223372036854775808

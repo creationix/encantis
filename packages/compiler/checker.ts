@@ -3942,6 +3942,9 @@ class CheckContext {
     return fail(what.span.start, `a comptime condition must be a compile-time constant: ${what.said}`)
   }
 
+  // The saturating operations whose type is being looked at by themselves
+  private sizingSaturated = new WeakSet<AST.Expr>()
+
   evalComptimeExpr(expr: AST.Expr, typed = false): ComptimeValue | null {
     const value = this.comptimeValue(expr, typed)
     const type = typed ? this.exprTypes.get(expr) : undefined
@@ -4052,7 +4055,17 @@ class CheckContext {
           case '+|':
           case '-|':
           case '*|': {
-            const type = this.exprTypes.get(expr)
+            // Where nothing inferred it (an array length, a comptime
+            // condition), its operands say its type: 250:u8 +| 10 is a u8.
+            let type = this.exprTypes.get(expr)
+            if (!type && !this.sizingSaturated.has(expr)) {
+              this.sizingSaturated.add(expr)
+              try {
+                type = this.alone(expr) ?? undefined
+              } finally {
+                this.sizingSaturated.delete(expr)
+              }
+            }
             const bounds = type ? integerBounds(unwrap(type)) : null
             if (!bounds) return null
             const a = held(expr.left, l)
