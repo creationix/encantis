@@ -570,15 +570,6 @@ export interface TypeCheckResult {
   nestedCalls: Map<AST.CallExpr, NestedCall>
   // The captured variables an instance takes and gives back, by its name
   instanceHidden: Map<string, CaptureSets>
-  // A function whose name a test then took over in module scope (#74), the
-  // module's or an earlier test's, by where its declaration is recorded:
-  // what the name is there and outside the test, which the symbols by name
-  // no longer say (see seenAs)
-  takenOver: Map<number, Symbol>
-  // The uses of a name a test put in module scope where it is no name at
-  // all (see seenAs), a comptime argument outside the test that names a
-  // function only the test declares: the editor finds nothing there
-  unseen: Set<number>
   // What each function the module or a test declares or imports is, by its
   // declaration: by name, a test's function of a module function's name, or
   // of another test's, would be the last one declared (#74), and the output
@@ -736,7 +727,6 @@ function contextFor(options?: TypecheckOptions): CheckContext {
 // afresh each time.
 function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
   const opts = { ...DEFAULT_OPTIONS, ...ctx.options }
-  ctx.settleUnseen()
   // A type a finalize made is concrete, and making it again gives the same:
   // a module finalized after each module that adds instances to it would
   // otherwise make all of its types again each time.
@@ -851,8 +841,6 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     varFrames: ctx.varFrames,
     nestedCalls: ctx.nestedCalls,
     instanceHidden: new Map(ctx.instances.filter((i) => i.hidden.captures.length > 0).map((i) => [i.name, i.hidden])),
-    takenOver: ctx.takenOver,
-    unseen: ctx.unseen,
     funcSyms: ctx.funcSyms,
     refusedOwn: ctx.refusedOwn,
     fileNames: ctx.fileNames,
@@ -909,6 +897,8 @@ export function typecheckProgram(
   const visited = new Set<string>()
   const program = new Map<string, CheckContext>()
   const checked: { path: string; ctx: CheckContext; module: AST.Module }[] = []
+  // The entry's build, with its tests where they are checked
+  const build = modulesOfTestBuild(modules, entryPath, options?.includeTests !== false ? [entryPath] : [])
 
   // Checks the instances asked for and not yet checked, in every module,
   // and then tells the modules that asked for them of their errors. Gives
@@ -1001,8 +991,10 @@ export function typecheckProgram(
     ctx.checkModule(loaded.module)
     // A program has one memory, declared in one module at most: the
     // modules are checked in order, each after those it imports.
-    const memory = checked.find((earlier) => earlier.ctx.memoryAt !== null)
-    if (memory && ctx.memoryAt !== null) {
+    // Only the modules of the build count: one that only another module's
+    // tests import is checked for those tests, and is no part of it.
+    const memory = checked.find((earlier) => earlier.ctx.memoryAt !== null && build.has(earlier.path))
+    if (memory && ctx.memoryAt !== null && build.has(path)) {
       const at = memory.ctx.memoryAt as number
       ctx.error(ctx.memoryAt, `${MEMORY_TWICE}${memory.ctx.firstDeclared(at, ctx.shownFile(memory.path))}`)
     }
@@ -1028,6 +1020,28 @@ export function typecheckProgram(
 }
 
 const MEMORY_TWICE = 'memory is already declared: a program has one memory declaration at most'
+
+// The modules of the build of `entryPath` that runs the tests of the files
+// `tested`: the program's, the files tested, and those their tests import, each
+// with what it imports outside tests. A module that only another module's tests
+// import is not in it (12.4).
+export function modulesOfTestBuild(modules: ReadonlyMap<string, { module: AST.Module }>, entryPath: string, tested: Iterable<string>): Set<string> {
+  const build = new Set(modulesWithoutTests(modules, entryPath))
+  const testImports = (path: string, items: readonly { kind: string }[]): void => {
+    for (const item of items) {
+      if (item.kind === 'TestDecl') testImports(path, (item as AST.TestDecl).children)
+      else if (item.kind === 'ImportDecl' && isSourceImport((item as AST.ImportDecl).module)) {
+        for (const dep of modulesWithoutTests(modules, resolveModulePath((item as AST.ImportDecl).module, path))) build.add(dep)
+      }
+    }
+  }
+  for (const path of tested) {
+    // A file whose tests are built is in it, whoever imports it
+    for (const dep of modulesWithoutTests(modules, path)) build.add(dep)
+    testImports(path, modules.get(path)?.module.decls ?? [])
+  }
+  return build
+}
 
 // The modules of a build without tests, each after those it imports, in the
 // order the checker visits them (typecheckProgram): only the imports outside
@@ -1497,36 +1511,6 @@ class CheckContext {
   // The name the output gives each test's function, __test<n> (see
   // testIds): the path of what the test declares (FuncFrame.path)
   private testIdOf = new Map<AST.TestDecl, string>()
-  // Functions and imports declared inside test blocks. They are registered in
-  // module scope, and exist in test builds only.
-  testOnly = new Set<string>()
-  // The same by symbol: a test's function that takes the name of one of the
-  // module's replaces it in module scope, and its name is then no new name.
-  testDeclared = new Set<Symbol>()
-  // The test that put each of those in module scope, what it replaced there
-  // (nothing for a name only tests declare), and the tests being checked,
-  // the current one last after the groups around it: the name means the
-  // test's in those tests alone (see seenAs)
-  private declaredInTest = new WeakMap<Symbol, AST.TestDecl>()
-  private replacedByTest = new WeakMap<Symbol, Symbol | undefined>()
-  // What each of those replaced, by where it was declared (TypeCheckResult)
-  takenOver = new Map<number, Symbol>()
-  // Where a name is used that is none there (TypeCheckResult)
-  unseen = new Set<number>()
-  // A comptime argument, or a name in a generic's body, that named nothing
-  // where it was checked: above the test that declares the name, or in an
-  // instance, which no test's name reaches (see settleUnseen)
-  private readonly namedNothing: { at: number; name: string }[] = []
-
-  // Each of those whose name only a test declares, which a lookup by name
-  // would find in the end, is no name there (unseen): only the module's own
-  // of the name would be one, and the module has none (seenAs)
-  settleUnseen(): void {
-    for (const { at, name } of this.namedNothing) {
-      const sym = this.moduleScope.symbols.get(name)
-      if (sym && this.declaredInTest.has(sym) && !this.seenAs(sym)) this.unseen.add(at)
-    }
-  }
   // Divisions of two constants by 0, told where their type is an integer
   readonly constantZeroDivisions = new Set<AST.BinaryExpr>()
   private readonly zeroDivisionsTold = new Set<AST.BinaryExpr>()
@@ -2032,13 +2016,7 @@ class CheckContext {
     const first = this.firstOf(found)
     const pinned = this.firstText.get(first)
     if (pinned !== undefined) return pinned
-    // What a test declared is, outside that test, what it replaced there
-    // (seenAs): module code below the test is told the module's own
-    // declaration of the name, not a place inside the test. What it
-    // replaced can be a second declaration of the name, refused in a group
-    // the test is in, which is the first of the name in turn (firstOf).
-    const seen = this.seenAs(first)
-    const sym = seen ? this.firstOf(seen) : first
+    const sym = first
     const at = this.declaredAt.get(sym) ?? this.localDefs.get(sym) ??
       (this.moduleScope.symbols.get(name) === sym ? this.symbolDefOffsets.get(name) : undefined)
     if (at !== undefined) return this.firstDeclared(at)
@@ -2114,22 +2092,10 @@ class CheckContext {
           // with a % first, which no other name has (see callableName).
           const name = callableName(item)
           if (name !== item.name && !item.item.ident) this.funcNames.set(item.item, name)
-          if (this.takenByGeneric(name, item.span.start) || this.takenByAnother(name, item.span.start, 'func', inTest, true)) {
-            if (inTest) this.keepOwn(item.item, depExports?.get(item.name))
-            break
-          }
-          // A test takes no name of an import of the module (12.4). A
-          // function of another source module imported again is that one
-          // again (3.4); a host function is not, whatever its parameters
-          // (the functions of a test share no name, and the module's own
-          // second import of a name with the same parameters is refused
-          // too, 7.1). A name several functions of the module share has its
-          // own message (sharedByModule).
           const imported = `${from}\n${item.name}`
-          const known = inTest && !this.shared(name) ? this.importedFuncs.get(name) : undefined
-          if (known && (!isSource || known.key !== imported)) {
-            this.error(item.span.start, `'${declaredName(name)}' is already declared: an import in a test cannot reuse the name of an import of the module${this.firstDeclared(known.at)}`)
-            this.keepOwn(item.item, depExports?.get(item.name))
+          if (inTest) {
+            if (this.takenInTest(item, name, isSource ? imported : undefined, depExports?.get(item.name))) break
+          } else if (this.takenByGeneric(name, item.span.start) || this.takenByAnother(name, item.span.start, 'func')) {
             break
           }
           if (!inTest && !this.importedFuncs.has(name)) this.importedFuncs.set(name, { key: imported, at: item.item.span.start })
@@ -2139,7 +2105,7 @@ class CheckContext {
           }
           if (isSource) this.typeNamesUsedIn(item.item.signature)
           if (!depExports && isGenericSignature(item.item.signature)) {
-            this.importSignature(name, item.item)
+            this.importSignature(name, item.item, inTest)
             break
           }
           if (isSource && depExports) {
@@ -2149,14 +2115,16 @@ class CheckContext {
               // A generic is then known by the signature the import writes,
               // as in a file checked on its own, so that its calls say
               // nothing more of what is one mistake.
-              if (isGenericSignature(item.item.signature)) this.importSignature(name, item.item)
+              if (isGenericSignature(item.item.signature)) this.importSignature(name, item.item, inTest)
               break
             }
             // What the other module exports under the name is what is
             // imported, as for any function: the signature written here is
             // not compared with it.
             if (exported.kind === 'generic') {
-              this.importGeneric(name, exported, item.span.start)
+              this.importGeneric(name, exported, item.span.start, inTest)
+              // The editor finds one a test imports by its import
+              if (inTest) this.funcSyms.set(item.item, exported)
               break
             }
             if (exported.kind !== 'func') {
@@ -2174,17 +2142,21 @@ class CheckContext {
         case 'ImportTypeFunc':
           // A module's own are registered with its type names (see
           // preRegisterTypes); one a test imports, where the test is.
-          if (inTest) this.importTypeFunc(decl, item, item.item, depExports)
+          if (inTest) this.importTypeFunc(decl, item, item.item, depExports, true)
           break
         case 'ImportGlobal': {
-          if (this.takenByGeneric(item.item.ident, item.span.start)) break
+          const ident = item.item.ident
           // Importing a global of another module twice is the same global
           // again, as it is for a function (declareFunc).
           const origin = isSource ? `${from}:${item.name}` : undefined
-          if (origin !== undefined && this.globalOrigins.get(item.item.ident) === origin) break
-          if (this.takenByAnother(item.item.ident, item.span.start, 'value', inTest, true)) break
-          if (origin !== undefined && !inTest) this.globalOrigins.set(item.item.ident, origin)
-          if (!inTest && !this.importedGlobals.has(item.item.ident)) this.importedGlobals.set(item.item.ident, item.item.span.start)
+          if (origin !== undefined && this.globalOrigins.get(ident) === origin) break
+          if (inTest) {
+            if (this.takenInTest(item, ident)) break
+          } else if (this.takenByGeneric(ident, item.span.start) || this.takenByAnother(ident, item.span.start, 'value')) {
+            break
+          }
+          if (origin !== undefined && !inTest) this.globalOrigins.set(ident, origin)
+          let sym: Symbol
           if (isSource && depExports) {
             const exported = depExports.get(item.name)
             if (!exported) {
@@ -2195,19 +2167,24 @@ class CheckContext {
               this.errors.push({ offset: item.span.start, message: `'${item.name}' in '${decl.module}' is not a global` })
               break
             }
-            const sym: Symbol = { kind: 'global', type: exported.type }
-            this.importedGlobalSyms.add(sym)
-            this.importedGlobalAt.set(item.item, sym)
-            this.moduleScope.symbols.set(item.item.ident, sym)
+            sym = { kind: 'global', type: exported.type }
           } else {
             const type = this.resolveHeld(item.item.type)
-            const sym: Symbol = isSource ? { kind: 'global', type } : { kind: 'global', type, fromHost: true }
-            this.importedGlobalSyms.add(sym)
-            this.importedGlobalAt.set(item.item, sym)
-            this.moduleScope.symbols.set(item.item.ident, sym)
+            sym = isSource ? { kind: 'global', type } : { kind: 'global', type, fromHost: true }
           }
-          // Defined at its local name, as an imported function is
-          this.recordDefinition(item.item.ident, item.item.span.start)
+          this.importedGlobalSyms.add(sym)
+          this.importedGlobalAt.set(item.item, sym)
+          // Defined at its local name, as an imported function is. One a
+          // test imports is the test's (12.4), which the test build finds by
+          // where it is imported, as it finds a test's def (emitTestDecl).
+          if (inTest) {
+            this.currentScope.symbols.set(ident, sym)
+            this.moduleScope.symbols.set(`${ident}$${item.item.span.start}`, sym)
+            this.recordDefinition(ident, item.item.span.start, sym)
+          } else {
+            this.moduleScope.symbols.set(ident, sym)
+            this.recordDefinition(ident, item.item.span.start)
+          }
           break
         }
       }
@@ -2258,8 +2235,14 @@ class CheckContext {
 
   // A generic of another module, under the name it is imported as here. It
   // is the other module's symbol itself: an instance is made in the module
-  // that declares the generic, whichever module asks for it.
-  private importGeneric(name: string, exported: Symbol & { kind: 'generic' }, offset: number): void {
+  // that declares the generic, whichever module asks for it. One a test
+  // imports is the test's.
+  private importGeneric(name: string, exported: Symbol & { kind: 'generic' }, offset: number, inTest = false): void {
+    if (inTest) {
+      this.currentScope.symbols.set(name, exported)
+      this.recordDefinition(name, offset, exported)
+      return
+    }
     if (this.moduleScope.symbols.has(name)) {
       this.error(offset, `'${name}' is already declared: a generic function's name is unique in its module`)
       return
@@ -2274,7 +2257,7 @@ class CheckContext {
   // signature with their types filled in, as calls of the generic itself
   // would be; what its body requires of them is found out when the program
   // is checked.
-  private importSignature(name: string, imported: AST.ImportFunc): void {
+  private importSignature(name: string, imported: AST.ImportFunc, inTest = false): void {
     const decl: AST.FuncDecl = {
       kind: 'FuncDecl',
       ident: name,
@@ -2283,11 +2266,19 @@ class CheckContext {
       span: imported.span,
     }
     const valid = this.checkGenericDecl(decl)
+    const sym: Symbol = { kind: 'generic', decl, owner: this, instances: new Map(), valid, signatureOnly: true }
+    // One a test imports is the test's (see importGeneric)
+    if (inTest) {
+      this.currentScope.symbols.set(name, sym)
+      this.recordDefinition(name, imported.span.start, sym)
+      this.funcSyms.set(imported, sym)
+      return
+    }
     if (this.moduleScope.symbols.has(name)) {
       this.error(imported.span.start, `'${name}' is already declared: a generic function's name is unique in its module`)
       return
     }
-    this.moduleScope.symbols.set(name, { kind: 'generic', decl, owner: this, instances: new Map(), valid, signatureOnly: true })
+    this.moduleScope.symbols.set(name, sym)
     this.recordDefinition(name, imported.span.start)
     this.replacesBuiltin(name, imported.span.start)
   }
@@ -2296,7 +2287,9 @@ class CheckContext {
   // body is resolved in the module that declares it, as a generic type of
   // this module's is. A type can be named anywhere in a module, so the
   // generic types it imports are known before any type is resolved.
-  private importTypeFunc(decl: AST.ImportDecl, item: AST.ImportItem, imported: AST.ImportTypeFunc, depExports: Map<string, Symbol> | undefined): void {
+  // One a test imports is the test's: in its scope, which the test's types
+  // are resolved in (typeFuncNamed).
+  private importTypeFunc(decl: AST.ImportDecl, item: AST.ImportItem, imported: AST.ImportTypeFunc, depExports: Map<string, Symbol> | undefined, inTest = false): void {
     const name = imported.ident
     const at = item.span.start
     if (!isSourceImport(decl.module)) {
@@ -2308,7 +2301,7 @@ class CheckContext {
       // known by name, so that its uses say nothing, and the module is
       // checked as part of its program.
       this.typesFromElsewhere ??= at
-      this.unknownTypeFunc(imported, at)
+      this.unknownTypeFunc(imported, at, inTest)
       return
     }
     // A failed import is the one error: the name is known, and its uses
@@ -2316,12 +2309,18 @@ class CheckContext {
     const exported = depExports.get(item.name)
     if (!exported) {
       this.error(at, `'${item.name}' is not exported from '${decl.module}'`)
-      this.unknownTypeFunc(imported, at)
+      this.unknownTypeFunc(imported, at, inTest)
       return
     }
     if (exported.kind !== 'typefunc') {
       this.error(at, `'${item.name}' in '${decl.module}' is not a generic type`)
-      this.unknownTypeFunc(imported, at)
+      this.unknownTypeFunc(imported, at, inTest)
+      return
+    }
+    if (inTest) {
+      if (this.takenInTest(item, name)) return
+      this.currentScope.symbols.set(name, exported)
+      this.recordDefinition(name, at, exported)
       return
     }
     if (this.declaredSecond.has(imported) || this.moduleScope.symbols.has(name) || this.pendingTypeNames.has(name)) return
@@ -2330,12 +2329,26 @@ class CheckContext {
   }
 
   // A generic type of which only the name is known: its uses say nothing.
-  private unknownTypeFunc(imported: AST.ImportTypeFunc, at: number): void {
+  private unknownTypeFunc(imported: AST.ImportTypeFunc, at: number, inTest = false): void {
     const name = imported.ident
-    if (this.moduleScope.symbols.has(name)) return
     const decl: AST.TypeFuncDecl = { kind: 'TypeFuncDecl', ident: name, params: imported.params, body: { kind: 'TypeRef', name, span: imported.span }, span: imported.span }
-    this.moduleScope.symbols.set(name, { kind: 'typefunc', decl, owner: this, cache: new Map(), valid: false })
+    const sym: Symbol = { kind: 'typefunc', decl, owner: this, cache: new Map(), valid: false }
+    if (inTest) {
+      if (this.lookup(name)) return
+      this.currentScope.symbols.set(name, sym)
+      this.recordDefinition(name, at, sym)
+      return
+    }
+    if (this.moduleScope.symbols.has(name)) return
+    this.moduleScope.symbols.set(name, sym)
     this.recordDefinition(name, at)
+  }
+
+  // The generic type a type names: one a test imports where the test is
+  // (importTypeFunc), else the module's
+  private typeFuncNamed(name: string): Symbol | undefined {
+    const seen = this.lookup(name)
+    return seen?.kind === 'typefunc' ? seen : this.moduleScope.symbols.get(name)
   }
 
   // The source module an import names, and what it exports, where the
@@ -2381,24 +2394,18 @@ class CheckContext {
   // but another function. Functions share a name with each other where
   // their parameters differ (see declareFunc). Without this the later
   // declaration replaced the earlier one in some uses and not in others: two
-  // globals of one name were two wasm globals of one name. A function or an
-  // import a test declares is held to the module's names the same way (a
-  // test's function takes over a function of the module, and nothing else),
-  // and its own name is no name of the module's.
+  // globals of one name were two wasm globals of one name. What a test
+  // declares is the test's (takenInTest).
   private readonly topLevel = new Map<string, 'func' | 'value'>()
   // The module and the name a global imported from another module is
   // exported under, by the name it is imported as.
   private readonly globalOrigins = new Map<string, string>()
   // What each function the module imports is, by the name it is imported
   // as: the source file or host module and the name it is imported by
-  // there, and where the import's local name is written. A function or an
-  // import a test declares cannot take the name (12.4), unless it imports
-  // the same function of another source module again.
+  // there, and where the import's local name is written. An import a test
+  // declares cannot take the name (12.4), unless it imports the same
+  // function of another source module again.
   private readonly importedFuncs = new Map<string, { key: string; at: number }>()
-  // Where the local name of each global the module imports is written, by
-  // that name: a test's function or import of the name is told it (12.4),
-  // as for an imported function's
-  private readonly importedGlobals = new Map<string, number>()
   // The globals the module or a test imports, by their symbols, and the
   // symbol each import of a global declared
   private readonly importedGlobalSyms = new WeakSet<Symbol>()
@@ -2413,47 +2420,54 @@ class CheckContext {
     const keyword = /^func\s+/.exec(this.source.slice(decl.span.start, decl.span.start + 64))
     return keyword && this.source.startsWith(decl.ident, decl.span.start + keyword[0].length) ? decl.span.start + keyword[0].length : undefined
   }
-  // `isImport`: the declaration is an import (in a test, its message says so)
-  private takenByAnother(name: string, offset: number, kind: 'func' | 'value', inTest = false, isImport = false): boolean {
+  private takenByAnother(name: string, offset: number, kind: 'func' | 'value'): boolean {
     const first = this.topLevel.get(name)
     if (first === undefined) {
-      if (!inTest) this.topLevel.set(name, kind)
+      this.topLevel.set(name, kind)
       return false
     }
     if (first === 'func' && kind === 'func') return false
-    // An import of the module, a global's or, for a test's import of a
-    // global, a function's: told with where its local name is
-    const imported = !inTest ? undefined : this.importedGlobals.get(name) ?? (isImport ? this.importedFuncs.get(name)?.at : undefined)
-    if (imported !== undefined) {
-      const what = isImport ? 'an import in a test cannot reuse the name of an import of the module' : 'a function declared in a test cannot reuse the name of an import'
-      this.error(offset, `'${name}' is already declared: ${what}${this.firstDeclared(imported)}`)
-      return true
-    }
     this.error(offset, `'${name}' is already declared`)
     return true
   }
 
-  collectFunc(decl: AST.FuncDecl, inTest = false): void {
+  // An import a test declares takes a name that is new where it stands, as
+  // a function the test declares does (12.4, N7): no name of the module's,
+  // nor of what the test or a group around it declares above it. The one
+  // exception is a function of another source module imported again under
+  // the name the module imports it by (`again`, its file and name there),
+  // which is that one again (3.4). Says whether the name was taken.
+  private takenInTest(item: AST.ImportItem, name: string, again?: string, exported?: Symbol): boolean {
+    const seen = this.lookup(name)
+    if (!seen) return false
+    const decl = item.item as AST.ImportFunc | AST.ImportGlobal
+    if (again !== undefined && seen.kind === 'func' && seen === this.moduleScope.symbols.get(name) && this.importedFuncs.get(name)?.key === again) {
+      this.funcSyms.set(decl as AST.ImportFunc, seen)
+      const at = this.localNameAt(decl as AST.ImportFunc)
+      if (at !== undefined) {
+        this.recordReference(name, at, false)
+        this.importedAgain.add(at)
+      }
+      return true
+    }
+    const kind = this.declarationKind(this.firstOf(seen), name) ?? 'a name in scope'
+    // As it is written: one that cannot be called is known with a % first
+    const written = name.startsWith('%') ? name.slice(1) : name
+    this.error(item.span.start, `'${written}' is already declared: an import in a test cannot reuse the name of ${kind}${this.declaredFirst(name, seen)}`)
+    if (decl.kind === 'ImportFunc') this.keepOwn(decl, exported)
+    return true
+  }
+
+  collectFunc(decl: AST.FuncDecl): void {
     if (isGenericDecl(decl)) {
       this.collectGeneric(decl)
       return
     }
     if (!decl.ident) return // Anonymous function
-    if (this.takenByGeneric(decl.ident, decl.span.start) || this.takenByAnother(decl.ident, decl.span.start, 'func', inTest)) {
-      if (inTest) this.keepOwn(decl)
-      return
-    }
-    // A name several functions of the module share has its own message
-    // (sharedByModule)
-    const imported = inTest && !this.shared(decl.ident) ? this.importedFuncs.get(decl.ident) : undefined
-    if (imported) {
-      this.error(decl.span.start, `'${decl.ident}' is already declared: a function declared in a test cannot reuse the name of an import${this.firstDeclared(imported.at)}`)
-      this.keepOwn(decl)
-      return
-    }
+    if (this.takenByGeneric(decl.ident, decl.span.start) || this.takenByAnother(decl.ident, decl.span.start, 'func')) return
     for (const { at, message } of this.defNamedFields(decl)) this.error(at, message)
     const sig = this.resolveSignature(decl.signature)
-    this.declareFunc(decl, decl.ident, { kind: 'func', type: sig }, inTest)
+    this.declareFunc(decl, decl.ident, { kind: 'func', type: sig }, false)
   }
 
   // A test's function or import refused its name has a type of its own all
@@ -2524,22 +2538,21 @@ class CheckContext {
   // Enters a function of the module, declared or imported, under its name.
   // Where a function of that name is there already and the two differ in
   // their parameter types, they share the name: the new one is known by a
-  // name of its own, and a call says which is meant by its arguments. A
-  // function a test declares replaces the module's of that name, as any
-  // declaration replaces what is not a function.
+  // name of its own, and a call says which is meant by its arguments. One a
+  // test imports is the test's, under its name there (takenInTest).
   // `origin`: for a function imported from another source module, the module
   // and the name it is exported under. Importing one function twice is no
   // second function: the import is the same one again, as it always was.
   private declareFunc(decl: AST.FuncDecl | AST.ImportFunc, name: string, sym: Symbol & { kind: 'func' }, inTest: boolean, origin?: string): void {
     this.funcSyms.set(decl, sym)
-    if (origin !== undefined && inTest) this.testOrigins.set(sym, origin)
-    if (inTest && this.sharedByModule(name, decl.span.start)) {
-      // Its own test goes on calling it by the name, and says nothing more.
+    if (inTest) {
+      if (origin !== undefined) this.testOrigins.set(sym, origin)
       this.currentScope.symbols.set(name, sym)
+      this.recordDefinition(name, decl.span.start, sym)
       return
     }
     let known = name
-    if (!inTest && this.moduleScope.symbols.get(name)?.kind === 'func') {
+    if (this.moduleScope.symbols.get(name)?.kind === 'func') {
       const members = this.overloads.get(name) ?? [name]
       const again = origin === undefined ? undefined : members.find((m) => this.origins.get(m) === origin)
       if (again !== undefined) {
@@ -2566,7 +2579,7 @@ class CheckContext {
       this.overloads.set(name, [...members, known])
       this.funcNames.set(decl, known)
     }
-    if (origin !== undefined && !inTest) this.origins.set(known, origin)
+    if (origin !== undefined) this.origins.set(known, origin)
     this.moduleScope.symbols.set(known, sym)
     // Record definition at function name offset (need to find it in span)
     // FuncDecl span starts at 'func' keyword, ident follows
@@ -2582,20 +2595,6 @@ class CheckContext {
   private replacesBuiltin(name: string, offset: number): void {
     if (PRIMITIVE_NAMES.has(name)) this.error(offset, primitiveNamed(name))
     else if (BUILTIN_NAMES.has(name)) this.warn(offset, `'${name}' replaces the builtin ${name} in this module`)
-  }
-
-  // A test's function takes over the name of the module's function, for the
-  // module's code as well. Where several functions share the name there is
-  // no one function to stand in for: the module's own calls, and those of
-  // its instances, would choose among other functions in a test build than
-  // in the build that ships. Reports that, and says whether it did.
-  private sharedByModule(name: string, offset: number): boolean {
-    if (!this.shared(name)) return false
-    // The name as written: an import that cannot be called is known with a
-    // % first (callableName), and its name can hold a ':' of its own ("a:b")
-    const written = name.startsWith('%') ? name.slice(1) : name
-    this.error(offset, `'${written}' is the name of several functions of the module: a function declared in a test cannot take it over`)
-    return true
   }
 
   // The type of the function known by this name. Undefined where a global, a
@@ -4262,143 +4261,54 @@ class CheckContext {
       for (const [name, sym] of testScope.symbols) if (this.varInfo.has(sym)) vars.add(name)
       return vars
     }
-    // A test gives a name to one function or import: the test build names
-    // each under the test (reference 12.6), and two would be one name. One
-    // the module's names refused already (takenByAnother) takes none.
-    const named = new Set<string>()
     let stray = false
-    // What took each of those names first, where it is an import: what a
-    // refused second import of the name is told (below)
-    const firstImported = new Map<string, Symbol>()
-    const once = (name: string | undefined, offset: number, from: number): void => {
-      if (name === undefined || this.errors.slice(from).some((e) => e.offset === offset)) return
-      if (named.has(name)) this.error(offset, `'${name}' is already declared in this test`)
-      named.add(name)
-    }
+    // The functions at its top are the nested functions of a block (N5):
+    // seen from the first of them to the end of the test, with the tests
+    // nested in it, and calling each other in any order. A group's cannot
+    // use its variables, since its statements never run (12.3): such a
+    // function is taken to capture nothing, so its calls say nothing more.
+    const funcs = nestedGroup(decl.children.filter((item): item is AST.FuncDecl => item.kind === 'FuncDecl'))
+    for (const item of funcs) this.groups.set(item, funcs)
     for (const item of decl.children) {
       switch (item.kind) {
         case 'TestDecl':
           this.checkTestDecl(item, { name: this.groupShown(decl), scope: testScope, vars: groupVars() })
           break
-        case 'ImportDecl': {
-          const from = this.errors.length
-          const known = new Map(this.moduleScope.symbols)
-          const knownAt = new Map(this.symbolDefOffsets)
+        case 'ImportDecl':
           this.collectImport(item, true)
-          for (const [name, sym] of this.moduleScope.symbols) {
-            if (!known.has(name)) this.testOnly.add(name)
-            if (known.get(name) === sym) continue
-            this.declaredByTest(sym, name, decl, known.get(name), knownAt.get(name))
-            // A function imported from the host is named under the test as
-            // one the test declares is: what an instance given it calls
-            // (N37), which the test build maps to the import (programToWat).
-            // One from another module is that module's (testOrigins).
-            if (sym.kind === 'func' && sym.host) this.testFuncNames.set(sym, { name: `${id}.${name}`, shown: `${shown}.${name}` })
-          }
+          // A function imported from the host is named under the test, as a
+          // nested function of the test is: what an instance given it calls
+          // (N37), which the test build maps to the import (programToWat).
+          // One from another module is that module's (testOrigins).
           for (const imported of item.items) {
-            const name = imported.item.kind === 'ImportFunc' ? imported.item.ident ?? imported.name : imported.item.kind === 'ImportGlobal' ? imported.item.ident : undefined
-            if (name === undefined) continue
-            const refusals = this.errors.length
-            const firstOfName = !named.has(name)
-            once(name, imported.span.start, from)
-            // What this item declared, which a later item of the group can
-            // have replaced in module scope since: known by where it is
-            const own = imported.item.kind === 'ImportFunc' ? this.funcSyms.get(imported.item) : imported.item.kind === 'ImportGlobal' ? this.importedGlobalAt.get(imported.item) : undefined
-            if (own && !this.declaredAt.has(own)) this.declaredAt.set(own, imported.item.span.start)
-            if (firstOfName && own && named.has(name)) firstImported.set(name, own)
-            const key = imported.item.kind === 'ImportFunc' ? callableName(imported) : name
-            // One a later item replaced is the test's all the same: outside
-            // the test it is what the name was before the import (seenAs)
-            if (own && !this.declaredInTest.has(own)) {
-              this.declaredInTest.set(own, decl)
-              this.replacedByTest.set(own, known.get(key))
-            }
-            // Refused as a second of the test's names, it is the name all
-            // the same, as a function is (below): the first of the test's,
-            // an earlier item of this import's or a declaration above it
-            const first = firstImported.get(name) ?? known.get(key)
-            const after = own ?? this.moduleScope.symbols.get(key)
-            if (this.errors.length > refusals && first && after && after !== first) this.clashed(after, first, true)
+            if (imported.item.kind !== 'ImportFunc') continue
+            const sym = this.funcSyms.get(imported.item)
+            const name = callableName(imported)
+            if (sym?.kind === 'func' && sym.host) this.testFuncNames.set(sym, { name: `${id}.${name}`, shown: `${shown}.${name}` })
           }
           break
-        }
         case 'FuncDecl':
-          // A function declared in a test is registered in module scope, so
-          // two tests declaring one generic would be two functions of one name.
-          if (isGenericDecl(item)) {
-            this.error(item.span.start, `a generic function is declared at module level, not inside a test`)
-            // Known by name all the same, so that its calls say nothing more.
-            if (item.ident && !this.moduleScope.symbols.has(item.ident)) {
-              const stub: Symbol = { kind: 'generic', decl: item, owner: this, instances: new Map(), valid: false }
-              this.moduleScope.symbols.set(item.ident, stub)
-              this.declaredInTest.set(stub, decl)
-            }
-            break
-          }
-          // What it is is decided where it is declared, from what it
-          // captures (N36): one that uses the test's variables is a nested
-          // function of the test's function, in a test that holds no tests;
-          // at the top of a group it cannot use them, since the group's
-          // statements never run; one that captures nothing is a function of
-          // the test, as it always was (12.4).
-          if (item.ident) {
-            const sets = this.captureSets(item)
-            if (sets.captures.length > 0 && !isGroup) {
-              const frame = this.frame as FuncFrame
-              const from = this.errors.length
-              const nested = this.declareNested(item, true, sets)
-              const own = this.ownNames(frame).get(item.ident) ?? []
-              if (!own.some((e) => e.func === item)) this.ownNames(frame).set(item.ident, [...own, { at: nested.nameAt, func: item, block: decl.span, from: item.span.start }])
-              // It is one of the test's names all the same, $__test<n>.<name>
-              // in the output as a function of the test is, unless its name
-              // was refused, which leaves the name with what had it (N7).
-              const refused = this.errors.slice(from).some((e) => e.offset === nested.nameAt && e.message.startsWith(`'${item.ident}' is already declared`))
-              if (!refused) once(item.ident, item.span.start, from)
-              this.checkFuncBody(item, nested)
-              break
-            }
-            if (sets.captures.length > 0) {
-              for (const v of sets.captures) {
-                for (const at of sets.named.get(v.id) ?? []) {
-                  this.error(at, `'${v.name}' is a variable of ${this.groupShown(decl)}, whose statements are never run (12.3): a function declared at its top cannot use it`)
-                }
+          if (isGroup && item === funcs[0]) {
+            for (const f of funcs) {
+              for (const [v, offsets] of this.captureUses(f).named) {
+                const name = this.varById.get(v)?.v.name
+                if (name !== undefined) for (const at of offsets) this.error(at, `'${name}' is a variable of ${this.groupShown(decl)}, whose statements are never run (12.3): a function declared at its top cannot use it`)
               }
             }
           }
-          if (item.ident && !this.moduleScope.symbols.has(item.ident)) this.testOnly.add(item.ident)
-          {
-            const from = this.errors.length
-            const before = item.ident ? this.moduleScope.symbols.get(item.ident) : undefined
-            const beforeAt = item.ident ? this.symbolDefOffsets.get(item.ident) : undefined
-            this.collectFunc(item, true)
-            const after = item.ident ? this.moduleScope.symbols.get(item.ident) : undefined
-            // Not one that was refused the name: what had it keeps it.
-            if (item.ident && after && after !== before) {
-              this.declaredByTest(after, item.ident, decl, before, beforeAt)
-              if (after.kind === 'func') {
-                this.testDeclared.add(after)
-                this.testFuncNames.set(after, { name: `${id}.${item.ident}`, shown: `${shown}.${item.ident}` })
+          this.checkNestedDecl(item)
+          if (isGroup && item === funcs[0]) {
+            for (const f of funcs) {
+              const nested = this.nestedFuncs.get(f)
+              if (nested) {
+                nested.captures = []
+                nested.writes = []
               }
             }
-            const twice = !!item.ident && named.has(item.ident)
-            once(item.ident ?? undefined, item.span.start, from)
-            // Refused as a second of the test's names, it is the name all
-            // the same, so that its calls say nothing more, and a later
-            // clash with the name is told the first (see firstOf)
-            if (twice && before && after && after !== before) this.clashed(after, before, true)
           }
-          this.checkFuncBody(item, null, `${id}.${item.ident ?? 'anon'}`)
           break
         case 'TypeFuncDecl':
-          // The signatures of the module are resolved before any test is
-          // come to, and a type they could not name would be no type of theirs.
-          this.error(item.span.start, `a generic type is declared at module level, not inside a test`)
-          // Known by name all the same, so that its uses say nothing more.
-          if (!this.moduleScope.symbols.has(item.ident)) {
-            const stub: Symbol = { kind: 'typefunc', decl: item, owner: this, cache: new Map(), valid: false }
-            this.moduleScope.symbols.set(item.ident, stub)
-            this.declaredInTest.set(stub, decl)
-          }
+          this.checkNestedDecl(item)
           break
         case 'DataDecl':
           this.collectData(item)
@@ -4426,19 +4336,6 @@ class CheckContext {
     const names = this.openTests.flatMap((t) => (t.name !== null ? [t.name] : []))
     if (decl.name !== null) return `the group ${spellString(names.join(' > '))}`
     return names.length > 0 ? `a group without a name in ${spellString(names.join(' > '))}` : 'a group without a name'
-  }
-
-  // A symbol a test put in module scope under `name`, in place of `before`
-  // (see seenAs), declared at `before`'s place before. Where each of the two
-  // is declared is kept: a later clash with the name, where it is seen and
-  // no longer in module scope, is told that place.
-  private declaredByTest(sym: Symbol, name: string, test: AST.TestDecl, before: Symbol | undefined, beforeAt: number | undefined): void {
-    this.declaredInTest.set(sym, test)
-    this.replacedByTest.set(sym, before)
-    const at = this.symbolDefOffsets.get(name)
-    if (at !== undefined && !this.declaredAt.has(sym)) this.declaredAt.set(sym, at)
-    if (before && beforeAt !== undefined && !this.declaredAt.has(before)) this.declaredAt.set(before, beforeAt)
-    if (before?.kind === 'func' && beforeAt !== undefined && !this.takenOver.has(beforeAt)) this.takenOver.set(beforeAt, before)
   }
 
   // A many-pointer is refused where it's written through; memcpy may read from one.
@@ -5840,10 +5737,10 @@ class CheckContext {
         return comptimeFloat(type.value)
 
       case 'TypeRef': {
-        // Record reference to type: the module's, whatever is in scope
-        this.recordReference(type.name, type.span.start, false)
-
-        const sym = this.moduleScope.symbols.get(type.name)
+        // Record reference to type: the module's, whatever is in scope, but
+        // for a generic type a test imports, where the test is
+        const sym = this.typeFuncNamed(type.name)
+        this.recordReference(type.name, type.span.start, sym !== this.moduleScope.symbols.get(type.name))
         if (sym && sym.kind === 'type') {
           // Wrap with named to preserve the alias/unique name
           return named(type.name, sym.type)
@@ -8141,7 +8038,7 @@ class CheckContext {
   functionsNamed(name: string): string[] {
     return (this.overloads.get(name) ?? [name]).filter((member) => {
       const sym = this.moduleScope.symbols.get(member)
-      return sym?.kind === 'func' && !sym.alias && !this.testOnly.has(member) && !this.testDeclared.has(sym)
+      return sym?.kind === 'func' && !sym.alias
     })
   }
 
@@ -11052,7 +10949,7 @@ class CheckContext {
   }
 
   private isTypeName(name: string): boolean {
-    const kind = this.moduleScope.symbols.get(name)?.kind
+    const kind = this.typeFuncNamed(name)?.kind
     return kind === 'type' || kind === 'typefunc' || this.pendingTypeNames.has(name)
   }
 
@@ -11165,7 +11062,8 @@ class CheckContext {
   // generic type whose declaration has the error.
   private typeFuncProblem(used: AST.TypeRef | AST.TypeApply): string | null {
     const { name } = used
-    const sym = this.moduleScope.symbols.get(name)
+    // A refused one a body declares is known where it is seen (checkNestedDecl)
+    const sym = this.typeFuncNamed(name)
     if (used.kind === 'TypeRef') {
       const bare = sym?.kind === 'typefunc' && sym.valid && !this.contested.has(name)
       return bare ? `'${name}' is a generic type: write ${typeFuncForm(sym.decl)}` : null
@@ -11262,12 +11160,12 @@ class CheckContext {
   private applyTypeFunc(type: AST.TypeApply): ResolvedType {
     const { name } = type
     const at = type.span.start
-    this.recordReference(name, at, false)
+    this.recordReference(name, at, this.typeFuncNamed(name) !== this.moduleScope.symbols.get(name))
     // Inside the body of an application that is cut short (below)
     if (this.applyDepth > 0 && (this.applyTooDeep || this.applyTooLarge || this.applyFailed)) return RECOVERY
     const before = this.errorsReported
     const problem = this.typeFuncProblem(type)
-    const sym = this.moduleScope.symbols.get(name)
+    const sym = this.typeFuncNamed(name)
     if (sym?.kind === 'typefunc' && sym.valid && !sym.named) sym.owner.checkNamesOf(sym)
     const typefunc = sym?.kind === 'typefunc' && sym.valid ? sym : null
     // With the wrong number of arguments, which parameter each was meant
@@ -11994,18 +11892,7 @@ class CheckContext {
     if (!isTypeParam(param)) {
       // A function parameter is given a function of the module by its name,
       // or, inside an instance, a comptime function parameter passed on.
-      const found = arg.kind === 'IdentExpr' ? this.lookup(arg.name) : undefined
-      // A name a test put in module scope (#74) is the test's function in
-      // that test and the tests it holds alone: module code, a generic's
-      // instances and the other tests give the module's function of the
-      // name (12.4), and where the module has none, the name is no function
-      // there, as in a build without tests.
-      const moduleLevel = !!found && arg.kind === 'IdentExpr' && found === this.moduleScope.symbols.get(arg.name)
-      const target = moduleLevel ? this.seenAs(found) : found
-      if (moduleLevel && !target) this.unseen.add(arg.span.start % INSTANCE_STRIDE)
-      // Checked above the test, or in an instance, it names nothing: what it
-      // names in the end is settled with the module (settleUnseen)
-      if (!found && arg.kind === 'IdentExpr') this.namedNothing.push({ at: arg.span.start % INSTANCE_STRIDE, name: arg.name })
+      const target = arg.kind === 'IdentExpr' ? this.lookup(arg.name) : undefined
       if (arg.kind !== 'IdentExpr' || target?.kind !== 'func') {
         this.error(arg.span.start, `${place} of '${callee}' must be the name of a function: ${param.ident} is a comptime function parameter`)
         return null
@@ -12017,7 +11904,7 @@ class CheckContext {
         this.error(arg.span.start, `${place} of '${callee}' must be the name of a function: ${param.ident} is a comptime function parameter ('${arg.name}' has several overloads)`)
         return null
       }
-      this.recordReference(arg.name, arg.span.start, true, target === found ? undefined : target)
+      this.recordReference(arg.name, arg.span.start)
       // A nested function is given by its path, with what it captures and
       // writes, which the instance takes and gives back (N29, N30); a
       // comptime parameter passed on brings those of the function it was
@@ -12256,9 +12143,12 @@ class CheckContext {
   // (push<u32> of ./containers, imported as append, is append<u32> here):
   // no name of this module's has that shape, and two generics imported
   // under two names cannot meet in it.
+  // One a test imports is known by its module's name too (append@lib<u32>):
+  // two tests can import two modules' generics under one name.
   private calleeOf(inst: Instance, sym: Symbol & { kind: 'generic' }, name: string): string {
     if (sym.owner === this || !sym.owner.filePath) return inst.name
-    const known = `${name}${inst.name.slice((inst.of.ident as string).length)}`
+    const scoped = this.moduleScope.symbols.get(name) !== sym ? `@${sym.owner.moduleTag()}` : ''
+    const known = `${name}${scoped}${inst.name.slice((inst.of.ident as string).length)}`
     this.externs.set(known, { module: sym.owner.filePath, name: inst.name, label: inst.label })
     return known
   }
@@ -12378,28 +12268,16 @@ class CheckContext {
     const nestedNames = new Set(nestedDeclsIn(decl.body).flatMap((nested) => (nested.ident ? [nested.ident] : [])))
     for (const { name, offset, called } of names) {
       if (locals.has(name) || nestedNames.has(name)) continue
-      if (!this.moduleScope.symbols.has(name)) {
-        this.namedNothing.push({ at: offset, name })
-        continue
-      }
+      if (!this.moduleScope.symbols.has(name)) continue
       // Which of the functions that share a name a call means is known only
       // in an instance: all of them count as used, until the instances say
       // which they call (see settleGuesses).
-      let none = true
       for (const known of this.overloads.get(name) ?? [name]) {
-        // A name a test put in module scope (#74) is, in a generic's body,
-        // the module's function of the name, as module code has it (12.4,
-        // see seenAs), and no function where only tests declare it
-        const sym = this.moduleScope.symbols.get(known)
-        const seen = sym && this.seenAs(sym)
-        if (!seen) continue
-        none = false
-        const resolved = seen === sym ? undefined : seen
-        this.recordReference(known, offset, true, resolved)
-        const def = resolved ? this.declaredAt.get(resolved) : this.symbolDefOffsets.get(known)
+        if (!this.moduleScope.symbols.has(known)) continue
+        this.recordReference(known, offset)
+        const def = this.symbolDefOffsets.get(known)
         if (called && def !== undefined) this.guessedCalls.push({ generic: decl, def, use: offset })
       }
-      if (none) this.unseen.add(offset)
     }
     // A type parameter is in no instance: the copy is made without it, and
     // with the type in the place of every use. Where it is declared and used
@@ -12658,7 +12536,8 @@ class CheckContext {
   // `first`: the name's first declaration in the function, whose place the
   // message says (see ownFirst)
   private ownNameError(name: string, frame: FuncFrame, first: OwnName): string {
-    return `'${name}' is already declared in ${frame.shown}: a nested function's name is its own in the whole function that declares it${this.ownFirst(name, first)}`
+    const whole = frame.kind === 'test' ? 'test' : 'function'
+    return `'${name}' is already declared in ${frame.shown}: a nested function's name is its own in the whole ${whole} that declares it${this.ownFirst(name, first)}`
   }
 
   // Where the first declaration of a name is, said after a refusal by the
@@ -12706,22 +12585,6 @@ class CheckContext {
     // name is (see firstOf)
     if (this.varInfo.has(sym) || (sym.kind === 'func' && sym.alias) || (sym.kind === 'def' && sym.valueParam)) return takenName(this.firstOf(sym))
     return null
-  }
-
-  // What a symbol a test put in module scope (#74) is where its name is
-  // looked up: itself in that test and the tests it holds, and elsewhere
-  // what it replaced there, down to the module's own declaration of the
-  // name (12.4); nothing for a name only other tests declare. So a name a
-  // group declares is the group's in each of its tests, whichever of them
-  // declared it since.
-  private seenAs(sym: Symbol): Symbol | undefined {
-    let seen: Symbol | undefined = sym
-    while (seen) {
-      const by = this.declaredInTest.get(seen)
-      if (!by || this.openTests.includes(by)) return seen
-      seen = this.replacedByTest.get(seen)
-    }
-    return undefined
   }
 
   // The variables a nested function captures and writes, and the uses of
@@ -12824,7 +12687,7 @@ class CheckContext {
       this.toldLater.set(group[i], kept)
     }
     const members: NestedFunc[] = []
-    for (const [i, decl] of group.entries()) told(i, () => members.push(this.declareNested(decl, false, { captures: [], writes: [], hidden: new Set() }, group[0])))
+    for (const [i, decl] of group.entries()) told(i, () => members.push(this.declareNested(decl, { captures: [], writes: [], hidden: new Set() }, group[0])))
     if (fresh) {
       const uses = group.map((decl) => this.captureUses(decl))
       for (let grew = true; grew; ) {
@@ -12871,8 +12734,7 @@ class CheckContext {
 
   // Declares a nested function in the scope being checked (N5 to N10, N13,
   // N40), once: met again (a block checked twice), it is the same function.
-  // `testTop`: at the top of a test, where it uses the test's variables (N36)
-  private declareNested(decl: AST.FuncDecl, testTop = false, sets: CaptureSets & { hidden: Set<number> } = this.captureSets(decl), first = decl): NestedFunc {
+  private declareNested(decl: AST.FuncDecl, sets: CaptureSets & { hidden: Set<number> } = this.captureSets(decl), first = decl): NestedFunc {
     const known = this.nestedFuncs.get(decl)
     if (known) {
       if (!known.unbound) this.currentScope.symbols.set(known.name, known.sym)
@@ -12882,11 +12744,8 @@ class CheckContext {
     const name = decl.ident as string
     const nameAt = this.funcNameAt(decl)
     // Its name is new where it is declared (N7), and its own in its function (N8)
-    const what = testTop ? 'a function that uses its test\'s variables' : 'a nested function'
-    // What a test declared is not seen outside it (see seenAs): two tests
-    // can each declare a function of a name (12.4)
-    const found = this.lookup(name)
-    const existing = found && found === this.moduleScope.symbols.get(name) ? this.seenAs(found) : found
+    const what = frame.inTest ? 'a function declared in a test' : 'a nested function'
+    const existing = this.lookup(name)
     // A variable whose declaration was refused is what the first of its
     // name is (see firstOf)
     const kind = existing ? this.declarationKind(this.firstOf(existing), name) : null
@@ -12953,7 +12812,8 @@ class CheckContext {
       return
     }
     if (!decl.ident) {
-      this.error(decl.span.start, `a function declared in a function body needs a name: func name(x: T) -> R => ...`)
+      const body = this.frame?.kind === 'test' ? 'a test' : 'a function body'
+      this.error(decl.span.start, `a function declared in ${body} needs a name: func name(x: T) -> R => ...`)
       return
     }
     // The first nested function of its block declares them all (N5); a
@@ -13050,14 +12910,7 @@ class CheckContext {
     let scope: Scope | null = this.currentScope
     while (scope) {
       const sym = scope.symbols.get(name)
-      if (sym) {
-        // An instance is a function of the module, and its body is checked
-        // after the tests. What a test declared is not there for it: the
-        // function would not exist in a build without tests, and in one with
-        // them it is not a name the instance's code can call.
-        const hidden = this.currentInstance && scope === this.moduleScope && this.testOnly.has(name)
-        return hidden ? undefined : sym
-      }
+      if (sym) return sym
       scope = scope.parent
     }
     return undefined
@@ -13079,14 +12932,19 @@ class CheckContext {
       : capital(candidate) === capital(name) && (wanted === 'name' || !isType(sym))
     // What a look at an expression declares goes into a scope of its own,
     // which is no reason to suggest another name than the check will.
-    let local = this.currentScope
-    while (local.parent && this.lookScopes.has(local)) local = local.parent
-    for (const [candidate, sym] of local.symbols) {
-      if (!meant(sym, candidate)) continue
-      const dist = editDistance(name, candidate)
-      if (dist < bestDist) {
-        bestDist = dist
-        best = candidate
+    // The scopes around it are a test's too, whose imports are named as
+    // the module's are (below).
+    let local: Scope | null = this.currentScope
+    while (local?.parent && this.lookScopes.has(local)) local = local.parent
+    for (; local && local !== this.moduleScope; local = local.parent) {
+      for (const [known, sym] of local.symbols) {
+        if (known.includes('$') || !meant(sym, known) || this.lookup(known) !== sym) continue
+        const candidate = known.startsWith('%') ? known.slice(1) : known
+        const dist = editDistance(name, candidate)
+        if (dist < bestDist) {
+          bestDist = dist
+          best = candidate
+        }
       }
     }
     for (const [known, sym] of this.moduleScope.symbols) {
@@ -13276,19 +13134,15 @@ class CheckContext {
   // Record a use of a name: of what the name means where it is used, a
   // parameter or local in scope or else the module's name. `scoped` is false
   // for a type's name, which is the module's whatever is in scope.
-  // `resolved`: what the name was found to mean where the module scope's
-  // symbol of it is one a test put there (see seenAs): the module's own
-  // function, defined where it was declared before the test took the name.
-  recordReference(name: string, refOffset: number, scoped = true, resolved?: Symbol): void {
+  recordReference(name: string, refOffset: number, scoped = true): void {
     const module = this.moduleScope.symbols.get(name)
-    const sym = resolved ?? (scoped ? this.lookup(name) : module)
+    const sym = scoped ? this.lookup(name) : module
     // From an instance, a use is recorded at its place in the generic's
     // source: of a module-level name always (a helper that only generic
     // bodies call is used), of the instance's own names for the first
     // instance only, which is the one whose definitions are held. A name
-    // that is not the module's and has no place recorded (one a test
-    // declares, from an instance) has no uses either.
-    const defOffset = sym === module ? this.symbolDefOffsets.get(name) : sym && (this.localDefs.get(sym) ?? (resolved && this.declaredAt.get(sym)))
+    // that is not the module's and has no place recorded has no uses either.
+    const defOffset = sym === module ? this.symbolDefOffsets.get(name) : sym && this.localDefs.get(sym)
     const instance = refOffset >= INSTANCE_STRIDE ? this.instances[Math.floor(refOffset / INSTANCE_STRIDE) - 1] : undefined
     refOffset %= INSTANCE_STRIDE
     if (defOffset !== undefined) {
@@ -15509,10 +15363,9 @@ function firstOwnBefore(own: readonly OwnName[], at: number): OwnName | undefine
 // The names a function declares itself, wherever in it, with where (N8):
 // its parameters and named results, the variables its body declares, and
 // its nested functions with the block each is seen in. The names declared
-// in its nested functions are theirs. At the top of a test, what is
-// declared there beside the statements (functions, defs, data, imports,
-// tests) is not counted: a function there that becomes a nested function of
-// the test's is added when it does (see checkTestItems).
+// in its nested functions are theirs. At the top of a test, its functions
+// are those of a block, and what else is declared there beside the
+// statements (defs, data, imports, tests) is not counted.
 function ownNamesOf(
   signature: AST.FuncSignature | null, body: AST.FuncBody | readonly AST.TestItem[], span: AST.Span, nameAt: (decl: AST.FuncDecl) => number,
 ): Map<string, OwnName[]> {
@@ -15586,7 +15439,12 @@ function ownNamesOf(
     for (const child of codeEntries(node)) walk(child, block)
   }
   if (Array.isArray(body)) {
-    for (const item of body as readonly AST.TestItem[]) if (STATEMENT_KINDS.has(item.kind)) walk(item, span)
+    const items = body as readonly AST.TestItem[]
+    const from = nestedGroup(items.filter((item): item is AST.FuncDecl => item.kind === 'FuncDecl'))[0]?.span.start
+    for (const item of items) {
+      if (item.kind === 'FuncDecl' && item.ident && from !== undefined && !isGenericDecl(item)) add(item.ident, nameAt(item), span, item, from)
+      else if (STATEMENT_KINDS.has(item.kind)) walk(item, span)
+    }
   } else {
     walk(body, (body as AST.FuncBody).kind === 'Block' ? (body as AST.FuncBody).span : span)
   }

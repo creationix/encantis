@@ -4981,7 +4981,7 @@ func use() -> u32 => g(u32, 5)
 'total' is already declared in this scope (first declared at 5:31)
 'limit' is already declared in this scope (first declared at 7:5)
 'count' is already declared in this scope (first declared at 8:8)
-'helper' is already declared in this scope (first declared at 19:8)
+'helper' is already declared in test "t": a nested function's name is its own in the whole test that declares it (first declared at 19:8)
 'x' is already declared in this scope (first declared at 22:26), in g(T = u32)
 ```
 
@@ -5377,7 +5377,7 @@ this branch ends in no value, while another gives the results one
 
 <!-- spec:end -->
 
-**A function has a name.** A `func(x: i32) -> i32 => x + 1` without one, at module level or in a test, is accepted and left out of the module, and `export "inc" func(...)` gives a module that does not assemble: both are known bugs, so name every function. A nested function without one is an error (`a function declared in a function body needs a name: func name(x: T) -> R => ...`, [Nested Functions](#nested-functions)). An import item can leave the name out ([7.1](#71-imports)). A function's name starts with a lower-case letter. `func Area(w: u32) -> u32 => w * w` is read as a function without a name whose parameter is the type `Area(w: u32)`, and is reported as `unknown identifier 'w'` (a known bug: the message should say that a function's name is lower-case).
+**A function has a name.** A `func(x: i32) -> i32 => x + 1` without one at module level is accepted and left out of the module, and `export "inc" func(...)` gives a module that does not assemble: both are known bugs, so name every function. A nested function without one is an error (`a function declared in a function body needs a name: func name(x: T) -> R => ...`, [Nested Functions](#nested-functions)), and so is one in a test (`a function declared in a test needs a name`). An import item can leave the name out ([7.1](#71-imports)). A function's name starts with a lower-case letter. `func Area(w: u32) -> u32 => w * w` is read as a function without a name whose parameter is the type `Area(w: u32)`, and is reported as `unknown identifier 'w'` (a known bug: the message should say that a function's name is lower-case).
 
 A function that takes a type as a parameter, `func larger(comptime T: type, a: T, b: T) -> T`, is generic: see [8. Generics](#8-generics).
 
@@ -5551,7 +5551,7 @@ export func hash(k: u64) -> u32 => 1
 export name 'hash' is used twice: give one an explicit name, as in export "hash_u64" func hash(...)
 ```
 
-Three things do not share. A generic function's name is unique in its module ([8.1](#81-compile-time-parameters)). A function declared in a `test` block takes over the name of the module's function inside that test ([Declarations in a Test](#124-declarations-in-a-test)); a name that several functions of the module share cannot be taken over (`'hash' is the name of several functions of the module: a function declared in a test cannot take it over`). And a function declared with the name of a builtin (`min`, `max`, `abs`, ...) takes the builtin's place in its module ([10. Builtin Functions](#10-builtin-functions)): it shares the name with other declared functions, never with the builtin.
+Three things do not share. A generic function's name is unique in its module ([8.1](#81-compile-time-parameters)). A function declared in a `test` block is a nested function of the test, which takes no name of the module, shared or not ([Declarations in a Test](#124-declarations-in-a-test)). And a function declared with the name of a builtin (`min`, `max`, `abs`, ...) takes the builtin's place in its module ([10. Builtin Functions](#10-builtin-functions)): it shares the name with other declared functions, never with the builtin.
 
 Nothing but functions shares a name. A global, `def`, `data` or import has its name to itself in its module, and a function cannot take the name of one, nor can a function or an import declared in a `test`:
 
@@ -5766,7 +5766,7 @@ func f(n: u32) -> u32 {
 
 These two messages are given in place of `unknown identifier` where the function (or test) being checked, or one around it, declares a nested function of the name: the first where the use is in the block of a nested function of the name, before the first nested function of that block, the second otherwise.
 
-**Its name** is new where it is declared: not the name of a function, generic function, global, `def`, `data` block or import of the module, nor of a variable or nested function seen there (in a test, the functions, `def`s, `data` and imports the test declares count as the module's); and, in its own function, nothing else takes it, a loop variable included. Where the earlier of the two is a variable seen at the nested function, the message names what that is, as below; otherwise it is `a nested function's name is its own in the whole function that declares it`, said at the later of the two declarations. A builtin's name replaces the builtin where the function is seen, with the warning `'max' replaces the builtin max in the body of 'f'` ([10](#10-builtin-functions)).
+**Its name** is new where it is declared: not the name of a function, generic function, global, `def`, `data` block or import of the module, nor of a variable or nested function seen there (in a test, the `def`s, `data` and imports the test and its groups declare, and their functions, count as the module's); and, in its own function, nothing else takes it, a loop variable included. Where the earlier of the two is a variable seen at the nested function, the message names what that is, as below; otherwise it is `a nested function's name is its own in the whole function that declares it` (`... the whole test ...` in a test), said at the later of the two declarations. A builtin's name replaces the builtin where the function is seen, with the warning `'max' replaces the builtin max in the body of 'f'` ([10](#10-builtin-functions)).
 
 <!-- spec:begin compile -->
 
@@ -12954,7 +12954,7 @@ test "half of an even number" {
 
 ### 12.3 Groups
 
-A test that holds other tests is a group. Its nested tests are run, each reported by its name after the group's: `rectangles > one row`. What a group declares is seen by the tests nested after the declaration, so a group declares what its tests share before them. The tests of a file run in the order they are written, on one instance of the module, so what one test leaves in a global or in memory is there for the next:
+A test that holds other tests is a group. Its nested tests are run, each reported by its name after the group's: `rectangles > one row`. What a group declares is seen by the tests nested after the declaration (its functions, after the first of them, [12.4](#124-declarations-in-a-test)), so a group declares what its tests share before them. The tests of a file run in the order they are written, on one instance of the module, so what one test leaves in a global or in memory is there for the next:
 
 <!-- spec:begin compile -->
 
@@ -13040,13 +13040,12 @@ a test that holds tests runs only them
 
 ### 12.4 Declarations in a Test
 
-A test can declare `def`, `data`, functions and imports, and these are the test's own. They are seen in the test from the declaration to its end, and in the tests nested after it. Above the declaration the name is the module's, or unknown (`unknown identifier 'f'`) where the module has none. Module code cannot use them.
+A test is a scope of its own. It can declare `def`, `data`, functions and imports, and these are the test's own: they are seen inside the test, and in the tests nested in it, and nowhere else. Module code, a generic's instances and the other tests never see them, and what a test declares changes what no name means outside it: a later test that uses a name only an earlier test declares is told `unknown identifier 'f'`, as in a build without tests.
 
-- A `def` or a `data` block declared in a test replaces a module name of the same name inside that test only, below its declaration. The rest of the module reads the name as if the test were not there.
-- A function declared in a test is called by its name in the test, below its declaration, and there it replaces a module function of that name. Module code, a generic's instances included, calls the module's function. The compiler gets this wrong in two ways (known bugs). In the test build a `data` block or a function declared in a test is what its name means in the whole test, above its declaration too, where the checker took the name for the module's: such a call calls the test's function, in the test's statements, its nested functions and the tests nested in it. A function of the test that captures nothing ([3.4](#34-functions)), declared above the test's function, is the exception: a call in it calls the module's function, as the checker said. Where a call calls the test's function and the wasm types of the two signatures differ (an `i64` for an `i32`, or another number of values), the test build mostly does not assemble: a type mismatch at the call, where its value is used, or at the end of the function the call is in. It assembles, and runs the test's function, where the call's value is dropped (a call as a statement) or is returned with values left under it (`return f(1, 2)` where the test's `f` takes one parameter). Where the wasm types are the same (`u32` and `i32`, `u8` and `i32`, `bool` and `i32`), it assembles, and the test runs the test's function in the module's place. It gives the test's function to the tests that come after it in the file: a call written in one of them calls the test's function, while module code they call still calls the module's. Each function keeps its own signature: the module's function of the name, and another test's, whatever their parameters and results. What is safe: give each function and `data` a test declares a name no module declaration has, and declare it at the top of the test.
-- A function declared at the top of a test that uses the test's variables (or calls a function that does) is a nested function of the test ([Nested Functions](#nested-functions)), in a test that holds no tests: it is seen in that test alone, from its declaration to its end (not from the first such function of the test, as the nested functions of a block are: what each is, is decided where it is declared, below), it takes no name of the module (`'helper' is already declared: a function that uses its test's variables cannot reuse the name of a function of the module`), nor of a function or import its group declares, but it may take the name of one another test declares, as a function of the test may, it is one of the names of the test as its other functions and imports are (no other function or import of the test can take its name, below), and none of the known bugs above concern it. One at the top of a group cannot use the group's variables ([12.3](#123-groups)). A function declared in a block of a test (a branch, a loop body) is a nested function of the test too. What a function at the top of a test is, is decided where it is declared: one that captures nothing is a function of the test, as above. A name the function declares itself (a parameter, a named result, a `let` of its body, a loop, `if let` or match binding around the use, or a parameter of a function nested in it) is its own there, and no use of a variable of the test of that name: `func double(x: u32) -> u32 => x * 2` after `let x` is a function of the test.
-- A function declared in a test can be given for a comptime function parameter in that test ([8.6](#86-comptime-function-parameters)): a nested one as any nested function, one that captures nothing by the name its test gives it. So can a function the test imports from the host: the instance calls the import. Such an instance exists in the test build of the test's own file only: building the tests of a module that imports this one leaves it out, with the tests it serves and the instances given a function nested in it ([12.5](#125-running-tests)). A function the test imports from another source module is that module's function, as one the module imports is: its instance is the one that module code giving the function gets ([8.4](#84-instances)). Outside the test (in module code, a generic's instances and the other tests) a name given for a comptime function parameter is the module's function of that name, also after a test that declares or imports a function of the name: the known bugs above concern calls, not this. Where the module has no function of the name, the name is none there, as in a build without tests (`argument 1 of 'apply' must be the name of a function: k is a comptime function parameter`).
-- An import declared in a test is part of the test build only: a host function, a host global or a source file ([7.1](#71-imports)) that only tests use is no part of the compiled program, nor of a program that imports the module. A host global imported there gets the stand-in of [12.6](#126-the-test-host), so a test can take a plain host reference to pass to the code it tests. The compiler gets an import wrong as it does a function (known bugs): in the test build an import is what its name means in the whole test, above its declaration too, and it is given to the tests that come after it in the file. A function a test imports keeps its own signature, as the module's function of the name and another test's import of it keep theirs, so a call above the import, which the checker took for the module's function, calls the import where a call above a test's function calls that function (not in a function of the test that captures nothing, declared above the import, which calls the module's function), and the wasm types of the two signatures decide, as for a function, whether the test build assembles and runs the import in the module function's place.
+- A `def` or a `data` block declared in a test is seen from its declaration to the end of the test. It may take a name of the module, which then means the test's inside that test only, below its declaration. The rest of the module, and the test above the declaration, read the name as the module's.
+- A function declared in a test is a nested function of the test ([Nested Functions](#nested-functions)), the test's body being the body it is nested in. The functions declared directly in a test are seen together, from the first of them to the end of the test, with the tests nested in it, so they call each other in any order; code above the first of them sees none of them (`'f' is used before its declaration: ...`). One declared in a block of the test (a branch, a loop body) is seen in that block. Each reads and assigns the test's variables, and its own parameters, results and variables take no name of a variable it could use. One at the top of a group cannot use the group's variables ([12.3](#123-groups)). A function declared in a test needs a name (`a function declared in a test needs a name: func name(x: T) -> R => ...`).
+- A function declared in a test can be given for a comptime function parameter in that test ([8.6](#86-comptime-function-parameters)), as any nested function. So can a function the test imports from the host: the instance calls the import. Such an instance exists in the test build of the test's own file only: building the tests of a module that imports this one leaves it out, with the tests it serves ([12.5](#125-running-tests)). A function the test imports from another source module is that module's function, as one the module imports is: its instance is the one that module code giving the function gets ([8.4](#84-instances)). Outside the test a name only the test declares is none (`argument 1 of 'apply' must be the name of a function: k is a comptime function parameter`).
+- An import declared in a test is part of the test build only: a host function, a host global or a source file ([7.1](#71-imports)) that only tests use is no part of the compiled program, nor of a program that imports the module, nor of the test build of a module that imports this one. A host global imported there gets the stand-in of [12.6](#126-the-test-host), so a test can take a plain host reference to pass to the code it tests. It is seen from its declaration to the end of the test.
 
 <!-- spec:begin compile -->
 
@@ -13072,12 +13071,16 @@ test "a function declared in a test uses the test's variables" {
 ```
 
 ```ents
-test "a parameter named like a variable of the test is the function's own" {
-  let x: u32 = 4
-  func double(x: u32) -> u32 => x * 2
-  func two() -> (x: u32) { x = 2 }
-  assert double(x) == 8
-  assert two() + x == 6
+test "the functions of a test call each other in any order" {
+  func is_even(n: u32) -> bool => if n == 0 { true } else { is_odd(n - 1) }
+  func is_odd(n: u32) -> bool => if n == 0 { false } else { is_even(n - 1) }
+  assert is_even(10)
+  assert !is_odd(4)
+}
+
+test "another test declares its own of the names" {
+  func is_even(n: u32) -> bool => n % 2 == 0
+  assert is_even(6)
 }
 ```
 
@@ -13108,10 +13111,44 @@ test "a test sorts with a comparator that captures" {
 }
 ```
 
+What one test declares, the next does not see, and module code never does:
+
+```ents
+test "a" {
+  func helper() -> u32 => 1
+  data table = [1:u8, 2]
+  assert helper() == 1 && table[0] == 1
+}
+
+test "b" {
+  assert helper() == 1
+  assert table[0] == 1
+}
+
+export func use() -> u32 => helper()
+```
+
+```errors
+unknown identifier 'helper'
+unknown identifier 'table'
+unknown identifier 'helper'
+```
+
+```ents
+test "a function's parameter takes no name of the test's variables" {
+  let x: u32 = 4
+  func double(x: u32) -> u32 => x * 2
+  assert double(x) == 8
+}
+```
+
+```errors
+'x' is already declared: a parameter of a nested function cannot reuse the name of a variable in scope (first declared at 2:7)
+```
+
 <!-- spec:end -->
 
-
-A test cannot declare a `global`, a `type`, a `memory` or an `export` (a syntax error), a generic function or a generic type ([8. Generics](#8-generics)). A function or an import declared in a test cannot take the name of a global, `def`, `data` block or import of the module, nor a name that several functions of the module share ([Functions That Share a Name](#functions-that-share-a-name)). The error for an import's name ends with where the import's local name is, as [3.3](#33-variables) says. The one exception is a function or a global of another source module imported again under the name the module imports it by, which is that one again ([3.4](#34-functions)), also where the two imports spell the file's path differently (`./lib`, `./lib.ents`). The same host function imported again under the name is refused, whatever its parameters: the functions of a test share no name, and at module level a second import of one name with the same parameter types is refused too ([7.1](#71-imports)). Nor do two functions or imports of one test share a name, whatever their parameters: the functions of a test do not share a name as the module's do. The second is refused (`'twice' is already declared in this test`) and is the name all the same, so that the calls written for it say nothing more; a later declaration of the name, a `let` or a function of a test nested in it, is told the kind and place of the first, as [3.3](#33-variables) says. A test nested in it can declare its own of the name, and so can another test.
+A test cannot declare a `global`, a `type`, a `memory` or an `export` (a syntax error), a generic function or a generic type ([8. Generics](#8-generics)). A function or an import declared in a test takes a name that nothing seen there has: no name of the module (a function, a name several functions share, a global, a `def`, a `data` block, an import) and none of what the test and the groups around it declare. So a test cannot stand in for a module function, and the module's code means in the test build what it means in the build that ships. The error ends with where the first declaration of the name is, as [3.3](#33-variables) says. The one exception is a function or a global of another source module imported again under the name the module imports it by, which is that one again ([3.4](#34-functions)), also where the two imports spell the file's path differently (`./lib`, `./lib.ents`). The same host function imported again under the name is refused, whatever its parameters, as at module level a second import of one name with the same parameter types is ([7.1](#71-imports)). Nor do two functions or imports of one test share a name, whatever their parameters: the functions of a test do not share a name as the module's do. The second is refused, and the first is the name all the same, so that the calls written for it say nothing more. A test nested in another cannot declare again what the other declares; two tests side by side can each declare a function of one name.
 
 <!-- spec:begin compile -->
 
@@ -13132,20 +13169,24 @@ test "what a test cannot declare" {
   func twice(x: u32) -> u32 => x * 2
   func twice(x: u64) -> u64 => x * 2
   import "env" "twice" func twice(x: f64) -> f64
-  assert size == 4
+  test "nested" {
+    func twice(x: u32) -> u32 => x
+    assert true
+  }
 }
 ```
 
 ```errors
-'size' is already declared
+'size' is already declared: a function declared in a test cannot reuse the name of a def (first declared at 1:5)
 'log' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 4:25)
-'log' is already declared: an import in a test cannot reuse the name of an import of the module (first declared at 4:25)
-'log' is already declared: an import in a test cannot reuse the name of an import of the module (first declared at 4:25)
-'hash' is the name of several functions of the module: a function declared in a test cannot take it over
+'log' is already declared: an import in a test cannot reuse the name of an import (first declared at 4:25)
+'log' is already declared: an import in a test cannot reuse the name of an import (first declared at 4:25)
+'hash' is already declared: a function declared in a test cannot reuse the name of a function of the module (first declared at 2:6)
 a generic function is declared at module level, not inside a test
 a generic type is declared at module level, not inside a test
-'twice' is already declared in this test
-'twice' is already declared in this test
+'twice' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 14:8)
+'twice' is already declared: an import in a test cannot reuse the name of a nested function in scope (first declared at 14:8)
+'twice' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 14:8)
 ```
 
 A name that only a test declares or imports is no function outside that test, even below it:
@@ -13198,9 +13239,9 @@ Tests run without the program's host. `encantis test` gives each import of the m
 - Any other imported function throws when it is called, which fails the test that called it. The functions that do not reach it are tested as usual.
 - An imported global is the zero of its type: 0 for a number, none for an optional host reference. One of a plain host type, which is never null, is a stand-in object ([2.13](#213-host-references)).
 
-In the test build each test that is run, one with a name that holds no tests, is a function exported as `test:` followed by its name: the names of its groups and its own joined by `__`, with each character that is not an ASCII letter, an ASCII digit or `_` replaced by `_`. A character is a code point, so `é`, `😀` and the Arabic digit `٣` are one `_` each. The test `rectangles > one row` of [12.5](#125-running-tests) is exported as `test:rectangles__one_row`. A test needs a name (above); a test whose name is empty, `test "" { ... }`, is an error (`a test's name is empty: give it one`), so that no test is left out of the build with nothing said. A group is not exported, so a group and a test beside it can share a name. Two tests exported under one name are an error at the second, whether their names are the same or become the same this way (`tests "a b" and "a_b" are both exported as 'test:a_b' in the test build: give each test a name of its own`). As any error in a test, these are reported where the tests are checked, by `encantis check` and `encantis test`, and not by `encantis compile`. The exports of the tests come in the order the tests run, so a host can run the tests itself: it calls each export whose name begins with `test:`, in turn.
+In the test build each test that is run, one with a name that holds no tests, is a function exported as `test:` followed by its name: the names of its groups and its own joined by `__`, with each character that is not an ASCII letter, an ASCII digit or `_` replaced by `_`. A character is a code point, so `é`, `😀` and the Arabic digit `٣` are one `_` each. The test `rectangles > one row` of [12.5](#125-running-tests) is exported as `test:rectangles__one_row`. A test needs a name (above); a test whose name is empty, `test "" { ... }`, is an error (`a test's name is empty: give it one`), so that no test is left out of the build with nothing said. A group is not exported, so a group and a test beside it can share a name. Two tests exported under one name are an error at the second, whether their names are the same or become the same this way (`tests "a b" and "a_b" are both exported as 'test:a_b' in the test build: give each test a name of its own`). A build of the tests of several files, which the compiler's library makes (`programToWatWithTests` given several files), exports a test whose export name a test of an earlier file has with its file's name too, its characters replaced the same way: `test:lib_ents:t` for the test `t` of `lib.ents`. As any error in a test, these are reported where the tests are checked, by `encantis check` and `encantis test`, and not by `encantis compile`. The exports of the tests come in the order the tests run, so a host can run the tests itself: it calls each export whose name begins with `test:`, in turn.
 
-No export of the module begins with `test:` ([7.2](#72-exports)). In the WAT, each test's function, and each function the test declares and each function and global it imports from the host, has a name of the test's own, which no declaration of the module or of another test can have. A function or a global a test imports from another source module is that module's, in the program once whatever names the tests give it. So the module names its functions and exports as it likes, and each test what it declares and imports: a function `test_xor` and an export `"test_and"` stand beside the tests `"xor"` and `"and"`, and two tests each import the host's `f` and `level` beside the module's function `f`:
+No export of the module begins with `test:` ([7.2](#72-exports)). In the WAT, each test's function, and each function the test declares and each function and global it imports from the host, has a name of the test's own, which no declaration of the module or of another test can have. A function or a global a test imports from another source module is that module's, in the program once whatever names the tests give it. So the module names its functions and exports as it likes, and each test what it declares and imports: a function `test_xor` and an export `"test_and"` stand beside the tests `"xor"` and `"and"`, and two tests each import the host's `f` (as `host_f`, since a test takes no name of the module, [12.4](#124-declarations-in-a-test)) and `level` beside the module's function `f`:
 
 <!-- spec:begin compile -->
 
@@ -13216,12 +13257,12 @@ test "and" {
   assert both(5, 3) == 1
 }
 test "imports" {
-  import "env" "f" func f() -> u32
+  import "env" "f" func host_f() -> u32
   import "env" "level" global level: u32
   assert level == 0
 }
 test "a group's imports" {
-  import "env" "f" func f() -> u32
+  import "env" "f" func host_f() -> u32
   import "env" "level" global level: u32
   test "seen by its tests" { assert level == 0 }
 }

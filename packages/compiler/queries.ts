@@ -319,9 +319,6 @@ function definitionOf(
   name: string,
 ): number | undefined {
   const start = wordStart(source, offset)
-  // A name that is none where it is used (a function only a test declares,
-  // given outside the test) is defined nowhere
-  if (checkResult.unseen?.has(start)) return undefined
   // A variant whose name an earlier declaration has is declared where its
   // enum declares it, and a pattern on the enum names it.
   const clash = clashingVariantAt(module, checkResult, start)
@@ -555,8 +552,6 @@ export function hover(
   // in terms of the type parameters, and with what it is in each instance (in
   // each application, for a generic type's).
   const start = wordStart(source, offset)
-  // A name that is none where it is used is nothing (see definitionOf)
-  if (checkResult.unseen?.has(start)) return null
   // A name of an enum left out declares nothing
   if (leftOutNameAt(module, checkResult, start)) return null
   // A variant whose name an earlier declaration has, as its enum has it
@@ -590,14 +585,22 @@ export function hover(
     const { type, ...shown } = nestedHover(module, checkResult, defined, nested)
     return { name, type, kind: 'func', ...shown }
   }
-  // A function whose name a test took over (#74), where it is the one
-  // meant: a comptime argument outside the test
-  const replaced = defined === undefined ? undefined : checkResult.takenOver.get(defined)
-  if (replaced) return { name, type: symbolTypeString(replaced, source, name), kind: replaced.kind }
   // A def or a data block a test declares, where it is declared or used: the
   // test's own, which the checker keeps under its name and place (name$offset)
   const declaredHere = defined ?? valueDeclaredAt(module, start, name)
   const testOwn = declaredHere === undefined ? undefined : checkResult.symbols.get(`${name}$${declaredHere}`)
+  // A function or a generic a test imports, where it is called: what the
+  // call means (an instance's signature), or the import's own, as written
+  // where a type of it did not resolve
+  const imported = defined === undefined ? null : calledDecl(module, checkResult, start)
+  const importedSym = imported?.kind === 'ImportFunc' ? checkResult.funcSyms.get(imported) : undefined
+  if (imported && (importedSym?.kind === 'func' || importedSym?.kind === 'generic') && importedSym !== checkResult.symbols.get(name)) {
+    const called = calledType(module, checkResult, start)
+    const type = called ?? (importedSym.kind === 'func' ? importedSym.type : undefined)
+    const refused = type?.kind === 'func' && [...type.params, ...type.returns].some((f) => isRefusedType(f.type))
+    if (refused || !type) return { name, type: `${importedSym.kind === 'generic' && !called ? 'generic ' : ''}func${writtenSignature(source, imported.signature)}`, kind: importedSym.kind }
+    return { name, type: typeToString(type), kind: importedSym.kind, ...(called ? callOf(source, module, checkResult, start, name) : {}) }
+  }
   if (!testOwn && defined !== undefined && localDefinedAt(checkResult, defined)) {
     // A name of a refused pattern is a refused value, and so is a variable
     // given one or of a type that did not resolve: it has no type to show
@@ -624,12 +627,12 @@ export function hover(
   }
 
   // Check module-scope symbols first. A function that shares its name is, at
-  // its own declaration, the one declared there, and so is one whose name a
-  // test took over, and a test's function refused its name, which has a
-  // type of its own all the same (refusedOwn).
+  // its own declaration, the one declared there, and so is a test's import,
+  // and one refused its name, which has a type of its own all the same
+  // (refusedOwn).
   const declaration = funcDeclaredAt(module, checkResult, start, name)
   const known = declaredAt(module, checkResult, start, name) ?? name
-  const sym = testOwn ?? (declaration && (checkResult.takenOver.get(declaration.span.start) ?? checkResult.funcSyms?.get(declaration) ?? checkResult.refusedOwn?.get(declaration)))
+  const sym = testOwn ?? (declaration && (checkResult.funcSyms?.get(declaration) ?? checkResult.refusedOwn?.get(declaration)))
     ?? checkResult.symbols.get(known)
   // A function with a parameter or result of a type that did not resolve
   // has no type to show for it: its signature is shown as it is written.
@@ -1053,12 +1056,21 @@ export function signatureHelp(
   const name = identAtOffset(source, offset)
   if (!name) return null
 
+  const start = wordStart(source, offset)
   const sym = checkResult.symbols.get(name)
   // A generic has the signature of the instance this call uses, which the
   // checker recorded as the type of the callee; of functions that share a
   // name, the call uses the one recorded there.
-  const called = sym?.kind === 'generic' || sym?.kind === 'func' ? calledType(module, checkResult, wordStart(source, offset)) : undefined
-  const ft = called ?? (sym?.kind === 'func' ? sym.type : null)
+  // The same for a generic a test imports, of no module symbol
+  const called = !sym || sym.kind === 'generic' || sym.kind === 'func' ? calledType(module, checkResult, start) : undefined
+  // A nested function (a test's own too), and a function a test imports, by
+  // where the call's name is defined
+  const def = sym ? undefined : checkResult.symbolRefs.get(start) ?? (checkResult.references.has(start) ? start : undefined)
+  const nested = def === undefined ? undefined : nestedDefinedAt(checkResult, def)
+  const imported = def === undefined || nested ? undefined : calledDecl(module, checkResult, start)
+  const importedSym = imported ? checkResult.funcSyms.get(imported) : undefined
+  const own = nested?.type ?? (importedSym?.kind === 'func' ? importedSym.type : undefined)
+  const ft = called ?? (sym?.kind === 'func' ? sym.type : own ?? null)
   if (ft?.kind !== 'func') return null
 
   // A parameter or a result of a type that did not resolve is shown as its
@@ -1066,7 +1078,7 @@ export function signatureHelp(
   // call of it, as the function the call means declares it (a test's own
   // function, one of several of a name, the generic of an instance)
   const refused = [...ft.params, ...ft.returns].some((f) => isRefusedType(f.type))
-  const decl = !refused ? null : called ? calledDecl(module, checkResult, wordStart(source, offset)) : funcDeclNamed(module, name)
+  const decl = !refused ? null : nested?.decl ?? imported ?? (called ? calledDecl(module, checkResult, start) : funcDeclNamed(module, name))
   return {
     name,
     params: ft.params.map((p, i) => ({
@@ -1102,6 +1114,8 @@ export function writtenResult(source: string, decl: { signature: AST.FuncSignatu
 export function calledDecl(module: AST.Module, checkResult: TypeCheckResult, offset: number): AST.FuncDecl | AST.ImportFunc | null {
   const def = checkResult.symbolRefs.get(offset)
   if (def === undefined) return null
+  const nested = nestedDefinedAt(checkResult, def)
+  if (nested) return nested.decl
   const find = (items: readonly (AST.Declaration | AST.TestItem)[]): AST.FuncDecl | AST.ImportFunc | null => {
     for (const item of items) {
       const decl = item.kind === 'ExportDecl' ? item.item : item

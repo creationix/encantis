@@ -931,7 +931,8 @@ test "a\`b" {
   })
 
   // A function and an import of one name in a test: the second is refused,
-  // and at each declaration's own name is that declaration
+  // at each declaration's own name is that declaration, and a use is the
+  // first's
   test('definition at a test\'s function or import whose name the next declaration was refused', () => {
     const funcFirst = `test "t" {
   func c1() -> u32 => 4
@@ -943,7 +944,7 @@ test "a\`b" {
     const line = (text: string, offset: number) => text.slice(0, offset).split('\n').length - 1
     const at = funcFirst.indexOf('c1() -> u32 =>')
     expect((ask('onDefinition', at) as Location | null)?.range.start.line).toBe(line(funcFirst, at))
-    expect((ask('onReferences', at, { context: { includeDeclaration: true } }) as Location[] | null)?.map((l) => l.range.start.line)).toEqual([line(funcFirst, at)])
+    expect((ask('onReferences', at, { context: { includeDeclaration: true } }) as Location[] | null)?.map((l) => l.range.start.line)).toEqual([line(funcFirst, at), line(funcFirst, funcFirst.indexOf('c1() == 4'))])
     const importFirst = `test "t" {
   import "env" "c1" func c1() -> u32
   func c1() -> u32 => 4

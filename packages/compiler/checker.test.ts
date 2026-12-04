@@ -3045,14 +3045,14 @@ describe('builtins', () => {
       "'max' replaces the builtin max in this module",
       "'min' replaces the builtin min in this module",
       "'abs' replaces the builtin abs in this module",
-      "'ceil' replaces the builtin ceil in this module",
+      "'ceil' replaces the builtin ceil in the body of test \"t\"",
     ])
     expect(replaced.map(w => w.offset)).toEqual([
       src.indexOf('func max(a: u32'),
       src.indexOf('func max(a: f64'),
       src.indexOf('func min'),
       src.indexOf('func abs'),
-      src.indexOf('func ceil'),
+      src.indexOf('ceil(x'),
     ])
   })
 
@@ -3421,50 +3421,35 @@ describe('functions that share a name', () => {
     `)).toEqual(["'seed' is already declared", "'now' is already declared"])
   })
 
-  test('a function a test declares replaces the one of the module, as it always has', () => {
-    const result = checkModule(`
-      func hash(k: u32) -> u32 => k
-      test "t" {
-        func hash(k: u64) -> u32 => 1
-        assert hash(1:u64) == 1
-      }
-    `)
-    expect(result.errors).toEqual([])
-    expect([...result.symbols.keys()]).toEqual(['hash'])
-  })
-
-  test('a name that several functions share is not one a test can take over', () => {
-    // The test's function stood in for the first of them, for the module's
-    // code too: with tests built, a call of the module's own chose among
-    // other functions than in the build that ships.
+  test('a function or import a test declares takes no name of the module\'s functions, shared or not', () => {
     const shared = `
       func hash(k: u32) -> u32 => 1
       func hash(k: u64) -> u32 => 2
       func bucket(comptime K: type, k: K) -> u32 => hash(k)
       export func f(k: u32) -> u32 => bucket(k) * 10 + hash(k)
     `
-    const refused = "'hash' is the name of several functions of the module: a function declared in a test cannot take it over"
+    const refused = "'hash' is already declared: a function declared in a test cannot reuse the name of a function of the module"
     for (const params of ['k: f32', 'k: u64', 'a: u32, b: u32']) {
       const result = checkModule(`${shared}
       test "t" {
         func hash(${params}) -> u32 => 3
         assert f(1) == 11
       }`)
-      expect(result.errors.map(e => e.message)).toEqual([refused])
+      expect(result.errors.map(e => e.message.replace(/ \(first.*$/, ''))).toEqual([refused])
       // What the module's code calls is what it calls without the test.
       expect([...result.symbols.keys()]).toEqual(['hash', 'hash:u64', 'bucket', 'f', 'bucket<u32>'])
     }
-    // The test's own calls of it say nothing more, and neither does an import.
+    // The test's own calls of it say nothing more, and an import is refused alike.
     expect(errs(`${shared}
       test "t" {
         func hash(k: f32) -> u32 => 3
         assert hash(1.5) == 3
-      }`)).toEqual([refused])
+      }`).map(m => m.replace(/ \(first.*$/, ''))).toEqual([refused])
     expect(errs(`${shared}
       test "t" {
         import "env" "hash" func hash(k: f32) -> u32
         assert f(1) == 11
-      }`)).toEqual([refused])
+      }`).map(m => m.replace(/ \(first.*$/, ''))).toEqual(["'hash' is already declared: an import in a test cannot reuse the name of a function of the module"])
   })
 
   test('a function the program declares takes a builtin\'s name, with every function that shares it', () => {
@@ -4113,8 +4098,7 @@ describe('a name declared twice at the top of a module', () => {
     `)).toEqual(["'x' is already declared"])
   })
 
-  test('a test takes over a function of the module, and nothing else', () => {
-    const twice = (name: string) => `'${name}' is already declared`
+  test('a test takes no name of the module\'s', () => {
     expect(errs(`
       global x: i32 = 5
       def k = 4
@@ -4130,15 +4114,21 @@ describe('a name declared twice at the top of a module', () => {
         import "env" "k" func k() -> i32
         assert get() == 11
       }
-    `)).toEqual(['x', 'k', 'b', 'x', 'f', 'k'].map(twice))
-    // A test's own names, and a function of the module it takes over.
+    `).map((m) => m.replace(/ \(first.*$/, ''))).toEqual([
+      "'x' is already declared: a function declared in a test cannot reuse the name of a global",
+      "'k' is already declared: a function declared in a test cannot reuse the name of a def",
+      "'b' is already declared: a function declared in a test cannot reuse the name of a data block",
+      "'x' is already declared: an import in a test cannot reuse the name of a global",
+      "'f' is already declared: an import in a test cannot reuse the name of a function of the module",
+      "'k' is already declared: an import in a test cannot reuse the name of a def",
+    ])
+    // A test's own names, which another test can declare too
     expect(errs(`
       func f() -> i32 => 1
       test "t" {
-        func f() -> i32 => 2
         func h() -> i32 => 3
         import "env" "g" global g: i32
-        assert f() + h() + g == 5
+        assert f() + h() + g == 4
       }
       test "u" {
         func h() -> i32 => 4
@@ -4351,7 +4341,7 @@ describe('a name declared again says where the first declaration is', () => {
 
   test('in a test, and in an instance of a generic, in the generic\'s source', () => {
     expect(errs('global count: u32 = 0\ntest "t" {\n  let count = 7\n}')).toEqual(["'count' is already declared in this scope (first declared at 1:8)"])
-    expect(errs('test "t" {\n  func inner() -> u32 => 1\n  let inner = 6\n}')).toEqual(["'inner' is already declared in this scope (first declared at 2:8)"])
+    expect(errs('test "t" {\n  func inner() -> u32 => 1\n  let inner = 6\n}')).toEqual(["'inner' is already declared in test \"t\": a nested function's name is its own in the whole test that declares it (first declared at 2:8)"])
     const generic = 'func f(comptime T: type, x: T) -> u32 {\n  let x = 2\n  return 0\n}\nfunc g(comptime n: u32, y: u32) -> u32 {\n  for n in 3 { }\n  return y\n}\n'
     // Each instance says it, at the same place
     expect(errs(`${generic}export func use() -> u32 => f(u32, 1) + f(i32, 2) + g(4, 1)`)).toEqual([
@@ -4655,13 +4645,14 @@ describe('the export names of tests', () => {
 
 describe('the names a test declares', () => {
   const errs = (src: string) => checkModule(src).errors.map(e => e.message)
-  const again = (name: string) => `'${name}' is already declared in this test`
+  const plain = (src: string) => errs(src).map((m) => m.replace(/ \(first.*$/, ''))
 
-  // The test build names what a test declares under the test: two
-  // functions or imports of one name in one test would be one name.
+  // A test's functions and imports take names new where they stand, as
+  // nested functions do: no two of a test share a name.
   test('a test gives a name to one function or import', () => {
-    expect(errs('test "a" {\n  func h(x: u32) -> u32 => x\n  func h(x: u64) -> u64 => x + 1\n  assert h(1:u64) == 2\n}')).toEqual([again('h')])
-    expect(errs(`
+    expect(plain('test "a" {\n  func h(x: u32) -> u32 => x\n  func h(x: u64) -> u64 => x + 1\n  assert h(1:u64) == 2\n}'))
+      .toEqual(["'h' is already declared: a function declared in a test cannot reuse the name of a nested function in scope"])
+    expect(plain(`
       test "a" {
         import "env" "f" func f() -> u32
         func f() -> u32 => 1
@@ -4671,17 +4662,15 @@ describe('the names a test declares', () => {
         import "env" "k" func k() -> u32
         assert true
       }
-    `)).toEqual([again('f'), again('g'), again('k')])
-    // A declaration the module's names refuse is reported once, for that.
-    expect(errs('global x: u32 = 1\ntest "a" {\n  func x() -> u32 => 1\n  import "env" "x" func x() -> u32\n  assert true\n}')).toEqual([
-      "'x' is already declared",
-      "'x' is already declared",
+    `)).toEqual([
+      "'f' is already declared: a function declared in a test cannot reuse the name of an import",
+      "'g' is already declared: an import in a test cannot reuse the name of an import",
+      "'k' is already declared: an import in a test cannot reuse the name of an import",
     ])
   })
 
-  test('a test and the tests it holds, or two tests, each give a name once', () => {
-    expect(errs(`
-      func f() -> u32 => 0
+  test('a test nested in another takes no name the other declares, and two tests each take a name', () => {
+    expect(plain(`
       test "a" {
         func f() -> u32 => 1
         import "env" "g" func g() -> u32
@@ -4691,9 +4680,20 @@ describe('the names a test declares', () => {
           assert f() == 2
         }
       }
+    `)).toEqual([
+      "'f' is already declared: a function declared in a test cannot reuse the name of a nested function in scope",
+      "'g' is already declared: an import in a test cannot reuse the name of an import",
+    ])
+    expect(errs(`
+      test "a" {
+        func f() -> u32 => 1
+        import "env" "g" func g() -> u32
+        assert f() == 1
+      }
       test "b" {
         import "env" "f" func f() -> u32
-        assert true
+        func g() -> u32 => 2
+        assert g() == 2
       }
     `)).toEqual([])
   })
