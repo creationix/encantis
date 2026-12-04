@@ -223,12 +223,38 @@ func b(n: i32) -> bool => n != 0
 
 ```ents
 func a(n: i32) -> bool => n as bool
-func b(x: f64) -> bool => bool(x)
+func b(x: f64) -> bool => x as bool
 ```
 
 ```errors
 cannot cast i32 to bool: compare it instead
 cannot cast f64 to bool: compare it instead
+```
+
+A cast is written with `as`: a primitive type has no constructor, so `u32(x)` is no cast.
+
+```ents
+func a(x: i64) -> u32 => u32(x)
+func b(x: u8) -> f64 => f64(x)
+```
+
+```errors
+u32 is a primitive type, which has no constructor: to convert a value write x as u32
+f64 is a primitive type, which has no constructor: to convert a value write x as f64
+```
+
+Nor is a function named after a primitive type, which `u32(x)` would seem to call (#92).
+
+```ents
+func u32(x: u64) -> u32 => 7
+func f() {
+  func bool() {}
+}
+```
+
+```errors
+'u32' is a primitive type's name: a function cannot take it
+'bool' is a primitive type's name: a function cannot take it
 ```
 
 A shift's count is any integer type; the result has the value's type and sign.
@@ -692,7 +718,7 @@ data table = [1:u8, 2, 3]
 global bits: u32 = -1 as u32
 global byte: u8 = 300 as u8
 global whole: i32 = 2.9 as i32
-global wide: i64 = i64(page)
+global wide: i64 = page as i64
 global words: [*]u16 = table as [*]u16
 global start: u32 = table as u32
 ```
@@ -1341,7 +1367,7 @@ cannot assign (int(1), int(2)) to *Pt
 an element of *[2]*[2]i32 is laid out at compile time: its values must be constants
 ```
 
-`memcpy`, `memset` and `memzero` write their destination, as a write through an index does: it is a `*mut` pointer.
+`memcpy` writes its destination, as a write through an index does: it is a `*mut` pointer.
 
 ```ents
 data src = [1:u8, 2, 3, 4]
@@ -1349,17 +1375,27 @@ data dst = [0:u8; 4]
 data out = mut [0:u8; 4]
 
 func a() { memcpy(dst, src, 4) }
-func b() { memset(dst, 7, 4) }
-func c() { memzero(dst) }
 func d(p: *[4]u8) { memcpy(p, src, 4) }
 func e() { memcpy(out, src, 4) }
 ```
 
 ```errors
 memcpy dest: cannot write through const pointer *[4]u8 — use *mut for mutable access
-memset dest: cannot write through const pointer *[4]u8 — use *mut for mutable access
-memzero dest: cannot write through const pointer *[4]u8 — use *mut for mutable access
 memcpy dest: cannot write through const pointer *[4]u8 — use *mut for mutable access
+```
+
+`memset` and `memzero` are gone: a range fill (`dst[..] = 0`, `dst[a..b] = 7`) is one `memory.fill`.
+
+```ents
+data dst = mut [0:u8; 4]
+
+func b() { memset(dst, 7, 4) }
+func c() { memzero(dst) }
+```
+
+```errors
+unknown identifier 'memset'
+unknown identifier 'memzero'
 ```
 
 ## Slices from a pointer and a length
@@ -1682,7 +1718,7 @@ func b(x: u32) { buf[x & ((0 - 1) / 268435455)] = 2 }
 func c() { buf[(1 - 2) % 20 + 1] = 3 }
 func d(x: u32) { buf[x & (~0 >> 28)] = 4 }
 func e() { buf[(0 - 1) % 16] = 5 }
-func f() { memset(buf, 0, (1 - 2) / 4 + 16) }
+func f() { memcpy(buf, buf, (1 - 2) / 4 + 16) }
 ```
 
 ```errors
@@ -1690,7 +1726,7 @@ cannot assign int(0) to u32: one of its steps is int(-1)
 cannot assign int(0) to u32: one of its steps is int(-1)
 cannot assign int(0) to u32: one of its steps is int(-1)
 index -1 out of bounds for *mut [16]u8
-memset len: cannot assign int(16) to u32: one of its steps is int(-1)
+memcpy len: cannot assign int(16) to u32: one of its steps is int(-1)
 ```
 
 A range bound and a length are a bit pattern's value in their type too: `~4294967200` is 95 as a `u32`, not a negative number that would fit anywhere.
@@ -1699,13 +1735,13 @@ A range bound and a length are a bit pattern's value in their type too: `~429496
 data buf = mut [0:u8; 16]
 
 func a() { buf[~4294967295..~4294967200] = 1 }
-func b() { memset(buf, 0, ~4294967200) }
+func b() { memcpy(buf, buf, ~4294967200) }
 func c() { buf[~4294967295..~4294967279] = 1 }
 ```
 
 ```errors
 range 0..95 is out of bounds for *mut [16]u8
-memset length 95 exceeds buffer size 16 bytes
+memcpy length 95 exceeds buffer size 16 bytes
 ```
 
 A comparison with a constant narrows the variable where it holds: inside the branch, in later branches of the same `if`, and after an exit that the comparison guards.
@@ -1848,25 +1884,19 @@ func f(a: i32) -> i32 {
 a row of *[2][3]i32 is laid out at compile time: its values must be constants
 ```
 
-A table's own bytes are its row pointers, 4 for each row: `memcpy` and `memset` check a length against them, and `memzero` of a table is refused, since it would point every row at address 0. A row is zeroed, or copied, as the array it is.
+A table's own bytes are its row pointers, 4 for each row: `memcpy` checks a length against them. A row is zeroed, or copied, as the array it is.
 
 ```ents
 data board: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
 data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]
 
-data cube: *mut [2][2][2]i32 = mut [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
-
 func f() {
   memcpy(board, grid, 24)
-  memzero(board)
-  memzero(cube)
 }
 ```
 
 ```errors
 memcpy length 24 exceeds buffer size 8 bytes
-memzero dest: *mut [2][3]i32 is a table, its elements pointers to rows (reference 2.5): zero each row, for row in board { memzero(row) }
-memzero dest: *mut [2][2][2]i32 is a table, its elements pointers to rows (reference 2.5): zero each row, for row in cube { for cells in row { memzero(cells) } }
 ```
 
 <!-- spec:begin compile -->
@@ -1878,8 +1908,8 @@ data after: *[2]i32 = [77, 88]
 data cube: *mut [2][2][2]i32 = mut [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
 
 func clear() {
-  for row in board { memzero(row) }
-  for row in cube { for cells in row { memzero(cells) } }
+  for row in board { row[..] = 0 }
+  for row in cube { for cells in row { cells[..] = 0 } }
 }
 func fill(i: u32#2) {
   memcpy(board[i], grid[i], 12)
@@ -2218,7 +2248,7 @@ argument 1: cannot assign a string literal to []u32 — a string is bytes ([]u8)
 cannot assign a string literal to []u16
 ```
 
-A literal in single quotes is codepoints, not a string: `'a'` is the integer 97, exactly as if `97` were written there, and `'ok'` is the tuple `(111, 107)`. Each character is one codepoint, whatever its UTF-8 bytes: `'é'` is 233, which a `u8` holds. So with `c: u8` a codepoint compares, computes, assigns, passes and matches as its number does. A string next to a pointer is the address of its bytes.
+A literal in single quotes is one codepoint, not a string: `'a'` is the integer 97, exactly as if `97` were written there. A character is one codepoint, whatever its UTF-8 bytes: `'é'` is 233, which a `u8` holds. So with `c: u8` a codepoint compares, computes, assigns, passes and matches as its number does. A string next to a pointer is the address of its bytes.
 
 ```ents
 def newline = '\n'
@@ -2240,12 +2270,6 @@ func vowel(c: u8) -> bool => match c {
 func is_e(c: u8) -> bool => c == 'é' || c == '\xE9' || c == '\u{e9}'
 func at_end(c: u8) -> bool => c == newline || c == '\''
 func lower(c: u8) -> bool => c >= 'a' && c <= 'z'
-func pair() -> i32 {
-  let (o, k) = 'ok'
-  return o * 1000 + k
-}
-func tag(t: (u8, u8, u8, u8)) -> u8 => t.0
-func riff() -> u8 => tag('RIFF')
 func same(p: *[2]u8) -> bool => p == "ab"
 ```
 
@@ -2260,16 +2284,12 @@ func is_a(c: u8) -> bool => c == "a"
 func before(c: u32) -> bool => c < "ab"
 func put() { let c: u8 = "a" }
 func greet(s: []u8) -> u32 => s.len
-func hello() -> u32 => greet('hi')
-func same(p: *[2]u8) -> bool => p == 'ab'
+func hello() -> u32 => greet('h')
+func same(p: *[1]u8) -> bool => p == 'a'
 func first(p: *u8) -> u8 => p.*
 func a() -> u8 => first('a')
 func vowel(c: u8) -> bool => match c {
   "a" => true
-  _ => false
-}
-func ok(t: (u8, u8)) -> bool => match t {
-  'ok' => true
   _ => false
 }
 ```
@@ -2279,31 +2299,38 @@ cannot assign int(257) to u8
 '==' cannot be applied to u8 and a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')
 '<' cannot be applied to u32 and a string — a string is bytes in memory, not a character
 cannot assign *[1]u8 to u8 — a string is bytes in memory, not a character: a character is written in single quotes ('a')
-argument 1: cannot assign 'hi' to []u8 — a single-quoted literal is codepoints, not a string: a string is written with double quotes ("hi")
-'==' cannot be applied to *[2]u8 and 'ab' — a single-quoted literal is codepoints, not a string: a string is written with double quotes ("ab")
-argument 1: cannot assign 'a' to *u8 — a single-quoted literal is codepoints, not a string: a string is written with double quotes ("a")
+argument 1: cannot assign 'h' to []u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("h")
+'==' cannot be applied to *[1]u8 and 'a' — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("a")
+argument 1: cannot assign 'a' to *u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("a")
 cannot match u8 against a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')
-'ok' is a tuple of codepoints, and match cannot compare a tuple pattern yet: compare one field at a time
 ```
 
 Nor is one a slice in data:
 
 ```ents
-data greeting: []u8 = 'hi'
+data greeting: []u8 = 'h'
 ```
 
 ```errors
-cannot assign 'hi' to []u8 — a single-quoted literal is codepoints, not a string: a string is written with double quotes ("hi")
+cannot assign 'h' to []u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("h")
 ```
 
-Single quotes hold at least one character, and an escape names a character: `\u{D800}` to `\u{DFFF}` are UTF-16 surrogates, and none is past `\u{10FFFF}`.
+Single quotes hold exactly one character, and an escape names a character: `\u{D800}` to `\u{DFFF}` are UTF-16 surrogates, and none is past `\u{10FFFF}`. Several characters are an error, not a tuple of codepoints: write a string, or the codepoints one by one, `('o', 'k')`.
 
 ```ents
 func f() -> u8 => ''
 ```
 
 ```errors
-'' holds no character: write one or more between single quotes, or "" for an empty string
+'' holds no character: write one between single quotes, or "" for an empty string
+```
+
+```ents
+func f() -> u32 => 'ok'
+```
+
+```errors
+'ok' holds 2 characters: a single-quoted literal is one codepoint; write a string in double quotes, or one codepoint each
 ```
 
 ```ents
@@ -2638,18 +2665,16 @@ func f() -> i32 => max(1, 2)
 'max' expected 3 arguments, got 2
 ```
 
-`memcpy` reads from a pointer to an array; `memzero` needs a destination whose size is known.
+`memcpy` reads from a pointer to an array.
 
 ```ents
 data buf = mut [0:u8; 16]
 
 func from_slice(s: []u8) { memcpy(buf, s, 8) }
-func zero(p: *mut [!]u8) { memzero(p) }
 ```
 
 ```errors
 memcpy src: expected *[N]T, got []u8
-memzero dest: *mut [!]u8 has no size known at compile time
 ```
 
 ## Functions that share a name
@@ -3134,7 +3159,7 @@ A type that holds a part that did not resolve is shown as it is written, and a p
 
 ```ents
 func f(p: *[4]Nope, q: []Nope, r: *mut [4]u32, s: []mut u32) {
-  memset(p, 0, 4)
+  memcpy(p, r, 4)
   let d = q as u32
   let e = r[4]
   let g = s[0]

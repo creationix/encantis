@@ -74,7 +74,7 @@ Encantis {
   // anonymous function; `func Point -> Point => p` still does, since this
   // alternative fails at its `->`.
   FuncDecl = func typeIdent ParamList "->" type "=>" Type  -- typeFunc
-           | inline? func ident? FuncSignature Body        -- func
+           | func ident? FuncSignature Body                -- func
 
   // Function signature - return type is optional (defaults to void)
   // Uses BaseType for input to avoid ambiguity with function types
@@ -213,7 +213,7 @@ Encantis {
         // radix prefix is no dimension: [0x10] is the length 16, read as an
         // expression by BaseType_length.
         arrayFraming = "_"                               -- inferred
-                    | ~("0" ("x" | "o" | "b" | "d")) digit+  -- explicit
+                    | ~("0" ("x" | "o" | "b")) digit+  -- explicit
                     | "!"                                -- nullTerminated
                     | "?"                                -- leb128Prefixed
 
@@ -239,9 +239,8 @@ Encantis {
   // ============================================================================
 
   // A function declared in a body is a nested function (reference 3.4).
-  // `func` and `inline` are keywords, so no other statement starts with
-  // them. It has both forms of the module rule; the checker refuses the
-  // generic ones there.
+  // `func` is a keyword, so no other statement starts with it. It has both
+  // forms of the module rule; the checker refuses the generic ones there.
   Statement = FuncDecl
             | LetStmt
             | SetStmt
@@ -554,7 +553,6 @@ Encantis {
     ( hexLiteral
     | binaryLiteral
     | octalLiteral
-    | dozenalLiteral
     | decimalLiteral
     )
 
@@ -565,8 +563,6 @@ Encantis {
   binaryLiteral = "0b" binaryDigit+
 
   octalLiteral = "0o" octalDigit+
-
-  dozenalLiteral = "0d" dozenalDigit+
 
   floatLiteral = "-"? digit+ "." digit+ exponent?
 
@@ -579,8 +575,8 @@ Encantis {
 
   utf8String = "\"" dqChar* "\""
 
-  // Single quotes hold codepoints, not a string: 'a' is 97, 'ok' is the
-  // tuple (111, 107). Each character or escape is one codepoint.
+  // Single quotes hold one codepoint, not a string: 'a' is 97. A character
+  // or an escape is one codepoint; the parser refuses none or several.
   codepointLiteral = "'" sqChar* "'"
 
   hexString = "x\"" (hexByte | space)* "\""
@@ -627,13 +623,11 @@ Encantis {
 
   octalDigit = "0".."7"
 
-  dozenalDigit = digit | "a".."b" | "A".."B"
-
   // Keywords
   keyword = (if | elif | else | while | for | in | loop | match
            | break | continue | return | when | defer
            | func | let | set | global | data | def | type | enum
-           | import | export | memory | inline | mut
+           | import | export | memory | mut
            | as | true | false | int | float | sizeof | comptime) ~identChar
 
   if = "if" ~identChar
@@ -660,7 +654,6 @@ Encantis {
   import = "import" ~identChar
   export = "export" ~identChar
   memory = "memory" ~identChar
-  inline = "inline" ~identChar
   mut = "mut" ~identChar
   as = "as" ~identChar
   true = "true" ~identChar

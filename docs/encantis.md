@@ -10,7 +10,7 @@ This reference describes the whole language: its syntax as it is written, what e
 - [Implementation Status](#implementation-status)
 - [1. Lexical Structure](#1-lexical-structure): [1.1 Comments and Whitespace](#11-comments-and-whitespace) · [1.2 Identifiers](#12-identifiers) · [1.3 Type Identifiers](#13-type-identifiers) · [1.4 Reserved Keywords](#14-reserved-keywords) · [1.5 Literals](#15-literals) · [1.6 Statements and Line Breaks](#16-statements-and-line-breaks)
 - [2. Type System](#2-type-system): [2.1 Unified Value Model](#21-unified-value-model) · [2.2 Primitive Types](#22-primitive-types) · [2.3 Value vs Reference Types](#23-value-vs-reference-types) · [2.4 Fixed Arrays (Value Type)](#24-fixed-arrays-value-type) · [2.5 Pointer Types](#25-pointer-types) · [2.6 Slices](#26-slices) · [2.7 Tuple Types](#27-tuple-types) · [2.8 Struct Types](#28-struct-types) · [2.9 Enum Types (Algebraic Data Types)](#29-enum-types-algebraic-data-types) · [2.10 Type Conversions](#210-type-conversions) · [2.11 Type Names](#211-type-names) · [2.12 Limits](#212-limits) · [2.13 Host References](#213-host-references)
-- [3. Declarations](#3-declarations): [3.1 Definitions (`def`)](#31-definitions-def) · [3.2 Data Declarations (`data`)](#32-data-declarations-data) · [3.3 Variables](#33-variables) · [3.4 Functions](#34-functions) · [3.5 Inline Functions](#35-inline-functions)
+- [3. Declarations](#3-declarations): [3.1 Definitions (`def`)](#31-definitions-def) · [3.2 Data Declarations (`data`)](#32-data-declarations-data) · [3.3 Variables](#33-variables) · [3.4 Functions](#34-functions) · [3.5 Inlining](#35-inlining)
 - [4. Expressions & Operators](#4-expressions--operators): [4.1 Arithmetic Operators](#41-arithmetic-operators) · [4.2 Bitwise Operators](#42-bitwise-operators) · [4.3 Comparison Operators](#43-comparison-operators) · [4.4 Unary Operators](#44-unary-operators) · [4.5 Assignment and Compound Assignment](#45-assignment-and-compound-assignment) · [4.6 Pointer Operations](#46-pointer-operations) · [4.7 Bounds-Checked Indexing](#47-bounds-checked-indexing) · [4.8 Slice/Range Syntax](#48-slicerange-syntax) · [4.9 Method-Call Syntax](#49-method-call-syntax)
 - [5. Statements & Control Flow](#5-statements--control-flow): [5.1 Conditionals](#51-conditionals) · [5.2 Loops](#52-loops) · [5.3 Control Statements](#53-control-statements) · [5.4 Match Expressions](#54-match-expressions)
 - [6. Pattern Matching](#6-pattern-matching): [6.1 Pattern Forms](#61-pattern-forms) · [6.2 Patterns in Function Signatures](#62-patterns-in-function-signatures) · [6.3 Patterns in Match Arms](#63-patterns-in-match-arms) · [6.4 If-Let Bindings](#64-if-let-bindings) · [6.5 Let Destructuring](#65-let-destructuring)
@@ -70,7 +70,7 @@ The compiler's command-line tool is `encantis`:
 
 A syntax error stops the program at its file. The commands report the first one only, as `file: Line L, col C:` followed by the source line, a caret under the place, and what could have stood there (`Expected "}"`). Function syntax Encantis does not have (a lambda, `fn`, `func` where an expression is wanted, `export` in a body) gets a sentence that says what to write instead ([Nested Functions](#nested-functions)). Nothing of the program is then checked, the modules that import the file included. An `errors` block shows a syntax error by that position, `Line 2, col 44`, or by the start of what it expected, `Expected "}"`.
 
-Besides errors, the checker gives warnings, which never stop a build: `'f' is never used` ([3](#3-declarations), also for a nested function nothing calls or gives), `'max' replaces the builtin max in the body of 'f'` (a nested function named like a builtin, [Nested Functions](#nested-functions)), `'max' replaces the builtin max in this module` ([10](#10-builtin-functions)), `memset length is not a compile-time constant — cannot verify bounds (buffer is 8 bytes)` ([10.3](#103-memory-builtins)), `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API` ([7.2](#what-the-host-sees)) and `imported generic types are resolved only when the program is checked` ([7.1](#source-modules)). The editor and `meta` show them; `check`, `compile`, `wasm` and `test` do not print them (a known bug).
+Besides errors, the checker gives warnings, which never stop a build: `'f' is never used` ([3](#3-declarations), also for a nested function nothing calls or gives), `'max' replaces the builtin max in the body of 'f'` (a nested function named like a builtin, [Nested Functions](#nested-functions)), `'max' replaces the builtin max in this module` ([10](#10-builtin-functions)), `memcpy length is not a compile-time constant — cannot verify bounds (buffer is 8 bytes)` ([10.3](#103-memory-builtins)), `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API` ([7.2](#what-the-host-sees)) and `imported generic types are resolved only when the program is checked` ([7.1](#source-modules)). The editor and `meta` show them; `check`, `compile`, `wasm` and `test` do not print them (a known bug).
 
 ### A First Program
 
@@ -114,7 +114,6 @@ The compiler implements everything this reference describes except what this tab
 | Destructuring a global, `global (a, b) = (1, 2)` | Refused: `global destructuring is not supported yet` | [3.3](#33-variables) |
 | Function values: a function held in a variable, parameter or field, called indirectly | Calling one is refused (`calling a function value is not supported yet: ...`). A program that stores or passes one passes the checker and does not assemble. A function given at compile time, a comptime function parameter, works | [3.4](#function-types-and-pointers), [8.6](#86-comptime-function-parameters) |
 | Functions without a name, `func(x: i32) -> i32 => x + 1` at module level or in a test, `export "inc" func(x: i32) -> i32 => x + 1` | Accepts one and leaves it out of the module; exported, the module does not assemble (it exports an undefined function), and without an export name it is `Internal parser error: Cannot export anonymous function without explicit name` | [3.4](#34-functions), [7.2](#72-exports) |
-| `inline func` | Parses `inline` and ignores it: the function is compiled and called as any other | [3.5](#35-inline-functions) |
 | Saturating arithmetic, `+\|`, `-\|`, `*\|` (and `+\|=`, `-\|=`, `*\|=`) | Accepts them and compiles them as the wrapping `+`, `-`, `*`: do not use them | [4.1](#41-arithmetic-operators) |
 | A type pun that loads or stores, `ptr.u32` as the `u32` at `ptr`, `ptr.u32 = v` | `ptr.u32` is the pointer as a `[*]u32`, so its value is that pointer, and assigning to it is refused: write `ptr.u32[0]` and `ptr.u32[0] = v` | [4.6](#46-pointer-operations) |
 | `[_]` as a declared type, `data d: *[_]u8 = [1, 2, 3]`, and a `[_]T` held by value | `*[_]T` passes the checker and stops the compiler with an internal error where it is used; `[_]T` is refused (`cannot assign [2]i32 to [_]u8`). `[_]` in a literal's own type, `[95, 87, 42]:*[_]i32`, works | [2.4](#24-fixed-arrays-value-type) |
@@ -332,7 +331,7 @@ These words are reserved: none of them is a name, so none can name a variable, a
 | Kind | Keywords |
 |------|----------|
 | Control flow | `if` `elif` `else` `match` `while` `for` `in` `loop` `break` `continue` `return` `when` `defer` |
-| Declarations | `func` `let` `set` `global` `def` `data` `type` `enum` `import` `export` `memory` `inline` `comptime` |
+| Declarations | `func` `let` `set` `global` `def` `data` `type` `enum` `import` `export` `memory` `comptime` |
 | Values and operators | `true` `false` `mut` `as` `sizeof` |
 | Types of constants | `int` `float` |
 
@@ -378,7 +377,7 @@ A literal writes a value into the program. Most literals have no type of their o
 | Float | `3.14`, `1.0e-9`, `-0.5` | `f64` |
 | Boolean | `true`, `false` | `bool` |
 | String | `"hi"`, `x"ff00"`, `b"aGk="` | `*[N]u8`, a pointer to its N bytes |
-| Codepoint | `'a'`, `'\n'`, `'ok'` | an integer constant (`'a'` is 97); several are a tuple |
+| Codepoint | `'a'`, `'\n'`, `'é'` | an integer constant (`'a'` is 97) |
 | Template | `` `hi ${name}` `` | the array literal of its fragments |
 | Array | `[1, 2, 3]`, `[0:u8; 64]` | `[N]T`, a value in registers ([2.4](#24-fixed-arrays-value-type)) |
 | Tuple, struct | `(1, 2.0)`, `(x: 1, y: 2)` | a tuple ([2.7](#27-tuple-types)); given for a struct type, that struct ([2.8](#28-struct-types)) |
@@ -398,7 +397,7 @@ func mean(a: u8, b: u8) -> u16 => ((a):u16 + b) / 2
 
 test "an annotation on a name in an argument list is in parentheses" {
   assert lz(1) == 7
-  assert tag('ok') == 28523
+  assert tag(('o', 'k')) == 28523
   assert mean(200, 100) == 150
 }
 ```
@@ -423,9 +422,8 @@ An integer literal is decimal, or has a prefix that names its radix:
 | `0x` | 16 | `0`–`9`, `a`–`f`, `A`–`F` | `0xFF` is 255 |
 | `0b` | 2 | `0`, `1` | `0b1010` is 10 |
 | `0o` | 8 | `0`–`7` | `0o755` is 493 |
-| `0d` | 12 (dozenal) | `0`–`9`, `a` or `A` (ten), `b` or `B` (eleven) | `0d1a` is 1 × 12 + 10 = 22 |
 
-- The prefixes are lowercase: `0X1F` is a syntax error.
+- The prefixes are lowercase: `0X1F` is a syntax error. There is no other: `0d1a` is a syntax error.
 - Leading zeros change nothing: `007` is the decimal 7, not octal.
 - There are no digit separators: `1_000` is a syntax error.
 - Each digit is one of its radix: `0b2` and `0o8` are not literals. A literal is meant to be an error there; the compiler ends it at the first character that cannot continue it instead, so `0b102` is read as `0b10` followed by `2`, and `0o8` as `0` followed by the name `o8` (a known bug).
@@ -446,8 +444,6 @@ test "integer literals" {
   assert 42 == 0x2A
   assert 0b1010 == 10
   assert 0o755 == 493
-  assert 0d1a == 22
-  assert 0dB == 11
   assert 007 == 7
   assert -0x10 == -16
   assert (0x1234 & mask) == 0x34
@@ -609,7 +605,7 @@ Two prefixes write bytes rather than text, both with double quotes only:
 - `x"…"` holds hex digits, two to a byte, either case, with whitespace allowed between bytes: `x"9d61 b19d"` is the four bytes 0x9D, 0x61, 0xB1, 0x9D. An odd number of digits, or a byte's two digits split by whitespace (`x"a bc"`), is no hex string. As a `data` value it is a syntax error, and in a function the `x` is read as a name and the rest as a string after it (`unknown identifier 'x'`, a known bug). A comment inside the quotes is read as hex digits (a known bug): write none there.
 - `b"…"` holds base64 (`A`–`Z`, `a`–`z`, `0`–`9`, `+`, `/`), its `=` padding optional, whitespace allowed: `b"SGVsbG8="` and `b"SGVsbG8"` are both the five bytes of `Hello`. A base64 string whose length or padding is wrong, `b"A"`, stops the compiler with `Internal parser error: The string contains invalid characters.` and no position (a known bug).
 
-A string is bytes in memory: the compiler lays them out in the data section ([9.0](#90-data-layout)) when it builds the module, and the string's value is their address. A string is constant: nothing writes it, and equal strings may share their bytes. With nothing to give it a type (`let s = "abc"`, the source of `buf[0..3] = "abc"`, a branch of an untyped `if`), a string is a `*[N]u8`, a pointer to its N bytes, whose `.len` is N. It converts to the pointer and slice types of bytes: a `[]u8` (its address and length), a `[*]u8`, and a `*[!]u8` or `[!]u8`, for which it is laid out with a zero byte after it ([2.5](#25-pointer-types)). `mut "abc"` is a `*mut [3]u8`, a writable copy of its own ([The `mut` Keyword on Literals](#the-mut-keyword-on-literals)).
+A string is bytes in memory: the compiler lays them out in the data section ([9.0](#90-data-layout)) when it builds the module, and the string's value is their address. A string is constant: nothing writes it, and equal strings may share their bytes. With nothing to give it a type (`let s = "abc"`, the source of `buf[0..3] = "abc"`, a branch of an untyped `if`), a string is a `*[N]u8`, a pointer to its N bytes, whose `.len` is N. It converts to the pointer and slice types of bytes: a `[]u8` (its address and length), a `[*]u8`, and a `*[!]u8`, for which it is laid out with a zero byte after it ([2.5](#25-pointer-types)). `mut "abc"` is a `*mut [3]u8`, a writable copy of its own ([The `mut` Keyword on Literals](#the-mut-keyword-on-literals)).
 
 <!-- spec:begin compile -->
 
@@ -678,9 +674,9 @@ A string is never a character: next to a number, given for one or matched agains
 
 #### Codepoint Literals
 
-Single quotes hold codepoints, not a string. Each character between them is one codepoint (a Unicode scalar value, never a byte of its UTF-8 encoding), and each codepoint is exactly the integer literal of its value, as if the number were written in its place. The escapes are a string's, with `\xHH` the codepoint `HH`, and a double quote needs no escape (`'"'` is 34).
+Single quotes hold one codepoint, not a string. The character between them is one codepoint (a Unicode scalar value, never a byte of its UTF-8 encoding), and it is exactly the integer literal of its value, as if the number were written in its place. The escapes are a string's, with `\xHH` the codepoint `HH`, and a double quote needs no escape (`'"'` is 34).
 
-One codepoint is the value itself, as a parenthesised value is (`'a'` is `(97)`, which is `97`), so it compares, computes, assigns, passes and matches as its number does. It has the type of where it is used, and has to fit it as that number would: `'é'` is 233, which a `u8` holds, and `'ā'` is 257, which a `u8` does not (`cannot assign int(257) to u8`). So `'é'` is not the bytes `é` has in UTF-8 text: to find it there, look for the string `"é"`, two bytes.
+It is the value itself, as a parenthesised value is (`'a'` is `(97)`, which is `97`), so it compares, computes, assigns, passes and matches as its number does. It has the type of where it is used, and has to fit it as that number would: `'é'` is 233, which a `u8` holds, and `'ā'` is 257, which a `u8` does not (`cannot assign int(257) to u8`). So `'é'` is not the bytes `é` has in UTF-8 text: to find it there, look for the string `"é"`, two bytes.
 
 <!-- spec:begin compile -->
 
@@ -708,21 +704,32 @@ test "a codepoint is its number" {
 
 <!-- spec:end -->
 
-Several codepoints are the tuple of them, values in registers like any tuple: `let (x, y) = 'ok'` binds 111 and 107, and `'RIFF'` passes for a `(u8, u8, u8, u8)` as `(82, 73, 70, 70)` does. A tuple is not an array, so `'abc'` is no `[3]u8` (`cannot assign (int(97), int(98), int(99)) to [3]u8`), and neither it nor `(97, 98, 99)` is a row of a table, an element of a `[][3]u8` or what a `*[3]u8` points at: for those, write the string `"abc"` or the array `[97, 98, 99]`.
+A single-quoted literal is one codepoint: several characters between single quotes are an error (`'ok' holds 2 characters: ...`). Several codepoints are written as what they are used as: the string `"ok"` for bytes in memory, the array `[111, 107]` or the tuple `('o', 'k')` for values in registers, and a tag of four bytes as the number they make, `0x46464952` for `RIFF` read as a little-endian `u32`.
 
 <!-- spec:begin compile -->
 
 ```ents
 type Tag = (u8, u8, u8, u8)
 
-func is_riff(t: Tag) -> bool => t.0 == 'R' && t.1 == 'I' && t.2 == 'F' && t.3 == 'F'
+def riff = 0x46464952:u32                      // "RIFF", read as a little-endian u32
 
-test "several codepoints are a tuple" {
-  let (x, y) = 'ok'
+func is_riff(t: Tag) -> bool => t.0 == 'R' && t.1 == 'I' && t.2 == 'F' && t.3 == 'F'
+func word(p: *[4]u8) -> u32 => p.u32[0]
+
+test "several codepoints are written as what they are used as" {
+  let (x, y) = ('o', 'k')
   assert x == 111 && y == 107
-  assert is_riff('RIFF')
-  assert !is_riff('WAVE')
+  assert is_riff(('R', 'I', 'F', 'F'))
+  assert word("RIFF") == riff
 }
+```
+
+```ents
+func pair() -> u32 => 'ok'
+```
+
+```errors
+'ok' holds 2 characters: a single-quoted literal is one codepoint; write a string in double quotes, or one codepoint each
 ```
 
 <!-- spec:end -->
@@ -733,13 +740,13 @@ A single-quoted literal is never a string, nor an address: where a pointer or a 
 
 ```ents
 func is_a(c: u8) -> bool => c == "a"
-func name() -> []u8 => 'hi'
+func name() -> []u8 => 'h'
 func big() -> u8 => 'ā'
 ```
 
 ```errors
 '==' cannot be applied to u8 and a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')
-cannot assign 'hi' to []u8 — a single-quoted literal is codepoints, not a string: a string is written with double quotes ("hi")
+cannot assign 'h' to []u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("h")
 cannot assign int(257) to u8
 ```
 
@@ -759,7 +766,7 @@ A template literal is written in backticks. Its text is static, and each `${expr
 
 A template is the array literal of its fragments: `` `Hi ${name}!` `` is `["Hi ", name, "!"]`, the static text as constant strings and each `${e}` the value of `e`, in the order written. A fragment with no text is left out, so `` `${a}${b}` `` has two elements and ``` `` ``` none. Everything an array literal does, a template does ([Array Literals](#array-literals)), and its type comes from where it is used, as an array literal's does:
 
-- Given for a `[][]u8` (a slice of byte slices, what WASI's `fd_write` takes as its iovecs), it is laid out in memory: one cell for its place in the source, in the data section, whose constant fragments are laid out once and may share their bytes with equal strings, and into which each `${e}` is stored every time the template is evaluated ([Literals in Memory](#literals-in-memory)). For a `[]mut []u8` it is written `` mut `…` ``. It meets any other array or slice type the same way: a `[3][]u8` value, a `*[3][]u8`, a `[][!]u8`.
+- Given for a `[][]u8` (a slice of byte slices, what WASI's `fd_write` takes as its iovecs), it is laid out in memory: one cell for its place in the source, in the data section, whose constant fragments are laid out once and may share their bytes with equal strings, and into which each `${e}` is stored every time the template is evaluated ([Literals in Memory](#literals-in-memory)). For a `[]mut []u8` it is written `` mut `…` ``. It meets any other array or slice type the same way: a `[3][]u8` value, a `*[3][]u8`, a `[]*[!]u8`.
 - With nothing to give it a type it is an array value in registers, as `let a = [1, 2, 3]` is a `[3]i32`: `` let t = `Hi ${name}!` `` is a `[3][]u8`, and a `[3][]u8` is not a `[][]u8` (`cannot assign [3][]u8 to [][]u8`). Pass the template where it is used, or give the variable its type: `` let t: [][]u8 = `Hi ${name}!` ``.
 
 Each `${e}` is an element, so it has to be a value of the element type: for a `[][]u8`, a `[]u8` or a string. Nothing turns a number into text: `${n}` with a `u32` is `cannot assign u32 to []u8`; write the digits into a buffer first and interpolate that.
@@ -924,7 +931,7 @@ test "a literal in memory is one cell for its place in the source" {
 
 <!-- spec:end -->
 
-Rows written in place (`let p: *[2x2]i32 = [[x, 1], [2, 3]]`) are filled the same way. A literal laid out apart from the one it is in, an element of a slice of slices (`[][]i32`), of a pointer to framed arrays (`*[2][!]u8`), what an element of an array of pointers points at (`*[2]*[3]i32 = [[1, 2, 3], [4, 5, 6]]`, `*[2][*]u8 = ["ab", "cd"]`: each element is the address of its literal) or a row of a table ([2.5](#nesting)), is laid out when the program is compiled, so its values must be constants: `let t: [][]i32 = [[a, 2], [3]]` is an error (`an element of [][]i32 is laid out at compile time: its values must be constants`). An element that is a value and not a literal (a variable, a call's result) is a run-time part of the one cell, as `${e}` is in a template: `[decimal(n), "!"]` given for a `[][]u8` is a cell of two slices, the first stored each time the literal is evaluated and the second a constant string's address and length.
+Rows written in place (`let p: *[2x2]i32 = [[x, 1], [2, 3]]`) are filled the same way. A literal laid out apart from the one it is in, an element of a slice of slices (`[][]i32`), what an element of an array of pointers points at (`*[2]*[3]i32 = [[1, 2, 3], [4, 5, 6]]`, `*[2][*]u8 = ["ab", "cd"]`: each element is the address of its literal) or a row of a table ([2.5](#nesting)), is laid out when the program is compiled, so its values must be constants: `let t: [][]i32 = [[a, 2], [3]]` is an error (`an element of [][]i32 is laid out at compile time: its values must be constants`). An element that is a value and not a literal (a variable, a call's result) is a run-time part of the one cell, as `${e}` is in a template: `[decimal(n), "!"]` given for a `[][]u8` is a cell of two slices, the first stored each time the literal is evaluated and the second a constant string's address and length.
 
 #### The `mut` Keyword on Literals
 
@@ -1796,11 +1803,32 @@ cannot assign int(5000000000) to *u8
 
 <!-- spec:end -->
 
-**Null-terminated arrays.** A `*[!]T` ends at its first element whose bytes are all zero (the terminator the literal is laid out with: one whole element of zeros, a struct's or a slice's `(ptr, len)` too, so the elements of a `*[!][]u8` are pairs as in any array of slices), so `.len` reads elements until it finds it; the scan reads each element as one integer, so `T` must be 1, 2, 4 or 8 bytes wide (`cannot find the length of *[!]Rgb: the scan for its zero end needs elements of 1, 2, 4 or 8 bytes`). The type itself, and `data` of it, is accepted; what is refused is what scans: `.len`, any index, and so the slice `(z.ptr, z.len)`. `z.ptr` and the conversion to a `[*]Rgb` are not. Its length known only at run time, every index into a `*[!]T`, a constant one too, is checked as one into a slice is ([4.7](#47-bounds-checked-indexing)): `z[i] ?? 0`, `if let x = z[1]`, each scanning for the length. `z[0]` alone is `index 0 on *[!]u16 requires 'if let' or '??': its length is only found at run time, by a scan`. `[!]T` written without the `*` is the same type, held as the same pointer, except that `sizeof` and a struct field do not take it (a known bug): write `*[!]T` there. Neither is a slice until its length is scanned for: `(z.ptr, z.len)` makes one ([9.5](#95-array-type-conversions)), and passing a `*[!]u8` where a `[]u8` is wanted is an error. A packed array is written with its `*`, `*[NxM]T`, and it converts to a slice of its N×M elements.
+**Null-terminated arrays.** A `*[!]T` ends at its first element whose bytes are all zero (the terminator the literal is laid out with: one whole element of zeros, a struct's or a slice's `(ptr, len)` too, so the elements of a `*[!][]u8` are pairs as in any array of slices), so `.len` reads elements until it finds it; the scan reads each element as one integer, so `T` must be 1, 2, 4 or 8 bytes wide (`cannot find the length of *[!]Rgb: the scan for its zero end needs elements of 1, 2, 4 or 8 bytes`). The type itself, and `data` of it, is accepted; what is refused is what scans: `.len`, any index, and so the slice `(z.ptr, z.len)`. `z.ptr` and the conversion to a `[*]Rgb` are not. Its length known only at run time, every index into a `*[!]T`, a constant one too, is checked as one into a slice is ([4.7](#47-bounds-checked-indexing)): `z[i] ?? 0`, `if let x = z[1]`, each scanning for the length. `z[0]` alone is `index 0 on *[!]u16 requires 'if let' or '??': its length is only found at run time, by a scan`. A `*[!]T` is no slice until its length is scanned for: `(z.ptr, z.len)` makes one ([9.5](#95-array-type-conversions)), and passing a `*[!]u8` where a `[]u8` is wanted is an error. A packed array, `*[NxM]T`, converts to a slice of its N×M elements.
+
+**Written with their pointer.** A framed array (`[!]T`) and a packed one (`[NxM]T`, `[5x!]T`) are held as their pointer, so they are written right after the `*` that says so: `*[!]u8`, `*mut [2x3]i32`. Anywhere else (a parameter's or a field's type, an element of a slice or an array, a type argument, `sizeof`) the type without its `*` is an error that says to write it, and the type is taken as the pointer meant, so its uses say nothing more. A table's rows are pointers too: a table of framed rows is `*[N]*[!]T`, and a slice of them `[]*[!]T`.
+
+<!-- spec:begin compile -->
+
+```ents
+type Entry = (name: [!]u8, n: u32)
+
+func size(s: [!]u8) -> u32 => s.len
+func cell(m: [2x3]i32) -> i32 => m[1][2]
+func names(list: [][!]u8) -> u32 => list.len
+```
+
+```errors
+[!]u8 is a framed array, held as its pointer: write *[!]u8
+[!]u8 is a framed array, held as its pointer: write *[!]u8
+[2x3]i32 is a packed array, held as its pointer: write *[2x3]i32
+[!]u8 is a framed array, held as its pointer: write *[!]u8
+```
+
+<!-- spec:end -->
 
 **Length-prefixed arrays.** Not implemented: a `*[?]T` (a length in LEB128, then the elements) is laid out but not read: indexing one and `.len` are compile errors (`indexing *[?]u8 is not supported yet: its length prefix is not read`).
 
-**Framings with dimensions.** Not implemented: a framing combined with another dimension — `*[5x!]T`, `*[!x!]T`, `*[5x?]T` — is accepted by the grammar and the checker, but neither laid out nor read as the framings say. Write a table of framed rows instead, `*[5][!]T` ([Nesting](#nesting)).
+**Framings with dimensions.** Not implemented: a framing combined with another dimension — `*[5x!]T`, `*[!x!]T`, `*[5x?]T` — is accepted by the grammar and the checker, but neither laid out nor read as the framings say. Write an array of pointers to framed rows instead, `*[5]*[!]T` ([Nesting](#nesting)).
 
 #### Optional Types
 
@@ -2022,7 +2050,7 @@ A pointer can point at any type that lies in memory: `*[]T` points at a slice (i
 | `*[NxM]T` | N×M elements in one packed block | the address of row `i`, computed |
 | `*[N][M]T` | a table: N row pointers, each row laid out on its own | row pointer `i`, loaded |
 
-The two spellings of a 2D array lie in memory differently. `*[NxM]T` is one packed block of N×M elements: `p[i]` is the address of row `i`, `i × M × sizeof(T)` bytes in, and nothing is loaded. The row index is checked against N as a table's is (below): a constant or ranged one at compile time, any other resolved where it is taken, with `if let r = p[i]` or `p[i] ?? other`. `*[N][M]T` is a **table**: its N elements are pointers to rows of M elements, and each row is laid out on its own. The same goes for any pointer or slice whose element is a fixed array — `*mut [N][M]T`, `[][M]T`, `[]mut [M]T`, `[*][M]T` — and for deeper ones: in `*[2][3][4]T` each element is a `*[3][4]T`, itself a table. Rows that are framed or packed are laid out on their own too: an element of `*[N][!]T` is a `*[!]T`, and one of `*[N][AxB]T` a `*[AxB]T` (so `m[i][j][k]` is cell `k` of row `j` of block `i`); a `*[!][M]T` is a table whose row pointers end with a null one. A table of framed or packed rows is used as one of fixed rows: `.len` is N, `.wid` is 4, `for row in t` binds each row pointer ([5.2](#52-loops)), and `t[i] = r` stores one.
+The two spellings of a 2D array lie in memory differently. `*[NxM]T` is one packed block of N×M elements: `p[i]` is the address of row `i`, `i × M × sizeof(T)` bytes in, and nothing is loaded. The row index is checked against N as a table's is (below): a constant or ranged one at compile time, any other resolved where it is taken, with `if let r = p[i]` or `p[i] ?? other`. `*[N][M]T` is a **table**: its N elements are pointers to rows of M elements, and each row is laid out on its own. The same goes for any pointer or slice whose element is a fixed array — `*mut [N][M]T`, `[][M]T`, `[]mut [M]T`, `[*][M]T` — and for deeper ones: in `*[2][3][4]T` each element is a `*[3][4]T`, itself a table. Rows that are framed or packed are laid out on their own too, and since such an array is written with its `*` ([2.5](#25-pointer-types)), their pointers are written as such: an element of `*[N]*[!]T` is a `*[!]T`, and one of `*[N]*[AxB]T` a `*[AxB]T` (so `m[i][j][k]` is cell `k` of row `j` of block `i`); a `*[!][M]T` is a table whose row pointers end with a null one. An array of pointers to framed or packed rows is used as a table of fixed rows: `.len` is N, `.wid` is 4, `for row in t` binds each row pointer ([5.2](#52-loops)), and `t[i] = r` stores one.
 
 A fixed array that is a field of a struct is the exception: it lies in place, packed, wherever the struct is ([Fixed Arrays in Place](#fixed-arrays-in-place)). A generic type that puts a type parameter behind a pointer makes a table of it too when it is given a fixed array, so a row that should lie in place is wrapped in a one-field struct: `Vec((cells: [3]i32))` ([8.5](#85-generic-types)).
 
@@ -2031,7 +2059,7 @@ In a table:
 - `m[i]` loads row pointer `i` (a stride of 4 bytes) and is a `*[M]T`, or a `*mut [M]T` when the table is mutable. `m[i][j]` then indexes that row.
 - Each index is bounds-checked on its own, by the rules of [4.7](#47-bounds-checked-indexing): `m[i]` against N (a slice's rows against its `.len`), `m[i][j]` against M; a constant or ranged index is proven at compile time. A row has no optional type: like an element of a value type, a row index that isn't proven is resolved where it is taken, with `if let r = m[i]` or `m[i] ?? other`. `??` and `if let` resolve the index they are given, so in `m[i][j] ?? 0` the row index still has to be in range. A many-pointer (`[*][M]T`) has no length, so its row index is never checked.
 - A mutable table passes where a read-only one is wanted, `*mut [N][M]T` for `*[N][M]T` or `[][M]T`, since a row's mutability is the table's; a generic `*[n][m]T` infers from it too.
-- `m.len` is N, the number of rows, and `m[i].len` is M. `m.wid` is 4, the size of a row pointer, so `m.len * m.wid` is the size of the table itself. That is what `memcpy` and `memset` check a length against, and `memzero(m)` is an error: it would point every row at address 0. A row is zeroed or copied as the array it is, `for row in m { memzero(row) }`, and in a deeper table each row of rows: `for row in m { for cells in row { memzero(cells) } }` for a `*mut [2][2][2]T`.
+- `m.len` is N, the number of rows, and `m[i].len` is M. `m.wid` is 4, the size of a row pointer, so `m.len * m.wid` is the size of the table itself. That is what `memcpy` checks a length against, and a fill of the table takes a row pointer, never a number: `m[..] = 0` is refused ([Filling and Copying](#filling-and-copying)). A row is zeroed or copied as the array it is, `for row in m { row[..] = 0 }`, and in a deeper table each row of rows: `for row in m { for cells in row { cells[..] = 0 } }` for a `*mut [2][2][2]T`.
 - `sizeof(*[N][M]T)` is 4, as for any pointer. `sizeof([N][M]T)` is `N × M × sizeof(T)`: that is the value, which lies in place as a field of a struct ([9.6](#96-structs-and-slices-in-memory)) or in registers. Reached where it lies in memory, it is packed, the `*[NxM]T` its rows make ([Fixed Arrays in Place](#fixed-arrays-in-place)), not a table.
 - `for row in m` binds each row pointer, as `m[i]` gives it: a `*[M]T`, or a `*mut [M]T` in a mutable table.
 - `let r = m[i]` is the row pointer, not a copy of the row; `m[i].*` loads the row as a `[M]T` value. A row passes where a `*[M]T` is expected, and like any `*[M]T` where a `[]T` is.
@@ -2620,7 +2648,7 @@ a null-terminated array of an enum is not supported yet: Cell holds E
 
 #### Zero
 
-The zero of an enum is its first variant, every part of its payload zero: in registers tag 0 and every slot 0. A `global` without a value is the zero, so is a named result when its function starts, and a `let` without a value holds it when its function is entered (a `let` sets nothing where it stands, so in a loop it holds what the last pass left, as a `let x: u32` does, [3.3](#33-variables)). Bytes that are all zero load as the zero: `data` the value does not set, `memset(p, 0, n)`. Storing the zero is not zeroing the bytes: it writes tag 0 and the first variant's fields, and the other bytes keep what they held. A program that wants no default variant puts a unit variant first (`enum Slot { Empty, Full(u32) }`).
+The zero of an enum is its first variant, every part of its payload zero: in registers tag 0 and every slot 0. A `global` without a value is the zero, so is a named result when its function starts, and a `let` without a value holds it when its function is entered (a `let` sets nothing where it stands, so in a loop it holds what the last pass left, as a `let x: u32` does, [3.3](#33-variables)). Bytes that are all zero load as the zero: `data` the value does not set, a fill of bytes with 0 (`(p as *mut [8]u8)[..] = 0`). Storing the zero is not zeroing the bytes: it writes tag 0 and the first variant's fields, and the other bytes keep what they held. A program that wants no default variant puts a unit variant first (`enum Slot { Empty, Full(u32) }`).
 
 <!-- spec:begin compile -->
 
@@ -2660,7 +2688,7 @@ test "a let without a value holds the zero when the function is entered" {
 
 `==` and `!=` compare two values of one enum **whose every variant is a unit variant**, by their tags. On an enum with a payload variant, `==` is `'==' cannot be applied to Color and Color: an enum with a payload is compared with match or if let`. No other operator takes an enum, and no builtin does: an enum of unit variants is one `i32` in wasm, and no integer to the checker. Refused as for a struct: arithmetic, bitwise and shift operators (`'+' cannot be applied to Dir and int(1)`), `<` and the other orderings (`'<' cannot be applied to Dir and Dir`), unary operators (`'-' needs a number, not Dir`), compound assignment, builtins (`min requires a numeric type, got Dir`), an index, a loop count (`cannot iterate over Dir: ...`), a condition (`condition must be bool, not Dir`) and a template element, which is the element type of the template's bytes (`` `at ${d}` `` is `cannot assign Dir to u8`). A refused arithmetic, bitwise or shift operator, unary `-` or `~`, or builtin is a refused value, on an enum as on any other type: where its result is used, as `d & 1` returned for a `u32`, nothing more is said. A comparison or a logical operator (`<`, `==`, `!`, `&&`) is a `bool` whatever it is given, so what it is used for is checked as a `bool` is: `d < e` returned for a `u32` is also `cannot assign bool to u32`.
 
-No cast takes or gives an enum value, but a cast to its own type: `c as u32` is `cannot cast Color to u32: an enum is no number; match on it`, and `3 as Dir` is `cannot cast int(3) to Dir: an enum value is made by naming its variant`. A pointer to an enum casts as any pointer does ([Explicit Casts](#explicit-casts)): `p as *u8` reads its tag's byte. Such a cast, `memcpy`, `memset` and a host that writes memory are the ways a tag no variant has gets into memory.
+No cast takes or gives an enum value, but a cast to its own type: `c as u32` is `cannot cast Color to u32: an enum is no number; match on it`, and `3 as Dir` is `cannot cast int(3) to Dir: an enum value is made by naming its variant`. A pointer to an enum casts as any pointer does ([Explicit Casts](#explicit-casts)): `p as *u8` reads its tag's byte. Such a cast, `memcpy` and a host that writes memory are the ways a tag no variant has gets into memory.
 
 `sizeof(E)` is the tag's bytes plus the largest payload's bytes ([Memory Representation](#memory-representation)): 1 for `Dir`, 5 for `Color`, 9 for `Json`. It is also the stride of `[*]E`, `*[N]E` and `[]E`.
 
@@ -2942,7 +2970,7 @@ Darker: [6][ptr ptr ptr ptr]
 
 **Loads.** An enum is loaded by reading its tag, then the fields of the variant the tag names into their slots, the other slots 0: the tag's load, then one `if` for each payload variant, each in the `else` of the one before (with more than 64 payload variants, or where they would nest too deep, these are flat, as a long `match` is, [11.3](#113-control-flow-instructions)). The address is evaluated once. A tag no variant has is not checked by a load; a `match` on it traps ([5.4](#54-match-expressions)). Every read of an enum in memory as a value is this load: `let c = p.*`, `for c in xs`, an argument, a `match` or `if let` on a place in memory.
 
-**Stores.** A variant written there (`p.* = Grey(k)`) is stored as the struct of its tag and its fields; any other value (a variable, a call, a load) is computed whole, then its tag is stored, then one `if` for each payload variant stores that variant's fields from its slots (flat for more than 64, or where they would nest too deep, [11.3](#113-control-flow-instructions)). **The padding is never written**: not by a store, not by a range fill (which for elements that hold an enum is the fill loop, never one `memory.fill`, [Filling and Copying](#filling-and-copying)), not by the store of a struct that holds an enum. Only `memcpy`, `memset` and a range copy move it, as bytes. A tag is stored in its width: a tag no variant has that comes from a host is stored truncated to its low 8 or 16 bits, and where those are a variant's tag the place then holds that variant, with whatever bytes its fields held before ([What the host sees](#what-the-host-sees)).
+**Stores.** A variant written there (`p.* = Grey(k)`) is stored as the struct of its tag and its fields; any other value (a variable, a call, a load) is computed whole, then its tag is stored, then one `if` for each payload variant stores that variant's fields from its slots (flat for more than 64, or where they would nest too deep, [11.3](#113-control-flow-instructions)). **The padding is never written**: not by a store, not by a range fill (which for elements that hold an enum is the fill loop, never one `memory.fill`, [Filling and Copying](#filling-and-copying)), not by the store of a struct that holds an enum. Only `memcpy`, a fill of bytes and a range copy move it, as bytes. A tag is stored in its width: a tag no variant has that comes from a host is stored truncated to its low 8 or 16 bits, and where those are a variant's tag the place then holds that variant, with whatever bytes its fields held before ([What the host sees](#what-the-host-sees)).
 
 A struct, tuple or fixed array that holds an enum is loaded and stored part by part, in field order, its enum parts as above. A literal laid out in memory lays a variant out as its tag, its fields and zeros for the padding; a part only known when it runs is stored each time it runs. A variant is no literal by itself, as a constructor is none: one enum in `data` is the one-element array `data spot = mut [Red]`.
 
@@ -2972,7 +3000,7 @@ test "the bytes of variants in data" {
 }
 
 test "a store leaves the padding; a struct that holds an enum is stored part by part" {
-  memset(room, 0xff, 32)
+  room[..] = 0xff
   let cells = room as *mut [4]Color
   cells[0..1] = Red
   assert room[1] == 0xff && room[4] == 0xff && room[0] == 0
@@ -3006,7 +3034,7 @@ A value changes type in three ways:
 
 - **Implicitly**, where nothing is lost: a narrower number widens to a type that holds all its values, a mutable pointer is used as a const one, a pointer to an array is used as a slice, and the others listed in [Every Implicit Conversion](#every-implicit-conversion).
 - **By taking the type it is used as**: a constant with no type of its own (`42`, `0.5`, a `def` of one, arithmetic on these) becomes a value of whatever type it meets, if that type holds it exactly ([Comptime Literal Promotion](#comptime-literal-promotion)).
-- **By a cast**, `x as T` or `T(x)`, for everything that may lose or reinterpret a value: narrowing, a change of signedness, float to integer, a bool to a number, a number to a pointer ([Explicit Casts](#explicit-casts)). No cast takes or gives an enum value ([2.9](#29-enum-types-algebraic-data-types)).
+- **By a cast**, `x as T`, for everything that may lose or reinterpret a value: narrowing, a change of signedness, float to integer, a bool to a number, a number to a pointer ([Explicit Casts](#explicit-casts)). No cast takes or gives an enum value ([2.9](#29-enum-types-algebraic-data-types)).
 
 Nothing else converts. Every other mismatch is a compile error, and the error names both types.
 
@@ -3577,10 +3605,7 @@ A message about two types names them in this order. For an operator, the left op
 
 #### Explicit Casts
 
-A cast is written two ways:
-
-- `x as T`, for any target type `T`.
-- `T(x)`, for a primitive type's own name only: `u32(x)`, `f64(n)`, `i8(b)`. A function the module declares with a primitive type's name, `func u32(x: u64) -> u32`, is accepted and never called this way: `u32(x)` stays the cast (a known bug), so do not name a function after a type. It takes exactly one argument (`type cast 'u32' expects 1 argument, got 2`). It is a call in form, so it binds as one: `u32(x).double()` calls `double` on the cast. A name for a primitive type (`type Count = u32`) has no such call: `Count(x)` is an error (`Count is u32, which has no constructor: to convert a number write x as Count`), and `x as Count` is the cast. Nor has a ranged type or a type parameter (`T(x)` in a generic says to write `x as T`). A capitalised name with arguments is a struct constructor ([2.8](#struct-constructors)), which builds a value, not a cast.
+A cast is written `x as T`, for any target type `T`. There is no other form: a primitive type has no constructor, so `u32(x)` is an error that says to write `x as u32`, and a function cannot take a primitive type's name (`'u32' is a primitive type's name: a function cannot take it`), so nothing makes `u32(x)` a call either. Nor has a name for a primitive type (`type Count = u32`) a constructor: `Count(x)` is an error (`Count is u32, which has no constructor: to convert a number write x as Count`), and `x as Count` is the cast. Nor has a ranged type or a type parameter (`T(x)` in a generic says to write `x as T`). A capitalised name with arguments is a struct constructor ([2.8](#struct-constructors)), which builds a value, not a cast.
 
 `as` applies to a postfix expression: a name, a literal, a call, a field, an index, a dereference, or anything in parentheses. Its result takes no postfix operator, no second `as` and no `:T` without parentheses, and an annotated operand takes no `as`: `x as u32.double()`, `1 as u8 as u16` and `0.1:f32 as f64` are syntax errors, and `(x as u32).double()`, `(b as u16) as u32` and `(0.1:f32) as f64` are what is meant. A unary operator before it applies to the cast: `-x as i32` is `-(x as i32)`. Every binary operator binds looser, so `x as i32 + 1` is `(x as i32) + 1`, and `n as i32 < 0` is `(n as i32) < 0`.
 
@@ -3590,14 +3615,12 @@ A cast is written two ways:
 func double(x: u32) -> u32 => x * 2
 
 func a(x: i32) -> u32 => (x as u32).double()
-func b(x: i32) -> u32 => u32(x).double()       // the same
 func c(x: u32) -> i32 => -x as i32             // -(x as i32)
 func d(x: u32) -> bool => x as i32 < 0          // (x as i32) < 0: the top bit
 func e(x: f64) -> u32 => x.floor() as u32      // a method call is a postfix expression
 
 test "as binds tighter than every binary operator" {
   assert a(3) == 6
-  assert b(3) == 6
   assert c(5) == -5
   assert d(0x80000000)
   assert e(2.7) == 2
@@ -3689,7 +3712,7 @@ func a(x: u32) -> bool => x as bool
 func b(s: []u8) -> [*]u8 => s as [*]u8
 func c(p: P) -> Q => p as Q
 func d(x: u128) -> f64 => x as f64
-func e(x: u64) -> u32 => u32(x, 0)
+func e(x: u64) -> u32 => u32(x)
 func g(p: ?*u32) -> *u32 => p as *u32
 func h(p: ?*u32) -> *u32 => (p as u32) as *u32
 func i(p: *u8) -> f32 => p as f32
@@ -3701,10 +3724,24 @@ cannot cast u32 to bool: compare it instead (x != 0)
 cannot cast []u8 to [*]u8
 cannot cast P to Q
 cannot cast u128 to f64: not supported yet
-type cast 'u32' expects 1 argument, got 2
+u32 is a primitive type, which has no constructor: to convert a value write x as u32
 cannot cast ?*u32 to *u32: it may be none
 cannot cast *u8 to f32: an address is no float
 cannot cast f64 to *u8: an address is no float
+```
+
+A function named after a primitive type is refused where it is declared, a nested one too:
+
+```ents
+func u32(x: u64) -> u32 => 7
+func f() {
+  func bool() {}
+}
+```
+
+```errors
+'u32' is a primitive type's name: a function cannot take it
+'bool' is a primitive type's name: a function cannot take it
 ```
 
 A second `as`, or a postfix operator after the type, needs the cast in parentheses:
@@ -3757,7 +3794,7 @@ What can be done with the type written out can be done with its name:
 - A pointer to a name for an array is a pointer to that array in every use: with `type Row = [3]i32`, a `*Row` has `.len` 3, indexes, loops and converts as a `*[3]i32` does and is what `memcpy` takes, and with `type Grid = [2]Row` a `*Grid` is a `*[2][3]i32`, a table ([Nesting](#nesting)). That holds at every depth and through names of names: with `type Cube = [2][3][4]u8`, a `*Cube` is a table of tables as a `*[2][3][4]u8` is, and `c[1][2][3]` loads two row pointers before the byte.
 - A name for a struct is its constructor: `Pt(1, 2)` with `type Pt = Point` ([2.8](#struct-constructors)).
 - A name for an enum is that enum: `type Hue = Color` takes the same variants and patterns ([2.9](#identity)).
-- A name for a number is cast to with `as` (`n as Count`). `Count(n)` is no cast: only a primitive type's own name is called as one ([Explicit Casts](#explicit-casts)).
+- A name for a number is cast to with `as` (`n as Count`). `Count(n)` is no cast, and neither is `u32(n)` ([Explicit Casts](#explicit-casts)).
 - A name for a ranged integer is meant to prove an index as the range does, but proves nothing (a known bug): with `type Slot = u32#8`, `squares[i]` for an `i: Slot` is refused as a run-time index. Write the range out in the parameter, `i: u32#8`.
 
 One kind of type is its name, not what it is written as: a host type (`type Canvas = host`, [2.13](#213-host-references)). Each name declared with `host` is a type of its own, and one name of it is the same type in every module of a program.
@@ -4371,7 +4408,7 @@ type Canvas = host
 
 func a(p: [*]Canvas) {}
 func b(p: *[2]Canvas) {}
-func c(p: [!]Canvas) {}
+func c(p: *[!]Canvas) {}
 data d = [0 as ?Canvas]
 func e() -> ?Canvas => 7
 func f(c: ?Canvas) -> bool => c < 0
@@ -5031,7 +5068,7 @@ A function declaration is `func`, the function's name, its parameters in parenth
 - **Parameters** are separated by commas: `name: Type` each. A parameter can leave its name out, `func skip(u32, n: u32)`, and then it cannot be read: it is there to match a signature. With a single unnamed parameter the parentheses can go too: `func ignore i32 -> i32 => 0`. Such a parameter is left out of the compiled wasm function, so a call that passes it gives a module that does not assemble, and an exported one is exported with fewer parameters (a known bug). A `comptime` parameter makes the function generic ([8. Generics](#8-generics)).
 - **Results** follow `->`: none (leave out `->`, or write `-> ()`), one type (`-> u32`), several in parentheses (`-> (u32, u32)`), or several with names (`-> (q: u32, r: u32)`). One type in parentheses without a name is that type, so `-> (u32)` is one result, and `-> ((q: u32, r: u32))` is one result that is a struct. Name every result or none: with a mix such as `-> (a: u32, u32)` a block body that ends without `return` gives a module that does not assemble (a known bug).
 - **The body** is `=> expression` or a block of statements in braces.
-- `inline` may stand before `func` ([3.5](#35-inline-functions)), and `export` before both ([7.2](#72-exports)).
+- `export` may stand before `func` ([7.2](#72-exports)).
 
 <!-- spec:begin compile -->
 
@@ -5663,7 +5700,7 @@ test "a nested function reads and writes its function's variables" {
 
 <!-- spec:end -->
 
-**Where one stands.** `func` is a statement in any block of a body: the function's body, a branch of an `if` or an `if let`, a loop body, a match arm written as a block, the blocks of a deferred `if`, and the body of another nested function, to any depth (as deep as brackets nest, [1.6](#16-statements-and-line-breaks)). A function declared in a loop body is one function, as a `let` there is one variable: it is not made again on each pass. An arrow body holds no statement, so no function. A `func` statement has no value: as the last statement of a block it gives `()`, and a body that must return a value cannot end with one. A nested function has every form a function has (a block or an arrow body, named results, `inline`, which changes nothing, [3.5](#35-inline-functions)), and needs a name; it cannot be generic, and it cannot be exported. After any of these errors the function is still declared, so that its calls say nothing more:
+**Where one stands.** `func` is a statement in any block of a body: the function's body, a branch of an `if` or an `if let`, a loop body, a match arm written as a block, the blocks of a deferred `if`, and the body of another nested function, to any depth (as deep as brackets nest, [1.6](#16-statements-and-line-breaks)). A function declared in a loop body is one function, as a `let` there is one variable: it is not made again on each pass. An arrow body holds no statement, so no function. A `func` statement has no value: as the last statement of a block it gives `()`, and a body that must return a value cannot end with one. A nested function has every form a function has (a block or an arrow body, named results), and needs a name; it cannot be generic, and it cannot be exported. After any of these errors the function is still declared, so that its calls say nothing more:
 
 <!-- spec:begin compile -->
 
@@ -6457,13 +6494,13 @@ Expected "}": the body that starts at line 1 does not end before this declaratio
 
 (`count` need not exist: a syntax error stops the file before any name is looked up.) Exactly, where the first syntax error is at the position `pos`, these rules are tried in this order, and every other syntax error keeps the parser's list of what it expected:
 
-0. `pos` is at the end of the input (nothing but whitespace after it), or at the first character of a line that starts with one of the keywords `func`, `inline`, `export`, `import`, `global`, `type`, `def`, `data`, `memory`, `enum` or `test`; and a line at or before `pos` starts, at its first character, with the whole word `func`, `inline` or `export` inside a `{` that is not closed before that line (braces counted outside comments, string literals and the text of template literals). The error is then reported at the first such line, as `Expected "}": the body that starts at line L does not end before this declaration`, where L is the line of the outermost `{` open there. A body left open would otherwise take in the functions after it as nested ones, and the error would stand at the end of the file.
+0. `pos` is at the end of the input (nothing but whitespace after it), or at the first character of a line that starts with one of the keywords `func`, `export`, `import`, `global`, `type`, `def`, `data`, `memory`, `enum` or `test`; and a line at or before `pos` starts, at its first character, with the whole word `func` or `export` inside a `{` that is not closed before that line (braces counted outside comments, string literals and the text of template literals). The error is then reported at the first such line, as `Expected "}": the body that starts at line L does not end before this declaration`, where L is the line of the outermost `{` open there. A body left open would otherwise take in the functions after it as nested ones, and the error would stand at the end of the file.
 1. `fn` (the whole word) stands on the line, at or before `pos`, as the first token of the line, right after `{`, `;`, `(` or `,`, and is followed by `(` or by whitespace, a name and `(`, in a file that declares no function named `fn` (`func fn(`, where `fn(x)` is a call): `a function is declared with func`.
 2. Where `"=>"` is not among what was expected there: at `||`, or at a `|` that begins a parameter list closed by `|`, one or more names, each with an optional `: Type`, separated by commas (the regular expression `^\|\s*[a-z_]\w*(\s*:\s*[^|,\n]+)?(\s*,\s*[a-z_]\w*(\s*:\s*[^|,\n]+)?)*\s*\|` on the text from `pos`): `there are no lambdas`. A match arm `1 | 2 => ...` expects `"=>"` there, and keeps the parser's message.
 3. At `=>`, right after `)` or after a name, whitespace between allowed: `there are no lambdas`.
 4. At a `>` right after a `-` (the `>` of `->`, where the `-` was read as a minus: `(x: u32) -> u32 => ...`): `there are no lambdas`.
 5. At the keyword `func`, where an expression was wanted: `a function is not a value`.
-6. At the keyword `export` followed by a function (`func` or `inline func`, with or without a quoted export name before it), where `"}"` is among what was expected (inside a body or a test): `export is written at module level`. An `export` before anything else there keeps the parser's list.
+6. At the keyword `export` followed by a function (`func`, with or without a quoted export name before it), where `"}"` is among what was expected (inside a body or a test): `export is written at module level`. An `export` before anything else there keeps the parser's list.
 
 A function declared in a `test`'s block, and one at the top of a test that uses the test's variables, is a nested function of the test ([12.4](#124-declarations-in-a-test)). A nested function given for a comptime function parameter takes its captures into the instance ([8.6](#86-comptime-function-parameters)). In a generic, each instance has its own nested functions ([8.4](#84-instances)).
 
@@ -6509,36 +6546,25 @@ cannot cast func(x: i32) -> i32 to u32: 'inc' is a function, which has no run-ti
 
 <!-- spec:end -->
 
-### 3.5 Inline Functions
+### 3.5 Inlining
 
-> **Not implemented:** `inline` is accepted and has no effect on the code. An `inline func` is an ordinary function, each instance of an inline generic too, and each call of it is a wasm `call`.
-
-What the compiler does check is where `inline` stands: right before `func`, after `export` and the export's name when it has one: `export inline func`, `export "tri" inline func`; `inline export func`, `export inline "tri" func` and `inline` before anything but `func` are syntax errors. Any named function can be inline: one with named results, a generic, and functions that share a name. An import cannot be: `import "env" "f" inline func f()` is a syntax error. A function that another source module declares `inline` is imported and called as any function. The design, not implemented, is that an inline function has its body put in at each call site, with each argument evaluated once into a local of the caller. A program behaves the same either way: inlining changes only its speed and size.
+A function is compiled once, and each call of it is a wasm `call`: the compiler puts no function's body in at its calls. There is no `inline` keyword, so `inline` before `func` is a syntax error, and `inline` is a name like any other.
 
 <!-- spec:begin compile -->
 
 ```ents
-def prime32_1 = 2654435761:u32
-def prime32_2 = 2246822519:u32
+inline func round32(acc: u32, lane: u32) -> u32 => acc + lane
+```
 
-inline func round32(acc: u32, lane: u32) -> (acc: u32) {
-  acc += lane * prime32_2
-  acc <<<= 13
-  acc *= prime32_1
-}
-
-test "an inline function is called as any function is" {
-  assert round32(0, 0) == 0
-  assert round32(1, 0) == 0xef362000
-  assert round32(0, 1) == 0x8df8c7ad
-}
+```errors
+Expected end of input
 ```
 
 <!-- spec:end -->
 
-A `def` and an `inline func` differ in what they are:
+What is put in at each use is a `def`, which differs from a function in what it is:
 
-| | `def` | `inline func` |
+| | `def` | `func` |
 |---|---|---|
 | What it is | a constant: one value | a function: parameters and a body |
 | Checked | at each use, in the type the use wants | once, as any function |
@@ -6558,7 +6584,7 @@ An expression computes a value. Its forms are:
 - a call `f(a, b)` ([3.4](#34-functions)), a struct constructor `Point(1, 2)` ([2.8](#struct-constructors)), a tuple `(a, b)` or `(x: 1, y: 2)` ([2.7](#27-tuple-types));
 - an `if` or a `match` that gives a value ([5.1](#51-conditionals), [5.4](#54-match-expressions)), which stands wherever a name could: `x + if c { 1 } else { 2 }`;
 - `sizeof(T)`, the size of a type in bytes, a `u32` constant, and `sizeof data`, the address just past the program's data ([9.0](#90-data-layout));
-- a cast `x as T` or `T(x)` and an annotation `x: T` ([2.10](#210-type-conversions));
+- a cast `x as T` and an annotation `x: T` ([2.10](#210-type-conversions));
 - the operators of this chapter, and the postfix forms: a member `x.f`, an index `x[i]`, a range `x[a..b]`, a call and a method call `x.f(a)` ([4.4](#44-unary-operators)).
 
 Assignment is a statement, not an expression: `x = v` gives no value ([4.5](#45-assignment-and-compound-assignment)).
@@ -7985,7 +8011,7 @@ a range on a many-pointer needs an end: it has no length
 
 Assigning to a range fills it or copies into it: `buffer[..] = 0` gives every element the value, and `cv[0..8] = hs[0..8]` copies 8 elements. A range takes `=` only: `buf[0..4] += 1` is `a range can only be assigned with =`.
 
-What is assigned says which. A value that can be assigned to one element is a fill, whatever the element is, and even where it is an array of elements as well (a `Node` of `type Node = *[2]Node`): a number, a struct (`points[0..n] = origin`), a slice (`names[0..3] = "?"` makes each of three `[]u8` the same one-byte string), a pointer, and in a table a row pointer, so every row of the range then points at the same cells. Anything else is the elements to copy: a slice or a pointer to an array of the element type, an array literal (`buf[0..2] = [1, 2]`, laid out as the range's elements are), or an array held in registers, which is stored element by element. A table's rows are copied as its row pointers, so rows of a const table do not go into a mutable one (`cannot copy *[2][3]i32 into a range of *mut [3]i32: its rows are *[3]i32`), as `m[i] = r` is refused for them; an array literal copied there is written `mut`. A value that is neither is refused as the one it was meant as: a value of the element type as written, a `[3]i32` in registers or a const row for a `*mut [2][3]i32`, as a fill (`fill value: cannot assign [3]i32 to *mut [3]i32`, as `m[i] = r` says), anything else as a copy (`cannot copy []u8 into a range of []i32`).
+What is assigned says which. A value that can be assigned to one element is a fill, whatever the element is, and even where it is an array of elements as well (a `Node` of `type Node = *[2]Node`): a number, a struct (`points[0..n] = origin`), a slice (`names[0..3] = "?"` makes each of three `[]u8` the same one-byte string), a pointer, and in a table a row pointer, so every row of the range then points at the same cells. A number fills no pointers: where the elements are plain pointers, a number is refused as their fill, even though it would stand for an address in an assignment of one ([An address as a constant](#25-pointer-types)). On a table it is the rows that were meant, so `board[..] = 0` on a `*mut [2][3]i32` is `a fill of board's rows takes a row pointer, not a number: to fill each row, write for row in board { row[..] = 0 }`; on another array of pointers it is `a fill of pointers takes a pointer, not a number: for an address, write 0 as *[4]u8`, and the cast is the way to write one. An optional pointer takes `0` as its none. Anything else is the elements to copy: a slice or a pointer to an array of the element type, an array literal (`buf[0..2] = [1, 2]`, laid out as the range's elements are), or an array held in registers, which is stored element by element. A table's rows are copied as its row pointers, so rows of a const table do not go into a mutable one (`cannot copy *[2][3]i32 into a range of *mut [3]i32: its rows are *[3]i32`), as `m[i] = r` is refused for them; an array literal copied there is written `mut`. A value that is neither is refused as the one it was meant as: a value of the element type as written, a `[3]i32` in registers or a const row for a `*mut [2][3]i32`, as a fill (`fill value: cannot assign [3]i32 to *mut [3]i32`, as `m[i] = r` says), anything else as a copy (`cannot copy []u8 into a range of []i32`).
 
 A fill of bytes, or of zeros of any element (a struct of zeros, a wide integer 0, none for an optional slice), is one `memory.fill`; any other fill computes the value once and stores it into each element in a loop, and so does any fill of elements that hold an enum, whose padding is never written ([Memory Representation](#memory-representation)). A copy is one `memory.copy`, or the stores of an array held in registers.
 
@@ -8024,6 +8050,20 @@ func clear(d: []mut u8, n: u32) { d[..n] = 0 }
 ```errors
 copying into a range needs both lengths known at compile time; use memcpy for a runtime length
 writing to a range needs bounds known to fit: use constant or ranged bounds (on a slice, only s[..])
+```
+
+```ents
+data board: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
+data names: *mut [2]*[4]u8 = mut ["abcd", "efgh"]
+
+func wipe() { board[..] = 0 }
+func wipe_rows() { for row in board { row[..] = 0 } }
+func forget() { names[..] = 0 }
+```
+
+```errors
+a fill of board's rows takes a row pointer, not a number: to fill each row, write for row in board { row[..] = 0 }
+a fill of pointers takes a pointer, not a number: for an address, write 0 as *[4]u8
 ```
 
 <!-- spec:end -->
@@ -8493,7 +8533,7 @@ test "counting" {
 
 - a slice, `[]T` or `[]mut T`;
 - a pointer to a fixed array, `*[N]T` or `*mut [N]T`: a `data` block, a string literal, or a fixed array that lies in memory, such as the field `p.cells` of the struct a pointer `p` points to;
-- a table, `*[N][M]T`, whose elements are its row pointers, each a `*[M]T` ([Nesting](#nesting)), and so a table of framed or packed rows, `*[N][!]T` or `*[N][AxB]T`, whose row pointers are each a `*[!]T` or a `*[AxB]T`.
+- a table, `*[N][M]T`, whose elements are its row pointers, each a `*[M]T` ([Nesting](#nesting)). An array of pointers to framed or packed rows, `*[N]*[!]T`, is a pointer to a fixed array, each element a `*[!]T`.
 
 The loop walks a pointer from the first element to the end of the array, loading each element into the variable as it gets there, so it needs no bounds checks. It runs one pass for each element, `N` for a `*[N]T` and `len` for a slice, from whatever address it starts at: a `*[N]T` walk stops when the pointer reaches the address `N` elements past its start, and a slice walk counts the elements it has left ([11.3](#113-control-flow-instructions)). A slice or array pointer is not checked against memory, so one that reaches past the end of memory, made from a number (`(0xFFFFFFF0 as [*]u8, 32)`, `4096 as *[1073741823]u32`) or with a length too large for its address, traps at the first element past the end, as a load there does ([9.7](#97-traps)), after the passes over the elements before it. (In a memory of 65536 pages, which every 32-bit address is in, the pointer goes on from the last address to 0 instead, and only an element that straddles 2^32 traps.) The slice or pointer is evaluated once, before the loop: assigning another slice to the variable it came from changes nothing about the loop. The elements are read one pass at a time, so a write to a later element in the body is what the loop reads when it gets there. An element can be of any type: a struct or a slice is loaded whole, each of its values into a register, and since the variable is a copy, assigning to it doesn't change the array.
 
@@ -8537,10 +8577,10 @@ func grid_sum() -> (t: u32) {
   }
 }
 
-data names: *[3][!]u8 = ["ada", "grace", "alan"]
+data names: *[3]*[!]u8 = ["ada", "grace", "alan"]
 
 func name_len() -> (t: u32) {
-  for name in names {              // each row is a *[!]u8
+  for name in names {              // each element is a *[!]u8
     t += name.len
   }
 }
@@ -9344,7 +9384,7 @@ field 'size' not found in Header
 | `Red`, `Rgb` | on an enum ([2.9](#29-enum-types-algebraic-data-types)), that variant | implemented |
 | `Rgb(r, _, b)`, `Rgb(r:, b: blue)` | on an enum, that variant, its fields bound to the names | implemented: each part a name or `_` |
 | `name` | anything, bound to `name` in the arm | **Not implemented**: refused |
-| `(p, q)`, `'ok'` | a tuple, part by part | **Not implemented**: refused |
+| `(p, q)` | a tuple, part by part | **Not implemented**: refused |
 | `Point(p, q)`, `Point(x: p, y:)` | a struct, field by field | **Not implemented**: refused |
 | `p if condition` | `p`, where the condition holds | **Not implemented**: a syntax error |
 
@@ -9424,7 +9464,7 @@ a name as the whole pattern is not implemented: write _ and use the subject
 
 #### Struct and Tuple Patterns
 
-> **Not implemented.** A tuple pattern is refused: `match cannot compare a tuple pattern yet: compare one field at a time`. A literal of several codepoints is the tuple of their numbers ([Codepoint Literals](#codepoint-literals)), so `'ok'` as a pattern is a tuple pattern too, and is refused the same way. A struct constructor pattern, `Point(0, y)` on a `Point`, is refused too: `match cannot compare a struct pattern yet: compare one field at a time` (in an `if let`, `if let cannot compare a struct pattern yet: take it apart with let (x, y) = p`). A type's name alone, `Point`, is a variant pattern, and on a subject that is no enum it is `cannot match Point against the variant pattern Point: only an enum has variants`. Match one field at a time, or compare with `if` and `elif`.
+> **Not implemented.** A tuple pattern is refused: `match cannot compare a tuple pattern yet: compare one field at a time`. A struct constructor pattern, `Point(0, y)` on a `Point`, is refused too: `match cannot compare a struct pattern yet: compare one field at a time` (in an `if let`, `if let cannot compare a struct pattern yet: take it apart with let (x, y) = p`). A type's name alone, `Point`, is a variant pattern, and on a subject that is no enum it is `cannot match Point against the variant pattern Point: only an enum has variants`. Match one field at a time, or compare with `if` and `elif`.
 
 <!-- spec:begin compile -->
 
@@ -9436,7 +9476,7 @@ func vowel(c: u8) -> bool => match c {
 
 func origin(p: (i32, i32)) -> bool => p.0 == 0 && p.1 == 0
 
-test "one codepoint is a number; a tuple is compared field by field" {
+test "a codepoint is a number; a tuple is compared field by field" {
   assert vowel('e')
   assert !vowel('z')
   assert origin((0, 0))
@@ -9446,11 +9486,6 @@ test "one codepoint is a number; a tuple is compared field by field" {
 
 ```ents
 type Point = (x: i32, y: i32)
-
-func f(c: u8) -> u32 => match c {
-  'ok' => 1
-  _ => 0
-}
 
 func g(p: (i32, i32)) -> u32 => match p {
   (0, 0) => 1
@@ -9471,7 +9506,6 @@ func k(p: Point) -> i32 {
 ```
 
 ```errors
-'ok' is a tuple of codepoints, and match cannot compare a tuple pattern yet: compare one field at a time
 match cannot compare a tuple pattern yet: compare one field at a time
 match cannot compare a struct pattern yet: compare one field at a time
 cannot match Point against the variant pattern Point: only an enum has variants
@@ -10177,7 +10211,7 @@ When a file is checked without the files it imports (the editor's web worker, a 
 
 ### 7.2 Exports
 
-`export` before a declaration gives it a name outside the module. What can be exported is a function (`func`, also `inline func`), a global, the memory ([7.3](#73-memory-declarations)), and a generic function or generic type, which other source modules can then import. `data`, `def`, `type` and an import cannot be exported (a syntax error): a module shares data through a function or a global that holds its address.
+`export` before a declaration gives it a name outside the module. What can be exported is a function, a global, the memory ([7.3](#73-memory-declarations)), and a generic function or generic type, which other source modules can then import. `data`, `def`, `type` and an import cannot be exported (a syntax error): a module shares data through a function or a global that holds its address.
 
 The export name is the declaration's own name, and `"memory"` for the memory. `export "name"` before the declaration gives another name, any string, also one with a double quote, a backslash or a character outside ASCII (so can the names an import writes), as long as it is UTF-8 text: a byte that is part of no character is refused (`export "a\x80"`: ``an export's name is UTF-8 text: \x80 is no character of it``); the declaration keeps its own name in the module. Each export name is used once in a module. Any two exports of one name are refused at the second, whether two functions share the name or `export "f"` gives a function another one's name (``export name 'f' is used twice: give one an explicit name, as in export "f_u32" func k(...)``), so functions that share a name are exported under names of their own:
 
@@ -10333,7 +10367,7 @@ A memory declaration, `memory`, then optionally a minimum and a maximum in pages
 - The minimum is the number of pages the module has when it starts. Without one written, it is what the data needs: `max(1, ceil(sizeof data / 65536))`, where `sizeof data` is the address just past the last byte of data, which starts at address 8 ([9.0](#90-data-layout)).
 - The maximum is how far the memory may grow. Without one, none is written in the module, and the engine's own limit applies.
 - A program that uses memory and declares none gets that memory with the minimum the data needs, no maximum, and no export. The declaration is needed only to choose the sizes or to export the memory.
-- The numbers are integer literals, in any base: `memory 0x10` is 16 pages (a dozenal `0d10` is read wrong, a known bug). A name, even a `def`'s, an expression, or a number with a type (`memory pages`, `memory 1 + 1`, `memory 2:u32`) is a syntax error. They must satisfy `min <= max <= 65536` (65536 pages are 4 GiB), and the minimum is at least what the data needs. The compiler does not check these (a known bug): a module that breaks one fails when it is assembled, or when it is instantiated (`segment is too big` for a minimum too small for its data). Leave the minimum out unless the program needs more than its data.
+- The numbers are integer literals, in any base: `memory 0x10` is 16 pages. A name, even a `def`'s, an expression, or a number with a type (`memory pages`, `memory 1 + 1`, `memory 2:u32`) is a syntax error. They must satisfy `min <= max <= 65536` (65536 pages are 4 GiB), and the minimum is at least what the data needs. The compiler does not check these (a known bug): a module that breaks one fails when it is assembled, or when it is instantiated (`segment is too big` for a minimum too small for its data). Leave the minimum out unless the program needs more than its data.
 - A program has one memory declaration at most, in any one of its modules. Where it is, its sizes and its export are the program's memory's, also in a module that another imports. A second one is an error where it is written, and the error says where the first is: `memory is already declared: a program has one memory declaration at most (first declared at 1:1)` in the same module, `(first declared at lib.ents:1:1)` in another, named by its path from the directory of the file the program is built from, `(first declared at x/lib.ents:1:1)`, where another module of the program has a file of that name. Of two modules, the one checked later has the error: a module is checked after the modules it imports, and those in the order its imports are written, so with `main.ents` importing `lib.ents` it is `main.ents`'s, and with `main.ents` importing `a.ents` and then `b.ents`, it is `b.ents`'s. A module that only a `test` block imports is part of the program only where the tests are built ([12.4](#124-declarations-in-a-test)): `encantis check` and `encantis test` report a memory declared there as well, and `encantis wasm` does not.
 
 The host sees the memory only when it is exported. Exporting it is what lets a host read a string a function returns or write an array it passes in, and WASI needs it under the name `memory` ([Starting and running](#starting-and-running)).
@@ -12476,7 +12510,7 @@ These trap:
 | signed `/` that overflows | the most negative value divided by -1, `-2147483648 / -1` (its `%` is 0, no trap) |
 | a float cast to an integer that cannot hold it | `x as i32` with `x` NaN, infinite or out of the range of the 32- or 64-bit integer it is truncated to: `1.0e30 as i32`, `-1.0 as u8` (a narrower type is truncated to 32 bits first, then masked: `300.0 as u8` is 44) |
 | a load or a store past the end of memory | a many-pointer indexed far past its data, a pointer cast from a number, a `*[!]T` length scan that finds no terminator before the end, an element loop over a slice or `*[N]T` that reaches past the end, at the first element past it ([Elements](#elements)) |
-| `memcpy`, `memset`, `memzero`, a range fill or a range copy past the end of memory | a length known only at run time that is too large ([10.3](#103-memory-builtins)) |
+| `memcpy`, a range fill or a range copy past the end of memory | a length known only at run time that is too large ([10.3](#103-memory-builtins)) |
 | a `match` whose subject matches no arm, with no `_` arm | [5.4](#54-match-expressions) |
 | an `assert` whose condition is false | outside `encantis test` as well |
 | a call deeper than the engine's call stack | unbounded recursion |
@@ -12528,12 +12562,10 @@ Encantis provides built-in functions that map directly to WASM instructions. The
 | `clz`, `ctz`, `popcnt` | one `i32`, `u32`, `i64` or `u64` | `u8` | [10.2](#102-integer-builtins) |
 | `mul_hi` | two `u64` | `u64` | [10.2](#102-integer-builtins) |
 | `memcpy` | `*mut [N]T`, `*[M]U` or `[*]U`, `u32` | nothing | [10.3](#103-memory-builtins) |
-| `memset` | `*mut [N]T`, `u8`, `u32` | nothing | [10.3](#103-memory-builtins) |
-| `memzero` | `*mut [N]T` or `*mut T` | nothing | [10.3](#103-memory-builtins) |
 | `sizeof(T)` | a type | `u32` | [10.4](#104-sizes) |
 | `sizeof data` | none | `u32` | [10.4](#104-sizes) |
 
-A call with another number of operands is an error that says how many it takes (`abs expects 1 argument, got 2`, `memset expects 3 arguments (dest, value, len), got 2`).
+A call with another number of operands is an error that says how many it takes (`abs expects 1 argument, got 2`, `memcpy expects 3 arguments (dest, src, len), got 2`).
 
 ### 10.1 Numeric Builtins
 
@@ -12647,21 +12679,19 @@ sqrt requires a float type, got i32
 | Function | Input | Returns | Description | WASM |
 |----------|-------|---------|-------------|------|
 | `memcpy(dest, src, len)` | `*mut [N]T`, `*[M]U` or `[*]U`, `u32` | — | Copy `len` bytes from `src` to `dest`; the two may overlap | `memory.copy` |
-| `memset(dest, value, len)` | `*mut [N]T`, `u8`, `u32` | — | Set `len` bytes to `value` | `memory.fill` |
-| `memzero(dest)` | `*mut [N]T` or `*mut T` | — | Set all `N × sizeof(T)` (or `sizeof(T)`) bytes of `dest` to zero | `memory.fill` |
 
 The destination is a pointer to an array of a size known at compile time, of any element type, and it is written, so it is a `*mut`:
 
-- a slice is not one (`memcpy dest: expected *[N]T, got []mut u8`), nor, for `memcpy` and `memset`, a pointer to one value. `memzero` also takes a pointer to one value, a `*mut T`, and zeroes its `sizeof(T)` bytes, one `memory.fill`;
-- a `*[!]T` has no size known at compile time: `memcpy` and `memset` take one and check no length against it, and `memzero`, which has no length of its own, refuses it (`memzero dest: *mut [!]u8 has no size known at compile time`);
-- a many-pointer has no size to check (`memset dest: many-pointer has no bounds — use a sized pointer for safe memory operations`); to write through one, cast it to the `*mut [N]T` it is known to point to;
+- a slice is not one (`memcpy dest: expected *[N]T, got []mut u8`), nor a pointer to one value;
+- a `*[!]T` has no size known at compile time: `memcpy` takes one and checks no length against it;
+- a many-pointer has no size to check (`memcpy dest: many-pointer has no bounds — use a sized pointer for safe memory operations`); to write through one, cast it to the `*mut [N]T` it is known to point to;
 - a const pointer is not written through (`memcpy dest: cannot write through const pointer *[4]u8 — use *mut for mutable access`).
 
-The source of a `memcpy` is a pointer to an array, or a many-pointer, which has no size to check; a slice is passed as its `.ptr`. `len` counts bytes, whatever the element types (`memset(words, 0, 16)` clears four `u32`), and `value` is the byte each is set to (`memset value: cannot assign int(256) to u8`). With a constant `len`, the compiler checks it against the size of the destination and of a sized source (`memcpy length 20 exceeds buffer size 16 bytes`). A `len` of a ranged type whose largest value fits both sides is checked by its range and does not warn: with `src: []u8`, `memcpy(pad, src.ptr, src.len % 64)` into a `*mut [64]u8` (`src.len % 64` is a `u32#64`, [Ranged Integers](#ranged-integers)). Any other `len` known only at run time is not checked: it warns that it can't be, and a length past the array but inside memory writes over what follows it, silently; past the end of memory it traps ([9.7](#97-traps)).
+The source is a pointer to an array, or a many-pointer, which has no size to check; a slice is passed as its `.ptr`. `len` counts bytes, whatever the element types (`memcpy(words, other, 16)` copies four `u32`). With a constant `len`, the compiler checks it against the size of the destination and of a sized source (`memcpy length 20 exceeds buffer size 16 bytes`). A `len` of a ranged type whose largest value fits both sides is checked by its range and does not warn: with `src: []u8`, `memcpy(pad, src.ptr, src.len % 64)` into a `*mut [64]u8` (`src.len % 64` is a `u32#64`, [Ranged Integers](#ranged-integers)). Any other `len` known only at run time is not checked: it warns that it can't be, and a length past the array but inside memory writes over what follows it, silently; past the end of memory it traps ([9.7](#97-traps)).
 
-The size of a table (`*[N][M]T`) is its N row pointers, 4 bytes each, and `memzero` of a table is an error, since it would clear the row pointers: `memzero dest: *mut [2][2]u8 is a table, its elements pointers to rows (reference 2.5): zero each row, for row in grid { memzero(row) }` ([Nesting](#nesting)). A length past a table's bytes is an error, and a runtime length for a table warns, each with a note that the rows lie apart: `n * sizeof(T)` for a `T` that is a fixed array counts the rows' cells, not the table.
+The size of a table (`*[N][M]T`) is its N row pointers, 4 bytes each ([Nesting](#nesting)). A length past a table's bytes is an error, and a runtime length for a table warns, each with a note that the rows lie apart: `n * sizeof(T)` for a `T` that is a fixed array counts the rows' cells, not the table.
 
-The range forms of [4.8](#48-slicerange-syntax) do the same, checked: `p[..] = 0` is `memzero(p)`, a fill of a range of bytes is a `memset` and a copy between ranges of lengths known at compile time a `memcpy`. `memcpy` and `memset` are the forms for a length known only at run time. There is no bulk copy into a slice whose length is known only at run time: neither form takes a slice destination, so such a copy is a loop over the elements ([5.2](#52-loops)).
+A fill is the range form of [Filling and Copying](#filling-and-copying), and there is no builtin for it: `p[..] = 0` zeroes all of `p`, one `memory.fill`, and `p[a..b] = v` sets a range of elements to `v`, counted in elements, not bytes. A fill of pointers takes a pointer: a number is refused there, so a table's rows are zeroed one by one, `for row in t { row[..] = 0 }`. Its bounds are checked as any write's are; for a length known only at run time, give it a range (`buf[..n] = 0` with `n: u32#17` on a `*mut [16]u8`) or fill through a many-pointer, which checks nothing (`(p as [*]mut u8)[..n] = 0`). A copy between ranges of lengths known at compile time is the range form of a `memcpy`; `memcpy` is the form for a length known only at run time. There is no bulk copy into a slice whose length is known only at run time: neither form takes a slice destination, so such a copy is a loop over the elements ([5.2](#52-loops)). `memset` and `memzero` are not builtins: a call of either is `unknown identifier 'memset'`.
 
 <!-- spec:begin compile -->
 
@@ -12671,49 +12701,47 @@ data words = mut [1:u32, 2, 3, 4]
 
 func stamp(upper: bool) { memcpy(bytes, if upper { "ABCD" } else { "abcd" }, 4) }
 func copy_from(s: []u8, n: u32) { memcpy(bytes, s.ptr, n) }   // a length known at run time
+func clear(p: [*]mut u8, n: u32) { p[..n] = 0 }               // through a many-pointer: unchecked
 
-test "memcpy, memset and memzero" {
+test "memcpy, and the range fills" {
   stamp(true)
   assert bytes[3] == 68
-  memset(bytes, 7, 2)                   // two bytes
+  bytes[..2] = 7                        // two bytes
   assert bytes[1] == 7
   assert bytes[2] == 67
   copy_from("hello", 5)
   assert bytes[4] == 111
   memcpy(bytes, bytes[2..8].ptr, 6)     // overlapping: the bytes move down by two
   assert bytes[0] == 108
-  memset(words, 0, 8)                   // eight bytes: the first two words
+  words[..2] = 0                        // two elements: the first two words
   assert words[1] == 0
   assert words[2] == 3
-  memzero(words)
+  words[..] = 0
   assert words[3] == 0
-  let p = &(3:i32, 4:i32)
-  memzero(p)                            // a *mut T: its sizeof(T) bytes
-  assert p.0 == 0 && p.1 == 0
+  clear(words.ptr as [*]mut u8, 3)     // three bytes: words[0] was 0 already
+  assert words[0] == 0
 }
 ```
 
 ```ents
-type Point = (x: i32, y: i32)
-
 data small = [1:u8, 2, 3, 4]
 data buf = mut [0:u8; 16]
 
 func a(d: []mut u8, s: []u8) { memcpy(d, s, 4) }
-func b(p: *Point) { memzero(p) }
-func c(d: [*]mut u8) { memset(d, 0, 4) }
+func c(d: [*]mut u8) { memcpy(d, small, 4) }
 func e() { memcpy(small, buf, 4) }
 func f() { memcpy(buf, small, 20) }
+func g() { memset(buf, 0, 4) }
 ```
 
 ```errors
 memcpy dest: expected *[N]T, got []mut u8
 memcpy src: expected *[N]T, got []u8
-memzero dest: cannot write through const pointer *Point
-memset dest: many-pointer has no bounds — use a sized pointer for safe memory operations
+memcpy dest: many-pointer has no bounds — use a sized pointer for safe memory operations
 memcpy dest: cannot write through const pointer *[4]u8 — use *mut for mutable access
 memcpy length 20 exceeds buffer size 16 bytes
 memcpy length 20 exceeds buffer size 4 bytes
+unknown identifier 'memset'
 ```
 
 <!-- spec:end -->
@@ -12722,7 +12750,7 @@ memcpy length 20 exceeds buffer size 4 bytes
 
 ### 10.4 Sizes
 
-`sizeof(T)` is the number of bytes a value of type `T` takes in memory ([9.6](#96-structs-and-slices-in-memory)): 1 for a `u8` or a `bool`, 4 for any pointer, 8 for any slice, the sum of the fields for a struct, N times the element for `[N]T`, the tag and its largest payload for an enum ([Memory Representation](#memory-representation)), 0 for `()`. Its operand is a type, never a value: `sizeof(x)` of a variable is a syntax error, so the size of what a variable holds is the size of its type. It is a `u32` constant, which widens as a `u32` does (to a `u64`, not to an `i32` or a `u8`: `cannot assign u32 to u8`), and the compiler knows it wherever a constant is wanted: a length (`[sizeof(Pt) * 4]u8`), a range (`u32#(sizeof(Pt))`), a `def`, a global's initializer, a value in `data`. A type with no size is an error: a host reference, which is never in memory (`cannot take the size of Canvas: a host reference has no bytes, so it is never in memory ...`). `[!]T` is the pointer `*[!]T`, whose size is 4, but `sizeof([!]u8)` is refused (`sizeof: cannot compute size of dynamically sized type`) and a struct field written `[!]T` is given no size (a known bug): write `*[!]T` there.
+`sizeof(T)` is the number of bytes a value of type `T` takes in memory ([9.6](#96-structs-and-slices-in-memory)): 1 for a `u8` or a `bool`, 4 for any pointer, 8 for any slice, the sum of the fields for a struct, N times the element for `[N]T`, the tag and its largest payload for an enum ([Memory Representation](#memory-representation)), 0 for `()`. Its operand is a type, never a value: `sizeof(x)` of a variable is a syntax error, so the size of what a variable holds is the size of its type. It is a `u32` constant, which widens as a `u32` does (to a `u64`, not to an `i32` or a `u8`: `cannot assign u32 to u8`), and the compiler knows it wherever a constant is wanted: a length (`[sizeof(Pt) * 4]u8`), a range (`u32#(sizeof(Pt))`), a `def`, a global's initializer, a value in `data`. A type with no size is an error: a host reference, which is never in memory (`cannot take the size of Canvas: a host reference has no bytes, so it is never in memory ...`). `sizeof(*[!]T)` is 4, as for any pointer; `[!]T` without its `*` is refused, there as anywhere ([2.5](#25-pointer-types)).
 
 `sizeof data`, written without parentheses (`sizeof(data)` is a syntax error), is the address just past the last byte of the program's data: where memory that nothing is laid out in begins ([9.0](#90-data-layout)). It is a `u32`, the same in every module of a program (larger in the test build than in the compiled program, [9.0](#90-data-layout)), and known only once the whole program is laid out: it is read in a function, and it also starts a global (`global heap: u32 = sizeof data`) and is a value in `data`, both laid out once the program's data is; it is no constant of the source, so it is no `def`'s value and no length. The compiler refuses it in a global's initializer and in `data` (`global initializer must be a compile-time constant`; a known bug): set such a global in a function, `heap = sizeof data`.
 
@@ -12786,7 +12814,7 @@ cannot assign u32 to u8
 
 A program compiles to one wasm module, and the language promises how: what each type is held as ([9.3](#93-wasm-type-mapping)), how it lies in memory ([9.6](#96-structs-and-slices-in-memory)), and the instructions of this chapter. Nothing runs that the source does not show, but for the few functions of [11.5](#115-functions-the-compiler-adds) and the null check of a plain host reference where it enters the module ([2.13](#213-host-references)).
 
-The compiler targets WebAssembly 2.0 engines, and writes only what a program needs of them: multi-value results, mutable globals, bulk memory (`memory.copy`, `memory.fill`) where a range is filled or copied or `memcpy`, `memset` or `memzero` is called, and reference types (`externref`) where a program has a host type. So one with no host type uses no reference types, and one with neither a range fill or copy nor a memory builtin no bulk memory. It writes no sign-extension, saturating conversion or SIMD instruction: the conversions it writes are those of [11.1](#111-widening-instructions-implicit) and [11.2](#112-narrowing-instructions-explicit-cast), and SIMD is a future addition ([15](#15-future-additions)). A host reference ([2.13](#213-host-references)) needs reference types, which every current browser, Node.js and Bun have. Nothing newer is written (typed function references, GC, tail calls): a plain host type is an `externref` checked at the boundary rather than a `(ref extern)`.
+The compiler targets WebAssembly 2.0 engines, and writes only what a program needs of them: multi-value results, mutable globals, bulk memory (`memory.copy`, `memory.fill`) where a range is filled or copied or `memcpy` is called, and reference types (`externref`) where a program has a host type. So one with no host type uses no reference types, and one with neither a range fill or copy nor a memory builtin no bulk memory. It writes no sign-extension, saturating conversion or SIMD instruction: the conversions it writes are those of [11.1](#111-widening-instructions-implicit) and [11.2](#112-narrowing-instructions-explicit-cast), and SIMD is a future addition ([15](#15-future-additions)). A host reference ([2.13](#213-host-references)) needs reference types, which every current browser, Node.js and Bun have. Nothing newer is written (typed function references, GC, tail calls): a plain host type is an `externref` checked at the boundary rather than a `(ref extern)`.
 
 ### 11.1 Widening Instructions (implicit)
 

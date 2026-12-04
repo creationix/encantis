@@ -152,10 +152,10 @@
         },
         {
           "name": "storage.type.encantis",
-          "match": "\\b(func|inline|memory|import|export|data|def|type|enum|global|let|set|as|mut|test|comptime)(?![a-zA-Z0-9_])"
+          "match": "\\b(func|memory|import|export|data|def|type|enum|global|let|set|as|mut|test|comptime)(?![a-zA-Z0-9_])"
         },
         {
-          "comment": "How the editor's hovers name a parameter, a result or a builtin (input x: T, builtin memset(...)); in code these are ordinary names",
+          "comment": "How the editor's hovers name a parameter, a result or a builtin (input x: T, builtin memcpy(...)); in code these are ordinary names",
           "match": "^\\s*(input|output|builtin)(?=\\s+[a-z])",
           "captures": {
             "1": { "name": "storage.type.encantis" }
@@ -249,10 +249,6 @@
           "match": "-?0o[0-7]+(?![a-zA-Z0-9_])"
         },
         {
-          "name": "constant.numeric.dozenal.encantis",
-          "match": "-?0d[0-9a-bA-B]+(?![a-zA-Z0-9_])"
-        },
-        {
           "name": "constant.numeric.float.encantis",
           "match": "-?[0-9]+\\.[0-9]+([eE][+-]?[0-9]+)?(?![a-zA-Z0-9_])"
         },
@@ -291,7 +287,7 @@
         },
         {
           "name": "support.function.encantis",
-          "match": "\\b(sizeof|memzero|memset|memcpy|sqrt|abs|ceil|floor|trunc|nearest|min|max|copysign|clz|ctz|popcnt|mul_hi|memory-size|memory-grow)(?![a-zA-Z0-9_])"
+          "match": "\\b(sizeof|memcpy|sqrt|abs|ceil|floor|trunc|nearest|min|max|copysign|clz|ctz|popcnt|mul_hi|memory-size|memory-grow)(?![a-zA-Z0-9_])"
         },
         {
           "name": "punctuation.accessor.tuple.encantis",

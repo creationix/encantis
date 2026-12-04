@@ -3398,7 +3398,7 @@ export func below() -> u32 => buf[2] as u32
   // A keyword is no name: the first keyword of a declaration, where the
   // checker records it, is not the name declared after it
   test('hover, definition and rename find nothing at a declaration\'s keyword', () => {
-    const source = `export inline func helper(x: u32) -> u32 => x + 1
+    const source = `export func helper(x: u32) -> u32 => x + 1
 test "t" {
   func helper(x: u32) -> u32 => x + 100
   assert helper(1) == 101
@@ -3406,7 +3406,7 @@ test "t" {
 `
     const parsed = parse(source, { filePath: 'test.ents' })
     const result = typecheck(parsed.module!, { source })
-    for (const word of ['export', 'inline', 'func']) {
+    for (const word of ['export', 'func']) {
       const at = source.indexOf(word)
       expect(hover(source, parsed.module!, result, at)).toBeNull()
       expect(gotoDefinition(source, parsed.module!, result, at)).toBeNull()

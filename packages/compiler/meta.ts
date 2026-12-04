@@ -17,18 +17,6 @@ import { calledDecl, writtenParam, writtenResult } from './queries'
 
 const BUILTIN_SIGNATURES: Record<string, ResolvedType> = {
   // Memory operations
-  memzero: func(
-    [{ name: 'dest', type: pointer(array(primitive('u8'), ['_'])) }],
-    [],
-  ),
-  memset: func(
-    [
-      { name: 'dest', type: pointer(array(primitive('u8'), ['_'])) },
-      { name: 'value', type: primitive('u8') },
-      { name: 'len', type: primitive('u32') },
-    ],
-    [],
-  ),
   memcpy: func(
     [
       { name: 'dest', type: pointer(array(primitive('u8'), ['_'])) },
@@ -121,7 +109,6 @@ export interface MetaSymbol {
   refs: string[] // ["line:col", ...]
   doc?: string
   value?: string // For def constants: the literal value
-  inline?: boolean // For functions: whether it's an inline function
   // A parameter or local that is a refused value (a name of a refused
   // pattern, a variable given a refused operator's result, one of a type
   // that did not resolve): it has no type to show
@@ -395,7 +382,7 @@ class MetaBuilder {
           // Find the position of the function name in the import
           const offset = this.findImportFuncOffset(item, name)
           const recorded = this.checkResult.references.has(item.item.span.start) ? item.item.span.start : undefined
-          const index = this.addSymbol(name, 'func', refused?.kind === 'func' ? refused.type : sym.type, offset, undefined, undefined, known, recorded)
+          const index = this.addSymbol(name, 'func', refused?.kind === 'func' ? refused.type : sym.type, offset, undefined, known, recorded)
           if (this.inTest && (own || refused)) this.testSymbols.set(item.item, index)
         } else if (sym?.kind === 'generic') {
           // Another module's generic is listed as one of this module's is,
@@ -522,7 +509,7 @@ class MetaBuilder {
       // A parameter or result of a type that did not resolve has no type to
       // show: the signature is shown as it is written.
       const refused = [...type.params, ...type.returns].some((f) => isRefusedType(f.type))
-      const symbolIndex = this.addSymbol(decl.ident, 'func', refused ? this.writtenSignature(decl.signature) : type, offset, undefined, decl.inline, known, recorded)
+      const symbolIndex = this.addSymbol(decl.ident, 'func', refused ? this.writtenSignature(decl.signature) : type, offset, undefined, known, recorded)
       if (this.inTest && (this.checkResult.funcSyms?.has(checked) || this.checkResult.refusedOwn?.has(checked))) this.testSymbols.set(checked, symbolIndex)
 
       // Collect params and locals (also adds hints for params/returns)
@@ -639,7 +626,7 @@ class MetaBuilder {
     const offset = this.findFuncIdentOffset(decl)
     const type = nested.type
     const refused = type.kind === 'func' && [...type.params, ...type.returns].some((f) => isRefusedType(f.type))
-    const index = this.addSymbol(decl.ident, 'func', refused ? this.writtenSignature(decl.signature) : type, offset, undefined, decl.inline, nested.path, offset)
+    const index = this.addSymbol(decl.ident, 'func', refused ? this.writtenSignature(decl.signature) : type, offset, undefined, nested.path, offset)
     this.collectFuncBody(decl, index)
   }
 
@@ -800,7 +787,7 @@ class MetaBuilder {
       }
     }
 
-    this.addSymbol(decl.ident, 'def', sym.type, offset, valueStr, undefined, decl.ident, this.recordedAt(decl))
+    this.addSymbol(decl.ident, 'def', sym.type, offset, valueStr, decl.ident, this.recordedAt(decl))
   }
 
   // Where the checker recorded a def or a data: where its declaration starts
@@ -824,7 +811,7 @@ class MetaBuilder {
       }
     }
 
-    this.addSymbol(decl.ident, 'data', sym.type, offset, valueStr, undefined, decl.ident, this.recordedAt(decl))
+    this.addSymbol(decl.ident, 'data', sym.type, offset, valueStr, decl.ident, this.recordedAt(decl))
   }
 
   private findDataInfoForExpr(expr: AST.Expr, type: ResolvedType): string | undefined {
@@ -904,7 +891,6 @@ class MetaBuilder {
     type: ResolvedType | string,
     offset: number,
     value?: string,
-    inline?: boolean,
     known = name,
     // Where the checker recorded the definition, where that is not found by
     // the name: a def or data a test declares (each test may declare its own)
@@ -947,7 +933,6 @@ class MetaBuilder {
     }
     if (doc) symbol.doc = doc
     if (value) symbol.value = value
-    if (inline) symbol.inline = true
     if ((local || kind === 'def' || kind === 'global' || kind === 'data') && typeof type !== 'string' && isRefusedType(type)) symbol.refused = true
 
     const index = this.symbols.length
@@ -998,7 +983,7 @@ class MetaBuilder {
         if (!param.comptime || !param.ident) continue
         const at = param.identSpan?.start ?? param.span.start
         const kind = param.type.kind === 'TypeType' ? 'typeparam' : 'comptime'
-        const symbol = this.addSymbol(param.ident, kind, written(param.type), at, undefined, undefined, param.ident, at)
+        const symbol = this.addSymbol(param.ident, kind, written(param.type), at, undefined, param.ident, at)
         for (const offset of [at, ...(this.checkResult.references.get(at) ?? [])]) {
           this.addHint(offset, param.ident.length, this.symbols[symbol].type, symbol)
         }
@@ -1591,12 +1576,6 @@ class MetaBuilder {
         break
 
       case 'TupleExpr':
-        // 'ok' shows the codepoints it is, (111, 107).
-        if (type && expr.quoted) {
-          const codepoints = expr.elements.map((e) => (e.value?.kind === 'LiteralExpr' && e.value.value.kind === 'int' ? e.value.value.value : '?'))
-          const len = this.lineMap.spanLength(expr.span.start, expr.span.end)
-          this.addHint(expr.span.start, len, this.typeRegistry.register(type), undefined, `(${codepoints.join(', ')})`)
-        }
         for (const elem of expr.elements) {
           if (elem.value) {
             this.generateHintsForExpr(elem.value)

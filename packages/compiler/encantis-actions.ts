@@ -458,10 +458,9 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.TypeFuncDecl
   },
 
-  FuncDecl_func(inlineOpt, _func, identOpt, sig, body): AST.FuncDecl {
+  FuncDecl_func(_func, identOpt, sig, body): AST.FuncDecl {
     return {
       kind: 'FuncDecl',
-      inline: inlineOpt.sourceString !== '',
       ident: first(identOpt),
       ...(identOpt.children[0] ? { identSpan: span(identOpt.children[0]) } : {}),
       signature: sig.toAST(),
@@ -1905,18 +1904,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   MatchPattern_literal(lit) {
-    const value = lit.toAST() as AST.LiteralExpr | AST.TupleExpr
-    // 'ok' matches as the tuple of its codepoints, (111, 107).
-    if (value.kind === 'TupleExpr') {
-      return {
-        kind: 'tuple',
-        elements: value.elements.map((e) => ({
-          kind: 'positional',
-          pattern: { kind: 'literal', value: (e.value as AST.LiteralExpr).value },
-        })),
-        quoted: true,
-      } as AST.MatchPattern
-    }
+    const value = lit.toAST() as AST.LiteralExpr
     return {
       kind: 'literal',
       value: value.value,
@@ -2116,26 +2104,6 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.LiteralExpr
   },
 
-  dozenalLiteral(_prefix, _digits) {
-    const str = this.sourceString.slice(2)
-    let value = 0n
-    for (const c of str) {
-      value *= 12n
-      if (c >= '0' && c <= '9') {
-        value += BigInt(c.charCodeAt(0) - 48)
-      } else if (c === 'a' || c === 'A') {
-        value += 10n
-      } else if (c === 'b' || c === 'B') {
-        value += 11n
-      }
-    }
-    return {
-      kind: 'LiteralExpr',
-      value: { kind: 'int', value, radix: 12 as 12 },
-      span: span(this),
-    } as AST.LiteralExpr
-  },
-
   floatLiteral(_neg, _int, _dot, _frac, _exp) {
     // Its f32, where rounding the f64 it is read as would land on another
     // (decimalF32)
@@ -2160,24 +2128,21 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.LiteralExpr
   },
 
-  // 'a' is the int 97, and 'ok' the tuple (111, 107): a codepoint for each
-  // character or escape, never a byte of its UTF-8 encoding. One codepoint is
-  // the value itself, as a parenthesised value is.
+  // 'a' is the int 97: one codepoint, a character or an escape, never a byte
+  // of its UTF-8 encoding. It is the value itself, as a parenthesised value
+  // is. None or several are an error: a string is written in double quotes.
   codepointLiteral(_lq, chars, _rq) {
     const parts = chars.children.map((c: ohm.Node) => {
       const piece = c.toAST() as Piece
       return codepoint(typeof piece === 'string' ? piece.codePointAt(0)! : piece.byte, span(c))
     })
     if (parts.length === 0) {
-      throw new LiteralError(`'' holds no character: write one or more between single quotes, or "" for an empty string`, span(this))
+      throw new LiteralError(`'' holds no character: write one between single quotes, or "" for an empty string`, span(this))
     }
-    if (parts.length === 1) return { ...parts[0], span: span(this) }
-    return {
-      kind: 'TupleExpr',
-      elements: parts.map((value) => ({ kind: 'Arg', name: null, value, span: value.span }) as AST.Arg),
-      quoted: true,
-      span: span(this),
-    } as AST.TupleExpr
+    if (parts.length > 1) {
+      throw new LiteralError(`${this.sourceString} holds ${parts.length} characters: a single-quoted literal is one codepoint; write a string in double quotes, or one codepoint each`, span(this))
+    }
+    return { ...parts[0], span: span(this) }
   },
 
   hexString(_prefix, hexChars, _rq) {

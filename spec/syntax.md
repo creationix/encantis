@@ -91,21 +91,14 @@ An octal integer literal:
 }
 ```
 
-A dozenal integer literal:
+There is no dozenal literal: `0d` starts none.
 
 ```ents Expr
 0d36
 ```
 
-```json AST
-{
-  "kind": "LiteralExpr",
-  "value": {
-    "kind": "int",
-    "value": "42",
-    "radix": 12
-  }
-}
+```errors
+Expected end of input
 ```
 
 A floating point literal:
@@ -254,53 +247,21 @@ Each character is one codepoint, never a byte of its UTF-8 encoding, and so is e
 }
 ```
 
-Several codepoints are a tuple of them: `'ok'` is `(111, 107)`.
+Several characters are no literal: a codepoint is one character.
 
 ```ents Expr
 'ok'
 ```
 
-```json AST
-{
-  "kind": "TupleExpr",
-  "elements": [
-    {
-      "kind": "Arg",
-      "name": null,
-      "value": {
-        "kind": "LiteralExpr",
-        "value": {
-          "kind": "int",
-          "value": "111",
-          "radix": 10
-        },
-        "quoted": true
-      }
-    },
-    {
-      "kind": "Arg",
-      "name": null,
-      "value": {
-        "kind": "LiteralExpr",
-        "value": {
-          "kind": "int",
-          "value": "107",
-          "radix": 10
-        },
-        "quoted": true
-      }
-    }
-  ],
-  "quoted": true
-}
+```errors
+'ok' holds 2 characters: a single-quoted literal is one codepoint
 ```
 
-As a match pattern, one codepoint is its number, and several are the tuple pattern of them.
+As a match pattern, a codepoint is its number.
 
 ```ents Expr
 match c {
   'a', '\n' => 1
-  'ok' => 2
   _ => 0
 }
 ```
@@ -346,47 +307,6 @@ match c {
       "kind": "MatchArm",
       "patterns": [
         {
-          "kind": "tuple",
-          "elements": [
-            {
-              "kind": "positional",
-              "pattern": {
-                "kind": "literal",
-                "value": {
-                  "kind": "int",
-                  "value": "111",
-                  "radix": 10
-                }
-              }
-            },
-            {
-              "kind": "positional",
-              "pattern": {
-                "kind": "literal",
-                "value": {
-                  "kind": "int",
-                  "value": "107",
-                  "radix": 10
-                }
-              }
-            }
-          ],
-          "quoted": true
-        }
-      ],
-      "body": {
-        "kind": "LiteralExpr",
-        "value": {
-          "kind": "int",
-          "value": "2",
-          "radix": 10
-        }
-      }
-    },
-    {
-      "kind": "MatchArm",
-      "patterns": [
-        {
           "kind": "wildcard"
         }
       ],
@@ -403,7 +323,7 @@ match c {
 }
 ```
 
-Single quotes hold at least one character:
+Single quotes hold one character, not none:
 
 ```ents Expr
 ''
