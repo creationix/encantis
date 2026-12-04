@@ -1194,7 +1194,9 @@ export memory 1
   test('a long chain stays nested where that nests less: its deep code is in its first arm', async () => {
     // A match of 65 arms whose first holds a match of 64: nested, 1 + 64
     // deep; flat, its first arm would be 2 deep (its block and its if)
-    const outer = (inner: string) => `match x { 0 => ${inner} ${numbered(64, (k) => `${1000 + k}`).replace(/^0 => 1000 /, '')} 64 => 7 _ => 8 }`
+    // (Its subject is no variable: in the arm 0 => of a match of x, x is
+    // narrowed to 0, and a match of x there would never take 1 to 63.)
+    const outer = (inner: string) => `match x + 0 { 0 => ${inner} ${numbered(64, (k) => `${1000 + k}`).replace(/^0 => 1000 /, '')} 64 => 7 _ => 8 }`
     const inner = `match y { ${numbered(64, (k) => `${k + 1}`)} _ => 9999 }`
     const one = `export func run(x: u32, y: u32) -> u32 => ${outer(inner)}\n`
     const text = watOf(one, '(func $run')

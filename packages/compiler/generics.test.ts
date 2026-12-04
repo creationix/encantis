@@ -4299,10 +4299,10 @@ export func f(xs: []u8) -> u32 => xs.len + four.len + (four.ptr as u32) + xs.wid
     // .wid of a slice is the width of an element (reference 2.5), so a call of
     // it is the field, as for any member.
     expect(errorsOf(`func wid(xs: []u8) -> u32 => 9\nfunc f(xs: []u8) -> u32 => xs.wid()`)).toEqual([
-      "cannot call non-function type: int(1) ('wid' is a field here, and a field wins over the function 'wid': write wid(...))",
+      "cannot call non-function type: u32 ('wid' is a field here, and a field wins over the function 'wid': write wid(...))",
     ])
     expect(errorsOf(`func wid(xs: [][3]i32) -> u32 => 9\nfunc f(rows: [][3]i32) -> u32 => rows.wid()`)).toEqual([
-      "cannot call non-function type: int(4) ('wid' is a field here, and a field wins over the function 'wid': write wid(...))",
+      "cannot call non-function type: u32 ('wid' is a field here, and a field wins over the function 'wid': write wid(...))",
     ])
   })
 
@@ -5487,7 +5487,7 @@ export func c(i: u32) -> u32 => double(grid.len) * 100 + double(grid.wid) * 10 +
     // .len is 2 rows, .wid the 4 bytes of a row pointer
     expect([c(0), c(3)]).toEqual([4171483, 4171480])
     expect(errorsOf(`func len(m: *[2][3]i32) -> u32 => 9\ndata grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]\nexport func f() -> u32 => grid.len()`)).toEqual([
-      "cannot call non-function type: int(2) ('len' is a field here, and a field wins over the function 'len': write len(...))",
+      "cannot call non-function type: u32 ('len' is a field here, and a field wins over the function 'len': write len(...))",
     ])
   })
 
