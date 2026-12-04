@@ -1247,7 +1247,7 @@ describe('writes through pointers', () => {
     expect(errs('m.u32 = m.u32', 'm: *mut Spot')).toEqual([pun('u32', '[*]mut u32')])
     expect(errs('b.u32 += 1', 'b: [*]mut u8')).toEqual([pun('u32', '[*]mut u32')])
     expect(errs('b.u32 = 1', 'b: [*]u8')).toEqual([pun('u32', '[*]u32')])
-    expect(errs('n.u8 = 1', 'n: u32')).toEqual(['cannot assign to .u8: a type pun is not a place a value can be stored to'])
+    expect(errs('n.u8 = 1', 'n: u32')).toEqual([".u8 views memory through a pointer: 'n' is a u32 held in a register (write n as u8 to convert it)"])
     // The value is still checked.
     expect(errs('b.u32 = nothing', 'b: [*]mut u8')).toEqual([pun('u32', '[*]mut u32'), "unknown identifier 'nothing'"])
   })
@@ -2778,7 +2778,7 @@ describe('members and a subtraction after them', () => {
   test('a - after a member, with no spaces, subtracts', () => {
     const src = `type Pt = (x: u32, y: u32)
 func get(p: Pt) -> Pt => p
-func f(p: Pt, q: *Pt, t: (Pt, u8), b: *u8, s: []u8) -> u32 => get(p).y-2 + q.*.x-1 + (p).y-1 + t.0.x-1 + b.u32-1 + s.len-1
+func f(p: Pt, q: *Pt, t: (Pt, u8), b: *u8, s: []u8) -> u32 => get(p).y-2 + q.*.x-1 + (p).y-1 + t.0.x-1 + ((b.u32-1) as u32) + s.len-1
 `
     expect(checkModule(src).errors.map(e => e.message)).toEqual([])
   })
@@ -3554,8 +3554,10 @@ describe('functions that share a name', () => {
     expect(stored.errors.map(e => e.message)).toEqual([refused])
     // It is a use of each of them all the same.
     expect(stored.warnings).toEqual([])
-    // A name that one function has is its value, as before.
-    expect(errs('func inc(a: u32) -> u32 => a + 1\nfunc ap(g: (u32) -> u32, x: u32) -> u32 => x\nfunc f(x: u32) -> u32 => ap(inc, x)')).toEqual([])
+    // Nor is the name of one: a function has no run-time value yet (#59).
+    const one = "'inc' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter"
+    expect(errs('func inc(a: u32) -> u32 => a + 1\nfunc ap(g: (u32) -> u32, x: u32) -> u32 => x\nfunc f(x: u32) -> u32 => ap(inc, x)')).toEqual([one])
+    expect(errs('func inc(a: u32) -> u32 => a + 1\nfunc f(x: u32) -> u32 {\n  let g = inc\n  return x\n}')).toEqual([one])
   })
 
   test('a declaration that repeats another is that one error, exported or not', () => {
@@ -3577,7 +3579,7 @@ describe('calling a function value', () => {
   test('is one error, wherever the value is held', () => {
     const inc = 'func inc(a: u32) -> u32 => a + 1\n'
     expect(errs(`${inc}func apply(g: (u32) -> u32, x: u32) -> u32 => g(x)`)).toEqual([refused('(u32) -> u32')])
-    expect(errs(`${inc}func f(x: u32) -> u32 {\n  let g = inc\n  return g(x)\n}`)).toEqual([refused('(u32) -> u32')])
+    expect(errs(`${inc}func f(h: (u32) -> u32, x: u32) -> u32 {\n  let g = h\n  return g(x)\n}`)).toEqual([refused('(u32) -> u32')])
     expect(errs(`type S = (cb: (u32, u32) -> bool, n: u32)\nfunc f(s: S) -> bool => s.cb(s.n, 1)`)).toEqual([refused('(u32, u32) -> bool')])
     expect(errs(`type S = (cb: (u32) -> u32, n: u32)\nfunc f(s: *S) -> u32 => s.cb(1)`)).toEqual([refused('(u32) -> u32')])
   })

@@ -132,7 +132,8 @@ function ownNames(source: Source, func: FuncDecl | null, offset: number, slack =
   const names = new Map<string, { symbol: MetaSymbol; at: number }>();
   if (!func) return names;
   for (const symbol of source.meta.symbols) {
-    if (!OWN_KINDS.includes(symbol.kind)) continue;
+    // _ binds nothing: it is no name to read
+    if (!OWN_KINDS.includes(symbol.kind) || symbol.name === '_') continue;
     const at = offsetOf(source.text, symbol.def);
     if (at < func.span.start || at >= offset) continue;
     if (symbol.kind === 'local') {

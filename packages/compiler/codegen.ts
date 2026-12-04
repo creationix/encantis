@@ -17,6 +17,8 @@ import {
   byteSize,
   totalElements,
   wasmTypes,
+  flattenType,
+  flatSuffixes,
 } from './types'
 import * as RT from './types'
 import { dataToWat, buildDataSection, buildProgramDataSection, literalLength, type DataRef, type DataSectionBuilder } from './data-pack'
@@ -218,71 +220,6 @@ function typeToWasmSingle(t: ResolvedType): string {
     throw new Error('Expected non-void type')
   }
   return types[0]
-}
-
-/**
- * Flatten a type to WASM types with field suffixes.
- * For slices: ['ptr', 'len']
- * For tuples: field names or indices
- * Returns pairs of [suffix, wasmType]
- */
-function flattenType(t: ResolvedType): Array<{ suffix: string; wasmType: string }> {
-  const u = unwrap(t)
-
-  switch (u.kind) {
-    case 'slice':
-      // Slices have ptr and len fields
-      return [
-        { suffix: 'ptr', wasmType: 'i32' },
-        { suffix: 'len', wasmType: 'i32' },
-      ]
-
-    case 'array':
-      if (u.sizes && u.sizes.length === 1 && typeof u.sizes[0] === 'number') {
-        const n = u.sizes[0]
-        const nested = flattenType(u.element)
-        return Array.from({ length: n }, (_, i) => {
-          if (nested.length === 1 && nested[0].suffix === '') {
-            return { suffix: String(i), wasmType: nested[0].wasmType }
-          }
-          return nested.map(f => ({
-            suffix: `${i}_${f.suffix}`,
-            wasmType: f.wasmType,
-          }))
-        }).flat()
-      }
-      return [{ suffix: '', wasmType: 'i32' }]
-
-    case 'tuple':
-      // Flatten all fields
-      return u.fields.flatMap((f, i) => {
-        const fieldSuffix = f.name ?? String(i)
-        const nested = flattenType(f.type)
-        if (nested.length === 1 && nested[0].suffix === '') {
-          return [{ suffix: fieldSuffix, wasmType: nested[0].wasmType }]
-        }
-        return nested.map((n) => ({
-          suffix: n.suffix ? `${fieldSuffix}_${n.suffix}` : fieldSuffix,
-          wasmType: n.wasmType,
-        }))
-      })
-
-    case 'enum': {
-      // Its tag, then its slots by number; one of unit variants only is its
-      // tag alone, named as the variable is.
-      const slots = RT.enumSlots(u)
-      if (slots.length === 0) return [{ suffix: '', wasmType: 'i32' }]
-      return [{ suffix: 'tag', wasmType: 'i32' }, ...slots.map((wt, i) => ({ suffix: String(i), wasmType: wt }))]
-    }
-
-    default: {
-      const types = typeToWasm(t)
-      if (types.length === 1) {
-        return [{ suffix: '', wasmType: types[0] }]
-      }
-      return types.map((wt, i) => ({ suffix: String(i), wasmType: wt }))
-    }
-  }
 }
 
 // === Expression Codegen ===
@@ -819,12 +756,16 @@ function decimalFloat(wat: string, at: number): boolean {
 
 // A function, or a test, whose code nests deeper than MAX_NESTING: at the
 // function's name (or the test's), in the module at `path`.
-export class NestingLimitError extends Error {
+// An error found where the program is built, not where it is checked: at an
+// offset of the module at `path`.
+export class BuildError extends Error {
   path?: string
   constructor(message: string, readonly offset: number) {
     super(message)
   }
 }
+
+export class NestingLimitError extends BuildError {}
 
 function checkNesting(wat: string, what: string, offset: number): void {
   const nesting = nestingOf(wat)
@@ -1891,13 +1832,6 @@ interface Registers {
   global: boolean
 }
 
-// How the wasm values of a multi-value type are told apart in names: a
-// variable s of type []u8 is s_ptr and s_len.
-function flatSuffixes(type: ResolvedType): string[] {
-  const flat = flattenType(type)
-  if (flat.length === 1) return ['']
-  return flat.map((f, i) => `_${f.suffix || i}`)
-}
 
 // The wasm globals that hold a module global: one per wasm value, so a slice
 // or struct global is several, named like a local's parts (see claimGlobals).
@@ -2112,6 +2046,22 @@ function memberOfStackValue(expr: AST.Expr, ctx: CodegenContext): string | null 
   return selectValues(exprToWat(object, ctx), typeToWasm(type), start, covered[0].count, ctx)
 }
 
+// The pointer (0) or the length (1) of the slice expr.object.
+function slicePartToWat(expr: AST.MemberExpr, idx: 0 | 1, ctx: CodegenContext): string {
+  // A slice in memory: load the one part.
+  const addr = lvalueAddressOf(expr.object, ctx)
+  if (addr !== null) return `(i32.load${atOffset(idx * 4)} ${addr})`
+  const full = exprToWat(expr.object, ctx)
+  const parts = trySplitMultiValue(full, 2)
+  if (parts && isDroppable(parts[1 - idx])) return parts[idx]
+  // A slice that comes off the stack (a call, a ?? fallback), or whose
+  // other part has to run: drop the part we don't want. For .len, ptr
+  // sits under it, so park len first.
+  if (idx === 0) return `(block (result i32) ${full} (drop))`
+  const tmp = `$__len_${scratchId(expr.span.start)}`
+  return `(block (result i32) ${full} (local.set ${tmp}) (drop) (local.get ${tmp}))`
+}
+
 function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
   const member = expr.member
   // The length of an array literal ([1, 2].len) is the constant the checker
@@ -2139,19 +2089,7 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
     // Handle .ptr, .len on slice types
     if (objType?.kind === 'slice') {
       if (member.name === 'ptr' || member.name === 'len') {
-        const idx = member.name === 'ptr' ? 0 : 1
-        // A slice in memory: load the one part.
-        const addr = lvalueAddressOf(expr.object, ctx)
-        if (addr !== null) return `(i32.load${atOffset(idx * 4)} ${addr})`
-        const full = exprToWat(expr.object, ctx)
-        const parts = trySplitMultiValue(full, 2)
-        if (parts && isDroppable(parts[1 - idx])) return parts[idx]
-        // A slice that comes off the stack (a call, a ?? fallback), or whose
-        // other part has to run: drop the part we don't want. For .len, ptr
-        // sits under it, so park len first.
-        if (idx === 0) return `(block (result i32) ${full} (drop))`
-        const tmp = `$__len_${scratchId(expr.span.start)}`
-        return `(block (result i32) ${full} (local.set ${tmp}) (drop) (local.get ${tmp}))`
+        return slicePartToWat(expr, member.name === 'ptr' ? 0 : 1, ctx)
       }
       if (member.name === 'wid') {
         // Element byte size is always compile-time known
@@ -2254,7 +2192,10 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
 
   if (member.kind === 'type') {
     // Type pun: ptr.u64 → reinterprets the pointer, no load
-    // The result is a many-pointer [*]T — actual loads happen at index/deref
+    // The result is a many-pointer [*]T — actual loads happen at index/deref.
+    // A view on a slice is the view of its pointer.
+    const viewed = lookupExprType(expr.object, ctx)
+    if (viewed && RT.unwrap(viewed).kind === 'slice') return slicePartToWat(expr, 0, ctx)
     return exprToWat(expr.object, ctx)
   }
 
@@ -2621,6 +2562,10 @@ function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
   const resultTypes = typeToWasm(elemType)
   const resultStr = `(result ${resultTypes.join(' ')})`
 
+  // A range proven in bounds is a plain slice: the fallback is never used.
+  const leftType = lookupExprType(expr.expr, ctx)
+  if (leftType && unwrap(leftType).kind === 'slice' && !RT.isOptional(leftType)) return exprToWat(expr.expr, ctx)
+
   // Check if this is a bounds-checked index expression
   if (expr.expr.kind === 'IndexExpr' && !holdsOptionals(expr.expr, ctx)) {
     return coalesceIndexToWat(expr.expr, elemType, fallbackVal, resultStr, scratchId(expr.span.start), ctx)
@@ -2785,6 +2730,14 @@ function ifLetArmToWat(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, re
       return `${parts.join('\n')}\n(if ${resultStr} ${boundsCheck} (then ${bindWat}\n${thenBody}) (else ${elseBody}))`
     }
     return `${parts.join('\n')}\n(if ${resultStr} ${boundsCheck} (then ${bindWat}\n${thenBody}))`
+  }
+
+  // A range proven in bounds is a plain slice: it always binds.
+  const condType = lookupExprType(arm.condition, ctx)
+  if (condType && unwrap(condType).kind === 'slice' && !RT.isOptional(condType)) {
+    const otherwise = elseBody ? ` (else ${elseBody})` : ''
+    return `(if ${resultStr} (i32.const 1) (then ${makeBind(exprToWat(arm.condition, ctx))}
+${thenBody})${otherwise})`
   }
 
   // Generic optional expression: null check (ptr != 0)
@@ -3874,10 +3827,14 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
   const u = iterType ? unwrap(iterType) : undefined
   const elemType = ctx.types.get(typeKey(stmt.binding.span.start, stmt.binding.kind))
   if (!u || !elemType) throw new Error('for loop over an untyped iterable')
-  const stride = byteSize(elemType)
-  if (!stride) throw new Error(`for loop over elements of unknown size: ${RT.typeToString(elemType)}`)
+  // A packed *[NxM]T is walked by its rows: each is the *[M]T where it is,
+  // nothing loaded, the next M elements on.
+  const walked = u.kind === 'pointer' ? unwrap(u.pointee) : null
+  const packed = walked?.kind === 'array' && (walked.sizes?.length ?? 0) > 1 && elemType.kind === 'pointer'
+  const stride = packed ? byteSize(elemType.pointee) : byteSize(elemType)
+  if (stride === null) throw new Error(`for loop over elements of unknown size: ${RT.typeToString(elemType)}`)
   const [ptr, end] = forLocals(stmt, ctx).map((name) => `$${name}`)
-  const load = loadFromMemory(elemType, `(local.get ${ptr})`, ctx)
+  const load = packed ? `(local.get ${ptr})` : loadFromMemory(elemType, `(local.get ${ptr})`, ctx)
   const bind = stmt.binding.value === '_' ? ''
     : valueLocals.length === 1
     ? `(local.set $${valueLocals[0]} ${load})`
@@ -3920,6 +3877,21 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
   // A *[0]T has no element: the index is set and the pointer evaluated, as
   // in any walk, and there is no pass.
   if (count === 0) return `${startIndex}(drop ${iterWat})`
+  // Elements of no bytes (the rows of a *[2x0]u8) are all at one address:
+  // the walk counts its passes down instead.
+  if (stride === 0) {
+    return `${startIndex}(local.set ${ptr} ${iterWat})
+(local.set ${end} (i32.const ${count}))
+(block $break
+  (loop $next
+    ${bind}
+    (block $continue
+      ${body}
+    )${stepIndex}
+    (br_if $next (local.tee ${end} (i32.sub (local.get ${end}) (i32.const 1))))
+  )
+)`
+  }
   // Any other *[N]T has a pass, so the walk is tested after each one:
   //   (local.set $p P) (local.set $end (i32.add (local.get $p) (i32.const N*SIZE)))
   //   (block $break (loop $next
@@ -4981,9 +4953,15 @@ function needsMemory(parts: string[]): boolean {
 
 // The memory a module declares, or that its program is given: at least the
 // pages its data takes.
-function memoryDeclWat(memDecl: { exportName: string | null; min: number | null; max: number | null } | null, dataSize: number): string {
+function memoryDeclWat(memDecl: { exportName: string | null; min: number | null; max: number | null; at: number } | null, dataSize: number, path?: string): string {
   const implicitMin = Math.max(1, Math.ceil(dataSize / 65536))
   const min = memDecl ? (memDecl.min ?? implicitMin) : implicitMin
+  // The data is laid out in the memory when the module starts (7.3).
+  if (memDecl && min < Math.ceil(dataSize / 65536)) {
+    const error = new BuildError(`memory minimum ${min} is too small for the data: it ends at ${dataSize} bytes, which needs ${Math.ceil(dataSize / 65536)} pages`, memDecl.at)
+    error.path = path
+    throw error
+  }
   const max = memDecl?.max ?? null
   const maxStr = max !== null ? ` ${max}` : ''
   return memDecl?.exportName
@@ -5195,13 +5173,13 @@ function hasMemoryDecl(module: AST.Module): boolean {
   return false
 }
 
-function getMemoryDecl(module: AST.Module): { exportName: string | null; min: number | null; max: number | null } | null {
+function getMemoryDecl(module: AST.Module): { exportName: string | null; min: number | null; max: number | null; at: number } | null {
   for (const decl of module.decls) {
     if (decl.kind === 'MemoryDecl') {
-      return { exportName: null, min: decl.min, max: decl.max }
+      return { exportName: null, min: decl.min, max: decl.max, at: decl.span.start }
     }
     if (decl.kind === 'ExportDecl' && decl.item.kind === 'MemoryDecl') {
-      return { exportName: decl.name, min: decl.item.min, max: decl.item.max }
+      return { exportName: decl.name, min: decl.item.min, max: decl.item.max, at: decl.span.start }
     }
   }
   return null
@@ -5724,7 +5702,7 @@ export function programToWat(
 
   // Memory — at most one declaration program-wide
   let hasMemory = dataSection.totalSize > 0 || [...checkResults.values()].some(r => usesMemory(r))
-  let memDecl: { exportName: string | null; min: number | null; max: number | null } | null = null
+  let memDecl: ReturnType<typeof getMemoryDecl> = null
   let memDeclModule: string | null = null
   for (const [path, loaded] of modules) {
     if (hasMemoryDecl(loaded.module)) {
@@ -5740,7 +5718,7 @@ export function programToWat(
     }
   }
   const memoryAt = parts.length
-  if (hasMemory) parts.push(memoryDeclWat(memDecl, dataSection.totalSize))
+  if (hasMemory) parts.push(memoryDeclWat(memDecl, dataSection.totalSize, memDeclModule ?? undefined))
 
   // Emit functions from all modules. The entry module's exports are the
   // host's to call.
