@@ -10298,7 +10298,7 @@ cannot set 'width': a global imported from the host is read-only
 
 A module string that starts with `./`, `../` or `/` names another source file: a path from the directory of the importing file (`/`: from the root of the file system), to which `.ents` is added unless it ends in `.ents`. What is imported is what that file exports ([7.2](#72-exports)), and the two are compiled into one wasm module: a call of an imported function is a direct `call`, and an imported global is the other module's global itself, read and written as any global is.
 
-Each file is one module, however many modules import it and however they write its path: its globals and its data exist once in the program. Two files, the second importing the first under names of its own:
+Each file is one module, however many modules import it and however they write its path, through a symbolic link too (the module is named by the path it was first read by): its globals and its data exist once in the program. Two files, the second importing the first under names of its own:
 
 <!-- spec:begin compile -->
 

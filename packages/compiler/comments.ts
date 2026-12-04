@@ -125,6 +125,9 @@ export function findDocComment(comments: Comment[], declLine: number): string | 
 
   for (const comment of sorted) {
     if (comment.endLine === expectedLine || comment.line === expectedLine) {
+      // A banner (`--- Types ---`, `=====`) heads a section, not the
+      // declaration: it and what is above it are no part of the doc
+      if (isBanner(comment.text)) break
       docComments.unshift(comment)
       expectedLine = comment.line - 1
     } else if (comment.endLine < expectedLine) {
@@ -137,6 +140,12 @@ export function findDocComment(comments: Comment[], declLine: number): string | 
 
   // Join doc comment texts
   return docComments.map((c) => c.text).join('\n')
+}
+
+// A comment that starts with a rule of three or more of the same mark:
+// `--- The canonical types ---`, `=====`, `#### Parsing`
+function isBanner(text: string): boolean {
+  return /^([-=*#~_+/])\1\1/.test(text)
 }
 
 /**

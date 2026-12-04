@@ -839,6 +839,22 @@ async function inDir(files: Record<string, string>, ...args: string[]) {
   }
 }
 
+// One file imported through two paths, one a symbolic link, is one module:
+// its globals exist once (#279)
+test('a file imported through a link is the module it links to', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+  try {
+    await writeFile(join(dir, 'lib.ents'), 'export global g: u32 = 7\n')
+    await symlink('lib.ents', join(dir, 'link.ents'))
+    await writeFile(join(dir, 'main.ents'), 'import "./lib" "g" global g: u32\nimport "./link" "g" global g2: u32\nexport func bump() { g = g + 1 }\ntest "one file through two paths" {\n  bump()\n  assert g2 == 8\n}\n')
+    const run = Bun.spawnSync([process.execPath, CLI, 'test', 'main.ents'], { cwd: dir, timeout: 60000 })
+    expect(run.stdout.toString()).toContain('1 passed, 0 failed')
+    expect(run.exitCode).toBe(0)
+  } finally {
+    await rm(dir, { recursive: true })
+  }
+})
+
 // A test that traps says why (#62)
 test('a test that traps prints the trap', async () => {
   const run = await inDir({ 't.ents': 'export func g(a: i32) -> i32 {\n  let z = 0\n  return a / z\n}\n\ntest "t" { assert g(1) == 0 }\n' }, 'test', 't.ents', '--json')

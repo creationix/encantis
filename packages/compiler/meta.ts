@@ -455,6 +455,31 @@ class MetaBuilder {
     return this.findKeywordIdentOffset(decl.span.start, decl.body.span.start, 'func')
   }
 
+  // The type of a declaration as hover and the outline show it: as it is
+  // written where it names a type (a type's name, a generic type applied),
+  // which the checker's type has replaced by what it names; else the
+  // checker's. Not in a generic's body, whose types depend on the instance.
+  private shownType(written: AST.Type | null | undefined, type: ResolvedType): ResolvedType | string {
+    if (!written || this.copies || isRefusedType(type) || !namesType(written)) return type
+    return this.source.slice(written.span.start, written.span.end).replace(/\s+/g, ' ')
+  }
+
+  // Whether a function's parameters or results name a type
+  private namesTypes(signature: AST.FuncSignature): boolean {
+    return !this.copies && (namesType(signature.input) || namesType(signature.output))
+  }
+
+  // The types of the symbols shown as written, by symbol: a use of one with
+  // that type is shown as it is declared
+  private readonly shownAs = new Map<number, string>()
+
+  // addSymbol, for a declaration whose type may be written (shownType)
+  private addShown(name: string, kind: MetaSymbol['kind'], shown: ResolvedType | string, type: ResolvedType, offset: number, known?: string, recorded?: number): number {
+    const index = this.addSymbol(name, kind, shown, offset, undefined, known, recorded)
+    if (typeof shown === 'string') this.shownAs.set(index, typeToString(type))
+    return index
+  }
+
   // A generic's signature as it is written, comptime parameters included
   private writtenSignature({ input, output }: AST.FuncSignature): string {
     const returns = output.kind === 'CompositeType' && output.fields.length === 0 ? '()' : this.source.slice(output.span.start, output.span.end)
@@ -513,7 +538,9 @@ class MetaBuilder {
       // A parameter or result of a type that did not resolve has no type to
       // show: the signature is shown as it is written.
       const refused = [...type.params, ...type.returns].some((f) => isRefusedType(f.type))
-      const symbolIndex = this.addSymbol(decl.ident, 'func', refused ? this.writtenSignature(decl.signature) : type, offset, undefined, known, recorded)
+      // One whose signature names a type is shown as it is written, too
+      const symbolIndex = refused ? this.addSymbol(decl.ident, 'func', this.writtenSignature(decl.signature), offset, undefined, known, recorded)
+        : this.addShown(decl.ident, 'func', this.namesTypes(decl.signature) ? this.writtenSignature(decl.signature) : type, type, offset, known, recorded)
       if (this.inTest && (this.checkResult.funcSyms?.has(checked) || this.checkResult.refusedOwn?.has(checked))) this.testSymbols.set(checked, symbolIndex)
 
       // Collect params and locals (also adds hints for params/returns)
@@ -577,9 +604,8 @@ class MetaBuilder {
         if (ret.ident) {
           const type = this.bindingType(ret.span.start, ret.kind)
           if (type) {
-            const symbolIndex = this.addSymbol(ret.ident, 'return', type, ret.span.start)
-            const typeIndex = this.typeRegistry.register(type)
-            this.addHint(ret.span.start, ret.ident.length, typeIndex, symbolIndex)
+            const symbolIndex = this.addShown(ret.ident, 'return', this.shownType(ret.type, type), type, ret.span.start)
+            this.addHint(ret.span.start, ret.ident.length, this.symbols[symbolIndex].type, symbolIndex)
           }
         }
       }
@@ -600,10 +626,10 @@ class MetaBuilder {
               symbolIndex = ret && this.symbolIndexByDef.get(ret.span.start)
             } else {
               // Pure input param - create new symbol
-              symbolIndex = this.addSymbol(param.ident, 'param', type, param.span.start)
+              symbolIndex = this.addShown(param.ident, 'param', this.shownType(param.type, type), type, param.span.start)
             }
             if (symbolIndex !== undefined) {
-              const typeIndex = this.typeRegistry.register(type)
+              const typeIndex = this.symbols[symbolIndex].type
               // Mark pure input params (not in/out) for semantic token highlighting
               const inputParamFlag = !isInOut
               this.addHint(param.span.start, param.ident.length, typeIndex, symbolIndex, undefined, undefined, undefined, inputParamFlag)
@@ -662,7 +688,7 @@ class MetaBuilder {
   // argument (reference, Nested Functions: a nested function is declared in
   // any block)
   private collectLocalsOfStmt(stmt: AST.Statement): void {
-    if (stmt.kind === 'LetStmt') this.collectLocal(stmt.pattern)
+    if (stmt.kind === 'LetStmt') this.collectLocal(stmt.pattern, stmt.type, stmt.value)
     if (stmt.kind === 'ForStmt') this.collectForBinding(stmt.binding)
     this.collectLocalsIn(stmt)
   }
@@ -690,11 +716,16 @@ class MetaBuilder {
     }
   }
 
-  private collectLocal(pattern: AST.Pattern): void {
+  private collectLocal(pattern: AST.Pattern, written?: AST.Type | null, value?: AST.Expr | null): void {
     if (pattern.kind === 'IdentPattern') {
       const type = this.bindingType(pattern.span.start, pattern.kind)
       if (type) {
-        this.addSymbol(pattern.name, 'local', type, pattern.span.start)
+        // With no type written, one given a name shown as written, of the
+        // same type, is shown so too (let c = cells)
+        const from = !written && value?.kind === 'IdentExpr' ? this.usedSymbol(value) : undefined
+        const same = from !== undefined && this.shownAs.get(from) === typeToString(type)
+        const shown = same ? this.typeRegistry.text(this.symbols[from].type) : this.shownType(written, type)
+        this.addShown(pattern.name, 'local', shown, type, pattern.span.start)
       }
     } else if (pattern.kind === 'TuplePattern') {
       // Get the tuple type for the whole pattern and unwrap named types
@@ -729,7 +760,7 @@ class MetaBuilder {
     // A host type is shown as what it is declared as (type Canvas = host),
     // not as its own name; a name for one is that type.
     const u = unwrap(sym.type)
-    const declared = u.kind === 'host' && !u.optional && u.name === decl.ident.name ? 'host' : sym.type
+    const declared = u.kind === 'host' && !u.optional && u.name === decl.ident.name ? 'host' : this.shownType(decl.type, sym.type)
     const symbolIndex = this.addSymbol(decl.ident.name, 'type', declared, decl.ident.span.start)
     this.typeRegistry.registerWithSymbol(sym.type, symbolIndex)
   }
@@ -858,7 +889,7 @@ class MetaBuilder {
     if (!sym || sym.kind !== 'global') return
 
     const offset = this.findGlobalIdentOffset(decl)
-    this.addSymbol(name, 'global', sym.type, offset)
+    this.addShown(name, 'global', this.shownType(decl.type, sym.type), sym.type, offset)
   }
 
   private findGlobalIdentOffset(decl: AST.GlobalDecl): number {
@@ -1278,8 +1309,9 @@ class MetaBuilder {
     if (pattern.kind === 'IdentPattern') {
       const type = this.bindingType(pattern.span.start, pattern.kind)
       if (type) {
-        const typeIndex = this.typeRegistry.register(type)
         const symbolIndex = this.symbolIndexByDef.get(pattern.span.start)
+        // As its symbol shows it, where that is as written (shownType)
+        const typeIndex = symbolIndex !== undefined && this.shownAs.has(symbolIndex) ? this.symbols[symbolIndex].type : this.typeRegistry.register(type)
         let dataInfo: string | undefined
         if (value) {
           dataInfo = this.findDataInfoForExpr(value, type)
@@ -1423,6 +1455,12 @@ class MetaBuilder {
           break
         }
         if (symbolIndex !== undefined && this.symbols[symbolIndex].kind === 'func' && type?.kind === 'func' && [...type.params, ...type.returns].some((f) => isRefusedType(f.type))) {
+          this.addHint(expr.span.start, expr.name.length, this.symbols[symbolIndex].type, symbolIndex)
+          break
+        }
+        // A use of a name whose type is shown as written, where it has that
+        // type, is shown so too
+        if (symbolIndex !== undefined && type && this.shownAs.get(symbolIndex) === typeToString(type)) {
           this.addHint(expr.span.start, expr.name.length, this.symbols[symbolIndex].type, symbolIndex)
           break
         }
@@ -1798,6 +1836,14 @@ class MetaBuilder {
     // A name for a type (type Hue = Color) uses the type it names. (A
     // struct's fields name theirs, which are found where they are written.)
     if (decl.type.kind === 'TypeRef' || decl.type.kind === 'TypeApply') this.generateHintsForTypeExpr(decl.type)
+    // A struct's fields are shown with their types as written, where they
+    // are declared (hover, the outline)
+    if (decl.type.kind === 'CompositeType' && !this.checkResult.leftOut.has(decl)) {
+      for (const field of fieldsUnder(decl.type)) {
+        const written = this.source.slice(field.type.span.start, field.type.span.end).replace(/\s+/g, ' ')
+        this.addHint(field.span.start, (field.ident as string).length, this.typeRegistry.registerText(written))
+      }
+    }
   }
 
   // An enum's name and each of its variants' are where they are declared,
@@ -1981,9 +2027,24 @@ class TypeRegistry {
     return index
   }
 
+  // The text of a registered type
+  text(index: number): string {
+    return this.types[index].type
+  }
+
   getTypes(): MetaType[] {
     return this.types
   }
+}
+
+// Whether a type as written names a type: a type's name or a generic type
+// applied, at any depth
+function namesType(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(namesType)
+  if (node === null || typeof node !== 'object' || node instanceof Uint8Array) return false
+  const kind = (node as { kind?: string }).kind
+  if (kind === 'TypeRef' || kind === 'TypeApply') return true
+  return Object.entries(node).some(([key, value]) => key !== 'span' && namesType(value))
 }
 
 // The named fields written under a type, at any depth: the fields of a

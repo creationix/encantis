@@ -858,7 +858,7 @@ function checkDiagnostics(check: ProgramCheckResult, modules: Map<string, { sour
       const loc = offsetToLineCol(modules.get(file)?.source ?? '', offset)
       return { file, line: loc.line, col: loc.column }
     }
-    for (const error of kind === 'warnings' ? result.warnings.toSorted((a, b) => a.offset - b.offset) : result.errors) {
+    for (const error of kind === 'warnings' ? [...result.warnings].sort((a, b) => a.offset - b.offset) : result.errors) {
       const diagnostic: CheckDiagnostic = { ...at(error.offset), message: error.message }
       if (error.notes) diagnostic.notes = error.notes.map((note) => ({ ...at(note.offset, note.path), message: note.message }))
       diagnostics.push(diagnostic)
