@@ -5353,3 +5353,37 @@ export func at(xs: *[4]Point, i: u32#4) -> f32 => xs[i].y`)
   expect(wat).toContain('(f32.load offset=4 (i32.add (local.get $xs) (i32.mul (local.get $i) (i32.const 8))))')
   expect(wat).not.toContain('(i32.const 4))')
 })
+
+// Each kind of value at a field's offset is read and written there, whatever
+// it is written from: a wide integer from a call, which its store helper
+// takes whole, a fixed array, a struct held by value, a slice, an enum.
+test('every kind of field through a pointer is read and written at its offset', async () => {
+  const { f } = await run(`
+type Inner = (a: u16, b: u32)
+enum E { A, B(v: u32) }
+type P = (x: u64, y: u128, arr: [3]u8, s: Inner, sl: []u8, e: E, z: u32)
+data cell = mut [0:u8; 128]
+data text = "hey"
+func get() -> u128 => 0x112233445566778899aabbccddeeff00
+func wide(n: u64) -> u128 => (n as u128) << 64
+export func f() -> bool {
+  let p = cell as *mut P
+  p.x = 7
+  p.z = 9
+  p.y = get()
+  if p.x != 7 || p.y != get() { return false }
+  p.y = wide(3)
+  p.y += 1
+  if p.x != 7 || p.y != wide(3) + 1 { return false }
+  p.arr = [1, 2, 3]
+  p.s = (a: 4, b: 5)
+  p.sl = text
+  p.e = B(6)
+  let arr = p.arr
+  let s = p.s
+  if arr[2] != 3 || s.a != 4 || s.b != 5 || p.sl.len != 3 || p.x != 7 || p.z != 9 { return false }
+  return match p.e { B(v) => v == 6, A => false }
+}
+`)
+  expect(f()).toBe(1)
+})

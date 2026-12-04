@@ -1020,7 +1020,9 @@ function storeToMemory(type: ResolvedType, ptr: string, value: string, ctx: Code
   if (parts.length === 1) return `(${storeOp(parts[0].type)}${atOffset(base + parts[0].offset)} ${ptr} ${value})`
 
   const values = trySplitMultiValue(value, parts.length)
-  if (nw > 0 && !values) return `(call ${wideHelperName(nw, 'store')} ${ptr} ${value})`
+  // The helper stores at the address it is given: a field's offset is added
+  // to it first.
+  if (nw > 0 && !values) return `(call ${wideHelperName(nw, 'store')} ${base === 0 ? ptr : `(i32.add ${ptr} (i32.const ${base}))`} ${value})`
 
   const repeat = (isSimple(ptr) ||
     ((nw > 0 || u.kind === 'slice') && isRepeatable(ptr) && !loadsMemory(ptr) && !(readsGlobal(ptr) && !isRepeatable(value)))) &&
