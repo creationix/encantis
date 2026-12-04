@@ -2589,28 +2589,39 @@ class CheckContext {
       if (exported.kind === 'func') this.refusedOwn.set(decl, { kind: 'func', type: exported.type })
       return
     }
+    this.refusedOwn.set(decl, { kind: 'func', type: this.unsaid(() => this.resolveSignature(decl.signature)) })
+  }
+
+  // Runs `look` and takes back what it said: its errors, and the marks of
+  // what is said once, which are marked as said: a generic type's
+  // application that fails (cached as nothing), its declaration found wrong
+  // (not valid, its names checked), an unknown name in a length. The next
+  // use (the function's body, module code, a later test) says them.
+  private unsaid<T>(look: () => T): T {
     const errors = this.errors.length
     const reported = this.errorsReported
-    // What is said once is marked as said: a generic type's application
-    // that fails (cached as nothing), its declaration found wrong (not
-    // valid, its names checked), an unknown name in a length. The errors
-    // are taken back, and so are the marks, for the next use (the
-    // function's body, module code, a later test) to say them.
-    const typeFuncs = [...this.moduleScope.symbols.values()].flatMap((sym) => (sym.kind === 'typefunc' ? [{ sym, valid: sym.valid, named: sym.named, cached: new Set(sym.cache.keys()) }] : []))
-    const unknown = new Set(this.unknownInTypes)
-    this.refusedOwn.set(decl, { kind: 'func', type: this.resolveSignature(decl.signature) })
-    if (this.errorsReported > reported) {
-      for (const { sym, valid, named, cached } of typeFuncs) {
-        if (valid && !sym.valid) {
-          sym.valid = true
-          sym.named = named
-        }
-        for (const [key, type] of sym.cache) if (type === RECOVERY && !cached.has(key)) sym.cache.delete(key)
-      }
-      this.unknownInTypes = unknown
+    // A cache and a set keep their order: what the look added is at the end.
+    const typeFuncs: { sym: Symbol & { kind: 'typefunc' }; valid: boolean; named?: true; cached: number }[] = []
+    for (const sym of this.moduleScope.symbols.values()) {
+      if (sym.kind === 'typefunc') typeFuncs.push({ sym, valid: sym.valid, named: sym.named, cached: sym.cache.size })
     }
-    this.errors.length = errors
-    this.errorsReported = reported
+    const unknown = this.unknownInTypes.size
+    try {
+      return look()
+    } finally {
+      if (this.errorsReported > reported) {
+        for (const { sym, valid, named, cached } of typeFuncs) {
+          if (valid && !sym.valid) {
+            sym.valid = true
+            sym.named = named
+          }
+          for (const [key, type] of [...sym.cache].slice(cached)) if (type === RECOVERY) sym.cache.delete(key)
+        }
+        for (const at of [...this.unknownInTypes].slice(unknown)) this.unknownInTypes.delete(at)
+      }
+      this.errors.length = errors
+      this.errorsReported = reported
+    }
   }
 
   // A parameter and a named result are variables of the body, where a def's
@@ -12751,14 +12762,12 @@ class CheckContext {
   // a no is an answer and not yet a mistake. A call that fails in one is not
   // remembered as failed (see `picked`): its error is yet to be reported.
   attempt<T>(expr: AST.Expr | null, look: () => T): T {
-    const errors = this.errors.length
-    const reported = this.errorsReported
     this.attempting++
-    const found = this.untraced(expr, look)
-    this.attempting--
-    this.errors.length = errors
-    this.errorsReported = reported
-    return found
+    try {
+      return this.unsaid(() => this.untraced(expr, look))
+    } finally {
+      this.attempting--
+    }
   }
 
   // A call argument or callee read as a type, by its syntax and by what its

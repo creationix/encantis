@@ -5155,3 +5155,17 @@ describe('typed constants give a range (#194)', () => {
     expect(errs('data eight = [1:u8; 8]\nfunc f(i: u8#4) -> u8 => eight[i + 5:u32]')).toEqual(['index type u32#9 may exceed *[8]u8 bounds (max index 8 >= 8) — narrow the index range to fit'])
   })
 })
+
+describe('a look takes back what it said', () => {
+  // Rename looks at the parameter types of a generic no instance checks
+  // (fieldsNamedIn): an application that fails there is said again where
+  // the module's code applies it, not cached as said.
+  test('a generic type that fails in a look fails where it is used', () => {
+    const errs = (src: string) => checkModule(src).errors.map(e => e.message)
+    const bad = 'func Bad(comptime n: u32) -> type => [10 / n]u8\n'
+    const use = 'export func f() -> u32 => sizeof(Bad(0))\n'
+    const alone = errs(bad + use)
+    expect(alone).toEqual(['array length divides by zero, in Bad(0)'])
+    expect(errs(`${bad}func g(comptime T: type, p: *Bad(0), t: T) -> u32 => 0\n${use}`)).toEqual(alone)
+  })
+})
