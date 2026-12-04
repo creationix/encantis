@@ -53,7 +53,7 @@ export func clear(comptime n: u32, comptime T: type, r: *mut Ring(n, T)) {
 
 test "the ring keeps the last n" {
   let cells: *mut [4]u32 = mut [0:u32; 4]
-  let r: *mut Ring(4, u32) = &mut (0, 0, cells)
+  let r: *mut Ring(4, u32) = mut (0, 0, cells)
   for i in 3 {
     r.push(i)
   }
@@ -76,7 +76,7 @@ test "the ring keeps the last n" {
 
 test "a capacity that is no power of two, and a Ring laid out as data" {
   let cells: *mut [3]u64 = mut [0:u64; 3]
-  let r: *mut Ring(3, u64) = &mut (0, 0, cells)
+  let r: *mut Ring(3, u64) = mut (0, 0, cells)
   for i in 7 {
     r.push((i * i) as u64)
   }
@@ -98,7 +98,7 @@ test "the slots of a full ring of the largest capacities" {
   // by a sum that wrapped would be read from elsewhere.
   let at: *mut [2]u8 = mut [7:u8, 9]
   let items = ((at as u32) - 2147483645) as *mut [2147483647]u8
-  let r: *mut Ring(2147483647, u8) = &mut (2147483646, 2147483647, items)
+  let r: *mut Ring(2147483647, u8) = mut (2147483646, 2147483647, items)
   assert r.newest() == 7
   r.push(5)
   assert at[1] == 5

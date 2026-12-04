@@ -1699,7 +1699,7 @@ export func d(n: u32) -> u32 => total_u32(n) + window_u8(n).len
 
   test('a mutable literal in a generic body is one buffer per instance', async () => {
     const generic = `func cell(comptime T: type, x: T) -> *mut T {
-  let p = &mut 0:T
+  let p: *mut T = mut 0
   p.* = x
   return p
 }
@@ -1707,12 +1707,12 @@ export func a() -> *mut u32 => cell(u32, 1)
 export func b() -> *mut u64 => cell(u64, 2)
 `
     const byHand = `func cell_u32(x: u32) -> *mut u32 {
-  let p = &mut 0:u32
+  let p: *mut u32 = mut 0
   p.* = x
   return p
 }
 func cell_u64(x: u64) -> *mut u64 {
-  let p = &mut 0:u64
+  let p: *mut u64 = mut 0
   p.* = x
   return p
 }
@@ -1758,11 +1758,11 @@ export func f() -> u32 => size_pointer() + size_slice() + sizeof(*u32)
   test('a literal in the argument that decides T keeps its place among the literals of the call', async () => {
     // The look at &7:u32 comes before "x" is checked. What it registered must
     // go, or 7 would be laid out before "x" and every address would differ.
-    const generic = `func pair(comptime T: type, s: []u8, p: *mut T) -> u32 => s.len + (p as u32)
-export func f() -> u32 => pair("x", &mut 7:u32) + pair("yz", &mut 9:u32)
+    const generic = `func pair(comptime T: type, s: []u8, p: *T) -> u32 => s.len + (p as u32)
+export func f() -> u32 => pair("x", &7:u32) + pair("yz", &9:u32)
 `
-    const byHand = `func pair_u32(s: []u8, p: *mut u32) -> u32 => s.len + (p as u32)
-export func f() -> u32 => pair_u32("x", &mut 7:u32) + pair_u32("yz", &mut 9:u32)
+    const byHand = `func pair_u32(s: []u8, p: *u32) -> u32 => s.len + (p as u32)
+export func f() -> u32 => pair_u32("x", &7:u32) + pair_u32("yz", &9:u32)
 `
     await expectSameWasm(generic, byHand)
   })

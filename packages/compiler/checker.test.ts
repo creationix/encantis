@@ -1622,20 +1622,25 @@ describe('a literal for a mutable pointer or slice', () => {
   })
 
   test('& before a literal is a constant cell, mut before it a writable one', () => {
-    expect(errs('func f() -> u32 {\n  let n = &mut 0:u32\n  n.* = 1\n  let p: *mut i32 = &mut 5\n  let a = mut [1, 2]\n  a[0] = 3\n  return n.*\n}')).toEqual([])
+    expect(errs('func f() -> u32 {\n  let n: *mut u32 = mut 0\n  n.* = 1\n  let p: *mut i32 = mut 5\n  let a = mut [1, 2]\n  a[0] = 3\n  return n.*\n}')).toEqual([])
     expect(errs('func f() {\n  let n = &0:u32\n  n.* = 1\n  let a = &[1, 2]\n  a[0] = 3\n}')).toEqual([
       'cannot write through const pointer — use *mut for mutable access',
       'cannot write through const pointer — use *mut for mutable access',
     ])
-    // Where a writable pointer is wanted, an array is written `mut`, a
-    // number or a tuple `&mut`.
+    // Where a writable pointer is wanted, any literal is written `mut`.
     const put = 'type Pt = (x: i32, y: i32)\nfunc put(p: *mut [2]i32) -> i32 => p[0]\nfunc pts(p: *mut [1]Pt) -> i32 => p[0].x\nfunc rows(p: *mut [1][]mut u8) -> u32 => p.len\nfunc one(p: *mut Pt) -> i32 => p.x\nfunc cell(p: *mut u32) -> u32 => p.*\n'
-    expect(errs(`${put}func f() -> i32 => put(mut [1, 2]) + put(mut [3; 2]) + pts(mut [(y: 5, x: 6)]) + rows(mut [mut [1:u8, 2]]) as i32 + one(&mut (1, 2)) + cell(&mut 1) as i32`)).toEqual([])
-    expect(errs(`${put}func f() -> i32 => put(&[1, 2]) + one(&(1, 2)) + cell(&1) as i32 + put([1, 2])`)).toEqual([
+    expect(errs(`${put}func f() -> i32 => put(mut [1, 2]) + put(mut [3; 2]) + pts(mut [(y: 5, x: 6)]) + rows(mut [mut [1:u8, 2]]) as i32 + one(mut (1, 2)) + one(mut Pt(1, 2)) + cell(mut 1) as i32`)).toEqual([])
+    expect(errs(`${put}func f() -> i32 => put(&[1, 2]) + one(&(1, 2)) + cell(&1) as i32 + put([1, 2]) + one((1, 2))`)).toEqual([
       `argument 1: ${constant('[1, 2]', '*mut [2]i32')}`,
-      'argument 1: a literal is constant: write `&mut (1, 2)` for a *mut Pt',
-      'argument 1: a literal is constant: write `&mut 1` for a *mut u32',
+      `argument 1: ${constant('(1, 2)', '*mut Pt')}`,
+      `argument 1: ${constant('1', '*mut u32')}`,
       `argument 1: ${constant('[1, 2]', '*mut [2]i32')}`,
+      'argument 1: cannot assign (int(1), int(2)) to *mut Pt: write `mut (1, 2)` to lay it out in memory',
+    ])
+    // `&mut` before a literal is no spelling of its own.
+    expect(errs(`${put}func f() -> i32 {\n  let n = &mut 0:u32\n  return one(&mut (1, 2))\n}`)).toEqual([
+      '`mut 0` is a writable cell of its own where a *mut u32 is wanted: drop the & and give the value that type',
+      'argument 1: `mut (1, 2)` is a writable cell of its own already: drop the &',
     ])
   })
 })

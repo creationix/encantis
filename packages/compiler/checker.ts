@@ -523,6 +523,11 @@ export interface TypeCheckResult {
   // over or given to &, and any other value there given to &. Its type in
   // exprTypes is the pointer to it (see CheckContext.placeAddress).
   addressed: Set<AST.Expr>
+  // A `mut` literal laid out where a pointer is wanted (`mut 5` for a
+  // *mut u32, `mut (1, 2)` for a *mut Point): its value, of the type in
+  // exprTypes, is stored in a writable cell of its own, and the literal
+  // stands for that cell's address, the pointer here (reference 1.5).
+  cells: Map<AST.Expr, PointerRT>
   // Ranges assigned one value that every element of them gets (a fill,
   // `p[a..b] = v`), as opposed to the elements of an array to copy in.
   fills: Set<AST.SliceExpr>
@@ -837,6 +842,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     funcNames: ctx.funcNames,
     unproven: ctx.unproven,
     addressed: ctx.addressed,
+    cells: ctx.cells,
     fills: ctx.fills,
     variants: ctx.variants,
     payloads: ctx.payloads,
@@ -1342,6 +1348,8 @@ class CheckContext {
   // TypeCheckResult.addressed). Whether one is depends only on its own
   // types, so a look that marks one leaves it as the check would.
   addressed = new Set<AST.Expr>()
+  // `mut` literals laid out where a pointer is wanted (TypeCheckResult.cells)
+  cells = new Map<AST.Expr, PointerRT>()
   // The casts written right after &, `&p[k] as T` (see castPrecedence)
   underAddress = new WeakSet<AST.CastExpr>()
   // Range assignments that fill (see TypeCheckResult.fills)
@@ -1563,6 +1571,7 @@ class CheckContext {
       }
     }
     for (const expr of this.dataValues) lay(expr)
+    for (const expr of this.cells.keys()) lay(expr)
     for (const [expr, type] of this.exprTypes) {
       if (expr.kind === 'UnaryExpr' && expr.op === '&') lay(expr.operand)
       const u = unwrap(type)
@@ -1585,12 +1594,11 @@ class CheckContext {
       const u = unwrap(type)
       const held = u.kind === 'tuple' || u.kind === 'array' || u.kind === 'comptime_list' || u.kind === 'comptime_array'
       if (expr.kind === 'LiteralExpr' && expr.value.kind !== 'string') {
-        const shown = expr.value.kind === 'bool' ? String(expr.value.value) : expr.value.kind === 'int' ? expr.value.value.toString() : String(expr.value.value)
         this.mutRefused.add(expr)
-        this.error(expr.span.start, `\`mut\` before a number lays nothing out: write \`&mut ${shown}\` for a writable cell of it, or drop the \`mut\``)
+        this.error(expr.span.start, `\`mut\` lays out a number only where a pointer is wanted: drop the \`mut\`, or give it a pointer type such as \`*mut ${typeToString(this.concretize(type))}\``)
       } else if ((expr.kind === 'TupleExpr' || expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr' || expr.kind === 'CallExpr') && held) {
         this.mutRefused.add(expr)
-        this.error(expr.span.start, `\`mut\` before a literal held in registers changes nothing: drop the \`mut\`, or write \`&mut\` before the literal for a writable cell of it`)
+        this.error(expr.span.start, `\`mut\` lays out a tuple only where a pointer is wanted: drop the \`mut\`, or give it a pointer type such as \`*mut ${typeToString(this.concretize(type))}\``)
       }
     }
   }
@@ -3621,10 +3629,26 @@ class CheckContext {
   // (which function of a name a call means) takes the literal as it is meant:
   // the check of the call then names the keyword. The receiver of x.f() is
   // shown in parentheses, as `mut "ab".f()` would be mut of the call.
-  private requireMutLiteral(expr: AST.Expr, expected: ResolvedType, prefix: string, ref = ''): void {
+  // `&mut lit` is no spelling of its own: `mut` before a literal lays out
+  // its writable cell (reference 1.5). Said once for the `&`.
+  private refusedRefMut = new WeakSet<AST.Expr>()
+  private refuseRefMut(ref: AST.Expr, literal: AST.Expr, prefix: string, held?: ResolvedType): void {
+    if (this.refusedRefMut.has(ref) || this.attempting > 0) return
+    this.refusedRefMut.add(ref)
+    const operand = ref.kind === 'UnaryExpr' ? ref.operand : literal
+    const shown = this.textOf(operand) ?? writtenLiteral(literal, (e) => this.exprTypes.get(e))
+    const text = shown.startsWith('mut ') ? shown : `mut ${shown}`
+    // Where nothing wants a pointer, a number or a tuple needs one written.
+    const typed = held && literal.kind !== 'ArrayExpr' && literal.kind !== 'RepeatExpr'
+      ? ` where a ${typeToString(pointer(this.concretize(held), false, true))} is wanted: drop the & and give the value that type`
+      : ' already: drop the &'
+    this.error(ref.span.start, `${prefix}\`${text}\` is a writable cell of its own${typed}`)
+  }
+
+  private requireMutLiteral(expr: AST.Expr, expected: ResolvedType, prefix: string): void {
     if (this.mutLiterals > 0 || this.attempting > 0 || writtenMut(expr)) return
     this.literalMistakes++
-    const written = `${ref}mut ${writtenLiteral(expr, (e) => this.exprTypes.get(e))}`
+    const written = `mut ${writtenLiteral(expr, (e) => this.exprTypes.get(e))}`
     const fix = prefix === 'receiver: ' ? `(${written})` : written
     this.error(expr.span.start, `${prefix}a literal is constant: write \`${fix}\` for a ${typeToString(expected)}`)
   }
@@ -6714,9 +6738,8 @@ class CheckContext {
       // `mut` (reference 1.5).
       const written = writtenMut(operand)
       const prefix = errorContext ? `${errorContext}: ` : ''
-      // (A tuple is laid out by `&` only: `&mut (1, 2)`.)
-      const ref = operand.kind === 'TupleExpr' || operand.kind === 'CallExpr' || (operand.kind === 'LiteralExpr' && operand.value.kind !== 'string') ? '&' : ''
-      if (shape.mutable && !written) this.requireMutLiteral(operand, expected, prefix, ref)
+      if (written) this.refuseRefMut(expr, operand, prefix)
+      if (shape.mutable && !written) this.requireMutLiteral(operand, expected, prefix)
       // An array written out where a pointer to an array is wanted is laid
       // out in the data section as it is without the `&`, and `&` of it is
       // that pointer: `&[1, 2]` for a *[2]i32 is `[1, 2]`. The `&` asks for
@@ -6748,6 +6771,25 @@ class CheckContext {
       this.addLiteral(operand.span.start, operand, { kind: 'array', element: cell, sizes: [1] })
       const result = pointer(cell, false, !!shape.mutable)
       this.exprTypes.set(expr, result)
+      return result
+    }
+
+    // `mut` before a number, a tuple or a constructor where a pointer is
+    // wanted lays it out in a writable cell of its own, as `&` lays out a
+    // constant one: `mut 5` for a *mut u32, `mut (1, 2)` for a *mut Point
+    // (reference 1.5). (An array or a string is laid out as its elements
+    // are, below; data lays out its own value.)
+    const cellLiteral = addressedLiteral(expr)
+    const cellKind = cellLiteral.kind === 'TupleExpr' || this.isConstructor(cellLiteral) ||
+      (cellLiteral.kind === 'LiteralExpr' && cellLiteral.value.kind !== 'string')
+    if (cellKind && shape.kind === 'pointer' && this.layingOut === 0 && writtenMut(cellLiteral)) {
+      const cell = (shape as PointerRT).pointee
+      const said = this.errorsReported
+      this.layOut(() => this.checkExpr(expr, cell, errorContext))
+      if (cellLiteral.kind === 'LiteralExpr') (cellLiteral as AST.LiteralExpr).dataId = cellLiteral.span.start
+      if (this.errorsReported === said) this.addLiteral(cellLiteral.span.start, cellLiteral, { kind: 'array', element: cell, sizes: [1] })
+      const result = pointer(cell, false, true)
+      this.cells.set(expr, result)
       return result
     }
 
@@ -8946,7 +8988,7 @@ class CheckContext {
     // Said here, `mut` before it is not said again.
     if (writtenMut(literal)) this.mutRefused.add(literal)
     const bare = text?.replace(/^mut /, '')
-    return bare ? `: write \`&${to.mutable ? 'mut ' : ''}${bare}\` to lay it out in memory` : null
+    return bare ? `: write \`${to.mutable ? 'mut ' : '&'}${bare}\` to lay it out in memory` : null
   }
 
   private coerce(expr: AST.Expr, actual: ResolvedType, expected: ResolvedType, prefix = ''): void {
@@ -9320,6 +9362,7 @@ class CheckContext {
           return operandType
         }
         if (literal) {
+          if (writtenMut(litExpr)) this.refuseRefMut(expr, litExpr, '', operandType)
           const dataId = litExpr.span.start
           if (litExpr.kind === 'LiteralExpr' || litExpr.kind === 'ArrayExpr' || litExpr.kind === 'RepeatExpr') {
             (litExpr as AST.LiteralExpr | AST.ArrayExpr | AST.RepeatExpr).dataId = dataId

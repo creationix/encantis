@@ -92,7 +92,7 @@ func by_distance(xs: []mut i32, center: i32) {
 }
 
 test "functions as parameters" {
-  let a = &mut [3:i32, -1, 2]
+  let a = mut [3:i32, -1, 2]
   sort(a, ascending)
   assert a[0] == -1 && a[2] == 3
   by_distance(a, 2)

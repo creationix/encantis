@@ -70,7 +70,7 @@ export func full(comptime n: u32, comptime T: type, v: *FixedVec(n, T)) -> bool 
 
 test "at most n, and nothing changes when full" {
   let cells: *mut [4]u32 = mut [0:u32; 4]
-  let v: *mut FixedVec(4, u32) = &mut (0, cells)
+  let v: *mut FixedVec(4, u32) = mut (0, cells)
   for i in 6 {
     let added = v.push(i * 10)
     assert added == (i < 4)

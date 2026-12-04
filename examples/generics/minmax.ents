@@ -42,13 +42,13 @@ test "clamp calls max and min for its own T" {
 }
 
 test "swap exchanges two cells" {
-  let a = &mut 1:u32
-  let b = &mut 2:u32
+  let a: *mut u32 = mut 1
+  let b: *mut u32 = mut 2
   swap(a, b)
   assert a.* == 2
   assert b.* == 1
-  let x = &mut 1.5:f64
-  let y = &mut 2.5:f64
+  let x: *mut f64 = mut 1.5
+  let y: *mut f64 = mut 2.5
   swap(f64, x, y)
   assert x.* == 2.5
 }

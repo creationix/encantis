@@ -4137,7 +4137,7 @@ describe('the address of an element, where a pointer is expected', () => {
         return p.lo.x * 100 + p.lo.y * 10 + p.k
       }
       export func written(n: i32) -> i32 {
-        let p: *mut Pt = &mut (y: n, x: 7)
+        let p: *mut Pt = mut (y: n, x: 7)
         p.y += 1
         return get(p)
       }

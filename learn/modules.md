@@ -86,7 +86,7 @@ export memory
 def stdout = 1
 
 func greet(name: []u8) {
-  fd_write(stdout, &`Hello, ${name}!\n`, &mut 0)
+  fd_write(stdout, &`Hello, ${name}!\n`, mut 0)
 }
 
 export "_start" func main() {

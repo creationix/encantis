@@ -386,7 +386,7 @@ A literal writes a value into the program. Most literals have no type of their o
 
 Directly after `(`, or after a `,` of a call's arguments or of a tuple or struct literal, a name followed by `:` names the argument or the field ([Struct Constructors](#struct-constructors)), and is no annotation: `clz(b:u32)` passes an argument named `b` (`'clz' takes positional arguments`), and `(b:u32, 1)` is a tuple whose field `b` would be the type `u32` (`'u32' is a type; a type can only be passed for a comptime parameter`). So is `(a:u16 + b)`, a struct of one field, not a sum widened to `u16`. Where several functions share a name, a call's arguments are typed first to choose one, so `width(x:i16)` gets the second message too. There, put the name in parentheses, `clz((b):u32)`, `((a):u16 + b) * 2`, or cast it, `clz(b as u32)`, `(a as u16 + b) * 2`. Anything but a bare name takes the annotation directly, also right after `(` or `,`: `f(5:i64)`, `t.0:u32`, `ctz(x):u32 * 8`, and `(c.r:u32 * 299 + c.g:u32 * 587) / 1000`, where `c.r` is a member, not a name. So does a name that does not follow `(` or `,`: `a:u16 + b` is the widened sum.
 
-A constructor call, `Point(1.0, 2.0)`, makes the struct value that the tuple literal `(1.0, 2.0)` makes where a `Point` is wanted, and it goes wherever that tuple literal goes: after `&` (`&Point(1.0, 2.0)` is a `*Point`, `&mut Point(1.0, 2.0)` a `*mut Point`), after `mut` (`data origin = mut Point(1.0, 2.0)`, a `*mut Point`), and as the whole value of a `data` (`data origin = Point(1.0, 2.0)`, a `*Point`, [3.2](#32-data-declarations-data)). So it names its type where the tuple literal needs the type written. `mut` before any other call is an error (`mut goes before a literal (an array, a string, a tuple or a constructor), not before f(1)`).
+A constructor call, `Point(1.0, 2.0)`, makes the struct value that the tuple literal `(1.0, 2.0)` makes where a `Point` is wanted, and it goes wherever that tuple literal goes: after `&` (`&Point(1.0, 2.0)` is a `*Point`), after `mut` (`mut Point(1.0, 2.0)` for a `*mut Point`, and `data origin = mut Point(1.0, 2.0)`, a `*mut Point`), and as the whole value of a `data` (`data origin = Point(1.0, 2.0)`, a `*Point`, [3.2](#32-data-declarations-data)). So it names its type where the tuple literal needs the type written. `mut` before any other call is an error (`mut goes before a literal (an array, a string, a tuple or a constructor), not before f(1)`).
 
 <!-- spec:begin compile -->
 
@@ -806,7 +806,7 @@ import "wasi_snapshot_preview1" (
   "fd_write" func fd_write(fd: i32, iovs: [][]u8, nwritten: *mut u32) -> i32
 )
 
-export func greet(name: []u8) -> i32 => fd_write(1, &`Hello, ${name}!\n`, &mut 0)
+export func greet(name: []u8) -> i32 => fd_write(1, &`Hello, ${name}!\n`, mut 0)
 ```
 
 <!-- spec:end -->
@@ -894,7 +894,7 @@ argument 1: cannot assign [3]i32 to []i32
 Nothing is laid out in memory unless the source says so. A literal is laid out in four cases:
 
 - a string, always;
-- any literal after `&`, a constructor among them ([4.7](#element-addresses-and-writes)): `&[1, 2, 3]` for a `[]u32` or a `*[3]u32`, `` &`Hi ${name}` `` for a `[][]u8`, `&0:u32` for a `*u32`, `&(1, 2)` or `&Point(1, 2)` for a `*Point` (`mut [1, 2, 3]`, `&mut 0:u32` and `&mut (1, 2)` for writable ones);
+- any literal after `&`, a constructor among them ([4.7](#element-addresses-and-writes)): `&[1, 2, 3]` for a `[]u32` or a `*[3]u32`, `` &`Hi ${name}` `` for a `[][]u8`, `&0:u32` for a `*u32`, `&(1, 2)` or `&Point(1, 2)` for a `*Point` (`mut [1, 2, 3]`, `mut 0:u32` and `mut (1, 2)` for writable ones, where those are wanted);
 - an array literal, a template among them, written `mut` where a mutable pointer or slice is wanted ([The `mut` Keyword on Literals](#the-mut-keyword-on-literals));
 - the value of a `data` declaration ([3.2](#32-data-declarations-data)).
 
@@ -947,7 +947,7 @@ A literal with run-time parts, and every `mut` literal, is a cell of its own, ne
 
 ```ents
 func next_id() -> u32 {
-  let n = &mut 0:u32
+  let n: *mut u32 = mut 0
   n.* += 1
   return n.*
 }
@@ -974,21 +974,19 @@ A literal is constant unless it is written with `mut`, wherever it is: where a m
 
 `mut` makes the literal writable and its own, shared with no other literal: what it lays out apart too, the rows of a table (`data t: *mut [2][3]i32 = mut [[0; 3]; 2]` is two rows of zeros), the elements of a slice of slices (`mut [[1, 2], [1, 2]]` for a `[][]mut u8`) and the slice fields of its structs. `mut` goes before a literal: a number, a string, a template, an array or a tuple, a tuple given for a struct among them, and a constructor, which is a tuple literal too: `data spot = mut Point(1, 2)` is `data spot: *mut Point = mut (1, 2)`. Before another call it is an error (`mut goes before a literal (an array, a string, a tuple or a constructor), not before f(1)`), and before anything else a syntax error.
 
-`&` before a literal lays it out as a constant cell, `mut` as a writable one. A string is always in memory, so `mut "hello"` is a `*mut [5]u8`, and `&"abc"` is the `*[3]u8` that `"abc"` is, wherever it is given. An array literal written `mut` is laid out in a writable cell: with nothing to give it a type, `mut [1, 2, 3]` is a `*mut [3]i32`, and given for a `*mut [N]T` or a `[]mut T` it is that pointer or slice (given for a const one, it is a writable cell used as a const one). `&[1, 2, 3]` is a `*[3]i32`, `&(1.0, 2.0)` a `*(f64, f64)`, `&Point(1, 2)` a `*Point` and `&0:u32` a `*u32`: writing through any of them is refused like a write through any const pointer (`cannot write through const pointer`), and given for a `*mut T` each is ``a literal is constant: write `mut [1, 2]` for a *mut [2]i32``. A number or a tuple is laid out only by `&`, so its writable cell is `&mut`: `&mut 0:u32` is a `*mut u32`, `&mut (1, 2)` and `&mut Point(1, 2)` a `*mut Point`. Each `mut` cell is one for its place in the source, kept from one evaluation to the next ([Literals in Memory](#literals-in-memory)).
+`&` before a literal lays it out as a constant cell, `mut` as a writable one, for every literal: a number, a tuple, a constructor, an array, a string or a template. A string is always in memory, so `mut "hello"` is a `*mut [5]u8`, and `&"abc"` is the `*[3]u8` that `"abc"` is, wherever it is given. `&[1, 2, 3]` is a `*[3]i32`, `&(1.0, 2.0)` a `*(f64, f64)`, `&Point(1, 2)` a `*Point` and `&0:u32` a `*u32`: writing through any of them is refused like a write through any const pointer (`cannot write through const pointer`), and given for a `*mut T` each is ``a literal is constant: write `mut [1, 2]` for a *mut [2]i32``. `mut` before a literal where a pointer or a slice is wanted lays it out in a writable cell of its own and is that `*mut T` or `[]mut T` (given for a const one, it is a writable cell used as a const one): `mut 5` for a `*mut u32`, `mut (1, 2)` and `mut Point(1, 2)` for a `*mut Point`, `mut [0:u8; 3]` for a `[]mut u8`. An array needs no type to be laid out: `mut [1, 2, 3]` alone is a `*mut [3]i32`. Each `mut` cell is one for its place in the source, kept from one evaluation to the next ([Literals in Memory](#literals-in-memory)). `&mut` before a literal is no spelling of its own: ``drop the &: `mut (1, 2)` is a writable cell of its own already``.
 
-With nothing to give it a type, a tuple stays a value in registers, where it is a variable's own and writable anyway, so `mut` before it would change nothing, and is an error: `let t = mut (1, 2)` is ``mut` before a literal held in registers changes nothing: drop the `mut`, or write `&mut` before the literal for a writable cell of it``; where a `*mut P` is wanted, `mut (1, 2)` is ``cannot assign (int(1), int(2)) to *mut P: write `&mut (1, 2)` to lay it out in memory``. `mut` before a number lays nothing out anywhere but as the value of a `data` (`data n = mut 5`, a `*mut i32`), so it is an error everywhere else: `bump(mut 5)`, for `bump(p: *mut u32)`, is ``mut` before a number lays nothing out: write `&mut 5` for a writable cell of it, or drop the `mut``, where without the `mut` the 5 would be the address 5 ([An address as a constant](#25-pointer-types)).
+Where no pointer is wanted, a number or a tuple stays a value in registers, where it is a variable's own and writable anyway, so `mut` before it would lay nothing out, and is an error that says what to write: `let x = mut 5` is ``mut` lays out a number only where a pointer is wanted: drop the `mut`, or give it a pointer type such as `*mut i32``, and `let t = mut (1, 2)` the same for a tuple, with `*mut (i32, i32)`. `let x: *mut i32 = mut 5` is the cell. A number written for a pointer without `mut` is the address it is ([An address as a constant](#25-pointer-types)): `bump(5)` passes the address 5, `bump(mut 5)` a cell that holds 5.
 
 | Written | With nothing to give it a type |
 |---------|--------------------------------|
-| `5` | `i32`: a value in a register (`mut 5` is an error) |
+| `5` | `i32`: a value in a register (`mut 5` is an error; `mut 5` for a `*mut i32` is a writable cell) |
 | `&5` | `*i32`: a constant cell in the data section, maybe shared with an equal one |
-| `&mut 5` | `*mut i32`: a writable cell of its own |
-| `(1.0, 2.0)` | `(f64, f64)`: two registers (`mut (1.0, 2.0)` is an error) |
+| `(1.0, 2.0)` | `(f64, f64)`: two registers (`mut (1.0, 2.0)` for a `*mut (f64, f64)` is a writable cell) |
 | `&(1.0, 2.0)` | `*(f64, f64)` |
-| `&mut (1.0, 2.0)` | `*mut (f64, f64)` |
 | `[1, 2, 3]` | `[3]i32`: three registers |
 | `&[1, 2, 3]` | `*[3]i32` |
-| `mut [1, 2, 3]` | `*mut [3]i32` |
+| `mut [1, 2, 3]` | `*mut [3]i32`: a writable cell of its own |
 | `"hello"`, `&"hello"` | `*[5]u8`: constant bytes in the data section, maybe shared with an equal string |
 | `mut "hello"` | `*mut [5]u8`: a writable copy of its own |
 | `data buf = mut [0:u8; 1024]` | `buf` is a `*mut [1024]u8` |
@@ -1006,6 +1004,11 @@ func bump(p: *mut [2]i32) -> i32 {
   return p[0]
 }
 
+func twice(p: *mut u32) -> u32 {
+  p.* *= 2
+  return p.*
+}
+
 test "mut and & on literals" {
   assert fill(mut [0:u8; 4], 7) == 4
   let s = mut "abc"
@@ -1015,9 +1018,10 @@ test "mut and & on literals" {
   let q = mut [1, 2, 3]
   q[2] = 4
   assert q[2] == 4
-  let cell = &mut 0:u32
+  let cell: *mut u32 = mut 0
   cell.* = 5
   assert cell.* == 5
+  assert twice(mut 5) == 10
   let a = &[1, 2, 3]
   let b = &[1, 2, 3]
   assert a[1] == b[1]
@@ -1038,7 +1042,7 @@ data spot = mut Point(y: 2, x: 1)      // *mut Point
 data corner = mut Point(5, 6):Point    // a type written after it changes nothing
 
 func first(s: *[3]u8) -> u8 => s[0]
-func cell(x: u32) -> *mut Point => &mut Point(x, x + 1)
+func cell(x: u32) -> *mut Point => mut Point(x, x + 1)
 
 test "a constructor is a tuple literal" {
   spot.x += origin.y + 10
@@ -1071,7 +1075,7 @@ receiver: a literal is constant: write `(mut "ab")` for a []mut u8
 
 <!-- spec:end -->
 
-`mut` before a literal that nothing lays out is an error:
+`mut` before a number or a tuple where no pointer is wanted is an error, and so is `&mut` before a literal:
 
 <!-- spec:begin compile -->
 
@@ -1084,17 +1088,17 @@ func bump(p: *mut u32) -> u32 {
 data n = mut 5                     // a *mut i32: data lays it out
 
 func f() -> i32 {
-  let a = bump(mut 5)
-  let b = bump((mut 5))              // parentheses change nothing
+  let a = mut 5
   let t = mut (1, 2)
-  return t.0 + n.*
+  let c = &mut 0:u32
+  return a + t.0 + n.*
 }
 ```
 
 ```errors
-`mut` before a number lays nothing out: write `&mut 5` for a writable cell of it, or drop the `mut`
-`mut` before a number lays nothing out
-`mut` before a literal held in registers changes nothing: drop the `mut`, or write `&mut` before the literal
+is a writable cell of its own where a *mut u32 is wanted: drop the & and give the value that type
+`mut` lays out a number only where a pointer is wanted: drop the `mut`, or give it a pointer type such as `*mut i32`
+`mut` lays out a tuple only where a pointer is wanted: drop the `mut`, or give it a pointer type such as `*mut (i32, i32)`
 ```
 
 A literal after `&` is constant, as any literal is:
@@ -1119,7 +1123,7 @@ func f() {
 cannot write through const pointer
 cannot write through const pointer
 cannot write through const pointer
-argument 1: a literal is constant: write `&mut 5` for a *mut u32
+argument 1: a literal is constant: write `mut 5` for a *mut u32
 ```
 
 <!-- spec:end -->
@@ -2327,7 +2331,7 @@ A struct is held as its fields, in registers, in the order they are declared ([9
 
 #### Struct Constructors
 
-A struct type's name called like a function makes one, with a value for every field: positionally in declaration order, or by name in any order. A field whose value is a variable of the field's name is written with a trailing colon, `(x:, y:)` for `(x: x, y: y)`. Every field gets a value: there are no defaults (`Point expects 2 fields, got 1: no value for y`). A value that does not fit its field is reported for that field: with `k: i64`, `Point(p.x * k, p.y * k)` for `(x: i32, y: i32)` is `field x: cannot assign i64 to i32`, and the same for `y`. A constructor call is a tuple literal of its type, and goes wherever one goes: behind `&` (`&Point(1, 2)`, a `*Point`, and `&mut Point(1, 2)`, a `*mut Point`), after `mut` as a `data` value (`data spot = mut Point(1, 2)`, a `*mut Point`), and as the whole value of a `data` (`data origin = Point(1, 2)`, a `*Point`, [Literals in Memory](#literals-in-memory)).
+A struct type's name called like a function makes one, with a value for every field: positionally in declaration order, or by name in any order. A field whose value is a variable of the field's name is written with a trailing colon, `(x:, y:)` for `(x: x, y: y)`. Every field gets a value: there are no defaults (`Point expects 2 fields, got 1: no value for y`). A value that does not fit its field is reported for that field: with `k: i64`, `Point(p.x * k, p.y * k)` for `(x: i32, y: i32)` is `field x: cannot assign i64 to i32`, and the same for `y`. A constructor call is a tuple literal of its type, and goes wherever one goes: behind `&` (`&Point(1, 2)`, a `*Point`), after `mut` (`mut Point(1, 2)` for a `*mut Point`, and `data spot = mut Point(1, 2)`, a `*mut Point`), and as the whole value of a `data` (`data origin = Point(1, 2)`, a `*Point`, [Literals in Memory](#literals-in-memory)).
 
 <!-- spec:begin compile -->
 
@@ -7503,7 +7507,7 @@ A view is a many-pointer, so a range with an end makes a slice of it ([4.8](#48-
 ```ents
 // The sum of the four bytes of x.
 func byte_sum(x: u32) -> (t: u32) {
-  let cell = &mut 0:u32
+  let cell: *mut u32 = mut 0
   cell.* = x
   for b in cell.u8[0..4] {
     t += b
@@ -7950,7 +7954,7 @@ With a proven index, `&items[i]` is a plain `*T`. The slice indexed is a variabl
 
 <!-- spec:begin compile -->
 
-`&` takes the address of something in memory: a literal (which gets a constant cell in the data section, in parentheses or not: `&(8)` is `&8`, a `*i32`; `&mut 8` is a writable `*mut i32` of its own, [1.5](#the-mut-keyword-on-literals)), an element of an array, slice or many-pointer, or a value that lies in memory, a field of a struct a pointer points to or a part of one (`&p.pos` is a `*mut Vec2` when `p` is a `*mut Body`, [9.6](#fixed-arrays-in-place)). The cell of a literal is one for its place in the source, kept from one evaluation to the next ([1.5](#the-mut-keyword-on-literals)). A part of the literal only known when the program runs is stored into the cell there, each time the `&` is computed, in the order the parts are written: `&(y: f(), x: n)` for a `*Point` calls `f` and then fills in both fields. An array written out where a pointer to an array or a slice is wanted is laid out as that pointer's elements: `&[1, 2]` for a `*[2]i32` is two `i32`s, for a `[]u8` two bytes. A variable is held in registers and has none, whatever type is expected of `&x`:
+`&` takes the address of something in memory: a literal (which gets a constant cell in the data section, in parentheses or not: `&(8)` is `&8`, a `*i32`; `mut 8` for a `*mut i32` is a writable cell of its own, [1.5](#the-mut-keyword-on-literals)), an element of an array, slice or many-pointer, or a value that lies in memory, a field of a struct a pointer points to or a part of one (`&p.pos` is a `*mut Vec2` when `p` is a `*mut Body`, [9.6](#fixed-arrays-in-place)). The cell of a literal is one for its place in the source, kept from one evaluation to the next ([1.5](#the-mut-keyword-on-literals)). A part of the literal only known when the program runs is stored into the cell there, each time the `&` is computed, in the order the parts are written: `&(y: f(), x: n)` for a `*Point` calls `f` and then fills in both fields. An array written out where a pointer to an array or a slice is wanted is laid out as that pointer's elements: `&[1, 2]` for a `*[2]i32` is two `i32`s, for a `[]u8` two bytes. A variable is held in registers and has none, whatever type is expected of `&x`:
 
 ```ents
 func get(p: *i32) -> i32 => p.*
@@ -10467,7 +10471,7 @@ import "wasi_snapshot_preview1" "fd_write" func fd_write(fd: i32, iovs: [][]u8, 
 export memory
 
 export "_start" func main() {
-  fd_write(1, &["Hello, world!\n"], &mut 0:u32)
+  fd_write(1, &["Hello, world!\n"], mut 0:u32)
 }
 ```
 
@@ -10882,7 +10886,7 @@ An *instance* is one generic function with all its comptime arguments fixed.
 - **Once.** An instance is one function in the output however many calls use it. Across source modules, one whose body calls a function of the module that asked for it is one for each such module ([8.8](#88-generics-across-modules)).
 - **On demand.** An instance is created by the first call that needs it. A generic nobody calls has no instances; a generic used only from `test` blocks has instances only in test builds.
 - **Zero cost.** An instance is the function you would get by writing the generic out by hand for those arguments, and it compiles to the same bytes. A call compiles to one `call` of the instance with only the non-comptime arguments. Nothing exists at run time for a type parameter, for a generic type, or for a generic that is not used. No function tables and no indirect calls are involved.
-- **Statics.** A data literal in a generic body belongs to each instance separately, as it would in hand-written copies; a `mut` or `&` literal is one cell per instance, kept from one call of that instance to the next ([Literals in Memory](#literals-in-memory)). With `let c = &mut 0:u32` and `c.* += 1` in the body of `tick(comptime T: type)`, `tick(u32)` gives 1 and then 2, and `tick(u64)` then gives 1.
+- **Statics.** A data literal in a generic body belongs to each instance separately, as it would in hand-written copies; a `mut` or `&` literal is one cell per instance, kept from one call of that instance to the next ([Literals in Memory](#literals-in-memory)). With `let c: *mut u32 = mut 0` and `c.* += 1` in the body of `tick(comptime T: type)`, `tick(u32)` gives 1 and then 2, and `tick(u64)` then gives 1.
 - **Recursion.** A generic may call itself or another generic. A generic that instantiates itself with a larger type each time never finishes; the compiler stops with one error after 64 nested instantiations (`too many nested instantiations (64) while instantiating 'f'`), or sooner when one call has led to 1000 instances (`too many instantiations (1000) from one call while instantiating 'f'`) or to type arguments many times the size of its own (`type arguments grow without end while instantiating 'f'`). A type argument written in ordinary code may be of any size.
 - **Limits.** A module has fewer than 2^24 (16777216) instances of its generics, and a generic is declared within the first 2^28 bytes (256 MiB) of its file. A call past either is `cannot instantiate 'f': the source is too large or has too many instances`.
 - **Place and names.** In the output a generic's place is taken by its instances, in the order of their names. In WAT an instance is named after the generic and its arguments, `$larger<u32>`, `$head<''u8>`, `$sort<i32|ascending>`, `$push<8|u32>` (a number in decimal), `$sort<i32|by_distance.closer>` (a nested function by its path, [8.6](#86-comptime-function-parameters)); a type is spelled by its structure, as types are structural, so `insertion_sort` given `Rec = (key: u32, name: []u8)` and `by_key` is `$insertion_sort<<key:u32|name:''u8>|by_key>`; the exact spelling is not part of the language and names do not reach the `.wasm` file.
@@ -13659,7 +13663,7 @@ export memory
 def stdout = 1
 
 func greet(name: []u8) {
-  fd_write(stdout, &`Hello, ${name}!\n`, &mut 0:u32)
+  fd_write(stdout, &`Hello, ${name}!\n`, mut 0:u32)
 }
 
 export "_start" func main() {
@@ -13669,7 +13673,7 @@ export "_start" func main() {
 
 <!-- spec:end -->
 
-WASI's `fd_write` takes a list of byte ranges, each an address and a length in memory, which is how a `[][]u8` is laid out; the template literal is such a list, `"Hello, "`, `name` and `"!\n"` ([Template Literals](#template-literals)). `&mut 0:u32` is a writable cell of memory for the count `fd_write` writes back, and its result, an error code, is dropped. WASI reads the module's memory, so the program exports it. `_start` is the function a WASI host runs.
+WASI's `fd_write` takes a list of byte ranges, each an address and a length in memory, which is how a `[][]u8` is laid out; the template literal is such a list, `"Hello, "`, `name` and `"!\n"` ([Template Literals](#template-literals)). `mut 0:u32` is a writable cell of memory for the count `fd_write` writes back, and its result, an error code, is dropped. WASI reads the module's memory, so the program exports it. `_start` is the function a WASI host runs.
 
 For a JavaScript host the program imports a function of its own and exports what the host calls:
 

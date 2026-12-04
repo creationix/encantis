@@ -84,6 +84,9 @@ export interface CodegenContext {
   // Places in memory that stand for their address (see
   // TypeCheckResult.addressed).
   addressed: Set<AST.Expr>
+  // `mut` literals laid out where a pointer is wanted (see
+  // TypeCheckResult.cells)
+  cells: Map<AST.Expr, RT.PointerRT>
   // Range assignments that fill (see TypeCheckResult.fills)
   fills: Set<AST.SliceExpr>
   // The calls that pass captured variables (see TypeCheckResult.nestedCalls)
@@ -136,6 +139,7 @@ function createContext(checkResult: TypeCheckResult, literalRefs: Map<number, { 
     funcNames: checkResult.funcNames,
     unproven: checkResult.unproven,
     addressed: checkResult.addressed,
+    cells: checkResult.cells,
     fills: checkResult.fills,
     nestedCalls: checkResult.nestedCalls,
     funcSyms: checkResult.funcSyms,
@@ -284,6 +288,17 @@ function flattenType(t: ResolvedType): Array<{ suffix: string; wasmType: string 
 // === Expression Codegen ===
 
 export function exprToWat(expr: AST.Expr, ctx: CodegenContext): string {
+  // A `mut` literal laid out where a pointer is wanted is its cell's
+  // address, its value stored there first where part of it is only known
+  // when the program runs, as for `&` of a literal.
+  const cell = ctx.cells?.get(expr)
+  if (cell) {
+    const literal = addressedLiteral(expr)
+    const ref = ctx.literalRefs.get((literal as { dataId?: number }).dataId ?? literal.span.start)
+    if (!ref) throw new Error(`Missing the cell of a mut literal at offset ${literal.span.start}`)
+    if (!isRuntimeExpr(literal, ctx)) return `(i32.const ${ref.ptr})`
+    return `${storeToMemory(cell.pointee, `(i32.const ${ref.ptr})`, exprValueToWat(expr, ctx), ctx)}\n(i32.const ${ref.ptr})`
+  }
   // `sizeof data` is a constant once the data is laid out: widened, it is
   // that constant in the wider type, which a global's initializer needs
   // (global end: u64 = sizeof data), in an aggregate too.

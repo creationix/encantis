@@ -1143,7 +1143,7 @@ func count(s: []u8) -> u32 => s.len
 func f() -> u32 {
   let buf: []mut u8 = mut [0:u8; 20]
   let b = Buf(mut [0:u8; 4], 0)
-  let cell = &mut 0:u32
+  let cell: *mut u32 = mut 0
   return fill(mut "hello") + fill(buf) + fill(b.bytes) + cell.* + (mut "ab").fill() + count(buf[2..] ?? "")
 }
 ```

@@ -3205,7 +3205,7 @@ test "the program's data keeps its addresses" {
 func tick(x: u32) -> u32 => x + ${n}`
     const files = {
       'gen.ents': `export func site(comptime T: type, x: T) -> *mut u32 {
-  let c = &mut 0:u32
+  let c: *mut u32 = mut 0
   c.* = tick(x)
   return c
 }`,
@@ -3539,7 +3539,7 @@ describe('nested functions: test builds, names and the editor (sixth review)', (
   // a module a test above the imports checks first (8.8, 9.0)
   test('an instance several modules share keeps its place, whoever asks for it first', async () => {
     const gen = `export func site(comptime T: type, x: T) -> *mut u32 {
-  let c = &mut 0:u32
+  let c: *mut u32 = mut 0
   c.* = tick(x)
   return c
 }`
@@ -3601,7 +3601,7 @@ test "the program's cells keep their addresses" {
   // own data is (9.0)
   test('an instance only a module that tests import asks for comes after the program\'s data', async () => {
     const files = {
-      'gen.ents': 'export func cell(comptime T: type) -> *mut u32 => &mut 0:u32',
+      'gen.ents': 'export func cell(comptime T: type) -> *mut u32 => mut 0:u32',
       'only.ents': `import "./gen" "cell" func cell(comptime T: type) -> *mut u32
 export func ocell() -> u32 => cell(u64) as u32`,
       'main.ents': `import "./gen" "cell" func cell(comptime T: type) -> *mut u32
@@ -3624,7 +3624,7 @@ test "the program's data keeps its addresses" {
   test('two files of one name keep their tags when a test imports the second first', async () => {
     const files = {
       'gen.ents': `export func apply(comptime f: () -> u32) -> *mut u32 {
-  let c = &mut 0:u32
+  let c: *mut u32 = mut 0
   c.* = f()
   return c
 }`,
