@@ -9674,6 +9674,19 @@ class CheckContext {
     const valueType = unwrap(this.inferExpr(value))
     const isScalar = valueType.kind === 'primitive' || valueType.kind === 'comptime_int' || valueType.kind === 'comptime_float'
     if (isScalar) {
+      // A number fills no pointers: `t[..] = 0` would point every row of a
+      // table at the address 0. A plain pointer element still takes an
+      // address written as one (`0 as *u8`), and an optional one takes 0 as none.
+      const ptr = unwrap(cell)
+      if (valueType.kind === 'comptime_int' && ptr.kind === 'pointer' && !ptr.optional) {
+        const t = exprText(target.object) ?? 't'
+        const n = exprText(value) ?? 'n'
+        this.error(value.span.start, tableRow(dst)
+          ? `a fill of ${t}'s rows takes a row pointer, not a number: to fill each row, write for row in ${t} { row[..] = ${n} }`
+          : `a fill of pointers takes a pointer, not a number: for an address, write ${n} as ${typeToString(cell)}`)
+        this.inferExpr(value)
+        return
+      }
       fill()
       return
     }

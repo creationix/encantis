@@ -2059,7 +2059,7 @@ In a table:
 - `m[i]` loads row pointer `i` (a stride of 4 bytes) and is a `*[M]T`, or a `*mut [M]T` when the table is mutable. `m[i][j]` then indexes that row.
 - Each index is bounds-checked on its own, by the rules of [4.7](#47-bounds-checked-indexing): `m[i]` against N (a slice's rows against its `.len`), `m[i][j]` against M; a constant or ranged index is proven at compile time. A row has no optional type: like an element of a value type, a row index that isn't proven is resolved where it is taken, with `if let r = m[i]` or `m[i] ?? other`. `??` and `if let` resolve the index they are given, so in `m[i][j] ?? 0` the row index still has to be in range. A many-pointer (`[*][M]T`) has no length, so its row index is never checked.
 - A mutable table passes where a read-only one is wanted, `*mut [N][M]T` for `*[N][M]T` or `[][M]T`, since a row's mutability is the table's; a generic `*[n][m]T` infers from it too.
-- `m.len` is N, the number of rows, and `m[i].len` is M. `m.wid` is 4, the size of a row pointer, so `m.len * m.wid` is the size of the table itself. That is what `memcpy` checks a length against, and a fill of the table, `m[..] = 0`, fills its row pointers, pointing every row at address 0. A row is zeroed or copied as the array it is, `for row in m { row[..] = 0 }`, and in a deeper table each row of rows: `for row in m { for cells in row { cells[..] = 0 } }` for a `*mut [2][2][2]T`.
+- `m.len` is N, the number of rows, and `m[i].len` is M. `m.wid` is 4, the size of a row pointer, so `m.len * m.wid` is the size of the table itself. That is what `memcpy` checks a length against, and a fill of the table takes a row pointer, never a number: `m[..] = 0` is refused ([Filling and Copying](#filling-and-copying)). A row is zeroed or copied as the array it is, `for row in m { row[..] = 0 }`, and in a deeper table each row of rows: `for row in m { for cells in row { cells[..] = 0 } }` for a `*mut [2][2][2]T`.
 - `sizeof(*[N][M]T)` is 4, as for any pointer. `sizeof([N][M]T)` is `N × M × sizeof(T)`: that is the value, which lies in place as a field of a struct ([9.6](#96-structs-and-slices-in-memory)) or in registers. Reached where it lies in memory, it is packed, the `*[NxM]T` its rows make ([Fixed Arrays in Place](#fixed-arrays-in-place)), not a table.
 - `for row in m` binds each row pointer, as `m[i]` gives it: a `*[M]T`, or a `*mut [M]T` in a mutable table.
 - `let r = m[i]` is the row pointer, not a copy of the row; `m[i].*` loads the row as a `[M]T` value. A row passes where a `*[M]T` is expected, and like any `*[M]T` where a `[]T` is.
@@ -8011,7 +8011,7 @@ a range on a many-pointer needs an end: it has no length
 
 Assigning to a range fills it or copies into it: `buffer[..] = 0` gives every element the value, and `cv[0..8] = hs[0..8]` copies 8 elements. A range takes `=` only: `buf[0..4] += 1` is `a range can only be assigned with =`.
 
-What is assigned says which. A value that can be assigned to one element is a fill, whatever the element is, and even where it is an array of elements as well (a `Node` of `type Node = *[2]Node`): a number, a struct (`points[0..n] = origin`), a slice (`names[0..3] = "?"` makes each of three `[]u8` the same one-byte string), a pointer, and in a table a row pointer, so every row of the range then points at the same cells. Anything else is the elements to copy: a slice or a pointer to an array of the element type, an array literal (`buf[0..2] = [1, 2]`, laid out as the range's elements are), or an array held in registers, which is stored element by element. A table's rows are copied as its row pointers, so rows of a const table do not go into a mutable one (`cannot copy *[2][3]i32 into a range of *mut [3]i32: its rows are *[3]i32`), as `m[i] = r` is refused for them; an array literal copied there is written `mut`. A value that is neither is refused as the one it was meant as: a value of the element type as written, a `[3]i32` in registers or a const row for a `*mut [2][3]i32`, as a fill (`fill value: cannot assign [3]i32 to *mut [3]i32`, as `m[i] = r` says), anything else as a copy (`cannot copy []u8 into a range of []i32`).
+What is assigned says which. A value that can be assigned to one element is a fill, whatever the element is, and even where it is an array of elements as well (a `Node` of `type Node = *[2]Node`): a number, a struct (`points[0..n] = origin`), a slice (`names[0..3] = "?"` makes each of three `[]u8` the same one-byte string), a pointer, and in a table a row pointer, so every row of the range then points at the same cells. A number fills no pointers: where the elements are plain pointers, a number is refused as their fill, even though it would stand for an address in an assignment of one ([An address as a constant](#25-pointer-types)). On a table it is the rows that were meant, so `board[..] = 0` on a `*mut [2][3]i32` is `a fill of board's rows takes a row pointer, not a number: to fill each row, write for row in board { row[..] = 0 }`; on another array of pointers it is `a fill of pointers takes a pointer, not a number: for an address, write 0 as *[4]u8`, and the cast is the way to write one. An optional pointer takes `0` as its none. Anything else is the elements to copy: a slice or a pointer to an array of the element type, an array literal (`buf[0..2] = [1, 2]`, laid out as the range's elements are), or an array held in registers, which is stored element by element. A table's rows are copied as its row pointers, so rows of a const table do not go into a mutable one (`cannot copy *[2][3]i32 into a range of *mut [3]i32: its rows are *[3]i32`), as `m[i] = r` is refused for them; an array literal copied there is written `mut`. A value that is neither is refused as the one it was meant as: a value of the element type as written, a `[3]i32` in registers or a const row for a `*mut [2][3]i32`, as a fill (`fill value: cannot assign [3]i32 to *mut [3]i32`, as `m[i] = r` says), anything else as a copy (`cannot copy []u8 into a range of []i32`).
 
 A fill of bytes, or of zeros of any element (a struct of zeros, a wide integer 0, none for an optional slice), is one `memory.fill`; any other fill computes the value once and stores it into each element in a loop, and so does any fill of elements that hold an enum, whose padding is never written ([Memory Representation](#memory-representation)). A copy is one `memory.copy`, or the stores of an array held in registers.
 
@@ -8050,6 +8050,20 @@ func clear(d: []mut u8, n: u32) { d[..n] = 0 }
 ```errors
 copying into a range needs both lengths known at compile time; use memcpy for a runtime length
 writing to a range needs bounds known to fit: use constant or ranged bounds (on a slice, only s[..])
+```
+
+```ents
+data board: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
+data names: *mut [2]*[4]u8 = mut ["abcd", "efgh"]
+
+func wipe() { board[..] = 0 }
+func wipe_rows() { for row in board { row[..] = 0 } }
+func forget() { names[..] = 0 }
+```
+
+```errors
+a fill of board's rows takes a row pointer, not a number: to fill each row, write for row in board { row[..] = 0 }
+a fill of pointers takes a pointer, not a number: for an address, write 0 as *[4]u8
 ```
 
 <!-- spec:end -->
@@ -12677,7 +12691,7 @@ The source is a pointer to an array, or a many-pointer, which has no size to che
 
 The size of a table (`*[N][M]T`) is its N row pointers, 4 bytes each ([Nesting](#nesting)). A length past a table's bytes is an error, and a runtime length for a table warns, each with a note that the rows lie apart: `n * sizeof(T)` for a `T` that is a fixed array counts the rows' cells, not the table.
 
-A fill is the range form of [Filling and Copying](#filling-and-copying), and there is no builtin for it: `p[..] = 0` zeroes all of `p`, one `memory.fill`, and `p[a..b] = v` sets a range of elements to `v`, counted in elements, not bytes. Its bounds are checked as any write's are; for a length known only at run time, give it a range (`buf[..n] = 0` with `n: u32#17` on a `*mut [16]u8`) or fill through a many-pointer, which checks nothing (`(p as [*]mut u8)[..n] = 0`). A copy between ranges of lengths known at compile time is the range form of a `memcpy`; `memcpy` is the form for a length known only at run time. There is no bulk copy into a slice whose length is known only at run time: neither form takes a slice destination, so such a copy is a loop over the elements ([5.2](#52-loops)). `memset` and `memzero` are not builtins: a call of either is `unknown identifier 'memset'`.
+A fill is the range form of [Filling and Copying](#filling-and-copying), and there is no builtin for it: `p[..] = 0` zeroes all of `p`, one `memory.fill`, and `p[a..b] = v` sets a range of elements to `v`, counted in elements, not bytes. A fill of pointers takes a pointer: a number is refused there, so a table's rows are zeroed one by one, `for row in t { row[..] = 0 }`. Its bounds are checked as any write's are; for a length known only at run time, give it a range (`buf[..n] = 0` with `n: u32#17` on a `*mut [16]u8`) or fill through a many-pointer, which checks nothing (`(p as [*]mut u8)[..n] = 0`). A copy between ranges of lengths known at compile time is the range form of a `memcpy`; `memcpy` is the form for a length known only at run time. There is no bulk copy into a slice whose length is known only at run time: neither form takes a slice destination, so such a copy is a loop over the elements ([5.2](#52-loops)). `memset` and `memzero` are not builtins: a call of either is `unknown identifier 'memset'`.
 
 <!-- spec:begin compile -->
 
