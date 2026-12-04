@@ -113,7 +113,7 @@ export func sha512_with_iv(hash_iv: *[8]u64, input: []u8, output: *mut [64]u8) {
   state[..] = hash_iv
 
   let ptr = input.ptr
-  for i in input.len / block_size {
+  for _ in input.len / block_size {
     compress(ptr as *[block_size]u8)
     ptr += block_size
   }

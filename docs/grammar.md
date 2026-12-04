@@ -607,7 +607,9 @@ LetStmt      = "let" MultiPattern "=" Expr          -- multi
              | "let" PatternWithType ("=" Expr)?    -- single
 SetStmt      = "set" MultiPattern "=" Expr          -- multi
              | "set" PatternWithType "=" Expr       -- single
-MultiPattern = ident "," NonemptyListOf<ident, ",">
+MultiPattern = bindingName "," NonemptyListOf<bindingName, ",">
+bindingName  = ident | discard
+discard      = "_" ~identChar                     -- binds nothing
 ```
 
 `let` declares variables; `set` assigns variables that exist, by the same patterns:
@@ -654,8 +656,8 @@ The target is a name followed by accesses. A tuple of names is assigned with `se
 ```ebnf
 WhileStmt  = "while" Expr Body
 ForStmt    = "for" ForBinding "in" Expr Body
-ForBinding = ident "," ident                    -- withIndex
-           | ident                              -- valueOnly
+ForBinding = bindingName "," bindingName        -- withIndex
+           | bindingName                        -- valueOnly
 LoopStmt   = "loop" Body
 ```
 
@@ -718,6 +720,7 @@ A call, an `if` or a `match` stands as a statement; the value of a call, if any,
 ```ebnf
 Pattern     = "(" PatternList ")"   -- tuple
             | ident                 -- ident
+            | discard               -- discard: a part that binds nothing
 PatternList = NonemptyListOf<PatternElem, ",">
 PatternElem = ident ":" ident       -- namedExplicit: the field, then the variable
             | ident ":"             -- namedShort: a variable named like the field
