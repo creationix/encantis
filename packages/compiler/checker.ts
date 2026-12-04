@@ -300,10 +300,13 @@ export interface Scope {
   // the group as messages name it (see groupShown)
   cut?: { group: string; names: Set<string> }
   // The variables of the blocks in it that have ended, at their names
-  // (see unknownIdentifier)
+  // (see unknownIdentifier): held by the scope of a function or a test
   ended?: Map<string, number>
   // The scope of a block (inBlock)
   block?: true
+  // The scope of a function's or a test's parameters, where the blocks of
+  // its body hand their ended variables
+  func?: true
 }
 
 // === Nested functions (reference 3.4) ===
@@ -4571,7 +4574,7 @@ class CheckContext {
     const around: Scope = group
       ? { parent: group.scope.parent, symbols: new Map([...group.scope.symbols].filter(([name]) => !group.vars.has(name))), cut: { group: group.name, names: group.vars } }
       : this.currentScope
-    const testScope: Scope = { parent: around, symbols: new Map() }
+    const testScope: Scope = { parent: around, symbols: new Map(), func: true }
     const prevScope = this.currentScope
     this.currentScope = testScope
     const prevVariables = this.variables
@@ -4838,7 +4841,7 @@ class CheckContext {
     const prevVariables = this.variables
     this.variables = new Map()
     // Create function scope with params and named returns
-    const funcScope: Scope = { parent: this.currentScope, symbols: new Map() }
+    const funcScope: Scope = { parent: this.currentScope, symbols: new Map(), func: true }
 
     // Add parameters and named returns to scope
     const values = inst ? genericParams(inst.of).filter(isValueParam).map((p) => p.ident as string) : []
@@ -6429,7 +6432,7 @@ class CheckContext {
   // no type is meant.
   unknownIdentifier(name: string, constant = false): string {
     // A variable of a block that has ended (3.3)
-    for (let scope: Scope | null = this.currentScope; scope; scope = scope.parent) {
+    for (let scope: Scope | null = this.currentScope; scope; scope = scope.func ? null : scope.parent) {
       const at = scope.ended?.get(name)
       if (at === undefined) continue
       const which = this.source ? `the let at ${lineAndColumn(this.source, at % INSTANCE_STRIDE)}` : 'a let'
@@ -8363,13 +8366,7 @@ class CheckContext {
     // depth: g((x, 2.5)) is no call of g((f64, f64)). Each leaf's type is
     // the one the look at its argument found, in its branch, where the names
     // the branch declares are seen.
-    // A shorthand field, (x:), is the variable x: its type is the variable's.
-    const leafType = (leaf: AST.Expr): ResolvedType | undefined => {
-      const known = this.exprTypes.get(leaf)
-      if (known || leaf.kind !== 'IdentExpr') return known
-      const sym = this.lookup(leaf.name)
-      return sym && 'type' in sym && sym.kind !== 'type' ? (sym.type as ResolvedType) : undefined
-    }
+    const leafType = (leaf: AST.Expr): ResolvedType | undefined => this.exprTypes.get(leaf)
     // A branch whose value cannot be reached gives none: one that exits, or
     // that leaves before its last statement (if b { return 7  x })
     const exits = (body: AST.FuncBody | AST.Expr) => bodyExits(body, this.exhaustive) ||
@@ -13848,17 +13845,13 @@ class CheckContext {
       return check()
     } finally {
       this.currentScope = outer
-      // Its variables, and those of the blocks that ended in it, for a later
-      // use of one of their names to be told where the one it meant was
-      // seen: kept by the block around it, or the function's scope, which
-      // outlive the scope of a loop's or a branch's binding
+      // Its variables, for a later use of one of their names to be told
+      // where the one it meant was seen: kept by the function's scope (or
+      // the test's), which every later use in the function is inside, and
+      // which no nested function's use walks past to
       let keeper = outer
-      while (!keeper.block && keeper.parent && keeper.parent !== this.moduleScope) keeper = keeper.parent
+      while (!keeper.func && keeper.parent && keeper.parent !== this.moduleScope) keeper = keeper.parent
       const ended = keeper.ended ?? new Map<string, number>()
-      for (const [name, at] of block.ended ?? []) {
-        ended.set(name, at)
-        blockWork.ended++
-      }
       for (const [name, sym] of block.symbols) {
         const at = this.letAt.get(sym)
         if (at !== undefined) ended.set(name, at)
@@ -15177,7 +15170,7 @@ function partsFor(expr: AST.Expr, param: ResolvedType, constructs: boolean): [AS
   const byFields = (elements: AST.Arg[], fields: ResolvedField[]): [AST.Expr, ResolvedType][] =>
     elements.flatMap((e, i): [AST.Expr, ResolvedType][] => {
       const f = e.name ? fields.find((field) => field.name === e.name) : fields[i]
-      const value: AST.Expr | null = e.value ?? (e.name ? { kind: 'IdentExpr', name: e.name, span: e.span } : null)
+      const value = argValue(e)
       return value && f ? [[value, f.type]] : []
     })
   if (expr.kind === 'TupleExpr' && param.kind === 'tuple') return byFields(expr.elements, param.fields)

@@ -5407,9 +5407,19 @@ test "each is 1" {
       return [checkerWork.ended - ended, blockWork.restored - restored]
     }
     const [small, large] = [work(500), work(2000)]
+    // Nested, each block inside the one before
+    const nested = (n: number) => {
+      const body = `${Array.from({ length: n }, (_, k) => `if c { let v${k}: u32 = ${k}`).join('\n')}\n${'}'.repeat(n)}`
+      const [ended, restored] = [checkerWork.ended, blockWork.restored]
+      watOfSource(`export func f(c: bool) -> u32 {\n${body}\n  return 0\n}\n`)
+      return [checkerWork.ended - ended, blockWork.restored - restored]
+    }
+    const [shallow, deep] = [nested(20), nested(80)]
     for (const k of [0, 1]) {
       expect(small[k]).toBeGreaterThan(0)
       expect(large[k]).toBeLessThanOrEqual(4 * small[k] + 8)
+      expect(shallow[k]).toBeGreaterThan(0)
+      expect(deep[k]).toBeLessThanOrEqual(4 * shallow[k] + 8)
     }
   })
 

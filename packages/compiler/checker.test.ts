@@ -3275,6 +3275,9 @@ func k(a: bool) -> u32 => 2
     expect(errs(`${k}func f(a: u32) -> u32 => k((a:, b: 2.5)) + k(V(a:, b: 2.5))`).map((e) => e.split(': ').at(-1)))
       .toEqual(['an integer is made a float only with as, as in a as f64', 'an integer is made a float only with as, as in a as f64'])
     expect(errs(`${k}func f(a: f64) -> u32 => k((a:, b: 2.5)) + k(V(a:, b: 2.5))`)).toEqual([])
+    // A variable of a branch the argument is, as the branch's scope saw it
+    expect(errs(`${k}func f(c: bool, x: u32) -> u32 => k(if c {\n let a = x\n V(a:, b: 2.5)\n} else { V(a: 1.0, b: 2.5) })`).map((e) => e.split(': ').at(-1)))
+      .toEqual(['an integer is made a float only with as, as in a as f64'])
   })
 
   test('what & lays out is the parts of the pointer, slice or array it is given for', () => {
@@ -4677,6 +4680,13 @@ describe('elif let', () => {
     // So is a let in a later plain branch.
     expect(errs('func f(c: bool, p: ?*u32) -> u32 {\n if c { } elif let v = p { } else {\n let t: u32 = 4\n }\n return t\n}'))
       .toEqual(["unknown identifier 't': a let is seen to the end of its block only"])
+  })
+
+  // A nested function's lets are its own: the function around it is not
+  // told of them
+  test('the lets of a nested function are not told of around it', () => {
+    expect(errs('func f() -> u32 {\n func nested() {\n let x: u32 = 0\n }\n let y = x\n return y\n}'))
+      .toEqual(["unknown identifier 'x' — did you mean 'f'?"])
   })
 
   test('takes what an if let takes, with its messages', () => {
