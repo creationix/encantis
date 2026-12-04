@@ -5060,11 +5060,11 @@ test "an f32 def widens from its own type, in data as in code" {
 
 <!-- spec:end -->
 
-An `f32` worked out from an expression, `(16777217.0 + 0.1):f32`, is computed in `f32` step by step, in code and wherever it is laid out in data: as an element, repeated, in a row of a table or of a packed array. The compiler lays out the last three from the `f64` value of the expression, rounded once (a known bug, [#280](https://github.com/creationix/encantis/issues/280)):
+An `f32` worked out from an expression, `(16777217.0 + 0.1):f32`, is computed in `f32` step by step, in code and wherever it is laid out in data: as an element, repeated, in a row of a table or of a packed array, never from the `f64` value of the expression rounded once:
 
 <!-- spec:begin compile -->
 
-```ents known-bug=#280
+```ents
 data flat: *[1]f64 = [(16777217.0 + 0.1):f32]
 data rep: *[2]f64 = [(16777217.0 + 0.1):f32; 2]
 data table: *[1][2]f64 = [[(16777217.0 + 0.1):f32, 0.0]]
@@ -13990,7 +13990,7 @@ A float truncates toward zero, and the `trunc` instructions trap on NaN, an infi
 
 | Encantis | WASM |
 |----------|------|
-| `if`/`elif`/`else` | `if`/`else`, an `elif` as an `if` in the `else` (an `elif let` as the test of an `if let` there); `(if (result T) ...)` where it gives a value. A chain of about 150 `elif` or `elif let` branches nests deeper than wabt reads, and the command line cannot assemble it (a known bug, [#277](https://github.com/creationix/encantis/issues/277), pinned in `spec/checks.md`) |
+| `if`/`elif`/`else` | `if`/`else`, an `elif` as an `if` in the `else` (an `elif let` as the test of an `if let` there); `(if (result T) ...)` where it gives a value. A chain of more than 64 branches, or one that nested would be too deep, is flat as a long `match` is (below): one `block` holds an `if` for each branch, whose `then` leaves the block with its value, and then the `else`. So a chain takes any number of branches (`spec/checks.md` runs one of 200) |
 | `match` | one comparison per arm in the order written, as nested `if`/`else`; with no `_` arm the last `else` is `unreachable`. More than 64 arms (one test each, whatever its patterns), or arms that nested would put code more than 100 `if`s, `block`s and `loop`s deep, are flat instead where that nests less: one `block` holds an `if` for each, whose `then` leaves the block with its value (`br`), and then what the last `else` would be, where that is a flat `match` (a `match` in the `_` arm of a `match`) its `if`s in the same `block`. Nested, the code of the kth arm is k `if`s deep; flat, 2 (the `block` and its `if`). A function whose code would still be more than 100 deep (such a `match` inside loops, or in the arms of other matches), or past the limit of [2.12](#212-limits), is written again with each `match` in the form that nests less. A text tool (wabt, which the command line assembles with) reads nested code to a depth of only about 150, and a function nested deeper than it reads is an error ([2.12](#212-limits)); the tests of an enum's load and store are written the same way |
 | `while c { ... }` | `(block $break (loop $continue (br_if $break (i32.eqz c)) ... (br $continue)))` |
 | `loop { ... }` | `(block $break (loop $continue ... (br $continue)))` |
@@ -14026,7 +14026,7 @@ A value in memory is read and written one wasm value at a time, at its offset ([
 | a wide integer | one `i64.load` per limb, from the lowest | one `i64.store` per limb |
 | a slice, a struct, a fixed array | one access per part, each at its offset | the same |
 
-A constant offset is the instruction's `offset=` immediate: `p.y` of a `*Point` with `type Point = (x: f32, y: f32)` is `(f32.load offset=4 p)`. The compiler adds the offset to the address instead, `(f32.load (i32.add p (i32.const 4)))`, for a field read or written by itself, and uses the immediate only where it reads or writes a whole struct (a known bug, [#158](https://github.com/creationix/encantis/issues/158), pinned in `packages/compiler/codegen.test.ts`). An index computes the address as the start plus the index times the element's size. The alignment the instructions declare is the natural one, which is only a hint: data is not aligned ([9.0](#90-data-layout)), and an unaligned access gives the same result.
+A constant offset is the instruction's `offset=` immediate: `p.y` of a `*Point` with `type Point = (x: f32, y: f32)` is `(f32.load offset=4 p)`. So is the offset of a field of a field, and of a field of an indexed element: `xs[i].y` of a `*[4]Point` is `(f32.load offset=4 (i32.add xs (i32.mul i (i32.const 8))))`. A field read or written by itself and a whole struct read or written are alike: the address and the offset are added without wrapping, so an access that would pass the end of a 32-bit address traps. An index computes the address as the start plus the index times the element's size. The alignment the instructions declare is the natural one, which is only a hint: data is not aligned ([9.0](#90-data-layout)), and an unaligned access gives the same result.
 
 ### 11.5 Functions the Compiler Adds
 

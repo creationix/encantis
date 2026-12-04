@@ -4116,7 +4116,7 @@ describe('zero cost, generic types and comptime function parameters', () => {
   // The size is that of the hand-written side compiled by the branch this one
   // stands on.
   test('a vector for two element types and a sort with three comparators are the module written by hand', async () => {
-    expect(await expectSameWasm(ZC2_GENERIC, ZC2_BY_HAND)).toHaveLength(1314)
+    expect(await expectSameWasm(ZC2_GENERIC, ZC2_BY_HAND)).toHaveLength(1242)
     const wat = watOfSource(ZC2_GENERIC)
     expect(funcs(wat)).toEqual([
       'alloc', "vec<''u8>", 'vec<u64>', "push<''u8>", 'push<u64>', "items<''u8>", 'items<u64>',
@@ -4128,7 +4128,7 @@ describe('zero cost, generic types and comptime function parameters', () => {
   })
 
   test('with fields through the pointer, the header stored and loaded whole, and struct elements', async () => {
-    expect(await expectSameWasm(NATURAL_GENERIC, NATURAL_BY_HAND)).toHaveLength(907)
+    expect(await expectSameWasm(NATURAL_GENERIC, NATURAL_BY_HAND)).toHaveLength(853)
     const { slots } = await run(NATURAL_GENERIC)
     // The fifth slot is used: its hash, 4 * 7, and the capacity grown to 8.
     expect(slots(5)).toBe(28 + 8)
@@ -4706,7 +4706,7 @@ describe('zero cost, method calls and functions that share a name', () => {
   test('the stage 2 program written with method calls is the same module written by hand', async () => {
     expect(ZC2_METHODS).not.toBe(ZC2_GENERIC)
     expect(ZC2_METHODS.match(/\.(push|items|sort)\(/g)).toHaveLength(9)
-    expect(await expectSameWasm(ZC2_METHODS, ZC2_BY_HAND)).toHaveLength(1314)
+    expect(await expectSameWasm(ZC2_METHODS, ZC2_BY_HAND)).toHaveLength(1242)
   })
 
   test('x.f(a) and f(x, a) are the same code', async () => {
@@ -5793,11 +5793,10 @@ describe('examples/generics', () => {
   })
 })
 
-// A known bug of this compiler, pinned: the test fails while the bug is there
-// and is to lose its `.failing` with the fix.
-describe('known bugs', () => {
-  // bucket(K = u32) calls lib's own hash(k: u32), so main's is never called.
-  test.failing("#139: a function an imported generic's instance does not call is never used", async () => {
+describe('a function an imported generic calls at its site', () => {
+  // bucket(K = u32) calls lib's own hash(k: u32), so main's is never called
+  // (#139): only the function a call picks is used, of those of its name.
+  test("is used, and another of its name that nothing calls is not", async () => {
     const dir = await mkdtemp(join(tmpdir(), 'encantis-generics-'))
     try {
       await writeFile(join(dir, 'lib.ents'), 'func hash(k: u32) -> u32 => k\nexport func bucket(comptime K: type, k: K, n: u32) -> u32 => hash(k) % n\n')

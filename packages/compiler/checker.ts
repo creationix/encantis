@@ -7473,8 +7473,11 @@ class CheckContext {
     if (expr.kind === 'TupleExpr' || expr.kind === 'CallExpr') {
       // A struct inside a nested literal is checked as any struct value is;
       // (x) around anything else is grouping.
+      // (x) is grouping, unless a type is written on it: ((a + b)):f32 is
+      // an f32, computed in f32, which then meets the element type (#280).
+      const annotated = value !== expr && hasAnnotation(value)
       if (t.kind === 'tuple') this.checkExpr(expr, type)
-      else if (expr.kind === 'TupleExpr' && expr.elements.length === 1 && expr.elements[0].value) {
+      else if (!annotated && expr.kind === 'TupleExpr' && expr.elements.length === 1 && expr.elements[0].value) {
         this.checkStringElements(expr.elements[0].value, type, counted, prefix, among)
       } else if (among) this.checkExpr(value, type)
       return
@@ -7937,9 +7940,11 @@ class CheckContext {
         if (atSite.length > 1) {
           const member = this.pickOverload(expr, name, atSite)
           if (member === null) return RECOVERY
+          this.calledAtSite(expr, member)
           named = this.moduleScope.symbols.get(member) as Symbol & { kind: 'func' }
           this.calls.set(expr, { ...expr, callee: { ...expr.callee, name: member } })
         } else {
+          this.calledAtSite(expr, atSite[0])
           const only = this.moduleScope.symbols.get(atSite[0]) as Symbol & { kind: 'func' }
           named = only
           this.calls.set(expr, { ...expr, callee: { ...expr.callee, name: atSite[0] } })
@@ -8625,12 +8630,26 @@ class CheckContext {
       const sym = site.moduleScope.symbols.get(member) as Symbol & { kind: 'func' }
       const alias = this.externFunc(site, member)
       if (!this.moduleScope.symbols.has(alias)) this.moduleScope.symbols.set(alias, { kind: 'func', type: sym.type })
-      const calls = site.calledFromInstances.get(member) ?? []
-      const call = { path: this.filePath ?? '', offset: expr.callee.span.start % INSTANCE_STRIDE, label: inst.label }
-      if (!calls.some((c) => c.path === call.path && c.offset === call.offset)) calls.push(call)
-      site.calledFromInstances.set(member, calls)
+      this.siteMembers.set(alias, member)
       return alias
     })
+  }
+
+  // The site's function each alias callAtSite made stands for
+  private siteMembers = new Map<string, string>()
+
+  // The site's function a call of an instance's body is, by the alias it is
+  // called by here: used by the instance, though nothing in its own module
+  // calls it. Only the one the call picks, of the functions of its name (#139).
+  private calledAtSite(expr: AST.CallExpr, alias: string): void {
+    const inst = this.currentInstance
+    const site = inst?.site
+    const member = this.siteMembers.get(alias)
+    if (!inst || !site || member === undefined) return
+    const calls = site.calledFromInstances.get(member) ?? []
+    const call = { path: this.filePath ?? '', offset: expr.callee.span.start % INSTANCE_STRIDE, label: inst.label }
+    if (!calls.some((c) => c.path === call.path && c.offset === call.offset)) calls.push(call)
+    site.calledFromInstances.set(member, calls)
   }
 
   // The functions of the name an instance's site has for a call of its body,
@@ -13232,6 +13251,7 @@ class CheckContext {
         if (called && def !== undefined) this.guessedCalls.push({ generic: decl, def, use: offset })
       }
     }
+    this.fieldsNamedIn(decl, locals)
     // A type parameter is in no instance: the copy is made without it, and
     // with the type in the place of every use. Where it is declared and used
     // is read off the declaration too, for the editor to find; so are the
@@ -13244,6 +13264,62 @@ class CheckContext {
       this.references.set(declared, uses)
       for (const use of uses) this.symbolRefs.set(use, declared)
     }
+  }
+
+  // The fields of the module's structs that a generic's body names where the
+  // struct is known without types: a constructor of a struct the module
+  // declares, P(n: 1), or of a variant, Rgb(r: 1, g: 2, b: 3), and a field of a parameter whose type is such a struct
+  // or a pointer to one, p.n with p: *P. Uses of the fields, instantiated or
+  // not, for rename to find in a body no instance checks (#282). A name the
+  // body declares again is not followed.
+  private fieldsNamedIn(decl: AST.FuncDecl, locals: Set<string>): void {
+    const typeParams = new Set(genericParams(decl).filter((p) => p.comptime).map((p) => p.ident))
+    const structNamed = (name: string): TupleRT | null => {
+      if (typeParams.has(name)) return null
+      const sym = this.moduleScope.symbols.get(name)
+      if (sym?.kind !== 'type') return null
+      const u = unwrap(sym.type)
+      return u.kind === 'tuple' ? u : null
+    }
+    // A variant's payload, Rgb(r: 1, g: 2, b: 3)
+    const variantFields = (name: string): ResolvedField[] | undefined => {
+      const sym = this.moduleScope.symbols.get(name)
+      if (sym?.kind !== 'variant') return undefined
+      const e = unwrap(sym.type)
+      return e.kind === 'enum' ? (e.variants[sym.index].fields ?? undefined) : undefined
+    }
+    const structOf = (type: AST.Type): TupleRT | null =>
+      type.kind === 'TypeRef' ? structNamed(type.name)
+        : type.kind === 'PointerType' && type.pointee.kind === 'TypeRef' ? structNamed(type.pointee.name)
+        : null
+    const params = new Map<string, TupleRT>()
+    for (const param of genericParams(decl)) {
+      const struct = !param.comptime && param.ident ? structOf(param.type) : null
+      if (struct && param.ident) params.set(param.ident, struct)
+    }
+    const visit = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        node.forEach(visit)
+        return
+      }
+      if (node === null || typeof node !== 'object' || node instanceof Uint8Array) return
+      const n = node as AST.Expr
+      if (n.kind === 'CallExpr' && n.callee.kind === 'IdentExpr' && !locals.has(n.callee.name)) {
+        const fields = structNamed(n.callee.name)?.fields ?? variantFields(n.callee.name)
+        for (const arg of n.args) {
+          const field = arg.name ? fields?.find((f) => f.name === arg.name) : undefined
+          if (field) this.usedField(field, arg.span.start)
+        }
+      }
+      if (n.kind === 'MemberExpr' && n.member.kind === 'field' && n.object.kind === 'IdentExpr') {
+        const struct = params.get(n.object.name)
+        const name = n.member.name
+        const field = struct?.fields.find((f) => f.name === name)
+        if (field) this.usedField(field, n.span.end - name.length)
+      }
+      for (const [key, value] of Object.entries(n)) if (key !== 'span') visit(value)
+    }
+    visit(decl.body)
   }
 
   // The literals of an instance body are registered when the body is checked,
@@ -17109,6 +17185,16 @@ function unmarkMut(expr: AST.Expr): void {
   if (!impliedMut.has(expr)) return
   impliedMut.delete(expr)
   ;(expr as { mut?: boolean }).mut = false
+}
+
+// Whether a type is written on an expression, through parentheses:
+// ((a + b)):f32, ((x:u8)).
+function hasAnnotation(expr: AST.Expr): boolean {
+  for (;;) {
+    if (expr.kind === 'AnnotationExpr') return true
+    if (expr.kind !== 'GroupExpr') return false
+    expr = expr.expr
+  }
 }
 
 // Whether a literal is written with `mut` (mut [1, 2], mut "ab":[]mut u8).
