@@ -324,6 +324,60 @@ An effect system would put in a function's type what it does: write memory, call
 
 **Recommendation: not now.** Module imports already state a module's capabilities at its boundary, which is what WASI-style safety needs. A per-function effect system is a large addition that should earn its place in the feature review. The one effect worth deciding early is **purity, for compile-time evaluation**, if `comptime` grows beyond conditions and constants. It can be inferred per function, without new syntax.
 
+### 5.12 Spatial safety for native code with no checks
+
+**Why it matters:** `encantis lib --checks none` compiles to C with no check on any load or store. There, an address outside linear memory reads or writes the *host program's* memory, so the wasm sandbox argument doesn't apply. (`guard` gives the same zero per-access cost on 64-bit hosts through guard pages, so `none` matters most for 32-bit and embedded targets.)
+
+**The owner's direction (2026-12-04):** full Rust semantics (ownership, borrows, lifetimes) are ruled out: "at that point people would just use rust". Encantis aims for spatial safety that costs nothing per access, with temporal bugs left to the programmer, as in C and Zig.
+
+**What has to be proven:** wasm memory never shrinks, so only *spatial* errors escape to the host. Every access must land in `[0, memory size)`. A use after free, or after a stack or bump reset, still lands inside linear memory: a logic bug in the module, never a write to the host. So spatial proofs are what make `none` safe. Affine types and regions (§5.9) would help correctness but not this.
+
+**Today:**
+- Indexes are proven: ranges, `if let` and `??` on `*[N]T` and slices.
+- Optionals are resolved before use, and const pointers aren't written.
+- But a pointer itself is trusted to cover what it points to, and it's made in ways nothing checks:
+
+| Source of an unproven address | examples + lib | Monkey Fist |
+|---|---:|---:|
+| `[*]T` (many-pointer) in a parameter or field | 23 | 93 |
+| Casts to a many-pointer (`as [*]T`) | 57 | 179 |
+| Casts to any pointer (`as *T`, `as [*]T`) | 93 | 235 |
+| Frames, `*[!]T`, scanned to a terminator | 9 | 0 |
+| Pointers and slices an export is given by the host | every export that takes one | every export that takes one |
+
+**What the casts are for, in Monkey Fist:**
+- Most are an allocation typed by hand, then sliced: `let out = alloc(total * 4) as [*]mut i32`, then `out[0..total]`. 97 of its many-pointer types are `[*]mut i32`.
+- The rest reinterpret a host buffer of `i32`s as structs: `((&base[k]) as [*]Pt)[0..n]`.
+
+`metrics.ents` (30), `hexbuild.ents` (28), `gridgen.ents` (15) and `square.ents` (12) have most of them.
+
+**Options:**
+- **S1, trust pointers, as today.** `none` is safe only if the program is correct.
+- **S2, pointers valid by construction, checked once where they're born.** A `*T`, `*[N]T` or `[]T` always covers memory inside linear memory (`addr + size ≤ memory size`), so loads and stores through it need no check. A pointer is born:
+  - from `data`, proven at compile time;
+  - from a typed allocator, `alloc(T, n) -> []mut T`, with one comparison or `memory.grow` per allocation;
+  - from an export's parameters, checked at entry, as plain host references are checked for null today;
+  - from a reinterpreting view, `view(T, bytes)` checked once for size and alignment, in place of `as [*]T`.
+
+  Integer-to-pointer casts, many-pointer indexing and arithmetic, and frame scans become the explicit escape hatches, marked `unsafe`.
+- **S3, as S2, but the hatches get checked forms instead of `unsafe`:** a many-pointer must become a slice, with a length, before it's indexed. That leaves no unchecked hatch at all, except casting an integer to a pointer.
+
+| | S1 | **S2 (recommended)** | S3 |
+|---|---|---|---|
+| `--checks none` is safe | Only for correct programs | Outside `unsafe`, yes | Yes, except integer-to-pointer casts |
+| Cost per access | None | None | None |
+| Cost elsewhere | None | One check per allocation, per export entry and per view | The same, plus a length carried where code has a many-pointer today |
+| Code to change | None | Hand-typed allocations become `alloc(T, n)`, host buffers become views, and the rest is marked `unsafe` | As S2, and every many-pointer that's indexed carries a length |
+| Fit with "little magic" | — | Good: the checks are at visible places, and `unsafe` shows the rest | Good |
+| Cost to implement cleanly | — | Low: validity is checked at the coercion sites and pointer births | Low |
+
+**Recommendation: S2.**
+- It keeps C-level control: many-pointers and casts stay, just marked.
+- It makes `none` safe for all code outside `unsafe` blocks.
+- Most of Monkey Fist's casts go away with a typed allocator and a view, so the `unsafe` that remains is small.
+
+**Call depth:** `none` also doesn't count recursion, so unbounded recursion overflows the host's native stack. That's separate from types. Either a stack check at each export's entry, using an estimated worst depth, or a rule that `none` refuses recursion the compiler can't bound. It's for the feature review of `encantis lib`.
+
 ## 6. The recommended design, worked through
 
 B (bidirectional, local variables), L2 (literal classes), W2 (bounds over the lattice), O3 with R2 (requirements), C2, N2 and flow facts in their own pass. A function body is checked in four steps:
@@ -384,6 +438,7 @@ The same body with an overloaded call would be resolved under O3 only by *requir
 7. **Should struct and array values widen field by field** (§5.2 open question), or only literals?
 8. **Field requirements on type parameters: P1** (none, recommended: no code reads a field of a `T`) **or P2** (restricted row polymorphism)?
 9. **Linear and affine types, and effects:** confirm they're deferred to the feature review (§5.9, §5.11).
+10. **Spatial safety for `--checks none`: S2** (pointers valid by construction, with `unsafe` hatches, recommended), **S3** (checked hatches) or **S1** (trust, as today)?
 
 ## References
 
