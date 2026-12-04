@@ -1425,6 +1425,19 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.IdentPattern
   },
 
+  // _ binds nothing: a pattern named _, which no variable can be
+  Pattern_discard(_underscore) {
+    return {
+      kind: 'IdentPattern',
+      name: '_',
+      span: span(this),
+    } as AST.IdentPattern
+  },
+
+  bindingName(name) {
+    return name.sourceString
+  },
+
   PatternList(list) {
     return list.asIteration().children.map((e: ohm.Node) => e.toAST())
   },

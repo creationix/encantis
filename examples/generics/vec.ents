@@ -109,7 +109,7 @@ test "sizes and constructors follow the type arguments" {
 
 test "sum_to gives back the space it takes" {
   let before = top
-  for k in 1000 {
+  for _ in 1000 {
     assert sum_to(100) == 4950
   }
   assert top == before

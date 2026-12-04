@@ -125,7 +125,7 @@ export func fe_eq(f: Fe, g: Fe) -> bool {
 
 // f squared n times: f^(2^n)
 func fe_sq_n(f: Fe, n: u32) -> Fe {
-  for i in n {
+  for _ in n {
     f = fe_sq(f)
   }
   return f

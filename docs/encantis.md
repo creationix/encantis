@@ -191,7 +191,7 @@ test "the first line is skipped" {
 
 An identifier (a name) starts with a lowercase ASCII letter `a`–`z` and goes on with ASCII letters, digits and `_`. It names a variable, a parameter, a function, a field, a `def`, a `data` block or a global: `count`, `prime32_1`, `merge_round64`, `my_var_2`, `x2`.
 
-- A name never starts with `_`, a digit or an uppercase letter: `_count`, `2x` and `Count` are not names (`Count` is a type name, [1.3](#13-type-identifiers)). `_` alone is not a name either: it is the wildcard of a match arm ([6.3](#63-patterns-in-match-arms)) and the length left to the compiler in `[_]T`.
+- A name never starts with `_`, a digit or an uppercase letter: `_count`, `2x` and `Count` are not names (`Count` is a type name, [1.3](#13-type-identifiers)). `_` alone is not a name either: it is the wildcard of a match arm ([6.3](#63-patterns-in-match-arms)), the length left to the compiler in `[_]T`, and a part of a `let` or `set` pattern, or a loop variable, that binds nothing ([6.5](#65-let-destructuring)).
 - A `-` is never part of a name: `n-1` is `n` minus 1, with or without spaces, and the formatter prints every binary `-` with them.
 - Names are ASCII: another letter in a name is a syntax error where it stands (`let größe = 1`, at the `ö`). A wasm name is ASCII, and so is a name of the module's exports and imports.
 - A keyword is reserved only as a whole word: `if_x`, `memory_size`, `true_ish` and `format` are names ([1.4](#14-reserved-keywords)). The names of the primitive types (`u8`, `i32`, `f64`, `bool`, …) and of the builtins (`max`, `memcpy`, …) are not reserved, though naming a variable `u8` only confuses its reader.
@@ -227,7 +227,7 @@ func f() -> u32 {
 ```
 
 ```errors
-Line 2, col 7
+Line 2, col 8
 ```
 
 ```ents
@@ -7379,7 +7379,7 @@ shift count 33 is not below the width of u32, 32 bits
 
 <!-- spec:end -->
 
-A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it takes the count's type, without its range: `let m = 1 << n` is a `u32` for `n: u32`. `let w: u32 = 1 << n` with `n: u8` is a 32-bit shift, 256 for `n = 8`, and `256 << n` returned as a `u32` is one too: the constant has to fit only the type the shift ends up with, and so does a constant count and the result: `1 << (32:u32)` returned as a `u64` is 4294967296, and `1 << (8:u32)` returned as a `u8` is `shift count 8 is not below the width of u8, 8 bits`. That type has no range, so `1 << n` returned as a `u32#4` is `cannot assign u32 to u32#4`.
+A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it takes the count's type, without its range: `let m = 1 << n` is a `u32` for `n: u32`. `let w: u32 = 1 << n` with `n: u8` is a 32-bit shift, 256 for `n = 8`, and `256 << n` returned as a `u32` is one too: the constant has to fit only the type the shift ends up with, and so does a constant count and the result: `1 << (32:u32)` returned as a `u64` is 4294967296, and `1 << (8:u32)` returned as a `u8` is `shift count 8 is not below the width of u8, 8 bits`. That type has no range, so `1 << n` returned as a `u32#4` is `cannot assign u32 to u32#4`. A constant shift is a constant all the same, and bounds what it is used with as any typed constant does: `x & (1 << (2:u32))` is a `u32#5`, which indexes eight elements.
 
 A rotation is always within the value's own width, whatever the count's type: `x <<< 1` on a `u8` moves its top bit to the bottom.
 
@@ -7402,6 +7402,8 @@ func rotr(x: u32, n: u32) -> u32 => x >>> n
 func swap_nibbles(b: u8) -> u8 => b <<< 4
 func page(n: u8) -> u32 => 256 << n            // a u32 shift: 256 needs no u8
 func big() -> u64 => 1 << (32:u32)             // a u64 shift, as it is used
+data eight = [1:u8, 2, 3, 4, 5, 6, 7, 8]
+func pick4(x: u32) -> u8 => eight[x & (1 << (2:u32))]   // x & 4 is a u32#5
 
 test "bits" {
   assert align(9) == 16
@@ -7418,6 +7420,7 @@ test "bits" {
   assert swap_nibbles(0x12) == 0x21
   assert page(2) == 1024
   assert big() == 4294967296
+  assert pick4(4) == 5 && pick4(3) == 1
 }
 ```
 
@@ -7760,7 +7763,7 @@ cannot set 'sum': not defined (use 'let' to create a new binding)
 
 <!-- spec:end -->
 
-A pattern by position has exactly one part for each field of the value, `_` for a field it leaves ([6.5](#65-let-destructuring)): `set (a, _, c) = f()`. The compiler gets this wrong (known bugs): for a `set` from a call it accepts more parts than the value has and leaves the extra variables as they were; it accepts fewer parts and sets the first fields; with a tuple literal written out it refuses a shorter pattern (`cannot assign (int(1), int(2), int(3)) to (u32, u32)`); and `_` is a syntax error. So write exactly as many parts as the value has, each a name.
+A pattern by position has exactly one part for each field of the value, `_` for a field it leaves ([6.5](#65-let-destructuring)): `set (a, _, c) = f()`. More parts or fewer are an error, as for a `let` (`tuple has 2 fields, but pattern has 3`, `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`).
 
 #### Compound Assignment
 
@@ -9210,7 +9213,7 @@ cannot assign to 'i': a loop variable is read-only: copy it into a let to change
 - a pointer to a fixed array, `*[N]T` or `*mut [N]T`: a `data` block, a string literal, or a fixed array that lies in memory, such as the field `p.cells` of the struct a pointer `p` points to;
 - a table, `*[N][M]T`, whose elements are its row pointers, each a `*[M]T` ([Nesting](#nesting)). An array of pointers to framed or packed rows, `*[N]*[!]T`, is a pointer to a fixed array, each element a `*[!]T`.
 
-The loop walks a pointer from the first element to the end of the array, loading each element into the variable as it gets there, so it needs no bounds checks. It runs one pass for each element, `N` for a `*[N]T` and `len` for a slice, from whatever address it starts at: a `*[N]T` walk stops when the pointer reaches the address `N` elements past its start, and a slice walk counts the elements it has left ([11.3](#113-control-flow-instructions)). A slice or array pointer is not checked against memory, so one that reaches past the end of memory, made from a number (`(0xFFFFFFF0 as [*]u8, 32)`, `4096 as *[1073741823]u32`) or with a length too large for its address, traps at the first element past the end, as a load there does ([9.7](#97-traps)), after the passes over the elements before it. (In a memory of 65536 pages, which every 32-bit address is in, the pointer goes on from the last address to 0 instead, and only an element that straddles 2^32 traps.) The slice or pointer is evaluated once, before the loop: assigning another slice to the variable it came from changes nothing about the loop. The elements are read one pass at a time, so a write to a later element in the body is what the loop reads when it gets there. An element can be of any type: a struct or a slice is loaded whole, each of its values into a register. The variable is a copy, and read-only: to change it, copy it into a `let`.
+The loop walks a pointer from the first element to the end of the array, loading each element into the variable as it gets there, so it needs no bounds checks. It runs one pass for each element, `N` for a `*[N]T` and `len` for a slice, from whatever address it starts at: a `*[N]T` walk stops when the pointer reaches the address `N` elements past its start, and a slice walk counts the elements it has left ([11.3](#113-control-flow-instructions)). A slice or array pointer is not checked against memory, so one that reaches past the end of memory, made from a number (`(0xFFFFFFF0 as [*]u8, 32)`, `4096 as *[1073741823]u32`) or with a length too large for its address, traps at the first element past the end, as a load there does ([9.7](#97-traps)), after the passes over the elements before it. A loop whose element is `_` loads nothing, so it runs its passes without that trap. (In a memory of 65536 pages, which every 32-bit address is in, the pointer goes on from the last address to 0 instead, and only an element that straddles 2^32 traps.) The slice or pointer is evaluated once, before the loop: assigning another slice to the variable it came from changes nothing about the loop. The elements are read one pass at a time, so a write to a later element in the body is what the loop reads when it gets there. An element can be of any type: a struct or a slice is loaded whole, each of its values into a register. The variable is a copy, and read-only: to change it, copy it into a `let`.
 
 <!-- spec:begin compile -->
 
@@ -10093,7 +10096,7 @@ A pattern is written where a value is taken apart or tested. There are two kinds
 | `(f: name)` | the field named `f`, to `name` |
 | `a, b, ...` | right after `let` or `set`, without parentheses, plain names only: the same as `(a, b, ...)` |
 
-A pattern by name binds the fields it names, in any order, and leaves the others; a name the struct does not have is `field 'size' not found in Header`. By-position and by-name parts can be mixed, and a part by position takes the field at its own place in the pattern, counting the parts by name before it: in `let (x, y:) = p`, `x` is the first field and `y` the field named `y`, and in `let (count:, v) = h` for the `Header` below, `v` is the second field, `version`. So write the parts by position first. Give each field one part: where two take one, as in `let (y:, b) = q` for a `q: (x: i32, y: i32)`, the compiler sets only the last of them and leaves the other as it was (a known bug). In a pattern, parentheses always make a pattern by position, also around one name: `let (x) = pair()` binds the first element, `set (q) = pair()` sets `q` from it, and `let (x) = 5:u32` is `cannot destructure non-tuple type: u32` (in an expression, `(x)` is grouping, [2.7](#27-tuple-types)). After `f:` comes a name, not a pattern: `let (pos: (x:, y:)) = b` is a syntax error (bind `pos`, then take it apart with another `let`). `_` is not a pattern either: name a part that is not used, or leave out parts at the end, since a pattern by position may have fewer parts than the value has fields (more is `tuple has 2 fields, but pattern has 3`). A constructor pattern, `let Point(x, y) = p`, is not implemented: it is a syntax error ([6.5](#65-let-destructuring)).
+A pattern by name binds the fields it names, in any order, and leaves the others; a name the struct does not have is `field 'size' not found in Header`. By-position and by-name parts can be mixed, and a part by position takes the field at its own place in the pattern, counting the parts by name before it: in `let (x, y:) = p`, `x` is the first field and `y` the field named `y`, and in `let (count:, v) = h` for the `Header` below, `v` is the second field, `version`. So write the parts by position first. A pattern with a part by name takes the fields it names and those its parts by position are at, so it may leave fields out. Give each field one part: where two take one, as in `let (y:, b) = q` for a `q: (x: i32, y: i32)`, it is `field 'y' of (x: i32, y: i32) is taken by two parts of the pattern`. In a pattern, parentheses always make a pattern by position, also around one name: `(x)` takes apart a tuple of one field, so `let (x) = pair()` for a pair is `tuple has 2 fields, but pattern has 1: ...`; write `let (x, _) = pair()` to bind the first element, and `set (q, _) = pair()` to set `q` from it. `let (x) = 5:u32` is `cannot destructure non-tuple type: u32` (in an expression, `(x)` is grouping, [2.7](#27-tuple-types)). After `f:` comes a name, not a pattern: `let (pos: (x:, y:)) = b` is a syntax error (bind `pos`, then take it apart with another `let`). `_` is a part that binds nothing, and a pattern by position has a part for each field, `_` for one it skips ([6.5](#65-let-destructuring)). A constructor pattern, `let Point(x, y) = p`, is not implemented: it is a syntax error ([6.5](#65-let-destructuring)).
 
 <!-- spec:begin compile -->
 
@@ -10724,7 +10727,7 @@ runtime index on []Color requires 'if let' or '??'
 
 `let` and `set` take a value apart with a binding pattern ([6.1](#61-pattern-forms)): by position, by field name, nested by position, or as names after `let` without parentheses. A `let` declares the variables ([3.3](#33-variables)); a `set` assigns variables that exist ([4.5](#45-assignment-and-compound-assignment)). Both take apart tuples, structs and the several results of a call. They do not take apart a slice (`cannot destructure non-tuple type: []u8`: read its `.ptr` and `.len`) or a pointer (`cannot destructure non-tuple type: *Point`): take apart what the pointer points at, `let (x, y) = p.*`. The whole value is computed before any variable is given its part.
 
-**Every part, and `_`.** A pattern by position has a part for each field of what it takes apart, no more and no fewer: `let (a, b) = triple()`, for a function with three results, is an error, as `let (a, b, c, d) = triple()` is. A part that binds nothing is written `_`: `let (_, b, _) = triple()`, `let q, _ = divmod(n, 5)`, `set (x, _) = p`. `_` is no name: it can be written several times and nothing reads it. It is also a loop variable that binds nothing, `for _ in n`. The compiler accepts a pattern with fewer parts, binding the first fields, and refuses `_` as a syntax error, in a pattern and as a loop variable (known bugs): until they are fixed, give each part a name, and the loop a variable it does not read.
+**Every part, and `_`.** A pattern by position has a part for each field of what it takes apart, no more and no fewer: `let (a, b) = triple()`, for a function with three results, is an error, as `let (a, b, c, d) = triple()` is. A part that binds nothing is written `_`: `let (_, b, _) = triple()`, `let q, _ = divmod(n, 5)`, `set (x, _) = p`. `_` is no name: it can be written several times and nothing reads it. It is also a loop variable that binds nothing, `for _ in n`, `for _, x in xs`, `for _, _ in xs`. Its value is computed and dropped: no local holds it, and an element that is `_` is not loaded. In a `set`, the parts that name variables take their types as in any `set`, and a `_` takes the type its part of the value has by itself: with `a: i64`, `set (a, _) = (1, 2)` gives `a` the `i64` 1. A global needs a name: `global _ = 1` is `a global needs a name: _ binds nothing`. Fewer parts are `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`, more are `tuple has 3 fields, but pattern has 4`, and two parts that take one field are `field 'y' of Point is taken by two parts of the pattern`. A pattern by name alone takes the fields it names.
 
 <!-- spec:begin compile -->
 
@@ -10748,6 +10751,108 @@ test "let takes a value apart" {
   assert a + b + c == 6
   assert length2(Segment(Point(1.0, 1.0), Point(4.0, 5.0))) == 25.0
 }
+
+func triple() -> (u32, u32, u32) => (1, 2, 3)
+
+test "_ binds nothing" {
+  let (_, b, _) = triple()
+  let q, _ = divmod(17, 5)
+  let x: f64 = 0.0
+  set (x, _) = Point(2.0, 3.0)
+  let t: u32 = 0
+  for _ in 4 { t += 1 }
+  for _ in 2 { for _ in 3 { t += 1 } }
+  for _, v in &[5:u32, 6] { t += v }
+  for _, _ in &[1.5, 2.5] { t += 1 }
+  assert b == 2 && q == 3 && x == 2.0
+  assert t == 23
+}
+
+test "the other parts of a set keep their types" {
+  let a: i64 = 0
+  let w: u8 = 0
+  set (a, _) = (1, 2)
+  set (a, (w, _)) = (a + 1, (3, 4))
+  set (a, _) = if w == 3 { (5, 1) } else { (6, 2) }
+  assert a == 5 && w == 3
+}
+
+func either(c: bool, x: i32, y: u32) -> i64 {
+  let a: i64 = 0
+  set (a, _) = if c { (x, 1) } else { (y, 2) }     // each branch's a widens to i64
+  set (a, _) = match c { true => (a, 1:u8), false => (a, 300) }
+  return a
+}
+
+func nested(c: bool, x: i32, y: u32) -> i64 {
+  let a: i64 = 0
+  let b: i64 = 0
+  set (a, (b, _)) = if c { (1, (x, 1)) } else { (2, (y, 2)) }
+  return a + b
+}
+
+func bound(p: ?*u8, x: i32, y: u32) -> i64 {
+  let a: i64 = 0
+  set (a, _) = if let q = p { (x, q.*) } else { (y, 0:u8) }   // q is seen in its branch
+  return a
+}
+
+func stops(stop: bool, c: bool, x: i32, y: u32) -> i64 {
+  let a: i64 = 0
+  set (a, _) = if stop { return 0 } elif c { (x, 1) } else { (y, 2) }   // a branch that exits gives nothing
+  return a
+}
+
+data nine = [9:u8]
+
+test "a _ beside branches that differ" {
+  assert stops(true, true, -3, 4) == 0 && stops(false, true, -3, 4) == -3 && stops(false, false, -3, 4) == 4
+  assert nested(true, -3, 4) == -2 && nested(false, -3, 4) == 6
+  assert bound(nine as *u8, -3, 4) == -3 && bound(0, -3, 4) == 4
+  assert either(true, -3, 4) == -3
+  assert either(false, -3, 4) == 4
+}
+```
+
+```ents
+global _ = 1
+```
+
+```errors
+a global needs a name: _ binds nothing
+```
+
+```ents
+func triple() -> (u32, u32, u32) => (1, 2, 3)
+type Point = (x: i32, y: i32)
+
+func short() -> u32 {
+  let (a, b) = triple()
+  return a + b
+}
+func long() -> u32 {
+  let a: u32 = 0
+  let b: u32 = 0
+  let c: u32 = 0
+  let d: u32 = 0
+  set (a, b, c, d) = triple()
+  return a
+}
+func twice(p: Point) -> i32 {
+  let (y:, b) = p
+  return y + b
+}
+func first() -> u32 {
+  let (x) = triple()
+  return x
+}
+```
+
+```errors
+tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips
+tuple has 3 fields, but pattern has 4
+field 'y' of Point is taken by two parts of the pattern
+tuple has 3 fields, but pattern has 1: a pattern by position has a part for each field, _ for one it skips
 ```
 
 <!-- spec:end -->
@@ -13348,7 +13453,7 @@ These trap:
 | integer `/` and `%` by zero | `a / b` or `a % b` with `b` zero: signed or unsigned, any width |
 | signed `/` that overflows | the most negative value divided by -1, `-2147483648 / -1` (its `%` is 0, no trap) |
 | a float cast to an integer that cannot hold it | `x as i32` with `x` NaN, infinite or out of the range of the 32- or 64-bit integer it is truncated to: `1.0e30 as i32`, `-1.0 as u8` (a narrower type is truncated to 32 bits first, then masked: `300.0 as u8` is 44) |
-| a load or a store past the end of memory | a many-pointer indexed far past its data, a pointer cast from a number, a `*[!]T` length scan that finds no terminator before the end, an element loop over a slice or `*[N]T` that reaches past the end, at the first element past it ([Elements](#elements)) |
+| a load or a store past the end of memory | a many-pointer indexed far past its data, a pointer cast from a number, a `*[!]T` length scan that finds no terminator before the end, an element loop over a slice or `*[N]T` that reaches past the end, at the first element past it (one whose element is `_` loads none) ([Elements](#elements)) |
 | `memcpy`, a range fill or a range copy past the end of memory | a length known only at run time that is too large ([10.3](#103-memory-builtins)) |
 | a `match` whose subject matches no arm, with no `_` arm | [5.4](#54-match-expressions) |
 | an `assert` whose condition is false | outside `encantis test` as well |
