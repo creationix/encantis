@@ -2067,7 +2067,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
     return num.toAST()
   },
 
-  malformedNumber(_neg, _digit, _tail) {
+  malformedNumber(_neg, _int, _dot, _frac, _e, _sign, _exp, _tail) {
     const text = this.sourceString
     const digits = text.replace(/^-/, '')
     const why = digits.startsWith('0d')

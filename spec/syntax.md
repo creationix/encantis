@@ -119,6 +119,48 @@ A digit outside its radix makes the whole literal malformed, not a shorter liter
 12a is no number: a number is digits, and a name cannot start with one
 ```
 
+A float that is refused is refused whole, never read as its integer part followed by the rest:
+
+```ents Expr
+1.0foo
+```
+
+```errors
+1.0foo is no number: a number is digits, and a name cannot start with one
+```
+
+```ents Expr
+1e-10
+```
+
+```errors
+1e-10 is no number: a float has digits on both sides of its point: write 1.0e-10
+```
+
+```ents Expr
+1.5e3x
+```
+
+```errors
+1.5e3x is no number: a number is digits, and a name cannot start with one
+```
+
+A valid float with a signed exponent is one literal:
+
+```ents Expr
+1.0e-10
+```
+
+```json AST
+{
+  "kind": "LiteralExpr",
+  "value": {
+    "kind": "float",
+    "value": 1e-10
+  }
+}
+```
+
 A floating point literal:
 
 ```ents Expr
