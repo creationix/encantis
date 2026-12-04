@@ -2059,8 +2059,29 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.ArrayExpr
   },
 
-  numberLiteral(num) {
+  numberLiteral_float(num) {
     return num.toAST()
+  },
+
+  numberLiteral_int(num) {
+    return num.toAST()
+  },
+
+  malformedNumber(_neg, _int, _dot, _frac, _e, _sign, _exp, _tail) {
+    const text = this.sourceString
+    const digits = text.replace(/^-/, '')
+    const why = digits.startsWith('0d')
+      ? 'dozenal literals (0d) were removed: write the number in decimal or hex'
+      : digits.startsWith('0x')
+        ? 'a hex literal is 0x and digits 0 to 9 and a to f'
+        : digits.startsWith('0b')
+          ? 'a binary literal is 0b and digits 0 and 1'
+          : digits.startsWith('0o')
+            ? 'an octal literal is 0o and digits 0 to 7'
+            : /^[0-9]+[eE][-+]?[0-9]+$/.test(digits)
+              ? `a float has digits on both sides of its point: write ${text.replace(/[eE]/, '.0e')}`
+              : 'a number is digits, and a name cannot start with one'
+    throw new LiteralError(`${text} is no number: ${why}`, span(this))
   },
 
   intLiteral(negOpt, num) {
