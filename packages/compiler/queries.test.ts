@@ -1714,6 +1714,38 @@ export func f(a: u32) -> u32 => a
     expect(places(label)).toEqual([label, use])
   })
 
+  // Which struct a comptime if picks is up to the stand-ins, which stand
+  // for no argument: the field a use names there is none the look tells
+  test('keeps no field use a comptime if may decide', () => {
+    const program = `type P = (n: u32, m: u32)
+type Q = (m: u32, n: u32)
+func g(comptime k: u32, a: u32) -> u32 {
+  let x = if comptime k == 1 { P(n: a, m: 0) } else { Q(m: 0, n: a) }
+  return x.n
+}
+export func f(a: u32) -> u32 => a
+`
+    const { source, module, check } = setup(program)
+    const use = program.indexOf('x.n') + 2
+    const places = (at: number) => rename(source, module, check, at)?.locations.map((l) => l.offset) ?? []
+    expect(places(program.indexOf('n: u32')).includes(use)).toBe(false)
+    expect(places(program.lastIndexOf('n: u32')).includes(use)).toBe(false)
+  })
+
+  // A generic it calls is known by its signature, with no instance made
+  test('knows what a generic it calls gives', () => {
+    const program = `type P = (n: u32, m: u32)
+func make(comptime k: u32, a: u32) -> P => P(n: a, m: k)
+func g(comptime k: u32, a: u32) -> u32 => make(k, a).n
+export func f(a: u32) -> u32 => a
+`
+    const { source, module, check } = setup(program)
+    expect(check.errors).toEqual([])
+    const use = program.indexOf(').n') + 2
+    const places = rename(source, module, check, program.indexOf('n: u32'))?.locations.map((l) => l.offset) ?? []
+    expect(places.includes(use)).toBe(true)
+  })
+
   // An application of a generic type a look makes of its stand-ins is
   // taken back, also where the same type was applied before it
   test('takes back the applications it makes', () => {

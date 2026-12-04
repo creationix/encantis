@@ -12518,6 +12518,22 @@ class CheckContext {
         // function makes one instance.
         return { ...given, name: sym.owner.externFunc(this, given.name) }
       })
+    // A look at a generic's body makes no instance: what it calls is known
+    // by the signature, for the arguments and the result to be checked
+    const looking = this.currentInstance?.probe ? this.currentInstance : null
+    if (looking) {
+      const comptimeParams = genericParams(sym.decl).filter((p) => p.comptime)
+      const sig = sym.owner.resolveSignature(bindTypes(sym.decl, comptimeParams, args, looking.index * INSTANCE_STRIDE, 'signature').signature)
+      let given = 0
+      for (const { param, arg, index } of pairs) {
+        if (param.comptime) continue
+        const wanted = sig.params[given++]
+        if (wanted) this.checkExpr(arg, wanted.type, this.place(expr, index))
+      }
+      this.exprTypes.set(expr.callee, sig)
+      if (sig.returns.length === 0) return VOID
+      return sig.returns.length === 1 ? sig.returns[0].type : tuple(sig.returns)
+    }
     const inst = this.instantiate(sym, args, expr.span.start)
     if (!inst) return fail()
 
@@ -13273,7 +13289,10 @@ class CheckContext {
       const index = MAX_INSTANCES - this.probed.size
       if (sym.decl.span.end >= INSTANCE_STRIDE || index <= this.instances.length + 1) continue
       looked = true
-      this.onlyNames(() => this.attempt(null, () => this.probe(sym.decl, index)))
+      // What a field use names may depend on what a comptime if decides of
+      // the stand-ins, which stand for no real argument: such a look keeps
+      // no field use
+      this.onlyNames(() => this.attempt(null, () => this.probe(sym.decl, index)), !hasComptimeIf(sym.decl.body))
     }
     return looked
   }
@@ -13334,10 +13353,11 @@ class CheckContext {
   // was: the look adds to them only (a Map and a Set keep the order things
   // are added in), and what it added is of no code (codegen reads them as
   // the program's: the types of usesMemory, the literals settleLiterals lays out).
-  private onlyNames(look: () => void): void {
+  private onlyNames(look: () => void, fields = true): void {
     // What names are, kept; and the scratch of one application of a generic
     // type, cleared at the next (applyMade), which nothing reads after it
-    const kept = new Set<unknown>([this.references, this.symbolRefs, this.fieldUses, this.fieldDecls, this.firstUses, this.varFrames, this.applyMade])
+    const kept = new Set<unknown>([this.references, this.symbolRefs, this.fieldDecls, this.firstUses, this.varFrames, this.applyMade])
+    if (fields) kept.add(this.fieldUses)
     type Table = Map<unknown, unknown> | Set<unknown> | unknown[]
     // Each Map and Set notes the keys the look adds to it, which are taken
     // out after it: as many as it added, not as many as the table holds.
@@ -15830,6 +15850,15 @@ function boundSubst(bound: ReadonlyMap<string, ResolvedType>): Subst {
 const expandedIn = new WeakMap<AST.TypeApply, CheckContext>()
 
 // The generic types applied in a type, without going into the nodes in `skip`
+// Whether a body has an if with a comptime condition, at any depth
+function hasComptimeIf(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(hasComptimeIf)
+  if (node === null || typeof node !== 'object') return false
+  const n = node as Record<string, unknown>
+  if (n.kind === 'IfExpr' && hasComptimeCondition(n as unknown as AST.IfExpr)) return true
+  return Object.entries(n).some(([k, v]) => k !== 'span' && hasComptimeIf(v))
+}
+
 function applicationsOutside(node: unknown, skip: ReadonlySet<object>, found: AST.TypeApply[] = []): AST.TypeApply[] {
   if (Array.isArray(node)) {
     for (const n of node) applicationsOutside(n, skip, found)
