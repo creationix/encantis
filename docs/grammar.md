@@ -642,7 +642,7 @@ ptr.* = v                     // through a pointer
 grid[r][c] = 1
 ```
 
-The target is a name followed by accesses. A tuple of names is assigned with `set`: `(a, b) = ...` is a syntax error. `+|=`, `-|=` and `*|=` are the saturating forms. **Not implemented:** the compiler compiles them as `+=`, `-=` and `*=` (reference 4.1).
+The target is a name followed by accesses. A tuple of names is assigned with `set`: `(a, b) = ...` is a syntax error. `+|=`, `-|=` and `*|=` are the saturating forms (reference 4.1).
 
 ### Loops
 
@@ -809,7 +809,7 @@ Binary operators group from the left: `a - b - c` is `(a - b) - c`. Some consequ
 
 ```encantis
 a + b      a - b      a * b      a / b      a % b     // arithmetic; integers wrap
-a +| b     a -| b     a *| b                          // saturating: not implemented
+a +| b     a -| b     a *| b                          // saturating
 a & b      a | b      a ^ b      ~a                   // bitwise
 a << b     a >> b                                     // shifts; >> keeps the sign of a signed value
 a <<< b    a >>> b                                    // rotations

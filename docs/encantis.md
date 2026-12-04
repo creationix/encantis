@@ -113,11 +113,10 @@ The compiler implements everything this reference describes except what this tab
 | Assigning a tuple of variables without `set`, `(q, r) = divmod(17, 5)` | A syntax error: write `set (q, r) = divmod(17, 5)` | [4.5](#45-assignment-and-compound-assignment) |
 | Destructuring a global, `global (a, b) = (1, 2)` | Refused: `global destructuring is not supported yet` | [3.3](#33-variables) |
 | Function values: a function held in a variable, parameter or field, called indirectly | Calling one is refused (`calling a function value is not supported yet: ...`). A program that stores or passes one passes the checker and does not assemble. A function given at compile time, a comptime function parameter, works | [3.4](#function-types-and-pointers), [8.6](#86-comptime-function-parameters) |
-| Saturating arithmetic, `+\|`, `-\|`, `*\|` (and `+\|=`, `-\|=`, `*\|=`) | Accepts them and compiles them as the wrapping `+`, `-`, `*`: do not use them | [4.1](#41-arithmetic-operators) |
 | A type pun that loads or stores, `ptr.u32` as the `u32` at `ptr`, `ptr.u32 = v` | `ptr.u32` is the pointer as a `[*]u32`, so its value is that pointer, and assigning to it is refused: write `ptr.u32[0]` and `ptr.u32[0] = v` | [4.6](#46-pointer-operations) |
 | `[_]` as a declared type, `data d: *[_]u8 = [1, 2, 3]`, and a `[_]T` held by value | `*[_]T` passes the checker and stops the compiler with an internal error where it is used; `[_]T` is refused (`cannot assign [2]i32 to [_]u8`). `[_]` in a literal's own type, `[95, 87, 42]:*[_]i32`, works | [2.4](#24-fixed-arrays-value-type) |
 | A framing combined with a dimension, `*[5x!]T`, `*[!x!]T`, `*[5x?]T` | Accepted, and neither laid out nor read as the framing says | [2.5](#25-pointer-types) |
-| On `i128` and wider: `/`, `%`, the bit counts, and casts to and from a float | Refused (`'/' on u128 is not supported yet`, `cannot cast u128 to f64: not supported yet`) | [2.2](#22-primitive-types), [2.10](#explicit-casts) |
+| On `i128` and wider: `/`, `%`, the saturating operators, the bit counts, and casts to and from a float | Refused (`'/' on u128 is not supported yet`, `cannot cast u128 to f64: not supported yet`) | [2.2](#22-primitive-types), [2.10](#explicit-casts) |
 | Reading a `*[?]T` (elements after a LEB128 length) | Lays one out, and refuses indexing it and its `.len` (`... is not supported yet: its length prefix is not read`) | [2.5](#25-pointer-types) |
 | Joining a template literal into one `[]u8` (formatting text into a buffer) | A template is the array literal of its fragments, so where a `[]u8` is wanted each `${e}` is one byte, and a `[]u8` there is a type error (`cannot assign *[2]u8 to u8`) | [1.5](#template-literals) |
 | Compile-time execution, `comptime expr` anywhere but an `if`'s or an `elif`'s condition (`data crc = comptime fill_crc`); compile-time `for` and `assert`; comptime parameters other than types, integers and functions (`comptime ok: bool`); generic functions that share a name; writing some comptime arguments and inferring the others; generic types whose body is several statements | Each is refused with an error | [8.10](#810-not-implemented), [8.11](#811-how-this-is-compile-time-evaluation) |
@@ -874,7 +873,7 @@ An array literal lists its elements, `[a, b, c]` (a trailing comma is allowed), 
 
 - The elements take the element type wanted where the literal is used. Where none is wanted they widen to the widest of them ([Implicit Widening](#implicit-widening)): `[1, 2.5]` is a `[2]f64`. An untyped constant beside typed elements takes their type when that type holds it, and otherwise its own default, to which the typed elements widen: `[1:u8, 3]` is a `[2]u8`, `[1:u8, 300]` a `[2]i32` and `[1:u8, 5000000000]` a `[2]i64`; and `[1:u8, 2:i8]` is `elements have different types: i8 and u8 (cast one explicitly)`.
 - In `[v; n]` the count `n` is a compile-time integer: a literal, a `def`, a comptime value parameter, or arithmetic on these. A count known only at run time is `repeat count must be a compile-time integer`, and a negative one `repeat count cannot be negative`. `v` is evaluated once for each element: `[f(); 3]` calls `f` three times.
-- `[]` has no element to take a type from, so it needs one given: `let e: []u8 = []` is an empty slice of real memory, an address with the length 0, which is not none, also as a `?[]u8` ([Optional Types](#optional-types)), and `let x = []` is `cannot infer element type of empty array literal`. For a mutable slice it is written with `mut`, as any literal is there: `let e: []mut i32 = mut []` (without it, ``a literal is constant: write `mut []` for a []mut i32``). Given for a `[0]T` value it is the empty array, which takes no register. In a typed `let` or an assignment it is, but as an argument or a returned value the compiler gives it an address and the module does not validate, and as a global's value the compiler stops with an internal error (a known bug). Write `[0:u8; 0]` there.
+- `[]` has no element to take a type from, so it needs one given: `let e: []u8 = []` is an empty slice of real memory, an address with the length 0, which is not none, also as a `?[]u8` ([Optional Types](#optional-types)), and `let x = []` is `cannot infer element type of empty array literal`. For a mutable slice it is written with `mut`, as any literal is there: `let e: []mut i32 = mut []` (without it, ``a literal is constant: write `mut []` for a []mut i32``). Given for a `[0]T` value it is the empty array, which takes no register and lays nothing out: in a `let`, as an argument, as a returned value and as a global's value.
 - A string is an array literal of bytes, which is always in memory: `"hi"` is `[0x68, 0x69]` laid out as a `*[2]u8`.
 
 With nothing to give it a type, an array literal is a value: `[N]T` in N registers, copied when it is assigned or passed ([2.4](#24-fixed-arrays-value-type)). Written `&` or `mut` before it (or as a `data` value) it is laid out in memory instead, as the next section tells, and its count has to be the one wanted: an array literal given for a `*[N]T` has N elements, and each row of a `*[N][M]T`, a `[][M]T` or a `*[NxM]T` has M, as does each literal an element of a `*[N]*[M]T` points at: `cannot assign 2 elements to *[3]i32`. Behind a pointer, a string is the bytes of all the elements: `"abcd"` is a `*[4]u8` or a `*[2]u16`, but not a `*[8]u8` (`cannot assign a string of 4 bytes to *[8]u8`) or the rows of a table.
@@ -902,6 +901,17 @@ test "array literals" {
   assert sum(empty) == 0
   let maybe: ?[]i32 = &[]
   assert maybe != 0                  // an empty slice, not none
+}
+
+func count(x: [0]u8) -> u32 => x.len + 1
+func none() -> [0]u8 => []
+global nothing: [0]u8 = []
+
+test "[] for a [0]T is the empty array" {
+  let z: [0]u8 = []
+  assert count([]) == 1
+  assert count(none()) == 1
+  assert z.len + nothing.len == 0
 }
 ```
 
@@ -974,7 +984,7 @@ argument 1: cannot assign (x: u32, y: u32) to *Point: write `&Point(3, 4)` to la
 
 <!-- spec:end -->
 
-A literal laid out in a function is one cell for its place in the source, in the data section. The compiler writes its constant parts there once, when it builds the module, and never again; the parts known only at run time (`[x, 2]`) are stored into the cell each time the literal is evaluated, in the order written. (A tuple or struct literal with a part known only at run time, `&(x, 0:u32)`, stores its constant fields too each time it is evaluated: a known bug, so do not write to a constant field of such a cell and expect the next evaluation to keep it.) Nothing is allocated when the function runs, and so:
+A literal laid out in a function is one cell for its place in the source, in the data section. The compiler writes its constant parts there once, when it builds the module, and never again; the parts known only at run time (`[x, 2]`) are stored into the cell each time the literal is evaluated, in the order written. A tuple or struct literal is the same: `mut (x, 0:u32)` stores `x` each time, and its `0` was written when the module was built. Nothing is allocated when the function runs, and so:
 
 - A cell outlives the call: a pointer to it can be returned and kept.
 - What is written through a pointer to a cell stays there: the next evaluation, the next call and a recursive call all see the same cell, like a `static` in C. A cell that must start from its literal's value on each call is set there (`n.* = 0`), or is a variable instead, when it needs no address.
@@ -1000,6 +1010,19 @@ test "a literal in memory is one cell for its place in the source" {
   let b = pair(5)
   assert b[1] == 10
   assert a[1] == 10
+}
+
+type Count = (start: u32, seen: u32)
+
+func tally(x: u32) -> u32 {
+  let c: *mut Count = mut (start: x, seen: 0)    // seen is written once, at build
+  c.seen += 1
+  return c.seen
+}
+
+test "a tuple's constant parts are written once, as an array's are" {
+  assert tally(3) == 1
+  assert tally(4) == 2
 }
 ```
 
@@ -6945,6 +6968,9 @@ A trailing comma is accepted after the last element of an array literal (`[1, 2,
 | `*` | multiplication | numbers |
 | `/` | division | numbers |
 | `%` | remainder | integers |
+| `+\|` | saturating addition | integers |
+| `-\|` | saturating subtraction | integers |
+| `*\|` | saturating multiplication | integers |
 
 The two operands have one type, after [implicit widening](#implicit-widening), and that is the type of the result: a `u8` and a `u32` add as `u32`s, an `i32` and an `f64` as `f64`s. Types neither of which holds the other, such as `i32` and `u32`, need a cast (`mismatched operands for '+': i32 and u32 (cast one side explicitly)`). A constant takes the type of the other operand, and has to fit it: `x + 1` with a `u8` `x` is a `u8` addition. An operation on constants alone is checked when the program is compiled: its value, worked out in the type it is used as, has to fit that type ([Comptime Literal Promotion](#comptime-literal-promotion) says which of its numbers is checked), so `0xFFFFFFFF + 1` is 4294967296, an error where a `u32` is wanted, not 0. A literal with `:T` is a value of `T`, not such a constant: `200:u8 + 100` is a `u8` addition in which only `100` has to fit, and it wraps, as below. In a function body it is still compiled as the operation written, as a `def`'s value is ([3.1](#31-definitions-def)): `1 << 40` for a `u64` is an `i64.shl` of two constants, which an optimizer folds. A `bool` takes no arithmetic (`'+' cannot be applied to bool: cast it to an integer first`), and a pointer takes `+` and `-` of an integer ([4.6](#46-pointer-operations)).
 
@@ -6959,7 +6985,7 @@ An `i8` or `i16` is divided in 32 bits, so `x / -1` with `x: i8` of -128 does no
 
 **Floats** follow IEEE 754, as wasm's `f64.div` does, and never trap: `1.0 / 0.0` is infinity and `0.0 / 0.0` is NaN. `%` takes integers only (`'%' needs integer operands, not f64`).
 
-**Wide integers** (`i128` and up) take `+`, `-` and `*`, which wrap as any integer does. **Not implemented** on them: `/` and `%` (`'/' on u128 is not supported yet`).
+**Wide integers** (`i128` and up) take `+`, `-` and `*`, which wrap as any integer does. **Not implemented** on them: `/`, `%` and the saturating operators (`'/' on u128 is not supported yet`).
 
 <!-- spec:begin compile -->
 
@@ -7028,7 +7054,41 @@ integer '/' by zero: it always traps
 
 <!-- spec:end -->
 
-> **Not implemented: saturating arithmetic.** `+|`, `-|` and `*|` (and `+|=`, `-|=`, `*|=`) are meant to clamp at the bounds of the type instead of wrapping: `250:u8 +| 10` is to be 255, and `3:u8 -| 5` 0. The parser accepts them, but the compiler computes them as the wrapping `+`, `-` and `*` (a known bug), so a program must not use them. On a wide integer they are an error (`'+|' on u128 is not supported yet`). They bind as `+` and `*` do.
+**Saturating arithmetic.** `+|`, `-|` and `*|` (and `+|=`, `-|=`, `*|=`) clamp at the bounds of the type instead of wrapping: the result is the exact sum, difference or product when it fits, else the bound it went past. `250:u8 +| 10` is 255, `3:u8 -| 5` is 0, `-100:i8 -| 100` is -128. They take integers of 64 bits or fewer (a float is `'+|' needs integer operands, not f64`; on a wide integer they are not implemented: `'+|' on u128 is not supported yet`), and bind as `+` and `*` do. Each is a call of a small function the compiler adds to the module, one per operator and type used (`$__sat_add_u8`), which computes the exact result in an `i64` for 32 bits or fewer, and checks the wrapped one for overflow at 64 bits. Of constants of a type it is a constant, clamped as at run time; with no type it has no bounds, so it is computed once it has one.
+
+<!-- spec:begin compile -->
+
+```ents
+func brighten(level: u8, by: u8) -> u8 => level +| by
+func drop(level: u8, by: u8) -> u8 => level -| by
+func scale(x: i32, k: i32) -> i32 => x *| k
+
+def full = 250:u8 +| 10
+
+test "saturating arithmetic clamps at the bounds" {
+  assert brighten(250, 10) == 255 && brighten(5, 10) == 15
+  assert drop(3, 5) == 0
+  assert scale(2147483647, 2) == 2147483647
+  assert scale(-2147483647, 2) == -2147483648
+  assert scale(-3, 4) == -12
+  assert full == 255
+  let t: i64 = -9223372036854775807
+  t -|= 5
+  assert t == -9223372036854775808
+  let big: u64 = 4294967296
+  assert big *| big == 18446744073709551615
+}
+```
+
+```ents
+func f(x: f64) -> f64 => x +| 1.0
+```
+
+```errors
+'+|' needs integer operands, not f64
+```
+
+<!-- spec:end -->
 
 ### 4.2 Bitwise Operators
 
@@ -7470,7 +7530,7 @@ Compound assignment combines an operation with assignment, on any target:
 | `x <<<= n` | `x = x <<< n` |
 | `x >>>= n` | `x = x >>> n` |
 
-The target is evaluated once, so `xs[next()] += 1` calls `next` one time. The result goes back into `x`, so `n` widens to the type of `x`, never the other way: with `total: u32` and `small: u8`, `total += small` is fine and `small += total` is an error (`cannot assign u32 to u8`): write `small += total as u8`. A shift count (`x <<= n`) can be any integer type, and the shift keeps `x`'s type: with `s: u8` and `n: u32`, `s <<= n` shifts and keeps the low 8 bits, while `s = s << n` is `cannot assign u32 to u8`, since `s << n` is a `u32` ([4.2](#42-bitwise-operators)). A pointer takes `+=` and `-=` of a byte count ([4.6](#46-pointer-operations)). `+|=`, `-|=` and `*|=` are the saturating operators, which are not implemented ([4.1](#41-arithmetic-operators)).
+The target is evaluated once, so `xs[next()] += 1` calls `next` one time. The result goes back into `x`, so `n` widens to the type of `x`, never the other way: with `total: u32` and `small: u8`, `total += small` is fine and `small += total` is an error (`cannot assign u32 to u8`): write `small += total as u8`. A shift count (`x <<= n`) can be any integer type, and the shift keeps `x`'s type: with `s: u8` and `n: u32`, `s <<= n` shifts and keeps the low 8 bits, while `s = s << n` is `cannot assign u32 to u8`, since `s << n` is a `u32` ([4.2](#42-bitwise-operators)). A pointer takes `+=` and `-=` of a byte count ([4.6](#46-pointer-operations)). `+|=`, `-|=` and `*|=` assign the result of the saturating operators ([4.1](#41-arithmetic-operators)): with `level: u8` of 250, `level +|= 10` leaves 255.
 
 The result has to fit a range `x`'s type carries ([Ranged Integers](#ranged-integers)), as in the plain `x = x op n`: with `let i = k & 15` (a `u32#16`), `i &= 7`, `i >>= 1` and `i %= 9` keep it, while `i += 1` and `i *= 3` give a range past it (`cannot assign u32#17 to u32#16 (the result of '+=')`, `cannot assign u32#46 to u32#16 (the result of '*=')`), and `i -= 1`, `i <<= 1`, `i /= 2`, `i |= 1` and `i ^= 1` give a plain `u32` (`cannot assign u32 to u32#16 (the result of '-=')`): all are errors, since `buf[i]` on a `*[16]u8` is proven by the range. With a variable `n`, `i += n` is refused at `n` (`cannot assign u32 to u32#16`). Either way `i` keeps the range it is declared with: after `i &= 7` it is still a `u32#16` ([Ranged Integers](#ranged-integers)). Only a constant `n` gives the result a range; to step a ranged index, bring it back into range (`i = (i + 1) & 15`) or keep it in a plain `u32`.
 
@@ -8078,7 +8138,7 @@ writing to an element of a slice needs its index checked: use if let on its addr
 
 <!-- spec:end -->
 
-With a proven index, `&items[i]` is a plain `*T`. The slice indexed is a variable or a place: `&` of an element of a slice that a call or a `??` computes, `&pick(s)[0]`, passes the checker and stops the compiler with an internal error (a known bug), so put such a slice in a `let` first. A many-pointer (`[*]T`) has no length, so indexing it is never checked; casting to one is the explicit way to opt out. `if let` and `??` have nothing to check on its index, and are errors there (`if let has nothing to check here: [*]i32 has no length, so its index is never checked — index it directly`), unless its elements are optionals themselves. On a many-pointer `&p[i]` is a plain `*T` too, the address `i` elements on, also where a pointer is expected. A many-pointer to rows (`[*][M]T`) is a table, whose elements are its row pointers ([Nesting](#nesting)), so there `&p[i]` is a `**[M]T`.
+With a proven index, `&items[i]` is a plain `*T`. The slice indexed can be computed, by a call or a `??`: `&pick(s)[0]` evaluates `pick(s)` once, then the index. A many-pointer (`[*]T`) has no length, so indexing it is never checked; casting to one is the explicit way to opt out. `if let` and `??` have nothing to check on its index, and are errors there (`if let has nothing to check here: [*]i32 has no length, so its index is never checked — index it directly`), unless its elements are optionals themselves. On a many-pointer `&p[i]` is a plain `*T` too, the address `i` elements on, also where a pointer is expected. A many-pointer to rows (`[*][M]T`) is a table, whose elements are its row pointers ([Nesting](#nesting)), so there `&p[i]` is a `**[M]T`.
 
 <!-- spec:begin compile -->
 
@@ -8094,6 +8154,26 @@ func value(x: i32) -> i32 => get(&x)
 
 ```errors
 'x' has no address: a variable is held in registers
+```
+
+```ents
+func pick(s: []mut u8) -> []mut u8 => s
+
+func first(s: []mut u8) -> u8 {
+  if let p = &pick(s)[0] {        // pick(s) once, then the check of 0
+    p.* = 1
+    return p.*
+  }
+  return 0
+}
+
+data buf = mut [0:u8; 4]
+
+test "& of an element of a computed slice" {
+  assert first(buf) == 1
+  assert buf[0] == 1
+  assert first(buf[..0]) == 0
+}
 ```
 
 <!-- spec:end -->
@@ -12272,7 +12352,7 @@ A literal laid out in memory takes one place in the data for each place it is wr
 
 Memory has no read-only part. Const data is const in the type system: nothing writes through a const pointer, but a cast to a `*mut` pointer does (`text as *mut [3]u8`), and every literal that shares those bytes then reads what was written.
 
-`sizeof data` is the address just past the last byte of the program's data: where the memory that nothing is laid out in begins. It is a `u32`, at least 8, the same in every module of the program ([10.4](#104-sizes)); in a program with no data at all it reads 0, which is a known bug. The test build ([12. Tests](#12-tests)) lays out more than the program: after all of the program's data come the `data` blocks declared in tests and the literals that tests lay out, and the data of a module that only tests import (an import in a test is part of the program only when the tests are built, [7.1](#71-imports)). The modules are laid out in the order the program has them, a test's import of one of them changing nothing. The data of an instance of a generic that only tests, or modules only tests import, ask for comes after the program's too. A constant literal of a test still shares bytes with the program's, as any constant literal does: `"abc"` in a test is the address of the program's `data text = "abc"`, and reads what a write through `text as *mut [3]u8` left there. The program's data keeps its addresses, and `sizeof data` there is the address past the last of these, larger than in the compiled program whenever a test lays something out, so a test that asserts its value checks the test build only.
+`sizeof data` is the address just past the last byte of the program's data: where the memory that nothing is laid out in begins. It is a `u32`, at least 8, the same in every module of the program ([10.4](#104-sizes)); in a program with no data at all it is 8. The test build ([12. Tests](#12-tests)) lays out more than the program: after all of the program's data come the `data` blocks declared in tests and the literals that tests lay out, and the data of a module that only tests import (an import in a test is part of the program only when the tests are built, [7.1](#71-imports)). The modules are laid out in the order the program has them, a test's import of one of them changing nothing. The data of an instance of a generic that only tests, or modules only tests import, ask for comes after the program's too. A constant literal of a test still shares bytes with the program's, as any constant literal does: `"abc"` in a test is the address of the program's `data text = "abc"`, and reads what a write through `text as *mut [3]u8` left there. The program's data keeps its addresses, and `sizeof data` there is the address past the last of these, larger than in the compiled program whenever a test lays something out, so a test that asserts its value checks the test build only.
 
 <!-- spec:begin compile -->
 
@@ -12291,6 +12371,16 @@ test "data is laid out from address 8, one entry after another" {
   assert pair[1] == 8
   assert lo == 13                   // the last three bytes of "Hello"
   assert free_start() == 24
+}
+```
+
+```ents
+func free_start() -> u32 => sizeof data
+global end: u64 = sizeof data
+
+test "with no data, free memory starts at 8" {
+  assert free_start() == 8
+  assert end == 8
 }
 ```
 

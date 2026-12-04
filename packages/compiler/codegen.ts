@@ -20,6 +20,7 @@ import {
 } from './types'
 import * as RT from './types'
 import { dataToWat, buildDataSection, buildProgramDataSection, literalLength, type DataRef, type DataSectionBuilder } from './data-pack'
+import { saturatingCall, saturatingHelpersFor } from './saturate'
 import { wideCall, wideHelperName, wideHelpersFor, type WideBinaryOp } from './wide-int'
 import { f32Of } from './utils'
 
@@ -297,14 +298,15 @@ export function exprToWat(expr: AST.Expr, ctx: CodegenContext): string {
     const ref = ctx.literalRefs.get((literal as { dataId?: number }).dataId ?? literal.span.start)
     if (!ref) throw new Error(`Missing the cell of a mut literal at offset ${literal.span.start}`)
     if (!isRuntimeExpr(literal, ctx)) return `(i32.const ${ref.ptr})`
-    return `${storeToMemory(cell.pointee, `(i32.const ${ref.ptr})`, exprValueToWat(expr, ctx), ctx)}\n(i32.const ${ref.ptr})`
+    const stores = cellStores(literal, cell.pointee, ref.ptr, ctx) ?? storeToMemory(cell.pointee, `(i32.const ${ref.ptr})`, exprValueToWat(expr, ctx), ctx)
+    return `${stores}\n(i32.const ${ref.ptr})`
   }
   // `sizeof data` is a constant once the data is laid out: widened, it is
   // that constant in the wider type, which a global's initializer needs
   // (global end: u64 = sizeof data), in an aggregate too.
   const widened = expr.kind === 'SizeofDataExpr' && ctx.coercions.get(expr)
   if (widened) {
-    const constant = constantToWat({ kind: 'int', value: BigInt(ctx.dataSectionSize ?? 0) }, widened)
+    const constant = constantToWat({ kind: 'int', value: BigInt(dataEnd(ctx)) }, widened)
     if (constant) return constant
   }
   const wat = wideningOf(expr, ctx)(exprValueToWat(expr, ctx))
@@ -321,6 +323,12 @@ const CONSTANT = /^\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\)$/
 // One constant instruction, or several: the parts of a value that takes more
 // than one wasm value (a u128 is two i64)
 const CONSTANTS = /^\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\)(?:\s+\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\))*$/
+
+// `sizeof data`: the address just past the data, which starts at 8, the
+// bytes below it never used, so that no address handed out is 0, none (#111)
+function dataEnd(ctx: CodegenContext): number {
+  return Math.max(8, ctx.dataSectionSize ?? 0)
+}
 
 // Every implicit widening happens here: the checker says which expressions
 // meet a wider type (as an operand, an argument, an initializer, a branch).
@@ -388,7 +396,7 @@ function exprValueToWat(expr: AST.Expr, ctx: CodegenContext): string {
     case 'SizeofExpr':
       return sizeofToWat(expr, ctx)
     case 'SizeofDataExpr':
-      return `(i32.const ${ctx.dataSectionSize ?? 0})`
+      return `(i32.const ${dataEnd(ctx)})`
     default:
       throw new Error(`Unhandled expression kind: ${(expr as AST.Expr).kind}`)
   }
@@ -1410,17 +1418,18 @@ function cellOf(expr: AST.Expr, ctx: CodegenContext): RT.PointerRT | undefined {
 
 const COMPARISON_OPS: ReadonlySet<string> = new Set(['==', '!=', '<', '>', '<=', '>='])
 const SHIFT_OPS: ReadonlySet<string> = new Set(['<<', '>>', '<<<', '>>>'])
+const SATURATING_OPS: ReadonlySet<string> = new Set(['+|', '-|', '*|'])
 
 // The wasm instruction for a binary operator on operands of one type, each a
-// single wasm value. Saturating operators wrap for now (TODO: saturation).
+// single wasm value. A saturating one is a call (see scalarBinaryToWat).
 function binaryInstruction(op: string, type: ResolvedType): string {
   const wt = typeToWasmSingle(type)
   const float = isFloat(type)
   const sign = isSigned(type) ? 's' : 'u'
   switch (op) {
-    case '+': case '+|': return `${wt}.add`
-    case '-': case '-|': return `${wt}.sub`
-    case '*': case '*|': return `${wt}.mul`
+    case '+': return `${wt}.add`
+    case '-': return `${wt}.sub`
+    case '*': return `${wt}.mul`
     case '/': return float ? `${wt}.div` : `${wt}.div_${sign}`
     case '%': return `${wt}.rem_${sign}`
     case '==': return `${wt}.eq`
@@ -1443,6 +1452,8 @@ function binaryInstruction(op: string, type: ResolvedType): string {
 // `left op right` on operands of one type that is a single wasm value. The
 // result of an 8- or 16-bit operation is cut back to its width.
 function scalarBinaryToWat(op: string, type: ResolvedType, left: string, right: string): string {
+  const u = unwrap(type)
+  if (SATURATING_OPS.has(op) && u.kind === 'primitive') return saturatingCall(op, u.name, left, right)
   const bits = (primitiveByteSize(type) ?? 4) * 8
   if (bits < 32 && (op === '<<<' || op === '>>>')) {
     // An i32 rotation would take a u8 or u16 through the unused high bits.
@@ -1574,7 +1585,8 @@ function unaryToWat(expr: AST.UnaryExpr, ctx: CodegenContext): string {
       const cell = lookupExprType(expr, ctx)
       if (ref && cell?.kind === 'pointer' && innerExpr.kind !== 'ArrayExpr' && innerExpr.kind !== 'RepeatExpr' &&
           isRuntimeExpr(innerExpr, ctx)) {
-        return `${storeToMemory(cell.pointee, `(i32.const ${ref.ptr})`, operand, ctx)}\n(i32.const ${ref.ptr})`
+        const stores = cellStores(innerExpr, cell.pointee, ref.ptr, ctx) ?? storeToMemory(cell.pointee, `(i32.const ${ref.ptr})`, operand, ctx)
+        return `${stores}\n(i32.const ${ref.ptr})`
       }
       if (ref) {
         return `(i32.const ${ref.ptr})`
@@ -1585,6 +1597,34 @@ function unaryToWat(expr: AST.UnaryExpr, ctx: CodegenContext): string {
     default:
       throw new Error(`Unknown unary operator: ${expr.op}`)
   }
+}
+
+// The stores of a tuple or struct literal's parts known only at run time,
+// into its cell at `at`, in the order they are written: its constant parts
+// were laid out there when the module was built, as an array literal's are
+// (1.5, #103). Null for any other value, which is stored whole.
+function cellStores(expr: AST.Expr, type: ResolvedType, at: number, ctx: CodegenContext): string | null {
+  const literal = ungroup(expr)
+  const u = unwrap(type)
+  if (literal.kind !== 'TupleExpr' || u.kind !== 'tuple' || RT.enumIn(type)) return null
+  const offsets: number[] = []
+  let offset = 0
+  for (const f of u.fields) {
+    offsets.push(offset)
+    const size = byteSize(f.type)
+    if (size === null) return null
+    offset += size
+  }
+  const stores: string[] = []
+  for (const [k, element] of literal.elements.entries()) {
+    const value = argValue(element)
+    if (!value || !isRuntimeExpr(value, ctx)) continue
+    const i = element.name ? u.fields.findIndex((f) => f.name === element.name) : k
+    if (i < 0) return null
+    const field = u.fields[i].type
+    stores.push(cellStores(value, field, at + offsets[i], ctx) ?? storeToMemory(field, `(i32.const ${at + offsets[i]})`, exprToWat(value, ctx), ctx, value))
+  }
+  return stores.join('\n')
 }
 
 // The type a numeric builtin computes in, as the checker settled it from all
@@ -2529,10 +2569,20 @@ function addressOfIndexToWat(expr: AST.UnaryExpr, target: AST.IndexExpr, ctx: Co
   const u = unwrap(objType)
   let base = exprToWat(target.object, ctx)
   let len: string
+  // A slice that is computed (a call, a ??) is evaluated once, first, into
+  // two scratch locals (#68)
+  let computed = ''
   if (u.kind === 'slice') {
     const parts = trySplitMultiValue(base, 2)
-    if (!parts) throw new Error('&items[i] on a slice expression: assign the slice to a let first')
-    ;[base, len] = parts
+    if (parts) {
+      ;[base, len] = parts
+    } else {
+      const ptr = scratchLocal(ctx, 'i32')
+      const length = scratchLocal(ctx, 'i32')
+      computed = `${base} (local.set ${length}) (local.set ${ptr}) `
+      base = `(local.get ${ptr})`
+      len = `(local.get ${length})`
+    }
   } else if (u.kind === 'pointer' && u.pointee.kind === 'array' && typeof u.pointee.sizes?.[0] === 'number') {
     len = `(i32.const ${u.pointee.sizes[0]})`
   } else if (u.kind === 'pointer' && u.pointee.kind === 'array' && u.pointee.sizes === null) {
@@ -2541,10 +2591,11 @@ function addressOfIndexToWat(expr: AST.UnaryExpr, target: AST.IndexExpr, ctx: Co
   } else {
     return null
   }
+  const first = (wat: string) => (computed ? `(block (result i32) ${computed}${wat})` : wat)
   if (!resultType.optional) {
     // The length isn't used, but still runs if it could trap or has effects.
     if (u.kind === 'slice' && !isDroppable(len)) base = `(block (result i32) ${base} ${len} (drop))`
-    return indexOffset(target.object, base, exprToWat(target.index, ctx), ctx).offset
+    return first(indexOffset(target.object, base, exprToWat(target.index, ctx), ctx).offset)
   }
   const uid = scratchId(expr.span.start)
   const idx = `$__addr_idx_${uid}`
@@ -2562,7 +2613,7 @@ function addressOfIndexToWat(expr: AST.UnaryExpr, target: AST.IndexExpr, ctx: Co
   }
   const { offset } = indexOffset(target.object, base, `(local.get ${idx})`, ctx)
   const check = `(if (result i32) (i32.lt_u (local.tee ${idx} ${indexWat}) ${len}) (then ${offset}) (else (i32.const 0)))`
-  return setup ? `(block (result i32) ${setup}${check})` : check
+  return first(setup ? `(block (result i32) ${setup}${check})` : check)
 }
 
 // The length of a null-terminated *[!]T (or [!]T): how many elements come
@@ -4801,7 +4852,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): s
   }
 
   // Emit helper functions if referenced
-  parts.push(...wideHelpersFor(parts.join('\n')))
+  parts.push(...wideHelpersFor(parts.join('\n')), ...saturatingHelpersFor(parts.join('\n')))
   if (parts.some(p => p.includes('$__mul_hi'))) {
     parts.push(MUL_HI_WAT)
   }
@@ -5792,7 +5843,7 @@ export function programToWat(
     }
   }
 
-  parts.push(...wideHelpersFor(parts.join('\n')))
+  parts.push(...wideHelpersFor(parts.join('\n')), ...saturatingHelpersFor(parts.join('\n')))
   if (parts.some(p => p.includes('$__mul_hi'))) {
     parts.push(MUL_HI_WAT)
   }

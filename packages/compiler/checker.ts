@@ -88,6 +88,7 @@ import {
   unwrapOptional,
   PRIMITIVE_NAMES,
   writtenAs,
+  integerBounds,
   type PrimitiveName,
 } from './types'
 
@@ -4046,6 +4047,19 @@ class CheckContext {
           case '+': return { kind: 'int', value: l + r }
           case '-': return { kind: 'int', value: l - r }
           case '*': return { kind: 'int', value: l * r }
+          // A saturating operator clamps at the bounds of its type (4.1),
+          // so it has a value once it has a type.
+          case '+|':
+          case '-|':
+          case '*|': {
+            const type = this.exprTypes.get(expr)
+            const bounds = type ? integerBounds(unwrap(type)) : null
+            if (!bounds) return null
+            const a = held(expr.left, l)
+            const b = held(expr.right, r)
+            const exact = expr.op === '+|' ? a + b : expr.op === '-|' ? a - b : a * b
+            return { kind: 'int', value: exact < bounds.min ? bounds.min : exact > bounds.max ? bounds.max : exact }
+          }
           case '/': return divisor !== 0n ? { kind: 'int', value: held(expr.left, l) / divisor } : null
           case '%': return divisor !== 0n ? { kind: 'int', value: held(expr.left, l) % divisor } : null
           case '&': return { kind: 'int', value: l & r }
@@ -6944,6 +6958,12 @@ class CheckContext {
       }
       // Resolve to concrete array type based on expected
       const resolved = this.resolveListToArray(inferred, resolvedExpected)
+      // [] for a [0]T held in registers is that array: no value, nothing
+      // laid out (#146)
+      if (expr.kind === 'ArrayExpr' && expr.elements.length === 0 && isValueArray(resolvedExpected) && resolvedExpected.sizes?.[0] === 0) {
+        this.exprTypes.set(expr, resolvedExpected)
+        return resolved
+      }
       // For LSP, record the comptime_list type (not resolved) so user sees the literal type
       if (expr.kind === 'ArrayExpr') {
         this.exprTypes.set(expr, inferred)

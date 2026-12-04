@@ -47,6 +47,12 @@ const INT_BOUNDS: Record<string, [bigint, bigint]> = {
   u512: [0n, 2n ** 512n - 1n],
 }
 
+// The least and the greatest value of an integer type, or null for another.
+export function integerBounds(t: ResolvedType): { min: bigint; max: bigint } | null {
+  const bounds = t.kind === 'primitive' ? INT_BOUNDS[t.name] : undefined
+  return bounds ? { min: bounds[0], max: bounds[1] } : null
+}
+
 // Resolved type variants
 export type ResolvedType =
   | PrimitiveRT
