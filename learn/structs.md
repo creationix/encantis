@@ -43,7 +43,7 @@ func bounds(xs: []f32) -> (lo: f32, hi: f32) {
 }
 
 test "taking values apart" {
-  let lo, hi = bounds([2, 7, -1])
+  let lo, hi = bounds(&[2, 7, -1])
   assert lo == -1 && hi == 7
   let (x:, y: up) = Point(3, 5)
   assert x == 3 && up == 5

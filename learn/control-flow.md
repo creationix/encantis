@@ -123,7 +123,7 @@ func index_of(xs: []u8, b: u8) -> i32 {
 }
 
 test "walking" {
-  assert max_of([3, 9, 2]) == 9
+  assert max_of(&[3, 9, 2]) == 9
   assert index_of("encantis", 'c') == 2
   assert index_of("encantis", 'z') == -1
 }

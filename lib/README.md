@@ -56,7 +56,7 @@ An element that is a fixed array is a table of rows (reference 2.5): `Vec([3]i32
 
 | Function | What it does |
 | --- | --- |
-| `fixedvec(n, T) -> *mut FixedVec(n, T)` | In `fixedalloc.ents`: an empty one, the header and the `n` elements in one allocation on the stack. Or lay one out yourself: `data cells = mut [0:u32; 8]` and `data v: FixedVec(8, u32) = mut (0, cells)` |
+| `fixedvec(n, T) -> *mut FixedVec(n, T)` | In `fixedalloc.ents`: an empty one, the header and the `n` elements in one allocation on the stack. Or lay one out yourself: `data cells = mut [0:u32; 8]` and `data v: *mut FixedVec(8, u32) = mut (0, cells)` |
 | `v.push(x) -> bool` | At the end; false, with nothing changed, when it is full |
 | `v.pop() -> T`, `v.last() -> T` | At the end. Traps when there is none |
 | `v.items() -> []T`, `v.items_mut() -> []mut T` | The elements |
@@ -70,7 +70,7 @@ The names are `vec.ents`' own. A module's generics have names of their own, so a
 
 | Function | What it does |
 | --- | --- |
-| `ring(n, T) -> *mut Ring(n, T)` | In `fixedalloc.ents`: an empty one, in one allocation on the stack. Or lay one out yourself: `data log: Ring(8, u32) = mut (0, 0, cells)` |
+| `ring(n, T) -> *mut Ring(n, T)` | In `fixedalloc.ents`: an empty one, in one allocation on the stack. Or lay one out yourself: `data log: *mut Ring(8, u32) = mut (0, 0, cells)` |
 | `r.push(x)` | After the newest; when full, in the oldest one's place |
 | `r.oldest(i) -> T`, `r.newest() -> T`, `r.count` | The `i`-th oldest (`i: u32#n`); the newest (traps when there is none); how many it holds |
 | `r.clear()` | Empties it |

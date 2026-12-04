@@ -2770,13 +2770,13 @@ push takes *mut Vec(u32) first; the receiver is a Vec(u32), which is held in reg
 norm takes *Pt first; the receiver is a Pt, which is held in registers and has no address
 ```
 
-An array written out is no such value: passed for a pointer it is laid out in memory, as it is when it is written as the first argument. A table written out is laid out when the program is compiled, so a row known only at run time is what is wrong with it, said as it is of the argument.
+An array written out is no such value: laid out with `&` for a pointer, it is laid out in memory, as it is when it is written as the first argument. A table written out is laid out when the program is compiled, so a row known only at run time is what is wrong with it, said as it is of the argument.
 
 ```ents
 func tsum(m: *[2][3]i32) -> i32 => m[1][2]
 
-func f(x: i32) -> i32 => [[x, 2, 3], [4, 5, 6]].tsum()
-func g(x: i32) -> i32 => [[1, 2, 3], [x; 3]].tsum()
+func f(x: i32) -> i32 => (&[[x, 2, 3], [4, 5, 6]]).tsum()
+func g(x: i32) -> i32 => (&[[1, 2, 3], [x; 3]]).tsum()
 ```
 
 ```errors
@@ -3214,7 +3214,7 @@ func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T) {
 }
 
 data cells = mut [0:u32; 8]
-data log: Ring(8, u32) = mut (0, 0, cells)
+data log: *mut Ring(8, u32) = mut (0, 0, cells)
 
 export func record(x: u32) { log.push(x) }
 export func record2(x: u32) { log.push(8, u32, x) }
@@ -3235,7 +3235,7 @@ func push_8(r: *mut Ring8, x: u32) {
 }
 
 data cells = mut [0:u32; 8]
-data log: Ring8 = mut (0, 0, cells)
+data log: *mut Ring8 = mut (0, 0, cells)
 
 export func record(x: u32) { push_8(log, x) }
 export func record2(x: u32) { push_8(log, x) }
@@ -3253,7 +3253,7 @@ func words(comptime w: u32, b: *Words(w)) -> u32 => w
 func same(t: Tagged(4)) -> Tagged(5) => t
 
 data ws = mut [0:u32; 3]
-data seen: Words(3) = mut (ws, 0)
+data seen: *mut Words(3) = mut (ws, 0)
 
 export func w() -> u32 => seen.words()
 ```

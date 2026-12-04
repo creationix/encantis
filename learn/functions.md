@@ -46,7 +46,7 @@ func minmax(xs: []i32) -> (lo: i32, hi: i32) {
 test "several results" {
   let q, r = divmod(17, 5)
   assert q == 3 && r == 2
-  let lo, hi = minmax([4, -2, 9])
+  let lo, hi = minmax(&[4, -2, 9])
   assert lo == -2 && hi == 9
 }
 ```
@@ -68,7 +68,7 @@ func strlen(s: []u8) -> (n: u32) {
 
 test "named results" {
   assert strlen("abc") == 3
-  assert strlen([104, 105, 0, 33]) == 2
+  assert strlen(&[104, 105, 0, 33]) == 2
 }
 ```
 
@@ -115,7 +115,7 @@ func count_over(xs: []u32, limit: u32) -> u32 {
 }
 
 test "a nested function" {
-  assert count_over([3, 9, 12, 1], 5) == 2
+  assert count_over(&[3, 9, 12, 1], 5) == 2
 }
 ```
 

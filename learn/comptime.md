@@ -92,7 +92,7 @@ func by_distance(xs: []mut i32, center: i32) {
 }
 
 test "functions as parameters" {
-  let a = &mut [3:i32, -1, 2]
+  let a = mut [3:i32, -1, 2]
   sort(a, ascending)
   assert a[0] == -1 && a[2] == 3
   by_distance(a, 2)
@@ -129,8 +129,8 @@ func at(xs: []u32, i: u32) -> u32 {
 test "decided at compile time" {
   assert pow(3, 2) == 8
   assert pow(0, 7) == 1
-  assert at([3, 9, 2], 1) == 9
-  assert at([3, 9, 2], 5) == 0
+  assert at(&[3, 9, 2], 1) == 9
+  assert at(&[3, 9, 2], 5) == 0
 }
 ```
 

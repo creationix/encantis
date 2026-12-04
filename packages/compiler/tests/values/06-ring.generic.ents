@@ -14,7 +14,7 @@ func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T) {
 func oldest(comptime n: u32, comptime T: type, r: *Ring(n, T), i: u32#n) -> T => r.items[(r.head + i) % n]
 
 data cells = mut [0:u32; 8]
-data log: Ring(8, u32) = mut (0, 0, cells)
+data log: *mut Ring(8, u32) = mut (0, 0, cells)
 
 export func record(x: u32) { log.push(x) }
 export func first() -> u32 => log.oldest(0)

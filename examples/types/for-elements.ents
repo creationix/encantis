@@ -87,26 +87,26 @@ func pairs(s: []Pair) -> (t: i32) {
 }
 
 test "a slice literal of wider elements" {
-  let s: []i32 = [1, 2, 3]
+  let s: []i32 = &[1, 2, 3]
   assert s.len == 3
   assert sum_i32(s) == 6
-  assert sum_i32([4, 5, 6, 7]) == 22
-  let wides: []u64 = [1, 2]
+  assert sum_i32(&[4, 5, 6, 7]) == 22
+  let wides: []u64 = &[1, 2]
   assert wides.len == 2
-  let zeros: []i32 = [0; 5]
+  let zeros: []i32 = &[0; 5]
   assert zeros.len == 5
 }
 
 test "a slice literal with a runtime element" {
   let n = 10
-  let s: []i32 = [1, n, 3]
+  let s: []i32 = &[1, n, 3]
   assert s.len == 3
   assert sum_i32(s) == 14
 }
 
 test "a slice literal of structs" {
   let n = 3
-  let s: []Pair = [(1, 2), Pair(n, 4), (5, 6)]
+  let s: []Pair = &[(1, 2), Pair(n, 4), (5, 6)]
   assert s.len == 3
   assert pairs(s) == 44
 }

@@ -444,6 +444,9 @@ export interface CallExpr extends BaseNode {
   kind: 'CallExpr'
   callee: Expr
   args: Arg[]
+  // Written `mut Point(1, 2)`: a constructor is a tuple literal (#192); the
+  // checker refuses `mut` before any other call.
+  mut?: boolean
 }
 
 // A type written as a call argument: f([]u8, xs), f(Point, a, b). It is only

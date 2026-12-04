@@ -27,7 +27,7 @@ func clear_4_u64(v: *mut FixedVec4) {
 func full_4_u64(v: *FixedVec4) -> bool => v.len == 4
 
 data cells = mut [0:u64; 4]
-data fv: FixedVec4 = mut (0, cells)
+data fv: *mut FixedVec4 = mut (0, cells)
 
 export func a(x: u64) -> bool => push_4_u64(fv, x)
 export func b() -> u64 => pop_4_u64(fv)

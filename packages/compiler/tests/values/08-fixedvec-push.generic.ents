@@ -13,7 +13,7 @@ func push(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T), x: T) -> bo
 func items(comptime n: u32, comptime T: type, v: *FixedVec(n, T)) -> []T => v.buf[0..v.len]
 
 data store = mut [0:u64; 4]
-data v: FixedVec(4, u64) = mut (0, store)
+data v: *mut FixedVec(4, u64) = mut (0, store)
 
 export func add(x: u64) -> bool => v.push(x)
 export func count() -> u32 => v.items().len

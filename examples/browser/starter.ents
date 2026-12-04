@@ -25,7 +25,7 @@ type Cmd = (op: u32, a: f32, b: f32, c: f32, d: f32, color: u32, p: u32, n: u32)
 
 def max_cmds = 256   // past these, commands are dropped
 type Commands = (count: u32, list: [max_cmds]Cmd)
-data cmds: Commands = mut (0, [(0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0); max_cmds])
+data cmds: *mut Commands = mut (0, [(0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0); max_cmds])
 
 func emit(op: u32, a: f32, b: f32, c: f32, d: f32, color: u32, p: u32, n: u32) {
   if let k = &cmds.list[cmds.count] {
@@ -53,7 +53,7 @@ def amber = 0xffcf6bff
 def pale = 0xfff4d6ff
 
 type Game = (x: f32, y: f32, tx: f32, ty: f32, hits: u32, seed: u32)
-data game: Game = mut (0.5, 0.5, 0.2, 0.3, 0, 1)
+data game: *mut Game = mut (0.5, 0.5, 0.2, 0.3, 0, 1)
 
 // A number in [0, 1), by xorshift32: the same seed places the same targets.
 func rand01() -> f32 {

@@ -130,18 +130,18 @@ describe('zero cost: each instance is the function written by hand for its numbe
     [
       'ring',
       '"Ring" func Ring(comptime n: u32#2147483649, comptime T: type) -> type\n  "push" func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T)',
-      'data mine = mut [0:u32; 4]\ndata r: Ring(4, u32) = mut (0, 0, mine)\nexport func a(x: u32) { r.push(x) }\n',
+      'data mine = mut [0:u32; 4]\ndata r: *mut Ring(4, u32) = mut (0, 0, mine)\nexport func a(x: u32) { r.push(x) }\n',
       ['"push_4" func push_4(r: *mut R4, x: u32)',
         'type R4 = (head: u32#4, count: u32, items: *mut [4]u32)\nexport func push_4(r: *mut R4, x: u32) {\n  r.items[(r.head + r.count) % 4] = x\n  if r.count < 4 {\n    r.count += 1\n  } else {\n    r.head = (r.head + 1) % 4\n  }\n}\n',
-        'data mine = mut [0:u32; 4]\ndata r: R4 = mut (0, 0, mine)\nexport func a(x: u32) { push_4(r, x) }\n'],
+        'data mine = mut [0:u32; 4]\ndata r: *mut R4 = mut (0, 0, mine)\nexport func a(x: u32) { push_4(r, x) }\n'],
     ],
     [
       'fixedvec',
       '"FixedVec" func FixedVec(comptime n: u32, comptime T: type) -> type\n  "push" func push(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T), x: T) -> bool',
-      'data mine = mut [0:u64; 4]\ndata v: FixedVec(4, u64) = mut (0, mine)\nexport func a(x: u64) -> bool => v.push(x)\n',
+      'data mine = mut [0:u64; 4]\ndata v: *mut FixedVec(4, u64) = mut (0, mine)\nexport func a(x: u64) -> bool => v.push(x)\n',
       ['"push_4" func push_4(v: *mut F4, x: u64) -> bool',
         'type F4 = (len: u32#5, buf: *mut [4]u64)\nexport func push_4(v: *mut F4, x: u64) -> bool {\n  let i = v.len\n  return false when i >= 4\n  v.buf[i] = x\n  v.len = i + 1\n  return true\n}\n',
-        'data mine = mut [0:u64; 4]\ndata v: F4 = mut (0, mine)\nexport func a(x: u64) -> bool => push_4(v, x)\n'],
+        'data mine = mut [0:u64; 4]\ndata v: *mut F4 = mut (0, mine)\nexport func a(x: u64) -> bool => push_4(v, x)\n'],
     ],
   ] as const) {
     test(`a program that imports lib/${file}.ents has only the instances it uses of it`, async () => {
@@ -259,7 +259,7 @@ describe('generic types with value parameters', () => {
       { offset: bound, message: 'range bound must be at least 1: u32#0 has no values, in Ring(0, u8)', notes: [source.indexOf('Ring(0, u8)')] },
     ])
     // And what is made of it says nothing more: Ring(0, u32) is no type.
-    expect(errorsOf(`${RING}func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T) { r.count = 1 }\ndata cells = mut [0:u32; 0]\ndata log: Ring(0, u32) = mut (0, 0, cells)\nexport func f(x: u32) { log.push(x) }\nexport func g(x: u32, r: *mut Ring(0, u32)) { r.push(x) }`)).toEqual([
+    expect(errorsOf(`${RING}func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T) { r.count = 1 }\ndata cells = mut [0:u32; 0]\ndata log: *mut Ring(0, u32) = mut (0, 0, cells)\nexport func f(x: u32) { log.push(x) }\nexport func g(x: u32, r: *mut Ring(0, u32)) { r.push(x) }`)).toEqual([
       'range bound must be at least 1: u32#0 has no values, in Ring(0, u32)',
     ])
   })
@@ -296,7 +296,7 @@ describe('generic types with value parameters', () => {
   })
 
   test('a value argument is a constant like any other: a def declared further down, a typed one by its type', () => {
-    expect(errorsOf(`${RING}data cells = mut [0:u32; 8]\ndata log: Ring(cap, u32) = mut (0, 0, cells)\ntype R = Ring(cap, u32)\nexport func f(r: *R) -> *Ring(8, u32) => r\ndef cap = 8`)).toEqual([])
+    expect(errorsOf(`${RING}data cells = mut [0:u32; 8]\ndata log: *mut Ring(cap, u32) = mut (0, 0, cells)\ntype R = Ring(cap, u32)\nexport func f(r: *R) -> *Ring(8, u32) => r\ndef cap = 8`)).toEqual([])
     const SMALL = 'func Small(comptime n: u8) -> type => (items: *[n]u8)\n'
     expect(errorsOf(`${SMALL}export func b(s: Small(4:u32)) -> u32 => 0\nexport func d(s: Small(sizeof(u64))) -> u32 => 0\nexport func e(s: Small(300)) -> u32 => 0`)).toEqual([
       "argument 1 of 'Small': cannot assign u32 to u8",
@@ -307,7 +307,7 @@ describe('generic types with value parameters', () => {
   })
 
   test('cannot infer: the arithmetic of a generic type\'s body is that generic type\'s', () => {
-    expect(errorsOf(`${RING}func f(comptime n: u32, r: *Ring(n + 1, u32)) -> u32 => n\ndata cells = mut [0:u32; 8]\ndata log: Ring(8, u32) = mut (0, 0, cells)\nexport func a() -> u32 => f(log)`)).toEqual([
+    expect(errorsOf(`${RING}func f(comptime n: u32, r: *Ring(n + 1, u32)) -> u32 => n\ndata cells = mut [0:u32; 8]\ndata log: *mut Ring(8, u32) = mut (0, 0, cells)\nexport func a() -> u32 => f(log)`)).toEqual([
       "cannot infer n for 'f': 'Ring(n + 1, u32)' has no length that is n alone; write the value argument",
     ])
   })
@@ -378,7 +378,7 @@ export func add_other(r: *mut Ring(eight, u32), x: u32) { r.push(x) }
 import "./other" "add_other" func add_other(r: *mut Ring(8, u32), x: u32)
 
 data cells = mut [0:u32; 8]
-data log: Ring(8, u32) = mut (0, 0, cells)
+data log: *mut Ring(8, u32) = mut (0, 0, cells)
 
 export func record(x: u32) -> u32 {
   log.push(x)
@@ -415,7 +415,7 @@ func Ring(comptime n: u32, comptime T: type) -> type => (head: u32#n, items: *mu
 data p = [1:u32, 2, 3, 4]
 data q = [1:u32, 2, 3, 4, 5, 6, 7, 8]
 data cells = mut [0:u8; 8]
-data r: Ring(8, u8) = mut (0, cells)
+data r: *mut Ring(8, u8) = mut (0, cells)
 export func a() -> u32 => sum(p) + sum(q)
 `
   const { module, result } = check(SOURCE)

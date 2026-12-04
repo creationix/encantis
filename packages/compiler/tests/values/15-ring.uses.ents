@@ -3,7 +3,7 @@
 // as they are written there).
 
 data slots = mut [0:u32; 8]
-data log: Ring(8, u32) = mut (0, 0, slots)
+data log: *mut Ring(8, u32) = mut (0, 0, slots)
 
 export func h(x: u32) { log.push(x) }
 export func i(k: u32) -> u32 => log.oldest(k & 7)

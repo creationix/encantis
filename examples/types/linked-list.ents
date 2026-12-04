@@ -60,9 +60,9 @@ test "a list of three, linked" {
 }
 
 test "a tree of slices" {
-  let none: []Tree = []
-  let leaves: []Tree = [Tree(none, 1), Tree(none, 2)]
-  let mid: []Tree = [Tree(leaves, 3)]
+  let none: []Tree = &[]
+  let leaves: []Tree = &[Tree(none, 1), Tree(none, 2)]
+  let mid: []Tree = &[Tree(leaves, 3)]
   assert depth(Tree(mid, 4)) == 3
   assert depth(Tree(leaves, 5)) == 2
   assert depth(Tree(none, 6)) == 1
