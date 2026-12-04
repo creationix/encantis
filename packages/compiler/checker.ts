@@ -1590,7 +1590,7 @@ class CheckContext {
         this.error(expr.span.start, `\`mut\` before a number lays nothing out: write \`&${shown}\` for a writable cell of it, or drop the \`mut\``)
       } else if ((expr.kind === 'TupleExpr' || expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr' || expr.kind === 'CallExpr') && held) {
         this.mutRefused.add(expr)
-        this.error(expr.span.start, `\`mut\` before a literal held in registers changes nothing: drop the \`mut\`, or write \`&\` before the literal for a writable cell of it`)
+        this.error(expr.span.start, `\`mut\` before a literal held in registers changes nothing: drop the \`mut\`, or write \`&mut\` before the literal for a writable cell of it`)
       }
     }
   }
@@ -3598,7 +3598,10 @@ class CheckContext {
     if (this.layingOut > 0 || this.attempting > 0 || writtenMut(expr)) return
     if (expr.kind !== 'ArrayExpr' && expr.kind !== 'RepeatExpr') return
     this.literalMistakes++
-    const written = `&${writtenLiteral(expr, (e) => this.exprTypes.get(e))}`
+    // `&` lays out a constant cell, `mut` a writable one (reference 1.5).
+    const u = unwrap(expected)
+    const writable = (u.kind === 'pointer' || u.kind === 'slice') && !!u.mutable
+    const written = `${writable ? 'mut ' : '&'}${writtenLiteral(expr, (e) => this.exprTypes.get(e))}`
     const fix = prefix === 'receiver: ' ? `(${written})` : written
     this.error(expr.span.start, `${prefix}a literal is laid out in memory only where written so: write \`${fix}\` for a ${typeToString(expected)}`)
   }
@@ -3616,10 +3619,10 @@ class CheckContext {
   // (which function of a name a call means) takes the literal as it is meant:
   // the check of the call then names the keyword. The receiver of x.f() is
   // shown in parentheses, as `mut "ab".f()` would be mut of the call.
-  private requireMutLiteral(expr: AST.Expr, expected: ResolvedType, prefix: string): void {
+  private requireMutLiteral(expr: AST.Expr, expected: ResolvedType, prefix: string, ref = ''): void {
     if (this.mutLiterals > 0 || this.attempting > 0 || writtenMut(expr)) return
     this.literalMistakes++
-    const written = `mut ${writtenLiteral(expr, (e) => this.exprTypes.get(e))}`
+    const written = `${ref}mut ${writtenLiteral(expr, (e) => this.exprTypes.get(e))}`
     const fix = prefix === 'receiver: ' ? `(${written})` : written
     this.error(expr.span.start, `${prefix}a literal is constant: write \`${fix}\` for a ${typeToString(expected)}`)
   }
@@ -6698,10 +6701,13 @@ class CheckContext {
       (refOperand.kind === 'LiteralExpr' && refOperand.value.kind === 'string'))
     if (expr.kind === 'UnaryExpr' && refOperand && isLiteral && (shape.kind === 'pointer' || sliced)) {
       const operand = refOperand
-      // Checked again for a const type (a branch met by the others' type),
-      // it is no longer the writable cell it was inferred as.
-      if (shape.mutable) markMut(operand)
-      else unmarkMut(operand)
+      // `&` lays out a constant cell: for a *mut T the literal is written
+      // `mut` (reference 1.5).
+      const written = writtenMut(operand)
+      const prefix = errorContext ? `${errorContext}: ` : ''
+      // (A tuple is laid out by `&` only: `&mut (1, 2)`.)
+      const ref = operand.kind === 'TupleExpr' || operand.kind === 'CallExpr' ? '&' : ''
+      if (shape.mutable && !written) this.requireMutLiteral(operand, expected, prefix, ref)
       // An array written out where a pointer to an array is wanted is laid
       // out in the data section as it is without the `&`, and `&` of it is
       // that pointer: `&[1, 2]` for a *[2]i32 is `[1, 2]`. The `&` asks for
@@ -6711,13 +6717,13 @@ class CheckContext {
       // string (#145).
       const string = operand.kind === 'LiteralExpr' && operand.value.kind === 'string'
       if (((operand.kind === 'ArrayExpr' || operand.kind === 'RepeatExpr' || string) && pointee?.kind === 'array') || sliced) {
-        if (shape.mutable) this.mutLiterals++
         this.layingOut++
+        this.mutLiterals++
         let result: ResolvedType
         try {
           result = this.checkExpr(expr.operand, expected, errorContext)
         } finally {
-          if (shape.mutable) this.mutLiterals--
+          this.mutLiterals--
           this.layingOut--
         }
         this.exprTypes.set(expr, result)
@@ -7183,6 +7189,15 @@ class CheckContext {
 
   // typedByContext: the expression is about to meet an expected type.
   inferExprInner(expr: AST.Expr, typedByContext = false): ResolvedType {
+    // `mut [1, 2, 3]` with nothing to type it is a writable cell of its own,
+    // a *mut [3]i32, as it is where that pointer is wanted (reference 1.5).
+    if (!typedByContext && this.layingOut === 0 && (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr') && writtenMut(expr)) {
+      const said = this.errorsReported
+      const held = this.layOut(() => this.inferExprOf(expr, false))
+      const cell = this.errorsReported === said && !hostIn(held) ? this.concretize(held) : null
+      if (cell && unwrap(cell).kind === 'array') return this.checkExpr(expr, pointer(cell, false, true))
+      return held
+    }
     // What a `mut` literal holds is writable with it (see requireMutLiteral).
     if (expr.kind !== 'LiteralExpr' && writtenMut(expr)) {
       this.mutLiterals++
@@ -8963,7 +8978,10 @@ class CheckContext {
       : typeAssignable(to.pointee, actual)
     if (!fits) return null
     const text = literal.kind === 'TupleExpr' ? writtenLiteral(literal, (e) => this.exprTypes.get(e)) : exprText(literal)
-    return text ? `: write \`&${text}\` to lay it out in memory` : null
+    // Said here, `mut` before it is not said again.
+    if (writtenMut(literal)) this.mutRefused.add(literal)
+    const bare = text?.replace(/^mut /, '')
+    return bare ? `: write \`&${to.mutable ? 'mut ' : ''}${bare}\` to lay it out in memory` : null
   }
 
   private coerce(expr: AST.Expr, actual: ResolvedType, expected: ResolvedType, prefix = ''): void {
@@ -9351,21 +9369,13 @@ class CheckContext {
           const settled = this.errorsReported === said && !hostIn(operandType)
           if (settled && (litExpr.kind === 'ArrayExpr' || litExpr.kind === 'RepeatExpr') && operandType.kind === 'comptime_array') {
             const cell = this.concretize(operandType)
-            if (unwrap(cell).kind === 'array') {
-              const wanted = pointer(cell, false, true)
-              this.mutLiterals++
-              try {
-                return this.checkExpr(expr, wanted)
-              } finally {
-                this.mutLiterals--
-              }
-            }
+            if (unwrap(cell).kind === 'array') return this.checkExpr(expr, pointer(cell, false, writtenMut(litExpr)))
           }
           const arrType: ArrayRT = { kind: 'array', element: operandType, sizes: [1] }
-          // &literal is a writable cell of its own: never share its bytes.
-          markMut(litExpr)
+          // &literal is a constant cell, which may share its bytes with an
+          // equal one; &mut literal a writable one of its own.
           this.addLiteral(dataId, litExpr, arrType)
-          return pointer(operandType, false, true)
+          return pointer(operandType, false, writtenMut(litExpr))
         }
         // A variable is held in registers (9.2), and so is a field of one.
         const held = ungrouped(innerExpr)
