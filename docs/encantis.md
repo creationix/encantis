@@ -113,7 +113,6 @@ The compiler implements everything this reference describes except what this tab
 | Assigning a tuple of variables without `set`, `(q, r) = divmod(17, 5)` | A syntax error: write `set (q, r) = divmod(17, 5)` | [4.5](#45-assignment-and-compound-assignment) |
 | Destructuring a global, `global (a, b) = (1, 2)` | Refused: `global destructuring is not supported yet` | [3.3](#33-variables) |
 | Function values: a function held in a variable, parameter or field, called indirectly | Calling one is refused (`calling a function value is not supported yet: ...`). A program that stores or passes one passes the checker and does not assemble. A function given at compile time, a comptime function parameter, works | [3.4](#function-types-and-pointers), [8.6](#86-comptime-function-parameters) |
-| Functions without a name, `func(x: i32) -> i32 => x + 1` at module level or in a test, `export "inc" func(x: i32) -> i32 => x + 1` | Accepts one and leaves it out of the module; exported, the module does not assemble (it exports an undefined function), and without an export name it is `Internal parser error: Cannot export anonymous function without explicit name` | [3.4](#34-functions), [7.2](#72-exports) |
 | Saturating arithmetic, `+\|`, `-\|`, `*\|` (and `+\|=`, `-\|=`, `*\|=`) | Accepts them and compiles them as the wrapping `+`, `-`, `*`: do not use them | [4.1](#41-arithmetic-operators) |
 | A type pun that loads or stores, `ptr.u32` as the `u32` at `ptr`, `ptr.u32 = v` | `ptr.u32` is the pointer as a `[*]u32`, so its value is that pointer, and assigning to it is refused: write `ptr.u32[0]` and `ptr.u32[0] = v` | [4.6](#46-pointer-operations) |
 | `[_]` as a declared type, `data d: *[_]u8 = [1, 2, 3]`, and a `[_]T` held by value | `*[_]T` passes the checker and stops the compiler with an internal error where it is used; `[_]T` is refused (`cannot assign [2]i32 to [_]u8`). `[_]` in a literal's own type, `[95, 87, 42]:*[_]i32`, works | [2.4](#24-fixed-arrays-value-type) |
@@ -3710,7 +3709,7 @@ A cast converts a single value: a number, a bool or a pointer. What it gives:
 
 **Float to integer traps.** The truncated value has to fit the wasm integer the target is held in: an `i32` for a signed target of 32 bits or fewer, a `u32`'s range for an unsigned one, and 64 bits for `i64` and `u64`. NaN, an infinity, or a value outside that range traps (wasm's `trunc` instructions, [11.2](#112-narrowing-instructions-explicit-cast)). So `3000000000.0 as i32` traps and `3000000000.0 as u32` is 3000000000. A target of 8 or 16 bits is truncated to 32 bits first and then keeps its low bits as an integer cast does: `300.0 as u8` is 44, `200.0 as i8` is -56, and `-1.0 as u8` traps (it is no `u32`), while `-0.5 as u8` is 0. Compare before a cast that may be out of range: `if x >= 0.0 && x < 256.0 { x as u8 }`.
 
-A cast of a constant is computed when the program is compiled, with the value the run-time cast gives: `300 as u8` is the constant 44, `-1 as u32` is 4294967295. It is a constant wherever one is wanted: a global's initializer, a `def`'s value (`def four = 4 as u32`), a length (`*[4 as u32]u8`), a range bound and a comptime argument. The compiler takes it only in a global's initializer and in code, and refuses the others (`def value must be a compile-time constant`, `array length must be a compile-time constant`; a known bug): write the type with `:` there, `4:u32`. A float constant that would trap as an integer is no constant (`global g: i32 = 1.0e30 as i32` is `global initializer must be a compile-time constant`), and in a function it traps where it runs.
+A cast of a constant is computed when the program is compiled, with the value the run-time cast gives: `300 as u8` is the constant 44, `-1 as u32` is 4294967295. It is a constant wherever one is wanted: a global's initializer, a `def`'s value (`def four = 4 as u32`), a length (`*[4 as u32]u8`), a range bound and a comptime argument. The compiler takes it only in a global's initializer, a `def`'s value and in code, and refuses the others (`array length must be a compile-time constant`; a known bug): write the type with `:` there, `4:u32`. A float constant that would trap as an integer is no constant (`global g: i32 = 1.0e30 as i32` is `global initializer must be a compile-time constant`), and in a function it traps where it runs.
 
 <!-- spec:begin compile -->
 
@@ -4649,29 +4648,53 @@ test "an f32 def widens from its own type, in data as in code" {
 
 <!-- spec:end -->
 
-A `def` names a number, never something laid out in memory: an array, a string or a tuple is not a `def`'s value. A table of values is `data` ([3.2](#32-data-declarations-data)), and a pair is two defs.
+A `def` names a number, never something laid out in memory: an array, a string or a tuple is not a `def`'s value. A table of values is `data` ([3.2](#32-data-declarations-data)), and a pair is two defs. A typed `def` whose value does not fit its type is refused where it is declared, whether it is used or not. Each of these is one error, at the def, and its uses say nothing more:
 
 <!-- spec:begin compile -->
 
 ```ents
 def origin = (0.0, 0.0)
 def primes = [2, 3, 5, 7]
+def byte: u8 = 300
 def small = 300
 
 func f() -> u8 => small
+func g() -> u8 => byte
 ```
 
 ```errors
-def cannot contain array/string literals — use 'data origin = ...' instead
-def value must be a compile-time constant
+def cannot hold a tuple: a def is one number or bool — write a def for each part
 def cannot contain array/string literals — use 'data primes = ...' instead
-def value must be a compile-time constant
+cannot assign int(300) to u8
 cannot assign int(300) to u8
 ```
 
 <!-- spec:end -->
 
-The compiler refuses two values these rules allow (known bugs): a value written whole in parentheses, `def k = (1 + 2)`, gets the first line of the tuple's error alone, `def cannot contain array/string literals` (write `def k = 1 + 2`), and a cast, `def big = 122 as u32`, gets `def value must be a compile-time constant` (write the type with `:`, `def big = 122:u32`). A typed `def` whose value does not fit its type, `def small: u8 = 300`, should be refused where it is declared. The compiler reports it at each use instead, as `cannot assign int(300) to u8` whatever the use wants, among the errors of that use's pass (a global's initializer with the declarations, a function body with the bodies), and not at all when the def is never used (a known bug).
+A value in parentheses is the value inside, so `def k = (1 + 2)` is 3. A cast of a constant is a constant ([Explicit Casts](#explicit-casts)): `def low = 300 as u8` is a `u8`, 44.
+
+A function body sees the defs declared below it as well as those above ([3](#3-declarations)), and a use of a def is its value wherever the body stands: one above the declaration compiles as one below it does, to the value written there.
+
+<!-- spec:begin compile -->
+
+```ents
+def k = (1 + 2)
+def low = 300 as u8
+
+func take(c: f32) -> f32 => c
+func above() -> f32 => take(near)               // near is declared below
+def near = 1.0000000596046448                   // just past halfway between 1 and the next f32
+func below() -> f32 => take(near)
+
+test "a def is its value, above its declaration too" {
+  assert k == 3
+  assert low == 44
+  assert above() == below()
+  assert above() == 1.00000011920928955078125   // the f32 nearest the literal
+}
+```
+
+<!-- spec:end -->
 
 A `def` can stand wherever a constant can: in an expression, as the length in a type (`[n]u8`), the bound of a ranged integer (`u32#n`), the count of a repeat literal (`[0; n]`) or of a loop (`for i in n`), a comptime value argument ([8.7](#87-comptime-value-parameters)), a global's initializer and the values of `data`.
 
@@ -5129,8 +5152,8 @@ A cast of an address is a constant when it keeps the address whole: to another p
 
 A function declaration is `func`, the function's name, its parameters in parentheses, `->` and its results, and its body:
 
-- **Parameters** are separated by commas: `name: Type` each. A parameter can leave its name out, `func skip(u32, n: u32)`, and then it cannot be read: it is there to match a signature. With a single unnamed parameter the parentheses can go too: `func ignore i32 -> i32 => 0`. Such a parameter is left out of the compiled wasm function, so a call that passes it gives a module that does not assemble, and an exported one is exported with fewer parameters (a known bug). A `comptime` parameter makes the function generic ([8. Generics](#8-generics)).
-- **Results** follow `->`: none (leave out `->`, or write `-> ()`), one type (`-> u32`), several in parentheses (`-> (u32, u32)`), or several with names (`-> (q: u32, r: u32)`). One type in parentheses without a name is that type, so `-> (u32)` is one result, and `-> ((q: u32, r: u32))` is one result that is a struct. Name every result or none: with a mix such as `-> (a: u32, u32)` a block body that ends without `return` gives a module that does not assemble (a known bug).
+- **Parameters** are separated by commas: `name: Type` each. A parameter can leave its name out, `func skip(u32, n: u32)`, and then it cannot be read: it is there to match a signature, and is a wasm parameter of the function that nothing reads. With a single unnamed parameter the parentheses can go too: `func ignore i32 -> i32 => 0`. A `comptime` parameter makes the function generic ([8. Generics](#8-generics)).
+- **Results** follow `->`: none (leave out `->`, or write `-> ()`), one type (`-> u32`), several in parentheses (`-> (u32, u32)`), or several with names (`-> (q: u32, r: u32)`). One type in parentheses without a name is that type, so `-> (u32)` is one result, and `-> ((q: u32, r: u32))` is one result that is a struct. Name every result or none: a mix such as `-> (a: u32, u32)` is `name every result or none: this result has no name, and another has one`, at the one without.
 - **The body** is `=> expression` or a block of statements in braces.
 - `export` may stand before `func` ([7.2](#72-exports)).
 
@@ -5213,7 +5236,7 @@ test "a value is copied, a pointer is shared" {
 
 <!-- spec:end -->
 
-A parameter's name, and a named result's, is written once in a signature (two parameters of one name are accepted and give a module that does not assemble, and two results of one name are one variable: known bugs). A parameter can have the name of a global, a function, an import or a `data` block of the module, which it hides in the body, for `f(x)` and `x.f()` alike ([4.9](#49-method-call-syntax)). So can a named result: `-> (total: u32)` beside a global `total` is the result in the body, and the global can't be reached there. Neither a parameter nor a named result may have a def's name: the name of a `def` of the module, or, for a function declared in a test, of a `def` the test declares before it. The same holds for a nested function's ([Nested Functions](#nested-functions)). Each is an error at the name (`'k' is already declared: a parameter cannot reuse the name of a def`, `'limit' is already declared: a named result cannot reuse the name of a def`), in a generic function too, where it is reported once, with the declarations, whether or not anything calls it. So is a comptime function parameter ([8.6](#86-comptime-function-parameters)), which the body calls by its name: `comptime less: (u32, u32) -> bool` beside a `def less` is that error. (A comptime value parameter's is `comptime parameter 'n' has the name of a def declared in this module`, [8.7](#87-comptime-value-parameters).) The parameter names an import writes are no variables, and are not checked.
+A parameter's name, and a named result's, is written once in a signature: `parameter 'a' is declared twice`, `result 'r' is declared twice`. A parameter can have the name of a global, a function, an import or a `data` block of the module, which it hides in the body, for `f(x)` and `x.f()` alike ([4.9](#49-method-call-syntax)). So can a named result: `-> (total: u32)` beside a global `total` is the result in the body, and the global can't be reached there. Neither a parameter nor a named result may have a def's name: the name of a `def` of the module, or, for a function declared in a test, of a `def` the test declares before it. The same holds for a nested function's ([Nested Functions](#nested-functions)). Each is an error at the name (`'k' is already declared: a parameter cannot reuse the name of a def`, `'limit' is already declared: a named result cannot reuse the name of a def`), in a generic function too, where it is reported once, with the declarations, whether or not anything calls it. So is a comptime function parameter ([8.6](#86-comptime-function-parameters)), which the body calls by its name: `comptime less: (u32, u32) -> bool` beside a `def less` is that error. (A comptime value parameter's is `comptime parameter 'n' has the name of a def declared in this module`, [8.7](#87-comptime-value-parameters).) The parameter names an import writes are no variables, and are not checked.
 
 <!-- spec:begin compile -->
 
@@ -5342,7 +5365,7 @@ return needs a value: the function returns u32
 
 - **The body ends, or a bare `return`:** the results are returned as they are.
 - **The body ends in an expression with a value:** that value replaces what the body assigned, and widens to the results' types as a `return` value does. Only the last statement counts, and only when it is an expression with a value, of any kind: arithmetic (`acc * 2`), a field (`p.x`), a comparison, a cast, an index, a call with a result, a literal, a variable, or an `if` with an `else` or a `match` whose every branch ends in a value or exits. So `n = 10` followed by `bump()` returns what `bump()` gives. A statement leaves the results as the body set them, and drops a value inside it: an assignment, a `let`, a loop, a call with no result, an `if` without an `else` (it is `()`). An `if` or a `match` last, of which one branch ends in a value and another in neither a value nor an exit, would drop that value on some paths, and is an error at the branch with no value: `n = 1` followed by `if c { 5 } else { n = 3 }` is `this branch ends in no value, while another gives the results one, which would be dropped: end it in a value too, or make the last statement no value`. A last line that starts with `(` or an operator continues the line before it ([1.6](#16-statements-and-line-breaks)): `n = 1` followed by a line `-v` is `n = 1 - v`. With several results, named or not, the value fills them *by position*, whatever its own fields are called, as `let a, b = f()` binds (an expression body and `return value` alike, so `func plain(n: u32) -> (u32, u32) => split(n)` returns `split`'s `hi` and `lo`): in `func flip(p: (u32, u32)) -> (y: u32, x: u32) => p`, `y` gets `p.0`, and a `(y: u32, x: u32)` value that ends a body with the results `(x: u32, y: u32)` puts its `y` in `x`. Only a tuple literal written with names fills them *by name* ([2.8](#struct-constructors)), also as the value of a branch of an `if` or a `match` (each branch is a value of its own, as in `picked` below). An expression body is such a value.
-- **`return value`:** returns its value and does not assign the results, so a deferred expression that reads them sees them as they were; whether a deferred expression that assigns one changes the result depends on the exit (a known bug, [Defer](#defer)). With several results, the value fills them *by position*, as a value that ends the body does, whatever its own fields are called: in `flip` written with a block, `return p` gives `y` `p.0`. Only a tuple literal written with names fills them by name.
+- **`return value`:** stores its value in the results, then the deferred expressions run, and the results are returned as they then are, as at every exit ([Defer](#defer)): with `defer if n > 0 { n += 1 }`, `return 5` returns 6. With several results, the value fills them *by position*, as a value that ends the body does, whatever its own fields are called: in `flip` written with a block, `return p` gives `y` `p.0`. Only a tuple literal written with names fills them by name.
 - **A result named like a parameter** is that parameter (below).
 
 A function that builds its result in a loop names it, `-> (total: u32)`, and adds to it, rather than declaring a variable and returning it (`total` and `sign` below): the result is the variable.
@@ -5441,7 +5464,44 @@ this branch ends in no value, while another gives the results one
 
 <!-- spec:end -->
 
-**A function has a name.** A `func(x: i32) -> i32 => x + 1` without one at module level is accepted and left out of the module, and `export "inc" func(...)` gives a module that does not assemble: both are known bugs, so name every function. A nested function without one is an error (`a function declared in a function body needs a name: func name(x: T) -> R => ...`, [Nested Functions](#nested-functions)), and so is one in a test (`a function declared in a test needs a name`). An import item can leave the name out ([7.1](#71-imports)). A function's name starts with a lower-case letter. `func Area(w: u32) -> u32 => w * w` is read as a function without a name whose parameter is the type `Area(w: u32)`, and is reported as `unknown identifier 'w'` (a known bug: the message should say that a function's name is lower-case).
+**A function has a name.** A `func(x: i32) -> i32 => x + 1` without one, at module level or exported (`export "inc" func(...)`), is `a function needs a name: func name(x: T) -> R => ...`, a nested one `a function declared in a function body needs a name: func name(x: T) -> R => ...` ([Nested Functions](#nested-functions)), and one in a test `a function declared in a test needs a name`. An import item can leave the name out ([7.1](#71-imports)). A function's name starts with a lower-case letter: a capitalised name is a type's, and only a generic type is declared with one ([8.5](#85-generic-types)), and a primitive type's name is no function's either (`'u32' is a primitive type's name: a function cannot take it`, [Explicit Casts](#explicit-casts)).
+
+<!-- spec:begin compile -->
+
+```ents
+func(x: i32) -> i32 => x + 1
+export "inc" func(x: i32) -> i32 => x + 1
+func Area(w: u32) -> u32 => w * w
+func pick(a: u32, a: u32) -> (r: u32, r: u32) => (a, a)
+func half() -> (a: u32, u32) => (1, 2)
+```
+
+```errors
+a function needs a name: func name(x: T) -> R => ...
+a function needs a name: func name(x: T) -> R => ...
+a function's name starts with a lower-case letter: 'Area' is a type's name (a generic type is declared as func Area(comptime T: type) -> type => ...)
+parameter 'a' is declared twice
+result 'r' is declared twice
+name every result or none: this result has no name, and another has one
+```
+
+<!-- spec:end -->
+
+A parameter without a name takes its argument, which nothing reads:
+
+<!-- spec:begin compile -->
+
+```ents
+func second(u32, n: u32) -> u32 => n
+func ignore i32 -> i32 => 0
+
+test "a parameter without a name is passed and not read" {
+  assert second(1, 2) == 2
+  assert ignore(5) == 0
+}
+```
+
+<!-- spec:end -->
 
 A function that takes a type as a parameter, `func larger(comptime T: type, a: T, b: T) -> T`, is generic: see [8. Generics](#8-generics).
 
@@ -8297,7 +8357,7 @@ A block, `{ ... }`, is a sequence of statements, run in order. Statements need n
 
 `if` and `match` are expressions. Written as a statement, one runs for what its branches do; written where a value is wanted, it gives one.
 
-**Bodies.** Everything that has a body takes either a block or `=>` and one expression: a function ([3.4](#34-functions)), each branch of an `if`, and `while`, `for` and `loop`. A match arm is its patterns, `=>`, and an expression or a block ([5.4](#54-match-expressions)). An arrow body is one expression, never a statement: `for i in n => add(i)` calls `add` on each pass, but `for i in n => t += i` is a syntax error, since an assignment is a statement, and so is the arm `1 => t = 6` (write `1 => { t = 6 }`). `return`, `break` and `continue` are statements too, so `0 => return 5`, `_ => continue` and `if c => break else => 1` are syntax errors: write `0 => { return 5 }` and `if c { break } else { 1 }`. A block is always the body of something: a `{ ... }` standing alone among statements is a syntax error, so a `defer` runs at the end of a function body, a branch, a loop body or a match arm, never of a block of its own. Where nothing takes an arrow body's value, as in a loop, the value is dropped. The compiler drops it in a `while` and a `loop`, but not in a `for` or in an arrow branch of an `if` written as a statement: `for x in xs => h.push(x)`, with a `push` that returns a `bool`, and `if full => h.pop()` pass the check and give a module that does not validate (a known bug). There, write the body as a block, `for x in xs { h.push(x) }`, in which a call's value is dropped as any statement's is.
+**Bodies.** Everything that has a body takes either a block or `=>` and one expression: a function ([3.4](#34-functions)), each branch of an `if`, and `while`, `for` and `loop`. A match arm is its patterns, `=>`, and an expression or a block ([5.4](#54-match-expressions)). An arrow body is one expression, never a statement: `for i in n => add(i)` calls `add` on each pass, but `for i in n => t += i` is a syntax error, since an assignment is a statement, and so is the arm `1 => t = 6` (write `1 => { t = 6 }`). `return`, `break` and `continue` are statements too, so `0 => return 5`, `_ => continue` and `if c => break else => 1` are syntax errors: write `0 => { return 5 }` and `if c { break } else { 1 }`. A block is always the body of something: a `{ ... }` standing alone among statements is a syntax error, so a `defer` runs at the end of a function body, a branch, a loop body or a match arm, never of a block of its own. Where nothing takes an arrow body's value, as in a loop or an arrow branch of an `if` written as a statement, the value is dropped: `for x in xs => h.push(x)`, with a `push` that returns a `bool`, calls `push` on each pass and drops what it gives, as `for x in xs { h.push(x) }` does.
 
 <!-- spec:begin compile -->
 
@@ -8313,11 +8373,23 @@ func run(n: u32) {
   while ticks < 10 => tick()
 }
 
+func counted() -> u32 {
+  ticks += 1
+  return ticks
+}
+
+func dropped(xs: []u32) {
+  for x in xs => counted()              // its u32 is dropped
+  if xs.len > 2 => counted() else => counted()
+}
+
 test "a body is a block or one expression" {
   assert sign(-4) == -1
   assert sign(0) == 0
   run(3)
   assert ticks == 10
+  dropped([1, 2, 3])
+  assert ticks == 14
 }
 ```
 
@@ -9051,7 +9123,7 @@ func passes() {
 
 func named(k: u32) -> (n: u32) {
   defer note(n)
-  return k                     // does not assign n
+  return k                     // assigns n, then note(n) runs
 }
 
 test "deferred expressions run at exit, newest first" {
@@ -9068,15 +9140,68 @@ test "deferred expressions run at exit, newest first" {
   assert log == 50152          // the end of each pass, continue included
   log = 9
   assert named(5) == 5
-  assert log == 90             // the defer noted n as 0
+  assert log == 95             // the defer noted n as 5
 }
 ```
 
 <!-- spec:end -->
 
 - The deferred expression is evaluated when the block exits, not when `defer` runs: `defer note(d)` notes `d` as it is at exit.
-- A `return` computes its value first; deferred expressions run after, and the value is returned unchanged. With named results, `return value` does not assign them, so a deferred expression reads them as they were. A trailing expression's value is stored in them before deferred expressions run.
-- A deferred expression that assigns a named result changes what the caller gets at every exit that returns the results: at a bare `return` (`return when c` too) and at the end of the body the deferred expressions run and then the results are read, while `return value` fixes its value before they run. The compiler reads the results before the deferred expressions at a bare `return` (a known bug); at the end of the body, after a trailing value too, they are read after. So with `defer if n > 3 { n = 3 }`, a body that ends with `n = k` returns 3 for a `k` of 5, and the same body with a last `return` returns 5. Do not assign a named result in a deferred expression.
+- A `return` computes its value first; deferred expressions run after. With unnamed results the value is returned unchanged. With named results, `return value` stores its value in them by position, as a trailing expression's value is stored, before the deferred expressions run.
+- Named results are read after the deferred expressions run, at every exit: at the end of the body (after a trailing value too), at a bare `return` (`return when c` too) and at `return value`. So a deferred expression that assigns a named result changes what the caller gets at each of them. With `defer if n > 3 { n = 3 }`, a body that ends with `n = k` returns 3 for a `k` of 5, and so does the same body with a last `return`, or with `return k`:
+
+<!-- spec:begin compile -->
+
+```ents
+func capped(k: u32) -> (n: u32) {
+  defer if n > 3 { n = 3 }
+  n = k
+}
+
+func returned(k: u32) -> (n: u32) {
+  defer if n > 3 { n = 3 }
+  n = k
+  return
+}
+
+func early(k: u32) -> (n: u32) {
+  defer if n > 3 { n = 3 }
+  n = k
+  return when k > 4
+  n = 0
+}
+
+func valued(k: u32) -> (n: u32) {
+  defer if n > 3 { n = 3 }
+  return k
+}
+
+func bumped() -> (n: u32) {
+  defer if n > 0 { n += 1 }
+  return 5
+}
+
+func pair(c: bool) -> (lo: u32, hi: u32) {
+  defer if lo > 0 { lo += 1 }
+  return (10, 20) when c                      // by position: lo is 10
+  lo = 1
+  hi = 2
+}
+
+test "named results are read after the deferred expressions" {
+  assert capped(5) == 3
+  assert returned(5) == 3
+  assert early(5) == 3
+  assert early(4) == 0
+  assert valued(5) == 3
+  assert valued(2) == 2
+  assert bumped() == 6
+  assert pair(true).lo == 11 && pair(true).hi == 20
+  assert pair(false).lo == 2 && pair(false).hi == 2
+}
+```
+
+<!-- spec:end -->
 - `defer` takes an expression, most often a call, and drops its value. An `if` defers a choice made at exit, `defer if dirty { flush() }`, and its blocks may hold statements. An assignment is a statement, so `defer x = 0` is a syntax error.
 - A deferred expression can't `return`, or `break` or `continue` a loop outside it (`cannot return from inside a deferred expression`, `cannot break out of a deferred expression`). A loop inside it can use `break` and `continue` as usual.
 - A trap is not an exit of a block: it ends the whole call into wasm, and no deferred expression runs ([9.7](#97-traps)).
@@ -10215,11 +10340,12 @@ test "lines" {
 
 <!-- spec:end -->
 
-The declaration an import writes is checked against nothing: of it, only the kind (`func`, `global`, `func Name(...) -> type`), the export name and the local name count. What the other module exports under the name is what is imported, with its own signature (parameters, results and comptime parameters), and the importing module is checked against that: an import that writes `"tally" func tally(x: u32) -> u64` for an export `tally() -> u32` is called `tally()` and gives a `u32`, and one that writes `"Bag" func Bag(comptime T: type, comptime U: type) -> type` for an export with one parameter is applied as the export is, `Bag(u32)`. Write it as the export is anyway: it is what a reader of the importing file sees, and what an editor knows of the function when it checks that file without the other (below). The kind must match, and the name must be exported:
+The declaration an import writes is what a reader of the importing file sees, and what an editor knows of the function when it checks that file without the other (below), so it is written as the export is. When the program is checked, the types a function's import writes (of its parameters and results) and those a global's import writes are checked against the export's, and a difference is an error at the import that shows both: an import that writes `"tally" func tally(x: u32) -> u64` for an export `tally() -> u32` is `import 'tally' of './util' writes func(x: u32) -> u64, but the module exports func() -> u32`. Names are not compared: `-> u32` imports an export `-> (p: u32)`. What is imported is the export, with its own signature. The signature of a generic, and the parameters of a generic type, are not compared: one that writes `"Bag" func Bag(comptime T: type, comptime U: type) -> type` for an export with one parameter is applied as the export is, `Bag(u32)`. The kind must match, and the name must be exported:
 
 | Mistake | Error |
 |---|---|
 | A name the module does not export | `'add' is not exported from './util'` |
+| Types other than the export's | `import 'add' of './util' writes func(a: u32) -> u32, but the module exports func(a: u32, b: u32) -> u32` |
 | `func` for a global or a generic type | `'counter' in './util' is not a function` |
 | `global` for a function or a generic | `'add' in './util' is not a global` |
 | `func Name(...) -> type` for anything but a generic type | `'add' in './util' is not a generic type` |
@@ -10230,7 +10356,7 @@ The source modules of a program form a graph without cycles: when two modules ne
 
 Types are structural, so a struct type that two modules share is declared again (or written out) in each; a `type` is not imported. A host type is the exception that keeps the rule: it is its name, program-wide, so a module that shares `Canvas` with another declares `type Canvas = host` too, and is then given the same type ([2.13](#213-host-references)).
 
-Several imports can take one local name, when the parameter types of the functions they import differ (the types the other module exports, not those the imports write): they then share it as functions declared in the module do ([3.4](#functions-that-share-a-name)). `lib/map.ents` imports the `hash` and `eq` functions of `lib/set.ents`, exported under names of their own, as one `hash` and one `eq`:
+Several imports can take one local name, when the parameter types of the functions they import differ: they then share it as functions declared in the module do ([3.4](#functions-that-share-a-name)). `lib/map.ents` imports the `hash` and `eq` functions of `lib/set.ents`, exported under names of their own, as one `hash` and one `eq`:
 
 <!-- spec:begin compile -->
 
@@ -10348,8 +10474,6 @@ export name 'test:xor' begins with 'test:', which the test build gives its tests
 Only the entry module's exports reach the host. In a module that another imports, `export` makes a name importable and nothing more; the memory is the exception, since a program has one ([7.3](#73-memory-declarations)). An exported function is still an ordinary function of its module, called from it like any other.
 
 A generic function or generic type is never exported to the host, since there is no one function of it (and nothing of a generic type exists at run time): its `export` makes it importable by other source modules, and in an entry module it emits nothing, so a library of generics compiles on its own to a module with none of them. To export an instance, write a wrapper: `export func push_u32(v: *mut Vec(u32), x: u32) { push(v, x) }`.
-
-> **Not implemented:** exporting a function without a name, `export "inc" func(x: i32) -> i32 => x + 1`. The compiler accepts it and writes a module that does not assemble; without the export name it stops with an internal error. Give the function a name.
 
 #### What the host sees
 
@@ -11660,7 +11784,7 @@ argument 1: cannot assign int(-1) to u32, in pow(e = 0)
 
 - **Functions that share a name.** A generic with value parameters is still a generic: its name is unique in its module. In an instance `n` is a literal, so a call `gt(x, n)` in the body picks among overloads as `gt(x, 8)` does: the typed `x` decides and the literal only has to fit ([3.4](#functions-that-share-a-name)).
 - **Tables.** A pointer or slice whose element is a fixed array is a table ([Nesting](#nesting)) whatever its lengths are: a `t: *[n][m]T` is `n` row pointers, `t.len` is `n` and `t[i].len` is `m`. Lengths are matched by shape, never by layout: `*[n][m]T` against a `*[2][3]i32` gives `n = 2`, `m = 3`. The same holds for a type parameter that turns out to be a fixed array ([8.5](#85-generic-types)): `*[n]T` against a `*[2][3]i32` gives `n = 2` and `T = [3]i32`, and the instance has a table, whose `xs[i]` is a row pointer, not a `T`.
-- **Modules.** A source import writes a value parameter as it is declared: `"push" func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T)` (what the import writes is checked against nothing, [7.1](#71-imports)). An instance belongs to the generic's module ([8.8](#88-generics-across-modules)), and a value argument is computed in the module that wrote it, with that module's `def`s.
+- **Modules.** A source import writes a value parameter as it is declared: `"push" func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T)` (what a generic's import writes is not compared with the export, [7.1](#71-imports)). An instance belongs to the generic's module ([8.8](#88-generics-across-modules)), and a value argument is computed in the module that wrote it, with that module's `def`s.
 - **`def`.** A `def` is a number with a name, so it sizes a type wherever it is in scope, in a generic or not: with `def size = 64`, `*mut [size]u8` and `u32#size` are types.
 - **In the editor.** A value parameter shows its number in each instance: `n: u32 — in sum(n = 4): 4; in sum(n = 8): 8`.
 
@@ -11712,7 +11836,7 @@ export func odd(n: u32) -> u32 {
 }
 ```
 
-What the import writes is checked against nothing: the generic is the one the other module declares, with its own signature, and calls are checked against that ([7.1](#71-imports)).
+What a generic's import writes is not compared with the export: the generic is the one the other module declares, with its own signature, and calls are checked against that ([7.1](#71-imports)).
 
 **An instance belongs to the module that declares the generic**, whichever module asks for it: its body's names are that module's names, its errors are reported against that module's source, and its code is emitted with that module's functions. A second module that also pushes to a `Vec(u32)` uses the same instance: the program has one `push<u32>`. A generic type applied in another module is the type its body gives, as in its own. A value argument is computed in the module that writes it, with that module's `def`s.
 
@@ -12997,7 +13121,34 @@ test "the area of a square" {
 
 <!-- spec:end -->
 
-A test is declared at module level or inside another test. Its statements are the body of a function with no parameters and no result: a `let` in it is a variable of that test, a `defer` in it runs when the test ends, and a bare `return` ends the test, which then passes: write it last in its block, or with `when` (`return when done`). `return` takes the expression on the next line ([5.3](#53-control-statements)), so a `return` on its own line followed by `assert c` is `unknown identifier 'assert'`. A `return` with a value is an error, as in any function with no result; the compiler accepts one in a test and drops the value (a known bug), so a `return` followed by a line `bump()` calls `bump`. A test calls any function of the module, exported or not, and reads and writes the module's globals and memory.
+A test is declared at module level or inside another test. Its statements are the body of a function with no parameters and no result: a `let` in it is a variable of that test, a `defer` in it runs when the test ends, and a bare `return` ends the test, which then passes: write it last in its block, or with `when` (`return when done`). `return` takes the expression on the next line ([5.3](#53-control-statements)), so a `return` on its own line followed by `assert c` is `unknown identifier 'assert'`. A `return` with a value is an error, as in any function with no result: a `return` followed by a line `bump()` is `return bump()`, and with a `bump` that returns a `u32` it is `cannot assign u32 to ()`. A test calls any function of the module, exported or not, and reads and writes the module's globals and memory.
+
+<!-- spec:begin compile -->
+
+```ents
+global calls: u32 = 0
+
+func bump() -> u32 {
+  calls += 1
+  return calls
+}
+
+test "a return ends the test" {
+  return
+  bump()
+}
+
+test "no value" {
+  return 5
+}
+```
+
+```errors
+cannot assign u32 to ()
+cannot assign int(5) to ()
+```
+
+<!-- spec:end -->
 
 `test` and `assert` are not reserved words: they can name a variable or a function.
 
