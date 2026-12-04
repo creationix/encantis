@@ -92,14 +92,30 @@ for (const file of entsFiles) {
         }
       })
     }
+    // The tests of a file run in order on one instance, as `encantis test`
+    // runs them (reference 12.3): what one test leaves in a global or in
+    // memory is there for the next. A `-t` filter that skips a test also
+    // skips what it leaves.
+    let failedOffset = -1
+    let shared: WebAssembly.Instance | null = null
+    const instanceOf = async () => {
+      if (!shared) {
+        const host = createTestHost(mod, (offset) => { failedOffset = offset })
+        shared = await WebAssembly.instantiate(mod, host.imports)
+        host.attach(shared)
+      }
+      return shared
+    }
     for (const [t, name] of testExports.entries()) {
       test(testTitles[t], async () => {
-        let failedOffset = -1
-        const host = createTestHost(mod, (offset) => { failedOffset = offset })
-        const instance = await WebAssembly.instantiate(mod, host.imports)
-        host.attach(instance)
-        const fn = instance.exports[name] as Function
-        fn()
+        failedOffset = -1
+        const fn = (await instanceOf()).exports[name] as Function
+        // A failed assert traps after it reports where it is
+        try {
+          fn()
+        } catch (err) {
+          if (failedOffset < 0) throw err
+        }
         if (failedOffset >= 0) {
           const lines = source.split('\n')
           let line = 1

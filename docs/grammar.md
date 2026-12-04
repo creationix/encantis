@@ -45,7 +45,8 @@ ident      = ~keyword lowerStart identChar*
 typeIdent  = upperStart identChar*
 lowerStart = "a".."z"
 upperStart = "A".."Z"
-identChar  = letter | digit | "_"
+identChar  = asciiLetter | digit | "_"
+asciiLetter = "a".."z" | "A".."Z"
 ```
 
 An identifier (a function, a variable, a parameter, a field) starts with a lower-case letter; a type identifier starts with a capital. Both go on with letters, digits and `_`:
@@ -109,11 +110,13 @@ A float has digits on both sides of its point: `1.` and `.5` are not numbers, an
 ### String Literals
 
 ```ebnf
-stringLiteral = utf8String | hexString | base64String
+stringLiteral = utf8String | hexString | base64String | malformedString
 utf8String    = "\"" dqChar* "\""
-hexString     = "x\"" (hexDigit hexDigit | space)* "\""
-base64String  = "b\"" (base64Char | space)* "\""
-base64Char    = letter | digit | "+" | "/" | "="
+hexString     = "x\"" (hexDigit hexDigit | blank)* "\""
+base64String  = "b\"" (base64Char | blank)* "\""
+base64Char    = asciiLetter | digit | "+" | "/" | "="
+blank         = " " | "\t" | "\n" | "\r"   -- no comment between the quotes
+malformedString = ("x" | "b") "\"" dqChar* "\""   -- a near miss: an error
 dqChar        = escapeSeq | ~("\"" | "\\") any
 escapeSeq     = "\\" "x" hexDigit hexDigit       -- hex: the byte HH
               | "\\" "u" "{" hexDigit+ "}"       -- unicode: the UTF-8 bytes of codepoint H..
@@ -131,6 +134,8 @@ A string is written in double quotes and is bytes in memory:
 x"48 65 6C 6c 6F"   // hex bytes, either case; spaces between them are ignored
 b"SGVs bG8="        // base64 bytes; spaces are ignored too
 ```
+
+A prefixed string whose content is not hex or base64, or whose base64 length or padding is wrong, is an error at the literal (`x"abc" is no hex string`), never a name `x` or `b` followed by a string.
 
 ### Codepoint Literals
 
@@ -156,7 +161,7 @@ noSubTemplate   = "`" templateChar* "`"
 templateHead    = "`" templateChar* "${"
 templateMiddle  = "}" templateChar* "${"
 templateTail    = "}" templateChar* "`"
-templateChar    = "\\`" | "\\${" | escapeSeq | ~("`" | "${" | "}" | "\\") any
+templateChar    = "\\`" | "\\${" | escapeSeq | ~("`" | "${" | "\\") any
 ```
 
 ```encantis
@@ -443,12 +448,13 @@ BaseType = "?" "[*]" "mut" Type                          -- optManyPointerMut
          | "?" "[]" Type                                 -- optSlice
          | "?" "*" "mut" Type                            -- optPointerMut
          | "?" "*" Type                                  -- optPointer
+         | "?" typeApplyHead NonemptyListOf<TypeArg, ","> ")" -- optApply
          | "?" typeIdent                                 -- optNamed
-         | "[" arrayFramings "]" "mut" Type              -- arrayMut
+         | "[" arrayFramings "]" "mut" Type              -- arrayMut: an error
          | "[" arrayFramings "]" Type                    -- array
-         | ~BracketForm "[" Expr "]" "mut" Type          -- lengthMut
+         | ~BracketForm "[" Expr "]" "mut" Type          -- lengthMut: an error
          | ~BracketForm "[" Expr "]" Type                -- length
-         | ~BracketForm "[" typeIdent "]" "mut" Type     -- lengthUpperMut: a near miss
+         | ~BracketForm "[" typeIdent "]" "mut" Type     -- lengthUpperMut: an error
          | ~BracketForm "[" typeIdent "]" Type           -- lengthUpper: a near miss
          | "[*]" "mut" Type                              -- manyPointerMut
          | "[*]" Type                                    -- manyPointer
@@ -456,7 +462,6 @@ BaseType = "?" "[*]" "mut" Type                          -- optManyPointerMut
          | "[]" Type                                     -- slice
          | "*" "mut" Type                                -- pointerMut
          | "*" Type                                      -- pointer
-         | "^" Type                                      -- boundaryPointer
          | "(" FieldList? ")"                            -- composite
          | ComptimeType                                  -- comptimeScalar
          | rangedHead Expr ")"                           -- rangedComputed
@@ -485,9 +490,9 @@ ComptimeType   = "int" "(" intLiteral ")"                -- int
                | "float" "(" floatLiteral ")"            -- float
 ```
 
-`mut` after `[]`, `[*]` and `*` makes a pointer or slice writable. `mut` after the brackets of a fixed array (`[N]mut T`, `*[!]mut T`) parses and means nothing: the compiler drops it, so write `*mut [N]T`. `^T` parses, and the compiler stops on it with an internal error: it is not a type of the language.
+`mut` after `[]`, `[*]` and `*` makes a pointer or slice writable. `mut` after the brackets of a fixed array (`[N]mut T`, `*[!]mut T`) parses only to be refused with where it goes: `[3]mut u8 is no type: mut is written after *, [] or [*], as in *mut [3]u8`.
 
-**Nesting.** Brackets (`(`, `[`, `{`, and the `${` of a template literal), and prefixes before what they apply to (`-`, `~`, `!`, `&`, `*`, `?`, `^`, `mut`, `[]`, `[*]`, `[N]`), nest at most 128 deep: a prefix counts until its operand, and one before a bracket as long as the bracket is open. Deeper source is the error `nested more than 128 deep` at the first place it goes deeper, and is not parsed.
+**Nesting.** Brackets (`(`, `[`, `{`, and the `${` of a template literal), and prefixes before what they apply to (`-`, `~`, `!`, `&`, `*`, `?`, `mut`, `[]`, `[*]`, `[N]`), nest at most 128 deep: a prefix counts until its operand, and one before a bracket as long as the bracket is open. Deeper source is the error `nested more than 128 deep` at the first place it goes deeper, and is not parsed.
 
 ### Primitive and Ranged Types
 

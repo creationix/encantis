@@ -846,7 +846,7 @@ export func f(n: i32) -> i32 {
       expect(errors.map((e) => e.message)).toEqual(['cannot assign [3]i32 to *mut [3]i32, in push(T = [3]i32)'])
       expect(errors[0].notes?.[0].message).toStartWith('in a [*]mut [3]i32 each element is a pointer to its row (reference 2.5)')
       expect(check.results.get(join(dir, 'rows.ents'))?.errors.map((e) => e.message)).toEqual([
-        'push(T = [3]i32) cannot be instantiated: cannot assign [3]i32 to *mut [3]i32 (vec.ents:53:18)',
+        'push(T = [3]i32) cannot be instantiated: cannot assign [3]i32 to *mut [3]i32 (vec.ents:57:18)',
       ])
       const instance = await instantiate(join(dir, 'packed.ents'))
       // Rows of 12 bytes one after another: word 8 is the last row's 7, word 3 the second row's n.

@@ -73,11 +73,10 @@ export interface PrimitiveRT {
   max?: number
 }
 
-// Pointer type: *T or *mut T or ^T (boundary pointer)
+// Pointer type: *T or *mut T
 export interface PointerRT {
   kind: 'pointer'
   pointee: ResolvedType
-  boundary?: boolean // true for ^T - can only be compared, not dereferenced
   mutable?: boolean  // true for *mut T, false/undefined for *T (const)
   optional?: boolean // true for ?*T - nullable pointer (0 = none)
 }
@@ -248,7 +247,6 @@ export interface FieldPlace {
 /*
 
      *T → { kind: 'pointer', pointee: T }
-     ^T → { kind: 'pointer', pointee: T, boundary: true }
     []T → { kind: 'slice', element: T }
    [_]T → { kind: 'array', element: T, sizes: ["_"] } // used for comptime
    [N]T → { kind: 'array', element: T, sizes: [N] }
@@ -271,9 +269,8 @@ export function primitive(name: PrimitiveName, max?: number): PrimitiveRT {
   return result
 }
 
-export function pointer(pointee: ResolvedType, boundary?: boolean, mutable?: boolean, optional?: boolean): PointerRT {
+export function pointer(pointee: ResolvedType, mutable?: boolean, optional?: boolean): PointerRT {
   const result: PointerRT = { kind: 'pointer', pointee }
-  if (boundary) result.boundary = true
   if (mutable) result.mutable = true
   if (optional) result.optional = true
   return result
@@ -334,7 +331,7 @@ export function array(element: ResolvedType, sizes: ArraySize[] | null): ArrayRT
 
 // Many-pointer: [*]T or [*]mut T (thin pointer to unbounded array)
 export function manyPointer(element: ResolvedType, mutable?: boolean): PointerRT {
-  return pointer(array(element, null), false, mutable)
+  return pointer(array(element, null), mutable)
 }
 
 // Pointer to sized array: *[N]T
@@ -389,7 +386,7 @@ export function tableRow(t: ResolvedType): PointerRT | null {
   }
   const row = unwrap(element)
   if (!isRowArray(row)) return null
-  return pointer(row, false, u.mutable)
+  return pointer(row, u.mutable)
 }
 
 // An array type that, as the element of a pointer or slice, is a row laid
@@ -682,7 +679,7 @@ export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed):
 
     case 'pointer': {
       const bPtr = b as PointerRT
-      return !!a.boundary === !!bPtr.boundary && !!a.mutable === !!bPtr.mutable && !!a.optional === !!bPtr.optional && typeEquals(a.pointee, bPtr.pointee, assumed)
+      return !!a.mutable === !!bPtr.mutable && !!a.optional === !!bPtr.optional && typeEquals(a.pointee, bPtr.pointee, assumed)
     }
 
     case 'slice': {
@@ -1241,9 +1238,8 @@ export function typeToString(t: ResolvedType, opts?: { compact?: boolean }): str
         const mut = t.mutable ? 'mut ' : ''
         return `${opt}[*]${mut}${typeToString(t.pointee.element, opts)}`
       }
-      const prefix = t.boundary ? '^' : '*'
       const mut = t.mutable ? 'mut ' : ''
-      return `${opt}${prefix}${mut}${typeToString(t.pointee, opts)}`
+      return `${opt}*${mut}${typeToString(t.pointee, opts)}`
     }
 
     case 'slice': {
@@ -2051,7 +2047,7 @@ export function canonicalKey(t: ResolvedType, open: readonly { name: string; dep
       if (t.pointee.kind === 'array' && t.pointee.sizes === null) {
         return `${opt}[*]${mut}${inner(t.pointee.element)}`
       }
-      return `${opt}${t.boundary ? '^' : '*'}${mut}${inner(t.pointee)}`
+      return `${opt}*${mut}${inner(t.pointee)}`
     }
     case 'slice':
       return `${t.optional ? '?' : ''}[]${t.mutable ? 'mut ' : ''}${inner(t.element)}`

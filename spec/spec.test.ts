@@ -14,7 +14,18 @@ import { runTestsOfSource, wasmOfWat, watOfSource } from '@encantis/compiler/tes
 import type * as AST from '@encantis/compiler/ast'
 
 // compile: the block is in a region whose accepted modules are also compiled.
-type Block = { lang: string; meta: string; content: string; start: number; end: number; line: number; compile: boolean }
+// knownBug: the issue of a known bug of this compiler that the example, which
+// states the right behaviour, does not meet yet (` ```ents known-bug=#123 `).
+type Block = {
+  lang: string
+  meta: string
+  content: string
+  start: number
+  end: number
+  line: number
+  compile: boolean
+  knownBug?: string
+}
 type Section = { title: string; blocks: Block[] }
 
 // Split a markdown file into sections (by heading) of fenced code blocks.
@@ -45,7 +56,19 @@ function readSpec(md: string, regionsOnly: boolean): Section[] {
         open = null
       }
     } else if (fence) {
-      open = { lang: fence[1], meta: fence[2].trim(), start: lineEnd, line: i + 1, compile: region?.compile ?? false }
+      // `known-bug=#N` is a word of its own among the fence's, taken out of
+      // the rest, which names the rule.
+      const words = fence[2].trim().split(/\s+/).filter(Boolean)
+      const bug = words.find(w => w.startsWith('known-bug'))
+      if (bug && !/^known-bug=#\d+$/.test(bug)) throw new Error(`line ${i + 1}: not a known-bug marker: ${bug}, write known-bug=#123`)
+      open = {
+        lang: fence[1],
+        meta: words.filter(w => w !== bug).join(' '),
+        start: lineEnd,
+        line: i + 1,
+        compile: region?.compile ?? false,
+        ...(bug && { knownBug: bug.slice('known-bug='.length) }),
+      }
     } else {
       const marker = /^<!--\s*spec:(begin|end)\s*(compile)?\s*-->$/.exec(line.trim())
       if (marker?.[1] === 'begin') {
@@ -120,7 +143,22 @@ type Rewrite = { start: number; end: number; text: string }
 // Runs one source block against the expectation blocks that follow it, and
 // returns the module it compiled to, or null when the case asks for no
 // compiling.
+//
+// An example marked as a known bug states what is right, which this compiler
+// does not do yet: the case passes while the example fails, and fails once it
+// passes, so that the marker is taken away with the fix. Another
+// implementation runs it as any example.
 async function runCase(file: string, block: Block, expectations: Block[], rewrites: Rewrite[]): Promise<Uint8Array | null> {
+  if (!block.knownBug) return runExample(file, block, expectations, rewrites)
+  try {
+    await runExample(file, block, expectations, [])
+  } catch {
+    return null
+  }
+  throw new Error(`${file}:${block.line}: known bug ${block.knownBug} is fixed: remove the marker`)
+}
+
+async function runExample(file: string, block: Block, expectations: Block[], rewrites: Rewrite[]): Promise<Uint8Array | null> {
   const rule = block.meta || 'Module'
   const parsed = parse(block.content, { startRule: rule })
   const parseErrors = parsed.errors.map(e => e.message)
@@ -207,7 +245,8 @@ for (const { name: file, path, regionsOnly } of specs) {
       describe(section.title, () => {
         for (const { block, expectations } of casesOf(section)) {
           const firstLine = block.content.trim().split('\n')[0]
-          test(`${file}:${block.line} ${block.meta || 'Module'}: ${firstLine}`, async () => {
+          const bug = block.knownBug ? ` (known bug ${block.knownBug})` : ''
+          test(`${file}:${block.line} ${block.meta || 'Module'}${bug}: ${firstLine}`, async () => {
             await runCase(file, block, expectations, rewrites)
           })
         }
@@ -272,6 +311,18 @@ describe('the spec runner', () => {
     expect(region('<!-- spec:begin -->\n\n<!-- spec:begin compile -->')).toThrow('spec:begin inside the region opened at line 1')
     // Other comments are prose
     expect(region('<!-- a note on the specification -->\n\n<!-- spec:begin -->')).not.toThrow()
+  })
+
+  test('a known bug passes while its example fails, and fails once the example passes', async () => {
+    const marked = (source: string, errors?: string) =>
+      run(doc('<!-- spec:begin compile -->', module(source, 'known-bug=#7'), ...(errors ? [`${fence}errors\n${errors}\n${fence}`] : []), '<!-- spec:end -->'))
+    expect(cases(doc('<!-- spec:begin -->', module('42', 'Expr known-bug=#7'), '<!-- spec:end -->'))[0].block).toMatchObject({ meta: 'Expr', knownBug: '#7' })
+    // Not the error it should be, and a test that fails: still a bug
+    expect((await marked(ONE, 'cannot'))[0]).toBeNull()
+    expect((await marked(`${ONE}\n\ntest "f" {\n  assert f() == 2\n}`))[0]).toBeNull()
+    // The example now holds: the marker has to go
+    await expect(marked(ONE)).rejects.toThrow('known bug #7 is fixed: remove the marker')
+    expect(() => cases(doc('<!-- spec:begin -->', module(ONE, 'known-bug=7'), '<!-- spec:end -->'))).toThrow('not a known-bug marker')
   })
 
   test('same-wasm compares the bytes of the two modules', async () => {

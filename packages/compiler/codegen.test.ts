@@ -5317,3 +5317,16 @@ describe('the length of an array literal', () => {
     expect(result.ran).toEqual(['lengths'])
   })
 })
+
+// A known bug of this compiler, pinned: the test fails while the bug is there
+// and is to lose its `.failing` with the fix.
+describe('known bugs', () => {
+  // Reference 11.4: a constant offset is the instruction's offset= immediate.
+  test.failing('#158: a field read or written through a pointer is at its offset= immediate', () => {
+    const wat = modWat(`type Point = (x: f32, y: f32)
+export func get(p: *Point) -> f32 => p.y
+export func put(p: *mut Point, v: f32) { p.y = v }`)
+    expect(wat).toContain('(f32.load offset=4 (local.get $p))')
+    expect(wat).toContain('(f32.store offset=4 (local.get $p) (local.get $v))')
+  })
+})

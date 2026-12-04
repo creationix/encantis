@@ -127,7 +127,7 @@ describe('types', () => {
     test('pointers to the same named type are assignable', () => {
       const slot = () => named('Slot', tuple([field('a', primitive('u32')), field('b', primitive('u32'))]))
       // [*]mut Slot, *Slot, and a pointer to the alias's underlying tuple.
-      expect(typeAssignable(pointer(array(slot(), null), false, true), pointer(array(slot(), null), false, true))).toBe(true)
+      expect(typeAssignable(pointer(array(slot(), null), true), pointer(array(slot(), null), true))).toBe(true)
       expect(typeAssignable(pointer(slot()), pointer(slot()))).toBe(true)
       expect(typeAssignable(pointer(slot()), pointer(slot().type))).toBe(true)
       expect(typeAssignable(pointer(slot().type), pointer(slot()))).toBe(true)
@@ -175,12 +175,12 @@ describe('types', () => {
     const Pt = tuple([field('x', f64), field('y', f64)])
     // A type that refers to itself, as the checker leaves it: the alias wraps a
     // struct that still holds the forward reference.
-    const Node = named('Node', tuple([field('next', pointer(forwardRef('Node'), false, false, true)), field('value', u32)]))
+    const Node = named('Node', tuple([field('next', pointer(forwardRef('Node'), false, true)), field('value', u32)]))
 
     // Types that are all different from each other.
     const distinct: ResolvedType[] = [
       u32, u8, primitive('u8', 16), bool, f64, primitive('u128'),
-      pointer(u32), pointer(u32, false, true), pointer(u32, false, false, true), pointer(u32, true),
+      pointer(u32), pointer(u32, true), pointer(u32, false, true),
       manyPointer(u32), manyPointer(u32, true), pointer(pointer(u32)), pointer(manyPointer(u32)),
       slice(u32), slice(u32, true), slice(u32, false, true), slice(slice(u32)),
       array(u8, [4]), array(u8, [4, 3]), array(array(u8, [3]), [4]),
@@ -198,11 +198,11 @@ describe('types', () => {
       // What a many-pointer points to, by itself: not a many-pointer
       array(u32, null),
       // The same fields as Node, written out once more around it
-      tuple([field('next', pointer(Node, false, false, true)), field('value', u32)]),
+      tuple([field('next', pointer(Node, false, true)), field('value', u32)]),
     ]
 
     test('different types have different keys, also once they are names', () => {
-      expect(distinct).toHaveLength(39)
+      expect(distinct).toHaveLength(38)
       expect(new Set(distinct.map(t => canonicalKey(t))).size).toBe(distinct.length)
       expect(new Set(distinct.map(t => watSafe(canonicalKey(t)))).size).toBe(distinct.length)
     })
@@ -210,7 +210,7 @@ describe('types', () => {
     test('an alias and the type it names have one key, at any depth', () => {
       const same: [ResolvedType, ResolvedType][] = [
         [named('Pt', Pt), Pt],
-        [pointer(named('Pt', Pt), false, true), pointer(Pt, false, true)],
+        [pointer(named('Pt', Pt), true), pointer(Pt, true)],
         [named('Meters', f64), named('Feet', f64)],
         [slice(named('Byte', u8)), slice(u8)],
         [tuple([field('at', named('Pt', Pt))]), tuple([field('at', Pt)])],
@@ -227,7 +227,7 @@ describe('types', () => {
       expect(canonicalKey(tuple([]))).toBe('()')
       expect(canonicalKey(primitive('u8', 16))).toBe('u8#16')
       expect(canonicalKey(manyPointer(u8, true))).toBe('[*]mut u8')
-      expect(canonicalKey(pointer(array(u8, [4]), false, false, true))).toBe('?*[4]u8')
+      expect(canonicalKey(pointer(array(u8, [4]), false, true))).toBe('?*[4]u8')
       expect(canonicalKey(func(anon(u32, u32), anon(bool)))).toBe('(u32,u32)->(bool)')
       expect(canonicalKey(Node)).toBe('(next:?*@0,value:u32)')
       expect(canonicalKey(slice(Node))).toBe('[](next:?*@1,value:u32)')
@@ -236,7 +236,7 @@ describe('types', () => {
     test('a type that recurses through an alias of itself has one key, whichever name it is reached by', () => {
       // type Node = (next: ?*Link, v: i32) and type Link = Node, as the checker
       // leaves them: each alias wraps what the other was when it was resolved.
-      const body = (link: ResolvedType) => tuple([field('next', pointer(link, false, false, true)), field('v', primitive('i32'))])
+      const body = (link: ResolvedType) => tuple([field('next', pointer(link, false, true)), field('v', primitive('i32'))])
       const node0 = body(forwardRef('Link'))
       const link = named('Link', named('Node', node0))
       const node = named('Node', body(link))
