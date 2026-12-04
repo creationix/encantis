@@ -305,6 +305,17 @@ export class LiteralError extends Error {
   }
 }
 
+// `[3]mut u8`: an array is as writable as the place it is in, so `mut`
+// belongs to the pointer, slice or many-pointer before it.
+function refusedArrayMut(node: ohm.Node, lb: ohm.Node, mut: ohm.Node): never {
+  const array = node.sourceString.slice(0, mut.source.startIdx - lb.source.startIdx).trimEnd()
+  const element = node.sourceString.slice(mut.source.endIdx - lb.source.startIdx).trim()
+  throw new LiteralError(
+    `${node.sourceString} is no type: mut is written after *, [] or [*], as in *mut ${array}${element}`,
+    span(node),
+  )
+}
+
 // What `mut` can be written before: a literal laid out in memory.
 function isMutLiteral(expr: AST.Expr): boolean {
   return expr.kind === 'LiteralExpr' || expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr' || expr.kind === 'TupleExpr'
@@ -863,6 +874,21 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.PointerType
   },
 
+  // ?Box(u32): an applied generic type that names a pointer, a slice or a
+  // host type, made optional as a name of one is
+  BaseType_optApply(_q, head, args, _rp) {
+    return {
+      kind: 'OptionalType',
+      type: {
+        kind: 'TypeApply',
+        name: head.toAST(),
+        args: args.asIteration().children.map((a: ohm.Node) => a.toAST()),
+        span: { start: head.source.startIdx, end: this.source.endIdx },
+      },
+      span: span(this),
+    } as AST.OptionalType
+  },
+
   // ?Canvas: a host type that may be null, its none written 0
   BaseType_optNamed(_q, typeIdent) {
     return {
@@ -931,17 +957,10 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   // [framings]mut T - mutable array pointer
-  BaseType_arrayMut(_lb, framings, _rb, _mut, element) {
-    const { size, specifiers } = framings.toAST() as { size: number | number[] | 'inferred' | null; specifiers: AST.IndexSpecifier[] }
-    return {
-      kind: 'IndexedType',
-      element: element.toAST(),
-      size,
-      specifiers,
-      mutable: true,
-      span: span(this),
-    } as AST.IndexedType
+  BaseType_arrayMut(lb, _framings, _rb, mut, _element) {
+    return refusedArrayMut(this, lb, mut)
   },
+
 
   // [framings]T - array with size/framing
   // [5]T, [12,16]T, [!]T, [5,!]T, etc
@@ -958,17 +977,10 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   // [n]mut T, [k * 2]mut T: a length that is a constant expression
-  BaseType_lengthMut(_lb, length, _rb, _mut, element) {
-    return {
-      kind: 'IndexedType',
-      element: element.toAST(),
-      size: 'expr',
-      length: length.toAST(),
-      specifiers: [],
-      mutable: true,
-      span: span(this),
-    } as AST.IndexedType
+  BaseType_lengthMut(lb, _length, _rb, mut, _element) {
+    return refusedArrayMut(this, lb, mut)
   },
+
 
   // [n]T, [k + 1]T, [0x10]T
   BaseType_length(_lb, length, _rb, element) {
@@ -983,17 +995,10 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   // [N]T: a near miss of [n]T, read as the name
-  BaseType_lengthUpperMut(_lb, name, _rb, _mut, element) {
-    return {
-      kind: 'IndexedType',
-      element: element.toAST(),
-      size: 'expr',
-      length: { kind: 'IdentExpr', name: name.sourceString, span: span(name) },
-      specifiers: [],
-      mutable: true,
-      span: span(this),
-    } as AST.IndexedType
+  BaseType_lengthUpperMut(lb, _name, _rb, mut, _element) {
+    return refusedArrayMut(this, lb, mut)
   },
+
 
   BaseType_lengthUpper(_lb, name, _rb, element) {
     return {
@@ -2232,10 +2237,23 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.LiteralExpr
   },
 
+  malformedString(prefix, _lq, _chars, _rq) {
+    const why =
+      prefix.sourceString === 'x'
+        ? 'x"…" holds hex digits, two to a byte, and whitespace between bytes'
+        : 'b"…" holds base64 (A to Z, a to z, 0 to 9, + and /, = at the end) and whitespace'
+    throw new LiteralError(`${this.sourceString} is no ${prefix.sourceString === 'x' ? 'hex' : 'base64'} string: ${why}`, span(this))
+  },
+
   base64String(_prefix, b64Chars, _rq) {
     const b64 = b64Chars.sourceString.replace(/\s+/g, '')
-    // Decode base64 to bytes
-    const binStr = atob(b64)
+    // Base64 characters whose length or padding is wrong: b"A", b"QQ="
+    let binStr: string
+    try {
+      binStr = atob(b64)
+    } catch {
+      throw new LiteralError(`${this.sourceString} is no base64 string: its length or its = padding is wrong`, span(this))
+    }
     const bytes = new Uint8Array(binStr.length)
     for (let i = 0; i < binStr.length; i++) {
       bytes[i] = binStr.charCodeAt(i)

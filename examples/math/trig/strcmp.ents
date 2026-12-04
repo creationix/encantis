@@ -1,14 +1,16 @@
 // Compares two byte strings, for sorting: 0 when they are equal, negative
 // when a comes first, positive when b does. The first byte where they differ
 // decides, by the difference of the two bytes; where one is the start of the
-// other, the shorter comes first, by the difference of the lengths.
+// other, the shorter comes first: 1 or -1, as the lengths do not fit an i32.
 export func strcmp(a: []u8, b: []u8) -> i32 {
   // i is below both lengths, so the many-pointers need no check
   for i in min(a.len, b.len) {
     let diff = (a.ptr[i] as i32) - (b.ptr[i] as i32)
     return diff when diff != 0
   }
-  return (a.len as i32) - (b.len as i32)
+  return 1 when a.len > b.len
+  return -1 when a.len < b.len
+  return 0
 }
 
 test "strcmp" {
@@ -38,10 +40,18 @@ test "strcmp" {
     assert strcmp("abc", "abcd") < 0
   }
 
-  test "the result is a difference of bytes, or of lengths" {
+  test "the result is a difference of bytes, or 1 or -1 for a prefix" {
     assert strcmp("a", "c") == 'a' - 'c'
     assert strcmp("az", "ab") == 'z' - 'b'
-    assert strcmp("abcde", "ab") == 3
-    assert strcmp("", "xyz") == -3
+    assert strcmp("abcde", "ab") == 1
+    assert strcmp("", "xyz") == -1
+  }
+
+  // A slice of 2^31 + 1 bytes from address 0: one string is empty, so no
+  // byte is read, only the lengths compared.
+  test "a string of 2 GiB or more is after its prefix" {
+    let long: []u8 = (0 as [*]u8, 0x80000001)
+    assert strcmp(long, "") > 0
+    assert strcmp("", long) < 0
   }
 }

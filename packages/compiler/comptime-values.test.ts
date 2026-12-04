@@ -453,13 +453,13 @@ describe('the grammar', () => {
   }
 
   test('a length that is not a decimal number is an expression', () => {
-    for (const text of ['[n]u8', '[n * 2]u8', '[(n)]u8', '[0x10]u8', '[sizeof(u64) * 4]u8', '[n]mut u8']) {
-      const type = typeOf(text) as AST.IndexedType
+    for (const text of ['[n]u8', '[n * 2]u8', '[(n)]u8', '[0x10]u8', '[sizeof(u64) * 4]u8', '*mut [n]u8']) {
+      const written = typeOf(text)
+      const type = (written.kind === 'PointerType' ? written.pointee : written) as AST.IndexedType
       expect(type.kind).toBe('IndexedType')
       expect(type.size).toBe('expr')
       expect(type.length).toBeDefined()
     }
-    expect((typeOf('[n]mut u8') as AST.IndexedType).mutable).toBe(true)
   })
 
   test('a near miss of a bracket form of before is the syntax error it was', () => {

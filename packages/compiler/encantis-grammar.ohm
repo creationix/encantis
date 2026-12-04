@@ -164,6 +164,7 @@ Encantis {
            | "?" "[]" Type                     -- optSlice
            | "?" "*" mut Type                  -- optPointerMut
            | "?" "*" Type                      -- optPointer
+           | "?" typeApplyHead NonemptyListOf<TypeArg, ","> ")"  -- optApply
            | "?" typeIdent                     -- optNamed
            | "[" arrayFramings "]" mut Type     -- arrayMut
            | "[" arrayFramings "]" Type        -- array
@@ -177,7 +178,6 @@ Encantis {
            | "[]" Type                         -- slice
            | "*" mut Type                      -- pointerMut
            | "*" Type                          -- pointer
-           | "^" Type                          -- boundaryPointer
            | "(" FieldList? ")"                -- composite
            | ComptimeType                      -- comptimeScalar
            | rangedHead Expr ")"               -- rangedComputed
@@ -452,7 +452,7 @@ Encantis {
   templateChar = "\\`"                          -- escapeTick
                | "\\${"                        -- escapeDollar
                | escapeSeq                      -- escape
-               | ~("`" | "${" | "}" | "\\") any -- plain
+               | ~("`" | "${" | "\\") any -- plain
 
   // Array literal: [expr, expr, ...] or [expr; count]
   ArrayLiteral = "[" Expr ";" Expr "]"          -- repeat
@@ -594,6 +594,7 @@ Encantis {
   stringLiteral = utf8String
                 | hexString
                 | base64String
+                | malformedString
 
   utf8String = "\"" dqChar* "\""
 
@@ -601,9 +602,17 @@ Encantis {
   // or an escape is one codepoint; the parser refuses none or several.
   codepointLiteral = "'" sqChar* "'"
 
-  hexString = "x\"" (hexByte | space)* "\""
+  // Between the quotes of x"…" and b"…" only whitespace may stand beside
+  // the digits: a comment there is no comment.
+  hexString = "x\"" (hexByte | blank)* "\""
 
-  base64String = "b\"" (base64Char | space)* "\""
+  base64String = "b\"" (base64Char | blank)* "\""
+
+  blank = " " | "\t" | "\n" | "\r"
+
+  // A near miss of either, which the actions refuse with what it holds, never
+  // a name x or b followed by a string.
+  malformedString = ("x" | "b") "\"" dqChar* "\""
 
   // Each kind of quote only excludes its own: "don't" and '"'.
   dqChar = escapeSeq
@@ -620,7 +629,7 @@ Encantis {
 
   hexByte = hexDigit hexDigit
 
-  base64Char = letter | digit | "+" | "/" | "="
+  base64Char = asciiLetter | digit | "+" | "/" | "="
 
   boolLiteral = true | false
 
@@ -638,7 +647,10 @@ Encantis {
 
   upperStart = "A".."Z"
 
-  identChar = letter | digit | "_"
+  // A name is ASCII: a wasm name takes nothing else.
+  identChar = asciiLetter | digit | "_"
+
+  asciiLetter = "a".."z" | "A".."Z"
 
   // hexDigit is built-in, but we need these custom ones
   binaryDigit = "0" | "1"

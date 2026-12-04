@@ -1512,3 +1512,24 @@ describe('what a test imports, at a call', () => {
     expect(at('f(u32, 4)')?.params).toEqual([{ name: 'x', type: 'u32' }])
   })
 })
+
+// A known bug of this compiler, pinned: the test fails while the bug is there
+// and is to lose its `.failing` with the fix.
+describe('known bugs', () => {
+  test.failing('#282: renaming a field edits a generic body that has no instance', () => {
+    const program = `type P = (n: u32, x: u32)
+func mk0(comptime T: type, x: u32) -> P => P(n: 1, x: x)
+func mk1(comptime T: type, x: u32) -> P => P(n: 1, x: x)
+export func c(x: u32) -> u32 => mk1(u8, x).n
+`
+    const { source, module, check } = setup(program)
+    const field = program.indexOf('n: u32')
+    const offsets = rename(source, module, check, field)?.locations.map(l => l.offset)
+    expect(offsets).toEqual([
+      field,
+      program.indexOf('n: 1'),
+      program.indexOf('n: 1', program.indexOf('func mk1')),
+      program.indexOf('.n') + 1,
+    ])
+  })
+})
