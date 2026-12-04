@@ -90,6 +90,7 @@ import {
   unwrapOptional,
   PRIMITIVE_NAMES,
   writtenAs,
+  integerBounds,
   type PrimitiveName,
 } from './types'
 
@@ -3169,15 +3170,28 @@ class CheckContext {
     // (value):type: (7 / 2):f64 is 3.5, and (1 / 0):f64 infinity (3.1). A
     // cast is computed in the type it has been given (`122 as u32`).
     let value = laidOut ? null : this.evalComptimeExpr(decl.value) ?? this.evalComptimeExpr(decl.value, true)
-    if (!laidOut && decl.type && declaredType && isFloat(unwrap(declaredType)) && !isFloat(unwrap(inferredType))) {
+    // So is a saturating operation, which has a value once it has a type:
+    // `def full: u8 = 250 +| 10` is 255 (4.1).
+    const computedAt = declaredType && ((isFloat(unwrap(declaredType)) && !isFloat(unwrap(inferredType))) || (value === null && isInteger(unwrap(declaredType))))
+    if (!laidOut && decl.type && declaredType && computedAt) {
       const annotated: AST.AnnotationExpr = { kind: 'AnnotationExpr', expr: decl.value, type: decl.type, span: decl.value.span }
       this.attempt(null, () => this.inferExpr(annotated))
       value = this.evalComptimeExpr(annotated) ?? value
     }
+    // With a saturating operator in it, it is what it is at its type, steps
+    // and all: `def d: u8 = (250 +| 10) - 250` is 5.
+    const saturated = declaredType && !laidOut && inferredType.kind === 'comptime_int' && hasSaturating(decl.value)
+      ? this.saturatedConstant(decl.value, declaredType) : null
+    if (saturated?.kind === 'comptime_int') value = { kind: 'int', value: saturated.value }
+    const fitted = saturated ?? inferredType
     // A typed def's value fits its type, said where it is declared: each use
     // of it is then a refused value, with nothing more said.
-    const misfit = value && declaredType && inferredType !== RECOVERY && !typeAssignable(declaredType, inferredType)
-    if (misfit) this.error(decl.value.span.start, `cannot assign ${typeToString(inferredType)} to ${typeToString(declaredType)}`)
+    const misfit = value && declaredType && inferredType !== RECOVERY && !typeAssignable(declaredType, fitted)
+    if (misfit) {
+      const to = unwrap(declaredType)
+      const step = fitted.kind === 'comptime_int' && to.kind === 'primitive' && comptimeIntFits(fitted.value, to) ? stepOutside(to, fitted) : null
+      this.error(decl.value.span.start, `cannot assign ${typeToString(fitted)} to ${typeToString(declaredType)}${step ? `: one of its steps is ${typeToString(step)}` : ''}`)
+    }
     // A refused value (a type's name, a refused operator) has its error
     // already, and each use of the def is a refused value too.
     const refused = laidOut || !!misfit || (!value && ((inferredType === RECOVERY && !this.readsRunTime(decl.value)) || this.refusedValue(decl.value)))
@@ -4043,6 +4057,15 @@ class CheckContext {
     return fail(what.span.start, `a comptime condition must be a compile-time constant: ${what.said}`)
   }
 
+  // The saturating constants being given a type (coerce)
+  private saturatedCoercing = new WeakSet<AST.Expr>()
+  // The type a saturating operation of constants clamps at, where the type
+  // its whole constant is given says it (saturatedConstant)
+  private saturatingAt = new WeakMap<AST.Expr, ResolvedType>()
+
+  // The saturating operations whose type is being looked at by themselves
+  private sizingSaturated = new WeakSet<AST.Expr>()
+
   evalComptimeExpr(expr: AST.Expr, typed = false): ComptimeValue | null {
     const value = this.comptimeValue(expr, typed)
     const type = typed ? this.exprTypes.get(expr) : undefined
@@ -4067,7 +4090,18 @@ class CheckContext {
     // checked as is the value that type holds: ~0:u8 is 255. So is a float
     // given a float type: 1.0e-50:f32 is 0, as at run time.
     if (expr.kind === 'AnnotationExpr') {
-      const value = this.evalComptimeExpr(expr.expr, typed)
+      let value = this.evalComptimeExpr(expr.expr, typed)
+      // A saturating operation is a constant at the type written for it,
+      // (250 +| 10):u8, once that type is seen (4.1)
+      if (!value && hasSaturating(expr.expr) && !this.exprTypes.has(expr) && !this.sizingSaturated.has(expr)) {
+        this.sizingSaturated.add(expr)
+        try {
+          this.alone(expr)
+        } finally {
+          this.sizingSaturated.delete(expr)
+        }
+        value = this.evalComptimeExpr(expr.expr, typed)
+      }
       const type = this.exprTypes.get(expr)
       if (typed || !value || !type) return value
       const held = unwrap(type)
@@ -4148,6 +4182,29 @@ class CheckContext {
           case '+': return { kind: 'int', value: l + r }
           case '-': return { kind: 'int', value: l - r }
           case '*': return { kind: 'int', value: l * r }
+          // A saturating operator clamps at the bounds of its type (4.1),
+          // so it has a value once it has a type.
+          case '+|':
+          case '-|':
+          case '*|': {
+            // Where nothing inferred it (an array length, a comptime
+            // condition), its operands say its type: 250:u8 +| 10 is a u8.
+            let type = this.saturatingAt.get(expr) ?? this.exprTypes.get(expr)
+            if (!type && !this.sizingSaturated.has(expr)) {
+              this.sizingSaturated.add(expr)
+              try {
+                type = this.alone(expr) ?? undefined
+              } finally {
+                this.sizingSaturated.delete(expr)
+              }
+            }
+            const bounds = type ? integerBounds(unwrap(type)) : null
+            if (!bounds) return null
+            const a = held(expr.left, l)
+            const b = held(expr.right, r)
+            const exact = expr.op === '+|' ? a + b : expr.op === '-|' ? a - b : a * b
+            return { kind: 'int', value: exact < bounds.min ? bounds.min : exact > bounds.max ? bounds.max : exact }
+          }
           case '/': return divisor !== 0n ? { kind: 'int', value: held(expr.left, l) / divisor } : null
           case '%': return divisor !== 0n ? { kind: 'int', value: held(expr.left, l) % divisor } : null
           case '&': return { kind: 'int', value: l & r }
@@ -5888,7 +5945,7 @@ class CheckContext {
       }
       case 'pointer': {
         const ct = this.concretize(type.pointee)
-        return ct !== type.pointee ? pointer(ct, type.mutable) : type
+        return ct !== type.pointee ? { ...type, pointee: ct } : type
       }
       default:
         return type
@@ -7158,6 +7215,12 @@ class CheckContext {
       }
       // Resolve to concrete array type based on expected
       const resolved = this.resolveListToArray(inferred, resolvedExpected)
+      // [] for a [0]T held in registers is that array: no value, nothing
+      // laid out (#146)
+      if (expr.kind === 'ArrayExpr' && expr.elements.length === 0 && isValueArray(resolvedExpected) && resolvedExpected.sizes?.[0] === 0) {
+        this.exprTypes.set(expr, resolvedExpected)
+        return resolved
+      }
       // For LSP, record the comptime_list type (not resolved) so user sees the literal type
       if (expr.kind === 'ArrayExpr') {
         this.exprTypes.set(expr, inferred)
@@ -9497,7 +9560,57 @@ class CheckContext {
     return bare ? `: write \`${to.mutable ? 'mut ' : '&'}${bare}\` to lay it out in memory` : null
   }
 
+  // A constant with a saturating operator in it, given an integer type: each
+  // saturating operation that has no type of its own clamps at that one,
+  // and the constant is the value it then has, with every value worked out
+  // on the way as a step, which has to fit as any constant's steps do:
+  // (250 +| 10) - 250 is 5 as a u8, (250 +| 10) + 1 has the step 256.
+  private saturatedConstant(expr: AST.Expr, expected: ResolvedType): ResolvedType | null {
+    const held = unwrap(expected)
+    if (!isInteger(held)) return null
+    const parts: AST.Expr[] = []
+    const walk = (e: AST.Expr): void => {
+      const u = ungrouped(e)
+      parts.push(u)
+      if (u.kind === 'BinaryExpr') {
+        if (SATURATING_OPS.has(u.op) && unwrap(this.exprTypes.get(u) ?? RECOVERY).kind !== 'primitive') this.saturatingAt.set(u, held)
+        walk(u.left)
+        walk(u.right)
+      } else if (u.kind === 'UnaryExpr') walk(u.operand)
+    }
+    walk(expr)
+    const value = this.evalComptimeExpr(expr)
+    if (value?.kind !== 'int') return null
+    // A bit pattern stays one, by the rules inference has (~ makes one, a
+    // bitwise operator or a shift keeps one): ~(250 +| 10) is 0 as a u8
+    const bits = (part: AST.Expr): boolean => {
+      const u = ungrouped(part)
+      if (u.kind === 'UnaryExpr') return u.op === '~'
+      if (u.kind === 'BinaryExpr') return (BITWISE_OPS.has(u.op) || SHIFT_OPS.has(u.op)) && (bits(u.left) || bits(u.right))
+      const type = this.exprTypes.get(u)
+      return type?.kind === 'comptime_int' && type.bits === true
+    }
+    const steps: ComptimeIntRT[] = []
+    for (const part of parts.slice(1)) {
+      const step = this.evalComptimeExpr(part)
+      if (step?.kind === 'int') steps.push(comptimeInt(step.value, bits(part)))
+    }
+    return comptimeInt(value.value, bits(parts[0]), steps)
+  }
+
   private coerce(expr: AST.Expr, actual: ResolvedType, expected: ResolvedType, prefix = ''): void {
+    // A saturating operation of constants is judged by the value it has at
+    // the type it is given, once given it: 250 +| 10 is 255 as a u8, which is
+    // no u8#252 (4.1).
+    if (actual.kind === 'comptime_int' && !this.saturatedCoercing.has(expr) && hasSaturating(expr)) {
+      this.saturatedCoercing.add(expr)
+      try {
+        this.coerce(expr, this.saturatedConstant(expr, expected) ?? actual, expected, prefix)
+      } finally {
+        this.saturatedCoercing.delete(expr)
+      }
+      return
+    }
     // Its error is already reported: what it is used for says nothing more.
     // Nor does what is assigned to something of a type that did not resolve.
     if (actual === RECOVERY || unresolved(expected)) return
@@ -9896,6 +10009,11 @@ class CheckContext {
           if (settled && (litExpr.kind === 'ArrayExpr' || litExpr.kind === 'RepeatExpr') && operandType.kind === 'comptime_array') {
             const cell = this.concretize(operandType)
             if (unwrap(cell).kind === 'array') return this.checkExpr(expr, pointer(cell, writtenMut(litExpr)))
+          }
+          // So is an array literal that is a part of a tuple literal laid
+          // out: &(ps: [x, 1:u32], n: x) is a *(ps: [2]u32, n: u32).
+          if (settled && litExpr.kind === 'TupleExpr' && holdsComptimeArray(operandType)) {
+            return this.checkExpr(expr, pointer(this.concretize(operandType), writtenMut(litExpr)))
           }
           const arrType: ArrayRT = { kind: 'array', element: operandType, sizes: [1] }
           // &literal is a constant cell, which may share its bytes with an
@@ -11946,7 +12064,7 @@ class CheckContext {
     this.collectDefsIn(arg.value)
     this.inferFloatAnnotations(arg.value)
     this.inferConstantCasts(arg.value)
-    const value = this.evalComptimeExpr(arg.value)
+    const value = this.evalComptimeExpr(arg.value) ?? this.saturatedAt(arg.value, () => owner.resolveType(param.type))
     if (value === null) {
       const unknown = unknownNames(arg.value).find((name) => !this.lookup(name.name) && !this.isLeftOut(name.name) && !this.signatureNames?.has(name.name))
       if (unknown) return fail(this.unknownIdentifier(unknown.name, true))
@@ -12661,6 +12779,16 @@ class CheckContext {
     return { kind: 'TypeApply', name: call.callee.name, args, span: call.span }
   }
 
+  // The value of a constant with a saturating operator in it, which has one
+  // once it has a type (4.1): at the type of the parameter it is given for.
+  private saturatedAt(expr: AST.Expr, type: () => ResolvedType): ComptimeValue | null {
+    if (!hasSaturating(expr)) return null
+    const wanted = type()
+    if (!isInteger(unwrap(wanted))) return null
+    this.attempt(null, () => this.checkExpr(expr, wanted))
+    return this.evalComptimeExpr(expr)
+  }
+
   // The one place a comptime argument is evaluated. A type argument is read as
   // a type because of where it stands, as after a colon, and resolved in the
   // calling module.
@@ -12672,7 +12800,7 @@ class CheckContext {
       // `comptime m: u8` is 255.
       if (!this.typeApplied(arg)) this.inferFloatAnnotations(arg)
       if (!this.typeApplied(arg)) this.inferConstantCasts(arg)
-      const constant = this.typeApplied(arg) ? null : this.evalComptimeExpr(arg)
+      const constant = this.typeApplied(arg) ? null : this.evalComptimeExpr(arg) ?? this.saturatedAt(arg, () => owner.resolveType(param.type))
       if (constant === null || constant.kind === 'data_ptr' || constant.kind === 'type' || constant.kind === 'func') {
         // A refused value (a refused operator, a use of a refused def, a
         // variant of an enum left out) has its one error: that it is no
@@ -16857,6 +16985,22 @@ function projectBranches(expr: AST.Expr, path: number[], exits: (body: AST.FuncB
 // Each value of `l op r` where one of them is an if or a match of constants,
 // computed exactly; null where one can't be (a quotient by 0), or there
 // would be too many.
+// Whether an array literal with no type of its own is a part of a type
+function holdsComptimeArray(type: ResolvedType): boolean {
+  if (type.kind === 'comptime_array') return true
+  return type.kind === 'tuple' && type.fields.some((f) => holdsComptimeArray(f.type))
+}
+
+// Whether a saturating operator is in an expression, through operators,
+// parentheses and types written for its parts
+function hasSaturating(e: AST.Expr): boolean {
+  const u = ungrouped(e)
+  if (u.kind === 'BinaryExpr') return ['+|', '-|', '*|'].includes(u.op) || hasSaturating(u.left) || hasSaturating(u.right)
+  if (u.kind === 'UnaryExpr') return hasSaturating(u.operand)
+  if (u.kind === 'AnnotationExpr') return hasSaturating(u.expr)
+  return false
+}
+
 function eachValue(op: string, l: ComptimeIntRT, r: ComptimeIntRT): bigint[] | null {
   const ls = l.values ?? [l.value]
   const rs = r.values ?? [r.value]
