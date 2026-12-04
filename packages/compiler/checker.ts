@@ -3498,9 +3498,13 @@ class CheckContext {
 
       // Handle when inferred type is comptime_array (from inferRepeat)
       if (inferredType.kind === 'comptime_array') {
+        // A repeated row, [[0:u8; 3]; 2], is a row of an array type, as
+        // [[0:u8, 0, 0], [0, 0, 0]]'s rows are (#357).
+        const settle = (t: ResolvedType): ResolvedType =>
+          t.kind === 'comptime_array' ? array(settle(t.element), [t.count]) : t
         const arrayType: ArrayRT = {
           kind: 'array',
-          element: inferredType.element,
+          element: settle(inferredType.element),
           sizes: [inferredType.count],
         }
         return {
