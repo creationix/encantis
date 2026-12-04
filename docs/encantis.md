@@ -118,7 +118,7 @@ The compiler implements everything this reference describes except what this tab
 | Reading a `*[?]T` (elements after a LEB128 length) | Lays one out, and refuses indexing it and its `.len` (`... is not supported yet: its length prefix is not read`) | [2.5](#25-pointer-types) |
 | Joining a template literal into one `[]u8` (formatting text into a buffer) | A template is the array literal of its fragments, so where a `[]u8` is wanted each `${e}` is one byte, and a `[]u8` there is a type error (`cannot assign *[2]u8 to u8`) | [1.5](#template-literals) |
 | Compile-time execution, `comptime expr` anywhere but an `if`'s or an `elif`'s condition (`data crc = comptime fill_crc`); compile-time `for` and `assert`; comptime parameters other than types, integers and functions (`comptime ok: bool`); generic functions that share a name; writing some comptime arguments and inferring the others; generic types whose body is several statements | Each is refused with an error | [8.10](#810-not-implemented), [8.11](#811-how-this-is-compile-time-evaluation) |
-| `memory-size()` and `memory-grow(n)` | Not built in: `unknown identifier 'memory-size'` | [10.3](#103-memory-builtins) |
+| `memory-size()` and `memory-grow(n)` | Not built in: `memory` is a keyword, so a call of either is a syntax error | [10.3](#103-memory-builtins) |
 | A host reference in memory | Refused wherever one would be in memory (`cannot point to Canvas: a host reference has no bytes, ...`) | [2.13](#213-host-references) |
 | SIMD (`v128`), a module system (`module`, `use`), operator overloading, closures that escape their function | Not parsed: a syntax error. A lambda (`\|x\| x > n`, `(x) => x + 1`) is a syntax error that says to declare a nested function, which captures the variables of its function without escaping it ([Nested Functions](#nested-functions)) | [15](#15-future-additions) |
 
@@ -342,7 +342,7 @@ These words are reserved: none of them is a name, so none can name a variable, a
 | Values and operators | `true` `false` `mut` `as` `sizeof` |
 | Types of constants | `int` `float` |
 
-A keyword is a whole word: followed by a letter, a digit, `_` or `-` it is part of a longer name (`if-x`, `format`, `memory-size`). `int` and `float` are the types of constants that have no type yet, as messages show them: `cannot assign int(300) to u8` ([2.10](#comptime-literal-promotion)). `enum` declares an enum type ([2.9](#29-enum-types-algebraic-data-types)).
+A keyword is a whole word: followed by a letter, a digit or `_` it is part of a longer name (`iffy`, `format`, `memory_size`). A name holds no `-`: `memory-size` is the keyword `memory`, a minus and `size`, a syntax error. `int` and `float` are the types of constants that have no type yet, as messages show them: `cannot assign int(300) to u8` ([2.10](#comptime-literal-promotion)). `enum` declares an enum type ([2.9](#29-enum-types-algebraic-data-types)).
 
 Three words have a meaning only where they stand, and are names everywhere else: `assert` at the start of a statement, `test` at the start of a declaration (a test block), and `host` as the whole right side of a type declaration, `type Canvas = host` ([2.13](#213-host-references)).
 
@@ -370,6 +370,20 @@ func f() -> u32 {
 
 ```errors
 Line 2, col 7
+```
+
+```ents
+func f() -> u32 {
+  let iffy: u32 = 1
+  let memory_size: u32 = 2
+  return iffy + memory_size
+}
+
+func g() -> u32 => memory-size()
+```
+
+```errors
+Line 7, col 20
 ```
 
 <!-- spec:end -->
@@ -2491,7 +2505,7 @@ In a table:
 - `m[i][j] = v` writes through the row pointer, so it needs a mutable table. `m[i] = r` stores a row pointer: it points row `i` at `r` (a `*mut [M]T` in a `*mut [N][M]T`), and from then on the two share their cells. To copy values into a row instead, write `m[i].* = [1, 2, 3]`.
 - `&m[i]` is the address of the row pointer: a `**[M]T`, or `*mut *mut [M]T` in a mutable table (optional, as in [4.7](#element-addresses-and-writes), when `i` isn't proven).
 - `m.*` is an error: the rows lie apart, so there is no `[N][M]T` to load or store whole.
-- A table written as a literal is laid out when the program is compiled, rows and table alike, so its values must be constants (a framed or packed row is held as its pointer, so a variable can stand for one). With `mut` each row is its own: `data board: *mut [2][3]i32 = mut [[0; 3]; 2]` is two rows of zeros, not one row twice.
+- A table written as a literal is laid out when the program is compiled, rows and table alike, so its values must be constants (a framed or packed row is held as its pointer, so a variable can stand for one). With `mut` each row is its own: `data board: *mut [2][3]i32 = mut [[0; 3]; 2]` is two rows of zeros, not one row twice. With no type written a literal of rows is a table too, repeated or not: `data cells = mut [[0:u8; 3]; 2]` is a `*mut [2][3]u8`.
 
 <!-- spec:begin compile -->
 
@@ -2500,6 +2514,7 @@ data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]   // two rows, then a table of th
 data rows: [][2]i32 = [[7, 1], [3, 4], [5, 6]]   // a slice of three row pointers
 data board: *mut [2][3]i32 = mut [[0; 3]; 2]
 data spare = mut [9:i32, 9, 9]
+data cells = mut [[0:u8; 3]; 2]                  // a *mut [2][3]u8: two rows of their own
 
 func cell(i: u32#2, j: u32#3) -> i32 => grid[i][j]
 func row_sum(i: u32) -> i32 => if let r = grid[i] { r[0] + r[1] + r[2] } else { 0 }
@@ -2523,6 +2538,8 @@ test "a table is row pointers" {
   board[1] = spare
   assert board[0][2] == 4 && board[1][0] == 9
   assert total(board) == 31                      // a mutable table is read as one
+  cells[0][1] = 5
+  assert cells[0][1] == 5 && cells[1][1] == 0 && cells[1].len == 3
 }
 ```
 
@@ -5350,7 +5367,7 @@ A `let` declares a variable of a function; a `global` declares a variable of the
 | `set a, b = v`, `set (x:, y:) = v` | assigns variables that exist, with the same patterns ([4.5](#45-assignment-and-compound-assignment)) |
 | `global x: T = v`, `global x = v`, `global x: T` | a variable of the module |
 
-A `let` needs a type or a value (`let needs type annotation or initializer`), and so does a `global` (`global needs type annotation or initializer`). A pattern by position has a part for each element of the value, `_` for one it does not bind ([6.5](#65-let-destructuring)): `let (a, _, c) = (1, 2, 3)`; more parts than elements is an error (`tuple has 2 fields, but pattern has 3`). Fewer parts should be an error too, and `_` a part; the compiler accepts fewer, binding the first ones (`let (a, b) = (1, 2, 3)`), and refuses `_` as a syntax error (known bugs). A named part binds a plain name, not a pattern. The list without parentheses takes no type (`let a, b: u32 = ...` is a syntax error): write `let (a, b): (u32, u32) = ...`. A global binds one name. **Not implemented:** destructuring a global, `global (lo, hi) = (1:u32, 2:u32)`: it is refused (`global destructuring is not supported yet`). Declare a global for each part.
+A `let` needs a type or a value (`let needs type annotation or initializer`), and so does a `global` (`global needs type annotation or initializer`). A pattern by position has a part for each element of the value, `_` for one it does not bind ([6.5](#65-let-destructuring)): `let (a, _, c) = (1, 2, 3)`; more parts than elements is an error (`tuple has 2 fields, but pattern has 3`), and so are fewer (`let (a, b) = (1, 2, 3)` is `tuple has 3 fields, but pattern has 2`). A named part binds a plain name, not a pattern. The list without parentheses takes no type (`let a, b: u32 = ...` is a syntax error): write `let (a, b): (u32, u32) = ...`. A global binds one name. **Not implemented:** destructuring a global, `global (lo, hi) = (1:u32, 2:u32)`: it is refused (`global destructuring is not supported yet`). Declare a global for each part.
 
 <!-- spec:begin compile -->
 
@@ -5389,6 +5406,18 @@ func f() -> u32 {
 global destructuring is not supported yet
 global needs type annotation or initializer
 let needs type annotation or initializer
+```
+
+```ents
+func f() -> u32 {
+  let (a, _, c) = (1:u32, 2:u32, 3:u32)
+  let (x, y) = (1:u32, 2:u32, 3:u32)
+  return a + c + x + y
+}
+```
+
+```errors
+tuple has 3 fields, but pattern has 2
 ```
 
 <!-- spec:end -->
@@ -11389,7 +11418,7 @@ test "nearest" {
 
 The host is trusted to pass values of the declared types. Nothing is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function, and a `u32#6` parameter given 7 is 7, though the checker took it to be below 6 ([Ranged Integers](#ranged-integers)). An enum's tag is not checked either: given a tag no variant has, a `match` with no `_` arm traps, and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). A plain host type is the exception, checked for null ([2.13](#213-host-references)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
 
-An exported global is a mutable wasm global, which the host can read and write; one of several values is one wasm global per value, named `name_part` as a parameter is (`size_w`, `order_ptr` and `order_len` for a slice, `pos_0` and `pos_1` for a tuple exported as `"pos"`, `g_tag`, `g_0`, ... for an enum). A part's name is not checked against the module's other export names: `export global size: (w: u32, h: u32)` beside an `export func size_w()` passes the check, and the module does not validate (a known bug). A global imported from the host is an immutable wasm global.
+An exported global is a mutable wasm global, which the host can read and write; one of several values is one wasm global per value, named `name_part` as a parameter is (`size_w`, `order_ptr` and `order_len` for a slice, `pos_0` and `pos_1` for a tuple exported as `"pos"`, `g_tag`, `g_0`, ... for an enum). A part's name is an export name like any other: `export global size: (w: u32, h: u32)` beside an `export func size_w()` is `export name 'size_w' is used twice`, as above. A global imported from the host is an immutable wasm global.
 
 #### Starting and running
 
@@ -13057,7 +13086,7 @@ The language allocates nothing at run time. There is no heap, no garbage collect
 
 Data is laid out from address 8 up. Address 0 is the none of an optional pointer or slice ([Optional Types](#optional-types)), so nothing real may live there, and the bytes 0 to 7 are never used. The compiler chooses the order so that bytes can be shared. First come the null-terminated and length-prefixed arrays (`*[!]T`, `*[?]T`) of every module. Then comes the rest: the data of a module that another imports before the one that imports it, and within a module its `data` declarations in the order they are written, then the literals its code lays out. A program does not depend on that order: it takes an address from the name of the data (`buf as u32`) and never writes one as a number.
 
-Entries follow one another with no padding and no alignment, so a `u32` or a `u64` may start at an odd address. A wasm load or store takes any address, so this is never an error, though some engines are slower at an unaligned one. Where alignment matters for speed, the program arranges it: it declares its widest data first, or allocates with an allocator that rounds addresses up. `alloc` of `lib/stack.ents` is meant to round to 8, but it rounds its offset into its stack, so an address it gives is a multiple of 8 only when the stack starts at one, which the data laid out before the stack decides: a `*[!]T` anywhere in the program can move it (a known bug, [13.4](#134-stack-a-bump-allocator)).
+Entries follow one another with no padding and no alignment, so a `u32` or a `u64` may start at an odd address. A wasm load or store takes any address, so this is never an error, though some engines are slower at an unaligned one. Where alignment matters for speed, the program arranges it: it declares its widest data first, or allocates with an allocator that rounds addresses up. `alloc` of `lib/stack.ents` rounds the address it gives up to a multiple of 8, wherever the data laid out before it leaves the stack's start ([13.4](#134-stack-a-bump-allocator)).
 
 A literal laid out in memory takes one place in the data for each place it is written in the source:
 
@@ -13880,7 +13909,7 @@ unknown identifier 'memset'
 
 <!-- spec:end -->
 
-**Not implemented:** `memory-size()`, the size of the memory in pages of 64 KiB, and `memory-grow(n)`, which would grow it by `n` pages and give the size it had before, or -1 when it cannot grow (`memory.size` and `memory.grow`). A call of either is an error (`unknown identifier 'memory-size'`), and the memory keeps the size it starts with unless the host grows an exported one ([7.3](#73-memory-declarations)).
+**Not implemented:** `memory-size()`, the size of the memory in pages of 64 KiB, and `memory-grow(n)`, which would grow it by `n` pages and give the size it had before, or -1 when it cannot grow (`memory.size` and `memory.grow`). A call of either is a syntax error (`memory` is a keyword, [1.4](#14-reserved-keywords)), and the memory keeps the size it starts with unless the host grows an exported one ([7.3](#73-memory-declarations)).
 
 ### 10.4 Sizes
 
@@ -14476,7 +14505,7 @@ cannot assign bool to u32
 
 <!-- spec:end -->
 
-A test that holds neither statements nor tests, `test "todo" {}` or one that only declares, passes: nothing in it fails. A test that fails by a trap is reported as `FAIL:` with no reason, which only `--json` gives (a known bug).
+A test that holds neither statements nor tests, `test "todo" {}` or one that only declares, passes: nothing in it fails. A test that fails by a trap is reported with what the engine says of it, `RuntimeError: Division by zero` under its `FAIL:` line ([12.5](#125-running-tests)).
 
 <!-- spec:begin compile -->
 
