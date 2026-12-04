@@ -3200,3 +3200,225 @@ unknown type 'K' — did you mean 'B'?
 did you mean 'Pair'?
 unknown identifier 'y' — did you mean 'n'?
 ```
+
+## Known bugs of the TypeScript compiler
+
+Examples of rules the reference states, too long for it.
+
+A chain of `elif`s takes any number of branches ([11.3](../docs/encantis.md#113-control-flow-instructions)). The compiler nests each `elif` in the `else` of the one before, and a chain of about 150 is deeper than wabt reads ([#277](https://github.com/creationix/encantis/issues/277)).
+
+<!-- spec:begin compile -->
+
+```ents known-bug=#277
+export func code(d: u32) -> u32 {
+  if d == 0 { return 0 }
+  elif d == 1 { return 1 }
+  elif d == 2 { return 2 }
+  elif d == 3 { return 3 }
+  elif d == 4 { return 4 }
+  elif d == 5 { return 5 }
+  elif d == 6 { return 6 }
+  elif d == 7 { return 7 }
+  elif d == 8 { return 8 }
+  elif d == 9 { return 9 }
+  elif d == 10 { return 10 }
+  elif d == 11 { return 11 }
+  elif d == 12 { return 12 }
+  elif d == 13 { return 13 }
+  elif d == 14 { return 14 }
+  elif d == 15 { return 15 }
+  elif d == 16 { return 16 }
+  elif d == 17 { return 17 }
+  elif d == 18 { return 18 }
+  elif d == 19 { return 19 }
+  elif d == 20 { return 20 }
+  elif d == 21 { return 21 }
+  elif d == 22 { return 22 }
+  elif d == 23 { return 23 }
+  elif d == 24 { return 24 }
+  elif d == 25 { return 25 }
+  elif d == 26 { return 26 }
+  elif d == 27 { return 27 }
+  elif d == 28 { return 28 }
+  elif d == 29 { return 29 }
+  elif d == 30 { return 30 }
+  elif d == 31 { return 31 }
+  elif d == 32 { return 32 }
+  elif d == 33 { return 33 }
+  elif d == 34 { return 34 }
+  elif d == 35 { return 35 }
+  elif d == 36 { return 36 }
+  elif d == 37 { return 37 }
+  elif d == 38 { return 38 }
+  elif d == 39 { return 39 }
+  elif d == 40 { return 40 }
+  elif d == 41 { return 41 }
+  elif d == 42 { return 42 }
+  elif d == 43 { return 43 }
+  elif d == 44 { return 44 }
+  elif d == 45 { return 45 }
+  elif d == 46 { return 46 }
+  elif d == 47 { return 47 }
+  elif d == 48 { return 48 }
+  elif d == 49 { return 49 }
+  elif d == 50 { return 50 }
+  elif d == 51 { return 51 }
+  elif d == 52 { return 52 }
+  elif d == 53 { return 53 }
+  elif d == 54 { return 54 }
+  elif d == 55 { return 55 }
+  elif d == 56 { return 56 }
+  elif d == 57 { return 57 }
+  elif d == 58 { return 58 }
+  elif d == 59 { return 59 }
+  elif d == 60 { return 60 }
+  elif d == 61 { return 61 }
+  elif d == 62 { return 62 }
+  elif d == 63 { return 63 }
+  elif d == 64 { return 64 }
+  elif d == 65 { return 65 }
+  elif d == 66 { return 66 }
+  elif d == 67 { return 67 }
+  elif d == 68 { return 68 }
+  elif d == 69 { return 69 }
+  elif d == 70 { return 70 }
+  elif d == 71 { return 71 }
+  elif d == 72 { return 72 }
+  elif d == 73 { return 73 }
+  elif d == 74 { return 74 }
+  elif d == 75 { return 75 }
+  elif d == 76 { return 76 }
+  elif d == 77 { return 77 }
+  elif d == 78 { return 78 }
+  elif d == 79 { return 79 }
+  elif d == 80 { return 80 }
+  elif d == 81 { return 81 }
+  elif d == 82 { return 82 }
+  elif d == 83 { return 83 }
+  elif d == 84 { return 84 }
+  elif d == 85 { return 85 }
+  elif d == 86 { return 86 }
+  elif d == 87 { return 87 }
+  elif d == 88 { return 88 }
+  elif d == 89 { return 89 }
+  elif d == 90 { return 90 }
+  elif d == 91 { return 91 }
+  elif d == 92 { return 92 }
+  elif d == 93 { return 93 }
+  elif d == 94 { return 94 }
+  elif d == 95 { return 95 }
+  elif d == 96 { return 96 }
+  elif d == 97 { return 97 }
+  elif d == 98 { return 98 }
+  elif d == 99 { return 99 }
+  elif d == 100 { return 100 }
+  elif d == 101 { return 101 }
+  elif d == 102 { return 102 }
+  elif d == 103 { return 103 }
+  elif d == 104 { return 104 }
+  elif d == 105 { return 105 }
+  elif d == 106 { return 106 }
+  elif d == 107 { return 107 }
+  elif d == 108 { return 108 }
+  elif d == 109 { return 109 }
+  elif d == 110 { return 110 }
+  elif d == 111 { return 111 }
+  elif d == 112 { return 112 }
+  elif d == 113 { return 113 }
+  elif d == 114 { return 114 }
+  elif d == 115 { return 115 }
+  elif d == 116 { return 116 }
+  elif d == 117 { return 117 }
+  elif d == 118 { return 118 }
+  elif d == 119 { return 119 }
+  elif d == 120 { return 120 }
+  elif d == 121 { return 121 }
+  elif d == 122 { return 122 }
+  elif d == 123 { return 123 }
+  elif d == 124 { return 124 }
+  elif d == 125 { return 125 }
+  elif d == 126 { return 126 }
+  elif d == 127 { return 127 }
+  elif d == 128 { return 128 }
+  elif d == 129 { return 129 }
+  elif d == 130 { return 130 }
+  elif d == 131 { return 131 }
+  elif d == 132 { return 132 }
+  elif d == 133 { return 133 }
+  elif d == 134 { return 134 }
+  elif d == 135 { return 135 }
+  elif d == 136 { return 136 }
+  elif d == 137 { return 137 }
+  elif d == 138 { return 138 }
+  elif d == 139 { return 139 }
+  elif d == 140 { return 140 }
+  elif d == 141 { return 141 }
+  elif d == 142 { return 142 }
+  elif d == 143 { return 143 }
+  elif d == 144 { return 144 }
+  elif d == 145 { return 145 }
+  elif d == 146 { return 146 }
+  elif d == 147 { return 147 }
+  elif d == 148 { return 148 }
+  elif d == 149 { return 149 }
+  elif d == 150 { return 150 }
+  elif d == 151 { return 151 }
+  elif d == 152 { return 152 }
+  elif d == 153 { return 153 }
+  elif d == 154 { return 154 }
+  elif d == 155 { return 155 }
+  elif d == 156 { return 156 }
+  elif d == 157 { return 157 }
+  elif d == 158 { return 158 }
+  elif d == 159 { return 159 }
+  elif d == 160 { return 160 }
+  elif d == 161 { return 161 }
+  elif d == 162 { return 162 }
+  elif d == 163 { return 163 }
+  elif d == 164 { return 164 }
+  elif d == 165 { return 165 }
+  elif d == 166 { return 166 }
+  elif d == 167 { return 167 }
+  elif d == 168 { return 168 }
+  elif d == 169 { return 169 }
+  elif d == 170 { return 170 }
+  elif d == 171 { return 171 }
+  elif d == 172 { return 172 }
+  elif d == 173 { return 173 }
+  elif d == 174 { return 174 }
+  elif d == 175 { return 175 }
+  elif d == 176 { return 176 }
+  elif d == 177 { return 177 }
+  elif d == 178 { return 178 }
+  elif d == 179 { return 179 }
+  elif d == 180 { return 180 }
+  elif d == 181 { return 181 }
+  elif d == 182 { return 182 }
+  elif d == 183 { return 183 }
+  elif d == 184 { return 184 }
+  elif d == 185 { return 185 }
+  elif d == 186 { return 186 }
+  elif d == 187 { return 187 }
+  elif d == 188 { return 188 }
+  elif d == 189 { return 189 }
+  elif d == 190 { return 190 }
+  elif d == 191 { return 191 }
+  elif d == 192 { return 192 }
+  elif d == 193 { return 193 }
+  elif d == 194 { return 194 }
+  elif d == 195 { return 195 }
+  elif d == 196 { return 196 }
+  elif d == 197 { return 197 }
+  elif d == 198 { return 198 }
+  elif d == 199 { return 199 }
+  return 9999
+}
+
+test "a chain of 200 branches" {
+  assert code(7) == 7
+  assert code(199) == 199
+  assert code(200) == 9999
+}
+```
+
+<!-- spec:end -->

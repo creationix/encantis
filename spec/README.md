@@ -26,6 +26,16 @@ A decimal integer literal:
 ```
 ````
 
+## Known bugs
+
+An example can state what is right where the TypeScript compiler is still wrong: its source fence carries the word `known-bug=#N`, with the issue that tracks the bug, after the rule if it has one (` ```ents known-bug=#123 `, ` ```ents Expr known-bug=#123 `). Its expectations are written as for any example: the errors it should give, the `test` blocks that should pass, or nothing when it should check.
+
+`spec.test.ts` turns such a case round: it passes while the example fails, and fails once the example holds, with `known bug #123 is fixed: remove the marker`, so the fix takes the marker away and the example is then an ordinary one. Another implementation runs the example as any other: the Rust compiler has to pass it. The marker works in the reference and in compile regions too, where a module expected to check is also compiled and its tests run.
+
+The issue is closed once its example is written: the example, not the issue, is what remembers the bug. Where the reference says that the compiler does otherwise (`a known bug`), it links the issue.
+
+A bug of this compiler's own tooling, which no example can state (a warning, a rename in the editor, the instructions it chooses), is pinned the same way in the package's tests, as a `test.failing('#123: …')` in a `known bugs` group: bun passes it while it fails, and fails it once it passes.
+
 ## The language reference
 
 The examples of [`docs/encantis.md`](../docs/encantis.md) that stand between a `<!-- spec:begin -->` line and the next `<!-- spec:end -->` line are run by the same rules, so a chapter written that way is its own test and needs no second copy here. A region opened with `<!-- spec:begin compile -->` asks for more: every module in it that is expected to check, and doesn't import another source file, is also compiled and validated as WebAssembly, and the `test` blocks it has are run. Examples outside a region are not run.

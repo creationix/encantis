@@ -1,8 +1,10 @@
 // Runtime helpers for wide integers (i128/u128 up to i512/u512).
 //
-// A wide integer is n i64 values on the stack, least significant first. Each
+// A wide integer is n i64 values on the stack, least significant first. An
 // operation is a call to a generated helper, `$__w<n>_<op>`, taking the n parts
-// of each operand. Calls take their operands straight off the stack, so this
+// of each operand; codegen writes &, |, ^, ~, == and != in place instead, one
+// i64 instruction a limb, where it has each operand's parts apart
+// (INLINE_WIDE_OPS). Calls take their operands straight off the stack, so this
 // works whatever the operands are (locals, loads, calls), and the helpers do
 // the carries, borrows and cross-limb shifts that per-limb i64 ops can't.
 

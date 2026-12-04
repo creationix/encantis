@@ -5792,3 +5792,32 @@ describe('examples/generics', () => {
     }
   })
 })
+
+// A known bug of this compiler, pinned: the test fails while the bug is there
+// and is to lose its `.failing` with the fix.
+describe('known bugs', () => {
+  // bucket(K = u32) calls lib's own hash(k: u32), so main's is never called.
+  test.failing("#139: a function an imported generic's instance does not call is never used", async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-generics-'))
+    try {
+      await writeFile(join(dir, 'lib.ents'), 'func hash(k: u32) -> u32 => k\nexport func bucket(comptime K: type, k: K, n: u32) -> u32 => hash(k) % n\n')
+      const entry = join(dir, 'main.ents')
+      await writeFile(
+        entry,
+        `import "./lib" "bucket" func bucket(comptime K: type, k: K, n: u32) -> u32
+type Cell = (x: u32, y: u32)
+func hash(c: Cell) -> u32 => c.x * 10 + c.y
+func hash(k: u32) -> u32 => k + 1
+export func f(x: u32) -> u32 => bucket(x, 10)
+export func g(x: u32) -> u32 => bucket(Cell(x, 1), 10)
+`,
+      )
+      const load = await loadModule(entry)
+      const program = typecheckProgram(load.modules, entry, { includeTests: false })
+      expect(program.errors).toEqual([])
+      expect(program.results.get(entry)?.warnings.map(w => w.message)).toEqual(["'hash' is never used"])
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+})
