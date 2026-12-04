@@ -1,6 +1,6 @@
 # Design note: the type system and its inference
 
-**Status:** a draft under the owner's review, which opens the language audit (#367, #293). Each section ends with options, a table of their pros and cons, and a recommendation. The owner chooses. Decisions so far, made on 2026-12-04:
+**Status:** reviewed by the owner: every question in §8 is decided. This is the design the Rust compiler starts from (#293), and the language audit follows from it (#367), which opens the language audit (#367, #293). Each section ends with options, a table of their pros and cons, and a recommendation. The owner chooses. Decisions so far, made on 2026-12-04:
 
 | Question | Decision |
 |---|---|
@@ -14,6 +14,7 @@
 | Ranges (§5.8) | **N2:** an interval analysis after inference |
 | Spatial safety (§5.12) | **S2:** pointers valid by construction, with `unsafe` hatches. Full Rust semantics ruled out |
 | Linear types (§5.9) | **Layer 1, linear marks:** `linear type Mark`, used exactly once on every path, a `keep` parameter mode for reads, no linear globals. **No regions.** The runtime check for out-of-order resets stays, and a debug mode poisons freed stack memory |
+| Fields of a type parameter (§5.10) | **P1:** none. A type parameter is opaque, and field requirements (P2) stay open for later |
 | Effects (§5.11) | **E1:** inferred effects with no syntax, shown in hover and the C header, and required only where a rule needs them |
 
 **Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
