@@ -154,6 +154,9 @@ export interface ComptimeIntRT {
 export interface ComptimeFloatRT {
   kind: 'comptime_float'
   value: number
+  // The f32 nearest the decimals written, where it is not the f32 nearest
+  // `value` (the parser's correction, ast.ts)
+  f32?: number
 }
 
 // Compile-time list - array literal that infers element type from context
@@ -451,8 +454,8 @@ function constantFits(t: PrimitiveRT, s: ComptimeIntRT): boolean {
   return comptimeIntFits(s.value, t) || (s.bits === true && t.max === undefined && comptimeIntFits(~s.value, t))
 }
 
-export function comptimeFloat(value: number): ComptimeFloatRT {
-  return { kind: 'comptime_float', value }
+export function comptimeFloat(value: number, f32?: number): ComptimeFloatRT {
+  return f32 === undefined ? { kind: 'comptime_float', value } : { kind: 'comptime_float', value, f32 }
 }
 
 export function comptimeList(elements: ResolvedType[]): ComptimeListRT {
@@ -535,6 +538,12 @@ const isPlainHost = (t: ResolvedType): t is HostRT => t.kind === 'host' && !t.op
 // never in memory.
 export function hostIn(t: ResolvedType): HostRT | null {
   return heldIn(t, isHost)
+}
+
+// The first function type a type holds by value, or null: a function has no
+// run-time value yet, so no size either.
+export function funcIn(t: ResolvedType): FuncRT | null {
+  return heldIn(t, (u): u is FuncRT => u.kind === 'func')
 }
 
 // The first plain host reference (one that is never null) a type holds by
@@ -874,8 +883,10 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     return s.value >= 0n && s.value <= 0xFFFFFFFFn ? lossless(false) : INCOMPATIBLE
   }
 
-  // Comptime float can coerce to f32 or f64
+  // Comptime float can coerce to f32 or f64, where it is a value of it: a
+  // finite one that rounds past the largest finite f32 is none (2.10)
   if (s.kind === 'comptime_float' && t.kind === 'primitive') {
+    if (t.name === 'f32' && Number.isFinite(s.value) && !Number.isFinite(s.f32 ?? Math.fround(s.value))) return INCOMPATIBLE
     return (t.name === 'f32' || t.name === 'f64') ? lossless(false) : INCOMPATIBLE
   }
 
@@ -2061,8 +2072,9 @@ export function canonicalKey(t: ResolvedType, open: readonly { name: string; dep
       // An array of unknown length is only ever what a many-pointer points to,
       // and is written with it above. By itself it must not read as one.
       return `[${t.sizes === null ? '...' : t.sizes.join('x')}]${inner(t.element)}`
-    case 'tuple':
-      return `(${fields(t.fields, true)})`
+    case 'tuple': {
+      return unrolled(t, open, depth) ?? `(${fields(t.fields, true)})`
+    }
     case 'void':
       return '()'
     case 'host':
@@ -2072,13 +2084,50 @@ export function canonicalKey(t: ResolvedType, open: readonly { name: string; dep
       // The names of parameters and results are not part of a function's
       // type: (x: i32) -> i32 and (y: i32) -> i32 take the same functions.
       return `(${fields(t.params, false)})->(${fields(t.returns, false)})`
-    case 'enum':
+    case 'enum': {
+      const same = unrolled(t, open, depth)
+      if (same) return same
       // Its structure: the variants, their names and payloads, in order
       // (enum(Red,Rgb(r:u8,g:u8,b:u8))). Its name is not part of it.
       return `enum(${t.variants.map((v) => (v.fields === null ? v.name : `${v.name}(${fields(v.fields, true)})`)).join(',')})`
+    }
     default:
       throw new Error(`not a concrete type: ${t.kind}`)
   }
+}
+
+// A type that refers to itself, written out one level or more
+// ((next: ?*Node, v: u32) for Node), is that type: the named type inside it
+// that it equals, keyed as that type is. Not the body of a name being keyed,
+// which is that name already (#272).
+function unrolled(t: ResolvedType, open: readonly { name: string; depth: number }[], depth: number): string | null {
+  const names: (ResolvedType & { kind: 'named' })[] = []
+  const walk = (u: ResolvedType): void => {
+    if (u.kind === 'named') {
+      if (!names.includes(u)) names.push(u)
+    } else if (u.kind === 'forward_ref') {
+      if (u.target) walk(u.target)
+    } else if (u.kind === 'pointer') {
+      walk(u.pointee)
+    } else if (u.kind === 'slice' || u.kind === 'array') {
+      walk(u.element)
+    } else if (u.kind === 'tuple') {
+      for (const f of u.fields) walk(f.type)
+    } else if (u.kind === 'enum') {
+      for (const v of u.variants) for (const f of v.fields ?? []) walk(f.type)
+    } else if (u.kind === 'func') {
+      for (const f of [...u.params, ...u.returns]) walk(f.type)
+    }
+  }
+  walk(t)
+  for (const n of names) {
+    if (!typeEquals(t, n)) continue
+    // The body of a name being keyed is that name already: its key would
+    // be a reference back to itself.
+    const key = canonicalKey(n, open, depth)
+    if (key !== `@${depth}`) return key
+  }
+  return null
 }
 
 // A canonicalKey made legal inside a WAT identifier. Distinct keys stay
@@ -2088,4 +2137,77 @@ export function canonicalKey(t: ResolvedType, open: readonly { name: string; dep
 export function watSafe(key: string): string {
   const subst: Record<string, string> = { ' ': '.', '(': '<', ')': '>', ',': '|', '[': "'", ']': "'" }
   return key.replaceAll('->', '=>').replace(/[ (),[\]]/g, (c) => subst[c])
+}
+
+/**
+ * Flatten a type to WASM types with field suffixes.
+ * For slices: ['ptr', 'len']
+ * For tuples: field names or indices
+ * Returns pairs of [suffix, wasmType]
+ */
+export function flattenType(t: ResolvedType): Array<{ suffix: string; wasmType: string }> {
+  const u = unwrap(t)
+
+  switch (u.kind) {
+    case 'slice':
+      // Slices have ptr and len fields
+      return [
+        { suffix: 'ptr', wasmType: 'i32' },
+        { suffix: 'len', wasmType: 'i32' },
+      ]
+
+    case 'array':
+      if (u.sizes && u.sizes.length === 1 && typeof u.sizes[0] === 'number') {
+        const n = u.sizes[0]
+        const nested = flattenType(u.element)
+        return Array.from({ length: n }, (_, i) => {
+          if (nested.length === 1 && nested[0].suffix === '') {
+            return { suffix: String(i), wasmType: nested[0].wasmType }
+          }
+          return nested.map(f => ({
+            suffix: `${i}_${f.suffix}`,
+            wasmType: f.wasmType,
+          }))
+        }).flat()
+      }
+      return [{ suffix: '', wasmType: 'i32' }]
+
+    case 'tuple':
+      // Flatten all fields
+      return u.fields.flatMap((f, i) => {
+        const fieldSuffix = f.name ?? String(i)
+        const nested = flattenType(f.type)
+        if (nested.length === 1 && nested[0].suffix === '') {
+          return [{ suffix: fieldSuffix, wasmType: nested[0].wasmType }]
+        }
+        return nested.map((n) => ({
+          suffix: n.suffix ? `${fieldSuffix}_${n.suffix}` : fieldSuffix,
+          wasmType: n.wasmType,
+        }))
+      })
+
+    case 'enum': {
+      // Its tag, then its slots by number; one of unit variants only is its
+      // tag alone, named as the variable is.
+      const slots = enumSlots(u)
+      if (slots.length === 0) return [{ suffix: '', wasmType: 'i32' }]
+      return [{ suffix: 'tag', wasmType: 'i32' }, ...slots.map((wt, i) => ({ suffix: String(i), wasmType: wt }))]
+    }
+
+    default: {
+      const types = wasmTypes(t)
+      if (types.length === 1) {
+        return [{ suffix: '', wasmType: types[0] }]
+      }
+      return types.map((wt, i) => ({ suffix: String(i), wasmType: wt }))
+    }
+  }
+}
+
+// How the wasm values of a multi-value type are told apart in names: a
+// variable s of type []u8 is s_ptr and s_len.
+export function flatSuffixes(type: ResolvedType): string[] {
+  const flat = flattenType(type)
+  if (flat.length === 1) return ['']
+  return flat.map((f, i) => `_${f.suffix || i}`)
 }

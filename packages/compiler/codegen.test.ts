@@ -8,6 +8,7 @@ import {
   funcToWat,
   moduleToWat,
   typeToWasm,
+  BuildError,
 } from './codegen'
 import { primitive, comptimeInt, comptimeFloat, tuple, field, VOID } from './types'
 
@@ -5315,6 +5316,24 @@ describe('the length of an array literal', () => {
     `)
     expect(result.failed).toEqual([])
     expect(result.ran).toEqual(['lengths'])
+  })
+})
+
+// The data is in the memory when the module starts (7.3, #53): a minimum too
+// small for it is an error at the memory declaration where it is built.
+describe('memory sizes', () => {
+  test('a minimum too small for the data is an error at the declaration', () => {
+    const source = 'export func f() -> u8 => big[0]\nmemory 1\ndata big = mut [1:u8; 70000]\n'
+    let error: unknown = null
+    try {
+      modWat(source)
+    } catch (e) {
+      error = e
+    }
+    expect(error).toBeInstanceOf(BuildError)
+    expect((error as BuildError).message).toBe('memory minimum 1 is too small for the data: it ends at 70008 bytes, which needs 2 pages')
+    expect((error as BuildError).offset).toBe(source.indexOf('memory'))
+    expect(modWat(source.replace('memory 1', 'memory 2'))).toContain('(memory 2)')
   })
 })
 

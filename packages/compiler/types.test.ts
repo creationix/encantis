@@ -197,12 +197,10 @@ describe('types', () => {
       Node,
       // What a many-pointer points to, by itself: not a many-pointer
       array(u32, null),
-      // The same fields as Node, written out once more around it
-      tuple([field('next', pointer(Node, false, true)), field('value', u32)]),
     ]
 
     test('different types have different keys, also once they are names', () => {
-      expect(distinct).toHaveLength(38)
+      expect(distinct).toHaveLength(37)
       expect(new Set(distinct.map(t => canonicalKey(t))).size).toBe(distinct.length)
       expect(new Set(distinct.map(t => watSafe(canonicalKey(t)))).size).toBe(distinct.length)
     })
@@ -231,6 +229,14 @@ describe('types', () => {
       expect(canonicalKey(func(anon(u32, u32), anon(bool)))).toBe('(u32,u32)->(bool)')
       expect(canonicalKey(Node)).toBe('(next:?*@0,value:u32)')
       expect(canonicalKey(slice(Node))).toBe('[](next:?*@1,value:u32)')
+      // Node written out once more around it is Node (#272)
+      const back = forwardRef('Node')
+      const node = named('Node', tuple([field('next', pointer(back, false, true)), field('value', u32)]))
+      back.target = node
+      const unrolled = tuple([field('next', pointer(node, false, true)), field('value', u32)])
+      expect(typeEquals(unrolled, node)).toBe(true)
+      expect(canonicalKey(unrolled)).toBe(canonicalKey(node))
+      expect(canonicalKey(slice(unrolled))).toBe(canonicalKey(slice(node)))
     })
 
     test('a type that recurses through an alias of itself has one key, whichever name it is reached by', () => {

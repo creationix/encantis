@@ -7,6 +7,8 @@ import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import { posix } from 'path'
 import { f32Of } from './utils'
 import {
+  flatSuffixes,
+  funcIn,
   type ResolvedType,
   type ForwardRefRT,
   type ResolvedField,
@@ -1746,9 +1748,23 @@ class CheckContext {
     this.error(at, `a null-terminated array of an enum is not supported yet: ${shown}${holds}`)
   }
 
+  // Whether a struct of `bytes` bytes fits a 32-bit memory; an error if not.
+  private fitsMemory(made: ResolvedType, bytes: number, at: number): boolean {
+    if (bytes <= MAX_ARRAY_BYTES) return true
+    this.error(at, `type ${typeToString(made)} is too large: ${bytes} bytes, more than the 4294967295 a 32-bit memory addresses`)
+    return false
+  }
+  private sizeChecks: { type: ResolvedType; at: number }[] | null = []
+
   // The types of the module are declared: what waited for them is checked.
   private typesDeclared(): void {
     this.checkPayloads()
+    const sized = this.sizeChecks ?? []
+    this.sizeChecks = null
+    for (const check of sized) {
+      const bytes = byteSize(check.type)
+      if (bytes !== null) this.fitsMemory(check.type, bytes, check.at)
+    }
     const framed = this.framedChecks ?? []
     this.framedChecks = null
     for (const check of framed) this.noEnumIn(check.element, check.at)
@@ -1791,6 +1807,7 @@ class CheckContext {
   // literals registered since that are known at compile time, for the data
   // packer to lay out (and codegen not to store again when the program runs).
   private settleLiterals(): void {
+    this.settleShifts()
     this.placeInferredStrings()
     const from = Math.min(this.literalsSettled, this.pendingLiterals.length)
     for (const { expr } of this.pendingLiterals.slice(from)) {
@@ -2039,7 +2056,7 @@ class CheckContext {
         this.collectGlobal(decl)
         break
       case 'MemoryDecl':
-        this.collectMemory(decl.span.start)
+        this.collectMemory(decl.span.start, decl)
         break
       case 'TestDecl':
         break
@@ -2047,7 +2064,15 @@ class CheckContext {
   }
 
   // A second memory declaration of the module: the first is its memory.
-  private collectMemory(at: number): void {
+  private collectMemory(at: number, decl: AST.MemoryDecl): void {
+    // Sizes are pages of 64 KiB, at most 65536 of them (4 GiB), and the
+    // memory may grow from its minimum to its maximum (7.3).
+    const size = [decl.min, decl.max].find((s) => s !== null && (s < 0 || s > 65536))
+    if (size !== undefined && size !== null) {
+      this.error(at, size < 0 ? `memory size ${size} is negative: a size is a number of pages` : `memory size ${size} is more than 65536 pages, the 4 GiB a 32-bit memory addresses`)
+    } else if (decl.min !== null && decl.max !== null && decl.min > decl.max) {
+      this.error(at, `memory minimum ${decl.min} is above its maximum ${decl.max}: the memory grows from its minimum to its maximum`)
+    }
     if (this.memoryAt === null) {
       this.memoryAt = at
       return
@@ -2449,7 +2474,7 @@ class CheckContext {
         this.collectGlobal(decl.item)
         break
       case 'MemoryDecl':
-        this.collectMemory(decl.span.start)
+        this.collectMemory(decl.span.start, decl.item)
         break
       case 'TypeFuncDecl':
         // Nothing to collect: a generic type is registered with the type names
@@ -2733,6 +2758,7 @@ class CheckContext {
   // the host sees and for a module that imports by it.
   private checkExportNames(module: AST.Module): void {
     const used = new Set<string>()
+    const written = new Set<string>()
     // Of several memory declarations the first is the module's memory.
     const memory = module.decls.find((d) => d.kind === 'MemoryDecl' || (d.kind === 'ExportDecl' && d.item.kind === 'MemoryDecl'))
     for (const decl of module.decls) {
@@ -2749,8 +2775,24 @@ class CheckContext {
       if (item.kind === 'MemoryDecl' && decl !== memory) continue
       // A declaration that repeats another is that error, and no export.
       if (item.kind === 'FuncDecl' && this.repeated.has(item)) continue
-      if (!used.has(decl.name)) {
-        used.add(decl.name)
+      // A global of several values is exported a wasm global a value, each
+      // under the name with its part's suffix: size_w, size_h (7.2).
+      const names = item.kind === 'GlobalDecl' ? this.exportedParts(decl.name, item) : [decl.name]
+      // Two parts of the one global can meet too: a field a_b and a field
+      // a holding b are both g_a_b.
+      const own = new Set<string>()
+      const twice = names.find((n) => own.has(n) || !own.add(n))
+      if (twice !== undefined) {
+        this.error(decl.span.start, `export name '${twice}' is given to two parts of global '${decl.name}': rename one of the fields whose names make it`)
+        for (const n of names) used.add(n)
+        continue
+      }
+      // The name written is one too, which a source import finds the
+      // global by, whatever its parts are called.
+      const taken = written.has(decl.name) ? decl.name : names.find((n) => used.has(n))
+      written.add(decl.name)
+      if (taken === undefined) {
+        for (const n of names) used.add(n)
         continue
       }
       let example = `export "${decl.name}_2" memory`
@@ -2761,8 +2803,15 @@ class CheckContext {
       } else if (item.kind === 'GlobalDecl') {
         example = `export "${decl.name}_2" global ${item.pattern.kind === 'IdentPattern' ? item.pattern.name : '...'}`
       }
-      this.error(decl.span.start, `export name '${decl.name}' is used twice: give one an explicit name, as in ${example}`)
+      this.error(decl.span.start, `export name '${taken}' is used twice: give one an explicit name, as in ${example}`)
     }
+  }
+
+  // The names an exported global is seen by: its own, or one for each of its
+  // values.
+  private exportedParts(name: string, decl: AST.GlobalDecl): string[] {
+    const type = this.types.get(typeKey(decl.pattern.span.start, decl.pattern.kind))
+    return type ? flatSuffixes(type).map((suffix) => name + suffix) : [name]
   }
 
   // Each test the test build runs is a function exported under a name of its
@@ -3177,7 +3226,7 @@ class CheckContext {
     // A data's value is laid out, with all that is in it.
     const inferredType = this.layOut(() => decl.type ? this.inferExprInner(decl.value, true) : this.inferExpr(decl.value))
     if (decl.type) this.exprTypes.set(decl.value, inferredType)
-    const declaredType = decl.type ? this.dataType(decl, this.resolveType(decl.type)) : null
+    const declaredType = decl.type ? this.dataType(decl, this.filledLength(this.resolveType(decl.type), decl.value)) : null
 
     // Use span-based key for data inside test blocks to avoid name collisions
     const dataKey = this.currentScope === this.moduleScope
@@ -3264,7 +3313,8 @@ class CheckContext {
     const expr = value.kind === 'AnnotationExpr' ? ungrouped(value.expr) : value
     // A number negated is one number too: -z for a `def z: f32 = 0` is -0,
     // which the parser leaves to the checker to work out (3.2).
-    const negated = expr.kind === 'UnaryExpr' && expr.op === '-' && expr.operand.kind === 'AnnotationExpr' && isNumberLiteral(expr.operand)
+    // So is -k for an untyped `def k = 0`, which the parser leaves negated.
+    const negated = expr.kind === 'UnaryExpr' && expr.op === '-' && (expr.operand.kind === 'AnnotationExpr' || expr.operand.kind === 'LiteralExpr') && isNumberLiteral(expr.operand)
     // `sizeof data` is a number once the data is laid out (10.4).
     if (expr.kind === 'LiteralExpr' || expr.kind === 'TupleExpr' || expr.kind === 'SizeofDataExpr' || negated || this.isConstructor(expr)) {
       // A number written with its type (0.1:f32, or a def's value put in
@@ -3788,13 +3838,64 @@ class CheckContext {
            (expr.kind === 'LiteralExpr' && expr.value.kind === 'string')
   }
 
+  // [_] in a declared type takes its length from the literal given for it:
+  // with `data d: *[_]u8 = [1, 2, 3]`, d is a *[3]u8, as `[1, 2, 3]:*[_]u8` is.
+  private filledLength(type: ResolvedType, value: AST.Expr | null | undefined): ResolvedType {
+    if (!value || !this.hasInferredSize(type)) return type
+    let literal = ungrouped(value)
+    while (literal.kind === 'UnaryExpr' && literal.op === '&') literal = ungrouped(literal.operand)
+    const size = this.getLiteralSize(literal)
+    if (size === 'inferred') return type
+    const fill = (t: ResolvedType): ResolvedType => {
+      if (t.kind === 'pointer') {
+        const pointee = fill(t.pointee)
+        return pointee === t.pointee ? t : { ...t, pointee }
+      }
+      if (t.kind !== 'array' || t.sizes?.[0] !== '_') return t
+      // Strings among the elements of a byte array are their bytes, one
+      // after another, as the literal is checked: ["ab", "cd"] is 4 (2.4)
+      let n = size
+      if (literal.kind === 'ArrayExpr' && t.sizes.length === 1 && isInteger(unwrap(t.element))) {
+        n = 0
+        for (const e of literal.elements) {
+          const u = ungrouped(e)
+          n += u.kind === 'LiteralExpr' && u.value.kind === 'string' ? u.value.bytes.length : 1
+        }
+      }
+      return { ...t, sizes: [n, ...t.sizes.slice(1)] }
+    }
+    const filled = fill(type)
+    // The array it makes has at most 4294967295 bytes, as one written with
+    // its length has (resolveType): behind a pointer an array of fixed
+    // arrays is a table of row pointers.
+    const made = filled.kind === 'pointer' ? filled.pointee : filled
+    if (made.kind === 'array' && made !== (type.kind === 'pointer' ? type.pointee : type)) {
+      const table = filled.kind === 'pointer' && made.sizes?.length === 1 && isRowArray(unwrap(made.element))
+      const bytes = table ? (made.sizes?.[0] as number) * 4 : arrayBytes(made)
+      if (bytes !== null && bytes > MAX_ARRAY_BYTES) {
+        this.error(value.span.start, arrayTooLarge(made, bytes))
+        return RECOVERY
+      }
+    }
+    return filled
+  }
+
   // Get the size of a literal expression (for inferring array/pointer sizes)
   private getLiteralSize(expr: AST.Expr): number | 'inferred' {
     if (expr.kind === 'RepeatExpr') {
       // [value; count] - get count from the literal
+      // (a count no array has is the repeat's own error)
       if (expr.count.kind === 'LiteralExpr' && expr.count.value.kind === 'int') {
-        return Number(expr.count.value.value)
+        return expr.count.value.value <= 0xFFFFFFFFn ? Number(expr.count.value.value) : 'inferred'
       }
+      // A computed count, [1; 2 + 1], is its value. A cast in it, 2 as
+      // u32, is a constant once its type is seen.
+      let count = this.evalComptimeExpr(expr.count)
+      if (!count && !this.exprTypes.has(expr.count)) {
+        this.alone(expr.count)
+        count = this.evalComptimeExpr(expr.count)
+      }
+      if (count?.kind === 'int' && count.value >= 0n && count.value <= 0xFFFFFFFFn) return Number(count.value)
     }
     if (expr.kind === 'ArrayExpr') {
       // [a, b, c] - count elements
@@ -3948,6 +4049,7 @@ class CheckContext {
     const before = this.errorsReported
     this.inferFloatAnnotations(side)
     for (const annotated of annotationsIn(side)) if (this.evalComptimeExpr(annotated)) this.inferExpr(annotated)
+    this.inferConstantCasts(side)
     if (this.errorsReported > before) return null
     const value = this.evalComptimeExpr(side)
     if (value?.kind === 'int' || value?.kind === 'float' || value?.kind === 'bool') return value
@@ -4200,8 +4302,9 @@ class CheckContext {
     }
 
     // A cast (`x as T`, `T(x)`): the operand's value, converted as the cast
-    // converts it at run time.
-    const castee = typed ? castOperand(expr) : null
+    // converts it at run time. A constant wherever one is wanted, once its
+    // type is known (a length, a bound, a comptime argument infer theirs).
+    const castee = typed || this.exprTypes.has(expr) ? castOperand(expr) : null
     if (castee) {
       const value = this.evalComptimeExpr(castee, true)
       const to = this.exprTypes.get(expr)
@@ -4227,7 +4330,7 @@ class CheckContext {
 
     let type: ResolvedType
     if (decl.type) {
-      type = this.resolveType(decl.type)
+      type = this.filledLength(this.resolveType(decl.type), decl.value)
       if (decl.value) {
         // As in checkLetStmt: check the value against the annotation, and take
         // the checked type only when it fills in an inferred size. Otherwise the
@@ -5034,9 +5137,12 @@ class CheckContext {
           const shown = targetType && unwrap(targetType).kind === 'pointer' ? typeToString(targetType)
             : of?.kind === 'pointer' && unresolved(of) ? `[*]${of.mutable ? 'mut ' : ''}${pun}`
             : null
-          this.error(stmt.span.start, shown
-            ? `cannot assign to .${pun}: it is the pointer as ${shown}, not the ${pun} it points at — write .${pun}[0] = value to store one`
-            : `cannot assign to .${pun}: a type pun is not a place a value can be stored to`)
+          // A view of a value in registers was refused already
+          if (shown || targetType !== RECOVERY) {
+            this.error(stmt.span.start, shown
+              ? `cannot assign to .${pun}: it is the pointer as ${shown}, not the ${pun} it points at — write .${pun}[0] = value to store one`
+              : `cannot assign to .${pun}: a type pun is not a place a value can be stored to`)
+          }
           this.writingTo = null
           this.inferExpr(stmt.value)
           break
@@ -5096,6 +5202,11 @@ class CheckContext {
         } else if (pointee?.kind === 'array' && pointee.sizes?.length === 1 && typeof pointee.sizes[0] === 'number') {
           elemType = this.rowOf(iterableType) ?? pointee.element
           if (pointee.sizes[0] > 0) indexType = primitive('u32', pointee.sizes[0])
+        } else if (iterableType.kind === 'pointer' && pointee?.kind === 'array' && pointee.sizes !== null && pointee.sizes.length > 1 && pointee.sizes.every((s) => typeof s === 'number')) {
+          // A packed *[NxM]T is walked by its rows, each the *[M]T that p[i]
+          // is (#215).
+          elemType = pointer(array(pointee.element, pointee.sizes.slice(1)), iterableType.mutable)
+          if ((pointee.sizes[0] as number) > 0) indexType = primitive('u32', pointee.sizes[0] as number)
         } else if (iterableType.kind === 'primitive' && isInteger(iterableType) && (byteSize(iterableType) ?? 8) <= 4) {
           // A typed constant count (p.len, sizeof(T), 7:u32) is a constant
           // count; a ranged one is below the count's largest value (#231).
@@ -5166,7 +5277,10 @@ class CheckContext {
       // p += n moves a pointer: n is an integer that fits an address.
       const valueType = this.inferExpr(stmt.value)
       const value = unwrap(valueType)
-      if (target.kind === 'pointer' && value.kind === 'comptime_int') {
+      const pointerProblem = target.kind === 'pointer' ? this.pointerArithmetic(op, target, value, targetType, valueType) : null
+      if (pointerProblem) {
+        this.error(stmt.span.start, pointerProblem.replace(`'${op}'`, `'${stmt.op}'`))
+      } else if (target.kind === 'pointer' && value.kind === 'comptime_int') {
         this.coerce(stmt.value, valueType, addressType(value))
       } else if (target.kind !== 'pointer' || !isInteger(value) || (byteSize(value) ?? 8) > 4) {
         this.error(stmt.span.start, noOperator(stmt.op, targetType, valueType))
@@ -5285,7 +5399,7 @@ class CheckContext {
   checkLetStmt(stmt: AST.LetStmt): void {
     let type: ResolvedType
     if (stmt.type) {
-      type = this.resolveType(stmt.type)
+      type = this.filledLength(this.resolveType(stmt.type), stmt.value)
       if (stmt.value) {
         // Use bidirectional type checking - propagate expected type down
         // checkExpr validates compatibility and may fill in 'inferred' sizes
@@ -6082,6 +6196,13 @@ class CheckContext {
         // its bytes being zero (an enum's padding is never written).
         if (sizes.includes('!')) this.noEnumIn(element, type.span.start)
 
+        // A framing with another dimension, [2x!]T or [!x!]T, is not
+        // implemented: neither laid out nor read as the framings say.
+        if (sizes.length > 1 && sizes.some((s) => s === '!' || s === '?')) {
+          const rows = sizes.slice(1).map((s) => `[${s}]`).join('')
+          this.error(type.span.start, `a framing with another dimension (${typeText(type)}) is not supported yet: write an array of pointers to framed rows, *[${sizes[0]}]*${rows}${typeToString(element)}`)
+          return RECOVERY
+        }
         // If only specifiers and no size, that's valid: [!]T, [?]T
         const result = array(element, sizes.length > 0 ? sizes : null)
         // An array of one length is held in registers; any other is held
@@ -6105,7 +6226,17 @@ class CheckContext {
         const inner = ungroupedType(type)
         if (inner !== type) return this.resolveType(inner)
         const fields = type.fields.map((f) => this.declaredField(f, this.resolveType(f.type)))
-        return tuple(fields)
+        const made = tuple(fields)
+        // A struct has at most 4294967295 bytes, as an array has: its size
+        // and its fields' offsets are u32s. Held in registers it is a struct
+        // all the same.
+        if (fields.some((f) => f.type === RECOVERY)) return made
+        const bytes = byteSize(made)
+        // A field of a type declared further down has no size yet: the
+        // struct is measured once the types are declared.
+        if (bytes === null && this.sizeChecks) this.sizeChecks.push({ type: made, at: type.span.start })
+        if (bytes !== null && !this.fitsMemory(made, bytes, type.span.start)) return RECOVERY
+        return made
       }
 
       // How messages name an untyped constant, never a type to write (#191)
@@ -6222,6 +6353,7 @@ class CheckContext {
     const before = this.errorsReported
     this.inferFloatAnnotations(expr)
     for (const annotated of annotationsIn(expr)) if (this.evalComptimeExpr(annotated)) this.inferExpr(annotated)
+    this.inferConstantCasts(expr)
     if (this.errorsReported > before) return null
     const value = this.evalComptimeExpr(expr)
     if (value?.kind === 'int') return value.value
@@ -6269,6 +6401,15 @@ class CheckContext {
   }
 
   private unknownInTypes = new Set<number>()
+
+  // A cast of a constant is a constant (#217): one whose operand is, in a
+  // length, a bound or a comptime argument, is typed so that it has its value.
+  private inferConstantCasts(expr: AST.Expr): void {
+    for (const cast of castsIn(expr)) {
+      const operand = castOperand(cast)
+      if (!this.exprTypes.has(cast) && operand && this.attempt(null, () => (this.inferExpr(operand), this.evalComptimeExpr(operand, true) !== null))) this.inferExpr(cast)
+    }
+  }
 
   // A number written with a float type that is no integer constant (a def's
   // value put in where its name is written, `(1 / 0):f64` for `def m: f64 =
@@ -7492,7 +7633,15 @@ class CheckContext {
         return this.inferCall(expr)
 
       case 'BinaryExpr':
-        return this.constantFits(expr, this.inferBinary(expr))
+        {
+          for (const side of [expr.left, expr.right]) {
+            const named = ungrouped(side)
+            if (named.kind === 'IdentExpr') this.worded.add(named)
+          }
+          const type = this.inferBinary(expr)
+          // 1 << (8:u32) is checked at the type it ends up with (settleShift)
+          return this.constantShifts.has(expr) ? type : this.constantFits(expr, type)
+        }
 
       case 'UnaryExpr':
         return this.constantFits(expr, this.inferUnary(expr))
@@ -7548,6 +7697,8 @@ class CheckContext {
 
       case 'CastExpr': {
         // Explicit cast - always returns the target type (may generate conversion code)
+        const named = ungrouped(expr.expr)
+        if (named.kind === 'IdentExpr') this.worded.add(named)
         const from = this.inferExpr(expr.expr)
         const to = this.resolveType(expr.type)
         const problem = this.castProblemOf(expr.expr, from, to)
@@ -7592,7 +7743,7 @@ class CheckContext {
         return comptimeInt(expr.value.value)
 
       case 'float':
-        return comptimeFloat(expr.value.value)
+        return comptimeFloat(expr.value.value, expr.value.f32)
 
       case 'string': {
         // String literals have known length at compile time
@@ -7607,6 +7758,10 @@ class CheckContext {
         return primitive('bool')
     }
   }
+
+  // The names whose refusal as a function value is worded by what they
+  // are used for: the operand of a cast or of an operator
+  private worded = new WeakSet<AST.IdentExpr>()
 
   inferIdent(expr: AST.IdentExpr): ResolvedType {
     const sym = this.lookup(expr.name)
@@ -7662,6 +7817,14 @@ class CheckContext {
         if (this.shared(expr.name) && sym === this.moduleScope.symbols.get(expr.name)) {
           for (const member of this.overloads.get(expr.name) ?? []) this.recordReference(member, expr.span.start)
           this.error(expr.span.start, `'${expr.name}' is the name of several functions: it can only be called, where the arguments say which one`)
+          return RECOVERY
+        }
+        // Every run-time value is inferred here, and a function has none yet
+        // (3.4): a call's callee and a comptime function argument are names
+        // looked up, never inferred. Where a constant is wanted, that it is
+        // none is the one error (runTimeArgument).
+        if (!this.worded.has(expr) && !this.callees.has(expr) && this.runTimeArgument === 0) {
+          this.error(expr.span.start, `'${declaredName(expr.name)}' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter`)
           return RECOVERY
         }
         return sym.type
@@ -8238,8 +8401,13 @@ class CheckContext {
     type As = (type: ResolvedType, param: ResolvedType) => ResolvedType
     const exactParts = (param: ResolvedType, arg: ResolvedType | null, as: As) => {
       if (arg === null) return true
+      // A literal filled to the parameter is exact there in every step: only
+      // what is typed in it is seen through (#134).
       const filled = literalsAs(param, arg)
-      return !hasOwnType(filled) || same(param, as(filled, param))
+      // `as` sees the typed parts before the literals are filled, so it
+      // takes no range a literal is filled to: (a, 3) with a: u32#8 is
+      // exact for a (u32, u32#4).
+      return !hasOwnType(filled) || same(param, filled) || same(param, as(filled, param)) || same(param, literalsAs(param, as(arg, param)))
     }
     const exact = (as: As, lay = laid) =>
       candidates.filter(
@@ -8385,7 +8553,10 @@ class CheckContext {
       // callAtSite), which the call finds for itself.
       const inst = this.currentInstance
       const atSite = !sym && inst !== null && inst.site !== this && !BUILTIN_NAMES.has(name) && !PRIMITIVE_NAMES.has(name) && this.atSite(inst, name).length > 0
-      const callable = sym?.kind === 'generic' || sym?.kind === 'func' || (!sym && BUILTIN_NAMES.has(name)) || atSite
+      // A variable with a builtin's name hides nothing (10): max.max(4) is
+      // max(max, 4), the builtin.
+      const value = sym?.kind === 'local' || sym?.kind === 'param' || sym?.kind === 'return' || sym?.kind === 'global' || sym?.kind === 'def'
+      const callable = sym?.kind === 'generic' || sym?.kind === 'func' || ((!sym || value) && BUILTIN_NAMES.has(name)) || atSite
       // With nothing that could take it, what is wrong with the receiver is
       // all there is to say. Functions that share the name and a generic
       // find that out for themselves.
@@ -8398,6 +8569,11 @@ class CheckContext {
         return fail()
       }
       if (!callable && type) {
+        // A variable of the name hides a function of it, as in name(x)
+        if (value && sym) {
+          const what = sym.kind === 'param' ? 'parameter' : sym.kind === 'global' ? 'global' : sym.kind === 'def' ? 'def' : 'variable'
+          return fail(`no field '${name}' on type ${typeToString(type)}, and '${name}' here is the ${what} ${name}: ${typeToString(sym.type)}, which is no function`)
+        }
         const types = [typeToString(type), ...expr.args.flatMap((a) => (a.value ? [this.shownArg(a.value, (value) => this.peek(value))] : []))]
         return fail(`no field '${name}' on type ${typeToString(type)}, and no function '${name}' accepts (${types.join(', ')})`)
       }
@@ -8767,6 +8943,78 @@ class CheckContext {
     return inRange ? primitive(common.name, widest) : common
   }
 
+  // The shifts of a constant by a typed count (1 << n), with the constant's
+  // own type: each takes the type it is used as.
+  private constantShifts = new WeakMap<AST.Expr, ResolvedType>()
+
+  private unsettledShifts: { shift: AST.BinaryExpr; type: ResolvedType; fits: boolean }[] = []
+
+  // The constant shifts that kept the count's type: their constant has to
+  // fit it, and a constant count be below its width.
+  private settleShifts(): void {
+    const shifts = this.unsettledShifts
+    this.unsettledShifts = []
+    for (const { shift, type, fits } of shifts) {
+      if (this.exprTypes.get(shift) !== type) continue
+      if (!fits) this.coerce(shift.left, this.constantShifts.get(shift) as ResolvedType, type)
+      this.settleShift(shift, type)
+    }
+  }
+
+  // A constant shift at the type it ends up with: a constant count below its
+  // width (4.2, #163), and then a constant result that is a value of it.
+  private shiftsSettled = new WeakMap<AST.BinaryExpr, string>()
+  private settleShift(shift: AST.BinaryExpr, type: ResolvedType): void {
+    const key = typeToString(type)
+    if (this.shiftsSettled.get(shift) === key) return
+    this.shiftsSettled.set(shift, key)
+    const reported = this.errorsReported
+    this.checkShiftCount(shift.span.start, shift.right, type)
+    if (this.errorsReported === reported) this.constantFits(shift, type)
+  }
+
+  private shiftOf(expr: AST.Expr): AST.BinaryExpr | null {
+    const e = ungrouped(expr)
+    return e.kind === 'BinaryExpr' && this.constantShifts.has(e) ? e : null
+  }
+
+  // Gives a constant shifted by a count the integer type it is used as:
+  // whether it did.
+  private retypeShift(expr: AST.Expr, type: ResolvedType): boolean {
+    const shift = this.shiftOf(expr)
+    const to = unwrap(type)
+    if (!shift || to.kind !== 'primitive' || !isInteger(to)) return false
+    const plain = stripMax(type)
+    this.coerce(shift.left, this.constantShifts.get(shift) as ResolvedType, plain)
+    for (let e: AST.Expr = expr; ; e = groupedExpr(e) as AST.Expr) {
+      this.exprTypes.set(e, plain)
+      this.coercions.delete(e)
+      if (e === shift) break
+    }
+    if (this.looking === 0) this.settleShift(shift, plain)
+    return true
+  }
+
+  // What is wrong with an arithmetic or bitwise operator on a pointer, if
+  // anything. An optional pointer is told to be resolved first, elsewhere.
+  private pointerArithmetic(op: string, left: ResolvedType, right: ResolvedType, leftType: ResolvedType, rightType: ResolvedType): string | null {
+    const plain = (t: ResolvedType) => t.kind === 'pointer' && !t.optional
+    if (!plain(left) && !plain(right)) return null
+    if ((left.kind === 'pointer' && left.optional) || (right.kind === 'pointer' && right.optional)) return null
+    const said = noOperator(op, leftType, rightType)
+    if (plain(left) && plain(right)) {
+      return op === '-' ? `${said}: the distance between two pointers is the difference of their addresses, (q as u32) - (p as u32)` : `${said}: a pointer moves by a number of bytes`
+    }
+    if (plain(right)) return op === '+' ? `${said}: write the pointer first, p + n` : `${said}: a pointer moves by + and - alone`
+    if (op !== '+' && op !== '-') return `${said}: a pointer moves by + and - alone`
+    const target = (left as PointerRT).pointee
+    const held = unwrap(target)
+    if (held.kind !== 'array' || held.sizes !== null) {
+      return `${said}: only a many-pointer moves by bytes (cast it, as [*]${typeToString(held.kind === 'array' ? held.element : target)})`
+    }
+    return null
+  }
+
   inferBinary(expr: AST.BinaryExpr): ResolvedType {
     const leftType = this.inferExpr(expr.left)
     const rightType = this.inferExpr(expr.right)
@@ -8839,6 +9087,14 @@ class CheckContext {
       return primitive('bool')
     }
 
+    // Pointer arithmetic (4.6): a many-pointer moves by bytes, p + n and
+    // p - n, and gives a many-pointer. Nothing else computes with a pointer.
+    const pointerProblem = comparison ? null : this.pointerArithmetic(op, left, right, leftType, rightType)
+    if (pointerProblem) {
+      this.error(expr.span.start, pointerProblem)
+      return RECOVERY
+    }
+
     if (!isScalar(left) || !isScalar(right)) {
       // An operator refused on a struct, an enum or an address is a refused
       // value: what it is used for says nothing more. A comparison is a bool.
@@ -8887,10 +9143,17 @@ class CheckContext {
     }
 
     if (SHIFT_OPS.has(op)) {
-      // 1 << n has n's type.
+      // 1 << n takes the type it is used as, as a constant does: the count's
+      // type until something gives it one (retypeShift).
       if (left.kind === 'comptime_int') {
         const type = stripMax(rightType)
-        this.coerce(expr.left, leftType, type)
+        this.constantShifts.set(expr, leftType)
+        // A constant the count's type does not hold (256 << n, n a u8) is
+        // checked against it only if nothing gives the shift another type
+        // by the end of the function (settleShifts).
+        const fits = typeAssignable(type, left)
+        if (fits) this.coerce(expr.left, leftType, type)
+        if (this.looking === 0) this.unsettledShifts.push({ shift: expr, type, fits })
         return type
       }
       if (right.kind === 'comptime_int') {
@@ -8919,6 +9182,18 @@ class CheckContext {
       if (known) this.checkShiftCount(expr.span.start, expr.right, type)
       this.coerce(expr.left, leftType, type)
       return type
+    }
+
+    // ...and a constant shifted by a count takes the other operand's type:
+    // x | 1 << i with x a u64 is a 64-bit shift.
+    if (!isComptimeNumber(left) && !isComptimeNumber(right) && isInteger(left) && isInteger(right)) {
+      const leftShift = this.shiftOf(expr.left)
+      const rightShift = this.shiftOf(expr.right)
+      // A shift that is a constant once retyped bounds the result as any
+      // typed constant does: x & (1 << (2:u32)) is a u32#5.
+      const shifted = (type: ResolvedType) => (comparison ? primitive('bool') : this.typedConstantRange(expr, leftType, rightType, type) ?? type)
+      if (leftShift && !rightShift && this.retypeShift(expr.left, stripMax(rightType))) return shifted(stripMax(rightType))
+      if (rightShift && !leftShift && this.retypeShift(expr.right, stripMax(leftType))) return shifted(stripMax(leftType))
     }
 
     // A constant takes the other operand's plain type: comparing a u32#8 with
@@ -9026,9 +9301,11 @@ class CheckContext {
   // The range of `base op constant` (or `constant op base`) for an unsigned
   // base and a constant K >= 0, as described in inferBinary; the plain type
   // when there is none.
-  private operatorRange(op: string, base: ResolvedType, constant: AST.Expr, constantOnRight: boolean): ResolvedType {
+  private operatorRange(op: string, written: ResolvedType, constant: AST.Expr, constantOnRight: boolean): ResolvedType {
     const value = this.evalComptimeExpr(constant, true)
-    if (base.kind !== 'primitive' || value?.kind !== 'int' || value.value < 0n) return stripMax(base)
+    // A name for a ranged integer (type Slot = u32#8) is its range
+    const base = unwrap(written)
+    if (base.kind !== 'primitive' || value?.kind !== 'int' || value.value < 0n) return stripMax(written)
     const operand = value.value
     const limit = (bound: bigint): ResolvedType => {
       const current = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
@@ -9047,10 +9324,16 @@ class CheckContext {
         if (max !== null && width) return limit(((max - 1n) >> (past ? operand : operand & BigInt(width - 1))) + 1n)
       }
     }
-    if (base.max === undefined) return stripMax(base)
-    if (op === '+') return primitive(base.name, base.max + Number(operand))
-    if (op === '*' && operand > 0n) return primitive(base.name, (base.max - 1) * Number(operand) + 1)
-    return stripMax(base)
+    if (base.max === undefined) return stripMax(written)
+    // A sum or a product that may pass the type's width wraps, and is then
+    // any value of the type: a u8#200 + 100 is a u8, never a u8#300.
+    const within = (bound: bigint): ResolvedType => {
+      const width = unsignedLimit(base)
+      return width !== null && bound > width ? primitive(base.name) : primitive(base.name, Number(bound))
+    }
+    if (op === '+') return within(BigInt(base.max) + operand)
+    if (op === '*' && operand > 0n) return within(BigInt(base.max - 1) * operand + 1n)
+    return stripMax(written)
   }
 
   // The type of a constant operator expression: its exact value when that
@@ -9223,8 +9506,9 @@ class CheckContext {
       if (fromHost.kind === 'host' && toHost.kind === 'host') return `cannot cast ${shownFrom} to ${shownTo}: they are two host types, and neither is the other`
       return `cannot cast ${shownFrom} to ${shownTo}: ${host.name} is a host reference, which is no number and no address`
     }
+    // Not even as its own type: a function is no value to convert
     const named = this.functionNamed(operand)
-    if (named && unwrap(to).kind !== 'func') {
+    if (named) {
       return `cannot cast ${typeToString(from)} to ${typeToString(to)}: '${named}' is a function, which has no run-time value yet`
     }
     // A pointer, a slice or an array of a type that did not resolve is one
@@ -9330,6 +9614,16 @@ class CheckContext {
     // Its error is already reported: what it is used for says nothing more.
     // Nor does what is assigned to something of a type that did not resolve.
     if (actual === RECOVERY || unresolved(expected)) return
+    // 1 << n takes the type it is used as, as a constant does (#227), with
+    // no range: a ranged type is still checked against it (u32 is no u32#4).
+    if (this.retypeShift(expr, expected)) {
+      this.coerceValue(expr, stripMax(expected), expected, prefix)
+      return
+    }
+    this.coerceValue(expr, actual, expected, prefix)
+  }
+
+  private coerceValue(expr: AST.Expr, actual: ResolvedType, expected: ResolvedType, prefix: string): void {
     // Nothing is nothing: the call of a function with no result, or an `if`
     // with no `else`, is the body of a function with no result, or returned
     // from one (`return log(x)`).
@@ -9628,7 +9922,7 @@ class CheckContext {
         // A negated literal is that literal (-128 is an i8); the steps of a
         // computed one stay its steps.
         if (operand.kind === 'comptime_int') return keepInexact(operand, comptimeInt(-operand.value, false, operandSteps(operand)), (v) => -v)
-        if (operand.kind === 'comptime_float') return comptimeFloat(-operand.value)
+        if (operand.kind === 'comptime_float') return comptimeFloat(-operand.value, operand.f32 === undefined ? undefined : -operand.f32)
         if (!isNumeric(operand)) {
           // A refused value: what it is used for says nothing more
           this.error(expr.span.start, `'-' needs a number, not ${typeToString(operandType)}`)
@@ -9868,7 +10162,7 @@ class CheckContext {
         // Auto-deref: pointer to slice allows .ptr/.len access
         if (unwrappedType.kind === 'pointer' && sliceType.kind === 'slice') {
           if (expr.member.name === 'ptr') {
-            return manyPointer(sliceType.element)
+            return manyPointer(sliceType.element, sliceType.mutable)
           }
           if (expr.member.name === 'len') {
             return primitive('u32')
@@ -9922,8 +10216,9 @@ class CheckContext {
         // Pointer-to-array type built-in fields: .ptr, .len, .wid
         if (unwrappedType.kind === 'pointer' && sliceType.kind === 'array') {
           const arrayType = sliceType
+          // As writable as the pointer: .ptr of a *mut [N]T is a [*]mut T
           if (expr.member.name === 'ptr') {
-            return manyPointer(arrayType.element)
+            return manyPointer(arrayType.element, unwrappedType.mutable)
           }
           if (expr.member.name === 'len') {
             if (arrayType.sizes === null) {
@@ -9975,6 +10270,13 @@ class CheckContext {
           if (tableRow(unwrappedType)) {
             this.error(expr.span.start, `cannot use .* on ${typeToString(objType)}: a table holds pointers to rows that lie apart — load one row with [i].*`)
           }
+          // A many-pointer and a framed array have no length to load by:
+          // there is no whole value, as for a slice
+          const held = unwrap(unwrappedType.pointee)
+          if (held.kind === 'array' && (held.sizes === null || held.sizes.some((n) => typeof n !== 'number'))) {
+            this.error(expr.span.start, `cannot use .* on ${typeToString(objType)} - use [0] to access the first element`)
+            return RECOVERY
+          }
           return unwrappedType.pointee
         }
         if (unwrappedType.kind === 'array' || unwrappedType.kind === 'slice') {
@@ -9995,18 +10297,21 @@ class CheckContext {
           return manyPointer(punType, unwrappedType.mutable)
         }
 
-        // For array or comptime_array: [N]u8.u32 → [*]u32
-        if (unwrappedType.kind === 'array' || unwrappedType.kind === 'comptime_array') {
-          return manyPointer(punType)
-        }
-
         // For pointer types: preserve mutability through type pun
         if (unwrappedType.kind === 'pointer') {
           return manyPointer(punType, unwrappedType.mutable)
         }
 
-        // Default: just return the punned type
-        return punType
+        // A value in registers, a number or an array held by value, has no
+        // memory to view (4.6)
+        if (objType !== RECOVERY) {
+          const view = typeToString(punType)
+          const text = exprText(expr.object) ?? 'it'
+          const held = unwrappedType.kind === 'array' || unwrappedType.kind === 'comptime_array' ? 'held by value' : 'held in a register'
+          const convert = isNumeric(unwrappedType) ? ` (write ${text} as ${view} to convert it)` : ''
+          this.error(expr.span.start, `.${view} views memory through a pointer: '${text}' is a ${typeToString(objType)} ${held}${convert}`)
+        }
+        return RECOVERY
       }
     }
   }
@@ -10365,7 +10670,8 @@ class CheckContext {
   }
 
   private indexInRange(expr: AST.IndexExpr, arraySize: number): boolean {
-    const idxType = this.exprTypes.get(expr.index)
+    // A name for a ranged integer proves what its range does
+    const idxType = this.exprTypes.has(expr.index) ? unwrap(this.exprTypes.get(expr.index) as ResolvedType) : undefined
     if (idxType?.kind !== 'primitive') return false
     if (idxType.max !== undefined) return idxType.max <= arraySize
     // A u8 or u16 can't exceed its width: a u8 always indexes a *[256]T.
@@ -10562,7 +10868,8 @@ class CheckContext {
           if (idx === null || idx.kind !== 'int') {
             // Ranged index: statically safe if max <= array size
             if (!this.indexInRange(expr, n)) {
-              const idxType = this.exprTypes.get(expr.index)
+              const written = this.exprTypes.get(expr.index)
+              const idxType = written && unwrap(written)
               // A range that may pass N proves nothing, so the index is
               // checked as one with no range is: an optional element, or
               // one resolved by if let or ??. Elsewhere the range is what
@@ -10626,8 +10933,10 @@ class CheckContext {
       elemType = RECOVERY
     } else if (isOptional(leftType)) {
       elemType = unwrapOptional(leftType)
-    } else if (expr.expr.kind === 'IndexExpr') {
-      // Primitive element: leftType is already the unwrapped element type
+    } else if (expr.expr.kind === 'IndexExpr' || provenRange(expr.expr, leftType)) {
+      // Primitive element: leftType is already the unwrapped element type.
+      // A range proven in bounds is a plain slice, the fallback never used,
+      // as a proven index's is (#228).
       elemType = leftType
     } else {
       this.error(expr.span.start, `?? requires an optional expression or bounds-checked index${nullQuestion(leftType)}`)
@@ -10996,8 +11305,9 @@ class CheckContext {
       elemType = RECOVERY
     } else if (isOptional(condType)) {
       elemType = unwrapOptional(condType)
-    } else if (arm.condition.kind === 'IndexExpr') {
-      // Primitive element: condType is already the unwrapped element type
+    } else if (arm.condition.kind === 'IndexExpr' || provenRange(arm.condition, condType)) {
+      // Primitive element: condType is already the unwrapped element type.
+      // A proven range always binds, as a proven index does.
       elemType = condType
     } else {
       // An enum is taken apart by its variants: a name alone binds no one.
@@ -11412,8 +11722,12 @@ class CheckContext {
     // not know what a type parameter was bound to.
     this.types.set(typeKey(expr.span.start, 'SizeofType'), resolvedType)
     const size = byteSize(resolvedType)
+    const fn = funcIn(resolvedType)
     if (hostIn(resolvedType)) {
       this.neverInMemory(resolvedType, expr.span.start, 'take the size of')
+    } else if (fn) {
+      const why = fn === unwrap(resolvedType) ? 'a function' : `it holds a ${typeToString(fn)}, and a function`
+      this.error(expr.span.start, `cannot take sizeof of ${typeToString(resolvedType)}: ${why} has no run-time value yet`)
     } else if (size === null) {
       this.error(expr.span.start, `sizeof: cannot compute size of dynamically sized type`)
     }
@@ -11749,6 +12063,7 @@ class CheckContext {
     // As in a length: a def declared further down is a number here too
     this.collectDefsIn(arg.value)
     this.inferFloatAnnotations(arg.value)
+    this.inferConstantCasts(arg.value)
     const value = this.evalComptimeExpr(arg.value) ?? this.saturatedAt(arg.value, () => owner.resolveType(param.type))
     if (value === null) {
       const unknown = unknownNames(arg.value).find((name) => !this.lookup(name.name) && !this.isLeftOut(name.name) && !this.signatureNames?.has(name.name))
@@ -12018,7 +12333,11 @@ class CheckContext {
     let values = expr.args.flatMap((a) => (a.value && !this.typeApplied(a.value) ? [a.value] : []))
     const fail = (offset?: number, message?: string): ResolvedType => {
       if (offset !== undefined && message) this.error(offset, message)
-      for (const value of values) this.inferExpr(value)
+      for (const value of values) {
+        // A function's name may have been for a comptime function parameter
+        if (value.kind === 'IdentExpr' && this.lookup(value.name)?.kind === 'func') this.worded.add(value)
+        this.inferExpr(value)
+      }
       return RECOVERY
     }
     this.recordReference(name, expr.callee.span.start)
@@ -12480,6 +12799,7 @@ class CheckContext {
       // is. The instance gets the value it has in that type: ~0 for a
       // `comptime m: u8` is 255.
       if (!this.typeApplied(arg)) this.inferFloatAnnotations(arg)
+      if (!this.typeApplied(arg)) this.inferConstantCasts(arg)
       const constant = this.typeApplied(arg) ? null : this.evalComptimeExpr(arg) ?? this.saturatedAt(arg, () => owner.resolveType(param.type))
       if (constant === null || constant.kind === 'data_ptr' || constant.kind === 'type' || constant.kind === 'func') {
         // A refused value (a refused operator, a use of a refused def, a
@@ -15393,6 +15713,27 @@ function withoutHint(message: string): string {
 
 // The outermost annotations of an expression (42:u8), but for those of a type
 // in it (sizeof)
+// A range of a slice or a *[N]T whose bounds are proven: a plain slice
+function provenRange(expr: AST.Expr, type: ResolvedType): boolean {
+  return ungrouped(expr).kind === 'SliceExpr' && unwrap(type).kind === 'slice' && !isOptional(type)
+}
+
+// The casts in an expression, outermost first, not inside sizeof
+function castsIn(expr: unknown, found: AST.Expr[] = []): AST.Expr[] {
+  if (Array.isArray(expr)) {
+    for (const e of expr) castsIn(e, found)
+  } else if (expr !== null && typeof expr === 'object' && !(expr instanceof Uint8Array)) {
+    const n = expr as { kind?: string }
+    if (n.kind === 'SizeofExpr') return found
+    if (n.kind === 'CastExpr' || (n.kind === 'CallExpr' && castOperand(n as AST.Expr))) {
+      found.push(n as AST.Expr)
+      return found
+    }
+    for (const [key, value] of Object.entries(n)) if (key !== 'span') castsIn(value, found)
+  }
+  return found
+}
+
 function annotationsIn(expr: unknown, found: AST.AnnotationExpr[] = []): AST.AnnotationExpr[] {
   if (Array.isArray(expr)) {
     for (const e of expr) annotationsIn(e, found)
@@ -15435,8 +15776,10 @@ function unknownNames(expr: unknown, found: AST.IdentExpr[] = [], skip?: (node: 
   return found
 }
 
+// A name for a ranged integer is the range it names: without it, the type.
 function stripMax(t: ResolvedType): ResolvedType {
-  return t.kind === 'primitive' && t.max !== undefined ? primitive(t.name) : t
+  const u = unwrap(t)
+  return u.kind === 'primitive' && u.max !== undefined ? primitive(u.name) : t
 }
 
 // What an operator or a compound assignment is told when it has no meaning

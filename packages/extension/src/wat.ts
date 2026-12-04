@@ -7,7 +7,7 @@
 // =============================================================================
 
 import { typecheckProgram } from '@encantis/compiler/checker';
-import { NestingLimitError, programToWat, programToWatWithTests } from '@encantis/compiler/codegen';
+import { BuildError, programToWat, programToWatWithTests } from '@encantis/compiler/codegen';
 import { loadModule } from '@encantis/compiler/loader';
 import wabt from 'wabt';
 
@@ -52,7 +52,7 @@ export async function compileToWat(path: string, readFile: ReadFile, withTests: 
       : programToWat(load.modules, check.results, load.entry.path);
     return { wat };
   } catch (e) {
-    if (e instanceof NestingLimitError) return { error: `;; ${firstLine(e.message)}` };
+    if (e instanceof BuildError) return { error: `;; ${firstLine(e.message)}` };
     throw e;
   }
 }

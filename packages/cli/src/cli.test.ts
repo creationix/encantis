@@ -599,10 +599,11 @@ describe('encantis test and imported globals', () => {
 
   // Data larger than a memory with a fixed maximum does not fit when the
   // module is instantiated.
-  test('a module that does not start fails its tests and says why', async () => {
-    const { exitCode, stdout, stderr } = await runTests('memory 1 1\ndata big = [1:u8; 70000]\nexport func f() -> u32 => big.len\ntest "never runs" {\n  assert true\n}\n')
-    expect(stderr).toContain('the module did not start')
-    expect(stdout).toContain('0 passed, 1 failed')
+  // A memory too small for the data once kept the module from starting: it
+  // is now refused where the program is built, at the declaration (#53).
+  test('a memory too small for the data is refused where it is built', async () => {
+    const { exitCode, stderr } = await runTests('memory 1 1\ndata big = [1:u8; 70000]\nexport func f() -> u32 => big.len\ntest "never runs" {\n  assert true\n}\n')
+    expect(stderr).toContain(':1:1: memory minimum 1 is too small for the data: it ends at 70008 bytes, which needs 2 pages')
     expect(exitCode).toBe(1)
   })
 })

@@ -1031,6 +1031,18 @@ describe('completion', () => {
     expect(sorted).not.toContain('by')
   })
 
+  test('_ binds nothing, and is no name to complete', async () => {
+    const bound = SHAPES.replace('  return w * h', '  let (_, q) = (1, 2)\n  for _ in 3 {}\n  return w * h + q')
+    const s = server()
+    await s.open(uri, bound)
+    const edited = bound.replace('  return w * h + q', '  let z = |\n  return w * h + q')
+    const text = edited.replace('|', '')
+    await s.change(uri, text)
+    const labels = s.at<CompletionItem[]>('onCompletion', uri, text, edited.indexOf('|')).map((i) => i.label)
+    expect(labels).toContain('q')
+    expect(labels).not.toContain('_')
+  })
+
   test('the members of what is before a point', async () => {
     const { items } = await complete(SHAPES.replace('  return w * h', '  let z = p.|\n  return w * h'))
     expect(items.map((i) => [i.label, i.detail])).toEqual([
