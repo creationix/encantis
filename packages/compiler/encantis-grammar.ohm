@@ -72,8 +72,12 @@ Encantis {
   // A generic type is a function from types to a type. It comes first because
   // `func Vec(...)` would otherwise read `Vec` as the input type of an
   // anonymous function; `func Point -> Point => p` still does, since this
-  // alternative fails at its `->`.
+  // alternative fails at its `->`. upperName is a near miss of func, a
+  // function named as a type is, parsed so that the checker can say to write
+  // its name in lower case. A function without a name parses so that the
+  // checker can say it needs one.
   FuncDecl = func typeIdent ParamList "->" type "=>" Type  -- typeFunc
+           | inline? func typeIdent ParamList ("->" Type)? Body  -- upperName
            | inline? func ident? FuncSignature Body        -- func
 
   // Function signature - return type is optional (defaults to void)

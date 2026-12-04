@@ -3640,15 +3640,17 @@ function assignLvalue(target: AST.LValue, value: string, ctx: CodegenContext, va
 }
 
 function returnToWat(stmt: AST.ReturnStmt, ctx: CodegenContext): string {
-  const namedPush = ctx.namedReturnLocals?.length > 0
-    ? ctx.namedReturnLocals.join(' ') + ' '
-    : ''
   // The value is computed first and stays on the stack while every open block's
   // deferred expressions run (they leave the stack as they found it).
   const deferred = deferredToWat(ctx, ctx.deferFrames?.length ?? 0)
   // The variables a nested function writes go back last, read after its
   // deferred expressions have run (N25, N27).
-  const run = `${deferred ? `${deferred} ` : ''}${ctx.writesBack ? `${ctx.writesBack} ` : ''}`
+  const writesBack = ctx.writesBack ? `${ctx.writesBack} ` : ''
+  const run = `${deferred ? `${deferred} ` : ''}${writesBack}`
+  // A bare return reads the named results after the deferred expressions
+  // have run, as the end of the body does (5.3).
+  const named = ctx.namedReturnLocals?.length > 0 ? `${ctx.namedReturnLocals.join(' ')} ` : ''
+  const bare = `${deferred ? `${deferred} ` : ''}${named}${writesBack}(return)`
 
   if (stmt.when) {
     const cond = exprToWat(stmt.when, ctx)
@@ -3656,7 +3658,7 @@ function returnToWat(stmt: AST.ReturnStmt, ctx: CodegenContext): string {
       const value = exprToWat(stmt.value, ctx)
       return `(if ${cond} (then ${value} ${run}(return)))`
     }
-    return `(if ${cond} (then ${namedPush}${run}(return)))`
+    return `(if ${cond} (then ${bare}))`
   }
 
   if (stmt.value) {
@@ -3664,7 +3666,7 @@ function returnToWat(stmt: AST.ReturnStmt, ctx: CodegenContext): string {
     return `${value} ${run}(return)`
   }
 
-  return `${namedPush}${run}(return)`
+  return bare
 }
 
 function whileToWat(stmt: AST.WhileStmt, ctx: CodegenContext): string {
@@ -3929,8 +3931,9 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
   const frames = ctx.deferFrames
   frames.push({ loop, defers: [] })
   try {
+    // Where nothing takes an arrow body's value, as in a loop, it is dropped.
     if (body.kind === 'ArrowBody') {
-      return exprToWat(body.expr, ctx)
+      return valueContext ? exprToWat(body.expr, ctx) : discardedExprToWat(body.expr, ctx)
     }
     const tail = tailLocals?.length ? body.stmts.at(-1) : undefined
     if (tailLocals && tail?.kind === 'ExpressionStmt' && exprHasValue(tail.expr, ctx)) {
@@ -4021,9 +4024,14 @@ function funcToWatOnce(
   const paramTypes = funcType.type.params
   for (const param of paramTypes) {
     const paramName = param.name
-    if (!paramName) continue
-    // A struct or slice param is a wasm param per part, named like a local's.
+    // A parameter without a name is there to match a signature: it takes its
+    // wasm params, which nothing reads.
     const wasmTypes = typeToWasm(param.type)
+    if (!paramName) {
+      for (const t of wasmTypes) params.push(`(param ${t})`)
+      continue
+    }
+    // A struct or slice param is a wasm param per part, named like a local's.
     const names = claimLocals(ctx, paramName, param.type, null)
     for (const [i, n] of names.entries()) params.push(`(param $${n} ${wasmTypes[i]})`)
     ctx.params.set(paramName, names)
@@ -4083,7 +4091,8 @@ function funcToWatOnce(
   // supplies them; a trailing if, loop or void call leaves the named locals as
   // set.
   const tailLocals = namedReturns.flatMap(r => ctx.locals.get(r.name) ?? [])
-  const body = bodyToWat(decl.body, ctx, false, false, tailLocals)
+  // An expression body is the function's result.
+  const body = decl.body.kind === 'ArrowBody' ? bodyToWat(decl.body, ctx, true) : bodyToWat(decl.body, ctx, false, false, tailLocals)
 
   // Generate epilogue: push named returns onto stack. An expression body's
   // value is the result already.
@@ -4159,7 +4168,7 @@ function hostEntry(decl: AST.FuncDecl, checkResult: TypeCheckResult, watName: st
   const name = checkResult.funcNames.get(decl) ?? decl.ident ?? 'anonymous'
   const sym = checkResult.symbols.get(name)
   if (sym?.kind !== 'func') return null
-  const params = sym.type.params.filter((p) => p.name).flatMap((p) => {
+  const params = sym.type.params.flatMap((p) => {
     const checked = nonNullSlots(p.type)
     return typeToWasm(p.type).map((type, i) => ({ type, checked: checked[i] }))
   })
