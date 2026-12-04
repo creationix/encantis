@@ -1962,11 +1962,13 @@ cannot assign u32 to i8
 ```ents
 type Huge = (a: [4294967295]u8, b: u8)
 func big(p: *[1000000000]u64) -> u32 => 0
+data huge: *[_]u64 = [0; 536870912]            // [_] is filled in, and as large
 ```
 
 ```errors
 type (a: [4294967295]u8, b: u8) is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses
 array [1000000000]u64 is too large: 8000000000 bytes, more than the 4294967295 a 32-bit memory addresses
+array [536870912]u64 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses
 ```
 
 ```ents
@@ -1975,11 +1977,12 @@ data joined: *[_]u8 = ["ab", "cd"]             // a *[4]u8: the strings' bytes
 
 func lengths() -> u32 {
   let y: [_]u8 = [1; 2 + 1]
-  return thrice.len + y.len + joined.len
+  let z: [_]u8 = [1; 2 as u32]                 // a cast is a constant too
+  return thrice.len + y.len + joined.len + z.len
 }
 
 test "[_] from a computed repeat count" {
-  assert lengths() == 10
+  assert lengths() == 12
   assert joined[2] == 'c'
 }
 ```
@@ -7024,7 +7027,7 @@ test "a function given at compile time" {
 
 <!-- spec:end -->
 
-> **No function values at run time.** A function has no run-time value: no variable, parameter, global, field or memory holds one, and nothing calls through one (an indirect call). They are not planned ([#167](https://github.com/creationix/encantis/issues/167)): a function is given at compile time instead, for a comptime function parameter ([8.6](#86-comptime-function-parameters)). Calling a variable or a parameter of a function type is an error, and so is casting or comparing a function's name. A function's name is a value nowhere else either: given for a parameter that is not `comptime`, stored in a variable, a global or a field (also as a part of a literal, `(run: inc, n: 1)` or `[inc]`, or as the value of an `if` or a `match`), cast (even to a function type, `inc as F`), or returned, it is `'inc' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter`. A function type written for a global, a parameter or a field compiles to an `i32` that nothing can call. A function type can be given for a `comptime T: type`, `tick((u32) -> u32)`, but nothing can be done with a value of that `T`: in the instance, calling one is an error, and `sizeof` of a function type, or of a type that holds one, is `cannot take sizeof of func(u32) -> u32: a function has no run-time value yet`. A nested function is never a value: its name anywhere but as a callee, a method or a comptime argument is `'inc' is a nested function: it can only be called, or given for a comptime function parameter` ([Nested Functions](#nested-functions)).
+> **No function values at run time.** A function has no run-time value: no variable, parameter, global, field or memory holds one, and nothing calls through one (an indirect call). They are not planned ([#167](https://github.com/creationix/encantis/issues/167)): a function is given at compile time instead, for a comptime function parameter ([8.6](#86-comptime-function-parameters)). Calling a variable or a parameter of a function type is an error, and so is casting or comparing a function's name. A function's name is a value nowhere else either: given for a parameter that is not `comptime`, stored in a variable, a global or a field (also as a part of a literal, `(run: inc, n: 1)` or `[inc]`, or as the value of an `if` or a `match`), cast (even to a function type, `inc as F`), returned, taken back out of a literal (`((inc, 0), 0).0.0`), or written as a statement or a `defer` of its own, it is `'inc' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter`. A function type written for a global, a parameter or a field compiles to an `i32` that nothing can call. A function type can be given for a `comptime T: type`, `tick((u32) -> u32)`, but nothing can be done with a value of that `T`: in the instance, calling one is an error, and `sizeof` of a function type, or of a type that holds one, is `cannot take sizeof of func(u32) -> u32: a function has no run-time value yet`. A nested function is never a value: its name anywhere but as a callee, a method or a comptime argument is `'inc' is a nested function: it can only be called, or given for a comptime function parameter` ([Nested Functions](#nested-functions)).
 
 <!-- spec:begin compile -->
 
@@ -7054,7 +7057,12 @@ func bound(s: []i32) -> i32 {
 }
 func part() -> i32 {
   let k = (inc, 0).0
+  let deeper = ((inc, 0), 0).0.0
   return 0
+}
+func dropped() { inc }                          // not even to be dropped
+func later() {
+  defer inc
 }
 type Handler = (run: (i32) -> i32, n: u32)
 func size() -> u32 => sizeof(Handler)
@@ -7071,6 +7079,9 @@ cannot cast func(x: i32) -> i32 to u32: 'inc' is a function, which has no run-ti
 cannot cast func(x: i32) -> i32 to F: 'inc' is a function, which has no run-time value yet
 'inc' is a function, which has no run-time value yet
 'dec' is a function, which has no run-time value yet
+'inc' is a function, which has no run-time value yet
+'inc' is a function, which has no run-time value yet
+'inc' is a function, which has no run-time value yet
 'inc' is a function, which has no run-time value yet
 cannot take sizeof of Handler: it holds a func(i32) -> i32, and a function has no run-time value yet
 ```
@@ -9280,7 +9291,7 @@ test "element loops" {
 
 <!-- spec:end -->
 
-A packed `*[NxM]T` is looped over by row, `for row in p`, each row the `*[M]T` that `p[i]` gives, where it is in the block: nothing is loaded, and the next row is `M` elements on. Rows of no elements (`*[2x0]u8`) are all at one address, and the loop still runs once for each of them.
+A packed `*[NxM]T` is looped over by row, `for row in p`, each row the `*[M]T` that `p[i]` gives (a `*mut [M]T` in a `*mut [NxM]T`), where it is in the block: nothing is loaded, and the next row is `M` elements on. Rows of no elements (`*[2x0]u8`) are all at one address, and the loop still runs once for each of them.
 
 Nothing else is looped over, and each has its way:
 
@@ -9342,6 +9353,14 @@ func literal() -> (t: i32) {
   }
 }
 
+func first_column(p: *mut [2x3]i32) {
+  for row in p {                   // each row is a *mut [3]i32
+    row[0] = 0
+  }
+}
+
+data board: *mut [2x3]i32 = mut [[1, 2, 3], [4, 5, 6]]
+
 func empty_rows(p: *[2x0]u8) -> (n: u32) {
   for row in p {                   // two rows of no bytes: two passes
     n += 1 + row.len
@@ -9354,6 +9373,8 @@ test "a slice for a *[!]T, a row index for a *[NxM]T, a count for two arrays" {
   assert dot() == 10
   assert literal() == 6
   assert empty_rows(name as *[2x0]u8) == 2
+  first_column(board)
+  assert board[0][0] == 0 && board[1][0] == 0 && board[1][1] == 5
 }
 ```
 

@@ -3850,18 +3850,37 @@ class CheckContext {
       }
       return { ...t, sizes: [n, ...t.sizes.slice(1)] }
     }
-    return fill(type)
+    const filled = fill(type)
+    // The array it makes has at most 4294967295 bytes, as one written with
+    // its length has (resolveType): behind a pointer an array of fixed
+    // arrays is a table of row pointers.
+    const made = filled.kind === 'pointer' ? filled.pointee : filled
+    if (made.kind === 'array' && made !== (type.kind === 'pointer' ? type.pointee : type)) {
+      const table = filled.kind === 'pointer' && made.sizes?.length === 1 && isRowArray(unwrap(made.element))
+      const bytes = table ? (made.sizes?.[0] as number) * 4 : arrayBytes(made)
+      if (bytes !== null && bytes > MAX_ARRAY_BYTES) {
+        this.error(value.span.start, arrayTooLarge(made, bytes))
+        return RECOVERY
+      }
+    }
+    return filled
   }
 
   // Get the size of a literal expression (for inferring array/pointer sizes)
   private getLiteralSize(expr: AST.Expr): number | 'inferred' {
     if (expr.kind === 'RepeatExpr') {
       // [value; count] - get count from the literal
+      // (a count no array has is the repeat's own error)
       if (expr.count.kind === 'LiteralExpr' && expr.count.value.kind === 'int') {
-        return Number(expr.count.value.value)
+        return expr.count.value.value <= 0xFFFFFFFFn ? Number(expr.count.value.value) : 'inferred'
       }
-      // A computed count, [1; 2 + 1], is its value
-      const count = this.evalComptimeExpr(expr.count)
+      // A computed count, [1; 2 + 1], is its value. A cast in it, 2 as
+      // u32, is a constant once its type is seen.
+      let count = this.evalComptimeExpr(expr.count)
+      if (!count && !this.exprTypes.has(expr.count)) {
+        this.alone(expr.count)
+        count = this.evalComptimeExpr(expr.count)
+      }
       if (count?.kind === 'int' && count.value >= 0n && count.value <= 0xFFFFFFFFn) return Number(count.value)
     }
     if (expr.kind === 'ArrayExpr') {
@@ -4264,7 +4283,7 @@ class CheckContext {
       // As in checkLetStmt: a constant takes its default type, down to its
       // literals, so `global g = 2147483648` is an i64 that can be assigned;
       // a literal that holds slices holds each as a slice of its length.
-      const valueType = this.inferValue(decl.value)
+      const valueType = this.inferExpr(decl.value)
       type = this.concretize(valueType)
       this.settleLiteral(decl.value, type)
       this.typeDefault(decl.value, type, valueType)
@@ -5124,7 +5143,7 @@ class CheckContext {
         } else if (iterableType.kind === 'pointer' && pointee?.kind === 'array' && pointee.sizes !== null && pointee.sizes.length > 1 && pointee.sizes.every((s) => typeof s === 'number')) {
           // A packed *[NxM]T is walked by its rows, each the *[M]T that p[i]
           // is (#215).
-          elemType = pointer(array(pointee.element, pointee.sizes.slice(1)), false, iterableType.mutable)
+          elemType = pointer(array(pointee.element, pointee.sizes.slice(1)), iterableType.mutable)
           if ((pointee.sizes[0] as number) > 0) indexType = primitive('u32', pointee.sizes[0] as number)
         } else if (iterableType.kind === 'primitive' && isInteger(iterableType) && (byteSize(iterableType) ?? 8) <= 4) {
           // A typed constant count (p.len, sizeof(T), 7:u32) is a constant
@@ -5331,7 +5350,7 @@ class CheckContext {
         // Otherwise keep the annotation type (even if there's a type error)
       }
     } else if (stmt.value) {
-      const valueType = this.inferValue(stmt.value)
+      const valueType = this.inferExpr(stmt.value)
       // Check for empty comptime_list - needs type annotation
       if (valueType.kind === 'comptime_list' && valueType.elements.length === 0) {
         this.error(stmt.value.span.start, 'cannot infer element type of empty array literal')
@@ -6898,18 +6917,6 @@ class CheckContext {
       return type
     }
 
-    // A function has no run-time value yet (3.4): nothing holds one, and it
-    // is given only for a comptime function parameter, which is not checked
-    // here.
-    if (this.functionNamed(expr) !== null) return this.functionAsValue(expr)
-    // ...nor as a part taken from a literal: (inc, 0).0
-    const projected = ungrouped(expr)
-    if ((projected.kind === 'MemberExpr' || projected.kind === 'IndexExpr') && isLiteralAggregate(projected.object)) {
-      const reported = this.errorsReported
-      this.inferExpr(expr)
-      if (this.errorsReported === reported && this.refuseFunctionsHeld(expr)) return RECOVERY
-    }
-
     // A name for a pointer, a slice or an array is the type it names: what
     // the value has to be is read off that. (It is still recorded, and said,
     // by the name.)
@@ -7491,6 +7498,10 @@ class CheckContext {
 
       case 'BinaryExpr':
         {
+          for (const side of [expr.left, expr.right]) {
+            const named = ungrouped(side)
+            if (named.kind === 'IdentExpr') this.worded.add(named)
+          }
           const type = this.inferBinary(expr)
           // 1 << (8:u32) is checked at the type it ends up with (settleShift)
           return this.constantShifts.has(expr) ? type : this.constantFits(expr, type)
@@ -7550,6 +7561,8 @@ class CheckContext {
 
       case 'CastExpr': {
         // Explicit cast - always returns the target type (may generate conversion code)
+        const named = ungrouped(expr.expr)
+        if (named.kind === 'IdentExpr') this.worded.add(named)
         const from = this.inferExpr(expr.expr)
         const to = this.resolveType(expr.type)
         const problem = this.castProblemOf(expr.expr, from, to)
@@ -7610,6 +7623,10 @@ class CheckContext {
     }
   }
 
+  // The names whose refusal as a function value is worded by what they
+  // are used for: the operand of a cast or of an operator
+  private worded = new WeakSet<AST.IdentExpr>()
+
   inferIdent(expr: AST.IdentExpr): ResolvedType {
     const sym = this.lookup(expr.name)
     if (!sym) {
@@ -7664,6 +7681,14 @@ class CheckContext {
         if (this.shared(expr.name) && sym === this.moduleScope.symbols.get(expr.name)) {
           for (const member of this.overloads.get(expr.name) ?? []) this.recordReference(member, expr.span.start)
           this.error(expr.span.start, `'${expr.name}' is the name of several functions: it can only be called, where the arguments say which one`)
+          return RECOVERY
+        }
+        // Every run-time value is inferred here, and a function has none yet
+        // (3.4): a call's callee and a comptime function argument are names
+        // looked up, never inferred. Where a constant is wanted, that it is
+        // none is the one error (runTimeArgument).
+        if (!this.worded.has(expr) && !this.callees.has(expr) && this.runTimeArgument === 0) {
+          this.error(expr.span.start, `'${declaredName(expr.name)}' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter`)
           return RECOVERY
         }
         return sym.type
@@ -9281,60 +9306,6 @@ class CheckContext {
   // The name of the function `expr` is, where a function is named in place
   // of a value. A function has no run-time value yet (3.4): what it compiles
   // to is a wasm funcref, which is no number and no address.
-  // A function's name where a value is wanted: refused, as the name it is.
-  // The type of a variable's or a global's value where no type is given. A
-  // function has no run-time value (3.4), also as a part of a literal:
-  // `(run: inc, n: 1)`, `[inc]`.
-  private inferValue(expr: AST.Expr): ResolvedType {
-    if (this.functionNamed(expr) !== null) return this.functionAsValue(expr)
-    const reported = this.errorsReported
-    const type = this.inferExpr(expr)
-    if (this.errorsReported !== reported) return type
-    return this.refuseFunctionsHeld(expr) ? RECOVERY : type
-  }
-
-  // The functions a value holds as parts of a literal, as the value of a
-  // branch, or in a literal a part is taken from (`(inc, 0).0`), once the
-  // value is inferred: a name is the symbol inference read it as, so a
-  // branch's own binding (`if let inc = s[0] { inc }`) is no function.
-  // Each is an error; whether there was one.
-  private refuseFunctionsHeld(expr: AST.Expr): boolean {
-    const held: AST.IdentExpr[] = []
-    const walk = (e: AST.Expr, top: boolean): void => {
-      const u = ungrouped(e)
-      if (!top && u.kind === 'IdentExpr') {
-        const sym = this.readAs.get(u)
-        if (sym?.kind === 'func' && !sym.alias && !sym.nested) held.push(u)
-        return
-      }
-      const parts = u.kind === 'TupleExpr' ? u.elements.map(argValue)
-        : u.kind === 'ArrayExpr' ? u.elements
-        : u.kind === 'RepeatExpr' ? [u.value]
-        : u.kind === 'UnaryExpr' && u.op === '&' ? [u.operand]
-        // The value of a branch is the value too
-        : u.kind === 'IfExpr' ? [u.thenBranch, ...u.elifs.map((b) => b.thenBranch), ...(u.else_ ? [u.else_] : [])].map(bodyValue)
-        : u.kind === 'MatchExpr' ? u.arms.map((arm) => bodyValue(arm.body))
-        : (u.kind === 'MemberExpr' || u.kind === 'IndexExpr') && isLiteralAggregate(u.object) ? [u.object]
-        : []
-      for (const part of parts) if (part) walk(part, false)
-    }
-    walk(expr, true)
-    for (const part of held) {
-      this.error(part.span.start, `'${declaredName(part.name)}' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter`)
-    }
-    return held.length > 0
-  }
-
-  private functionAsValue(expr: AST.Expr): ResolvedType {
-    const reported = this.errorsReported
-    const type = this.inferExpr(expr)
-    // The name of several functions says so (inferIdent)
-    if (this.errorsReported !== reported) return RECOVERY
-    this.error(expr.span.start, `'${this.functionNamed(expr)}' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter`)
-    this.exprTypes.set(expr, type)
-    return RECOVERY
-  }
-
   private functionNamed(expr: AST.Expr): string | null {
     const named = ungrouped(expr)
     if (named.kind !== 'IdentExpr') return null
@@ -12168,7 +12139,11 @@ class CheckContext {
     let values = expr.args.flatMap((a) => (a.value && !this.typeApplied(a.value) ? [a.value] : []))
     const fail = (offset?: number, message?: string): ResolvedType => {
       if (offset !== undefined && message) this.error(offset, message)
-      for (const value of values) this.inferExpr(value)
+      for (const value of values) {
+        // A function's name may have been for a comptime function parameter
+        if (value.kind === 'IdentExpr' && this.lookup(value.name)?.kind === 'func') this.worded.add(value)
+        this.inferExpr(value)
+      }
       return RECOVERY
     }
     this.recordReference(name, expr.callee.span.start)
@@ -16757,15 +16732,9 @@ function standIn(constants: ResolvedType[]): ResolvedType {
   return values.length > 1 ? { ...stood, values } : stood
 }
 
-// Each value of \`l op r\` where one of them is an if or a match of constants,
+// Each value of `l op r` where one of them is an if or a match of constants,
 // computed exactly; null where one can't be (a quotient by 0), or there
 // would be too many.
-// A tuple or array literal, in parentheses or not
-function isLiteralAggregate(expr: AST.Expr): boolean {
-  const u = ungrouped(expr)
-  return u.kind === 'TupleExpr' || u.kind === 'ArrayExpr' || u.kind === 'RepeatExpr'
-}
-
 function eachValue(op: string, l: ComptimeIntRT, r: ComptimeIntRT): bigint[] | null {
   const ls = l.values ?? [l.value]
   const rs = r.values ?? [r.value]
