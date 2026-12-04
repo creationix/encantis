@@ -1,4 +1,6 @@
 import { describe, test, expect } from 'bun:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Glob } from 'bun'
 import { parse } from './parser'
@@ -1631,6 +1633,69 @@ describe('a look at a generic nothing instantiates', () => {
   // It is taken back by the size of each table before it (onlyNames), which
   // holds where the look only adds: checked here on every program of the
   // repository and on the generics of this file's tests.
+  test('says nothing, also of a comptime condition its stand-ins make wrong', () => {
+    // n stands for 1 in the look: 10 / (n - 1) divides by zero there only
+    const program = `func g(comptime n: u32, x: u32) -> u32 {
+  if comptime 10 / (n - 1) == 10 {
+    return x
+  }
+  return 0
+}
+export func f(x: u32) -> u32 => x
+`
+    const { check } = setup(program)
+    expect(check.errors).toEqual([])
+  })
+
+  // A module is checked before the modules that import it, which may
+  // instantiate its generics: one they do is known by its instances, and
+  // what a look with stand-ins would have found in it is not kept.
+  test('is not made of a generic another module instantiates', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-queries-'))
+    try {
+      const lib = `type P = (n: u32, m: u32)
+type Q = (m: u32, n: u32)
+export func g(comptime k: u32, a: u32) -> u32 {
+  let x = if comptime k == 1 { P(n: a, m: 0) } else { Q(m: 0, n: a) }
+  return x.n
+}
+`
+      await writeFile(join(dir, 'lib.ents'), lib)
+      const entry = join(dir, 'main.ents')
+      await writeFile(entry, 'import "./lib" "g" func g(comptime k: u32, a: u32) -> u32\nexport func f(a: u32) -> u32 => g(2, a)\n')
+      const load = await loadModule(entry)
+      const program = typecheckProgram(load.modules, entry, { includeTests: false })
+      expect(program.errors).toEqual([])
+      const libPath = join(dir, 'lib.ents')
+      const check = program.results.get(libPath)
+      const module = load.modules.get(libPath)?.module
+      if (!check || !module) throw new Error('lib not checked')
+      const offsets = (at: number) => rename(lib, module, check, at)?.locations.map((l) => l.offset).sort((a, b) => a - b)
+      // P.n is its declaration and the P(n: ...) the instance does not check
+      expect(offsets(lib.indexOf('n: u32'))?.includes(lib.indexOf('x.n') + 2)).toBe(false)
+      // Q.n is x.n, in g(2)
+      expect(offsets(lib.lastIndexOf('n: u32'))?.includes(lib.indexOf('x.n') + 2)).toBe(true)
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
+  // What a look added is taken out by the keys it added: the looks at a
+  // module of 4 times the generics, and so of tables 4 times as large, take
+  // about 4 times as long.
+  test('is taken back in time that grows with the look, not with the module', () => {
+    const time = (n: number) => {
+      const source = Array.from({ length: n }, (_, k) => `func f${k}(x: u32) -> u32 => x + ${k}\nfunc g${k}(comptime T: type, t: T, x: u32) -> u32 => f${k}(x)\n`).join('')
+      const module = parse(source).module
+      if (!module) throw new Error('parse')
+      const start = performance.now()
+      typecheck(module)
+      return performance.now() - start
+    }
+    time(200)
+    expect(time(4000) / time(1000)).toBeLessThan(8)
+  }, 60000)
+
   test('only adds to what the checker holds', async () => {
     const root = join(import.meta.dir, '../..')
     lookChecks.appendOnly = true
@@ -1657,5 +1722,6 @@ func pick(comptime T: type, comptime before: (T, T) -> bool, x: u32, t: T, u: T)
     } finally {
       lookChecks.appendOnly = false
     }
-  })
+    // Every program of the repository: slower on CI's machines
+  }, 180000)
 })

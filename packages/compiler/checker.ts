@@ -703,6 +703,7 @@ const DEFAULT_OPTIONS: Pick<Required<TypecheckOptions>, 'defaultInt' | 'defaultF
 export function typecheck(module: AST.Module, options?: TypecheckOptions): TypeCheckResult {
   const ctx = contextFor(options)
   ctx.checkModule(module)
+  ctx.probeGenerics()
   checkModuleSize([{ ctx, module, entry: true }])
   return finalize(ctx, module)
 }
@@ -1049,6 +1050,11 @@ export function typecheckProgram(
   }
 
   visit(entryPath)
+  // The generics no module instantiates, looked at for the editor once every
+  // module has asked for its instances
+  for (const { path, ctx, module } of checked) {
+    if (ctx.probeGenerics()) results.set(path, finalize(ctx, module))
+  }
   placeShared(checked, programRank)
   for (const { path, ctx } of checked) {
     const result = results.get(path)
@@ -1959,7 +1965,6 @@ class CheckContext {
 
     // The bodies of the instances the module asked for, and of those they ask for
     this.drainInstances()
-    this.probeGenerics()
     this.settleLiterals()
     this.placeInstanceLiterals()
     this.settleGuesses()
@@ -13231,62 +13236,71 @@ class CheckContext {
   // rename and references: a field of a value whose type only a check knows,
   // f(x).n (#282). The copy is placed past every instance (MAX_INSTANCES
   // down), in no list: nothing emits it, and it asks for no instance.
-  private probeGenerics(): void {
+  // Everything it does is inside the look: nothing it does is said. Asked
+  // once the program's modules have all asked for their instances, so that
+  // a generic another module instantiates is known by its instances alone.
+  // Says whether it looked at any.
+  probeGenerics(): boolean {
+    let looked = false
     for (const sym of this.moduleScope.symbols.values()) {
       if (sym.kind !== 'generic' || sym.owner !== this || sym.signatureOnly || sym.instances.size > 0) continue
       if (this.probed.has(sym.decl)) continue
       this.probed.add(sym.decl)
-      const of = sym.decl
-      const comptimeParams = genericParams(of).filter((p) => p.comptime)
-      const typeParams = new Map<string, Symbol>(comptimeParams.filter(isTypeParam).map((p) => [p.ident as string, { kind: 'type', type: RECOVERY, unique: false }]))
-      const outer = this.currentScope
-      const held = this.attempt(null, () => {
-        this.currentScope = { parent: this.moduleScope, symbols: typeParams }
-        try {
-          return comptimeParams.map((p): ComptimeValue => {
-            if (isTypeParam(p)) return { kind: 'type', type: RECOVERY }
-            const type = this.resolveType(p.type)
-            if (type.kind === 'func') return { kind: 'func', name: p.ident as string, type, shown: p.ident ?? undefined }
-            return { kind: 'int', value: 1n }
-          })
-        } finally {
-          this.currentScope = outer
-        }
-      })
       const index = MAX_INSTANCES - this.probed.size
-      if (of.span.end >= INSTANCE_STRIDE || index <= this.instances.length + 1) continue
-      const decl = bindTypes(of, comptimeParams, held, index * INSTANCE_STRIDE)
-      decl.ident = `${of.ident}<>`
-      const inst: Instance = {
-        name: decl.ident,
-        label: of.ident as string,
-        of,
-        decl,
-        index,
-        first: true,
-        args: held,
-        requestedAt: of.span.start,
-        requestedIn: this,
-        depth: 1,
-        chain: { size: 1, keySize: 0, stopped: false },
-        owner: this,
-        site: this,
-        usedSite: false,
-        lookedUp: new Map(),
-        requests: [],
-        hidden: hiddenCaptures(held),
-        askedBy: { module: false, program: false, tests: new Set() },
-        askers: new Set(),
-        probe: true,
-      }
-      this.decideComptimeIfs(decl.body)
-      const prev = this.currentInstance
-      this.currentInstance = inst
-      try {
-        this.onlyNames(() => this.attempt(null, () => this.checkFuncBody(decl)))
-      } finally {
-        this.currentInstance = prev
-      }
+      if (sym.decl.span.end >= INSTANCE_STRIDE || index <= this.instances.length + 1) continue
+      looked = true
+      this.onlyNames(() => this.attempt(null, () => this.probe(sym.decl, index)))
+    }
+    return looked
+  }
+
+  private probe(of: AST.FuncDecl, index: number): void {
+    const comptimeParams = genericParams(of).filter((p) => p.comptime)
+    const typeParams = new Map<string, Symbol>(comptimeParams.filter(isTypeParam).map((p) => [p.ident as string, { kind: 'type', type: RECOVERY, unique: false }]))
+    const outer = this.currentScope
+    this.currentScope = { parent: this.moduleScope, symbols: typeParams }
+    let held: ComptimeValue[]
+    try {
+      held = comptimeParams.map((p): ComptimeValue => {
+        if (isTypeParam(p)) return { kind: 'type', type: RECOVERY }
+        const type = this.resolveType(p.type)
+        if (type.kind === 'func') return { kind: 'func', name: p.ident as string, type, shown: p.ident ?? undefined }
+        return { kind: 'int', value: 1n }
+      })
+    } finally {
+      this.currentScope = outer
+    }
+    const decl = bindTypes(of, comptimeParams, held, index * INSTANCE_STRIDE)
+    decl.ident = `${of.ident}<>`
+    const inst: Instance = {
+      name: decl.ident,
+      label: of.ident as string,
+      of,
+      decl,
+      index,
+      first: true,
+      args: held,
+      requestedAt: of.span.start,
+      requestedIn: this,
+      depth: 1,
+      chain: { size: 1, keySize: 0, stopped: false },
+      owner: this,
+      site: this,
+      usedSite: false,
+      lookedUp: new Map(),
+      requests: [],
+      hidden: hiddenCaptures(held),
+      askedBy: { module: false, program: false, tests: new Set() },
+      askers: new Set(),
+      probe: true,
+    }
+    this.decideComptimeIfs(decl.body)
+    const prev = this.currentInstance
+    this.currentInstance = inst
+    try {
+      this.checkFuncBody(decl)
+    } finally {
+      this.currentInstance = prev
     }
   }
 
@@ -13301,24 +13315,45 @@ class CheckContext {
     // type, cleared at the next (applyMade), which nothing reads after it
     const kept = new Set<unknown>([this.references, this.symbolRefs, this.fieldUses, this.firstUses, this.varFrames, this.applyMade])
     type Table = Map<unknown, unknown> | Set<unknown> | unknown[]
-    const sizes: { name: string; table: Table; size: number; before?: unknown[] }[] = []
+    // Each Map and Set notes the keys the look adds to it, which are taken
+    // out after it: as many as it added, not as many as the table holds.
+    const tables: { name: string; table: Table; size: number; added: unknown[]; before?: unknown[] }[] = []
     const entries = (table: Table): unknown[] => (Array.isArray(table) ? [...table] : [...table.entries()].flat())
     for (const [name, value] of Object.entries(this)) {
       if (kept.has(value)) continue
       if (!(value instanceof Map || value instanceof Set || Array.isArray(value))) continue
-      const size = Array.isArray(value) ? value.length : value.size
-      sizes.push({ name, table: value, size, ...(lookChecks.appendOnly ? { before: entries(value) } : {}) })
-    }
-    look()
-    for (const { name, table, size, before } of sizes) {
-      // That the look only added to it, where the tests ask (lookChecks)
-      if (before) {
-        const now = entries(table)
-        if (before.some((entry, i) => entry !== now[i])) throw new Error(`a look at a generic changed what '${name}' held before it`)
+      const added: unknown[] = []
+      if (value instanceof Map) {
+        value.set = (key: unknown, v: unknown) => {
+          if (!value.has(key)) added.push(key)
+          return Map.prototype.set.call(value, key, v) as typeof value
+        }
+      } else if (value instanceof Set) {
+        value.add = (key: unknown) => {
+          if (!value.has(key)) added.push(key)
+          return Set.prototype.add.call(value, key) as typeof value
+        }
       }
-      if (Array.isArray(table)) table.length = Math.min(table.length, size)
-      else for (const key of [...table.keys()].slice(size)) table.delete(key)
+      const size = Array.isArray(value) ? value.length : value.size
+      tables.push({ name, table: value, size, added, ...(lookChecks.appendOnly ? { before: entries(value) } : {}) })
     }
+    let changed: string | null = null
+    try {
+      look()
+    } finally {
+      for (const { name, table, size, added, before } of tables) {
+        if (table instanceof Map) delete (table as { set?: unknown }).set
+        else if (table instanceof Set) delete (table as { add?: unknown }).add
+        // That the look only added to it, where the tests ask (lookChecks)
+        if (before) {
+          const now = entries(table)
+          if (before.some((entry, i) => entry !== now[i])) changed ??= name
+        }
+        if (Array.isArray(table)) table.length = Math.min(table.length, size)
+        else for (const key of added) table.delete(key)
+      }
+    }
+    if (changed) throw new Error(`a look at a generic changed what '${changed}' held before it`)
   }
 
   // The generics probeGenerics has looked at
