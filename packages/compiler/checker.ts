@@ -207,6 +207,9 @@ export interface Instance {
   // asks for this one, in the order the build without tests checks them:
   // where an instance that depends on its site is laid out (placeShared)
   placedAt?: CheckContext
+  // A look at a generic nothing instantiates (probeGenerics): in no list,
+  // asking for no instance, its errors taken back
+  probe?: true
 }
 
 // Everything one call in ordinary code brought into being: the instance it
@@ -252,11 +255,26 @@ const MAX_APPLY_DEPTH = 1000
 // identity, so that what the expression is used for stays silent about it.
 const RECOVERY: ResolvedType = primitive('i32')
 
+// Checks the tests turn on. appendOnly: a look at a generic nothing
+// instantiates (onlyNames) adds to the checker's tables and changes nothing
+// they held, so taking back what it added takes back all it did. taken:
+// the entries such looks have taken back, counted for a test that they
+// grow with the look and not with the module.
+export const lookChecks = { appendOnly: false, taken: 0 }
+
 // What the looks being made have marked as said, as a way to take each mark
 // back (see unsaid): null outside a look.
 let lookMarks: (() => void)[] | null = null
 function marked(undo: () => void): void {
   lookMarks?.push(undo)
+}
+
+// What a look at a generic nothing instantiates (onlyNames) made in any
+// module's context that a look at real types would keep: an application of
+// a generic type, made of its stand-ins. Null outside such a look.
+let probeMarks: (() => void)[] | null = null
+function probeMade(undo: () => void): void {
+  probeMarks?.push(undo)
 }
 
 // Whether the binding of a pattern declared at `offset` (a match arm's, an if
@@ -695,6 +713,7 @@ const DEFAULT_OPTIONS: Pick<Required<TypecheckOptions>, 'defaultInt' | 'defaultF
 export function typecheck(module: AST.Module, options?: TypecheckOptions): TypeCheckResult {
   const ctx = contextFor(options)
   ctx.checkModule(module)
+  ctx.probeGenerics()
   checkModuleSize([{ ctx, module, entry: true }])
   return finalize(ctx, module)
 }
@@ -1041,6 +1060,11 @@ export function typecheckProgram(
   }
 
   visit(entryPath)
+  // The generics no module instantiates, looked at for the editor once every
+  // module has asked for its instances
+  for (const { path, ctx, module } of checked) {
+    if (ctx.probeGenerics()) results.set(path, finalize(ctx, module))
+  }
   placeShared(checked, programRank)
   for (const { path, ctx } of checked) {
     const result = results.get(path)
@@ -12264,17 +12288,31 @@ class CheckContext {
       }
       return this.applicationFailed(owner)
     }
+    if (settled && !typefunc.cache.has(key)) probeMade(() => typefunc.cache.delete(key))
     if (settled) typefunc.cache.set(key, resolved)
     owner.applyMade.set(`${name} ${key}`, resolved)
     // For the editor, each way it was applied, once: also an application
     // only a signature makes while declarations are collected, as it was
     // resolved then, until it is resolved again once they are. A number is
     // held as its int(N) type.
-    const applied = owner.applications.get(typefunc.decl) ?? []
+    const listed = owner.applications.get(typefunc.decl)
+    const applied = listed ?? []
     const known = applied.findIndex((a) => a.shown === shown)
     const held = args.map((a) => (typeof a === 'bigint' ? comptimeInt(a) : a))
-    if (known < 0) applied.push({ shown, args: held, type: resolved })
-    else if (settled) applied[known] = { shown, args: held, type: resolved }
+    if (known < 0) {
+      const length = applied.length
+      probeMade(() => {
+        applied.length = length
+      })
+      applied.push({ shown, args: held, type: resolved })
+    } else if (settled) {
+      const was = applied[known]
+      probeMade(() => {
+        applied[known] = was
+      })
+      applied[known] = { shown, args: held, type: resolved }
+    }
+    if (!listed) probeMade(() => owner.applications.delete(typefunc.decl))
     owner.applications.set(typefunc.decl, applied)
     return resolved
   }
@@ -12480,6 +12518,22 @@ class CheckContext {
         // function makes one instance.
         return { ...given, name: sym.owner.externFunc(this, given.name) }
       })
+    // A look at a generic's body makes no instance: what it calls is known
+    // by the signature, for the arguments and the result to be checked
+    const looking = this.currentInstance?.probe ? this.currentInstance : null
+    if (looking) {
+      const comptimeParams = genericParams(sym.decl).filter((p) => p.comptime)
+      const sig = sym.owner.resolveSignature(bindTypes(sym.decl, comptimeParams, args, looking.index * INSTANCE_STRIDE, 'signature').signature)
+      let given = 0
+      for (const { param, arg, index } of pairs) {
+        if (param.comptime) continue
+        const wanted = sig.params[given++]
+        if (wanted) this.checkExpr(arg, wanted.type, this.place(expr, index))
+      }
+      this.exprTypes.set(expr.callee, sig)
+      if (sig.returns.length === 0) return VOID
+      return sig.returns.length === 1 ? sig.returns[0].type : tuple(sig.returns)
+    }
     const inst = this.instantiate(sym, args, expr.span.start)
     if (!inst) return fail()
 
@@ -12952,6 +13006,8 @@ class CheckContext {
     const key = held.map((a) => (a.kind === 'type' ? watSafe(canonicalKey(a.type)) : a.kind === 'func' ? a.name : a.kind === 'int' ? String(a.value) : '')).join('|')
     // An instance asked for from an instance's body draws on that one's chain.
     const requester = this.currentInstance
+    // A look at a generic's body asks for nothing to be made
+    if (requester?.probe) return null
     const site = requester?.site ?? this
     const owner = sym.owner
     let existing = sym.instances.get(key)
@@ -13212,6 +13268,151 @@ class CheckContext {
     })
   }
 
+  // A generic of the module that no instance has is checked all the same, as
+  // a look whose errors are taken back: its type parameters stand for a
+  // type that says nothing more (RECOVERY), its value parameters for 1, its
+  // function parameters for a function of their type. What it names is
+  // recorded as an instance's names are, at the generic's own offsets, for
+  // rename and references: a field of a value whose type only a check knows,
+  // f(x).n (#282). The copy is placed past every instance (MAX_INSTANCES
+  // down), in no list: nothing emits it, and it asks for no instance.
+  // Everything it does is inside the look: nothing it does is said. Asked
+  // once the program's modules have all asked for their instances, so that
+  // a generic another module instantiates is known by its instances alone.
+  // Says whether it looked at any.
+  probeGenerics(): boolean {
+    let looked = false
+    for (const sym of this.moduleScope.symbols.values()) {
+      if (sym.kind !== 'generic' || sym.owner !== this || sym.signatureOnly || sym.instances.size > 0) continue
+      if (this.probed.has(sym.decl)) continue
+      this.probed.add(sym.decl)
+      const index = MAX_INSTANCES - this.probed.size
+      if (sym.decl.span.end >= INSTANCE_STRIDE || index <= this.instances.length + 1) continue
+      looked = true
+      // What a field use names may depend on what a comptime if decides of
+      // the stand-ins, which stand for no real argument: such a look keeps
+      // no field use
+      this.onlyNames(() => this.attempt(null, () => this.probe(sym.decl, index)), !hasComptimeIf(sym.decl.body))
+    }
+    return looked
+  }
+
+  private probe(of: AST.FuncDecl, index: number): void {
+    const comptimeParams = genericParams(of).filter((p) => p.comptime)
+    const typeParams = new Map<string, Symbol>(comptimeParams.filter(isTypeParam).map((p) => [p.ident as string, { kind: 'type', type: RECOVERY, unique: false }]))
+    const outer = this.currentScope
+    this.currentScope = { parent: this.moduleScope, symbols: typeParams }
+    let held: ComptimeValue[]
+    try {
+      held = comptimeParams.map((p): ComptimeValue => {
+        if (isTypeParam(p)) return { kind: 'type', type: RECOVERY }
+        const type = this.resolveType(p.type)
+        if (type.kind === 'func') return { kind: 'func', name: p.ident as string, type, shown: p.ident ?? undefined }
+        return { kind: 'int', value: 1n }
+      })
+    } finally {
+      this.currentScope = outer
+    }
+    const decl = bindTypes(of, comptimeParams, held, index * INSTANCE_STRIDE)
+    decl.ident = `${of.ident}<>`
+    const inst: Instance = {
+      name: decl.ident,
+      label: of.ident as string,
+      of,
+      decl,
+      index,
+      first: true,
+      args: held,
+      requestedAt: of.span.start,
+      requestedIn: this,
+      depth: 1,
+      chain: { size: 1, keySize: 0, stopped: false },
+      owner: this,
+      site: this,
+      usedSite: false,
+      lookedUp: new Map(),
+      requests: [],
+      hidden: hiddenCaptures(held),
+      askedBy: { module: false, program: false, tests: new Set() },
+      askers: new Set(),
+      probe: true,
+    }
+    this.decideComptimeIfs(decl.body)
+    const prev = this.currentInstance
+    this.currentInstance = inst
+    try {
+      this.checkFuncBody(decl)
+    } finally {
+      this.currentInstance = prev
+    }
+  }
+
+  // Runs `look`, and keeps of what it recorded only what names are: where
+  // each name is declared and used, and the fields each place names. Each
+  // other table of the checker that is a Map, a Set or an array is as it
+  // was: the look adds to them only (a Map and a Set keep the order things
+  // are added in), and what it added is of no code (codegen reads them as
+  // the program's: the types of usesMemory, the literals settleLiterals lays out).
+  private onlyNames(look: () => void, fields = true): void {
+    // What names are, kept; and the scratch of one application of a generic
+    // type, cleared at the next (applyMade), which nothing reads after it
+    const kept = new Set<unknown>([this.references, this.symbolRefs, this.fieldDecls, this.firstUses, this.varFrames, this.applyMade])
+    if (fields) kept.add(this.fieldUses)
+    type Table = Map<unknown, unknown> | Set<unknown> | unknown[]
+    // Each Map and Set notes the keys the look adds to it, which are taken
+    // out after it: as many as it added, not as many as the table holds.
+    const tables: { name: string; table: Table; size: number; added: unknown[]; before?: unknown[] }[] = []
+    const entries = (table: Table): unknown[] => (Array.isArray(table) ? [...table] : [...table.entries()].flat())
+    for (const [name, value] of Object.entries(this)) {
+      if (kept.has(value)) continue
+      if (!(value instanceof Map || value instanceof Set || Array.isArray(value))) continue
+      const added: unknown[] = []
+      if (value instanceof Map) {
+        value.set = (key: unknown, v: unknown) => {
+          if (!value.has(key)) added.push(key)
+          return Map.prototype.set.call(value, key, v) as typeof value
+        }
+      } else if (value instanceof Set) {
+        value.add = (key: unknown) => {
+          if (!value.has(key)) added.push(key)
+          return Set.prototype.add.call(value, key) as typeof value
+        }
+      }
+      const size = Array.isArray(value) ? value.length : value.size
+      tables.push({ name, table: value, size, added, ...(lookChecks.appendOnly ? { before: entries(value) } : {}) })
+    }
+    let changed: string | null = null
+    const outer = probeMarks
+    probeMarks = []
+    try {
+      look()
+    } finally {
+      // What it made in any module's context, the last first
+      const marks = probeMarks
+      probeMarks = outer
+      for (const undo of marks.reverse()) undo()
+      lookChecks.taken += marks.length
+      for (const { name, table, size, added, before } of tables) {
+        if (table instanceof Map) delete (table as { set?: unknown }).set
+        else if (table instanceof Set) delete (table as { add?: unknown }).add
+        // That the look only added to it, where the tests ask (lookChecks)
+        if (before) {
+          const now = entries(table)
+          if (before.some((entry, i) => entry !== now[i])) changed ??= name
+        }
+        if (Array.isArray(table)) {
+          lookChecks.taken += Math.max(0, table.length - size)
+          table.length = Math.min(table.length, size)
+        } else for (const key of added) table.delete(key)
+        if (!Array.isArray(table)) lookChecks.taken += added.length
+      }
+    }
+    if (changed) throw new Error(`a look at a generic changed what '${changed}' held before it`)
+  }
+
+  // The generics probeGenerics has looked at
+  private probed = new Set<AST.FuncDecl>()
+
   // Instance bodies are checked when the checker is at rest, each as a function
   // of the module that declares the generic: a generic's body sees its own
   // module, and nothing of a caller's locals, loops or narrowed ranges.
@@ -13270,7 +13471,6 @@ class CheckContext {
         if (called && def !== undefined) this.guessedCalls.push({ generic: decl, def, use: offset })
       }
     }
-    this.fieldsNamedIn(decl, locals)
     // A type parameter is in no instance: the copy is made without it, and
     // with the type in the place of every use. Where it is declared and used
     // is read off the declaration too, for the editor to find; so are the
@@ -13283,95 +13483,6 @@ class CheckContext {
       this.references.set(declared, uses)
       for (const use of uses) this.symbolRefs.set(use, declared)
     }
-  }
-
-  // The fields of the module's structs that a generic's body names where the
-  // struct is known without types: a constructor of a struct the module
-  // declares, P(n: 1), or of a variant, Rgb(r: 1, g: 2, b: 3), and a field
-  // of a parameter whose type is such a struct or a pointer to one, p.n and
-  // p.*.n with p: *P, and of a field of it that is one, p.at.n. Uses of the fields, instantiated or
-  // not, for rename to find in a body no instance checks (#282). A name the
-  // body declares again is not followed.
-  private fieldsNamedIn(decl: AST.FuncDecl, locals: Set<string>): void {
-    const typeParams = new Set(genericParams(decl).filter((p) => p.comptime).map((p) => p.ident))
-    const structNamed = (name: string): TupleRT | null => {
-      if (typeParams.has(name)) return null
-      const sym = this.moduleScope.symbols.get(name)
-      if (sym?.kind !== 'type') return null
-      const u = unwrap(sym.type)
-      return u.kind === 'tuple' ? u : null
-    }
-    // A variant's payload, Rgb(r: 1, g: 2, b: 3)
-    const variantFields = (name: string): ResolvedField[] | undefined => {
-      const sym = this.moduleScope.symbols.get(name)
-      if (sym?.kind !== 'variant') return undefined
-      const e = unwrap(sym.type)
-      return e.kind === 'enum' ? (e.variants[sym.index].fields ?? undefined) : undefined
-    }
-    // A struct, and whether it is reached through a pointer to it
-    type Reached = { struct: TupleRT; pointer: boolean }
-    const reach = (type: ResolvedType): Reached | null => {
-      const u = unwrap(type)
-      if (u.kind === 'tuple') return { struct: u, pointer: false }
-      const pointee = u.kind === 'pointer' && !u.optional ? unwrap(u.pointee) : null
-      return pointee?.kind === 'tuple' ? { struct: pointee, pointer: true } : null
-    }
-    // A parameter's type written without the type parameters is the type it
-    // is in every instance: resolved in full, through aliases and applied
-    // generic types, as a look whose errors the signature reports
-    const mentions = (node: unknown): boolean => {
-      if (Array.isArray(node)) return node.some(mentions)
-      if (node === null || typeof node !== 'object') return false
-      const n = node as { kind?: string; name?: string }
-      if (n.kind === 'TypeRef' && n.name !== undefined && typeParams.has(n.name)) return true
-      return Object.entries(node).some(([key, value]) => key !== 'span' && mentions(value))
-    }
-    const params = new Map<string, Reached>()
-    for (const param of genericParams(decl)) {
-      if (param.comptime || !param.ident || mentions(param.type)) continue
-      const reached = reach(this.attempt(null, () => this.resolveType(param.type)))
-      if (reached) params.set(param.ident, reached)
-    }
-    // The struct a receiver is, or points to: a parameter, in parentheses,
-    // through .* of a pointer, or a field of one that is a struct or a
-    // pointer to one (p.*.n, (p).n, p.at.n)
-    const reachedBy = (expr: AST.Expr): Reached | null => {
-      if (expr.kind === 'IdentExpr') return params.get(expr.name) ?? null
-      if (expr.kind === 'GroupExpr') return reachedBy(expr.expr)
-      const one = expr.kind === 'TupleExpr' && expr.elements.length === 1 && !expr.elements[0].name ? expr.elements[0].value : null
-      if (one) return reachedBy(one)
-      if (expr.kind !== 'MemberExpr') return null
-      const outer = reachedBy(expr.object)
-      if (!outer) return null
-      if (expr.member.kind === 'deref') return outer.pointer ? { struct: outer.struct, pointer: false } : null
-      if (expr.member.kind !== 'field') return null
-      const name = expr.member.name
-      const type = outer.struct.fields.find((f) => f.name === name)?.type
-      return type ? reach(type) : null
-    }
-    const visit = (node: unknown): void => {
-      if (Array.isArray(node)) {
-        node.forEach(visit)
-        return
-      }
-      if (node === null || typeof node !== 'object' || node instanceof Uint8Array) return
-      const n = node as AST.Expr
-      if (n.kind === 'CallExpr' && n.callee.kind === 'IdentExpr' && !locals.has(n.callee.name)) {
-        const fields = structNamed(n.callee.name)?.fields ?? variantFields(n.callee.name)
-        for (const arg of n.args) {
-          const field = arg.name ? fields?.find((f) => f.name === arg.name) : undefined
-          if (field) this.usedField(field, arg.span.start)
-        }
-      }
-      if (n.kind === 'MemberExpr' && n.member.kind === 'field') {
-        const struct = reachedBy(n.object)?.struct
-        const name = n.member.name
-        const field = struct?.fields.find((f) => f.name === name)
-        if (field) this.usedField(field, n.span.end - name.length)
-      }
-      for (const [key, value] of Object.entries(n)) if (key !== 'span') visit(value)
-    }
-    visit(decl.body)
   }
 
   // The literals of an instance body are registered when the body is checked,
@@ -14247,7 +14358,7 @@ class CheckContext {
   }
 
   private declaredFieldAt(name: string, type: ResolvedType, offset: number): ResolvedField {
-    const at = { file: this.filePath ?? '', offset: offset % INSTANCE_STRIDE }
+    const at = this.fieldDecls.get(offset) ?? { file: this.filePath ?? '', offset: offset % INSTANCE_STRIDE }
     this.fieldDecls.set(offset, at)
     return { name, type, at }
   }
@@ -15739,6 +15850,15 @@ function boundSubst(bound: ReadonlyMap<string, ResolvedType>): Subst {
 const expandedIn = new WeakMap<AST.TypeApply, CheckContext>()
 
 // The generic types applied in a type, without going into the nodes in `skip`
+// Whether a body has an if with a comptime condition, at any depth
+function hasComptimeIf(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(hasComptimeIf)
+  if (node === null || typeof node !== 'object') return false
+  const n = node as Record<string, unknown>
+  if (n.kind === 'IfExpr' && hasComptimeCondition(n as unknown as AST.IfExpr)) return true
+  return Object.entries(n).some(([k, v]) => k !== 'span' && hasComptimeIf(v))
+}
+
 function applicationsOutside(node: unknown, skip: ReadonlySet<object>, found: AST.TypeApply[] = []): AST.TypeApply[] {
   if (Array.isArray(node)) {
     for (const n of node) applicationsOutside(n, skip, found)
