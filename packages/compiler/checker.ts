@@ -257,14 +257,24 @@ const RECOVERY: ResolvedType = primitive('i32')
 
 // Checks the tests turn on. appendOnly: a look at a generic nothing
 // instantiates (onlyNames) adds to the checker's tables and changes nothing
-// they held, so taking back what it added takes back all it did.
-export const lookChecks = { appendOnly: false }
+// they held, so taking back what it added takes back all it did. taken:
+// the entries such looks have taken back, counted for a test that they
+// grow with the look and not with the module.
+export const lookChecks = { appendOnly: false, taken: 0 }
 
 // What the looks being made have marked as said, as a way to take each mark
 // back (see unsaid): null outside a look.
 let lookMarks: (() => void)[] | null = null
 function marked(undo: () => void): void {
   lookMarks?.push(undo)
+}
+
+// What a look at a generic nothing instantiates (onlyNames) made in any
+// module's context that a look at real types would keep: an application of
+// a generic type, made of its stand-ins. Null outside such a look.
+let probeMarks: (() => void)[] | null = null
+function probeMade(undo: () => void): void {
+  probeMarks?.push(undo)
 }
 
 // Whether the binding of a pattern declared at `offset` (a match arm's, an if
@@ -12278,17 +12288,31 @@ class CheckContext {
       }
       return this.applicationFailed(owner)
     }
+    if (settled && !typefunc.cache.has(key)) probeMade(() => typefunc.cache.delete(key))
     if (settled) typefunc.cache.set(key, resolved)
     owner.applyMade.set(`${name} ${key}`, resolved)
     // For the editor, each way it was applied, once: also an application
     // only a signature makes while declarations are collected, as it was
     // resolved then, until it is resolved again once they are. A number is
     // held as its int(N) type.
-    const applied = owner.applications.get(typefunc.decl) ?? []
+    const listed = owner.applications.get(typefunc.decl)
+    const applied = listed ?? []
     const known = applied.findIndex((a) => a.shown === shown)
     const held = args.map((a) => (typeof a === 'bigint' ? comptimeInt(a) : a))
-    if (known < 0) applied.push({ shown, args: held, type: resolved })
-    else if (settled) applied[known] = { shown, args: held, type: resolved }
+    if (known < 0) {
+      const length = applied.length
+      probeMade(() => {
+        applied.length = length
+      })
+      applied.push({ shown, args: held, type: resolved })
+    } else if (settled) {
+      const was = applied[known]
+      probeMade(() => {
+        applied[known] = was
+      })
+      applied[known] = { shown, args: held, type: resolved }
+    }
+    if (!listed) probeMade(() => owner.applications.delete(typefunc.decl))
     owner.applications.set(typefunc.decl, applied)
     return resolved
   }
@@ -13313,7 +13337,7 @@ class CheckContext {
   private onlyNames(look: () => void): void {
     // What names are, kept; and the scratch of one application of a generic
     // type, cleared at the next (applyMade), which nothing reads after it
-    const kept = new Set<unknown>([this.references, this.symbolRefs, this.fieldUses, this.firstUses, this.varFrames, this.applyMade])
+    const kept = new Set<unknown>([this.references, this.symbolRefs, this.fieldUses, this.fieldDecls, this.firstUses, this.varFrames, this.applyMade])
     type Table = Map<unknown, unknown> | Set<unknown> | unknown[]
     // Each Map and Set notes the keys the look adds to it, which are taken
     // out after it: as many as it added, not as many as the table holds.
@@ -13338,9 +13362,16 @@ class CheckContext {
       tables.push({ name, table: value, size, added, ...(lookChecks.appendOnly ? { before: entries(value) } : {}) })
     }
     let changed: string | null = null
+    const outer = probeMarks
+    probeMarks = []
     try {
       look()
     } finally {
+      // What it made in any module's context, the last first
+      const marks = probeMarks
+      probeMarks = outer
+      for (const undo of marks.reverse()) undo()
+      lookChecks.taken += marks.length
       for (const { name, table, size, added, before } of tables) {
         if (table instanceof Map) delete (table as { set?: unknown }).set
         else if (table instanceof Set) delete (table as { add?: unknown }).add
@@ -13349,8 +13380,11 @@ class CheckContext {
           const now = entries(table)
           if (before.some((entry, i) => entry !== now[i])) changed ??= name
         }
-        if (Array.isArray(table)) table.length = Math.min(table.length, size)
-        else for (const key of added) table.delete(key)
+        if (Array.isArray(table)) {
+          lookChecks.taken += Math.max(0, table.length - size)
+          table.length = Math.min(table.length, size)
+        } else for (const key of added) table.delete(key)
+        if (!Array.isArray(table)) lookChecks.taken += added.length
       }
     }
     if (changed) throw new Error(`a look at a generic changed what '${changed}' held before it`)

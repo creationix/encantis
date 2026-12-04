@@ -1682,19 +1682,49 @@ export func g(comptime k: u32, a: u32) -> u32 {
 
   // What a look added is taken out by the keys it added: the looks at a
   // module of 4 times the generics, and so of tables 4 times as large, take
-  // about 4 times as long.
-  test('is taken back in time that grows with the look, not with the module', () => {
-    const time = (n: number) => {
+  // back about 4 times the entries.
+  test('takes back what grows with the look, not with the module', () => {
+    const taken = (n: number) => {
       const source = Array.from({ length: n }, (_, k) => `func f${k}(x: u32) -> u32 => x + ${k}\nfunc g${k}(comptime T: type, t: T, x: u32) -> u32 => f${k}(x)\n`).join('')
       const module = parse(source).module
       if (!module) throw new Error('parse')
-      const start = performance.now()
+      const before = lookChecks.taken
       typecheck(module)
-      return performance.now() - start
+      return lookChecks.taken - before
     }
-    time(200)
-    expect(time(4000) / time(1000)).toBeLessThan(8)
-  }, 60000)
+    const [small, large] = [taken(250), taken(1000)]
+    expect(small).toBeGreaterThan(0)
+    expect(large).toBeLessThanOrEqual(4 * small + 16)
+  })
+
+  // A field a look sees declared (a literal that makes its own struct) is
+  // renamed with its uses, from either
+  test('keeps the fields it sees declared', () => {
+    const program = `func g(comptime T: type, t: T, a: u32) -> u32 {
+  let x = (n: a, m: a)
+  return x.n
+}
+export func f(a: u32) -> u32 => a
+`
+    const { source, module, check } = setup(program)
+    const label = program.indexOf('n: a')
+    const use = program.indexOf('x.n') + 2
+    const places = (at: number) => rename(source, module, check, at)?.locations.map((l) => l.offset).sort((p, q) => p - q)
+    expect(places(use)).toEqual([label, use])
+    expect(places(label)).toEqual([label, use])
+  })
+
+  // An application of a generic type a look makes of its stand-ins is
+  // taken back, also where the same type was applied before it
+  test('takes back the applications it makes', () => {
+    const program = `func Vec(comptime n: u32) -> type => (a: [n]u32)
+export func f(v: Vec(2)) -> u32 => 0
+func g(comptime n: u32) -> u32 => sizeof(Vec(n))
+`
+    const { check } = setup(program)
+    expect(check.errors).toEqual([])
+    expect([...check.applications.values()].flat().map((a) => a.shown)).toEqual(['Vec(2)'])
+  })
 
   test('only adds to what the checker holds', async () => {
     const root = join(import.meta.dir, '../..')
