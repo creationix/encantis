@@ -695,7 +695,7 @@ describe('nested functions', () => {
   test('a func statement in a body is a FuncDecl among its statements', () => {
     const f = bodyOf(`func f(n: u32) -> u32 {
   func g(x: u32) -> u32 => x + n
-  inline func h(x: u32) -> u32 { return x }
+  func h(x: u32) -> u32 { return x }
   return g(h(n))
 }`)
     const [g, h] = stmts(f)
@@ -703,7 +703,7 @@ describe('nested functions', () => {
     expect((g as FuncDecl).ident).toBe('g')
     expect((g as FuncDecl).body.kind).toBe('ArrowBody')
     expect(h.kind).toBe('FuncDecl')
-    expect((h as FuncDecl).inline).toBe(true)
+    expect((h as FuncDecl).ident).toBe('h')
   })
 
   test('in every kind of block, and in a nested function', () => {
@@ -817,12 +817,12 @@ describe('unsupported function syntax', () => {
       expect(error?.message).toBe(`Line 5, col 1:\n  4 | \n> 5 | func b() -> u32 => 1\n      ^\n  6 | func c() -> u32 => 2\n${missing(1)}`)
     })
 
-    test('at an export at the start of a line, and at an inline function', () => {
+    test('at an export at the start of a line', () => {
       expect(first(`func a() -> u32 {\n  return 1\n\nexport func b() -> u32 => 1\n`)?.shortMessage).toBe(missing(1))
-      const source = `// a\nfunc a(x: u32) -> u32 {\n  if x > 1 {\n    return 2\n  }\n  return x\ninline func b() -> u32 => 1\nexport func c() -> u32 => b()\n`
+      const source = `// a\nfunc a(x: u32) -> u32 {\n  if x > 1 {\n    return 2\n  }\n  return x\nexport func b() -> u32 => 1\nfunc c() -> u32 => b()\n`
       const error = first(source)
       expect(error?.shortMessage).toBe(missing(2))
-      expect(error?.span.start).toBe(source.indexOf('inline'))
+      expect(error?.span.start).toBe(source.indexOf('export'))
     })
 
     test('braces in comments, strings and template text do not count', () => {

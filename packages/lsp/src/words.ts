@@ -7,7 +7,7 @@
 // `test`, which start statements and declarations
 export const KEYWORDS: ReadonlySet<string> = new Set([
   'if', 'elif', 'else', 'while', 'for', 'in', 'loop', 'match', 'break', 'continue', 'return', 'when', 'defer',
-  'func', 'let', 'set', 'global', 'data', 'def', 'type', 'enum', 'import', 'export', 'memory', 'inline', 'mut',
+  'func', 'let', 'set', 'global', 'data', 'def', 'type', 'enum', 'import', 'export', 'memory', 'mut',
   'as', 'true', 'false', 'int', 'float', 'sizeof', 'comptime', 'assert', 'test',
 ]);
 
@@ -17,9 +17,7 @@ export const BUILTIN_SIGNATURES: Record<string, string> = {
   // Comptime
   sizeof: 'sizeof(T) -> u32',
   // Memory operations
-  memset: 'builtin memset(dest: [*]u8, value: u8, len: u32)',
   memcpy: 'builtin memcpy(dest: [*]u8, src: [*]u8, len: u32)',
-  memzero: 'builtin memzero(dest: *mut [N]T)',
   // Float math (f32/f64)
   sqrt: 'builtin sqrt(x: f64) -> f64',
   abs: 'builtin abs(x: f64) -> f64',
@@ -41,9 +39,7 @@ export const BUILTIN_SIGNATURES: Record<string, string> = {
 // What each builtin does, below its signature in a hover
 export const BUILTIN_DOCS: Record<string, string> = {
   sizeof: 'Returns the byte size of a type at compile time.',
-  memset: 'Fill memory with a byte value.',
   memcpy: 'Copy bytes from source to destination.',
-  memzero: 'Set all of a destination to zero; its size comes from its type.',
   sqrt: 'Square root (f32/f64).',
   abs: 'Absolute value (floats and signed integers).',
   ceil: 'Round up to nearest integer (f32/f64).',

@@ -28,9 +28,6 @@ data as_slice: []u8 = "hello, world"
 // Null-terminated: appends \0, .len scans for null at runtime
 data as_cstr: *[!]u8 = "hello, world"
 
-// [!]u8 without the * is the same type, laid out the same way
-data as_cstr_slice: *[!]u8 = "hello, world"
-
 // Many-pointer: raw pointer, no length info
 data as_many_ptr: [*]u8 = "hello, world"
 
@@ -55,13 +52,13 @@ data grid: *[4x4]u8#16 = [
   x"0c 0d 0e 0f",
 ]
 
-// === Nested pointer arrays: [][]T, [][!]T ===
+// === Nested pointer arrays: [][]T, []*[!]T ===
 
 // Slice of slices: each inner string is a slice (ptr + len)
 data names: [][]u8 = ["alice", "bob", "charlie"]
 
 // Slice of null-terminated strings
-data c_names: [][!]u8 = ["alice", "bob", "charlie"]
+data c_names: []*[!]u8 = ["alice", "bob", "charlie"]
 
 // === Tests ===
 
@@ -102,7 +99,6 @@ test "null-terminated" {
   assert(as_cstr[0] ?? 0) == 'h'
   assert as_cstr.len == 12             // scans for the null terminator
   assert as_cstr.ptr[12] == 0          // which a [*]u8 reads unchecked
-  assert as_cstr_slice.len == 12
 }
 
 test "a many-pointer and a fixed-size pointer" {

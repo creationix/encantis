@@ -17,8 +17,8 @@ export func write_float(buf: []mut u8, val: f64) -> []u8 {
     val = -val
   }
 
-  let whole = u64(floor(val))
-  let frac = val - f64(whole)
+  let whole = floor(val) as u64
+  let frac = val - whole as f64
 
   // The whole part
   if whole == 0 {
@@ -35,7 +35,7 @@ export func write_float(buf: []mut u8, val: f64) -> []u8 {
     }
     while pow > 0 {
       return ptr[..i] when i >= buf.len
-      ptr[i] = u8(whole / pow) + '0'
+      ptr[i] = (whole / pow) as u8 + '0'
       i += 1
       whole %= pow
       pow /= 10
@@ -55,10 +55,10 @@ export func write_float(buf: []mut u8, val: f64) -> []u8 {
       i += 1
       while i < buf.len && frac >= precision {
         frac *= 10.0
-        let d = u8(floor(frac))
+        let d = floor(frac) as u8
         ptr[i] = d + '0'
         i += 1
-        frac -= f64(d)
+        frac -= d as f64
       }
     }
   }

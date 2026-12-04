@@ -20,7 +20,7 @@ global first: [*]u8 = table
 
 global bits: u32 = -1 as u32
 global byte: u8 = 300 as u8
-global small: i8 = i8(200)
+global small: i8 = 200 as i8
 global truncated: i32 = 2.9 as i32
 global wide: i64 = page as i64
 global single: f64 = (0.1 as f32) as f64

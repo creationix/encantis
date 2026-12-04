@@ -70,7 +70,7 @@ export function outline(module: Module, text: string, positionAt: (offset: numbe
       case 'FuncDecl': {
         if (!decl.ident) return [];
         const symbol = named(decl.ident, SymbolKind.Function, exported?.span ?? decl.span, decl.span.start, undefined, nested(decl.body));
-        return [label(symbol, exported, decl.ident, decl.inline ? 'inline' : undefined)];
+        return [label(symbol, exported, decl.ident)];
       }
       case 'TypeFuncDecl': {
         const symbol = named(decl.ident, SymbolKind.Struct, exported?.span ?? decl.span, decl.span.start, undefined, fields(decl.body));
@@ -117,8 +117,8 @@ export function outline(module: Module, text: string, positionAt: (offset: numbe
 
 // An exported symbol says so in its detail, with the name it is exported by
 // where that is not its own.
-function label(symbol: DocumentSymbol, exported: { name: string } | undefined, own: string, more?: string): DocumentSymbol {
-  const parts = [exported ? (exported.name === own ? 'export' : `export "${exported.name}"`) : undefined, more, symbol.detail].filter((p) => p);
+function label(symbol: DocumentSymbol, exported: { name: string } | undefined, own: string): DocumentSymbol {
+  const parts = [exported ? (exported.name === own ? 'export' : `export "${exported.name}"`) : undefined, symbol.detail].filter((p) => p);
   return parts.length > 0 ? { ...symbol, detail: parts.join(' ') } : symbol;
 }
 
