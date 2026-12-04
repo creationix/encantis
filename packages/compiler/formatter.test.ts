@@ -480,6 +480,10 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
     const source = 'func f(x: u32) -> u32 {\n  defer (bump(1))\n  assert (x + 1) == 3\n  assert [1:u32, 2][0] == 1\n  let y = assert(x)\n  if (x) == 2 { assert (x) == 2 }\n  return (x) + 1\n}\n'
     expect(formatEncantis(source)).toBe(source)
     expect(formatEncantis(source.replace(/(assert|defer) ([([])/g, '$1$2'))).toBe(source)
+    // A statement after a block on its line is one, and an arrow body's
+    // assert(x) on the next line is a call of a function named assert
+    const after = 'func assert(x: i32) -> i32 => x\nfunc g(x: i32) -> i32 =>\n  assert(x)\nfunc h(x: i32) {\n  if true {} assert (x) == 2\n}\n'
+    expect(formatEncantis(after)).toBe(after)
   })
 
   test('each line of a wrapped list in parentheses is one level in (#326)', () => {

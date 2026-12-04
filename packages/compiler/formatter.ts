@@ -561,13 +561,6 @@ export function formatEncantis(source: string): string {
     return before.kind === 'word' && DECLARES.has(before.text)
   }
 
-  // Whether the token at i starts a statement: it starts the line, or follows
-  // a block's { or a ;
-  function startsStatement(tokens: Tok[], i: number): boolean {
-    const before = previousCodeToken(tokens, i - 1)
-    return !before || before.kind === 'semi' || (before.kind === 'open' && before.text === '{')
-  }
-
   function previousCodeToken(tokens: Tok[], index: number): Tok | undefined {
     while (tokens[index]?.kind === 'comment') index--
     return tokens[index]
@@ -619,9 +612,14 @@ export function formatEncantis(source: string): string {
       }
 
       // defer, and an assert that starts a statement, are keywords: a ( or [
-      // after one starts its operand (assert (x + 1) == 3), not a call
-      if (R.kind === 'open' && (R.text === '(' || R.text === '[') && L.kind === 'word' &&
-        (L.text === 'defer' || (L.text === 'assert' && startsStatement(tokens, k - 1)))) { result += ' ' + R.text; continue }
+      // after one starts its operand (assert (x + 1) == 3), not a call. Where
+      // that cannot be told, the space is kept as it is written.
+      if (R.kind === 'open' && (R.text === '(' || R.text === '[') && L.kind === 'word' && (L.text === 'defer' || L.text === 'assert')) {
+        const position = L.assertPosition
+        const keyword = L.text === 'defer' || position === undefined ? L.text === 'defer'
+          : checkAssertions ? isAssertionAt(position) ?? /\s/.test(source[position + 6] ?? '') : /\s/.test(source[position + 6] ?? '')
+        if (keyword) { result += ' ' + R.text; continue }
+      }
 
       // word( — no space for function calls, space for keywords
       if (R.kind === 'open' && R.text === '(' && L.kind === 'word') {

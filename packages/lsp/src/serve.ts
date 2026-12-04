@@ -241,6 +241,8 @@ interface Analysis {
   // The text of each file of the document's program, by its path, where the
   // document imports other source files
   sources?: Map<string, string>;
+  // The program's paths of a file read by another path first (aliasesOf)
+  aliases?: ReadonlyMap<string, string>;
 }
 
 // The source import an offset of a module's text is in, and the item of it
@@ -553,16 +555,19 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   }
 
   // `instead`: the texts of other files, by path, to check the program with
-  // in place of theirs
+  // in place of theirs. `read`: given the path of each file the program asks
+  // for, also where it does not load (one missing, one that does not parse).
   async function programOf(
     uri: string,
     text: string,
     instead: ReadonlyMap<string, string> = new Map(),
-  ): Promise<(MetaOptions & { module: Module; program: ProgramCheckResult }) | null> {
+    read?: Set<string>,
+  ): Promise<(MetaOptions & { module: Module; program: ProgramCheckResult; aliases: ReadonlyMap<string, string> }) | null> {
     const path = pathFor(uri);
     if (!path) return null;
     const readFile = async (file: string): Promise<string | null> => {
       if (file === path) return text;
+      read?.add(file);
       const given = instead.get(file);
       if (given !== undefined) return given;
       const open = documentAt(file, uri);
@@ -578,7 +583,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       if (!checkResult) return null;
       // The checker's tables are keyed by the nodes of the module it checked.
       const sources = new Map([...load.modules].map(([file, loaded]) => [file, loaded.source]));
-      return { module: load.entry.module, checkResult, sources, program: check };
+      return { module: load.entry.module, checkResult, sources, program: check, aliases: load.aliases };
     } catch {
       return null;
     }
@@ -633,7 +638,29 @@ export function startServer(connection: Connection, options: ServerOptions = {})
 
   // The files each open document's program was read from, by the document's
   // URI: what the document's check says depends on them too.
+  // Each file is noted as it is read, by the latest check of the document,
+  // so a file that did not load (missing, or not parsing), or one read while
+  // the first check runs, is one too.
   const programFiles = new Map<string, Set<string>>();
+  function readBy(uri: string): Set<string> {
+    const read = new Set<string>();
+    programFiles.set(uri, read);
+    return read;
+  }
+
+  // Whether the program of an open document reads the file of a URI: by its
+  // path, or for a file of this computer's, by its real path too (one
+  // imported through a link changes where it is saved)
+  function readsFile(documentUri: string, uri: string): boolean {
+    const path = pathFor(uri);
+    const files = programFiles.get(documentUri);
+    if (!path || !files || !sameFileSystem(documentUri, uri)) return false;
+    if (files.has(path)) return true;
+    if (!uri.startsWith('file:')) return false;
+    const real = realPathOf(path) ?? path;
+    for (const file of files) if ((realPathOf(file) ?? file) === real) return true;
+    return false;
+  }
 
   // The checks running for each document, by its URI: a request about one
   // waits for them, since what it answers from is not there yet (the first
@@ -655,10 +682,8 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // The open documents whose programs have the file of this URI are checked
   // again: what it exports, and the instances it makes for them, may differ.
   function revalidateImporters(uri: string): void {
-    const path = pathFor(uri);
-    if (!path) return;
     for (const document of documents.all()) {
-      if (document.uri !== uri && sameFileSystem(document.uri, uri) && programFiles.get(document.uri)?.has(path)) validateTextDocument(document);
+      if (document.uri !== uri && readsFile(document.uri, uri)) validateTextDocument(document);
     }
   }
 
@@ -697,10 +722,10 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         const recovered = recoverParse(text, parse, parseResult);
         if (!recovered) return;
         try {
-          const program = getSourceImports(recovered.module, true).length > 0 ? await programOf(textDocument.uri, recovered.text) : null;
+          const read = readBy(textDocument.uri);
+          const program = getSourceImports(recovered.module, true).length > 0 ? await programOf(textDocument.uri, recovered.text, undefined, read) : null;
           const latest = documents.get(textDocument.uri);
           if (latest && latest.version !== textDocument.version) return;
-          programFiles.set(textDocument.uri, new Set(program?.sources?.keys()));
           const module = program?.module ?? recovered.module;
           const check = program?.checkResult ?? typecheck(module, { source: recovered.text });
           const meta = buildMeta(module, recovered.text, { srcPath: textDocument.uri, ...program, checkResult: check });
@@ -723,6 +748,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
             module,
             check,
             sources: program?.sources,
+            aliases: program?.aliases,
             recovered: { leftOut: recovered.leftOut, untrusted: distrusted, unseenNames: namesIn(text, [...recovered.leftOut, ...distrusted]) },
           });
         } catch {
@@ -735,16 +761,18 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       let meta: MetaOutput;
       let module = parseResult.module;
       let sources: Map<string, string> | undefined;
+    let aliases: ReadonlyMap<string, string> | undefined;
       let check: TypeCheckResult;
       try {
         // A document with no source import is checked at once, as it always was.
-        const program = getSourceImports(parseResult.module, true).length > 0 ? await programOf(textDocument.uri, text) : null;
+        const read = readBy(textDocument.uri);
+        const program = getSourceImports(parseResult.module, true).length > 0 ? await programOf(textDocument.uri, text, undefined, read) : null;
         // Changed while its program was read: the newer text is checked.
         const latest = documents.get(textDocument.uri);
         if (latest && latest.version !== textDocument.version) return;
-        programFiles.set(textDocument.uri, new Set(program?.sources?.keys()));
         if (program) module = program.module;
         sources = program?.sources;
+        aliases = program?.aliases;
         check = program?.checkResult ?? typecheck(module, { source: text });
         meta = buildMeta(module, text, { srcPath: textDocument.uri, ...program, checkResult: check });
       } catch (e) {
@@ -759,7 +787,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         return;
       }
 
-      const analysis = { text, meta, module, check, sources };
+      const analysis = { text, meta, module, check, sources, aliases };
       analysisCache.set(textDocument.uri, analysis);
       lastParsed.set(textDocument.uri, analysis);
 
@@ -1088,7 +1116,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const onName = word.start === item.span.start;
     const onLocal = local !== null && word.start === nameAfter(text, local, item.item.span.start);
     if (!onName && !onLocal) return null;
-    const target = resolveModulePath(decl.module, path);
+    const target = resolveModulePath(decl.module, path, analysis.aliases);
     const open = documentAt(target, params.textDocument.uri);
     const source = open?.getText() ?? analysis.sources?.get(target);
     if (source === undefined) return null;
@@ -1731,10 +1759,9 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     for (const change of params.changes) {
       if (documents.get(change.uri)) continue;
       declaredIn.delete(change.uri);
-      const path = pathFor(change.uri);
       for (const document of documents.all()) {
-        const reads = change.type !== FileChangeType.Changed || (path !== null && programFiles.get(document.uri)?.has(path));
-        if (reads && sameFileSystem(document.uri, change.uri)) again.add(document);
+        const reads = change.type !== FileChangeType.Changed ? sameFileSystem(document.uri, change.uri) : readsFile(document.uri, change.uri);
+        if (reads) again.add(document);
       }
     }
     for (const document of again) validateTextDocument(document);

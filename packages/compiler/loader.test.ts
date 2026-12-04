@@ -6,7 +6,7 @@ import { resolve } from 'path'
 import { compileToWasm, instantiate } from './test-utils'
 import { createTestHost } from './test-host'
 import wabt from 'wabt'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -876,4 +876,29 @@ export func f(n: i32) -> i32 {
       expect((instance.exports.f as (k: number) => number)(7)).toBe(1)
     })
   })
+})
+
+// A file read through a link is the module of the path the program read it by
+// first; each program keeps its own, so loading another program that reads
+// the file by the link alone leaves the first one's as it was (#279)
+test('the aliases of a file reached through a link are each program\'s own', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'encantis-alias-'))
+  try {
+    await writeFile(join(dir, 'lib.ents'), 'export global g: u32 = 7\n')
+    await symlink('lib.ents', join(dir, 'link.ents'))
+    await writeFile(join(dir, 'a.ents'), 'import "./lib" "g" global g: u32\nimport "./link" "g" global g2: u32\nexport func f() -> u32 => g + g2\n')
+    await writeFile(join(dir, 'b.ents'), 'import "./link" "g" global g: u32\nexport func f() -> u32 => g\n')
+    const a = await loadModule(join(dir, 'a.ents'))
+    expect([...a.modules.keys()].map((p) => p.slice(dir.length + 1)).sort()).toEqual(['a.ents', 'lib.ents'])
+    const b = await loadModule(join(dir, 'b.ents'))
+    expect([...b.modules.keys()].map((p) => p.slice(dir.length + 1)).sort()).toEqual(['b.ents', 'link.ents'])
+    for (const load of [a, b]) {
+      const check = typecheckProgram(load.modules, load.entry.path)
+      expect(check.errors).toEqual([])
+      const wat = programToWat(load.modules, check.results, load.entry.path)
+      expect(wat.match(/\(global \$/g)).toHaveLength(1)
+    }
+  } finally {
+    await rm(dir, { recursive: true })
+  }
 })

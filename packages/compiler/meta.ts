@@ -629,7 +629,11 @@ class MetaBuilder {
               symbolIndex = this.addShown(param.ident, 'param', this.shownType(param.type, type), type, param.span.start)
             }
             if (symbolIndex !== undefined) {
-              const typeIndex = this.symbols[symbolIndex].type
+              // An in/out parameter shares its result's symbol, for its
+              // references, but is shown with its own type
+              const shown = this.shownType(param.type, type)
+              const typeIndex = !isInOut ? this.symbols[symbolIndex].type
+                : typeof shown === 'string' ? this.typeRegistry.registerText(shown) : this.typeRegistry.register(shown)
               // Mark pure input params (not in/out) for semantic token highlighting
               const inputParamFlag = !isInOut
               this.addHint(param.span.start, param.ident.length, typeIndex, symbolIndex, undefined, undefined, undefined, inputParamFlag)

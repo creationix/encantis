@@ -3,7 +3,7 @@
 // only keeps the handlers the server registers.
 
 import { describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type CompletionItem, CompletionItemKind, type Connection, type DocumentSymbol, type SignatureHelp, type WorkspaceEdit } from 'vscode-languageserver/lib/common/api'
@@ -1247,6 +1247,58 @@ describe('the program as it is', () => {
     s.ask('onDidChangeWatchedFiles', { changes: [{ uri: lib, type: 2 }] })
     for (let i = 0; i < 200 && !s.sent.has(main); i++) await Bun.sleep(5)
     expect(s.sent.get(main)?.map((d) => d.message).join('\n')).toContain('dbl')
+  })
+
+  // A dependency that stops parsing, and is then repaired, is still the
+  // program's: its change is seen (#313)
+  test('a dependency that did not load is read again when it changes', async () => {
+    const main = 'file:///ws/main.ents'
+    const lib = 'file:///ws/lib.ents'
+    const files = new Map([[pathOf(lib) as string, 'export func dbl(x: u32) -> u32 => x * 2\n']])
+    const s = server({ readFile: async (path) => files.get(path) ?? null })
+    const text = 'import "./lib" "dbl" func dbl(x: u32) -> u32\nexport func f(n: u32) -> u32 => dbl(n)\n'
+    await s.open(main, text)
+    const changed = async (source: string) => {
+      files.set(pathOf(lib) as string, source)
+      s.sent.delete(main)
+      s.ask('onDidChangeWatchedFiles', { changes: [{ uri: lib, type: 2 }] })
+      for (let i = 0; i < 200 && !s.sent.has(main); i++) await Bun.sleep(5)
+      return s.sent.has(main)
+    }
+    expect(await changed('export func dbl(x: u32 -> u32 => x * 2\n')).toBe(true)
+    expect(await changed('export func dbl(x: u64) -> u64 => x * 2\n')).toBe(true)
+    expect(s.sent.get(main)?.map((d) => d.message).join('\n')).toContain('dbl')
+  })
+
+  // A file the program imports through a link, changed where it is saved
+  // (#313)
+  test('a change to a file imported through a link is seen', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-watch-'))
+    try {
+      await writeFile(join(dir, 'lib.ents'), 'export func dbl(x: u32) -> u32 => x * 2\n')
+      await symlink('lib.ents', join(dir, 'link.ents'))
+      const s = server({ readFile: (path) => readFile(path, 'utf8').catch(() => null) })
+      const main = uriOf(join(dir, 'main.ents'))
+      await s.open(main, 'import "./link" "dbl" func dbl(x: u32) -> u32\nexport func f(n: u32) -> u32 => dbl(n)\n')
+      expect(s.sent.get(main)).toEqual([])
+      await writeFile(join(dir, 'lib.ents'), 'export func dbl(x: u64) -> u64 => x * 2\n')
+      s.sent.delete(main)
+      s.ask('onDidChangeWatchedFiles', { changes: [{ uri: uriOf(join(dir, 'lib.ents')), type: 2 }] })
+      for (let i = 0; i < 200 && !s.sent.has(main); i++) await Bun.sleep(5)
+      expect(s.sent.get(main)?.map((d) => d.message).join('\n')).toContain('dbl')
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
+  // An in/out parameter is shown with its own type, not its result's
+  test('an in/out parameter hovers with the type it is written with', async () => {
+    const uri = 'file:///ws/io.ents'
+    const text = 'type Feet = u32\ntype Meters = u32\nexport func f(x: Feet) -> (x: Meters) {}\n'
+    const s = server()
+    await s.open(uri, text)
+    expect(await hovered(s, uri, text, text.indexOf('x: Feet'))).toContain('x: Feet')
+    expect(await hovered(s, uri, text, text.indexOf('x: Meters'))).toContain('x: Meters')
   })
 
   // A type is shown by the name it is written with (#310), and a banner is

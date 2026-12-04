@@ -3,7 +3,7 @@
 
 import type * as AST from './ast'
 import { argValue, negatedLiteral, ungroupedType, walkFuncBody, walkStatement } from './ast'
-import { isSourceImport, resolveModulePath } from './loader'
+import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import { posix } from 'path'
 import { f32Of } from './utils'
 import {
@@ -655,6 +655,8 @@ export interface TypecheckOptions {
   filePath?: string
   // Exports from already-typechecked modules (path → symbol table)
   moduleExports?: Map<string, Map<string, Symbol>>
+  // The program's paths that name a module read by another path (aliasesOf)
+  aliases?: ReadonlyMap<string, string>
   // Source text (enables identifier offset resolution for hover)
   source?: string
   // Whether to typecheck test block contents (default: true)
@@ -728,6 +730,7 @@ function contextFor(options?: TypecheckOptions): CheckContext {
   ctx.source = opts.source
   ctx.filePath = opts.filePath
   ctx.moduleExports = opts.moduleExports
+  ctx.aliases = opts.aliases
   return ctx
 }
 
@@ -905,6 +908,7 @@ export function typecheckProgram(
 ): ProgramCheckResult {
   const results = new Map<string, TypeCheckResult>()
   const moduleExports = new Map<string, Map<string, Symbol>>()
+  const aliases = aliasesOf(modules)
   const visited = new Set<string>()
   const program = new Map<string, CheckContext>()
   const checked: { path: string; ctx: CheckContext; module: AST.Module }[] = []
@@ -982,7 +986,7 @@ export function typecheckProgram(
     function visitImports(items: readonly { kind: string }[]) {
       for (const decl of items) {
         if (decl.kind === 'ImportDecl' && isSourceImport((decl as AST.ImportDecl).module)) {
-          const depPath = resolveModulePath((decl as AST.ImportDecl).module, path)
+          const depPath = resolveModulePath((decl as AST.ImportDecl).module, path, aliases)
           visit(depPath)
         } else if (options?.includeTests !== false && decl.kind === 'TestDecl') {
           visitImports((decl as AST.TestDecl).children)
@@ -992,7 +996,7 @@ export function typecheckProgram(
     visitImports(loaded.module.decls)
 
     // Each module's own text, which messages quote (see textOf)
-    const ctx = contextFor({ ...options, filePath: path, moduleExports, source: loaded.source })
+    const ctx = contextFor({ ...options, filePath: path, moduleExports, aliases, source: loaded.source })
     ctx.program = program
     ctx.fileNames = fileNames
     if (!tags.has(path)) giveTag(path)
@@ -1042,7 +1046,7 @@ export function modulesOfTestBuild(modules: ReadonlyMap<string, { module: AST.Mo
     for (const item of items) {
       if (item.kind === 'TestDecl') testImports(path, (item as AST.TestDecl).children)
       else if (item.kind === 'ImportDecl' && isSourceImport((item as AST.ImportDecl).module)) {
-        for (const dep of modulesWithoutTests(modules, resolveModulePath((item as AST.ImportDecl).module, path))) build.add(dep)
+        for (const dep of modulesWithoutTests(modules, resolveModulePath((item as AST.ImportDecl).module, path, aliasesOf(modules)))) build.add(dep)
       }
     }
   }
@@ -1066,7 +1070,7 @@ export function modulesWithoutTests(modules: ReadonlyMap<string, { module: AST.M
     const loaded = modules.get(path)
     if (!loaded) return
     for (const decl of loaded.module.decls) {
-      if (decl.kind === 'ImportDecl' && isSourceImport(decl.module)) visit(resolveModulePath(decl.module, path))
+      if (decl.kind === 'ImportDecl' && isSourceImport(decl.module)) visit(resolveModulePath(decl.module, path, aliasesOf(modules)))
     }
     order.push(path)
   }
@@ -1449,6 +1453,7 @@ class CheckContext {
   // Multi-module support
   filePath?: string
   moduleExports?: Map<string, Map<string, Symbol>>
+  aliases?: ReadonlyMap<string, string>
   // How the messages of a program name each of its modules (see
   // typecheckProgram and shownFile)
   fileNames?: Map<string, string>
@@ -2082,10 +2087,10 @@ class CheckContext {
     // it twice is that one again (3.4). A module checked on its own, as the
     // editor checks one where it cannot load the program, has no path: its
     // imports are told apart by their paths written alike.
-    const from = !isSource ? decl.module : this.filePath ? resolveModulePath(decl.module, this.filePath) : spelledAlike(decl.module)
+    const from = !isSource ? decl.module : this.filePath ? resolveModulePath(decl.module, this.filePath, this.aliases) : spelledAlike(decl.module)
     let depExports: Map<string, Symbol> | undefined
     if (isSource && this.filePath && this.moduleExports) {
-      const depPath = resolveModulePath(decl.module, this.filePath)
+      const depPath = resolveModulePath(decl.module, this.filePath, this.aliases)
       depExports = this.moduleExports.get(depPath)
       if (!depExports) {
         this.errors.push({ offset: decl.span.start, message: `Module not found: ${decl.module}` })
@@ -2400,7 +2405,7 @@ class CheckContext {
   // on its own.
   private exportsOf(decl: AST.ImportDecl): Map<string, Symbol> | undefined {
     if (!isSourceImport(decl.module) || !this.filePath || !this.moduleExports) return undefined
-    return this.moduleExports.get(resolveModulePath(decl.module, this.filePath))
+    return this.moduleExports.get(resolveModulePath(decl.module, this.filePath, this.aliases))
   }
 
   collectExport(decl: AST.ExportDecl): void {
@@ -12334,7 +12339,7 @@ class CheckContext {
   private originAt(origin: string): { ctx: CheckContext; name: string } | null {
     if (!this.filePath || !this.program) return null
     const cut = origin.lastIndexOf(':')
-    const depPath = resolveModulePath(origin.slice(0, cut), this.filePath)
+    const depPath = resolveModulePath(origin.slice(0, cut), this.filePath, this.aliases)
     const dep = this.program.get(depPath)
     const exported = this.moduleExports?.get(depPath)?.get(origin.slice(cut + 1))
     if (!dep || !exported) return null
