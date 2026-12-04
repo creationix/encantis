@@ -195,20 +195,30 @@ export function formatEncantis(source: string): string {
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
     const lb = bracketsByLine.get(lineIdx)
     if (lb) {
+      // The closers the line starts with take it out a level; one after
+      // other code (`e: i32)`) only takes out the lines after it.
       const closerOrigins = new Set<number>()
+      const leadingOrigins = new Set<number>()
+      let leading = true
+      let at = lineStarts[lineIdx]
       for (const b of lb) {
+        if (leading && !/^[\s\])}]*$/.test(source.slice(at, b.pos))) leading = false
+        at = b.pos
         if (b.ch === '}' || b.ch === ')' || b.ch === ']') {
           const openerPos = matchMap.get(b.pos)
+          let origin: number | undefined = -(b.pos + 1)
           if (openerPos !== undefined) {
             const openerLine = posToLine(openerPos)
-            if (openerLine !== lineIdx) closerOrigins.add(openerLine)
-          } else {
-            closerOrigins.add(-(b.pos + 1))
+            origin = openerLine !== lineIdx ? openerLine : undefined
           }
-        }
+          if (origin !== undefined) {
+            closerOrigins.add(origin)
+            if (leading) leadingOrigins.add(origin)
+          }
+        } else leading = false
       }
+      lineDepths[lineIdx] = Math.max(0, depth - leadingOrigins.size)
       depth = Math.max(0, depth - closerOrigins.size)
-      lineDepths[lineIdx] = depth
 
       const openerTargets = new Set<number>()
       for (const b of lb) {
@@ -225,6 +235,24 @@ export function formatEncantis(source: string): string {
       depth += openerTargets.size
     } else {
       lineDepths[lineIdx] = depth
+    }
+  }
+
+  // The line of the innermost bracket open where each line starts (-1 for
+  // none): what is inside it, and the line its closer starts, go on at that
+  // line's indentation.
+  const enclosingLine = new Int32Array(lines.length).fill(-1)
+  {
+    const open: number[] = []
+    let b = 0
+    for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+      while (b < bracketPositions.length && bracketPositions[b] < lineStarts[lineIdx]) {
+        const ch = bracketChars[b]
+        if (ch === '{' || ch === '(' || ch === '[') open.push(bracketPositions[b])
+        else if (open.length > 0 && matchMap.get(bracketPositions[b]) === open.at(-1)) open.pop()
+        b++
+      }
+      if (open.length > 0) enclosingLine[lineIdx] = posToLine(open.at(-1)!)
     }
   }
 
@@ -583,6 +611,16 @@ export function formatEncantis(source: string): string {
         result += R.text; continue
       }
 
+      // defer, and an assert that starts a statement, are keywords: a ( or [
+      // after one starts its operand (assert (x + 1) == 3), not a call. Where
+      // that cannot be told, the space is kept as it is written.
+      if (R.kind === 'open' && (R.text === '(' || R.text === '[') && L.kind === 'word' && (L.text === 'defer' || L.text === 'assert')) {
+        const position = L.assertPosition
+        const keyword = L.text === 'defer' || position === undefined ? L.text === 'defer'
+          : checkAssertions ? isAssertionAt(position) ?? /\s/.test(source[position + 6] ?? '') : /\s/.test(source[position + 6] ?? '')
+        if (keyword) { result += ' ' + R.text; continue }
+      }
+
       // word( — no space for function calls, space for keywords
       if (R.kind === 'open' && R.text === '(' && L.kind === 'word') {
         // sizeof(T) is written as a call
@@ -648,13 +686,24 @@ export function formatEncantis(source: string): string {
   // (func f() -> u32 =>, a +), at the same depth as that line.
   const ENDS_OPEN = /(^|\s)(=>|\|\|?|&&|\^|\+|-|\*|\/|%|<<|>>>?|==|!=|<=?|>=?|\?\?|=)$/
   const codeOf = (line: string) => line.replace(/\s*\/\/.*$/, '').trim()
+  // The levels each line is in beyond its depth, as a continuation: what is
+  // inside a bracket opened on a continued line keeps them (an arrow body
+  // that is an if on several lines), and so does an elif or else after it.
+  const extraLevels = new Int32Array(lines.length)
   const indentOf = (lineIdx: number, trimmed: string) => {
     let prev = lineIdx - 1
     while (prev >= 0 && codeOf(lines[prev]) === '') prev--
-    // (p.* is a dereference, not a product)
-    const before = prev >= 0 ? codeOf(lines[prev]) : ''
-    const after = prev >= 0 && lineDepths[prev] === lineDepths[lineIdx] && ENDS_OPEN.test(before) && !/\.\s*\*$/.test(before)
-    return '  '.repeat(lineDepths[lineIdx] + (after || CONTINUES.test(trimmed) ? 1 : 0))
+    const enclosing = enclosingLine[lineIdx]
+    let extra = enclosing >= 0 ? extraLevels[enclosing] : 0
+    if (!/^[\])}]/.test(trimmed)) {
+      // (p.* is a dereference, not a product)
+      const before = prev >= 0 ? codeOf(lines[prev]) : ''
+      const sameDepth = prev >= 0 && lineDepths[prev] === lineDepths[lineIdx]
+      if (sameDepth && /^(elif|else)\b/.test(trimmed)) extra = Math.max(extra, extraLevels[prev])
+      else if ((sameDepth && ENDS_OPEN.test(before) && !/\.\s*\*$/.test(before)) || CONTINUES.test(trimmed)) extra++
+    }
+    extraLevels[lineIdx] = extra
+    return '  '.repeat(lineDepths[lineIdx] + extra)
   }
 
   const out: string[] = []

@@ -45,14 +45,14 @@ test "a cell is read through its row pointer" {
 test "the table holds the addresses of its rows" {
   let first = grid[0]
   let second = grid[1]
-  assert(grid as [*]u32)[0] == first as u32
-  assert(grid as [*]u32)[1] == second as u32
+  assert (grid as [*]u32)[0] == first as u32
+  assert (grid as [*]u32)[1] == second as u32
 }
 
 test "a packed block holds the cells themselves" {
   assert packed[1][0] == 3
-  assert(packed as [*]i32)[3] == 3
-  assert(packed[1] as u32) - (packed as u32) == 12
+  assert (packed as [*]i32)[3] == 3
+  assert (packed[1] as u32) - (packed as u32) == 12
 }
 
 test "len, wid and sizeof" {

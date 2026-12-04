@@ -192,7 +192,7 @@ func f(n: i32, x: u32) {
   assert -n < 1
   assert ~x != 0
   assert &n != &n
-  assert((-n as i64) < 1)
+  assert ((-n as i64) < 1)
   if true { assert !ok(0) }
 }
 test "neg" { assert -0x10 == -16 }
@@ -215,7 +215,7 @@ func h(assert: i32, n: i32) -> i32 {
 }
 func i(assert: i32, n: i32) -> i32 {
   let pair = (0,
-  assert - n)
+    assert - n)
   return pair.1
 }
 `
@@ -468,6 +468,28 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
     const once = formatEncantis(source)
     expect(once).toBe('func f(a: u32) -> u32 =>\n  a * 2\nfunc g(a: u32) -> u32 {\n  let b = a +\n    1\n  return b\n}\n')
     expect(formatEncantis(once)).toBe(once)
+  })
+
+  test('an arrow body on several lines stays one level in, and so does what its brackets hold (#58)', () => {
+    const source = 'func clamp(x: i32, lo: i32, hi: i32) -> i32 =>\n  if x < lo { lo }\n  elif x > hi { hi }\n  else { x }\nfunc f(x: i32) -> i32 =>\n  if x < 0 {\n    0\n  } else {\n    x\n  }\nfunc g() -> i32 => 1\n'
+    expect(formatEncantis(source)).toBe(source)
+    expect(formatEncantis(source.replace(/\n +/g, '\n'))).toBe(source)
+  })
+
+  test('assert and defer keep the space before a ( or [ that starts their operand (#159)', () => {
+    const source = 'func f(x: u32) -> u32 {\n  defer (bump(1))\n  assert (x + 1) == 3\n  assert [1:u32, 2][0] == 1\n  let y = assert(x)\n  if (x) == 2 { assert (x) == 2 }\n  return (x) + 1\n}\n'
+    expect(formatEncantis(source)).toBe(source)
+    expect(formatEncantis(source.replace(/(assert|defer) ([([])/g, '$1$2'))).toBe(source)
+    // A statement after a block on its line is one, and an arrow body's
+    // assert(x) on the next line is a call of a function named assert
+    const after = 'func assert(x: i32) -> i32 => x\nfunc g(x: i32) -> i32 =>\n  assert(x)\nfunc h(x: i32) {\n  if true {} assert (x) == 2\n}\n'
+    expect(formatEncantis(after)).toBe(after)
+  })
+
+  test('each line of a wrapped list in parentheses is one level in (#326)', () => {
+    const source = 'type Wide = (a: i32, b: i32,\n  c: i32, d: i32,\n  e: i32, f: i32)\nfunc f() -> i32 => g(1,\n  2,\n  3) + 1\n'
+    expect(formatEncantis(source)).toBe(source)
+    expect(formatEncantis(source.replace(/\n +/g, '\n             '))).toBe(source)
   })
 
   test('an arm that exits stays on its line', () => {

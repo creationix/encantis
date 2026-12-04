@@ -40,9 +40,9 @@ test "a tuple with names gives each field by name, one without by position" {
 
 test "a slice field points at its own literal" {
   assert people[0].name.len == 2
-  assert(people[0].name[1] ?? 0) == 'b'
+  assert (people[0].name[1] ?? 0) == 'b'
   assert people[1].name.len == 3
-  assert(people[1].name[2] ?? 0) == 'e'
+  assert (people[1].name[2] ?? 0) == 'e'
   let n: u32 = 0
   for p in people { n += p.name.len }
   assert n == 5

@@ -826,3 +826,63 @@ test('fmt -o formats into the output', async () => {
     await rm(dir, { recursive: true })
   }
 })
+
+// Runs `encantis <args>` with each file written to a fresh directory
+async function inDir(files: Record<string, string>, ...args: string[]) {
+  const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+  try {
+    for (const [name, text] of Object.entries(files)) await writeFile(join(dir, name), text)
+    const run = Bun.spawnSync([process.execPath, CLI, ...args], { cwd: dir, timeout: 60000 })
+    return { exitCode: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() }
+  } finally {
+    await rm(dir, { recursive: true })
+  }
+}
+
+// One file imported through two paths, one a symbolic link, is one module:
+// its globals exist once (#279)
+test('a file imported through a link is the module it links to', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+  try {
+    await writeFile(join(dir, 'lib.ents'), 'export global g: u32 = 7\n')
+    await symlink('lib.ents', join(dir, 'link.ents'))
+    await writeFile(join(dir, 'main.ents'), 'import "./lib" "g" global g: u32\nimport "./link" "g" global g2: u32\nexport func bump() { g = g + 1 }\ntest "one file through two paths" {\n  bump()\n  assert g2 == 8\n}\n')
+    const run = Bun.spawnSync([process.execPath, CLI, 'test', 'main.ents'], { cwd: dir, timeout: 60000 })
+    expect(run.stdout.toString()).toContain('1 passed, 0 failed')
+    expect(run.exitCode).toBe(0)
+  } finally {
+    await rm(dir, { recursive: true })
+  }
+})
+
+// A test that traps says why (#62)
+test('a test that traps prints the trap', async () => {
+  const run = await inDir({ 't.ents': 'export func g(a: i32) -> i32 {\n  let z = 0\n  return a / z\n}\n\ntest "t" { assert g(1) == 0 }\n' }, 'test', 't.ents', '--json')
+  expect(run.exitCode).toBe(1)
+  expect(run.stdout).toContain('  FAIL: t\n         RuntimeError: Division by zero\n')
+  expect(run.stdout).toContain('"error":"RuntimeError: Division by zero"')
+})
+
+// Warnings go to stderr and do not fail the command (#64)
+test('check, compile, wasm and test print warnings', async () => {
+  const source = 'func unused() -> u32 => 1\nfunc max(a: u32, b: u32) -> u32 => a\n\nexport func f() -> u32 => max(1, 2)\ntest "t" { assert f() == 1 }\n'
+  for (const args of [['check'], ['compile'], ['wasm', '-o', 'w.wasm'], ['test']]) {
+    const run = await inDir({ 'w.ents': source }, args[0], 'w.ents', ...args.slice(1))
+    expect(run.exitCode).toBe(0)
+    expect(run.stderr).toContain("w.ents:1:1: warning: 'unused' is never used\n")
+    expect(run.stderr).toContain("w.ents:2:1: warning: 'max' replaces the builtin max in this module\n")
+  }
+})
+
+// run says what WASI needs of a module it cannot run (#109)
+test('run refuses a module without _start or its memory, and tells a trap', async () => {
+  const noStart = await inDir({ 'a.ents': 'export memory\nexport func main() {}\n' }, 'run', 'a.ents')
+  expect(noStart.exitCode).toBe(1)
+  expect(noStart.stderr).toBe('Error: a.ents exports no _start function to run: write export "_start" func main()\n')
+  const noMemory = await inDir({ 'b.ents': 'export "_start" func main() {}\n' }, 'run', 'b.ents')
+  expect(noMemory.exitCode).toBe(1)
+  expect(noMemory.stderr).toBe('Error: b.ents does not export its memory as "memory", which WASI reads: write export memory\n')
+  const traps = await inDir({ 'c.ents': 'export memory\nglobal z: i32 = 0\nexport "_start" func main() { z = 1 / z }\n' }, 'run', 'c.ents')
+  expect(traps.exitCode).toBe(1)
+  expect(traps.stderr).toBe('Error: c.ents trapped: RuntimeError: Division by zero\n')
+})

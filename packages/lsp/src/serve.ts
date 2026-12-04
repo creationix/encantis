@@ -44,6 +44,9 @@ import {
   SemanticTokensBuilder,
   SemanticTokensLegend,
   type Connection,
+  DidChangeWatchedFilesNotification,
+  FileChangeType,
+  type DidChangeWatchedFilesParams,
 } from 'vscode-languageserver/lib/common/api';
 
 import { TextDocument } from 'vscode-languageserver-textdocument';
@@ -51,7 +54,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { parse } from '@encantis/compiler/parser';
 import { type ExportDecl, type ImportDecl, type ImportItem, type Module, type Pattern, type Span, walkModule } from '@encantis/compiler/ast';
 import { BUILTIN_NAMES, fieldNamedAt, genericDeclaring, namedPartAt, type ProgramCheckResult, type TypeCheckResult, typecheck, typecheckProgram } from '@encantis/compiler/checker';
-import { getSourceImports, isSourceImport, loadModule, resolveModulePath } from '@encantis/compiler/loader';
+import { getSourceImports, isSourceImport, loadModule, realPathOf, resolveModulePath } from '@encantis/compiler/loader';
 import { buildMeta, type MetaError, type MetaHint, type MetaOptions, type MetaOutput, type MetaSymbol } from '@encantis/compiler/meta';
 import { formatEncantis, formatLine } from '@encantis/compiler/formatter';
 import * as nodePath from 'path';
@@ -238,6 +241,8 @@ interface Analysis {
   // The text of each file of the document's program, by its path, where the
   // document imports other source files
   sources?: Map<string, string>;
+  // The program's paths of a file read by another path first (aliasesOf)
+  aliases?: ReadonlyMap<string, string>;
 }
 
 // The source import an offset of a module's text is in, and the item of it
@@ -545,21 +550,35 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // The open document of a file, found by its path: a URI made again from
   // the path need not be the one the editor gave the document (VS Code
   // encodes a drive's colon, parentheses and more).
+  // One of this computer's file system is found by its real path too: a
+  // file imported through a link is the open document of the file it links
+  // to. A virtual file system's is found by its path alone.
   function documentAt(path: string, near: string): TextDocument | undefined {
-    return documents.all().find(document => pathFor(document.uri) === path && sameFileSystem(document.uri, near));
+    const open = documents.all().filter(document => sameFileSystem(document.uri, near));
+    const exact = open.find(document => pathFor(document.uri) === path);
+    if (exact || !near.startsWith('file:')) return exact;
+    const real = realPathOf(path);
+    if (real === null) return undefined;
+    return open.find(document => {
+      const own = pathFor(document.uri);
+      return own !== null && (realPathOf(own) ?? own) === real;
+    });
   }
 
   // `instead`: the texts of other files, by path, to check the program with
-  // in place of theirs
+  // in place of theirs. `read`: given the path of each file the program asks
+  // for, also where it does not load (one missing, one that does not parse).
   async function programOf(
     uri: string,
     text: string,
     instead: ReadonlyMap<string, string> = new Map(),
-  ): Promise<(MetaOptions & { module: Module; program: ProgramCheckResult }) | null> {
+    read?: Set<string>,
+  ): Promise<(MetaOptions & { module: Module; program: ProgramCheckResult; aliases: ReadonlyMap<string, string> }) | null> {
     const path = pathFor(uri);
     if (!path) return null;
     const readFile = async (file: string): Promise<string | null> => {
       if (file === path) return text;
+      read?.add(file);
       const given = instead.get(file);
       if (given !== undefined) return given;
       const open = documentAt(file, uri);
@@ -575,7 +594,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       if (!checkResult) return null;
       // The checker's tables are keyed by the nodes of the module it checked.
       const sources = new Map([...load.modules].map(([file, loaded]) => [file, loaded.source]));
-      return { module: load.entry.module, checkResult, sources, program: check };
+      return { module: load.entry.module, checkResult, sources, program: check, aliases: load.aliases };
     } catch {
       return null;
     }
@@ -591,8 +610,13 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // it does not apply to another (see onRenameRequest)
   let versionedEdits = false;
 
+  // Whether the client takes the watching of files registered when it has
+  // started (see onDidChangeWatchedFiles)
+  let watchesFiles = false;
+
   connection.onInitialize((params: InitializeParams): InitializeResult => {
     versionedEdits = params.capabilities.workspace?.workspaceEdit?.documentChanges === true;
+    watchesFiles = params.capabilities.workspace?.didChangeWatchedFiles?.dynamicRegistration === true;
     if (params.workspaceFolders?.length) folders = params.workspaceFolders.map((folder) => folder.uri);
     else if (params.rootUri) folders = [params.rootUri];
     else if (params.rootPath) folders = [uriOf(params.rootPath)];
@@ -625,7 +649,43 @@ export function startServer(connection: Connection, options: ServerOptions = {})
 
   // The files each open document's program was read from, by the document's
   // URI: what the document's check says depends on them too.
+  // Each file is noted as it is read, by the latest check of the document,
+  // so a file that did not load (missing, or not parsing), or one read while
+  // the first check runs, is one too.
   const programFiles = new Map<string, Set<string>>();
+  function readBy(uri: string): Set<string> {
+    const read = new Set<string>();
+    programFiles.set(uri, read);
+    return read;
+  }
+
+  // Whether the program of an open document reads the file of a URI: by its
+  // path, or for a file of this computer's, by its real path too (one
+  // imported through a link changes where it is saved)
+  function readsFile(documentUri: string, uri: string): boolean {
+    const path = pathFor(uri);
+    const files = programFiles.get(documentUri);
+    if (!path || !files || !sameFileSystem(documentUri, uri)) return false;
+    if (files.has(path)) return true;
+    if (!uri.startsWith('file:')) return false;
+    const real = realPathOf(path) ?? path;
+    for (const file of files) if ((realPathOf(file) ?? file) === real) return true;
+    return false;
+  }
+
+  // The checks running for each document, by its URI: a request about one
+  // waits for them, since what it answers from is not there yet (the first
+  // check of a file that imports others can take seconds), and an empty
+  // answer reads as "nothing here".
+  const checking = new Map<string, { count: number; done: Promise<void>; resolve: () => void }>();
+  // The latest check started of each document
+  const generations = new Map<string, number>();
+  function whenChecked<P extends { textDocument: { uri: string } }, R>(handler: (params: P) => R): (params: P) => R | Promise<Awaited<R>> {
+    return (params) => {
+      const pending = checking.get(params.textDocument.uri);
+      return pending ? pending.done.then((): Promise<Awaited<R>> => Promise.resolve(handler(params)) as Promise<Awaited<R>>) : handler(params);
+    };
+  }
 
   documents.onDidChangeContent(change => {
     validateTextDocument(change.document);
@@ -635,162 +695,183 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // The open documents whose programs have the file of this URI are checked
   // again: what it exports, and the instances it makes for them, may differ.
   function revalidateImporters(uri: string): void {
-    const path = pathFor(uri);
-    if (!path) return;
     for (const document of documents.all()) {
-      if (document.uri !== uri && sameFileSystem(document.uri, uri) && programFiles.get(document.uri)?.has(path)) validateTextDocument(document);
+      if (document.uri !== uri && readsFile(document.uri, uri)) validateTextDocument(document);
     }
   }
 
   async function validateTextDocument(textDocument: TextDocument): Promise<void> {
-    const text = textDocument.getText();
-    const diagnostics: LSPDiagnostic[] = [];
-
-    const parseResult = parse(text);
-
-    // Handle parse errors
-    if (!parseResult.module) {
-      for (const error of parseResult.errors) {
-        diagnostics.push({
-          severity: DiagnosticSeverity.Error,
-          range: offsetToRange(text, error.span.start, error.span.end),
-          message: error.shortMessage || error.message,
-          source: 'encantis',
-        });
-      }
-      connection.sendDiagnostics({ uri: textDocument.uri, diagnostics });
-      // The queries answer from an analysis of the text as it is now, with
-      // what is broken left out (the declarations the parser stopped in, see
-      // recoverParse), but for the names written there. Its errors are not
-      // shown: what is left out can be what they miss.
-      const recovered = recoverParse(text, parse, parseResult);
-      if (!recovered) return;
-      try {
-        const program = getSourceImports(recovered.module, true).length > 0 ? await programOf(textDocument.uri, recovered.text) : null;
-        const latest = documents.get(textDocument.uri);
-        if (latest && latest.version !== textDocument.version) return;
-        programFiles.set(textDocument.uri, new Set(program?.sources?.keys()));
-        const module = program?.module ?? recovered.module;
-        const check = program?.checkResult ?? typecheck(module, { source: recovered.text });
-        const meta = buildMeta(module, recovered.text, { srcPath: textDocument.uri, ...program, checkResult: check });
-        // Checked on its own, a module that imports generic types lists no
-        // errors (see TypeCheckResult.partial): nothing would say what depends on what
-        // was left out.
-        if (meta.warnings?.some((warning) => warning.message.startsWith('imported generic types are resolved only'))) return;
-        // Where the checker found errors here, and the calls here that asked
-        // for an instance in which it found one
-        const offsetOf = (pos: string) => {
-          const [line, character] = pos.split(':').map(Number);
-          return textDocument.offsetAt({ line, character });
-        };
-        const errors = (meta.errors ?? []).flatMap((error) => [error.pos, ...(error.notes ?? []).filter((note) => !note.path).map((note) => note.pos)]);
-        const distrusted = untrusted(module, text, recovered.leftOut, errors.map(offsetOf), BUILTIN_NAMES);
-        if (!distrusted) return;
-        analysisCache.set(textDocument.uri, {
-          text,
-          meta,
-          module,
-          check,
-          sources: program?.sources,
-          recovered: { leftOut: recovered.leftOut, untrusted: distrusted, unseenNames: namesIn(text, [...recovered.leftOut, ...distrusted]) },
-        });
-      } catch {
-        // Nothing to answer from
-      }
-      return;
+    // Requests about the document wait for this check (whenChecked): it is
+    // done before this returns where nothing had to be read for it.
+    let check = checking.get(textDocument.uri);
+    if (!check) {
+      let resolve = () => {};
+      const done = new Promise<void>((r) => { resolve = r; });
+      check = { count: 0, done, resolve };
+      checking.set(textDocument.uri, check);
     }
-
-    // Build meta info (includes type checking)
-    let meta: MetaOutput;
-    let module = parseResult.module;
-    let sources: Map<string, string> | undefined;
-    let check: TypeCheckResult;
+    check.count++;
+    // A later check of the document, of this text too (a file it reads
+    // changed), supersedes this one: what this one finds after waiting is
+    // not published over the later one's.
+    const generation = (generations.get(textDocument.uri) ?? 0) + 1;
+    generations.set(textDocument.uri, generation);
     try {
-      // A document with no source import is checked at once, as it always was.
-      const program = getSourceImports(parseResult.module, true).length > 0 ? await programOf(textDocument.uri, text) : null;
-      // Changed while its program was read: the newer text is checked.
-      const latest = documents.get(textDocument.uri);
-      if (latest && latest.version !== textDocument.version) return;
-      programFiles.set(textDocument.uri, new Set(program?.sources?.keys()));
-      if (program) module = program.module;
-      sources = program?.sources;
-      check = program?.checkResult ?? typecheck(module, { source: text });
-      meta = buildMeta(module, text, { srcPath: textDocument.uri, ...program, checkResult: check });
-    } catch (e) {
-      // Never crash on partially written code — show the error as a diagnostic
-      diagnostics.push({
-        severity: DiagnosticSeverity.Error,
-        range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
-        message: `Internal compiler error: ${e instanceof Error ? e.message : String(e)}`,
-        source: 'encantis',
-      });
-      connection.sendDiagnostics({ uri: textDocument.uri, diagnostics });
-      return;
-    }
+      const text = textDocument.getText();
+      const diagnostics: LSPDiagnostic[] = [];
 
-    const analysis = { text, meta, module, check, sources };
-    analysisCache.set(textDocument.uri, analysis);
-    lastParsed.set(textDocument.uri, analysis);
+      const parseResult = parse(text);
 
-    // Convert meta errors and warnings to diagnostics
-    const tokenLen = (line: number, col: number): number => {
-      const lines = text.split('\n');
-      if (line >= lines.length) return 1;
-      const rest = lines[line].slice(col);
-      const m = rest.match(/^[a-zA-Z_][a-zA-Z0-9_]*/);
-      return m ? m[0].length : Math.max(1, rest.match(/^\S+/)?.[0]?.length ?? 1);
-    };
+      // Handle parse errors
+      if (!parseResult.module) {
+        for (const error of parseResult.errors) {
+          diagnostics.push({
+            severity: DiagnosticSeverity.Error,
+            range: offsetToRange(text, error.span.start, error.span.end),
+            message: error.shortMessage || error.message,
+            source: 'encantis',
+          });
+        }
+        connection.sendDiagnostics({ uri: textDocument.uri, diagnostics });
+        // The queries answer from an analysis of the text as it is now, with
+        // what is broken left out (the declarations the parser stopped in, see
+        // recoverParse), but for the names written there. Its errors are not
+        // shown: what is left out can be what they miss.
+        const recovered = recoverParse(text, parse, parseResult);
+        if (!recovered) return;
+        try {
+          const read = readBy(textDocument.uri);
+          const program = getSourceImports(recovered.module, true).length > 0 ? await programOf(textDocument.uri, recovered.text, undefined, read) : null;
+          if (generations.get(textDocument.uri) !== generation) return;
+          const module = program?.module ?? recovered.module;
+          const check = program?.checkResult ?? typecheck(module, { source: recovered.text });
+          const meta = buildMeta(module, recovered.text, { srcPath: textDocument.uri, ...program, checkResult: check });
+          // Checked on its own, a module that imports generic types lists no
+          // errors (see TypeCheckResult.partial): nothing would say what depends on what
+          // was left out.
+          if (meta.warnings?.some((warning) => warning.message.startsWith('imported generic types are resolved only'))) return;
+          // Where the checker found errors here, and the calls here that asked
+          // for an instance in which it found one
+          const offsetOf = (pos: string) => {
+            const [line, character] = pos.split(':').map(Number);
+            return textDocument.offsetAt({ line, character });
+          };
+          const errors = (meta.errors ?? []).flatMap((error) => [error.pos, ...(error.notes ?? []).filter((note) => !note.path).map((note) => note.pos)]);
+          const distrusted = untrusted(module, text, recovered.leftOut, errors.map(offsetOf), BUILTIN_NAMES);
+          if (!distrusted) return;
+          analysisCache.set(textDocument.uri, {
+            text,
+            meta,
+            module,
+            check,
+            sources: program?.sources,
+            aliases: program?.aliases,
+            recovered: { leftOut: recovered.leftOut, untrusted: distrusted, unseenNames: namesIn(text, [...recovered.leftOut, ...distrusted]) },
+          });
+        } catch {
+          // Nothing to answer from
+        }
+        return;
+      }
 
-    // A place in another file, whose text is not at hand here
-    const rangeIn = (pos: string) => {
-      const [line, col] = pos.split(':').map(Number);
-      return { start: { line, character: col }, end: { line, character: col + 1 } };
-    };
-    const rangeAt = (pos: string) => {
-      const [line, col] = pos.split(':').map(Number);
-      return {
-        start: { line, character: col },
-        end: { line, character: col + tokenLen(line, col) },
-      };
-    };
-    // An error inside an instance of a generic is shown with the calls that
-    // asked for the instance.
-    const related = (notes: MetaError['notes']) =>
-      notes && notes.length > 0
-        ? {
-            relatedInformation: notes.map(note => ({
-              location: note.path ? { uri: uriFor(note.path, textDocument.uri), range: rangeIn(note.pos) } : { uri: textDocument.uri, range: rangeAt(note.pos) },
-              message: note.message,
-            })),
-          }
-        : {};
-
-    if (meta.errors) {
-      for (const error of meta.errors) {
+      // Build meta info (includes type checking)
+      let meta: MetaOutput;
+      let module = parseResult.module;
+      let sources: Map<string, string> | undefined;
+    let aliases: ReadonlyMap<string, string> | undefined;
+      let check: TypeCheckResult;
+      try {
+        // A document with no source import is checked at once, as it always was.
+        const read = readBy(textDocument.uri);
+        const program = getSourceImports(parseResult.module, true).length > 0 ? await programOf(textDocument.uri, text, undefined, read) : null;
+        // Changed while its program was read: the newer text is checked.
+        if (generations.get(textDocument.uri) !== generation) return;
+        if (program) module = program.module;
+        sources = program?.sources;
+        aliases = program?.aliases;
+        check = program?.checkResult ?? typecheck(module, { source: text });
+        meta = buildMeta(module, text, { srcPath: textDocument.uri, ...program, checkResult: check });
+      } catch (e) {
+        // Never crash on partially written code — show the error as a diagnostic
         diagnostics.push({
           severity: DiagnosticSeverity.Error,
-          range: rangeAt(error.pos),
-          message: error.message,
+          range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+          message: `Internal compiler error: ${e instanceof Error ? e.message : String(e)}`,
           source: 'encantis',
-          ...related(error.notes),
         });
+        connection.sendDiagnostics({ uri: textDocument.uri, diagnostics });
+        return;
       }
-    }
-    if (meta.warnings) {
-      for (const warning of meta.warnings) {
-        const isUnused = warning.message.includes('is never used');
-        diagnostics.push({
-          severity: DiagnosticSeverity.Warning,
-          range: rangeAt(warning.pos),
-          message: warning.message,
-          source: 'encantis',
-          ...(isUnused ? { tags: [DiagnosticTag.Unnecessary] } : {}),
-          ...related(warning.notes),
-        });
-      }
-    }
 
-    connection.sendDiagnostics({ uri: textDocument.uri, diagnostics });
+      const analysis = { text, meta, module, check, sources, aliases };
+      analysisCache.set(textDocument.uri, analysis);
+      lastParsed.set(textDocument.uri, analysis);
+
+      // Convert meta errors and warnings to diagnostics
+      const tokenLen = (line: number, col: number): number => {
+        const lines = text.split('\n');
+        if (line >= lines.length) return 1;
+        const rest = lines[line].slice(col);
+        const m = rest.match(/^[a-zA-Z_][a-zA-Z0-9_]*/);
+        return m ? m[0].length : Math.max(1, rest.match(/^\S+/)?.[0]?.length ?? 1);
+      };
+
+      // A place in another file, whose text is not at hand here
+      const rangeIn = (pos: string) => {
+        const [line, col] = pos.split(':').map(Number);
+        return { start: { line, character: col }, end: { line, character: col + 1 } };
+      };
+      const rangeAt = (pos: string) => {
+        const [line, col] = pos.split(':').map(Number);
+        return {
+          start: { line, character: col },
+          end: { line, character: col + tokenLen(line, col) },
+        };
+      };
+      // An error inside an instance of a generic is shown with the calls that
+      // asked for the instance.
+      const related = (notes: MetaError['notes']) =>
+        notes && notes.length > 0
+          ? {
+              relatedInformation: notes.map(note => ({
+                location: note.path ? { uri: uriFor(note.path, textDocument.uri), range: rangeIn(note.pos) } : { uri: textDocument.uri, range: rangeAt(note.pos) },
+                message: note.message,
+              })),
+            }
+          : {};
+
+      if (meta.errors) {
+        for (const error of meta.errors) {
+          diagnostics.push({
+            severity: DiagnosticSeverity.Error,
+            range: rangeAt(error.pos),
+            message: error.message,
+            source: 'encantis',
+            ...related(error.notes),
+          });
+        }
+      }
+      if (meta.warnings) {
+        for (const warning of meta.warnings) {
+          const isUnused = warning.message.includes('is never used');
+          diagnostics.push({
+            severity: DiagnosticSeverity.Warning,
+            range: rangeAt(warning.pos),
+            message: warning.message,
+            source: 'encantis',
+            ...(isUnused ? { tags: [DiagnosticTag.Unnecessary] } : {}),
+            ...related(warning.notes),
+          });
+        }
+      }
+
+      connection.sendDiagnostics({ uri: textDocument.uri, diagnostics });
+    } finally {
+      if (--check.count === 0) {
+        checking.delete(textDocument.uri);
+        check.resolve();
+      }
+    }
   }
 
   function offsetToRange(text: string, start: number, end: number) {
@@ -818,7 +899,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // Hover Provider
   // -----------------------------------------------------------------------------
 
-  connection.onHover((params: TextDocumentPositionParams): Hover | null => {
+  connection.onHover(whenChecked((params: TextDocumentPositionParams): Hover | null => {
     const document = documents.get(params.textDocument.uri);
     if (!document) return null;
 
@@ -878,7 +959,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         // Check for builtin functions: a call of one has a function's type.
         // A field or a member named like one (`min: T`, `r.max`) is not it.
         const builtinSig = BUILTIN_SIGNATURES[word];
-        if (builtinSig && typeStr.includes('->') && hint.expr === undefined) {
+        if (builtinSig && typeStr.includes('->') && hint.expr === undefined && !hint.field) {
           return {
             contents: {
               kind: MarkupKind.Markdown,
@@ -899,16 +980,19 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         if (displayName.startsWith('"') && displayName.length > 40) {
           displayName = `${displayName.slice(0, 37)}..."`;
         }
-        // Add parent kind prefix for member access (e.g., "input c.y" vs just "c.y")
-        const kindPrefix = hint.parentKind ? kindToPrefix(hint.parentKind) + ' ' : '';
+        // A member (`p.q`, `xs.len`) is a field, not the variable it is of:
+        // it is shown with no kind, and its type after a colon and a space,
+        // as a declared name's
+        // (A variant a pattern names is shown with its kind.)
         const shown = shownValue(cached, hint).value;
-        const raw = shown
-          ? `${kindPrefix}${displayName}: ${typeStr} = ${shown}`
-          : `${kindPrefix}${displayName}: ${typeStr}`;
+        const member = hint.expr?.includes('.') ?? false;
+        const valued = shown ? ` = ${shown}` : '';
+        const kindPrefix = hint.parentKind && !member ? `${kindToPrefix(hint.parentKind)} ` : '';
+        const display = member ? `${displayName}: ${formatLine(typeStr)}${valued}` : formatLine(`${kindPrefix}${displayName}: ${typeStr}${valued}`);
         return {
           contents: {
             kind: MarkupKind.Markdown,
-            value: `\`\`\`encantis\n${formatLine(raw)}\n\`\`\`${hintDetails(hint, meta)}${nestedDetails(cached, wordInfo.start)}`,
+            value: `\`\`\`encantis\n${display}\n\`\`\`${hintDetails(hint, meta)}${nestedDetails(cached, wordInfo.start)}`,
           },
           range,
         };
@@ -997,7 +1081,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     }
 
     return null;
-  });
+  }));
 
   // -----------------------------------------------------------------------------
   // Definition and References
@@ -1048,7 +1132,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const onName = word.start === item.span.start;
     const onLocal = local !== null && word.start === nameAfter(text, local, item.item.span.start);
     if (!onName && !onLocal) return null;
-    const target = resolveModulePath(decl.module, path);
+    const target = resolveModulePath(decl.module, path, analysis.aliases);
     const open = documentAt(target, params.textDocument.uri);
     const source = open?.getText() ?? analysis.sources?.get(target);
     if (source === undefined) return null;
@@ -1095,14 +1179,56 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     return { start: offsetToPosition(text, offset), end: offsetToPosition(text, offset + length) };
   }
 
-  connection.onDefinition((params: TextDocumentPositionParams): Location | null => {
+  connection.onDefinition(whenChecked((params: TextDocumentPositionParams): Location | null => {
     const exported = exportAt(params);
     if (exported) return exported;
     const found = symbolAt(params);
     if (found) return locationOf(found.uri, found.symbol, found.symbol.def);
     const field = payloadFieldAt(params) ?? clashAt(params);
-    return field ? { uri: field.uri, range: rangeAt(field.analysis.text, field.found.declared, field.length) } : null;
-  });
+    if (field) return { uri: field.uri, range: rangeAt(field.analysis.text, field.found.declared, field.length) };
+    return structFieldAt(params) ?? importedFileAt(params);
+  }));
+
+  // Where the struct field a name at a position names is declared (`p.q`, a
+  // field given by name, a part of a pattern), in this file or the one that
+  // declares the struct; null where it is a field of a different struct in
+  // each instance of a generic
+  function structFieldAt(params: TextDocumentPositionParams): Location | null {
+    const document = documents.get(params.textDocument.uri);
+    if (!document) return null;
+    const text = document.getText();
+    const analysis = analysisOf(params.textDocument.uri, text);
+    const word = getWordAtOffset(text, document.offsetAt(params.position));
+    if (!analysis || !word || !answersAt(analysis, word.start)) return null;
+    const places = analysis.check.fieldNames.get(word.start) ?? [];
+    if (places.length !== 1) return null;
+    const [{ file, offset }] = places;
+    const length = word.end - word.start;
+    if (file === null) return { uri: params.textDocument.uri, range: rangeAt(text, offset, length) };
+    const open = documentAt(file, params.textDocument.uri);
+    const source = open?.getText() ?? analysis.sources?.get(file);
+    if (source === undefined) return null;
+    return { uri: open?.uri ?? uriFor(file, params.textDocument.uri), range: rangeAt(source, offset, length) };
+  }
+
+  // The file an import's path names, where the position is in the path
+  function importedFileAt(params: TextDocumentPositionParams): Location | null {
+    const document = documents.get(params.textDocument.uri);
+    const path = pathFor(params.textDocument.uri);
+    if (!document || !path) return null;
+    const text = document.getText();
+    const module = analysisOf(params.textDocument.uri, text)?.module ?? parse(text).module;
+    const offset = document.offsetAt(params.position);
+    for (const decl of module ? getSourceImports(module, true) : []) {
+      const open = text.indexOf('"', decl.span.start);
+      const close = open < 0 ? -1 : text.indexOf('"', open + 1);
+      if (close < 0 || text.slice(open + 1, close) !== decl.module || offset <= open || offset > close) continue;
+      const target = resolveModulePath(decl.module, path);
+      const uri = documentAt(target, params.textDocument.uri)?.uri ?? uriFor(target, params.textDocument.uri);
+      return { uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } } };
+    }
+    return null;
+  }
 
   // ---------------------------------------------------------------------------
   // Completion and signature help
@@ -1123,13 +1249,13 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     return complete(text, document.offsetAt(params.position), current, parsed, answers);
   });
 
-  connection.onSignatureHelp((params: SignatureHelpParams): SignatureHelp | null => {
+  connection.onSignatureHelp(whenChecked((params: SignatureHelpParams): SignatureHelp | null => {
     const document = documents.get(params.textDocument.uri);
     if (!document) return null;
     const text = document.getText();
     const { current, parsed, answers } = sourcesOf(params.textDocument.uri, text);
     return signatureHelp(text, document.offsetAt(params.position), current, parsed, answers);
-  });
+  }));
 
   // ---------------------------------------------------------------------------
   // Rename
@@ -1209,10 +1335,16 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     if (!own) return null;
     const file = (path: string) => path.replace(/^.*[\\/]/, '');
     const ownName = file(own).replace(/\.ents$/, '');
+    // A path that names this file: its own, or for a file of this
+    // computer's, one with the same real path (an import through a link,
+    // which a program reads first)
+    const ownReal = uri.startsWith('file:') ? realPathOf(own) ?? own : null;
+    const isOwn = (path: string) => path === own || (ownReal !== null && (realPathOf(path) ?? path) === ownReal);
+    const holdsOwn = (sources: ReadonlyMap<string, string> | undefined) => [...(sources?.keys() ?? [])].find(isOwn);
     const others = new Set([...documents.all().map((d) => d.uri), ...(await workspaceFiles(true))]);
     for (const other of others) {
       const path = pathFor(other);
-      if (!path || path === own || !sameFileSystem(other, uri)) continue;
+      if (!path || isOwn(path) || !sameFileSystem(other, uri)) continue;
       const text = await textOf(other);
       if (text === null) return `${path} could not be read, so whether it uses this module could not be checked`;
       // The module as far as it parses: its source imports, a test's
@@ -1228,18 +1360,18 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         continue;
       }
       const imports = getSourceImports(module, true);
-      const direct = imports.some((decl) => resolveModulePath(decl.module, path) === own);
+      const direct = imports.some((decl) => isOwn(resolveModulePath(decl.module, path)));
       if (recovered) {
         // What recovery left out may import it too: a test whose brace is not
         // closed yet, an import being written. Its imports are read from the
         // text left out, and a module one of them names holds it where that
         // module's program does.
         const omitted = recovered.leftOut.flatMap((span) => importedIn(text.slice(span.start, span.end))).map((spec) => resolveModulePath(spec, path));
-        let holds = direct || omitted.includes(own) || (imports.length > 0 && (await programOf(other, recovered.text))?.sources?.has(own));
+        let holds = direct || omitted.some(isOwn) || (imports.length > 0 && holdsOwn((await programOf(other, recovered.text))?.sources) !== undefined);
         for (const dep of omitted) {
           if (holds) break;
           const depText = await textOf(uriFor(dep, other));
-          holds = depText !== null && (await programOf(uriFor(dep, other), depText))?.sources?.has(own);
+          holds = depText !== null && holdsOwn((await programOf(uriFor(dep, other), depText))?.sources) !== undefined;
         }
         if (holds) return `${file(path)}, which uses this module, does not parse yet, so it could not be checked`;
         continue;
@@ -1250,8 +1382,10 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         if (direct) return `${file(path)}, which imports this module, could not be checked: its program does not load`;
         continue;
       }
-      if (!now.sources?.has(own)) continue;
-      const then = await programOf(other, text, new Map([[own, renamed]]));
+      // The renamed text in place of the file, by the path the program reads it by
+      const read = holdsOwn(now.sources);
+      if (read === undefined) continue;
+      const then = await programOf(other, text, new Map([[read, renamed]]));
       const errors = (program: ProgramCheckResult) => [...program.results.values()].flatMap((r) => r.errors.map((e) => e.message));
       const before = errors(now.program).map(withoutPlaces);
       const after = then ? errors(then.program) : ['the renamed program does not load'];
@@ -1263,18 +1397,18 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     return null;
   }
 
-  connection.onPrepareRename((params: PrepareRenameParams) => {
+  connection.onPrepareRename(whenChecked((params: PrepareRenameParams) => {
     const found = renamePlan(params);
     if (!found) return null;
     const { plan, document, start } = found;
     return { range: { start: document.positionAt(start), end: document.positionAt(start + plan.name.length) }, placeholder: plan.name };
-  });
+  }));
 
   // The edits are made of the text the plan was made of, at its version: the
   // document can change while the rename is checked, which awaits other
   // files. An edit of a document that changed meanwhile is refused, and a
   // client that can be told the version is.
-  connection.onRenameRequest(async (params: RenameParams): Promise<WorkspaceEdit | null> => {
+  connection.onRenameRequest(whenChecked(async (params: RenameParams): Promise<WorkspaceEdit | null> => {
     const found = renamePlan(params);
     if (!found) return null;
     const { plan, analysis, document } = found;
@@ -1301,7 +1435,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     }
     if (documents.get(uri)?.version !== version) throw refuse('The file changed while the rename was checked: try again');
     return versionedEdits ? { documentChanges: [{ textDocument: { uri, version }, edits }] } : { changes: { [uri]: edits } };
-  });
+  }));
 
   // The declarations of the document, for the outline, the breadcrumbs and
   // Go to Symbol. While a declaration does not parse, it is listed by its
@@ -1329,12 +1463,12 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     return [...symbols, ...leftOut].sort((a, b) => line(a) - line(b));
   }
 
-  connection.onDocumentSymbol((params: DocumentSymbolParams): DocumentSymbol[] => {
+  connection.onDocumentSymbol(whenChecked((params: DocumentSymbolParams): DocumentSymbol[] => {
     const document = documents.get(params.textDocument.uri);
     if (!document) return [];
     const text = document.getText();
     return declarationsOf(text, analysisOf(params.textDocument.uri, text), (offset) => document.positionAt(offset));
-  });
+  }));
 
   // Go to Symbol in Workspace: the declarations of the workspace's .ents
   // files (as the editor finds them) and of the open documents, with what
@@ -1393,10 +1527,18 @@ export function startServer(connection: Connection, options: ServerOptions = {})
 
   connection.onWorkspaceSymbol(async (params: WorkspaceSymbolParams): Promise<SymbolInformation[]> => {
     // An open document is read as it is open, also where the files found
-    // write its URI another way
+    // write its URI another way: a file is known by its real path, its
+    // symbolic links resolved (an open file reached through a link to the
+    // workspace's folder, or the folder through one).
+    const fileOf = (uri: string) => {
+      const path = pathFor(uri);
+      return path ? (realPathOf(path) ?? path) : uri;
+    };
     const open = documents.all().map((d) => d.uri);
-    const opened = new Set(open.map((uri) => pathFor(uri) ?? uri));
-    const uris = [...open, ...(await workspaceFiles()).filter((uri) => !opened.has(pathFor(uri) ?? uri))];
+    const opened = new Set(open.map(fileOf));
+    const uris = [...open, ...(await workspaceFiles()).filter((uri) => !opened.has(fileOf(uri)))];
+    // What the open documents answer from is checked first
+    await Promise.all(open.map((uri) => checking.get(uri)?.done));
     // The letters of the query, in order, in the name (as the editor matches)
     const query = params.query.toLowerCase();
     const matches = (name: string) => {
@@ -1417,7 +1559,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // What the compiler inferred, in the lines asked for: the types of names
   // bound with none written, the parameters of literal arguments. Only from
   // an analysis of the text as it is now, where it answers.
-  connection.languages.inlayHint.on((params: InlayHintParams): InlayHint[] => {
+  connection.languages.inlayHint.on(whenChecked((params: InlayHintParams): InlayHint[] => {
     const document = documents.get(params.textDocument.uri);
     if (!document) return [];
     const text = document.getText();
@@ -1426,12 +1568,12 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const from = document.offsetAt(params.range.start);
     const to = document.offsetAt(params.range.end);
     return inlayHints(analysis, from, to, (offset) => document.positionAt(offset), (offset) => answersAt(analysis, offset));
-  });
+  }));
 
   // The places of the symbol at a position, for the editor to highlight: where
   // it is declared and where it is assigned are writes, the other uses reads.
   // Answered as references are (see onReferences).
-  connection.onDocumentHighlight((params: DocumentHighlightParams): DocumentHighlight[] | null => {
+  connection.onDocumentHighlight(whenChecked((params: DocumentHighlightParams): DocumentHighlight[] | null => {
     const found = symbolAt(params);
     if (!found) {
       const field = payloadFieldAt(params) ?? clashAt(params);
@@ -1454,10 +1596,10 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       const write = i === 0 || (variable && (assigned.test(after) || set.has(offsetAt(analysis.text, range.start))));
       return { range, kind: write ? DocumentHighlightKind.Write : DocumentHighlightKind.Read };
     });
-  });
+  }));
 
   // The path of each import of another source file opens that file.
-  connection.onDocumentLinks((params: DocumentLinkParams): DocumentLink[] => {
+  connection.onDocumentLinks(whenChecked((params: DocumentLinkParams): DocumentLink[] => {
     const document = documents.get(params.textDocument.uri);
     if (!document) return [];
     const text = document.getText();
@@ -1477,9 +1619,9 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       links.push({ range: { start: document.positionAt(open + 1), end: document.positionAt(close) }, target });
     }
     return links;
-  });
+  }));
 
-  connection.onReferences((params: ReferenceParams): Location[] | null => {
+  connection.onReferences(whenChecked((params: ReferenceParams): Location[] | null => {
     const found = symbolAt(params);
     if (!found) {
       const field = payloadFieldAt(params) ?? clashAt(params);
@@ -1494,13 +1636,13 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     if (analysis.recovered?.unseenNames.has(symbol.name)) return null;
     const keys = params.context?.includeDeclaration ? [symbol.def, ...symbol.refs] : symbol.refs;
     return keys.map(key => locationOf(uri, symbol, key));
-  });
+  }));
 
   // -----------------------------------------------------------------------------
   // Semantic Tokens Handler
   // -----------------------------------------------------------------------------
 
-  connection.languages.semanticTokens.on((params) => {
+  connection.languages.semanticTokens.on(whenChecked((params) => {
     const document = documents.get(params.textDocument.uri);
     if (!document) return { data: [] };
 
@@ -1572,7 +1714,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     }
 
     return builder.build();
-  });
+  }));
 
   function getWordAtOffset(text: string, offset: number): { word: string; start: number; end: number } | null {
     // A literal (a string, one in single quotes, a piece of a template's
@@ -1626,6 +1768,28 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // -----------------------------------------------------------------------------
   // Document Events
   // -----------------------------------------------------------------------------
+
+  // A file changed outside the client (another tool, git): where it is not
+  // open, the server reads it from where it is saved, so the open documents
+  // whose programs have it are checked again, and what was listed of it is
+  // dropped. An open document is the client's, as it has it.
+  connection.onInitialized(() => {
+    if (watchesFiles) void connection.client.register(DidChangeWatchedFilesNotification.type, { watchers: [{ globPattern: '**/*.ents' }] });
+  });
+  // A file made or removed can be one a program could not find: each open
+  // document is checked again then.
+  connection.onDidChangeWatchedFiles((params: DidChangeWatchedFilesParams) => {
+    const again = new Set<TextDocument>();
+    for (const change of params.changes) {
+      if (documents.get(change.uri)) continue;
+      declaredIn.delete(change.uri);
+      for (const document of documents.all()) {
+        const reads = change.type !== FileChangeType.Changed ? sameFileSystem(document.uri, change.uri) : readsFile(document.uri, change.uri);
+        if (reads) again.add(document);
+      }
+    }
+    for (const document of again) validateTextDocument(document);
+  });
 
   documents.onDidClose(e => {
     analysisCache.delete(e.document.uri);

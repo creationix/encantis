@@ -156,9 +156,11 @@ export func f(p: Pt, xs: []u32, o: ?*u32) -> u32 {
 export func g(x: u8) -> u8 => x
 `
     const hover = hoverIn(source)
-    expect(hover(source.indexOf('x: i32'))).toBeNull()
-    expect(hover(source.indexOf('y: i32'))).toBeNull()
-    expect(hover(source.indexOf('p.x') + 2)).toContain('p.x:i32')
+    // A field is shown with its type where it is declared, and as a field,
+    // not the variable it is of, where it is used (#311)
+    expect(hover(source.indexOf('x: i32'))).toBe('```encantis\nx: i32\n```')
+    expect(hover(source.indexOf('y: i32'))).toBe('```encantis\ny: i32\n```')
+    expect(hover(source.indexOf('p.x') + 2)).toBe('```encantis\np.x: i32\n```')
     expect(hover(source.indexOf('i, v'))).toContain('let i: u32')
     expect(hover(source.indexOf('v in'))).toContain('let v: u32')
     expect(hover(source.indexOf('q = o'))).toContain('let q: *u32')
@@ -541,7 +543,7 @@ export func k(n: u32) -> u32 => id2(n)
 export func s() -> []u8 => "abc"
 `
     const server = editedServer(before)
-    expect(shown(server.at('onHover', before.indexOf('q: P')))).toBe('```encantis\ninput q: (x: i32, y: i32)\n```')
+    expect(shown(server.at('onHover', before.indexOf('q: P')))).toBe('```encantis\ninput q: P\n```')
     expect(shown(server.at('onHover', before.indexOf('=> v') + 3))).toContain('in `id(T = P)`')
     expect(shown(server.at('onHover', before.indexOf('"abc"')))).toContain('"abc":[]u8 = 0x')
     const broken = `${before.replace('y: i32)\n', 'y:\n').replace('func gone() -> u64 => 1', 'func gone() -> u64 =>')}func h(x: f64) -> []u8 {\n  let min = "min"\n  return h(id2(1.5)\n}\n`
@@ -587,7 +589,7 @@ export func s() -> []u8 => "abc"
     // Its program is read first (here it cannot be): no file is read, and
     // what is waited for is done before a timer is.
     await Bun.sleep(0)
-    expect(shown(server.at('onHover', before.indexOf('q: P')))).toBe('```encantis\ninput q: (x: i32, y: i32)\n```')
+    expect(shown(server.at('onHover', before.indexOf('q: P')))).toBe('```encantis\ninput q: P\n```')
     const broken = before.replace('y: i32)\n', 'y:\n')
     server.change(broken)
     await Bun.sleep(0)

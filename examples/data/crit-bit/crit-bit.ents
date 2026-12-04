@@ -304,7 +304,7 @@ test "first is the smallest key" {
   assert insert("figs")
   let k = first()
   assert k.len == 3
-  assert(k[0] ?? 0) == 'f'
+  assert (k[0] ?? 0) == 'f'
 }
 
 test "an insert the pool has no room for takes none of it" {

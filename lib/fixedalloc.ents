@@ -47,7 +47,7 @@ test "a FixedVec: its elements lie right after the header" {
   let scope = mark()
   defer reset(scope)
   let v = fixedvec(3, u64)
-  assert(v.buf as u32) == (v as u32) + sizeof(FixedVec(3, u64))
+  assert (v.buf as u32) == (v as u32) + sizeof(FixedVec(3, u64))
   assert sizeof(FixedVec(3, u64)) == 8
   assert v.push(1)
   assert v.push(2)
@@ -76,7 +76,7 @@ test "a Ring" {
   let scope = mark()
   defer reset(scope)
   let r = ring(3, u64)
-  assert(r.items as u32) == (r as u32) + sizeof(Ring(3, u64))
+  assert (r.items as u32) == (r as u32) + sizeof(Ring(3, u64))
   for i in 7 {
     r.ring_push((i * i) as u64)
   }

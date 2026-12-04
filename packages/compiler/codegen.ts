@@ -4,7 +4,7 @@
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType } from './ast'
 import { typeKey, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
-import { isSourceImport, resolveModulePath } from './loader'
+import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import type { LoadedModule } from './loader'
 import {
   type ResolvedType,
@@ -5493,7 +5493,7 @@ export function programToWat(
   // them, which only the imports outside tests decide: a test's import of a
   // module checks that module earlier, and one that only tests import is not
   // in that build at all, and is laid out after the program's data (9.0).
-  const programOrder = options?.includeTests ? modulesWithoutTests(modules, entryPath) : null
+  const programOrder = options?.includeTests ? modulesWithoutTests(loadedModules, entryPath) : null
   const rankOf = new Map(programOrder?.map((path, i) => [path, i]))
   if (programOrder) {
     const at = (path: string) => rankOf.get(path) ?? programOrder.length
@@ -5605,7 +5605,7 @@ export function programToWat(
   // the other module's function or global.
   function sourceImportNames(decl: AST.ImportDecl, path: string): Map<AST.ImportItem, string> {
     const found = new Map<AST.ImportItem, string>()
-    const depPath = resolveModulePath(decl.module, path)
+    const depPath = resolveModulePath(decl.module, path, aliasesOf(loadedModules))
     const depNames = perModuleNameMap.get(depPath)
     if (!depNames) return found
     for (const item of decl.items) {

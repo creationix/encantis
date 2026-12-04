@@ -30,9 +30,9 @@ test "subword casts from wide ints normalize" {
 }
 
 test "signed widening of expressions and calls" {
-  assert(sum_wide(-3) >> 64) as i64 == -1
-  assert(call_wide() >> 100) as i64 == -1
-  assert(sum_wide(3) >> 64) as i64 == 0
+  assert (sum_wide(-3) >> 64) as i64 == -1
+  assert (call_wide() >> 100) as i64 == -1
+  assert (sum_wide(3) >> 64) as i64 == 0
   assert hi_of(-5) == -1
   assert hi_of(5) == 0
 }
@@ -56,5 +56,5 @@ test "widening and narrowing round trips" {
   assert narrow32(widen_u(0x100000003)) == 3
   assert hi_s(-1) == 0xFFFFFFFFFFFFFFFF
   assert hi_s(5) == 0
-  assert(widen_u(0xFFFFFFFFFFFFFFFF) >> 64) as u64 == 0     // zero-extended
+  assert (widen_u(0xFFFFFFFFFFFFFFFF) >> 64) as u64 == 0     // zero-extended
 }

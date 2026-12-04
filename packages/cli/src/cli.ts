@@ -280,6 +280,7 @@ switch (command) {
     }
 
     const check = typecheckProgram(load.modules, entryPath, { includeTests: true })
+    if (!jsonOutput) printCheckWarnings(check, load.modules)
 
     if (check.errors.length > 0) {
       if (jsonOutput) {
@@ -293,7 +294,7 @@ switch (command) {
     const moduleCount = load.modules.size
     const declCount = [...load.modules.values()].reduce((sum, m) => sum + m.module.decls.length, 0)
     if (jsonOutput) {
-      console.log(JSON.stringify({ ok: true, modules: moduleCount, declarations: declCount }))
+      console.log(JSON.stringify({ ok: true, modules: moduleCount, declarations: declCount, warnings: checkDiagnostics(check, load.modules, 'warnings') }))
     } else {
       console.log(`OK: ${declCount} declarations across ${moduleCount} module${moduleCount > 1 ? 's' : ''}`)
     }
@@ -354,6 +355,7 @@ switch (command) {
     }
 
     const check = typecheckProgram(load.modules, entryPath, { includeTests: false })
+    printCheckWarnings(check, load.modules)
 
     if (check.errors.length > 0) {
       printCheckErrors(check, load.modules)
@@ -593,6 +595,7 @@ switch (command) {
         process.exit(1)
       }
       const check = typecheckProgram(load.modules, entryPath, { includeTests: false })
+      printCheckWarnings(check, load.modules)
       if (check.errors.length > 0) {
         printCheckErrors(check, load.modules)
         process.exit(1)
@@ -619,14 +622,32 @@ switch (command) {
       env: process.env as Record<string, string>,
     })
     const compiled = await WebAssembly.compile(buffer)
-    const instance = await WebAssembly.instantiate(compiled, {
-      wasi_snapshot_preview1: wasi.wasiImport,
-    })
+    // What WASI needs of the module, said before it runs (reference 7.2)
+    const exported = new Map(WebAssembly.Module.exports(compiled).map((e) => [e.name, e.kind]))
+    if (exported.get('_start') !== 'function') {
+      console.error(`Error: ${inputFile} exports no _start function to run: write export "_start" func main()`)
+      process.exit(1)
+    }
+    if (exported.get('memory') !== 'memory') {
+      console.error(`Error: ${inputFile} does not export its memory as "memory", which WASI reads: write export memory`)
+      process.exit(1)
+    }
+    let instance: WebAssembly.Instance
+    try {
+      instance = await WebAssembly.instantiate(compiled, {
+        wasi_snapshot_preview1: wasi.wasiImport,
+      })
+    } catch (e: unknown) {
+      console.error(`Error: ${inputFile} did not start: ${(e as Error).message}`)
+      process.exit(1)
+    }
     try {
       wasi.start(instance)
     } catch (e: unknown) {
       const err = e as { code?: string; exitCode?: number }
-      if (err.code !== 'ERR_WASI_EXIT' || err.exitCode !== 0) throw e
+      if (err.code === 'ERR_WASI_EXIT') process.exit(err.exitCode ?? 1)
+      console.error(`Error: ${inputFile} trapped: ${trapMessage(e)}`)
+      process.exit(1)
     }
     break
   }
@@ -673,6 +694,7 @@ switch (command) {
       }
 
       const check = typecheckProgram(load.modules, entryPath, { includeTests: true })
+      printCheckWarnings(check, load.modules)
       if (check.errors.length > 0) {
         printCheckErrors(check, load.modules)
         totalFailed++
@@ -738,8 +760,11 @@ switch (command) {
             const loc = offsetToLineCol(source, failedOffset)
             const line = source.split('\n')[loc.line - 1]?.trim() ?? ''
             detail = `\n         ${testFile}:${loc.line}: ${line}`
+          } else {
+            // A trap: what the engine says of it
+            detail = `\n         ${trapMessage(e)}`
           }
-          allResults.push({ file: testFile, name: title, pass: false, error: e.message })
+          allResults.push({ file: testFile, name: title, pass: false, error: failedOffset >= 0 ? e.message : trapMessage(e) })
           console.log(`  FAIL: ${title}${detail}`)
         }
       }
@@ -822,8 +847,9 @@ interface CheckDiagnostic {
   notes?: { file: string; line: number; col: number; message: string }[]
 }
 
-// The check errors of a program, each at its place in the module that has it.
-function checkDiagnostics(check: ProgramCheckResult, modules: Map<string, { source: string }>): CheckDiagnostic[] {
+// The check errors of a program (or its warnings), each at its place in the
+// module that has it.
+function checkDiagnostics(check: ProgramCheckResult, modules: Map<string, { source: string }>, kind: 'errors' | 'warnings' = 'errors'): CheckDiagnostic[] {
   const diagnostics: CheckDiagnostic[] = []
   for (const [path, result] of check.results) {
     // A note can be in another module: the call there that asked for the
@@ -832,7 +858,7 @@ function checkDiagnostics(check: ProgramCheckResult, modules: Map<string, { sour
       const loc = offsetToLineCol(modules.get(file)?.source ?? '', offset)
       return { file, line: loc.line, col: loc.column }
     }
-    for (const error of result.errors) {
+    for (const error of kind === 'warnings' ? [...result.warnings].sort((a, b) => a.offset - b.offset) : result.errors) {
       const diagnostic: CheckDiagnostic = { ...at(error.offset), message: error.message }
       if (error.notes) diagnostic.notes = error.notes.map((note) => ({ ...at(note.offset, note.path), message: note.message }))
       diagnostics.push(diagnostic)
@@ -862,6 +888,16 @@ function orNestingError<T>(write: () => T, modules: Map<string, { source: string
 function printCheckErrors(check: ProgramCheckResult, modules: Map<string, { source: string }>): void {
   for (const d of checkDiagnostics(check, modules)) {
     console.error(`${d.file}:${d.line}:${d.col}: ${d.message}`)
+    for (const note of d.notes ?? []) console.error(`  ${note.message} ${note.file}:${note.line}:${note.col}`)
+  }
+}
+
+// The warnings of a program, to stderr: file:line:col: warning: message.
+// They never fail the command, and are left out where there are errors.
+function printCheckWarnings(check: ProgramCheckResult, modules: Map<string, { source: string }>): void {
+  if (check.errors.length > 0) return
+  for (const d of checkDiagnostics(check, modules, 'warnings')) {
+    console.error(`${d.file}:${d.line}:${d.col}: warning: ${d.message}`)
     for (const note of d.notes ?? []) console.error(`  ${note.message} ${note.file}:${note.line}:${note.col}`)
   }
 }
@@ -898,6 +934,13 @@ async function checkedInProgram(
     if (result) return { module: load.entry.module, check: result, sources: new Map([...load.modules].map(([path, loaded]) => [path, loaded.source])) }
   }
   return { module: parsed, check: typecheck(parsed) }
+}
+
+// What a test that trapped (divide by zero, out of bounds, unreachable) says
+// of it: the engine's message, without where the host called it.
+function trapMessage(e: unknown): string {
+  const err = e instanceof Error ? e : new Error(String(e))
+  return `${err.name}: ${err.message.replace(/ \(evaluating '[^']*'\)$/, '')}`
 }
 
 // How much a size changed, as a signed percentage: -45.8%, +0.8%.

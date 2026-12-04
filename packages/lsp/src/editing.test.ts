@@ -3,17 +3,22 @@
 // only keeps the handlers the server registers.
 
 import { describe, expect, test } from 'bun:test'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { type CompletionItem, CompletionItemKind, type Connection, type DocumentSymbol, type SignatureHelp, type WorkspaceEdit } from 'vscode-languageserver/lib/common/api'
 import { posix, win32 } from 'node:path'
-import { pathFor, pathOf, type ServerOptions, startServer, uriFor } from './serve'
+import { pathFor, pathOf, type ServerOptions, startServer, uriFor, uriOf } from './serve'
 
 type Handler = (params: unknown) => unknown
 
 function server(options: ServerOptions = {}) {
   const handlers = new Map<string, Handler>()
   const sent = new Map<string, { message: string }[]>()
+  const registered: unknown[] = []
   const connection = new Proxy({}, {
     get(_target, name: string) {
+      if (name === 'client') return { register: async (type: { method: string }, options: unknown) => registered.push([type.method, options]) }
       if (name === 'languages') return { semanticTokens: { on: (h: Handler) => handlers.set('tokens', h) }, inlayHint: { on: (h: Handler) => handlers.set('onInlayHint', h) } }
       if (name === 'listen') return () => {}
       if (name === 'sendDiagnostics') return (p: { uri: string; diagnostics: { message: string }[] }) => sent.set(p.uri, p.diagnostics)
@@ -31,6 +36,7 @@ function server(options: ServerOptions = {}) {
   }
   return {
     sent,
+    registered,
     async open(uri: string, text: string) {
       sent.delete(uri)
       handlers.get('onDidOpenTextDocument')?.({ textDocument: { uri, languageId: 'encantis', version: version++, text } })
@@ -101,7 +107,11 @@ describe('the outline', () => {
     // A name is selected where it is written, and an export says so.
     const area = symbols.find((x) => x.name === 'area') as DocumentSymbol
     expect(area.selectionRange.start).toEqual({ line: 10, character: 12 })
-    expect(area.detail).toBe('export (p: (x: i32, y: i32), k: i32) -> i32')
+    // A type is shown by its name, as written (#310), and a struct's fields
+    // with their types (#311)
+    expect(area.detail).toBe('export (p: Point, k: i32) -> i32')
+    expect(symbols.find((x) => x.name === 'shift')?.detail).toBe('(p: *mut Point, by: i32) -> ()')
+    expect(symbols.find((x) => x.name === 'Point')?.children?.map((f) => f.detail)).toEqual(['i32', 'i32'])
   })
 
   test('lists the functions declared in a body inside the function', async () => {
@@ -1186,5 +1196,230 @@ describe("a web editor's documents", () => {
     for (let i = 0; i < 100 && !s.sent.get(main)?.length; i++) await Bun.sleep(5)
     expect(asked).toEqual(['vscode-vfs://github/o/r/util.ents'])
     expect(s.sent.get(main)?.map((d) => d.message)).toContain("'mul' is not exported from './util'")
+  })
+})
+
+describe('the program as it is', () => {
+  const hovered = async (s: ReturnType<typeof server>, file: string, text: string, offset: number) =>
+    (await s.at<Promise<{ contents: { value: string } } | null>>('onHover', file, text, offset))?.contents.value ?? null
+
+  // A request sent while a document's first check runs waits for it (#308)
+  test('a request during the first check of a file waits for it', async () => {
+    const main = 'file:///ws/main.ents'
+    const text = 'import "./lib" "dbl" func dbl(x: u32) -> u32\nexport func f(n: u32) -> u32 => dbl(n)\n'
+    const s = server({ readFile: async (path) => (await Bun.sleep(50), path.endsWith('lib.ents') ? 'export func dbl(x: u32) -> u32 => x * 2\n' : null) })
+    s.ask('onDidOpenTextDocument', { textDocument: { uri: main, languageId: 'encantis', version: 1, text } })
+    expect(await hovered(s, main, text, text.indexOf('n: u32'))).toBe('```encantis\ninput n: u32\n```')
+    expect(await s.ask<Promise<unknown[]>>('onDocumentSymbol', { textDocument: { uri: main } })).toHaveLength(2)
+  })
+
+  // An open file reached through a link to the workspace's folder is listed
+  // once (#309)
+  test('workspace symbols of a file open by another path are listed once', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-ws-'))
+    try {
+      await mkdir(join(dir, 'real'))
+      await writeFile(join(dir, 'real', 'a.ents'), 'export func win_ceiling() -> u32 => 1\n')
+      await symlink(join(dir, 'real'), join(dir, 'link'))
+      const s = server({ findFiles: async () => [uriOf(join(dir, 'link', 'a.ents'))], readFile: async () => null })
+      await s.open(uriOf(join(dir, 'real', 'a.ents')), 'export func win_ceiling() -> u32 => 1\n')
+      const found = await s.ask<Promise<{ name: string }[]>>('onWorkspaceSymbol', { query: 'win' })
+      expect(found.map((f) => f.name)).toEqual(['win_ceiling'])
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
+  // A file that is not open is read again when it changes on disk (#313)
+  test('a file changed outside the client is read again', async () => {
+    const main = 'file:///ws/main.ents'
+    const lib = 'file:///ws/lib.ents'
+    const files = new Map([[pathOf(lib) as string, 'export func dbl(x: u32) -> u32 => x * 2\n']])
+    const s = server({ readFile: async (path) => files.get(path) ?? null })
+    s.ask('onInitialize', { capabilities: { workspace: { didChangeWatchedFiles: { dynamicRegistration: true } } } })
+    s.ask('onInitialized', {})
+    expect(s.registered).toEqual([['workspace/didChangeWatchedFiles', { watchers: [{ globPattern: '**/*.ents' }] }]])
+    const text = 'import "./lib" "dbl" func dbl(x: u32) -> u32\nexport func f(n: u32) -> u32 => dbl(n)\n'
+    await s.open(main, text)
+    expect(s.sent.get(main)).toEqual([])
+    files.set(pathOf(lib) as string, 'export func dbl(x: u64) -> u64 => x * 2\n')
+    s.sent.delete(main)
+    s.ask('onDidChangeWatchedFiles', { changes: [{ uri: lib, type: 2 }] })
+    for (let i = 0; i < 200 && !s.sent.has(main); i++) await Bun.sleep(5)
+    expect(s.sent.get(main)?.map((d) => d.message).join('\n')).toContain('dbl')
+  })
+
+  // A dependency that stops parsing, and is then repaired, is still the
+  // program's: its change is seen (#313)
+  test('a dependency that did not load is read again when it changes', async () => {
+    const main = 'file:///ws/main.ents'
+    const lib = 'file:///ws/lib.ents'
+    const files = new Map([[pathOf(lib) as string, 'export func dbl(x: u32) -> u32 => x * 2\n']])
+    const s = server({ readFile: async (path) => files.get(path) ?? null })
+    const text = 'import "./lib" "dbl" func dbl(x: u32) -> u32\nexport func f(n: u32) -> u32 => dbl(n)\n'
+    await s.open(main, text)
+    const changed = async (source: string) => {
+      files.set(pathOf(lib) as string, source)
+      s.sent.delete(main)
+      s.ask('onDidChangeWatchedFiles', { changes: [{ uri: lib, type: 2 }] })
+      for (let i = 0; i < 200 && !s.sent.has(main); i++) await Bun.sleep(5)
+      return s.sent.has(main)
+    }
+    expect(await changed('export func dbl(x: u32 -> u32 => x * 2\n')).toBe(true)
+    expect(await changed('export func dbl(x: u64) -> u64 => x * 2\n')).toBe(true)
+    expect(s.sent.get(main)?.map((d) => d.message).join('\n')).toContain('dbl')
+  })
+
+  // A file the program imports through a link, changed where it is saved
+  // (#313)
+  test('a change to a file imported through a link is seen', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-watch-'))
+    try {
+      await writeFile(join(dir, 'lib.ents'), 'export func dbl(x: u32) -> u32 => x * 2\n')
+      await symlink('lib.ents', join(dir, 'link.ents'))
+      const s = server({ readFile: (path) => readFile(path, 'utf8').catch(() => null) })
+      const main = uriOf(join(dir, 'main.ents'))
+      await s.open(main, 'import "./link" "dbl" func dbl(x: u32) -> u32\nexport func f(n: u32) -> u32 => dbl(n)\n')
+      expect(s.sent.get(main)).toEqual([])
+      await writeFile(join(dir, 'lib.ents'), 'export func dbl(x: u64) -> u64 => x * 2\n')
+      s.sent.delete(main)
+      s.ask('onDidChangeWatchedFiles', { changes: [{ uri: uriOf(join(dir, 'lib.ents')), type: 2 }] })
+      for (let i = 0; i < 200 && !s.sent.has(main); i++) await Bun.sleep(5)
+      expect(s.sent.get(main)?.map((d) => d.message).join('\n')).toContain('dbl')
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
+  // An in/out parameter is shown with its own type, not its result's
+  test('an in/out parameter hovers with the type it is written with', async () => {
+    const uri = 'file:///ws/io.ents'
+    const text = 'type Feet = u32\ntype Meters = u32\nexport func f(x: Feet) -> (x: Meters) {}\n'
+    const s = server()
+    await s.open(uri, text)
+    expect(await hovered(s, uri, text, text.indexOf('x: Feet'))).toContain('x: Feet')
+    expect(await hovered(s, uri, text, text.indexOf('x: Meters'))).toContain('x: Meters')
+  })
+
+  // Two checks of one text, the second started as a file it reads changed:
+  // the first, finishing last, does not publish over the second
+  test('a check superseded by a later one of the same text publishes nothing', async () => {
+    const main = 'file:///ws/main.ents'
+    const lib = pathOf('file:///ws/lib.ents') as string
+    let source = 'export func dbl(x: u32) -> u32 => x * 2\n'
+    let reads = 0
+    const s = server({
+      readFile: async (path) => {
+        if (path !== lib) return null
+        const now = source
+        if (reads++ === 0) await Bun.sleep(150)
+        return now
+      },
+    })
+    const text = 'import "./lib" "dbl" func dbl(x: u32) -> u32\nexport func f(n: u32) -> u32 => dbl(n)\n'
+    s.ask('onDidOpenTextDocument', { textDocument: { uri: main, languageId: 'encantis', version: 1, text } })
+    await Bun.sleep(10)
+    source = 'export func dbl(x: u64) -> u64 => x * 2\n'
+    s.ask('onDidChangeWatchedFiles', { changes: [{ uri: 'file:///ws/lib.ents', type: 2 }] })
+    for (let i = 0; i < 200 && !s.sent.get(main)?.length; i++) await Bun.sleep(5)
+    expect(s.sent.get(main)?.map((d) => d.message).join('\n')).toContain('dbl')
+    await Bun.sleep(250)
+    expect(s.sent.get(main)?.map((d) => d.message).join('\n')).toContain('dbl')
+    expect(await hovered(s, main, text, text.indexOf('n: u32'))).toBe('```encantis\ninput n: u32\n```')
+  })
+
+  // An open document is what a program that imports it through a link reads,
+  // not the file as it is saved
+  test('a file imported through a link is read as it is open', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-open-'))
+    try {
+      await writeFile(join(dir, 'lib.ents'), 'export func dbl(x: u32) -> u32 => x * 2\nexport func one() -> u32 => 1\n')
+      await symlink('lib.ents', join(dir, 'link.ents'))
+      const s = server({ readFile: (path) => readFile(path, 'utf8').catch(() => null) })
+      await s.open(uriOf(join(dir, 'lib.ents')), 'export func dbl(x: u64) -> u64 => x * 2\nexport func one() -> u32 => 1\n')
+      const main = uriOf(join(dir, 'main.ents'))
+      // The link read first, and the file it links to after it: both are
+      // the open document
+      await s.open(main, 'import "./link" "dbl" func dbl(x: u32) -> u32\nimport "./lib" "one" func one() -> u32\nexport func f(n: u32) -> u32 => dbl(n) + one()\n')
+      expect(s.sent.get(main)?.map((d) => d.message).join('\n')).toContain('dbl')
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
+  // A module that reads this one through a link, before it reads it by its
+  // own path, uses it all the same: a field it needs is not renamed
+  test('a field a module reading the file through a link needs is not renamed', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-rename-'))
+    try {
+      const libText = 'export func pair(n: u32) -> (count: u32, clipped: bool) => (count: n, clipped: n > 9)\nexport func one() -> u32 => 1\n'
+      const mainText = 'import "./link" "pair" func pair(n: u32) -> (count: u32, clipped: bool)\nimport "./lib" "one" func one() -> u32\nexport func f() -> u32 => pair(3).count + one()\n'
+      await writeFile(join(dir, 'lib.ents'), libText)
+      await writeFile(join(dir, 'main.ents'), mainText)
+      await symlink('lib.ents', join(dir, 'link.ents'))
+      const lib = uriOf(join(dir, 'lib.ents'))
+      const main = uriOf(join(dir, 'main.ents'))
+      const s = server({ findFiles: async () => [lib, main], readFile: (path) => readFile(path, 'utf8').catch(() => null) })
+      await s.open(lib, libText)
+      const rename = (offset: number, newName: string) => s.at<Promise<WorkspaceEdit>>('onRenameRequest', lib, libText, offset, { newName })
+      await expect(rename(libText.indexOf('count:'), 'total')).rejects.toThrow("renamed to 'total', main.ents, which uses this module, would not check")
+      // A field main.ents only names in its import is renamed
+      expect(applied(libText, await rename(libText.indexOf('clipped:'), 'cut'), lib)).toContain('(count: u32, cut: bool)')
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
+  // A comment in a written type is left out of it, and a field named like a
+  // builtin is the field
+  test('a written type without its comments, and a field named like a builtin', async () => {
+    const uri = 'file:///ws/c.ents'
+    const text = 'type Pt = (q: i32, r: i32)\ntype S = (max: (i32) -> bool, at: (a: i32, // coordinate\n  b: Pt))\nexport func f(s: S, p: (a: i32, // coordinate\n  b: Pt)) -> i32 => p.a\n'
+    const s = server()
+    await s.open(uri, text)
+    expect(await hovered(s, uri, text, text.indexOf('max:'))).toBe('```encantis\nmax: (i32) -> bool\n```')
+    expect(await hovered(s, uri, text, text.indexOf('at:'))).toBe('```encantis\nat: (a: i32, b: Pt)\n```')
+    expect(await hovered(s, uri, text, text.indexOf('p: ('))).toBe('```encantis\ninput p: (a: i32, b: Pt)\n```')
+  })
+
+  // A type is shown by the name it is written with (#310), and a banner is
+  // no doc comment (#311)
+  test('hover shows a type by its name, and a section banner is not a doc', async () => {
+    const uri = 'file:///ws/v.ents'
+    const text = `// --- The canonical types ---
+type Pt = (q: i32, r: i32)
+func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
+
+// A board
+type Board = (a: i32, b: Pt)
+export func f(cells: *mut Vec(Pt), b: *Board) -> u32 {
+  let c = cells
+  return c.len + b.a as u32
+}
+`
+    const s = server()
+    await s.open(uri, text)
+    expect(await hovered(s, uri, text, text.indexOf('cells:'))).toBe('```encantis\ninput cells: *mut Vec(Pt)\n```')
+    expect(await hovered(s, uri, text, text.indexOf('c = cells'))).toBe('```encantis\nlet c: *mut Vec(Pt)\n```')
+    expect(await hovered(s, uri, text, text.indexOf('cells\n'))).toBe('```encantis\ninput cells: *mut Vec(Pt)\n```')
+    expect(await hovered(s, uri, text, text.indexOf('Pt ='))).toBe('```encantis\ntype Pt = (q: i32, r: i32)\n```')
+    expect(await hovered(s, uri, text, text.indexOf('Board ='))).toBe('```encantis\ntype Board = (a: i32, b: Pt)\n```\n\nA board')
+    expect(await hovered(s, uri, text, text.indexOf('b.a') + 2)).toBe('```encantis\nb.a: i32\n```')
+    expect(await hovered(s, uri, text, text.indexOf('b: Pt'))).toBe('```encantis\nb: Pt\n```')
+  })
+
+  // Go to definition on a field and on an import's path (#312)
+  test('go to definition on a field and on an import path', async () => {
+    const main = 'file:///ws/main.ents'
+    const lib = 'file:///ws/lib.ents'
+    const libText = 'export func Box(comptime T: type) -> type => (q: T, r: T)\n'
+    const s = server({ readFile: async (path) => (path === pathOf(lib) ? libText : null) })
+    const text = 'import "./lib" "Box" func Box(comptime T: type) -> type\ntype Local = (x: i32)\nexport func f(p: Box(i32), l: Local) -> i32 => p.q + l.x\n'
+    await s.open(main, text)
+    type Place = { uri: string; range: { start: { line: number; character: number } } }
+    const at = (place: Place | null) => place && `${place.uri.slice(-9)}:${place.range.start.line}:${place.range.start.character}`
+    expect(at(await s.at<Promise<Place>>('onDefinition', main, text, text.indexOf('l.x') + 2))).toBe('main.ents:1:14')
+    expect(at(await s.at<Promise<Place>>('onDefinition', main, text, text.indexOf('p.q') + 2))).toBe(`/lib.ents:0:${libText.indexOf('q:')}`)
+    expect(at(await s.at<Promise<Place>>('onDefinition', main, text, text.indexOf('./lib') + 3))).toBe('/lib.ents:0:0')
   })
 })

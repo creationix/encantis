@@ -42,25 +42,25 @@ test "each kind of string has its length" {
   assert return_cstr().len == 14
   let both = return_slice_of_slices()
   assert both.len == 2
-  assert(both[0] ?? "").len == 5
-  assert(both[1] ?? "").len == 5
+  assert (both[0] ?? "").len == 5
+  assert (both[1] ?? "").len == 5
   let rows = return_nested_cstr()
   assert rows.len == 2
   assert rows[1].len == 5
-  assert(rows[1][0] ?? 0) == 'W'
+  assert (rows[1][0] ?? 0) == 'W'
 }
 
 test "a template is its fragments" {
   let parts = template_literal("Ann", "red")
   assert parts.len == 5
-  assert(parts[0] ?? "").len == 8     // "Welcome "
-  assert(parts[1] ?? "").len == 3     // name
-  assert(parts[2] ?? "").len == 11    // " who likes "
-  assert(parts[3] ?? "").len == 3     // color
-  assert(parts[4] ?? "").len == 1     // "."
+  assert (parts[0] ?? "").len == 8     // "Welcome "
+  assert (parts[1] ?? "").len == 3     // name
+  assert (parts[2] ?? "").len == 11    // " who likes "
+  assert (parts[3] ?? "").len == 3     // color
+  assert (parts[4] ?? "").len == 1     // "."
   let texts = template_null_literal("Ann", "red")
   assert texts.len == 5
   let name = texts[1] ?? "?"
   assert name.len == 3
-  assert(name[0] ?? 0) == 'A'
+  assert (name[0] ?? 0) == 'A'
 }
