@@ -13299,16 +13299,27 @@ class CheckContext {
     }
     // A struct, and whether it is reached through a pointer to it
     type Reached = { struct: TupleRT; pointer: boolean }
-    const structOf = (type: AST.Type): Reached | null => {
-      const pointer = type.kind === 'PointerType'
-      const named = type.kind === 'PointerType' ? type.pointee : type
-      const struct = named.kind === 'TypeRef' ? structNamed(named.name) : null
-      return struct && { struct, pointer }
+    const reach = (type: ResolvedType): Reached | null => {
+      const u = unwrap(type)
+      if (u.kind === 'tuple') return { struct: u, pointer: false }
+      const pointee = u.kind === 'pointer' && !u.optional ? unwrap(u.pointee) : null
+      return pointee?.kind === 'tuple' ? { struct: pointee, pointer: true } : null
+    }
+    // A parameter's type written without the type parameters is the type it
+    // is in every instance: resolved in full, through aliases and applied
+    // generic types, as a look whose errors the signature reports
+    const mentions = (node: unknown): boolean => {
+      if (Array.isArray(node)) return node.some(mentions)
+      if (node === null || typeof node !== 'object') return false
+      const n = node as { kind?: string; name?: string }
+      if (n.kind === 'TypeRef' && n.name !== undefined && typeParams.has(n.name)) return true
+      return Object.entries(node).some(([key, value]) => key !== 'span' && mentions(value))
     }
     const params = new Map<string, Reached>()
     for (const param of genericParams(decl)) {
-      const reached = !param.comptime && param.ident ? structOf(param.type) : null
-      if (reached && param.ident) params.set(param.ident, reached)
+      if (param.comptime || !param.ident || mentions(param.type)) continue
+      const reached = reach(this.attempt(null, () => this.resolveType(param.type)))
+      if (reached) params.set(param.ident, reached)
     }
     // The struct a receiver is, or points to: a parameter, in parentheses,
     // through .* of a pointer, or a field of one that is a struct or a
@@ -13325,10 +13336,7 @@ class CheckContext {
       if (expr.member.kind !== 'field') return null
       const name = expr.member.name
       const type = outer.struct.fields.find((f) => f.name === name)?.type
-      const u = type && unwrap(type)
-      if (u?.kind === 'tuple') return { struct: u, pointer: false }
-      const pointee = u?.kind === 'pointer' && !u.optional ? unwrap(u.pointee) : null
-      return pointee?.kind === 'tuple' ? { struct: pointee, pointer: true } : null
+      return type ? reach(type) : null
     }
     const visit = (node: unknown): void => {
       if (Array.isArray(node)) {

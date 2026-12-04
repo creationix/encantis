@@ -1541,6 +1541,22 @@ export func c(p: *P) -> u32 => p.n
     const offsets = rename(source, module, check, field)?.locations.map(l => l.offset)
     expect(offsets).toEqual([field, program.indexOf('.n') + 1, program.lastIndexOf('.n') + 1])
   })
+  test('edits a field of a parameter whose type is an alias, of the struct or of a pointer to it', () => {
+    const program = `type P = (n: u32, x: u32)
+type Q = P
+type R = Q
+type Ptr = *P
+type Ptr2 = Ptr
+func Box(comptime T: type) -> type => (v: T, at: *P)
+func get(comptime T: type, a: Q, b: R, c: Ptr, d: Ptr2, e: *R, f: Box(u8), t: T) -> u32 => a.n + b.n + c.n + d.n + e.n + f.at.n
+`
+    const { source, module, check } = setup(program)
+    const field = program.indexOf('n: u32')
+    const offsets = rename(source, module, check, field)?.locations.map(l => l.offset)
+    const uses = [...program.matchAll(/\.n\b/g)].map((m) => (m.index ?? 0) + 1)
+    expect(uses.length).toBe(6)
+    expect(offsets).toEqual([field, ...uses])
+  })
   test('edits a field reached through .*, parentheses or a field of a field', () => {
     const program = `type P = (n: u32, x: u32)
 type Q = (at: P, to: *P)
