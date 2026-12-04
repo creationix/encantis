@@ -8512,7 +8512,7 @@ test "a body is a block or one expression" {
   assert sign(0) == 0
   run(3)
   assert ticks == 10
-  dropped([1, 2, 3])
+  dropped(&[1, 2, 3])
   assert ticks == 14
 }
 ```
