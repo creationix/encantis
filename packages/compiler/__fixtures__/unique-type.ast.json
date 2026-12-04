@@ -27,7 +27,6 @@
     },
     {
       "kind": "FuncDecl",
-      "inline": false,
       "ident": "use_index",
       "signature": {
         "kind": "FuncSignature",
@@ -101,7 +100,6 @@
     },
     {
       "kind": "FuncDecl",
-      "inline": false,
       "ident": "main",
       "signature": {
         "kind": "FuncSignature",

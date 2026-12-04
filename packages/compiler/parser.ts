@@ -281,19 +281,19 @@ const FN_DECL = /(^|[{;(,])\s*\bfn(\(|\s+[A-Za-z_]\w*\()/g
 // A function named fn, which P4 leaves alone
 const DECLARES_FN = /(^|\W)func\s+fn\s*\(/
 // `export` before a function, with or without its name (P6)
-const EXPORT_FUNC = /^export(\s+"(?:[^"\\\n]|\\.)*")?\s+(inline\s+)?func(?!\w)/
+const EXPORT_FUNC = /^export(\s+"(?:[^"\\\n]|\\.)*")?\s+func(?!\w)/
 // A keyword that starts a declaration, which the missing-} rule looks for at
 // the start of the line where the error is
-const DECLARATION_START = /^(func|inline|export|import|global|type|def|data|memory|enum|test)(?!\w)/
+const DECLARATION_START = /^(func|export|import|global|type|def|data|memory|enum|test)(?!\w)/
 // What a line inside an open body starts with, at its first character, that
 // the missing-} rule takes as a function of the module
-const FUNCTION_START = /^(func|inline|export)(?!\w)/
+const FUNCTION_START = /^(func|export)(?!\w)/
 
 // Where a syntax error at `pos` comes from a body that is not closed (the
 // reference's rule 0 of the syntax errors for function syntax): `pos` is at
 // the end of the input, or at the first character of a line that starts
 // with a declaration keyword, and a line at or before it starts, at its
-// first character, with func, inline or export inside a { not closed before
+// first character, with func or export inside a { not closed before
 // it. Braces are counted outside comments, strings and the text of template
 // literals. Gives the first such line's offset and the line of the
 // outermost { open there.
