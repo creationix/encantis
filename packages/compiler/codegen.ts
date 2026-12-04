@@ -1392,7 +1392,20 @@ function widenToWide(wat: string, fromType: ResolvedType | undefined, toParts: n
 // The type of the value exprToWat leaves on the stack: the expression's own,
 // or the one the checker widens it to where it's used.
 function valueType(expr: AST.Expr, ctx: CodegenContext): ResolvedType | undefined {
-  return ctx.coercions.get(expr) ?? lookupExprType(expr, ctx)
+  return ctx.coercions.get(expr) ?? cellOf(expr, ctx) ?? lookupExprType(expr, ctx)
+}
+
+// The pointer a `mut` literal laid out in a cell is, in parentheses or with
+// a type written too (see TypeCheckResult.cells): its code is one address,
+// whatever the literal's own type is.
+function cellOf(expr: AST.Expr, ctx: CodegenContext): RT.PointerRT | undefined {
+  for (let e = expr; ; ) {
+    const cell = ctx.cells?.get(e)
+    if (cell) return cell
+    const inner = e.kind === 'AnnotationExpr' ? e.expr : ungroup(e)
+    if (inner === e) return undefined
+    e = inner
+  }
 }
 
 const COMPARISON_OPS: ReadonlySet<string> = new Set(['==', '!=', '<', '>', '<=', '>='])
@@ -4719,6 +4732,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): s
     fieldOrder: checkResult.fieldOrder,
     variants: checkResult.variants,
     payloads: checkResult.payloads,
+    cells: checkResult.cells,
   })
   labelDataEntries(module, checkResult, dataBuilder, literalRefs)
   const dataSection = dataBuilder.result()
@@ -5459,6 +5473,7 @@ export function programToWat(
   const allFieldOrders: TypeCheckResult['fieldOrder'] = new Map()
   const allVariants: TypeCheckResult['variants'] = new Map()
   const allPayloads: TypeCheckResult['payloads'] = new Map()
+  const allCells: TypeCheckResult['cells'] = new Map()
 
   // One data section for the literals of all modules. A literal is known by
   // its offset in its own module's source, so each module has its own map
@@ -5472,6 +5487,7 @@ export function programToWat(
     for (const [tuple, order] of result.fieldOrder) allFieldOrders.set(tuple, order)
     for (const [expr, k] of result.variants) allVariants.set(expr, k)
     for (const [call, payload] of result.payloads) allPayloads.set(call, payload)
+    for (const [expr, cell] of result.cells) allCells.set(expr, cell)
   }
   // The modules are laid out in the order the build without tests checks
   // them, which only the imports outside tests decide: a test's import of a
@@ -5500,6 +5516,7 @@ export function programToWat(
     late: (source, id) => fates[source](id) === 'late',
     variants: allVariants,
     payloads: allPayloads,
+    cells: allCells,
   })
   const literalRefsOf = new Map(sources.map(({ path }, i) => [path, refsOfSource[i]]))
   const refsOf = (path: string) => literalRefsOf.get(path) ?? new Map<number, DataRef>()

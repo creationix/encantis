@@ -193,6 +193,10 @@ export class DataSectionBuilder {
    *  each constructor (see TypeCheckResult.variants and payloads). */
   variants?: ReadonlyMap<AST.Expr, number>
   payloads?: ReadonlyMap<AST.CallExpr, AST.TupleExpr>
+  /** `mut` literals laid out in cells of their own where a pointer is
+   *  wanted (TypeCheckResult.cells): in data, the pointer is the cell's
+   *  address. */
+  cells?: ReadonlyMap<AST.Expr, unknown>
   /** `sizeof data`, where data reads it (#218): known only once all of it is
    *  laid out, so the data is laid out twice, the second time with it. A
    *  value of it is a u32 whatever it is, so the layout is the same. */
@@ -829,7 +833,26 @@ function structFieldValues(expr: AST.Expr, struct: TupleRT, builder: DataSection
 
 // The bytes of one field of a struct. A slice or array-pointer field given as
 // a literal points at that literal, which is laid out on its own.
+// The address of the cell a `mut` literal is laid out in where a pointer is
+// wanted (`data ps: *[1]*mut u32 = [mut 5]`), or null for anything else.
+function cellAddress(expr: AST.Expr, builder: DataSectionBuilder): Bytes | null {
+  if (!builder.cells) return null
+  let e = expr
+  for (;;) {
+    if (builder.cells.has(e)) break
+    const inner = e.kind === 'AnnotationExpr' ? e.expr : ungroup(e)
+    if (inner === e) return null
+    e = inner
+  }
+  let lit = ungroup(e)
+  while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
+  const ref = builder.dataRef?.((lit as { dataId?: number }).dataId ?? lit.span.start)
+  return ref ? bytesOf(serializeI32(ref.ptr)) : null
+}
+
 function buildFieldBytes(expr: AST.Expr, fieldType: ResolvedType, builder: DataSectionBuilder): Bytes {
+  const cell = cellAddress(expr, builder)
+  if (cell) return cell
   const t = unwrap(fieldType)
   let lit = ungroup(expr)
   while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
@@ -861,6 +884,8 @@ function buildElementBytes(
   framings: ArraySize[],
   builder: DataSectionBuilder,
 ): Bytes {
+  const cell = cellAddress(expr, builder)
+  if (cell) return framings.length === 0 ? cell : applyFramings(cell, framings, 4)
   // Unwrap AnnotationExpr (e.g., 0:u32 in [0:u32;12]), unless the checker
   // worked out its value: 0.1:f32 is the f32 nearest 0.1, also in an f64.
   if (expr.kind === 'AnnotationExpr') {
@@ -1495,6 +1520,7 @@ interface DataSectionOptions {
   late?: (source: number, id: number) => boolean
   variants?: ReadonlyMap<AST.Expr, number>
   payloads?: ReadonlyMap<AST.CallExpr, AST.TupleExpr>
+  cells?: ReadonlyMap<AST.Expr, unknown>
 }
 
 /**
@@ -1536,6 +1562,7 @@ function layOutProgramData(
   dataBuilder.fieldOrder = options.fieldOrder
   dataBuilder.variants = options.variants
   dataBuilder.payloads = options.payloads
+  dataBuilder.cells = options.cells
   // Address 0 means "none" for optional pointers and slices, so program data
   // never starts there: the first 8 bytes stay unused, keeping 8-byte alignment.
   dataBuilder.setAutoDataStart(NULL_PAGE)

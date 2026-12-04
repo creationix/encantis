@@ -1013,7 +1013,7 @@ A literal is constant unless it is written with `mut`, wherever it is: where a m
 
 `mut` makes the literal writable and its own, shared with no other literal: what it lays out apart too, the rows of a table (`data t: *mut [2][3]i32 = mut [[0; 3]; 2]` is two rows of zeros), the elements of a slice of slices (`mut [[1, 2], [1, 2]]` for a `[][]mut u8`) and the slice fields of its structs. `mut` goes before a literal: a number, a string, a template, an array or a tuple, a tuple given for a struct among them, and a constructor, which is a tuple literal too: `data spot = mut Point(1, 2)` is `data spot: *mut Point = mut (1, 2)`. Before another call it is an error (`mut goes before a literal (an array, a string, a tuple or a constructor), not before f(1)`), and before anything else a syntax error.
 
-`&` before a literal lays it out as a constant cell, `mut` as a writable one, for every literal: a number, a tuple, a constructor, an array, a string or a template. A string is always in memory, so `mut "hello"` is a `*mut [5]u8`, and `&"abc"` is the `*[3]u8` that `"abc"` is, wherever it is given. `&[1, 2, 3]` is a `*[3]i32`, `&(1.0, 2.0)` a `*(f64, f64)`, `&Point(1, 2)` a `*Point` and `&0:u32` a `*u32`: writing through any of them is refused like a write through any const pointer (`cannot write through const pointer`), and given for a `*mut T` each is ``a literal is constant: write `mut [1, 2]` for a *mut [2]i32``. `mut` before a literal where a pointer or a slice is wanted lays it out in a writable cell of its own and is that `*mut T` or `[]mut T` (given for a const one, it is a writable cell used as a const one): `mut 5` for a `*mut u32`, `mut (1, 2)` and `mut Point(1, 2)` for a `*mut Point`, `mut [0:u8; 3]` for a `[]mut u8`. An array needs no type to be laid out: `mut [1, 2, 3]` alone is a `*mut [3]i32`. Each `mut` cell is one for its place in the source, kept from one evaluation to the next ([Literals in Memory](#literals-in-memory)). `&mut` before a literal is no spelling of its own: ``drop the &: `mut (1, 2)` is a writable cell of its own already``.
+`&` before a literal lays it out as a constant cell, `mut` as a writable one, for every literal: a number, a tuple, a constructor, an array, a string or a template. A string is always in memory, so `mut "hello"` is a `*mut [5]u8`, and `&"abc"` is the `*[3]u8` that `"abc"` is, wherever it is given. `&[1, 2, 3]` is a `*[3]i32`, `&(1.0, 2.0)` a `*(f64, f64)`, `&Point(1, 2)` a `*Point` and `&0:u32` a `*u32`: writing through any of them is refused like a write through any const pointer (`cannot write through const pointer`), and given for a `*mut T` each is ``a literal is constant: write `mut [1, 2]` for a *mut [2]i32``. `mut` before a literal where a pointer or a slice is wanted lays it out in a writable cell of its own and is that `*mut T` or `[]mut T` (given for a const one, it is a writable cell used as a const one): `mut 5` for a `*mut u32`, `mut (1, 2)` and `mut Point(1, 2)` for a `*mut Point`, `mut [0:u8; 3]` for a `[]mut u8`. An array needs no type to be laid out: `mut [1, 2, 3]` alone is a `*mut [3]i32`. Inside a literal that is laid out, a part given for a pointer is laid out apart the same way, and the part is its address: `data ps: *[2]*mut u32 = [mut 5, mut 6]` holds the addresses of two cells, and `&[mut 4]` for a `*[1]*mut u32` is a constant cell that points at a writable one. What a const `&` literal holds is constant as it is: `&["x"]` for a `*[1][]mut u8` needs `&[mut "x"]`. Each `mut` cell is one for its place in the source, kept from one evaluation to the next ([Literals in Memory](#literals-in-memory)). `&mut` before a literal is no spelling of its own: ``drop the &: `mut (1, 2)` is a writable cell of its own already``.
 
 Where no pointer is wanted, a number or a tuple stays a value in registers, where it is a variable's own and writable anyway, so `mut` before it would lay nothing out, and is an error that says what to write: `let x = mut 5` is ``mut` lays out a number only where a pointer is wanted: drop the `mut`, or give it a pointer type such as `*mut i32``, and `let t = mut (1, 2)` the same for a tuple, with `*mut (i32, i32)`. `let x: *mut i32 = mut 5` is the cell. A number written for a pointer without `mut` is the address it is ([An address as a constant](#25-pointer-types)): `bump(5)` passes the address 5, `bump(mut 5)` a cell that holds 5.
 
@@ -1079,6 +1079,7 @@ type Point = (x: u32, y: u32)
 data origin = Point(0, 0)              // *Point
 data spot = mut Point(y: 2, x: 1)      // *mut Point
 data corner = mut Point(5, 6):Point    // a type written after it changes nothing
+data ps: *[2]*mut u32 = [mut 5, mut 6] // the addresses of two cells
 
 func first(s: *[3]u8) -> u8 => s[0]
 func cell(x: u32) -> *mut Point => mut Point(x, x + 1)
@@ -1090,6 +1091,8 @@ test "a constructor is a tuple literal" {
   assert first(&"abc") == 'a'
   corner.y += 1
   assert corner.y == 7
+  ps[1].* += 1
+  assert ps[0].* == 5 && ps[1].* == 7
 }
 ```
 

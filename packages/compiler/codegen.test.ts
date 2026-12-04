@@ -4085,6 +4085,50 @@ describe('the address of an element, where a pointer is expected', () => {
     expect(x.written(5)).toBe(76)
   })
 
+  test('a mut literal inside a literal laid out is a cell of its own, its address there', async () => {
+    const x = await run(`
+      type Pt = (x: i32, y: i32)
+      type Holder = (p: *mut Pt, n: u32)
+      data ps: *[2]*mut u32 = [mut 5, mut 6]
+      data hs: *[1]Holder = [(mut (1, 2), 3)]
+      data h: *Holder = (mut Pt(7, 8), 9)
+      export func cells() -> u32 {
+        ps[1].* += 1
+        return ps[0].* * 10 + ps[1].*
+      }
+      export func held() -> i32 {
+        hs[0].p.x = 4
+        return hs[0].p.x * 100 + hs[0].p.y * 10 + h.p.x
+      }
+      export func inner() -> u32 {
+        let q: *[1]*mut u32 = &[mut 4]
+        q[0].* += 1
+        return q[0].*
+      }
+    `)
+    expect(x.cells()).toBe(57)
+    expect(x.held()).toBe(427)
+    expect(x.inner()).toBe(5)
+    expect(x.inner()).toBe(6)
+  })
+
+  test('a mut literal among fields given by name is one address, evaluated in order', async () => {
+    const x = await run(`
+      type Pt = (x: i32, y: i32)
+      type R = (n: i32, p: *mut Pt)
+      global k: i32 = 0
+      func next() -> i32 {
+        k += 1
+        return k
+      }
+      func use(r: R) -> i32 => r.p.x * 10 + r.n
+      export func a() -> i32 => use(R(p: mut Pt(next(), 0), n: next()))
+      export func b() -> i32 => use(R(p: (mut Pt(next(), 0)), n: next()))
+    `)
+    expect(x.a()).toBe(12)
+    expect(x.b()).toBe(34)
+  })
+
   test('of an array written out is that array laid out, as it is without the &', async () => {
     const x = await run(`
       type Pt = (x: i32, y: i32)

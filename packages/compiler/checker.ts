@@ -1375,6 +1375,8 @@ class CheckContext {
   addressed = new Set<AST.Expr>()
   // `mut` literals laid out where a pointer is wanted (TypeCheckResult.cells)
   cells = new Map<AST.Expr, PointerRT>()
+  // The cells in the order they were marked, for a look to take back its own
+  cellLog: AST.Expr[] = []
   // The casts written right after &, `&p[k] as T` (see castPrecedence)
   underAddress = new WeakSet<AST.CastExpr>()
   // Range assignments that fill (see TypeCheckResult.fills)
@@ -3705,6 +3707,9 @@ class CheckContext {
   // (which function of a name a call means) takes the literal as it is meant:
   // the check of the call then names the keyword. The receiver of x.f() is
   // shown in parentheses, as `mut "ab".f()` would be mut of the call.
+  // The literals told they need `mut`, each told once.
+  private readonly mutRequired = new WeakSet<AST.Expr>()
+
   // `&mut lit` is no spelling of its own: `mut` before a literal lays out
   // its writable cell (reference 1.5). Said once for the `&`.
   private refusedRefMut = new WeakSet<AST.Expr>()
@@ -3715,14 +3720,16 @@ class CheckContext {
     const shown = this.textOf(operand) ?? writtenLiteral(literal, (e) => this.exprTypes.get(e))
     const text = shown.startsWith('mut ') ? shown : `mut ${shown}`
     // Where nothing wants a pointer, a number or a tuple needs one written.
-    const typed = held && literal.kind !== 'ArrayExpr' && literal.kind !== 'RepeatExpr'
+    const laid = held && ['pointer', 'slice'].includes(unwrap(held).kind)
+    const typed = held && !laid && literal.kind !== 'ArrayExpr' && literal.kind !== 'RepeatExpr'
       ? ` where a ${typeToString(pointer(this.concretize(held), false, true))} is wanted: drop the & and give the value that type`
       : ' already: drop the &'
     this.error(ref.span.start, `${prefix}\`${text}\` is a writable cell of its own${typed}`)
   }
 
   private requireMutLiteral(expr: AST.Expr, expected: ResolvedType, prefix: string): void {
-    if (this.mutLiterals > 0 || this.attempting > 0 || writtenMut(expr)) return
+    if (this.mutLiterals > 0 || this.attempting > 0 || writtenMut(expr) || this.mutRequired.has(expr)) return
+    this.mutRequired.add(expr)
     this.literalMistakes++
     const written = `mut ${writtenLiteral(expr, (e) => this.exprTypes.get(e))}`
     const fix = prefix === 'receiver: ' ? `(${written})` : written
@@ -6800,13 +6807,13 @@ class CheckContext {
       // string (#145).
       const string = operand.kind === 'LiteralExpr' && operand.value.kind === 'string'
       if (((operand.kind === 'ArrayExpr' || operand.kind === 'RepeatExpr' || string) && pointee?.kind === 'array') || sliced) {
+        // (What it holds is as constant as it is: `&["x"]` for a
+        // *[1][]mut u8 is `&[mut "x"]`, #353 review.)
         this.layingOut++
-        this.mutLiterals++
         let result: ResolvedType
         try {
           result = this.checkExpr(expr.operand, expected, errorContext)
         } finally {
-          this.mutLiterals--
           this.layingOut--
         }
         this.exprTypes.set(expr, result)
@@ -6833,13 +6840,18 @@ class CheckContext {
     const cellLiteral = addressedLiteral(expr)
     const cellKind = cellLiteral.kind === 'TupleExpr' || this.isConstructor(cellLiteral) ||
       (cellLiteral.kind === 'LiteralExpr' && cellLiteral.value.kind !== 'string')
-    if (cellKind && shape.kind === 'pointer' && this.layingOut === 0 && writtenMut(cellLiteral)) {
+    // Inside a literal being laid out it is that literal's pointer-valued
+    // part, laid out apart: `data ps: *[1]*mut u32 = [mut 5]` holds the
+    // address of a cell of 5.
+    if (cellKind && shape.kind === 'pointer' && writtenMut(cellLiteral)) {
       const cell = (shape as PointerRT).pointee
       const said = this.errorsReported
       this.layOut(() => this.checkExpr(expr, cell, errorContext))
       if (cellLiteral.kind === 'LiteralExpr') (cellLiteral as AST.LiteralExpr).dataId = cellLiteral.span.start
       if (this.errorsReported === said) this.addLiteral(cellLiteral.span.start, cellLiteral, { kind: 'array', element: cell, sizes: [1] })
       const result = pointer(cell, false, true)
+      // A look takes it back with the literal it registered (see untraced).
+      if (!this.cells.has(expr)) this.cellLog.push(expr)
       this.cells.set(expr, result)
       return result
     }
@@ -9465,6 +9477,9 @@ class CheckContext {
         // A number written as a pointer, (4096:*u32) or (0:?*u32), is no
         // literal laid out in a cell: it is the address itself.
         const numeral = litExpr.kind === 'LiteralExpr' && litExpr.value.kind !== 'string'
+        // `&mut lit` is no spelling of its own, a string's or a typed
+        // array's included (`&mut "abc"`, `&mut [1, 2]:[2]u8`).
+        if (literal && writtenMut(litExpr)) this.refuseRefMut(expr, litExpr, '', operandType)
         // A string literal is its own address, as it is without the &.
         if (literal && !numeral && (operandType.kind === 'pointer' || operandType.kind === 'slice')) return operandType
         // A row of a packed array, *[NxM]T, is a place, and the *[M]T it is
@@ -9480,7 +9495,6 @@ class CheckContext {
           return operandType
         }
         if (literal) {
-          if (writtenMut(litExpr)) this.refuseRefMut(expr, litExpr, '', operandType)
           const dataId = litExpr.span.start
           if (litExpr.kind === 'LiteralExpr' || litExpr.kind === 'ArrayExpr' || litExpr.kind === 'RepeatExpr') {
             (litExpr as AST.LiteralExpr | AST.ArrayExpr | AST.RepeatExpr).dataId = dataId
@@ -12149,6 +12163,7 @@ class CheckContext {
     const declared = this.lookDeclared.length
     const unproven = this.lookUnproven.length
     const registered = this.pendingLiterals.length
+    const marked = this.cellLog.length
     const unplaced = this.unplaced.length
     const warned = this.warnings.length
     const scope = this.currentScope
@@ -12166,6 +12181,7 @@ class CheckContext {
     this.currentScope = scope
     this.warnings.length = warned
     this.pendingLiterals.length = registered
+    for (const cell of this.cellLog.splice(marked)) this.cells.delete(cell)
     this.unplaced.length = unplaced
     for (const { node, marks } of literals) {
       delete node.mut
