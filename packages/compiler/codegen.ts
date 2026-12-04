@@ -1636,7 +1636,7 @@ function cellStores(expr: AST.Expr, type: ResolvedType, at: number, ctx: Codegen
     for (const [k, element] of elements.entries()) {
       if (!isRuntimeField(element, ctx)) continue
       const place = at + k * size
-      stores.push(cellStores(element, u.element, place, ctx) ?? storeToMemory(u.element, `(i32.const ${place})`, exprToWat(element, ctx), ctx, element))
+      stores.push(partStores(element, u.element, place, ctx))
     }
     return stores.join('\n')
   }
@@ -1656,9 +1656,43 @@ function cellStores(expr: AST.Expr, type: ResolvedType, at: number, ctx: Codegen
     const i = element.name ? u.fields.findIndex((f) => f.name === element.name) : k
     if (i < 0) return null
     const field = u.fields[i].type
-    stores.push(cellStores(value, field, at + offsets[i], ctx) ?? storeToMemory(field, `(i32.const ${at + offsets[i]})`, exprToWat(value, ctx), ctx, value))
+    stores.push(partStores(value, field, at + offsets[i], ctx))
   }
   return stores.join('\n')
+}
+
+// The stores of a part of a cell known only at run time, at `place`. A
+// literal laid out in a cell of its own where a pointer or a slice is wanted
+// (`p: mut [x, 0]`, `&(x, 1)`) has its own run-time parts stored, and its
+// address, which is constant, is where the module laid the cell out: it is
+// not stored again, so `c.p = other` stays.
+function partStores(value: AST.Expr, type: ResolvedType, place: number, ctx: CodegenContext): string {
+  const nested = cellStores(value, type, place, ctx)
+  if (nested !== null) return nested
+  const held = unwrap(type)
+  if ((held.kind === 'pointer' || held.kind === 'slice') && laidOutLiteral(value, type, ctx)) {
+    return held.kind === 'slice' ? `(block\n${exprToWat(value, ctx)}\ndrop\ndrop)` : `(drop ${exprToWat(value, ctx)})`
+  }
+  return storeToMemory(type, `(i32.const ${place})`, exprToWat(value, ctx), ctx, value)
+}
+
+// Whether a value is a literal laid out in a cell of its own, whose address
+// the module lays out where the value is (data-pack's buildFieldBytes): a
+// `mut` one, `&` of one, or an array literal given for a slice or a pointer
+// to an array
+function laidOutLiteral(value: AST.Expr, type: ResolvedType, ctx: CodegenContext): boolean {
+  let e = ungroup(value)
+  while (e.kind === 'AnnotationExpr') e = ungroup(e.expr)
+  if (ctx.cells?.has(value) || ctx.cells?.has(e)) return true
+  const id = (x: AST.Expr) => (x as { dataId?: number }).dataId ?? x.span.start
+  if (e.kind === 'UnaryExpr' && e.op === '&') {
+    const literal = addressedLiteral(e.operand)
+    const kinds = ['TupleExpr', 'ArrayExpr', 'RepeatExpr', 'CallExpr']
+    return kinds.includes(literal.kind) && ctx.literalRefs.has(id(literal))
+  }
+  const held = unwrap(type)
+  const arrayBehind = held.kind === 'slice' || (held.kind === 'pointer' && unwrap(held.pointee).kind === 'array')
+  return arrayBehind && (e.kind === 'ArrayExpr' || e.kind === 'RepeatExpr')
 }
 
 // The type a numeric builtin computes in, as the checker settled it from all

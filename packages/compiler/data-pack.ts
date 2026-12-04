@@ -836,6 +836,19 @@ function structFieldValues(expr: AST.Expr, struct: TupleRT, builder: DataSection
 // The address of the cell a `mut` literal is laid out in where a pointer is
 // wanted (`data ps: *[1]*mut u32 = [mut 5]`), or null for anything else.
 function cellAddress(expr: AST.Expr, builder: DataSectionBuilder): Bytes | null {
+  // & of a literal is the address of its cell as well, also where a part of
+  // it is only known when the program runs: that part is stored into the
+  // cell, and its address is no part to store again.
+  let amp = ungroup(expr)
+  while (amp.kind === 'AnnotationExpr') amp = ungroup(amp.expr)
+  if (amp.kind === 'UnaryExpr' && amp.op === '&') {
+    let lit = ungroup(amp.operand)
+    while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
+    if (lit.kind === 'TupleExpr' || lit.kind === 'ArrayExpr' || lit.kind === 'RepeatExpr' || lit.kind === 'CallExpr') {
+      const ref = builder.dataRef?.((lit as { dataId?: number }).dataId ?? lit.span.start)
+      if (ref) return bytesOf(serializeI32(ref.ptr))
+    }
+  }
   if (!builder.cells) return null
   let e = expr
   for (;;) {
@@ -861,6 +874,12 @@ function buildFieldBytes(expr: AST.Expr, fieldType: ResolvedType, builder: DataS
     const count = lit.kind === 'ArrayExpr' ? lit.elements.length
       : lit.kind === 'RepeatExpr' ? getRepeatCount(lit, builder)
       : lit.kind === 'LiteralExpr' && lit.value.kind === 'string' ? lit.value.bytes.length : 0
+    // An array literal that is a cell of its own, which the program stores
+    // its run-time parts into, is that cell: `p: mut [x, 0]` in a tuple laid
+    // out. Its address is written here once.
+    const own = isString ? null : builder.dataRef?.((lit as { dataId?: number }).dataId ?? lit.span.start)
+    if (own && t.kind === 'slice') return bytesOf(concatBytes([serializeI32(own.ptr), serializeI32(count)]))
+    if (own && t.kind === 'pointer') return bytesOf(serializeI32(own.ptr))
     // A literal given for a mutable pointer or slice is a copy of its own.
     if (t.kind === 'slice') {
       const ref = serializeLiteral(lit, { kind: 'array', element: t.element, sizes: [count] }, builder, undefined, t.mutable)
