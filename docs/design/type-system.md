@@ -13,7 +13,8 @@
 | `if comptime` (§5.6) | **C3:** removed |
 | Ranges (§5.8) | **N2:** an interval analysis after inference |
 | Spatial safety (§5.12) | **S2:** pointers valid by construction, with `unsafe` hatches. Full Rust semantics ruled out |
-| Linear types and effects (§5.9, §5.11) | To be designed now, to see how hard they are: drafts below |
+| Linear types (§5.9) | **Layer 1, linear marks:** `linear type Mark`, used exactly once on every path, a `keep` parameter mode for reads, no linear globals. **No regions.** The runtime check for out-of-order resets stays, and a debug mode poisons freed stack memory |
+| Effects (§5.11) | **E1:** inferred effects with no syntax, shown in hover and the C header, and required only where a rule needs them |
 
 **Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
 - speculative checks that write and then undo;
