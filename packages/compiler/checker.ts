@@ -403,6 +403,17 @@ interface VarInfo {
   at: number
 }
 
+// A variable's range where a comparison narrows it (Ranged Integers): read
+// before `cut`, its first assignment after the comparison, in the function
+// and deferred expression the comparison is in
+interface Narrowed {
+  sym: Symbol
+  type: ResolvedType
+  cut: number
+  frame: FuncFrame | null
+  deferDepth: number
+}
+
 // Ids of captured variables, unique in a process: modules are checked
 // apart, and an instance's hidden captures can be another module's
 let nextVarId = 1
@@ -3942,9 +3953,16 @@ class CheckContext {
         ?? (expr.object.kind === 'IdentExpr' ? typeOfSymbol(this.lookup(expr.object.name)) : undefined)
       if (objType) {
         const own = unwrap(objType)
+        // The width of a slice's element, also through a pointer to the slice
+        const slice = own.kind === 'slice' ? own : own.kind === 'pointer' && unwrap(own.pointee).kind === 'slice' ? unwrap(own.pointee) as SliceRT : null
+        if (slice && expr.member.name === 'wid') {
+          const ws = byteSize(tableRow(slice) ?? slice.element)
+          return ws !== null ? { kind: 'int', value: BigInt(ws) } : null
+        }
         const arrType = pointeeArray(own) ?? (own.kind === 'array' ? own : null)
         if (arrType?.sizes) {
-          if (expr.member.name === 'len' && arrType.sizes.length === 1 && typeof arrType.sizes[0] === 'number') {
+          // N, also of a packed *[NxM]T: the number of its rows
+          if (expr.member.name === 'len' && typeof arrType.sizes[0] === 'number') {
             return { kind: 'int', value: BigInt(arrType.sizes[0]) }
           }
           if (expr.member.name === 'wid') {
@@ -4012,10 +4030,11 @@ class CheckContext {
     }
 
     // A global's value is a constant, and no constant is a plain host
-    // reference: a global that holds one is imported from the host.
+    // reference: a global that holds one is imported from the host. A value
+    // refused already (a constant that overflows) is told once.
     const missing = decl.type && !decl.value ? noDefault(type) : null
     if (missing) this.error(decl.span.start, `global '${name}' needs a value: ${missing}, ${noConstant(type)}`)
-    if (decl.value && !this.isConstantInitializer(decl.value)) {
+    if (decl.value && !this.overflowsIn(decl.value) && !this.isConstantInitializer(decl.value)) {
       this.error(decl.value.span.start, `global initializer must be a compile-time constant${noDefault(type) ? `, ${noConstant(type)}` : ''}`)
     }
     const written = decl.type
@@ -4694,11 +4713,13 @@ class CheckContext {
       case 'DeferStmt': {
         const prev = this.deferLoopDepth
         this.deferLoopDepth = this.loopDepth
+        this.deferDepth++
         try {
           this.statementExprs.add(stmt.expr)
           this.inferExpr(stmt.expr)
         } finally {
           this.deferLoopDepth = prev
+          this.deferDepth--
         }
         break
       }
@@ -4753,6 +4774,18 @@ class CheckContext {
           let written: AST.Expr = stmt.target
           while (written.kind === 'MemberExpr' && written.member.kind === 'field') written = written.object
           this.writingTo = written.kind === 'IndexExpr' ? written : null
+          const root = targetRoot(stmt.target)
+          const rootSym = root && this.lookup(root.name)
+          if (root && rootSym && isVariable(rootSym) && assignsItsRoot(stmt.target, rootSym.type)) {
+            this.assignedRoots.add(root)
+            if (isLoopVariable(rootSym)) {
+              this.error(stmt.target.span.start, `cannot assign to '${root.name}': ${READ_ONLY_LOOP}`)
+              this.writingTo = null
+              this.inferExpr(stmt.target)
+              this.inferExpr(stmt.value)
+              break
+            }
+          }
           targetType = this.inferExpr(stmt.target)
           // A global the host gives is read-only, and so is each part of it
           // held in registers (a field, an element).
@@ -4815,7 +4848,14 @@ class CheckContext {
         const iterableType = unwrap(this.resolvedFirst(stmt.iterable.span.start, iterated, 'iterate over'))
         // Determine element type from iterable
         let elemType: ResolvedType = primitive('u32') // default: unsigned index
+        // The index of an element loop: a u32#N over a *[N]T (#230), which
+        // it always is, as a loop's variables are read-only (#232)
+        let indexType: ResolvedType = primitive('u32')
         const pointee = iterableType.kind === 'pointer' ? unwrap(iterableType.pointee) : null
+        const count = iterableType.kind === 'comptime_int' || iterableType.kind === 'primitive'
+        if (count && stmt.binding.index) {
+          this.error(stmt.binding.span.start, `a count loop has one variable: for ${stmt.binding.value} in n counts, and an index is for an element loop over an array or slice`)
+        }
         if (iterableType.kind === 'comptime_int') {
           // A count of several values (if c { 2 } else { 3 }) is below the largest.
           const most = iterableType.values ? iterableType.values.reduce((a, b) => (b > a ? b : a)) : iterableType.value
@@ -4829,6 +4869,13 @@ class CheckContext {
           elemType = this.rowOf(iterableType) ?? iterableType.element
         } else if (pointee?.kind === 'array' && pointee.sizes?.length === 1 && typeof pointee.sizes[0] === 'number') {
           elemType = this.rowOf(iterableType) ?? pointee.element
+          if (pointee.sizes[0] > 0) indexType = primitive('u32', pointee.sizes[0])
+        } else if (iterableType.kind === 'primitive' && isInteger(iterableType) && (byteSize(iterableType) ?? 8) <= 4) {
+          // A typed constant count (p.len, sizeof(T), 7:u32) is a constant
+          // count; a ranged one is below the count's largest value (#231).
+          const known = this.evalComptimeExpr(stmt.iterable, true)
+          const most = known?.kind === 'int' ? known.value : iterableType.max !== undefined ? BigInt(iterableType.max - 1) : 0n
+          if (most > 0n && most <= 0xFFFFFFFFn) elemType = primitive('u32', Number(most))
         } else if (iterableType.kind !== 'primitive') {
           // An array held in registers, in a variable or written out where it
           // is looped over; its variable is of its element type all the same,
@@ -4853,7 +4900,7 @@ class CheckContext {
         const loop: Scope = { parent: scope, symbols: new Map(), bindings: true }
         const binding = stmt.binding
         for (const { name, offset, index } of forNames(binding).reverse()) {
-          this.bindName(loop, name, index ? primitive('u32') : elemType, offset, 'loop', binding)
+          this.bindName(loop, name, index ? indexType : elemType, offset, 'loop', binding)
         }
         this.declare(binding)
         this.currentScope = loop
@@ -4943,25 +4990,61 @@ class CheckContext {
     this.error(stmt.span.start, `cannot assign ${typeToString(result)} to ${typeToString(targetType)} (the result of '${stmt.op}')`)
   }
 
-  // Check statements in order. After `return/break/continue when c`, or an
-  // `if c { ... }` whose branch always exits, c is false for the rest.
+  // Check statements in order. After `return/break/continue when c`, c is
+  // false for the rest; after an if, what holds in each of its branches that
+  // does not always exit holds for the rest.
   private checkStmts(stmts: AST.Statement[], tailValueUsed = false): void {
     for (let i = 0; i < stmts.length; i++) {
       const stmt = stmts[i]
       this.checkStmt(stmt, tailValueUsed && i === stmts.length - 1)
-      let exitCond: AST.Expr | null = null
+      let bounds: Map<string, bigint> | null = null
+      let from: AST.Expr | null = null
       if ((stmt.kind === 'ReturnStmt' || stmt.kind === 'BreakStmt' || stmt.kind === 'ContinueStmt') && stmt.when) {
-        exitCond = stmt.when
-      } else if (stmt.kind === 'ExpressionStmt' && stmt.expr.kind === 'IfExpr' && !stmt.expr.pattern &&
-        stmt.expr.elifs.length === 0 && !stmt.expr.else_ && alwaysExits(stmt.expr.thenBranch)) {
-        exitCond = stmt.expr.condition
+        from = stmt.when
+        bounds = this.boundsFrom(stmt.when, false)
+      } else if (stmt.kind === 'ExpressionStmt' && stmt.expr.kind === 'IfExpr') {
+        from = stmt.expr
+        bounds = this.boundsAfterIf(stmt.expr)
       }
-      if (exitCond) {
+      if (from && bounds && bounds.size > 0) {
         const rest = stmts.slice(i + 1)
-        this.withNarrowing(this.boundsFrom(exitCond, false), [exitCond, rest], () => this.checkStmts(rest, tailValueUsed))
+        this.withNarrowing(bounds, [from, rest], from.span.start, () => this.checkStmts(rest, tailValueUsed))
         return
       }
     }
+  }
+
+  // The bounds that hold after an if: those that hold in every branch that
+  // can reach its end, its condition and the earlier ones' being false known
+  // there. Without an else, the if ends where every condition is false.
+  private boundsAfterIf(expr: AST.IfExpr): Map<string, bigint> {
+    const ends: Map<string, bigint>[] = []
+    const seen: AST.Expr[] = []
+    for (const arm of [expr, ...expr.elifs]) {
+      if (!alwaysExits(arm.thenBranch)) {
+        if (arm.pattern) return new Map()
+        const holds = this.boundsAfterAllFalse(seen)
+        for (const [k, v] of this.boundsFrom(arm.condition, true)) {
+          const prev = holds.get(k)
+          if (prev === undefined || v < prev) holds.set(k, v)
+        }
+        ends.push(holds)
+      }
+      if (!arm.pattern) seen.push(arm.condition)
+    }
+    if (!expr.else_ || !alwaysExits(expr.else_)) ends.push(this.boundsAfterAllFalse(seen))
+    const out = new Map<string, bigint>()
+    if (ends.length === 0) return out
+    for (const [k, v] of ends[0]) {
+      let most = v
+      for (const other of ends.slice(1)) {
+        const w = other.get(k)
+        if (w === undefined) { most = -1n; break }
+        if (w > most) most = w
+      }
+      if (most >= 0n) out.set(k, most)
+    }
+    return out
   }
 
   checkLoopBody(body: AST.FuncBody): void {
@@ -5117,6 +5200,8 @@ class CheckContext {
           this.error(pattern.span.start, `cannot set '${declaredName(pattern.name)}': ${notAVariable(sym)}`)
         } else if (sym.kind === 'global' && sym.fromHost) {
           this.error(pattern.span.start, `cannot set '${pattern.name}': ${READ_ONLY_IMPORT}`)
+        } else if (isLoopVariable(sym)) {
+          this.error(pattern.span.start, `cannot set '${pattern.name}': ${READ_ONLY_LOOP}`)
         }
         // The variable set is used here, as an assignment's target is
         this.recordReference(pattern.name, pattern.span.start)
@@ -5152,6 +5237,8 @@ class CheckContext {
               this.error(pattern.span.start, `cannot set '${declaredName(varName)}': ${notAVariable(sym)}`)
             } else if (sym.kind === 'global' && sym.fromHost) {
               this.error(pattern.span.start, `cannot set '${varName}': ${READ_ONLY_IMPORT}`)
+            } else if (isLoopVariable(sym)) {
+              this.error(pattern.span.start, `cannot set '${varName}': ${READ_ONLY_LOOP}`)
             }
             this.recordReference(varName, namedPartAt(element))
             // As in a let: a part names a field the value has, or nothing
@@ -6584,7 +6671,7 @@ class CheckContext {
     if (expr.kind === 'MatchExpr') {
       const bindings = this.checkMatchSubject(expr)
       expr.arms.forEach((arm, i) => {
-        this.inArm(arm, bindings[i], () => {
+        this.inArm(expr, arm, bindings[i], () => {
           if (arm.body.kind === 'Block' || arm.body.kind === 'ArrowBody') {
             this.checkBodyAgainst(arm.body, expected)
           } else {
@@ -7038,10 +7125,10 @@ class CheckContext {
         return this.inferCall(expr)
 
       case 'BinaryExpr':
-        return this.inferBinary(expr)
+        return this.constantFits(expr, this.inferBinary(expr))
 
       case 'UnaryExpr':
-        return this.inferUnary(expr)
+        return this.constantFits(expr, this.inferUnary(expr))
 
       case 'MemberExpr':
         return this.inferMember(expr)
@@ -7183,7 +7270,9 @@ class CheckContext {
       case 'local':
       case 'param':
       case 'return':
-        return this.narrowedType(expr.name) ?? sym.type
+        // A variable assigned is given a value of its own type, not of a
+        // range a comparison narrowed it to
+        return (this.assignedRoots.has(expr) ? undefined : this.narrowedType(expr.name, sym, expr.span.start)) ?? sym.type
       case 'global':
       case 'def':
         return sym.type
@@ -8449,8 +8538,19 @@ class CheckContext {
       // A rotation is always within the value's own width.
       const width = byteSize(right) ?? 0
       const rotation = op === '<<<' || op === '>>>'
-      if (rotation || width <= (byteSize(left) ?? 0)) return stripMax(leftType)
+      // A constant count with a type is below the width it shifts in, as one
+      // without a type is (4.2): wasm would take `x >> 32` as `x >> 0`.
+      const known = this.evalComptimeExpr(expr.right, true)?.kind === 'int'
+      if (rotation || width <= (byteSize(left) ?? 0)) {
+        if (!known) return stripMax(leftType)
+        const reported = this.errorsReported
+        this.checkShiftCount(expr.span.start, expr.right, leftType)
+        // and keeps the bits left (#194)
+        if (op === '>>' && this.errorsReported === reported) return this.operatorRange(op, unwrap(leftType), expr.right, true)
+        return stripMax(leftType)
+      }
       const type = primitive(`${isSigned(left) ? 'i' : 'u'}${width * 8}` as PrimitiveName)
+      if (known) this.checkShiftCount(expr.span.start, expr.right, type)
       this.coerce(expr.left, leftType, type)
       return type
     }
@@ -8490,7 +8590,61 @@ class CheckContext {
     }
     this.coerce(expr.left, leftType, type)
     this.coerce(expr.right, rightType, type)
-    return comparison ? primitive('bool') : type
+    if (comparison) return primitive('bool')
+    return this.typedConstantRange(expr, leftType, rightType, type) ?? type
+  }
+
+  // The constants refused for overflowing their type (constantFits)
+  private readonly overflowed = new WeakSet<AST.Expr>()
+
+  // Whether a constant in expr was refused for overflowing its type
+  private overflowsIn(expr: AST.Expr): boolean {
+    const walk = (node: unknown): boolean => {
+      if (Array.isArray(node)) return node.some(walk)
+      if (!node || typeof node !== 'object') return false
+      return this.overflowed.has(node as AST.Expr) || codeEntries(node).some(walk)
+    }
+    return walk(expr)
+  }
+
+  // A constant never overflows (2.10): an operator the compiler computes,
+  // whose operands are constants and whose result has an integer type
+  // (`200:u8 + 100`, `0:u8 - 1:u8`), is exact, and has to be a value of that
+  // type, as each step of a constant with no type has to be. Its operands
+  // are checked where they are inferred, so each step is.
+  private constantFits(expr: AST.BinaryExpr | AST.UnaryExpr, type: ResolvedType): ResolvedType {
+    const arithmetic = expr.kind === 'BinaryExpr' ? ['+', '-', '*', '/', '%', '<<'].includes(expr.op) : expr.op === '-'
+    const t = unwrap(type)
+    if (!arithmetic || t.kind !== 'primitive' || !isInteger(t)) return type
+    const value = this.evalComptimeExpr(expr)
+    if (value?.kind !== 'int') return type
+    const bits = BigInt((byteSize(t) ?? 4) * 8)
+    const [lo, hi] = isSigned(t) ? [-(1n << (bits - 1n)), (1n << (bits - 1n)) - 1n] : [0n, (1n << bits) - 1n]
+    if (value.value < lo || value.value > hi) {
+      this.overflowed.add(expr)
+      this.error(expr.span.start, `cannot assign int(${value.value}) to ${typeToString(stripMax(type))}`)
+    }
+    return type
+  }
+
+  // The range of an operator with a constant that has a type of its own, a
+  // typed literal, a typed def or sizeof(T), as one with no type gives (#194).
+  // Null where neither operand's value is known.
+  private typedConstantRange(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType, type: ResolvedType): ResolvedType | null {
+    const known = (e: AST.Expr) => this.evalComptimeExpr(e, true)?.kind === 'int'
+    // An operand widened to the common type keeps its range: a u8#4 is a
+    // u32#4 as a u32 (the widening keeps its value)
+    const base = (t: ResolvedType): ResolvedType => {
+      const own = unwrap(t)
+      const common = unwrap(type)
+      if (typeEquals(unwrap(stripMax(t)), common)) return own
+      const keeps = own.kind === 'primitive' && own.max !== undefined && common.kind === 'primitive' && isUnsignedName(own.name) && isUnsignedName(common.name)
+      return keeps ? primitive(common.name, own.max) : common
+    }
+    const ranged = (r: ResolvedType) => (r.kind === 'primitive' && r.max !== undefined ? r : null)
+    if (known(expr.right)) return ranged(this.operatorRange(expr.op, base(leftType), expr.right, true))
+    if (known(expr.left)) return ranged(this.operatorRange(expr.op, base(rightType), expr.left, false))
+    return null
   }
 
   // A constant count of a shift or rotation is below the width of the type
@@ -8507,7 +8661,7 @@ class CheckContext {
   // base and a constant K >= 0, as described in inferBinary; the plain type
   // when there is none.
   private operatorRange(op: string, base: ResolvedType, constant: AST.Expr, constantOnRight: boolean): ResolvedType {
-    const value = this.evalComptimeExpr(constant)
+    const value = this.evalComptimeExpr(constant, true)
     if (base.kind !== 'primitive' || value?.kind !== 'int' || value.value < 0n) return stripMax(base)
     const operand = value.value
     const limit = (bound: bigint): ResolvedType => {
@@ -9259,11 +9413,8 @@ class CheckContext {
         // Slice built-in fields: .ptr, .len, and .wid, the width of an
         // element (a row pointer's in a table), known at compile time. A name
         // for a slice, a pointer or an array is the type it names: seen
-        // through here, as anywhere.
-        const width = (slice: ResolvedType & { kind: 'slice' }): ResolvedType => {
-          const ws = byteSize(tableRow(slice) ?? slice.element)
-          return ws !== null ? comptimeInt(BigInt(ws)) : primitive('u32')
-        }
+        // through here, as anywhere. A length or a width is a u32, a constant
+        // where the type has the number, as sizeof is (#203).
         const sliceType = unwrappedType.kind === 'pointer' ? unwrap(unwrappedType.pointee) : unwrappedType
         if (unwrappedType.kind === 'slice') {
           if (expr.member.name === 'ptr') {
@@ -9272,7 +9423,7 @@ class CheckContext {
           if (expr.member.name === 'len') {
             return primitive('u32')
           }
-          if (expr.member.name === 'wid') return width(unwrappedType)
+          if (expr.member.name === 'wid') return primitive('u32')
         }
         // Auto-deref: pointer to slice allows .ptr/.len access
         if (unwrappedType.kind === 'pointer' && sliceType.kind === 'slice') {
@@ -9282,7 +9433,7 @@ class CheckContext {
           if (expr.member.name === 'len') {
             return primitive('u32')
           }
-          if (expr.member.name === 'wid') return width(sliceType)
+          if (expr.member.name === 'wid') return primitive('u32')
         }
         // An array literal's length is the number of its elements, as a
         // variable's of it is: [1, 2].len is 2, compiled as that constant.
@@ -9319,18 +9470,12 @@ class CheckContext {
             }
             this.lengthRead(expr, objType)
             // N, also of a packed [NxM]T: the number of its rows
-            const n = unwrappedType.sizes[0]
-            return typeof n === 'number' ? comptimeInt(BigInt(n)) : primitive('u32')
+            return primitive('u32')
           }
           if (expr.member.name === 'wid') {
             // The width of an element is its size in memory, which a host
             // reference has none of (as sizeof).
-            if (hostIn(unwrappedType.element)) {
-              this.neverInMemory(unwrappedType.element, expr.span.start, 'take the width of')
-              return primitive('u32')
-            }
-            const ws = byteSize(unwrappedType.element)
-            if (ws !== null) return comptimeInt(BigInt(ws))
+            if (hostIn(unwrappedType.element)) this.neverInMemory(unwrappedType.element, expr.span.start, 'take the width of')
             return primitive('u32')
           }
         }
@@ -9347,14 +9492,9 @@ class CheckContext {
             }
             this.lengthRead(expr, objType)
             // N, also of a packed *[NxM]T: the number of its rows (2.5)
-            const n = arrayType.sizes[0]
-            return typeof n === 'number' ? comptimeInt(BigInt(n)) : primitive('u32')
-          }
-          if (expr.member.name === 'wid') {
-            const ws = byteSize(tableRow(objType) ?? arrayType.element)
-            if (ws !== null) return comptimeInt(BigInt(ws))
             return primitive('u32')
           }
+          if (expr.member.name === 'wid') return primitive('u32')
         }
         if (unwrappedType.kind === 'enum') {
           this.error(expr.span.start, `no field '${expr.member.name}' on type ${typeToString(objType)}: take a variant apart with match or if let`)
@@ -10342,19 +10482,19 @@ class CheckContext {
     const ran: unknown[] = []
     for (const arm of [expr, ...expr.elifs]) {
       const region = [...ran, arm.pattern, arm.condition, arm.thenBranch]
-      this.withNarrowing(this.boundsAfterAllFalse(seen), region, () => {
+      this.withNarrowing(this.boundsAfterAllFalse(seen), region, expr.span.start, () => {
         if (arm.pattern) {
           bound = this.ifLetArm(arm, () => branch(arm.thenBranch)) && bound
           return
         }
         this.checkCondition(arm.condition)
-        this.withNarrowing(this.boundsFrom(arm.condition, true), region, () => branch(arm.thenBranch))
+        this.withNarrowing(this.boundsFrom(arm.condition, true), region, expr.span.start, () => branch(arm.thenBranch))
       })
       if (!arm.pattern) seen.push(arm.condition)
       ran.push(arm.pattern, arm.condition)
     }
     const else_ = expr.else_
-    if (else_) this.withNarrowing(this.boundsAfterAllFalse(seen), [...ran, else_], () => branch(else_))
+    if (else_) this.withNarrowing(this.boundsAfterAllFalse(seen), [...ran, else_], expr.span.start, () => branch(else_))
     // Without an else branch, the expression can't produce a value
     if (!else_ || !bound) return VOID
     return expected ?? this.unifyBranches(branches, valueUsed)
@@ -10764,8 +10904,17 @@ class CheckContext {
 
   // Runs `check` with an arm's bindings in a scope of its own, which its
   // body alone sees. A `let` in the body is declared around it, as a let in
-  // the body of a `for` is (letScope).
-  private inArm<T>(arm: AST.MatchArm, bindings: Binding[], check: () => T): T {
+  // the body of a `for` is (letScope). An arm whose patterns are numbers
+  // narrows a variable it matches to below the largest of them (#196).
+  private inArm<T>(expr: AST.MatchExpr, arm: AST.MatchArm, bindings: Binding[], check: () => T): T {
+    let subject = expr.subject
+    while (subject.kind === 'GroupExpr') subject = subject.expr
+    const numbers = arm.patterns.map((p) => (p.kind === 'literal' && p.value.kind === 'int' ? p.value.value : -1n))
+    if (subject.kind === 'IdentExpr' && numbers.length > 0 && numbers.every((n) => n >= 0n)) {
+      // Numbers bind nothing
+      const most = numbers.reduce((a, b) => (b > a ? b : a))
+      return this.withNarrowing(new Map([[subject.name, most + 1n]]), [arm], arm.span.start, check)
+    }
     if (bindings.length === 0) return check()
     const prevScope = this.currentScope
     const scope: Scope = { parent: prevScope, symbols: new Map(), bindings: true }
@@ -10781,7 +10930,7 @@ class CheckContext {
   inferMatch(expr: AST.MatchExpr): ResolvedType {
     const valueUsed = !this.statementExprs.has(expr)
     const bindings = this.checkMatchSubject(expr)
-    const branches: Branch[] = expr.arms.map((arm, i) => this.inArm(arm, bindings[i], () => ({ body: arm.body, type: this.inferBody(arm.body, valueUsed) })))
+    const branches: Branch[] = expr.arms.map((arm, i) => this.inArm(expr, arm, bindings[i], () => ({ body: arm.body, type: this.inferBody(arm.body, valueUsed) })))
     return this.unifyBranches(branches, valueUsed)
   }
 
@@ -12377,34 +12526,47 @@ class CheckContext {
   // A comparison with a constant narrows an unsigned variable's range where it
   // is known to hold: `if i < 12 { ... }` makes i a u32#12 inside the branch,
   // and `return when i >= 12` makes it one for the rest of the block. That is
-  // what lets `buf[i]` on a *[12]T skip the bounds check. A variable assigned
-  // anywhere in the region isn't narrowed.
+  // what lets `buf[i]` on a *[12]T skip the bounds check. The narrowing lasts
+  // up to the variable's first assignment after the comparison (its cut).
 
-  private narrowings: Map<string, ResolvedType>[] = []
+  private narrowings: Map<string, Narrowed>[] = []
 
-  private narrowedType(name: string): ResolvedType | undefined {
+  // The deferred expressions being checked, one inside another
+  private deferDepth = 0
+
+  // The variables at the root of an assignment's target that it assigns
+  private readonly assignedRoots = new WeakSet<AST.Expr>()
+
+  // The narrowed type of a variable read at `at`. Read in a nested function
+  // or a deferred expression, which may run after any assignment, a
+  // narrowing holds only where nothing in its region assigns the variable.
+  private narrowedType(name: string, sym: Symbol, at: number): ResolvedType | undefined {
     for (let i = this.narrowings.length - 1; i >= 0; i--) {
-      const t = this.narrowings[i].get(name)
-      if (t) return t
+      const n = this.narrowings[i].get(name)
+      if (!n || n.sym !== sym) continue
+      const elsewhere = n.frame !== this.frame || n.deferDepth !== this.deferDepth
+      if (elsewhere ? n.cut === Infinity : at < n.cut) return n.type
     }
     return undefined
   }
 
-  // Run check with the given bounds in effect, for variables region doesn't
-  // assign. The region is the code narrowed and every condition the bounds
-  // come from (N18): code later in a condition runs after the comparison.
-  private withNarrowing<T>(bounds: Map<string, bigint>, region: unknown, check: () => T): T {
-    const types = new Map<string, ResolvedType>()
+  // Run check with the given bounds in effect, from the comparison at `at`
+  // up to each variable's first assignment in region. The region is the code
+  // narrowed and every condition the bounds come from (N18): code later in a
+  // condition runs after the comparison.
+  private withNarrowing<T>(bounds: Map<string, bigint>, region: unknown, at: number, check: () => T): T {
+    const types = new Map<string, Narrowed>()
     for (const [name, bound] of bounds) {
       const sym = this.lookup(name)
       if (!sym || (sym.kind !== 'local' && sym.kind !== 'param' && sym.kind !== 'return')) continue
-      const base = unwrap(this.narrowedType(name) ?? sym.type)
+      const base = unwrap(this.narrowedType(name, sym, at) ?? sym.type)
       if (base.kind !== 'primitive' || !isUnsignedName(base.name)) continue
-      if (this.assignsIn(region, name, sym)) continue
       const current = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
       if (current !== null && current <= bound) continue
       if (bound > BigInt(Number.MAX_SAFE_INTEGER)) continue
-      types.set(name, primitive(base.name, Number(bound)))
+      const cut = this.firstWrite(region, name, sym)
+      if (cut <= at) continue
+      types.set(name, { sym, type: primitive(base.name, Number(bound)), cut, frame: this.frame, deferDepth: this.deferDepth })
     }
     if (types.size === 0) return check()
     this.narrowings.push(types)
@@ -12432,22 +12594,21 @@ class CheckContext {
       merge(this.boundsFrom(e.right, truth))
       return out
     }
-    // Normalize to `name OP constant`, then to an exclusive bound when it holds.
-    const flip: Record<string, string> = { '<': '>', '<=': '>=', '>': '<', '>=': '<=' }
-    let op: string = e.op
-    let name: string | null = null
-    let constant: AST.Expr | null = null
-    if (e.left.kind === 'IdentExpr') {
-      name = e.left.name
-      constant = e.right
-    } else if (e.right.kind === 'IdentExpr' && flip[op]) {
-      name = e.right.name
-      constant = e.left
-      op = flip[op]
+    // Normalize to `name OP constant`, the constant on either side (#120),
+    // then to an exclusive bound when it holds.
+    const flip: Record<string, string> = { '<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==', '!=': '!=' }
+    if (!flip[e.op]) return out
+    const constantOf = (x: AST.Expr) => {
+      const v = this.evalComptimeExpr(x, true)
+      return v?.kind === 'int' ? v.value : null
     }
-    if (!name || !constant) return out
-    const k = this.evalComptimeExpr(constant) as unknown as { kind: string; value?: bigint } | null
-    if (!k || k.kind !== 'int' || typeof k.value !== 'bigint' || k.value < 0n) return out
+    const right = e.left.kind === 'IdentExpr' ? constantOf(e.right) : null
+    const left = right === null && e.right.kind === 'IdentExpr' ? constantOf(e.left) : null
+    const name = right !== null && e.left.kind === 'IdentExpr' ? e.left.name : left !== null && e.right.kind === 'IdentExpr' ? e.right.name : null
+    const value = right ?? left
+    const op = right !== null ? e.op : flip[e.op]
+    if (!name || value === null || value < 0n) return out
+    const k = { value }
     const holds = truth ? op : ({ '<': '>=', '<=': '>', '>': '<=', '>=': '<', '==': '!=', '!=': '==' } as Record<string, string>)[op]
     if (holds === '<' && k.value > 0n) add(name, k.value)
     else if (holds === '<=' || holds === '==') add(name, k.value + 1n)
@@ -12852,6 +13013,20 @@ class CheckContext {
   // by naming, as a callee, a method or an argument, a nested function or a
   // comptime function parameter seen here that writes the variable.
   private assignsIn(region: unknown, name: string, sym: Symbol): boolean {
+    const here = this.writesHere(name, sym)
+    const walk = (node: unknown): boolean => {
+      if (Array.isArray(node)) return node.some(walk)
+      if (!node || typeof node !== 'object') return false
+      if (here(node)) return true
+      for (const child of codeEntries(node)) if (walk(child)) return true
+      return false
+    }
+    return walk(region)
+  }
+
+  // Whether a node itself, not one inside it, assigns the variable `name`
+  // (see assignsIn)
+  private writesHere(name: string, sym: Symbol): (node: object) => boolean {
     const id = this.varInfo.get(sym)?.v.id
     const type = sym.kind === 'local' || sym.kind === 'param' || sym.kind === 'return' ? sym.type : null
     const writes = (callee: string): boolean => {
@@ -12859,25 +13034,50 @@ class CheckContext {
       const g = this.lookup(callee)
       return g?.kind === 'func' && !!g.sets?.writes.some((w) => w.id === id)
     }
-    const walk = (node: unknown): boolean => {
-      if (Array.isArray(node)) return node.some(walk)
-      if (!node || typeof node !== 'object') return false
+    return (node) => {
       const n = node as { kind?: string }
       if (n.kind === 'AssignmentStmt') {
         const target = (node as AST.AssignmentStmt).target
-        if (targetRoot(target)?.name === name && type && assignsItsRoot(target, type)) return true
-      } else if (n.kind === 'SetStmt') {
-        if (setPatternNames((node as AST.SetStmt).pattern).some((p) => p.name === name)) return true
-      } else if (n.kind === 'CallExpr') {
-        const call = node as AST.CallExpr
-        if (call.callee.kind === 'IdentExpr' && writes(call.callee.name)) return true
-        if (call.callee.kind === 'MemberExpr' && call.callee.member.kind === 'field' && writes(call.callee.member.name)) return true
-        for (const arg of call.args) if (arg.value?.kind === 'IdentExpr' && writes(arg.value.name)) return true
+        return targetRoot(target)?.name === name && !!type && assignsItsRoot(target, type)
       }
-      for (const child of codeEntries(node)) if (walk(child)) return true
-      return false
+      if (n.kind === 'SetStmt') return setPatternNames((node as AST.SetStmt).pattern).some((p) => p.name === name)
+      if (n.kind !== 'CallExpr') return false
+      const call = node as AST.CallExpr
+      if (call.callee.kind === 'IdentExpr' && writes(call.callee.name)) return true
+      if (call.callee.kind === 'MemberExpr' && call.callee.member.kind === 'field' && writes(call.callee.member.name)) return true
+      return call.args.some((arg) => arg.value?.kind === 'IdentExpr' && writes(arg.value.name))
     }
-    return walk(region)
+  }
+
+  // Where region first assigns a variable, in the order of the source: the
+  // end of an assignment, of a `set` or of a call that writes it (its value
+  // and arguments are read before), the start of a loop that assigns it
+  // anywhere (a later pass reads what an earlier one wrote), and the first
+  // of a block's nested functions where one of them writes it (any of them
+  // can be called from there). Infinity where nothing assigns it.
+  private firstWrite(region: unknown, name: string, sym: Symbol): number {
+    let cut = Infinity
+    const at = (offset: number) => { if (offset < cut) cut = offset }
+    const here = this.writesHere(name, sym)
+    const walk = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        const decls = node.filter((n) => (n as { kind?: string } | null)?.kind === 'FuncDecl') as AST.FuncDecl[]
+        if (decls.some((d) => this.assignsIn(d, name, sym))) at(decls[0].span.start)
+        for (const n of node) walk(n)
+        return
+      }
+      if (!node || typeof node !== 'object') return
+      const n = node as { kind?: string; span?: AST.Span }
+      if (n.kind === 'FuncDecl') return
+      if (n.kind === 'LoopStmt' || n.kind === 'WhileStmt' || n.kind === 'ForStmt') {
+        if (this.assignsIn(node, name, sym)) at(n.span!.start)
+        return
+      }
+      if (here(node)) at(n.span!.end)
+      for (const child of codeEntries(node)) walk(child)
+    }
+    walk(region)
+    return cut
   }
 
   // What a name nothing is known by is, where it is a nested function's or
@@ -15611,6 +15811,12 @@ function patternBindings(pattern: AST.MatchPattern, at = 0): { name: string; at:
 
 // Why a global imported from the host is not assigned to
 const READ_ONLY_IMPORT = 'a global imported from the host is read-only (its value is the host\'s, given once)'
+
+// A loop's counter, index and element are read-only (#232)
+function isLoopVariable(sym: Symbol | undefined): boolean {
+  return sym?.kind === 'local' && sym.binding === 'loop'
+}
+const READ_ONLY_LOOP = 'a loop variable is read-only: copy it into a let to change it'
 
 // Why a name cannot be assigned to: what it is, where that is not plain
 function notAVariable(sym: Symbol): string {

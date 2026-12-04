@@ -1387,8 +1387,9 @@ func kept() -> u32 {
   return n
 }
 func thirds(n: u32) -> (count: u32) {
-  for i in n {
-    func skip() { i += 2 }
+  let i: u32 = 0
+  func skip() { i += 3 }
+  while i < n {
     count += 1
     skip()
   }
