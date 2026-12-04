@@ -13,6 +13,7 @@ import { BUILTIN_NAMES, declaredName, isRefusedType, type TypeCheckResult, typeT
 import { formatLine } from '@encantis/compiler/formatter';
 import { bindingTypeAt } from '@encantis/compiler/instances';
 import type { MetaOutput, MetaSymbol } from '@encantis/compiler/meta';
+import { signatureHelp as calledSignature } from '@encantis/compiler/queries';
 import { isValueArray, PRIMITIVE_NAMES, type ResolvedType, typeToString, unwrap } from '@encantis/compiler/types';
 import { type CompletionItem, CompletionItemKind, MarkupKind, type SignatureHelp } from 'vscode-languageserver/lib/common/api';
 import { pieceAt } from './scan';
@@ -564,6 +565,9 @@ export function signatureHelp(text: string, offset: number, current: Source | nu
   // shows its signature as written, as it hovers
   const refused = symbol?.kind === 'func' && [...symbol.type.params, ...symbol.type.returns].some((f) => isRefusedType(f.type));
   const written = refused ? funcNamed(source.module, call.name) : null;
+  // A name of no module function: a nested function, a test's own (12.4),
+  // or a function or generic a test imports, as the checker found it there
+  const scoped = symbol ? null : calledSignature(source.text, source.module, source.check, call.at);
   if (written) {
     params = runtimeParams(written).map((p) => `${p.ident ? `${p.ident}: ` : ''}${typeText(p.type)}`);
     returns = outputText(written);
@@ -573,6 +577,9 @@ export function signatureHelp(text: string, offset: number, current: Source | nu
   } else if (symbol?.kind === 'generic') {
     params = runtimeParams(symbol.decl).map((p) => `${p.ident ? `${p.ident}: ` : ''}${typeText(p.type)}`);
     returns = outputText(symbol.decl);
+  } else if (scoped) {
+    params = scoped.params.map((p) => (p.name ? `${p.name}: ${p.type}` : p.type));
+    returns = scoped.returnType === '()' ? '' : scoped.returnType;
   } else if (BUILTIN_SIGNATURES[call.name] && !symbol) {
     const written = BUILTIN_SIGNATURES[call.name].replace(/^builtin /, '');
     const inner = written.slice(written.indexOf('(') + 1, written.lastIndexOf(')'));

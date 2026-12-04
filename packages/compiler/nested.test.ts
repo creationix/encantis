@@ -192,8 +192,8 @@ test "t" {
         "'helper' is already declared: a nested function cannot reuse the name of a function of the module (first declared at 2:6)",
         "'helper' is already declared: a nested function cannot reuse the name of a function of the module (first declared at 2:6)",
         "'ext' is already declared: a nested function cannot reuse the name of an import (first declared at 3:25)",
-        "'c1' is already declared: a function that uses its test's variables cannot reuse the name of a nested function in scope (first declared at 16:8)",
-        "'c1' is already declared: a function that uses its test's variables cannot reuse the name of a nested function in scope (first declared at 16:8)",
+        "'c1' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 16:8)",
+        "'c1' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 16:8)",
       ])
     })
 
@@ -951,19 +951,21 @@ test "counts" {
     expect(result.symbols.has('see')).toBe(false)
   })
 
-  test('one that captures nothing is a function of the test, as it was', () => {
+  test('one that captures nothing is a nested function of the test too', () => {
     const result = check(`
 test "plain" {
   func twice(x: u32) -> u32 => x * 2
   assert twice(2) == 4
 }`)
     expect(result.errors).toEqual([])
-    expect(result.nested.size).toBe(0)
-    expect(result.symbols.has('twice')).toBe(true)
+    expect([...result.nested.values()].map((n) => n.path)).toEqual(['__test1.twice'])
+    expect(result.symbols.has('twice')).toBe(false)
   })
 
-  test('a name it declares itself is its own, not a use of the test\'s variable of that name', async () => {
-    const source = `export func one() -> u32 => 1
+  // Its own names hide no variable of the test it could use (N9), and the
+  // tests a group holds call the group's functions
+  test('its own names take no name of the test\'s variables', async () => {
+    expect(errorsOf(`export func one() -> u32 => 1
 test "parameter" {
   let x: u32 = 4
   func double(x: u32) -> u32 => x * 2
@@ -973,7 +975,11 @@ test "named result" {
   let r: u32 = 4
   func two() -> (r: u32) { r = 2 }
   assert two() + r == 6
-}
+}`)).toEqual([
+      "'x' is already declared: a parameter of a nested function cannot reuse the name of a variable in scope (first declared at 3:7)",
+      "'r' is already declared: a result of a nested function cannot reuse the name of a variable in scope (first declared at 8:7)",
+    ])
+    const source = `export func one() -> u32 => 1
 test "group" {
   func triple(x: u32) -> u32 => x * 3
   test "inner" {
@@ -982,10 +988,8 @@ test "group" {
 }`
     const result = check(source)
     expect(result.errors).toEqual([])
-    expect([...result.nested.values()].map((n) => n.path)).toEqual([])
-    const { ran, failed } = await runTestsOfSource(source)
-    expect(ran).toEqual(['parameter', 'named result', 'group > inner'])
-    expect(failed).toEqual([])
+    expect([...result.nested.values()].map((n) => n.path)).toEqual(['__test1.triple'])
+    expect(await runTestsOfSource(source)).toEqual({ ran: ['group > inner'], failed: [] })
   })
 
   test('a capturing one takes no name of the module', () => {
@@ -995,7 +999,7 @@ test "t" {
   let x: u32 = 1
   func helper() -> u32 => x
   assert helper() == 1
-}`)).toEqual(["'helper' is already declared: a function that uses its test's variables cannot reuse the name of a function of the module (first declared at 2:6)"])
+}`)).toEqual(["'helper' is already declared: a function declared in a test cannot reuse the name of a function of the module (first declared at 2:6)"])
   })
 
   test('a capturing one may take a name another test declared, not one its group declared', async () => {
@@ -1025,16 +1029,14 @@ test "group" {
   }
 }`
     expect(errorsOf(source)).toEqual([
-      "'helper' is already declared: a function that uses its test's variables cannot reuse the name of a function of the module (first declared at 19:8)",
+      "'helper' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 19:8)",
     ])
     const fine = source.slice(0, source.indexOf('test "group"'))
     expect(errorsOf(fine)).toEqual([])
     expect(await runTestsOfSource(fine)).toEqual({ ran: ['plain', 'imports', 'capturing'], failed: [] })
   })
 
-  // An earlier nested test of the group that declares the name too leaves
-  // it the group's in the next one (a plain one replaces it in its own test)
-  test('a capturing one takes no name its group declares, whichever nested test declared it since', () => {
+  test('one takes no name its group declares, in each of its nested tests', () => {
     expect(errorsOf(`
 test "g" {
   func helper() -> u32 => 1
@@ -1051,14 +1053,15 @@ test "g" {
     assert helper() + ext() == 6
   }
 }`)).toEqual([
-      "'helper' is already declared: a function that uses its test's variables cannot reuse the name of a function of the module (first declared at 3:8)",
-      "'ext' is already declared: a function that uses its test's variables cannot reuse the name of an import (first declared at 4:27)",
+      "'helper' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 3:8)",
+      "'ext' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 4:27)",
+      "'helper' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 3:8)",
+      "'ext' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 4:27)",
     ])
   })
 
-  // The earlier test's function took the name over in module scope (#74),
-  // and is not seen in the later test: the module's function is
-  test('a capturing one in a later test is told the place of the module\'s function, not an earlier test\'s', () => {
+  // The earlier test's function is not seen in the later test (#74)
+  test('one is told the place of the module\'s function, not an earlier test\'s', () => {
     expect(errorsOf(`func helper() -> u32 => 1
 test "a" {
   func helper() -> u32 => 2
@@ -1068,7 +1071,10 @@ test "b" {
   let k: u32 = 3
   func helper() -> u32 => k
   assert helper() == 3
-}`)).toEqual(["'helper' is already declared: a function that uses its test's variables cannot reuse the name of a function of the module (first declared at 1:6)"])
+}`)).toEqual([
+      "'helper' is already declared: a function declared in a test cannot reuse the name of a function of the module (first declared at 1:6)",
+      "'helper' is already declared: a function declared in a test cannot reuse the name of a function of the module (first declared at 1:6)",
+    ])
   })
 
   // codegen put a test's def or data in place of the name for the tests
@@ -1160,9 +1166,9 @@ test "nested twice" {
   func two() -> u32 => w + 1
   assert two() == 1
 }`)).toEqual([
-      "'keep' is already declared in this test",
-      "'ask' is already declared in this test",
-      "'two' is already declared: a function that uses its test's variables cannot reuse the name of a nested function in scope (first declared at 16:8)",
+      "'keep' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 4:8)",
+      "'ask' is already declared: an import in a test cannot reuse the name of a nested function in scope (first declared at 10:8)",
+      "'two' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 16:8)",
     ])
   })
 
@@ -2148,28 +2154,26 @@ test "gives a nested function that calls one" {
     expect(failed).toEqual([])
   })
 
-  // A test's function or import takes the name over in module scope for
-  // what is checked after the test (#74), but module code, a generic's
-  // instances (checked after every test) and the other tests give the
-  // module's function of the name (12.4)
-  test('module code and other tests give the module\'s function where a test took its name over', async () => {
+  // What a test declares or imports is the test's (#74): module code, a
+  // generic's instances and the other tests give the module's function
+  test('module code and other tests give the module\'s function, after a test that gives its own', async () => {
     const source = `func helper(x: u32) -> u32 => x + 1
 func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
 func outer(comptime T: type, x: T) -> u32 => apply(helper, 2)
 export func use(x: u32) -> u32 => outer(x)
 test "before them" { assert use(0) == 3 }
 test "declares" {
-  func helper(x: u32) -> u32 => x * 3
-  assert apply(helper, 2) == 6
+  func triple(x: u32) -> u32 => x * 3
+  assert apply(triple, 2) == 6
 }
 test "imports" {
-  import "./slib.ents" ("g" func helper(x: u32) -> u32)
-  assert apply(helper, 2) == 6
+  import "./slib.ents" ("g" func tri(x: u32) -> u32)
+  assert apply(tri, 2) == 6
 }
 test "from the host" {
-  import "env" "helper" func helper(x: u32) -> u32
+  import "env" "helper" func ask(x: u32) -> u32
   let k: u32 = 0
-  if k == 1 { assert apply(helper, 2) == 6 }
+  if k == 1 { assert apply(ask, 2) == 6 }
 }
 export func later(x: u32) -> u32 => apply(helper, x)
 func wrap(comptime T: type, x: T) -> T => apply(helper, x)
@@ -2181,7 +2185,7 @@ test "after them" {
     const { ran, failed, wat } = await runProgram({ 'main.ents': source, 'slib.ents': 'export func g(x: u32) -> u32 => x * 3' })
     expect(failed).toEqual([])
     expect(ran.length).toBe(5)
-    expect(wat.match(/\(func \$apply<[^ ]*/g)).toEqual(['(func $apply<__test2.helper>', '(func $apply<__test4.helper>', '(func $apply<g@slib>', '(func $apply<helper>'])
+    expect(wat.match(/\(func \$apply<[^ ]*/g)).toEqual(['(func $apply<__test2.triple>', '(func $apply<__test4.ask>', '(func $apply<g@slib>', '(func $apply<helper>'])
   })
 
   // As a module's import of it is: every name of one function makes one
@@ -2204,16 +2208,16 @@ export func later(x: u32) -> u32 => apply(g, x) + 1`
     expect(wat.match(/\(func \$apply<[^ ]*/g)).toEqual(['(func $apply<g@slib>'])
   })
 
-  test('across modules: the importer\'s tests call the module\'s function where the module\'s test took its name over', async () => {
+  test('across modules: the importer\'s tests call the module\'s function, after the module\'s tests that give their own', async () => {
     const lib = `func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
 func helper(x: u32) -> u32 => x + 1
 test "declares" {
-  func helper(x: u32) -> u32 => x + 100
-  assert apply(helper, 2) == 102
+  func hundred(x: u32) -> u32 => x + 100
+  assert apply(hundred, 2) == 102
 }
 test "imports" {
-  import "./slib.ents" ("g" func helper(x: u32) -> u32)
-  assert apply(helper, 2) == 6
+  import "./slib.ents" ("g" func tri(x: u32) -> u32)
+  assert apply(tri, 2) == 6
 }
 export func later(x: u32) -> u32 => apply(helper, x)
 test "after them" { assert later(2) == 3 }`
@@ -2486,8 +2490,8 @@ test "one" {
 }
 func outer(comptime f: (u32) -> u32, x: u32) -> u32 => apply(f, x) + 1
 test "t" {
-  func plain(x: u32) -> u32 => x + 1
   let k: u32 = 1
+  func plain(x: u32) -> u32 => x + 1
   func cap(x: u32) -> u32 => x + k
   import "env" "h" func hf(x: u32) -> u32
   assert outer(plain, 1) + outer(cap, 1) == 6
@@ -2771,7 +2775,7 @@ test "t" {
       "'total' is already declared in this scope (first declared at 1:8)",
       "'bytes' is already declared: a nested function cannot reuse the name of a data block (first declared at 3:6)",
       "'bytes' is already declared: a match binding cannot reuse the name of a data block (first declared at 3:6)",
-      "'d' is already declared: a nested function cannot reuse the name of a def (first declared at 24:7)",
+      "'d' is already declared: a function declared in a test cannot reuse the name of a def (first declared at 24:7)",
       "'d' is already declared in this scope (first declared at 24:7)",
     ])
   })
@@ -2958,13 +2962,13 @@ test "t3" {
     ])
   })
 
-  // The module's function, given after a test took its name over, is a use
-  // of the module's function: renamed with it, defined at it
-  test('the editor finds the module\'s function where a comptime argument gives it after a test took its name', () => {
+  // A test's function refused the name of the module's is its own name in
+  // its test, and the module's function keeps its uses (#284)
+  test('the editor tells a test\'s refused function and the module\'s of its name apart', () => {
     const src = `func apply(comptime k: () -> u32) -> u32 => k()
 func f() -> u32 => 1
 export func above() -> u32 => apply(f)
-test "takes over f" {
+test "declares f" {
   func f() -> u32 => 2
   assert apply(f) == 2
 }
@@ -2973,68 +2977,14 @@ test "later" {
   assert apply(f) == 1
 }`
     const { module, result } = checkWithTests(src)
-    expect(result.errors).toEqual([])
+    expect(result.errors.map((e) => e.message)).toEqual(["'f' is already declared: a function declared in a test cannot reuse the name of a function of the module (first declared at 2:6)"])
     const own = src.indexOf('f() -> u32 => 1')
     const test = src.indexOf('f() -> u32 => 2')
     const uses = ['above() -> u32 => apply(', 'assert apply(', 'below() -> u32 => apply(', 'assert apply(f) == 1'].map((t, i) => src.indexOf(t) + (i === 3 ? 'assert apply('.length : t.length))
     expect(rename(src, module, result, own)?.locations.map((l) => l.offset)).toEqual([own, uses[0], uses[2], uses[3]])
     expect(rename(src, module, result, test)?.locations.map((l) => l.offset)).toEqual([test, uses[1]])
     expect(gotoDefinition(src, module, result, uses[2])?.location.offset).toBe(src.indexOf('func f() -> u32 => 1'))
-    expect(gotoDefinition(src, module, result, uses[1])?.location.offset).toBe(src.indexOf('func f() -> u32 => 2'))
-    const meta = buildMeta(module, src, { checkResult: result })
-    expect(meta.symbols.filter((s) => s.name === 'f').map((s) => s.refs.length)).toEqual([3, 1])
-  })
-
-  // Hover there shows the module's function, also at its declaration where
-  // the test's function of the name has other parameters
-  test('hover shows the module\'s function where a comptime argument gives it after a test took its name', () => {
-    const src = `func apply(comptime k: () -> u32) -> u32 => k()
-func f() -> u32 => 1
-func outer(comptime T: type) -> u32 => apply(f)
-test "takes over f" {
-  func f(x: u64) -> u64 => x
-  assert f(5) == 5
-}
-export func below() -> u32 => apply(f) + outer(u32)
-test "later" {
-  assert apply(f) == 1
-}`
-    const { module, result } = checkWithTests(src)
-    expect(result.errors).toEqual([])
-    const at = (text: string, skip: number) => src.indexOf(text) + skip
-    const shown = (offset: number) => {
-      const h = hover(src, module, result, offset)
-      return h && `${h.kind} ${h.type}`
-    }
-    expect(shown(at('f() -> u32 => 1', 0))).toBe('func func() -> u32')
-    expect(shown(at('apply(f)\ntest', 6))).toBe('func func() -> u32')
-    expect(shown(at('apply(f) + outer', 6))).toBe('func func() -> u32')
-    expect(shown(at('apply(f) == 1', 6))).toBe('func func() -> u32')
-    expect(shown(at('f(x: u64)', 0))).toBe('func func(x: u64) -> u64')
-  })
-
-  // A comptime argument in a generic's body is module code: a use of the
-  // module's function, and none of the test's that took the name
-  test('a comptime argument in a generic\'s body is a use of the module\'s function only', () => {
-    const src = `func apply(comptime f: () -> u32) -> u32 => f()
-func shared() -> u32 => 1
-test "takes" {
-  func shared() -> u32 => 2
-  assert apply(shared) == 2
-}
-func gk(comptime T: type, x: T) -> u32 => apply(shared)
-func never(comptime T: type) -> u32 => apply(shared)
-export func m3(a: u32) -> u32 => gk(a) + apply(shared)`
-    const { module, result } = checkWithTests(src)
-    expect(result.errors).toEqual([])
-    const own = src.indexOf('shared() -> u32 => 1')
-    const test = src.indexOf('shared() -> u32 => 2')
-    const inTest = src.indexOf('apply(shared) == 2') + 'apply('.length
-    const generic = src.indexOf('x: T) -> u32 => apply(') + 'x: T) -> u32 => apply('.length
-    const uninstantiated = src.indexOf('T: type) -> u32 => apply(') + 'T: type) -> u32 => apply('.length
-    const below = src.indexOf('gk(a) + apply(') + 'gk(a) + apply('.length
-    expect(rename(src, module, result, test)?.locations.map((l) => l.offset)).toEqual([test, inTest])
-    expect(rename(src, module, result, own)?.locations.map((l) => l.offset)).toEqual([own, generic, uninstantiated, below])
+    expect(gotoDefinition(src, module, result, uses[1])?.location.offset).toBe(test)
   })
 
   // A function or an import declared in a test cannot take the name of an
@@ -3057,16 +3007,15 @@ test "the same import again, another signature" {
   import "env" "f" func f() -> u64
 }`)).toEqual([
       "'e' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 1:23)",
-      "'e' is already declared: an import in a test cannot reuse the name of an import of the module (first declared at 1:23)",
-      "'f' is already declared: an import in a test cannot reuse the name of an import of the module (first declared at 2:23)",
-      "'f' is already declared: an import in a test cannot reuse the name of an import of the module (first declared at 2:23)",
+      "'e' is already declared: an import in a test cannot reuse the name of an import (first declared at 1:23)",
+      "'f' is already declared: an import in a test cannot reuse the name of an import (first declared at 2:23)",
+      "'f' is already declared: an import in a test cannot reuse the name of an import (first declared at 2:23)",
     ])
   })
 
   // A name several functions of the module share, imports among them, is
   // refused a test's function or import as that name, wherever it is
   test('a test\'s function or import of a name several imports share is told so', () => {
-    const shared = "'log' is the name of several functions of the module: a function declared in a test cannot take it over"
     expect(testErrorsOf(`import "env" "log32" func log(x: u32)
 import "env" "log64" func log(x: u64)
 test "a function" {
@@ -3080,7 +3029,12 @@ test "the second import again" {
 }
 test "another" {
   import "env" "log8" func log(x: u8)
-}`)).toEqual([shared, shared, shared, shared])
+}`)).toEqual([
+      "'log' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 1:27)",
+      "'log' is already declared: an import in a test cannot reuse the name of an import (first declared at 1:27)",
+      "'log' is already declared: an import in a test cannot reuse the name of an import (first declared at 1:27)",
+      "'log' is already declared: an import in a test cannot reuse the name of an import (first declared at 1:27)",
+    ])
   })
 
   // A function of another source module imported again under its name is
@@ -3267,11 +3221,11 @@ test "two" {
   // Each function is emitted with the type of its own declaration, not with
   // that of the last one of its name (12.4: another test can declare its own
   // of the name)
-  test('two tests and the module each declare a function of one name, with other parameters', async () => {
+  test('two tests each declare a function of one name, with other parameters', async () => {
     expect(await runProgram({
       'main.ents': `type P = (x: u32, y: u32)
-export func f(s: []u8) -> u32 => s.len
-export func m() -> u32 => f("abc")
+export func size(s: []u8) -> u32 => s.len
+export func m() -> u32 => size("abc")
 test "a" {
   func f(p: P) -> u32 => p.x + p.y
   let q: P = (x: 1, y: 2)
@@ -3308,7 +3262,7 @@ test "t" {
   assert 1 == 1
 }`)).toEqual([
       "'hg' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 1:25)",
-      "'hg' is already declared: an import in a test cannot reuse the name of an import of the module (first declared at 1:25)",
+      "'hg' is already declared: an import in a test cannot reuse the name of an import (first declared at 1:25)",
     ])
   })
 
@@ -3388,9 +3342,9 @@ test "grp2" {
       await writeFile(path, source)
       const load = await loadModule(path, { includeTests: true })
       expect(typecheckProgram(load.modules, path, { includeTests: true }).errors.map((e) => e.message)).toEqual([
-        "'dbl' is already declared in this test",
-        "'dbl' is already declared: a function that uses its test's variables cannot reuse the name of an import (first declared at 2:34)",
-        "'dbl' is already declared: a function that uses its test's variables cannot reuse the name of an import (first declared at 11:34)",
+        "'dbl' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 2:34)",
+        "'dbl' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 2:34)",
+        "'dbl' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 11:34)",
       ])
     } finally {
       await rm(dir, { recursive: true })
@@ -3701,7 +3655,7 @@ test "t2 declares f" {
 export func f() -> u32 => 1
 export func callf() -> u32 => f()
 test "t" {
-  import "env" "f" func f() -> Canvas
+  import "env" "f" func hf() -> Canvas
   assert callf() == 1
 }`,
     })).toMatchObject({ ran: ['t'], failed: [] })
@@ -3730,12 +3684,12 @@ test "same test" {
   let e2: u32 = 1
   assert true
 }`)).toEqual([
-      "'ee' is already declared in this test",
-      "'dd' is already declared in this test",
-      "'ee' is already declared: a function that uses its test's variables cannot reuse the name of a function of the module (first declared at 3:8)",
-      "'dd' is already declared: a function that uses its test's variables cannot reuse the name of an import (first declared at 5:29)",
-      "'e2' is already declared in this test",
-      "'e2' is already declared in this scope (first declared at 15:8)",
+      "'ee' is already declared: an import in a test cannot reuse the name of a nested function in scope (first declared at 3:8)",
+      "'dd' is already declared: an import in a test cannot reuse the name of an import (first declared at 5:29)",
+      "'ee' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 3:8)",
+      "'dd' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 5:29)",
+      "'e2' is already declared: an import in a test cannot reuse the name of a nested function in scope (first declared at 15:8)",
+      "'e2' is already declared in test \"same test\": a nested function's name is its own in the whole test that declares it (first declared at 15:8)",
     ])
   })
 
@@ -3758,8 +3712,8 @@ test "in a block" {
   assert true
 }`)).toEqual([
       "'g' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 1:27)",
-      "'g' is already declared: a function that uses its test's variables cannot reuse the name of an import (first declared at 1:27)",
-      "'g' is already declared: a nested function cannot reuse the name of an import (first declared at 1:27)",
+      "'g' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 1:27)",
+      "'g' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 1:27)",
     ])
   })
 
@@ -3774,8 +3728,8 @@ test "t" {
   import "env" "x" global hf: u32
   assert true
 }`)).toEqual([
-      "'dbl' is already declared: an import in a test cannot reuse the name of an import of the module (first declared at 1:27)",
-      "'hf' is already declared: an import in a test cannot reuse the name of an import of the module (first declared at 2:24)",
+      "'dbl' is already declared: an import in a test cannot reuse the name of an import (first declared at 1:27)",
+      "'hf' is already declared: an import in a test cannot reuse the name of an import (first declared at 2:24)",
     ])
   })
 
@@ -3902,7 +3856,7 @@ describe('nested functions: names, imports and the editor (seventh review)', () 
 test "t" {
   import "env" "x.y" func(a: f32)
   assert true
-}`)).toEqual([`'x.y' is the name of several functions of the module: a function declared in a test cannot take it over`])
+}`)).toEqual([`'x.y' is already declared: an import in a test cannot reuse the name of an import (first declared at 2:9)`])
     const unknown = errorsOf(`import "env" "console.log" func(msg: []u8)
 export func m() {
   consolelog("hi")
@@ -3940,15 +3894,9 @@ export func m2() -> u32 => lt()`,
   })
 
   // The second of two imports of one name in one test, refused, is told the
-  // first, also where the two are items of one import, whatever held the
-  // name before: the module's function, or another test's (12.4, 3.3)
+  // first, also where the two are items of one import (12.4, 3.3)
   test('a refused second item of an import is told the first item', () => {
-    expect(errorsOf(`func f(x: u32) -> u32 => x
-export func m() -> u32 => f(1)
-test "t" {
-  func f(x: u32) -> u32 => x
-  assert f(1) == 1
-}
+    expect(errorsOf(`export func m() -> u32 => 1
 test "u" {
   import "env" ("a" func f(x: u32) -> u32 "b" func f(x: u32) -> u32)
   let f: u32 = 1
@@ -3960,10 +3908,10 @@ test "v" {
   func f() -> u32 => y
   assert true
 }`)).toEqual([
-      `'f' is already declared in this test`,
-      `'f' is already declared in this scope (first declared at 8:26)`,
-      `'f' is already declared in this test`,
-      `'f' is already declared: a function that uses its test's variables cannot reuse the name of an import (first declared at 14:26)`,
+      `'f' is already declared: an import in a test cannot reuse the name of an import (first declared at 3:26)`,
+      `'f' is already declared in this scope (first declared at 3:26)`,
+      `'f' is already declared: an import in a test cannot reuse the name of an import (first declared at 9:26)`,
+      `'f' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 9:26)`,
     ])
     // A global first, with nothing of the name before
     expect(errorsOf(`test "t" {
@@ -3972,8 +3920,8 @@ test "v" {
   func f() -> u32 => y
   assert true
 }`)).toEqual([
-      `'f' is already declared in this test`,
-      `'f' is already declared: a function that uses its test's variables cannot reuse the name of an import (first declared at 3:28)`,
+      `'f' is already declared: an import in a test cannot reuse the name of an import (first declared at 3:28)`,
+      `'f' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 3:28)`,
     ])
   })
 
@@ -3985,7 +3933,7 @@ export func use() -> u32 => f(1)
 test "t" {
   import "./lib" "f" func f(x: u32) -> u32
   assert f(1) > 0
-}`)).toEqual([`'f' is already declared: an import in a test cannot reuse the name of an import of the module (first declared at 1:28)`])
+}`)).toEqual([`'f' is already declared: an import in a test cannot reuse the name of an import (first declared at 1:28)`])
     // One file's spellings are still one file
     expect(errorsOf(`import "./lib" "f" func f(x: u32) -> u32
 export func use() -> u32 => f(1)
@@ -4014,7 +3962,6 @@ export func above() -> u32 => gen(1 as u32)
     const result = typecheck(parsed.module!, { source })
     expect(result.errors).toEqual([])
     const call = source.indexOf('tf()\n}')
-    expect(result.unseen.has(call)).toBe(false)
     expect(hoverText(hover(source, parsed.module!, result, call)!)).toBe('func tf: func() -> u32 — nested in gen(T = u32)')
     const declared = source.indexOf('tf() -> u32 => 3')
     expect(gotoDefinition(source, parsed.module!, result, call)?.location.offset).toBe(declared)
@@ -4062,7 +4009,7 @@ test "t" {
     const result = typecheck(parsed.module!, { source })
     const second = source.indexOf('dbl(x', source.indexOf('\n'))
     const first = source.indexOf('func dbl')
-    const uses = [second, source.indexOf('dbl(1)'), source.indexOf('dbl(2)')]
+    const uses = [second, source.indexOf('dbl(1)'), source.indexOf('dbl(2)'), source.indexOf('dbl(x', source.indexOf('test')), source.indexOf('dbl(3)')]
     expect(gotoDefinition(source, parsed.module!, result, second)?.location.offset).toBe(first)
     expect(findReferences(source, parsed.module!, result, second)?.references.map((r) => r.offset)).toEqual(uses)
     expect(rename(source, parsed.module!, result, second)?.locations.map((l) => l.offset)).toEqual([first + 5, ...uses])
@@ -4146,34 +4093,34 @@ test "t" {
   import "env" ":" func(a: f32)
   assert true
 }`)).toEqual([
-      `'a:b' is the name of several functions of the module: a function declared in a test cannot take it over`,
-      `'a' is the name of several functions of the module: a function declared in a test cannot take it over`,
-      `':' is the name of several functions of the module: a function declared in a test cannot take it over`,
+      `'a:b' is already declared: an import in a test cannot reuse the name of an import (first declared at 1:21)`,
+      `'a' is already declared: an import in a test cannot reuse the name of an import (first declared at 2:19)`,
+      `':' is already declared: an import in a test cannot reuse the name of an import (first declared at 3:19)`,
     ])
   })
 
   // Module code below a test reads a name as if the test were not there: a
-  // clash there is told the module's declaration, also after the test's
-  // grouped import of the name; in the test, its first item (12.4, 3.3)
+  // clash there is told the module's declaration; in the test, its first
+  // item (12.4, 3.3)
   test('module code below a test is told the module\'s declaration of a name', () => {
     expect(errorsOf(`func f(x: u32) -> u32 => x
 export func m() -> u32 => f(1)
 test "t" {
-  import "env" ("a1" func f(x: u32) -> u32 "a2" func f(x: u32) -> u32)
-  let f: u32 = 1
-  assert f > 0
+  import "env" ("a1" func g(x: u32) -> u32 "a2" func g(x: u32) -> u32)
+  let g: u32 = 1
+  assert g > 0
 }
 test "u" {
-  import "env" "b1" func f(x: u32) -> u32
-  assert f(1) > 0
+  import "env" "b1" func g(x: u32) -> u32
+  assert g(1) > 0
 }
 export func m2() -> u32 {
   let f: u32 = 3
   let f: u32 = 4
   return f
 }`)).toEqual([
-      `'f' is already declared in this test`,
-      `'f' is already declared in this scope (first declared at 4:27)`,
+      `'g' is already declared: an import in a test cannot reuse the name of an import (first declared at 4:27)`,
+      `'g' is already declared in this scope (first declared at 4:27)`,
       `'f' is already declared in this scope (first declared at 1:6)`,
       `'f' is already declared in this scope (first declared at 1:6)`,
     ])
@@ -4230,25 +4177,13 @@ export func two() -> u32 => gapply(u32, 2) + gapply(u64, 3)
     expect(hover(source, parsed.module!, result, source.indexOf('gh('))?.type).toBe('func(a: [4:u32]T, b: ?*T, c: *T) -> T')
   })
 
-  // The known bug of 12.4: a call above a test's function of the name calls
-  // the test's function. Where the wasm types agree the test build runs it;
-  // where they differ it does not assemble.
-  test('a call above a test\'s function of another signature', async () => {
-    const agree = await runTestsOfSource(`func f(x: u32) -> u32 => x + 1
-export func m() -> u32 => f(1)
+  // A call above the first function of a test sees none of them (N5)
+  test('a call above a test\'s functions is refused', () => {
+    expect(errorsOf(`export func m() -> u32 => 1
 test "a" {
-  assert f(1) == 11
-  func f(x: i32) -> i32 => x + 10
-}
-`)
-    expect(agree).toEqual({ ran: ['a'], failed: [] })
-    await expect(runTestsOfSource(`func f(x: u32) -> u32 => x / 2
-export func m() -> u32 => f(1)
-test "a" {
-  assert f(8) == 4
-  func f(x: i64) -> i64 => x / 2
-}
-`)).rejects.toThrow(/type mismatch in call/)
+  assert g(1) == 11
+  func g(x: i32) -> i32 => x + 10
+}`)).toEqual([`'g' is used before its declaration: the nested functions of a block are seen from the first of them to the end of the block`])
   })
 })
 
@@ -4270,7 +4205,7 @@ export func use() -> u32 {
   let b: Box(u8) = 0
   return 0
 }`)).toEqual([
-      `'f' is already declared`,
+      `'f' is already declared: a function declared in a test cannot reuse the name of a global (first declared at 2:8)`,
       `array length cannot be negative: it is -1, in Box(u8)`,
     ])
     expect(errorsOf(`func Loop(comptime T: type) -> type => (v: T, next: Loop(T))
@@ -4284,7 +4219,7 @@ test "u" {
   let p: Loop(u8) = 0
   assert 1 == 1
 }`)).toEqual([
-      `'f' is already declared`,
+      `'f' is already declared: an import in a test cannot reuse the name of a global (first declared at 2:8)`,
       `generic type 'Loop' contains itself: a type can only refer to itself through a pointer or a slice`,
     ])
     expect(errorsOf(`func Wrap(comptime T: type) -> type => (v: T, w: Nope)
@@ -4294,7 +4229,7 @@ test "t" {
   func f(b: Wrap(u8), c: *[nope]u8) -> u32 => 1
   assert 1 == 1
 }`)).toEqual([
-      `'f' is already declared`,
+      `'f' is already declared: a function declared in a test cannot reuse the name of a global (first declared at 2:8)`,
       `unknown type 'Nope'`,
       `unknown identifier 'nope'`,
     ])
@@ -4306,19 +4241,20 @@ test "t" {
   test('a third clash in a group is told the group\'s first declaration', () => {
     expect(errorsOf(`func f() -> u32 => 1
 test "g" {
-  func f() -> u32 => 2
-  func f(x: u64) -> u32 => 3
+  func g() -> u32 => 2
+  func g(x: u64) -> u32 => 3
   test "n" {
-    func f() -> u32 => 4
-    assert f() == 4
+    func g() -> u32 => 4
+    assert g() == 4
   }
   test "m" {
-    let f: u32 = 5
-    assert f == 5
+    let g: u32 = 5
+    assert g == 5
   }
 }`)).toEqual([
-      `'f' is already declared in this test`,
-      `'f' is already declared in this scope (first declared at 3:8)`,
+      `'g' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 3:8)`,
+      `'g' is already declared: a function declared in a test cannot reuse the name of a nested function in scope (first declared at 3:8)`,
+      `'g' is already declared in this scope (first declared at 3:8)`,
     ])
     expect(errorsOf(`test "g" {
   import "env" (
@@ -4334,7 +4270,8 @@ test "g" {
     assert true
   }
 }`)).toEqual([
-      `'f' is already declared in this test`,
+      `'f' is already declared: an import in a test cannot reuse the name of an import (first declared at 3:16)`,
+      `'f' is already declared: an import in a test cannot reuse the name of an import (first declared at 3:16)`,
       `'f' is already declared: a loop variable cannot reuse the name of a global (first declared at 3:16)`,
     ])
   })
@@ -4357,32 +4294,6 @@ export func two() -> u32 => gapply(u32, 2) + gapply(u64, 3)
     expect(typeAt('k(a')).toBe('func(a: T, g: func(T) -> T, m: func(T, T) -> (T, u32), e: T) -> T')
   })
 
-  // The known bugs of 12.4: a call in a function of the test that captures
-  // nothing, declared above the test's function of the name, calls the
-  // module's; where the wasm types differ, a call whose value is dropped
-  // assembles and runs the test's function
-  test('a call above a test\'s function in a function of the test, and one whose value is dropped', async () => {
-    expect(await runTestsOfSource(`func f(x: u32) -> u32 => x + 1
-export func m() -> u32 => f(1)
-test "a" {
-  func h(x: u32) -> u32 => f(x)
-  assert h(5) == 6
-  func f(x: i32) -> i32 => x * 10
-}
-`)).toEqual({ ran: ['a'], failed: [] })
-    expect(await runTestsOfSource(`global seen: u64 = 0
-func f(x: u32) -> u32 => x + 1
-export func m() -> u32 => f(1)
-test "a" {
-  f(5)
-  assert seen == 50
-  func f(x: u32) -> u64 {
-    seen = x as u64 * 10
-    return seen
-  }
-}
-`)).toEqual({ ran: ['a'], failed: [] })
-  })
 })
 
 // #268 and #271 were written apart: nested functions that take, return,
@@ -4471,5 +4382,37 @@ test "nested functions and enums" {
     // A captured enum crosses the call as its tag and its payload's slots,
     // and comes back the same way
     expect(watOfSource(source)).toContain('(call $total.add (call $total.make (local.get $i)) (local.get $sum) (local.get $last_tag) (local.get $last_0) (local.get $last_1)) (local.set $last_1) (local.set $last_0) (local.set $last_tag) (local.set $sum)')
+  })
+})
+
+// What a test imports is the test's alone: a generic's signature in a file
+// checked on its own, and a generic type (12.4)
+describe('a test is its own scope', () => {
+  test('a generic a test imports is seen in that test alone', () => {
+    expect(errorsOf(`test "a" {
+  import "./lib" ( "pick" func f(comptime T: type, x: T) -> T )
+  assert f(u32, 1) == 1
+}
+test "b" {
+  assert f(u32, 1) == 1
+}
+export func main() -> u32 => f(u32, 1)`)).toEqual([
+      "unknown identifier 'f'",
+      "unknown identifier 'f'",
+    ])
+  })
+
+  test('a generic type a test imports is seen in that test alone', async () => {
+    const lib = 'export func Pair(comptime T: type) -> type => (a: T, b: T)\n'
+    await expect(runTestsOfSource(`export func m() -> u32 => 0
+test "a" {
+  import "./lib" ( "Pair" func P(comptime T: type) -> type )
+  let p: P(u32) = (1, 2)
+  assert p.b == 2
+}
+test "b" {
+  let p: P(u32) = (1, 2)
+  assert p.b == 2
+}`, { 'lib.ents': lib })).rejects.toThrow(/^Type errors:\nunknown generic type 'P'$/)
   })
 })

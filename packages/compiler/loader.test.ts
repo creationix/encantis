@@ -628,6 +628,17 @@ export func up(xs: []mut i32) { xs.sort(ascending) }
       const errors = await inDir({ 'lib.ents': LIB, 'main.ents': main }, async (dir) => (await program(join(dir, 'main.ents'))).check.errors)
       expect(errors.map((e) => e.message)).toEqual(messages)
     }
+    // A test's imports are checked as the module's are, also one that
+    // imports again what the module does
+    const tests: [string, string[]][] = [
+      ['export func f() -> u32 => 1\ntest "t" {\n  import "./lib" ("width" func width() -> u64  "count" global count: u8)\n  assert width() == 7 && count == 0\n}\n', ["import 'width' of './lib' writes func() -> u64, but the module exports func() -> u32", "import 'count' of './lib' writes u8, but the module exports u32"]],
+      ['import "./lib" "width" func width() -> u32\nexport func f() -> u32 => width()\ntest "t" {\n  import "./lib" "width" func width() -> u8\n  assert width() == 7\n}\n', ["import 'width' of './lib' writes func() -> u8, but the module exports func() -> u32"]],
+      ['export func f() -> u32 => 1\ntest "t" {\n  import "./lib" ("width" func width() -> u32  "count" global count: u32)\n  assert width() == 7 && count == 0\n}\n', []],
+    ]
+    for (const [main, messages] of tests) {
+      const errors = await inDir({ 'lib.ents': LIB, 'main.ents': main }, async (dir) => (await program(join(dir, 'main.ents'), true)).check.errors)
+      expect(errors.map((e) => e.message)).toEqual(messages)
+    }
   })
 
   // The literals of an instance are its module's: they are laid out with

@@ -2870,18 +2870,7 @@ export name 'hash' is used twice: give one an explicit name, as in export "hash_
 export name 'hash' is used twice: give one an explicit name, as in export "hash_2" global seed
 ```
 
-A function declared in a `test` block does not share: it takes over the name, as it always has.
-
-```ents
-func hash(k: u32) -> u32 => k
-
-test "its own hash" {
-  func hash(k: u64) -> u32 => 1
-  assert hash(1:u64) == 1
-}
-```
-
-A name that several functions of the module share cannot be taken over: there is no one function to stand in for, and the module's own calls would choose among other functions in a test build than in the build that ships.
+A function declared in a `test` block does not share, nor take a name of the module: it is a nested function of the test (12.4).
 
 ```ents
 func hash(k: u32) -> u32 => k
@@ -2894,7 +2883,7 @@ test "its own hash" {
 ```
 
 ```errors
-'hash' is the name of several functions of the module: a function declared in a test cannot take it over
+'hash' is already declared: a function declared in a test cannot reuse the name of a function of the module (first declared at 1:6)
 ```
 
 The name of several functions is no function value: only the arguments of a call say which one is meant.

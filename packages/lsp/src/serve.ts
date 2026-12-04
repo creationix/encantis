@@ -848,9 +848,6 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     // Look up hint from meta FIRST (handles type punning and other resolved
     // types), in an analysis of the text as it is now that sees this name
     const cached = analysisOf(params.textDocument.uri, text);
-    // A name that is none where it is used (a function only a test declares,
-    // given outside the test) is nothing there, whatever has the name
-    if (cached?.check.unseen?.has(wordInfo.start)) return null;
     const known = cached !== null && answersAt(cached, wordInfo.start);
     if (cached && known) {
       const { meta } = cached;
@@ -954,8 +951,14 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       // generic's type parameter or comptime parameter.
       // A name given for a comptime function parameter is a use of the
       // function it names, which lists it (apply(g, 1), g nested in a body).
+      // What a test declares is seen in the test alone (12.4).
       const own: MetaSymbol['kind'][] = ['param', 'local', 'return', 'typeparam', 'comptime'];
-      const symbol = meta.symbols.find(s => s.name === word && s.refs.includes(key)) ?? meta.symbols.find(s => s.name === word && !own.includes(s.kind));
+      const inTest = (s: MetaSymbol) => {
+        const [line, character] = s.def.split(':').map(Number);
+        const at = document.offsetAt({ line, character });
+        return cached.module.decls.some(d => d.kind === 'TestDecl' && d.span.start <= at && at < d.span.end);
+      };
+      const symbol = meta.symbols.find(s => s.name === word && s.refs.includes(key)) ?? meta.symbols.find(s => s.name === word && !own.includes(s.kind) && !inTest(s));
       if (symbol && answersFor(cached, document, symbol)) {
         const typeStr = meta.types[symbol.type]?.type ?? 'unknown';
         const display = formatLine(formatSymbolDisplay(shownValue(cached, symbol), typeStr));
