@@ -919,13 +919,12 @@ func f() -> u32 => count([3:u32, 5, 5], 5)
 cannot infer T for 'count' from untyped literals: write count(u32, ...) or give a literal its type
 ```
 
-A function type is laid over the signature of the function given for it, part by part. Whether the function fits is the ordinary argument check, afterwards: here `T` is found in the result, and `add` is then not a `(u32) -> u32`.
+A function type is laid over the type of the function value given for it, part by part. Whether the value fits is the ordinary argument check, afterwards: here `T` is found in the result, and `add` is then not a `(u32) -> u32`.
 
 ```ents
-func add(a: u32, b: u32) -> u32 => a + b
 func apply(comptime T: type, f: (T) -> T, x: T) -> T => x
 
-func f() -> u32 => apply(add, 3)
+func f(add: (a: u32, b: u32) -> u32) -> u32 => apply(add, 3)
 ```
 
 ```errors
@@ -2812,7 +2811,7 @@ func h(x: u32, twice: u32) -> u32 => x.twice()
 ```errors
 no field 'area' on type Pt, and no function 'area' accepts (Pt, u32, int(2))
 no field 'dubble' on type u32, and no function 'dubble' accepts (u32)
-no field 'twice' on type u32, and no function 'twice' accepts (u32)
+no field 'twice' on type u32, and 'twice' here is the parameter twice: u32, which is no function
 ```
 
 A field that is called is still the field. Where a function of its name is there, the error says how that one is called.
@@ -2986,9 +2985,8 @@ A function value is not called, in an instance as anywhere: a generic takes the 
 
 ```ents
 func apply(comptime T: type, f: (T) -> T, x: T) -> T => f(x)
-func inc(a: u32) -> u32 => a + 1
 
-export func g(x: u32) -> u32 => apply(inc, x)
+export func g(x: u32, inc: (u32) -> u32) -> u32 => apply(inc, x)
 ```
 
 ```errors

@@ -2915,10 +2915,9 @@ A function is called by its name. One held in a parameter, a local, a global or 
 ```ents
 type Handler = (run: (u32) -> u32, arg: u32)
 
-func inc(a: u32) -> u32 => a + 1
 func apply(f: (u32) -> u32, x: u32) -> u32 => f(x)
-func stored(x: u32) -> u32 {
-  let g = inc
+func stored(f: (u32) -> u32, x: u32) -> u32 {
+  let g = f
   return g(x)
 }
 func field(h: Handler) -> u32 => h.run(h.arg)

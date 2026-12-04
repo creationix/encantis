@@ -1625,7 +1625,11 @@ export const semanticsActions: Record<string, SemanticAction> = {
     // f32`), which the checker sees through.
     const typed = inner.kind === 'AnnotationExpr' || inner.kind === 'CastExpr' ? inner.type : null
     const mayBeFloat = typed?.kind === 'TypeRef' || (typed?.kind === 'PrimitiveType' && (typed.name === 'f32' || typed.name === 'f64'))
-    const floatZero = mayBeFloat && lit.kind === 'LiteralExpr' && lit.value.kind === 'int' && BigInt(lit.value.value) === 0n
+    const intZero = lit.kind === 'LiteralExpr' && lit.value.kind === 'int' && BigInt(lit.value.value) === 0n
+    // So is an untyped def of 0 (`def k = 0`, whose use is its literal, put
+    // in at the name): -k is -(0), the float -0 where a float is wanted.
+    const fromDef = intZero && !/^[0-9]/.test(operand.sourceString)
+    const floatZero = intZero && (mayBeFloat || fromDef)
     if (!floatZero && lit.kind === 'LiteralExpr' && (lit.value.kind === 'int' || lit.value.kind === 'float')) {
       // A new value, not a change to this one: every use of a def shares the
       // value of the def's literal.
@@ -2172,6 +2176,10 @@ export const semanticsActions: Record<string, SemanticAction> = {
     // Its f32, where rounding the f64 it is read as would land on another
     // (decimalF32)
     const f32 = decimalF32(this.sourceString)
+    // Past the largest finite f64 a literal is no value of any type
+    if (!Number.isFinite(parseFloat(this.sourceString))) {
+      throw new LiteralError(`${this.sourceString} is no number: it is beyond the largest finite f64, about 1.8e308`, span(this))
+    }
     return {
       kind: 'LiteralExpr',
       value: f32 === undefined ? { kind: 'float', value: parseFloat(this.sourceString) } : { kind: 'float', value: parseFloat(this.sourceString), f32 },

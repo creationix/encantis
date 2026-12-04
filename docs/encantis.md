@@ -112,11 +112,10 @@ The compiler implements everything this reference describes except what this tab
 | Struct constructor patterns in `if let` and `let`, `if let Point(x, y) = p`, `let Point(x, y) = p` | `if let` refuses one (`if let cannot compare a struct pattern yet: take it apart with let (x, y) = p`); in a `let` it is a syntax error. `let (x:, y:) = p` destructures a struct. `if let` takes the variant patterns of an enum | [6.4](#64-if-let-bindings), [6.5](#65-let-destructuring) |
 | Assigning a tuple of variables without `set`, `(q, r) = divmod(17, 5)` | A syntax error: write `set (q, r) = divmod(17, 5)` | [4.5](#45-assignment-and-compound-assignment) |
 | Destructuring a global, `global (a, b) = (1, 2)` | Refused: `global destructuring is not supported yet` | [3.3](#33-variables) |
-| Function values: a function held in a variable, parameter or field, called indirectly | Calling one is refused (`calling a function value is not supported yet: ...`). A program that stores or passes one passes the checker and does not assemble. A function given at compile time, a comptime function parameter, works | [3.4](#function-types-and-pointers), [8.6](#86-comptime-function-parameters) |
+| Function values: a function held in a variable, parameter or field, called indirectly | Calling one is refused (`calling a function value is not supported yet: ...`), and so is a function's name given, stored or returned as a value (`'inc' is a function, which has no run-time value yet: ...`). A function given at compile time, a comptime function parameter, works | [3.4](#function-types-and-pointers), [8.6](#86-comptime-function-parameters) |
 | Saturating arithmetic, `+\|`, `-\|`, `*\|` (and `+\|=`, `-\|=`, `*\|=`) | Accepts them and compiles them as the wrapping `+`, `-`, `*`: do not use them | [4.1](#41-arithmetic-operators) |
 | A type pun that loads or stores, `ptr.u32` as the `u32` at `ptr`, `ptr.u32 = v` | `ptr.u32` is the pointer as a `[*]u32`, so its value is that pointer, and assigning to it is refused: write `ptr.u32[0]` and `ptr.u32[0] = v` | [4.6](#46-pointer-operations) |
-| `[_]` as a declared type, `data d: *[_]u8 = [1, 2, 3]`, and a `[_]T` held by value | `*[_]T` passes the checker and stops the compiler with an internal error where it is used; `[_]T` is refused (`cannot assign [2]i32 to [_]u8`). `[_]` in a literal's own type, `[95, 87, 42]:*[_]i32`, works | [2.4](#24-fixed-arrays-value-type) |
-| A framing combined with a dimension, `*[5x!]T`, `*[!x!]T`, `*[5x?]T` | Accepted, and neither laid out nor read as the framing says | [2.5](#25-pointer-types) |
+| A framing combined with a dimension, `*[5x!]T`, `*[!x!]T`, `*[5x?]T` | Refused where it is written (`a framing with another dimension ([5x!]u8) is not supported yet: ...`) | [2.5](#25-pointer-types) |
 | On `i128` and wider: `/`, `%`, the bit counts, and casts to and from a float | Refused (`'/' on u128 is not supported yet`, `cannot cast u128 to f64: not supported yet`) | [2.2](#22-primitive-types), [2.10](#explicit-casts) |
 | Reading a `*[?]T` (elements after a LEB128 length) | Lays one out, and refuses indexing it and its `.len` (`... is not supported yet: its length prefix is not read`) | [2.5](#25-pointer-types) |
 | Joining a template literal into one `[]u8` (formatting text into a buffer) | A template is the array literal of its fragments, so where a `[]u8` is wanted each `${e}` is one byte, and a `[]u8` there is a type error (`cannot assign *[2]u8 to u8`) | [1.5](#template-literals) |
@@ -1415,7 +1414,7 @@ A value has a range when the compiler can see one:
 - an operator with a constant `K` whose value is known: a literal, a `def`, typed or not, a value parameter, the `.len` of a `*[N]T`, `sizeof(T)`, a typed literal (`7:u32`), or arithmetic on these (`x & (n - 1)`, `x % (2 * 4)`, `x >> (32 - 3)`), but not an `if` of constants. With a typed `def m: u32 = 7`, `x & m` is a `u32#8`, and `x % sizeof(u64)` a `u32#8`. A constant is its exact value, since none overflows ([Comptime Literal Promotion](#comptime-literal-promotion)): `(0:u8 - 1:u8) + 2:u32` is an error, not 257, and `~15`, a `u32` beside `x`, is 4294967280. A constant count, typed or not, is below the width shifted (`x >> 32:u32` is an error, [4.2](#42-bitwise-operators)). A ranged operand widened to the other operand's type keeps its range: with `i: u8#4`, `i * p.len` for a `*[2]T` is a `u32#7`; so `let k = x & m` is a `u32#8`, which `k = x` and `k += 1` cannot assign (**Assigning**, below):
   - `x + K`, with `x` ranged (`#N`), is `#(N + K)`, and `x * K` (K above 0) is `#((N - 1) * K + 1)`: a `u32#4 * 2` is a `u32#7`. The constant may stand on either side;
   - for any unsigned `x`, ranged or not, `x & K` (either side) is `#(K + 1)`, `x % K` (K above 0, on the right) is `#K`, and `x >> K` keeps the bits that are left, in every unsigned type: a `u32 >> 29` is a `u32#8`, a `u32#256 >> 5` a `u32#8`, a `u8 >> 2` a `u8#64`. A constant with a type is such an `x` too: `12:u32 & 7` is a `u32#8`. A constant count is below the width of `x`'s type ([4.2](#42-bitwise-operators)): `x >> 32` on a `u32` is an error. When `x` has a smaller range of its own, it keeps that one;
-  - a `u8` or a `u16` is bounded by its width, so a `u8` indexes a `*[256]T` with no check. Its arithmetic wraps, and the `x + K` and `x * K` rules above are for an `x` with a range of its own, so with `b: u8`, `b + 1` and `b * 3` are plain `u8`s, bounded by the width, and index a `*[256]T` with no check too. On a ranged `u8` or `u16` whose N + K passes the width, the compiler gives a bound past it (`u8#200 + 100` is called a `u8#300`), which proves nothing for a `*[256]T` although the sum wraps into it (a known bug);
+  - a `u8` or a `u16` is bounded by its width, so a `u8` indexes a `*[256]T` with no check. Its arithmetic wraps, and the `x + K` and `x * K` rules above are for an `x` with a range of its own, so with `b: u8`, `b + 1` and `b * 3` are plain `u8`s, bounded by the width, and index a `*[256]T` with no check too. A ranged `u8` or `u16` whose N + K (or (N - 1) * K + 1) passes the width wraps too, and is then a plain `u8` or `u16`: with `b: u8#200`, `b + 100` and `b * 2` are `u8`s, and index a `*[256]T` with no check. A `u32` whose bound would pass 2^32 is a plain `u32` the same way;
 - `min` and `max` when every operand is ranged, or a constant inside the widest of those ranges: the result has the widest range. With `i: u32#4`, `min(i, 2)` is a `u32#4`, but `min(i, 7)` a plain `u32` ([10.1](#101-numeric-builtins));
 - a comparison that narrows it (below);
 - a cast, `x as u32#N`, which is not checked (below).
@@ -1473,6 +1472,24 @@ runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
 runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
 index type u32#9 may exceed *[8]u32 bounds
 runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
+```
+
+<!-- spec:end -->
+
+A sum or a product on a ranged `u8` that may pass 256 wraps, and is a plain `u8`, which a `*[256]T` takes:
+
+<!-- spec:begin compile -->
+
+```ents
+data table = [0:u8; 256]
+
+func shifted(b: u8#200) -> u8 => table[b + 100]   // a u8: wrapped into 0..255
+func doubled(b: u8#200) -> u8 => table[b * 2]
+
+test "a u8 that wraps indexes a *[256]u8" {
+  assert shifted(199) == 0
+  assert doubled(150) == 0
+}
 ```
 
 <!-- spec:end -->
@@ -1805,9 +1822,32 @@ test "a value is copied, a reference shares" {
 
 `[N]T` is N elements of `T`, held by value: like a tuple, it is N times the wasm values of `T` (`[4]u8` is four `i32`s, `[2]u128` four `i64`s), in no memory. It is copied when it is passed, returned or assigned.
 
-**Lengths.** A length is a compile-time constant: a number, a `def` (`def size = 64` makes `[size]u8` and `*mut [size]u8` types), a comptime value parameter ([8.7](#87-comptime-value-parameters)), `sizeof` of a type ([10.4](#104-sizes)), the `.len` of a `*[N]T`, or arithmetic on these, `[k * 2]u8`, `[sizeof(Pt) * 4]u8`. In a signature, a length reads the function's comptime parameters and none of its others: beside `p: *[4]u32`, a parameter `q: *[p.len]u32` is `array length must be a compile-time constant` (in the body, `*[p.len]u32` is a `*[4]u32`). A length is computed exactly, as no type, and the type has the number in it: `[2 + 2]u8` is `[4]u8`. A number with a radix prefix is a length too, `[0x10]u8` is sixteen bytes; the `x` of a packed array's dimensions ([Nesting](#nesting)) is read only between decimal numbers. A length is at least 0 (`[0]u8` holds nothing; `array length cannot be negative: it is -1`), an integer (`array length must be an integer: it is float(2)`) and at most 4294967295 (`*[4294967296]u8` is `array length 4294967296 is too large: an array has at most 4294967295 elements`), and an array, wherever it is (in registers, in memory or behind a pointer), has at most 4294967295 bytes: `sizeof` of an array is a `u32`, and so is the byte offset of every element a proven index reaches. `*[1000000000]u64` is `array [1000000000]u64 is too large: 8000000000 bytes, more than the 4294967295 a 32-bit memory addresses`. So does a struct, whose `sizeof` and field offsets are `u32`s too. The compiler checks this for arrays only: a larger struct, `(a: [4294967295]u8, b: u8)`, is accepted behind a pointer, and `sizeof` of it gives a module that does not assemble (a known bug). Behind a pointer or a slice, an array of fixed arrays is a table ([Nesting](#nesting)), `n` row pointers, so its size is theirs: `*[65536][65537]u8` is 65536 pointers to rows of 65537 bytes, as `*[65536]*[65537]u8` is. A typed constant is what it is in any expression: `[300:u8]u8` is `cannot assign int(300) to u8`, and `[~0:u8]u8` is `[255]u8`. A length that divides by zero, `[64 / 0]u8`, is `array length divides by zero`. `[n - 1]u8` (or `[n-1]u8`) is one shorter than `[n]u8`.
+**Lengths.** A length is a compile-time constant: a number, a `def` (`def size = 64` makes `[size]u8` and `*mut [size]u8` types), a comptime value parameter ([8.7](#87-comptime-value-parameters)), `sizeof` of a type ([10.4](#104-sizes)), the `.len` of a `*[N]T`, a cast of a constant (`[4 as u32]u8`), or arithmetic on these, `[k * 2]u8`, `[sizeof(Pt) * 4]u8`. In a signature, a length reads the function's comptime parameters and none of its others: beside `p: *[4]u32`, a parameter `q: *[p.len]u32` is `array length must be a compile-time constant` (in the body, `*[p.len]u32` is a `*[4]u32`). A length is computed exactly, as no type, and the type has the number in it: `[2 + 2]u8` is `[4]u8`. A number with a radix prefix is a length too, `[0x10]u8` is sixteen bytes; the `x` of a packed array's dimensions ([Nesting](#nesting)) is read only between decimal numbers. A length is at least 0 (`[0]u8` holds nothing; `array length cannot be negative: it is -1`), an integer (`array length must be an integer: it is float(2)`) and at most 4294967295 (`*[4294967296]u8` is `array length 4294967296 is too large: an array has at most 4294967295 elements`), and an array, wherever it is (in registers, in memory or behind a pointer), has at most 4294967295 bytes: `sizeof` of an array is a `u32`, and so is the byte offset of every element a proven index reaches. `*[1000000000]u64` is `array [1000000000]u64 is too large: 8000000000 bytes, more than the 4294967295 a 32-bit memory addresses`. So does a struct, whose `sizeof` and field offsets are `u32`s too: `(a: [4294967295]u8, b: u8)` is `type (a: [4294967295]u8, b: u8) is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses`, where it is written. Behind a pointer or a slice, an array of fixed arrays is a table ([Nesting](#nesting)), `n` row pointers, so its size is theirs: `*[65536][65537]u8` is 65536 pointers to rows of 65537 bytes, as `*[65536]*[65537]u8` is. A typed constant is what it is in any expression: `[300:u8]u8` is `cannot assign int(300) to u8`, and `[~0:u8]u8` is `[255]u8`. A length that divides by zero, `[64 / 0]u8`, is `array length divides by zero`. `[n - 1]u8` (or `[n-1]u8`) is one shorter than `[n]u8`.
 
-**A length from the literal.** `[_]` in the type given to a literal with `:` takes its length from the literal: `[95, 87, 42]:*[_]i32` is a `*[3]i32`, and `data scores = [95, 87, 42]:*[_]i32` names one. Not implemented: `[_]` as the declared type of a variable, a global or a `data` (`data d: *[_]u8 = [1, 2, 3]`), and a `[_]T` held by value; write the type on the literal instead.
+**A length from the literal.** `[_]` in the type given to a literal with `:` takes its length from the literal: `[95, 87, 42]:*[_]i32` is a `*[3]i32`, and `data scores = [95, 87, 42]:*[_]i32` names one. So does `[_]` in the declared type of a `data`, a variable or a global given a literal, held by value or behind a pointer: with `data d: *[_]u8 = [1, 2, 3]`, `d` is a `*[3]u8`, and `let y: [_]u8 = [1, 2]` is a `[2]u8`.
+<!-- spec:begin compile -->
+
+```ents
+data d: *[_]u8 = [1, 2, 3]
+data s: *[_]u8 = "hello"
+global g: [_]u16 = [7; 4]
+
+func pair() -> u32 {
+  let y: [_]u8 = [1, 2]               // a [2]u8
+  let p: *[_]u8 = &[5, 6, 7, 8]        // a *[4]u8
+  return y.len + p.len
+}
+
+test "[_] takes its length from the literal" {
+  assert d.len == 3
+  assert s.len == 5
+  assert g.len == 4
+  assert pair() == 6
+}
+```
+
+<!-- spec:end -->
+
 
 **Indexing.** The elements are registers, which wasm cannot index by a run-time value, so an array held in registers is indexed only by a compile-time constant, checked against N when the program is compiled. A run-time index, a ranged one too, is an error: an array that is indexed at run time belongs in memory, behind a pointer or a slice. An element of an array variable can be assigned, `v[1] = 9`. An array that lies in memory as a field of a struct a pointer points to (`p.items`) has an address, and there it is indexed by any index as the `*[N]T` it is: see [Fixed Arrays in Place](#fixed-arrays-in-place). An array literal indexed where it is written is such an array: `[10:u32, 20, 30][i]` is `dynamic index on an array literal — its elements are held in registers and picked by a constant index: lay it out in memory with & to index it at run time`. Lay it out with `&`, `(&[10:u32, 20, 30])[i] ?? 0`, or name it with `data`.
 
@@ -1867,6 +1907,16 @@ argument 1: cannot assign [3]i32 to *[3]i32
 cannot assign u32 to i8
 ```
 
+```ents
+type Huge = (a: [4294967295]u8, b: u8)
+func big(p: *[1000000000]u64) -> u32 => 0
+```
+
+```errors
+type (a: [4294967295]u8, b: u8) is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses
+array [1000000000]u64 is too large: 8000000000 bytes, more than the 4294967295 a 32-bit memory addresses
+```
+
 <!-- spec:end -->
 
 ### 2.5 Pointer Types
@@ -1884,7 +1934,7 @@ A pointer is an address in the module's one 32-bit linear memory: one wasm `i32`
 | `[]T` | a slice: pointer and length ([2.6](#26-slices)) | at run time | `sizeof(T)` | `[*]T` | checked against `.len` |
 | `[N]T` | (a value, [2.4](#24-fixed-arrays-value-type)) | N | `sizeof(T)` | — | constant index only |
 
-`.len` is the number of elements (of rows, for `*[NxM]T` and a table) and `.wid` the bytes of one element (a row pointer's 4 in a table). Each is a `u32`. Where the type has the number (`.len` of a `*[N]T` or a `[N]T`, `.wid` wherever there is one), it is a `u32` constant, as `sizeof(T)` is ([10.4](#104-sizes)): `let n = p.len` is a `u32`, `i < p.len` compares two `u32`s, and `-> i8 => p.len` is `cannot assign u32 to i8`. Its value is known, so it sizes a type (`[p.len]u8`), bounds a range and gives an operator one (`x % p.len`, [Ranged Integers](#ranged-integers)). Where the number is known only at run time (`.len` of a slice or of a `*[!]T`), it is a plain `u32`. `p.len * p.wid` is the bytes a `*[N]T` points at, and `p.len * M * p.wid` those of a packed `*[NxM]T`. A `*T` has no `.len` or `.wid` (`no field 'wid' on type *u64`): `sizeof(T)` is its size. `.ptr` is the address as a many-pointer, `[*]T`, or `[*]mut T` for a mutable pointer or slice (for a `*mut [N]T` the compiler gives a read-only `[*]T`, a known bug: cast it, `p as [*]mut T`); a `[*]T` has no `.len`. Besides these, a pointer to a struct reaches its fields (`p.x`), a pointer to a tuple its parts (`p.0`), through the one pointer ([9.6](#96-structs-and-slices-in-memory)), and every pointer has the type views `p.u8` ... `p.f64` ([4.6](#type-punned-memory-access)).
+`.len` is the number of elements (of rows, for `*[NxM]T` and a table) and `.wid` the bytes of one element (a row pointer's 4 in a table). Each is a `u32`. Where the type has the number (`.len` of a `*[N]T` or a `[N]T`, `.wid` wherever there is one), it is a `u32` constant, as `sizeof(T)` is ([10.4](#104-sizes)): `let n = p.len` is a `u32`, `i < p.len` compares two `u32`s, and `-> i8 => p.len` is `cannot assign u32 to i8`. Its value is known, so it sizes a type (`[p.len]u8`), bounds a range and gives an operator one (`x % p.len`, [Ranged Integers](#ranged-integers)). Where the number is known only at run time (`.len` of a slice or of a `*[!]T`), it is a plain `u32`. `p.len * p.wid` is the bytes a `*[N]T` points at, and `p.len * M * p.wid` those of a packed `*[NxM]T`. A `*T` has no `.len` or `.wid` (`no field 'wid' on type *u64`): `sizeof(T)` is its size. `.ptr` is the address as a many-pointer, `[*]T`, or `[*]mut T` for a mutable pointer or slice (`.ptr` of a `*mut [N]T` is a `[*]mut T`); a `[*]T` has no `.len`. Besides these, a pointer to a struct reaches its fields (`p.x`), a pointer to a tuple its parts (`p.0`), through the one pointer ([9.6](#96-structs-and-slices-in-memory)), and every pointer has the type views `p.u8` ... `p.f64` ([4.6](#type-punned-memory-access)).
 
 <!-- spec:begin compile -->
 
@@ -1904,6 +1954,10 @@ func whole(p: *[4]u16) -> [4]u16 => p.*      // the four elements, loaded
 func bytes(p: *[4]u16) -> u32 => p.len * p.wid
 func peek(p: [*]u16, i: u32) -> u16 => p[i]   // no length: unchecked
 func second(p: *Pair) -> u16 => p.b           // a field through the pointer
+func clear(p: *mut [4]u16) {
+  let w = p.ptr                                // a [*]mut u16, as p is mut
+  w[0] = 0
+}
 
 test "pointers" {
   assert bump(count) == 1
@@ -1914,6 +1968,9 @@ test "pointers" {
   assert name.len == 3
   assert (name[1] ?? 0) == 'd'
   assert second(&pairs[1]) == 4
+  let t = mut [1:u16, 2, 3, 4]
+  clear(t)
+  assert t[0] == 0
 }
 ```
 
@@ -1984,7 +2041,19 @@ func names(list: [][!]u8) -> u32 => list.len
 
 **Length-prefixed arrays.** Not implemented: a `*[?]T` (a length in LEB128, then the elements) is laid out but not read: indexing one and `.len` are compile errors (`indexing *[?]u8 is not supported yet: its length prefix is not read`).
 
-**Framings with dimensions.** Not implemented: a framing combined with another dimension — `*[5x!]T`, `*[!x!]T`, `*[5x?]T` — is accepted by the grammar and the checker, but neither laid out nor read as the framings say. Write an array of pointers to framed rows instead, `*[5]*[!]T` ([Nesting](#nesting)).
+**Framings with dimensions.** Not implemented: a framing combined with another dimension — `*[5x!]T`, `*[!x!]T`, `*[5x?]T` — parses, and is refused where it is written: `a framing with another dimension ([5x!]u8) is not supported yet: write an array of pointers to framed rows, *[5]*[!]u8` ([Nesting](#nesting)).
+<!-- spec:begin compile -->
+
+```ents
+data rows: *[2x!]u8 = ["ab", "cd"]
+```
+
+```errors
+a framing with another dimension ([2x!]u8) is not supported yet: write an array of pointers to framed rows, *[2]*[!]u8
+```
+
+<!-- spec:end -->
+
 
 #### Optional Types
 
@@ -3452,7 +3521,7 @@ A constant with no type of its own — an integer or float literal written witho
 
 - an integer type holds it when it is in the type's range: `255` is a `u8`, `300` and `-1` are not;
 - a float type holds an integer constant within the range its mantissa counts exactly: from -2^24 to 2^24 (16777216) for `f32`, from -2^53 to 2^53 for `f64`. Past that the constant is refused, also one the float happens to hold (`16777218` is no `f32` constant: cast it, `16777218 as f32`);
-- a float constant (one with a decimal point or an exponent) is never an integer (`cannot assign float(1) to u32`) and takes the nearest value of `f32` or `f64`, as the literal `0.1` is no binary fraction exactly ([Float Literals](#float-literals)). One beyond the largest finite value of its type (about 3.4e38 for `f32`) is no value of it. The compiler does not refuse one (a known bug): `func f() -> f32 => 3.5e38` passes the check, and the module does not assemble. Keep a float constant within its type's range, or cast it (`3.5e38 as f32` is infinity).
+- a float constant (one with a decimal point or an exponent) is never an integer (`cannot assign float(1) to u32`) and takes the nearest value of `f32` or `f64`, as the literal `0.1` is no binary fraction exactly ([Float Literals](#float-literals)). One that rounds beyond the largest finite value of its type (about 3.4e38 for `f32`) is no value of it: `func f() -> f32 => 3.5e38` is `cannot assign float(3.5e+38) to f32`, also as an operand, `x * 3.5e38` with an `f32` `x`. A literal past the largest finite `f64` (about 1.8e308) is no number at all, a syntax error where it is written (`1.0e309 is no number`). Cast a constant to get infinity (`3.5e38 as f32` is infinity), or divide by zero (`1:f32 / 0`).
 
 Where nothing gives it a type, an integer constant is an `i32`, or an `i64` if it does not fit one, and a float constant an `f64` ([1.5](#15-literals)).
 
@@ -3465,11 +3534,22 @@ func a() -> f32 => 1.0 + 42          // OK: 42 is an f32 exactly
 func b() -> f32 => 1.0 + 16777216    // OK: 2^24 is too
 func c() -> f32 => 1.0 + 16777217    // ERROR: the nearest f32 is 16777216
 func d() -> u8 => 255 + 1            // ERROR: 256 is no u8
+func e(x: f32) -> f32 => x * 3.5e38  // ERROR: past the largest f32
+func g() -> f32 => 3.4028234e38      // OK: the largest f32
 ```
 
 ```errors
 cannot assign int(16777217) to f32
 cannot assign int(256) to u8
+cannot assign float(3.5e+38) to f32
+```
+
+```ents
+func f() -> f64 => 1.0e309
+```
+
+```errors
+1.0e309 is no number: it is beyond the largest finite f64
 ```
 
 <!-- spec:end -->
@@ -3811,7 +3891,7 @@ A cast converts a single value: a number, a bool or a pointer. What it gives:
 
 **Float to integer traps.** The truncated value has to fit the wasm integer the target is held in: an `i32` for a signed target of 32 bits or fewer, a `u32`'s range for an unsigned one, and 64 bits for `i64` and `u64`. NaN, an infinity, or a value outside that range traps (wasm's `trunc` instructions, [11.2](#112-narrowing-instructions-explicit-cast)). So `3000000000.0 as i32` traps and `3000000000.0 as u32` is 3000000000. A target of 8 or 16 bits is truncated to 32 bits first and then keeps its low bits as an integer cast does: `300.0 as u8` is 44, `200.0 as i8` is -56, and `-1.0 as u8` traps (it is no `u32`), while `-0.5 as u8` is 0. Compare before a cast that may be out of range: `if x >= 0.0 && x < 256.0 { x as u8 }`.
 
-A cast of a constant is computed when the program is compiled, with the value the run-time cast gives: `300 as u8` is the constant 44, `-1 as u32` is 4294967295. It is a constant wherever one is wanted: a global's initializer, a `def`'s value (`def four = 4 as u32`), a length (`*[4 as u32]u8`), a range bound and a comptime argument. The compiler takes it only in a global's initializer, a `def`'s value and in code, and refuses the others (`array length must be a compile-time constant`; a known bug): write the type with `:` there, `4:u32`. A float constant that would trap as an integer is no constant (`global g: i32 = 1.0e30 as i32` is `global initializer must be a compile-time constant`), and in a function it traps where it runs.
+A cast of a constant is computed when the program is compiled, with the value the run-time cast gives: `300 as u8` is the constant 44, `-1 as u32` is 4294967295. It is a constant wherever one is wanted: a global's initializer, a `def`'s value (`def four = 4 as u32`), a length (`*[4 as u32]u8`, and `*[300 as u8]u8` is a `*[44]u8`), a range bound (`u32#(4 as u32)`) and a comptime argument (`scaled(4 as u32, x)`, `Buf(8 as u32, u8)`). A float constant that would trap as an integer is no constant (`global g: i32 = 1.0e30 as i32` is `global initializer must be a compile-time constant`), and in a function it traps where it runs.
 
 <!-- spec:begin compile -->
 
@@ -3840,6 +3920,27 @@ test "a cast keeps low bits, extends by the source's sign, truncates floats" {
   assert bit(true) == 1
   assert address(&cell[0]) == 8                // data starts at address 8 (9.0)
   assert (address(&cell[0]) as *u8).* == 7
+}
+```
+
+```ents
+def four = 4 as u32
+func Buf(comptime n: u32, comptime T: type) -> type => (items: [n]T)
+
+func first(p: *[4 as u32]u8) -> u8 => p[0]
+func size(p: *[300 as u8]u8) -> u32 => p.len           // a *[44]u8
+func pick(i: u32#(4 as u32)) -> u32 => i
+func scaled(comptime k: u32, x: u32) -> u32 => x * k
+func room(b: *Buf(8 as u32, u8)) -> u32 => b.items.len
+
+data bytes: *[44]u8 = [0; 44]
+data eight = mut [0:u8; 8]
+
+test "a cast of a constant is a constant wherever one is wanted" {
+  assert four == 4
+  assert size(bytes) == 44
+  assert scaled(4 as u32, 2) == 8
+  assert room(eight as *Buf(8, u8)) == 8
 }
 ```
 
@@ -3960,7 +4061,7 @@ What can be done with the type written out can be done with its name:
 - A name for a struct is its constructor: `Pt(1, 2)` with `type Pt = Point` ([2.8](#struct-constructors)).
 - A name for an enum is that enum: `type Hue = Color` takes the same variants and patterns ([2.9](#identity)).
 - A name for a number is cast to with `as` (`n as Count`). `Count(n)` is no cast, and neither is `u32(n)` ([Explicit Casts](#explicit-casts)).
-- A name for a ranged integer is meant to prove an index as the range does, but proves nothing (a known bug): with `type Slot = u32#8`, `squares[i]` for an `i: Slot` is refused as a run-time index. Write the range out in the parameter, `i: u32#8`.
+- A name for a ranged integer proves an index as the range does, and gives an operator its range: with `type Slot = u32#8`, `squares[i]` and `squares[i + 0]` for an `i: Slot` need no check, and `squares[i * 1000]` is `index type u32#7001 may exceed *[8]u32 bounds`.
 
 One kind of type is its name, not what it is written as: a host type (`type Canvas = host`, [2.13](#213-host-references)). Each name declared with `host` is a type of its own, and one name of it is the same type in every module of a program.
 
@@ -3973,6 +4074,7 @@ type P = *mut u32
 type S = []u16
 type O = ?*u32
 type A = [3]u16
+type Slot = u32#3
 
 data cells = mut [0:u32; 4]
 data shorts = [1:u16, 2, 3]
@@ -3984,6 +4086,7 @@ func bump(p: P) -> u32 {
 }
 func last(s: S) -> u16 => s[s.len - 1] ?? 0
 func read(o: O) -> u32 => if let q = o { q.* } else { 0 }
+func at(i: Slot) -> u16 => shorts[i]                    // proven by the range
 
 test "names are the types they name" {
   let p: P = &cells[0]
@@ -3995,6 +4098,7 @@ test "names are the types they name" {
   assert last(list) == 6
   let q: *A = &[7, 8, 9]
   assert last(q) == 9
+  assert at(2) == 3
 }
 ```
 
@@ -4692,7 +4796,7 @@ test "a def is its value at each use" {
 
 <!-- spec:end -->
 
-A typed `def` laid out in memory is its value in its type, then widened: `def tenth: f32 = 0.1` in an `f64` of `data` is the `f32` nearest 0.1, widened, as it is in code, not the `f64` nearest 0.1. So is `-tenth`, so is a literal typed `f32` (`0.1:f32`, `(0.1:f32):f64`), so is an `f64` def whose value is one (`def wide: f64 = tenth`), and so is data that is the one number (`data one: *f64 = tenth`). Each `data` of a number is a block of its own type, also where two of them are one def's value. An `f32` constant is the `f32` nearest the number written, ties to even, in code and in data alike: 1.0000000596046448 is just past halfway between 1 and the next `f32`, so it is the next, though the `f64` nearest it is that halfway point. Cast, the number is that `f64`, which the cast rounds as at run time: `1.0000000596046448 as f32` is 1, in a global and in data as in code. The integer 0 written as a float (`def z: f32 = 0`, or of a type that names one) negated is the float -0, as `-t` is for a variable `t` that holds 0, also as data of its own (`data nz: *f32 = -z`), and two integers divided where the quotient is a float are divided as floats: `1:f32 / 0` is infinity, and so is `def m: f64 = 1 / 0`.
+A typed `def` laid out in memory is its value in its type, then widened: `def tenth: f32 = 0.1` in an `f64` of `data` is the `f32` nearest 0.1, widened, as it is in code, not the `f64` nearest 0.1. So is `-tenth`, so is a literal typed `f32` (`0.1:f32`, `(0.1:f32):f64`), so is an `f64` def whose value is one (`def wide: f64 = tenth`), and so is data that is the one number (`data one: *f64 = tenth`). Each `data` of a number is a block of its own type, also where two of them are one def's value. An `f32` constant is the `f32` nearest the number written, ties to even, in code and in data alike: 1.0000000596046448 is just past halfway between 1 and the next `f32`, so it is the next, though the `f64` nearest it is that halfway point. Cast, the number is that `f64`, which the cast rounds as at run time: `1.0000000596046448 as f32` is 1, in a global and in data as in code. The integer 0 written as a float (`def z: f32 = 0`, or of a type that names one) negated is the float -0, as `-t` is for a variable `t` that holds 0, also as data of its own (`data nz: *f32 = -z`). So is an untyped `def k = 0` negated where a float is wanted, `-k`, as `-(0)` is (only a literal written with its sign, `-0`, is the integer 0), and two integers divided where the quotient is a float are divided as floats: `1:f32 / 0` is infinity, and so is `def m: f64 = 1 / 0`.
 
 <!-- spec:begin compile -->
 
@@ -4714,6 +4818,8 @@ data large: *f64 = k
 data zeros: *[1]f32 = [-z]
 data nz: *f32 = -z
 data nzs: *Single = -zs
+def nought = 0
+data nought_neg: *f64 = -nought
 data tie: *[1]f32 = [1.000000059604644775390625]   // halfway between 1 and the next f32
 data past: *[1]f32 = [1.0000000596046448]          // just past it
 global cast: f32 = 1.0000000596046448 as f32       // the f64 it is read as, rounded
@@ -4739,6 +4845,9 @@ test "an f32 def widens from its own type, in data as in code" {
   assert tied() == 1.0
   assert (nz as *u32).* == 0x80000000
   assert (nzs as *u32).* == 0x80000000
+  assert (nought_neg as *u64).* == 0x8000000000000000
+  let back: f64 = -nought
+  assert 1.0 / back < 0.0
   assert m > 1000000.0
   assert past[0] == passed()
   assert passed() == 1.00000011920928955078125
@@ -5729,7 +5838,7 @@ func f(x: u8) -> u32 => put(x, 3)
 
 An integer constant also fits a plain pointer parameter, since one from 0 to 0xFFFFFFFF stands for an address ([An address as a constant](#25-pointer-types)): beside `kind(x: u32)` and `kind(p: *[4]u8)`, `kind(7)` is `'kind' is ambiguous for (int(7))`, and so is `kind(0)`; `kind(7:u32)` says which. A constant past 32 bits, or a negative one, is no address, so beside `kind(x: u64)` and `kind(p: *[4]u8)`, `kind(5000000000)` is the first. A slice never takes a number, so beside `kind(s: []u8)` a literal goes to the number.
 
-A value known to lie in a range ([Ranged Integers](#ranged-integers)), such as a loop counter or `k & 7`, is exact for a parameter of that very range, and otherwise for its type without the range: beside `pick(x: u32)` and `pick(x: u64)`, `pick(k & 7)` is `pick(x: u32)`, and beside `pick(x: u32#8)` and `pick(x: u32)`, `pick(k & 7)` is the first while a `u32#4` is the second. A literal has no range, so beside `pick(x: u32#4)` and `pick(x: u64)` (or `pick(x: u32)`), `pick(3)` fits both and should be ambiguous; the compiler calls the unranged one (a known bug), so write `pick(3:u64)`, or give the value its range. A string is typed: `"abcd"` is a `*[4]u8` ([String Literals](#string-literals)), so beside `at4(p: *[4]u8)` and `at4(s: []u8)`, `at4("abcd")` is the first and `at4("abc")` the second. A `*mut` pointer (or slice) is exact for a `*mut` parameter of its type, and where no function takes that, for the const one: beside those two `at4`s, `at4(bytes)` with a `*mut [4]u8` is the first, as a ranged value is exact for its type without the range. A message shows an array literal with its elements' default type, `[4]i32`, or with the type one of its elements is given.
+A value known to lie in a range ([Ranged Integers](#ranged-integers)), such as a loop counter or `k & 7`, is exact for a parameter of that very range, and otherwise for its type without the range: beside `pick(x: u32)` and `pick(x: u64)`, `pick(k & 7)` is `pick(x: u32)`, and beside `pick(x: u32#8)` and `pick(x: u32)`, `pick(k & 7)` is the first while a `u32#4` is the second. A literal has no range, so beside `pick(x: u32#4)` and `pick(x: u64)` (or `pick(x: u32)`), `pick(3)` fits both and is ambiguous (`'pick' is ambiguous for (int(3))`): write `pick(3:u64)`, or give the value its range. A string is typed: `"abcd"` is a `*[4]u8` ([String Literals](#string-literals)), so beside `at4(p: *[4]u8)` and `at4(s: []u8)`, `at4("abcd")` is the first and `at4("abc")` the second. A `*mut` pointer (or slice) is exact for a `*mut` parameter of its type, and where no function takes that, for the const one: beside those two `at4`s, `at4(bytes)` with a `*mut [4]u8` is the first, as a ranged value is exact for its type without the range. A message shows an array literal with its elements' default type, `[4]i32`, or with the type one of its elements is given.
 
 ```ents
 func pick(x: u32) -> u32 => 32
@@ -5819,6 +5928,17 @@ func size() -> u32 => 4
 ```
 
 A function or a global of another source module imported twice under one name is that one again, not a second declaration.
+
+```ents
+func pick(x: u32#4) -> u32 => 4
+func pick(x: u64) -> u32 => 64
+func three() -> u32 => pick(3)
+func wide() -> u32 => pick(3:u64)
+```
+
+```errors
+'pick' is ambiguous for (int(3))
+```
 
 <!-- spec:end -->
 
@@ -6777,7 +6897,7 @@ test "a function given at compile time" {
 
 <!-- spec:end -->
 
-> **Not implemented: function values at run time.** A function has no run-time value: no variable, parameter, global, field or memory holds one, and nothing calls through one (an indirect call). Their design is under discussion. Calling a variable or a parameter of a function type is an error, and so is casting or comparing a function's name. Giving a function for a parameter that is not `comptime`, or storing one, is not refused by the compiler, and the module does not assemble (a known bug). A function type written for a global, a parameter or a field compiles to an `i32` that nothing can call. A function type can be given for a `comptime T: type`, `tick((u32) -> u32)`, but nothing can be done with a value of that `T`: in the instance, calling one and `sizeof(T)` are errors (`sizeof: cannot compute size of dynamically sized type`). A nested function is never a value: its name anywhere but as a callee, a method or a comptime argument is `'inc' is a nested function: it can only be called, or given for a comptime function parameter` ([Nested Functions](#nested-functions)).
+> **Not implemented: function values at run time.** A function has no run-time value: no variable, parameter, global, field or memory holds one, and nothing calls through one (an indirect call). Their design is under discussion. Calling a variable or a parameter of a function type is an error, and so is casting or comparing a function's name. A function's name is a value nowhere else either: given for a parameter that is not `comptime`, stored in a variable, a global or a field, or returned, it is `'inc' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter`. A function type written for a global, a parameter or a field compiles to an `i32` that nothing can call. A function type can be given for a `comptime T: type`, `tick((u32) -> u32)`, but nothing can be done with a value of that `T`: in the instance, calling one is an error, and `sizeof` of a function type, or of a type that holds one, is `cannot take sizeof of func(u32) -> u32: a function has no run-time value yet`. A nested function is never a value: its name anywhere but as a callee, a method or a comptime argument is `'inc' is a nested function: it can only be called, or given for a comptime function parameter` ([Nested Functions](#nested-functions)).
 
 <!-- spec:begin compile -->
 
@@ -6788,12 +6908,22 @@ func dec(x: i32) -> i32 => x - 1
 func apply(f: (i32) -> i32, x: i32) -> i32 => f(x)
 func address() -> u32 => inc as u32
 func same() -> bool => inc == dec
+func given(x: i32) -> i32 => apply(inc, x)
+func held() -> i32 {
+  let g = dec
+  return 0
+}
+type Handler = (run: (i32) -> i32, n: u32)
+func size() -> u32 => sizeof(Handler)
 ```
 
 ```errors
 calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (i32) -> i32), can be called
 cannot cast func(x: i32) -> i32 to u32: 'inc' is a function, which has no run-time value yet
 '==' cannot be applied to func(x: i32) -> i32 and func(x: i32) -> i32: 'inc' is a function, which has no run-time value yet
+'inc' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter
+'dec' is a function, which has no run-time value yet
+cannot take sizeof of Handler: it holds a func(i32) -> i32, and a function has no run-time value yet
 ```
 
 <!-- spec:end -->
@@ -7054,10 +7184,10 @@ The count of a shift or rotate can be any integer type: it doesn't have to match
 | `u8`, `i8`, `u16`, `i16` | typed, no wider than the value | 32 bits, by the count modulo 32, then cut to the value's width | the value's type |
 | 32 bits or wider | typed, no wider than the value | the value's width, by the count modulo it | the value's type |
 | any integer | typed, wider than the value | the count's width with the value's signedness, the value widened first | that type |
-| a constant | typed | the type the shift is used as, as any constant takes (the compiler uses the count's type, without its range: a known bug, below) | that type |
+| a constant | typed | the type the shift is used as, as any constant takes; with nothing to give it one, the count's type without its range | that type |
 | a constant | a constant | exactly, by a count below the width of the type it is used as | the type the shift is used as |
 
-So on a `u8`, `x << n` with `n: u32` is a `u32` (returned as a `u8` it is `cannot assign u32 to u8`), and `1 << n` takes the type it is used as, a `u32` in `let w: u32 = 1 << n` (the compiler makes it a `u8` for `n: u8`: a known bug, below). `x <<= n` always keeps `x`'s type ([4.5](#45-assignment-and-compound-assignment)). The paragraphs below give the details.
+So on a `u8`, `x << n` with `n: u32` is a `u32` (returned as a `u8` it is `cannot assign u32 to u8`), and `1 << n` takes the type it is used as, a `u32` in `let w: u32 = 1 << n` for `n: u8` too. `x <<= n` always keeps `x`'s type ([4.5](#45-assignment-and-compound-assignment)). The paragraphs below give the details.
 
 The result has the value's type, unless the count's type is wider. Then the shift is done in the integer type of the count's width and the value's signedness, the value widening to it first (sign-extended if it is signed), and that type is the result's. So with a `u8` value, a `u32` or an `i32` count gives a `u32`, and a `u64` or an `i64` count a `u64`; with an `i8` value, a `u32` count gives an `i32` (`i32.shr_s`), and a `u64` count an `i64`.
 
@@ -7089,7 +7219,7 @@ shift count 33 is not below the width of u32, 32 bits
 
 <!-- spec:end -->
 
-A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it takes the count's type, without its range. The compiler instead always gives it the count's type (a known bug): `1 << n` with a `u8` count is a `u8` shift also in `let x: u32 = 1 << n`, and `x | 1 << i` above sets bit `i % 32`. Until it is fixed, give the value the result's type: `1:u32 << n`, `x | 1:u64 << i`.
+A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it takes the count's type, without its range: `let m = 1 << n` is a `u32` for `n: u32`. `let w: u32 = 1 << n` with `n: u8` is a 32-bit shift, 256 for `n = 8`.
 
 A rotation is always within the value's own width, whatever the count's type: `x <<< 1` on a `u8` moves its top bit to the bottom.
 
@@ -7103,7 +7233,11 @@ func spread(b: u8, n: u32) -> u32 => b << n    // shifted as a u32: the count is
 func sar(x: i8, n: u32) -> i32 => x >> n       // an i32, shifted with x's sign
 func sar64(x: i8, n: u64) -> i64 => x >> n     // an i64: the count is 64 bits
 func bit(n: u8) -> u8 => 1 << n                // a u8 shift
-func with_bit(x: u64, i: u32) -> u64 => x | 1:u64 << i
+func with_bit(x: u64, i: u32) -> u64 => x | 1 << i   // a u64 shift: the type it is used as
+func wide(n: u8) -> u32 {
+  let w: u32 = 1 << n                          // a u32 shift
+  return w
+}
 func rotr(x: u32, n: u32) -> u32 => x >>> n
 func swap_nibbles(b: u8) -> u8 => b <<< 4
 
@@ -7117,6 +7251,7 @@ test "bits" {
   assert bit(7) == 128
   assert bit(8) == 0
   assert with_bit(0, 40) == 0x10000000000
+  assert wide(8) == 256
   assert rotr(1, 1) == 0x80000000
   assert swap_nibbles(0x12) == 0x21
 }
@@ -7560,11 +7695,35 @@ func next(p: ?*u8) -> ?*u8 => p + 1
 cannot use '+' on ?*u8: it may be none — resolve it with 'if let' or '??' first
 ```
 
+Nothing else computes with a pointer:
+
+```ents
+func one(p: *u32) -> *u32 => p + 4
+func four(p: *[4]u32) -> *[4]u32 => p + 4
+func gap(p: [*]u32, q: [*]u32) -> u32 => q - p
+func both(p: [*]u8, q: [*]u8) -> [*]u8 => p + q
+func twice(p: [*]u8) -> [*]u8 => p * 2
+func low(p: [*]u8) -> u32 => p & 7
+func first(p: [*]u8) -> [*]u8 => 4 + p
+func step(p: *u32) {
+  p += 4
+}
+```
+
+```errors
+'+' cannot be applied to *u32 and int(4): only a many-pointer moves by bytes (cast it, as [*]u32)
+'+' cannot be applied to *[4]u32 and int(4): only a many-pointer moves by bytes (cast it, as [*]u32)
+'-' cannot be applied to [*]u32 and [*]u32: the distance between two pointers is the difference of their addresses, (q as u32) - (p as u32)
+'+' cannot be applied to [*]u8 and [*]u8: a pointer moves by a number of bytes
+'*' cannot be applied to [*]u8 and int(2): a pointer moves by + and - alone
+'&' cannot be applied to [*]u8 and int(7): a pointer moves by + and - alone
+'+' cannot be applied to int(4) and [*]u8: write the pointer first, p + n
+'+=' cannot be applied to *u32 and int(4): only a many-pointer moves by bytes (cast it, as [*]u32)
+```
+
 <!-- spec:end -->
 
-A slice takes no arithmetic: take a range of it instead (`s[1..]`, [4.8](#48-slicerange-syntax)). An optional pointer is resolved first. Write the pointer first: `n + p` is not a pointer.
-
-> **Known bug: pointer arithmetic is not checked to these rules.** The compiler also accepts `+` and `-` on a `*T` and a `*[N]T` (where `p + 4` on a `*[4]u32` still claims four elements, with nothing checked), any other operator on a pointer (`p * 2`, `p & 7`, `p + q`), and gives `p - q` the pointer's type instead of a number. Write only the forms above.
+A slice takes no arithmetic: take a range of it instead (`s[1..]`, [4.8](#48-slicerange-syntax)). An optional pointer is resolved first. Write the pointer first: `n + p` is not a pointer. A `*T` or a `*[N]T` is cast to a many-pointer to move it (`(p as [*]u32) + 4`): a `*[4]u32` moved on would still claim its four elements.
 
 #### Indexing
 
@@ -7572,7 +7731,7 @@ A slice takes no arithmetic: take a range of it instead (`s[1..]`, [4.8](#48-sli
 
 A `*T` points to one `T`: `p[0]` is that `T`, as `p.*` is, and any other index is an error (`cannot index *u8 past its one element: read it with .*, or index a [*]u8`). A pointer to elements read one after another is a `[*]T`; on a `[*]T`, read the first element as `p[0]`.
 
-`.*` loads what a pointer of known size points at: the `T` of a `*T`, and all N elements of a `*[N]T` as a `[N]T` value. A slice, a many-pointer `[*]T` and a null-terminated `*[!]T` have no whole value to load: index them (`p[0]`). The compiler accepts `.*` on a `[*]T` or a `*[!]T` and compiles it wrongly, loading four bytes and using them as an address (a known bug), so do not write it.
+`.*` loads what a pointer of known size points at: the `T` of a `*T`, and all N elements of a `*[N]T` as a `[N]T` value. A slice, a many-pointer `[*]T` and a null-terminated `*[!]T` have no whole value to load or store: `.*` of one, read or written, is `cannot use .* on [*]u32 - use [0] to access the first element`. Index them (`p[0]`).
 
 An array pointer, a slice and their elements are indexed with a bounds check where the index is not known to be in range: [4.7](#47-bounds-checked-indexing).
 
@@ -7599,6 +7758,17 @@ func second(p: *i32) -> i32 => p[1]
 
 ```errors
 cannot index *i32 past its one element: read it with .*, or index a [*]i32
+```
+
+```ents
+data name: *mut [!]u8 = mut "abc"
+func first(p: [*]u32) -> u32 => p.*
+func rename() { name.* = "xy" }
+```
+
+```errors
+cannot use .* on [*]u32 - use [0] to access the first element
+cannot use .* on *mut [!]u8 - use [0] to access the first element
 ```
 
 <!-- spec:end -->
@@ -7649,7 +7819,36 @@ test "a range of a view is a slice" {
 
 <!-- spec:end -->
 
-Write a view on a pointer. On a slice, write it on the slice's pointer, `s.ptr.u16[i]`, and keep the bytes read within `s.len`: a view written directly on a slice, on an array held in registers or on a number is accepted by the checker but compiles wrongly (a known bug), so it must not be used.
+A view on a slice is the view of its pointer: `s.u16[i]` is `s.ptr.u16[i]`, a `[*]mut u16` for a `[]mut u8`, and like it is not checked, so keep the bytes read within `s.len`. A value held in registers has no memory to view: a view on a number or on an array held by value is an error, `.u8 views memory through a pointer: 'x' is a u32 held in a register (write x as u8 to convert it)`.
+
+<!-- spec:begin compile -->
+
+```ents
+func half(s: []u8) -> u16 => s.u16[1]          // bytes 2 and 3
+func put(s: []mut u8) { s.u16[0] = 0x4241 }
+
+test "a view on a slice views its pointer" {
+  assert half("abcd") == 0x6463
+  let b = mut [0:u8; 4]
+  put(b)
+  assert b[0] == 0x41 && b[1] == 0x42
+}
+```
+
+```ents
+func byte(x: u32) -> u8 => x.u8
+func word(x: u8) -> u32 {
+  let a = [x, 2, 3, 4]
+  return a.u32[0]
+}
+```
+
+```errors
+.u8 views memory through a pointer: 'x' is a u32 held in a register (write x as u8 to convert it)
+.u32 views memory through a pointer: 'a' is a [4]u8 held by value
+```
+
+<!-- spec:end -->
 
 > **Not implemented:** a view as the single value at `p`. `p.u32` is the pointer, not the `u32` it points at, so assigning to it is an error (`cannot assign to .u32: it is the pointer as [*]mut u32, not the u32 it points at — write .u32[0] = value to store one`): read `p.u32[0]` and write `p.u32[0] = v`. Views of a compound type (a struct, a slice) are not implemented either and do not parse; cast the pointer instead (`p as *Point`, [Explicit Casts](#explicit-casts)).
 
@@ -7691,7 +7890,28 @@ index type u32#5 may exceed *[4]i32 bounds
 
 <!-- spec:end -->
 
-A proven index can still be given to `??` or `if let`, which take any index into a slice or a `*[N]T`. It is then checked when the program runs like any other, so `table[2] ?? 0` compiles to a comparison that always holds, and its fallback is never used: where an index is proven, read the element directly. A range proven when the program is compiled (constant bounds within a `*[N]T`, `buf[1..3]`, [4.8](#48-slicerange-syntax)) is taken the same way: `buf[1..3] ?? ""` and `if let s = buf[1..3]` accept it, its fallback never used and its `else` never run. The compiler refuses both (`?? requires an optional expression or bounds-checked index`, a known bug): a proven range is a plain `[]T` with nothing to resolve, so use it directly.
+A proven index can still be given to `??` or `if let`, which take any index into a slice or a `*[N]T`. It is then checked when the program runs like any other, so `table[2] ?? 0` compiles to a comparison that always holds, and its fallback is never used: where an index is proven, read the element directly. A range proven when the program is compiled (constant bounds within a `*[N]T`, `buf[1..3]`, [4.8](#48-slicerange-syntax)) is taken the same way: `buf[1..3] ?? ""` and `if let s = buf[1..3]` accept it, its fallback never used and its `else` never run, so a generic over `*[n]T` can write `p[2..] ?? ""` for every `n` (for an `n` below 2 the range is out of bounds, as `p[1] ?? 0` is for an `n` of 1).
+<!-- spec:begin compile -->
+
+```ents
+data buf = [1:u8, 2, 3, 4]
+
+func middle() -> []u8 => buf[1..3] ?? ""            // the fallback is never used
+func length() -> u32 {
+  if let s = buf[1..3] { return s.len }              // always taken
+  return 0
+}
+func tail2(comptime n: u32, p: *[n]u8) -> []u8 => p[2..] ?? ""
+
+test "a proven range is taken by ?? and if let" {
+  assert middle().len == 2
+  assert length() == 2
+  assert tail2(buf).len == 2
+}
+```
+
+<!-- spec:end -->
+
 
 A slice's length is only known at run time, so a constant index into a slice is checked like any run-time one: `s[0] ?? 0`, or `if let`. A ranged index whose range may pass `N` proves nothing, and is checked like any run-time index: its element is an optional where it can be one, and `if let` or `??` resolves it; anywhere else it is an error.
 
@@ -8349,7 +8569,8 @@ test "method calls" {
 2. **The receiver is the first argument.** `x.f(a, b)` is `f(x, a, b)`. For a generic `f` ([8. Generics](#8-generics)), the receiver is the argument of the first parameter that is not comptime (a comptime function parameter counts as comptime), and the arguments written after it fill the other parameters in the order they are declared, comptime function parameters among them, wherever they stand: a comptime function parameter is skipped when the receiver is chosen, but its argument is written in both forms. Leaving out the type and value parameters is the inferred form, so the receiver usually decides the type parameters: with `func twice(comptime T: type, comptime f: (T) -> T, x: T)`, `(5:u16).twice(inc)` is `twice(inc, 5:u16)`, and with `func apply(comptime T: type, x: T, comptime f: (T) -> T)`, `(3:u32).apply(inc)` is `apply(3:u32, inc)` (explicitly, `(3:u32).apply(u32, inc)`). Writing them, each in its own place, is the explicit form: `v.push(u32, 7)` is `push(u32, v, 7)`, and with `func scale(x: T, comptime T: type, k: T)`, `(3:u64).scale(u64, 5)` is `scale(3:u64, u64, 5)`. A wrong count is given after the receiver: `'scale' expects 1 argument after the receiver, or 2 with its type argument written; got 3`.
 3. **The receiver is passed as written.** It gets the conversions any argument gets (`*mut` to `*`, an array pointer to a slice, a narrower number widened) and nothing more: no address is taken of it, and no pointer is followed for it. With `p: *Point`, `p.norm2()` for `norm2(p: Point)` is `receiver: cannot assign *Point to Point`: write `p.*.norm2()`.
 4. **Calls chain left to right.** `v.last().double()` is `double(last(v))`.
-5. **It is only syntax.** `x.f(a)` and `f(x, a)` are the same call and compile to the same code. Which function `f` is, among functions that share the name, is decided as for any call ([3.4](#functions-that-share-a-name)). A builtin is called the same way: `x.sqrt()`, `a.min(b)`. So is a nested function seen there (`w.double()`, [Nested Functions](#nested-functions)), and a comptime function parameter's argument can be written in this form too (`xs.sort(closer)`). A parameter or loop variable that has a function's name hides the function in this form too: with a parameter `double: u32`, `double.double()` is `double(double)`, a call of a `u32`, and is refused; its message, `no field 'double' on type u32, and no function 'double' accepts (u32)`, should name the parameter (a known bug). A variable with a builtin's name hides nothing ([10](#10-builtin-functions)), so with a parameter `max: u32`, `max.max(4)` should be `max(max, 4)`, the builtin; it is refused with the same message (a known bug): write `max(max, 4)`.
+5. **It is only syntax.** `x.f(a)` and `f(x, a)` are the same call and compile to the same code. Which function `f` is, among functions that share the name, is decided as for any call ([3.4](#functions-that-share-a-name)). A builtin is called the same way: `x.sqrt()`, `a.min(b)`. So is a nested function seen there (`w.double()`, [Nested Functions](#nested-functions)), and a comptime function parameter's argument can be written in this form too (`xs.sort(closer)`). A parameter or loop variable that has a function's name hides the function in this form too: with a parameter `double: u32`, `double.double()` is `double(double)`, a call of a `u32`, and is refused: `no field 'double' on type u32, and 'double' here is the parameter double: u32, which is no function`. A variable with a builtin's name hides nothing ([10](#10-builtin-functions)), so with a parameter `max: u32`, `max.max(4)` is `max(max, 4)`, the builtin.
+
 6. **A receiver is any argument, a type's name too.** An enum has no members, so `c.light()` and `Red.light()` are `light(c)` and `light(Red)` ([2.9](#29-enum-types-algebraic-data-types)). A type's name is a receiver as it is an argument: with `func size(comptime T: type) -> u32 => sizeof(T)`, `Point.size()` is `size(Point)`, as `u32.size()` is `size(u32)`. Where the first parameter takes a value, a type's name there is the error it is as any argument: `Point.length()` for `length(p: Point)` is `'Point' is a type; a type can only be passed for a comptime parameter`, and `Color.light()` is `'Color' is an enum: a value of it is one of its variants (Red or Grey)`.
 
 ```ents
@@ -8462,6 +8683,16 @@ cannot call non-function type: u32 ('size' is a field here, and a field wins ove
 ```
 
 A type written on a literal binds more loosely than a member does, so a literal that is given its type is a receiver in parentheses: `(4:u32).double()`. An untyped number needs none: `7.double()` is `double(7)`, since a point followed by a name never makes a float ([Float Literals](#float-literals)), and `2.25.sqrt()` is `sqrt(2.25)`.
+
+```ents
+func double(n: u32) -> u32 => n * 2
+func larger(max: u32) -> u32 => max.max(4)       // max(max, 4), the builtin
+func twice(double: u32) -> u32 => double.double()
+```
+
+```errors
+no field 'double' on type u32, and 'double' here is the parameter double: u32, which is no function
+```
 
 <!-- spec:end -->
 
@@ -8884,11 +9115,12 @@ test "element loops" {
 
 <!-- spec:end -->
 
+A packed `*[NxM]T` is looped over by row, `for row in p`, each row the `*[M]T` that `p[i]` gives, where it is in the block: nothing is loaded, and the next row is `M` elements on.
+
 Nothing else is looped over, and each has its way:
 
 - a many-pointer, `[*]T`, has no length: make a slice of it and a length, `let s: []T = (p, n)`;
 - a `*[!]T` has its length only when it is scanned for: make the slice once, `(z.ptr, z.len)`, and loop over that;
-- a packed `*[NxM]T` is looped over by row, `for row in p`, each row the `*[M]T` that `p[i]` gives; the compiler refuses that loop, with a misleading message and a follow-on error (a known bug), so until it is fixed loop over the row index, `for i in p.len`, and then over the row `p[i]`;
 - an array held in registers, a `[N]T` variable or an array literal written in place, is indexed by constants only ([2.4](#24-fixed-arrays-value-type)): a loop needs it in memory, so write `for x in &[1, 2, 3]` (a cell of its own, [Literals in Memory](#literals-in-memory)), give the variable a slice type, `let xs: []i32 = [1, 2, 3]`, or lay the array out with `data`;
 - an optional slice, `?[]T`, may be none: resolve it with `if let` or `??` first;
 - a pointer to one value, `*T`, and a number that isn't an integer of at most 32 bits.
@@ -8898,7 +9130,6 @@ Nothing else is looped over, and each has its way:
 ```ents
 func a(p: [*]u32) { for x in p { } }
 func b(z: *[!]u8) { for c in z { } }
-func c(m: *[2x3]i32) { for r in m { } }
 func d(v: [3]u32) { for x in v { } }
 func e(o: ?[]u32) { for x in o { } }
 func f(n: i64) { for i in n { } }
@@ -8907,7 +9138,6 @@ func f(n: i64) { for i in n { } }
 ```errors
 cannot iterate over [*]u32: use a count, a slice, or a pointer to a fixed-size array
 cannot iterate over *[!]u8: use a count, a slice, or a pointer to a fixed-size array
-cannot iterate over *[2x3]i32: use a count, a slice, or a pointer to a fixed-size array
 cannot iterate over [3]u32: use a count, a slice, or a pointer to a fixed-size array
 cannot iterate over ?[]u32: it may be none — resolve it with 'if let' or '??' first
 a loop count must be an integer of at most 32 bits, not i64
@@ -8925,8 +9155,8 @@ func bytes(z: *[!]u8) -> (t: u32) {
 }
 
 func cells() -> (t: i32) {
-  for i in packed.len {
-    for x in packed[i] {
+  for row in packed {              // each row is a *[3]i32 in the block
+    for x in row {
       t += x
     }
   }
@@ -10543,7 +10773,7 @@ When a file is checked without the files it imports (the editor's web worker, a 
 
 `export` before a declaration gives it a name outside the module. What can be exported is a function, a global, the memory ([7.3](#73-memory-declarations)), and a generic function or generic type, which other source modules can then import. `data`, `def`, `type` and an import cannot be exported (a syntax error): a module shares data through a function or a global that holds its address.
 
-The export name is the declaration's own name, and `"memory"` for the memory. `export "name"` before the declaration gives another name, any string, also one with a double quote, a backslash or a character outside ASCII (so can the names an import writes), as long as it is UTF-8 text: a byte that is part of no character is refused (`export "a\x80"`: ``an export's name is UTF-8 text: \x80 is no character of it``); the declaration keeps its own name in the module. Each export name is used once in a module. Any two exports of one name are refused at the second, whether two functions share the name or `export "f"` gives a function another one's name (``export name 'f' is used twice: give one an explicit name, as in export "f_u32" func k(...)``), so functions that share a name are exported under names of their own:
+The export name is the declaration's own name, and `"memory"` for the memory. `export "name"` before the declaration gives another name, any string, also one with a double quote, a backslash or a character outside ASCII (so can the names an import writes), as long as it is UTF-8 text: a byte that is part of no character is refused (`export "a\x80"`: ``an export's name is UTF-8 text: \x80 is no character of it``); the declaration keeps its own name in the module. Each export name is used once in a module. Any two exports of one name are refused at the second, whether two functions share the name or `export "f"` gives a function another one's name (``export name 'f' is used twice: give one an explicit name, as in export "f_u32" func k(...)``), so functions that share a name are exported under names of their own. An exported global of several values is exported under the name of each part (`size_w` and `size_h` for `size` below), and those names count as its exports: beside it, `export func size_w()` is `export name 'size_w' is used twice`:
 
 <!-- spec:begin compile -->
 
@@ -10585,6 +10815,15 @@ export func hash(k: u64) -> u32 => hash(k as u32)
 
 ```errors
 export name 'hash' is used twice: give one an explicit name, as in export "hash_u64" func hash(...)
+```
+
+```ents
+export global size: (w: i32, h: i32) = (1, 2)
+export func size_w() -> i32 => 1
+```
+
+```errors
+export name 'size_w' is used twice
 ```
 
 <!-- spec:end -->
@@ -10695,7 +10934,7 @@ A memory declaration, `memory`, then optionally a minimum and a maximum in pages
 - The minimum is the number of pages the module has when it starts. Without one written, it is what the data needs: `max(1, ceil(sizeof data / 65536))`, where `sizeof data` is the address just past the last byte of data, which starts at address 8 ([9.0](#90-data-layout)).
 - The maximum is how far the memory may grow. Without one, none is written in the module, and the engine's own limit applies.
 - A program that uses memory and declares none gets that memory with the minimum the data needs, no maximum, and no export. The declaration is needed only to choose the sizes or to export the memory.
-- The numbers are integer literals, in any base: `memory 0x10` is 16 pages. A name, even a `def`'s, an expression, or a number with a type (`memory pages`, `memory 1 + 1`, `memory 2:u32`) is a syntax error. They must satisfy `min <= max <= 65536` (65536 pages are 4 GiB), and the minimum is at least what the data needs. The compiler does not check these (a known bug): a module that breaks one fails when it is assembled, or when it is instantiated (`segment is too big` for a minimum too small for its data). Leave the minimum out unless the program needs more than its data.
+- The numbers are integer literals, in any base: `memory 0x10` is 16 pages. A name, even a `def`'s, an expression, or a number with a type (`memory pages`, `memory 1 + 1`, `memory 2:u32`) is a syntax error. They must satisfy `0 <= min <= max <= 65536` (65536 pages are 4 GiB), each an error at the declaration (`memory size -1 is negative: a size is a number of pages`, `memory size 70000 is more than 65536 pages, the 4 GiB a 32-bit memory addresses`, `memory minimum 10 is above its maximum 5: the memory grows from its minimum to its maximum`). The minimum is at least what the data needs, which is known once the data is laid out: where the program is built (`encantis compile`, `test`, `wasm`), not by `encantis check`, a smaller one is `memory minimum 1 is too small for the data: it ends at 70008 bytes, which needs 2 pages`, at the declaration. Leave the minimum out unless the program needs more than its data.
 - A program has one memory declaration at most, in any one of its modules. Where it is, its sizes and its export are the program's memory's, also in a module that another imports. A second one is an error where it is written, and the error says where the first is: `memory is already declared: a program has one memory declaration at most (first declared at 1:1)` in the same module, `(first declared at lib.ents:1:1)` in another, named by its path from the directory of the file the program is built from, `(first declared at x/lib.ents:1:1)`, where another module of the program has a file of that name. Of two modules, the one checked later has the error: a module is checked after the modules it imports, and those in the order its imports are written, so with `main.ents` importing `lib.ents` it is `main.ents`'s, and with `main.ents` importing `a.ents` and then `b.ents`, it is `b.ents`'s. A module that only a `test` block imports is part of the program only where the tests are built ([12.4](#124-declarations-in-a-test)): `encantis check` and `encantis test` report a memory declared there as well, and `encantis wasm` does not.
 
 The host sees the memory only when it is exported. Exporting it is what lets a host read a string a function returns or write an array it passes in, and WASI needs it under the name `memory` ([Starting and running](#starting-and-running)).
@@ -10746,6 +10985,30 @@ export func one() -> u32 => 1
 
 ```errors
 memory is already declared: a program has one memory declaration at most (first declared at 1:1)
+```
+
+```ents
+memory 10 5
+```
+
+```errors
+memory minimum 10 is above its maximum 5: the memory grows from its minimum to its maximum
+```
+
+```ents
+export memory 1 70000
+```
+
+```errors
+memory size 70000 is more than 65536 pages, the 4 GiB a 32-bit memory addresses
+```
+
+```ents
+memory -1
+```
+
+```errors
+memory size -1 is negative: a size is a number of pages
 ```
 
 <!-- spec:end -->
@@ -11080,7 +11343,7 @@ A call with the wrong number of arguments for the one function of its name is a 
 
 An *instance* is one generic function with all its comptime arguments fixed.
 
-- **Identity.** Two calls use the same instance when they name the same generic and their comptime arguments are equal. Types compare structurally, with aliases expanded: `Pt` and the struct `(q: i32, r: i32)` it names are one argument, and so are a type that refers to itself and an alias of it. A host type compares by its name, the one name it has program-wide ([2.13](#213-host-references)): `id(c)` for a `Canvas` and for a `Screen = Canvas` is one instance, and for a `Context` another. The names of a function type's parameters are not part of it. A function given for a comptime function parameter is an argument like a type: two instances are one when their functions are the same function, whatever name a module imports it under (two modules that import one `dbl` as `dbl` and as `twice` share `apply<dbl>`). A nested function given for one is a function like any other: two calls that give the same nested function share an instance, and two nested functions are two instances whatever their bodies; each instance of a generic that holds a nested function has its own nested function, and so makes its own instances of the generics it gives it to ([Nested Functions](#nested-functions)). A number given for a value parameter is one too: two instances are one when theirs are the same number in the parameter's type. Explicit and inferred calls that arrive at the same arguments share the instance, and each call is still checked against the types as it wrote them.
+- **Identity.** Two calls use the same instance when they name the same generic and their comptime arguments are equal. Types compare structurally, with aliases expanded: `Pt` and the struct `(q: i32, r: i32)` it names are one argument, and so are a type that refers to itself, an alias of it, and its fields written out around it (`Node` and `(next: ?*Node, v: u32)` for `type Node = (next: ?*Node, v: u32)`). A host type compares by its name, the one name it has program-wide ([2.13](#213-host-references)): `id(c)` for a `Canvas` and for a `Screen = Canvas` is one instance, and for a `Context` another. The names of a function type's parameters are not part of it. A function given for a comptime function parameter is an argument like a type: two instances are one when their functions are the same function, whatever name a module imports it under (two modules that import one `dbl` as `dbl` and as `twice` share `apply<dbl>`). A nested function given for one is a function like any other: two calls that give the same nested function share an instance, and two nested functions are two instances whatever their bodies; each instance of a generic that holds a nested function has its own nested function, and so makes its own instances of the generics it gives it to ([Nested Functions](#nested-functions)). A number given for a value parameter is one too: two instances are one when theirs are the same number in the parameter's type. Explicit and inferred calls that arrive at the same arguments share the instance, and each call is still checked against the types as it wrote them.
 - **Once.** An instance is one function in the output however many calls use it. Across source modules, one whose body calls a function of the module that asked for it is one for each such module ([8.8](#88-generics-across-modules)).
 - **On demand.** An instance is created by the first call that needs it. A generic nobody calls has no instances; a generic used only from `test` blocks has instances only in test builds.
 - **Zero cost.** An instance is the function you would get by writing the generic out by hand for those arguments, and it compiles to the same bytes. A call compiles to one `call` of the instance with only the non-comptime arguments. Nothing exists at run time for a type parameter, for a generic type, or for a generic that is not used. No function tables and no indirect calls are involved.
@@ -11100,6 +11363,18 @@ test "each instance has its own sizeof, and recursion ends" {
   assert a() == 36
   assert b() == 2432902008176640000
 }
+```
+
+```ents
+type Node = (next: ?*Node, v: u32)
+
+func value(comptime T: type, x: T) -> u32 => x.v
+func apply(comptime g: (Node) -> u32, n: Node) -> u32 => g(n)
+func get(x: (next: ?*Node, v: u32)) -> u32 => x.v
+
+export func a(n: Node) -> u32 => value(Node, n)
+export func b(n: Node) -> u32 => value((next: ?*Node, v: u32), n)   // the same instance
+export func c(n: Node) -> u32 => apply(get, n)                      // get takes a Node
 ```
 
 A recursion whose type argument grows with each level is stopped where it asks for the next level:
@@ -11712,7 +11987,7 @@ test "the last of three, and two rotations" {
 
 The two forms of [8.2](#82-calling-a-generic-function) hold, with value parameters counted with the type parameters: if a function has `P` parameters of which `K` are type or value parameters, a call with `P` arguments is explicit and a call with `P - K` arguments is inferred. A comptime function parameter is written in both forms.
 
-**Explicit.** The argument of a value parameter is a **compile-time constant**, the same kind of expression that may stand in a length: a number (`8`, `0x40`, `8:u32`, `'a'`), a `def`, a value parameter of the enclosing generic, `sizeof` of a type (also of a type parameter), the `.len` and `.wid` of a `*[N]T`, and arithmetic, bitwise operators and shifts on these. A variable, a global, a call, a cast (`4 as u32`; write `4:u32`) or the address of `data` is not one: `argument 1 of 'sum' must be a compile-time constant: n is a comptime value parameter`. It is checked against the parameter's type as any argument is, by its exact value (`sum(0 - 1, p)` is `argument 1: cannot assign int(-1) to u32`), and the instance gets the value it has in that type: `~0` for a `comptime m: u8` is 255.
+**Explicit.** The argument of a value parameter is a **compile-time constant**, the same kind of expression that may stand in a length: a number (`8`, `0x40`, `8:u32`, `'a'`), a `def`, a value parameter of the enclosing generic, `sizeof` of a type (also of a type parameter), the `.len` and `.wid` of a `*[N]T`, and arithmetic, bitwise operators and shifts on these. A cast of a constant is one (`4 as u32`, [Explicit Casts](#explicit-casts)). A variable, a global, a call or the address of `data` is not one: `argument 1 of 'sum' must be a compile-time constant: n is a comptime value parameter`. It is checked against the parameter's type as any argument is, by its exact value (`sum(0 - 1, p)` is `argument 1: cannot assign int(-1) to u32`), and the instance gets the value it has in that type: `~0` for a `comptime m: u8` is 255.
 
 **Inferred.** A value parameter is found from the other arguments as a type parameter is: going through the parameters left to right, the first one whose written type has `n` as a length, and whose argument has a length in that place, decides it.
 

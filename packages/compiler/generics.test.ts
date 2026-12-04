@@ -89,6 +89,16 @@ describe('calling a generic function', () => {
     expect(instancesOf(`${MAX}export func f(a: f64, b: f64) -> f64 => max(a, b)`)).toEqual(['max<f64>'])
   })
 
+  test('a type that refers to itself, written out around itself, is one argument (#272)', () => {
+    const node = 'type Node = (next: ?*Node, v: u32)\nfunc value(comptime T: type, x: T) -> u32 => x.v\nfunc first(comptime T: type, p: T) -> u32 => p.v\n'
+    expect(instancesOf(`${node}export func a(n: Node) -> u32 => value(Node, n)
+export func b(n: Node) -> u32 => value((next: ?*Node, v: u32), n)
+type Link = (next: ?*Node, v: u32)
+export func c(n: Node) -> u32 => value(Link, n)
+export func d(p: *Node) -> u32 => first(*Node, p)
+export func e(p: *Node) -> u32 => first(*(next: ?*Node, v: u32), p)`)).toEqual(['first<*<next:?*@1|v:u32>>', 'value<<next:?*@0|v:u32>>'])
+  })
+
   test('a type in parentheses is the type inside, as an argument, after a colon and after an arrow', () => {
     const id = 'func id(comptime T: type, a: T) -> T => a\n'
     // After `->` parentheses list the results: ((u32)) is the one result
@@ -403,16 +413,13 @@ func wide(x: u64) -> u64 => x
 func apply(comptime T: type, f: (T) -> T, x: T) -> T => x
 func keep(comptime T: type, f: (T) -> T) -> u32 => sizeof(T)
 `
-    expect(instancesOf(`${source}export func a() -> u32 => apply(inc, 3) + keep(inc)`)).toEqual(['apply<u32>', 'keep<u32>'])
-    expect(instancesOf(`${source}export func b(v: u32) -> u64 => apply(wide, v) + apply(u64, wide, 3)`)).toEqual(['apply<u64>'])
+    // T is found in the type of a function value (a parameter of a
+    // function type); a function's own name is no run-time value (#59).
+    expect(instancesOf(`${source}export func a(f: (u32) -> u32) -> u32 => apply(f, 3) + keep(f)`)).toEqual(['apply<u32>', 'keep<u32>'])
+    expect(instancesOf(`${source}export func b(v: u32, f: (u64) -> u64) -> u64 => apply(f, v) + apply(u64, f, 3)`)).toEqual(['apply<u64>'])
     // The first argument that can decides: the function, which stands first.
-    expect(errorsOf(`${source}func c(v: u64) -> u64 => apply(inc, v)`)).toEqual(['argument 2: cannot assign u64 to u32'])
-    // Matching only binds, part by part: T is found in add's result, and
-    // that add does not fit is the ordinary argument error.
-    const two = 'func add(a: u32, b: u32) -> u32 => a + b\n'
-    expect(errorsOf(`${source}${two}func d() -> u32 => keep(add)`)).toEqual([
-      'argument 1: cannot assign func(a: u32, b: u32) -> u32 to func(u32) -> u32',
-    ])
+    expect(errorsOf(`${source}func c(v: u64, f: (u32) -> u32) -> u64 => apply(f, v)`)).toEqual(['argument 2: cannot assign u64 to u32'])
+    expect(errorsOf(`${source}export func d() -> u32 => apply(inc, 3) + keep(wide)`)).toEqual(["'inc' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter", "'wide' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter"])
     // The same when a typed argument has the wrong shape for its parameter
     expect(errorsOf(`${COUNT}func d(n: u32) -> u32 => count(n, 5)`)).toEqual([
       "cannot infer T for 'count': write the type argument, as in count(u32, ...)",
@@ -634,11 +641,9 @@ ${order.join('\n')}`
   })
 
   test('function types that differ in the names of their parameters are one type argument', () => {
-    const source = `func inc(x: i32) -> i32 => x + 1
-func dec(y: i32) -> i32 => y - 1
-func hold(comptime F: type, f: F, v: i32) -> i32 => v
-export func a(v: i32) -> i32 => hold(inc, v) + hold(dec, v)
-export func b(v: i32, g: (i32) -> i32) -> i32 => hold(g, v) + hold((i32) -> i32, inc, v)`
+    const source = `func hold(comptime F: type, f: F, v: i32) -> i32 => v
+export func a(v: i32, inc: (x: i32) -> i32, dec: (y: i32) -> i32) -> i32 => hold(inc, v) + hold(dec, v)
+export func b(v: i32, g: (i32) -> i32) -> i32 => hold(g, v) + hold((i32) -> i32, g, v)`
     expect(instancesOf(source)).toEqual(['hold<<i32>=><i32>>'])
   })
 
@@ -4405,7 +4410,7 @@ export func f(a: i32, b: i32) -> i32 => a.pick(b, less)`)).toEqual(['pick<i32|le
       "no field 'dubble' on type u32, and no function 'dubble' accepts (u32)",
     ])
     // A variable of the name is no function to call it by.
-    expect(errorsOf('export func f(x: u32, g: u32) -> u32 => x.g()')).toEqual(["no field 'g' on type u32, and no function 'g' accepts (u32)"])
+    expect(errorsOf('export func f(x: u32, g: u32) -> u32 => x.g()')).toEqual(["no field 'g' on type u32, and 'g' here is the parameter g: u32, which is no function"])
   })
 
   test('a receiver with an error of its own is that error alone', () => {
@@ -4679,8 +4684,7 @@ export func f(x: u32) -> bool => g(x)`)).toEqual(["unknown identifier 'nope', in
 
   test('a function value is not called in an instance either', () => {
     expect(errorsOf(`func apply(comptime T: type, f: (T) -> T, x: T) -> T => f(x)
-func inc(a: u32) -> u32 => a + 1
-export func g(x: u32) -> u32 => apply(inc, x)`)).toEqual([
+export func g(x: u32, inc: (u32) -> u32) -> u32 => apply(inc, x)`)).toEqual([
       'calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called, in apply(T = u32)',
     ])
   })
