@@ -9670,7 +9670,7 @@ A pattern is written where a value is taken apart or tested. There are two kinds
 | `(f: name)` | the field named `f`, to `name` |
 | `a, b, ...` | right after `let` or `set`, without parentheses, plain names only: the same as `(a, b, ...)` |
 
-A pattern by name binds the fields it names, in any order, and leaves the others; a name the struct does not have is `field 'size' not found in Header`. By-position and by-name parts can be mixed, and a part by position takes the field at its own place in the pattern, counting the parts by name before it: in `let (x, y:) = p`, `x` is the first field and `y` the field named `y`, and in `let (count:, v) = h` for the `Header` below, `v` is the second field, `version`. So write the parts by position first. A pattern with a part by name takes the fields it names and those its parts by position are at, so it may leave fields out. Give each field one part: where two take one, as in `let (y:, b) = q` for a `q: (x: i32, y: i32)`, it is `field 'y' of (x: i32, y: i32) is taken by two parts of the pattern`. In a pattern, parentheses always make a pattern by position, also around one name: `let (x) = pair()` binds the first element, `set (q) = pair()` sets `q` from it, and `let (x) = 5:u32` is `cannot destructure non-tuple type: u32` (in an expression, `(x)` is grouping, [2.7](#27-tuple-types)). After `f:` comes a name, not a pattern: `let (pos: (x:, y:)) = b` is a syntax error (bind `pos`, then take it apart with another `let`). `_` is a part that binds nothing, and a pattern by position has a part for each field, `_` for one it skips ([6.5](#65-let-destructuring)). A constructor pattern, `let Point(x, y) = p`, is not implemented: it is a syntax error ([6.5](#65-let-destructuring)).
+A pattern by name binds the fields it names, in any order, and leaves the others; a name the struct does not have is `field 'size' not found in Header`. By-position and by-name parts can be mixed, and a part by position takes the field at its own place in the pattern, counting the parts by name before it: in `let (x, y:) = p`, `x` is the first field and `y` the field named `y`, and in `let (count:, v) = h` for the `Header` below, `v` is the second field, `version`. So write the parts by position first. A pattern with a part by name takes the fields it names and those its parts by position are at, so it may leave fields out. Give each field one part: where two take one, as in `let (y:, b) = q` for a `q: (x: i32, y: i32)`, it is `field 'y' of (x: i32, y: i32) is taken by two parts of the pattern`. In a pattern, parentheses always make a pattern by position, also around one name: `(x)` takes apart a tuple of one field, so `let (x) = pair()` for a pair is `tuple has 2 fields, but pattern has 1: ...`; write `let (x, _) = pair()` to bind the first element, and `set (q, _) = pair()` to set `q` from it. `let (x) = 5:u32` is `cannot destructure non-tuple type: u32` (in an expression, `(x)` is grouping, [2.7](#27-tuple-types)). After `f:` comes a name, not a pattern: `let (pos: (x:, y:)) = b` is a syntax error (bind `pos`, then take it apart with another `let`). `_` is a part that binds nothing, and a pattern by position has a part for each field, `_` for one it skips ([6.5](#65-let-destructuring)). A constructor pattern, `let Point(x, y) = p`, is not implemented: it is a syntax error ([6.5](#65-let-destructuring)).
 
 <!-- spec:begin compile -->
 
@@ -10350,6 +10350,18 @@ test "the other parts of a set keep their types" {
   set (a, _) = if w == 3 { (5, 1) } else { (6, 2) }
   assert a == 5 && w == 3
 }
+
+func either(c: bool, x: i32, y: u32) -> i64 {
+  let a: i64 = 0
+  set (a, _) = if c { (x, 1) } else { (y, 2) }     // each branch's a widens to i64
+  set (a, _) = match c { true => (a, 1:u8), false => (a, 300) }
+  return a
+}
+
+test "a _ beside branches that differ" {
+  assert either(true, -3, 4) == -3
+  assert either(false, -3, 4) == 4
+}
 ```
 
 ```ents
@@ -10380,12 +10392,17 @@ func twice(p: Point) -> i32 {
   let (y:, b) = p
   return y + b
 }
+func first() -> u32 {
+  let (x) = triple()
+  return x
+}
 ```
 
 ```errors
 tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips
 tuple has 3 fields, but pattern has 4
 field 'y' of Point is taken by two parts of the pattern
+tuple has 3 fields, but pattern has 1: a pattern by position has a part for each field, _ for one it skips
 ```
 
 <!-- spec:end -->

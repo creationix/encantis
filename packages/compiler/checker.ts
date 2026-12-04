@@ -5347,7 +5347,10 @@ class CheckContext {
     const partSeen = (i: number): ResolvedType | null => {
       if (whole === undefined) whole = value ? this.alone(value) : (seen ?? null)
       const u = whole ? unwrap(whole) : null
-      return u?.kind === 'tuple' ? (u.fields[i]?.type ?? null) : null
+      if (u?.kind === 'tuple') return u.fields[i]?.type ?? null
+      // Branches that differ as wholes (x: i32 in one, y: u32 in the other,
+      // each to meet the variable's type) agree on this field alone.
+      return value ? this.branchField(value, i) : null
     }
     const fields: ResolvedField[] = []
     for (const [i, element] of pattern.elements.entries()) {
@@ -5374,6 +5377,37 @@ class CheckContext {
       fields.push(field(element.name, type))
     }
     return tuple(fields)
+  }
+
+  // The type the field `i` of each branch of an if or a match has by
+  // itself, unified: what a _ in a set takes from them.
+  private branchField(value: AST.Expr, i: number): ResolvedType | null {
+    const e = ungrouped(value)
+    const ends = e.kind === 'IfExpr' && e.else_ ? [e.thenBranch, ...e.elifs.map((b) => b.thenBranch), e.else_].map(bodyValue)
+      : e.kind === 'MatchExpr' ? e.arms.map((arm) => bodyValue(arm.body))
+      : null
+    if (!ends) return null
+    const types: ResolvedType[] = []
+    for (const end of ends) {
+      if (!end) return null
+      const literal = ungrouped(end)
+      let type: ResolvedType | null = null
+      if (literal.kind === 'TupleExpr') {
+        const element = literal.elements[i]
+        const part = element && !element.name ? argValue(element) : null
+        type = part ? this.alone(part) : null
+      } else {
+        const own = this.alone(end)
+        const u = own ? unwrap(own) : null
+        type = u?.kind === 'tuple' ? (u.fields[i]?.type ?? null) : this.branchField(end, i)
+      }
+      if (!type) return null
+      types.push(type)
+    }
+    // As the branches of an if agree: 1:u8 and 300 on an i32
+    if (types.every(isComptimeNumber)) return this.unifyTypes(types)
+    const { type, odd } = this.commonType(types)
+    return odd ? null : type
   }
 
   private validatePatternBindingsExist(pattern: AST.Pattern, type: ResolvedType): void {
