@@ -1124,6 +1124,12 @@ func sliced(x: u32) -> u32 {
   return seen
 }
 
+func lengths(x: u32) -> u32 {
+  let c: *(s: []u32, n: u32) = &(s: &[1:u32, 2], n: 9)        // the slice's length is laid out too
+  let d: *(s: []u32, n: u32) = &(s: &[x, 2, 3], n: 9)
+  return c.s.len * 10 + d.s.len
+}
+
 func listed(x: u32) -> u32 {
   let c = &(ps: [&(x, 1:u32), &(x, 2:u32)], n: x)
   return c.ps[0].0 + c.ps[1].1
@@ -1139,6 +1145,7 @@ test "a tuple's constant parts are written once, as an array's are" {
   assert pointed(3) == 3 && pointed(4) == 7      // the second sees spare
   assert sliced(3) == 3 && sliced(4) == 7
   assert listed(3) == 5
+  assert lengths(1) == 23
   assert marked(1) == 1 && marked(2) == 2
   assert pairs(5) == 1 && pairs(6) == 2
   assert tally(3) == 1
@@ -7236,6 +7243,8 @@ def back: u8 = (250 +| 10) - 250                // 255 - 250
 
 func times(comptime n: u8) -> u32 => n as u32
 func after() -> u8 => ((250 +| 10) - 250) * 2   // clamped at the result's u8
+func flipped() -> u8 => ~(250 +| 10)            // a bit pattern: ~255 is 0 as a u8
+func masked() -> u8 => (250 +| 10) & ~0
 
 func clamped() -> u32 {
   let a: [250:u8 +| 10]u8 = [0:u8; 255]    // a length: the constant 255
@@ -7254,6 +7263,7 @@ test "saturating arithmetic clamps at the bounds" {
   assert also == 255 && times(250 +| 10) == 255
   assert times((250 +| 10):u8) == 255
   assert back == 5 && after() == 10
+  assert flipped() == 0 && masked() == 255
   let t: i64 = -9223372036854775807
   t -|= 5
   assert t == -9223372036854775808

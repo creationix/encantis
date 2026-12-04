@@ -835,7 +835,23 @@ function structFieldValues(expr: AST.Expr, struct: TupleRT, builder: DataSection
 // a literal points at that literal, which is laid out on its own.
 // The address of the cell a `mut` literal is laid out in where a pointer is
 // wanted (`data ps: *[1]*mut u32 = [mut 5]`), or null for anything else.
-function cellAddress(expr: AST.Expr, builder: DataSectionBuilder): Bytes | null {
+// The address of the cell a literal is laid out in, where the value is one:
+// for a slice, with the literal's length after it
+function cellAddress(expr: AST.Expr, type: ResolvedType, builder: DataSectionBuilder): Bytes | null {
+  const address = cellPointer(expr, builder)
+  if (!address) return null
+  const t = unwrap(type)
+  if (t.kind !== 'slice') return bytesOf(serializeI32(address.ptr))
+  let lit = ungroup(expr)
+  while (lit.kind === 'AnnotationExpr' || (lit.kind === 'UnaryExpr' && lit.op === '&')) lit = ungroup(lit.kind === 'UnaryExpr' ? lit.operand : lit.expr)
+  const count = lit.kind === 'ArrayExpr' ? lit.elements.length
+    : lit.kind === 'RepeatExpr' ? getRepeatCount(lit, builder)
+    : lit.kind === 'LiteralExpr' && lit.value.kind === 'string' ? lit.value.bytes.length
+    : literalLength(address, t.element)
+  return bytesOf(concatBytes([serializeI32(address.ptr), serializeI32(count)]))
+}
+
+function cellPointer(expr: AST.Expr, builder: DataSectionBuilder): DataRef | null {
   // & of a literal is the address of its cell as well, also where a part of
   // it is only known when the program runs: that part is stored into the
   // cell, and its address is no part to store again.
@@ -846,7 +862,7 @@ function cellAddress(expr: AST.Expr, builder: DataSectionBuilder): Bytes | null 
     while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
     if (lit.kind === 'TupleExpr' || lit.kind === 'ArrayExpr' || lit.kind === 'RepeatExpr' || lit.kind === 'CallExpr') {
       const ref = builder.dataRef?.((lit as { dataId?: number }).dataId ?? lit.span.start)
-      if (ref) return bytesOf(serializeI32(ref.ptr))
+      if (ref) return ref
     }
   }
   if (!builder.cells) return null
@@ -859,12 +875,11 @@ function cellAddress(expr: AST.Expr, builder: DataSectionBuilder): Bytes | null 
   }
   let lit = ungroup(e)
   while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
-  const ref = builder.dataRef?.((lit as { dataId?: number }).dataId ?? lit.span.start)
-  return ref ? bytesOf(serializeI32(ref.ptr)) : null
+  return builder.dataRef?.((lit as { dataId?: number }).dataId ?? lit.span.start) ?? null
 }
 
 function buildFieldBytes(expr: AST.Expr, fieldType: ResolvedType, builder: DataSectionBuilder): Bytes {
-  const cell = cellAddress(expr, builder)
+  const cell = cellAddress(expr, fieldType, builder)
   if (cell) return cell
   const t = unwrap(fieldType)
   let lit = ungroup(expr)
@@ -903,8 +918,8 @@ function buildElementBytes(
   framings: ArraySize[],
   builder: DataSectionBuilder,
 ): Bytes {
-  const cell = cellAddress(expr, builder)
-  if (cell) return framings.length === 0 ? cell : applyFramings(cell, framings, 4)
+  const cell = cellAddress(expr, elementType, builder)
+  if (cell) return framings.length === 0 ? cell : applyFramings(cell, framings, unwrap(elementType).kind === 'slice' ? 8 : 4)
   // Unwrap AnnotationExpr (e.g., 0:u32 in [0:u32;12]), unless the checker
   // worked out its value: 0.1:f32 is the f32 nearest 0.1, also in an f64.
   if (expr.kind === 'AnnotationExpr') {

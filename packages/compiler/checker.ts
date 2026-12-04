@@ -9224,12 +9224,21 @@ class CheckContext {
     walk(expr)
     const value = this.evalComptimeExpr(expr)
     if (value?.kind !== 'int') return null
+    // A bit pattern stays one, by the rules inference has (~ makes one, a
+    // bitwise operator or a shift keeps one): ~(250 +| 10) is 0 as a u8
+    const bits = (part: AST.Expr): boolean => {
+      const u = ungrouped(part)
+      if (u.kind === 'UnaryExpr') return u.op === '~'
+      if (u.kind === 'BinaryExpr') return (BITWISE_OPS.has(u.op) || SHIFT_OPS.has(u.op)) && (bits(u.left) || bits(u.right))
+      const type = this.exprTypes.get(u)
+      return type?.kind === 'comptime_int' && type.bits === true
+    }
     const steps: ComptimeIntRT[] = []
     for (const part of parts.slice(1)) {
       const step = this.evalComptimeExpr(part)
-      if (step?.kind === 'int') steps.push(comptimeInt(step.value))
+      if (step?.kind === 'int') steps.push(comptimeInt(step.value, bits(part)))
     }
-    return comptimeInt(value.value, false, steps)
+    return comptimeInt(value.value, bits(parts[0]), steps)
   }
 
   private coerce(expr: AST.Expr, actual: ResolvedType, expected: ResolvedType, prefix = ''): void {
