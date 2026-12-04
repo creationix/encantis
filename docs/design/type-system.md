@@ -15,6 +15,7 @@
 | Spatial safety (§5.12) | **S2:** pointers valid by construction, with `unsafe` hatches. Full Rust semantics ruled out |
 | Linear types (§5.9) | **Layer 1, linear marks:** `linear type Mark`, used exactly once on every path, a `keep` parameter mode for reads, no linear globals. **No regions.** The runtime check for out-of-order resets stays, and a debug mode poisons freed stack memory |
 | Fields of a type parameter (§5.10) | **P1:** none. A type parameter is opaque, and field requirements (P2) stay open for later |
+| Soundness (§9) | All five rules. Allocator memory is **write-only until initialized**: it can be written, never read, before it's initialized |
 | Effects (§5.11) | **E1:** inferred effects with no syntax, shown in hover and the C header, and required only where a rule needs them |
 
 **Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
@@ -576,6 +577,31 @@ With no overloading (O2), every call names one function, so there is no search.
 ## 8. Decisions
 
 Every question is decided; see the table at the top. The options not taken, and their pros and cons, stay in §4 and §5 as the record of why.
+
+## 9. What makes it sound
+
+**The claim.** Outside `unsafe`, a well-typed program:
+- never accesses memory outside linear memory;
+- never reads a value that isn't a valid value of its type.
+
+That's what makes `encantis lib --checks none` safe natively. It doesn't promise freedom from use after a reset: that stays inside linear memory, by the owner's choice (§5.9, §5.12).
+
+**Why each part holds:**
+- **Inference (B, W2, L2).** The lattice is finite, so solving terminates. A join that doesn't exist (`u512` with `i512`) is an error, never a guess. Every widening keeps the value, and elaboration makes each conversion explicit.
+- **Generics (R2).** A type parameter is opaque (P1) and nothing is overloaded (O2), so nothing in a body depends on the type argument, and substitution can't break a body that checked. Lengths compare by linear normal form, which can refuse but never wrongly accept.
+- **Linear marks.** There are no linear globals, no linear type argument unless declared, and a `keep` value is neither used up nor stored. A trap that skips a reset is harmless: the module has stopped.
+- **Effects (E1).** They over-approximate, and an import has every effect unless it declares fewer.
+
+**Five rules it needs, decided by the owner on 2026-12-04:**
+1. **A cast to a range, `x as u32#N`, is checked or `unsafe`.** Today it's unchecked, so a wrong cast would make an unchecked native index.
+2. **Views read plain data only.** `view(T, bytes)` refuses a `T` with invalid bit patterns: pointers, slices, enums, `bool`, optionals, ranged integers. It allows integers, floats, and arrays and structs of them. Otherwise host bytes could forge a pointer.
+3. **Memory from an allocator is write-only until it's initialized.** `alloc(T, n)` gives an uninitialized buffer. It can be written, element by element or whole, but not read. It becomes an ordinary `[]mut T` once every element is known to be written:
+   - by a whole-buffer fill or copy (`b[..] = v`, `b[..] = src`);
+   - or by a loop over every index that writes `b[i]` on every pass.
+
+   The flow pass (§5.7) tracks this, as it tracks linear marks. Reading stale memory, which the bump stack hands back, can't produce an invalid pointer, enum or `bool`.
+4. **Boundary checks include overflow.** At an export's entry, `ptr + len × sizeof(T)` is checked without wrapping 32 bits. A pointer an imported function returns is born at the boundary too, and is checked the same way.
+5. **`*T` means "not written through this pointer", not "unchanging".** The memory may change through an aliasing `*mut`. The reference says so, and no rule relies on a const pointer for immutability.
 
 ## References
 
