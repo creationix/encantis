@@ -2131,7 +2131,14 @@ class CheckContext {
           if (name !== item.name && !item.item.ident) this.funcNames.set(item.item, name)
           const imported = `${from}\n${item.name}`
           if (inTest) {
-            if (this.takenInTest(item, name, isSource ? imported : undefined, depExports?.get(item.name))) break
+            const errors = this.errors.length
+            const exported = depExports?.get(item.name)
+            if (this.takenInTest(item, name, isSource ? imported : undefined, exported)) {
+              // The module's import again: what this one writes is checked too
+              const signature = item.item.signature
+              if (this.errors.length === errors && exported?.kind === 'func') this.writtenAsExported(item, decl.module, exported.type, () => this.resolveSignature(signature))
+              break
+            }
           } else if (this.takenByGeneric(name, item.span.start) || this.takenByAnother(name, item.span.start, 'func')) {
             break
           }
@@ -2156,8 +2163,11 @@ class CheckContext {
               break
             }
             // What the other module exports under the name is what is
-            // imported, as for any function: the signature written here is
-            // not compared with it.
+            // imported, as for any function. The signature written here is
+            // what a reader, and the editor checking this file alone, sees
+            // of it: its types are those of the export (7.1).
+            const signature = item.item.signature
+            if (exported.kind === 'func') this.writtenAsExported(item, decl.module, exported.type, () => this.resolveSignature(signature))
             if (exported.kind === 'generic') {
               this.importGeneric(name, exported, item.span.start, inTest)
               // The editor finds one a test imports by its import
@@ -2186,7 +2196,13 @@ class CheckContext {
           // Importing a global of another module twice is the same global
           // again, as it is for a function (declareFunc).
           const origin = isSource ? `${from}:${item.name}` : undefined
-          if (origin !== undefined && this.globalOrigins.get(ident) === origin) break
+          const writtenType = item.item.type
+          if (origin !== undefined && this.globalOrigins.get(ident) === origin) {
+            // The same global again: what this import writes is checked too
+            const again = depExports?.get(item.name)
+            if (again?.kind === 'global') this.writtenAsExported(item, decl.module, again.type, () => this.resolveHeld(writtenType))
+            break
+          }
           if (inTest) {
             if (this.takenInTest(item, ident)) break
           } else if (this.takenByGeneric(ident, item.span.start) || this.takenByAnother(ident, item.span.start, 'value')) {
@@ -2204,6 +2220,7 @@ class CheckContext {
               this.errors.push({ offset: item.span.start, message: `'${item.name}' in '${decl.module}' is not a global` })
               break
             }
+            this.writtenAsExported(item, decl.module, exported.type, () => this.resolveHeld(writtenType))
             sym = { kind: 'global', type: exported.type }
           } else {
             const type = this.resolveHeld(item.item.type)
@@ -2226,6 +2243,22 @@ class CheckContext {
         }
       }
     }
+  }
+
+  // A source import writes the export's types: a parameter's, a result's or
+  // a global's that differs is refused at the import, with both. Names are
+  // not compared. A written type that does not resolve has its own error,
+  // as when the file is checked alone, and is compared with nothing.
+  private writtenAsExported(item: AST.ImportItem, module: string, exported: ResolvedType, resolve: () => ResolvedType): void {
+    const before = this.errors.length
+    const written = resolve()
+    if (this.errors.length !== before) return
+    const unnamed = (t: ResolvedType): ResolvedType => {
+      const f = unwrap(t)
+      return f.kind === 'func' ? func(f.params.map((p) => ({ ...p, name: null })), f.returns.map((r) => ({ ...r, name: null }))) : t
+    }
+    if (typeEquals(unnamed(written), unnamed(exported))) return
+    this.error(item.span.start, `import '${item.name}' of '${module}' writes ${typeToString(written)}, but the module exports ${typeToString(exported)}`)
   }
 
   // The type names a signature an import of a source file writes uses, each
@@ -2500,9 +2533,12 @@ class CheckContext {
       this.collectGeneric(decl)
       return
     }
-    if (!decl.ident) return // Anonymous function
+    if (!decl.ident) {
+      this.error(decl.span.start, `a function needs a name: func name(x: T) -> R => ...`)
+      return
+    }
     if (this.takenByGeneric(decl.ident, decl.span.start) || this.takenByAnother(decl.ident, decl.span.start, 'func')) return
-    for (const { at, message } of this.defNamedFields(decl)) this.error(at, message)
+    for (const { at, message } of this.signatureNameErrors(decl)) this.error(at, message)
     const sig = this.resolveSignature(decl.signature)
     this.declareFunc(decl, decl.ident, { kind: 'func', type: sig }, false)
   }
@@ -2547,14 +2583,33 @@ class CheckContext {
   // function parameter, which the body calls by its name. Said at the name,
   // as a let is (a comptime value parameter has its own message, and a type
   // parameter is a type's name).
-  private defNamedFields(decl: AST.FuncDecl): { at: number; message: string }[] {
+  // A name is written once among the parameters, and once among the named
+  // results (a result named like a parameter is that parameter, 3.4). The
+  // results are named all or none.
+  private signatureNameErrors(decl: AST.FuncDecl): { at: number; message: string }[] {
     const found: { at: number; message: string }[] = []
+    if (decl.ident && /^[A-Z]/.test(decl.ident)) {
+      found.push({ at: decl.identSpan?.start ?? decl.span.start, message: `a function's name starts with a lower-case letter: '${decl.ident}' is a type's name (a generic type is declared as func ${decl.ident}(comptime T: type) -> type => ...)` })
+    }
     const sides: [AST.Type, string][] = [[decl.signature.input, 'a parameter'], [decl.signature.output, 'a named result']]
+    // A generic's parameters are checked with its other rules (checkGenericDecl)
+    const generic = isGenericDecl(decl)
     for (const [type, what] of sides) {
       if (type.kind !== 'CompositeType') continue
+      const seen = new Set<string>()
       for (const field of type.fields) {
+        const at = field.identSpan?.start ?? field.span.start
+        if (field.ident && seen.has(field.ident)) {
+          if (!generic || what !== 'a parameter') found.push({ at, message: `${what === 'a parameter' ? 'parameter' : 'result'} '${field.ident}' is declared twice` })
+          continue
+        }
+        if (field.ident) seen.add(field.ident)
         const def = this.defNamedField(field)
-        if (def) found.push({ at: field.identSpan?.start ?? field.span.start, message: `'${field.ident}' is already declared: ${what} cannot reuse the name of a def${def.where}` })
+        if (def) found.push({ at, message: `'${field.ident}' is already declared: ${what} cannot reuse the name of a def${def.where}` })
+      }
+      if (what === 'a named result' && seen.size > 0) {
+        const unnamed = type.fields.find((f) => !f.ident)
+        if (unnamed) found.push({ at: unnamed.span.start, message: `name every result or none: this result has no name, and another has one` })
       }
     }
     return found
@@ -3040,23 +3095,34 @@ class CheckContext {
       ? decl.ident
       : `${decl.ident}$${decl.span.start}`
 
-    // def is pure substitution — reject data literals that need memory
-    if (this.isDataLiteralExpr(decl.value.kind === 'AnnotationExpr' ? decl.value.expr : decl.value)) {
+    // def is pure substitution of one scalar: a tuple, or a literal laid out
+    // in memory, is no def's value. (x) is x.
+    const written = ungrouped(decl.value)
+    const inner = written.kind === 'AnnotationExpr' ? ungrouped(written.expr) : written
+    const laidOut = this.isDataLiteralExpr(inner)
+    if (inner.kind === 'TupleExpr') {
+      this.error(decl.span.start, `def cannot hold a tuple: a def is one number or bool — write a def for each part`)
+    } else if (laidOut) {
       this.error(decl.span.start, `def cannot contain array/string literals — use 'data ${decl.ident} = ...' instead`)
     }
 
     // Regular comptime value (int, float, bool). One of a float type is its
     // value in that type, as each use of it is, which the parser puts in as
-    // (value):type: (7 / 2):f64 is 3.5, and (1 / 0):f64 infinity (3.1).
-    let value = this.evalComptimeExpr(decl.value)
-    if (decl.type && declaredType && isFloat(unwrap(declaredType)) && !isFloat(unwrap(inferredType))) {
+    // (value):type: (7 / 2):f64 is 3.5, and (1 / 0):f64 infinity (3.1). A
+    // cast is computed in the type it has been given (`122 as u32`).
+    let value = laidOut ? null : this.evalComptimeExpr(decl.value) ?? this.evalComptimeExpr(decl.value, true)
+    if (!laidOut && decl.type && declaredType && isFloat(unwrap(declaredType)) && !isFloat(unwrap(inferredType))) {
       const annotated: AST.AnnotationExpr = { kind: 'AnnotationExpr', expr: decl.value, type: decl.type, span: decl.value.span }
       this.attempt(null, () => this.inferExpr(annotated))
       value = this.evalComptimeExpr(annotated) ?? value
     }
+    // A typed def's value fits its type, said where it is declared: each use
+    // of it is then a refused value, with nothing more said.
+    const misfit = value && declaredType && inferredType !== RECOVERY && !typeAssignable(declaredType, inferredType)
+    if (misfit) this.error(decl.value.span.start, `cannot assign ${typeToString(inferredType)} to ${typeToString(declaredType)}`)
     // A refused value (a type's name, a refused operator) has its error
     // already, and each use of the def is a refused value too.
-    const refused = !value && ((inferredType === RECOVERY && !this.readsRunTime(decl.value)) || this.refusedValue(decl.value))
+    const refused = laidOut || !!misfit || (!value && ((inferredType === RECOVERY && !this.readsRunTime(decl.value)) || this.refusedValue(decl.value)))
     // A variant is no scalar: a def is one number or bool (3.1). That is its
     // one error, and each use of it is a refused value as well.
     const variant = !value && !refused && unwrap(inferredType).kind === 'enum' ? exprText(decl.value.kind === 'AnnotationExpr' ? decl.value.expr : decl.value) : null
@@ -4721,7 +4787,7 @@ class CheckContext {
         // reference has none of.
         const missing = kind === 'return' && param?.kind !== 'param' ? noDefault(resolvedType) : null
         if (missing) this.error(field.span.start, `result '${field.ident}' cannot start with a default: ${missing}; return the value instead`)
-        // Refused a def's name (defNamedFields), it is what the def is for a
+        // Refused a def's name (signatureNameErrors), it is what the def is for a
         // later clash with the name, which is told the def's place (3.3)
         const def = param?.kind === 'param' ? null : this.defNamedField(field)
         if (def?.sym) this.clashed(sym, def.sym, true)
@@ -4811,7 +4877,8 @@ class CheckContext {
           this.error(stmt.span.start, `cannot return from inside a deferred expression`)
         }
         if (stmt.value) {
-          const checkType = this.currentReturnType ? this.returnValueType() : undefined
+          // A test's statements are a function's with no result (12.1)
+          const checkType = this.currentReturnType ? this.returnValueType() : tuple([])
           if (checkType && checkType.kind !== 'void') {
             // `return value` fills several results by position, as a
             // trailing value does (#210)
@@ -11207,7 +11274,7 @@ class CheckContext {
       this.error(offset, message)
     }
     if (!decl.ident) reject(decl.span.start, `a generic function needs a name`)
-    for (const { at, message } of this.defNamedFields(decl)) reject(at, message)
+    for (const { at, message } of this.signatureNameErrors(decl)) reject(at, message)
     const params = genericParams(decl)
     const unnamed = params.find((p) => !p.ident)
     if (unnamed) reject(unnamed.span.start, `a generic function's parameters need names`)
@@ -12585,7 +12652,7 @@ class CheckContext {
     // no def's name (3.4): said here, as its own are, whether or not
     // anything calls it
     for (const nested of nestedDeclsIn(decl.body)) {
-      for (const { at, message } of this.defNamedFields(nested)) this.error(at, message)
+      for (const { at, message } of this.signatureNameErrors(nested)) this.error(at, message)
     }
     // What the declaration names in its module is used by it, instantiated
     // or not: a module that only exports its generics has no instance of them,
@@ -13107,7 +13174,7 @@ class CheckContext {
     // of the module's do not (3.4): the defs seen where it is declared, a
     // test's own included. In a generic's body that is said once, where the
     // generic is declared (skipGenericBody), and not in each instance.
-    if (!this.currentInstance) for (const { at, message } of this.defNamedFields(decl)) this.error(at, message)
+    if (!this.currentInstance) for (const { at, message } of this.signatureNameErrors(decl)) this.error(at, message)
     const type = this.resolveSignature(decl.signature)
     const sym: Symbol & { kind: 'func' } = { kind: 'func', type }
     const nested: NestedFunc = {

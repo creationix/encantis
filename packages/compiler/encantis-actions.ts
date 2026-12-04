@@ -10,6 +10,22 @@ import { decimalF32, hexToBytes } from './utils'
 let currentDefs: Map<string, { value: AST.Expr; type: AST.Type | undefined; decl: number }> = new Map()
 // Where each def was inlined: the uses of the defs (Module.defUses)
 let currentDefUses: AST.DefUse[] = []
+// Every def of the module, for the code of a body: a body sees the defs
+// declared below it too (3), while a value worked out when the program is
+// compiled sees only those above it.
+let moduleDefs: typeof currentDefs = new Map()
+// How many bodies (a function's, a test's statements) the parse is inside
+let bodyDepth = 0
+
+// Runs `parse` as the code of a body
+function inBody<T>(parse: () => T): T {
+  bodyDepth++
+  try {
+    return parse()
+  } finally {
+    bodyDepth--
+  }
+}
 
 
 // Types for access suffixes parsed from grammar
@@ -35,7 +51,7 @@ function span(node: ohm.Node): Span {
 // A name read as a value: a def declared before it is its value, put in at
 // the name's place; anything else is the name, for the checker.
 function identOrDef(name: string, at: Span): AST.Expr {
-  const def = currentDefs.get(name)
+  const def = currentDefs.get(name) ?? (bodyDepth > 0 ? moduleDefs.get(name) : undefined)
   if (!def) return { kind: 'IdentExpr', name, span: at } as AST.IdentExpr
   // Inline the def value, retargeting the span to the identifier's span, and
   // record the place as a use of the def (Module.defUses)
@@ -336,6 +352,13 @@ export const semanticsActions: Record<string, SemanticAction> = {
     // Reset defs for this module parse
     currentDefs = new Map()
     currentDefUses = []
+    bodyDepth = 0
+    // The module's defs first, each seeing those above it, for the bodies
+    // that use one declared below them
+    for (const d of decls.children) if (d.children[0]?.ctorName === 'DefDecl') d.toAST()
+    moduleDefs = currentDefs
+    currentDefs = new Map()
+    currentDefUses = []
     const module: AST.Module = {
       kind: 'Module',
       decls: decls.children.map((d: OhmNode) => d.toAST()),
@@ -424,15 +447,11 @@ export const semanticsActions: Record<string, SemanticAction> = {
     if (decl.kind === 'TypeFuncDecl') {
       exportName = decl.ident
     } else if (decl.kind === 'FuncDecl') {
-      if (!decl.ident) {
-        throw new Error('Cannot export anonymous function without explicit name')
-      }
-      exportName = decl.ident
+      // A function without a name has none to export: the checker says so
+      exportName = decl.ident ?? ''
     } else if (decl.kind === 'GlobalDecl') {
-      if (decl.pattern.kind !== 'IdentPattern') {
-        throw new Error('Cannot export destructured global without explicit name')
-      }
-      exportName = decl.pattern.name
+      // A destructured global is refused by the checker
+      exportName = decl.pattern.kind === 'IdentPattern' ? decl.pattern.name : ''
     } else {
       exportName = 'memory'
     }
@@ -458,13 +477,26 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.TypeFuncDecl
   },
 
+  // func Area(w: u32) -> u32: a function named as a type is, for the checker
+  // to refuse its name
+  FuncDecl_upperName(_func, name, params, _arrowOpt, outputOpt, body): AST.FuncDecl {
+    return {
+      kind: 'FuncDecl',
+      ident: name.sourceString,
+      identSpan: span(name),
+      signature: funcSignature(params, outputOpt, { start: params.source.startIdx, end: (outputOpt.children[0] ?? params).source.endIdx }),
+      body: inBody(() => body.toAST()),
+      span: span(this),
+    } as AST.FuncDecl
+  },
+
   FuncDecl_func(_func, identOpt, sig, body): AST.FuncDecl {
     return {
       kind: 'FuncDecl',
       ident: first(identOpt),
       ...(identOpt.children[0] ? { identSpan: span(identOpt.children[0]) } : {}),
       signature: sig.toAST(),
-      body: body.toAST(),
+      body: inBody(() => body.toAST()),
       span: span(this),
     } as AST.FuncDecl
   },
@@ -740,7 +772,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   TestItem(item) {
-    return item.toAST()
+    return item.ctorName === 'Statement' ? inBody(() => item.toAST()) : item.toAST()
   },
 
   AssertStmt(_assert, expr): AST.AssertStmt {

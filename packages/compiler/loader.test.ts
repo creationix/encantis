@@ -610,6 +610,37 @@ export func up(xs: []mut i32) { xs.sort(ascending) }
     }
   })
 
+  // A source import writes the export's types, and a mismatch is said at the
+  // import, with both (#216). Names are not compared.
+  test("an import's written types are checked against the export", async () => {
+    const LIB = 'export func width() -> u32 => 7\nexport func pair(d: f64, e: f64) -> (p: u32) => 1\nexport global count: u32 = 0\n'
+    const cases: [string, string[]][] = [
+      ['import "./lib" "width" func width() -> u64\nexport func f() -> u32 => width()\n', ["import 'width' of './lib' writes func() -> u64, but the module exports func() -> u32"]],
+      ['import "./lib" "pair" func pair(d: f64) -> u32\nexport func f() -> u32 => pair(1.0, 2.0)\n', ["import 'pair' of './lib' writes func(d: f64) -> u32, but the module exports func(d: f64, e: f64) -> (p: u32)"]],
+      ['import "./lib" "count" global count: u8\nexport func f() -> u32 => count\n', ["import 'count' of './lib' writes u8, but the module exports u32"]],
+      ['import "./lib" ("pair" func pair(a: f64, b: f64) -> u32  "width" func w() -> u32  "count" global n: u32)\nexport func f() -> u32 => pair(1.0, 2.0) + w() + n\n', []],
+      // The same global imported again is checked again
+      ['import "./lib" ("count" global count: u32  "count" global count: u8)\nexport func f() -> u32 => count\n', ["import 'count' of './lib' writes u8, but the module exports u32"]],
+      // A type that does not resolve is its own error, as in the file alone
+      ['import "./lib" "width" func width() -> Missing\nexport func f() -> u32 => width()\n', ["unknown type 'Missing'"]],
+    ]
+    for (const [main, messages] of cases) {
+      const errors = await inDir({ 'lib.ents': LIB, 'main.ents': main }, async (dir) => (await program(join(dir, 'main.ents'))).check.errors)
+      expect(errors.map((e) => e.message)).toEqual(messages)
+    }
+    // A test's imports are checked as the module's are, also one that
+    // imports again what the module does
+    const tests: [string, string[]][] = [
+      ['export func f() -> u32 => 1\ntest "t" {\n  import "./lib" ("width" func width() -> u64  "count" global count: u8)\n  assert width() == 7 && count == 0\n}\n', ["import 'width' of './lib' writes func() -> u64, but the module exports func() -> u32", "import 'count' of './lib' writes u8, but the module exports u32"]],
+      ['import "./lib" "width" func width() -> u32\nexport func f() -> u32 => width()\ntest "t" {\n  import "./lib" "width" func width() -> u8\n  assert width() == 7\n}\n', ["import 'width' of './lib' writes func() -> u8, but the module exports func() -> u32"]],
+      ['export func f() -> u32 => 1\ntest "t" {\n  import "./lib" ("width" func width() -> u32  "count" global count: u32)\n  assert width() == 7 && count == 0\n}\n', []],
+    ]
+    for (const [main, messages] of tests) {
+      const errors = await inDir({ 'lib.ents': LIB, 'main.ents': main }, async (dir) => (await program(join(dir, 'main.ents'), true)).check.errors)
+      expect(errors.map((e) => e.message)).toEqual(messages)
+    }
+  })
+
   // The literals of an instance are its module's: they are laid out with
   // that module's, where an instance asked for there would have them, and
   // read through that module's map, also where an offset of the module that

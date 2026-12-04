@@ -238,12 +238,13 @@ export memory 8
 export "mem" memory 8 256
 ```
 
-An export without a string takes the declaration's name. A function without a name can only be exported with one, `export "hash" func (data: []u8) -> u32 { ... }` (the reference, 7.2, says what the compiler does with it).
+An export without a string takes the declaration's name. A function without a name, and one named with a capital (`func Area(w: u32) -> u32`, `upperName`), parse so that the checker can say what is wrong: a function has a lower-case name (the reference, 3.4).
 
 ### Functions
 
 ```ebnf
 FuncDecl      = "func" typeIdent ParamList "->" "type" "=>" Type   -- typeFunc: a generic type
+              | "func" typeIdent ParamList ("->" Type)? Body       -- upperName: a near miss
               | "func" ident? FuncSignature Body                  -- func
 FuncSignature = ParamList ("->" Type)?                             -- params
               | BaseType ("->" Type)?                              -- plain: an unnamed input
