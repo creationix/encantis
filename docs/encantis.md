@@ -8803,7 +8803,7 @@ cannot assign to 'i': a loop variable is read-only: copy it into a let to change
 - a pointer to a fixed array, `*[N]T` or `*mut [N]T`: a `data` block, a string literal, or a fixed array that lies in memory, such as the field `p.cells` of the struct a pointer `p` points to;
 - a table, `*[N][M]T`, whose elements are its row pointers, each a `*[M]T` ([Nesting](#nesting)). An array of pointers to framed or packed rows, `*[N]*[!]T`, is a pointer to a fixed array, each element a `*[!]T`.
 
-The loop walks a pointer from the first element to the end of the array, loading each element into the variable as it gets there, so it needs no bounds checks. It runs one pass for each element, `N` for a `*[N]T` and `len` for a slice, from whatever address it starts at: a `*[N]T` walk stops when the pointer reaches the address `N` elements past its start, and a slice walk counts the elements it has left ([11.3](#113-control-flow-instructions)). A slice or array pointer is not checked against memory, so one that reaches past the end of memory, made from a number (`(0xFFFFFFF0 as [*]u8, 32)`, `4096 as *[1073741823]u32`) or with a length too large for its address, traps at the first element past the end, as a load there does ([9.7](#97-traps)), after the passes over the elements before it. (In a memory of 65536 pages, which every 32-bit address is in, the pointer goes on from the last address to 0 instead, and only an element that straddles 2^32 traps.) The slice or pointer is evaluated once, before the loop: assigning another slice to the variable it came from changes nothing about the loop. The elements are read one pass at a time, so a write to a later element in the body is what the loop reads when it gets there. An element can be of any type: a struct or a slice is loaded whole, each of its values into a register. The variable is a copy, and read-only: to change it, copy it into a `let`.
+The loop walks a pointer from the first element to the end of the array, loading each element into the variable as it gets there, so it needs no bounds checks. It runs one pass for each element, `N` for a `*[N]T` and `len` for a slice, from whatever address it starts at: a `*[N]T` walk stops when the pointer reaches the address `N` elements past its start, and a slice walk counts the elements it has left ([11.3](#113-control-flow-instructions)). A slice or array pointer is not checked against memory, so one that reaches past the end of memory, made from a number (`(0xFFFFFFF0 as [*]u8, 32)`, `4096 as *[1073741823]u32`) or with a length too large for its address, traps at the first element past the end, as a load there does ([9.7](#97-traps)), after the passes over the elements before it. A loop whose element is `_` loads nothing, so it runs its passes without that trap. (In a memory of 65536 pages, which every 32-bit address is in, the pointer goes on from the last address to 0 instead, and only an element that straddles 2^32 traps.) The slice or pointer is evaluated once, before the loop: assigning another slice to the variable it came from changes nothing about the loop. The elements are read one pass at a time, so a write to a later element in the body is what the loop reads when it gets there. An element can be of any type: a struct or a slice is loaded whole, each of its values into a register. The variable is a copy, and read-only: to change it, copy it into a `let`.
 
 <!-- spec:begin compile -->
 
@@ -10301,7 +10301,7 @@ runtime index on []Color requires 'if let' or '??'
 
 `let` and `set` take a value apart with a binding pattern ([6.1](#61-pattern-forms)): by position, by field name, nested by position, or as names after `let` without parentheses. A `let` declares the variables ([3.3](#33-variables)); a `set` assigns variables that exist ([4.5](#45-assignment-and-compound-assignment)). Both take apart tuples, structs and the several results of a call. They do not take apart a slice (`cannot destructure non-tuple type: []u8`: read its `.ptr` and `.len`) or a pointer (`cannot destructure non-tuple type: *Point`): take apart what the pointer points at, `let (x, y) = p.*`. The whole value is computed before any variable is given its part.
 
-**Every part, and `_`.** A pattern by position has a part for each field of what it takes apart, no more and no fewer: `let (a, b) = triple()`, for a function with three results, is an error, as `let (a, b, c, d) = triple()` is. A part that binds nothing is written `_`: `let (_, b, _) = triple()`, `let q, _ = divmod(n, 5)`, `set (x, _) = p`. `_` is no name: it can be written several times and nothing reads it. It is also a loop variable that binds nothing, `for _ in n`, `for _, x in xs`. Its value is computed and dropped: no local holds it. Fewer parts are `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`, more are `tuple has 3 fields, but pattern has 4`, and two parts that take one field are `field 'y' of Point is taken by two parts of the pattern`. A pattern by name alone takes the fields it names.
+**Every part, and `_`.** A pattern by position has a part for each field of what it takes apart, no more and no fewer: `let (a, b) = triple()`, for a function with three results, is an error, as `let (a, b, c, d) = triple()` is. A part that binds nothing is written `_`: `let (_, b, _) = triple()`, `let q, _ = divmod(n, 5)`, `set (x, _) = p`. `_` is no name: it can be written several times and nothing reads it. It is also a loop variable that binds nothing, `for _ in n`, `for _, x in xs`, `for _, _ in xs`. Its value is computed and dropped: no local holds it, and an element that is `_` is not loaded. In a `set`, the parts that name variables take their types as in any `set`, and a `_` takes the type its part of the value has by itself: with `a: i64`, `set (a, _) = (1, 2)` gives `a` the `i64` 1. A global needs a name: `global _ = 1` is `a global needs a name: _ binds nothing`. Fewer parts are `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`, more are `tuple has 3 fields, but pattern has 4`, and two parts that take one field are `field 'y' of Point is taken by two parts of the pattern`. A pattern by name alone takes the fields it names.
 
 <!-- spec:begin compile -->
 
@@ -10337,9 +10337,27 @@ test "_ binds nothing" {
   for _ in 4 { t += 1 }
   for _ in 2 { for _ in 3 { t += 1 } }
   for _, v in &[5:u32, 6] { t += v }
+  for _, _ in &[1.5, 2.5] { t += 1 }
   assert b == 2 && q == 3 && x == 2.0
-  assert t == 21
+  assert t == 23
 }
+
+test "the other parts of a set keep their types" {
+  let a: i64 = 0
+  let w: u8 = 0
+  set (a, _) = (1, 2)
+  set (a, (w, _)) = (a + 1, (3, 4))
+  set (a, _) = if w == 3 { (5, 1) } else { (6, 2) }
+  assert a == 5 && w == 3
+}
+```
+
+```ents
+global _ = 1
+```
+
+```errors
+a global needs a name: _ binds nothing
 ```
 
 ```ents
@@ -12880,7 +12898,7 @@ These trap:
 | integer `/` and `%` by zero | `a / b` or `a % b` with `b` zero: signed or unsigned, any width |
 | signed `/` that overflows | the most negative value divided by -1, `-2147483648 / -1` (its `%` is 0, no trap) |
 | a float cast to an integer that cannot hold it | `x as i32` with `x` NaN, infinite or out of the range of the 32- or 64-bit integer it is truncated to: `1.0e30 as i32`, `-1.0 as u8` (a narrower type is truncated to 32 bits first, then masked: `300.0 as u8` is 44) |
-| a load or a store past the end of memory | a many-pointer indexed far past its data, a pointer cast from a number, a `*[!]T` length scan that finds no terminator before the end, an element loop over a slice or `*[N]T` that reaches past the end, at the first element past it ([Elements](#elements)) |
+| a load or a store past the end of memory | a many-pointer indexed far past its data, a pointer cast from a number, a `*[!]T` length scan that finds no terminator before the end, an element loop over a slice or `*[N]T` that reaches past the end, at the first element past it (one whose element is `_` loads none) ([Elements](#elements)) |
 | `memcpy`, a range fill or a range copy past the end of memory | a length known only at run time that is too large ([10.3](#103-memory-builtins)) |
 | a `match` whose subject matches no arm, with no `_` arm | [5.4](#54-match-expressions) |
 | an `assert` whose condition is false | outside `encantis test` as well |

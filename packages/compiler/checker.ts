@@ -4160,6 +4160,11 @@ class CheckContext {
       this.error(decl.pattern.span.start, 'global destructuring is not supported yet')
       return
     }
+    // A global is a name the module keeps: _ binds nothing
+    if (name === '_') {
+      this.error(decl.pattern.span.start, 'a global needs a name: _ binds nothing')
+      return
+    }
     if (this.takenByGeneric(name, decl.span.start)) return
     if (this.takenByAnother(name, decl.span.start, 'value')) return
 
@@ -5319,9 +5324,15 @@ class CheckContext {
   // name places it where a tuple literal `value` has a field of that name.
   // Null where a part names no variable, or where only the value's type says
   // which field a name picks.
-  private setTarget(pattern: AST.Pattern, value: AST.Expr | null): ResolvedType | null {
-    // What _ is given is the value's own to say
-    if (pattern.kind === 'IdentPattern' && pattern.name === '_') return null
+  // `seen`: the type of the part of the value the pattern stands for, where
+  // the value is no literal written out to that depth.
+  private setTarget(pattern: AST.Pattern, value: AST.Expr | null, seen?: ResolvedType | null): ResolvedType | null {
+    // What _ is given is the value's own to say: its type by itself, and the
+    // other parts still give theirs (`set (a, _) = (1, 2)` with a: i64).
+    if (pattern.kind === 'IdentPattern' && pattern.name === '_') {
+      const own = value ? this.alone(value) : seen
+      return own ? this.concretize(own) : null
+    }
     if (pattern.kind === 'IdentPattern') {
       // A name that is no variable is reported where the pattern is
       // checked: what it is given says nothing more.
@@ -5331,13 +5342,22 @@ class CheckContext {
     }
     const literal = value ? ungrouped(value) : null
     const given = literal?.kind === 'TupleExpr' && literal.elements.length === pattern.elements.length ? literal.elements : null
+    // The value's own type, looked at only for a _ that is not in a literal
+    let whole: ResolvedType | null | undefined
+    const partSeen = (i: number): ResolvedType | null => {
+      if (whole === undefined) whole = value ? this.alone(value) : (seen ?? null)
+      const u = whole ? unwrap(whole) : null
+      return u?.kind === 'tuple' ? (u.fields[i]?.type ?? null) : null
+    }
     const fields: ResolvedField[] = []
     for (const [i, element] of pattern.elements.entries()) {
       if (element.kind === 'named') {
         if (!given) return null
         break
       }
-      const type = this.setTarget(element.pattern, given ? argValue(given[i]) : null)
+      const type = given ? this.setTarget(element.pattern, argValue(given[i]))
+        : patternHasDiscard(element.pattern) ? this.setTarget(element.pattern, null, partSeen(i))
+        : this.setTarget(element.pattern, null)
       if (!type) return null
       fields.push(field(null, type))
     }
@@ -16436,6 +16456,12 @@ function standIn(constants: ResolvedType[]): ResolvedType {
 // Each value of \`l op r\` where one of them is an if or a match of constants,
 // computed exactly; null where one can't be (a quotient by 0), or there
 // would be too many.
+// Whether a pattern has a _ part at any depth
+function patternHasDiscard(pattern: AST.Pattern): boolean {
+  if (pattern.kind === 'IdentPattern') return pattern.name === '_'
+  return pattern.elements.some((e) => e.kind === 'positional' && patternHasDiscard(e.pattern))
+}
+
 function eachValue(op: string, l: ComptimeIntRT, r: ComptimeIntRT): bigint[] | null {
   const ls = l.values ?? [l.value]
   const rs = r.values ?? [r.value]

@@ -3790,6 +3790,12 @@ function forLocals(stmt: AST.ForStmt, ctx: CodegenContext): [string, string] {
   return [`__for_ptr_${uid}`, slice ? `__for_left_${uid}` : `__for_end_${uid}`]
 }
 
+// Whether a for loop walks elements, rather than counting
+function elementLoop(stmt: AST.ForStmt, ctx: CodegenContext): boolean {
+  const t = lookupExprType(stmt.iterable, ctx)
+  return !(t && (t.kind === 'primitive' || t.kind === 'comptime_int'))
+}
+
 function forToWat(stmt: AST.ForStmt, ctx: CodegenContext): string {
   // The locals collectLocals gave the loop's variables, which its names stand
   // for in the body only: neither in the iterable nor after the loop.
@@ -3872,7 +3878,8 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
   if (!stride) throw new Error(`for loop over elements of unknown size: ${RT.typeToString(elemType)}`)
   const [ptr, end] = forLocals(stmt, ctx).map((name) => `$${name}`)
   const load = loadFromMemory(elemType, `(local.get ${ptr})`, ctx)
-  const bind = valueLocals.length === 1
+  const bind = stmt.binding.value === '_' ? ''
+    : valueLocals.length === 1
     ? `(local.set $${valueLocals[0]} ${load})`
     : `${load}\n${[...valueLocals].reverse().map(n => `(local.set $${n})`).join('\n')}`
   const index = indexName ? `$${indexName}` : null
@@ -4471,7 +4478,9 @@ function collectLocals(
       // A loop's _ is a variable of its own all the same (a count loop
       // counts in it), shared with no other loop's.
       const own = (name: string) => (name === '_' ? `for ${stmt.span.start} ` : '')
-      if (bindingType) declare(stmt, stmt.binding.value, claimLocals(ctx, stmt.binding.value, bindingType, locals, false, own(stmt.binding.value)))
+      // An element that is _ is not loaded, and has no local (an index
+      // that is _ is counted in its own).
+      if (bindingType && !(stmt.binding.value === '_' && elementLoop(stmt, ctx))) declare(stmt, stmt.binding.value, claimLocals(ctx, stmt.binding.value, bindingType, locals, false, own(stmt.binding.value)))
       if (stmt.binding.index) declare(stmt, stmt.binding.index, claimLocals(ctx, stmt.binding.index, RT.primitive('u32'), locals, false, own(stmt.binding.index)))
       // An element loop's pointer, and the end address of a *[N]T walk or the
       // elements a slice walk has left (a count loop uses neither).
