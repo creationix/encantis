@@ -37,7 +37,7 @@ export func solve(challenge: *[32]u8, iterations: u32) {
   hash_state.u128[0] ^= challenge.u128[1]
   gimli(hash_state)
 
-  for i in iterations {
+  for _ in iterations {
     gimli(hash_state)
   }
 }
@@ -86,7 +86,7 @@ test "sequential pow" {
     set_challenge()
     solve(challenge, 0)
     chained[..] = hash_state
-    for i in 3 {
+    for _ in 3 {
       gimli(chained)
     }
     solve(challenge, 3)

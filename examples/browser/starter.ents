@@ -104,7 +104,7 @@ export func frame(dt_ms: f32, width: f32, height: f32, buttons: u32, ax: f32, ay
 test "the dot reaches the target" {
   init(5)
   // Head for the target at (0.2, 0.3) from the middle, with the stick.
-  for i in 50 { frame(16.0, 640.0, 480.0, 0, -0.832, -0.555) }
+  for _ in 50 { frame(16.0, 640.0, 480.0, 0, -0.832, -0.555) }
   assert game.hits == 1
   assert cmds.count == 4                   // clear, two circles and the text
   assert game.tx != 0.2 && game.ty != 0.3  // a new target
@@ -122,6 +122,6 @@ test "a bad time step or stick moves nothing" {
 
 test "the dot stays on the canvas" {
   init(5)
-  for i in 200 { frame(50.0, 640.0, 480.0, btn_left | btn_up, 0.0, 0.0) }
+  for _ in 200 { frame(50.0, 640.0, 480.0, btn_left | btn_up, 0.0, 0.0) }
   assert game.x == 0.0 && game.y == 0.0
 }

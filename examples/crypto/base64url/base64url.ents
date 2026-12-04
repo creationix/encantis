@@ -28,7 +28,7 @@ export func encode(input: []u8, output: []mut u8) -> (written: u32) {
   let dst = output.ptr
 
   // Each 3 bytes are 4 characters, 6 bits each
-  for g in input.len / 3 {
+  for _ in input.len / 3 {
     let triple = (src[0]:u32 << 16) | (src[1]:u32 << 8) | src[2]
     dst[0] = encode_table[(triple >> 18) & 63]
     dst[1] = encode_table[(triple >> 12) & 63]
@@ -101,7 +101,7 @@ export func decode(input: []u8, output: []mut u8) -> (written: u32) {
   let dst = output.ptr
 
   // Each 4 characters are 3 bytes
-  for g in input.len / 4 {
+  for _ in input.len / 4 {
     let quad = sextets(src, 4)
     return failed when quad == failed
     dst[0] = (quad >> 16) as u8

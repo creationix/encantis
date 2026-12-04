@@ -5320,6 +5320,8 @@ class CheckContext {
   // Null where a part names no variable, or where only the value's type says
   // which field a name picks.
   private setTarget(pattern: AST.Pattern, value: AST.Expr | null): ResolvedType | null {
+    // What _ is given is the value's own to say
+    if (pattern.kind === 'IdentPattern' && pattern.name === '_') return null
     if (pattern.kind === 'IdentPattern') {
       // A name that is no variable is reported where the pattern is
       // checked: what it is given says nothing more.
@@ -5357,6 +5359,8 @@ class CheckContext {
   private validatePatternBindingsExist(pattern: AST.Pattern, type: ResolvedType): void {
     switch (pattern.kind) {
       case 'IdentPattern': {
+        // _ sets nothing: the value is dropped
+        if (pattern.name === '_') break
         const sym = this.lookup(pattern.name)
         if (!sym) {
           this.error(pattern.span.start, `cannot set '${pattern.name}': not defined (use 'let' to create a new binding)`)
@@ -5391,6 +5395,7 @@ class CheckContext {
             this.error(pattern.span.start, `cannot set '${varName}' (${typeToString(sym.type)}) from a field of type ${typeToString(fieldType)}`)
           }
         }
+        this.checkPatternParts(pattern, unwrappedType, type)
         for (const element of pattern.elements) {
           if (element.kind === 'named') {
             const varName = element.binding ?? element.field
@@ -5413,7 +5418,7 @@ class CheckContext {
             fits(varName, field?.type)
           } else {
             const fieldType = unwrappedType.fields[pattern.elements.indexOf(element)]?.type
-            this.validatePatternBindingsExist(element.pattern, fieldType ?? type)
+            this.validatePatternBindingsExist(element.pattern, fieldType ?? RECOVERY)
             if (element.pattern.kind === 'IdentPattern') fits(element.pattern.name, fieldType)
           }
         }
@@ -5499,6 +5504,11 @@ class CheckContext {
     scope: Scope, name: string, type: ResolvedType | null, at: number, kind: BindingKind,
     node: AST.ForBinding | AST.IfExpr | AST.ElifBranch | AST.MatchArm, defAt = at,
   ): void {
+    // A loop's _ binds nothing: no name to clash, none to read
+    if (name === '_') {
+      if (type) this.types.set(typeKey(defAt, 'Binding'), type)
+      return
+    }
     const outer = this.currentScope
     this.currentScope = scope
     const existing = this.lookup(name)
@@ -5534,6 +5544,11 @@ class CheckContext {
   bindPattern(pattern: AST.Pattern, type: ResolvedType): void {
     switch (pattern.kind) {
       case 'IdentPattern': {
+        // _ binds nothing: the value is dropped (6.5)
+        if (pattern.name === '_') {
+          this.types.set(typeKey(pattern.span.start, pattern.kind), type)
+          break
+        }
         const existing = this.lookup(pattern.name)
         const refused = !!existing && !this.declared.has(pattern)
         const nestedFirst = this.nestedNamedBefore(pattern.name, pattern.span.start)
@@ -5579,7 +5594,7 @@ class CheckContext {
         // elements alike.
         this.types.set(typeKey(pattern.span.start, pattern.kind), unwrappedType)
 
-        let tooMany = false
+        this.checkPatternParts(pattern, unwrappedType, type)
         for (const element of pattern.elements) {
           if (element.kind === 'named') {
             // Named pattern: (x: a, y: b) or shorthand (x:, y:)
@@ -5595,9 +5610,7 @@ class CheckContext {
             // Positional pattern: (a, b) - match by index
             const index = pattern.elements.indexOf(element)
             if (index >= unwrappedType.fields.length) {
-              // Said once, at the first part too many
-              if (!tooMany) this.error(pattern.span.start, `tuple has ${unwrappedType.fields.length} fields, but pattern has ${pattern.elements.length}`)
-              tooMany = true
+              // Said once, by checkPatternParts
               this.bindPattern(element.pattern, RECOVERY)
               continue
             }
@@ -5607,6 +5620,33 @@ class CheckContext {
         }
         break
       }
+    }
+  }
+
+  // A pattern by position has a part for each field of the value, _ for one
+  // it skips, and no field is taken by two parts (6.5): nothing is dropped
+  // or left unset without a word. One with a part by name takes the fields
+  // it names, and those its parts by position are at. Said once, at the
+  // pattern.
+  private checkPatternParts(pattern: AST.TuplePattern, tuple: TupleRT, type: ResolvedType): void {
+    const fields = tuple.fields
+    const parts = pattern.elements.length
+    const byPosition = pattern.elements.every((e) => e.kind === 'positional')
+    if ((byPosition && parts !== fields.length) || parts > fields.length) {
+      const skip = parts < fields.length ? ': a pattern by position has a part for each field, _ for one it skips' : ''
+      this.error(pattern.span.start, `tuple has ${fields.length} fields, but pattern has ${parts}${skip}`)
+      return
+    }
+    const taken = new Set<number>()
+    for (const [i, element] of pattern.elements.entries()) {
+      const index = element.kind === 'named' ? fields.findIndex((f) => f.name === element.field) : i
+      if (index < 0) continue
+      if (taken.has(index)) {
+        const name = fields[index].name
+        this.error(pattern.span.start, `${name ? `field '${name}'` : `field ${index}`} of ${typeToString(type)} is taken by two parts of the pattern`)
+        return
+      }
+      taken.add(index)
     }
   }
 

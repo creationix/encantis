@@ -193,7 +193,7 @@ test "the first line is skipped" {
 
 An identifier (a name) starts with a lowercase ASCII letter `a`–`z` and goes on with ASCII letters, digits and `_`. It names a variable, a parameter, a function, a field, a `def`, a `data` block or a global: `count`, `prime32_1`, `merge_round64`, `my_var_2`, `x2`.
 
-- A name never starts with `_`, a digit or an uppercase letter: `_count`, `2x` and `Count` are not names (`Count` is a type name, [1.3](#13-type-identifiers)). `_` alone is not a name either: it is the wildcard of a match arm ([6.3](#63-patterns-in-match-arms)) and the length left to the compiler in `[_]T`.
+- A name never starts with `_`, a digit or an uppercase letter: `_count`, `2x` and `Count` are not names (`Count` is a type name, [1.3](#13-type-identifiers)). `_` alone is not a name either: it is the wildcard of a match arm ([6.3](#63-patterns-in-match-arms)), the length left to the compiler in `[_]T`, and a part of a `let` or `set` pattern, or a loop variable, that binds nothing ([6.5](#65-let-destructuring)).
 - A `-` is never part of a name: `n-1` is `n` minus 1, with or without spaces, and the formatter prints every binary `-` with them.
 - Names are ASCII: write no other letter in a name. The compiler accepts one (`let größe = 1`) and writes a module that does not assemble (a known bug).
 - A keyword is reserved only as a whole word: `if_x`, `memory_size`, `true_ish` and `format` are names ([1.4](#14-reserved-keywords)). The names of the primitive types (`u8`, `i32`, `f64`, `bool`, …) and of the builtins (`max`, `memcpy`, …) are not reserved, though naming a variable `u8` only confuses its reader.
@@ -229,7 +229,7 @@ func f() -> u32 {
 ```
 
 ```errors
-Line 2, col 7
+Line 2, col 8
 ```
 
 <!-- spec:end -->
@@ -7449,7 +7449,7 @@ cannot set 'sum': not defined (use 'let' to create a new binding)
 
 <!-- spec:end -->
 
-A pattern by position has exactly one part for each field of the value, `_` for a field it leaves ([6.5](#65-let-destructuring)): `set (a, _, c) = f()`. The compiler gets this wrong (known bugs): for a `set` from a call it accepts more parts than the value has and leaves the extra variables as they were; it accepts fewer parts and sets the first fields; with a tuple literal written out it refuses a shorter pattern (`cannot assign (int(1), int(2), int(3)) to (u32, u32)`); and `_` is a syntax error. So write exactly as many parts as the value has, each a name.
+A pattern by position has exactly one part for each field of the value, `_` for a field it leaves ([6.5](#65-let-destructuring)): `set (a, _, c) = f()`. More parts or fewer are an error, as for a `let` (`tuple has 2 fields, but pattern has 3`, `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`).
 
 #### Compound Assignment
 
@@ -9670,7 +9670,7 @@ A pattern is written where a value is taken apart or tested. There are two kinds
 | `(f: name)` | the field named `f`, to `name` |
 | `a, b, ...` | right after `let` or `set`, without parentheses, plain names only: the same as `(a, b, ...)` |
 
-A pattern by name binds the fields it names, in any order, and leaves the others; a name the struct does not have is `field 'size' not found in Header`. By-position and by-name parts can be mixed, and a part by position takes the field at its own place in the pattern, counting the parts by name before it: in `let (x, y:) = p`, `x` is the first field and `y` the field named `y`, and in `let (count:, v) = h` for the `Header` below, `v` is the second field, `version`. So write the parts by position first. Give each field one part: where two take one, as in `let (y:, b) = q` for a `q: (x: i32, y: i32)`, the compiler sets only the last of them and leaves the other as it was (a known bug). In a pattern, parentheses always make a pattern by position, also around one name: `let (x) = pair()` binds the first element, `set (q) = pair()` sets `q` from it, and `let (x) = 5:u32` is `cannot destructure non-tuple type: u32` (in an expression, `(x)` is grouping, [2.7](#27-tuple-types)). After `f:` comes a name, not a pattern: `let (pos: (x:, y:)) = b` is a syntax error (bind `pos`, then take it apart with another `let`). `_` is not a pattern either: name a part that is not used, or leave out parts at the end, since a pattern by position may have fewer parts than the value has fields (more is `tuple has 2 fields, but pattern has 3`). A constructor pattern, `let Point(x, y) = p`, is not implemented: it is a syntax error ([6.5](#65-let-destructuring)).
+A pattern by name binds the fields it names, in any order, and leaves the others; a name the struct does not have is `field 'size' not found in Header`. By-position and by-name parts can be mixed, and a part by position takes the field at its own place in the pattern, counting the parts by name before it: in `let (x, y:) = p`, `x` is the first field and `y` the field named `y`, and in `let (count:, v) = h` for the `Header` below, `v` is the second field, `version`. So write the parts by position first. A pattern with a part by name takes the fields it names and those its parts by position are at, so it may leave fields out. Give each field one part: where two take one, as in `let (y:, b) = q` for a `q: (x: i32, y: i32)`, it is `field 'y' of (x: i32, y: i32) is taken by two parts of the pattern`. In a pattern, parentheses always make a pattern by position, also around one name: `let (x) = pair()` binds the first element, `set (q) = pair()` sets `q` from it, and `let (x) = 5:u32` is `cannot destructure non-tuple type: u32` (in an expression, `(x)` is grouping, [2.7](#27-tuple-types)). After `f:` comes a name, not a pattern: `let (pos: (x:, y:)) = b` is a syntax error (bind `pos`, then take it apart with another `let`). `_` is a part that binds nothing, and a pattern by position has a part for each field, `_` for one it skips ([6.5](#65-let-destructuring)). A constructor pattern, `let Point(x, y) = p`, is not implemented: it is a syntax error ([6.5](#65-let-destructuring)).
 
 <!-- spec:begin compile -->
 
@@ -10301,7 +10301,7 @@ runtime index on []Color requires 'if let' or '??'
 
 `let` and `set` take a value apart with a binding pattern ([6.1](#61-pattern-forms)): by position, by field name, nested by position, or as names after `let` without parentheses. A `let` declares the variables ([3.3](#33-variables)); a `set` assigns variables that exist ([4.5](#45-assignment-and-compound-assignment)). Both take apart tuples, structs and the several results of a call. They do not take apart a slice (`cannot destructure non-tuple type: []u8`: read its `.ptr` and `.len`) or a pointer (`cannot destructure non-tuple type: *Point`): take apart what the pointer points at, `let (x, y) = p.*`. The whole value is computed before any variable is given its part.
 
-**Every part, and `_`.** A pattern by position has a part for each field of what it takes apart, no more and no fewer: `let (a, b) = triple()`, for a function with three results, is an error, as `let (a, b, c, d) = triple()` is. A part that binds nothing is written `_`: `let (_, b, _) = triple()`, `let q, _ = divmod(n, 5)`, `set (x, _) = p`. `_` is no name: it can be written several times and nothing reads it. It is also a loop variable that binds nothing, `for _ in n`. The compiler accepts a pattern with fewer parts, binding the first fields, and refuses `_` as a syntax error, in a pattern and as a loop variable (known bugs): until they are fixed, give each part a name, and the loop a variable it does not read.
+**Every part, and `_`.** A pattern by position has a part for each field of what it takes apart, no more and no fewer: `let (a, b) = triple()`, for a function with three results, is an error, as `let (a, b, c, d) = triple()` is. A part that binds nothing is written `_`: `let (_, b, _) = triple()`, `let q, _ = divmod(n, 5)`, `set (x, _) = p`. `_` is no name: it can be written several times and nothing reads it. It is also a loop variable that binds nothing, `for _ in n`, `for _, x in xs`. Its value is computed and dropped: no local holds it. Fewer parts are `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`, more are `tuple has 3 fields, but pattern has 4`, and two parts that take one field are `field 'y' of Point is taken by two parts of the pattern`. A pattern by name alone takes the fields it names.
 
 <!-- spec:begin compile -->
 
@@ -10325,6 +10325,49 @@ test "let takes a value apart" {
   assert a + b + c == 6
   assert length2(Segment(Point(1.0, 1.0), Point(4.0, 5.0))) == 25.0
 }
+
+func triple() -> (u32, u32, u32) => (1, 2, 3)
+
+test "_ binds nothing" {
+  let (_, b, _) = triple()
+  let q, _ = divmod(17, 5)
+  let x: f64 = 0.0
+  set (x, _) = Point(2.0, 3.0)
+  let t: u32 = 0
+  for _ in 4 { t += 1 }
+  for _ in 2 { for _ in 3 { t += 1 } }
+  for _, v in &[5:u32, 6] { t += v }
+  assert b == 2 && q == 3 && x == 2.0
+  assert t == 21
+}
+```
+
+```ents
+func triple() -> (u32, u32, u32) => (1, 2, 3)
+type Point = (x: i32, y: i32)
+
+func short() -> u32 {
+  let (a, b) = triple()
+  return a + b
+}
+func long() -> u32 {
+  let a: u32 = 0
+  let b: u32 = 0
+  let c: u32 = 0
+  let d: u32 = 0
+  set (a, b, c, d) = triple()
+  return a
+}
+func twice(p: Point) -> i32 {
+  let (y:, b) = p
+  return y + b
+}
+```
+
+```errors
+tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips
+tuple has 3 fields, but pattern has 4
+field 'y' of Point is taken by two parts of the pattern
 ```
 
 <!-- spec:end -->

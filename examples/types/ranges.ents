@@ -59,7 +59,7 @@ export func rest_len(s: []u8, i: u32) -> u32 => (s[i..] ?? "").len
 // in a loop's header.
 export func count(s: []u8) -> (n: u32) {
   while (s[n] ?? 0) != 0 { n += 1 }
-  for c in s[1..] ?? "" { n += 1 }
+  for _ in s[1..] ?? "" { n += 1 }
 }
 test "the length of a range or of a ??, and ranges in loops" {
   assert tail_len() == 5

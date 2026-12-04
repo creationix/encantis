@@ -73,7 +73,7 @@ test "the subject is an expression like any other" {
 
 // As a statement in a loop: one draw per turn.
 func count_ones(turns: u32) -> (ones: u32) {
-  for i in turns {
+  for _ in turns {
     match next() {
       1 => { ones += 1 }
       _ => {}

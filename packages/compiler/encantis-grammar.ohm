@@ -270,14 +270,19 @@ Encantis {
   SetStmt = set MultiPattern Assign       -- multi
           | set PatternWithType Assign    -- single
 
-  MultiPattern = ident "," NonemptyListOf<ident, ",">
+  MultiPattern = bindingName "," NonemptyListOf<bindingName, ",">
+
+  // A name a let, a set or a loop binds, or _ for a value nobody reads
+  bindingName = ident | discard
+
+  discard = "_" ~identChar
 
   WhileStmt = while Expr Body
 
   ForStmt = for ForBinding in Expr Body
 
-  ForBinding = ident "," ident  -- withIndex
-             | ident            -- valueOnly
+  ForBinding = bindingName "," bindingName  -- withIndex
+             | bindingName                  -- valueOnly
 
   LoopStmt = loop Body
 
@@ -327,6 +332,7 @@ Encantis {
 
   Pattern = "(" PatternList ")"  -- tuple
           | ident                -- ident
+          | discard              -- discard
 
   PatternList = NonemptyListOf<PatternElem, ",">
 
