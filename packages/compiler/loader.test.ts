@@ -902,3 +902,26 @@ test('the aliases of a file reached through a link are each program\'s own', asy
     await rm(dir, { recursive: true })
   }
 })
+
+// A test's import of a file through a link, before the program's own import
+// of it: the file is the program's all the same, and its data lies where it
+// lies in the build without tests
+test("a module a test imports through a link first is laid out as the program's", async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'encantis-alias-'))
+  try {
+    await writeFile(join(dir, 'lib.ents'), 'data word = "library"\nexport func first() -> u8 => word[0] ?? 0\n')
+    await symlink('lib.ents', join(dir, 'link.ents'))
+    await writeFile(join(dir, 'main.ents'), 'test "t" {\n  import "./link" "first" func first2() -> u8\n  assert first2() == \'l\'\n}\nimport "./lib" "first" func first() -> u8\ndata mine = "main"\nexport func f() -> u8 => first() + (mine[0] ?? 0)\n')
+    const load = await loadModule(join(dir, 'main.ents'), { includeTests: true })
+    expect(load.errors).toEqual([])
+    const check = typecheckProgram(load.modules, load.entry.path, { includeTests: true })
+    expect(check.errors).toEqual([])
+    const dataOf = (wat: string) => wat.split('\n').filter((line) => line.includes('(data ')).join('\n')
+    const plain = dataOf(programToWat(load.modules, check.results, load.entry.path))
+    const tested = dataOf(programToWatWithTests(load.modules, check.results, load.entry.path).wat)
+    expect(plain).toContain('library')
+    expect(tested).toBe(plain)
+  } finally {
+    await rm(dir, { recursive: true })
+  }
+})

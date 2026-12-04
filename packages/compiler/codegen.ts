@@ -5493,7 +5493,7 @@ export function programToWat(
   // them, which only the imports outside tests decide: a test's import of a
   // module checks that module earlier, and one that only tests import is not
   // in that build at all, and is laid out after the program's data (9.0).
-  const programOrder = options?.includeTests ? modulesWithoutTests(modules, entryPath) : null
+  const programOrder = options?.includeTests ? modulesWithoutTests(loadedModules, entryPath) : null
   const rankOf = new Map(programOrder?.map((path, i) => [path, i]))
   if (programOrder) {
     const at = (path: string) => rankOf.get(path) ?? programOrder.length

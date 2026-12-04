@@ -1301,6 +1301,62 @@ describe('the program as it is', () => {
     expect(await hovered(s, uri, text, text.indexOf('x: Meters'))).toContain('x: Meters')
   })
 
+  // Two checks of one text, the second started as a file it reads changed:
+  // the first, finishing last, does not publish over the second
+  test('a check superseded by a later one of the same text publishes nothing', async () => {
+    const main = 'file:///ws/main.ents'
+    const lib = pathOf('file:///ws/lib.ents') as string
+    let source = 'export func dbl(x: u32) -> u32 => x * 2\n'
+    let reads = 0
+    const s = server({
+      readFile: async (path) => {
+        if (path !== lib) return null
+        const now = source
+        if (reads++ === 0) await Bun.sleep(150)
+        return now
+      },
+    })
+    const text = 'import "./lib" "dbl" func dbl(x: u32) -> u32\nexport func f(n: u32) -> u32 => dbl(n)\n'
+    s.ask('onDidOpenTextDocument', { textDocument: { uri: main, languageId: 'encantis', version: 1, text } })
+    await Bun.sleep(10)
+    source = 'export func dbl(x: u64) -> u64 => x * 2\n'
+    s.ask('onDidChangeWatchedFiles', { changes: [{ uri: 'file:///ws/lib.ents', type: 2 }] })
+    for (let i = 0; i < 200 && !s.sent.get(main)?.length; i++) await Bun.sleep(5)
+    expect(s.sent.get(main)?.map((d) => d.message).join('\n')).toContain('dbl')
+    await Bun.sleep(250)
+    expect(s.sent.get(main)?.map((d) => d.message).join('\n')).toContain('dbl')
+    expect(await hovered(s, main, text, text.indexOf('n: u32'))).toBe('```encantis\ninput n: u32\n```')
+  })
+
+  // An open document is what a program that imports it through a link reads,
+  // not the file as it is saved
+  test('a file imported through a link is read as it is open', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-open-'))
+    try {
+      await writeFile(join(dir, 'lib.ents'), 'export func dbl(x: u32) -> u32 => x * 2\n')
+      await symlink('lib.ents', join(dir, 'link.ents'))
+      const s = server({ readFile: (path) => readFile(path, 'utf8').catch(() => null) })
+      await s.open(uriOf(join(dir, 'lib.ents')), 'export func dbl(x: u64) -> u64 => x * 2\n')
+      const main = uriOf(join(dir, 'main.ents'))
+      await s.open(main, 'import "./link" "dbl" func dbl(x: u32) -> u32\nexport func f(n: u32) -> u32 => dbl(n)\n')
+      expect(s.sent.get(main)?.map((d) => d.message).join('\n')).toContain('dbl')
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
+  // A comment in a written type is left out of it, and a field named like a
+  // builtin is the field
+  test('a written type without its comments, and a field named like a builtin', async () => {
+    const uri = 'file:///ws/c.ents'
+    const text = 'type Pt = (q: i32, r: i32)\ntype S = (max: (i32) -> bool, at: (a: i32, // coordinate\n  b: Pt))\nexport func f(s: S, p: (a: i32, // coordinate\n  b: Pt)) -> i32 => p.a\n'
+    const s = server()
+    await s.open(uri, text)
+    expect(await hovered(s, uri, text, text.indexOf('max:'))).toBe('```encantis\nmax: (i32) -> bool\n```')
+    expect(await hovered(s, uri, text, text.indexOf('at:'))).toBe('```encantis\nat: (a: i32, b: Pt)\n```')
+    expect(await hovered(s, uri, text, text.indexOf('p: ('))).toBe('```encantis\ninput p: (a: i32, b: Pt)\n```')
+  })
+
   // A type is shown by the name it is written with (#310), and a banner is
   // no doc comment (#311)
   test('hover shows a type by its name, and a section banner is not a doc', async () => {

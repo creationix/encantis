@@ -8,6 +8,7 @@ import { ownName, callOf, memberIn, instancesListed, applicationsListed, generic
 import { type ResolvedType, typeToString, byteSize, func, manyPointer, pointer, array, primitive, VOID, unwrap, tableRow, enumText, variantSignature } from './types'
 import { LineMap } from './position'
 import { extractComments, findDocComment, type Comment } from './comments'
+import { pieces } from './scan'
 import { buildDataSection, type DataRef } from './data-pack'
 import { calledDecl, writtenParam, writtenResult } from './queries'
 
@@ -127,6 +128,9 @@ export interface MetaHint {
   // A declaration that has no symbol of the module: the name of a variant
   // whose name an earlier declaration has, where its enum declares it
   declares?: boolean
+  // The name of a struct's field where it is declared: a field named like a
+  // builtin (max: (i32) -> bool) is the field, not the builtin
+  field?: boolean
   // The function a call at this name calls, where the name alone does not
   // say it: an instance of a generic (index_of(T = u32)), the function a
   // comptime function parameter stands for
@@ -461,7 +465,14 @@ class MetaBuilder {
   // checker's. Not in a generic's body, whose types depend on the instance.
   private shownType(written: AST.Type | null | undefined, type: ResolvedType): ResolvedType | string {
     if (!written || this.copies || isRefusedType(type) || !namesType(written)) return type
-    return this.source.slice(written.span.start, written.span.end).replace(/\s+/g, ' ')
+    return writtenText(this.source, written.span.start, written.span.end)
+  }
+
+  // The hint of a struct's field where it is declared, with its type as written
+  private addFieldHint(field: AST.Field, written: string): void {
+    this.addHint(field.span.start, (field.ident as string).length, this.typeRegistry.registerText(written))
+    const hint = this.hints[this.lineMap.positionKey(field.span.start)]
+    if (hint) hint.field = true
   }
 
   // Whether a function's parameters or results name a type
@@ -482,8 +493,8 @@ class MetaBuilder {
 
   // A generic's signature as it is written, comptime parameters included
   private writtenSignature({ input, output }: AST.FuncSignature): string {
-    const returns = output.kind === 'CompositeType' && output.fields.length === 0 ? '()' : this.source.slice(output.span.start, output.span.end)
-    return `${this.source.slice(input.span.start, input.span.end)}->${returns}`
+    const returns = output.kind === 'CompositeType' && output.fields.length === 0 ? '()' : withoutComments(this.source.slice(output.span.start, output.span.end))
+    return `${withoutComments(this.source.slice(input.span.start, input.span.end))}->${returns}`
   }
 
   private collectFunc(decl: AST.FuncDecl): void {
@@ -1015,7 +1026,7 @@ class MetaBuilder {
   // its parameters, its results and the locals whose type is written are
   // shown with that type where they are declared.
   private addGenericNames(): void {
-    const written = (type: AST.Type) => this.source.slice(type.span.start, type.span.end)
+    const written = (type: AST.Type) => withoutComments(this.source.slice(type.span.start, type.span.end))
     for (const decl of this.generics()) {
       const own = decl.kind === 'TypeFuncDecl' ? decl.params : (decl.signature.input as AST.CompositeType).fields
       for (const param of own) {
@@ -1029,7 +1040,7 @@ class MetaBuilder {
       }
       if (decl.kind === 'TypeFuncDecl') {
         for (const field of fieldsUnder(decl.body)) {
-          this.addHint(field.span.start, (field.ident as string).length, this.typeRegistry.registerText(written(field.type)))
+          this.addFieldHint(field, written(field.type))
         }
         continue
       }
@@ -1844,8 +1855,8 @@ class MetaBuilder {
     // are declared (hover, the outline)
     if (decl.type.kind === 'CompositeType' && !this.checkResult.leftOut.has(decl)) {
       for (const field of fieldsUnder(decl.type)) {
-        const written = this.source.slice(field.type.span.start, field.type.span.end).replace(/\s+/g, ' ')
-        this.addHint(field.span.start, (field.ident as string).length, this.typeRegistry.registerText(written))
+        const written = writtenText(this.source, field.type.span.start, field.type.span.end)
+        this.addFieldHint(field, written)
       }
     }
   }
@@ -2039,6 +2050,25 @@ class TypeRegistry {
   getTypes(): MetaType[] {
     return this.types
   }
+}
+
+// A text of the source with each comment in it replaced by a space, read
+// past strings and escapes: on one line, a // comment would take what
+// followed it on the next
+function withoutComments(text: string): string {
+  let out = ''
+  let at = 0
+  for (const piece of pieces(text, text.length)) {
+    if (piece.kind !== 'comment') continue
+    out += `${text.slice(at, piece.start)} `
+    at = piece.end
+  }
+  return at === 0 ? text : out + text.slice(at)
+}
+
+// A type as it is written, on one line, without its comments
+function writtenText(source: string, start: number, end: number): string {
+  return withoutComments(source.slice(start, end)).replace(/\s+/g, ' ').trim()
 }
 
 // Whether a type as written names a type: a type's name or a generic type

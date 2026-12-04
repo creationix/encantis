@@ -550,8 +550,19 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // The open document of a file, found by its path: a URI made again from
   // the path need not be the one the editor gave the document (VS Code
   // encodes a drive's colon, parentheses and more).
+  // One of this computer's file system is found by its real path too: a
+  // file imported through a link is the open document of the file it links
+  // to. A virtual file system's is found by its path alone.
   function documentAt(path: string, near: string): TextDocument | undefined {
-    return documents.all().find(document => pathFor(document.uri) === path && sameFileSystem(document.uri, near));
+    const open = documents.all().filter(document => sameFileSystem(document.uri, near));
+    const exact = open.find(document => pathFor(document.uri) === path);
+    if (exact || !near.startsWith('file:')) return exact;
+    const real = realPathOf(path);
+    if (real === null) return undefined;
+    return open.find(document => {
+      const own = pathFor(document.uri);
+      return own !== null && (realPathOf(own) ?? own) === real;
+    });
   }
 
   // `instead`: the texts of other files, by path, to check the program with
@@ -667,6 +678,8 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // check of a file that imports others can take seconds), and an empty
   // answer reads as "nothing here".
   const checking = new Map<string, { count: number; done: Promise<void>; resolve: () => void }>();
+  // The latest check started of each document
+  const generations = new Map<string, number>();
   function whenChecked<P extends { textDocument: { uri: string } }, R>(handler: (params: P) => R): (params: P) => R | Promise<Awaited<R>> {
     return (params) => {
       const pending = checking.get(params.textDocument.uri);
@@ -698,6 +711,11 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       checking.set(textDocument.uri, check);
     }
     check.count++;
+    // A later check of the document, of this text too (a file it reads
+    // changed), supersedes this one: what this one finds after waiting is
+    // not published over the later one's.
+    const generation = (generations.get(textDocument.uri) ?? 0) + 1;
+    generations.set(textDocument.uri, generation);
     try {
       const text = textDocument.getText();
       const diagnostics: LSPDiagnostic[] = [];
@@ -724,8 +742,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         try {
           const read = readBy(textDocument.uri);
           const program = getSourceImports(recovered.module, true).length > 0 ? await programOf(textDocument.uri, recovered.text, undefined, read) : null;
-          const latest = documents.get(textDocument.uri);
-          if (latest && latest.version !== textDocument.version) return;
+          if (generations.get(textDocument.uri) !== generation) return;
           const module = program?.module ?? recovered.module;
           const check = program?.checkResult ?? typecheck(module, { source: recovered.text });
           const meta = buildMeta(module, recovered.text, { srcPath: textDocument.uri, ...program, checkResult: check });
@@ -768,8 +785,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         const read = readBy(textDocument.uri);
         const program = getSourceImports(parseResult.module, true).length > 0 ? await programOf(textDocument.uri, text, undefined, read) : null;
         // Changed while its program was read: the newer text is checked.
-        const latest = documents.get(textDocument.uri);
-        if (latest && latest.version !== textDocument.version) return;
+        if (generations.get(textDocument.uri) !== generation) return;
         if (program) module = program.module;
         sources = program?.sources;
         aliases = program?.aliases;
@@ -943,7 +959,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         // Check for builtin functions: a call of one has a function's type.
         // A field or a member named like one (`min: T`, `r.max`) is not it.
         const builtinSig = BUILTIN_SIGNATURES[word];
-        if (builtinSig && typeStr.includes('->') && hint.expr === undefined) {
+        if (builtinSig && typeStr.includes('->') && hint.expr === undefined && !hint.field) {
           return {
             contents: {
               kind: MarkupKind.Markdown,
