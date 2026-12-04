@@ -1186,7 +1186,7 @@ argument 1: cannot assign (u32, u32) to u32
 | Floating point | `f32`, `f64` | `f32`, `f64` | 4, 8 |
 | Boolean | `bool` | `i32`, 0 or 1 | 1 |
 
-Integer `+`, `-`, `*`, `<<` and negation wrap: the result is reduced to its type's width, in two's complement, and never traps. Division and remainder trap on a zero divisor, and an `i32` or `i64` division of the most negative value by -1 traps too, as wasm's does ([4.1](#41-arithmetic-operators)). A type narrower than 32 bits is held in an `i32` that always holds a value of that type, so the compiler masks (unsigned) or sign-extends (signed) what an operation leaves there: `250:u8 + 10` is 4, and `127:i8 + 1` is -128. Whether an integer is signed is its type's affair: `i32` and `u32` are the same wasm `i32`, and the operator picks the signed or the unsigned instruction (`/`, `%`, `>>`, the comparisons, widening). The operators themselves are in chapter 4.
+Integer `+`, `-`, `*`, `<<` and negation wrap: the result is reduced to its type's width, in two's complement, and never traps. Division and remainder trap on a zero divisor, and an `i32` or `i64` division of the most negative value by -1 traps too, as wasm's does ([4.1](#41-arithmetic-operators)). A type narrower than 32 bits is held in an `i32` that always holds a value of that type, so the compiler masks (unsigned) or sign-extends (signed) what an operation leaves there: with `b: u8` of 250 and `c: i8` of 127, `b + 10` is 4 and `c + 1` is -128. A constant never wraps: `250:u8 + 10` is an error ([Comptime Literal Promotion](#comptime-literal-promotion)). Whether an integer is signed is its type's affair: `i32` and `u32` are the same wasm `i32`, and the operator picks the signed or the unsigned instruction (`/`, `%`, `>>`, the comparisons, widening). The operators themselves are in chapter 4.
 
 <!-- spec:begin compile -->
 
@@ -1271,7 +1271,7 @@ A value has a range when the compiler can see one:
 
 - a constant that fits it: `let i: u32#6 = 5`;
 - a loop's counter or index: `for i in 6` is a `u32#6`, as `for i in n` is with `n` a constant (a `def`, a value parameter, `p.len`), `for i in n` with a ranged `n: u32#4` a `u32#3`, and the index of `for i, x in p` over a `*[N]T` a `u32#N` ([5.2](#52-loops));
-- an operator with a constant `K` whose value is known: a literal, a `def`, typed or not, a value parameter, the `.len` of a `*[N]T`, `sizeof(T)`, a typed literal (`7:u32`), or arithmetic on these (`x & (n - 1)`, `x % (2 * 4)`, `x >> (32 - 3)`), but not an `if` of constants. With a typed `def m: u32 = 7`, `x & m` is a `u32#8`, and `x % sizeof(u64)` a `u32#8`. A typed constant is the value its type computes, as at run time: `(0:u8 - 1:u8) + 2:u32` is 257, and `~15`, a `u32` beside `x`, is 4294967280. A constant count, typed or not, is below the width shifted (`x >> 32:u32` is an error, [4.2](#42-bitwise-operators)). A ranged operand widened to the other operand's type keeps its range: with `i: u8#4`, `i * p.len` for a `*[2]T` is a `u32#7`; so `let k = x & m` is a `u32#8`, which `k = x` and `k += 1` cannot assign (**Assigning**, below):
+- an operator with a constant `K` whose value is known: a literal, a `def`, typed or not, a value parameter, the `.len` of a `*[N]T`, `sizeof(T)`, a typed literal (`7:u32`), or arithmetic on these (`x & (n - 1)`, `x % (2 * 4)`, `x >> (32 - 3)`), but not an `if` of constants. With a typed `def m: u32 = 7`, `x & m` is a `u32#8`, and `x % sizeof(u64)` a `u32#8`. A constant is its exact value, since none overflows ([Comptime Literal Promotion](#comptime-literal-promotion)): `(0:u8 - 1:u8) + 2:u32` is an error, not 257, and `~15`, a `u32` beside `x`, is 4294967280. A constant count, typed or not, is below the width shifted (`x >> 32:u32` is an error, [4.2](#42-bitwise-operators)). A ranged operand widened to the other operand's type keeps its range: with `i: u8#4`, `i * p.len` for a `*[2]T` is a `u32#7`; so `let k = x & m` is a `u32#8`, which `k = x` and `k += 1` cannot assign (**Assigning**, below):
   - `x + K`, with `x` ranged (`#N`), is `#(N + K)`, and `x * K` (K above 0) is `#((N - 1) * K + 1)`: a `u32#4 * 2` is a `u32#7`. The constant may stand on either side;
   - for any unsigned `x`, ranged or not, `x & K` (either side) is `#(K + 1)`, `x % K` (K above 0, on the right) is `#K`, and `x >> K` keeps the bits that are left, in every unsigned type: a `u32 >> 29` is a `u32#8`, a `u32#256 >> 5` a `u32#8`, a `u8 >> 2` a `u8#64`. A constant with a type is such an `x` too: `12:u32 & 7` is a `u32#8`. A constant count is below the width of `x`'s type ([4.2](#42-bitwise-operators)): `x >> 32` on a `u32` is an error. When `x` has a smaller range of its own, it keeps that one;
   - a `u8` or a `u16` is bounded by its width, so a `u8` indexes a `*[256]T` with no check. Its arithmetic wraps, and the `x + K` and `x * K` rules above are for an `x` with a range of its own, so with `b: u8`, `b + 1` and `b * 3` are plain `u8`s, bounded by the width, and index a `*[256]T` with no check too. On a ranged `u8` or `u16` whose N + K passes the width, the compiler gives a bound past it (`u8#200 + 100` is called a `u8#300`), which proves nothing for a `*[256]T` although the sum wraps into it (a known bug);
@@ -3383,7 +3383,7 @@ test "a constant is computed in the type it is used as" {
 
 Each step of a constant expression is then computed in that type. What the compiler proves from a constant (an index in bounds, a range, the count of a loop) it proves from that value: as a `u32`, `~0 >> 28` is 15, and `for k in n / 4` with `def n = 8` counts to 2, so `k` is a `u32#2`.
 
-In a constant expression of integers alone, every step is computed exactly, on integers of unbounded size, and has to be a value of the type the expression meets: its own value, and each number computed on the way to it, its untyped literals and `def`s among them. So no step wraps: whatever the type, the constant is the number the expression says. A literal with `:T` is a value of `T`, not one of these: `200:u8 + 100` is a `u8` addition in which only `100` has to fit, and it wraps to 44 as `x + 100` would. Where a `u32` is wanted, `2 - 3`, `0 - 1`, `(0 - 1) + 1` and `(0 - 1) / 4` are all errors, since -1 is no `u32`, while `3 - 2` is 1. Where a `u8` is wanted, `100 - 200` and `300 - 100` are errors. The message prints the value, and where only a step is outside the type, that step too (`cannot assign int(0) to u32: one of its steps is int(-1)`). A computed operand of `-` or `~` is a step too: as an `i8`, `-(100 + 28)` is refused for its step 128, while `-128` and `-(128)` are a negated literal, which is -128. A `def` is its expression written in its place, and its steps count as well:
+In a constant expression of integers alone, every step is computed exactly, on integers of unbounded size, and has to be a value of the type the expression meets: its own value, and each number computed on the way to it, its untyped literals and `def`s among them. So no step wraps: whatever the type, the constant is the number the expression says. A constant never overflows, whether its type is written or taken from where it is used: an operator of constants with a type, `200:u8 + 100`, `0:u8 - 1:u8` or `0xffffffff:u32 * 2`, is computed exactly too, and its value has to be one of its type (`cannot assign int(300) to u8`). Only arithmetic on values known at run time wraps ([4.1](#41-arithmetic-operators)): `x + 100` with `x: u8` of 200 is 44. A constant meant to have all its bits set is written so, `0xffffffff` or `~0:u32` (`~` never overflows). Where a `u32` is wanted, `2 - 3`, `0 - 1`, `(0 - 1) + 1` and `(0 - 1) / 4` are all errors, since -1 is no `u32`, while `3 - 2` is 1. Where a `u8` is wanted, `100 - 200` and `300 - 100` are errors. The message prints the value, and where only a step is outside the type, that step too (`cannot assign int(0) to u32: one of its steps is int(-1)`). A computed operand of `-` or `~` is a step too: as an `i8`, `-(100 + 28)` is refused for its step 128, while `-128` and `-(128)` are a negated literal, which is -128. A `def` is its expression written in its place, and its steps count as well:
 
 <!-- spec:begin compile -->
 
@@ -3395,6 +3395,9 @@ func b() -> u32 => (0 - 1) + 1          // ERROR: a step is -1
 func c() -> u8 => 300 - 100             // ERROR: a step is 300
 func d() -> u16 => page / 2             // ERROR: a step is 65536
 func e() -> u32 => 5000000000 - 4999999999
+func f() -> u8 => 200:u8 + 100          // ERROR: typed, and 300 is no u8
+func g() -> u32 => (0:u8 - 1:u8) + 2:u32  // ERROR: the step 0:u8 - 1:u8
+func h() -> u32 => 0xffffffff:u32 * 2   // ERROR: past the largest u32
 ```
 
 ```errors
@@ -3403,6 +3406,9 @@ cannot assign int(0) to u32: one of its steps is int(-1)
 cannot assign int(200) to u8: one of its steps is int(300)
 cannot assign int(32768) to u16: one of its steps is int(65536)
 cannot assign int(1) to u32: one of its steps is int(5000000000)
+cannot assign int(300) to u8
+cannot assign int(-1) to u8
+cannot assign int(8589934590) to u32
 ```
 
 ```ents
@@ -3410,6 +3416,8 @@ def n = 8
 data two = [7:u32, 9]
 
 func one() -> u32 => 3 - 2
+func ones() -> u32 => ~0:u32 - 0xfffffffe:u32     // exact: 1
+func wraps(x: u8) -> u8 => x + 100                 // a value wraps at run time
 func quarter() -> u32 {
   let t: u32 = 0
   for k in n / 4 { t += two[k] }        // k is a u32#2: two[k] needs no check
@@ -3422,7 +3430,8 @@ func passes() -> u32 {
 }
 
 test "a constant is its exact value" {
-  assert one() == 1
+  assert one() == 1 && ones() == 1
+  assert wraps(200) == 44
   assert quarter() == 16
   assert passes() == 0
 }
@@ -5072,7 +5081,7 @@ test "an initializer is worked out as the program would" {
 
 <!-- spec:end -->
 
-The value is the one the expression has at run time, in the types its parts have: `7 / 2` starts an `f64` global as 3.5 and an `i32` one as 3, and `200:u8 + 100:u8` is 44 whatever the global's type.
+The value is the one the expression has in the types its parts have: `7 / 2` starts an `f64` global as 3.5 and an `i32` one as 3. A constant never overflows, so `200:u8 + 100:u8` is `cannot assign int(300) to u8`, whatever the global's type.
 
 A cast of an address is a constant when it keeps the address whole: to another pointer type, or to `i32` or `u32`. A value that needs a call or another global isn't a constant: assign it in a function.
 
@@ -6712,14 +6721,14 @@ A trailing comma is accepted after the last element of an array literal (`[1, 2,
 
 The two operands have one type, after [implicit widening](#implicit-widening), and that is the type of the result: a `u8` and a `u32` add as `u32`s, an `i32` and an `f64` as `f64`s. Types neither of which holds the other, such as `i32` and `u32`, need a cast (`mismatched operands for '+': i32 and u32 (cast one side explicitly)`). A constant takes the type of the other operand, and has to fit it: `x + 1` with a `u8` `x` is a `u8` addition. An operation on constants alone is checked when the program is compiled: its value, worked out in the type it is used as, has to fit that type ([Comptime Literal Promotion](#comptime-literal-promotion) says which of its numbers is checked), so `0xFFFFFFFF + 1` is 4294967296, an error where a `u32` is wanted, not 0. A literal with `:T` is a value of `T`, not such a constant: `200:u8 + 100` is a `u8` addition in which only `100` has to fit, and it wraps, as below. In a function body it is still compiled as the operation written, as a `def`'s value is ([3.1](#31-definitions-def)): `1 << 40` for a `u64` is an `i64.shl` of two constants, which an optimizer folds. A `bool` takes no arithmetic (`'+' cannot be applied to bool: cast it to an integer first`), and a pointer takes `+` and `-` of an integer ([4.6](#46-pointer-operations)).
 
-**Integers wrap.** `+`, `-` and `*` on integers never trap: the result is reduced to the width of its type, in two's complement, as wasm's `i32.add` and `i64.mul` do. An `i8`, `u8`, `i16` or `u16` is computed in an `i32` and brought back to its width after each operation ([2.2](#22-primitive-types)): `200:u8 + 100` is 44, `100:i8 + 100` is -56. Negation is `0 - x`, so it is allowed on an unsigned type and wraps too: `-x` with a `u32` of 1 is 4294967295.
+**Integers wrap.** `+`, `-` and `*` on integers never trap: the result is reduced to the width of its type, in two's complement, as wasm's `i32.add` and `i64.mul` do. An `i8`, `u8`, `i16` or `u16` is computed in an `i32` and brought back to its width after each operation ([2.2](#22-primitive-types)): with `a: u8` of 200 and `b: i8` of 100, `a + 100` is 44 and `b + 100` is -56. This is arithmetic on values: a constant never wraps, so `200:u8 + 100` is an error ([Comptime Literal Promotion](#comptime-literal-promotion)). Negation is `0 - x`, so it is allowed on an unsigned type and wraps too: `-x` with a `u32` of 1 is 4294967295.
 
 **Division.** `/` and `%` are signed or unsigned as the operands' type is (`i32.div_s` or `i32.div_u`, `i32.rem_s` or `i32.rem_u`). Integer division truncates toward zero, and the remainder has the sign of the dividend: `-7 / 2` is -3, `-7 % 2` is -1, `7 % -2` is 1. These trap ([9.7](#97-traps)):
 
 - an integer `/` or `%` by zero;
 - an `i32` or `i64` `/` of its most negative value by -1, whose quotient does not fit (`%` of the same is 0).
 
-An `i8` or `i16` is divided in 32 bits, so `-128:i8 / -1` does not trap: it is 128, wrapped back to -128. An integer division by a divisor whose constant value is 0 always traps, so it is an error wherever it is written: `x / 0`, `x / (0:u32)`, `x % zero` for `def zero = 0` or `def zero: u32 = 0`, and `x /= 0`, with `x` an integer, are each `integer '/' by zero: it always traps` (with its operator), in a generic's instance too, where a comptime value parameter is 0 (`x / n` in `part(0, x)`). Two constants divided by 0 are the same error once their type is settled as an integer (`1 / 0` returned as an `i32`); as a float they divide as floats, to infinity or NaN. A quotient of two constants is otherwise checked as any constant is: where an `i32` is wanted, `-2147483648 / -1` is `cannot assign int(2147483648) to i32`, not a trap (as an `i64` it is 2147483648), and `-2147483648 % -1` is 0. Where the value has to be a constant (a `def`, a global's initializer, a length or a bound), a division by zero is an error: `def value must be a compile-time constant`, `array length divides by zero`, `range bound divides by zero` (`u32#(4 / 0)`), and for the count of a repeat literal (`[0:u8; 4 / 0]`), `repeat count must be a compile-time integer`.
+An `i8` or `i16` is divided in 32 bits, so `x / -1` with `x: i8` of -128 does not trap: it is 128, wrapped back to -128 (as constants, `-128:i8 / -1` is `cannot assign int(128) to i8`). An integer division by a divisor whose constant value is 0 always traps, so it is an error wherever it is written: `x / 0`, `x / (0:u32)`, `x % zero` for `def zero = 0` or `def zero: u32 = 0`, and `x /= 0`, with `x` an integer, are each `integer '/' by zero: it always traps` (with its operator), in a generic's instance too, where a comptime value parameter is 0 (`x / n` in `part(0, x)`). Two constants divided by 0 are the same error once their type is settled as an integer (`1 / 0` returned as an `i32`); as a float they divide as floats, to infinity or NaN. A quotient of two constants is otherwise checked as any constant is: where an `i32` is wanted, `-2147483648 / -1` is `cannot assign int(2147483648) to i32`, not a trap (as an `i64` it is 2147483648), and `-2147483648 % -1` is 0. Where the value has to be a constant (a `def`, a global's initializer, a length or a bound), a division by zero is an error: `def value must be a compile-time constant`, `array length divides by zero`, `range bound divides by zero` (`u32#(4 / 0)`), and for the count of a repeat literal (`[0:u8; 4 / 0]`), `repeat count must be a compile-time integer`.
 
 **Floats** follow IEEE 754, as wasm's `f64.div` does, and never trap: `1.0 / 0.0` is infinity and `0.0 / 0.0` is NaN. `%` takes integers only (`'%' needs integer operands, not f64`).
 

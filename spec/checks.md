@@ -701,12 +701,20 @@ global mask: u8 = ~0 << 4
 global base: [*]u8 = table
 ```
 
-The value is the one the expression has at run time, in the types its parts have: `7 / 2` is 3.5 as an `f64` and 3 as an `i32`, and `200:u8 + 100:u8` wraps to 44 before it widens.
+The value is the one the expression has in the types its parts have: `7 / 2` is 3.5 as an `f64` and 3 as an `i32`. A constant never overflows, so `200:u8 + 100:u8` is an error (300 is no `u8`), where the same sum of two `u8` variables would wrap.
 
 ```ents
 global halves: f64 = 7 / 2
 global pairs: i32 = 7 / 2
+global bytes: i32 = 200:u8 + 55:u8
+```
+
+```ents
 global wrapped: i32 = 200:u8 + 100:u8
+```
+
+```errors
+cannot assign int(300) to u8
 ```
 
 A cast of a constant is a constant: the value the cast gives at run time. An address stays one as another pointer type or as a 32-bit integer.

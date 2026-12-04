@@ -1050,9 +1050,9 @@ describe('globals', () => {
       global third: f32 = 1 / 3
       global named: f64 = half
       global whole: i32 = half
-      global byte: i32 = 200:u8 + 100:u8
-      global word: u64 = 0xFFFFFFFF:u32 + 1
-      global under: u32 = (7:u32 - 9:u32) / 2
+      global byte: i32 = 200:u8 + 55:u8
+      global word: u64 = 0xFFFFFFFE:u32 + 1
+      global under: u32 = (9:u32 - 7:u32) / 2
       global count: u32 = 1:u32 << 8
       global down: i32 = -16:i32 >> 2
       global far: u128 = 5:u128 >> 2
@@ -1066,10 +1066,10 @@ describe('globals', () => {
       { kind: 'float', value: Math.fround(1 / 3) },
       { kind: 'float', value: 3.5 },
       { kind: 'int', value: 3n },
-      // Arithmetic wraps to its operands' width before the result widens.
-      { kind: 'int', value: 44n },
-      { kind: 'int', value: 0n },
-      { kind: 'int', value: 2147483647n },
+      // Typed arithmetic is exact, and fits its operands' type (2.10).
+      { kind: 'int', value: 255n },
+      { kind: 'int', value: 4294967295n },
+      { kind: 'int', value: 1n },
       // A shift, of a wide integer too.
       { kind: 'int', value: 256n },
       { kind: 'int', value: -4n },
@@ -1079,9 +1079,16 @@ describe('globals', () => {
     ])
   })
 
+  test('a typed constant never overflows (2.10)', () => {
+    expect(errs(`global byte: i32 = 200:u8 + 100:u8`)).toEqual(['cannot assign int(300) to u8'])
+    expect(errs(`global word: u64 = 0xFFFFFFFF:u32 + 1`)).toEqual(['cannot assign int(4294967296) to u32'])
+    expect(errs(`global under: u32 = (7:u32 - 9:u32) / 2`)).toEqual(['cannot assign int(-2) to u32'])
+    expect(errs(`global ones: u32 = ~0:u32\nglobal top: u32 = 1:u32 << 31`)).toEqual([])
+  })
+
   test('a division that traps at run time is not a constant', () => {
     const message = 'global initializer must be a compile-time constant'
-    expect(errs(`global g: i32 = (-2147483648):i32 / -1`)).toEqual([message])
+    expect(errs(`global g: i32 = (-2147483648):i32 / -1`)).toEqual(['cannot assign int(2147483648) to i32'])
     expect(errs(`global g: i32 = 1 / 0`)).toEqual([message])
     expect(errs(`global g: i32 = (-2147483648):i32 % -1`)).toEqual([])
   })
@@ -5096,8 +5103,9 @@ describe('typed constants give a range (#194)', () => {
     expect(errs('func f(x: u32) -> u32 => x << 40:u32')).toEqual(['shift count 40 is not below the width of u32, 32 bits'])
   })
 
-  test('a typed constant is the value its type computes: 0:u8 - 1:u8 is 255', () => {
-    const big = '((0:u8 - 1:u8) + 2:u32)'
+  test('a typed constant is its exact value, which fits its type', () => {
+    expect(errs('func f(x: u32) {\n  let k = x % ((0:u8 - 1:u8) + 2:u32)\n}')).toEqual(['cannot assign int(-1) to u8'])
+    const big = '((255:u8 + 0:u8) + 2:u32)'
     expect(errs(`func f(x: u32) {\n  let k: u32#1 = x % ${big}\n}`)).toEqual(['cannot assign u32#257 to u32#1'])
     expect(errs(`func f() {\n  for i in ${big} {\n    let k: u32#1 = i\n  }\n}`)).toEqual(['cannot assign u32#257 to u32#1'])
     expect(errs(`func f(x: u32) {\n  if x < ${big} {\n    let k: u32#1 = x\n  }\n}`)).toEqual(['cannot assign u32#257 to u32#1'])

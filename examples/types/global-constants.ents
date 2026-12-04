@@ -29,7 +29,9 @@ global second: [*]u16 = table as [*]u16
 
 global halves: f64 = 7 / 2
 global pairs: i32 = 7 / 2
-global wrapped: i32 = 200:u8 + 100:u8
+// A constant never overflows: 200:u8 + 100:u8 is an error (300 is no u8),
+// while the same sum of two u8 variables wraps at run time (sum, below).
+global bytes: i32 = 200:u8 + 55:u8
 global shifted: u32 = 1:u32 << 31
 
 // The same casts and operations, done at run time.
@@ -81,8 +83,8 @@ test "an address cast to an integer or another pointer is the same address" {
 test "a constant is worked out in the type it has" {
   assert halves == 3.5
   assert pairs == 3
-  assert wrapped == 44
-  assert wrapped == sum(200, 100)
+  assert bytes == 255
+  assert sum(200, 100) == 44         // u8 arithmetic on values wraps
   assert shifted == 0x80000000
   assert shifted == shift(1, 31)
 }

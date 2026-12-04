@@ -4031,10 +4031,11 @@ class CheckContext {
     }
 
     // A global's value is a constant, and no constant is a plain host
-    // reference: a global that holds one is imported from the host.
+    // reference: a global that holds one is imported from the host. A value
+    // refused already (a constant that overflows) is told once.
     const missing = decl.type && !decl.value ? noDefault(type) : null
     if (missing) this.error(decl.span.start, `global '${name}' needs a value: ${missing}, ${noConstant(type)}`)
-    if (decl.value && !this.isConstantInitializer(decl.value)) {
+    if (decl.value && !this.overflowsIn(decl.value) && !this.isConstantInitializer(decl.value)) {
       this.error(decl.value.span.start, `global initializer must be a compile-time constant${noDefault(type) ? `, ${noConstant(type)}` : ''}`)
     }
     const written = decl.type
@@ -7227,10 +7228,10 @@ class CheckContext {
         return this.inferCall(expr)
 
       case 'BinaryExpr':
-        return this.inferBinary(expr)
+        return this.constantFits(expr, this.inferBinary(expr))
 
       case 'UnaryExpr':
-        return this.inferUnary(expr)
+        return this.constantFits(expr, this.inferUnary(expr))
 
       case 'MemberExpr':
         return this.inferMember(expr)
@@ -8694,6 +8695,39 @@ class CheckContext {
     this.coerce(expr.right, rightType, type)
     if (comparison) return primitive('bool')
     return this.typedConstantRange(expr, leftType, rightType, type) ?? type
+  }
+
+  // The constants refused for overflowing their type (constantFits)
+  private readonly overflowed = new WeakSet<AST.Expr>()
+
+  // Whether a constant in expr was refused for overflowing its type
+  private overflowsIn(expr: AST.Expr): boolean {
+    const walk = (node: unknown): boolean => {
+      if (Array.isArray(node)) return node.some(walk)
+      if (!node || typeof node !== 'object') return false
+      return this.overflowed.has(node as AST.Expr) || codeEntries(node).some(walk)
+    }
+    return walk(expr)
+  }
+
+  // A constant never overflows (2.10): an operator the compiler computes,
+  // whose operands are constants and whose result has an integer type
+  // (`200:u8 + 100`, `0:u8 - 1:u8`), is exact, and has to be a value of that
+  // type, as each step of a constant with no type has to be. Its operands
+  // are checked where they are inferred, so each step is.
+  private constantFits(expr: AST.BinaryExpr | AST.UnaryExpr, type: ResolvedType): ResolvedType {
+    const arithmetic = expr.kind === 'BinaryExpr' ? ['+', '-', '*', '/', '%', '<<'].includes(expr.op) : expr.op === '-'
+    const t = unwrap(type)
+    if (!arithmetic || t.kind !== 'primitive' || !isInteger(t)) return type
+    const value = this.evalComptimeExpr(expr)
+    if (value?.kind !== 'int') return type
+    const bits = BigInt((byteSize(t) ?? 4) * 8)
+    const [lo, hi] = isSigned(t) ? [-(1n << (bits - 1n)), (1n << (bits - 1n)) - 1n] : [0n, (1n << bits) - 1n]
+    if (value.value < lo || value.value > hi) {
+      this.overflowed.add(expr)
+      this.error(expr.span.start, `cannot assign int(${value.value}) to ${typeToString(stripMax(type))}`)
+    }
+    return type
   }
 
   // The range of an operator with a constant that has a type of its own, a
