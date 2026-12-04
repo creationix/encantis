@@ -112,7 +112,6 @@ The compiler implements everything this reference describes except what this tab
 | Struct constructor patterns in `if let` and `let`, `if let Point(x, y) = p`, `let Point(x, y) = p` | `if let` refuses one (`if let cannot compare a struct pattern yet: take it apart with let (x, y) = p`); in a `let` it is a syntax error. `let (x:, y:) = p` destructures a struct. `if let` takes the variant patterns of an enum | [6.4](#64-if-let-bindings), [6.5](#65-let-destructuring) |
 | Assigning a tuple of variables without `set`, `(q, r) = divmod(17, 5)` | A syntax error: write `set (q, r) = divmod(17, 5)` | [4.5](#45-assignment-and-compound-assignment) |
 | Destructuring a global, `global (a, b) = (1, 2)` | Refused: `global destructuring is not supported yet` | [3.3](#33-variables) |
-| Function values: a function held in a variable, parameter or field, called indirectly | Calling one is refused (`calling a function value is not supported yet: ...`), and so is a function's name given, stored or returned as a value (`'inc' is a function, which has no run-time value yet: ...`). A function given at compile time, a comptime function parameter, works | [3.4](#function-types-and-pointers), [8.6](#86-comptime-function-parameters) |
 | Saturating arithmetic, `+\|`, `-\|`, `*\|` (and `+\|=`, `-\|=`, `*\|=`) | Accepts them and compiles them as the wrapping `+`, `-`, `*`: do not use them | [4.1](#41-arithmetic-operators) |
 | A type pun that loads or stores, `ptr.u32` as the `u32` at `ptr`, `ptr.u32 = v` | `ptr.u32` is the pointer as a `[*]u32`, so its value is that pointer, and assigning to it is refused: write `ptr.u32[0]` and `ptr.u32[0] = v` | [4.6](#46-pointer-operations) |
 | A framing combined with a dimension, `*[5x!]T`, `*[!x!]T`, `*[5x?]T` | Refused where it is written (`a framing with another dimension ([5x!]u8) is not supported yet: ...`) | [2.5](#25-pointer-types) |
@@ -1917,6 +1916,15 @@ type (a: [4294967295]u8, b: u8) is too large: 4294967296 bytes, more than the 42
 array [1000000000]u64 is too large: 8000000000 bytes, more than the 4294967295 a 32-bit memory addresses
 ```
 
+```ents
+type Later = (a: Tail, b: u8)                  // measured once Tail is declared
+type Tail = [4294967295]u8
+```
+
+```errors
+type (a: Tail, b: u8) is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses
+```
+
 <!-- spec:end -->
 
 ### 2.5 Pointer Types
@@ -3521,7 +3529,7 @@ A constant with no type of its own — an integer or float literal written witho
 
 - an integer type holds it when it is in the type's range: `255` is a `u8`, `300` and `-1` are not;
 - a float type holds an integer constant within the range its mantissa counts exactly: from -2^24 to 2^24 (16777216) for `f32`, from -2^53 to 2^53 for `f64`. Past that the constant is refused, also one the float happens to hold (`16777218` is no `f32` constant: cast it, `16777218 as f32`);
-- a float constant (one with a decimal point or an exponent) is never an integer (`cannot assign float(1) to u32`) and takes the nearest value of `f32` or `f64`, as the literal `0.1` is no binary fraction exactly ([Float Literals](#float-literals)). One that rounds beyond the largest finite value of its type (about 3.4e38 for `f32`) is no value of it: `func f() -> f32 => 3.5e38` is `cannot assign float(3.5e+38) to f32`, also as an operand, `x * 3.5e38` with an `f32` `x`. A literal past the largest finite `f64` (about 1.8e308) is no number at all, a syntax error where it is written (`1.0e309 is no number`). Cast a constant to get infinity (`3.5e38 as f32` is infinity), or divide by zero (`1:f32 / 0`).
+- a float constant (one with a decimal point or an exponent) is never an integer (`cannot assign float(1) to u32`) and takes the nearest value of `f32` or `f64`, as the literal `0.1` is no binary fraction exactly ([Float Literals](#float-literals)). One that rounds beyond the largest finite value of its type (about 3.4e38 for `f32`) is no value of it, rounded from its decimals as written, not from the `f64` nearest them: `func f() -> f32 => 3.5e38` is `cannot assign float(3.5e+38) to f32`, also as an operand, `x * 3.5e38` with an `f32` `x`. A literal past the largest finite `f64` (about 1.8e308) is no number at all, a syntax error where it is written (`1.0e309 is no number`). Cast a constant to get infinity (`3.5e38 as f32` is infinity), or divide by zero (`1:f32 / 0`).
 
 Where nothing gives it a type, an integer constant is an `i32`, or an `i64` if it does not fit one, and a float constant an `f64` ([1.5](#15-literals)).
 
@@ -3536,6 +3544,7 @@ func c() -> f32 => 1.0 + 16777217    // ERROR: the nearest f32 is 16777216
 func d() -> u8 => 255 + 1            // ERROR: 256 is no u8
 func e(x: f32) -> f32 => x * 3.5e38  // ERROR: past the largest f32
 func g() -> f32 => 3.4028234e38      // OK: the largest f32
+func h() -> f32 => 3.4028235677973366e38  // OK: nearest the largest f32, as written
 ```
 
 ```errors
@@ -6897,7 +6906,7 @@ test "a function given at compile time" {
 
 <!-- spec:end -->
 
-> **Not implemented: function values at run time.** A function has no run-time value: no variable, parameter, global, field or memory holds one, and nothing calls through one (an indirect call). Their design is under discussion. Calling a variable or a parameter of a function type is an error, and so is casting or comparing a function's name. A function's name is a value nowhere else either: given for a parameter that is not `comptime`, stored in a variable, a global or a field, or returned, it is `'inc' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter`. A function type written for a global, a parameter or a field compiles to an `i32` that nothing can call. A function type can be given for a `comptime T: type`, `tick((u32) -> u32)`, but nothing can be done with a value of that `T`: in the instance, calling one is an error, and `sizeof` of a function type, or of a type that holds one, is `cannot take sizeof of func(u32) -> u32: a function has no run-time value yet`. A nested function is never a value: its name anywhere but as a callee, a method or a comptime argument is `'inc' is a nested function: it can only be called, or given for a comptime function parameter` ([Nested Functions](#nested-functions)).
+> **No function values at run time.** A function has no run-time value: no variable, parameter, global, field or memory holds one, and nothing calls through one (an indirect call). They are not planned ([#167](https://github.com/creationix/encantis/issues/167)): a function is given at compile time instead, for a comptime function parameter ([8.6](#86-comptime-function-parameters)). Calling a variable or a parameter of a function type is an error, and so is casting or comparing a function's name. A function's name is a value nowhere else either: given for a parameter that is not `comptime`, stored in a variable, a global or a field (also as a part of a literal, `(run: inc, n: 1)` or `[inc]`), or returned, it is `'inc' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter`. A function type written for a global, a parameter or a field compiles to an `i32` that nothing can call. A function type can be given for a `comptime T: type`, `tick((u32) -> u32)`, but nothing can be done with a value of that `T`: in the instance, calling one is an error, and `sizeof` of a function type, or of a type that holds one, is `cannot take sizeof of func(u32) -> u32: a function has no run-time value yet`. A nested function is never a value: its name anywhere but as a callee, a method or a comptime argument is `'inc' is a nested function: it can only be called, or given for a comptime function parameter` ([Nested Functions](#nested-functions)).
 
 <!-- spec:begin compile -->
 
@@ -6911,6 +6920,8 @@ func same() -> bool => inc == dec
 func given(x: i32) -> i32 => apply(inc, x)
 func held() -> i32 {
   let g = dec
+  let h = (run: inc, n: 1)
+  let fs = [inc]
   return 0
 }
 type Handler = (run: (i32) -> i32, n: u32)
@@ -6923,6 +6934,8 @@ cannot cast func(x: i32) -> i32 to u32: 'inc' is a function, which has no run-ti
 '==' cannot be applied to func(x: i32) -> i32 and func(x: i32) -> i32: 'inc' is a function, which has no run-time value yet
 'inc' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter
 'dec' is a function, which has no run-time value yet
+'inc' is a function, which has no run-time value yet
+'inc' is a function, which has no run-time value yet
 cannot take sizeof of Handler: it holds a func(i32) -> i32, and a function has no run-time value yet
 ```
 
@@ -7219,7 +7232,7 @@ shift count 33 is not below the width of u32, 32 bits
 
 <!-- spec:end -->
 
-A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it takes the count's type, without its range: `let m = 1 << n` is a `u32` for `n: u32`. `let w: u32 = 1 << n` with `n: u8` is a 32-bit shift, 256 for `n = 8`.
+A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it takes the count's type, without its range: `let m = 1 << n` is a `u32` for `n: u32`. `let w: u32 = 1 << n` with `n: u8` is a 32-bit shift, 256 for `n = 8`, and `256 << n` returned as a `u32` is one too: the constant has to fit only the type the shift ends up with. That type has no range, so `1 << n` returned as a `u32#4` is `cannot assign u32 to u32#4`.
 
 A rotation is always within the value's own width, whatever the count's type: `x <<< 1` on a `u8` moves its top bit to the bottom.
 
@@ -7240,6 +7253,7 @@ func wide(n: u8) -> u32 {
 }
 func rotr(x: u32, n: u32) -> u32 => x >>> n
 func swap_nibbles(b: u8) -> u8 => b <<< 4
+func page(n: u8) -> u32 => 256 << n            // a u32 shift: 256 needs no u8
 
 test "bits" {
   assert align(9) == 16
@@ -7254,7 +7268,18 @@ test "bits" {
   assert wide(8) == 256
   assert rotr(1, 1) == 0x80000000
   assert swap_nibbles(0x12) == 0x21
+  assert page(2) == 1024
 }
+```
+
+```ents
+func slot(n: u8) -> u32#4 => 1 << n
+func byte(n: u8) -> u8 => 256 << n
+```
+
+```errors
+cannot assign u32 to u32#4
+cannot assign int(256) to u8
 ```
 
 ```ents
@@ -9115,7 +9140,7 @@ test "element loops" {
 
 <!-- spec:end -->
 
-A packed `*[NxM]T` is looped over by row, `for row in p`, each row the `*[M]T` that `p[i]` gives, where it is in the block: nothing is loaded, and the next row is `M` elements on.
+A packed `*[NxM]T` is looped over by row, `for row in p`, each row the `*[M]T` that `p[i]` gives, where it is in the block: nothing is loaded, and the next row is `M` elements on. Rows of no elements (`*[2x0]u8`) are all at one address, and the loop still runs once for each of them.
 
 Nothing else is looped over, and each has its way:
 
@@ -9177,11 +9202,18 @@ func literal() -> (t: i32) {
   }
 }
 
+func empty_rows(p: *[2x0]u8) -> (n: u32) {
+  for row in p {                   // two rows of no bytes: two passes
+    n += 1 + row.len
+  }
+}
+
 test "a slice for a *[!]T, a row index for a *[NxM]T, a count for two arrays" {
   assert bytes(name) == 294
   assert cells() == 21
   assert dot() == 10
   assert literal() == 6
+  assert empty_rows(name as *[2x0]u8) == 2
 }
 ```
 
@@ -10826,6 +10858,16 @@ export func size_w() -> i32 => 1
 export name 'size_w' is used twice
 ```
 
+Two parts of one global can be given one name too, as a field `a_b` and a field `a` that holds `b`:
+
+```ents
+export global g: (a_b: u32, a: (b: u32, c: u32)) = (1, (2, 3))
+```
+
+```errors
+export name 'g_a_b' is given to two parts of global 'g': rename one of the fields whose names make it
+```
+
 <!-- spec:end -->
 
 An export name cannot begin with `test:`, which the test build gives the module's tests ([12.6](#126-the-test-host)), so no export of a module is ever named as one of its tests is. Only a name written in quotes can begin so, since a declaration's own name holds no `:`; the rule holds for every `export "..."`, of a function, a generic, a global or the memory, in every module of a program, tests or none. A name that merely starts with `test`, such as `test_xor` or `"test"`, is like any other:
@@ -11005,6 +11047,14 @@ memory size 70000 is more than 65536 pages, the 4 GiB a 32-bit memory addresses
 
 ```ents
 memory -1
+```
+
+```errors
+memory size -1 is negative: a size is a number of pages
+```
+
+```ents
+memory -0x1
 ```
 
 ```errors
@@ -14511,7 +14561,7 @@ Functions share a name when their parameter types differ ([Functions That Share 
 
 **Implemented: functions that capture without escaping.** A function declared in a body captures the variables of the function around it ([Nested Functions](#nested-functions)), with no memory, table or environment: it never outlives that function, since it is never a value. It is called where its name is seen, and given for a comptime function parameter, so `xs.sort(closer)` sorts with a comparator that counts in a variable of its caller.
 
-**Not implemented:** closures that escape: a function value that holds captured variables, stored, returned or passed at run time (#167). Function values, which they would build on, are not implemented either ([Function Types and Pointers](#function-types-and-pointers)). Encantis has no lambda syntax; a nested function is declared with `func` and passed by name.
+**Not planned:** closures that escape: a function value that holds captured variables, stored, returned or passed at run time ([#167](https://github.com/creationix/encantis/issues/167)). Function values, which they would build on, are not planned either ([Function Types and Pointers](#function-types-and-pointers)). Encantis has no lambda syntax; a nested function is declared with `func` and passed by name.
 
 What follows is about closures that escape. A plain function value would be an index into the function table ([Function Types and Pointers](#function-types-and-pointers)); a closure would carry state as well:
 

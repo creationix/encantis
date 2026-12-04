@@ -1747,9 +1747,23 @@ class CheckContext {
     this.error(at, `a null-terminated array of an enum is not supported yet: ${shown}${holds}`)
   }
 
+  // Whether a struct of `bytes` bytes fits a 32-bit memory; an error if not.
+  private fitsMemory(made: ResolvedType, bytes: number, at: number): boolean {
+    if (bytes <= MAX_ARRAY_BYTES) return true
+    this.error(at, `type ${typeToString(made)} is too large: ${bytes} bytes, more than the 4294967295 a 32-bit memory addresses`)
+    return false
+  }
+  private sizeChecks: { type: ResolvedType; at: number }[] | null = []
+
   // The types of the module are declared: what waited for them is checked.
   private typesDeclared(): void {
     this.checkPayloads()
+    const sized = this.sizeChecks ?? []
+    this.sizeChecks = null
+    for (const check of sized) {
+      const bytes = byteSize(check.type)
+      if (bytes !== null) this.fitsMemory(check.type, bytes, check.at)
+    }
     const framed = this.framedChecks ?? []
     this.framedChecks = null
     for (const check of framed) this.noEnumIn(check.element, check.at)
@@ -1792,6 +1806,7 @@ class CheckContext {
   // literals registered since that are known at compile time, for the data
   // packer to lay out (and codegen not to store again when the program runs).
   private settleLiterals(): void {
+    this.settleShifts()
     this.placeInferredStrings()
     const from = Math.min(this.literalsSettled, this.pendingLiterals.length)
     for (const { expr } of this.pendingLiterals.slice(from)) {
@@ -2761,6 +2776,15 @@ class CheckContext {
       // A global of several values is exported a wasm global a value, each
       // under the name with its part's suffix: size_w, size_h (7.2).
       const names = item.kind === 'GlobalDecl' ? this.exportedParts(decl.name, item) : [decl.name]
+      // Two parts of the one global can meet too: a field a_b and a field
+      // a holding b are both g_a_b.
+      const own = new Set<string>()
+      const twice = names.find((n) => own.has(n) || !own.add(n))
+      if (twice !== undefined) {
+        this.error(decl.span.start, `export name '${twice}' is given to two parts of global '${decl.name}': rename one of the fields whose names make it`)
+        for (const n of names) used.add(n)
+        continue
+      }
       const taken = names.find((n) => used.has(n))
       if (taken === undefined) {
         for (const n of names) used.add(n)
@@ -4223,7 +4247,7 @@ class CheckContext {
       // As in checkLetStmt: a constant takes its default type, down to its
       // literals, so `global g = 2147483648` is an i64 that can be assigned;
       // a literal that holds slices holds each as a slice of its length.
-      const valueType = this.functionNamed(decl.value) !== null ? this.functionAsValue(decl.value) : this.inferExpr(decl.value)
+      const valueType = this.inferValue(decl.value)
       type = this.concretize(valueType)
       this.settleLiteral(decl.value, type)
       this.typeDefault(decl.value, type, valueType)
@@ -5290,7 +5314,7 @@ class CheckContext {
         // Otherwise keep the annotation type (even if there's a type error)
       }
     } else if (stmt.value) {
-      const valueType = this.functionNamed(stmt.value) !== null ? this.functionAsValue(stmt.value) : this.inferExpr(stmt.value)
+      const valueType = this.inferValue(stmt.value)
       // Check for empty comptime_list - needs type annotation
       if (valueType.kind === 'comptime_list' && valueType.elements.length === 0) {
         this.error(stmt.value.span.start, 'cannot infer element type of empty array literal')
@@ -6040,11 +6064,12 @@ class CheckContext {
         // A struct has at most 4294967295 bytes, as an array has: its size
         // and its fields' offsets are u32s. Held in registers it is a struct
         // all the same.
-        const bytes = fields.some((f) => f.type === RECOVERY) ? null : byteSize(made)
-        if (bytes !== null && bytes > MAX_ARRAY_BYTES) {
-          this.error(type.span.start, `type ${typeToString(made)} is too large: ${bytes} bytes, more than the 4294967295 a 32-bit memory addresses`)
-          return RECOVERY
-        }
+        if (fields.some((f) => f.type === RECOVERY)) return made
+        const bytes = byteSize(made)
+        // A field of a type declared further down has no size yet: the
+        // struct is measured once the types are declared.
+        if (bytes === null && this.sizeChecks) this.sizeChecks.push({ type: made, at: type.span.start })
+        if (bytes !== null && !this.fitsMemory(made, bytes, type.span.start)) return RECOVERY
         return made
       }
 
@@ -7542,7 +7567,7 @@ class CheckContext {
         return comptimeInt(expr.value.value)
 
       case 'float':
-        return comptimeFloat(expr.value.value)
+        return comptimeFloat(expr.value.value, expr.value.f32)
 
       case 'string': {
         // String literals have known length at compile time
@@ -8731,6 +8756,18 @@ class CheckContext {
   // own type: each takes the type it is used as.
   private constantShifts = new WeakMap<AST.Expr, ResolvedType>()
 
+  private unsettledShifts: { shift: AST.BinaryExpr; type: ResolvedType }[] = []
+
+  // The constant shifts that kept the count's type: their constant has to
+  // fit it.
+  private settleShifts(): void {
+    const shifts = this.unsettledShifts
+    this.unsettledShifts = []
+    for (const { shift, type } of shifts) {
+      if (this.exprTypes.get(shift) === type) this.coerce(shift.left, this.constantShifts.get(shift) as ResolvedType, type)
+    }
+  }
+
   private shiftOf(expr: AST.Expr): AST.BinaryExpr | null {
     const e = ungrouped(expr)
     return e.kind === 'BinaryExpr' && this.constantShifts.has(e) ? e : null
@@ -8904,8 +8941,12 @@ class CheckContext {
       // type until something gives it one (retypeShift).
       if (left.kind === 'comptime_int') {
         const type = stripMax(rightType)
-        this.coerce(expr.left, leftType, type)
         this.constantShifts.set(expr, leftType)
+        // A constant the count's type does not hold (256 << n, n a u8) is
+        // checked against it only if nothing gives the shift another type
+        // by the end of the function (settleShifts).
+        if (typeAssignable(type, left)) this.coerce(expr.left, leftType, type)
+        else if (this.looking === 0) this.unsettledShifts.push({ shift: expr, type })
         return type
       }
       if (right.kind === 'comptime_int') {
@@ -9195,6 +9236,36 @@ class CheckContext {
   // of a value. A function has no run-time value yet (3.4): what it compiles
   // to is a wasm funcref, which is no number and no address.
   // A function's name where a value is wanted: refused, as the name it is.
+  // The type of a variable's or a global's value where no type is given. A
+  // function has no run-time value (3.4), also as a part of a literal:
+  // `(run: inc, n: 1)`, `[inc]`.
+  private inferValue(expr: AST.Expr): ResolvedType {
+    if (this.functionNamed(expr) !== null) return this.functionAsValue(expr)
+    const held: AST.Expr[] = []
+    const walk = (e: AST.Expr): void => {
+      const u = ungrouped(e)
+      const parts = u.kind === 'TupleExpr' ? u.elements.map(argValue)
+        : u.kind === 'ArrayExpr' ? u.elements
+        : u.kind === 'RepeatExpr' ? [u.value]
+        : u.kind === 'UnaryExpr' && u.op === '&' ? [u.operand]
+        : []
+      for (const part of parts) {
+        if (!part) continue
+        if (this.functionNamed(part) !== null) held.push(part)
+        else walk(part)
+      }
+    }
+    walk(expr)
+    if (held.length === 0) return this.inferExpr(expr)
+    const reported = this.errorsReported
+    this.inferExpr(expr)
+    if (this.errorsReported !== reported) return RECOVERY
+    for (const part of held) {
+      this.error(part.span.start, `'${this.functionNamed(part)}' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter`)
+    }
+    return RECOVERY
+  }
+
   private functionAsValue(expr: AST.Expr): ResolvedType {
     const reported = this.errorsReported
     const type = this.inferExpr(expr)
@@ -9323,8 +9394,16 @@ class CheckContext {
     // Its error is already reported: what it is used for says nothing more.
     // Nor does what is assigned to something of a type that did not resolve.
     if (actual === RECOVERY || unresolved(expected)) return
-    // 1 << n takes the type it is used as, as a constant does (#227)
-    if (this.retypeShift(expr, expected)) return
+    // 1 << n takes the type it is used as, as a constant does (#227), with
+    // no range: a ranged type is still checked against it (u32 is no u32#4).
+    if (this.retypeShift(expr, expected)) {
+      this.coerceValue(expr, stripMax(expected), expected, prefix)
+      return
+    }
+    this.coerceValue(expr, actual, expected, prefix)
+  }
+
+  private coerceValue(expr: AST.Expr, actual: ResolvedType, expected: ResolvedType, prefix: string): void {
     // Nothing is nothing: the call of a function with no result, or an `if`
     // with no `else`, is the body of a function with no result, or returned
     // from one (`return log(x)`).
@@ -9623,7 +9702,7 @@ class CheckContext {
         // A negated literal is that literal (-128 is an i8); the steps of a
         // computed one stay its steps.
         if (operand.kind === 'comptime_int') return keepInexact(operand, comptimeInt(-operand.value, false, operandSteps(operand)), (v) => -v)
-        if (operand.kind === 'comptime_float') return comptimeFloat(-operand.value)
+        if (operand.kind === 'comptime_float') return comptimeFloat(-operand.value, operand.f32 === undefined ? undefined : -operand.f32)
         if (!isNumeric(operand)) {
           // A refused value: what it is used for says nothing more
           this.error(expr.span.start, `'-' needs a number, not ${typeToString(operandType)}`)

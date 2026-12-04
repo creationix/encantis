@@ -149,6 +149,9 @@ export interface ComptimeIntRT {
 export interface ComptimeFloatRT {
   kind: 'comptime_float'
   value: number
+  // The f32 nearest the decimals written, where it is not the f32 nearest
+  // `value` (the parser's correction, ast.ts)
+  f32?: number
 }
 
 // Compile-time list - array literal that infers element type from context
@@ -448,8 +451,8 @@ function constantFits(t: PrimitiveRT, s: ComptimeIntRT): boolean {
   return comptimeIntFits(s.value, t) || (s.bits === true && t.max === undefined && comptimeIntFits(~s.value, t))
 }
 
-export function comptimeFloat(value: number): ComptimeFloatRT {
-  return { kind: 'comptime_float', value }
+export function comptimeFloat(value: number, f32?: number): ComptimeFloatRT {
+  return f32 === undefined ? { kind: 'comptime_float', value } : { kind: 'comptime_float', value, f32 }
 }
 
 export function comptimeList(elements: ResolvedType[]): ComptimeListRT {
@@ -880,7 +883,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // Comptime float can coerce to f32 or f64, where it is a value of it: a
   // finite one that rounds past the largest finite f32 is none (2.10)
   if (s.kind === 'comptime_float' && t.kind === 'primitive') {
-    if (t.name === 'f32' && Number.isFinite(s.value) && !Number.isFinite(Math.fround(s.value))) return INCOMPATIBLE
+    if (t.name === 'f32' && Number.isFinite(s.value) && !Number.isFinite(s.f32 ?? Math.fround(s.value))) return INCOMPATIBLE
     return (t.name === 'f32' || t.name === 'f64') ? lossless(false) : INCOMPATIBLE
   }
 

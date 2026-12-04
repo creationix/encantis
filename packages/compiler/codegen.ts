@@ -3815,7 +3815,7 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
   const walked = u.kind === 'pointer' ? unwrap(u.pointee) : null
   const packed = walked?.kind === 'array' && (walked.sizes?.length ?? 0) > 1 && elemType.kind === 'pointer'
   const stride = packed ? byteSize(elemType.pointee) : byteSize(elemType)
-  if (!stride) throw new Error(`for loop over elements of unknown size: ${RT.typeToString(elemType)}`)
+  if (stride === null) throw new Error(`for loop over elements of unknown size: ${RT.typeToString(elemType)}`)
   const [ptr, end] = forLocals(stmt, ctx).map((name) => `$${name}`)
   const load = packed ? `(local.get ${ptr})` : loadFromMemory(elemType, `(local.get ${ptr})`, ctx)
   const bind = valueLocals.length === 1
@@ -3859,6 +3859,21 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
   // A *[0]T has no element: the index is set and the pointer evaluated, as
   // in any walk, and there is no pass.
   if (count === 0) return `${startIndex}(drop ${iterWat})`
+  // Elements of no bytes (the rows of a *[2x0]u8) are all at one address:
+  // the walk counts its passes down instead.
+  if (stride === 0) {
+    return `${startIndex}(local.set ${ptr} ${iterWat})
+(local.set ${end} (i32.const ${count}))
+(block $break
+  (loop $next
+    ${bind}
+    (block $continue
+      ${body}
+    )${stepIndex}
+    (br_if $next (local.tee ${end} (i32.sub (local.get ${end}) (i32.const 1))))
+  )
+)`
+  }
   // Any other *[N]T has a pass, so the walk is tested after each one:
   //   (local.set $p P) (local.set $end (i32.add (local.get $p) (i32.const N*SIZE)))
   //   (block $break (loop $next

@@ -722,10 +722,12 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   MemoryDecl_sized(_memory, min, maxOpt) {
+    // A size is decoded as any integer literal is: -0x1 is -1, not NaN.
+    const pages = (lit: ohm.Node) => Number(((lit.toAST() as AST.LiteralExpr).value as { value: bigint }).value)
     return {
       kind: 'MemoryDecl',
-      min: Number(min.sourceString),
-      max: maxOpt.children[0] ? Number(maxOpt.children[0].sourceString) : null,
+      min: pages(min),
+      max: maxOpt.children[0] ? pages(maxOpt.children[0]) : null,
       span: span(this),
     } as AST.MemoryDecl
   },

@@ -423,10 +423,19 @@ describe.skipIf(!WASM2C || !CC || process.platform === 'win32')('the FFI layer w
   }
 
   // A module whose instantiation traps: its data does not fit its memory.
+  // The compiler refuses a memory too small for the data (`memory 0` here),
+  // so the test builds one page and then has wasm2c's C allocate none.
   // demo_ffi_new() gives NULL each time and keeps nothing it allocated: the
   // library is compiled with malloc, calloc, realloc, free, mmap and munmap
   // renamed to functions of the test that count them.
-  const TRAPS = 'memory 0\ndata bytes = [1:u8]\nexport func get() -> u8 => bytes[0]\n'
+  const TRAPS = 'memory 1\ndata bytes = [1:u8]\nexport func get() -> u8 => bytes[0]\n'
+  const NO_PAGES = async (out: string) => {
+    const c = join(out, 'demo.c')
+    const source = await readFile(c, 'utf8')
+    const shrunk = source.replace(/(wasm_rt_allocate_memory\(&instance->\w+, )1,/, '$10,')
+    expect(shrunk).not.toBe(source)
+    await writeFile(c, shrunk)
+  }
   const COUNTED = ['malloc', 'calloc', 'realloc', 'free', 'mmap', 'munmap']
   const COUNT_MAIN = `#include <stdio.h>
 #include <stdlib.h>
@@ -463,6 +472,7 @@ int main(void) {
         const out = join(dir, 'out')
         const lib = Bun.spawnSync([process.execPath, CLI, 'lib', join(dir, 'demo.ents'), '-o', out, '--checks', checks])
         expect(lib.exitCode).toBe(0)
+        await NO_PAGES(out)
         const said = (lib.stderr.toString().match(/Compile (.*) with the program/) as RegExpMatchArray)[1].split(' ')
         const objects: string[] = []
         for (const f of said) {
