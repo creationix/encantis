@@ -8359,9 +8359,12 @@ class CheckContext {
     // gt(f64, f64). An argument that takes its type from the parameter (an
     // if, a match, a ??) makes a float of each typed integer it gives as
     // well: g(if b { x } else { 2.5 }) is no call of g(f64) either.
+    // Each leaf's type is the one the look at its argument found, in its
+    // branch, where the names the branch declares are seen.
+    const leafType = (leaf: AST.Expr): ResolvedType | undefined => this.exprTypes.get(leaf)
     const intLeaf = args.map((arg) => valueLeaves(arg).find((leaf) => {
-      const type = this.alone(leaf)
-      return type !== null && hasOwnType(type) && isInteger(type)
+      const type = leafType(leaf)
+      return type !== undefined && hasOwnType(type) && isInteger(type)
     }))
     const floated = (c: (typeof offered)[number]) => c.params.findIndex((p, i) => intLeaf[i] !== undefined && isFloat(p.type))
     const candidates = offered.filter((c) => floated(c) < 0)
@@ -8436,7 +8439,7 @@ class CheckContext {
       // integer: g(if b { x } else { 2.5 }) is a g(u32) as g(x) is.
       const shownAt = (arg: AST.Expr, i: number): string => {
         const leaf = intLeaf[i]
-        const type = leaf && !(alone[i] && isInteger(alone[i] as ResolvedType)) ? this.alone(leaf) : alone[i]
+        const type = leaf && !(alone[i] && isInteger(alone[i] as ResolvedType)) ? withoutRanges(leafType(leaf) as ResolvedType) : alone[i]
         return type ? this.shownArg(type === alone[i] ? arg : (leaf as AST.Expr), () => type) : (exprText(arg) ?? '...')
       }
       const shown = args.map(shownAt).join(', ')
@@ -13813,12 +13816,13 @@ class CheckContext {
       // outlive the scope of a loop's or a branch's binding
       let keeper = outer
       while (!keeper.block && keeper.parent && keeper.parent !== this.moduleScope) keeper = keeper.parent
-      const ended = new Map(block.ended)
+      const ended = keeper.ended ?? new Map<string, number>()
+      for (const [name, at] of block.ended ?? []) ended.set(name, at)
       for (const [name, sym] of block.symbols) {
         const at = this.letAt.get(sym)
         if (at !== undefined) ended.set(name, at)
       }
-      if (ended.size > 0) keeper.ended = new Map([...(keeper.ended ?? []), ...ended])
+      if (ended.size > 0) keeper.ended = ended
     }
   }
 

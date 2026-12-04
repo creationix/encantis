@@ -11,7 +11,7 @@ import {
   BuildError,
 } from './codegen'
 import { primitive, comptimeInt, comptimeFloat, tuple, field, VOID } from './types'
-import { runTestsOfSource } from './test-utils'
+import { runTestsOfSource, watOfSource } from './test-utils'
 
 // === Test Helpers ===
 
@@ -5375,6 +5375,39 @@ describe('a let is seen to the end of its block (3.3)', () => {
 test "x is the i32" { assert f(true, &9, 3) == 10 && f(false, 0, 0) == 3 }`
     expect(await runTestsOfSource(source)).toEqual({ ran: ['x is the i32'], failed: [] })
   })
+
+  // A repeated value is computed for each element: a let without a value in
+  // it is zero for each, in registers and laid out in memory alike.
+  test('a let without a value in a repeated value is zero for each element', async () => {
+    const value = `if true {
+    let x: u32
+    x += 1
+    x
+  } else { 0 }`
+    const source = `func f() -> [3]u32 => [${value}; 3]
+func g() -> *[3]u32 => &[${value}; 3]
+test "each is 1" {
+  let a = f()
+  let p = g()
+  assert a[0] == 1 && a[1] == 1 && a[2] == 1
+  assert p[0] == 1 && p[1] == 1 && p[2] == 1
+}`
+    expect(await runTestsOfSource(source)).toEqual({ ran: ['each is 1'], failed: [] })
+  })
+
+  // What a block's lets declare is taken back at its end, in time that grows
+  // with the block and not with the function: a function of 4 times the
+  // blocks, each with a let of a name of its own, takes about 4 times as long.
+  test('the names of many blocks are taken back in linear time', () => {
+    const time = (n: number) => {
+      const body = Array.from({ length: n }, (_, k) => `  if c { let v${k}: u32 = ${k} }`).join('\n')
+      const start = performance.now()
+      watOfSource(`export func f(c: bool) -> u32 {\n${body}\n  return 0\n}\n`)
+      return performance.now() - start
+    }
+    time(500)
+    expect(time(12000) / time(3000)).toBeLessThan(7)
+  }, 60000)
 
   // A let without a value is zero each time it is reached: in a loop's
   // condition too, which runs on every pass.

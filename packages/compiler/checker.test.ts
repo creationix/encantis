@@ -3228,6 +3228,11 @@ describe('functions that share a name', () => {
     const g = 'func g(a: f64) -> u32 => 1\nfunc g(a: bool) -> u32 => 2\n'
     const refused = "no function 'g' accepts (u32): an integer is made a float only with as, as in x as f64"
     expect(errs(`${g}func f(b: bool, x: u32) -> u32 => g(if b { x } else { 2.5 }) + g(match x { 0 => x _ => 1.5 })`)).toEqual([refused, refused])
+    // A branch's value is what it is in the branch, where its lets are seen.
+    const id = 'func id(v: u32) -> u32 => v\n'
+    expect(errs(`${g}${id}func f(b: bool, x: u32) -> u32 => g(if b {\n let y = x\n id(y)\n } else { 2.5 }) + g(if b {\n let y = x\n y\n } else { 2.5 })`))
+      .toEqual([refused.replace('x as f64', 'id(y) as f64'), refused.replace('x as f64', 'y as f64')])
+    expect(errs(`${g}func f(b: bool) -> u32 => g(if b {\n let y = 1.5\n y\n } else { 2.5 })`)).toEqual([])
     // (g(f64) is the first of its name, which a call names as it is)
     expect(called(g, 'func f(b: bool, x: u32) -> u32 => g(if b { 1 } else { 2.5 }) + g(if b { x as f64 } else { 2.5 }) + g(b)', 'g')).toEqual(['g:bool'])
     // A single function of its name still widens (2.10).
