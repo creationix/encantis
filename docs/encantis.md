@@ -423,10 +423,10 @@ An integer literal is decimal, or has a prefix that names its radix:
 | `0b` | 2 | `0`, `1` | `0b1010` is 10 |
 | `0o` | 8 | `0`–`7` | `0o755` is 493 |
 
-- The prefixes are lowercase: `0X1F` is a syntax error. There is no other: `0d1a` is a syntax error.
+- The prefixes are lowercase: `0X1F` is `0X1F is no number: a number is digits, and a name cannot start with one`. There is no other: dozenal literals were removed, and `0d1a` is `0d1a is no number: dozenal literals (0d) were removed: write the number in decimal or hex`.
 - Leading zeros change nothing: `007` is the decimal 7, not octal.
-- There are no digit separators: `1_000` is a syntax error.
-- Each digit is one of its radix: `0b2` and `0o8` are not literals. A literal is meant to be an error there; the compiler ends it at the first character that cannot continue it instead, so `0b102` is read as `0b10` followed by `2`, and `0o8` as `0` followed by the name `o8` (a known bug).
+- There are no digit separators: `1_000` is `1_000 is no number: a number is digits, and a name cannot start with one`.
+- Each digit is one of its radix: `0b102` is `0b102 is no number: a binary literal is 0b and digits 0 and 1`, `0o8` is `0o8 is no number: an octal literal is 0o and digits 0 to 7`, and `0x1g` is `0x1g is no number: a hex literal is 0x and digits 0 to 9 and a to f`. A number never ends early: where a letter, a digit or `_` follows what would be one, all of it is one malformed number (`12a` too), never a number followed by a name.
 - Where an operand starts (at the start of an expression, or after an operator, `(`, `[`, `,` or `=>`), a `-` before a literal is part of the literal, with or without a space: `-0x10` is the constant -16, `n * -1` multiplies by the constant -1, and `-2147483648` and `- 2147483648` are `i32` constants, not the negation of a number too large for one. After an operand, `-` is subtraction, also with no space before the number: `n -1` is `n - 1`, and `n - -1` subtracts the constant -1. Directly after a name it is subtraction too, since a name has no `-` ([1.2](#12-identifiers)): `n-1` is `n - 1`.
 - A literal is a number, not a bit pattern: `0xFFFFFFFF` is 4294967295, which a `u32` holds and an `i32` does not (for the `i32` with those bits, write `-1`, or `0xFFFFFFFF as i32`).
 
@@ -462,6 +462,38 @@ test "an untyped integer constant is an i32 when it fits, else an i64" {
 }
 ```
 
+```ents
+func dozen() -> u32 => 0d12
+```
+
+```errors
+0d12 is no number: dozenal literals (0d) were removed: write the number in decimal or hex
+```
+
+```ents
+func bits() -> u32 => 0b102
+```
+
+```errors
+0b102 is no number: a binary literal is 0b and digits 0 and 1
+```
+
+```ents
+func mode() -> u32 => 0o8
+```
+
+```errors
+0o8 is no number: an octal literal is 0o and digits 0 to 7
+```
+
+```ents
+func rgb() -> u32 => 0x1g
+```
+
+```errors
+0x1g is no number: a hex literal is 0x and digits 0 to 9 and a to f
+```
+
 <!-- spec:end -->
 
 <!-- spec:begin compile -->
@@ -486,7 +518,15 @@ def million = 1_000_000
 ```
 
 ```errors
-Line 1, col 16
+1_000_000 is no number: a number is digits, and a name cannot start with one
+```
+
+```ents
+def big = 1e10
+```
+
+```errors
+1e10 is no number: a float has digits on both sides of its point: write 1.0e10
 ```
 
 <!-- spec:end -->
@@ -495,7 +535,7 @@ Line 1, col 16
 
 A float literal is digits, a point, digits, and an optional exponent: `e` or `E`, an optional sign, and digits. Both sides of the point need a digit: `3.14`, `0.5`, `1.0`, `1.5e3`, `6.022E23`, `2.5e-10`.
 
-- `1.`, `.5` and `1e10` are not floats: write `1.0`, `0.5` and `1.0e10`.
+- `1.`, `.5` and `1e10` are not floats: write `1.0`, `0.5` and `1.0e10` (`1e10 is no number: a float has digits on both sides of its point: write 1.0e10`).
 - There are no hexadecimal floats, and no literal for infinity or NaN: `1.0 / 0.0` is infinity.
 - A `-` before the literal is part of it, as for integers, so `-0.0` is negative zero.
 

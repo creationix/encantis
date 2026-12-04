@@ -546,8 +546,17 @@ Encantis {
           | codepointLiteral
           | boolLiteral
 
-  numberLiteral = floatLiteral
-                | intLiteral
+  // A number ends where a name could not go on: `0b102`, `0o8`, `0x1g`, a
+  // dozenal `0d12` (removed) and `12a` are each one malformed number, a near
+  // miss the actions refuse with what a number of that radix is, never a
+  // number that ends early followed by a name.
+  numberLiteral = floatLiteral ~numberTail  -- float
+                | intLiteral ~numberTail    -- int
+                | malformedNumber
+
+  numberTail = alnum | "_"
+
+  malformedNumber = "-"? digit numberTail+
 
   intLiteral = "-"?
     ( hexLiteral

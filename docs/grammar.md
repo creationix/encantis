@@ -76,7 +76,9 @@ A keyword is not an identifier, though a longer name that starts with one is (`f
 ### Number Literals
 
 ```ebnf
-numberLiteral  = floatLiteral | intLiteral
+numberLiteral  = floatLiteral ~numberTail | intLiteral ~numberTail | malformedNumber
+numberTail     = letter | digit | "_"
+malformedNumber = "-"? digit numberTail+         -- an error: 0d12, 0b102, 0o8, 0x1g, 12a
 intLiteral     = "-"? ( hexLiteral | binaryLiteral | octalLiteral | decimalLiteral )
 decimalLiteral = digit+
 hexLiteral     = "0x" hexDigit+                 -- hexDigit: 0-9, a-f, A-F

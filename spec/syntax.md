@@ -91,14 +91,32 @@ An octal integer literal:
 }
 ```
 
-There is no dozenal literal: `0d` starts none.
+There is no dozenal literal: `0d` starts none, and a number does not end before a letter, so `0d36` is one malformed number.
 
 ```ents Expr
 0d36
 ```
 
 ```errors
-Expected end of input
+0d36 is no number: dozenal literals (0d) were removed: write the number in decimal or hex
+```
+
+A digit outside its radix makes the whole literal malformed, not a shorter literal followed by a name:
+
+```ents Expr
+0b102
+```
+
+```errors
+0b102 is no number: a binary literal is 0b and digits 0 and 1
+```
+
+```ents Expr
+12a
+```
+
+```errors
+12a is no number: a number is digits, and a name cannot start with one
 ```
 
 A floating point literal:
