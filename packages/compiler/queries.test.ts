@@ -418,14 +418,14 @@ export func index_of(xs: []u32, x: u32) -> u32 => find(u32, xs, x)`
     test(`hover on a generic's own name is not that of a module name spelled the same (${what})`, () => {
       // By name, the parameter x was shown as the global x. What a generic's
       // own name is depends on the instance: it is shown with the type it is
-      // declared with and its type in each instance. With none, a use is not
-      // known to be the parameter, and only its declaration says what it is.
+      // declared with and its type in each instance. With none, the body is
+      // checked all the same (#282), and a use is the parameter.
       const { source, module, check } = setup(program)
       const declared = { name: 'x', type: 'T', kind: 'local' }
       const instances = [{ in: ['id(T = f64)'], type: 'f64' }]
       const own = what === 'instantiated' ? { ...declared, instances } : declared
       expect(hover(source, module, check, program.indexOf('x: T'))).toEqual(own)
-      expect(hover(source, module, check, program.indexOf('=> x\n') + 3)).toEqual(what === 'instantiated' ? own : null)
+      expect(hover(source, module, check, program.indexOf('=> x\n') + 3)).toEqual(own)
       const t = what === 'instantiated' ? { name: 'T', type: 'type', kind: 'type parameter', instances } : { name: 'T', type: 'type', kind: 'type parameter' }
       expect(hover(source, module, check, program.indexOf('T: type'))).toEqual(t)
       expect(hover(source, module, check, program.indexOf('-> T') + 3)).toEqual(t)
@@ -435,12 +435,13 @@ export func index_of(xs: []u32, x: u32) -> u32 => find(u32, xs, x)`
     })
   }
 
-  test('with no instance to go by, a name in a generic\'s body is not guessed', () => {
+  test('with no instance to go by, a name in a generic\'s body is the one its check finds', () => {
     const { source, module, check } = setup(helper + id)
-    for (const at of [(helper + id).indexOf('x: T'), (helper + id).indexOf('=> x\n') + 3]) {
-      expect(gotoDefinition(source, module, check, at)).toBeNull()
-      expect(findReferences(source, module, check, at)).toBeNull()
-      expect(rename(source, module, check, at)).toBeNull()
+    const param = (helper + id).indexOf('x: T')
+    const use = (helper + id).indexOf('=> x\n') + 3
+    for (const at of [param, use]) {
+      expect(gotoDefinition(source, module, check, at)?.location.offset).toBe(param)
+      expect(rename(source, module, check, at)?.locations.map(l => l.offset)).toEqual([param, use])
     }
     // What the body names in the module is still found.
     const calls = 'func twice(a: u32) -> u32 => a * 2\nfunc g(comptime T: type, n: u32) -> u32 => twice(n)\n'
@@ -540,10 +541,10 @@ export func has_byte(xs: []u8, x: u8) -> bool => find(xs, x) < xs.len`
     expect(hoverText(at('x: T') as HoverResult)).toBe('local x: T — in find(T = u64): u64; in find(T = u8): u8')
   })
 
-  test('a generic nothing has called shows its declarations as they are written, and nothing else inside', () => {
+  test('a generic nothing has called shows its declarations as they are written, and its uses as them', () => {
     const { source, module, check } = setup(code)
     expect(hover(source, module, check, code.indexOf('a: T'))).toEqual({ name: 'a', type: 'T', kind: 'local' })
-    expect(hover(source, module, check, code.indexOf('=> a') + 3)).toBeNull()
+    expect(hover(source, module, check, code.indexOf('=> a') + 3)).toEqual({ name: 'a', type: 'T', kind: 'local' })
   })
 
   test('outside a generic nothing is looked up in an instance', () => {
@@ -1540,6 +1541,37 @@ export func c(p: *P) -> u32 => p.n
     const field = program.indexOf('n: u32')
     const offsets = rename(source, module, check, field)?.locations.map(l => l.offset)
     expect(offsets).toEqual([field, program.indexOf('.n') + 1, program.lastIndexOf('.n') + 1])
+  })
+  test('edits a field reached through a value only a check knows the type of', () => {
+    const program = `type P = (n: u32, x: u32)
+func mk(x: u32) -> P => P(n: x, x: x)
+func pick(comptime T: type, comptime before: (T, T) -> bool, x: u32, t: T, u: T) -> u32 {
+  let p = mk(x)
+  let q = if before(t, u) { mk(x) } else { p }
+  for k in 3 { q = mk(k) }
+  return mk(x).n + p.n + q.n + [p][0].n
+}
+`
+    const { source, module, check } = setup(program)
+    const field = program.indexOf('n: u32')
+    const offsets = rename(source, module, check, field)?.locations.map(l => l.offset)
+    const uses = [...program.matchAll(/\.n\b/g)].map((m) => (m.index ?? 0) + 1)
+    expect(uses.length).toBe(4)
+    expect(offsets).toEqual([field, program.indexOf('n: x'), ...uses])
+  })
+  test('a generic nothing instantiates says nothing and makes nothing', () => {
+    const program = `type P = (n: u32, x: u32)
+func g(comptime T: type, comptime k: u32, t: T) -> T {
+  let s = "text"
+  let a = [t; k]
+  return max(t, a[0])
+}
+export func f(x: u32) -> u32 => x
+`
+    const { check } = setup(program)
+    expect(check.errors).toEqual([])
+    expect(check.warnings.map(w => w.message)).toEqual(["'g' is never used"])
+    expect(check.instances).toEqual([])
   })
   test('edits a field of a parameter whose type is an alias, of the struct or of a pointer to it', () => {
     const program = `type P = (n: u32, x: u32)
