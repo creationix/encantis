@@ -252,6 +252,13 @@ const MAX_APPLY_DEPTH = 1000
 // identity, so that what the expression is used for stays silent about it.
 const RECOVERY: ResolvedType = primitive('i32')
 
+// What the looks being made have marked as said, as a way to take each mark
+// back (see unsaid): null outside a look.
+let lookMarks: (() => void)[] | null = null
+function marked(undo: () => void): void {
+  lookMarks?.push(undo)
+}
+
 // Whether the binding of a pattern declared at `offset` (a match arm's, an if
 // let's) is a refused value: a name of a refused pattern. The editor shows it
 // with no type, where it is bound and where it is used.
@@ -2597,28 +2604,20 @@ class CheckContext {
   // application that fails (cached as nothing), its declaration found wrong
   // (not valid, its names checked), an unknown name in a length. The next
   // use (the function's body, module code, a later test) says them.
+  // Each mark is logged where it is made (marked), in whichever module's
+  // context it is made: a look at an imported generic type says its errors
+  // in the module that declares it.
   private unsaid<T>(look: () => T): T {
     const errors = this.errors.length
     const reported = this.errorsReported
-    // A cache and a set keep their order: what the look added is at the end.
-    const typeFuncs: { sym: Symbol & { kind: 'typefunc' }; valid: boolean; named?: true; cached: number }[] = []
-    for (const sym of this.moduleScope.symbols.values()) {
-      if (sym.kind === 'typefunc') typeFuncs.push({ sym, valid: sym.valid, named: sym.named, cached: sym.cache.size })
-    }
-    const unknown = this.unknownInTypes.size
+    const outer = lookMarks
+    lookMarks = []
     try {
       return look()
     } finally {
-      if (this.errorsReported > reported) {
-        for (const { sym, valid, named, cached } of typeFuncs) {
-          if (valid && !sym.valid) {
-            sym.valid = true
-            sym.named = named
-          }
-          for (const [key, type] of [...sym.cache].slice(cached)) if (type === RECOVERY) sym.cache.delete(key)
-        }
-        for (const at of [...this.unknownInTypes].slice(unknown)) this.unknownInTypes.delete(at)
-      }
+      const marks = lookMarks
+      lookMarks = outer
+      for (const undo of marks.reverse()) undo()
       this.errors.length = errors
       this.errorsReported = reported
     }
@@ -6387,6 +6386,7 @@ class CheckContext {
     const unknown = unknownNames(expr).find((name) => !this.lookup(name.name) && !this.isLeftOut(name.name) && !this.signatureNames?.has(name.name) && !this.valueNames.has(name.name))
     if (unknown) {
       if (!this.unknownInTypes.has(unknown.span.start)) this.error(unknown.span.start, this.unknownIdentifier(unknown.name, true))
+      if (!this.unknownInTypes.has(unknown.span.start)) marked(() => this.unknownInTypes.delete(unknown.span.start))
       this.unknownInTypes.add(unknown.span.start)
       return null
     }
@@ -11965,7 +11965,7 @@ class CheckContext {
     for (const sym of this.typeFuncs) {
       const { decl } = sym
       const reject = (offset: number, message: string) => {
-        sym.valid = false
+        this.invalid(sym)
         this.error(offset, message)
       }
       // A parameter is a type or a number: comptime T: type, comptime n: u32.
@@ -12025,7 +12025,7 @@ class CheckContext {
       if (!growing) continue
       this.error(growing.span.start, `generic type '${sym.decl.ident}' refers to itself with a type argument that grows, ${typeText(growing)}: applying it would never end`)
       // One error for the whole round: the others on it are part of the same mistake.
-      for (const member of round) member.valid = false
+      for (const member of round) this.invalid(member)
     }
   }
 
@@ -12228,7 +12228,7 @@ class CheckContext {
     if (refs.length > 0 && containsByValue(resolved.type, refs)) {
       for (const ref of refs) ref.target = RECOVERY
       if (typefunc.valid) owner.declarationError(typefunc.decl.span.start, `generic type '${name}' contains itself: a type can only refer to itself through a pointer or a slice`)
-      typefunc.valid = false
+      this.invalid(typefunc)
       return RECOVERY
     }
     for (const ref of refs) ref.target = resolved
@@ -12253,6 +12253,7 @@ class CheckContext {
     // more. The error was reported once, for the first use; another use of
     // the same application gets the same nothing.
     if (failed) {
+      if (settled && !typefunc.cache.has(key)) marked(() => typefunc.cache.delete(key))
       if (settled) typefunc.cache.set(key, RECOVERY)
       // Another module that applied it is told too, at its use, as it is
       // of an instance it asked for (reportToRequesters)
@@ -12283,11 +12284,12 @@ class CheckContext {
   // each application would say it for its own arguments, and one nobody
   // applies is only parsed. Every type name a body can use is known by then.
   checkNamesOf(sym: Symbol & { kind: 'typefunc' }): void {
+    if (!sym.named) marked(() => delete sym.named)
     sym.named = true
     const { decl } = sym
     const params = new Map(decl.params.map((p) => [p.ident as string, isTypeParam(p) ? 'param' : 'value'] as const))
     const reject = (offset: number, message: string) => {
-      sym.valid = false
+      this.invalid(sym)
       this.declarationError(offset, message)
     }
     for (const used of typeUses(decl.body)) {
@@ -14094,6 +14096,16 @@ class CheckContext {
     return best
   }
 
+  // A generic type found wrong where it is declared, which a look takes back
+  private invalid(sym: Symbol & { kind: 'typefunc' }): void {
+    if (sym.valid) {
+      marked(() => {
+        sym.valid = true
+      })
+    }
+    sym.valid = false
+  }
+
   error(offset: number, message: string, notes?: NonNullable<TypeError['notes']>): void {
     this.errorsReported++
     // In the body of a generic type, an error of the application being made
@@ -14110,6 +14122,10 @@ class CheckContext {
     const said = withoutHint(error.message)
     if (!this.errors.some((e) => e.offset === error.offset && withoutHint(e.message) === said)) {
       this.errors.push(error)
+      marked(() => {
+        const at = this.errors.indexOf(error)
+        if (at >= 0) this.errors.splice(at, 1)
+      })
     }
     const inst = offset >= INSTANCE_STRIDE ? this.instances[Math.floor(offset / INSTANCE_STRIDE) - 1] : undefined
     if (inst) this.errorsIn.set(error, { inst, message })
