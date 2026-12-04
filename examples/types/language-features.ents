@@ -73,7 +73,7 @@ func sum_range(n: u32) -> (total: u32) {
 
 func fibonacci(n: u32) -> (a: u32) {
   let b: u32 = 1
-  for i in n {
+  for _ in n {
     set a, b = (b, a + b)  // both are computed before either is set
   }
 }

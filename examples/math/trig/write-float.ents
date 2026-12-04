@@ -47,7 +47,7 @@ export func write_float(buf: []mut u8, val: f64) -> []u8 {
     return ptr[..i] when i >= buf.len
     // The smallest fraction the room after the '.' can show: 10^-digits
     let precision = 1.0
-    for j in buf.len - i - 1 {
+    for _ in buf.len - i - 1 {
       precision *= 0.1
     }
     if frac >= precision {

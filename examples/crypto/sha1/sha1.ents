@@ -73,7 +73,7 @@ export func sha1(input: []u8, output: *mut [20]u8) {
   state[..] = iv
 
   let ptr = input.ptr
-  for i in input.len / block_size {
+  for _ in input.len / block_size {
     compress(ptr as *[block_size]u8)
     ptr += block_size
   }

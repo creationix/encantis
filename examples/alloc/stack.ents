@@ -113,7 +113,7 @@ test "break, continue and return run the blocks they leave, newest first" {
 
 test "the trace keeps the last notes, however many are made" {
   traced = 0
-  for i in 3000 {
+  for _ in 3000 {
     order(5)
   }
   assert traced == 24000

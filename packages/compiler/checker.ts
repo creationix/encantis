@@ -4160,6 +4160,11 @@ class CheckContext {
       this.error(decl.pattern.span.start, 'global destructuring is not supported yet')
       return
     }
+    // A global is a name the module keeps: _ binds nothing
+    if (name === '_') {
+      this.error(decl.pattern.span.start, 'a global needs a name: _ binds nothing')
+      return
+    }
     if (this.takenByGeneric(name, decl.span.start)) return
     if (this.takenByAnother(name, decl.span.start, 'value')) return
 
@@ -5319,7 +5324,16 @@ class CheckContext {
   // name places it where a tuple literal `value` has a field of that name.
   // Null where a part names no variable, or where only the value's type says
   // which field a name picks.
-  private setTarget(pattern: AST.Pattern, value: AST.Expr | null): ResolvedType | null {
+  // `source`: where the value is no literal written out to the pattern's
+  // depth, the value that is, and the path of fields down to the part the
+  // pattern stands for.
+  private setTarget(pattern: AST.Pattern, value: AST.Expr | null, source?: { root: AST.Expr; path: number[] }): ResolvedType | null {
+    // What _ is given is the value's own to say: its type by itself, and the
+    // other parts still give theirs (`set (a, _) = (1, 2)` with a: i64).
+    if (pattern.kind === 'IdentPattern' && pattern.name === '_') {
+      const own = value ? this.alone(value) : source ? this.discardedPart(source.root, source.path) : null
+      return own ? this.concretize(own) : null
+    }
     if (pattern.kind === 'IdentPattern') {
       // A name that is no variable is reported where the pattern is
       // checked: what it is given says nothing more.
@@ -5335,7 +5349,8 @@ class CheckContext {
         if (!given) return null
         break
       }
-      const type = this.setTarget(element.pattern, given ? argValue(given[i]) : null)
+      const type = given ? this.setTarget(element.pattern, argValue(given[i]))
+        : this.setTarget(element.pattern, null, value ? { root: value, path: [i] } : source && { root: source.root, path: [...source.path, i] })
       if (!type) return null
       fields.push(field(null, type))
     }
@@ -5354,9 +5369,31 @@ class CheckContext {
     return tuple(fields)
   }
 
+  // The type of the part at `path` of a value that is no literal written
+  // out to that depth: what a _ in a set takes. Where the value is an if or
+  // a match, its branches each give only that part, in their own scopes
+  // (an if let's binding) and agreeing as branches do: their other parts,
+  // which each meet a variable's type, may differ (x: i32 in one, y: u32 in
+  // the other).
+  private discardedPart(root: AST.Expr, path: number[]): ResolvedType | null {
+    const projected = projectBranches(root, path, (body) => bodyExits(body, this.exhaustive))
+    if (projected && projected !== root) {
+      const own = this.alone(projected)
+      if (own) return own
+    }
+    let type = this.alone(root)
+    for (const i of path) {
+      const u = type ? unwrap(type) : null
+      type = u?.kind === 'tuple' ? (u.fields[i]?.type ?? null) : null
+    }
+    return type
+  }
+
   private validatePatternBindingsExist(pattern: AST.Pattern, type: ResolvedType): void {
     switch (pattern.kind) {
       case 'IdentPattern': {
+        // _ sets nothing: the value is dropped
+        if (pattern.name === '_') break
         const sym = this.lookup(pattern.name)
         if (!sym) {
           this.error(pattern.span.start, `cannot set '${pattern.name}': not defined (use 'let' to create a new binding)`)
@@ -5391,6 +5428,7 @@ class CheckContext {
             this.error(pattern.span.start, `cannot set '${varName}' (${typeToString(sym.type)}) from a field of type ${typeToString(fieldType)}`)
           }
         }
+        this.checkPatternParts(pattern, unwrappedType, type)
         for (const element of pattern.elements) {
           if (element.kind === 'named') {
             const varName = element.binding ?? element.field
@@ -5413,7 +5451,7 @@ class CheckContext {
             fits(varName, field?.type)
           } else {
             const fieldType = unwrappedType.fields[pattern.elements.indexOf(element)]?.type
-            this.validatePatternBindingsExist(element.pattern, fieldType ?? type)
+            this.validatePatternBindingsExist(element.pattern, fieldType ?? RECOVERY)
             if (element.pattern.kind === 'IdentPattern') fits(element.pattern.name, fieldType)
           }
         }
@@ -5499,6 +5537,11 @@ class CheckContext {
     scope: Scope, name: string, type: ResolvedType | null, at: number, kind: BindingKind,
     node: AST.ForBinding | AST.IfExpr | AST.ElifBranch | AST.MatchArm, defAt = at,
   ): void {
+    // A loop's _ binds nothing: no name to clash, none to read
+    if (name === '_') {
+      if (type) this.types.set(typeKey(defAt, 'Binding'), type)
+      return
+    }
     const outer = this.currentScope
     this.currentScope = scope
     const existing = this.lookup(name)
@@ -5534,6 +5577,11 @@ class CheckContext {
   bindPattern(pattern: AST.Pattern, type: ResolvedType): void {
     switch (pattern.kind) {
       case 'IdentPattern': {
+        // _ binds nothing: the value is dropped (6.5)
+        if (pattern.name === '_') {
+          this.types.set(typeKey(pattern.span.start, pattern.kind), type)
+          break
+        }
         const existing = this.lookup(pattern.name)
         const refused = !!existing && !this.declared.has(pattern)
         const nestedFirst = this.nestedNamedBefore(pattern.name, pattern.span.start)
@@ -5579,7 +5627,7 @@ class CheckContext {
         // elements alike.
         this.types.set(typeKey(pattern.span.start, pattern.kind), unwrappedType)
 
-        let tooMany = false
+        this.checkPatternParts(pattern, unwrappedType, type)
         for (const element of pattern.elements) {
           if (element.kind === 'named') {
             // Named pattern: (x: a, y: b) or shorthand (x:, y:)
@@ -5595,9 +5643,7 @@ class CheckContext {
             // Positional pattern: (a, b) - match by index
             const index = pattern.elements.indexOf(element)
             if (index >= unwrappedType.fields.length) {
-              // Said once, at the first part too many
-              if (!tooMany) this.error(pattern.span.start, `tuple has ${unwrappedType.fields.length} fields, but pattern has ${pattern.elements.length}`)
-              tooMany = true
+              // Said once, by checkPatternParts
               this.bindPattern(element.pattern, RECOVERY)
               continue
             }
@@ -5607,6 +5653,33 @@ class CheckContext {
         }
         break
       }
+    }
+  }
+
+  // A pattern by position has a part for each field of the value, _ for one
+  // it skips, and no field is taken by two parts (6.5): nothing is dropped
+  // or left unset without a word. One with a part by name takes the fields
+  // it names, and those its parts by position are at. Said once, at the
+  // pattern.
+  private checkPatternParts(pattern: AST.TuplePattern, tuple: TupleRT, type: ResolvedType): void {
+    const fields = tuple.fields
+    const parts = pattern.elements.length
+    const byPosition = pattern.elements.every((e) => e.kind === 'positional')
+    if ((byPosition && parts !== fields.length) || parts > fields.length) {
+      const skip = parts < fields.length ? ': a pattern by position has a part for each field, _ for one it skips' : ''
+      this.error(pattern.span.start, `tuple has ${fields.length} fields, but pattern has ${parts}${skip}`)
+      return
+    }
+    const taken = new Set<number>()
+    for (const [i, element] of pattern.elements.entries()) {
+      const index = element.kind === 'named' ? fields.findIndex((f) => f.name === element.field) : i
+      if (index < 0) continue
+      if (taken.has(index)) {
+        const name = fields[index].name
+        this.error(pattern.span.start, `${name ? `field '${name}'` : `field ${index}`} of ${typeToString(type)} is taken by two parts of the pattern`)
+        return
+      }
+      taken.add(index)
     }
   }
 
@@ -16392,7 +16465,53 @@ function standIn(constants: ResolvedType[]): ResolvedType {
   return values.length > 1 ? { ...stood, values } : stood
 }
 
-// Each value of \`l op r\` where one of them is an if or a match of constants,
+// A value with each tuple literal it ends in, through the branches of ifs
+// and matches, taken down to its part at `path`: null where an end is no
+// literal written out to that depth. The branches are new nodes around the
+// statements of the old. A branch that exits (`return 0`) gives no value,
+// and is kept as it is.
+function projectBranches(expr: AST.Expr, path: number[], exits: (body: AST.FuncBody | AST.Expr) => boolean): AST.Expr | null {
+  if (path.length === 0) return expr
+  const u = ungrouped(expr)
+  if (u.kind === 'TupleExpr') {
+    const element = u.elements[path[0]]
+    const part = element && !element.name ? argValue(element) : null
+    return part ? projectBranches(part, path.slice(1), exits) : null
+  }
+  const body = (b: AST.FuncBody): AST.FuncBody | null => {
+    if (exits(b)) return b
+    if (b.kind === 'ArrowBody') {
+      const e = projectBranches(b.expr, path, exits)
+      return e && { ...b, expr: e }
+    }
+    const last = b.stmts.at(-1)
+    if (b.kind !== 'Block' || last?.kind !== 'ExpressionStmt') return null
+    const e = projectBranches(last.expr, path, exits)
+    return e && { ...b, stmts: [...b.stmts.slice(0, -1), { ...last, expr: e }] }
+  }
+  if (u.kind === 'IfExpr' && u.else_) {
+    const then = body(u.thenBranch)
+    const elifs = u.elifs.map((elif) => {
+      const b = body(elif.thenBranch)
+      return b && { ...elif, thenBranch: b }
+    })
+    const otherwise = body(u.else_)
+    if (!then || !otherwise || elifs.some((b) => !b)) return null
+    return { ...u, thenBranch: then, elifs: elifs as AST.ElifBranch[], else_: otherwise }
+  }
+  if (u.kind === 'MatchExpr') {
+    const arms = u.arms.map((arm) => {
+      const b = arm.body.kind === 'Block' || arm.body.kind === 'ArrowBody' ? body(arm.body)
+        : exits(arm.body) ? arm.body : projectBranches(arm.body as AST.Expr, path, exits)
+      return b && { ...arm, body: b }
+    })
+    if (arms.some((a) => !a)) return null
+    return { ...u, arms: arms as AST.MatchArm[] }
+  }
+  return null
+}
+
+// Each value of `l op r` where one of them is an if or a match of constants,
 // computed exactly; null where one can't be (a quotient by 0), or there
 // would be too many.
 function eachValue(op: string, l: ComptimeIntRT, r: ComptimeIntRT): bigint[] | null {

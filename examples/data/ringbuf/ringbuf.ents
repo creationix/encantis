@@ -73,7 +73,7 @@ test "ring buffer" {
     for i in 200 {
       push(i as u8)
     }
-    for i in 200 {
+    for _ in 200 {
       pop()
     }
     assert is_empty()

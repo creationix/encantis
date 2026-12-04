@@ -299,7 +299,7 @@ func slide(x: f32, y: f32, dx: f32, dy: f32, r: f32) -> (nx: f32, ny: f32, hit_x
 // of the tile. After 64 tries it settles for where the lantern is.
 func open_tile(away: f32) -> (x: f32, y: f32) {
   let p: *Player = &world.player
-  for i in 64 {
+  for _ in 64 {
     x = (rand() % map_w) as f32 + 0.5
     y = (rand() % map_h) as f32 + 0.5
     let dx = x - p.x
@@ -312,7 +312,7 @@ func open_tile(away: f32) -> (x: f32, y: f32) {
 
 // Sends n motes flying out of (x, y) in random directions, at about `speed`.
 func burst(x: f32, y: f32, n: u32, speed: f32, color: u32) {
-  for i in n {
+  for _ in n {
     let k = world.next_mote
     let m = &world.motes[k]
     let angle = rand01() * 6.2831853
@@ -687,7 +687,7 @@ test "a game starts from the title and plays" {
   // commands any of them wrote.
   func play(n: u32, buttons: u32) -> u32 {
     let most: u32 = 0
-    for i in n { most = max(most, frame(16.0, 800.0, 600.0, buttons, 0.0, 0.0)) }
+    for _ in n { most = max(most, frame(16.0, 800.0, 600.0, buttons, 0.0, 0.0)) }
     return most
   }
 
@@ -773,11 +773,11 @@ test "a dash is as fast on a diagonal, or with the stick part way, as straight" 
   frame(16.0, 800.0, 600.0, btn_right | btn_dash, 0.0, 0.0)
   frame(16.0, 800.0, 600.0, btn_right | btn_dash, 0.0, 0.0)
   assert speed() == dash_speed
-  for i in 60 { frame(16.0, 800.0, 600.0, 0, 0.0, 0.0) }   // the cooldown
+  for _ in 60 { frame(16.0, 800.0, 600.0, 0, 0.0, 0.0) }   // the cooldown
   frame(16.0, 800.0, 600.0, btn_left | btn_down | btn_dash, 0.0, 0.0)
   frame(16.0, 800.0, 600.0, btn_left | btn_down | btn_dash, 0.0, 0.0)
   assert abs(speed() - dash_speed) < 0.001
-  for i in 60 { frame(16.0, 800.0, 600.0, 0, 0.0, 0.0) }
+  for _ in 60 { frame(16.0, 800.0, 600.0, 0, 0.0, 0.0) }
   frame(16.0, 800.0, 600.0, btn_dash, 0.5, 0.0)
   frame(16.0, 800.0, 600.0, btn_dash, 0.5, 0.0)
   assert speed() == dash_speed
