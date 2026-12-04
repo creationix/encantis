@@ -1,6 +1,8 @@
 import { describe, test, expect } from 'bun:test'
+import { join } from 'node:path'
+import { Glob } from 'bun'
 import { parse } from './parser'
-import { typecheck, typecheckProgram } from './checker'
+import { lookChecks, typecheck, typecheckProgram } from './checker'
 import { loadModule } from './loader'
 import { buildMeta } from './meta'
 import {
@@ -1609,5 +1611,38 @@ func mk(comptime T: type, v: u8) -> Color => Rgb(r: v, g: 0)
     const field = program.indexOf('r: u8')
     const offsets = rename(source, module, check, field)?.locations.map(l => l.offset)
     expect(offsets).toEqual([field, program.indexOf('r: v')])
+  })
+})
+
+describe('a look at a generic nothing instantiates', () => {
+  // It is taken back by the size of each table before it (onlyNames), which
+  // holds where the look only adds: checked here on every program of the
+  // repository and on the generics of this file's tests.
+  test('only adds to what the checker holds', async () => {
+    const root = join(import.meta.dir, '../..')
+    lookChecks.appendOnly = true
+    try {
+      setup(`type P = (n: u32, x: u32)
+func mk(x: u32) -> P => P(n: x, x: x)
+func pick(comptime T: type, comptime before: (T, T) -> bool, x: u32, t: T, u: T) -> u32 {
+  let p = mk(x)
+  let q = if before(t, u) { mk(x) } else { p }
+  for k in 3 { q = mk(k) }
+  return mk(x).n + p.n + q.n + [p][0].n
+}
+`)
+      let files = 0
+      for (const dir of ['lib', 'examples']) {
+        for await (const file of new Glob('**/*.ents').scan(join(root, dir))) {
+          const path = join(root, dir, file)
+          const load = await loadModule(path)
+          if (load.errors.length === 0) typecheckProgram(load.modules, path)
+          files++
+        }
+      }
+      expect(files).toBeGreaterThan(50)
+    } finally {
+      lookChecks.appendOnly = false
+    }
   })
 })

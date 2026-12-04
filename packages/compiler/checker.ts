@@ -255,6 +255,11 @@ const MAX_APPLY_DEPTH = 1000
 // identity, so that what the expression is used for stays silent about it.
 const RECOVERY: ResolvedType = primitive('i32')
 
+// Checks the tests turn on. appendOnly: a look at a generic nothing
+// instantiates (onlyNames) adds to the checker's tables and changes nothing
+// they held, so taking back what it added takes back all it did.
+export const lookChecks = { appendOnly: false }
+
 // What the looks being made have marked as said, as a way to take each mark
 // back (see unsaid): null outside a look.
 let lookMarks: (() => void)[] | null = null
@@ -13292,15 +13297,25 @@ class CheckContext {
   // are added in), and what it added is of no code (codegen reads them as
   // the program's: the types of usesMemory, the literals settleLiterals lays out).
   private onlyNames(look: () => void): void {
-    const kept = new Set<unknown>([this.references, this.symbolRefs, this.fieldUses, this.firstUses, this.varFrames])
-    const sizes: [Map<unknown, unknown> | Set<unknown> | unknown[], number][] = []
-    for (const value of Object.values(this)) {
+    // What names are, kept; and the scratch of one application of a generic
+    // type, cleared at the next (applyMade), which nothing reads after it
+    const kept = new Set<unknown>([this.references, this.symbolRefs, this.fieldUses, this.firstUses, this.varFrames, this.applyMade])
+    type Table = Map<unknown, unknown> | Set<unknown> | unknown[]
+    const sizes: { name: string; table: Table; size: number; before?: unknown[] }[] = []
+    const entries = (table: Table): unknown[] => (Array.isArray(table) ? [...table] : [...table.entries()].flat())
+    for (const [name, value] of Object.entries(this)) {
       if (kept.has(value)) continue
-      if (value instanceof Map || value instanceof Set) sizes.push([value, value.size])
-      else if (Array.isArray(value)) sizes.push([value, value.length])
+      if (!(value instanceof Map || value instanceof Set || Array.isArray(value))) continue
+      const size = Array.isArray(value) ? value.length : value.size
+      sizes.push({ name, table: value, size, ...(lookChecks.appendOnly ? { before: entries(value) } : {}) })
     }
     look()
-    for (const [table, size] of sizes) {
+    for (const { name, table, size, before } of sizes) {
+      // That the look only added to it, where the tests ask (lookChecks)
+      if (before) {
+        const now = entries(table)
+        if (before.some((entry, i) => entry !== now[i])) throw new Error(`a look at a generic changed what '${name}' held before it`)
+      }
       if (Array.isArray(table)) table.length = Math.min(table.length, size)
       else for (const key of [...table.keys()].slice(size)) table.delete(key)
     }
@@ -14254,7 +14269,7 @@ class CheckContext {
   }
 
   private declaredFieldAt(name: string, type: ResolvedType, offset: number): ResolvedField {
-    const at = { file: this.filePath ?? '', offset: offset % INSTANCE_STRIDE }
+    const at = this.fieldDecls.get(offset) ?? { file: this.filePath ?? '', offset: offset % INSTANCE_STRIDE }
     this.fieldDecls.set(offset, at)
     return { name, type, at }
   }
