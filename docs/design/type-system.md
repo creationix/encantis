@@ -18,7 +18,7 @@
 | Soundness (§9) | **Registers trusted, memory checked when read:** validate pointer-bearing values on load; check or prove every register birth; plain pointers have no default; ranged casts checked or `unsafe`. Allocator memory is ordinary (the write-only rule was dropped once loads validate) |
 | After Codex's review (§5.1, §5.2, §5.5, §5.9) | **W2 narrowed** to numbers, with exact unification and single coercions elsewhere. **Integer constants stay integers** (`7 / 2` is 3). **`T: storable`** for memory, **uniform indexing** (`xs[i]` is the element, `&xs[i]` a row pointer), and the classes `num`, `int`, `float`, `eq`, `ord`. Marks only in registers, `top_address()` split from `mark()`, and `reset` asserts `at <= top` |
 | After the second review (§5.5, §5.12, §9) | **`[N][M]T` is always nested arrays,** and a table of row pointers is written `[N]*[M]T`. **A plain pointer is never 0.** **Host-writable globals are validated when read,** imported ones once at start, and boundary values recursively. **Pointer casts can't enlarge an extent.** **Bulk operations check their spans.** **`--checks none` refuses unbounded recursion** |
-| Branded types (§5.13, §5.14) | **`type RopeId = brand u32`, an opaque id.** Untyped literals adapt; typed values need `as` in and out. A brand compares with the same brand or a constant (giving `bool`), and nothing else: arithmetic and indexing go through `as` |
+| Branded types (§5.13, §5.14) | **`type RopeId = brand u32`, an opaque id.** Untyped literals adapt; typed values need `as` in and out. A brand compares with the same brand or a constant, and nothing else. **Tables claim their brand:** `[RopeId]Rope` is indexed only by a `RopeId`, `[Slot]u32` with `Slot = brand u32#8` is 8 elements proven by type, and `for id, x in ropes` gives `id: RopeId` |
 | After the third review (§5.14) | **A variable takes the widest type its uses accept** (the greatest lower bound of its typed uses, else the least of what flows in). **Operands meet at one of their own types,** never a third. **A proof never changes a type:** an unproven index is an error outside `if let` and `??`. **A literal in a generic must fit every type of its class.** Linear marks guarantee resets on normal exits only |
 | Effects (§5.11) | **E1:** inferred effects with no syntax, shown in hover and the C header, and required only where a rule needs them |
 
@@ -689,7 +689,29 @@ Breaking: an optional element bound for later, `let e = names[i]`, becomes `if l
 - `s + 1` for a `Slot = brand u32#8` could be 8, which is no `Slot`;
 - `ropes[cell_id]` passed whenever a brand indexed like its base.
 
-A table's association with its brand lives in its accessor, `rope(id: RopeId) -> *Rope`, the one place that writes `as`.
+**Tables claim their brand (decided after the owner asked whether opaque brands are useful without it).** Opaque brands on their own would push `as` to every place a table is indexed, `ropes[c as u32]`, and that cast erases the brand at exactly the site the brand was meant to protect. So an array or slice type can name its index type:
+
+```ents
+type RopeId = brand u32
+type CellId = brand u32
+type Slot = brand u32#8
+
+data squares: [Slot]u32 = [0, 1, 4, 9, 16, 25, 36, 49]   // 8 elements: Slot's range gives the length
+
+func f(ropes: [RopeId]Rope, r: RopeId, c: CellId, s: Slot) {
+  let a = ropes[r]               // ok: a RopeId indexes it (checked against .len as usual)
+  let b = ropes[c]               // error: [RopeId]Rope is indexed by RopeId, not CellId
+  let q = squares[s]             // ok, and proven by Slot's range: no check
+  for id, rope in ropes { ... }  // id: RopeId
+}
+```
+
+- **`[B]T` for a brand `B`.** A brand of a ranged integer, `brand u32#N`, gives the length: `[Slot]u32` is a fixed array of `N` elements, and its indexes are proven by their type. A brand of an unranged integer gives a slice indexed by `B`, with its length checked as for `[]T`. `*[B]T`, `[B]mut T` and the other pointer forms follow.
+- The index of a claimed array is its brand, or an untyped constant. A plain integer needs `as B`, which is the one deliberate place an id is made.
+- **Its loop index has the brand:** `for id, x in ropes` gives `id: B`, so iteration needs no arithmetic on ids.
+- **Unchanged:** a plain `[N]T` or `[]T` is still indexed by plain integers. A brand doesn't index one without `as`.
+- **The syntax is unambiguous,** because a type name starts with a capital letter and a constant length doesn't (§1.3).
+- **Layout and code** are the base array's. `[RopeId]Rope` is a `[]Rope` in registers and in memory, and converts to and from one with `as`.
 
 **Corrected: linear marks after a trap.** §9 said a trap that skips a reset is harmless because "the module has stopped". It hasn't: the host may call the same instance again after a trap, and no deferred expression runs for the trapped call (reference §11). The bump stack is then left above the trapped call's mark. That's a leak, not unsafety: every pointer stays inside memory. **The guarantee is for normal exits:** on every path that returns, each mark is reset. A host that keeps an instance after a trap can call an exported `reset_all()` that sets the stack top back to its base.
 
