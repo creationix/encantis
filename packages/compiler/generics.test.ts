@@ -3593,6 +3593,38 @@ test "found" {
 }`
     expect(await runTestsOfSource(source)).toEqual({ ran: ['found'], failed: [] })
   })
+
+  // #381: the signatures are compared once the types they name are declared
+  test('a type alias names a function whose signature uses a type declared below both', () => {
+    const above = `type B = Box(u32, hash)
+func Box(comptime K: type, comptime hash: (K) -> u32) -> type => (k: K)
+export func f(b: B) -> u32 => b.k
+`
+    expect(errorsOf(`${above}type A = u32\nfunc hash(x: A) -> u32 => x`)).toEqual([])
+    expect(errorsOf(`${above}type A = u64\nfunc hash(x: A) -> u32 => x as u32`)).toEqual(["'hash' is (A) -> u32, but 'Box' needs hash: (u32) -> u32"])
+  })
+
+  // #381: an import with no local name is called by the import's name
+  test('a type alias names an imported function by the name it is called by', async () => {
+    const source = `import "env" "hash" func (x: u32) -> u32
+type B = Box(u32, hash)
+func Box(comptime K: type, comptime hash: (K) -> u32) -> type => (k: K)
+func apply(comptime f: (u32) -> u32, b: Box(u32, f)) -> u32 => f(b.k)
+export func g(b: B) -> u32 => apply(b)`
+    expect(errorsOf(source)).toEqual([])
+    expect(funcs(await watOfSource(source))).toContain('apply<hash>')
+  })
+
+  // #381: one found through an argument's type is checked as one written is
+  test('a function found through an argument\'s type has the type the parameter declares', () => {
+    const source = `func Box(comptime K: type, comptime hash: (K) -> u32) -> type => (k: K)
+func hash(x: u32) -> u32 => x
+func apply(comptime f: (u64) -> u32, b: Box(u32, f)) -> u32 => b.k
+export func g(b: Box(u32, hash)) -> u32 => apply(b) + b.apply()
+export func h(b: Box(u32, hash)) -> u32 => apply(hash, b)`
+    const error = "'hash' is (u32) -> u32, but 'apply' needs f: (u64) -> u32"
+    expect(errorsOf(source)).toEqual([error, error, error])
+  })
 })
 
 describe('generic types and comptime functions in a program of two modules', () => {
