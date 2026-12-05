@@ -18,6 +18,7 @@
 | Soundness (§9) | **Registers trusted, memory checked when read:** validate pointer-bearing values on load; check or prove every register birth; plain pointers have no default; ranged casts checked or `unsafe`. Allocator memory is ordinary (the write-only rule was dropped once loads validate) |
 | After Codex's review (§5.1, §5.2, §5.5, §5.9) | **W2 narrowed** to numbers, with exact unification and single coercions elsewhere. **Integer constants stay integers** (`7 / 2` is 3). **`T: storable`** for memory, **uniform indexing** (`xs[i]` is the element, `&xs[i]` a row pointer), and the classes `num`, `int`, `float`, `eq`, `ord`. Marks only in registers, `top_address()` split from `mark()`, and `reset` asserts `at <= top` |
 | After the second review (§5.5, §5.12, §9) | **`[N][M]T` is always nested arrays,** and a table of row pointers is written `[N]*[M]T`. **A plain pointer is never 0.** **Host-writable globals are validated when read,** imported ones once at start, and boundary values recursively. **Pointer casts can't enlarge an extent.** **Bulk operations check their spans.** **`--checks none` refuses unbounded recursion** |
+| Branded types (§5.13) | **`type RopeId = brand u32`.** Untyped literals adapt, typed values need `as` in and out, and an operator on the same brand or a brand and a constant keeps the brand. Indexing works as for the base, and ranges keep their proofs |
 | Effects (§5.11) | **E1:** inferred effects with no syntax, shown in hover and the C header, and required only where a rule needs them |
 
 **Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
@@ -600,6 +601,51 @@ Never per access: a pointer loaded once and used in a loop is checked once, and 
 - **Plain pointers have no default.** Today `let p: *u32` is null, and address 0 is real memory in wasm. A plain pointer is declared with a value, as a plain host reference is, and `?*T` is the type that may be none.
 
 **Call depth (decided after the second review): `--checks none` refuses unbounded recursion.** `none` doesn't count call depth, so recursion with no bound (a walk of a tree that could be cyclic) can exhaust the host's native stack while every access is valid. `encantis lib --checks none` refuses a module whose call graph has a cycle, unless the compiler can bound its depth (such as recursion on a comptime value, which instances unroll). Recursive code uses `guard` or `bounds`, or is rewritten with an explicit worklist. Non-recursive code pays nothing.
+
+### 5.13 Branded types
+
+**Requested by the owner (2026-12-04):** branded numbers and strings, so that an index into one table can't be used for another, and a plain integer can't stand in for either.
+
+**Today:** `type Name = T` is only an alias. `type Meters = u32` and `type Feet = u32` are both `u32`, and either passes where the other is wanted (reference §2.11). The checker has an undocumented `@Name` prefix for "unique" types; brands replace it.
+
+**Decided:**
+
+```ents
+type RopeId = brand u32
+type CellId = brand u32
+type Name = brand []u8
+
+func rope(id: RopeId) -> *Rope => ...
+
+let r: RopeId = 3          // an untyped literal becomes a brand, as it becomes any type
+let c = 5 as CellId        // a typed value takes a brand only through as
+rope(c)                    // error: cannot assign CellId to RopeId
+rope(n)                    // with n: u32, error: cannot assign u32 to RopeId
+let k = r as u32           // out of a brand only through as, too
+let next = r + 1           // RopeId: a brand with a constant keeps the brand
+let gap = next - r         // RopeId: a brand with the same brand keeps it
+ropes[r]                   // a branded integer indexes like its base
+let who: Name = "rope"     // a string literal takes a string brand
+```
+
+The four rules:
+1. **Syntax: `brand T` in the type position,** for any `T`: `brand u32`, `brand u32#64`, `brand []u8`, `brand *Node`. `type A = B` stays an alias, so a brand is always visible where it's declared.
+2. **Untyped literals adapt** to a brand as to any type: `rope(0)`, `let r: RopeId = 3`, and a string literal for a brand of `[]u8`. A *typed* value, such as a `u32` variable, a value of another brand or a call's result, takes a brand only through `as`.
+3. **No implicit unwrap.** A brand is never used as its base type implicitly: `r as u32` reads it as a number. A brand isn't in the solver's widening chains (§5.2): it unifies only with itself.
+4. **Operators keep the brand.** An operator applies when both operands are the same brand, or one is the brand and the other an untyped constant, and its result has the brand: `r + 1`, `r - s`, `r & 7`, `r < s`. Mixing with a plain integer or another brand needs `as`. A branded integer indexes arrays and slices as its base does, and a brand of a ranged type keeps the range's proofs: with `type Slot = brand u32#8`, `squares[s]` needs no check.
+
+**What it costs:**
+- Nothing at run time: a brand exists only in the checker, and its wasm is its base type's.
+- A new kind of `ResolvedType`, compared by its declaration.
+- One rule in the coercion function: a brand meets only itself and untyped constants.
+- An operator rule: the result takes the brand of its branded operand.
+
+The current alias rules stay as they are.
+
+**Open, for the feature review:**
+- **Brands at an export's boundary.** Probably the host sees the base type, and an exported parameter of a brand is checked like its base.
+- **Slicing a brand of a slice.** `name[0..3]` could keep the brand or give a plain `[]u8`; the likely answer is plain, since a part of a name isn't a name.
+- **Generic types.** A brand of an applied generic type, `brand Vec(u32)`, would also close the gap #376 leaves, where a plain struct still converts to a `Set(K, hash, eq)`, if `Set` is declared as a brand.
 
 ## 6. The chosen design, worked through
 
