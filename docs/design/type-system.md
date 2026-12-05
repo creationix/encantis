@@ -18,7 +18,8 @@
 | Soundness (§9) | **Registers trusted, memory checked when read:** validate pointer-bearing values on load; check or prove every register birth; plain pointers have no default; ranged casts checked or `unsafe`. Allocator memory is ordinary (the write-only rule was dropped once loads validate) |
 | After Codex's review (§5.1, §5.2, §5.5, §5.9) | **W2 narrowed** to numbers, with exact unification and single coercions elsewhere. **Integer constants stay integers** (`7 / 2` is 3). **`T: storable`** for memory, **uniform indexing** (`xs[i]` is the element, `&xs[i]` a row pointer), and the classes `num`, `int`, `float`, `eq`, `ord`. Marks only in registers, `top_address()` split from `mark()`, and `reset` asserts `at <= top` |
 | After the second review (§5.5, §5.12, §9) | **`[N][M]T` is always nested arrays,** and a table of row pointers is written `[N]*[M]T`. **A plain pointer is never 0.** **Host-writable globals are validated when read,** imported ones once at start, and boundary values recursively. **Pointer casts can't enlarge an extent.** **Bulk operations check their spans.** **`--checks none` refuses unbounded recursion** |
-| Branded types (§5.13) | **`type RopeId = brand u32`.** Untyped literals adapt, typed values need `as` in and out, and an operator on the same brand or a brand and a constant keeps the brand. Indexing works as for the base, and ranges keep their proofs |
+| Branded types (§5.13, §5.14) | **`type RopeId = brand u32`, an opaque id.** Untyped literals adapt; typed values need `as` in and out. A brand compares with the same brand or a constant (giving `bool`), and nothing else: arithmetic and indexing go through `as` |
+| After the third review (§5.14) | **A variable takes the widest type its uses accept** (the greatest lower bound of its typed uses, else the least of what flows in). **Operands meet at one of their own types,** never a third. **A proof never changes a type:** an unproven index is an error outside `if let` and `??`. **A literal in a generic must fit every type of its class.** Linear marks guarantee resets on normal exits only |
 | Effects (§5.11) | **E1:** inferred effects with no syntax, shown in hover and the C header, and required only where a rule needs them |
 
 **Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
@@ -632,7 +633,7 @@ The four rules:
 1. **Syntax: `brand T` in the type position,** for any `T`: `brand u32`, `brand u32#64`, `brand []u8`, `brand *Node`. `type A = B` stays an alias, so a brand is always visible where it's declared.
 2. **Untyped literals adapt** to a brand as to any type: `rope(0)`, `let r: RopeId = 3`, and a string literal for a brand of `[]u8`. A *typed* value, such as a `u32` variable, a value of another brand or a call's result, takes a brand only through `as`.
 3. **No implicit unwrap.** A brand is never used as its base type implicitly: `r as u32` reads it as a number. A brand isn't in the solver's widening chains (§5.2): it unifies only with itself.
-4. **Operators keep the brand.** An operator applies when both operands are the same brand, or one is the brand and the other an untyped constant, and its result has the brand: `r + 1`, `r - s`, `r & 7`, `r < s`. Mixing with a plain integer or another brand needs `as`. A branded integer indexes arrays and slices as its base does, and a brand of a ranged type keeps the range's proofs: with `type Slot = brand u32#8`, `squares[s]` needs no check.
+4. **(Replaced by §5.14: brands are opaque ids.)** ~~Operators keep the brand.~~ An operator applies when both operands are the same brand, or one is the brand and the other an untyped constant, and its result has the brand: `r + 1`, `r - s`, `r & 7`, `r < s`. Mixing with a plain integer or another brand needs `as`. A branded integer indexes arrays and slices as its base does, and a brand of a ranged type keeps the range's proofs: with `type Slot = brand u32#8`, `squares[s]` needs no check.
 
 **What it costs:**
 - Nothing at run time: a brand exists only in the checker, and its wasm is its base type's.
@@ -646,6 +647,51 @@ The current alias rules stay as they are.
 - **Brands at an export's boundary.** Probably the host sees the base type, and an exported parameter of a brand is checked like its base.
 - **Slicing a brand of a slice.** `name[0..3]` could keep the brand or give a plain `[]u8`; the likely answer is plain, since a part of a name isn't a name.
 - **Generic types.** A brand of an applied generic type, `brand Vec(u32)`, would also close the gap #376 leaves, where a plain struct still converts to a `Set(K, hash, eq)`, if `Set` is declared as a brand.
+
+### 5.14 After the third review
+
+A third review (ChatGPT, 2026-12-04) confirmed the architecture and found five places where the design said something wrong or left something open. The owner decided each one.
+
+**1. A variable takes the widest type its uses accept.** The bounds rule in §5.2 picked the least type, so this function silently changed meaning:
+
+```ents
+export func twice(x: u8) -> i32 {
+  let total = 0
+  total += x
+  total += x
+  return total
+}
+```
+
+Its only lower bound is `u8`, so under "least upper bound of the lower bounds" `total` is a `u8`, and `twice(200)` wraps to 144. Today it returns 400. The width of a value added in says little about the width the accumulator needs. **Decided:** a variable is the greatest lower bound of its upper bounds (where it flows), if that satisfies its lower bounds. With no upper bounds, it is the least upper bound of its lower bounds, as before.
+- `twice`: the return gives `i32`, so it returns 400.
+- `let v = 0; f_u8(v); g_u64(v)` is still `u8`, and `sum([]u32) -> u32` is still `u32`.
+- **Upper bounds come only from typed sites:** arguments, returns, typed `let`s, and stores into a typed place. An operator's result doesn't flow back into its operands. So in `mean` (§6) `total` stays `u32`, and the division is an integer division.
+- **What this rule leaves open:** a variable that flows into no typed site still takes the least type. Bytes summed and only compared stay a `u8`. Then a constant that doesn't fit, as in `total > 1000`, is an error, so this doesn't wrap silently.
+
+**2. Operands meet at one of their own types, never a third.** §5.2 refuses to join an integer and a float, yet §6 suggests writing `total as f64 / xs.len`, which has an `f64` and a `u32` operand. **The rule:** an operator's operands meet at the type of one of them, where the other converts to it in one exact step: `u32` to `f64`, `u8` to `u32`, `i32` to `f64`. The solver never invents a common type. `u32 + i32` is an error, since it would need an `i64`. `total as f64 / xs.len` is an `f64` division, and so is the widening example's `r * n` for `r: f64` and `n: i32`.
+
+**3. A proof never changes a type.** Today a proven `names[i]` is a `[]u8` and an unproven one is a `?[]u8` (reference §4.7), so the range analysis would decide a type after inference had finished, and hover couldn't say what `p` is. **Decided:** `xs[i]` always has the element type. An index that isn't proven is an error, unless it is the operand of `if let` or `??`, which ask for the checked form. Inference finishes first, and the range pass (N2) only reports indexes it can't prove.
+
+```ents
+func size(i: u32) -> u32 {
+  return names[i].len            // error unless i is proven in range
+}
+func size_or_zero(i: u32) -> u32 => (names[i] ?? "").len   // checked
+```
+
+Breaking: an optional element bound for later, `let e = names[i]`, becomes `if let e = names[i] { ... }` or `?? default`.
+
+**4. A literal in a generic must fit every type of its class.** A generic is checked once (R2), so in `func f(comptime T: type: num, x: T) -> T => x + 300`, `300` must be a valid value of every type in `num`. It isn't one for `u8`, so the definition is refused, where it's written. `0`, `1` and `2` fit every `num`; `-1` fits no unsigned type. The author takes the constant as a `T` parameter, or narrows the class.
+- **Class membership needs a table.** `/` and `%` are unimplemented for `u128`…`u512` and `i128`…`i512` today, so as written they would leave `num` and `int`. Every integer type should have every integer operator, so that the classes stay as they are: implement wide division and remainder, rather than add a class.
+
+**5. Brands are opaque ids.** This replaces rule 4 of §5.13. A brand compares with `==`, `!=`, `<`, `<=`, `>` and `>=` against the same brand or an untyped constant, and the result is a `bool`. Nothing else applies to it: arithmetic and indexing need `as` to its base (`ropes[r as u32]`, `(r as u32 + 1) as RopeId`). This is the simplest rule, and the strongest guarantee. It also settles two problems with the old rule:
+- `s + 1` for a `Slot = brand u32#8` could be 8, which is no `Slot`;
+- `ropes[cell_id]` passed whenever a brand indexed like its base.
+
+A table's association with its brand lives in its accessor, `rope(id: RopeId) -> *Rope`, the one place that writes `as`.
+
+**Corrected: linear marks after a trap.** §9 said a trap that skips a reset is harmless because "the module has stopped". It hasn't: the host may call the same instance again after a trap, and no deferred expression runs for the trapped call (reference §11). The bump stack is then left above the trapped call's mark. That's a leak, not unsafety: every pointer stays inside memory. **The guarantee is for normal exits:** on every path that returns, each mark is reset. A host that keeps an instance after a trap can call an exported `reset_all()` that sets the stack top back to its base.
 
 ## 6. The chosen design, worked through
 
@@ -693,7 +739,7 @@ With no overloading (O2), every call names one function, so there is no search.
 10. **Struct, pointer and slice types unify exactly.** Only numbers widen through the solver; the other conversions are single steps at typed sites (§5.2).
 
 **Not breaking, but it changes what's accepted:**
-- Untyped `let`s are inferred from their uses (L2, W2). Code that compiles today means the same; some code refused today compiles.
+- Untyped `let`s are inferred from their uses (L2, W2). Code that compiles today means the same, under §5.14's widest-type rule; some code refused today compiles.
 - Range proofs come from an analysis (N2), with the same rules as today, and its errors can explain themselves.
 - Effects are inferred (E1), and show in hover and in `encantis lib`'s header.
 
@@ -721,7 +767,7 @@ That's what makes `encantis lib --checks none` safe natively. It doesn't promise
 - **Inference (B, narrowed W2, L2).** The solver works only on numbers, whose chains are finite, so it terminates. A join that isn't unique, or doesn't exist, is an error, never a guess. Everything else unifies exactly or takes one step of the conversion table at a typed site, and elaboration makes each conversion explicit. Every implicit conversion keeps the value.
 - **Generics (R2).** A type parameter is opaque (P1), nothing is overloaded (O2), indexing is uniform, and memory needs `T: storable`. So nothing in a body depends on the type argument except what an instance still checks: range proofs, legal lengths, and comptime arithmetic that has no value (§5.5). Lengths compare by linear normal form, which can refuse but never wrongly accept.
 - **Stores.** A store through a validated pointer, `p.* = v` or `xs[i] = v` with a proven index, writes only within the extent that was validated: the lowering uses the same base, index, stride and extent, and a value read whole is validated field by field, so no emitted store can fall outside its span.
-- **Linear marks.** They live only in registers, there are no linear globals, no linear type argument unless declared, and a `keep` value is neither used up nor stored. A trap that skips a reset is harmless: the module has stopped.
+- **Linear marks.** They live only in registers, there are no linear globals, no linear type argument unless declared, and a `keep` value is neither used up nor stored. A trap that skips a reset leaks the stack above the mark, since the host may call the instance again (§5.14); every pointer still stays inside memory.
 - **Effects (E1).** They over-approximate, and an import has every effect unless it declares fewer.
 - **Ranges (N2).** The interval analysis models wrapping arithmetic exactly. It keeps facts only about values in registers, and a fact about a value in memory, such as `p.* < 4`, doesn't let a later load of `p.*` index without a check, since a call or an alias may have written it.
 
