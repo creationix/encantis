@@ -329,6 +329,9 @@ export interface Scope {
   ended?: Map<string, number>
   // The scope of a block (inBlock)
   block?: true
+  // The scope this one's blocks hand their ended variables to, found once
+  // (see keeperOf)
+  keeper?: Scope
   // The scope of a function's or a test's parameters, where the blocks of
   // its body hand their ended variables
   func?: true
@@ -14084,8 +14087,7 @@ class CheckContext {
       // where the one it meant was seen: kept by the function's scope (or
       // the test's), which every later use in the function is inside, and
       // which no nested function's use walks past to
-      let keeper = outer
-      while (!keeper.func && keeper.parent && keeper.parent !== this.moduleScope) keeper = keeper.parent
+      const keeper = this.keeperOf(outer)
       const ended = keeper.ended ?? new Map<string, number>()
       for (const [name, sym] of block.symbols) {
         const at = this.letAt.get(sym)
@@ -14094,6 +14096,23 @@ class CheckContext {
       }
       if (ended.size > 0) keeper.ended = ended
     }
+  }
+
+  // The scope that keeps the ended variables of the blocks in `scope`: the
+  // function's (or the test's) around it, or the outermost one below the
+  // module's. Remembered by each scope walked past, so that the blocks of a
+  // function walk each scope once, however deep they nest.
+  private keeperOf(scope: Scope): Scope {
+    const path: Scope[] = []
+    let s = scope
+    while (!s.func && !s.keeper && s.parent && s.parent !== this.moduleScope) {
+      path.push(s)
+      s = s.parent
+      blockWork.walked++
+    }
+    const keeper = s.func ? s : (s.keeper ?? s)
+    for (const p of path) p.keeper = keeper
+    return keeper
   }
 
   // Whether some code assigns the variable `name` (N18): as the root of an
@@ -15381,9 +15400,10 @@ function bindTypes(of: AST.FuncDecl, params: AST.Field[], values: ComptimeValue[
 // where it is none of these.
 // A branch that always exits gives nothing (`exits`, as unifyBranches
 // leaves it out).
-// The names a block's end has handed on to the block around it, counted for
-// a test that they grow with the blocks and not with the function.
-export const blockWork = { ended: 0 }
+// The names a block's end has handed on to the block around it, and the
+// scopes walked to find where to (keeperOf), counted for a test that they
+// grow with the blocks and not with the function.
+export const blockWork = { ended: 0, walked: 0 }
 
 function valueLeaves(expr: AST.Expr, exits: (body: AST.FuncBody | AST.Expr) => boolean): AST.Expr[] {
   const ofBody = (body: AST.FuncBody | AST.Expr | null): AST.Expr[] => {

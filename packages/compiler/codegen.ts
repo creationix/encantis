@@ -3120,9 +3120,10 @@ function emitRuntimeSlots(expr: AST.ArrayExpr | AST.RepeatExpr, ref: { ptr: numb
 
 // What one element of an array literal is: a row of [NxM]T is a [M]T, which
 // lies in place.
-// The names a block's end has put back, counted for a test that they grow
-// with the blocks and not with the function.
-export const blockWork = { restored: 0 }
+// The names a block's end has put back, and the prefixes claimLocals has
+// tried, counted for a test that they grow with the blocks and not with the
+// function.
+export const blockWork = { restored: 0, probes: 0 }
 
 function packedRow(t: RT.ArrayRT): ResolvedType {
   const sizes = t.sizes
@@ -4198,7 +4199,7 @@ function funcToWatOnce(
   ctx.captureRegs = new Map()
   for (const v of captured?.captures ?? []) {
     const wasmTypes = typeToWasm(v.type)
-    const names = claimLocals(ctx, v.name, v.type, null, false, `capture${v.id} `)
+    const names = claimLocals(ctx, v.name, v.type, null, false, `capture${v.id} `, true)
     for (const [i, n] of names.entries()) params.push(`(param $${n} ${wasmTypes[i]})`)
     ctx.captureRegs.set(v.id, names)
     if (nestedInfo && !nestedInfo.hidden.has(v.id)) ctx.params.set(v.name, names)
@@ -4425,7 +4426,7 @@ function hostGlobalsStart(checks: HostGlobalCheck[]): string[] {
 // variable its body sees), so variables that share a local are never live
 // at once.
 function claimLocals(
-  ctx: Pick<CodegenContext, 'claimed'>, name: string, type: ResolvedType, locals: LocalDecl[] | null, plainIfOne = false, kind = '',
+  ctx: Pick<CodegenContext, 'claimed'>, name: string, type: ResolvedType, locals: LocalDecl[] | null, plainIfOne = false, kind = '', alone = false,
 ): string[] {
   ctx.claimed ??= new Map()
   const claimed = ctx.claimed
@@ -4434,7 +4435,21 @@ function claimLocals(
     ? [{ suffix: '', wasmType: flat[0].wasmType }]
     : flat.map((f, i) => ({ suffix: f.suffix || String(i), wasmType: f.wasmType }))
   const owners = parts.map((p) => `${kind}${name} ${p.suffix} ${p.wasmType}`)
-  for (let n = 0; ; n++) {
+  // A variable of its own (`alone`: its `kind` is no other's) is refused every prefix where a name it
+  // would have, one an earlier name of its own does not move (see apart), is
+  // taken, and names are only ever taken: the prefixes refused to the last
+  // variable of its own of this name and these parts, and the one it took,
+  // are refused to this one. It starts after them, so that the variables of
+  // one name in many blocks each find theirs at once.
+  const own = alone && parts.length > 0
+  const shape = `${name} ${parts.map((p) => p.suffix).join(' ')}`
+  const taken = own ? ownTaken.get(claimed) ?? { next: new Map(), names: new Map() } : null
+  if (taken) ownTaken.set(claimed, taken)
+  // Asked again, it has the names it took.
+  const before = taken?.names.get(`${kind}\n${shape}`)
+  if (before) return [...before]
+  for (let n = taken?.next.get(shape) ?? 0; ; n++) {
+    blockWork.probes++
     const prefix = n === 0 ? '' : `_${n}_`
     const names = parts.map((p) => `${prefix}${name}${p.suffix ? `_${p.suffix}` : ''}`)
     // Two parts of one variable can be named alike: a field `x_y`, and the
@@ -4450,9 +4465,16 @@ function claimLocals(
       claimed.set(w, owners[i])
       locals?.push({ name: w, type: parts[i].wasmType })
     })
+    taken?.next.set(shape, n + 1)
+    taken?.names.set(`${kind}\n${shape}`, names)
     return names
   }
 }
+
+// For each function's names (CodegenContext.claimed), the first prefix a
+// variable of its own of a name and its parts may take, and the names each
+// such variable took (see claimLocals)
+const ownTaken = new WeakMap<Map<string, string>, { next: Map<string, number>; names: Map<string, string[]> }>()
 
 // Gives each of `names` that an earlier one has already the first name
 // `candidate(i, k)` offers, for k from n + 1 on, that is free: that none of
@@ -4549,7 +4571,7 @@ function collectLocals(
       const name = elem.kind === 'named' ? elem.binding ?? elem.field : (elem.pattern as AST.IdentPattern).name
       if (name === '_') continue
       // Multi-value fields (slices, tuples) flatten like lets: rest_ptr, rest_len.
-      declare(stmt, name, claimLocals(ctx, name, field.type, locals, false, unshared(stmt)))
+      declare(stmt, name, claimLocals(ctx, name, field.type, locals, false, unshared(stmt), !stmt.value))
     }
   }
 
@@ -4564,7 +4586,7 @@ function collectLocals(
         if (!type) {
           throw new Error(`Missing type for local '${name}' at offset ${stmt.pattern.span.start}`)
         }
-        declare(stmt, name, claimLocals(ctx, name, type, locals, true, unshared(stmt)))
+        declare(stmt, name, claimLocals(ctx, name, type, locals, true, unshared(stmt), !stmt.value))
       } else if (stmt.pattern.kind === 'TuplePattern') {
         // Get the overall tuple type from the pattern
         const tupleType = checkResult.types.get(typeKey(stmt.pattern.span.start, stmt.pattern.kind))
@@ -4593,8 +4615,8 @@ function collectLocals(
       const own = (name: string) => (name === '_' ? `for ${stmt.span.start} ` : '')
       // An element that is _ is not loaded, and has no local (an index
       // that is _ is counted in its own).
-      if (bindingType && !(stmt.binding.value === '_' && elementLoop(stmt, ctx))) declare(stmt, stmt.binding.value, claimLocals(ctx, stmt.binding.value, bindingType, locals, false, own(stmt.binding.value)))
-      if (stmt.binding.index) declare(stmt, stmt.binding.index, claimLocals(ctx, stmt.binding.index, RT.primitive('u32'), locals, false, own(stmt.binding.index)))
+      if (bindingType && !(stmt.binding.value === '_' && elementLoop(stmt, ctx))) declare(stmt, stmt.binding.value, claimLocals(ctx, stmt.binding.value, bindingType, locals, false, own(stmt.binding.value), stmt.binding.value === '_'))
+      if (stmt.binding.index) declare(stmt, stmt.binding.index, claimLocals(ctx, stmt.binding.index, RT.primitive('u32'), locals, false, own(stmt.binding.index), stmt.binding.index === '_'))
       // An element loop's pointer, and the end address of a *[N]T walk or the
       // elements a slice walk has left (a count loop uses neither).
       for (const name of forLocals(stmt, ctx)) locals.push({ name, type: 'i32' })
