@@ -11860,6 +11860,25 @@ test "a tally counts by the function it was made with" {
 
 `ones.bump(12)` is `bump(u32, exact, ones, 12)`: `hash = exact` comes from the type of `ones`, and `K = u32` from `exact`, as a function written for the parameter decides type parameters. The instance is `bump<u32|exact>`, one with the call written out.
 
+**The function has the parameter's type**, there as in a call: the types the two signatures name are compared once they are declared, so a function `hash(x: A)` with `type A = u32` further down is a `(u32) -> u32`, whichever comes first. An import is named as it is called: by its local name, or by the import's where it has none (`import "env" "hash" func (x: u32) -> u32` is `hash`). A function found through an argument's type is checked against the generic's parameter as one written out is, with the same error, said at that argument:
+
+```ents
+type Counted = Tally(u32, hash)
+func Tally(comptime K: type, comptime hash: (K) -> u32) -> type => (counts: [*]mut u32, mask: u32)
+func wide(comptime hash: (u64) -> u32, t: Tally(u32, hash)) -> u32 => t.mask
+
+type Key = u32
+func hash(k: Key) -> u32 => k
+
+func f(t: Counted) -> u32 => t.wide()
+func g(t: Counted) -> u32 => wide(hash, t)
+```
+
+```errors
+'hash' is (Key) -> u32, but 'wide' needs hash: (u64) -> u32
+'hash' is (Key) -> u32, but 'wide' needs hash: (u64) -> u32
+```
+
 **The functions make it a type of its own.** Two applications given other functions are two types, however alike their bodies, and neither converts to the other: a `Tally(u32, exact)` is never counted by `tens`. This is the one place where a generic type is more than an alias. A struct written out with the same fields, or an application given no function, still converts to and from one, as for any alias. A generic type whose body is a pointer or a slice keeps its functions where it is made optional, `?Ptr(u32, exact)`, and where `if let` takes the value out. The functions are the same where they are the same function, under whatever name a module imports it.
 
 ```ents

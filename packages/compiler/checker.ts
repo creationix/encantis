@@ -1716,9 +1716,17 @@ class CheckContext {
   }
   private sizeChecks: { type: ResolvedType; at: number }[] | null = []
 
+  // The functions given to generic types whose signatures named a type not
+  // declared yet, by where each is written, compared once the types are
+  // (see typeFuncFuncs)
+  private signatureChecks: Map<number, { wanted: FuncRT; given: FuncRT; message: string }> | null = new Map()
+
   // The types of the module are declared: what waited for them is checked.
   private typesDeclared(): void {
     this.checkPayloads()
+    const signatures = this.signatureChecks ?? new Map()
+    this.signatureChecks = null
+    for (const [at, check] of signatures) if (!sameSignature(check.wanted, check.given)) this.error(at, check.message)
     const sized = this.sizeChecks ?? []
     this.sizeChecks = null
     for (const check of sized) {
@@ -11538,7 +11546,7 @@ class CheckContext {
     const declares = (decl: AST.Declaration): boolean => {
       if (decl.kind === 'FuncDecl') return decl.ident === name && !isGenericDecl(decl)
       if (decl.kind === 'ExportDecl') return decl.item.kind === 'FuncDecl' && declares(decl.item)
-      if (decl.kind === 'ImportDecl') return decl.items.some((i) => i.item.kind === 'ImportFunc' && i.item.ident === name)
+      if (decl.kind === 'ImportDecl') return decl.items.some((i) => i.item.kind === 'ImportFunc' && callableName(i) === name)
       return false
     }
     const decl = this.moduleDecls.find(declares)
@@ -11579,8 +11587,15 @@ class CheckContext {
       if (!wanted) return null
       if (!sameSignature(wanted, value.type)) {
         const written = a.funcArg.kind === 'IdentExpr' ? a.funcArg.name : value.name
-        this.error(a.funcArg.span.start, `'${written}' is ${signatureText(value.type)}, but '${name}' needs ${p.ident}: ${signatureText(wanted)}`)
-        return null
+        const message = `'${written}' is ${signatureText(value.type)}, but '${name}' needs ${p.ident}: ${signatureText(wanted)}`
+        // A type the signatures name may be declared further down (`func
+        // hash(x: A)` with `type A = u32` below): they are compared once it is.
+        const later = this.signatureChecks && (unresolvedName(wanted) || unresolvedName(value.type))
+        if (!later) {
+          this.error(a.funcArg.span.start, message)
+          return null
+        }
+        this.signatureChecks?.set(a.funcArg.span.start, { wanted, given: value.type, message })
       }
       const origin = this.originOf(value.name)
       out.push({ param: p.ident as string, shown: origin.name, type: value.type, origin })
@@ -11983,6 +11998,8 @@ class CheckContext {
 
     // A number is held here as its int(N) type, beside the types.
     const bound = new Map<string, ResolvedType>()
+    // Where a function found through an argument's type is checked: that argument
+    const foundIn = new Map<AST.Field, AST.Expr>()
     if (explicit) {
       for (const { param, arg, index } of pairs) {
         if (!isInferable(param)) continue
@@ -12006,7 +12023,10 @@ class CheckContext {
             const found = sym.owner.typeFuncNamed(typeName)
             return found?.kind === 'typefunc' ? found.decl.params : undefined
           })
-          if (given) break
+          if (given) {
+            foundIn.set(param, arg)
+            break
+          }
         }
         if (!given) {
           const applied = pairs.map(({ param: p }) => (p.comptime ? undefined : applyGiven(p.type, fn))).find((a) => a)
@@ -12039,14 +12059,15 @@ class CheckContext {
     }
 
     // A function given for a comptime parameter has to be of the type the
-    // parameter declares, now that its type parameters are known.
-    for (const { param, arg } of pairs) {
+    // parameter declares, now that its type parameters are known: one
+    // written, and one found through an argument's type, said at that argument.
+    for (const { param, arg } of [...pairs, ...[...foundIn].map(([param, arg]) => ({ param, arg }))]) {
       const given = funcs.get(param)
       if (!given) continue
       const wanted = sym.owner.comptimeParamType(param, bound)
       if (!wanted) return fail()
       if (!sameSignature(wanted, given.type)) {
-        const written = arg.kind === 'IdentExpr' ? arg.name : given.name
+        const written = arg.kind === 'IdentExpr' && !foundIn.has(param) ? arg.name : given.name
         return fail(
           arg.span.start,
           `'${written}' is ${signatureText(given.type)}, but '${name}' needs ${param.ident}: ${signatureText(wanted)}`,
