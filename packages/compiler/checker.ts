@@ -607,7 +607,7 @@ export interface TypeCheckResult {
   // would give each of them that one's signature
   funcSyms: Map<AST.FuncDecl | AST.ImportFunc, Symbol>
   // A test's function or import refused its name (an import's, a generic's,
-  // a global's, a name several functions of the module share): the type it
+  // a global's, a function's of the module): the type it
   // has of its own all the same, which the editor shows at it. It is no
   // name, so it is not in funcSyms.
   refusedOwn: Map<AST.FuncDecl | AST.ImportFunc, Symbol>

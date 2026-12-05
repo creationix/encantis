@@ -1145,7 +1145,6 @@ data r: [][]mut u8 = mut [[1, 2], [3, 4]]
 data bufs: *mut [1]Buf = mut [([0:u8; 4], 0)]
 
 func fill(buf: []mut u8) -> u32 => buf.len
-func fill(n: u32) -> u32 => n
 
 func count(s: []u8) -> u32 => s.len
 
@@ -1167,7 +1166,6 @@ data r: [][]mut u8 = [[0:u8; 2]; 3]
 data e: []mut u8 = ""
 
 func fill(buf: []mut u8) -> u32 => buf.len
-func fill(n: u32) -> u32 => n
 
 func f(x: i32) -> u32 {
   let buf: []mut u8 = [0:u8; 20]
@@ -2686,153 +2684,30 @@ func from_slice(s: []u8) { memcpy(buf, s, 8) }
 memcpy src: expected *[N]T, got []u8
 ```
 
-## Functions that share a name
+## One function per name
 
-Two functions may have one name when their parameter lists differ in length or in types. A call means the one whose parameter types are the argument types.
-
-```ents
-func size(a: u8) -> u32 => 1
-func size(a: u32) -> u32 => 4
-func size(a: u64) -> u32 => 8
-func size(a: u32, b: u32) -> u32 => 8
-func size(p: *u8) -> u32 => 1
-func size(p: *mut u8) -> u32 => 2
-func size() -> u32 => 0
-
-func exact(a: u8, b: u32, c: u64) -> u32 => size(a) + size(b) + size(c) + size(b, b) + size()
-func writable(p: *mut u8, q: *u8) -> u32 => size(p) + size(q)
-func counted() -> (n: u32) {
-  for i in 12 {
-    n += size(i)             // a u32 that is known to lie in a range is a u32
-  }
-}
-```
-
-An untyped literal has no type of its own: beside typed arguments it only has to fit, and the function whose typed arguments match exactly is the one meant, before one that would convert them.
-
-```ents
-func gt(a: u32, b: u32) -> bool => a > b
-func gt(a: f64, b: f64) -> bool => a > b
-func put(a: u8, b: u8) -> u32 => 1
-func put(a: u8, b: u32) -> u32 => 2
-
-func typed(x: u32, y: f64, z: u8) -> u32 => if gt(x, 10) && gt(10, x) && gt(y, 10) && x.gt(3) { put(z, 300) } else { put(z, 3:u8) }
-```
-
-So in a tuple, a struct literal or `&` of one: its typed parts are exact where they are the parameter's, and its literals only have to fit.
-
-```ents
-type P32 = (x: u32, y: u32)
-type P64 = (x: u64, y: u64)
-func far(p: (u32, u32)) -> u32 => 1
-func far(p: (u64, u64)) -> u32 => 2
-func near(p: P32) -> u32 => 1
-func near(p: P64) -> u32 => 2
-func at(p: *(u32, u32)) -> u32 => 1
-func at(p: *(f64, f64)) -> u32 => 2
-
-func parts(i: u32, w: u64) -> u32 => far((i, 1)) + far((1, w)) + near((x: i, y: 1)) + near((x: 1, y: w)) + at(&(i, 1))
-```
-
-Where two are exact alike, as `put(z, 3)` is for both `put`s, that is still ambiguous (below), and so is a call where each function would convert something: `m((i, 1), j)` for `m(p: (u64, u64), q: u32)` and `m(p: (u32, u32), q: u64)`.
-
-Without such a function, it means the only one the arguments can be passed to, with the conversions an argument gets.
-
-```ents
-func show(n: u64) -> u32 => 8
-func show(s: []u8) -> u32 => s.len
-func fill(b: []u8) -> u32 => 1
-func fill(b: []u32) -> u32 => 4
-
-data four = [1:u8, 2, 3, 4]
-
-func widened(a: u8, b: u32) -> u32 => show(a) + show(b) + show(7)
-func strings() -> u32 => show("text") + show(four)
-func literals() -> u32 => fill(&[1, 300]) + fill("ab")       // 300 is no u8; a string is no []u32
-```
-
-No function that takes the arguments is one error, and so is more than one that could.
-
-```ents
-type Cell = (x: i32, y: i32)
-
-func hash(k: u32) -> u32 => k
-func hash(k: u64) -> u32 => 1
-func put(a: u8, b: u8) -> u32 => 1
-func put(a: u8, b: u32) -> u32 => 2
-
-func a(c: Cell) -> u32 => hash(c)
-func b(x: f64) -> u32 => hash(x, x)
-func c() -> u32 => hash(5)
-func d(x: u8) -> u32 => hash(x)
-func e() -> u32 => hash()
-func f(z: u8) -> u32 => put(z, 3)
-func m(p: (u64, u64), q: u32) -> u32 => 1
-func m(p: (u32, u32), q: u64) -> u32 => 2
-func g(i: u32, j: u32) -> u32 => m((i, 1), j)
-```
-
-```errors
-no function 'hash' accepts (Cell)
-no function 'hash' accepts (f64, f64)
-'hash' is ambiguous for (int(5))
-'hash' is ambiguous for (u8)
-no function 'hash' accepts ()
-'put' is ambiguous for (u8, int(3))
-'m' is ambiguous for ((u32, int(1)), u32)
-```
-
-An argument with an error of its own is that error alone, and nothing more is said of what the call's value is used for.
+A name at the top of a module is one thing: two functions with one name are an error, whatever their parameters, and so are an import and a function. Functions for different types take names of their own.
 
 ```ents
 func hash(k: u32) -> u32 => k
 func hash(k: u64) -> u32 => 1
-
-func a() -> u32 => hash(nope)
-func b(x: f64) -> bool => hash(hash(x))
-```
-
-```errors
-unknown identifier 'nope'
-no function 'hash' accepts (f64)
-```
-
-Two functions of one name need different parameter types. The names of the parameters, the result and a name for a type do not tell them apart; a type declared further down is the type it names.
-
-```ents
-type Meters = u32
-
-func hash(k: u32) -> u32 => k
-func hash(n: Meters) -> u64 => 1
-func none() { }
-func none() -> u32 => 0
-func late(a: Later) -> i32 => a.x
-func late(a: (x: i32)) -> i32 => 1
-
-type Later = (x: i32)
-```
-
-```errors
-'hash' is already declared with parameters (u32)
-'none' is already declared with parameters ()
-'late' is already declared with parameters (Later)
-```
-
-An imported function shares a name like a declared one.
-
-```ents
-import "env" (
-  "log_u32" func log(x: u32)
-  "log_f64" func log(x: f64)
-)
+import "env" "log" func log(x: u32)
 func log(s: []u8) { }
-
-export func f(n: u32, x: f64) {
-  log(n)
-  log(x)
-  log("done")
-}
 ```
+
+```errors
+'hash' is already declared (first declared at 1:6)
+'log' is already declared (first declared at 3:25)
+```
+
+```ents
+func hash_u32(k: u32) -> u32 => k
+func hash_u64(k: u64) -> u32 => 1
+
+func f(a: u32, b: u64) -> u32 => hash_u32(a) + b.hash_u64()
+```
+
+The same host function imported twice under one name is one function; two imports of one name are two.
 
 ```ents
 import "env" (
@@ -2842,48 +2717,46 @@ import "env" (
 ```
 
 ```errors
-'log' is already declared with parameters (u32)
+'log' is already declared
 ```
 
-A function the program declares with the name of a builtin takes the builtin's place, and shares the name only with other declared functions.
+A function the program declares with the name of a builtin takes the builtin's place.
 
 ```ents
 type Pt = (q: i32, r: i32)
 
 func max(a: Pt, b: Pt) -> Pt => if a.q > b.q { a } else { b }
-func max(a: f64, b: f64) -> f64 => if a > b { a } else { b }
 
-func f(p: Pt, x: f64) -> f64 => (max(p, p).q as f64) + max(x, 1.5)
+func f(p: Pt) -> i32 => max(p, p).q
 func g(a: i64) -> i64 => max(a, a)
 ```
 
 ```errors
-no function 'max' accepts (i64, i64)
+argument 1: cannot assign i64 to Pt
+argument 2: cannot assign i64 to Pt
+cannot assign Pt to i64
 ```
 
 Each export needs a name of its own, whatever is exported.
 
 ```ents
 export func hash(k: u32) -> u32 => k
-export "hash_bytes" func hash(k: []u8) -> u32 => k.len
+export "hash_bytes" func hash_bytes(k: []u8) -> u32 => k.len
 ```
 
 ```ents
 export func hash(k: u32) -> u32 => k
-export func hash(k: []u8) -> u32 => k.len
 export "hash" global seed: u32 = 1
 ```
 
 ```errors
-export name 'hash' is used twice: give one an explicit name, as in export "hash_2" func hash(...)
 export name 'hash' is used twice: give one an explicit name, as in export "hash_2" global seed
 ```
 
-A function declared in a `test` block does not share, nor take a name of the module: it is a nested function of the test (12.4).
+A function declared in a `test` block does not take a name of the module: it is a nested function of the test (12.4).
 
 ```ents
 func hash(k: u32) -> u32 => k
-func hash(k: u64) -> u32 => 1
 
 test "its own hash" {
   func hash(k: f64) -> u32 => 2
@@ -2893,20 +2766,6 @@ test "its own hash" {
 
 ```errors
 'hash' is already declared: a function declared in a test cannot reuse the name of a function of the module (first declared at 1:6)
-```
-
-The name of several functions is no function value: only the arguments of a call say which one is meant.
-
-```ents
-func inc(a: u64) -> u64 => a + 1
-func inc(a: u32) -> u32 => a + 1
-func apply(g: (u32) -> u32, x: u32) -> u32 => x
-
-func f(x: u32) -> u32 => apply(inc, x)
-```
-
-```errors
-'inc' is the name of several functions: it can only be called, where the arguments say which one
 ```
 
 ## Calling a function value

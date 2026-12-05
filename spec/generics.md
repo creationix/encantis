@@ -818,7 +818,7 @@ test "local generic" {
 a generic function is declared at module level, not inside a test
 ```
 
-A generic function that shares its name.
+A generic function with the name of another function.
 
 ```ents
 func max(a: u32, b: u32) -> u32 => a
@@ -827,7 +827,7 @@ func max(comptime T: type, a: T, b: T) -> T => a
 ```
 
 ```errors
-'max' is already declared: a generic function's name is unique in its module
+'max' is already declared
 ```
 
 A name that a global, a def, a data declaration or an import takes after a generic function has it.
@@ -2885,14 +2885,14 @@ cannot infer T for 'max' from untyped literals: write .max(i32, ...) or give a l
 
 ## Calls in a generic body
 
-A call in a generic's body is resolved in each instance, by its name and the types of its arguments. Each type brings its own function, and every call is a direct one.
+A call in a generic's body calls the one function of its name, in each instance, with the instance's types for the arguments. Where each key type needs a function of its own, the generic takes it as a comptime function parameter (8.6), and every call is a direct one.
 
 ```ents
 type Pt = (q: i32, r: i32)
 
-func eq(a: Pt, b: Pt) -> bool => a.q == b.q && a.r == b.r
-func eq(a: u32, b: u32) -> bool => a == b
-func index_of(comptime T: type, xs: []T, x: T) -> u32 {
+func eq_pt(a: Pt, b: Pt) -> bool => a.q == b.q && a.r == b.r
+func eq_u32(a: u32, b: u32) -> bool => a == b
+func index_of(comptime T: type, xs: []T, x: T, comptime eq: (T, T) -> bool) -> u32 {
   for i, e in xs {
     return i when e.eq(x)
   }
@@ -2903,9 +2903,9 @@ data nums = [3:u32, 5, 8]
 data pts: []Pt = [(1, 2), (3, 4)]
 
 test "each element type has its own eq" {
-  assert nums.index_of(8) == 2
-  assert index_of(pts, Pt(3, 4)) == 1
-  assert pts.index_of(Pt(9, 9)) == 2
+  assert nums.index_of(8, eq_u32) == 2
+  assert index_of(pts, Pt(3, 4), eq_pt) == 1
+  assert pts.index_of(Pt(9, 9), eq_pt) == 2
 }
 ```
 
@@ -2923,14 +2923,13 @@ test "widened where it has to be" {
 
 ### Rejected
 
-A type that no function of the name takes is one error in the instance, with one function of the name or with several. It is said once for the instance, however many calls ask.
+A type the function does not take is one error in the instance. It is said once for the instance, however many calls ask.
 
 ```ents
 type Pt = (q: i32, r: i32)
 
 func eq(a: Pt, b: Pt) -> bool => a.q == b.q && a.r == b.r
 func hash(k: u32) -> u32 => k
-func hash(k: []u8) -> u32 => k.len
 func index_of(comptime T: type, xs: []T, x: T) -> u32 {
   for i, e in xs {
     return i when eq(e, x)
@@ -2948,7 +2947,7 @@ no function 'eq' accepts (u32, u32), in index_of(T = u32)
 no function 'hash' accepts (f64), in same(K = f64)
 ```
 
-So is a function that is not declared at all. With a receiver the error also says that the type has no such member.
+A function that is not declared at all is an unknown name, as anywhere. With a receiver the error also says that the type has no such member.
 
 ```ents
 func index_of(comptime T: type, xs: []T, x: T) -> u32 {
@@ -2964,11 +2963,11 @@ export func g(x: f64) -> u32 => bucket(x, 4)
 ```
 
 ```errors
-no function 'eq' accepts (u32, u32), in index_of(T = u32)
+unknown identifier 'eq'
 no field 'hash' on type f64, and no function 'hash' accepts (f64), in bucket(K = f64)
 ```
 
-A call with the wrong number of arguments for the one function of its name is no requirement on the type. It reads as in any function.
+A call with the wrong number of arguments is no requirement on the type. It reads as in any function.
 
 ```ents
 func eq(a: u32, b: u32) -> bool => a == b
@@ -2993,21 +2992,7 @@ export func g(x: u32, inc: (u32) -> u32) -> u32 => apply(inc, x)
 calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called, in apply(T = u32)
 ```
 
-A name that several functions share is not given for a comptime function parameter: there are no arguments to say which is meant.
-
-```ents
-func pick(comptime T: type, a: T, b: T, comptime before: (T, T) -> bool) -> T => if before(a, b) { a } else { b }
-func less(a: i32, b: i32) -> bool => a < b
-func less(a: f64, b: f64) -> bool => a < b
-
-export func f(a: i32, b: i32) -> i32 => pick(a, b, less)
-```
-
-```errors
-argument 3 of 'pick' must be the name of a function: before is a comptime function parameter ('less' has several overloads)
-```
-
-A generic function does not share its name, with a generic or with any other function.
+A generic function's name is one function's too.
 
 ```ents
 func hash(comptime T: type, k: T) -> u32 => sizeof(T)
@@ -3015,7 +3000,7 @@ func hash(k: u32) -> u32 => k
 ```
 
 ```errors
-'hash' is already declared: a generic function's name is unique in its module
+'hash' is already declared
 ```
 
 ## Value parameters

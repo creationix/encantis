@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Breaking: a name is one function. Two functions of one name, whatever their parameters, are an error at the second (`'hash' is already declared`). Give each its own name (`hash_u32`, `hash_bytes`), and pass the one a generic needs as a comptime function parameter.
+- Breaking: the sets and maps of `lib/` take the key's hash and equality as their last two arguments: `s.add(k, hash_u32, eq_u32)`, `m.lookup(k, hash_cell, eq_cell)`. `set.ents` names its functions `hash_u32`, `eq_u32`, ..., `hash_bytes`, `eq_bytes`, `hash_words`, `eq_words` (the names it exports them under are unchanged). A call in a generic's body is no longer looked up in the module that uses the generic.
+- Breaking: `if comptime` and `elif comptime` are gone, a syntax error again. `comptime` begins no expression.
+
 ## 0.6.0
 
 - `if comptime C { ... }` and `elif comptime C`: an `if` decided when the program is compiled, of which only the branch taken is checked and compiled.

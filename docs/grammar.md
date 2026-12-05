@@ -763,8 +763,7 @@ From the loosest binding to the tightest:
 | 14 | `.`, `[ ]`, `( )` (suffix) | `PostfixExpr` |
 
 ```ebnf
-Expr         = "comptime" Expr                -- comptime
-             | CoalesceExpr                   -- plain
+Expr         = CoalesceExpr
 CoalesceExpr = PostfixExpr "??" OrExpr        -- coalesce
              | OrExpr
 OrExpr       = OrExpr "||" AndExpr            -- or
@@ -806,7 +805,7 @@ PostfixOp    = AccessSuffix
 
 Binary operators group from the left: `a - b - c` is `(a - b) - c`. Some consequences of the levels:
 
-- `comptime` is looser than every operator: it takes the whole expression after it, so `if comptime n > 0 && m < 4` is `if comptime (n > 0 && m < 4)`. It is an `if`'s or an `elif`'s condition, the only place the checker accepts it for now.
+- `comptime` begins no expression: `if comptime x { }` is a syntax error.
 
 - The left side of `??` is a postfix expression (an index, a call, a member, a name, a parenthesized expression), and its right side is anything of level 2 or tighter: `xs[i] ?? 0 + 1` is `xs[i] ?? (0 + 1)`. `??` does not chain: `a ?? b ?? c` is a syntax error, so write `a ?? (b ?? c)`.
 - `!` binds more loosely than a comparison: `!a == b` is `!(a == b)`.
@@ -954,8 +953,6 @@ ElifBranch = "elif" "let" MatchPattern "=" Expr Body                         -- 
 ElseBranch = "else" Body
 ```
 
-An `if` or `elif` whose condition is a `comptime` expression ([Expressions](#expressions)), `if comptime size == 64 { ... }`, is decided when the program is compiled, and only the branch it takes is kept (the reference, 8.9). There is no `if comptime let`.
-
 ```encantis
 if x > 0 {
   return x
@@ -968,8 +965,6 @@ let sign2 = if x > 0 => 1 elif x < 0 => -1 else => 0    // arrow bodies are expr
 
 if let name = names[i] { print(name) } else { print("none") }
 let n = if let p = maybe { p.* } else { 0 }
-
-if comptime size == 64 { return x >> 6 } elif comptime size == 32 { return x >> 5 }
 ```
 
 A branch is a block or `=>` and one expression: `if c => r = 1` is a syntax error, as an assignment is a statement. An `elif let` branch binds its name in its own body, as an `if let` does. The pattern of an `if let` or `elif let` is a name, or a variant pattern of an enum, `if let Rgb(r, _, b) = c` (reference 6.4); the checker refuses any other.

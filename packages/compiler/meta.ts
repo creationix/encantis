@@ -201,8 +201,8 @@ class MetaBuilder {
   // The symbol listed for a test's function or import with a type of its
   // own (funcSyms, refusedOwn), by its declaration. One refused its name is
   // recorded nowhere, and by name it would be another declaration of the
-  // name in its test, listed after it (a function and an import of a name
-  // several functions of the module share).
+  // name in its test, listed after it (a function and an import of the
+  // name of an import of the module).
   private testSymbols = new Map<AST.FuncDecl | AST.ImportFunc, number>()
   private hints: Record<string, MetaHint> = {}
   private literalMap: Map<number, DataRef> = new Map()
