@@ -1564,8 +1564,8 @@ describe('arrays where a pointer is wanted', () => {
     ))
     // Among bytes a string is its bytes.
     expect(errs('func b(r: *[3]u8) -> u8 => r[0]\nfunc f() -> u8 => b(&["ab", "c"])')).toEqual([])
-    // So a table literal is no flat one, and picks the overload for a table.
-    expect(errs('func total(m: *[2][3]i32) -> i32 => m[0][0]\nfunc total(r: *[3]i32) -> i32 => r[0]\nfunc f() -> i32 => total(&[[1, 2, 3], [4, 5, 6]]) + total(&[1, 2, 3])')).toEqual([])
+    // So a table literal is no flat one.
+    expect(errs('func total(m: *[2][3]i32) -> i32 => m[0][0]\nfunc f() -> i32 => total(&[[1, 2, 3], [4, 5, 6]])')).toEqual([])
   })
 })
 
@@ -1627,8 +1627,8 @@ describe('a literal for a mutable pointer or slice', () => {
     expect(errs('data s: []mut u32 = "abcd"')).toEqual([expect.stringContaining('cannot assign a string literal to []mut u32')])
   })
 
-  test('the function meant is found as if the literal were mut, and an instance names it', () => {
-    expect(errs('func fill(b: []mut u8) -> u32 => b.len\nfunc fill(n: u32) -> u32 => n\nfunc f() -> u32 => fill([0:u8; 4])'))
+  test('a literal for a mutable parameter is told to be mut, and an instance names it', () => {
+    expect(errs('func fill(b: []mut u8) -> u32 => b.len\nfunc f() -> u32 => fill([0:u8; 4])'))
       .toEqual([`argument 1: ${constant('[0:u8; 4]', '[]mut u8')}`])
     expect(errs('func zeros(comptime T: type, n: T) -> u32 {\n  let b: []mut T = [n; 4]\n  return b.len\n}\nfunc f() -> u32 => zeros(u8, 1)'))
       .toEqual([`${constant('[n; 4]', '[]mut u8')}, in zeros(T = u8)`])
@@ -1654,8 +1654,8 @@ describe('a literal for a mutable pointer or slice', () => {
     expect(errs('func f() -> u32 {\n  let p: *[1][]mut u8 = &["x"]\n  let q: *[1][]mut u8 = &[mut "x"]\n  return p.len + q.len\n}')).toEqual([
       'a literal is constant: write `mut "x"` for a []mut u8',
     ])
-    // A look at a function that would take the cell leaves no cell behind.
-    expect(errs('func pick(p: *mut u64, b: bool) -> u32 => 1\nfunc pick(a: u32, b: u32) -> u32 => a + b\nexport func f() -> u32 => pick(mut 1, 2)')).toEqual([
+    // Where no pointer is wanted, no cell is laid out.
+    expect(errs('func pick(a: u32, b: u32) -> u32 => a + b\nexport func f() -> u32 => pick(mut 1, 2)')).toEqual([
       '`mut` lays out a number only where a pointer is wanted: drop the `mut`, or give it a pointer type such as `*mut u32`',
     ])
     // A cell's contents meet what the pointer points to: no second cell.
@@ -3070,14 +3070,13 @@ describe('builtins', () => {
 
   test('a function that replaces a builtin is warned of once, where it is declared', () => {
     const src = `
-      func max(a: u32, b: u32) -> u32 => a
       func max(a: f64, b: f64) -> f64 => a
       func min(comptime T: type, a: T, b: T) -> T => a
       import "env" "abs" func abs(x: i32) -> i32
       func maximum(a: u32) -> u32 => a
       func clz_of(a: u32) -> u32 => a
       export func f(a: u32, b: f64, sqrt: f64) -> f64 {
-        let popcnt = max(a, a) + min(a, a) + maximum(a) + clz_of(a) + abs(1) as u32
+        let popcnt = min(a, a) + maximum(a) + clz_of(a) + abs(1) as u32
         return max(b, b) + sqrt(sqrt) + popcnt as f64
       }
       test "t" {
@@ -3087,18 +3086,16 @@ describe('builtins', () => {
     `
     const result = checkModule(src)
     expect(result.errors.map(e => e.message)).toEqual([])
-    // One for each declaration, plain, shared, generic, imported or in a
+    // One for each declaration, plain, generic, imported or in a
     // test, and none for a call or for a parameter or local of the name.
     const replaced = result.warnings.filter(w => w.message.includes('replaces'))
     expect(replaced.map(w => w.message)).toEqual([
-      "'max' replaces the builtin max in this module",
       "'max' replaces the builtin max in this module",
       "'min' replaces the builtin min in this module",
       "'abs' replaces the builtin abs in this module",
       "'ceil' replaces the builtin ceil in the body of test \"t\"",
     ])
     expect(replaced.map(w => w.offset)).toEqual([
-      src.indexOf('func max(a: u32'),
       src.indexOf('func max(a: f64'),
       src.indexOf('func min'),
       src.indexOf('func abs'),
@@ -3160,353 +3157,16 @@ describe('builtins', () => {
   })
 })
 
-describe('functions that share a name', () => {
+describe('one function per name', () => {
   const errs = (src: string) => checkModule(src).errors.map(e => e.message)
-  // The name of the function each call of `name` in `use` compiles to
-  const called = (decls: string, use: string, name = 'hash') => {
-    const result = checkModule(`${decls}\n${use}`)
-    expect(result.errors.map(e => e.message)).toEqual([])
-    const names: string[] = []
-    for (const [written, compiled] of result.calls) {
-      if (written.callee.kind === 'IdentExpr' && written.callee.name === name && compiled.kind === 'CallExpr' && compiled.callee.kind === 'IdentExpr') {
-        names.push(compiled.callee.name)
-      }
-    }
-    return names
-  }
-  const HASH = `
-    func hash(k: u32) -> u32 => k
-    func hash(k: u64) -> u32 => 1
-    func hash(k: []u8) -> u32 => k.len
-    func hash(a: u32, b: u32) -> u32 => a ^ b
-  `
 
-  test('each is a function of its own, the later ones under a name made of their parameter types', () => {
-    const result = checkModule(HASH)
-    expect(result.errors).toEqual([])
-    expect([...result.symbols.keys()]).toEqual(['hash', 'hash:u64', "hash:''u8", 'hash:u32|u32'])
-    expect([...result.funcNames.values()]).toEqual(['hash:u64', "hash:''u8", 'hash:u32|u32'])
-  })
-
-  test('a call means the one whose parameter types are the argument types', () => {
-    expect(called(HASH, 'func f(a: u64, s: []u8) -> u32 => hash(a) + hash(s) + hash(1:u64)')).toEqual(['hash:u64', "hash:''u8", 'hash:u64'])
-    // The first one declared is called by the name itself: nothing is recorded for it.
-    expect(called(HASH, 'func f(a: u32) -> u32 => hash(a)')).toEqual([])
-    expect(called(HASH, 'func f(a: u32) -> u32 => hash(a, a)')).toEqual(['hash:u32|u32'])
-  })
-
-  test('an exact match wins over one the argument could also be passed to', () => {
-    // A u32 can be passed for a u64, and is not: hash(u32) takes it as it is.
-    expect(called(HASH, 'func f(a: u32) -> u32 => hash(a) + hash(a + 1)')).toEqual([])
-    // A loop counter is a u32 known to lie in a range.
-    expect(called(HASH, 'func f() -> (n: u32) { for i in 12 { n += hash(i) } }')).toEqual([])
-    const mut = `
-      func len(p: *[4]u8) -> u32 => 4
-      func len(p: *mut [4]u8) -> u32 => 5
-    `
-    expect(called(mut, 'func f(p: *mut [4]u8, q: *[4]u8) -> u32 => len(p) + len(q)', 'len')).toEqual(['len:*mut.\'4\'u8'])
-  })
-
-  test('a literal beside typed arguments is exact where it fits', () => {
-    const gt = `
-      func gt(a: u32, b: u32) -> bool => a > b
-      func gt(a: f64, b: f64) -> bool => a > b
-    `
-    // x is a u32: gt(u32, u32) takes it as it is and 10 fits; gt(f64, f64)
-    // would convert x. Either side, and as the receiver.
-    expect(called(gt, 'func f(x: u32) -> bool => gt(x, 10) || gt(10, x) || x.gt(10)', 'gt')).toEqual([])
-    expect(called(gt, 'func f(x: f64) -> bool => gt(x, 10) || gt(1.5, x)', 'gt')).toEqual(['gt:f64|f64', 'gt:f64|f64'])
-    // A loop counter in a range is exact as its type, as it is without a literal.
-    expect(called(gt, 'func f() -> (n: u32) { for i in 12 { if gt(i, 3) { n += 1 } } }', 'gt')).toEqual([])
-    // A literal that does not fit the exact one does not make x a float
-    // (#364): only as does.
-    expect(errs(`${gt}\nfunc f(x: u32) -> bool => gt(x, 2.5)`))
-      .toEqual(["no function 'gt' accepts (u32, float(2.5)): an integer is made a float only with as, as in x as f64"])
-    expect(called(gt, 'func f(x: u32) -> bool => gt(x as f64, 2.5) || gt(2, 2.5)', 'gt')).toEqual(['gt:f64|f64', 'gt:f64|f64'])
-    // Nor through an argument that takes its type from the parameter: an
-    // if or a match that gives x in a branch.
-    const g = 'func g(a: f64) -> u32 => 1\nfunc g(a: bool) -> u32 => 2\n'
-    const refused = "no function 'g' accepts (u32): an integer is made a float only with as, as in x as f64"
-    expect(errs(`${g}func f(b: bool, x: u32) -> u32 => g(if b { x } else { 2.5 }) + g(match x { 0 => x _ => 1.5 })`)).toEqual([refused, refused])
-    // A branch's value is what it is in the branch, where its lets are seen.
-    const id = 'func id(v: u32) -> u32 => v\n'
-    expect(errs(`${g}${id}func f(b: bool, x: u32) -> u32 => g(if b {\n let y = x\n id(y)\n } else { 2.5 }) + g(if b {\n let y = x\n y\n } else { 2.5 })`))
-      .toEqual([refused.replace('x as f64', 'id(y) as f64'), refused.replace('x as f64', 'y as f64')])
-    expect(errs(`${g}func f(b: bool) -> u32 => g(if b {\n let y = 1.5\n y\n } else { 2.5 })`)).toEqual([])
-    // A branch whose value cannot reach the call gives it nothing
-    expect(errs(`${g}func f(b: bool, x: u32) -> u32 {\n let t = g(if b {\n return 7\n x\n } else { 2.5 })\n return t\n}`)).toEqual([])
-    expect(errs(`${g}func f(b: bool, x: u32) -> u32 {\n let t = g(if b {\n return 7\n } else { 2.5 })\n return t\n}`)).toEqual([])
-    // Nor is an integer a part of a literal gives made a float, at any depth:
-    // a tuple, a struct's constructor, an array, a repeat
-    const parts = `type V = (a: f64, b: f64)
-func t(a: (f64, f64)) -> u32 => 1
-func t(a: bool) -> u32 => 2
-func k(a: V) -> u32 => 1
-func k(a: bool) -> u32 => 2
-func m(a: [2]f64) -> u32 => 1
-func m(a: bool) -> u32 => 2
-func n(a: (f64, (u32, f64))) -> u32 => 1
-func n(a: bool) -> u32 => 2
-`
-    const why = 'an integer is made a float only with as, as in x as f64'
-    expect(errs(`${parts}func f(x: u32) -> u32 => t((x, 2.5)) + k(V(x, 2.5)) + m([x, 2.5]) + m([x; 2]) + n((1.5, (x, x)))`).map((e) => e.split(': ').at(-1)))
-      .toEqual([why, why, why, why, why].map((w) => w.split(': ').at(-1)))
-    expect(errs(`${parts}func f(x: u32) -> u32 => t((1, 2.5)) + k(V(x as f64, 2.5)) + m([1, 2.5]) + n((1.5, (x, 2)))`)).toEqual([])
-    // (g(f64) is the first of its name, which a call names as it is)
-    expect(called(g, 'func f(b: bool, x: u32) -> u32 => g(if b { 1 } else { 2.5 }) + g(if b { x as f64 } else { 2.5 }) + g(b)', 'g')).toEqual(['g:bool'])
-    // A single function of its name still widens (2.10).
-    expect(errs('func half(a: f64) -> f64 => a / 2.0\nfunc f(x: u32) -> f64 => half(x)')).toEqual([])
-    // Two that are exact alike are still ambiguous: the typed u8 is a u8 for
-    // both, and 3 fits both.
-    const put = `
-      func put(a: u8, b: u8) -> u32 => 1
-      func put(a: u8, b: u32) -> u32 => 2
-    `
-    expect(errs(`${put}\nfunc f(x: u8) -> u32 => put(x, 3)`)).toEqual(["'put' is ambiguous for (u8, int(3))"])
-    expect(called(put, 'func f(x: u8) -> u32 => put(x, 300) + put(x, 3:u32)', 'put')).toEqual(['put:u8|u32', 'put:u8|u32'])
-  })
-
-  test('a shorthand field is the variable it names, among the parts of a literal', () => {
-    const k = `type V = (a: f64, b: f64)
-func k(a: V) -> u32 => 1
-func k(a: bool) -> u32 => 2
-`
-    // A shorthand field (a:) is the variable a, in a tuple and a constructor
-    expect(errs(`${k}func f(a: u32) -> u32 => k((a:, b: 2.5)) + k(V(a:, b: 2.5))`).map((e) => e.split(': ').at(-1)))
-      .toEqual(['an integer is made a float only with as, as in a as f64', 'an integer is made a float only with as, as in a as f64'])
-    expect(errs(`${k}func f(a: f64) -> u32 => k((a:, b: 2.5)) + k(V(a:, b: 2.5))`)).toEqual([])
-    // A variable of a branch the argument is, as the branch's scope saw it
-    expect(errs(`${k}func f(c: bool, x: u32) -> u32 => k(if c {\n let a = x\n V(a:, b: 2.5)\n} else { V(a: 1.0, b: 2.5) })`).map((e) => e.split(': ').at(-1)))
-      .toEqual(['an integer is made a float only with as, as in a as f64'])
-  })
-
-  test('what & lays out is the parts of the pointer, slice or array it is given for', () => {
-    const why = 'an integer is made a float only with as, as in x as f64'.split(': ').at(-1)
-    // A slice's, a many-pointer's, a pointer's, a framed array's and a
-    // packed array's elements, a table's rows
-    const shapes = ['[]f64', '[*]f64', '*[2]f64', '*[!]f64', '*[2x2]f64', '*[2][2]f64', '[][]f64']
-    const laid = shapes.map((t, i) => `func s${i}(a: ${t}) -> u32 => 1\nfunc s${i}(a: bool) -> u32 => 2\n`).join('')
-    const args = (x: string) => [`&[${x}, 2.5]`, `&[${x}, 2.5]`, `&[${x}, 2.5]`, `&[${x}, 2.5]`, `&[[${x}, 2.5], [1.0, 2.0]]`, `&[[${x}, 2.5], [1.0, 2.0]]`, `&[[${x}, 2.5]]`]
-    const calls = (x: string) => args(x).map((a, i) => `s${i}(${a})`).join(' + ')
-    const refusals = (src: string) => errs(src).filter((e) => e.includes('no function')).map((e) => e.split(': ').at(-1))
-    // (the rows of a table and of a slice of slices are laid out apart, at
-    // compile time, so a variable is no part of them anyway)
-    expect(refusals(`${laid}func f(x: u32) -> u32 => ${calls('x')}`)).toEqual(shapes.slice(0, 5).map(() => why))
-    expect(errs(`${laid}func f() -> u32 => ${calls('1')}`)).toEqual([])
-  })
-
-  test('the float an integer is suggested as is the one of the part that needs it', () => {
-    const w = 'func w(a: (f32, f64)) -> u32 => 1\nfunc w(a: bool) -> u32 => 2\n'
-    expect(errs(`${w}func f(x: u32) -> u32 => w((1.5:f32, x))`).map((e) => e.split(': ').at(-1))).toEqual(['an integer is made a float only with as, as in x as f64'.split(': ').at(-1)])
-  })
-
-  test('a literal inside a tuple beside typed values is exact where it fits', () => {
-    // (i, 1) is a (u32, u32) for f((u32, u32)) as it stands, and a
-    // conversion of i for f((u64, u64)): the same rule as for gt(x, 10), in
-    // the parts of the argument. Also by name, nested and behind &.
-    const f = `
-      type P32 = (x: u32, y: u32)
-      type P64 = (x: u64, y: u64)
-      func f(p: (u32, u32)) -> u32 => 1
-      func f(p: (u64, u64)) -> u32 => 2
-      func g(p: P32) -> u32 => 1
-      func g(p: P64) -> u32 => 2
-      func h(p: ((u32, u32), u8)) -> u32 => 1
-      func h(p: ((f64, f64), u8)) -> u32 => 2
-      func k(p: *(u32, u32)) -> u32 => 1
-      func k(p: *(f64, f64)) -> u32 => 2
-    `
-    const exact = 'func a(i: u32) -> u32 => f((i, 1)) + f((1, i)) + g((x: i, y: 1)) + h(((i, 1), 2)) + k(&(i, 1))'
-    for (const name of ['f', 'g', 'h', 'k']) expect(called(f, exact, name)).toEqual([])
-    expect(called(f, 'func a(i: u64) -> u32 => f((i, 1))', 'f')).toEqual(['f:<u64|u64>'])
-    expect(called(f, 'func a(i: u64) -> u32 => g((x: 1, y: i))', 'g')).toEqual(['g:<x:u64|y:u64>'])
-    // A literal that does not fit the exact one leaves the conversion.
-    expect(called(f, 'func a(i: u32) -> u32 => f((i, 5000000000))', 'f')).toEqual(['f:<u64|u64>'])
-    // Where each function converts something, as before: ambiguous.
-    const both = `
-      func m(p: (u64, u64), q: u32) -> u32 => 1
-      func m(p: (u32, u32), q: u64) -> u32 => 2
-    `
-    expect(errs(`${both}\nfunc a(i: u32, j: u32) -> u32 => m((i, 1), j)`)).toEqual(["'m' is ambiguous for ((u32, int(1)), u32)"])
-    // Nothing typed in the tuple: nothing to say which.
-    expect(errs(`${f}\nfunc a() -> u32 => f((1, 2))`)).toEqual(["'f' is ambiguous for ((int(1), int(2)))"])
-    // A tuple with names gives the fields by name in any order, so its typed
-    // parts are matched by name too: at the merge of claude/dec-named,
-    // g((y: 1, x: i)) and g((y: j, x: i)) were ambiguous where g((x: i, y: 1))
-    // was not.
-    const turned = 'func a(i: u32, j: u32) -> u32 => g((y: 1, x: i)) + g((y: j, x: i)) + g((i, y: 1)) + i.g2((y: 1, x: i))'
-    expect(called(`${f}\nfunc g2(x: u32, p: P32) -> u32 => 1\nfunc g2(x: u32, p: P64) -> u32 => 2\n`, turned, 'g')).toEqual([])
-    expect(called(f, 'func a(i: u64) -> u32 => g((y: 1, x: i))', 'g')).toEqual(['g:<x:u64|y:u64>'])
-  })
-
-  // A tuple literal gives a struct's fields by name or by place wherever it
-  // stands (2.8), so its parts are those fields there too: inside another
-  // literal, behind &, and without names. At 0f1b047 only a literal with
-  // names that was the whole argument was laid over the struct, so these
-  // were all ambiguous.
-  test('a tuple literal is laid over a struct by name or by place, however deep it stands', () => {
-    const s = `
-      type Pt = (x: i32, y: i32)
-      type P8 = (x: u8, y: u8)
-      type P32 = (x: u32, y: u32)
-      func g(p: P8) -> u32 => 1
-      func g(p: P32) -> u32 => 2
-      func k(p: *P8) -> u32 => 1
-      func k(p: *P32) -> u32 => 2
-      func s(p: (at: Pt, n: u8)) -> u32 => 1
-      func s(p: (at: Pt, n: u32)) -> u32 => 2
-    `
-    expect(called(s, 'func a(n: u8, m: u8) -> u32 => g((n, m)) + g((n, 1)) + g((1, y: n))', 'g')).toEqual([])
-    expect(called(s, 'func a(n: u32) -> u32 => g((n, 1))', 'g')).toEqual(['g:<x:u32|y:u32>'])
-    expect(called(s, 'func a(n: u8) -> u32 => k(&(y: 1, x: n)) + k(&(n, 1))', 'k')).toEqual([])
-    expect(called(s, 'func a(n: u8) -> u32 => s((at: (2, 1), n: n)) + s((n: n, at: (y: 1, x: 2))) + s(((2, 1), n))', 's')).toEqual([])
-    expect(called(s, 'func a(n: u32) -> u32 => s((n: n, at: (y: 1, x: 2)))', 's')).toEqual(['s:<at:<x:i32|y:i32>|n:u32>'])
-    // A call one function was exact for before keeps it: f(((2, 1), n)) is
-    // exact as it stands for the one whose part has no names.
-    const kept = `
-      type Pt = (x: i32, y: i32)
-      func f(p: (Pt, u8)) -> u32 => 1
-      func f(p: ((i32, i32), u8)) -> u32 => 2
-    `
-    expect(called(kept, 'func a(n: u8) -> u32 => f(((2, 1), n))', 'f')).toEqual(['f:<<i32|i32>|u8>'])
-    // Functions that are exact alike are as ambiguous as before.
-    expect(errs(`${s}\nfunc a() -> u32 => g((1, 2))`)).toEqual(["'g' is ambiguous for ((int(1), int(2)))"])
-  })
-
-  test('without one, the only function the arguments can be passed to', () => {
-    const two = `
-      func hash(k: u64) -> u32 => 1
-      func hash(k: []u8) -> u32 => k.len
-    `
-    // A u8 widens to a u64, a string is a []u8, and a literal fits one of the two.
-    expect(called(two, 'func f(a: u8) -> u32 => hash(a) + hash("abc") + hash(5) + hash(&[1, 2])')).toEqual(["hash:''u8", "hash:''u8"])
-    // A literal is checked against the parameter it would be passed for, as an argument is.
-    const sized = `
-      func put(b: []u8) -> u32 => 1
-      func put(b: []u32) -> u32 => 2
-    `
-    expect(called(sized, 'func f() -> u32 => put(&[1, 300])', 'put')).toEqual(["put:''u32"])
-  })
-
-  test('an argument that is one value only once a parameter says of what type goes to the only function that takes it', () => {
-    // By itself the `if` has branches of two types, and is an error. It
-    // takes no part in the first step, and is passed for a []u8 as it would
-    // be to a function that has its name to itself.
-    const use = 'func f(k: bool) -> u32 => slen(if k { "yes" } else { "no" })'
-    expect(called('func slen(s: []u8) -> u32 => s.len\nfunc slen(n: u64) -> u32 => 8', use, 'slen')).toEqual([])
-    expect(called('func slen(n: u64) -> u32 => 8\nfunc slen(s: []u8) -> u32 => s.len', use, 'slen')).toEqual(["slen:''u8"])
-    // So is a tuple of literals, and the arms of a match.
-    const total = 'func total(n: u64) -> u32 => 8\nfunc total(xs: []u32) -> u32 => xs.len\nfunc total(p: (u8, f64)) -> u32 => 2'
-    expect(called(total, 'func f(k: bool) -> u32 => total(match k { true => &[7], false => &[8, 9] }) + total(if k { (1, 2) } else { (3, 4.5) })', 'total')).toEqual([
-      "total:''u32",
-      'total:<u8|f64>',
-    ])
-    // Where no function takes it, or more than one does, what is wrong with
-    // it by itself is what there is to say.
-    expect(errs(`func slen(n: f64) -> u32 => 8\nfunc slen(n: u64) -> u32 => 8\n${use}`)).toEqual(['branches have different types: *[2]u8 and *[3]u8 (cast one explicitly)'])
-    expect(errs('func total(xs: []u32) -> u32 => 1\nfunc total(xs: []u64) -> u32 => 2\nfunc f(k: bool) -> u32 => total(if k { [1, 2, 3] } else { [4, 5] })')).toEqual([
-      'branches have different types: [2]i32 and [3]i32: give the value its type, as in let v: T = ..., and each branch is checked against T',
-    ])
-  })
-
-  test('none is one error that lists the argument types', () => {
-    expect(errs(`${HASH}\nfunc f(x: f64) -> u32 => hash(x)`)).toEqual(["no function 'hash' accepts (f64)"])
-    expect(errs(`${HASH}\nfunc f(x: u32) -> u32 => hash(x, x, x)`)).toEqual(["no function 'hash' accepts (u32, u32, u32)"])
-    expect(errs(`${HASH}\nfunc f() -> u32 => hash()`)).toEqual(["no function 'hash' accepts ()"])
-    expect(errs(`type Cell = (x: i32, y: i32)${HASH}\nfunc f(c: Cell) -> u32 => hash(c)`)).toEqual(["no function 'hash' accepts (Cell)"])
-    // Nothing more is said of what the call was used for.
-    expect(errs(`${HASH}\nfunc f(x: f64) -> bool => hash(x)`)).toEqual(["no function 'hash' accepts (f64)"])
-  })
-
-  test('several is one error too', () => {
-    expect(errs(`${HASH}\nfunc f() -> u32 => hash(5)`)).toEqual(["'hash' is ambiguous for (int(5))"])
-    expect(errs(`${HASH}\nfunc f(a: u8) -> u32 => hash(a)`)).toEqual(["'hash' is ambiguous for (u8)"])
-    // Giving the literal its type says which.
-    expect(errs(`${HASH}\nfunc f() -> u32 => hash(5:u64)`)).toEqual([])
-  })
-
-  test('an argument with an error of its own is that error alone', () => {
-    expect(errs(`${HASH}\nfunc f() -> u32 => hash(nope)`)).toEqual(["unknown identifier 'nope'"])
-    expect(errs(`${HASH}\nfunc f(x: f64) -> u32 => hash(hash(x))`)).toEqual(["no function 'hash' accepts (f64)"])
-  })
-
-  test('a call that failed is still a use of the functions', () => {
-    const result = checkModule(`${HASH}\nexport func f(x: f64) -> u32 => hash(x)`)
-    expect(result.warnings).toEqual([])
-  })
-
-  test('one that nothing calls is reported by the name it was declared with', () => {
-    const src = `${HASH}\nexport func f(x: u32) -> u32 => hash(x)`
+  test('a second function of a name is an error at the second, whatever its parameters', () => {
+    const src = 'func hash(k: u32) -> u32 => k\nfunc hash(k: u64) -> u32 => 1\nexport func f(x: u32) -> u32 => hash(x)'
     const result = checkModule(src)
-    expect(result.warnings.map(w => w.message)).toEqual(["'hash' is never used", "'hash' is never used", "'hash' is never used"])
-    expect(result.warnings.map(w => w.offset)).toEqual([src.indexOf('func hash(k: u64'), src.indexOf('func hash(k: []'), src.indexOf('func hash(a:')])
-  })
-
-  test('a misspelt name is not answered with the name a function is known by', () => {
-    // hash:u64 is one edit from hash_u64, and nothing a program can write.
-    expect(errs(`${HASH}\nfunc f(x: u64) -> u32 => hash_u64(x)`)[0]).toBe("unknown identifier 'hash_u64'")
-    expect(errs(`${HASH}\nfunc f(x: u64) -> u32 => hasj(x)`)[0]).toBe("unknown identifier 'hasj' — did you mean 'hash'?")
-  })
-
-  test('two with the same parameter types are an error at the second', () => {
-    const src = 'func hash(k: u32) -> u32 => k\nfunc hash(n: u32) -> u64 => 1'
-    const result = checkModule(src)
-    expect(result.errors).toEqual([{ offset: src.lastIndexOf('func'), message: "'hash' is already declared with parameters (u32)" }])
-    expect(errs('func f() { }\nfunc f() { }')).toEqual(["'f' is already declared with parameters ()"])
-    // The names of the parameters and the result are not what tells two
-    // apart, nor is a name for a type. The message shows the earlier one's
-    // parameters as they were written.
-    expect(errs('type Meters = u32\nfunc f(a: Meters, b: []u8) { }\nfunc f(x: u32, y: []u8) -> u32 => 1')).toEqual([
-      "'f' is already declared with parameters (Meters, []u8)",
-    ])
-  })
-
-  test('also when a parameter type is declared further down', () => {
-    expect(errs('func f(a: Later) -> i32 => a.x\nfunc f(a: (x: i32)) -> i32 => 1\ntype Later = (x: i32)')).toEqual([
-      "'f' is already declared with parameters (Later)",
-    ])
-    // Refused, it is no second function of the name: the name is the one
-    // function's wherever it is used.
-    const less = 'func less(a: u32, b: u32) -> bool => a < b\nfunc less(a: Later, b: Later) -> bool => a > b\ntype Later = u32\n'
-    expect(errs(`${less}func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) { }\nfunc f(xs: []mut u32) { sort(xs, less) }`)).toEqual([
-      "'less' is already declared with parameters (u32, u32)",
-    ])
-    const bump = 'type Box = (n: u32)\nfunc bump(b: *mut Box) { b.n += 1 }\nfunc bump(b: *mut Later) { b.n += 2 }\ntype Later = (n: u32)\n'
-    expect(errs(`${bump}func f(b: Box) { b.bump() }`)).toEqual([
-      "'bump' is already declared with parameters (*mut Box)",
-      'bump takes *mut Box first; the receiver is a Box, which is held in registers and has no address',
-    ])
-    expect(called('func f(a: Later) -> i32 => a.x\nfunc f(a: Other) -> i32 => a.y\ntype Later = (x: i32)\ntype Other = (y: i32)',
-      'func g(a: Later, b: Other) -> i32 => f(a) + f(b)', 'f')).toEqual(['f:<y:i32>'])
-  })
-
-  test('a generic function cannot share its name', () => {
-    expect(errs('func f(comptime T: type, a: T) -> T => a\nfunc f(a: u32) -> u32 => a')).toEqual([
-      "'f' is already declared: a generic function's name is unique in its module",
-    ])
-    expect(errs('func f(a: u32) -> u32 => a\nfunc f(comptime T: type, a: T) -> T => a')).toEqual([
-      "'f' is already declared: a generic function's name is unique in its module",
-    ])
-  })
-
-  test('an imported function shares a name like a declared one', () => {
-    const src = `
-      import "env" ( "log_u32" func log(x: u32) "log_f64" func log(x: f64) )
-      func log(x: []u8) { }
-      export func f(a: u32, b: f64, c: []u8) { log(a) log(b) log(c) }
-    `
-    expect(called(src, '', 'log')).toEqual(['log:f64', "log:''u8"])
-    expect(errs('import "env" ( "a" func log(x: u32) "b" func log(y: u32) )')).toEqual(["'log' is already declared with parameters (u32)"])
-  })
-
-  test('a global, a def or data that takes the name afterwards is checked without a throw', () => {
-    // It is refused ('hash' is already declared), and the functions that
-    // shared the name are no reason to fail on that.
-    const two = 'func hash(k: u32) -> u32 => k\nfunc hash(k: u64) -> u32 => 1\n'
-    for (const taker of ['global hash: u32 = 3', 'def hash = 3', 'data hash = [1:u8, 2]']) {
-      expect(() => checkModule(`${two}${taker}\nfunc hash(k: f64) -> u32 => 2\nfunc f(x: u64) -> u32 => hash(x)`)).not.toThrow()
-      expect(() => checkModule(`${two}${taker}\nfunc f(x: u64) -> u32 => hash(x)`)).not.toThrow()
-    }
+    expect(result.errors.map(e => ({ ...e, message: e.message.replace(/ \(first.*$/, '') }))).toEqual([{ offset: src.indexOf('func hash(k: u64)'), message: "'hash' is already declared" }])
+    // The name is the first one's: its calls are of it, and the second is no symbol.
+    expect([...result.symbols.keys()]).toEqual(['hash', 'f'])
+    expect(errs('func hash(k: u32) -> u32 => k\nfunc hash(k: u32) -> u32 => 1')).toEqual(["'hash' is already declared"])
   })
 
   test('one function of another source module imported twice is that function, not a second one', () => {
@@ -3514,16 +3174,18 @@ func k(a: bool) -> u32 => 2
       import "./keys" "hash" func hash(k: u32) -> u32
       import "./keys" (
         "hash" func hash(k: u32) -> u32
-        "hash_bytes" func hash(k: []u8) -> u32
-        "hash_bytes" func hash(k: []u8) -> u32
+        "hash_bytes" func hash_bytes(k: []u8) -> u32
+        "hash_bytes" func hash_bytes(k: []u8) -> u32
       )
-      func f(k: u32, s: []u8) -> u32 => hash(k) + hash(s)
+      func f(k: u32, s: []u8) -> u32 => hash(k) + hash_bytes(s)
     `
     const result = checkModule(twice)
     expect(result.errors).toEqual([])
-    expect([...result.symbols.keys()]).toEqual(['hash', "hash:''u8", 'f'])
+    expect([...result.symbols.keys()]).toEqual(['hash', 'hash_bytes', 'f'])
     // Two imports of one name from the host are two functions of one name in the module.
-    expect(errs('import "env" "now" func now() -> u64\nimport "env" "now" func now() -> u64')).toEqual(["'now' is already declared with parameters ()"])
+    expect(errs('import "env" "now" func now() -> u64\nimport "env" "now" func now() -> u64').map(m => m.replace(/ \(first.*$/, ''))).toEqual(["'now' is already declared"])
+    // So are two exports of another module under one local name.
+    expect(errs('import "./keys" ("hash_u32" func hash(k: u32) -> u32  "hash_u64" func hash(k: u64) -> u32)').map(m => m.replace(/ \(first.*$/, ''))).toEqual(["'hash' is already declared"])
   })
 
   test('one global of another source module imported twice is that global, not a second one', () => {
@@ -3541,66 +3203,36 @@ func k(a: bool) -> u32 => 2
     `)).toEqual(["'seed' is already declared", "'now' is already declared"])
   })
 
-  test('a function or import a test declares takes no name of the module\'s functions, shared or not', () => {
-    const shared = `
+  test("a function or import a test declares takes no name of the module's functions", () => {
+    const module = `
       func hash(k: u32) -> u32 => 1
-      func hash(k: u64) -> u32 => 2
       func bucket(comptime K: type, k: K) -> u32 => hash(k)
       export func f(k: u32) -> u32 => bucket(k) * 10 + hash(k)
     `
     const refused = "'hash' is already declared: a function declared in a test cannot reuse the name of a function of the module"
-    for (const params of ['k: f32', 'k: u64', 'a: u32, b: u32']) {
-      const result = checkModule(`${shared}
+    for (const params of ['k: f32', 'k: u32', 'a: u32, b: u32']) {
+      const result = checkModule(`${module}
       test "t" {
         func hash(${params}) -> u32 => 3
         assert f(1) == 11
       }`)
       expect(result.errors.map(e => e.message.replace(/ \(first.*$/, ''))).toEqual([refused])
       // What the module's code calls is what it calls without the test.
-      expect([...result.symbols.keys()]).toEqual(['hash', 'hash:u64', 'bucket', 'f', 'bucket<u32>'])
+      expect([...result.symbols.keys()]).toEqual(['hash', 'bucket', 'f', 'bucket<u32>'])
     }
-    // The test's own calls of it say nothing more, and an import is refused alike.
-    expect(errs(`${shared}
-      test "t" {
-        func hash(k: f32) -> u32 => 3
-        assert hash(1.5) == 3
-      }`).map(m => m.replace(/ \(first.*$/, ''))).toEqual([refused])
-    expect(errs(`${shared}
+    expect(errs(`${module}
       test "t" {
         import "env" "hash" func hash(k: f32) -> u32
         assert f(1) == 11
       }`).map(m => m.replace(/ \(first.*$/, ''))).toEqual(["'hash' is already declared: an import in a test cannot reuse the name of a function of the module"])
   })
 
-  test('a function the program declares takes a builtin\'s name, with every function that shares it', () => {
-    const src = `
-      type Pt = (q: i32, r: i32)
-      func max(a: Pt, b: Pt) -> Pt => if a.q > b.q { a } else { b }
-      func max(a: f64, b: f64) -> f64 => if a > b { a } else { b }
-      func f(p: Pt, x: f64) -> f64 => max(p, p).q as f64 + max(x, 1.5)
-    `
-    expect(called(src, '', 'max')).toEqual(['max:f64|f64'])
-    // The builtin is gone from the module: two u32s are no f64s to a
-    // function that shares its name (#364), and two i64s have none either.
-    expect(errs(`${src}\nfunc g(a: u32) -> f64 => max(a, a)`))
-      .toEqual(["no function 'max' accepts (u32, u32): an integer is made a float only with as, as in a as f64"])
-    expect(errs(`${src}\nfunc g(a: i64) -> i64 => max(a, a)`)).toEqual(["no function 'max' accepts (i64, i64)"])
-  })
-
   test('each export needs a name of its own', () => {
-    const src = 'export func hash(k: u32) -> u32 => k\nexport func hash(k: []u8) -> u32 => k.len'
+    const src = 'export func hash(k: u32) -> u32 => k\nexport "hash" func hash_bytes(k: []u8) -> u32 => k.len'
     expect(checkModule(src).errors).toEqual([{
       offset: src.lastIndexOf('export'),
-      message: `export name 'hash' is used twice: give one an explicit name, as in export "hash_2" func hash(...)`,
+      message: `export name 'hash' is used twice: give one an explicit name, as in export "hash_2" func hash_bytes(...)`,
     }])
-    expect(errs('export func hash(k: u32) -> u32 => k\nexport func hash(k: u64) -> u32 => 1')).toEqual([
-      `export name 'hash' is used twice: give one an explicit name, as in export "hash_u64" func hash(...)`,
-    ])
-    expect(errs('export func hash(k: u32) -> u32 => k\nexport "hash_bytes" func hash(k: []u8) -> u32 => k.len')).toEqual([])
-    // Any two exports, not only two functions that share a name
-    expect(errs('export "x" func a() { }\nexport "x" func b() { }')).toEqual([
-      `export name 'x' is used twice: give one an explicit name, as in export "x_2" func b(...)`,
-    ])
     expect(errs('export "x" func a() { }\nexport "x" global g: u32 = 0')).toEqual([
       `export name 'x' is used twice: give one an explicit name, as in export "x_2" global g`,
     ])
@@ -3615,17 +3247,8 @@ func k(a: bool) -> u32 => 2
     expect(errs('memory 1\nexport "memory" func f() { }\nexport memory 8')).toEqual([twice])
   })
 
-  test('the name of several functions is no function value', () => {
-    // With no arguments to say which, it was the first one declared: here
-    // the one that does not fit, though the other does.
-    const inc = 'func inc(a: u64) -> u64 => a + 1\nfunc inc(a: u32) -> u32 => a + 1\n'
-    const refused = "'inc' is the name of several functions: it can only be called, where the arguments say which one"
-    expect(errs(`${inc}func ap(g: (u32) -> u32, x: u32) -> u32 => x\nfunc f(x: u32) -> u32 => ap(inc, x)`)).toEqual([refused])
-    const stored = checkModule(`${inc}export func f(x: u32) -> u32 {\n  let g = inc\n  return x\n}`)
-    expect(stored.errors.map(e => e.message)).toEqual([refused])
-    // It is a use of each of them all the same.
-    expect(stored.warnings).toEqual([])
-    // Nor is the name of one: a function has no run-time value yet (#59).
+  test('the name of a function is no function value', () => {
+    // A function has no run-time value yet (#59).
     const one = "'inc' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter"
     expect(errs('func inc(a: u32) -> u32 => a + 1\nfunc ap(g: (u32) -> u32, x: u32) -> u32 => x\nfunc f(x: u32) -> u32 => ap(inc, x)')).toEqual([one])
     expect(errs('func inc(a: u32) -> u32 => a + 1\nfunc f(x: u32) -> u32 {\n  let g = inc\n  return x\n}')).toEqual([one])
@@ -3634,11 +3257,7 @@ func k(a: bool) -> u32 => 2
   test('a declaration that repeats another is that one error, exported or not', () => {
     // It is no function of the module, so it exports nothing: a name for its
     // export would not help.
-    expect(errs('export func f(x: u32) -> u32 => 1\nexport func f(x: u32) -> u32 => 2')).toEqual(["'f' is already declared with parameters (u32)"])
-    // The same where the two turn out to be one only once a later type is known.
-    expect(errs('export func f(x: u32) -> u32 => 1\nexport func f(x: Later) -> u32 => 2\ntype Later = u32')).toEqual([
-      "'f' is already declared with parameters (u32)",
-    ])
+    expect(errs('export func f(x: u32) -> u32 => 1\nexport func f(x: u64) -> u32 => 2').map(m => m.replace(/ \(first.*$/, ''))).toEqual(["'f' is already declared"])
   })
 })
 
@@ -4081,7 +3700,6 @@ describe('arguments by place and by name', () => {
     ])
     expect(errs(`
       func h(k: u32) -> u32 => k
-      func h(k: u64) -> u32 => 1
       func g(x: u32) -> u32 => h(k: x)
     `)).toEqual(["'h' takes positional arguments"])
   })
@@ -4183,7 +3801,7 @@ describe('arguments by place and by name', () => {
 describe('a name declared twice at the top of a module', () => {
   const errs = (src: string) => checkModule(src).errors.map(e => e.message)
 
-  test('is one thing: only functions share a name', () => {
+  test('is one thing', () => {
     const twice = (name: string) => `'${name}' is already declared`
     expect(errs(`
       global x: i32 = 1
@@ -4205,12 +3823,12 @@ describe('a name declared twice at the top of a module', () => {
       def k = 4
       import "m" "k" func k() -> i32
     `)).toEqual(['x', 'y', 'd', 'e', 'b', 'g', 'f', 'h', 'k'].map(twice))
-    // Functions share a name where their parameters differ.
+    // So is a function, whatever its parameters.
     expect(errs(`
       func f(a: u32) -> u32 => a
       func f(a: u64) -> u32 => 1
       import "m" "f" func f(a: f64) -> u32
-    `)).toEqual([])
+    `).map(m => m.replace(/ \(first.*$/, ''))).toEqual([twice('f'), twice('f')])
   })
 
   test('the first declaration is the one the name stands for', () => {
@@ -4563,14 +4181,13 @@ describe('the variables of a for, an if let or a match arm', () => {
       .toEqual([arm('n', 'a loop variable in scope')])
   })
 
-  // An argument that decides a type parameter, or which function of a name
-  // is meant, is looked at before it is checked. What the look declares is
-  // taken back with it: at the merge of claude/dec-generics, whose looks
-  // took back only a let's patterns, an if let or a loop in an argument of
-  // an overloaded call had its name taken over without a word.
+  // An argument that decides a type parameter is looked at before it is
+  // checked. What the look declares is taken back with it: at the merge of
+  // claude/dec-generics, whose looks took back only a let's patterns, an if
+  // let or a loop in such an argument had its name taken over without a word.
   test('a binding in an argument that is looked at first is checked as anywhere', () => {
-    const calls = 'func id(comptime T: type, x: T) -> T => x\nfunc over(x: u32) -> u32 => x\nfunc over(x: u64) -> u64 => x\n'
-    for (const call of ['id', 'over']) {
+    const calls = 'func id(comptime T: type, x: T) -> T => x\n'
+    for (const call of ['id']) {
       expect(errs(`${calls}func f(p: ?*u32, v: u32) -> u32 => ${call}(if let v = p { v.* } else { 0 })`)).toEqual([ifLet('v', 'a parameter')])
       expect(errs(`${calls}func f(c: bool, i: u32) -> u32 => ${call}(if c {\n let t: u32 = 0\n for i in 3 { t += i }\n t\n} else { 0 })`))
         .toEqual([loop('i', 'a parameter')])

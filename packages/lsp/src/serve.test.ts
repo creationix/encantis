@@ -194,10 +194,10 @@ function serverFor(text: string): (handler: string, offset: number, extra?: obje
 }
 
 describe('generics in the editor', () => {
-  const source = `func eq(a: u32, b: u32) -> bool => a == b
-func eq(a: f64, b: f64) -> bool => a == b
-func eq(a: i64, b: i64) -> bool => a == b
-func index_of(comptime T: type, xs: []T, x: T) -> u32 {
+  const source = `func eq_u32(a: u32, b: u32) -> bool => a == b
+func eq_f64(a: f64, b: f64) -> bool => a == b
+func eq_i64(a: i64, b: i64) -> bool => a == b
+func index_of(comptime T: type, xs: []T, x: T, comptime eq: (T, T) -> bool) -> u32 {
   for i, y in xs {
     return i when eq(y, x)
   }
@@ -206,24 +206,24 @@ func index_of(comptime T: type, xs: []T, x: T) -> u32 {
 func twice(n: u32) -> u32 => n * 2
 data us = [1:u32, 2, 3]
 data fs = [1.0:f64, 2.0]
-export func f() -> u32 => index_of(us, 2) + index_of(fs, 2.0) + (7:u32).twice()
+export func f() -> u32 => index_of(us, 2, eq_u32) + index_of(fs, 2.0, eq_f64) + (7:u32).twice()
 `
   const value = (hover: unknown) => ((hover as Hover).contents as MarkupContent).value
 
   test('hover in a generic\'s body lists what a name is and what a call calls in each instance', () => {
     const server = serverFor(source)
     expect(value(server('onHover', source.indexOf('x: T')))).toBe(
-      '```encantis\ninput x: T\n```\n\n- in `index_of(T = u32)`: `u32`\n- in `index_of(T = f64)`: `f64`',
+      '```encantis\ninput x: T\n```\n\n- in `index_of(T = u32, eq = eq_u32)`: `u32`\n- in `index_of(T = f64, eq = eq_f64)`: `f64`',
     )
     expect(value(server('onHover', source.indexOf('eq(y')))).toBe(
-      '```encantis\nfunc eq(a: u32, b: u32) -> bool\n```\n\n- in `index_of(T = u32)`: `eq(a: u32, b: u32) -> bool`\n- in `index_of(T = f64)`: `eq(a: f64, b: f64) -> bool`',
+      '```encantis\ncomptime eq: (T, T) -> bool\n```\n\n- in `index_of(T = u32, eq = eq_u32)`: `eq_u32(a: u32, b: u32) -> bool`\n- in `index_of(T = f64, eq = eq_f64)`: `eq_f64(a: f64, b: f64) -> bool`',
     )
   })
 
   test('hover at a call says which instance it calls, and at a method the call it is', () => {
     const server = serverFor(source)
     expect(value(server('onHover', source.indexOf('index_of(fs')))).toBe(
-      '```encantis\nfunc index_of(xs: []f64, x: f64) -> u32\n```\n\ncalls `index_of(T = f64)`',
+      '```encantis\nfunc index_of(xs: []f64, x: f64) -> u32\n```\n\ncalls `index_of(T = f64, eq = eq_f64)`',
     )
     expect(value(server('onHover', source.indexOf('twice()')))).toBe(
       '```encantis\nfunc twice(n: u32) -> u32\n```\n\nthe call `twice((7:u32))`',
@@ -232,18 +232,20 @@ export func f() -> u32 => index_of(us, 2) + index_of(fs, 2.0) + (7:u32).twice()
 
   test('definition and references follow what the checker recorded, per instance in a generic\'s body', () => {
     const server = serverFor(source)
-    const line = (offset: number) => source.slice(0, offset).split('\n').length - 1
+    const place = (offset: number) => ({ line: source.slice(0, offset).split('\n').length - 1, character: offset - source.lastIndexOf('\n', offset - 1) - 1 })
     const call = source.indexOf('eq(y')
     const at = (location: unknown) => (location as { range: { start: { line: number; character: number } } }).range.start
-    expect(at(server('onDefinition', call))).toEqual({ line: 0, character: 5 })
+    // The call in the body is of the comptime function parameter.
+    expect(at(server('onDefinition', call))).toEqual(place(source.indexOf('eq: (T')))
     const refs = (text: string, includeDeclaration = false) =>
       (server('onReferences', source.indexOf(text), { context: { includeDeclaration } }) as unknown[]).map(at)
-    const used = { line: line(call), character: call - source.lastIndexOf('\n', call) - 1 }
-    expect(refs('eq(a: u32')).toEqual([used])
-    expect(refs('eq(a: f64')).toEqual([used])
-    // No instance has T = i64.
-    expect(refs('eq(a: i64')).toEqual([])
-    expect(refs('eq(a: i64', true)).toEqual([{ line: 2, character: 5 }])
+    expect(refs('eq(y')).toEqual([place(call)])
+    // A function given for it is used where it is given.
+    expect(refs('eq_u32(a')).toEqual([place(source.indexOf('eq_u32)'))])
+    expect(refs('eq_f64(a')).toEqual([place(source.indexOf('eq_f64)'))])
+    // Nothing gives eq_i64.
+    expect(refs('eq_i64(a')).toEqual([])
+    expect(refs('eq_i64(a', true)).toEqual([{ line: 2, character: 5 }])
   })
 
   test('a name with no hint is not a type parameter or a comptime parameter spelled like it', () => {
@@ -388,7 +390,7 @@ describe('a document with source imports', () => {
   test('a document is checked again when a file of its program changes', async () => {
     const { diagnostics, sent, handlers } = await open([[libUri, LIB], [mainUri, MAIN]])
     expect(diagnostics.map((d) => d.message)).toEqual([failed])
-    const fixed = `${LIB}func hash(k: f64) -> u32 => 1\n`
+    const fixed = LIB.replace('func hash(k: u32) -> u32 => k * 0x45d9f3b', 'func hash(comptime K: type, k: K) -> u32 => sizeof(K)')
     handlers.get('onDidChangeTextDocument')?.({ textDocument: { uri: libUri, version: 2 }, contentChanges: [{ text: fixed }] })
     const latest = () => sent.filter((s) => s.uri === mainUri).at(-1)?.diagnostics
     for (let i = 0; i < 100 && latest()?.length !== 0; i++) await Bun.sleep(5)

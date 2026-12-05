@@ -983,10 +983,10 @@ describe('refused values, clashes and left-out declarations in the editor', () =
   })
 
   test('at a call it is the function the call means that hovers as written', async () => {
-    // A method call, one of several functions of a name, an instance of a
-    // generic, and a test's own function
+    // A method call, a plain call, an instance of a generic, and a test's
+    // own function
     const file = 'file:///ws/sm.ents'
-    const text = 'func v(a: u32, b: Nope) -> u32 => a\nfunc w(a: u32) -> u32 => a\nfunc w(a: u32, b: Nope2) -> u32 => a\nfunc gen(comptime T: type, x: T, y: Nope) -> T => x\nfunc u(p: Nope) -> u32 => 0\nexport func f(z: u32) -> u32 => z.v(3) + w(z, 1) + gen(z, 1) + u(1)\ntest "t" {\n  func tu(q: Nope3, r: u32) -> u32 => r\n  assert tu(1, 2) == 2\n}\n'
+    const text = 'func v(a: u32, b: Nope) -> u32 => a\nfunc w(a: u32, b: Nope2) -> u32 => a\nfunc gen(comptime T: type, x: T, y: Nope) -> T => x\nfunc u(p: Nope) -> u32 => 0\nexport func f(z: u32) -> u32 => z.v(3) + w(z, 1) + gen(z, 1) + u(1)\ntest "t" {\n  func tu(q: Nope3, r: u32) -> u32 => r\n  assert tu(1, 2) == 2\n}\n'
     const s = server()
     await s.open(file, text)
     expect(hoverAt(s, file, text, text.indexOf('v(3)'))).toStartWith('func v(a: u32, b: Nope) -> u32\n')

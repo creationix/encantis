@@ -16,7 +16,7 @@ import "./containers" (
   "items" func items(comptime T: type, v: *Vec(T)) -> []T
   "Set" func Set(comptime K: type) -> type
   "hashset" func hashset(comptime K: type, bits: u32) -> *mut Set(K)
-  "add" func add(comptime K: type, s: *mut Set(K), k: K) -> bool
+  "add" func add(comptime K: type, s: *mut Set(K), k: K, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> bool
 )
 
 import "./main" (
@@ -36,7 +36,7 @@ export func columns(n: u32) -> u32 {
   defer reset(scope)
   let seen = hashset(Cell, 2)
   for i in n {
-    seen.add(Cell((i % 5) as i32, (i % 3) as i32))
+    seen.add(Cell((i % 5) as i32, (i % 3) as i32), hash, eq)
   }
   return seen.count
 }

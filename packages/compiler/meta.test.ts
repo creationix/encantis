@@ -265,14 +265,14 @@ test "find" {
   })
 })
 
-describe('method calls and functions that share a name', () => {
-  const source = `func hash(k: u32) -> u32 => k
+describe('method calls', () => {
+  const source = `func size(k: u32) -> u32 => k
 func hash(k: []u8) -> u32 => k.len
 func slot(comptime K: type, k: K, n: u32) -> u32 {
   let h = k.hash()
   return hash(k) % n + h.min(n)
 }
-export func f(xs: []u8) -> u32 => xs.slot(4) + hash(7:u32)`
+export func f(xs: []u8) -> u32 => xs.slot(4) + hash(xs)`
 
   function meta(): MetaOutput {
     const result = parse(source)
@@ -280,20 +280,17 @@ export func f(xs: []u8) -> u32 => xs.slot(4) + hash(7:u32)`
     return buildMeta(result.module!, source)
   }
 
-  test('each function of a shared name is a symbol under that name, with its own type and uses', () => {
+  test('a function is a symbol with its type and its uses, a method call one of them', () => {
     const built = meta()
     const hashes = built.symbols.filter(s => s.name === 'hash')
-    expect(hashes.map(s => `${built.types[s.type].type} ${s.def}`)).toEqual(['(k:u32)->u32 0:5', '(k:[]u8)->u32 1:5'])
-    expect(hashes[0].refs).toContain('6:47')
-    expect(hashes[1].refs).not.toContain('6:47')
-    expect(built.symbols.map(s => s.name).filter(name => name.includes(':'))).toEqual([])
+    expect(hashes.map(s => `${built.types[s.type].type} ${s.def}`)).toEqual(['(k:[]u8)->u32 1:5'])
+    expect(hashes[0].refs).toEqual(expect.arrayContaining(['3:12', '4:9', '6:47']))
   })
 
-  test('a call shows the function it means', () => {
+  test('a call shows the function it calls', () => {
     const built = meta()
     const at = (key: string) => `${built.types[built.hints[key].type].type} @${built.symbols[built.hints[key].symbol ?? -1]?.def}`
-    expect(at('6:47')).toBe('(k:u32)->u32 @0:5')
-    // In the generic, as its first instance calls it: for []u8.
+    expect(at('6:47')).toBe('(k:[]u8)->u32 @1:5')
     expect(at('4:9')).toBe('(k:[]u8)->u32 @1:5')
   })
 
@@ -310,11 +307,18 @@ export func f(xs: []u8) -> u32 => xs.slot(4) + hash(7:u32)`
 })
 
 describe('what a generic is in each of its instances', () => {
-  const source = `func hash(k: u32) -> u32 => k
-func hash(k: []u8) -> u32 => k.len
+  const source = `func hash_u32(k: u32) -> u32 => k
+func hash_bytes(k: []u8) -> u32 => k.len
 func Box(comptime T: type) -> type => (v: T, n: u32)
-func slot(comptime K: type, b: Box(K), n: u32) -> u32 => b.v.hash() % n
-export func f(a: Box(u32), b: Box([]u8)) -> u32 => slot(a, 4) + b.slot(8)`
+func slot(comptime K: type, b: Box(K), n: u32, comptime hash: (K) -> u32) -> u32 => b.v.hash() % n
+export func f(a: Box(u32), b: Box([]u8)) -> u32 => slot(a, 4, hash_u32) + b.slot(8, hash_bytes)`
+  // The line:column of the nth text in a program.
+  const key = (program: string, text: string, n = 0) => {
+    let at = -1
+    for (let i = 0; i <= n; i++) at = program.indexOf(text, at + 1)
+    const before = program.slice(0, at).split('\n')
+    return `${before.length - 1}:${before[before.length - 1].length}`
+  }
 
   function meta(): MetaOutput {
     const result = parse(source)
@@ -325,20 +329,10 @@ export func f(a: Box(u32), b: Box([]u8)) -> u32 => slot(a, 4) + b.slot(8)`
 
   test('a call in a generic\'s body has the function each instance calls; a method call the call it is', () => {
     const built = meta()
-    expect(built.hints['3:61'].as).toBe('hash(b.v)')
-    expect(listed(built, '3:61')).toEqual(['slot(K = u32): hash(k: u32) -> u32', 'slot(K = []u8): hash(k: []u8) -> u32'])
-    expect(built.hints['4:51'].calls).toBe('slot(K = u32)')
-    expect(built.hints['4:66']).toMatchObject({ calls: 'slot(K = []u8)', as: 'slot(b, 8)' })
-  })
-
-  test('a call in a generic\'s body is the function the first instance calls, for its symbol', () => {
-    // The first instance (K = u32) calls hash(k: u32), the second hash(k: []u8),
-    // which was recorded last: by that the hint named the second.
-    const program = source.replace('b.v.hash() % n', 'hash(b.v) % n')
-    const built = buildMeta(parse(program).module!, program)
-    const symbol = built.symbols[built.hints['3:57'].symbol ?? -1]
-    expect(`${symbol?.name} @${symbol?.def}`).toBe('hash @0:5')
-    expect(listed(built, '3:57')).toEqual(['slot(K = u32): hash(k: u32) -> u32', 'slot(K = []u8): hash(k: []u8) -> u32'])
+    const call = key(source, 'hash() %')
+    expect(listed(built, call)).toEqual(['slot(K = u32, hash = hash_u32): hash_u32(k: u32) -> u32', 'slot(K = []u8, hash = hash_bytes): hash_bytes(k: []u8) -> u32'])
+    expect(built.hints[key(source, 'slot(a')].calls).toBe('slot(K = u32, hash = hash_u32)')
+    expect(built.hints[key(source, 'slot(8')]).toMatchObject({ calls: 'slot(K = []u8, hash = hash_bytes)', as: 'slot(b, 8, hash_bytes)' })
   })
 
   test('a comptime function parameter is a symbol of its own, with the function each instance was given', () => {
@@ -364,8 +358,9 @@ export func g(a: u32, b: f64) -> f64 => (apply(inc, a) as f64) + apply(neg, b)`
     expect(built.types[built.hints['2:39'].type].type).toBe('T')
     expect(listed(built, '2:39')).toEqual(['Box(u32): u32', 'Box([]u8): []u8'])
     // A field after a point in a generic's body, in each instance
-    expect(listed(built, '3:59')).toEqual(['slot(K = u32): u32', 'slot(K = []u8): []u8'])
-    expect(built.types[built.hints['3:59'].type].type).toBe('K')
+    const field = key(source, 'v.hash')
+    expect(listed(built, field)).toEqual(['slot(K = u32, hash = hash_u32): u32', 'slot(K = []u8, hash = hash_bytes): []u8'])
+    expect(built.types[built.hints[field].type].type).toBe('K')
   })
 })
 

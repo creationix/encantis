@@ -251,6 +251,10 @@ describe('generics across modules', () => {
   }
 
   const cell = '<<x:i32|y:i32>>'
+  // The instances of slot and add for main's Cell, which are given main's eq
+  // and hash
+  const slotMain = 'containers$slot<<x:i32|y:i32>|eq@main>'
+  const addMain = 'containers$add<<x:i32|y:i32>|hash@main|eq@main>'
 
   test("a09: the library's generics, instantiated for the importer's type, pass its test", async () => {
     expect(await failingTests(at('main.ents'))).toEqual([])
@@ -275,11 +279,11 @@ describe('generics across modules', () => {
       'containers$zeroed',
       `containers$table${cell}`,
       `containers$hashset${cell}`,
-      `containers$slot${cell}`,
-      `containers$add${cell}`,
+      slotMain,
+      addMain,
     ])
-    expect(callsIn(wat, `containers$add${cell}`)).toEqual(['hash', `containers$slot${cell}`, `containers$table${cell}`])
-    expect(callsIn(wat, `containers$slot${cell}`)).toEqual(['eq'])
+    expect(callsIn(wat, addMain)).toEqual(['hash', slotMain, `containers$table${cell}`])
+    expect(callsIn(wat, slotMain)).toEqual(['eq'])
     expect(wat).not.toMatch(/call_indirect|\(table|\(elem|ref\.func|funcref/)
   })
 
@@ -303,8 +307,8 @@ describe('generics across modules', () => {
       'containers$zeroed': 'zeroed',
       [`containers$table${cell}`]: 'table_cell',
       [`containers$hashset${cell}`]: 'hashset_cell',
-      [`containers$slot${cell}`]: 'slot_cell',
-      [`containers$add${cell}`]: 'add_cell',
+      [slotMain]: 'slot_cell',
+      [addMain]: 'add_cell',
     }
     const read = (wat: string, names: Record<string, string>) => {
       let text = wat
@@ -338,38 +342,13 @@ describe('generics across modules', () => {
     for (const shared of ['vec<u32>', 'push<u32>', 'items<u32>', `table${cell}`, `hashset${cell}`]) {
       expect(names.filter((n) => n === `containers$${shared}`)).toHaveLength(1)
     }
-    // main is checked first, so its instances keep the plain names.
-    expect(callsIn(wat, `containers$add${cell}`)).toEqual(['main$hash', `containers$slot${cell}`, `containers$table${cell}`])
-    expect(callsIn(wat, `containers$slot${cell}`)).toEqual(['main$eq'])
-    const own = `${cell}@other`
-    expect(callsIn(wat, `containers$add${own}`)).toEqual(['hash', `containers$slot${own}`, `containers$table${cell}`])
-    expect(callsIn(wat, `containers$slot${own}`)).toEqual(['eq'])
-  })
-
-  test("a type without the hash the library's set calls: the library's error, and one at the call that asked", async () => {
-    const { check } = await program(at('nohash.ents'))
-    const lib = await Bun.file(at('containers.ents')).text()
-    const main = await Bun.file(at('nohash.ents')).text()
-    const inAdd = lib.indexOf('hash(k)')
-    const call = main.indexOf('add(Cell(x, 1))')
-    expect(check.results.get(at('containers.ents'))?.errors).toEqual([
-      {
-        offset: inAdd,
-        message: "no function 'hash' accepts (Cell), in add(K = Cell)",
-        notes: [{ offset: call, message: 'required from', path: at('nohash.ents') }],
-      },
-    ])
-    expect(check.results.get(at('nohash.ents'))?.errors).toEqual([
-      { offset: call, message: "add(K = Cell) cannot be instantiated: no function 'hash' accepts (Cell) (containers.ents:77:11)" },
-    ])
-    // The library was checked, and found sound, before this module asked
-    // for the instance: the program's errors are what its modules hold at
-    // the end, and they stop the build.
-    expect(check.errors.map((e) => e.message)).toEqual([
-      "no function 'hash' accepts (Cell), in add(K = Cell)",
-      "add(K = Cell) cannot be instantiated: no function 'hash' accepts (Cell) (containers.ents:77:11)",
-    ])
-    expect((await program(at('containers.ents'))).check.errors).toEqual([])
+    // Each module's hash and eq make instances of their own.
+    expect(callsIn(wat, addMain)).toEqual(['main$hash', slotMain, `containers$table${cell}`])
+    expect(callsIn(wat, slotMain)).toEqual(['main$eq'])
+    const slotOther = 'containers$slot<<x:i32|y:i32>|eq@other>'
+    const addOther = 'containers$add<<x:i32|y:i32>|hash@other|eq@other>'
+    expect(callsIn(wat, addOther)).toEqual(['hash', slotOther, `containers$table${cell}`])
+    expect(callsIn(wat, slotOther)).toEqual(['eq'])
   })
 
   // Sources written to a directory of their own, for the cases a fixture
@@ -424,79 +403,6 @@ export func up(xs: []mut i32) { xs.sort(ascending) }
     expect(callsIn(wat, 'other$down2')).toEqual(['sorting$sort<i32|descending@order>'])
   })
 
-  // The site is the module whose ordinary code started the chain, however
-  // many generics of how many modules the chain goes through; and a generic
-  // that calls an instance which is a site's own is that site's own too.
-  test('a chain through generics of two modules looks up at the module that started it', async () => {
-    const files = {
-      'p.ents': 'export func bucket(comptime K: type, k: K, n: u32) -> u32 => hash(k) % n\n',
-      'o.ents': 'import "./p" "bucket" func bucket(comptime K: type, k: K, n: u32) -> u32\nexport func wrapper(comptime K: type, k: K) -> u32 => bucket(k, 4)\n',
-      'n.ents': 'import "./o" "wrapper" func wrapper(comptime K: type, k: K) -> u32\ntype Cell = (x: i32, y: i32)\nfunc hash(c: Cell) -> u32 => c.x as u32\nexport func g(c: Cell) -> u32 => wrapper(c)\n',
-      'm.ents': 'import "./o" "wrapper" func wrapper(comptime K: type, k: K) -> u32\nimport "./n" "g" func g(c: (x: i32, y: i32)) -> u32\ntype Cell = (x: i32, y: i32)\nfunc hash(c: Cell) -> u32 => c.y as u32\nexport func f(c: Cell) -> u32 => wrapper(c) * 10 + g(c)\n',
-    }
-    await inDir(files, async (dir) => {
-      const wat = await watOf(join(dir, 'm.ents'))
-      const m = `${cell}@m`
-      expect(callsIn(wat, `p$bucket${cell}`)).toEqual(['n$hash'])
-      expect(callsIn(wat, `p$bucket${m}`)).toEqual(['hash'])
-      expect(callsIn(wat, `o$wrapper${cell}`)).toEqual([`p$bucket${cell}`])
-      expect(callsIn(wat, `o$wrapper${m}`)).toEqual([`p$bucket${m}`])
-      const instance = await instantiate(join(dir, 'm.ents'))
-      // m's hash is y, n's is x: (7 % 4) * 10 + 5 % 4
-      expect((instance.exports.f as (x: number, y: number) => number)(5, 7)).toBe(31)
-    })
-  })
-
-  // A module's own function given for a comptime parameter, and a function
-  // of the generic's module found at the site, are two things however they
-  // are named: each call runs the function it names, in either order.
-  test("a site's own function of a name the generic's module also has is not taken for that one", async () => {
-    const LIB = 'export func apply(comptime T: type, x: T, comptime f: (T) -> T) -> T => f(hook(x))\nexport func inc(x: i32) -> i32 => x + 1\n'
-    const IMPORT = 'import "./lib" (\n  "apply" func apply(comptime T: type, x: T, comptime f: (T) -> T) -> T\n  "inc" func linc(x: i32) -> i32\n)\n'
-    const B = 'func hook(x: i32) -> i32 => x * 100\nfunc inc(x: i32) -> i32 => x - 1\n'
-    for (const calls of [
-      'export func b1(x: i32) -> i32 => apply(x, linc)\nexport func b2(x: i32) -> i32 => apply(x, inc)\n',
-      'export func b2(x: i32) -> i32 => apply(x, inc)\nexport func b1(x: i32) -> i32 => apply(x, linc)\n',
-    ]) {
-      const files = {
-        'lib.ents': LIB,
-        'a.ents': `${IMPORT}func hook(x: i32) -> i32 => x * 10\nexport func a(x: i32) -> i32 => apply(x, linc)\n`,
-        'b.ents': `${IMPORT}${B}${calls}`,
-        'main.ents': 'import "./a" "a" func a(x: i32) -> i32\nimport "./b" ("b1" func b1(x: i32) -> i32  "b2" func b2(x: i32) -> i32)\nexport func fa(x: i32) -> i32 => a(x)\nexport func fb1(x: i32) -> i32 => b1(x)\nexport func fb2(x: i32) -> i32 => b2(x)\n',
-      }
-      await inDir(files, async (dir) => {
-        const instance = await instantiate(join(dir, 'main.ents'))
-        const run = (name: string) => (instance.exports[name] as (x: number) => number)(1)
-        // lib's inc of a's hook, lib's inc of b's hook, b's inc of b's hook
-        expect([run('fa'), run('fb1'), run('fb2')]).toEqual([11, 101, 99])
-      })
-    }
-  })
-
-  // What a site lookup finds is what tells instances apart: two modules
-  // whose hash is one module's share the instance, and a module with a hash
-  // of its own has its own.
-  test("sites whose functions of the names looked up are the same functions share the instance", async () => {
-    const CELL = 'type Cell = (x: i32, y: i32)\n'
-    const IMPORTS = `import "./p" "bucket" func bucket(comptime K: type, k: K, n: u32) -> u32\nimport "./cells" "hash" func hash(c: (x: i32, y: i32)) -> u32\n${CELL}`
-    const files = {
-      'p.ents': 'export func bucket(comptime K: type, k: K, n: u32) -> u32 => hash(k) % n\n',
-      'cells.ents': `${CELL}export func hash(c: Cell) -> u32 => c.x as u32\n`,
-      'a.ents': `${IMPORTS}export func fa(c: Cell) -> u32 => bucket(c, 4)\n`,
-      'b.ents': `${IMPORTS}export func fb(c: Cell) -> u32 => bucket(c, 4)\n`,
-      'c.ents': `import "./p" "bucket" func bucket(comptime K: type, k: K, n: u32) -> u32\n${CELL}func hash(c: Cell) -> u32 => c.y as u32\nexport func fc(c: Cell) -> u32 => bucket(c, 4)\n`,
-      'main.ents': 'import "./a" "fa" func fa(c: (x: i32, y: i32)) -> u32\nimport "./b" "fb" func fb(c: (x: i32, y: i32)) -> u32\nimport "./c" "fc" func fc(c: (x: i32, y: i32)) -> u32\nexport func f(x: i32, y: i32) -> u32 => fa((x, y)) * 100 + fb((x, y)) * 10 + fc((x, y))\n',
-    }
-    await inDir(files, async (dir) => {
-      const wat = await watOf(join(dir, 'main.ents'))
-      expect(funcs(wat).filter((n) => n.startsWith('p$'))).toEqual([`p$bucket${cell}`, `p$bucket${cell}@c`])
-      expect(callsIn(wat, `p$bucket${cell}`)).toEqual(['cells$hash'])
-      expect(callsIn(wat, `p$bucket${cell}@c`)).toEqual(['c$hash'])
-      const instance = await instantiate(join(dir, 'main.ents'))
-      expect((instance.exports.f as (x: number, y: number) => number)(5, 7)).toBe(113)
-    })
-  })
-
   // A function given for a comptime parameter is the function, under
   // whichever name a module imports it.
   test('one function given under two names makes one instance', async () => {
@@ -516,17 +422,6 @@ export func up(xs: []mut i32) { xs.sort(ascending) }
   // error at its call, naming the error and where it is; and the calls in
   // between, in whichever modules, have none.
   test('an error deep in a chain is told once at the call of ordinary code that started it', async () => {
-    const files = {
-      'lib.ents': 'export func slot(comptime K: type, k: K) -> bool => eq(k, k)\nexport func add(comptime K: type, k: K) -> u32 => if slot(k) { hash(k) } else { 0 }\n',
-      'main.ents': 'import "./lib" "add" func add(comptime K: type, k: K) -> u32\ntype Cell = (x: i32, y: i32)\nfunc hash(c: Cell) -> u32 => c.x as u32\nexport func f(c: Cell) -> u32 => add(c)\n',
-    }
-    await inDir(files, async (dir) => {
-      const { check } = await program(join(dir, 'main.ents'))
-      expect(check.results.get(join(dir, 'lib.ents'))?.errors.map((e) => e.message)).toEqual(["no function 'eq' accepts (Cell, Cell), in slot(K = Cell)"])
-      expect(check.results.get(join(dir, 'main.ents'))?.errors.map((e) => e.message)).toEqual([
-        "add(K = Cell) cannot be instantiated: no function 'eq' accepts (Cell, Cell), in slot(K = Cell) (lib.ents:1:53)",
-      ])
-    })
     const chain = {
       'b.ents': 'export func g(comptime T: type, x: T) -> T => x * x\n',
       'a.ents': 'import "./b" "g" func g(comptime T: type, x: T) -> T\nexport func f(comptime T: type, x: T) -> T => g(x)\n',
@@ -554,26 +449,6 @@ export func up(xs: []mut i32) { xs.sort(ascending) }
         "no field 'len' on type i32, in apply(T = i32, f = twice (main.ents))",
         "apply(T = i32, f = twice (main.ents)) cannot be instantiated: no field 'len' on type i32 (lib.ents:1:75)",
       ])
-    })
-  })
-
-  // Only plain functions of the site answer a call of an instance's body,
-  // and an error for want of one says where the site has a generic of the
-  // name.
-  test("a generic of the site's is not looked up, and the error says so", async () => {
-    const files = {
-      'p.ents': 'export func bucket(comptime K: type, k: K, n: u32) -> u32 => hash(k) % n\n',
-      'main.ents': 'import "./p" "bucket" func bucket(comptime K: type, k: K, n: u32) -> u32\ntype Cell = (x: i32, y: i32)\nfunc hash(comptime T: type, c: T) -> u32 => 7\nexport func f(c: Cell) -> u32 => bucket(c, 4)\n',
-    }
-    await inDir(files, async (dir) => {
-      const { check } = await program(join(dir, 'main.ents'))
-      const [error] = check.results.get(join(dir, 'p.ents'))?.errors ?? []
-      expect(error.message).toBe("no function 'hash' accepts (Cell), in bucket(K = Cell)")
-      expect(error.notes?.[0]).toEqual({
-        offset: files['main.ents'].indexOf('func hash'),
-        message: "the site's 'hash' is generic, and only plain functions are looked up at the site:",
-        path: join(dir, 'main.ents'),
-      })
     })
   })
 
@@ -662,31 +537,6 @@ export func f() -> u32 {
     })
   })
 
-  // A requirement is looked up in the generic's module and at the site, and
-  // nowhere else: a function a third module has is found only where the
-  // site imports it, and then it is that module's function that is called.
-  test('a requirement that only a third module provides is found only where the site imports it', async () => {
-    const BUCKET = 'export func bucket(comptime K: type, k: K, n: u32) -> u32 => hash(k) % n\n'
-    const CELL = 'type Cell = (x: i32, y: i32)\n'
-    const files = {
-      'buckets.ents': BUCKET,
-      'cells.ents': `${CELL}export func hash(c: Cell) -> u32 => (c.x * 31 + c.y) as u32\n`,
-      'without.ents': `import "./buckets" "bucket" func bucket(comptime K: type, k: K, n: u32) -> u32\n${CELL}export func f(c: Cell) -> u32 => bucket(c, 8)\n`,
-      'with.ents': `import "./buckets" "bucket" func bucket(comptime K: type, k: K, n: u32) -> u32\nimport "./cells" "hash" func hash(c: (x: i32, y: i32)) -> u32\n${CELL}export func f(c: Cell) -> u32 => c.bucket(8)\n`,
-    }
-    await inDir(files, async (dir) => {
-      const { check } = await program(join(dir, 'without.ents'))
-      expect(check.errors.map((e) => e.message)).toEqual([
-        "no function 'hash' accepts (Cell), in bucket(K = Cell)",
-        "bucket(K = Cell) cannot be instantiated: no function 'hash' accepts (Cell) (buckets.ents:1:62)",
-      ])
-      const wat = await watOf(join(dir, 'with.ents'))
-      expect(callsIn(wat, `buckets$bucket${cell}`)).toEqual(['cells$hash'])
-      const instance = await instantiate(join(dir, 'with.ents'))
-      expect((instance.exports.f as (x: number, y: number) => number)(2, 3)).toBe((2 * 31 + 3) % 8)
-    })
-  })
-
   // The containers of lib/, used from another module. They are copied next
   // to it and imported as source names a file: the path of lib/ is not one
   // on Windows, where it has a drive and backslashes (escapes in a string),
@@ -701,10 +551,10 @@ export func f() -> u32 {
 )
 `
 
-  // lib/sort's sort calls the builtin min. A builtin answers in every
-  // module, so the instance does not depend on the module that asked: two
-  // modules that sort one type with one comparator share it.
-  test("a builtin in a generic's body does not make its instance a site's own", async () => {
+  // lib/sort's sort calls the builtin min, which a function of the module
+  // that asks, named like it, changes nothing about: two modules that sort
+  // one type with one comparator share the instance.
+  test("two modules that sort one type with one comparator share the instance", async () => {
     const SORT = `import "./lib/sort" "sort" func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool)\nimport "./order" "descending" func descending(a: u32, b: u32) -> bool\n`
     const files = {
       ...LIB,
@@ -741,20 +591,6 @@ test "laid over a struct of the same shape, and over the type itself" {
 `,
     }
     expect(await inDir(files, (dir) => failingTests(join(dir, 'main.ents')))).toEqual([])
-  })
-
-  // As in one module, a generic's body does not see a function a test
-  // declares, also where the test is the site.
-  test('a function declared in a test is not looked up at the site', async () => {
-    const files = {
-      'lib.ents': 'export func bucket(comptime K: type, k: K) -> u32 => hash(k) % 16\n',
-      'main.ents': 'import "./lib" "bucket" func bucket(comptime K: type, k: K) -> u32\ntype Cell = (x: u32)\ntest "t" {\n  func hash(c: Cell) -> u32 => c.x\n  assert bucket(Cell(17)) == 1\n}\n',
-    }
-    const errors = await inDir(files, async (dir) => (await program(join(dir, 'main.ents'), true)).check.errors.map((e) => e.message))
-    expect(errors).toEqual([
-      "no function 'hash' accepts ((x: u32)), in bucket(K = (x: u32))",
-      "bucket(K = (x: u32)) cannot be instantiated: no function 'hash' accepts ((x: u32)) (lib.ents:1:54)",
-    ])
   })
 
   // An allocation that does not fit traps, and leaves the stack as it was:
@@ -854,28 +690,6 @@ export func f(n: i32) -> i32 {
     })
   })
 
-  // As lib/README.md says: a u16 fits several of set.ents' own hash
-  // functions, and those come first, so a hash(u16) of the module's own is
-  // not used; widened, the key is a u32.
-  test("a narrow integer key is ambiguous in lib/set's hash, and is widened", async () => {
-    const SET = `import "./lib/set" (
-  "hashset" func hashset(comptime K: type, bits: u32) -> *mut Set(K)
-  "Set" func Set(comptime K: type) -> type
-  "add" func add(comptime K: type, s: *mut Set(K), k: K) -> bool
-)
-`
-    const files = {
-      ...LIB,
-      'narrow.ents': `${SET}func hash(k: u16) -> u32 => k as u32\nfunc eq(a: u16, b: u16) -> bool => a == b\nexport func f(k: u16) -> bool => hashset(u16, 2).add(k)\n`,
-      'wide.ents': `${SET}export func f(k: u16) -> bool => hashset(u32, 2).add(k as u32)\n`,
-    }
-    await inDir(files, async (dir) => {
-      const { check } = await program(join(dir, 'narrow.ents'))
-      expect(check.results.get(join(dir, 'lib', 'set.ents'))?.errors.map((e) => e.message)).toContain("'hash' is ambiguous for (u16), in add(K = u16)")
-      const instance = await instantiate(join(dir, 'wide.ents'))
-      expect((instance.exports.f as (k: number) => number)(7)).toBe(1)
-    })
-  })
 })
 
 // A file read through a link is the module of the path the program read it by

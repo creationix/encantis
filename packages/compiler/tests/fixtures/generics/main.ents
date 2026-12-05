@@ -5,7 +5,8 @@
 // today: `Vec` being a function is what makes it importable.)
 // Expect in the WAT: one instance each of vec, push, items for u32 and for
 // Cell, and of hashset, table, slot, add for Cell; zeroed once; nothing for Set(u32).
-// The instances of slot and add call this module's $hash and $eq directly.
+// The instances of slot and add are given this module's hash and eq, and call
+// them directly.
 // Blocked today, apart from generics: as a04 and a05, plus
 //   B16 an import item is `func` or `global` only, and for a source import the
 //       restated signature is not compared with the real one (checker.ts:519)
@@ -22,7 +23,7 @@ import "./containers" (
   "items" func items(comptime T: type, v: *Vec(T)) -> []T
   "Set" func Set(comptime K: type) -> type
   "hashset" func hashset(comptime K: type, bits: u32) -> *mut Set(K)
-  "add" func add(comptime K: type, s: *mut Set(K), k: K) -> bool
+  "add" func add(comptime K: type, s: *mut Set(K), k: K, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> bool
 )
 
 type Cell = (x: i32, y: i32)
@@ -39,7 +40,7 @@ export func visited(n: u32) -> u32 {
   for i in n {
     let c = Cell((i % 5) as i32, (i % 3) as i32)
     path.push(c)
-    seen.add(c)
+    seen.add(c, hash, eq)
   }
   return seen.count
 }

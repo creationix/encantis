@@ -3,8 +3,8 @@
 // until some module instantiates it; compiled on its own, it is a module with no
 // functions but the stack's.
 // Names in a generic body resolve where the generic is written (alloc, mark,
-// extend, zeroed are this module's), except the functions a type argument has
-// to bring (hash, eq), which resolve where the generic is instantiated.
+// extend, zeroed are this module's). The functions a key type has to bring
+// (hash, eq) are given as comptime function parameters by the caller.
 
 import "./stack" (
   "mark" func mark() -> u32
@@ -64,7 +64,7 @@ export func hashset(comptime K: type, bits: u32) -> *mut Set(K) {
   return s
 }
 
-func slot(comptime K: type, s: *Set(K), h: u32, k: K) -> u32 {
+func slot(comptime K: type, s: *Set(K), h: u32, k: K, comptime eq: (K, K) -> bool) -> u32 {
   let i = h & s.mask
   loop {
     return i when !s.slots[i].used
@@ -73,9 +73,9 @@ func slot(comptime K: type, s: *Set(K), h: u32, k: K) -> u32 {
   }
 }
 
-export func add(comptime K: type, s: *mut Set(K), k: K) -> bool {
+export func add(comptime K: type, s: *mut Set(K), k: K, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> bool {
   let h = hash(k)
-  let i = s.slot(h, k)
+  let i = s.slot(h, k, eq)
   return false when s.slots[i].used
   if (s.count + 1) * 2 > s.mask + 1 {
     let old = s.slots
@@ -83,11 +83,11 @@ export func add(comptime K: type, s: *mut Set(K), k: K) -> bool {
     table(K, s, size * 2)
     for j in size {
       if old[j].used {
-        s.slots[s.slot(old[j].hash, old[j].key)] = old[j]
+        s.slots[s.slot(old[j].hash, old[j].key, eq)] = old[j]
         s.count += 1
       }
     }
-    i = s.slot(h, k)
+    i = s.slot(h, k, eq)
   }
   s.slots[i] = (true, h, k)
   s.count += 1

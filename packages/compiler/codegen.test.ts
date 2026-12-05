@@ -2578,18 +2578,6 @@ describe('indexes not known to be in range', () => {
   })
 })
 
-describe('literals where a pointer is wanted', () => {
-  test('a table literal calls the overload for a table, a flat one the flat one', async () => {
-    const { t, f } = await run(`
-      func total(m: *[2][3]i32) -> i32 => m[0][0] + m[1][2]
-      func total(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
-      export func t() -> i32 => total(&[[1, 2, 3], [4, 5, 6]])
-      export func f() -> i32 => total(&[1, 2, 3])
-    `)
-    expect([t(), f()]).toEqual([7, 6])
-  })
-})
-
 describe('structs in data arrays', () => {
   test('of a type declared further down, through a chain of names, are laid out as that type', async () => {
     const { pair, short, real, repeat } = await run(`
@@ -3415,36 +3403,6 @@ describe('a call, a member or an operator wherever a value stands', () => {
     const code = `func f(x: i64) -> (n: i64) {\n  let a: i64 = 0\n  let b: i64 = 0\n  set (a, b) = x.two()\n  n += a.max(b).abs()\n}\n${pair}`
     expect(body(code)).toContain('(call $two (local.get $x)) (local.set $b) (local.set $a)')
     await validates(code)
-  })
-})
-
-describe('functions that share a name, in the output', () => {
-  test('each is emitted where it is declared, the later ones under their own names', () => {
-    const wat = modWat(`
-      func size(a: u32) -> u32 => 4
-      export func f(p: *u8, x: u64) -> u32 => size(1:u32) + size(x) + p.size()
-      func size(a: u64) -> u32 => 8
-      func size(p: *u8) -> u32 => 1
-    `)
-    expect([...wat.matchAll(/^\s*\(func \$(\S+)/gm)].map(m => m[1])).toEqual(['size', 'f', 'size:u64', 'size:*u8'])
-    expect(wat).toContain('(i32.add (i32.add (call $size (i32.const 1)) (call $size:u64 (local.get $x))) (call $size:*u8 (local.get $p)))')
-  })
-
-  test('an import that shares its name is declared under its own', () => {
-    const wat = modWat(`
-      import "env" ( "log_u32" func log(x: u32) "log_f64" func log(x: f64) )
-      export func f(a: u32, b: f64) { log(a) log(b) }
-    `)
-    expect(wat).toContain('(import "env" "log_u32" (func $log (param $x i32) ))')
-    expect(wat).toContain('(import "env" "log_f64" (func $log:f64 (param $x f64) ))')
-    expect(wat).toContain('(call $log (local.get $a))')
-    expect(wat).toContain('(call $log:f64 (local.get $b))')
-  })
-
-  test('funcToWat finds a function that shares its name by its declaration', () => {
-    const module = parse('func size(a: u32) -> u32 => 4\nfunc size(a: u64) -> u32 => 8').module as AST.Module
-    const checkResult = typecheck(module)
-    expect(funcToWat(module.decls[1] as AST.FuncDecl, checkResult)).toStartWith('(func $size:u64 (param $a i64) (result i32)')
   })
 })
 
@@ -4340,23 +4298,23 @@ describe('the address of an element, where a pointer is expected', () => {
 
   // At d4bce9e such an address was taken a second time where the operand
   // was inferred again: `&b.id` given to a function of a shared name was a
-  // **u32, and refused.
+  // **u32, and refused. A generic's argument is inferred again too.
   test('of a place inferred again is taken once', async () => {
     const x = await run(`
       type Pt = (x: i32, y: i32)
       type Node = (id: u32, pos: Pt, next: ?*Node, row: [4]u8)
       memory 1
-      func pick(p: *i32) -> u32 => 1
-      func pick(p: *u32) -> u32 => 2
-      func pick(p: *?*Node) -> u32 => 3
-      func pick(p: *Pt) -> u32 => 4
-      func pick(p: *[4]u8) -> u32 => 5
+      func pick_i(p: *i32) -> u32 => 1
+      func pick_u(p: *u32) -> u32 => 2
+      func pick_n(p: *?*Node) -> u32 => 3
+      func pick_p(p: *Pt) -> u32 => 4
+      func pick_r(p: *[4]u8) -> u32 => 5
       func id(comptime T: type, x: T) -> T => x
       func len2(p: *Pt) -> i32 => p.x * p.x + p.y * p.y
       export func shared(n: u32) -> u32 {
         let b = n as *mut Node
-        return pick(&b.pos.x) + pick(&b.id) * 10 + pick(&b.next) * 100 + pick(&b.pos) * 1000 +
-          pick(&b.row) * 10000 + pick(&(b as *u32).*) * 100000
+        return pick_i(&b.pos.x) + pick_u(&b.id) * 10 + pick_n(&b.next) * 100 + pick_p(&b.pos) * 1000 +
+          pick_r(&b.row) * 10000 + pick_u(&(b as *u32).*) * 100000
       }
       export func generic(n: u32) -> u32 {
         let b = n as *Node
@@ -5079,7 +5037,6 @@ describe('the functions and exports of tests', () => {
       export "test_or" func g() -> u32 => 3
       func test_a_b() -> u32 => 4
       import "env" "test_host" func test_host() -> u32
-      func test_two(x: u32) -> u32 => x
       func test_two(x: u64) -> u32 => 6
       func test_id(comptime T: type, x: T) -> T => x
       test "xor" { assert test_xor() == 1 }

@@ -2701,9 +2701,7 @@ class CheckContext {
       }
       let example = `export "${decl.name}_2" memory`
       if (item.kind === 'FuncDecl') {
-        const first = item.signature.input.kind === 'CompositeType' ? item.signature.input.fields[0]?.type : undefined
-        const hint = first?.kind === 'PrimitiveType' ? first.name : '2'
-        example = `export "${decl.name}_${hint}" func ${item.ident ?? ''}(...)`
+        example = `export "${decl.name}_2" func ${item.ident ?? ''}(...)`
       } else if (item.kind === 'GlobalDecl') {
         example = `export "${decl.name}_2" global ${item.pattern.kind === 'IdentPattern' ? item.pattern.name : '...'}`
       }
