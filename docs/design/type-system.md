@@ -1,25 +1,27 @@
 # Design note: the type system and its inference
 
-**Status:** reviewed by the owner: every question in §8 is decided. This is the design the Rust compiler starts from (#293), and the language audit follows from it (#367), which opens the language audit (#367, #293). Each section ends with options, a table of their pros and cons, and a recommendation. The owner chooses. Decisions so far, made on 2026-12-04:
+**Status:** decided by the owner on 2026-12-04, after three outside reviews. This is the design the Rust compiler starts from (#293). The language audit ([audit.md](audit.md), #367) follows from it, and its removals are reflected here. Each section keeps the options, their pros and cons and the recommendation, as the record of why; the decision is stated where it differs from the recommendation. The decisions:
 
 | Question | Decision |
 |---|---|
 | Core (§4) | **B:** bidirectional checking with local type variables, solved per function |
-| Widening (§5.2) | **W2:** bounds solved over the conversion lattice |
+| Widening (§5.2, §5.14) | **W2, narrowed:** bounds solved for numbers only; everything else unifies exactly or takes one coercion at a typed site. **A variable takes the widest type its typed uses accept,** and **an operator's operands meet at one of their own types,** never a third |
 | Struct widening (§5.2) | **A field declared with a concrete type never widens.** Abstract types stay through generic types (`Pair(T)`, inferred from uses) and through literals with no declared type, whose fields are decided by their uses (L2) |
 | Literals (§5.1) | **L2:** a literal is typed by its uses |
-| Overloading (§5.3) | **O2:** none. Operations reach a generic as comptime function parameters |
-| Generics (§5.5) | **R2:** checked once. The requirements are built-in operator classes (`T: eq`, `T: ord`, `T: num`) |
+| Overloading (§5.3) | **O2:** none. Operations reach a generic as comptime function parameters, and a generic type can take them, `Set(K, hash, eq)`, so its operations find them through the type (done in #376) |
+| Generics (§5.5) | **R2:** checked once. The only requirements are built-in classes (`num`, `int`, `float`, `eq`, `ord`, `storable`); a literal in a generic must fit every type of its class |
 | `if comptime` (§5.6) | **C3:** removed |
-| Ranges (§5.8) | **N2:** an interval analysis after inference |
+| Ranges (§5.8) | **N2:** an interval analysis after inference. **A proof never changes a type:** an unproven index is an error outside `if let` and `??` |
 | Spatial safety (§5.12) | **S2:** pointers valid by construction, with `unsafe` hatches. Full Rust semantics ruled out |
-| Linear types (§5.9) | **Layer 1, linear marks:** `linear type Mark`, used exactly once on every path, a `keep` parameter mode for reads, no linear globals. **No regions.** The runtime check for out-of-order resets stays, and a debug mode poisons freed stack memory |
+| Linear types (§5.9) | **Layer 1, linear marks:** `linear type Mark`, used exactly once on every path, a `keep` parameter mode for reads, no linear globals. **No regions.** `reset` asserts `at <= top`, which refuses the harmful out-of-order reset, and a debug mode poisons freed stack memory. Resets are guaranteed on normal exits; a trap leaks the stack, safely |
 | Fields of a type parameter (§5.10) | **P1:** none. A type parameter is opaque, and field requirements (P2) stay open for later |
+| Recursion under `--checks none` (§5.12) | **Refused** unless bounded. Monkey Fist's four recursive searches become worklists for that build (audit.md) |
 | Soundness (§9) | **Registers trusted, memory checked when read:** validate pointer-bearing values on load; check or prove every register birth; plain pointers have no default; ranged casts checked or `unsafe`. Allocator memory is ordinary (the write-only rule was dropped once loads validate) |
 | After Codex's review (§5.1, §5.2, §5.5, §5.9) | **W2 narrowed** to numbers, with exact unification and single coercions elsewhere. **Integer constants stay integers** (`7 / 2` is 3). **`T: storable`** for memory, **uniform indexing** (`xs[i]` is the element, `&xs[i]` a row pointer), and the classes `num`, `int`, `float`, `eq`, `ord`. Marks only in registers, `top_address()` split from `mark()`, and `reset` asserts `at <= top` |
 | After the second review (§5.5, §5.12, §9) | **`[N][M]T` is always nested arrays,** and a table of row pointers is written `[N]*[M]T`. **A plain pointer is never 0.** **Host-writable globals are validated when read,** imported ones once at start, and boundary values recursively. **Pointer casts can't enlarge an extent.** **Bulk operations check their spans.** **`--checks none` refuses unbounded recursion** |
 | Branded types (§5.13, §5.14) | **`type RopeId = brand u32`, an opaque id.** Untyped literals adapt; typed values need `as` in and out. A brand compares with the same brand or a constant, and nothing else. **Tables claim their brand:** `[RopeId]Rope` is indexed only by a `RopeId`, `[Slot]u32` with `Slot = brand u32#8` is 8 elements proven by type, and `for id, x in ropes` gives `id: RopeId` |
 | After the third review (§5.14) | **A variable takes the widest type its uses accept** (the greatest lower bound of its typed uses, else the least of what flows in). **Operands meet at one of their own types,** never a third. **A proof never changes a type:** an unproven index is an error outside `if let` and `??`. **A literal in a generic must fit every type of its class.** Linear marks guarantee resets on normal exits only |
+| From the language audit ([audit.md](audit.md)) | Removed, and so out of the type system: **host types** (`type X = host`, `?X`), **integer constants as plain pointers** (only `as` makes an address), `*[!]T`, `*[?]T`, `[NxM]T`, `[_]T`, `.wid`, `i128`, `i256`, `i512`, `match`, `memcpy`, and declarations with no value. Nested functions keep capture, write-back and self-recursion only |
 | Effects (§5.11) | **E1:** inferred effects with no syntax, shown in hover and the C header, and required only where a rule needs them |
 
 **Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
@@ -35,8 +37,10 @@ The Rust compiler (#293) should start from an inference algorithm chosen on purp
 - [Section 3](#3-the-algorithm-today) is the algorithm today.
 - [Section 4](#4-the-core-algorithm-options) compares core algorithms, including Hindley–Milner.
 - [Section 5](#5-decisions-for-each-encantis-feature) takes each Encantis feature in turn.
-- [Section 6](#6-the-recommended-design-worked-through) works the recommended design through an example.
-- [Section 7](#7-what-the-recommendation-would-change) lists what it would change in the language.
+- [Section 6](#6-the-chosen-design-worked-through) works the chosen design through an example.
+- [Section 7](#7-what-the-decisions-change) lists what it changes in the language.
+- [Section 9](#9-what-makes-it-sound) is the soundness argument and its rules.
+- [§5.14](#514-after-the-third-review) records the third review's corrections, which override earlier sections where they differ.
 
 ---
 
@@ -54,7 +58,7 @@ These hold today and are not up for change here. They are the constraints any de
 
 ## 2. How Encantis is used today
 
-These are counts over the examples and `lib/` (97 files, 11,712 lines), and over Monkey Fist (27 files, 11,028 lines), taken from main on 2026-12-04. They come from the parser's AST, or from a grep where marked with an asterisk.
+These are counts over the examples and `lib/` (97 files, 11,712 lines), and over Monkey Fist (27 files, 11,028 lines), taken from main on 2026-12-04, before #376 removed overloading and `if comptime`. They come from the parser's AST, or from a grep where marked with an asterisk.
 
 | Feature | examples + lib | Monkey Fist | What it suggests |
 |---|---:|---:|---|
@@ -195,8 +199,8 @@ Widening is a partial order: `u8 ≤ u16 ≤ u32 ≤ u64`, `u32 ≤ i64`, `i32 �
 **Options:**
 - **W1, coercion only at sites where both types are known.** An unknown target is *unified* with the first type that reaches it (Rust). Simple, but order-dependent: `let v = a_u8; v = b_u16` is refused, while the reverse order is accepted.
 - **W2, bounds on variables, solved over the lattice.** Each variable collects *lower bounds* (types flowing in: an initializer, assignments, branch results) and *upper bounds* (where it flows: arguments, returns, typed lets). When the body is done:
-  - the variable is the least upper bound of its lower bounds;
-  - with none, it's the greatest lower bound of its upper bounds;
+  - the variable is the greatest lower bound of its upper bounds, the widest type every typed use accepts, if that satisfies its lower bounds (decided in §5.14; the first draft took the least upper bound of the lower bounds, which made an accumulator as narrow as what is added to it);
+  - with no upper bounds, it's the least upper bound of its lower bounds;
   - with neither, a literal default applies;
   - the solution must satisfy every bound.
 
@@ -207,6 +211,7 @@ Widening is a partial order: `u8 ≤ u16 ≤ u32 ≤ u64`, `u32 ≤ i64`, `i32 �
 |---|---|---|---|
 | `if c { a_u8 } else { b_u16 }` | Error, or the first branch's type | `u16`, as today | `u16` |
 | `let v = 0; f_u8(v); g_u64(v)` | Depends on order | `u8`, the greatest lower bound of the uses | `u8` |
+| `let t = 0; t += x_u8; return t` with `-> i32` | `i32` if the literal defaults first | `i32`, the widest its uses accept (§5.14) | `i32` |
 | `let v = a_u8; v = b_u16` | Error | `u16` | `u16` |
 | Errors | "expected u8, found u16" | "`v` takes a `u16` at line 3, but goes to a `u8` at line 5" | Hard to state |
 | Order-independent | No | Yes | Yes |
@@ -221,11 +226,13 @@ Widening is a partial order: `u8 ≤ u16 ≤ u32 ≤ u64`, `u32 ≤ i64`, `i32 �
 
 So W2 is narrowed to what it's needed for:
 - **Numbers only, in the solver.** A variable's bounds are solved over the integer chains and `f32 ≤ f64`. A join exists only when it is unique, and joining a signed and an unsigned type of one width, or an integer and a float, is an error asking for a cast, as mixed `i32`/`u32` arithmetic is today. A result context never chooses an operand type: an operator works in the type its operands meet at.
+- **Operands meet at one of their own types (§5.14).** The other operand converts to it in one exact step (`u8` to `u32`, `u32` or `i32` to `f64`), so `total as f64 / xs.len` is an `f64` division. The solver never invents a third type: `u32 + i32` is an error, since it would need an `i64`. Integer-to-float conversion happens only there and as a single coercion at a typed site, never as a join of a variable's bounds.
+- **Upper bounds come only from typed sites:** arguments, returns, typed `let`s and stores into a typed place. An operator's result doesn't flow back into its operands.
 - **Everything else unifies exactly:** structures, pointers and their targets, slices, optionals and function types.
 - **The other conversions** (mutable to const, plain to optional, array to slice, pointer and length to slice) are **single coercions at typed sites**: where a value of a known type meets a known type (an argument, a return, a typed `let`, an assignment, a field), one step of the table applies, never a chain.
 - **Method receivers are fixed where the call stands** (§5.4): once a receiver's type is used to resolve `x.f`, later bounds can't widen it.
 
-**Open question:** should struct, tuple and array *values* widen field by field? Today the rule is "only when no wasm value changes" (`(x: i8, y: i8)` to `(x: i32, y: i32)`). W2 can carry that as "a struct is in the lattice if all its fields are, with the same names". Or it can unify structures exactly and keep widening for literals, which are converted element by element anyway. The second is simpler, and the feature review should ask whether any code relies on the first.
+**Struct values (decided).** Today a struct value widens field by field when no wasm value changes (`(x: i8, y: i8)` to `(x: i32, y: i32)`). The owner decided: **a field declared with a concrete type never widens,** so struct, tuple and array values unify exactly. Two things stay abstract until their uses decide them: a generic type's fields (`Pair(T)`, with `T` inferred from uses), and a literal with no declared type, whose fields are each typed by their uses (L2), element by element.
 
 ### 5.3 Overloading (functions that share a name)
 
@@ -249,13 +256,15 @@ So W2 is narrowed to what it's needed for:
 
 **Recommendation: O3 if R2 is chosen in §5.5, else O2.** O1 makes B considerably harder for a feature used for two names.
 
+**Decided: O2,** with no named requirements: R2's requirements are only the built-in classes, and an operation a generic needs is a comptime function parameter. #376 implemented it, with one addition from #377: **a generic type can take comptime function parameters,** `Set(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type`. The functions are part of the type, so `Set(Cell, h1, e)` and `Set(Cell, h2, e)` are different types, and a set can't be used with a pair other than the one it was built with. A function whose parameter's type gives a generic type one of its own comptime function parameters, such as `add(comptime K, comptime hash, comptime eq, s: *mut Set(K, hash, eq), k: K)`, finds them through the argument's type, so the call is `seen.add(c)`, and the pair is named once, where the set is made: `hashset(Cell, bits, hash_cell, eq_cell)`. Still open: a plain struct with the same fields still converts to such a type (see the open questions of §5.13).
+
 ### 5.4 Method-form calls, `x.f(a)`
 
 **Today:** if `x`'s type has no member `f`, `x.f(a)` is the call `f(x, a)`. It's used 888 times in Monkey Fist.
 
 Under B, the receiver's type must be known *where the call stands*, because it decides between a field and a function. The rule is Rust's: at a `.`, solve the receiver's variable with the bounds so far, and if it's still unknown, report "the type of `x` must be known here". In practice receivers are parameters, struct-typed `let`s and calls, all known. This isn't a language change, only a stated rule, and it's the one place where order matters, as an error and never as a different meaning.
 
-**Recommendation:** keep the feature, and state the rule in the reference. (A later feature review can ask whether `f` should be found only among functions whose first parameter is `x`'s type. With O2 or O3 there's one `f` anyway.)
+**Recommendation:** keep the feature, and state the rule in the reference. (A later feature review can ask whether `f` should be found only among functions whose first parameter is `x`'s type. With O2 there's one `f` anyway.) **Decided:** kept. Under O2, a method call can also leave out comptime function parameters that the receiver's type gives (`seen.add(c)`, §5.3).
 
 ### 5.5 Generics: checked once, or per instance
 
@@ -265,7 +274,7 @@ Under B, the receiver's type must be known *where the call stands*, because it d
 - **R1, templates, as today.** Check per instance, and make the editor's view a best-effort symbolic check that may say nothing.
 - **R2, checked once against stated requirements.** A type parameter is a *rigid* type variable inside the body, opaque except for what its declaration says:
   - built-in classes, for the few operator uses: `T: eq` (`==`, `!=`), `T: ord` (`<` and the rest), `T: num`, `T: int`, `T: float`, and `T: storable` for memory (below);
-  - user requirements, which name functions, as in §5.3 O3.
+  - (proposed, not taken) user requirements that name functions, as in §5.3 O3. Under O2 a generic takes such functions as comptime function parameters instead.
 
   The body is checked once. An instance only substitutes, and can't fail except through range proofs (§5.8). Still monomorphized, still zero cost.
 - **R3, hybrid:** check once with rigid variables, and let an operation the declaration doesn't cover fall back to per-instance checking, as C++ concepts are optional.
@@ -275,24 +284,24 @@ Under B, the receiver's type must be known *where the call stands*, because it d
 | Errors | At the call, "in sort(T = Pt)" | At the generic's declaration, or at the call, "Pt is not ord" | Both kinds |
 | Editor facts in unused generics | Probe (pattern 4: the #366 bugs) | Complete, from the one check | Partial |
 | What a generic needs is visible | Only by reading the body | In its signature | Partly |
-| Code to change | None | Generics that use `==`, `<` or `hash`/`eq` on `T` gain a requirement. Containers (`Vec`, `Map`'s storage) need only `T: storable` | Few |
+| Code to change | None | Generics that use `==`, `<` or arithmetic on `T` gain a class. `hash`/`eq` are passed as functions (O2). Containers (`Vec`, `Map`'s storage) need only `T: storable` | Few |
 | `if comptime` on a type parameter | Works | Needs §5.6 | Works, unchecked |
 | Cost to implement cleanly | High: per-instance facts, probes, site lookup | Low: one check, and instances substitute | Highest: both paths |
 
-**Recommendation: R2.** The usage data says almost every generic is a container, or already takes its operation as a comptime function, so the requirement lists would be short and few. Monkey Fist's 54 generic functions would mostly need none.
+**Recommendation: R2.** The usage data says almost every generic is a container, or already takes its operation as a comptime function, so the requirement lists would be short and few. Monkey Fist's 54 generic functions would mostly need none. **Decided: R2,** with built-in classes only.
 
 **Comptime values in types.** Inside a body checked once, `[a + b]u8` and `[b + a]u8` must be recognised as the same type without numbers. The recommendation is to **normalize lengths as linear expressions over the comptime parameters** (sums of a constant times a parameter, plus a constant). Equal normal forms are the same type; anything else isn't, and needs a cast or a different signature. That covers every length in our code (`a + b`, `n * 2`, `n - 1`), and is decidable and simple. Non-linear lengths (`a * b`) compare only as written.
 
 **Refined after Codex's review (decided):**
-- **Memory needs a class.** Host references and linear values can't be in memory, so a body that puts a `T` in memory (`*T`, `[]T`, `sizeof(T)`, `alloc(T, n)`) requires `T: storable`: every type except one that holds, at any depth, a host reference or a linear value.
-- **Indexing is uniform, and `[N][M]T` is always nested arrays (decided after the second review).** Today `*[N][M]T` is a *table*, N row pointers four bytes apart, and `xs[i]` on it gives a row pointer, so in a generic `xs[i]` would change type when `T` is an array. From now on `[N][M]T` in memory is N rows of M elements laid out one after another, what `[NxM]T` is today, and `xs[i]` is always the element's value, a whole row; `&xs[i]` is a pointer to it. A table of row pointers is written as what it is, `[N]*[M]T`. One layout, no special case, and `[NxM]T` becomes a candidate for removal in the feature review.
+- **Memory needs a class.** Linear values can't be in memory, so a body that puts a `T` in memory (`*T`, `[]T`, `sizeof(T)`, `alloc(T, n)`) requires `T: storable`: every type except one that holds, at any depth, a linear value. (Host references were the other kind; the audit removed host types, and they'd join this rule if they return.)
+- **Indexing is uniform, and `[N][M]T` is always nested arrays (decided after the second review).** Today `*[N][M]T` is a *table*, N row pointers four bytes apart, and `xs[i]` on it gives a row pointer, so in a generic `xs[i]` would change type when `T` is an array. From now on `[N][M]T` in memory is N rows of M elements laid out one after another, what `[NxM]T` is today, and `xs[i]` is always the element's value, a whole row; `&xs[i]` is a pointer to it. A table of row pointers is written as what it is, `[N]*[M]T`. One layout, no special case, and `[NxM]T`, now redundant, is removed (audit.md).
 - **Finer operator classes.** One `num` class would promise operations some numbers don't have, like `%` on floats or `<<` on anything but integers. The classes:
   - `num`: `+ - * /`, unary `-`, and comparisons;
   - `int`: `num`, plus `%` and the bitwise operators;
   - `float`: `num`, plus what the reference gives floats;
   - `eq` and `ord`: just their comparisons, also for pointers and `bool` where the reference allows them.
 
-  Each class promises exactly what the reference defines for every type in it.
+  Each class promises exactly what the reference defines for every type in it. Every integer type is to have every integer operator, so that the classes need no exceptions: division and remainder for `u128`, `u256` and `u512`, missing today, are to be implemented (§5.14). A literal in a generic must fit every type of its class, so it never makes an instance fail (§5.14).
 - **What an instance can still refuse.** Checking once covers types, not every number. An instance still checks:
   - range proofs (§5.8);
   - that lengths are legal (at most 4294967295 elements, and a byte size that fits a `u32`);
@@ -321,9 +330,9 @@ Under B, the receiver's type must be known *where the call stands*, because it d
 
 ### 5.7 Optionals and flow facts
 
-`if let`, `??`, `== 0` on host references, and "narrowing ends at the first assignment" are **flow typing**. They depend on where in the body a value is, not just on its type.
+`if let`, `??`, and "narrowing ends at the first assignment" are **flow typing**. They depend on where in the body a value is, not just on its type.
 
-**Recommendation:** keep flow facts **outside the solver**. Inference solves `?*T` and `*T` as types. A separate pass over the typed body knows, at each point, which optionals are resolved and which ranges are narrowed (TypeScript's control-flow analysis, run after the types are known instead of mixed into them). This doesn't change the language. It fixes where the rule lives, so the 'one rule at many sites' pattern can't recur.
+**Recommendation:** keep flow facts **outside the solver**. Inference solves `?*T` and `*T` as types. A separate pass over the typed body knows, at each point, which optionals are resolved and which ranges are narrowed (TypeScript's control-flow analysis, run after the types are known instead of mixed into them). This doesn't change the language. It fixes where the rule lives, so the 'one rule at many sites' pattern can't recur. **Decided**, and sharpened by §5.14: a flow fact or a proof never changes a type. Inference finishes first, and these passes only accept, refuse or remove a check.
 
 ### 5.8 Ranged integers
 
@@ -341,6 +350,8 @@ A range, `u32#8`, is a refinement of `u32`: the same type, with a proof attached
 | Cost to implement cleanly | High (pattern 3: every operator) | Low: one interval domain, one pass | High |
 
 **Recommendation: N2.** It also means range errors in generics are found per instance, which is the one place R2 keeps instance errors. They're bounds errors, not type errors.
+
+**Decided: N2, and a proof never changes a type (§5.14).** Today an unproven index on a slice of slices or of optionals gives an optional element, so the proof would decide a type after inference. Instead `xs[i]` always has the element type, and the pass reports an index it can't prove; `if let` and `??` ask for the checked form. A branded table's index is proven by its brand's range (`[Slot]u32` with `Slot = brand u32#8`, §5.14).
 
 ### 5.9 Linear types: allocator marks, and how far toward regions
 
@@ -403,7 +414,7 @@ func knotted(g: *mut Geo, paths: []?[]Pt) -> bool {
 - **Globals can't hold a linear value,** since no path analysis covers them. `weave.ents`'s `settled` would keep a plain address: one explicit `unmark(m) -> u32`, and one marked `unsafe` way back.
 - **Generics:** a type parameter can't be a linear type unless it's declared `comptime T: linear type`. A container that copies its `T` is otherwise unsound.
 
-**How it's checked:** a flow pass over the typed body, the same kind as §5.7 (flow facts) and §5.8 (intervals). It tracks, at each point, which linear values are live. Loops must leave the set as it was, and `break`, `continue`, `return`, `when` and `match` arms are paths like any other. It's one more fact in the existing flow pass, not a new kind of analysis.
+**How it's checked:** a flow pass over the typed body, the same kind as §5.7 (flow facts) and §5.8 (intervals). It tracks, at each point, which linear values are live. Loops must leave the set as it was, and `break`, `continue`, `return` and `when` are paths like any other. It's one more fact in the existing flow pass, not a new kind of analysis.
 
 **Cost:** about one pass plus `defer`'s exits, which codegen already enumerates. It doesn't touch inference. It's moderate work, and none of #367's patterns: it's one rule in one pass.
 
@@ -439,7 +450,7 @@ This is where it gets hard, and Monkey Fist shows why:
 
 #### Recommendation
 
-- **Layer 1, linear marks: yes**, if the `keep` parameter mode is acceptable. It's a small, explicit feature that catches leaks and double resets with no run-time cost, and it fits `defer` exactly. Host resources can use the same `linear type` when they appear.
+- **Layer 1, linear marks: yes** (decided, with the `keep` parameter mode). It's a small, explicit feature that catches leaks and double resets with no run-time cost, and it fits `defer` exactly. Host resources can use the same `linear type` when they appear.
 - **Layer 2, regions: no.** `reset` asserts `at <= top` against out-of-order resets. A cheap debugging aid could be a `--checks` mode that poisons freed stack memory, so a use after reset fails loudly in tests at no cost in release.
 - **Affine, without linear,** catches only double resets, which `defer` already makes rare. Linear is the useful one here.
 
@@ -460,11 +471,11 @@ This is where it gets hard, and Monkey Fist shows why:
 
 **Count:** no generic body in the examples, `lib/` or Monkey Fist reads a field of a value whose type is a type parameter. The 42 places that look like one are method-form calls on such a value:
 - in Monkey Fist, `s.put(x)` in `abi.ents` and `codes.ents` calls the comptime function parameter `put: (S, i32) -> S`;
-- in the examples, `k.hash()` in `generics/set.ents` calls the `hash` overload.
+- in the examples, `k.hash()` in `generics/set.ents` called the `hash` overload; since #376 it calls the set's comptime `hash` parameter.
 
 Both resolve under R2: a method on a type parameter's value finds a comptime function parameter or a requirement (§5.4).
 
-**Recommendation: P1,** leaving room for P2 if code ever needs it.
+**Recommendation: P1,** leaving room for P2 if code ever needs it. **Decided: P1.**
 
 ### 5.11 Effects
 
@@ -508,7 +519,7 @@ Function values are only comptime and monomorphized, so there are no indirect ca
 
 **How hard is E2?** It's E1 plus a check against the declared set, plus effect variables for comptime function parameters. The variables are the hard part: a signature like `sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool ! e) ! e + writes` is where effect systems become hard to read.
 
-**Recommendation: E1.** It's nearly free given monomorphization, it answers the practical questions (which exports trap, what comptime may call), and it leaves room for E2 later. A function could then *declare* what E1 infers, as a checked promise, without effect variables, by refusing declared effects on generics with function parameters.
+**Recommendation and decision: E1.** It's nearly free given monomorphization, it answers the practical questions (which exports trap, what comptime may call), and it leaves room for E2 later. A function could then *declare* what E1 infers, as a checked promise, without effect variables, by refusing declared effects on generics with function parameters.
 
 ### 5.12 Spatial safety for native code with no checks
 
@@ -532,7 +543,7 @@ func stale() -> u8 {
 }
 ```
 
-The load of `old[0]` is in bounds, but it reads an invalid pointer, and the next load goes outside memory. A byte copy over stored pointers (`memcpy`) and a host that passes a valid `**u32` pointing at an invalid pointer do the same. So a pointer *value* read from memory has to be validated too: see **Validate on load** below.
+The load of `old[0]` is in bounds, but it reads an invalid pointer, and the next load goes outside memory. A byte copy over stored pointers and a host that passes a valid `**u32` pointing at an invalid pointer do the same. So a pointer *value* read from memory has to be validated too: see **Validate on load** below.
 
 **Today:**
 - Indexes are proven: ranges, `if let` and `??` on `*[N]T` and slices.
@@ -558,10 +569,10 @@ The load of `old[0]` is in bounds, but it reads an invalid pointer, and the next
 - **S2, pointers valid by construction, checked once where they're born.** A `*T`, `*[N]T` or `[]T` always covers memory inside linear memory (`addr + size ≤ memory size`), so loads and stores through it need no check. A pointer is born:
   - from `data`, proven at compile time;
   - from a typed allocator, `alloc(T, n) -> []mut T`, with one comparison or `memory.grow` per allocation (its memory may be stale, which validate-on-load makes safe);
-  - from an export's parameters, checked at entry, as plain host references are checked for null today;
+  - from an export's parameters, checked at entry;
   - from a reinterpreting view, `view(T, bytes)` checked once for size and alignment, in place of `as [*]T`.
 
-  Integer-to-pointer casts, many-pointer indexing and arithmetic, and frame scans become the explicit escape hatches, marked `unsafe`.
+  Integer-to-pointer casts, many-pointer indexing and arithmetic, and frame scans become the explicit escape hatches, marked `unsafe`. (The audit since removed frames, `*[!]T`: a library function scans a `[*]u8` for its zero, as many-pointer indexing.)
 - **S3, as S2, but the hatches get checked forms instead of `unsafe`:** a many-pointer must become a slice, with a length, before it's indexed. That leaves no unchecked hatch at all, except casting an integer to a pointer.
 
 | | S1 | **S2 (recommended)** | S3 |
@@ -573,7 +584,7 @@ The load of `old[0]` is in bounds, but it reads an invalid pointer, and the next
 | Fit with "little magic" | — | Good: the checks are at visible places, and `unsafe` shows the rest | Good |
 | Cost to implement cleanly | — | Low: validity is checked at the coercion sites and pointer births | Low |
 
-**Recommendation: S2.**
+**Recommendation and decision: S2.**
 - It keeps C-level control: many-pointers and casts stay, just marked.
 - It makes `none` safe for all code outside `unsafe` blocks.
 - Most of Monkey Fist's casts go away with a typed allocator and a view, so the `unsafe` that remains is small.
@@ -594,14 +605,14 @@ A failed check traps. Plain numbers and structs of them load as today. **The cos
 Never per access: a pointer loaded once and used in a loop is checked once, and what it points to isn't scanned. `lib/text.ents`, which works on `[]u8`, pays nothing per byte. `Ring.push`, `Map`'s probes, the linked list's `next` and `sort` on pointer-bearing types pay one check per such load. This closes stale pointers after a reset, byte copies over pointers, and host data with pointers inside it, and makes reading uninitialized or stale memory harmless for safety: it's a logic bug, like use after reset.
 
 **Every way a value is born in a register (decided):**
-- **A constant address** (`let p: *u32 = 64`) is checked at compile time against the module's initial memory size.
+- **A constant address** (`64 as *u32`: since the audit, an integer becomes an address only through `as`) is checked at compile time against the module's initial memory size, and is never 0. Any other integer-to-pointer cast is `unsafe`.
 - **A slice from a pointer and a length,** `(ptr, len)`, is checked where it's made.
 - **`[*]T` to `*T`** is `unsafe`: a many-pointer has no length to check against.
-- **An export's parameters** are checked at entry: pointers and slices for extent, ranged integers against their bound, plain host references for null.
+- **An export's parameters** are checked at entry: pointers and slices for extent, ranged integers against their bound, enums for their tag, and narrow integers and `bool`s for their range.
 - **An imported function's results** are checked the same way.
-- **Plain pointers have no default.** Today `let p: *u32` is null, and address 0 is real memory in wasm. A plain pointer is declared with a value, as a plain host reference is, and `?*T` is the type that may be none.
+- **Plain pointers have no default.** Today `let p: *u32` is null, and address 0 is real memory in wasm. Since the audit every `let` and `global` takes a value anyway; a named result, a struct field or an array element that would be a plain pointer with no value is an error, and `?*T` is the type that may be none.
 
-**Call depth (decided after the second review): `--checks none` refuses unbounded recursion.** `none` doesn't count call depth, so recursion with no bound (a walk of a tree that could be cyclic) can exhaust the host's native stack while every access is valid. `encantis lib --checks none` refuses a module whose call graph has a cycle, unless the compiler can bound its depth (such as recursion on a comptime value, which instances unroll). Recursive code uses `guard` or `bounds`, or is rewritten with an explicit worklist. Non-recursive code pays nothing.
+**Call depth (decided after the second review): `--checks none` refuses unbounded recursion.** `none` doesn't count call depth, so recursion with no bound (a walk of a tree that could be cyclic) can exhaust the host's native stack while every access is valid. `encantis lib --checks none` refuses a module whose call graph has a cycle, unless the compiler can bound its depth (such as recursion on a comptime value, which instances unroll). Recursive code uses `guard` or `bounds`, or is rewritten with an explicit worklist. Non-recursive code pays nothing. **Monkey Fist does recurse** (an earlier count looked only at top-level functions): `search` and `deepen` in hex.ents and square.ents, `visit` in metrics.ents and `step` in hexbuild.ents are recursive nested functions. The owner kept the rule; those four become worklists for a `--checks none` build.
 
 ### 5.13 Branded types
 
@@ -623,23 +634,22 @@ let c = 5 as CellId        // a typed value takes a brand only through as
 rope(c)                    // error: cannot assign CellId to RopeId
 rope(n)                    // with n: u32, error: cannot assign u32 to RopeId
 let k = r as u32           // out of a brand only through as, too
-let next = r + 1           // RopeId: a brand with a constant keeps the brand
-let gap = next - r         // RopeId: a brand with the same brand keeps it
-ropes[r]                   // a branded integer indexes like its base
+let same = r == 3          // bool: a brand compares with the same brand or a constant
+let next = r + 1           // error: a brand has no arithmetic (§5.14); write (r as u32 + 1) as RopeId
 let who: Name = "rope"     // a string literal takes a string brand
 ```
 
-The four rules:
+The rules (rule 4 as decided in §5.14):
 1. **Syntax: `brand T` in the type position,** for any `T`: `brand u32`, `brand u32#64`, `brand []u8`, `brand *Node`. `type A = B` stays an alias, so a brand is always visible where it's declared.
 2. **Untyped literals adapt** to a brand as to any type: `rope(0)`, `let r: RopeId = 3`, and a string literal for a brand of `[]u8`. A *typed* value, such as a `u32` variable, a value of another brand or a call's result, takes a brand only through `as`.
 3. **No implicit unwrap.** A brand is never used as its base type implicitly: `r as u32` reads it as a number. A brand isn't in the solver's widening chains (§5.2): it unifies only with itself.
-4. **(Replaced by §5.14: brands are opaque ids.)** ~~Operators keep the brand.~~ An operator applies when both operands are the same brand, or one is the brand and the other an untyped constant, and its result has the brand: `r + 1`, `r - s`, `r & 7`, `r < s`. Mixing with a plain integer or another brand needs `as`. A branded integer indexes arrays and slices as its base does, and a brand of a ranged type keeps the range's proofs: with `type Slot = brand u32#8`, `squares[s]` needs no check.
+4. **Brands are opaque ids (§5.14).** A brand compares with `==`, `!=`, `<`, `<=`, `>` and `>=` against the same brand or an untyped constant, giving a `bool`, and nothing else applies to it. It indexes only a table that claims it, `[RopeId]Rope`; a plain array needs `as`. (The first draft let operators keep the brand and let a brand index any array; the third review showed both were too broad.)
 
 **What it costs:**
 - Nothing at run time: a brand exists only in the checker, and its wasm is its base type's.
 - A new kind of `ResolvedType`, compared by its declaration.
 - One rule in the coercion function: a brand meets only itself and untyped constants.
-- An operator rule: the result takes the brand of its branded operand.
+- Comparisons on a brand, and an index type on array and slice types (`[B]T`, §5.14).
 
 The current alias rules stay as they are.
 
@@ -647,6 +657,7 @@ The current alias rules stay as they are.
 - **Brands at an export's boundary.** Probably the host sees the base type, and an exported parameter of a brand is checked like its base.
 - **Slicing a brand of a slice.** `name[0..3]` could keep the brand or give a plain `[]u8`; the likely answer is plain, since a part of a name isn't a name.
 - **Generic types.** A brand of an applied generic type, `brand Vec(u32)`, would also close the gap #376 leaves, where a plain struct still converts to a `Set(K, hash, eq)`, if `Set` is declared as a brand.
+- **Brands of strings and pointers** have no operators beyond comparison either; whether `.len` and indexing pass through a brand of `[]u8` is for the feature review.
 
 ### 5.14 After the third review
 
@@ -667,7 +678,7 @@ Its only lower bound is `u8`, so under "least upper bound of the lower bounds" `
 - `twice`: the return gives `i32`, so it returns 400.
 - `let v = 0; f_u8(v); g_u64(v)` is still `u8`, and `sum([]u32) -> u32` is still `u32`.
 - **Upper bounds come only from typed sites:** arguments, returns, typed `let`s, and stores into a typed place. An operator's result doesn't flow back into its operands. So in `mean` (§6) `total` stays `u32`, and the division is an integer division.
-- **What this rule leaves open:** a variable that flows into no typed site still takes the least type. Bytes summed and only compared stay a `u8`. Then a constant that doesn't fit, as in `total > 1000`, is an error, so this doesn't wrap silently.
+- **What this rule leaves open:** a variable that flows into no typed site still takes the least type, so bytes summed and only compared with other `u8`s stay a `u8` and can wrap silently. The owner chose this rule knowing it. Where such a variable meets a constant that doesn't fit, as in `total > 1000`, that's an error, which catches the common case.
 
 **2. Operands meet at one of their own types, never a third.** §5.2 refuses to join an integer and a float, yet §6 suggests writing `total as f64 / xs.len`, which has an `f64` and a `u32` operand. **The rule:** an operator's operands meet at the type of one of them, where the other converts to it in one exact step: `u32` to `f64`, `u8` to `u32`, `i32` to `f64`. The solver never invents a common type. `u32 + i32` is an error, since it would need an `i64`. `total as f64 / xs.len` is an `f64` division, and so is the widening example's `r * n` for `r: f64` and `n: i32`.
 
@@ -683,7 +694,7 @@ func size_or_zero(i: u32) -> u32 => (names[i] ?? "").len   // checked
 Breaking: an optional element bound for later, `let e = names[i]`, becomes `if let e = names[i] { ... }` or `?? default`.
 
 **4. A literal in a generic must fit every type of its class.** A generic is checked once (R2), so in `func f(comptime T: type: num, x: T) -> T => x + 300`, `300` must be a valid value of every type in `num`. It isn't one for `u8`, so the definition is refused, where it's written. `0`, `1` and `2` fit every `num`; `-1` fits no unsigned type. The author takes the constant as a `T` parameter, or narrows the class.
-- **Class membership needs a table.** `/` and `%` are unimplemented for `u128`…`u512` and `i128`…`i512` today, so as written they would leave `num` and `int`. Every integer type should have every integer operator, so that the classes stay as they are: implement wide division and remainder, rather than add a class.
+- **Class membership needs a table.** `/` and `%` are unimplemented for `u128`, `u256` and `u512` today (the audit removed the signed wide types), so as written those would leave `num` and `int`. Every integer type should have every integer operator, so that the classes stay as they are: implement wide division and remainder, rather than add a class.
 
 **5. Brands are opaque ids.** This replaces rule 4 of §5.13. A brand compares with `==`, `!=`, `<`, `<=`, `>` and `>=` against the same brand or an untyped constant, and the result is a `bool`. Nothing else applies to it: arithmetic and indexing need `as` to its base (`ropes[r as u32]`, `(r as u32 + 1) as RopeId`). This is the simplest rule, and the strongest guarantee. It also settles two problems with the old rule:
 - `s + 1` for a `Slot = brand u32#8` could be 8, which is no `Slot`;
@@ -713,19 +724,19 @@ func f(ropes: [RopeId]Rope, r: RopeId, c: CellId, s: Slot) {
 - **The syntax is unambiguous,** because a type name starts with a capital letter and a constant length doesn't (§1.3).
 - **Layout and code** are the base array's. `[RopeId]Rope` is a `[]Rope` in registers and in memory, and converts to and from one with `as`.
 
-**Corrected: linear marks after a trap.** §9 said a trap that skips a reset is harmless because "the module has stopped". It hasn't: the host may call the same instance again after a trap, and no deferred expression runs for the trapped call (reference §11). The bump stack is then left above the trapped call's mark. That's a leak, not unsafety: every pointer stays inside memory. **The guarantee is for normal exits:** on every path that returns, each mark is reset. A host that keeps an instance after a trap can call an exported `reset_all()` that sets the stack top back to its base.
+**Corrected: linear marks after a trap.** §9 said a trap that skips a reset is harmless because "the module has stopped". It hasn't: the host may call the same instance again after a trap, and no deferred expression runs for the trapped call (reference §11). The bump stack is then left above the trapped call's mark. That's a leak, not unsafety: every pointer stays inside memory. **The guarantee is for normal exits:** on every path that returns, each mark is reset. A host that keeps an instance after a trap could call an exported `reset_all()` that sets the stack top back to its base (a proposal, for the feature review).
 
 ## 6. The chosen design, worked through
 
-B (bidirectional, local variables), L2 (literal classes), W2 (bounds over the lattice), O2 (no overloading), R2 (generics checked once against built-in operator classes), N2 and flow facts, including linear marks, in their own pass. A function body is checked in four steps:
+B (bidirectional, local variables), L2 (literal classes), W2 narrowed (bounds over the number chains, widest-type rule, §5.14), O2 (no overloading), R2 (generics checked once against built-in classes), N2 and flow facts, including linear marks, in their own pass. A function body is checked in four steps:
 
 1. **Resolve names** to declarations, which fixes pattern 2 by itself.
 2. **Generate constraints** bidirectionally:
    - *Checking* an expression against a known type pushes the type in: literals, `[]`, `0` as none, string and array literals laid out in memory, tuples given for structs.
    - *Synthesizing* gives a type, or a fresh variable, for everything else.
    - Where a synthesized type meets a known one, the result is a bound, never a conversion done on the spot.
-3. **Solve** each numeric variable over the integer chains and `f32 ≤ f64` (§5.2, narrowed); everything else is solved by unification. Defaults apply only where nothing constrained a variable. Then **elaborate**: every place a bound was satisfied by widening, and every single coercion at a typed site, becomes an explicit conversion node. This is the single place conversions are decided (pattern 3).
-4. **Analyse** the typed body: flow facts (§5.7) and intervals (§5.8). For a generic, intervals are analysed per instance.
+3. **Solve** each numeric variable over the integer chains and `f32 ≤ f64` (§5.2, narrowed): the widest type its typed uses accept, else the least of what flows into it (§5.14); everything else is solved by unification. Defaults apply only where nothing constrained a variable. Then **elaborate**: every place a bound was satisfied by widening, and every single coercion at a typed site, becomes an explicit conversion node. This is the single place conversions are decided (pattern 3).
+4. **Analyse** the typed body: flow facts (§5.7), intervals (§5.8), linear marks (§5.9) and effects (§5.11). None of them changes a type. For a generic, intervals are analysed per instance.
 
 Example:
 
@@ -737,31 +748,38 @@ func mean(xs: []u32) -> f64 {
 }
 ```
 
-- Solving gives α = lub({int}(0), u32) = **`u32`**: a literal adds no type to the join, it only has to fit the solution.
+- `total` flows into no typed site (the `/` is an operator, whose result doesn't flow back), so it has no upper bound, and solving gives α = lub({int}(0), u32) = **`u32`**: a literal adds no type to the join, it only has to fit the solution.
 - The division is a `u32` division, so β = `u32`. Then `u32 ≤ f64` holds, and elaboration inserts one `f64.convert_i32_u` at the `return`.
 - The program means what today's reference says an operator means ("an operator works in the type its own operands meet at"), and needs no annotation.
 - Today it is three errors.
 
-If the author meant a float mean, they write `total as f64 / xs.len`, as today. Inference doesn't guess that.
+If the author meant a float mean, they write `total as f64 / xs.len`: the operands meet at `f64`, one of their own types (§5.14). Inference doesn't guess that.
+
+By contrast, `twice` in §5.14 returns its accumulator, so the return is an upper bound, and `total` is the `i32` the return accepts.
 
 With no overloading (O2), every call names one function, so there is no search.
 
 ## 7. What the decisions change
 
 **Breaking changes:**
-1. **Overloading is removed (O2).** `hash` and `eq` reach `Set` and `Map` as comptime function parameters. The key types (Monkey Fist's three, the examples' two) give theirs by name, and the call-site lookup (`callAtSite`) goes away.
+1. **Overloading is removed (O2), done in #376.** `hash` and `eq` are comptime function parameters of `Set(K, hash, eq)` and `Map(K, V, hash, eq)`, named once where the container is made, and the call-site lookup (`callAtSite`) is gone.
 2. **Generic requirements (R2).** Generics that use `==`, `<` or arithmetic on a type parameter say so in the signature (`T: eq`, `T: ord`, `T: num`, `T: int`, `T: float`), and those that put a `T` in memory say `T: storable`. Reference §8.3, "a generic states no requirements", is replaced. A type parameter is opaque: no fields (P1).
 3. **`if comptime` is removed (C3).** No code uses it.
 4. **Struct values don't widen.** A field declared with a concrete type never widens. Literals with no declared type, and generic types, stay abstract until their uses decide them.
-5. **Pointers are valid by construction (S2).** Allocation is typed (`alloc(T, n)`), host buffers are read through checked views, and integer-to-pointer casts, many-pointer indexing and arithmetic, and frame scans are `unsafe`.
+5. **Pointers are valid by construction (S2).** Allocation is typed (`alloc(T, n)`), host buffers are read through checked views, and integer-to-pointer casts (other than proven constants) and many-pointer indexing and arithmetic are `unsafe`.
 6. **Linear marks (§5.9).** `lib/stack.ents`'s `Mark` is linear, a `keep` parameter mode reads one without using it up, and a global keeps a plain address through `unmark` and `unsafe`.
 7. **Integer constants stay integers.** `7 / 2` is 3 everywhere, also where an `f64` is wanted.
 8. **Indexing is uniform, and `[N][M]T` is nested arrays.** `xs[i]` is always the element's value, `&xs[i]` a pointer to it, and a table of row pointers is written `[N]*[M]T`.
 9. **Plain pointers have no default,** and pointer-bearing values loaded from memory are checked (§5.12, §9).
 10. **Struct, pointer and slice types unify exactly.** Only numbers widen through the solver; the other conversions are single steps at typed sites (§5.2).
+11. **A proof never changes a type.** An index that isn't proven is an error outside `if let` and `??`, so `let e = names[i]`, binding an optional element for later, becomes `if let` or `??` (§5.14).
+12. **Operands meet at one of their own types.** `u32 + i32` stays an error, and `u32 / f64` works without a cast (§5.14).
+13. **A literal in a generic must fit every type of its class** (§5.14).
+14. **Removed by the audit** ([audit.md](audit.md)), as far as types go: host types; integer constants as plain pointers (only `as` makes an address); `*[!]T`, `*[?]T`, `[NxM]T`, `[_]T` and `.wid`; `i128`, `i256` and `i512`; declarations with no value.
 
 **Not breaking, but it changes what's accepted:**
 - Untyped `let`s are inferred from their uses (L2, W2). Code that compiles today means the same, under §5.14's widest-type rule; some code refused today compiles.
+- Branded types (§5.13, §5.14) are new: opaque ids, and tables that claim them.
 - Range proofs come from an analysis (N2), with the same rules as today, and its errors can explain themselves.
 - Effects are inferred (E1), and show in hover and in `encantis lib`'s header.
 
@@ -769,7 +787,7 @@ With no overloading (O2), every call names one function, so there is no search.
 - Every signature is written.
 - Monomorphization and zero cost.
 - Most implicit conversions of a single value in the reference's table: number widening through the solver, and the pointer, slice and optional conversions as single steps at typed sites. Changed: no conversion chains, no join of a signed and an unsigned type of one width or of an integer and a float without a cast, and an optional made from a plain pointer always keeps its value, since a plain pointer is never 0.
-- Exact constants, casts, optionals, host references and method-form calls.
+- Exact constants, casts, optionals and method-form calls.
 
 ## 8. Decisions
 
@@ -786,27 +804,27 @@ That's what makes `encantis lib --checks none` safe natively. It doesn't promise
 **The model: registers are trusted; memory and the host are checked when read.** Every way a value enters a register is either proven at compile time or checked once (§5.12): constants, slices from a pointer and a length, export parameters, import results, casts to a range, and loads from memory. Inside a register, a value never changes except by assignment of another valid value, so nothing about it has to be checked again.
 
 **Why each part holds:**
-- **Inference (B, narrowed W2, L2).** The solver works only on numbers, whose chains are finite, so it terminates. A join that isn't unique, or doesn't exist, is an error, never a guess. Everything else unifies exactly or takes one step of the conversion table at a typed site, and elaboration makes each conversion explicit. Every implicit conversion keeps the value.
-- **Generics (R2).** A type parameter is opaque (P1), nothing is overloaded (O2), indexing is uniform, and memory needs `T: storable`. So nothing in a body depends on the type argument except what an instance still checks: range proofs, legal lengths, and comptime arithmetic that has no value (§5.5). Lengths compare by linear normal form, which can refuse but never wrongly accept.
+- **Inference (B, narrowed W2, L2).** The solver works only on numbers, whose chains are finite, so it terminates. A join that isn't unique, or doesn't exist, is an error, never a guess, and an operator never invents a type its operands don't have. Everything else unifies exactly or takes one step of the conversion table at a typed site, and elaboration makes each conversion explicit. Every implicit conversion keeps the value.
+- **Generics (R2).** A type parameter is opaque (P1), nothing is overloaded (O2), indexing is uniform, and memory needs `T: storable`. So nothing in a body depends on the type argument except what an instance still checks: range proofs, legal lengths, and comptime arithmetic that has no value (§5.5). A literal fits every type of its class, so it never fails an instance. Lengths compare by linear normal form, which can refuse but never wrongly accept.
 - **Stores.** A store through a validated pointer, `p.* = v` or `xs[i] = v` with a proven index, writes only within the extent that was validated: the lowering uses the same base, index, stride and extent, and a value read whole is validated field by field, so no emitted store can fall outside its span.
 - **Linear marks.** They live only in registers, there are no linear globals, no linear type argument unless declared, and a `keep` value is neither used up nor stored. A trap that skips a reset leaks the stack above the mark, since the host may call the instance again (§5.14); every pointer still stays inside memory.
 - **Effects (E1).** They over-approximate, and an import has every effect unless it declares fewer.
-- **Ranges (N2).** The interval analysis models wrapping arithmetic exactly. It keeps facts only about values in registers, and a fact about a value in memory, such as `p.* < 4`, doesn't let a later load of `p.*` index without a check, since a call or an alias may have written it.
+- **Ranges (N2).** The interval analysis models wrapping arithmetic exactly, and never changes a type: it only accepts or refuses an index. It keeps facts only about values in registers, and a fact about a value in memory, such as `p.* < 4`, doesn't let a later load of `p.*` index without a check, since a call or an alias may have written it.
 
 **The rules it needs, decided by the owner on 2026-12-04:**
 1. **Validate on load.** Loading a pointer, slice, enum, `bool` or ranged integer from memory checks it once (§5.12).
 2. **Every register birth is checked or proven:**
    - constant addresses against the initial memory size, at compile time, and never 0;
    - `(ptr, len)` slices where they're made, and `p[0..n]` on a `[*]T`, which makes the same slice;
-   - export parameters and import results at the boundary, validated recursively, as a load is: pointers and slices for extent, ranged integers for their bound, enums for their tag and payload, and plain host references for null. A `bool` is normalized and a narrow integer (a `u8` given as 256) is refused;
-   - imported globals once, at start, as plain host references are today;
+   - export parameters and import results at the boundary, validated recursively, as a load is: pointers and slices for extent, ranged integers for their bound, enums for their tag and payload. A `bool` is normalized and a narrow integer (a `u8` given as 256) is refused;
+   - imported globals once, at start;
    - a global the host can write (an exported `mut` global) whenever it's read, as memory is;
    - `x as u32#N` checked, or `unsafe`;
    - **a pointer cast that changes the target type** (`p as *mut u32` from a `*mut u8`) only when the new extent fits in the old one, or through a checked view, or in `unsafe`. Otherwise one valid byte could become four bytes past the end of memory.
-3. **The escape hatches are `unsafe`:** integer-to-pointer casts other than proven constants, `[*]T` to `*T`, many-pointer indexing and arithmetic, and frame scans.
-4. **Plain pointers have no default, at any depth:** not as a bare `let`, a named result, a field of a struct with no value, an array element, a global or an enum's first payload. `?*T` is the type that may be none.
+3. **The escape hatches are `unsafe`:** integer-to-pointer casts other than proven constants, `[*]T` to `*T`, and many-pointer indexing and arithmetic (which is how a library scans for a terminator, now that frames are removed).
+4. **Plain pointers have no default, at any depth:** not as a named result, a field of a struct with no value, an array element or an enum's first payload (every `let` and `global` takes a value since the audit). `?*T` is the type that may be none.
 5. **A plain pointer is never 0.** Nothing is laid out at address 0, and every pointer birth refuses it, so 0 is exactly none, and making a `?*T` from a `*T` keeps the value (decided after the second review).
-6. **Bulk operations are checked as spans.** `memcpy`, `fill` and range copies with a run-time length check both byte spans once, before the copy. A constant length is proven at compile time.
+6. **Bulk operations are checked as spans.** Fills and range copies (which replace `memcpy`, removed by the audit) with a run-time length check both byte spans once, before the copy. A constant length is proven at compile time.
 7. **Address arithmetic is widened.** Every extent check computes in 64 bits, so `addr + len × size` can't wrap, also at the 4 GiB boundary. An empty slice may start at the end of memory, and a zero-size element type has no extent to check.
 8. **One memory.** The guarantee is for the module's own memory, which only grows: a captured, valid address and length stay valid across growth, provided native code addresses through the current base. Imported memory, if it's ever added, needs the same contract. Writes by another native thread are outside the guarantee: validation can't make a data race safe.
 9. **Native stack:** `--checks none` refuses recursion it can't bound (§5.12).
