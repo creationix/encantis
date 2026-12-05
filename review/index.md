@@ -1,0 +1,16 @@
+---
+title: Design review
+description: Open design questions for Encantis, with the options and their trade-offs. Sign in to vote and say why.
+---
+
+# Design review
+
+Encantis is being reviewed feature by feature before its compiler is rewritten in Rust (#293). Each page here takes one area of the language: what it is today, what real code does with it, and the open questions, each with its options and their trade-offs.
+
+**Vote on any question, and say why.** Sign in with GitHub or Google. You can change your vote later. A question's votes and comments show once you've voted on it, so you choose before seeing anyone else's. The owner's vote is the decision, marked ✓.
+
+Decided so far: [the type system](../docs/design/type-system.md) and [the audit's removals](../docs/design/audit.md).
+
+## Pages
+
+- [Branded types: the open questions](brands.md)
