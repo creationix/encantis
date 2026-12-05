@@ -1716,17 +1716,16 @@ class CheckContext {
   }
   private sizeChecks: { type: ResolvedType; at: number }[] | null = []
 
-  // The functions given to generic types whose signatures named a type not
-  // declared yet, by where each is written, compared once the types are
-  // (see typeFuncFuncs)
-  private signatureChecks: Map<number, { wanted: FuncRT; given: FuncRT; message: string }> | null = new Map()
+  // The functions given to generic types while the module's types are being
+  // declared, compared once they all are (see typeFuncFuncs)
+  private signatureChecks: { at: number; wanted: FuncRT; given: FuncRT; message: string }[] | null = []
 
   // The types of the module are declared: what waited for them is checked.
   private typesDeclared(): void {
     this.checkPayloads()
-    const signatures = this.signatureChecks ?? new Map()
+    const signatures = this.signatureChecks ?? []
     this.signatureChecks = null
-    for (const [at, check] of signatures) if (!sameSignature(check.wanted, check.given)) this.error(at, check.message)
+    for (const check of signatures) if (!sameSignature(check.wanted, check.given)) this.error(check.at, check.message)
     const sized = this.sizeChecks ?? []
     this.sizeChecks = null
     for (const check of sized) {
@@ -11585,17 +11584,15 @@ class CheckContext {
       }
       const wanted = owner.comptimeParamType(p, bound)
       if (!wanted) return null
-      if (!sameSignature(wanted, value.type)) {
-        const written = a.funcArg.kind === 'IdentExpr' ? a.funcArg.name : value.name
-        const message = `'${written}' is ${signatureText(value.type)}, but '${name}' needs ${p.ident}: ${signatureText(wanted)}`
-        // A type the signatures name may be declared further down (`func
-        // hash(x: A)` with `type A = u32` below): they are compared once it is.
-        const later = this.signatureChecks && (unresolvedName(wanted) || unresolvedName(value.type))
-        if (!later) {
-          this.error(a.funcArg.span.start, message)
-          return null
-        }
-        this.signatureChecks?.set(a.funcArg.span.start, { wanted, given: value.type, message })
+      const written = a.funcArg.kind === 'IdentExpr' ? a.funcArg.name : value.name
+      const message = `'${written}' is ${signatureText(value.type)}, but '${name}' needs ${p.ident}: ${signatureText(wanted)}`
+      // A type the signatures name may be declared further down (`func
+      // hash(x: A)` with `type A = u32` below): while the module's types are
+      // being declared, they are compared once all of them are.
+      if (this.signatureChecks) this.signatureChecks.push({ at: a.funcArg.span.start, wanted, given: value.type, message })
+      else if (!sameSignature(wanted, value.type)) {
+        this.error(a.funcArg.span.start, message)
+        return null
       }
       const origin = this.originOf(value.name)
       out.push({ param: p.ident as string, shown: origin.name, type: value.type, origin })

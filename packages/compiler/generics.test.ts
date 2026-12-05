@@ -3604,6 +3604,33 @@ export func f(b: B) -> u32 => b.k
     expect(errorsOf(`${above}type A = u64\nfunc hash(x: A) -> u32 => x as u32`)).toEqual(["'hash' is (A) -> u32, but 'Box' needs hash: (u32) -> u32"])
   })
 
+  // #383: instances of one generic type give the function at one offset
+  test('each instance that gives a function is compared, in any order', () => {
+    const below = `func Wrap(comptime K: type) -> type => Box(K, hash)
+func Box(comptime K: type, comptime hash: (K) -> u32) -> type => (k: K)
+func hash(x: A) -> u32 => x
+type A = u32
+export func f(a: W1, b: W2) {}
+`
+    const wrong = ["'hash' is (A) -> u32, but 'Box' needs hash: (u64) -> u32"]
+    expect(errorsOf(`type W1 = Wrap(u64)\ntype W2 = Wrap(u32)\n${below}`)).toEqual(wrong)
+    expect(errorsOf(`type W1 = Wrap(u32)\ntype W2 = Wrap(u64)\n${below}`)).toEqual(wrong)
+  })
+
+  // #383: an alias of an alias declared further down
+  test('a signature names an alias of a type declared further down', () => {
+    const source = (b: string) => `func hash(x: A) -> u32 => x as u32
+type B1 = Box(u32, hash)
+func Box(comptime K: type, comptime hash: (K) -> u32) -> type => (k: K)
+type A = B
+type B2 = Box(u32, hash)
+type B = ${b}
+export func f(a: B1, b: B2) -> u32 => a.k + b.k
+`
+    expect(errorsOf(source('u32'))).toEqual([])
+    expect(errorsOf(source('u64'))).toEqual(["'hash' is (A) -> u32, but 'Box' needs hash: (u32) -> u32", "'hash' is (A) -> u32, but 'Box' needs hash: (u32) -> u32"])
+  })
+
   // #381: an import with no local name is called by the import's name
   test('a type alias names an imported function by the name it is called by', async () => {
     const source = `import "env" "hash" func (x: u32) -> u32
