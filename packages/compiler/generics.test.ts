@@ -3540,6 +3540,59 @@ test "f" { assert f() == 20 }`
     ])
     expect(errorsOf(`${BOX}export func f(p: *Box(u32, h1)) {}`)).toEqual(['Box expects 3 arguments, got 2'])
   })
+
+  // Ordinary signatures have their forward references resolved before the
+  // bodies are checked: the functions a type was given go with it (#376 P1).
+  test('signatures above the types and functions they use keep the functions apart', () => {
+    const source = `func give(p: *Box(u32, h1)) { take(p) }
+func give_key(p: *Box(Key, hk1)) { take_key(p) }
+func take(p: *Box(u32, h2)) {}
+func take_key(p: *Box(Key, hk2)) {}
+func Box(comptime K: type, comptime hash: (K) -> u32) -> type => (k: K)
+type Key = (a: u32)
+func h1(k: u32) -> u32 => k
+func h2(k: u32) -> u32 => k + 1
+func hk1(k: Key) -> u32 => k.a
+func hk2(k: Key) -> u32 => k.a + 1`
+    expect(errorsOf(source)).toEqual([
+      'argument 1: cannot assign *Box(u32, h1) to *Box(u32, h2)',
+      'argument 1: cannot assign *Box(Key, hk1) to *Box(Key, hk2)',
+    ])
+  })
+
+  test('a generic type that is a pointer keeps its functions where it is optional', () => {
+    const source = `func Ptr(comptime K: type, comptime hash: (K) -> u32) -> type => *K
+func h1(k: u32) -> u32 => k
+func h2(k: u32) -> u32 => k + 1
+func opt(p: ?Ptr(u32, h1)) -> ?Ptr(u32, h2) => p
+func unopt(p: ?Ptr(u32, h1)) -> Ptr(u32, h2) {
+  if let q = p { return q }
+  return 0 as Ptr(u32, h2)
+}`
+    expect(errorsOf(source)).toEqual(['cannot assign ?Ptr(u32, h1) to ?Ptr(u32, h2)', 'cannot assign Ptr(u32, h1) to Ptr(u32, h2)'])
+  })
+
+  test('a type alias names a function declared below it, and the functions are found through slices, parentheses and optionals', async () => {
+    const source = `type B = Box(u32, hash_u32)
+func Box(comptime K: type, comptime hash: (K) -> u32) -> type => (k: K)
+func Ptr(comptime K: type, comptime hash: (K) -> u32) -> type => *K
+func hash_u32(k: u32) -> u32 => k
+
+func first(comptime K: type, comptime hash: (K) -> u32, bs: []Box(K, hash)) -> u32 => hash(bs.ptr[0].k)
+func inner(comptime K: type, comptime hash: (K) -> u32, b: (Box(K, hash))) -> u32 => hash(b.k)
+func pick(comptime K: type, comptime hash: (K) -> u32, p: ?Ptr(K, hash)) -> u32 => if let q = p { hash(q.*) } else { 0 }
+
+data one = mut (7:u32)
+test "found" {
+  let b: B = (k: 3)
+  let bs: []Box(u32, hash_u32) = (one as [*]Box(u32, hash_u32))[0..1]
+  assert first(bs) == 7
+  assert bs.first() == 7
+  assert inner(b) == 3
+  assert pick(one as ?Ptr(u32, hash_u32)) == 7
+}`
+    expect(await runTestsOfSource(source)).toEqual({ ran: ['found'], failed: [] })
+  })
 })
 
 describe('generic types and comptime functions in a program of two modules', () => {

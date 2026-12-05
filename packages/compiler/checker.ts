@@ -1856,6 +1856,7 @@ class CheckContext {
   }
 
   checkModule(module: AST.Module): void {
+    this.moduleDecls = module.decls
     for (const { decl, at } of module.defUses ?? []) this.defUseAt.set(at, decl)
     // Each capitalised name is declared once in its module: said first.
     this.checkCapitalisedNames(module)
@@ -1876,7 +1877,7 @@ class CheckContext {
     this.reportTooLargeTypes()
     this.typesDeclared()
     for (const decl of module.decls) {
-      if (decl.kind !== 'TypeDecl' && decl.kind !== 'EnumDecl') this.collectDeclaration(decl)
+      if (decl.kind !== 'TypeDecl' && decl.kind !== 'EnumDecl' && !this.collectedEarly.has(decl)) this.collectDeclaration(decl)
     }
 
     this.settleLiterals()
@@ -3037,7 +3038,7 @@ class CheckContext {
         )
 
       case 'named':
-        return named(t.name, this.resolveForwardRefsInType(t.type, made))
+        return named(t.name, this.resolveForwardRefsInType(t.type, made), t.brand)
 
       default:
         // Primitives, void, comptime types don't contain nested types
@@ -11523,6 +11524,35 @@ class CheckContext {
   // parameters' places, each checked against its parameter's type with the
   // type and value arguments in it: a function of a module (not a nested
   // function or a test's), which the type then names.
+  // The module's declarations, for collectFuncEarly
+  private moduleDecls: readonly AST.Declaration[] = []
+  // The declarations collected before their turn (collectFuncEarly)
+  private collectedEarly = new Set<AST.Declaration>()
+
+  // A function of the module that a generic type is given, Box(u32, hash),
+  // where the type is resolved before the module's functions are collected
+  // (a type alias, a signature above the function): its declaration, or the
+  // import that has it, is collected now. Its own types are declared by then.
+  private collectFuncEarly(name: string): void {
+    if (this.lookup(name)) return
+    const declares = (decl: AST.Declaration): boolean => {
+      if (decl.kind === 'FuncDecl') return decl.ident === name && !isGenericDecl(decl)
+      if (decl.kind === 'ExportDecl') return decl.item.kind === 'FuncDecl' && declares(decl.item)
+      if (decl.kind === 'ImportDecl') return decl.items.some((i) => i.item.kind === 'ImportFunc' && i.item.ident === name)
+      return false
+    }
+    const decl = this.moduleDecls.find(declares)
+    if (!decl || this.collectedEarly.has(decl)) return
+    this.collectedEarly.add(decl)
+    const scope = this.currentScope
+    this.currentScope = this.moduleScope
+    try {
+      this.collectDeclaration(decl)
+    } finally {
+      this.currentScope = scope
+    }
+  }
+
   private typeFuncFuncs(name: string, params: readonly AST.Field[], args: readonly (ResolvedType | bigint | FuncArgAt)[], owner: CheckContext): (BrandFunc | undefined)[] | null {
     const bound = new Map<string, ResolvedType>()
     params.forEach((p, i) => {
@@ -11537,7 +11567,9 @@ class CheckContext {
         out.push(undefined)
         continue
       }
-      const value = BOUND_FUNC_ARGS.get(a.funcArg) ?? this.evalComptimeArg(name, p, a.funcArg, a.place.replace(/ of '.*'$/, ''), owner)
+      const inCopy = BOUND_FUNC_ARGS.get(a.funcArg)
+      if (!inCopy && a.funcArg.kind === 'IdentExpr') this.collectFuncEarly(a.funcArg.name)
+      const value = inCopy ?? this.evalComptimeArg(name, p, a.funcArg, a.place.replace(/ of '.*'$/, ''), owner)
       if (value?.kind !== 'func') return null
       if (value.sets || value.shown) {
         this.error(a.funcArg.span.start, `${a.place} must be a function declared at module level: a generic type is given no nested function or function of a test`)
@@ -13952,6 +13984,13 @@ function applyGiven(type: AST.Type, name: string): AST.TypeApply | undefined {
   if (type.kind === 'TypeApply') return type.args.some((a) => a.kind === 'ValueArg' && a.value.kind === 'IdentExpr' && a.value.name === name) ? type : undefined
   if (type.kind === 'PointerType') return applyGiven(type.pointee, name)
   if (type.kind === 'OptionalType') return applyGiven(type.type, name)
+  if (type.kind === 'IndexedType') return applyGiven(type.element, name)
+  if (type.kind === 'CompositeType') {
+    for (const f of type.fields) {
+      const found = applyGiven(f.type, name)
+      if (found) return found
+    }
+  }
   return undefined
 }
 const funcInApply = (type: AST.Type, name: string): boolean => applyGiven(type, name) !== undefined
@@ -13965,10 +14004,30 @@ function typeGivenFuncs(params: readonly AST.Field[]): AST.Field[] {
 // The function the type of an argument was given where the parameter's type
 // writes this comptime function parameter
 function givenFuncOf(pattern: AST.Type, actual: ResolvedType, name: string, paramsOf: (typeName: string) => readonly AST.Field[] | undefined): BrandFunc | undefined {
-  if (pattern.kind === 'PointerType' || pattern.kind === 'OptionalType') {
-    const t = unwrap(actual)
-    if (t.kind !== 'pointer') return undefined
-    return givenFuncOf(pattern.kind === 'PointerType' ? pattern.pointee : pattern.type, t.pointee, name, paramsOf)
+  const next = (p: AST.Type, a: ResolvedType | undefined) => (a ? givenFuncOf(p, a, name, paramsOf) : undefined)
+  const u = unwrap(actual)
+  switch (pattern.kind) {
+    // ?T makes what it is given optional, a branded name too (optionalOf)
+    case 'OptionalType':
+      return next(pattern.type, actual)
+    case 'PointerType':
+      return u.kind === 'pointer' ? next(pattern.pointee, u.pointee) : undefined
+    case 'IndexedType': {
+      if (u.kind === 'slice' || u.kind === 'array') return next(pattern.element, u.element)
+      const many = u.kind === 'pointer' ? unwrap(u.pointee) : u
+      return many.kind === 'array' ? next(pattern.element, many.element) : undefined
+    }
+    case 'CompositeType': {
+      const inner = ungroupedType(pattern)
+      if (inner !== pattern) return next(inner, actual)
+      if (u.kind !== 'tuple') return undefined
+      for (const [i, f] of pattern.fields.entries()) {
+        if (!applyGiven(f.type, name)) continue
+        const found = next(f.type, u.fields[i]?.type)
+        if (found) return found
+      }
+      return undefined
+    }
   }
   if (pattern.kind !== 'TypeApply') return undefined
   const brand = brandOf(actual)
@@ -14512,7 +14571,8 @@ function isUnit(type: ResolvedType): boolean {
 function plain(type: ResolvedType): ResolvedType {
   switch (type.kind) {
     case 'named': {
-      if (type.type.kind === 'tuple') return type
+      // A name given functions is a type of its own (NamedRT.brand)
+      if (type.type.kind === 'tuple' || type.brand) return type
       return plain(type.type)
     }
     case 'pointer': {
