@@ -5415,27 +5415,29 @@ test "each is 1" {
   // grows with the block and not with the function: the checker hands on and
   // codegen puts back a few names for each block, however many came before.
   test('the names of many blocks are taken back in linear work', () => {
-    const work = (n: number) => {
-      const body = Array.from({ length: n }, (_, k) => `  if c { let v${k}: u32 = ${k} }`).join('\n')
-      const [ended, restored] = [checkerWork.ended, blockWork.restored]
+    // The work of compiling `body` in a function: names handed on and
+    // scopes walked at blocks' ends, names put back, local names tried
+    const work = (body: string) => {
+      const before = [checkerWork.ended + checkerWork.walked, blockWork.restored, blockWork.probes]
       watOfSource(`export func f(c: bool) -> u32 {\n${body}\n  return 0\n}\n`)
-      return [checkerWork.ended - ended, blockWork.restored - restored]
+      return [checkerWork.ended + checkerWork.walked, blockWork.restored, blockWork.probes].map((w, k) => w - before[k])
     }
-    const [small, large] = [work(500), work(2000)]
+    const linear = (body: (n: number) => string, small: number) => {
+      const [a, b] = [work(body(small)), work(body(4 * small))]
+      for (const k of [0, 1, 2]) {
+        expect(a[k]).toBeGreaterThan(0)
+        expect(b[k]).toBeLessThanOrEqual(4 * a[k] + 8)
+      }
+    }
+    // Siblings, each with a name of its own
+    linear((n) => Array.from({ length: n }, (_, k) => `  if c { let v${k}: u32 = ${k} }`).join('\n'), 500)
+    // Siblings that each declare a variable of one name, without a value: a
+    // variable of its own each, with locals of its own (#369)
+    linear((n) => Array.from({ length: n }, () => `  if c { let x: u32 }`).join('\n'), 500)
     // Nested, each block inside the one before
-    const nested = (n: number) => {
-      const body = `${Array.from({ length: n }, (_, k) => `if c { let v${k}: u32 = ${k}`).join('\n')}\n${'}'.repeat(n)}`
-      const [ended, restored] = [checkerWork.ended, blockWork.restored]
-      watOfSource(`export func f(c: bool) -> u32 {\n${body}\n  return 0\n}\n`)
-      return [checkerWork.ended - ended, blockWork.restored - restored]
-    }
-    const [shallow, deep] = [nested(20), nested(80)]
-    for (const k of [0, 1]) {
-      expect(small[k]).toBeGreaterThan(0)
-      expect(large[k]).toBeLessThanOrEqual(4 * small[k] + 8)
-      expect(shallow[k]).toBeGreaterThan(0)
-      expect(deep[k]).toBeLessThanOrEqual(4 * shallow[k] + 8)
-    }
+    linear((n) => `${Array.from({ length: n }, (_, k) => `if c { let v${k}: u32 = ${k}`).join('\n')}\n${'}'.repeat(n)}`, 20)
+    // Nested, declaring nothing but the innermost (#370)
+    linear((n) => `${'if c { '.repeat(n)}let v: u32 = 1${' }'.repeat(n)}`, 20)
   })
 
   // A let without a value is zero each time it is reached: in a loop's
