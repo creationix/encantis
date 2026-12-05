@@ -1,4 +1,4 @@
-<!-- From https://revision.studio/usage.md, version 186fe1ae. -->
+<!-- From https://revision.studio/usage.md, version 80f04f72. -->
 ## Live preview
 
 This repository is served by revision, https://revision.studio: each save is live at a URL within a second, and each push is a deploy that stays up.
@@ -55,10 +55,43 @@ any pushed commit at `<project>--<first 7 characters of its id>.revision.site`. 
 `v1.0` is `--v1-0`. Deploys stay up without the agent. Main can also be served at a domain of the user's own: they add it on the project's page in the dashboard,
 https://revision.studio/dashboard, which says what DNS records to set.
 
+A project whose code is on GitHub can deploy from there, with no second push: the user links it to the repository on its page in the
+dashboard and adds the webhook it shows to the repository's settings. Then every push to GitHub, of any branch or tag, is fetched and
+served as a push to `revision` would be, and a branch deleted there is deleted here. Pushing to `revision` still works too: GitHub's
+pushes then only move a branch forward from it. Where the two have gone different ways, revision keeps its own, and the project's page
+says so, until GitHub has what was pushed here too. Check `x-revision-commit` as above to see it's live: a delivery takes a few seconds.
+
+- The webhook's secret is the user's to handle. Never ask for it in chat, and don't run a command that prints it: whatever's in your
+  context or a `!` command's output is kept in the transcript. The project's page shows a `gh` command the user runs themselves,
+  which reads the secret from the clipboard. To change only the secret of a webhook that exists, it's
+  `gh api -X PATCH repos/<owner>/<repo>/hooks/<id>/config -f "secret=$(pbpaste)"`: a PATCH of `hooks/<id>` itself replaces the
+  whole config, and fails with "url cannot be blank".
+- Only the push event is needed: a branch deleted on GitHub comes as a push, with `"deleted": true`.
+- To see it work: `gh api repos/<owner>/<repo>/hooks/<id>/deliveries` shows each delivery, a ping answered 200 and a push 202.
+  Then `curl -sI <address> | grep x-revision-commit` matches the branch's head on GitHub.
+- Once it's linked, the agent says "deploys from GitHub" when it starts. Push to GitHub alone, and change any "push to `revision`"
+  step in `AGENTS.md` to say so.
+
 ### What's served
 
 Every file git doesn't ignore, to anyone with the address: `AGENTS.md`, `.gitignore`, the SQL, all of it. Keep logs, secrets and build output out of the
-repository, or ignored. A symbolic link is served as what it leads to, if that's inside the repository.
+repository, or ignored. A symbolic link is served as what it leads to, if that's inside what's served.
+
+### revision-config.json
+
+Optional, at the repository's root, and read from each commit, so each branch has its own:
+
+```json
+{ "root": "site", "sql": "db", "migrations": ["CREATE TABLE notes (text TEXT NOT NULL)"] }
+```
+
+- `root`: the folder that's served, as the address's root: `site/index.html` is `/`. Nothing outside it is served. Without it, the whole repository is.
+- Revision's own files are in that folder: `_head.html`, `_layout.html`, and `_sql/`. `sql` puts `actions/` and `migrations/` in another folder of the
+  repository, such as `db`, which then isn't served.
+- `migrations`: the migrations themselves, as a list of SQL statements, in place of `migrations/*.sql`. Each runs once, in order. As with files,
+  add to the end; never change or remove one that's been pushed.
+- An option revision doesn't know, a folder that isn't there, or JSON that doesn't parse stops every page with a 500 that says what's wrong,
+  so a misspelt one is never silently ignored.
 
 ## What always holds
 
@@ -102,7 +135,7 @@ Each is one page of Markdown. Read it before the work it's about, not all of the
   and the browser games are `examples/browser/` (`encantis.revision.site/examples/browser/`). It replaced GitHub Pages and its Jekyll build.
 - The site's pages share the root `_head.html` (icon, theme, `site/site.css`, the service worker) and the Markdown pages `_layout.html`.
   `examples/browser/` (the games) and `site/cards/` (the social cards, rendered to PNG) have empty ones of their own, to keep them out.
-- Main is what's deployed: after a merge to main on GitHub, `git push revision main`.
+- Main is what's deployed. The project deploys from GitHub (linked on revision's dashboard, with a push webhook), so a merge to main on GitHub is live within seconds with no second push. Pushing to `revision` directly still works, as a faster sync or when GitHub is slow or down, but isn't needed. After a merge, check `x-revision-commit` against the merge commit.
 - The one built thing served is the games' wasm. `bun examples/browser/build.ts` writes `examples/browser/lantern.wasm` and
   `starter.wasm`, which are committed; `examples/browser/game.test.ts` fails when they aren't the release build of the current source,
   so rebuild them after a compiler change that alters them.
