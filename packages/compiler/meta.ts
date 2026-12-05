@@ -933,8 +933,8 @@ class MetaBuilder {
     return literal.dataId ?? literal.span.start
   }
 
-  // `known`: the name the checker knows the symbol by, where a function
-  // shares its name with another (see TypeCheckResult.funcNames)
+  // `known`: the name the checker knows the symbol by, where that is not its
+  // own (see TypeCheckResult.funcNames)
   private addSymbol(
     name: string,
     kind: MetaSymbol['kind'],
@@ -1693,7 +1693,6 @@ class MetaBuilder {
       }
 
       case 'GroupExpr':
-      case 'ComptimeExpr':
         this.generateHintsForExpr(expr.expr)
         break
 
@@ -1747,8 +1746,8 @@ class MetaBuilder {
   }
 
   // The hint for the function a call names, where the checker found the call
-  // to mean another than the one written: x.f(a), which is the call f(x, a),
-  // and a call of a function that shares its name. The hint is at the name
+  // to mean another than the one written: x.f(a), which is the call f(x, a).
+  // The hint is at the name
   // and carries the function that is called. False where the call is as
   // written.
   private generateHintsForCallee(expr: AST.CallExpr): boolean {
@@ -1759,8 +1758,7 @@ class MetaBuilder {
     if (method === null && callee.kind !== 'IdentExpr') return false
     const name = method ?? (callee as AST.IdentExpr).name
     // The function of the module that ends up called: f(x, a) may itself
-    // stand for one of several functions f. An instance is no symbol; its
-    // generic is.
+    // stand for an instance, which is no symbol; its generic is.
     let last = meant
     for (let next = this.checkResult.calls.get(last); next?.kind === 'CallExpr'; next = this.checkResult.calls.get(last)) last = next
     const called = last.callee.kind === 'IdentExpr' ? last.callee.name : name

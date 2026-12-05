@@ -1471,14 +1471,6 @@ export const semanticsActions: Record<string, SemanticAction> = {
   // Expressions
   // ============================================================================
 
-  Expr_comptime(_comptime, expr): AST.ComptimeExpr {
-    return { kind: 'ComptimeExpr', expr: expr.toAST(), span: span(this) }
-  },
-
-  Expr_plain(expr): AST.Expr {
-    return expr.toAST()
-  },
-
   CoalesceExpr_coalesce(left, _op, right): AST.CoalesceExpr {
     return {
       kind: 'CoalesceExpr',

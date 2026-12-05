@@ -280,14 +280,13 @@ function signed(name: string, type: ResolvedType): string {
 }
 
 // How a function the module knows by `known` is named for the editor: an
-// instance as messages name it, a function that shares its name by that name.
+// instance as messages name it.
 function shownName(check: TypeCheckResult, known: string): string {
   return check.instances.find((inst) => inst.name === known)?.label ?? check.externs.get(known)?.label ?? declaredName(known)
 }
 
 // The call written at an offset, and what it is in the end: f(x, a) for
-// x.f(a), and then the instance or the function of a shared name that one
-// means. Undefined where the call at the offset is only what it says, or
+// x.f(a), and then the instance that one means. Undefined where the call at the offset is only what it says, or
 // there is none.
 function callAt(check: TypeCheckResult, offset: number): { written: AST.CallExpr; built?: AST.CallExpr; last: AST.CallExpr } | undefined {
   const written = cache(check).calls.get(offset)

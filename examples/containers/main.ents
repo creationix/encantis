@@ -1,7 +1,7 @@
 // The containers of lib/ from another module: a Vec, a Set and a Map of this
 // module's own type, and a sort with this module's comparator. The library's
-// generics are instantiated here, for Cell, and the set and the map call the
-// hash and eq this module writes for it.
+// generics are instantiated here, for Cell, and the set and the map are given
+// the hash and eq this module writes for it.
 
 import "../../lib/stack" (
   "mark" func mark() -> u32
@@ -19,15 +19,15 @@ import "../../lib/vec" (
 import "../../lib/set" (
   "Set" func Set(comptime K: type) -> type
   "hashset" func hashset(comptime K: type, bits: u32) -> *mut Set(K)
-  "add" func add(comptime K: type, s: *mut Set(K), k: K) -> bool
+  "add" func add(comptime K: type, s: *mut Set(K), k: K, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> bool
 )
 
 import "../../lib/map" (
   "Map" func Map(comptime K: type, comptime V: type) -> type
   "map" func map(comptime K: type, comptime V: type, bits: u32) -> *mut Map(K, V)
-  "insert" func insert(comptime K: type, comptime V: type, m: *mut Map(K, V), k: K, v: V) -> bool
-  "lookup" func lookup(comptime K: type, comptime V: type, m: *Map(K, V), k: K) -> ?*mut V
-  "get_or" func get_or(comptime K: type, comptime V: type, m: *Map(K, V), k: K, fallback: V) -> V
+  "insert" func insert(comptime K: type, comptime V: type, m: *mut Map(K, V), k: K, v: V, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> bool
+  "lookup" func lookup(comptime K: type, comptime V: type, m: *Map(K, V), k: K, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> ?*mut V
+  "get_or" func get_or(comptime K: type, comptime V: type, m: *Map(K, V), k: K, fallback: V, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> V
 )
 
 import "../../lib/sort" (
@@ -40,8 +40,8 @@ type Cell = (x: i32, y: i32)
 def columns = 5
 def rows = 3
 
-func hash(c: Cell) -> u32 => ((c.x * 73856093) ^ (c.y * 19349663)) as u32
-func eq(a: Cell, b: Cell) -> bool => a.x == b.x && a.y == b.y
+func hash_cell(c: Cell) -> u32 => ((c.x * 73856093) ^ (c.y * 19349663)) as u32
+func eq_cell(a: Cell, b: Cell) -> bool => a.x == b.x && a.y == b.y
 
 // Row by row, then by column
 func reading_order(a: Cell, b: Cell) -> bool => if a.y != b.y { a.y < b.y } else { a.x < b.x }
@@ -56,7 +56,7 @@ export func visited(n: u32) -> u32 {
   defer reset(scope)
   let seen = hashset(Cell, 2)
   for i in n {
-    seen.add(step(i))
+    seen.add(step(i), hash_cell, eq_cell)
   }
   return seen.count
 }
@@ -69,12 +69,12 @@ export func busiest(n: u32) -> u32 {
   let most: u32 = 0
   for i in n {
     let c = step(i)
-    if let count = visits.lookup(c) {
+    if let count = visits.lookup(c, hash_cell, eq_cell) {
       count.* += 1
     } else {
-      visits.insert(c, 1)
+      visits.insert(c, 1, hash_cell, eq_cell)
     }
-    most = max(most, visits.get_or(c, 0))
+    most = max(most, visits.get_or(c, 0, hash_cell, eq_cell))
   }
   return most
 }
