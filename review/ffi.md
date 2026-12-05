@@ -177,24 +177,29 @@ let arg: []u8 = cstr(p)          // one scan; traps if no zero before the end of
 open(c"config.txt")              // laid out as "config.txt" then a zero byte
 ```
 
-| | A. `cstr(p)`, and `"abc\x00"` by hand | B. `cstr(p)`, and a `c"abc"` literal | C. `*[!]u8` back as a type |
-|---|---|---|---|
-| Coming in | `cstr(p) -> []u8`, one scan | the same | `*[!]u8`; `.len` scans each time |
-| Going out | `"abc\x00".ptr`; its `.len` is 4 | `c"abc"`: a `*[3]u8` with a zero after it | `"abc"` given for a `*[!]u8` |
-| Forgetting the zero | possible | the `c` says it | impossible |
-| Checked under S2 | yes: the scan stops at the end of memory | yes | each scan bounded the same way |
-| Language added | a library function and a `memory_size` builtin, which doesn't exist yet | those, and one literal prefix | a pointer kind, its rules and its layout |
-| Cost to implement cleanly (Rust) | Low | Low | Medium: the audit counted its rules as not worth it |
+| | A. `cstr(p)`, and `"abc\x00"` by hand | B. `cstr(p)`, and a `c"abc"` literal | C. `*[!]T` back as a type | D. `*[!]T` in import and export signatures only |
+|---|---|---|---|---|
+| Coming in | `cstr(p) -> []u8`, one scan | the same | `*[!]u8`; `.len` scans each time | the boundary scans once; the code gets a `[]T` |
+| Going out | `"abc\x00".ptr`; its `.len` is 4 | `c"abc"`: a `*[3]u8` with a zero after it | `"abc"` given for a `*[!]u8` | the parameter takes only a `c"..."` literal, or a slice proven to end in a zero |
+| Forgetting the zero | possible | the `c` says it | impossible | impossible: a compile error |
+| The C contract in the signature | no: `[*]u8` | no | yes | yes |
+| `char **argv` (pointers ending in null) | by hand | by hand | `*[!]*[!]u8` | `*[!]*[!]u8` at the boundary, `[][]u8` inside |
+| Inside the code | slices | slices | a pointer kind whose stores must keep the zero, and whose load from memory needs a scan, not one comparison | slices only |
+| Language added | a library function and a `memory_size` builtin, which doesn't exist yet | those, and one literal prefix | a pointer kind, its rules and its layout | a boundary conversion, and the `c"..."` literal |
+| Cost to implement cleanly (Rust) | Low | Low | Medium: the audit counted its rules as not worth it | Low: one conversion where values cross, as §9's checks already are |
 
 `\0` is not an escape in Encantis: a zero byte is `\x00`.
 
-**Recommendation: B.** A string comes in by one scan, which makes a plain slice, and everything after is ordinary `[]u8` code. Going out, `c"..."` keeps the terminator out of `.len` and says why it's there. No new pointer kind.
+**Does a zero-terminated type help safety?** Coming in, no more than a scan: under S2 a `*[!]u8` from the host has to be scanned once anyway, bounded by the end of memory, and after that a slice is safer and cheaper (`.len` is free, and indexes are proven). Going out, yes: a parameter typed `*[!]u8` can't be given something without a zero, where `cstr` and `c"..."` rely on the caller remembering. As a pointer kind *inside* code it costs: writing over the zero through a `*[!]mut u8` breaks it, so stores need checks, and validate-on-load would scan instead of making one comparison.
+
+**Recommendation: D** (added after the owner asked whether zero-terminated arrays help safety). The type states the C contract where it matters, in the signature, and checks the zero going out at compile time. It is converted at the boundary, as §9 already converts and checks everything that crosses, so the code inside only ever sees slices. B is the fallback if a boundary conversion proves awkward.
 
 ```poll
 id: ffi-cstr
 A: A cstr(p) library function, and write the zero by hand: "abc\x00"
-B: cstr(p), and a c"abc" literal with a zero after it (recommended)
-C: Bring *[!]u8 back as a type
+B: cstr(p), and a c"abc" literal with a zero after it
+C: Bring *[!]T back as a pointer kind
+D: *[!]T in import and export signatures only: scanned to a slice coming in, the zero proven going out (recommended)
 ```
 
 ## 5. What does a pointer from the host become? (level 2)
