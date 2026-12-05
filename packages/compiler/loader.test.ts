@@ -251,10 +251,11 @@ describe('generics across modules', () => {
   }
 
   const cell = '<<x:i32|y:i32>>'
-  // The instances of slot and add for main's Cell, which are given main's eq
-  // and hash
-  const slotMain = 'containers$slot<<x:i32|y:i32>|eq@main>'
-  const addMain = 'containers$add<<x:i32|y:i32>|hash@main|eq@main>'
+  // The instances for a Set(Cell, hash, eq) of main's Cell, hash and eq: each
+  // operation on it has the set's pair in its key, also where it calls only
+  // one of them (slot) or neither (table, hashset).
+  const ofMain = '<<x:i32|y:i32>|hash@main|eq@main>'
+  const [tableMain, hashsetMain, slotMain, addMain] = ['table', 'hashset', 'slot', 'add'].map((f) => `containers$${f}${ofMain}`)
 
   test("a09: the library's generics, instantiated for the importer's type, pass its test", async () => {
     expect(await failingTests(at('main.ents'))).toEqual([])
@@ -277,12 +278,12 @@ describe('generics across modules', () => {
       'containers$push<u32>',
       'containers$items<u32>',
       'containers$zeroed',
-      `containers$table${cell}`,
-      `containers$hashset${cell}`,
+      tableMain,
+      hashsetMain,
       slotMain,
       addMain,
     ])
-    expect(callsIn(wat, addMain)).toEqual(['hash', slotMain, `containers$table${cell}`])
+    expect(callsIn(wat, addMain)).toEqual(['hash', slotMain, tableMain])
     expect(callsIn(wat, slotMain)).toEqual(['eq'])
     expect(wat).not.toMatch(/call_indirect|\(table|\(elem|ref\.func|funcref/)
   })
@@ -305,8 +306,8 @@ describe('generics across modules', () => {
       'containers$push<u32>': 'push_u32',
       'containers$items<u32>': 'items_u32',
       'containers$zeroed': 'zeroed',
-      [`containers$table${cell}`]: 'table_cell',
-      [`containers$hashset${cell}`]: 'hashset_cell',
+      [tableMain]: 'table_cell',
+      [hashsetMain]: 'hashset_cell',
       [slotMain]: 'slot_cell',
       [addMain]: 'add_cell',
     }
@@ -339,15 +340,16 @@ describe('generics across modules', () => {
     expect(await failingTests(at('other.ents'))).toEqual([])
     const wat = await watOf(at('other.ents'))
     const names = funcs(wat)
-    for (const shared of ['vec<u32>', 'push<u32>', 'items<u32>', `table${cell}`, `hashset${cell}`]) {
+    for (const shared of ['vec<u32>', 'push<u32>', 'items<u32>']) {
       expect(names.filter((n) => n === `containers$${shared}`)).toHaveLength(1)
     }
-    // Each module's hash and eq make instances of their own.
-    expect(callsIn(wat, addMain)).toEqual(['main$hash', slotMain, `containers$table${cell}`])
+    // Each module's hash and eq make a set type, and instances, of their own.
+    expect(callsIn(wat, addMain)).toEqual(['main$hash', slotMain, tableMain])
     expect(callsIn(wat, slotMain)).toEqual(['main$eq'])
-    const slotOther = 'containers$slot<<x:i32|y:i32>|eq@other>'
-    const addOther = 'containers$add<<x:i32|y:i32>|hash@other|eq@other>'
-    expect(callsIn(wat, addOther)).toEqual(['hash', slotOther, `containers$table${cell}`])
+    const ofOther = '<<x:i32|y:i32>|hash@other|eq@other>'
+    const [tableOther, slotOther, addOther] = ['table', 'slot', 'add'].map((f) => `containers$${f}${ofOther}`)
+    expect(names).toContain(`containers$hashset${ofOther}`)
+    expect(callsIn(wat, addOther)).toEqual(['hash', slotOther, tableOther])
     expect(callsIn(wat, slotOther)).toEqual(['eq'])
   })
 

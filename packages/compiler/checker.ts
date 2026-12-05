@@ -92,6 +92,9 @@ import {
   writtenAs,
   integerBounds,
   type PrimitiveName,
+  type Brand,
+  type BrandFunc,
+  brandOf,
 } from './types'
 
 // === Symbol Table ===
@@ -2398,7 +2401,7 @@ class CheckContext {
 
   // The generic type a type names: one a test imports where the test is
   // (importTypeFunc), else the module's
-  private typeFuncNamed(name: string): Symbol | undefined {
+  typeFuncNamed(name: string): Symbol | undefined {
     const seen = this.lookup(name)
     return seen?.kind === 'typefunc' ? seen : this.moduleScope.symbols.get(name)
   }
@@ -11421,13 +11424,15 @@ class CheckContext {
         this.invalid(sym)
         this.error(offset, message)
       }
-      // A parameter is a type or a number: comptime T: type, comptime n: u32.
+      // A parameter is a type, a number or a function: comptime T: type,
+      // comptime n: u32, comptime hash: (T) -> u32.
       const kindOf = (p: AST.Field) =>
         isTypeParam(p) ? (/^[A-Z]/.test(p.ident ?? '') ? 'type' : null)
         : p.comptime && p.ident && this.namesIntegerType(p.type) ? 'value'
+        : p.comptime && p.ident && /^[a-z_]/.test(p.ident) && p.type.kind === 'FuncType' ? 'func'
         : null
-      if (decl.params.length === 0 || decl.params.some((p) => kindOf(p) === null)) {
-        reject(decl.span.start, `generic type '${decl.ident}' takes comptime type and integer parameters only, as (comptime n: u32, comptime T: type)`)
+      if (decl.params.length === 0 || decl.params.some((p) => kindOf(p) === null) || decl.params.every((p) => kindOf(p) === 'func')) {
+        reject(decl.span.start, `generic type '${decl.ident}' takes comptime type, integer and function parameters only, as (comptime n: u32, comptime T: type, comptime hash: (T) -> u32)`)
         continue
       }
       const names = new Set<string>()
@@ -11436,6 +11441,9 @@ class CheckContext {
         if (kindOf(p) === 'value') {
           const problem = this.comptimeParamProblem(p, decl.params)
           if (problem) reject(p.span.start, problem)
+        } else if (kindOf(p) === 'func') {
+          if (names.has(name)) reject(p.span.start, `parameter '${name}' is declared twice`)
+          names.add(name)
         } else if (names.has(name)) reject(p.span.start, `type parameter '${name}' is declared twice`)
         else if (this.isTypeName(name)) reject(p.span.start, `type parameter '${name}' has the name of a type declared in this module`)
         else if (this.variantNames.has(name)) reject(p.span.start, `type parameter '${name}' has the name of a variant declared in this module`)
@@ -11511,12 +11519,58 @@ class CheckContext {
   // The arguments of a generic type as written, each resolved for its
   // parameter: a type, or for a value parameter its number in the
   // parameter's type. Null, with the error reported, where one is neither.
-  private typeFuncArgs(type: AST.TypeApply, params: readonly AST.Field[], owner: CheckContext): (ResolvedType | bigint)[] | null {
-    const args: (ResolvedType | bigint)[] = []
+  // The functions an application of a generic type is given, by its
+  // parameters' places, each checked against its parameter's type with the
+  // type and value arguments in it: a function of a module (not a nested
+  // function or a test's), which the type then names.
+  private typeFuncFuncs(name: string, params: readonly AST.Field[], args: readonly (ResolvedType | bigint | FuncArgAt)[], owner: CheckContext): (BrandFunc | undefined)[] | null {
+    const bound = new Map<string, ResolvedType>()
+    params.forEach((p, i) => {
+      const a = args[i]
+      if (a === undefined || isFuncArgAt(a)) return
+      bound.set(p.ident as string, typeof a === 'bigint' ? comptimeInt(a) : a)
+    })
+    const out: (BrandFunc | undefined)[] = []
+    for (const [i, p] of params.entries()) {
+      const a = args[i]
+      if (!isFuncArgAt(a)) {
+        out.push(undefined)
+        continue
+      }
+      const value = BOUND_FUNC_ARGS.get(a.funcArg) ?? this.evalComptimeArg(name, p, a.funcArg, a.place.replace(/ of '.*'$/, ''), owner)
+      if (value?.kind !== 'func') return null
+      if (value.sets || value.shown) {
+        this.error(a.funcArg.span.start, `${a.place} must be a function declared at module level: a generic type is given no nested function or function of a test`)
+        return null
+      }
+      const wanted = owner.comptimeParamType(p, bound)
+      if (!wanted) return null
+      if (!sameSignature(wanted, value.type)) {
+        const written = a.funcArg.kind === 'IdentExpr' ? a.funcArg.name : value.name
+        this.error(a.funcArg.span.start, `'${written}' is ${signatureText(value.type)}, but '${name}' needs ${p.ident}: ${signatureText(wanted)}`)
+        return null
+      }
+      const origin = this.originOf(value.name)
+      out.push({ param: p.ident as string, shown: origin.name, type: value.type, origin })
+    }
+    return out
+  }
+
+  private typeFuncArgs(type: AST.TypeApply, params: readonly AST.Field[], owner: CheckContext): (ResolvedType | bigint | FuncArgAt)[] | null {
+    const args: (ResolvedType | bigint | FuncArgAt)[] = []
     let ok = true
     type.args.forEach((arg, i) => {
       const param = params[i]
       const place = `argument ${i + 1} of '${type.name}'`
+      // A function, found once the types it is checked against are known
+      if (param && isTypeFuncFunc(param)) {
+        if (arg.kind === 'ValueArg') args.push({ funcArg: arg.value, place })
+        else {
+          this.error(arg.span.start, `${place} must be the name of a function: ${param.ident} is a comptime function parameter`)
+          ok = false
+        }
+        return
+      }
       if (param && !isTypeParam(param)) {
         const value = this.typeFuncValue(arg, param, owner, place)
         if (value === null) ok = false
@@ -11597,30 +11651,35 @@ class CheckContext {
     const typefunc = sym?.kind === 'typefunc' && sym.valid ? sym : null
     // With the wrong number of arguments, which parameter each was meant
     // for is not known: each is only resolved as what it is.
-    const args = typefunc && !problem
+    const written = typefunc && !problem
       ? this.typeFuncArgs(type, typefunc.decl.params, typefunc.owner)
       : type.args.map((a) => (a.kind === 'ValueArg' ? 0n : this.resolveType(a)))
     if (problem) this.error(at, problem)
     // Where the generic type's declaration has the error, that is all.
-    if (problem || !typefunc || !args) return this.applicationFailed(typefunc?.owner)
+    if (problem || !typefunc || !written) return this.applicationFailed(typefunc?.owner)
     const params = typefunc.decl.params
     if (this.errorsReported > before) return this.applicationFailed(typefunc.owner)
-    const vague = args.findIndex((a) => typeof a !== 'bigint' && !hasOwnType(a))
+    const funcs = this.typeFuncFuncs(name, params, written, typefunc.owner)
+    if (!funcs) return this.applicationFailed(typefunc.owner)
+    const args = written.map((a, i) => (isFuncArgAt(a) ? funcs[i] : a)) as (ResolvedType | bigint | BrandFunc)[]
+    const vague = args.findIndex((a) => typeof a !== 'bigint' && !isBrandFunc(a) && !hasOwnType(a))
     if (vague >= 0) {
       this.error(type.args[vague].span.start, `type argument ${params[vague].ident} of '${name}' must be a concrete type`)
       return RECOVERY
     }
 
     const owner = typefunc.owner
-    const argText = (a: ResolvedType | bigint) => (typeof a === 'bigint' ? String(a) : typeToString(a))
+    const argText = (a: ResolvedType | bigint | BrandFunc) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? a.shown : typeToString(a))
     const shown = `${name}(${args.map(argText).join(', ')})`
+    const given = args.filter(isBrandFunc)
+    const brand: Brand | undefined = given.length > 0 ? { key: given.map((f) => brandKeyOf(f)).join('|'), funcs: given } : undefined
     // While declarations are still being collected a type can hold a
     // reference to one declared further down. What is resolved then is not
     // kept: the same application resolves to the finished type later.
     const settled = owner.pendingTypeNames.size === 0 && this.pendingTypeNames.size === 0
     // By what the arguments are and by how they were written: Vec(Meters) and
     // Vec(u32) are one type, and each reads as it was written.
-    const key = `${args.map((a) => (typeof a === 'bigint' ? String(a) : canonicalKey(a))).join('|')} ${shown}`
+    const key = `${args.map((a) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? brandKeyOf(a) : canonicalKey(a))).join('|')} ${shown}`
     const cached = settled ? typefunc.cache.get(key) : undefined
     if (cached) return cached
     // The same application again, inside its own body: the type it makes,
@@ -11654,9 +11713,9 @@ class CheckContext {
       owner.applyTooLarge = true
       return RECOVERY
     }
-    const bound = new Map(params.map((p, i): [string, ResolvedType] => {
+    const bound = new Map(params.flatMap((p, i): [string, ResolvedType][] => {
       const a = args[i]
-      return [p.ident as string, typeof a === 'bigint' ? comptimeInt(a) : a]
+      return isBrandFunc(a) ? [] : [[p.ident as string, typeof a === 'bigint' ? comptimeInt(a) : a]]
     }))
     const body = cloneAst(typefunc.decl.body, 0, boundSubst(bound)) as AST.Type
     owner.applyDepth++
@@ -11668,6 +11727,7 @@ class CheckContext {
     const outerError = owner.applyError
     owner.applyError = null
     const resolved = named(shown, owner.resolveType(body))
+    if (brand) resolved.brand = brand
     // (Set by error() while the body was resolved, which the compiler cannot see)
     const bodyError = owner.applyError as CheckContext['applyError']
     owner.applyError = outerError ?? bodyError
@@ -11727,7 +11787,7 @@ class CheckContext {
     const listed = owner.applications.get(typefunc.decl)
     const applied = listed ?? []
     const known = applied.findIndex((a) => a.shown === shown)
-    const held = args.map((a) => (typeof a === 'bigint' ? comptimeInt(a) : a))
+    const held = args.map((a) => (typeof a === 'bigint' ? comptimeInt(a) : isBrandFunc(a) ? a.type : a))
     if (known < 0) {
       const length = applied.length
       probeMade(() => {
@@ -11860,8 +11920,11 @@ class CheckContext {
       return fail(expr.span.start, `'${name}' takes positional arguments`)
     }
     const explicit = expr.args.length === params.length
-    // A comptime function parameter is always written, in either form.
-    const runtimeCount = params.length - inferable.length
+    // A comptime function parameter is written in either form, but where a
+    // generic type of a parameter is given it, Set(K, hash, eq): it is then
+    // found, with the type parameters, from that argument's type.
+    const fromTypes = typeGivenFuncs(params)
+    const runtimeCount = params.length - inferable.length - fromTypes.length
     if (!explicit && expr.args.length !== runtimeCount) {
       // A generic with comptime function parameters only has the one form.
       const receiver = this.receivers.has(expr) && runtimeCount > 0 ? 1 : 0
@@ -11870,7 +11933,7 @@ class CheckContext {
     }
     const pairs: { param: AST.Field; arg: AST.Expr; index: number }[] = []
     for (const param of params) {
-      if (isInferable(param) && !explicit) continue
+      if ((isInferable(param) || fromTypes.includes(param)) && !explicit) continue
       pairs.push({ param, arg: expr.args[pairs.length].value as AST.Expr, index: pairs.length })
     }
     // An argument that stands for a comptime parameter is not a value,
@@ -11897,6 +11960,31 @@ class CheckContext {
         else return fail()
       }
     } else {
+      // A function a generic type of an argument was given: it decides type
+      // parameters as a function written for the parameter does.
+      for (const param of fromTypes) {
+        const fn = param.ident as string
+        let given: BrandFunc | undefined
+        for (const { param: p, arg } of pairs) {
+          if (p.comptime || !funcInApply(p.type, fn)) continue
+          const reported = this.errorsReported
+          const type = this.peek(arg)
+          if (unresolved(type) || this.errorsReported > reported) return fail()
+          given = givenFuncOf(p.type, type, fn, (typeName) => {
+            const found = sym.owner.typeFuncNamed(typeName)
+            return found?.kind === 'typefunc' ? found.decl.params : undefined
+          })
+          if (given) break
+        }
+        if (!given) {
+          const applied = pairs.map(({ param: p }) => (p.comptime ? undefined : applyGiven(p.type, fn))).find((a) => a)
+          return fail(
+            expr.span.start,
+            `cannot infer ${fn} for '${name}': no argument is a ${applied ? typeText(applied) : 'type'} made with a function for it; write the comptime arguments`,
+          )
+        }
+        funcs.set(param, { kind: 'func', name: this.nameOfOrigin(given.origin as { ctx: CheckContext; name: string }), type: given.type })
+      }
       // What the call found the first time it was come to is what it finds now.
       let found = this.inferred.get(expr)
       if (found === undefined) {
@@ -12032,6 +12120,12 @@ class CheckContext {
     const mentions = (type: AST.Type, of: readonly string[]) => mentionsUnbound(type, of, bound, expand)
     const match = (pattern: AST.Type, actual: ResolvedType, into: Map<string, ResolvedType>, value = true) =>
       matchType(pattern, actual, typeParams, into, value, expand)
+    // The functions found through the types of arguments (typeGivenFuncs)
+    for (const [param, given] of funcs) {
+      if (pairs.some((p) => p.param === param) || !mentions(param.type, typeParams)) continue
+      match(param.type, given.type, bound, false)
+      typed.push(param)
+    }
     for (const { param, arg, index } of pairs) {
       if (!mentions(param.type, typeParams)) continue
       // The signature of a function given for a comptime parameter decides
@@ -12532,6 +12626,13 @@ class CheckContext {
   // other modules, is called by its own name; any other by its name and its
   // module's (ascending@main), which is what tells instances for two
   // modules' functions of one name apart.
+  // The name this module knows a function by, from where it is declared
+  nameOfOrigin(origin: { ctx: CheckContext; name: string }): string {
+    const alias = this.externName(origin)
+    if (origin.ctx !== this) this.externs.set(alias, { module: origin.ctx.filePath as string, name: origin.name })
+    return alias
+  }
+
   externFunc(from: CheckContext, known: string): string {
     const origin = from.originOf(known)
     const alias = this.externName(origin)
@@ -13845,6 +13946,59 @@ function genericParams(decl: AST.FuncDecl): AST.Field[] {
   return (decl.signature.input as AST.CompositeType).fields
 }
 
+// The generic type that a type a parameter writes gives this comptime
+// function parameter, Set(K, hash, eq) in *mut Set(K, hash, eq)
+function applyGiven(type: AST.Type, name: string): AST.TypeApply | undefined {
+  if (type.kind === 'TypeApply') return type.args.some((a) => a.kind === 'ValueArg' && a.value.kind === 'IdentExpr' && a.value.name === name) ? type : undefined
+  if (type.kind === 'PointerType') return applyGiven(type.pointee, name)
+  if (type.kind === 'OptionalType') return applyGiven(type.type, name)
+  return undefined
+}
+const funcInApply = (type: AST.Type, name: string): boolean => applyGiven(type, name) !== undefined
+
+// The comptime function parameters of a generic that a generic type of
+// another parameter is given (see inferGenericCall)
+function typeGivenFuncs(params: readonly AST.Field[]): AST.Field[] {
+  return params.filter((p) => p.comptime && !isInferable(p) && params.some((q) => !q.comptime && funcInApply(q.type, p.ident as string)))
+}
+
+// The function the type of an argument was given where the parameter's type
+// writes this comptime function parameter
+function givenFuncOf(pattern: AST.Type, actual: ResolvedType, name: string, paramsOf: (typeName: string) => readonly AST.Field[] | undefined): BrandFunc | undefined {
+  if (pattern.kind === 'PointerType' || pattern.kind === 'OptionalType') {
+    const t = unwrap(actual)
+    if (t.kind !== 'pointer') return undefined
+    return givenFuncOf(pattern.kind === 'PointerType' ? pattern.pointee : pattern.type, t.pointee, name, paramsOf)
+  }
+  if (pattern.kind !== 'TypeApply') return undefined
+  const brand = brandOf(actual)
+  const at = pattern.args.findIndex((a) => a.kind === 'ValueArg' && a.value.kind === 'IdentExpr' && a.value.name === name)
+  const param = paramsOf(pattern.name)?.[at]?.ident
+  if (!brand || !param) return undefined
+  return brand.funcs.find((f) => f.param === param)
+}
+
+// A function parameter of a generic type, comptime hash: (K) -> u32
+function isTypeFuncFunc(param: AST.Field): boolean {
+  return param.comptime === true && param.type.kind === 'FuncType'
+}
+
+// A function written for one, to be found once the types are (applyTypeFunc)
+type FuncArgAt = { funcArg: AST.Expr; place: string }
+function isFuncArgAt(a: unknown): a is FuncArgAt {
+  return typeof a === 'object' && a !== null && 'funcArg' in a
+}
+function isBrandFunc(a: unknown): a is BrandFunc {
+  return typeof a === 'object' && a !== null && 'origin' in a && 'param' in a
+}
+
+// A function given to a generic type, program-wide: its module and its name
+// there
+function brandKeyOf(f: BrandFunc): string {
+  const origin = f.origin as { ctx: CheckContext; name: string }
+  return `${origin.ctx.filePath ?? ''}:${origin.name}`
+}
+
 function isTypeParam(param: AST.Field): boolean {
   return param.comptime === true && param.type.kind === 'TypeType'
 }
@@ -13930,10 +14084,11 @@ function lowerFirst(name: string): string {
 // it is written for: it is the first argument that is not a comptime one.
 // With every type parameter written, v.push(u32, 7), those come before it as
 // they do in push(u32, v, 7); a comptime function parameter is written in
-// either form.
+// either form, but one a generic type of a parameter is given (typeGivenFuncs).
 function receiverSlot(decl: AST.FuncDecl, argCount: number): number {
   const params = genericParams(decl)
-  const written = argCount === params.length ? params : params.filter((p) => !isInferable(p))
+  const fromTypes = typeGivenFuncs(params)
+  const written = argCount === params.length ? params : params.filter((p) => !isInferable(p) && !fromTypes.includes(p))
   return Math.max(0, written.findIndex((p) => !p.comptime))
 }
 
@@ -14652,10 +14807,41 @@ function bindTypes(of: AST.FuncDecl, params: AST.Field[], values: ComptimeValue[
   })
   const subst = boundSubst(bound)
   const decl = (part ? { ...of, signature: cloneAst(of.signature, delta, subst) } : cloneAst(of, delta, subst)) as AST.FuncDecl
+  // A function parameter given to a generic type in the copy, Set(K, hash,
+  // eq), is the function given for it, also where no scope has its name
+  // (the signature).
+  const funcs = new Map<string, ComptimeValue & { kind: 'func' }>()
+  params.forEach((p, i) => {
+    const value = values[i]
+    if (value.kind === 'func') funcs.set(p.ident as string, value)
+  })
+  if (funcs.size > 0) {
+    const visit = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        for (const n of node) visit(n)
+        return
+      }
+      if (node === null || typeof node !== 'object' || node instanceof Uint8Array) return
+      const n = node as { kind?: string }
+      if (n.kind === 'TypeApply') {
+        for (const arg of (n as AST.TypeApply).args) {
+          const value = arg.kind === 'ValueArg' && arg.value.kind === 'IdentExpr' ? funcs.get(arg.value.name) : undefined
+          if (value) BOUND_FUNC_ARGS.set((arg as AST.ValueArg).value, value)
+        }
+      }
+      for (const [key, value] of Object.entries(n)) if (key !== 'span') visit(value)
+    }
+    visit(decl)
+  }
   const input = decl.signature.input as AST.CompositeType
   input.fields = input.fields.filter((f) => !f.comptime)
   return decl
 }
+
+// The function argument of a generic type in an instance's copy that names a
+// comptime function parameter of the generic: the function given for it
+// (bindTypes)
+const BOUND_FUNC_ARGS = new WeakMap<AST.Expr, ComptimeValue & { kind: 'func' }>()
 
 // The names a block's end has handed on to the block around it, and the
 // scopes walked to find where to (keeperOf), counted for a test that they

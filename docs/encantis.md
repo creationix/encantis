@@ -11810,7 +11810,7 @@ test "a pair is swapped, and sizes follow the arguments" {
 }
 ```
 
-Applying it, `Vec(u32)`, is a type and can be written wherever a type can: a parameter, a result, a field, a cast, `sizeof(Vec(T))`, a `let` annotation, another generic type's body, a type argument. There is no space between the name and the parenthesis (`Vec (u32)` is a syntax error). A generic type's parameters are type parameters, and numbers (`func Ring(comptime n: u32, comptime T: type) -> type`, [8.7](#87-comptime-value-parameters)); a generic type has at least one, and anything else is `generic type 'Vec' takes comptime type and integer parameters only, as (comptime n: u32, comptime T: type)`. All its arguments are always written: `Vec` alone is not a type (`'Vec' is a generic type: write Vec(T)`), and a wrong count is `Vec expects 1 type argument, got 2`.
+Applying it, `Vec(u32)`, is a type and can be written wherever a type can: a parameter, a result, a field, a cast, `sizeof(Vec(T))`, a `let` annotation, another generic type's body, a type argument. There is no space between the name and the parenthesis (`Vec (u32)` is a syntax error). A generic type's parameters are type parameters, numbers (`func Ring(comptime n: u32, comptime T: type) -> type`, [8.7](#87-comptime-value-parameters)) and functions (`comptime hash: (K) -> u32`, below); a generic type has at least one type or number parameter, and anything else is `generic type 'Vec' takes comptime type, integer and function parameters only, as (comptime n: u32, comptime T: type, comptime hash: (T) -> u32)`. All its arguments are always written: `Vec` alone is not a type (`'Vec' is a generic type: write Vec(T)`), and a wrong count is `Vec expects 1 type argument, got 2`.
 
 A generic type is declared at module level, before or after its uses, and its name is unique among the types of its module. Nothing of it exists at run time: one that is never applied is only parsed, and `export func Vec(comptime T: type) -> type => ...` is accepted and gives the host nothing.
 
@@ -11827,6 +11827,57 @@ func f(a: *Vec(u8)) -> u32 {
 
 ```errors
 cannot assign *Vec(u8) to *Vec(u32)
+```
+
+**Functions in a generic type.** A generic type can take comptime function parameters ([8.6](#86-comptime-function-parameters)), `func Set(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type`. Its body does not use them: they are part of the type, so that what a value of it was made with goes with it. Each is given by the name of a function of the type the parameter declares, where the type is written, `Set(Cell, hash_cell, eq_cell)`, as for a generic function's comptime function parameter, and a generic that takes them passes its own on, `*mut Set(K, hash, eq)`. A function whose parameter has such a type finds them there: the function's own comptime function parameters that the type is given are not written in the inferred form of a call or in a method call ([Giving one](#86-comptime-function-parameters)). This is how a container is made with the functions it calls, and is then used with those everywhere:
+
+```ents
+func Tally(comptime K: type, comptime hash: (K) -> u32) -> type => (counts: [*]mut u32, mask: u32)
+
+func bump(comptime K: type, comptime hash: (K) -> u32, t: Tally(K, hash), k: K) {
+  t.counts[hash(k) & t.mask] += 1
+}
+func count(comptime K: type, comptime hash: (K) -> u32, t: Tally(K, hash), k: K) -> u32 => t.counts[hash(k) & t.mask]
+
+func exact(k: u32) -> u32 => k
+func tens(k: u32) -> u32 => k / 10
+
+data a = mut [0:u32; 8]
+data b = mut [0:u32; 8]
+
+test "a tally counts by the function it was made with" {
+  let ones = Tally(u32, exact)(a as [*]mut u32, 7)
+  let decades = Tally(u32, tens)(b as [*]mut u32, 7)
+  ones.bump(12)
+  ones.bump(15)
+  decades.bump(12)
+  decades.bump(15)
+  assert ones.count(12) == 1
+  assert decades.count(12) == 2
+  assert count(u32, tens, decades, 19) == 2
+}
+```
+
+`ones.bump(12)` is `bump(u32, exact, ones, 12)`: `hash = exact` comes from the type of `ones`, and `K = u32` from `exact`, as a function written for the parameter decides type parameters. The instance is `bump<u32|exact>`, one with the call written out.
+
+**The functions make it a type of its own.** Two applications given other functions are two types, however alike their bodies, and neither converts to the other: a `Tally(u32, exact)` is never counted by `tens`. This is the one place where a generic type is more than an alias. A struct written out with the same fields, or an application given no function, still converts to and from one, as for any alias. The functions are the same where they are the same function, under whatever name a module imports it.
+
+```ents
+func Tally(comptime K: type, comptime hash: (K) -> u32) -> type => (counts: [*]mut u32, mask: u32)
+func count(comptime K: type, comptime hash: (K) -> u32, t: Tally(K, hash), k: K) -> u32 => t.counts[hash(k) & t.mask]
+
+func exact(k: u32) -> u32 => k
+func tens(k: u32) -> u32 => k / 10
+
+func f(t: Tally(u32, exact)) -> Tally(u32, tens) => t
+func g(t: Tally(u32, exact)) -> u32 => count(u32, tens, t, 5)
+func h(c: [*]mut u32) -> u32 => count((counts: c, mask: 7), 5)
+```
+
+```errors
+cannot assign Tally(u32, exact) to Tally(u32, tens)
+argument 3: cannot assign Tally(u32, exact) to Tally(u32, tens)
+cannot infer hash for 'count': no argument is a Tally(K, hash) made with a function for it; write the comptime arguments
 ```
 
 **Inference sees through a generic type** by matching its body: given a `*Vec(u32)`, the parameter `v: *Vec(T)` is laid over `*(ptr: [*]mut u32, len: u32, cap: u32)` and `T = u32` falls out, however the argument's type was written (function `b` above). A type parameter that the body never uses cannot be inferred and must be written at the call:
@@ -12021,7 +12072,7 @@ a comptime function parameter's name starts with a lower-case letter: write 'com
 parameter 'f' is declared twice
 ```
 
-**Giving one.** The argument of a comptime function parameter is written in both forms of a call ([8.2](#82-calling-a-generic-function)): `sort(xs, ascending)` is the inferred form of `sort(i32, xs, ascending)`, and `xs.sort(ascending)` is the method form of either ([4.9](#49-method-call-syntax)). Leaving it out is a wrong count of arguments: `'sort' expects 2 arguments, or 3 with its type argument written; got 1`. A generic whose only comptime parameters are functions has the one form. The argument is one of:
+**Giving one.** The argument of a comptime function parameter is written in both forms of a call ([8.2](#82-calling-a-generic-function)): `sort(xs, ascending)` is the inferred form of `sort(i32, xs, ascending)`, and `xs.sort(ascending)` is the method form of either ([4.9](#49-method-call-syntax)). Leaving it out is a wrong count of arguments: `'sort' expects 2 arguments, or 3 with its type argument written; got 1`. A generic whose only comptime parameters are functions has the one form. The exception is a parameter that a generic type of another parameter is given, `hash` in `s: *mut Set(K, hash, eq)` ([Functions in a generic type](#85-generic-types)): it is left out with the type parameters, and is the function the argument's type was made with. Written out, every comptime argument is written, and a function other than that one makes the argument the wrong type. The argument is one of:
 
 - the name of a function declared at module level in this module, before or after the call;
 - the name of an imported function, from the host or from another source module ([8.8](#88-generics-across-modules));
@@ -12617,7 +12668,7 @@ What a generic's import writes is not compared with the export: the generic is t
 
 **An instance belongs to the module that declares the generic**, whichever module asks for it: its body's names are that module's names, its errors are reported against that module's source, and its code is emitted with that module's functions. A second module that also pushes to a `Vec(u32)` uses the same instance: the program has one `push<u32>`. A generic type applied in another module is the type its body gives, as in its own. A value argument is computed in the module that writes it, with that module's `def`s.
 
-**A call in a generic body calls a function of the generic's module.** A call in an instance's body, `hash(k)`, is the function of that name in the generic's own module, as in any of its functions; nothing of the module that asked for the instance is looked up. A generic that calls a function the module that uses it provides takes it as a comptime function parameter ([8.6](#86-comptime-function-parameters)): the argument is written where the generic is called, in the module that calls it, and the instance calls that function directly, whatever module it is declared in. So a library provides `hash` and `eq` for the common key types, and a program that keeps a `Set(Cell)` of its own `Cell` writes a hash and an equality for it and gives them with each call:
+**A call in a generic body calls a function of the generic's module.** A call in an instance's body, `hash(k)`, is the function of that name in the generic's own module, as in any of its functions; nothing of the module that asked for the instance is looked up. A generic that calls a function the module that uses it provides takes it as a comptime function parameter ([8.6](#86-comptime-function-parameters)): the argument is written where the generic is called, in the module that calls it, and the instance calls that function directly, whatever module it is declared in. So a library provides `hash` and `eq` for the common key types, and a program that keeps a set of its own `Cell` writes a hash and an equality for it and makes the set with them, `Set(Cell, hash_cell, eq_cell)` ([Functions in a generic type](#85-generic-types)):
 
 ```ents
 // cells.ents, next to lib/
@@ -12626,9 +12677,9 @@ import "./lib/stack" (
   "reset" func reset(m: u32)
 )
 import "./lib/set" (
-  "Set" func Set(comptime K: type) -> type
-  "hashset" func hashset(comptime K: type, bits: u32) -> *mut Set(K)
-  "add" func add(comptime K: type, s: *mut Set(K), k: K, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> bool
+  "Set" func Set(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type
+  "hashset" func hashset(comptime K: type, bits: u32, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> *mut Set(K, hash, eq)
+  "add" func add(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *mut Set(K, hash, eq), k: K) -> bool
 )
 
 type Cell = (x: i32, y: i32)
@@ -12640,15 +12691,15 @@ func eq_cell(a: Cell, b: Cell) -> bool => a.x == b.x && a.y == b.y
 export func visited(n: u32) -> u32 {
   let scope = mark()
   defer reset(scope)
-  let seen = hashset(Cell, 2)
+  let seen = hashset(Cell, 2, hash_cell, eq_cell)
   for i in n {
-    seen.add(Cell((i % 5) as i32, (i % 3) as i32), hash_cell, eq_cell)
+    seen.add(Cell((i % 5) as i32, (i % 3) as i32))
   }
   return seen.count
 }
 ```
 
-`add<Cell|hash_cell|eq_cell>` and the `slot` instance it calls are functions of `lib/set.ents` that call this module's `hash_cell` and `eq_cell` directly. Two modules that give the same functions, under whatever names they import them, share the instance. A nested function given to a generic of another module is called by the instance directly, as a function of the giving module is, and the variables it captures come from that module's call, in the order of [8.6](#86-comptime-function-parameters), whatever the two files.
+`add<Cell|hash_cell|eq_cell>` and the `slot<Cell|hash_cell|eq_cell>` it calls are functions of `lib/set.ents` that call this module's `hash_cell` and `eq_cell` directly. Two modules that give the same functions, under whatever names they import them, share the instance. A nested function given to a generic of another module is called by the instance directly, as a function of the giving module is, and the variables it captures come from that module's call, in the order of [8.6](#86-comptime-function-parameters), whatever the two files.
 
 **Errors.** An error in an instance is the generic's module's, at its line in the generic, labelled with the instance, and with the calls it was required from, each in the module of that call. Where the chain of instantiations was started by ordinary code of another module, that module is told too, once, at its call, of the first error of the instance it asked for or of an instance that one's body asked for, however deep; nothing is said at the calls between. For a `lib.ents` whose `bucket(comptime K: type, k: K, n: u32)` calls its own `hash(k: u32)`, and a `main.ents` that calls it with an `f64`:
 
@@ -12682,7 +12733,7 @@ The containers of [`lib/`](../lib/README.md) are written this way: `lib/vec.ents
 | A generic function with the name of another function, global, `def`, `data` or import ([One Function per Name](#one-function-per-name)) | `'larger' is already declared` |
 | A generic function as a value: stored, or passed for a parameter | `generic function 'larger' must be called` |
 | A generic function or a generic type declared inside a `test` block | `a generic function is declared at module level, not inside a test`; `a generic type is declared at module level, not inside a test` |
-| A generic type with a parameter that is neither `comptime X: type` nor an integer (a function, a `bool`), or with no parameter | `generic type 'Vec' takes comptime type and integer parameters only, as (comptime n: u32, comptime T: type)` |
+| A generic type with a parameter that is not `comptime X: type`, an integer or a function (a `bool`), or with no type or integer parameter | `generic type 'Vec' takes comptime type, integer and function parameters only, as (comptime n: u32, comptime T: type, comptime hash: (T) -> u32)` |
 | A generic type with a block body or conditions | A syntax error: its body is one type |
 | A type parameter applied to arguments, `T(u32)` as a type | `a type parameter cannot be applied` |
 | A function written in place, `sort(xs, \|a, b\| a < b)` | A syntax error: `there are no lambdas: declare a nested function, ...` ([Nested Functions](#nested-functions)) |
@@ -14383,20 +14434,20 @@ The functions of the first two take `comptime n: u32, comptime T: type` before t
 
 ### 13.7 `set` and `map`: Hashing
 
-`Set(K)` and `Map(K, V)` hash with open addressing and double their table when it is half full, on the stack of `stack.ents`.
+`Set(K, hash, eq)` and `Map(K, V, hash, eq)` hash with open addressing and double their table when it is half full, on the stack of `stack.ents`.
 
 | Function | What it does |
 |---|---|
-| `hashset(comptime K: type, bits: u32) -> *mut Set(K)` | An empty set of `2^bits` slots to start with |
-| `s.add(k, hash, eq) -> bool` | Adds `k`; true where it was not in the set |
-| `s.has(k, hash, eq) -> bool`, `s.count` | Whether `k` is in the set; how many keys it holds |
-| `map(comptime K: type, comptime V: type, bits: u32) -> *mut Map(K, V)` | An empty map |
-| `m.insert(k, v, hash, eq) -> bool` | Sets `k`'s value; true where `k` is new |
-| `m.lookup(k, hash, eq) -> ?*mut V` | A pointer to `k`'s value, to change in place, or none; valid until the next insert |
-| `m.get_or(k, fallback, hash, eq) -> V` | `k`'s value, or `fallback` where it has none |
+| `hashset(comptime K: type, bits: u32, comptime hash, comptime eq) -> *mut Set(K, hash, eq)` | An empty set of `2^bits` slots to start with |
+| `s.add(k) -> bool` | Adds `k`; true where it was not in the set |
+| `s.has(k) -> bool`, `s.count` | Whether `k` is in the set; how many keys it holds |
+| `map(comptime K: type, comptime V: type, bits: u32, comptime hash, comptime eq) -> *mut Map(K, V, hash, eq)` | An empty map |
+| `m.insert(k, v) -> bool` | Sets `k`'s value; true where `k` is new |
+| `m.lookup(k) -> ?*mut V` | A pointer to `k`'s value, to change in place, or none; valid until the next insert |
+| `m.get_or(k, fallback) -> V` | `k`'s value, or `fallback` where it has none |
 | `m.count` | How many keys it holds |
 
-`hash: (K) -> u32` and `eq: (K, K) -> bool` are comptime function parameters ([8.6](#86-comptime-function-parameters)), the last two of each function that looks a key up: the names of the functions that hash a key and compare two, from any module. Each pair is its own copy of the set's functions, which call them directly. `set.ents` has them for `u32`, `u64`, `i32`, `i64`, `[]u8` and `[]u32`: `hash_u32` and `eq_u32`, and so on, `hash_bytes` and `eq_bytes` for `[]u8`, `hash_words` and `eq_words` for `[]u32`. A function given has the parameter's type exactly: a narrower integer key (`u8`, `u16`) is kept widened, in a `Set(u32)`, or given a pair of its own (`'hash_u32' is (u32) -> u32, but 'add' needs hash: (u8) -> u32`). A key is copied into the set by value: a slice key is the slice, not its bytes, which must stay where they are while the set is used. For a key type of its own, a program writes the two functions and gives them at each call ([8.8](#88-generics-across-modules)):
+`hash: (K) -> u32` and `eq: (K, K) -> bool` are comptime function parameters ([8.6](#86-comptime-function-parameters)) of the set's and the map's type ([Functions in a generic type](#85-generic-types)): the names of the functions that hash a key and compare two, from any module, given once, where the set or the map is made. Every operation on it finds them in its type and calls them directly, and it cannot be used with another pair: a `*mut Set(u32, hash_u32, eq_u32)` is not a `*mut Set(u32, my_hash, eq_u32)`. Each pair is its own copy of the set's functions. `set.ents` has them for `u32`, `u64`, `i32`, `i64`, `[]u8` and `[]u32`: `hash_u32` and `eq_u32`, and so on, `hash_bytes` and `eq_bytes` for `[]u8`, `hash_words` and `eq_words` for `[]u32`. A function given has the parameter's type exactly: a narrower integer key (`u8`, `u16`) is kept widened, in a set of `u32`, or given a pair of its own (`'hash_u32' is (u32) -> u32, but 'hashset' needs hash: (u8) -> u32`). A key is copied into the set by value: a slice key is the slice, not its bytes, which must stay where they are while the set is used. For a key type of its own, a program writes the two functions and makes the set with them ([8.8](#88-generics-across-modules)):
 
 <!-- spec:begin compile -->
 
@@ -14414,7 +14465,7 @@ test "equal cells hash alike" {
 
 <!-- spec:end -->
 
-With the set of `set.ents` imported, `seen.add(c, hash_cell, eq_cell)` adds a cell and `seen.has(c, hash_cell, eq_cell)` looks one up.
+With the set of `set.ents` imported, `let seen = hashset(Cell, 4, hash_cell, eq_cell)` makes a set of cells, `seen.add(c)` adds one and `seen.has(c)` looks one up.
 
 ### 13.8 `sort`: Sorting
 

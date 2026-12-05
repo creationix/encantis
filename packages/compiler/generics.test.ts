@@ -3006,12 +3006,12 @@ func tag(comptime T: type, t: Tagged(T)) -> u32 => t.id + sizeof(T)
     [
       'no parameters',
       'func Vec() -> type => u32\nfunc f(v: Vec(u32)) -> u32 => 0',
-      ["generic type 'Vec' takes comptime type and integer parameters only, as (comptime n: u32, comptime T: type)"],
+      ["generic type 'Vec' takes comptime type, integer and function parameters only, as (comptime n: u32, comptime T: type, comptime hash: (T) -> u32)"],
     ],
     [
       'a parameter that is not comptime',
       'func Vec(comptime T: type, n: u32) -> type => (T, u32)\nfunc f(v: Vec(u32)) -> u32 => 0',
-      ["generic type 'Vec' takes comptime type and integer parameters only, as (comptime n: u32, comptime T: type)"],
+      ["generic type 'Vec' takes comptime type, integer and function parameters only, as (comptime n: u32, comptime T: type, comptime hash: (T) -> u32)"],
     ],
     ['a type parameter declared twice', 'func Two(comptime A: type, comptime A: type) -> type => (A, A)', ["type parameter 'A' is declared twice"]],
     [
@@ -3486,6 +3486,59 @@ test "both instances" {
     // The function it was given is used, by the call that gives it.
     expect(result.references.get(result.symbolDefOffsets.get('ascending') as number)).toEqual([source.indexOf('ascending) }')])
     expect(result.warnings.map(w => w.message)).toEqual(["'descending' is never used"])
+  })
+})
+
+// A generic type that takes comptime functions, Set(K, hash, eq), is given
+// them where it is written, and they are part of the type: a container made
+// with one pair is used with that pair everywhere (#377).
+describe('a generic type given comptime functions', () => {
+  const BOX = `func h1(k: u32) -> u32 => k
+func h2(k: u32) -> u32 => k + 1
+func e1(a: u32, b: u32) -> bool => a == b
+func Box(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type => (k: K)
+func put(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, b: *mut Box(K, hash, eq), k: K) { b.k = hash(k) }
+func get(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, b: *Box(K, hash, eq)) -> K => b.k
+data cell = mut (5:u32)
+`
+
+  test('the operations find the functions through the type of their argument', async () => {
+    const source = `${BOX}export func f() -> u32 {
+  let p = cell as *mut Box(u32, h2, e1)
+  p.put(9)
+  put(p, 9)
+  return p.get() + get(u32, h2, e1, p)
+}
+test "f" { assert f() == 20 }`
+    expect(await runTestsOfSource(source)).toEqual({ ran: ['f'], failed: [] })
+    // Written out or found, it is one instance
+    const names = funcs(await watOfSource(source))
+    expect(names.filter((n) => n.startsWith('put<'))).toEqual(['put<u32|h2|e1>'])
+    expect(names.filter((n) => n.startsWith('get<'))).toEqual(['get<u32|h2|e1>'])
+  })
+
+  test('a container made with one pair cannot be used with another', () => {
+    expect(
+      errorsOf(`${BOX}export func f() {
+  let p = cell as *mut Box(u32, h1, e1)
+  put(u32, h2, e1, p, 3)
+  let q: *mut Box(u32, h2, e1) = p
+}`),
+    ).toEqual(['argument 4: cannot assign *mut Box(u32, h1, e1) to *mut Box(u32, h2, e1)', 'cannot assign *mut Box(u32, h1, e1) to *mut Box(u32, h2, e1)'])
+    // Nor can it be given another pair after the receiver: there is no place for one.
+    expect(errorsOf(`${BOX}export func f(p: *mut Box(u32, h1, e1)) { p.put(3, h2, e1) }`)).toEqual([
+      "'put' expects 1 argument after the receiver, or 4 with its type argument written; got 3",
+    ])
+  })
+
+  test('the functions are named, and have the type the parameter declares', () => {
+    expect(errorsOf(`${BOX}export func f(p: *Box(u32, 5, e1)) {}`)).toEqual([
+      "argument 2 of 'Box' must be the name of a function: hash is a comptime function parameter",
+    ])
+    expect(errorsOf(`${BOX}func hb(k: []u8) -> u32 => k.len\nexport func f(p: *Box(u32, hb, e1)) {}`)).toEqual([
+      "'hb' is ([]u8) -> u32, but 'Box' needs hash: (u32) -> u32",
+    ])
+    expect(errorsOf(`${BOX}export func f(p: *Box(u32, h1)) {}`)).toEqual(['Box expects 3 arguments, got 2'])
   })
 })
 
@@ -5585,10 +5638,11 @@ describe('examples/generics', () => {
       expect(checked.errors).toEqual([])
       const { wat } = programToWatWithTests(load.modules, checked.results, path)
       expectPlainWasm(wat)
-      const [addU32, slotU32] = ['add<u32|hash_u32|eq_u32>', 'slot<u32|eq_u32>']
-      const [addWords, slotWords, hasWords] = ["add<''u32|hash_words|eq_words>", "slot<''u32|eq_words>", "has<''u32|hash_words|eq_words>"]
+      // Every instance of an operation on a set has the set's pair in its key
+      const [addU32, slotU32] = ['add<u32|hash_u32|eq_u32>', 'slot<u32|hash_u32|eq_u32>']
+      const [addWords, slotWords, hasWords] = ["add<''u32|hash_words|eq_words>", "slot<''u32|hash_words|eq_words>", "has<''u32|hash_words|eq_words>"]
       expect(funcs(wat).filter(name => !name.startsWith('__test'))).toEqual([
-        'alloc', "hashset<''u32>", 'hashset<u32>', slotWords, slotU32, hasWords, 'has<u32|hash_u32|eq_u32>', addWords, addU32,
+        'alloc', "hashset<''u32|hash_words|eq_words>", 'hashset<u32|hash_u32|eq_u32>', slotWords, slotU32, hasWords, 'has<u32|hash_u32|eq_u32>', addWords, addU32,
         'hash_u32', 'eq_u32', 'hash_words', 'eq_words',
       ])
       const calls = (name: string) => [...new Set([...funcWat(wat, name).matchAll(/\(call \$(\S+?)[\s)]/g)].map(m => m[1]))]
@@ -5640,11 +5694,11 @@ describe('examples/generics', () => {
     const set = await text('set.ents')
     const explicitSet = edit(set, [
       ['(used: bool, hash: u32, key: K)', '(used:u32, hash:u32, key:K)'],
-      ['  s.* = Set(K)(p as [*]mut Slot(K), size - 1, 0)\n', '  s.slots = p as [*]mut Slot(K)\n  s.mask = size - 1\n  s.count = 0\n'],
+      ['  s.* = Set(K, hash, eq)(p as [*]mut Slot(K), size - 1, 0)\n', '  s.slots = p as [*]mut Slot(K)\n  s.mask = size - 1\n  s.count = 0\n'],
       ['  s.slots[i] = (used: true, hash: h, key: k)\n', '  s.slots[i].used = 1\n  s.slots[i].hash = h\n  s.slots[i].key = k\n'],
       ['return i when !s.slots[i].used', 'return i when s.slots[i].used == 0'],
       ['return false when s.slots[i].used\n', 'return false when s.slots[i].used != 0\n'],
-      ['s.slot(hash(k), k, eq)].used\n', 's.slot(hash(k), k, eq)].used != 0\n'],
+      ['s.slot(hash(k), k)].used\n', 's.slot(hash(k), k)].used != 0\n'],
       [/\bs\.(slots|mask|count)\b/g, 's.*.$1'],
     ])
     expect(explicitSet).toContain('s.*.slots[i].used = 1')
@@ -5655,7 +5709,7 @@ describe('examples/generics', () => {
     const setCalls = edit(set, [
       ['eq(s.slots[i].key, k)', 's.slots[i].key.eq(k)'],
       ['let h = hash(k)', 'let h = k.hash()'],
-      ['s.slot(hash(k), k, eq)', 's.slot(k.hash(), k, eq)'],
+      ['s.slot(hash(k), k)', 's.slot(k.hash(), k)'],
     ])
     const callsRun = await runTestsOfSource(setCalls)
     expect(callsRun.failed).toEqual([])

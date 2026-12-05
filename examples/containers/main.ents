@@ -1,7 +1,7 @@
 // The containers of lib/ from another module: a Vec, a Set and a Map of this
 // module's own type, and a sort with this module's comparator. The library's
-// generics are instantiated here, for Cell, and the set and the map are given
-// the hash and eq this module writes for it.
+// generics are instantiated here, for Cell, and the set and the map are made
+// with the hash and eq this module writes for it.
 
 import "../../lib/stack" (
   "mark" func mark() -> u32
@@ -17,17 +17,17 @@ import "../../lib/vec" (
 )
 
 import "../../lib/set" (
-  "Set" func Set(comptime K: type) -> type
-  "hashset" func hashset(comptime K: type, bits: u32) -> *mut Set(K)
-  "add" func add(comptime K: type, s: *mut Set(K), k: K, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> bool
+  "Set" func Set(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type
+  "hashset" func hashset(comptime K: type, bits: u32, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> *mut Set(K, hash, eq)
+  "add" func add(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *mut Set(K, hash, eq), k: K) -> bool
 )
 
 import "../../lib/map" (
-  "Map" func Map(comptime K: type, comptime V: type) -> type
-  "map" func map(comptime K: type, comptime V: type, bits: u32) -> *mut Map(K, V)
-  "insert" func insert(comptime K: type, comptime V: type, m: *mut Map(K, V), k: K, v: V, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> bool
-  "lookup" func lookup(comptime K: type, comptime V: type, m: *Map(K, V), k: K, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> ?*mut V
-  "get_or" func get_or(comptime K: type, comptime V: type, m: *Map(K, V), k: K, fallback: V, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> V
+  "Map" func Map(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type
+  "map" func map(comptime K: type, comptime V: type, bits: u32, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> *mut Map(K, V, hash, eq)
+  "insert" func insert(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, m: *mut Map(K, V, hash, eq), k: K, v: V) -> bool
+  "lookup" func lookup(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, m: *Map(K, V, hash, eq), k: K) -> ?*mut V
+  "get_or" func get_or(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, m: *Map(K, V, hash, eq), k: K, fallback: V) -> V
 )
 
 import "../../lib/sort" (
@@ -54,9 +54,9 @@ func step(i: u32) -> Cell => Cell((i % columns) as i32, (i % rows) as i32)
 export func visited(n: u32) -> u32 {
   let scope = mark()
   defer reset(scope)
-  let seen = hashset(Cell, 2)
+  let seen = hashset(Cell, 2, hash_cell, eq_cell)
   for i in n {
-    seen.add(step(i), hash_cell, eq_cell)
+    seen.add(step(i))
   }
   return seen.count
 }
@@ -65,16 +65,16 @@ export func visited(n: u32) -> u32 {
 export func busiest(n: u32) -> u32 {
   let scope = mark()
   defer reset(scope)
-  let visits = map(Cell, u32, 2)
+  let visits = map(Cell, u32, 2, hash_cell, eq_cell)
   let most: u32 = 0
   for i in n {
     let c = step(i)
-    if let count = visits.lookup(c, hash_cell, eq_cell) {
+    if let count = visits.lookup(c) {
       count.* += 1
     } else {
-      visits.insert(c, 1, hash_cell, eq_cell)
+      visits.insert(c, 1)
     }
-    most = max(most, visits.get_or(c, 0, hash_cell, eq_cell))
+    most = max(most, visits.get_or(c, 0))
   }
   return most
 }

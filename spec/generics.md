@@ -1938,7 +1938,7 @@ func f(v: Vec(u32)) -> u32 => 0
 ```
 
 ```errors
-generic type 'Vec' takes comptime type and integer parameters only, as (comptime n: u32, comptime T: type)
+generic type 'Vec' takes comptime type, integer and function parameters only, as (comptime n: u32, comptime T: type, comptime hash: (T) -> u32)
 ```
 
 ```ents
@@ -1946,7 +1946,7 @@ func Unit() -> type => u32
 ```
 
 ```errors
-generic type 'Unit' takes comptime type and integer parameters only, as (comptime n: u32, comptime T: type)
+generic type 'Unit' takes comptime type, integer and function parameters only, as (comptime n: u32, comptime T: type, comptime hash: (T) -> u32)
 ```
 
 A block body. The body of a generic type is one type.
@@ -3400,7 +3400,7 @@ func Box(comptime x: f64) -> type => (a: u32)
 ```
 
 ```errors
-generic type 'Box' takes comptime type and integer parameters only, as (comptime n: u32, comptime T: type)
+generic type 'Box' takes comptime type, integer and function parameters only, as (comptime n: u32, comptime T: type, comptime hash: (T) -> u32)
 ```
 
 A packed array's dimensions are numbers.

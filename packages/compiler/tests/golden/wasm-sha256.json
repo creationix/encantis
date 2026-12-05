@@ -99,7 +99,7 @@
   "packages/compiler/tests/fixtures/generics/byhand.ents": "da30e9424b1d6beebc37a9601c0232f959590aa535e07d630b68c9a67c439c14",
   "packages/compiler/tests/fixtures/generics/containers.ents": "d636838fd5cabfe9db3b7ecf0f9f3c10f356896bb5c564460def6ce796cc85d8",
   "packages/compiler/tests/fixtures/generics/main.ents": "da30e9424b1d6beebc37a9601c0232f959590aa535e07d630b68c9a67c439c14",
-  "packages/compiler/tests/fixtures/generics/other.ents": "19d5980b679dfa2f472f93d50ba384f9cc1cbacd9309901f3bc5c7dd9800ab2e",
+  "packages/compiler/tests/fixtures/generics/other.ents": "7c3405af650005d8a891e25f5c3f8a0e90b7a8d7488110884992835288a03986",
   "packages/compiler/tests/fixtures/generics/stack.ents": "f8689edc4fb5bc7bd3963f7b0cc42612c54e134fc78580f68d615be520f2d031",
   "packages/compiler/tests/fixtures/modular/bad-import.ents": "does not compile",
   "packages/compiler/tests/fixtures/modular/cycle-a.ents": "does not compile",

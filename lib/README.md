@@ -95,24 +95,25 @@ A bitset of `w * 32` bits over a `*mut [w]u32`, such as `data seen = mut [0:u32;
 
 ## set.ents and map.ents
 
-`Set(K)` and `Map(K, V)` hash with open addressing and double when half full.
+`Set(K, hash, eq)` and `Map(K, V, hash, eq)` hash with open addressing and double when half full.
 
 | Function | What it does |
 | --- | --- |
-| `hashset(K, bits) -> *mut Set(K)` | An empty set of 2^bits slots to start with |
-| `s.add(k, hash, eq) -> bool`, `s.has(k, hash, eq) -> bool`, `s.count` | Add (true where `k` is new), test, count |
-| `map(K, V, bits) -> *mut Map(K, V)` | An empty map |
-| `m.insert(k, v, hash, eq) -> bool` | Set `k`'s value (true where `k` is new) |
-| `m.lookup(k, hash, eq) -> ?*mut V`, `m.get_or(k, fallback, hash, eq) -> V` | `k`'s value, to change in place or to read |
+| `hashset(K, bits, hash, eq) -> *mut Set(K, hash, eq)` | An empty set of 2^bits slots to start with |
+| `s.add(k) -> bool`, `s.has(k) -> bool`, `s.count` | Add (true where `k` is new), test, count |
+| `map(K, V, bits, hash, eq) -> *mut Map(K, V, hash, eq)` | An empty map |
+| `m.insert(k, v) -> bool` | Set `k`'s value (true where `k` is new) |
+| `m.lookup(k) -> ?*mut V`, `m.get_or(k, fallback) -> V` | `k`'s value, to change in place or to read |
 
-`hash: (K) -> u32` and `eq: (K, K) -> bool` are comptime function parameters: the names of the functions that hash and compare a key, from any module. Each pair is its own copy of the functions that call it, which calls them directly. `set.ents` has them for `u32`, `u64`, `i32`, `i64`, `[]u8` and `[]u32` (`hash_u32`, `eq_u32`, ..., `hash_bytes`, `eq_bytes`, `hash_words`, `eq_words`). For a key type of your own, write them anywhere:
+`hash: (K) -> u32` and `eq: (K, K) -> bool` are comptime function parameters of the set's and the map's type: the names of the functions that hash and compare a key, from any module, given once where the set or map is made. Every operation finds them in the type, and a set made with one pair cannot be used with another. Each pair is its own copy of the functions, which call it directly. `set.ents` has them for `u32`, `u64`, `i32`, `i64`, `[]u8` and `[]u32` (`hash_u32`, `eq_u32`, ..., `hash_bytes`, `eq_bytes`, `hash_words`, `eq_words`). For a key type of your own, write them anywhere:
 
 ```text
 type Cell = (x: i32, y: i32)
 func hash_cell(c: Cell) -> u32 => ((c.x * 73856093) ^ (c.y * 19349663)) as u32
 func eq_cell(a: Cell, b: Cell) -> bool => a.x == b.x && a.y == b.y
 
-seen.add(c, hash_cell, eq_cell)
+let seen = hashset(Cell, 4, hash_cell, eq_cell)
+seen.add(c)
 ```
 
 ## sort.ents
