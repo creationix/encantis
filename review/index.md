@@ -14,3 +14,4 @@ Decided so far: [the type system](../docs/design/type-system.md) and [the audit'
 ## Pages
 
 - [Branded types: the open questions](brands.md)
+- [Pointers and slices: the open questions](pointers.md)
