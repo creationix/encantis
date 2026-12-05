@@ -177,29 +177,30 @@ let arg: []u8 = cstr(p)          // one scan; traps if no zero before the end of
 open(c"config.txt")              // laid out as "config.txt" then a zero byte
 ```
 
-| | A. `cstr(p)`, and `"abc\x00"` by hand | B. `cstr(p)`, and a `c"abc"` literal | C. `*[!]T` back as a type | D. `*[!]T` in import and export signatures only |
+| | A. `cstr(p)`, and `"abc\x00"` by hand | B. `cstr(p)`, and a `c"abc"` literal | C. `*[!]T` as a full pointer kind | D. `*[!]T`, iterated; scans only by call |
 |---|---|---|---|---|
-| Coming in | `cstr(p) -> []u8`, one scan | the same | `*[!]u8`; `.len` scans each time | the boundary scans once; the code gets a `[]T` |
-| Going out | `"abc\x00".ptr`; its `.len` is 4 | `c"abc"`: a `*[3]u8` with a zero after it | `"abc"` given for a `*[!]u8` | the parameter takes only a `c"..."` literal, or a slice proven to end in a zero |
-| Forgetting the zero | possible | the `c` says it | impossible | impossible: a compile error |
-| The C contract in the signature | no: `[*]u8` | no | yes | yes |
-| `char **argv` (pointers ending in null) | by hand | by hand | `*[!]*[!]u8` | `*[!]*[!]u8` at the boundary, `[][]u8` inside |
-| Inside the code | slices | slices | a pointer kind whose stores must keep the zero, and whose load from memory needs a scan, not one comparison | slices only |
-| Language added | a library function and a `memory_size` builtin, which doesn't exist yet | those, and one literal prefix | a pointer kind, its rules and its layout | a boundary conversion, and the `c"..."` literal |
-| Cost to implement cleanly (Rust) | Low | Low | Medium: the audit counted its rules as not worth it | Low: one conversion where values cross, as §9's checks already are |
+| Size | `[*]u8`, one i32 | one i32 | one i32 | one i32 |
+| `for c in s`, `for i, c in s` | no: `cstr` first | no | yes | **yes: to the zero, one compare per element, as a slice loop** |
+| Length | `cstr(p).len` | the same | `s.len`, a hidden scan | `cstr_len(s)`, a visible scan, as `strlen` |
+| `s[i]` | after `cstr` | after `cstr` | a hidden scan to check `i` | after `cstr(s)`, which gives a `[]T` with proven indexes |
+| Writing through it | n/a | n/a | a store can erase the zero, so stores need checks | read-only: write a buffer, then end it with a zero |
+| Going out | `"abc\x00".ptr`; its `.len` is 4 | `c"abc"` | `"abc"` given for a `*[!]u8` | `c"abc"` is a `*[!]u8`; a C parameter of that type takes nothing without a zero |
+| The C contract in signatures | no: `[*]u8` | no | yes | yes |
+| `char **argv` (pointers ending in null) | by hand | by hand | `*[!]*[!]u8` | `*[!]*[!]u8`, iterated |
+| Loaded from memory (S2) | `[*]` is `unsafe` | the same | a scan to validate | one compare, as any pointer |
+| Hidden work | none | none | `.len`, indexing, validation | none: under `--checks none` each loop step also compares the address with the end of memory, so a string with no zero can't run off |
+| Cost to implement cleanly (Rust) | Low | Low | Medium: the audit counted its rules as not worth it | Low: a pointer kind with one operation, the loop, and two library functions |
 
-`\0` is not an escape in Encantis: a zero byte is `\x00`.
+**Does a zero-terminated type help safety?** It helps where its cost stays visible. A loop to the zero costs what a slice loop costs: it compares each element with zero instead of an index with `.len`. A `.len` or an index on it would hide a scan behind syntax that looks constant-time, which isn't Encantis ("little magic, zero cost"), so those are calls you can see. Read-only keeps the zero from being erased, and that is what makes it safe to load in one compare.
 
-**Does a zero-terminated type help safety?** Coming in, no more than a scan: under S2 a `*[!]u8` from the host has to be scanned once anyway, bounded by the end of memory, and after that a slice is safer and cheaper (`.len` is free, and indexes are proven). Going out, yes: a parameter typed `*[!]u8` can't be given something without a zero, where `cstr` and `c"..."` rely on the caller remembering. As a pointer kind *inside* code it costs: writing over the zero through a `*[!]mut u8` breaks it, so stores need checks, and validate-on-load would scan instead of making one comparison.
-
-**Recommendation: D** (added after the owner asked whether zero-terminated arrays help safety). The type states the C contract where it matters, in the signature, and checks the zero going out at compile time. It is converted at the boundary, as §9 already converts and checks everything that crosses, so the code inside only ever sees slices. B is the fallback if a boundary conversion proves awkward.
+**Recommendation: D** (shaped by the owner: "allow the iteration which is zero cost", with length and indexing as runtime scans you write out). A C string is one i32 inside the code as well as at the boundary, it passes through at no cost, and every scan is a call in the source.
 
 ```poll
 id: ffi-cstr
 A: A cstr(p) library function, and write the zero by hand: "abc\x00"
 B: cstr(p), and a c"abc" literal with a zero after it
-C: Bring *[!]T back as a pointer kind
-D: *[!]T in import and export signatures only: scanned to a slice coming in, the zero proven going out (recommended)
+C: *[!]T as a full pointer kind, with .len and indexing that scan
+D: *[!]T as a read-only pointer you iterate; cstr_len and cstr are explicit scans (recommended)
 ```
 
 ## 5. What does a pointer from the host become? (level 2)
