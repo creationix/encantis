@@ -65,7 +65,7 @@ $ encantis hover lib.ents:12:45         # index_of(fs, 2.0)
 generic index_of: func(xs: []f64, x: f64) -> u32 — calls index_of(T = f64)
 ```
 
-The type before the dash is the declared one (in terms of the type parameters); after it come the instances, those that agree listed together, the first twelve. A method call adds the call it is (`v.push(7)` — `push(v, 7)`), a generic its instances, a generic type its applications. `--json` gives the same as fields: `calls`, `as`, `instances: [{ in: [...], type }]` and `more` (instances not listed). `definition` from a call in a generic's body goes to what the first instance calls; `references` from one of several functions of a name lists the calls in generic bodies that an instance makes of it.
+The type before the dash is the declared one (in terms of the type parameters); after it come the instances, those that agree listed together, the first twelve. A method call adds the call it is (`v.push(7)` — `push(v, 7)`), a generic its instances, a generic type its applications. `--json` gives the same as fields: `calls`, `as`, `instances: [{ in: [...], type }]` and `more` (instances not listed). `definition` from a call in a generic's body goes to what the first instance calls.
 
 ## Compiling and testing
 

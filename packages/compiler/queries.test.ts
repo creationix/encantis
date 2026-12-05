@@ -1,6 +1,4 @@
 import { describe, test, expect } from 'bun:test'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Glob } from 'bun'
 import { parse } from './parser'
@@ -587,18 +585,11 @@ export func f(a: []u32, b: []f64) -> f64 => total(a) + total(b)
   })
 })
 
-describe('method calls and functions that share a name', () => {
-  const code = `func hash(k: u32) -> u32 => k
-func hash(k: []u8) -> u32 => k.len
+describe('method calls', () => {
+  const code = `func hash(k: []u8) -> u32 => k.len
 func slot(comptime K: type, k: K, n: u32) -> u32 => k.hash() % n
 func double(n: u32) -> u32 => n * 2
-export func f(xs: []u8) -> u32 => xs.slot(4).double() + hash(7:u32) + hash(xs)`
-
-  test('hover on a call shows the function it means', () => {
-    const { source, module, check } = setup(code)
-    expect(hover(source, module, check, code.indexOf('hash(7'))).toEqual({ name: 'hash', type: 'func(k: u32) -> u32', kind: 'func' })
-    expect(hover(source, module, check, code.indexOf('hash(xs)'))).toEqual({ name: 'hash', type: 'func(k: []u8) -> u32', kind: 'func' })
-  })
+export func f(xs: []u8) -> u32 => xs.slot(4).double() + hash(xs)`
 
   test('hover on the name of a method shows the function called, and the call with its receiver it is', () => {
     const { source, module, check } = setup(code)
@@ -616,91 +607,9 @@ export func f(xs: []u8) -> u32 => xs.slot(4).double() + hash(7:u32) + hash(xs)`
   test('a call goes to the declaration of the function it means, and a method to its function', () => {
     const { source, module, check } = setup(code)
     const def = (text: string) => gotoDefinition(source, module, check, code.indexOf(text))?.location.offset
-    expect(def('hash(7')).toBe(0)
-    expect(def('hash(xs)')).toBe(code.indexOf('func hash(k: []u8)'))
+    expect(def('hash(xs)')).toBe(0)
     expect(def('slot(4)')).toBe(code.indexOf('func slot'))
     expect(def('double()')).toBe(code.indexOf('func double'))
-  })
-
-  test('the uses of each function of a shared name are its own', () => {
-    const { source, module, check } = setup(code)
-    const refs = (at: number) => findReferences(source, module, check, at)?.references.map(r => r.offset).sort((a, b) => a - b)
-    // In a generic's body a call is a use of the function each instance
-    // calls: slot's one instance has K = []u8, and calls hash(k: []u8) only.
-    expect(refs(code.indexOf('hash(xs)'))).toEqual([code.indexOf('hash() %'), code.indexOf('hash(xs)')])
-    expect(refs(code.indexOf('hash(7'))).toEqual([code.indexOf('hash(7')])
-    expect(refs(code.indexOf('double()'))).toEqual([code.indexOf('double()')])
-  })
-
-  test('each is listed with its own signature, under the name it was declared with', () => {
-    const { source, module, check } = setup(code)
-    expect(documentSymbols(source, module, check).map(s => [s.name, s.type])).toEqual([
-      ['hash', 'func(k: u32) -> u32'],
-      ['hash', 'func(k: []u8) -> u32'],
-      ['slot', 'generic func(comptime K: type, k: K, n: u32) -> u32'],
-      ['double', 'func(n: u32) -> u32'],
-      ['f', 'func(xs: []u8) -> u32'],
-    ])
-  })
-
-  test('a function that shares its name is itself at its own declaration', () => {
-    // By name alone each of them was the first one declared.
-    const { source, module, check } = setup(code)
-    const second = code.indexOf('hash(k: []u8)')
-    expect(hover(source, module, check, second)).toEqual({ name: 'hash', type: 'func(k: []u8) -> u32', kind: 'func' })
-    expect(hover(source, module, check, code.indexOf('hash(k: u32)'))).toEqual({ name: 'hash', type: 'func(k: u32) -> u32', kind: 'func' })
-    expect(gotoDefinition(source, module, check, second)?.location.offset).toBe(code.indexOf('func hash(k: []u8)'))
-    expect(findReferences(source, module, check, second)?.references.map(r => r.offset).sort((a, b) => a - b)).toEqual([
-      code.indexOf('hash() %'),
-      code.indexOf('hash(xs)'),
-    ])
-  })
-
-  test('in a generic\'s body a call is shown and found as the first instance means it', () => {
-    // The only instance of slot has K = []u8. The body's own call is recorded
-    // as a use of both functions, and by that alone it was the last of them
-    // for one question and the first for another.
-    const { source, module, check } = setup(code)
-    const call = code.indexOf('hash() %')
-    expect(hover(source, module, check, call)).toEqual({ name: 'hash', type: 'func(k: []u8) -> u32', kind: 'func', as: 'hash(k)' })
-    expect(signatureHelp(source, module, check, call)?.params).toEqual([{ name: 'k', type: '[]u8' }])
-    expect(gotoDefinition(source, module, check, call)?.location.offset).toBe(code.indexOf('func hash(k: []u8)'))
-    // With the other type first, the same body's call is the other function.
-    const other = code.replace('xs.slot(4)', '(7:u32).slot(4) + xs.slot(4)')
-    const first = setup(other)
-    // With two instances that call two functions, hover lists both.
-    expect(hover(first.source, first.module, first.check, other.indexOf('hash() %'))).toEqual({
-      name: 'hash',
-      type: 'func(k: u32) -> u32',
-      kind: 'func',
-      as: 'hash(k)',
-      instances: [{ in: ['slot(K = u32)'], type: 'hash(k: u32) -> u32' }, { in: ['slot(K = []u8)'], type: 'hash(k: []u8) -> u32' }],
-    })
-    expect(gotoDefinition(first.source, first.module, first.check, other.indexOf('hash() %'))?.location.offset).toBe(0)
-    // A plain call in the body, and a generic nothing has called.
-    const plain = code.replace('k.hash() % n', 'hash(k) % n')
-    const p = setup(plain)
-    expect(hover(p.source, p.module, p.check, plain.indexOf('hash(k) %'))?.type).toBe('func(k: []u8) -> u32')
-    expect(gotoDefinition(p.source, p.module, p.check, plain.indexOf('hash(k) %'))?.location.offset).toBe(plain.indexOf('func hash(k: []u8)'))
-  })
-
-  test('a name that functions share is renamed for all of them', () => {
-    // A call spells the name, not which function: renaming one function
-    // and its calls would leave the generic's body calling a name that the
-    // other instances no longer find.
-    const { source, module, check } = setup(code)
-    const all = [
-      code.indexOf('func hash(k: u32)') + 5,
-      code.indexOf('func hash(k: []u8)') + 5,
-      code.indexOf('hash() %'),
-      code.indexOf('hash(7'),
-      code.indexOf('hash(xs)'),
-    ]
-    for (const at of [code.indexOf('hash(k: u32)'), code.indexOf('hash(k: []u8)'), code.indexOf('hash() %'), code.indexOf('hash(7'), code.indexOf('hash(xs)')]) {
-      expect(rename(source, module, check, at)?.locations.map(l => l.offset)).toEqual(all)
-    }
-    // A name one function has is renamed as before.
-    expect(rename(source, module, check, code.indexOf('double()'))?.locations.map(l => l.offset)).toEqual([code.indexOf('func double') + 5, code.indexOf('double()')])
   })
 
   test('the signature offered at a call is that of the function it means', () => {
@@ -719,14 +628,10 @@ export func f(xs: []u8) -> u32 => xs.slot(4).double() + hash(7:u32) + hash(xs)`
 // it as declared, in terms of the type parameters, and as it is in each
 // instance, and references follow what each instance calls.
 describe('what a generic is in each of its instances', () => {
-  const code = `func eq(a: u32, b: u32) -> bool => a == b
-func eq(a: f64, b: f64) -> bool => a == b
-func eq(a: i64, b: i64) -> bool => a == b
-func conv(x: u32) -> f32 => x as f32
-func conv(x: f64) -> i64 => x as i64
-func index_of(comptime T: type, xs: []T, x: T) -> u32 {
+  const code = `func eq_u32(a: u32, b: u32) -> bool => a == b
+func eq_f64(a: f64, b: f64) -> bool => a == b
+func index_of(comptime T: type, xs: []T, x: T, comptime eq: (T, T) -> bool) -> u32 {
   let first = xs[0] ?? x
-  let c = conv(first)
   for i, y in xs {
     return i when eq(y, x)
   }
@@ -736,22 +641,22 @@ func Box(comptime T: type) -> type => (v: T, n: u32)
 func open(comptime T: type, b: Box(T)) -> T => b.v
 data us = [1:u32, 2, 3]
 data fs = [1.0:f64, 2.0]
-export func f(b: Box(u32)) -> u32 => index_of(us, 2) + index_of(fs, 2.0) + open(b)
+export func f(b: Box(u32)) -> u32 => index_of(us, 2, eq_u32) + index_of(fs, 2.0, eq_f64) + open(b)
 export func g(b: Box(f64)) -> f64 => open(b)
 `
-  const each = (u32: string, f64: string, generic = 'index_of') => [{ in: [`${generic}(T = u32)`], type: u32 }, { in: [`${generic}(T = f64)`], type: f64 }]
+  const named = (generic: string, t: string) => generic === 'index_of' ? `index_of(T = ${t}, eq = eq_${t})` : `${generic}(T = ${t})`
+  const each = (u32: string, f64: string, generic = 'index_of') => [{ in: [named(generic, 'u32')], type: u32 }, { in: [named(generic, 'f64')], type: f64 }]
 
   test('a parameter and a local: as declared, and in each instance', () => {
     const { source, module, check } = setup(code)
     const at = (text: string, n = 0) => hover(source, module, check, code.indexOf(text) + n)
-    expect(hoverText(at('x: T') as HoverResult)).toBe('local x: T — in index_of(T = u32): u32; in index_of(T = f64): f64')
+    expect(hoverText(at('x: T') as HoverResult)).toBe('local x: T — in index_of(T = u32, eq = eq_u32): u32; in index_of(T = f64, eq = eq_f64): f64')
     expect(at('x)\n')).toEqual({ name: 'x', type: 'T', kind: 'local', instances: each('u32', 'f64') })
     // Not written: what it is in terms of T where the instances differ as T
     // does, and each type it is where they differ otherwise.
     expect(at('first =')).toEqual({ name: 'first', type: 'T', kind: 'local', instances: each('u32', 'f64') })
-    expect(at('c =')).toEqual({ name: 'c', type: 'f32 or i64', kind: 'local', instances: each('f32', 'i64') })
     // A field after a point is the member in each instance.
-    expect(at('xs.len', 3)).toEqual({ name: 'len', type: 'u32', kind: 'field', instances: [{ in: ['index_of(T = u32)', 'index_of(T = f64)'], type: 'u32' }] })
+    expect(at('xs.len', 3)).toEqual({ name: 'len', type: 'u32', kind: 'field', instances: [{ in: ['index_of(T = u32, eq = eq_u32)', 'index_of(T = f64, eq = eq_f64)'], type: 'u32' }] })
     expect(at('b.v', 2)).toEqual({ name: 'v', type: 'T', kind: 'field', instances: each('u32', 'f64', 'open') })
   })
 
@@ -804,13 +709,13 @@ export func g(x: f64) -> f64 => two(x, x)
     const { source, module, check } = setup(code)
     expect(hover(source, module, check, code.indexOf('eq(y'))).toEqual({
       name: 'eq',
-      type: 'func(a: u32, b: u32) -> bool',
-      kind: 'func',
-      instances: each('eq(a: u32, b: u32) -> bool', 'eq(a: f64, b: f64) -> bool'),
+      type: '(T, T) -> bool',
+      kind: 'comptime parameter',
+      instances: each('eq_u32(a: u32, b: u32) -> bool', 'eq_f64(a: f64, b: f64) -> bool'),
     })
     // One function in every instance: nothing to list.
     expect(hover(source, module, check, code.indexOf('index_of(fs'))).toEqual({
-      name: 'index_of', type: 'func(xs: []f64, x: f64) -> u32', kind: 'generic', calls: 'index_of(T = f64)',
+      name: 'index_of', type: 'func(xs: []f64, x: f64) -> u32', kind: 'generic', calls: 'index_of(T = f64, eq = eq_f64)',
     })
   })
 
@@ -866,24 +771,6 @@ export func f(m: Map(u32, u8), q: Map(u64, f32)) -> u32 => m.n + q.n
     expect(hoverText(result as HoverResult)).toEndWith('in id(T = []u8): []u8; and 2 more instances')
   })
 
-  test('references from one of several functions of a name are the calls that call it', () => {
-    const { source, module, check } = setup(code)
-    const refs = (text: string) => findReferences(source, module, check, code.indexOf(text))?.references.map(r => r.offset)
-    const call = code.indexOf('eq(y')
-    expect(refs('eq(a: u32')).toEqual([call])
-    expect(refs('eq(a: f64')).toEqual([call])
-    // No instance has T = i64: the body's call is none of this one's.
-    expect(refs('eq(a: i64')).toEqual([])
-    // A rename still renames every function of the name, and the call.
-    expect(rename(source, module, check, code.indexOf('eq(a: i64'))?.locations.map(l => l.offset)).toEqual([
-      code.indexOf('func eq(a: u32') + 5, code.indexOf('func eq(a: f64') + 5, code.indexOf('func eq(a: i64') + 5, call,
-    ])
-    // Nothing calls it: it is reported as never used, as a function no other
-    // code calls is. (The generic is not exported: no other module can make
-    // an instance of it.)
-    expect(check.warnings).toEqual([{ offset: code.indexOf('func eq(a: i64'), message: "'eq' is never used" }])
-  })
-
   test('a name that is no call keeps the uses read off a generic\'s declaration', () => {
     // A comptime parameter's type is no part of the instance's copy: its
     // instances record no use of Pt there, and it is a use all the same.
@@ -895,16 +782,6 @@ export func g(p: Pt) -> i32 => pick(left, p)
     const { source, module, check } = setup(program)
     const uses = findReferences(source, module, check, program.indexOf('Pt'))?.references.map(r => r.offset)
     expect(uses).toContain(program.indexOf('(Pt) -> bool') + 1)
-  })
-
-  test('with no instance to go by, a call in the body is a use of every function of its name', () => {
-    const lonely = 'func eq(a: u32, b: u32) -> bool => a == b\nfunc eq(a: f64, b: f64) -> bool => a == b\nfunc has(comptime T: type, a: T, b: T) -> bool => eq(a, b)\n'
-    const { source, module, check } = setup(lonely)
-    const call = lonely.indexOf('eq(a, b)')
-    expect(findReferences(source, module, check, lonely.indexOf('eq(a: u32'))?.references.map(r => r.offset)).toEqual([call])
-    expect(findReferences(source, module, check, lonely.indexOf('eq(a: f64'))?.references.map(r => r.offset)).toEqual([call])
-    // Only the generic itself is never used.
-    expect(check.warnings.map(w => w.message)).toEqual(["'has' is never used"])
   })
 
   test('with no instance to go by, a comptime function parameter is found at its uses', () => {
@@ -1441,9 +1318,9 @@ describe('a function with a type that did not resolve, as written', () => {
     expect(signatureHelp(code, result.module!, check, code.indexOf('u(p'))).toEqual({ name: 'u', params: [{ name: 'p', type: 'Nope' }], returnType: 'r: Nope' })
   })
   test('signature help at a call shows the function the call means as written', () => {
-    // A method call, one of several functions of a name, an instance of a
+    // A method call, a call of a function with a parameter of its own, an instance of a
     // generic, a test's own function, and the module function called beside it
-    const text = 'func v(a: u32, b: Nope) -> u32 => a\nfunc w(a: u32) -> u32 => a\nfunc w(a: u32, b: Nope2) -> u32 => a\nfunc gen(comptime T: type, x: T, y: Nope) -> T => x\nfunc u(p: Nope) -> u32 => 0\nexport func f(z: u32) -> u32 => z.v(3) + w(z, 1) + gen(z, 1) + u(1)\ntest "t" {\n  func tu(q: Nope3, r: u32) -> u32 => r\n  assert tu(1, 2) == 2\n}\n'
+    const text = 'func v(a: u32, b: Nope) -> u32 => a\nfunc w(a: u32, b: Nope2) -> u32 => a\nfunc gen(comptime T: type, x: T, y: Nope) -> T => x\nfunc u(p: Nope) -> u32 => 0\nexport func f(z: u32) -> u32 => z.v(3) + w(z, 1) + gen(z, 1) + u(1)\ntest "t" {\n  func tu(q: Nope3, r: u32) -> u32 => r\n  assert tu(1, 2) == 2\n}\n'
     const parsed = parse(text)
     const checked = typecheck(parsed.module!)
     const at = (call: string) => signatureHelp(text, parsed.module!, checked, text.indexOf(call))
@@ -1630,55 +1507,6 @@ func mk(comptime T: type, v: u8) -> Color => Rgb(r: v, g: 0)
 })
 
 describe('a look at a generic nothing instantiates', () => {
-  // It is taken back by the size of each table before it (onlyNames), which
-  // holds where the look only adds: checked here on every program of the
-  // repository and on the generics of this file's tests.
-  test('says nothing, also of a comptime condition its stand-ins make wrong', () => {
-    // n stands for 1 in the look: 10 / (n - 1) divides by zero there only
-    const program = `func g(comptime n: u32, x: u32) -> u32 {
-  if comptime 10 / (n - 1) == 10 {
-    return x
-  }
-  return 0
-}
-export func f(x: u32) -> u32 => x
-`
-    const { check } = setup(program)
-    expect(check.errors).toEqual([])
-  })
-
-  // A module is checked before the modules that import it, which may
-  // instantiate its generics: one they do is known by its instances, and
-  // what a look with stand-ins would have found in it is not kept.
-  test('is not made of a generic another module instantiates', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'encantis-queries-'))
-    try {
-      const lib = `type P = (n: u32, m: u32)
-type Q = (m: u32, n: u32)
-export func g(comptime k: u32, a: u32) -> u32 {
-  let x = if comptime k == 1 { P(n: a, m: 0) } else { Q(m: 0, n: a) }
-  return x.n
-}
-`
-      await writeFile(join(dir, 'lib.ents'), lib)
-      const entry = join(dir, 'main.ents')
-      await writeFile(entry, 'import "./lib" "g" func g(comptime k: u32, a: u32) -> u32\nexport func f(a: u32) -> u32 => g(2, a)\n')
-      const load = await loadModule(entry)
-      const program = typecheckProgram(load.modules, entry, { includeTests: false })
-      expect(program.errors).toEqual([])
-      const libPath = join(dir, 'lib.ents')
-      const check = program.results.get(libPath)
-      const module = load.modules.get(libPath)?.module
-      if (!check || !module) throw new Error('lib not checked')
-      const offsets = (at: number) => rename(lib, module, check, at)?.locations.map((l) => l.offset).sort((a, b) => a - b)
-      // P.n is its declaration and the P(n: ...) the instance does not check
-      expect(offsets(lib.indexOf('n: u32'))?.includes(lib.indexOf('x.n') + 2)).toBe(false)
-      // Q.n is x.n, in g(2)
-      expect(offsets(lib.lastIndexOf('n: u32'))?.includes(lib.indexOf('x.n') + 2)).toBe(true)
-    } finally {
-      await rm(dir, { recursive: true })
-    }
-  })
 
   // What a look added is taken out by the keys it added: the looks at a
   // module of 4 times the generics, and so of tables 4 times as large, take
@@ -1712,24 +1540,6 @@ export func f(a: u32) -> u32 => a
     const places = (at: number) => rename(source, module, check, at)?.locations.map((l) => l.offset).sort((p, q) => p - q)
     expect(places(use)).toEqual([label, use])
     expect(places(label)).toEqual([label, use])
-  })
-
-  // Which struct a comptime if picks is up to the stand-ins, which stand
-  // for no argument: the field a use names there is none the look tells
-  test('keeps no field use a comptime if may decide', () => {
-    const program = `type P = (n: u32, m: u32)
-type Q = (m: u32, n: u32)
-func g(comptime k: u32, a: u32) -> u32 {
-  let x = if comptime k == 1 { P(n: a, m: 0) } else { Q(m: 0, n: a) }
-  return x.n
-}
-export func f(a: u32) -> u32 => a
-`
-    const { source, module, check } = setup(program)
-    const use = program.indexOf('x.n') + 2
-    const places = (at: number) => rename(source, module, check, at)?.locations.map((l) => l.offset) ?? []
-    expect(places(program.indexOf('n: u32')).includes(use)).toBe(false)
-    expect(places(program.lastIndexOf('n: u32')).includes(use)).toBe(false)
   })
 
   // A generic it calls is known by its signature, with no instance made

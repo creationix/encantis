@@ -84,21 +84,21 @@ export "_start" func main() {
 }
 ```
 
-## Functions that share a name
+## One function per name
 
-Two functions can have the same name when their parameter types differ. A call picks the one whose parameters its arguments fit.
+A name is one function. Two functions for two types take two names, and a call says which one it means:
 
 ```ents
-func describe(x: u32) -> u8 => 'u'
-func describe(x: f64) -> u8 => 'f'
+func describe_u32(x: u32) -> u8 => 'u'
+func describe_f64(x: f64) -> u8 => 'f'
 
-test "the arguments pick the function" {
-  assert describe(3:u32) == 'u'
-  assert describe(2.5) == 'f'
+test "each name is one function" {
+  assert describe_u32(3) == 'u'
+  assert describe_f64(2.5) == 'f'
 }
 ```
 
-In the module they're two functions with two names, the second named after its parameter types. Each call is a direct call of one of them, chosen when the program is compiled.
+A generic that works on several types and needs a function for each, such as a hash for its keys, takes it as a compile-time parameter (see [comptime](comptime.md)).
 
 ## Nested functions
 

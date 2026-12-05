@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -116,31 +116,6 @@ export func f(x: f64) -> u32 => bucket(x, 16)
       expect(run.stdout.toString()).toBe('generic bucket: func(k: u32, n: u32) -> u32 — bucket(x, 16); calls bucket(K = u32)\n')
     } finally {
       await rm(dir, { recursive: true })
-    }
-  })
-
-  // A function of this module that another module's generic calls by its
-  // name is found there, and renaming it here would leave that call with
-  // nothing to find. The other file is named relative to the working
-  // directory also where that directory is reached through a symbolic link,
-  // as macOS's temporary directory is (/var is /private/var): the file was
-  // named from the root.
-  test("references find another module's instance calling the function, and rename refuses", async () => {
-    const real = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
-    const dir = `${real}-link`
-    await symlink(real, dir, 'junction')
-    try {
-      await writeFile(join(dir, 'lib.ents'), 'export func bucket(comptime K: type, k: K, n: u32) -> u32 => hash(k) % n\n')
-      await writeFile(join(dir, 'main.ents'), 'import "./lib" "bucket" func bucket(comptime K: type, k: K, n: u32) -> u32\nfunc hash(k: f64) -> u32 => 7\nexport func f(x: f64) -> u32 => bucket(x, 16)\n')
-      const at = `${join(dir, 'main.ents')}:2:6`
-      const references = Bun.spawnSync([process.execPath, CLI, 'references', at, '--json'], { cwd: dir })
-      expect(JSON.parse(references.stdout.toString())).toEqual([{ file: 'lib.ents', line: 1, col: 62 }])
-      const rename = Bun.spawnSync([process.execPath, CLI, 'rename', at, '--json'], { cwd: dir })
-      expect(rename.exitCode).toBe(1)
-      expect(rename.stderr.toString()).toBe("'hash' is called by its name from instances of other modules' generics (bucket(K = f64) in lib.ents): renamed, they would no longer find it\n")
-    } finally {
-      await unlink(dir)
-      await rm(real, { recursive: true })
     }
   })
 
@@ -300,10 +275,10 @@ export func f(p: Pt, xs: []u32, o: ?*u32) -> u32 {
 // type it is declared with and its type in each instance, and references
 // from one of several functions of a name list the calls that call it.
 describe('generics on the command line', () => {
-  const PROGRAM = `func eq(a: u32, b: u32) -> bool => a == b
-func eq(a: f64, b: f64) -> bool => a == b
-func eq(a: i64, b: i64) -> bool => a == b
-func index_of(comptime T: type, xs: []T, x: T) -> u32 {
+  const PROGRAM = `func eq_u32(a: u32, b: u32) -> bool => a == b
+func eq_f64(a: f64, b: f64) -> bool => a == b
+func eq_i64(a: i64, b: i64) -> bool => a == b
+func index_of(comptime T: type, xs: []T, x: T, comptime eq: (T, T) -> bool) -> u32 {
   for i, y in xs {
     return i when eq(y, x)
   }
@@ -311,7 +286,7 @@ func index_of(comptime T: type, xs: []T, x: T) -> u32 {
 }
 data us = [1:u32, 2, 3]
 data fs = [1.0:f64, 2.0]
-export func f() -> u32 => index_of(us, 2) + index_of(fs, 2.0)
+export func f() -> u32 => index_of(us, 2, eq_u32) + index_of(fs, 2.0, eq_f64)
 `
   async function query(command: string, at: string, ...flags: string[]) {
     const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
@@ -326,24 +301,24 @@ export func f() -> u32 => index_of(us, 2) + index_of(fs, 2.0)
   }
 
   test('hover in a generic\'s body', async () => {
-    expect((await query('hover', '4:42')).stdout).toBe('local x: T — in index_of(T = u32): u32; in index_of(T = f64): f64\n')
-    expect((await query('hover', '4:24')).stdout).toBe('type parameter T: type — in index_of(T = u32): u32; in index_of(T = f64): f64\n')
+    expect((await query('hover', '4:42')).stdout).toBe('local x: T — in index_of(T = u32, eq = eq_u32): u32; in index_of(T = f64, eq = eq_f64): f64\n')
+    expect((await query('hover', '4:24')).stdout).toBe('type parameter T: type — in index_of(T = u32, eq = eq_u32): u32; in index_of(T = f64, eq = eq_f64): f64\n')
     expect((await query('hover', '6:19')).stdout).toBe(
-      'func eq: func(a: u32, b: u32) -> bool — in index_of(T = u32): eq(a: u32, b: u32) -> bool; in index_of(T = f64): eq(a: f64, b: f64) -> bool\n',
+      'comptime parameter eq: (T, T) -> bool — in index_of(T = u32, eq = eq_u32): eq_u32(a: u32, b: u32) -> bool; in index_of(T = f64, eq = eq_f64): eq_f64(a: f64, b: f64) -> bool\n',
     )
-    expect((await query('hover', '12:45')).stdout).toBe('generic index_of: func(xs: []f64, x: f64) -> u32 — calls index_of(T = f64)\n')
+    expect((await query('hover', '12:53')).stdout).toBe('generic index_of: func(xs: []f64, x: f64) -> u32 — calls index_of(T = f64, eq = eq_f64)\n')
     expect(JSON.parse((await query('hover', '4:42', '--json')).stdout)).toEqual({
-      name: 'x', type: 'T', kind: 'local', instances: [{ in: ['index_of(T = u32)'], type: 'u32' }, { in: ['index_of(T = f64)'], type: 'f64' }],
+      name: 'x', type: 'T', kind: 'local', instances: [{ in: ['index_of(T = u32, eq = eq_u32)'], type: 'u32' }, { in: ['index_of(T = f64, eq = eq_f64)'], type: 'f64' }],
     })
   })
 
-  test('references from one of several functions of a name', async () => {
+  test('references to a function given for a comptime function parameter', async () => {
     const u32 = await query('references', '1:6')
-    expect(u32.stdout).toBe(`${u32.file}:6:19\n`)
-    // No instance has T = i64.
+    expect(u32.stdout).toBe(`${u32.file}:12:43\n`)
+    // Nothing gives eq_i64.
     expect((await query('references', '3:6')).stdout).toBe('')
     const call = await query('definition', '6:19')
-    expect(call.stdout).toBe(`${call.file}:1:1 eq\n`)
+    expect(call.stdout).toBe(`${call.file}:4:57 eq\n`)
   })
 })
 

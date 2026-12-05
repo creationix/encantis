@@ -3014,11 +3014,10 @@ test "the same import again, another signature" {
     ])
   })
 
-  // A name several functions of the module share, imports among them, is
-  // refused a test's function or import as that name, wherever it is
-  test('a test\'s function or import of a name several imports share is told so', () => {
+  // The name of an import of the module is refused a test's function or
+  // import as that name, wherever it is
+  test('a test\'s function or import of the name of an import is told so', () => {
     expect(testErrorsOf(`import "env" "log32" func log(x: u32)
-import "env" "log64" func log(x: u64)
 test "a function" {
   func log(x: u32) { }
 }
@@ -3150,39 +3149,6 @@ test "the program's data keeps its addresses" {
     }
     expect((await buildPlain(imported)).exports?.where()).toBe(81119)
     expect(await runProgram(imported)).toMatchObject({ failed: [] })
-  })
-
-  // An instance that looks a function up at its site is laid out by its
-  // arguments and its site, whichever site asked for it first: a test that
-  // asks first moves no instance of the program's
-  test('an instance a test asks for first leaves the program\'s instances where they are', async () => {
-    const site = (n: number) => `import "./gen" "site" func site(comptime T: type, x: T) -> *mut u32
-func tick(x: u32) -> u32 => x + ${n}`
-    const files = {
-      'gen.ents': `export func site(comptime T: type, x: T) -> *mut u32 {
-  let c: *mut u32 = mut 0
-  c.* = tick(x)
-  return c
-}`,
-      'x.ents': `${site(1000)}
-export func one() -> u32 => 1
-test "x's test asks for site(u32) with x as the site" {
-  assert site(1:u32).* == 1001
-}`,
-      'zeta.ents': `${site(1)}\nexport func z() -> u32 => site(1:u32) as u32`,
-      'alpha.ents': `${site(2)}\nexport func a() -> u32 => site(2:u32) as u32`,
-      'main.ents': `import "./x" "one" func one() -> u32
-import "./zeta" "z" func z() -> u32
-import "./alpha" "a" func a() -> u32
-export func where_z() -> u32 => z()
-export func where_a() -> u32 => a()
-test "the program's cells keep their addresses" {
-  assert one() == 1 && where_z() == 12 && where_a() == 8
-}`,
-    }
-    const plain = (await buildPlain(files)).exports
-    expect([plain?.where_z(), plain?.where_a()]).toEqual([12, 8])
-    expect(await runProgram(files)).toMatchObject({ failed: [] })
   })
 
   // A host import without a local name that is an identifier cannot be
@@ -3488,68 +3454,6 @@ export func m() -> u32 => gapply(mg, 1)
 })
 
 describe('nested functions: test builds, names and the editor (sixth review)', () => {
-  // An instance that looks a function up at its site, shared by several
-  // modules, is laid out by the first module of the program that asks for
-  // it, whoever asks first in the test build: an imported module's test, or
-  // a module a test above the imports checks first (8.8, 9.0)
-  test('an instance several modules share keeps its place, whoever asks for it first', async () => {
-    const gen = `export func site(comptime T: type, x: T) -> *mut u32 {
-  let c: *mut u32 = mut 0
-  c.* = tick(x)
-  return c
-}`
-    const shares = `import "./gen" "site" func site(comptime T: type, x: T) -> *mut u32
-import "./t" "tick" func tick(x: u32) -> u32`
-    const files = {
-      'gen.ents': gen,
-      't.ents': 'export func tick(x: u32) -> u32 => x + 1',
-      'x.ents': `${shares}
-export func one() -> u32 => 1
-test "x's test asks for site(u32) first, with t's tick, as a does" {
-  assert site(1:u32).* == 2
-}`,
-      'a.ents': `${shares}\nexport func pa() -> u32 => site(1:u32) as u32`,
-      'c.ents': `import "./gen" "site" func site(comptime T: type, x: T) -> *mut u32
-func tick(x: u32) -> u32 => x + 100
-export func pc() -> u32 => site(1:u32) as u32`,
-      'main.ents': `import "./x" "one" func one() -> u32
-import "./a" "pa" func pa() -> u32
-import "./c" "pc" func pc() -> u32
-export func addr_a() -> u32 => pa()
-export func addr_c() -> u32 => pc()
-test "the program's cells keep their addresses" {
-  assert one() == 1 && addr_a() == 8 && addr_c() == 12
-}`,
-    }
-    const plain = (await buildPlain(files)).exports
-    expect([plain?.addr_a(), plain?.addr_c()]).toEqual([8, 12])
-    expect(await runProgram(files)).toMatchObject({ failed: [] })
-    // A test above the imports imports zz, which shares m's instance
-    const above = {
-      'gen.ents': gen,
-      't.ents': 'export func tick(x: u32) -> u32 => x + 1',
-      'm.ents': `${shares}\nexport func p() -> u32 => site(1:u32) as u32`,
-      'zz.ents': `${shares}\nexport func p() -> u32 => site(1:u32) as u32`,
-      'n.ents': `import "./gen" "site" func site(comptime T: type, x: T) -> *mut u32
-func tick(x: u32) -> u32 => x + 100
-export func p() -> u32 => site(1:u32) as u32`,
-      'main.ents': `test "a test above the imports imports zz" {
-  import "./zz" "p" func pzz() -> u32
-  assert pzz() > 0
-}
-import "./m" "p" func pm() -> u32
-import "./n" "p" func pn() -> u32
-import "./zz" "p" func pzz() -> u32
-export func addr_m() -> u32 => pm()
-export func addr_n() -> u32 => pn()
-test "the program's cells keep their addresses" {
-  assert addr_m() == 8 && addr_n() == 12 && pzz() == 8
-}`,
-    }
-    const plainAbove = (await buildPlain(above)).exports
-    expect([plainAbove?.addr_m(), plainAbove?.addr_n()]).toEqual([8, 12])
-    expect(await runProgram(above)).toMatchObject({ failed: [] })
-  })
 
   // An instance of the program's generic that only a module only tests
   // import asks for is laid out after the program's data, as that module's
@@ -3852,7 +3756,6 @@ describe('nested functions: names, imports and the editor (seventh review)', () 
   test('messages name an import that cannot be called as it is written', () => {
     expect(errorsOf(`import "env" (
   "x.y" func(a: i32)
-  "x.y" func(a: i64)
 )
 test "t" {
   import "env" "x.y" func(a: f32)
@@ -3868,30 +3771,6 @@ test "t" {
 }`)
     expect(unknown).toContain(`unknown identifier 'consolelog' — did you mean 'console.log'?`)
     expect(unknown).toContain(`unknown identifier 'ab' — did you mean 'a.b'?`)
-  })
-
-  // Host functions of one name with other parameters, imported without a
-  // local name, are called by that name (7.1), here and in an imported module
-  test('functions of one name imported without a local name build and are called', async () => {
-    const calls: number[] = []
-    const env = new Proxy({}, { get: () => (x?: number) => (calls.push(x ?? -1), x === undefined ? 1.5 : x * 10) })
-    const one = await buildPlain({
-      'main.ents': `import "env" (
-  "now" func() -> f64
-  "now" func(x: i32) -> f64
-)
-export func m() -> f64 => now() + now(1:i32)`,
-    }, env as Record<string, unknown>)
-    expect(one.wat).toContain('(import "env" "now" (func $now:i32 (param $x i32) (result f64)))')
-    expect((one.exports as unknown as { m: () => number }).m()).toBe(11.5)
-    const imported = await buildPlain({
-      'lib.ents': `import "env" ("tick" func() -> u32 "tick" func(x: u32) -> u32)
-export func lt() -> u32 => tick() + tick(1)`,
-      'main.ents': `import "./lib" "lt" func lt() -> u32
-export func m2() -> u32 => lt()`,
-    }, { tick: (x?: number) => (x === undefined ? 5 : x * 10) })
-    expect(imported.wat).toContain('(func $lib$tick:u32 (param $x i32) (result i32))')
-    expect(imported.exports?.m2()).toBe(15)
   })
 
   // The second of two imports of one name in one test, refused, is told the
@@ -4082,12 +3961,12 @@ export func two() -> u32 => gapply(u32, 2) + gapply(u64, 3)
 })
 
 describe('nested functions: names, places and the editor (eighth review)', () => {
-  // A name several functions of the module share is named as the import
-  // writes it, a ':' of its own included (7.1, 12.4)
-  test('the shared-name message keeps a colon of the import\'s name', () => {
-    expect(errorsOf(`import "env" ("a:b" func(a: i32) "a:b" func(a: i64))
-import "env" ("a" func(a: i32) "a" func(a: i64))
-import "env" (":" func(a: i32) ":" func(a: i64))
+  // The name of an import is named as the import writes it, a ':' of its
+  // own included (7.1, 12.4)
+  test('the message keeps a colon of the import\'s name', () => {
+    expect(errorsOf(`import "env" ("a:b" func(a: i32))
+import "env" ("a" func(a: i32))
+import "env" (":" func(a: i32))
 test "t" {
   import "env" "a:b" func(a: f32)
   import "env" "a" func(a: f32)

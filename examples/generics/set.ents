@@ -1,6 +1,8 @@
-// Duck typing through overloads: Set(K) calls hash(k) and eq(a, b) for its K.
-// Two key types in one module means two functions named hash and two named eq;
-// each instance of slot, has and add calls the pair for its own K, directly.
+// A set of any key type, made with hash(k) and eq(a, b) for its K, which are
+// part of its type, Set(K, hash, eq): has and add find them there, and each
+// instance of slot, has and add calls that pair, directly. A set of u32 and a
+// set of []u32 in one module are two copies of the code, each with its own
+// hash and eq, and a set cannot be used with another pair.
 
 data space = mut [0:u8; 8192]
 global top: u32 = 0
@@ -17,23 +19,23 @@ func alloc(n: u32) -> u32 {
 }
 
 func Slot(comptime K: type) -> type => (used: bool, hash: u32, key: K)
-func Set(comptime K: type) -> type => (slots: [*]mut Slot(K), mask: u32, count: u32)
+func Set(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type => (slots: [*]mut Slot(K), mask: u32, count: u32)
 
 // An empty set of 2^bits slots. It does not grow, and it holds 2^bits - 1
 // keys at most: a slot that stays empty is what ends a search in slot.
-func hashset(comptime K: type, bits: u32) -> *mut Set(K) {
-  let s = alloc(sizeof(Set(K))) as *mut Set(K)
+func hashset(comptime K: type, bits: u32, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> *mut Set(K, hash, eq) {
+  let s = alloc(sizeof(Set(K, hash, eq))) as *mut Set(K, hash, eq)
   let size: u32 = 1 << bits
   let bytes = size * sizeof(Slot(K))
   let p = alloc(bytes)
   let raw = p as [*]mut u8
   raw[0..bytes] = 0
-  s.* = Set(K)(p as [*]mut Slot(K), size - 1, 0)
+  s.* = Set(K, hash, eq)(p as [*]mut Slot(K), size - 1, 0)
   return s
 }
 
 // The slot of k: its own, or the empty one where it would go.
-func slot(comptime K: type, s: *Set(K), h: u32, k: K) -> u32 {
+func slot(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *Set(K, hash, eq), h: u32, k: K) -> u32 {
   let i = h & s.mask
   loop {
     return i when !s.slots[i].used
@@ -42,12 +44,12 @@ func slot(comptime K: type, s: *Set(K), h: u32, k: K) -> u32 {
   }
 }
 
-func has(comptime K: type, s: *Set(K), k: K) -> bool => s.slots[s.slot(k.hash(), k)].used
+func has(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *Set(K, hash, eq), k: K) -> bool => s.slots[s.slot(hash(k), k)].used
 
 // Adds k. True where it was not in the set; traps where it was not and the
 // set holds all it can.
-func add(comptime K: type, s: *mut Set(K), k: K) -> bool {
-  let h = k.hash()
+func add(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *mut Set(K, hash, eq), k: K) -> bool {
+  let h = hash(k)
   let i = s.slot(h, k)
   return false when s.slots[i].used
   assert s.count < s.mask
@@ -56,20 +58,20 @@ func add(comptime K: type, s: *mut Set(K), k: K) -> bool {
   return true
 }
 
-func hash(k: u32) -> (h: u32) {
+func hash_u32(k: u32) -> (h: u32) {
   h = (k ^ (k >> 16)) * 0x45d9f3b
   h ^= h >> 16
 }
-func eq(a: u32, b: u32) -> bool => a == b
+func eq_u32(a: u32, b: u32) -> bool => a == b
 
 // FNV-1a over the words
-func hash(k: []u32) -> (h: u32) {
+func hash_words(k: []u32) -> (h: u32) {
   h = 0x811c9dc5
   for w in k {
     h = (h ^ w) * 0x01000193
   }
 }
-func eq(a: []u32, b: []u32) -> bool {
+func eq_words(a: []u32, b: []u32) -> bool {
   return false when a.len != b.len
   for i in a.len {
     return false when a.ptr[i] != b.ptr[i]
@@ -82,7 +84,7 @@ data abd = [1:u32, 2, 4]
 data abc2 = mut [1:u32, 2, 3]
 
 test "a set of u32" {
-  let s = hashset(u32, 6)
+  let s = hashset(u32, 6, hash_u32, eq_u32)
   assert s.add(7)
   assert s.add(8)
   assert !s.add(7)
@@ -92,17 +94,17 @@ test "a set of u32" {
 }
 
 test "a set of slices compares contents" {
-  let s = hashset([]u32, 4)
+  let s = hashset([]u32, 4, hash_words, eq_words)
   assert s.add(abc)
   assert s.add(abd)
   assert !s.add(abc2)
   assert s.has(abc2[..])
   assert s.count == 2
-  assert hash(5:u32) == 0x15d409f3    // 5:u32 picks hash(k: u32), not the slice's
+  assert hash_u32(5) == 0x15d409f3
 }
 
 test "a set of 2^bits slots holds 2^bits - 1 keys" {
-  let s = hashset(u32, 2)
+  let s = hashset(u32, 2, hash_u32, eq_u32)
   for k in 3 {
     assert s.add(k * 10)
   }

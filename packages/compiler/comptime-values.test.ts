@@ -336,11 +336,6 @@ describe('a value parameter in the instance', () => {
     await expectSameWasm(generic, byHand)
   })
 
-  test('picks among functions that share a name as a literal does', async () => {
-    const generic = 'func gt(a: u32, b: u32) -> bool => a > b\nfunc gt(a: f64, b: f64) -> bool => a > b\nfunc above(comptime n: u32, x: u32) -> bool => gt(x, n)\nexport func f(x: u32) -> bool => above(8, x)\n'
-    const byHand = 'func gt(a: u32, b: u32) -> bool => a > b\nfunc gt(a: f64, b: f64) -> bool => a > b\nfunc above_8(x: u32) -> bool => gt(x, 8)\nexport func f(x: u32) -> bool => above_8(x)\n'
-    await expectSameWasm(generic, byHand)
-  })
 })
 
 describe('in a program of several modules', () => {

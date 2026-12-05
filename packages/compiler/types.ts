@@ -179,6 +179,44 @@ export interface NamedRT {
   kind: 'named'
   name: string // The alias name (e.g., "Point", "Index")
   type: ResolvedType // The underlying resolved type
+  // An application of a generic type given functions, Set(K, hash, eq): the
+  // functions, which make it a type of its own. Two applications that are
+  // given other functions are two types, however alike their bodies are.
+  brand?: Brand
+}
+
+// The functions an application of a generic type was given, in the order of
+// its parameters: `key` names each program-wide (its module and its name
+// there); `funcs` are the functions, each with the parameter it is given for.
+export interface Brand {
+  key: string
+  funcs: readonly BrandFunc[]
+}
+export interface BrandFunc {
+  param: string
+  shown: string
+  type: FuncRT
+  origin: unknown
+}
+
+// The brand of a type, through the names it is known by
+export function brandOf(t: ResolvedType): Brand | undefined {
+  for (let seen = 0; seen < 64; seen++) {
+    if (t.kind === 'named') {
+      if (t.brand) return t.brand
+      t = t.type
+    } else if (t.kind === 'forward_ref' && t.target) t = t.target
+    else return undefined
+  }
+  return undefined
+}
+
+// Two types that are both given functions, and other ones
+function brandsApart(a: ResolvedType, b: ResolvedType): boolean {
+  if ((a.kind !== 'named' && a.kind !== 'forward_ref') || (b.kind !== 'named' && b.kind !== 'forward_ref')) return false
+  const x = brandOf(a)
+  const y = brandOf(b)
+  return !!x && !!y && x.key !== y.key
 }
 
 // A host reference: a value of the host's (a JavaScript object, say) that the
@@ -294,12 +332,14 @@ export function slice(element: ResolvedType, mutable?: boolean, optional?: boole
 
 // A name for a pointer, a slice or a host type is the type it names: these
 // see through it.
+// A name given functions (NamedRT.brand) stays a type of its own: ?Ptr(u32,
+// hash) is its own name.
 export function optionalOf(type: ResolvedType): ResolvedType {
   const u = unwrap(type)
-  if (u.kind === 'pointer') return { ...u, optional: true }
-  if (u.kind === 'slice') return { ...u, optional: true }
-  if (u.kind === 'host') return { ...u, optional: true }
-  return type
+  if (u.kind !== 'pointer' && u.kind !== 'slice' && u.kind !== 'host') return type
+  const made: ResolvedType = { ...u, optional: true }
+  const brand = brandOf(type)
+  return brand ? named(`?${typeToString(type)}`, made, brand) : made
 }
 
 export function isOptional(type: ResolvedType): boolean {
@@ -308,6 +348,11 @@ export function isOptional(type: ResolvedType): boolean {
 }
 
 export function unwrapOptional(written: ResolvedType): ResolvedType {
+  const brand = isOptional(written) ? brandOf(written) : undefined
+  if (brand) {
+    const shown = typeToString(written)
+    return named(shown.startsWith('?') ? shown.slice(1) : shown, unwrapOptional(unwrap(written)), brand)
+  }
   const type = isOptional(written) ? unwrap(written) : written
   if (type.kind === 'pointer' && type.optional) {
     const result: PointerRT = { ...type }
@@ -466,8 +511,8 @@ export function comptimeArrayLiteral(element: ResolvedType, count: number): Comp
   return { kind: 'comptime_array', element, count }
 }
 
-export function named(name: string, type: ResolvedType): NamedRT {
-  return { kind: 'named', name, type }
+export function named(name: string, type: ResolvedType, brand?: Brand): NamedRT {
+  return brand ? { kind: 'named', name, type, brand } : { kind: 'named', name, type }
 }
 
 export function hostRef(name: string, optional?: boolean): HostRT {
@@ -679,6 +724,7 @@ function sizesCompatible(target: ArraySize[] | null, source: ArraySize[] | null)
 
 export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed): boolean {
   if (a === b) return true
+  if (brandsApart(a, b)) return false
   // Aliases are transparent on either side, at any depth (e.g. the pointee of
   // [*]mut Slot): compare the underlying types.
   if (a.kind === 'named') return typeEquals(a.type, b, assumed)
@@ -838,6 +884,7 @@ function pointingThroughName(t: ResolvedType): ResolvedType {
 }
 
 function assignResult(target: ResolvedType, source: ResolvedType): AssignResult {
+  if (brandsApart(target, source)) return INCOMPATIBLE
   const t = pointingThroughName(unwrap(target))
   const s = pointingThroughName(unwrap(source))
 
@@ -2054,7 +2101,8 @@ export function canonicalKey(t: ResolvedType, open: readonly { name: string; dep
       // A resolved forward reference is the type it names: its target is
       // that type under its name.
       if (t.kind === 'forward_ref') return t.target ? canonicalKey(t.target, open, depth) : `@${t.name}`
-      return canonicalKey(t.type, [...open, { name: t.name, depth }], depth)
+      const body = canonicalKey(t.type, [...open, { name: t.name, depth }], depth)
+      return t.brand ? `${body}~${t.brand.key}` : body
     }
     case 'primitive':
       return t.max !== undefined ? `${t.name}#${t.max}` : t.name

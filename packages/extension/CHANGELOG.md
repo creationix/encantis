@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Breaking: a name is one function. Two functions of one name, whatever their parameters, are an error at the second (`'hash' is already declared`). Give each its own name (`hash_u32`, `hash_bytes`), and pass the one a generic needs as a comptime function parameter.
+- Breaking: the sets and maps of `lib/` are made with the key's hash and equality, which are part of their type: `hashset(u32, 4, hash_u32, eq_u32)` is a `*mut Set(u32, hash_u32, eq_u32)`, `map(Cell, u32, 4, hash_cell, eq_cell)` a `*mut Map(Cell, u32, hash_cell, eq_cell)`, and `s.add(k)`, `m.lookup(k)` find them there. A set or map cannot be used with another pair. `set.ents` names its functions `hash_u32`, `eq_u32`, ..., `hash_bytes`, `eq_bytes`, `hash_words`, `eq_words` (the names it exports them under are unchanged). A call in a generic's body is no longer looked up in the module that uses the generic.
+- A generic type can take comptime function parameters, `func Set(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type`. Two applications given other functions are two types. A generic function whose parameter is of such a type, `s: *mut Set(K, hash, eq)`, finds `hash` and `eq` in the argument's type: they are left out of the call with the type arguments.
+- Breaking: `if comptime` and `elif comptime` are gone, a syntax error again. `comptime` begins no expression.
+
 ## 0.6.0
 
 - `if comptime C { ... }` and `elif comptime C`: an `if` decided when the program is compiled, of which only the branch taken is checked and compiled.

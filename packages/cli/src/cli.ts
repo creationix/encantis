@@ -13,8 +13,7 @@ import { LineMap } from '@encantis/compiler/position'
 import { inCommentOrQuote } from '@encantis/compiler/comments'
 import { wholeName } from '@encantis/compiler/scan'
 import { createTestHost } from '@encantis/compiler/test-host'
-import { realpathSync } from 'node:fs'
-import { basename, join, relative, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import wabt from 'wabt'
 import { CHECKS, type Checks, findWasm2c, LibError, type LibOptions, libName, sourcesWritten, writeLib } from './lib'
 import { BINARYEN_VERSION, brotliSize, gzipSize, OptimizeError, type OptimizeMode, optimizeWasm, watToWasm } from './wasm'
@@ -453,7 +452,7 @@ switch (command) {
       console.error(qResult.errors[0].message)
       process.exit(1)
     }
-    const { module: qModule, check: qCheck, sources: qSources } = await checkedInProgram(pos.file, qResult.module!)
+    const { module: qModule, check: qCheck } = await checkedInProgram(pos.file, qResult.module!)
     qResult.module = qModule
     const lineMap = new LineMap(qSource)
     const offset = lineMap.positionToOffset({ line: pos.line, col: pos.col })
@@ -478,24 +477,17 @@ switch (command) {
     } else if (command === 'references') {
       const r = findReferences(qSource, qResult.module!, qCheck, offset)
       if (!r) { console.log('No references found'); process.exit(1) }
-      // Calls in other modules' instances that find the function by its
-      // name here, in those modules' files
-      const elsewhere = (r.elsewhere ?? []).map(ref => {
-        const p = new LineMap(qSources?.get(ref.path) ?? '').offsetToPosition(ref.offset)
-        return { file: relativeToCwd(ref.path), line: p.line + 1, col: p.col + 1 }
-      })
       if (jsonOutput) {
         const locs = r.references.map(ref => {
           const p = lineMap.offsetToPosition(ref.offset)
           return { file: pos.file, line: p.line + 1, col: p.col + 1 }
         })
-        console.log(JSON.stringify([...locs, ...elsewhere]))
+        console.log(JSON.stringify(locs))
       } else {
         for (const ref of r.references) {
           const p = lineMap.offsetToPosition(ref.offset)
           console.log(`${pos.file}:${p.line + 1}:${p.col + 1}`)
         }
-        for (const ref of elsewhere) console.log(`${ref.file}:${ref.line}:${ref.col}`)
       }
     } else if (command === 'signature') {
       const r = signatureHelp(qSource, qResult.module!, qCheck, offset)
@@ -900,22 +892,6 @@ function printCheckWarnings(check: ProgramCheckResult, modules: Map<string, { so
     console.error(`${d.file}:${d.line}:${d.col}: warning: ${d.message}`)
     for (const note of d.notes ?? []) console.error(`  ${note.message} ${note.file}:${note.line}:${note.col}`)
   }
-}
-
-// A path as it is printed for the working directory: relative to it. Both
-// are taken with their symbolic links resolved, since the working directory
-// is (macOS's temporary directory /var is /private/var) and a path given on
-// the command line need not be: made relative to the other, one was named
-// by way of the root.
-function relativeToCwd(path: string): string {
-  const real = (p: string) => {
-    try {
-      return realpathSync(p)
-    } catch {
-      return resolve(p)
-    }
-  }
-  return relative(real(process.cwd()), real(path))
 }
 
 // A file and its check for the queries: as part of its program where it

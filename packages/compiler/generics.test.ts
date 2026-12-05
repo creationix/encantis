@@ -3,7 +3,7 @@
 // in spec/generics.md. These tests pin the rules one by one.
 
 import { describe, expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from './parser'
@@ -758,9 +758,9 @@ test "group" {
     assert apply(u8, 21) == 42
   }
 }`
-    expect(errorsOf(source)).toEqual(["no function 'twice' accepts (u32), in apply(T = u8)"])
+    expect(errorsOf(source)).toEqual(["unknown identifier 'twice', in apply(T = u8)"])
     expect(errorsOf(source.replace('twice(a as u32) as T', 'a\nfunc g(comptime T: type, a: T) { probe(1) }\nexport func h() { g(u8, 1) }'))).toEqual([
-      "no function 'probe' accepts (int(1)), in g(T = u8)",
+      "unknown identifier 'probe', in g(T = u8)",
     ])
     // A test takes no name of a function of the module: the instance calls
     // the module's.
@@ -3006,12 +3006,12 @@ func tag(comptime T: type, t: Tagged(T)) -> u32 => t.id + sizeof(T)
     [
       'no parameters',
       'func Vec() -> type => u32\nfunc f(v: Vec(u32)) -> u32 => 0',
-      ["generic type 'Vec' takes comptime type and integer parameters only, as (comptime n: u32, comptime T: type)"],
+      ["generic type 'Vec' takes comptime type, integer and function parameters only, as (comptime n: u32, comptime T: type, comptime hash: (T) -> u32)"],
     ],
     [
       'a parameter that is not comptime',
       'func Vec(comptime T: type, n: u32) -> type => (T, u32)\nfunc f(v: Vec(u32)) -> u32 => 0',
-      ["generic type 'Vec' takes comptime type and integer parameters only, as (comptime n: u32, comptime T: type)"],
+      ["generic type 'Vec' takes comptime type, integer and function parameters only, as (comptime n: u32, comptime T: type, comptime hash: (T) -> u32)"],
     ],
     ['a type parameter declared twice', 'func Two(comptime A: type, comptime A: type) -> type => (A, A)', ["type parameter 'A' is declared twice"]],
     [
@@ -3489,6 +3489,112 @@ test "both instances" {
   })
 })
 
+// A generic type that takes comptime functions, Set(K, hash, eq), is given
+// them where it is written, and they are part of the type: a container made
+// with one pair is used with that pair everywhere (#377).
+describe('a generic type given comptime functions', () => {
+  const BOX = `func h1(k: u32) -> u32 => k
+func h2(k: u32) -> u32 => k + 1
+func e1(a: u32, b: u32) -> bool => a == b
+func Box(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type => (k: K)
+func put(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, b: *mut Box(K, hash, eq), k: K) { b.k = hash(k) }
+func get(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, b: *Box(K, hash, eq)) -> K => b.k
+data cell = mut (5:u32)
+`
+
+  test('the operations find the functions through the type of their argument', async () => {
+    const source = `${BOX}export func f() -> u32 {
+  let p = cell as *mut Box(u32, h2, e1)
+  p.put(9)
+  put(p, 9)
+  return p.get() + get(u32, h2, e1, p)
+}
+test "f" { assert f() == 20 }`
+    expect(await runTestsOfSource(source)).toEqual({ ran: ['f'], failed: [] })
+    // Written out or found, it is one instance
+    const names = funcs(await watOfSource(source))
+    expect(names.filter((n) => n.startsWith('put<'))).toEqual(['put<u32|h2|e1>'])
+    expect(names.filter((n) => n.startsWith('get<'))).toEqual(['get<u32|h2|e1>'])
+  })
+
+  test('a container made with one pair cannot be used with another', () => {
+    expect(
+      errorsOf(`${BOX}export func f() {
+  let p = cell as *mut Box(u32, h1, e1)
+  put(u32, h2, e1, p, 3)
+  let q: *mut Box(u32, h2, e1) = p
+}`),
+    ).toEqual(['argument 4: cannot assign *mut Box(u32, h1, e1) to *mut Box(u32, h2, e1)', 'cannot assign *mut Box(u32, h1, e1) to *mut Box(u32, h2, e1)'])
+    // Nor can it be given another pair after the receiver: there is no place for one.
+    expect(errorsOf(`${BOX}export func f(p: *mut Box(u32, h1, e1)) { p.put(3, h2, e1) }`)).toEqual([
+      "'put' expects 1 argument after the receiver, or 4 with its type argument written; got 3",
+    ])
+  })
+
+  test('the functions are named, and have the type the parameter declares', () => {
+    expect(errorsOf(`${BOX}export func f(p: *Box(u32, 5, e1)) {}`)).toEqual([
+      "argument 2 of 'Box' must be the name of a function: hash is a comptime function parameter",
+    ])
+    expect(errorsOf(`${BOX}func hb(k: []u8) -> u32 => k.len\nexport func f(p: *Box(u32, hb, e1)) {}`)).toEqual([
+      "'hb' is ([]u8) -> u32, but 'Box' needs hash: (u32) -> u32",
+    ])
+    expect(errorsOf(`${BOX}export func f(p: *Box(u32, h1)) {}`)).toEqual(['Box expects 3 arguments, got 2'])
+  })
+
+  // Ordinary signatures have their forward references resolved before the
+  // bodies are checked: the functions a type was given go with it (#376 P1).
+  test('signatures above the types and functions they use keep the functions apart', () => {
+    const source = `func give(p: *Box(u32, h1)) { take(p) }
+func give_key(p: *Box(Key, hk1)) { take_key(p) }
+func take(p: *Box(u32, h2)) {}
+func take_key(p: *Box(Key, hk2)) {}
+func Box(comptime K: type, comptime hash: (K) -> u32) -> type => (k: K)
+type Key = (a: u32)
+func h1(k: u32) -> u32 => k
+func h2(k: u32) -> u32 => k + 1
+func hk1(k: Key) -> u32 => k.a
+func hk2(k: Key) -> u32 => k.a + 1`
+    expect(errorsOf(source)).toEqual([
+      'argument 1: cannot assign *Box(u32, h1) to *Box(u32, h2)',
+      'argument 1: cannot assign *Box(Key, hk1) to *Box(Key, hk2)',
+    ])
+  })
+
+  test('a generic type that is a pointer keeps its functions where it is optional', () => {
+    const source = `func Ptr(comptime K: type, comptime hash: (K) -> u32) -> type => *K
+func h1(k: u32) -> u32 => k
+func h2(k: u32) -> u32 => k + 1
+func opt(p: ?Ptr(u32, h1)) -> ?Ptr(u32, h2) => p
+func unopt(p: ?Ptr(u32, h1)) -> Ptr(u32, h2) {
+  if let q = p { return q }
+  return 0 as Ptr(u32, h2)
+}`
+    expect(errorsOf(source)).toEqual(['cannot assign ?Ptr(u32, h1) to ?Ptr(u32, h2)', 'cannot assign Ptr(u32, h1) to Ptr(u32, h2)'])
+  })
+
+  test('a type alias names a function declared below it, and the functions are found through slices, parentheses and optionals', async () => {
+    const source = `type B = Box(u32, hash_u32)
+func Box(comptime K: type, comptime hash: (K) -> u32) -> type => (k: K)
+func Ptr(comptime K: type, comptime hash: (K) -> u32) -> type => *K
+func hash_u32(k: u32) -> u32 => k
+
+func first(comptime K: type, comptime hash: (K) -> u32, bs: []Box(K, hash)) -> u32 => hash(bs.ptr[0].k)
+func inner(comptime K: type, comptime hash: (K) -> u32, b: (Box(K, hash))) -> u32 => hash(b.k)
+func pick(comptime K: type, comptime hash: (K) -> u32, p: ?Ptr(K, hash)) -> u32 => if let q = p { hash(q.*) } else { 0 }
+
+data one = mut (7:u32)
+test "found" {
+  let b: B = (k: 3)
+  let bs: []Box(u32, hash_u32) = (one as [*]Box(u32, hash_u32))[0..1]
+  assert first(bs) == 7
+  assert bs.first() == 7
+  assert inner(b) == 3
+  assert pick(one as ?Ptr(u32, hash_u32)) == 7
+}`
+    expect(await runTestsOfSource(source)).toEqual({ ran: ['found'], failed: [] })
+  })
+})
+
 describe('generic types and comptime functions in a program of two modules', () => {
   // Each module's generics are its own: an instance carries its module's
   // prefix, and calls the function of that name in its own module.
@@ -3549,67 +3655,6 @@ export func run() -> i32 {
       const instance = await WebAssembly.instantiate(await WebAssembly.compile(await wasmOfWat(wat)))
       // lib sorts 3, 1, 2 upwards; the entry's own `ascending` says greater.
       expect((instance.exports.run as () => number)()).toBe(322)
-    } finally {
-      await rm(dir, { recursive: true })
-    }
-  })
-})
-
-describe('functions that share a name in a program of two modules', () => {
-  test('each is exported under a name of its own and imported under the shared one', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'encantis-overloads-'))
-    try {
-      // A function of the name `hash_bytes` that is not the exported one:
-      // an import is found by the name of the export.
-      await writeFile(join(dir, 'keys.ents'), `export "hash_u32" func hash(k: u32) -> u32 => k * 3
-export "hash_bytes" func hash(k: []u8) -> u32 => k.len
-func hash(k: u64) -> u32 => 7
-func hash_bytes(k: []u8) -> u32 => 99
-export func both(k: u64) -> u32 => k.hash() + hash(1:u32) + hash_bytes("") - 99
-`)
-      const entry = join(dir, 'main.ents')
-      await writeFile(entry, `import "./keys" (
-  "hash_u32" func hash(k: u32) -> u32
-  "hash_bytes" func hash(k: []u8) -> u32
-  "both" func both(k: u64) -> u32
-)
-func hash(k: f64) -> u32 => 100
-func bucket(comptime K: type, k: K) -> u32 => k.hash()
-export func run(s: []u8) -> u32 => bucket(5:u32) + bucket(s) * 10 + bucket(1.5:f64) + both(0) * 1000
-`)
-      const load = await loadModule(entry)
-      const check = typecheckProgram(load.modules, entry, { includeTests: false })
-      expect(check.errors).toEqual([])
-      const wat = programToWat(load.modules, check.results, entry)
-      expectPlainWasm(wat)
-      expect(funcs(wat)).toEqual([
-        'hash:f64', "bucket<''u8>", 'bucket<f64>', 'bucket<u32>', 'run',
-        'keys$hash', "keys$hash:''u8", 'keys$hash:u64', 'keys$hash_bytes', 'keys$both',
-      ])
-      expect(funcWat(wat, "bucket<''u8>")).toContain("(call $keys$hash:''u8 ")
-      expect(funcWat(wat, 'bucket<u32>')).toContain('(call $keys$hash ')
-      expect(funcWat(wat, 'bucket<f64>')).toContain('(call $hash:f64 ')
-      expect(funcWat(wat, 'keys$both')).toContain('(call $keys$hash:u64 ')
-      const instance = await WebAssembly.instantiate(await WebAssembly.compile(await wasmOfWat(wat)))
-      expect((instance.exports.run as (ptr: number, len: number) => number)(0, 4)).toBe(15 + 40 + 100 + 10000)
-    } finally {
-      await rm(dir, { recursive: true })
-    }
-  })
-
-  test('two exports of one name are an error of the module that has them, and of no module that imports one', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'encantis-overloads-'))
-    try {
-      // The import was bound to the last export of the name, and the call
-      // that fits the first was reported in the importer as well.
-      await writeFile(join(dir, 'keys.ents'), 'export func hash(k: u32) -> u32 => k * 3\nexport func hash(k: []u8) -> u32 => k.len\n')
-      const entry = join(dir, 'main.ents')
-      await writeFile(entry, 'import "./keys" (\n  "hash" func hash(k: u32) -> u32\n)\nexport func f() -> u32 => hash(1:u32)\n')
-      const load = await loadModule(entry)
-      const check = typecheckProgram(load.modules, entry, { includeTests: false })
-      expect([...check.results.values()].flatMap(result => result.errors.map(e => e.message))).toEqual([
-        `export name 'hash' is used twice: give one an explicit name, as in export "hash_2" func hash(...)`,
-      ])
     } finally {
       await rm(dir, { recursive: true })
     }
@@ -4154,31 +4199,31 @@ const ZC2_METHODS = ZC2_GENERIC
   .replace('push(w, b)', 'w.push(b)')
   .replace('sort(items(w), shorter)', 'w.items().sort(shorter)')
 
-// Two key types in one module: each instance calls the hash and the eq of its
-// own key type, which the hand-written side names apart.
-const OVERLOADS_GENERIC = `func hash(k: u32) -> u32 => k * 0x45d9f3b
-func hash(k: []u8) -> (h: u32) {
+// Two key types in one module: each instance calls the hash and the eq it is
+// given for its key type.
+const KEYS_GENERIC = `func hash_u32(k: u32) -> u32 => k * 0x45d9f3b
+func hash_bytes(k: []u8) -> (h: u32) {
   h = 0x811c9dc5
   for w in k {
     h = (h ^ (w as u32)) * 0x01000193
   }
 }
-func eq(a: u32, b: u32) -> bool => a == b
-func eq(a: []u8, b: []u8) -> bool {
+func eq_u32(a: u32, b: u32) -> bool => a == b
+func eq_bytes(a: []u8, b: []u8) -> bool {
   return false when a.len != b.len
   for i in a.len {
     return false when a.ptr[i] != b.ptr[i]
   }
   return true
 }
-func bucket(comptime K: type, k: K, n: u32) -> u32 => k.hash() % n
-func same(comptime K: type, a: K, b: K) -> bool => hash(a) == hash(b) && a.eq(b)
+func bucket(comptime K: type, k: K, n: u32, comptime hash: (K) -> u32) -> u32 => hash(k) % n
+func same(comptime K: type, a: K, b: K, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> bool => hash(a) == hash(b) && eq(a, b)
 
-export func f(a: []u8, b: []u8) -> u32 => if same(a, b) { bucket(a, 16) } else { bucket(7:u32, 3) }
-export func g(a: u32, b: u32) -> bool => same(u32, a, b)
+export func f(a: []u8, b: []u8) -> u32 => if a.same(b, hash_bytes, eq_bytes) { a.bucket(16, hash_bytes) } else { bucket(7:u32, 3, hash_u32) }
+export func g(a: u32, b: u32) -> bool => same(u32, a, b, hash_u32, eq_u32)
 `
 
-const OVERLOADS_BY_HAND = `func hash_u32(k: u32) -> u32 => k * 0x45d9f3b
+const KEYS_BY_HAND = `func hash_u32(k: u32) -> u32 => k * 0x45d9f3b
 func hash_bytes(k: []u8) -> (h: u32) {
   h = 0x811c9dc5
   for w in k {
@@ -4464,15 +4509,15 @@ export func f(a: i32, b: i32) -> i32 => a.pick(b, less)`)).toEqual(['pick<i32|le
   test('every error of a call with a receiver is at the name of the method', () => {
     const source = `${PUSH}type Pt = (q: i32, r: i32)
 func hash(k: u32) -> u32 => k
-func hash(k: u64) -> u32 => 1
 export func f(p: Pt, v: Vec(u32)) -> u32 {
   v.push(7)
   return p.q.area() + p.r.hash()
 }`
+    // What is wrong with the receiver itself is said where the receiver is.
     expect(check(source).errors.map(place)).toEqual([
       { offset: source.indexOf('push(7)'), message: 'push takes *mut Vec(u32) first; the receiver is a Vec(u32), which is held in registers and has no address' },
       { offset: source.indexOf('area()'), message: "no field 'area' on type i32, and no function 'area' accepts (i32)" },
-      { offset: source.indexOf('hash()'), message: "no function 'hash' accepts (i32)" },
+      { offset: source.indexOf('p.r.hash()'), message: 'receiver: cannot assign i32 to u32' },
     ])
   })
 
@@ -4495,10 +4540,7 @@ ${MAX}export func f(x: u32) -> u32 => ${receiver}${'.inc().max(x)'.repeat(calls)
     // Each call looks at its receiver before it is checked. Where that look
     // walked the whole chain below, the start of the chain was read once for
     // every call after it: now as often for 80 calls as for 20.
-    const shared = (calls: number) => `func inc(n: u32) -> u32 => n + 1
-func inc(n: u64) -> u64 => n + 1
-export func f(seed: u32) -> u32 => seed${'.inc()'.repeat(calls)}`
-    for (const program of [(calls: number) => chain(calls / 2, 'seed').replace('x: u32', 'x: u32, seed: u32'), (calls: number) => chain(calls / 2, 'nope'), shared]) {
+    for (const program of [(calls: number) => chain(calls / 2, 'seed').replace('x: u32', 'x: u32, seed: u32'), (calls: number) => chain(calls / 2, 'nope')]) {
       const start = program(20).includes('nope') ? 'nope' : 'seed'
       expect(readsOf(program(80), start)).toBe(readsOf(program(20), start))
     }
@@ -4516,10 +4558,7 @@ export func f(seed: u32) -> u32 => seed${'.inc()'.repeat(calls)}`
     const method = `${total}export func f(k: bool) -> u32 => (if k { &[1, 2, 3] } else { &[4, 5] }).total()`
     const plain = `${total}export func f(k: bool) -> u32 => total(if k { &[1, 2, 3] } else { &[4, 5] })`
     await expectSameWasm(method, plain)
-    // The same where the name is shared, and where the function is generic
-    // as far as a plain call of it goes.
-    const shared = `${total}func total(x: u64) -> u32 => 1\n`
-    await expectSameWasm(method.replace(total, shared), plain.replace(total, shared))
+    // The same where the function is generic as far as a plain call of it goes.
     const count = `${COUNT}export func f(k: bool) -> u32 => `
     expect(errorsOf(`${count}(if k { [1, 2, 3] } else { [4, 5] }).count(4)`)).toEqual(errorsOf(`${count}count(if k { [1, 2, 3] } else { [4, 5] }, 4)`))
     // Where nothing takes it, what is wrong with it is all that is said.
@@ -4572,9 +4611,7 @@ export func f(seed: u32) -> u32 => seed${'.inc()'.repeat(calls)}`
   })
 
   test('a method only a generic nobody calls uses is still used', () => {
-    // Which of the two it would be is known only in an instance: both count.
     const result = check(`func hash(k: u32) -> u32 => k
-func hash(k: u64) -> u32 => 1
 func bucket(comptime K: type, k: K, n: u32) -> u32 => k.hash() % n`)
     expect(result.warnings.map(w => w.message)).toEqual(["'bucket' is never used"])
   })
@@ -4590,13 +4627,11 @@ describe('what a generic body calls is required of its type arguments', () => {
 `
   const PT = 'type Pt = (q: i32, r: i32)\nfunc eq(a: Pt, b: Pt) -> bool => a.q == b.q && a.r == b.r\n'
 
-  test('each instance calls the function for its own type, directly', () => {
-    const source = `${PT}func eq(a: u32, b: u32) -> bool => a == b
-${INDEX_OF}export func f(xs: []u32, ps: []Pt, p: Pt) -> u32 => index_of(xs, 3) + ps.index_of(p)`
+  test('an instance calls the function of the name, directly', () => {
+    const source = `${PT}${INDEX_OF}export func f(ps: []Pt, p: Pt) -> u32 => ps.index_of(p)`
     const wat = watOfSource(source)
     expectPlainWasm(wat)
-    expect(funcs(wat)).toEqual(['eq', 'eq:u32|u32', 'index_of<<q:i32|r:i32>>', 'index_of<u32>', 'f'])
-    expect(funcWat(wat, 'index_of<u32>')).toContain('(call $eq:u32|u32 ')
+    expect(funcs(wat)).toEqual(['eq', 'index_of<<q:i32|r:i32>>', 'f'])
     expect(funcWat(wat, 'index_of<<q:i32|r:i32>>')).toContain('(call $eq ')
   })
 
@@ -4609,9 +4644,9 @@ ${INDEX_OF}export func f(xs: []u32, ps: []Pt, p: Pt) -> u32 => index_of(xs, 3) +
     }])
   })
 
-  test('so is a function that is not there at all', () => {
+  test('a function that is not there at all is an unknown name, as anywhere', () => {
     expect(errorsOf(`${INDEX_OF}export func f(xs: []u32) -> u32 => index_of(xs, 3)`)).toEqual([
-      "no function 'eq' accepts (u32, u32), in index_of(T = u32)",
+      "unknown identifier 'eq' — did you mean 'e'?, in index_of(T = u32)",
     ])
     expect(errorsOf(`func bucket(comptime K: type, k: K, n: u32) -> u32 => k.hash() % n
 export func f(x: f64) -> u32 => bucket(x, 4)`)).toEqual([
@@ -4621,20 +4656,12 @@ export func f(x: f64) -> u32 => bucket(x, 4)`)).toEqual([
 
   test('it is said once for the instance, however many calls ask for it', () => {
     const source = `func hash(k: u32) -> u32 => k
-func hash(k: []u8) -> u32 => k.len
 func same(comptime K: type, a: K, b: K) -> bool => hash(a) == hash(b) && a.hash() == b.hash()
 export func f(a: f64, b: f64) -> bool => same(a, b)
 export func g(a: bool, b: bool) -> bool => same(a, b)`
     expect(check(source).errors.map(place)).toEqual([
       { offset: source.indexOf('hash(a)'), message: "no function 'hash' accepts (f64), in same(K = f64)" },
       { offset: source.indexOf('hash(a)'), message: "no function 'hash' accepts (bool), in same(K = bool)" },
-    ])
-  })
-
-  test('each missing function is an error of its own', () => {
-    expect(errorsOf(`${OVERLOADS_GENERIC}export func h(a: f64, b: f64) -> bool => same(a, b)`)).toEqual([
-      "no function 'hash' accepts (f64), in same(K = f64)",
-      "no function 'eq' accepts (f64, f64), in same(K = f64)",
     ])
   })
 
@@ -4688,21 +4715,9 @@ export func g(x: u32, inc: (u32) -> u32) -> u32 => apply(inc, x)`)).toEqual([
       'calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called, in apply(T = u32)',
     ])
   })
-
-  test('a function that shares its name is not given for a comptime function parameter', () => {
-    const source = `func pick(comptime T: type, a: T, b: T, comptime before: (T, T) -> bool) -> T => if before(a, b) { a } else { b }
-func less(a: i32, b: i32) -> bool => a < b
-func less(a: f64, b: f64) -> bool => a < b
-export func f(a: i32, b: i32) -> i32 => pick(a, b, less)`
-    const result = check(source)
-    expect(result.errors.map(e => e.message)).toEqual([
-      "argument 3 of 'pick' must be the name of a function: before is a comptime function parameter ('less' has several overloads)",
-    ])
-    expect(result.warnings).toEqual([])
-  })
 })
 
-describe('zero cost, method calls and functions that share a name', () => {
+describe('zero cost, method calls', () => {
   test('the stage 2 program written with method calls is the same module written by hand', async () => {
     expect(ZC2_METHODS).not.toBe(ZC2_GENERIC)
     expect(ZC2_METHODS.match(/\.(push|items|sort)\(/g)).toHaveLength(9)
@@ -4724,26 +4739,11 @@ export func f(xs: []u32, a: u32, b: u32) -> u32 => xs.ptr[1..3].total() + (a + 1
     await expectSameWasm(methods, calls)
   })
 
-  test('each instance calling the function for its own key type is the module written by hand', async () => {
-    expect(await expectSameWasm(OVERLOADS_GENERIC, OVERLOADS_BY_HAND)).toHaveLength(354)
-    expect(funcs(watOfSource(OVERLOADS_GENERIC))).toEqual([
-      'hash', "hash:''u8", 'eq', "eq:''u8|''u8", "bucket<''u8>", 'bucket<u32>', "same<''u8>", 'same<u32>', 'f', 'g',
+  test('each instance calling the functions given for its key type is the module written by hand', async () => {
+    expect(await expectSameWasm(KEYS_GENERIC, KEYS_BY_HAND)).toHaveLength(354)
+    expect(funcs(watOfSource(KEYS_GENERIC))).toEqual([
+      'hash_u32', 'hash_bytes', 'eq_u32', 'eq_bytes', "bucket<''u8|hash_bytes>", 'bucket<u32|hash_u32>', "same<''u8|hash_bytes|eq_bytes>", 'same<u32|hash_u32|eq_u32>', 'f', 'g',
     ])
-  })
-
-  test('a function that shares its name and that nothing calls is still one function, as written by hand', async () => {
-    await expectSameWasm(
-      'func hash(k: u32) -> u32 => k\nfunc hash(k: u64) -> u32 => 1\nexport func f(x: u64) -> u32 => x.hash()',
-      'func hash_u32(k: u32) -> u32 => k\nfunc hash_u64(k: u64) -> u32 => 1\nexport func f(x: u64) -> u32 => hash_u64(x)',
-    )
-  })
-
-  test('an exported function that shares its name is exported under the name it is given', async () => {
-    const source = 'export func hash(k: u32) -> u32 => k\nexport "hash_wide" func hash(k: u64) -> u32 => 1'
-    const { hash, hash_wide } = await run(source)
-    expect(hash(7)).toBe(7)
-    expect(hash_wide(7n)).toBe(1)
-    await expectSameWasm(source, 'export func hash(k: u32) -> u32 => k\nexport func hash_wide(k: u64) -> u32 => 1')
   })
 })
 
@@ -5495,23 +5495,23 @@ export func c(i: u32) -> u32 => double(grid.len) * 100 + double(grid.wid) * 10 +
     ])
   })
 
-  test('functions that share a name tell a table, a packed block and a flat array apart, and a row from a slice', async () => {
+  test('a table, a packed block, a flat array, a row and a slice are each the receiver of the function that takes them', async () => {
     const data = `data t: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
 data p: *[2x3]i32 = [[7, 8, 9], [10, 11, 12]]
 data s: *[6]i32 = [13, 14, 15, 16, 17, 18]
 data u: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
 data flat: []i32 = [7, 8, 9, 10]
 `
-    const shared = `func corner(m: *[2][3]i32) -> i32 => m[1][2] * 100 + m[0][0]
-func corner(m: *[2x3]i32) -> i32 => m[1][2] * 1000 + m[0][1]
-func corner(m: *[6]i32) -> i32 => m[5] * 10000 + m[2]
-func view(m: [][3]i32) -> u32 => m.len * 10 + m.ptr.wid
-func view(m: []i32) -> u32 => 1000 + m.len
-func pick(r: *[3]i32) -> i32 => r[2]
-func pick(r: []i32) -> i32 => 100 + (r.len as i32)
-${data}export func a() -> i32 => t.corner() + p.corner() + s.corner() + u.corner()
-export func b() -> u32 => t.view() * 1000000 + p.view() * 1000 + s.view()
-export func c(i: u32#2) -> i32 => t[i].pick() * 1000 + flat.pick() + u[0].corner_row()
+    const shared = `func corner_t(m: *[2][3]i32) -> i32 => m[1][2] * 100 + m[0][0]
+func corner_p(m: *[2x3]i32) -> i32 => m[1][2] * 1000 + m[0][1]
+func corner_s(m: *[6]i32) -> i32 => m[5] * 10000 + m[2]
+func view_t(m: [][3]i32) -> u32 => m.len * 10 + m.ptr.wid
+func view_s(m: []i32) -> u32 => 1000 + m.len
+func pick_r(r: *[3]i32) -> i32 => r[2]
+func pick_s(r: []i32) -> i32 => 100 + (r.len as i32)
+${data}export func a() -> i32 => t.corner_t() + p.corner_p() + s.corner_s() + u.corner_t()
+export func b() -> u32 => t.view_t() * 1000000 + p.view_s() * 1000 + s.view_s()
+export func c(i: u32#2) -> i32 => t[i].pick_r() * 1000 + flat.pick_s() + u[0].corner_row()
 func corner_row(r: *mut [3]i32) -> i32 => r[0] * 10000
 `
     const byHand = `func corner_t(m: *[2][3]i32) -> i32 => m[1][2] * 100 + m[0][0]
@@ -5532,13 +5532,9 @@ func corner_row(r: *mut [3]i32) -> i32 => r[0] * 10000
     // the table is a slice of 2 rows; the packed block and the flat array are 6 elements
     expect(b()).toBe(25007006)
     expect(c(1)).toBe(16104)
-    // None of the three is the other, and a row of a mutable table is exact for the const pointer.
-    expect(errorsOf(`func f(m: *[2x3]i32) -> u32 => 2\nfunc f(m: *[6]i32) -> u32 => 3\n${data}export func a() -> u32 => t.f()`)).toEqual([
-      "no function 'f' accepts (*[2][3]i32)",
-    ])
+    // None of the three is the other, and a row of a mutable table is passed for the const pointer.
     expect(errorsOf(`func f(m: *[2x3]i32) -> u32 => 2\n${data}export func a() -> u32 => t.f()`)).toEqual(['receiver: cannot assign *[2][3]i32 to *[2x3]i32'])
-    // A *mut row is exact for the const pointer where nothing takes the *mut (#222).
-    expect(errorsOf(`func pick(r: *[3]i32) -> i32 => r[2]\nfunc pick(r: []i32) -> i32 => 1\n${data}export func a() -> i32 => u[1].pick()`)).toEqual([])
+    expect(errorsOf(`func pick(r: *[3]i32) -> i32 => r[2]\n${data}export func a() -> i32 => u[1].pick()`)).toEqual([])
   })
 
   test('a row decides T of a generic *[3]T or []T, and a table decides T of *[2][3]T and R of *[2]R', async () => {
@@ -5685,7 +5681,7 @@ describe('examples/generics', () => {
     ])
   })
 
-  test('set.ents: each instance calls the hash and the eq of its own key type', async () => {
+  test('set.ents: each instance calls the hash and the eq it is given for its key type', async () => {
     const dirOf = await mkdtemp(join(tmpdir(), 'encantis-set-'))
     try {
       const path = join(dirOf, 'set.ents')
@@ -5695,21 +5691,24 @@ describe('examples/generics', () => {
       expect(checked.errors).toEqual([])
       const { wat } = programToWatWithTests(load.modules, checked.results, path)
       expectPlainWasm(wat)
+      // Every instance of an operation on a set has the set's pair in its key
+      const [addU32, slotU32] = ['add<u32|hash_u32|eq_u32>', 'slot<u32|hash_u32|eq_u32>']
+      const [addWords, slotWords, hasWords] = ["add<''u32|hash_words|eq_words>", "slot<''u32|hash_words|eq_words>", "has<''u32|hash_words|eq_words>"]
       expect(funcs(wat).filter(name => !name.startsWith('__test'))).toEqual([
-        'alloc', "hashset<''u32>", 'hashset<u32>', "slot<''u32>", 'slot<u32>', "has<''u32>", 'has<u32>', "add<''u32>", 'add<u32>',
-        'hash', 'eq', "hash:''u32", "eq:''u32|''u32",
+        'alloc', "hashset<''u32|hash_words|eq_words>", 'hashset<u32|hash_u32|eq_u32>', slotWords, slotU32, hasWords, 'has<u32|hash_u32|eq_u32>', addWords, addU32,
+        'hash_u32', 'eq_u32', 'hash_words', 'eq_words',
       ])
       const calls = (name: string) => [...new Set([...funcWat(wat, name).matchAll(/\(call \$(\S+?)[\s)]/g)].map(m => m[1]))]
-      expect(calls('add<u32>')).toEqual(['hash', 'slot<u32>'])
-      expect(calls('slot<u32>')).toEqual(['eq'])
-      expect(calls("add<''u32>")).toEqual(["hash:''u32", "slot<''u32>"])
-      expect(calls("slot<''u32>")).toEqual(["eq:''u32|''u32"])
-      expect(calls("has<''u32>")).toEqual(["slot<''u32>", "hash:''u32"])
+      expect(calls(addU32)).toEqual(['hash_u32', slotU32])
+      expect(calls(slotU32)).toEqual(['eq_u32'])
+      expect(calls(addWords)).toEqual(['hash_words', slotWords])
+      expect(calls(slotWords)).toEqual(['eq_words'])
+      expect(calls(hasWords)).toEqual([slotWords, 'hash_words'])
     } finally {
       await rm(dirOf, { recursive: true })
     }
     // Without its tests nothing asks for a set: the two pairs are all there is.
-    expect(funcs(await compileExample('set.ents'))).toEqual(['alloc', 'hash', 'eq', "hash:''u32", "eq:''u32|''u32"])
+    expect(funcs(await compileExample('set.ents'))).toEqual(['alloc', 'hash_u32', 'eq_u32', 'hash_words', 'eq_words'])
     const { ran, failed } = await runTestsOfSource(await Bun.file(join(dir, 'set.ents')).text())
     expect(failed).toEqual([])
     expect(ran).toEqual(['a set of u32', 'a set of slices compares contents', 'a set of 2^bits slots holds 2^bits - 1 keys'])
@@ -5748,29 +5747,26 @@ describe('examples/generics', () => {
     const set = await text('set.ents')
     const explicitSet = edit(set, [
       ['(used: bool, hash: u32, key: K)', '(used:u32, hash:u32, key:K)'],
-      ['  s.* = Set(K)(p as [*]mut Slot(K), size - 1, 0)\n', '  s.slots = p as [*]mut Slot(K)\n  s.mask = size - 1\n  s.count = 0\n'],
+      ['  s.* = Set(K, hash, eq)(p as [*]mut Slot(K), size - 1, 0)\n', '  s.slots = p as [*]mut Slot(K)\n  s.mask = size - 1\n  s.count = 0\n'],
       ['  s.slots[i] = (used: true, hash: h, key: k)\n', '  s.slots[i].used = 1\n  s.slots[i].hash = h\n  s.slots[i].key = k\n'],
       ['return i when !s.slots[i].used', 'return i when s.slots[i].used == 0'],
       ['return false when s.slots[i].used\n', 'return false when s.slots[i].used != 0\n'],
-      ['s.slot(k.hash(), k)].used\n', 's.slot(k.hash(), k)].used != 0\n'],
+      ['s.slot(hash(k), k)].used\n', 's.slot(hash(k), k)].used != 0\n'],
       [/\bs\.(slots|mask|count)\b/g, 's.*.$1'],
     ])
     expect(explicitSet).toContain('s.*.slots[i].used = 1')
     const explicitRun = await runTestsOfSource(explicitSet)
     expect(explicitRun.failed).toEqual([])
     expect(explicitRun.ran).toHaveLength(3)
-    const setCalls = edit(set, [['eq(s.slots[i].key, k)', 's.slots[i].key.eq(k)']])
+    // A comptime function parameter is called in method form too.
+    const setCalls = edit(set, [
+      ['eq(s.slots[i].key, k)', 's.slots[i].key.eq(k)'],
+      ['let h = hash(k)', 'let h = k.hash()'],
+      ['s.slot(hash(k), k)', 's.slot(k.hash(), k)'],
+    ])
     const callsRun = await runTestsOfSource(setCalls)
     expect(callsRun.failed).toEqual([])
     expect(callsRun.ran).toHaveLength(3)
-    // set.ents writes hash as a method call; written as a plain call it is the same.
-    const plainSet = edit(set, [
-      ['let h = k.hash()', 'let h = hash(k)'],
-      ['s.slot(k.hash(), k)', 's.slot(hash(k), k)'],
-    ])
-    const plainRun = await runTestsOfSource(plainSet)
-    expect(plainRun.failed).toEqual([])
-    expect(plainRun.ran).toHaveLength(3)
   })
 
   test('no offset of an instance reaches the tables the editor reads', async () => {
@@ -5789,62 +5785,6 @@ describe('examples/generics', () => {
         expect(inside(use)).toBe(true)
         expect(inside(def)).toBe(true)
       }
-    }
-  })
-})
-
-describe('a function an imported generic calls at its site', () => {
-  // bucket(K = u32) calls lib's own hash(k: u32), so main's is never called
-  // (#139): only the function a call picks is used, of those of its name.
-  test("is used, and another of its name that nothing calls is not", async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'encantis-generics-'))
-    try {
-      await writeFile(join(dir, 'lib.ents'), 'func hash(k: u32) -> u32 => k\nexport func bucket(comptime K: type, k: K, n: u32) -> u32 => hash(k) % n\n')
-      const entry = join(dir, 'main.ents')
-      await writeFile(
-        entry,
-        `import "./lib" "bucket" func bucket(comptime K: type, k: K, n: u32) -> u32
-type Cell = (x: u32, y: u32)
-func hash(c: Cell) -> u32 => c.x * 10 + c.y
-func hash(k: u32) -> u32 => k + 1
-export func f(x: u32) -> u32 => bucket(x, 10)
-export func g(x: u32) -> u32 => bucket(Cell(x, 1), 10)
-`,
-      )
-      const load = await loadModule(entry)
-      const program = typecheckProgram(load.modules, entry, { includeTests: false })
-      expect(program.errors).toEqual([])
-      expect(program.results.get(entry)?.warnings.map(w => w.message)).toEqual(["'hash' is never used"])
-    } finally {
-      await rm(dir, { recursive: true })
-    }
-  })
-  // The site imports one function under two names: each call is of the name
-  // it was looked up by, also where one is an argument of the other.
-  test('is the name the call used, of one function imported under two', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'encantis-generics-'))
-    try {
-      await writeFile(join(dir, 'lib.ents'), 'export func apply(comptime K: type, k: K) -> u32 => foo(bar(k))\n')
-      await writeFile(join(dir, 'util.ents'), 'export func inc(k: u32) -> u32 => k + 1\n')
-      const entry = join(dir, 'main.ents')
-      await writeFile(
-        entry,
-        `import "./lib" "apply" func apply(comptime K: type, k: K) -> u32
-import "./util" "inc" func foo(k: u32) -> u32
-import "./util" "inc" func bar(k: u32) -> u32
-func foo(k: u64) -> u32 => 0
-export func f(x: u32) -> u32 => apply(x)
-`,
-      )
-      const load = await loadModule(entry)
-      const program = typecheckProgram(load.modules, entry, { includeTests: false })
-      expect(program.errors).toEqual([])
-      // foo is two functions here, so its call is picked after bar(k) is
-      // looked up: the u64 one is the one nothing calls.
-      const source = await readFile(entry, 'utf8')
-      expect(program.results.get(entry)?.warnings).toEqual([{ offset: source.indexOf('func foo(k: u64)'), message: "'foo' is never used" }])
-    } finally {
-      await rm(dir, { recursive: true })
     }
   })
 })

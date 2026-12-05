@@ -177,17 +177,6 @@ export interface SymbolInfo {
 export interface ReferenceResult {
   definition: Location
   references: Location[]
-  // Calls in instances of other modules' generics that find the function
-  // by its name at this module (see 8.7), in those modules' sources; only
-  // where there are any
-  elsewhere?: ExternalLocation[]
-}
-
-export interface ExternalLocation {
-  path: string
-  offset: number
-  length: number
-  label: string
 }
 
 export interface SignatureInfo {
@@ -227,9 +216,8 @@ function wordStart(source: string, offset: number): number {
 }
 
 // The name a function is known by where its own name is written at `offset`
-// in its declaration (a function, or an import of one, also inside a test).
-// Functions that share a name are each known by a name of their own, and by
-// the shared name alone every one of them would be the first.
+// in its declaration (a function, or an import of one, also inside a test):
+// an import that cannot be called is known with a % first.
 function declaredAt(module: AST.Module, checkResult: TypeCheckResult, offset: number, name: string): string | undefined {
   const decl = funcDeclaredAt(module, checkResult, offset, name)
   return decl && (checkResult.funcNames.get(decl) ?? name)
@@ -277,23 +265,6 @@ function valueDeclaredAt(module: AST.Module, offset: number, name: string): numb
     return undefined
   }
   return find(module.decls)
-}
-
-// The name by which the function called at `offset` is known: of functions
-// that share the name `name`, the one that call means. Undefined for
-// anything but a call of a function of the module.
-function calledAt(checkResult: TypeCheckResult, offset: number, name: string): string | undefined {
-  if (checkResult.symbols.get(name)?.kind !== 'func' || identExprType(checkResult, offset)?.kind !== 'func') return undefined
-  for (const [, first] of checkResult.calls) {
-    if (first.kind !== 'CallExpr' || first.callee.kind !== 'IdentExpr' || first.callee.span.start !== offset) continue
-    // x.f(a) stands for f(x, a), which in turn stands for the one it means.
-    let compiled = first
-    for (let next = checkResult.calls.get(compiled); next?.kind === 'CallExpr'; next = checkResult.calls.get(compiled)) compiled = next
-    if (compiled.callee.kind === 'IdentExpr' && declaredName(compiled.callee.name) === name) return compiled.callee.name
-  }
-  // Nothing is recorded for a call of the first one declared: the name is
-  // the name it is known by.
-  return name
 }
 
 // Whether a parameter, local, loop variable or if-let binding is defined at
@@ -349,13 +320,6 @@ function definitionOf(
   // A nested function of a generic's body is the body's own, whatever the
   // module or a test declares of the name, as hover has it
   if (exact !== undefined && nestedDefinedAt(checkResult, exact)) return exact
-  // A call in a generic's body means, of functions that share a name, one
-  // function per instance, and is recorded as a use of each: it goes to the
-  // one the first instance calls, which is the one hover shows there.
-  const generic = genericAround(module, start)
-  const shift = generic && firstInstanceShift(checkResult, generic)
-  const called = shift ? calledAt(checkResult, start + shift, name) : undefined
-  if (called !== undefined) return checkResult.symbolDefOffsets.get(called)
   if (exact !== undefined) return exact
   if (genericDeclaring(module, start, name)) {
     return checkResult.references.has(start) ? start : undefined
@@ -363,21 +327,6 @@ function definitionOf(
   if (localDefinedAt(checkResult, start)) return start
   if (fieldNamedAt(module, start)) return undefined
   return checkResult.symbolDefOffsets.get(name)
-}
-
-// The functions that share a name with the one defined at `defOffset`: where
-// each is defined, itself included. Empty for anything that has its name to
-// itself.
-function sharing(checkResult: TypeCheckResult, defOffset: number): number[] {
-  const known = new Set(checkResult.funcNames.values())
-  const names = (name: string) => [name, ...[...known].filter(k => k !== name && declaredName(k) === name)]
-  for (const [name, offset] of checkResult.symbolDefOffsets) {
-    if (offset !== defOffset || checkResult.symbols.get(name)?.kind !== 'func') continue
-    const members = names(declaredName(name))
-    if (members.length < 2 || !members.includes(name)) continue
-    return members.flatMap(member => checkResult.symbolDefOffsets.get(member) ?? [])
-  }
-  return []
 }
 
 export function gotoDefinition(
@@ -419,8 +368,7 @@ function firstInstanceShift(checkResult: TypeCheckResult, generic: AST.FuncDecl)
 }
 
 // The function a call at this name means, as the checker typed its callee:
-// the instance of a generic, the one meant of functions that share a name,
-// and for x.f(a) the function f. In a generic's body, as its first instance
+// the instance of a generic, and for x.f(a) the function f. In a generic's body, as its first instance
 // has it: the body's own nodes are never checked.
 function calledType(module: AST.Module, checkResult: TypeCheckResult, offset: number): ResolvedType | undefined {
   const generic = genericAround(module, offset)
@@ -626,10 +574,9 @@ export function hover(
     return type ? { name, type: typeToString(type) + typeCostAnnotation(type), kind: 'field' } : null
   }
 
-  // Check module-scope symbols first. A function that shares its name is, at
-  // its own declaration, the one declared there, and so is a test's import,
-  // and one refused its name, which has a type of its own all the same
-  // (refusedOwn).
+  // Check module-scope symbols first. A function is, at its own
+  // declaration, the one declared there, and so is a test's import, and one
+  // refused its name, which has a type of its own all the same (refusedOwn).
   const declaration = funcDeclaredAt(module, checkResult, start, name)
   const known = declaredAt(module, checkResult, start, name) ?? name
   const sym = testOwn ?? (declaration && (checkResult.funcSyms?.get(declaration) ?? checkResult.refusedOwn?.get(declaration)))
@@ -643,8 +590,7 @@ export function hover(
   }
   if (sym) {
     // A generic has a signature per instance. At a call the checker recorded
-    // the one that call uses, as the type of the callee. It did the same for
-    // the function that a call of a shared name means. With it go the
+    // the one that call uses, as the type of the callee. With it go the
     // function called (the instance), for x.f(a) the call f(x, a), and in a
     // generic's body what each instance calls.
     if (sym.kind === 'generic' || sym.kind === 'func') {
@@ -732,25 +678,10 @@ export function findReferences(
   }
 
   const refs = checkResult.references.get(defOffset) ?? []
-  const elsewhere = calledFromElsewhere(checkResult, [defOffset], name)
   return {
     definition: { offset: defOffset, length: name.length },
     references: refs.map(r => ({ offset: r, length: name.length })),
-    ...(elsewhere.length > 0 ? { elsewhere } : {}),
   }
-}
-
-// The calls of other modules' instances that find the functions declared
-// at these offsets by their name
-function calledFromElsewhere(checkResult: TypeCheckResult, defs: number[], name: string): ExternalLocation[] {
-  const found: ExternalLocation[] = []
-  for (const [known, offset] of checkResult.symbolDefOffsets) {
-    if (!defs.includes(offset)) continue
-    for (const call of checkResult.calledFromInstances.get(known) ?? []) {
-      if (!found.some(f => f.path === call.path && f.offset === call.offset)) found.push({ ...call, length: name.length })
-    }
-  }
-  return found
 }
 
 export interface RenameResult {
@@ -791,34 +722,19 @@ export function rename(
   const defOffset = definitionOf(source, module, checkResult, offset, name)
   if (defOffset === undefined) return renameField(source, module, checkResult, wordStart(source, offset), name)
 
-  // A call spells the name and not which of the functions that share it is
-  // meant, and a call in a generic's body means one or another by instance:
-  // the name is renamed for all of them, or the program no longer checks.
-  const shared = sharing(checkResult, defOffset)
-  const defs = shared.length > 0 ? shared : [defOffset]
-  // A generic's body in another module calls the function by its name,
-  // which that module's own functions of the name share: renamed here, the
-  // instance would no longer find it, and there it would no longer be the
-  // generic's.
-  const elsewhere = calledFromElsewhere(checkResult, defs, name)
-  if (elsewhere.length > 0) {
-    const by = [...new Set(elsewhere.map(e => `${e.label} in ${e.path.replace(/^.*[\\/]/, '')}`))].join(', ')
-    return { oldName: name, locations: [], refused: `'${name}' is called by its name from instances of other modules' generics (${by}): renamed, they would no longer find it` }
-  }
-  const refs = new Set(defs.flatMap(def => checkResult.references.get(def) ?? []))
+  const refs = new Set(checkResult.references.get(defOffset) ?? [])
   const locations: RenameLocation[] = [
-    ...defs.map(def => ({ offset: nameFrom(source, name, def), length: name.length })),
+    { offset: nameFrom(source, name, defOffset), length: name.length },
     ...[...refs].sort((a, b) => a - b).map(r => ({ offset: r, length: name.length })),
   ]
   // A named result is also a field of what its function gives back, named
   // where the result is taken apart (`pair(n).count`, `let (count:) =
   // pair(n)`): renamed with it.
   const named = new Set(locations.map(l => l.offset))
-  const fields = defs.flatMap(def => fieldUses(checkResult, def)).filter(at => !named.has(at))
-  locations.push(...fields.map(at => ({ offset: at, length: name.length, field: true as const })))
-  const field = defs.find(def => fieldUses(checkResult, def).length > 0)
+  const uses = fieldUses(checkResult, defOffset)
+  locations.push(...uses.filter(at => !named.has(at)).map(at => ({ offset: at, length: name.length, field: true as const })))
 
-  return { oldName: name, locations, ...(field !== undefined ? { field } : {}) }
+  return { oldName: name, locations, ...(uses.length > 0 ? { field: defOffset } : {}) }
 }
 
 // The places that name the field this module declares where its name is

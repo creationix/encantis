@@ -92,6 +92,9 @@ import {
   writtenAs,
   integerBounds,
   type PrimitiveName,
+  type Brand,
+  type BrandFunc,
+  brandOf,
 } from './types'
 
 // === Symbol Table ===
@@ -177,18 +180,7 @@ export interface Instance {
   depth: number         // instantiation nesting, to stop a generic that never stops instantiating
   chain: InstanceChain
   owner: CheckContext   // the module that declares the generic
-  // The module whose ordinary code started the chain of instantiations that
-  // made this instance. A call in the body that the generic's own module has
-  // no function for is looked up there (see callAtSite); one that was makes
-  // the instance depend on the site (`usedSite`), and so does a call of an
-  // instance that does (`requests`: the instances the body calls).
-  // `lookedUp` holds what each name looked up at the site found there, as
-  // the body calls them. Another module asking for the same arguments gets
-  // the instance where its own functions of those names are the same ones,
-  // and an instance of its own where they are not (see sharedWith).
-  site: CheckContext
-  usedSite: boolean
-  lookedUp: Map<string, string[]>
+  // The instances the body calls
   requests: Instance[]
   // The variables the functions given for its comptime function parameters
   // capture, which it takes as parameters after its own, and those of them
@@ -201,12 +193,6 @@ export interface Instance {
   // the code of a module the build without tests has, which is not one that
   // only tests import (see modulesWithoutTests), asked for it.
   askedBy: { module: boolean; program: boolean; tests: Set<string> }
-  // Those modules, whose code asked for it (askedBy.program)
-  askers: Set<CheckContext>
-  // The first of them, or of those whose code asked for an instance that
-  // asks for this one, in the order the build without tests checks them:
-  // where an instance that depends on its site is laid out (placeShared)
-  placedAt?: CheckContext
   // A look at a generic nothing instantiates (probeGenerics): in no list,
   // asking for no instance, its errors taken back
   probe?: true
@@ -550,8 +536,7 @@ export interface TypeCheckResult {
   // the plain call of its instance; for a call of a comptime function
   // parameter, the call of the function it stands for; for a type that is
   // called (Vec(u32)(p, 0, cap), T(a, b)), the struct of its arguments; for a
-  // method call x.f(a), the call f(x, a); for a call of a function that
-  // shares its name, the call of the one that was meant
+  // method call x.f(a), the call f(x, a)
   calls: Map<AST.CallExpr, AST.CallExpr | AST.TupleExpr>
   // Which element of a tuple gives each field of the struct it becomes, in
   // the order of the fields, where that is not the element at the field's
@@ -560,8 +545,8 @@ export interface TypeCheckResult {
   // order they are written, and each value goes to its field.
   fieldOrder: Map<AST.TupleExpr, number[]>
   // The name a function is known by, in `symbols` and in the output, where
-  // that is not the name it was declared with: one that shares its name with
-  // a function declared before it has a name of its own (hash:''u8).
+  // that is not the name it was declared with: an import with no local name
+  // that is no identifier is known by its name with a % first.
   funcNames: Map<AST.FuncDecl | AST.ImportFunc, string>
   // Index expressions whose index isn't known to be in range, on a slice or
   // a pointer to an array of pointers or slices: their value is an optional,
@@ -604,9 +589,6 @@ export interface TypeCheckResult {
   // name of its own (see CheckContext.externs): by that name, the path of
   // the module that has the function and the name it is known by there.
   externs: Map<string, Extern>
-  // The functions of this module that instances of other modules' generics
-  // call by their name, with each such call (see callAtSite)
-  calledFromInstances: Map<string, InstanceCall[]>
   // The module's name where the names of several modules meet: its file's
   // name, numbered from the second file of the program with that name
   // (lib, lib~2). Codegen prefixes the module's functions with it.
@@ -631,21 +613,13 @@ export interface TypeCheckResult {
   // would give each of them that one's signature
   funcSyms: Map<AST.FuncDecl | AST.ImportFunc, Symbol>
   // A test's function or import refused its name (an import's, a generic's,
-  // a global's, a name several functions of the module share): the type it
+  // a global's, a function's of the module): the type it
   // has of its own all the same, which the editor shows at it. It is no
   // name, so it is not in funcSyms.
   refusedOwn: Map<AST.FuncDecl | AST.ImportFunc, Symbol>
   // How the program names each of its modules, by path: by its file's name,
   // or its path where two files share a name (see typecheckProgram)
   fileNames?: ReadonlyMap<string, string>
-}
-
-// A call in an instance of another module's generic, at its place in the
-// source of the module that declares the generic
-export interface InstanceCall {
-  path: string
-  offset: number
-  label: string // the instance's, as messages name it
 }
 
 export interface Extern {
@@ -834,7 +808,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     }
   }
   for (const [name, defOffset] of ctx.symbolDefOffsets) {
-    if (exportedNames.has(name) || ctx.calledFromInstances.has(name)) continue
+    if (exportedNames.has(name)) continue
     const refs = ctx.references.get(defOffset)?.filter((at) => !ctx.importedAgain.has(at))
     if (refs && refs.length === 0) {
       const sym = ctx.moduleScope.symbols.get(name)
@@ -894,7 +868,6 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     patternEnums: ctx.patternEnums,
     leftOut: ctx.declaredSecond,
     externs: ctx.externs,
-    calledFromInstances: ctx.calledFromInstances,
     tag: ctx.moduleTag(),
     nested: ctx.nestedFuncs,
     nestedOf: ctx.nestedOf,
@@ -978,24 +951,6 @@ export function typecheckProgram(
     return grown
   }
 
-  // An instance that calls an instance that depends on its site depends on
-  // it too: another module asking for it would call the first module's
-  // functions through it. Only instances made since the last time can: an
-  // older one's body, and so what it calls, was settled then.
-  const settled = new Map<CheckContext, number>()
-  function settleSites(): void {
-    const fresh = checked.flatMap(({ ctx }) => ctx.instances.slice(settled.get(ctx) ?? 0))
-    for (let more = true; more; ) {
-      more = false
-      for (const inst of fresh) {
-        if (inst.usedSite || !inst.requests.some((r) => r.usedSite)) continue
-        inst.usedSite = true
-        more = true
-      }
-    }
-    for (const { ctx } of checked) settled.set(ctx, ctx.instances.length)
-  }
-
   // How messages name each module: by its file's name, or, where another
   // module of the program has a file of that name, by its path from the
   // entry's directory (x/lib.ents).
@@ -1061,7 +1016,6 @@ export function typecheckProgram(
     }
     checked.push({ path, ctx, module: loaded.module })
     const grown = drain()
-    settleSites()
     for (const earlier of checked) {
       if (earlier.ctx !== ctx && grown.has(earlier.ctx)) results.set(earlier.path, finalize(earlier.ctx, earlier.module))
     }
@@ -1075,11 +1029,6 @@ export function typecheckProgram(
   // module has asked for its instances
   for (const { path, ctx, module } of checked) {
     if (ctx.probeGenerics()) results.set(path, finalize(ctx, module))
-  }
-  placeShared(checked, programRank)
-  for (const { path, ctx } of checked) {
-    const result = results.get(path)
-    if (result) result.literals = ctx.pendingLiterals
   }
   checkModuleSize(checked.map(({ path, ctx, module }) => ({ ctx, module, entry: path === entryPath })))
   return { results, errors: [...results.values()].flatMap((result) => result.errors) }
@@ -1127,30 +1076,6 @@ export function modulesWithoutTests(modules: ReadonlyMap<string, { module: AST.M
   }
   visit(entryPath)
   return order
-}
-
-// Where each instance that depends on its site is laid out (see
-// placeInstanceLiterals): by the first module of the build without tests
-// whose own code asks for it, directly or through the instances that ask for
-// it. Which module asked first in a test build, a test or a module checked
-// earlier for a test's import, changes nothing (9.0). The instances' data is
-// then placed again in each module that has any.
-function placeShared(checked: readonly { ctx: CheckContext }[], rank: ReadonlyMap<string, number>): void {
-  const all = checked.flatMap(({ ctx }) => ctx.instances)
-  if (!all.some((inst) => inst.usedSite)) return
-  const placedAt = new Map<Instance, CheckContext>()
-  const rankOf = (ctx: CheckContext) => rank.get(ctx.filePath ?? '') ?? Number.MAX_SAFE_INTEGER
-  for (const { ctx } of [...checked].sort((a, b) => rankOf(a.ctx) - rankOf(b.ctx))) {
-    if (!ctx.inProgram) continue
-    const queue = all.filter((inst) => inst.askers.has(ctx))
-    for (let inst = queue.pop(); inst; inst = queue.pop()) {
-      if (placedAt.has(inst)) continue
-      placedAt.set(inst, ctx)
-      queue.push(...inst.requests)
-    }
-  }
-  for (const inst of all) inst.placedAt = placedAt.get(inst)
-  for (const { ctx } of checked) if (ctx.instances.some((inst) => inst.usedSite)) ctx.placeAgain()
 }
 
 // A message of another module, told in this one: the place it says the
@@ -1499,10 +1424,6 @@ class CheckContext {
   private fieldUses = new Map<number, FieldPlace>()
   private fieldDecls = new Map<number, FieldPlace>()
 
-  // The functions of this module that instances of other modules' generics
-  // call (see callAtSite), with the calls: used, though nothing in this
-  // module calls them, and named in another module's source.
-  calledFromInstances = new Map<string, InstanceCall[]>()
   // Where the module first imports a generic type while it is checked on its
   // own: what that type is, and so what anything of it is, is known only
   // when the program is checked (see finalize).
@@ -1712,11 +1633,9 @@ class CheckContext {
   // failed. A call nested in another's deciding argument is come to twice, and
   // without this each level of nesting would double the work.
   inferred = new Map<AST.CallExpr, Map<string, ResolvedType> | null>()
-  // Functions that share a name. The first one declared is known by the name
-  // itself and each later one by a name of its own, made of the name and its
-  // parameter types (hash:''u8). `overloads` gives the names a shared name
-  // stands for, in the order they were declared.
-  overloads = new Map<string, string[]>()
+  // The name a function is known by where it is not the one it was declared
+  // with: an import with no local name that is no identifier (%name, see
+  // callableName)
   funcNames = new Map<AST.FuncDecl | AST.ImportFunc, string>()
   // The declarations refused for repeating a function of their name
   repeated = new Set<AST.FuncDecl | AST.ImportFunc>()
@@ -1724,9 +1643,8 @@ class CheckContext {
   // name it is known by here (see declareFunc)
   origins = new Map<string, string>()
   // What a call was found to mean, for the same reason `inferred` is kept:
-  // which function of a shared name (null when none), and for x.f(a) the
-  // call f(x, a) it stands for, or that f is a member of x, or that it failed.
-  picked = new Map<AST.CallExpr, string | null>()
+  // for x.f(a) the call f(x, a) it stands for, or that f is a member of x, or
+  // that it failed.
   methodCalls = new Map<AST.CallExpr, AST.CallExpr | 'member' | 'failed'>()
   // What a look need not walk again (see inferCall): the type of a call of a
   // function that was checked without an error, the type a call was given
@@ -1938,6 +1856,7 @@ class CheckContext {
   }
 
   checkModule(module: AST.Module): void {
+    this.moduleDecls = module.decls
     for (const { decl, at } of module.defUses ?? []) this.defUseAt.set(at, decl)
     // Each capitalised name is declared once in its module: said first.
     this.checkCapitalisedNames(module)
@@ -1958,26 +1877,16 @@ class CheckContext {
     this.reportTooLargeTypes()
     this.typesDeclared()
     for (const decl of module.decls) {
-      if (decl.kind !== 'TypeDecl' && decl.kind !== 'EnumDecl') this.collectDeclaration(decl)
+      if (decl.kind !== 'TypeDecl' && decl.kind !== 'EnumDecl' && !this.collectedEarly.has(decl)) this.collectDeclaration(decl)
     }
 
     this.settleLiterals()
 
     // Resolve any forward references in the type cache
     this.resolveForwardRefs()
-    this.checkOverloads()
     this.checkExportNames(module)
     if (this.options.includeTests !== false) this.checkTestNames(module)
     this.testIdOf = testIds(module.decls)
-
-    // An if with a comptime condition outside a generic is decided before
-    // any body is checked: from here on it is the branch it chose. A
-    // generic's are decided in each instance (instantiate).
-    for (const decl of module.decls) {
-      const item = decl.kind === 'ExportDecl' ? decl.item : decl
-      if (item.kind === 'FuncDecl' && isGeneric(item)) continue
-      if (item.kind === 'FuncDecl' || item.kind === 'TestDecl') this.decideComptimeIfs(item)
-    }
 
     // Second pass: check function bodies and expressions
     for (const decl of module.decls) {
@@ -2011,10 +1920,10 @@ class CheckContext {
   }
 
   // A call in a generic's body was taken, before any instance existed, for a
-  // use of every function of its name. Where the generic has instances, each
-  // has recorded what it calls: a guess no instance made is taken back, so
-  // that the uses of one of several functions that share a name are the calls
-  // that call it, and one no call calls is reported as never used. A generic
+  // use of the function of its name. Where the generic has instances, each
+  // has recorded what it calls: a guess no instance made is taken back (x.f()
+  // where f is a member of x), and a function no call calls is reported as
+  // never used. A generic
   // nothing instantiates keeps its guesses: any function of the name could be
   // the one an instance would call. So does one that only other modules
   // instantiate: their instances come after this, and what the module says
@@ -2493,7 +2402,7 @@ class CheckContext {
 
   // The generic type a type names: one a test imports where the test is
   // (importTypeFunc), else the module's
-  private typeFuncNamed(name: string): Symbol | undefined {
+  typeFuncNamed(name: string): Symbol | undefined {
     const seen = this.lookup(name)
     return seen?.kind === 'typefunc' ? seen : this.moduleScope.symbols.get(name)
   }
@@ -2525,9 +2434,9 @@ class CheckContext {
   }
 
   // A generic function's name is unique in its module: a declaration that
-  // would take the name over is an error and is left out. (Functions that are
-  // not generic share a name, see declareFunc; any other two declarations of
-  // one name are refused by takenByAnother.)
+  // would take the name over is an error and is left out. (A second
+  // function of a name is refused by declareFunc; any other two declarations
+  // of one name by takenByAnother.)
   private takenByGeneric(name: string, offset: number): boolean {
     if (this.moduleScope.symbols.get(name)?.kind !== 'generic') return false
     this.error(offset, `'${name}' is already declared: a generic function's name is unique in its module`)
@@ -2538,8 +2447,7 @@ class CheckContext {
   // Each name the module declares at its top level is one thing: a global,
   // def, data or import of the name of another declaration of the module is
   // an error and is left out, and so is a function of the name of anything
-  // but another function. Functions share a name with each other where
-  // their parameters differ (see declareFunc). Without this the later
+  // but another function, which declareFunc refuses. Without this the later
   // declaration replaced the earlier one in some uses and not in others: two
   // globals of one name were two wasm globals of one name. What a test
   // declares is the test's (takenInTest).
@@ -2708,13 +2616,12 @@ class CheckContext {
   }
 
   // Enters a function of the module, declared or imported, under its name.
-  // Where a function of that name is there already and the two differ in
-  // their parameter types, they share the name: the new one is known by a
-  // name of its own, and a call says which is meant by its arguments. One a
-  // test imports is the test's, under its name there (takenInTest).
-  // `origin`: for a function imported from another source module, the module
-  // and the name it is exported under. Importing one function twice is no
-  // second function: the import is the same one again, as it always was.
+  // A name is one function: a second function of a name already declared
+  // is refused, its body still checked. One a test imports is the test's,
+  // under its name there (takenInTest). `origin`: for a function imported
+  // from another source module, the module and the name it is exported
+  // under. Importing one function twice is no second function: the import
+  // is the same one again, as it always was.
   private declareFunc(decl: AST.FuncDecl | AST.ImportFunc, name: string, sym: Symbol & { kind: 'func' }, inTest: boolean, origin?: string): void {
     this.funcSyms.set(decl, sym)
     if (inTest) {
@@ -2723,39 +2630,28 @@ class CheckContext {
       this.recordDefinition(name, decl.span.start, sym)
       return
     }
-    let known = name
-    if (this.moduleScope.symbols.get(name)?.kind === 'func') {
-      const members = this.overloads.get(name) ?? [name]
-      const again = origin === undefined ? undefined : members.find((m) => this.origins.get(m) === origin)
-      if (again !== undefined) {
+    const first = this.moduleScope.symbols.get(name)
+    if (first?.kind === 'func') {
+      if (origin !== undefined && this.origins.get(name) === origin) {
         // The first import's function is what the name is: the second's local
         // name is one more place of it, which the editor finds with its uses
-        if (again !== name) this.funcNames.set(decl, again)
-        const first = this.moduleScope.symbols.get(again)
-        if (first?.kind === 'func') this.funcSyms.set(decl, first)
+        this.funcSyms.set(decl, first)
         const at = decl.kind === 'ImportFunc' ? this.localNameAt(decl) : undefined
         if (at !== undefined) {
-          this.recordReference(again, at, false)
+          this.recordReference(name, at, false)
           this.importedAgain.add(at)
         }
         return
       }
-      const key = paramsKey(sym.type)
-      const same = members.flatMap((m) => this.funcType(m) ?? []).find((type) => paramsKey(type) === key)
-      if (same) {
-        this.error(decl.span.start, `'${declaredName(name)}' is already declared with parameters (${paramsText(same)})`)
-        this.repeated.add(decl)
-        return
-      }
-      known = keyedName(`${name}:`, key, '', (taken) => this.moduleScope.symbols.has(taken))
-      this.overloads.set(name, [...members, known])
-      this.funcNames.set(decl, known)
+      this.error(decl.span.start, `'${declaredName(name)}' is already declared${this.declaredFirst(name, first)}`)
+      this.repeated.add(decl)
+      return
     }
-    if (origin !== undefined) this.origins.set(known, origin)
-    this.moduleScope.symbols.set(known, sym)
+    if (origin !== undefined) this.origins.set(name, origin)
+    this.moduleScope.symbols.set(name, sym)
     // Record definition at function name offset (need to find it in span)
     // FuncDecl span starts at 'func' keyword, ident follows
-    this.recordDefinition(known, decl.span.start)
+    this.recordDefinition(name, decl.span.start)
     this.replacesBuiltin(name, decl.span.start)
   }
 
@@ -2767,36 +2663,6 @@ class CheckContext {
   private replacesBuiltin(name: string, offset: number): void {
     if (PRIMITIVE_NAMES.has(name)) this.error(offset, primitiveNamed(name))
     else if (BUILTIN_NAMES.has(name)) this.warn(offset, `'${name}' replaces the builtin ${name} in this module`)
-  }
-
-  // The type of the function known by this name. Undefined where a global, a
-  // def or a data declaration of the name came after and replaced it.
-  private funcType(known: string): FuncRT | undefined {
-    const sym = this.moduleScope.symbols.get(known)
-    return sym?.kind === 'func' ? sym.type : undefined
-  }
-
-  // A parameter type that names a type declared further down is known only
-  // now: two functions of one name that were told apart by it may turn out to
-  // take the same types.
-  private checkOverloads(): void {
-    for (const [name, members] of this.overloads) {
-      const seen = new Map<string, FuncRT>()
-      const distinct = members.filter((member) => {
-        const type = this.funcType(member)
-        if (!type) return false
-        const key = paramsKey(type)
-        const same = seen.get(key)
-        if (!same) {
-          seen.set(key, type)
-          return true
-        }
-        this.error(this.symbolDefOffsets.get(member) ?? 0, `'${name}' is already declared with parameters (${paramsText(same)})`)
-        for (const [decl, known] of this.funcNames) if (known === member) this.repeated.add(decl)
-        return false
-      })
-      this.overloads.set(name, distinct)
-    }
   }
 
   // Two exports of one name would be one name for two things, in the module
@@ -2842,9 +2708,7 @@ class CheckContext {
       }
       let example = `export "${decl.name}_2" memory`
       if (item.kind === 'FuncDecl') {
-        const first = item.signature.input.kind === 'CompositeType' ? item.signature.input.fields[0]?.type : undefined
-        const hint = first?.kind === 'PrimitiveType' ? first.name : '2'
-        example = `export "${decl.name}_${hint}" func ${item.ident ?? ''}(...)`
+        example = `export "${decl.name}_2" func ${item.ident ?? ''}(...)`
       } else if (item.kind === 'GlobalDecl') {
         example = `export "${decl.name}_2" global ${item.pattern.kind === 'IdentPattern' ? item.pattern.name : '...'}`
       }
@@ -3174,7 +3038,7 @@ class CheckContext {
         )
 
       case 'named':
-        return named(t.name, this.resolveForwardRefsInType(t.type, made))
+        return named(t.name, this.resolveForwardRefsInType(t.type, made), t.brand)
 
       default:
         // Primitives, void, comptime types don't contain nested types
@@ -3957,155 +3821,6 @@ class CheckContext {
     return 'inferred'
   }
 
-  // Evaluate a compile-time constant expression. `typed` is for a global's
-  // initializer, which has to start as the value its expression has at run
-  // time: each value is held in the type the checker gave its expression, so
-  // arithmetic wraps, divides and shifts as that type does (`7 / 2` is 3.5
-  // as an f64), and a cast of a constant is a constant too.
-  // Each if in a body with a comptime condition (`if comptime C`, `elif
-  // comptime C`), decided in place: the branches whose comptime condition is
-  // false are gone, and the first whose comptime condition is true ends the
-  // chain, as its else. What is left with no run-time condition before it
-  // is `match 0 { _ => branch }` (MatchExpr.comptimeIf), which every later
-  // pass treats as that branch, and codegen emits as it; run-time branches
-  // before it stay an ordinary if. Nothing in a branch that is gone is
-  // checked or compiled; an if in the branch kept is decided in turn.
-  decideComptimeIfs(root: unknown): void {
-    const visit = (node: unknown): unknown => {
-      if (Array.isArray(node)) {
-        for (let i = 0; i < node.length; i++) node[i] = visit(node[i])
-        return node
-      }
-      if (node === null || typeof node !== 'object' || node instanceof Uint8Array) return node
-      const n = node as Record<string, unknown>
-      // A type put in for a type parameter is a resolved one, no source
-      if (n.kind === 'BoundType' || n.kind === 'TypeExpr' || n.kind === 'IdentExpr' || n.kind === 'LiteralExpr') return node
-      if (n.kind === 'IfExpr' && hasComptimeCondition(n as unknown as AST.IfExpr)) return visit(this.decideComptimeIf(n as unknown as AST.IfExpr))
-      for (const [key, value] of Object.entries(n)) if (key !== 'span') n[key] = visit(value)
-      return n
-    }
-    visit(root)
-  }
-
-  private decideComptimeIf(expr: AST.IfExpr): AST.Expr {
-    type Branch = { pattern: AST.MatchPattern | null; condition: AST.Expr; body: AST.FuncBody; at: number }
-    const branches: Branch[] = [
-      { pattern: expr.pattern, condition: expr.condition, body: expr.thenBranch, at: expr.span.start },
-      ...expr.elifs.map((e) => ({ pattern: e.pattern, condition: e.condition, body: e.thenBranch, at: e.span.start })),
-    ]
-    const kept: Branch[] = []
-    let chosen: AST.FuncBody | null = expr.else_
-    let taken = expr.else_ ? branches.length : -1
-    for (let i = 0; i < branches.length; i++) {
-      const branch = branches[i]
-      if (branch.condition.kind !== 'ComptimeExpr') {
-        kept.push(branch)
-        continue
-      }
-      const truth = this.comptimeTruth(branch.condition.expr)
-      // A condition that was refused has its error, and its branch is
-      // checked as if chosen, so that what is wrong in it is said too and
-      // nothing else is: the first branch ends a recursion, usually.
-      if (truth === false) continue
-      chosen = branch.body
-      taken = i
-      break
-    }
-    if (kept.length === 0) {
-      const at = expr.span
-      const body: AST.FuncBody = chosen ?? ({ kind: 'Block', stmts: [], span: { start: at.end, end: at.end } } as AST.FuncBody)
-      return {
-        kind: 'MatchExpr',
-        subject: { kind: 'LiteralExpr', value: { kind: 'int', value: 0n, radix: 10 }, span: { start: at.start, end: at.start } } as AST.LiteralExpr,
-        arms: [{ kind: 'MatchArm', patterns: [{ kind: 'wildcard' }], body, span: body.span } as AST.MatchArm],
-        comptimeIf: { taken },
-        span: at,
-      }
-    }
-    // Run-time conditions before the one chosen: an ordinary if of them,
-    // with the branch chosen as its else
-    const [first, ...rest] = kept
-    return {
-      kind: 'IfExpr',
-      pattern: first.pattern,
-      condition: first.condition,
-      thenBranch: first.body,
-      elifs: rest.map((b) => ({ kind: 'ElifBranch', pattern: b.pattern, condition: b.condition, thenBranch: b.body, span: { start: b.at, end: b.body.span.end } }) as AST.ElifBranch),
-      else_: chosen,
-      span: { start: first.at, end: expr.span.end },
-    }
-  }
-
-  // What a comptime condition is: true or false, computed exactly, as
-  // a length is. Null, with the error reported (where `report`), for one
-  // that is no compile-time constant, or no bool.
-  private comptimeTruth(cond: AST.Expr, report = true): boolean | null {
-    const fail = (at: number, message: string): null => {
-      if (report) this.error(at, message)
-      return null
-    }
-    const expr = ungrouped(cond)
-    if (expr.kind === 'UnaryExpr' && expr.op === '!') {
-      const inner = this.comptimeTruth(expr.operand, report)
-      return inner === null ? null : !inner
-    }
-    if (expr.kind === 'BinaryExpr' && (expr.op === '&&' || expr.op === '||')) {
-      const left = this.comptimeTruth(expr.left, report)
-      if (left === null) return null
-      // As at run time, the right side is not looked at when the left decides
-      if (expr.op === '&&' ? !left : left) return left
-      return this.comptimeTruth(expr.right, report)
-    }
-    if (expr.kind === 'BinaryExpr' && ['==', '!=', '<', '<=', '>', '>='].includes(expr.op)) {
-      const types = [expr.left, expr.right].find((side) => isTypeOperand(ungrouped(side)))
-      if (types) return fail(types.span.start, 'a comptime condition compares numbers, not types')
-      const left = this.comptimeNumber(expr.left, fail)
-      if (left === null) return null
-      const right = this.comptimeNumber(expr.right, fail)
-      if (right === null) return null
-      // Compared as at run time: a float is compared as a float, so NaN is
-      // unordered, equal to nothing and neither below nor above anything.
-      const [a, b] = typeof left === 'bigint' && typeof right === 'bigint' ? [left, right] : [Number(left), Number(right)]
-      switch (expr.op) {
-        case '==': return a === b
-        case '!=': return a !== b
-        case '<': return a < b
-        case '<=': return a <= b
-        case '>': return a > b
-        default: return a >= b
-      }
-    }
-    const value = this.comptimeConstant(expr, fail)
-    if (value === null) return null
-    if (value.kind === 'bool') return value.value
-    return fail(expr.span.start, `a comptime condition is a bool: this is ${value.kind === 'int' ? `int(${value.value})` : `float(${value.value})`}`)
-  }
-
-  // A number in a comptime condition: an integer exactly, or a float
-  private comptimeNumber(side: AST.Expr, fail: (at: number, message: string) => null): bigint | number | null {
-    const value = this.comptimeConstant(side, fail)
-    if (value === null) return null
-    if (value.kind === 'int' || value.kind === 'float') return value.value
-    return fail(side.span.start, 'a comptime condition compares numbers: this is a bool')
-  }
-
-  // A constant in a comptime condition. A typed constant is what it is in
-  // any expression, as in a length (typeNumber): `(300:u8)` and `(1:Nope)`
-  // are errors, and a `def mask: u8 = ~0` is 255.
-  private comptimeConstant(side: AST.Expr, fail: (at: number, message: string) => null): Extract<ComptimeValue, { kind: 'int' | 'float' | 'bool' }> | null {
-    if (this.refusedDefUse(ungrouped(side))) return null
-    this.collectDefsIn(side)
-    const before = this.errorsReported
-    this.inferFloatAnnotations(side)
-    for (const annotated of annotationsIn(side)) if (this.evalComptimeExpr(annotated)) this.inferExpr(annotated)
-    this.inferConstantCasts(side)
-    if (this.errorsReported > before) return null
-    const value = this.evalComptimeExpr(side)
-    if (value?.kind === 'int' || value?.kind === 'float' || value?.kind === 'bool') return value
-    const what = notConstantIn(side)
-    return fail(what.span.start, `a comptime condition must be a compile-time constant: ${what.said}`)
-  }
-
   // The saturating constants being given a type (coerce)
   private saturatedCoercing = new WeakSet<AST.Expr>()
   // The type a saturating operation of constants clamps at, where the type
@@ -4115,6 +3830,11 @@ class CheckContext {
   // The saturating operations whose type is being looked at by themselves
   private sizingSaturated = new WeakSet<AST.Expr>()
 
+  // Evaluate a compile-time constant expression. `typed` is for a global's
+  // initializer, which has to start as the value its expression has at run
+  // time: each value is held in the type the checker gave its expression, so
+  // arithmetic wraps, divides and shifts as that type does (`7 / 2` is 3.5
+  // as an f64), and a cast of a constant is a constant too.
   evalComptimeExpr(expr: AST.Expr, typed = false): ComptimeValue | null {
     const value = this.comptimeValue(expr, typed)
     const type = typed ? this.exprTypes.get(expr) : undefined
@@ -4963,7 +4683,7 @@ class CheckContext {
     const expr = ungrouped(written)
     const branches: (AST.FuncBody | AST.Expr)[] = expr.kind === 'IfExpr' && expr.else_
       ? [expr.thenBranch, ...expr.elifs.map((e) => e.thenBranch), expr.else_]
-      : expr.kind === 'MatchExpr' && !expr.comptimeIf ? expr.arms.map((a) => a.body) : []
+      : expr.kind === 'MatchExpr' ? expr.arms.map((a) => a.body) : []
     if (branches.length === 0) return
     const valued = (type: ResolvedType | undefined) => !!type && type.kind !== 'void' && !(type.kind === 'tuple' && type.fields.length === 0)
     const kinds = branches.map((b): 'value' | 'exit' | 'none' => {
@@ -7674,13 +7394,6 @@ class CheckContext {
       case 'CoalesceExpr':
         return this.inferCoalesce(expr)
 
-      // Where it is an if's or an elif's condition, it was decided before
-      // the body was checked (decideComptimeIfs): one that is left is
-      // anywhere else, which is reserved for evaluation at compile time.
-      case 'ComptimeExpr':
-        this.error(expr.span.start, COMPTIME_ONLY_CONDITION)
-        return this.inferExpr(expr.expr)
-
       case 'TupleExpr':
         return this.inferTuple(expr)
 
@@ -7827,14 +7540,6 @@ class CheckContext {
           this.error(expr.span.start, `'${expr.name}' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter`)
           return RECOVERY
         }
-        // Of functions that share the name, the arguments of a call say
-        // which is meant, and a value has none: it would be the first one
-        // declared, whatever was wanted of it.
-        if (this.shared(expr.name) && sym === this.moduleScope.symbols.get(expr.name)) {
-          for (const member of this.overloads.get(expr.name) ?? []) this.recordReference(member, expr.span.start)
-          this.error(expr.span.start, `'${expr.name}' is the name of several functions: it can only be called, where the arguments say which one`)
-          return RECOVERY
-        }
         // Every run-time value is inferred here, and a function has none yet
         // (3.4): a call's callee and a comptime function argument are names
         // looked up, never inferred. Where a constant is wanted, that it is
@@ -7946,24 +7651,7 @@ class CheckContext {
         this.inferArgsOfRefused(expr)
         return RECOVERY
       }
-      // In an instance a call that the generic's own module has no function
-      // for is looked up in the module that started the instance's chain.
-      const atSite = (sym === undefined || (sym.kind === 'func' && !sym.alias && sym === this.moduleScope.symbols.get(name))) ? this.callAtSite(expr, name) : null
-      if (atSite) {
-        if (atSite.length > 1) {
-          const member = this.pickOverload(expr, name, atSite)
-          if (member === null) return RECOVERY
-          this.calledAtSite(expr, member)
-          named = this.moduleScope.symbols.get(member) as Symbol & { kind: 'func' }
-          this.calls.set(expr, { ...expr, callee: { ...expr.callee, name: member } })
-        } else {
-          this.calledAtSite(expr, atSite[0])
-          const only = this.moduleScope.symbols.get(atSite[0]) as Symbol & { kind: 'func' }
-          named = only
-          this.calls.set(expr, { ...expr, callee: { ...expr.callee, name: atSite[0] } })
-          if (expr.args.filter((a) => a.value).length === only.type.params.length) required = name
-        }
-      } else if (sym?.kind === 'func' && sym.alias) {
+      if (sym?.kind === 'func' && sym.alias) {
         // A comptime function parameter, in an instance, is the function it
         // was given: the call compiles as a direct call of that one.
         named = sym
@@ -7980,23 +7668,12 @@ class CheckContext {
         named = sym
         this.recordReference(name, expr.callee.span.start)
         this.nestedCalls.set(expr, { callee: sym.nested.path, captures: sym.nested.captures, writes: sym.nested.writes, returns: sym.type.returns.map((r) => r.type) })
-      } else if (sym?.kind === 'func' && sym === this.moduleScope.symbols.get(name)) {
-        // Of functions that share the name, the arguments say which is
-        // meant.
-        const members = this.overloads.get(name) ?? [name]
-        if (members.length > 1) {
-          const member = this.pickOverload(expr, name, members)
-          if (member === null) return RECOVERY
-          named = this.moduleScope.symbols.get(member) as Symbol & { kind: 'func' }
-          if (member !== name) this.calls.set(expr, { ...expr, callee: { ...expr.callee, name: member } })
-          this.recordReference(member, expr.callee.span.start)
-        } else if (this.currentInstance && expr.args.filter((a) => a.value).length === sym.type.params.length) {
-          // What the body of an instance calls is what it requires of its
-          // type arguments: see below, where the arguments are checked.
-          named = sym
-          required = name
-          this.recordReference(name, expr.callee.span.start)
-        }
+      } else if (sym?.kind === 'func' && sym === this.moduleScope.symbols.get(name) && this.currentInstance && expr.args.filter((a) => a.value).length === sym.type.params.length) {
+        // What the body of an instance calls is what it requires of its
+        // type arguments: see below, where the arguments are checked.
+        named = sym
+        required = name
+        this.recordReference(name, expr.callee.span.start)
       }
     }
     // A type that is called constructs a value of it: Vec(u32)(p, 0, cap),
@@ -8020,14 +7697,6 @@ class CheckContext {
         for (const arg of expr.args) {
           if (arg.value && !this.typeApplied(arg.value)) this.inferExpr(arg.value)
         }
-        return RECOVERY
-      }
-
-      // In an instance, a name that is nothing at all is a function the type
-      // arguments were required to bring and did not.
-      if (this.currentInstance && !this.lookup(expr.callee.name)) {
-        const types = expr.args.flatMap((a) => (a.value ? [this.shownArg(a.value, (value) => this.inferExpr(value))] : []))
-        this.requirement(expr.span.start, `no function '${expr.callee.name}' accepts (${types.join(', ')})`)
         return RECOVERY
       }
     }
@@ -8089,7 +7758,6 @@ class CheckContext {
         : calleeType.returns.length === 1 ? calleeType.returns[0].type
         // Multiple returns become a tuple
         : tuple(calleeType.returns)
-      if (this.picked.get(expr) && this.errorsReported === reported) this.settled.set(expr, result)
       return result
     }
 
@@ -8370,166 +8038,6 @@ class CheckContext {
     return `${before}${name}(${typeArgs.join(', ')}${rest})`
   }
 
-  // Which of the functions that share a name a call means: the one whose
-  // parameter types are the types of the arguments that have one, where the
-  // others (untyped literals) fit, or else the only one the arguments can be
-  // passed to. Null, with the error reported, when there is none or more
-  // than one.
-  private pickOverload(expr: AST.CallExpr, name: string, members: readonly string[]): string | null {
-    const args = expr.args.flatMap((a) => (a.value ? [a.value] : []))
-    const fail = (message?: string): null => {
-      if (!this.attempting) this.picked.set(expr, null)
-      if (message) this.requirement(expr.span.start, message)
-      // A call that failed is still a use of what it tried to call.
-      for (const member of members) this.recordReference(member, expr.callee.span.start)
-      for (const arg of args) this.inferExpr(arg)
-      return null
-    }
-    const known = this.picked.get(expr)
-    if (known) return known
-    if (known === null) return fail()
-
-    // What each argument is by itself. One that is nothing by itself takes
-    // no part in the first step: an `if` whose branches are literals of two
-    // shapes has a type only where a parameter gives it one.
-    const alone = args.map((arg) => this.alone(arg))
-    const types = alone.flatMap((type) => type ?? [])
-    const typed = types.length === args.length
-
-    const offered = members.flatMap((member) => {
-      const sym = this.moduleScope.symbols.get(member)
-      return sym?.kind === 'func' && sym.type.params.length === args.length ? [{ member, params: sym.type.params }] : []
-    })
-    // A typed integer is never made a float to pick a function: only an
-    // untyped literal adapts (#364). gt(x, 2.5) with x a u32 is no call of
-    // gt(f64, f64). An argument that takes its type from the parameter (an
-    // if, a match, a ??) makes a float of each typed integer it gives as
-    // well: g(if b { x } else { 2.5 }) is no call of g(f64) either.
-    // So does a part of a literal for a float part of the parameter, at any
-    // depth: g((x, 2.5)) is no call of g((f64, f64)). Each leaf's type is
-    // the one the look at its argument found, in its branch, where the names
-    // the branch declares are seen.
-    const leafType = (leaf: AST.Expr): ResolvedType | undefined => this.exprTypes.get(leaf)
-    // A branch whose value cannot be reached gives none: one that exits, or
-    // that leaves before its last statement (if b { return 7  x })
-    const exits = (body: AST.FuncBody | AST.Expr) => bodyExits(body, this.exhaustive) ||
-      (body.kind === 'Block' && body.stmts.some((st) => bodyExits({ ...body, stmts: [st] }, this.exhaustive)))
-    // The integer in `arg` that `param` would make a float, if any
-    // The integer in `arg` that `param` would make a float, if any, and the
-    // float it would be made
-    type Floated = { leaf: AST.Expr; float: ResolvedType }
-    const floatedIn = (arg: AST.Expr, param: ResolvedType): Floated | undefined => {
-      const p = unwrap(param)
-      for (const leaf of valueLeaves(arg, exits)) {
-        const parts = partsFor(leaf, p, this.isConstructor(leaf))
-        if (parts) {
-          const found = parts.map(([part, type]) => floatedIn(part, type)).find((e) => e)
-          if (found) return found
-          continue
-        }
-        const type = leafType(leaf)
-        const float = type !== undefined && hasOwnType(type) ? intWhereFloat(type, p) : null
-        if (float) return { leaf, float }
-      }
-      return undefined
-    }
-    const floatedAt = new Map<(typeof offered)[number], (Floated | undefined)[]>()
-    const floated = (c: (typeof offered)[number]) => {
-      const leaves = floatedAt.get(c) ?? c.params.map((p, i) => floatedIn(args[i], p.type))
-      floatedAt.set(c, leaves)
-      return leaves.findIndex((leaf) => leaf !== undefined)
-    }
-    // For a message: an if or a match is shown as the integer it gives
-    const intLeaf = args.map((arg) => valueLeaves(arg, exits).find((leaf) => {
-      const type = leafType(leaf)
-      return leaf !== arg && type !== undefined && hasOwnType(type) && isInteger(type)
-    }))
-    const candidates = offered.filter((c) => floated(c) < 0)
-    // The type of a value that is only known to lie in a range (a loop
-    // counter that is a u32#12) is its type without the range, unless a
-    // parameter asks for that very range.
-    const key = (type: ResolvedType) => (hasOwnType(type) ? canonicalKey(type) : null)
-    const same = (param: ResolvedType, arg: ResolvedType) => key(arg) !== null && key(arg) === key(param)
-    // An argument without a type of its own (a literal, or one that is
-    // nothing by itself) is exact wherever it fits: gt(x, 10) with x a u32
-    // is gt(u32, u32), not gt(f64, f64), which would convert x. So is a
-    // tuple of typed values and literals where its typed values are exact:
-    // f((x, 1)) is f((u32, u32)). Functions that are exact alike are as
-    // ambiguous as before.
-    const own = alone.map((type) => (type && hasOwnType(type) ? type : null))
-    // A tuple literal with names gives a struct's fields by name, in any
-    // order (2.8): (y: 2, x: n) is a (x: u8, y: u8) as (x: n, y: 2) is.
-    const laid = (param: ResolvedType, i: number, type: ResolvedType) => (namedLiteral(args[i]) ? byFieldNames(param, type) : type)
-    // `as` sees each argument's type beside its parameter's
-    type As = (type: ResolvedType, param: ResolvedType) => ResolvedType
-    const exactParts = (param: ResolvedType, arg: ResolvedType | null, as: As) => {
-      if (arg === null) return true
-      // A literal filled to the parameter is exact there in every step: only
-      // what is typed in it is seen through (#134).
-      const filled = literalsAs(param, arg)
-      // `as` sees the typed parts before the literals are filled, so it
-      // takes no range a literal is filled to: (a, 3) with a: u32#8 is
-      // exact for a (u32, u32#4).
-      return !hasOwnType(filled) || same(param, filled) || same(param, as(filled, param)) || same(param, literalsAs(param, as(arg, param)))
-    }
-    const exact = (as: As, lay = laid) =>
-      candidates.filter(
-        (c) =>
-          c.params.every((p, i) => own[i] === null || same(p.type, as(lay(p.type, i, own[i] as ResolvedType), p.type))) &&
-          c.params.every((p, i) => own[i] !== null ||
-            (this.fits(args[i], p.type) && exactParts(p.type, alone[i] && lay(p.type, i, alone[i]), as))),
-      )
-    let found = exact((type) => type)
-    if (found.length !== 1) found = exact(withoutRanges)
-    // A *mut argument is exact for a const parameter where no function takes
-    // the *mut (#222), as a ranged value is for the plain type: argument by
-    // argument, so that one given for a *mut parameter stays exact there.
-    // A name for the pointer or slice type is seen through.
-    const mutable = (type: ResolvedType) => {
-      const u = unwrap(type)
-      return (u.kind === 'pointer' || u.kind === 'slice') && !!u.mutable
-    }
-    const asConst: As = (type, param) => {
-      if (!mutable(type) || mutable(param)) return withoutRanges(type)
-      return withoutRanges({ ...(unwrap(type) as PointerRT | SliceRT), mutable: false })
-    }
-    if (found.length !== 1) found = exact(asConst)
-    // A tuple literal gives a struct's fields by name or by place wherever it
-    // stands, inside another literal and behind & too, and with no names at
-    // all: s((n: k, at: (y: 1, x: 2))), k(&(y: 1, x: n)) and g((n, 1)) are
-    // exact for the function whose fields their typed parts are. Asked only
-    // where the steps before found no one function, so no call they settle
-    // changes.
-    const deep = (param: ResolvedType, i: number, type: ResolvedType) => laidLiteral(args[i], param, type)
-    if (found.length !== 1) found = exact((type) => type, deep)
-    if (found.length !== 1) found = exact(withoutRanges, deep)
-    // Else the one function the arguments can be passed to (that makes no
-    // integer a float)
-    const fitting = found.length === 1 ? found : offered.filter((c) => args.every((arg, i) => this.fits(arg, c.params[i].type)))
-    if (found.length !== 1) found = fitting.filter((c) => floated(c) < 0)
-    if (found.length !== 1) {
-      const convert = found.length === 0 && fitting.length > 0 ? floated(fitting[0]) : -1
-      // An argument that is nothing by itself, and that no one function gives
-      // a type: what is wrong with it is what there is to say.
-      if (!typed && convert < 0) return fail()
-      // An argument whose integer is what no function takes is shown as that
-      // integer: g(if b { x } else { 2.5 }) is a g(u32) as g(x) is.
-      const shownAt = (arg: AST.Expr, i: number): string => {
-        const leaf = intLeaf[i]
-        const type = leaf && !(alone[i] && isInteger(alone[i] as ResolvedType)) ? withoutRanges(leafType(leaf) as ResolvedType) : alone[i]
-        return type ? this.shownArg(type === alone[i] ? arg : (leaf as AST.Expr), () => type) : (exprText(arg) ?? '...')
-      }
-      const shown = args.map(shownAt).join(', ')
-      const floatedHere = convert < 0 ? undefined : floatedAt.get(fitting[0])?.[convert]
-      const leaf = floatedHere?.leaf
-      const why = !floatedHere || !leaf ? ''
-        : `: an integer is made a float only with as, as in ${exprText(leaf) ?? this.place(expr, convert)} as ${typeToString(floatedHere.float)}`
-      return fail(found.length === 0 ? `no function '${name}' accepts (${shown})${why}` : `'${name}' is ambiguous for (${shown})`)
-    }
-    this.picked.set(expr, found[0].member)
-    return found[0].member
-  }
-
   // The type an expression has by itself, or null where it has an error of
   // its own, which is not reported: whoever asks goes on to check the
   // expression, against a type that may be the one thing it lacked. A call
@@ -8627,18 +8135,13 @@ class CheckContext {
       }
       this.receivers.set(call, receiver)
       // A builtin is a function too, unless something of the program has
-      // its name. In an instance, so is a function of the site's (see
-      // callAtSite), which the call finds for itself.
-      const inst = this.currentInstance
-      const atSite = !sym && inst !== null && inst.site !== this && !BUILTIN_NAMES.has(name) && !PRIMITIVE_NAMES.has(name) && this.atSite(inst, name).length > 0
-      // A variable with a builtin's name hides nothing (10): max.max(4) is
-      // max(max, 4), the builtin.
+      // its name. A variable with a builtin's name hides nothing (10):
+      // max.max(4) is max(max, 4), the builtin.
       const value = sym?.kind === 'local' || sym?.kind === 'param' || sym?.kind === 'return' || sym?.kind === 'global' || sym?.kind === 'def'
-      const callable = sym?.kind === 'generic' || sym?.kind === 'func' || ((!sym || value) && BUILTIN_NAMES.has(name)) || atSite
+      const callable = sym?.kind === 'generic' || sym?.kind === 'func' || ((!sym || value) && BUILTIN_NAMES.has(name))
       // With nothing that could take it, what is wrong with the receiver is
-      // all there is to say. Functions that share the name and a generic
-      // find that out for themselves.
-      const single = sym?.kind === 'func' && !this.shared(name) ? sym : null
+      // all there is to say. A generic finds that out for itself.
+      const single = sym?.kind === 'func' ? sym : null
       const first = single?.type.params[0]?.type
       if (!type && (!callable || (single && !(first && this.fits(receiver, first))))) {
         // The function is named all the same, as it is in f(x) with x wrong:
@@ -8671,109 +8174,6 @@ class CheckContext {
     return result
   }
 
-  // In an instance whose chain was started by another module's code: where
-  // the generic's own module has no function of this name that takes the
-  // call's arguments, the site's functions of the name, under the names
-  // this module calls them by (hash@main); null where the call is the
-  // module's own. A library's functions come first and cannot be replaced
-  // from outside, and only the callee of a call is looked up at the site:
-  // the types, globals and helpers of a generic's body are always its own
-  // module's. The instance is then the site's own (see Instance.usedSite).
-  private callAtSite(expr: AST.CallExpr, name: string): string[] | null {
-    const inst = this.currentInstance
-    const site = inst?.site
-    if (!inst || !site || site === this) return null
-    const own = this.lookup(name)
-    // A builtin and a cast are the language's: where the generic's module
-    // has no function of the name, they answer, whatever the site declares.
-    if (!own && (BUILTIN_NAMES.has(name) || PRIMITIVE_NAMES.has(name))) return null
-    if (own?.kind === 'func') {
-      const args = expr.args.flatMap((a) => (a.value ? [a.value] : []))
-      const takes = (member: string) => {
-        const sym = this.moduleScope.symbols.get(member)
-        return sym?.kind === 'func' && sym.type.params.length === args.length && args.every((arg, i) => this.fits(arg, sym.type.params[i].type))
-      }
-      if ((this.overloads.get(name) ?? [name]).some(takes)) return null
-    }
-    // What the call is depends on the site from here, also where the site
-    // has nothing of the name: another site may have the function.
-    const members = this.atSite(inst, name)
-    if (members.length === 0) return null
-    const bound = new Map<string, string>()
-    this.siteMembers.set(expr, bound)
-    return members.map((member) => {
-      const sym = site.moduleScope.symbols.get(member) as Symbol & { kind: 'func' }
-      const alias = this.externFunc(site, member)
-      if (!this.moduleScope.symbols.has(alias)) this.moduleScope.symbols.set(alias, { kind: 'func', type: sym.type })
-      bound.set(alias, member)
-      return alias
-    })
-  }
-
-  // For each call callAtSite looked up, the site's name each alias it gave
-  // stands for there. Per call: one function the site imports under two
-  // names is one alias, and the name is the one this call used.
-  private siteMembers = new WeakMap<AST.CallExpr, Map<string, string>>()
-
-  // The site's function a call of an instance's body is, by the alias it is
-  // called by here: used by the instance, though nothing in its own module
-  // calls it. Only the one the call picks, of the functions of its name (#139).
-  private calledAtSite(expr: AST.CallExpr, alias: string): void {
-    const inst = this.currentInstance
-    const site = inst?.site
-    const member = this.siteMembers.get(expr)?.get(alias)
-    if (!inst || !site || member === undefined) return
-    const calls = site.calledFromInstances.get(member) ?? []
-    const call = { path: this.filePath ?? '', offset: expr.callee.span.start % INSTANCE_STRIDE, label: inst.label }
-    if (!calls.some((c) => c.path === call.path && c.offset === call.offset)) calls.push(call)
-    site.calledFromInstances.set(member, calls)
-  }
-
-  // The functions of the name an instance's site has for a call of its body,
-  // by their names there. The instance depends on the site from then on, and
-  // holds what was found by the names the body calls them (see sharedWith).
-  private atSite(inst: Instance, name: string): string[] {
-    const site = inst.site
-    const members = site.functionsNamed(name)
-    inst.usedSite = true
-    inst.lookedUp.set(name, members.map((member) => this.externName(site.originOf(member))))
-    return members
-  }
-
-  // Whether an instance made for one site's code is what another site's
-  // code would get: each name its body, and the body of each instance it
-  // calls, looked up at its site stands for the same functions at this one.
-  // A generic's module is a site of its own that looks up nothing.
-  private sharedWith(inst: Instance, site: CheckContext): boolean {
-    const seen = new Set<Instance>()
-    const alike = (one: Instance): boolean => {
-      if (seen.has(one)) return true
-      seen.add(one)
-      for (const [name, found] of one.lookedUp) {
-        const there = site === one.owner ? [] : site.functionsNamed(name)
-        const names = there.map((member) => one.owner.externName(site.originOf(member)))
-        if (names.length !== found.length || names.some((n, i) => n !== found[i])) return false
-      }
-      return one.requests.every(alike)
-    }
-    return alike(inst)
-  }
-
-  // The module's functions of a name that an instance of another module's
-  // generic can call, by the names they are known by here: not a comptime
-  // function parameter's, and not a test's.
-  functionsNamed(name: string): string[] {
-    return (this.overloads.get(name) ?? [name]).filter((member) => {
-      const sym = this.moduleScope.symbols.get(member)
-      return sym?.kind === 'func' && !sym.alias
-    })
-  }
-
-  // Whether several functions of the module share this name
-  private shared(name: string): boolean {
-    return (this.overloads.get(name)?.length ?? 1) > 1
-  }
-
   // The pointer type a function takes as its first argument, where the
   // receiver of a method call is a value of what that pointer points to.
   // A literal is no such value: passed for a pointer it is data in memory,
@@ -8787,8 +8187,7 @@ class CheckContext {
       return u.kind === 'pointer' && typeAssignable(u.pointee, receiver) && !this.fits(value, type)
     }
     if (sym.kind === 'func') {
-      // Of functions that share the name, another may take the value.
-      const first = this.shared(name) ? undefined : sym.type.params[0]?.type
+      const first = sym.type.params[0]?.type
       return first && pointsTo(first) ? typeToString(first) : null
     }
     if (sym.kind !== 'generic' || !sym.valid) return null
@@ -10045,8 +9444,8 @@ class CheckContext {
           const addr = this.addressOfIndex(expr.operand)
           if (addr) return addr
         }
-        // Inferred again (the argument of a call of a shared name, of a
-        // generic, a method's receiver), a place & gave the address of has
+        // Inferred again (the argument of a call of a generic, a method's
+        // receiver), a place & gave the address of has
         // that address as its type already: it is not taken twice.
         if (this.addressed.has(expr.operand)) return operandType
         // A refused value (a type's name) has no address to say anything of
@@ -11651,7 +11050,7 @@ class CheckContext {
         this.error(expr.span.start, `match on ${typeToString(subjectType)} does not handle ${spoken(missing)}: add an arm for each, or a _ arm`)
       }
       this.declare(expr)
-    } else if (!catchAll && !unknownCover && !anyRefused && !expr.comptimeIf && subjectType !== RECOVERY && !unresolved(subjectType)) {
+    } else if (!catchAll && !unknownCover && !anyRefused && subjectType !== RECOVERY && !unresolved(subjectType)) {
       // Any other match covers every value too (#212): a _ arm, both bools,
       // or each value of a small ranged subject. Any other subject (a
       // pointer, a slice, a struct) takes no literal pattern: only _ covers it.
@@ -12026,13 +11425,15 @@ class CheckContext {
         this.invalid(sym)
         this.error(offset, message)
       }
-      // A parameter is a type or a number: comptime T: type, comptime n: u32.
+      // A parameter is a type, a number or a function: comptime T: type,
+      // comptime n: u32, comptime hash: (T) -> u32.
       const kindOf = (p: AST.Field) =>
         isTypeParam(p) ? (/^[A-Z]/.test(p.ident ?? '') ? 'type' : null)
         : p.comptime && p.ident && this.namesIntegerType(p.type) ? 'value'
+        : p.comptime && p.ident && /^[a-z_]/.test(p.ident) && p.type.kind === 'FuncType' ? 'func'
         : null
-      if (decl.params.length === 0 || decl.params.some((p) => kindOf(p) === null)) {
-        reject(decl.span.start, `generic type '${decl.ident}' takes comptime type and integer parameters only, as (comptime n: u32, comptime T: type)`)
+      if (decl.params.length === 0 || decl.params.some((p) => kindOf(p) === null) || decl.params.every((p) => kindOf(p) === 'func')) {
+        reject(decl.span.start, `generic type '${decl.ident}' takes comptime type, integer and function parameters only, as (comptime n: u32, comptime T: type, comptime hash: (T) -> u32)`)
         continue
       }
       const names = new Set<string>()
@@ -12041,6 +11442,9 @@ class CheckContext {
         if (kindOf(p) === 'value') {
           const problem = this.comptimeParamProblem(p, decl.params)
           if (problem) reject(p.span.start, problem)
+        } else if (kindOf(p) === 'func') {
+          if (names.has(name)) reject(p.span.start, `parameter '${name}' is declared twice`)
+          names.add(name)
         } else if (names.has(name)) reject(p.span.start, `type parameter '${name}' is declared twice`)
         else if (this.isTypeName(name)) reject(p.span.start, `type parameter '${name}' has the name of a type declared in this module`)
         else if (this.variantNames.has(name)) reject(p.span.start, `type parameter '${name}' has the name of a variant declared in this module`)
@@ -12116,12 +11520,89 @@ class CheckContext {
   // The arguments of a generic type as written, each resolved for its
   // parameter: a type, or for a value parameter its number in the
   // parameter's type. Null, with the error reported, where one is neither.
-  private typeFuncArgs(type: AST.TypeApply, params: readonly AST.Field[], owner: CheckContext): (ResolvedType | bigint)[] | null {
-    const args: (ResolvedType | bigint)[] = []
+  // The functions an application of a generic type is given, by its
+  // parameters' places, each checked against its parameter's type with the
+  // type and value arguments in it: a function of a module (not a nested
+  // function or a test's), which the type then names.
+  // The module's declarations, for collectFuncEarly
+  private moduleDecls: readonly AST.Declaration[] = []
+  // The declarations collected before their turn (collectFuncEarly)
+  private collectedEarly = new Set<AST.Declaration>()
+
+  // A function of the module that a generic type is given, Box(u32, hash),
+  // where the type is resolved before the module's functions are collected
+  // (a type alias, a signature above the function): its declaration, or the
+  // import that has it, is collected now. Its own types are declared by then.
+  private collectFuncEarly(name: string): void {
+    if (this.lookup(name)) return
+    const declares = (decl: AST.Declaration): boolean => {
+      if (decl.kind === 'FuncDecl') return decl.ident === name && !isGenericDecl(decl)
+      if (decl.kind === 'ExportDecl') return decl.item.kind === 'FuncDecl' && declares(decl.item)
+      if (decl.kind === 'ImportDecl') return decl.items.some((i) => i.item.kind === 'ImportFunc' && i.item.ident === name)
+      return false
+    }
+    const decl = this.moduleDecls.find(declares)
+    if (!decl || this.collectedEarly.has(decl)) return
+    this.collectedEarly.add(decl)
+    const scope = this.currentScope
+    this.currentScope = this.moduleScope
+    try {
+      this.collectDeclaration(decl)
+    } finally {
+      this.currentScope = scope
+    }
+  }
+
+  private typeFuncFuncs(name: string, params: readonly AST.Field[], args: readonly (ResolvedType | bigint | FuncArgAt)[], owner: CheckContext): (BrandFunc | undefined)[] | null {
+    const bound = new Map<string, ResolvedType>()
+    params.forEach((p, i) => {
+      const a = args[i]
+      if (a === undefined || isFuncArgAt(a)) return
+      bound.set(p.ident as string, typeof a === 'bigint' ? comptimeInt(a) : a)
+    })
+    const out: (BrandFunc | undefined)[] = []
+    for (const [i, p] of params.entries()) {
+      const a = args[i]
+      if (!isFuncArgAt(a)) {
+        out.push(undefined)
+        continue
+      }
+      const inCopy = BOUND_FUNC_ARGS.get(a.funcArg)
+      if (!inCopy && a.funcArg.kind === 'IdentExpr') this.collectFuncEarly(a.funcArg.name)
+      const value = inCopy ?? this.evalComptimeArg(name, p, a.funcArg, a.place.replace(/ of '.*'$/, ''), owner)
+      if (value?.kind !== 'func') return null
+      if (value.sets || value.shown) {
+        this.error(a.funcArg.span.start, `${a.place} must be a function declared at module level: a generic type is given no nested function or function of a test`)
+        return null
+      }
+      const wanted = owner.comptimeParamType(p, bound)
+      if (!wanted) return null
+      if (!sameSignature(wanted, value.type)) {
+        const written = a.funcArg.kind === 'IdentExpr' ? a.funcArg.name : value.name
+        this.error(a.funcArg.span.start, `'${written}' is ${signatureText(value.type)}, but '${name}' needs ${p.ident}: ${signatureText(wanted)}`)
+        return null
+      }
+      const origin = this.originOf(value.name)
+      out.push({ param: p.ident as string, shown: origin.name, type: value.type, origin })
+    }
+    return out
+  }
+
+  private typeFuncArgs(type: AST.TypeApply, params: readonly AST.Field[], owner: CheckContext): (ResolvedType | bigint | FuncArgAt)[] | null {
+    const args: (ResolvedType | bigint | FuncArgAt)[] = []
     let ok = true
     type.args.forEach((arg, i) => {
       const param = params[i]
       const place = `argument ${i + 1} of '${type.name}'`
+      // A function, found once the types it is checked against are known
+      if (param && isTypeFuncFunc(param)) {
+        if (arg.kind === 'ValueArg') args.push({ funcArg: arg.value, place })
+        else {
+          this.error(arg.span.start, `${place} must be the name of a function: ${param.ident} is a comptime function parameter`)
+          ok = false
+        }
+        return
+      }
       if (param && !isTypeParam(param)) {
         const value = this.typeFuncValue(arg, param, owner, place)
         if (value === null) ok = false
@@ -12202,30 +11683,35 @@ class CheckContext {
     const typefunc = sym?.kind === 'typefunc' && sym.valid ? sym : null
     // With the wrong number of arguments, which parameter each was meant
     // for is not known: each is only resolved as what it is.
-    const args = typefunc && !problem
+    const written = typefunc && !problem
       ? this.typeFuncArgs(type, typefunc.decl.params, typefunc.owner)
       : type.args.map((a) => (a.kind === 'ValueArg' ? 0n : this.resolveType(a)))
     if (problem) this.error(at, problem)
     // Where the generic type's declaration has the error, that is all.
-    if (problem || !typefunc || !args) return this.applicationFailed(typefunc?.owner)
+    if (problem || !typefunc || !written) return this.applicationFailed(typefunc?.owner)
     const params = typefunc.decl.params
     if (this.errorsReported > before) return this.applicationFailed(typefunc.owner)
-    const vague = args.findIndex((a) => typeof a !== 'bigint' && !hasOwnType(a))
+    const funcs = this.typeFuncFuncs(name, params, written, typefunc.owner)
+    if (!funcs) return this.applicationFailed(typefunc.owner)
+    const args = written.map((a, i) => (isFuncArgAt(a) ? funcs[i] : a)) as (ResolvedType | bigint | BrandFunc)[]
+    const vague = args.findIndex((a) => typeof a !== 'bigint' && !isBrandFunc(a) && !hasOwnType(a))
     if (vague >= 0) {
       this.error(type.args[vague].span.start, `type argument ${params[vague].ident} of '${name}' must be a concrete type`)
       return RECOVERY
     }
 
     const owner = typefunc.owner
-    const argText = (a: ResolvedType | bigint) => (typeof a === 'bigint' ? String(a) : typeToString(a))
+    const argText = (a: ResolvedType | bigint | BrandFunc) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? a.shown : typeToString(a))
     const shown = `${name}(${args.map(argText).join(', ')})`
+    const given = args.filter(isBrandFunc)
+    const brand: Brand | undefined = given.length > 0 ? { key: given.map((f) => brandKeyOf(f)).join('|'), funcs: given } : undefined
     // While declarations are still being collected a type can hold a
     // reference to one declared further down. What is resolved then is not
     // kept: the same application resolves to the finished type later.
     const settled = owner.pendingTypeNames.size === 0 && this.pendingTypeNames.size === 0
     // By what the arguments are and by how they were written: Vec(Meters) and
     // Vec(u32) are one type, and each reads as it was written.
-    const key = `${args.map((a) => (typeof a === 'bigint' ? String(a) : canonicalKey(a))).join('|')} ${shown}`
+    const key = `${args.map((a) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? brandKeyOf(a) : canonicalKey(a))).join('|')} ${shown}`
     const cached = settled ? typefunc.cache.get(key) : undefined
     if (cached) return cached
     // The same application again, inside its own body: the type it makes,
@@ -12259,9 +11745,9 @@ class CheckContext {
       owner.applyTooLarge = true
       return RECOVERY
     }
-    const bound = new Map(params.map((p, i): [string, ResolvedType] => {
+    const bound = new Map(params.flatMap((p, i): [string, ResolvedType][] => {
       const a = args[i]
-      return [p.ident as string, typeof a === 'bigint' ? comptimeInt(a) : a]
+      return isBrandFunc(a) ? [] : [[p.ident as string, typeof a === 'bigint' ? comptimeInt(a) : a]]
     }))
     const body = cloneAst(typefunc.decl.body, 0, boundSubst(bound)) as AST.Type
     owner.applyDepth++
@@ -12273,6 +11759,7 @@ class CheckContext {
     const outerError = owner.applyError
     owner.applyError = null
     const resolved = named(shown, owner.resolveType(body))
+    if (brand) resolved.brand = brand
     // (Set by error() while the body was resolved, which the compiler cannot see)
     const bodyError = owner.applyError as CheckContext['applyError']
     owner.applyError = outerError ?? bodyError
@@ -12332,7 +11819,7 @@ class CheckContext {
     const listed = owner.applications.get(typefunc.decl)
     const applied = listed ?? []
     const known = applied.findIndex((a) => a.shown === shown)
-    const held = args.map((a) => (typeof a === 'bigint' ? comptimeInt(a) : a))
+    const held = args.map((a) => (typeof a === 'bigint' ? comptimeInt(a) : isBrandFunc(a) ? a.type : a))
     if (known < 0) {
       const length = applied.length
       probeMade(() => {
@@ -12465,8 +11952,11 @@ class CheckContext {
       return fail(expr.span.start, `'${name}' takes positional arguments`)
     }
     const explicit = expr.args.length === params.length
-    // A comptime function parameter is always written, in either form.
-    const runtimeCount = params.length - inferable.length
+    // A comptime function parameter is written in either form, but where a
+    // generic type of a parameter is given it, Set(K, hash, eq): it is then
+    // found, with the type parameters, from that argument's type.
+    const fromTypes = typeGivenFuncs(params)
+    const runtimeCount = params.length - inferable.length - fromTypes.length
     if (!explicit && expr.args.length !== runtimeCount) {
       // A generic with comptime function parameters only has the one form.
       const receiver = this.receivers.has(expr) && runtimeCount > 0 ? 1 : 0
@@ -12475,7 +11965,7 @@ class CheckContext {
     }
     const pairs: { param: AST.Field; arg: AST.Expr; index: number }[] = []
     for (const param of params) {
-      if (isInferable(param) && !explicit) continue
+      if ((isInferable(param) || fromTypes.includes(param)) && !explicit) continue
       pairs.push({ param, arg: expr.args[pairs.length].value as AST.Expr, index: pairs.length })
     }
     // An argument that stands for a comptime parameter is not a value,
@@ -12502,6 +11992,31 @@ class CheckContext {
         else return fail()
       }
     } else {
+      // A function a generic type of an argument was given: it decides type
+      // parameters as a function written for the parameter does.
+      for (const param of fromTypes) {
+        const fn = param.ident as string
+        let given: BrandFunc | undefined
+        for (const { param: p, arg } of pairs) {
+          if (p.comptime || !funcInApply(p.type, fn)) continue
+          const reported = this.errorsReported
+          const type = this.peek(arg)
+          if (unresolved(type) || this.errorsReported > reported) return fail()
+          given = givenFuncOf(p.type, type, fn, (typeName) => {
+            const found = sym.owner.typeFuncNamed(typeName)
+            return found?.kind === 'typefunc' ? found.decl.params : undefined
+          })
+          if (given) break
+        }
+        if (!given) {
+          const applied = pairs.map(({ param: p }) => (p.comptime ? undefined : applyGiven(p.type, fn))).find((a) => a)
+          return fail(
+            expr.span.start,
+            `cannot infer ${fn} for '${name}': no argument is a ${applied ? typeText(applied) : 'type'} made with a function for it; write the comptime arguments`,
+          )
+        }
+        funcs.set(param, { kind: 'func', name: this.nameOfOrigin(given.origin as { ctx: CheckContext; name: string }), type: given.type })
+      }
       // What the call found the first time it was come to is what it finds now.
       let found = this.inferred.get(expr)
       if (found === undefined) {
@@ -12637,6 +12152,12 @@ class CheckContext {
     const mentions = (type: AST.Type, of: readonly string[]) => mentionsUnbound(type, of, bound, expand)
     const match = (pattern: AST.Type, actual: ResolvedType, into: Map<string, ResolvedType>, value = true) =>
       matchType(pattern, actual, typeParams, into, value, expand)
+    // The functions found through the types of arguments (typeGivenFuncs)
+    for (const [param, given] of funcs) {
+      if (pairs.some((p) => p.param === param) || !mentions(param.type, typeParams)) continue
+      match(param.type, given.type, bound, false)
+      typed.push(param)
+    }
     for (const { param, arg, index } of pairs) {
       if (!mentions(param.type, typeParams)) continue
       // The signature of a function given for a comptime parameter decides
@@ -12850,7 +12371,7 @@ class CheckContext {
 
   // A look whose errors go too: it asks whether something would check, where
   // a no is an answer and not yet a mistake. A call that fails in one is not
-  // remembered as failed (see `picked`): its error is yet to be reported.
+  // remembered as failed (see `methodCalls`): its error is yet to be reported.
   attempt<T>(expr: AST.Expr | null, look: () => T): T {
     this.attempting++
     try {
@@ -12976,13 +12497,6 @@ class CheckContext {
         this.error(arg.span.start, `${place} of '${callee}' must be the name of a function: ${param.ident} is a comptime function parameter`)
         return null
       }
-      // Functions that share the name are told apart by the arguments of a
-      // call, and here there are none.
-      if (this.shared(arg.name) && target === this.moduleScope.symbols.get(arg.name)) {
-        for (const member of this.overloads.get(arg.name) ?? []) this.recordReference(member, arg.span.start)
-        this.error(arg.span.start, `${place} of '${callee}' must be the name of a function: ${param.ident} is a comptime function parameter ('${arg.name}' has several overloads)`)
-        return null
-      }
       this.recordReference(arg.name, arg.span.start)
       // A nested function is given by its path, with what it captures and
       // writes, which the instance takes and gives back (N29, N30); a
@@ -13042,22 +12556,8 @@ class CheckContext {
     const requester = this.currentInstance
     // A look at a generic's body asks for nothing to be made
     if (requester?.probe) return null
-    const site = requester?.site ?? this
     const owner = sym.owner
-    let existing = sym.instances.get(key)
-    // One that called functions of another module's for want of the
-    // generic's own is that module's, unless this site's functions of the
-    // names are the same ones: otherwise this site gets a copy of its own,
-    // calling its own functions. A module's chains are all checked before
-    // the next module is, so what an instance looked up is known by the time
-    // another module can ask. A copy is kept under the key and its site's
-    // tag, apart by a space, which no key has.
-    let copyKey: string | null = null
-    if (existing?.usedSite && existing.site !== site) {
-      const copies = [...sym.instances].filter(([k]) => k.startsWith(`${key} @`)).map(([, inst]) => inst)
-      existing = [existing, ...copies].find((inst) => inst.site === site || owner.sharedWith(inst, site))
-      if (!existing) copyKey = `${key} @${site.moduleTag()}`
-    }
+    const existing = sym.instances.get(key)
     if (existing) {
       requester?.requests.push(existing)
       if (!requester && !this.asked.has(existing)) this.asked.set(existing, { at, told: false })
@@ -13090,7 +12590,7 @@ class CheckContext {
       return null
     }
     const decl = bindTypes(of, comptimeParams, held, index * INSTANCE_STRIDE)
-    decl.ident = instanceName(of.ident as string, key, copyKey === null ? null : site.moduleTag(), (name) => owner.moduleScope.symbols.has(name))
+    decl.ident = instanceName(of.ident as string, key, (name) => owner.moduleScope.symbols.has(name))
 
     // A function of another module is named as it is there, with its file:
     // inc (b.ents), not by the name the generic's module calls it.
@@ -13117,25 +12617,17 @@ class CheckContext {
       depth,
       chain,
       owner,
-      site,
-      usedSite: false,
-      lookedUp: new Map(),
       requests: [],
       hidden: hiddenCaptures(held),
       askedBy: { module: false, program: false, tests: new Set() },
-      askers: new Set(),
     }
     requester?.requests.push(inst)
     if (!requester) {
       this.asked.set(inst, { at, told: false })
       this.askedFor(inst)
     }
-    sym.instances.set(copyKey ?? key, inst)
+    sym.instances.set(key, inst)
     owner.instances.push(inst)
-    // Its comptime ifs are decided on the numbers and types it was given:
-    // what a branch not taken asks for is never asked (pow's pow(e - 1, x)
-    // at e = 0).
-    if (!sym.signatureOnly) owner.decideComptimeIfs(decl.body)
     if (!sym.signatureOnly) owner.instanceQueue.push(inst)
     // The signature exists from here on, which is all a call needs. The body
     // waits for drainInstances. Its value parameters are numbers in it now;
@@ -13156,10 +12648,7 @@ class CheckContext {
     if (this.openTests.length > 0) inst.askedBy.tests.add(this.filePath ?? '')
     else {
       inst.askedBy.module = true
-      if (this.inProgram) {
-        inst.askedBy.program = true
-        inst.askers.add(this)
-      }
+      if (this.inProgram) inst.askedBy.program = true
     }
   }
 
@@ -13169,6 +12658,13 @@ class CheckContext {
   // other modules, is called by its own name; any other by its name and its
   // module's (ascending@main), which is what tells instances for two
   // modules' functions of one name apart.
+  // The name this module knows a function by, from where it is declared
+  nameOfOrigin(origin: { ctx: CheckContext; name: string }): string {
+    const alias = this.externName(origin)
+    if (origin.ctx !== this) this.externs.set(alias, { module: origin.ctx.filePath as string, name: origin.name })
+    return alias
+  }
+
   externFunc(from: CheckContext, known: string): string {
     const origin = from.originOf(known)
     const alias = this.externName(origin)
@@ -13323,10 +12819,7 @@ class CheckContext {
       const index = MAX_INSTANCES - this.probed.size
       if (sym.decl.span.end >= INSTANCE_STRIDE || index <= this.instances.length + 1) continue
       looked = true
-      // What a field use names may depend on what a comptime if decides of
-      // the stand-ins, which stand for no real argument: such a look keeps
-      // no field use
-      this.onlyNames(() => this.attempt(null, () => this.probe(sym.decl, index)), !hasComptimeIf(sym.decl.body))
+      this.onlyNames(() => this.attempt(null, () => this.probe(sym.decl, index)))
     }
     return looked
   }
@@ -13362,16 +12855,11 @@ class CheckContext {
       depth: 1,
       chain: { size: 1, keySize: 0, stopped: false },
       owner: this,
-      site: this,
-      usedSite: false,
-      lookedUp: new Map(),
       requests: [],
       hidden: hiddenCaptures(held),
       askedBy: { module: false, program: false, tests: new Set() },
-      askers: new Set(),
       probe: true,
     }
-    this.decideComptimeIfs(decl.body)
     const prev = this.currentInstance
     this.currentInstance = inst
     try {
@@ -13387,11 +12875,10 @@ class CheckContext {
   // was: the look adds to them only (a Map and a Set keep the order things
   // are added in), and what it added is of no code (codegen reads them as
   // the program's: the types of usesMemory, the literals settleLiterals lays out).
-  private onlyNames(look: () => void, fields = true): void {
+  private onlyNames(look: () => void): void {
     // What names are, kept; and the scratch of one application of a generic
     // type, cleared at the next (applyMade), which nothing reads after it
-    const kept = new Set<unknown>([this.references, this.symbolRefs, this.fieldDecls, this.firstUses, this.varFrames, this.applyMade])
-    if (fields) kept.add(this.fieldUses)
+    const kept = new Set<unknown>([this.references, this.symbolRefs, this.fieldDecls, this.firstUses, this.varFrames, this.applyMade, this.fieldUses])
     type Table = Map<unknown, unknown> | Set<unknown> | unknown[]
     // Each Map and Set notes the keys the look adds to it, which are taken
     // out after it: as many as it added, not as many as the table holds.
@@ -13495,15 +12982,12 @@ class CheckContext {
     for (const { name, offset, called } of names) {
       if (locals.has(name) || nestedNames.has(name)) continue
       if (!this.moduleScope.symbols.has(name)) continue
-      // Which of the functions that share a name a call means is known only
-      // in an instance: all of them count as used, until the instances say
-      // which they call (see settleGuesses).
-      for (const known of this.overloads.get(name) ?? [name]) {
-        if (!this.moduleScope.symbols.has(known)) continue
-        this.recordReference(known, offset)
-        const def = this.symbolDefOffsets.get(known)
-        if (called && def !== undefined) this.guessedCalls.push({ generic: decl, def, use: offset })
-      }
+      // Whether a call means the function of the name, or a member of its
+      // receiver, is known only in an instance: it counts as a use until the
+      // instances say what they call (see settleGuesses).
+      this.recordReference(name, offset)
+      const def = this.symbolDefOffsets.get(name)
+      if (called && def !== undefined) this.guessedCalls.push({ generic: decl, def, use: offset })
     }
     // A type parameter is in no instance: the copy is made without it, and
     // with the type in the place of every use. Where it is declared and used
@@ -13525,13 +13009,7 @@ class CheckContext {
   // written by hand in the generic's place would have registered them: the
   // instances of one generic follow each other in the order of their names,
   // as their code does. Without this a generic with a string in its body and
-  // its hand-written twin would differ in every address. An instance that
-  // depends on its site is placed by its arguments and the tag of the first
-  // module of the program whose code asks for it (placedAt), which is the
-  // site that asked first in the build without tests: a test build, whose
-  // tests and the modules they import can ask before the program does, then
-  // lays out the program's instances as that build does (9.0). Until the
-  // program is checked, its site's.
+  // its hand-written twin would differ in every address.
   private placeInstanceLiterals(): void {
     const own = this.pendingLiterals.filter((lit) => lit.id < INSTANCE_STRIDE)
     if (own.length === this.pendingLiterals.length) return
@@ -13539,27 +13017,15 @@ class CheckContext {
       const base = inst.index * INSTANCE_STRIDE
       return this.pendingLiterals.filter((lit) => lit.id >= base && lit.id < base + INSTANCE_STRIDE)
     }
-    const placedBy = (inst: Instance) => {
-      if (!inst.usedSite) return inst.name
-      // The name without its site's tag (instanceName), then the module's
-      const tag = `@${inst.site.moduleTag()}`
-      const plain = inst.name.endsWith(`>${tag}`) ? inst.name.slice(0, -tag.length) : inst.name
-      return `${plain}@${(inst.placedAt ?? inst.site).moduleTag()}`
-    }
     const placed: { at: number; literals: PendingLiteral[] }[] = []
     for (const [generic, at] of this.literalSlots) {
-      const instances = this.instances.filter((inst) => inst.of === generic).sort((a, b) => (placedBy(a) < placedBy(b) ? -1 : 1))
+      const instances = this.instances.filter((inst) => inst.of === generic).sort((a, b) => (a.name < b.name ? -1 : 1))
       placed.push({ at, literals: instances.flatMap(ofInstance) })
     }
     // Slots were noted in source order: filling the last one first leaves the
     // positions of the earlier ones as they were noted.
     for (const { at, literals } of placed.reverse()) own.splice(at, 0, ...literals)
     this.pendingLiterals = own
-  }
-
-  // The literals placed again once the program is checked (placeShared)
-  placeAgain(): void {
-    this.placeInstanceLiterals()
   }
 
   // An offset inside an instance, as the place in the generic's source it was
@@ -13575,15 +13041,6 @@ class CheckContext {
     // and while that call is inside an instance, the one that asked for that.
     // Each is in the module of the code that made it.
     const notes: NonNullable<TypeError['notes']> = [...said]
-    // A function the call wants that the site has as a generic: only the
-    // site's plain functions are looked up, which the message alone would
-    // not say.
-    const wanted = /^no function '([^']+)' accepts/.exec(message)?.[1]
-    const siteGeneric = wanted !== undefined && inst.lookedUp.has(wanted) && inst.site.moduleScope.symbols.get(wanted)?.kind === 'generic'
-    const genericAt = siteGeneric ? inst.site.symbolDefOffsets.get(wanted) : undefined
-    if (wanted !== undefined && genericAt !== undefined) {
-      notes.push({ offset: genericAt, message: `the site's '${wanted}' is generic, and only plain functions are looked up at the site:`, path: inst.site.filePath })
-    }
     let from = inst.requestedIn
     for (let at = inst.requestedAt; notes.length < said.length + MAX_NOTES; ) {
       const note = { offset: at % INSTANCE_STRIDE, message: 'required from' }
@@ -14256,12 +13713,12 @@ class CheckContext {
       }
     }
     for (const [known, sym] of this.moduleScope.symbols) {
-      // Not a name that could have been meant: an instance's, the one a
-      // function that shares its name is known by, another module's function
-      // an instance calls, or one the code being checked cannot see. An
+      // Not a name that could have been meant: an instance's, another
+      // module's function an instance calls, or one the code being checked
+      // cannot see. An
       // import that cannot be called is named as the import writes it, not
       // by the % the checker knows it by (callableName).
-      if (known.includes('<') || known.includes(':') || known.includes('@') || !this.lookup(known) || !meant(sym, known)) continue
+      if (known.includes('<') || known.includes('@') || !this.lookup(known) || !meant(sym, known)) continue
       const candidate = known.startsWith('%') ? known.slice(1) : known
       const dist = editDistance(name, candidate)
       if (dist < bestDist) {
@@ -14473,9 +13930,9 @@ class CheckContext {
       if (refs && !refs.includes(refOffset)) {
         refs.push(refOffset)
       }
-      // A call in a generic's body may mean one function of a name in one
-      // instance and another in the next: the use is the one the first
-      // instance means, as everything else in the body is shown.
+      // A call in a generic's body may mean a function in one instance and
+      // a member in the next: the use is the one the first instance means,
+      // as everything else in the body is shown.
       if (!instance || instance.first || !this.firstUses.has(refOffset)) this.symbolRefs.set(refOffset, defOffset)
       if (instance?.first) this.firstUses.add(refOffset)
     } else if (!scoped && !instance && this.pendingTypeNames.has(name)) {
@@ -14519,6 +13976,86 @@ export function isGenericDecl(decl: AST.FuncDecl): boolean {
 
 function genericParams(decl: AST.FuncDecl): AST.Field[] {
   return (decl.signature.input as AST.CompositeType).fields
+}
+
+// The generic type that a type a parameter writes gives this comptime
+// function parameter, Set(K, hash, eq) in *mut Set(K, hash, eq)
+function applyGiven(type: AST.Type, name: string): AST.TypeApply | undefined {
+  if (type.kind === 'TypeApply') return type.args.some((a) => a.kind === 'ValueArg' && a.value.kind === 'IdentExpr' && a.value.name === name) ? type : undefined
+  if (type.kind === 'PointerType') return applyGiven(type.pointee, name)
+  if (type.kind === 'OptionalType') return applyGiven(type.type, name)
+  if (type.kind === 'IndexedType') return applyGiven(type.element, name)
+  if (type.kind === 'CompositeType') {
+    for (const f of type.fields) {
+      const found = applyGiven(f.type, name)
+      if (found) return found
+    }
+  }
+  return undefined
+}
+const funcInApply = (type: AST.Type, name: string): boolean => applyGiven(type, name) !== undefined
+
+// The comptime function parameters of a generic that a generic type of
+// another parameter is given (see inferGenericCall)
+function typeGivenFuncs(params: readonly AST.Field[]): AST.Field[] {
+  return params.filter((p) => p.comptime && !isInferable(p) && params.some((q) => !q.comptime && funcInApply(q.type, p.ident as string)))
+}
+
+// The function the type of an argument was given where the parameter's type
+// writes this comptime function parameter
+function givenFuncOf(pattern: AST.Type, actual: ResolvedType, name: string, paramsOf: (typeName: string) => readonly AST.Field[] | undefined): BrandFunc | undefined {
+  const next = (p: AST.Type, a: ResolvedType | undefined) => (a ? givenFuncOf(p, a, name, paramsOf) : undefined)
+  const u = unwrap(actual)
+  switch (pattern.kind) {
+    // ?T makes what it is given optional, a branded name too (optionalOf)
+    case 'OptionalType':
+      return next(pattern.type, actual)
+    case 'PointerType':
+      return u.kind === 'pointer' ? next(pattern.pointee, u.pointee) : undefined
+    case 'IndexedType': {
+      if (u.kind === 'slice' || u.kind === 'array') return next(pattern.element, u.element)
+      const many = u.kind === 'pointer' ? unwrap(u.pointee) : u
+      return many.kind === 'array' ? next(pattern.element, many.element) : undefined
+    }
+    case 'CompositeType': {
+      const inner = ungroupedType(pattern)
+      if (inner !== pattern) return next(inner, actual)
+      if (u.kind !== 'tuple') return undefined
+      for (const [i, f] of pattern.fields.entries()) {
+        if (!applyGiven(f.type, name)) continue
+        const found = next(f.type, u.fields[i]?.type)
+        if (found) return found
+      }
+      return undefined
+    }
+  }
+  if (pattern.kind !== 'TypeApply') return undefined
+  const brand = brandOf(actual)
+  const at = pattern.args.findIndex((a) => a.kind === 'ValueArg' && a.value.kind === 'IdentExpr' && a.value.name === name)
+  const param = paramsOf(pattern.name)?.[at]?.ident
+  if (!brand || !param) return undefined
+  return brand.funcs.find((f) => f.param === param)
+}
+
+// A function parameter of a generic type, comptime hash: (K) -> u32
+function isTypeFuncFunc(param: AST.Field): boolean {
+  return param.comptime === true && param.type.kind === 'FuncType'
+}
+
+// A function written for one, to be found once the types are (applyTypeFunc)
+type FuncArgAt = { funcArg: AST.Expr; place: string }
+function isFuncArgAt(a: unknown): a is FuncArgAt {
+  return typeof a === 'object' && a !== null && 'funcArg' in a
+}
+function isBrandFunc(a: unknown): a is BrandFunc {
+  return typeof a === 'object' && a !== null && 'origin' in a && 'param' in a
+}
+
+// A function given to a generic type, program-wide: its module and its name
+// there
+function brandKeyOf(f: BrandFunc): string {
+  const origin = f.origin as { ctx: CheckContext; name: string }
+  return `${origin.ctx.filePath ?? ''}:${origin.name}`
 }
 
 function isTypeParam(param: AST.Field): boolean {
@@ -14606,10 +14143,11 @@ function lowerFirst(name: string): string {
 // it is written for: it is the first argument that is not a comptime one.
 // With every type parameter written, v.push(u32, 7), those come before it as
 // they do in push(u32, v, 7); a comptime function parameter is written in
-// either form.
+// either form, but one a generic type of a parameter is given (typeGivenFuncs).
 function receiverSlot(decl: AST.FuncDecl, argCount: number): number {
   const params = genericParams(decl)
-  const written = argCount === params.length ? params : params.filter((p) => !isInferable(p))
+  const fromTypes = typeGivenFuncs(params)
+  const written = argCount === params.length ? params : params.filter((p) => !isInferable(p) && !fromTypes.includes(p))
   return Math.max(0, written.findIndex((p) => !p.comptime))
 }
 
@@ -14883,66 +14421,6 @@ function sameSignature(wanted: FuncRT, given: FuncRT): boolean {
   return asStruct(wanted) === asStruct(given)
 }
 
-// The type of a tuple literal with names, as the struct `param` it meets
-// has its fields: each element with a name is the field of that name, and
-// each without one the field at its place (2.8), under the field's name.
-// (y: int(2), x: u8) for a (x: u8, y: u8) is (x: u8, y: int(2)). A tuple
-// that does not give each field once is given back as it is.
-function byFieldNames(param: ResolvedType, arg: ResolvedType): ResolvedType {
-  const p = unwrap(param)
-  const a = unwrap(arg)
-  if (p.kind !== 'tuple' || a.kind !== 'tuple' || p.fields.length !== a.fields.length) return arg
-  const given = p.fields.map((f, i) => a.fields.find((g) => g.name !== null && g.name === f.name) ?? (a.fields[i].name === null ? a.fields[i] : undefined))
-  if (given.some((g) => !g) || new Set(given).size !== given.length) return arg
-  return tuple(p.fields.map((f, i) => ({ ...f, type: given[i]!.type })))
-}
-
-// The type of an argument as the parameter it meets lays it out: a tuple
-// literal gives a struct's fields by name, or by place where an element has
-// no name (2.8), at any depth and behind &, so each of its parts is under the
-// name of the field it gives. (n: u8, at: (y: int(1), x: int(2))) for a
-// (at: Pt, n: u8) is (at: (x: int(2), y: int(1)), n: u8). What is no tuple
-// literal, or does not give each field once, stays as it is.
-function laidLiteral(expr: AST.Expr, param: ResolvedType, type: ResolvedType): ResolvedType {
-  const value = ungrouped(expr)
-  const p = unwrap(param)
-  const t = unwrap(type)
-  if (value.kind === 'UnaryExpr' && value.op === '&' && p.kind === 'pointer' && t.kind === 'pointer') {
-    return { ...t, pointee: laidLiteral(value.operand, p.pointee, t.pointee) }
-  }
-  if (value.kind !== 'TupleExpr' || p.kind !== 'tuple' || t.kind !== 'tuple') return type
-  const n = p.fields.length
-  if (t.fields.length !== n || value.elements.length !== n) return type
-  const given = p.fields.map((f, i) => {
-    const named = value.elements.findIndex((e) => e.name !== null && e.name === f.name)
-    return named >= 0 ? named : value.elements[i].name === null ? i : -1
-  })
-  if (given.some((k) => k < 0) || new Set(given).size !== n) return type
-  return tuple(p.fields.map((f, i) => {
-    const element = value.elements[given[i]]
-    const part = t.fields[given[i]].type
-    return { ...f, type: element.value ? laidLiteral(element.value, f.type, part) : part }
-  }))
-}
-
-// An argument's type with each untyped literal in it given the type of the
-// part of the parameter it would be passed for: (u32, int(1)) for a
-// (u64, u64) is (u32, u64), and the typed parts stay what they are. Only
-// tuples and pointers are looked into; anything else untyped (an array
-// literal) is the parameter's type, as a literal is. A pointer with an
-// untyped literal in it is one to a literal (&(x, 1)), whose cell is laid out
-// for the parameter: it is the parameter's kind of pointer.
-function literalsAs(param: ResolvedType, arg: ResolvedType): ResolvedType {
-  if (hasOwnType(arg)) return arg
-  const a = unwrap(arg)
-  const p = unwrap(param)
-  if (a.kind === 'tuple' && p.kind === 'tuple' && a.fields.length === p.fields.length) {
-    return { ...a, fields: a.fields.map((f, i) => ({ ...f, type: literalsAs(p.fields[i].type, f.type) })) }
-  }
-  if (a.kind === 'pointer' && p.kind === 'pointer') return { ...p, pointee: literalsAs(p.pointee, a.pointee) }
-  return param
-}
-
 // Whether a type is the recovery type, or what points to it, holds it or
 // names it: a parameter `v: *Vex(u32)` whose type did not resolve, or one
 // `v: *V` where `type V = Vex(u32)`. Nothing is said about its fields or
@@ -15093,7 +14571,8 @@ function isUnit(type: ResolvedType): boolean {
 function plain(type: ResolvedType): ResolvedType {
   switch (type.kind) {
     case 'named': {
-      if (type.type.kind === 'tuple') return type
+      // A name given functions is a type of its own (NamedRT.brand)
+      if (type.type.kind === 'tuple' || type.brand) return type
       return plain(type.type)
     }
     case 'pointer': {
@@ -15388,98 +14867,46 @@ function bindTypes(of: AST.FuncDecl, params: AST.Field[], values: ComptimeValue[
   })
   const subst = boundSubst(bound)
   const decl = (part ? { ...of, signature: cloneAst(of.signature, delta, subst) } : cloneAst(of, delta, subst)) as AST.FuncDecl
+  // A function parameter given to a generic type in the copy, Set(K, hash,
+  // eq), is the function given for it, also where no scope has its name
+  // (the signature).
+  const funcs = new Map<string, ComptimeValue & { kind: 'func' }>()
+  params.forEach((p, i) => {
+    const value = values[i]
+    if (value.kind === 'func') funcs.set(p.ident as string, value)
+  })
+  if (funcs.size > 0) {
+    const visit = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        for (const n of node) visit(n)
+        return
+      }
+      if (node === null || typeof node !== 'object' || node instanceof Uint8Array) return
+      const n = node as { kind?: string }
+      if (n.kind === 'TypeApply') {
+        for (const arg of (n as AST.TypeApply).args) {
+          const value = arg.kind === 'ValueArg' && arg.value.kind === 'IdentExpr' ? funcs.get(arg.value.name) : undefined
+          if (value) BOUND_FUNC_ARGS.set((arg as AST.ValueArg).value, value)
+        }
+      }
+      for (const [key, value] of Object.entries(n)) if (key !== 'span') visit(value)
+    }
+    visit(decl)
+  }
   const input = decl.signature.input as AST.CompositeType
   input.fields = input.fields.filter((f) => !f.comptime)
   return decl
 }
 
-// The expressions that give an expression's value where it takes its type
-// from where it is used: the last expression of each branch of an `if` or
-// arm of a `match`, the value `??` falls back to and the one it takes
-// (an element read in bounds), the value in parentheses. Itself
-// where it is none of these.
-// A branch that always exits gives nothing (`exits`, as unifyBranches
-// leaves it out).
+// The function argument of a generic type in an instance's copy that names a
+// comptime function parameter of the generic: the function given for it
+// (bindTypes)
+const BOUND_FUNC_ARGS = new WeakMap<AST.Expr, ComptimeValue & { kind: 'func' }>()
+
 // The names a block's end has handed on to the block around it, and the
 // scopes walked to find where to (keeperOf), counted for a test that they
 // grow with the blocks and not with the function.
 export const blockWork = { ended: 0, walked: 0 }
-
-function valueLeaves(expr: AST.Expr, exits: (body: AST.FuncBody | AST.Expr) => boolean): AST.Expr[] {
-  const ofBody = (body: AST.FuncBody | AST.Expr | null): AST.Expr[] => {
-    if (!body || exits(body)) return []
-    if (body.kind === 'ArrowBody') return valueLeaves(body.expr, exits)
-    if (body.kind !== 'Block') return valueLeaves(body as AST.Expr, exits)
-    const last = body.stmts.at(-1)
-    return last?.kind === 'ExpressionStmt' ? valueLeaves(last.expr, exits) : []
-  }
-  switch (expr.kind) {
-    case 'IfExpr':
-      return [expr.thenBranch, ...expr.elifs.map((e) => e.thenBranch), expr.else_].flatMap(ofBody)
-    case 'MatchExpr':
-      return expr.arms.flatMap((arm) => ofBody(arm.body))
-    case 'GroupExpr':
-      return valueLeaves(expr.expr, exits)
-    case 'CoalesceExpr':
-      return [expr.expr, ...valueLeaves(expr.fallback, exits)]
-    case 'TupleExpr':
-      return expr.elements.length === 1 && !expr.elements[0].name && expr.elements[0].value ? valueLeaves(expr.elements[0].value, exits) : [expr]
-    default:
-      return [expr]
-  }
-}
-
-// The parts of a literal, each with the part of `param` it gives: a tuple's
-// elements by name or place (a shorthand field (x:) is the variable x), a
-// constructor's arguments (`constructs`: the call makes a struct), an
-// array's elements and a repeat's value (a row of a packed array, the
-// element of a slice, a many-pointer, a table or a framed array), the
-// operand of & for a pointer or a slice. Null where it is no such literal.
-function partsFor(expr: AST.Expr, param: ResolvedType, constructs: boolean): [AST.Expr, ResolvedType][] | null {
-  const byFields = (elements: AST.Arg[], fields: ResolvedField[]): [AST.Expr, ResolvedType][] =>
-    elements.flatMap((e, i): [AST.Expr, ResolvedType][] => {
-      const f = e.name ? fields.find((field) => field.name === e.name) : fields[i]
-      const value = argValue(e)
-      return value && f ? [[value, f.type]] : []
-    })
-  if (expr.kind === 'TupleExpr' && param.kind === 'tuple') return byFields(expr.elements, param.fields)
-  if (expr.kind === 'CallExpr' && param.kind === 'tuple' && constructs) return byFields(expr.args, param.fields)
-  const element = param.kind === 'array' ? rowOf(param) : param.kind === 'slice' ? unwrap(param.element) : null
-  if (expr.kind === 'ArrayExpr' && element) return expr.elements.map((e): [AST.Expr, ResolvedType] => [e, element])
-  if (expr.kind === 'RepeatExpr' && element) return [[expr.value, element]]
-  if (expr.kind === 'UnaryExpr' && expr.op === '&') {
-    // What & lays out: the array a pointer or many-pointer points to, the
-    // elements of a slice
-    const target = param.kind === 'pointer' ? unwrap(param.pointee)
-      : param.kind === 'slice' ? ({ kind: 'array', element: param.element, sizes: null } as ResolvedType)
-      : null
-    return target ? [[expr.operand, target]] : null
-  }
-  return null
-}
-
-// An element of an array: a row of a packed array ([2x2]T: a [2]T), else
-// the element
-function rowOf(array: ResolvedType & { kind: 'array' }): ResolvedType {
-  const sizes = array.sizes
-  return sizes && sizes.length > 1 ? { kind: 'array', element: array.element, sizes: sizes.slice(1) } : unwrap(array.element)
-}
-
-// The float a value of `type` would have an integer made to be a `param`:
-// the integer itself, or one of its parts, at any depth. Null where none.
-function intWhereFloat(type: ResolvedType, param: ResolvedType): ResolvedType | null {
-  const t = unwrap(type)
-  const p = unwrap(param)
-  if (isInteger(t)) return isFloat(p) ? p : null
-  if (t.kind === 'tuple' && p.kind === 'tuple') {
-    for (const [i, f] of t.fields.entries()) {
-      const float = i < p.fields.length ? intWhereFloat(f.type, p.fields[i].type) : null
-      if (float) return float
-    }
-  }
-  if (t.kind === 'array' && p.kind === 'array') return intWhereFloat(t.element, p.element)
-  return null
-}
 
 // The marks the checker leaves on the literals of an expression (that it is
 // writable data, and which data entry it is), to put them back as they were.
@@ -15557,17 +14984,11 @@ export function testIds(items: readonly { kind: string }[]): Map<AST.TestDecl, s
 }
 
 // The name of an instance, as a symbol and in WAT: the generic's name and the
-// key of its arguments, and for a site's own copy the site's tag after them
-// (max<u32>@main), where no argument's name can be.
-function instanceName(generic: string, key: string, site: string | null, taken: (name: string) => boolean): string {
-  return keyedName(`${generic}<`, key, site === null ? '>' : `>@${site}`, taken)
-}
-
-// A name made of a prefix, a key of types and a suffix: an instance's
-// (max<u32>), and that of a function that shares its name (hash:''u8). The
-// key of a large struct type runs to kilobytes, so a long one is cut and told
-// apart by a hash of the whole.
-function keyedName(prefix: string, key: string, suffix: string, taken: (name: string) => boolean): string {
+// key of its arguments (max<u32>). The key of a large struct type runs to
+// kilobytes, so a long one is cut and told apart by a hash of the whole.
+function instanceName(generic: string, key: string, taken: (name: string) => boolean): string {
+  const prefix = `${generic}<`
+  const suffix = '>'
   if (key.length <= MAX_NAME_KEY) return `${prefix}${key}${suffix}`
   // FNV-1a, 32 bits from each end of the key
   const hash = (text: string) => {
@@ -15583,24 +15004,10 @@ function keyedName(prefix: string, key: string, suffix: string, taken: (name: st
   }
 }
 
-// The parameter types of a function as one key: two functions may share a
-// name when theirs differ. A type that is no type of a value (int(5), written
-// out as a parameter's) has no canonical key and is told apart as it reads.
-function paramsKey(type: FuncRT): string {
-  return type.params.map((p) => watSafe(hasOwnType(p.type) ? canonicalKey(p.type) : typeToString(p.type))).join('|')
-}
-
-function paramsText(type: FuncRT): string {
-  return type.params.map((p) => typeToString(p.type)).join(', ')
-}
-
-// The name a function was declared with, from the name it is known by: a
-// function that shares its name is known by the name and its parameter types.
+// The name a function was declared with, from the name it is known by: an
+// import that cannot be called is known with a % first (callableName).
 export function declaredName(name: string): string {
-  // An import that cannot be called is known with a % first (callableName)
-  const written = name.startsWith('%') ? name.slice(1) : name
-  const cut = written.indexOf(':')
-  return cut < 0 ? written : written.slice(0, cut)
+  return name.startsWith('%') ? name.slice(1) : name
 }
 
 // A source import's path as one spelling of it, where there is no file to
@@ -15944,49 +15351,6 @@ function valueLiteral(name: string, value: bigint): AST.LiteralExpr {
 // What a comptime parameter's name is replaced by, for what is bound to it:
 // a type is put in as itself, a number (held as an int(N) type while a call's
 // arguments are found) as its literal.
-export const COMPTIME_ONLY_CONDITION = "comptime is only an if's or an elif's condition, for now"
-
-// Whether an if or one of its elifs has a comptime condition
-function hasComptimeCondition(expr: AST.IfExpr): boolean {
-  return expr.condition.kind === 'ComptimeExpr' || expr.elifs.some((e) => e.condition.kind === 'ComptimeExpr')
-}
-
-// Whether a function is a generic one: it has a comptime parameter
-function isGeneric(decl: AST.FuncDecl): boolean {
-  return (decl.signature.input.kind === 'CompositeType' ? decl.signature.input.fields : []).some((f) => f.comptime)
-}
-
-// Whether an operand of a comparison is a type: a type parameter's, or a
-// type written out (`T == u32`)
-function isTypeOperand(expr: AST.Expr): boolean {
-  return expr.kind === 'TypeExpr' || (expr.kind === 'IdentExpr' && /^[A-Z]/u.test(expr.name))
-}
-
-// The first part of an expression that is no compile-time constant, and how
-// a message says what it is: a name, a call, or the expression itself.
-function notConstantIn(expr: AST.Expr): { span: AST.Span; said: string } {
-  let found: { span: AST.Span; said: string } | null = null
-  const visit = (node: unknown): void => {
-    if (found || node === null || typeof node !== 'object') return
-    if (Array.isArray(node)) {
-      for (const n of node) visit(n)
-      return
-    }
-    const n = node as AST.Expr
-    if (n.kind === 'IdentExpr') {
-      found = { span: n.span, said: `'${n.name}' is not one` }
-      return
-    }
-    if (n.kind === 'CallExpr') {
-      found = { span: n.span, said: 'a call is not one' }
-      return
-    }
-    for (const [key, value] of Object.entries(n)) if (key !== 'span') visit(value)
-  }
-  visit(expr)
-  return found ?? { span: expr.span, said: 'this is not one' }
-}
-
 function boundSubst(bound: ReadonlyMap<string, ResolvedType>): Subst {
   return (name) => {
     const to = bound.get(name)
@@ -16003,15 +15367,6 @@ function boundSubst(bound: ReadonlyMap<string, ResolvedType>): Subst {
 const expandedIn = new WeakMap<AST.TypeApply, CheckContext>()
 
 // The generic types applied in a type, without going into the nodes in `skip`
-// Whether a body has an if with a comptime condition, at any depth
-function hasComptimeIf(node: unknown): boolean {
-  if (Array.isArray(node)) return node.some(hasComptimeIf)
-  if (node === null || typeof node !== 'object') return false
-  const n = node as Record<string, unknown>
-  if (n.kind === 'IfExpr' && hasComptimeCondition(n as unknown as AST.IfExpr)) return true
-  return Object.entries(n).some(([k, v]) => k !== 'span' && hasComptimeIf(v))
-}
-
 function applicationsOutside(node: unknown, skip: ReadonlySet<object>, found: AST.TypeApply[] = []): AST.TypeApply[] {
   if (Array.isArray(node)) {
     for (const n of node) applicationsOutside(n, skip, found)
@@ -16039,18 +15394,6 @@ export function instanceNodes(of: AST.FuncDecl, decl: AST.FuncDecl): Map<object,
       return
     }
     if (node === null || copy === null || typeof node !== 'object' || typeof copy !== 'object' || node instanceof Uint8Array) return
-    // An if with comptime conditions is, in the copy, the branch it chose
-    // (decideComptimeIfs), or what is left of the chain, which is paired
-    // with nothing: its shape is no longer the generic's.
-    if ((node as AST.IfExpr).kind === 'IfExpr' && hasComptimeCondition(node as AST.IfExpr)) {
-      const decided = (copy as AST.MatchExpr).comptimeIf
-      if (!decided) return
-      const ifExpr = node as AST.IfExpr
-      const branches = [ifExpr.thenBranch, ...ifExpr.elifs.map((e) => e.thenBranch), ifExpr.else_]
-      const taken = decided.taken < 0 ? null : branches[decided.taken]
-      if (taken) pair(taken, (copy as AST.MatchExpr).arms[0].body)
-      return
-    }
     copies.set(node, copy)
     for (const [key, value] of Object.entries(node)) {
       if (key !== 'span') pair(value, (copy as Record<string, unknown>)[key])

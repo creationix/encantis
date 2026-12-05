@@ -3,8 +3,8 @@
 // until some module instantiates it; compiled on its own, it is a module with no
 // functions but the stack's.
 // Names in a generic body resolve where the generic is written (alloc, mark,
-// extend, zeroed are this module's), except the functions a type argument has
-// to bring (hash, eq), which resolve where the generic is instantiated.
+// extend, zeroed are this module's). The functions a key type has to bring
+// (hash, eq) are given where a set is made, and are part of its type.
 
 import "./stack" (
   "mark" func mark() -> u32
@@ -42,7 +42,7 @@ export func push(comptime T: type, v: *mut Vec(T), x: T) {
 export func items(comptime T: type, v: *Vec(T)) -> []T => v.ptr[0..v.len]
 
 func Slot(comptime K: type) -> type => (used: bool, hash: u32, key: K)
-export func Set(comptime K: type) -> type => (slots: [*]mut Slot(K), mask: u32, count: u32)
+export func Set(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type => (slots: [*]mut Slot(K), mask: u32, count: u32)
 
 // Private to this module, and still reachable from the instances of hashset and add.
 func zeroed(n: u32) -> u32 {
@@ -52,19 +52,19 @@ func zeroed(n: u32) -> u32 {
   return p
 }
 
-func table(comptime K: type, s: *mut Set(K), size: u32) {
+func table(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *mut Set(K, hash, eq), size: u32) {
   s.slots = zeroed(size * sizeof(Slot(K))) as [*]mut Slot(K)
   s.mask = size - 1
   s.count = 0
 }
 
-export func hashset(comptime K: type, bits: u32) -> *mut Set(K) {
-  let s = alloc(sizeof(Set(K))) as *mut Set(K)
-  table(K, s, 1 << bits)
+export func hashset(comptime K: type, bits: u32, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> *mut Set(K, hash, eq) {
+  let s = alloc(sizeof(Set(K, hash, eq))) as *mut Set(K, hash, eq)
+  s.table(1 << bits)
   return s
 }
 
-func slot(comptime K: type, s: *Set(K), h: u32, k: K) -> u32 {
+func slot(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *Set(K, hash, eq), h: u32, k: K) -> u32 {
   let i = h & s.mask
   loop {
     return i when !s.slots[i].used
@@ -73,14 +73,14 @@ func slot(comptime K: type, s: *Set(K), h: u32, k: K) -> u32 {
   }
 }
 
-export func add(comptime K: type, s: *mut Set(K), k: K) -> bool {
+export func add(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *mut Set(K, hash, eq), k: K) -> bool {
   let h = hash(k)
   let i = s.slot(h, k)
   return false when s.slots[i].used
   if (s.count + 1) * 2 > s.mask + 1 {
     let old = s.slots
     let size = s.mask + 1
-    table(K, s, size * 2)
+    s.table(size * 2)
     for j in size {
       if old[j].used {
         s.slots[s.slot(old[j].hash, old[j].key)] = old[j]

@@ -3,7 +3,7 @@
 Small helpers written in Encantis. They're plain source files: import them by relative path, or copy them next to your program.
 
 - `io.ents` and `text.ents` are for programs that read text and print results (Advent of Code style). They don't allocate: input goes into a buffer you provide, and parsing returns slices of it.
-- `stack.ents`, `vec.ents`, `set.ents`, `map.ents` and `sort.ents` are generic containers, for any element or key type (a narrow integer key is widened, see below), on a bump stack. Each element type is its own copy of the functions that use it, so a container costs what the same code written for that one type would.
+- `stack.ents`, `vec.ents`, `set.ents`, `map.ents` and `sort.ents` are generic containers, for any element or key type, on a bump stack. Each element type is its own copy of the functions that use it, so a container costs what the same code written for that one type would.
 - `fixedvec.ents`, `ring.ents` and `bits.ents` (with `fixedalloc.ents` to allocate the first two on the stack) are containers of a fixed capacity, which is in their type (a comptime value parameter, reference 8.7): `FixedVec(8, u32)`, `Ring(8, u32)`, a bitset over a `*mut [4]u32`. Every index into them is proven by the capacity and compiles to a plain load or store. Each capacity is its own copy of the functions, as each element type is.
 
 ## io.ents
@@ -95,22 +95,25 @@ A bitset of `w * 32` bits over a `*mut [w]u32`, such as `data seen = mut [0:u32;
 
 ## set.ents and map.ents
 
-`Set(K)` and `Map(K, V)` hash with open addressing and double when half full.
+`Set(K, hash, eq)` and `Map(K, V, hash, eq)` hash with open addressing and double when half full.
 
 | Function | What it does |
 | --- | --- |
-| `hashset(K, bits) -> *mut Set(K)` | An empty set of 2^bits slots to start with |
+| `hashset(K, bits, hash, eq) -> *mut Set(K, hash, eq)` | An empty set of 2^bits slots to start with |
 | `s.add(k) -> bool`, `s.has(k) -> bool`, `s.count` | Add (true where `k` is new), test, count |
-| `map(K, V, bits) -> *mut Map(K, V)` | An empty map |
+| `map(K, V, bits, hash, eq) -> *mut Map(K, V, hash, eq)` | An empty map |
 | `m.insert(k, v) -> bool` | Set `k`'s value (true where `k` is new) |
 | `m.lookup(k) -> ?*mut V`, `m.get_or(k, fallback) -> V` | `k`'s value, to change in place or to read |
 
-A set or a map calls `hash(k)` and `eq(a, b)` for its key type. `set.ents` has them for `u32`, `u64`, `i32`, `i64`, `[]u8` and `[]u32` (exported as `hash_u32`, `eq_u32`, ...). For a key type of your own, write them in the module that makes the set: a call in a generic's body that its own module has no function for is looked up in the module whose code made the instance. A narrower integer key (`u8`, `u16`, `i8`, `i16`) fits several of `set.ents`' own, so `hash` is ambiguous for it, and a library's functions come first, so one written in your module is not used: keep such keys widened, in a `Set(u32)` or `Set(i32)`.
+`hash: (K) -> u32` and `eq: (K, K) -> bool` are comptime function parameters of the set's and the map's type: the names of the functions that hash and compare a key, from any module, given once where the set or map is made. Every operation finds them in the type, and a set made with one pair cannot be used with another. Each pair is its own copy of the functions, which call it directly. `set.ents` has them for `u32`, `u64`, `i32`, `i64`, `[]u8` and `[]u32` (`hash_u32`, `eq_u32`, ..., `hash_bytes`, `eq_bytes`, `hash_words`, `eq_words`). For a key type of your own, write them anywhere:
 
 ```text
 type Cell = (x: i32, y: i32)
-func hash(c: Cell) -> u32 => ((c.x * 73856093) ^ (c.y * 19349663)) as u32
-func eq(a: Cell, b: Cell) -> bool => a.x == b.x && a.y == b.y
+func hash_cell(c: Cell) -> u32 => ((c.x * 73856093) ^ (c.y * 19349663)) as u32
+func eq_cell(a: Cell, b: Cell) -> bool => a.x == b.x && a.y == b.y
+
+let seen = hashset(Cell, 4, hash_cell, eq_cell)
+seen.add(c)
 ```
 
 ## sort.ents
@@ -125,7 +128,7 @@ func eq(a: Cell, b: Cell) -> bool => a.x == b.x && a.y == b.y
 
 ## What a program gets of them
 
-A generic is in the program only for the types it is used with, and one the program never uses is not there at all. The ordinary functions and the data of a module are in every program that imports it, used or not, as for any module: `set.ents` brings its twelve `hash` and `eq` functions (and `map.ents`, which imports them, those too), `sort.ents` the four small comparators its tests use, and `stack.ents` (which `vec.ents`, `set.ents` and `map.ents` import) its 256 KiB and five functions. `fixedvec.ents`, `ring.ents` and `bits.ents` hold generics only and import nothing, so a program pays for the instances it uses of them and nothing else; what their tests use is declared inside the tests.
+A generic is in the program only for the types it is used with, and one the program never uses is not there at all. The ordinary functions and the data of a module are in every program that imports it, used or not, as for any module: `set.ents` brings its twelve `hash_*` and `eq_*` functions (and `map.ents`, which imports them, those too), `sort.ents` the four small comparators its tests use, and `stack.ents` (which `vec.ents`, `set.ents` and `map.ents` import) its 256 KiB and five functions. `fixedvec.ents`, `ring.ents` and `bits.ents` hold generics only and import nothing, so a program pays for the instances it uses of them and nothing else; what their tests use is declared inside the tests.
 
 ## Using them
 

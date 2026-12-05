@@ -67,7 +67,7 @@ export interface CodegenContext {
   // Which element of a tuple gives each field, where that is not the one at
   // the field's place (see TypeCheckResult.fieldOrder)
   fieldOrder: TypeCheckResult['fieldOrder']
-  // The name a function that shares its name is known by (see
+  // The name a function is known by where it is not its own (see
   // TypeCheckResult.funcNames)
   funcNames: TypeCheckResult['funcNames']
   // Scratch locals the current function's code asked for (see scratchLocal).
@@ -5607,7 +5607,7 @@ function unnamedImportWat(known: string): string {
 // nested function's path, console.log).
 function unnamedImportName(item: AST.ImportItem, funcNames: ReadonlyMap<AST.FuncDecl | AST.ImportFunc, string> | undefined, prefix: string): string | undefined {
   // One whose name can be called is called by the name the checker knows it
-  // by (now, or now:i32 where functions share the name), as its calls are
+  // by, as its calls are
   if (item.item.kind !== 'ImportFunc' || item.item.ident || isCallableName(item.name)) return undefined
   // The checker knows one that cannot be called with a % first (callableName)
   const name = funcNames?.get(item.item) ?? item.name
@@ -5697,8 +5697,7 @@ export function programToWat(
   // Build per-module name mappings
   const perModuleNameMap = new Map<string, Map<string, string>>()
   // Each module's exported functions by the name they are exported under,
-  // which is what an importer names: not always the name of the function,
-  // and for functions that share a name never the same for two of them.
+  // which is what an importer names: not always the name of the function.
   const perModuleExports = new Map<string, Map<string, string>>()
   // Each module's prefix, empty for the entry's
   const prefixes = new Map<string, string>()
