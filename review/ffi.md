@@ -193,6 +193,8 @@ open(c"config.txt")              // laid out as "config.txt" then a zero byte
 
 **Does a zero-terminated type help safety?** It helps where its cost stays visible. A loop to the zero costs what a slice loop costs: it compares each element with zero instead of an index with `.len`. A `.len` or an index on it would hide a scan behind syntax that looks constant-time, which isn't Encantis ("little magic, zero cost"), so those are calls you can see. Read-only keeps the zero from being erased, and that is what makes it safe to load in one compare.
 
+**Decided by the owner (2026-12-05): D.** Read-only, no indexing and no `.len`, but iteration works.
+
 **Recommendation: D** (shaped by the owner: "allow the iteration which is zero cost", with length and indexing as runtime scans you write out). A C string is one i32 inside the code as well as at the boundary, it passes through at no cost, and every scan is a call in the source.
 
 ```poll
