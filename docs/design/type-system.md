@@ -17,6 +17,7 @@
 | Fields of a type parameter (§5.10) | **P1:** none. A type parameter is opaque, and field requirements (P2) stay open for later |
 | Soundness (§9) | **Registers trusted, memory checked when read:** validate pointer-bearing values on load; check or prove every register birth; plain pointers have no default; ranged casts checked or `unsafe`. Allocator memory is ordinary (the write-only rule was dropped once loads validate) |
 | After Codex's review (§5.1, §5.2, §5.5, §5.9) | **W2 narrowed** to numbers, with exact unification and single coercions elsewhere. **Integer constants stay integers** (`7 / 2` is 3). **`T: storable`** for memory, **uniform indexing** (`xs[i]` is the element, `&xs[i]` a row pointer), and the classes `num`, `int`, `float`, `eq`, `ord`. Marks only in registers, `top_address()` split from `mark()`, and `reset` asserts `at <= top` |
+| After the second review (§5.5, §5.12, §9) | **`[N][M]T` is always nested arrays,** and a table of row pointers is written `[N]*[M]T`. **A plain pointer is never 0.** **Host-writable globals are validated when read,** imported ones once at start, and boundary values recursively. **Pointer casts can't enlarge an extent.** **Bulk operations check their spans.** **`--checks none` refuses unbounded recursion** |
 | Effects (§5.11) | **E1:** inferred effects with no syntax, shown in hover and the C header, and required only where a rule needs them |
 
 **Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
@@ -281,8 +282,8 @@ Under B, the receiver's type must be known *where the call stands*, because it d
 **Comptime values in types.** Inside a body checked once, `[a + b]u8` and `[b + a]u8` must be recognised as the same type without numbers. The recommendation is to **normalize lengths as linear expressions over the comptime parameters** (sums of a constant times a parameter, plus a constant). Equal normal forms are the same type; anything else isn't, and needs a cast or a different signature. That covers every length in our code (`a + b`, `n * 2`, `n - 1`), and is decidable and simple. Non-linear lengths (`a * b`) compare only as written.
 
 **Refined after Codex's review (decided):**
-- **Memory needs a class.** Host references can't be in memory, so a body that puts a `T` in memory (`*T`, `[]T`, `sizeof(T)`, `alloc(T, n)`) requires `T: storable`: every type except one that holds a host reference.
-- **Indexing is uniform.** Today `xs[i]` on a `*[n][3]i32` gives a row *pointer*, not a `[3]i32`, so in a generic `xs[i]` would change type when `T` is an array. From now on `xs[i]` is always the element's value, and a row pointer is always written `&xs[i]`. That's a language change, and it removes a special case from the reference.
+- **Memory needs a class.** Host references and linear values can't be in memory, so a body that puts a `T` in memory (`*T`, `[]T`, `sizeof(T)`, `alloc(T, n)`) requires `T: storable`: every type except one that holds, at any depth, a host reference or a linear value.
+- **Indexing is uniform, and `[N][M]T` is always nested arrays (decided after the second review).** Today `*[N][M]T` is a *table*, N row pointers four bytes apart, and `xs[i]` on it gives a row pointer, so in a generic `xs[i]` would change type when `T` is an array. From now on `[N][M]T` in memory is N rows of M elements laid out one after another, what `[NxM]T` is today, and `xs[i]` is always the element's value, a whole row; `&xs[i]` is a pointer to it. A table of row pointers is written as what it is, `[N]*[M]T`. One layout, no special case, and `[NxM]T` becomes a candidate for removal in the feature review.
 - **Finer operator classes.** One `num` class would promise operations some numbers don't have, like `%` on floats or `<<` on anything but integers. The classes:
   - `num`: `+ - * /`, unary `-`, and comparisons;
   - `int`: `num`, plus `%` and the bitwise operators;
@@ -314,7 +315,7 @@ Under B, the receiver's type must be known *where the call stands*, because it d
 | Real uses | 0 | 0 | 0 |
 | Cost to implement cleanly | High | Low | Lowest |
 
-**Recommendation: C2,** keeping the zero-cost recursion that's its reason to exist. Revisit C3 in the feature review if no use appears.
+**Recommendation: C2,** keeping the zero-cost recursion that's its reason to exist. **Decided: C3,** removed. The owner chose removal, since nothing uses it.
 
 ### 5.7 Optionals and flow facts
 
@@ -409,7 +410,7 @@ func knotted(g: *mut Geo, paths: []?[]Pt) -> bool {
 - Two marks in Monkey Fist are never reset by name, both in tests. Both are read as addresses: `weave.ents`'s `before` is compared with a later `mark()`, and `lib/stack.ents`'s `start` is the base of the array `extend` builds. They'd need `keep` reads or `unmark`; every other mark is reset already.
 - The global mark needs `unmark` and `unsafe`.
 
-**Not caught by the type:** out-of-order resets (class 3), since two live marks are each used exactly once. An earlier draft said the `assert` in `reset` catches them; it doesn't, since it only checks that the address is inside the stack. `reset` gains one comparison, `assert at <= top`, so a reset can never move the top up into freed space. That catches every out-of-order reset at run time, for the cost of one comparison per reset.
+**Not caught by the type:** out-of-order resets (class 3), since two live marks are each used exactly once. An earlier draft said the `assert` in `reset` catches them; it doesn't, since it only checks that the address is inside the stack. `reset` gains one comparison, `assert at <= top`, so a reset can never move the top *up* into freed space. That catches the harmful case, resetting an inner mark after an outer one, unless both marks have the same address (nothing was allocated between them), when the reset is harmless anyway. One-shot use also needs exact rules for field projections, destructuring, overwriting a variable that holds a live mark, and passing a `keep` value on: these are details of the flow pass.
 
 #### Layer 2: regions (catches 3 and 4)
 
@@ -472,7 +473,7 @@ The owner asked for this to be designed now too. An effect is something a functi
 | `writes` | stores to memory, assignments to globals; `alloc` and `reset` write the stack top |
 | `reads` | loads from memory, reads of mutable globals |
 | `host` | calls of imported functions |
-| `traps` | `assert`, `unreachable`, division by zero, an integer cast that traps, and memory checks in `--checks bounds` |
+| `traps` | `assert`, `unreachable`, division by zero, an integer cast that traps, memory checks in `--checks bounds`, and the checks of validate-on-load and of pointer births (§5.12), which remain in every mode |
 | `allocates` | a write to an allocator, a subset of `writes` worth naming |
 | `loops` | possible non-termination (a `loop`/`while` with no bound, recursion) |
 
@@ -581,7 +582,14 @@ The load of `old[0]` is in bounds, but it reads an invalid pointer, and the next
 - a `bool`: normalized to 0 or 1;
 - a ranged integer: below its bound.
 
-A failed check traps. Plain numbers and structs of them load as today. The cost is a check per load of such a value, never per access through it: a pointer loaded once and used in a loop is checked once. This closes stale pointers after a reset, byte copies over pointers, and host data with pointers inside it, and makes reading uninitialized or stale memory harmless for safety: it's a logic bug, like use after reset.
+A failed check traps. Plain numbers and structs of them load as today. **The cost, stated per value brought into registers (corrected after the second review):**
+- a pointer: one comparison of its widened end, `addr + sizeof(T) ≤ memory size`;
+- a slice: its header, address and length together, `addr + len × sizeof(T) ≤ memory size`, in 64-bit arithmetic;
+- a whole struct, tuple or array read into registers: each pointer-bearing field or element it brings in, so a loaded `[N]*T` is N checks;
+- an enum: its tag, then the payload that tag selects;
+- a slice of pointers: the header once, then each pointer as it's loaded.
+
+Never per access: a pointer loaded once and used in a loop is checked once, and what it points to isn't scanned. `lib/text.ents`, which works on `[]u8`, pays nothing per byte. `Ring.push`, `Map`'s probes, the linked list's `next` and `sort` on pointer-bearing types pay one check per such load. This closes stale pointers after a reset, byte copies over pointers, and host data with pointers inside it, and makes reading uninitialized or stale memory harmless for safety: it's a logic bug, like use after reset.
 
 **Every way a value is born in a register (decided):**
 - **A constant address** (`let p: *u32 = 64`) is checked at compile time against the module's initial memory size.
@@ -591,7 +599,7 @@ A failed check traps. Plain numbers and structs of them load as today. The cost 
 - **An imported function's results** are checked the same way.
 - **Plain pointers have no default.** Today `let p: *u32` is null, and address 0 is real memory in wasm. A plain pointer is declared with a value, as a plain host reference is, and `?*T` is the type that may be none.
 
-**Call depth:** `none` also doesn't count recursion, so unbounded recursion overflows the host's native stack. That's separate from types. Either a stack check at each export's entry, using an estimated worst depth, or a rule that `none` refuses recursion the compiler can't bound. It's for the feature review of `encantis lib`.
+**Call depth (decided after the second review): `--checks none` refuses unbounded recursion.** `none` doesn't count call depth, so recursion with no bound (a walk of a tree that could be cyclic) can exhaust the host's native stack while every access is valid. `encantis lib --checks none` refuses a module whose call graph has a cycle, unless the compiler can bound its depth (such as recursion on a comptime value, which instances unroll). Recursive code uses `guard` or `bounds`, or is rewritten with an explicit worklist. Non-recursive code pays nothing.
 
 ## 6. The chosen design, worked through
 
@@ -602,7 +610,7 @@ B (bidirectional, local variables), L2 (literal classes), W2 (bounds over the la
    - *Checking* an expression against a known type pushes the type in: literals, `[]`, `0` as none, string and array literals laid out in memory, tuples given for structs.
    - *Synthesizing* gives a type, or a fresh variable, for everything else.
    - Where a synthesized type meets a known one, the result is a bound, never a conversion done on the spot.
-3. **Solve** each variable over the lattice (§5.2). Defaults apply only where nothing constrained a variable. Then **elaborate**: every place a bound was satisfied by widening becomes an explicit conversion node. This is the single place conversions are decided (pattern 3).
+3. **Solve** each numeric variable over the integer chains and `f32 ≤ f64` (§5.2, narrowed); everything else is solved by unification. Defaults apply only where nothing constrained a variable. Then **elaborate**: every place a bound was satisfied by widening, and every single coercion at a typed site, becomes an explicit conversion node. This is the single place conversions are decided (pattern 3).
 4. **Analyse** the typed body: flow facts (§5.7) and intervals (§5.8). For a generic, intervals are analysed per instance.
 
 Example:
@@ -634,7 +642,7 @@ With no overloading (O2), every call names one function, so there is no search.
 5. **Pointers are valid by construction (S2).** Allocation is typed (`alloc(T, n)`), host buffers are read through checked views, and integer-to-pointer casts, many-pointer indexing and arithmetic, and frame scans are `unsafe`.
 6. **Linear marks (§5.9).** `lib/stack.ents`'s `Mark` is linear, a `keep` parameter mode reads one without using it up, and a global keeps a plain address through `unmark` and `unsafe`.
 7. **Integer constants stay integers.** `7 / 2` is 3 everywhere, also where an `f64` is wanted.
-8. **Indexing is uniform.** `xs[i]` on a table is the row's value, and a row pointer is written `&xs[i]`.
+8. **Indexing is uniform, and `[N][M]T` is nested arrays.** `xs[i]` is always the element's value, `&xs[i]` a pointer to it, and a table of row pointers is written `[N]*[M]T`.
 9. **Plain pointers have no default,** and pointer-bearing values loaded from memory are checked (§5.12, §9).
 10. **Struct, pointer and slice types unify exactly.** Only numbers widen through the solver; the other conversions are single steps at typed sites (§5.2).
 
@@ -646,7 +654,7 @@ With no overloading (O2), every call names one function, so there is no search.
 **Unchanged:**
 - Every signature is written.
 - Monomorphization and zero cost.
-- Every implicit conversion of a single value in the reference's table: numbers through the solver, the rest as single steps at typed sites.
+- Most implicit conversions of a single value in the reference's table: number widening through the solver, and the pointer, slice and optional conversions as single steps at typed sites. Changed: no conversion chains, no join of a signed and an unsigned type of one width or of an integer and a float without a cast, and an optional made from a plain pointer always keeps its value, since a plain pointer is never 0.
 - Exact constants, casts, optionals, host references and method-form calls.
 
 ## 8. Decisions
@@ -661,11 +669,12 @@ Every question is decided; see the table at the top. The options not taken, and 
 
 That's what makes `encantis lib --checks none` safe natively. It doesn't promise freedom from use after a reset, or from reading stale memory. Both are logic bugs that stay inside linear memory, by the owner's choice (§5.9, §5.12).
 
-**The model: registers are trusted, memory is checked when read.** Every way a value enters a register is either proven at compile time or checked once (§5.12): constants, slices from a pointer and a length, export parameters, import results, casts to a range, and loads from memory. Inside a register, a value never changes except by assignment of another valid value, so nothing about it has to be checked again.
+**The model: registers are trusted; memory and the host are checked when read.** Every way a value enters a register is either proven at compile time or checked once (§5.12): constants, slices from a pointer and a length, export parameters, import results, casts to a range, and loads from memory. Inside a register, a value never changes except by assignment of another valid value, so nothing about it has to be checked again.
 
 **Why each part holds:**
 - **Inference (B, narrowed W2, L2).** The solver works only on numbers, whose chains are finite, so it terminates. A join that isn't unique, or doesn't exist, is an error, never a guess. Everything else unifies exactly or takes one step of the conversion table at a typed site, and elaboration makes each conversion explicit. Every implicit conversion keeps the value.
 - **Generics (R2).** A type parameter is opaque (P1), nothing is overloaded (O2), indexing is uniform, and memory needs `T: storable`. So nothing in a body depends on the type argument except what an instance still checks: range proofs, legal lengths, and comptime arithmetic that has no value (§5.5). Lengths compare by linear normal form, which can refuse but never wrongly accept.
+- **Stores.** A store through a validated pointer, `p.* = v` or `xs[i] = v` with a proven index, writes only within the extent that was validated: the lowering uses the same base, index, stride and extent, and a value read whole is validated field by field, so no emitted store can fall outside its span.
 - **Linear marks.** They live only in registers, there are no linear globals, no linear type argument unless declared, and a `keep` value is neither used up nor stored. A trap that skips a reset is harmless: the module has stopped.
 - **Effects (E1).** They over-approximate, and an import has every effect unless it declares fewer.
 - **Ranges (N2).** The interval analysis models wrapping arithmetic exactly. It keeps facts only about values in registers, and a fact about a value in memory, such as `p.* < 4`, doesn't let a later load of `p.*` index without a check, since a call or an alias may have written it.
@@ -673,15 +682,23 @@ That's what makes `encantis lib --checks none` safe natively. It doesn't promise
 **The rules it needs, decided by the owner on 2026-12-04:**
 1. **Validate on load.** Loading a pointer, slice, enum, `bool` or ranged integer from memory checks it once (§5.12).
 2. **Every register birth is checked or proven:**
-   - constant addresses against the initial memory size, at compile time;
-   - `(ptr, len)` slices where they're made;
-   - export parameters and import results at the boundary, with no 32-bit wrap in `ptr + len × sizeof(T)`;
-   - `x as u32#N` checked, or `unsafe`.
+   - constant addresses against the initial memory size, at compile time, and never 0;
+   - `(ptr, len)` slices where they're made, and `p[0..n]` on a `[*]T`, which makes the same slice;
+   - export parameters and import results at the boundary, validated recursively, as a load is: pointers and slices for extent, ranged integers for their bound, enums for their tag and payload, and plain host references for null. A `bool` is normalized and a narrow integer (a `u8` given as 256) is refused;
+   - imported globals once, at start, as plain host references are today;
+   - a global the host can write (an exported `mut` global) whenever it's read, as memory is;
+   - `x as u32#N` checked, or `unsafe`;
+   - **a pointer cast that changes the target type** (`p as *mut u32` from a `*mut u8`) only when the new extent fits in the old one, or through a checked view, or in `unsafe`. Otherwise one valid byte could become four bytes past the end of memory.
 3. **The escape hatches are `unsafe`:** integer-to-pointer casts other than proven constants, `[*]T` to `*T`, many-pointer indexing and arithmetic, and frame scans.
-4. **Plain pointers have no default:** `?*T` is the type that may be none.
-5. **Views check size and alignment.** Validate-on-load makes a view of any storable type safe, so the earlier rule limiting views to plain data is no longer needed. A view of plain data needs no load checks at all.
-6. **Allocator memory is ordinary memory.** The earlier write-only rule is dropped: validate-on-load makes stale reads safe, and `Vec`, `Set` and merge sort, which initialize in pieces, need no `unsafe`.
-7. **`*T` means "not written through this pointer", not "unchanging".** The memory may change through an aliasing `*mut`. The reference says so, and no rule relies on a const pointer for immutability.
+4. **Plain pointers have no default, at any depth:** not as a bare `let`, a named result, a field of a struct with no value, an array element, a global or an enum's first payload. `?*T` is the type that may be none.
+5. **A plain pointer is never 0.** Nothing is laid out at address 0, and every pointer birth refuses it, so 0 is exactly none, and making a `?*T` from a `*T` keeps the value (decided after the second review).
+6. **Bulk operations are checked as spans.** `memcpy`, `fill` and range copies with a run-time length check both byte spans once, before the copy. A constant length is proven at compile time.
+7. **Address arithmetic is widened.** Every extent check computes in 64 bits, so `addr + len × size` can't wrap, also at the 4 GiB boundary. An empty slice may start at the end of memory, and a zero-size element type has no extent to check.
+8. **One memory.** The guarantee is for the module's own memory, which only grows: a captured, valid address and length stay valid across growth, provided native code addresses through the current base. Imported memory, if it's ever added, needs the same contract. Writes by another native thread are outside the guarantee: validation can't make a data race safe.
+9. **Native stack:** `--checks none` refuses recursion it can't bound (§5.12).
+10. **Views check size and alignment.** Validate-on-load makes a view of any storable type safe, so the earlier rule limiting views to plain data is no longer needed. A view of plain data needs no load checks at all.
+11. **Allocator memory is ordinary memory.** The earlier write-only rule is dropped: validate-on-load makes stale reads safe, and `Vec`, `Set` and merge sort, which initialize in pieces, need no `unsafe`.
+12. **`*T` means "not written through this pointer", not "unchanging".** The memory may change through an aliasing `*mut`. The reference says so, and no rule relies on a const pointer for immutability.
 
 ## References
 
