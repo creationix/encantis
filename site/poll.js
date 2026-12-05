@@ -1,0 +1,105 @@
+// Questions on a review page (/review/): each ```poll block becomes a form whose vote goes to the
+// site's database (_sql/actions/vote.sql). A block is its id, then an option per line:
+//
+//   id: brand-boundary
+//   A: The host sees the base type (recommended)
+//   B: The host sees the brand's name
+//
+// Anyone signed in may vote once per question, and change it. A question's votes and comments
+// show once you've voted on it (votes.sql), and the owner's vote is marked as the decision.
+
+const blocks = [...document.querySelectorAll('code.language-poll')]
+
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props)
+  node.append(...children.filter((c) => c != null))
+  return node
+}
+
+const parse = (text) => {
+  const poll = { id: '', options: [] }
+  for (const line of text.split('\n')) {
+    const m = line.match(/^\s*([A-Za-z0-9]+)\s*:\s*(.+)$/)
+    if (!m) continue
+    if (m[1] === 'id') poll.id = m[2].trim()
+    else poll.options.push({ key: m[1], label: m[2].trim() })
+  }
+  return poll
+}
+
+async function main() {
+  if (!blocks.length) return
+  let api
+  try {
+    api = await import('/_revision/sql.js')
+  } catch {
+    return // served without revision: the blocks stay as they are
+  }
+  const polls = blocks.map((code) => {
+    const poll = parse(code.textContent)
+    poll.form = el('form', { className: 'poll' })
+    code.closest('pre').replaceWith(poll.form)
+    return poll
+  })
+  const who = await api.user().catch(() => null)
+
+  const draw = (rows) => {
+    for (const poll of polls) {
+      const votes = rows.filter((r) => r.poll === poll.id)
+      const mine = votes.find((r) => r.mine)
+      poll.form.replaceChildren(...formParts(poll, mine, who, api), ...(votes.length ? tally(poll, votes) : []))
+    }
+  }
+  const refresh = async () => draw(await api.sql('votes', { polls: polls.map((p) => p.id) }).catch(() => []))
+
+  for (const poll of polls) {
+    poll.form.addEventListener('submit', async (e) => {
+      e.preventDefault()
+      const data = new FormData(poll.form)
+      const status = poll.form.querySelector('.poll-status')
+      try {
+        await api.sql('vote', { poll: poll.id, choice: data.get('choice') ?? '', comment: data.get('comment') ?? '' })
+        await refresh()
+      } catch (err) {
+        if (err.signIn) return api.signIn()
+        status.textContent = err.message
+      }
+    })
+  }
+  await refresh()
+}
+
+function formParts(poll, mine, who, api) {
+  const options = [...poll.options, { key: 'other', label: 'Something else (say what in the comment)' }]
+  const radios = options.map(({ key, label }) =>
+    el('label', { className: 'poll-option' },
+      el('input', { type: 'radio', name: 'choice', value: key, checked: mine?.choice === key, required: true }),
+      el('span', {}, key === 'other' ? '' : el('b', {}, `${key}. `), label)))
+  const comment = el('textarea', { name: 'comment', rows: 3, placeholder: 'Why? (optional)', value: mine?.comment ?? '' })
+  const action = who
+    ? el('button', { className: 'button primary', type: 'submit' }, mine ? 'Change my vote' : 'Vote')
+    : el('button', { className: 'button primary', type: 'button', onclick: () => api.signIn() }, 'Sign in to vote')
+  const note = who
+    ? `Voting as ${who.name}. Votes and comments show once you've voted.`
+    : 'Sign in with GitHub or Google to vote. Votes and comments show once you have.'
+  return [el('fieldset', {}, ...radios), comment,
+    el('div', { className: 'poll-actions' }, action, el('span', { className: 'poll-status muted' }, note))]
+}
+
+function tally(poll, votes) {
+  const count = (key) => votes.filter((v) => v.choice === key).length
+  const keys = [...poll.options.map((o) => o.key), 'other'].filter((k) => count(k))
+  const decision = votes.find((v) => v.owner)
+  const bars = keys.map((key) =>
+    el('div', { className: 'poll-bar' + (decision?.choice === key ? ' decided' : '') },
+      el('span', {}, key === 'other' ? 'Other' : key),
+      el('meter', { min: 0, max: votes.length, value: count(key) }),
+      el('span', {}, String(count(key)))))
+  const said = votes.filter((v) => v.comment).map((v) =>
+    el('li', {}, el('b', {}, `${v.name ?? 'Someone'}${v.owner ? ' (decision)' : ''}, ${v.choice}: `), v.comment))
+  const parts = [el('div', { className: 'poll-tally' }, ...bars)]
+  if (said.length) parts.push(el('ul', { className: 'poll-comments' }, ...said))
+  return parts
+}
+
+main()

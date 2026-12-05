@@ -1,4 +1,4 @@
-<!-- From https://revision.studio/usage.md, version 80f04f72. -->
+<!-- From https://revision.studio/usage.md, version 9d81aec8. -->
 ## Live preview
 
 This repository is served by revision, https://revision.studio: each save is live at a URL within a second, and each push is a deploy that stays up.
@@ -56,7 +56,9 @@ any pushed commit at `<project>--<first 7 characters of its id>.revision.site`. 
 https://revision.studio/dashboard, which says what DNS records to set.
 
 A project whose code is on GitHub can deploy from there, with no second push: the user links it to the repository on its page in the
-dashboard and adds the webhook it shows to the repository's settings. Then every push to GitHub, of any branch or tag, is fetched and
+dashboard and adds the webhook it shows to the repository's settings. A private repository also needs a read-only token, which the user
+makes at https://github.com/settings/personal-access-tokens/new ("Only select repositories", the one repository, Contents: Read-only) and pastes into the page, not into
+chat. Deploys stop when it expires, until a new one is saved there. Then every push to GitHub, of any branch or tag, is fetched and
 served as a push to `revision` would be, and a branch deleted there is deleted here. Pushing to `revision` still works too: GitHub's
 pushes then only move a branch forward from it. Where the two have gone different ways, revision keeps its own, and the project's page
 says so, until GitHub has what was pushed here too. Check `x-revision-commit` as above to see it's live: a delivery takes a few seconds.
@@ -139,6 +141,9 @@ Each is one page of Markdown. Read it before the work it's about, not all of the
 - The one built thing served is the games' wasm. `bun examples/browser/build.ts` writes `examples/browser/lantern.wasm` and
   `starter.wasm`, which are committed; `examples/browser/game.test.ts` fails when they aren't the release build of the current source,
   so rebuild them after a compiler change that alters them.
+- The design review (`review/`) is Markdown pages whose ```` ```poll ```` blocks `site/poll.js` turns into forms. Votes go to the
+  database through `_sql/actions/vote.sql`, and only main's database counts. Read them with
+  `node agent.mjs --server https://revision.studio --sql encantis results '{}'`.
 - The game page registers revision's service worker for its own directory and takes a new version only when the page is hidden.
   Zoom: like a native app (a game), so the browser never zooms it.
 - What isn't served as an app (the compiler, the tests, the tooling) is the repository's own and keeps its bun build; the "no build step"
