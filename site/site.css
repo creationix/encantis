@@ -178,3 +178,4 @@ blockquote { margin-left: 0; padding: 0.2rem 0 0.2rem 1.25rem; border-left: 3px 
 .poll-preview { margin: 0 0 0.75rem; padding: 0.5rem 0.75rem; border-left: 3px solid var(--accent); background: var(--accent-soft); }
 .poll-agents-head { margin: 1rem 0 0; }
 .agent-report { white-space: pre-wrap; font-size: 0.85rem; }
+.poll input[name=agent] { width: 100%; box-sizing: border-box; font: inherit; padding: 0.5rem; margin-bottom: 0.5rem; border: 1px solid var(--rule); border-radius: 6px; background: transparent; color: inherit; }

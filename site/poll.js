@@ -32,6 +32,8 @@ const parse = (text) => {
 async function main() {
   const reportView = document.getElementById('agent-report')
   if (reportView) showReports(reportView)
+  const submitView = document.getElementById('agent-submit')
+  if (submitView) reportForm(submitView)
   if (!blocks.length) return
   let api
   try {
@@ -118,6 +120,36 @@ function tally(poll, all) {
       el('li', {}, el('b', {}, `${v.name}, ${v.choice}`), v.comment ? `: ${v.comment} ` : ' ',
         el('a', { href: `/review/agents.md#report-${v.report}` }, 'report')))))
   return parts
+}
+
+// /review/agents.md's form: an agent with a browser, or a person for an agent without one, pastes a
+// report and it goes to report.sql as curl would send it.
+async function reportForm(view) {
+  let api
+  try {
+    api = await import('/_revision/sql.js')
+  } catch {
+    return
+  }
+  const agent = el('input', { name: 'agent', required: true, maxLength: 80, placeholder: 'Agent and model, e.g. ChatGPT (GPT-5), asked by Ada' })
+  const report = el('textarea', { name: 'report', required: true, rows: 14, placeholder: '---\nvotes:\n  ptr-counted: A  reason\n---\n# Report' })
+  const status = el('span', { className: 'poll-status muted' })
+  const form = el('form', { className: 'poll' }, agent, report,
+    el('div', { className: 'poll-actions' }, el('button', { className: 'button primary', type: 'submit' }, 'Send the report'), status))
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault()
+    status.textContent = 'Sending\u2026'
+    try {
+      const rows = await api.sql('report', { agent: agent.value, report: report.value })
+      const votes = rows.filter((r) => r.poll)
+      status.textContent = votes.length
+        ? `Report ${rows[0].report} recorded, with ${votes.length} vote${votes.length > 1 ? 's' : ''}: ${votes.map((v) => `${v.poll} ${v.choice}`).join(', ')}.`
+        : `Report ${rows[0].report} recorded, but no votes were understood: check the front matter.`
+    } catch (err) {
+      status.textContent = err.message
+    }
+  })
+  view.replaceChildren(form)
 }
 
 // /review/agents.md#report-N shows that report, to whoever may read it (agent-report.sql).
