@@ -1,6 +1,6 @@
 ---
 title: "Review: addresses and memory"
-description: Can Encantis use every address, 0 and the top of a 4 GiB memory included? Five open questions.
+description: Can Encantis use every address, 0 and the top of a 4 GiB memory included? And two details of how pointers sit in memory. Seven open questions.
 ---
 
 # Addresses and memory: can Encantis use all of it?
@@ -132,4 +132,48 @@ Today the compiler's own layout starts at address 8, so nothing it places is at 
 id: addr-start
 A: Compiler-placed data starts above 0; address 0 is used by explicit placement (recommended)
 B: Compiler-placed data starts at 0
+```
+
+## 6. Where does a counted array's pointer point?
+
+*From ChatGPT's third round: "finalize whether the pointer addresses the header or the first element."* A `*[#]T` is one i32, with a `u32` count stored once per array. The pointer can point at the count or at the first element.
+
+```ents
+data names: *[#]u8 = "rope"     // memory: [4, 0, 0, 0, 'r', 'o', 'p', 'e']
+```
+
+| | A. At the first element; the count just before it | B. At the count; the elements after it |
+|---|---|---|
+| `s[..]`, the slice | `(p, load(p - 4))`: the address is `p` itself | `(p + offset, load(p))`, where the offset is 4, or 8 for `u64` elements |
+| Passing the elements to C or WASI | `p` as it is | `p + offset` |
+| Elements aligned to their type | yes: the count goes in the 4 bytes before, and padding, if any, before the count | needs padding between count and elements, which depends on `T` |
+| The lowest address an array can have | 4 (its count is below it) | 0 |
+| Like | Pascal strings with the length before, BSTR on Windows | Pascal's length byte, Go's and Rust's headers |
+
+**Recommendation: A.** The pointer is the elements, so the slice and C see the same address with no offset, and the elements are aligned without the offset depending on `T`.
+
+```poll
+id: counted-layout
+A: The pointer points at the first element, and the count is the 4 bytes before it (recommended)
+B: The pointer points at the count, and the elements follow it
+```
+
+## 7. Do slices compare?
+
+Decided for pointers: `==` and `!=` between pointers of one type compare addresses. Slices were left not comparable. *ChatGPT's third round suggested comparing both address and length.*
+
+| | A. Address and length | B. Not comparable, as now | C. Element by element |
+|---|---|---|---|
+| `a == b`, both `[]u8` | the same memory, the same length | error: compare `a.ptr`, `a.len` | the same contents |
+| Cost | two compares | n/a | a loop, hidden behind `==` |
+| Consistent with pointers | yes: identity | partly | no: pointers compare identity |
+| Comparing contents | a library function, `eq(a, b)` | the same | `==` |
+
+**Recommendation: A.** It is the identity comparison pointers have, for the type whose identity is two words. Comparing contents is a loop, so it's a function you can see, not an operator.
+
+```poll
+id: slice-eq
+A: == and != on slices of one type compare address and length (recommended)
+B: Slices don't compare: compare .ptr and .len
+C: == on slices compares their contents
 ```

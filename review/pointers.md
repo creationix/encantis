@@ -80,6 +80,7 @@ Decided with the last four questions (2026-12-08):
 - **Pointers compare by identity within one type,** `==` and `!=`; only `[*]T` is ordered. Anything else goes through `as u32`.
 - **All four range forms stay:** `xs[a..b]`, `xs[a..]`, `xs[..b]`, `xs[..]`.
 - **Moving a many-pointer counts elements:** `p + n` moves `n` elements, as `p[n]` indexes.
-- **Type views keep their source's extent.** `s.u32` on a `[]u8` of length `n` is a `[]u32` of `n / 4`; on a `*u64` it is a `*[2]u32`; on a `[*]u8` it is a `[*]u32`, unchecked. So `ptr.u32[i]` in a hash function is proven or checked like any index, with no `unsafe` and no `as`. Number types only.
+- **Type views keep their source's extent.** `s.u32` on a `[]u8` of length `n` is a `[]u32` of `n / 4` (rounded down); on a `*u64` it is a `*[2]u32`; on a `[*]u8` it is a `[*]u32`, unchecked. So `ptr.u32[i]` in a hash function is proven or checked like any index, with no `unsafe` and no `as`. A view is as mutable as its source, may be unaligned, and only views a type with a known byte representation: fixed-width integers, `f32`, `f64`, and structs, tuples and arrays of them. Not `bool`, ranged integers, enums, pointers or optionals.
+- **Mutable forms:** `*mut T`, `*mut [N]T`, `[]mut T`, `*mut [#]T` (its elements, never its count) and `[*]mut T`. `*[!]T` is the one read-only exception.
 
 Decided earlier: arrays of arrays are nested, `[N][M]T`; pointers are valid by construction (S2), checked where they're born and when loaded from memory; a plain pointer is never 0; `*T` means "not written through this pointer", not "unchanging"; `*[!]T` is iterated, with explicit `cstr_len` and `cstr` scans ([FFI](ffi.md)).
