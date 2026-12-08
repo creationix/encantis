@@ -24,6 +24,8 @@
 | From the language audit ([audit.md](audit.md)) | Removed, and so out of the type system: **host types** (`type X = host`, `?X`), **integer constants as plain pointers** (only `as` makes an address), `[NxM]T`, `[_]T`, `.wid`, `i128`, `i256`, `i512`, `match`, `memcpy`, and declarations with no value. Nested functions keep capture, write-back and self-recursion only (`*[!]T` and `*[?]T` came back in smaller forms, `*[!]T` and `*[#]T`: §5.16) |
 | After the fourth review (§5.15) | **Corrected:** range proofs need relations between values, not only intervals; `at <= top` doesn't make resets last-in first-out; a brand has its base's comparisons, not all six; a counted array's count can change in memory; the guarantee is confinement to linear memory, not object safety. **Specified:** variable-to-variable flow, range copies, `?[]T` at a boundary, C string loops under `--checks none`, the embedder's obligations. **Open:** [soundness questions](../../review/soundness.md), and new questions on the [pointers](../../review/pointers.md) and [brands](../../review/brands.md) pages |
 | Pointers (§5.16) | **Six pointer types, by where the extent comes from,** and type views that keep their source's extent. Only `data` declares a `mut` cell; pointers compare by identity within one type, and only `[*]T` is ordered; `p + n` moves elements; all four range forms stay. **The types:** `*T`, `*[N]T`, `[]T`, `*[#]T` (counted, a stored form of a slice, no indexing of its own), `*[!]T` (terminated, iterated), `[*]T` (unchecked). `?[]T` is distinct from empty; host pointers are one of the six; `&xs[i]`, `xs[a..b]` and `if let` on an index follow "a proof never changes a type" (2026-12-08) |
+| FFI (§5.17) | **Level 2,** a C-shaped ABI, and the principle that Encantis can do anything hand-written WAT can: `type T = extern (...)` for C layout; `data`, cells and allocations aligned to their type; out-pointers as `data` cells, wrapped once with several results; no run-time function values and no host references for now (2026-12-08) |
+| After the fourth review, decided (§5.15) | **Upper bounds flow back through copies;** marks are used up in the order taken, checked statically; **re-entry from the host traps under `--checks none`** unless the embedder allows it (2026-12-08). **Reopened:** address 0 and the top of memory, since the owner wants every address usable ([addresses and memory](../../review/memory.md)) |
 | Effects (§5.11) | **E1:** inferred effects with no syntax, shown in hover and the C header, and required only where a rule needs them |
 
 **Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
@@ -738,7 +740,7 @@ A fourth review (ChatGPT, sent as an [agent report](../../review/agents.md) on 2
 
 **1. Variables flow into variables (specified; one choice open).** §5.2 and §5.14 solve one variable from its own bounds. A body is a graph: `let b = a`, `b = a` and a branch's result are edges between variables, which are different from widening at a typed site. The rule:
 - **Lower bounds flow forward** along an edge: `b` gets `a`'s solution as a lower bound.
-- **Upper bounds flow backward** along the same edges, never through an operator (open: [types-flow](../../review/soundness.md)). Without this, a copy hides the return from the accumulator: in `let t = 0; t += x; let r = t; return r` with `-> i32` and `x: u8`, `t` would be a `u8` and wrap, which is the bug §5.14 fixed for `twice`.
+- **Upper bounds flow backward** along the same edges, never through an operator (decided 2026-12-08, `types-flow`). Without this, a copy hides the return from the accumulator: in `let t = 0; t += x; let r = t; return r` with `-> i32` and `x: u8`, `t` would be a `u8` and wrap, which is the bug §5.14 fixed for `twice`.
 - **Solve to a fixpoint** over the finite chains, with a worklist (each bound only narrows or widens one way, so it terminates), then apply §5.14's rule to each variable. Every edge must then hold, `a ≤ b`, else an error naming both. The result can't depend on the order the body is walked in, and a test checks that.
 - **A typed binding is a boundary:** in `let a = x; let b: u8 = a; g_u64(b)`, `a` gets the upper bound `u8` from `b`'s declared type, and nothing from `b`'s uses past it. `let a: u8 = …; let b = a` never widens `a`.
 - **Literal fit, flow edges and operator operands are separate constraints,** not one unification of every numeric variable.
@@ -750,7 +752,7 @@ So `let a = 0; let b = a; f_u8(a); g_u64(b)` gives `a: u8` (the greatest lower b
 
 **3. `if let` on an element that is itself optional (decided 2026-12-08, §5.16).** For `xs: []?*Node`, `if let e = xs[i]` tests the index only and binds `e: ?*Node`; a nested `if let` tests the element. `??` likewise gives the element type.
 
-**4. Linear marks don't order resets (corrected).** See §5.9. The fix proposed is static: the flow pass already knows which marks are live, in the order they were taken, so it can refuse using up a mark (resetting it, passing it, returning it) while a newer mark of the same function is live. A mark that comes in as a parameter is older than any the body takes. No run-time cost. Asked as [marks-order](../../review/soundness.md). If decided, it needs these rules too:
+**4. Linear marks don't order resets (corrected; the static rule decided 2026-12-08, `marks-order`).** See §5.9. The fix is static: the flow pass already knows which marks are live, in the order they were taken, so it can refuse using up a mark (resetting it, passing it, returning it) while a newer mark of the same function is live. A mark that comes in as a parameter is older than any the body takes. No run-time cost. Asked as [marks-order](../../review/soundness.md). If decided, it needs these rules too:
 - **Several marks as parameters:** they're taken to be in parameter order, oldest first, and a caller must pass them that way; or, simpler at first, a function takes at most one mark it uses up.
 - **Passing a mark on:** a caller can't give away an older mark while it keeps a newer one live, including as a `keep` argument.
 - **Returned marks and joins:** where paths meet, each must have the same live marks in the same order; a loop must leave them as it found them.
@@ -777,7 +779,7 @@ So `let a = 0; let b = a; f_u8(a); g_u64(b)` gives `a: u8` (the greatest lower b
 - **A `?[]T` at a boundary or a load:** address 0 with length 0 is none; address 0 with any other length is refused.
 - **Pointer difference** isn't an operation, and a many-pointer to a zero-sized type can't be moved.
 - **Whether two equal literals share an address** is unspecified, so `==` on their addresses is too.
-- **The end of a full 4 GiB memory:** the address just past it is 2³², which no i32 holds, and wraps to 0, which is none. Open: [mem-top](../../review/soundness.md).
+- **The end of a full 4 GiB memory:** the address just past it is 2³², which no i32 holds, and wraps to 0, which is none. Reopened with address 0: the owner wants every address usable ([addresses and memory](../../review/memory.md)).
 
 **The invariant to enforce mechanically (from the review's close):** *untrusted memory becomes a validated register value in exactly one place.* The Rust compiler's typed IR should make that a property of its types, not a convention: a value loaded from memory, or from the host, is a raw value of a distinct kind in the IR, and the only way to a value of the language's type is one validating operation (a checked load, a boundary check, a checked view, `s[..]` on a counted array) or an `unsafe` conversion. Extent arithmetic, layout and validation each live in one place, so two lowering paths can't disagree. A generic aggregate or a representation-changing cast can't skip it, and a byte copy may copy invalid values, which the next typed load then checks.
 
@@ -785,7 +787,7 @@ So `let a = 0; let b = a; f_u8(a); g_u64(b)` gives `a: u8` (the greatest lower b
 
 **10. What the embedder owes (specified, one open).** Refusing recursion (§5.12) bounds the module's own call depth, not the native stack. Native code also needs:
 - a stack deep enough for the module's deepest call chain: the generated header states that depth in calls, an input to the embedder's budget, not a size, since frame sizes and spills depend on the C compiler;
-- calls back into the module from a host import (a callback re-enters an export) are the host's recursion to bound ([embed-reentry](../../review/soundness.md));
+- calls back into the module from a host import (a callback re-enters an export) trap under `--checks none` unless the embedder allows re-entry when building the library (decided 2026-12-08, `embed-reentry` B): the flag is per instance, and cleared when a trap unwinds;
 - one thread at a time on an instance;
 - addresses taken through the current memory base after it grows.
 
@@ -823,6 +825,15 @@ Decided with the rest of the pointers review (2026-12-08):
 - **All four range forms stay:** `xs[a..b]`, `xs[a..]`, `xs[..b]`, `xs[..]`.
 - **Moving a many-pointer counts elements:** `p + n` moves `n` elements, as `p[n]` indexes; a byte offset goes through `[*]u8`. There is no pointer difference, and a many-pointer to a zero-sized type can't be moved.
 - **Type views keep their source's extent** (2026-12-08). `p.T`, for a number type `T`, reads the same memory as `T`s, counted in `T`'s elements: on a `[]u8` of length `n`, `.u32` is a `[]u32` of `n / 4`; on a `*[N]U` it is a `*[N × sizeof(U) / sizeof(T)]T`; on a `*U` a `*[sizeof(U) / sizeof(T)]T`; on a `[*]U` a `[*]T`, unchecked and `unsafe` as before. So `ptr.u32[i]` is proven or checked like any index and needs no `unsafe` or `as`, and moving a view moves by its elements. Only number types view memory, since every bit pattern is valid and the loads need no validation; `bool` is excluded. A view is S2's checked view (§5.12) for numbers, spelled as the language already spells it.
+
+### 5.17 FFI
+
+**Decided by the owner on 2026-12-08** ([FFI review](../../review/ffi.md)), with a principle that reaches beyond FFI: *Encantis should let you do anything you would do in hand-written WAT, with much better tooling.* Level 2, a C-shaped ABI for WASI-like interfaces, where that doesn't conflict with the core principles:
+- **C layout is a marker on the type,** `type T = extern (...)`, wasm32's C layout (a pointer is 4 bytes): size, alignment, offsets and tail padding computed in the one layout pass. Other structs stay packed.
+- **`data` entries, literal cells and allocations start aligned to their type,** up to 8 bytes. Fields of a packed struct stay packed, so an import that needs an aligned pointer checks it where it crosses.
+- **Out-pointers are `data` cells or allocations,** read only after a call succeeds; each WASI call is wrapped once, returning several results. An errno is a `u16`, not an enum, so an unknown code doesn't trap.
+- **No run-time function values** and **no host references** for now. Both may come later, when a program needs them.
+- Decided earlier: C strings are `*[!]T` (§5.16), host pointers are one of the six pointer types, and the boundary is checked (§9).
 
 ## 6. The chosen design, worked through
 
@@ -920,7 +931,7 @@ That's what makes `encantis lib --checks none` safe natively, given what the emb
    - **a pointer cast that changes the target type** (`p as *mut u32` from a `*mut u8`) only when the new extent fits in the old one, or through a checked view, or in `unsafe`. Otherwise one valid byte could become four bytes past the end of memory.
 3. **The escape hatches are `unsafe`:** integer-to-pointer casts other than proven constants, `[*]T` to `*T`, and many-pointer indexing and arithmetic (which is how a library scans for a terminator, now that frames are removed).
 4. **Plain pointers have no default, at any depth:** not as a named result, a field of a struct with no value, an array element or an enum's first payload (every `let` and `global` takes a value since the audit). `?*T` is the type that may be none.
-5. **A plain pointer is never 0.** Nothing is laid out at address 0, and every pointer birth refuses it, so 0 is exactly none, and making a `?*T` from a `*T` keeps the value (decided after the second review).
+5. **A plain pointer is never 0.** Nothing is laid out at address 0, and every pointer birth refuses it, so 0 is exactly none, and making a `?*T` from a `*T` keeps the value (decided after the second review). **Reopened on 2026-12-08:** the owner wants every address usable, 0 and the top of memory included, so that Encantis can lay memory out as hand-written WAT does ([addresses and memory](../../review/memory.md)).
 6. **Bulk operations are checked as spans.** Fills and range copies (which replace `memcpy`, removed by the audit) with a run-time length check both byte spans once, before the copy. A constant length is proven at compile time. A copy's lengths must be equal, both spans are checked before anything is written, and overlapping spans copy as `memory.copy` does (§5.15).
 7. **Address arithmetic is widened.** Every extent check computes in 64 bits, so `addr + len × size` can't wrap, also at the 4 GiB boundary. An empty slice may start at the end of memory, and a zero-size element type has no extent to check. At a full 4 GiB the end of memory isn't an i32 ([mem-top](../../review/soundness.md), open).
 8. **One memory.** The guarantee is for the module's own memory, which only grows: a captured, valid address and length stay valid across growth, provided native code addresses through the current base. Imported memory, if it's ever added, needs the same contract. Writes by another native thread are outside the guarantee: validation can't make a data race safe.

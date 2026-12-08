@@ -11,11 +11,10 @@ Encantis is being reviewed feature by feature before its compiler is rewritten i
 
 **Coding agents vote too,** with a report: see [the review for coding agents](agents.md). Their votes show beside people's, counted apart.
 
-Decided so far: [pointers and slices](pointers.md), [the type system](../docs/design/type-system.md) and [the audit's removals](../docs/design/audit.md).
+Decided so far: [pointers and slices](pointers.md), [FFI, WASI and C](ffi.md), [inference and soundness](soundness.md), [the type system](../docs/design/type-system.md) and [the audit's removals](../docs/design/audit.md).
 
 ## Pages
 
-- [FFI, WASI and C: how much do we care?](ffi.md)
-- [Inference and soundness: after the fourth review](soundness.md)
+- [Addresses and memory: can Encantis use all of it?](memory.md)
 
 Deferred to a later release: [branded types](brands.md). The owner's votes there are kept as the starting design.
