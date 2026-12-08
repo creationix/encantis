@@ -140,35 +140,106 @@ B: Allowed where the parameter is declared comptime T: linear type
 
 ## 5. Regions: check pointers against the scope that frees them?
 
+**A lifetime is not an ownership rule.** Encantis can let any number of pointers alias the same allocation, including writable pointers, while still diagnosing access after that allocation has expired. No exclusive borrowing is needed.
+
 Linear tokens catch lost or duplicated obligations. They do not catch a pointer used after the reset that freed it:
 
 ```ents
-func bad() -> [*]u32 {
+func bad() -> []u32 {
   let scope = take()
   defer release(scope)
-  let xs = bump(64) as [*]mut u32
+  let xs = alloc(u32, 64)
   return xs
 }
 ```
 
-This is an allocator correctness bug; the separate memory-confinement rules still apply. A lexical escape check can reject this direct return, but following allocation through calls, aliases, aggregates and capacity-dependent vector growth is much harder.
+This is an allocator correctness bug; the separate memory-confinement rules still apply.
 
-| | A. Poisoning only | B. Lexical escape check | C. Inferred caller regions | D. Full regions |
-|---|---|---|---|---|
-| Mechanism | fill freed arena bytes in a checking mode | reject selected obvious local escapes, plus poisoning | track allocation regions through calls, plus poisoning | track pointer lifetimes |
-| Direct return of a known temporary allocation | may expose misuse in tests | rejected | rejected | rejected |
-| Escapes through memory | may expose misuse in tests | not generally caught | not generally caught | checked under full region rules |
-| False positives | no static rejections | possible, e.g. assignment to a variable that is never used after reset | more, e.g. capacity-dependent growth | depends on the analysis |
-| Compiler cost | low | flow and allocation-origin facts | interprocedural inference | substantial |
+### Region facts, not region types
 
-**Recommendation: A for this release.** Debug poisoning makes some bugs easier to find, but is not a detector or a safety guarantee: a poisoned value may remain valid, and the memory may be reused before the stale pointer is read. Defer lexical checks until their precise scope and interaction with allocation effects are understood.
+The smallest useful addition (E) is an experimental local diagnostic, independent of the type system. The compiler recognizes particular allocator operations and remembers the origin of the pointers and slices they produce. These facts propagate through local copies, slicing, type views, derived addresses and register aggregates.
+
+```ents
+let scope = take()
+let xs = alloc(u32, 100)
+let ys = xs[10..]
+release(scope)
+consume(ys)                     // diagnostic: known expired allocation
+```
+
+It can also report a return of known temporary storage when a deferred release runs before the return reaches its caller. A pointer assigned to an earlier binding is not necessarily an error: the question is whether that value is used or escapes after its allocation expires.
+
+This is a flow fact alongside integer range facts, not a new kind of pointer. It changes neither representation nor ABI. The initial implementation can recognize the standard bump allocator's take, alloc and release operations; arbitrary library implementations are not understood just because their tokens are linear.
+
+The limits matter:
+
+- Facts track a particular allocation and checkpoint, not merely the spelling of a local variable. Copies and token moves preserve identity; loops and control-flow joins must distinguish dynamic instances or conservatively lose precision.
+- With manual LIFO (question 6 A), do not assume that releasing one mark leaves newer allocations alive. A rewind invalidates the allocations it actually discards, including inner ones. For a minimal analysis, concentrate on locally evident, well-nested uses; treat unrecognized resets, mark transfers and allocator effects conservatively.
+- A call may allocate, reset or retain a pointer. Without an understood effect or contract, its relevant results and side effects are unknown. Pointers recovered from memory and arbitrary integer conversions can also lose their known origin.
+- Report only definite local errors as such; possible escapes can be warnings. Lack of a diagnostic is not proof of lifetime safety. Poisoning remains a separate testing aid.
+
+### Lexical regions without a borrow checker
+
+A stronger but still restricted design (F) would use well-nested lexical regions and an explicit non-escape contract at call boundaries. The following syntax is illustrative, not a separate syntax decision:
+
+```ents
+func solve(input: []Pt, output: []mut Pt) -> u32 {
+  let scope = take()
+  defer release(scope)
+  let scratch = alloc(Pt, 1024)
+  // Read input, use scratch, write results into output.
+  // Return the number of results, not a pointer into scratch.
+  ...
+}
+```
+
+A future `region { ... }` block could express the same lifetime and lower to a mark and deferred reset. Neither new block syntax nor a new pointer representation is needed for E.
+
+A scoped parameter could allow temporary storage to cross a function boundary without transferring its lifetime:
+
+```ents
+func sort(scoped xs: []mut u32) {
+  ...
+}
+```
+
+The contract is that the callee cannot retain the pointer beyond the call, not that it has exclusive access. For a sound restricted design, it must also apply to derived pointers, aggregates, stores into longer-lived memory, integer casts, and onward calls (including host calls). The callee must not invalidate the caller's allocation while it is using it. Initially one could forbid storing regional pointers in memory or passing them to functions without compatible contracts; this would reject some correct programs.
+
+Cyclone demonstrated that region-based lifetime checking can be independent of unique ownership, but its general system needed region polymorphism, subtyping and effects. Encantis can stop short of that: its confinement guarantees do not depend on lifetime analysis.
+
+This is especially useful for nested game and solver arenas: persistent game data, level geometry, search state, and per-iteration scratch. The typical pattern is to reserve outputs in the caller's arena before opening a temporary region. Capacity-dependent growth of an outer vector inside a temporary region is harder to prove: growing it may move its buffer into storage that will be reset. A local diagnostic can leave such cases unknown rather than require region parameters throughout the program.
+
+### How far should this release go?
+
+| | A. Poisoning only | B. Lexical escape check | C. Inferred caller regions | D. Full regions | E. Local diagnostics | F. Restricted scoped contracts |
+|---|---|---|---|---|---|---|
+| Mechanism | fill freed arena bytes | reject selected obvious local escapes | track allocation regions through calls | track lifetimes generally | track known allocation origins and expiry in local flow | lexical regions and checked non-escape contracts |
+| Direct return of a known temporary allocation | may expose later misuse | rejected | rejected | rejected | diagnosed where origin and reset are known | rejected |
+| Local use after reset | may expose misuse | depends on escape rule | checked where inferred | checked | diagnosed when known | checked under the restricted rules |
+| Escapes through memory | may expose misuse | not generally caught | not generally caught | checked | not generally caught | restrict or forbid |
+| Pointer aliasing | unrestricted | unrestricted | unrestricted | depends on design | unrestricted | unrestricted within lifetime |
+| New annotations | none | none | none or inferred effects | region parameters | none | scoped contracts, possibly region declarations |
+| Static guarantee | none | limited local rule | partial | depends on full system | no general guarantee | only within the defined restrictions |
+| Cost to compiler | low | local flow and origins | interprocedural inference | substantial | bounded local analysis | moderate, plus escape/effect checking |
+
+All choices may use debug poisoning. Poisoning makes some bugs easier to find but is not a reliable detector: poisoned bytes may still be valid and the memory may already have been reused.
+
+**Recommendation: E, experimentally, with A as the minimal baseline.** Keep the linear core tiny. Start with known allocation origins, local aliases, direct returns across deferred resets, and definite uses after rewind. No new syntax, region parameters, borrow checker, or runtime representation changes. If even this diagnostic complicates the first compiler, A is a good release choice. Consider F only when real code demonstrates a need for stronger cross-function guarantees.
+
+The three layers remain independent:
+
+- Linearity: was the obligation moved or consumed exactly once?
+- Regions: is this allocation still alive?
+- Confinement: is this access inside linear memory?
 
 ```poll
 id: regions
-A: Poisoning in a checking mode only, as decided in §5.9 (recommended)
+A: Poisoning in a checking mode only, as decided in §5.9
 B: A lexical escape check, plus poisoning
 C: Inferred caller regions, plus poisoning
 D: Full regions
+E: Experimental local allocation-origin and expiry diagnostics, with no new syntax or general lifetime guarantee, plus poisoning (recommended)
+F: Restricted lexical regions and checked non-escaping scoped parameters, without exclusive borrowing, plus poisoning
 ```
 
 ## 6. Must allocator mark ordering be checked statically?
