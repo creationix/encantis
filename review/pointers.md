@@ -1,6 +1,6 @@
 ---
 title: "Review: pointers and slices"
-description: Seven open questions about Encantis's pointers, slices and many-pointers, after the type system and the audit.
+description: Nine open questions about Encantis's pointers, slices and many-pointers, after the type system and the audit.
 ---
 
 # Pointers and slices: the open questions
@@ -262,6 +262,68 @@ id: ptr-arith-unit
 A: Keep byte arithmetic on [*]T
 B: p + n moves n elements, as p[n] does (recommended)
 C: No arithmetic on pointers: use &p[n], or cast through u32
+```
+
+## 8. A counted array, `*[?]T`: one i32 with its length in memory?
+
+A slice is two i32s: in registers that's free, but in memory it's 8 bytes per stored slice, in a table of names, a struct's fields or a `[]?[]Pt`. A counted array keeps its length in a `u32` header in front of its elements, so the pointer is one i32. The audit removed the old `*[?]T` because it was half-built and used once, not because the design was wrong. This is it pared down:
+
+```ents
+data names: [3]*[?]u8 = ["rope", "cell", "knot"]   // a literal laid out where *[?]u8 is wanted gets its count in front
+
+func total(xs: *[?]u32) -> (t: u32) {
+  for x in xs { t += x }               // one load of the count, then a slice loop
+}
+func get(xs: *[?]mut u32, i: u32) {
+  if i < xs.len { xs[i] += 1 }         // .len is one load; the index is proven by it
+}
+```
+
+| Operation | Cost | Notes |
+|---|---|---|
+| `s.len` | one `i32.load` | the count of elements; nothing can write it |
+| `for x in s`, `for i, x in s` | one load before the loop | then exactly a slice loop, indexes proven |
+| `s[i]` | O(1) | proven by `i < s.len`, or checked by `if let` and `??`, as slices (§5.14) |
+| `*[?]mut T` | writes elements | never the length: it can't be resized |
+| `s[..]`, `s[a..b]` | one load | gives a plain `[]T`: a part has no header |
+| Passing or storing it | 4 bytes | the reason it exists |
+| Loaded from memory (S2) | one load and one compare | `p + 4 + len × size ≤ memory size`, once; that length is what the code uses |
+| Made by | a `data` literal, `alloc_counted(T, n)`, a checked export parameter | never from a slice without a copy: a slice has no room for a header |
+
+Cut, to keep it simple: no resizing and no way to write the count (only `unsafe` code could reach it, and a length already read still lands inside memory, which is S2's guarantee); no arithmetic; no value form in registers, where a slice is the better shape; one header shape, a `u32` count of elements.
+
+| | A. `*[?]T` back, as above | B. Slices only |
+|---|---|---|
+| A stored string or list | 4 bytes | 8 bytes |
+| `.len`, indexing | one load, then as a slice | free, in registers |
+| Kinds of pointer to many | `*[N]T`, `[]T`, `[*]T`, `*[!]T`, `*[?]T` | one fewer |
+| Cost to implement cleanly (Rust) | Low: a header in the layout pass, one load for `.len`, the S2 check | None |
+
+**Recommendation: A, if stored strings and lists matter.** It's the one-word array that keeps O(1) length and indexing, and it has no hidden cost but a load you can see as `.len`. With `*[!]T` decided ([FFI question 4](ffi.md#4-zero-terminated-strings-level-2-or-a-type-at-level-3)), C strings and counted arrays are both one i32: the C string iterates only, the counted array also has `.len` and indexing.
+
+```poll
+id: ptr-counted
+A: Bring back *[?]T as a counted array: .len one load, O(1) indexing, writable elements, fixed length (recommended)
+B: Slices only
+```
+
+## 9. Is converting a counted array to a slice explicit?
+
+Where a `[]T` is wanted, a `*[?]T` could convert by itself, as a `*[N]T` does. But a `*[N]T` converts for free, and a `*[?]T` costs a load of its count.
+
+| | A. Explicit: `s[..]` | B. Implicit at a typed site |
+|---|---|---|
+| `sum(xs)` with `sum(v: []u32)` | `sum(xs[..])` | `sum(xs)` |
+| Hidden work | none | one load, at a typed site |
+| Consistent with | "a load you can see" (C strings' explicit scans) | `*[N]T` to `[]T` |
+| Cost to implement cleanly (Rust) | None | Low: one more single coercion |
+
+**Recommendation: A.** The load is small, but it's work at a place where nothing in the source shows it, and `s[..]` is three characters.
+
+```poll
+id: ptr-counted-slice
+A: Explicit: write s[..] to get a slice (recommended)
+B: Implicit where a slice is wanted, as *[N]T converts
 ```
 
 ## Considered and not asked
