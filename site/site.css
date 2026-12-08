@@ -175,3 +175,4 @@ blockquote { margin-left: 0; padding: 0.2rem 0 0.2rem 1.25rem; border-left: 3px 
 .poll-bar.decided span:first-child { color: var(--accent); font-weight: 600; }
 .poll-bar.decided span:first-child::after { content: " ✓"; }
 .poll-comments { margin: 0.75rem 0 0; padding-left: 1.1rem; }
+.poll-preview { margin: 0 0 0.75rem; padding: 0.5rem 0.75rem; border-left: 3px solid var(--accent); background: var(--accent-soft); }
