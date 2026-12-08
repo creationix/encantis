@@ -42,12 +42,16 @@ async function main() {
     return poll
   })
   const who = await api.user().catch(() => null)
+  // Each address has its own database: only main's votes count. Elsewhere (a branch, a session or a
+  // commit), say so and link the same page on main.
+  const MAIN = 'encantis.revision.site'
+  const preview = location.hostname !== MAIN && location.hostname.endsWith('.revision.site')
 
   const draw = (rows) => {
     for (const poll of polls) {
       const votes = rows.filter((r) => r.poll === poll.id)
       const mine = votes.find((r) => r.mine)
-      poll.form.replaceChildren(...formParts(poll, mine, who, api), ...(votes.length ? tally(poll, votes) : []))
+      poll.form.replaceChildren(...formParts(poll, mine, who, api, preview), ...(votes.length ? tally(poll, votes) : []))
     }
   }
   const refresh = async () => draw(await api.sql('votes', { polls: polls.map((p) => p.id) }).catch(() => []))
@@ -69,7 +73,7 @@ async function main() {
   await refresh()
 }
 
-function formParts(poll, mine, who, api) {
+function formParts(poll, mine, who, api, preview) {
   const options = [...poll.options, { key: 'other', label: 'Something else (say what in the comment)' }]
   const radios = options.map(({ key, label }) =>
     el('label', { className: 'poll-option' },
@@ -82,7 +86,11 @@ function formParts(poll, mine, who, api) {
   const note = who
     ? `Voting as ${who.name}. Votes and comments show once you've voted.`
     : 'Sign in with GitHub or Google to vote. Votes and comments show once you have.'
-  return [el('fieldset', {}, ...radios), comment,
+  const warning = preview
+    ? el('p', { className: 'poll-preview' }, 'This is a preview: votes here are kept apart and don\u2019t count. ',
+        el('a', { href: `https://encantis.revision.site${location.pathname}${location.hash}` }, 'Vote on the live site'), '.')
+    : null
+  return [...(warning ? [warning] : []), el('fieldset', {}, ...radios), comment,
     el('div', { className: 'poll-actions' }, action, el('span', { className: 'poll-status muted' }, note))]
 }
 

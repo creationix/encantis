@@ -19,7 +19,7 @@ Counts below are real / MF.
 |---|---|---|
 | Host types: `type X = host`, `?X` | 0 / 0, 2 demo files | About 416 reference lines and 450 compiler lines, plus the null checks at the boundary (`nonNullSlots`, `$__export_` wrappers, the start function). Redesign them when a program needs `externref` |
 | `*[?]T` | 0 / 0, 1 demo | Half-built: its `.len` and indexing are refused |
-| `*[!]T` | 0 / 0, 8 demo | A library function scans a `[*]u8` for its zero |
+| `*[!]T` as it was | 0 / 0, 8 demo | **Returned in a smaller form (2026-12-05, FFI review):** `*[!]T` is a read-only, one-i32 pointer to elements ending in a zero `T`. `for c in s` and `for i, c in s` walk it to the zero at one compare per element. There's no `.len` and no indexing: `cstr_len(s)` and `cstr(s) -> []T` are explicit scans. `c"abc"` is one. Loading one from memory costs S2's single compare, and under `--checks none` each loop step also checks the end of memory. See [review/ffi.md](../../review/ffi.md), question 4 |
 | `[NxM]T` | 1 (blake2b) / 0 | Redundant: `[N][M]T` is packed nested arrays (type-system.md §5.5) |
 | `[_]T` | 0 / 0 | |
 | `.wid` | 0 / 0 | Equal to `sizeof(T)` |
