@@ -5,6 +5,8 @@ description: Five open questions about Encantis's branded types, brand u32 and t
 
 # Branded types: the open questions
 
+**Deferred to a later release** (owner, 2026-12-08). Nothing in the first release needs brands, and adding them later breaks nothing. This page and its votes are kept as the starting design ([type-system.md §5.13](../docs/design/type-system.md#513-branded-types)); there's no need to vote here now.
+
 **Decided already** ([type-system.md §5.13 and §5.14](../docs/design/type-system.md#513-branded-types)): `type RopeId = brand u32` is an opaque id. An untyped literal becomes one, and a typed value takes a brand, or leaves it, only through `as`. A brand compares with the same brand or a constant, with the comparisons its base has (all six for a number), and nothing else. A brand is in the classes `eq`, `ord` and `storable` when its base is, never in `num`, so a generic can't do arithmetic on an id. A range of a claimed table, `ropes[2..5]`, starts again at 0, so it is a plain slice; `ropes[..]` keeps the brand. A table claims the brand that indexes it:
 
 ```ents

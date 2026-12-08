@@ -15,7 +15,8 @@ Decided so far: [the pointer model](pointers.md#the-model), [the type system](..
 
 ## Pages
 
-- [Branded types: the open questions](brands.md)
 - [FFI, WASI and C: how much do we care?](ffi.md): frames how much the pointers questions need to care about C
 - [Pointers and slices: the open questions](pointers.md)
 - [Inference and soundness: after the fourth review](soundness.md)
+
+Deferred to a later release: [branded types](brands.md). The owner's votes there are kept as the starting design.

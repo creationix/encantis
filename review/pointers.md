@@ -51,8 +51,6 @@ Types compose naturally: `[N]T` is an array value, `*[N]T` points to that array,
 
 Extent, mutability, and optionality are independent concepts. Read-only does not mean immutable, and absent does not mean empty.
 
-Branded tables use their brand as the index type without changing representation. A plain `u32` brand gives a slice, such as `[RopeId]Rope`; a ranged brand gives a fixed array, such as `[Slot]u32` where `Slot = brand u32#8`.
-
 ### The safety model
 
 **Memory is untrusted. Register values are validated. Proofs eliminate redundant checks.**

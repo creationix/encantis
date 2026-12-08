@@ -47,7 +47,7 @@ type Fdstat = extern (filetype: u8, flags: u16, rights_base: u64, rights_inherit
 
 | | A. A marker | B. An attribute | C. C layout for all | D. Hand padding |
 |---|---|---|---|---|
-| Spelling | `type T = extern (...)`, like `brand` | `#[layout(c)]` | `packed (...)` opts out | `pad0` fields |
+| Spelling | `type T = extern (...)` | `#[layout(c)]` | `packed (...)` opts out | `pad0` fields |
 | Existing code | unchanged | unchanged | sizes change | unchanged |
 | Checked | yes | yes | yes | no |
 
@@ -89,7 +89,7 @@ C: Only extern types are aligned
 WASI returns an errno and writes its result through a pointer. A variable has no address, so the pointer is a cell (a `data` cell if [pointers Q1](pointers.md#1-a-mut-literal-in-a-function-is-one-static-cell) moves them there) or an allocation.
 
 ```ents
-type Errno = brand u16
+type Errno = u16
 data fd_out: *mut i32 = mut 0
 
 func open(dir: i32, path: []u8) -> (fd: i32, err: Errno) {
@@ -104,7 +104,7 @@ func open(dir: i32, path: []u8) -> (fd: i32, err: Errno) {
 | Variables in registers | always | not when `&` is taken | always |
 | Cost to implement cleanly (Rust) | None | High: a shadow stack | Medium |
 
-An errno is a `brand u16`, not an enum, so a newer host's new code doesn't trap. A static cell is only safe for calls that can't overlap (see [embed-reentry](soundness.md#4-calls-back-into-the-module-from-the-host)).
+An errno is a `u16`, not an enum, so a newer host's new code doesn't trap. A static cell is only safe for calls that can't overlap (see [embed-reentry](soundness.md#4-calls-back-into-the-module-from-the-host)).
 
 **Recommendation: A.** Wrap each WASI call once, in a library, as C programs do. C can be added later without breaking anything.
 
@@ -137,21 +137,21 @@ C: Run-time function values with funcref tables
 The audit removed `type Canvas = host` (externref): no real program used it.
 
 ```ents
-type Canvas = brand u32                // the host keeps the objects; Encantis holds an id
+type Canvas = u32                      // the host keeps the objects; Encantis holds an id
 import "dom" "fill" func fill(c: Canvas, x: f32, y: f32, w: f32, h: f32)
 ```
 
 | | A. Still removed | B. Back, as it was | C. Back, with tables |
 |---|---|---|---|
-| A JS object | a `brand u32` id into the host's array | an `externref`, registers only | an `externref`, storable by table index |
+| A JS object | a `u32` id into the host's array | an `externref`, registers only | an `externref`, storable by table index |
 | Freeing | the host, by hand | the engine's GC | GC, and table slots by hand |
 | Cost to implement cleanly (Rust) | None | Medium | High |
 
-**Recommendation: A.** A branded id is typed, works in memory, and costs nothing natively. A brand doesn't promise the object is still alive; the host can check its table.
+**Recommendation: A.** An id works in memory and costs nothing natively. It doesn't promise the object is still alive; the host can check its table. (Brands, deferred to a later release, would make such ids typed.)
 
 ```poll
 id: ffi-externref
-A: Still removed: use brand u32 ids into a host table (recommended)
+A: Still removed: use u32 ids into a host table (recommended)
 B: Bring host types back as they were
 C: Bring them back, redesigned to be storable through tables
 ```

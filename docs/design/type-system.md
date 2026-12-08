@@ -19,7 +19,7 @@
 | Soundness (§9) | **Registers trusted, memory checked when read:** validate pointer-bearing values on load; check or prove every register birth; plain pointers have no default; ranged casts checked or `unsafe`. Allocator memory is ordinary (the write-only rule was dropped once loads validate) |
 | After Codex's review (§5.1, §5.2, §5.5, §5.9) | **W2 narrowed** to numbers, with exact unification and single coercions elsewhere. **Integer constants stay integers** (`7 / 2` is 3). **`T: storable`** for memory, **uniform indexing** (`xs[i]` is the element, `&xs[i]` a row pointer), and the classes `num`, `int`, `float`, `eq`, `ord`. Marks only in registers, `top_address()` split from `mark()`, and `reset` asserts `at <= top` |
 | After the second review (§5.5, §5.12, §9) | **`[N][M]T` is always nested arrays,** and a table of row pointers is written `[N]*[M]T`. **A plain pointer is never 0.** **Host-writable globals are validated when read,** imported ones once at start, and boundary values recursively. **Pointer casts can't enlarge an extent.** **Bulk operations check their spans.** **`--checks none` refuses unbounded recursion** |
-| Branded types (§5.13, §5.14) | **`type RopeId = brand u32`, an opaque id.** Untyped literals adapt; typed values need `as` in and out. A brand compares with the same brand or a constant, and nothing else. **Tables claim their brand:** `[RopeId]Rope` is indexed only by a `RopeId`, `[Slot]u32` with `Slot = brand u32#8` is 8 elements proven by type, and `for id, x in ropes` gives `id: RopeId` |
+| Branded types (§5.13, §5.14) | **Deferred to a later release** (2026-12-08). The design below is kept as the starting point: `type RopeId = brand u32`, an opaque id, and tables that claim their brand, `[RopeId]Rope` |
 | After the third review (§5.14) | **A variable takes the widest type its uses accept** (the greatest lower bound of its typed uses, else the least of what flows in). **Operands meet at one of their own types,** never a third. **A proof never changes a type:** an unproven index is an error outside `if let` and `??`. **A literal in a generic must fit every type of its class.** Linear marks guarantee resets on normal exits only |
 | From the language audit ([audit.md](audit.md)) | Removed, and so out of the type system: **host types** (`type X = host`, `?X`), **integer constants as plain pointers** (only `as` makes an address), `[NxM]T`, `[_]T`, `.wid`, `i128`, `i256`, `i512`, `match`, `memcpy`, and declarations with no value. Nested functions keep capture, write-back and self-recursion only (`*[!]T` and `*[?]T` came back in smaller forms, `*[!]T` and `*[#]T`: §5.16) |
 | After the fourth review (§5.15) | **Corrected:** range proofs need relations between values, not only intervals; `at <= top` doesn't make resets last-in first-out; a brand has its base's comparisons, not all six; a counted array's count can change in memory; the guarantee is confinement to linear memory, not object safety. **Specified:** variable-to-variable flow, range copies, `?[]T` at a boundary, C string loops under `--checks none`, the embedder's obligations. **Open:** [soundness questions](../../review/soundness.md), and new questions on the [pointers](../../review/pointers.md) and [brands](../../review/brands.md) pages |
@@ -620,6 +620,8 @@ Never per access: a pointer loaded once and used in a loop is checked once, and 
 
 ### 5.13 Branded types
 
+**Deferred to a later release (owner, 2026-12-08).** Nothing in the first release needs brands: no example or Monkey Fist code declares an id type, and branded tables reach into indexing, loops and range proofs. Adding them later breaks nothing. This section, §5.14's rules for brands, §5.15 point 5 and the [brands review](../../review/brands.md) are kept as the starting design. The owner's votes there (the host sees a named alias; a part of a branded string keeps the brand; a generic type's body can be a brand; only `brand u32` and `brand u32#N` claim a table) and the open question of how a brand is made (calling its type, in its own module only, rather than `as`) carry over. `Set(K, hash, eq)` keeps telling sets apart by their functions (#376), which is not this feature.
+
 **Requested by the owner (2026-12-04):** branded numbers and strings, so that an index into one table can't be used for another, and a plain integer can't stand in for either.
 
 **Today:** `type Name = T` is only an alias. `type Meters = u32` and `type Feet = u32` are both `u32`, and either passes where the other is wanted (reference §2.11). The checker has an undocumented `@Name` prefix for "unique" types; brands replace it.
@@ -700,7 +702,7 @@ Breaking: an optional element bound for later, `let e = names[i]`, becomes `if l
 **4. A literal in a generic must fit every type of its class.** A generic is checked once (R2), so in `func f(comptime T: type: num, x: T) -> T => x + 300`, `300` must be a valid value of every type in `num`. It isn't one for `u8`, so the definition is refused, where it's written. `0`, `1` and `2` fit every `num`; `-1` fits no unsigned type. The author takes the constant as a `T` parameter, or narrows the class.
 - **Class membership needs a table.** `/` and `%` are unimplemented for `u128`, `u256` and `u512` today (the audit removed the signed wide types), so as written those would leave `num` and `int`. Every integer type should have every integer operator, so that the classes stay as they are: implement wide division and remainder, rather than add a class.
 
-**5. Brands are opaque ids.** This replaces rule 4 of §5.13. A brand compares with `==`, `!=`, `<`, `<=`, `>` and `>=` against the same brand or an untyped constant, and the result is a `bool`. Nothing else applies to it: arithmetic and indexing need `as` to its base (`ropes[r as u32]`, `(r as u32 + 1) as RopeId`). This is the simplest rule, and the strongest guarantee. It also settles two problems with the old rule:
+**5. Brands are opaque ids** (deferred with brands, §5.13). This replaces rule 4 of §5.13. A brand compares with `==`, `!=`, `<`, `<=`, `>` and `>=` against the same brand or an untyped constant, and the result is a `bool`. Nothing else applies to it: arithmetic and indexing need `as` to its base (`ropes[r as u32]`, `(r as u32 + 1) as RopeId`). This is the simplest rule, and the strongest guarantee. It also settles two problems with the old rule:
 - `s + 1` for a `Slot = brand u32#8` could be 8, which is no `Slot`;
 - `ropes[cell_id]` passed whenever a brand indexed like its base.
 
@@ -754,7 +756,7 @@ So `let a = 0; let b = a; f_u8(a); g_u64(b)` gives `a: u8` (the greatest lower b
 - **Returned marks and joins:** where paths meet, each must have the same live marks in the same order; a loop must leave them as it found them.
 - It's a discipline within the module's code; it says nothing about stale data pointers or what a re-entering host does. `keep` must not let a second token be used up, and linear values never cross the host boundary (§5.9 already).
 
-**5. Brands (corrected, with one question open).**
+**5. Brands (corrected; brands are deferred, §5.13).**
 - **Comparisons are the base's:** a brand of a number has all six, a brand of a pointer `==` and `!=`, a brand of a slice none (rule 4 of §5.13, corrected).
 - **Classes:** a brand is in `eq`, `ord` and `storable` exactly when its base is, and never in `num`, `int` or `float`, so a generic can't do arithmetic on an id.
 - **What a brand guarantees:** it stops accidental mixing and implicit structural conversion. A branded index says which kind of table it is for, not which table it came from. It doesn't stop a deliberate `as`, so it doesn't protect a container's invariants by itself; that would need construction private to a module, a separate feature.
@@ -805,7 +807,7 @@ So `let a = 0; let b = a; f_u8(a); g_u64(b)` gives `a: u8` (the greatest lower b
 | `*[!]T` | terminated array | a terminating zero | 4 B |
 | `[*]T` | many-pointer | unknown | 4 B |
 
-The notation is a small vocabulary: `*` address, `[N]` fixed extent, `[]` dynamic extent, `[*]` unknown extent, `#` stored count, `!` stop at zero, `?` optional, `mut` writable. Extent, mutability and optionality are independent. Branded tables keep their representation: a plain `u32` brand gives a slice (`[RopeId]Rope`), a ranged brand a fixed array (`[Slot]u32`).
+The notation is a small vocabulary: `*` address, `[N]` fixed extent, `[]` dynamic extent, `[*]` unknown extent, `#` stored count, `!` stop at zero, `?` optional, `mut` writable. Extent, mutability and optionality are independent.
 
 Decided with it:
 - **`[*]T` stays** as the one unchecked pointer: indexed or moved only in `unsafe`, or made into a slice with a checked `p[0..n]`.
@@ -870,7 +872,6 @@ With no overloading (O2), every call names one function, so there is no search.
 
 **Not breaking, but it changes what's accepted:**
 - Untyped `let`s are inferred from their uses (L2, W2), and some code refused today compiles. **This can change meaning:** under §5.14's widest-type rule a variable's width comes from its typed uses, so where today's compiler picked a different width for an unannotated variable, its arithmetic wraps at a different place (§5.15 point 1). The Rust compiler is tested against today's for this, and a lint reports where an inferred width differs. Code that depends on an exact width writes it down.
-- Branded types (§5.13, §5.14) are new: opaque ids, and tables that claim them.
 - Range proofs come from an analysis (N2), with the same rules as today, and its errors can explain themselves.
 - Effects are inferred (E1), and show in hover and in `encantis lib`'s header.
 

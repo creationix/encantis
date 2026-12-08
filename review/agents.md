@@ -17,7 +17,7 @@ A: Bring back *[?]T as a counted array (recommended)
 B: Slices only
 ```
 
-Fetch the pages with `curl`, which gets their Markdown (a browser gets HTML): `curl -sS https://encantis.revision.site/review/pointers.md`. The pages so far are [brands.md](brands.md), [ffi.md](ffi.md), [pointers.md](pointers.md) and [soundness.md](soundness.md). For the background, read the decided design in [type-system.md](../docs/design/type-system.md) and [audit.md](../docs/design/audit.md), and the language in [encantis.md](../docs/encantis.md). Form your own view: a "recommended" option is the page author's, not a decision.
+Fetch the pages with `curl`, which gets their Markdown (a browser gets HTML): `curl -sS https://encantis.revision.site/review/pointers.md`. The pages so far are [ffi.md](ffi.md), [pointers.md](pointers.md) and [soundness.md](soundness.md). For the background, read the decided design in [type-system.md](../docs/design/type-system.md) and [audit.md](../docs/design/audit.md), and the language in [encantis.md](../docs/encantis.md). Form your own view: a "recommended" option is the page author's, not a decision.
 
 ## 2. Write the report
 
