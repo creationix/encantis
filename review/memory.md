@@ -86,25 +86,29 @@ B: Address, then a u32 flag: 8 bytes, aligned
 
 ## 3. What is none for a slice?
 
-*From ChatGPT's review: "Optional slices don't have the same problem as optional pointers."* A slice is two values, and most pairs of them are no real slice: no slice of `u8`s has a length of `0xFFFFFFFF` except one that starts at 0 or 1 and covers all of memory but a byte. So `?[]T` can mean none without giving up an address or adding a word.
+*From ChatGPT's review: "Optional slices don't have the same problem as optional pointers."* A slice is two values, and most pairs of them are no real slice. So `?[]T` can mean none without giving up an address or adding a word: optionality is a property of the type, and the compiler uses a bit pattern no real value has.
 
-| | A. As pointers: address 0 | B. Length `0xFFFFFFFF` |
-|---|---|---|
-| `?[]T` none is | address 0 (its length ignored) | the length `0xFFFFFFFF` (its address ignored) |
-| A slice at address 0, made optional | can't be held, unless a flag is added as for `?*T` | always kept |
-| `[]T` to `?[]T` | checked, or loses a slice at 0 | free, and keeps the value |
-| `if let s = opt` | one compare of the address | one compare of the length |
-| What it costs | slices at 0 | the largest `[]u8` is 4 GiB − 2 bytes, one byte smaller, so that no real slice has that length |
-| Zero-sized elements | n/a | a `?[]T` of a zero-sized `T` isn't allowed |
-| WASI and C | a C null pointer with its length | slices are Encantis's own pair: a C `NULL` buffer arrives as a `?*T` or `[*]T` and a length, not as a `?[]T` |
-| Monkey Fist's 139 slice places, and its 177 `?[]Pt`s | a check or a loss at 0 | unchanged, and never lossy |
+| | A. As `!*T`: address 0 | B. Length `0xFFFFFFFF` | C. Both words `0xFFFFFFFF` |
+|---|---|---|---|
+| `?[]T` none is | address 0, length ignored | length `0xFFFFFFFF`, address ignored | address `0xFFFFFFFF` and length `0xFFFFFFFF` |
+| Why no real slice is none | n/a: a real slice at 0 is | only a `[]u8` covering all memory but one byte has that length, so the largest `[]u8` shrinks by a byte | a slice starting at the last byte has room for one element at most |
+| A slice at address 0, made optional | can't be held | kept | kept |
+| `[]T` to `?[]T` | checked | free, and keeps the value | free, and keeps the value |
+| Largest `[]u8` | 4 GiB − 1 byte | 4 GiB − 2 bytes, one less than question 1 allows | 4 GiB − 1 byte, as question 1 |
+| `if let s = opt` | `ptr == 0` | `len == 0xFFFFFFFF` | `(ptr & len) == 0xFFFFFFFF`: one more instruction |
+| Zero-sized elements | n/a | a `?[]T` of one isn't allowed | the same |
+| Zeroed memory reads as | none | a present, empty slice at address 0 | a present, empty slice at address 0 |
+| Monkey Fist's 139 places, and its 177 `?[]Pt`s | a check at each | unchanged, never lossy | unchanged, never lossy |
 
-**Recommendation: B.** With `?` now meaning a genuine optional (question 2), B is how `?[]T` keeps that promise and stays 8 bytes: the 139 places in Monkey Fist need no change and lose nothing, and only one length in 4 billion is given up. Pointers and slices then mean none differently, but each in the one way its own representation allows.
+**Zeroed memory.** Under B and C, memory that was never written holds a present empty slice, not none, unlike `?*T` (flag 0) and `!*T` (address 0). Encantis doesn't rely on zeroed memory meaning none: every value is written before it's read, and one loaded from memory is validated. C code that zeroes a struct to mean "nothing here" uses `!*T`-style pointers, not Encantis slices.
+
+**Recommendation: C** (ChatGPT's, 2026-12-08). It gives up no real slice, so question 1's 4 GiB − 1 bytes holds for every slice, and its test costs one more instruction than B's. A is how `!*T` works; a slice doesn't need it, since C's nullable buffers arrive as a `!*T` and a length.
 
 ```poll
 id: addr-none-slice
-A: As pointers: a ?[]T is none when its address is 0
-B: A ?[]T is none when its length is 0xFFFFFFFF; every address stays usable, and the largest []u8 is one byte smaller (recommended)
+A: As !*T: a ?[]T is none when its address is 0
+B: A ?[]T is none when its length is 0xFFFFFFFF; the largest []u8 is one byte smaller
+C: A ?[]T is none when both words are 0xFFFFFFFF; no real slice is given up (recommended)
 ```
 
 ## 4. A host gives a plain `*T` the address 0
