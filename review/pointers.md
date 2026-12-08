@@ -1,9 +1,11 @@
 ---
 title: "Review: pointers and slices"
-description: The Encantis pointer model, decided on 2026-12-08, and four open questions about pointers.
+description: The Encantis pointer model and its rules, all decided on 2026-12-08.
 ---
 
 # Pointers and slices
+
+*Every question on this page is decided. The owner's votes and comments stay with each decision's record in [type-system.md §5.16](../docs/design/type-system.md#516-the-pointer-model).*
 
 ## The model
 
@@ -72,89 +74,12 @@ Decided by the owner on 2026-12-08, with the model above ([type-system.md §5.16
 - **`&xs[i]` and `xs[a..b]` follow `xs[i]`** (a proof never changes a type): their plain types, and unproven only under `if let` or `??`.
 - **`if let` on an index tests the index only,** and binds the element's type, optional or not: `if let k = kids[i]` on a `[]?*Node` gives `k: ?*Node`.
 
+Decided with the last four questions (2026-12-08):
+
+- **Only `data` declares a `mut` cell.** A `mut` literal in a function is an error: use `data` for a static cell, `alloc` for scratch.
+- **Pointers compare by identity within one type,** `==` and `!=`; only `[*]T` is ordered. Anything else goes through `as u32`.
+- **All four range forms stay:** `xs[a..b]`, `xs[a..]`, `xs[..b]`, `xs[..]`.
+- **Moving a many-pointer counts elements:** `p + n` moves `n` elements, as `p[n]` indexes.
+- **Type views keep their source's extent.** `s.u32` on a `[]u8` of length `n` is a `[]u32` of `n / 4`; on a `*u64` it is a `*[2]u32`; on a `[*]u8` it is a `[*]u32`, unchecked. So `ptr.u32[i]` in a hash function is proven or checked like any index, with no `unsafe` and no `as`. Number types only.
+
 Decided earlier: arrays of arrays are nested, `[N][M]T`; pointers are valid by construction (S2), checked where they're born and when loaded from memory; a plain pointer is never 0; `*T` means "not written through this pointer", not "unchanging"; `*[!]T` is iterated, with explicit `cstr_len` and `cstr` scans ([FFI](ffi.md)).
-
-## 1. A `mut` literal in a function is one static cell
-
-`mut [0:u32]` in a function is one writable cell for its place in the source, kept across calls like C's `static`. It looks like a fresh buffer, and isn't:
-
-```ents
-func bump() -> u32 {
-  let c = mut [0:u32]     // not zeroed on the second call: bump() is 1, then 2
-  c[0] += 1
-  return c[0]
-}
-```
-
-| | A. Keep the static cell | B. Only in `data` | C. Re-initialize each time |
-|---|---|---|---|
-| `let c = mut [0:u32]` in a function | one shared cell | error: use `data` or `alloc` | the same cell, zeroed each time |
-| What you see is what you get | No | Yes | Partly |
-| Hidden cost | none | none | a fill per evaluation |
-
-**Recommendation: B.** `data` already names a static cell, and `alloc(T, n)` gives scratch memory. Constant literals, `&[1, 2, 3]` and strings, stay where they are.
-
-```poll
-id: ptr-mut-literal
-A: Keep mut literals in functions as static cells
-B: Only data declares a mut cell; in functions use data or alloc (recommended)
-C: Keep them, re-initialized on each evaluation
-```
-
-## 2. Which pointers compare, and how?
-
-Today any two pointers compare with all six operators, as addresses: `*u8 < *u32` is accepted.
-
-| | A. All six, any two | B. `==`, `!=` on one type; order on `[*]T` | C. `==`, `!=` only |
-|---|---|---|---|
-| `a == b`, both `*Node` | yes | yes | yes |
-| `p == q`, `*u8` and `*u32` | yes | error: cast one | error |
-| `p < end`, many-pointers | yes | yes | `as u32` |
-
-**Recommendation: B.** Identity is common and safe; comparing pointers to different types is almost always a mistake; ordering means something for a many-pointer walk. Two equal literals may or may not share an address.
-
-```poll
-id: ptr-compare
-A: All six comparisons between any two pointers
-B: == and != between pointers of one type; ordering only on [*]T (recommended)
-C: == and != only; order through as u32
-```
-
-## 3. Are the short range forms worth keeping?
-
-`xs[a..b]`, `xs[a..]`, `xs[..b]`, `xs[..]`. Real code uses `[..]` for whole fills and copies (`state[..] = iv`), and `[..b]` mostly in tests (`digest[..32]`). `s[..]` is also how a counted array becomes a slice.
-
-| | A. Keep all four | B. Drop `[..b]` | C. Drop `[..b]` and `[..]` |
-|---|---|---|---|
-| `digest[..32]` | as is | `digest[0..32]` | `digest[0..32]` |
-| `state[..] = 0` | as is | as is | `state[0..state.len] = 0` |
-
-**Recommendation: A.** Each form is a line of grammar and nothing in the checker, and `[..]` is now needed for counted arrays anyway.
-
-```poll
-id: ptr-range-sugar
-A: Keep all four range forms (recommended)
-B: Drop [..b]: write [0..b]
-C: Drop [..b] and [..]
-```
-
-## 4. Does moving a many-pointer count bytes or elements?
-
-Today `p + n` on a `[*]T` moves `n` bytes, while `p[n]` is `n` elements on. It's all `unsafe` code, where a unit mistake hurts most.
-
-| | A. Bytes, as today | B. Elements, as C and Zig | C. No arithmetic |
-|---|---|---|---|
-| `p + 1` on a `[*]u32` | 1 byte on | 4 bytes on | error: `&p[1]` |
-| Agrees with `p[i]` | No | Yes | Yes |
-| A byte offset | `p + off` | through `[*]u8` | through `as u32` |
-
-Under any option, subtracting pointers isn't an operation, and a many-pointer to a zero-sized type can't be moved.
-
-**Recommendation: B.** One unit for a many-pointer, whether it's indexed or moved.
-
-```poll
-id: ptr-arith-unit
-A: Keep byte arithmetic on [*]T
-B: p + n moves n elements, as p[n] does (recommended)
-C: No arithmetic on pointers: use &p[n], or cast through u32
-```

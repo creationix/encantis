@@ -86,7 +86,7 @@ C: Only extern types are aligned
 
 ## 4. Out-pointers and errnos
 
-WASI returns an errno and writes its result through a pointer. A variable has no address, so the pointer is a cell (a `data` cell if [pointers Q1](pointers.md#1-a-mut-literal-in-a-function-is-one-static-cell) moves them there) or an allocation.
+WASI returns an errno and writes its result through a pointer. A variable has no address, so the pointer is a `data` cell ([decided](pointers.md#decided): only `data` declares a `mut` cell) or an allocation.
 
 ```ents
 type Errno = u16
