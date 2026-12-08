@@ -1,13 +1,17 @@
 ---
 title: "Review: linear marks and regions"
-description: Five open questions about linear types (how a linear value is read, built and taken apart, and generics) and whether Encantis should check pointers against the scopes that free them.
+description: Six open questions about a minimal linear type feature: operations, construction, keep, generics, regions and allocator-specific ordering.
 ---
 
 # Linear marks and regions
 
-**Decided already** ([type-system.md §5.9](../docs/design/type-system.md#59-linear-types-allocator-marks-and-how-far-toward-regions)): a type can be declared `linear`, and each value of it must be used exactly once on every path. The bump stack's `Mark` is one. It lives only in registers, never in memory or a global; `defer` counts on every exit; marks are used up in the order taken, checked at compile time; a `keep` parameter reads one without using it up; reading the top of the stack is `top_address() -> u32`, not a mark. It costs nothing at run time: a `Mark` is an `i32` in wasm, and all of the checking is at compile time. In this release by the owner's choice (2026-12-08).
+**Linear values track obligations. Regions track lifetimes.** These are different problems. A mark is an obligation to restore an allocator's state, not ownership of every pointer allocated after it.
 
-Here it is with the allocator inline, no library, using the recommended answers below:
+**Decided already** ([type-system.md §5.9](../docs/design/type-system.md#59-linear-types-allocator-marks-and-how-far-toward-regions)): linear types are in this release. A linear value lives only in registers, never in memory or a global. It cannot be copied or discarded; `defer` participates in checking every normal exit. Reading the allocator's top is `top_address()`, not taking a mark.
+
+After discussion with ChatGPT on 2026-12-08, the owner asked to consider a smaller feature. The previously chosen `keep` parameter mode and static mark ordering are reopened below, not removed by this survey.
+
+## A minimal first version
 
 ```ents
 data space = mut [0:u8; 262144]
@@ -15,125 +19,118 @@ global top:u32 = 0
 
 linear type Mark = u32
 
-func take() -> Mark => Mark((space as u32) + top)   // build one (question 2)
+func take() -> Mark => Mark(top)
 
 func release(m: Mark) {
-  let Mark(addr) = m              // take it apart: uses m up (question 2)
-  let at = addr - (space as u32)
+  let Mark(at) = m
   assert at <= top
   top = at
 }
 
-func sum_squares(n: u32) -> u32 {
+func work() {
   let scope = take()
-  defer release(scope)            // uses scope on every way out
-  let xs = bump(n * 4) as [*]mut u32
-  for i in 0..n { xs[i] = i * i }
-  ...
+  defer release(scope)
+  // Temporary allocations.
 }
 
 func leak(early: bool) {
   let scope = take()
-  if early { return }             // error: `scope` is never used on the path through `return`
+  if early { return }             // error: scope is abandoned
   release(scope)
 }
 
 func twice() {
   let scope = take()
   release(scope)
-  release(scope)                  // error: `scope` was used up at line 3
+  release(scope)                  // error: scope was already moved
 }
 ```
 
+This uses a relative offset in a bounded arena, so a mark is still one i32. An allocator using absolute boundaries across the full 4 GiB would need a u64 boundary.
+
+The proposed core is three rules: **no copying, no discarding, no storage in memory.** Ordinary moves transfer the obligation; construction and destructuring are restricted to the declaring module. No implicit destructors, borrowing, region inference or linear generic parameters are needed.
+
+Precisely: each live linear binding must be moved or consumed exactly once on every path that normally exits its scope. Returning a token transfers it to the caller; it does not fulfill the underlying obligation. Destructuring in the defining module consumes the wrapper, but the compiler does not prove that the implementation actually restores an allocator or closes a file. Traps and nontermination are not promises of eventual cleanup.
+
+Register structs and tuples containing linear fields are themselves linear; the restriction applies transitively. For a small first implementation, move or destructure such aggregates as a whole rather than introduce partial moves. Overwriting a live linear binding is discarding it. A defer that consumes a token must prevent another move or consumption of that token before the deferred action runs.
+
 **Monkey Fist** takes 111 marks and resets each one, 96 of them with `defer`. Its one global mark, `settled` in `weave.ents`, is only ever compared with the top of the stack, so it becomes `settled = top_address()` and needs no linear global.
+
+There are precedents: Odin's temporary arena checkpoints and LLVM's stacksave/stackrestore use marks; Zig uses explicit defer, and Rust uses scoped allocation and lifetimes. Austral's linear resources and Move's non-copyable, non-droppable "hot potatoes" are closer to the obligation itself. Encantis need not implement a full ownership system to check this smaller property.
 
 ## 1. What can be done with a linear value?
 
-An earlier draft let the declaring module treat a `Mark` as its `u32`, so `m - base` used `m` up. Then `m == x` would too, while inside a `keep` function `m == x` wouldn't: the owner found that arbitrary. The rule should depend on ownership, not on the operation.
+An earlier draft let the declaring module treat a `Mark` as its `u32`, so even `m == x` used it up. Ownership, rather than the choice of operator, should determine consumption.
 
-| | A. Moved, kept or taken apart: no operators | B. Its own module sees the representation | C. Its own module is exempt |
+| | A. Moves and destructuring | B. Its own module sees the representation | C. Its own module is exempt |
 |---|---|---|---|
-| Owned value (`let`, parameter, result) | moved (passed, returned, stored in a register struct) or taken apart once | any use, operators included, uses it up | as A outside; unchecked inside |
-| `keep` parameter | passed on to another `keep` parameter; never used up | read with any operator; never used up | the same |
+| Owned value | moved or taken apart once | any use, operators included, uses it up | as A outside; unchecked inside |
 | Operators | never, anywhere | in the declaring module | in the declaring module |
-| Catches a forgotten mark in the declaring module | yes | yes | no |
-| `lib/stack.ents` | `let Mark(addr) = m` once in `release` | unchanged arithmetic | unchanged |
+| Catches a forgotten mark inside its module | yes | yes | no |
+| If keep is retained (question 3) | needs an explicit non-consuming observation rule | operators read without consuming | the same |
 
-**Recommendation: A.** One rule everywhere: a linear value is only ever moved, kept, or taken apart by its own module, which turns it into its plain representation. Operators apply to the representation, never to the linear value, so there's nothing to remember about which ones use it up.
+**Recommendation: A.** One rule everywhere. Operators apply to the plain representation, never to the linear wrapper. If keep is omitted, there is no distinction between consuming and non-consuming uses.
 
 ```poll
 id: linear-ops
-A: Moved, kept or taken apart; operators never apply to a linear value (recommended)
+A: Moved, kept if keep is supported, or taken apart; operators never apply to a linear value (recommended)
 B: In its own module a linear value is its representation, and any use uses it up
 C: Its own module is exempt from the linear check
 ```
 
 ## 2. How does its module build one and take one apart?
 
-| | A. Pattern | B. `as` | C. A keyword |
-|---|---|---|---|
-| Build | `Mark(x)` | `x as Mark` | `Mark(x)` |
-| Take apart | `let Mark(x) = m` | `m as u32` | `unmark m` |
-| New syntax | none: the same as an enum payload, `if let Rgb(r, g, b) = c` | none | a keyword |
-| Fits other linear types | yes, `File(fd)` | yes | the name fits marks only |
-| Reads as | the language | a cast, which the owner calls a red flag for ordinary use | the language |
-| Also answers | the open `brand-make` question, when brands return: `RopeId(7)`, `let RopeId(n) = id` | | |
+| | A. Pattern | B. as | C. Keyword | D. Parameter pattern | E. Field expression |
+|---|---|---|---|---|---|
+| Build | Mark(x) | x as Mark | Mark(x) | Mark(x) | Mark(x) |
+| Take apart | let Mark(x) = m | m as u32 | unmark m | func release(Mark(x)) | m.0, or a pattern |
+| Additional mechanism | none beyond wrapper construction and patterns | consuming casts | keyword | patterns in parameter lists | consuming field access |
 
-Both only work in the module that declares the type; elsewhere the type is opaque.
+Construction and destructuring only work in the module that declares the type; elsewhere the type is opaque. A plain representation recovered by destructuring is an ordinary value.
 
-**Recommendation: A, or D.** It is symmetric, needs nothing new, and is how a wrapped value already comes out of an enum.
-
-**An inline form.** Building is already an expression, `Mark(x)`. Taking apart is a statement, `let Mark(x) = m`. The owner leans to the pattern, and asked for an expression form of taking apart (noting it would be `as` by another name). Two candidates:
-- **A pattern in the parameter list,** `func release(Mark(addr)) { ... }`. The pattern names the type, so the parameter's type is written by it. Where a linear value is taken apart is almost always the one function that ends it (`release`, `close`), so this covers the real use with no new expression. It's still a pattern, not a cast.
-- **Field access, `m.0`,** treating `Mark` as a one-field tuple. It's an expression anywhere, but it is `as` in disguise, and a field read that uses up its value is new: `p.x` never consumes anything today.
-
-```ents
-func release(Mark(addr)) {        // D: takes the Mark apart where it arrives
-  let at = addr - (space as u32)
-  assert at <= top
-  top = at
-}
-```
+**Recommendation: A.** Symmetric and explicit. A normal parameter followed by a destructuring statement suffices for `release` and `close`. Parameter patterns could be added when useful for ordinary types too; field access that consumes its receiver would introduce a new semantic rule.
 
 ```poll
 id: linear-open
-A: A pattern: build with Mark(x), take apart with let Mark(x) = m
+A: A pattern: build with Mark(x), take apart with let Mark(x) = m (recommended)
 B: as: x as Mark, m as u32
 C: A keyword: unmark m
-D: A pattern, also allowed in a parameter list: func release(Mark(addr)) (recommended)
+D: A pattern, also allowed in a parameter list: func release(Mark(addr))
 E: A pattern, plus m.0 as an expression
 ```
 
-## 3. Where can `keep` be written?
+## 3. Do we need keep at all?
 
-`func same(keep a: Mark, b: Mark) -> bool` reads `a` without using it up. On a parameter of any other type, `keep` would change nothing: ordinary values are copied.
+A `keep` parameter is meant to observe a linear value without consuming it. Under question 1's A, merely forwarding a kept value to another keep parameter is useless unless something can actually observe its representation.
 
-| | A. Only on a linear type | B. On any parameter |
-|---|---|---|
-| `keep x: u32` | error: nothing to keep | allowed, means nothing |
-| In a generic, `keep x: T` | only with `comptime T: linear type` (question 4) | allowed |
-| Simple to explain | one meaning | a word that sometimes does nothing |
+The allocator's known non-consuming uses are reads of the top, now expressed by `top_address()`. A function that really needs to inspect a token can instead take it and return it alongside its result (the declaring module can unpack and reconstruct it).
 
-**Recommendation: A.**
+| | A. Only on linear parameters | B. On any parameter | C. Omit keep |
+|---|---|---|---|
+| keep x: u32 | error | allowed, no effect | unavailable |
+| Observing a linear value | special non-consuming inspection rule needed with 1A | the same | move in, return the token and result |
+| Additional analysis | borrowed parameter must not be consumed, stored or escape | the same | none beyond ordinary moves |
+
+**Recommendation: C.** Defer non-consuming parameters until a real use warrants them. In particular, do not introduce borrowing merely to inspect a mark when the current allocator already exposes the top separately.
 
 ```poll
 id: linear-keep
-A: Only on a parameter of a linear type (recommended)
+A: Only on a parameter of a linear type
 B: On any parameter, meaning nothing for others
+C: Omit keep in this release; move and return the value if needed (recommended)
 ```
 
 ## 4. Linear types and generics
 
-A generic that copies its `T`, such as `Vec(T)` or `max(T, a, b)`, would duplicate a linear value. Since a linear value never lives in memory, no container could hold one anyway.
+A generic that copies its T, such as Vec(T) or max(T, a, b), would duplicate a linear value. A linear value cannot be stored in an ordinary memory-backed container anyway.
 
-| | A. Refused as a type argument | B. `comptime T: linear type` |
+| | A. Refused as a type argument | B. comptime T: linear type |
 |---|---|---|
-| `max(Mark, a, b)` | error | error unless `max` declares `T: linear type` |
 | A generic over linear values | none | possible, checked as linear in its body |
 | Uses today | none | none |
-| Cost | none | a class, and the linear check on generic bodies |
+| Cost | none | a new class and generic linearity checking |
 
-**Recommendation: A** for this release. Nothing needs a generic over linear values, and B can be added later without breaking anything.
+**Recommendation: A.** Defer until there is a concrete use.
 
 ```poll
 id: linear-generic
@@ -143,35 +140,83 @@ B: Allowed where the parameter is declared comptime T: linear type
 
 ## 5. Regions: check pointers against the scope that frees them?
 
-Linear marks catch a mark leaked, reset twice, or reset out of order. They don't catch **a pointer used after the reset that freed it**:
+Linear tokens catch lost or duplicated obligations. They do not catch a pointer used after the reset that freed it:
 
 ```ents
 func bad() -> [*]u32 {
   let scope = take()
   defer release(scope)
   let xs = bump(64) as [*]mut u32
-  return xs                       // accepted: scope is used once, but xs is freed on the way out
+  return xs
 }
 ```
 
-Wasm keeps this inside linear memory, so it's a correctness bug, not a security hole. Monkey Fist has 970 functions; 192 take a mark, and 46 of those return a pointer or a slice, which must be allocated *before* the mark (as `guide`'s `moves` is). Full regions were ruled out in §5.9 ("full rust semantics are overkill"); these are the levels below them.
+This is an allocator correctness bug; the separate memory-confinement rules still apply. A lexical escape check can reject this direct return, but following allocation through calls, aliases, aggregates and capacity-dependent vector growth is much harder.
 
 | | A. Poisoning only | B. Lexical escape check | C. Inferred caller regions | D. Full regions |
 |---|---|---|---|---|
-| What it is | a `--checks` mode that fills freed stack memory, so a use after reset fails in tests | a value allocated after a mark the function resets can't be returned, or assigned to a variable declared before the mark | B, plus each allocating function's results are inferred to live in its caller's innermost region | each pointer carries a region, in signatures and fields, Rust-style |
-| Catches `return xs` above | in tests, if the path runs | yes, at compile time | yes | yes |
-| Catches a pointer written into memory that outlives the scope | in tests | no | no | yes |
-| Annotations | none | none | none | regions in signatures |
-| Refuses correct code | never | rarely: only a pointer from after the mark kept past the reset, which is always the bug | `push` that may grow inside a scope, like `guide`'s, unless split into a growing and a never-growing form | the same, and more |
-| Compiler cost | small | one more flow fact in the linear pass | inference across calls | Rust's lifetime system |
-| Strength | testing aid | a sound check for locals, not for memory | more, still not memory | sound |
+| Mechanism | fill freed arena bytes in a checking mode | reject selected obvious local escapes, plus poisoning | track allocation regions through calls, plus poisoning | track pointer lifetimes |
+| Direct return of a known temporary allocation | may expose misuse in tests | rejected | rejected | rejected |
+| Escapes through memory | may expose misuse in tests | not generally caught | not generally caught | checked under full region rules |
+| False positives | no static rejections | possible, e.g. assignment to a variable that is never used after reset | more, e.g. capacity-dependent growth | depends on the analysis |
+| Compiler cost | low | flow and allocation-origin facts | interprocedural inference | substantial |
 
-**Recommendation: B, with A.** It needs no annotations, uses the flow pass linear marks add, and catches the common mistake at compile time. What it misses, pointers written into memory, the poisoning mode catches in tests. C and D refuse Monkey Fist's correct capacity-based pushes. B could come after this release, since it breaks no correct code.
+**Recommendation: A for this release.** Debug poisoning makes some bugs easier to find, but is not a detector or a safety guarantee: a poisoned value may remain valid, and the memory may be reused before the stale pointer is read. Defer lexical checks until their precise scope and interaction with allocation effects are understood.
 
 ```poll
 id: regions
-A: Poisoning in a checking mode only, as decided in §5.9
-B: A lexical escape check, plus poisoning (recommended)
+A: Poisoning in a checking mode only, as decided in §5.9 (recommended)
+B: A lexical escape check, plus poisoning
 C: Inferred caller regions, plus poisoning
 D: Full regions
 ```
+
+## 6. Must allocator mark ordering be checked statically?
+
+Reopens the earlier `marks-order` decision on the [soundness review](soundness.md). Linearity and LIFO ordering are distinct: two file handles can be closed in either order; two nested marks for one bump allocator must be released newest first.
+
+```ents
+func bad_order() {
+  let outer = take()
+  let inner = take()
+  release(outer)
+  // New allocations can bring top above inner's saved offset.
+  release(inner)
+}
+```
+
+Both obligations are consumed exactly once, yet allocator discipline is violated. The assertion `at <= top` prevents moving the top forward, but does not establish LIFO ordering.
+
+A move is also not a release:
+
+```ents
+func bad_transfer() -> Mark {
+  let outer = take()
+  defer release(outer)
+  let inner = take()
+  return inner
+}
+```
+
+The returned mark is invalidated by the deferred outer release. A rule that merely forbids consuming an older mark while a newer local binding is live may miss this: the newer token was moved, not discharged. Multiple incoming marks and marks from different allocators pose additional questions.
+
+| | A. Manual LIFO | B. Restricted static ordering | C. General static ordering |
+|---|---|---|---|
+| Linearity | checked | checked | checked |
+| LIFO | allocator's documented contract | statically check a restricted mark discipline | track allocator identity and mark transfers across calls |
+| Debug checking | optional allocator instrumentation | optional for what static rules cannot establish | optional |
+| Runtime cost in ordinary builds | no additional ordering cost | none for statically proven ordering | none for statically proven ordering |
+| Language/compiler complexity | no allocator-specific typing | special constraints on mark creation, transfer and discharge | interprocedural resource-order analysis |
+
+**Recommendation: A for this release.** Keep exactly-once linearity independent of the allocator's LIFO protocol. Use `defer` in normal code, retain the bounds assertion, and optionally instrument the allocator in debugging builds. An exact debug LIFO checker would need checkpoint identities (not just offsets, since two marks may have the same offset); this is separate from the normal one-word representation.
+
+If static ordering is important immediately, B is worth considering: explicitly restrict mark transfers and define which operations open or discharge the allocator's obligations, including deferred exits. Do not claim full LIFO checking from a rule that only observes local binding consumption.
+
+```poll
+id: marks-order-v2
+A: LIFO is an allocator contract; enforce linearity only, with optional debug ordering checks (recommended)
+B: Restricted static LIFO checking, with explicit restrictions on mark transfers
+C: General static LIFO checking across calls, transfers and allocator identities
+```
+
+The proposed first version checks obligations, not resources. More precise resource protocols, borrowing, and regions can be considered independently when applications justify their cost.
