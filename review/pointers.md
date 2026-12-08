@@ -1,9 +1,67 @@
 ---
 title: "Review: pointers and slices"
-description: Ten open questions about Encantis's pointers, slices and many-pointers, after the type system and the audit.
+description: Eleven open questions about Encantis's pointers, slices and many-pointers, after the type system and the audit.
 ---
 
 # Pointers and slices: the open questions
+
+## The model these questions fit into
+
+*How the pointer system is meant to be presented, once the questions below are settled. The `*[#]T` row depends on question 8, and its spelling on question 11.*
+
+Encantis is a **register-first systems language with explicit memory and predictable costs**.
+
+Values live in logical registers; addressable data lives in linear memory. Pointers bridge those two worlds. Encantis provides linear-memory confinement in safe code, provided unsafe code and the embedder uphold their contracts, without requiring ownership, borrowing, garbage collection, or lifetime tracking.
+
+### Pointers and slices
+
+The key distinction between pointer types is **where the extent comes from**.
+
+| Type | Meaning | Extent | Size |
+|---|---|---|---:|
+| `*T` | Single-value pointer | One element | 4 B |
+| `*[N]T` | Fixed array pointer | Compile-time constant | 4 B |
+| `[]T` | Slice | Accompanying length | 8 B |
+| `*[#]T` | Counted array | Stored count | 4 B¹ |
+| `*[!]T` | Terminated array | Terminating zero | 4 B |
+| `[*]T` | Many-pointer | Unknown | 4 B |
+
+¹ A counted array additionally stores a four-byte count once per array, plus any padding required for element alignment.
+
+These types represent different memory layouts and computational costs, not merely different interfaces to the same data.
+
+A counted array becomes a slice through explicit, validated conversion. A terminated array supports checked iteration and explicit scanning. A many-pointer requires unsafe access or explicit construction of a validated extent.
+
+### Reading the syntax
+
+A leading `*` points to a memory object whose extent is fixed by its type or determined from its stored representation. The bracket forms `[]T` and `[*]T` describe sequences with an accompanying length or no known length, respectively.
+
+The notation forms a small vocabulary:
+
+- `*`: address.
+- `[N]`: fixed extent.
+- `[]`: dynamic extent.
+- `[*]`: unknown extent.
+- `#`: stored count.
+- `!`: stop at zero.
+- `?`: optional.
+- `mut`: writable access.
+
+Types compose naturally: `[N]T` is an array value, `*[N]T` points to that array, and `?*[#]T` is an optional pointer to a counted array.
+
+Extent, mutability, and optionality are independent concepts. Read-only does not mean immutable, and absent does not mean empty.
+
+Branded tables use their brand as the index type without changing representation. A plain `u32` brand gives a slice, such as `[RopeId]Rope`; a ranged brand gives a fixed array, such as `[Slot]u32` where `Slot = brand u32#8`.
+
+### The safety model
+
+**Memory is untrusted. Register values are validated. Proofs eliminate redundant checks.**
+
+Encantis validates values crossing from memory into registers, then uses their established invariants to avoid unnecessary runtime checks.
+
+Most programs need only `*T`, `*[N]T`, and `[]T`. The remaining pointer types provide specialized control over storage representation and interoperability.
+
+The guiding principle is simple: **make representation explicit, abstraction inexpensive, and computational costs visible.**
 
 ## Decided already
 
@@ -354,6 +412,26 @@ func first_child(kids: []?*Node, i: u32) -> u32 {
 id: ptr-index-optional
 A: if let on an index tests the index only, and binds the element type, optional or not (recommended)
 B: It tests the index and an optional element together
+```
+
+## 11. How is a counted array spelled?
+
+If question 8 brings counted arrays back, the first design spelled them `*[?]T`. Everywhere else `?` means optional, so an optional counted array would read `?*[?]T`, with `?` in two meanings.
+
+| | A. `*[#]T` | B. `*[?]T` |
+|---|---|---|
+| An optional counted array | `?*[#]T` | `?*[?]T` |
+| `?` means | optional, only | optional, or "a stored count" inside brackets |
+| `#` means | a stored count; in `u32#8` a bound on a count, a related idea | a range bound only |
+| Before the audit | new | what the old `*[?]T` was |
+| Cost to implement cleanly (Rust) | None: a token in one place | None |
+
+**Recommendation: A.** One symbol, one meaning: `?` is optional, `#` is a count, `!` is a terminator. The reuse of `#` from ranged integers is close in meaning (both are about how many), where `?`'s reuse isn't.
+
+```poll
+id: ptr-counted-spelling
+A: *[#]T: # for a stored count, so ? only ever means optional (recommended)
+B: *[?]T, as before the audit
 ```
 
 ## Considered and not asked
