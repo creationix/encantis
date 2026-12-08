@@ -1,6 +1,6 @@
 ---
 title: "Review: branded types"
-description: Four open questions about Encantis's branded types, brand u32 and the tables that claim them.
+description: Five open questions about Encantis's branded types, brand u32 and the tables that claim them.
 ---
 
 # Branded types: the open questions
@@ -20,7 +20,7 @@ func f(ropes: [RopeId]Rope, r: RopeId, c: CellId, s: Slot, squares: [Slot]u32) {
 }
 ```
 
-It costs nothing at run time: a brand is its base type in wasm. Four questions are open.
+It costs nothing at run time: a brand is its base type in wasm. Five questions are open.
 
 ## 1. What does the host see?
 
@@ -100,4 +100,51 @@ Either way, a branded index says which kind of table it's for, not which table i
 id: brand-table-base
 A: Only brand u32 and ranged brand u32#N can claim a table (recommended)
 B: Any integer brand, with the table's length checked against its range
+```
+
+## 5. How is a brand made?
+
+*Added on 2026-12-08, from the owner's comment on question 3: "Any time `as` is used, that's an exception and it's a red flag in design if it's used for non-exceptional uses."*
+
+Today a typed value becomes a brand only through `as`, and an untyped literal becomes one wherever one is wanted. So making an id, or a `Set` inside `lib/set.ents`, is written as a cast, and any module can forge either.
+
+A type can already be called to make a struct, `Vec(T)(p, 0, cap)`. A brand could be made the same way:
+
+```ents
+// in ropes.ents, which declares it
+export type RopeId = brand u32
+export func add_rope(r: Rope) -> RopeId {
+  ...
+  return RopeId(count)           // made by calling the type
+}
+
+// in set.ents
+export func Set(comptime K: type: eq, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type =>
+  brand (table: []mut ?K, len: u32)
+export func set(...) -> Set(K, hash, eq) => Set(K, hash, eq)(table, 0)
+
+// in another module
+let r = add_rope(x)              // ok: ids come from ropes.ents
+let bad = RopeId(7)              // A: error, RopeId is made only in ropes.ents
+let n = r as u32                 // reading a brand as its base: as, in every option
+```
+
+| | A. Call the type, in its own module only | B. Call the type, anywhere | C. `as`, as now |
+|---|---|---|---|
+| Making a brand | `RopeId(n)`, in the declaring module | `RopeId(n)` anywhere | `n as RopeId` anywhere |
+| An untyped literal for a brand (`rope(0)`, `let who: Name = "rope"`) | in the declaring module only | anywhere | anywhere |
+| Forging an id or a `Set` elsewhere | impossible | possible, and visible | possible, as a cast |
+| A container's invariants | protected: only its module makes one | not protected | not protected |
+| `as` into a brand | no | no | yes |
+| Reading a brand, `r as u32` | `as` | `as` | `as` |
+| Tests and data in another module | through the module's functions, or a test in that module | as now | as now |
+| Cost to implement cleanly (Rust) | Low: a call of a brand type, checked against the module it is in | Low | None |
+
+**Recommendation: A.** It takes `as` out of ordinary construction, as the owner asked, and gives a brand the one guarantee it lacked: a value of it was made by its own module, so a `Set`'s table and length, or an id's range, can be trusted. Reading a brand as its base stays an `as`, the one place a brand is deliberately left. The cost falls on code that makes ids outside their module, which should be rare: ids come from the table that issues them.
+
+```poll
+id: brand-make
+A: Make a brand by calling its type, only in the module that declares it; no as into a brand (recommended)
+B: Make a brand by calling its type, anywhere; no as into a brand
+C: Keep as, and untyped literals, as the ways to make a brand
 ```
