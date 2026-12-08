@@ -1,9 +1,11 @@
 ---
-title: "Review: linear marks and regions"
-description: Six open questions about a minimal linear type feature: operations, construction, keep, generics, regions and allocator-specific ordering.
+title: "Review: linear marks and regions (decided)"
+description: Minimal linear types, decided on 2026-12-08, and regions: poisoning for now.
 ---
 
 # Linear marks and regions
+
+**Decided by the owner on 2026-12-08,** recorded in [type-system.md §5.9](../docs/design/type-system.md#59-linear-types-allocator-marks-and-how-far-toward-regions): linear-ops A, linear-open A, linear-keep C, linear-generic A, marks-order-v2 A. On regions the owner answered "not sure. I either want full regions or the most simple thing possible": this release has poisoning only, and whether full regions come later stays open. ChatGPT's review added the conformance details now in §5.9: no linear payloads in optionals or enums, no linear types at the host boundary, complete destructuring, and loops.
 
 **Linear values track obligations. Regions track lifetimes.** These are different problems. A mark is an obligation to restore an allocator's state, not ownership of every pointer allocated after it.
 
