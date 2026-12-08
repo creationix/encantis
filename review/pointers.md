@@ -28,7 +28,17 @@ The key distinction between pointer types is **where the extent comes from**.
 | `*[!]T` | Terminated array | Terminating zero | 4 B |
 | `[*]T` | Many-pointer | Unknown | 4 B |
 
-¹ A counted array additionally stores a four-byte count once per array, plus any padding required for element alignment.
+¹ A counted array additionally stores a four-byte count once per array, just before its first element, plus any padding required for element alignment.
+
+Optional forms (decided 2026-12-08, [addresses and memory](memory.md)):
+
+| Type | Meaning | None is | Size in memory |
+|---|---|---|---:|
+| `?*T` | Tagged optional pointer | a flag beside the address | 5 B |
+| `!*T` | Nullable pointer | address zero | 4 B |
+| `?[]T` | Optional slice | both words all ones, a pair no slice can be | 8 B |
+
+Every address, zero included, is a valid `*T`.
 
 These types represent different memory layouts and computational costs, not merely different interfaces to the same data.
 
