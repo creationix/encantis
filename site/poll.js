@@ -164,10 +164,15 @@ async function showReports(view) {
     const id = Number(location.hash.match(/^#report-(\d+)$/)?.[1])
     if (!id) return view.replaceChildren()
     const [r] = await api.sql('agent-report', { id }).catch(() => [])
+    const who = r ? null : await api.user().catch(() => null)
     view.replaceChildren(r
       ? el('section', { className: 'poll' }, el('h2', {}, `Report ${r.id}: ${r.agent}`),
           el('p', { className: 'muted' }, `Sent ${r.at} UTC`), el('pre', { className: 'agent-report' }, r.body))
-      : el('p', { className: 'poll muted' }, `Report ${id} shows once you\u2019ve voted on a question it votes on.`))
+      : who
+        ? el('p', { className: 'poll muted' }, `Report ${id} shows once you\u2019ve voted on a question it votes on.`)
+        : el('div', { className: 'poll' },
+            el('p', { className: 'muted' }, `Report ${id} shows to the owner, and to anyone who has voted on a question it votes on. Sign in first.`),
+            el('button', { className: 'button primary', type: 'button', onclick: () => api.signIn() }, 'Sign in')))
     view.scrollIntoView()
   }
   addEventListener('hashchange', show)
