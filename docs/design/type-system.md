@@ -457,6 +457,8 @@ This is where it gets hard, and Monkey Fist shows why:
 
 #### Recommendation
 
+**Reopened in part (2026-12-08):** what can be done with a linear value, how its module builds and takes one apart, `keep`, generics and regions are open on the [linear review](../../review/linear.md). Linear marks are in the next release.
+
 - **Layer 1, linear marks: yes** (decided, with the `keep` parameter mode). It's a small, explicit feature that catches leaks and double resets with no run-time cost, and it fits `defer` exactly. Host resources can use the same `linear type` when they appear.
 - **Layer 2, regions: no.** `reset` asserts `at <= top` against out-of-order resets. A cheap debugging aid could be a `--checks` mode that poisons freed stack memory, so a use after reset fails loudly in tests at no cost in release.
 - **Affine, without linear,** catches only double resets, which `defer` already makes rare. Linear is the useful one here.
