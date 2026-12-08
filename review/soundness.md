@@ -62,7 +62,7 @@ That stays inside memory, so it's a logic bug, not a safety one. Most code never
 | Run-time cost | none | none |
 | Cost to implement cleanly (Rust) | Low: the pass already tracks live marks in order | None |
 
-**Recommendation: A.** The flow pass already knows which marks are live, and in what order. One more rule makes the bump stack's discipline a checked one, at no run-time cost.
+**Recommendation: A.** The flow pass already knows which marks are live, and in what order. One more rule makes the bump stack's discipline a checked one, at no run-time cost. It needs rules for a function that takes several marks (in parameter order, or at most one used up at first), for returned marks, and for joins and loops, which must keep the same marks live in the same order ([§5.15](../docs/design/type-system.md#515-after-the-fourth-review)).
 
 ```poll
 id: marks-order
@@ -96,15 +96,17 @@ C: Leave it to the 64-bit extent checks
 
 | | A. The embedder's to bound | B. Refuse re-entry under `--checks none` |
 |---|---|---|
-| Callbacks (an import calls an export) | work | trap, unless the export is marked as a callback |
+| Callbacks (an import calls an export) | work | trap, unless the embedder allows re-entry when building the library |
 | Cost | none | a flag set and cleared on every export call |
-| What the header says | the module's deepest call chain, so the embedder can size the stack, and that re-entry is the host's to bound | which exports may be re-entered |
+| What the header says | the module's deepest call chain, and that re-entry is the host's to bound | the same, and which exports may be re-entered |
+| Static cells (out-pointer cells, `mut` literals) and the allocator mid-call | a callback can overwrite them | safe: nothing re-enters unless allowed |
+| Linear marks' analysis | assumes no re-entry it can't see | holds |
 | Cost to implement cleanly (Rust) | Low: one number in the header | Low |
 
-**Recommendation: A.** Callbacks are the reason to re-enter, and the host is the one that recurses. Stating the module's own depth in the header gives the embedder what it needs to size the stack. The other obligations are the same either way: one thread at a time on an instance, and addresses taken through the current memory base after it grows ([§5.15](../docs/design/type-system.md#515-after-the-fourth-review)).
+**Recommendation: B** (changed from A on 2026-12-08, after the review's second round). The case for A was that callbacks are the reason to re-enter. But a re-entering callback can also overwrite a static out-pointer cell, a `mut` literal or the allocator's top in the middle of the call it re-entered, and the linear-marks analysis assumes that can't happen. B makes the safe behaviour the default at the cost of a flag per export call, and lets the embedder allow re-entry when it builds the library (an option of `encantis lib`, not language syntax). The flag is per instance, and cleared when a trap unwinds. The header's call depth is an input to the embedder's stack budget, not a size: frame sizes depend on the C compiler. The other obligations are the same either way: one thread at a time on an instance, and addresses taken through the current memory base after it grows ([§5.15](../docs/design/type-system.md#515-after-the-fourth-review)).
 
 ```poll
 id: embed-reentry
-A: Re-entry from the host is the embedder's to bound; the header states the module's deepest call chain (recommended)
-B: Trap on re-entry under --checks none, unless an export is marked as a callback
+A: Re-entry from the host is the embedder's to bound; the header states the module's deepest call chain
+B: Trap on re-entry under --checks none by default; the embedder can allow it when building the library (recommended)
 ```

@@ -92,6 +92,8 @@ A table claims its index brand: `[RopeId]Rope`. If `B = brand u8`, a `[B]T` can 
 | Storing ids in memory | a `RopeId` is 4 bytes | a `brand u8` id is 1 byte |
 | Cost to implement cleanly (Rust) | Low: one rule where `[B]T` is written | Low: one more check at each birth of such a table |
 
+Either way, a branded index says which kind of table it's for, not which table it came from. If B is ever needed it covers unsigned brands only, and a `brand u8` table can hold 256 elements (its length needs a wider type than the brand).
+
 **Recommendation: A.** In registers every id is an i32 anyway, and a ranged brand already gives a small fixed table. B is worth it only if tables of 1-byte ids in memory turn out to matter.
 
 ```poll

@@ -736,28 +736,38 @@ A fourth review (ChatGPT, sent as an [agent report](../../review/agents.md) on 2
 **1. Variables flow into variables (specified; one choice open).** §5.2 and §5.14 solve one variable from its own bounds. A body is a graph: `let b = a`, `b = a` and a branch's result are edges between variables, which are different from widening at a typed site. The rule:
 - **Lower bounds flow forward** along an edge: `b` gets `a`'s solution as a lower bound.
 - **Upper bounds flow backward** along the same edges, never through an operator (open: [types-flow](../../review/soundness.md)). Without this, a copy hides the return from the accumulator: in `let t = 0; t += x; let r = t; return r` with `-> i32` and `x: u8`, `t` would be a `u8` and wrap, which is the bug §5.14 fixed for `twice`.
-- **Solve to a fixpoint** over the finite chains, then apply §5.14's rule to each variable. Every edge must then hold, `a ≤ b`, else an error naming both.
+- **Solve to a fixpoint** over the finite chains, with a worklist (each bound only narrows or widens one way, so it terminates), then apply §5.14's rule to each variable. Every edge must then hold, `a ≤ b`, else an error naming both. The result can't depend on the order the body is walked in, and a test checks that.
+- **A typed binding is a boundary:** in `let a = x; let b: u8 = a; g_u64(b)`, `a` gets the upper bound `u8` from `b`'s declared type, and nothing from `b`'s uses past it. `let a: u8 = …; let b = a` never widens `a`.
+- **Literal fit, flow edges and operator operands are separate constraints,** not one unification of every numeric variable.
 
 So `let a = 0; let b = a; f_u8(a); g_u64(b)` gives `a: u8` (the greatest lower bound of `u8` and, through `b`, `u64`) and `b: u64`.
 - **A typed use changes a width (stated).** Under the widest-type rule, adding a use, such as returning a value as an `i32`, can widen a variable and so the arithmetic on it, before that line. Hover shows each solved type. Code whose meaning depends on an exact width, such as hashing and cryptography, writes the width down.
 
-**2. Ranges need relations (corrected).** See §5.8: the pass keeps `a < b`-style facts between register values as well as intervals. A slice's `.len` in a register never changes, so `i < s.len` survives a call; a length read from memory doesn't (point 7).
+**2. Ranges need relations (corrected).** See §5.8: the pass keeps `a < b`-style facts between register values as well as intervals. A slice's `.len` in a register never changes, so `i < s.len` survives a call; a length read from memory doesn't (point 7). Specified after the review's second round: facts attach to versions of values (SSA, or the like), the pass is a worklist over the control-flow graph that joins at merges and iterates loops (not one forward scan), and arithmetic that can wrap is never treated as monotone unless overflow is excluded.
 
 **3. `if let` on an element that is itself optional (open).** For `xs: []?*Node`, `if let e = xs[i]` could test the bounds only and bind `e: ?*Node`, or also test the element and bind `*Node`. Asked as [ptr-index-optional](../../review/pointers.md).
 
-**4. Linear marks don't order resets (corrected).** See §5.9. The fix proposed is static: the flow pass already knows which marks are live, in the order they were taken, so it can refuse using up a mark (resetting it, passing it, returning it) while a newer mark of the same function is live. A mark that comes in as a parameter is older than any the body takes. No run-time cost. Asked as [marks-order](../../review/soundness.md). `keep` must not let a second token be used up, and linear values never cross the host boundary (§5.9 already).
+**4. Linear marks don't order resets (corrected).** See §5.9. The fix proposed is static: the flow pass already knows which marks are live, in the order they were taken, so it can refuse using up a mark (resetting it, passing it, returning it) while a newer mark of the same function is live. A mark that comes in as a parameter is older than any the body takes. No run-time cost. Asked as [marks-order](../../review/soundness.md). If decided, it needs these rules too:
+- **Several marks as parameters:** they're taken to be in parameter order, oldest first, and a caller must pass them that way; or, simpler at first, a function takes at most one mark it uses up.
+- **Passing a mark on:** a caller can't give away an older mark while it keeps a newer one live, including as a `keep` argument.
+- **Returned marks and joins:** where paths meet, each must have the same live marks in the same order; a loop must leave them as it found them.
+- It's a discipline within the module's code; it says nothing about stale data pointers or what a re-entering host does. `keep` must not let a second token be used up, and linear values never cross the host boundary (§5.9 already).
 
 **5. Brands (corrected, with one question open).**
 - **Comparisons are the base's:** a brand of a number has all six, a brand of a pointer `==` and `!=`, a brand of a slice none (rule 4 of §5.13, corrected).
 - **Classes:** a brand is in `eq`, `ord` and `storable` exactly when its base is, and never in `num`, `int` or `float`, so a generic can't do arithmetic on an id.
-- **What a brand guarantees:** it stops accidental mixing and implicit structural conversion. It doesn't stop a deliberate `as`, so it doesn't protect a container's invariants by itself; that would need construction private to a module, a separate feature.
+- **What a brand guarantees:** it stops accidental mixing and implicit structural conversion. A branded index says which kind of table it is for, not which table it came from. It doesn't stop a deliberate `as`, so it doesn't protect a container's invariants by itself; that would need construction private to a module, a separate feature.
 - **Identity of a generic brand:** its declaration plus its canonical comptime arguments, interned once, so two `Set(u32, hash, eq)` written apart are one type, and two with different functions are two.
 - **A range of a claimed table** (`ropes[2..5]`) starts again at 0, so it is a plain slice: keeping the brand would give old ids new meanings. The whole table, `ropes[..]`, keeps it.
 - **Which bases can claim a table (open):** a `[B]T` with `B = brand u8` and 300 elements has elements no `B` can index, and `for id, x in t` would wrap. Asked as [brand-table-base](../../review/brands.md).
 
-**6. C strings under `--checks none` (specified).** Each loop step checks that the whole next element fits, `p + sizeof(T) ≤ memory size`, before loading it: a compare with the end as well as with zero, so the loop isn't free there (it is under `guard`). The element type is an integer (`u8`, `u16`, `u32`) or a pointer, never zero-sized. In `*[!]*[!]u8` the zero test comes before a pointer element is validated, since a zero element is the end, not an invalid pointer.
+**6. C strings under `--checks none` (specified).** Read-only stops writes through that one pointer only: an alias, a reset or the host can still erase the zero. What keeps the loop inside memory is the check at each step, not read-only. Each loop step checks that the whole next element fits, `p + sizeof(T) ≤ memory size`, before loading it: a compare with the end as well as with zero, so the loop isn't free there (it is under `guard`). The element type is an integer (`u8`, `u16`, `u32`) or a pointer, never zero-sized. In `*[!]*[!]u8` the zero test comes before a pointer element is validated, since a zero element is the end, not an invalid pointer. `cstr(s)` gives a slice whose extent was checked when it was made; it doesn't promise the zero is still there afterwards.
 
-**7. Counted arrays: the count can change (corrected).** The question as first written said nothing writes a `*[?]T`'s count. In memory something can: an aliasing write, a reset that lets the header's bytes be reused, or the host. A sound counted array loads the count, validates `p + 4 + count × size ≤ memory size` in 64 bits, and uses that copy only: a proof made from one read of the count doesn't cover an index that reads it again. The question is re-asked as [ptr-counted-stored](../../review/pointers.md).
+**7. Counted arrays: the count can change (corrected).** The question as first written said nothing writes a `*[?]T`'s count. In memory something can: an aliasing write, a reset that lets the header's bytes be reused, or the host. A sound counted array loads the count, validates `p + 4 + count × size ≤ memory size` in 64 bits, and uses that copy only: a proof made from one read of the count doesn't cover an index that reads it again. The question is re-asked as [ptr-counted-stored](../../review/pointers.md). If adopted:
+- **`.len`** first checks that the 4-byte header lies in memory, then gives the count as a plain number. It claims nothing about the elements: only `s[..]` and `for`, which check the whole span with the same copy of the count, do.
+- **Layout:** the elements start at an offset aligned for their type, so a `u64` element follows the header after 4 bytes of padding, or the elements start at offset 0 and the header sits just before them. Aligned allocation alone doesn't align the elements.
+- **What it saves:** with one reference, pointer and header are 8 bytes, as a slice is. It saves `4 × (k − 1)` bytes for `k` references to one array, and keeps tables of descriptors smaller. That should be measured before it's built.
+- **Zero-sized elements** aren't allowed in one.
 
 **8. Edge cases (specified, one open).**
 - **Range copies** check both spans and that their lengths are equal before writing anything, and overlap as `memory.copy` does (as `memmove`). A zero length writes nothing. Both sides are evaluated before the check.
@@ -766,10 +776,12 @@ So `let a = 0; let b = a; f_u8(a); g_u64(b)` gives `a: u8` (the greatest lower b
 - **Whether two equal literals share an address** is unspecified, so `==` on their addresses is too.
 - **The end of a full 4 GiB memory:** the address just past it is 2³², which no i32 holds, and wraps to 0, which is none. Open: [mem-top](../../review/soundness.md).
 
+**The invariant to enforce mechanically (from the review's close):** *untrusted memory becomes a validated register value in exactly one place.* The Rust compiler's typed IR should make that a property of its types, not a convention: a value loaded from memory, or from the host, is a raw value of a distinct kind in the IR, and the only way to a value of the language's type is one validating operation (a checked load, a boundary check, a checked view, `s[..]` on a counted array) or an `unsafe` conversion. Extent arithmetic, layout and validation each live in one place, so two lowering paths can't disagree. A generic aggregate or a representation-changing cast can't skip it, and a byte copy may copy invalid values, which the next typed load then checks.
+
 **9. What the guarantee is (corrected).** §9's claim is confinement: every access lands inside linear memory, through extents that were checked. It isn't safety per object: a stale but valid extent can overlap another object's memory after a reset, and that is a logic bug, as use after reset is. `unsafe` code that hands a value to safe code must leave it valid: a lexical `unsafe` block can't make a forged pointer trustworthy after the fact.
 
 **10. What the embedder owes (specified, one open).** Refusing recursion (§5.12) bounds the module's own call depth, not the native stack. Native code also needs:
-- a stack deep enough for the module's deepest call chain, including frames the C compiler spills: the generated header states that depth;
+- a stack deep enough for the module's deepest call chain: the generated header states that depth in calls, an input to the embedder's budget, not a size, since frame sizes and spills depend on the C compiler;
 - calls back into the module from a host import (a callback re-enters an export) are the host's recursion to bound ([embed-reentry](../../review/soundness.md));
 - one thread at a time on an instance;
 - addresses taken through the current memory base after it grows.
@@ -831,7 +843,7 @@ With no overloading (O2), every call names one function, so there is no search.
 14. **Removed by the audit** ([audit.md](audit.md)), as far as types go: host types; integer constants as plain pointers (only `as` makes an address); `*[!]T`, `*[?]T`, `[NxM]T`, `[_]T` and `.wid`; `i128`, `i256` and `i512`; declarations with no value.
 
 **Not breaking, but it changes what's accepted:**
-- Untyped `let`s are inferred from their uses (L2, W2). Code that compiles today means the same, under §5.14's widest-type rule; some code refused today compiles.
+- Untyped `let`s are inferred from their uses (L2, W2), and some code refused today compiles. **This can change meaning:** under §5.14's widest-type rule a variable's width comes from its typed uses, so where today's compiler picked a different width for an unannotated variable, its arithmetic wraps at a different place (§5.15 point 1). The Rust compiler is tested against today's for this, and a lint reports where an inferred width differs. Code that depends on an exact width writes it down.
 - Branded types (§5.13, §5.14) are new: opaque ids, and tables that claim them.
 - Range proofs come from an analysis (N2), with the same rules as today, and its errors can explain themselves.
 - Effects are inferred (E1), and show in hover and in `encantis lib`'s header.

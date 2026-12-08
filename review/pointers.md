@@ -289,7 +289,7 @@ A sound counted array reads the count, checks `p + 4 + count × size ≤ memory 
 
 | | A. A stored form of a slice | B. With indexing | C. Slices only |
 |---|---|---|---|
-| A stored string or list | 4 bytes | 4 bytes | 8 bytes |
+| A stored reference to a list | 4 bytes, plus a 4-byte header once per list | the same | 8 bytes |
 | `s.len` | one load: just a number | one load | free |
 | `for x in s` | one load and one check, then a slice loop | the same | a slice loop |
 | `s[..]` | one load and one check, gives a `[]T` whose length can't change | the same | n/a |
@@ -299,7 +299,9 @@ A sound counted array reads the count, checks `p + 4 + count × size ≤ memory 
 | Kinds of pointer to many | one more | one more | as now |
 | Cost to implement cleanly (Rust) | Low: a header in the layout pass and one checked conversion | Medium: a load and check hidden in each index | None |
 
-**Recommendation: A.** It keeps what counted arrays are for, one word in memory, and makes the one read of the count a visible step, `s[..]` or the loop. Indexing goes through the slice it gives, which is O(1) and can't be fooled by a later write. B hides a load and a check behind `s[i]`, which isn't "little magic". C is the choice if 4 bytes per stored slice doesn't matter in practice: the review that found the flaw voted for it, until memory pressure is measured.
+**What it saves, honestly** (pointed out in the review's second round): with one reference, pointer and header are 8 bytes, as a slice is. It saves `4 × (k − 1)` bytes for `k` references to one list, and keeps a table of descriptors at one word each. A header also needs padding before `u64` elements, or the elements must come first. Worth measuring before it's built.
+
+**Recommendation: A.** It keeps what counted arrays are for, one word per reference, and makes the one read of the count a visible step, `s[..]` or the loop. Indexing goes through the slice it gives, which is O(1) and can't be fooled by a later write. B hides a load and a check behind `s[i]`, which isn't "little magic". C is the choice if 4 bytes per stored slice doesn't matter in practice: the review that found the flaw voted for it, until memory pressure is measured.
 
 ```poll
 id: ptr-counted-stored
