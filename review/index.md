@@ -13,7 +13,7 @@ Encantis is being reviewed feature by feature before its compiler is rewritten i
 
 ## Open
 
-- [Linear marks and regions](linear.md): five questions (2026-12-08).
+- [Linear marks and regions](linear.md): six questions, for a minimal first version (2026-12-08).
 
 ## Decided
 
