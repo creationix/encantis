@@ -1,6 +1,6 @@
 # Design note: the type system and its inference
 
-**Status:** decided by the owner on 2026-12-04, after three outside reviews. This is the design the Rust compiler starts from (#293). The language audit ([audit.md](audit.md), #367) follows from it, and its removals are reflected here. Each section keeps the options, their pros and cons and the recommendation, as the record of why; the decision is stated where it differs from the recommendation. The decisions:
+**Status:** decided by the owner on 2026-12-04, after three outside reviews. A fourth review (2026-12-08) found statements that were wrong and rules left unspecified: [§5.15](#515-after-the-fourth-review) corrects the first and states the second, and the choices it raised are open on the [design review](../../review/soundness.md). This is the design the Rust compiler starts from (#293). The language audit ([audit.md](audit.md), #367) follows from it, and its removals are reflected here. Each section keeps the options, their pros and cons and the recommendation, as the record of why; the decision is stated where it differs from the recommendation. The decisions:
 
 | Question | Decision |
 |---|---|
@@ -22,6 +22,7 @@
 | Branded types (§5.13, §5.14) | **`type RopeId = brand u32`, an opaque id.** Untyped literals adapt; typed values need `as` in and out. A brand compares with the same brand or a constant, and nothing else. **Tables claim their brand:** `[RopeId]Rope` is indexed only by a `RopeId`, `[Slot]u32` with `Slot = brand u32#8` is 8 elements proven by type, and `for id, x in ropes` gives `id: RopeId` |
 | After the third review (§5.14) | **A variable takes the widest type its uses accept** (the greatest lower bound of its typed uses, else the least of what flows in). **Operands meet at one of their own types,** never a third. **A proof never changes a type:** an unproven index is an error outside `if let` and `??`. **A literal in a generic must fit every type of its class.** Linear marks guarantee resets on normal exits only |
 | From the language audit ([audit.md](audit.md)) | Removed, and so out of the type system: **host types** (`type X = host`, `?X`), **integer constants as plain pointers** (only `as` makes an address), `*[!]T`, `*[?]T`, `[NxM]T`, `[_]T`, `.wid`, `i128`, `i256`, `i512`, `match`, `memcpy`, and declarations with no value. Nested functions keep capture, write-back and self-recursion only |
+| After the fourth review (§5.15) | **Corrected:** range proofs need relations between values, not only intervals; `at <= top` doesn't make resets last-in first-out; a brand has its base's comparisons, not all six; a counted array's count can change in memory; the guarantee is confinement to linear memory, not object safety. **Specified:** variable-to-variable flow, range copies, `?[]T` at a boundary, C string loops under `--checks none`, the embedder's obligations. **Open:** [soundness questions](../../review/soundness.md), and new questions on the [pointers](../../review/pointers.md) and [brands](../../review/brands.md) pages |
 | Effects (§5.11) | **E1:** inferred effects with no syntax, shown in hover and the C header, and required only where a rule needs them |
 
 **Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
@@ -40,7 +41,7 @@ The Rust compiler (#293) should start from an inference algorithm chosen on purp
 - [Section 6](#6-the-chosen-design-worked-through) works the chosen design through an example.
 - [Section 7](#7-what-the-decisions-change) lists what it changes in the language.
 - [Section 9](#9-what-makes-it-sound) is the soundness argument and its rules.
-- [§5.14](#514-after-the-third-review) records the third review's corrections, which override earlier sections where they differ.
+- [§5.14](#514-after-the-third-review) and [§5.15](#515-after-the-fourth-review) record the third and fourth reviews' corrections, which override earlier sections where they differ.
 
 ---
 
@@ -353,6 +354,8 @@ A range, `u32#8`, is a refinement of `u32`: the same type, with a proof attached
 
 **Decided: N2, and a proof never changes a type (§5.14).** Today an unproven index on a slice of slices or of optionals gives an optional element, so the proof would decide a type after inference. Instead `xs[i]` always has the element type, and the pass reports an index it can't prove; `if let` and `??` ask for the checked form. A branded table's index is proven by its brand's range (`[Slot]u32` with `Slot = brand u32#8`, §5.14).
 
+**Corrected after the fourth review (§5.15): intervals alone aren't enough.** `if i < xs.len { xs[i] }`, with neither value bounded by a constant, is the commonest proof in real code, and an interval domain can't make it. The pass also keeps facts relating two register values (`i < xs.len`, `j <= i`), dropped when either is assigned again. It's still one pass with no solver.
+
 ### 5.9 Linear types: allocator marks, and how far toward regions
 
 The owner asked for this to be designed now, to see how hard it is (2026-12-04). The goal is **correctness**, not native safety: §5.12 S2 already keeps every access inside linear memory.
@@ -423,7 +426,7 @@ func knotted(g: *mut Geo, paths: []?[]Pt) -> bool {
 - Two marks in Monkey Fist are never reset by name, both in tests. Both are read as addresses: `weave.ents`'s `before` is compared with a later `mark()`, and `lib/stack.ents`'s `start` is the base of the array `extend` builds. They'd need `keep` reads or `unmark`; every other mark is reset already.
 - The global mark needs `unmark` and `unsafe`.
 
-**Not caught by the type:** out-of-order resets (class 3), since two live marks are each used exactly once. An earlier draft said the `assert` in `reset` catches them; it doesn't, since it only checks that the address is inside the stack. `reset` gains one comparison, `assert at <= top`, so a reset can never move the top *up* into freed space. That catches the harmful case, resetting an inner mark after an outer one, unless both marks have the same address (nothing was allocated between them), when the reset is harmless anyway. One-shot use also needs exact rules for field projections, destructuring, overwriting a variable that holds a live mark, and passing a `keep` value on: these are details of the flow pass.
+**Not caught by the type:** out-of-order resets (class 3), since two live marks are each used exactly once. An earlier draft said the `assert` in `reset` catches them; it doesn't, since it only checks that the address is inside the stack. `reset` gains one comparison, `assert at <= top`, so a reset can never move the top *up* into freed space. That catches the harmful case, resetting an inner mark after an outer one, unless both marks have the same address (nothing was allocated between them), when the reset is harmless anyway. **Corrected after the fourth review (§5.15):** it doesn't make resets last-in first-out. After `reset(outer)`, new allocations can carry the top past a stale inner mark, and `reset(inner)` then passes the assert and frees memory that belongs to the outer scope's later allocations. That stays inside memory, so it's a logic bug, not a safety one. A static ordering rule in the flow pass would catch it ([marks-order](../../review/soundness.md)). One-shot use also needs exact rules for field projections, destructuring, overwriting a variable that holds a live mark, and passing a `keep` value on: these are details of the flow pass.
 
 #### Layer 2: regions (catches 3 and 4)
 
@@ -643,7 +646,7 @@ The rules (rule 4 as decided in §5.14):
 1. **Syntax: `brand T` in the type position,** for any `T`: `brand u32`, `brand u32#64`, `brand []u8`, `brand *Node`. `type A = B` stays an alias, so a brand is always visible where it's declared.
 2. **Untyped literals adapt** to a brand as to any type: `rope(0)`, `let r: RopeId = 3`, and a string literal for a brand of `[]u8`. A *typed* value, such as a `u32` variable, a value of another brand or a call's result, takes a brand only through `as`.
 3. **No implicit unwrap.** A brand is never used as its base type implicitly: `r as u32` reads it as a number. A brand isn't in the solver's widening chains (§5.2): it unifies only with itself.
-4. **Brands are opaque ids (§5.14).** A brand compares with `==`, `!=`, `<`, `<=`, `>` and `>=` against the same brand or an untyped constant, giving a `bool`, and nothing else applies to it. It indexes only a table that claims it, `[RopeId]Rope`; a plain array needs `as`. (The first draft let operators keep the brand and let a brand index any array; the third review showed both were too broad.)
+4. **Brands are opaque ids (§5.14).** A brand compares against the same brand or an untyped constant with the comparisons its base has (corrected in §5.15: all six for a number, `==` and `!=` for a pointer, none for a slice), giving a `bool`, and nothing else applies to it. It indexes only a table that claims it, `[RopeId]Rope`; a plain array needs `as`. (The first draft let operators keep the brand and let a brand index any array; the third review showed both were too broad.)
 
 **What it costs:**
 - Nothing at run time: a brand exists only in the checker, and its wasm is its base type's.
@@ -726,6 +729,56 @@ func f(ropes: [RopeId]Rope, r: RopeId, c: CellId, s: Slot) {
 
 **Corrected: linear marks after a trap.** §9 said a trap that skips a reset is harmless because "the module has stopped". It hasn't: the host may call the same instance again after a trap, and no deferred expression runs for the trapped call (reference §11). The bump stack is then left above the trapped call's mark. That's a leak, not unsafety: every pointer stays inside memory. **The guarantee is for normal exits:** on every path that returns, each mark is reset. A host that keeps an instance after a trap could call an exported `reset_all()` that sets the stack top back to its base (a proposal, for the feature review).
 
+### 5.15 After the fourth review
+
+A fourth review (ChatGPT, sent as an [agent report](../../review/agents.md) on 2026-12-08) agreed with the decisions, and found statements that were wrong and rules left unspecified. Below, **corrected** marks a statement that was false, **specified** a rule that was missing but follows from decisions already made, and **open** a choice, which is asked on the [design review](../../review/) with a recommendation, not decided.
+
+**1. Variables flow into variables (specified; one choice open).** §5.2 and §5.14 solve one variable from its own bounds. A body is a graph: `let b = a`, `b = a` and a branch's result are edges between variables, which are different from widening at a typed site. The rule:
+- **Lower bounds flow forward** along an edge: `b` gets `a`'s solution as a lower bound.
+- **Upper bounds flow backward** along the same edges, never through an operator (open: [types-flow](../../review/soundness.md)). Without this, a copy hides the return from the accumulator: in `let t = 0; t += x; let r = t; return r` with `-> i32` and `x: u8`, `t` would be a `u8` and wrap, which is the bug §5.14 fixed for `twice`.
+- **Solve to a fixpoint** over the finite chains, then apply §5.14's rule to each variable. Every edge must then hold, `a ≤ b`, else an error naming both.
+
+So `let a = 0; let b = a; f_u8(a); g_u64(b)` gives `a: u8` (the greatest lower bound of `u8` and, through `b`, `u64`) and `b: u64`.
+- **A typed use changes a width (stated).** Under the widest-type rule, adding a use, such as returning a value as an `i32`, can widen a variable and so the arithmetic on it, before that line. Hover shows each solved type. Code whose meaning depends on an exact width, such as hashing and cryptography, writes the width down.
+
+**2. Ranges need relations (corrected).** See §5.8: the pass keeps `a < b`-style facts between register values as well as intervals. A slice's `.len` in a register never changes, so `i < s.len` survives a call; a length read from memory doesn't (point 7).
+
+**3. `if let` on an element that is itself optional (open).** For `xs: []?*Node`, `if let e = xs[i]` could test the bounds only and bind `e: ?*Node`, or also test the element and bind `*Node`. Asked as [ptr-index-optional](../../review/pointers.md).
+
+**4. Linear marks don't order resets (corrected).** See §5.9. The fix proposed is static: the flow pass already knows which marks are live, in the order they were taken, so it can refuse using up a mark (resetting it, passing it, returning it) while a newer mark of the same function is live. A mark that comes in as a parameter is older than any the body takes. No run-time cost. Asked as [marks-order](../../review/soundness.md). `keep` must not let a second token be used up, and linear values never cross the host boundary (§5.9 already).
+
+**5. Brands (corrected, with one question open).**
+- **Comparisons are the base's:** a brand of a number has all six, a brand of a pointer `==` and `!=`, a brand of a slice none (rule 4 of §5.13, corrected).
+- **Classes:** a brand is in `eq`, `ord` and `storable` exactly when its base is, and never in `num`, `int` or `float`, so a generic can't do arithmetic on an id.
+- **What a brand guarantees:** it stops accidental mixing and implicit structural conversion. It doesn't stop a deliberate `as`, so it doesn't protect a container's invariants by itself; that would need construction private to a module, a separate feature.
+- **Identity of a generic brand:** its declaration plus its canonical comptime arguments, interned once, so two `Set(u32, hash, eq)` written apart are one type, and two with different functions are two.
+- **A range of a claimed table** (`ropes[2..5]`) starts again at 0, so it is a plain slice: keeping the brand would give old ids new meanings. The whole table, `ropes[..]`, keeps it.
+- **Which bases can claim a table (open):** a `[B]T` with `B = brand u8` and 300 elements has elements no `B` can index, and `for id, x in t` would wrap. Asked as [brand-table-base](../../review/brands.md).
+
+**6. C strings under `--checks none` (specified).** Each loop step checks that the whole next element fits, `p + sizeof(T) ≤ memory size`, before loading it: a compare with the end as well as with zero, so the loop isn't free there (it is under `guard`). The element type is an integer (`u8`, `u16`, `u32`) or a pointer, never zero-sized. In `*[!]*[!]u8` the zero test comes before a pointer element is validated, since a zero element is the end, not an invalid pointer.
+
+**7. Counted arrays: the count can change (corrected).** The question as first written said nothing writes a `*[?]T`'s count. In memory something can: an aliasing write, a reset that lets the header's bytes be reused, or the host. A sound counted array loads the count, validates `p + 4 + count × size ≤ memory size` in 64 bits, and uses that copy only: a proof made from one read of the count doesn't cover an index that reads it again. The question is re-asked as [ptr-counted-stored](../../review/pointers.md).
+
+**8. Edge cases (specified, one open).**
+- **Range copies** check both spans and that their lengths are equal before writing anything, and overlap as `memory.copy` does (as `memmove`). A zero length writes nothing. Both sides are evaluated before the check.
+- **A `?[]T` at a boundary or a load:** address 0 with length 0 is none; address 0 with any other length is refused.
+- **Pointer difference** isn't an operation, and a many-pointer to a zero-sized type can't be moved.
+- **Whether two equal literals share an address** is unspecified, so `==` on their addresses is too.
+- **The end of a full 4 GiB memory:** the address just past it is 2³², which no i32 holds, and wraps to 0, which is none. Open: [mem-top](../../review/soundness.md).
+
+**9. What the guarantee is (corrected).** §9's claim is confinement: every access lands inside linear memory, through extents that were checked. It isn't safety per object: a stale but valid extent can overlap another object's memory after a reset, and that is a logic bug, as use after reset is. `unsafe` code that hands a value to safe code must leave it valid: a lexical `unsafe` block can't make a forged pointer trustworthy after the fact.
+
+**10. What the embedder owes (specified, one open).** Refusing recursion (§5.12) bounds the module's own call depth, not the native stack. Native code also needs:
+- a stack deep enough for the module's deepest call chain, including frames the C compiler spills: the generated header states that depth;
+- calls back into the module from a host import (a callback re-enters an export) are the host's recursion to bound ([embed-reentry](../../review/soundness.md));
+- one thread at a time on an instance;
+- addresses taken through the current memory base after it grows.
+
+**11. Testing the Rust compiler.** The review recommends, and this note adopts as the plan:
+- differential tests against the TypeScript compiler for behaviour meant to stay the same;
+- property tests for the numeric solver and for layouts;
+- adversarial tests of the safety claim, under `--checks none` natively: corrupted stored pointers and headers, stale allocations, C strings with no zero, overlapping copies, and arithmetic at zero and at the largest sizes.
+
 ## 6. The chosen design, worked through
 
 B (bidirectional, local variables), L2 (literal classes), W2 narrowed (bounds over the number chains, widest-type rule, §5.14), O2 (no overloading), R2 (generics checked once against built-in classes), N2 and flow facts, including linear marks, in their own pass. A function body is checked in four steps:
@@ -796,10 +849,10 @@ Every question is decided; see the table at the top. The options not taken, and 
 ## 9. What makes it sound
 
 **The claim.** Outside `unsafe`, a well-typed program:
-- never accesses memory outside linear memory;
+- never accesses memory outside linear memory: every access is through an extent that was checked (confinement, not safety per object: a stale extent may overlap another object, §5.15);
 - never uses a value that isn't a valid value of its type: a value it loads from memory is checked where it's loaded, and traps if invalid.
 
-That's what makes `encantis lib --checks none` safe natively. It doesn't promise freedom from use after a reset, or from reading stale memory. Both are logic bugs that stay inside linear memory, by the owner's choice (§5.9, §5.12).
+That's what makes `encantis lib --checks none` safe natively, given what the embedder owes (§5.15 point 10). `unsafe` code must leave every value it hands to safe code valid. It doesn't promise freedom from use after a reset, or from reading stale memory. Both are logic bugs that stay inside linear memory, by the owner's choice (§5.9, §5.12).
 
 **The model: registers are trusted; memory and the host are checked when read.** Every way a value enters a register is either proven at compile time or checked once (§5.12): constants, slices from a pointer and a length, export parameters, import results, casts to a range, and loads from memory. Inside a register, a value never changes except by assignment of another valid value, so nothing about it has to be checked again.
 
@@ -809,7 +862,7 @@ That's what makes `encantis lib --checks none` safe natively. It doesn't promise
 - **Stores.** A store through a validated pointer, `p.* = v` or `xs[i] = v` with a proven index, writes only within the extent that was validated: the lowering uses the same base, index, stride and extent, and a value read whole is validated field by field, so no emitted store can fall outside its span.
 - **Linear marks.** They live only in registers, there are no linear globals, no linear type argument unless declared, and a `keep` value is neither used up nor stored. A trap that skips a reset leaks the stack above the mark, since the host may call the instance again (§5.14); every pointer still stays inside memory.
 - **Effects (E1).** They over-approximate, and an import has every effect unless it declares fewer.
-- **Ranges (N2).** The interval analysis models wrapping arithmetic exactly, and never changes a type: it only accepts or refuses an index. It keeps facts only about values in registers, and a fact about a value in memory, such as `p.* < 4`, doesn't let a later load of `p.*` index without a check, since a call or an alias may have written it.
+- **Ranges (N2).** The analysis keeps intervals and relations between register values (§5.8, corrected), models wrapping arithmetic exactly, and never changes a type: it only accepts or refuses an index. It keeps facts only about values in registers, and a fact about a value in memory, such as `p.* < 4`, doesn't let a later load of `p.*` index without a check, since a call or an alias may have written it.
 
 **The rules it needs, decided by the owner on 2026-12-04:**
 1. **Validate on load.** Loading a pointer, slice, enum, `bool` or ranged integer from memory checks it once (§5.12).
@@ -824,10 +877,10 @@ That's what makes `encantis lib --checks none` safe natively. It doesn't promise
 3. **The escape hatches are `unsafe`:** integer-to-pointer casts other than proven constants, `[*]T` to `*T`, and many-pointer indexing and arithmetic (which is how a library scans for a terminator, now that frames are removed).
 4. **Plain pointers have no default, at any depth:** not as a named result, a field of a struct with no value, an array element or an enum's first payload (every `let` and `global` takes a value since the audit). `?*T` is the type that may be none.
 5. **A plain pointer is never 0.** Nothing is laid out at address 0, and every pointer birth refuses it, so 0 is exactly none, and making a `?*T` from a `*T` keeps the value (decided after the second review).
-6. **Bulk operations are checked as spans.** Fills and range copies (which replace `memcpy`, removed by the audit) with a run-time length check both byte spans once, before the copy. A constant length is proven at compile time.
-7. **Address arithmetic is widened.** Every extent check computes in 64 bits, so `addr + len × size` can't wrap, also at the 4 GiB boundary. An empty slice may start at the end of memory, and a zero-size element type has no extent to check.
+6. **Bulk operations are checked as spans.** Fills and range copies (which replace `memcpy`, removed by the audit) with a run-time length check both byte spans once, before the copy. A constant length is proven at compile time. A copy's lengths must be equal, both spans are checked before anything is written, and overlapping spans copy as `memory.copy` does (§5.15).
+7. **Address arithmetic is widened.** Every extent check computes in 64 bits, so `addr + len × size` can't wrap, also at the 4 GiB boundary. An empty slice may start at the end of memory, and a zero-size element type has no extent to check. At a full 4 GiB the end of memory isn't an i32 ([mem-top](../../review/soundness.md), open).
 8. **One memory.** The guarantee is for the module's own memory, which only grows: a captured, valid address and length stay valid across growth, provided native code addresses through the current base. Imported memory, if it's ever added, needs the same contract. Writes by another native thread are outside the guarantee: validation can't make a data race safe.
-9. **Native stack:** `--checks none` refuses recursion it can't bound (§5.12).
+9. **Native stack:** `--checks none` refuses recursion it can't bound (§5.12). The native stack, re-entry from host imports, one thread per instance and the current memory base are the embedder's (§5.15).
 10. **Views check size and alignment.** Validate-on-load makes a view of any storable type safe, so the earlier rule limiting views to plain data is no longer needed. A view of plain data needs no load checks at all.
 11. **Allocator memory is ordinary memory.** The earlier write-only rule is dropped: validate-on-load makes stale reads safe, and `Vec`, `Set` and merge sort, which initialize in pieces, need no `unsafe`.
 12. **`*T` means "not written through this pointer", not "unchanging".** The memory may change through an aliasing `*mut`. The reference says so, and no rule relies on a const pointer for immutability.

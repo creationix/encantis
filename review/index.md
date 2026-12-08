@@ -18,3 +18,4 @@ Decided so far: [the type system](../docs/design/type-system.md) and [the audit'
 - [Branded types: the open questions](brands.md)
 - [FFI, WASI and C: how much do we care?](ffi.md): frames how much the pointers questions need to care about C
 - [Pointers and slices: the open questions](pointers.md)
+- [Inference and soundness: after the fourth review](soundness.md)

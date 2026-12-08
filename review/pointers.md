@@ -1,6 +1,6 @@
 ---
 title: "Review: pointers and slices"
-description: Nine open questions about Encantis's pointers, slices and many-pointers, after the type system and the audit.
+description: Ten open questions about Encantis's pointers, slices and many-pointers, after the type system and the audit.
 ---
 
 # Pointers and slices: the open questions
@@ -141,7 +141,7 @@ func size(s: ?[]u8) -> u32 => if let x = s { x.len } else { 99 }
 | Cost at run time | None: no plain pointer is 0 (§9 rule 5) | None |
 | Cost to implement cleanly (Rust) | Low | Low |
 
-**Recommendation: A.** The distinction is real in the code that uses it most, and S2 makes it free: the pointer 0 is never a real slice's.
+**Recommendation: A.** The distinction is real in the code that uses it most, and S2 makes it free: the pointer 0 is never a real slice's. At a boundary or a load, address 0 with length 0 is none, and address 0 with any other length is refused ([§5.15](../docs/design/type-system.md#515-after-the-fourth-review)).
 
 ```poll
 id: ptr-opt-slice
@@ -204,6 +204,8 @@ func same(a: *Node, b: *Node) -> bool => a == b
 | Slices | not comparable | not comparable | not comparable |
 | Cost to implement cleanly (Rust) | Low | Low | Low |
 
+Whether two equal literals share an address is unspecified, so comparing their addresses is too.
+
 **Recommendation: B.** Identity is common and safe. Comparing pointers to different types is almost always a mistake. Ordering means something for a walk, which is many-pointer code, and `as u32` remains for the rest.
 
 ```poll
@@ -255,6 +257,8 @@ func sum(p: [*]u32, n: u32) -> (t: u32) {
 | Familiar | Assembly | C, Zig, Rust's `add` | Go |
 | Cost to implement cleanly (Rust) | Low | Low | Lowest: one fewer operator on pointers |
 
+Under any option, subtracting two pointers isn't an operation (`as u32` first), and a many-pointer to a zero-sized type can't be moved.
+
 **Recommendation: B.** One unit for a many-pointer, the element, whether it's indexed or moved. A byte offset is still one cast away through `[*]u8`, and it says so.
 
 ```poll
@@ -266,55 +270,52 @@ C: No arithmetic on pointers: use &p[n], or cast through u32
 
 ## 8. A counted array, `*[?]T`: one i32 with its length in memory?
 
-A slice is two i32s: in registers that's free, but in memory it's 8 bytes per stored slice, in a table of names, a struct's fields or a `[]?[]Pt`. A counted array keeps its length in a `u32` header in front of its elements, so the pointer is one i32. The audit removed the old `*[?]T` because it was half-built and used once, not because the design was wrong. This is it pared down:
+*Re-asked on 2026-12-08 under a new id, after the fourth review showed the first version was unsound: votes on the old question (`ptr-counted`) are kept but no longer shown.*
+
+A slice is two i32s: in registers that's free, but in memory it's 8 bytes per stored slice, in a table of names, a struct's fields or a `[]?[]Pt`. A counted array keeps its length in a `u32` header in front of its elements, so the pointer is one i32. The audit removed the old `*[?]T` because it was half-built and used once, not because the idea was wrong.
+
+**What the first version got wrong.** It said nothing can write the count. In memory, something can: an aliasing write, a reset that lets the header's bytes be reused for something else, or the host. So:
 
 ```ents
-data names: [3]*[?]u8 = ["rope", "cell", "knot"]   // a literal laid out where *[?]u8 is wanted gets its count in front
-
-func total(xs: *[?]u32) -> (t: u32) {
-  for x in xs { t += x }               // one load of the count, then a slice loop
-}
 func get(xs: *[?]mut u32, i: u32) {
-  if i < xs.len { xs[i] += 1 }         // .len is one load; the index is proven by it
+  if i < xs.len {          // reads the count: say 4
+    callback()             // may reset and reuse the header's bytes: the count is now 0xffffffff
+    xs[i] += 1             // reads the count again: "proven" by a value it no longer has
+  }
 }
 ```
 
-| Operation | Cost | Notes |
-|---|---|---|
-| `s.len` | one `i32.load` | the count of elements; nothing can write it |
-| `for x in s`, `for i, x in s` | one load before the loop | then exactly a slice loop, indexes proven |
-| `s[i]` | O(1) | proven by `i < s.len`, or checked by `if let` and `??`, as slices (§5.14) |
-| `*[?]mut T` | writes elements | never the length: it can't be resized |
-| `s[..]`, `s[a..b]` | one load | gives a plain `[]T`: a part has no header |
-| Passing or storing it | 4 bytes | the reason it exists |
-| Loaded from memory (S2) | one load and one compare | `p + 4 + len × size ≤ memory size`, once; that length is what the code uses |
-| Made by | a `data` literal, `alloc_counted(T, n)`, a checked export parameter | never from a slice without a copy: a slice has no room for a header |
+A sound counted array reads the count, checks `p + 4 + count × size ≤ memory size` (in 64 bits), and uses that one copy: a proof from one read doesn't cover a second read ([§5.15](../docs/design/type-system.md#515-after-the-fourth-review)). That makes `s[i]` either a check every time, or a slice in disguise. Three shapes:
 
-Cut, to keep it simple: no resizing and no way to write the count (only `unsafe` code could reach it, and a length already read still lands inside memory, which is S2's guarantee); no arithmetic; no value form in registers, where a slice is the better shape; one header shape, a `u32` count of elements.
+| | A. A stored form of a slice | B. With indexing | C. Slices only |
+|---|---|---|---|
+| A stored string or list | 4 bytes | 4 bytes | 8 bytes |
+| `s.len` | one load: just a number | one load | free |
+| `for x in s` | one load and one check, then a slice loop | the same | a slice loop |
+| `s[..]` | one load and one check, gives a `[]T` whose length can't change | the same | n/a |
+| `s[i]` | no: `let v = s[..]`, then `v[i]` is O(1) and proven as usual | a load and a check each time, proven only by `if let` or `??` | free with a proof |
+| `*[?]mut T` | writes elements through `s[..]`; never the count | writes elements | `[]mut T` |
+| Made by | a `data` literal, `alloc_counted(T, n)`, a checked export parameter | the same | n/a |
+| Kinds of pointer to many | one more | one more | as now |
+| Cost to implement cleanly (Rust) | Low: a header in the layout pass and one checked conversion | Medium: a load and check hidden in each index | None |
 
-| | A. `*[?]T` back, as above | B. Slices only |
-|---|---|---|
-| A stored string or list | 4 bytes | 8 bytes |
-| `.len`, indexing | one load, then as a slice | free, in registers |
-| Kinds of pointer to many | `*[N]T`, `[]T`, `[*]T`, `*[!]T`, `*[?]T` | one fewer |
-| Cost to implement cleanly (Rust) | Low: a header in the layout pass, one load for `.len`, the S2 check | None |
-
-**Recommendation: A, if stored strings and lists matter.** It's the one-word array that keeps O(1) length and indexing, and it has no hidden cost but a load you can see as `.len`. With `*[!]T` decided ([FFI question 4](ffi.md#4-zero-terminated-strings-level-2-or-a-type-at-level-3)), C strings and counted arrays are both one i32: the C string iterates only, the counted array also has `.len` and indexing.
+**Recommendation: A.** It keeps what counted arrays are for, one word in memory, and makes the one read of the count a visible step, `s[..]` or the loop. Indexing goes through the slice it gives, which is O(1) and can't be fooled by a later write. B hides a load and a check behind `s[i]`, which isn't "little magic". C is the choice if 4 bytes per stored slice doesn't matter in practice: the review that found the flaw voted for it, until memory pressure is measured.
 
 ```poll
-id: ptr-counted
-A: Bring back *[?]T as a counted array: .len one load, O(1) indexing, writable elements, fixed length (recommended)
-B: Slices only
+id: ptr-counted-stored
+A: Bring back *[?]T as a stored form of a slice: .len, for and s[..] read the count once, no s[i] (recommended)
+B: Bring it back with s[i], which reads and checks the count each time
+C: Slices only, until memory use shows the need
 ```
 
 ## 9. Is converting a counted array to a slice explicit?
 
-Where a `[]T` is wanted, a `*[?]T` could convert by itself, as a `*[N]T` does. But a `*[N]T` converts for free, and a `*[?]T` costs a load of its count.
+If question 8 brings counted arrays back: where a `[]T` is wanted, a `*[?]T` could convert by itself, as a `*[N]T` does. But a `*[N]T` converts for free, and a `*[?]T` costs a load of its count and a check.
 
 | | A. Explicit: `s[..]` | B. Implicit at a typed site |
 |---|---|---|
 | `sum(xs)` with `sum(v: []u32)` | `sum(xs[..])` | `sum(xs)` |
-| Hidden work | none | one load, at a typed site |
+| Hidden work | none | one load and a check, at a typed site |
 | Consistent with | "a load you can see" (C strings' explicit scans) | `*[N]T` to `[]T` |
 | Cost to implement cleanly (Rust) | None | Low: one more single coercion |
 
@@ -324,6 +325,33 @@ Where a `[]T` is wanted, a `*[?]T` could convert by itself, as a `*[N]T` does. B
 id: ptr-counted-slice
 A: Explicit: write s[..] to get a slice (recommended)
 B: Implicit where a slice is wanted, as *[N]T converts
+```
+
+## 10. `if let` on an element that is itself optional
+
+`xs[i]` has the element type, and an unproven index is allowed under `if let` and `??` (§5.14). When the element is itself optional, `[]?*Node`, those test two things that can fail: the index can be out of range, and the element can be none.
+
+```ents
+func first_child(kids: []?*Node, i: u32) -> u32 {
+  if let k = kids[i] { ... }      // A: k is ?*Node. B: k is *Node
+  return (kids[i] ?? 0).id        // A: an error, ?*Node has no .id. B: ok
+}
+```
+
+| | A. Tests the index only | B. Tests both |
+|---|---|---|
+| `if let k = kids[i]` | `k: ?*Node`; a nested `if let` tests it | `k: *Node` |
+| The same code once `i` is proven | means the same | means the same: the index test is just free |
+| Two failures, one branch | No: each is tested where it's written | Yes: "out of range" and "none" take the same `else` |
+| Consistent with "a proof never changes a type" | Yes | Yes, if it's two tests whether proven or not |
+| Cost to implement cleanly (Rust) | Low: one rule for every element type | Low: one more case |
+
+**Recommendation: A.** One rule, whatever the element type: `if let` on an index tests the index. An optional element is tested by its own `if let`, so a reader sees which failure each branch handles.
+
+```poll
+id: ptr-index-optional
+A: if let on an index tests the index only, and binds the element type, optional or not (recommended)
+B: It tests the index and an optional element together
 ```
 
 ## Considered and not asked
