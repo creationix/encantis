@@ -23,7 +23,7 @@
 | After the third review (§5.14) | **A variable takes the widest type its uses accept** (the greatest lower bound of its typed uses, else the least of what flows in). **Operands meet at one of their own types,** never a third. **A proof never changes a type:** an unproven index is an error outside `if let` and `??`. **A literal in a generic must fit every type of its class.** Linear marks guarantee resets on normal exits only |
 | From the language audit ([audit.md](audit.md)) | Removed, and so out of the type system: **host types** (`type X = host`, `?X`), **integer constants as plain pointers** (only `as` makes an address), `[NxM]T`, `[_]T`, `.wid`, `i128`, `i256`, `i512`, `match`, `memcpy`, and declarations with no value. Nested functions keep capture, write-back and self-recursion only (`*[!]T` and `*[?]T` came back in smaller forms, `*[!]T` and `*[#]T`: §5.16) |
 | After the fourth review (§5.15) | **Corrected:** range proofs need relations between values, not only intervals; `at <= top` doesn't make resets last-in first-out; a brand has its base's comparisons, not all six; a counted array's count can change in memory; the guarantee is confinement to linear memory, not object safety. **Specified:** variable-to-variable flow, range copies, `?[]T` at a boundary, C string loops under `--checks none`, the embedder's obligations. **Open:** [soundness questions](../../review/soundness.md), and new questions on the [pointers](../../review/pointers.md) and [brands](../../review/brands.md) pages |
-| Pointers (§5.16) | **Six pointer types, by where the extent comes from,** and type views that keep their source's extent. Only `data` declares a `mut` cell; pointers compare by identity within one type, and only `[*]T` is ordered; `p + n` moves elements; all four range forms stay. **The types:** `*T`, `*[N]T`, `[]T`, `*[#]T` (counted, a stored form of a slice, no indexing of its own), `*[!]T` (terminated, iterated), `[*]T` (unchecked). `?[]T` is distinct from empty; host pointers are one of the six; `&xs[i]`, `xs[a..b]` and `if let` on an index follow "a proof never changes a type" (2026-12-08) |
+| Pointers (§5.16) | **Six pointer types, by where the extent comes from,** and type views that keep their source's extent. Only `data` declares a `mut` cell; pointers compare by identity within one type, and only `[*]T` is ordered; `p + n` moves elements; all four range forms stay. **The types:** `*T`, `*[N]T`, `[]T`, `*[#]T` (counted, a stored form of a slice, no indexing of its own), `*[!]T` (terminated, iterated), `[*]T` (unchecked). `?[]T` is distinct from empty; host pointers are one of the six; `&xs[i]`, `xs[a..b]` and `if let` on an index follow "a proof never changes a type" (2026-12-08) **Optional pointers:** every address is a valid `*T`; `?*T` is tagged and lossless, `!*T` uses 0 for none, for C, hosts and compact storage |
 | FFI (§5.17) | **Level 2,** a C-shaped ABI, and the principle that Encantis can do anything hand-written WAT can: `type T = extern (...)` for C layout; `data`, cells and allocations aligned to their type; out-pointers as `data` cells, wrapped once with several results; no run-time function values and no host references for now (2026-12-08) |
 | After the fourth review, decided (§5.15) | **Upper bounds flow back through copies;** marks are used up in the order taken, checked statically; **re-entry from the host traps under `--checks none`** unless the embedder allows it (2026-12-08). **Reopened:** address 0 and the top of memory, since the owner wants every address usable ([addresses and memory](../../review/memory.md)) |
 | Effects (§5.11) | **E1:** inferred effects with no syntax, shown in hover and the C header, and required only where a rule needs them |
@@ -611,7 +611,7 @@ A failed check traps. Plain numbers and structs of them load as today. **The cos
 Never per access: a pointer loaded once and used in a loop is checked once, and what it points to isn't scanned. `lib/text.ents`, which works on `[]u8`, pays nothing per byte. `Ring.push`, `Map`'s probes, the linked list's `next` and `sort` on pointer-bearing types pay one check per such load. This closes stale pointers after a reset, byte copies over pointers, and host data with pointers inside it, and makes reading uninitialized or stale memory harmless for safety: it's a logic bug, like use after reset.
 
 **Every way a value is born in a register (decided):**
-- **A constant address** (`64 as *u32`: since the audit, an integer becomes an address only through `as`) is checked at compile time against the module's initial memory size, and is never 0. Any other integer-to-pointer cast is `unsafe`.
+- **A constant address** (`64 as *u32`: since the audit, an integer becomes an address only through `as`) is checked at compile time against the module's initial memory size (0 included, §5.16). Any other integer-to-pointer cast is `unsafe`.
 - **A slice from a pointer and a length,** `(ptr, len)`, is checked where it's made.
 - **`[*]T` to `*T`** is `unsafe`: a many-pointer has no length to check against.
 - **An export's parameters** are checked at entry: pointers and slices for extent, ranged integers against their bound, enums for their tag, and narrow integers and `bool`s for their range.
@@ -810,7 +810,7 @@ So `let a = 0; let b = a; f_u8(a); g_u64(b)` gives `a: u8` (the greatest lower b
 | `*[!]T` | terminated array | a terminating zero | 4 B |
 | `[*]T` | many-pointer | unknown | 4 B |
 
-The notation is a small vocabulary: `*` address, `[N]` fixed extent, `[]` dynamic extent, `[*]` unknown extent, `#` stored count, `!` stop at zero, `?` optional, `mut` writable. Extent, mutability and optionality are independent.
+The notation is a small vocabulary: `*` address, `[N]` fixed extent, `[]` dynamic extent, `[*]` unknown extent, `#` stored count, `!` zero is special (the end of `*[!]T`, none for `!*T`), `?` optional, `mut` writable. Extent, mutability and optionality are independent.
 
 Decided with it:
 - **`[*]T` stays** as the one unchecked pointer: indexed or moved only in `unsafe`, or made into a slice with a checked `p[0..n]`.
@@ -830,6 +830,21 @@ Decided with the rest of the pointers review (2026-12-08):
   - **A view is as mutable as its source:** `.u32` on a `[]mut u8` is a `[]mut u32`.
   - **Counts round down:** `.u32` on a `[]u8` of length 7 has one element; the last 3 bytes aren't part of it.
   - **Unaligned access is allowed,** as in wasm and in packed structs: a view needn't start at a multiple of its element's size. Native code reads it with loads that allow it. Alignment is checked only where an import requires it (§5.17).
+**Optional pointers: `?*T` is tagged, `!*T` is a zero sentinel** (the owner, with ChatGPT, 2026-12-08). Every address is a valid `*T`, 0 included. Two optional pointers, told apart as `[]T` and `*[!]T` are:
+
+| Type | Meaning | None is | Size |
+|---|---|---|---:|
+| `*T` | a pointer, to any address | n/a | 4 B |
+| `?*T` | an optional pointer | a flag beside the address | two values in registers; in memory see [opt-ptr-layout](../../review/memory.md) |
+| `!*T` | a nullable pointer: zero means none | address 0 | 4 B |
+
+- `!` means **zero is special in the representation**, in both places it appears: `*[!]T` ends at a zero, and `!*T` is none at zero. `?` means a genuine optional that loses no value.
+- **`*T` to `?*T`** and **`!*T` to `?*T`** are implicit and lossless.
+- **Into `!*T`** (from a `*T`, or a present `?*T`) a pointer at address 0 can't be held, so the conversion is written out, traps on 0, and costs nothing where the range pass proves the address isn't 0: nothing implicit traps, and proofs remove checks without deciding what compiles. Its spelling is for the reference.
+- **Use `!*T`** for C and JavaScript (a nullable C pointer, a nullable pointer an export returns to a host, a pointer field of an `extern` struct) and for compact storage. **Use `?*T`** otherwise.
+- **`?[]T` is a genuine optional** too; whether it is 8 bytes by using the one impossible length is [addr-none-slice](../../review/memory.md). No `![]T` is needed.
+
+This replaces "a plain pointer is never 0" (§9 rule 5).
 - **Mutable forms:** `*mut T`, `*mut [N]T`, `[]mut T`, `*mut [#]T` (elements only, never the count) and `[*]mut T`. `*[!]T` is the one read-only exception: it has no `mut` form, so writing a C string means writing a buffer, then ending it with a zero.
 
 ### 5.17 FFI
@@ -928,7 +943,7 @@ That's what makes `encantis lib --checks none` safe natively, given what the emb
 **The rules it needs, decided by the owner on 2026-12-04:**
 1. **Validate on load.** Loading a pointer, slice, enum, `bool` or ranged integer from memory checks it once (§5.12).
 2. **Every register birth is checked or proven:**
-   - constant addresses against the initial memory size, at compile time, and never 0;
+   - constant addresses against the initial memory size, at compile time;
    - `(ptr, len)` slices where they're made, and `p[0..n]` on a `[*]T`, which makes the same slice;
    - export parameters and import results at the boundary, validated recursively, as a load is: pointers and slices for extent, ranged integers for their bound, enums for their tag and payload. A `bool` is normalized and a narrow integer (a `u8` given as 256) is refused;
    - imported globals once, at start;
@@ -937,7 +952,7 @@ That's what makes `encantis lib --checks none` safe natively, given what the emb
    - **a pointer cast that changes the target type** (`p as *mut u32` from a `*mut u8`) only when the new extent fits in the old one, or through a checked view, or in `unsafe`. Otherwise one valid byte could become four bytes past the end of memory.
 3. **The escape hatches are `unsafe`:** integer-to-pointer casts other than proven constants, `[*]T` to `*T`, and many-pointer indexing and arithmetic (which is how a library scans for a terminator, now that frames are removed).
 4. **Plain pointers have no default, at any depth:** not as a named result, a field of a struct with no value, an array element or an enum's first payload (every `let` and `global` takes a value since the audit). `?*T` is the type that may be none.
-5. **A plain pointer is never 0.** Nothing is laid out at address 0, and every pointer birth refuses it, so 0 is exactly none, and making a `?*T` from a `*T` keeps the value (decided after the second review). **Reopened on 2026-12-08:** the owner wants every address usable, 0 and the top of memory included, so that Encantis can lay memory out as hand-written WAT does ([addresses and memory](../../review/memory.md)).
+5. **Every address is a valid pointer, 0 included** (2026-12-08, replacing "a plain pointer is never 0" from the second review). `?*T` is a tagged optional, so making one from a `*T` keeps the value; `!*T` uses 0 for none, and a conversion into it is written out and traps on 0 (§5.16). The owner wants every address usable, so that Encantis can lay memory out as hand-written WAT does ([addresses and memory](../../review/memory.md)).
 6. **Bulk operations are checked as spans.** Fills and range copies (which replace `memcpy`, removed by the audit) with a run-time length check both byte spans once, before the copy. A constant length is proven at compile time. A copy's lengths must be equal, both spans are checked before anything is written, and overlapping spans copy as `memory.copy` does (§5.15).
 7. **Address arithmetic is widened.** Every extent check computes in 64 bits, so `addr + len × size` can't wrap, also at the 4 GiB boundary. An empty slice may start at the end of memory, and a zero-size element type has no extent to check. At a full 4 GiB the end of memory isn't an i32 ([mem-top](../../review/soundness.md), open).
 8. **One memory.** The guarantee is for the module's own memory, which only grows: a captured, valid address and length stay valid across growth, provided native code addresses through the current base. Imported memory, if it's ever added, needs the same contract. Writes by another native thread are outside the guarantee: validation can't make a data race safe.

@@ -1,6 +1,6 @@
 ---
 title: "Review: addresses and memory"
-description: Can Encantis use every address, 0 and the top of a 4 GiB memory included? Eight open questions, with how none works for pointers and for slices.
+description: Can Encantis use every address, 0 and the top of a 4 GiB memory included? Optional pointers are decided (?*T and !*T); eight open questions remain.
 ---
 
 # Addresses and memory: can Encantis use all of it?
@@ -30,7 +30,7 @@ data header: *mut Header = ...   // where hand-written WAT puts it: address 0
 | The last byte of a 4 GiB memory | yes | no | yes | no |
 | Largest single object | 4 GiB − 1 **byte**, whatever its element type | 4 GiB − 64 KiB | 4 GiB − 1 byte | 4 GiB − 64 KiB − 8 |
 | The address one past an object at the top | never formed: slices are (address, length), compiled loops count, extent checks are 64-bit | can't happen | never formed | can't happen |
-| What it costs elsewhere | questions 2 and 3: what none is | nothing | nothing | nothing |
+| What it costs elsewhere | `!*T` can't point at 0 (question 2) | nothing | nothing | nothing |
 | "The module you would have written by hand" | yes | almost | no: hand-written WAT starts at 0 | no |
 
 **Why the limit is in bytes.** A `[]u32` could count all 4 GiB in a `u32` (2³⁰ elements), but its view `.u8` couldn't: 2³² doesn't fit. Limiting every object to 4 GiB − 1 bytes keeps every view total. Every byte stays usable; one slice just can't cover all of them at once.
@@ -39,7 +39,7 @@ data header: *mut Header = ...   // where hand-written WAT puts it: address 0
 - **An empty slice at the top.** `xs[xs.len..]` of a slice ending at the last byte would start at 2³², which no pointer holds. An empty slice covers no bytes, so it needn't keep its exact position: it takes its source's start address instead. Comparing two empty slices (question 8) compares that address.
 - **A counted array at the top.** With question 7's A, a `*[#]T` points at its first element, 4 bytes after its count. A count in the last 4 bytes of memory would put that pointer at 2³², so no counted array can be made there: `alloc_counted` and `data` don't place one there, and one loaded from memory or the host that would be there fails validation.
 
-**Recommendation: A.** The top is cheaper to give back than it looked: Encantis never needs the address one past an object, since a slice stores its length, not its end, and a compiled loop counts. Only `unsafe` code walking a `[*]T` to an end pointer could wrap, and that code owns its arithmetic. The real cost is address 0, and that is questions 2 and 3.
+**Recommendation: A.** The top is cheaper to give back than it looked: Encantis never needs the address one past an object, since a slice stores its length, not its end, and a compiled loop counts. Only `unsafe` code walking a `[*]T` to an end pointer could wrap, and that code owns its arithmetic. The cost of address 0 was what none means; question 2 settles it.
 
 ```poll
 id: addr-space
@@ -49,42 +49,39 @@ C: All but address 0, as today
 D: Neither address 0 nor the top page
 ```
 
-## 2. If 0 is a real address, what is none for a pointer?
+## 2. What is none for a pointer? Decided: `?*T` and `!*T`
 
-`?*T` needs a value that means "no pointer". A pointer has no spare bit patterns: with every address usable, "none" has to come from an address optionals give up, a check where an optional is made, or a second word. (Slices are different: question 3.)
+*Decided by the owner on 2026-12-08, after discussing this page with ChatGPT.* A pointer has no spare bit patterns, so instead of choosing one convention, Encantis has both, told apart as `[]T` and `*[!]T` are:
 
 ```ents
-func find(key: u32) -> ?*Entry {
-  let e: *Entry = lookup(key)
-  return e                       // a *Entry becomes a ?*Entry here
-}
+*T       // a pointer, to any address, 0 included
+?*T      // a tagged optional pointer: never loses a value
+!*T      // a nullable pointer: zero means none, as in C and hand-written WAT
+
+[]T      // a slice
+*[!]T    // a zero-terminated sequence
 ```
 
-**How often it happens** (measured with today's checker, 2026-12-08): Monkey Fist makes an optional pointer from a plain one at **229 places** in 10,253 lines (and an optional slice at 139, question 3); the examples and `lib/` at 8. Most are at the edge of a function, returning a found or new value. The compiler can prove a pointer non-zero when it points to `data` placed above 0 (question 6), or is an offset from one known non-zero, but not, by itself, a parameter, a field or `alloc`'s result.
+`!` consistently means **zero is special in the representation.** Making a `?*T` from a `*T` or a `!*T` is implicit and lossless. Converting into a `!*T` can't hold a pointer to address 0, so it is written out, traps on 0, and is free where the compiler proves the address isn't 0. `!*T` is for C, hosts and compact storage; `?*T` for everything else. The philosophy: **prefer explicit metadata, but support sentinel encodings when representation matters.** (Options A to D, and the vote, are replaced by this. Monkey Fist writes `?*` 68 times, mostly as results; its exports read by JavaScript become `!*T`.)
 
-| | A. 0; checked implicitly | B. 0; converted explicitly | C. 0; unchecked | D. A second word |
-|---|---|---|---|---|
-| `return e` above | compiles to a compare that traps if `e` is 0 | an error: write the conversion, which traps on 0, and costs nothing where `e` is proven non-zero | free: if `e` is 0, the result is none | free |
-| Implicit widening keeps the value | no: it can trap | yes: there is no implicit widening to `?*T` | no: a pointer to 0 becomes none | yes |
-| Whether a program compiles depends on the optimizer | no | no: proofs only remove the check | no | no |
-| The one pointer that can't be optional | one to address 0: it traps | one to address 0: the conversion traps | one to address 0: it reads as none | none |
-| Edits to Monkey Fist | none | a conversion at about 229 places | none | none |
-| Size of `?*T` | 4 B | 4 B | 4 B | 8 B in memory; two values in registers |
-| C's `NULL` and `extern` structs | as C | as C | as C | converted at the boundary; a nullable C pointer in an `extern` struct needs its own type |
-| Like hand-written WAT | close | further | **exactly:** 0 is null, and you don't make a pointer to 0 optional | no |
-| Memory safety | kept | kept | kept: none is never dereferenced, so losing a pointer to 0 is a logic bug, not an escape | kept |
-| Cost to implement cleanly (Rust) | Low | Low: one conversion, whose check the range pass removes where it can | Lowest, plus a warning where the compiler sees address 0 reach an optional | Medium: a new layout |
+### 2a. How is a `?*T` laid out in memory?
 
-**B, refined by ChatGPT:** the conversion is always written, needs no proof to compile, traps on 0, and is free where the range pass proves the pointer non-zero. "Proofs should eliminate checks, not determine language validity": a better optimizer never changes which programs compile, the same principle as "a proof never changes a type" (§5.14). Its spelling is to be settled; ChatGPT writes it `p as ?*T`, and the owner has said `as` should be for exceptions, which this isn't, so something like `some(p)` may be better.
+In registers a `?*T` is two values, a flag and the address. In memory it needs the flag beside the address.
 
-**Recommendation: C, with a warning.** It is what hand-written WAT does, it costs nothing, and it stays memory-safe: the only pointer it can mistake for none is one to address 0, which, with question 6's A, only code that places data at 0 or a host can make, and the compiler warns where it can see that. **B is the principled alternative,** and ChatGPT's preference: nothing implicit traps or loses a pointer, and the cost is visible, at the price of a conversion at about 229 places in Monkey Fist. A makes an implicit conversion trap. D is the cleanest semantics, at 4 more bytes per stored optional and a converted C boundary.
+| | A. Address, then a `u8` flag | B. Address, then a `u32` flag |
+|---|---|---|
+| Size | 5 bytes | 8 bytes |
+| In a packed struct (the default) | packed, like any field | packed |
+| An array of them | 5 bytes apart: the addresses fall unaligned, which wasm allows | 8 bytes apart, aligned |
+| Validated on load | the flag is 0 or 1, then the address if present | the same |
+| Like | a packed `(addr: u32, present: bool)` | an `Option<u32>` in C layout |
+
+**Recommendation: A.** Encantis's structs are packed, and a `?*T` is what `(u32, bool)` would be. Code that wants it aligned or one word wide stores a `!*T`.
 
 ```poll
-id: addr-none
-A: None is 0; making an optional checks the address isn't 0, implicitly, and traps
-B: None is 0; there is no implicit widening to ?*T: an explicit conversion traps on 0, and is free where proven non-zero
-C: None is 0; making an optional is free and unchecked, so a pointer to address 0 reads as none; the compiler warns where it can see it (recommended)
-D: An optional pointer carries a flag in a second word
+id: opt-ptr-layout
+A: Address, then a u8 flag: 5 bytes, packed like other fields (recommended)
+B: Address, then a u32 flag: 8 bytes, aligned
 ```
 
 ## 3. What is none for a slice?
@@ -94,15 +91,15 @@ D: An optional pointer carries a flag in a second word
 | | A. As pointers: address 0 | B. Length `0xFFFFFFFF` |
 |---|---|---|
 | `?[]T` none is | address 0 (its length ignored) | the length `0xFFFFFFFF` (its address ignored) |
-| A slice at address 0, made optional | follows question 2: traps, converts, reads as none, or a flag | always kept |
-| `[]T` to `?[]T` | as question 2 | free, and keeps the value |
+| A slice at address 0, made optional | can't be held, unless a flag is added as for `?*T` | always kept |
+| `[]T` to `?[]T` | checked, or loses a slice at 0 | free, and keeps the value |
 | `if let s = opt` | one compare of the address | one compare of the length |
-| What it costs | as question 2 | the largest `[]u8` is 4 GiB − 2 bytes, one byte smaller, so that no real slice has that length |
+| What it costs | slices at 0 | the largest `[]u8` is 4 GiB − 2 bytes, one byte smaller, so that no real slice has that length |
 | Zero-sized elements | n/a | a `?[]T` of a zero-sized `T` isn't allowed |
 | WASI and C | a C null pointer with its length | slices are Encantis's own pair: a C `NULL` buffer arrives as a `?*T` or `[*]T` and a length, not as a `?[]T` |
-| Monkey Fist's 139 slice places, and its 177 `?[]Pt`s | as question 2 | unchanged, and never lossy |
+| Monkey Fist's 139 slice places, and its 177 `?[]Pt`s | a check or a loss at 0 | unchanged, and never lossy |
 
-**Recommendation: B.** It makes optional slices exact and free, whatever question 2 decides: the 139 places in Monkey Fist need no change and lose nothing, and only one length in 4 billion is given up. Pointers and slices then mean none differently, but each in the one way its own representation allows.
+**Recommendation: B.** With `?` now meaning a genuine optional (question 2), B is how `?[]T` keeps that promise and stays 8 bytes: the 139 places in Monkey Fist need no change and lose nothing, and only one length in 4 billion is given up. Pointers and slices then mean none differently, but each in the one way its own representation allows.
 
 ```poll
 id: addr-none-slice
@@ -118,10 +115,10 @@ Today the boundary refuses 0 for a `*T`: in C, `NULL` passed where a pointer is 
 |---|---|---|
 | The host passes back a pointer the module gave it, to address 0 | works | traps |
 | A C caller passes `NULL` by mistake for a required pointer | reads address 0: inside memory, a logic bug | caught |
-| An import that may return `NULL` | declared `?*T`, as decided | the same |
+| An import that may return `NULL` | declared `!*T` (question 2) | the same |
 | Consistent with question 1 | yes | only if nothing is ever placed at 0 |
 
-**Recommendation: A.** Address 0 is memory like any other, and the boundary's job is confinement, which 0 doesn't break. A parameter that may be `NULL` says so with `?*T`.
+**Recommendation: A.** Address 0 is memory like any other, and the boundary's job is confinement, which 0 doesn't break. A parameter that may be `NULL` says so with `!*T`.
 
 ```poll
 id: addr-host-zero
@@ -158,16 +155,16 @@ B: No: the compiler places all data
 
 ## 6. Where does the compiler start placing data?
 
-Today the compiler's own layout starts at address 8, so nothing it places is at 0. That's what lets the range pass prove most pointers non-zero (question 2, A), and so skip the check.
+Today the compiler's own layout starts at address 8, so nothing it places is at 0. That lets the range pass prove pointers to it non-zero, so converting one into a `!*T` (question 2) costs nothing.
 
 | | A. Above 0, as today; 0 by placement only | B. From 0 |
 |---|---|---|
 | The first `data` entry's address | 8, or its alignment | 0 |
-| Making it optional (`?*T`) | always right | reads as none under question 2 C, traps under A or B |
+| Making it a `!*T` | proven non-zero: free | traps |
 | Using address 0 | `data x @ 0` (question 5) | automatically |
 | Bytes left unused | up to 8, unless placed | none |
 
-**Recommendation: A.** The compiler's own data never lands on the one address an optional can't hold (whichever answer question 2 gets), and code that wants address 0 says so with `@ 0`, which is what a hand-written layout does.
+**Recommendation: A.** The compiler's own data never lands on the one address a `!*T` can't hold, and code that wants address 0 says so with `@ 0`, which is what a hand-written layout does.
 
 ```poll
 id: addr-start

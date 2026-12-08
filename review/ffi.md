@@ -22,8 +22,8 @@ Encantis has mostly talked to hosts written for it. Existing interfaces, WASI an
 
 ## Decided earlier
 
-- **The boundary is checked** (S2, [type-system.md §9](../docs/design/type-system.md#9-what-makes-it-sound)): export parameters and import results are validated recursively, as loads from memory are. A C pointer that may be `NULL` is a `?*T`.
-- **A host pointer is one of the [six pointer types](pointers.md#the-model)** (2026-12-08): `*T`, `?*T`, `[]T` for a pointer and a length side by side, `*[!]T` for a C string, `[*]T` for anything else, made into a slice with a checked `p[0..n]`.
+- **The boundary is checked** (S2, [type-system.md §9](../docs/design/type-system.md#9-what-makes-it-sound)): export parameters and import results are validated recursively, as loads from memory are. A C pointer that may be `NULL` is a `!*T`, a nullable pointer with 0 as none (2026-12-08).
+- **A host pointer is one of the [six pointer types](pointers.md#the-model)** (2026-12-08): `*T`, `!*T` where C may pass `NULL`, `[]T` for a pointer and a length side by side, `*[!]T` for a C string, `[*]T` for anything else, made into a slice with a checked `p[0..n]`.
 - **C strings are `*[!]T`** (2026-12-05): a read-only, one-i32 pointer you iterate to the zero; `cstr_len(s)` and `cstr(s) -> []T` are explicit scans; `c"abc"` is a `*[!]u8`. Under `--checks none` each step checks the next element fits in memory.
 - **One memory,** and **no function values at run time:** a function is given at compile time, to a comptime parameter.
 - **The native library is a sandbox.** `encantis lib` gives C a module with its own memory; a slice is two offsets into it, never a C pointer. C layout matters only for memory someone else reads in place: a WASI host, JavaScript through a `DataView`, or C compiled to wasm.
