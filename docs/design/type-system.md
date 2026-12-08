@@ -21,8 +21,9 @@
 | After the second review (§5.5, §5.12, §9) | **`[N][M]T` is always nested arrays,** and a table of row pointers is written `[N]*[M]T`. **A plain pointer is never 0.** **Host-writable globals are validated when read,** imported ones once at start, and boundary values recursively. **Pointer casts can't enlarge an extent.** **Bulk operations check their spans.** **`--checks none` refuses unbounded recursion** |
 | Branded types (§5.13, §5.14) | **`type RopeId = brand u32`, an opaque id.** Untyped literals adapt; typed values need `as` in and out. A brand compares with the same brand or a constant, and nothing else. **Tables claim their brand:** `[RopeId]Rope` is indexed only by a `RopeId`, `[Slot]u32` with `Slot = brand u32#8` is 8 elements proven by type, and `for id, x in ropes` gives `id: RopeId` |
 | After the third review (§5.14) | **A variable takes the widest type its uses accept** (the greatest lower bound of its typed uses, else the least of what flows in). **Operands meet at one of their own types,** never a third. **A proof never changes a type:** an unproven index is an error outside `if let` and `??`. **A literal in a generic must fit every type of its class.** Linear marks guarantee resets on normal exits only |
-| From the language audit ([audit.md](audit.md)) | Removed, and so out of the type system: **host types** (`type X = host`, `?X`), **integer constants as plain pointers** (only `as` makes an address), `*[!]T`, `*[?]T`, `[NxM]T`, `[_]T`, `.wid`, `i128`, `i256`, `i512`, `match`, `memcpy`, and declarations with no value. Nested functions keep capture, write-back and self-recursion only |
+| From the language audit ([audit.md](audit.md)) | Removed, and so out of the type system: **host types** (`type X = host`, `?X`), **integer constants as plain pointers** (only `as` makes an address), `[NxM]T`, `[_]T`, `.wid`, `i128`, `i256`, `i512`, `match`, `memcpy`, and declarations with no value. Nested functions keep capture, write-back and self-recursion only (`*[!]T` and `*[?]T` came back in smaller forms, `*[!]T` and `*[#]T`: §5.16) |
 | After the fourth review (§5.15) | **Corrected:** range proofs need relations between values, not only intervals; `at <= top` doesn't make resets last-in first-out; a brand has its base's comparisons, not all six; a counted array's count can change in memory; the guarantee is confinement to linear memory, not object safety. **Specified:** variable-to-variable flow, range copies, `?[]T` at a boundary, C string loops under `--checks none`, the embedder's obligations. **Open:** [soundness questions](../../review/soundness.md), and new questions on the [pointers](../../review/pointers.md) and [brands](../../review/brands.md) pages |
+| Pointers (§5.16) | **Six pointer types, by where the extent comes from:** `*T`, `*[N]T`, `[]T`, `*[#]T` (counted, a stored form of a slice, no indexing of its own), `*[!]T` (terminated, iterated), `[*]T` (unchecked). `?[]T` is distinct from empty; host pointers are one of the six; `&xs[i]`, `xs[a..b]` and `if let` on an index follow "a proof never changes a type" (2026-12-08) |
 | Effects (§5.11) | **E1:** inferred effects with no syntax, shown in hover and the C header, and required only where a rule needs them |
 
 **Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
@@ -745,7 +746,7 @@ So `let a = 0; let b = a; f_u8(a); g_u64(b)` gives `a: u8` (the greatest lower b
 
 **2. Ranges need relations (corrected).** See §5.8: the pass keeps `a < b`-style facts between register values as well as intervals. A slice's `.len` in a register never changes, so `i < s.len` survives a call; a length read from memory doesn't (point 7). Specified after the review's second round: facts attach to versions of values (SSA, or the like), the pass is a worklist over the control-flow graph that joins at merges and iterates loops (not one forward scan), and arithmetic that can wrap is never treated as monotone unless overflow is excluded.
 
-**3. `if let` on an element that is itself optional (open).** For `xs: []?*Node`, `if let e = xs[i]` could test the bounds only and bind `e: ?*Node`, or also test the element and bind `*Node`. Asked as [ptr-index-optional](../../review/pointers.md).
+**3. `if let` on an element that is itself optional (decided 2026-12-08, §5.16).** For `xs: []?*Node`, `if let e = xs[i]` tests the index only and binds `e: ?*Node`; a nested `if let` tests the element. `??` likewise gives the element type.
 
 **4. Linear marks don't order resets (corrected).** See §5.9. The fix proposed is static: the flow pass already knows which marks are live, in the order they were taken, so it can refuse using up a mark (resetting it, passing it, returning it) while a newer mark of the same function is live. A mark that comes in as a parameter is older than any the body takes. No run-time cost. Asked as [marks-order](../../review/soundness.md). If decided, it needs these rules too:
 - **Several marks as parameters:** they're taken to be in parameter order, oldest first, and a caller must pass them that way; or, simpler at first, a function takes at most one mark it uses up.
@@ -763,7 +764,7 @@ So `let a = 0; let b = a; f_u8(a); g_u64(b)` gives `a: u8` (the greatest lower b
 
 **6. C strings under `--checks none` (specified).** Read-only stops writes through that one pointer only: an alias, a reset or the host can still erase the zero. What keeps the loop inside memory is the check at each step, not read-only. Each loop step checks that the whole next element fits, `p + sizeof(T) ≤ memory size`, before loading it: a compare with the end as well as with zero, so the loop isn't free there (it is under `guard`). The element type is an integer (`u8`, `u16`, `u32`) or a pointer, never zero-sized. In `*[!]*[!]u8` the zero test comes before a pointer element is validated, since a zero element is the end, not an invalid pointer. `cstr(s)` gives a slice whose extent was checked when it was made; it doesn't promise the zero is still there afterwards.
 
-**7. Counted arrays: the count can change (corrected).** The question as first written said nothing writes a `*[?]T`'s count. In memory something can: an aliasing write, a reset that lets the header's bytes be reused, or the host. A sound counted array loads the count, validates `p + 4 + count × size ≤ memory size` in 64 bits, and uses that copy only: a proof made from one read of the count doesn't cover an index that reads it again. The question is re-asked as [ptr-counted-stored](../../review/pointers.md). If adopted:
+**7. Counted arrays: the count can change (corrected).** The question as first written said nothing writes a `*[?]T`'s count. In memory something can: an aliasing write, a reset that lets the header's bytes be reused, or the host. A sound counted array loads the count, validates `p + 4 + count × size ≤ memory size` in 64 bits, and uses that copy only: a proof made from one read of the count doesn't cover an index that reads it again. Re-asked, and decided on 2026-12-08 as a stored form of a slice spelled `*[#]T` (§5.16), with these rules:
 - **`.len`** first checks that the 4-byte header lies in memory, then gives the count as a plain number. It claims nothing about the elements: only `s[..]` and `for`, which check the whole span with the same copy of the count, do.
 - **Layout:** the elements start at an offset aligned for their type, so a `u64` element follows the header after 4 bytes of padding, or the elements start at offset 0 and the header sits just before them. Aligned allocation alone doesn't align the elements.
 - **What it saves:** with one reference, pointer and header are 8 bytes, as a slice is. It saves `4 × (k − 1)` bytes for `k` references to one array, and keeps tables of descriptors smaller. That should be measured before it's built.
@@ -790,6 +791,31 @@ So `let a = 0; let b = a; f_u8(a); g_u64(b)` gives `a: u8` (the greatest lower b
 - differential tests against the TypeScript compiler for behaviour meant to stay the same;
 - property tests for the numeric solver and for layouts;
 - adversarial tests of the safety claim, under `--checks none` natively: corrupted stored pointers and headers, stale allocations, C strings with no zero, overlapping copies, and arithmetic at zero and at the largest sizes.
+
+### 5.16 The pointer model
+
+**Decided by the owner on 2026-12-08,** after the [pointers review](../../review/pointers.md#the-model), which states it in full. Six pointer types, told apart by **where the extent comes from**:
+
+| Type | Meaning | Extent | Size |
+|---|---|---|---:|
+| `*T` | single-value pointer | one element | 4 B |
+| `*[N]T` | fixed array pointer | a compile-time constant | 4 B |
+| `[]T` | slice | an accompanying length | 8 B |
+| `*[#]T` | counted array | a stored count | 4 B, plus a 4-byte count once per array and padding for the elements' alignment |
+| `*[!]T` | terminated array | a terminating zero | 4 B |
+| `[*]T` | many-pointer | unknown | 4 B |
+
+The notation is a small vocabulary: `*` address, `[N]` fixed extent, `[]` dynamic extent, `[*]` unknown extent, `#` stored count, `!` stop at zero, `?` optional, `mut` writable. Extent, mutability and optionality are independent. Branded tables keep their representation: a plain `u32` brand gives a slice (`[RopeId]Rope`), a ranged brand a fixed array (`[Slot]u32`).
+
+Decided with it:
+- **`[*]T` stays** as the one unchecked pointer: indexed or moved only in `unsafe`, or made into a slice with a checked `p[0..n]`.
+- **`?[]T` stays distinct from an empty slice.**
+- **`*[#]T` is a stored form of a slice** (§5.15 point 7). `.len` checks the header lies in memory and gives the count as a number; `for` and `s[..]` read the count once, check the whole span with that copy, and work on the slice. There is no `s[i]`, and the conversion to `[]T` is always written, `s[..]`. Its elements start at an offset aligned for their type, and zero-sized elements aren't allowed. Made by a `data` literal, `alloc_counted(T, n)` or a checked export parameter. `#` was chosen over `?` so that `?` only means optional.
+- **A host pointer is one of the six,** as C means it; no seventh form takes its length from another parameter.
+- **`&xs[i]` and `xs[a..b]` follow `xs[i]`** (§5.14): plain types, unproven only under `if let` or `??`.
+- **`if let` on an index tests the index only,** and binds the element type, optional or not.
+
+Still open on the review: `mut` literals in functions, pointer comparisons, the short range forms, and the unit of many-pointer arithmetic.
 
 ## 6. The chosen design, worked through
 
@@ -840,7 +866,7 @@ With no overloading (O2), every call names one function, so there is no search.
 11. **A proof never changes a type.** An index that isn't proven is an error outside `if let` and `??`, so `let e = names[i]`, binding an optional element for later, becomes `if let` or `??` (§5.14).
 12. **Operands meet at one of their own types.** `u32 + i32` stays an error, and `u32 / f64` works without a cast (§5.14).
 13. **A literal in a generic must fit every type of its class** (§5.14).
-14. **Removed by the audit** ([audit.md](audit.md)), as far as types go: host types; integer constants as plain pointers (only `as` makes an address); `*[!]T`, `*[?]T`, `[NxM]T`, `[_]T` and `.wid`; `i128`, `i256` and `i512`; declarations with no value.
+14. **Removed by the audit** ([audit.md](audit.md)), as far as types go: host types; integer constants as plain pointers (only `as` makes an address); `[NxM]T`, `[_]T` and `.wid`; `i128`, `i256` and `i512`; declarations with no value. `*[!]T` and `*[#]T` came back in smaller forms (§5.16).
 
 **Not breaking, but it changes what's accepted:**
 - Untyped `let`s are inferred from their uses (L2, W2), and some code refused today compiles. **This can change meaning:** under §5.14's widest-type rule a variable's width comes from its typed uses, so where today's compiler picked a different width for an unannotated variable, its arithmetic wraps at a different place (§5.15 point 1). The Rust compiler is tested against today's for this, and a lint reports where an inferred width differs. Code that depends on an exact width writes it down.
