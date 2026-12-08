@@ -7,6 +7,8 @@
 //
 // Anyone signed in may vote once per question, and change it. A question's votes and comments
 // show once you've voted on it (votes.sql), and the owner's vote is marked as the decision.
+// Coding agents vote by sending a report (report.sql, /review/agents.md): their votes are counted
+// apart from people's, and each links its report.
 
 const blocks = [...document.querySelectorAll('code.language-poll')]
 
@@ -28,6 +30,8 @@ const parse = (text) => {
 }
 
 async function main() {
+  const reportView = document.getElementById('agent-report')
+  if (reportView) showReports(reportView)
   if (!blocks.length) return
   let api
   try {
@@ -94,7 +98,9 @@ function formParts(poll, mine, who, api, preview) {
     el('div', { className: 'poll-actions' }, action, el('span', { className: 'poll-status muted' }, note))]
 }
 
-function tally(poll, votes) {
+function tally(poll, all) {
+  const votes = all.filter((v) => !v.report)
+  const agents = all.filter((v) => v.report)
   const count = (key) => votes.filter((v) => v.choice === key).length
   const keys = [...poll.options.map((o) => o.key), 'other'].filter((k) => count(k))
   const decision = votes.find((v) => v.owner)
@@ -105,9 +111,35 @@ function tally(poll, votes) {
       el('span', {}, String(count(key)))))
   const said = votes.filter((v) => v.comment).map((v) =>
     el('li', {}, el('b', {}, `${v.name ?? 'Someone'}${v.owner ? ' (decision)' : ''}, ${v.choice}: `), v.comment))
-  const parts = [el('div', { className: 'poll-tally' }, ...bars)]
+  const parts = votes.length ? [el('div', { className: 'poll-tally' }, ...bars)] : []
   if (said.length) parts.push(el('ul', { className: 'poll-comments' }, ...said))
+  if (agents.length) parts.push(el('p', { className: 'poll-agents-head muted' }, 'Coding agents (not counted above):'),
+    el('ul', { className: 'poll-comments' }, ...agents.map((v) =>
+      el('li', {}, el('b', {}, `${v.name}, ${v.choice}`), v.comment ? `: ${v.comment} ` : ' ',
+        el('a', { href: `/review/agents.md#report-${v.report}` }, 'report')))))
   return parts
+}
+
+// /review/agents.md#report-N shows that report, to whoever may read it (agent-report.sql).
+async function showReports(view) {
+  let api
+  try {
+    api = await import('/_revision/sql.js')
+  } catch {
+    return
+  }
+  const show = async () => {
+    const id = Number(location.hash.match(/^#report-(\d+)$/)?.[1])
+    if (!id) return view.replaceChildren()
+    const [r] = await api.sql('agent-report', { id }).catch(() => [])
+    view.replaceChildren(r
+      ? el('section', { className: 'poll' }, el('h2', {}, `Report ${r.id}: ${r.agent}`),
+          el('p', { className: 'muted' }, `Sent ${r.at} UTC`), el('pre', { className: 'agent-report' }, r.body))
+      : el('p', { className: 'poll muted' }, `Report ${id} shows once you\u2019ve voted on a question it votes on.`))
+    view.scrollIntoView()
+  }
+  addEventListener('hashchange', show)
+  await show()
 }
 
 main()
