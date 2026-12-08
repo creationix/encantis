@@ -9,7 +9,14 @@ description: Can Encantis use every address, 0 and the top of a 4 GiB memory inc
 
 Today two addresses are off limits. **Address 0** is never a plain pointer (§9 rule 5), so that `?*T` can use 0 for none at no cost. **The top of a 4 GiB memory** was going to be cut off a page early, because the address one past it, 2³², doesn't fit in an i32 and wraps to 0. These questions ask what it takes to give both back.
 
-**Why it can't all be free.** An i32 has 2³² values, and memory has 2³² addresses. "No pointer" is one more state. If every address can be pointed at, an optional pointer has to give something up: an address it can't hold, a check where one is made, or a second word.
+**Three goals, not one** (from ChatGPT's review of this page, 2026-12-08):
+1. **Every byte of memory is accessible.** Essential.
+2. **Every address can be held in a pointer.** Essential.
+3. **Every span of memory can be held in one slice.** Worth having only if it doesn't cost the ordinary 8-byte slice.
+
+**Addresses and boundaries are different numbers.** An address names a byte, 0 to 2³² − 1, and fits a `u32`. A boundary is a position *between* bytes, 0 to 2³², and needs 33 bits: the end of a slice, the size of memory, an allocator's top. Wasm itself works this way, computing a 33-bit effective address before its bounds check. So in Encantis: **addresses and element counts are `u32`; memory size, end boundaries and the allocator's top are `u64`**, and extent checks already compute in 64 bits (§9 rule 7). Pointers stay one i32.
+
+**Why optionals can't all be free.** An i32 has 2³² values, and memory has 2³² addresses. "No pointer" is one more state, so an optional that can hold every address needs 33 bits. Question 2 is where that bit comes from.
 
 ## 1. How much of the address space can a module use?
 
@@ -21,10 +28,14 @@ data header: *mut Header = ...   // where hand-written WAT puts it: address 0
 |---|---|---|---|---|
 | A pointer to address 0 | yes | yes | no | no |
 | The last byte of a 4 GiB memory | yes | no | yes | no |
-| Largest single object | 4 GiB − 1 byte (its length must fit a `u32`) | 4 GiB − 64 KiB | 4 GiB − 1 byte | 4 GiB − 64 KiB − 8 |
+| Largest single object | 4 GiB − 1 **byte**, whatever its element type | 4 GiB − 64 KiB | 4 GiB − 1 byte | 4 GiB − 64 KiB − 8 |
 | The address one past an object at the top | never formed: slices are (address, length), compiled loops count, extent checks are 64-bit | can't happen | never formed | can't happen |
 | What it costs elsewhere | question 2's answer, at one conversion | nothing | nothing | nothing |
 | "The module you would have written by hand" | yes | almost | no: hand-written WAT starts at 0 | no |
+
+**Why the limit is in bytes.** A `[]u32` could count all 4 GiB in a `u32` (2³⁰ elements), but its view `.u8` couldn't: 2³² doesn't fit. Limiting every object to 4 GiB − 1 bytes keeps every view total. Every byte stays usable; one slice just can't cover all of them at once.
+
+**Empty slices at the top.** `tail[tail.len..]` of a slice ending at the last byte would start at 2³², which no pointer holds. An empty slice covers no bytes, so it needn't keep its exact position: specified with A, an empty slice's address may be any address within its source (the source's start, say), and comparing two empty slices compares that address.
 
 **Recommendation: A.** The top is cheaper to give back than it looked: Encantis never needs the address one past an object, since a slice stores its length, not its end, and a compiled loop counts. Only `unsafe` code walking a `[*]T` to an end pointer could wrap, and that code owns its arithmetic. The real cost is address 0, and that is question 2.
 
@@ -38,7 +49,7 @@ D: Neither address 0 nor the top page
 
 ## 2. If 0 is a real address, what is none?
 
-`?*T` and `?[]T` need a value that means "no pointer". Every choice either gives up an address for optionals, checks where an optional is made, or uses more space.
+`?*T` and `?[]T` need a value that means "no pointer". With every address usable, that state has to come from somewhere: an address optionals give up, a check where an optional is made, or a second word.
 
 ```ents
 func find(key: u32) -> ?*Entry {
@@ -47,27 +58,30 @@ func find(key: u32) -> ?*Entry {
 }
 ```
 
-| | A. 0, checked where an optional is made | B. 0, made only where proven | C. The top address | D. A second word |
+**How often it happens** (measured with today's checker, 2026-12-08): Monkey Fist makes an optional from a plain pointer or slice at **368 places in 10,253 lines**, about one in 28 lines (229 pointers, 139 slices); the examples and `lib/` at 8. Most are at the edge of a function: returning a found or new value, or passing a range of a slice. The compiler can prove a pointer non-zero when it points to `data` placed above 0 (question 5), or is an offset from one known non-zero, but not, by itself, a parameter, a field or `alloc`'s result. So most of these places can't be proven.
+
+| | A. 0; checked implicitly | B. 0; converted explicitly | C. 0; unchecked | D. A second word |
 |---|---|---|---|---|
-| `?*T` none is | 0, as in C and WASI | 0 | `0xFFFFFFFF` | a flag beside the address |
-| `return e` above | one compare: traps if `e` is 0; none where `e` is proven non-zero | an error unless `e` is proven non-zero, for example inside `if e as u32 != 0` | free | free |
-| A pointer that can't be optional | one to address 0 | one to address 0 | one to the last byte | none |
-| Size of `?*T`, `?[]T` | 4 B, 8 B | 4 B, 8 B | 4 B, 8 B | 8 B, 12 B |
-| A host's `NULL` for a `?*T` | is none | is none | must be converted at every boundary | must be converted |
-| `?*T` in an `extern` struct a host reads | works | works | breaks: the host sees `0xFFFFFFFF` | breaks C layout |
-| Cost to implement cleanly (Rust) | Low: one check, skipped where the range pass proves non-zero | Medium: an error where proofs fail, and a way to write it out | Medium: boundary conversions | Medium: a new layout |
+| `?*T` none is | 0 | 0 | 0 | a flag beside the address |
+| `return e` above | compiles to a compare that traps if `e` is 0 | an error unless `e` is proven non-zero: write a checked conversion, which traps on 0 | free: if `e` is 0, the result is none | free |
+| Implicit widening keeps the value | no: it can trap | yes: nothing implicit can trap | no: a pointer to 0 becomes none | yes |
+| The one pointer that can't be optional | one to address 0: it traps | one to address 0: the explicit conversion traps | one to address 0: it reads as none | none |
+| Edits to Monkey Fist | none | an explicit conversion at most of 368 places | none | none |
+| Size of `?*T`, `?[]T` | 4 B, 8 B | 4 B, 8 B | 4 B, 8 B | 8 B, 12 B in memory; two values in registers |
+| C's `NULL` and `extern` structs | as C | as C | as C | converted at the boundary; a nullable pointer in an `extern` struct needs its own C-shaped type |
+| Like hand-written WAT | close | further | **exactly:** 0 is null, and you don't make a pointer to 0 optional | no |
+| Memory safety | kept | kept | kept: none is never dereferenced, so losing a pointer to 0 is a logic bug, not an escape | kept |
+| Cost to implement cleanly (Rust) | Low | Medium: the conversion, and its errors | Lowest, plus a warning where the compiler sees address 0 reach an optional | Medium: a new layout |
 
-**How often it happens** (measured with today's checker, 2026-12-08): Monkey Fist converts a plain pointer or slice to an optional at **368 places in 10,253 lines**, about one in 28 lines; the examples and `lib/` at 8 places. Most are at the edge of a function: returning a found or freshly allocated value (`return par`, where `par` came from `alloc`), or passing a range of a slice where a `?[]T` is wanted (`ps[0..l]`, 103 of them). They're rarely inside an inner loop. Each check is about three instructions and no memory access, next to a range that already checks its bounds and a call or allocation that costs far more.
+**Slices have spare patterns** (ChatGPT): no real `[]u32` starts at `0xFFFFFFFF` with a length of 2, so such an impossible pair could mean none for `?[]T` with no address lost and no size added. But slices and pointers would then mean none differently, and zero-sized elements need care; ChatGPT wouldn't pursue it for the first release, and neither would I.
 
-**What the compiler could prove:** a pointer to `data` it placed above 0 (question 5), and an offset from a pointer already known non-zero that can't wrap. Not, by itself, a parameter, a field, or `alloc`'s result, unless a function's result can say it is never 0. So in Monkey Fist today most of these places would keep their check.
-
-**Recommendation: A.** It keeps C's and WASI's `NULL`, stays one word, and costs one compare only where the compiler can't see the address isn't 0. B makes that compare visible but turns it into an error in ordinary code; C and D break the C-shaped boundary FFI level 2 promises.
+**Recommendation: C, with a warning** (changed on 2026-12-08). It is what hand-written WAT does, it costs nothing, and it stays memory-safe: the only pointer it can mistake for none is one to address 0, which, with question 5's A, only code that places data at 0 or a host can make. The compiler warns where it can see such a pointer become optional. **B** is ChatGPT's preference and the principled one: nothing implicit can trap or lose a pointer. Its cost is an explicit conversion at most of the 368 places Monkey Fist makes an optional. **A**, the first recommendation, makes an implicit conversion trap, which breaks "widening keeps the value", as ChatGPT pointed out. **D** is the cleanest semantics, at 4 more bytes per stored optional and a converted C boundary.
 
 ```poll
 id: addr-none
-A: None is 0; making an optional checks the address isn't 0, unless proven (recommended)
-B: None is 0; an optional can only be made where the address is proven non-zero
-C: None is the top address, 0xFFFFFFFF
+A: None is 0; making an optional checks the address isn't 0, implicitly, and traps
+B: None is 0; an optional is made implicitly only where proven non-zero, else by an explicit checked conversion
+C: None is 0; making an optional is free and unchecked, so a pointer to address 0 reads as none; the compiler warns where it can see it (recommended)
 D: An optional pointer carries a flag in a second word
 ```
 
@@ -107,7 +121,9 @@ data names = ["rope", "cell"]                // placed by the compiler, around t
 | Memory size | the highest placed byte fixes the minimum | as now |
 | Cost to implement cleanly (Rust) | Low: fixed entries first, then the rest packed around them | None |
 
-**Recommendation: A.** It's the most direct thing hand-written WAT does that Encantis can't, and it's checked: an overlap or a misaligned address is a compile error.
+Placed data costs only its own bytes: memory starts zeroed, so `data last @ 0xFFFFFFFF = 0:u8` emits no 4 GiB segment, and an all-zero entry may emit none.
+
+**Recommendation: A.** It's the most direct thing hand-written WAT does that Encantis can't, and it's checked: an overlap or a misaligned address is a compile error. ChatGPT: it makes Encantis practical for custom layouts, binary formats and shared-memory protocols.
 
 ```poll
 id: addr-place
@@ -122,11 +138,11 @@ Today the compiler's own layout starts at address 8, so nothing it places is at 
 | | A. Above 0, as today; 0 by placement only | B. From 0 |
 |---|---|---|
 | The first `data` entry's address | 8, or its alignment | 0 |
-| Making it optional (`?*T`) | free: proven non-zero | traps, under question 2 A |
+| Making it optional (`?*T`) | always right | reads as none under question 2 C, traps under A or B |
 | Using address 0 | `data x @ 0` (question 4) | automatically |
 | Bytes left unused | up to 8, unless placed | none |
 
-**Recommendation: A.** The compiler's own data never lands on the one address an optional can't hold, and code that wants address 0 says so with `@ 0`, which is what a hand-written layout does.
+**Recommendation: A.** The compiler's own data never lands on the one address an optional can't hold (whichever answer question 2 gets), and code that wants address 0 says so with `@ 0`, which is what a hand-written layout does.
 
 ```poll
 id: addr-start

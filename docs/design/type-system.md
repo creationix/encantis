@@ -795,6 +795,7 @@ So `let a = 0; let b = a; f_u8(a); g_u64(b)` gives `a: u8` (the greatest lower b
 - differential tests against the TypeScript compiler for behaviour meant to stay the same;
 - property tests for the numeric solver and for layouts;
 - adversarial tests of the safety claim, under `--checks none` natively: corrupted stored pointers and headers, stale allocations, C strings with no zero, overlapping copies, and arithmetic at zero and at the largest sizes.
+- conformance tests at the edges of memory (from the memory review): the last byte, empty slices at the top, allocator exhaustion, C string scans that reach the end, views and bulk operations at the largest sizes, and address 0.
 
 ### 5.16 The pointer model
 
