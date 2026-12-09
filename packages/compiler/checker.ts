@@ -4166,7 +4166,7 @@ class CheckContext {
       }
       // In the declaration check, a type parameter's size is a sample
       // number, as a value parameter is (checkGenericBody)
-      if (this.currentInstance?.probe && holdsParam(resolvedType)) {
+      if ((this.currentInstance?.probe || this.probingParams) && holdsParam(resolvedType)) {
         this.sampledSize = true
         const sampled = byteSize(withParamsAs(resolvedType, sampleType(this.probeSample)))
         return { kind: 'int', value: sampled === null ? this.probeSample : BigInt(sampled) }
@@ -8622,13 +8622,7 @@ class CheckContext {
       }
       // A constant cast to the type parameter, x / (0 as T), x << (8 as T),
       // is as the constant is, converted (0.5 as T is 0 for an integer T)
-      const converted = this.constantAs(expr.right, param)
-      if (converted?.some((c) => c.value === 0n) && this.zeroDivisor(op, param, comptimeInt(0n))) {
-        this.error(expr.right.span.start, byZero(op, param))
-        return RECOVERY
-      }
-      const count = this.castCount(expr.right, param)
-      if (count !== null && SHIFT_OPS.has(op) && onLeft && this.shiftTooWide(expr.right, param, count)) return RECOVERY
+
     } else if (isComptimeNumber(other)) {
       if (SHIFT_OPS.has(op) && onLeft) {
         // A constant count is below the width of each type it may be
@@ -8649,10 +8643,6 @@ class CheckContext {
         return comparison ? result : RECOVERY
       } else {
         this.coerce(otherExpr, otherSide, paramSide)
-        if (onLeft && this.zeroDivisor(op, param, other)) {
-          this.error(otherExpr.span.start, byZero(op, param))
-          return RECOVERY
-        }
       }
     } else {
       this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: a value of the type parameter ${param.name} meets one of ${param.name} or a constant`)
@@ -8661,6 +8651,17 @@ class CheckContext {
     if (!inClass(param, needed)) {
       this.error(expr.span.start, classNeeded(`'${op}'`, param, needed))
       return comparison ? result : RECOVERY
+    }
+    // A constant divisor or shift count, whichever side the type parameter
+    // came from: x / 0, 1 / (0 as T), 1 << (8 as T)
+    const converted = this.constantAs(expr.right, param)
+    if (converted?.some((c) => c.value === 0n) && this.zeroDivisor(op, param, comptimeInt(0n))) {
+      this.error(expr.right.span.start, byZero(op, param))
+      return RECOVERY
+    }
+    if (SHIFT_OPS.has(op) && unwrap(rightType).kind === 'param') {
+      const count = this.castCount(expr.right, param)
+      if (count !== null && this.shiftTooWide(expr.right, param, count)) return RECOVERY
     }
     return result
   }
@@ -11643,7 +11644,9 @@ class CheckContext {
     }
     for (const [i, p] of params.entries()) {
       const a = args[i]
-      const problem = typeof a === 'bigint' || isBrandFunc(a) || !isTypeParam(p) ? null : classProblem(name, p, a)
+      // (a type declared further down is checked as what it is once it is:
+      // a generic type's body does nothing with its parameter but hold it)
+      const problem = typeof a === 'bigint' || isBrandFunc(a) || !isTypeParam(p) || unresolved(a) || unwrap(a).kind === 'forward_ref' ? null : classProblem(name, p, a)
       if (problem) {
         this.error(type.args[i]?.span.start ?? at, problem)
         return RECOVERY
@@ -12776,6 +12779,7 @@ class CheckContext {
     const outer = this.currentScope
     this.currentScope = { parent: this.moduleScope, symbols: typeParams }
     let held: ComptimeValue[]
+    this.probingParams = true
     try {
       held = comptimeParams.map((p): ComptimeValue => {
         if (isTypeParam(p)) return { kind: 'type', type: params.get(p.ident as string) as ResolvedType }
@@ -12786,6 +12790,7 @@ class CheckContext {
       })
     } finally {
       this.currentScope = outer
+      this.probingParams = false
     }
     const decl = bindTypes(of, comptimeParams, held, index * INSTANCE_STRIDE)
     decl.ident = `${of.ident}<>`
@@ -12886,7 +12891,7 @@ class CheckContext {
   private probed = new Set<AST.FuncDecl>()
 
   // The generics whose body was refused where it is declared
-  private refusedBodies = new Set<AST.FuncDecl>()
+  private refusedBodies = new Map<AST.FuncDecl, Set<number>>()
 
   // A generic's body is checked once, where it is declared, for every type
   // it could be given (reference 8.3): each type parameter is a type of its
@@ -12939,7 +12944,7 @@ class CheckContext {
       errors = errors.filter((e) => again.some((f) => f.offset === e.offset && f.message === e.message))
     }
     if (errors.length === 0) return
-    this.refusedBodies.add(of)
+    this.refusedBodies.set(of, new Set(errors.map((e) => e.offset)))
     for (const error of errors) this.error(error.offset, error.message, error.notes)
   }
 
@@ -12950,6 +12955,8 @@ class CheckContext {
   // parameter, and the size of a type parameter, and whether that size
   // was used
   private probeSample = 1n
+  // Whether the declaration check resolves its function parameters' types
+  private probingParams = false
   private sampledSize = false
 
   // How many declaration checks were made, each at offsets of its own
@@ -13722,7 +13729,8 @@ class CheckContext {
     // An instance of a generic whose body was refused where it is declared
     // says nothing more: its errors are the body's, said there.
     const of = offset >= INSTANCE_STRIDE ? this.instances[Math.floor(offset / INSTANCE_STRIDE) - 1]?.of : undefined
-    if (of && this.refusedBodies.has(of) && !numbersError(message)) return
+    const refused = of && this.refusedBodies.get(of)
+    if (refused && (!numbersError(message) || refused.has(offset % INSTANCE_STRIDE))) return
     const error = this.atSource(offset, message, notes)
     // One error for one mistake, also where a name nothing declares is met
     // again once a name like it is declared, and a hint comes with it.
@@ -13988,7 +13996,7 @@ const NO_NUMBERS_ERRORS = [
   /is not a struct or tuple type: it has no constructor/,
   /^cannot make \w+ optional/,
   /a value of the type parameter/,
-  /is not a value of (every type|the type parameter)/,
+  /^operand of '.' must be bool, not \w+$/,
   /^shift count must be an integer/,
   /a type parameter casts to and from a number/,
   /^class '/,

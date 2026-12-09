@@ -1152,6 +1152,9 @@ func worse(comptime n: u32, x: *[n]u32) -> u32 => nope(x)
 func sh(comptime a: u32, comptime b: u32, x: u32) -> u32 => x << (32 + a - b)
 func cut(comptime n: u32, p: *[n / 1024]u8) -> *[1]u8 => p
 func add(comptime T: type, comptime n: u32, x: T) -> T => x + n
+func fit(comptime T: int, comptime n: u32, x: T) -> T => x + (128 >> (n / 1024))
+func not(comptime n: u32, comptime T: type, x: T) -> bool => !x
+func call(comptime T: type, comptime h: (*[sizeof(T)]u8) -> u8, p: *[sizeof(T)]u8) -> u8 => h(p)
 
 export func k(x: u32) -> u32 => d1(5, 3, x) + d2(2048, x) + d3(x) + sh(1, 2, x)
 ```
@@ -1159,6 +1162,7 @@ export func k(x: u32) -> u32 => d1(5, 3, x) + d2(2048, x) + d3(x) + sh(1, 2, x)
 ```errors
 unknown identifier 'nope'
 '+' needs T to be num: declare comptime T: num
+operand of '!' must be bool, not T
 ```
 
 A value parameter is a number also in a function parameter's type.
@@ -1186,6 +1190,8 @@ func s4(comptime T: int, x: T) -> T => x << (18446744073709551616 as T)
 func s5(comptime T: int, x: T) -> T => x / 0:T
 func s6(comptime T: int, x: T) -> T => x / (18446744073709551616 as T)
 func s7(comptime T: num, x: T) -> T => x / 0
+func s8(comptime T: int) -> T => 1 / (0 as T)
+func s9(comptime T: int) -> T => 1 << (8 as T)
 ```
 
 ```errors
@@ -1195,6 +1201,20 @@ shift count 8 is not below the width of every type T: int may be, which is 8 bit
 integer '/' by zero: it always traps
 integer '/' by zero: it always traps
 integer '/' by zero: it traps where T is an integer type, such as i8
+integer '/' by zero: it always traps
+shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
+```
+
+An instance of a body refused for a number says it no more.
+
+```ents
+func d3(comptime T: int, x: T) -> T => x / 0
+
+export func e(x: i32, y: u8) -> i32 => d3(x) + (d3(y) as i32)
+```
+
+```errors
+integer '/' by zero: it always traps
 ```
 
 What the numbers decide is the instance's where a value parameter or a type parameter's size is among them: a length of `12 / (n / 3)`, a `sizeof(T)` in a length, a many-pointer to a `T` moved.
@@ -1307,6 +1327,16 @@ export func m(a: (u32, u32)) -> bool => same(a, a)
 'twice' needs T: num, and u128 is not num
 'max' needs T: ord, and bool is not ord
 'same' needs T: eq, and (u32, u32) is not eq
+```
+
+A type declared further down is a type argument as any is.
+
+```ents
+func Box(comptime T: int) -> type => (v: T)
+type B = Box(A)
+type A = u32
+
+export func e(b: B) -> u32 => b.v
 ```
 
 What each class takes: every type below is accepted.
