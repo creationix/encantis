@@ -13,7 +13,7 @@ Each chapter builds on the last, and each example is a whole program you can pas
 
 1. [A first program](first-program.md): install, write, test, run, and look at what it became.
 2. [Values and types](values.md): integers of every width, floats, booleans, and how they convert.
-3. [Control flow](control-flow.md): `if` as a value, loops, `match`.
+3. [Control flow](control-flow.md): `if` as a value, loops, choosing among values.
 4. [Functions](functions.md): parameters, results, named results, nested functions.
 5. [Memory, pointers and slices](memory.md): `data`, pointers that are read-only unless they say `mut`, slices, and indexes the compiler proves.
 6. [Structs, tuples and enums](structs.md): values made of values, held in registers.

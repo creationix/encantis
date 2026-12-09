@@ -82,7 +82,7 @@ func compress(block: *[block_size]u8) {
   for t in k.len {
     let t1 = h + big_sigma1(e) + ch(e, f, g) + k[t] + w[t]
     let t2 = big_sigma0(a) + maj(a, b, c)
-    set a, b, c, d, e, f, g, h = (t1 + t2, a, b, c, d + t1, e, f, g)
+    (a, b, c, d, e, f, g, h) = (t1 + t2, a, b, c, d + t1, e, f, g)
   }
 
   state[0] += a
@@ -110,7 +110,7 @@ export func sha256(input: []u8, output: *mut [32]u8) {
   // length does not fit after the 0x80, it takes a block of its own.
   let rest = input.len % block_size
   pad_block[..] = 0
-  memcpy(pad_block, ptr, rest) // rest is less than block_size, so it fits
+  pad_block[..rest] = ptr[..rest] // rest is less than block_size, so it fits
   pad_block[rest] = 0x80
   if rest >= block_size - 8 {
     compress(pad_block)

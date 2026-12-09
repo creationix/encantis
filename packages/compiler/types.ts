@@ -138,7 +138,7 @@ export interface ComptimeIntRT {
   // (2 - 3 has the steps 2 and 3). Each has to be a value of the type the
   // expression meets, as the value does (2.10).
   steps?: ComptimeIntRT[]
-  // The values an if or a match of constants can have, or an operator
+  // The values an if of constants can have, or an operator
   // expression with one among its operands: `value` stands in for them.
   values?: bigint[]
 }
@@ -1879,7 +1879,7 @@ function partsOf(t: ResolvedType, byValue: boolean): [readonly Part[], number] {
 
 // What an engine takes of one wasm function (the limits of the WebAssembly JS
 // API, which every engine shares): 1000 parameters, 1000 results, and as many
-// results of a block (an if or a match that has a value); 50000 locals, its
+// results of a block (an if that has a value); 50000 locals, its
 // parameters among them; a body of 7654321 bytes.
 export const MAX_PARAM_REGISTERS = 1000
 export const MAX_RESULT_REGISTERS = 1000

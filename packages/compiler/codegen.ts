@@ -638,7 +638,7 @@ function scratchLocal(ctx: CodegenContext, wasmType: string): string {
   return `$${name}`
 }
 
-// Tests tried in turn, as a load of an enum, a store of one and a match try
+// Tests tried in turn, as a load of an enum, a store of one and an if try
 // them, are ifs each in the else of the one before, up to this many. Text
 // tools read nested code to a depth of only about 150 (wabt, which the
 // command line assembles with, reads about 150 ifs or blocks one inside
@@ -784,11 +784,11 @@ function lastInstructionAt(wat: string): number {
   return depth === 0 && end === wat.trimEnd().length - 1 ? start : -1
 }
 
-// A flat chain that is the last thing `otherwise` does, as a match in the `_`
-// arm of a match is: its block's instructions, which can go in the block of
-// the chain it is the otherwise of, after what comes before it. Its ifs then
-// leave that block, with the same values, at the same place, so a match in
-// the `_` arm of a match in the `_` arm of another is no deeper than one.
+// A flat chain that is the last thing `otherwise` does, as an if in the else
+// of an if is: its block's instructions, which can go in the block of the
+// chain it is the otherwise of, after what comes before it. Its ifs then
+// leave that block, with the same values, at the same place, so an if in the
+// else of an if in the else of another is no deeper than one.
 function flatTail(otherwise: string, resultStr: string): { before: string; inside: string } | null {
   const at = lastInstructionAt(otherwise)
   if (at < 0) return null
@@ -2706,7 +2706,7 @@ interface Arm {
 
 function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResult: boolean): Arm {
   const pattern = arm.pattern
-  // A variant pattern: the value's tag is tested, as a match arm's is.
+  // A variant pattern: the value's tag is tested.
   if (pattern && (pattern.kind === 'variant' || pattern.kind === 'constructor')) {
     const e = enumOf(lookupExprType(arm.condition, ctx))
     const [setup, regs] = enumRegisters(arm.condition, e, ctx)
@@ -2818,7 +2818,7 @@ function ifArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResult:
 
 // An if, with its elif branches and its else: the branches tried in turn,
 // as testChain writes them, so a long chain of elifs nests no deeper than a
-// long match does (#277). The else is written before the elifs, last first.
+// long chain of ifs written one in the else of another does (#277). The else is written before the elifs, last first.
 function ifExprToWat(expr: AST.IfExpr, ctx: CodegenContext): string {
   const type = lookupExprType(expr, ctx)
   const resultTypes = type ? typeToWasm(type) : []
@@ -4084,7 +4084,7 @@ function nestedToWat(
 //
 // An `if let` binding shares a name only with another `if let` binding
 // (`kind`). No two variables of one name are seen in one place (the
-// checker refuses a `for`, `if let` or match binding the name of a
+// checker refuses a `for` or `if let` binding the name of a
 // variable its body sees), so variables that share a local are never live
 // at once.
 function claimLocals(

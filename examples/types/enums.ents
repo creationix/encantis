@@ -1,23 +1,31 @@
 // Enums (reference 2.9). In registers a value is an i32 tag and the slots of
-// its payload; in memory it is its tag and payload, byte-packed. A match takes
-// one apart and handles every variant; if let and elif let take one variant.
+// its payload; in memory it is its tag and payload, byte-packed. if let and
+// elif let take one apart, a variant at a time; a chain of them that names
+// every variant always runs one of its branches, so it needs no else.
 
 type Point = (x: f32, y: f32)
 enum Shape { Dot(Point), Circle(at: Point, r: f32), Box(min: Point, max: Point) }
 
-export func area(s: Shape) -> f32 => match s {
-  Dot(_) => 0.0
-  Circle(r:) => 3.0 * r * r
-  Box(min:, max:) => (max.x - min.x) * (max.y - min.y)
+export func area(s: Shape) -> f32 => if let Dot(_) = s {
+  0.0
+} elif let Circle(r:) = s {
+  3.0 * r * r
+} elif let Box(min:, max:) = s {
+  (max.x - min.x) * (max.y - min.y)
 }
 
 data shapes = [Box(Point(0.0, 0.0), Point(4.0, 2.0)), Circle(Point(1.0, 3.0), 1.0)]
 
-// A shape in memory is loaded whole, then matched
-export func centre(p: *Shape) -> Point => match p.* {
-  Dot(at) => at
-  Circle(at:) => at
-  Box(min:, max:) => Point((min.x + max.x) / 2.0, (min.y + max.y) / 2.0)
+// A shape in memory is loaded whole, then taken apart
+export func centre(p: *Shape) -> Point {
+  let s = p.*
+  if let Dot(at) = s {
+    return at
+  } elif let Circle(at:) = s {
+    return at
+  } elif let Box(min:, max:) = s {
+    return Point((min.x + max.x) / 2.0, (min.y + max.y) / 2.0)
+  }
 }
 
 // The program of an accumulator machine, laid out as data: each op a u8 tag
@@ -33,11 +41,14 @@ global last: Op = Stop
 export func run(ops: []Op) -> (acc: u32) {
   for op in ops {
     last = op
-    match op {
-      Set(n) => { acc = n }
-      Add(n) => { acc += n }
-      Mul(n) => { acc *= n }
-      Stop => { break }
+    if let Set(n) = op {
+      acc = n
+    } elif let Add(n) = op {
+      acc += n
+    } elif let Mul(n) = op {
+      acc *= n
+    } elif let Stop = op {
+      break
     }
   }
 }
@@ -50,7 +61,7 @@ export func patch(p: *mut Op, op: Op) {
   p.* = op
 }
 
-test "a match handles every variant" {
+test "a chain of if let handles every variant" {
   assert area(Dot(Point(1.0, 1.0))) == 0.0
   assert area(Circle(Point(0.0, 0.0), 2.0)) == 12.0
   assert area(Box(min: Point(0.0, 0.0), max: Point(3.0, 2.0))) == 6.0

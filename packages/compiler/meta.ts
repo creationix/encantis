@@ -687,7 +687,7 @@ class MetaBuilder {
   }
 
   // The variables and nested functions a statement declares, in it and in
-  // every block it holds: a loop's body, and the blocks of an if or a match
+  // every block it holds: a loop's body, and the blocks of an if
   // wherever the statement has one, as its value (an ExpressionStmt), a
   // let's or a set's value, a returned value, an assert's operand or an
   // argument (reference, Nested Functions: a nested function is declared in
@@ -1154,7 +1154,7 @@ class MetaBuilder {
 
   private generateHintsForTestItems(decl: AST.TestDecl): void {
     // Collect locals from test body statements
-    // The blocks of a loop, an if or a match, as in a function's body
+    // The blocks of a loop, an if, as in a function's body
     for (const item of decl.children) {
       if (!DECLARATION_ITEMS.has(item.kind)) this.collectLocalsOfStmt(item as AST.Statement)
     }

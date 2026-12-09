@@ -68,7 +68,7 @@ test "sizes known in advance" {
 
 ## Functions as parameters
 
-A `comptime` parameter can be a function. The copy calls it directly: no function pointer, no table, no `call_indirect`. A nested function can be given too.
+A `comptime` parameter can be a function. The copy calls it directly: no function pointer, no table, no `call_indirect`. It's a function declared at module level, since a nested one can only be called.
 
 ```ents
 func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
@@ -86,21 +86,18 @@ func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
 
 func ascending(a: i32, b: i32) -> bool => a < b
 
-func by_distance(xs: []mut i32, center: i32) {
-  func closer(a: i32, b: i32) -> bool => abs(a - center) < abs(b - center)
-  sort(xs, closer)
-}
+func descending(a: i32, b: i32) -> bool => a > b
 
 test "functions as parameters" {
   let a = mut [3:i32, -1, 2]
   sort(a, ascending)
   assert a[0] == -1 && a[2] == 3
-  by_distance(a, 2)
-  assert a[0] == 2 && a[1] == 3
+  sort(a, descending)
+  assert a[0] == 3 && a[2] == -1
 }
 ```
 
-`sort(a, ascending)` is a copy of `sort` with `ascending` written in where `before` is called. `by_distance` gives a nested function that reads its `center`, and that copy passes `center` along to it.
+`sort(a, ascending)` is a copy of `sort` with `ascending` written in where `before` is called. `sort(a, descending)` is a second copy, with `descending` written in.
 
 ## Why it's called comptime
 

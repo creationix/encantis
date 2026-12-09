@@ -72,7 +72,7 @@ keyword = ( "if" | "elif" | "else" | "while" | "for" | "in" | "loop" | "match"
           | "as" | "true" | "false" | "sizeof" | "comptime" ) ~identChar
 ```
 
-A keyword is not an identifier, though a longer name that starts with one is (`format`, `iffy`, `types`). `comptime` is a keyword: it marks the compile-time parameters of a generic function or a generic type and cannot name a function, a variable or a parameter. `test` and `assert` are not reserved: each is a keyword only where it starts a test or an `assert` statement, and anywhere else it is a name.
+A keyword is not an identifier, though a longer name that starts with one is (`format`, `iffy`, `types`). `match` and `set` were removed from the language and stay reserved: a statement that starts with either is a syntax error that says what to write instead (reference 1.4). `comptime` is a keyword: it marks the compile-time parameters of a generic function or a generic type and cannot name a function, a variable or a parameter. `test` and `assert` are not reserved: each is a keyword only where it starts a test or an `assert` statement, and anywhere else it is a name.
 
 ### Number Literals
 
@@ -356,18 +356,18 @@ data names: [][]u8 = ["Ada", "Grace"]     // a slice of slices
 ### Globals
 
 ```ebnf
-GlobalDecl      = "global" PatternWithType ("=" Expr)?
+GlobalDecl      = "global" PatternWithType "=" Expr
 PatternWithType = Pattern TypeAnnotation?
 ```
 
 ```encantis
-global counter: i32                 // zero until it is set
+global counter: i32 = 0
 global limit: u32 = 100
 global origin = 0:u32               // the type from the value
 global name: []u8 = "default"
 ```
 
-A global holds one variable. The grammar takes a pattern, `global (a, b) = (1, 2)`, which the compiler refuses (`global destructuring is not supported yet`).
+Every global takes a value: `global counter: i32` is an error that says to write one. A global holds one variable. The grammar takes a pattern, `global (a, b) = (1, 2)`, which the compiler refuses (`global destructuring is not supported yet`).
 
 ### Memory
 
@@ -545,44 +545,39 @@ i32 -> i32 -> i32             // i32 -> (i32 -> i32)
 ## Statements
 
 ```ebnf
-Statement = FuncDecl | LetStmt | SetStmt | WhileStmt | ForStmt | LoopStmt
+Statement = FuncDecl | LetStmt | WhileStmt | ForStmt | LoopStmt
           | ReturnStmt | BreakStmt | ContinueStmt | DeferStmt | AssertStmt
-          | AssignmentStmt | ExpressionStmt
+          | PatternAssignStmt | AssignmentStmt | ExpressionStmt
 ```
 
 A `func` in a body declares a nested function (reference 3.4); it has the module rule's forms, and the checker refuses the generic ones there. `func` is a keyword, so no other statement starts with it.
 
 Function syntax Encantis does not have gets a syntax error that says what to write instead, in place of the list of what was expected: a lambda (`|x| x > n`, `|| true`, `(x) => x + 1`, `x => x + 1`, `(x: u32) -> u32 => ...`), `fn` where a declaration or an argument starts (`fn twice(x: u32) ...`, `fn(x) { ... }`), `func` where an expression is wanted, and `export` inside a body or a test. Reference 3.4 lists the rules; every other syntax error keeps the list.
 
-### Let and Set
+### Let
 
 ```ebnf
-LetStmt      = "let" MultiPattern "=" Expr          -- multi
-             | "let" PatternWithType ("=" Expr)?    -- single
-SetStmt      = "set" MultiPattern "=" Expr          -- multi
-             | "set" PatternWithType "=" Expr       -- single
-MultiPattern = bindingName "," NonemptyListOf<bindingName, ",">
-bindingName  = ident | discard
-discard      = "_" ~identChar                     -- binds nothing
+LetStmt     = "let" PatternWithType "=" Expr
+bindingName = ident | discard
+discard     = "_" ~identChar                      -- binds nothing
 ```
 
-`let` declares variables; `set` assigns variables that exist, by the same patterns:
+Every `let` takes a value: `let ptr: *u8` is an error that says to write one.
 
 ```encantis
 let x = 42                    // the type from the value
 let y: i32 = 100
-let ptr: *u8                  // no value until one is assigned
 let (a, b) = (10, 20)         // by position
-let q, r = divmod(17, 5)      // by position, without parentheses
+let (q, r) = divmod(17, 5)
 let (x:, y:) = point          // fields by name
-
-set (a, b) = (b, a)           // swaps: the whole value is read before either is set
-set q, r = divmod(18, 5)
 ```
+
+Several names take parentheses: `let q, r = divmod(17, 5)` is a syntax error that says to write `let (q, r) = ...`.
 
 ### Assignment
 
 ```ebnf
+PatternAssignStmt = "(" PatternList ")" "=" ~"=" Expr
 AssignmentStmt = LValue assignOp Expr
 LValue         = ident AccessSuffix*
 assignOp       = "<<<=" | ">>>=" | "<<=" | ">>="
@@ -600,9 +595,13 @@ p.x = 1.0                     // a field
 buf[i] = 0                    // an element
 ptr.* = v                     // through a pointer
 grid[r][c] = 1
+buf[0..4] = src[i..i+4]      // a range copy, checked at run time
+buf[..] = 0                   // a range fill
+(a, b) = (b, a)               // through a pattern: the whole value is read before either is assigned
+(q, _) = divmod(18, 5)
 ```
 
-The target is a name followed by accesses. A tuple of names is assigned with `set`: `(a, b) = ...` is a syntax error.
+The target of `AssignmentStmt` is a name followed by accesses. `PatternAssignStmt` assigns variables that exist through a pattern, as `let` declares new ones; since a statement may start with `(`, a `(` at the start of a line never continues the line before (`PostfixExpr`, below). `set (a, b) = ...` was this statement before, and is a syntax error that says to drop `set`.
 
 ### Loops
 
@@ -649,12 +648,12 @@ continue when skip
 ### Defer and Assert
 
 ```ebnf
-DeferStmt  = "defer" Expr
+DeferStmt  = "defer" Expr                         -- the checker takes a call only
 AssertStmt = "assert" Expr
 ```
 
 ```encantis
-defer reset(m)                // runs when the block exits, newest first
+defer reset(m)                // a call; runs when the block exits, newest first
 assert n % 2 == 0             // traps when false
 ```
 
@@ -664,7 +663,7 @@ assert n % 2 == 0             // traps when false
 ExpressionStmt = Expr
 ```
 
-A call, an `if` or a `match` stands as a statement; the value of a call, if any, is dropped.
+A call or an `if` stands as a statement; the value of a call, if any, is dropped.
 
 ---
 
@@ -751,10 +750,13 @@ UnaryExpr    = "-" UnaryExpr                  -- neg
 CastExpr     = PostfixExpr "as" Type          -- cast
              | PostfixExpr TypeAnnotation     -- annotation
              | PostfixExpr
-PostfixExpr  = PrimaryExpr PostfixOp*
+PostfixExpr  = PrimaryExpr (~parenOnNextLine PostfixOp)*
+parenOnNextLine = (" " | "\t" | comment)* ("\n" | "\r") space* "("
 PostfixOp    = AccessSuffix
              | "(" ArgList? ")"                -- call
 ```
+
+A `(` at the start of a line is never a call of what ends the line before: it starts a statement, `(a, b) = v` (reference 1.6). `g(\n  a)` and `a +\n  (b)` still continue, since what ends their line asks for more.
 
 Binary operators group from the left: `a - b - c` is `(a - b) - c`. Some consequences of the levels:
 
@@ -815,13 +817,12 @@ The name after the dot is a whole identifier, by the same rule as everywhere els
 
 ```ebnf
 PrimaryExpr = IfExpr
-            | MatchExpr
             | ArrayLiteral
             | "sizeof" "(" Type ")"               -- sizeof
             | "(" ArgList ")"                     -- tupleOrStruct
             | "(" Expr ")"                        -- group
             | "(" ")"                             -- unit
-            | typeIdent "(" ArgList? ")"          -- constructor
+            | typeIdent ~parenOnNextLine "(" ArgList? ")"  -- constructor
             | typeIdent                           -- variant
             | literal
             | ident
@@ -896,11 +897,18 @@ A generic type applied is an expression of the same kind: `first(Vec(u32), vs)` 
 ### If
 
 ```ebnf
-IfExpr     = "if" "let" MatchPattern "=" Expr Block ElifBranch* ElseBranch?   -- ifLet
+IfExpr     = "if" "let" LetPattern "=" Expr Block ElifBranch* ElseBranch?     -- ifLet
            | "if" Expr Block ElifBranch* ElseBranch?                          -- if
-ElifBranch = "elif" "let" MatchPattern "=" Expr Block                         -- elifLet
+ElifBranch = "elif" "let" LetPattern "=" Expr Block                           -- elifLet
            | "elif" Expr Block                                                -- elif
 ElseBranch = "else" Block
+LetPattern     = typeIdent "(" LetPatternList ")"   -- constructor
+               | typeIdent                          -- variant
+               | ident                              -- binding
+LetPatternList = NonemptyListOf<LetPatternElem, ",">
+LetPatternElem = ident ":" bindingName              -- named
+               | ident ":"                          -- namedShort
+               | bindingName                        -- positional
 ```
 
 ```encantis
@@ -914,54 +922,11 @@ let sign = if x > 0 { 1 } elif x < 0 { -1 } else { 0 }
 
 if let name = names[i] { print(name) } else { print("none") }
 let n = if let p = maybe { p.* } else { 0 }
+
+let area = if let Circle(r) = s { 3 * r * r } elif let Rect(w:, h:) = s { w * h } elif let Empty = s { 0 }
 ```
 
-Each branch is a block: `if c => r = 1` is a syntax error, as is `else if`. An `elif let` branch binds its name in its own body, as an `if let` does. The pattern of an `if let` or `elif let` is a name, or a variant pattern of an enum, `if let Rgb(r, _, b) = c` (reference 6.4); the checker refuses any other.
-
-### Match
-
-```ebnf
-MatchExpr        = "match" Expr "{" MatchArm* "}"
-MatchArm         = NonemptyListOf<MatchPattern, ","> "=>" (Block | ArmExit | Expr) ","?
-ArmExit          = "return" #armEnds                    -- bare
-                 | ReturnStmt | BreakStmt | ContinueStmt
-armEnds          = &((" " | "\t" | inlineComment)* ("\n" | "\r" | "," | "}" | "//" | "/*"))
-inlineComment    = "/*" (~"*/" ~"\n" ~"\r" any)* "*/"
-MatchPattern     = typeIdent "(" MatchPatternList ")"   -- constructor
-                 | "(" MatchPatternList ")"             -- tuple
-                 | typeIdent                            -- variant
-                 | literal                              -- literal
-                 | ident                                -- binding
-                 | "_"                                  -- wildcard
-MatchPatternList = NonemptyListOf<MatchPatternElem, ",">
-MatchPatternElem = ident ":" MatchPattern               -- named
-                 | ident ":"                            -- namedShort
-                 | MatchPattern                         -- positional
-```
-
-```encantis
-let word: []u8 = match n {
-  0 => "zero"
-  1 => "one"
-  2, 3, 4 => "a few"
-  _ => "many"
-}
-
-match status {
-  200 => { handle_success() }
-  404 => { handle_not_found() }
-  _ => { handle_error() }
-}
-
-let n = match t {
-  Clears(x) => x
-  Fails => return 0      // the block { return 0 }
-}
-```
-
-The compiler compares numbers, codepoints and bools, `_` matches anything, and on an enum a variant pattern (`-- variant`, or `-- constructor` with each part a name, `_` or `field:`) matches a variant and binds its fields (reference 6.3). **Not implemented:** binding, tuple and struct constructor patterns parse, and are refused by the checker (reference 6.3). There is no guard: `n if n > 3 => ...` is a syntax error.
-
-An `ArmExit` is the block of its one statement, `Fails => return 0` is `Fails => { return 0 }`, and needs no value (reference 5.4). It always leaves: one with a `WhenClause` is an error that says to write the block, `Fails => { return 0 when x }`. A bare `return` (`-- bare`) ends at the end of its line, a `,` or the match's `}`, before a comment too; a block comment on its line is skipped, and one that goes on past the line ends it, so the next arm is not its value.
+Each branch is a block: `if c => r = 1` is a syntax error, as is `else if`. An `elif let` branch binds its name in its own body, as an `if let` does. The pattern of an `if let` or `elif let` is a name, or a variant pattern of an enum, `if let Rgb(r, _, b) = c`, each part a name or `_`, all by position or all by field name (reference 6.3). A chain of `if let`s over one enum variable that names every variant needs no `else` (reference 6.3). There is no `match`: an `if` chain takes its place.
 
 ---
 
@@ -993,7 +958,7 @@ func gcd(a: u32, b: u32) -> u32 {
   let x = a
   let y = b
   while y != 0 {
-    set (x, y) = (y, x % y)
+    (x, y) = (y, x % y)
   }
   return x
 }

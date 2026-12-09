@@ -58,7 +58,7 @@ func compress(block: *[block_size]u8) {
     } else {
       (b ^ c ^ d, 0xCA62C1D6)
     }
-    set a, b, c, d, e = ((a <<< 5) + f + e + k + w[t], a, b <<< 30, c, d)
+    (a, b, c, d, e) = ((a <<< 5) + f + e + k + w[t], a, b <<< 30, c, d)
   }
 
   state[0] += a
@@ -83,7 +83,7 @@ export func sha1(input: []u8, output: *mut [20]u8) {
   // length does not fit after the 0x80, it takes a block of its own.
   let rest = input.len % block_size
   pad_block[..] = 0
-  memcpy(pad_block, ptr, rest) // rest is less than block_size, so it fits
+  pad_block[..rest] = ptr[..rest] // rest is less than block_size, so it fits
   pad_block[rest] = 0x80
   if rest >= block_size - 8 {
     compress(pad_block)

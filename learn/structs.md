@@ -28,7 +28,7 @@ A struct is a value, and like every value it lives in registers. A `Point` is tw
 
 ## Tuples
 
-A tuple is a struct whose fields have no names: `(u32, u32)`, built as `(1, 2)`. Function results are tuples, and `let` takes one apart by position. A struct can be taken apart by field name too.
+A tuple is a struct whose fields have no names: `(u32, u32)`, built as `(1, 2)`. Function results are tuples, and `let` takes one apart by position, with the names in parentheses. A struct can be taken apart by field name too.
 
 ```ents
 type Point = (x: f32, y: f32)
@@ -43,14 +43,14 @@ func bounds(xs: []f32) -> (lo: f32, hi: f32) {
 }
 
 test "taking values apart" {
-  let lo, hi = bounds(&[2, 7, -1])
+  let (lo, hi) = bounds(&[2, 7, -1])
   assert lo == -1 && hi == 7
   let (x:, y: up) = Point(3, 5)
   assert x == 3 && up == 5
 }
 ```
 
-`let (x:, y: up) = ...` binds the field `x` as `x` and the field `y` as `up`.
+`let (x:, y: up) = ...` binds the field `x` as `x` and the field `y` as `up`. Without `let`, the same pattern assigns to variables that already exist: `(lo, hi) = (hi, lo)` swaps them.
 
 ## Structs in memory
 
@@ -82,7 +82,7 @@ test "a table of structs" {
 
 ## Enums
 
-An enum is one of several variants, and each variant can carry fields. `match` takes it apart, and the compiler checks that every variant is handled.
+An enum is one of several variants, and each variant can carry fields. `if let` and `elif let` take it apart.
 
 ```ents
 enum Shape {
@@ -91,10 +91,12 @@ enum Shape {
   Empty
 }
 
-func area(s: Shape) -> f32 => match s {
-  Circle(r) => 3.14159 * r * r
-  Rect(w, h) => w * h
-  Empty => 0
+func area(s: Shape) -> f32 => if let Circle(r) = s {
+  3.14159 * r * r
+} elif let Rect(w, h) = s {
+  w * h
+} elif let Empty = s {
+  0
 }
 
 func is_round(s: Shape) -> bool {
@@ -110,7 +112,7 @@ test "enums" {
 }
 ```
 
-A `Shape` in registers is a tag and room for its largest variant: an `i32` and two `f32`s. `match` tests the tag. Leave out a variant without a `_` arm and the program doesn't compile, so adding a variant shows you every `match` that has to handle it. `if let` takes one variant when that's the only one you care about.
+A `Shape` in registers is a tag and room for its largest variant: an `i32` and two `f32`s. Each `if let` tests the tag. A chain of them with no `else` that names every variant of the same value is a value by itself, as in `area`: the compiler knows one branch always runs. Add a variant and every such chain stops compiling until it handles it. With an `else`, or a single `if let`, you take only the variants you care about, as `is_round` does.
 
 ## Methods
 

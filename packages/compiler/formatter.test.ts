@@ -300,7 +300,7 @@ ${'  foo()\n'.repeat(300)}  if true {
   assert -n
 }
 func arms(n: i32, assert: i32) -> i32 {
-${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
+${'  foo()\n'.repeat(300)}  return if n == 1 { 0 } else { n } + (assert -n)
 }
 `
     const expected = source.replaceAll('assert & n', 'assert &n')
@@ -309,7 +309,7 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
       .replace('assert assert &n', 'assert assert & n')
       .replace('p. *', 'p.*')
       .replace('  assert -n\n', '  assert - n\n')
-      .replace('=> assert -n', '=> assert - n')
+      .replace('(assert -n)', '(assert - n)')
     const formatted = formatEncantis(source)
     expect(formatted).toBe(expected)
     expect(formatEncantis(formatted)).toBe(formatted)
@@ -479,10 +479,5 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
     const source = 'type Wide = (a: i32, b: i32,\n  c: i32, d: i32,\n  e: i32, f: i32)\nfunc f() -> i32 => g(1,\n  2,\n  3) + 1\n'
     expect(formatEncantis(source)).toBe(source)
     expect(formatEncantis(source.replace(/\n +/g, '\n             '))).toBe(source)
-  })
-
-  test('an arm that exits stays on its line', () => {
-    const source = 'func f() -> i32 {\n  let n = match g() {\n    Clears(x) => x\n    Fails => return 0\n  }\n  match g() { Fails => return, _ => {} }\n  match g() { Fails => { return when done }, _ => {} }\n  return n\n}\n'
-    expect(formatEncantis(source)).toBe(source)
   })
 })

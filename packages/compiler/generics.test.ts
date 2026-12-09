@@ -504,12 +504,9 @@ export func d(p: *Unit) -> u32 => at(p)`
   let t: u32 = x * 2
   t
 } else { y }, y)
-export func b(k: u32, x: u64) -> u64 => max(match k {
-  0 => x
-  _ => {
-    let t = x + 1
-    t * 2
-  }
+export func b(k: u32, x: u64) -> u64 => max(if k == 0 { x } elif k == 1 { 3 } else {
+  let t = x + 1
+  t * 2
 }, 7)`
     expect(errorsOf(source)).toEqual([])
     expect(instancesOf(source)).toEqual(['max<u32>', 'max<u64>'])
@@ -940,15 +937,14 @@ export func f() -> (i32, i32) => make((i32, i32), 1)`
   })
 
   test('a warning in an instance is placed in the generic and names the instance', () => {
-    const source = `data buf = mut [0:u8; 16]
-global src: [*]u8 = 0
-func clear(comptime T: type, n: u32, x: T) -> T {
-  memcpy(buf, src, n)
+    const source = `func clear(comptime T: type, n: u32, x: T) -> T {
+  func abs(v: u32) -> u32 => v
+  assert abs(n) == n
   return x
 }
 export func f(n: u32) -> u32 => clear(n, n) + (clear(n, 1:u8) as u32)`
-    const warning = 'memcpy length is not a compile-time constant — cannot verify bounds (buffer is 16 bytes)'
-    const offset = source.indexOf('n)\n  return')
+    const warning = "'abs' replaces the builtin abs in the body of 'clear'"
+    const offset = source.indexOf('abs(v')
     expect(check(source).warnings.map(place)).toEqual([
       { offset, message: `${warning}, in clear(T = u32)` },
       { offset, message: `${warning}, in clear(T = u8)` },
@@ -1248,10 +1244,7 @@ func busy(comptime T: type, xs: []T, x: T, n: u32) -> T {
   let best = x
   for i, v in xs {
     best = pick(v > best, v, best)
-    best = match i {
-      0 => best
-      _ => pick(T, total > 0.5 as u32, best, v)
-    }
+    best = if i == 0 { best } else { pick(T, total > 0.5 as u32, best, v) }
   }
   return best
 }
@@ -2102,7 +2095,7 @@ export func flags(n: u32) -> u32 {
     expect(exports.flags(4)).toBe(103)
   })
 
-  // A match subject and the operands of an integer min, max and abs are kept
+  // The operands of an integer min, max and abs are kept
   // in locals named after their place in the source, and an address that is
   // used twice in a local the function numbers. In an instance the first kind
   // must not carry the instance's private offsets.
@@ -2113,10 +2106,9 @@ data space = mut [0:u8; 64]
 global saved: Spot = Spot(0, 0, 0)
 global calls: u32 = 0
 
-func bucket(comptime T: type, x: T, y: T) -> i32 => match (x + y) / 2 {
-  0 => 0
-  1 => 10
-  _ => -1
+func bucket(comptime T: type, x: T, y: T) -> i32 {
+  let h = (x + y) / 2
+  return if h == 0 { 0 } elif h == 1 { 10 } else { -1 }
 }
 func spread(comptime T: type, a: T, b: T, c: T) -> T => max(a + b, b + c) - min(a * b, abs(c - a))
 func pick(comptime T: type, xs: []T, i: u32, fallback: T) -> T => xs[i] ?? fallback
@@ -2155,15 +2147,13 @@ data space = mut [0:u8; 64]
 global saved: Spot = Spot(0, 0, 0)
 global calls: u32 = 0
 
-func bucket_u32(x: u32, y: u32) -> i32 => match (x + y) / 2 {
-  0 => 0
-  1 => 10
-  _ => -1
+func bucket_u32(x: u32, y: u32) -> i32 {
+  let h = (x + y) / 2
+  return if h == 0 { 0 } elif h == 1 { 10 } else { -1 }
 }
-func bucket_u8(x: u8, y: u8) -> i32 => match (x + y) / 2 {
-  0 => 0
-  1 => 10
-  _ => -1
+func bucket_u8(x: u8, y: u8) -> i32 {
+  let h = (x + y) / 2
+  return if h == 0 { 0 } elif h == 1 { 10 } else { -1 }
 }
 func spread_i32(a: i32, b: i32, c: i32) -> i32 => max(a + b, b + c) - min(a * b, abs(c - a))
 func spread_i64(a: i64, b: i64, c: i64) -> i64 => max(a + b, b + c) - min(a * b, abs(c - a))
@@ -2216,8 +2206,6 @@ export func e(v: u64) -> u64 {
     // The names are those of the generic's source, the same in each instance.
     const wat = watOfSource(generic)
     const scratch = (name: string) => [...funcWat(wat, name).matchAll(/\(local (\$__[\w]+)/g)].map(m => m[1])
-    expect(scratch('bucket<u32>').length).toBeGreaterThan(0)
-    expect(scratch('bucket<u8>')).toEqual(scratch('bucket<u32>'))
     expect(scratch('spread<i32>').length).toBeGreaterThan(0)
     expect(scratch('spread<i64>')).toEqual(scratch('spread<i32>'))
     expect(scratch('pick<u32>').length).toBeGreaterThan(0)
@@ -2261,9 +2249,8 @@ export func j(a: u32, b: u16) -> u64 => max_u32(a, b)
 
   // One body, read with three type arguments: a let that widens its value
   // for one of them and not for another, a compound assignment through a
-  // pointer, and a match whose subject is kept in a scratch local of the
-  // instance's own wasm type.
-  test('one body widens, assigns and matches differently in each instance', async () => {
+  // pointer, and a sum compared in a local of the instance's own wasm type.
+  test('one body widens, assigns and compares differently in each instance', async () => {
     const generic = `data nums8 = [1:u8, 2, 3]
 data nums64 = [1:u64, 2, 3]
 data numsf = [1.5:f64, 2.5]
@@ -2278,10 +2265,9 @@ func bump(comptime T: type, p: *mut T, by: u8) -> T {
   p.* *= by
   return p.*
 }
-func kind(comptime T: type, x: T, y: T) -> i32 => match x + y {
-  0 => 0
-  7 => 1
-  _ => 2
+func kind(comptime T: type, x: T, y: T) -> i32 {
+  let s = x + y
+  return if s == 0 { 0 } elif s == 7 { 1 } else { 2 }
 }
 export func a(s: u8) -> u8 => accum(nums8, s)
 export func b(s: u8) -> u64 => accum(nums64, s)
@@ -2323,20 +2309,17 @@ func bump_u8(p: *mut u8, by: u8) -> u8 {
   p.* *= by
   return p.*
 }
-func kind_i64(x: i64, y: i64) -> i32 => match x + y {
-  0 => 0
-  7 => 1
-  _ => 2
+func kind_i64(x: i64, y: i64) -> i32 {
+  let s = x + y
+  return if s == 0 { 0 } elif s == 7 { 1 } else { 2 }
 }
-func kind_u64(x: u64, y: u64) -> i32 => match x + y {
-  0 => 0
-  7 => 1
-  _ => 2
+func kind_u64(x: u64, y: u64) -> i32 {
+  let s = x + y
+  return if s == 0 { 0 } elif s == 7 { 1 } else { 2 }
 }
-func kind_u8(x: u8, y: u8) -> i32 => match x + y {
-  0 => 0
-  7 => 1
-  _ => 2
+func kind_u8(x: u8, y: u8) -> i32 {
+  let s = x + y
+  return if s == 0 { 0 } elif s == 7 { 1 } else { 2 }
 }
 export func a(s: u8) -> u8 => accum_u8(nums8, s)
 export func b(s: u8) -> u64 => accum_u64(nums64, s)
@@ -2358,8 +2341,8 @@ export func e(x: u64, y: u8) -> i32 => kind_u64(x, y) + kind_u8(y, y) + kind_i64
     expect(funcWat(wat, 'accum<u64>')).toContain('(local.set $total (i64.extend_i32_u (local.get $seed)))')
     expect(funcWat(wat, 'accum<f64>')).toContain('(local.set $total (f64.convert_i32_u (local.get $seed)))')
     expect(funcWat(wat, 'accum<u8>')).toContain('(local.set $total (local.get $seed))')
-    const subject = (name: string) => funcWat(wat, name).match(/\(local \$__match_\d+ (i32|i64)\)/)?.[1]
-    expect([subject('kind<u8>'), subject('kind<u64>'), subject('kind<i64>')]).toEqual(['i32', 'i64', 'i64'])
+    const sum = (name: string) => funcWat(wat, name).match(/\(local \$s (i32|i64)\)/)?.[1]
+    expect([sum('kind<u8>'), sum('kind<u64>'), sum('kind<i64>')]).toEqual(['i32', 'i64', 'i64'])
   })
 
   // The parser puts a def's value where the def is named. In an instance
@@ -3365,24 +3348,9 @@ export func g(a: u32, b: u32) -> u32 => both(divmod, a, b)`
     expect(instancesOf(div)).toEqual(['both<u32|divmod>'])
   })
 
-  // A function a test declares is given by the name its test gives it in
-  // the output, which is also its name in the instance's key (N37).
-  test('a function a test declares can be given, by the name its test gives it', () => {
-    const source = `${SORT}data space = mut [0:u8; 64]
-test "t" {
-  func by_low_bits(a: i32, b: i32) -> bool => (a & 7) < (b & 7)
-  sort((space as [*]mut i32)[0..4], by_low_bits)
-}`
-    const result = check(source)
-    expect(result.errors).toEqual([])
-    expect(result.instances.map((i) => [i.name, i.label])).toEqual([['sort<i32|__test1.by_low_bits>', 'sort(T = i32, before = test "t".by_low_bits)']])
-    // It is used: the call names it.
-    expect(result.warnings.map(w => w.message).filter(m => m.includes('by_low_bits'))).toEqual([])
-  })
-
-  // The instance a test's function is given to is another one than the
-  // module's function's.
-  test("also a test's function beside a function of the module", () => {
+  // A function a test declares is a nested function of the test: it is not
+  // given for a comptime function parameter, and the module's functions are.
+  test('a function a test declares is not given, a function of the module is', () => {
     const source = `func twice(comptime T: type, comptime f: (T) -> T, x: T) -> T => f(f(x))
 func helper(x: u32) -> u32 => x + 1
 export func go() -> u32 => twice(helper, 1)
@@ -3390,10 +3358,13 @@ test "t" {
   func ten(x: u32) -> u32 => x + 10
   assert ten(1) == 11
   assert twice(ten, 1) == 21
+  assert twice(helper, 1) == 3
 }`
-    expect(check(source).errors).toEqual([])
-    expect(check(source).instances.map((i) => i.name)).toEqual(['twice<u32|helper>', 'twice<u32|__test1.ten>'])
+    expect(check(source).errors.map(e => e.message)).toEqual([
+      "argument 1 of 'twice' must be a function declared at module level: 'ten' is declared in a test",
+    ])
     expect(check(source, { includeTests: false }).errors).toEqual([])
+    expect(check(source, { includeTests: false }).instances.map((i) => i.name)).toEqual(['twice<u32|helper>'])
   })
 
   test('the parameter is not a value: it is called, or passed on', () => {
@@ -3734,10 +3705,9 @@ export func h(x: u32) -> bool => f4(x)`
   })
 
   test('a warning in an instance has them too, and an error outside an instance has none', () => {
-    const source = `data buf = mut [0:u8; 16]
-global src: [*]u8 = 0
-func clear(comptime T: type, n: u32, x: T) -> T {
-  memcpy(buf, src, n)
+    const source = `func clear(comptime T: type, n: u32, x: T) -> T {
+  func abs(v: u32) -> u32 => v
+  assert abs(n) == n
   return x
 }
 export func f(n: u32) -> u32 => clear(n, n) + nope`
@@ -3829,64 +3799,6 @@ export func f(p: *[3]i32) -> i32 => load(p)[0]`
     const result = check(source)
     expect(result.errors.map(e => e.message)).toEqual(['cannot assign *[3]i32 to [3]i32, in load(T = [3]i32)'])
     expect(result.errors[0].notes).toEqual([{ offset: source.indexOf('load(p)'), message: 'required from' }])
-  })
-
-  test('bytes counted with sizeof(T) are not the table: memcpy is checked against its pointers', () => {
-    const source = `data a: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
-data b: *[2][3]i32 = [[7, 8, 9], [10, 11, 12]]
-data n: *mut [2]u32 = mut [1, 2]
-func copy(comptime T: type, d: *mut [2]T, s: *[2]T) {
-  memcpy(d, s, 2 * sizeof(T))
-}
-export func f() {
-  copy(a, b)
-  copy(n, n)
-}`
-    const result = check(source)
-    expect(result.errors.map(e => e.message)).toEqual([
-      'memcpy length 24 exceeds buffer size 8 bytes, in copy(T = [3]i32)',
-    ])
-    const advice = 'for packed rows use a struct with an array field, (cells: [3]i32), or *[3]i32 for the pointers'
-    expect(result.errors.map(e => e.notes?.[0])).toEqual([
-      { offset: source.indexOf('d, s, 2'), message: `a *mut [2][3]i32 is a table of 2 pointers to rows, which lie apart (reference 2.5): ${advice}` },
-    ])
-  })
-
-  test('a length only known when the program runs warns with the same note, for a table only', () => {
-    const source = `data a: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
-data b: *[2][3]i32 = [[7, 8, 9], [10, 11, 12]]
-data n: *mut [2]u32 = mut [1, 2]
-func fill(comptime T: type, d: *mut [2]T, s: *[2]T, k: u32) {
-  memcpy(d, s, k * sizeof(T))
-}
-export func f(k: u32) {
-  fill(a, b, k)
-  fill(n, n, k)
-}`
-    const result = check(source)
-    expect(result.errors).toEqual([])
-    expect(result.warnings.map(w => w.message)).toEqual([
-      'memcpy length is not a compile-time constant — cannot verify bounds (buffer is 8 bytes), in fill(T = [3]i32)',
-      'memcpy length is not a compile-time constant — cannot verify bounds (buffer is 8 bytes), in fill(T = u32)',
-    ])
-    const advice = 'for packed rows use a struct with an array field, (cells: [3]i32), or *[3]i32 for the pointers'
-    expect(result.warnings.map(w => w.notes?.[0])).toEqual([
-      { offset: source.indexOf('d, s, k'), message: `a *mut [2][3]i32 is a table of 2 pointers to rows, which lie apart (reference 2.5): ${advice}` },
-      { offset: source.indexOf('fill(n, n'), message: 'required from' },
-    ])
-  })
-
-  test('outside a generic too, the note says to go row by row', () => {
-    const source = `data a: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
-data b = [0:u8; 24]
-export func f() {
-  memcpy(a, b, 24)
-}`
-    expect(check(source).errors).toEqual([{
-      offset: source.indexOf('24)'),
-      message: 'memcpy length 24 exceeds buffer size 8 bytes',
-      notes: [{ offset: source.indexOf('a, b'), message: 'a *mut [2][3]i32 is a table of 2 pointers to rows, which lie apart (reference 2.5): copy the rows one by one, as the arrays they are' }],
-    }])
   })
 })
 
@@ -4713,7 +4625,7 @@ export func f(x: u8) -> u64 => step(x) + step(x as u64)`
   })
 
   test('an argument that is one value only once the parameter says of what type is passed as in any function', async () => {
-    // By itself each `if` and the `match` has branches of two types and is
+    // By itself each `if` has branches of two types and is
     // an error. What the body requires must not be asked of the argument alone.
     const helpers = `func slen(s: []u8) -> u32 => s.len
 func total(xs: []u32) -> (s: u32) {
@@ -4723,7 +4635,7 @@ func total(xs: []u32) -> (s: u32) {
 }
 func first(p: (u32, u64)) -> u32 => p.0
 `
-    const body = 'slen(if k { "yes" } else { "no" }) + total(match k { true => &[7], false => &[8, 9] }) + first(if k { (1, 2) } else { (3, 4) })'
+    const body = 'slen(if k { "yes" } else { "no" }) + total(if !k { &[8, 9] } else { &[7] }) + first(if k { (1, 2) } else { (3, 4) })'
     const generic = `${helpers}func g(comptime T: type, c: T, k: bool) -> u32 => ${body}
 export func f(c: u32, k: bool) -> u32 => g(c, k)`
     const byHand = `${helpers}func g_u32(c: u32, k: bool) -> u32 => ${body}
@@ -4782,7 +4694,7 @@ export func f(xs: []u32, a: u32, b: u32) -> u32 => xs.ptr[1..3].total() + (a + 1
 // What the review of the branches below changed, met inside generic code that
 // uses generic types, constructors on them and comptime function parameters.
 // Each program is also the module written by hand.
-describe('a value in parentheses, a repeat, a match, an if let and a store, with generic types', () => {
+describe('a value in parentheses, a repeat, an if, an if let and a store, with generic types', () => {
   const POINT = 'func Pt(comptime T: type) -> type => (x: T, y: T)\nfunc Box(comptime T: type) -> type => (v: T)\n'
 
   test('a constructor in parentheses is the struct it builds, and fills named results in order', async () => {
@@ -4958,47 +4870,43 @@ func make(at: u32, len: u32) -> *mut Vec {
 }
 `
 
-  test('a match on a field of a Vec(T), and on a subject of several values', async () => {
-    const generic = `${VEC_AT}func kind(comptime T: type, v: *Vec(T)) -> u32 => match v.len {
-  0 => 10
-  1, 2 => 20
-  _ => 30
+  test('an if on a field of a Vec(T), and on a field of a Pair(T, u32) built once', async () => {
+    const generic = `${VEC_AT}func kind(comptime T: type, v: *Vec(T)) -> u32 => if v.len == 0 { 10 } elif v.len <= 2 { 20 } else { 30 }
+func built(comptime T: type, x: T) -> u32 {
+  let p = Pair(T, u32)(x, bump())
+  return if p.second == 1 { calls } else { 0 }
 }
-func whole(comptime T: type, v: *Vec(T)) -> u32 => match v.* { _ => 5 }
-func built(comptime T: type, x: T) -> u32 => match Pair(T, u32)(x, bump()) { _ => calls }
 func mark(comptime T: type, v: *mut Vec(T), x: T) -> T {
-  v.ptr[(match bump() { 2 => 1:u32, _ => 2 }) & 3] = x
-  let d: *[2]T = &[(match v.len { 0 => x, _ => v.ptr[1] }); 2]
+  v.ptr[(if bump() == 2 { 1:u32 } else { 2 }) & 3] = x
+  let d: *[2]T = &[(if v.len == 0 { x } else { v.ptr[1] }); 2]
   return d[1]
 }
 export func f(n: u32, x: u16) -> u32 {
   let v = make(u16, 0, n)
-  return kind(v) * 10000 + whole(v) * 1000 + built(x) * 100 + mark(v, x) as u32
+  return kind(v) * 10000 + built(x) * 100 + mark(v, x) as u32
 }
 `
-    const byHand = `${VEC_AT_BY_HAND}func kind(v: *Vec) -> u32 => match v.len {
-  0 => 10
-  1, 2 => 20
-  _ => 30
+    const byHand = `${VEC_AT_BY_HAND}func kind(v: *Vec) -> u32 => if v.len == 0 { 10 } elif v.len <= 2 { 20 } else { 30 }
+func built(x: u16) -> u32 {
+  let p = Pair(x, bump())
+  return if p.second == 1 { calls } else { 0 }
 }
-func whole(v: *Vec) -> u32 => match v.* { _ => 5 }
-func built(x: u16) -> u32 => match Pair(x, bump()) { _ => calls }
 func mark(v: *mut Vec, x: u16) -> u16 {
-  v.ptr[(match bump() { 2 => 1:u32, _ => 2 }) & 3] = x
-  let d: *[2]u16 = &[(match v.len { 0 => x, _ => v.ptr[1] }); 2]
+  v.ptr[(if bump() == 2 { 1:u32 } else { 2 }) & 3] = x
+  let d: *[2]u16 = &[(if v.len == 0 { x } else { v.ptr[1] }); 2]
   return d[1]
 }
 export func f(n: u32, x: u16) -> u32 {
   let v = make(0, n)
-  return kind(v) * 10000 + whole(v) * 1000 + built(x) * 100 + mark(v, x) as u32
+  return kind(v) * 10000 + built(x) * 100 + mark(v, x) as u32
 }
 `
     await expectSameWasm(generic, byHand)
     const { f } = await run(generic)
-    // The call in the constructor that is matched runs once, and the one in
-    // the index once more: the element stored is the one read back.
-    expect(f(3, 77)).toBe(300000 + 5000 + 100 + 77)
-    expect((await run(generic)).f(0, 9)).toBe(100000 + 5000 + 100 + 9)
+    // The call in the constructor runs once, and the one in the index once
+    // more: the element stored is the one read back.
+    expect(f(3, 77)).toBe(300000 + 100 + 77)
+    expect((await run(generic)).f(0, 9)).toBe(100000 + 100 + 9)
   })
 
   test('an if let over an optional applied type meets the type that is wanted', async () => {
@@ -5012,7 +4920,7 @@ func count(comptime T: type, v: ?*Vec(T), small: i8, big: u32) -> i64 {
   return n
 }
 func stamp(comptime T: type, v: ?*Vec(T)) -> u8 {
-  memcpy(bytes, if let w = v { "ABCD" } else { ("abcd") }, 4)
+  bytes[..4] = if let w = v { "ABCD" } else { ("abcd") }
   return bytes[1]
 }
 export func f(some: bool, x: u16, big: u32) -> i64 {
@@ -5033,7 +4941,7 @@ func count(v: ?*Vec, small: i8, big: u32) -> i64 {
   return n
 }
 func stamp(v: ?*Vec) -> u8 {
-  memcpy(bytes, if let w = v { "ABCD" } else { ("abcd") }, 4)
+  bytes[..4] = if let w = v { "ABCD" } else { ("abcd") }
   return bytes[1]
 }
 export func f(some: bool, x: u16, big: u32) -> i64 {
@@ -5119,21 +5027,20 @@ export func f(c: bool) -> u32 => later(make(0, 0), c) * 1000000 + grown(make(64,
     expect(f(0)).toBe(12 * 1000000 + 14 * 10000 + 3408)
   })
 
-  test('a comparator given at compile time runs once in the subject of a match', async () => {
+  test('a comparator given at compile time runs once where it is called', async () => {
     const generic = `global calls: u32 = 0
 ${PAIR}func order(a: i32, b: i32) -> i32 {
   calls += 1
   return if a < b { -1 } elif a > b { 1 } else { 0 }
 }
-func pick(comptime T: type, comptime cmp: (T, T) -> i32, a: T, b: T) -> T => match cmp(a, b) {
-  -1 => b
-  1 => a
-  _ => a
+func pick(comptime T: type, comptime cmp: (T, T) -> i32, a: T, b: T) -> T {
+  let c = cmp(a, b)
+  return if c == -1 { b } elif c == 1 { a } else { a }
 }
 func both(comptime T: type, comptime cmp: (T, T) -> i32, a: T, b: T) -> Pair(T, i32) {
   let lo = a
   let d: i32 = 0
-  set (lo, d) = ((match cmp(a, b) { 1 => b, _ => a }), max(match cmp(a, b) { 1 => 5, _ => 6 }, 2))
+  (lo, d) = ((if cmp(a, b) == 1 { b } else { a }), max(if cmp(a, b) == 1 { 5 } else { 6 }, 2))
   return Pair(T, i32)(lo, d)
 }
 export func f(a: i32, b: i32) -> i32 {
@@ -5147,15 +5054,14 @@ func order(a: i32, b: i32) -> i32 {
   calls += 1
   return if a < b { -1 } elif a > b { 1 } else { 0 }
 }
-func pick(a: i32, b: i32) -> i32 => match order(a, b) {
-  -1 => b
-  1 => a
-  _ => a
+func pick(a: i32, b: i32) -> i32 {
+  let c = order(a, b)
+  return if c == -1 { b } elif c == 1 { a } else { a }
 }
 func both(a: i32, b: i32) -> Pair {
   let lo = a
   let d: i32 = 0
-  set (lo, d) = ((match order(a, b) { 1 => b, _ => a }), max(match order(a, b) { 1 => 5, _ => 6 }, 2))
+  (lo, d) = ((if order(a, b) == 1 { b } else { a }), max(if order(a, b) == 1 { 5 } else { 6 }, 2))
   return Pair(lo, d)
 }
 export func f(a: i32, b: i32) -> i32 {
@@ -5166,12 +5072,6 @@ export func f(a: i32, b: i32) -> i32 {
     await expectSameWasm(generic, byHand)
     expect((await run(generic)).f(3, 4)).toBe(4000 + 300 + 60 + 3)
     expect((await run(generic)).f(4, 3)).toBe(4000 + 300 + 50 + 3)
-    expect(errorsOf(`func inc(x: u32) -> u32 => x + 1
-func bad(comptime T: type, comptime f: (T) -> T, x: T) -> T => match f(x) {
-  1.5 => x
-  _ => x
-}
-export func g(x: u32) -> u32 => bad(inc, x)`)).toEqual(['cannot match u32 against float(1.5), in bad(T = u32, f = inc)'])
   })
 
   test('a field of a constructor is selected: a part beside it that could trap still runs', async () => {

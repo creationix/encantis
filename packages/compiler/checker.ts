@@ -121,7 +121,7 @@ export type Symbol =
   // `valueParam`: a comptime value parameter's name inside an instance (see
   // bindComptimeValues)
   | { kind: 'def'; type: ResolvedType; value: ComptimeValue; valueParam?: true }
-  // `binding`: a variable a `for`, an `if let` or a match arm binds, which
+  // `binding`: a variable a `for` or an `if let` binds, which
   // its body alone sees; a `let` has none
   | { kind: 'local'; type: ResolvedType; binding?: BindingKind }
   | { kind: 'param'; type: ResolvedType }
@@ -251,7 +251,7 @@ function probeMade(undo: () => void): void {
   probeMarks?.push(undo)
 }
 
-// Whether the binding of a pattern declared at `offset` (a match arm's, an if
+// Whether the binding of a pattern declared at `offset` (an if
 // let's) is a refused value: a name of a refused pattern. The editor shows it
 // with no type, where it is bound and where it is used.
 export const refusedBindingAt = (check: TypeCheckResult, offset: number): boolean => check.types.get(typeKey(offset, 'Binding')) === RECOVERY
@@ -498,7 +498,7 @@ export interface TypeCheckResult {
   // this module. A field declared there names itself. `p.x`, `x:` in a
   // pattern, a constructor and a literal given for a struct are uses; a use in
   // a generic's body names the field of each instance, which may be more than
-  // one. A match pattern is not counted: it compares no field yet.
+  // one. A variant pattern is not counted: it compares no field yet.
   fieldNames: Map<number, { file: string | null; offset: number }[]>
   // Literals that need data section serialization (for codegen)
   literals: PendingLiteral[]
@@ -558,7 +558,7 @@ export interface TypeCheckResult {
   // whose type in exprTypes is the struct of the variant's fields, and whose
   // field order (fieldOrder) is that of a constructor of that struct.
   payloads: Map<AST.CallExpr, AST.TupleExpr>
-  // The variant each accepted variant pattern of a match, an if let or an
+  // The variant each accepted variant pattern of an if let or an
   // elif let names, by its tag in the enum of the value it takes apart
   patternVariants: Map<AST.LetPattern, number>
   // The enum each accepted variant pattern takes apart, by where the
@@ -695,8 +695,8 @@ type ModuleSizeUse = { at: number; n: number; shown: string | null }
 // one error for each, where the count goes over, in the order the modules
 // were checked.
 // An enum's value is held whole in registers wherever it is used: a load, a
-// store and a match take all of it, so a large payload goes behind a pointer.
-const ENUM_HELD_WHOLE = 'an enum is held whole in registers wherever its value is used (a load, a store, a match): keep a large payload behind a pointer (a field *[N]T, not [N]T)'
+// store and an if let take all of it, so a large payload goes behind a pointer.
+const ENUM_HELD_WHOLE = 'an enum is held whole in registers wherever its value is used (a load, a store, an if let): keep a large payload behind a pointer (a field *[N]T, not [N]T)'
 
 function checkModuleSize(modules: readonly { ctx: CheckContext; module: AST.Module; entry: boolean }[]): void {
   const counted = modules.map(({ ctx, module, entry }) => ({ ctx, uses: ctx.moduleSizeUses(module, entry) }))
@@ -1298,10 +1298,10 @@ class CheckContext {
   patternVariants = new Map<AST.LetPattern, number>()
   // The enum each one takes apart (see TypeCheckResult.patternEnums)
   patternEnums = new Map<number, ResolvedType>()
-  // if and match expressions used as statements: nothing takes their value,
+  // if expressions used as statements: nothing takes their value,
   // so their branches don't have to agree on a type.
   statementExprs = new Set<AST.Expr>()
-  // The constant each branch of an if or match of constants is by itself.
+  // The constant each branch of an if of constants is by itself.
   // The branches share one type, and each has to be a value of it.
   branchConstants = new Map<AST.Expr, ResolvedType>()
   // The patterns that have declared their local. An operand of a builtin is
@@ -1309,7 +1309,7 @@ class CheckContext {
   // one of its branches is then the same declaration, not a second one.
   // A look (see peek) declares in a scope of its own, and is no first time:
   // what it adds is taken out when it ends (`lookDeclared`, see declare).
-  // The same goes for the variables of a `for`, an `if let` or a match arm,
+  // The same goes for the variables of a `for` or an `if let`,
   // and for a named element of a tuple pattern, `(x:)` or `(x: a)`.
   declared = new Set<Declaration>()
   lookDeclared: Declaration[] = []
@@ -1468,7 +1468,7 @@ class CheckContext {
   // TypeCheckResult)
   varFrames = new Map<number, string>()
   // Each variable of a function, by where it is declared (registerVar), and
-  // for a match arm's name refused, which binds nothing, what had the name
+  // for a pattern's name refused, which binds nothing, what had the name
   private varAt = new Map<number, Symbol>()
   // The functions being checked, innermost last (see FuncFrame), the
   // variable each variable symbol is, and the nested functions, their
@@ -2785,7 +2785,7 @@ class CheckContext {
     // What a payload cannot hold yet, once every type it names is declared
     this.payloadChecks.push({ decl, type: resolved as EnumRT })
     if (decl.variants.length === 0) {
-      // Zero would be no value of it, and a match on it could not cover it.
+      // Zero would be no value of it, and an if let chain on it could not cover it.
       this.error(decl.identSpan.start, `enum '${name}' has no variants`)
       resolved = RECOVERY
     }
@@ -3948,7 +3948,7 @@ class CheckContext {
 
   // Whether an expression is no constant whatever its type: it reads a value
   // known only when the program runs (a global, a parameter or a variable,
-  // whether or not its type resolved), or holds an if or a match, which are
+  // whether or not its type resolved), or holds an if, which are
   // never constants (3.1). The .len of one that is no slice reads
   // nothing of it: an array's length is known when it is compiled (`p.len`
   // for p: *[N]T, 1.5), and where the array's type did not resolve, that
@@ -4075,6 +4075,10 @@ class CheckContext {
       case 'IdentExpr':
         // A function's index, or a unit variant
         return this.lookup(expr.name)?.kind === 'func' || this.variants.has(expr)
+      case 'UnaryExpr':
+        // `&[1, 2]` and `&[]`, laid out in the data section: its address
+        return expr.op === '&' && (expr.operand.kind === 'ArrayExpr' || expr.operand.kind === 'RepeatExpr')
+          && expr.operand.dataId !== undefined
       case 'ArrayExpr':
       case 'RepeatExpr':
         // An array behind a pointer or a slice lives in the data section,
@@ -4325,7 +4329,7 @@ class CheckContext {
       const tail = named ? decl.body.stmts.at(-1) : undefined
       // A tuple literal with names among its elements fills the results of
       // those names, as it gives a struct its fields, also where it is the
-      // value of a branch of an if or a match. Such a value is checked
+      // value of a branch of an if. Such a value is checked
       // against the results where it stands, as an expression body is, and
       // a branch whose value is no such literal fills them in order.
       const results = unwrap(this.returnValueType())
@@ -4500,9 +4504,13 @@ class CheckContext {
         try {
           // What is deferred is a call: an expression that only computes a
           // value would compute it for nothing.
+          // A name by itself (defer flush) is that one error; what else
+          // is written is checked still, for its own errors.
           if (stmt.expr.kind !== 'CallExpr') this.error(stmt.expr.span.start, `defer takes a call: defer f(x)`)
-          this.statementExprs.add(stmt.expr)
-          this.inferExpr(stmt.expr)
+          if (stmt.expr.kind !== 'IdentExpr') {
+            this.statementExprs.add(stmt.expr)
+            this.inferExpr(stmt.expr)
+          }
         } finally {
           this.deferLoopDepth = prev
           this.deferDepth--
@@ -4974,7 +4982,7 @@ class CheckContext {
 
   // The type of the part at `path` of a value that is no literal written
   // out to that depth: what a _ in a set takes. Where the value is an if or
-  // a match, its branches each give only that part, in their own scopes
+  // an if, its branches each give only that part, in their own scopes
   // (an if let's binding) and agreeing as branches do: their other parts,
   // which each meet a variable's type, may differ (x: i32 in one, y: u32 in
   // the other).
@@ -4999,13 +5007,13 @@ class CheckContext {
         if (pattern.name === '_') break
         const sym = this.lookup(pattern.name)
         if (!sym) {
-          this.error(pattern.span.start, `cannot set '${pattern.name}': not defined (use 'let' to create a new binding)`)
+          this.error(pattern.span.start, `cannot assign to '${pattern.name}': not defined (use 'let' to create a new binding)`)
         } else if (!isVariable(sym)) {
-          this.error(pattern.span.start, `cannot set '${declaredName(pattern.name)}': ${notAVariable(sym)}`)
+          this.error(pattern.span.start, `cannot assign to '${declaredName(pattern.name)}': ${notAVariable(sym)}`)
         } else if (sym.kind === 'global' && sym.fromHost) {
-          this.error(pattern.span.start, `cannot set '${pattern.name}': ${READ_ONLY_IMPORT}`)
+          this.error(pattern.span.start, `cannot assign to '${pattern.name}': ${READ_ONLY_IMPORT}`)
         } else if (isLoopVariable(sym)) {
-          this.error(pattern.span.start, `cannot set '${pattern.name}': ${READ_ONLY_LOOP}`)
+          this.error(pattern.span.start, `cannot assign to '${pattern.name}': ${READ_ONLY_LOOP}`)
         }
         // The variable set is used here, as an assignment's target is
         this.recordReference(pattern.name, pattern.span.start)
@@ -5015,7 +5023,7 @@ class CheckContext {
         const unwrappedType = unwrap(type)
         // A refused value: only the names the pattern sets are looked at.
         if (type === RECOVERY || unwrappedType.kind !== 'tuple') {
-          if (type !== RECOVERY) this.error(pattern.span.start, `cannot destructure non-tuple type in set: ${typeToString(type)}`)
+          if (type !== RECOVERY) this.error(pattern.span.start, `cannot take apart a value of a type that is no tuple or struct: ${typeToString(type)}`)
           for (const element of pattern.elements) {
             if (element.kind === 'positional') this.validatePatternBindingsExist(element.pattern, RECOVERY)
             else this.validatePatternBindingsExist({ kind: 'IdentPattern', name: element.binding ?? element.field, span: { ...pattern.span, start: namedPartAt(element) } }, RECOVERY)
@@ -5028,7 +5036,7 @@ class CheckContext {
           const sym = this.lookup(varName)
           if (!sym || !fieldType || !isVariable(sym)) return
           if (!typeAssignable(sym.type, fieldType) || !sameRepresentation(fieldType, sym.type)) {
-            this.error(pattern.span.start, `cannot set '${varName}' (${typeToString(sym.type)}) from a field of type ${typeToString(fieldType)}`)
+            this.error(pattern.span.start, `cannot assign to '${varName}' (${typeToString(sym.type)}) from a field of type ${typeToString(fieldType)}`)
           }
         }
         this.checkPatternParts(pattern, unwrappedType, type)
@@ -5037,13 +5045,13 @@ class CheckContext {
             const varName = element.binding ?? element.field
             const sym = this.lookup(varName)
             if (!sym) {
-              this.error(pattern.span.start, `cannot set '${varName}': not defined`)
+              this.error(pattern.span.start, `cannot assign to '${varName}': not defined`)
             } else if (!isVariable(sym)) {
-              this.error(pattern.span.start, `cannot set '${declaredName(varName)}': ${notAVariable(sym)}`)
+              this.error(pattern.span.start, `cannot assign to '${declaredName(varName)}': ${notAVariable(sym)}`)
             } else if (sym.kind === 'global' && sym.fromHost) {
-              this.error(pattern.span.start, `cannot set '${varName}': ${READ_ONLY_IMPORT}`)
+              this.error(pattern.span.start, `cannot assign to '${varName}': ${READ_ONLY_IMPORT}`)
             } else if (isLoopVariable(sym)) {
-              this.error(pattern.span.start, `cannot set '${varName}': ${READ_ONLY_LOOP}`)
+              this.error(pattern.span.start, `cannot assign to '${varName}': ${READ_ONLY_LOOP}`)
             }
             this.recordReference(varName, namedPartAt(element))
             // As in a let: a part names a field the value has, or nothing
@@ -5082,11 +5090,11 @@ class CheckContext {
   // Where each variable a let declares is declared
   private letAt = new WeakMap<Symbol, number>()
 
-  // Declares a variable that a `for`, an `if let` or a match arm binds, in
+  // Declares a variable that a `for` or an `if let` binds, in
   // `scope`, the scope its body is checked in. It never has the name of a
   // variable the body would see without it: a parameter, a named result, a
   // variable declared before it in a block around it (a `let` is seen to
-  // the end of its block), the variable of a `for`, `if let` or match arm around it, or
+  // the end of its block), the variable of a `for` or `if let` around it, or
   // a global, whose name a `let` cannot have either. Nor does it have the
   // name of a `def` or a `data` block, which stand for a value wherever
   // they are written (a def's is put in by the parser, and a deferred
@@ -5857,7 +5865,7 @@ class CheckContext {
 
   // The variables of the function or test being checked, by where each is
   // defined: its named parameters and results, and what a let, a for, an
-  // if let or a match arm binds (checkSize).
+  // if let binds (checkSize).
   private variables: Map<number, { name: string; type: ResolvedType; of?: 'param' | 'return' }> | null = null
 
   // `of`: the variable is a parameter or a named result
@@ -5942,7 +5950,7 @@ class CheckContext {
   // expression is written at each exit, a return without a value reads the
   // named results again). A value computes as much code as it
   // has registers, so this bounds the body as well; and a value an if, an if
-  // let, a match or a ?? gives is a wasm block's results, at most 1000
+  // let, an if or a ?? gives is a wasm block's results, at most 1000
   // (MAX_RESULT_REGISTERS). One error where the count goes over, at the value
   // or the variable that takes it over, and one for each block that gives
   // too much, where the count is then not said; nothing is said of a function
@@ -6425,10 +6433,16 @@ class CheckContext {
     }
 
     // Bidirectional: propagate expected type into if-expression branches,
-    // with the binding of an if let or elif let in scope in its own.
-    if (expr.kind === 'IfExpr' && expr.else_) {
+    // with the binding of an if let or elif let in scope in its own. A
+    // chain of variant patterns may take every variant, and have a value
+    // without an else (checkIfChain).
+    if (expr.kind === 'IfExpr' && (expr.else_ || [expr, ...expr.elifs].every((arm) => arm.pattern && arm.pattern.kind !== 'binding'))) {
       const type = this.checkIfChain(expr, expected)
       this.exprTypes.set(expr, type)
+      // A chain that runs none of its branches for some value has none
+      if (!expr.else_ && type.kind === 'void' && expected.kind !== 'void' && !(expected.kind === 'tuple' && expected.fields.length === 0)) {
+        this.error(expr.span.start, `${errorContext ? `${errorContext}: ` : ''}cannot assign () to ${typeToString(expected)}`)
+      }
       return type
     }
 
@@ -7037,7 +7051,7 @@ class CheckContext {
         // A nested function is called, or given at compile time, and never
         // a value (N39).
         if (sym.nested) {
-          this.error(expr.span.start, `'${expr.name}' is a nested function: it can only be called, or given for a comptime function parameter`)
+          this.error(expr.span.start, `'${expr.name}' is a nested function: it can only be called`)
           return RECOVERY
         }
         if (sym.alias) {
@@ -8062,7 +8076,7 @@ class CheckContext {
     // compared by their tags, for equality only.
     if ((op === '==' || op === '!=') && left.kind === 'enum' && right.kind === 'enum' && typeEquals(left, right)) {
       if (left.variants.every((v) => v.fields === null)) return primitive('bool')
-      this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: an enum with a payload is compared with match or if let`)
+      this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: an enum with a payload is compared with if let`)
       return primitive('bool')
     }
 
@@ -8098,7 +8112,7 @@ class CheckContext {
     // For an unsigned value and a constant K >= 0:
     //   x & K  → max value K          x % K → max value K-1 (K > 0)
     //   x >> K → max value (max >> K), where max is the range or the type's width
-    // The bound comes from the constant's own value. An if or match of
+    // The bound comes from the constant's own value. An if of
     // constants has a constant type but no one value: no range from that.
     const computeRange = (base: ResolvedType, constant: AST.Expr, constantOnRight: boolean): ResolvedType =>
       this.operatorRange(expr.op, base, constant, constantOnRight)
@@ -8325,7 +8339,7 @@ class CheckContext {
       // Bitwise operators and shifts keep a bit pattern one: ~0 << 4, ~3 | 1.
       const bits = (left.bits || right.bits) && (BITWISE_OPS.has(expr.op) || SHIFT_OPS.has(expr.op))
       const steps = [...(left.steps ?? []), constantValue(left), ...(right.steps ?? []), constantValue(right)]
-      // An operand that is an if or a match of constants has no one value,
+      // An operand that is an if of constants has no one value,
       // and neither has the whole: it stands in by its operands, whose steps
       // it keeps, and proves no count or range.
       if (value?.kind !== 'int') {
@@ -8412,7 +8426,7 @@ class CheckContext {
 
   // Whether a constant is none as it is written: the literal 0 (-0 is one,
   // written with its sign), also in parentheses, or as each value of an if
-  // (an if let and an elif let among its branches too) or a match. Nothing
+  // (an if let and an elif let among its branches too). Nothing
   // computed is (0 + 0, -(0), "".len), whatever its value. A def's name is
   // its value written there, and a value parameter's is the
   // number its call gave (8.7), before this is asked: `def z = 0` and a
@@ -8738,7 +8752,7 @@ class CheckContext {
     this.exprTypes.set(expr, type)
   }
 
-  // The least constant an if or match of constants can be, through branches
+  // The least constant an if of constants can be, through branches
   // that are ifs or matches themselves. Null for any other expression. A
   // complement doesn't count: ~0 is a bit pattern, not a negative value.
   private leastBranch(expr: AST.Expr): bigint | null {
@@ -9091,7 +9105,7 @@ class CheckContext {
           }
         }
         if (unwrappedType.kind === 'enum') {
-          this.error(expr.span.start, `no field '${expr.member.name}' on type ${typeToString(objType)}: take a variant apart with match or if let`)
+          this.error(expr.span.start, `no field '${expr.member.name}' on type ${typeToString(objType)}: take a variant apart with if let`)
           return RECOVERY
         }
         this.error(expr.span.start, `no field '${expr.member.name}' on type ${typeToString(objType)}`)
@@ -9402,11 +9416,11 @@ class CheckContext {
   // (concretize). A literal that holds slices, [three, four] for pointers to
   // arrays of different lengths, holds each as a slice of its length (9.5),
   // and the rows of one written out are each that type: the literals it is
-  // made of, written out or as the branches of an if or a match, are
+  // made of, written out or as the branches of an if, are
   // converted to it, element by element.
   private settleLiteral(expr: AST.Expr, type: ResolvedType): void {
     const value = ungrouped(expr)
-    // A refused if or match has its error: its branches say nothing more.
+    // A refused if has its error: its branches say nothing more.
     if (this.exprTypes.get(value) === RECOVERY) return
     if (value.kind === 'ArrayExpr' || value.kind === 'RepeatExpr' || value.kind === 'TupleExpr') {
       const own = this.exprTypes.get(value)
@@ -9947,7 +9961,7 @@ class CheckContext {
     return this.checkIfChain(expr)
   }
 
-  // The type of an if or match with no expected type: the one type every
+  // The type of an if with no expected type: the one type every
   // branch's value widens to. A branch that always exits has no say, and if
   // any other branch has no value, neither has the expression. Branches that
   // don't agree are an error where the value is used; in a statement they
@@ -10124,32 +10138,45 @@ class CheckContext {
     if (else_) this.withNarrowing(this.boundsAfterAllFalse(seen), [...ran, else_], expr.span.start, () => branch(else_))
     // A chain of if lets that takes every variant of an enum apart always
     // runs one of its branches, as an if with an else does
-    if (!else_ && bound && this.takesEveryVariant(expr)) this.exhaustive.add(expr)
+    const chain = bound ? this.variantChain(expr) : null
+    for (const p of chain?.again ?? []) this.warn(p.span.start, `'${p.type}' is taken by an earlier branch: this one never runs`)
+    if (!else_ && chain && chain.missing.length === 0) this.exhaustive.add(expr)
+    // One that misses some, used as a value, says which: it has no value
+    // where none of its branches runs.
+    if (!else_ && chain && chain.missing.length > 0 && valueUsed && !(expected && (expected.kind === 'void' || (expected.kind === 'tuple' && expected.fields.length === 0)))) {
+      const missing = chain.missing.map((name) => `'${name}'`).join(', ')
+      this.error(expr.span.start, `this if has a value only where one of its branches runs, and it takes no ${missing}: add an elif let for ${chain.missing.length === 1 ? 'it' : 'each'}, or an else`)
+      return expected ?? this.unifyBranches(branches, valueUsed)
+    }
     // Without an else branch, the expression can't produce a value
     if (!completeBranches(expr, this.exhaustive) || !bound) return VOID
     return expected ?? this.unifyBranches(branches, valueUsed)
   }
 
-  // Whether every branch of an if is an if let or elif let with a variant
-  // pattern of the same variable, and they name every variant of its enum
-  // between them. Each pattern takes its whole variant (its parts are names
-  // or _), and the branches are tried in turn on that one value.
-  private takesEveryVariant(expr: AST.IfExpr): boolean {
+  // Where every branch of an if is an if let or elif let with a variant
+  // pattern of the same variable: the variants of its enum they leave out,
+  // and the patterns that name a variant an earlier one names. Each pattern
+  // takes its whole variant (its parts are names or _), and the branches are
+  // tried in turn on that one value.
+  private variantChain(expr: AST.IfExpr): { missing: string[]; again: Extract<AST.LetPattern, { type: string }>[] } | null {
     const subject = ungrouped(expr.condition)
-    if (subject.kind !== 'IdentExpr') return false
+    if (subject.kind !== 'IdentExpr') return null
     const covered = new Set<number>()
+    const again: Extract<AST.LetPattern, { type: string }>[] = []
     let e: EnumRT | null = null
     for (const arm of [expr, ...expr.elifs]) {
       const p = arm.pattern
       const value = ungrouped(arm.condition)
-      if (!p || p.kind === 'binding' || value.kind !== 'IdentExpr' || value.name !== subject.name) return false
+      if (!p || p.kind === 'binding' || value.kind !== 'IdentExpr' || value.name !== subject.name) return null
       const index = this.patternVariants.get(p)
       const t = this.patternEnums.get(p.span.start)
-      if (index === undefined || !t || unwrap(t).kind !== 'enum') return false
+      if (index === undefined || !t || unwrap(t).kind !== 'enum') return null
+      if (covered.has(index)) again.push(p)
       covered.add(index)
       e = unwrap(t) as EnumRT
     }
-    return !!e && e.variants.every((_, k) => covered.has(k))
+    if (!e) return null
+    return { missing: e.variants.filter((_, k) => !covered.has(k)).map((v) => v.name), again }
   }
 
   // An `if let` or `elif let` branch: its value is checked for having one
@@ -10310,10 +10337,10 @@ class CheckContext {
       }
       const pointee = e.kind === 'pointer' ? unwrap(e.pointee) : null
       if (pointee?.kind === 'enum') {
-        error(`cannot match ${typeToString(valueType)} against the variant pattern ${pattern.type}: match what it points to, ${exprText(value) ?? '...'}.*`)
+        error(`cannot take ${typeToString(valueType)} apart with the variant pattern ${pattern.type}: take apart what it points to, ${exprText(value) ?? '...'}.*`)
         return { index: null, bindings: null }
       }
-      error(`cannot match ${typeToString(valueType)} against the variant pattern ${pattern.type}: only an enum has variants`)
+      error(`cannot take ${typeToString(valueType)} apart with the variant pattern ${pattern.type}: only an enum has variants`)
       return { index: null, bindings: null }
     }
     const index = e.variants.findIndex((v) => v.name === pattern.type)
@@ -11943,7 +11970,7 @@ class CheckContext {
   // Inside an instance a value parameter's name, where it is read, is already
   // its number (bindTypes). The name is still declared, as a def of the
   // number beside the parameters, so that the rules about names see it: a
-  // `let`, a loop or a match arm cannot bind it again, and it cannot be
+  // `let`, a loop or an if let cannot bind it again, and it cannot be
   // assigned to (D14).
   private bindComptimeValues(inst: Instance, scope: Scope): void {
     const comptimeParams = genericParams(inst.of).filter((p) => p.comptime)
@@ -14683,7 +14710,7 @@ function castProblem(from: ResolvedType, to: ResolvedType): string | null {
   // is one of its values.
   if (f.kind === 'enum' || t.kind === 'enum') {
     if (f.kind === 'enum' && t.kind === 'enum' && typeEquals(f, t)) return null
-    return f.kind === 'enum' ? `${cannot}: an enum is no number; match on it` : `${cannot}: an enum value is made by naming its variant`
+    return f.kind === 'enum' ? `${cannot}: an enum is no number; take it apart with if let` : `${cannot}: an enum value is made by naming its variant`
   }
   // 0 is none for an optional slice, as it is for an optional pointer.
   if (f.kind === 'comptime_int' && f.value === 0n && t.kind === 'slice' && t.optional) return null
@@ -14835,7 +14862,7 @@ function unsignedLimit(t: ResolvedType): bigint | null {
   return Number.isFinite(bits) && bits > 0 ? 1n << BigInt(bits) : null
 }
 
-// One branch of an if or match, with the type of its value.
+// One branch of an if, with the type of its value.
 type Branch = { body: AST.FuncBody | AST.Expr; type: ResolvedType }
 
 // A name a pattern binds: its type, and where it is written
@@ -15079,7 +15106,7 @@ function namesInBody(body: AST.FuncBody): BodyNames {
 // those uses: not a parameter, a named result or a `let` of the function or
 // of a nested function the use is in (all seen in the whole of their
 // function), nor a nested function declared in one of them, nor the
-// binding of a `for`, an `if let`, an `elif let` or a match arm around the
+// binding of a `for`, an `if let` or an `elif let` around the
 // use. Method names and assignment roots count too, with no offset of their
 // own.
 function freeNamesOf(decl: AST.FuncDecl): Map<string, number[]> {
@@ -15310,7 +15337,7 @@ function groupedExpr(expr: AST.Expr): AST.Expr | null {
   return null
 }
 
-// What a name a `for`, an `if let` or a match arm cannot bind is, as the
+// What a name a `for` or an `if let` cannot bind is, as the
 // error says: a variable, a `def` or `data` block, or a comptime function
 // parameter. Null for a name it can hide: a function's.
 function takenName(sym: Symbol): string | null {
@@ -15460,7 +15487,7 @@ function namedLiteral(expr: AST.Expr): boolean {
 }
 
 // Whether a named literal is the value of `expr`, or the value of one of the
-// branches of an if or a match `expr` is.
+// branches of an if `expr` is.
 function givesNamedLiteral(expr: AST.Expr): boolean {
   const value = ungrouped(expr)
   if (value.kind === 'IfExpr') {
@@ -15695,7 +15722,7 @@ function projectBranches(expr: AST.Expr, path: number[], exits: (body: AST.FuncB
   return null
 }
 
-// Each value of `l op r` where one of them is an if or a match of constants,
+// Each value of `l op r` where one of them is an if of constants,
 // computed exactly; null where one can't be (a quotient by 0), or there
 // would be too many.
 // Whether an array literal with no type of its own is a part of a type

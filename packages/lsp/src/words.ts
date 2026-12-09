@@ -11,6 +11,10 @@ export const KEYWORDS: ReadonlySet<string> = new Set([
   'as', 'true', 'false', 'sizeof', 'comptime', 'assert', 'test',
 ]);
 
+// Reserved words of removed forms, which the parser points at with what to
+// write instead: never offered
+export const REMOVED: ReadonlySet<string> = new Set(['match', 'set']);
+
 // Builtin function signatures for hover display
 // Polymorphic builtins show representative types
 export const BUILTIN_SIGNATURES: Record<string, string> = {

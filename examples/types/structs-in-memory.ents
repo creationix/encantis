@@ -171,10 +171,10 @@ test "an element is destructured" {
   list[2] = Spot(4, 5, 6)
   let (c, di, room) = list[1]
   assert c + di * 10 + room * 100 == 321
-  set (c, di, room) = list[2]
+  (c, di, room) = list[2]
   assert c + di * 10 + room * 100 == 654
   let p: *Spot = &list[1]
-  set (room:, c:) = p.*
+  (room:, c:) = p.*
   assert c + di * 10 + room * 100 == 351
 }
 

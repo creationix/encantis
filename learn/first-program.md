@@ -49,10 +49,7 @@ That's a complete WASI program, and every line of it is visible in the module it
 Most Encantis code isn't a program a host runs, but functions a host calls. Save this as `vowels.ents`:
 
 ```ents
-func is_vowel(c: u8) -> bool => match c {
-  'a', 'e', 'i', 'o', 'u' => true
-  _ => false
-}
+func is_vowel(c: u8) -> bool => c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u'
 
 // The number of vowels in text
 export func vowels(text: []u8) -> (n: u32) {
@@ -74,7 +71,7 @@ $ encantis test vowels.ents
 1 passed, 0 failed
 ```
 
-`vowels` takes a slice of bytes, `[]u8`, and counts the ones `is_vowel` accepts. Its result is named `n`. A named result starts at zero and is returned when the function ends, so there's no `return`. `'a'` is the number 97, and `match` compares `c` with each arm in turn.
+`vowels` takes a slice of bytes, `[]u8`, and counts the ones `is_vowel` accepts. Its result is named `n`. A named result starts at zero and is returned when the function ends, so there's no `return`. `'a'` is the number 97, so `is_vowel` is five comparisons of numbers.
 
 The `test` block lives next to the code it tests. `encantis test` compiles it with the module and runs it. A normal build leaves it out.
 
@@ -89,20 +86,20 @@ encantis compile vowels.ents
 ```wat
 (func $vowels (param $text_ptr i32) (param $text_len i32) (result i32)
   (local $c i32)
-  (local $__for_ptr_171 i32)
-  (local $__for_left_171 i32)
+  (local $__for_ptr_169 i32)
+  (local $__for_left_169 i32)
   (local $n i32)
   (local.get $text_ptr) (local.get $text_len)
-  (local.set $__for_left_171)
-  (local.set $__for_ptr_171)
+  (local.set $__for_left_169)
+  (local.set $__for_ptr_169)
   (block $break
     (loop $next
-      (br_if $break (i32.eqz (local.get $__for_left_171)))
-      (local.set $c (i32.load8_u (local.get $__for_ptr_171)))
+      (br_if $break (i32.eqz (local.get $__for_left_169)))
+      (local.set $c (i32.load8_u (local.get $__for_ptr_169)))
       (if (call $is_vowel (local.get $c))
         (then (local.set $n (i32.add (local.get $n) (i32.const 1)))))
-      (local.set $__for_ptr_171 (i32.add (local.get $__for_ptr_171) (i32.const 1)))
-      (local.set $__for_left_171 (i32.sub (local.get $__for_left_171) (i32.const 1)))
+      (local.set $__for_ptr_169 (i32.add (local.get $__for_ptr_169) (i32.const 1)))
+      (local.set $__for_left_169 (i32.sub (local.get $__for_left_169) (i32.const 1)))
       (br $next)))
   (local.get $n))
 (export "vowels" (func $vowels))

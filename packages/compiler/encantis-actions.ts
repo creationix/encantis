@@ -183,13 +183,6 @@ function cloneExprWithSpan(expr: AST.Expr, newSpan: Span): AST.Expr {
   }
 }
 
-function cloneFuncBodyWithSpan(body: AST.FuncBody): AST.FuncBody {
-  if (body.kind === 'ArrowBody') {
-    return { ...body, expr: cloneExprWithSpan(body.expr, body.expr.span) }
-  }
-  return cloneBlockWithSpan(body)
-}
-
 function cloneBlockWithSpan(body: AST.Block): AST.Block {
   return { ...body, stmts: body.stmts.map((s) => cloneStmtWithSpan(s)) }
 }

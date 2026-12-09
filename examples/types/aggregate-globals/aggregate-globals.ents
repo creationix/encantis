@@ -16,16 +16,16 @@ type Spot = (c: i32, di: i32, room: i32)
 type Lane = (cells: []i32, free: i32)
 type Rect = (origin: (x: i32, y: i32), size: (w: i32, h: i32))
 
-global list: []i32
+global list: []i32 = &[]
 global here: Spot = Spot(1, 2, 3)
-global there: Spot
-global lane: Lane
+global there: Spot = Spot(0, 0, 0)
+global lane: Lane = Lane(&[], 0)
 global rect: Rect = Rect((x: 1, y: 2), (w: 3, h: 4))
 global message: []u8 = "hello"
 global wide: u128 = 5
-global lanes: []Lane
-global rows: [][]i32
-export global seen: []i32
+global lanes: []Lane = &[]
+global rows: [][]i32 = &[]
+export global seen: []i32 = &[]
 
 // A cast of a constant is a constant in each part too.
 data primes = [2:i32, 3, 5, 7]

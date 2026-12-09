@@ -4,7 +4,7 @@ data cells = mut [0:i32; 16]
 
 type Size = (w: i32, h: i32)
 
-export global order: []mut i32
+export global order: []mut i32 = mut []
 export global size: Size = Size(3, 4)
 export global ticks: u128 = 7
 

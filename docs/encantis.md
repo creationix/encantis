@@ -12,8 +12,8 @@ This reference describes the whole language: its syntax as it is written, what e
 - [2. Type System](#2-type-system): [2.1 Unified Value Model](#21-unified-value-model) · [2.2 Primitive Types](#22-primitive-types) · [2.3 Value vs Reference Types](#23-value-vs-reference-types) · [2.4 Fixed Arrays (Value Type)](#24-fixed-arrays-value-type) · [2.5 Pointer Types](#25-pointer-types) · [2.6 Slices](#26-slices) · [2.7 Tuple Types](#27-tuple-types) · [2.8 Struct Types](#28-struct-types) · [2.9 Enum Types (Algebraic Data Types)](#29-enum-types-algebraic-data-types) · [2.10 Type Conversions](#210-type-conversions) · [2.11 Type Names](#211-type-names) · [2.12 Limits](#212-limits)
 - [3. Declarations](#3-declarations): [3.1 Definitions (`def`)](#31-definitions-def) · [3.2 Data Declarations (`data`)](#32-data-declarations-data) · [3.3 Variables](#33-variables) · [3.4 Functions](#34-functions) · [3.5 Inlining](#35-inlining)
 - [4. Expressions & Operators](#4-expressions--operators): [4.1 Arithmetic Operators](#41-arithmetic-operators) · [4.2 Bitwise Operators](#42-bitwise-operators) · [4.3 Comparison Operators](#43-comparison-operators) · [4.4 Unary Operators](#44-unary-operators) · [4.5 Assignment and Compound Assignment](#45-assignment-and-compound-assignment) · [4.6 Pointer Operations](#46-pointer-operations) · [4.7 Bounds-Checked Indexing](#47-bounds-checked-indexing) · [4.8 Slice/Range Syntax](#48-slicerange-syntax) · [4.9 Method-Call Syntax](#49-method-call-syntax)
-- [5. Statements & Control Flow](#5-statements--control-flow): [5.1 Conditionals](#51-conditionals) · [5.2 Loops](#52-loops) · [5.3 Control Statements](#53-control-statements) · [5.4 Match Expressions](#54-match-expressions)
-- [6. Pattern Matching](#6-pattern-matching): [6.1 Pattern Forms](#61-pattern-forms) · [6.2 Patterns in Function Signatures](#62-patterns-in-function-signatures) · [6.3 Patterns in Match Arms](#63-patterns-in-match-arms) · [6.4 If-Let Bindings](#64-if-let-bindings) · [6.5 Let Destructuring](#65-let-destructuring)
+- [5. Statements & Control Flow](#5-statements--control-flow): [5.1 Conditionals](#51-conditionals) · [5.2 Loops](#52-loops) · [5.3 Control Statements](#53-control-statements)
+- [6. Pattern Matching](#6-pattern-matching): [6.1 Pattern Forms](#61-pattern-forms) · [6.2 Patterns in Function Signatures](#62-patterns-in-function-signatures) · [6.3 If-Let Bindings](#63-if-let-bindings) · [6.4 Let Destructuring](#64-let-destructuring)
 - [7. Modules](#7-modules): [7.1 Imports](#71-imports) · [7.2 Exports](#72-exports) · [7.3 Memory Declarations](#73-memory-declarations)
 - [8. Generics](#8-generics): [8.1 Compile-Time Parameters](#81-compile-time-parameters) · [8.2 Calling a Generic Function](#82-calling-a-generic-function) · [8.3 Requirements](#83-requirements) · [8.4 Instances](#84-instances) · [8.5 Generic Types](#85-generic-types) · [8.6 Comptime Function Parameters](#86-comptime-function-parameters) · [8.7 Comptime Value Parameters](#87-comptime-value-parameters) · [8.8 Generics Across Modules](#88-generics-across-modules) · [8.9 Not Implemented](#89-not-implemented) · [8.10 How This Is Compile-Time Evaluation](#810-how-this-is-compile-time-evaluation)
 - [9. Memory Model](#9-memory-model): [9.0 Data Layout](#90-data-layout) · [9.1 Registers and Memory](#91-registers-and-memory) · [9.2 By-Value vs By-Reference Passing](#92-by-value-vs-by-reference-passing) · [9.3 WASM Type Mapping](#93-wasm-type-mapping) · [9.4 Slice Construction](#94-slice-construction) · [9.5 Array Type Conversions](#95-array-type-conversions) · [9.6 Structs and Slices in Memory](#96-structs-and-slices-in-memory) · [9.7 Traps](#97-traps)
@@ -70,17 +70,14 @@ The compiler's command-line tool is `encantis`:
 
 A syntax error stops the program at its file. The commands report the first one only, as `file: Line L, col C:` followed by the source line, a caret under the place, and what could have stood there (`Expected "}"`). Function syntax Encantis does not have (a lambda, `fn`, `func` where an expression is wanted, `export` in a body) gets a sentence that says what to write instead ([Nested Functions](#nested-functions)). Nothing of the program is then checked, the modules that import the file included. An `errors` block shows a syntax error by that position, `Line 2, col 44`, or by the start of what it expected, `Expected "}"`.
 
-Besides errors, the checker gives warnings, which never stop a build: `'f' is never used` ([3](#3-declarations), also for a nested function nothing calls or gives), `'max' replaces the builtin max in the body of 'f'` (a nested function named like a builtin, [Nested Functions](#nested-functions)), `'max' replaces the builtin max in this module` ([10](#10-builtin-functions)), `memcpy length is not a compile-time constant — cannot verify bounds (buffer is 8 bytes)` ([10.3](#103-memory-builtins)), `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API` ([7.2](#what-the-host-sees)) and `imported generic types are resolved only when the program is checked` ([7.1](#source-modules)). The editor and `meta` show them, and `check`, `compile`, `wasm`, `lib`, `run` and `test` print them to standard error as `file:line:col: warning: message`, in the order of the source, when the program has no error. `check --json` gives them as `warnings`.
+Besides errors, the checker gives warnings, which never stop a build: `'f' is never used` ([3](#3-declarations), also for a nested function nothing calls or gives), `'max' replaces the builtin max in the body of 'f'` (a nested function named like a builtin, [Nested Functions](#nested-functions)), `'max' replaces the builtin max in this module` ([10](#10-builtin-functions)), `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API` ([7.2](#what-the-host-sees)) and `imported generic types are resolved only when the program is checked` ([7.1](#source-modules)). The editor and `meta` show them, and `check`, `compile`, `wasm`, `lib`, `run` and `test` print them to standard error as `file:line:col: warning: message`, in the order of the source, when the program has no error. `check --json` gives them as `warnings`.
 
 ### A First Program
 
 <!-- spec:begin compile -->
 
 ```ents
-func is_vowel(c: u8) -> bool => match c {
-  'a', 'e', 'i', 'o', 'u' => true
-  _ => false
-}
+func is_vowel(c: u8) -> bool => c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u'
 
 // The number of vowels in text
 export func vowels(text: []u8) -> (n: u32) {
@@ -105,12 +102,10 @@ The compiler implements everything this reference describes except what this tab
 
 | Feature | What the compiler does with it | Described in |
 |---|---|---|
-| `match` patterns other than numbers, codepoints, bools, `_` and variant patterns on an enum | A tuple pattern and a struct constructor pattern are refused (`match cannot compare a tuple pattern yet: compare one field at a time`, `match cannot compare a struct pattern yet: ...`), a lower-case name as the whole pattern is refused on every subject (`a name as the whole pattern is not implemented: write _ and use the subject`), a part of a variant pattern is a name or `_` only (no nested patterns, no literals), and a guard (`(x, y) if x == y`) is a syntax error | [5.4](#54-match-expressions), [6.3](#63-patterns-in-match-arms) |
 | Generic enums (`Option(T)`), `let Some(x) = opt else { ... }`, qualified variant names (`Color.Red`) | Not parsed or refused: an enum is declared with no parameters, and a `let` takes no variant pattern | [2.9](#29-enum-types-algebraic-data-types) |
 | A function in an enum's payload, and a null-terminated array of an enum (`*[!]Color`) | Refused where the payload or the array type is written (`an enum payload cannot hold a function yet: (u32) -> u32, in Fn`, `a null-terminated array of an enum is not supported yet: Color`) | [Where an enum is allowed](#where-an-enum-is-allowed) |
 | Patterns in function signatures, `func to_polar Point(x, y) -> Polar(d, a)` | Reads the pattern as a generic type and refuses it (`'Point' is not a generic type`) | [6.2](#62-patterns-in-function-signatures) |
-| Struct constructor patterns in `if let` and `let`, `if let Point(x, y) = p`, `let Point(x, y) = p` | `if let` refuses one (`if let cannot compare a struct pattern yet: take it apart with let (x, y) = p`); in a `let` it is a syntax error. `let (x:, y:) = p` destructures a struct. `if let` takes the variant patterns of an enum | [6.4](#64-if-let-bindings), [6.5](#65-let-destructuring) |
-| Assigning a tuple of variables without `set`, `(q, r) = divmod(17, 5)` | A syntax error: write `set (q, r) = divmod(17, 5)` | [4.5](#45-assignment-and-compound-assignment) |
+| Struct constructor patterns in `if let` and `let`, `if let Point(x, y) = p`, `let Point(x, y) = p` | `if let` refuses one (`if let cannot compare a struct pattern yet: take it apart with let (x, y) = p`); in a `let` it is a syntax error. `let (x:, y:) = p` destructures a struct. `if let` takes the variant patterns of an enum | [6.3](#63-if-let-bindings), [6.4](#64-let-destructuring) |
 | Destructuring a global, `global (a, b) = (1, 2)` | Refused: `global destructuring is not supported yet` | [3.3](#33-variables) |
 | A type pun that loads or stores, `ptr.u32` as the `u32` at `ptr`, `ptr.u32 = v` | `ptr.u32` is the pointer as a `[*]u32`, so its value is that pointer, and assigning to it is refused: write `ptr.u32[0]` and `ptr.u32[0] = v` | [4.6](#46-pointer-operations) |
 | On `u128` and wider: `/`, `%`, the bit counts, and casts to and from a float | Refused (`'/' on u128 is not supported yet`, `cannot cast u128 to f64: not supported yet`) | [2.2](#22-primitive-types), [2.10](#explicit-casts) |
@@ -188,10 +183,10 @@ test "the first line is skipped" {
 
 An identifier (a name) starts with a lowercase ASCII letter `a`–`z` and goes on with ASCII letters, digits and `_`. It names a variable, a parameter, a function, a field, a `def`, a `data` block or a global: `count`, `prime32_1`, `merge_round64`, `my_var_2`, `x2`.
 
-- A name never starts with `_`, a digit or an uppercase letter: `_count`, `2x` and `Count` are not names (`Count` is a type name, [1.3](#13-type-identifiers)). `_` alone is not a name either: it is the wildcard of a match arm ([6.3](#63-patterns-in-match-arms)), the length left to the compiler in `[_]T`, and a part of a `let` or `set` pattern, or a loop variable, that binds nothing ([6.5](#65-let-destructuring)).
+- A name never starts with `_`, a digit or an uppercase letter: `_count`, `2x` and `Count` are not names (`Count` is a type name, [1.3](#13-type-identifiers)). `_` alone is not a name either: it is the length left to the compiler in `[_]T`, and a part of a binding or variant pattern, or a loop variable, that binds nothing ([6.4](#64-let-destructuring)).
 - A `-` is never part of a name: `n-1` is `n` minus 1, with or without spaces, and the formatter prints every binary `-` with them.
 - Names are ASCII: another letter in a name is a syntax error where it stands (`let größe = 1`, at the `ö`). A wasm name is ASCII, and so is a name of the module's exports and imports.
-- A keyword is reserved only as a whole word: `if_x`, `memory_size`, `true_ish` and `format` are names ([1.4](#14-reserved-keywords)). The names of the primitive types (`u8`, `i32`, `f64`, `bool`, …) and of the builtins (`max`, `memcpy`, …) are not reserved, though naming a variable `u8` only confuses its reader.
+- A keyword is reserved only as a whole word: `if_x`, `memory_size`, `true_ish` and `format` are names ([1.4](#14-reserved-keywords)). The names of the primitive types (`u8`, `i32`, `f64`, `bool`, …) and of the builtins (`max`, `sqrt`, …) are not reserved, though naming a variable `u8` only confuses its reader.
 
 Names are written in `snake_case`: `prime32_1`, `max_wisps`.
 
@@ -335,11 +330,40 @@ These words are reserved: none of them is a name, so none can name a variable, a
 
 | Kind | Keywords |
 |------|----------|
-| Control flow | `if` `elif` `else` `match` `while` `for` `in` `loop` `break` `continue` `return` `when` `defer` |
-| Declarations | `func` `let` `set` `global` `def` `data` `type` `enum` `import` `export` `memory` `comptime` |
+| Control flow | `if` `elif` `else` `while` `for` `in` `loop` `break` `continue` `return` `when` `defer` |
+| Declarations | `func` `let` `global` `def` `data` `type` `enum` `import` `export` `memory` `comptime` |
+| Removed, still reserved | `match` `set` |
 | Values and operators | `true` `false` `mut` `as` `sizeof` |
 
 A keyword is a whole word: followed by a letter, a digit or `_` it is part of a longer name (`iffy`, `format`, `memory_size`). A name holds no `-`: `memory-size` is the keyword `memory`, a minus and `size`, a syntax error. `enum` declares an enum type ([2.9](#29-enum-types-algebraic-data-types)).
+
+`match` and `set` were part of the language and were removed. They stay reserved, and the parser points from either to what replaces it: an `if` chain, with `if let` and `elif let` for an enum ([6.3](#63-if-let-bindings)), and an assignment through a pattern ([4.5](#assigning-several-variables)).
+
+<!-- spec:begin compile -->
+
+```ents
+func f(a: u32, b: u32) -> u32 {
+  set a, b = (b, a)
+  return a
+}
+```
+
+```errors
+set was removed: assign through a pattern, (a, b) = v, or to one variable, x = v
+```
+
+```ents
+func f(k: u32) -> u32 => match k {
+  0 => 1
+  _ => 2
+}
+```
+
+```errors
+match was removed: write if, elif and else, and take an enum apart with if let and elif let, if let Rgb(r, g, b) = c { ... } elif let Grey(v) = c { ... }
+```
+
+<!-- spec:end -->
 
 Two words have a meaning only where they stand, and are names everywhere else: `assert` at the start of a statement, and `test` at the start of a declaration (a test block). Messages name the type of a constant that has no type yet `int(300)` or `float(1.5)` ([Comptime Literal Promotion](#comptime-literal-promotion)), but `int` and `float` are names, not keywords, and no type is written with them.
 
@@ -741,7 +765,7 @@ A string is never a character: next to a number, given for one or matched agains
 
 Single quotes hold one codepoint, not a string. The character between them is one codepoint (a Unicode scalar value, never a byte of its UTF-8 encoding), and it is exactly the integer literal of its value, as if the number were written in its place. The escapes are a string's, with `\xHH` the codepoint `HH`, and a double quote needs no escape (`'"'` is 34).
 
-It is the value itself, as a parenthesised value is (`'a'` is `(97)`, which is `97`), so it compares, computes, assigns, passes and matches as its number does. It has the type of where it is used, and has to fit it as that number would: `'é'` is 233, which a `u8` holds, and `'ā'` is 257, which a `u8` does not (`cannot assign int(257) to u8`). So `'é'` is not the bytes `é` has in UTF-8 text: to find it there, look for the string `"é"`, two bytes.
+It is the value itself, as a parenthesised value is (`'a'` is `(97)`, which is `97`), so it compares, computes, assigns and passes as its number does. It has the type of where it is used, and has to fit it as that number would: `'é'` is 233, which a `u8` holds, and `'ā'` is 257, which a `u8` does not (`cannot assign int(257) to u8`). So `'é'` is not the bytes `é` has in UTF-8 text: to find it there, look for the string `"é"`, two bytes.
 
 <!-- spec:begin compile -->
 
@@ -750,10 +774,7 @@ def newline = '\n'
 
 func is_lower(c: u8) -> bool => c >= 'a' && c <= 'z'
 func digit(c: u8) -> u8 => c - '0'
-func vowel(c: u8) -> bool => match c {
-  'a', 'e', 'i', 'o', 'u' => true
-  _ => false
-}
+func vowel(c: u8) -> bool => c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u'
 
 test "a codepoint is its number" {
   assert 'a' == 97
@@ -1239,7 +1260,9 @@ Two declarations give a literal a name. `def` names a constant: an integer, a fl
 
 Encantis has no statement separator. A block is a sequence of statements and a module a sequence of declarations, each ending where its grammar ends; line breaks are whitespace like any other. `;` is a syntax error between statements (it appears only in a repeat literal, `[v; n]`). Two statements may share a line, `let a = 1 let b = 2`, but one statement per line is how Encantis is written.
 
-An expression goes on as far as the next token can continue it, across line breaks. So a line that starts with a token that can continue an expression continues the expression of the line before: `(` makes a call, `[` an index, `.` a member, and a binary operator (`+`, `-`, `*`, `&&`, `??`, …) an operation, as do `as` and `:`. Breaking a long expression before an operator is fine for that reason, and a statement that starts with `(` or `[` after one that ends in an expression joins it.
+An expression goes on as far as the next token can continue it, across line breaks. So a line that starts with a token that can continue an expression continues the expression of the line before: `[` makes an index, `.` a member, and a binary operator (`+`, `-`, `*`, `&&`, `??`, …) an operation, as do `as` and `:`. Breaking a long expression before an operator is fine for that reason, and a statement that starts with `[` after one that ends in an expression joins it.
+
+`(` is the exception: a `(` that starts a line starts a statement, and never makes a call of the expression before it. That is what lets an assignment through a pattern, `(a, b) = (b, a)`, follow any statement ([4.5](#assigning-several-variables)). A call's arguments start on the line of what is called, `g(` and then its arguments on the lines after; a comment between the two is a line break all the same. Inside parentheses or brackets a `(` on a new line is an operand as anywhere, as after a binary operator.
 
 <!-- spec:begin compile -->
 
@@ -1250,11 +1273,31 @@ test "an expression continues on the next line" {
   let a: u32 = 2
   let b = a
     + 3
+  let c = g(
+    a)
+  let d = a
+  (b, c) = (c, b)               // a statement of its own, not a call of a
+  let e = a +
+    (b)
+  assert b == 20
+  assert c == 5
+  assert d == 2
+  assert e == 22
+}
+```
+
+```ents
+func g(x: u32) -> u32 => x
+func f() -> u32 {
+  let a: u32 = 2
   let c = g
   (a)
-  assert b == 5
-  assert c == 20
+  return c
 }
+```
+
+```errors
+'g' is a function, which has no run-time value yet
 ```
 
 <!-- spec:end -->
@@ -1315,7 +1358,7 @@ A compound value is several values held together, and it is held the way its par
 | Fixed array ([2.4](#24-fixed-arrays-value-type)) | `[4]u32` | N elements of one type | `[k]`, `k` a constant | one per element |
 | Slice ([2.6](#26-slices)) | `[]u8` | a pointer and a length | `.ptr`, `.len`, `[i]` | two `i32`s |
 
-A function with several results returns them as a tuple. `let` takes a tuple or a struct apart by position (`let q, r = f()` is `let (q, r) = f()`) or by name (`let (x:, y:) = p` binds the fields `x` and `y`), and `set` does the same to variables that already exist ([6.5](#65-let-destructuring)):
+A function with several results returns them as a tuple. `let` takes a tuple or a struct apart by position (`let (q, r) = f()`) or by name (`let (x:, y:) = p` binds the fields `x` and `y`), and the same pattern without `let` assigns variables that already exist ([4.5](#assigning-several-variables)):
 
 <!-- spec:begin compile -->
 
@@ -1326,11 +1369,11 @@ func divmod(a: u32, b: u32) -> (u32, u32) => (a / b, a % b)
 func swap(p: Point) -> Point => (p.y, p.x)
 
 test "taken apart by position or by name" {
-  let q, r = divmod(17, 5)
+  let (q, r) = divmod(17, 5)
   assert q == 3 && r == 2
   let (x:, y:) = swap(Point(1.0, 2.0))
   assert x == 2.0 && y == 1.0
-  set (q, r) = divmod(9, 4)
+  (q, r) = divmod(9, 4)
   assert q == 2 && r == 1
   let p = Point(3.0, 4.0)
   assert p.0 == p.x
@@ -1597,7 +1640,6 @@ cannot assign u8#200 to u32#100
 - inside an `if` or `elif` branch (it holds), and in the later `elif` and `else` branches (the earlier conditions are false), also in an `if` with `if let` or `elif let` branches, whose values are no conditions and narrow nothing;
 - in the rest of a block after `return ... when c`, `break when c` or `continue when c` (`c` is false);
 - in the rest of a block after an `if`, where it holds in every branch of the `if` that can reach its end. A branch that always exits (its last statement is a `return`, `break` or `continue` with no `when`) reaches no end. One that does knows its own condition and the earlier ones' being false, and an `if` with no `else` also ends where all its conditions are false. So `c` is false after `if c { return 0 }`, `x` is a `u32#12` after `if x < 12 { ... } else { return 0 }`, and after `if x < 4 { ... } elif x < 8 { ... } else { return 0 }` it is a `u32#8`, the wider of the two that end. A branch of an `if let` or `elif let` that can reach the end narrows nothing after the `if`;
-- in a `match` arm whose patterns are all numbers, where the subject is a variable: `3 => ...` makes it a `u32#4` in the arm, and `1, 5 => ...` a `u32#6`, below the largest of them.
 
 `!` turns a whole condition around, a comparison or an `&&` or `||` of comparisons: inside `if !(x >= 12 || y >= 12)` both are below 12, and so they are after `if !(x < 12 && y < 12) { return 0 }`. `&&` combines bounds, each side narrowing its own variable whatever the other side is (`x < 8 && y < n` narrows `x` though `n` is a variable). `||` narrows only where it is false: inside `if x < 4 || y < 4` neither is narrowed. The comparison written is the bounds check, so nothing else runs.
 
@@ -1629,7 +1671,7 @@ func first(x: u32) -> u8 {
   if x < buf.len { buf[x] += 1 } else { return 0 }
   return buf[x]                  // the else exits: x < 12 is all that reaches here
 }
-func third(x: u32) -> u8 => match x { 3 => buf[x], 1, 5 => buf[x] + 1, _ => 0 }
+func third(x: u32) -> u8 => if x == 3 { buf[x] } elif x == 5 { buf[x] + 1 } else { 0 }
 func flipped(x: u32) -> u8 {
   if 3 == x { return buf[x] }    // the constant on the left narrows too
   return 0
@@ -1676,13 +1718,13 @@ test "an if let among the branches narrows nothing" {
 
 Compare with the array's own `.len`, or with the `def` that sizes it, rather than writing its length again.
 
-Nothing else narrows: a signed variable, a field (`c.at < 12`), a comparison with a variable, a `while` condition, a `match` arm with a pattern that is no number (`_ =>` or a name), and an `assert` (`assert x < 12` traps when it is false, but the code after it still sees a plain `u32`: write `return ... when x >= 12`). A `let` that copies a field is a variable of the field's type, its range included, and narrows like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
+Nothing else narrows: a signed variable, a field (`c.at < 12`), a comparison with a variable, a `while` condition, and an `assert` (`assert x < 12` traps when it is false, but the code after it still sees a plain `u32`: write `return ... when x >= 12`). A `let` that copies a field is a variable of the field's type, its range included, and narrows like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
 
-**How long it lasts.** A narrowing lasts from the comparison up to the variable's first assignment after it, in the order the code is written. A variable is assigned where it is the root of an assignment's target that assigns it (`x = v`, `x += v`), a name in a `set` pattern (`set (i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in, and in the branches written after it. Three places end it earlier:
+**How long it lasts.** A narrowing lasts from the comparison up to the variable's first assignment after it, in the order the code is written. A variable is assigned where it is the root of an assignment's target that assigns it (`x = v`, `x += v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in, and in the branches written after it. Three places end it earlier:
 
 - a loop that assigns the variable anywhere in it ends the narrowing where the loop starts, since a later pass reads what an earlier one wrote: after `return when x >= 12`, `loop { buf[x] = 1  x += 1 }` is refused;
-- a block's nested functions, where one of them writes the variable, end it at the first of them, since any of them can be called from there;
-- code that may run later than it is written, the body of a nested function declared where the variable is narrowed and a deferred expression ([Defer](#defer)), is narrowed only where nothing the comparison narrows assigns the variable at all.
+- a block's nested functions, where one of them writes the variable, end it at the first nested function of the block, even one declared before the one that writes it;
+- code that may run later than it is written, the body of a nested function declared where the variable is narrowed and a deferred call ([Defer](#defer)), is narrowed only where nothing the comparison narrows assigns the variable at all.
 
 What the comparison narrows starts with the conditions the bounds come from, since code later in a condition runs after the comparison: for a branch, its own condition and the conditions before it in the chain; for the rest of a block, the guard's condition or the whole `if`. An assignment before the comparison does not count, even one earlier in the same loop body, since the comparison runs again on each pass: in `loop { m += k  break when m >= 12  buf[m] = 1 }`, `m` is narrowed at `buf[m]`. So the loop that tests, indexes and then steps, `loop { break when i >= buf.len  buf[i] = 1  i += 1 }`, is proven, and so is a step known only at run time, `m += k`, after the index. Where the program's own logic keeps an index in range, say so this way, or by a cast after an `assert` (**A cast is a promise**, below), rather than with an `if let` that has no `else`, which skips the write silently.
 
@@ -1743,7 +1785,7 @@ writing to an element needs an index known to be in range
 runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
 ```
 
-An assignment in a later operand of the condition, in an earlier condition of the chain, or in a `set` pattern counts as well:
+An assignment in a later operand of the condition, in an earlier condition of the chain, or through a pattern counts as well:
 
 ```ents
 data buf = [1:u32, 2, 3, 4]
@@ -1771,7 +1813,7 @@ func c3(i: u32) -> u32 {
 func s(i: u32) -> u32 {
   let j: u32 = 0
   if i < 4 {
-    set (i, j) = (100000, 0)
+    (i, j) = (100000, 0)
     return buf[i]
   }
   return j
@@ -2022,14 +2064,14 @@ test "pointers" {
 
 <!-- spec:end -->
 
-**An address from a number.** A plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) is an address, and only `as` makes one of a number, a constant (`0x100 as *u8`) or a value of an integer type (`x as *u32`, [2.10](#explicit-casts)): `let p: *u8 = 256` is `cannot assign int(256) to *u8: only 'as' makes an address of a number (256 as *u8)`. A global of a plain pointer given no value starts at the address 0: `global words: [*]mut u32` is a pointer that a function sets before it is used. A slice is never a number: `cannot assign int(0) to []u8`. A plain pointer 0 is an address like any other, not none, so nothing stops a read through it; where "no pointer" is meant, use an optional, `?*T` (below).
+**An address from a number.** A plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) is an address, and only `as` makes one of a number, a constant (`0x100 as *u8`) or a value of an integer type (`x as *u32`, [2.10](#explicit-casts)): `let p: *u8 = 256` is `cannot assign int(256) to *u8: only 'as' makes an address of a number (256 as *u8)`. A global of a plain pointer that a function sets before it is used can start at the address 0: `global words: [*]mut u32 = 0 as [*]mut u32`. A slice is never a number: `cannot assign int(0) to []u8`. A plain pointer 0 is an address like any other, not none, so nothing stops a read through it; where "no pointer" is meant, use an optional, `?*T` (below).
 
 <!-- spec:begin compile -->
 
 ```ents
 data space = mut [0:u32; 4]
 
-global words: [*]mut u32              // the address 0, set before it is used
+global words: [*]mut u32 = 0 as [*]mut u32   // set before it is used
 
 func setup() { words = space }                 // *mut [4]u32 to [*]mut u32
 
@@ -2327,7 +2369,7 @@ In a table:
 - `m[i]` loads row pointer `i` (a stride of 4 bytes) and is a `*[M]T`, or a `*mut [M]T` when the table is mutable. `m[i][j]` then indexes that row.
 - Each index is bounds-checked on its own, by the rules of [4.7](#47-bounds-checked-indexing): `m[i]` against N (a slice's rows against its `.len`), `m[i][j]` against M; a constant or ranged index is proven at compile time. A row has no optional type: like an element of a value type, a row index that isn't proven is resolved where it is taken, with `if let r = m[i]` or `m[i] ?? other`. `??` and `if let` resolve the index they are given, so in `m[i][j] ?? 0` the row index still has to be in range. A many-pointer (`[*][M]T`) has no length, so its row index is never checked.
 - A mutable table passes where a read-only one is wanted, `*mut [N][M]T` for `*[N][M]T` or `[][M]T`, since a row's mutability is the table's; a generic `*[n][m]T` infers from it too.
-- `m.len` is N, the number of rows, and `m[i].len` is M. A row pointer is 4 bytes, so `m.len * 4` is the size of the table itself. That is what `memcpy` checks a length against, and a fill of the table takes a row pointer, never a number: `m[..] = 0` is refused ([Filling and Copying](#filling-and-copying)). A row is zeroed or copied as the array it is, `for row in m { row[..] = 0 }`, and in a deeper table each row of rows: `for row in m { for cells in row { cells[..] = 0 } }` for a `*mut [2][2][2]T`.
+- `m.len` is N, the number of rows, and `m[i].len` is M. A row pointer is 4 bytes, so `m.len * 4` is the size of the table itself. A range copy of a table copies its row pointers, and a fill of the table takes a row pointer, never a number: `m[..] = 0` is refused ([Filling and Copying](#filling-and-copying)). A row is zeroed or copied as the array it is, `for row in m { row[..] = 0 }`, and in a deeper table each row of rows: `for row in m { for cells in row { cells[..] = 0 } }` for a `*mut [2][2][2]T`.
 - `sizeof(*[N][M]T)` is 4, as for any pointer. `sizeof([N][M]T)` is `N × M × sizeof(T)`: that is the value, which lies in place as a field of a struct ([9.6](#96-structs-and-slices-in-memory)) or in registers. Reached where it lies in memory, it is packed, its rows one after another ([Fixed Arrays in Place](#fixed-arrays-in-place)), not a table.
 - `for row in m` binds each row pointer, as `m[i]` gives it: a `*[M]T`, or a `*mut [M]T` in a mutable table.
 - `let r = m[i]` is the row pointer, not a copy of the row; `m[i].*` loads the row as a `[M]T` value. A row passes where a `*[M]T` is expected, and like any `*[M]T` where a `[]T` is.
@@ -2557,7 +2599,7 @@ Point: field 'x' is given twice
 Point: field 'y' is given twice
 ```
 
-A tuple literal with names among its elements gives the fields the same way, wherever it meets a struct: as a variable's value (by `let`, `=` or `set`), an argument, a receiver, a returned value or a function's named results, a field of a larger struct, an element of an array, the value of a global or of `data`, the literal `&` lays out, a value stored through a pointer, or the value of a branch of an `if` or a `match` that is one of these. As a `Point`, `(y: 2.0, x: 1.0)` has an `x` of 1.0. A tuple literal without names gives the fields by position, whatever the struct calls them. Only a literal is taken by name: a value made elsewhere keeps its order, and one whose fields have the struct's names in another order is not that struct ([9.2](#structural-coercion)); it is given the struct's type where it is made. A slice is made from a tuple literal with the names `ptr` and `len`, in either order, as a struct is, so `(len: n, ptr: p)` is a slice too, though a slice is no struct ([2.1](#21-unified-value-model)):
+A tuple literal with names among its elements gives the fields the same way, wherever it meets a struct: as a variable's value (by `let`, `=` or a pattern), an argument, a receiver, a returned value or a function's named results, a field of a larger struct, an element of an array, the value of a global or of `data`, the literal `&` lays out, a value stored through a pointer, or the value of a branch of an `if` that is one of these. As a `Point`, `(y: 2.0, x: 1.0)` has an `x` of 1.0. A tuple literal without names gives the fields by position, whatever the struct calls them. Only a literal is taken by name: a value made elsewhere keeps its order, and one whose fields have the struct's names in another order is not that struct ([9.2](#structural-coercion)); it is given the struct's type where it is made. A slice is made from a tuple literal with the names `ptr` and `len`, in either order, as a struct is, so `(len: n, ptr: p)` is a slice too, though a slice is no struct ([2.1](#21-unified-value-model)):
 
 ```ents
 type Point = (x: f32, y: f32)
@@ -2725,14 +2767,14 @@ enum Json {
 
 enum Dir { North East South West }
 
-func tag(c: Color) -> u32 => match c {
-  Red => 0
-  Blue => 1
-  Green => 2
-  Rgb => 3
-  Hsl => 4
-  Grey => 5
-  Darker => 6
+func tag(c: Color) -> u32 {
+  if let Red = c { return 0 }
+  elif let Blue = c { return 1 }
+  elif let Green = c { return 2 }
+  elif let Rgb = c { return 3 }
+  elif let Hsl = c { return 4 }
+  elif let Grey = c { return 5 }
+  elif let Darker = c { return 6 }
 }
 
 test "a variant's tag is its place" {
@@ -2755,10 +2797,7 @@ enum Color { Red, Rgb(r: u8, g: u8, b: u8), Grey(b: u8) }
 
 func paint(level: u8, r: u8) -> [3]Color => [Red, Grey(level), Rgb(r, b: 0, g: 0)]
 
-func green(c: Color) -> u8 => match c {
-  Rgb(g:) => g
-  _ => 0
-}
+func green(c: Color) -> u8 => if let Rgb(g:) = c { g } else { 0 }
 
 test "values and constructors" {
   let cs = paint(7, 200)
@@ -2794,7 +2833,7 @@ unknown identifier 'Purple'
 
 <!-- spec:end -->
 
-A value is read only by `match`, `if let` and `elif let` ([6.3](#pattern-matching-on-enums), [6.4](#64-if-let-bindings)): an enum has no members (`c.r` is `no field 'r' on type Color: take a variant apart with match or if let`), and `let (a, b) = c` is `cannot destructure non-tuple type: Color`. Assigning a variable of an enum sets all of it.
+A value is read only by `if let` and `elif let` ([6.3](#63-if-let-bindings)): an enum has no members (`c.r` is `no field 'r' on type Color: take a variant apart with if let`), and `let (a, b) = c` is `cannot destructure non-tuple type: Color`. Assigning a variable of an enum sets all of it.
 
 #### How variants are named
 
@@ -2831,10 +2870,7 @@ enum R { B }
 func f() -> R => B
 func g() -> u32 { let x = C
   return 0 }
-func h(q: Q) -> u32 => match q {
-  A => 1
-  C => 2
-}
+func h(q: Q) -> u32 => if let A = q { 1 } elif let C = q { 2 } else { 0 }
 ```
 
 ```errors
@@ -2843,7 +2879,7 @@ func h(q: Q) -> u32 => match q {
 
 <!-- spec:end -->
 
-In an expression a capitalised name is the module's: a variant, or a type (a struct's constructor). In a pattern the name is looked up among the variants of the value's enum, not in the module ([6.3](#pattern-matching-on-enums)). A type is not imported ([7.1](#71-imports)), so a module that uses another module's enum declares it again with all its variants, and takes all their names: a module cannot declare two enums that share a variant name, nor an enum whose variant is named as one of its types. With `enum Token { None, Word([]u8) }` in one library and `enum Json { None, Number(f64) }` in another, a module that uses both can declare only one of them, and so can name only that one's type and build only its values; it can still take the other's values apart, since a pattern finds its names in the value's enum. A qualified form, `Color.Red`, is a syntax error today and free for a later design that lets variants of two enums share a name.
+In an expression a capitalised name is the module's: a variant, or a type (a struct's constructor). In a pattern the name is looked up among the variants of the value's enum, not in the module ([Variant Patterns](#variant-patterns)). A type is not imported ([7.1](#71-imports)), so a module that uses another module's enum declares it again with all its variants, and takes all their names: a module cannot declare two enums that share a variant name, nor an enum whose variant is named as one of its types. With `enum Token { None, Word([]u8) }` in one library and `enum Json { None, Number(f64) }` in another, a module that uses both can declare only one of them, and so can name only that one's type and build only its values; it can still take the other's values apart, since a pattern finds its names in the value's enum. A qualified form, `Color.Red`, is a syntax error today and free for a later design that lets variants of two enums share a name.
 
 #### Identity
 
@@ -2855,10 +2891,7 @@ An enum type is structural, as a struct is ([2.8](#28-struct-types)): two enum t
 enum Shape { Dot, Circle(r: f32) }
 type Form = Shape
 
-func area(s: Form) -> f32 => match s {
-  Dot => 0.0
-  Circle(r) => 3.0 * r * r
-}
+func area(s: Form) -> f32 => if let Dot = s { 0.0 } elif let Circle(r) = s { 3.0 * r * r }
 
 test "a name for an enum is the enum" {
   assert area(Circle(2.0)) == 12.0
@@ -2915,7 +2948,7 @@ a null-terminated array of an enum is not supported yet: Cell holds E
 
 #### Zero
 
-The zero of an enum is its first variant, every part of its payload zero: in registers tag 0 and every slot 0. A `global` without a value is the zero, so is a named result when its function starts, and so is a `let` without a value, each time control reaches it, on every pass of a loop too ([3.3](#33-variables)). Bytes that are all zero load as the zero: `data` the value does not set, a fill of bytes with 0 (`(p as *mut [8]u8)[..] = 0`). Storing the zero is not zeroing the bytes: it writes tag 0 and the first variant's fields, and the other bytes keep what they held. A program that wants no default variant puts a unit variant first (`enum Slot { Empty, Full(u32) }`).
+The zero of an enum is its first variant, every part of its payload zero: in registers tag 0 and every slot 0. A named result is the zero when its function starts ([3.4](#34-functions)). Bytes that are all zero load as the zero: `data` the value does not set, a fill of bytes with 0 (`(p as *mut [8]u8)[..] = 0`). Storing the zero is not zeroing the bytes: it writes tag 0 and the first variant's fields, and the other bytes keep what they held. A program that wants no default variant puts a unit variant first (`enum Slot { Empty, Full(u32) }`).
 
 <!-- spec:begin compile -->
 
@@ -2924,7 +2957,6 @@ enum Color { Red, Blue, Green, Rgb(r: u8, g: u8, b: u8), Grey(b: u8) }
 
 data cell = mut [Rgb(1, 2, 3)]     // a *mut [1]Color
 data cells = mut [Red; 8]          // forty zero bytes
-global none: Color
 
 test "storing the zero leaves the other bytes" {
   cell[0] = Red
@@ -2933,19 +2965,11 @@ test "storing the zero leaves the other bytes" {
   assert if let Red = cell[0] { true } else { false }
 }
 
-test "zeroed memory and a global without a value are the zero" {
-  assert if let Red = cells[7] { true } else { false }
-  assert if let Red = none { true } else { false }
-}
+func first() -> (c: Color) { }
 
-test "a let without a value is the zero where it is declared" {
-  let seen: u32 = 0
-  for i in 3 {
-    let c: Color
-    if let Red = c { seen += 1 }
-    c = Grey(1)
-  }
-  assert seen == 3                 // each pass's c is Red again
+test "zeroed memory and a named result are the zero" {
+  assert if let Red = cells[7] { true } else { false }
+  assert if let Red = first() { true } else { false }
 }
 ```
 
@@ -2953,9 +2977,9 @@ test "a let without a value is the zero where it is declared" {
 
 #### Operators, casts and sizeof
 
-`==` and `!=` compare two values of one enum **whose every variant is a unit variant**, by their tags. On an enum with a payload variant, `==` is `'==' cannot be applied to Color and Color: an enum with a payload is compared with match or if let`. No other operator takes an enum, and no builtin does: an enum of unit variants is one `i32` in wasm, and no integer to the checker. Refused as for a struct: arithmetic, bitwise and shift operators (`'+' cannot be applied to Dir and int(1)`), `<` and the other orderings (`'<' cannot be applied to Dir and Dir`), unary operators (`'-' needs a number, not Dir`), compound assignment, builtins (`min requires a numeric type, got Dir`), an index, a loop count (`cannot iterate over Dir: ...`), and a condition (`condition must be bool, not Dir`). A refused arithmetic, bitwise or shift operator, unary `-` or `~`, or builtin is a refused value, on an enum as on any other type: where its result is used, as `d & 1` returned for a `u32`, nothing more is said. A comparison or a logical operator (`<`, `==`, `!`, `&&`) is a `bool` whatever it is given, so what it is used for is checked as a `bool` is: `d < e` returned for a `u32` is also `cannot assign bool to u32`.
+`==` and `!=` compare two values of one enum **whose every variant is a unit variant**, by their tags. On an enum with a payload variant, `==` is `'==' cannot be applied to Color and Color: an enum with a payload is compared with if let`. No other operator takes an enum, and no builtin does: an enum of unit variants is one `i32` in wasm, and no integer to the checker. Refused as for a struct: arithmetic, bitwise and shift operators (`'+' cannot be applied to Dir and int(1)`), `<` and the other orderings (`'<' cannot be applied to Dir and Dir`), unary operators (`'-' needs a number, not Dir`), compound assignment, builtins (`min requires a numeric type, got Dir`), an index, a loop count (`cannot iterate over Dir: ...`), and a condition (`condition must be bool, not Dir`). A refused arithmetic, bitwise or shift operator, unary `-` or `~`, or builtin is a refused value, on an enum as on any other type: where its result is used, as `d & 1` returned for a `u32`, nothing more is said. A comparison or a logical operator (`<`, `==`, `!`, `&&`) is a `bool` whatever it is given, so what it is used for is checked as a `bool` is: `d < e` returned for a `u32` is also `cannot assign bool to u32`.
 
-No cast takes or gives an enum value, but a cast to its own type: `c as u32` is `cannot cast Color to u32: an enum is no number; match on it`, and `3 as Dir` is `cannot cast int(3) to Dir: an enum value is made by naming its variant`. A pointer to an enum casts as any pointer does ([Explicit Casts](#explicit-casts)): `p as *u8` reads its tag's byte. Such a cast, `memcpy` and a host that writes memory are the ways a tag no variant has gets into memory.
+No cast takes or gives an enum value, but a cast to its own type: `c as u32` is `cannot cast Color to u32: an enum is no number; take it apart with if let`, and `3 as Dir` is `cannot cast int(3) to Dir: an enum value is made by naming its variant`. A pointer to an enum casts as any pointer does ([Explicit Casts](#explicit-casts)): `p as *u8` reads its tag's byte. Such a cast, a range copy of bytes and a host that writes memory are the ways a tag no variant has gets into memory.
 
 `sizeof(E)` is the tag's bytes plus the largest payload's bytes ([Memory Representation](#memory-representation)): 1 for `Dir`, 5 for `Color`, 9 for `Json`. It is also the stride of `[*]E`, `*[N]E` and `[]E`.
 
@@ -2997,13 +3021,13 @@ func l(d: Dir) -> Dir => min(d, East)
 ```
 
 ```errors
-'==' cannot be applied to Color and Color: an enum with a payload is compared with match or if let
+'==' cannot be applied to Color and Color: an enum with a payload is compared with if let
 '+' cannot be applied to Dir and int(1)
 '<' cannot be applied to Dir and Dir
 operand of '!' must be bool, not Dir
 cannot iterate over Dir: use a count, a slice, or a pointer to a fixed-size array
 condition must be bool, not Dir
-cannot cast Color to u32: an enum is no number; match on it
+cannot cast Color to u32: an enum is no number; take it apart with if let
 cannot cast int(3) to Dir: an enum value is made by naming its variant
 '&' cannot be applied to Dir and int(1)
 '-' needs a number, not Dir
@@ -3025,7 +3049,7 @@ cannot assign bool to u32
 
 <!-- spec:end -->
 
-In the limits of [2.12](#212-limits) an enum counts 1, each variant 1, and each payload field what its type counts: `Dir` is 5 parts and `Color` 17. So an enum has at most 65535 unit variants, and its tag in memory is a `u8` or a `u16`. Held by value, an enum is 1 + its slots registers ([Stack Representation](#stack-representation)), counted toward the registers of a function as a struct's fields are; a variant written into memory, `p.* = Small(0)`, counts only its fields' values, as it is stored as the struct of its tag and fields. A match on an enum in memory loads it whole first, so it counts whole. Where an enum's value goes over the limit, the error says to keep its large payload behind a pointer, since the enum is held whole wherever its value is used: `Big(bytes: *[60000]u8)`, not `Big(bytes: [60000]u8)`.
+In the limits of [2.12](#212-limits) an enum counts 1, each variant 1, and each payload field what its type counts: `Dir` is 5 parts and `Color` 17. So an enum has at most 65535 unit variants, and its tag in memory is a `u8` or a `u16`. Held by value, an enum is 1 + its slots registers ([Stack Representation](#stack-representation)), counted toward the registers of a function as a struct's fields are; a variant written into memory, `p.* = Small(0)`, counts only its fields' values, as it is stored as the struct of its tag and fields. An `if let` on an enum in memory loads it whole first, so it counts whole. Where an enum's value goes over the limit, the error says to keep its large payload behind a pointer, since the enum is held whole wherever its value is used: `Big(bytes: *[60000]u8)`, not `Big(bytes: [60000]u8)`.
 
 `D13` below is 32767 parts (a struct is 1 and its fields what they count, `D0` 3), so `H` is 1 + 1 + 2 × 32767 = 65536 parts, the limit, and `I`, one variant more, is over it.
 
@@ -3078,7 +3102,7 @@ func copy(p: *mut Blob, q: *Blob) { p.* = q.* }
 ```
 
 ```errors
-function 'copy' needs more than 50000 registers, the most a wasm function has (here Blob is 60001) — an enum is held whole in registers wherever its value is used (a load, a store, a match): keep a large payload behind a pointer (a field *[N]T, not [N]T)
+function 'copy' needs more than 50000 registers, the most a wasm function has (here Blob is 60001) — an enum is held whole in registers wherever its value is used (a load, a store, an if let): keep a large payload behind a pointer (a field *[N]T, not [N]T)
 ```
 
 <!-- spec:end -->
@@ -3205,10 +3229,7 @@ enum Wide { B0, B1, B2, B3, B4, B5, B6, B7, B8, B9, B10, B11, B12, B13, B14, B15
 data bytes = mut [A255, A0]
 data wides = mut [B256, B1]
 
-func is_last(p: *Wide) -> bool => match p.* {
-  B256 => true
-  _ => false
-}
+func is_last(p: *Wide) -> bool => if let B256 = p.* { true } else { false }
 
 test "a tag is a u8 up to 256 variants, then a u16" {
   assert sizeof(Byte) == 1 && sizeof(Wide) == 2
@@ -3233,9 +3254,9 @@ Grey:   [5][b][__][__][__]      Object:  [5][ptr ptr ptr ptr][len len len len]
 Darker: [6][ptr ptr ptr ptr]
 ```
 
-**Loads.** An enum is loaded by reading its tag, then the fields of the variant the tag names into their slots, the other slots 0: the tag's load, then one `if` for each payload variant, each in the `else` of the one before (with more than 64 payload variants, or where they would nest too deep, these are flat, as a long `match` is, [11.3](#113-control-flow-instructions)). The address is evaluated once. A tag no variant has is not checked by a load; a `match` on it traps ([5.4](#54-match-expressions)). Every read of an enum in memory as a value is this load: `let c = p.*`, `for c in xs`, an argument, a `match` or `if let` on a place in memory.
+**Loads.** An enum is loaded by reading its tag, then the fields of the variant the tag names into their slots, the other slots 0: the tag's load, then one `if` for each payload variant, each in the `else` of the one before (with more than 64 payload variants, or where they would nest too deep, these are flat, [11.3](#113-control-flow-instructions)). The address is evaluated once. A tag no variant has is not checked by a load; an `if let` chain that names every variant traps on it ([Variant Patterns](#variant-patterns)). Every read of an enum in memory as a value is this load: `let c = p.*`, `for c in xs`, an argument, an `if let` on a place in memory.
 
-**Stores.** A variant written there (`p.* = Grey(k)`) is stored as the struct of its tag and its fields; any other value (a variable, a call, a load) is computed whole, then its tag is stored, then one `if` for each payload variant stores that variant's fields from its slots (flat for more than 64, or where they would nest too deep, [11.3](#113-control-flow-instructions)). **The padding is never written**: not by a store, not by a range fill (which for elements that hold an enum is the fill loop, never one `memory.fill`, [Filling and Copying](#filling-and-copying)), not by the store of a struct that holds an enum. Only `memcpy`, a fill of bytes and a range copy move it, as bytes. A tag is stored in its width: a tag no variant has that comes from a host is stored truncated to its low 8 or 16 bits, and where those are a variant's tag the place then holds that variant, with whatever bytes its fields held before ([What the host sees](#what-the-host-sees)).
+**Stores.** A variant written there (`p.* = Grey(k)`) is stored as the struct of its tag and its fields; any other value (a variable, a call, a load) is computed whole, then its tag is stored, then one `if` for each payload variant stores that variant's fields from its slots (flat for more than 64, or where they would nest too deep, [11.3](#113-control-flow-instructions)). **The padding is never written**: not by a store, not by a range fill (which for elements that hold an enum is the fill loop, never one `memory.fill`, [Filling and Copying](#filling-and-copying)), not by the store of a struct that holds an enum. Only a fill of bytes and a range copy move it, as bytes. A tag is stored in its width: a tag no variant has that comes from a host is stored truncated to its low 8 or 16 bits, and where those are a variant's tag the place then holds that variant, with whatever bytes its fields held before ([What the host sees](#what-the-host-sees)).
 
 A struct, tuple or fixed array that holds an enum is loaded and stored part by part, in field order, its enum parts as above. A literal laid out in memory lays a variant out as its tag, its fields and zeros for the padding; a part only known when it runs is stored each time it runs. A variant is no literal by itself, as a constructor is none: one enum in `data` is the one-element array `data spot = mut [Red]`.
 
@@ -3251,10 +3272,7 @@ data doc: *[2]Json = [String("hi"), Number(1.5)]
 data room = mut [0:u8; 32]
 
 func bytes(p: *Color) -> [*]u8 => p as [*]u8
-func level(p: *Pixel) -> u8 => match p.c {
-  Grey(b) => b
-  _ => 0
-}
+func level(p: *Pixel) -> u8 => if let Grey(b) = p.c { b } else { 0 }
 
 test "the bytes of variants in data" {
   let b = palette as [*]u8
@@ -3329,9 +3347,9 @@ A ranged integer ([Ranged Integers](#ranged-integers)) widens as the type it ran
 A value widens wherever two operand types meet or a value meets a declared type:
 
 - **Operators.** The narrower operand of an arithmetic, bitwise or comparison operator widens to the other's type. That is the type of the result (`bool` for a comparison). When neither operand's type holds the other (`i32` and `u32`, `f32` and `i32`), it is an error: cast one side. The count of a shift is the exception, any integer type ([4.2](#42-bitwise-operators)).
-- **Declarations and assignments.** A `let` with a type, `=`, `set`, and compound assignment: in `x += n`, `n` widens to the type of `x`, never the other way.
+- **Declarations and assignments.** A `let` with a type, `=`, an assignment through a pattern, and compound assignment: in `x += n`, `n` widens to the type of `x`, never the other way.
 - **Calls and results.** Arguments, struct constructor fields, tuple and array literal elements, `return` values and expression bodies.
-- **Branches.** The branches of an `if` or `match` used as a value widen to the type it is used as (a typed `let`, an argument, a field, a function's result, as in `either` below), or, where nothing gives one, to the widest branch. An untyped constant branch that the widest typed branch's type does not hold counts as its own default type there: `if c { 200:u8 } else { 300 }` is an `i32` ([5.1](#51-conditionals)).
+- **Branches.** The branches of an `if` used as a value widen to the type it is used as (a typed `let`, an argument, a field, a function's result, as in `either` below), or, where nothing gives one, to the widest branch. An untyped constant branch that the widest typed branch's type does not hold counts as its own default type there: `if c { 200:u8 } else { 300 }` is an `i32` ([5.1](#51-conditionals)).
 - **Array literals.** The elements widen to the declared element type, or, without one, to the widest element: `[n, big]` with an `i32` and an `i64` is a `[2]i64`. The value of a repeat literal is an element too: `[n; 3]` for a `*[3]i64` widens `n`, and `[true; 3]` is not three `u32`s. Tuples among the elements agree field by field, as branches do: `[(1, 2), (3, 5000000000)]` is a `[2](i32, i64)`. Tuples that agree on no type (another count of fields, other names, the same names in another order) are of the first one's type, and each of the others meets it as it would any struct: `[(y: 1, x: 2), (x: 3, y: 4)]` has a second element with an `x` of 3 ([2.8](#struct-constructors)), and `(3, 4, 5)` after a `(1, 2)` is an error. A field that is a string of other lengths in each tuple is a slice, as strings of other lengths are by themselves (`["a", "bc"]` is a `[2][]u8`): `[("a", 1), ("bc", 2)]` is a `[2]([]u8, i32)`.
 
 <!-- spec:begin compile -->
@@ -3406,7 +3424,7 @@ cannot assign []u8 to []u16
 func pair(t: (i32, i32)) -> (i64, i64) => (t.0, t.1)    // a literal: each element widens
 
 test "a tuple literal widens element by element" {
-  let a, b = pair((-1, 2))
+  let (a, b) = pair((-1, 2))
   assert a == -1
   assert b == 2
 }
@@ -3699,7 +3717,7 @@ test "a constant is its exact value" {
 
 <!-- spec:end -->
 
-With nothing to type it, a constant expression takes the default that holds its value and every step: `5000000000 - 4999999999` is an `i64` subtraction. An `if` or a `match` of constants has the steps of each branch, and an operator with one as an operand is computed for each value it can have, each of which has to fit as a step does:
+With nothing to type it, a constant expression takes the default that holds its value and every step: `5000000000 - 4999999999` is an `i64` subtraction. An `if` of constants has the steps of each branch, and an operator with one as an operand is computed for each value it can have, each of which has to fit as a step does:
 
 <!-- spec:begin compile -->
 
@@ -3752,7 +3770,7 @@ cannot assign int(-1099511627776) to u32
 
 <!-- spec:end -->
 
-The branches of an `if` or `match` that are all constants make a constant too. Where nothing else types it, it takes the default that holds every branch, and each branch has to be a value of the type it ends up with. Branches that are tuples agree field by field, each field as it would by itself:
+The branches of an `if` that are all constants make a constant too. Where nothing else types it, it takes the default that holds every branch, and each branch has to be a value of the type it ends up with. Branches that are tuples agree field by field, each field as it would by itself:
 
 <!-- spec:begin compile -->
 
@@ -3763,17 +3781,13 @@ func pick(c: bool) -> i64 {
 }
 
 func step(d: i32) -> (i32, i32) {
-  let (dx, dy) = match d {
-    0 => (1, 0)
-    1 => (0, 1)
-    _ => (-1, -1)                  // dx and dy are i32s
-  }
+  let (dx, dy) = if d == 0 { (1, 0) } elif d == 1 { (0, 1) } else { (-1, -1) }   // dx and dy are i32s
   return (dx, dy)
 }
 
 test "constant branches take the default that holds them all" {
   assert pick(false) == 2147483648
-  let dx, dy = step(5)
+  let (dx, dy) = step(5)
   assert dx == -1
   assert dy == -1
 }
@@ -3866,7 +3880,7 @@ test "a cast says which conversion is meant" {
 
 <!-- spec:end -->
 
-A message about two types names them in this order. For an operator, the left operand, then the right: `mismatched operands for '+': u8 and i8` for `x + y` with `x: u8`, `y: i8`. For the elements of an array literal and the branches of an `if` or a `match`, the one that does not fit, then the type of those before it: `[1:u8, 2:i8]` is `elements have different types: i8 and u8`, and `if c { y } else { x }` is `branches have different types: u8 and i8`.
+A message about two types names them in this order. For an operator, the left operand, then the right: `mismatched operands for '+': u8 and i8` for `x + y` with `x: u8`, `y: i8`. For the elements of an array literal and the branches of an `if`, the one that does not fit, then the type of those before it: `[1:u8, 2:i8]` is `elements have different types: i8 and u8`, and `if c { y } else { x }` is `branches have different types: u8 and i8`.
 
 #### Explicit Casts
 
@@ -4076,7 +4090,7 @@ What can be done with the type written out can be done with its name:
 - A name for a pointer is dereferenced, one for a slice or an array has `.ptr`, `.len` and elements, and one for an optional is unwrapped by `if let` and `??`.
 - A literal is laid out for a name as for the type it names: `data list: S = [4, 5, 6]`, `let q: *A = &[1, 2, 3]`.
 - A pointer to an array becomes a slice under any of their names, and the conversions of [Every Implicit Conversion](#every-implicit-conversion) apply to names as to what they name.
-- A pointer to a name for an array is a pointer to that array in every use: with `type Row = [3]i32`, a `*Row` has `.len` 3, indexes, loops and converts as a `*[3]i32` does and is what `memcpy` takes, and with `type Grid = [2]Row` a `*Grid` is a `*[2][3]i32`, a table ([Nesting](#nesting)). That holds at every depth and through names of names: with `type Cube = [2][3][4]u8`, a `*Cube` is a table of tables as a `*[2][3][4]u8` is, and `c[1][2][3]` loads two row pointers before the byte.
+- A pointer to a name for an array is a pointer to that array in every use: with `type Row = [3]i32`, a `*Row` has `.len` 3, indexes, loops and converts and is ranged as a `*[3]i32` is, and with `type Grid = [2]Row` a `*Grid` is a `*[2][3]i32`, a table ([Nesting](#nesting)). That holds at every depth and through names of names: with `type Cube = [2][3][4]u8`, a `*Cube` is a table of tables as a `*[2][3][4]u8` is, and `c[1][2][3]` loads two row pointers before the byte.
 - A name for a struct is its constructor: `Pt(1, 2)` with `type Pt = Point` ([2.8](#struct-constructors)).
 - A name for an enum is that enum: `type Hue = Color` takes the same variants and patterns ([2.9](#identity)).
 - A name for a number is cast to with `as` (`n as Count`). `Count(n)` is no cast, and neither is `u32(n)` ([Explicit Casts](#explicit-casts)).
@@ -4130,7 +4144,7 @@ A program has these limits. Each is checked when it is compiled, and going over 
 | a type, written out in full | 65536 parts | the compiler writes types out to name and lay out values |
 | a function's parameters | 1000 registers | the WebAssembly JS API's limit for a function |
 | a function's results | 1000 registers | the same |
-| the value of an `if`, `if let`, `match` or `??` | 1000 registers | it is the results of a wasm block |
+| the value of an `if`, `if let` or `??` | 1000 registers | it is the results of a wasm block |
 | everything one function holds (parameters, variables, the values its code computes) | 50000 registers | the JS API's limit on a function's locals; it also keeps the body under the 7654321 bytes the API allows |
 | a program's globals | 1000000 registers | the JS API's limit for a module |
 | a program's imports, and the entry module's exports | 100000 each | the same |
@@ -4198,8 +4212,8 @@ A function is one wasm function, and every engine takes a wasm function of at mo
 
 - The parameters of a function are at most 1000 registers, and so are its results; so are those of an imported function and of a function type wherever it is written. It is said at the parameter or the result that goes over.
 - A nested function's parameters count, after its own, the registers of each variable it captures, and its results, after its own, the registers of each variable it writes ([Nested Functions](#nested-functions)). Going over is said at its name: `the parameters are 1001 registers with the variables 'g' captures, more than the 1000 a wasm function takes — pass a large value by pointer`, and `the results are 1001 registers with the variables 'h' writes, more than the 1000 a wasm function gives back — give a large value back through a pointer`. An instance of a generic given functions that capture counts the same way the variables it takes for them, after its own parameters and results ([8.6](#86-comptime-function-parameters)), and going over is said at the call that asks for the instance: `the parameters are 1001 registers with the variables the functions given capture, more than the 1000 a wasm function takes — pass a large value by pointer, in apply(k = ask.plus)`, and `the results are N registers with the variables the functions given write, more than the 1000 a wasm function gives back — give a large value back through a pointer, in <the instance>`.
-- The value an `if`, an `if let`, a `match` or a `??` gives is at most 1000 registers: it is the results of a wasm block.
-- A function needs at most 50000 registers in all: those of its parameters and of its variables (a named result, and what a `let`, a `for`, an `if let` or a match arm binds), and those of each value its code computes. Each expression counts its registers, one at least, as often as its code is written out: a fill `[x; N]` writes `x` out N times, a deferred expression is written at the end of its block and at each `return`, `break` and `continue` after it, and a `return` without a value gives the named results back, their registers read again each time. A literal is its elements, of which the constant ones are data where the literal is laid out in memory; and a place read only in part, or written, is not computed: `p.*` in `p.*[3]` and `p.* = v`, `rect` and `rect.origin` in `rect.origin.x`. Nor are the name of a function that is called, a type argument and the count of a fill. A value computes about as much code as it has registers, so this keeps the body within its limit as well. Going over is one error, at the value, the variable or the `return` that goes over, and none is said of a function with an error of its own. A test is a function of its own here, and so is each instance of a generic.
+- The value an `if`, an `if let` or a `??` gives is at most 1000 registers: it is the results of a wasm block.
+- A function needs at most 50000 registers in all: those of its parameters and of its variables (a named result, and what a `let`, a `for` or an `if let` binds), and those of each value its code computes. Each expression counts its registers, one at least, as often as its code is written out: a fill `[x; N]` writes `x` out N times, a deferred call is written at the end of its block and at each `return`, `break` and `continue` after it, and a `return` without a value gives the named results back, their registers read again each time. A literal is its elements, of which the constant ones are data where the literal is laid out in memory; and a place read only in part, or written, is not computed: `p.*` in `p.*[3]` and `p.* = v`, `rect` and `rect.origin` in `rect.origin.x`. Nor are the name of a function that is called, a type argument and the count of a fill. A value computes about as much code as it has registers, so this keeps the body within its limit as well. Going over is one error, at the value, the variable or the `return` that goes over, and none is said of a function with an error of its own. A test is a function of its own here, and so is each instance of a generic.
 
 A large value belongs in memory, behind a pointer, where a range copy `p[..] = q[..]` (`memory.copy`) and a range fill `p[..] = 0` (`memory.fill`) move it with one instruction whatever its length ([4.8](#48-slicerange-syntax)).
 
@@ -4248,21 +4262,12 @@ func f(n: u32) -> u32 {
   h()
   return g()
 }
-
-func apply(comptime k: () -> u32, x: [1000]u32) -> u32 => k() + x[0]
-
-func ask(n: u32) -> u32 {
-  let xs: [1000]u32 = [0; 1000]
-  func plus() -> u32 => n
-  return apply(plus, xs)                         // the instance takes xs and n
-}
 ```
 
 ```errors
 the parameters are 1001 registers with the variables 'g' captures, more than the 1000 a wasm function takes — pass a large value by pointer
 the parameters are 1001 registers with the variables 'h' captures, more than the 1000 a wasm function takes — pass a large value by pointer
 the results are 1001 registers with the variables 'h' writes, more than the 1000 a wasm function gives back — give a large value back through a pointer
-the parameters are 1001 registers with the variables the functions given capture, more than the 1000 a wasm function takes — pass a large value by pointer, in apply(k = ask.plus)
 ```
 
 <!-- spec:end -->
@@ -4272,8 +4277,8 @@ The modules of a program are one wasm module, which every engine takes with at m
 <!-- spec:begin compile -->
 
 ```ents
-export global a: [65535]u8
-export global b: [65535]u8
+export global a: [65535]u8 = [0; 65535]
+export global b: [65535]u8 = [0; 65535]
 ```
 
 ```errors
@@ -4284,7 +4289,7 @@ the program exports more than 100000 wasm functions, globals and memories, the m
 
 Brackets, and prefixes such as `-`, `*`, `?` and `[]` before what they apply to, nest at most 128 deep: `((((x))))` is four levels, and so is `*[]?*u8`. Deeper source is one error, `nested more than 128 deep`, before it is parsed.
 
-A function's code nests in wasm as its loops, `if`s, `match`es and expressions nest in its source: a `while` is a `block` and a `loop`, a `for` a `block`, a `loop` and a `block`, an `if` an `if`, a `match` an `if` for each arm or one `block` ([11.3](#113-control-flow-instructions)), and an operator an instruction around its operands. wabt reads nested code on a stack of its own, and code nested deeper than that holds makes it fail, or never finish. So the deepest instruction of a function counts with each one around it, as much as wabt's stack was seen to take for it at most, with a little to spare: a `block` or a `loop` 50 and an `if` 46 (30 and 28 where they are the condition of an `if`, as a `match` there is and each `||` of a chain `a || b || c` is), a float constant written in decimals 1200 (wabt reads one with the C library's `strtod`, whose stack frame is 8 KiB) and any other instruction 30, at most 7000 in all. That is 139 `block`s or `loop`s, 151 `if`s or 233 other instructions one inside another (the innermost counted), or a mix of them: 70 `while` loops one inside another are over the limit, 60 are not, and `x == 0 || x == 1 || ...` is within it up to 248 tests as a value, 247 as the condition of an `if` and 242 as that of a `while`. Going over is one error, at the function (or the test): `function 'run' nests its code 7620 deep in wasm, more than the 7000 that wasm text tools read`. It is found where the module is written out as wasm text (`encantis compile`, `wasm`, `run` and `test`), after the `match`es of a function too deep have been written again in the form that nests less, so `encantis check` does not say it.
+A function's code nests in wasm as its loops, `if`s and expressions nest in its source: a `while` is a `block` and a `loop`, a `for` a `block`, a `loop` and a `block`, an `if` an `if` for each branch or one `block` ([11.3](#113-control-flow-instructions)), and an operator an instruction around its operands. wabt reads nested code on a stack of its own, and code nested deeper than that holds makes it fail, or never finish. So the deepest instruction of a function counts with each one around it, as much as wabt's stack was seen to take for it at most, with a little to spare: a `block` or a `loop` 50 and an `if` 46 (30 and 28 where they are the condition of an `if`, as each `||` of a chain `a || b || c` is), a float constant written in decimals 1200 (wabt reads one with the C library's `strtod`, whose stack frame is 8 KiB) and any other instruction 30, at most 7000 in all. That is 139 `block`s or `loop`s, 151 `if`s or 233 other instructions one inside another (the innermost counted), or a mix of them: 70 `while` loops one inside another are over the limit, 60 are not, and `x == 0 || x == 1 || ...` is within it up to 248 tests as a value, 247 as the condition of an `if` and 242 as that of a `while`. Going over is one error, at the function (or the test): `function 'run' nests its code 7620 deep in wasm, more than the 7000 that wasm text tools read`. It is found where the module is written out as wasm text (`encantis compile`, `wasm`, `run` and `test`), after the `if` chains of a function too deep have been written again in the form that nests less, so `encantis check` does not say it.
 
 ## 3. Declarations
 
@@ -4296,7 +4301,7 @@ Where each declaration can stand:
 |---|---|
 | The module | every declaration: `func`, `def`, `data`, `global`, `type`, `enum`, `import`, `export`, `memory`, `test` |
 | A `test` block | `def`, `data`, `func`, `import`, nested `test` blocks, and statements |
-| A function body | statements only: `let`, `set`, assignments, loops, `return` and the rest of [5. Statements & Control Flow](#5-statements--control-flow), and expressions, and functions (a nested function, [Nested Functions](#nested-functions)) |
+| A function body | statements only: `let`, assignments, loops, `return` and the rest of [5. Statements & Control Flow](#5-statements--control-flow), and expressions, and functions (a nested function, [Nested Functions](#nested-functions)) |
 
 Anything else is a syntax error at its keyword: a `def`, `data`, `global` or `type` in a function body, a `global`, `type`, `enum`, `memory` or `export` in a test. `export` before a `func` in a body is a syntax error too (`export is written at module level: a function declared in a body cannot be exported`).
 
@@ -4502,7 +4507,7 @@ test "a def is its value, above its declaration too" {
 
 A `def` can stand wherever a constant can: in an expression, as the length in a type (`[n]u8`), the bound of a ranged integer (`u32#n`), the count of a repeat literal (`[0; n]`) or of a loop (`for i in n`), a comptime value argument ([8.7](#87-comptime-value-parameters)), a global's initializer and the values of `data`.
 
-A `def` is no variable: assigning it is an error (`cannot assign to 'k': it is not a variable`, [4.5](#45-assignment-and-compound-assignment)). A `let`, a loop variable, a match binding, a parameter and a named result cannot take a def's name (`'k' is already declared in this scope`, `'k' is already declared: a loop variable cannot reuse the name of a def`, `'k' is already declared: a parameter cannot reuse the name of a def`, [3.4](#34-functions)).
+A `def` is no variable: assigning it is an error (`cannot assign to 'k': it is not a variable`, [4.5](#45-assignment-and-compound-assignment)). A `let`, a loop variable, an `if let` binding, a parameter and a named result cannot take a def's name (`'k' is already declared in this scope`, `'k' is already declared: a loop variable cannot reuse the name of a def`, `'k' is already declared: a parameter cannot reuse the name of a def`, [3.4](#34-functions)).
 
 A `def` declared in a `test` block is that test's: it replaces the name inside that test only, and the rest of the module reads the name as if the test were not there.
 
@@ -4705,15 +4710,14 @@ A `let` declares a variable of a function; a `global` declares a variable of the
 |---|---|
 | `let x: T = v` | `x` of type `T`, set to `v` |
 | `let x = v` | `x` of the type of `v` |
-| `let x: T` | `x` of type `T`, zero (see below) |
-| `let (a, b) = v`, `let a, b = v` | one variable for each element of a tuple or a function's results, by position |
+| `let (a, b) = v` | one variable for each element of a tuple or a function's results, by position |
 | `let (x:, y: py) = v` | by field name: `x` and `py` hold the fields `x` and `y`; any of the fields, in any order ([6.1](#61-pattern-forms)) |
 | `let (a, (b, c)) = v` | nested, by position |
 | `let (a, b): (u32, u32) = v` | with a type for the whole |
-| `set a, b = v`, `set (x:, y:) = v` | assigns variables that exist, with the same patterns ([4.5](#45-assignment-and-compound-assignment)) |
-| `global x: T = v`, `global x = v`, `global x: T` | a variable of the module |
+| `(a, b) = v`, `(x:, y:) = v` | without `let`: assigns variables that exist, with the same patterns ([4.5](#assigning-several-variables)) |
+| `global x: T = v`, `global x = v` | a variable of the module |
 
-A `let` needs a type or a value (`let needs type annotation or initializer`), and so does a `global` (`global needs type annotation or initializer`). A pattern by position has a part for each element of the value, `_` for one it does not bind ([6.5](#65-let-destructuring)): `let (a, _, c) = (1, 2, 3)`; more parts than elements is an error (`tuple has 2 fields, but pattern has 3`), and so are fewer (`let (a, b) = (1, 2, 3)` is `tuple has 3 fields, but pattern has 2`). A named part binds a plain name, not a pattern. The list without parentheses takes no type (`let a, b: u32 = ...` is a syntax error): write `let (a, b): (u32, u32) = ...`. A global binds one name. **Not implemented:** destructuring a global, `global (lo, hi) = (1:u32, 2:u32)`: it is refused (`global destructuring is not supported yet`). Declare a global for each part.
+Every `let` and every `global` takes a value where it is declared: `let x: u32` is a syntax error, `a let takes a value: let x: T = v`, and `global x: u32` is `a global takes a value: global x: T = v`. A pattern by position has a part for each element of the value, `_` for one it does not bind ([6.4](#64-let-destructuring)): `let (a, _, c) = (1, 2, 3)`; more parts than elements is an error (`tuple has 2 fields, but pattern has 3`), and so are fewer (`let (a, b) = (1, 2, 3)` is `tuple has 3 fields, but pattern has 2`). A named part binds a plain name, not a pattern. Several names are written in parentheses: `let a, b = v` is a syntax error, `a let takes several names in parentheses: let (a, b) = v`. A global binds one name. **Not implemented:** destructuring a global, `global (lo, hi) = (1:u32, 2:u32)`: it is refused (`global destructuring is not supported yet`). Declare a global for each part.
 
 <!-- spec:begin compile -->
 
@@ -4726,10 +4730,10 @@ func body() -> Body => ((1.0, 2.0), (3.0, 4.0))
 test "binding forms" {
   let n: u32 = 17
   let half = n / 2                 // a u32, as n is
-  let q, r = divmod(n, 5)          // by position: 3 and 2
+  let (q, r) = divmod(n, 5)          // by position: 3 and 2
   let (pos:, vel: v) = body()      // by name: pos, and vel bound as v
   let (a, (b, c)) = (1, (2, 3))    // nested
-  set q, r = (r, q)                // existing variables: a swap
+  (q, r) = (r, q)                  // existing variables: a swap
   assert half == 8
   assert q == 2
   assert r == 3
@@ -4740,18 +4744,40 @@ test "binding forms" {
 
 ```ents
 global (lo, hi) = (1:u32, 2:u32)
-global spare
-
-func f() -> u32 {
-  let y
-  return 1
-}
 ```
 
 ```errors
 global destructuring is not supported yet
-global needs type annotation or initializer
-let needs type annotation or initializer
+```
+
+```ents
+func f() -> u32 {
+  let y: u32
+  return y
+}
+```
+
+```errors
+a let takes a value: let x: T = v
+```
+
+```ents
+global spare: u32
+```
+
+```errors
+a global takes a value: global x: T = v
+```
+
+```ents
+func f() -> u32 {
+  let a, b = (1:u32, 2:u32)
+  return a
+}
+```
+
+```errors
+a let takes several names in parentheses: let (a, b) = v
 ```
 
 ```ents
@@ -4768,32 +4794,30 @@ tuple has 3 fields, but pattern has 2
 
 <!-- spec:end -->
 
-**Zero where it is declared.** A `let` without a value is zero each time control reaches it: 0, `false`, a null pointer, an empty slice, none for an optional, and each part of a struct or array zero. In a loop's body it is zero again on every pass. A `let` with a value sets it each time control reaches the `let`, and a named result is zero when its function is entered ([3.4](#34-functions)). Wasm zeroes a local once per call, so a `let` without a value costs nothing but in a loop's body, where it is a `local.set` of zero for each wasm value it holds, on each pass.
+**A value where it is declared.** A `let` sets its variable each time control reaches it, so one in a loop's body starts each pass at its value; a value carried from one pass to the next is declared before the loop, as `total` is below. Every `let` has a value written, so no variable is ever read before it is given one. A named result is the one variable of a function that starts at zero: it is zero when its function is entered ([3.4](#34-functions)), as wasm zeroes a local.
 
 <!-- spec:begin compile -->
 
 ```ents
-func last_even(xs: []u32) -> u32 {
-  let found: u32                   // 0 until it is set
+func last_even(xs: []u32) -> (found: u32) {
   for x in xs {
     if x % 2 == 0 {
       found = x
     }
   }
-  return found
 }
 
 func counts(n: u32) -> u32 {
   let total: u32 = 0
   for i in n {
-    let seen: u32                  // zero on every pass
+    let seen: u32 = 0              // 0 again on every pass
     seen += 1
     total += seen
   }
   return total
 }
 
-test "a let without a value is zero where it is declared" {
+test "a variable starts at its value, a named result at zero" {
   assert last_even(&[3, 8, 5, 4, 7]) == 4
   assert last_even(&[1, 3]) == 0
   assert counts(3) == 3
@@ -4802,9 +4826,8 @@ test "a let without a value is zero where it is declared" {
 
 <!-- spec:end -->
 
-A value carried from one pass to the next is declared before the loop, as `total` is.
 
-A `let` declares a variable seen from the `let` to the end of the block it is in: the function's body, a branch of an `if` (`if let`, `elif`, `elif let` and `else` too), a loop's body, a match arm's block, or a block whose value is used (`let r = if c { let y = ... }`). Once the block has ended the name is free again: two blocks one after the other, or side by side, can each declare a variable of one name, of one type or of two (two branches, two match arms, the bodies of two loops). A variable is used only where it is seen: the name after its block is `unknown identifier 't': the let at 3:9 is seen to the end of its block only`. A value the code after a block needs is declared before the block, or is the block's value, `let t: u32 = if c { 1 } else { 2 }`. Its name is its own: it can't be the name of a parameter, a named result or another variable seen there, nor of a global, `def`, `data` block, function or import of the module (`'count' is already declared in this scope`), nor of a nested function of its function, declared before or after it (`'count' is already declared in 'f': a nested function's name is its own in the whole function that declares it`, [Nested Functions](#nested-functions)). The error ends with where the first declaration of the name is, as the line and column of the name there (the name a `let`, a parameter or a binding declares; the name after the keywords of a declaration of the module, the `k` of `def k`; an import's local name): `'t' is already declared in this scope (first declared at 3:9)`. A `let` in an inner block cannot take the name of a variable of a block around it, as in `hide` below: it would hide that variable for the rest of the block. So do the errors of a loop variable, an `if let` or `elif let` binding and a match binding that take a name already seen ([5.2](#52-loops)), of a parameter or a named result with a def's name ([3.4](#34-functions)), and of a nested function, or a parameter, named result or variable of one, that takes a name already declared ([Nested Functions](#nested-functions)). A third declaration of the name, and every later one, is told the place of the first, not of the one refused before it. In an instance of a generic the place is in the generic's source; told in another module, as the error of an instance of an imported generic is told at the call that asked for it ([8.8](#88-generics-across-modules)), it names its file, `(first declared at lib.ents:3:7)`, or, where another module of the program has a file of that name, its path from the directory of the file the program is built from, `(first declared at x/lib.ents:3:7)`. A nested function reads and assigns the variables of the function around it that are seen where the first nested function of its block is declared ([Nested Functions](#nested-functions)). The variables of a loop, an `if let` or `elif let` and a match arm are seen in their body only too, and may also take a function's name, which they hide there ([5.2](#52-loops)).
+A `let` declares a variable seen from the `let` to the end of the block it is in: the function's body, a branch of an `if` (`if let`, `elif`, `elif let` and `else` too), a loop's body, or a block whose value is used (`let r = if c { let y = ... }`). Once the block has ended the name is free again: two blocks one after the other, or side by side, can each declare a variable of one name, of one type or of two (two branches, the bodies of two loops). A variable is used only where it is seen: the name after its block is `unknown identifier 't': the let at 3:9 is seen to the end of its block only`. A value the code after a block needs is declared before the block, or is the block's value, `let t: u32 = if c { 1 } else { 2 }`. Its name is its own: it can't be the name of a parameter, a named result or another variable seen there, nor of a global, `def`, `data` block, function or import of the module (`'count' is already declared in this scope`), nor of a nested function of its function, declared before or after it (`'count' is already declared in 'f': a nested function's name is its own in the whole function that declares it`, [Nested Functions](#nested-functions)). The error ends with where the first declaration of the name is, as the line and column of the name there (the name a `let`, a parameter or a binding declares; the name after the keywords of a declaration of the module, the `k` of `def k`; an import's local name): `'t' is already declared in this scope (first declared at 3:9)`. A `let` in an inner block cannot take the name of a variable of a block around it, as in `hide` below: it would hide that variable for the rest of the block. So do the errors of a loop variable and an `if let` or `elif let` binding that take a name already seen ([5.2](#52-loops)), of a parameter or a named result with a def's name ([3.4](#34-functions)), and of a nested function, or a parameter, named result or variable of one, that takes a name already declared ([Nested Functions](#nested-functions)). A third declaration of the name, and every later one, is told the place of the first, not of the one refused before it. In an instance of a generic the place is in the generic's source; told in another module, as the error of an instance of an imported generic is told at the call that asked for it ([8.8](#88-generics-across-modules)), it names its file, `(first declared at lib.ents:3:7)`, or, where another module of the program has a file of that name, its path from the directory of the file the program is built from, `(first declared at x/lib.ents:3:7)`. A nested function reads and assigns the variables of the function around it that are declared before it ([Nested Functions](#nested-functions)). The variables of a loop and of an `if let` or `elif let` are seen in their body only too, and may also take a function's name, which they hide there ([5.2](#52-loops)).
 
 <!-- spec:begin compile -->
 
@@ -4907,16 +4930,16 @@ func use() -> u32 => g(u32, 5)
 
 **Globals.** A `global` is a variable of the module. It keeps its value from one call into the module to the next, and every function of the module reads and assigns it. Each is a mutable wasm global; one of a type that takes several wasm values (a slice, a struct, a wide integer) is that many wasm globals, one for each value, so it works as a local of the same type does. A global can be of any value type. A global imported from the host is read-only ([7.1](#71-imports)); one is exported with `export global` ([7.2](#72-exports)). A value that never changes is better a `def`, which costs nothing.
 
-A global starts as its initializer, or zero without one:
+A global starts as its initializer:
 
 <!-- spec:begin compile -->
 
 ```ents
 type Size = (w: i32, h: i32)
 
-global order: []i32                // two wasm globals: the pointer and the length, zero
+global order: []i32 = &[]          // two wasm globals: the pointer and the length
 global size: Size = Size(3, 4)     // one for each field
-global scratch: Size               // zero until it's set
+global scratch: Size = Size(0, 0)
 
 data primes = [2:i32, 3, 5, 7]
 
@@ -5017,7 +5040,7 @@ func count() {                                     // no result
 test "the four shapes of a function" {
   assert add(2, 3) == 5
   assert square(-4) == 16
-  let q, r = divmod(17, 5)
+  let (q, r) = divmod(17, 5)
   assert q == 3
   assert r == 2
   count()
@@ -5117,7 +5140,7 @@ func use() -> u32 => pick(lt, 1, 2)
 - a `return` (not `return ... when ...`),
 - a `loop` with no `break` out of it (a `break` in a loop nested inside it leaves only that loop, [`break` and `continue`](#break-and-continue), and does not count),
 - an `if` with an `else`, whose every branch ends in one of these, or
-- a `match` with a `_` arm, whose every arm ends in one of these.
+- an `if let` chain that names every variant of an enum ([Variant Patterns](#variant-patterns)), whose every branch ends in one of these.
 
 Anything else is `function 'f' can reach its end without returning a value`: any `while` loop, `while true` too, a statement after the last `return`, and a trailing value. Only that last statement is looked at: code after a statement that always returns, anywhere but at the end of the body, is accepted and never runs (`if c { return 1 } else { return 2 }` followed by `return 3` checks). With an unnamed result the last expression of a block body is not returned: write `return`, or an expression body (`=> if c { 1 } else { 2 }`). With named results the same last expression is the result (**Named results**, below): they are variables the body fills, and a trailing value fills them, while an unnamed result has no variable, and only `return` gives it.
 
@@ -5198,11 +5221,11 @@ return needs a value: the function returns u32
 
 <!-- spec:end -->
 
-**Named results.** Named results are variables of the function, declared in the signature, `-> (name: Type)`. Each starts at zero, as every variable of a function does ([3.3](#33-variables)). How the result is made:
+**Named results.** Named results are variables of the function, declared in the signature, `-> (name: Type)`. Each starts at zero, the one variable of a function that has no value written ([3.3](#33-variables)). How the result is made:
 
 - **The body ends, or a bare `return`:** the results are returned as they are.
-- **The body ends in an expression with a value:** that value replaces what the body assigned, and widens to the results' types as a `return` value does. Only the last statement counts, and only when it is an expression with a value, of any kind: arithmetic (`acc * 2`), a field (`p.x`), a comparison, a cast, an index, a call with a result, a literal, a variable, or an `if` with an `else` or a `match` whose every branch ends in a value or exits. So `n = 10` followed by `bump()` returns what `bump()` gives. A statement leaves the results as the body set them, and drops a value inside it: an assignment, a `let`, a loop, a call with no result, an `if` without an `else` (it is `()`). An `if` or a `match` last, of which one branch ends in a value and another in neither a value nor an exit, would drop that value on some paths, and is an error at the branch with no value: `n = 1` followed by `if c { 5 } else { n = 3 }` is `this branch ends in no value, while another gives the results one, which would be dropped: end it in a value too, or make the last statement no value`. A last line that starts with `(` or an operator continues the line before it ([1.6](#16-statements-and-line-breaks)): `n = 1` followed by a line `-v` is `n = 1 - v`. With several results, named or not, the value fills them *by position*, whatever its own fields are called, as `let a, b = f()` binds (an expression body and `return value` alike, so `func plain(n: u32) -> (u32, u32) => split(n)` returns `split`'s `hi` and `lo`): in `func flip(p: (u32, u32)) -> (y: u32, x: u32) => p`, `y` gets `p.0`, and a `(y: u32, x: u32)` value that ends a body with the results `(x: u32, y: u32)` puts its `y` in `x`. Only a tuple literal written with names fills them *by name* ([2.8](#struct-constructors)), also as the value of a branch of an `if` or a `match` (each branch is a value of its own, as in `picked` below). An expression body is such a value.
-- **`return value`:** stores its value in the results, then the deferred expressions run, and the results are returned as they then are, as at every exit ([Defer](#defer)): with `defer if n > 0 { n += 1 }`, `return 5` returns 6. With several results, the value fills them *by position*, as a value that ends the body does, whatever its own fields are called: in `flip` written with a block, `return p` gives `y` `p.0`. Only a tuple literal written with names fills them by name.
+- **The body ends in an expression with a value:** that value replaces what the body assigned, and widens to the results' types as a `return` value does. Only the last statement counts, and only when it is an expression with a value, of any kind: arithmetic (`acc * 2`), a field (`p.x`), a comparison, a cast, an index, a call with a result, a literal, a variable, or an `if` with an `else` (or an `if let` chain that names every variant) whose every branch ends in a value or exits. So `n = 10` followed by `bump()` returns what `bump()` gives. A statement leaves the results as the body set them, and drops a value inside it: an assignment, a `let`, a loop, a call with no result, an `if` without an `else` (it is `()`). An `if` last, of which one branch ends in a value and another in neither a value nor an exit, would drop that value on some paths, and is an error at the branch with no value: `n = 1` followed by `if c { 5 } else { n = 3 }` is `this branch ends in no value, while another gives the results one, which would be dropped: end it in a value too, or make the last statement no value`. A last line that starts with `(` or an operator continues the line before it ([1.6](#16-statements-and-line-breaks)): `n = 1` followed by a line `-v` is `n = 1 - v`. With several results, named or not, the value fills them *by position*, whatever its own fields are called, as `let (a, b) = f()` binds (an expression body and `return value` alike, so `func plain(n: u32) -> (u32, u32) => split(n)` returns `split`'s `hi` and `lo`): in `func flip(p: (u32, u32)) -> (y: u32, x: u32) => p`, `y` gets `p.0`, and a `(y: u32, x: u32)` value that ends a body with the results `(x: u32, y: u32)` puts its `y` in `x`. Only a tuple literal written with names fills them *by name* ([2.8](#struct-constructors)), also as the value of a branch of an `if` (each branch is a value of its own, as in `picked` below). An expression body is such a value.
+- **`return value`:** stores its value in the results, then the deferred calls run, and the results are returned as they then are, as at every exit ([Defer](#defer)): with `defer if n > 0 { n += 1 }`, `return 5` returns 6. With several results, the value fills them *by position*, as a value that ends the body does, whatever its own fields are called: in `flip` written with a block, `return p` gives `y` `p.0`. Only a tuple literal written with names fills them by name.
 - **A result named like a parameter** is that parameter (below).
 
 A function that builds its result in a loop names it, `-> (total: u32)`, and adds to it, rather than declaring a variable and returning it (`total` and `sign` below): the result is the variable.
@@ -5245,11 +5268,11 @@ func sign(x: i32) -> (s: i32) {
 test "named results" {
   let (hi:, lo:) = split(0x12345678)
   assert hi == 0x1234 && lo == 0x5678
-  let wide, ratio = halves(0x1234)
+  let (wide, ratio) = halves(0x1234)
   assert wide == 0x12 && ratio == 52.0
   assert swapped(0x12345678).lo == 0x5678
   assert named(0x12345678).hi == 0x1234
-  let a, b = plain(0x12345678)
+  let (a, b) = plain(0x12345678)
   assert a == 0x1234 && b == 0x5678
   assert flip((3, 4)).y == 3
   assert picked(false, 0).hi == 1
@@ -5390,7 +5413,7 @@ A function or a global of another source module imported twice under one name is
 
 #### Calling Conventions
 
-A call names the function and gives its arguments in parentheses, by position: the first argument goes to the first parameter, and so on. Each argument is evaluated once, left to right, before the call. A call of a function with several results is one value: a tuple of them, or, with named results, a struct of them. For `divmod` that is `(q: u32, r: u32)`, which is not the tuple `(u32, u32)` ([2.1](#21-unified-value-model)). With one result, named or not, the call is that one value: `func count(s: []u8, c: u8) -> (n: u32)` makes `count(s, c)` a `u32`, which has no field `n`. The names inside `-> ((q: u32, r: u32))`, one result that is a struct, are its fields and not variables of the function. A call is used in one of these ways: bind its parts (`let q, r = divmod(17, 5)`, or by name `let (q:, r:) = ...`), keep it whole (`let d = divmod(9, 4)`, then `d.q`), or take one part (`divmod(7, 2).r`). It is not spread over the parameters of another call. Passed whole, it is one argument: a function returning `(lo: Pt, hi: Pt)` passes its call where a `Box = (lo: Pt, hi: Pt)` is wanted, `area(bounds(pts))`.
+A call names the function and gives its arguments in parentheses, by position: the first argument goes to the first parameter, and so on. Each argument is evaluated once, left to right, before the call. A call of a function with several results is one value: a tuple of them, or, with named results, a struct of them. For `divmod` that is `(q: u32, r: u32)`, which is not the tuple `(u32, u32)` ([2.1](#21-unified-value-model)). With one result, named or not, the call is that one value: `func count(s: []u8, c: u8) -> (n: u32)` makes `count(s, c)` a `u32`, which has no field `n`. The names inside `-> ((q: u32, r: u32))`, one result that is a struct, are its fields and not variables of the function. A call is used in one of these ways: bind its parts (`let (q, r) = divmod(17, 5)`, or by name `let (q:, r:) = ...`), keep it whole (`let d = divmod(9, 4)`, then `d.q`), or take one part (`divmod(7, 2).r`). It is not spread over the parameters of another call. Passed whole, it is one argument: a function returning `(lo: Pt, hi: Pt)` passes its call where a `Box = (lo: Pt, hi: Pt)` is wanted, `area(bounds(pts))`.
 
 <!-- spec:begin compile -->
 
@@ -5411,7 +5434,7 @@ test "arguments are evaluated left to right" {
 }
 
 test "several results are one value" {
-  let q, r = divmod(17, 5)
+  let (q, r) = divmod(17, 5)
   let d = divmod(9, 4)
   assert q * 10 + r == 32
   assert d.q * 10 + d.r == 21
@@ -5471,7 +5494,7 @@ Any function can also be called as a method of its first argument: `xs.total()` 
 
 #### Nested Functions
 
-A function can be declared inside a function body, as a statement: a *nested function*. It is written as any function is, with a block or an arrow body, and it reads and assigns the variables of the function around it. It is called only where its name is seen, and it is never a value: nothing stores it, returns it or passes it at run time. It can be given for a comptime function parameter ([8.6](#86-comptime-function-parameters)). In WebAssembly it is a function of the module that takes the variables it uses as extra parameters and gives back the ones it assigns as extra results; every call of it is a direct `call`.
+A function can be declared inside a function body, as a statement: a *nested function*. It is written as any function is, with a block or an arrow body, and it reads and assigns the variables of the function around it. It is called only where its name is seen, and it is never a value: nothing stores it, returns it or passes it, at run time or for a comptime function parameter ([8.6](#86-comptime-function-parameters)). In WebAssembly it is a function of the module that takes the variables it uses as extra parameters and gives back the ones it assigns as extra results; every call of it is a direct `call`.
 
 <!-- spec:begin compile -->
 
@@ -5517,7 +5540,7 @@ test "a nested function reads and writes its function's variables" {
 
 <!-- spec:end -->
 
-**Where one stands.** `func` is a statement in any block of a body: the function's body, a branch of an `if` or an `if let`, a loop body, a match arm written as a block, the blocks of a deferred `if`, and the body of another nested function, to any depth (as deep as brackets nest, [1.6](#16-statements-and-line-breaks)). A function declared in a loop body is one function, as a `let` there is one variable: it is not made again on each pass. An arrow body holds no statement, so no function. A `func` statement has no value: as the last statement of a block it gives `()`, and a body that must return a value cannot end with one. A nested function has every form a function has (a block or an arrow body, named results), and needs a name; it cannot be generic, and it cannot be exported. After any of these errors the function is still declared, so that its calls say nothing more:
+**Where one stands.** `func` is a statement in any block of a module function's body or a test's: the body itself, a branch of an `if` or an `if let`, a loop body. A nested function declares no function: a `func` in its body is `a nested function cannot declare a function: declare 'inner' before 'outer', in the function around it` (`in the test around it` in a test), and is declared all the same. A function declared in a loop body is one function, as a `let` there is one variable: it is not made again on each pass. An arrow body holds no statement, so no function. A `func` statement has no value: as the last statement of a block it gives `()`, and a body that must return a value cannot end with one. A nested function has every form a function has (a block or an arrow body, named results), and needs a name; it cannot be generic, and it cannot be exported. After any of these errors the function is still declared, so that its calls say nothing more:
 
 <!-- spec:begin compile -->
 
@@ -5529,7 +5552,11 @@ func f(n: u32) -> u32 {
   for i in n {
     func stop() { break }
   }
-  return 0
+  func outer() -> u32 {
+    func inner() -> u32 => 1
+    return inner()
+  }
+  return outer()
 }
 ```
 
@@ -5538,35 +5565,41 @@ a function declared in a function body needs a name
 a generic function is declared at module level, not inside a function
 a generic type is declared at module level, not inside a function
 cannot break out of a nested function
+a nested function cannot declare a function: declare 'inner' before 'outer', in the function around it
 ```
 
 <!-- spec:end -->
 
 In a test the two generic messages say `not inside a test`, wherever in the test the function is.
 
-**Where it is seen.** The nested functions declared directly in one block are seen together: each from the declaration of the first of them to the end of the block, with the blocks inside that block. So each calls itself and every other nested function of its block, declared before or after it, as the functions of the module call each other in any order: two of them can be mutually recursive. The statements between them call any of them too. Code before the first of them sees none of them: a call there could run before the variables they use are declared (below). After its block its name is not seen. A nested function in a block inside that block is of another block: it sees those of the outer block, and they do not see it. A `let` is different: it is seen to the end of its function ([3.3](#33-variables)), since it is a variable, which holds a value after its block. But a nested function's name is its own in the whole function that declares it, as a `let`'s is: no variable of that function and no other nested function of it, declared before or after it, in its block or another, has that name.
+**Where it is seen.** A nested function is seen from its declaration to the end of its block, with the blocks inside that block. So it calls itself, and the nested functions declared before it, in its block or in a block around it; the statements after it call it. Code before it does not see it: neither the statements before it nor the nested functions declared before it, so two nested functions cannot call each other (mutually recursive functions are declared at module level, where functions call each other in any order). After its block its name is not seen. A `let` is different: it is seen to the end of its function ([3.3](#33-variables)), since it is a variable, which holds a value after its block. But a nested function's name is its own in the whole function that declares it, as a `let`'s is: no variable of that function and no other nested function of it, declared before or after it, in its block or another, has that name.
 
 <!-- spec:begin compile -->
 
 ```ents
-export func parity(n: u32) -> bool {
-  func even(k: u32) -> bool => if k == 0 { true } else { odd(k - 1) }
-  func odd(k: u32) -> bool => if k == 0 { false } else { even(k - 1) }
-  return even(n)
+export func width(n: u32) -> u32 {
+  func count(k: u32) -> u32 => if k < 10 { 1 } else { 1 + count(k / 10) }   // calls itself
+  func padded(k: u32) -> u32 => max(count(k), 2)                         // calls the one before it
+  return padded(n)
 }
 
-test "two nested functions call each other" {
-  assert parity(10)
-  assert !parity(7)
+test "a nested function calls itself and those before it" {
+  assert width(7) == 2
+  assert width(12345) == 5
 }
 ```
 
 ```ents
+export func parity(n: u32) -> bool {
+  func even(k: u32) -> bool => if k == 0 { true } else { odd(k - 1) }   // odd is declared after even
+  func odd(k: u32) -> bool => if k == 0 { false } else { even(k - 1) }
+  return even(n)
+}
+
 func f(n: u32) -> u32 {
-  let a = twice(n)                       // not seen yet: before the first of the block
-  func inc(x: u32) -> u32 => x + 1
-  let b = twice(n)                       // seen: after the first of the block
-  func twice(x: u32) -> u32 => inc(x) * 2
+  let a = twice(n)                       // not seen yet: before its declaration
+  func twice(x: u32) -> u32 => x * 2
+  let b = twice(n)                       // seen
   if n > 3 {
     func half(x: u32) -> u32 => x / 2
   }
@@ -5575,13 +5608,14 @@ func f(n: u32) -> u32 {
 ```
 
 ```errors
-'twice' is used before its declaration: the nested functions of a block are seen from the first of them to the end of the block
+'odd' is used before its declaration: a nested function is seen from its declaration to the end of its block, so it calls itself and those declared before it
+'twice' is used before its declaration
 'half' is seen only in the block it is declared in
 ```
 
 <!-- spec:end -->
 
-These two messages are given in place of `unknown identifier` where the function (or test) being checked, or one around it, declares a nested function of the name: the first where the use is in the block of a nested function of the name, before the first nested function of that block, the second otherwise.
+These two messages are given in place of `unknown identifier` where the function (or test) being checked declares a nested function of the name: the first where the use is in the block of a nested function of the name (or a block inside it), before its declaration, the second otherwise.
 
 **Its name** is new where it is declared: not the name of a function, generic function, global, `def`, `data` block or import of the module, nor of a variable or nested function seen there (in a test, the `def`s, `data` and imports the test and its groups declare, and their functions, count as the module's); and, in its own function, nothing else takes it, a loop variable included. Where the earlier of the two is a variable seen at the nested function, the message names what that is, as below; otherwise it is `a nested function's name is its own in the whole function that declares it` (`... the whole test ...` in a test), said at the later of the two declarations. A builtin's name replaces the builtin where the function is seen, with the warning `'max' replaces the builtin max in the body of 'f'` ([10](#10-builtin-functions)).
 
@@ -5656,7 +5690,7 @@ func h() -> u32 {
 
 <!-- spec:end -->
 
-Its own parameters, named results and variables take no name of a variable it could use (below), nor of a nested function seen where it is declared, so in its body every name means one thing. They can have the name of a global, a function, an import or a `data` block of the module, which they hide there, as a module function's parameters can. As with a module function's, no parameter or named result of it has a def's name ([3.4](#34-functions)): a `def` of the module, or one its test declares before it, also for a function at the top of a test that uses the test's variables. A name the function around it declares after the first nested function of the block is not seen at the nested function, so its own variables may have that name; the names of the other nested functions of its block are seen there, so they may not.
+Its own parameters, named results and variables take no name of a variable it could use (below), nor of a nested function seen where it is declared, so in its body every name means one thing. They can have the name of a global, a function, an import or a `data` block of the module, which they hide there, as a module function's parameters can. As with a module function's, no parameter or named result of it has a def's name ([3.4](#34-functions)): a `def` of the module, or one its test declares before it, also for a function at the top of a test that uses the test's variables. A name the function around it declares after it, a variable or a nested function, is not seen at the nested function, so its own parameters and variables may have that name.
 
 <!-- spec:begin compile -->
 
@@ -5698,7 +5732,7 @@ test "a def of the test" {
 
 (A result says `a result of a nested function cannot ...`.)
 
-**What it uses.** The nested functions of a block see what the function around them sees where the first of them is declared: the names of the module, the parameters and named results, the `let`s declared before it in its block and the blocks around it, the variables of the loops, `if let`s and match arms around it, and the nested functions of the blocks around it and of their own block. A variable declared after the first of them, between them or after the last, is not seen in any of them, even where one is called after that variable: an earlier one could call it before the variable is declared. The message names the first nested function of the block. Globals, `def`s and `data` are the module's, and it uses them as any function does: they are not captured.
+**What it uses.** A nested function sees what the function around it sees where it is declared: the names of the module, the parameters and named results, the `let`s declared before it in its block and the blocks around it, the variables of the loops and `if let`s around it, and the nested functions declared before it. A variable declared after it is not seen in it, even where it is called after that variable is declared. Globals, `def`s and `data` are the module's, and it uses them as any function does: they are not captured.
 
 <!-- spec:begin compile -->
 
@@ -5711,55 +5745,32 @@ func f() -> u32 {
 ```
 
 ```errors
-'late' is declared after 'early': the nested functions of a block use only the variables declared before the first of them
+'late' is declared after 'early': a nested function uses only the variables declared before it
 ```
 
 ```ents
 func g() -> u32 {
   let a: u32 = 1
-  func one() -> u32 => a + two()
-  let b: u32 = 2                         // after one: no nested function of the block uses it
-  func two() -> u32 => b
-  return one()
+  func one() -> u32 => a
+  let b: u32 = 2                         // after one, before two
+  func two() -> u32 => b + one()
+  return two()
 }
-```
 
-```errors
-'b' is declared after 'one': the nested functions of a block use only the variables declared before the first of them
+test "each sees the variables declared before it" {
+  assert g() == 3
+}
 ```
 
 <!-- spec:end -->
 
-So all the nested functions of a block are checked as if they stood where the first of them does: the narrowing of a variable by a comparison between them ([Ranged Integers](#ranged-integers)) does not reach the later ones, since an earlier one could call them before the comparison runs.
+What it *captures*, and which of those it *writes*, is worked out where it is declared, from the names in its body:
 
-<!-- spec:begin compile -->
+- it captures each variable it sees (above) that its body names (as an operand, an argument, a receiver, a callee, the root of an assignment's target, a name in a pattern that is assigned, or the name of a shorthand argument `f(x:)`; a member after `.` and a label `(a: v)` name nothing);
+- it writes those of them its body assigns: as a name in a pattern that is assigned ([4.5](#assigning-several-variables)), or as the root of a target that assigns its root. A target assigns its root where every step from the root is a field or a tuple element of a struct or tuple held by value, an index of a fixed array held by value, or the `ptr` or `len` of a slice: `x = v`, `x += v`, `p.x = v`, `b.arr[1] = v`, `a[1][0] = v` (for `a: [2][2]u32`), `s.len = n`. A step through memory (`.*`, a type view such as `.u32`, a range, an index of a slice, a many-pointer or what a pointer points to, a field of what a pointer points to) writes memory, and the target only reads the variable: `q.x = v` for `q: *mut Point`, `q.* = v`, `s[i] = v`;
+- and it captures and writes, besides, what each nested function its body calls, or calls as a method, captures and writes. Those are declared before it, so what they capture is known where it is declared, and a call of itself adds nothing.
 
-```ents
-data buf = [1:u32, 2, 3, 4]
-
-func at(i: u32) -> u32 {
-  func first() -> u32 => get()           // runs get before the guard below
-  if i >= 4 { return 0 }
-  func get() -> u32 => buf[i]            // i is not known to be below 4 here
-  return first()
-}
-```
-
-```errors
-runtime index on *[4]u32 requires 'if let' or '??'
-```
-
-<!-- spec:end -->
-
-What it *captures*, and which of those it *writes*, is worked out where it is declared, from the names in its body (the bodies of the functions declared in it included):
-
-- it captures each variable it sees (above) that its body names (as an operand, an argument, a receiver, a callee, the root of an assignment's target, a name in a `set` pattern, or the name of a shorthand argument `f(x:)`; a member after `.` and a label `(a: v)` name nothing);
-- it writes those of them its body assigns: as a name in a `set` pattern, or as the root of a target that assigns its root. A target assigns its root where every step from the root is a field or a tuple element of a struct or tuple held by value, an index of a fixed array held by value, or the `ptr` or `len` of a slice: `x = v`, `x += v`, `p.x = v`, `b.arr[1] = v`, `a[1][0] = v` (for `a: [2][2]u32`), `s.len = n`. A step through memory (`.*`, a type view such as `.u32`, a range, an index of a slice, a many-pointer or what a pointer points to, a field of what a pointer points to) writes memory, and the target only reads the variable: `q.x = v` for `q: *mut Point`, `q.* = v`, `s[i] = v`;
-- and it captures and writes, besides, what each nested function it sees that its body calls, calls as a method or gives for a comptime function parameter captures and writes. In a generic's body, a comptime function parameter it calls or passes on counts as the function given for it ([8.6](#86-comptime-function-parameters)).
-
-Since the nested functions of a block can call each other in any order, the last rule goes round: what one captures and writes is what its own body uses, with what every function it reaches through a chain of calls uses, itself included. Of the sets that hold all three rules, each function takes the least: it captures a variable only where some chain of calls from it reaches a body that names the variable. So two functions that call each other capture the same variables, and one of their block that calls neither captures none of theirs: a nested function never takes a variable that no call from it can use, and none takes what the whole block captures. (The compiler starts from what each body names and adds what each function calls captures, until nothing more is added.)
-
-So a variable named only in a nested function that it declares and never calls still counts for it (and that function gets the warning `'h' is never used`). A struct, a tuple, a fixed array, a slice or a wide integer is captured as a whole, its parts all, whatever part the body uses.
+A struct, a tuple, a fixed array, a slice or a wide integer is captured as a whole, its parts all, whatever part the body uses.
 
 <!-- spec:begin compile -->
 
@@ -5783,56 +5794,40 @@ test "a nested function calls an earlier one" {
 ```ents
 // How many steps bring n down to 0, halving it when even and taking 1 when odd
 export func steps(n: u32) -> (count: u32) {
-  func halve(k: u32) {                   // captures and writes count, by itself and through next
-    count += 1
-    next(k / 2)
-  }
-  func drop(k: u32) {
-    count += 1
-    next(k - 1)
-  }
-  func next(k: u32) {                    // names no variable: writes count through halve and drop
+  func step(k: u32) {                    // captures and writes count
     if k == 0 { return }
-    if k % 2 == 0 { halve(k) } else { drop(k) }
+    count += 1
+    if k % 2 == 0 { step(k / 2) } else { step(k - 1) }
   }
-  func tens(k: u32) -> u32 => k * 10     // calls none of them: captures nothing
-  next(n)
+  func tens(k: u32) -> u32 => k * 10     // names no variable: captures nothing
+  step(n)
   count = tens(count) / 10
 }
 
-test "nested functions that call each other" {
+test "a recursive nested function writes its function's variable" {
   assert steps(6) == 4                   // 6, 3, 2, 1, 0
   assert steps(0) == 0
 }
 ```
 
-The module is the one with each of them written at module level, `halve`, `drop` and `next` taking `count` and giving it back, and `tens` taking nothing more:
+The module is the one with each of them written at module level, `step` taking `count` and giving it back, and `tens` taking nothing more:
 
 ```ents same-wasm
 // How many steps bring n down to 0, halving it when even and taking 1 when odd
 export func steps(n: u32) -> (count: u32) {
-  count = next(n, count)
+  count = step(n, count)
   count = tens(count) / 10
 }
 
-func halve(k: u32, count: u32) -> (count: u32) {
-  count += 1
-  count = next(k / 2, count)
-}
-
-func drop(k: u32, count: u32) -> (count: u32) {
-  count += 1
-  count = next(k - 1, count)
-}
-
-func next(k: u32, count: u32) -> (count: u32) {
+func step(k: u32, count: u32) -> (count: u32) {
   if k == 0 { return }
-  if k % 2 == 0 { count = halve(k, count) } else { count = drop(k, count) }
+  count += 1
+  if k % 2 == 0 { count = step(k / 2, count) } else { count = step(k - 1, count) }
 }
 
 func tens(k: u32) -> u32 => k * 10
 
-test "nested functions that call each other" {
+test "a recursive nested function writes its function's variable" {
   assert steps(6) == 4
   assert steps(0) == 0
 }
@@ -5962,7 +5957,7 @@ test "the object of a checked index is read before its index" {
 
 <!-- spec:end -->
 
-A variable it assigns counts as assigned wherever the function is named: a comparison does not narrow the variable where the code it narrows, or the condition it comes from, calls the function, calls it as a method or gives it ([Ranged Integers](#ranged-integers)). In `if i < 4 && far()`, `far` runs after the comparison. A call of a function does not assign that function's own variables, so a recursive call leaves the caller's parameters narrowed. A comparison around a nested function's declaration narrows the variables in its body, since it runs only there; one that assigns the variable declared in that code takes the narrowing away. A loop count it assigns is still read once, before the loop.
+A variable it assigns counts as assigned wherever the function is named: a comparison does not narrow the variable where the code it narrows, or the condition it comes from, calls the function, calls it as a method or gives it ([Ranged Integers](#ranged-integers)). In `if i < 4 && far()`, `far` runs after the comparison. A call of a function does not assign that function's own variables, so a recursive call leaves the caller's parameters narrowed. A comparison whose region holds a nested function's declaration (the branch it is declared in, or the rest of a block after a guard) narrows the variables in its body, since it is called only there; where that region assigns the variable after the declaration, or the nested function or one declared in the region assigns it, the narrowing is taken away. A loop count it assigns is still read once, before the loop.
 
 <!-- spec:begin compile -->
 
@@ -6028,10 +6023,17 @@ func at(i: u32) -> u32 {
   return 0
 }
 
+func after(i: u32) -> u32 {
+  if i >= 4 { return 0 }
+  func get() -> u32 => buf[i]            // declared after the guard: so is every call
+  return get()
+}
+
 test "narrowing reaches into nested functions" {
   assert total() == 10
   assert at(2) == 3
   assert at(9) == 0
+  assert after(3) == 4
 }
 ```
 
@@ -6047,9 +6049,17 @@ func at(i: u32) -> u32 {
   }
   return 0
 }
+
+func later(i: u32) -> u32 {
+  if i >= 4 { return 0 }
+  func get() -> u32 => buf[i]
+  i = 100000                             // after the declaration, before the call
+  return get()
+}
 ```
 
 ```errors
+runtime index on *[4]u32 requires 'if let' or '??'
 runtime index on *[4]u32 requires 'if let' or '??'
 ```
 
@@ -6071,7 +6081,7 @@ test "a loop's count is read once" {
 
 <!-- spec:end -->
 
-**In WebAssembly.** A nested function is a function of the module. The nested functions of a function follow it, in source order, each followed by its own nested functions: for `a` declaring `b` and then `d`, and `b` declaring `c`, the order is `a`, `b`, `c`, `d`. Its parameters are its own and then, for each variable it captures, the variable's registers (a struct one for each field, a slice its pointer and length), in the order the functions around it declare those variables, the outermost function's first, and each function's in the order its text declares them (parameters, named results, then the variables of its body); in an instance of a generic, the variables it reaches through a comptime function parameter come after those, in the order of the instance's own extra parameters ([8.6](#86-comptime-function-parameters)). Its results are its own and then the registers of the variables it writes, in the same order. A call passes the variables after the arguments and assigns those written back from the results, last first. Where the call stands in the middle of an expression and writes a variable, that sequence is a `block` whose value is the call's own results. A nested function that captures nothing is exactly the function written at module level. The registers of the variables it captures count toward the 1000 a wasm function takes as parameters, and those of the variables it writes toward the 1000 it gives back ([2.12](#212-limits)). As every WAT name, the name the compiler gives it (`$order.bump`, its function's name, a `.` and its own) does not reach the `.wasm` file.
+**In WebAssembly.** A nested function is a function of the module. The nested functions of a function follow it, in source order: for `a` declaring `b` and then `c`, the order is `a`, `b`, `c`. Its parameters are its own and then, for each variable it captures, the variable's registers (a struct one for each field, a slice its pointer and length), in the order the function around it declares those variables (parameters, named results, then the variables of its body). Its results are its own and then the registers of the variables it writes, in the same order. A call passes the variables after the arguments and assigns those written back from the results, last first. Where the call stands in the middle of an expression and writes a variable, that sequence is a `block` whose value is the call's own results. A nested function that captures nothing is exactly the function written at module level. The registers of the variables it captures count toward the 1000 a wasm function takes as parameters, and those of the variables it writes toward the 1000 it gives back ([2.12](#212-limits)). As every WAT name, the name the compiler gives it (`$order.bump`, its function's name, a `.` and its own) does not reach the `.wasm` file.
 
 ```wat
 (func $order (result i32)
@@ -6113,7 +6123,7 @@ export func climbs(n: u32) -> (ways: u32, calls: u32) {
 }
 
 test "a recursive nested function" {
-  let ways, calls = climbs(4)
+  let (ways, calls) = climbs(4)
   assert ways == 5
   assert calls == 12
 }
@@ -6122,7 +6132,7 @@ test "a recursive nested function" {
 ```ents same-wasm
 // The number of ways to climb n steps one or two at a time, and how many calls finding them took
 export func climbs(n: u32) -> (ways: u32, calls: u32) {
-  set (ways, calls) = walk(n, ways, calls)
+  (ways, calls) = walk(n, ways, calls)
 }
 
 func walk(left: u32, ways: u32, calls: u32) -> (ways: u32, calls: u32) {
@@ -6131,12 +6141,12 @@ func walk(left: u32, ways: u32, calls: u32) -> (ways: u32, calls: u32) {
     ways += 1
     return
   }
-  set (ways, calls) = walk(left - 1, ways, calls)
-  if left >= 2 { set (ways, calls) = walk(left - 2, ways, calls) }
+  (ways, calls) = walk(left - 1, ways, calls)
+  if left >= 2 { (ways, calls) = walk(left - 2, ways, calls) }
 }
 
 test "a recursive nested function" {
-  let ways, calls = climbs(4)
+  let (ways, calls) = climbs(4)
   assert ways == 5
   assert calls == 12
 }
@@ -6158,29 +6168,23 @@ func double(x: u32) -> u32 => x * 2
 
 ```ents
 export func a() -> u32 {
-  func b() -> u32 {
-    func c() -> u32 => 1
-    return c()
-  }
-  func d() -> u32 => 2
-  return b() + d()
+  func b() -> u32 => 1
+  func c() -> u32 => b() + 1
+  return b() + c()
 }
 ```
 
 ```ents same-wasm
 export func a() -> u32 {
-  return b() + d()
+  return b() + c()
 }
-func b() -> u32 {
-  return c()
-}
-func c() -> u32 => 1
-func d() -> u32 => 2
+func b() -> u32 => 1
+func c() -> u32 => b() + 1
 ```
 
 <!-- spec:end -->
 
-**What it cannot do.** `return` leaves the nested function, not the function around it, and runs its own deferred expressions; its value is checked against the nested function's own results. `break` and `continue` cannot leave it (`cannot break out of a nested function`, `cannot continue out of a nested function`): its loops are its own. A `defer` in it belongs to it. At every exit its own results are given as a module function gives them, and the variables it writes are given back last, read after its deferred expressions have run: at `return v`, `v` is computed, the deferred expressions run, then the variables are read; at a bare `return`, the named results are read, the deferred expressions run, then the variables; at the end of a block body the deferred expressions run, then the named results and the variables are read. So a deferred assignment of a captured variable is never lost.
+**What it cannot do.** `return` leaves the nested function, not the function around it, and runs its own deferred calls; its value is checked against the nested function's own results. `break` and `continue` cannot leave it (`cannot break out of a nested function`, `cannot continue out of a nested function`): its loops are its own. A `defer` in it belongs to it. At every exit its own results are given as a module function gives them, and the variables it writes are given back last, read after its deferred calls have run: at `return v`, `v` is computed, the deferred calls run, then the variables are read; at a bare `return`, the named results are read, the deferred calls run, then the variables; at the end of a block body the deferred calls run, then the named results and the variables are read. So what a deferred call of an earlier nested function writes to a captured variable is never lost.
 
 <!-- spec:begin compile -->
 
@@ -6202,44 +6206,27 @@ test "a deferred assignment in a nested function reaches its function" {
 }
 ```
 
-```ents
-// g's named result is read after its deferred if, and so is the n it writes
-export func outer() -> u32 {
-  let n: u32 = 0
-  func g() -> (r: u32) {
-    defer if true {
-      r = 7
-      n = 5
-    }
-    r = 1
-  }
-  return g() * 10 + n
-}
-
-test "the end of a nested function's body runs its deferred expressions first" {
-  assert outer() == 75
-}
-```
-
 <!-- spec:end -->
 
-A nested function is not a value: its name stands only as the callee of a call, as the method of a method call, or as the argument given for a comptime function parameter. So it is never stored, returned, compared or passed at run time, and it cannot outlive its function. Anywhere else its name is an error:
+A nested function is not a value: its name stands only as the callee of a call or as the method of a method call. So it is never stored, returned, compared or passed, and it cannot outlive its function. Anywhere else its name is an error, and given for a comptime function parameter it is the error of [8.6](#86-comptime-function-parameters):
 
 <!-- spec:begin compile -->
 
 ```ents
 func apply(f: (u32) -> u32, x: u32) -> u32 => x
+func twice(comptime f: (u32) -> u32, x: u32) -> u32 => f(f(x))
 
 func f(x: u32) -> u32 {
   func inc(y: u32) -> u32 => y + 1
   let g = inc
-  return apply(inc, x)
+  return apply(inc, x) + twice(inc, x)
 }
 ```
 
 ```errors
-'inc' is a nested function: it can only be called, or given for a comptime function parameter
-'inc' is a nested function: it can only be called, or given for a comptime function parameter
+'inc' is a nested function: it can only be called
+'inc' is a nested function: it can only be called
+argument 1 of 'twice' must be a function declared at module level: 'inc' is declared in a function
 ```
 
 <!-- spec:end -->
@@ -6314,13 +6301,13 @@ Expected "}": the body that starts at line 1 does not end before this declaratio
 
 0. `pos` is at the end of the input (nothing but whitespace after it), or at the first character of a line that starts with one of the keywords `func`, `export`, `import`, `global`, `type`, `def`, `data`, `memory`, `enum` or `test`; and a line at or before `pos` starts, at its first character, with the whole word `func` or `export` inside a `{` that is not closed before that line (braces counted outside comments and string literals). The error is then reported at the first such line, as `Expected "}": the body that starts at line L does not end before this declaration`, where L is the line of the outermost `{` open there. A body left open would otherwise take in the functions after it as nested ones, and the error would stand at the end of the file.
 1. `fn` (the whole word) stands on the line, at or before `pos`, as the first token of the line, right after `{`, `;`, `(` or `,`, and is followed by `(` or by whitespace, a name and `(`, in a file that declares no function named `fn` (`func fn(`, where `fn(x)` is a call): `a function is declared with func`.
-2. Where `"=>"` is not among what was expected there: at `||`, or at a `|` that begins a parameter list closed by `|`, one or more names, each with an optional `: Type`, separated by commas (the regular expression `^\|\s*[a-z_]\w*(\s*:\s*[^|,\n]+)?(\s*,\s*[a-z_]\w*(\s*:\s*[^|,\n]+)?)*\s*\|` on the text from `pos`): `there are no lambdas`. A match arm `1 | 2 => ...` expects `"=>"` there, and keeps the parser's message.
+2. Where `"=>"` is not among what was expected there: at `||`, or at a `|` that begins a parameter list closed by `|`, one or more names, each with an optional `: Type`, separated by commas (the regular expression `^\|\s*[a-z_]\w*(\s*:\s*[^|,\n]+)?(\s*,\s*[a-z_]\w*(\s*:\s*[^|,\n]+)?)*\s*\|` on the text from `pos`): `there are no lambdas`. 
 3. At `=>`, right after `)` or after a name, whitespace between allowed: `there are no lambdas`.
 4. At a `>` right after a `-` (the `>` of `->`, where the `-` was read as a minus: `(x: u32) -> u32 => ...`): `there are no lambdas`.
 5. At the keyword `func`, where an expression was wanted: `a function is not a value`.
 6. At the keyword `export` followed by a function (`func`, with or without a quoted export name before it), where `"}"` is among what was expected (inside a body or a test): `export is written at module level`. An `export` before anything else there keeps the parser's list.
 
-A function declared in a `test`'s block, and one at the top of a test that uses the test's variables, is a nested function of the test ([12.4](#124-declarations-in-a-test)). A nested function given for a comptime function parameter takes its captures into the instance ([8.6](#86-comptime-function-parameters)). In a generic, each instance has its own nested functions ([8.4](#84-instances)).
+A function declared in a `test`'s block, and one at the top of a test that uses the test's variables, is a nested function of the test ([12.4](#124-declarations-in-a-test)). In a generic, each instance has its own nested functions ([8.4](#84-instances)).
 
 #### Function Types and Pointers
 
@@ -6343,7 +6330,7 @@ test "a function given at compile time" {
 
 <!-- spec:end -->
 
-> **No function values at run time.** A function has no run-time value: no variable, parameter, global, field or memory holds one, and nothing calls through one (an indirect call). They are not planned ([#167](https://github.com/creationix/encantis/issues/167)): a function is given at compile time instead, for a comptime function parameter ([8.6](#86-comptime-function-parameters)). Calling a variable or a parameter of a function type is an error, and so is casting or comparing a function's name. A function's name is a value nowhere else either: given for a parameter that is not `comptime`, stored in a variable, a global or a field (also as a part of a literal, `(run: inc, n: 1)` or `[inc]`, or as the value of an `if` or a `match`), cast (even to a function type, `inc as F`), returned, taken back out of a literal (`((inc, 0), 0).0.0`), or written as a statement or a `defer` of its own, it is `'inc' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter`. A function type written for a global, a parameter or a field compiles to an `i32` that nothing can call. A function type can be given for a `comptime T: type`, `tick((u32) -> u32)`, but nothing can be done with a value of that `T`: in the instance, calling one is an error, and `sizeof` of a function type, or of a type that holds one, is `cannot take sizeof of func(u32) -> u32: a function has no run-time value yet`. A nested function is never a value: its name anywhere but as a callee, a method or a comptime argument is `'inc' is a nested function: it can only be called, or given for a comptime function parameter` ([Nested Functions](#nested-functions)).
+> **No function values at run time.** A function has no run-time value: no variable, parameter, global, field or memory holds one, and nothing calls through one (an indirect call). They are not planned ([#167](https://github.com/creationix/encantis/issues/167)): a function is given at compile time instead, for a comptime function parameter ([8.6](#86-comptime-function-parameters)). Calling a variable or a parameter of a function type is an error, and so is casting or comparing a function's name. A function's name is a value nowhere else either: given for a parameter that is not `comptime`, stored in a variable, a global or a field (also as a part of a literal, `(run: inc, n: 1)` or `[inc]`, or as the value of an `if`), cast (even to a function type, `inc as F`), returned, taken back out of a literal (`((inc, 0), 0).0.0`), or written as a statement of its own, it is `'inc' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter`. (`defer inc` is `defer takes a call: defer f(x)` as well, [Defer](#defer).) A function type written for a global, a parameter or a field compiles to an `i32` that nothing can call. A function type can be given for a `comptime T: type`, `tick((u32) -> u32)`, but nothing can be done with a value of that `T`: in the instance, calling one is an error, and `sizeof` of a function type, or of a type that holds one, is `cannot take sizeof of func(u32) -> u32: a function has no run-time value yet`. A nested function is never a value: its name anywhere but as a callee or a method is `'inc' is a nested function: it can only be called` ([Nested Functions](#nested-functions)), and for a comptime function parameter it is refused too ([8.6](#86-comptime-function-parameters)).
 
 <!-- spec:begin compile -->
 
@@ -6377,9 +6364,6 @@ func part() -> i32 {
   return 0
 }
 func dropped() { inc }                          // not even to be dropped
-func later() {
-  defer inc
-}
 type Handler = (run: (i32) -> i32, n: u32)
 func size() -> u32 => sizeof(Handler)
 ```
@@ -6395,7 +6379,6 @@ cannot cast func(x: i32) -> i32 to u32: 'inc' is a function, which has no run-ti
 cannot cast func(x: i32) -> i32 to F: 'inc' is a function, which has no run-time value yet
 'inc' is a function, which has no run-time value yet
 'dec' is a function, which has no run-time value yet
-'inc' is a function, which has no run-time value yet
 'inc' is a function, which has no run-time value yet
 'inc' is a function, which has no run-time value yet
 'inc' is a function, which has no run-time value yet
@@ -6440,7 +6423,7 @@ An expression computes a value. Its forms are:
 
 - a literal ([1.5](#15-literals)), and the name of a variable, a parameter, a global, a `def` or a `data` block;
 - a call `f(a, b)` ([3.4](#34-functions)), a struct constructor `Point(1, 2)` ([2.8](#struct-constructors)), a tuple `(a, b)` or `(x: 1, y: 2)` ([2.7](#27-tuple-types));
-- an `if` or a `match` that gives a value ([5.1](#51-conditionals), [5.4](#54-match-expressions)), which stands wherever a name could: `x + if c { 1 } else { 2 }`;
+- an `if` that gives a value ([5.1](#51-conditionals)), which stands wherever a name could: `x + if c { 1 } else { 2 }`;
 - `sizeof(T)`, the size of a type in bytes, a `u32` constant ([10.4](#104-sizes));
 - a cast `x as T` and an annotation `x: T` ([2.10](#210-type-conversions));
 - the operators of this chapter, and the postfix forms: a member `x.f`, an index `x[i]`, a range `x[a..b]`, a call and a method call `x.f(a)` ([4.4](#44-unary-operators)).
@@ -6476,7 +6459,7 @@ Where this differs from C:
 - `??` binds loosest of all: `xs[i] ?? 0 == 0` is `xs[i] ?? (0 == 0)`; write `(xs[i] ?? 0) == 0`.
 - `-` written before a number where an operand starts is part of the number ([Integer Literals](#integer-literals)): `-128:i8` is one constant, and `-1 as u32` is the constant 4294967295.
 
-A braced `if` or `match` is one operand, ended by its closing brace, so an operator after it applies to its value: `x + if c { 1 } else { 10 } * 2` is `x + (if c { 1 } else { 10 }) * 2`, and `match k { 0 => 1, _ => 2 } * 10` is 10 or 20.
+A braced `if` is one operand, ended by its closing brace, so an operator after it applies to its value: `x + if c { 1 } else { 10 } * 2` is `x + (if c { 1 } else { 10 }) * 2`.
 
 <!-- spec:begin compile -->
 
@@ -6514,7 +6497,7 @@ func between(a: u32, b: u32, c: u32) -> bool => a < b < c
 
 #### Evaluation Order
 
-An expression is evaluated left to right, and each of its parts exactly once: the left operand of an operator before the right one, whatever the precedence of the operators around them, and the arguments of a call in the order written (the receiver of a method call first, [4.9](#49-method-call-syntax), and the named fields of a constructor in the order written too, [2.8](#struct-constructors)). Every operand is computed before its operator applies. Only these evaluate a part when it is needed and not otherwise: `&&` and `||` their right side, `??` its fallback, and `if` and `match` the branch they take. An assignment computes the address of its target first, then the value, then stores it ([4.5](#45-assignment-and-compound-assignment)). The object of an index or a range is evaluated before the index and the bounds, also in `xs[i] ?? d`, `if let v = xs[i]` and `&xs[i]`. A nested function's captured variables are read after its arguments, and those it assigns are assigned back before the expression goes on ([Nested Functions](#nested-functions)).
+An expression is evaluated left to right, and each of its parts exactly once: the left operand of an operator before the right one, whatever the precedence of the operators around them, and the arguments of a call in the order written (the receiver of a method call first, [4.9](#49-method-call-syntax), and the named fields of a constructor in the order written too, [2.8](#struct-constructors)). Every operand is computed before its operator applies. Only these evaluate a part when it is needed and not otherwise: `&&` and `||` their right side, `??` its fallback, and `if` the branch it takes. An assignment computes the address of its target first, then the value, then stores it ([4.5](#45-assignment-and-compound-assignment)). The object of an index or a range is evaluated before the index and the bounds, also in `xs[i] ?? d`, `if let v = xs[i]` and `&xs[i]`. A nested function's captured variables are read after its arguments, and those it assigns are assigned back before the expression goes on ([Nested Functions](#nested-functions)).
 
 <!-- spec:begin compile -->
 
@@ -6540,7 +6523,7 @@ test "operands and arguments are evaluated left to right, once" {
 
 <!-- spec:end -->
 
-A trailing comma is accepted after the last element of an array literal (`[1, 2,]`), the last variant of an enum and a `match` arm. Anywhere else it is a syntax error: in the arguments of a call or a constructor, a tuple, a parameter list, a struct type's fields and a pattern.
+A trailing comma is accepted after the last element of an array literal (`[1, 2,]`), and the last variant of an enum. Anywhere else it is a syntax error: in the arguments of a call or a constructor, a tuple, a parameter list, a struct type's fields and a pattern.
 
 ### 4.1 Arithmetic Operators
 
@@ -6773,7 +6756,7 @@ cannot assign int(-8) to u32
 
 A comparison gives a `bool`. What it compares:
 
-- **Numbers**, of one type after widening, as for arithmetic: an `i32` and a `u32` need a cast. Signed types compare signed (`i32.lt_s`) and unsigned ones unsigned (`i32.lt_u`). A constant takes the value's plain type and has to be one of its values: with `c: u8`, `c < 256` is `cannot assign int(256) to u8`, and with `x: u32`, `x != -1` is `cannot assign int(-1) to u32` (write `x != ~0`). A range does not count: with `k: u32#8`, `k == 9` and `x & 7 == 9` are accepted and always false, as a `match` arm `9 =>` is, and with `k: u8#8`, `k == 300` is `cannot assign int(300) to u8`. Floats compare as IEEE 754 says: NaN is unequal to everything, itself included, so `x != x` is true only for a NaN. Wide integers compare with all six.
+- **Numbers**, of one type after widening, as for arithmetic: an `i32` and a `u32` need a cast. Signed types compare signed (`i32.lt_s`) and unsigned ones unsigned (`i32.lt_u`). A constant takes the value's plain type and has to be one of its values: with `c: u8`, `c < 256` is `cannot assign int(256) to u8`, and with `x: u32`, `x != -1` is `cannot assign int(-1) to u32` (write `x != ~0`). A range does not count: with `k: u32#8`, `k == 9` and `x & 7 == 9` are accepted and always false, and with `k: u8#8`, `k == 300` is `cannot assign int(300) to u8`. Floats compare as IEEE 754 says: NaN is unequal to everything, itself included, so `x != x` is true only for a NaN. Wide integers compare with all six.
 - **Bools**, with `==` and `!=` only (`'<' cannot be applied to bool: cast it to an integer first`).
 - **Pointers**, with all six, as unsigned addresses. A pointer compares with any other pointer and with an integer of at most 32 bits (with a wider one, `p == x` with `x: u64` is `'==' cannot be applied to *u8 and u64`). An optional pointer compares too, and `p == 0` asks whether it is none ([Optional Types](#optional-types)).
 - **Optional slices**, only with a written `0` (the literal or a `def` of 0), by `==` and `!=` ([Optional Types](#optional-types)).
@@ -6889,7 +6872,7 @@ mut goes before a literal (an array, a string or a tuple), not before x
 | `xs[a..b]` | every element of a range: a fill or a copy ([Filling and Copying](#filling-and-copying)) |
 | `p.u32[i]` | an element of a type view ([Type-Punned Memory Access](#type-punned-memory-access)) |
 
-A name alone has to be a variable: a `def`, a `data` block and a function are not (`cannot assign to 'buf': it is not a variable`), and neither is a global imported from the host, which is read-only. With a suffix the name can be anything that leads to a place, so `buf[0] = 1` writes into a `data` block. Writing through a pointer needs a `*mut` one ([Mutability](#mutability)): `cannot write through const pointer — use *mut for mutable access`. Anything else is not a target, and is a syntax error: the result of a call (`get()[1] = 5`), an expression in parentheses (`(p.*).x = 5`) and several variables (`(a, b) = v`, which is written `set (a, b) = v`, below). Name a call's result first: `let p = get()`, then `p[1] = 5`.
+A name alone has to be a variable: a `def`, a `data` block and a function are not (`cannot assign to 'buf': it is not a variable`), and neither is a global imported from the host, which is read-only. With a suffix the name can be anything that leads to a place, so `buf[0] = 1` writes into a `data` block. Writing through a pointer needs a `*mut` one ([Mutability](#mutability)): `cannot write through const pointer — use *mut for mutable access`. Anything else is not a target, and is a syntax error: the result of a call (`get()[1] = 5`), and an expression in parentheses (`(p.*).x = 5`, `(p as *mut u32).* = 5`: a statement that starts with `(` is an assignment through a pattern, below). Name a call's result, or a cast, first: `let p = get()`, then `p[1] = 5`.
 
 The value is checked against the target's type, as a `let` with that type checks it: a constant takes the type, and a narrower number widens to it.
 
@@ -6980,9 +6963,11 @@ The target's address is evaluated once, and before the value, also for a compoun
 
 #### Assigning Several Variables
 
-`set` assigns to variables that exist, through a pattern, as `let` declares new ones ([3.3](#33-variables)). The parts of the pattern are positional, `set (q, r) = divmod(17, 5)`, or by field name, `set (x: a, y: b) = p`, with `set (x:, y:) = p` short for `set (x: x, y: y) = p`; a part can be a pattern itself, `set (low, (high, wide)) = ...`. Each part is the name of a variable or a nested pattern of them: a field, an element or a pointer's target is no part (`set (p.x, xs[0]) = v` is a syntax error), so assign those one by one. Without parentheses, `set q, r = v` is the positional form. `set x = v` with a single name is `x = v`. A tuple, a struct and the several results of a call can be taken apart; a slice cannot (`cannot destructure non-tuple type in set: []u8`: read its `.ptr` and `.len`), and neither can a pointer (take apart `p.*`). **Not implemented:** assigning several variables without `set`, `(q, r) = divmod(17, 5)`: it is a syntax error.
+A pattern without `let` assigns to variables that exist, as `let` declares new ones ([3.3](#33-variables)): `(q, r) = divmod(17, 5)`. The parts of the pattern are positional, `(q, r) = v`, or by field name, `(x: a, y: b) = p`, with `(x:, y:) = p` short for `(x: x, y: y) = p`; a part can be a pattern itself, `(low, (high, wide)) = ...`, or `_` for a part it leaves. Each part is the name of a variable or a nested pattern of them: a field, an element or a pointer's target is no part (`(p.x, xs[0]) = v` is a syntax error), so assign those one by one. One variable is assigned without parentheses, `x = v`. A tuple, a struct and the several results of a call can be taken apart; a slice cannot (`cannot take apart a value of a type that is no tuple or struct: []u8`: read its `.ptr` and `.len`), and neither can a pointer (take apart `p.*`).
 
-The whole value is computed before any variable is set, so `set a, b = (b, a)` swaps two variables.
+The statement starts with `(`, so it starts a line of its own, or follows `{`: a `(` at the start of a line never continues the line before ([1.6](#16-statements-and-line-breaks)). `set` was the keyword of this statement before, and is now refused, `set was removed: assign through a pattern, (a, b) = v, or to one variable, x = v` ([1.4](#14-reserved-keywords)).
+
+The whole value is computed before any variable is assigned, so `(a, b) = (b, a)` swaps two variables.
 
 <!-- spec:begin compile -->
 
@@ -6993,9 +6978,9 @@ func divmod(a: u32, b: u32) -> (u32, u32) => (a / b, a % b)
 
 // The sum of the decimal digits of n.
 func digit_sum(n: u32) -> (t: u32) {
-  let d: u32
+  let d: u32 = 0
   while n != 0 {
-    set n, d = divmod(n, 10)       // n and d exist: set assigns them
+    (n, d) = divmod(n, 10)         // n and d exist: the pattern assigns them
     t += d
   }
 }
@@ -7005,7 +6990,7 @@ func fib(n: u32) -> u64 {
   let a: u64 = 0
   let b: u64 = 1
   for i in n {
-    set a, b = (b, a + b)          // both are computed before either is set
+    (a, b) = (b, a + b)            // both are computed before either is assigned
   }
   return a
 }
@@ -7014,12 +6999,12 @@ func fib(n: u32) -> u64 {
 func highest(ps: []Point) -> (x: f64, y: f64) {
   for p in ps {
     if p.y > y {
-      set (x:, y:) = p             // x = p.x, y = p.y
+      (x:, y:) = p                 // x = p.x, y = p.y
     }
   }
 }
 
-test "set assigns variables that exist" {
+test "a pattern assigns variables that exist" {
   assert digit_sum(4096) == 19
   assert fib(10) == 55
   let top = highest(&[Point(1.0, 2.0), Point(3.0, 5.0), Point(4.0, 1.0)])
@@ -7029,7 +7014,7 @@ test "set assigns variables that exist" {
 
 <!-- spec:end -->
 
-`set` assigns what `=` would: a tuple literal, or an `if` or `match` whose branches give one, is checked against the types of the variables it sets, as a `let` with those types would check it. Each constant takes its variable's type and each value widens to it:
+A pattern assigns what `=` would: a tuple literal, or an `if` whose branches give one, is checked against the types of the variables it assigns, as a `let` with those types would check it. Each constant takes its variable's type and each value widens to it:
 
 <!-- spec:begin compile -->
 
@@ -7039,12 +7024,12 @@ func parts(n: i32) -> f64 {
   let ratio: f32 = 0
   let mean: f64 = 0
   let (low, high) = (0, 0)
-  set (wide, ratio, mean) = (5000000000, 1, n)   // an i64, an f32 and n widened to an f64
-  set (low, (high, wide)) = (1, (2, 3))
+  (wide, ratio, mean) = (5000000000, 1, n)       // an i64, an f32 and n widened to an f64
+  (low, (high, wide)) = (1, (2, 3))
   return mean + ((low + high) as f64)
 }
 
-test "set checks a literal against its variables" {
+test "a pattern checks a literal against its variables" {
   assert parts(4) == 7.0
 }
 ```
@@ -7063,21 +7048,21 @@ func pair() -> (i32, f32) => (1, 2.0)
 func f(p: Point) {
   let wide: i64 = 0
   let ratio: f32 = 0
-  set (wide, ratio) = pair()
-  set (z: ratio) = p
-  set sum = 1
+  (wide, ratio) = pair()
+  (z: ratio) = p
+  (sum, ratio) = (1, 2.0)
 }
 ```
 
 ```errors
-cannot set 'wide' (i64) from a field of type i32
+cannot assign to 'wide' (i64) from a field of type i32
 field 'z' not found in Point
-cannot set 'sum': not defined (use 'let' to create a new binding)
+cannot assign to 'sum': not defined
 ```
 
 <!-- spec:end -->
 
-A pattern by position has exactly one part for each field of the value, `_` for a field it leaves ([6.5](#65-let-destructuring)): `set (a, _, c) = f()`. More parts or fewer are an error, as for a `let` (`tuple has 2 fields, but pattern has 3`, `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`).
+A pattern by position has exactly one part for each field of the value, `_` for a field it leaves ([6.4](#64-let-destructuring)): `(a, _, c) = f()`. More parts or fewer are an error, as for a `let` (`tuple has 2 fields, but pattern has 3`, `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`).
 
 #### Compound Assignment
 
@@ -7591,7 +7576,7 @@ test "if let unwraps an optional pointer" {
 
 <!-- spec:begin compile -->
 
-The binding is a variable of its own, seen in the first branch only, as a `let` in that branch is. Like the variables of a loop ([5.2](#52-loops)), it cannot have the name of a variable seen where it is written (a parameter, a named result, a `let`, or the variable of a loop, `if let` or match arm it is in), nor of a global, `def` or `data` block, nor of a nested function of its function, declared before or after it ([Nested Functions](#nested-functions)) (`'total' is already declared: an if let binding cannot reuse the name of a global`, `... of a data block`, `... of a def`). So it never hides a variable and never changes one. A function of the module has no value: a binding of its name hides the function in the first branch, and after the branch the name calls the function again (`value` below).
+The binding is a variable of its own, seen in the first branch only, as a `let` in that branch is. Like the variables of a loop ([5.2](#52-loops)), it cannot have the name of a variable seen where it is written (a parameter, a named result, a `let`, or the variable of a loop or `if let` it is in), nor of a global, `def` or `data` block, nor of a nested function of its function, declared before or after it ([Nested Functions](#nested-functions)) (`'total' is already declared: an if let binding cannot reuse the name of a global`, `... of a data block`, `... of a def`). So it never hides a variable and never changes one. A function of the module has no value: a binding of its name hides the function in the first branch, and after the branch the name calls the function again (`value` below).
 
 ```ents
 data cells = [7:u32, 8, 9]
@@ -7940,7 +7925,7 @@ A range is taken of a slice, a pointer to an array `*[N]T` (a table too, whose e
 Ranges follow the same bounds rules as indexing. A bound is an integer as an index is, of at most 32 bits, signed or not (`a range bound must be an integer of at most 32 bits, not i64`), and a negative one is out of range as a negative index is: `xs[a..b]` with `a = -1` is none, and on a `*[N]T` a negative constant bound is an error (`range -1..2 is out of bounds for *[4]i32`).
 
 - On a `*[N]T`, constant bounds are checked at compile time, `start <= end <= N` (`four[3..1]` is `range 3..1 is out of bounds for *[4]i32`), and so are ranged bounds whose types prove `start <= end <= N`: the start's largest value is at most the end's smallest (0 for a ranged end), and the end's largest is at most `N`. On a `*[16]u8`, `arr[..i]` and `arr[i..]` with `i: u32#17`, and `arr[i..4]` with `i: u32#5`, are `[]u8`s (empty where `i` is the end); `arr[1..i]` and `arr[i..j]`, whose end may be below the start, are optionals. The result is a `[]T`. A ranged bound that does not prove it is no error, as it is for an index: the range is then an optional, as below (`four[..i]` with `i: u32#6` on a `*[4]i32` is a `?[]i32`).
-- Anything else is an optional `?[]T`, none unless `start <= end <= len`, checked at runtime: `s[i..] ?? ""` or `if let rest = s[i..] { ... }`. On a slice, only the whole slice (`s[..]`) is known to fit, and constant bounds are not checked when the program is compiled: `s[3..1]` is accepted and is none when it runs.
+- Anything else is an optional `?[]T`, none unless `start <= end <= len`, checked at runtime: `s[i..] ?? ""` or `if let rest = s[i..] { ... }`. A range assigned to or copied from in a range assignment is the exception: it is checked where the assignment runs, and traps ([Filling and Copying](#filling-and-copying)). On a slice, only the whole slice (`s[..]`) is known to fit, and constant bounds are not checked when the program is compiled: `s[3..1]` is accepted and is none when it runs.
 - A many-pointer (`[*]T`) has no length, so its ranges are unchecked and need an end: `p[0..n]` or `p[..n]` (`a range on a many-pointer needs an end: it has no length`).
 
 A range of a `*mut [N]T` or `[]mut T` is a `[]mut T`.
@@ -7992,7 +7977,9 @@ What is assigned says which. A value that can be assigned to one element is a fi
 
 A fill of bytes, or of zeros of any element (a struct of zeros, a wide integer 0, none for an optional slice), is one `memory.fill`; any other fill computes the value once and stores it into each element in a loop, and so does any fill of elements that hold an enum, whose padding is never written ([Memory Representation](#memory-representation)). A copy is one `memory.copy`, or the stores of an array held in registers.
 
-The range is written, so it must be known to fit without a runtime check, like an indexed write: constant or ranged bounds on a `*[N]T`, the whole of a slice (`s[..]`), or any range of a many-pointer. A fill can have a runtime length (`buf[..n] = 0` with `n: u32#17` on a `*[16]u8`). A copy needs both lengths known at compile time and equal (`cannot copy 3 elements into a range of 4`), so it can't overrun either side. With a length known only at run time, `memcpy` ([10.3](#103-memory-builtins)) copies into an array pointer, with the length written out; into a slice of run-time length, copy element by element.
+The bounds of a range that is assigned to, or copied from, can be known only at run time. Where they are not proven as for a range that is read (constant or ranged bounds on a `*[N]T`, the whole of a slice `s[..]`, any range of a many-pointer), the range is not an optional: it is checked when the assignment runs, `start <= end <= len`, and a range that does not fit traps (`unreachable`) before anything is written. A copy's two lengths must be equal: where both are known when the program is compiled, a difference is an error (`cannot copy 3 elements into a range of 4`); otherwise they are compared when it runs, and a difference traps, before anything is written. So `d[..] = s` copies a slice into a slice of the same length, and `buf[i..i + n] = s[j..j + n]` copies `n` elements between any two places that hold them.
+
+Both sides are evaluated, the destination's address and bounds first, before any check runs. A length of zero writes nothing. The source and the destination may overlap, in one array or two views of the same memory: the copy is `memory.copy`, which gives the destination what the source held before the copy, as `memmove` does. The source has to be there: a value whose type is optional, such as a `?[]u8` variable, is `the source may be none: resolve it with ?? or if let first`.
 
 <!-- spec:begin compile -->
 
@@ -8008,7 +7995,7 @@ func load() {
 }
 
 func mark(n: u32#17) {
-  cv[..n] = 7                   // a fill can have a run-time length
+  cv[..n] = 7                   // a fill of a run-time length
 }
 
 test "a range assignment fills or copies" {
@@ -8020,13 +8007,35 @@ test "a range assignment fills or copies" {
 ```
 
 ```ents
-func copy(d: []mut u8, s: []u8) { d[..] = s }
-func clear(d: []mut u8, n: u32) { d[..n] = 0 }
+data buf = mut [0:u8; 8]
+
+func copy(d: []mut u8, s: []u8) { d[..] = s }                 // traps where the lengths differ
+func clear(d: []mut u8, n: u32) { d[..n] = 0 }                 // traps where n is past d's end
+func part(s: []u8, i: u32) { buf[0..4] = s[i..i + 4] }         // traps where s has no 4 bytes at i
+func shift() { buf[0..6] = buf[2..8] }                         // overlapping: as memmove
+
+test "run-time bounds are checked where the range is written" {
+  copy(buf, "abcdefgh")
+  assert buf[7] == 'h'
+  part("0123456789", 3)
+  assert buf[0] == '3' && buf[3] == '6' && buf[4] == 'e'
+  shift()
+  assert buf[0] == '5' && buf[5] == 'h' && buf[6] == 'g'
+  clear(buf, 0)                                                 // a zero length writes nothing
+  assert buf[0] == '5'
+}
+```
+
+```ents
+data buf = mut [0:u8; 8]
+
+func whole(s: ?[]u8) { buf[..] = s }
+func short() { buf[0..4] = "abc" }
 ```
 
 ```errors
-copying into a range needs both lengths known at compile time; use memcpy for a runtime length
-writing to a range needs bounds known to fit: use constant or ranged bounds (on a slice, only s[..])
+the source may be none: resolve it with ?? or if let first
+cannot copy 3 elements into a range of 4
 ```
 
 ```ents
@@ -8083,10 +8092,7 @@ enum Color { Red, Grey(b: u8) }
 type Point = (x: f32, y: f32)
 
 func size(comptime T: type) -> u32 => sizeof(T)
-func light(c: Color) -> u8 => match c {
-  Red => 255
-  Grey(b) => b
-}
+func light(c: Color) -> u8 => if let Red = c { 255 } elif let Grey(b) = c { b }
 
 test "a variant and a type's name are receivers" {
   assert Red.light() == 255 && Grey(7).light() == 7
@@ -8209,18 +8215,18 @@ A block, `{ ... }`, is a sequence of statements, run in order. Statements need n
 
 | Statement | What it does | Section |
 |---|---|---|
-| `let`, `set` | declares variables; assigns several at once | [3.3](#33-variables), [4.5](#45-assignment-and-compound-assignment) |
-| `x = v`, `x += v`, … | assigns | [4.5](#45-assignment-and-compound-assignment) |
-| an expression | is evaluated and its value dropped: a call, an `if`, a `match` | [5.1](#51-conditionals), [5.4](#54-match-expressions) |
+| `let` | declares variables | [3.3](#33-variables) |
+| `x = v`, `x += v`, `(a, b) = v`, … | assigns: one place, or several variables through a pattern | [4.5](#45-assignment-and-compound-assignment) |
+| an expression | is evaluated and its value dropped: a call, an `if` | [5.1](#51-conditionals) |
 | `while`, `for`, `loop` | repeats a body | [5.2](#52-loops) |
 | `return`, `break`, `continue` | leaves the function, the loop, or the pass of the loop | [5.3](#53-control-statements) |
-| `defer` | runs an expression when its block exits | [Defer](#defer) |
+| `defer` | runs a call when its block exits | [Defer](#defer) |
 | `assert` | traps when a condition is false | [Assertions](#assertions) |
 | `func` | declares a nested function, which reads and assigns the variables of the function around it | [3.4](#nested-functions) |
 
-`if` and `match` are expressions. Written as a statement, one runs for what its branches do; written where a value is wanted, it gives one.
+`if` is an expression. Written as a statement, it runs for what its branches do; written where a value is wanted, it gives one. There is no `match` or `switch`: an `if` chain compares, and `if let` and `elif let` take an enum apart ([Variant Patterns](#variant-patterns)).
 
-**Bodies.** A function's body is a block, or `=>` and one expression ([3.4](#34-functions)). Each branch of an `if`, and `while`, `for` and `loop`, take a block. A match arm is its patterns, `=>`, and an expression or a block ([5.4](#54-match-expressions)). An arrow body is one expression, never a statement: the arm `1 => t = 6` is a syntax error, since an assignment is a statement (write `1 => { t = 6 }`); an arm may be a `return`, `break` or `continue` all the same ([5.4](#54-match-expressions)). A block is always the body of something: a `{ ... }` standing alone among statements is a syntax error, so a `defer` runs at the end of a function body, a branch, a loop body or a match arm, never of a block of its own. A value that nothing takes is dropped: `for x in xs { h.push(x) }`, with a `push` that returns a `bool`, calls `push` on each pass and drops what it gives.
+**Bodies.** A function's body is a block, or `=>` and one expression ([3.4](#34-functions)). Each branch of an `if`, and `while`, `for` and `loop`, take a block. An arrow body is one expression, never a statement: `func f() => t = 6` is a syntax error, since an assignment is a statement. A block is always the body of something: a `{ ... }` standing alone among statements is a syntax error, so a `defer` runs at the end of a function body, a branch or a loop body, never of a block of its own. A value that nothing takes is dropped: `for x in xs { h.push(x) }`, with a `push` that returns a `bool`, calls `push` on each pass and drops what it gives.
 
 <!-- spec:begin compile -->
 
@@ -8259,16 +8265,15 @@ test "a value nothing takes is dropped" {
 ```ents
 func pick(k: u32) -> u32 {
   let t: u32 = 0
-  match k {
-    1 => t = 6
-    _ => {}
+  {
+    t = 6
   }
   return t
 }
 ```
 
 ```errors
-Line 4, col 12
+Line 3, col 3
 ```
 
 <!-- spec:end -->
@@ -8310,7 +8315,7 @@ Line 1, col 55
 
 <!-- spec:end -->
 
-A condition is a `bool`. A number, a pointer or an optional is not true or false by itself: compare a number (`if n != 0`), and resolve an optional with `if let` ([6.4](#64-if-let-bindings)) or `??`. The same goes for the conditions of `while`, `when` and `assert`, and for the operands of `&&`, `||` and `!`.
+A condition is a `bool`. A number, a pointer or an optional is not true or false by itself: compare a number (`if n != 0`), and resolve an optional with `if let` ([6.3](#63-if-let-bindings)) or `??`. The same goes for the conditions of `while`, `when` and `assert`, and for the operands of `&&`, `||` and `!`.
 
 <!-- spec:begin compile -->
 
@@ -8329,9 +8334,9 @@ condition must be bool, not u32
 
 <!-- spec:end -->
 
-**As a value.** An `if` with an `else` is also an expression. Its value is the value of the branch taken: the last expression of its block. So every branch needs one, unless it always exits (`return`, `break`, `continue`): a branch that ends in a statement and goes on has no value (`this branch has no value: expected i32`). The branches widen to one type, like operands ([Implicit Widening](#implicit-widening)), and with a value the wasm `if` has that type's results. Branches of which neither type holds the other are an error, `branches have different types: i8 and u8 (cast one explicitly)`, unless a type is given for the whole: with a `u8` and an `i8` branch, `let v: i16 = if c { a } else { b }` is fine, each branch widening to the `i16` on its own. An `if` without an `else` has no value: it is of type `()`, the empty tuple, and using it as a number is an error (`cannot assign () to i32`). A function's block body is not such a value: with an unnamed result its last expression is not returned (write `return`, or an expression body), and with named results it fills them only when every branch ends in a value or exits; otherwise it is a statement, which leaves them as its branches set them ([3.4](#34-functions)).
+**As a value.** An `if` with an `else` is also an expression. Its value is the value of the branch taken: the last expression of its block. So every branch needs one, unless it always exits (`return`, `break`, `continue`): a branch that ends in a statement and goes on has no value (`this branch has no value: expected i32`). The branches widen to one type, like operands ([Implicit Widening](#implicit-widening)), and with a value the wasm `if` has that type's results. Branches of which neither type holds the other are an error, `branches have different types: i8 and u8 (cast one explicitly)`, unless a type is given for the whole: with a `u8` and an `i8` branch, `let v: i16 = if c { a } else { b }` is fine, each branch widening to the `i16` on its own. An `if` without an `else` has no value: it is of type `()`, the empty tuple, and using it as a number is an error (`cannot assign () to i32`). The one exception is a chain of `if let`s that names every variant of an enum, which always runs one of its branches ([Variant Patterns](#variant-patterns)). A function's block body is not such a value: with an unnamed result its last expression is not returned (write `return`, or an expression body), and with named results it fills them only when every branch ends in a value or exits; otherwise it is a statement, which leaves them as its branches set them ([3.4](#34-functions)).
 
-A branch whose value has no type of its own takes the type of the others when that type holds it, as an element of an array literal does ([Array Literals](#array-literals)), and not as an operand does. A constant that type does not hold takes its own default instead, and the other branches widen to it when they can: with nothing to type the whole, `if c { 200:u8 } else { 300 }` is an `i32` and `if c { n } else { 5000000000 }` with `n: u32` an `i64`, while `if c { n } else { -1 }` is `branches have different types: int(-1) and u32 (cast one explicitly)`, since no `i32` holds every `u32`. (An operator refuses such a constant: `x + 300` with a `u8` `x` is `cannot assign int(300) to u8`.) Where a type is given for the whole, every branch is checked against it: `-> u8 => if c { 200:u8 } else { 300 }` is `cannot assign int(300) to u8`. Likewise an array literal written with `&` next to a slice or a pointer is laid out as one, so `if c { xs } else { &[] }` with `xs: []i32` is a `[]i32`, and so is `if c { xs } else { &[7, 8] }`, with or without a type written for the `let` it is given to. The same goes for the arms of a `match`, and for `elif`. Where nothing gives the whole a type (a `let` without one), a branch that is itself an `if` or a `match` whose values are array literals is not laid out so: it is checked as a value of its own first, so `let v = if a { xs } else { if b { &[1] } else { &[] } }` is refused (`branches have different types: *[0]i32 and *[1]i32: give the value its type, ...`). Where a type is given (a `let` with a type, a function's result, an argument), every literal is laid out for it, however deeply it is nested: a function `-> []i32` whose body is `if a { xs } else { if b { &[1] } else { &[] } }` is accepted. Otherwise use `elif`.
+A branch whose value has no type of its own takes the type of the others when that type holds it, as an element of an array literal does ([Array Literals](#array-literals)), and not as an operand does. A constant that type does not hold takes its own default instead, and the other branches widen to it when they can: with nothing to type the whole, `if c { 200:u8 } else { 300 }` is an `i32` and `if c { n } else { 5000000000 }` with `n: u32` an `i64`, while `if c { n } else { -1 }` is `branches have different types: int(-1) and u32 (cast one explicitly)`, since no `i32` holds every `u32`. (An operator refuses such a constant: `x + 300` with a `u8` `x` is `cannot assign int(300) to u8`.) Where a type is given for the whole, every branch is checked against it: `-> u8 => if c { 200:u8 } else { 300 }` is `cannot assign int(300) to u8`. Likewise an array literal written with `&` next to a slice or a pointer is laid out as one, so `if c { xs } else { &[] }` with `xs: []i32` is a `[]i32`, and so is `if c { xs } else { &[7, 8] }`, with or without a type written for the `let` it is given to. The same goes for `elif`. Where nothing gives the whole a type (a `let` without one), a branch that is itself an `if` whose values are array literals is not laid out so: it is checked as a value of its own first, so `let v = if a { xs } else { if b { &[1] } else { &[] } }` is refused (`branches have different types: *[0]i32 and *[1]i32: give the value its type, ...`). Where a type is given (a `let` with a type, a function's result, an argument), every literal is laid out for it, however deeply it is nested: a function `-> []i32` whose body is `if a { xs } else { if b { &[1] } else { &[] } }` is accepted. Otherwise use `elif`.
 
 <!-- spec:begin compile -->
 
@@ -8416,7 +8421,7 @@ Used as a statement, an `if` has no value to agree on: its branches can end in a
 ```ents
 func gcd(a: u32, b: u32) -> u32 {
   while b != 0 {
-    set a, b = (b, a % b)
+    (a, b) = (b, a % b)
   }
   return a
 }
@@ -8707,7 +8712,7 @@ test "a slice for a *[!]T, a row pointer for a table, a count for two arrays" {
 
 <!-- spec:begin compile -->
 
-The variables of a loop, its element and its index, are seen in its body only. They cannot have the name of a variable seen where the loop is: a parameter, a named result, a `let` before the loop ([3.3](#33-variables)), the variable of a loop, `if let` or match arm the loop is in, or a global. Nor can they have the name of a `def` or a `data` block, which stand for a value wherever they are written, nor of a nested function of the function the loop is in, declared before or after the loop (`'step' is already declared in 'g': a nested function's name is its own in the whole function that declares it`, [Nested Functions](#nested-functions)). So a loop never hides a variable, and never changes one:
+The variables of a loop, its element and its index, are seen in its body only. They cannot have the name of a variable seen where the loop is: a parameter, a named result, a `let` before the loop ([3.3](#33-variables)), the variable of a loop or `if let` the loop is in, or a global. Nor can they have the name of a `def` or a `data` block, which stand for a value wherever they are written, nor of a nested function of the function the loop is in, declared before or after the loop (`'step' is already declared in 'g': a nested function's name is its own in the whole function that declares it`, [Nested Functions](#nested-functions)). So a loop never hides a variable, and never changes one:
 
 ```ents
 func count(n: u32) -> u32 {
@@ -8805,7 +8810,7 @@ test "a loop's variables are its body's" {
 
 <!-- spec:end -->
 
-A loop's variables are read-only: its counter, its index and its element. Assigning one, with `=`, a compound assignment or `set`, in the body or in a nested function the body declares, is `cannot assign to 'i': a loop variable is read-only: copy it into a let to change it` (`cannot set 'i': ...` for `set`). So a count's variable is the pass's number, an index is the element's position, and each is in its range ([Counting](#counting), [Elements](#elements)). A loop is steered with `break`, `continue` and `break when`; a value that changes is a `let`, before the loop or in its body, which may start as a copy of a loop variable:
+A loop's variables are read-only: its counter, its index and its element. Assigning one, with `=`, a compound assignment or a pattern, in the body or in a nested function the body declares, is `cannot assign to 'i': a loop variable is read-only: copy it into a let to change it` (`cannot assign to 'i': ...` in a pattern). So a count's variable is the pass's number, an index is the element's position, and each is in its range ([Counting](#counting), [Elements](#elements)). A loop is steered with `break`, `continue` and `break when`; a value that changes is a `let`, before the loop or in its body, which may start as a copy of a loop variable:
 
 <!-- spec:begin compile -->
 
@@ -8823,8 +8828,9 @@ func shift(xs: []u32) -> (last: u32) {
   }
 }
 func zero(xs: []u32) -> (t: u32) {
+  let y: u32 = 0
   for x in xs {
-    set x = 0
+    (x, y) = (0, 1)
     t += x
   }
 }
@@ -8833,7 +8839,7 @@ func zero(xs: []u32) -> (t: u32) {
 ```errors
 cannot assign to 'i': a loop variable is read-only: copy it into a let to change it
 cannot assign to 'i': a loop variable is read-only: copy it into a let to change it
-cannot set 'x': a loop variable is read-only: copy it into a let to change it
+cannot assign to 'x': a loop variable is read-only: copy it into a let to change it
 ```
 
 ```ents
@@ -8857,11 +8863,11 @@ test "a copy of a loop variable is a variable" {
 
 #### `return`
 
-`return value` ends the function with that value as its result, checked against the result type as a `let` of that type checks its value. A bare `return` is for a function with no result, or with named results, which it returns as they are set; in a function with an unnamed result, `return` needs a value (`return needs a value: the function returns i32`). `return` takes the expression after it, on its line or the next ([1.6](#16-statements-and-line-breaks)), so a bare `return` is written last in its block or with its `when`: a bare `return` on its own line followed by `assert c` takes `assert` as its value, a name (`unknown identifier 'assert'`), as it takes any line that starts with a name. Before the function ends, `return` runs the deferred expressions of every block it is in ([Defer](#defer)). A function whose body is a block and whose result is unnamed must end every path with a `return` (`function 'f' can reach its end without returning a value`). The compiler decides this by the body's last statement, which must be a `return` without `when`, a `loop` with no `break` out of it, an `if` with an `else` whose every branch ends so, or a `match` with a `_` arm whose every arm ends so; a trailing value does not count ([3.4](#34-functions)). In a nested function, `return` leaves the nested function only, and runs only its deferred expressions ([Nested Functions](#nested-functions)).
+`return value` ends the function with that value as its result, checked against the result type as a `let` of that type checks its value. A bare `return` is for a function with no result, or with named results, which it returns as they are set; in a function with an unnamed result, `return` needs a value (`return needs a value: the function returns i32`). `return` takes the expression after it, on its line or the next ([1.6](#16-statements-and-line-breaks)), so a bare `return` is written last in its block or with its `when`: a bare `return` on its own line followed by `assert c` takes `assert` as its value, a name (`unknown identifier 'assert'`), as it takes any line that starts with a name. Before the function ends, `return` runs the deferred calls of every block it is in ([Defer](#defer)). A function whose body is a block and whose result is unnamed must end every path with a `return` (`function 'f' can reach its end without returning a value`). The compiler decides this by the body's last statement, which must be a `return` without `when`, a `loop` with no `break` out of it, an `if` with an `else`, or an `if let` chain that names every variant, whose every branch ends so; a trailing value does not count ([3.4](#34-functions)). In a nested function, `return` leaves the nested function only, and runs only its deferred calls ([Nested Functions](#nested-functions)).
 
 #### `break` and `continue`
 
-`break` leaves the innermost loop around it, and `continue` ends that loop's pass ([5.2](#52-loops)). Written in the branch of an `if` or a match arm inside a loop, they act on that loop. Neither takes a value, and neither names a loop: to leave several loops at once, `return` from a function that holds them, or set a variable that the outer loop tests (`break when found`). Both are written inside a loop: one outside every loop is `cannot break outside a loop` (`cannot continue outside a loop`), also after a loop has ended. Neither leaves a nested function: in one, they act on its own loops, and one outside them is `cannot break out of a nested function` (`cannot continue out of a nested function`), even where the function around it is in a loop ([Nested Functions](#nested-functions)). Each runs the deferred expressions of the blocks it leaves, up to and including the loop's body.
+`break` leaves the innermost loop around it, and `continue` ends that loop's pass ([5.2](#52-loops)). Written in the branch of an `if` inside a loop, they act on that loop. Neither takes a value, and neither names a loop: to leave several loops at once, `return` from a function that holds them, or set a variable that the outer loop tests (`break when found`). Both are written inside a loop: one outside every loop is `cannot break outside a loop` (`cannot continue outside a loop`), also after a loop has ended. Neither leaves a nested function: in one, they act on its own loops, and one outside them is `cannot break out of a nested function` (`cannot continue out of a nested function`), even where the function around it is in a loop ([Nested Functions](#nested-functions)). Each runs the deferred calls of the blocks it leaves, up to and including the loop's body.
 
 <!-- spec:begin compile -->
 
@@ -8915,7 +8921,7 @@ cannot continue outside a loop
 
 #### `when`
 
-`return`, `break` and `continue` take a `when condition` suffix: the statement happens only if the condition holds, and is `if condition { statement }` written shorter. The condition is evaluated first, and the value of a `return` only when the condition holds. A `break when` or `continue when` with no deferred expressions to run compiles to one wasm `br_if`. Only these three take `when`: `defer f() when c` and `x = 1 when c` are syntax errors; write an `if`.
+`return`, `break` and `continue` take a `when condition` suffix: the statement happens only if the condition holds, and is `if condition { statement }` written shorter. The condition is evaluated first, and the value of a `return` only when the condition holds. A `break when` or `continue when` with no deferred calls to run compiles to one wasm `br_if`. Only these three take `when`: `defer f() when c` and `x = 1 when c` are syntax errors; write an `if` (for a deferred call, call a nested function that tests `c`).
 
 <!-- spec:begin compile -->
 
@@ -8964,7 +8970,9 @@ test "when" {
 
 #### Defer
 
-`defer expr` runs `expr` when the enclosing block exits, by any path: falling off its end, `break` or `continue` (which run the blocks they leave, up to the loop body), or `return` (which runs every open block). Deferred expressions run newest first, and only those reached before the exit run. The enclosing block is the innermost `{ ... }`: a function body, a branch, a loop body (so a `defer` there runs at the end of each pass) or a match arm. A body written with `=>` (a function's or a match arm's) holds no statement, so no `defer`. A `defer` in a nested function belongs to it: it runs at that function's exits, never at those of the function around it, and the variables the nested function writes are given back after it has run ([Nested Functions](#nested-functions)).
+`defer f(x)` calls `f(x)` when the enclosing block exits, by any path: falling off its end, `break` or `continue` (which run the blocks they leave, up to the loop body), or `return` (which runs every open block). Deferred calls run newest first, and only those reached before the exit run. The enclosing block is the innermost `{ ... }`: a function body, a branch or a loop body (so a `defer` there runs at the end of each pass). A body written with `=>` holds no statement, so no `defer`. A `defer` in a nested function belongs to it: it runs at that function's exits, never at those of the function around it, and the variables the nested function writes are given back after it has run ([Nested Functions](#nested-functions)).
+
+`defer` takes a call, of a function or a method, and nothing else: `defer if dirty { flush() }`, `defer n + 1` and `defer inc` (a function's name, not called) are `defer takes a call: defer f(x)`; an assignment is a statement, so `defer x = 0` is a syntax error. A choice made at exit, or an assignment, is a function of its own: a nested function, which reads and writes the variables of its function, is the way to defer one ([Nested Functions](#nested-functions)).
 
 <!-- spec:begin compile -->
 
@@ -9005,7 +9013,7 @@ func named(k: u32) -> (n: u32) {
   return k                     // assigns n, then note(n) runs
 }
 
-test "deferred expressions run at exit, newest first" {
+test "deferred calls run at exit, newest first" {
   order()
   assert log == 321
   log = 0
@@ -9025,49 +9033,55 @@ test "deferred expressions run at exit, newest first" {
 
 <!-- spec:end -->
 
-- The deferred expression is evaluated when the block exits, not when `defer` runs: `defer note(d)` notes `d` as it is at exit.
-- A `return` computes its value first; deferred expressions run after. With unnamed results the value is returned unchanged. With named results, `return value` stores its value in them by position, as a trailing expression's value is stored, before the deferred expressions run.
-- Named results are read after the deferred expressions run, at every exit: at the end of the body (after a trailing value too), at a bare `return` (`return when c` too) and at `return value`. So a deferred expression that assigns a named result changes what the caller gets at each of them. With `defer if n > 3 { n = 3 }`, a body that ends with `n = k` returns 3 for a `k` of 5, and so does the same body with a last `return`, or with `return k`:
+- The deferred call, its arguments and its receiver too, is evaluated when the block exits, not when `defer` runs: `defer note(d)` notes `d` as it is at exit.
+- A `return` computes its value first; deferred calls run after. With unnamed results the value is returned unchanged. With named results, `return value` stores its value in them by position, as a trailing expression's value is stored, before the deferred calls run.
+- Named results are read after the deferred calls run, at every exit: at the end of the body (after a trailing value too), at a bare `return` (`return when c` too) and at `return value`. So a deferred call of a nested function that assigns a named result changes what the caller gets at each of them. With `func cap() { if n > 3 { n = 3 } }` and `defer cap()`, a body that ends with `n = k` returns 3 for a `k` of 5, and so does the same body with a last `return`, or with `return k`:
 
 <!-- spec:begin compile -->
 
 ```ents
 func capped(k: u32) -> (n: u32) {
-  defer if n > 3 { n = 3 }
+  func cap() { if n > 3 { n = 3 } }
+  defer cap()
   n = k
 }
 
 func returned(k: u32) -> (n: u32) {
-  defer if n > 3 { n = 3 }
+  func cap() { if n > 3 { n = 3 } }
+  defer cap()
   n = k
   return
 }
 
 func early(k: u32) -> (n: u32) {
-  defer if n > 3 { n = 3 }
+  func cap() { if n > 3 { n = 3 } }
+  defer cap()
   n = k
   return when k > 4
   n = 0
 }
 
 func valued(k: u32) -> (n: u32) {
-  defer if n > 3 { n = 3 }
+  func cap() { if n > 3 { n = 3 } }
+  defer cap()
   return k
 }
 
 func bumped() -> (n: u32) {
-  defer if n > 0 { n += 1 }
+  func bump() { if n > 0 { n += 1 } }
+  defer bump()
   return 5
 }
 
 func pair(c: bool) -> (lo: u32, hi: u32) {
-  defer if lo > 0 { lo += 1 }
+  func bump() { if lo > 0 { lo += 1 } }
+  defer bump()
   return (10, 20) when c                      // by position: lo is 10
   lo = 1
   hi = 2
 }
 
-test "named results are read after the deferred expressions" {
+test "named results are read after the deferred calls" {
   assert capped(5) == 3
   assert returned(5) == 3
   assert early(5) == 3
@@ -9080,11 +9094,25 @@ test "named results are read after the deferred expressions" {
 }
 ```
 
+```ents
+func flush() { }
+
+func f(n: u32, dirty: bool) {
+  defer if dirty { flush() }
+  defer n + 1
+}
+```
+
+```errors
+defer takes a call: defer f(x)
+defer takes a call: defer f(x)
+```
+
 <!-- spec:end -->
-- `defer` takes an expression, most often a call, and drops its value. An `if` defers a choice made at exit, `defer if dirty { flush() }`, and its blocks may hold statements. An assignment is a statement, so `defer x = 0` is a syntax error.
-- A deferred expression can't `return`, or `break` or `continue` a loop outside it (`cannot return from inside a deferred expression`, `cannot break out of a deferred expression`). A loop inside it can use `break` and `continue` as usual.
-- A trap is not an exit of a block: it ends the whole call into wasm, and no deferred expression runs ([9.7](#97-traps)).
-- Deferred code is emitted inline at each exit. There is no runtime cost and no extra wasm features.
+
+- A deferred call's value is dropped. The function it calls returns as any does: a `return` in it leaves that function, and no `break` or `continue` crosses into it.
+- A trap is not an exit of a block: it ends the whole call into wasm, and no deferred call runs ([9.7](#97-traps)).
+- Deferred calls are emitted inline at each exit. There is no runtime cost and no extra wasm features.
 
 Its main use is freeing what a block allocates, on every way out of it. With a bump allocator that is a mark taken on the way in and reset on the way out, as the library's `stack` module (`lib/stack.ents`) is used:
 
@@ -9152,271 +9180,27 @@ test "mean" {
 
 <!-- spec:end -->
 
-A trap ends the call into wasm at once: nothing after it runs, deferred expressions included, and the host sees an error. Among what traps are a false `assert`, a `match` that no arm matches ([5.4](#54-match-expressions)), an integer division by zero ([4.1](#41-arithmetic-operators)), and a load or store outside memory; [9.7](#97-traps) lists them all.
-
-### 5.4 Match Expressions
-
-`match subject { arms }` compares a value with patterns. Each arm is one or more patterns separated by commas, `=>`, and an expression, a block, or a `return`, `break` or `continue` (below). Arms are separated by whitespace, and a comma may follow an arm, so `match k { 0 => 1, 1 => 2, _ => 3 }` fits on one line. An arm's value is an expression, and an expression goes on across a line break when the next line starts with an operator ([1.6](#16-statements-and-line-breaks)). So an arm whose first pattern is a negative number joins the value of the arm on the line before it: `1 => "up"` followed by a line `-1 => "down"` is read as `"up" - 1`, and the `=>` after it is a syntax error. End the arm before such a pattern with a comma:
-
-<!-- spec:begin compile -->
-
-```ents
-func direction(d: i32) -> []u8 => match d {
-  1 => "up",
-  -1 => "down",
-  _ => "flat",
-}
-
-test "a comma ends the arm before a negative pattern" {
-  assert direction(-1).len == 4
-  assert direction(0).len == 4
-}
-```
-
-```ents
-func direction(d: i32) -> []u8 => match d {
-  1 => "up"
-  -1 => "down"
-  _ => "flat"
-}
-```
-
-```errors
-Line 3, col 6
-```
-
-<!-- spec:end -->
-
-The subject is evaluated once, before the first test. Then the arms are tried in order: the first arm with a pattern that matches the subject runs, and no later arm is tried. The arms cover every value of the subject, or it is an error, for a `match` used as a value and as a statement alike: `match on u32 does not handle every value: add a _ arm`. A subject that takes no literal pattern (a pointer, a slice, a struct) is covered only by `_`. `_` matches any value, so an arm `_ => ...` last makes the `match` cover everything. An arm that lists `_` among its patterns (`1, _ =>`) is a `_` arm. Without one, a `bool` subject is covered by arms for `true` and for `false`, a ranged subject (`u32#4`) by an arm for each of its values, and an enum by an arm for each variant ([6.3](#pattern-matching-on-enums)). A statement `match` that does nothing for the other values ends in `_ => {}`.
-
-These are the patterns that are implemented:
-
-| Pattern | Matches |
-|---|---|
-| an integer literal: `42`, `-1`, `0x2A`, `0b101` | the subject equal to it |
-| a float literal: `1.5` | the subject equal to it, as `==` compares floats: `0.0` also matches `-0.0`, and NaN matches no float pattern, only `_` |
-| one codepoint: `'a'` | the subject equal to its number, 97 ([Codepoint Literals](#codepoint-literals)) |
-| `true`, `false` | that bool |
-| `_` | any value |
-| `Red`, `Rgb(r, _, b)`, `Hsl(l:)` | on an enum, that variant, its parts bound to names ([6.3](#pattern-matching-on-enums)) |
-
-A pattern is compared in the subject's type, so it has to be a value of that type, or it is an error: `300` for a `u8` is `cannot match u8 against int(300)`, and so are `-1` for a `u32` and `1.5` for an `i32`. A ranged subject's patterns are in its range: `5` for a `u32#4` is `cannot match u32#4 against int(5): a u32#4 is below 4, so this arm would never run`. In a generic's instance, where the range comes from a comptime parameter, such an arm is accepted and never runs. A string is not a pattern: on a `[]u8` it is `cannot match []u8 against a string`, and on an integer `cannot match u8 against a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')`. The subject of a literal pattern is an integer, a float or a `bool`, of at most 64 bits; a subject of any other type, a pointer, an optional, a struct, a slice or an enum, takes no literal pattern (`cannot match *u32 against int(0)`), and neither does one wider than 64 bits (`cannot match u128 against int(0)`). A variant pattern takes an enum alone: on anything else it is `cannot match u32 against the variant pattern Foo: only an enum has variants`. A constant subject with no type of its own (`7`, an untyped `def`, a fixed array's `.len`) is compared in the default type of its value, an `i32` for 7, so `match 7 { 3000000000 => ... }` is `cannot match i32 against int(3000000000)`; a typed `def` is compared in its type. A pattern that an earlier one already matches, the same value again (`1, 1 =>`, or `1` in two arms, or a variant twice, by its name or by a pattern that only binds its parts, `Some(x)` then `Some(y)`) or any pattern after a `_`, is a warning, `this pattern never matches: an earlier pattern matches 1 already` (or `an earlier _ matches every value`), and the first arm with the value runs.
-
-A `def`'s name is not a pattern: a name in a pattern would be a binding ([6.3](#63-patterns-in-match-arms)), and a binding cannot take a def's name. Write the def's value, or compare with `if` and `elif`. The other patterns of [6.1](#61-pattern-forms), names, tuples, struct constructors and guards, are not implemented.
-
-<!-- spec:begin compile -->
-
-```ents
-global unknown: u32 = 0
-
-func status(code: u32) -> []u8 => match code {
-  200 => "OK"
-  301, 302 => "Redirect"
-  404 => "Not Found"
-  _ => {
-    unknown += 1
-    "Unknown"
-  }
-}
-
-// How many more brackets s opens than it closes.
-func depth(s: []u8) -> (d: i32) {
-  for c in s {
-    match c {
-      '(', '[', '{' => { d += 1 }
-      ')', ']', '}' => { d -= 1 }
-      _ => {}
-    }
-  }
-}
-
-test "match" {
-  assert status(302).len == 8
-  assert status(500).len == 7
-  assert unknown == 1
-  assert depth("f(a[1], {b})") == 0
-  assert depth("((") == 2
-}
-```
-
-```ents
-def size = 4
-
-func a(x: u8) -> u32 => match x {
-  300 => 1
-  _ => 0
-}
-
-func b(s: []u8) -> u32 => match s {
-  "ok" => 1
-  _ => 0
-}
-
-func c(k: u32) -> u32 => match k {
-  size => 1
-  _ => 0
-}
-
-func d(p: *u32) -> u32 => match p {
-  0 => 1
-  _ => 0
-}
-```
-
-```errors
-cannot match u8 against int(300)
-cannot match []u8 against a string
-'size' is already declared: a match binding cannot reuse the name of a def (first declared at 1:5)
-cannot match *u32 against int(0)
-```
-
-A `match` covers every value, and a ranged subject's patterns are in its range:
-
-```ents
-func name(k: u32) -> u32 => match k {
-  1 => 10
-  2 => 20
-}
-
-func flag(b: bool) -> u32 => match b {
-  true => 1
-  false => 0
-}
-
-func quarter(k: u32#4) -> u32 => match k {
-  0, 1, 2, 3 => k * 10
-}
-
-func label(k: u32#4) -> u32 => match k {
-  0 => 10
-  5 => 15
-  _ => 0
-}
-
-func tally(k: u32) {
-  match k {
-    1 => {}
-  }
-}
-
-func address(p: *u32) -> u32 => match p {
-}
-
-func sign(b: bool) -> i32 {                    // covered: the match returns on every path
-  match b {
-    true => return 1
-    false => return -1
-  }
-}
-```
-
-```errors
-match on u32 does not handle every value: add a _ arm
-cannot match u32#4 against int(5): a u32#4 is below 4, so this arm would never run
-match on u32 does not handle every value: add a _ arm
-match on *u32 does not handle every value: add a _ arm
-```
-
-<!-- spec:end -->
-
-Match is an expression. Used as a value, each arm needs one, unless it always exits, and the arms widen to one type, as the branches of an `if` do ([5.1](#51-conditionals)). Used as a statement, its arms can end in anything. A `match` that covers every value and whose every arm returns counts as returning ([3.4](#34-functions)): one with a `_` arm, one on an enum that handles every variant, one on a `bool` with arms for `true` and `false`, and one on a ranged subject with an arm for each value.
-
-An arm that exits can be written without its braces: `Fails => return 0` is `Fails => { return 0 }`, and `Fails => break` and `Fails => continue` are the same blocks of a `break` and a `continue` ([5.3](#53-control-statements)). Such an arm always exits, so it needs no value, whatever type the other arms give. A bare `return` ends at the end of its line, a comma or the `}` of the match, a comment after it too (`Fails => return /* done */`, and a block comment that goes on past the line ends the line), so it does not take the next arm as its value; a `return`'s value starts on its line. Such an arm always leaves, so it takes no `when`: `Fails => return 0 when done` is a syntax error, ``a match arm that leaves always leaves: write `Fails => { return 0 when done }` ``. The braced form is an ordinary block arm: where the condition is false it ends without leaving and gives no value, which a `match` used as a value refuses, so it fits a `match` used as a statement.
-
-<!-- spec:begin compile -->
-
-```ents
-enum Taps { Fails, Clears(i32) }
-
-func first_clear(t: Taps) -> i32 {
-  let n = match t {
-    Clears(x) => x
-    Fails => return 0
-  }
-  return n * 10
-}
-
-// The sum of the clears before the first fail
-func sum(ts: []Taps) -> (total: i32) {
-  for t in ts {
-    total += match t {
-      Clears(x) => x
-      Fails => break
-    }
-  }
-}
-
-// The sum of all the clears
-func sum_all(ts: []Taps) -> (total: i32) {
-  for t in ts {
-    let v = match t {
-      Fails => continue
-      Clears(x) => x
-    }
-    total += v
-  }
-}
-
-global last: i32 = 0
-
-func note(t: Taps) {
-  match t {
-    Fails => return /* last stays */
-    Clears(x) => { last = x }
-  }
-  last += 100
-}
-
-test "arms that exit" {
-  assert first_clear(Fails) == 0
-  assert first_clear(Clears(3)) == 30
-  assert sum(&[Clears(1), Clears(2), Fails, Clears(4)]) == 3
-  assert sum_all(&[Clears(1), Clears(2), Fails, Clears(4)]) == 7
-  note(Fails)
-  assert last == 0
-  note(Clears(5))
-  assert last == 105
-}
-```
-
-```ents
-enum Taps { Fails, Clears(i32) }
-
-func note(t: Taps, done: bool) {
-  match t {
-    Fails => return when done
-    Clears(x) => {}
-  }
-}
-```
-
-```errors
-a match arm that leaves always leaves: write `Fails => { return when done }`
-```
-
-<!-- spec:end -->
-
-A `match` compiles to nested wasm `if`s, one for each arm before the first `_` arm, the first arm outermost, each testing the subject's equality with the arm's patterns (several patterns are or-ed); the first `_` arm is the innermost `else`, and the arms after it are not compiled; with no `_` arm the innermost `else` is `unreachable`. A subject that is more than a variable's read is computed into locals first. On an enum the test is of the tag (`(i32.eq tag (i32.const k))`), every variant an arm names is tested, the last one too, and the `then` of an arm with a variant pattern starts by setting its names from their slots ([Stack Representation](#stack-representation)); a subject in memory is loaded whole first ([Memory Representation](#memory-representation)).
+A trap ends the call into wasm at once: nothing after it runs, deferred calls included, and the host sees an error. Among what traps are a false `assert`, a range assignment that does not fit ([Filling and Copying](#filling-and-copying)), an integer division by zero ([4.1](#41-arithmetic-operators)), and a load or store outside memory; [9.7](#97-traps) lists them all.
 
 ---
 
 ## 6. Pattern Matching
 
-A pattern is written where a value is taken apart or tested. There are two kinds. A binding pattern names the parts of a value, in a `let` or a `set`; it never fails. A match pattern tests a value, in a match arm, and the arm runs only if it matches. `if let` and `elif let` take one name, or a variant pattern of an enum ([6.4](#64-if-let-bindings)). Patterns in function signatures, and in a match arm a name as the whole pattern, tuple and struct patterns and guards, are designed and not implemented; each is labelled where it appears below, and each is refused where it is written.
+A pattern is written where a value is taken apart or tested. There are two kinds. A binding pattern names the parts of a value, after `let` or in an assignment through a pattern; it never fails. A variant pattern tests an enum value, after `if let` or `elif let`, and the branch runs only where the value is that variant. `if let` and `elif let` also take one name, for an optional or a checked index ([6.3](#63-if-let-bindings)). There is no `match`: it was removed, and an `if` chain does what it did ([1.4](#14-reserved-keywords)). Patterns in function signatures are designed and not implemented, and refused where they are written.
 
 ### 6.1 Pattern Forms
 
-**Binding patterns**, after `let` and `set` ([3.3](#33-variables), [4.5](#45-assignment-and-compound-assignment)):
+**Binding patterns**, after `let` ([3.3](#33-variables)) and in an assignment through a pattern ([4.5](#assigning-several-variables)):
 
 | Pattern | Binds |
 |---|---|
-| `name` | the whole value |
+| `name` | the whole value (after `let` only: one variable is assigned with `x = v`) |
 | `(p, q, ...)` | the elements by position, each to a pattern of its own: `(a, (b, c))` nests |
 | `(f:)` | the field named `f`, to a variable named `f` |
 | `(f: name)` | the field named `f`, to `name` |
-| `a, b, ...` | right after `let` or `set`, without parentheses, plain names only: the same as `(a, b, ...)` |
+| `_` | nothing: a part it skips |
 
-A pattern by name binds the fields it names, in any order, and leaves the others; a name the struct does not have is `field 'size' not found in Header`. By-position and by-name parts can be mixed, and a part by position takes the field at its own place in the pattern, counting the parts by name before it: in `let (x, y:) = p`, `x` is the first field and `y` the field named `y`, and in `let (count:, v) = h` for the `Header` below, `v` is the second field, `version`. So write the parts by position first. A pattern with a part by name takes the fields it names and those its parts by position are at, so it may leave fields out. Give each field one part: where two take one, as in `let (y:, b) = q` for a `q: (x: i32, y: i32)`, it is `field 'y' of (x: i32, y: i32) is taken by two parts of the pattern`. In a pattern, parentheses always make a pattern by position, also around one name: `(x)` takes apart a tuple of one field, so `let (x) = pair()` for a pair is `tuple has 2 fields, but pattern has 1: ...`; write `let (x, _) = pair()` to bind the first element, and `set (q, _) = pair()` to set `q` from it. `let (x) = 5:u32` is `cannot destructure non-tuple type: u32` (in an expression, `(x)` is grouping, [2.7](#27-tuple-types)). After `f:` comes a name, not a pattern: `let (pos: (x:, y:)) = b` is a syntax error (bind `pos`, then take it apart with another `let`). `_` is a part that binds nothing, and a pattern by position has a part for each field, `_` for one it skips ([6.5](#65-let-destructuring)). A constructor pattern, `let Point(x, y) = p`, is not implemented: it is a syntax error ([6.5](#65-let-destructuring)).
+A pattern by name binds the fields it names, in any order, and leaves the others; a name the struct does not have is `field 'size' not found in Header`. By-position and by-name parts can be mixed, and a part by position takes the field at its own place in the pattern, counting the parts by name before it: in `let (x, y:) = p`, `x` is the first field and `y` the field named `y`, and in `let (count:, v) = h` for the `Header` below, `v` is the second field, `version`. So write the parts by position first. A pattern with a part by name takes the fields it names and those its parts by position are at, so it may leave fields out. Give each field one part: where two take one, as in `let (y:, b) = q` for a `q: (x: i32, y: i32)`, it is `field 'y' of (x: i32, y: i32) is taken by two parts of the pattern`. In a pattern, parentheses always make a pattern by position, also around one name: `(x)` takes apart a tuple of one field, so `let (x) = pair()` for a pair is `tuple has 2 fields, but pattern has 1: ...`; write `let (x, _) = pair()` to bind the first element, and `(q, _) = pair()` to assign `q` from it. `let (x) = 5:u32` is `cannot destructure non-tuple type: u32` (in an expression, `(x)` is grouping, [2.7](#27-tuple-types)). Several names after `let` are written in parentheses: `let a, b = v` is `a let takes several names in parentheses: let (a, b) = v`. After `f:` comes a name, not a pattern: `let (pos: (x:, y:)) = b` is a syntax error (bind `pos`, then take it apart with another `let`). `_` is a part that binds nothing, and a pattern by position has a part for each field, `_` for one it skips ([6.4](#64-let-destructuring)). A constructor pattern, `let Point(x, y) = p`, is not implemented: it is a syntax error ([6.4](#64-let-destructuring)).
 
 <!-- spec:begin compile -->
 
@@ -9447,23 +9231,15 @@ field 'size' not found in Header
 
 <!-- spec:end -->
 
-**Match patterns**, in a match arm ([5.4](#54-match-expressions)):
+**Variant patterns**, after `if let` and `elif let`, on an enum ([Variant Patterns](#variant-patterns)):
 
-| Pattern | Matches | Status |
-|---|---|---|
-| `42`, `-1`, `0x2A`, `1.5` | a number equal to the subject | implemented |
-| `'a'` | the codepoint's number, 97 | implemented |
-| `true`, `false` | that bool | implemented |
-| `_` | anything | implemented |
-| `p, q` | (an arm's patterns) any one of them | implemented |
-| `Red`, `Rgb` | on an enum ([2.9](#29-enum-types-algebraic-data-types)), that variant | implemented |
-| `Rgb(r, _, b)`, `Rgb(r:, b: blue)` | on an enum, that variant, its fields bound to the names | implemented: each part a name or `_` |
-| `name` | anything, bound to `name` in the arm | **Not implemented**: refused |
-| `(p, q)` | a tuple, part by part | **Not implemented**: refused |
-| `Point(p, q)`, `Point(x: p, y:)` | a struct, field by field | **Not implemented**: refused |
-| `p if condition` | `p`, where the condition holds | **Not implemented**: a syntax error |
+| Pattern | Matches |
+|---|---|
+| `Red`, `Rgb` | that variant; a payload variant's name alone binds nothing |
+| `Rgb(r, g, b)`, `Rgb(r, _, _)` | that variant, its fields by position: one part for each field, each a name, bound to that field, or `_` |
+| `Rgb(r:, b: blue)`, `Hsl(l:)`, `Hsl(l: _)` | that variant, its fields by name: `f:` binds the field `f` to a variable `f`, `f: name` binds it to `name`, `f: _` binds nothing; any of the fields, each once, in any order |
 
-No pattern is accepted that never matches: each form that is not implemented is refused where it is written. [6.3](#63-patterns-in-match-arms) has the details.
+A literal is no pattern: a number, a codepoint or a bool is compared with `==` in an `if` or `elif` condition. A struct constructor pattern, `if let Point(x, y) = p`, is not implemented and refused (`if let cannot compare a struct pattern yet: take it apart with let (x, y) = p`).
 
 ### 6.2 Patterns in Function Signatures
 
@@ -9506,346 +9282,11 @@ unknown identifier 'x'
 
 <!-- spec:end -->
 
-### 6.3 Patterns in Match Arms
-
-The patterns a `match` compares are literals and `_`, several to an arm ([5.4](#54-match-expressions)), and on an enum its variants ([Pattern Matching on Enums](#pattern-matching-on-enums)). The other forms of the table in [6.1](#61-pattern-forms) are designed and not implemented, and refused.
-
-#### Binding Patterns
-
-> **Not implemented.** A lower-case name as the whole pattern is meant to match any value and bind it in its arm. It is refused, on every subject: `a name as the whole pattern is not implemented: write _ and use the subject`. Write `_` for an arm that takes any value, and use the subject's own variable in its body.
-
-<!-- spec:begin compile -->
-
-The name is checked first as a binding would be. Like the variables of a loop ([5.2](#52-loops)), it cannot have the name of a variable seen where the `match` is, nor a `def`'s, and where it has one that is the one error. Otherwise the pattern is refused, and the name is declared in its arm as a refused value, so its uses add no error of their own ([Examples](#examples)). On an enum, the arms of a `match` with such an arm are not checked for coverage ([Pattern Matching on Enums](#pattern-matching-on-enums)): what the name was meant to cover is not known.
-
-```ents
-func next(n: u32, k: u32) -> u32 => match k {
-  0 => 1
-  n => n + 1
-}
-
-func again(k: u32) -> u32 => match k {
-  0 => 1
-  m => m + 1
-}
-```
-
-```errors
-'n' is already declared: a match binding cannot reuse the name of a parameter (first declared at 1:11)
-a name as the whole pattern is not implemented: write _ and use the subject
-```
-
-<!-- spec:end -->
-
-#### Struct and Tuple Patterns
-
-> **Not implemented.** A tuple pattern is refused: `match cannot compare a tuple pattern yet: compare one field at a time`. A struct constructor pattern, `Point(0, y)` on a `Point`, is refused too: `match cannot compare a struct pattern yet: compare one field at a time` (in an `if let`, `if let cannot compare a struct pattern yet: take it apart with let (x, y) = p`). A type's name alone, `Point`, is a variant pattern, and on a subject that is no enum it is `cannot match Point against the variant pattern Point: only an enum has variants`. Match one field at a time, or compare with `if` and `elif`.
-
-<!-- spec:begin compile -->
-
-```ents
-func vowel(c: u8) -> bool => match c {
-  'a', 'e', 'i', 'o', 'u' => true
-  _ => false
-}
-
-func origin(p: (i32, i32)) -> bool => p.0 == 0 && p.1 == 0
-
-test "a codepoint is a number; a tuple is compared field by field" {
-  assert vowel('e')
-  assert !vowel('z')
-  assert origin((0, 0))
-  assert !origin((0, 3))
-}
-```
-
-```ents
-type Point = (x: i32, y: i32)
-
-func g(p: (i32, i32)) -> u32 => match p {
-  (0, 0) => 1
-  _ => 0
-}
-
-func h(p: Point) -> i32 => match p {
-  Point(0, y) => y
-  Point => 1
-}
-
-func k(p: Point) -> i32 {
-  if let Point(x, y) = p {
-    return x
-  }
-  return 0
-}
-```
-
-```errors
-match cannot compare a tuple pattern yet: compare one field at a time
-match cannot compare a struct pattern yet: compare one field at a time
-cannot match Point against the variant pattern Point: only an enum has variants
-if let cannot compare a struct pattern yet: take it apart with let (x, y) = p
-```
-
-<!-- spec:end -->
-
-The design compares a struct or a tuple part by part, binds the parts written as names, and takes a guard, `if` and a condition after the pattern. None of this is implemented, and the guard is not parsed:
-
-```ents
-// Not implemented.
-type Point = (x: i32, y: i32)
-
-func describe(p: Point) -> []u8 => match p {
-  Point(0, 0) => "origin"
-  Point(0, y) => "on the y axis"
-  Point(x:, y: 0) => "on the x axis"
-  (x, y) if x == y => "on the diagonal"
-  _ => "elsewhere"
-}
-```
-
-In the design, the case of a name says what it is:
-
-- **Upper case** (`Point`, `Rgb`): a type constructor or an enum variant (implemented: a variant, on an enum)
-- **lower case** (`x`, `y`): a binding, which introduces a variable
-- **literals** (`0`, `'a'`, `true`): an exact match
-- **`_`**: a wildcard, which matches anything and binds nothing
-
-#### Pattern Matching on Enums
-
-A `match` whose subject is an enum value ([2.9](#29-enum-types-algebraic-data-types)) takes these patterns, several to an arm as any patterns are:
-
-| Pattern | Matches |
-|---|---|
-| `_` | any value |
-| `Red`, `Rgb` | that variant; a payload variant's name alone binds nothing |
-| `Rgb(r, g, b)`, `Rgb(r, _, _)` | that variant, its fields by position: one part for each field, each a name, bound to that field, or `_` |
-| `Rgb(r:, b: blue)`, `Hsl(l:)`, `Hsl(l: _)` | that variant, its fields by name: `f:` binds the field `f` to a variable `f`, `f: name` binds it to `name`, `f: _` binds nothing; any of the fields, each once, in any order |
-
-A name in a variant pattern is a variable of its arm, seen in the arm's body only, of the type of the field it binds: a `u8` for `Rgb(r, g, b)`, a `*Color` for `Darker(c)`. It is a copy, set from the subject's slots at the start of its arm ([Stack Representation](#stack-representation)): assigning it changes nothing else. It is checked as a match binding is ([Binding Patterns](#binding-patterns)): it cannot have the name of a variable seen where the `match` is, nor of a global, `def` or `data` block, and where it has one that is the one error: the name of a variable, a global or a `data` block is still the part's in its arm, of its field's type, so its uses there add none. A `def`'s name is the `def` everywhere, its arm too, as the parser puts the `def`'s value in for each use of it ([3.1](#31-definitions-def)): with `def b = true`, `Grey(b) => b + 1` is also `'+' cannot be applied to bool`. A name bound twice in one pattern is refused the same way (`'r' is already declared: a match binding cannot reuse the name of another in its pattern (first declared at 3:7)`).
-
-<!-- spec:begin compile -->
-
-```ents
-enum Color { Red, Grey(b: u8) }
-def b = true
-global g: u32 = 0
-
-func f(c: Color) -> u8 => match c {
-  Grey(b) => b + 1
-  _ => 0
-}
-func h(c: Color) -> u8 => match c {
-  Grey(b: g) => g + 1
-  _ => 0
-}
-```
-
-```errors
-'b' is already declared: a match binding cannot reuse the name of a def (first declared at 2:5)
-'+' cannot be applied to bool: cast it to an integer first
-'g' is already declared: a match binding cannot reuse the name of a global (first declared at 3:8)
-```
-
-<!-- spec:end -->
-
-<!-- spec:begin compile -->
-
-```ents
-enum Color { Red, Blue, Green, Rgb(r: u8, g: u8, b: u8), Hsl(h: u8, s: u8, l: u8), Grey(b: u8), Darker(c: *Color) }
-
-func describe(c: Color) -> []u8 => match c {
-  Red => "red"
-  Blue => "blue"
-  Green => "green"
-  Rgb(r, _, b) => if r > b { "reddish" } else { "bluish" }
-  Hsl => "hsl"
-  Grey => "grey"
-  Darker(c: inner) => describe(inner.*)
-}
-
-func light(c: Color) -> u8 => match c {
-  Red, Blue, Green => 128
-  Rgb(r:, g:, b:) => max(r, max(g, b))
-  Hsl(l:) => l
-  Grey(b) => b
-  Darker(c: inner) => light(inner.*) / 2
-}
-
-data base = [Grey(100), Rgb(1, 2, 3)]
-
-test "match takes a variant apart" {
-  assert describe(Green).len == 5
-  assert describe(Rgb(200, 0, 10)).len == 7 && describe(Rgb(0, 0, 10)).len == 6
-  assert describe(Darker(&base[1])).len == 6
-  assert light(Blue) == 128 && light(Rgb(10, 200, 30)) == 200 && light(Hsl(0, 0, 77)) == 77
-  assert light(Darker(&base[0])) == 50
-}
-```
-
-<!-- spec:end -->
-
-Every rule of a variant pattern is checked, each where it is broken, at its arm:
-
-- **The names are the subject's.** A pattern's variant is looked up among the variants of the subject's enum, whatever else the module declares: `Color has no variant 'North': its variants are Red, Blue, Green, Rgb, Hsl, Grey and Darker`.
-- **A part is a name or `_`**, nothing else: `Grey(0)` and `Darker(Grey(b))` are `a part of a variant pattern is a name or _: compare the value in the arm`. So a variant pattern never fails once its variant matches.
-- **All by position or all by name**: `Rgb(r, b:)` is `a variant pattern takes its parts all by position or all by name`. By position, the count is the field count: `Rgb(r, g)` is `Rgb has 3 fields, but the pattern has 2: give each a name or _`. By name, an unknown field is `field 'x' not found in Rgb, whose fields are r, g and b`, or, for a payload whose fields have no names, `field 'level' not found in Grey, whose fields have no names: give the parts by position`; a field taken twice is `Rgb: field 'r' is given twice`.
-- **A unit variant has nothing to take apart**: `Red(x)` is `Red is a unit variant: its pattern is Red, without parentheses`.
-- **An arm of several patterns binds no names**: `Red, Blue, Green =>` matches where any of them does, and `Rgb(r, g, b), Hsl(r, g, b) =>` is `an arm of several patterns binds no names: give Rgb(r, g, b) an arm of its own`. A `_` part is fine there.
-- **Other patterns on an enum** are refused: a literal is `cannot match Color against int(0)`, a tuple pattern `match cannot compare a tuple pattern yet: compare one field at a time`, and a name as the whole pattern is refused as on any subject ([Binding Patterns](#binding-patterns)).
-- **A pointer is no enum**: a variant pattern on a `*Color` is `cannot match *Color against the variant pattern Grey: match what it points to, p.*`, and on any other subject that is no enum `cannot match u32 against the variant pattern Foo: only an enum has variants`.
-
-A refused pattern still declares, in its arm, every name it would bind, each as a refused value, so its uses add no error of their own; the arm's body is checked as usual.
-
-<!-- spec:begin compile -->
-
-```ents
-enum Color { Red, Blue, Green, Rgb(r: u8, g: u8, b: u8), Hsl(h: u8, s: u8, l: u8), Grey(b: u8), Darker(c: *Color) }
-enum Color2 { Rgb2(r: u8, g: u8, b: u8), Grey2(u8) }
-
-func errs(c: Color) -> u8 => match c {
-  North => 1
-  Grey(0) => 2
-  Rgb(r, b:) => r + b
-  Rgb(r, g) => r + g
-  Red(x) => x
-  Hsl(x: q) => q
-  Hsl(h:, h:) => h
-  Rgb(r, g, b), Hsl(r, g, b) => r
-  Grey(b) => 0 + b
-  Rgb(r, r, _) => r
-  7 => 1
-  _ => 0
-}
-
-func pos(c: Color2) -> u8 => match c {
-  Grey2(level: x) => x
-  _ => 0
-}
-
-func ptr(p: *Color) -> u8 => match p {
-  Grey(b) => b
-  _ => 0
-}
-
-func num(x: u32) -> u32 => match x {
-  Foo => 1
-  Bar(y) => y
-  _ => 2
-}
-```
-
-```errors
-Color has no variant 'North': its variants are Red, Blue, Green, Rgb, Hsl, Grey and Darker
-a part of a variant pattern is a name or _: compare the value in the arm
-a variant pattern takes its parts all by position or all by name
-Rgb has 3 fields, but the pattern has 2: give each a name or _
-Red is a unit variant: its pattern is Red, without parentheses
-field 'x' not found in Hsl, whose fields are h, s and l
-Hsl: field 'h' is given twice
-an arm of several patterns binds no names: give Rgb(r, g, b) an arm of its own
-'r' is already declared: a match binding cannot reuse the name of another in its pattern (first declared at 14:7)
-cannot match Color against int(7)
-field 'level' not found in Grey2, whose fields have no names: give the parts by position
-cannot match *Color against the variant pattern Grey: match what it points to, p.*
-cannot match u32 against the variant pattern Foo: only an enum has variants
-cannot match u32 against the variant pattern Bar: only an enum has variants
-```
-
-<!-- spec:end -->
-
-**Every variant is handled.** A `match` on an enum, used as a value or as a statement, handles each variant: each is named by a pattern of some arm, or there is a `_` arm, one that lists `_` among its patterns (`_ =>`, or `Red, _ =>`). Otherwise it is one error, at the `match`, listing what is missing in declaration order: `match on Color does not handle Rgb, Hsl and Darker: add an arm for each, or a _ arm`. A `match` with an arm refused for an unknown variant or for a name as the whole pattern is not checked for coverage, since what that arm was meant to cover is not known: its error is the one said. Arms are not checked against each other: a variant named in two arms runs the first, an arm after the first `_` arm is checked and never tried, and neither is an error.
-
-A `_` arm runs for every value that no arm before it matched, **a tag no variant has among them**, wherever it stands, also after arms that handle every variant. Without one, every variant an arm names is tested, the last one too, and a tag no variant has (one a host gave, or bytes written as bytes, [Memory Representation](#memory-representation)) traps: no arm runs. Since every variant is handled, **a `match` on an enum whose every arm returns counts as returning** ([3.4](#34-functions)), with or without a `_` arm.
-
-<!-- spec:begin compile -->
-
-```ents
-enum Dir { North, East, South, West }
-
-data raw = mut [9:u8, 2]
-
-func code(d: Dir) -> u32 {
-  match d {
-    North => { return 1 }
-    East => { return 2 }
-    South, West => { return 3 }
-  }
-}
-
-func safe(d: Dir) -> u32 => match d {
-  North => 1
-  East => 2
-  South => 3
-  West => 4
-  _ => 5
-}
-
-func first(d: Dir) -> u32 => match d {
-  North, _ => 7
-  North => 8
-}
-
-test "every variant is handled, and a _ arm takes the rest" {
-  let p = (&raw[1]) as *Dir
-  let q = (&raw[0]) as *Dir
-  assert code(p.*) == 3 && code(West) == 3 && code(North) == 1
-  assert safe(p.*) == 3 && safe(q.*) == 5
-  assert first(East) == 7 && first(North) == 7
-}
-```
-
-```ents
-enum Color { Red, Blue, Green, Rgb(r: u8, g: u8, b: u8), Hsl(h: u8, s: u8, l: u8), Grey(b: u8), Darker(c: *Color) }
-
-func f(c: Color) -> u8 => match c {
-  Red, Blue, Green => 1
-  Grey(b) => b
-}
-```
-
-```errors
-match on Color does not handle Rgb, Hsl and Darker: add an arm for each, or a _ arm
-```
-
-<!-- spec:end -->
-
-A `match` on an enum compiles as any `match` does ([11.3](#113-control-flow-instructions)): nested `if`s, the first arm outermost, each testing the tag against its variants' tags, or-ed for several patterns; the `then` of an arm starts by setting its names from their slots; the first `_` arm is the innermost `else`, and with none that `else` is `unreachable`. A subject that is a variable's read is read where it is; any other value, one in memory too, is computed, or loaded whole ([Memory Representation](#memory-representation)), into scratch locals first:
-
-<!-- spec:begin compile -->
-
-```ents
-enum Color { Red, Blue, Green, Rgb(r: u8, g: u8, b: u8), Hsl(h: u8, s: u8, l: u8), Grey(b: u8), Darker(c: *Color) }
-
-export func red_part(c: Color) -> u8 => match c {
-  Red => 255
-  Rgb(r, _, _) => r
-  Grey(b) => b
-  _ => 0
-}
-```
-
-<!-- spec:end -->
-
-```wat
-(func $red-part (param $c_tag i32) (param $c_0 i32) (param $c_1 i32) (param $c_2 i32) (result i32)
-  (local $r i32)
-  (local $b i32)
-  (if (result i32) (i32.eq (local.get $c_tag) (i32.const 0))
-  (then (i32.const 255))
-  (else (if (result i32) (i32.eq (local.get $c_tag) (i32.const 3))
-  (then (local.set $r (local.get $c_0)) (local.get $r))
-  (else (if (result i32) (i32.eq (local.get $c_tag) (i32.const 5))
-  (then (local.set $b (local.get $c_0)) (local.get $b))
-  (else (i32.const 0)))))))
-)
-```
-
-### 6.4 If-Let Bindings
+### 6.3 If-Let Bindings
 
 `if let name = value { ... }` runs its first branch when `value` has a value, with `name` bound to it: an optional pointer or slice that is not none, or an index, range or element address that is in range. `elif let name = value { ... }` does the same in the place of an `elif`. What they check, the type of the binding, where the binding is seen, and how they work as a value are in [`if let` Bindings](#if-let-bindings).
 
-The pattern of an `if let` or `elif let` is one name, or a variant pattern of an enum (below). Any other is refused, `_`, a literal and a tuple alike (`if let takes a name, or a variant pattern of an enum`), and so are a struct constructor pattern (`if let cannot compare a struct pattern yet: take it apart with let (x, y) = p`, [Struct and Tuple Patterns](#struct-and-tuple-patterns)) and, after a name, a value with nothing to check (`if let requires an optional expression or bounds-checked index`), in an `elif let` as in an `if let`, where the error is reported at its `elif`.
+The pattern of an `if let` or `elif let` is one name, or a variant pattern of an enum (below). Any other is a syntax error, `_`, a literal and a tuple alike; refused are a struct constructor pattern (`if let cannot compare a struct pattern yet: take it apart with let (x, y) = p`) and, after a name, a value with nothing to check (`if let requires an optional expression or bounds-checked index`), in an `elif let` as in an `if let`, where the error is reported at its `elif`.
 
 <!-- spec:begin compile -->
 
@@ -9873,20 +9314,6 @@ test "if let binds one name" {
 ```ents
 data cells = [7:u32, 8, 9]
 
-func a(p: ?*u32) -> u32 {
-  if let _ = p {
-    return 1
-  }
-  return 0
-}
-
-func b(i: u32) -> u32 {
-  if let (x, y) = cells[i] {
-    return x
-  }
-  return 0
-}
-
 func c(n: u32) -> u32 {
   if let m = n {
     return m
@@ -9896,24 +9323,30 @@ func c(n: u32) -> u32 {
 ```
 
 ```errors
-if let takes a name, or a variant pattern of an enum
-if let takes a name, or a variant pattern of an enum
 if let requires an optional expression or bounds-checked index
+```
+
+`_`, a literal and a tuple pattern are syntax errors after `if let`:
+
+```ents
+data cells = [7:u32, 8, 9]
+
+func b(i: u32) -> u32 {
+  if let (x, y) = cells[i] {
+    return x
+  }
+  return 0
+}
+```
+
+```errors
+Line 4, col 10
 ```
 
 An `elif let` is checked as an `if let` is, and its binding is seen in its own branch only, not in the branches after it nor after the `if`. Its binding cannot take the name of a variable seen there, as an `if let`'s cannot, and the error is the `if let` binding's, which ends with where the name was first declared ([3.3](#33-variables)):
 
 ```ents
 data cells = [7:u32, 8, 9]
-
-func a(c: bool, p: ?*u32) -> u32 {
-  if c {
-    return 1
-  } elif let (x, y) = p {
-    return 2
-  }
-  return 0
-}
 
 func b(c: bool, n: u32) -> u32 => if c { 1 } elif let m = n { m } else { 0 }
 
@@ -9931,23 +9364,31 @@ func e(c: bool, p: ?*u32) -> u32 {
 ```
 
 ```errors
-if let takes a name, or a variant pattern of an enum
 if let requires an optional expression or bounds-checked index
 unknown identifier 'v'
-'t' is already declared: an if let binding cannot reuse the name of a variable in scope (first declared at 17:7)
+'t' is already declared: an if let binding cannot reuse the name of a variable in scope (first declared at 8:7)
 ```
 
 <!-- spec:end -->
 
 #### Variant Patterns
 
-`if let P = value { ... }` and `elif let P = value { ... }` also take a variant pattern of [Pattern Matching on Enums](#pattern-matching-on-enums) other than `_`: `Red`, `Rgb`, `Rgb(r, g, b)`, `Rgb(r, _, _)`, `Hsl(l:)`. The value must be an enum, and the pattern's variant one of its variants, with the rules and messages of a match arm. The branch runs where the value is that variant, with the names bound to its fields; otherwise the `elif` and `else` branches go on as for any `if let`. The names are `if let` bindings ([`if let` Bindings](#if-let-bindings)): seen in their branch only, as a `let` in it is; never the name of a variable seen there, nor of a global, `def` or `data` block (`'b' is already declared: an if let binding cannot reuse the name of a parameter (first declared at 3:18)`); free again after the branch. With an `else`, it gives a value as any `if` does. It narrows nothing.
+`if let P = value { ... }` and `elif let P = value { ... }` also take a variant pattern ([6.1](#61-pattern-forms)): `Red`, `Rgb`, `Rgb(r, g, b)`, `Rgb(r, _, _)`, `Hsl(l:)`. The value must be an enum ([2.9](#29-enum-types-algebraic-data-types)), and the pattern's variant is looked up among the variants of the value's enum, whatever else the module declares. The branch runs where the value is that variant, with the names bound to its fields; otherwise the `elif` and `else` branches go on as for any `if let`. A name in a variant pattern is of the type of the field it binds: a `u8` for `Rgb(r, g, b)`, a `*Color` for `Darker(c)`. It is a copy, set from the value's slots at the start of its branch ([Stack Representation](#stack-representation)): assigning it changes nothing else. The names are `if let` bindings ([`if let` Bindings](#if-let-bindings)): seen in their branch only, as a `let` in it is; never the name of a variable seen there, nor of a global, `def` or `data` block (`'b' is already declared: an if let binding cannot reuse the name of a parameter (first declared at 3:18)`), nor of another name of the pattern; free again after the branch. A `def`'s name is the `def` everywhere, the branch too, as the parser puts the `def`'s value in for each use of it ([3.1](#31-definitions-def)). With an `else`, the chain gives a value as any `if` does. It narrows nothing.
 
-- The value is evaluated once, when its branch is tried, as a `match` subject is: a variable's read is read where it is, any other value goes into scratch locals, and a value in memory is loaded whole first ([Memory Representation](#memory-representation)).
+- The value is evaluated once, when its branch is tried: a variable's read is read where it is, any other value goes into scratch locals, and a value in memory is loaded whole first ([Memory Representation](#memory-representation)). Each `elif let` evaluates its own value.
 - One `if let` tests one thing: a value that needs a bounds check is not resolved by a variant pattern. With `xs: []Color` and an unchecked `i`, `if let Grey(b) = xs[i]` is `runtime index on []Color requires 'if let' or '??'`: write `if let c = xs[i] { if let Grey(b) = c { ... } }`, or `xs[i] ?? Red`.
-- A name on an enum value is `if let requires an optional expression or bounds-checked index: Color is an enum, taken apart with a variant pattern, if let Red = c` (the value's name where it is a plain name, else `...`), and a variant pattern on a value that is no enum is `cannot match u32 against the variant pattern Grey: only an enum has variants`.
+- A name on an enum value is `if let requires an optional expression or bounds-checked index: Color is an enum, taken apart with a variant pattern, if let Red = c` (the value's name where it is a plain name, else `...`), and a variant pattern on a value that is no enum is `cannot take u32 apart with the variant pattern Grey: only an enum has variants`; on a pointer to one, `cannot take *Color apart with the variant pattern Grey: take apart what it points to, p.*`.
 
-It compiles to the test of a match arm, `(if (i32.eq tag (i32.const k)) (then bindings branch) (else ...))`, an `elif let` in the `else` of the branch before it.
+Every rule of a variant pattern is checked, each where it is broken, at its branch:
+
+- **The names are the value's**: `Color has no variant 'North': its variants are Red, Blue, Green, Rgb, Hsl, Grey and Darker`.
+- **A part is a name or `_`**, nothing else: `Grey(0)` and `Darker(Grey(b))` are syntax errors. Compare a field in the branch. So a variant pattern never fails once its variant matches.
+- **All by position or all by name**: `Rgb(r, b:)` is `a variant pattern takes its parts all by position or all by name`. By position, the count is the field count: `Rgb(r, g)` is `Rgb has 3 fields, but the pattern has 2: give each a name or _`. By name, an unknown field is `field 'x' not found in Hsl, whose fields are h, s and l`, or, for a payload whose fields have no names, `field 'level' not found in Grey2, whose fields have no names: give the parts by position`; a field taken twice is `Hsl: field 'h' is given twice`.
+- **A unit variant has nothing to take apart**: `Red(x)` is `Red is a unit variant: its pattern is Red, without parentheses`.
+
+A refused pattern still declares, in its branch, every name it would bind, each as a refused value, so its uses add no error of their own.
+
+It compiles to the test of the tag, `(if (i32.eq tag (i32.const k)) (then bindings branch) (else ...))`, an `elif let` in the `else` of the branch before it.
 
 <!-- spec:begin compile -->
 
@@ -9999,14 +9440,24 @@ test "if let and elif let test a variant" {
 ```
 
 ```ents
-enum Color { Red, Rgb(r: u8, g: u8, b: u8), Hsl(h: u8, s: u8, l: u8), Grey(b: u8) }
+enum Color { Red, Blue, Green, Rgb(r: u8, g: u8, b: u8), Hsl(h: u8, s: u8, l: u8), Grey(b: u8), Darker(c: *Color) }
+enum Color2 { Rgb2(r: u8, g: u8, b: u8), Grey2(u8) }
 
-func a(c: Color, b: u8) -> u8 {
-  if let Grey(b) = c {
-    return b
-  }
+func errs(c: Color, b: u8) -> u8 {
+  if let North = c { return 1 }
+  elif let Rgb(r, g:) = c { return r }
+  elif let Rgb(r, g) = c { return r }
+  elif let Red(x) = c { return x }
+  elif let Hsl(x: q) = c { return q }
+  elif let Hsl(h:, h:) = c { return h }
+  elif let Rgb(r, r, _) = c { return r }
+  elif let Grey(b) = c { return b }
   return 0
 }
+
+func pos(c: Color2) -> u8 => if let Grey2(level: x) = c { x } else { 0 }
+func ptr(p: *Color) -> u8 => if let Grey(v) = p { v } else { 0 }
+func num(x: u32) -> u32 => if let Foo = x { 1 } else { 2 }
 
 func d(c: Color) -> u8 {
   if let x = c {
@@ -10015,39 +9466,154 @@ func d(c: Color) -> u8 {
   return 0
 }
 
-func e(n: u32) -> u32 {
-  if let Grey(b) = n {
-    return b
-  }
-  return 0
-}
-
-func f(c: Color) -> u8 => if let Purple = c { 1 } elif let Rgb(r, g) = c { r } else { 0 }
-
 func g(xs: []Color, i: u32) -> u8 {
-  if let Grey(b) = xs[i] {
-    return b
+  if let Grey(v) = xs[i] {
+    return v
   }
   return 0
 }
 ```
 
 ```errors
-'b' is already declared: an if let binding cannot reuse the name of a parameter (first declared at 3:18)
-if let requires an optional expression or bounds-checked index: Color is an enum, taken apart with a variant pattern, if let Red = c
-cannot match u32 against the variant pattern Grey: only an enum has variants
-Color has no variant 'Purple': its variants are Red, Rgb, Hsl and Grey
+Color has no variant 'North': its variants are Red, Blue, Green, Rgb, Hsl, Grey and Darker
+a variant pattern takes its parts all by position or all by name
 Rgb has 3 fields, but the pattern has 2: give each a name or _
+Red is a unit variant: its pattern is Red, without parentheses
+field 'x' not found in Hsl, whose fields are h, s and l
+Hsl: field 'h' is given twice
+'r' is already declared: an if let binding cannot reuse the name of another in its pattern
+'b' is already declared: an if let binding cannot reuse the name of a parameter (first declared at 4:21)
+field 'level' not found in Grey2, whose fields have no names: give the parts by position
+cannot take *Color apart with the variant pattern Grey: take apart what it points to, p.*
+cannot take u32 apart with the variant pattern Foo: only an enum has variants
+if let requires an optional expression or bounds-checked index: Color is an enum, taken apart with a variant pattern, if let Red = c
 runtime index on []Color requires 'if let' or '??'
 ```
 
 <!-- spec:end -->
 
-### 6.5 Let Destructuring
+**Every variant, taken apart.** An `if let` chain with no `else`, whose every branch, the `if` and each `elif`, is an `if let` or `elif let` with a variant pattern on the same variable (a plain name: the same parameter, `let` or other variable each time), and whose patterns name every variant of its enum between them, always runs one of its branches. Such a chain is the way to take an enum apart, variant by variant:
 
-`let` and `set` take a value apart with a binding pattern ([6.1](#61-pattern-forms)): by position, by field name, nested by position, or as names after `let` without parentheses. A `let` declares the variables ([3.3](#33-variables)); a `set` assigns variables that exist ([4.5](#45-assignment-and-compound-assignment)). Both take apart tuples, structs and the several results of a call. They do not take apart a slice (`cannot destructure non-tuple type: []u8`: read its `.ptr` and `.len`) or a pointer (`cannot destructure non-tuple type: *Point`): take apart what the pointer points at, `let (x, y) = p.*`. The whole value is computed before any variable is given its part.
+- it has a value, as an `if` with an `else` does ([5.1](#51-conditionals)): each branch gives one, or exits, and they widen to one type;
+- it exits where every branch exits: a function whose body ends with it, each branch returning, needs no `return` after it ([3.4](#34-functions)).
 
-**Every part, and `_`.** A pattern by position has a part for each field of what it takes apart, no more and no fewer: `let (a, b) = triple()`, for a function with three results, is an error, as `let (a, b, c, d) = triple()` is. A part that binds nothing is written `_`: `let (_, b, _) = triple()`, `let q, _ = divmod(n, 5)`, `set (x, _) = p`. `_` is no name: it can be written several times and nothing reads it. It is also a loop variable that binds nothing, `for _ in n`, `for _, x in xs`, `for _, _ in xs`. Its value is computed and dropped: no local holds it, and an element that is `_` is not loaded. In a `set`, the parts that name variables take their types as in any `set`, and a `_` takes the type its part of the value has by itself: with `a: i64`, `set (a, _) = (1, 2)` gives `a` the `i64` 1. A global needs a name: `global _ = 1` is `a global needs a name: _ binds nothing`. Fewer parts are `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`, more are `tuple has 3 fields, but pattern has 4`, and two parts that take one field are `field 'y' of Point is taken by two parts of the pattern`. A pattern by name alone takes the fields it names.
+A chain that leaves a variant out, or that tests another value in one of its branches (`h.c` is a field, not a variable, so it is no such chain), or that has a condition of another kind among its branches, is an ordinary `if` without an `else`: it has no value (`this if has a value only where one of its branches runs, and it takes no 'Rgb': add an elif let for it, or an else` where only variants are missing, else `cannot assign () to u8`), and a function that ends with it can reach its end (`function 'f' can reach its end without returning a value`). Add the missing variant, or an `else` for the rest. A variant named by two branches runs the first, and the later one gets the warning `'Red' is taken by an earlier branch: this one never runs`. Several missing variants are listed together: `... it takes no 'Blue', 'Green': add an elif let for each, or an else`.
+
+Every variant is tested, the last one too: a tag no variant has (one a host gave, or bytes written as bytes, [Memory Representation](#memory-representation)) runs no branch. Where the chain is used as a value, or ends a function that has a result, that traps (`unreachable`); a chain used as a statement with code after it goes on to that code. An `else` takes every value the branches before it did not, such a tag too.
+
+<!-- spec:begin compile -->
+
+```ents
+enum Color { Red, Blue, Green, Rgb(r: u8, g: u8, b: u8), Hsl(h: u8, s: u8, l: u8), Grey(b: u8), Darker(c: *Color) }
+
+func describe(c: Color) -> []u8 {
+  if let Red = c {
+    return "red"
+  } elif let Blue = c {
+    return "blue"
+  } elif let Green = c {
+    return "green"
+  } elif let Rgb(r, _, b) = c {
+    return if r > b { "reddish" } else { "bluish" }
+  } elif let Hsl = c {
+    return "hsl"
+  } elif let Grey = c {
+    return "grey"
+  } elif let Darker(c: inner) = c {
+    return describe(inner.*)
+  }
+}
+
+func level(c: Color) -> u8 => if let Grey(b) = c { b } elif let Rgb(r:) = c { r } elif let Red = c { 255 } elif let Blue = c { 0 } elif let Green = c { 0 } elif let Hsl(l:) = c { l } elif let Darker = c { 0 }
+
+func light(c: Color) -> u8 {
+  if let Rgb(r:, g:, b:) = c { return max(r, max(g, b)) }
+  elif let Hsl(l:) = c { return l }
+  elif let Grey(b) = c { return b }
+  elif let Darker(c: inner) = c { return light(inner.*) / 2 }
+  elif let Red = c { return 128 }
+  elif let Blue = c { return 128 }
+  elif let Green = c { return 128 }
+}
+
+data base = [Grey(100), Rgb(1, 2, 3)]
+
+test "a chain that names every variant" {
+  assert describe(Green).len == 5
+  assert describe(Rgb(200, 0, 10)).len == 7 && describe(Rgb(0, 0, 10)).len == 6
+  assert describe(Darker(&base[1])).len == 6
+  assert light(Blue) == 128 && light(Rgb(10, 200, 30)) == 200 && light(Hsl(0, 0, 77)) == 77
+  assert light(Darker(&base[0])) == 50
+  assert level(Hsl(0, 0, 9)) == 9 && level(Red) == 255
+}
+```
+
+```ents
+enum Dir { North, East, South, West }
+
+data raw = mut [9:u8, 2]
+
+func safe(d: Dir) -> u32 => if let North = d { 1 } elif let East = d { 2 } elif let South = d { 3 } elif let West = d { 4 } else { 5 }
+
+test "an else takes a tag no variant has" {
+  let p = (&raw[1]) as *Dir
+  let q = (&raw[0]) as *Dir
+  assert safe(p.*) == 3 && safe(q.*) == 5
+}
+```
+
+```ents
+enum Color { Red, Blue, Rgb(r: u8, g: u8, b: u8) }
+type Held = (c: Color)
+
+func missing(c: Color) -> u8 => if let Red = c { 1 } elif let Blue = c { 2 }
+
+func field(h: Held) -> u8 => if let Red = h.c { 1 } elif let Blue = h.c { 2 } elif let Rgb = h.c { 3 }
+
+func ends(c: Color) -> u8 {
+  if let Red = c { return 1 } elif let Blue = c { return 2 }
+}
+```
+
+```errors
+this if has a value only where one of its branches runs, and it takes no 'Rgb': add an elif let for it, or an else
+cannot assign () to u8
+function 'ends' can reach its end without returning a value
+```
+
+<!-- spec:end -->
+
+The chain compiles to nested wasm `if`s, the first branch outermost, each testing the tag; the `then` of a branch starts by setting its names from their slots; with no `else`, the innermost `else` of a chain with a value is `unreachable`. A chain longer than 64 branches, or one that would nest too deep, is written flat instead ([11.3](#113-control-flow-instructions)):
+
+<!-- spec:begin compile -->
+
+```ents
+enum Color { Red, Blue, Green, Rgb(r: u8, g: u8, b: u8), Hsl(h: u8, s: u8, l: u8), Grey(b: u8), Darker(c: *Color) }
+
+export func red_part(c: Color) -> u8 => if let Red = c { 255 } elif let Rgb(r, _, _) = c { r } elif let Grey(b) = c { b } else { 0 }
+```
+
+<!-- spec:end -->
+
+```wat
+(func $red_part (param $c_tag i32) (param $c_0 i32) (param $c_1 i32) (param $c_2 i32) (result i32)
+  (local $r i32)
+  (local $b i32)
+  (if (result i32) (i32.eq (local.get $c_tag) (i32.const 0))
+  (then (i32.const 255))
+  (else (if (result i32) (i32.eq (local.get $c_tag) (i32.const 3))
+  (then (local.set $r (local.get $c_0)) (local.get $r))
+  (else (if (result i32) (i32.eq (local.get $c_tag) (i32.const 5))
+  (then (local.set $b (local.get $c_0)) (local.get $b))
+  (else (i32.const 0)))))))
+)
+```
+
+### 6.4 Let Destructuring
+
+`let` and an assignment through a pattern take a value apart with a binding pattern ([6.1](#61-pattern-forms)): by position, by field name, nested by position. A `let` declares the variables ([3.3](#33-variables)); a pattern without `let` assigns variables that exist ([4.5](#assigning-several-variables)). Both take apart tuples, structs and the several results of a call. They do not take apart a slice (`cannot destructure non-tuple type: []u8`: read its `.ptr` and `.len`) or a pointer (`cannot destructure non-tuple type: *Point`): take apart what the pointer points at, `let (x, y) = p.*`. The whole value is computed before any variable is given its part.
+
+**Every part, and `_`.** A pattern by position has a part for each field of what it takes apart, no more and no fewer: `let (a, b) = triple()`, for a function with three results, is an error, as `let (a, b, c, d) = triple()` is. A part that binds nothing is written `_`: `let (_, b, _) = triple()`, `let (q, _) = divmod(n, 5)`, `(x, _) = p`. `_` is no name: it can be written several times and nothing reads it. It is also a loop variable that binds nothing, `for _ in n`, `for _, x in xs`, `for _, _ in xs`. Its value is computed and dropped: no local holds it, and an element that is `_` is not loaded. In an assignment through a pattern, the parts that name variables take their types as in any assignment, and a `_` takes the type its part of the value has by itself: with `a: i64`, `(a, _) = (1, 2)` gives `a` the `i64` 1. A global needs a name: `global _ = 1` is `a global needs a name: _ binds nothing`. Fewer parts are `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`, more are `tuple has 3 fields, but pattern has 4`, and two parts that take one field are `field 'y' of Point is taken by two parts of the pattern`. A pattern by name alone takes the fields it names.
 
 <!-- spec:begin compile -->
 
@@ -10065,7 +9631,7 @@ func length2(s: Segment) -> f64 {
 }
 
 test "let takes a value apart" {
-  let q, r = divmod(17, 5)           // without parentheses, by position
+  let (q, r) = divmod(17, 5)         // by position
   let (a, (b, c)) = (1, (2, 3))      // nested
   assert q == 3 && r == 2
   assert a + b + c == 6
@@ -10076,9 +9642,9 @@ func triple() -> (u32, u32, u32) => (1, 2, 3)
 
 test "_ binds nothing" {
   let (_, b, _) = triple()
-  let q, _ = divmod(17, 5)
+  let (q, _) = divmod(17, 5)
   let x: f64 = 0.0
-  set (x, _) = Point(2.0, 3.0)
+  (x, _) = Point(2.0, 3.0)
   let t: u32 = 0
   for _ in 4 { t += 1 }
   for _ in 2 { for _ in 3 { t += 1 } }
@@ -10088,38 +9654,38 @@ test "_ binds nothing" {
   assert t == 23
 }
 
-test "the other parts of a set keep their types" {
+test "the other parts of an assignment keep their types" {
   let a: i64 = 0
   let w: u8 = 0
-  set (a, _) = (1, 2)
-  set (a, (w, _)) = (a + 1, (3, 4))
-  set (a, _) = if w == 3 { (5, 1) } else { (6, 2) }
+  (a, _) = (1, 2)
+  (a, (w, _)) = (a + 1, (3, 4))
+  (a, _) = if w == 3 { (5, 1) } else { (6, 2) }
   assert a == 5 && w == 3
 }
 
 func either(c: bool, x: i32, y: u32) -> i64 {
   let a: i64 = 0
-  set (a, _) = if c { (x, 1) } else { (y, 2) }     // each branch's a widens to i64
-  set (a, _) = match c { true => (a, 1:u8), false => (a, 300) }
+  (a, _) = if c { (x, 1) } else { (y, 2) }         // each branch's a widens to i64
+  (a, _) = if c { (a, 1:u8) } else { (a, 300) }
   return a
 }
 
 func nested(c: bool, x: i32, y: u32) -> i64 {
   let a: i64 = 0
   let b: i64 = 0
-  set (a, (b, _)) = if c { (1, (x, 1)) } else { (2, (y, 2)) }
+  (a, (b, _)) = if c { (1, (x, 1)) } else { (2, (y, 2)) }
   return a + b
 }
 
 func bound(p: ?*u8, x: i32, y: u32) -> i64 {
   let a: i64 = 0
-  set (a, _) = if let q = p { (x, q.*) } else { (y, 0:u8) }   // q is seen in its branch
+  (a, _) = if let q = p { (x, q.*) } else { (y, 0:u8) }       // q is seen in its branch
   return a
 }
 
 func stops(stop: bool, c: bool, x: i32, y: u32) -> i64 {
   let a: i64 = 0
-  set (a, _) = if stop { return 0 } elif c { (x, 1) } else { (y, 2) }   // a branch that exits gives nothing
+  (a, _) = if stop { return 0 } elif c { (x, 1) } else { (y, 2) }   // a branch that exits gives nothing
   return a
 }
 
@@ -10155,7 +9721,7 @@ func long() -> u32 {
   let b: u32 = 0
   let c: u32 = 0
   let d: u32 = 0
-  set (a, b, c, d) = triple()
+  (a, b, c, d) = triple()
   return a
 }
 func twice(p: Point) -> i32 {
@@ -10247,7 +9813,7 @@ A generic cannot be imported from the host: `a host import cannot have comptime 
 
 A value that comes in from the host, as an imported function's result or an imported global's value, is taken as its wasm value: nothing checks that a `u8` is below 256 or a `bool` is 0 or 1. The host has to give values of the declared types.
 
-A global imported from the host is the host's, given once when the module starts, so it is read-only: assigning it, a field or an element of it, with `=`, a compound assignment or `set`, is an error. What it points to is not the global: a `*mut` global imported from the host can be written through. A global of several wasm values is imported as one wasm global per value, named as [7.2](#72-exports) says: `size` below is the host's `size_w` and `size_h`.
+A global imported from the host is the host's, given once when the module starts, so it is read-only: assigning it, a field or an element of it, with `=`, a compound assignment or a pattern, is an error. What it points to is not the global: a `*mut` global imported from the host can be written through. A global of several wasm values is imported as one wasm global per value, named as [7.2](#72-exports) says: `size` below is the host's `size_w` and `size_h`.
 
 <!-- spec:begin compile -->
 
@@ -10262,7 +9828,7 @@ import "env" (
 func a() { width = 1 }
 func b() { width += 1 }
 func c() { size.h = 2 }
-func d() { set width = 3 }
+func d() { (width, _) = (3, 4) }
 func e() { cells[0] = width + size.w }
 ```
 
@@ -10270,7 +9836,7 @@ func e() { cells[0] = width + size.w }
 cannot assign to 'width': a global imported from the host is read-only
 cannot assign to 'width': a global imported from the host is read-only
 cannot assign to 'size': a global imported from the host is read-only
-cannot set 'width': a global imported from the host is read-only
+cannot assign to 'width': a global imported from the host is read-only
 ```
 
 <!-- spec:end -->
@@ -10538,7 +10104,7 @@ test "nearest" {
 
 <!-- spec:end -->
 
-The host is trusted to pass values of the declared types. Nothing is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function, and a `u32#6` parameter given 7 is 7, though the checker took it to be below 6 ([Ranged Integers](#ranged-integers)). An enum's tag is not checked either: given a tag no variant has, a `match` with no `_` arm traps, and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
+The host is trusted to pass values of the declared types. Nothing is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function, and a `u32#6` parameter given 7 is 7, though the checker took it to be below 6 ([Ranged Integers](#ranged-integers)). An enum's tag is not checked either: given a tag no variant has, an `if let` chain with a value and no `else` traps ([Variant Patterns](#variant-patterns)), and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
 
 An exported global is a mutable wasm global, which the host can read and write; one of several values is one wasm global per value, named `name_part` as a parameter is (`size_w`, `order_ptr` and `order_len` for a slice, `pos_0` and `pos_1` for a tuple exported as `"pos"`, `g_tag`, `g_0`, ... for an enum). A part's name is an export name like any other: `export global size: (w: u32, h: u32)` beside an `export func size_w()` is `export name 'size_w' is used twice`, as above. A global imported from the host is an immutable wasm global.
 
@@ -10609,10 +10175,7 @@ test "the memory holds the data" {
 // No pointer in a parameter or a local: the loads alone give it a memory
 enum Shade { Plain, At(c: *u8) }
 
-export func shade(s: Shade) -> u8 => match s {
-  At(c: inner) => inner.*
-  _ => 0
-}
+export func shade(s: Shade) -> u8 => if let At(c: inner) = s { inner.* } else { 0 }
 
 export func peek(p: u32) -> u32 => (p as *u32).*
 
@@ -11374,83 +10937,39 @@ parameter 'f' is declared twice
 
 - the name of a function declared at module level in this module, before or after the call;
 - the name of an imported function, from the host or from another source module ([8.8](#88-generics-across-modules));
-- the name of a nested function seen at the call ([Nested Functions](#nested-functions)), also one that uses the variables of the function around it: the instance then takes those variables as extra parameters, after its own, and gives back the ones assigned, after its own results, as the nested function does; every call of the parameter in it passes them on, and every call of the instance passes them and assigns them back;
-- the name of a function a `test` declares or imports, given in that test ([12.4](#124-declarations-in-a-test)): its instance exists in the test build only, and one imported from another source module is that module's function, as above;
+- the name of a function a `test` imports, given in that test ([12.4](#124-declarations-in-a-test)): its instance exists in the test build only, and one imported from another source module is that module's function, as above;
 - inside a generic, one of its own comptime function parameters, passed on.
 
-Nothing else is a function there: not an expression, not a value of a function type, not a generic function, and not a builtin (`abs`, `sqrt`). The argument is a name, never evaluated: nothing of it is left for run time.
-
-A nested function that counts as it compares, given to `sort` above:
+Nothing else is a function there: not an expression, not a value of a function type, not a generic function, not a builtin (`abs`, `sqrt`), and not a function declared in a function or a test: a nested function is only called ([Nested Functions](#nested-functions)), so an instance never takes the variables of its caller, and is the same function whoever calls it. Such a function is, for `xs.sort(closer)`, `argument 1 of 'sort' must be a function declared at module level: 'closer' is declared in a function` (`... in a test` for one a test declares); declare it at module level, with what it uses as parameters, or write the loop with a nested function called directly. The argument is a name, never evaluated: nothing of it is left for run time.
 
 ```ents
-func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
-  let p = xs.ptr
-  for i in xs.len {
-    let x = p[i]
-    let j = i
-    while j > 0 && before(x, p[j - 1]) {
-      p[j] = p[j - 1]
-      j -= 1
-    }
-    p[j] = x
-  }
-}
+func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) { }
 
-// Sorts xs by distance from center, and says how many comparisons that took
-export func by_distance(xs: []mut i32, center: i32) -> u32 {
-  let compared: u32 = 0
-  func closer(a: i32, b: i32) -> bool {
-    compared += 1
-    return abs(a - center) < abs(b - center)
-  }
+export func by_distance(xs: []mut i32, center: i32) {
+  func closer(a: i32, b: i32) -> bool => abs(a - center) < abs(b - center)
   xs.sort(closer)
-  return compared
 }
 
-data nums = mut [5:i32, -1, 8, 3]
-
-test "a nested function given for a comptime function parameter" {
-  assert by_distance(nums, 4) == 6
-  assert nums[0] == 5 && nums[1] == 3 && nums[2] == 8 && nums[3] == -1
+test "t" {
+  func ascending(a: i32, b: i32) -> bool => a < b
+  let space = mut [3:i32, 1, 2]
+  sort(space, ascending)
 }
 ```
 
-
-The instance is `sort<i32|by_distance.closer>` (`sort(T = i32, before = by_distance.closer)` in messages). It takes `center` and `compared` after `xs` and gives `compared` back, and its call of `before` is `call $by_distance.closer` with them after the two elements. Where several functions are given, the instance takes the variables the first one captures, in that function's order, then those of the next not taken yet, and so on, in the order of the comptime parameters. A nested function in a generic's body that calls the comptime parameter, or passes it on, captures what the function given for it captures ([Nested Functions](#nested-functions)): in `each_twice<total_twice.add>`, `both` takes `total` and gives it back.
-
-```ents
-func each_twice(comptime visit: (u32) -> (), xs: []u32) {
-  func both(x: u32) {
-    visit(x)
-    visit(x)
-  }
-  for x in xs { both(x) }
-}
-
-export func total_twice(xs: []u32) -> u32 {
-  let total: u32 = 0
-  func add(x: u32) { total += x }
-  each_twice(add, xs)
-  return total
-}
-
-test "a nested function of a generic calls the function given for its parameter" {
-  assert total_twice(&[1, 2, 3]) == 12
-}
+```errors
+argument 1 of 'sort' must be a function declared at module level: 'closer' is declared in a function
+argument 2 of 'sort' must be a function declared at module level: 'ascending' is declared in a test
 ```
 
-Each instance of a generic has its own nested functions, `over<u32>.big` and `over<f64>.big` here, and each makes its own instance of the generic it is given to:
+Each instance of a generic has its own nested functions, `over<u32>.big` and `over<f64>.big` here:
 
 ```ents
-func count_if(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> (n: u32) {
-  for x in xs {
-    if keep(x) { n += 1 }
-  }
-}
-
-func over(comptime T: type, xs: []T, limit: T) -> u32 {
+func over(comptime T: type, xs: []T, limit: T) -> (n: u32) {
   func big(x: T) -> bool => x > limit
-  return xs.count_if(big)
+  for x in xs {
+    if big(x) { n += 1 }
+  }
 }
 
 data small = [1:u32, 5, 9]
@@ -11461,34 +10980,6 @@ test "each instance of a generic has its own nested functions" {
   assert over(wide, 1.0) == 1
 }
 ```
-
-The variables an instance takes for the functions given are the caller's, and only the function given names them. A parameter, a named result, a `let` or a loop variable of the generic, or a variable a nested function of the generic captures, is another variable even where it has the same name, and the two never share a register: here `count_if`'s result `n` counts, while `grows` adds to the caller's `n`.
-
-```ents
-func count_if(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> (n: u32) {
-  for x in xs {
-    if keep(x) { n += 1 }
-  }
-}
-
-// How many elements end a running sum above 6, and the sum
-export func sums_over(xs: []u32) -> u32 {
-  let n: u32 = 0
-  func grows(x: u32) -> bool {
-    n += x
-    return n > 6
-  }
-  let count = xs.count_if(grows)
-  return count * 10000 + n
-}
-
-data small = [1:u32, 5, 9, 2, 7]
-
-test "the instance's n and the caller's n are two variables" {
-  assert sums_over(small) == 30024
-}
-```
-
 
 **Its type is exactly the declared type**, with the call's type and value arguments put in: the same parameter types and the same result types, in order. Names of parameters and results do not count. A function whose types only convert to the declared ones is refused, so one that takes a `u64` where the parameter says `u32`, or returns a `u8` where it says `u32`, is an error. A range is part of a type here: a `func r8(x: u32#8) -> u32` is refused for `comptime f: (u32) -> u32` (`'r8' is (u32#8) -> u32, but 'apply' needs f: (u32) -> u32`), and so is a `(u32) -> u32#8` for it, and a `(u32) -> u32` for a `(u32#8) -> u32`. The one relaxation: a function that lists a struct's fields as its results, `-> (sum: f64, n: u32)`, is one that returns the struct.
 
@@ -11562,7 +11053,7 @@ argument 2 of 'twice' must be the name of a function: f is a comptime function p
 'twice' expects 2 arguments, or 3 with its type argument written; got 1
 ```
 
-A function declared in a `test` can be given in that test ([12.4](#124-declarations-in-a-test)).
+A function declared in a `test` cannot be given, as no nested function can; a function a test imports can ([12.4](#124-declarations-in-a-test)).
 
 **In the instance** the parameter is the function given. A call of it, `f(x)`, or `x.f()` as a method, is a direct call of that function, with that function's parameter and result types. A name the declared type gives a result is therefore not there when the function's results have other names, or none, and a body that reaches a result by name is an error in the instances where it is not there. A result reached by its position, `f(n).1`, is there in every one:
 
@@ -11668,7 +11159,7 @@ Rules:
 2. Its name starts with a lower-case letter, as every value's does (`a value parameter's name starts with a lower-case letter: write 'comptime n: u32'`). A type parameter's starts with an upper-case one.
 3. A function with a value parameter is a generic function: it can only be called, it is checked for each instance, and nothing of it is emitted until it is called.
 4. Comptime parameters may stand anywhere in the list, and a parameter's type may use any of them. By convention they come first, in the order a type writes them: `n` before `T`, as in `[n]T`.
-5. A value parameter's name is not the name of another parameter (`parameter 'n' is declared twice`) or of a result of the function (`result 'n' has the name of the comptime value parameter 'n'`), nor of a `def` of the module (`comptime parameter 'n' has the name of a def declared in this module`; a `def` a `test` declares is not one), and the body does not bind it again (`let n`, `for n in`, an `if let n`, a match arm `n =>`), as for any parameter. It may have the name of a global or a function of the module, which it hides in the body, as any parameter does.
+5. A value parameter's name is not the name of another parameter (`parameter 'n' is declared twice`) or of a result of the function (`result 'n' has the name of the comptime value parameter 'n'`), nor of a `def` of the module (`comptime parameter 'n' has the name of a def declared in this module`; a `def` a `test` declares is not one), and the body does not bind it again (`let n`, `for n in`, an `if let n`), as for any parameter. It may have the name of a global or a function of the module, which it hides in the body, as any parameter does.
 6. A parameter that is not `comptime` cannot size a type: `func f(len: u32, p: *[len]u8)` is `array length must be a compile-time constant: 'len' is a parameter; to give it at compile time, write comptime len: u32`.
 
 #### Inside the function
@@ -11677,7 +11168,7 @@ In an instance, `n` is the number the call gave, written in place of the name, e
 
 - **In an expression** it is that number, and has no type of its own, as a literal has none: it takes the type its place gives it. `x < n`, `let y: u8 = n`, `return n` and `f(n)` are what they are with `8` written there (and the shorthand `P(n:, x:)` is `P(n: 8, x: x)`), and `-n` is the number `-8`, as it is where `def n = 8` puts 8; with `n = -3`, `-n` is `3`. `let k = n` gives `k` the type `let k = 8` gives (`i32`, or `i64` for a number that an `i32` does not hold): write `let k: u32 = n` for a variable that has one type in every instance.
 - **Arithmetic on it is arithmetic on constants**: computed exactly, then held to the type its place gives, as with the number written there. `func dbl(comptime n: u32, x: u32) -> u32 => x + n * 2` called with `n = 3000000000` is `cannot assign int(6000000000) to u32, in dbl(n = 3000000000)`, the error `x + 3000000000 * 2` gives; nothing wraps.
-- **It is not a variable.** `n = 3`, `n += 1` and `set (n, x) = ...` are errors (`cannot assign to 'n': it is a comptime value parameter`, `cannot set 'n': it is a comptime value parameter`), and so is a binding that reuses its name; each is reported in every instance, as any mistake in a body is ([8.3](#83-requirements)).
+- **It is not a variable.** `n = 3`, `n += 1` and `(n, x) = ...` are errors (`cannot assign to 'n': it is a comptime value parameter`, `cannot assign to 'n': it is a comptime value parameter`), and so is a binding that reuses its name; each is reported in every instance, as any mistake in a body is ([8.3](#83-requirements)).
 - **In a type** it is a length or a bound: `[n]T`, `*[n]T`, `*mut [n]T`, `[n][m]T`, `*[n][m]T` (a table, [Nesting](#nesting)), `u32#n`, and an argument of a generic type, `Ring(n, T)`. Any constant expression may stand there: `[n * 2]T`, `[(n + 31) / 32]u32`, `[n * sizeof(T)]u8`, `u32#(n + 1)`. A length is written between the brackets; a bound follows `#` directly when it is a name or a number, and in parentheses otherwise.
 - **Every rule about a number holds for it**, because in the instance it is one: `for i in n` counts with `i: u32#n` ([Ranged Integers](#ranged-integers)); for an unsigned `x`, `x % n` is a `u32#n` and `x & (n - 1)` is a `u32#n`; `v[n - 1]` is a constant index; `[0:u8; n]` is `n` zeros; `sizeof([n]T)` is `n * sizeof(T)`; `.len` of a `*[n]T` is `n`. So does every rule about the number `0`, where a body is instantiated with it ([Bounds](#bounds)).
 - **A test of it is an ordinary `if`.** There is no compile-time `if`: `if n == 0 { ... } else { ... }` is in every instance with both branches, each checked there, and compiles to the test of a constant that the instance written by hand would have.
@@ -11997,7 +11488,7 @@ export func visited(n: u32) -> u32 {
 }
 ```
 
-`add<Cell|hash_cell|eq_cell>` and the `slot<Cell|hash_cell|eq_cell>` it calls are functions of `lib/set.ents` that call this module's `hash_cell` and `eq_cell` directly. Two modules that give the same functions, under whatever names they import them, share the instance. A nested function given to a generic of another module is called by the instance directly, as a function of the giving module is, and the variables it captures come from that module's call, in the order of [8.6](#86-comptime-function-parameters), whatever the two files.
+`add<Cell|hash_cell|eq_cell>` and the `slot<Cell|hash_cell|eq_cell>` it calls are functions of `lib/set.ents` that call this module's `hash_cell` and `eq_cell` directly. Two modules that give the same functions, under whatever names they import them, share the instance.
 
 **Errors.** An error in an instance is the generic's module's, at its line in the generic, labelled with the instance, and with the calls it was required from, each in the module of that call. Where the chain of instantiations was started by ordinary code of another module, that module is told too, once, at its call, of the first error of the instance it asked for or of an instance that one's body asked for, however deep; nothing is said at the calls between. For a `lib.ents` whose `bucket(comptime K: type, k: K, n: u32)` calls its own `hash(k: u32)`, and a `main.ents` that calls it with an `f64`:
 
@@ -12405,9 +11896,9 @@ cannot assign (int(1), int(2), int(3)) to []i32
 | a pointer or slice of `T` | one of another element `U` | error, also where `T` widens to `U`: the elements would have to be laid out alike ([9.2](#structural-coercion)) |
 | a pointer | another pointer type, `u32` or `i32` | a cast ([2.10](#explicit-casts)) |
 
-Every implicit conversion, of these and of other types, is listed in [Every Implicit Conversion](#every-implicit-conversion). `*[N]T` to `[]T` is implicit wherever a `[]T` is expected: an argument, an initializer or an assignment, a returned value or an expression body, a branch of an `if` or `match`, and a field of a struct or tuple literal. Pointers to arrays of different lengths written as the elements of one array or tuple literal that has no type written are slices of their own lengths, also where such a literal is each branch of an `if` or `match` (`if c { [three, four] } else { [four, three] }` is a `[2][]i32`): with `three: *[3]i32` and `four: *[4]i32`, `let both = [three, four]` is a `[2][]i32` (and so is `global both` or `data both` of it), as `["ab", "cde"]` is a `[2][]u8`, `[[three, three], [four, four]]` is a `[2][2][]i32` and `[(three, 1), (four, 2)]` is a `[2]([]i32, i32)`. Rows written out with no type have to be of one length: `let rows = [[1, 2], [3, 4, 5]]` is an error (`rows of different lengths: ...`), and `data rows: *[2][]i32 = [[1, 2], [3, 4, 5]]` lays them out as slices of their own lengths. A struct or tuple that is already a value is not converted as a whole, as no struct is (`cannot convert (s: *[3]u8, n: u32) to Holder implicitly: convert its fields`): build the struct from its fields, `Holder(t.s, t.n)`, and each field converts.
+Every implicit conversion, of these and of other types, is listed in [Every Implicit Conversion](#every-implicit-conversion). `*[N]T` to `[]T` is implicit wherever a `[]T` is expected: an argument, an initializer or an assignment, a returned value or an expression body, a branch of an `if`, and a field of a struct or tuple literal. Pointers to arrays of different lengths written as the elements of one array or tuple literal that has no type written are slices of their own lengths, also where such a literal is each branch of an `if` (`if c { [three, four] } else { [four, three] }` is a `[2][]i32`): with `three: *[3]i32` and `four: *[4]i32`, `let both = [three, four]` is a `[2][]i32` (and so is `global both` or `data both` of it), as `["ab", "cde"]` is a `[2][]u8`, `[[three, three], [four, four]]` is a `[2][2][]i32` and `[(three, 1), (four, 2)]` is a `[2]([]i32, i32)`. Rows written out with no type have to be of one length: `let rows = [[1, 2], [3, 4, 5]]` is an error (`rows of different lengths: ...`), and `data rows: *[2][]i32 = [[1, 2], [3, 4, 5]]` lays them out as slices of their own lengths. A struct or tuple that is already a value is not converted as a whole, as no struct is (`cannot convert (s: *[3]u8, n: u32) to Holder implicitly: convert its fields`): build the struct from its fields, `Holder(t.s, t.n)`, and each field converts.
 
-An `if` or `match` whose branches are themselves pointers of different lengths is no such literal, and with no type given its branches have no one type: `let s = if c { "ab" } else { "abc" }` is `branches have different types: *[3]u8 and *[2]u8`, and so is `[if c { three } else { four }]`. A cast does not help (`"ab" as []u8` is `cannot cast *[2]u8 to []u8`): give the type where the value is used, `let s: []u8 = if c { "ab" } else { "abc" }`, or a function's result, as `label` below.
+An `if` whose branches are themselves pointers of different lengths is no such literal, and with no type given its branches have no one type: `let s = if c { "ab" } else { "abc" }` is `branches have different types: *[3]u8 and *[2]u8`, and so is `[if c { three } else { four }]`. A cast does not help (`"ab" as []u8` is `cannot cast *[2]u8 to []u8`): give the type where the value is used, `let s: []u8 = if c { "ab" } else { "abc" }`, or a function's result, as `label` below.
 
 <!-- spec:begin compile -->
 
@@ -12669,7 +12160,7 @@ writing to an element needs an index known to be in range
 
 ### 9.7 Traps
 
-A trap stops the program where it is. The call that the host made into the module ends at once with an error (a `WebAssembly.RuntimeError` in JavaScript); nothing more of the module runs for it, not even a deferred expression ([5.3](#53-control-statements)), and nothing in the language catches it. What the call wrote to memory and to globals before the trap stays written, so a host that calls the module again after a trap finds it as the trap left it.
+A trap stops the program where it is. The call that the host made into the module ends at once with an error (a `WebAssembly.RuntimeError` in JavaScript); nothing more of the module runs for it, not even a deferred call ([5.3](#53-control-statements)), and nothing in the language catches it. What the call wrote to memory and to globals before the trap stays written, so a host that calls the module again after a trap finds it as the trap left it.
 
 These trap:
 
@@ -12679,8 +12170,8 @@ These trap:
 | signed `/` that overflows | the most negative value divided by -1, `-2147483648 / -1` (its `%` is 0, no trap) |
 | a float cast to an integer that cannot hold it | `x as i32` with `x` NaN, infinite or out of the range of the 32- or 64-bit integer it is truncated to: `1.0e30 as i32`, `-1.0 as u8` (a narrower type is truncated to 32 bits first, then masked: `300.0 as u8` is 44) |
 | a load or a store past the end of memory | a many-pointer indexed far past its data, a pointer cast from a number, a `*[!]T` length scan that finds no terminator before the end, an element loop over a slice or `*[N]T` that reaches past the end, at the first element past it (one whose element is `_` loads none) ([Elements](#elements)) |
-| `memcpy`, a range fill or a range copy past the end of memory | a length known only at run time that is too large ([10.3](#103-memory-builtins)) |
-| a `match` whose subject matches no arm, with no `_` arm | [5.4](#54-match-expressions) |
+| a range fill or a range copy that does not fit | a range assigned to or copied from whose bounds are not `start <= end <= len`, or a copy whose two lengths differ, checked before anything is written; through a many-pointer, past the end of memory ([Filling and Copying](#filling-and-copying)) |
+| an `if let` chain with a value and no `else` whose value has a tag no variant has | [Variant Patterns](#variant-patterns) |
 | an `assert` whose condition is false | outside `encantis test` as well |
 | a call deeper than the engine's call stack | unbounded recursion |
 
@@ -12729,10 +12220,9 @@ Encantis provides built-in functions that map directly to WASM instructions. The
 | `min`, `max` | two integers or two floats | their type | [10.1](#101-numeric-builtins) |
 | `clz`, `ctz`, `popcnt` | one `i32`, `u32`, `i64` or `u64` | `u8` | [10.2](#102-integer-builtins) |
 | `mul_hi` | two `u64` | `u64` | [10.2](#102-integer-builtins) |
-| `memcpy` | `*mut [N]T`, `*[M]U` or `[*]U`, `u32` | nothing | [10.3](#103-memory-builtins) |
 | `sizeof(T)` | a type | `u32` | [10.4](#104-sizes) |
 
-A call with another number of operands is an error that says how many it takes (`abs expects 1 argument, got 2`, `memcpy expects 3 arguments (dest, src, len), got 2`).
+A call with another number of operands is an error that says how many it takes (`abs expects 1 argument, got 2`).
 
 ### 10.1 Numeric Builtins
 
@@ -12843,22 +12333,16 @@ sqrt requires a float type, got i32
 
 ### 10.3 Memory Builtins
 
-| Function | Input | Returns | Description | WASM |
-|----------|-------|---------|-------------|------|
-| `memcpy(dest, src, len)` | `*mut [N]T`, `*[M]U` or `[*]U`, `u32` | — | Copy `len` bytes from `src` to `dest`; the two may overlap | `memory.copy` |
+There is no memory builtin. A copy and a fill are assignments to a range ([Filling and Copying](#filling-and-copying)):
 
-The destination is a pointer to an array of a size known at compile time, of any element type, and it is written, so it is a `*mut`:
+| Form | What it does | WASM |
+|---|---|---|
+| `d[a..b] = s[c..e]`, `d[..] = s` | copies the elements of `s` into the range, which has as many; the two may overlap | `memory.copy` |
+| `d[a..b] = v`, `d[..] = 0` | gives each element of the range the value | `memory.fill`, or a loop |
 
-- a slice is not one (`memcpy dest: expected *[N]T, got []mut u8`), nor a pointer to one value;
-- a `*[!]T` has no size known at compile time: `memcpy` takes one and checks no length against it;
-- a many-pointer has no size to check (`memcpy dest: many-pointer has no bounds — use a sized pointer for safe memory operations`); to write through one, cast it to the `*mut [N]T` it is known to point to;
-- a const pointer is not written through (`memcpy dest: cannot write through const pointer *[4]u8 — use *mut for mutable access`).
+Both count elements, not bytes, and take bounds known only at run time: a range that does not fit, or a copy whose two lengths differ, traps before anything is written. A copy into a slice, `d[..] = s`, copies a run-time number of elements. To copy bytes between places of other element types, range the bytes, `(p as [*]mut u8)[0..n] = (q as [*]u8)[0..n]`: a many-pointer's range has no length to check, so that copy checks nothing.
 
-The source is a pointer to an array, or a many-pointer, which has no size to check; a slice is passed as its `.ptr`. `len` counts bytes, whatever the element types (`memcpy(words, other, 16)` copies four `u32`). With a constant `len`, the compiler checks it against the size of the destination and of a sized source (`memcpy length 20 exceeds buffer size 16 bytes`). A `len` of a ranged type whose largest value fits both sides is checked by its range and does not warn: with `src: []u8`, `memcpy(pad, src.ptr, src.len % 64)` into a `*mut [64]u8` (`src.len % 64` is a `u32#64`, [Ranged Integers](#ranged-integers)). Any other `len` known only at run time is not checked: it warns that it can't be, and a length past the array but inside memory writes over what follows it, silently; past the end of memory it traps ([9.7](#97-traps)).
-
-The size of a table (`*[N][M]T`) is its N row pointers, 4 bytes each ([Nesting](#nesting)). A length past a table's bytes is an error, and a runtime length for a table warns, each with a note that the rows lie apart: `n * sizeof(T)` for a `T` that is a fixed array counts the rows' cells, not the table.
-
-A fill is the range form of [Filling and Copying](#filling-and-copying), and there is no builtin for it: `p[..] = 0` zeroes all of `p`, one `memory.fill`, and `p[a..b] = v` sets a range of elements to `v`, counted in elements, not bytes. A fill of pointers takes a pointer: a number is refused there, so a table's rows are zeroed one by one, `for row in t { row[..] = 0 }`. Its bounds are checked as any write's are; for a length known only at run time, give it a range (`buf[..n] = 0` with `n: u32#17` on a `*mut [16]u8`) or fill through a many-pointer, which checks nothing (`(p as [*]mut u8)[..n] = 0`). A copy between ranges of lengths known at compile time is the range form of a `memcpy`; `memcpy` is the form for a length known only at run time. There is no bulk copy into a slice whose length is known only at run time: neither form takes a slice destination, so such a copy is a loop over the elements ([5.2](#52-loops)). `memset` and `memzero` are not builtins: a call of either is `unknown identifier 'memset'`.
+`memcpy`, `memset` and `memzero` are not builtins: a call of any of them is `unknown identifier 'memcpy'`. `memcpy` was one, and was removed: `memcpy(d, s, n)` is written `d[0..n] = s[0..n]`, which counts elements where `memcpy` counted bytes.
 
 <!-- spec:begin compile -->
 
@@ -12866,11 +12350,11 @@ A fill is the range form of [Filling and Copying](#filling-and-copying), and the
 data bytes = mut [0:u8; 8]
 data words = mut [1:u32, 2, 3, 4]
 
-func stamp(upper: bool) { memcpy(bytes, if upper { "ABCD" } else { "abcd" }, 4) }
-func copy_from(s: []u8, n: u32) { memcpy(bytes, s.ptr, n) }   // a length known at run time
+func stamp(upper: bool) { bytes[0..4] = if upper { "ABCD" } else { "abcd" } }
+func copy_from(s: []u8, n: u32) { bytes[0..n] = s[0..n] }     // a length known at run time, checked
 func clear(p: [*]mut u8, n: u32) { p[..n] = 0 }               // through a many-pointer: unchecked
 
-test "memcpy, and the range fills" {
+test "copies and fills are range assignments" {
   stamp(true)
   assert bytes[3] == 68
   bytes[..2] = 7                        // two bytes
@@ -12878,7 +12362,7 @@ test "memcpy, and the range fills" {
   assert bytes[2] == 67
   copy_from("hello", 5)
   assert bytes[4] == 111
-  memcpy(bytes, bytes[2..8].ptr, 6)     // overlapping: the bytes move down by two
+  bytes[0..6] = bytes[2..8]             // overlapping: the bytes move down by two
   assert bytes[0] == 108
   words[..2] = 0                        // two elements: the first two words
   assert words[1] == 0
@@ -12891,23 +12375,14 @@ test "memcpy, and the range fills" {
 ```
 
 ```ents
-data small = [1:u8, 2, 3, 4]
 data buf = mut [0:u8; 16]
 
-func a(d: []mut u8, s: []u8) { memcpy(d, s, 4) }
-func c(d: [*]mut u8) { memcpy(d, small, 4) }
-func e() { memcpy(small, buf, 4) }
-func f() { memcpy(buf, small, 20) }
+func a() { memcpy(buf, buf, 4) }
 func g() { memset(buf, 0, 4) }
 ```
 
 ```errors
-memcpy dest: expected *[N]T, got []mut u8
-memcpy src: expected *[N]T, got []u8
-memcpy dest: many-pointer has no bounds — use a sized pointer for safe memory operations
-memcpy dest: cannot write through const pointer *[4]u8 — use *mut for mutable access
-memcpy length 20 exceeds buffer size 16 bytes
-memcpy length 20 exceeds buffer size 4 bytes
+unknown identifier 'memcpy'
 unknown identifier 'memset'
 ```
 
@@ -12958,7 +12433,7 @@ cannot assign u32 to u8
 
 A program compiles to one wasm module, and the language promises how: what each type is held as ([9.3](#93-wasm-type-mapping)), how it lies in memory ([9.6](#96-structs-and-slices-in-memory)), and the instructions of this chapter. Nothing runs that the source does not show, but for the few functions of [11.5](#115-functions-the-compiler-adds).
 
-The compiler targets WebAssembly 2.0 engines, and writes only what a program needs of them: multi-value results, mutable globals, bulk memory (`memory.copy`, `memory.fill`) where a range is filled or copied or `memcpy` is called. So one with neither a range fill or copy nor a memory builtin uses no bulk memory. It writes no sign-extension, saturating conversion or SIMD instruction: the conversions it writes are those of [11.1](#111-widening-instructions-implicit) and [11.2](#112-narrowing-instructions-explicit-cast), and SIMD is a future addition ([15](#15-future-additions)). Nothing newer is written (reference types, typed function references, GC, tail calls).
+The compiler targets WebAssembly 2.0 engines, and writes only what a program needs of them: multi-value results, mutable globals, bulk memory (`memory.copy`, `memory.fill`) where a range is filled or copied. So one with no range fill or copy uses no bulk memory. It writes no sign-extension, saturating conversion or SIMD instruction: the conversions it writes are those of [11.1](#111-widening-instructions-implicit) and [11.2](#112-narrowing-instructions-explicit-cast), and SIMD is a future addition ([15](#15-future-additions)). Nothing newer is written (reference types, typed function references, GC, tail calls).
 
 ### 11.1 Widening Instructions (implicit)
 
@@ -12998,8 +12473,7 @@ A float truncates toward zero, and the `trunc` instructions trap on NaN, an infi
 
 | Encantis | WASM |
 |----------|------|
-| `if`/`elif`/`else` | `if`/`else`, an `elif` as an `if` in the `else` (an `elif let` as the test of an `if let` there); `(if (result T) ...)` where it gives a value. A chain of more than 64 branches, or one that nested would be too deep, is flat as a long `match` is (below): one `block` holds an `if` for each branch, whose `then` leaves the block with its value, and then the `else`. So a chain takes any number of branches (`spec/checks.md` runs one of 200) |
-| `match` | one comparison per arm in the order written, as nested `if`/`else`; with no `_` arm the last `else` is `unreachable`. More than 64 arms (one test each, whatever its patterns), or arms that nested would put code more than 100 `if`s, `block`s and `loop`s deep, are flat instead where that nests less: one `block` holds an `if` for each, whose `then` leaves the block with its value (`br`), and then what the last `else` would be, where that is a flat `match` (a `match` in the `_` arm of a `match`) its `if`s in the same `block`. Nested, the code of the kth arm is k `if`s deep; flat, 2 (the `block` and its `if`). A function whose code would still be more than 100 deep (such a `match` inside loops, or in the arms of other matches), or past the limit of [2.12](#212-limits), is written again with each `match` in the form that nests less. A text tool (wabt, which the command line assembles with) reads nested code to a depth of only about 150, and a function nested deeper than it reads is an error ([2.12](#212-limits)); the tests of an enum's load and store are written the same way |
+| `if`/`elif`/`else` | `if`/`else`, an `elif` as an `if` in the `else` (an `elif let` as the test of an `if let` there); `(if (result T) ...)` where it gives a value. A chain of more than 64 branches, or one that nested would be too deep, is flat instead: one `block` holds an `if` for each branch, whose `then` leaves the block with its value (`br`), and then the `else` (`unreachable` for a chain of `if let`s with a value that names every variant). Nested, the code of the kth branch is k `if`s deep; flat, 2 (the `block` and its `if`). So a chain takes any number of branches (`spec/checks.md` runs one of 200). A function whose code would still be too deep, or past the limit of [2.12](#212-limits), is written again with each chain in the form that nests less. A text tool (wabt, which the command line assembles with) reads nested code to a depth of only about 150, and a function nested deeper than it reads is an error ([2.12](#212-limits)); the tests of an enum's load and store are written the same way |
 | `while c { ... }` | `(block $break (loop $continue (br_if $break (i32.eqz c)) ... (br $continue)))` |
 | `loop { ... }` | `(block $break (loop $continue ... (br $continue)))` |
 | `for i in n { ... }` | `(local.set $i (i32.const 0)) (if $break G (then (loop $next (block $continue ...) (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) n)))))`. The guard `G` is `n` for an unsigned count, and `(i32.gt_s n (i32.const 0))` for a signed one. A constant count has no guard: above 0 it is `(local.set $i (i32.const 0))` and the `loop` alone, in a `(block $break ...)` where the body breaks, and 0 or a negative one is nothing at all. `n` is read where it is written when it is a number (a literal, a `def` of one, the `.len` of a fixed array, `*[N]T` or `[N]T`), or a variable or a field of one, held in a local or a global, that the body does not change (a global only when the body calls nothing); anything else is evaluated once, into a local of its own, before `$i` is set |
@@ -13014,7 +12488,7 @@ A float truncates toward zero, and the `trunc` instructions trap on NaN, an infi
 | `defer e` | `e` written out again at each way out of its block: after a `return`'s value is computed; at a bare `return`, after the named results are read; at the end of a function body, before they are read ([Defer](#defer)) |
 | `assert c` | `(if (i32.eqz c) (then (unreachable)))` |
 
-A `match` is never a `br_table`: its arms are compared one after another. A function's code may end in an `unreachable` that never runs: every path through a function with results returns a value, as the checker requires.
+An `if` chain is never a `br_table`: its conditions are tested one after another. A function's code may end in an `unreachable` that never runs: every path through a function with results returns a value, as the checker requires.
 
 Every count loop has the one form above, whatever its count, but for the guard a constant count does without. It tests the count once, before its first pass, and then the stepped `$i` at the bottom, in the `br_if` that branches back, which reads `$i` from the step's `local.tee`. In a release build this is smaller than a loop tested at its top for a constant count and for a computed one, and it can be a few bytes larger for a variable count (a signed one most) and for some bodies, such as one that starts with a `break when`. Past its guard a signed count is above 0, so the bottom test is unsigned for it too, and `$i` is compared as the `u32` it is, whatever the body assigns it ([Loop Variables](#loop-variables)). An element walk never compares the pointer with an address past the elements by size: a `*[N]T` with `N` above 0 has a first pass, so its walk is tested after each pass, for the pointer being at the end address, `i32.ne` and not `i32.lt_u`, and a slice walk counts the elements it has left. Each runs one pass per element from any address, also when the address after the last element wraps past 2^32, and `len * W` is never computed ([Elements](#elements)). The labels are those of the other loops: `break` branches to `$break`, which is the `if` of a count loop (the `block` around the `loop` of a constant count), and `continue` to the end of the `$continue` block, which is followed by the step.
 
@@ -13120,11 +12594,11 @@ test "half of an even number" {
 
 <!-- spec:end -->
 
-`half(3)` traps. A trap ends the whole call: deferred expressions ([Defer](#defer)) do not run. A false `assert` written in a test's own statements also tells `encantis test` its line, before it traps ([Running Tests](#125-running-tests)).
+`half(3)` traps. A trap ends the whole call: deferred calls ([Defer](#defer)) do not run. A false `assert` written in a test's own statements also tells `encantis test` its line, before it traps ([Running Tests](#125-running-tests)).
 
 ### 12.3 Groups
 
-A test that holds other tests is a group. Its nested tests are run, each reported by its name after the group's: `rectangles > one row`. What a group declares is seen by the tests nested after the declaration (its functions, after the first of them, [12.4](#124-declarations-in-a-test)), so a group declares what its tests share before them. The tests of a file run in the order they are written, on one instance of the module, so what one test leaves in a global or in memory is there for the next:
+A test that holds other tests is a group. Its nested tests are run, each reported by its name after the group's: `rectangles > one row`. What a group declares is seen by the tests nested after the declaration (its functions too, [12.4](#124-declarations-in-a-test)), so a group declares what its tests share before them. The tests of a file run in the order they are written, on one instance of the module, so what one test leaves in a global or in memory is there for the next:
 
 <!-- spec:begin compile -->
 
@@ -13208,8 +12682,8 @@ a test that holds tests runs only them
 A test is a scope of its own. It can declare `def`, `data`, functions and imports, and these are the test's own: they are seen inside the test, and in the tests nested in it, and nowhere else. Module code, a generic's instances and the other tests never see them, and what a test declares changes what no name means outside it: a later test that uses a name only an earlier test declares is told `unknown identifier 'f'`, as in a build without tests.
 
 - A `def` or a `data` block declared in a test is seen from its declaration to the end of the test. It may take a name of the module, which then means the test's inside that test only, below its declaration. The rest of the module, and the test above the declaration, read the name as the module's.
-- A function declared in a test is a nested function of the test ([Nested Functions](#nested-functions)), the test's body being the body it is nested in. The functions declared directly in a test are seen together, from the first of them to the end of the test, with the tests nested in it, so they call each other in any order; code above the first of them sees none of them (`'f' is used before its declaration: ...`). One declared in a block of the test (a branch, a loop body) is seen in that block. Each reads and assigns the test's variables, and its own parameters, results and variables take no name of a variable it could use. One at the top of a group cannot use the group's variables ([12.3](#123-groups)). A function declared in a test needs a name (`a function declared in a test needs a name: func name(x: T) -> R => ...`).
-- A function declared in a test can be given for a comptime function parameter in that test ([8.6](#86-comptime-function-parameters)), as any nested function. So can a function the test imports from the host: the instance calls the import. Such an instance exists in the test build of the test's own file only: building the tests of a module that imports this one leaves it out, with the tests it serves ([12.5](#125-running-tests)). A function the test imports from another source module is that module's function, as one the module imports is: its instance is the one that module code giving the function gets ([8.4](#84-instances)). Outside the test a name only the test declares is none (`argument 1 of 'apply' must be the name of a function: k is a comptime function parameter`).
+- A function declared in a test is a nested function of the test ([Nested Functions](#nested-functions)), the test's body being the body it is nested in. Each function declared directly in a test is seen from its declaration to the end of the test, with the tests nested in it after it, so it calls itself and those declared before it; code above it does not see it (`'f' is used before its declaration: ...`). It declares no function of its own (`a nested function cannot declare a function: ..., in the test around it`). One declared in a block of the test (a branch, a loop body) is seen in that block. Each reads and assigns the test's variables declared before it, and its own parameters, results and variables take no name of a variable it could use. One at the top of a group cannot use the group's variables ([12.3](#123-groups)). A function declared in a test needs a name (`a function declared in a test needs a name: func name(x: T) -> R => ...`).
+- A function declared in a test is not given for a comptime function parameter, as no nested function is (`argument 1 of 'apply' must be a function declared at module level: 'tf' is declared in a test`, [8.6](#86-comptime-function-parameters)). A function the test imports from the host can be: the instance calls the import. Such an instance exists in the test build of the test's own file only: building the tests of a module that imports this one leaves it out, with the tests it serves ([12.5](#125-running-tests)). A function the test imports from another source module is that module's function, as one the module imports is: its instance is the one that module code giving the function gets ([8.4](#84-instances)). Outside the test a name only the test declares is none (`argument 1 of 'apply' must be the name of a function: k is a comptime function parameter`).
 - An import declared in a test is part of the test build only: a host function, a host global or a source file ([7.1](#71-imports)) that only tests use is no part of the compiled program, nor of a program that imports the module, nor of the test build of a module that imports this one. A host global imported there gets the stand-in of [12.6](#126-the-test-host). It is seen from its declaration to the end of the test.
 
 <!-- spec:begin compile -->
@@ -13236,9 +12710,9 @@ test "a function declared in a test uses the test's variables" {
 ```
 
 ```ents
-test "the functions of a test call each other in any order" {
-  func is_even(n: u32) -> bool => if n == 0 { true } else { is_odd(n - 1) }
-  func is_odd(n: u32) -> bool => if n == 0 { false } else { is_even(n - 1) }
+test "a function of a test calls itself and those before it" {
+  func is_even(n: u32) -> bool => if n == 0 { true } elif n == 1 { false } else { is_even(n - 2) }
+  func is_odd(n: u32) -> bool => !is_even(n)
   assert is_even(10)
   assert !is_odd(4)
 }
@@ -13250,30 +12724,18 @@ test "another test declares its own of the names" {
 ```
 
 ```ents
-func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
-  let p = xs.ptr
-  for i in xs.len {
-    let x = p[i]
-    let j = i
-    while j > 0 && before(x, p[j - 1]) {
-      p[j] = p[j - 1]
-      j -= 1
-    }
-    p[j] = x
-  }
-}
+func apply(comptime k: () -> u32) -> u32 => k()
 
-data nums = mut [5:i32, -1, 8, 3]
-
-test "a test sorts with a comparator that captures" {
-  let center: i32 = 4
-  func closer(a: i32, b: i32) -> bool => abs(a - center) < abs(b - center)
-  func desc(a: i32, b: i32) -> bool => a > b
-  nums.sort(closer)
-  assert nums[0] == 5 && nums[1] == 3 && nums[2] == 8 && nums[3] == -1
-  nums.sort(desc)
-  assert nums[0] == 8 && nums[3] == -1
+test "a function a test imports is given, one it declares is not" {
+  import "env" "now" func now() -> u32
+  func two() -> u32 => 2
+  assert apply(now) >= 0
+  assert apply(two) == 2
 }
+```
+
+```errors
+argument 1 of 'apply' must be a function declared at module level: 'two' is declared in a test
 ```
 
 What one test declares, the next does not see, and module code never does:
@@ -13360,7 +12822,7 @@ func apply(comptime k: () -> u32) -> u32 => k()
 
 test "declares tf" {
   func tf() -> u32 => 2
-  assert apply(tf) == 2
+  assert tf() == 2
 }
 
 export func below() -> u32 => apply(tf)
@@ -13711,7 +13173,7 @@ With the set of `set.ents` imported, `let seen = hashset(Cell, 4, hash_cell, eq_
 | `is_sorted(comptime T: type, xs: []T, comptime before: (T, T) -> bool) -> bool` | Whether `xs` is sorted |
 | `lower_bound(comptime T: type, xs: []T, x: T, comptime before: (T, T) -> bool) -> u32` | Where `x` goes in sorted `xs`: the first index whose element does not come before `x` |
 
-`before` is a comptime function parameter ([8.6](#86-comptime-function-parameters)): the name of a function declared at module level, in any module, of a nested function seen at the call, also one that uses the variables of the function around it ([Nested Functions](#nested-functions)), or of a function a test declares, given in that test. Each comparator is its own copy of `sort`, which calls it directly; the copy for a nested function that uses variables takes them as extra parameters and gives back the ones it assigns.
+`before` is a comptime function parameter ([8.6](#86-comptime-function-parameters)): the name of a function declared at module level, in any module, or of a function a test imports, given in that test; never a nested function ([Nested Functions](#nested-functions)). Each comparator is its own copy of `sort`, which calls it directly.
 
 Complete programs that use the library are [`examples/aoc/day1.ents`](../examples/aoc/day1.ents), a WASI program for `encantis run`, and [`examples/containers/main.ents`](../examples/containers/main.ents), which uses the Vec, Set, Map and sort with a key type of its own; [`examples/containers/fixed.ents`](../examples/containers/fixed.ents) uses the containers of a fixed capacity.
 
@@ -13788,7 +13250,7 @@ export func fib(n: u32) -> u32 => if n < 2 { n } else { fib(n - 1) + fib(n - 2) 
 export func fib_fast(n: u32) -> (a: u64) {
   let b: u64 = 1
   for i in n {
-    set (a, b) = (b, a + b)
+    (a, b) = (b, a + b)
   }
 }
 
@@ -13801,7 +13263,7 @@ test "the two agree" {
 
 <!-- spec:end -->
 
-`fib_fast` returns its named result `a`, which starts at zero. `set (a, b) = (b, a + b)` reads the whole tuple before it assigns either variable ([4.5](#45-assignment-and-compound-assignment)).
+`fib_fast` returns its named result `a`, which starts at zero. `(a, b) = (b, a + b)` reads the whole tuple before it assigns either variable ([4.5](#assigning-several-variables)).
 
 ### 14.3 Sum of a Slice
 
@@ -14040,7 +13502,7 @@ A name is one function ([One Function per Name](#one-function-per-name)), so one
 
 ### 15.5 Closures
 
-**Implemented: functions that capture without escaping.** A function declared in a body captures the variables of the function around it ([Nested Functions](#nested-functions)), with no memory, table or environment: it never outlives that function, since it is never a value. It is called where its name is seen, and given for a comptime function parameter, so `xs.sort(closer)` sorts with a comparator that counts in a variable of its caller.
+**Implemented: functions that capture without escaping.** A function declared in a body captures the variables of the function around it ([Nested Functions](#nested-functions)), with no memory, table or environment: it never outlives that function, since it is never a value. It is only called, where its name is seen: it is not given for a comptime function parameter either, so a generic's instance is the same function whoever calls it, and a comparator for `sort` is declared at module level.
 
 **Not planned:** closures that escape: a function value that holds captured variables, stored, returned or passed at run time ([#167](https://github.com/creationix/encantis/issues/167)). Function values, which they would build on, are not planned either ([Function Types and Pointers](#function-types-and-pointers)). Encantis has no lambda syntax; a nested function is declared with `func` and passed by name.
 

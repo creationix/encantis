@@ -484,7 +484,7 @@ describe('expression codegen', () => {
       expect(wat).toContain('(i64.extend_i32_s (local.get $a)) (f64.promote_f32 (local.get $b))')
     })
 
-    test('if and match branches', () => {
+    test('if and elif branches', () => {
       const wat = funcWat('func f(c: bool, n: i32, x: f64) -> f64 => if c { n } else { x }')
       expect(wat).toContain('(if (result f64) (local.get $c) (then (f64.convert_i32_s (local.get $n))) (else (local.get $x)))')
       const inferred = funcWat(`func f(c: bool, n: i32, big: i64) -> i64 {
@@ -492,9 +492,8 @@ describe('expression codegen', () => {
         return v
       }`)
       expect(inferred).toContain('(if (result i64) (local.get $c) (then (i64.extend_i32_s (local.get $n))) (else (local.get $big)))')
-      const matched = funcWat(`func f(k: i32, n: i32, big: i64) -> i64 => match k { 0 => n
-        _ => big }`)
-      expect(matched).toContain('(then (i64.extend_i32_s (local.get $n)))')
+      const chained = funcWat('func f(k: i32, n: i32, big: i64) -> i64 => if k == 0 { n } elif k == 1 { big } else { 0 }')
+      expect(chained).toContain('(then (i64.extend_i32_s (local.get $n)))')
     })
 
     test('a constant is emitted in the type it is used as', () => {
@@ -557,14 +556,6 @@ describe('expression codegen', () => {
       expect(funcWat('func f(x: u32, n: u64) -> u32 { x <<= n\n return x }')).toContain('(i32.shl (local.get $x) (i32.wrap_i64 (local.get $n)))')
     })
 
-    test('a match compares its patterns in the subject\'s type', () => {
-      const wat = funcWat(`func f(x: i64) -> i32 => match x {
-        5000000000 => 1
-        _ => 0
-      }`)
-      expect(wat).toContain('(i64.eq (local.get $x) (i64.const 5000000000))')
-    })
-
     test('a trailing expression widens to the named result', () => {
       const wat = funcWat('func f(n: i32) -> (r: i64) { n }')
       expect(wat).toContain('(i64.extend_i32_s (local.get $n))\n(local.set $r)')
@@ -589,79 +580,10 @@ describe('expression codegen', () => {
       expect(wat).not.toContain('local.get $q')
     })
 
-    test('a match evaluates a computed subject once, into a scratch local', () => {
-      const wat = funcWat(`func f(a: i64, b: i64) -> i32 => match a * b {
-        6 => 1
-        8 => 2
-        _ => 0
-      }`)
-      expect(wat).toContain('(local.set $__match_')
-      expect(wat.match(/i64\.mul/g)).toHaveLength(1)
-      expect(wat).toMatch(/\(i64\.eq \(local\.get \$__match_\d+\) \(i64\.const 8\)\)/)
-    })
-
-    test('the scratch local of a match is declared wherever the match stands', () => {
-      // The pass that declares a function's locals didn't look inside the
-      // index of an assignment's target, the value of a `set` or a repeated
-      // value. A match there kept its subject in a local nothing declared.
-      const subject = 'match x + 1 {\n 1 => 2\n _ => 3\n }'
-      for (const body of [
-        `buf[((${subject}) as u32) & 3] = 7`,
-        `buf[((${subject}) as u32) & 3] += 7`,
-        `let a = 0\n let d = 0\n set (a, d) = ((${subject}), 1)`,
-        `let r = [(${subject}); 2]`,
-      ]) {
-        const wat = funcWat(`func f(x: i32) {\n ${body}\n}\ndata buf = mut [0:u8; 4]`)
-        const scratch = wat.match(/\$__match_\d+/)?.[0]
-        expect(scratch).toBeDefined()
-        expect(wat).toContain(`(local ${scratch} i32)`)
-      }
-    })
-
-    test('a match reads a plain subject directly', () => {
-      const wat = funcWat(`func f(k: i32) -> i32 => match k {
-        6 => 1
-        _ => 0
-      }`)
-      expect(wat).toContain('(i32.eq (local.get $k) (i32.const 6))')
-      expect(wat).not.toContain('__match_')
-    })
-
-    test('a match on a subject of several values keeps it in no local', () => {
-      const wat = funcWat('func f(s: []u8) -> i32 => match s { _ => 1 }')
-      expect(wat).not.toContain('__match_')
-      expect(wat).not.toContain('local.get $s_ptr')
-    })
-
-    test('a match evaluates a subject of several values once, and drops them', () => {
-      const wat = funcWat(`func f() -> i32 => match g() { _ => 1 }
-        func g() -> (i32, i64) => (1, 2)`)
-      expect(wat).toContain('(call $g)\n(drop)\n(drop)\n(i32.const 1)')
-      expect(wat).not.toContain('__match_')
-    })
-
-    test('a match evaluates a subject with no value', () => {
-      const wat = funcWat(`func f() -> i32 => match g() { _ => 1 }
-        func g() {}`)
-      expect(wat).toContain('(call $g)\n(i32.const 1)')
-      expect(wat).not.toContain('(drop)')
-    })
-
-    test('a match loads a subject of several values from memory, and drops them all', () => {
-      // A tuple behind a pointer is one load for each field: as many values as are dropped.
-      const behind = funcWat('func f(p: *(u32, u32)) -> i32 => match p.* { _ => 5 }')
-      expect(behind).toContain('(i32.load (local.get $p)) (i32.load offset=4 (local.get $p))\n(drop)\n(drop)\n(i32.const 5)')
-      const element = funcWat('func f(s: [](u32, u64)) -> i32 => match s[0] { _ => 5 }')
-      expect(element).toContain('(i64.load offset=4 (local.get $__tmp_0))\n(drop)\n(drop)\n(i32.const 5)')
-      expect(behind + element).not.toContain('__match_')
-    })
-
-    test('a match arm block gives its value', () => {
-      const wat = funcWat(`func f(k: i32) -> i32 => match k {
-        0 => { let x = k + 1\n x * 2 }
-        _ => 7
-      }`)
-      expect(wat).toContain('(then (local.set $x (i32.add (local.get $k) (i32.const 1)))\n(i32.mul (local.get $x) (i32.const 2)))')
+    test('an if let chain over every variant ends with no else: a tag it has no branch for traps', () => {
+      const wat = funcWat(`func f(e: E) -> i32 => if let A(n) = e { n } elif let B = e { 0 }
+        enum E { A(i32), B }`)
+      expect(wat).toContain('(else (unreachable))')
     })
   })
 
@@ -1868,9 +1790,9 @@ describe('structs in memory', () => {
         list[1] = Spot(1, 2, 3)
         let (c, di, room) = list[1]
         list[2] = Spot(4, 5, 6)
-        set (c, di, room) = list[2]
+        (c, di, room) = list[2]
         let p = ((space as u32) + 12) as *Spot
-        set (room:, c:) = p.*
+        (room:, c:) = p.*
         return c + di * 10 + room * 100
       }
     `)
@@ -2058,12 +1980,9 @@ describe('what the editor is told adds no memory', () => {
 describe('code that reaches memory has a memory', () => {
   // The types the checker recorded have no pointer here: the load is the
   // module's only reason for a memory (#289, #67).
-  test('a load through a pointer a match pattern binds', async () => {
+  test('a load through a pointer an if let pattern binds', async () => {
     const { shade } = await run(`enum Color { Red, Darker(c: *u8) }
-export func shade(x: Color) -> u8 => match x {
-  Darker(c: inner) => inner.*
-  _ => 0
-}`)
+export func shade(x: Color) -> u8 => if let Darker(c: inner) = x { inner.* } else { 0 }`)
     expect(shade(0, 0)).toBe(0)
   })
 
@@ -2125,7 +2044,7 @@ describe('globals of several wasm values', () => {
     type Lane = (cells: []i32, free: i32)
     global order: []i32 = (0 as [*]i32, 0)
     global here: Spot = Spot(1, 2, 3)
-    global lane: Lane
+    global lane: Lane = Lane((0 as [*]i32, 0), 0)
     global wide: u128 = 5
     global count: u32 = 7
   `
@@ -3023,12 +2942,10 @@ describe('builtin codegen', () => {
     test('scratch locals are declared wherever the call stands', () => {
       const declared = (code: string) => expect(funcWat(code + calls)).toMatch(/\(local \$__max_0_\d+ i32\)/)
       declared('func f(p: *mut [8]i32, a: i32) { p[max(g(a), 0) as u32 & 7] = 1 }')
-      declared('func f(a: i32) -> (x: i32, y: i32) { set (x, y) = (max(g(a), 0), 1) }')
+      declared('func f(a: i32) -> (x: i32, y: i32) { (x, y) = (max(g(a), 0), 1) }')
       declared(`func f(a: i32) -> i32 {
-        match max(g(a), 0) {
-          0 => { return 1 }
-          _ => { return 2 }
-        }
+        if max(g(a), 0) == 0 { return 1 }
+        return 2
       }`)
       // A repeated value: 0.2.1 built this, pasting the operand in twice.
       declared('func f(a: i32) -> [2]i32 => [max(g(a), 0); 2]')
@@ -3059,8 +2976,8 @@ describe('builtin codegen', () => {
       expect(body('func f(p: *[4]i32) -> i64 => abs(p.len)')).toBe('(i64.extend_i32_u (i32.const 4))')
     })
 
-    test('the literal arms of an if or a match operand take its type, and it is widened as a whole', () => {
-      expect(body('func f(x: i64, k: i32) -> i64 => max(x, match k {\n 0 => x + 1\n _ => 5\n })')).toContain('(else (i64.const 5))')
+    test('the literal branches of an if operand take its type, and it is widened as a whole', () => {
+      expect(body('func f(x: i64, k: i32) -> i64 => max(x, if k == 0 { x + 1 } else { 5 })')).toContain('(else (i64.const 5))')
       expect(body('func f(x: i64, a: i32, c: bool) -> i64 => max(x, if c { a } else { 5 })'))
         .toContain('(i64.extend_i32_s (if (result i32) (local.get $c) (then (local.get $a)) (else (i32.const 5))))')
       expect(body('func f(x: i64, c: bool) -> i64 => max(x, if c { 0 - x } else { 5 })'))
@@ -3096,45 +3013,45 @@ describe('builtin codegen', () => {
       expect(body('func f(a: u8, b: u32) -> u64 => mul_hi(a, b)')).toBe('(call $__mul_hi (i64.extend_i32_u (local.get $a)) (i64.extend_i32_u (local.get $b)))')
     })
 
-    test('a string literal operand of memcpy is placed in the data section', () => {
+    test('a string literal copied into a range is placed in the data section', () => {
       const wat = modWat(`
         data buf = mut [0:u8; 16]
-        func f() { memcpy(buf, "abcd", 4) }
+        func f() { buf[..4] = "abcd" }
       `)
       expect(wat).toContain('(data (i32.const 24) "abcd")')
-      expect(wat).toContain('(memory.copy (i32.const 8) (i32.const 24) (i32.const 4))')
+      expect(wat).toMatch(/\(memory\.copy \(local\.get \$__bulk_p_\d+\) \(i32\.const 24\) \(local\.get \$__bulk_n_\d+\)\)/)
     })
 
-    test('so is one in an arm of an if operand', () => {
+    test('so is one in a branch of an if source', () => {
       const wat = modWat(`
         data buf = mut [0:u8; 16]
-        func f(c: bool) { memcpy(buf, if c { "abcd" } else { "wxyz" }, 4) }
+        func f(c: bool) { buf[..4] = if c { "abcd" } else { "wxyz" } }
       `)
       expect(wat).toContain('(data (i32.const 24) "abcd")')
       expect(wat).toContain('(data (i32.const 28) "wxyz")')
       expect(wat).toContain('(then (i32.const 24)) (else (i32.const 28))')
     })
 
-    test('and one in a branch of an if let operand', () => {
+    test('and one in a branch of an if let source', () => {
       const wat = modWat(`
         data buf = mut [0:u8; 16]
-        func f(s: []u8, i: u32, c: bool) { memcpy(buf, if let b = s[i] { "abcd" } elif c { "mnop" } else { "wxyz" }, 4) }
+        func f(s: []u8, i: u32, c: bool) { buf[..4] = if let b = s[i] { "abcd" } elif c { "mnop" } else { "wxyz" } }
       `)
       expect(wat).toContain('(data (i32.const 24) "abcd")')
       expect(wat).toContain('(data (i32.const 28) "mnop")')
       expect(wat).toContain('(data (i32.const 32) "wxyz")')
-      expect(wat).toContain('(i32.const 24)) (else (if (result i32) (local.get $c) (then (i32.const 28)) (else (i32.const 32))))')
+      expect(wat).toContain('(i32.const 24)) (else (if (result i32) (local.get $c) (then (i32.const 28)) (else (i32.const 32)))))')
     })
 
     test('and one in parentheses', () => {
       const wat = modWat(`
         data buf = mut [0:u8; 16]
         func f(c: bool) {
-          memcpy(buf, ("abcd"), 4)
-          memcpy(buf, (if c { "mnop" } else { "wxyz" }), 4)
+          buf[..4] = ("abcd")
+          buf[..4] = (if c { "mnop" } else { "wxyz" })
         }
       `)
-      expect(wat).toContain('(memory.copy (i32.const 8) (i32.const 24) (i32.const 4))')
+      expect(wat).toContain('(data (i32.const 24) "abcd")')
       expect(wat).toContain('(then (i32.const 28)) (else (i32.const 32))')
     })
 
@@ -3324,8 +3241,8 @@ describe('a call, a member or an operator wherever a value stands', () => {
   }
   const pair = 'func two(a: i64) -> (i64, i64) => (a, a + 1)\n'
 
-  test('set (a, b) = f()', async () => {
-    const code = `func f(x: i64) -> i64 {\n  let a: i64 = 0\n  let b: i64 = 0\n  set (a, b) = two(x)\n  return a + b\n}\n${pair}`
+  test('(a, b) = f()', async () => {
+    const code = `func f(x: i64) -> i64 {\n  let a: i64 = 0\n  let b: i64 = 0\n  (a, b) = two(x)\n  return a + b\n}\n${pair}`
     expect(body(code)).toContain('(call $two (local.get $x)) (local.set $b) (local.set $a)')
     await validates(code)
   })
@@ -3362,7 +3279,7 @@ describe('a call, a member or an operator wherever a value stands', () => {
   })
 
   test('the same where the call is written with a receiver', async () => {
-    const code = `func f(x: i64) -> (n: i64) {\n  let a: i64 = 0\n  let b: i64 = 0\n  set (a, b) = x.two()\n  n += a.max(b).abs()\n}\n${pair}`
+    const code = `func f(x: i64) -> (n: i64) {\n  let a: i64 = 0\n  let b: i64 = 0\n  (a, b) = x.two()\n  n += a.max(b).abs()\n}\n${pair}`
     expect(body(code)).toContain('(call $two (local.get $x)) (local.set $b) (local.set $a)')
     await validates(code)
   })
@@ -3480,7 +3397,7 @@ describe('set takes the types of the variables it sets', () => {
       export func lits() -> i64 {
         let a: i64 = 0
         let b: i64 = 0
-        set (a, b) = (1, 2)
+        (a, b) = (1, 2)
         return a * 10 + b
       }
       export func mixed() -> f64 {
@@ -3488,19 +3405,19 @@ describe('set takes the types of the variables it sets', () => {
         let b: u64 = 0
         let c: f64 = 0
         let x: i32 = 5
-        set (a, b, c) = (1, 2, x)
+        (a, b, c) = (1, 2, x)
         return (a as f64) * 100 + (b as f64) * 10 + c
       }
       export func branches(c: bool) -> i64 {
         let a: i64 = 0
         let b: u64 = 0
-        set (a, b) = if c { (1, 2) } else { (3, 4) }
+        (a, b) = if c { (1, 2) } else { (3, 4) }
         return a * 10 + (b as i64)
       }
       export func named() -> i64 {
         let a: i64 = 0
         let b: f64 = 0
-        set (x: a, y: b) = (y: 2, x: 1)
+        (x: a, y: b) = (y: 2, x: 1)
         return a * 10 + (b as i64)
       }
     `)
@@ -3520,21 +3437,21 @@ describe('set takes the types of the variables it sets', () => {
       global gs: []u8 = "ab"
       data four = [1:u8, 2, 3, 4]
       export func globals() -> i64 {
-        set (g1, g2) = (4, 5)
-        set gp = Pt(6, 7)
-        set gs = four
+        (g1, g2) = (4, 5)
+        gp = Pt(6, 7)
+        gs = four
         return g1 * 1000 + (g2 as i64) * 100 + (gp.y as i64) * 10 + (gs.len as i64)
       }
       export func local() -> i32 {
         let p = Pt(1, 2)
-        set p = Pt(3, 4)
+        p = Pt(3, 4)
         return p.x * 10 + p.y
       }
       export func nested() -> i32 {
         let a: i32 = 0
         let b: i32 = 0
         let c: i32 = 0
-        set (a, (b, c)) = (1, (2, 3))
+        (a, (b, c)) = (1, (2, 3))
         let (d, (e, f)) = (4, (5, 6))
         return a * 100000 + b * 10000 + c * 1000 + d * 100 + e * 10 + f
       }
@@ -3550,10 +3467,10 @@ describe('set takes the types of the variables it sets', () => {
       func f() {
         let a: i64 = 0
         let b: i32 = 0
-        set (a, b) = pair()
+        (a, b) = pair()
       }
     `).module as AST.Module).errors.map((e) => e.message)
-    expect(errs).toEqual(["cannot set 'a' (i64) from a field of type i32"])
+    expect(errs).toEqual(["cannot assign to 'a' (i64) from a field of type i32"])
   })
 })
 
@@ -3844,14 +3761,14 @@ describe('a tuple literal with names gives each field by name', () => {
     expect(x.f()).toBe(52221)
   })
 
-  test('also through an if or a match that ends a block body, as in an expression body', async () => {
+  test('also through an if or an elif chain that ends a block body, as in an expression body', async () => {
     const x = await run(`
       func split(n: u32) -> (hi: u32, lo: u32) => (n >> 16, n & 0xffff)
       func trailing_if(c: bool) -> (q: i32, r: i32) {
         if c { (r: 1, q: 2) } else { (r: 3, q: 4) }
       }
-      func trailing_match(k: i32) -> (q: i32, r: i32) {
-        match k { 0 => (r: 1, q: 2), _ => { (r: 3, q: 4) } }
+      func trailing_elif(k: i32) -> (q: i32, r: i32) {
+        if k == 0 { (r: 1, q: 2) } elif k == 1 { (r: 3, q: 4) } else { (r: 5, q: 6) }
       }
       func arrow_if(c: bool) -> (q: i32, r: i32) => if c { (r: 1, q: 2) } else { (r: 3, q: 4) }
       func mixed(c: bool, n: u32) -> (lo: u32, hi: u32) {
@@ -3864,8 +3781,8 @@ describe('a tuple literal with names gives each field by name', () => {
       export func f() -> i32 {
         let (q: a) = trailing_if(true)
         let (q: b) = trailing_if(false)
-        let (q: c) = trailing_match(0)
-        let (q: d) = trailing_match(1)
+        let (q: c) = trailing_elif(0)
+        let (q: d) = trailing_elif(1)
         let (q: e) = arrow_if(false)
         return a * 10000 + b * 1000 + c * 100 + d * 10 + e
       }
@@ -4399,15 +4316,15 @@ describe('the wasm names of variables', () => {
   // 65535 bytes took 9.5 seconds, a variable of 49990 six.
   test('the registers of a large value are named as fast as there are many', () => {
     const wat = modWat(`
-      global g: [65535]u8
+      global g: [65535]u8 = [0; 65535]
       export func f() -> u8 {
-        let x: [49990]u8
-        x[49989] = g[65534]
-        return x[49989]
+        let x: [24990]u8 = [0; 24990]
+        x[24989] = g[65534]
+        return x[24989]
       }
     `)
     expect(wat).toContain('(global $g_65534 (mut i32) (i32.const 0))')
-    expect(wat).toContain('(local.set $x_49989 (global.get $g_65534))')
+    expect(wat).toContain('(local.set $x_24989 (global.get $g_65534))')
   }, 4000)
 
   test('a name goes to the first variable that asks, and another gets it with a prefix', () => {
@@ -4525,40 +4442,10 @@ describe('the wasm names of variables', () => {
     const body = wat.slice(wat.indexOf('(func $in_branch'), wat.indexOf('(func $hides'))
     expect(body.match(/\(local \$(?!__)\w+ \w+\)/g)).toEqual(['(local $s f64)', '(local $c f64)', '(local $_1_c i32)'])
   })
-
-  test('a let without a value does not start as what a variable of its name left', async () => {
-    const { x } = await accepted(`
-      data cells = [7:u32, 8, 9]
-      export func after_loop() -> u32 {
-        let t: u32 = 0
-        for c in 3 {
-          t += c
-        }
-        let c: u32
-        return t * 100 + c
-      }
-      export func after_branch(i: u32) -> u32 {
-        if let v = cells[i] {
-          let k: u32 = v
-        }
-        let k: u32
-        return k
-      }
-      export func pair_after_loop() -> u32 {
-        for a in 2 {
-        }
-        let (a, b): (u32, u32)
-        return a + b
-      }
-    `)
-    expect(x.after_loop()).toBe(300)
-    expect(x.after_branch(0)).toBe(0)
-    expect(x.pair_after_loop()).toBe(0)
-  })
 })
 
 describe('literals', () => {
-  test('-0.0 is minus zero, written as a literal, a def, a global, data or a pattern', async () => {
+  test('-0.0 is minus zero, written as a literal, a def, a global, data or a comparison', async () => {
     const { lit, single, viaDef, inGlobal, inData, pattern } = await run(`
       def z = -0.0
       global g: f64 = -0.0
@@ -4568,10 +4455,7 @@ describe('literals', () => {
       export func viaDef() -> f64 => 1.0 / z
       export func inGlobal() -> f64 => 1.0 / g
       export func inData() -> f64 => 1.0 / d[0]
-      export func pattern(x: f64) -> i32 => match x {
-        -0.0 => 1
-        _ => 0
-      }
+      export func pattern(x: f64) -> i32 => if x == -0.0 { 1 } else { 0 }
     `)
     expect([lit(), single(), viaDef(), inGlobal(), inData()]).toEqual(Array(5).fill(-Infinity))
     expect(pattern(0)).toBe(1)
@@ -4590,11 +4474,7 @@ describe('a literal in single quotes is codepoints', () => {
       return b
     }
     export func give() -> u8 => take('\\x7f')
-    export func vowel(c: u8) -> i32 => match c {
-      'a', 'e', 'i', 'o', 'u' => 1
-      'é', '\\'' => 2
-      _ => 0
-    }
+    export func vowel(c: u8) -> i32 => if c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' { 1 } elif c == 'é' || c == '\\'' { 2 } else { 0 }
     export func lower(c: u8) -> bool => c >= 'a' && c <= 'z' || c == newline
     export func pair() -> i32 {
       let (o, k) = ('o', 'k')
@@ -4604,7 +4484,7 @@ describe('a literal in single quotes is codepoints', () => {
   `
   const numbers = quoted
     .replace("'\\n'", '10').replaceAll("'a'", '97').replaceAll("'é'", '233').replace("'\\x7f'", '127')
-    .replace("'e', 'i', 'o', 'u'", '101, 105, 111, 117').replace("'\\''", '39')
+    .replace("c == 'e' || c == 'i' || c == 'o' || c == 'u'", 'c == 101 || c == 105 || c == 111 || c == 117').replace("'\\''", '39')
     .replace("'z'", '122').replace("('o', 'k')", '(111, 107)').replace("'😀'", '128512')
 
   test('compile to what their numbers do', () => {
@@ -4612,7 +4492,7 @@ describe('a literal in single quotes is codepoints', () => {
     expect(modWat(quoted)).toBe(modWat(numbers))
   })
 
-  test('compare, compute, assign, pass and match as their numbers', async () => {
+  test('compare, compute, assign and pass as their numbers', async () => {
     const f = await run(quoted)
     expect([f.is_a(97), f.is_a(98), f.offset(100), f.put(), f.give()]).toEqual([1, 0, 3, 233, 127])
     expect([f.vowel(111), f.vowel(233), f.vowel(39), f.vowel(98)]).toEqual([1, 2, 2, 0])
@@ -4655,7 +4535,7 @@ describe('a string with no type to meet', () => {
         return s[0] }
       export func branch(c: bool) -> u8 { let s = if c { "AB" } else { "CD" }
         return s[0] }
-      export func arm(c: u32) -> u8 { let s = match c { 0 => "AB" _ => "CD" }
+      export func arm(c: u32) -> u8 { let s = if c == 0 { "AB" } elif c == 1 { "YZ" } else { "CD" }
         return s[0] }
       export func grouped() -> u8 { let s = ("EF")
         return s[0] }
@@ -5093,12 +4973,12 @@ describe('the functions and exports of tests', () => {
       export func m() -> u32 => 0
       test "by position" {
         import "./lib" ( "ga" global a: u32 "gb" global b: u32 "sum" func sum() -> u32 )
-        set (a, b) = (1, 2)
+        (a, b) = (1, 2)
         assert a == 1 && b == 2 && sum() == 12
       }
       test "by name" {
         import "./lib" ( "ga" global a: u32 "gb" global b: u32 "sum" func sum() -> u32 )
-        set (x: a, y: b) = (x: 3, y: 4)
+        (x: a, y: b) = (x: 3, y: 4)
         assert sum() == 34
       }
     `, { 'lib.ents': lib })).toEqual({ ran: ['by position', 'by name'], failed: [] })
@@ -5289,7 +5169,7 @@ export func f() -> bool {
   let arr = p.arr
   let s = p.s
   if arr[2] != 3 || s.a != 4 || s.b != 5 || p.sl.len != 3 || p.x != 7 || p.z != 9 { return false }
-  return match p.e { B(v) => v == 6, A => false }
+  return if let B(v) = p.e { v == 6 } else { false }
 }
 `)
   expect(f()).toBe(1)
@@ -5316,17 +5196,12 @@ export func get_wide(p: *P) -> bool => p.y == 5
 })
 
 describe('a let is seen to the end of its block (3.3)', () => {
-  // After a block its name is the variable before it, also where the block
-  // is a defer's, emitted again at a return before the value returned.
+  // After a block its name is the variable before it.
   test('a later variable of its name is that one, after every kind of block', async () => {
     const source = `func f(c: bool, p: ?*i64, n: u32) -> i32 {
-  defer if c { let x: i64 = 5 }
   if c { let x: i64 = 5 } elif n > 2 { let x: f64 = 1.5 } else { let x: i64 = 6 }
   if let v = p { let x: i64 = v.* }
-  match n {
-    0 => { let x: i64 = 1 }
-    _ => { let x: f32 = 2.0 }
-  }
+  if n == 0 { let x: i64 = 1 } elif n == 1 { let x: f32 = 2.0 }
   for i in n { let x: i64 = i as i64 }
   while n > 100 { let x: i64 = 2 }
   let y = if c {
@@ -5340,11 +5215,11 @@ test "x is the i32" { assert f(true, &9, 3) == 10 && f(false, 0, 0) == 3 }`
     expect(await runTestsOfSource(source)).toEqual({ ran: ['x is the i32'], failed: [] })
   })
 
-  // A repeated value is computed for each element: a let without a value in
-  // it is zero for each, in registers and laid out in memory alike.
-  test('a let without a value in a repeated value is zero for each element', async () => {
+  // A repeated value is computed for each element: a let in it starts again
+  // for each, in registers and laid out in memory alike.
+  test('a let in a repeated value starts again for each element', async () => {
     const value = `if true {
-    let x: u32
+    let x: u32 = 0
     x += 1
     x
   } else { 0 }`
@@ -5379,22 +5254,22 @@ test "each is 1" {
     }
     // Siblings, each with a name of its own
     linear((n) => Array.from({ length: n }, (_, k) => `  if c { let v${k}: u32 = ${k} }`).join('\n'), 500)
-    // Siblings that each declare a variable of one name, without a value: a
-    // variable of its own each, with locals of its own (#369)
-    linear((n) => Array.from({ length: n }, () => `  if c { let x: u32 }`).join('\n'), 500)
+    // Siblings that each declare a variable of one name: a variable of its
+    // own each, with locals of its own (#369)
+    linear((n) => Array.from({ length: n }, () => `  if c { let x: u32 = 0 }`).join('\n'), 500)
     // Nested, each block inside the one before
     linear((n) => `${Array.from({ length: n }, (_, k) => `if c { let v${k}: u32 = ${k}`).join('\n')}\n${'}'.repeat(n)}`, 20)
     // Nested, declaring nothing but the innermost (#370)
     linear((n) => `${'if c { '.repeat(n)}let v: u32 = 1${' }'.repeat(n)}`, 20)
   })
 
-  // A let without a value is zero each time it is reached: in a loop's
-  // condition too, which runs on every pass.
-  test('a let without a value in a while condition is zero on every pass', async () => {
+  // A let starts again each time it is reached: in a loop's condition too,
+  // which runs on every pass.
+  test('a let in a while condition starts again on every pass', async () => {
     const source = `func f() -> u32 {
   let n: u32 = 0
   while if true {
-    let x: u32
+    let x: u32 = 0
     x += 1
     x == 1
   } else { false } {

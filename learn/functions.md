@@ -29,7 +29,7 @@ Each becomes one WebAssembly function with the same parameters and result, and a
 
 ## Several results
 
-WebAssembly functions can return several values, and so can Encantis functions. The results are a tuple, and `let` takes them apart by position.
+WebAssembly functions can return several values, and so can Encantis functions. The results are a tuple, and `let (q, r) = ...` takes them apart by position.
 
 ```ents
 func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
@@ -44,9 +44,9 @@ func minmax(xs: []i32) -> (lo: i32, hi: i32) {
 }
 
 test "several results" {
-  let q, r = divmod(17, 5)
+  let (q, r) = divmod(17, 5)
   assert q == 3 && r == 2
-  let lo, hi = minmax(&[4, -2, 9])
+  let (lo, hi) = minmax(&[4, -2, 9])
   assert lo == -2 && hi == 9
 }
 ```
@@ -102,7 +102,7 @@ A generic that works on several types and needs a function for each, such as a h
 
 ## Nested functions
 
-A function declared inside another can read and change the variables of the function around it.
+A function declared inside another can read and change the variables of the function around it that are declared before it.
 
 ```ents
 func count_over(xs: []u32, limit: u32) -> u32 {
@@ -119,7 +119,7 @@ test "a nested function" {
 }
 ```
 
-A nested function can only be called, or given to a function's compile-time parameter (see [comptime](comptime.md)). It can't be stored or returned, so it never outlives the call it's in. That's why it costs nothing: it compiles to a plain WebAssembly function, with no closure object, table or indirect call. The variables it uses are passed to it as parameters, and the ones it changes come back as results: `note(x)` above is `(call $count_over.note (local.get $x) (local.get $limit) (local.get $n)) (local.set $n)`.
+A nested function is seen from its declaration to the end of its block: it can call itself and the nested functions declared before it, but it can't declare a function of its own. It can only be called: it can't be stored, returned or given to a compile-time parameter, so it never outlives the call it's in. That's why it costs nothing: it compiles to a plain WebAssembly function, with no closure object, table or indirect call. The variables it uses are passed to it as parameters, and the ones it changes come back as results: `note(x)` above is `(call $count_over.note (local.get $x) (local.get $limit) (local.get $n)) (local.set $n)`.
 
 Next: [memory, pointers and slices](memory.md).
 

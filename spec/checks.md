@@ -100,29 +100,6 @@ cannot convert (u32, u32) to (u64, u64) implicitly: convert its fields
 cannot assign (u32, u32) to (lo: u32, hi: u32, top: u32)
 ```
 
-A bare `return` arm ends at its line: a block comment on the line is skipped, and one that goes on to the next line ends the line as a line break does, so the next arm is not the return's value. A `return`'s value may follow a comment on its line.
-
-```ents
-enum Taps { Fails, Clears(i32) }
-
-global last: i32 = 0
-
-func note(t: Taps) {
-  match t {
-    Fails => return /* this comment goes
-      on past the line */ Clears(x) => { last = x }
-  }
-}
-
-func first(t: Taps) -> i32 {
-  let n = match t {
-    Fails => return /* none */ 0
-    Clears(x) => x
-  }
-  return n
-}
-```
-
 ## Operands
 
 The two operands of an arithmetic, bitwise or comparison operator end up in one type: the narrower one widens to the other's. An integer widens to a wider integer that holds all its values, `f32` to `f64`, and an integer to a float whose mantissa holds it.
@@ -278,7 +255,7 @@ func f(n: i32, x: f32) -> f64 {
   let b: f64 = x
   a = n
   b += n
-  set a = n
+  (a, b) = (n, x)
   let s = Sample(n, x)
   let t: (i64, f64) = (n, n)
   return take(n, n)
@@ -301,7 +278,7 @@ cannot assign i32 to f32
 cannot assign i64 to f64
 ```
 
-The branches of an `if` or `match` used as a value widen to one type: the declared one, or the widest branch. A branch that always exits needs no value.
+The branches of an `if` used as a value widen to one type: the declared one, or the widest branch. A branch that always exits needs no value.
 
 ```ents
 func a(c: bool, n: i32, x: f64) -> f64 => if c { n } else { x }
@@ -311,10 +288,7 @@ func b(c: bool, n: i32, big: i64) -> i64 {
   return v
 }
 
-func c(k: i32, n: i32, big: i64) -> i64 => match k {
-  0 => n
-  _ => big
-}
+func c(k: i32, n: i32, big: i64) -> i64 => if k == 0 { n } else { big }
 ```
 
 ```ents
@@ -344,10 +318,7 @@ func b(c: bool) -> i32 {
   return v
 }
 
-func c(k: i32, n: u32) -> u32 => n + match k {
-  0 => 5
-  _ => -1
-}
+func c(k: i32, n: u32) -> u32 => n + if k == 0 { 5 } else { -1 }
 
 func d(c: bool) -> f64 {
   let v = if c { 1.5 } else { 9007199254740993 }
@@ -371,11 +342,7 @@ Branches that are tuples agree field by field. A field that is a constant in eve
 
 ```ents
 func a(d: i32) -> i32 {
-  let (dx, dy) = match d {
-    0 => (1, 0)
-    1 => (0, 1)
-    _ => (-1, -1)
-  }
+  let (dx, dy) = if d == 0 { (1, 0) } elif d == 1 { (0, 1) } else { (-1, -1) }
   return dx + dy
 }
 
@@ -500,54 +467,6 @@ field 'b' not found in (y: i32, x: i32), whose fields are y and x
 cannot assign Pt to (y: i32, x: i32): its fields have the names of (y: i32, x: i32)'s in another order
 ```
 
-A `match` compares its literal patterns in the subject's type, so each has to be a value of that type.
-
-```ents
-func a(x: i64) -> i32 => match x {
-  5000000000 => 1
-  _ => 0
-}
-
-func b(x: u8) -> i32 => match x {
-  300 => 1
-  _ => 0
-}
-```
-
-```errors
-cannot match u8 against int(300)
-```
-
-A constant subject has no type of its own. It is compared in its default type: `i32` or `i64` by its size, `f64` for a float.
-
-```ents
-def limit = 1
-
-func a() -> i32 => match limit {
-  1 => 2
-  _ => 3
-}
-
-func b(items: [3]u8) -> i32 => match items.len {
-  3 => 2
-  _ => 3
-}
-
-func c() -> i32 => match 5000000000 {
-  5000000000 => 2
-  _ => 3
-}
-
-func d() -> i32 => match 1 {
-  5000000000 => 2
-  _ => 3
-}
-```
-
-```errors
-cannot match i32 against int(5000000000)
-```
-
 An `if` used as a statement has no value, so its branches can end in anything.
 
 ```ents
@@ -560,7 +479,7 @@ func f(c: bool, n: i32) {
 }
 ```
 
-An array literal in a branch has no type of its own: next to a branch that is a slice or a pointer, it is laid out as one, as it is where a `let` gives the type. The `if` (or `match`) is then of the typed branch's type, and compiles as it does with the type written.
+An array literal in a branch has no type of its own: next to a branch that is a slice or a pointer, it is laid out as one, as it is where a `let` gives the type. The `if` is then of the typed branch's type, and compiles as it does with the type written.
 
 <!-- spec:begin compile -->
 
@@ -577,11 +496,7 @@ func listed(c: bool, xs: []i32) -> i32 {
   return (ys[1] ?? 0) + ys.len as i32 * 100
 }
 func arms(k: u32, xs: []i32) -> u32 {
-  let ys = match k {
-    0 => xs
-    1 => &[9]
-    _ => &[0; 4]
-  }
+  let ys = if k == 0 { xs } elif k == 1 { &[9] } else { &[0; 4] }
   return ys.len
 }
 func ptr(c: bool) -> i32 {
@@ -617,11 +532,7 @@ func listed(c: bool, xs: []i32) -> i32 {
   return (ys[1] ?? 0) + ys.len as i32 * 100
 }
 func arms(k: u32, xs: []i32) -> u32 {
-  let ys: []i32 = match k {
-    0 => xs
-    1 => &[9]
-    _ => &[0; 4]
-  }
+  let ys: []i32 = if k == 0 { xs } elif k == 1 { &[9] } else { &[0; 4] }
   return ys.len
 }
 func ptr(c: bool) -> i32 {
@@ -666,7 +577,7 @@ elements have different types: i32 and *u8
 
 ## Destructuring
 
-A named part of a pattern names a field of the value, in a `set` as in a `let`. A part that names no field would leave its variable as it was.
+A named part of a pattern names a field of the value, in an assignment through a pattern as in a `let`. A part that names no field would leave its variable as it was.
 
 ```ents
 type Spot = (c: i32, di: i32, room: i32)
@@ -674,9 +585,9 @@ type Spot = (c: i32, di: i32, room: i32)
 func f(s: Spot) -> i32 {
   let q: i32 = 0
   let room: i32 = 0
-  set (room:, di: q) = s
-  set (room:, q:) = s
-  set (nope: q, room: room) = s
+  (room:, di: q) = s
+  (room:, q:) = s
+  (nope: q, room: room) = s
   return q + room
 }
 ```
@@ -774,39 +685,26 @@ global initializer must be a compile-time constant
 
 ## Defer
 
-A deferred expression runs when its block exits, so it can't leave the block itself.
+A deferred expression is a call, run when its block exits. Anything else is refused, such as an `if` or a sum. An assignment is no expression, so `defer n = 1` doesn't parse.
 
 ```ents
+func done(n: u32) { }
+
 func f(n: u32) {
-  defer if n > 0 { return }
-  loop {
-    defer if n > 1 { break }
-    break
-  }
+  defer done(n)
+  defer if n > 0 { done(n) }
+  defer n + 1
 }
 ```
 
 ```errors
-cannot return from inside a deferred expression
-cannot break out of a deferred expression
+defer takes a call: defer f(x)
+defer takes a call: defer f(x)
 ```
 
-A loop inside the deferred expression can still use `break` and `continue`.
+## Variables of a loop and an if let
 
-```ents
-func f() {
-  defer if true {
-    for j in 3 {
-      continue when j == 1
-      break when j == 2
-    }
-  }
-}
-```
-
-## Variables of a loop, an if let and a match arm
-
-A variable that a `for`, an `if let` or a match arm binds is seen in its body only, and never has the name of a variable seen where it is written: it neither hides a variable nor changes one. That is a parameter, a named result, a `let` before it in its block or a block around it, a variable of a loop, `if let` or match arm around it, a global, or a `def` or `data` block, whose name stands for a value wherever it is written.
+A variable that a `for` or an `if let` binds is seen in its body only, and never has the name of a variable seen where it is written: it neither hides a variable nor changes one. That is a parameter, a named result, a `let` before it in its block or a block around it, a variable of a loop or `if let` around it, a global, or a `def` or `data` block, whose name stands for a value wherever it is written.
 
 ```ents
 global g: u32 = 1
@@ -870,10 +768,6 @@ func other(p: ?*u32) -> f64 {
   return q
 }
 
-func arm(n: u32, m: u32) -> u32 => match m {
-  0 => 1
-  n => n + 1
-}
 ```
 
 ```errors
@@ -888,7 +782,6 @@ func arm(n: u32, m: u32) -> u32 => match m {
 'xs' is already declared: a loop variable cannot reuse the name of a data block (first declared at 3:6)
 'p' is already declared: an if let binding cannot reuse the name of a parameter (first declared at 47:10)
 'q' is already declared: an if let binding cannot reuse the name of a variable in scope (first declared at 55:7)
-'n' is already declared: a match binding cannot reuse the name of a parameter (first declared at 62:10)
 ```
 
 After the body the names are free again: two loops one after the other can both use `i`, a `let` after a `for c` declares a variable of its own, and `if let`s in turn can bind one name to values of different types. A `let` in a loop's body is seen to the end of the body, as a `let` in any block is. A function has no value, and a binding of its name hides it in the body.
@@ -1368,33 +1261,35 @@ cannot assign (int(1), int(2)) to *Pt
 an element of *[2]*[2]i32 is laid out at compile time: its values must be constants
 ```
 
-`memcpy` writes its destination, as a write through an index does: it is a `*mut` pointer.
+A range copy writes its destination, as a write through an index does: it is a `*mut` pointer.
 
 ```ents
 data src = [1:u8, 2, 3, 4]
 data dst = [0:u8; 4]
 data out = mut [0:u8; 4]
 
-func a() { memcpy(dst, src, 4) }
-func d(p: *[4]u8) { memcpy(p, src, 4) }
-func e() { memcpy(out, src, 4) }
+func a() { dst[..] = src }
+func d(p: *[4]u8) { p[..] = src }
+func e() { out[..] = src }
 ```
 
 ```errors
-memcpy dest: cannot write through const pointer *[4]u8 — use *mut for mutable access
-memcpy dest: cannot write through const pointer *[4]u8 — use *mut for mutable access
+cannot write through a const range — use *mut or []mut for mutable access
+cannot write through a const range — use *mut or []mut for mutable access
 ```
 
-`memset` and `memzero` are gone: a range fill (`dst[..] = 0`, `dst[a..b] = 7`) is one `memory.fill`.
+`memcpy`, `memset` and `memzero` are gone: a range copy (`dst[a..b] = src[c..d]`) is one `memory.copy`, and a range fill (`dst[..] = 0`, `dst[a..b] = 7`) one `memory.fill`.
 
 ```ents
 data dst = mut [0:u8; 4]
 
+func a() { memcpy(dst, dst, 4) }
 func b() { memset(dst, 7, 4) }
 func c() { memzero(dst) }
 ```
 
 ```errors
+unknown identifier 'memcpy'
 unknown identifier 'memset'
 unknown identifier 'memzero'
 ```
@@ -1515,7 +1410,7 @@ global g: []u8 = text
 func ret() -> []u8 { return text }
 func arrow() -> []u8 => text
 func pick(c: bool) -> []u8 => if c { text } else { more }
-func arm(k: u32) -> []u8 => match k { 0 => text, _ => more }
+func arm(k: u32) -> []u8 => if k == 0 { text } else { more }
 func built() -> Holder => Holder(text, 1)
 func literal() -> Holder => (s: more, n: 2)
 func pair() -> ([]u8, u32) => (text, 3)
@@ -1564,7 +1459,7 @@ func f() -> u32 {
 cannot convert (s: *[3]u8, n: u32) to Holder implicitly: convert its fields
 ```
 
-A table converts the same way, to a slice of rows (`[][2]u16`), in a constructor as in a literal, and in a generic type's constructor. Pointers to arrays of different lengths in one literal are slices of their own lengths, with no type written for it (`[three, four]` is a `[2][]i32`), in a tuple, in rows, in the branches of an `if` or `match` and in a global too.
+A table converts the same way, to a slice of rows (`[][2]u16`), in a constructor as in a literal, and in a generic type's constructor. Pointers to arrays of different lengths in one literal are slices of their own lengths, with no type written for it (`[three, four]` is a `[2][]i32`), in a tuple, in rows, in the branches of an `if` and in a global too.
 
 <!-- spec:begin compile -->
 
@@ -1613,13 +1508,13 @@ test "pointers to arrays of different lengths in one literal" {
 global names = ["ab", "cde"]
 global pair = ([three, four], 9:u32)
 
-test "in the branches of an if or a match, in rows, and in a global" {
+test "in the branches of an if, in rows, and in a global" {
   let x = if three[0] == 1 { [three, four] } else { [four, three] }
   assert x[1].len == 4
   let w = if four[0] == 4 { ["ab", "cde"] } else { ["x", "yz"] }
   assert w[0].len == 2
   assert w[1].len == 3
-  let m = match three[0] { 1 => [four, three], _ => [three, four] }
+  let m = if three[0] == 1 { [four, three] } else { [three, four] }
   assert m[0].len == 4
   let rows = [[three, three], [four, four]]
   assert rows[0][1].len == 3
@@ -1719,7 +1614,6 @@ func b(x: u32) { buf[x & ((0 - 1) / 268435455)] = 2 }
 func c() { buf[(1 - 2) % 20 + 1] = 3 }
 func d(x: u32) { buf[x & (~0 >> 28)] = 4 }
 func e() { buf[(0 - 1) % 16] = 5 }
-func f() { memcpy(buf, buf, (1 - 2) / 4 + 16) }
 ```
 
 ```errors
@@ -1727,22 +1621,19 @@ cannot assign int(0) to u32: one of its steps is int(-1)
 cannot assign int(0) to u32: one of its steps is int(-1)
 cannot assign int(0) to u32: one of its steps is int(-1)
 index -1 out of bounds for *mut [16]u8
-memcpy len: cannot assign int(16) to u32: one of its steps is int(-1)
 ```
 
-A range bound and a length are a bit pattern's value in their type too: `~4294967200` is 95 as a `u32`, not a negative number that would fit anywhere.
+A range bound is a bit pattern's value in their type too: `~4294967200` is 95 as a `u32`, not a negative number that would fit anywhere.
 
 ```ents
 data buf = mut [0:u8; 16]
 
 func a() { buf[~4294967295..~4294967200] = 1 }
-func b() { memcpy(buf, buf, ~4294967200) }
 func c() { buf[~4294967295..~4294967279] = 1 }
 ```
 
 ```errors
 range 0..95 is out of bounds for *mut [16]u8
-memcpy length 95 exceeds buffer size 16 bytes
 ```
 
 A comparison with a constant narrows the variable where it holds: inside the branch, in later branches of the same `if`, and after an exit that the comparison guards.
@@ -1885,20 +1776,7 @@ func f(a: i32) -> i32 {
 a row of *[2][3]i32 is laid out at compile time: its values must be constants
 ```
 
-A table's own bytes are its row pointers, 4 for each row: `memcpy` checks a length against them. A row is zeroed, or copied, as the array it is.
-
-```ents
-data board: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
-data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]
-
-func f() {
-  memcpy(board, grid, 24)
-}
-```
-
-```errors
-memcpy length 24 exceeds buffer size 8 bytes
-```
+A row is zeroed, or copied, as the array it is.
 
 <!-- spec:begin compile -->
 
@@ -1913,7 +1791,7 @@ func clear() {
   for row in cube { for cells in row { cells[..] = 0 } }
 }
 func fill(i: u32#2) {
-  memcpy(board[i], grid[i], 12)
+  board[i][..] = grid[i]
 }
 
 test "rows are zeroed and copied one by one" {
@@ -1957,7 +1835,7 @@ func first(g: *Grid) -> i32 => if let r = g[1] { r[0] } else { 0 }
 func last(r: *Row) -> i32 => r[r.len - 1]
 func count(comptime T: type, s: []T) -> u32 => s.len
 func copy(r: *Row) -> i32 {
-  memcpy(spare, r, 12)
+  spare[..] = r
   return spare[2]
 }
 func lengths(r: *Row) -> u32 {
@@ -2001,7 +1879,7 @@ func first(g: *[2][3]i32) -> i32 => if let r = g[1] { r[0] } else { 0 }
 func last(r: *[3]i32) -> i32 => r[r.len - 1]
 func count(comptime T: type, s: []T) -> u32 => s.len
 func copy(r: *[3]i32) -> i32 {
-  memcpy(spare, r, 12)
+  spare[..] = r
   return spare[2]
 }
 func lengths(r: *[3]i32) -> u32 {
@@ -2249,7 +2127,7 @@ argument 1: cannot assign a string literal to []u32 — a string is bytes ([]u8)
 cannot assign a string literal to []u16
 ```
 
-A literal in single quotes is one codepoint, not a string: `'a'` is the integer 97, exactly as if `97` were written there. A character is one codepoint, whatever its UTF-8 bytes: `'é'` is 233, which a `u8` holds. So with `c: u8` a codepoint compares, computes, assigns, passes and matches as its number does. A string next to a pointer is the address of its bytes.
+A literal in single quotes is one codepoint, not a string: `'a'` is the integer 97, exactly as if `97` were written there. A character is one codepoint, whatever its UTF-8 bytes: `'é'` is 233, which a `u8` holds. So with `c: u8` a codepoint compares, computes, assigns and passes as its number does. A string next to a pointer is the address of its bytes.
 
 ```ents
 def newline = '\n'
@@ -2264,10 +2142,7 @@ func put() -> u8 {
 }
 func take(c: u8) -> u8 => c
 func give() -> u8 => take('a')
-func vowel(c: u8) -> bool => match c {
-  'a', 'e', 'i', 'o', 'u' => true
-  _ => false
-}
+func vowel(c: u8) -> bool => c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u'
 func is_e(c: u8) -> bool => c == 'é' || c == '\xE9'
 func at_end(c: u8) -> bool => c == newline || c == '\''
 func lower(c: u8) -> bool => c >= 'a' && c <= 'z'
@@ -2289,10 +2164,6 @@ func hello() -> u32 => greet('h')
 func same(p: *[1]u8) -> bool => p == 'a'
 func first(p: *u8) -> u8 => p.*
 func a() -> u8 => first('a')
-func vowel(c: u8) -> bool => match c {
-  "a" => true
-  _ => false
-}
 ```
 
 ```errors
@@ -2303,7 +2174,6 @@ cannot assign *[1]u8 to u8 — a string is bytes in memory, not a character: a c
 argument 1: cannot assign 'h' to []u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("h")
 '==' cannot be applied to *[1]u8 and 'a' — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("a")
 argument 1: cannot assign 'a' to *u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("a")
-cannot match u8 against a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')
 ```
 
 Nor is one a slice in data:
@@ -2334,17 +2204,20 @@ func f() -> u32 => 'ok'
 'ok' holds 2 characters: a single-quoted literal is one codepoint; write a string in double quotes, or one codepoint each
 ```
 
-Assigning to a range fills it (`buf[a..b] = 0`) or copies into it (`buf[a..b] = src`), as `memory.fill` and `memory.copy`. The range is written, so it must be known to fit, like an indexed write. A fill can have a runtime length; a copy needs both lengths known at compile time, and equal.
+Assigning to a range fills it (`buf[a..b] = 0`) or copies into it (`buf[a..b] = src`), as `memory.fill` and `memory.copy`. Its bounds can be known only at run time: a range that does not fit traps before anything is written, as does a copy whose lengths differ. Where both lengths are known, a difference is an error.
 
 ```ents
 data buf = mut [0:u8; 16]
 data src = [1:u8, 2, 3, 4]
 
-func f(n: u32#17) {
+func f(n: u32#17, i: u32, s: []u8) {
   buf[..] = 0
   buf[..n] = 1
+  buf[i..] = 0
   buf[4..8] = src
   buf[0..2] = src[2..4]
+  buf[0..4] = s
+  buf[i..i + s.len] = s
 }
 ```
 
@@ -2352,15 +2225,13 @@ func f(n: u32#17) {
 data buf = mut [0:u8; 16]
 data src = [1:u8, 2, 3, 4]
 
-func a(i: u32) { buf[i..] = 0 }
 func b() { buf[0..8] = src }
-func c(s: []u8) { buf[0..4] = s }
+func c() { buf[0..20] = 0 }
 ```
 
 ```errors
-writing to a range needs bounds known to fit
 cannot copy 4 elements into a range of 8
-copying into a range needs both lengths known at compile time; use memcpy
+range 0..20 is out of bounds for *mut [16]u8
 ```
 
 A value that can be assigned to one element fills the range, whatever the element is: a struct, a slice, a string where the elements are slices, a wide integer, a row pointer of a table. Anything else is copied in: an array literal is laid out as the range's elements are, and an array held in registers is stored element by element. A generic fills with a value of its type parameter for any type.
@@ -2594,18 +2465,15 @@ runtime index on *[4]u8 requires 'if let' or '??'
 runtime index on *[4]u8 requires 'if let' or '??'
 ```
 
-An `if` or a `match` operand has the type its arms widen to, like any `if`, and then widens to the other operand's as a whole. One of constants alone takes the other operand's type, arm by arm.
+An `if` operand has the type its branches widen to, like any `if`, and then widens to the other operand's as a whole. One of constants alone takes the other operand's type, branch by branch.
 
 ```ents
 func mirror(x: i64, flip: bool) -> i64 => max(x, if flip { 0 - x } else { x })
-func stepped(x: i64, k: i32) -> i64 => max(x, match k {
-  0 => x + 1
-  _ => 5
-})
+func stepped(x: i64, k: i32) -> i64 => max(x, if k == 0 { x + 1 } else { 5 })
 func widened(x: i64, a: i32, small: bool) -> i64 => max(x, if small { a } else { 5 })
 ```
 
-An arm can have statements before its value. A `let` among them is declared once, also where the operand is checked a second time to give its constants the other operand's type.
+A branch can have statements before its value. A `let` among them is declared once, also where the operand is checked a second time to give its constants the other operand's type.
 
 ```ents
 func floored(x: i64, strict: bool) -> i64 => max(x, if strict {
@@ -2656,18 +2524,6 @@ func f() -> i32 => max(1, 2)
 
 ```errors
 'max' expected 3 arguments, got 2
-```
-
-`memcpy` reads from a pointer to an array.
-
-```ents
-data buf = mut [0:u8; 16]
-
-func from_slice(s: []u8) { memcpy(buf, s, 8) }
-```
-
-```errors
-memcpy src: expected *[N]T, got []u8
 ```
 
 ## One function per name
@@ -2866,7 +2722,7 @@ cannot take a range of *[!]u8: use a slice or a pointer to an array of N element
 a range bound must be an integer of at most 32 bits, not bool
 ```
 
-A pattern that does not fit its value declares its names all the same, so their uses say nothing more; a `set` whose value is refused, or that names no variable, checks no field against the variables.
+A pattern that does not fit its value declares its names all the same, so their uses say nothing more; an assignment through a pattern whose value is refused, or that names no variable, checks no field against the variables.
 
 ```ents
 type Point = (x: f64, y: f64)
@@ -2887,8 +2743,8 @@ func d() {
   let j: u32 = 0
   let k: u32 = 0
   let r: f32 = 0
-  set (i, j, k) = (1, 2)
-  set (sum, r) = (1, 2.0)
+  (i, j, k) = (1, 2)
+  (sum, r) = (1, 2.0)
 }
 ```
 
@@ -2897,7 +2753,7 @@ cannot destructure non-tuple type: []u8
 field 'z' not found in Point
 tuple has 2 fields, but pattern has 4
 cannot assign (int(1), int(2)) to (u32, u32, u32)
-cannot set 'sum': not defined
+cannot assign to 'sum': not defined
 ```
 
 Branches that disagree refuse the whole `if`: its uses, and the literals in it, say nothing more.
@@ -2966,7 +2822,7 @@ data value must be a literal
 A length read at run time is that one error: the index in it is not also told it needs an `if let`.
 
 ```ents
-func f(xs: []u8, i: u32) { let a: [xs[i]]u8 }
+func f(xs: []u8, i: u32) { let a: [xs[i]]u8 = [0; 4] }
 ```
 
 ```errors
@@ -2999,7 +2855,7 @@ func Buf(comptime n: u32) -> type => (items: [n]u8)
 func f1() -> u32 => idf(Nope)
 func f2() -> u32 => idf(min(true, 1))
 func f3(b: Buf(Nope)) -> u32 => 0
-global g: [min(true, 1)]u8
+global g: [min(true, 1)]u8 = [0]
 ```
 
 ```errors
@@ -3013,7 +2869,7 @@ A type that holds a part that did not resolve is shown as it is written, and a p
 
 ```ents
 func f(p: *[4]Nope, q: []Nope, r: *mut [4]u32, s: []mut u32) {
-  memcpy(p, r, 4)
+  p[..] = r
   let d = q as u32
   let e = r[4]
   let g = s[0]
@@ -3023,7 +2879,7 @@ func f(p: *[4]Nope, q: []Nope, r: *mut [4]u32, s: []mut u32) {
 ```errors
 unknown type 'Nope'
 unknown type 'Nope'
-cannot write through const pointer *[4]Nope
+cannot write through a const range — use *mut or []mut for mutable access
 cannot cast []Nope to u32
 index 4 out of bounds for *mut [4]u32
 index 0 on []mut u32
