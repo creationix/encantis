@@ -8734,6 +8734,11 @@ class CheckContext {
       }
       return ['==', '!=', '<', '>', '<=', '>=', '&&', '||'].includes(expr.op) ? primitive('bool') : RECOVERY
     }
+    return this.inferBinaryOf(expr, leftType, rightType)
+  }
+
+  // A binary operator on operands of the types given
+  private inferBinaryOf(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType): ResolvedType {
     const op = expr.op
 
     if (op === '&&' || op === '||') {
@@ -8781,6 +8786,12 @@ class CheckContext {
       }
       return stripMax(leftType)
     }
+    // A constant shifted by a count of a type parameter, beside an integer,
+    // has that integer's type, as it has beside one in any shift: x | (1 << n)
+    const retyped =
+      (left.kind === 'param' && this.shiftOf(expr.left) && isInteger(right) && right.kind === 'primitive' && this.retypeShift(expr.left, rightType)) ||
+      (right.kind === 'param' && this.shiftOf(expr.right) && isInteger(left) && left.kind === 'primitive' && this.retypeShift(expr.right, leftType))
+    if (retyped) return this.inferBinaryOf(expr, left.kind === 'param' ? rightType : leftType, right.kind === 'param' ? leftType : rightType)
     // A type parameter has the operators of its classes (8.3)
     if (left.kind === 'param' || right.kind === 'param') return this.paramOperands(expr, leftType, rightType)
     // An integer division by the constant 0 always traps (#226)

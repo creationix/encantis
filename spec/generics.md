@@ -1365,8 +1365,9 @@ func b(comptime T: int, n: T) -> T => (1 << n) + n
 func w(comptime T: int, x: u64, n: T) -> u64 => (x << n) + (x << (8 as T))
 func z(comptime T: int, p: *[!]T) -> u32 => cstr_len(p)
 func c(comptime T: num, p: *[#]T) -> u32 => p.len
+func o(comptime T: int, n: T, x: u32) -> u32 => x | (1 << n)
 
-export func e(n: u8, x: u64) -> u64 => (h(n) as u64) + (b(n) as u64) + w(x, n)
+export func e(n: u8, x: u64) -> u64 => (h(n) as u64) + (b(n) as u64) + w(x, n) + (o(n, 1) as u64)
 ```
 
 A narrower value shifted by such a count is as wide as the wider of the two, which the declaration cannot know; a rotation keeps its value's width, and a shift in place its target's.
