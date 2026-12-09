@@ -675,21 +675,20 @@ export func e(i: u32, j: u32#2) -> i32 => at_i32(rows, i, j)
 export func f() -> i32 => sum_i32x2(rows)
 ```
 
-A string with no type to meet is laid out at the end of the function it is in, in an instance as in the same function written by hand; a `mut` one is a copy for each instance.
+A string with no type to meet is laid out at the end of the function it is in, in an instance as in the same function written by hand.
 
 ```ents
 data other = "zz"
 func tag(comptime T: type, x: T) -> u8 {
   let s = "ab"
-  let t = mut "cd"
-  t[0] = s[1]
-  return t[0]
+  let t = "cd"
+  return t[1] - s[0]
 }
 export func f() -> u8 => tag(u8, 1) + tag(u32, 2)
 export func g() -> []u8 => "tail"
 
 test "strings in a generic" {
-  assert f() == 196
+  assert f() == 6
 }
 ```
 
@@ -697,15 +696,13 @@ test "strings in a generic" {
 data other = "zz"
 func tag_u32(x: u32) -> u8 {
   let s = "ab"
-  let t = mut "cd"
-  t[0] = s[1]
-  return t[0]
+  let t = "cd"
+  return t[1] - s[0]
 }
 func tag_u8(x: u8) -> u8 {
   let s = "ab"
-  let t = mut "cd"
-  t[0] = s[1]
-  return t[0]
+  let t = "cd"
+  return t[1] - s[0]
 }
 export func f() -> u8 => tag_u8(1) + tag_u32(2)
 export func g() -> []u8 => "tail"
@@ -2488,7 +2485,7 @@ v.push(u32, 7)
 }
 ```
 
-A member whose name only starts like a primitive type is a field or a method. A member's name is a whole identifier, so `p.u32_1` is a member called `u32_1`; only a name that is a primitive type's and nothing more is a type pun. A `-` after one is a subtraction, written with spaces as the formatter prints it.
+A member whose name only starts like a primitive type is a field or a method. A member's name is a whole identifier, so `p.u32_1` is a member called `u32_1`; only a name that is a primitive type's and nothing more is a type view. A `-` after one is a subtraction, written with spaces as the formatter prints it.
 
 ```ents Expr
 v.u32s()
@@ -3195,14 +3192,16 @@ func keep(comptime T: type, x: T) -> T => x
 export func f() -> i32 => keep(Cell(1, 2)).x
 ```
 
-A buffer per number, laid out once: every call with the same `n` gets the same one.
+A generic declares no buffer, as no function does: only `data` declares a writable cell, and a `mut` literal in an instance is refused as it is written.
 
 ```ents
 func scratch(comptime n: u32) -> *mut [n]u8 => mut [0:u8; n]
 
 export func a() -> *mut [16]u8 => scratch(16)
-export func b() -> *mut [64]u8 => scratch(64)
-export func c() -> *mut [16]u8 => scratch(16)
+```
+
+```errors
+`mut [0:u8; n]` would be a writable cell, which only `data` declares: declare `data name = mut [0:u8; n]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
 ```
 
 A `def` sizes a type, also one declared after it, and a length is any constant: `[0x10]u8` is sixteen bytes.

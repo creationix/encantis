@@ -867,6 +867,69 @@ async function run(code: string): Promise<Record<string, (...args: number[]) => 
   return instance.exports as Record<string, (...args: number[]) => unknown>
 }
 
+describe('a type view keeps its extent when it runs', () => {
+  test("a slice's view converts its length, and a pointer's view indexes its own elements", async () => {
+    const e = await run(`type Rgb = (r: u8, g: u8, b: u8)
+data block = mut [1:u8, 2, 3, 4, 5, 6, 7, 8]
+memory 1
+func bytes(p: u32, n: u32) -> []u8 => ((p as [*]u8), n)
+func words(p: u32, n: u32) -> []u32 => ((p as [*]u32), n)
+export func u32s(n: u32) -> u32 => bytes(64, n).u32.len
+export func u8s(n: u32) -> u32 => words(64, n).u8.len
+export func u64s(n: u32) -> u32 => bytes(64, n).u64.len
+export func rgbs(n: u32) -> u32 => view(Rgb, words(64, n)).len
+export func second() -> u32 => block.u32[1]
+export func extent() -> u32 => block.u32.len * 100 + view(Rgb, block).len * 10 + block.u16.len
+export func word(i: u32) -> u32 => block.u32[i] ?? 99
+export func store(i: u32, v: u16) {
+  if let w = &block.u16[i] { w.* = v }
+}
+export func first() -> u8 => block[0]`)
+    expect(e.u32s(7)).toBe(1)                     // rounded down
+    expect(e.u32s(8)).toBe(2)
+    expect(e.u8s(3)).toBe(12)
+    expect(e.u8s(0x40000000)).toBe(0)             // 2^32 bytes: the u32 length wraps, as the bytes would
+    expect(e.u64s(17)).toBe(2)
+    expect(e.rgbs(4)).toBe(5)                     // 16 bytes, 3 to an Rgb: in 64 bits
+    expect(e.rgbs(0x40000000)).toBe(1431655765)   // 2^32 bytes / 3, which 32 bits could not work out
+    expect(e.second()).toBe(0x08070605)
+    expect(e.extent()).toBe(224)
+    expect(e.word(1)).toBe(0x08070605)
+    expect(e.word(2)).toBe(99)                      // past the extent: none
+    e.store(0, 0x0B0A)
+    expect(e.first()).toBe(0x0A)
+  })
+})
+
+describe('a *[#]T from the host', () => {
+  test('is checked where it comes in: its count and its span lie in memory', async () => {
+    const e = await run(`memory 1
+export func len(s: *[#]u32) -> u32 => 7
+export func opt(s: ?*[#]u32) -> u32 => 1
+export func nul(s: !*[#]u32) -> u32 => 1
+export func put(at: u32, n: u32) {
+  let c = at as *mut u32
+  c.* = n
+}`)
+    e.put(100, 3)
+    expect(e.len(104)).toBe(7)
+    expect(() => e.len(0)).toThrow()               // no room for the count
+    expect(() => e.len(3)).toThrow()
+    expect(() => e.len(70000)).toThrow()           // past the end of memory
+    e.put(100, 0x4000)                             // 64 KiB of elements from 104: past the end
+    expect(() => e.len(104)).toThrow()
+    e.put(100, 0x40000001)                         // a span that wraps 32 bits
+    expect(() => e.len(104)).toThrow()
+    e.put(100, 3)
+    expect(e.opt(0, 0)).toBe(1)                    // none: not checked
+    expect(e.opt(104, 1)).toBe(1)
+    expect(() => e.opt(0, 1)).toThrow()
+    expect(e.nul(0)).toBe(1)                       // 0 is none
+    expect(e.nul(104)).toBe(1)
+    expect(() => e.nul(2)).toThrow()
+  })
+})
+
 describe('a range fill with bounds tested when it runs', () => {
   test('computes its value before the bounds are tested', async () => {
     const e = await run(`data buf = mut [0:u8; 8]
@@ -2721,7 +2784,7 @@ describe('structs in data arrays', () => {
         return read(rows[0])
       }
       export func mutable(n: i32) -> i32 {
-        let rows: *mut [1]Row = mut [Row([n; 3], 7)]
+        let rows: *[1]Row = &[Row([n; 3], 7)]
         return read(rows[0])
       }
       export func slice(n: i32) -> i32 {
@@ -2766,7 +2829,7 @@ describe('structs in data arrays', () => {
         return d[0] + d[2]
       }
       export func real(n: i32) -> f64 {
-        let d: *mut [2]f64 = mut [n; 2]
+        let d: *[2]f64 = &[n; 2]
         return d[1]
       }
       export func field(n: i32) -> i64 {
@@ -3362,7 +3425,7 @@ describe('members named like a primitive type', () => {
   test('a function of such a name is called as a method, and the type pun is still the pun', () => {
     const wat = modWat(`
       func u32s(n: u32) -> u32 => n * 4
-      export func f(n: u32, p: *u8) -> u32 => n.u32s() + p.u32[0]
+      export func f(n: u32, p: *u32) -> u32 => n.u32s() + p.u32[0]
     `)
     expect(wat).toContain('(i32.add (call $u32s (local.get $n)) (i32.load (i32.add (local.get $p) ')
   })
@@ -3371,7 +3434,7 @@ describe('members named like a primitive type', () => {
     const wat = modWat(`
       type S = (u32_count: u32, bool_ish: bool)
       func u32_twice(n: u32) -> u32 => n * 2
-      export func f(s: *mut S, v: S, p: *u8) -> u32 {
+      export func f(s: *mut S, v: S, p: *u32) -> u32 {
         s.u32_count = 7
         return s.u32_count + v.u32_count + v.u32_count.u32_twice() + p.u32[0] - 1
       }
@@ -3973,8 +4036,10 @@ describe('the address of an element, where a pointer is expected', () => {
         let p: *Box = &(k: t(3), lo: (y: n, x: 5))
         return p.lo.x * 100 + p.lo.y * 10 + p.k
       }
+      data cell = mut Pt(0, 0)
       export func written(n: i32) -> i32 {
-        let p: *mut Pt = mut (y: n, x: 7)
+        let p = cell
+        p.* = (y: n, x: 7)
         p.y += 1
         return get(p)
       }
@@ -3992,6 +4057,7 @@ describe('the address of an element, where a pointer is expected', () => {
       data ps: *[2]*mut u32 = [mut 5, mut 6]
       data hs: *[1]Holder = [(mut (1, 2), 3)]
       data h: *Holder = (mut Pt(7, 8), 9)
+      data q: *[1]*mut u32 = [mut 4]
       export func cells() -> u32 {
         ps[1].* += 1
         return ps[0].* * 10 + ps[1].*
@@ -4001,7 +4067,6 @@ describe('the address of an element, where a pointer is expected', () => {
         return hs[0].p.x * 100 + hs[0].p.y * 10 + h.p.x
       }
       export func inner() -> u32 {
-        let q: *[1]*mut u32 = &[mut 4]
         q[0].* += 1
         return q[0].*
       }
@@ -4010,9 +4075,10 @@ describe('the address of an element, where a pointer is expected', () => {
     expect(x.held()).toBe(427)
     expect(x.inner()).toBe(5)
     expect(x.inner()).toBe(6)
-    // A part given for a pointer is a cell of its own, in a function too.
+    // A part given for a pointer is a cell of its own, in a cell too.
     const y = await run(`
-      func g() -> *mut (p: *mut u32, n: u32) => mut (mut 5, 3)
+      data cc: *mut (p: *mut u32, n: u32) = mut (mut 5, 3)
+      func g() -> *mut (p: *mut u32, n: u32) => cc
       export func h() -> u32 {
         let c = g()
         c.p.* += 1
@@ -4022,18 +4088,18 @@ describe('the address of an element, where a pointer is expected', () => {
     expect(y.h()).toBe(63)
   })
 
-  test('a mut literal among fields given by name is one address, evaluated in order', async () => {
+  test('a literal laid out among fields given by name is one address, evaluated in order', async () => {
     const x = await run(`
       type Pt = (x: i32, y: i32)
-      type R = (n: i32, p: *mut Pt)
+      type R = (n: i32, p: *Pt)
       global k: i32 = 0
       func next() -> i32 {
         k += 1
         return k
       }
       func use(r: R) -> i32 => r.p.x * 10 + r.n
-      export func a() -> i32 => use(R(p: mut Pt(next(), 0), n: next()))
-      export func b() -> i32 => use(R(p: (mut Pt(next(), 0)), n: next()))
+      export func a() -> i32 => use(R(p: &Pt(next(), 0), n: next()))
+      export func b() -> i32 => use(R(p: (&Pt(next(), 0)), n: next()))
     `)
     expect(x.a()).toBe(12)
     expect(x.b()).toBe(34)
@@ -4053,7 +4119,8 @@ describe('the address of an element, where a pointer is expected', () => {
         let p: *[2]Pt = &[(y: 5, x: 6), Pt(7, 8)]
         return pts(p)
       }
-      export func own() -> i32 => put(mut [1, 2]) * 100 + row(&[1, 2])
+      data cell = mut [1, 2]
+      export func own() -> i32 => put(cell) * 100 + row(&[1, 2])
     `)
     expect(x.ints(5)).toBe(123354)
     expect(x.structs()).toBe(6578)
@@ -4621,9 +4688,10 @@ describe('a string with no type to meet', () => {
       func hasm(s: ?[]mut u8) -> i32 => if let t = s { 1 } else { 0 }
       func hasp(p: ?*[0]u8) -> i32 => if let q = p { 1 } else { 0 }
       export func a() -> i32 => has("")
-      export func b() -> i32 => hasm(mut "")
+      data empty = mut ""
+      export func b() -> i32 => hasm(empty)
       export func c() -> i32 {
-        let e: []mut u8 = mut []
+        let e: []mut u8 = []
         return hasm(e)
       }
       export func d() -> i32 => hasp(nothing)
@@ -4631,10 +4699,10 @@ describe('a string with no type to meet', () => {
     expect([a(), b(), c(), d()]).toEqual([1, 1, 1, 1])
   })
 
-  test('mut makes it a writable copy of its own', async () => {
+  test('mut in data makes it a writable copy of its own', async () => {
     const { write, same } = await run(`
+      data p = mut "UV"
       export func write() -> u8 {
-        let p = mut "UV"
         p[0] = 7
         return p[0]
       }
@@ -4647,7 +4715,7 @@ describe('a string with no type to meet', () => {
   })
 })
 
-describe('a mut literal given for a mutable pointer or slice', () => {
+describe('a mut literal of data given for a mutable pointer or slice', () => {
   test('is a copy of its own', async () => {
     const { run: go } = await run(`
       data c: []i32 = [20, 8]
@@ -4656,6 +4724,9 @@ describe('a mut literal given for a mutable pointer or slice', () => {
       data t: *mut [2][2]i32 = mut [[1, 2], [1, 2]]
       data cstr = "hi"
       data str: []mut u8 = mut "hi"
+      data a2 = mut [0:u8; 2]
+      data b2 = mut [0:u8; 2]
+      data p: *mut [2]i32 = mut [20, 8]
       func fill(buf: []mut u8, v: u8) -> []u8 {
         if let e = &buf[0] { e.* = v }
         return buf
@@ -4665,9 +4736,8 @@ describe('a mut literal given for a mutable pointer or slice', () => {
         u[1] = 7
         t[0][0] = 9
         if let e = &str[0] { e.* = 1 }
-        let a = fill(mut [0:u8; 2], 3)
-        let b = fill(mut [0:u8; 2], 4)
-        let p: *mut [2]i32 = mut [20, 8]
+        let a = fill(a2, 3)
+        let b = fill(b2, 4)
         p[0] = 6
         return (c[0] ?? 0) * 1000000 + (c[1] ?? 0) * 10000 + t[1][0] * 1000 + (cstr[0] as i32) + ((a[0] ?? 0) as i32) * 10 + ((b[0] ?? 0) as i32) * 100
       }
@@ -4684,11 +4754,11 @@ describe('a mut literal given for a mutable pointer or slice', () => {
       data p: *mut [2]*mut [2]u8 = mut ["ab", "ab"]
       data q: *[2][]mut u8 = [mut "ab", mut "ab"]
       data r: [][]mut u8 = mut [[1, 2], [1, 2]]
+      data s: [][]mut u8 = [mut [1, 2], mut [1, 2]]
       export func run(v: u8) -> u32 {
         p[0][0] = v
         if let e = &q[0][0] { e.* = v }
         if let b = r[0] { if let e = &b[0] { e.* = v } }
-        let s: [][]mut u8 = &[mut [1, 2], mut [1, 2]]
         if let d = s[0] { if let e = &d[0] { e.* = v } }
         let rows = (if let e = r[1] { e[0] ?? 0 } else { 0 }) * 10 + (if let f = s[1] { f[0] ?? 0 } else { 0 })
         return (c[0] as u32) * 100000 + (cc[0] as u32) * 10000 + ((q[1][0] ?? 0) as u32) * 100 + (rows as u32)

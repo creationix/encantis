@@ -36,6 +36,9 @@ A bump stack of 256 KiB. Nothing is freed one by one: a scope takes a mark and r
 | `mark() -> u32`, `reset(m: u32)` | The top of the stack, and freeing everything allocated since (reset traps for an address outside the stack) |
 | `alloc(n: u32) -> u32`, `zeroed(n: u32) -> u32` | `n` bytes, 8-byte aligned (zeroed: all zero). Traps when they do not fit, for any `n` |
 | `extend(n: u32) -> u32` | `n` more bytes right after the top. Traps when they do not fit |
+| `alloc_counted(T, n: u32) -> *mut [#]T` | A counted array of `n` elements of `T`, not set: the count, then the elements, 8-byte aligned. Traps when they do not fit |
+
+Only `data` declares a writable cell: memory a function needs afresh on each call, or sized by a comptime parameter, comes from here (`zeroed(n) as *mut [n]u8`, `alloc_counted(u64, n)`).
 
 ## vec.ents
 

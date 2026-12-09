@@ -1792,6 +1792,12 @@ function builtinToWat(name: string, expr: AST.CallExpr, ctx: CodegenContext): st
       return `(block (result i32 i32) (local.tee ${at} ${z}) ${scannedLength(`(local.get ${at})`, from, ctx)})`
     }
 
+    // view(T, p): p, as p.u32 is
+    case 'view': {
+      if (args.length !== 2) return null
+      return viewToWat(args[1].value, lookupExprType(expr, ctx), ctx)
+    }
+
     case 'mul_hi': {
       if (args.length !== 2) return null
       const a = exprToWat(args[0].value, ctx)
@@ -2300,12 +2306,29 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
     // Type pun: ptr.u64 → reinterprets the pointer, no load
     // The result is a many-pointer [*]T — actual loads happen at index/deref.
     // A view on a slice is the view of its pointer.
-    const viewed = lookupExprType(expr.object, ctx)
-    if (viewed && RT.unwrap(viewed).kind === 'slice') return slicePartToWat(expr, 0, ctx)
-    return exprToWat(expr.object, ctx)
+    return viewToWat(expr.object, lookupExprType(expr, ctx), ctx)
   }
 
   return exprToWat(expr.object, ctx)
+}
+
+// A type view, p.u32 or view(T, p), of `object`: the same address, and for
+// a slice its length in the view's elements, rounded down: s.u32 of a []u8
+// of 7 has one.
+function viewToWat(object: AST.Expr, view: ResolvedType | undefined, ctx: CodegenContext): string {
+  const viewed = lookupExprType(object, ctx)
+  const source = viewed && RT.unwrap(viewed)
+  const target = view && RT.unwrap(view)
+  const full = exprToWat(object, ctx)
+  if (source?.kind !== 'slice' || target?.kind !== 'slice') return full
+  const [from, to] = [byteSize(source.element), byteSize(target.element)]
+  if (!from || !to) throw new Error(`no view of ${RT.typeToString(viewed!)} as ${RT.typeToString(view!)}`)
+  if (from === to) return full
+  const len = scratchLocal(ctx, 'i32')
+  const count = from % to === 0 ? `(i32.mul (local.get ${len}) (i32.const ${from / to}))`
+    : to % from === 0 ? `(i32.div_u (local.get ${len}) (i32.const ${to / from}))`
+    : `(i32.wrap_i64 (i64.div_u (i64.mul (i64.extend_i32_u (local.get ${len})) (i64.const ${from})) (i64.const ${to})))`
+  return `(block (result i32 i32) ${full} (local.set ${len}) ${count})`
 }
 
 function indexOffset(object: AST.Expr, base: string, index: string, ctx: CodegenContext): { offset: string; elemSize: number } {
@@ -4432,6 +4455,20 @@ function flagChecks(type: ResolvedType, names: string[], kinds: string[] = typeT
       return
     }
     if (u.kind === 'pointer' && u.optional) out.push(check(at, at + 1))
+    // A *[#]T's count and elements lie in memory: the address is at least
+    // 4 and inside memory, and the count it reads there covers elements
+    // inside memory too. Where it is optional, only a present one.
+    const held = u.kind === 'pointer' ? u : null
+    const counted = held ? RT.countedArray(held) : null
+    const size = counted && byteSize(counted.element)
+    if (held && counted && size !== null) {
+      const a = kinds[at] === 'i64' ? `(i32.wrap_i64 (local.get ${names[at]}))` : `(local.get ${names[at]})`
+      const memory = '(i64.shl (i64.extend_i32_u (memory.size)) (i64.const 16))'
+      const count = `(i64.extend_i32_u (i32.load (i32.sub ${a} (i32.const 4))))`
+      const checks = `(if (i32.or (i32.lt_u ${a} (i32.const 4)) (i64.gt_u (i64.extend_i32_u ${a}) ${memory})) (then (unreachable))) (if (i64.gt_u (i64.add (i64.extend_i32_u ${a}) (i64.mul ${count} (i64.const ${size}))) ${memory}) (then (unreachable)))`
+      const present = held.optional ? (kinds[at + 1] === 'i32' ? `(local.get ${names[at + 1]})` : `(i32.wrap_i64 (local.get ${names[at + 1]}))`) : held.nullable ? a : null
+      out.push(present ? `(if ${present} (then ${checks}))` : checks)
+    }
     at += typeToWasm(u).length
   }
   walk(type)

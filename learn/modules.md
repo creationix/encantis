@@ -85,8 +85,10 @@ export memory
 
 def stdout = 1
 
+data written = mut 0:u32
+
 func greet(name: []u8) {
-  fd_write(stdout, &["Hello, ", name, "!\n"], mut 0)
+  fd_write(stdout, &["Hello, ", name, "!\n"], written)
 }
 
 export "_start" func main() {

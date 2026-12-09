@@ -18,6 +18,8 @@ import "./write-float" "write_float" func write_float(buf: []mut u8, val: f64) -
 
 // The room each number's text is written in
 def room = 10
+data first = mut [0:u8; room]
+data second = mut [0:u8; room]
 
 // A point as its distance from the origin and its angle, in radians
 type PolarPoint = (d: f64, a: f64)
@@ -32,11 +34,11 @@ export func main() {
   let x: f64 = 3.1
   let y: f64 = 4.2
 
-  // Each buffer literal is a cell of its own, so the texts written into
-  // them don't overwrite one another.
+  // The two numbers of a line are written into two buffers, so that one
+  // text does not overwrite the other before the line is printed.
   let (d:, a:) = to_polar((x:, y:))
-  print(&["Polar coordinates: (", write_float(mut [0:u8; room], d), ", ", write_float(mut [0:u8; room], a), ")"])
+  print(&["Polar coordinates: (", write_float(first, d), ", ", write_float(second, a), ")"])
 
   (x:, y:) = from_polar((d:, a:))
-  print(&["Cartesian coordinates: (", write_float(mut [0:u8; room], x), ", ", write_float(mut [0:u8; room], y), ")"])
+  print(&["Cartesian coordinates: (", write_float(first, x), ", ", write_float(second, y), ")"])
 }

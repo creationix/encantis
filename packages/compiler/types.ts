@@ -394,6 +394,37 @@ export function manyPointer(element: ResolvedType, mutable?: boolean): PointerRT
   return pointer(array(element, null), mutable)
 }
 
+// Whether a type has a known byte representation, every bit pattern of its
+// size a value laid out the same everywhere: the fixed-width numbers, and
+// structs, tuples and arrays of them. Not a bool, a ranged integer, an enum,
+// a pointer, a slice or an optional (type-system.md §5.16). Only these are
+// viewed, p.u32 or view(T, p).
+export function viewable(t: ResolvedType): boolean {
+  const u = unwrap(t)
+  if (u.kind === 'primitive') return u.name !== 'bool' && u.max === undefined
+  if (u.kind === 'tuple') return u.fields.every((f) => viewable(f.type))
+  if (u.kind === 'array') return isValueArray(u) && viewable(u.element)
+  return false
+}
+
+// The view as T of what a pointer or slice reaches: the same memory, as
+// mutable, counted in T's elements, rounded down. A slice gives a []T, a
+// many-pointer a [*]T, a pointer to anything of a known size S a *[S / T]T.
+// null where there is none: a *[!]T or *[#]T, which has no length here, an
+// optional, or no pointer.
+export function viewOf(source: ResolvedType, view: ResolvedType): ResolvedType | null {
+  const u = unwrap(source)
+  const size = byteSize(view)
+  if (!size) return null
+  if (u.kind === 'slice') return u.optional ? null : slice(view, u.mutable)
+  if (u.kind !== 'pointer' || u.optional || u.nullable) return null
+  const pointee = unwrap(u.pointee)
+  if (pointee.kind === 'array' && pointee.sizes === null) return manyPointer(view, u.mutable)
+  if (pointee.kind === 'array' && pointee.sizes?.some((s) => typeof s !== 'number')) return null
+  const bytes = byteSize(pointee)
+  return bytes === null ? null : pointer(array(view, [Math.floor(bytes / size)]), u.mutable)
+}
+
 // Pointer to sized array: *[N]T
 export function ptrArray(element: ResolvedType, size: number): PointerRT {
   return pointer(array(element, [size]))

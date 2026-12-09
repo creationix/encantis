@@ -66,10 +66,11 @@
 // bit set except the critical one. The direction for symbol c is then
 // (1 + (otherbits | c)) >> 9: 1 if c has the critical bit, 0 if not.
 //
-// Nodes live in `pool`, addressed in 32-bit words through its u32 view, which
-// checks no index: every index is that of a node, which alloc keeps inside the
-// pool. A node reference is the word index shifted left one bit, with the low
-// bit set for an external node; 0 is the empty tree.
+// Nodes live in `pool`, an array of 32-bit words, read and written through its
+// many-pointer `pool.ptr`, which checks no index: every index is that of a
+// node, which alloc keeps inside the pool. A node reference is the word index
+// shifted left one bit, with the low bit set for an external node; 0 is the
+// empty tree.
 //
 //   internal node, 4 words: byte, otherbits, child 0, child 1
 //   external node, 2 words: key ptr, key len
@@ -77,14 +78,14 @@
 // The tree stores keys by reference: they must outlive it. Freed nodes are not
 // reused; `clear` empties the tree and the pool.
 
-data pool = mut [0:u8; 65536]
+data pool = mut [0:u32; 16384]
 global used: u32 = 1  // word 0 stays unused, so no node has reference 0
 global root: u32 = 0
 global count: u32 = 0
 
 // A node of `words` words, or 0 when the pool is full.
 func alloc(words: u32) -> u32 {
-  return 0 when used + words > pool.len / sizeof(u32)
+  return 0 when used + words > pool.len
   let at = used
   used += words
   return at
@@ -96,7 +97,7 @@ func index(node: u32) -> u32 => node >> 1
 // The key an external node holds.
 func key_of(leaf: u32) -> []u8 {
   let q = index(leaf)
-  return (pool.u32[q] as [*]u8, pool.u32[q + 1])
+  return (pool.ptr[q] as [*]u8, pool.ptr[q + 1])
 }
 
 // Symbol i of a key: 0x100 | key[i], or 0 past the end.
@@ -117,15 +118,15 @@ func first_difference(a: []u8, b: []u8) -> u32 {
 // The word index of the child slot an internal node takes for a key.
 func child_slot(node: u32, key: []u8) -> u32 {
   let q = index(node)
-  let c = symbol(key, pool.u32[q])
-  return q + 2 + direction(pool.u32[q + 1], c)
+  let c = symbol(key, pool.ptr[q])
+  return q + 2 + direction(pool.ptr[q + 1], c)
 }
 
 // The external node a search for this key ends at (the tree must be nonempty).
 func best_match(key: []u8) -> u32 {
   let p = root
   while !is_external(p) {
-    p = pool.u32[child_slot(p, key)]
+    p = pool.ptr[child_slot(p, key)]
   }
   return p
 }
@@ -150,8 +151,8 @@ export func insert(key: []u8) -> bool {
   if root == 0 {
     let only = alloc(2)
     return false when only == 0
-    pool.u32[only] = key.ptr as u32
-    pool.u32[only + 1] = key.len
+    pool.ptr[only] = key.ptr as u32
+    pool.ptr[only + 1] = key.len
     root = (only << 1) | 1
     count = 1
     return true
@@ -172,11 +173,11 @@ export func insert(key: []u8) -> bool {
   let leaf = alloc(6)
   return false when leaf == 0
   let node = leaf + 2
-  pool.u32[leaf] = key.ptr as u32
-  pool.u32[leaf + 1] = key.len
-  pool.u32[node] = newbyte
-  pool.u32[node + 1] = newotherbits
-  pool.u32[node + 3 - newdirection] = (leaf << 1) | 1
+  pool.ptr[leaf] = key.ptr as u32
+  pool.ptr[leaf + 1] = key.len
+  pool.ptr[node] = newbyte
+  pool.ptr[node + 1] = newotherbits
+  pool.ptr[node + 3 - newdirection] = (leaf << 1) | 1
 
   // Walk down again to where the new node belongs: above the first node that
   // tests a later byte, or a lower bit of the same byte.
@@ -185,16 +186,16 @@ export func insert(key: []u8) -> bool {
   loop {
     break when is_external(p)
     let q = index(p)
-    break when pool.u32[q] > newbyte
-    break when pool.u32[q] == newbyte && pool.u32[q + 1] > newotherbits
+    break when pool.ptr[q] > newbyte
+    break when pool.ptr[q] == newbyte && pool.ptr[q + 1] > newotherbits
     slot = child_slot(p, key)
-    p = pool.u32[slot]
+    p = pool.ptr[slot]
   }
-  pool.u32[node + 2 + newdirection] = p
+  pool.ptr[node + 2 + newdirection] = p
   if slot == 0 {
     root = node << 1
   } else {
-    pool.u32[slot] = node << 1
+    pool.ptr[slot] = node << 1
   }
   count += 1
   return true
@@ -213,7 +214,7 @@ export func delete(key: []u8) -> bool {
     parent_slot = slot
     parent = p
     slot = child_slot(p, key)
-    p = pool.u32[slot]
+    p = pool.ptr[slot]
   }
   return false when !same(key_of(p), key)
 
@@ -224,11 +225,11 @@ export func delete(key: []u8) -> bool {
   }
   // Replace the parent with p's sibling.
   let q = index(parent)
-  let sibling = pool.u32[q + 2 + (q + 3 - slot)]
+  let sibling = pool.ptr[q + 2 + (q + 3 - slot)]
   if parent_slot == 0 {
     root = sibling
   } else {
-    pool.u32[parent_slot] = sibling
+    pool.ptr[parent_slot] = sibling
   }
   return true
 }
@@ -240,7 +241,7 @@ export func first() -> []u8 {
   assert root != 0
   let p = root
   while !is_external(p) {
-    p = pool.u32[index(p) + 2]
+    p = pool.ptr[index(p) + 2]
   }
   return key_of(p)
 }
@@ -310,9 +311,9 @@ test "first is the smallest key" {
 test "an insert the pool has no room for takes none of it" {
   clear()
   assert insert("a")
-  used = pool.len / sizeof(u32) - 5        // room for a leaf, not for its node
+  used = pool.len - 5        // room for a leaf, not for its node
   assert !insert("b")
-  assert used == pool.len / sizeof(u32) - 5
+  assert used == pool.len - 5
   assert size() == 1
   assert contains("a") && !contains("b")
 }
