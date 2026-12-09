@@ -466,6 +466,18 @@ describe('the pointer model, found in review', () => {
       }
     `)
     expect(y.f()).toBe(777)
+    const z = await run(`
+      type P = (x: u32, y: u32)
+      data b: *[2]*mut P = [mut (1, 2); 2]
+      export func f(x: u8) -> u32 {
+        b[0].x = 7
+        let a: *[#]u8 = &["ab", x]
+        let s: []u8 = &[[1, x], [x; 2], "z", x]
+        return b[1].x * 1000 + ((a[..][2] ?? 0) as u32) * 100 + ((s[2] ?? 0) as u32) * 10 + ((s[5] ?? 0) as u32)
+      }
+    `)
+    expect(z.f(3)).toBe(1333)
+    expect(errorsOf('type P = (x: u32, y: u32)\nexport func f(x: u32) -> *[2]*mut P => &[mut (x, 2); 2]')).toEqual(['an element of *[2]*mut P is laid out at compile time: its values must be constants'])
     expect(errorsOf('data a: *[#]u32 = ["abc"; 2]')).toEqual(['cannot use a string literal among u32 elements — a string is bytes ([]u8); write the u32 elements as an array literal ([1, 2, 3])'])
     expect(errorsOf('func f(p: *[2]u8, s: []u8) -> bool => p == s\nfunc g(p: *[2]u8, s: []u8) -> bool => p[..] == s')).toEqual([
       "'==' cannot be applied to *[2]u8 and []u8: a pointer is no slice: compare p[..] == s",

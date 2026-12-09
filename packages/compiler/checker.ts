@@ -3722,11 +3722,15 @@ class CheckContext {
         for (const row of elementsOf(e)) walk(bare(row), of.element)
         return
       }
-      const apart = of.kind === 'slice' || (of.kind === 'pointer' && unwrap(of.pointee).kind === 'array')
+      // A cell repeated for mutable pointers is laid out again for each
+      // copy, at compile time too.
+      const copied = e.kind === 'RepeatExpr' && of.kind === 'pointer' && !!of.mutable
+      const apart = copied || of.kind === 'slice' || (of.kind === 'pointer' && unwrap(of.pointee).kind === 'array')
       if (!apart) return
       for (const item of elementsOf(e)) {
         const inner = bare(item)
-        if ((inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr') && this.literalLeaves(inner).some(leaf => !this.evalComptimeExpr(leaf, true))) {
+        const cell = inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr' || (copied && (inner.kind === 'TupleExpr' || inner.kind === 'CallExpr'))
+        if (cell && this.literalLeaves(inner).some(leaf => !this.evalComptimeExpr(leaf, true))) {
           this.error(item.span.start, `an element of ${typeToString(expected)} is laid out at compile time: its values must be constants`)
         }
       }

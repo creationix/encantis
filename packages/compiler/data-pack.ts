@@ -974,7 +974,7 @@ function cellPointer(expr: AST.Expr, builder: DataSectionBuilder): DataRef | nul
   // In a later copy of a repeated value (`[mut 7; 2]` given for
   // `*[2]*mut u32`), the value is laid out again, in a cell of its own.
   const cell = builder.cells.get(e) as PointerRT | undefined
-  if (builder.freshCells && cell && lit.kind === 'LiteralExpr' && lit.value.kind !== 'string') {
+  if (builder.freshCells && cell && ((lit.kind === 'LiteralExpr' && lit.value.kind !== 'string') || lit.kind === 'TupleExpr' || lit.kind === 'CallExpr')) {
     const cells = builder.cells
     builder.cells = undefined
     try {

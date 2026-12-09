@@ -1260,6 +1260,19 @@ cannot assign (int(1), int(2)) to *Pt
 an element of *[2]*[2]i32 is laid out at compile time: its values must be constants
 ```
 
+A cell repeated for mutable pointers is laid out again for each copy, at compile time: its values are constants too.
+
+```ents
+type Pt = (x: i32, y: i32)
+data a: *[2]*mut Pt = [mut (1, 2); 2]
+
+func f(x: i32) -> *[2]*mut Pt => &[mut (x, 2); 2]
+```
+
+```errors
+an element of *[2]*mut Pt is laid out at compile time: its values must be constants
+```
+
 A range copy writes its destination, as a write through an index does: it is a `*mut` pointer.
 
 ```ents

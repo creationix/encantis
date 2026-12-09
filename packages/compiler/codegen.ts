@@ -3298,13 +3298,36 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
   if (expr.kind === 'RepeatExpr' && !inPlace(expr.value) && !isRuntimeExpr(expr.value, ctx)) return
   const elements = expr.kind === 'ArrayExpr' ? expr.elements
     : Array<AST.Expr>(repeatCount(expr, ctx) ?? 0).fill(expr.value)
+  // Among numbers a string is its bytes and an array literal its elements,
+  // spread: what follows one is past all of them.
+  const spread = (elem: AST.Expr): AST.ArrayExpr | AST.RepeatExpr | AST.LiteralExpr | null => {
+    if (u.kind !== 'primitive') return null
+    let inner = ungroup(elem)
+    while (inner.kind === 'AnnotationExpr') inner = ungroup(inner.expr)
+    return inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr' || (inner.kind === 'LiteralExpr' && inner.value.kind === 'string') ? inner : null
+  }
+  const slots = (elem: AST.Expr): number => {
+    const e = spread(elem)
+    if (!e) return 1
+    if (e.kind === 'LiteralExpr') return e.value.kind === 'string' ? Math.floor(e.value.bytes.length / elemSize) : 1
+    if (e.kind === 'ArrayExpr') return e.elements.reduce((n, x) => n + slots(x), 0)
+    return (repeatCount(e, ctx) ?? 0) * slots(e.value)
+  }
+  let next = 0
+  const storeAt = (elem: AST.Expr): void => {
+    storeSlot(elem, next)
+    next += slots(elem)
+  }
   // A repeat's value runs once per slot
-  if (expr.kind === 'RepeatExpr') repeatedly(ctx, () => elements.forEach(storeSlot))
-  else elements.forEach(storeSlot)
+  if (expr.kind === 'RepeatExpr') repeatedly(ctx, () => elements.forEach(storeAt))
+  else elements.forEach(storeAt)
   function storeSlot(elem: AST.Expr, i: number): void {
     const at = base + i * elemSize
     const row = inPlace(elem)
-    if (row && u.kind === 'array') {
+    const joined = spread(elem)
+    if (joined && joined.kind !== 'LiteralExpr') {
+      runtimeStores(joined, elemType, at, ctx, parts)
+    } else if (row && u.kind === 'array') {
       runtimeStores(row, packedRow(u), at, ctx, parts)
     } else if (isRuntimeExpr(elem, ctx)) {
       const value = exprToWat(elem, ctx)

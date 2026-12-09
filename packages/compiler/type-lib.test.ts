@@ -26,6 +26,11 @@ describe('parseType', () => {
     }
   })
 
+  test('parses counted and terminated arrays as they are written', () => {
+    expect(typeToString(parseType('*[#]u32'))).toBe('*[#]u32')
+    expect(typeToString(parseType('*[!]u8'))).toBe('*[!]u8')
+  })
+
   test('parses tuple types', () => {
     const t = parseType('(i32, f64)')
     expect(t.kind).toBe('tuple')
