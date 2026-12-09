@@ -4868,6 +4868,10 @@ describe('values that need no else, constants and sources that may be none', () 
     expect(errs('enum E { A(x: i32), B(y: u32) }\nfunc f(e: E) -> i64 {\n  let a: i64 = 0\n  (a, _) = if let A(x) = e { (x, 0) } elif let B(y) = e { (y, 0) }\n  return a\n}')).toEqual([])
   })
 
+  test('a chain that only assigns named results needs no branch for every variant', () => {
+    expect(errs('enum E { A, B }\nfunc f(e: E) -> (r: u32) {\n  if let A = e { r = 1 }\n}')).toEqual([])
+  })
+
   test('an if let in parentheses as a statement has no value to take', () => {
     expect(errs('enum E { A, B }\nfunc log() {}\nfunc f(x: E) {\n  (if let A = x { log() })\n}')).toEqual([])
   })

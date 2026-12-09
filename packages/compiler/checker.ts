@@ -10164,7 +10164,12 @@ class CheckContext {
     if (!else_ && chain && chain.missing.length === 0) this.exhaustive.add(expr)
     // One that misses some, used as a value, says which: it has no value
     // where none of its branches runs.
-    if (!else_ && chain && chain.missing.length > 0 && valueUsed && !(expected && (expected.kind === 'void' || (expected.kind === 'tuple' && expected.fields.length === 0)))) {
+    const valueless = (t: ResolvedType | undefined) => !t || t.kind === 'void' || (t.kind === 'tuple' && t.fields.length === 0)
+    const gives = [expr.thenBranch, ...expr.elifs.map((elif) => elif.thenBranch)].some((b) => {
+      const tail = bodyValue(b)
+      return !!tail && !valueless(this.exprTypes.get(tail))
+    })
+    if (!else_ && chain && chain.missing.length > 0 && valueUsed && gives && !(expected && valueless(expected))) {
       const missing = chain.missing.map((name) => `'${name}'`).join(', ')
       this.error(expr.span.start, `this if has a value only where one of its branches runs, and it takes no ${missing}: add an elif let for ${chain.missing.length === 1 ? 'it' : 'each'}, or an else`)
       return expected ?? this.unifyBranches(branches, valueUsed)

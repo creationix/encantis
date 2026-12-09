@@ -36,7 +36,7 @@ func add(a: i32, b: i32) -> i32 {  // a comment at the end of a line
 }
 ```
 
-Block comments do not nest. A line break is whitespace like any other, and a statement ends only where what it holds can go no further: `f()` with `(x)` on the next line is the call `f()(x)`, and `let a = x` with `-1` on the next line is `let a = x - 1`. A type name followed by `(` is the exception: a generic type applied is written with no space before its parenthesis (below), so a type can end a line.
+Block comments do not nest. A line break is whitespace like any other, and a statement ends only where what it holds can go no further: `let a = x` with `-1` on the next line is `let a = x - 1`. A `(` that starts a line is the exception: it starts a statement, so `f()` with `(a, b) = v` on the next line is two statements, never the call `f()(a, b)` (`parenOnNextLine`, below). A type name followed by `(` is the exception: a generic type applied is written with no space before its parenthesis (below), so a type can end a line.
 
 ### Identifiers
 
