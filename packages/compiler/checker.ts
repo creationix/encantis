@@ -5066,11 +5066,10 @@ class CheckContext {
       }
       if (!SHIFT_OPS.has(op) || typeEquals(unwrap(this.inferExpr(stmt.value)), target)) {
         this.checkExpr(stmt.value, targetType)
-        const cast = ungrouped(stmt.value)
-        const count = cast.kind === 'CastExpr' ? this.castCount(cast, target) : null
+        const count = this.castCount(stmt.value, target)
         if (count !== null && SHIFT_OPS.has(op) && this.shiftTooWide(stmt.value, target, count)) return
-        const divisor = this.evalComptimeExpr(stmt.value)
-        if (divisor?.kind === 'int' && this.zeroDivisor(op, target, comptimeInt(divisor.value))) this.error(stmt.value.span.start, `integer '${op}' by zero: it always traps`)
+        const divisor = this.constantAs(stmt.value, target)
+        if (divisor?.some((c) => c.value === 0n) && this.zeroDivisor(op, target, comptimeInt(0n))) this.error(stmt.value.span.start, `integer '${op}' by zero: it always traps`)
         return
       }
       const valueType = this.inferExpr(stmt.value)
@@ -8560,18 +8559,26 @@ class CheckContext {
   // parameter may be; the result is of the parameter, or a bool.
   // A constant shift count cast to a type parameter, as each type of the
   // class converts it: the smallest such count, and its type's width
-  private castCount(cast: AST.CastExpr, param: ParamRT): { count: bigint; width: number } | null {
-    const value = this.evalComptimeExpr(cast.expr)
-    if (!value) return null
-    let worst: { count: bigint; width: number } | null = null
+  private castCount(expr: AST.Expr, param: ParamRT): { count: bigint; width: number } | null {
+    const converted = this.constantAs(expr, param)
+    if (!converted) return null
+    for (const c of converted) if (c.value < 0n || c.value >= BigInt(c.width)) return { count: c.value, width: c.width }
+    return converted[0] ? { count: converted[0].value, width: converted[0].width } : null
+  }
+
+  // A constant given a type parameter's type (8 as T, 8:T), as each number
+  // type of its class converts it, with that type's width in bits
+  private constantAs(expr: AST.Expr, param: ParamRT): { value: bigint; width: number }[] | null {
+    const e = ungrouped(expr)
+    const operand = e.kind === 'CastExpr' ? e.expr : e.kind === 'AnnotationExpr' ? e.expr : e
+    const value = this.evalComptimeExpr(operand)
+    if (!value || (value.kind !== 'int' && value.kind !== 'float')) return null
+    const all: { value: bigint; width: number }[] = []
     for (const t of classNumbers(param.classes) ?? []) {
-      const converted = castConstant(value, t)
-      if (converted?.kind !== 'int') continue
-      const width = (byteSize(t) ?? 4) * 8
-      if (converted.value < 0n || converted.value >= BigInt(width)) return { count: converted.value, width }
-      worst ??= { count: converted.value, width }
+      const converted = e.kind === 'CastExpr' ? castConstant(value, t) : value
+      if (converted?.kind === 'int') all.push({ value: converted.value, width: (byteSize(t) ?? 4) * 8 })
     }
-    return worst
+    return all.length > 0 ? all : null
   }
 
   private shiftTooWide(at: AST.Expr, param: ParamRT, { count, width }: { count: bigint; width: number }): boolean {
@@ -8606,14 +8613,12 @@ class CheckContext {
       }
       // A constant cast to the type parameter, x / (0 as T), x << (8 as T),
       // is as the constant is, converted (0.5 as T is 0 for an integer T)
-      const cast = ungrouped(expr.right)
-      const value = cast.kind === 'CastExpr' ? this.evalComptimeExpr(cast.expr) : null
-      const n = value?.kind === 'int' ? value.value : value?.kind === 'float' && Number.isFinite(value.value) ? BigInt(Math.trunc(value.value)) : null
-      if (n !== null && this.zeroDivisor(op, param, comptimeInt(n))) {
+      const converted = this.constantAs(expr.right, param)
+      if (converted?.some((c) => c.value === 0n) && this.zeroDivisor(op, param, comptimeInt(0n))) {
         this.error(expr.right.span.start, `integer '${op}' by zero: it always traps`)
         return RECOVERY
       }
-      const count = cast.kind === 'CastExpr' ? this.castCount(cast, param) : null
+      const count = this.castCount(expr.right, param)
       if (count !== null && SHIFT_OPS.has(op) && onLeft && this.shiftTooWide(expr.right, param, count)) return RECOVERY
     } else if (isComptimeNumber(other)) {
       if (SHIFT_OPS.has(op) && onLeft) {
@@ -12751,10 +12756,12 @@ class CheckContext {
     const typeParams = new Map<string, Symbol>([...params].map(([name, type]) => [name, { kind: 'type', type, unique: false }]))
     // A function parameter's type may name a value parameter, (*[n]u8) -> u8:
     // the sample number there too
-    for (const p of comptimeParams) {
-      if (!isTypeParam(p) && p.ident && /^[a-z]/.test(p.ident)) {
-        const n: ComptimeValue = { kind: 'int', value }
-        typeParams.set(p.ident, { kind: 'def', type: comptimeInt(value), value: n, valueParam: true })
+    // Each value parameter has a sample of its own (sampleOf)
+    const valueParams = comptimeParams.filter((p) => !isTypeParam(p))
+    for (const [j, p] of valueParams.entries()) {
+      if (p.ident && /^[a-z]/.test(p.ident)) {
+        const n: ComptimeValue = { kind: 'int', value: sampleOf(value, j) }
+        typeParams.set(p.ident, { kind: 'def', type: comptimeInt(n.value), value: n, valueParam: true })
       }
     }
     const outer = this.currentScope
@@ -12766,7 +12773,7 @@ class CheckContext {
         const type = this.resolveType(p.type)
         const fn = unwrap(type)
         if (fn.kind === 'func') return { kind: 'func', name: p.ident as string, type: fn, shown: p.ident ?? undefined }
-        return { kind: 'int', value }
+        return { kind: 'int', value: sampleOf(value, valueParams.indexOf(p)) }
       })
     } finally {
       this.currentScope = outer
@@ -12908,10 +12915,16 @@ class CheckContext {
     // (a length, a range, an index proven by a length, comptime arithmetic)
     // is the instance's.
     const sampled = valued || this.sampledSize
+    if (sampled) {
+      // ... nor where it is said at an expression that holds a sample
+      const holding = samplesHeldAt(of)
+      // (what is said of a value parameter's name, n = 3, is no number's)
+      errors = errors.filter((e) => !numbersError(e.message) && (!holding.has(e.offset) || e.message.includes('comptime value parameter')))
+    }
     for (const value of SAMPLES) {
       if (!sampled || errors.length === 0) break
       const again = errorsOf(value)
-      errors = errors.filter((e) => !numbersError(e.message) && again.some((f) => f.offset === e.offset && f.message === e.message))
+      errors = errors.filter((e) => again.some((f) => f.offset === e.offset && f.message === e.message))
     }
     if (errors.length === 0) return
     this.refusedBodies.add(of)
@@ -13948,6 +13961,48 @@ const NUMBERS_ERRORS = [
 ]
 function numbersError(message: string): boolean {
   return NUMBERS_ERRORS.some((r) => r.test(message))
+}
+
+// The sample a value parameter is given, the j-th of its generic: apart
+// from the others' (a - b is no sample 0)
+function sampleOf(sample: bigint, j: number): bigint {
+  return sample * BigInt(j + 1) + BigInt(j * 7)
+}
+
+// Where an expression of a generic holds a sample of the declaration check:
+// the starts of the nodes that hold a value parameter's name, or a sizeof
+// of a type with a type parameter in it
+function samplesHeldAt(of: AST.FuncDecl): Set<number> {
+  const params = genericParams(of).filter((p) => p.comptime)
+  const values = new Set(params.filter((p) => !isTypeParam(p)).map((p) => p.ident as string))
+  const types = new Set(params.filter(isTypeParam).map((p) => p.ident as string))
+  const found = new Set<number>()
+  const names = (node: unknown, set: Set<string>): boolean => {
+    let has = false
+    const look = (n: unknown): void => {
+      if (has || n === null || typeof n !== 'object' || n instanceof Uint8Array) return
+      if (Array.isArray(n)) {
+        n.forEach(look)
+        return
+      }
+      const k = n as { kind?: string; name?: string }
+      if ((k.kind === 'IdentExpr' || k.kind === 'TypeRef') && k.name && set.has(k.name)) has = true
+      for (const v of Object.values(n)) look(v)
+    }
+    look(node)
+    return has
+  }
+  const visit = (node: unknown): boolean => {
+    if (node === null || typeof node !== 'object' || node instanceof Uint8Array) return false
+    if (Array.isArray(node)) return node.map(visit).some(Boolean)
+    const n = node as { kind?: string; name?: string; span?: AST.Span }
+    let holds = (n.kind === 'IdentExpr' && !!n.name && values.has(n.name)) || (n.kind === 'SizeofExpr' && names((n as AST.SizeofExpr).type, types))
+    for (const [key, v] of Object.entries(n)) if (key !== 'span' && visit(v)) holds = true
+    if (holds && n.span) found.add(n.span.start)
+    return holds
+  }
+  visit(of)
+  return found
 }
 
 // A number type of the sample size given, for a type parameter's size in

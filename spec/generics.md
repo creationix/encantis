@@ -1149,8 +1149,9 @@ func d2(comptime n: u32, x: u32) -> u32 => x / (n / 1024)
 func d3(comptime T: int, x: T) -> T => x / ((sizeof([2]T) - sizeof(T)) as T)
 func bad(comptime n: u32, x: *[1]u32) -> u32 => x[4]
 func worse(comptime n: u32, x: *[n]u32) -> u32 => nope(x)
+func sh(comptime a: u32, comptime b: u32, x: u32) -> u32 => x << (32 + a - b)
 
-export func k(x: u32) -> u32 => d1(5, 3, x) + d2(2048, x) + d3(x)
+export func k(x: u32) -> u32 => d1(5, 3, x) + d2(2048, x) + d3(x) + sh(1, 2, x)
 ```
 
 ```errors
@@ -1179,12 +1180,16 @@ func s3(comptime T: int, x: T) -> T {
   return y
 }
 func s4(comptime T: int, x: T) -> T => x << (18446744073709551616 as T)
+func s5(comptime T: int, x: T) -> T => x / 0:T
+func s6(comptime T: int, x: T) -> T => x / (18446744073709551616 as T)
 ```
 
 ```errors
 shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
 integer '/' by zero: it always traps
 shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
+integer '/' by zero: it always traps
+integer '/' by zero: it always traps
 ```
 
 What the numbers decide is the instance's where a value parameter or a type parameter's size is among them: a length of `12 / (n / 3)`, a `sizeof(T)` in a length, a many-pointer to a `T` moved.
