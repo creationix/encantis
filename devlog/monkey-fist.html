@@ -156,7 +156,7 @@
 
 <figure class="chart">
   <h3>Time to generate all 120 Journey levels</h3>
-  <p class="note">Seconds, lower is better. Each generator's own Journey.</p>
+  <p class="note">Seconds, lower is better. Each generator's own Journey, timed with one harness for all four. Timed alone, as in the apps section below, the Encantis module generates the Journey in about 2 seconds.</p>
   <div class="row"><span class="label">Original JavaScript</span><span class="track"><span class="bar" style="width:100%"></span><span class="value">54.1 s</span></span></div>
   <div class="row"><span class="label">MoonBit<small>JavaScript build</small></span><span class="track"><span class="bar" style="width:25.7%"></span><span class="value">13.9 s</span></span></div>
   <div class="row"><span class="label">MoonBit<small>wasm-gc build</small></span><span class="track"><span class="bar" style="width:13.3%"></span><span class="value">7.2 s</span></span></div>
@@ -183,7 +183,7 @@
 
 <p>The change that replaced MoonBit adds 12,494 lines and removes 49,057. Most of what it removes is built output: MoonBit's two builds were committed as 34,552 lines of generated JavaScript, plus their WebAssembly. Encantis's build is one binary, <code>core.wasm</code>.</p>
 
-<p>The source is about the same size on both sides: 10,923 lines of MoonBit and its glue, scripts and tests out, 11,031 lines of Encantis in 27 modules in. A second pass then rewrote the generator with enums and nested functions, which took it to 10,899 lines and 947 bytes off the module, with every board unchanged. The JavaScript around the generator was 72 lines, and the browser no longer loads the original JavaScript generator as a fallback. Since then that generator has been deleted too, with the rest of the game's rules in JavaScript: <a href="#the-rules-too">the rules moved as well</a>.</p>
+<p>The source is about the same size on both sides: 10,923 lines of MoonBit and its glue, scripts and tests out, 11,031 lines of Encantis in 27 modules in, counting comments, blank lines and tests. A second pass then rewrote the generator with enums and nested functions, which took it to 10,899 lines on the same count and 947 bytes off the module, with every board unchanged. The JavaScript around the generator was 72 lines, and the browser no longer loads the original JavaScript generator as a fallback. Since then that generator has been deleted too, with the rest of the game's rules in JavaScript: <a href="#the-rules-too">the rules moved as well</a>.</p>
 
 <h2>What the game gave the language</h2>
 
@@ -213,7 +213,7 @@
 
 <p>That's about five times faster than the Dart it replaced, and the apps make every one of the 120 Journey levels exactly as the browser does, in grid, layout and par: a test checks each one. The apps' Dart core went from 4,475 lines to about 1,500, leaving the rules of play (which <a href="#the-rules-too">have since moved too</a>), and the compiled library is about 350 KB for each Android processor and 280 KB on a Mac.</p>
 
-<p>The C in an app checks every memory access against the bounds, which costs some speed: the same module runs the Journey in 2.3 seconds as WebAssembly in Node. <code>wasm2c</code> can check bounds with guard pages instead, and that build takes 1.9 seconds, but it catches faults with a signal handler for the whole process, and in an app the signal handlers belong to Flutter and Android. One build of C with bounds checks runs on every platform.</p>
+<p>The C in an app checks every memory access against the bounds, which costs some speed: the same module, timed the same way, runs the Journey in 2.3 seconds as WebAssembly in Node. <code>wasm2c</code> can check bounds with guard pages instead, and that build takes 1.9 seconds, but it catches faults with a signal handler for the whole process, and in an app the signal handlers belong to Flutter and Android. One build of C with bounds checks runs on every platform.</p>
 
 <p>An app in the stores has the new generator only if it was built from this source or later: earlier releases still run the Dart port.</p>
 
@@ -230,11 +230,11 @@
   <div class="row us"><span class="label">Apps<small>Flutter, 59% by lines</small></span><span class="track"><span class="bar" style="width:60%"></span><span class="value">60%</span></span></div>
 </figure>
 
-<p>The core is 68,707 tokens in 7,473 lines of code. What isn't Encantis is the work that belongs to each platform: drawing, animation, touch, sound, menus and saves. In the apps that's 45,741 tokens of Dart, about half of it the interface, and the Dart core that talks to the Encantis library is down to 438 lines of code: set codes, level specs, board geometry and the <code>dart:ffi</code> glue. The web's share is lower by tokens than by lines because its JavaScript packs about 20 tokens into a line, against about 9 for Encantis; Dart is about as dense as Encantis.</p>
+<p>The core is 68,707 tokens in 7,473 lines of code, without comments, blank lines or tests. What isn't Encantis is the work that belongs to each platform: drawing, animation, touch, sound, menus and saves. In the apps that's 45,741 tokens of Dart, about half of it the interface, and the Dart core that talks to the Encantis library is down to 438 lines of code: set codes, level specs, board geometry and the <code>dart:ffi</code> glue. The web's share is lower by tokens than by lines because its JavaScript packs about 20 tokens into a line, against about 9 for Encantis; Dart is about as dense as Encantis.</p>
 
 <p>The C build has been played by hand on a Pixel 8 Pro, as far as level 50, and on an iPad mini.</p>
 
-<p>Meanwhile, the Encantis compiler itself is <a href="rust.md">being written again in Rust</a>, and Monkey Fist's levels are part of how it's tested: the new compiler must make exactly the same boards.</p>
+<p>The Encantis compiler will be <a href="rust.md">written again in Rust</a>. That work is paused while the language goes through a <a href="design-review.md">design review</a> and today's compiler catches up with it; Monkey Fist moves to each step, and its levels are part of how the new compiler will be tested: it must make exactly the same boards.</p>
 
 <h2>Made with revision</h2>
 
