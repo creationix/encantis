@@ -3300,16 +3300,17 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
     while (inner.kind === 'AnnotationExpr') inner = ungroup(inner.expr)
     return inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr' || (inner.kind === 'LiteralExpr' && inner.value.kind === 'string') ? inner : null
   }
-  // A spread array with something to store in it, at any depth
-  const joins = (elem: AST.Expr): boolean => {
-    const e = spread(elem)
-    if (!e || e.kind === 'LiteralExpr') return false
-    return (e.kind === 'ArrayExpr' ? e.elements : [e.value]).some((x) => joins(x) || isRuntimeExpr(x, ctx))
-  }
   // A repeat literal has its value in every slot, computed once per slot as
   // it is for a repeat that is a value. One with nothing to store has no slot
   // to visit, however many it has.
-  if (expr.kind === 'RepeatExpr' && !inPlace(expr.value) && !joins(expr.value) && !isRuntimeExpr(expr.value, ctx)) return
+  const stores = (x: AST.Expr): boolean => {
+    let v = ungroup(x)
+    while (v.kind === 'AnnotationExpr') v = ungroup(v.expr)
+    if (v.kind === 'ArrayExpr') return v.elements.some(stores)
+    if (v.kind === 'RepeatExpr') return stores(v.value)
+    return isRuntimeExpr(x, ctx)
+  }
+  if (expr.kind === 'RepeatExpr' && !stores(expr.value)) return
   const elements = expr.kind === 'ArrayExpr' ? expr.elements
     : Array<AST.Expr>(repeatCount(expr, ctx) ?? 0).fill(expr.value)
   const slots = (elem: AST.Expr): number => {

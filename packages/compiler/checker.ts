@@ -1693,6 +1693,19 @@ class CheckContext {
     this.error(at, `${shown}: the elements of a terminated array are integers or pointers, which end it where they are zero`)
   }
 
+  // The elements of a counted array lie in memory after its count: each has
+  // a size there, which a function value (or a part that is one) has not.
+  private countedChecks: { element: ResolvedType; at: number; shown: string }[] | null = []
+  private countedElement(element: ResolvedType, at: number, shown: string): void {
+    if (this.countedChecks) {
+      this.countedChecks.push({ element, at, shown })
+      return
+    }
+    const u = this.resolveForwardRefsInType(element)
+    if (unwrap(u) === RECOVERY || unresolved(element) || unresolved(u) || byteSize(u) !== null) return
+    this.error(at, `${shown} is no type: a function value has no place in memory, so no counted array holds one`)
+  }
+
   // Whether a struct of `bytes` bytes fits a 32-bit memory; an error if not.
   private fitsMemory(made: ResolvedType, bytes: number, at: number): boolean {
     if (bytes <= MAX_ARRAY_BYTES) return true
@@ -1720,6 +1733,9 @@ class CheckContext {
     const framed = this.framedChecks ?? []
     this.framedChecks = null
     for (const check of framed) this.terminatedElement(check.element, check.at, check.shown)
+    const counted = this.countedChecks ?? []
+    this.countedChecks = null
+    for (const check of counted) this.countedElement(check.element, check.at, check.shown)
     const unsized = this.noSizeChecks ?? []
     this.noSizeChecks = null
     for (const check of unsized) {
@@ -5737,9 +5753,7 @@ class CheckContext {
           }
           // A counted array's elements are laid out after its count: a
           // function value has no place in memory to be one.
-          if (held.kind === 'array' && held.sizes?.includes('#') && unwrap(held.element).kind === 'func') {
-            this.error(type.span.start, `${typeText(type)} is no type: a function value has no place in memory, so no counted array holds one`)
-          }
+          if (held.kind === 'array' && held.sizes?.includes('#')) this.countedElement(held.element, type.span.start, typeText(type))
           if (terminated) this.terminatedElement(held.element, type.span.start, typeText(type))
           // A pointee declared further down is looked at once it is
           else if (unresolved(pointee) || held.kind === 'forward_ref') this.noSizeChecks?.push({ type, element: pointee, pointee: true })

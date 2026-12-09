@@ -828,7 +828,7 @@ export function serializeLiteral(
     const header = countedHeader(targetType.element)
     const count = size === 0 ? 0 : sizeOf(elements) / size
     const bytes = concat([zerosOf(header - 4), bytesOf(serializeI32(count)), elements])
-    const ref = builder.internBytes(bytes, skipDedup, at, Math.min(alignOf(targetType.element), 8))
+    const ref = builder.internBytes(bytes, skipDedup, at, Math.max(alignOf(targetType.element), 4))
     return { ptr: ref.ptr + header, len: count }
   }
   // A none alone is its words, as an element of a row would be

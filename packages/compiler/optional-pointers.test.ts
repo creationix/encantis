@@ -518,6 +518,13 @@ describe('the pointer model, found in review', () => {
     `)
     expect(t.f()).toBe(7098)
     expect(errorsOf('data a: *[2][2]u8 = [["ab"; 2], [5, 6]]')).toEqual(['cannot assign 4 elements to [2]u8'])
+    const al = await run(`
+      data d: *[#]u256 = [1, 2]
+      data e: *[#]u64 = [1, 2]
+      export func f() -> u32 => ((d as u32) % 32) + ((e as u32) % 8) + d.len * 10 + e.len
+    `)
+    expect(al.f()).toBe(22)
+    expect(errorsOf('func g(p: *[#][2]G) -> u32 => p.len\ntype G = (u32) -> u32')).toEqual(['*[#][2]G is no type: a function value has no place in memory, so no counted array holds one'])
     expect(errorsOf('data p: *[1][1]*mut [2]u32 = [[[1, 2]]]\ntype F = (u32) -> u32\nexport func f(p: *[#]F) -> u32 => p.len\nexport func g(p: [*]F) -> u32 => (p + 1) as u32')).toEqual([
       'a literal is constant: write `mut [1, 2]` for a *mut [2]u32',
       '*[#]F is no type: a function value has no place in memory, so no counted array holds one',

@@ -59,7 +59,7 @@
   "examples/types/for-continue.ents": "8175b78bcb0ad3cb9ca047444bcbc30225d8ad3c9eba4a6abe6be9e62ffb4094",
   "examples/types/for-elements.ents": "9393edcace25540e301b5ffcfa90a5f0b8493e3700460d7fa884fbcc168acc09",
   "examples/types/global-constants.ents": "ef5cb96ebeca6e6b4698497f0173a26cc4de9ddf42fb4a2fbb20415f7abb70d3",
-  "examples/types/host-strings.ents": "302d0f11a7cf0050d45e158aa0f48fe6100c60bfd6a1d8402b8fa84d58f070af",
+  "examples/types/host-strings.ents": "3a69b01fb009e64288c0bed3a40415f6850a15181855e68f753b735195d575d6",
   "examples/types/if-let-values.ents": "2cb91f4fe353e4b2b4602e5a0e1e71e2a9cefc10661a7075531dd02bb546c5e8",
   "examples/types/integers.ents": "2741df2cb15313ed5d1f970aed9dabeeee3d0a087a63dd6392b1d14095aa40f9",
   "examples/types/language-features.ents": "085ca5be1f5eddb2b1aa7ce99e353efb01d72d9c635d8a4af122d880bfe2e858",

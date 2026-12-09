@@ -1795,9 +1795,10 @@ export function byteSize(t: ResolvedType): number | null {
 // size, 4 for a pointer or a slice, a struct's or an array's widest part
 // (reference 3.2, `data name @ address`).
 // The bytes before the first element of a counted array (*[#]T): its u32
-// count, and before it the padding that aligns elements of 8 bytes (5.18)
+// count, and before it the padding that aligns elements wider than 4 bytes
+// (5.18): as many bytes as an element is aligned to, 4 at least
 export function countedHeader(element: ResolvedType): number {
-  return Math.min(alignOf(element), 8) === 8 ? 8 : 4
+  return Math.max(alignOf(element), 4)
 }
 
 export function alignOf(t: ResolvedType): number {
