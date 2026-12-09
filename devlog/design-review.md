@@ -155,29 +155,29 @@ What if forgetting to reset a mark, or resetting it twice, were a compile error?
 
 One version of the design allowed arithmetic on a mark to consume it, while comparing it could be non-consuming. Tim's reaction was that this seemed arbitrary. It was.
 
-The design that survived is considerably smaller:
+The first design that survived was smaller: a `linear type Mark = u32` that only its own module could build, with `Mark(x)`, or take apart, with `let Mark(x) = m`. It lasted until we read Monkey Fist against it. Encantis has no type imports, so the thirteen modules that take and reset marks couldn't even name the type.
+
+Tim's answer was to notice that we had been treating two ideas as one. **Linearity** means a value can't be copied or discarded. **Opacity** means only one module can make or inspect it. Neither needs the other, and the bug we wanted to catch, a forgotten or doubled reset, needs only the first. So `linear` became a qualifier, like `mut`: it changes what the compiler allows, not what is stored.
 
 ```ents
-linear type Mark = u32
+func mark() -> linear u32 => linear top
 
-func take() -> Mark => Mark(top)
-
-func release(m: Mark) {
-  let Mark(at) = m
+func reset(m: linear u32) {
+  let at = consume m
   assert at <= top
   top = at
 }
 
 func work() {
-  let scope = take()
-  defer release(scope)
+  let scope = mark()
+  defer reset(scope)
   // Temporary allocations.
 }
 ```
 
-A linear token cannot be copied, discarded on a normal path, or stored in memory. Moving it transfers the obligation; destructuring it consumes the wrapper. Only the defining module can construct or unpack one.
+`linear x` takes on an obligation and `consume m` discharges it, giving back the plain value. A linear value can't be copied, discarded on a normal path, or stored in memory, and moving it transfers the obligation. No declaration is needed, though `type Mark = linear u32` is a fine alias, and no module boundary is involved. Encantis doesn't need a mark feature. It needs linear values, and marks are one use of them.
 
-There is no special parameter borrowing mode, no generic linear types, no implicit destructor, and no allocator-specific ordering rule in the type system. The allocator still defines what its tokens mean and which order they must be released in.
+There is no special parameter borrowing mode, no generic linear types, no implicit destructor, no nominal identity, and no allocator-specific ordering rule in the type system. The allocator still defines what its tokens mean and which order they must be released in; keeping a scope's allocations, or rewinding to the same point twice, are two small library functions.
 
 This doesn't prevent all use-after-reset bugs. A pointer can outlive the allocation it refers to even when every mark is consumed correctly. We considered several levels of region checking, from local diagnostics to a full lifetime system, but settled on debug poisoning for the first release. Stronger diagnostics and regions remain possible later.
 
@@ -230,11 +230,20 @@ Encantis now has a design that can be explained through a handful of rules rathe
 
 **Linear values track obligations. Regions track lifetimes. Confinement tracks extents.** They are independent responsibilities, not one large ownership feature.
 
+**Track what you can statically; pay at run time only for what you can't.** A declaration may leave out its value, `let best: u32` or `global gen: *mut Rng`, and the compiler checks that it is written before it is read: inside a function for a `let`, through each export's calls for a global. That replaced both a fake initial address and an optional that is never really absent. With a `none` literal, `0` is always a number again. Four properties, independent of each other:
+
+| Feature | Expresses | Costs at run time |
+|---|---|---|
+| `?T` | the value may be absent | a tag, or a spare bit pattern |
+| a declaration with no value | the value isn't available yet | nothing |
+| `linear T` | an available value must be consumed | nothing |
+| `mut` | memory may be written through this pointer | nothing |
+
 The design is smaller in the way that matters: fewer rules to remember. Sometimes that means removing a feature. Sometimes a new representation eliminates a whole family of exceptions.
 
 ## The platform got a review too
 
-Across the five days, 32 questions were settled by the owner's vote, the design documents went through repeated revisions, and five ChatGPT reports were submitted. The workflow also exposed two bugs in revision: Markdown responses missing a `Vary: Accept` header and a service worker serving stale content. We discovered them because an agent kept seeing an older version of the questions.
+Across six days, 40 questions were settled by the owner's vote, the design documents went through repeated revisions, and six ChatGPT reports were submitted. The workflow also exposed two bugs in revision: Markdown responses missing a `Vary: Accept` header and a service worker serving stale content. We discovered them because an agent kept seeing an older version of the questions.
 
 Both were fixed. The platform had been designed to let people and agents work on living documents; now it was being improved by that very process.
 
@@ -250,7 +259,7 @@ They started telling us within hours. Before implementing anything, an agent rea
 - The game deliberately keeps some scopes' allocations, which a linear mark calls discarding.
 - `if let p = paths[i]`, the game's idiom for "is rope `i` still there", means something different once `if let` on an index tests only the index.
 
-Each of these goes back to a vote, with the evidence beside it. That's the loop working as intended.
+Each went back to a vote, with the evidence beside it, and each answer made the language smaller or more consistent, not bigger. Linear types became structural, so `Mark` needs no import. Keeping a scope's allocations became a library function. `if let` and `??` on an index now ask one question, "is there a value here?", whatever the prover knows. Writing that list of seven gaps took an agent an afternoon; settling them took a day of the same loop. That's the loop working as intended.
 
 The lesson wasn't that a programming language can be designed by committee, or that three agents are more authoritative than one. It was that a human with a clear vision can use agents to expose assumptions, test alternatives and preserve the reasoning behind decisions.
 
