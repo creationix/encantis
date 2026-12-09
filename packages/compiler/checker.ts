@@ -1540,7 +1540,14 @@ class CheckContext {
         return
       }
       const n = node as { kind?: unknown; span?: unknown }
-      if (n.kind === 'DataDecl' || (n.kind === 'TestDecl' && this.options.includeTests === false)) return
+      if (n.kind === 'TestDecl' && this.options.includeTests === false) return
+      // A data's own value may be mut; its address and its type may not
+      if (n.kind === 'DataDecl') {
+        const d = node as AST.DataDecl
+        walk(d.at)
+        walk(d.type)
+        return
+      }
       if (typeof n.kind === 'string' && writtenMut(n as AST.Expr) && (n.kind !== 'CallExpr' || this.isConstructor(n as AST.Expr) || this.paramConstructor(n as AST.CallExpr))) {
         const expr = n as AST.Expr
         if (this.mutCellsTold.has(expr)) return
@@ -1553,9 +1560,10 @@ class CheckContext {
         if (this.errors.some((e) => e.offset >= expr.span.start && e.offset < expr.span.end)) return
         const shown = this.textOf(expr) ?? writtenLiteral(expr, (e) => this.exprTypes.get(e))
         const text = shown.startsWith('mut ') ? shown : `mut ${shown}`
-        const cellType = untypedNumber(expr) ? this.exprTypes.get(expr) : undefined
+        const held = this.exprTypes.get(expr)
+        const cellType = untypedNumber(expr) || laidWithFrame(held) ? held : undefined
         const cell = cellType && cellType !== RECOVERY ? (['pointer', 'slice'].includes(unwrap(cellType).kind) ? cellType : pointer(cellType, true)) : undefined
-        const named = cell && !defaultNumbers(cell) ? `: ${typeToString(cell)}` : '' 
+        const named = cell && (!defaultNumbers(cell) || laidWithFrame(cell)) ? `: ${typeToString(cell)}` : '' 
         // (in a generic's body the type its numbers take is the instance's:
         // no one data declares it)
         const verbatim = constantLiteral(expr, (e) => this.textOf(e), (n) => this.moduleScope.symbols.has(n)) && !(untypedNumber(expr) && !cellType)
@@ -4958,6 +4966,19 @@ class CheckContext {
           const imported = this.hostGlobalWritten(stmt.target)
           if (imported) {
             this.error(stmt.target.span.start, `cannot assign to '${imported}': ${READ_ONLY_IMPORT}`)
+            this.writingTo = null
+            this.inferExpr(stmt.value)
+            break
+          }
+        }
+        // A view's pointer and length are worked out from its source, never
+        // stored: s.u8.len is no place (its elements are, s.u8[0])
+        if (stmt.target.kind === 'MemberExpr' && stmt.target.member.kind !== 'type') {
+          const inner = ungrouped(stmt.target.object)
+          const viewed = (inner.kind === 'MemberExpr' && inner.member.kind === 'type')
+            || (inner.kind === 'CallExpr' && inner.callee.kind === 'IdentExpr' && inner.callee.name === 'view' && !this.lookup('view'))
+          if (viewed) {
+            this.error(stmt.span.start, `cannot assign to a part of a type view: it is worked out from its source, not stored — write to its elements, or to the source`)
             this.writingTo = null
             this.inferExpr(stmt.value)
             break
@@ -16642,6 +16663,13 @@ function untypedNumber(expr: AST.Expr): boolean {
   }
 }
 
+// Whether a type is laid out with a count or a terminator, which a data
+// of the literal alone is not: its type is written for it
+function laidWithFrame(type: ResolvedType | undefined): boolean {
+  const u = type && unwrap(type)
+  return !!u && u.kind === 'pointer' && (countedArray(u) !== null || framedArray(u) !== null)
+}
+
 // The names a type written in the source refers to (Point, T)
 function writtenTypeNames(type: unknown): string[] {
   if (!type || typeof type !== 'object') return []
@@ -16659,7 +16687,7 @@ function declaredCell(expr: AST.Expr, written: string, text?: (e: AST.Expr) => s
   const plain = u && (u.kind === 'pointer' || u.kind === 'slice') && (u.optional || (u.kind === 'pointer' && u.nullable))
     ? { ...u, optional: false, ...(u.kind === 'pointer' ? { nullable: false } : {}) } as ResolvedType
     : type
-  const typed = plain && untypedNumber(expr) ? `: ${typeToString(plain)}` : ''
+  const typed = plain && (untypedNumber(expr) || laidWithFrame(plain)) ? `: ${typeToString(plain)}` : ''
   return constantLiteral(expr, text, atModule) ? `declare a cell, \`data name${typed} = ${written}\`, and use its name` : 'declare a `data` cell, store the values into it and use its name'
 }
 

@@ -1695,6 +1695,12 @@ describe('a literal for a mutable pointer or slice', () => {
       mutCell('mut 0', '*mut u32'), mutCell('mut 5'), mutCell('mut [1, 2]'),
     ])
     expect(errs('global g: *mut u32 = mut 5\ntest "t" {\n  let u = mut [2:u8]\n  assert u[0] == 2\n}')).toEqual([mutCell('mut 5', '*mut u32'), mutCell('mut [2:u8]')])
+    // Only a data's value: not its address
+    expect(errs('data b @ (mut [1, 2]).len = 4:u8')).toEqual([expect.stringContaining('`mut [1, 2]` would be a writable cell')])
+    // A counted cell is written with its type, which lays the count out
+    expect(errs('func f() -> *mut [#]u32 => mut [1:u32, 2]')).toEqual([expect.stringContaining('`data name: *mut [#]u32 = mut [1:u32, 2]`')])
+    // A view's pointer and length are worked out, not stored
+    expect(errs('func f(s: []mut u32) { s.u8.len = 5 }')).toEqual(['cannot assign to a part of a type view: it is worked out from its source, not stored — write to its elements, or to the source'])
     // A data is never none: the cell suggested is the plain pointer
     expect(errs('func f() -> ?*mut [2]u32 => [1, 2]')).toEqual([expect.stringContaining('`data name: *mut [2]u32 = mut [1, 2]`')])
     // In a generic the type a number takes is the instance's
