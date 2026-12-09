@@ -3300,9 +3300,11 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
     while (inner.kind === 'AnnotationExpr') inner = ungroup(inner.expr)
     return inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr' || (inner.kind === 'LiteralExpr' && inner.value.kind === 'string') ? inner : null
   }
+  // A spread array with something to store in it, at any depth
   const joins = (elem: AST.Expr): boolean => {
     const e = spread(elem)
-    return !!e && e.kind !== 'LiteralExpr'
+    if (!e || e.kind === 'LiteralExpr') return false
+    return (e.kind === 'ArrayExpr' ? e.elements : [e.value]).some((x) => joins(x) || isRuntimeExpr(x, ctx))
   }
   // A repeat literal has its value in every slot, computed once per slot as
   // it is for a repeat that is a value. One with nothing to store has no slot
