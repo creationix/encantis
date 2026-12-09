@@ -1642,8 +1642,9 @@ describe('a literal for a mutable pointer or slice', () => {
   // (a literal whose numbers have no type names the type wanted, typed)
   const cell = (literal: string, type: string, typed = false) =>
     `a literal is constant, and a ${type} is writable: declare a cell, \`data name${typed ? `: ${type}` : ''} = mut ${literal}\`, and use its name, or allocate the memory (lib/stack.ents)`
-  const mutCell = (text: string) =>
-    `\`${text}\` would be a writable cell, which only \`data\` declares: declare \`data name = ${text}\` and use its name, allocate the memory (lib/stack.ents), or drop \`mut\` where nothing writes it`
+  // (with the type of the cell where the literal alone would be another)
+  const mutCell = (text: string, type?: string) =>
+    `\`${text}\` would be a writable cell, which only \`data\` declares: declare \`data name${type ? `: ${type}` : ''} = ${text}\` and use its name, allocate the memory (lib/stack.ents), or drop \`mut\` where nothing writes it`
 
   test('is written with mut, and the error shows it so', () => {
     expect(errs('data s: []mut i32 = [20, 8]')).toEqual([constant('[20, 8]', '[]mut i32')])
@@ -1691,9 +1692,9 @@ describe('a literal for a mutable pointer or slice', () => {
   test('& before a literal is a constant cell; only data declares a writable one (5.16)', () => {
     // A mut literal anywhere but in a data's value is refused, with what to write
     expect(errs('func f() -> u32 {\n  let n: *mut u32 = mut 0\n  n.* = 1\n  let p: *mut i32 = mut 5\n  let a = mut [1, 2]\n  a[0] = 3\n  return n.*\n}')).toEqual([
-      mutCell('mut 0'), mutCell('mut 5'), mutCell('mut [1, 2]'),
+      mutCell('mut 0', '*mut u32'), mutCell('mut 5'), mutCell('mut [1, 2]'),
     ])
-    expect(errs('global g: *mut u32 = mut 5\ntest "t" {\n  let u = mut [2:u8]\n  assert u[0] == 2\n}')).toEqual([mutCell('mut 5'), mutCell('mut [2:u8]')])
+    expect(errs('global g: *mut u32 = mut 5\ntest "t" {\n  let u = mut [2:u8]\n  assert u[0] == 2\n}')).toEqual([mutCell('mut 5', '*mut u32'), mutCell('mut [2:u8]')])
     // A type parameter's constructor in a generic is a literal too
     expect(errs('type P = (x: u32, y: u32)\nfunc make(comptime T: type) -> *mut T => &mut T(1, 2)\nfunc g() -> u32 => make(P).x'))
       .toEqual([mutCell('mut T(1, 2)')])
@@ -1733,7 +1734,7 @@ describe('a literal for a mutable pointer or slice', () => {
     expect(errs('func f() -> u32 {\n  let p: *[1][]mut u8 = &["x"]\n  return p.len\n}')).toEqual([cell('"x"', '[]mut u8')])
     // Where no pointer is wanted, no cell is laid out.
     expect(errs('func pick(a: u32, b: u32) -> u32 => a + b\ndata n = mut 1:u32\nexport func f() -> u32 => pick(n.*, 2)')).toEqual([])
-    expect(errs('data t = mut (1:u32, 2:u32)\nfunc pick(a: (u32, u32)) -> u32 => a.0\nexport func f() -> u32 => pick(mut (1, 2))')).toEqual([mutCell('mut (1, 2)')])
+    expect(errs('data t = mut (1:u32, 2:u32)\nfunc pick(a: (u32, u32)) -> u32 => a.0\nexport func f() -> u32 => pick(mut (1, 2))')).toEqual([mutCell('mut (1, 2)', '*mut (u32, u32)')])
     // A cell's contents meet what the pointer points to: no second cell.
     expect(errs('func f() -> *mut *mut (u32, u32) => mut (1, 2)')).toEqual(['cannot assign (int(1), int(2)) to *mut (u32, u32)'])
     // `&mut` before a literal is no spelling of its own: in data, drop the &
@@ -1845,6 +1846,8 @@ describe('a string literal as a slice', () => {
     }
     expect(errs('data d: *[2][2]bool = ["ab", "cd"]')).toEqual([bools, bools])
     expect(errs('func take(b: []bool) -> u32 => b.len\nfunc f() -> u32 => take("ab")')).toEqual([`argument 1: ${bools}`])
+    // A type written on the string changes nothing of its bytes
+    expect(errs('data d: *[2]bool = ["ab":*[2]u8; 1]')).toEqual([bools])
     // A bool in an enum's payload too
     expect(errs('enum E { A(b: bool), B }\ndata d: *[1]E = x"0002"')).toEqual([bools])
     // Told where it is checked for real, after a look at a method call took it back

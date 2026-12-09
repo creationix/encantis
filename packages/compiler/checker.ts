@@ -1553,7 +1553,10 @@ class CheckContext {
         if (this.errors.some((e) => e.offset >= expr.span.start && e.offset < expr.span.end)) return
         const shown = this.textOf(expr) ?? writtenLiteral(expr, (e) => this.exprTypes.get(e))
         const text = shown.startsWith('mut ') ? shown : `mut ${shown}`
-        const declare = constantLiteral(expr, (e) => this.textOf(e)) ? `declare \`data name = ${text}\` and use its name` : 'declare a `data` cell, store the values into it and use its name'
+        const cellType = untypedNumber(expr) ? this.exprTypes.get(expr) : undefined
+        const cell = cellType && cellType !== RECOVERY ? (['pointer', 'slice'].includes(unwrap(cellType).kind) ? cellType : pointer(cellType, true)) : undefined
+        const named = cell && !defaultNumbers(cell) ? `: ${typeToString(cell)}` : '' 
+        const declare = constantLiteral(expr, (e) => this.textOf(e)) ? `declare \`data name${named} = ${text}\` and use its name` : 'declare a `data` cell, store the values into it and use its name'
         this.error(expr.span.start, `\`${text}\` would be a writable cell, which only \`data\` declares: ${declare}, allocate the memory (lib/stack.ents), or drop \`mut\` where nothing writes it`)
         return
       }
@@ -3676,7 +3679,9 @@ class CheckContext {
   // bools, or lie among bool elements: []bool = "ab", *[4]bool = ["ab"; 2],
   // a row of a *[2][2]bool (#417). Told once for each string.
   private refuseStringBools(expr: AST.Expr, type: ResolvedType, prefix: string): void {
-    const e = ungrouped(expr)
+    // (a type written on the string changes nothing of its bytes: "ab":*[2]u8)
+    let e = ungrouped(expr)
+    while (e.kind === 'AnnotationExpr') e = ungrouped(e.expr)
     const t = unwrap(type)
     if (e.kind === 'LiteralExpr' && e.value.kind === 'string') {
       const bytes = t.kind === 'slice' ? t.element : t.kind === 'pointer' ? t.pointee : type
@@ -16556,6 +16561,25 @@ function constantLiteral(expr: AST.Expr, text?: (e: AST.Expr) => string | null):
   }
 }
 
+// Whether every number in a type is the one a literal alone is (i32, f64),
+// so that a data of the literal alone has the type
+function defaultNumbers(type: ResolvedType): boolean {
+  const t = unwrap(type)
+  switch (t.kind) {
+    case 'primitive':
+      return t.max === undefined && ['i32', 'f64', 'bool'].includes(t.name)
+    case 'pointer':
+      return defaultNumbers(t.pointee)
+    case 'slice':
+    case 'array':
+      return defaultNumbers(t.element)
+    case 'tuple':
+      return t.fields.every((f) => defaultNumbers(f.type))
+    default:
+      return false
+  }
+}
+
 // Whether a literal holds a number with no type written on it, which a data
 // declared of the literal alone would give a type of its own
 function untypedNumber(expr: AST.Expr): boolean {
@@ -16568,7 +16592,8 @@ function untypedNumber(expr: AST.Expr): boolean {
     case 'UnaryExpr':
       return untypedNumber(e.operand)
     case 'ArrayExpr':
-      return e.elements.some(untypedNumber)
+      // (one element with a type gives it to the others: [1:u32, 2])
+      return e.elements.length > 0 && e.elements.every(untypedNumber)
     case 'RepeatExpr':
       return untypedNumber(e.value)
     case 'TupleExpr':

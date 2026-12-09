@@ -1179,7 +1179,7 @@ test "a test declares its cells with data" {
 ```
 
 ```errors
-`mut 1` would be a writable cell, which only `data` declares: declare `data name = mut 1` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut 1` would be a writable cell, which only `data` declares: declare `data name: *mut u32 = mut 1` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
 `mut [1:u32, 2]` would be a writable cell, which only `data` declares: declare `data name = mut [1:u32, 2]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
 `mut Point(x, 2)` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
 `mut 0:u32` would be a writable cell, which only `data` declares: declare `data name = mut 0:u32` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
