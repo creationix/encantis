@@ -1533,7 +1533,7 @@ class CheckContext {
   refuseMutCells(module: AST.Module): void {
     const seen = new WeakSet<object>()
     const walk = (node: unknown): void => {
-      if (!node || typeof node !== 'object' || seen.has(node)) return
+      if (!node || typeof node !== 'object' || ArrayBuffer.isView(node) || seen.has(node)) return
       seen.add(node)
       if (Array.isArray(node)) {
         for (const n of node) walk(n)
@@ -1541,7 +1541,7 @@ class CheckContext {
       }
       const n = node as { kind?: unknown; span?: unknown }
       if (n.kind === 'DataDecl' || (n.kind === 'TestDecl' && this.options.includeTests === false)) return
-      if (typeof n.kind === 'string' && writtenMut(n as AST.Expr) && (n.kind !== 'CallExpr' || this.isConstructor(n as AST.Expr))) {
+      if (typeof n.kind === 'string' && writtenMut(n as AST.Expr) && (n.kind !== 'CallExpr' || this.isConstructor(n as AST.Expr) || this.paramConstructor(n as AST.CallExpr))) {
         const expr = n as AST.Expr
         if (this.mutCellsTold.has(expr)) return
         this.mutCellsTold.add(expr)
@@ -3645,6 +3645,12 @@ class CheckContext {
   // A struct's constructor, Point(1, 2) or Vec(u32)(p, 0, cap), once it is
   // checked: the tuple literal of its type, which goes wherever one goes
   // (#192): after `&` or `mut`, and as the value of a `data`.
+  // A call of a type parameter, T(1, 2), in a generic's own body: a
+  // constructor in each instance, and named by nothing at module level
+  private paramConstructor(expr: AST.CallExpr): boolean {
+    return expr.callee.kind === 'IdentExpr' && /^[A-Z]/.test(expr.callee.name) && !this.lookup(expr.callee.name)
+  }
+
   private isConstructor(expr: AST.Expr): boolean {
     if (expr.kind !== 'CallExpr' || this.payloads.has(expr)) return false
     if (this.calls.get(expr)?.kind === 'TupleExpr') return true
@@ -3885,7 +3891,7 @@ class CheckContext {
     const written = `${writable ? 'mut ' : '&'}${writtenLiteral(expr, (e) => this.exprTypes.get(e))}`
     // Only data declares a writable cell
     if (writable && !this.inDataValue(expr.span.start)) {
-      this.error(expr.span.start, `${prefix}a literal is constant, and a ${typeToString(expected)} is writable: ${declaredCell(expr, written, (e) => this.textOf(e))}, or allocate the memory (lib/stack.ents)`)
+      this.error(expr.span.start, `${prefix}a literal is constant, and a ${typeToString(expected)} is writable: ${declaredCell(expr, written, (e) => this.textOf(e), expected)}, or allocate the memory (lib/stack.ents)`)
       return
     }
     const fix = prefix === 'receiver: ' ? `(${written})` : written
@@ -3942,7 +3948,7 @@ class CheckContext {
       return
     }
     if (!this.inDataValue(expr.span.start)) {
-      this.error(expr.span.start, `${prefix}a literal is constant, and a ${typeToString(expected)} is writable: ${declaredCell(expr, written, (e) => this.textOf(e))}, or allocate the memory (lib/stack.ents)`)
+      this.error(expr.span.start, `${prefix}a literal is constant, and a ${typeToString(expected)} is writable: ${declaredCell(expr, written, (e) => this.textOf(e), expected)}, or allocate the memory (lib/stack.ents)`)
       return
     }
     const fix = prefix === 'receiver: ' ? `(${written})` : written
@@ -16550,10 +16556,33 @@ function constantLiteral(expr: AST.Expr, text?: (e: AST.Expr) => string | null):
   }
 }
 
+// Whether a literal holds a number with no type written on it, which a data
+// declared of the literal alone would give a type of its own
+function untypedNumber(expr: AST.Expr): boolean {
+  const e = ungrouped(expr)
+  switch (e.kind) {
+    case 'LiteralExpr':
+      return e.value.kind !== 'string'
+    case 'AnnotationExpr':
+      return false
+    case 'UnaryExpr':
+      return untypedNumber(e.operand)
+    case 'ArrayExpr':
+      return e.elements.some(untypedNumber)
+    case 'RepeatExpr':
+      return untypedNumber(e.value)
+    case 'TupleExpr':
+      return e.elements.some((el) => !!el.value && untypedNumber(el.value))
+    default:
+      return false
+  }
+}
+
 // What to declare for a writable cell outside data: the data of the literal
 // written, where it is constants, or a cell its values are stored into.
-function declaredCell(expr: AST.Expr, written: string, text?: (e: AST.Expr) => string | null): string {
-  return constantLiteral(expr, text) ? `declare a cell, \`data name = ${written}\`, and use its name` : 'declare a `data` cell, store the values into it and use its name'
+function declaredCell(expr: AST.Expr, written: string, text?: (e: AST.Expr) => string | null, type?: ResolvedType): string {
+  const typed = type && untypedNumber(expr) ? `: ${typeToString(type)}` : ''
+  return constantLiteral(expr, text) ? `declare a cell, \`data name${typed} = ${written}\`, and use its name` : 'declare a `data` cell, store the values into it and use its name'
 }
 
 // Whether a value of a type held in memory has a bool in it: a bool, or an

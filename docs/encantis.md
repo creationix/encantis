@@ -1207,7 +1207,7 @@ func f() {
 cannot write through const pointer
 cannot write through const pointer
 cannot write through const pointer
-argument 1: a literal is constant, and a *mut u32 is writable: declare a cell, `data name = mut 5`, and use its name, or allocate the memory (lib/stack.ents)
+argument 1: a literal is constant, and a *mut u32 is writable: declare a cell, `data name: *mut u32 = mut 5`, and use its name, or allocate the memory (lib/stack.ents)
 ```
 
 <!-- spec:end -->
