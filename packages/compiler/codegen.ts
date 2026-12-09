@@ -1834,9 +1834,10 @@ function callToWat(expr: AST.CallExpr, ctx: CodegenContext): string {
   if (sym?.kind === 'func' && sym.host) {
     const results = RT.tuple(sym.type.returns.map((r) => ({ name: null, type: r.type })))
     const wasm = typeToWasm(results)
-    const temps = wasm.map((w) => scratchLocal(ctx, w))
-    const checks = flagChecks(results, temps).join(' ')
-    if (checks) {
+    // (scratch locals only where a flag is checked)
+    if (flagChecks(results, wasm.map((_, i) => `t${i}`)).length > 0) {
+      const temps = wasm.map((w) => scratchLocal(ctx, w))
+      const checks = flagChecks(results, temps).join(' ')
       return `(block (result ${wasm.join(' ')}) ${call} ${[...temps].reverse().map((t) => `(local.set ${t})`).join(' ')} ${checks} ${temps.map((t) => `(local.get ${t})`).join(' ')})`
     }
   }

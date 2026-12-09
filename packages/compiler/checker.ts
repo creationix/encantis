@@ -3153,11 +3153,13 @@ class CheckContext {
     let spread = false
     const flat = (e: AST.Expr, top: boolean): number | null => {
       const el = bare(e)
+      // (a string given for a pointer element is laid out apart: the
+      // element is its address)
+      if (!top && !spreads) return 1
       if (el.kind === 'LiteralExpr' && el.value.kind === 'string') {
         if (!top) spread = true
         return el.value.bytes.length / element
       }
-      if (!top && !spreads) return 1
       if (el.kind === 'ArrayExpr') {
         if (!top) spread = true
         let sum = 0

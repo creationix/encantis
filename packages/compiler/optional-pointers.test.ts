@@ -361,6 +361,11 @@ describe('found in review', () => {
     }
   })
 
+  test('a placed table of ?*u8 given strings is its 5-byte slots, and a host call with no ?*T takes no scratch locals', () => {
+    expect(errorsOf('data a: *[2]?*u8 @ 16 = ["a", "b"]\ndata b @ 20 = 9:u8')).toEqual(['cannot place b at 20: it overlaps a, at 16 to 26'])
+    expect(modWat('import "env" "n" func n() -> u32\nexport func f() -> u32 => n() + n()')).not.toContain('local')
+  })
+
   test('none has no address', () => {
     expect(errorsOf('export func f() -> *?*u8 => &none')).toEqual(['none has no address: & takes a literal laid out in memory, a value in memory or an element'])
   })
