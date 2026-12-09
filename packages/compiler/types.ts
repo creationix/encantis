@@ -412,17 +412,19 @@ export function viewable(t: ResolvedType): boolean {
 // many-pointer a [*]T, a pointer to anything of a known size S a *[S / T]T.
 // null where there is none: a *[!]T or *[#]T, which has no length here, an
 // optional, or no pointer.
+// A view writes only where the source's elements are viewable too: bytes
+// written into a bool would make it no bool, so a view of one is read-only.
 export function viewOf(source: ResolvedType, view: ResolvedType): ResolvedType | null {
   const u = unwrap(source)
   const size = byteSize(view)
   if (!size) return null
-  if (u.kind === 'slice') return u.optional ? null : slice(view, u.mutable)
+  if (u.kind === 'slice') return u.optional ? null : slice(view, u.mutable && viewable(u.element))
   if (u.kind !== 'pointer' || u.optional || u.nullable) return null
   const pointee = unwrap(u.pointee)
-  if (pointee.kind === 'array' && pointee.sizes === null) return manyPointer(view, u.mutable)
+  if (pointee.kind === 'array' && pointee.sizes === null) return manyPointer(view, u.mutable && viewable(pointee.element))
   if (pointee.kind === 'array' && pointee.sizes?.some((s) => typeof s !== 'number')) return null
   const bytes = byteSize(pointee)
-  return bytes === null ? null : pointer(array(view, [Math.floor(bytes / size)]), u.mutable)
+  return bytes === null ? null : pointer(array(view, [Math.floor(bytes / size)]), u.mutable && viewable(pointee))
 }
 
 // Pointer to sized array: *[N]T

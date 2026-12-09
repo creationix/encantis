@@ -3201,7 +3201,7 @@ export func a() -> *mut [16]u8 => scratch(16)
 ```
 
 ```errors
-`mut [0:u8; n]` would be a writable cell, which only `data` declares: declare `data name = mut [0:u8; n]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut [0:u8; n]` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
 ```
 
 A `def` sizes a type, also one declared after it, and a length is any constant: `[0x10]u8` is sixteen bytes.

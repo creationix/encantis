@@ -1324,6 +1324,11 @@ describe('writes through pointers', () => {
     // An optional is resolved first
     expect(view('return view(Spot, s).len', 's: ?[]u8')).toEqual(["cannot view ?[]u8 as Spot: it may be none — resolve it with 'if let' or '??' first"])
     expect(view('return view(Spot, 5).len', '')).toEqual(['cannot view int(5) as Spot: view reads memory through a pointer or a slice'])
+    // Bytes written into a bool would make it no bool: the view of one reads only
+    expect(view('let b = view(u8, p)\n b[0] = 2\n return 0', 'p: *mut bool')).toEqual(['cannot write through const pointer — use *mut for mutable access'])
+    expect(view('let b = view(u8, p)\n b[0] = 2\n return 0', 'p: *mut (a: u8, b: bool)')).toEqual(['cannot write through const pointer — use *mut for mutable access'])
+    expect(view('return s.u8.len', 's: []mut E')).toEqual([])
+    expect(view('let w = view(u8, p)\n w[0] = 2\n return 0', 'p: *mut Spot')).toEqual([])
   })
 })
 
@@ -1669,8 +1674,14 @@ describe('a literal for a mutable pointer or slice', () => {
       .toEqual([`argument 1: ${cell('[0:u8; 4]', '[]mut u8')}`])
     expect(errs('func zeros(comptime T: type, n: T) -> u32 {\n  let b: []mut T = [n; 4]\n  return b.len\n}\nfunc f() -> u32 => zeros(u8, 1)'))
       .toEqual(['a literal is constant, and a []mut u8 is writable: declare a `data` cell, store the values into it and use its name, or allocate the memory (lib/stack.ents), in zeros(T = u8)'])
-    // [] has nothing to write: it is the empty slice, writable or not
+    // [] has nothing to write: it is the empty slice, writable or not; a
+    // pointer has no length that keeps it empty
     expect(errs('func fill(b: []mut u8) -> u32 => b.len\nfunc f() -> u32 => fill([])')).toEqual([])
+    expect(errs('func f() -> [*]mut u8 => &[]')).toEqual([cell('[]', '[*]mut u8')])
+    // A comptime parameter's name is no constant a module's data sees
+    expect(errs('func zeros(comptime n: u32) -> *mut [n]u8 => mut [0:u8; n]\nfunc f() -> u32 => zeros(4).len')).toEqual([
+      expect.stringContaining('declare a `data` cell, store the values into it and use its name'),
+    ])
   })
 
   test('& before a literal is a constant cell; only data declares a writable one (5.16)', () => {
@@ -1679,6 +1690,10 @@ describe('a literal for a mutable pointer or slice', () => {
       mutCell('mut 0'), mutCell('mut 5'), mutCell('mut [1, 2]'),
     ])
     expect(errs('global g: *mut u32 = mut 5\ntest "t" {\n  let u = mut [2:u8]\n  assert u[0] == 2\n}')).toEqual([mutCell('mut 5'), mutCell('mut [2:u8]')])
+    // A build without tests checks no test
+    const tested = parse('export func f() -> u32 => 1\ntest "t" {\n  let x = mut 4:u32\n}').module
+    expect(tested && typecheck(tested, { includeTests: false }).errors).toEqual([])
+    expect(tested && typecheck(tested).errors.map(e => e.message)).toEqual([mutCell('mut 4:u32')])
     expect(errs('data n: *mut u32 = mut 0\ndata a = mut [1, 2]\nfunc f() -> u32 {\n  n.* = 1\n  a[0] = 3\n  return n.*\n}\ntest "t" {\n  data u = mut [2:u8]\n  u[0] = 3\n}')).toEqual([])
     expect(errs('func f() {\n  let n = &0:u32\n  n.* = 1\n  let a = &[1, 2]\n  a[0] = 3\n}')).toEqual([
       'cannot write through const pointer — use *mut for mutable access',
