@@ -99,6 +99,8 @@ export interface CodegenContext {
   fills: Set<AST.SliceExpr>
   // Range copies of lengths compared at run time (see TypeCheckResult.lengthChecked)
   lengthChecked: Set<AST.SliceExpr>
+  // The if let chains that take every variant apart (TypeCheckResult.exhaustive)
+  exhaustive: { has(chain: AST.IfExpr): boolean }
   // The calls that pass captured variables (see TypeCheckResult.nestedCalls)
   nestedCalls: TypeCheckResult['nestedCalls']
   // The registers of the variables the function being emitted takes as
@@ -152,6 +154,7 @@ function createContext(checkResult: TypeCheckResult, literalRefs: Map<number, { 
     cells: checkResult.cells,
     fills: checkResult.fills,
     lengthChecked: checkResult.lengthChecked,
+    exhaustive: checkResult.exhaustive,
     nestedCalls: checkResult.nestedCalls,
     funcSyms: checkResult.funcSyms,
     funcAt: funcsByPlace(checkResult),
@@ -2840,7 +2843,9 @@ function ifExprToWat(expr: AST.IfExpr, ctx: CodegenContext): string {
   const first = ifArm(expr, ctx, hasResult)
   // An if with a value and no else is a chain of if lets that takes every
   // variant apart: a tag none of them has traps.
-  const otherwise = expr.else_ ? bodyToWat(expr.else_, ctx, hasResult) : hasResult ? '(unreachable)' : ''
+  // A chain that takes every variant apart traps on a tag none of them
+  // names, whether or not it has a value
+  const otherwise = expr.else_ ? bodyToWat(expr.else_, ctx, hasResult) : hasResult || ctx.exhaustive.has(expr) ? '(unreachable)' : ''
   const elifs: Arm[] = []
   for (let i = expr.elifs.length - 1; i >= 0; i--) elifs.unshift(ifArm(expr.elifs[i], ctx, hasResult))
   return testChain(

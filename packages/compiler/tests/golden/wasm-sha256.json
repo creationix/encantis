@@ -55,7 +55,7 @@
   "examples/types/data-structs.ents": "58ae8a35945a409622f0186bf09e174ef9c5442fcbefba8b84f5da64e40ffb25",
   "examples/types/defer.ents": "0977869b0a6b7c1e3bc571644a8e01ff4a8f3438f8cd65bc90849596829edc4c",
   "examples/types/defs.ents": "5478ebdc949b888eca5e36670902f07b50245dfe76c282e169b844ce47f2b12c",
-  "examples/types/enums.ents": "87a375df5b0f1b5f6159f494912e793bb6a5b61c580d144ac269789cbb9c734a",
+  "examples/types/enums.ents": "47f9402ed7513eb80eeff8a3e6a9d4b2879385a3d412e0b3f660b151b19b1386",
   "examples/types/for-continue.ents": "8175b78bcb0ad3cb9ca047444bcbc30225d8ad3c9eba4a6abe6be9e62ffb4094",
   "examples/types/for-elements.ents": "9393edcace25540e301b5ffcfa90a5f0b8493e3700460d7fa884fbcc168acc09",
   "examples/types/global-constants.ents": "ef5cb96ebeca6e6b4698497f0173a26cc4de9ddf42fb4a2fbb20415f7abb70d3",

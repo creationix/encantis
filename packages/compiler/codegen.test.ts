@@ -916,6 +916,20 @@ export func words(k: u32) -> u32 {
     expect(() => e.bytes(9)).toThrow()
   })
 
+  test('a chain that names every variant traps on a tag none names, as a statement too', async () => {
+    const e = await run(`enum E { A(x: i32), B(y: u32) }
+export func g(e: E) -> (r: u32) {
+  if let A(x) = e {
+    r = 1
+  } elif let B(y) = e {
+    r = 2
+  }
+}`)
+    expect(e.g(0, 5)).toBe(1)
+    expect(e.g(1, 5)).toBe(2)
+    expect(() => e.g(7, 5)).toThrow()
+  })
+
   test('a copy of wide elements whose bytes pass 32 bits traps', async () => {
     const e = await run(`export func copy(dp: u32, sp: u32, n: u32) -> u32 {
   let d = (dp as [*]mut u32)[..n]

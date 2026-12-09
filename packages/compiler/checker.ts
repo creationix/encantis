@@ -550,6 +550,9 @@ export interface TypeCheckResult {
   // compiled: they are compared when it runs, and a copy of a length other
   // than its range's traps before anything is written.
   lengthChecked: Set<AST.SliceExpr>
+  // The if let chains with no else that take every variant of an enum
+  // apart: a tag none of them names traps
+  exhaustive: { has(chain: AST.IfExpr): boolean }
   // The variant each value of an enum written as a variant is, by its tag:
   // a unit variant's name (Red) and a variant's constructor (Rgb(1, 2, 3)).
   // Its type in exprTypes is the enum.
@@ -838,6 +841,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     cells: ctx.cells,
     fills: ctx.fills,
     lengthChecked: ctx.lengthChecked,
+    exhaustive: ctx.exhaustive,
     variants: ctx.variants,
     payloads: ctx.payloads,
     patternVariants: ctx.patternVariants,
@@ -1571,7 +1575,7 @@ class CheckContext {
   private refusedDefs = new Map<number, number>()
   // The if let chains with no else that this check found to take every
   // variant of an enum apart: no value falls through one (exprTerminates)
-  private exhaustive = new WeakSet<AST.IfExpr>()
+  readonly exhaustive = new WeakSet<AST.IfExpr>()
   // The module's generic types, in the order they are declared, and how deep
   // in applications of them a type is being resolved
   typeFuncs: (Symbol & { kind: 'typefunc' })[] = []
@@ -15732,14 +15736,16 @@ function projectBranches(expr: AST.Expr, path: number[], exits: (body: AST.FuncB
     const e = projectBranches(b.expr, path, exits)
     return e && { ...b, expr: e }
   }
-  if (u.kind === 'IfExpr' && u.else_) {
+  // An if with an else, or a chain of variant patterns that may name every
+  // variant (mayComplete)
+  if (u.kind === 'IfExpr' && mayComplete(u)) {
     const then = block(u.thenBranch)
     const elifs = u.elifs.map((elif) => {
       const b = block(elif.thenBranch)
       return b && { ...elif, thenBranch: b }
     })
-    const otherwise = block(u.else_)
-    if (!then || !otherwise || elifs.some((b) => !b)) return null
+    const otherwise = u.else_ ? block(u.else_) : null
+    if (!then || (u.else_ && !otherwise) || elifs.some((b) => !b)) return null
     return { ...u, thenBranch: then, elifs: elifs as AST.ElifBranch[], else_: otherwise }
   }
   return null
