@@ -548,19 +548,23 @@ export func b(c: bool) -> Pt => pick(Pt, c, (1, 2), (q: 3, r: 4))
 A generic used only by a test.
 
 ```ents
-func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
 test "max" {
   assert max(i64, -1, 5) == 5
 }
 ```
 
-A generic with a broken body that nobody calls: its body is not checked.
+A generic with a broken body that nobody calls: its body is checked all the same, where it is declared.
 
 ```ents
 func unused(comptime T: type, x: T) -> T => nothing(x)
 
 export func f() -> u32 => 1
+```
+
+```errors
+unknown identifier 'nothing'
 ```
 
 A local named like a primitive does not change what a type argument means.
@@ -574,7 +578,7 @@ export func f(xs: []u8) -> u8 {
 }
 ```
 
-An array of arrays works the same in a generic. Matched against `*[2][3]i32`, `*[2][3]T` binds `T` to `i32` and `*[2]R` binds `R` to `[3]i32`; either way the parameter points at two rows of three in place, and the instance is the function written out for it.
+An array of arrays works the same in a generic. Matched against `*[2][3]i32`, `*[2][3]T` binds `T` to `i32`, `*[2]R` binds `R` to `[3]i32`, and `*[2][k]T` binds `k` to 3 and `T` to `i32`; either way the parameter points at two rows of three in place, and the instance is the function written out for it.
 
 ```ents
 data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]
@@ -585,12 +589,12 @@ func put(comptime T: type, m: *mut [2][3]T, i: u32#2, j: u32#3, v: T) {
   m[i][j] = v
 }
 func row(comptime R: type, m: *[2]R, i: u32) -> *R => if let r = &m[i] { r } else { &m[0] }
-func cells(comptime R: type, m: *[2]R) -> u32 {
+func cells(comptime k: u32, comptime T: type, m: *[2][k]T) -> u32 {
   let n: u32 = 0
   for r in m {
     n += r.len
   }
-  return n * sizeof(R)
+  return n * sizeof([k]T)
 }
 
 export func a(i: u32#2, j: u32#3) -> i32 => cell(i32, grid, i, j)
@@ -635,14 +639,14 @@ export func c(i: u32) -> *[3]i32 => row_i32x3(grid, i)
 export func d() -> u32 => cells_i32x3(grid)
 ```
 
-So does a slice of rows: `[]R` with `R = [2]i32` is a `[][2]i32`, whose elements are rows of two in place.
+So does a slice of rows: `[][2]T` with `T = i32` is a `[][2]i32`, whose elements are rows of two in place.
 
 ```ents
 data rows: [][2]i32 = [[7, 1], [3, 4], [5, 6]]
 
-func at(comptime T: type, s: [][2]T, i: u32, j: u32#2) -> T => if let r = &s[i] { r[j] } else { 0 }
-func sum(comptime R: type, s: []R) -> i32 {
-  let t = 0
+func at(comptime T: num, s: [][2]T, i: u32, j: u32#2) -> T => if let r = &s[i] { r[j] } else { 0 }
+func sum(comptime T: num, s: [][2]T) -> T {
+  let t: T = 0
   for r in s {
     t += r[0] * r[1]
   }
@@ -664,7 +668,7 @@ data rows: [][2]i32 = [[7, 1], [3, 4], [5, 6]]
 
 func at_i32(s: [][2]i32, i: u32, j: u32#2) -> i32 => if let r = &s[i] { r[j] } else { 0 }
 func sum_i32x2(s: [][2]i32) -> i32 {
-  let t = 0
+  let t: i32 = 0
   for r in s {
     t += r[0] * r[1]
   }
@@ -711,7 +715,7 @@ export func g() -> []u8 => "tail"
 An exported generic. Nothing is exported to the host for it.
 
 ```ents
-export func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+export func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 ```
 
 ## Rejected at the declaration
@@ -856,7 +860,7 @@ a host import cannot have comptime parameters
 The wrong number of arguments. Type parameters are all written or all left out.
 
 ```ents
-func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
 func f(a: u32) -> u32 => max(a)
 ```
@@ -868,7 +872,7 @@ func f(a: u32) -> u32 => max(a)
 Named arguments.
 
 ```ents
-func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
 func f(a: u32) -> u32 => max(a: a, b: 1)
 ```
@@ -880,7 +884,7 @@ func f(a: u32) -> u32 => max(a: a, b: 1)
 A type parameter that no argument mentions. The type the call is used as does not decide it.
 
 ```ents
-func zero(comptime T: type) -> T => 0
+func zero(comptime T: num) -> T => 0
 
 func f() -> u32 {
   let x: u32 = zero()
@@ -931,7 +935,7 @@ argument 1: cannot assign func(a: u32, b: u32) -> u32 to func(u32) -> u32
 A value where a type is needed.
 
 ```ents
-func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
 func f(a: u32) -> u32 => max(a, a, a)
 ```
@@ -956,7 +960,7 @@ func f() -> f64 => takes(Pt)
 The same for a primitive type. This call is one argument short of the form that writes the type, so it is the form that leaves it out, and `u32` stands where `a` goes.
 
 ```ents
-func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
 func f(x: u32) -> u32 => max(u32, x)
 ```
@@ -994,7 +998,7 @@ type argument T of 'id' cannot be (): it has no values
 A later argument that does not fit the type the first one decided.
 
 ```ents
-func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
 func f(a: u8, b: u32) -> u32 => max(a, b)
 ```
@@ -1006,7 +1010,7 @@ argument 2: cannot assign u32 to u8
 A generic function used as a value.
 
 ```ents
-func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 func takes(x: f64) -> f64 => x
 
 func f() -> f64 => takes(max)
@@ -1020,7 +1024,7 @@ A failed call says nothing about what its result is used for, nor about its fiel
 
 ```ents
 type Pt = (q: i32, r: i32)
-func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 func takes(x: f64) -> f64 => x
 
 func f() -> f64 => takes(max(1, 2))
@@ -1038,7 +1042,7 @@ cannot infer T for 'max' from untyped literals: write max(i32, ...) or give a li
 An argument with an error of its own decides nothing: the call adds no error about the type it would have guessed.
 
 ```ents
-func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
 func f(x: u32) -> u32 => max(nope, x)
 ```
@@ -1047,60 +1051,222 @@ func f(x: u32) -> u32 => max(nope, x)
 unknown identifier 'nope'
 ```
 
-## Rejected in an instance
+## Rejected where it is declared
 
-An error in an instance is reported once, in the generic, with the instance after it.
+A generic's body is checked once, where it is declared, for every type its type parameters could be given: a type parameter has what its classes allow, and nothing else.
 
-An operator the type argument does not have.
+An operator the class does not give.
 
 ```ents
-type Pt = (q: i32, r: i32)
 func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
-
-export func f(a: Pt, b: Pt) -> Pt => max(a, b)
-export func g(a: Pt, b: Pt) -> Pt => max(Pt, b, a)
+func min(comptime T: eq, a: T, b: T) -> T => if a < b { a } else { b }
 ```
 
 ```errors
-'>' cannot be applied to Pt and Pt, in max(T = Pt)
+'>' needs T to be ord: declare comptime T: ord
+'<' needs T to be ord, and T is eq: declare comptime T: ord
 ```
 
-A unary operator or a compound assignment the type argument does not have.
+A unary operator or a compound assignment the class does not give.
 
 ```ents
-type Pt = (q: i32, r: i32)
-func neg(comptime T: type, a: T) -> T => -a
-func inv(comptime T: type, a: T) -> T => ~a
+func neg(comptime T: ord, a: T) -> T => -a
+func inv(comptime T: num, a: T) -> T => ~a
 func not(comptime T: type, a: T) -> bool => !a
-func twice(comptime T: type, a: T) -> T {
+func twice(comptime T: eq, a: T) -> T {
   let b = a
   b += a
   return b
 }
-
-export func f(p: Pt) -> Pt => twice(inv(neg(p)))
-export func g(xs: []u8) -> bool => not(xs)
-export func h(x: i32, y: bool) -> bool => not(y) && twice(inv(neg(x))) > 0
+func shift(comptime T: int, a: T) -> T {
+  let b = a
+  b <<= 8
+  return b
+}
 ```
 
 ```errors
-'-' needs a number, not Pt, in neg(T = Pt)
-'~' needs an integer, not Pt, in inv(T = Pt)
-'+=' cannot be applied to Pt and Pt, in twice(T = Pt)
-operand of '!' must be bool, not []u8, in not(T = []u8)
+'-' needs T to be num, and T is ord: declare comptime T: num
+'~' needs T to be int, and T is num: declare comptime T: int
+operand of '!' must be bool, not T
+'+=' needs T to be num, and T is eq: declare comptime T: num
+shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
 ```
 
-A literal the type argument cannot hold.
+A constant that is not a value of every type of the class.
 
 ```ents
-func over(comptime T: type, x: T) -> bool => x > 300
-
-export func f(x: u8) -> bool => over(x)
-export func g(x: u32) -> bool => over(x)
+func over(comptime T: num, x: T) -> bool => x > 300
+func half(comptime T: int, x: T) -> T => x * 0.5
+func none_(comptime T: ord, x: T) -> bool => x > 0
 ```
 
 ```errors
-cannot assign int(300) to u8, in over(T = u8)
+300 is not a value of every type T: num may be, such as i8
+0.5 is not a value of every type T: int may be, such as i8
+0 is not a value of the type parameter T: ord, which may be no number: declare comptime T: num
+```
+
+A shift by no integer, and an integer division by the constant 0, are refused for every type of the class.
+
+```ents
+func d(comptime T: int, x: T) -> T => x << 1.5
+func e(comptime T: int, x: T) -> T => x / 0
+func f(comptime T: int, x: T) -> T {
+  let y = x
+  y %= 0
+  return y
+}
+func g(comptime T: int, x: T) -> T => x / (0 as T)
+```
+
+```errors
+shift count must be an integer, not float(1.5)
+integer '/' by zero: it always traps
+integer '%' by zero: it always traps
+integer '/' by zero: it always traps
+```
+
+A cast is accepted where it is one for every type of the class.
+
+```ents
+func f(comptime T: float, x: T) -> u128 => x as u128
+func h(comptime T: int, x: T) -> u64 => x as u64
+```
+
+```errors
+cannot cast T to u128 where T is f32: not supported yet
+```
+
+Where a value parameter or a type parameter's size is among the numbers, the declaration says only what no number decides (a name, a class, what a parameter may be), and the rest is the instance's, also where no number could make it right.
+
+```ents
+func d1(comptime a: u32, comptime b: u32, x: u32) -> u32 => x / (a - b)
+func d2(comptime n: u32, x: u32) -> u32 => x / (n / 1024)
+func d3(comptime T: int, x: T) -> T => x / ((sizeof([2]T) - sizeof(T)) as T)
+func bad(comptime n: u32, x: *[1]u32) -> u32 => x[4]
+func worse(comptime n: u32, x: *[n]u32) -> u32 => nope(x)
+func sh(comptime a: u32, comptime b: u32, x: u32) -> u32 => x << (32 + a - b)
+func cut(comptime n: u32, p: *[n / 1024]u8) -> *[1]u8 => p
+func mix(comptime n: u32, comptime T: int, comptime U: int, x: T, y: U) -> T => x + y
+func add(comptime T: type, comptime n: u32, x: T) -> T => x + n
+func fit(comptime T: int, comptime n: u32, x: T) -> T => x + (128 >> (n / 1024))
+func not(comptime n: u32, comptime T: type, x: T) -> bool => !x
+func call(comptime T: type, comptime h: (*[sizeof(T)]u8) -> u8, p: *[sizeof(T)]u8) -> u8 => h(p)
+func take(p: *[1]u8) -> u8 => p[0]
+func pass(comptime n: u32, x: *[n / 1024]u8) -> u8 => take(x)
+func keep(comptime T: type, comptime n: u32, x: T) -> u32 => x
+
+export func k(x: u32) -> u32 => d1(5, 3, x) + d2(2048, x) + d3(x) + sh(1, 2, x)
+```
+
+```errors
+unknown identifier 'nope'
+mismatched operands for '+': T and U
+'+' needs T to be num: declare comptime T: num
+operand of '!' must be bool, not T
+cannot assign T to u32
+```
+
+A value parameter is a number also in a function parameter's type.
+
+```ents
+func f2(comptime n: u32, p: *[n]u8, comptime g: (*[n]u8) -> u8) -> u8 => g(p)
+func first(p: *[2]u8) -> u8 => p[0]
+
+data two: *[2]u8 = [1, 2]
+
+export func k() -> u8 => f2(2, two, first)
+```
+
+A constant cast to the type parameter is checked as each type of the class converts it, in an operator and in its assignment alike.
+
+```ents
+func s1(comptime T: int, x: T) -> T => x << (8 as T)
+func s2(comptime T: int, x: T) -> T => x / (0.5 as T)
+func s3(comptime T: int, x: T) -> T {
+  let y = x
+  y <<= (8 as T)
+  return y
+}
+func s4(comptime T: int, x: T) -> T => x << (18446744073709551616 as T)
+func s5(comptime T: int, x: T) -> T => x / 0:T
+func s6(comptime T: int, x: T) -> T => x / (18446744073709551616 as T)
+func s7(comptime T: num, x: T) -> T => x / 0
+func s8(comptime T: int) -> T => 1 / (0 as T)
+```
+
+```errors
+shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
+integer '/' by zero: it always traps
+shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
+integer '/' by zero: it always traps
+integer '/' by zero: it always traps
+integer '/' by zero: it traps where T is i8
+integer '/' by zero: it always traps
+```
+
+A constant shifted by such a count has its count checked at the width its place gives it, in each instance: `1 << (16 as T)` is a `u32` where it is one.
+
+An instance of a body refused for a number says it no more.
+
+```ents
+func d3(comptime T: int, x: T) -> T => x / 0
+
+export func e(x: i32, y: u8) -> i32 => d3(x) + (d3(y) as i32)
+```
+
+```errors
+integer '/' by zero: it always traps
+```
+
+What the numbers decide is the instance's where a value parameter or a type parameter's size is among them: a length of `12 / (n / 3)`, a `sizeof(T)` in a length, a many-pointer to a `T` moved.
+
+```ents
+func a(comptime n: u32, p: *[12 / (n / 3)]u8) -> u32 => p.len
+func b(comptime T: type, p: *[sizeof(T)]u8) -> u32 => p.len
+func c(comptime T: int, p: [*]T) -> [*]T => p + 1
+func g(comptime T: num, comptime n: u32, x: T, p: *[n]u8) -> u8 {
+  let z = x + x
+  return p[3]
+}
+
+data six: *[6]u8 = [1, 2, 3, 4, 5, 6]
+data four: *[4]u8 = [1, 2, 3, 4]
+data two: *[2]u8 = [1, 2]
+
+export func k(q: [*]u32) -> u32 => a(6, six) + b(u32, four) + (c(q) as u32) + g(1:u32, two) as u32
+```
+
+```errors
+index 3 out of bounds for *[2]u8, in g(T = u32, n = 2)
+```
+
+A value of a type parameter is of no other type, and has no fields, no constructor and no none.
+
+```ents
+type Pt = (q: i32, r: i32)
+func wide(comptime T: int, x: T) -> u32 => x
+func q(comptime T: type, p: T) -> i32 => p.q
+func make(comptime T: type, x: i32) -> T => T(x)
+func maybe(comptime T: type, p: ?T) -> u32 => 0
+```
+
+```errors
+cannot assign T to u32
+no field 'q' on type T
+T is not a struct or tuple type: it has no constructor; to convert a number write x as T
+cannot make T optional: only a pointer or a slice has a none
+```
+
+A cast of a type parameter of no number class.
+
+```ents
+func bits(comptime T: eq, x: T) -> u32 => x as u32
+```
+
+```errors
+cannot cast T to u32: a type parameter casts to and from a number where it is num, int or float: declare comptime T: num
 ```
 
 A name that only the caller has. A generic body sees its own module.
@@ -1118,20 +1284,134 @@ export func f() -> u32 {
 ```
 
 ```errors
-unknown identifier 'hidden', in leak(T = u32)
+unknown identifier 'hidden'
 ```
 
-Constructing with a type parameter that is not a struct or tuple.
+The classes themselves: one written twice, and two no type is.
 
 ```ents
-func make(comptime T: type, x: i32) -> T => T(x)
-
-export func f() -> u32 => make(u32, 1)
+func a(comptime T: int + int, x: T) -> T => x
+func b(comptime T: int + float, x: T) -> T => x
 ```
 
 ```errors
-u32 is not a struct or tuple type: it has no constructor; to convert a number write x as T, in make(T = u32)
+class 'int' is written twice
+no type is both int and float
 ```
+
+A combination of classes one of which includes the other is the larger one.
+
+```ents
+func a(comptime T: int + eq, x: T, y: T) -> bool => x % 2 == y
+
+export func f(x: u8) -> bool => a(x, 1)
+```
+
+## Rejected at the call, by class
+
+A type argument that is not of the classes its parameter declares, written or inferred. A ranged integer and a wide one are no `num`.
+
+```ents
+type Pt = (q: i32, r: i32)
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func twice(comptime T: num, x: T) -> T => x * 2
+func same(comptime T: eq, a: T, b: T) -> bool => a == b
+
+export func f(a: Pt, b: Pt) -> Pt => max(a, b)
+export func g(a: u32#8) -> u32#8 => twice(u32#8, a)
+export func h(a: u128) -> u128 => twice(a)
+export func k(a: bool) -> bool => max(a, a)
+export func m(a: (u32, u32)) -> bool => same(a, a)
+```
+
+```errors
+'max' needs T: ord, and Pt is not ord
+'twice' needs T: num, and u32#8 is not num
+'twice' needs T: num, and u128 is not num
+'max' needs T: ord, and bool is not ord
+'same' needs T: eq, and (u32, u32) is not eq
+```
+
+A type declared further down is a type argument as any is.
+
+```ents
+func Box(comptime T: int) -> type => (v: T)
+type B = Box(A)
+type A = u32
+
+export func e(b: B) -> u32 => b.v
+```
+
+It is checked once it is declared.
+
+```ents
+func Box(comptime T: num) -> type => (x: T)
+type B = Box(Later)
+type Later = bool
+```
+
+```errors
+'Box' needs T: num, and Later is not num
+```
+
+A constant shifted by a count of a type parameter has the count's type until its place gives it one, as with any integer count; a value as wide as any count keeps its type; and a terminated or counted array may hold a type parameter.
+
+```ents
+func h(comptime T: int, n: T) -> u32 => 1 << n
+func b(comptime T: int, n: T) -> T => (1 << n) + n
+func w(comptime T: int, x: u64, n: T) -> u64 => (x << n) + (x << (8 as T))
+func z(comptime T: int, p: *[!]T) -> u32 => cstr_len(p)
+func c(comptime T: num, p: *[#]T) -> u32 => p.len
+func o(comptime T: int, n: T, x: u32) -> u32 => x | (1 << n)
+
+export func e(n: u8, x: u64) -> u64 => (h(n) as u64) + (b(n) as u64) + w(x, n) + (o(n, 1) as u64)
+```
+
+A narrower value shifted by such a count is as wide as the wider of the two, which the declaration cannot know; a rotation keeps its value's width, and a shift in place its target's.
+
+```ents
+func d(comptime T: int, x: u32, n: T) -> u32 => x << n
+func r(comptime T: int, x: u8, n: T) -> u8 => x <<< n
+func q(comptime T: int, v: u64, n: T) -> u64 {
+  let w = v
+  w <<= n
+  return w
+}
+func b(comptime T: int, n: T, x: bool) -> bool => x <<< n
+```
+
+```errors
+'<<' cannot be applied to u32 and T: the shift is as wide as the wider of the two, which depends on T; cast the count, as in x << (n as u32)
+'<<<' cannot be applied to bool and T: only an integer is shifted
+```
+
+What each class takes: every type below is accepted.
+
+```ents
+enum Color { Red, Green }
+func same(comptime T: eq, a: T, b: T) -> bool => a == b
+func less(comptime T: ord, a: T, b: T) -> bool => a < b
+
+export func f(p: *u8, s: []u8, o: ?*u8, c: Color, b: bool, w: u128, r: u32#8, m: [*]u8) -> bool {
+  return same(p, p) && same(s, s) && same(o, o) && same(c, c) && same(b, b) && same(w, w) && same(r, r)
+    && less(w, w) && less(r, r) && less(m, m) && less(1.5:f32, 2.5)
+}
+```
+
+A generic calling another passes its classes on.
+
+```ents
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func clamp(comptime T: eq, x: T, lo: T, hi: T) -> T => max(max(x, lo), hi)
+```
+
+```errors
+'max' needs T: ord, and T is not ord: declare comptime T: ord
+```
+
+## Rejected in an instance
+
+An instance says only what depends on the numbers it is given (a range, a length, comptime arithmetic), once, in the generic, with the instance after it.
 
 A generic that instantiates itself with a larger type each time. It is stopped once, with one error, by whichever comes first: the nesting, the number of instances one call has led to, or the size of the type.
 
@@ -1648,7 +1928,7 @@ func swap(comptime T: type, a: Ref(T), b: Ref(T)) {
   a.* = b.*
   b.* = t
 }
-func last(comptime T: type, s: Sl(T)) -> T => s[s.len - 1] ?? 0
+func last(comptime T: num, s: Sl(T)) -> T => s[s.len - 1] ?? 0
 export func f(a: Ref(u32), b: Ref(u32), s: Sl(i16), x: Four(u8), o: Maybe(u64)) -> u64 {
   swap(a, b)
   return a.* as u64 + last(s) as u64 + x[3] as u64 + (if let q = o { q.* } else { 0 })
@@ -1685,21 +1965,21 @@ test "swapped three times is swapped once" {
 }
 ```
 
-A type that is called constructs a value: by position, by name in any order, with `T(...)` where `T` is a struct or a tuple in the instance, and with a tuple of types.
+A type that is called constructs a value: by position, by name in any order, and with a tuple of types. A type parameter alone is opaque, and constructs nothing (`T is not a struct or tuple type`).
 
 ```ents
 func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
-type Pt = (q: i32, r: i32)
+func Pair(comptime T: type) -> type => (q: T, r: T)
 
-func make(comptime T: type, x: i32) -> T => T(x, x + 1)
-func named(comptime T: type, x: i32) -> T => T(r: x, q: x + 1)
+func make(comptime T: num, x: T) -> Pair(T) => Pair(T)(x, x + 1)
+func named(comptime T: num, x: T) -> Pair(T) => Pair(T)(r: x, q: x + 1)
 func empty(comptime T: type) -> Vec(T) => Vec(T)(cap: 4, ptr: 0 as [*]mut T, len: 0)
 func three(comptime T: type, x: T) -> (T, T, T) => (T, T, T)(x, x, x)
 
 test "constructors" {
-  assert make(Pt, 10).r == 11
-  assert make((i32, i32), 20).0 == 20
-  assert named(Pt, 10).q == 11
+  assert make(10:i32).r == 11
+  assert make(20:u8).q == 20
+  assert named(10:i32).q == 11
   assert empty(u8).cap == 4
   assert three(7:u32).2 == 7
 }
@@ -2269,7 +2549,7 @@ Passed on to another generic, by its parameter's name.
 
 ```ents
 func each(comptime T: type, xs: []T, comptime f: (T) -> T) -> T => f(xs.ptr[0])
-func both(comptime T: type, xs: []T, comptime g: (T) -> T) -> T => each(xs, g) + each(T, xs, g)
+func both(comptime T: num, xs: []T, comptime g: (T) -> T) -> T => each(xs, g) + each(T, xs, g)
 func inc(x: u32) -> u32 => x + 1
 
 data nums = [10:u32, 20]
@@ -2305,7 +2585,7 @@ argument 3 of 'sort' must be the name of a function: before is a comptime functi
 
 ```ents
 func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) { }
-func less(comptime T: type, a: T, b: T) -> bool => a < b
+func less(comptime T: ord, a: T, b: T) -> bool => a < b
 
 func f(xs: []mut i32) { sort(xs, less) }
 ```
@@ -2412,7 +2692,7 @@ export func a() -> u32 => keep(1:u32, inc)
 ```
 
 ```errors
-'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter, in keep(T = u32, f = inc)
+'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter
 ```
 
 A parameter of the same name.
@@ -2572,7 +2852,7 @@ func push(comptime T: type, v: *mut Vec(T), x: T) {
 }
 func get(comptime T: type, v: *Vec(T), i: u32) -> T => v.ptr[i]
 func items(comptime T: type, v: *Vec(T)) -> []T => v.ptr[0..v.len]
-func total(comptime T: type, xs: []T) -> (sum: T) {
+func total(comptime T: num, xs: []T) -> (sum: T) {
   sum = 0
   for x in xs {
     sum += x
@@ -2786,8 +3066,8 @@ unknown identifier 'nope'
 The other errors of `x.f(a)` are those of `f(x, a)`, said of the call as it was written: `x` is the receiver, and the arguments are counted after it.
 
 ```ents
-func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
-func zero(comptime T: type) -> T => 0
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func zero(comptime T: num) -> T => 0
 func double(n: u32) -> u32 => n * 2
 func nothing() -> u32 => 0
 
@@ -2813,8 +3093,8 @@ argument 2: cannot assign float(1.5) to u32
 What a message suggests writing is in the form the call has.
 
 ```ents
-func make(comptime T: type, n: u32) -> T => n as T
-func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func make(comptime T: num, n: u32) -> T => n as T
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
 func a(x: u32) -> u64 => x.make()
 func b() -> u32 => (3).max(6)
@@ -2827,7 +3107,7 @@ cannot infer T for 'max' from untyped literals: write .max(i32, ...) or give a l
 
 ## Calls in a generic body
 
-A call in a generic's body calls the one function of its name, in each instance, with the instance's types for the arguments. Where each key type needs a function of its own, the generic takes it as a comptime function parameter (8.6), and every call is a direct one.
+A call in a generic's body is checked where the generic is declared: a value of a type parameter is of no other type, so it is given to a generic, or to a comptime function parameter, and never to a function of concrete types. Where each key type needs a function of its own, the generic takes it as a comptime function parameter (8.6), and every call is a direct one.
 
 ```ents
 type Pt = (q: i32, r: i32)
@@ -2851,13 +3131,13 @@ test "each element type has its own eq" {
 }
 ```
 
-An argument is converted as for any call of the function: in the instance for `u8` the key is widened, in the one for `u64` it is not.
+A number is widened with a cast, which a type parameter of a number class has.
 
 ```ents
 func wide(n: u64) -> u64 => n + 1
-func step(comptime T: type, x: T) -> u64 => wide(x) + x.wide()
+func step(comptime T: int, x: T) -> u64 => wide(x as u64) + (x as u64).wide()
 
-test "widened where it has to be" {
+test "widened with a cast" {
   assert step(4:u8) == 10
   assert step(4:u64) == 10
 }
@@ -2865,7 +3145,7 @@ test "widened where it has to be" {
 
 ### Rejected
 
-A type the function does not take is one error in the instance. It is said once for the instance, however many calls ask.
+A function of concrete types given a value of a type parameter is an error where the generic is declared, whatever the instances would be.
 
 ```ents
 type Pt = (q: i32, r: i32)
@@ -2885,8 +3165,8 @@ export func g(a: f64, b: f64) -> bool => same(a, b)
 ```
 
 ```errors
-no function 'eq' accepts (u32, u32), in index_of(T = u32)
-no function 'hash' accepts (f64), in same(K = f64)
+no function 'eq' accepts (T, T)
+no function 'hash' accepts (K)
 ```
 
 A function that is not declared at all is an unknown name, as anywhere. With a receiver the error also says that the type has no such member.
@@ -2906,7 +3186,7 @@ export func g(x: f64) -> u32 => bucket(x, 4)
 
 ```errors
 unknown identifier 'eq'
-no field 'hash' on type f64, and no function 'hash' accepts (f64), in bucket(K = f64)
+no field 'hash' on type K, and no function 'hash' accepts (K)
 ```
 
 A call with the wrong number of arguments is no requirement on the type. It reads as in any function.
@@ -2919,7 +3199,8 @@ export func f(xs: []u32) -> bool => has(xs, 3)
 ```
 
 ```errors
-'eq' expected 2 arguments, got 1, in has(T = u32)
+'eq' expected 2 arguments, got 1
+argument 1: cannot assign T to u32
 ```
 
 A function value is not called, in an instance as anywhere: a generic takes the function it calls as a comptime parameter.
@@ -2931,7 +3212,7 @@ export func g(x: u32, inc: (u32) -> u32) -> u32 => apply(inc, x)
 ```
 
 ```errors
-calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called, in apply(T = u32)
+calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (T) -> T), can be called
 ```
 
 A generic function's name is one function's too.
@@ -3259,13 +3540,17 @@ data nothing: *[0]u32 = []
 export func z() -> u32 => total(nothing)
 ```
 
-A generic nobody calls is only parsed: what its body does with `n` is not checked.
+A generic nobody calls is checked all the same, where it is declared.
 
 ```ents
 func f(comptime n: u32) -> u32 {
   n = 3
   return n
 }
+```
+
+```errors
+cannot assign to 'n': it is a comptime value parameter
 ```
 
 ### Rejected at the declaration
@@ -3566,12 +3851,12 @@ export func g(p: ?*u32, x: u32) -> u32 => f(8, p, x) + h(8)
 ```
 
 ```errors
-cannot assign to 'n': it is a comptime value parameter, in f(n = 8)
-cannot assign to 'n': it is a comptime value parameter, in f(n = 8)
-cannot assign to 'n': it is a comptime value parameter, in f(n = 8)
-'n' is already declared: a loop variable cannot reuse the name of a comptime value parameter (first declared at 1:17), in f(n = 8)
-'n' is already declared: an if let binding cannot reuse the name of a comptime value parameter (first declared at 1:17), in f(n = 8)
-'n' is already declared in this scope (first declared at 10:17), in h(n = 8)
+cannot assign to 'n': it is a comptime value parameter
+cannot assign to 'n': it is a comptime value parameter
+cannot assign to 'n': it is a comptime value parameter
+'n' is already declared: a loop variable cannot reuse the name of a comptime value parameter (first declared at 1:17)
+'n' is already declared: an if let binding cannot reuse the name of a comptime value parameter (first declared at 1:17)
+'n' is already declared in this scope (first declared at 10:17)
 ```
 
 `n = 0` where the body needs an index proven: the error of the same function written by hand for 0.

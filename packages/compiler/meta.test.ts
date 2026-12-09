@@ -66,7 +66,7 @@ test "add" {
 describe('generic types', () => {
   const source = `func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 type Pt = (q: i32, r: i32)
-func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 export func f(p: u32, a: Pt, b: Pt) -> Pt {
   let v = p as *mut Vec(Pt)
   return max(a, b)
@@ -93,22 +93,22 @@ export func f(p: u32, a: Pt, b: Pt) -> Pt {
     expect(built.symbols[built.hints['4:24'].symbol ?? -1].name).toBe('Pt')
   })
 
-  test('an error in an instance comes with the call it was required from', () => {
+  test('a type argument that is not of its parameter\'s class is told at the call', () => {
     expect(meta().errors).toEqual([
-      { pos: '2:50', message: "'>' cannot be applied to Pt and Pt, in max(T = Pt)", notes: [{ pos: '5:9', message: 'required from' }] },
+      { pos: '5:9', message: "'max' needs T: ord, and Pt is not ord" },
     ])
   })
 })
 
 describe('generic functions', () => {
   const source = `data nums = [3:u32, 5, 8, 13]
-func find(comptime T: type, xs: []T, x: T) -> u32 {
+func find(comptime T: eq, xs: []T, x: T) -> u32 {
   for i, v in xs {
     return i when v == x
   }
   return xs.len
 }
-func contains(comptime T: type, xs: []T, x: T) -> bool => find(xs, x) < xs.len
+func contains(comptime T: eq, xs: []T, x: T) -> bool => find(xs, x) < xs.len
 export func has_byte(xs: []u8, x: u8) -> bool => contains(xs, x)
 test "find" {
   assert find(nums, 8) == 2
@@ -161,7 +161,7 @@ test "find" {
     const find = built.symbols.find(s => s.name === 'find')
     expect(find?.kind).toBe('func')
     expect(find?.def).toBe('1:5')
-    expect(built.types[find?.type ?? -1].type).toBe('(comptime T: type, xs: []T, x: T)->u32')
+    expect(built.types[find?.type ?? -1].type).toBe('(comptime T: eq, xs: []T, x: T)->u32')
     // The hint at a call names that symbol, so the editor shows the generic
     // there and not a builtin of the same name.
     const call = built.hints['8:49']
@@ -175,7 +175,7 @@ test "find" {
     const built = buildMeta(result.module!, example)
     const lines = example.split('\n')
     const max = built.symbols.findIndex(s => s.name === 'max')
-    expect(built.types[built.symbols[max].type].type).toBe('(comptime T: type, a: T, b: T)->T')
+    expect(built.types[built.symbols[max].type].type).toBe('(comptime T: ord, a: T, b: T)->T')
     const line = lines.findIndex(l => l.startsWith('export func max_u32'))
     const call = built.hints[`${line}:${lines[line].indexOf('max(a, b)')}`]
     expect(call.symbol).toBe(max)
@@ -215,18 +215,18 @@ test "find" {
     // `for i, v in xs`: the index i and the value v each at its name. The
     // type parameter T where it is declared and at each use.
     expect(inFind.map(shown)).toEqual([
-      '1:5 (comptime T: type, xs: []T, x: T)->u32 [find(T = u32): func(xs: []u32, x: u32) -> u32] [find(T = u8): func(xs: []u8, x: u8) -> u32]',
-      `1:19 type ${t}`, `1:28 []T ${ts}`, `1:34 type ${t}`, `1:37 T ${t}`, `1:40 type ${t}`,
+      '1:5 (comptime T: eq, xs: []T, x: T)->u32 [find(T = u32): func(xs: []u32, x: u32) -> u32] [find(T = u8): func(xs: []u8, x: u8) -> u32]',
+      `1:19 eq ${t}`, `1:26 []T ${ts}`, `1:32 eq ${t}`, `1:35 T ${t}`, `1:38 eq ${t}`,
       `2:6 u32 ${same}`, `2:9 T ${t}`, `2:14 []T ${ts}`,
       `3:11 u32 ${same}`, `3:18 T ${t}`, `3:23 T ${t}`,
       `5:9 []T ${ts}`, `5:12 u32 ${same}`,
     ])
     // A call in it is the instance that instance calls.
-    expect(built.hints['7:58'].calls).toBe('find(T = u8)')
-    expect(built.types[built.hints['7:58'].type].type).toBe('(xs:[]u8,x:u8)->u32')
+    expect(built.hints['7:56'].calls).toBe('find(T = u8)')
+    expect(built.types[built.hints['7:56'].type].type).toBe('(xs:[]u8,x:u8)->u32')
     // The type parameter is a symbol, found from where it is declared.
     const symbol = built.symbols[built.hints['1:19'].symbol ?? -1]
-    expect(symbol).toEqual({ name: 'T', kind: 'typeparam', type: built.hints['1:19'].type, def: '1:19', refs: ['1:34', '1:40'] })
+    expect(symbol).toEqual({ name: 'T', kind: 'typeparam', type: built.hints['1:19'].type, def: '1:19', refs: ['1:32', '1:38'] })
   })
 
   test('a generic nothing has called has hints where its own names are declared with a written type, and none else inside', () => {

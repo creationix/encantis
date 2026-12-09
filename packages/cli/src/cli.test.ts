@@ -13,12 +13,13 @@ import { optimizeWasm, watToWasm } from './wasm'
 
 const CLI = join(import.meta.dir, 'cli.ts')
 
-// `max` is instantiated for a struct, which has no `>`: one error, inside the
-// instance, with the call in `f` as the place it was required from.
-const SHAPES = `type Pt = (q: i32, r: i32)
-func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+// `third` is instantiated for an array of two, which has no index 2: one
+// error, inside the instance, with the call in `f` as the place it was
+// required from.
+const SHAPES = `data two = [1:u32, 2]
+func third(comptime n: u32, xs: *[n]u32) -> u32 => xs[2]
 
-export func f(a: Pt, b: Pt) -> Pt => max(a, b)
+export func f() -> u32 => third(two)
 `
 
 // Runs `encantis <command> <file> [flags]` on SHAPES written to a file.
@@ -35,19 +36,19 @@ async function encantis(command: string, ...flags: string[]) {
 }
 
 describe('check errors on the command line', () => {
-  const message = "'>' cannot be applied to Pt and Pt, in max(T = Pt)"
+  const message = 'index 2 out of bounds for *[2]u32, in third(n = 2)'
 
   test('an error inside an instance is followed by the calls it was required from', async () => {
     const { file, exitCode, stderr } = await encantis('check')
     expect(exitCode).toBe(1)
-    expect(stderr).toBe(`${file}:2:51: ${message}\n  required from ${file}:4:38\n`)
+    expect(stderr).toBe(`${file}:2:55: ${message}\n  required from ${file}:4:27\n`)
   })
 
   test('check --json carries them as notes', async () => {
     const { file, exitCode, stdout } = await encantis('check', '--json')
     expect(exitCode).toBe(1)
     expect(JSON.parse(stdout)).toEqual([
-      { file, line: 2, col: 51, message, notes: [{ file, line: 4, col: 38, message: 'required from' }] },
+      { file, line: 2, col: 55, message, notes: [{ file, line: 4, col: 27, message: 'required from' }] },
     ])
   })
 
@@ -56,7 +57,7 @@ describe('check errors on the command line', () => {
     test(`${command} prints the same lines`, async () => {
       const { file, exitCode, stderr } = await encantis(command)
       expect(exitCode).toBe(1)
-      expect(stderr).toContain(`${file}:2:51: ${message}\n  required from ${file}:4:38\n`)
+      expect(stderr).toContain(`${file}:2:55: ${message}\n  required from ${file}:4:27\n`)
     })
   }
 })
@@ -67,19 +68,21 @@ test('meta names its file', async () => {
   expect(JSON.parse(stdout).src).toBe('file://./shapes.ents')
 })
 
-// A library that checks on its own, used by a module whose type it cannot
-// serve: the error is in the library's generic, found only once the other
-// module asks for the instance, after the library was checked. It stops the
-// build, and the call that asked is said where it is, in the other file.
+// A library that checks on its own, used by a module whose array it cannot
+// serve: the error is in the instance of the library's generic, found only
+// once the other module asks for it, after the library was checked. It stops
+// the build, and the call that asked is said where it is, in the other file.
 describe('check errors across modules', () => {
-  const LIB = `export func bucket(comptime K: type, k: K, n: u32) -> u32 => hash(k) % n
-func hash(k: u32) -> u32 => k * 0x45d9f3b
+  const LIB = `export func bucket(comptime K: int, k: K, n: u32) -> u32 => k as u32 % n
+export func third(comptime n: u32, xs: *[n]u32) -> u32 => xs[2]
 `
-  const MAIN = `import "./lib" "bucket" func bucket(comptime K: type, k: K, n: u32) -> u32
-export func f(x: f64) -> u32 => bucket(x, 16)
+  const MAIN = `import "./lib" "bucket" func bucket(comptime K: int, k: K, n: u32) -> u32
+import "./lib" "third" func third(comptime n: u32, xs: *[n]u32) -> u32
+data two = [1:u32, 2]
+export func f() -> u32 => third(two)
 `
-  const lib = "no function 'hash' accepts (f64), in bucket(K = f64)"
-  const main = `bucket(K = f64) cannot be instantiated: no function 'hash' accepts (f64) (lib.ents:1:62)`
+  const lib = 'index 2 out of bounds for *[2]u32, in third(n = 2)'
+  const main = 'third(n = 2) cannot be instantiated: index 2 out of bounds for *[2]u32 (lib.ents:2:62)'
 
   async function run(command: string, ...flags: string[]) {
     const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
@@ -96,14 +99,14 @@ export func f(x: f64) -> u32 => bucket(x, 16)
   test("the note is in the file of the call that asked, and that call has an error of its own", async () => {
     const { dir, exitCode, stderr } = await run('check')
     expect(exitCode).toBe(1)
-    expect(stderr).toBe(`${join(dir, 'lib.ents')}:1:62: ${lib}\n  required from ${join(dir, 'main.ents')}:2:33\n${join(dir, 'main.ents')}:2:33: ${main}\n`)
+    expect(stderr).toBe(`${join(dir, 'lib.ents')}:2:62: ${lib}\n  required from ${join(dir, 'main.ents')}:4:27\n${join(dir, 'main.ents')}:4:27: ${main}\n`)
   })
 
   test('check --json carries the note with its file', async () => {
     const { dir, stdout } = await run('check', '--json')
     expect(JSON.parse(stdout)).toEqual([
-      { file: join(dir, 'lib.ents'), line: 1, col: 62, message: lib, notes: [{ file: join(dir, 'main.ents'), line: 2, col: 33, message: 'required from' }] },
-      { file: join(dir, 'main.ents'), line: 2, col: 33, message: main },
+      { file: join(dir, 'lib.ents'), line: 2, col: 62, message: lib, notes: [{ file: join(dir, 'main.ents'), line: 4, col: 27, message: 'required from' }] },
+      { file: join(dir, 'main.ents'), line: 4, col: 27, message: main },
     ])
   })
 
@@ -112,7 +115,7 @@ export func f(x: f64) -> u32 => bucket(x, 16)
     try {
       await writeFile(join(dir, 'lib.ents'), LIB)
       await writeFile(join(dir, 'main.ents'), `${MAIN}export func g(x: u32) -> u32 => x.bucket(16)\n`)
-      const run = Bun.spawnSync([process.execPath, CLI, 'hover', `${join(dir, 'main.ents')}:3:35`])
+      const run = Bun.spawnSync([process.execPath, CLI, 'hover', `${join(dir, 'main.ents')}:5:35`])
       expect(run.stdout.toString()).toBe('generic bucket: func(k: u32, n: u32) -> u32 — bucket(x, 16); calls bucket(K = u32)\n')
     } finally {
       await rm(dir, { recursive: true })

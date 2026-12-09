@@ -1025,13 +1025,14 @@ export func f() -> u32 {
     expect(places(rename(source, module, check, code.indexOf('count:,')))).toEqual([`${code.indexOf('count:,')}`, `${code.lastIndexOf('count')}`])
   })
 
-  test('in a generic, a field of the struct each instance has, or of a different one each', () => {
+  // A value of a type parameter has no fields (8.3): what a generic names
+  // after a point is a field of a type its body writes, the same in every
+  // instance.
+  test('in a generic, a field of the struct each instance has', () => {
     const code = `type A = (count: u32, at: u32)
-type B = (count: u32)
 func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32)
 func size(comptime T: type, v: *Vec(T)) -> u32 => v.len
-func total(comptime T: type, x: T) -> u32 => x.count
-export func f(v: *Vec(u8), w: *Vec(u32), a: A, b: B) -> u32 => size(v) + size(w) + total(a) + total(b) + a.at
+export func f(v: *Vec(u8), w: *Vec(u32), a: A) -> u32 => size(v) + size(w) + a.count + a.at
 `
     const { source, module, check } = setup(code)
     expect(check.errors).toEqual([])
@@ -1039,9 +1040,7 @@ export func f(v: *Vec(u8), w: *Vec(u32), a: A, b: B) -> u32 => size(v) + size(w)
     const len = [`${code.indexOf('len: u32')}f`, `${code.indexOf('v.len') + 2}f`]
     expect(places(rename(source, module, check, code.indexOf('v.len') + 2))).toEqual(len)
     expect(places(rename(source, module, check, code.indexOf('len: u32')))).toEqual(len)
-    // total's x.count is A's in one instance and B's in the other
-    expect(rename(source, module, check, code.indexOf('x.count') + 2)?.refused).toContain('a different struct in each instance')
-    expect(places(rename(source, module, check, code.indexOf('count: u32, at')))).toEqual([`${code.indexOf('count: u32, at')}f`, `${code.indexOf('x.count') + 2}f`])
+    expect(places(rename(source, module, check, code.indexOf('count: u32, at')))).toEqual([`${code.indexOf('count: u32, at')}f`, `${code.indexOf('a.count') + 2}f`])
     expect(places(rename(source, module, check, code.indexOf('a.at') + 2))).toEqual([`${code.indexOf('at: u32')}f`, `${code.indexOf('a.at') + 2}f`])
   })
 
@@ -1441,7 +1440,7 @@ func g(comptime T: type, t: T, x: u32) -> u32 => P(n: 1, x: 0).n + mk(x).n + mk(
   })
   test('a generic nothing instantiates says nothing and makes nothing', () => {
     const program = `type P = (n: u32, x: u32)
-func g(comptime T: type, comptime k: u32, t: T) -> T {
+func g(comptime T: num, comptime k: u32, t: T) -> T {
   let s = "text"
   let a = [t; k]
   return max(t, a[0])

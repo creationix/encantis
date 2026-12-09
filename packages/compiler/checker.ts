@@ -90,9 +90,14 @@ import {
   type Brand,
   type BrandFunc,
   brandOf,
+  inClass,
+  classClosure,
+  classesShown,
+  classNumbers,
   viewable,
   viewOf,
 } from './types'
+import type { ParamRT, TypeClass } from './types'
 
 // === Symbol Table ===
 
@@ -251,6 +256,10 @@ function marked(undo: () => void): void {
 // module's context that a look at real types would keep: an application of
 // a generic type, made of its stand-ins. Null outside such a look.
 let probeMarks: (() => void)[] | null = null
+
+// Whether the look being made is the declaration check of a generic with a
+// value parameter (checkGenericBody)
+let sampledLook = false
 function probeMade(undo: () => void): void {
   probeMarks?.push(undo)
 }
@@ -1747,6 +1756,8 @@ class CheckContext {
     const u = unwrap(this.resolveForwardRefsInType(element))
     if (u === RECOVERY || unresolved(element)) return
     if (u.kind === 'primitive' ? isInteger(u) && (byteSize(u) ?? 16) <= 8 : u.kind === 'pointer' && !isOptional(u)) return
+    // (a type parameter whose class holds only such integers is one)
+    if (u.kind === 'param' && inClass(u, 'int')) return
     this.error(at, `${shown}: the elements of a terminated array are integers or pointers, which end it where they are zero`)
   }
 
@@ -1759,7 +1770,7 @@ class CheckContext {
       return
     }
     const u = this.resolveForwardRefsInType(element)
-    if (unwrap(u) === RECOVERY || unresolved(element) || unresolved(u) || byteSize(u) !== null) return
+    if (unwrap(u) === RECOVERY || unresolved(element) || unresolved(u) || byteSize(u) !== null || (holdsParam(u) && !funcIn(u))) return
     this.error(at, `${shown} is no type: a function value has no place in memory, so no counted array holds one`)
   }
 
@@ -1775,9 +1786,19 @@ class CheckContext {
   // declared, compared once they all are (see typeFuncFuncs)
   private signatureChecks: { at: number; wanted: FuncRT; given: FuncRT; message: string }[] | null = []
 
+  // The classes of type arguments declared further down, checked once the
+  // module's types are declared (applyTypeFunc)
+  private classChecks: { at: number; callee: string; param: AST.Field; type: ResolvedType }[] | null = []
+
   // The types of the module are declared: what waited for them is checked.
   private typesDeclared(): void {
     this.checkPayloads()
+    const classed = this.classChecks ?? []
+    this.classChecks = null
+    for (const check of classed) {
+      const problem = classProblem(check.callee, check.param, check.type)
+      if (problem) this.error(check.at, problem)
+    }
     const signatures = this.signatureChecks ?? []
     this.signatureChecks = null
     for (const check of signatures) if (!sameSignature(check.wanted, check.given)) this.error(check.at, check.message)
@@ -2218,6 +2239,7 @@ class CheckContext {
             const signature = item.item.signature
             if (exported.kind === 'func') this.writtenAsExported(item, decl.module, exported.type, () => this.resolveSignature(signature))
             if (exported.kind === 'generic') {
+              this.classesAsExported(item, decl.module, exported.decl)
               this.importGeneric(name, exported, item.span.start, inTest)
               // The editor finds one a test imports by its import
               if (inTest) this.funcSyms.set(item.item, exported)
@@ -2308,6 +2330,39 @@ class CheckContext {
     }
     if (typeEquals(unnamed(written), unnamed(exported))) return
     this.error(item.span.start, `import '${item.name}' of '${module}' writes ${typeToString(written)}, but the module exports ${typeToString(exported)}`)
+  }
+
+  // A source import of a generic writes the classes of its type parameters
+  // as the export declares them (8.3): the file checked alone holds its
+  // calls to them.
+  private classesAsExported(item: AST.ImportItem, module: string, exported: AST.FuncDecl): void {
+    if (item.item.kind !== 'ImportFunc') return
+    if (item.item.signature.input.kind !== 'CompositeType' || !item.item.signature.input.fields.some((f) => f.comptime)) {
+      this.error(item.span.start, `import '${item.name}' of '${module}' writes no comptime parameters, but the module's '${exported.ident}' is generic`)
+      return
+    }
+    const written = genericParams({ ...exported, signature: item.item.signature }).filter(isTypeParam)
+    const declared = genericParams(exported).filter(isTypeParam)
+    const shown = (p: AST.Field) => classesShown((p.type as AST.TypeType).classes ?? []) || 'type'
+    for (const w of written) {
+      const problem = classesProblem(w)
+      if (problem) {
+        this.error(w.type.span.start, problem)
+        return
+      }
+    }
+    for (const [i, p] of declared.entries()) {
+      const w = written[i]
+      if (!w) {
+        this.error(item.span.start, `import '${item.name}' of '${module}' writes no comptime ${p.ident}: ${shown(p)}, which the module declares`)
+        return
+      }
+      const same = (a: AST.Field, b: AST.Field) => [...classClosure((a.type as AST.TypeType).classes ?? [])].sort().join() === [...classClosure((b.type as AST.TypeType).classes ?? [])].sort().join()
+      if (!same(p, w)) {
+        this.error(item.span.start, `import '${item.name}' of '${module}' writes comptime ${w.ident}: ${shown(w)}, but the module declares comptime ${p.ident}: ${shown(p)}`)
+        return
+      }
+    }
   }
 
   // The type names a signature an import of a source file writes uses, each
@@ -4241,6 +4296,13 @@ class CheckContext {
       if (size !== null) {
         return { kind: 'int', value: BigInt(size) }
       }
+      // In the declaration check, a type parameter's size is a sample
+      // number, as a value parameter is (checkGenericBody)
+      if ((this.currentInstance?.probe || this.probingParams) && holdsParam(resolvedType)) {
+        this.sampledSize = true
+        const sampled = byteSize(withParamsAs(resolvedType, sampleType(this.probeSample)))
+        return { kind: 'int', value: sampled === null ? this.probeSample : BigInt(sampled) }
+      }
     }
 
     // A cast (`x as T`, `T(x)`): the operand's value, converted as the cast
@@ -5143,6 +5205,34 @@ class CheckContext {
   private checkCompoundAssignment(stmt: AST.AssignmentStmt, targetType: ResolvedType): void {
     const op = stmt.op.slice(0, -1)
     const target = unwrap(this.resolvedFirst(stmt.span.start, targetType, `use '${stmt.op}' on`))
+    // A variable of a type parameter: as its operator does (paramOperands)
+    if (target.kind === 'param') {
+      const needed: TypeClass = ['+', '-', '*', '/'].includes(op) ? 'num' : 'int'
+      if (!inClass(target, needed)) {
+        this.error(stmt.span.start, classNeeded(`'${stmt.op}'`, target, needed))
+        this.inferExpr(stmt.value)
+        return
+      }
+      if (!SHIFT_OPS.has(op) || typeEquals(unwrap(this.inferExpr(stmt.value)), target)) {
+        this.checkExpr(stmt.value, targetType)
+        const count = this.castCount(stmt.value, target)
+        if (count !== null && SHIFT_OPS.has(op) && this.shiftTooWide(stmt.value, target, count)) return
+        const divisor = this.constantAs(stmt.value, target)
+        if (divisor?.some((c) => c.value === 0n) && this.zeroDivisor(op, target, comptimeInt(0n))) this.error(stmt.value.span.start, byZero(op, target, divisor))
+        return
+      }
+      const valueType = this.inferExpr(stmt.value)
+      const value = unwrap(valueType)
+      const width = Math.min(...(classNumbers(target.classes) ?? []).map((n) => (byteSize(n) ?? 4) * 8), 64)
+      if (value.kind === 'comptime_int') {
+        if (value.value < 0n || value.value >= BigInt(width)) {
+          this.error(stmt.value.span.start, `shift count ${value.value} is not below the width of every type ${target.name}: ${classesShown(target.classes)} may be, which is ${width} bits at least`)
+        } else this.coerce(stmt.value, valueType, primitive('u32'))
+      } else if (!typeEquals(value, target)) {
+        this.error(stmt.span.start, `${noOperator(stmt.op, targetType, valueType)}: a value of the type parameter ${target.name} meets one of ${target.name} or a constant`)
+      }
+      return
+    }
     if (target.kind !== 'primitive') {
       // p += n moves a pointer: n is an integer that fits an address.
       const valueType = this.inferExpr(stmt.value)
@@ -5170,6 +5260,18 @@ class CheckContext {
       if (value.kind === 'comptime_int') {
         this.coerce(stmt.value, valueType, stripMax(targetType))
         this.checkShiftCount(stmt.span.start, stmt.value, targetType)
+      } else if (value.kind === 'param') {
+        // A count of an int type parameter is an integer count (8.3)
+        if (!inClass(value, 'int')) {
+          this.error(stmt.value.span.start, classNeeded(`'${stmt.op}'`, value, 'int'))
+          return
+        }
+        const bits = BigInt((byteSize(target) ?? 4) * 8)
+        const over = this.constantAs(stmt.value, value)?.find((c) => c.value < 0n || c.value >= bits)
+        if (over) {
+          this.error(stmt.value.span.start, `shift count ${over.value} is not below the width of ${typeToString(targetType)}, ${bits} bits`)
+          return
+        }
       } else if (!isInteger(value)) {
         this.error(stmt.value.span.start, `'${stmt.op}' needs an integer count, not ${typeToString(valueType)}`)
         return
@@ -5999,6 +6101,9 @@ class CheckContext {
       case 'TypeRef': {
         // Record reference to type: the module's, whatever is in scope, but
         // for a generic type a test imports, where the test is
+        // A type parameter of a generic's body checked once (probe)
+        const param = this.lookup(type.name)
+        if (param?.kind === 'type' && unwrap(param.type).kind === 'param') return param.type
         const sym = this.typeFuncNamed(type.name)
         this.recordReference(type.name, type.span.start, sym !== this.moduleScope.symbols.get(type.name))
         if (sym && sym.kind === 'type') {
@@ -6741,7 +6846,7 @@ class CheckContext {
     const mutable = (h.kind === 'pointer' || h.kind === 'slice') && !!h.mutable
     const u = unwrap(type)
     if (u.kind !== 'array') {
-      const held = u.kind === 'tuple' || u.kind === 'primitive' || u.kind === 'pointer' || u.kind === 'slice'
+      const held = u.kind === 'tuple' || u.kind === 'primitive' || u.kind === 'pointer' || u.kind === 'slice' || u.kind === 'param'
       return held ? pointer(type, mutable) : null
     }
     const sizes: number[] = []
@@ -8008,7 +8113,7 @@ class CheckContext {
     const struct = unwrap(type)
     if (struct.kind === 'enum') return fail(enumAsValue(typeToString(type), struct))
     if (struct.kind !== 'tuple') {
-      return fail(`${typeToString(type)} is not a struct or tuple type: it has no constructor; to convert a number write x as T`)
+      return fail(`${typeToString(type)} is not a struct or tuple type: it has no constructor; to convert a number write x as ${typeToString(type)}`)
     }
     this.constructAsTuple(expr, this.checkFieldArgs(expr.args, expr.span.start, struct, typeToString(type)))
     return type
@@ -8040,7 +8145,9 @@ class CheckContext {
   private requirement(offset: number, message: string): void {
     if (this.currentInstance) {
       const said = this.atSource(offset, message).message
-      if (this.errors.some((e) => e.message === said)) {
+      // (a generic's body checked once says it once in that body)
+      const since = this.currentInstance.probe ? this.bodyCheckFrom : 0
+      if (this.errors.slice(since).some((e) => e.message === said)) {
         this.errorsReported++
         return
       }
@@ -8471,7 +8578,10 @@ class CheckContext {
     kind: 'float' | 'integer' | 'numeric',
     fixed: ResolvedType | null = null,
   ): ResolvedType {
-    const accepts = kind === 'float' ? isFloat : kind === 'integer' ? isInteger : isNumeric
+    // A type parameter is accepted where its classes are what is wanted (8.3)
+    const cls: TypeClass = kind === 'float' ? 'float' : kind === 'integer' ? 'int' : 'num'
+    const plainAccepts = kind === 'float' ? isFloat : kind === 'integer' ? isInteger : isNumeric
+    const accepts = (t: ResolvedType) => (unwrap(t).kind === 'param' ? inClass(t, cls) : plainAccepts(t))
     const wanted = kind === 'float' ? 'a float type' : kind === 'integer' ? 'an integer type' : 'a numeric type'
     // What checking goes on with after an operand of the wrong kind: a refused
     // value, which what the call is used for says nothing more of
@@ -8490,7 +8600,8 @@ class CheckContext {
     for (const [i, type] of types.entries()) {
       if (fromOthers[i]) continue
       if (!accepts(type)) {
-        this.error(args[i].value.span.start, `${name} requires ${wanted}, got ${typeToString(type)}`)
+        const param = unwrap(type)
+        this.error(args[i].value.span.start, param.kind === 'param' ? classNeeded(name, param, cls) : `${name} requires ${wanted}, got ${typeToString(type)}`)
         return fallback
       }
       const plain = stripMax(type)
@@ -8604,7 +8715,9 @@ class CheckContext {
   private retypeShift(expr: AST.Expr, type: ResolvedType): boolean {
     const shift = this.shiftOf(expr)
     const to = unwrap(type)
-    if (!shift || to.kind !== 'primitive' || !isInteger(to)) return false
+    // (a value of an int type parameter is one of an integer type)
+    const param = to.kind === 'param' && inClass(to, 'int')
+    if (!shift || (!param && (to.kind !== 'primitive' || !isInteger(to)))) return false
     const plain = stripMax(type)
     this.coerce(shift.left, this.constantShifts.get(shift) as ResolvedType, plain)
     for (let e: AST.Expr = expr; ; e = groupedExpr(e) as AST.Expr) {
@@ -8612,7 +8725,7 @@ class CheckContext {
       this.coercions.delete(e)
       if (e === shift) break
     }
-    if (this.looking === 0) this.settleShift(shift, plain)
+    if (this.looking === 0 && !param) this.settleShift(shift, plain)
     return true
   }
 
@@ -8634,8 +8747,126 @@ class CheckContext {
       return `${said}: only a many-pointer moves (cast it, as [*]${typeToString(held.kind === 'array' ? held.element : target)})`
     }
     // It moves by elements, so an element has a size
-    if ((byteSize(held.element) ?? 0) === 0) return `${said}: a many-pointer to ${typeToString(held.element)}, which has no size, can't be moved`
+    if (!holdsParam(held.element) && (byteSize(held.element) ?? 0) === 0) return `${said}: a many-pointer to ${typeToString(held.element)}, which has no size, can't be moved`
     return null
+  }
+
+  // An operator on a value of a type parameter, in a generic's body checked
+  // once (8.3): `+ - * /` need num, `%`, the bitwise operators and the
+  // shifts int, `==` and `!=` eq, and the order ord. The other operand is
+  // of the same parameter, or a constant that is a value of every type the
+  // parameter may be; the result is of the parameter, or a bool.
+  // A constant shift count cast to a type parameter, as each type of the
+  // class converts it: the smallest such count, and its type's width
+  private castCount(expr: AST.Expr, param: ParamRT): { count: bigint; width: number } | null {
+    const converted = this.constantAs(expr, param)
+    if (!converted) return null
+    for (const c of converted) if (c.value < 0n || c.value >= BigInt(c.width)) return { count: c.value, width: c.width }
+    return converted[0] ? { count: converted[0].value, width: converted[0].width } : null
+  }
+
+  // A constant given a type parameter's type (8 as T, 8:T), as each number
+  // type of its class converts it, with that type's width in bits
+  private constantAs(expr: AST.Expr, param: ParamRT): { value: bigint; width: number; type: ResolvedType }[] | null {
+    const e = ungrouped(expr)
+    const operand = e.kind === 'CastExpr' ? e.expr : e.kind === 'AnnotationExpr' ? e.expr : e
+    const value = this.evalComptimeExpr(operand)
+    if (!value || (value.kind !== 'int' && value.kind !== 'float')) return null
+    const all: { value: bigint; width: number; type: ResolvedType }[] = []
+    for (const t of classNumbers(param.classes) ?? []) {
+      const converted = e.kind === 'CastExpr' ? castConstant(value, t) : value
+      if (converted?.kind === 'int') all.push({ value: converted.value, width: (byteSize(t) ?? 4) * 8, type: t })
+    }
+    return all.length > 0 ? all : null
+  }
+
+  private shiftTooWide(at: AST.Expr, param: ParamRT, { count, width }: { count: bigint; width: number }): boolean {
+    if (count >= 0n && count < BigInt(width)) return false
+    this.error(at.span.start, `shift count ${count} is not below the width of every type ${param.name}: ${classesShown(param.classes)} may be, which is ${width} bits at least`)
+    return true
+  }
+
+  // A division of a value of an integer type parameter by the constant 0,
+  // which traps whatever the type
+  private zeroDivisor(op: string, param: ParamRT, other: ResolvedType): boolean {
+    if (op !== '/' && op !== '%') return false
+    const numbers = classNumbers(param.classes)
+    if (!numbers?.some(isInteger)) return false
+    return other.kind === 'comptime_int' && other.value === 0n
+  }
+
+  private paramOperands(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType): ResolvedType {
+    const op = expr.op
+    const comparison = COMPARISON_OPS.has(op)
+    const onLeft = unwrap(leftType).kind === 'param'
+    const [paramSide, otherSide] = onLeft ? [leftType, rightType] : [rightType, leftType]
+    const otherExpr = onLeft ? expr.right : expr.left
+    const param = unwrap(paramSide) as ParamRT
+    const other = unwrap(otherSide)
+    const needed: TypeClass = op === '==' || op === '!=' ? 'eq' : comparison ? 'ord' : ['+', '-', '*', '/'].includes(op) ? 'num' : 'int'
+    const result = comparison ? primitive('bool') : paramSide
+    // What the class gives first: x + n is no + of a T that may be no number
+    if (!inClass(param, needed) && (other.kind === 'param' || isComptimeNumber(other))) {
+      this.error(expr.span.start, classNeeded(`'${op}'`, param, needed))
+      return comparison ? result : RECOVERY
+    }
+    if (other.kind === 'param') {
+      if (!typeEquals(param, other)) {
+        this.error(expr.span.start, `mismatched operands for '${op}': ${typeToString(leftType)} and ${typeToString(rightType)}`)
+        return comparison ? result : RECOVERY
+      }
+      // A constant cast to the type parameter, x / (0 as T), x << (8 as T),
+      // is as the constant is, converted (0.5 as T is 0 for an integer T)
+
+    } else if (isComptimeNumber(other)) {
+      if (SHIFT_OPS.has(op) && onLeft) {
+        // A constant count is below the width of each type it may be
+        const numbers = classNumbers(param.classes) ?? []
+        const width = Math.min(...numbers.map((n) => (byteSize(n) ?? 4) * 8), 64)
+        if (other.kind !== 'comptime_int') {
+          this.error(otherExpr.span.start, `shift count must be an integer, not ${typeToString(other)}`)
+          return RECOVERY
+        }
+        const count = other.value
+        if ((count < 0n || count >= BigInt(width))) {
+          this.error(otherExpr.span.start, `shift count ${count} is not below the width of every type ${param.name}: ${classesShown(param.classes)} may be, which is ${width} bits at least`)
+          return RECOVERY
+        }
+        this.coerce(otherExpr, otherSide, primitive('u32'))
+      } else if (!typeAssignable(paramSide, otherSide)) {
+        this.error(otherExpr.span.start, constantNotOfParam(other, param))
+        return comparison ? result : RECOVERY
+      } else {
+        this.coerce(otherExpr, otherSide, paramSide)
+      }
+    } else {
+      this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: a value of the type parameter ${param.name} meets one of ${param.name} or a constant`)
+      return comparison ? result : RECOVERY
+    }
+    if (!inClass(param, needed)) {
+      this.error(expr.span.start, classNeeded(`'${op}'`, param, needed))
+      return comparison ? result : RECOVERY
+    }
+    // A constant divisor or shift count, whichever side the type parameter
+    // came from: x / 0, 1 / (0 as T), 1 << (8 as T)
+    const converted = this.constantAs(expr.right, param)
+    if (converted?.some((c) => c.value === 0n) && this.zeroDivisor(op, param, comptimeInt(0n))) {
+      this.error(expr.right.span.start, byZero(op, param, converted))
+      return RECOVERY
+    }
+    if (SHIFT_OPS.has(op) && unwrap(rightType).kind === 'param') {
+      const count = this.castCount(expr.right, param)
+      if (count !== null && this.shiftTooWide(expr.right, param, count)) return RECOVERY
+    }
+    return result
+  }
+
+  // A unary operator on a value of a type parameter: `-` needs num, `~` int
+  private paramOperand(expr: AST.UnaryExpr, operandType: ResolvedType, needed: TypeClass): ResolvedType {
+    const param = unwrap(operandType) as ParamRT
+    if (inClass(param, needed)) return operandType
+    this.error(expr.span.start, classNeeded(`'${expr.op}'`, param, needed))
+    return RECOVERY
   }
 
   inferBinary(expr: AST.BinaryExpr): ResolvedType {
@@ -8672,6 +8903,11 @@ class CheckContext {
       }
       return ['==', '!=', '<', '>', '<=', '>=', '&&', '||'].includes(expr.op) ? primitive('bool') : RECOVERY
     }
+    return this.inferBinaryOf(expr, leftType, rightType)
+  }
+
+  // A binary operator on operands of the types given
+  private inferBinaryOf(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType): ResolvedType {
     const op = expr.op
 
     if (op === '&&' || op === '||') {
@@ -8682,6 +8918,51 @@ class CheckContext {
 
     const left = unwrap(leftType)
     const right = unwrap(rightType)
+    // A shift of another value by a count of a type parameter is the shift
+    // by an integer count, which an int's is: 1 << n is as wide as its place
+    // (a constant shifted has the count's type until its place gives it one)
+    // A shift of another value by a count of a type parameter: a constant
+    // shifted has the count's type until its place gives it one, 1 << n; a
+    // value as wide as any count keeps its type, x << n of a u64
+    if (SHIFT_OPS.has(op) && left.kind !== 'param' && right.kind === 'param') {
+      if (!inClass(right, 'int')) {
+        this.error(expr.span.start, classNeeded(`'${op}'`, right, 'int'))
+        return RECOVERY
+      }
+      // (its count is checked at the width its place gives it, in each
+      // instance)
+      if (left.kind === 'comptime_int') {
+        this.constantShifts.set(expr, leftType)
+        return rightType
+      }
+      const width = isInteger(left) ? (byteSize(left) ?? 0) : 0
+      // A rotation keeps the left operand's width, whatever the count's
+      const rotation = op === '<<<' || op === '>>>'
+      if (width === 0) {
+        this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: only an integer is shifted`)
+        return RECOVERY
+      }
+      if (width < 8 && !rotation) {
+        this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: the shift is as wide as the wider of the two, which depends on ${right.name}; cast the count, as in x ${op} (n as u32)`)
+        return RECOVERY
+      }
+      const value = this.constantAs(expr.right, right)
+      const bits = BigInt(width * 8)
+      const over = value?.find((c) => c.value < 0n || c.value >= bits)
+      if (over) {
+        this.error(expr.right.span.start, `shift count ${over.value} is not below the width of ${typeToString(leftType)}, ${bits} bits`)
+        return RECOVERY
+      }
+      return stripMax(leftType)
+    }
+    // A constant shifted by a count of a type parameter, beside an integer,
+    // has that integer's type, as it has beside one in any shift: x | (1 << n)
+    const retyped =
+      (left.kind === 'param' && this.shiftOf(expr.left) && isInteger(right) && right.kind === 'primitive' && this.retypeShift(expr.left, rightType)) ||
+      (right.kind === 'param' && this.shiftOf(expr.right) && isInteger(left) && left.kind === 'primitive' && this.retypeShift(expr.right, leftType))
+    if (retyped) return this.inferBinaryOf(expr, left.kind === 'param' ? rightType : leftType, right.kind === 'param' ? leftType : rightType)
+    // A type parameter has the operators of its classes (8.3)
+    if (left.kind === 'param' || right.kind === 'param') return this.paramOperands(expr, leftType, rightType)
     // An integer division by the constant 0 always traps (#226)
     // (of an integer type: two constants divide as floats where a float is
     // wanted, so theirs is told once their type is settled, refuseZeroDivisors)
@@ -9251,6 +9532,11 @@ class CheckContext {
       this.error(expr.span.start, `${prefix}cannot assign ${typeToString(actual)} to ${typeToString(expected)}${why}`)
       return
     }
+    // A constant for a type parameter is a value of each type it may be
+    if (to.kind === 'param' && (from.kind === 'comptime_int' || from.kind === 'comptime_float') && !typeAssignable(expected, from)) {
+      this.error(expr.span.start, `${prefix}${constantNotOfParam(from, to)}`)
+      return
+    }
     if (!elementwise && !typeAssignable(expected, fitting)) {
       const step = from.kind === 'comptime_int' && to.kind === 'primitive' && comptimeIntFits(from.value, to) ? stepOutside(to, from) : null
       const why = step ? `: one of its steps is ${typeToString(step)}`
@@ -9510,6 +9796,7 @@ class CheckContext {
         this.requireBool(expr.operand, operandType, `operand of '!'`)
         return primitive('bool')
       case '-':
+        if (operand.kind === 'param') return this.paramOperand(expr, operandType, 'num')
         // A negated literal is that literal (-128 is an i8); the steps of a
         // computed one stay its steps.
         if (operand.kind === 'comptime_int') return keepInexact(operand, comptimeInt(-operand.value, false, operandSteps(operand)), (v) => -v)
@@ -9522,6 +9809,7 @@ class CheckContext {
         // The operand's range doesn't survive: -x of a u32#8 isn't below 8.
         return stripMax(operandType)
       case '~':
+        if (operand.kind === 'param') return this.paramOperand(expr, operandType, 'int')
         // A bit pattern: ~3 is -4, and in a u32 it's 0xfffffffc.
         if (operand.kind === 'comptime_int') return keepInexact(operand, comptimeInt(~operand.value, true, operandSteps(operand)), (v) => ~v)
         if (!isInteger(operand)) {
@@ -11124,7 +11412,8 @@ class CheckContext {
     if (fn) {
       const why = fn === unwrap(resolvedType) ? 'a function' : `it holds a ${typeToString(fn)}, and a function`
       this.error(expr.span.start, `cannot take sizeof of ${typeToString(resolvedType)}: ${why} has no run-time value yet`)
-    } else if (size === null) {
+    } else if (size === null && !holdsParam(resolvedType)) {
+      // (a type parameter's size is its instance's)
       this.error(expr.span.start, `sizeof: cannot compute size of dynamically sized type`)
     }
     // sizeof always returns u32 (natural size type for WebAssembly)
@@ -11242,6 +11531,8 @@ class CheckContext {
         reject(at, `a parameter of type 'type' must be comptime: write 'comptime T: type'`)
       } else if (!/^[A-Z]/.test(p.ident)) {
         reject(at, `a type parameter's name starts with an upper-case letter: write 'comptime T: type'`)
+      } else if (classesProblem(p)) {
+        reject(p.type.span.start, classesProblem(p) as string)
       } else if (typeParams.has(p.ident)) {
         reject(at, `type parameter '${p.ident}' is declared twice`)
       } else if (this.isTypeName(p.ident)) {
@@ -11346,7 +11637,8 @@ class CheckContext {
         } else if (kindOf(p) === 'func') {
           if (names.has(name)) reject(p.span.start, `parameter '${name}' is declared twice`)
           names.add(name)
-        } else if (names.has(name)) reject(p.span.start, `type parameter '${name}' is declared twice`)
+        } else if (classesProblem(p)) reject(p.type.span.start, classesProblem(p) as string)
+        else if (names.has(name)) reject(p.span.start, `type parameter '${name}' is declared twice`)
         else if (this.isTypeName(name)) reject(p.span.start, `type parameter '${name}' has the name of a type declared in this module`)
         else if (this.variantNames.has(name)) reject(p.span.start, `type parameter '${name}' has the name of a variant declared in this module`)
         names.add(name)
@@ -11472,7 +11764,8 @@ class CheckContext {
       if (!inCopy && a.funcArg.kind === 'IdentExpr') this.collectFuncEarly(a.funcArg.name)
       const value = inCopy ?? this.evalComptimeArg(name, p, a.funcArg, a.place.replace(/ of '.*'$/, ''), owner)
       if (value?.kind !== 'func') return null
-      if (value.shown) {
+      // (in a look at a generic's body, its function parameter stands for one)
+      if (value.shown && !this.currentInstance?.probe) {
         this.error(a.funcArg.span.start, `${a.place} must be a function declared at module level: a generic type is given no nested function or function of a test`)
         return null
       }
@@ -11604,6 +11897,20 @@ class CheckContext {
     if (vague >= 0) {
       this.error(type.args[vague].span.start, `type argument ${params[vague].ident} of '${name}' must be a concrete type`)
       return RECOVERY
+    }
+    for (const [i, p] of params.entries()) {
+      const a = args[i]
+      // (a type declared further down is checked once it is: a generic
+      // type's body does nothing with its parameter but hold it)
+      if (typeof a !== 'bigint' && !isBrandFunc(a) && isTypeParam(p) && unwrap(a).kind === 'forward_ref' && this.classChecks) {
+        this.classChecks.push({ at: type.args[i]?.span.start ?? at, callee: name, param: p, type: a })
+        continue
+      }
+      const problem = typeof a === 'bigint' || isBrandFunc(a) || !isTypeParam(p) || unresolved(a) || unwrap(a).kind === 'forward_ref' ? null : classProblem(name, p, a)
+      if (problem) {
+        this.error(type.args[i]?.span.start ?? at, problem)
+        return RECOVERY
+      }
     }
 
     const owner = typefunc.owner
@@ -11947,6 +12254,12 @@ class CheckContext {
       if (pending) {
         return fail(expr.span.start, `type argument ${p} of '${name}' uses type '${pending}' before it is declared`)
       }
+    }
+
+    // A type argument is of the classes its parameter declares (8.3)
+    for (const p of params) {
+      const problem = isTypeParam(p) ? classProblem(name, p, bound.get(p.ident as string) as ResolvedType) : null
+      if (problem) return fail(expr.span.start, problem)
     }
 
     // A function given for a comptime parameter has to be of the type the
@@ -12709,21 +13022,35 @@ class CheckContext {
     return looked
   }
 
-  private probe(of: AST.FuncDecl, index: number): void {
+  private probe(of: AST.FuncDecl, index: number, value = 1n): void {
     const comptimeParams = genericParams(of).filter((p) => p.comptime)
-    const typeParams = new Map<string, Symbol>(comptimeParams.filter(isTypeParam).map((p) => [p.ident as string, { kind: 'type', type: RECOVERY, unique: false }]))
+    const params = new Map(comptimeParams.filter(isTypeParam).map((p) => [p.ident as string, paramType(p, of)]))
+    const typeParams = new Map<string, Symbol>([...params].map(([name, type]) => [name, { kind: 'type', type, unique: false }]))
+    // A function parameter's type may name a value parameter, (*[n]u8) -> u8:
+    // the sample number there too
+    // Each value parameter has a sample of its own (sampleOf)
+    const valueParams = comptimeParams.filter((p) => !isTypeParam(p))
+    for (const [j, p] of valueParams.entries()) {
+      if (p.ident && /^[a-z]/.test(p.ident)) {
+        const n: ComptimeValue = { kind: 'int', value: sampleOf(value, j) }
+        typeParams.set(p.ident, { kind: 'def', type: comptimeInt(n.value), value: n, valueParam: true })
+      }
+    }
     const outer = this.currentScope
     this.currentScope = { parent: this.moduleScope, symbols: typeParams }
     let held: ComptimeValue[]
+    this.probingParams = true
     try {
       held = comptimeParams.map((p): ComptimeValue => {
-        if (isTypeParam(p)) return { kind: 'type', type: RECOVERY }
+        if (isTypeParam(p)) return { kind: 'type', type: params.get(p.ident as string) as ResolvedType }
         const type = this.resolveType(p.type)
-        if (type.kind === 'func') return { kind: 'func', name: p.ident as string, type, shown: p.ident ?? undefined }
-        return { kind: 'int', value: 1n }
+        const fn = unwrap(type)
+        if (fn.kind === 'func') return { kind: 'func', name: p.ident as string, type: fn, shown: p.ident ?? undefined }
+        return { kind: 'int', value: sampleOf(value, valueParams.indexOf(p)) }
       })
     } finally {
       this.currentScope = outer
+      this.probingParams = false
     }
     const decl = bindTypes(of, comptimeParams, held, index * INSTANCE_STRIDE)
     decl.ident = `${of.ident}<>`
@@ -12759,10 +13086,10 @@ class CheckContext {
   // was: the look adds to them only (a Map and a Set keep the order things
   // are added in), and what it added is of no code (codegen reads them as
   // the program's: the types of usesMemory, the literals settleLiterals lays out).
-  private onlyNames(look: () => void): void {
+  private onlyNames(look: () => void, names = true): void {
     // What names are, kept; and the scratch of one application of a generic
     // type, cleared at the next (applyMade), which nothing reads after it
-    const kept = new Set<unknown>([this.references, this.symbolRefs, this.fieldDecls, this.firstUses, this.varFrames, this.applyMade, this.fieldUses])
+    const kept = new Set<unknown>(names ? [this.references, this.symbolRefs, this.fieldDecls, this.firstUses, this.varFrames, this.applyMade, this.fieldUses] : [this.applyMade])
     type Table = Map<unknown, unknown> | Set<unknown> | unknown[]
     // Each Map and Set notes the keys the look adds to it, which are taken
     // out after it: as many as it added, not as many as the table holds.
@@ -12815,8 +13142,87 @@ class CheckContext {
     if (changed) throw new Error(`a look at a generic changed what '${changed}' held before it`)
   }
 
+  // A look that keeps nothing of what it did
+  private withoutNames(look: () => void): void {
+    this.onlyNames(look, false)
+  }
+
   // The generics probeGenerics has looked at
   private probed = new Set<AST.FuncDecl>()
+
+  // The generics whose body was refused where it is declared
+  private refusedBodies = new Map<AST.FuncDecl, Set<number>>()
+
+  // A generic's body is checked once, where it is declared, for every type
+  // it could be given (reference 8.3): each type parameter is a type of its
+  // own (ParamRT), which has what its classes give it and nothing more, and
+  // each comptime function parameter a function of its type. Its errors are
+  // said at the generic's own offsets, without an instance; an instance
+  // then says only what depends on its arguments (a range, a length).
+  // A value parameter stands for a number: the body is checked for two, 1
+  // and 2, and an error is said only where both have it, so that what a
+  // length decides is left to the instances. The check is a look: nothing
+  // it does but its errors is kept.
+  private checkGenericBody(of: AST.FuncDecl): void {
+    if (of.span.end >= INSTANCE_STRIDE) return
+    const valued = genericParams(of).some((p) => p.comptime && isValueParam(p))
+    const errorsOf = (value: bigint): TypeError[] => {
+      this.probed.add(of)
+      const index = MAX_INSTANCES - this.probed.size - this.bodyChecks++
+      if (index <= this.instances.length + 1) return []
+      const from = this.errors.length
+      this.bodyCheckFrom = from
+      this.probeSample = value
+      let found: TypeError[] = []
+      const outer = sampledLook
+      sampledLook = valued || sizesSampled(of)
+      try {
+        this.withoutNames(() => {
+          this.probe(of, index, value)
+          found = this.errors.slice(from)
+        })
+      } finally {
+        sampledLook = outer
+      }
+      this.probed.delete(of)
+      return found
+    }
+    this.sampledSize = false
+    let errors = errorsOf(1n)
+    // Where a value parameter or the size of a type parameter is among the
+    // numbers, the check gives it sample numbers, and an error is the
+    // declaration's only where each sample has it: what one number decides
+    // (a length, a range, an index proven by a length, comptime arithmetic)
+    // is the instance's.
+    const sampled = valued || this.sampledSize
+    // ... so the declaration says only what no number decides: a name, a
+    // class, what a parameter may be
+    // (and in which no length or constant a sample may have made is shown)
+    // An error that shows no number at all is no number's either.
+    if (sampled) errors = errors.filter((e) => !numbersError(e.message) && !/\[\d|\bint\(|\bfloat\(/.test(e.message) && (NO_NUMBERS_ERRORS.some((r) => r.test(e.message)) || !/(?<![\w.])\d/.test(e.message.replace(/^(argument \d+|receiver): /, ''))))
+    for (const value of SAMPLES) {
+      if (!sampled || errors.length === 0) break
+      const again = errorsOf(value)
+      errors = errors.filter((e) => again.some((f) => f.offset === e.offset && f.message === e.message))
+    }
+    if (errors.length === 0) return
+    this.refusedBodies.set(of, new Set(errors.map((e) => e.offset)))
+    for (const error of errors) this.error(error.offset, error.message, error.notes)
+  }
+
+  // Where the errors of the declaration check being made start
+  private bodyCheckFrom = 0
+
+  // The sample number the declaration check gives a comptime value
+  // parameter, and the size of a type parameter, and whether that size
+  // was used
+  private probeSample = 1n
+  // Whether the declaration check resolves its function parameters' types
+  private probingParams = false
+  private sampledSize = false
+
+  // How many declaration checks were made, each at offsets of its own
+  private bodyChecks = 0
 
   // Instance bodies are checked when the checker is at rest, each as a function
   // of the module that declares the generic: a generic's body sees its own
@@ -12847,6 +13253,9 @@ class CheckContext {
   // A generic's body is checked per instance, with its types filled in, and
   // not where it is declared.
   private skipGenericBody(decl: AST.FuncDecl): void {
+    // Its body is checked once, for every type it could be given
+    const sym = decl.ident ? this.moduleScope.symbols.get(decl.ident) : undefined
+    if (sym?.kind === 'generic' && sym.decl === decl && sym.valid && sym.owner === this) this.checkGenericBody(decl)
     this.literalSlots.set(decl, this.pendingLiterals.length)
     // The parameters and named results of the functions nested in it take
     // no def's name (3.4): said here, as its own are, whether or not
@@ -13579,16 +13988,25 @@ class CheckContext {
       const uses = applying.from.map((use) => ({ offset: use.offset, message: 'required from', ...(use.in === this || !use.in.filePath ? {} : { path: use.in.filePath }) }))
       notes = [...(notes ?? []), ...uses]
     }
+    // An instance of a generic whose body was refused where it is declared
+    // says nothing more: its errors are the body's, said there.
+    const of = offset >= INSTANCE_STRIDE ? this.instances[Math.floor(offset / INSTANCE_STRIDE) - 1]?.of : undefined
+    const refused = of && this.refusedBodies.get(of)
+    if (refused && (!numbersError(message) || refused.has(offset % INSTANCE_STRIDE))) return
     const error = this.atSource(offset, message, notes)
     // One error for one mistake, also where a name nothing declares is met
     // again once a name like it is declared, and a hint comes with it.
     const said = withoutHint(error.message)
     if (!this.errors.some((e) => e.offset === error.offset && withoutHint(e.message) === said)) {
       this.errors.push(error)
-      marked(() => {
+      const undo = () => {
         const at = this.errors.indexOf(error)
         if (at >= 0) this.errors.splice(at, 1)
-      })
+      }
+      marked(undo)
+      // (a declaration check that gives value parameters samples keeps no
+      // error of another module either: its numbers are no program's)
+      if (sampledLook) probeMade(undo)
     }
     const inst = offset >= INSTANCE_STRIDE ? this.instances[Math.floor(offset / INSTANCE_STRIDE) - 1] : undefined
     if (inst) this.errorsIn.set(error, { inst, message })
@@ -13803,6 +14221,106 @@ export function isGenericDecl(decl: AST.FuncDecl): boolean {
   return isGenericSignature(decl.signature)
 }
 
+// The numbers the declaration check of a generic gives a value parameter
+// and a type parameter's size, after 1 (checkGenericBody)
+const SAMPLES = [2n, 3n, 5n, 8n, 64n, 1000n]
+
+// Whether an error is one of what numbers decide (8.3): a length, a range,
+// an index a length proves, comptime arithmetic. Where a value parameter or
+// a type parameter's size is among the numbers, such an error is its
+// instance's, never the declaration's (checkGenericBody); an instance of a
+// body refused where it is declared says it still. Each is told by how its
+// message starts.
+const NUMBERS_ERRORS = [
+  /^index -?\d+ out of bounds/,
+  /^range -?\d+\.\.-?\d+ is out of bounds/,
+  /^array length /,
+  /^array \[/,
+  /^repeat count /,
+  /^a range of \d+ /,
+  /^runtime index /,
+  /^index .* requires 'if let' or '\?\?'/,
+  /^integer '[/%]=?' by zero/,
+  /divides by zero$/,
+  /^type .* is too large: \d+ bytes/,
+  /^(argument \d+: |receiver: )?cannot assign (int|float)\(/,
+]
+// What the declaration check of a generic with a value parameter, or that
+// takes a type parameter's size, says: what no number decides
+const NO_NUMBERS_ERRORS = [
+  /^unknown (identifier|type|function)/,
+  /^no (function|field) '/,
+  / needs \w+ to be (num|int|float|eq|ord)\b/,
+  /^'[^']+' needs \w+: /,
+  /comptime (value|function) parameter/,
+  /is already declared/,
+  /expecte(d|s) \d+ arguments?/,
+  /is not a struct or tuple type: it has no constructor/,
+  /^cannot make \w+ optional/,
+  /a value of the type parameter/,
+  /^operand of '.' must be bool, not \w+$/,
+  /^(argument \d+: |receiver: )?cannot assign /,
+  /^shift count must be an integer/,
+  /a type parameter casts to and from a number/,
+  /^class '/,
+  /^no type is both/,
+]
+
+// A division of a value of a type parameter by the constant 0
+function byZero(op: string, param: ParamRT, divisors: { value: bigint; type?: ResolvedType }[]): string {
+  const numbers = classNumbers(param.classes) ?? []
+  if (numbers.every(isInteger) && divisors.every((d) => d.value === 0n)) return `integer '${op}' by zero: it always traps`
+  const zero = divisors.find((d) => d.value === 0n)?.type
+  return `integer '${op}' by zero: it traps where ${param.name} is ${zero ? typeToString(zero) : 'an integer type, such as i8'}`
+}
+
+function numbersError(message: string): boolean {
+  return NUMBERS_ERRORS.some((r) => r.test(message))
+}
+
+// The sample a value parameter is given, the j-th of its generic: apart
+// from the others' (a - b is no sample 0)
+function sampleOf(sample: bigint, j: number): bigint {
+  return sample * BigInt(j + 1) + BigInt(j * 7)
+}
+
+// Whether a generic takes the size of a type that holds a type parameter
+// of its own, which its declaration check gives a sample
+function sizesSampled(of: AST.FuncDecl): boolean {
+  const types = new Set(genericParams(of).filter((p) => p.comptime && isTypeParam(p)).map((p) => p.ident as string))
+  let found = false
+  const visit = (n: unknown, inSizeof: boolean): void => {
+    if (found || n === null || typeof n !== 'object' || n instanceof Uint8Array) return
+    if (Array.isArray(n)) {
+      for (const x of n) visit(x, inSizeof)
+      return
+    }
+    const k = n as { kind?: string; name?: string }
+    if (inSizeof && k.kind === 'TypeRef' && k.name && types.has(k.name)) found = true
+    const into = inSizeof || k.kind === 'SizeofExpr'
+    for (const v of Object.values(n)) visit(v, into)
+  }
+  visit(of, false)
+  return found
+}
+
+// A number type of the sample size given, for a type parameter's size in
+// the declaration check
+function sampleType(sample: bigint): ResolvedType {
+  return primitive(sample === 1n ? 'u8' : sample === 2n ? 'u16' : sample === 3n ? 'u32' : 'u64')
+}
+
+// A type with each type parameter in it replaced, where it holds one by
+// value or in an array (null for anything else)
+function withParamsAs(type: ResolvedType, by: ResolvedType, depth = 0): ResolvedType {
+  if (depth > 32) return type
+  const t = unwrap(type)
+  if (t.kind === 'param') return by
+  if (t.kind === 'array') return { ...t, element: withParamsAs(t.element, by, depth + 1) }
+  if (t.kind === 'tuple') return { ...t, fields: t.fields.map((f) => ({ ...f, type: withParamsAs(f.type, by, depth + 1) })) }
+  return type
+}
+
 function genericParams(decl: AST.FuncDecl): AST.Field[] {
   return (decl.signature.input as AST.CompositeType).fields
 }
@@ -13885,6 +14403,54 @@ function isBrandFunc(a: unknown): a is BrandFunc {
 function brandKeyOf(f: BrandFunc): string {
   const origin = f.origin as { ctx: CheckContext; name: string }
   return `${origin.ctx.filePath ?? ''}:${origin.name}`
+}
+
+// The type a type parameter is in its generic's body, checked once (8.3)
+function paramType(param: AST.Field, of: AST.FuncDecl): ParamRT {
+  return { kind: 'param', name: param.ident as string, classes: (param.type as AST.TypeType).classes ?? [], of }
+}
+
+// Whether a type holds a type parameter, a generic's checked once (8.3)
+function holdsParam(type: ResolvedType): boolean {
+  return heldIn(type, (t): t is ParamRT => t.kind === 'param') !== null
+}
+
+// What a type parameter is told where it lacks the class an operation needs
+function classNeeded(what: string, param: ParamRT, needed: TypeClass): string {
+  const fix = `declare comptime ${param.name}: ${classesShown([...param.classes, needed])}`
+  const is = param.classes.length > 0 ? `, and ${param.name} is ${classesShown(param.classes)}` : ''
+  return `${what} needs ${param.name} to be ${needed}${is}: ${fix}`
+}
+
+// What a constant is told where it is no value of some type a type
+// parameter may be: the first such type
+function constantNotOfParam(constant: ResolvedType, param: ParamRT): string {
+  const numbers = classNumbers(param.classes)
+  const shown = constant.kind === 'comptime_int' ? String(constant.value) : constant.kind === 'comptime_float' ? String(constant.value) : typeToString(constant)
+  if (!numbers) return `${shown} is not a value of the type parameter ${param.name}${param.classes.length > 0 ? `: ${classesShown(param.classes)}` : ''}, which may be no number: declare comptime ${param.name}: ${classesShown([...param.classes, 'num'])}`
+  const outside = numbers.find((n) => !typeAssignable(n, constant))
+  return `${shown} is not a value of every type ${param.name}: ${classesShown(param.classes)} may be${outside ? `, such as ${typeToString(outside)}` : ''}`
+}
+
+// What is wrong with the classes a type parameter declares, if anything:
+// each is written once, and some type is of them all.
+function classesProblem(param: AST.Field): string | null {
+  const classes = param.type.kind === 'TypeType' ? param.type.classes ?? [] : []
+  const twice = classes.find((c, i) => classes.indexOf(c) !== i)
+  if (twice) return `class '${twice}' is written twice`
+  if (classes.includes('int') && classes.includes('float')) return `no type is both int and float`
+  return null
+}
+
+// Why a type is no argument for a type parameter, by the classes it
+// declares; null where it is one
+function classProblem(callee: string, param: AST.Field, type: ResolvedType): string | null {
+  const classes: readonly TypeClass[] = (param.type as AST.TypeType).classes ?? []
+  const missing = classes.filter((c) => !inClass(type, c))
+  if (missing.length === 0) return null
+  const shown = typeToString(type)
+  const fix = unwrap(type).kind === 'param' ? `: declare comptime ${shown}: ${classesShown([...(unwrap(type) as ParamRT).classes, ...missing])}` : ''
+  return `'${callee}' needs ${param.ident}: ${classesShown(classes)}, and ${shown} is not ${classesShown(missing)}${fix}`
 }
 
 function isTypeParam(param: AST.Field): boolean {
@@ -15405,6 +15971,27 @@ function castProblem(from: ResolvedType, to: ResolvedType): string | null {
   const t = unwrap(to)
   const single = (x: ResolvedType) => x.kind === 'primitive' || x.kind === 'pointer' || x.kind === 'func' || isComptimeNumber(x)
   const cannot = `cannot cast ${typeToString(from)} to ${typeToString(to)}`
+  // A type parameter of a number class casts to and from any number type
+  // (8.3), which each instance checks as the cast it is
+  if (f.kind === 'param' || t.kind === 'param') {
+    if (typeEquals(f, t)) return null
+    const numbered = (x: ResolvedType) => (x.kind === 'param' ? classNumbers(x.classes) !== null : (x.kind === 'primitive' && !isBool(x)) || isComptimeNumber(x))
+    if (numbered(f) && numbered(t)) {
+      // ... where it is that cast for every type of the class
+      const each = (x: ResolvedType): ResolvedType[] => (x.kind === 'param' ? (classNumbers(x.classes) ?? []) : [x])
+      for (const a of each(f)) {
+        for (const b of each(t)) {
+          const problem = castProblem(a, b)
+          if (!problem) continue
+          const why = problem.includes(':') ? problem.slice(problem.indexOf(':')) : ''
+          return `${cannot} where ${f.kind === 'param' ? f.name : (t as ParamRT).name} is ${typeToString(f.kind === 'param' ? a : b)}${why}`
+        }
+      }
+      return null
+    }
+    const param = (f.kind === 'param' ? f : t) as ParamRT
+    return `${cannot}: a type parameter casts to and from a number where it is num, int or float${classNumbers(param.classes) === null ? `: declare comptime ${param.name}: ${classesShown([...param.classes, 'num'])}` : ''}`
+  }
   // An enum is cast to its own type alone: it is no number, and no number
   // is one of its values.
   if (f.kind === 'enum' || t.kind === 'enum') {

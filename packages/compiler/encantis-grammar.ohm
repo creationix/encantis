@@ -93,12 +93,20 @@ Encantis {
   // comptimeTypeLower, comptimeValueUpper and typeNoComptime are near misses
   // of comptimeType and comptimeValue. They parse so that the checker can say
   // what to write instead.
-  Param = comptime typeIdent ":" type        -- comptimeType
-        | comptime ident ":" type            -- comptimeTypeLower
-        | comptime ident TypeAnnotation      -- comptimeValue
-        | comptime typeIdent TypeAnnotation  -- comptimeValueUpper
-        | typeIdent ":" type                 -- typeNoComptime
-        | Field                              -- plain
+  // A type parameter is `type`, any type, or the classes it is of, one or
+  // more joined by + (comptime T: int + ord).
+  Param = comptime typeIdent ":" TypeClasses  -- comptimeType
+        | comptime ident ":" TypeClasses      -- comptimeTypeLower
+        | comptime ident TypeAnnotation       -- comptimeValue
+        | comptime typeIdent TypeAnnotation   -- comptimeValueUpper
+        | typeIdent ":" TypeClasses           -- typeNoComptime
+        | Field                               -- plain
+
+  TypeClasses = type                              -- any
+              | NonemptyListOf<typeClass, "+">    -- classes
+
+  // The classes of a type parameter: names only here, not reserved words
+  typeClass = ("num" | "int" | "float" | "eq" | "ord") ~identChar
 
   FieldList = NonemptyListOf<Field, ",">
 

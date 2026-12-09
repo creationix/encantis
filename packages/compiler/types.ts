@@ -63,6 +63,94 @@ export type ResolvedType =
   | NamedRT
   | ForwardRefRT
   | EnumRT
+  | ParamRT
+
+// A type parameter in the body of a generic, where the body is checked once
+// for every type it could be given (reference 8.3): a type of its own,
+// opaque but for what its classes allow. Two are one type when they are one
+// parameter of one generic.
+export interface ParamRT {
+  kind: 'param'
+  name: string
+  // The classes as declared; what they include is classClosure's
+  classes: readonly TypeClass[]
+  // The generic it is a parameter of
+  of: unknown
+}
+
+// The classes a type parameter can be of (reference 8.3)
+export type TypeClass = 'num' | 'int' | 'float' | 'eq' | 'ord'
+
+// The classes each class includes: int and float are num, num is ord, ord
+// is eq.
+const CLASS_INCLUDES: Record<TypeClass, readonly TypeClass[]> = {
+  int: ['num'],
+  float: ['num'],
+  num: ['ord'],
+  ord: ['eq'],
+  eq: [],
+}
+
+// The classes these are, with every class they include
+export function classClosure(classes: readonly TypeClass[]): Set<TypeClass> {
+  const all = new Set<TypeClass>()
+  const add = (c: TypeClass) => {
+    if (all.has(c)) return
+    all.add(c)
+    for (const d of CLASS_INCLUDES[c]) add(d)
+  }
+  for (const c of classes) add(c)
+  return all
+}
+
+// The classes written, each once, without one another includes, as they
+// would be declared: num + eq is num
+export function classesShown(classes: Iterable<TypeClass>): string {
+  const list = [...new Set(classes)]
+  const kept = list.filter((c) => !list.some((d) => d !== c && classClosure([d]).has(c)))
+  return kept.join(' + ')
+}
+
+// The number types a type parameter of these classes may be, or null where
+// its classes say nothing of numbers (it may be a pointer, a bool): what a
+// constant written for it must be a value of, each of them. The wide
+// integers are no num: they have no / and % yet.
+export function classNumbers(classes: readonly TypeClass[]): PrimitiveRT[] | null {
+  const all = classClosure(classes)
+  if (!all.has('num')) return null
+  const names: PrimitiveName[] = all.has('int') && all.has('float') ? []
+    : all.has('int') ? CLASS_INTEGERS
+    : all.has('float') ? [...FLOAT]
+    : [...CLASS_INTEGERS, ...FLOAT]
+  return names.map((name) => primitive(name))
+}
+const CLASS_INTEGERS: PrimitiveName[] = INTEGER.filter((n) => !['u128', 'u256', 'u512'].includes(n))
+
+// Whether a type is of a class, by what the operators of the class do with
+// two values of it (reference 8.3). A type parameter is of the classes it
+// is declared with and those they include.
+export function inClass(type: ResolvedType, c: TypeClass): boolean {
+  const t = unwrap(type)
+  if (t.kind === 'param') return classClosure(t.classes).has(c)
+  const plainNumber = t.kind === 'primitive' && t.max === undefined && CLASS_INTEGERS.includes(t.name)
+  switch (c) {
+    case 'int':
+      return plainNumber
+    case 'float':
+      return isFloat(t)
+    case 'num':
+      return plainNumber || isFloat(t)
+    case 'ord':
+      // The numbers, ranged and wide integers too, and many-pointers
+      if (t.kind === 'primitive') return t.name !== 'bool'
+      return t.kind === 'pointer' && !t.optional && !t.nullable && t.pointee.kind === 'array' && t.pointee.sizes === null
+    case 'eq':
+      // ...and bools, pointers, slices, and an enum whose every variant is a
+      // unit variant
+      if (t.kind === 'primitive' || t.kind === 'pointer' || t.kind === 'slice') return true
+      return t.kind === 'enum' && t.variants.every((v) => v.fields === null)
+  }
+}
 
 // Primitive types: i32, u8, f64, bool, etc.
 // For unsigned integers, max is an optional upper bound (exclusive): u8#16 means [0, 16)
@@ -740,6 +828,9 @@ export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed):
     case 'primitive':
       return a.name === (b as PrimitiveRT).name && a.max === (b as PrimitiveRT).max
 
+    case 'param':
+      return a.name === (b as ParamRT).name && a.of === (b as ParamRT).of
+
     case 'pointer': {
       const bPtr = b as PointerRT
       return !!a.mutable === !!bPtr.mutable && !!a.optional === !!bPtr.optional && !!a.nullable === !!bPtr.nullable && typeEquals(a.pointee, bPtr.pointee, assumed)
@@ -914,6 +1005,14 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     const inner = typeAssignResult(unwrapOptional(t), s)
     if (t.kind === 'pointer' && inner.compatible) return { ...inner, reinterpret: false }
     return inner
+  }
+
+  // A constant is a value of a type parameter where it is a value of every
+  // number type the parameter may be (reference 8.3)
+  if ((s.kind === 'comptime_int' || s.kind === 'comptime_float') && t.kind === 'param') {
+    const numbers = classNumbers(t.classes)
+    if (!numbers || numbers.length === 0) return INCOMPATIBLE
+    return numbers.every((n) => typeAssignResult(n, s).compatible) ? lossless(false) : INCOMPATIBLE
   }
 
   // Comptime int can coerce to any integer type that fits, and to a float
@@ -1361,6 +1460,9 @@ export function typeToString(t: ResolvedType, opts?: { compact?: boolean }): str
 
     case 'enum':
       return t.name ?? enumText(t, opts)
+
+    case 'param':
+      return t.name
   }
 }
 
@@ -2077,6 +2179,8 @@ export function shownApart(a: ResolvedType, b: ResolvedType): [string, string] {
 // cut is written as that depth, not as the alias's name: a type that recurses
 // through an alias of itself (Node holds a ?*Link, and Link = Node) is the same
 // type whichever of its names it was reached by.
+const paramIds = new WeakMap<object, number>()
+let paramCount = 0
 export function canonicalKey(t: ResolvedType, open: readonly { name: string; depth: number }[] = [], depth = 0): string {
   const inner = (type: ResolvedType) => canonicalKey(type, open, depth + 1)
   const fields = (fs: ResolvedField[], names: boolean) =>
@@ -2124,6 +2228,9 @@ export function canonicalKey(t: ResolvedType, open: readonly { name: string; dep
       // (enum(Red,Rgb(r:u8,g:u8,b:u8))). Its name is not part of it.
       return `enum(${t.variants.map((v) => (v.fields === null ? v.name : `${v.name}(${fields(v.fields, true)})`)).join(',')})`
     }
+    case 'param':
+      // One generic's parameter, apart from another's of the name
+      return `${t.name}'${paramIds.get(t.of as object) ?? paramIds.set(t.of as object, ++paramCount).get(t.of as object)}`
     default:
       throw new Error(`not a concrete type: ${t.kind}`)
   }

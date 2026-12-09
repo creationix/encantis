@@ -1,12 +1,14 @@
-// Generic functions: max, min, clamp, swap. Operators on T are checked for each
-// instance: `a > b` is i32.gt_u for u32, i32.gt_s for i32, f64.gt for f64.
+// Generic functions: max, min, clamp, swap. `comptime T: ord` lets the body
+// compare two Ts, and each instance compiles `a > b` for its type: i32.gt_u
+// for u32, i32.gt_s for i32, f64.gt for f64. swap needs no class: it only
+// moves values.
 // clamp is a generic calling generics; swap infers T through `*mut T`.
 // Declared here, max and min take the place of the builtins of those names in
 // this module (reference 10): every call of them is a call of an instance.
 
-func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
-func min(comptime T: type, a: T, b: T) -> T => if a < b { a } else { b }
-func clamp(comptime T: type, x: T, lo: T, hi: T) -> T => min(max(x, lo), hi)
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func min(comptime T: ord, a: T, b: T) -> T => if a < b { a } else { b }
+func clamp(comptime T: ord, x: T, lo: T, hi: T) -> T => min(max(x, lo), hi)
 
 func swap(comptime T: type, a: *mut T, b: *mut T) {
   let tmp = a.*

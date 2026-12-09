@@ -6,16 +6,16 @@ data nums = [3:u32, 5, 8, 13]
 data text = "hello"
 
 // The index of the first x in xs, or xs.len when there is none.
-func find(comptime T: type, xs: []T, x: T) -> u32 {
+func find(comptime T: eq, xs: []T, x: T) -> u32 {
   for i, v in xs {
     return i when v == x
   }
   return xs.len
 }
 
-func contains(comptime T: type, xs: []T, x: T) -> bool => find(xs, x) < xs.len
+func contains(comptime T: eq, xs: []T, x: T) -> bool => find(xs, x) < xs.len
 
-func sum(comptime T: type, xs: []T) -> (total: T) {
+func sum(comptime T: num, xs: []T) -> (total: T) {
   for v in xs {
     total += v
   }
@@ -31,7 +31,7 @@ func fill(comptime T: type, xs: []mut T, x: T) {
 // Bytes taken by n values of T.
 func bytes(comptime T: type, n: u32) -> u32 => n * sizeof(T)
 
-func fact(comptime T: type, n: T) -> T => if n <= 1 { 1 } else { n * fact(T, n - 1) }
+func fact(comptime T: num, n: T) -> T => if n <= 1 { 1 } else { n * fact(T, n - 1) }
 
 export func find_u32(xs: []u32, x: u32) -> u32 => find(xs, x)
 export func has_byte(xs: []u8, x: u8) -> bool => contains(xs, x)

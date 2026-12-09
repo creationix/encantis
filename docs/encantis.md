@@ -321,7 +321,7 @@ export func far() -> Size => origin.first + origin.second + corners[1].second
 
 <!-- spec:end -->
 
-The type parameters of a generic function are type identifiers too: in `func larger(comptime T: type, a: T, b: T)`, `T` is a type inside the function (see [8. Generics](#8-generics)).
+The type parameters of a generic function are type identifiers too: in `func larger(comptime T: ord, a: T, b: T)`, `T` is a type inside the function (see [8. Generics](#8-generics)).
 
 ### 1.4 Reserved Keywords
 
@@ -2212,7 +2212,7 @@ A pointer and a slice can be **optional**: it then holds a value or none. There 
 | `!*T` | one `i32` | 4 bytes | the address 0 |
 | `?[]T` | two `i32`s, as a slice | 8 bytes, as a slice | both words `0xFFFFFFFF` |
 
-`?` is written directly before `*`, `[]`, `[*]` or a type name: `?*T`, `?*mut T`, `?*[N]T`, `?*[!]T`, `?[*]T`, `?[]T`, `?[]mut T`, `?Name`. `!` is written directly before `*` or `[*]`: `!*T`, `!*mut T`, `!*[N]T`, `![*]T`. Anything else after `?` is a syntax error: `?u32`, `?[4]u8`, `?[!]u8`, `?(*u8)`, `??*u8`. A number has no none, since every bit pattern of a `u8` is a value, and neither has a tuple, a struct or a fixed array. A name is made optional when it names a pointer or a slice: with `type P = *u8`, `?P` is a `?*u8`, and with `type Count = u32`, `?Count` is `cannot make Count optional: only a pointer or a slice has a none`. An applied generic type is made optional the same way: with `func Box(comptime T: type) -> type => *T`, `?Box(u32)` is a `?*u32`, as `?B` is for `type B = Box(u32)`. A type parameter is checked the same way in each instance: `?T` given `T = u32` is that error, `in keep(T = u32)`.
+`?` is written directly before `*`, `[]`, `[*]` or a type name: `?*T`, `?*mut T`, `?*[N]T`, `?*[!]T`, `?[*]T`, `?[]T`, `?[]mut T`, `?Name`. `!` is written directly before `*` or `[*]`: `!*T`, `!*mut T`, `!*[N]T`, `![*]T`. Anything else after `?` is a syntax error: `?u32`, `?[4]u8`, `?[!]u8`, `?(*u8)`, `??*u8`. A number has no none, since every bit pattern of a `u8` is a value, and neither has a tuple, a struct or a fixed array. A name is made optional when it names a pointer or a slice: with `type P = *u8`, `?P` is a `?*u8`, and with `type Count = u32`, `?Count` is `cannot make Count optional: only a pointer or a slice has a none`. An applied generic type is made optional the same way: with `func Box(comptime T: type) -> type => *T`, `?Box(u32)` is a `?*u32`, as `?B` is for `type B = Box(u32)`. A type parameter has no none whatever it is given (`cannot make T optional`, [8.3](#83-requirements)): a generic writes `?*T` or `?[]T`.
 
 **Every address is a pointer.** A plain `*T` may hold any address, 0 too: address 0 is memory like any other. So a `?*T` cannot spend an address on its none, and carries a flag beside the address instead: it can be none, and it can point at address 0. A `!*T` is the one word a C `T *` is, where 0 means none: it cannot point at address 0, and only `nullable(p)` makes one ([Nullable pointers](#nullable-pointers), below). `?*T` is the optional to use; `!*T` is for memory and hosts that speak in nullable words.
 
@@ -2243,7 +2243,7 @@ func size(s: ?[]u8) -> u32 => if let x = s { x.len } else { 99 }
 func cell(p: ?*u32) -> u32 => if p == none { 0 } else { 1 }
 func unnamed() -> Entry => Entry(9, none)                  // the field gives none its type
 func named(s: ?Name) -> u32 => if let x = s { x.len } else { 99 }
-func keep(comptime T: type, x: ?T) -> ?T => x
+func keep(comptime T: type, x: ?[]T) -> ?[]T => x
 func Box(comptime T: type) -> type => *T
 func open(b: ?Box(u32)) -> u32 => if let p = b { p.* } else { 0 }   // a ?*u32
 func at_zero() -> ?*u32 => 0 as *u32                       // present, at address 0
@@ -5067,7 +5067,6 @@ func g(comptime T: type, x: T) -> u32 {
   let x = 1
   return 0
 }
-func use() -> u32 => g(u32, 5)
 ```
 
 ```errors
@@ -5077,7 +5076,7 @@ func use() -> u32 => g(u32, 5)
 'limit' is already declared in this scope (first declared at 7:5)
 'count' is already declared in this scope (first declared at 8:8)
 'helper' is already declared in test "t": a nested function's name is its own in the whole test that declares it (first declared at 19:8)
-'x' is already declared in this scope (first declared at 22:26), in g(T = u32)
+'x' is already declared in this scope (first declared at 22:26)
 ```
 
 <!-- spec:end -->
@@ -5517,7 +5516,7 @@ test "a parameter without a name is passed and not read" {
 
 <!-- spec:end -->
 
-A function that takes a type as a parameter, `func larger(comptime T: type, a: T, b: T) -> T`, is generic: see [8. Generics](#8-generics).
+A function that takes a type as a parameter, `func larger(comptime T: ord, a: T, b: T) -> T`, is generic: see [8. Generics](#8-generics).
 
 #### One Function per Name
 
@@ -8060,7 +8059,6 @@ global where: *i32 = 16 as *i32
 
 func get(p: *i32) -> i32 => p.*
 func id(p: *i32) -> *i32 => p
-func same(comptime T: type, x: T) -> T => &x
 func again(p: *i32) -> i32 => get(&p)
 func called(p: *i32) -> i32 => get(&id(p))
 func method(p: *i32) -> i32 => get(&p.id())
@@ -8071,7 +8069,6 @@ func data_() -> *[3]u8 => &buf
 func either(c: bool, p: *i32, q: *i32) -> i32 => get(&(if c { p } else { q }))
 func or(o: ?*i32, q: *i32) -> i32 => get(&(o ?? q))
 func number() -> u32 => (&(4096 as *u32)) as u32
-func instance(p: *i32) -> *i32 => same(*i32, p)
 func at(base: [*]u32, k: u32) -> [*]Pt => &base[k] as [*]Pt
 func head(z: *[!]u8) -> ?*u8 => &z[0]
 func bytes(p: [*]u32) -> [*]u8 => &p[1] as [*]u8
@@ -8100,7 +8097,6 @@ cannot index *[!]u8: loop over it (for x in z), or make it a slice with cstr(z)
 cannot cast Pt to u32 (a cast binds tighter than &: for the address of base[k], write (&base[k]) as u32)
 & requires a literal, a value in memory, or an element of an array, slice or many-pointer (a cast binds tighter than &: for the address of p[1], write (&p[1]) as u32)
 's.x as *u8' is already a pointer (*u8): drop the &
-'x' is already a pointer (*i32): drop the &, in same(T = *i32)
 ```
 
 <!-- spec:end -->
@@ -10160,7 +10156,7 @@ test "lines" {
 
 <!-- spec:end -->
 
-The declaration an import writes is what a reader of the importing file sees, and what an editor knows of the function when it checks that file without the other (below), so it is written as the export is. When the program is checked, the types a function's import writes (of its parameters and results) and those a global's import writes are checked against the export's, and a difference is an error at the import that shows both: an import that writes `"tally" func tally(x: u32) -> u64` for an export `tally() -> u32` is `import 'tally' of './util' writes func(x: u32) -> u64, but the module exports func() -> u32`. Names are not compared: `-> u32` imports an export `-> (p: u32)`. What is imported is the export, with its own signature. The signature of a generic, and the parameters of a generic type, are not compared: one that writes `"Bag" func Bag(comptime T: type, comptime U: type) -> type` for an export with one parameter is applied as the export is, `Bag(u32)`. The kind must match, and the name must be exported:
+The declaration an import writes is what a reader of the importing file sees, and what an editor knows of the function when it checks that file without the other (below), so it is written as the export is. When the program is checked, the types a function's import writes (of its parameters and results) and those a global's import writes are checked against the export's, and a difference is an error at the import that shows both: an import that writes `"tally" func tally(x: u32) -> u64` for an export `tally() -> u32` is `import 'tally' of './util' writes func(x: u32) -> u64, but the module exports func() -> u32`. Names are not compared: `-> u32` imports an export `-> (p: u32)`. What is imported is the export, with its own signature. The signature of a generic, and the parameters of a generic type, are not compared, but for the classes of a generic function's type parameters ([8.3](#83-requirements)), which a file checked alone holds its calls to: an import that writes `comptime T: type` for an export's `comptime T: ord` is `import 'larger' of './lib' writes comptime T: type, but the module declares comptime T: ord` (`int + ord` and `int` are the same classes), and one that leaves a type parameter out, or writes no comptime parameter at all, is an error too. Otherwise one that writes `"Bag" func Bag(comptime T: type, comptime U: type) -> type` for an export with one parameter is applied as the export is, `Bag(u32)`. The kind must match, and the name must be exported:
 
 | Mistake | Error |
 |---|---|
@@ -10522,7 +10518,7 @@ Every example of this chapter is compiled and its tests run, as the reference's 
 A parameter marked `comptime` is given at compile time. The function is compiled once for each distinct set of compile-time arguments it is called with, and each copy is an ordinary function that has only the remaining parameters.
 
 ```ents
-func larger(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
 export func widest(a: u32, b: u32) -> u32 => larger(u32, a, b)
 export func longest(a: f64, b: f64) -> f64 => larger(a, b)
@@ -10546,7 +10542,7 @@ Rules:
 2. `comptime` is only written in the parameter list of a named function declared with `func` at module level, and in the signature a source import writes for such a function ([7.1](#71-imports)). Every parameter of such a function has a name.
 3. A function with a comptime parameter is a *generic function*. It is not a value: it cannot be stored, passed as an argument, or exported to the host (`generic function 'larger' must be called`). It can only be called. Its name is unique in its module.
 4. A type parameter's name is its own: it is not the name of a type the module declares, before or after the function, and no two parameters of the function share a name.
-5. A generic function's parameter list is checked where it is declared, whether or not anything calls it: the rules above, what a comptime parameter may be (a type, an integer type or a function type, [8.9](#89-not-implemented)), the case of each comptime parameter's name ([8.6](#86-comptime-function-parameters), [8.7](#87-comptime-value-parameters)), and that no parameter or named result has a def's name ([3.4](#34-functions)). Everything else is checked when the function is instantiated, with its comptime arguments filled in, and not before: its body, and the types its signature names. One that is never called is checked for its parameter list only, and nothing is emitted for it; any other mistake in it, such as an unknown type in its signature (`x: Nope`) or an unknown name in its body, is reported once something calls it, in that instance ([8.3](#83-requirements)).
+5. A generic function is checked where it is declared, whether or not anything calls it, and once: its parameter list by the rules above, what a comptime parameter may be (a type, an integer type or a function type, [8.9](#89-not-implemented)), the case of each comptime parameter's name ([8.6](#86-comptime-function-parameters), [8.7](#87-comptime-value-parameters)), that no parameter or named result has a def's name ([3.4](#34-functions)), and its signature and body for every type its type parameters could be given, by what their classes allow ([8.3](#83-requirements)). One that is never called is checked all the same, and nothing is emitted for it. An instance checks only what depends on the numbers it is given: ranges, lengths and comptime arithmetic ([Errors in an instance](#errors-in-an-instance)).
 
 `comptime` is a reserved word.
 
@@ -10603,7 +10599,7 @@ In that position a name is read as a type even if a variable of the same name is
 **Inferred.** All type parameters are left out, and the compiler finds them from the other arguments:
 
 ```ents
-func larger(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 func head(comptime T: type, xs: []T) -> T {
   assert xs.len > 0
   return xs.ptr[0]
@@ -10660,7 +10656,7 @@ test "inferred calls" {
 6. **`()` is never a type argument.** It has no values, so there is nothing to pass for a parameter of that type. An argument without a value, such as a call of a function that returns nothing, is an error where it stands: `argument 1 of 'id' has no value`.
 
 ```ents
-func larger(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
 func f(a: u8, b: u32) -> u32 => larger(a, b)
 ```
@@ -10672,8 +10668,8 @@ argument 2: cannot assign u32 to u8
 `larger(b, a)` is accepted (`T = u32`, and `a` widens like any `u8` passed for a `u32`), and so is `larger(u32, a, b)`.
 
 ```ents
-func larger(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
-func zero(comptime T: type) -> T => 0
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func zero(comptime T: num) -> T => 0
 
 func f() -> i32 => larger(1, 2)
 func g() -> u32 => zero()
@@ -10688,66 +10684,94 @@ For a function with other parameters, the hint shows them: `cannot infer T for '
 
 ### 8.3 Requirements
 
-A generic states no requirements. It uses its type parameter, and each use is checked for the concrete type when the generic is instantiated. There are no traits or interfaces: what a type must provide is whatever the generic's body does with it.
-
-Operators are requirements. The operands of an operator are single values: numbers, `bool`s and pointers, each operator with the types [chapter 4](#4-expressions--operators) gives it. No operator is defined for structs, tuples, slices or arrays:
+A generic is checked once, where it is declared, for every type it could be given. Inside its body a type parameter is a type of its own, opaque: a value of it can be held, passed, returned, stored in memory and loaded (`*T`, `[]T`, `[*]mut T`, `sizeof(T)`), and given to a function that takes a `T`, and nothing else is known of it. It has no fields, no constructor and no none (`?T` is refused: write `?*T` or `?[]T`), it converts to no other type and no other type to it, and no operator applies to it, unless its declaration says so with a **class**:
 
 ```ents
-type Pt = (q: i32, r: i32)
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func twice(comptime T: num, x: T) -> T => x * 2
+func low(comptime T: int, x: T) -> T => x & 0x7f
+func root(comptime T: float, x: T) -> T => sqrt(x)
+func same(comptime T: eq, a: T, b: T) -> bool => a == b
+
+export func f(a: u32, b: u32) -> u32 => larger(a, b) + twice(a) + low(b)
+export func g(x: f64) -> f64 => root(twice(x))
+export func h(p: *u8, q: *u8) -> bool => same(p, q)
+```
+
+| Class | What the body may do with a `T` | The types that are of it |
+|---|---|---|
+| `eq` | `==` and `!=` | every number type (ranged and wide integers too), `bool`, every pointer (`*T`, `[*]T`, `?*T`, `!*T`, `*[N]T`, ...), every slice and optional slice, an enum whose variants are all unit variants |
+| `ord` | what `eq` does, and `<`, `<=`, `>`, `>=` | every number type (ranged and wide integers too), and the many-pointers `[*]T` |
+| `num` | what `ord` does, and `+`, `-`, `*`, `/`, unary `-`, `min`, `max`, `abs`, constants ([below](#constants-in-a-generic)) and casts to and from numbers | `i8` to `i64`, `u8` to `u64`, `f32` and `f64` |
+| `int` | what `num` does, and `%`, `&`, `\|`, `^`, `~`, the shifts and rotations | `i8` to `i64`, `u8` to `u64` |
+| `float` | what `num` does, and `sqrt`, `ceil`, `floor`, `trunc`, `nearest`, `copysign` | `f32` and `f64` |
+
+**Which classes include which.** `int` and `float` include `num`, `num` includes `ord`, and `ord` includes `eq`: a `T: int` may do everything a `T: eq` may. Classes are written `comptime T: num`, one or more joined by `+`, and `comptime T: type` is a type parameter of no class. Since every two classes but `int` and `float` are one inside the other, one class is all a parameter needs; a combination is accepted (`int + ord` is `int`), a class written twice is an error, and so is `int + float`, which no type is. A class is no reserved word: `int` and `ord` are classes only after the colon of a type parameter. Each class promises exactly what the reference defines for every type of it, so a body checked against it works for each of them: `%` is no `float` operation, and a ranged integer or a wide one is no `num`, since arithmetic on a `u32#8` gives a `u32` and `u128` has no `/` yet ([2.2](#22-primitive-types)). The bit counts `clz`, `ctz` and `popcnt` take 32 and 64 bits only, so no class gives them.
+
+Each operator of a class takes two values of the one type parameter, or one and a constant, and gives a `T` (a `bool` for a comparison). A `T` and a `u32` are two types, as `u8` and `u32` are, and meet nowhere: convert with `as`. A shift's count is a `T` or a constant below the width of every type of the class, so below 8 for an `int`.
+
+```ents
 func larger(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
-
-export func f(a: Pt, b: Pt) -> Pt => larger(a, b)
-```
-
-```errors
-'>' cannot be applied to Pt and Pt, in larger(T = Pt)
-```
-
-This holds for every operator, whether it stands between two operands, before one (`-a`, `~a`, `!a`) or in a compound assignment:
-
-```ents
-type Pt = (q: i32, r: i32)
-func neg(comptime T: type, a: T) -> T => -a
-func add(comptime T: type, a: T, b: T) -> T {
+func neg(comptime T: ord, a: T) -> T => -a
+func add(comptime T: num, a: T, b: T) -> T {
   let sum = a
   sum += b
-  return sum
+  return sum % 2
 }
-
-export func f(a: Pt, b: Pt) -> Pt => add(neg(a), b)
+func mixed(comptime T: num, a: T, n: u32) -> T => a + n
+func field(comptime T: type, p: T) -> i32 => p.q
+func maybe(comptime T: type, x: ?T) -> u32 => 0
 ```
 
 ```errors
-'-' needs a number, not Pt, in neg(T = Pt)
-'+=' cannot be applied to Pt and Pt, in add(T = Pt)
+'>' needs T to be ord: declare comptime T: ord
+'-' needs T to be num, and T is ord: declare comptime T: num
+'%' needs T to be int, and T is num: declare comptime T: int
+'+' cannot be applied to T and u32: a value of the type parameter T meets one of T or a constant
+no field 'q' on type T
+cannot make T optional: only a pointer or a slice has a none
 ```
 
-The error is reported at the line of the generic's body where it occurs, with types printed as they are in that instance (never as `T`), followed by the instance. An instance shared by calls that wrote `Meters`, `Feet` and `f64` reads the same for all of them: an alias that only renames a type is printed as the type, a struct by its name. Each instance is checked once, so its errors appear once however many calls use it. Every other error of the language can occur in an instance and reads as usual plus the `, in ...` suffix. A module's own errors are listed first. Then come those of its instances, in the order the instances are made: first those the module's own calls require, in the order of those calls in the file (a call in a test included), then those that the bodies of these instances require, and so on, level by level. So an error in `inner(T = Pt)`, which only `outer`'s body calls, is listed after one in `other(T = Pt)`, which a later function of the module calls:
+A cast converts a `T` of `num`, `int` or `float` to any number type, and any number to it: `x as u32`, `n as T`. Each instance checks it as the cast it is, `f64` to `u32` for one and `u8` to `u32` for another, and only the casts the reference leaves unimplemented can be refused there ([Explicit Casts](#explicit-casts)).
 
 ```ents
-type Pt = (q: i32, r: i32)
+func key(comptime W: int, w: W) -> u32 => (w as u32) * 0x9e3779b1
+func scaled(comptime T: num, x: T, k: f64) -> T => ((x as f64) * k) as T
 
-func inner(comptime T: type, a: T) -> T => a + a
-func outer(comptime T: type, a: T) -> T => inner(a)
-func other(comptime T: type, a: T, b: T) -> bool => a > b
+export func f(a: u8, b: i64) -> u32 => key(a) ^ key(b)
+export func g(x: i32) -> i32 => scaled(x, 1.5)
 
-export func f(p: Pt) -> Pt => outer(p)
-export func g(p: Pt) -> bool => other(p, p)
+test "casts in each instance" {
+  assert f(1, 0) == 0x9e3779b1
+  assert g(4) == 6
+}
+```
+
+#### Constants in a generic
+
+A constant written in a body is a value of `T` where it is a value of every type `T` may be, so that it never makes an instance fail. For `num` and `int` that is the integers 0 to 127, which every type from `i8` to `u64` holds, and the floats take them too; for `float` it is any number a finite `f32` holds, `0.5` and `1e30` too. A type parameter of no number class takes no constant. The fix for a larger one is to take it as a `T` parameter, or to narrow the class:
+
+```ents
+func f(comptime T: num, x: T) -> T => x + 300
+func g(comptime T: int, x: T) -> T => x - (-1)
+func h(comptime T: num, x: T) -> T => x * 0.5
+func k(comptime T: eq, x: T) -> bool => x == 0
+func zero(comptime T: type) -> T => 0
 ```
 
 ```errors
-'>' cannot be applied to Pt and Pt, in other(T = Pt)
-'+' cannot be applied to Pt and Pt, in inner(T = Pt)
+300 is not a value of every type T: num may be, such as i8
+-1 is not a value of every type T: int may be, such as u8
+0.5 is not a value of every type T: num may be, such as i8
+0 is not a value of the type parameter T: eq, which may be no number: declare comptime T: num
+0 is not a value of the type parameter T, which may be no number: declare comptime T: num
 ```
 
-The command line also prints the call that first asked for the instance and, where that call is itself in an instance, the call that asked for that one, four of them at most. The editor shows them as the error's related locations.
+`func zero(comptime T: num) -> T => 0` is the one that compiles. A named result of a `T: num` starts at zero, as one of a number does.
 
-```text
-shapes.ents:2:54: '>' cannot be applied to Pt and Pt, in larger(T = Pt)
-  required from shapes.ents:4:38
-```
+#### Calls in a generic
 
-**Calls are requirements too.** A call in a generic body, `eq(a, b)` or `k.label()`, calls the one function of its name, as anywhere ([One Function per Name](#one-function-per-name)), and is checked in each instance with that instance's types. Where each type a generic is used with needs a function of its own, such as a hash and an equality for a key, the generic takes them as comptime function parameters ([8.6](#86-comptime-function-parameters)):
+A call in the body is checked once too, with the types as they are there: a function that takes a `u32` does not take a `T`, whatever `T` turns out to be. Where each type a generic is used with needs a function of its own, such as a hash and an equality for a key, the generic takes them as comptime function parameters ([8.6](#86-comptime-function-parameters)), whose types name `T`:
 
 ```ents
 func hash_u32(k: u32) -> u32 => k * 0x45d9f3b
@@ -10799,36 +10823,84 @@ export func f(a: []u8, b: []u8) -> u32 => if same_bytes(a, b) { bucket_bytes(a, 
 export func g(a: u32, b: u32) -> bool => same_u32(a, b)
 ```
 
-A type the function a body calls does not take is one error for that function, where the generic is first used with the type, reported once for the instance however many calls in the body ask for it. A name that is not declared at all is an unknown name, as anywhere:
+A call of a function that does not take a `T`, in either form, is refused where it is written, once in each body however many calls ask for it, and so is a name nothing declares. In method form, where the type has no such member and no function of the name exists, the message names both, as anywhere ([4.9](#49-method-call-syntax)):
 
 ```ents
 func hash(k: u32) -> u32 => k * 0x45d9f3b
 func same(comptime K: type, a: K, b: K) -> bool => hash(a) == hash(b) && eq(a, b)
-
-export func f(a: f64, b: f64) -> bool => same(a, b)
+func label(comptime K: type, k: K) -> u32 => k.hash()
+func pick(comptime K: type, k: K) -> u32 => k.nothing()
 ```
 
 ```errors
-no function 'hash' accepts (f64), in same(K = f64)
+no function 'hash' accepts (K)
 unknown identifier 'eq'
+no function 'hash' accepts (K)
+no field 'nothing' on type K, and no function 'nothing' accepts (K)
 ```
 
-Outside a generic the same call is checked argument by argument: beside `func label(k: u32)`, `label(x)` for an `f64` in a plain function is `argument 1: cannot assign f64 to u32` and `x.label()` is `receiver: cannot assign f64 to u32`, while in an instance both are the one error below. In method form, where the type has no such member and no function of the name exists, the message names both, as anywhere ([4.9](#49-method-call-syntax)):
+A call of another generic passes the classes on: the type it is given must be of the classes the callee declares, a type parameter by its own:
 
 ```ents
-func label(k: u32) -> u32 => k + 1
-func describe(comptime K: type, k: K) -> u32 => k.label()
-func pick(comptime K: type, k: K) -> u32 => k.nothing()
-
-export func f(x: f64) -> u32 => describe(x) + pick(x)
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func largest(comptime T: eq, a: T, b: T, c: T) -> T => larger(larger(a, b), c)
 ```
 
 ```errors
-no function 'label' accepts (f64), in describe(K = f64)
-no field 'nothing' on type f64, and no function 'nothing' accepts (f64), in pick(K = f64)
+'larger' needs T: ord, and T is not ord: declare comptime T: ord
 ```
 
-A call with the wrong number of arguments is a mistake in the body, not a requirement on the type, and reads as it does anywhere (`'eq' expected 2 arguments, got 1, in same(K = u32)`). So is a literal that is wrong as it is written, whatever the type: one without `mut` for a mutable slice (``argument 1: a literal is constant: write `mut "ab"` for a []mut u8, in same(K = u32)``), single quotes where a string is wanted, or a string where a character is.
+(The outer call is given what the refused inner one makes, and says nothing more.)
+
+#### At the call
+
+A type argument, written or inferred, is of the classes its parameter declares, or the call is refused where it is written. The generic's body is not looked at again:
+
+```ents
+type Pt = (q: i32, r: i32)
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func twice(comptime T: num, x: T) -> T => x * 2
+
+export func f(a: Pt, b: Pt) -> Pt => larger(a, b)
+export func g(a: bool) -> bool => twice(a)
+export func h(a: u32#8) -> u32#8 => twice(u32#8, a)
+```
+
+```errors
+'larger' needs T: ord, and Pt is not ord
+'twice' needs T: num, and bool is not num
+'twice' needs T: num, and u32#8 is not num
+```
+
+An inferred call drops the range of a ranged argument ([8.2](#82-calling-a-generic-function)), so `twice(a)` with `a: u32#8` is `twice(u32, a)`, and accepted.
+
+#### Errors in an instance
+
+A body that checks where it is declared checks in every instance, but for what depends on the numbers an instance is given ([8.7](#87-comptime-value-parameters)): that an index or a range is proven by a length, that a length is legal ([2.12](#212-limits)), and that comptime arithmetic has a value (an integer division by a constant 0). The body is checked once with sample numbers for each value parameter and for the size of each type parameter, keeping only what no number decides ([8.7](#87-comptime-value-parameters)), and these are checked in each instance. An instance of a body refused where it is declared says nothing more: its errors are the declaration's. Such an error is reported at the line of the generic's body where it occurs, with the types and numbers as they are in that instance, followed by the instance:
+
+```ents
+func third(comptime n: u32, xs: *[n]u32) -> u32 => xs[2]
+
+data two = [1:u32, 2]
+data five = [1:u32, 2, 3, 4, 5]
+
+export func f() -> u32 => third(five) + third(two)
+```
+
+```errors
+index 2 out of bounds for *[2]u32, in third(n = 2)
+```
+
+Each instance is checked once, so its errors appear once however many calls use it. A module's own errors are listed first. Then come those of its instances, in the order the instances are made: first those the module's own calls require, in the order of those calls in the file (a call in a test included), then those that the bodies of these instances require, and so on, level by level.
+
+The command line also prints the call that first asked for the instance and, where that call is itself in an instance, the call that asked for that one, four of them at most. The editor shows them as the error's related locations.
+
+```text
+lengths.ents:1:53: index 2 out of bounds for *[2]u32, in third(n = 2)
+  required from lengths.ents:6:41
+```
+
+A generic whose body has an error where it is declared says nothing more in its instances: the error is said once, there.
 
 ### 8.4 Instances
 
@@ -10845,7 +10917,7 @@ An *instance* is one generic function with all its comptime arguments fixed.
 
 ```ents
 func bytes(comptime T: type, n: u32) -> u32 => n * sizeof(T)
-func fact(comptime T: type, n: T) -> T => if n <= 1 { 1 } else { n * fact(T, n - 1) }
+func fact(comptime T: num, n: T) -> T => if n <= 1 { 1 } else { n * fact(T, n - 1) }
 
 export func a() -> u32 => bytes(u64, 3) + bytes((u32, u16), 2)   // 24 + 12
 export func b() -> u64 => fact(u64, 20)
@@ -10859,12 +10931,12 @@ test "each instance has its own sizeof, and recursion ends" {
 ```ents
 type Node = (next: ?*Node, v: u32)
 
-func value(comptime T: type, x: T) -> u32 => x.v
+func keep(comptime T: type, x: T) -> T => x
 func apply(comptime g: (Node) -> u32, n: Node) -> u32 => g(n)
 func get(x: (next: ?*Node, v: u32)) -> u32 => x.v
 
-export func a(n: Node) -> u32 => value(Node, n)
-export func b(n: Node) -> u32 => value((next: ?*Node, v: u32), n)   // the same instance
+export func a(n: Node) -> u32 => keep(Node, n).v
+export func b(n: Node) -> u32 => keep((next: ?*Node, v: u32), n).v   // the same instance
 export func c(n: Node) -> u32 => apply(get, n)                      // get takes a Node
 ```
 
@@ -10888,14 +10960,14 @@ type arguments grow without end while instantiating 'nest'
 - A generic shows its instances, a call of it the instance it calls, and a method call `x.f(a)` the call `f(x, a)` it is.
 - A generic type shows its declaration and its applications (`in Pair(u32): (a: u32, b: u32)`), and its type parameters and fields what each application makes them, also a field of an element it holds (`k` in `items: [*](k: K, v: V)`).
 
-Instances that agree are listed together, and past twelve instances the rest are counted. A generic nothing instantiates has no instance to go by: a call in its body counts as a use of the function of its name, only what is written there (a parameter's type) is shown, and its type parameters and comptime function parameters are found where they are used.
+Instances that agree are listed together, and past twelve instances the rest are counted. A generic nothing instantiates has no instance to go by: a call in its body counts as a use of the function of its name, only what is written there (a parameter's type, in terms of the type parameters) is shown, and its type parameters and comptime function parameters are found where they are used. A type parameter shows its classes, `T: int + ord`, wherever it is shown.
 
 What "zero cost" does not promise: no inlining (a generic `larger` is a call where the builtin `max` is an inline `select`), and no merging of instances that happen to compile to the same bytes (`swap` for `u32` and for `i32` are two functions, as two hand-written functions would be).
 
-**Exporting.** `export func larger(comptime T: type, ...)` is accepted and emits nothing: there is no single function to give the host. It makes the generic importable by other source modules ([8.8](#88-generics-across-modules)). To export an instance, export a function that calls it:
+**Exporting.** `export func larger(comptime T: ord, ...)` is accepted and emits nothing: there is no single function to give the host. It makes the generic importable by other source modules ([8.8](#88-generics-across-modules)). To export an instance, export a function that calls it:
 
 ```ents
-func larger(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
 export func larger_u32(a: u32, b: u32) -> u32 => larger(a, b)
 ```
@@ -10992,9 +11064,12 @@ func g(t: Counted) -> u32 => wide(hash, t)
 ```
 
 ```errors
+'hash' is (u64) -> u32, but 'Tally' needs hash: (u32) -> u32
 'hash' is (Key) -> u32, but 'wide' needs hash: (u64) -> u32
 'hash' is (Key) -> u32, but 'wide' needs hash: (u64) -> u32
 ```
+
+The first is `wide`'s own: its signature gives a `(u64) -> u32` for a `Tally(u32, ...)`, which its declaration is checked for once, where it is written.
 
 **The functions make it a type of its own.** Two applications given other functions are two types, however alike their bodies, and neither converts to the other: a `Tally(u32, exact)` is never counted by `tens`. This is the one place where a generic type is more than an alias. A struct written out with the same fields, or an application given no function, still converts to and from one, as for any alias. A generic type whose body is a pointer or a slice keeps its functions where it is made optional, `?Ptr(u32, exact)`, and where `if let` takes the value out. The functions are the same where they are the same function, under whatever name a module imports it.
 
@@ -11029,16 +11104,14 @@ func f(t: Tagged(u8)) -> u32 => tag(t)
 cannot infer T for 'tag': 'Tagged(T)' does not use T in its fields; write the type argument
 ```
 
-**Building a value.** A type that is called constructs a value of it. `Vec(T)(p, 0, cap)` constructs like `Point(1, 2)`, by position or by name; a struct literal where the type is known works as for any struct. `T(a, b)` also constructs when `T` is a type parameter that turns out to be a struct or tuple; a generic body that converts numbers writes `x as T`.
+**Building a value.** A type that is called constructs a value of it. `Vec(T)(p, 0, cap)` constructs like `Point(1, 2)`, by position or by name; a struct literal where the type is known works as for any struct. A type parameter is opaque ([8.3](#83-requirements)), so `T(a, b)` constructs nothing: a generic that makes its values is given a function that makes them, and one that converts numbers writes `x as T` with `T` of a number class.
 
 ```ents
 func make(comptime T: type, x: i32) -> T => T(x)
-
-export func f() -> u32 => make(u32, 1)
 ```
 
 ```errors
-u32 is not a struct or tuple type: it has no constructor; to convert a number write x as T, in make(T = u32)
+T is not a struct or tuple type: it has no constructor; to convert a number write x as T
 ```
 
 **Size and layout.** `sizeof(T)` and `sizeof(Vec(T))` are constants in each instance. A struct's size is the sum of its fields' sizes: fields are packed in declaration order with no padding ([9.6](#96-structs-and-slices-in-memory)). `sizeof((bool, u32, []u32))` is 13.
@@ -11240,7 +11313,7 @@ argument 2 of 'sort' must be a function declared at module level: 'ascending' is
 Each instance of a generic has its own nested functions, `over<u32>.big` and `over<f64>.big` here:
 
 ```ents
-func over(comptime T: type, xs: []T, limit: T) -> (n: u32) {
+func over(comptime T: ord, xs: []T, limit: T) -> (n: u32) {
   func big(x: T) -> bool => x > limit
   for x in xs {
     if big(x) { n += 1 }
@@ -11364,9 +11437,9 @@ export func c(x: u32) -> u32 => k(inc, x)
 ```
 
 ```errors
-'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter, in g(f = inc)
-'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter, in h(f = inc)
-'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter, in k(f = inc)
+'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter
+'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter
+'f' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter
 ```
 
 **Instances.** The function given is one of the instance's comptime arguments ([8.4](#84-instances)): `sort<i32|ascending>` and `sort<i32|descending>` are two functions in the output, and two calls that give the same function (with the same other comptime arguments) share one instance. A function with a comptime function parameter is generic even when it has no type or value parameter ([8.1](#81-compile-time-parameters)): `export` makes it importable by other source modules and gives the host nothing, and each function it is given makes an instance of its own, `$each<note>`. In the editor, the parameter shows the function each instance was given: `f: (u32) -> u32 — in app(f = inc): inc(x: u32) -> u32; in app(f = dec): dec(x: u32) -> u32`.
@@ -11432,7 +11505,7 @@ Rules:
 
 1. A value parameter is written `comptime n: u32` in the parameter list of a module-level `func`, as every comptime parameter is ([8.1](#81-compile-time-parameters)). Its type is an integer type, `i8` to `i64` or `u8` to `u512`, written out or named, and may carry a range: `comptime n: u32#65` takes the numbers below 65. The type says which numbers the parameter takes, and nothing more: in the body `n` is the number ([below](#inside-the-function)).
 2. Its name starts with a lower-case letter, as every value's does (`a value parameter's name starts with a lower-case letter: write 'comptime n: u32'`). A type parameter's starts with an upper-case one.
-3. A function with a value parameter is a generic function: it can only be called, it is checked for each instance, and nothing of it is emitted until it is called.
+3. A function with a value parameter is a generic function: it can only be called, its body is checked where it is declared and what its numbers decide in each instance ([8.3](#83-requirements)), and nothing of it is emitted until it is called.
 4. Comptime parameters may stand anywhere in the list, and a parameter's type may use any of them. By convention they come first, in the order a type writes them: `n` before `T`, as in `[n]T`.
 5. A value parameter's name is not the name of another parameter (`parameter 'n' is declared twice`) or of a result of the function (`result 'n' has the name of the comptime value parameter 'n'`), nor of a `def` of the module (`comptime parameter 'n' has the name of a def declared in this module`; a `def` a `test` declares is not one), and the body does not bind it again (`let n`, `for n in`, an `if let n`), as for any parameter. It may have the name of a global or a function of the module, which it hides in the body, as any parameter does.
 6. A parameter that is not `comptime` cannot size a type: `func f(len: u32, p: *[len]u8)` is `array length must be a compile-time constant: 'len' is a parameter; to give it at compile time, write comptime len: u32`.
@@ -11443,7 +11516,7 @@ In an instance, `n` is the number the call gave, written in place of the name, e
 
 - **In an expression** it is that number, and has no type of its own, as a literal has none: it takes the type its place gives it. `x < n`, `let y: u8 = n`, `return n` and `f(n)` are what they are with `8` written there (and the shorthand `P(n:, x:)` is `P(n: 8, x: x)`), and `-n` is the number `-8`, as it is where `def n = 8` puts 8; with `n = -3`, `-n` is `3`. `let k = n` gives `k` the type `let k = 8` gives (`i32`, or `i64` for a number that an `i32` does not hold): write `let k: u32 = n` for a variable that has one type in every instance.
 - **Arithmetic on it is arithmetic on constants**: computed exactly, then held to the type its place gives, as with the number written there. `func dbl(comptime n: u32, x: u32) -> u32 => x + n * 2` called with `n = 3000000000` is `cannot assign int(6000000000) to u32, in dbl(n = 3000000000)`, the error `x + 3000000000 * 2` gives; nothing wraps.
-- **It is not a variable.** `n = 3`, `n += 1` and `(n, x) = ...` are errors (`cannot assign to 'n': it is a comptime value parameter`, `cannot assign to 'n': it is a comptime value parameter`), and so is a binding that reuses its name; each is reported in every instance, as any mistake in a body is ([8.3](#83-requirements)).
+- **It is not a variable.** `n = 3`, `n += 1` and `(n, x) = ...` are errors (`cannot assign to 'n': it is a comptime value parameter`, `cannot assign to 'n': it is a comptime value parameter`), and so is a binding that reuses its name; each is reported once, where the generic is declared, as any mistake in a body is ([8.3](#83-requirements)).
 - **In a type** it is a length or a bound: `[n]T`, `*[n]T`, `*mut [n]T`, `[n][m]T`, `*[n][m]T` ([Nesting](#nesting)), `u32#n`, and an argument of a generic type, `Ring(n, T)`. Any constant expression may stand there: `[n * 2]T`, `[(n + 31) / 32]u32`, `[n * sizeof(T)]u8`, `u32#(n + 1)`. A length is written between the brackets; a bound follows `#` directly when it is a name or a number, and in parentheses otherwise.
 - **Every rule about a number holds for it**, because in the instance it is one: `for i in n` counts with `i: u32#n` ([Ranged Integers](#ranged-integers)); for an unsigned `x`, `x % n` is a `u32#n` and `x & (n - 1)` is a `u32#n`; `v[n - 1]` is a constant index; `[0:u8; n]` is `n` zeros; `sizeof([n]T)` is `n * sizeof(T)`; `.len` of a `*[n]T` is `n`. So does every rule about the number `0`, where a body is instantiated with it ([Bounds](#bounds)).
 - **A test of it is an ordinary `if`.** There is no compile-time `if`: `if n == 0 { ... } else { ... }` is in every instance with both branches, each checked there, and compiles to the test of a constant that the instance written by hand would have.
@@ -11508,7 +11581,7 @@ argument 1 of 'sum' must be a compile-time constant: n is a comptime value param
 
 #### Arithmetic in types, and when two types are the same
 
-A length or a bound may be any compile-time constant (as for an explicit argument, above). It is computed in each instance, as any constant is ([Comptime Literal Promotion](#comptime-literal-promotion)); a length is used as no type, so it is computed exactly, with nothing to wrap in, even where a part of it is typed (`sizeof(T)` is a `u32`), and the type then has that number in it. Two types are the same when they are the same with their lengths computed, as types always are: in an instance where `n` is 4, `[n * 2]u8`, `[2 * n]u8`, `[n + n]u8` and `[8]u8` are one type. Nothing about lengths is ever compared before they are numbers: a generic is checked only as its instances, so there is no rule of algebra for lengths, and none is needed.
+A length or a bound may be any compile-time constant (as for an explicit argument, above). It is computed in each instance, as any constant is ([Comptime Literal Promotion](#comptime-literal-promotion)); a length is used as no type, so it is computed exactly, with nothing to wrap in, even where a part of it is typed (`sizeof(T)` is a `u32`), and the type then has that number in it. Two types are the same when they are the same with their lengths computed, as types always are: in an instance where `n` is 4, `[n * 2]u8`, `[2 * n]u8`, `[n + n]u8` and `[8]u8` are one type. Nothing about lengths is compared before they are numbers. Where a generic's body is checked once ([8.3](#83-requirements)), each value parameter, and the size of a type parameter, is given sample numbers of its own, and what numbers decide (an index, a range, a length, a division by zero, a constant's conversion: `x / (n / 3)`, `x[4]` of a `*[1]u32`, whether `[a + b]u8` is `[b + a]u8`) is found in each instance, with numbers. The declaration of such a generic says only what no number decides: an unknown name, a missing class, what a parameter may be; the rest of what is wrong in it is said in each instance. (Comparing lengths as sums of the parameters times constants, so that the body alone decides them, is planned.) [type-system.md §5.5](design/type-system.md#55-generics-checked-once-or-per-instance).
 
 ```ents
 func join(comptime a: u32, comptime b: u32, x: *[a]u8, y: *[b]u8, out: *mut [a + b]u8) {
@@ -11676,7 +11749,7 @@ argument 1: cannot assign int(-1) to u32, in pow(e = 0)
 #### With the rest of the language
 
 - **Arrays of arrays.** A pointer or slice whose element is a fixed array points at rows in place ([Nesting](#nesting)) whatever its lengths are: a `t: *[n][m]T` is `n × m` elements, `t.len` is `n` and `t[i].len` is `m`. Lengths are matched by shape: `*[n][m]T` against a `*[2][3]i32` gives `n = 2`, `m = 3`. The same holds for a type parameter that turns out to be a fixed array ([8.5](#85-generic-types)): `*[n]T` against a `*[2][3]i32` gives `n = 2` and `T = [3]i32`, and the instance's `xs[i]` is a `T`.
-- **Modules.** A source import writes a value parameter as it is declared: `"push" func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T)` (what a generic's import writes is not compared with the export, [7.1](#71-imports)). An instance belongs to the generic's module ([8.8](#88-generics-across-modules)), and a value argument is computed in the module that wrote it, with that module's `def`s.
+- **Modules.** A source import writes a value parameter as it is declared: `"push" func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T)` (what a generic's import writes is not compared with the export, but for its classes, [7.1](#71-imports)). An instance belongs to the generic's module ([8.8](#88-generics-across-modules)), and a value argument is computed in the module that wrote it, with that module's `def`s.
 - **`def`.** A `def` is a number with a name, so it sizes a type wherever it is in scope, in a generic or not: with `def size = 64`, `*mut [size]u8` and `u32#size` are types.
 - **In the editor.** A value parameter shows its number in each instance: `n: u32 — in sum(n = 4): 4; in sum(n = 8): 8`.
 
@@ -11700,7 +11773,7 @@ test "trace" {
 
 ### 8.8 Generics Across Modules
 
-`export func larger(comptime T: type, ...)` and `export func Vec(comptime T: type) -> type` make a generic importable by other source modules; to the host they give nothing. A source import names what it uses with its signature, as for any function ([7.1](#71-imports)), comptime parameters included, and a generic type as the function it is. An export name works for a generic as for any function ([7.2](#72-exports)): `export "biggest" func larger(comptime T: type, ...)` and `export "Two" func Pair(comptime T: type) -> type` are imported as `"biggest"` and `"Two"`, under any local name the import gives, and `"larger"` is then `'larger' is not exported from './glib'`. A module beside the library of [`lib/`](../lib/README.md):
+`export func larger(comptime T: ord, ...)` and `export func Vec(comptime T: type) -> type` make a generic importable by other source modules; to the host they give nothing. A source import names what it uses with its signature, as for any function ([7.1](#71-imports)), comptime parameters included, and a generic type as the function it is. An export name works for a generic as for any function ([7.2](#72-exports)): `export "biggest" func larger(comptime T: ord, ...)` and `export "Two" func Pair(comptime T: type) -> type` are imported as `"biggest"` and `"Two"`, under any local name the import gives, and `"larger"` is then `'larger' is not exported from './glib'`. A module beside the library of [`lib/`](../lib/README.md):
 
 ```ents
 // main.ents, next to lib/
@@ -11728,7 +11801,7 @@ export func odd(n: u32) -> u32 {
 }
 ```
 
-What a generic's import writes is not compared with the export: the generic is the one the other module declares, with its own signature, and calls are checked against that ([7.1](#71-imports)).
+What a generic's import writes is not compared with the export, but for the classes of its type parameters: the generic is the one the other module declares, with its own signature, and calls are checked against that ([7.1](#71-imports)).
 
 **An instance belongs to the module that declares the generic**, whichever module asks for it: its body's names are that module's names, its errors are reported against that module's source, and its code is emitted with that module's functions. A second module that also pushes to a `Vec(u32)` uses the same instance: the program has one `push<u32>`. A generic type applied in another module is the type its body gives, as in its own. A value argument is computed in the module that writes it, with that module's `def`s.
 
@@ -11765,17 +11838,19 @@ export func visited(n: u32) -> u32 {
 
 `add<Cell|hash_cell|eq_cell>` and the `slot<Cell|hash_cell|eq_cell>` it calls are functions of `lib/set.ents` that call this module's `hash_cell` and `eq_cell` directly. Two modules that give the same functions, under whatever names they import them, share the instance.
 
-**Errors.** An error in an instance is the generic's module's, at its line in the generic, labelled with the instance, and with the calls it was required from, each in the module of that call. Where the chain of instantiations was started by ordinary code of another module, that module is told too, once, at its call, of the first error of the instance it asked for or of an instance that one's body asked for, however deep; nothing is said at the calls between. For a `lib.ents` whose `bucket(comptime K: type, k: K, n: u32)` calls its own `hash(k: u32)`, and a `main.ents` that calls it with an `f64`:
+**Errors.** An error in an instance is the generic's module's, at its line in the generic, labelled with the instance, and with the calls it was required from, each in the module of that call. Where the chain of instantiations was started by ordinary code of another module, that module is told too, once, at its call, of the first error of the instance it asked for or of an instance that one's body asked for, however deep; nothing is said at the calls between. For a `lib.ents` whose `third(comptime n: u32, xs: *[n]u32) -> u32 => xs[2]` reads a third element, and a `main.ents` that calls it with two:
 
 ```text
-lib.ents:1:62: no function 'hash' accepts (f64), in bucket(K = f64)
-  required from main.ents:2:33
-main.ents:2:33: bucket(K = f64) cannot be instantiated: no function 'hash' accepts (f64) (lib.ents:1:62)
+lib.ents:1:62: index 2 out of bounds for *[2]u32, in third(n = 2)
+  required from main.ents:3:27
+main.ents:3:27: third(n = 2) cannot be instantiated: index 2 out of bounds for *[2]u32 (lib.ents:1:62)
 ```
+
+An error of the generic's body where it is declared is the generic's module's alone: a call from another module is told nothing more.
 
 The place in parentheses names the generic's file by its name, or, where another module of the program has a file of that name, by its path from the directory of the file the program is built from (`(x/lib.ents:1:62)`).
 
-Such an error is found when the program is checked: also in a library that was checked on its own and found sound, since what an instance needs depends on its arguments. It stops the build like any other. A file checked without the files it imports (the editor's web worker, a reference example) knows an imported generic only by the signature its import writes, and checks calls against that ([7.1](#71-imports)); what an instance's body needs is found when the program is checked.
+Such an error is found when the program is checked: also in a library that was checked on its own and found sound, since what depends on the numbers an instance is given is checked in the instance. An error of the generic's body where it is declared is the library's own, found when it is checked alone. It stops the build like any other. A file checked without the files it imports (the editor's web worker, a reference example) knows an imported generic only by the signature its import writes, and checks calls against that ([7.1](#71-imports)); what an instance's body needs is found when the program is checked.
 
 The containers of [`lib/`](../lib/README.md) are written this way: `lib/vec.ents`, `lib/set.ents`, `lib/map.ents` and `lib/sort.ents` on the bump stack of `lib/stack.ents`, and `lib/fixedvec.ents`, `lib/ring.ents` and `lib/bits.ents` with their capacity in the type. [`examples/containers/main.ents`](../examples/containers/main.ents) uses the first four for a type of its own, and [`examples/containers/fixed.ents`](../examples/containers/fixed.ents) the other three.
 
@@ -11803,7 +11878,7 @@ The containers of [`lib/`](../lib/README.md) are written this way: `lib/vec.ents
 | An expression for a comptime function parameter | `argument 3 of 'sort' must be the name of a function: before is a comptime function parameter` |
 | A comptime function parameter used as a value | `'before' is a comptime function parameter: it can only be called, or passed on for a comptime function parameter` |
 | Function values at run time, called indirectly ([Function Types and Pointers](#function-types-and-pointers)) | Calling one: `calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called` |
-| Traits, interfaces or declared requirements | No syntax for them: what a generic needs of a type is what its body does with it ([8.3](#83-requirements)) |
+| Traits, interfaces, or requirements of one's own: classes a program declares, or a class that names functions | No syntax for them: a type parameter has the built-in classes ([8.3](#83-requirements)), and what else a generic needs of a type it is given as comptime function parameters ([8.6](#86-comptime-function-parameters)) |
 | Functions run at compile time, and tables they compute, `data crc = comptime fill_crc` ([15.2](#152-comptime-evaluation)) | A syntax error at the `comptime` |
 
 Four of them, in one module:
@@ -11811,8 +11886,8 @@ Four of them, in one module:
 ```ents
 func pick(comptime ok: bool, a: u32, b: u32) -> u32 => a
 func count(comptime s: u32) -> u32 => s
-func zero(comptime T: type) -> T => 0
-func larger(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
+func zero(comptime T: num) -> T => 0
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
 data name = "abc"
 

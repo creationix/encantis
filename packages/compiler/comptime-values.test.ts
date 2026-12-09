@@ -314,14 +314,12 @@ describe('generic types with value parameters', () => {
 })
 
 describe('a value parameter in the instance', () => {
-  test('is declared, so that its name is not bound again, nor assigned to, in each instance', () => {
+  test('is declared, so that its name is not bound again, nor assigned to: said once, where the generic is', () => {
     const body = 'func f(comptime n: u32) -> u32 {\n  n = 3\n  return 0\n}\n'
-    expect(errorsOf(`${body}export func g() -> u32 => f(1) + f(2)`)).toEqual([
-      "cannot assign to 'n': it is a comptime value parameter, in f(n = 1)",
-      "cannot assign to 'n': it is a comptime value parameter, in f(n = 2)",
-    ])
-    // A generic nobody calls is only parsed.
-    expect(errorsOf(body)).toEqual([])
+    const said = ["cannot assign to 'n': it is a comptime value parameter"]
+    expect(errorsOf(`${body}export func g() -> u32 => f(1) + f(2)`)).toEqual(said)
+    // A generic nobody calls is checked all the same.
+    expect(errorsOf(body)).toEqual(said)
   })
 
   test('is not a def a test declares before it', async () => {

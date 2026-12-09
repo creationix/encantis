@@ -1975,7 +1975,7 @@ func copy(r: *[3]i32) -> i32 {
 
 <!-- spec:end -->
 
-So it is at every depth, and through names of names: with `type Cube = [2][3][4]u8`, `c[1][2][3]` of a `*Cube` reads one byte, at `((1 × 3) + 2) × 4 + 3`, as in the `*[2][3][4]u8` it stands for. A slice or many-pointer of a name for rows, and a type parameter that is one, read the same way.
+So it is at every depth, and through names of names: with `type Cube = [2][3][4]u8`, `c[1][2][3]` of a `*Cube` reads one byte, at `((1 × 3) + 2) × 4 + 3`, as in the `*[2][3][4]u8` it stands for. A slice or many-pointer of a name for rows, and a generic's array of a comptime length that one is given for, read the same way.
 
 <!-- spec:begin compile -->
 
@@ -1993,8 +1993,8 @@ func at(c: *Box) -> u8 => c[1][2][3]
 func plane(s: []Plane, i: u32) -> u8 => if let p = s[i] { p[2][3] } else { 0 }
 func many(m: [*]Plane) -> u8 => m[1][2][3]
 func deep(h: *Hyper) -> u8 => h[1][1][2][3]
-func whole(comptime T: type, p: *T) -> u8 => p[1][2][3]
-func viaWhole(c: *Box) -> u8 => whole(Cube, c)
+func whole(comptime n: u32, p: *[n][3][4]u8) -> u8 => p[1][2][3]
+func viaWhole(c: *Box) -> u8 => whole(c)
 func lens(c: *Cube) -> u32 => c.len * 100 + c[0].len * 10 + c[0][0].len
 
 test "a name for an array of arrays is the nested array it stands for" {
@@ -2018,8 +2018,8 @@ func at(c: *[2][3][4]u8) -> u8 => c[1][2][3]
 func plane(s: [][3][4]u8, i: u32) -> u8 => if let p = s[i] { p[2][3] } else { 0 }
 func many(m: [*][3][4]u8) -> u8 => m[1][2][3]
 func deep(h: *[2][2][3][4]u8) -> u8 => h[1][1][2][3]
-func whole(comptime T: type, p: *T) -> u8 => p[1][2][3]
-func viaWhole(c: *[2][3][4]u8) -> u8 => whole([2][3][4]u8, c)
+func whole(comptime n: u32, p: *[n][3][4]u8) -> u8 => p[1][2][3]
+func viaWhole(c: *[2][3][4]u8) -> u8 => whole(c)
 func lens(c: *[2][3][4]u8) -> u32 => c.len * 100 + c[0].len * 10 + c[0][0].len
 ```
 
