@@ -30,6 +30,14 @@ func reset(m: Mark) {
 }
 ```
 
+Under A, `linear` is a qualifier like `mut`: it changes what the compiler allows, not what is stored, so it is a keyword as `mut` is (`*mut T`). The details:
+- **It belongs to the value's type, not the binding,** so the obligation travels through calls, returns and assignments. There is one spelling, `let scope = linear top`; no `let linear scope = top`.
+- **No declaration is needed.** `func mark() -> linear u32` works as written; `type Mark = linear u32` is an ordinary alias, optional, for readability.
+- **It stands in front of the whole type:** `linear u32`, and `linear *T` for a linear pointer, which stays in registers. `mut` qualifies what a pointer points at and sits inside it; `linear` qualifies the value itself.
+- **Refused:** `*linear T` and `[]linear T`, since a linear value never lives in memory; `?linear T`, since no optional holds one; `linear linear T`.
+- **`consume m` gives the plain type** (`u32` from a `linear u32`), and is an error on a value that isn't linear. `linear x` is an error on a value that already is.
+- Unlike `mut`, which only removes a permission, `linear` adds a duty, which is why it needs the two operations `linear x` and `consume m`.
+
 **B. Opaque, with keywords:** module-private identity, as decided, with keywords instead of a pattern.
 
 ```ents
