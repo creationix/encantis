@@ -41,7 +41,7 @@ A Monkey Fist position is a `[]?[]Pt`: none means the rope has gone. `if let p =
 | Monkey Fist | 8 rewrites, 2 of them silent | unchanged | unchanged where proven; a check otherwise |
 | Out of range vs none | told apart | not told apart: write `i < xs.len` first if it matters | n/a |
 
-**Recommendation: B.** `if let` asks one question, "is there a value here?", and gets the same answer whatever the prover knows. It's one rule: an index's optional is joined with an optional element, as `??` would join them.
+**Recommendation: B.** `if let` asks one question, "is there a value here?", and gets the same answer whatever the prover knows. It's one rule: an index's optional is joined with an optional element. **The same holds for `??`** (ChatGPT): `paths[i] ?? fallback` is the element if `i` is in range and the element is present, else `fallback`, and neither its type nor its behaviour depends on whether `i` is proven.
 
 ```poll
 id: iflet-index
@@ -72,7 +72,7 @@ B: Keep T: storable, required where a generic stores a T
 | Checked | per instance, as any cast | n/a |
 | Several classes at once | also needed: `comptime T: type: int + eq`? | the same |
 
-**Recommendation: A.** A cast between numbers is defined for every member of the class, so allowing it is no new rule. Classes combine with `+`.
+**Recommendation: A.** A cast between numbers is defined for every member of the class, so allowing it is no new rule. Classes combine with `+`. The reference states which classes include which, so that a redundant pair such as `int + eq` (if `int` already has `==`) is never needed.
 
 ```poll
 id: class-cast
@@ -80,30 +80,45 @@ A: A type parameter of class num, int or float can be cast with as to any number
 B: No casts on type parameters; pass a conversion as a comptime function
 ```
 
-## 5. Writing and testing none for `?*T` and `?[]T`
+## 5. Writing and testing none for `?*T`, `!*T` and `?[]T`
 
 Now that 0 is a valid address and `?*T` is tagged, the literal `0` as none reads like address 0. Monkey Fist tests `p == 0` in 22 places and writes `= 0` for none throughout.
 
 | | A. `0` stays none | B. A `none` literal |
 |---|---|---|
-| None | `0` | `none` |
+| None | `0` | `none`, typed by its context |
 | Test | `p == 0`, `if let` | `p == none`, `if let` |
-| Address 0 | only `0 as *T`: an integer is an address only through `as`, so `0` can't be one | the same |
-| Cost | none; reads like C | a keyword, and every `= 0` and `== 0` on an optional changes |
+| What `0` means | a number, or none where an optional is expected | always a number |
+| Address 0 | `0 as *T` | `0 as *T` |
+| Special rules | the literal `0` differs from a computed or typed zero | none |
+| Cost | none; reads like C | a keyword; every `= 0` and `== 0` on an optional changes (mechanical) |
 
-**Recommendation: A**, narrowly: the rule "only `as` makes an address" already keeps `0` from being address 0.
+```ents
+let a: ?*Node = none          // absent
+let b: ?*Node = 0 as *Node    // present: address 0
+let c: !*Node = none          // absent, stored as zero
+```
+
+**Recommendation: B** (changed after ChatGPT's review, 2026-12-08). The memory review separated optionality from addresses; writing absence as `0` undoes that in the source. With `none`, `0` is always a number, `0 as *T` is always address 0, and `none` is always absence: one keyword, and the special case for the literal `0` is gone. This release breaks code anyway.
 
 ```poll
 id: none-literal
-A: The literal 0 is none for optionals; == 0 tests it (recommended)
-B: A none literal, and 0 is never an optional's none
+A: The literal 0 is none for optionals; == 0 tests it
+B: A none literal, typed by context; 0 is always a number (recommended)
 ```
 
 ## 6. Dropping `mut` and adding `?` in one conversion
 
 46 Monkey Fist sites pass a `*mut T` where a `?*T` is wanted. The decided rule allows one coercion at a typed site and no chains.
 
-**Recommendation: A.** Both steps only widen and lose nothing, so they are one conversion: "a pointer may become less mutable and optional". Chains stay refused where a step can lose information.
+**Recommendation: A**, stated as one compatibility relation rather than an exception to "no chains" (ChatGPT): a pointer or slice may become less writable, optional, or both, with the same extent and element type. Every arrow below keeps the value, the diagonal included. Converting into `!*T` stays explicit, since it can't hold address 0.
+
+```text
+*mut T  --->  *T
+   |           |
+   v           v
+?*mut T --->  ?*T
+```
 
 ```poll
 id: mut-opt
@@ -115,7 +130,13 @@ B: Two steps, written out
 
 "Plain pointers have no default." A named result starts with a default value. Seven Monkey Fist functions have named results of slice type.
 
-**Recommendation: A.** A slice has a natural default, the empty slice; a pointer has none.
+**Recommendation: A.** A slice has a natural default, the empty slice; a pointer has none. The empty default is `(0, 0)`, so its identity is fixed:
+
+| Value | Address, length |
+|---|---|
+| a default `[]T` | `(0, 0)` |
+| an absent `?[]T` | `(0xFFFFFFFF, 0xFFFFFFFF)` |
+| a present, empty `?[]T` | `(0, 0)` |
 
 ```poll
 id: slice-default
@@ -127,17 +148,18 @@ B: No default for slices either: assign before every return
 
 51 pointer globals start as `= 0` and are assigned at run time before they're read (`hexbuild` 19, `weave-board` 18, `weave` 13, `weave-rng` 1). Since PR 1, `0` is no pointer.
 
-| | A. `= 0 as *T` | B. `?*T` | C. Set from the module's start |
+| | A. `= 0 as *T` | B. `?*T`, resolved at entry | C. Set from the module's start |
 |---|---|---|---|
-| Rewrite | 51 initializers | 51 declarations and about 460 uses | 51 initializers move into a start function |
-| What it says | "address 0 until set", true and harmless | "may be absent" | the real first value |
-| Reading before set | reads address 0, as today | a check or `if let` | impossible |
+| Rewrite | 51 initializers | 51 declarations; each function that uses them resolves the global once into a local (`let b = board ?? unreachable`, or `if let`), not each of about 460 uses | 51 initializers move into a start function, where a real first value exists |
+| What it says | "address 0 until set": valid, but encodes "not yet set" as an address | "absent until set" | the real first value |
+| Reading before set | reads address 0, silently | traps or takes the `else` | impossible |
+| Fits "optionality is not an address" | no | yes | yes |
 
-**Recommendation: A** for the port, since every global is set before use. It's honest now that 0 is an address.
+**No recommendation between A and B** (2026-12-08). A is the smallest port, and true as far as it goes: every one of these globals is set before it's read, and address 0 is a real address. But it stores "not yet set" as an address, which the memory review stopped doing everywhere else. B says what's meant, and resolving at a function's entry keeps its cost to a line per function; it may also make the order of initialization clearer. ChatGPT prefers C where a real first value can be made at start, and B otherwise.
 
 ```poll
 id: global-placeholder
-A: = 0 as *T (recommended)
-B: Make them ?*T
-C: Give each a real first value from a start function
+A: = 0 as *T
+B: Make them ?*T, resolved once where a function starts using them
+C: Give each a real first value from a start function, else B
 ```
