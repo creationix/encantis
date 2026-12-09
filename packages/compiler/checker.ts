@@ -2264,7 +2264,7 @@ class CheckContext {
   // calls to them.
   private classesAsExported(item: AST.ImportItem, module: string, exported: AST.FuncDecl): void {
     if (item.item.kind !== 'ImportFunc') return
-    if (item.item.signature.input.kind !== 'CompositeType') {
+    if (item.item.signature.input.kind !== 'CompositeType' || !item.item.signature.input.fields.some((f) => f.comptime)) {
       this.error(item.span.start, `import '${item.name}' of '${module}' writes no comptime parameters, but the module's '${exported.ident}' is generic`)
       return
     }
@@ -5064,8 +5064,11 @@ class CheckContext {
         this.inferExpr(stmt.value)
         return
       }
-      if (!SHIFT_OPS.has(op)) {
+      if (!SHIFT_OPS.has(op) || typeEquals(unwrap(this.inferExpr(stmt.value)), target)) {
         this.checkExpr(stmt.value, targetType)
+        const cast = ungrouped(stmt.value)
+        const count = cast.kind === 'CastExpr' ? this.castCount(cast, target) : null
+        if (count !== null && SHIFT_OPS.has(op) && this.shiftTooWide(stmt.value, target, count)) return
         const divisor = this.evalComptimeExpr(stmt.value)
         if (divisor?.kind === 'int' && this.zeroDivisor(op, target, comptimeInt(divisor.value))) this.error(stmt.value.span.start, `integer '${op}' by zero: it always traps`)
         return
@@ -8555,6 +8558,28 @@ class CheckContext {
   // shifts int, `==` and `!=` eq, and the order ord. The other operand is
   // of the same parameter, or a constant that is a value of every type the
   // parameter may be; the result is of the parameter, or a bool.
+  // A constant shift count cast to a type parameter, as each type of the
+  // class converts it: the smallest such count, and its type's width
+  private castCount(cast: AST.CastExpr, param: ParamRT): { count: bigint; width: number } | null {
+    const value = this.evalComptimeExpr(cast.expr)
+    if (!value) return null
+    let worst: { count: bigint; width: number } | null = null
+    for (const t of classNumbers(param.classes) ?? []) {
+      const converted = castConstant(value, t)
+      if (converted?.kind !== 'int') continue
+      const width = (byteSize(t) ?? 4) * 8
+      if (converted.value < 0n || converted.value >= BigInt(width)) return { count: converted.value, width }
+      worst ??= { count: converted.value, width }
+    }
+    return worst
+  }
+
+  private shiftTooWide(at: AST.Expr, param: ParamRT, { count, width }: { count: bigint; width: number }): boolean {
+    if (count >= 0n && count < BigInt(width)) return false
+    this.error(at.span.start, `shift count ${count} is not below the width of every type ${param.name}: ${classesShown(param.classes)} may be, which is ${width} bits at least`)
+    return true
+  }
+
   // A division of a value of an integer type parameter by the constant 0,
   // which traps whatever the type
   private zeroDivisor(op: string, param: ParamRT, other: ResolvedType): boolean {
@@ -8588,13 +8613,8 @@ class CheckContext {
         this.error(expr.right.span.start, `integer '${op}' by zero: it always traps`)
         return RECOVERY
       }
-      if (n !== null && SHIFT_OPS.has(op) && onLeft) {
-        const width = Math.min(...(classNumbers(param.classes) ?? []).map((t) => (byteSize(t) ?? 4) * 8), 64)
-        if (n < 0n || n >= BigInt(width)) {
-          this.error(expr.right.span.start, `shift count ${n} is not below the width of every type ${param.name}: ${classesShown(param.classes)} may be, which is ${width} bits at least`)
-          return RECOVERY
-        }
-      }
+      const count = cast.kind === 'CastExpr' ? this.castCount(cast, param) : null
+      if (count !== null && SHIFT_OPS.has(op) && onLeft && this.shiftTooWide(expr.right, param, count)) return RECOVERY
     } else if (isComptimeNumber(other)) {
       if (SHIFT_OPS.has(op) && onLeft) {
         // A constant count is below the width of each type it may be
@@ -12729,6 +12749,14 @@ class CheckContext {
     const comptimeParams = genericParams(of).filter((p) => p.comptime)
     const params = new Map(comptimeParams.filter(isTypeParam).map((p) => [p.ident as string, paramType(p, of)]))
     const typeParams = new Map<string, Symbol>([...params].map(([name, type]) => [name, { kind: 'type', type, unique: false }]))
+    // A function parameter's type may name a value parameter, (*[n]u8) -> u8:
+    // the sample number there too
+    for (const p of comptimeParams) {
+      if (!isTypeParam(p) && p.ident && /^[a-z]/.test(p.ident)) {
+        const n: ComptimeValue = { kind: 'int', value }
+        typeParams.set(p.ident, { kind: 'def', type: comptimeInt(value), value: n, valueParam: true })
+      }
+    }
     const outer = this.currentScope
     this.currentScope = { parent: this.moduleScope, symbols: typeParams }
     let held: ComptimeValue[]
@@ -13916,6 +13944,7 @@ const NUMBERS_ERRORS = [
   /^integer '[/%]=?' by zero/,
   /divides by zero$/,
   /^type .* is too large: \d+ bytes/,
+  /^(argument \d+: |receiver: )?cannot assign (int|float)\(/,
 ]
 function numbersError(message: string): boolean {
   return NUMBERS_ERRORS.some((r) => r.test(message))

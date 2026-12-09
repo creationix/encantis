@@ -1157,16 +1157,34 @@ export func k(x: u32) -> u32 => d1(5, 3, x) + d2(2048, x) + d3(x)
 unknown identifier 'nope'
 ```
 
-A constant cast to the type parameter is checked as the constant is.
+A value parameter is a number also in a function parameter's type.
+
+```ents
+func f2(comptime n: u32, p: *[n]u8, comptime g: (*[n]u8) -> u8) -> u8 => g(p)
+func first(p: *[2]u8) -> u8 => p[0]
+
+data two: *[2]u8 = [1, 2]
+
+export func k() -> u8 => f2(2, two, first)
+```
+
+A constant cast to the type parameter is checked as each type of the class converts it, in an operator and in its assignment alike.
 
 ```ents
 func s1(comptime T: int, x: T) -> T => x << (8 as T)
 func s2(comptime T: int, x: T) -> T => x / (0.5 as T)
+func s3(comptime T: int, x: T) -> T {
+  let y = x
+  y <<= (8 as T)
+  return y
+}
+func s4(comptime T: int, x: T) -> T => x << (18446744073709551616 as T)
 ```
 
 ```errors
 shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
 integer '/' by zero: it always traps
+shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
 ```
 
 What the numbers decide is the instance's where a value parameter or a type parameter's size is among them: a length of `12 / (n / 3)`, a `sizeof(T)` in a length, a many-pointer to a `T` moved.
