@@ -1,6 +1,6 @@
 ---
 title: "Review: gaps found by porting Monkey Fist"
-description: Eight questions the decided design left open, found by reading all of Monkey Fist against it before implementing.
+description: Seven questions the decided design left open, found by reading all of Monkey Fist against it before implementing.
 ---
 
 # Gaps found by porting Monkey Fist
@@ -11,24 +11,9 @@ Before implementing the decisions ([#394](https://github.com/creationix/encantis
 - "A linear type is never in an exported or imported signature" means **the host boundary**: a function the host calls or provides. Encantis modules importing each other's functions pass `Mark`s freely.
 - Kept scopes and rewinds are library functions, not language: `lib/stack.ents` gains `keep(m: Mark)`, which uses a mark up and keeps what was allocated after it (Monkey Fist does this on purpose at `gridgen.ents:463,473` and `mech.ents:766`), and `rewind(m: Mark) -> Mark`, which resets to `m` and hands back a mark at the same place (`hexbuild.ents:865` rewinds to one point many times). Both are `let Mark(at) = m` and `Mark(at)` inside the stack module.
 
-## 1. How does another module name `Mark`?
+## 1. How does another module name `Mark`? Withdrawn
 
-Encantis has no type imports: a module writes the signatures it imports, `import "./lib/stack" ("mark" func mark() -> u32, ...)`, and declares its own types. So the 13 Monkey Fist modules that take and reset marks can't write `Mark`. If each declared `linear type Mark = u32` itself, each could build one with `Mark(x)`, and the guarantee is gone.
-
-| | A. Import the type, opaque | B. Equal by name, declared in each module |
-|---|---|---|
-| Written | `import "./lib/stack" ("Mark" type Mark, "mark" func mark() -> Mark, ...)` | `linear type Mark = u32` in each module |
-| Who can build and take apart | only `lib/stack.ents` | every module that declares it |
-| New syntax | a `type` entry in an import list | none |
-| Also useful for | any opaque type a library exports (a handle, a brand later) | n/a |
-
-**Recommendation: A.** An imported type is opaque: the importer can name it, pass it and hold it, nothing else.
-
-```poll
-id: type-import
-A: Import the type by name, opaque to the importer (recommended)
-B: Linear types are equal by name, and every module declares its own
-```
+*Withdrawn on 2026-12-08.* Opaque linear types need type imports, since a module can't otherwise name another's `Mark`. The owner reopened the question underneath it, whether linear types should be opaque at all, as [question 7 on the linear page](linear.md#7-reopened-structural-or-opaque-linear-types). With structural linear types, `type Mark = linear u32` is an alias any module can declare, and no type import is needed. If that vote keeps opaque types, this question returns.
 
 ## 2. `if let` on an index whose element is optional
 

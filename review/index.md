@@ -13,7 +13,8 @@ Encantis is being reviewed feature by feature before its compiler is rewritten i
 
 ## Open
 
-- [Gaps found by porting Monkey Fist](gaps.md): eight questions (2026-12-08).
+- [Gaps found by porting Monkey Fist](gaps.md): seven questions (2026-12-08).
+- [Linear marks and regions](linear.md#7-reopened-structural-or-opaque-linear-types): one question reopened, structural or opaque linear types.
 
 ## Decided
 

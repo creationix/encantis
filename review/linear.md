@@ -1,11 +1,69 @@
 ---
-title: "Review: linear marks and regions (decided)"
-description: Minimal linear types, decided on 2026-12-08, and regions: poisoning for now.
+title: "Review: linear marks and regions"
+description: Minimal linear types and regions, decided on 2026-12-08; one question reopened: structural or opaque linear types.
 ---
 
 # Linear marks and regions
 
-**Decided by the owner on 2026-12-08,** recorded in [type-system.md §5.9](../docs/design/type-system.md#59-linear-types-allocator-marks-and-how-far-toward-regions): linear-ops A, linear-open A, linear-keep C, linear-generic A, marks-order-v2 A. On regions the owner answered "not sure. I either want full regions or the most simple thing possible": this release has poisoning only, and whether full regions come later stays open. ChatGPT's review added the conformance details now in §5.9: no linear payloads in optionals or enums, no linear types at the host boundary, complete destructuring, and loops.
+**Decided by the owner on 2026-12-08,** recorded in [type-system.md §5.9](../docs/design/type-system.md#59-linear-types-allocator-marks-and-how-far-toward-regions): linear-ops A, linear-open A (reopened by question 7), linear-keep C, linear-generic A, marks-order-v2 A. On regions the owner answered "not sure. I either want full regions or the most simple thing possible": this release has poisoning only, and whether full regions come later stays open. ChatGPT's review added the conformance details now in §5.9: no linear payloads in optionals or enums, no linear types at the host boundary, complete destructuring, and loops.
+
+## 7. Reopened: structural or opaque linear types?
+
+*Reopened by the owner on 2026-12-08,* after the [Monkey Fist gaps](gaps.md) found that an opaque `Mark` can't be named outside the module that declares it, since Encantis has no type imports. The owner's observation: we've been conflating two independent concepts.
+
+- **Linearity:** a value can't be copied or discarded.
+- **Opacity:** only the defining module can create or inspect a value's representation.
+
+Neither requires the other. We already decided that the compiler doesn't need to understand allocator ordering or what a resource means; it may not need to understand resource identity either.
+
+**A. Structural:** `linear` is a type qualifier, like `mut`.
+
+```ents
+type Mark = linear u32            // an alias: another module may declare the same
+
+func mark() -> Mark => linear top // adds the obligation
+
+func reset(m: Mark) {
+  let at = consume m              // removes it, and gives the u32
+  assert at <= top
+  top = at
+}
+```
+
+**B. Opaque, with keywords:** module-private identity, as decided, with keywords instead of a pattern.
+
+```ents
+linear type Mark = u32
+
+func mark() -> Mark => seal top   // only in the declaring module
+
+func reset(m: Mark) {
+  let at = unseal m               // only in the declaring module
+  assert at <= top
+  top = at
+}
+```
+
+**C. Opaque, with a pattern** (decided earlier as `linear-open` A): `Mark(top)` and `let Mark(at) = m`, only in the declaring module.
+
+| Guarantee or cost | A. Structural | B. Opaque, keywords | C. Opaque, pattern |
+|---|---|---|---|
+| Can't accidentally copy, discard or store in memory | yes | yes | yes |
+| Can't manufacture a token from an integer | no: anyone may write `linear x` | outside the defining module | outside the defining module |
+| Can't consume without the library | no: anyone may write `consume m` | outside the defining module | outside the defining module |
+| Two linear types of one representation (`Mark`, a future `Fd`) are interchangeable | yes | no | no |
+| Nominal type identity | not needed | needed | needed |
+| Type imports ([gaps question 1](gaps.md)) | not needed | needed | needed |
+| Take apart inline | `consume m` is an expression | `unseal m` | a `let` pattern only |
+
+**Recommendation: A.** It's the smallest feature that catches what linearity is for, forgotten and doubled resets, and it's orthogonal: opacity can come later as its own feature, for ordinary types too, and nominal identity is what [brands](brands.md) would provide. A brand plus `linear` would then give the opaque token, without designing either feature around the other. What A gives up is deliberate misuse (`linear 5`, `consume m` outside the library), and Encantis already trusts programmers with allocator protocols. The other decisions on this page stand: operators never apply (`consume` is how to reach the representation), no `keep`, not a type argument, newest-first release as the allocator's contract, and the library's `keep(m)` and `rewind(m) -> Mark`.
+
+```poll
+id: linear-kind
+A: Structural: a linear qualifier, built with linear x and taken apart with consume m, anywhere (recommended)
+B: Opaque, with seal and unseal in the declaring module, and type imports
+C: Opaque, with Mark(x) and let Mark(x) = m in the declaring module, and type imports (as decided)
+```
 
 **Linear values track obligations. Regions track lifetimes.** These are different problems. A mark is an obligation to restore an allocator's state, not ownership of every pointer allocated after it.
 
