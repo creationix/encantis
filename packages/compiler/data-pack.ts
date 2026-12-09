@@ -1398,33 +1398,12 @@ function applyFraming(
 // whole element, a struct's or a slice's too.
 function getElementSize(written: ResolvedType): number {
   const type = unwrap(written)
-  if (type.kind === 'tuple' || type.kind === 'slice') return byteSize(type) ?? 1
-  if (type.kind === 'primitive') {
-    switch (type.name) {
-      case 'i8':
-      case 'u8':
-      case 'bool':
-        return 1
-      case 'i16':
-      case 'u16':
-        return 2
-      case 'i32':
-      case 'u32':
-      case 'f32':
-        return 4
-      case 'i64':
-      case 'u64':
-      case 'f64':
-        return 8
-    }
-  }
-  // For pointer types (nested indexed), pointers are 4 bytes (i32), a ?*T 5
-  if (type.kind === 'pointer' && type.optional) return 5
-  if (type.kind === 'array' || type.kind === 'pointer') {
-    return 4
-  }
-  // Default to 1 byte
-  return 1
+  // A row of a table, or what an element pointer points at, is laid out
+  // apart: the element is its address.
+  if (type.kind === 'array') return 4
+  // Every number (u128 is 16 bytes), pointer (a ?*T 5), slice, struct and
+  // enum has its size
+  return byteSize(type) || 1
 }
 
 // === Standalone Data Layout API ===

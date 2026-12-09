@@ -445,5 +445,23 @@ describe('a length prefix', () => {
     expect(errorsOf('data a: *[?]u16 = "abc"')).toEqual(['cannot assign a string of 3 bytes to *[?]u16: it is no whole number of u16 elements'])
     expect(errorsOf('data a: *[!]u32 = "abcde"')).toEqual(['cannot assign a string of 5 bytes to *[!]u32: it is no whole number of u32 elements'])
     expect(modWat('data a: *[?]u16 = "abcd"\nexport func f() -> u32 => a as u32')).toContain('"\\02abcd"')
+    // also in a repeat, a row and for elements that are no numbers
+    const among = 'cannot use a string literal among u16 elements — a string is bytes ([]u8); write the u16 elements as an array literal ([1, 2, 3])'
+    expect(errorsOf('data a: *[?]u16 = ["abc"; 1]')).toEqual([among])
+    expect(errorsOf('data a: *[1]u16 = ["ab"; 1]')).toEqual([among])
+    expect(errorsOf('data a: *[2]*[?]u16 = ["abc", "ab"]')).toEqual(['cannot assign a string of 3 bytes to *[?]u16: it is no whole number of u16 elements'])
+    expect(errorsOf('data a: *[?]*u8 = "abc"')).toEqual(['cannot assign a string of 3 bytes to *[?]*u8: it is no whole number of *u8 elements'])
+    expect(errorsOf('data a: *[?](u8, u8) = "abc"')).toEqual(['cannot assign a string of 3 bytes to *[?](u8, u8): it is no whole number of (u8, u8) elements'])
+  })
+
+  test('counts wide numbers by their own width, and ends a *[!]T of them with a whole one', async () => {
+    // ten u128s are 160 bytes: a prefix of one byte, 10
+    const x = await run('data a: *[?]u128 @ 16 = [7; 10]\ndata z: *[!]u128 = [1, 2]\nexport func f() -> u32 => (a as [*]u8)[0] as u32 * 1000 + (a as [*]u8)[1] as u32\nexport func g() -> u32 => z as u32')
+    expect(x.f()).toBe(10007)
+    expect(errorsOf('data a: *[?]u128 @ 16 = [7; 10]\ndata b @ 176 = [1:u8]')).toEqual(['cannot place b at 176: it overlaps a, at 16 to 177'])
+    expect(errorsOf('data a: *[?]u128 @ 16 = [7; 10]\ndata b @ 177 = [1:u8]')).toEqual([])
+    expect(modWat('data a: *[?]u128 = [1, 2]\nexport func f() -> u32 => a as u32')).toContain('"\\02\\01')
+    // the terminator of a *[!]u128 is 16 zero bytes: what follows starts after it
+    expect(errorsOf('data z: *[!]u128 @ 16 = [1, 2]\ndata b @ 63 = [1:u8]')).toEqual(['cannot place b at 63: it overlaps z, at 16 to 64'])
   })
 })

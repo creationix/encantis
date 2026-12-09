@@ -7030,7 +7030,11 @@ class CheckContext {
       : pointee ? this.peelArraySize(pointee)
       : t.kind === 'array' ? this.peelArraySize(t)
       : type
-    const innerCounted = t.kind === 'slice' ? countedElement(inner) : t.kind === 'pointer' ? null : counted
+    // Behind a pointer a string among numbers is their bytes, as in an
+    // array literal: in a repeat too (["ab"; 2] for a *[?]u16 is refused)
+    const innerCounted = t.kind === 'slice' ? countedElement(inner)
+      : t.kind === 'pointer' ? (pointee && unwrap(inner).kind === 'primitive' ? inner : null)
+      : counted
     // Only where the literal is laid out as elements is `inner` their type.
     const elements = inner !== type
     for (const elem of expr.kind === 'ArrayExpr' ? expr.elements : [expr.value]) {
@@ -7059,7 +7063,7 @@ class CheckContext {
     // bytes as elements, so they make whole elements: a [?]'s prefix counts
     // them.
     const framed = array?.sizes?.length === 1 && (array.sizes[0] === '!' || array.sizes[0] === '?')
-    const each = framed && unwrap(array.element).kind === 'primitive' ? byteSize(array.element) : null
+    const each = framed ? byteSize(array.element) : null
     if (string !== null && each !== null && each > 1 && string % each !== 0) {
       this.error(e.span.start, `${prefix}cannot assign a string of ${string} byte${string === 1 ? '' : 's'} to ${typeToString(type)}: it is no whole number of ${typeToString(array!.element)} elements`)
       return
