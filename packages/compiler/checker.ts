@@ -3688,7 +3688,7 @@ class CheckContext {
       }
       if (innerType) this.refuseNullableLiteral(ungrouped(expr.value), innerType)
       // Its bytes are below a ranged element's bound, as an element's are
-      if (innerType) this.validateDataLiteralRange(expr.value, innerType)
+      if (innerType) this.validateDataLiteralRange(value, innerType)
       if (innerType && element && (element.kind === 'pointer' || element.kind === 'slice') && element.mutable) {
         this.requireMutLiteral(ungrouped(expr.value), innerType, prefix)
       }
