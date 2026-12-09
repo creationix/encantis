@@ -57,6 +57,18 @@ export func zeroed(n: u32) -> (p: u32) {
   bytes[0..n] = 0
 }
 
+// A counted array of n elements of T: the u32 count n, then the elements,
+// which start at a multiple of 8, so aligned for any T. The elements are
+// not set. Traps when they do not fit, n elements too many for a u32 of
+// bytes among them.
+export func alloc_counted(comptime T: type, n: u32) -> *mut [#]T {
+  assert n <= (0xFFFFFFFF - 8) / sizeof(T)
+  let at = alloc(8 + n * sizeof(T))
+  let count = (at + 4) as *mut u32
+  count.* = n
+  return (at + 8) as *mut [#]T
+}
+
 test "a scope frees what it allocates, on every way out" {
   let base = mark()
   let a = alloc(10)
@@ -118,5 +130,19 @@ test "zeroed memory reads as zero after other use" {
   let fresh = zeroed(8) as [*]u32
   assert fresh[0] == 0
   assert fresh[1] == 0
+  reset(base)
+}
+
+test "alloc_counted lays out a count before aligned elements" {
+  let base = mark()
+  extend(1)
+  let words = alloc_counted(u64, 3)
+  assert (words as u32) % 8 == 0
+  assert words.len == 3
+  for i, &w in words { w.* = (i * 10) as u64 }
+  let s = words[..]
+  assert (s[2] ?? 0) == 20
+  let empty = alloc_counted(u8, 0)
+  assert empty.len == 0
   reset(base)
 }

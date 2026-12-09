@@ -14,7 +14,7 @@ import { formatLine } from '@encantis/compiler/formatter';
 import { bindingTypeAt } from '@encantis/compiler/instances';
 import type { MetaOutput, MetaSymbol } from '@encantis/compiler/meta';
 import { signatureHelp as calledSignature } from '@encantis/compiler/queries';
-import { isValueArray, PRIMITIVE_NAMES, type ResolvedType, typeToString, unwrap } from '@encantis/compiler/types';
+import { isValueArray, primitive, PRIMITIVE_NAMES, type ResolvedType, typeToString, unwrap, viewable, viewOf } from '@encantis/compiler/types';
 import { type CompletionItem, CompletionItemKind, MarkupKind, type SignatureHelp } from 'vscode-languageserver/lib/common/api';
 import { pieceAt } from './scan';
 import { BUILTIN_DOCS, BUILTIN_SIGNATURES, KEYWORDS, REMOVED, TYPE_DOCS } from './words';
@@ -485,10 +485,11 @@ function members(text: string, dot: number, current: Source | null, parsed: Sour
   if (t.kind === 'pointer' && !(inner.kind === 'array' && inner.sizes === null)) {
     items.push({ label: '*', kind: CompletionItemKind.Operator, detail: typeToString(t.pointee), sortText: '1*' });
   }
-  if (t.kind === 'pointer' || t.kind === 'slice' || t.kind === 'array') {
-    for (const name of PRIMITIVE_NAMES) {
-      if (name !== 'bool') items.push({ label: name, kind: CompletionItemKind.TypeParameter, detail: `[*]${name}: the memory read as ${name}`, sortText: `3${name}` });
-    }
+  // (a view keeps its source's extent; what has none to keep offers none)
+  for (const name of PRIMITIVE_NAMES) {
+    const as = primitive(name as Parameters<typeof primitive>[0])
+    const viewed = viewable(as) ? viewOf(type, as) : null
+    if (viewed) items.push({ label: name, kind: CompletionItemKind.TypeParameter, detail: `${typeToString(viewed)}: the memory read as ${name}`, sortText: `3${name}` });
   }
   if (inner.kind === 'slice' || inner.kind === 'array') {
     if (inner.kind === 'slice' || inner.sizes !== null) field('len', 'u32', '1');

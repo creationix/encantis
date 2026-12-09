@@ -862,7 +862,7 @@ writing to an element of a slice needs its index checked: use if let on its addr
 cannot write through const slice
 ```
 
-A type pun (`p.u32`) is the pointer itself, seen as a pointer to `u32` values: it loads nothing, so there is no place behind it to assign to. Its element is the place.
+A type view (`p.u32`) is the same memory seen as `u32` values, as far as its source reaches: a `[]u8` of n bytes is a `[]u32` of n / 4, rounded down, a `*[18]u8` is a `*[4]u32`, and a `[*]u8`, whose end nobody knows, is a `[*]u32`, unchecked. It is as mutable as its source. It loads nothing, so there is no place behind it to assign to. Its element is the place, indexed as any element of its type is.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -872,20 +872,69 @@ func a(p: [*]mut u8) -> u32 {
   buf.u16[1] = 7
   return p.u32[0]
 }
+func b(i: u32) -> u32 => buf.u32[i] ?? 0
+func c(s: []u8) -> u32 => s.u32.len
 ```
 
 ```ents
-data buf = mut [0:u8; 16]
+data buf = mut [0:u8; 18]
 
 func a(p: [*]mut u8) { p.u32 = 0x01020304 }
 func b(s: []mut u8) { s.f64 += 1.5 }
 func c() { buf.u16 = 7 }
+func d() -> u32 => buf.u32[4]
+func e(i: u32) -> u32 => buf.u32[i]
 ```
 
 ```errors
-cannot assign to .u32: it is the pointer as [*]mut u32, not the u32 it points at — write .u32[0] = value
-cannot assign to .f64: it is the pointer as [*]mut f64
-cannot assign to .u16: it is the pointer as [*]mut u16
+cannot assign to .u32: it is the memory seen as [*]mut u32, not the u32 at its start — write .u32[0] = value to store one
+cannot assign to .f64: it is the memory seen as []mut f64
+cannot assign to .u16: it is the memory seen as *mut [9]u16
+index 4 out of bounds for *mut [4]u32
+runtime index on *mut [4]u32 requires 'if let' or '??'
+```
+
+A `bool` is 0 or 1, and memory can hold any byte, so `.bool` is no view. A pointer that carries its count or its end in its memory (`*[#]T`, `*[!]T`) is viewed as the slice it is (`p[..]`).
+
+```ents
+func a(s: []u8) -> bool => s.bool[0]
+func b(p: *[#]u8) -> u32 => p.u32[0]
+func c(p: *[#]u8) -> u32 => p[..].u32[0] ?? 0
+```
+
+```errors
+.bool is no view: a bool has bit patterns that are no bool; read the bytes, .u8, and compare them (b != 0)
+cannot view *[#]u8: make it a slice first, s[..]
+```
+
+`view(T, p)` is the same for a struct, a tuple or an array of numbers: a `*[20]u8` seen as `Pt`s of 8 bytes is a `*[2]Pt`. A type with bit patterns that are no value of it is not viewed.
+
+<!-- spec:begin compile -->
+
+```ents
+type Pt = (x: i32, y: i32)
+data buf = mut [0:u8; 20]
+
+func b(s: []u8) -> u32 => view(Pt, s).len
+
+test "a view of structs keeps its source's extent" {
+  let p = view(Pt, buf)
+  p[1].y = 7
+  assert buf[12] == 7
+  assert b(buf) == 2
+}
+```
+
+<!-- spec:end -->
+
+```ents
+data buf = [0:u8; 20]
+
+func c() -> u32 => view(bool, buf).len
+```
+
+```errors
+cannot view memory as bool: only numbers, and structs, tuples and arrays of them, have a byte for every bit pattern
 ```
 
 A fixed array held by value has no `.ptr`, in registers or read out of memory; one that lies in memory has the address of its place:
@@ -1019,7 +1068,7 @@ cannot assign int(300) to u8
 
 ## Literals for mutable pointers and slices
 
-A literal is constant unless it is written with `mut`. Where a mutable pointer or slice is wanted, a literal without the keyword is an error that shows it written with it. `mut` makes all of a literal writable and its own: the rows of a table, the elements of a slice of slices and the slice fields of its structs too.
+A literal is constant unless it is written with `mut`, and only a `data` declaration's value can write it: a writable cell is declared once, at the top of a module or a `test`, and used by its name. `mut` makes all of a literal writable and its own: the rows of a table, the elements of a slice of slices and the slice fields of its structs too. Inside a data value, `mut` can also mark one element (`[mut "ab", "cd"]`).
 
 ```ents
 type Buf = (bytes: []mut u8, n: u32)
@@ -1029,18 +1078,21 @@ data t: *mut [2][2]i32 = mut [[1, 2], [1, 2]]
 data q: *[2][]mut u8 = [mut "ab", mut "cd"]
 data r: [][]mut u8 = mut [[1, 2], [3, 4]]
 data bufs: *mut [1]Buf = mut [([0:u8; 4], 0)]
+data buf: []mut u8 = mut [0:u8; 20]
+data hello = mut "hello"
+data cell = mut 0:u32
+data ab = mut "ab"
 
 func fill(buf: []mut u8) -> u32 => buf.len
 
 func count(s: []u8) -> u32 => s.len
 
 func f() -> u32 {
-  let buf: []mut u8 = mut [0:u8; 20]
-  let b = Buf(mut [0:u8; 4], 0)
-  let cell: *mut u32 = mut 0
-  return fill(mut "hello") + fill(buf) + fill(b.bytes) + cell.* + (mut "ab").fill() + count(buf[2..] ?? "")
+  return fill(hello) + fill(buf) + fill(bufs[0].bytes) + cell.* + ab.fill() + count(buf[2..] ?? "") + fill(buf[2..] ?? [])
 }
 ```
+
+Where a mutable pointer or slice is wanted, a literal without the keyword is an error. In a data value the error shows the literal written with it; in a function, it says to declare the cell or to allocate the memory. The empty literal `[]` has no element to write, so it is a `[]mut T` as it is; for an empty string the error says to write `[]`.
 
 ```ents
 type Buf = (bytes: []mut u8, n: u32)
@@ -1050,6 +1102,7 @@ data t: *mut [2][2]i32 = [[1, 2], [1, 2]]
 data q: *[2][]mut u8 = [mut "ab", "cd"]
 data r: [][]mut u8 = [[0:u8; 2]; 3]
 data e: []mut u8 = ""
+data empty: []mut u8 = []
 
 func fill(buf: []mut u8) -> u32 => buf.len
 
@@ -1057,7 +1110,7 @@ func f(x: i32) -> u32 {
   let buf: []mut u8 = [0:u8; 20]
   let b: Buf = ([0:u8; 4], 0)
   let p: *mut [2]i32 = [x, 8]
-  return fill("hello") + fill(buf) + "ab".fill() + fill(buf[2..] ?? "")
+  return fill("hello") + fill(buf) + "ab".fill() + fill(buf[2..] ?? [])
 }
 
 func g(x: []u8) -> u32 {
@@ -1071,17 +1124,46 @@ a literal is constant: write `mut [20, 8]` for a []mut i32
 a literal is constant: write `mut [[1, 2], [1, 2]]` for a *mut [2][2]i32
 a literal is constant: write `mut "cd"` for a []mut u8
 a literal is constant: write `mut [0:u8; 2]` for a []mut u8
-a literal is constant: write `mut ""` for a []mut u8
-a literal is constant: write `mut [0:u8; 20]` for a []mut u8
-a literal is constant: write `mut [0:u8; 4]` for a []mut u8
-a literal is constant: write `mut [x, 8]` for a *mut [2]i32
-argument 1: a literal is constant: write `mut "hello"` for a []mut u8
-receiver: a literal is constant: write `(mut "ab")` for a []mut u8
-a literal is constant: write `mut ""` for a []mut u8
-a literal is constant: write `mut ["a", x, "b"]` for a []mut []u8
+a literal is constant: write `[]` for an empty []mut u8
+a literal is constant, and a []mut u8 is writable: declare a cell, `data name = mut [0:u8; 20]`, and use its name, or allocate the memory (lib/stack.ents)
+a literal is constant, and a []mut u8 is writable: declare a cell, `data name = mut [0:u8; 4]`
+a literal is constant, and a *mut [2]i32 is writable: declare a `data` cell, store the values into it
+argument 1: a literal is constant, and a []mut u8 is writable: declare a cell, `data name = mut "hello"`
+receiver: a literal is constant, and a []mut u8 is writable: declare a cell, `data name = mut "ab"`
+a literal is constant, and a []mut []u8 is writable: declare a `data` cell, store the values into it
 ```
 
-`mut` goes on the literal itself, so before a method call it is a syntax error that shows the parentheses:
+Outside a data value, `mut` before a literal is an error wherever it stands, in a `test` too: a function writes to a cell declared with `data`, or to memory it allocates.
+
+```ents
+type Pt = (x: i32, y: i32)
+
+func fill(buf: []mut u8) -> u32 => buf.len
+
+func f(x: i32) -> u32 {
+  let buf: []mut u8 = mut [0:u8; 20]
+  let cell: *mut u32 = mut 0
+  let p = mut Pt(x, 2)
+  return fill(mut "hello") + buf.len + cell.*
+}
+
+test "a test declares its cells as data" {
+  data cell = mut 0:u32
+  cell.* = 4
+  assert cell.* == 4
+  let local = mut [1:u8, 2]
+}
+```
+
+```errors
+`mut [0:u8; 20]` would be a writable cell, which only `data` declares: declare `data name = mut [0:u8; 20]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut 0` would be a writable cell, which only `data` declares
+`mut Pt(x, 2)` would be a writable cell, which only `data` declares
+`mut "hello"` would be a writable cell, which only `data` declares
+`mut [1:u8, 2]` would be a writable cell, which only `data` declares
+```
+
+`mut` goes on the literal itself, so before a method call it is a syntax error that shows the parentheses (written so, it is then refused as a cell outside data):
 
 ```ents
 func fill(buf: []mut u8) -> u32 => buf.len
@@ -1189,8 +1271,7 @@ data e: [][2]i32 = [[1, 2], [3, 4, 5]]
 data f: *[8]u8 = "abcd"
 data g: *[4]u32 = "abcd"
 data h: *[2][2]u8 = "abc"
-
-func row() -> *mut [4][]u8 => mut "abcd"
+data row: *mut [4][]u8 = mut "abcd"
 ```
 
 ```errors
@@ -1260,16 +1341,39 @@ cannot assign (int(1), int(2)) to *Pt
 an element of *[2]*[2]i32 is laid out at compile time: its values must be constants
 ```
 
-A cell repeated for mutable pointers, alone or in a struct or a row, is laid out again for each copy, at compile time: its values are constants too, and so are the other values of a struct that holds one. A pointer that is no cell is copied as it is.
+A cell repeated for mutable pointers, alone or in a struct or a row, is laid out again for each copy, at compile time: each copy is a cell of its own. A pointer that is no cell is copied as it is.
+
+<!-- spec:begin compile -->
 
 ```ents
 type Pt = (x: i32, y: i32)
 type Box = (p: *mut Pt)
 data a: *[2]*mut Pt = [mut (1, 2); 2]
+data boxes: *[2]Box = [(p: mut (1, 2)); 2]
 
-func f(x: i32) -> *[2]*mut Pt => &[mut (x, 2); 2]
-func g(x: i32) -> *[2]Box => &[(p: mut (x, 2)); 2]
 func h(q: *mut Pt) -> *[2]Box => &[(p: q); 2]
+
+test "each copy of a repeated cell is a cell of its own" {
+  a[0].x = 5
+  assert a[1].x == 1
+  boxes[1].p.y = 7
+  assert boxes[0].p.y == 2
+  let two = h(a[0])
+  two[1].p.y = 9
+  assert a[0].y == 9
+}
+```
+
+<!-- spec:end -->
+
+Its values are constants, as everything in data is, and so are the other values of a struct that holds one:
+
+```ents
+global g: i32 = 3
+type Pt = (x: i32, y: i32)
+type Box = (p: *mut Pt, n: i32)
+data a: *[2]*mut Pt = [mut (g, 2); 2]
+data b: *[2]Box = [(mut (1, 2), g); 2]
 ```
 
 ```errors

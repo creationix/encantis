@@ -790,8 +790,8 @@ a <<< b    a >>> b                                    // rotations
 a == b     a != b     a < b      a <= b    a > b    a >= b
 a && b     a || b     !a                              // bools; && and || skip the right side when they can
 -x                                                    // negation
-&x                                                    // an address (of a literal: a new cell)
-mut [0:u8; 16]                                        // a literal in writable memory of its own
+&x                                                    // an address (of a literal: a constant cell)
+mut [0:u8; 16]                                        // a writable cell of its own: in a data's value only
 xs[i] ?? 0                                            // the element, or 0 when i is out of range
 ```
 

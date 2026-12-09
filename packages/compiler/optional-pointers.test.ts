@@ -263,14 +263,14 @@ describe('found in review', () => {
   })
 
   test('a mut literal for a ?*T is present, a none alone is data, and a placed string counts its count before it', async () => {
-    const x = await run('export func f() -> ?*u8 => mut 3:u8\ndata s: *?[]u8 @ 16 = none\nexport func g() -> bool => s.* == none')
+    const x = await run('data three = mut 3:u8\nexport func f() -> ?*u8 => three\ndata s: *?[]u8 @ 16 = none\nexport func g() -> bool => s.* == none')
     expect(x.f()[1]).toBe(1)
     const long = 'a'.repeat(128)
     expect(errorsOf(`data a: *[#]u16 @ 16 = "${long}"\ndata b @ 143 = [1:u8]`)).toEqual(['cannot place b at 143: it overlaps a, at 12 to 144'])
   })
 
   test('a ?*T field of a mut literal, and globals of a cast none', async () => {
-    const x = await run('type T = (p: ?*[2]u8)\nfunc m(x: u8) -> *mut T => mut T(mut [x, 2])\nexport func f(x: u8) -> u8 => (m(x).p ?? &[0:u8, 0])[0]\nglobal p: ?*u8 = none as !*u8\nglobal s: ?[]u8 = none as ?*[2]u8\nexport func g() -> bool => p == none && s == none')
+    const x = await run('type T = (p: ?*[2]u8)\nfunc m(x: u8) -> *T => &T(&[x, 2])\nexport func f(x: u8) -> u8 => (m(x).p ?? &[0:u8, 0])[0]\nglobal p: ?*u8 = none as !*u8\nglobal s: ?[]u8 = none as ?*[2]u8\nexport func g() -> bool => p == none && s == none')
     expect(x.f(7)).toBe(7)
   })
 
@@ -283,7 +283,7 @@ describe('found in review', () => {
   test('an optional is compared with no bare literal, a !*T casts to no number, and a literal is no !*T', () => {
     expect(errorsOf('func f(s: ?*[3]u8) -> bool => s == [1:u8, 2, 3]')).toEqual(["'==' cannot be applied to ?*[3]u8 and [3]u8"])
     expect(errorsOf('func f(p: !*u8) -> u32 => p as u32')).toEqual(["cannot cast !*u8 to u32: it may be none — resolve it with 'if let' or '??' first"])
-    expect(errorsOf('func f() -> !*[2]u8 => &[1, 2]\nfunc g() -> !*u8 => mut 1:u8')).toEqual([
+    expect(errorsOf('func f() -> !*[2]u8 => &[1, 2]\nfunc g() -> !*u8 => &1:u8')).toEqual([
       'cannot assign *[2]u8 to !*[2]u8: write nullable(p), which traps where the address is 0',
       'cannot assign *u8 to !*u8: write nullable(p), which traps where the address is 0',
     ])
@@ -437,8 +437,8 @@ describe('the pointer model, found in review', () => {
       data a: *[#][]u8 = [["ab", "c"]]
       data b: *[1][1][]u8 = [[["ab", "c"]]]
       export func f() -> u32 => (if let t = a[..][0] { t.len } else { 9 }) * 10 + b[0][0].len
+      data r: *[2][2]*mut [1]u32 = [[mut [3]; 2]; 2]
       export func g() -> u32 {
-        let r: *[2][2]*mut [1]u32 = &[[mut [3]; 2]; 2]
         r[0][0][0] = 77
         return r[1][0][0] + r[0][1][0] * 100
       }
@@ -534,8 +534,8 @@ describe('the pointer model, found in review', () => {
       'cannot use a string literal among u32 elements — a string is bytes ([]u8); write the u32 elements as an array literal ([1, 2, 3])',
       'cannot use a string literal among u32 elements — a string is bytes ([]u8); write the u32 elements as an array literal ([1, 2, 3])',
     ])
-    expect(errorsOf('type P = (p: *mut u32, n: u32)\nexport func f(x: u32) -> *[2]P => &[(p: mut 7, n: x); 2]')).toEqual(['an element of *[2]P is laid out at compile time: its values must be constants'])
-    expect(errorsOf('type P = (a: *mut [1]u32)\nexport func f(x: u32) -> *[2]P => &[(a: mut [x]); 2]\nexport func g(p: *mut [1]u32) -> *[2]P => &[(a: p); 2]')).toEqual(['an element of *[2]P is laid out at compile time: its values must be constants'])
+    expect(errorsOf('type P = (p: *mut u32, n: u32)\nexport func f(x: u32) -> *[2]P => &[(p: mut 7, n: x); 2]')).toEqual(['an element of *[2]P is laid out at compile time: its values must be constants', '`mut 7` would be a writable cell, which only `data` declares: declare `data name: *mut u32 = mut 7` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it'])
+    expect(errorsOf('type P = (a: *mut [1]u32)\nexport func f(x: u32) -> *[2]P => &[(a: mut [x]); 2]\nexport func g(p: *mut [1]u32) -> *[2]P => &[(a: p); 2]')).toEqual(['an element of *[2]P is laid out at compile time: its values must be constants', '`mut [x]` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it'])
     expect(errorsOf('type Q = (x: u32, y: u32)\nexport func g(x: u32) -> *[2][1]*mut Q => &[[mut (x, 2)]; 2]')).toEqual(['an element of *[2][1]*mut Q is laid out at compile time: its values must be constants'])
     expect(errorsOf('type P = (x: u32, y: u32)\nexport func f(x: u32) -> *[2]*mut P => &[mut (x, 2); 2]')).toEqual(['an element of *[2]*mut P is laid out at compile time: its values must be constants'])
     expect(errorsOf('data a: *[#]u32 = ["abc"; 2]')).toEqual(['cannot use a string literal among u32 elements — a string is bytes ([]u8); write the u32 elements as an array literal ([1, 2, 3])'])

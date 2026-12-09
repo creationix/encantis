@@ -59,10 +59,12 @@ export func gimli_hash(input: []u8, output: []mut u8) {
     src += rate
     len -= rate
   }
-  for i in len {
+  // Fewer than rate bytes are left: len % rate is len, said as a u32#16
+  let tail = len % rate
+  for i in tail {
     hash_state.u8[i] ^= src[i]
   }
-  hash_state.u8[len] ^= 0x1f
+  hash_state.u8[tail] ^= 0x1f
   hash_state.u8[rate - 1] ^= 0x80
   gimli(hash_state)
 
@@ -77,7 +79,8 @@ export func gimli_hash(input: []u8, output: []mut u8) {
       gimli(hash_state)
     }
   }
-  for i in left {
+  // A last part of a block: left is below rate here too
+  for i in left % rate {
     out[i] = hash_state.u8[i]
   }
 }
