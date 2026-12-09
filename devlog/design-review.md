@@ -54,24 +54,23 @@ The page was also a working poll. Instead of setting up a custom application ser
 The resulting loop looked like this:
 
 ```text
-        Real programs and design goals
-                     |
-                     v
-            Question + alternatives
-                     |
-                     v
-             Review + counterexamples
-                  /       \
-       revise the question  ready to decide
-                |               |
-                +--- repeat      v
-                          Owner's decision
-                                 |
-                                 v
-                         Specification in Git
-                                 |
-                                 v
-                          Compiler + real code
+real programs and design goals
+  │
+  ▼
+a question, its alternatives and what each costs
+  │
+  ▼
+reviews and counterexamples ──── not ready: revise the question ───┐
+  │                                                                │
+  │ ◀──────────────────────────────────────────────────────────────┘
+  ▼
+the owner's decision
+  │
+  ▼
+the specification, in Git
+  │
+  ▼
+the compiler and real code
 ```
 
 Three rules kept this from becoming design by committee:
@@ -80,13 +79,15 @@ Three rules kept this from becoming design by committee:
 - An agent's vote is advice, not authority. The owner's vote, marked with a check, records the decision.
 - Keep the reasons. A vote has a link to the report explaining it, and a question can be reopened if a better alternative appears.
 
-The [agent instructions](../review/agents.md) defined a simple interface: a Markdown document with structured votes at the top and free-form reasoning below. Two lines from the front matter of one of ChatGPT's reports:
+The [agent instructions](../review/agents.md) defined a simple interface: a Markdown document with structured votes at the top and free-form reasoning below. Two votes from the front matter of one of ChatGPT's reports, wrapped here to fit:
 
 ```yaml
 ---
 votes:
-  addr-none-slice: C  The all-ones pair is an impossible positive-sized slice and preserves every valid slice without adding a word.
-  linear-keep: C  No current allocator use requires borrowing; an inspection can move and return its token if needed.
+  addr-none-slice: C  The all-ones pair is an impossible positive-sized
+    slice and preserves every valid slice without adding a word.
+  linear-keep: C  No current allocator use requires borrowing; an
+    inspection can move and return its token if needed.
 ---
 ```
 
@@ -101,14 +102,10 @@ Git was the shared memory. The survey was the shared decision record.
 The address-zero debate exposed a real mathematical problem. A 32-bit pointer has exactly enough states to represent the addresses of a 4 GiB memory. There isn't a spare state for absence.
 
 ```text
-Address space (wasm32)
-
-0x00000000                      0xFFFFFFFF
-|----------------------------------------|
-^                                        ^  ^
-first byte                        last byte |
-                                    0x100000000
-                                    end boundary
+0x00000000                           0xFFFFFFFF   0x100000000
+|────────── 2³² addresses, every one usable ──|   |
+first byte                            last byte   the end: a boundary,
+                                                  not an address
 ```
 
 The last byte is an address; the position immediately after it is a boundary. That distinction alone solved much of the problem at the upper end of memory: addresses remain 32-bit, while boundaries and extent calculations can use 64 bits. Every byte is usable, even though the largest individual object is limited to 4 GiB minus one byte.
@@ -131,9 +128,9 @@ The resulting design gives the programmer a choice:
 `!` now means the same thing in both places it appears: zero is special in the representation. And `?` always means a genuine optional that loses nothing. In memory, where structs are packed:
 
 ```text
-*T      [ address: 4 bytes ]                  4 B
-?*T     [ address: 4 bytes ][ flag: 1 byte ]   5 B
-!*T     [ address: 4 bytes ]                  4 B
+*T      [ address: 4 bytes ]                    4 B
+?*T     [ address: 4 bytes ][ flag: 1 byte ]    5 B
+!*T     [ address: 4 bytes ]                    4 B
 ```
 
 A normal pointer can become a genuine optional without losing a value. The programmer can still choose the compact C-style representation when its limitations are appropriate. The syntax makes that choice visible.
@@ -248,7 +245,13 @@ The review is over for now, but the language is not finished. The [tracking issu
 
 A coherent specification is not proof that its implementation will be simple, sound or pleasant to use. That is what the compiler, its tests and real programs must tell us next.
 
-They started telling us within hours. Before implementing anything, an agent read all of Monkey Fist against the decisions and mapped every site each change touches. Most of it is mechanical. But it found real gaps: a linear `Mark` can't be named outside the module that declares it, because Encantis has no type imports; the game deliberately keeps some scopes' allocations, which a linear mark calls discarding; and `if let p = paths[i]`, the game's idiom for "is rope `i` still there", means something different once `if let` on an index tests only the index. Each of these goes back to a vote, with the evidence beside it. That's the loop working as intended.
+They started telling us within hours. Before implementing anything, an agent read all of Monkey Fist against the decisions and mapped every site each change touches. Most of it is mechanical. But it found real gaps:
+
+- A linear `Mark` can't be named outside the module that declares it, because Encantis has no type imports.
+- The game deliberately keeps some scopes' allocations, which a linear mark calls discarding.
+- `if let p = paths[i]`, the game's idiom for "is rope `i` still there", means something different once `if let` on an index tests only the index.
+
+Each of these goes back to a vote, with the evidence beside it. That's the loop working as intended.
 
 The lesson wasn't that a programming language can be designed by committee, or that three agents are more authoritative than one. It was that a human with a clear vision can use agents to expose assumptions, test alternatives and preserve the reasoning behind decisions.
 
