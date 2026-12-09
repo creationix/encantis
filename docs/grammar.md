@@ -619,8 +619,8 @@ The target of `AssignmentStmt` is a name followed by accesses. `PatternAssignStm
 ```ebnf
 WhileStmt  = "while" Expr Block
 ForStmt    = "for" ForBinding "in" Expr Block
-ForBinding = bindingName "," bindingName        -- withIndex
-           | bindingName                        -- valueOnly
+ForBinding = bindingName "," "&"? bindingName   -- withIndex
+           | "&"? bindingName                   -- valueOnly
 LoopStmt   = "loop" Block
 ```
 
@@ -632,6 +632,8 @@ while count < 10 {
 for i in 10 { total += i }       // 0 to 9
 for item in items { use(item) }  // the elements of a slice or a *[N]T
 for i, item in items { }         // with the index first
+for &p in particles { p.x += 1 } // each element's address, a *T
+for i, &p in particles { }       // & goes on the element's name only
 
 loop {
   break when done

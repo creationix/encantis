@@ -712,3 +712,70 @@ describe('a count', () => {
     expect(errorsOf('data z: *[!]u64 @ 16 = [1, 2]\ndata b @ 39 = [1:u8]')).toEqual(['cannot place b at 39: it overlaps z, at 16 to 40'])
   })
 })
+
+// for &x in xs: each element's address, the loop form of &xs[i] (5.19)
+describe('element addresses', () => {
+  test('a loop binds each element\'s address, as writable as the sequence, with an index too', async () => {
+    const x = await run(`
+      type P = (x: i32, vx: i32)
+      data ps: *mut [3]P = mut [(1, 10), (2, 20), (3, 30)]
+      data m: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
+      data z: *[!]u8 = "abc"
+      data c: *[#]u16 = [7, 8]
+      data opt: *mut [2]?*u8 = mut [none, none]
+      export func step() -> i32 {
+        for &p in ps { p.x += p.vx }
+        let t: i32 = 0
+        for i, &p in ps { t += p.x * (i as i32 + 1) }
+        return t
+      }
+      export func sum() -> i32 {
+        let t: i32 = 0
+        for &row in m { for x in row { t += x } }
+        return t
+      }
+      export func walks() -> u32 {
+        let n: u32 = 0
+        for &b in z { n += b.* as u32 }
+        for &w in c { n += w.* as u32 }
+        return n
+      }
+      export func slots() -> u32 {
+        let n: u32 = 0
+        for &q in opt { if q.* == none { n += 1 } }
+        return n
+      }
+      export func clear(s: []mut u8) -> u32 {
+        for &b in s { b.* = 0 }
+        let t: u32 = 0
+        for b in s { t += b as u32 }
+        return t
+      }
+      export func ranged() -> i32 {
+        let t: i32 = 0
+        for &x in (&m[1])[1..3] { t += x.* }
+        return t
+      }
+    `)
+    expect(x.step()).toBe(11 + 22 * 2 + 33 * 3)
+    expect(x.sum()).toBe(21)
+    expect(x.walks()).toBe(97 + 98 + 99 + 15)
+    expect(x.slots()).toBe(2)
+    expect(x.ranged()).toBe(11)
+  })
+
+  test('the walk loads nothing, as the index loop written by hand', () => {
+    const wat = modWat('type P = (x: i32, vx: i32)\nexport func f(ps: *mut [4]P) {\n  for &p in ps { p.x += 1 }\n}')
+    expect(wat).not.toContain('i32.load offset=4')
+  })
+
+  test('a count loop, an array in registers and a read-only sequence are refused', () => {
+    expect(errorsOf('func a(n: u32) { for &i in n { } }\nfunc b(v: [3]u32) { for &x in v { } }\nfunc c(s: []u8) { for &x in s { x.* = 1 } }\nfunc d(z: *[!]u8) { for &x in z { x.* = 1 } }\nfunc e(o: ?[]u8) { for &x in o { } }')).toEqual([
+      'a count loop has no elements to take the address of: for i in n counts',
+      'for &x takes the address of each element: [3]u32 is held in registers, which have no addresses',
+      'cannot write through const pointer — use *mut for mutable access',
+      'cannot write through const pointer — use *mut for mutable access',
+      "cannot iterate over ?[]u8: it may be none — resolve it with 'if let' or '??' first",
+    ])
+  })
+})

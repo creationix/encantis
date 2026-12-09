@@ -2517,7 +2517,7 @@ Indexing is uniform: `xs[i]` is always the element's value, and `&xs[i]` its add
 - A row lies in memory, so it is reached through its address wherever it is indexed at run time, ranged, looped over or given to `&`, as any fixed array in memory is ([Fixed Arrays in Place](#fixed-arrays-in-place)): `m[i][j]` reads one element and nothing else is loaded. `&m[i]` is the row's address, a `*[M]T` (a `*mut [M]T` in a mutable one, optional where `i` isn't proven). Where the row index is proven, `m[1][j] ?? 0` checks `j` as any index; where it isn't, take the row's address first, `if let r = &m[i] { r[j] ?? 0 }`.
 - `m[i][j] = v` writes one element, `m[i] = r` copies the M elements of the row value `r` into row `i`, and both need a mutable pointer.
 - `m.len` is N and `m[i].len` is M. `sizeof([N][M]T)` is `N × M × sizeof(T)`, and `m.*` loads all of it as a `[N][M]T`.
-- `for row in m` binds each row by value, a `[M]T`; for the address of each, loop over the index, `for i in m.len`, and take `&m[i]`.
+- `for row in m` binds each row by value, a `[M]T`; `for &row in m` binds the address of each, a `*[M]T`, so `for &row in m { for x in row { ... } }` walks the cells ([Element Addresses](#element-addresses)).
 - A range copy or fill of a nested array copies or fills its elements: `m[..] = n[..]` copies N rows, and a fill takes a row value.
 - A literal of rows is laid out whole: `data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]` is six `i32`s.
 
@@ -2581,9 +2581,7 @@ func sum(xs: []u32) -> (t: u32) {
 func at(xs: []u32, i: u32) -> u32 => xs[i] ?? 0
 func view(p: [*]u32, n: u32) -> []u32 => (p, n)
 func double(xs: []mut u32) {
-  for i, x in xs {
-    if let p = &xs[i] { p.* = x * 2 }
-  }
+  for &p in xs { p.* *= 2 }
 }
 
 test "a slice is a pointer and a length" {
@@ -8736,7 +8734,7 @@ cannot assign to 'i': a loop variable is read-only: copy it into a let to change
 
 - a slice, `[]T` or `[]mut T`;
 - a pointer to a fixed array, `*[N]T` or `*mut [N]T`: a `data` block, a string literal, or a fixed array that lies in memory, such as the field `p.cells` of the struct a pointer `p` points to;
-- a pointer to an array of arrays, `*[N][M]T`, whose elements are its rows, each a `[M]T` value loaded whole ([Nesting](#nesting)); to walk the elements of each row, loop over the row index and take the row's address, `for i in m.len { for x in &m[i] { ... } }`. An array of pointers to rows, `*[N]*[M]T` or `*[N]*[!]T`, is a pointer to a fixed array too, each element a row pointer.
+- a pointer to an array of arrays, `*[N][M]T`, whose elements are its rows, each a `[M]T` value loaded whole ([Nesting](#nesting)); to walk the elements of each row, take each row's address, `for &row in m { for x in row { ... } }` ([Element Addresses](#element-addresses)). An array of pointers to rows, `*[N]*[M]T` or `*[N]*[!]T`, is a pointer to a fixed array too, each element a row pointer.
 
 The loop walks a pointer from the first element to the end of the array, loading each element into the variable as it gets there, so it needs no bounds checks. It runs one pass for each element, `N` for a `*[N]T` and `len` for a slice, from whatever address it starts at: a `*[N]T` walk stops when the pointer reaches the address `N` elements past its start, and a slice walk counts the elements it has left ([11.3](#113-control-flow-instructions)). A slice or array pointer is not checked against memory, so one that reaches past the end of memory, made from a number (`(0xFFFFFFF0 as [*]u8, 32)`, `4096 as *[1073741823]u32`) or with a length too large for its address, traps at the first element past the end, as a load there does ([9.7](#97-traps)), after the passes over the elements before it. A loop whose element is `_` loads nothing, so it runs its passes without that trap. (In a memory of 65536 pages, which every 32-bit address is in, the pointer goes on from the last address to 0 instead, and only an element that straddles 2^32 traps.) The slice or pointer is evaluated once, before the loop: assigning another slice to the variable it came from changes nothing about the loop. The elements are read one pass at a time, so a write to a later element in the body is what the loop reads when it gets there. An element can be of any type: a struct or a slice is loaded whole, each of its values into a register. The variable is a copy, and read-only: to change it, copy it into a `let`.
 
@@ -8773,8 +8771,8 @@ func rises(xs: []i32) -> (count: u32) {
 }
 
 func grid_sum() -> (t: u32) {
-  for i in grid.len {              // i is a u32#2
-    for x in &grid[i] {            // the address of row i, a *[3]u8
+  for &row in grid {               // the address of each row, a *[3]u8
+    for x in row {
       t += x
     }
   }
@@ -8855,8 +8853,8 @@ func bytes(z: *[!]u8) -> (t: u32) {
 }
 
 func cells() -> (t: i32) {
-  for i in grid.len {
-    for x in &grid[i] {            // the address of each row, a *[3]i32
+  for &row in grid {               // the address of each row, a *[3]i32
+    for x in row {
       t += x
     }
   }
@@ -8893,6 +8891,75 @@ test "a terminated array, rows by their addresses, a count for two arrays" {
   first_column(board)
   assert board[0][0] == 0 && board[1][0] == 0 && board[1][1] == 5
 }
+```
+
+<!-- spec:end -->
+
+#### Element Addresses
+
+`for &x in xs` runs its body once for each element of a sequence in memory, as `for x in xs` does, with `x` the element's address instead of a copy: it is the loop form of `&xs[i]`, and compiles to the walk `for x in xs` makes, without the load. `for i, &x in xs` also gives the index; `&` goes on the element's name only, and a count loop (`for &i in 10`) has no elements to take the address of (`a count loop has no elements to take the address of: for i in n counts`). It walks every sequence `for x in xs` does, the same way: a `*[N]T`, a slice, a `*[#]T` (its count read once and its span checked with that count) and the rows of a `*[N][M]T`; over a `*[!]T` it gives the addresses up to the zero, testing each element before its pass. An array held in registers has no addresses (`for &x takes the address of each element: [3]u32 is held in registers, which have no addresses`), and an optional sequence is resolved first, as for any loop.
+
+The address is a pointer to the element, whatever its type, as writable as the sequence: `*T` over a `*[N]T`, a `[]T` or a `*[!]T` (which is always read-only), and `*mut T` over a `*mut [N]T`, a `[]mut T` or a `*mut [#]T`. Over a `[]?*T` it is a `*?*T`: the slot is there, and the pointer in it may be none. Both names are read-only, as a loop's variables are; take a struct apart in the body, `let (a, b) = p.*`. A range is walked where it is proven, `for &x in xs[1..3]` over a `*[4]T`; otherwise resolve it first, `if let s = xs[a..b] { for &x in s { ... } }`.
+
+<!-- spec:begin compile -->
+
+```ents
+type Particle = (x: i32, vx: i32)
+
+data particles: *mut [3]Particle = mut [(1, 10), (2, 20), (3, 30)]
+data grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
+
+func step() {
+  for &p in particles {            // a *mut Particle
+    p.x += p.vx
+  }
+}
+
+func weighted() -> (t: i32) {
+  for i, &p in particles {
+    t += p.x * (i as i32 + 1)
+  }
+}
+
+func cells() -> (t: i32) {
+  for &row in grid {               // a *[3]i32
+    for x in row {
+      t += x
+    }
+  }
+}
+
+func clear(s: []mut u8) {
+  for &b in s {
+    b.* = 0
+  }
+}
+
+test "element addresses" {
+  step()
+  assert particles[2].x == 33
+  assert weighted() == 11 + 22 * 2 + 33 * 3
+  assert cells() == 21
+  let buf: []mut u8 = mut [1, 2, 3]
+  clear(buf)
+  assert (buf[2] ?? 9) == 0
+}
+```
+
+<!-- spec:end -->
+
+<!-- spec:begin compile -->
+
+```ents
+func a(n: u32) { for &i in n { } }
+func b(v: [3]u32) { for &x in v { } }
+func c(s: []u8) { for &x in s { x.* = 1 } }
+```
+
+```errors
+a count loop has no elements to take the address of: for i in n counts
+for &x takes the address of each element: [3]u32 is held in registers, which have no addresses
+cannot write through const pointer — use *mut for mutable access
 ```
 
 <!-- spec:end -->
@@ -9065,8 +9132,8 @@ data grid: *[3][3]u8 = [[1, 2, 0], [3, 0, 4], [0, 5, 6]]
 
 // The sum of each row's cells before its first 0.
 func leading() -> (t: u32) {
-  for i in grid.len {
-    for c in &grid[i] {
+  for &row in grid {
+    for c in row {
       break when c == 0            // leaves the loop over the cells
       t += c
     }                              // and the loop over the rows goes on
@@ -9075,8 +9142,8 @@ func leading() -> (t: u32) {
 
 // The index of the first row of grid that holds x, or grid.len.
 func row_of(x: u8) -> u32 {
-  for i in grid.len {
-    for c in &grid[i] {
+  for i, &row in grid {
+    for c in row {
       return i when c == x         // return leaves both loops
     }
   }
@@ -13535,8 +13602,7 @@ func same(a: []u8, b: []u8) -> bool {
 
 // The planet of that name, or none
 func find(name: []u8) -> ?*Planet {
-  for i in planets.len {
-    let p = &planets[i]
+  for &p in planets {
     return p when same(p.name, name)
   }
   return none

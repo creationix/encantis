@@ -4014,10 +4014,12 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
   // nothing loaded, the next M elements on.
   const walked = u.kind === 'pointer' ? unwrap(u.pointee) : null
   const packed = walked?.kind === 'array' && (walked.sizes?.length ?? 0) > 1 && elemType.kind === 'pointer'
-  const stride = packed ? byteSize(elemType.pointee) : byteSize(elemType)
+  // for &x in xs binds the address the walk is at: &xs[i], nothing loaded
+  const address = !!stmt.binding.address && elemType.kind === 'pointer'
+  const stride = packed || address ? byteSize((elemType as RT.PointerRT).pointee) : byteSize(elemType)
   if (stride === null) throw new Error(`for loop over elements of unknown size: ${RT.typeToString(elemType)}`)
   const [ptr, end] = forLocals(stmt, ctx).map((name) => `$${name}`)
-  const load = packed ? `(local.get ${ptr})` : loadFromMemory(elemType, `(local.get ${ptr})`, ctx)
+  const load = packed || address ? `(local.get ${ptr})` : loadFromMemory(elemType, `(local.get ${ptr})`, ctx)
   const bind = stmt.binding.value === '_' ? ''
     : valueLocals.length === 1
     ? `(local.set $${valueLocals[0]} ${load})`

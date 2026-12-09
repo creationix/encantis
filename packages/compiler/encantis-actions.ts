@@ -1146,20 +1146,23 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   // for i, value in items: the index comes first.
-  ForBinding_withIndex(index, _comma, value) {
+  // for &x in xs, for i, &x in xs: the element's address
+  ForBinding_withIndex(index, _comma, amp, value) {
     return {
       kind: 'ForBinding',
       value: value.toAST(),
       index: index.toAST(),
+      address: amp.numChildren > 0,
       span: span(this),
     } as AST.ForBinding
   },
 
-  ForBinding_valueOnly(value) {
+  ForBinding_valueOnly(amp, value) {
     return {
       kind: 'ForBinding',
       value: value.toAST(),
       index: null,
+      address: amp.numChildren > 0,
       span: span(this),
     } as AST.ForBinding
   },

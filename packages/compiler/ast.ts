@@ -281,6 +281,8 @@ export interface ForBinding extends BaseNode {
   kind: 'ForBinding'
   value: string
   index: string | null
+  // for &x in xs: the value is each element's address, a *T
+  address?: boolean
 }
 
 // loop { ... }

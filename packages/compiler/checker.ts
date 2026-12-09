@@ -4912,6 +4912,8 @@ class CheckContext {
         const count = iterableType.kind === 'comptime_int' || iterableType.kind === 'primitive'
         if (count && stmt.binding.index) {
           this.error(stmt.binding.span.start, `a count loop has one variable: for ${stmt.binding.value} in n counts, and an index is for an element loop over an array or slice`)
+        } else if (count && stmt.binding.address) {
+          this.error(stmt.binding.span.start, `a count loop has no elements to take the address of: for ${stmt.binding.value} in n counts`)
         }
         if (iterableType.kind === 'comptime_int') {
           // A count of several values (if c { 2 } else { 3 }) is below the largest.
@@ -4945,15 +4947,25 @@ class CheckContext {
         } else if (iterableType.kind !== 'primitive') {
           // An array held in registers, in a variable or written out where it
           // is looped over; its body says nothing more of it.
-          this.error(stmt.iterable.span.start, `cannot iterate over ${typeToString(iterableType.kind === 'enum' ? iterated : iterableType)}: use a count, a slice, or a pointer to a fixed-size array`)
+          const shown = typeToString(iterableType.kind === 'enum' ? iterated : iterableType)
+          this.error(stmt.iterable.span.start, stmt.binding.address && iterableType.kind === 'array'
+            ? `for &${stmt.binding.value} takes the address of each element: ${shown} is held in registers, which have no addresses`
+            : `cannot iterate over ${shown}: use a count, a slice, or a pointer to a fixed-size array`)
           elemType = RECOVERY
         } else if (!isInteger(iterableType) || (byteSize(iterableType) ?? 8) > 4) {
           // The loop variable is a u32 compared with the count.
           this.error(stmt.iterable.span.start, `a loop count must be an integer of at most 32 bits, not ${typeToString(iterableType)}`)
         }
-        // The value of each element is held by value in the variable
+        // The value of each element is held by value in the variable; with
+        // &, its address is, as &xs[i] is: writable where the sequence is,
+        // and never into a terminated array (5.19)
         const element = elemType
-        elemType = this.heldByValue(element, stmt.binding.span.start, () => typeToString(element))
+        if (stmt.binding.address && !count && elemType !== RECOVERY) {
+          const writable = (iterableType.kind === 'slice' || iterableType.kind === 'pointer') && !!iterableType.mutable && !framedArray(iterableType)
+          elemType = pointer(element, writable)
+        } else {
+          elemType = this.heldByValue(element, stmt.binding.span.start, () => typeToString(element))
+        }
         // The loop's variables are seen in its body only: after the loop
         // their names are free again. Each name is defined where it stands:
         // in `for i, v in xs` the index comes first and the value last.
@@ -14808,7 +14820,8 @@ function arraysOfOtherLengthsAsSlices(types: ResolvedType[]): ResolvedType[] {
 
 export function forNames(binding: AST.ForBinding): { name: string; offset: number; index: boolean }[] {
   const { span, value, index } = binding
-  if (index === null) return [{ name: value, offset: span.start, index: false }]
+  // (the value's name stands last, after a & before it)
+  if (index === null) return [{ name: value, offset: span.end - value.length, index: false }]
   return [{ name: value, offset: span.end - value.length, index: false }, { name: index, offset: span.start, index: true }]
 }
 

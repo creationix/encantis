@@ -274,8 +274,8 @@ Encantis {
 
   ForStmt = for ForBinding in Expr Block
 
-  ForBinding = bindingName "," bindingName  -- withIndex
-             | bindingName                  -- valueOnly
+  ForBinding = bindingName "," "&"? bindingName  -- withIndex
+             | "&"? bindingName                  -- valueOnly
 
   LoopStmt = loop Block
 
