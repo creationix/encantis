@@ -9433,8 +9433,14 @@ class CheckContext {
     }
     let srcLen: bigint | null = null
     const from = ungrouped(value)
-    if (from.kind === 'SliceExpr') srcLen = this.rangeLength(from)
-    else {
+    if (from.kind === 'SliceExpr') {
+      srcLen = this.rangeLength(from)
+      // A source range copies as many bytes, and is held to the same bound.
+      if (srcLen !== null && width !== null && srcLen * BigInt(width) > 0xffffffffn) {
+        this.error(from.span.start, `a range of ${srcLen} ${typeToString(cell)} is ${srcLen * BigInt(width)} bytes, more than memory holds`)
+        return
+      }
+    } else {
       const arr = valueType.kind === 'pointer' ? unwrap(valueType.pointee) : valueType
       if (arr.kind === 'array' && arr.sizes?.length === 1 && typeof arr.sizes[0] === 'number') srcLen = BigInt(arr.sizes[0])
       // A many-pointer, or a pointer to an array of no length written,

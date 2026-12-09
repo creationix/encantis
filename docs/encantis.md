@@ -7977,7 +7977,7 @@ What is assigned says which. A value that can be assigned to one element is a fi
 
 A fill of bytes, or of zeros of any element (a struct of zeros, a wide integer 0, none for an optional slice), is one `memory.fill`; any other fill computes the value once and stores it into each element in a loop, and so does any fill of elements that hold an enum, whose padding is never written ([Memory Representation](#memory-representation)). A copy is one `memory.copy`, or the stores of an array held in registers.
 
-The bounds of a range that is assigned to, or copied from, can be known only at run time. Where they are not proven as for a range that is read (constant or ranged bounds on a `*[N]T`, the whole of a slice `s[..]`, any range of a many-pointer), the range is not an optional: it is checked when the assignment runs, `start <= end <= len`, and a range that does not fit traps (`unreachable`) before anything is written. A copy's two lengths must be equal: where both are known when the program is compiled, a difference is an error (`cannot copy 3 elements into a range of 4`); otherwise they are compared when it runs, and a difference traps, before anything is written, as does a count of elements wider than a byte whose bytes would not fit in 32 bits. So `d[..] = s` copies a slice into a slice of the same length, and `buf[i..i + n] = s[j..j + n]` copies `n` elements between any two places that hold them.
+The bounds of a range that is assigned to, or copied from, can be known only at run time. Where they are not proven as for a range that is read (constant or ranged bounds on a `*[N]T`, the whole of a slice `s[..]`, any range of a many-pointer), the range is not an optional: it is checked when the assignment runs, `start <= end <= len`, and a range that does not fit traps (`unreachable`) before anything is written. A copy's two lengths must be equal: where both are known when the program is compiled, a difference is an error (`cannot copy 3 elements into a range of 4`); otherwise they are compared when it runs, and a difference traps, before anything is written. An array has at most 4294967295 bytes ([2.4](#24-fixed-arrays-value-type)), and a fill or copy moves the bytes its count of elements takes: a range of a constant length that is more, destination or source, is an error (`d[..1073741824] = 0` on a `[*]mut u32` is `a range of 1073741824 u32 is 4294967296 bytes, more than memory holds`), and a count known only at run time, of elements wider than a byte, is tested when it runs, whatever else is proven, and traps before anything is written where its bytes would not fit in 32 bits: a slice's length is what was given to it, so `d[..] = 0` on a `[]mut u32` tests it, and a length of 2^30 traps rather than fill no bytes. So `d[..] = s` copies a slice into a slice of the same length, and `buf[i..i + n] = s[j..j + n]` copies `n` elements between any two places that hold them.
 
 Both sides are evaluated, the destination's address and bounds first, before any check runs. A length of zero writes nothing. The source and the destination may overlap, in one array or two views of the same memory: the copy is `memory.copy`, which gives the destination what the source held before the copy, as `memmove` does. The source has to be there: a value whose type is optional, such as a `?[]u8` or `?*[2]u8` variable, is `the source may be none: resolve it with ?? or if let first`. And it says how much it holds: a many-pointer `s` by itself is `[*]u8 has no length to copy: copy a range of it, s[..n]`. Parentheses around the source change none of this.
 
@@ -8032,12 +8032,14 @@ data buf = mut [0:u8; 8]
 func whole(s: ?[]u8) { buf[..] = s }
 func short() { buf[0..4] = ("abc") }
 func endless(s: [*]u8) { buf[..] = s }
+func huge(d: [*]mut u32, s: [*]u32) { d[..1073741824] = s[..1073741824] }
 ```
 
 ```errors
 the source may be none: resolve it with ?? or if let first
 cannot copy 3 elements into a range of 4
 [*]u8 has no length to copy: copy a range of it, s[..n]
+a range of 1073741824 u32 is 4294967296 bytes, more than memory holds
 ```
 
 ```ents

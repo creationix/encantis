@@ -940,6 +940,38 @@ export func g(e: E) -> (r: u32) {
     expect(e.copy(64, 128, 4)).toBe(4)
     expect(() => e.copy(64, 128, 2 ** 30)).toThrow()
   })
+
+  test('a fill of wide elements over a proven range tests its bytes too', async () => {
+    const e = await run(`export func zeros(d: []mut u32) { d[..] = 0 }
+export func sevens(d: []mut u64) { d[..] = 7 }
+export func rows(n: u32) -> u32 {
+  let d = (16 as [*]mut u32)[..n]
+  d[..] = 5
+  return (16 as *u32).*
+}
+export func peek() -> u32 => (16 as *u32).*`)
+    e.zeros(64, 4)
+    e.sevens(64, 2)
+    expect(e.rows(2)).toBe(5)
+    expect(() => e.zeros(64, 2 ** 30)).toThrow()
+    expect(() => e.sevens(64, 2 ** 29)).toThrow()
+    expect(() => e.rows(2 ** 30)).toThrow()
+    // A trap before anything is written: the first word is as it was.
+    expect(() => e.sevens(16, 2 ** 29 + 1)).toThrow()
+    expect(e.peek()).toBe(5)
+  })
+
+  test('a range of a constant length tests no bytes', () => {
+    const wat = modWat(`export func f(d: [*]mut u32, s: [*]u32) { d[2..10] = s[..8] }
+export func g(d: [*]mut u32) { d[..1073741823] = 0 }`)
+    expect(wat).not.toContain('unreachable')
+  })
+
+  test('a constant range inside a range the checker does not count is still tested', async () => {
+    const e = await run(`func copy_into(d: [*]mut u32, s: []u32) { d[..1073741824][..] = s }
+export func copy(s: []u32) { copy_into(64 as [*]mut u32, s) }`)
+    expect(() => e.copy(64, 2 ** 30)).toThrow()
+  })
 })
 
 // The body of one function of a module, one instruction per line.

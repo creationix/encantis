@@ -4880,6 +4880,7 @@ describe('values that need no else, constants and sources that may be none', () 
     expect(errs('type Pt = (x: i32, y: i32)\nfunc f() { defer Pt(1, 2) }')).toEqual(['defer takes a call of a function: Pt(...) makes a value, which nothing would take'])
     expect(errs('func f(d: [*]mut u32, s: [*]u32) { d[..1073741824] = s[..1073741824] }')).toEqual(['a range of 1073741824 u32 is 4294967296 bytes, more than memory holds'])
     expect(errs('global xs: []i32 = &([1, 2])')).toEqual([])
+    expect(errs('func f(d: []mut u32, s: [*]u32) { d[..] = s[..1073741824] }')).toEqual(['a range of 1073741824 u32 is 4294967296 bytes, more than memory holds'])
   })
 
   test('a call in parentheses is a call to defer', () => {
