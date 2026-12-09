@@ -309,7 +309,7 @@ export func f(a: u32) -> u32 {
   func h(x: u32) -> (k: u32) { k = x }
   return g(a) + h(a)
 }
-func over(comptime T: type, x: T) -> T {
+func over(comptime T: num, x: T) -> T {
   func see(k: T) -> T => k
   return see(x)
 }
@@ -335,12 +335,10 @@ test "t" {
     test('in a generic nothing calls, a nested function\'s parameter with a def\'s name is reported all the same', () => {
       expect(errorsOf(`
 def k = 3
-func over(comptime T: type, x: T) -> T {
+func over(comptime T: num, x: T) -> T {
   if x > 0 {
-    func see(y: T) -> T {
-      func deeper(k: T) -> T => k
-      return deeper(y)
-    }
+    func deeper(k: T) -> T => k
+    func see(y: T) -> T => deeper(y)
     return see(x)
   }
   return x
@@ -1702,7 +1700,7 @@ test "twice" { assert total_twice(&[1, 2, 3]) == 12 }`
   })
 
   test('each instance of a generic has its own nested functions (E11)', async () => {
-    const source = `func over(comptime T: type, xs: []T, limit: T) -> u32 {
+    const source = `func over(comptime T: ord, xs: []T, limit: T) -> u32 {
   let n: u32 = 0
   func big(x: T) {
     if x > limit { n += 1 }
@@ -1762,7 +1760,7 @@ test "from the host" {
   if k == 1 { assert apply(ask, 2) == 6 }
 }
 export func later(x: u32) -> u32 => apply(helper, x)
-func wrap(comptime T: type, x: T) -> T => apply(helper, x)
+func wrap(comptime T: int, x: T) -> T => apply(helper, x as u32) as T
 test "after them" {
   assert later(2) == 3
   assert wrap(2:u32) == 3
@@ -1957,6 +1955,8 @@ test "t" {
 
   // Passed on to another generic, the comptime parameter keeps the label of
   // the function given, in messages and hover too
+  // A generic's body is checked where it is declared, so its error is said
+  // there; the instance a test's function reaches still names the test.
   test('an instance a test\'s function reaches through another generic names the test', () => {
     const src = `func apply(comptime f: (u32) -> u32, x: u32) -> u32 {
   let y: u8 = f(x)
@@ -1971,7 +1971,7 @@ test "t" {
     const module = parse(src).module!
     const result = typecheck(module, { source: src, includeTests: true })
     expect(result.errors.map((e) => e.message)).toEqual([
-      'cannot assign u32 to u8, in apply(f = test "t".hf)',
+      'cannot assign u32 to u8',
     ])
     expect(result.instances.map((i) => i.label).filter((l) => l.startsWith('apply'))).toEqual([
       'apply(f = test "t".hf)',
@@ -2243,7 +2243,12 @@ func g(comptime T: type, x: T) -> T {
       'a function declared in a function body needs a name: func name(x: T) -> R => ...',
       'a generic function is declared at module level, not inside a function',
     ])
-    expect(errorsOf(generic)).toEqual([])
+    // A generic's body is checked as the function's: the same errors, and
+    // still none for the def-named parameters
+    expect(errorsOf(generic)).toEqual([
+      'a function declared in a function body needs a name: func name(x: T) -> R => ...',
+      'a generic function is declared at module level, not inside a function',
+    ])
   })
 
   test('a group\'s variable is told with the group named as the runner names it', () => {

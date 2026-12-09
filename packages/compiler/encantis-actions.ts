@@ -78,14 +78,14 @@ function funcSignature(input: ohm.Node, outputOpt: ohm.IterationNode, at: Span):
   } as AST.FuncSignature
 }
 
-// comptime T: type
-function comptimeTypeParam(name: ohm.Node, typeKw: ohm.Node, at: Span): AST.Field {
+// comptime T: type, comptime T: int + ord
+function comptimeTypeParam(name: ohm.Node, classes: ohm.Node, at: Span): AST.Field {
   return {
     kind: 'Field',
     comptime: true,
     ident: name.sourceString,
     identSpan: span(name),
-    type: { kind: 'TypeType', span: span(typeKw) },
+    type: classes.toAST() as AST.TypeType,
     span: at,
   }
 }
@@ -538,13 +538,22 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.Field
   },
 
-  Param_typeNoComptime(name, _colon, typeKw) {
+  Param_typeNoComptime(name, _colon, classes) {
     return {
       kind: 'Field',
       ident: name.sourceString,
-      type: { kind: 'TypeType', span: span(typeKw) },
+      type: classes.toAST(),
       span: span(this),
     } as AST.Field
+  },
+
+  TypeClasses_any(_type) {
+    return { kind: 'TypeType', span: span(this) } as AST.TypeType
+  },
+
+  TypeClasses_classes(list) {
+    const classes = list.asIteration().children.map((c: ohm.Node) => c.sourceString.trim() as AST.TypeClass)
+    return { kind: 'TypeType', classes, span: span(this) } as AST.TypeType
   },
 
   Param_plain(field) {

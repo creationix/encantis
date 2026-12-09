@@ -4168,14 +4168,17 @@ describe('the address of an element, where a pointer is expected', () => {
     ])
   })
 
-  test('of a pointer in a generic, in the instance whose type is a pointer', () => {
+  // A value of a type parameter is held in registers whatever T is: & of
+  // it is refused where the generic is declared. A field of a struct behind
+  // a pointer has an address, of whatever type the field is.
+  test('of a value of a type parameter, and of a field of type T behind a pointer', () => {
     const errs = typecheck(parse(`
       func g(comptime T: type, x: T) -> T => &x
       func h(comptime T: type, p: *(v: T)) -> *T => &p.v
       func use1(p: *i32) -> *i32 => g(*i32, p)
       func use2(p: *(v: *i32)) -> **i32 => h(*i32, p)
     `).module as AST.Module).errors.map((e) => e.message)
-    expect(errs).toEqual(["'x' is already a pointer (*i32): drop the &, in g(T = *i32)"])
+    expect(errs).toEqual(["'x' has no address: a variable is held in registers", 'cannot assign *mut T to T'])
   })
 
   // A cast binds tighter than &: `&x as T` is `&(x as T)`. What was meant
@@ -5006,17 +5009,17 @@ describe('the functions and exports of tests', () => {
   // Two tests that import two modules' generics under one name call each
   // their own, also a generic type's
   test('two tests import two modules\' generics under one name', async () => {
-    const a = 'export func pick(comptime T: type, x: T) -> T => x + 1\nexport func Pair(comptime T: type) -> type => (a: T, b: T)\n'
-    const b = 'export func pick(comptime T: type, x: T) -> T => x + 2\nexport func Pair(comptime T: type) -> type => (a: T, b: T, c: T)\n'
+    const a = 'export func pick(comptime T: num, x: T) -> T => x + 1\nexport func Pair(comptime T: type) -> type => (a: T, b: T)\n'
+    const b = 'export func pick(comptime T: num, x: T) -> T => x + 2\nexport func Pair(comptime T: type) -> type => (a: T, b: T, c: T)\n'
     expect(await runTests(`
       export func m() -> u32 => 0
       test "a" {
-        import "./a" ( "pick" func f(comptime T: type, x: T) -> T "Pair" func P(comptime T: type) -> type )
+        import "./a" ( "pick" func f(comptime T: num, x: T) -> T "Pair" func P(comptime T: type) -> type )
         let p: P(u32) = (1, 2)
         assert f(u32, p.b) == 3
       }
       test "b" {
-        import "./b" ( "pick" func f(comptime T: type, x: T) -> T "Pair" func P(comptime T: type) -> type )
+        import "./b" ( "pick" func f(comptime T: num, x: T) -> T "Pair" func P(comptime T: type) -> type )
         let p: P(u32) = (1, 2, 3)
         assert f(u32, p.c) == 5
       }

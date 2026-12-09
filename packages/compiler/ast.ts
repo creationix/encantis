@@ -746,10 +746,15 @@ export interface ValueArg extends BaseNode {
   value: Expr
 }
 
-// The keyword `type`, as the type of a comptime parameter
+// The keyword `type`, as the type of a comptime parameter, or the classes
+// of one, `comptime T: int + ord` (reference 8.3), as written
 export interface TypeType extends BaseNode {
   kind: 'TypeType'
+  classes?: TypeClass[]
 }
+
+// The classes a type parameter can be of (reference 8.3)
+export type TypeClass = 'num' | 'int' | 'float' | 'eq' | 'ord'
 
 // `?Buf`: the pointer or slice a name stands for, as one that may be none.
 // Its own node, so that a type parameter put in for the name (?T) is still

@@ -59,18 +59,18 @@ func get(comptime T: type, v: *Vec(T), i: u32) -> T {
 func items(comptime T: type, v: *Vec(T)) -> []T => v.ptr[0..v.len]
 
 // The index of the first x in xs, or xs.len when there is none.
-func find(comptime T: type, xs: []T, x: T) -> u32 {
+func find(comptime T: eq, xs: []T, x: T) -> u32 {
   for i, e in xs {
     return i when e == x
   }
   return xs.len
 }
 
-func contains(comptime T: type, xs: []T, x: T) -> bool => find(xs, x) < xs.len
+func contains(comptime T: eq, xs: []T, x: T) -> bool => find(xs, x) < xs.len
 func double(n: u32) -> u32 => n * 2
 
 // The first occurrence of each element of xs, in order.
-func unique(comptime T: type, xs: []T) -> *mut Vec(T) {
+func unique(comptime T: eq, xs: []T) -> *mut Vec(T) {
   let out = vec(T, xs.len)
   for x in xs {
     if !out.items().contains(x) {

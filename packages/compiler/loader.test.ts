@@ -76,8 +76,8 @@ describe('loadModule', () => {
     // The editor gives the documents it has open, which can differ from
     // what is on disk, and has no disk at all in a browser.
     const files = new Map([
-      [resolve('/memory/main.ents'), 'import "./lib" "max" func max(comptime T: type, a: T, b: T) -> T\nexport func f(a: u32) -> u32 => max(a, 1)\n'],
-      [resolve('/memory/lib.ents'), 'export func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }\n'],
+      [resolve('/memory/main.ents'), 'import "./lib" "max" func max(comptime T: ord, a: T, b: T) -> T\nexport func f(a: u32) -> u32 => max(a, 1)\n'],
+      [resolve('/memory/lib.ents'), 'export func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }\n'],
     ])
     const read: string[] = []
     const readFile = async (path: string) => {
@@ -425,16 +425,16 @@ export func up(xs: []mut i32) { xs.sort(ascending) }
   // between, in whichever modules, have none.
   test('an error deep in a chain is told once at the call of ordinary code that started it', async () => {
     const chain = {
-      'b.ents': 'export func g(comptime T: type, x: T) -> T => x * x\n',
-      'a.ents': 'import "./b" "g" func g(comptime T: type, x: T) -> T\nexport func f(comptime T: type, x: T) -> T => g(x)\n',
-      'main.ents': 'import "./a" "f" func f(comptime T: type, x: T) -> T\ntype Pt = (x: i32, y: i32)\nexport func h(p: Pt) -> i32 => f(p).x\n',
+      'b.ents': 'export func g(comptime n: u32, xs: *[n]u32) -> u32 => xs[2]\n',
+      'a.ents': 'import "./b" "g" func g(comptime n: u32, xs: *[n]u32) -> u32\nexport func f(comptime n: u32, xs: *[n]u32) -> u32 => g(xs)\n',
+      'main.ents': 'import "./a" "f" func f(comptime n: u32, xs: *[n]u32) -> u32\ndata two = [1:u32, 2]\nexport func h() -> u32 => f(two)\n',
     }
     await inDir(chain, async (dir) => {
       const { check } = await program(join(dir, 'main.ents'))
       const errors = (name: string) => check.results.get(join(dir, name))?.errors.map((e) => e.message)
-      expect(errors('b.ents')).toEqual(["'*' cannot be applied to Pt and Pt, in g(T = Pt)"])
+      expect(errors('b.ents')).toEqual(['index 2 out of bounds for *[2]u32, in g(n = 2)'])
       expect(errors('a.ents')).toEqual([])
-      expect(errors('main.ents')).toEqual(["f(T = Pt) cannot be instantiated: '*' cannot be applied to Pt and Pt, in g(T = Pt) (b.ents:1:47)"])
+      expect(errors('main.ents')).toEqual(['f(n = 2) cannot be instantiated: index 2 out of bounds for *[2]u32, in g(n = 2) (b.ents:1:58)'])
     })
   })
 
@@ -442,14 +442,14 @@ export func up(xs: []mut i32) { xs.sort(ascending) }
   // does, with the file, not by the name the generic's module calls it.
   test("an instance for another module's function names it with its file", async () => {
     const files = {
-      'lib.ents': 'export func apply(comptime T: type, x: T, comptime f: (T) -> T) -> u32 => f(x).len\n',
-      'main.ents': 'import "./lib" ("apply" func apply(comptime T: type, x: T, comptime f: (T) -> T) -> u32)\nfunc twice(x: i32) -> i32 => x * 2\nexport func g(x: i32) -> u32 => apply(x, twice)\n',
+      'lib.ents': 'export func apply(comptime n: u32, xs: *[n]i32, comptime f: (i32) -> i32) -> i32 => f(xs[2])\n',
+      'main.ents': 'import "./lib" ("apply" func apply(comptime n: u32, xs: *[n]i32, comptime f: (i32) -> i32) -> i32)\nfunc twice(x: i32) -> i32 => x * 2\ndata two = [1:i32, 2]\nexport func g() -> i32 => apply(two, twice)\n',
     }
     await inDir(files, async (dir) => {
       const { check } = await program(join(dir, 'main.ents'))
       expect(check.errors.map((e) => e.message)).toEqual([
-        "no field 'len' on type i32, in apply(T = i32, f = twice (main.ents))",
-        "apply(T = i32, f = twice (main.ents)) cannot be instantiated: no field 'len' on type i32 (lib.ents:1:75)",
+        'index 2 out of bounds for *[2]i32, in apply(n = 2, f = twice (main.ents))',
+        'apply(n = 2, f = twice (main.ents)) cannot be instantiated: index 2 out of bounds for *[2]i32 (lib.ents:1:90)',
       ])
     })
   })
@@ -458,9 +458,9 @@ export func up(xs: []mut i32) { xs.sort(ascending) }
   // functions and instances have a prefix each.
   test('two modules with one file name have their own functions and instances', async () => {
     const files = {
-      'x/lib.ents': 'export func big(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }\nexport func tag() -> u32 => 1\n',
-      'y/lib.ents': 'export func big(comptime T: type, a: T, b: T) -> T => if a < b { a } else { b }\nexport func tag() -> u32 => 2\n',
-      'main.ents': 'import "./x/lib" ("big" func xbig(comptime T: type, a: T, b: T) -> T  "tag" func xtag() -> u32)\nimport "./y/lib" ("big" func ybig(comptime T: type, a: T, b: T) -> T  "tag" func ytag() -> u32)\nexport func run() -> u32 => xbig(3:u32, 5) * 1000 + ybig(3:u32, 5) * 100 + xtag() * 10 + ytag()\n',
+      'x/lib.ents': 'export func big(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }\nexport func tag() -> u32 => 1\n',
+      'y/lib.ents': 'export func big(comptime T: ord, a: T, b: T) -> T => if a < b { a } else { b }\nexport func tag() -> u32 => 2\n',
+      'main.ents': 'import "./x/lib" ("big" func xbig(comptime T: ord, a: T, b: T) -> T  "tag" func xtag() -> u32)\nimport "./y/lib" ("big" func ybig(comptime T: ord, a: T, b: T) -> T  "tag" func ytag() -> u32)\nexport func run() -> u32 => xbig(3:u32, 5) * 1000 + ybig(3:u32, 5) * 100 + xtag() * 10 + ytag()\n',
     }
     await inDir(files, async (dir) => {
       const wat = await watOf(join(dir, 'main.ents'))
@@ -578,10 +578,10 @@ export func f() -> u32 {
   test("a generic type's body is written out where its names are, three modules deep", async () => {
     const files = {
       'c.ents': 'func Inner(comptime T: type) -> type => (x: T)\nexport func Pair(comptime T: type) -> type => (a: Inner(T), b: u32)\n',
-      'lib.ents': 'import "./c" "Pair" func Pair(comptime T: type) -> type\nexport func Set(comptime K: type) -> type => (p: Pair(K), n: u32)\nexport func size(comptime K: type, s: *Set(K)) -> u32 => s.n + s.p.b + (s.p.a.x as u32)\n',
+      'lib.ents': 'import "./c" "Pair" func Pair(comptime T: type) -> type\nexport func Set(comptime K: type) -> type => (p: Pair(K), n: u32)\nexport func size(comptime K: int, s: *Set(K)) -> u32 => s.n + s.p.b + (s.p.a.x as u32)\n',
       'main.ents': `import "./lib" (
   "Set" func Set(comptime K: type) -> type
-  "size" func size(comptime K: type, s: *Set(K)) -> u32
+  "size" func size(comptime K: int, s: *Set(K)) -> u32
 )
 data store = mut [0:u32, 3, 4, 5]
 test "laid over a struct of the same shape, and over the type itself" {

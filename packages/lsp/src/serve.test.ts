@@ -275,8 +275,10 @@ test "t" {
 // program, read from the open documents and, where the server can, from
 // disk. Where an import cannot be read the document is checked on its own.
 describe('a document with source imports', () => {
-  const LIB = 'export func bucket(comptime K: type, k: K, n: u32) -> u32 => hash(k) % n\nfunc hash(k: u32) -> u32 => k * 0x45d9f3b\n'
-  const MAIN = 'import "./lib" "bucket" func bucket(comptime K: type, k: K, n: u32) -> u32\nexport func f(x: f64) -> u32 => bucket(x, 16)\nexport func g(x: u32) -> u32 => bucket(x, 16)\n'
+  // third is given an array of two: an error of its instance, which only
+  // the library's body can tell
+  const LIB = 'export func bucket(comptime K: int, k: K, n: u32) -> u32 => hash(k as u32) % n\nfunc hash(k: u32) -> u32 => k * 0x45d9f3b\nexport func third(comptime n: u32, xs: *[n]u32) -> u32 => xs[2]\n'
+  const MAIN = 'import "./lib" "bucket" func bucket(comptime K: int, k: K, n: u32) -> u32\nexport func f(x: u16) -> u32 => bucket(x, 16)\nexport func g(x: u32) -> u32 => bucket(x, 16)\nimport "./lib" "third" func third(comptime n: u32, xs: *[n]u32) -> u32\ndata two = [1:u32, 2]\nexport func h() -> u32 => third(two)\n'
   const libUri = 'file:///project/lib.ents'
   const mainUri = 'file:///project/main.ents'
 
@@ -316,7 +318,7 @@ describe('a document with source imports', () => {
     return { diagnostics: sent.filter((s) => s.uri === uri).at(-1)?.diagnostics ?? [], hover, at, handlers, sent }
   }
 
-  const failed = "bucket(K = f64) cannot be instantiated: no function 'hash' accepts (f64) (lib.ents:1:62)"
+  const failed = 'third(n = 2) cannot be instantiated: index 2 out of bounds for *[2]u32 (lib.ents:3:62)'
 
   test('an import the server reads from disk', async () => {
     // Asked for by the path the loader names it by: on Windows with a drive.
@@ -381,7 +383,7 @@ describe('a document with source imports', () => {
   })
 
   test("an import's path is a link to its file", async () => {
-    const source = `import "./lib" "bucket" func bucket(comptime K: type, k: K, n: u32) -> u32\nimport "env" "log" func log(x: u32)\nexport func g(x: u32) -> u32 => bucket(x, 16)\n`
+    const source = `import "./lib" "bucket" func bucket(comptime K: int, k: K, n: u32) -> u32\nimport "env" "log" func log(x: u32)\nexport func g(x: u32) -> u32 => bucket(x, 16)\n`
     const { handlers } = await open([[libUri, LIB], [mainUri, source]])
     const links = handlers.get('onDocumentLinks')?.({ textDocument: { uri: mainUri } })
     expect(links).toEqual([{ range: { start: { line: 0, character: 8 }, end: { line: 0, character: 13 } }, target: libUri }])
@@ -390,7 +392,7 @@ describe('a document with source imports', () => {
   test('a document is checked again when a file of its program changes', async () => {
     const { diagnostics, sent, handlers } = await open([[libUri, LIB], [mainUri, MAIN]])
     expect(diagnostics.map((d) => d.message)).toEqual([failed])
-    const fixed = LIB.replace('func hash(k: u32) -> u32 => k * 0x45d9f3b', 'func hash(comptime K: type, k: K) -> u32 => sizeof(K)')
+    const fixed = LIB.replace('xs[2]', 'xs[1]')
     handlers.get('onDidChangeTextDocument')?.({ textDocument: { uri: libUri, version: 2 }, contentChanges: [{ text: fixed }] })
     const latest = () => sent.filter((s) => s.uri === mainUri).at(-1)?.diagnostics
     for (let i = 0; i < 100 && latest()?.length !== 0; i++) await Bun.sleep(5)

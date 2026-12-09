@@ -368,14 +368,14 @@ func e() -> i32 => Point.length()
     ])
   })
 
-  test('an enum is a type argument, and a generic constructs no enum', () => {
+  test('an enum is a type argument, and a generic constructs no value of its type parameter', () => {
     const source = `${COLOR}func first_or(comptime T: type, xs: []T, d: T) -> T => xs[0] ?? d
 func make(comptime T: type) -> T => T(1, 2)
 func f(cs: []Color) -> Color => first_or(cs, Blue)
 func g() -> Color => make(Color)
 `
     expect(errors(source)).toEqual([
-      "11:37 'Color' is an enum: a value of it is one of its variants (Red, Blue, Green, Rgb, Hsl, Grey or Darker), in make(T = Color)",
+      '11:37 T is not a struct or tuple type: it has no constructor; to convert a number write x as T',
     ])
   })
 
@@ -573,12 +573,12 @@ func code(d: Dir) -> u32 {
     expect(errors(source)).toEqual([])
   })
 
-  test('a variant pattern in a generic is checked in each instance', () => {
+  test('a variant pattern in a generic is checked where it is declared: a type parameter has no variants', () => {
     const source = `${COLOR}func pick(comptime T: type, x: T) -> u32 => if let Red = x { 1 } else { 0 }
 func a(c: Color) -> u32 => pick(c)
 func b(n: u32) -> u32 => pick(n)
 `
-    expect(errors(source)[0]).toBe('10:45 cannot take u32 apart with the variant pattern Red: only an enum has variants, in pick(T = u32)')
+    expect(errors(source)).toEqual(['10:45 cannot take T apart with the variant pattern Red: only an enum has variants'])
   })
 })
 

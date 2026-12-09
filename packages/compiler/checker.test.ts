@@ -1609,11 +1609,11 @@ describe('a literal for a mutable pointer or slice', () => {
     expect(errs('data s: []mut u32 = "abcd"')).toEqual([expect.stringContaining('cannot assign a string literal to []mut u32')])
   })
 
-  test('a literal for a mutable parameter is told to be mut, and an instance names it', () => {
+  test('a literal for a mutable parameter is told to be mut, also in a generic body, where its type is T', () => {
     expect(errs('func fill(b: []mut u8) -> u32 => b.len\nfunc f() -> u32 => fill([0:u8; 4])'))
       .toEqual([`argument 1: ${constant('[0:u8; 4]', '[]mut u8')}`])
     expect(errs('func zeros(comptime T: type, n: T) -> u32 {\n  let b: []mut T = [n; 4]\n  return b.len\n}\nfunc f() -> u32 => zeros(u8, 1)'))
-      .toEqual([`${constant('[n; 4]', '[]mut u8')}, in zeros(T = u8)`])
+      .toEqual([constant('[n; 4]', '[]mut T')])
   })
 
   test('& before a literal is a constant cell, mut before it a writable one', () => {
@@ -1695,19 +1695,19 @@ describe('what a literal error says, wherever the literal is', () => {
       .toEqual(['mut goes before a literal (an array, a string or a tuple), not before x'])
   })
 
-  test('an instance keeps the error a literal has of its own', () => {
+  test('a generic body has the error a literal has of its own, said once where it is declared', () => {
     const source = 'func fill(s: []mut u8) -> u32 => s.len\nfunc greet(s: []u8) -> u32 => s.len\nfunc take(c: u8) -> u8 => c\nfunc first(p: *u8) -> u8 => p.*\n'
     expect(errs(`${source}func h(comptime T: type, x: T) -> u32 => fill("ab")\nfunc f() -> u32 => h(u8, 1)`))
-      .toEqual([`argument 1: ${constant('"ab"', '[]mut u8')}, in h(T = u8)`])
+      .toEqual([`argument 1: ${constant('"ab"', '[]mut u8')}`])
     expect(errs(`${source}func h(comptime T: type, x: T) -> u32 => greet('h') + take("a") + first('a')\nfunc f() -> u32 => h(u8, 1)`))
       .toEqual([
-        `argument 1: ${notAString('h', '[]u8')}, in h(T = u8)`,
-        `argument 1: cannot assign *[1]u8 to u8 — a string is bytes in memory, not a character: a character is written in single quotes ('a'), in h(T = u8)`,
-        `argument 1: cannot assign 'a' to *u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("a"), in h(T = u8)`,
+        `argument 1: ${notAString('h', '[]u8')}`,
+        `argument 1: cannot assign *[1]u8 to u8 — a string is bytes in memory, not a character: a character is written in single quotes ('a')`,
+        `argument 1: cannot assign 'a' to *u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("a")`,
       ])
-    // What the type argument does not bring is still a requirement.
+    // A type parameter is no type a function takes, whatever its arguments.
     expect(errs(`${source}func h(comptime T: type, x: T) -> u32 => greet(x)\nfunc f() -> u32 => h(u8, 1)`))
-      .toEqual(["no function 'greet' accepts (u8), in h(T = u8)"])
+      .toEqual(["no function 'greet' accepts (T)"])
   })
 
   test('the fallback of ?? is given for what the whole is given for', () => {
@@ -3162,7 +3162,7 @@ describe('one function per name', () => {
   test("a function or import a test declares takes no name of the module's functions", () => {
     const module = `
       func hash(k: u32) -> u32 => 1
-      func bucket(comptime K: type, k: K) -> u32 => hash(k)
+      func bucket(comptime K: int, k: K) -> u32 => hash(k as u32)
       export func f(k: u32) -> u32 => bucket(k) * 10 + hash(k)
     `
     const refused = "'hash' is already declared: a function declared in a test cannot reuse the name of a function of the module"
@@ -4038,35 +4038,36 @@ describe('a name declared again says where the first declaration is', () => {
     expect(errs('global count: u32 = 0\ntest "t" {\n  let count = 7\n}')).toEqual(["'count' is already declared in this scope (first declared at 1:8)"])
     expect(errs('test "t" {\n  func inner() -> u32 => 1\n  let inner = 6\n}')).toEqual(["'inner' is already declared in test \"t\": a nested function's name is its own in the whole test that declares it (first declared at 2:8)"])
     const generic = 'func f(comptime T: type, x: T) -> u32 {\n  let x = 2\n  return 0\n}\nfunc g(comptime n: u32, y: u32) -> u32 {\n  for n in 3 { }\n  return y\n}\n'
-    // Each instance says it, at the same place
+    // The generic says it once, where it is declared, whatever its instances
     expect(errs(`${generic}export func use() -> u32 => f(u32, 1) + f(i32, 2) + g(4, 1)`)).toEqual([
-      "'x' is already declared in this scope (first declared at 1:26), in f(T = u32)",
-      "'x' is already declared in this scope (first declared at 1:26), in f(T = i32)",
-      "'n' is already declared: a loop variable cannot reuse the name of a comptime value parameter (first declared at 5:17), in g(n = 4)",
+      "'x' is already declared in this scope (first declared at 1:26)",
+      "'n' is already declared: a loop variable cannot reuse the name of a comptime value parameter (first declared at 5:17)",
     ])
   })
 
-  test('told in another module of a file name another module has too, the place names its path', () => {
+  test('in a generic of a module whose file name another module has too, it is said in that module', () => {
     const [lib, other, main] = [resolve('/p/x/lib.ents'), resolve('/p/y/lib.ents'), resolve('/p/main.ents')]
     const modules = new Map([
       [lib, 'export func each(comptime T: type, xs: []T) -> u32 {\n  let t: u32 = 0\n  for x in xs {\n    let t: u32 = 1\n  }\n  return t\n}\n'],
       [other, 'export func two() -> u32 => 2\n'],
       [main, 'import "./x/lib" "each" func each(comptime T: type, xs: []T) -> u32\nimport "./y/lib" "two" func two() -> u32\nexport func f(xs: []u8) -> u32 => each(xs) + two()\n'],
     ].map(([path, src]) => [path, { module: parse(src).module!, source: src }]))
-    expect(typecheckProgram(modules, main).results.get(main)!.errors.map((e) => e.message))
-      .toEqual(["each(T = u8) cannot be instantiated: 't' is already declared in this scope (first declared at x/lib.ents:2:7) (x/lib.ents:4:9)"])
+    // A generic's body is checked where it is declared: its module says it,
+    // and the module that calls it has nothing of its own to say.
+    const program = typecheckProgram(modules, main)
+    expect(program.results.get(lib)!.errors.map((e) => e.message)).toEqual(["'t' is already declared in this scope (first declared at 2:7)"])
+    expect(program.results.get(main)!.errors.map((e) => e.message)).toEqual([])
   })
 
-  test('told in another module, the place names its file', () => {
+  test('in a generic another module calls, it is said in the generic\'s module alone', () => {
     const [lib, main] = [resolve('/p/lib.ents'), resolve('/p/main.ents')]
     const modules = new Map([
       [lib, 'export func each(comptime T: type, xs: []T) -> u32 {\n  let t: u32 = 0\n  for x in xs {\n    let t: u32 = 1\n  }\n  return t\n}\n'],
       [main, 'import "./lib" "each" func each(comptime T: type, xs: []T) -> u32\nexport func f(xs: []u8) -> u32 => each(xs)\n'],
     ].map(([path, src]) => [path, { module: parse(src).module!, source: src }]))
     const program = typecheckProgram(modules, main)
-    expect(program.results.get(lib)!.errors.map((e) => e.message)).toEqual(["'t' is already declared in this scope (first declared at 2:7), in each(T = u8)"])
-    expect(program.results.get(main)!.errors.map((e) => e.message))
-      .toEqual(["each(T = u8) cannot be instantiated: 't' is already declared in this scope (first declared at lib.ents:2:7) (lib.ents:4:9)"])
+    expect(program.results.get(lib)!.errors.map((e) => e.message)).toEqual(["'t' is already declared in this scope (first declared at 2:7)"])
+    expect(program.results.get(main)!.errors.map((e) => e.message)).toEqual([])
   })
 
   test('without the module\'s text it is not said', () => {
