@@ -1556,7 +1556,10 @@ class CheckContext {
         const cellType = untypedNumber(expr) ? this.exprTypes.get(expr) : undefined
         const cell = cellType && cellType !== RECOVERY ? (['pointer', 'slice'].includes(unwrap(cellType).kind) ? cellType : pointer(cellType, true)) : undefined
         const named = cell && !defaultNumbers(cell) ? `: ${typeToString(cell)}` : '' 
-        const declare = constantLiteral(expr, (e) => this.textOf(e), (n) => this.moduleScope.symbols.has(n)) ? `declare \`data name${named} = ${text}\` and use its name` : 'declare a `data` cell, store the values into it and use its name'
+        // (in a generic's body the type its numbers take is the instance's:
+        // no one data declares it)
+        const verbatim = constantLiteral(expr, (e) => this.textOf(e), (n) => this.moduleScope.symbols.has(n)) && !(untypedNumber(expr) && !cellType)
+        const declare = verbatim ? `declare \`data name${named} = ${text}\` and use its name` : 'declare a `data` cell, store the values into it and use its name'
         this.error(expr.span.start, `\`${text}\` would be a writable cell, which only \`data\` declares: ${declare}, allocate the memory (lib/stack.ents), or drop \`mut\` where nothing writes it`)
         return
       }

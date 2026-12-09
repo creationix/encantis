@@ -1676,7 +1676,7 @@ export func d(n: u32) -> u32 => total_u32(n) + window_u8(n).len
 }
 export func a() -> *mut u32 => cell(u32, 1)
 `
-    expect(errorsOf(generic)).toEqual(['`mut 0` would be a writable cell, which only `data` declares: declare `data name = mut 0` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it'])
+    expect(errorsOf(generic)).toEqual(['`mut 0` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it'])
   })
 
   test('the literals of instances are laid out in the order of the instances, not of the calls', async () => {
