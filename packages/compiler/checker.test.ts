@@ -1856,6 +1856,19 @@ describe('a string literal as a slice', () => {
     expect(errs('data d: *[4]bool = [true; 4]\ndata e: []bool = [[true], [false]]')).toEqual([])
   })
 
+  test('is never enum values: a tag names a variant, a byte of a string any byte (#426)', () => {
+    const tags = (e: string, variants: string) => `cannot use a string literal as ${e} values — an enum's tag names a variant, and a string's bytes are any byte; write the variants as an array literal ([${variants}])`
+    const enums = 'enum E { A, B, C }\nenum F { X(e: E), Y }\n'
+    for (const data of ['*[2]E = "ab"', '[]E = "a"', '*[#]E = "ab"', '*[1](n: u8, e: E) = "ab"', '[][]E = ["ab"]']) {
+      expect(errs(`${enums}data d: ${data}`)).toEqual([tags('E', 'A, B')])
+    }
+    expect(errs(`${enums}data d: *[2][2]E = ["ab", "cd"]`)).toEqual([tags('E', 'A, B'), tags('E', 'A, B')])
+    expect(errs(`${enums}data d: *[1]F = x"0002"`)).toEqual([tags('F', 'X(...), Y')])
+    expect(errs(`${enums}func take(s: []E) -> u32 => s.len\nfunc f() -> u32 => take("ab")`)).toEqual([`argument 1: ${tags('E', 'A, B')}`])
+    // Written as variants, they are; plain bytes take a string
+    expect(errs(`${enums}data d: *[3]E = [A, B, C]\ndata e: *[2]u8 = "ab"\ndata g: *[1](n: u8, m: u8) = "ab"`)).toEqual([])
+  })
+
   test('is not a slice of anything wider: its bytes are not that many elements', () => {
     for (const type of ['[]u16', '[]u32', '[]mut u32', '?[]u32', '[]u64', '[]f32', '[]f64', '[]Pt', '[][]u8']) {
       expect(errs(`func f() -> u32 { let s: ${type} = "abcd"\n return 1 }`)).toEqual([assign(type)])

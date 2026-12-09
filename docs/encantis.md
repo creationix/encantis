@@ -776,6 +776,25 @@ cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes 
 
 <!-- spec:end -->
 
+**A string is never enum values** either, for the same reason: an enum's tag names one of its variants, and a byte of a string may name none. A string for a `*[N]E`, a `[]E`, or anything holding an enum by value (a struct's field, a payload, a nested array) is refused, and the error says to write the variants:
+
+<!-- spec:begin compile -->
+
+```ents
+enum Dir { North, East, South, West }
+
+data path: *[3]Dir = [North, East, East]       // OK
+data bad: *[2]Dir = "ab"
+```
+
+```errors
+cannot use a string literal as Dir values — an enum's tag names a variant, and a string's bytes are any byte; write the variants as an array literal ([North, East])
+```
+
+<!-- spec:end -->
+
+A string's bytes fill plain integer elements only (and fixed-width numbers in structs of them).
+
 A string is never a character: next to a number, given for one or matched against one it is an error, which shows how the character is written (`'==' cannot be applied to u8 and a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')`).
 
 #### Codepoint Literals

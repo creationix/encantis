@@ -3685,10 +3685,16 @@ class CheckContext {
     const t = unwrap(type)
     if (e.kind === 'LiteralExpr' && e.value.kind === 'string') {
       const bytes = t.kind === 'slice' ? t.element : t.kind === 'pointer' ? t.pointee : type
-      if (!holdsBool(bytes)) return
+      // A string's bytes fill plain integers only: a bool is 0 or 1, an
+      // enum's tag names a variant (#417, #426)
+      const message = holdsBool(bytes)
+        ? `${prefix}cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])`
+        : holdsEnum(bytes)
+          ? `${prefix}cannot use a string literal as ${typeToString(holdsEnum(bytes)!)} values — an enum's tag names a variant, and a string's bytes are any byte; write the variants as an array literal ([${variantNames(holdsEnum(bytes)!)}])`
+          : null
+      if (!message) return
       // Once for a string, by what stands among the errors: an error a look
       // took back is told again where the string is checked for real
-      const message = `${prefix}cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])`
       if (this.errors.some((x) => x.offset === e.span.start && x.message === message)) return
       this.error(e.span.start, message)
       return
@@ -7206,6 +7212,9 @@ class CheckContext {
       // among numbers)
       const e1 = element && unwrap(element)
       if (!e1 || (e1.kind === 'primitive' && byteSize(e1) === 1)) return
+      // (one error for a string: what refuseStringBools said of it stands)
+      const at = expr.span.start
+      if (this.errors.some((x) => x.offset === at && x.message.includes('cannot use a string literal as '))) return
       const elements = typeToString(element)
       const what = t.kind === 'slice'
         ? `cannot assign a string literal to ${typeToString(type)}`
@@ -16559,6 +16568,26 @@ function constantLiteral(expr: AST.Expr, text?: (e: AST.Expr) => string | null):
     default:
       return false
   }
+}
+
+// The enum a type holds, by value: in an array, a field or a payload
+function holdsEnum(type: ResolvedType): ResolvedType | null {
+  const t = unwrap(type)
+  if (t.kind === 'enum') return type
+  if (t.kind === 'array') return holdsEnum(t.element)
+  if (t.kind === 'tuple') {
+    for (const f of t.fields) {
+      const found = holdsEnum(f.type)
+      if (found) return found
+    }
+  }
+  return null
+}
+
+// The first variants of an enum, as written in a literal of them
+function variantNames(type: ResolvedType): string {
+  const t = unwrap(type)
+  return t.kind === 'enum' ? t.variants.slice(0, 2).map((v) => v.fields?.length ? `${v.name}(...)` : v.name).join(', ') : ''
 }
 
 // Whether every number in a type is the one a literal alone is (i32, f64),
