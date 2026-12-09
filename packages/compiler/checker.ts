@@ -4487,8 +4487,7 @@ class CheckContext {
         this.checkPatternAssign(stmt)
         break
       case 'ExpressionStmt':
-        if (valueUsed) this.statementExprs.delete(stmt.expr)
-        else this.statementExprs.add(stmt.expr)
+        this.markStatement(stmt.expr, !valueUsed)
         if (valueUsed && this.namedTail?.expr === stmt.expr) {
           // The trailing value of a body that gives the named results by
           // name: checked against them (see checkFuncBody).
@@ -4510,7 +4509,7 @@ class CheckContext {
           const deferred = ungrouped(stmt.expr)
           if (deferred.kind !== 'CallExpr') this.error(stmt.expr.span.start, `defer takes a call: defer f(x)`)
           if (deferred.kind !== 'IdentExpr') {
-            this.statementExprs.add(stmt.expr)
+            this.markStatement(stmt.expr, true)
             this.inferExpr(stmt.expr)
           }
         } finally {
@@ -4906,6 +4905,15 @@ class CheckContext {
     if (at.kind !== 'IdentExpr') return null
     const sym = this.lookup(at.name)
     return sym?.kind === 'global' && sym.fromHost ? at.name : null
+  }
+
+  // Whether nothing takes an expression's value, through the parentheses
+  // around it: (if c { f() }) as a statement is one too.
+  private markStatement(expr: AST.Expr, statement: boolean): void {
+    for (let e: AST.Expr | null = expr; e; e = groupedExpr(e)) {
+      if (statement) this.statementExprs.add(e)
+      else this.statementExprs.delete(e)
+    }
   }
 
   checkPatternAssign(stmt: AST.PatternAssign): void {
@@ -10318,8 +10326,7 @@ class CheckContext {
       })
     }
     const expr = body.kind === 'ArrowBody' ? body.expr : body
-    if (valueUsed) this.statementExprs.delete(expr)
-    else this.statementExprs.add(expr)
+    this.markStatement(expr, !valueUsed)
     return this.inferExpr(expr)
   }
 

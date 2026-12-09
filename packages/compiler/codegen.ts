@@ -2417,7 +2417,11 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   const checks: string[] = []
   if (dstType.optional && dst.fits) checks.push(dst.fits)
   const setDst = [...dst.setup, `(local.set ${p} ${dst.first})`, `(local.set ${n} ${dst.count})`].join('\n')
-  const trap = () => (checks.length === 0 ? '' : `\n(if (i32.eqz ${checks.reduce((a, c) => `(i32.and ${a} ${c})`)}) (then (unreachable)))`)
+  // What is tested when it runs, where anything is: the bytes of the count
+  // too, which a count of wider elements must not take past 32 bits.
+  const tests = () => (checks.length > 0 && stride > 1 ? [...checks, `(i32.le_u (local.get ${n}) (i32.const ${Math.floor(0xffffffff / stride)}))`] : checks)
+  const all = () => tests().reduce((a, c) => `(i32.and ${a} ${c})`)
+  const trap = () => (checks.length === 0 ? '' : `\n(if (i32.eqz ${all()}) (then (unreachable)))`)
 
   if (copy) {
     // An array held in registers is stored, element by element, from where
@@ -2457,7 +2461,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   const tested = (set: string) => {
     if (checks.length === 0) return `${setDst}\n${set}`
     const ok = scratchLocal(ctx, 'i32')
-    return `${setDst}\n(local.set ${ok} ${checks.reduce((a, c) => `(i32.and ${a} ${c})`)})\n${set}\n(if (i32.eqz (local.get ${ok})) (then (unreachable)))`
+    return `${setDst}\n(local.set ${ok} ${all()})\n${set}\n(if (i32.eqz (local.get ${ok})) (then (unreachable)))`
   }
   const fill = (set: string, store: string) => `${tested(set)}
 (block $__fill_${uid}

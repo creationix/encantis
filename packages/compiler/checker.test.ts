@@ -4864,6 +4864,10 @@ describe('values that need no else, constants and sources that may be none', () 
     expect(errs('func f(d: []mut u8, s: [*]u8) { d[..] = (s[..d.len]) }')).toEqual([])
   })
 
+  test('an if let in parentheses as a statement has no value to take', () => {
+    expect(errs('enum E { A, B }\nfunc log() {}\nfunc f(x: E) {\n  (if let A = x { log() })\n}')).toEqual([])
+  })
+
   test('a call in parentheses is a call to defer', () => {
     expect(errs('func flush() {}\nfunc f() { defer (flush()) }')).toEqual([])
   })

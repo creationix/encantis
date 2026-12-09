@@ -915,6 +915,17 @@ export func words(k: u32) -> u32 {
     expect(e.words(3)).toBe(6)
     expect(() => e.bytes(9)).toThrow()
   })
+
+  test('a copy of wide elements whose bytes pass 32 bits traps', async () => {
+    const e = await run(`export func copy(dp: u32, sp: u32, n: u32) -> u32 {
+  let d = (dp as [*]mut u32)[..n]
+  let s = (sp as [*]u32)[..n]
+  d[..] = s
+  return n
+}`)
+    expect(e.copy(64, 128, 4)).toBe(4)
+    expect(() => e.copy(64, 128, 2 ** 30)).toThrow()
+  })
 })
 
 // The body of one function of a module, one instruction per line.
