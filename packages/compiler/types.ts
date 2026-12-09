@@ -67,13 +67,13 @@ export type ResolvedType =
 
 // A type parameter in the body of a generic, where the body is checked once
 // for every type it could be given (reference 8.3): a type of its own,
-// opaque but for what its classes allow. Two are one type when they are one
+// opaque but for what its class allows. Two are one type when they are one
 // parameter of one generic.
 export interface ParamRT {
   kind: 'param'
   name: string
-  // The classes as declared; what they include is classClosure's
-  classes: readonly TypeClass[]
+  // The class as declared, null for `type`; what it includes is classClosure's
+  class: TypeClass | null
   // The generic it is a parameter of
   of: unknown
 }
@@ -91,35 +91,34 @@ const CLASS_INCLUDES: Record<TypeClass, readonly TypeClass[]> = {
   eq: [],
 }
 
-// The classes these are, with every class they include
-export function classClosure(classes: readonly TypeClass[]): Set<TypeClass> {
+// A class, with every class it includes; none for `type`
+export function classClosure(c: TypeClass | null): Set<TypeClass> {
   const all = new Set<TypeClass>()
   const add = (c: TypeClass) => {
     if (all.has(c)) return
     all.add(c)
     for (const d of CLASS_INCLUDES[c]) add(d)
   }
-  for (const c of classes) add(c)
+  if (c) add(c)
   return all
 }
 
-// The classes written, each once, without one another includes, as they
-// would be declared: num + eq is num
-export function classesShown(classes: Iterable<TypeClass>): string {
-  const list = [...new Set(classes)]
-  const kept = list.filter((c) => !list.some((d) => d !== c && classClosure([d]).has(c)))
-  return kept.join(' + ')
+// The one class of these that includes all the others, null where there is
+// none (int and float): the class a type of all of them is declared with.
+// The classes nest, so it is the only class such a type can name.
+export function including(classes: Iterable<TypeClass | null>): TypeClass | null {
+  const list = [...new Set([...classes].filter((c): c is TypeClass => c !== null))]
+  return list.find((c) => list.every((d) => classClosure(c).has(d))) ?? null
 }
 
-// The number types a type parameter of these classes may be, or null where
-// its classes say nothing of numbers (it may be a pointer, a bool): what a
+// The number types a type parameter of this class may be, or null where its
+// class says nothing of numbers (it may be a pointer, a bool): what a
 // constant written for it must be a value of, each of them. The wide
 // integers are no num: they have no / and % yet.
-export function classNumbers(classes: readonly TypeClass[]): PrimitiveRT[] | null {
-  const all = classClosure(classes)
+export function classNumbers(c: TypeClass | null): PrimitiveRT[] | null {
+  const all = classClosure(c)
   if (!all.has('num')) return null
-  const names: PrimitiveName[] = all.has('int') && all.has('float') ? []
-    : all.has('int') ? CLASS_INTEGERS
+  const names: PrimitiveName[] = all.has('int') ? CLASS_INTEGERS
     : all.has('float') ? [...FLOAT]
     : [...CLASS_INTEGERS, ...FLOAT]
   return names.map((name) => primitive(name))
@@ -127,11 +126,11 @@ export function classNumbers(classes: readonly TypeClass[]): PrimitiveRT[] | nul
 const CLASS_INTEGERS: PrimitiveName[] = INTEGER.filter((n) => !['u128', 'u256', 'u512'].includes(n))
 
 // Whether a type is of a class, by what the operators of the class do with
-// two values of it (reference 8.3). A type parameter is of the classes it
-// is declared with and those they include.
+// two values of it (reference 8.3). A type parameter is of the class it is
+// declared with and those it includes.
 export function inClass(type: ResolvedType, c: TypeClass): boolean {
   const t = unwrap(type)
-  if (t.kind === 'param') return classClosure(t.classes).has(c)
+  if (t.kind === 'param') return classClosure(t.class).has(c)
   const plainNumber = t.kind === 'primitive' && t.max === undefined && CLASS_INTEGERS.includes(t.name)
   switch (c) {
     case 'int':
@@ -1010,7 +1009,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // A constant is a value of a type parameter where it is a value of every
   // number type the parameter may be (reference 8.3)
   if ((s.kind === 'comptime_int' || s.kind === 'comptime_float') && t.kind === 'param') {
-    const numbers = classNumbers(t.classes)
+    const numbers = classNumbers(t.class)
     if (!numbers || numbers.length === 0) return INCOMPATIBLE
     return numbers.every((n) => typeAssignResult(n, s).compatible) ? lossless(false) : INCOMPATIBLE
   }

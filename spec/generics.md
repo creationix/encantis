@@ -1093,6 +1093,21 @@ operand of '!' must be bool, not T
 shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
 ```
 
+An `int` is never a `float`, nor a `float` an `int`: no class gives a type parameter both.
+
+```ents
+func root(comptime T: float, x: T) -> T => sqrt(x)
+func a(comptime T: int, x: T) -> T => sqrt(x)
+func b(comptime T: int, x: T) -> T => root(x)
+func c(comptime T: float, x: T) -> T => x & x
+```
+
+```errors
+sqrt needs T to be float, and T is int: no type is both int and float
+'root' needs T: float, and T is not float: no type is both int and float
+'&' needs T to be int, and T is float: no type is both float and int
+```
+
 A constant that is not a value of every type of the class.
 
 ```ents
@@ -1287,24 +1302,20 @@ export func f() -> u32 {
 unknown identifier 'hidden'
 ```
 
-The classes themselves: one written twice, and two no type is.
-
-```ents
-func a(comptime T: int + int, x: T) -> T => x
-func b(comptime T: int + float, x: T) -> T => x
-```
-
-```errors
-class 'int' is written twice
-no type is both int and float
-```
-
-A combination of classes one of which includes the other is the larger one.
+A type parameter names one class. The classes nest, so classes joined with `+` are told the one that includes the others; `int + float` is no type at all.
 
 ```ents
 func a(comptime T: int + eq, x: T, y: T) -> bool => x % 2 == y
+func b(comptime T: ord + num, x: T) -> T => x
+func c(comptime T: int + int, x: T) -> T => x
+func d(comptime T: int + float, x: T) -> T => x
+```
 
-export func f(x: u8) -> bool => a(x, 1)
+```errors
+a type parameter names one class: write `comptime T: int` (int includes eq)
+a type parameter names one class: write `comptime T: num` (num includes ord)
+a type parameter names one class: write `comptime T: int`
+no type is both int and float
 ```
 
 ## Rejected at the call, by class
@@ -4072,6 +4083,14 @@ import "./containers" "pick" func pick(T: type, a: u32, b: u32) -> u32
 
 ```errors
 a parameter of type 'type' must be comptime: write 'comptime T: type'
+```
+
+```ents
+import "./containers" "clamp" func clamp(comptime T: ord + num, x: T) -> T
+```
+
+```errors
+a type parameter names one class: write `comptime T: num` (num includes ord)
 ```
 
 An imported generic's name is unique in its module.
