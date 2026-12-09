@@ -55,21 +55,20 @@ The resulting loop looked like this:
 
 ```text
 real programs and design goals
-  │
-  ▼
-a question, its alternatives and what each costs
-  │
-  ▼
-reviews and counterexamples ──── not ready: revise the question ───┐
-  │                                                                │
-  │ ◀──────────────────────────────────────────────────────────────┘
-  ▼
+  |
+  v
+a question, its alternatives and what each costs  <---------+
+  |                                                         |
+  v                                                         |
+reviews and counterexamples --- not ready: revise it -------+
+  |
+  v  ready
 the owner's decision
-  │
-  ▼
+  |
+  v
 the specification, in Git
-  │
-  ▼
+  |
+  v
 the compiler and real code
 ```
 
@@ -103,7 +102,7 @@ The address-zero debate exposed a real mathematical problem. A 32-bit pointer ha
 
 ```text
 0x00000000                           0xFFFFFFFF   0x100000000
-|────────── 2³² addresses, every one usable ──|   |
+|---------- 2^32 addresses, every one usable --|   |
 first byte                            last byte   the end: a boundary,
                                                   not an address
 ```
