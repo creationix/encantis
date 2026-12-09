@@ -3948,13 +3948,13 @@ class CheckContext {
 
   // Whether an expression is no constant whatever its type: it reads a value
   // known only when the program runs (a global, a parameter or a variable,
-  // whether or not its type resolved), or holds an if, which are
+  // whether or not its type resolved), or holds an if, which is
   // never constants (3.1). The .len of one that is no slice reads
   // nothing of it: an array's length is known when it is compiled (`p.len`
   // for p: *[N]T, 1.5), and where the array's type did not resolve, that
   // length is refused with it.
   private readsRunTime(expr: AST.Expr): boolean {
-    if (holdsNode(expr, (node) => node.kind === 'IfExpr' || node.kind === 'MatchExpr')) return true
+    if (holdsNode(expr, (node) => node.kind === 'IfExpr')) return true
     const lengthOnly = (node: { kind?: string }) => {
       if (node.kind !== 'MemberExpr') return false
       const member = (node as AST.MemberExpr)
