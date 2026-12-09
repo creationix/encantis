@@ -4973,7 +4973,7 @@ class CheckContext {
         }
         // A view's pointer and length are worked out from its source, never
         // stored: s.u8.len is no place (its elements are, s.u8[0])
-        if (stmt.target.kind === 'MemberExpr' && stmt.target.member.kind !== 'type') {
+        if (stmt.target.kind === 'MemberExpr' && stmt.target.member.kind === 'field') {
           const inner = ungrouped(stmt.target.object)
           const viewed = (inner.kind === 'MemberExpr' && inner.member.kind === 'type')
             || (inner.kind === 'CallExpr' && inner.callee.kind === 'IdentExpr' && inner.callee.name === 'view' && !this.lookup('view'))
