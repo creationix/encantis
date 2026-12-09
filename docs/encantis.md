@@ -1262,7 +1262,7 @@ Encantis has no statement separator. A block is a sequence of statements and a m
 
 An expression goes on as far as the next token can continue it, across line breaks. So a line that starts with a token that can continue an expression continues the expression of the line before: `[` makes an index, `.` a member, and a binary operator (`+`, `-`, `*`, `&&`, `??`, …) an operation, as do `as` and `:`. Breaking a long expression before an operator is fine for that reason, and a statement that starts with `[` after one that ends in an expression joins it.
 
-`(` is the exception: a `(` that starts a line starts a statement, and never makes a call of the expression before it. That is what lets an assignment through a pattern, `(a, b) = (b, a)`, follow any statement ([4.5](#assigning-several-variables)). A call's arguments start on the line of what is called, `g(` and then its arguments on the lines after; a comment between the two is a line break all the same. Inside parentheses or brackets a `(` on a new line is an operand as anywhere, as after a binary operator.
+`(` is the exception: a `(` that starts a line starts a statement, and never makes a call of the expression before it. That is what lets an assignment through a pattern, `(a, b) = (b, a)`, follow any statement ([4.5](#assigning-several-variables)). A call's arguments start on the line of what is called, `g(` and then its arguments on the lines after; a line comment between the two, or a block comment that holds a line break, is a line break all the same. Inside parentheses or brackets a `(` on a new line is an operand as anywhere, as after a binary operator.
 
 <!-- spec:begin compile -->
 

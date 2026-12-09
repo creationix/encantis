@@ -4843,3 +4843,22 @@ describe('an address from a number', () => {
     ])
   })
 })
+
+describe('values that need no else, constants and sources that may be none', () => {
+  const errs = (src: string) => checkModule(src).errors.map(e => e.message)
+
+  test('a literal laid out for a global holds constants only', () => {
+    const message = 'global initializer must be a compile-time constant'
+    expect(errs('func get() -> u8 => 1\nglobal g: *[2]u8 = &[get(), 1]')).toEqual([message])
+    expect(errs('func get() -> u8 => 1\nglobal g: *mut [2]u8 = mut [get(), 1]')).toEqual([message])
+    expect(errs('global g: []u8 = &[1, 2]\nglobal e: []i32 = &[]\nglobal m: []mut u8 = mut []')).toEqual([])
+  })
+
+  test('a range copy from a pointer that may be none is resolved first', () => {
+    expect(errs('func f(d: []mut u8, s: ?*[2]u8) { d[..] = s }')).toEqual(['the source may be none: resolve it with ?? or if let first'])
+  })
+
+  test('a complete chain assigned through a pattern gives its literals the variables\' types', () => {
+    expect(errs('enum E { A, B }\nfunc f(e: E) -> u8 {\n  let a: u8 = 0\n  let b: u8 = 0\n  (a, b) = if let A = e { (1, 2) } elif let B = e { (3, 4) }\n  return a + b\n}')).toEqual([])
+  })
+})

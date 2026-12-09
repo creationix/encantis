@@ -751,7 +751,8 @@ CastExpr     = PostfixExpr "as" Type          -- cast
              | PostfixExpr TypeAnnotation     -- annotation
              | PostfixExpr
 PostfixExpr  = PrimaryExpr (~parenOnNextLine PostfixOp)*
-parenOnNextLine = (" " | "\t" | comment)* ("\n" | "\r") space* "("
+parenOnNextLine = (" " | "\t" | lineComment | oneLineComment)* ("\n" | "\r" | blockComment) space* "("
+oneLineComment = "/*" (~"*/" ~"\n" ~"\r" any)* "*/"
 PostfixOp    = AccessSuffix
              | "(" ArgList? ")"                -- call
 ```

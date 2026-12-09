@@ -354,9 +354,13 @@ function missingValue(source: string, pos: number): { sentence: string; at: numb
   const before = source.slice(0, pos).trimEnd()
   const line = before.slice(before.lastIndexOf('\n') + 1)
   const declared = /^\s*(let|global)\s+[^=]*$/.exec(line)
-  // A value written after the error (a removed type, `global g: i512 = 0`) is there
+  if (!declared) return null
+  // The declaration ends with its line: the parser stopped on a later one,
+  // or at the end of the line. Stopped inside it, it could not read the
+  // type (let x: ), global g: i512 = 0), which says so itself.
   const rest = source.slice(pos).split('\n')[0]
-  if (!declared || /^[=,]/.test(rest) || /[^=!<>]=(?!=)/.test(rest)) return null
+  const sameLine = !source.slice(before.length, pos).includes('\n')
+  if (sameLine && rest.trim() !== '') return null
   const sentence = declared[1] === 'let' ? 'a let takes a value: let x: T = v' : 'a global takes a value: global x: T = v'
   return { sentence, at: before.length }
 }

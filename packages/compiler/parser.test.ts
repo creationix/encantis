@@ -791,4 +791,13 @@ describe('removed forms', () => {
       expect(said(source)).toContain(message)
     })
   }
+
+  test('a type that does not parse is no missing value', () => {
+    expect(said('func f() {\n  let x: )\n}')).not.toContain('takes a value')
+  })
+
+  test('a ( after a block comment that holds a line break starts a statement', () => {
+    const source = 'func g(x: u32) -> u32 => x\nfunc f() -> u32 {\n  let (a, b) = (1:u32, 2:u32)\n  let c = g(a) /* a\n  b */ (a, b) = (b, a)\n  let d = g /* one line */ (b)\n  return a + c + d\n}\n'
+    expect(parse(source).errors).toEqual([])
+  })
 })

@@ -4077,13 +4077,14 @@ class CheckContext {
         return this.lookup(expr.name)?.kind === 'func' || this.variants.has(expr)
       case 'UnaryExpr':
         // `&[1, 2]` and `&[]`, laid out in the data section: its address
-        return expr.op === '&' && (expr.operand.kind === 'ArrayExpr' || expr.operand.kind === 'RepeatExpr')
-          && expr.operand.dataId !== undefined
+        // of constants only, which are packed there
+        if (expr.op !== '&' || (expr.operand.kind !== 'ArrayExpr' && expr.operand.kind !== 'RepeatExpr') || expr.operand.dataId === undefined) return false
+        return (expr.operand.kind === 'ArrayExpr' ? expr.operand.elements : [expr.operand.value]).every((e) => this.isConstantInitializer(e))
       case 'ArrayExpr':
       case 'RepeatExpr':
         // An array behind a pointer or a slice lives in the data section,
-        // like a string. One held in registers is its elements.
-        if (expr.dataId !== undefined) return true
+        // like a string, and one held in registers is its elements: either
+        // way, its elements are constants.
         return (expr.kind === 'ArrayExpr' ? expr.elements : [expr.value]).every(e => this.isConstantInitializer(e))
       default:
         // A string lives in the data section.
@@ -4913,7 +4914,7 @@ class CheckContext {
     // other value is already on the stack, as it is.
     const target = this.setTarget(stmt.pattern, stmt.value)
     const value = ungrouped(stmt.value)
-    const literal = value.kind === 'TupleExpr' || (value.kind === 'IfExpr' && completeBranches(value, this.exhaustive) !== null)
+    const literal = value.kind === 'TupleExpr' || (value.kind === 'IfExpr' && mayComplete(value))
     if (target && literal) {
       // A value refused against the variables' types has said what was
       // wrong: its fields are not checked against them again.
@@ -6436,7 +6437,7 @@ class CheckContext {
     // with the binding of an if let or elif let in scope in its own. A
     // chain of variant patterns may take every variant, and have a value
     // without an else (checkIfChain).
-    if (expr.kind === 'IfExpr' && (expr.else_ || [expr, ...expr.elifs].every((arm) => arm.pattern && arm.pattern.kind !== 'binding'))) {
+    if (expr.kind === 'IfExpr' && mayComplete(expr)) {
       const type = this.checkIfChain(expr, expected)
       this.exprTypes.set(expr, type)
       // A chain that runs none of its branches for some value has none
@@ -9385,8 +9386,8 @@ class CheckContext {
       return
     }
     // A range is checked where it is copied from, as the range copied into
-    // is; any other optional slice is resolved first.
-    if (valueType.kind === 'slice' && valueType.optional && ungrouped(value).kind !== 'SliceExpr') {
+    // is; any other optional slice or pointer is resolved first.
+    if ((valueType.kind === 'slice' || valueType.kind === 'pointer') && valueType.optional && ungrouped(value).kind !== 'SliceExpr') {
       this.error(value.span.start, `the source may be none: resolve it with ?? or if let first`)
       return
     }
@@ -15297,6 +15298,13 @@ function ownNamesOf(
     walk(body, (body as AST.FuncBody).kind === 'Block' ? (body as AST.FuncBody).span : span)
   }
   return names
+}
+
+// Whether an if may run one of its branches whatever happens, before it is
+// checked: it has an else, or each branch takes a variant apart, and they
+// may name every variant between them (checkIfChain).
+function mayComplete(expr: AST.IfExpr): boolean {
+  return !!expr.else_ || [expr, ...expr.elifs].every((arm) => arm.pattern && arm.pattern.kind !== 'binding')
 }
 
 // The kinds of statement, which a test's body holds among its declarations

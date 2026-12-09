@@ -619,8 +619,10 @@ Encantis {
   sizeof = "sizeof" ~identChar
   comptime = "comptime" ~identChar
 
-  // Spaces and comments that hold a line break, and then a (
-  parenOnNextLine = (" " | "\t" | comment)* ("\n" | "\r") space* "("
+  // Spaces and comments that hold a line break, and then a (: a line break
+  // of its own, or one in a block comment
+  parenOnNextLine = (" " | "\t" | lineComment | oneLineComment)* ("\n" | "\r" | blockComment) space* "("
+  oneLineComment = "/*" (~"*/" ~"\n" ~"\r" any)* "*/"
 
   // Comments
   comment = lineComment | blockComment
