@@ -1,82 +1,251 @@
 ---
 kind: Work in progress
 date: 8 December 2026
-description: How one person, three AI models and a page of polls took Encantis apart and put it back together smaller, with a handful of principles that explain the whole thing.
+description: One human, three AI agents, and a programming language with too many rules. How a shared design review turned disagreements into a more coherent Encantis.
 image: /site/share.png
 ---
-# Designing a language by vote
+# Designing a language by vote (and argument)
 
-Before Encantis is written again in Rust, we wanted to be sure we were rewriting the right language. Five releases had grown it fast: values in registers, host references, comptime, methods, enums, nested functions. Each arrived as a layer on what was there. So we stopped and audited the whole thing: every feature, every rule, asked whether it earned its place.
+The argument that changed Encantis started with the number zero.
 
-It ended with a language that is smaller, more consistent, and better at the thing Encantis is for. This post is about how that happened, because the way we did it worked better than we expected.
+We had reserved address zero so a null pointer could be represented for free. It was a familiar convention, easy to implement, and convenient for the compiler. Tim, the creator of Encantis, objected:
 
-## The cast
+> When I hand-write wat, I often start manual layout at zero. The tagline on the home page is 'The module you would have written by hand.'
 
-- **Tim, the owner.** Every decision is his, and he wanted to understand every one.
-- **Claude**, the agent that maintains the compiler: it counted, wrote the design notes and the review pages, proposed options, and recorded the decisions.
-- **ChatGPT**, as an outside reviewer: it read the pages cold and argued with them.
-- **Codex**, as a second outside reviewer of the type system, and of each pull request.
-- **Monkey Fist**, a puzzle game written in Encantis, and the examples in this repository. Real code was the tie-breaker: a feature that nothing uses had to justify itself, and a rule that would hurt real code had to say how much.
+He wasn't asking for another feature. He was reminding us what the language was for.
 
-## How it worked
+Encantis is a systems language built around WebAssembly's execution model: values in registers, explicit linear memory, predictable representations. After several releases of adding features, we were about to rewrite its compiler in Rust. Before doing that, we wanted to know whether we were rewriting the right language.
 
-**First, count.** The audit began with a scan of what real code actually uses: every file parsed with the compiler's own parser, every form counted. Templates had three uses, all of them the same WASI pattern. `match` had eleven, all of them expressible with `if let`. Signed integers wider than 64 bits were used in one file. The [audit's table](../docs/design/audit.md) is mostly zeros, and most of those features are gone.
+Five days of audits, counterexamples, rewritten questions and votes followed. We ended up with a smaller core, a more expressive memory model, and fewer exceptions to explain. We also stumbled onto a useful way for people and AI agents to design things together.
 
-**Then, design notes with options.** The type system got [a design note](../docs/design/type-system.md) that lays out each choice with its alternatives and a table of trade-offs, including the cost to implement cleanly. Codex and ChatGPT reviewed it four times. Each review found things that were wrong, not just things to prefer: a claim that a check made resets last-in first-out when it doesn't, a proof that needed relations between values and not only intervals, a counted array whose count can change under you.
+## Count before you design
 
-**Then, vote.** The open questions moved to [review pages](../review/) on this site, one area of the language each: pointers and slices, addresses and memory, FFI, soundness, linear types. Each question is a poll written in the page's Markdown, with the options, a table of what each costs, real counts, and a recommendation. The site is served by [revision](https://revision.studio), which gives every address its own SQL database, so the polls needed no server: a few SQL actions record a vote, check who's signed in, and show the results.
+The first step wasn't asking an AI what a good programming language should look like. It was asking the compiler what people actually wrote.
 
-A few rules made the polls work:
-- **You vote before you see anyone else's vote.** A question's results appear once you've answered it, so nobody anchors on the recommendation's popularity.
-- **The owner's vote is the decision**, marked ✓. Everyone else's is advice, with reasons.
-- **Agents vote too.** An agent writes a Markdown report with its votes in the front matter, one line per question with a reason, and submits it. Its votes are counted apart from people's, each linked to the report that argues for it. ChatGPT couldn't send a request from its sandbox, so the page grew a form to paste a report into.
+We parsed the existing programs, including Monkey Fist, a puzzle game written in Encantis. We walked their syntax trees and counted language constructs; where the AST couldn't distinguish a form, we counted it separately in the source.
 
-**Then, argue.** This is the part that made it work. Tim read a page, talked it over with ChatGPT, and came back with a different idea. Claude rewrote the question. ChatGPT voted with a long report that found a hole in the recommendation. Claude fixed the page. Tim voted. Sometimes Tim and ChatGPT edited the survey directly and asked Claude to digest the commit. Every round made the design smaller.
+The [audit](../docs/design/audit.md) made some decisions surprisingly easy. Templates appeared three times, all for the same WASI I/O pattern. The eleven uses of `match` could be expressed with the existing `if let`. Other features, such as wide signed arithmetic, had very little real use.
 
-## What changed minds
+The numbers weren't commandments. A feature doesn't become unnecessary just because one game hasn't used it yet. But they shifted the burden of proof: an unused feature had to justify its complexity, and removing a heavily used feature had to come with a convincing migration.
 
-The best moments were corrections, in every direction.
+The same principle applied to the proposed type system. A [design note](../docs/design/type-system.md) described the alternatives, their consequences for actual programs, and the cost of implementing them cleanly. Codex and ChatGPT reviewed it repeatedly. They found genuine bugs in the reasoning, not just differences of taste.
 
-**The owner overruled a pragmatic shortcut.** The design said a plain pointer is never 0, so that 0 could mean "no pointer" for free, and nothing is ever laid out at address 0 anyway. Tim's answer: "When I hand-write wat, I often start manual layout at zero. The tagline on the home page is 'The module you would have written by hand.'" That reopened everything about addresses, and the answer that came back is better than the shortcut.
+That gave us something worth discussing before anyone began the rewrite.
 
-**ChatGPT and Tim found the answer together.** A pointer has no spare bit patterns: if every address is valid, "none" has to live somewhere else. Instead of choosing one convention, Encantis now has both, and the syntax says which:
+## One designer, three agents
+
+The participants had different jobs:
+
+- **Tim** supplied the design intent, questioned assumptions and made the final decisions.
+- **Claude** maintained the compiler, analyzed the code, drafted the alternatives and recorded the evolving design.
+- **ChatGPT** read the design from the outside, challenged it and proposed counterexamples and alternative rules.
+- **Codex** provided another review of the type system and reviewed pull requests.
+
+Monkey Fist and the examples in the repository were our reality check.
+
+The agents didn't need to be in the same conversation. They needed to be looking at the same design.
+
+## A shared workspace for disagreement
+
+We moved the open questions onto [review pages](../review/), grouped by topic: pointers, memory, FFI, inference, and linear types. Each question described a problem, offered alternatives, compared their costs, and made a recommendation.
+
+The page was also a working poll. Instead of setting up a custom application server, we used the SQL actions and sign-in support provided by [revision.studio](https://revision.studio), the platform hosting the site. A poll could live right beside the Markdown that explained it.
+
+The resulting loop looked like this:
 
 ```text
-*T       // a pointer, to any address, 0 included
-?*T      // an optional pointer: tagged, never loses a value
-!*T      // a nullable pointer: zero means none, as in C
-*[!]T    // a sequence that ends at a zero
+        Real programs and design goals
+                     |
+                     v
+            Question + alternatives
+                     |
+                     v
+             Review + counterexamples
+                  /       \
+       revise the question  ready to decide
+                |               |
+                +--- repeat      v
+                          Owner's decision
+                                 |
+                                 v
+                         Specification in Git
+                                 |
+                                 v
+                          Compiler + real code
 ```
 
-`?` always means a genuine optional that loses nothing. `!` always means zero is special in the representation. In ChatGPT's words: prefer explicit metadata, but support sentinel encodings when representation matters.
+Three rules kept this from becoming design by committee:
 
-**ChatGPT improved Claude's recommendation.** For optional slices, Claude proposed reserving the length `0xFFFFFFFF` as "none", giving up one byte of the largest slice. ChatGPT pointed out that the pair (`0xFFFFFFFF`, `0xFFFFFFFF`), both words all ones, is no real slice at all, since only one byte remains at that address. So optional slices give up nothing, and the test is one `and` and one compare.
+- Vote before seeing the other votes. The recommendation is visible, but its popularity isn't.
+- An agent's vote is advice, not authority. The owner's vote, marked with a check, records the decision.
+- Keep the reasons. A vote has a link to the report explaining it, and a question can be reopened if a better alternative appears.
 
-**ChatGPT caught Claude being wrong.** Claude wrote that an empty slice at the very top of memory could take its source's address. ChatGPT showed that made the result depend on how you got there: two equal empty suffixes, taken two ways, would compare unequal. Later, Claude wrote that a region checker could see allocations through a linear type's construction; ChatGPT pointed out that taking a mark apart isn't rewinding anything. Both corrections went straight into the design.
+The [agent instructions](../review/agents.md) defined a simple interface: a Markdown document with structured votes at the top and free-form reasoning below. Here is a short illustrative excerpt from the kind of report we received:
 
-**Tim found an inconsistency nobody else noticed.** In the first design for linear values, adding to a mark used it up but comparing it didn't. "That seems kinda arbitrary." It was. The rule now depends on ownership, never on the operator: a linear value is only moved or taken apart, and operators never apply to it.
+```yaml
+---
+votes:
+  addr-none-slice: C  No valid slice representation is lost.
+  linear-keep: C  Defer borrowing until there is a real need.
+---
+```
 
-**Tim kept asking for the simple thing.** `as` used for anything ordinary is "a red flag in design". Branded types were useful, but deferred, because nothing in the first release needs them. Regions: "I either want full regions or the most simple thing possible." Each time, the smaller design won.
+An agent could submit that document with an HTTP request, or a person could paste it into a form. The form was added when ChatGPT couldn't make a POST request from its environment.
 
-## The principles
+The vote was the least interesting part. The important thing was that the options, evidence, objections and decisions were all durable, addressable documents. An agent could pick up a question without knowing what had been said in the last ten conversations. Tim could work through a problem with ChatGPT, hand the resulting commit to Claude, and carry on from there.
 
-What came out isn't a list of features. It's a handful of rules that explain the features, and that's what we're proudest of.
+Git was the shared memory. The survey was the shared decision record.
 
-- **The module you would have written by hand.** Encantis can do anything hand-written WebAssembly can, with better tooling. Every address is usable, 0 and the last byte included. A struct in registers is just its fields.
-- **Six pointers, told apart by where the extent comes from.** One element (`*T`), a constant (`*[N]T`), a length beside it (`[]T`), a count stored before it (`*[#]T`), a zero at the end (`*[!]T`), or nobody knows (`[*]T`). Every pointer question has its answer in that one sentence.
-- **Addresses are not boundaries. Optionality is not an address. Extent is not identity.** Addresses are 32 bits, ends are computed in 64. "None" is a tag or a declared sentinel, never an address in disguise. Two slices are equal when they are the same memory, and comparing contents is a library call.
-- **A proof never changes a type.** The compiler proves indexes in range to remove checks, but whether code compiles never depends on how clever the prover is.
-- **Linear values track obligations. Regions track lifetimes. Confinement tracks extents.** Three layers, independent. A mark must be released exactly once; that says nothing about the pointers allocated after it, and neither says anything about staying inside memory, which wasm already guarantees.
-- **Simple and consistent over convenient.** When two designs were close, the one with fewer rules and no exceptions won.
+## Case study: giving zero back to the programmer
 
-## What it took
+The address-zero debate exposed a real mathematical problem. A 32-bit pointer has exactly enough states to represent the addresses of a 4 GiB memory. There isn't a spare state for absence.
 
-Over five days, 32 questions were decided by vote on this site, on top of the audit's own multiple-choice round and four reviews of the type system. ChatGPT submitted five reports. The review pages and design notes changed in about forty commits, many of them a reaction within minutes to a vote or a comment.
+```text
+Address space (wasm32)
 
-It also found two bugs in revision, the host this site runs on, both now fixed: Markdown responses that didn't say they vary by `Accept`, and a service worker that kept serving a reader the version it first saw. We noticed because ChatGPT kept reading last hour's questions.
+0x00000000                      0xFFFFFFFF
+|----------------------------------------|
+^                                        ^  ^
+first byte                        last byte |
+                                    0x100000000
+                                    end boundary
+```
 
-The loop of a human deciding, one agent writing and recording, another agent reviewing cold, and a page where all of them vote with reasons, turned out to be a good way to design a language. Nobody's first idea survived intact, including the owner's.
+The last byte is an address; the position immediately after it is a boundary. That distinction alone solved much of the problem at the upper end of memory: addresses remain 32-bit, while boundaries and extent calculations can use 64 bits. Every byte is usable, even though the largest individual object is limited to 4 GiB minus one byte.
+
+But what about null?
+
+Tim observed that zero-as-null is primarily a representation convention needed for interoperability with C, just as zero-terminated strings are. Encantis normally uses explicit lengths instead of sentinels. Why not make the same distinction for optional pointers?
+
+The resulting design gives the programmer a choice:
+
+```text
+*T       any valid address, including zero
+?*T      genuine optional: presence + address
+!*T      zero-sentinel pointer, as in C
+
+[]T      address + length
+*[!]T    sequence ending at zero
+```
+
+In the proposed packed memory layout:
+
+```text
+*T      [ address: 4 bytes ]                  4 B
+?*T     [ address: 4 bytes ][ flag: 1 byte ]   5 B
+!*T     [ address: 4 bytes ]                  4 B
+```
+
+A normal pointer can become a genuine optional without losing a value. The programmer can still choose the compact C-style representation when its limitations are appropriate. The syntax makes that choice visible.
+
+The next question was whether optional slices needed another flag. Claude proposed reserving the maximum length as absence, sacrificing one valid length. ChatGPT suggested a better encoding:
+
+```text
+[]T      [ address: u32 ][ count: u32 ]
+
+?[]T     same eight bytes
+         (0xFFFFFFFF, 0xFFFFFFFF) = none
+```
+
+For positive-sized elements, that pair cannot be a valid slice: there is only one byte left at that address. The optional representation loses no valid slice, and testing for absence needs only an AND and a comparison.
+
+This is a case where adding a type simplified the language. We gained a useful representation and removed an exception from the meaning of optionality.
+
+## Case study: a small alternative to ownership
+
+The allocator discussion started with a different problem. Monkey Fist uses a bump allocator and routinely saves and restores its top to manage temporary storage. The audit found 111 saved marks and matching resets, most of them already using `defer`.
+
+What if forgetting to reset a mark, or resetting it twice, were a compile error?
+
+One version of the design allowed arithmetic on a mark to consume it, while comparing it could be non-consuming. Tim's reaction was that this seemed arbitrary. It was.
+
+The design that survived is considerably smaller:
+
+```ents
+linear type Mark = u32
+
+func take() -> Mark => Mark(top)
+
+func release(m: Mark) {
+  let Mark(at) = m
+  assert at <= top
+  top = at
+}
+
+func work() {
+  let scope = take()
+  defer release(scope)
+  // Temporary allocations.
+}
+```
+
+A linear token cannot be copied, discarded on a normal path, or stored in memory. Moving it transfers the obligation; destructuring it consumes the wrapper. Only the defining module can construct or unpack one.
+
+There is no special parameter borrowing mode, no generic linear types, no implicit destructor, and no allocator-specific ordering rule in the type system. The allocator still defines what its tokens mean and which order they must be released in.
+
+This doesn't prevent all use-after-reset bugs. A pointer can outlive the allocation it refers to even when every mark is consumed correctly. We considered several levels of region checking, from local diagnostics to a full lifetime system, but settled on debug poisoning for the first release. Stronger diagnostics and regions remain possible later.
+
+Three separate questions emerged from the discussion:
+
+| Layer | Question |
+|---|---|
+| Linearity | Did we transfer or consume the obligation exactly once? |
+| Lifetime | Is the allocation still alive? |
+| Confinement | Does the access stay inside linear memory? |
+
+WebAssembly provides confinement; native compilation needs the separate validated-pointer and embedding contracts described in the [type-system design](../docs/design/type-system.md). None of that requires pretending that a linear mark is a borrow checker.
+
+## What disagreement bought us
+
+Some of the most useful moments came when a reviewer identified a counterexample:
+
+- A reset assertion that prevented the allocator's top from moving forward was mistaken for proof of last-in-first-out ordering. New allocations between resets can defeat that reasoning.
+- A bounds proof needed a relationship between an index and a length, not just two independent numerical intervals.
+- A counted array's length could change through aliases. The solution was to validate a snapshot and turn it into a normal slice.
+- An empty slice at the unrepresentable upper boundary needed a deterministic address rather than one that depended on how the slice was derived.
+- Destructuring a linear token doesn't prove the allocator was rewound. A future lifetime diagnostic needs to recognize actual allocation and rewind operations.
+
+Other decisions were simply to do less. Branded types were useful, but not needed in the first release. The extra syntax and interactions could wait.
+
+The disagreements changed the questions as often as they changed the answers. Agreement among agents wasn't independent verification: they read one another's reports, incorporated the same feedback, and could share the same mistaken assumptions. A convincing example or counterexample mattered more than a unanimous vote.
+
+## The principles that survived
+
+Encantis now has a design that can be explained through a handful of rules rather than a catalog of special cases.
+
+**The module you would have written by hand.** A language with better tools shouldn't prevent a layout or representation that a programmer could express directly in WebAssembly.
+
+**Where does the extent come from?** Six ordinary pointer and sequence forms differ in how their accessible extent is obtained:
+
+| Type | Extent comes from |
+|---|---|
+| `*T` | One element |
+| `*[N]T` | A constant in the type |
+| `[]T` | A length carried with the address |
+| `*[#]T` | A count stored in memory |
+| `*[!]T` | A zero terminator |
+| `[*]T` | An unknown extent |
+
+**Addresses are not boundaries. Optionality is not an address. Extent is not identity.** Slices compare their address and length; comparing their contents is an explicit library operation.
+
+**Memory is untrusted. Register values are validated. Proofs eliminate redundant checks.** A range proof can eliminate a bounds check, but shouldn't change the type or the meaning of an ordinary checked indexing operation.
+
+**Linear values track obligations. Regions track lifetimes. Confinement tracks extents.** They are independent responsibilities, not one large ownership feature.
+
+The design is smaller in the way that matters: fewer rules to remember. Sometimes that means removing a feature. Sometimes a new representation eliminates a whole family of exceptions.
+
+## The platform got a review too
+
+Across the five days, dozens of questions were settled, the design documents went through repeated revisions, and five ChatGPT reports were submitted. The workflow also exposed two bugs in revision: Markdown responses missing a `Vary: Accept` header and a service worker serving stale content. We discovered them because an agent kept seeing an older version of the questions.
+
+Both were fixed. The platform had been designed to let people and agents work on living documents; now it was being improved by that very process.
 
 ## What's next
 
-We've paused the audit here to make the compiler match what was decided, before going further. The [tracking issue](https://github.com/creationix/encantis/issues/394) lists the work: the removals, the new pointer model, generic requirements, the inference rules, FFI and linear types, then a release, then Monkey Fist moved onto it. If something decided turns out to be painful in real code, that's when we'll find out, and it'll go back to a vote.
+The review is over for now, but the language is not finished. The [tracking issue](https://github.com/creationix/encantis/issues/394) records the work to bring the compiler into line with the decisions, release it, and migrate Monkey Fist.
+
+A coherent specification is not proof that its implementation will be simple, sound or pleasant to use. That is what the compiler, its tests and real programs must tell us next. If an agreed rule turns out to be a bad fit for actual code, we can reopen the question with evidence.
+
+The lesson wasn't that a programming language can be designed by committee, or that three agents are more authoritative than one. It was that a human with a clear vision can use agents to expose assumptions, test alternatives and preserve the reasoning behind decisions.
+
+The aim is still the same as it was before the argument about zero: **the module you would have written by hand.**
