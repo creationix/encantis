@@ -2271,9 +2271,19 @@ class CheckContext {
     const written = genericParams({ ...exported, signature: item.item.signature }).filter(isTypeParam)
     const declared = genericParams(exported).filter(isTypeParam)
     const shown = (p: AST.Field) => classesShown((p.type as AST.TypeType).classes ?? []) || 'type'
+    for (const w of written) {
+      const problem = classesProblem(w)
+      if (problem) {
+        this.error(w.type.span.start, problem)
+        return
+      }
+    }
     for (const [i, p] of declared.entries()) {
       const w = written[i]
-      if (!w) return
+      if (!w) {
+        this.error(item.span.start, `import '${item.name}' of '${module}' writes no comptime ${p.ident}: ${shown(p)}, which the module declares`)
+        return
+      }
       const same = (a: AST.Field, b: AST.Field) => [...classClosure((a.type as AST.TypeType).classes ?? [])].sort().join() === [...classClosure((b.type as AST.TypeType).classes ?? [])].sort().join()
       if (!same(p, w)) {
         this.error(item.span.start, `import '${item.name}' of '${module}' writes comptime ${w.ident}: ${shown(w)}, but the module declares comptime ${p.ident}: ${shown(p)}`)
@@ -4154,7 +4164,8 @@ class CheckContext {
       // number, as a value parameter is (checkGenericBody)
       if (this.currentInstance?.probe && holdsParam(resolvedType)) {
         this.sampledSize = true
-        return { kind: 'int', value: this.probeSample }
+        const sampled = byteSize(withParamsAs(resolvedType, sampleType(this.probeSample)))
+        return { kind: 'int', value: sampled === null ? this.probeSample : BigInt(sampled) }
       }
     }
 
@@ -8568,12 +8579,21 @@ class CheckContext {
         this.error(expr.span.start, `mismatched operands for '${op}': ${typeToString(leftType)} and ${typeToString(rightType)}`)
         return comparison ? result : RECOVERY
       }
-      // A constant divisor cast to the type parameter, x / (0 as T)
+      // A constant cast to the type parameter, x / (0 as T), x << (8 as T),
+      // is as the constant is, converted (0.5 as T is 0 for an integer T)
       const cast = ungrouped(expr.right)
-      const divisor = this.evalComptimeExpr(cast.kind === 'CastExpr' ? cast.expr : cast)
-      if (divisor?.kind === 'int' && this.zeroDivisor(op, param, comptimeInt(divisor.value))) {
+      const value = cast.kind === 'CastExpr' ? this.evalComptimeExpr(cast.expr) : null
+      const n = value?.kind === 'int' ? value.value : value?.kind === 'float' && Number.isFinite(value.value) ? BigInt(Math.trunc(value.value)) : null
+      if (n !== null && this.zeroDivisor(op, param, comptimeInt(n))) {
         this.error(expr.right.span.start, `integer '${op}' by zero: it always traps`)
         return RECOVERY
+      }
+      if (n !== null && SHIFT_OPS.has(op) && onLeft) {
+        const width = Math.min(...(classNumbers(param.classes) ?? []).map((t) => (byteSize(t) ?? 4) * 8), 64)
+        if (n < 0n || n >= BigInt(width)) {
+          this.error(expr.right.span.start, `shift count ${n} is not below the width of every type ${param.name}: ${classesShown(param.classes)} may be, which is ${width} bits at least`)
+          return RECOVERY
+        }
       }
     } else if (isComptimeNumber(other)) {
       if (SHIFT_OPS.has(op) && onLeft) {
@@ -12863,7 +12883,7 @@ class CheckContext {
     for (const value of SAMPLES) {
       if (!sampled || errors.length === 0) break
       const again = errorsOf(value)
-      errors = errors.filter((e) => again.some((f) => f.offset === e.offset && f.message === e.message))
+      errors = errors.filter((e) => !numbersError(e.message) && again.some((f) => f.offset === e.offset && f.message === e.message))
     }
     if (errors.length === 0) return
     this.refusedBodies.add(of)
@@ -13649,7 +13669,7 @@ class CheckContext {
     // An instance of a generic whose body was refused where it is declared
     // says nothing more: its errors are the body's, said there.
     const of = offset >= INSTANCE_STRIDE ? this.instances[Math.floor(offset / INSTANCE_STRIDE) - 1]?.of : undefined
-    if (of && this.refusedBodies.has(of)) return
+    if (of && this.refusedBodies.has(of) && !numbersError(message)) return
     const error = this.atSource(offset, message, notes)
     // One error for one mistake, also where a name nothing declares is met
     // again once a name like it is declared, and a hint comes with it.
@@ -13877,6 +13897,46 @@ export function isGenericDecl(decl: AST.FuncDecl): boolean {
 // The numbers the declaration check of a generic gives a value parameter
 // and a type parameter's size, after 1 (checkGenericBody)
 const SAMPLES = [2n, 3n, 5n, 8n, 64n, 1000n]
+
+// Whether an error is one of what numbers decide (8.3): a length, a range,
+// an index a length proves, comptime arithmetic. Where a value parameter or
+// a type parameter's size is among the numbers, such an error is its
+// instance's, never the declaration's (checkGenericBody); an instance of a
+// body refused where it is declared says it still. Each is told by how its
+// message starts.
+const NUMBERS_ERRORS = [
+  /^index -?\d+ out of bounds/,
+  /^range -?\d+\.\.-?\d+ is out of bounds/,
+  /^array length /,
+  /^array \[/,
+  /^repeat count /,
+  /^a range of \d+ /,
+  /^runtime index /,
+  /^index .* requires 'if let' or '\?\?'/,
+  /^integer '[/%]=?' by zero/,
+  /divides by zero$/,
+  /^type .* is too large: \d+ bytes/,
+]
+function numbersError(message: string): boolean {
+  return NUMBERS_ERRORS.some((r) => r.test(message))
+}
+
+// A number type of the sample size given, for a type parameter's size in
+// the declaration check
+function sampleType(sample: bigint): ResolvedType {
+  return primitive(sample === 1n ? 'u8' : sample === 2n ? 'u16' : sample === 3n ? 'u32' : 'u64')
+}
+
+// A type with each type parameter in it replaced, where it holds one by
+// value or in an array (null for anything else)
+function withParamsAs(type: ResolvedType, by: ResolvedType, depth = 0): ResolvedType {
+  if (depth > 32) return type
+  const t = unwrap(type)
+  if (t.kind === 'param') return by
+  if (t.kind === 'array') return { ...t, element: withParamsAs(t.element, by, depth + 1) }
+  if (t.kind === 'tuple') return { ...t, fields: t.fields.map((f) => ({ ...f, type: withParamsAs(f.type, by, depth + 1) })) }
+  return type
+}
 
 function genericParams(decl: AST.FuncDecl): AST.Field[] {
   return (decl.signature.input as AST.CompositeType).fields

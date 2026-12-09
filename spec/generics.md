@@ -1141,17 +1141,32 @@ func h(comptime T: int, x: T) -> u64 => x as u64
 cannot cast T to u128 where T is f32: not supported yet
 ```
 
-A value parameter is given sample numbers where the declaration is checked: an error is the declaration's where it is there for every sample, and the instance's otherwise.
+Where a value parameter or a type parameter's size is among the numbers, what numbers decide (an index, a range, a length, a division by zero) is the instance's, also where no number could make it right: the declaration is given sample numbers, and keeps only another error every sample has.
 
 ```ents
-func div(comptime n: u32, x: u32) -> u32 => x / (n / 3)
+func d1(comptime a: u32, comptime b: u32, x: u32) -> u32 => x / (a - b)
+func d2(comptime n: u32, x: u32) -> u32 => x / (n / 1024)
+func d3(comptime T: int, x: T) -> T => x / ((sizeof([2]T) - sizeof(T)) as T)
 func bad(comptime n: u32, x: *[1]u32) -> u32 => x[4]
+func worse(comptime n: u32, x: *[n]u32) -> u32 => nope(x)
 
-export func k(x: u32) -> u32 => div(6, x)
+export func k(x: u32) -> u32 => d1(5, 3, x) + d2(2048, x) + d3(x)
 ```
 
 ```errors
-index 4 out of bounds for *[1]u32
+unknown identifier 'nope'
+```
+
+A constant cast to the type parameter is checked as the constant is.
+
+```ents
+func s1(comptime T: int, x: T) -> T => x << (8 as T)
+func s2(comptime T: int, x: T) -> T => x / (0.5 as T)
+```
+
+```errors
+shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
+integer '/' by zero: it always traps
 ```
 
 What the numbers decide is the instance's where a value parameter or a type parameter's size is among them: a length of `12 / (n / 3)`, a `sizeof(T)` in a length, a many-pointer to a `T` moved.
