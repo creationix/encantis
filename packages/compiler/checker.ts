@@ -7035,6 +7035,7 @@ class CheckContext {
     // array literal: in a repeat too (["ab"; 2] for a *[?]u16 is refused)
     const innerCounted = t.kind === 'slice' ? countedElement(inner)
       : t.kind === 'pointer' ? (pointee ? countedElement(inner) : null)
+      : t.kind === 'array' ? countedElement(inner)
       : counted
     // Only where the literal is laid out as elements is `inner` their type.
     const elements = inner !== type
@@ -7067,7 +7068,7 @@ class CheckContext {
     // Elements that are addresses (a pointer, a slice, a row laid out apart)
     // are not bytes a string can give
     const apart = array ? unwrap(array.element).kind : null
-    if (array && string !== null && (apart === 'pointer' || apart === 'slice' || (apart === 'array' && framed))) {
+    if (array && string !== null && (apart === 'pointer' || apart === 'slice' || (apart === 'array' && !fixed))) {
       const elements = typeToString(array.element)
       this.error(e.span.start, `${prefix}cannot assign a string literal to ${typeToString(type)} — a string is bytes ([]u8); write the ${elements} elements as an array literal`)
       return

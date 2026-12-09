@@ -521,6 +521,15 @@ describe('a length prefix', () => {
   test('a framed row given a string is a whole number of its elements', () => {
     expect(errorsOf('data a: *[2][?]u16 = ["abc", "de"]')).toEqual(['cannot assign a string of 3 bytes to [?]u16: it is no whole number of u16 elements'])
     expect(errorsOf('data a: *[2]*[!]u16 = ["abc", "de"]')).toEqual(['cannot assign a string of 3 bytes to *[!]u16: it is no whole number of u16 elements'])
+    const among = 'cannot use a string literal among u16 elements — a string is bytes ([]u8); write the u16 elements as an array literal ([1, 2, 3])'
+    expect(errorsOf('data a: *[2][?]u16 = [["abc"], ["de"]]')).toEqual([among, among])
+    expect(errorsOf('data p: [*][2]u8 = "ab"')).toEqual(['cannot assign a string literal to [*][2]u8 — a string is bytes ([]u8); write the [2]u8 elements as an array literal'])
+    expect(errorsOf('data r: *[2][2]u8 = [["a", "b"], ["cd"]]')).toEqual([])
+  })
+
+  test('a repeat of a constant array among bytes stores nothing, however long', () => {
+    const wat = modWat('export func f() -> u32 {\n  let s: []u8 = &[[0]; 1000000]\n  return s.len\n}')
+    expect(wat).not.toContain('i32.store8')
   })
 
   test('counts wide numbers by their own width, and ends a *[!]T of them with a whole one', async () => {
