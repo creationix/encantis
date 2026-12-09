@@ -3139,29 +3139,55 @@ class CheckContext {
     // A table is its row pointers: the rows are laid out where they fit
     const table = unwrap(target.element).kind === 'array'
     if (table && target.sizes?.length === 1 && typeof target.sizes[0] === 'number') return (target.sizes[0] as number) * 4
-    const known = table ? null : byteSize(target)
-    if (known !== null) return known
     const element = table ? 4 : byteSize(target.element)
-    const framing = target.sizes?.length === 1 ? target.sizes[0] : null
-    if (element === null || (framing !== '!' && framing !== '?')) return null
-    let lit = ungrouped(expr)
-    while (lit.kind === 'AnnotationExpr') lit = ungrouped(lit.expr)
-    const repeat = lit.kind === 'RepeatExpr' ? this.evalComptimeExpr(lit.count, true) : null
-    const count = lit.kind === 'LiteralExpr' && lit.value.kind === 'string' ? lit.value.bytes.length / element
-      : lit.kind === 'ArrayExpr' ? lit.elements.length
-      : repeat?.kind === 'int' ? Number(repeat.value)
-      : null
-    if (count === null) return null
-    // A string or an array among the elements of an array of scalars is
-    // spread into it by the packer: its size is not counted here
-    if (!table && lit.kind === 'ArrayExpr' && unwrap(target.element).kind === 'primitive' && lit.elements.some((e) => {
+    if (element === null) return null
+    const bare = (e: AST.Expr): AST.Expr => {
       let el = ungrouped(e)
       while (el.kind === 'AnnotationExpr') el = ungrouped(el.expr)
-      return (el.kind === 'LiteralExpr' && el.value.kind === 'string') || el.kind === 'ArrayExpr' || el.kind === 'RepeatExpr'
-    })) return null
+      return el
+    }
+    const lit = bare(expr)
+    // The elements the packer writes: among scalars a string or an array
+    // is spread into its elements, and a repeat repeats what it holds
+    const spreads = !table && unwrap(target.element).kind === 'primitive'
+    let spread = false
+    const flat = (e: AST.Expr, top: boolean): number | null => {
+      const el = bare(e)
+      if (el.kind === 'LiteralExpr' && el.value.kind === 'string') {
+        if (!top) spread = true
+        return el.value.bytes.length / element
+      }
+      if (!top && !spreads) return 1
+      if (el.kind === 'ArrayExpr') {
+        if (!top) spread = true
+        let sum = 0
+        for (const x of el.elements) {
+          const n = flat(x, false)
+          if (n === null) return null
+          sum += n
+        }
+        return sum
+      }
+      if (el.kind === 'RepeatExpr') {
+        if (!top) spread = true
+        const times = this.evalComptimeExpr(el.count, true)
+        const each = flat(el.value, false)
+        return times?.kind === 'int' && each !== null ? Number(times.value) * each : null
+      }
+      return top ? null : 1
+    }
+    const count = flat(lit, true)
+    const framing = target.sizes?.length === 1 ? target.sizes[0] : null
+    if (framing !== '!' && framing !== '?') {
+      const known = table ? null : byteSize(target)
+      return count !== null ? count * element : known
+    }
+    if (count === null) return null
     if (framing === '!') return (count + 1) * element
     // [?]T: the count in LEB128, then the elements; a string's prefix
-    // counts its bytes, as the packer writes it
+    // counts its bytes, as the packer writes it. Spread elements are not
+    // counted here.
+    if (spread) return null
     const counted = lit.kind === 'LiteralExpr' && lit.value.kind === 'string' ? lit.value.bytes.length : count
     let prefix = 1
     for (let n = counted >>> 7; n > 0; n >>>= 7) prefix++

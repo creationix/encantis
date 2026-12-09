@@ -303,10 +303,13 @@ describe('found in review', () => {
     expect(x.r(8, 0, 0)).toEqual([8, 0])
   })
 
-  test('a string given for a ?*u8 in a table is laid out apart, and a spread placed literal is not sized', async () => {
+  test('a string given for a ?*u8 in a table is laid out apart, and a placed literal is sized with what it spreads', async () => {
     const x = await run('data a: *[2]?*u8 = ["a", "b"]\nexport func f() -> u32 => if let p = a[1] { p.* } else { 0 }')
     expect(x.f()).toBe(98)
-    expect(errorsOf('data a: *[!]u8 @ 8 = ["abc", "de"]')).toEqual(['cannot place a: its size is not known when the program is compiled'])
+    expect(errorsOf('data a: *[!]u8 @ 8 = ["abc", "de"]\ndata b @ 13 = 9:u8\ndata c: []u8 @ 16 = ["abc"; 2]\ndata d @ 21 = 9:u8')).toEqual([
+      'cannot place b at 13: it overlaps a, at 8 to 14',
+      'cannot place d at 21: it overlaps c, at 16 to 22',
+    ])
   })
 
   test('a ?*T from the host that is none equals any none, whatever its address word holds', async () => {
