@@ -1699,6 +1699,8 @@ class CheckContext {
     const u = unwrap(this.resolveForwardRefsInType(element))
     if (u === RECOVERY || unresolved(element)) return
     if (u.kind === 'primitive' ? isInteger(u) && (byteSize(u) ?? 16) <= 8 : u.kind === 'pointer' && !isOptional(u)) return
+    // (a type parameter whose class holds only such integers is one)
+    if (u.kind === 'param' && inClass(u, 'int')) return
     this.error(at, `${shown}: the elements of a terminated array are integers or pointers, which end it where they are zero`)
   }
 
@@ -1711,7 +1713,7 @@ class CheckContext {
       return
     }
     const u = this.resolveForwardRefsInType(element)
-    if (unwrap(u) === RECOVERY || unresolved(element) || unresolved(u) || byteSize(u) !== null) return
+    if (unwrap(u) === RECOVERY || unresolved(element) || unresolved(u) || byteSize(u) !== null || holdsParam(u)) return
     this.error(at, `${shown} is no type: a function value has no place in memory, so no counted array holds one`)
   }
 
@@ -5083,7 +5085,7 @@ class CheckContext {
         const count = this.castCount(stmt.value, target)
         if (count !== null && SHIFT_OPS.has(op) && this.shiftTooWide(stmt.value, target, count)) return
         const divisor = this.constantAs(stmt.value, target)
-        if (divisor?.some((c) => c.value === 0n) && this.zeroDivisor(op, target, comptimeInt(0n))) this.error(stmt.value.span.start, byZero(op, target))
+        if (divisor?.some((c) => c.value === 0n) && this.zeroDivisor(op, target, comptimeInt(0n))) this.error(stmt.value.span.start, byZero(op, target, divisor))
         return
       }
       const valueType = this.inferExpr(stmt.value)
@@ -8584,15 +8586,15 @@ class CheckContext {
 
   // A constant given a type parameter's type (8 as T, 8:T), as each number
   // type of its class converts it, with that type's width in bits
-  private constantAs(expr: AST.Expr, param: ParamRT): { value: bigint; width: number }[] | null {
+  private constantAs(expr: AST.Expr, param: ParamRT): { value: bigint; width: number; type: ResolvedType }[] | null {
     const e = ungrouped(expr)
     const operand = e.kind === 'CastExpr' ? e.expr : e.kind === 'AnnotationExpr' ? e.expr : e
     const value = this.evalComptimeExpr(operand)
     if (!value || (value.kind !== 'int' && value.kind !== 'float')) return null
-    const all: { value: bigint; width: number }[] = []
+    const all: { value: bigint; width: number; type: ResolvedType }[] = []
     for (const t of classNumbers(param.classes) ?? []) {
       const converted = e.kind === 'CastExpr' ? castConstant(value, t) : value
-      if (converted?.kind === 'int') all.push({ value: converted.value, width: (byteSize(t) ?? 4) * 8 })
+      if (converted?.kind === 'int') all.push({ value: converted.value, width: (byteSize(t) ?? 4) * 8, type: t })
     }
     return all.length > 0 ? all : null
   }
@@ -8668,7 +8670,7 @@ class CheckContext {
     // came from: x / 0, 1 / (0 as T), 1 << (8 as T)
     const converted = this.constantAs(expr.right, param)
     if (converted?.some((c) => c.value === 0n) && this.zeroDivisor(op, param, comptimeInt(0n))) {
-      this.error(expr.right.span.start, byZero(op, param))
+      this.error(expr.right.span.start, byZero(op, param, converted))
       return RECOVERY
     }
     if (SHIFT_OPS.has(op) && unwrap(rightType).kind === 'param') {
@@ -8711,7 +8713,7 @@ class CheckContext {
       return primitive('bool')
     }
     const leftType = this.inferExpr(expr.left)
-    let rightType = this.inferExpr(expr.right)
+    const rightType = this.inferExpr(expr.right)
     if (leftType === RECOVERY || rightType === RECOVERY) {
       // The other operand of && or || is still a condition of its own.
       if (expr.op === '&&' || expr.op === '||') {
@@ -8729,23 +8731,39 @@ class CheckContext {
     }
 
     const left = unwrap(leftType)
-    let right = unwrap(rightType)
+    const right = unwrap(rightType)
     // A shift of another value by a count of a type parameter is the shift
     // by an integer count, which an int's is: 1 << n is as wide as its place
     // (a constant shifted has the count's type until its place gives it one)
-    const shiftByParam = SHIFT_OPS.has(op) && left.kind !== 'param' && right.kind === 'param'
-    if (shiftByParam && right.kind === 'param') {
+    // A shift of another value by a count of a type parameter: a constant
+    // shifted has the count's type until its place gives it one, 1 << n; a
+    // value as wide as any count keeps its type, x << n of a u64
+    if (SHIFT_OPS.has(op) && left.kind !== 'param' && right.kind === 'param') {
       if (!inClass(right, 'int')) {
         this.error(expr.span.start, classNeeded(`'${op}'`, right, 'int'))
         return RECOVERY
       }
-      const count = this.castCount(expr.right, right)
-      if (count !== null && this.shiftTooWide(expr.right, right, count)) return RECOVERY
-      right = primitive('u32')
-      rightType = right
+      if (left.kind === 'comptime_int') {
+        const count = this.castCount(expr.right, right)
+        if (count !== null && this.shiftTooWide(expr.right, right, count)) return RECOVERY
+        this.constantShifts.set(expr, leftType)
+        return rightType
+      }
+      const width = isInteger(left) ? (byteSize(left) ?? 0) : 0
+      if (width < 8) {
+        this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: the shift is as wide as the wider of the two, which depends on ${right.name}; cast the count, as in x ${op} (n as u32)`)
+        return RECOVERY
+      }
+      const value = this.constantAs(expr.right, right)
+      const over = value?.find((c) => c.value < 0n || c.value >= 64n)
+      if (over) {
+        this.error(expr.right.span.start, `shift count ${over.value} is not below the width of ${typeToString(leftType)}, 64 bits`)
+        return RECOVERY
+      }
+      return stripMax(leftType)
     }
     // A type parameter has the operators of its classes (8.3)
-    if (!shiftByParam && (left.kind === 'param' || right.kind === 'param')) return this.paramOperands(expr, leftType, rightType)
+    if (left.kind === 'param' || right.kind === 'param') return this.paramOperands(expr, leftType, rightType)
     // An integer division by the constant 0 always traps (#226)
     // (of an integer type: two constants divide as floats where a float is
     // wanted, so theirs is told once their type is settled, refuseZeroDivisors)
@@ -12968,7 +12986,8 @@ class CheckContext {
     // ... so the declaration says only what no number decides: a name, a
     // class, what a parameter may be
     // (and in which no length or constant a sample may have made is shown)
-    if (sampled) errors = errors.filter((e) => NO_NUMBERS_ERRORS.some((r) => r.test(e.message)) && !/\[\d|\bint\(|\bfloat\(/.test(e.message))
+    // An error that shows no number at all is no number's either.
+    if (sampled) errors = errors.filter((e) => !numbersError(e.message) && !/\[\d|\bint\(|\bfloat\(/.test(e.message) && (NO_NUMBERS_ERRORS.some((r) => r.test(e.message)) || !/(?<![\w.])\d/.test(e.message.replace(/^(argument \d+|receiver): /, ''))))
     for (const value of SAMPLES) {
       if (!sampled || errors.length === 0) break
       const again = errorsOf(value)
@@ -14036,9 +14055,11 @@ const NO_NUMBERS_ERRORS = [
 ]
 
 // A division of a value of a type parameter by the constant 0
-function byZero(op: string, param: ParamRT): string {
+function byZero(op: string, param: ParamRT, divisors: { value: bigint; type?: ResolvedType }[]): string {
   const numbers = classNumbers(param.classes) ?? []
-  return numbers.every(isInteger) ? `integer '${op}' by zero: it always traps` : `integer '${op}' by zero: it traps where ${param.name} is an integer type, such as i8`
+  if (numbers.every(isInteger) && divisors.every((d) => d.value === 0n)) return `integer '${op}' by zero: it always traps`
+  const zero = divisors.find((d) => d.value === 0n)?.type
+  return `integer '${op}' by zero: it traps where ${param.name} is ${zero ? typeToString(zero) : 'an integer type, such as i8'}`
 }
 
 function numbersError(message: string): boolean {

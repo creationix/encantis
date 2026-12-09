@@ -1151,6 +1151,7 @@ func bad(comptime n: u32, x: *[1]u32) -> u32 => x[4]
 func worse(comptime n: u32, x: *[n]u32) -> u32 => nope(x)
 func sh(comptime a: u32, comptime b: u32, x: u32) -> u32 => x << (32 + a - b)
 func cut(comptime n: u32, p: *[n / 1024]u8) -> *[1]u8 => p
+func mix(comptime n: u32, comptime T: int, comptime U: int, x: T, y: U) -> T => x + y
 func add(comptime T: type, comptime n: u32, x: T) -> T => x + n
 func fit(comptime T: int, comptime n: u32, x: T) -> T => x + (128 >> (n / 1024))
 func not(comptime n: u32, comptime T: type, x: T) -> bool => !x
@@ -1164,6 +1165,7 @@ export func k(x: u32) -> u32 => d1(5, 3, x) + d2(2048, x) + d3(x) + sh(1, 2, x)
 
 ```errors
 unknown identifier 'nope'
+mismatched operands for '+': T and U
 '+' needs T to be num: declare comptime T: num
 operand of '!' must be bool, not T
 cannot assign T to u32
@@ -1204,7 +1206,7 @@ integer '/' by zero: it always traps
 shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
 integer '/' by zero: it always traps
 integer '/' by zero: it always traps
-integer '/' by zero: it traps where T is an integer type, such as i8
+integer '/' by zero: it traps where T is i8
 integer '/' by zero: it always traps
 shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
 ```
@@ -1355,12 +1357,26 @@ type Later = bool
 'Box' needs T: num, and Later is not num
 ```
 
-A constant shifted by a count of a type parameter is as wide as its place, as with any integer count.
+A constant shifted by a count of a type parameter has the count's type until its place gives it one, as with any integer count; a value as wide as any count keeps its type; and a terminated or counted array may hold a type parameter.
 
 ```ents
 func h(comptime T: int, n: T) -> u32 => 1 << n
+func b(comptime T: int, n: T) -> T => (1 << n) + n
+func w(comptime T: int, x: u64, n: T) -> u64 => (x << n) + (x << (8 as T))
+func z(comptime T: int, p: *[!]T) -> u32 => cstr_len(p)
+func c(comptime T: num, p: *[#]T) -> u32 => p.len
 
-export func e(n: u8) -> u32 => h(n)
+export func e(n: u8, x: u64) -> u64 => (h(n) as u64) + (b(n) as u64) + w(x, n)
+```
+
+A narrower value shifted by such a count is as wide as the wider of the two, which the declaration cannot know.
+
+```ents
+func d(comptime T: int, x: u32, n: T) -> u32 => x << n
+```
+
+```errors
+'<<' cannot be applied to u32 and T: the shift is as wide as the wider of the two, which depends on T; cast the count, as in x << (n as u32)
 ```
 
 What each class takes: every type below is accepted.
