@@ -3116,7 +3116,7 @@ class CheckContext {
       this.error(at.span.start, `cannot place ${decl.ident} at ${address}: its ${size} bytes do not fit in a 4 GiB memory`)
       return
     }
-    const align = unwrap(target.element).kind === 'array' ? 4 : alignOf(target.element)
+    const align = alignOf(target.element)
     if (address % BigInt(align) !== 0n) {
       this.error(at.span.start, `cannot place ${decl.ident} at ${address}: a ${typeToString(target.element)} is aligned to ${align} bytes`)
       return

@@ -47,6 +47,21 @@ function nested(...elements: LiteralValue[]): LiteralValue {
 }
 
 describe('layoutLiterals', () => {
+  test('a counted array is laid out after its count, placed or not, its address its first element', () => {
+    const counted = array(primitive('u8'), ['#'])
+    const result = layoutLiterals([
+      { id: 'p', value: bytes('ab'), type: counted, address: 100 },
+      { id: 'a', value: bytes('abc'), type: counted },
+    ])
+    expect(result.errors).toHaveLength(0)
+    expect(result.refs.get('p')).toEqual({ ptr: 100, len: 2 })
+    expect(result.entries.find((e) => e.offset === 96)?.bytes).toEqual(new Uint8Array([2, 0, 0, 0, 97, 98]))
+    const a = result.refs.get('a')!
+    expect(a.len).toBe(3)
+    const entry = result.entries.find((e) => e.offset === a.ptr - 4)
+    expect(entry?.bytes).toEqual(new Uint8Array([3, 0, 0, 0, 97, 98, 99]))
+  })
+
   describe('simple string literals', () => {
     test('u8[4] - fixed size array without terminator', () => {
       const result = layoutLiterals([

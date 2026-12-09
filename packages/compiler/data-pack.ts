@@ -670,8 +670,8 @@ function serializeSortedParts(
       const ref = builder.internBytes(pointerBytes, skipDedup)
       refMap.set(part.id, ref)
     } else {
-      // Merged or leaf: serialize directly
-      const ref = serializeMerged(part.expr, part.type, builder, skipDedup)
+      // Merged or leaf: serialize directly, a counted array after its count
+      const ref = serializeLiteral(part.expr, part.type, builder, undefined, skipDedup)
       refMap.set(part.id, ref)
     }
   }
@@ -679,11 +679,24 @@ function serializeSortedParts(
   return refMap
 }
 
-// Whether a literal given for an element is laid out as a cell of its own
-// each time: the target of a mutable pointer or slice is written through it.
-function ownCells(element: ResolvedType): boolean {
-  const u = unwrap(element)
-  return (u.kind === 'pointer' || u.kind === 'slice') && !!u.mutable
+// Whether each copy of a repeated value lays out cells of its own: where
+// the element holds a mutable pointer or slice, at any depth in place, and
+// the value is a literal that makes the cell it points at (an address
+// written as a number makes none, and repeats as its bytes do).
+function ownCells(element: ResolvedType, value: AST.Expr): boolean {
+  const holds = (t: ResolvedType, depth: number): boolean => {
+    const u = unwrap(t)
+    if (depth > 16) return false
+    if (u.kind === 'pointer' || u.kind === 'slice') return !!u.mutable
+    if (u.kind === 'array') return isValueArray(u) && holds(u.element, depth + 1)
+    if (u.kind === 'tuple') return u.fields.some((f) => holds(f.type, depth + 1))
+    return false
+  }
+  let e = ungroup(value)
+  while (e.kind === 'AnnotationExpr') e = ungroup(e.expr)
+  const makes = e.kind === 'ArrayExpr' || e.kind === 'RepeatExpr' || e.kind === 'TupleExpr' || e.kind === 'CallExpr' ||
+    (e.kind === 'LiteralExpr' && e.value.kind === 'string') || (e.kind === 'UnaryExpr' && e.op === '&')
+  return makes && holds(element, 0)
 }
 
 // (x) is x: parentheses around one expression parse as a group or a
@@ -863,7 +876,7 @@ function buildMergedBytes(expr: AST.Expr, targetType: ArrayRT, builder: DataSect
 
     // Serialize the value once, and repeat it count times; a literal given
     // for a mutable pointer or slice is a cell of its own in each copy.
-    const combined = ownCells(elementType)
+    const combined = ownCells(elementType, expr.value)
       ? concat(Array.from({ length: count }, () => buildElementBytes(expr.value, elementType, innerFramings, builder)))
       : repeat(buildElementBytes(expr.value, elementType, innerFramings, builder), count)
 
@@ -978,9 +991,10 @@ function buildFieldBytes(expr: AST.Expr, fieldType: ResolvedType, builder: DataS
     if (own && t.kind === 'slice') return bytesOf(concatBytes([serializeI32(own.ptr), serializeI32(count)]))
     if (own && t.kind === 'pointer') return bytesOf(serializeI32(own.ptr))
     // A literal given for a mutable pointer or slice is a copy of its own.
+    // Its length is the elements laid out, a string among bytes spread.
     if (t.kind === 'slice') {
-      const ref = serializeLiteral(lit, { kind: 'array', element: t.element, sizes: [count] }, builder, undefined, t.mutable)
-      return bytesOf(concatBytes([serializeI32(ref.ptr), serializeI32(count)]))
+      const ref = serializeLiteral(lit, { kind: 'array', element: t.element, sizes: ['_'] }, builder, undefined, t.mutable)
+      return bytesOf(concatBytes([serializeI32(ref.ptr), serializeI32(literalLength(ref, t.element))]))
     }
     const pointee = t.kind === 'pointer' ? unwrap(t.pointee) : null
     if (t.kind === 'pointer' && pointee?.kind === 'array') {
@@ -1080,7 +1094,7 @@ function buildElementBytes(
     // If elementType is a slice, unwrap it for the inner elements
     const innerElementType = arrayElementType(elementType)
     const count = getRepeatCount(expr, builder)
-    const combined = ownCells(innerElementType)
+    const combined = ownCells(innerElementType, expr.value)
       ? concat(Array.from({ length: count }, () => buildElementBytes(expr.value, innerElementType, framings.slice(1), builder)))
       : repeat(buildElementBytes(expr.value, innerElementType, framings.slice(1), builder), count)
     if (framings.length > 0) {
@@ -1554,13 +1568,16 @@ export function layoutLiterals(literals: QualifiedLiteral[]): DataLayout {
     const expr = literalValueToExpr(lit.value)
     // Use a temporary builder to get the bytes
     const tempBuilder = new DataSectionBuilder()
-    serializeLiteral(expr, lit.type, tempBuilder)
+    const made = serializeLiteral(expr, lit.type, tempBuilder)
     const tempSection = tempBuilder.result()
     const bytes = tempSection.entries[0]?.bytes ?? new Uint8Array(0)
+    // A counted array's address is its first element's: its header lies
+    // just before it
+    const header = lit.type.sizes?.length === 1 && lit.type.sizes[0] === '#' ? countedHeader(lit.type.element) : 0
 
-    explicitEntries.push({ offset: address, bytes })
+    explicitEntries.push({ offset: address - header, bytes })
     if (lit.id !== undefined) {
-      refs.set(lit.id, { ptr: address, len: bytes.length })
+      refs.set(lit.id, { ptr: address, len: header ? made.len : bytes.length })
     }
   }
 

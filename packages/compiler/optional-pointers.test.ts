@@ -431,4 +431,20 @@ describe('the pointer model, found in review', () => {
       "'==' cannot be applied to *[2]u8 and [*]u8: pointers of two types compare as numbers, (p as u32) == (q as u32)",
     ])
   })
+
+  test('a slice among rows counts what it lays out, a repeated row lays out cells of its own, and rows are aligned for their elements', async () => {
+    const x = await run(`
+      data a: *[#][]u8 = [["ab", "c"]]
+      data b: *[1][1][]u8 = [[["ab", "c"]]]
+      export func f() -> u32 => (if let t = a[..][0] { t.len } else { 9 }) * 10 + b[0][0].len
+      export func g() -> u32 {
+        let r: *[2][2]*mut [1]u32 = &[[mut [3]; 2]; 2]
+        r[0][0][0] = 77
+        return r[1][0][0] + r[0][1][0] * 100
+      }
+    `)
+    expect(x.f()).toBe(33)
+    expect(x.g()).toBe(303)
+    expect(errorsOf('data a: *[2][2]u8 @ 1 = [[1, 2], [3, 4]]\ndata b: *[2][2]u64 @ 4 = [[1, 2], [3, 4]]')).toEqual(['cannot place b at 4: a [2]u64 is aligned to 8 bytes'])
+  })
 })
