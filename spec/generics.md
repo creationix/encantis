@@ -1155,6 +1155,9 @@ func add(comptime T: type, comptime n: u32, x: T) -> T => x + n
 func fit(comptime T: int, comptime n: u32, x: T) -> T => x + (128 >> (n / 1024))
 func not(comptime n: u32, comptime T: type, x: T) -> bool => !x
 func call(comptime T: type, comptime h: (*[sizeof(T)]u8) -> u8, p: *[sizeof(T)]u8) -> u8 => h(p)
+func take(p: *[1]u8) -> u8 => p[0]
+func pass(comptime n: u32, x: *[n / 1024]u8) -> u8 => take(x)
+func keep(comptime T: type, comptime n: u32, x: T) -> u32 => x
 
 export func k(x: u32) -> u32 => d1(5, 3, x) + d2(2048, x) + d3(x) + sh(1, 2, x)
 ```
@@ -1163,6 +1166,7 @@ export func k(x: u32) -> u32 => d1(5, 3, x) + d2(2048, x) + d3(x) + sh(1, 2, x)
 unknown identifier 'nope'
 '+' needs T to be num: declare comptime T: num
 operand of '!' must be bool, not T
+cannot assign T to u32
 ```
 
 A value parameter is a number also in a function parameter's type.
@@ -1337,6 +1341,26 @@ type B = Box(A)
 type A = u32
 
 export func e(b: B) -> u32 => b.v
+```
+
+It is checked once it is declared.
+
+```ents
+func Box(comptime T: num) -> type => (x: T)
+type B = Box(Later)
+type Later = bool
+```
+
+```errors
+'Box' needs T: num, and Later is not num
+```
+
+A constant shifted by a count of a type parameter is as wide as its place, as with any integer count.
+
+```ents
+func h(comptime T: int, n: T) -> u32 => 1 << n
+
+export func e(n: u8) -> u32 => h(n)
 ```
 
 What each class takes: every type below is accepted.

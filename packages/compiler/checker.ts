@@ -1727,9 +1727,19 @@ class CheckContext {
   // declared, compared once they all are (see typeFuncFuncs)
   private signatureChecks: { at: number; wanted: FuncRT; given: FuncRT; message: string }[] | null = []
 
+  // The classes of type arguments declared further down, checked once the
+  // module's types are declared (applyTypeFunc)
+  private classChecks: { at: number; callee: string; param: AST.Field; type: ResolvedType }[] | null = []
+
   // The types of the module are declared: what waited for them is checked.
   private typesDeclared(): void {
     this.checkPayloads()
+    const classed = this.classChecks ?? []
+    this.classChecks = null
+    for (const check of classed) {
+      const problem = classProblem(check.callee, check.param, check.type)
+      if (problem) this.error(check.at, problem)
+    }
     const signatures = this.signatureChecks ?? []
     this.signatureChecks = null
     for (const check of signatures) if (!sameSignature(check.wanted, check.given)) this.error(check.at, check.message)
@@ -8522,7 +8532,9 @@ class CheckContext {
   private retypeShift(expr: AST.Expr, type: ResolvedType): boolean {
     const shift = this.shiftOf(expr)
     const to = unwrap(type)
-    if (!shift || to.kind !== 'primitive' || !isInteger(to)) return false
+    // (a value of an int type parameter is one of an integer type)
+    const param = to.kind === 'param' && inClass(to, 'int')
+    if (!shift || (!param && (to.kind !== 'primitive' || !isInteger(to)))) return false
     const plain = stripMax(type)
     this.coerce(shift.left, this.constantShifts.get(shift) as ResolvedType, plain)
     for (let e: AST.Expr = expr; ; e = groupedExpr(e) as AST.Expr) {
@@ -8530,7 +8542,7 @@ class CheckContext {
       this.coercions.delete(e)
       if (e === shift) break
     }
-    if (this.looking === 0) this.settleShift(shift, plain)
+    if (this.looking === 0 && !param) this.settleShift(shift, plain)
     return true
   }
 
@@ -8699,7 +8711,7 @@ class CheckContext {
       return primitive('bool')
     }
     const leftType = this.inferExpr(expr.left)
-    const rightType = this.inferExpr(expr.right)
+    let rightType = this.inferExpr(expr.right)
     if (leftType === RECOVERY || rightType === RECOVERY) {
       // The other operand of && or || is still a condition of its own.
       if (expr.op === '&&' || expr.op === '||') {
@@ -8717,9 +8729,23 @@ class CheckContext {
     }
 
     const left = unwrap(leftType)
-    const right = unwrap(rightType)
+    let right = unwrap(rightType)
+    // A shift of another value by a count of a type parameter is the shift
+    // by an integer count, which an int's is: 1 << n is as wide as its place
+    // (a constant shifted has the count's type until its place gives it one)
+    const shiftByParam = SHIFT_OPS.has(op) && left.kind !== 'param' && right.kind === 'param'
+    if (shiftByParam && right.kind === 'param') {
+      if (!inClass(right, 'int')) {
+        this.error(expr.span.start, classNeeded(`'${op}'`, right, 'int'))
+        return RECOVERY
+      }
+      const count = this.castCount(expr.right, right)
+      if (count !== null && this.shiftTooWide(expr.right, right, count)) return RECOVERY
+      right = primitive('u32')
+      rightType = right
+    }
     // A type parameter has the operators of its classes (8.3)
-    if (left.kind === 'param' || right.kind === 'param') return this.paramOperands(expr, leftType, rightType)
+    if (!shiftByParam && (left.kind === 'param' || right.kind === 'param')) return this.paramOperands(expr, leftType, rightType)
     // An integer division by the constant 0 always traps (#226)
     // (of an integer type: two constants divide as floats where a float is
     // wanted, so theirs is told once their type is settled, refuseZeroDivisors)
@@ -11644,8 +11670,12 @@ class CheckContext {
     }
     for (const [i, p] of params.entries()) {
       const a = args[i]
-      // (a type declared further down is checked as what it is once it is:
-      // a generic type's body does nothing with its parameter but hold it)
+      // (a type declared further down is checked once it is: a generic
+      // type's body does nothing with its parameter but hold it)
+      if (typeof a !== 'bigint' && !isBrandFunc(a) && isTypeParam(p) && unwrap(a).kind === 'forward_ref' && this.classChecks) {
+        this.classChecks.push({ at: type.args[i]?.span.start ?? at, callee: name, param: p, type: a })
+        continue
+      }
       const problem = typeof a === 'bigint' || isBrandFunc(a) || !isTypeParam(p) || unresolved(a) || unwrap(a).kind === 'forward_ref' ? null : classProblem(name, p, a)
       if (problem) {
         this.error(type.args[i]?.span.start ?? at, problem)
@@ -12937,7 +12967,8 @@ class CheckContext {
     const sampled = valued || this.sampledSize
     // ... so the declaration says only what no number decides: a name, a
     // class, what a parameter may be
-    if (sampled) errors = errors.filter((e) => NO_NUMBERS_ERRORS.some((r) => r.test(e.message)))
+    // (and in which no length or constant a sample may have made is shown)
+    if (sampled) errors = errors.filter((e) => NO_NUMBERS_ERRORS.some((r) => r.test(e.message)) && !/\[\d|\bint\(|\bfloat\(/.test(e.message))
     for (const value of SAMPLES) {
       if (!sampled || errors.length === 0) break
       const again = errorsOf(value)
@@ -13997,6 +14028,7 @@ const NO_NUMBERS_ERRORS = [
   /^cannot make \w+ optional/,
   /a value of the type parameter/,
   /^operand of '.' must be bool, not \w+$/,
+  /^(argument \d+: |receiver: )?cannot assign /,
   /^shift count must be an integer/,
   /a type parameter casts to and from a number/,
   /^class '/,
