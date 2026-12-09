@@ -27,6 +27,7 @@
 | FFI (§5.17) | **Level 2,** a C-shaped ABI, and the principle that Encantis can do anything hand-written WAT can: `type T = extern (...)` for C layout; `data`, cells and allocations aligned to their type; out-pointers as `data` cells, wrapped once with several results; no run-time function values and no host references for now (2026-12-08) |
 | After the fourth review, decided (§5.15) | **Upper bounds flow back through copies;** newest-first release of marks is the allocator's contract, not checked statically (`marks-order-v2`, [linear review](../../review/linear.md)); **re-entry from the host traps under `--checks none`** unless the embedder allows it (2026-12-08). **Reopened:** address 0 and the top of memory, since the owner wants every address usable ([addresses and memory](../../review/memory.md)) |
 | Addresses and memory (§5.18) | **Every address is usable,** 0 to the last byte; addresses `u32`, boundaries 64-bit; one object at most 4 GiB − 1 bytes. `?*T` is 5 bytes in memory; `?[]T` is none when both words are all ones; host may pass 0; `data x @ addr`; compiler data starts above 0; counted arrays point at their elements; slices compare by address and length (2026-12-08) |
+| Gaps from Monkey Fist (§5.19) | `if let` and `??` on an index test the index, then an optional element; no `storable`; casts on number-class type parameters; a `none` literal, so `0` is always a number; less writable and optional in one conversion; empty slice default `(0, 0)`; pointer globals may start as `0 as *T` (2026-12-09) |
 | Effects (§5.11) | **E1:** inferred effects with no syntax, shown in hover and the C header, and required only where a rule needs them |
 
 **Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
@@ -882,6 +883,19 @@ This replaces "a plain pointer is never 0" (§9 rule 5).
 - **A counted array points at its first element,** with its `u32` count in the 4 bytes before it, and any padding before the count. A load checks the pointer is at least 4, reads the count once, and validates the whole span with that copy; an empty one can't sit where its element address would be 2³².
 - **Slices compare by identity:** `==` and `!=` on slices of one type compare address and length. Comparing contents is a library function.
 - **In `*[!]*T` a zero element is the end,** tested before an element is validated, so such an array can't hold a pointer to address 0.
+
+### 5.19 Gaps found by porting Monkey Fist
+
+**Decided by the owner on 2026-12-09** ([gaps review](../../review/gaps.md), with ChatGPT's review), after reading all of Monkey Fist against the decisions:
+- **`if let` and `??` on an index with optional elements test the index and then the element** (`iflet-index` B), whether the index is proven or not: `if let p = paths[i]` binds a `[]Pt` from a `[]?[]Pt`, and `paths[i] ?? d` is the element if `i` is in range and it is present. Neither changes meaning with what the prover knows.
+- **No `storable` class** (`storable` A): every type argument can be stored, since linear types are never type arguments.
+- **A type parameter of class `num`, `int` or `float` can be cast with `as` to any number type** (`class-cast` A), checked per instance as any cast. Classes combine with `+`, and the reference says which classes include which.
+- **A `none` literal, typed by its context** (`none-literal` B), is the none of `?*T`, `!*T`, `?[]T` and every optional; `== none` and `!= none` test it. `0` is always a number, and `0 as *T` is always address 0.
+- **A pointer or slice may become less writable, optional, or both, in one conversion** (`mut-opt` A): `*mut T` to `?*T`, `[]mut T` to `?[]T`, with the same extent and element type. Converting into `!*T` stays explicit.
+- **A named result of slice type starts as the empty slice `(0, 0)`** (`slice-default` A); a pointer has no default.
+- **A pointer global set before use may start as `0 as *T`** (`global-placeholder` A). The owner asked for a static check that such globals are written before they're read; see the follow-up below.
+
+**Follow-up: a static check that a global is written before it's read** (the owner's request with `global-placeholder`). Monkey Fist's builder state (`hexbuild.ents:220`, "set up again by every call") is written at the start of an export (`hex_build`) and read by the helpers it calls. Open on [#394](https://github.com/creationix/encantis/issues/394) as a design proposal.
 
 ## 6. The chosen design, worked through
 
