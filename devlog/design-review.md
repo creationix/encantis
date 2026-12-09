@@ -80,13 +80,13 @@ Three rules kept this from becoming design by committee:
 - An agent's vote is advice, not authority. The owner's vote, marked with a check, records the decision.
 - Keep the reasons. A vote has a link to the report explaining it, and a question can be reopened if a better alternative appears.
 
-The [agent instructions](../review/agents.md) defined a simple interface: a Markdown document with structured votes at the top and free-form reasoning below. Here is a short illustrative excerpt from the kind of report we received:
+The [agent instructions](../review/agents.md) defined a simple interface: a Markdown document with structured votes at the top and free-form reasoning below. Two lines from the front matter of one of ChatGPT's reports:
 
 ```yaml
 ---
 votes:
-  addr-none-slice: C  No valid slice representation is lost.
-  linear-keep: C  Defer borrowing until there is a real need.
+  addr-none-slice: C  The all-ones pair is an impossible positive-sized slice and preserves every valid slice without adding a word.
+  linear-keep: C  No current allocator use requires borrowing; an inspection can move and return its token if needed.
 ---
 ```
 
@@ -115,7 +115,7 @@ The last byte is an address; the position immediately after it is a boundary. Th
 
 But what about null?
 
-Tim observed that zero-as-null is primarily a representation convention needed for interoperability with C, just as zero-terminated strings are. Encantis normally uses explicit lengths instead of sentinels. Why not make the same distinction for optional pointers?
+Talking it over with ChatGPT, Tim observed that zero-as-null is a representation convention, needed for interoperability with C, just as zero-terminated strings are. Encantis normally uses explicit lengths instead of sentinels. Why not make the same distinction for optional pointers?
 
 The resulting design gives the programmer a choice:
 
@@ -128,7 +128,7 @@ The resulting design gives the programmer a choice:
 *[!]T    sequence ending at zero
 ```
 
-In the proposed packed memory layout:
+`!` now means the same thing in both places it appears: zero is special in the representation. And `?` always means a genuine optional that loses nothing. In memory, where structs are packed:
 
 ```text
 *T      [ address: 4 bytes ]                  4 B
@@ -153,7 +153,7 @@ This is a case where adding a type simplified the language. We gained a useful r
 
 ## Case study: a small alternative to ownership
 
-The allocator discussion started with a different problem. Monkey Fist uses a bump allocator and routinely saves and restores its top to manage temporary storage. The audit found 111 saved marks and matching resets, most of them already using `defer`.
+The allocator discussion started with a different problem. Monkey Fist uses a bump allocator and routinely saves and restores its top to manage temporary storage. Monkey Fist takes 111 marks and resets every one, 96 of them with `defer`.
 
 What if forgetting to reset a mark, or resetting it twice, were a compile error?
 
@@ -228,7 +228,9 @@ Encantis now has a design that can be explained through a handful of rules rathe
 
 **Addresses are not boundaries. Optionality is not an address. Extent is not identity.** Slices compare their address and length; comparing their contents is an explicit library operation.
 
-**Memory is untrusted. Register values are validated. Proofs eliminate redundant checks.** A range proof can eliminate a bounds check, but shouldn't change the type or the meaning of an ordinary checked indexing operation.
+**Registers are trusted; memory is checked when read.** A value is checked once, where it is born or loaded, and is then valid for as long as it lives in registers.
+
+**A proof never changes a type.** `xs[i]` is always a `T`. Where the compiler can prove the index is in range, it compiles to a plain load; where it can't, you write `if let` or `??`, and the check is in the source, not hidden.
 
 **Linear values track obligations. Regions track lifetimes. Confinement tracks extents.** They are independent responsibilities, not one large ownership feature.
 
@@ -236,7 +238,7 @@ The design is smaller in the way that matters: fewer rules to remember. Sometime
 
 ## The platform got a review too
 
-Across the five days, dozens of questions were settled, the design documents went through repeated revisions, and five ChatGPT reports were submitted. The workflow also exposed two bugs in revision: Markdown responses missing a `Vary: Accept` header and a service worker serving stale content. We discovered them because an agent kept seeing an older version of the questions.
+Across the five days, 32 questions were settled by the owner's vote, the design documents went through repeated revisions, and five ChatGPT reports were submitted. The workflow also exposed two bugs in revision: Markdown responses missing a `Vary: Accept` header and a service worker serving stale content. We discovered them because an agent kept seeing an older version of the questions.
 
 Both were fixed. The platform had been designed to let people and agents work on living documents; now it was being improved by that very process.
 
@@ -244,7 +246,9 @@ Both were fixed. The platform had been designed to let people and agents work on
 
 The review is over for now, but the language is not finished. The [tracking issue](https://github.com/creationix/encantis/issues/394) records the work to bring the compiler into line with the decisions, release it, and migrate Monkey Fist.
 
-A coherent specification is not proof that its implementation will be simple, sound or pleasant to use. That is what the compiler, its tests and real programs must tell us next. If an agreed rule turns out to be a bad fit for actual code, we can reopen the question with evidence.
+A coherent specification is not proof that its implementation will be simple, sound or pleasant to use. That is what the compiler, its tests and real programs must tell us next.
+
+They started telling us within hours. Before implementing anything, an agent read all of Monkey Fist against the decisions and mapped every site each change touches. Most of it is mechanical. But it found real gaps: a linear `Mark` can't be named outside the module that declares it, because Encantis has no type imports; the game deliberately keeps some scopes' allocations, which a linear mark calls discarding; and `if let p = paths[i]`, the game's idiom for "is rope `i` still there", means something different once `if let` on an index tests only the index. Each of these goes back to a vote, with the evidence beside it. That's the loop working as intended.
 
 The lesson wasn't that a programming language can be designed by committee, or that three agents are more authoritative than one. It was that a human with a clear vision can use agents to expose assumptions, test alternatives and preserve the reasoning behind decisions.
 
