@@ -966,6 +966,12 @@ export func peek() -> u32 => (16 as *u32).*`)
 export func g(d: [*]mut u32) { d[..1073741823] = 0 }`)
     expect(wat).not.toContain('unreachable')
   })
+
+  test('a constant range inside a range the checker does not count is still tested', async () => {
+    const e = await run(`func copy_into(d: [*]mut u32, s: []u32) { d[..1073741824][..] = s }
+export func copy(s: []u32) { copy_into(64 as [*]mut u32, s) }`)
+    expect(() => e.copy(64, 2 ** 30)).toThrow()
+  })
 })
 
 // The body of one function of a module, one instruction per line.

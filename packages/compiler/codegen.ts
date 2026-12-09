@@ -2428,7 +2428,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   // too, which must not pass 32 bits (§5.18), unless the count is a
   // constant, which the checker has seen fit. A count read from a slice is
   // tested as well: its length is what a host gave it.
-  let wide = stride > 1 && dst.known === null
+  let wide = stride > 1 && (dst.known === null || dst.known > Math.floor(0xffffffff / stride))
   const tests = () => (wide ? [...checks, `(i32.le_u (local.get ${n}) (i32.const ${Math.floor(0xffffffff / stride)}))`] : checks)
   const all = () => tests().reduce((a, c) => `(i32.and ${a} ${c})`)
   const trap = () => (tests().length === 0 ? '' : `\n(if (i32.eqz ${all()}) (then (unreachable)))`)
