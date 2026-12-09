@@ -3705,19 +3705,30 @@ class CheckContext {
     // of pointers to arrays, are laid out apart, at compile time: codegen
     // fills in an element that is known only at run time, but not what is
     // inside one of them. Rows of an array of arrays lie in place.
+    // So are they among the elements of rows in place, at any depth.
     const framings = arrType.sizes?.filter(s => s === '!' || s === '#').length ?? 0
-    const of = unwrap(arrType.element)
-    const apart = framings <= 1 &&
-      (of.kind === 'slice' || (of.kind === 'pointer' && unwrap(of.pointee).kind === 'array'))
-    if (apart && (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr')) {
-      for (const element of expr.kind === 'ArrayExpr' ? expr.elements : [expr.value]) {
-        let inner = ungrouped(element)
-        while (inner.kind === 'AnnotationExpr') inner = ungrouped(inner.expr)
+    const bare = (e: AST.Expr): AST.Expr => {
+      let inner = ungrouped(e)
+      while (inner.kind === 'AnnotationExpr') inner = ungrouped(inner.expr)
+      return inner
+    }
+    const elementsOf = (e: AST.Expr): AST.Expr[] => e.kind === 'ArrayExpr' ? e.elements : e.kind === 'RepeatExpr' ? [e.value] : []
+    const walk = (e: AST.Expr, element: ResolvedType): void => {
+      const of = unwrap(element)
+      if (of.kind === 'array' && isValueArray(of)) {
+        for (const row of elementsOf(e)) walk(bare(row), of.element)
+        return
+      }
+      const apart = of.kind === 'slice' || (of.kind === 'pointer' && unwrap(of.pointee).kind === 'array')
+      if (!apart) return
+      for (const item of elementsOf(e)) {
+        const inner = bare(item)
         if ((inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr') && this.literalLeaves(inner).some(leaf => !this.evalComptimeExpr(leaf, true))) {
-          this.error(element.span.start, `an element of ${typeToString(expected)} is laid out at compile time: its values must be constants`)
+          this.error(item.span.start, `an element of ${typeToString(expected)} is laid out at compile time: its values must be constants`)
         }
       }
     }
+    if (framings <= 1 && (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr')) walk(expr, arrType.element)
   }
 
   // How many `mut` literals the one being checked is inside. A `mut` literal
@@ -8777,6 +8788,13 @@ class CheckContext {
       const bare = (operand: AST.Expr) => ['ArrayExpr', 'RepeatExpr', 'TupleExpr'].includes(ungrouped(operand).kind)
       if (bare(expr.left) || bare(expr.right)) {
         this.error(expr.span.start, noOperator(expr.op, leftType, rightType))
+        return
+      }
+      // Two pointers, one optional, are of one shape as plain ones are
+      const pointers = unwrap(leftType).kind === 'pointer' && unwrap(rightType).kind === 'pointer'
+      const plain = (t: ResolvedType): ResolvedType => ({ ...(unwrap(t) as PointerRT), mutable: false, optional: false, nullable: false })
+      if (pointers && !typeEquals(plain(leftType), plain(rightType))) {
+        this.error(expr.span.start, `${noOperator(expr.op, leftType, rightType)}: pointers of two types compare as numbers, (p as u32) ${expr.op} (q as u32)`)
         return
       }
       if (typeAssignable(leftType, rightType)) this.coerce(expr.right, rightType, leftType)

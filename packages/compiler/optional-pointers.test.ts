@@ -447,4 +447,19 @@ describe('the pointer model, found in review', () => {
     expect(x.g()).toBe(303)
     expect(errorsOf('data a: *[2][2]u8 @ 1 = [[1, 2], [3, 4]]\ndata b: *[2][2]u64 @ 4 = [[1, 2], [3, 4]]')).toEqual(['cannot place b at 4: a [2]u64 is aligned to 8 bytes'])
   })
+
+  test('a repeated mutable value is a cell in each copy, a literal apart inside rows is constant, and an optional pointer compares with its own shape', async () => {
+    const x = await run(`
+      data a: *[2]*mut u32 = [mut 7; 2]
+      export func f() -> u32 {
+        a[0].* = 9
+        return a[0].* * 10 + a[1].*
+      }
+    `)
+    expect(x.f()).toBe(97)
+    expect(errorsOf('export func f(n: u32) -> *[1][1]*[1]u32 => &[[[n]]]')).toEqual(['an element of *[1][1]*[1]u32 is laid out at compile time: its values must be constants'])
+    expect(errorsOf('func f(p: ?[*]u8, q: *[2]u8) -> bool => p == q\nfunc g(p: ?*[2]u8, q: *[2]u8) -> bool => p == q && p != none')).toEqual([
+      "'==' cannot be applied to ?[*]u8 and *[2]u8: pointers of two types compare as numbers, (p as u32) == (q as u32)",
+    ])
+  })
 })

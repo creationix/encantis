@@ -694,7 +694,7 @@ function ownCells(element: ResolvedType, value: AST.Expr): boolean {
   }
   let e = ungroup(value)
   while (e.kind === 'AnnotationExpr') e = ungroup(e.expr)
-  const makes = e.kind === 'ArrayExpr' || e.kind === 'RepeatExpr' || e.kind === 'TupleExpr' || e.kind === 'CallExpr' ||
+  const makes = isMutExpr(value) || e.kind === 'ArrayExpr' || e.kind === 'RepeatExpr' || e.kind === 'TupleExpr' || e.kind === 'CallExpr' ||
     (e.kind === 'LiteralExpr' && e.value.kind === 'string') || (e.kind === 'UnaryExpr' && e.op === '&')
   return makes && holds(element, 0)
 }
@@ -877,7 +877,7 @@ function buildMergedBytes(expr: AST.Expr, targetType: ArrayRT, builder: DataSect
     // Serialize the value once, and repeat it count times; a literal given
     // for a mutable pointer or slice is a cell of its own in each copy.
     const combined = ownCells(elementType, expr.value)
-      ? concat(Array.from({ length: count }, () => buildElementBytes(expr.value, elementType, innerFramings, builder)))
+      ? concat(Array.from({ length: count }, (_, i) => (i > 0 && freshCell(expr.value, elementType, builder)) || buildElementBytes(expr.value, elementType, innerFramings, builder)))
       : repeat(buildElementBytes(expr.value, elementType, innerFramings, builder), count)
 
     // Apply outer framing (final terminator or prefix)
@@ -930,6 +930,25 @@ function structFieldValues(expr: AST.Expr, struct: TupleRT, builder: DataSection
 // wanted (`data ps: *[1]*mut u32 = [mut 5]`), or null for anything else.
 // The address of the cell a literal is laid out in, where the value is one:
 // for a slice, with the literal's length after it
+// Another copy of a cell the checker made for a value (`[mut 7; 2]` given
+// for `*[2]*mut u32`): its bytes again, at an address of their own.
+function freshCell(expr: AST.Expr, type: ResolvedType, builder: DataSectionBuilder): Bytes | null {
+  const t = unwrap(type)
+  if (t.kind !== 'pointer' || !builder.cells) return null
+  let e = expr
+  while (!builder.cells.has(e)) {
+    const inner = e.kind === 'AnnotationExpr' ? e.expr : ungroup(e)
+    if (inner === e) return null
+    e = inner
+  }
+  let lit = ungroup(e)
+  while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
+  if (lit.kind !== 'LiteralExpr' || lit.value.kind === 'string') return null
+  // The literal itself is the value in the cell, not the cell again.
+  const bytes = buildElementBytes(lit, t.pointee, [], Object.assign(Object.create(builder), { cells: undefined }))
+  return bytesOf(serializeI32(builder.internBytes(bytes, true, undefined, Math.min(alignOf(t.pointee), 8)).ptr))
+}
+
 function cellAddress(expr: AST.Expr, type: ResolvedType, builder: DataSectionBuilder): Bytes | null {
   const address = cellPointer(expr, builder)
   if (!address) return null
