@@ -21,7 +21,8 @@ export const GUIDE = [
 const article = document.querySelector('.doc > article')
 const contents = document.querySelector('.doc .contents nav')
 const outline = document.querySelector('.doc .outline nav')
-const path = location.pathname.replace(/\.html$/, '.md').replace(/\/index\.md$/, '/')
+// A page may be reached by its clean URL (/learn/structs) or with its extension
+const path = location.pathname.replace(/\.html$/, '.md').replace(/\/(?![^/]*\.md$)([^/]+)$/, '/$1.md').replace(/\/index\.md$/, '/')
 
 const link = (href, text, cls = '') => {
   const li = document.createElement('li')
