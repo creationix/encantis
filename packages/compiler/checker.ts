@@ -3627,10 +3627,9 @@ class CheckContext {
         // any struct value: its literals take their fields' types. One that
         // is a slice element is its (ptr, len), checked as any slice value.
         const inner = unwrap(innerType).kind
-        // A string among the numbers of a *[N]T is its bytes only where a
-        // number is one byte, as among a slice's.
-        const counted = shape.kind === 'slice' ? countedElement(innerType)
-          : unwrap(innerType).kind === 'primitive' ? innerType : null
+        // A string among the elements of a *[N]T or a slice is its bytes
+        // only where an element is a one-byte number.
+        const counted = countedElement(innerType)
         for (const elem of (expr as AST.ArrayExpr).elements) {
           // A tuple is never laid out apart behind a pointer element: as
           // for a field or a let, (1, 2) is not a *Pt.
@@ -7000,7 +6999,9 @@ class CheckContext {
     const t = unwrap(type)
     if (expr.kind === 'LiteralExpr' && expr.value.kind === 'string') {
       const element = t.kind === 'slice' ? t.element : counted
-      if (!element || byteSize(element) === 1) return
+      // (a struct of one byte is no byte: the packer spreads strings only
+      // among numbers)
+      if (!element || (unwrap(element).kind === 'primitive' && byteSize(element) === 1)) return
       const elements = typeToString(element)
       const what = t.kind === 'slice'
         ? `cannot assign a string literal to ${typeToString(type)}`
@@ -7033,7 +7034,7 @@ class CheckContext {
     // Behind a pointer a string among numbers is their bytes, as in an
     // array literal: in a repeat too (["ab"; 2] for a *[?]u16 is refused)
     const innerCounted = t.kind === 'slice' ? countedElement(inner)
-      : t.kind === 'pointer' ? (pointee && unwrap(inner).kind === 'primitive' ? inner : null)
+      : t.kind === 'pointer' ? (pointee ? countedElement(inner) : null)
       : counted
     // Only where the literal is laid out as elements is `inner` their type.
     const elements = inner !== type
@@ -7063,6 +7064,14 @@ class CheckContext {
     // bytes as elements, so they make whole elements: a [?]'s prefix counts
     // them.
     const framed = array?.sizes?.length === 1 && (array.sizes[0] === '!' || array.sizes[0] === '?')
+    // Elements that are addresses (a pointer, a slice, a row laid out apart)
+    // are not bytes a string can give
+    const apart = array ? unwrap(array.element).kind : null
+    if (array && string !== null && (apart === 'pointer' || apart === 'slice' || (apart === 'array' && framed))) {
+      const elements = typeToString(array.element)
+      this.error(e.span.start, `${prefix}cannot assign a string literal to ${typeToString(type)} — a string is bytes ([]u8); write the ${elements} elements as an array literal`)
+      return
+    }
     const each = framed ? byteSize(array.element) : null
     if (string !== null && each !== null && each > 1 && string % each !== 0) {
       this.error(e.span.start, `${prefix}cannot assign a string of ${string} byte${string === 1 ? '' : 's'} to ${typeToString(type)}: it is no whole number of ${typeToString(array!.element)} elements`)

@@ -1203,7 +1203,7 @@ cannot assign 3 elements to [2]i32
 cannot assign a string of 4 bytes to *[8]u8
 cannot assign a string of 4 bytes to *[4]u32
 cannot assign a string literal to *[2][2]u8 — a string is bytes ([]u8); write the [2]u8 elements as an array literal
-cannot assign a string of 4 bytes to *mut [4][]u8
+cannot assign a string literal to *mut [4][]u8 — a string is bytes ([]u8); write the []u8 elements as an array literal
 ```
 
 So does a type given by its name: a name for the pointer, for the array it points to, or for an element of a literal laid out apart is the type it names.

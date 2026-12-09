@@ -450,8 +450,46 @@ describe('a length prefix', () => {
     expect(errorsOf('data a: *[?]u16 = ["abc"; 1]')).toEqual([among])
     expect(errorsOf('data a: *[1]u16 = ["ab"; 1]')).toEqual([among])
     expect(errorsOf('data a: *[2]*[?]u16 = ["abc", "ab"]')).toEqual(['cannot assign a string of 3 bytes to *[?]u16: it is no whole number of u16 elements'])
-    expect(errorsOf('data a: *[?]*u8 = "abc"')).toEqual(['cannot assign a string of 3 bytes to *[?]*u8: it is no whole number of *u8 elements'])
+    expect(errorsOf('data a: *[?]*u8 = "abc"')).toEqual(['cannot assign a string literal to *[?]*u8 — a string is bytes ([]u8); write the *u8 elements as an array literal'])
     expect(errorsOf('data a: *[?](u8, u8) = "abc"')).toEqual(['cannot assign a string of 3 bytes to *[?](u8, u8): it is no whole number of (u8, u8) elements'])
+  })
+
+  test('a string is no bytes for elements that are structs or addresses', () => {
+    const among = (t: string) => `cannot use a string literal among ${t} elements — a string is bytes ([]u8); write the ${t} elements as an array literal`
+    expect(errorsOf('data a: *[?](u8, u8) = ["abc"; 1]')).toEqual([among('(u8, u8)')])
+    expect(errorsOf('data a: *[1](u8, u8) = ["ab"]')).toEqual([among('(u8, u8)')])
+    expect(errorsOf('data a: [](a: u8) = ["ab"]')).toEqual([among('(a: u8)')])
+    const whole = (t: string, e: string) => `cannot assign a string literal to ${t} — a string is bytes ([]u8); write the ${e} elements as an array literal`
+    expect(errorsOf('data a: *[?][]u8 = "abcdefgh"')).toEqual([whole('*[?][]u8', '[]u8')])
+    expect(errorsOf('data a: *[1][]u8 = "abcdefgh"')).toEqual([whole('*[1][]u8', '[]u8')])
+    expect(errorsOf('data a: *[1]*u8 = "abcd"')).toEqual([whole('*[1]*u8', '*u8')])
+    expect(errorsOf('data a: *[?][2]u8 = "ab"')).toEqual([whole('*[?][2]u8', '[2]u8')])
+  })
+
+  test('a value known at run time is stored after the prefix and the strings before it', async () => {
+    const long = 'a'.repeat(127)
+    const x = await run(`${items}
+      export func f(x: u8) -> u32 {
+        let s = items(&["abc", x, "d"])
+        return s.len * 1000 + (s[3] ?? 0) as u32 * 10 + (s[4] ?? 0) - 'd' as u32
+      }
+      export func g(x: u8) -> u32 {
+        let p: *[5]u8 = &["abc", x, "d"]
+        let s: []u8 = &["ab", x]
+        return p[3] as u32 * 1000 + (s[2] ?? 0) as u32 * 10 + s.len
+      }
+      export func h(x: u16) -> u32 {
+        let p: *[?]u16 = &[1, x]
+        let at = p as [*]u8
+        return at[0] as u32 * 1000 + at[3] as u32
+      }
+      export func k(x: u8) -> u32 {
+        let p: *[?]u8 = &["${long}", x]
+        let at = p as [*]u8
+        return at[0] as u32 * 100000 + at[1] as u32 * 1000 + at[129] as u32
+      }
+    `)
+    expect([x.f(9), x.g(9), x.h(9), x.k(9)]).toEqual([5090, 9093, 2009, 12801009])
   })
 
   test('counts wide numbers by their own width, and ends a *[!]T of them with a whole one', async () => {
