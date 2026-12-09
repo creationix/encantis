@@ -8568,6 +8568,13 @@ class CheckContext {
         this.error(expr.span.start, `mismatched operands for '${op}': ${typeToString(leftType)} and ${typeToString(rightType)}`)
         return comparison ? result : RECOVERY
       }
+      // A constant divisor cast to the type parameter, x / (0 as T)
+      const cast = ungrouped(expr.right)
+      const divisor = this.evalComptimeExpr(cast.kind === 'CastExpr' ? cast.expr : cast)
+      if (divisor?.kind === 'int' && this.zeroDivisor(op, param, comptimeInt(divisor.value))) {
+        this.error(expr.right.span.start, `integer '${op}' by zero: it always traps`)
+        return RECOVERY
+      }
     } else if (isComptimeNumber(other)) {
       if (SHIFT_OPS.has(op) && onLeft) {
         // A constant count is below the width of each type it may be
@@ -12847,14 +12854,16 @@ class CheckContext {
     }
     this.sampledSize = false
     let errors = errorsOf(1n)
-    // What the numbers decide (a length, a range, an index proven by a
-    // length, comptime arithmetic) is the instance's, where a value
-    // parameter or the size of a type parameter is one of them: the sample
-    // numbers the check gives them decide nothing.
+    // Where a value parameter or the size of a type parameter is among the
+    // numbers, the check gives it sample numbers, and an error is the
+    // declaration's only where each sample has it: what one number decides
+    // (a length, a range, an index proven by a length, comptime arithmetic)
+    // is the instance's.
     const sampled = valued || this.sampledSize
-    if (sampled && errors.length > 0) {
-      const again = errorsOf(2n)
-      errors = errors.filter((e) => !numbersError(e.message) && again.some((f) => f.offset === e.offset && f.message === e.message))
+    for (const value of SAMPLES) {
+      if (!sampled || errors.length === 0) break
+      const again = errorsOf(value)
+      errors = errors.filter((e) => again.some((f) => f.offset === e.offset && f.message === e.message))
     }
     if (errors.length === 0) return
     this.refusedBodies.add(of)
@@ -13640,7 +13649,7 @@ class CheckContext {
     // An instance of a generic whose body was refused where it is declared
     // says nothing more: its errors are the body's, said there.
     const of = offset >= INSTANCE_STRIDE ? this.instances[Math.floor(offset / INSTANCE_STRIDE) - 1]?.of : undefined
-    if (of && this.refusedBodies.has(of) && !numbersError(message)) return
+    if (of && this.refusedBodies.has(of)) return
     const error = this.atSource(offset, message, notes)
     // One error for one mistake, also where a name nothing declares is met
     // again once a name like it is declared, and a hint comes with it.
@@ -13865,13 +13874,9 @@ export function isGenericDecl(decl: AST.FuncDecl): boolean {
   return isGenericSignature(decl.signature)
 }
 
-// Whether an error is one of what numbers decide: a length, a range, an
-// index a length proves, comptime arithmetic. Such an error of a generic is
-// its instance's where a value parameter or a type parameter's size is
-// among the numbers (checkGenericBody).
-function numbersError(message: string): boolean {
-  return /out of bounds|array length|array \[|divides by zero|too large|cannot be negative|requires 'if let' or '\?\?'|range bound|must be a compile-time constant|instantiat/.test(message)
-}
+// The numbers the declaration check of a generic gives a value parameter
+// and a type parameter's size, after 1 (checkGenericBody)
+const SAMPLES = [2n, 3n, 5n, 8n, 64n, 1000n]
 
 function genericParams(decl: AST.FuncDecl): AST.Field[] {
   return (decl.signature.input as AST.CompositeType).fields
@@ -15528,7 +15533,19 @@ function castProblem(from: ResolvedType, to: ResolvedType): string | null {
   if (f.kind === 'param' || t.kind === 'param') {
     if (typeEquals(f, t)) return null
     const numbered = (x: ResolvedType) => (x.kind === 'param' ? classNumbers(x.classes) !== null : (x.kind === 'primitive' && !isBool(x)) || isComptimeNumber(x))
-    if (numbered(f) && numbered(t)) return null
+    if (numbered(f) && numbered(t)) {
+      // ... where it is that cast for every type of the class
+      const each = (x: ResolvedType): ResolvedType[] => (x.kind === 'param' ? (classNumbers(x.classes) ?? []) : [x])
+      for (const a of each(f)) {
+        for (const b of each(t)) {
+          const problem = castProblem(a, b)
+          if (!problem) continue
+          const why = problem.includes(':') ? problem.slice(problem.indexOf(':')) : ''
+          return `${cannot} where ${f.kind === 'param' ? f.name : (t as ParamRT).name} is ${typeToString(f.kind === 'param' ? a : b)}${why}`
+        }
+      }
+      return null
+    }
     const param = (f.kind === 'param' ? f : t) as ParamRT
     return `${cannot}: a type parameter casts to and from a number where it is num, int or float${classNumbers(param.classes) === null ? `: declare comptime ${param.name}: ${classesShown([...param.classes, 'num'])}` : ''}`
   }

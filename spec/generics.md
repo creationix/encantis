@@ -1120,21 +1120,47 @@ func f(comptime T: int, x: T) -> T {
   y %= 0
   return y
 }
+func g(comptime T: int, x: T) -> T => x / (0 as T)
 ```
 
 ```errors
 shift count must be an integer, not float(1.5)
 integer '/' by zero: it always traps
 integer '%' by zero: it always traps
+integer '/' by zero: it always traps
 ```
 
-What the numbers decide is the instance's where a value parameter or a type parameter's size is among them: a length of `12 / (n / 3)`, a `sizeof(T)` in a length, a many-pointer to a `T` moved. An instance of a body refused where it is declared still says what its numbers decide.
+A cast is accepted where it is one for every type of the class.
+
+```ents
+func f(comptime T: float, x: T) -> u128 => x as u128
+func h(comptime T: int, x: T) -> u64 => x as u64
+```
+
+```errors
+cannot cast T to u128 where T is f32: not supported yet
+```
+
+A value parameter is given sample numbers where the declaration is checked: an error is the declaration's where it is there for every sample, and the instance's otherwise.
+
+```ents
+func div(comptime n: u32, x: u32) -> u32 => x / (n / 3)
+func bad(comptime n: u32, x: *[1]u32) -> u32 => x[4]
+
+export func k(x: u32) -> u32 => div(6, x)
+```
+
+```errors
+index 4 out of bounds for *[1]u32
+```
+
+What the numbers decide is the instance's where a value parameter or a type parameter's size is among them: a length of `12 / (n / 3)`, a `sizeof(T)` in a length, a many-pointer to a `T` moved.
 
 ```ents
 func a(comptime n: u32, p: *[12 / (n / 3)]u8) -> u32 => p.len
 func b(comptime T: type, p: *[sizeof(T)]u8) -> u32 => p.len
 func c(comptime T: int, p: [*]T) -> [*]T => p + 1
-func g(comptime T: type, comptime n: u32, x: T, p: *[n]u8) -> u8 {
+func g(comptime T: num, comptime n: u32, x: T, p: *[n]u8) -> u8 {
   let z = x + x
   return p[3]
 }
@@ -1147,7 +1173,6 @@ export func k(q: [*]u32) -> u32 => a(6, six) + b(u32, four) + (c(q) as u32) + g(
 ```
 
 ```errors
-'+' needs T to be num: declare comptime T: num
 index 3 out of bounds for *[2]u8, in g(T = u32, n = 2)
 ```
 
