@@ -3680,6 +3680,12 @@ class CheckContext {
         : pointee?.kind === 'array' ? this.peelArraySize(pointee)
         : null
       const element = innerType && unwrap(innerType)
+      // As among the elements of an array literal, an array is no number:
+      // [[x; 2]; 4] for a *[4]u8 is not four bytes
+      const value = ungrouped(expr.value)
+      if (shape.kind === 'pointer' && element?.kind === 'primitive' && (value.kind === 'ArrayExpr' || value.kind === 'RepeatExpr')) {
+        this.error(expr.value.span.start, `${prefix}cannot assign ${typeToString(this.inferExpr(expr.value))} to ${typeToString(innerType!)}`)
+      }
       if (innerType) this.refuseNullableLiteral(ungrouped(expr.value), innerType)
       if (innerType && element && (element.kind === 'pointer' || element.kind === 'slice') && element.mutable) {
         this.requireMutLiteral(ungrouped(expr.value), innerType, prefix)
@@ -3696,7 +3702,10 @@ class CheckContext {
         }
       }
     }
-    if (shape.kind === 'pointer' || shape.kind === 'slice') this.checkLiteralCount(expr, expected, prefix)
+    // (a framed array written without its *, which is held as its pointer,
+    // is laid out as one)
+    const framedShape = shape.kind === 'array' && shape.sizes?.length === 1 && (shape.sizes[0] === '?' || shape.sizes[0] === '!')
+    if (shape.kind === 'pointer' || shape.kind === 'slice' || framedShape) this.checkLiteralCount(expr, expected, prefix)
     // So are the literals among the elements of a slice of slices, or of a
     // pointer to framed arrays: codegen fills in an element that is known
     // only at run time, but not what is inside one of them.
