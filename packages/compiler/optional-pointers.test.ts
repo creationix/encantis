@@ -764,6 +764,11 @@ describe('element addresses', () => {
     expect(x.ranged()).toBe(11)
   })
 
+  test('the slice cstr makes is one value: its length is scanned from its own pointer', async () => {
+    const x = await run('data z: *[!]u8 = "abc"\nexport func f() -> u8 => if let p = &cstr(z)[0] { p.* } else { 0 }\nexport func g() -> u8 => cstr(z)[1] ?? 0')
+    expect([x.f(), x.g()]).toEqual([97, 98])
+  })
+
   test('the walk loads nothing, as the index loop written by hand', () => {
     const wat = modWat('type P = (x: i32, vx: i32)\nexport func f(ps: *mut [4]P) {\n  for &p in ps { p.x += 1 }\n}')
     expect(wat).not.toContain('i32.load offset=4')

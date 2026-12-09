@@ -1787,7 +1787,9 @@ function builtinToWat(name: string, expr: AST.CallExpr, ctx: CodegenContext): st
       const z = exprToWat(args[0].value, ctx)
       if (name === 'cstr_len') return scannedLength(z, from, ctx)
       const at = scratchLocal(ctx, 'i32')
-      return `(local.tee ${at} ${z}) ${scannedLength(`(local.get ${at})`, from, ctx)}`
+      // One expression of two values: the length reads the pointer the
+      // first part sets, so nothing may take the parts apart
+      return `(block (result i32 i32) (local.tee ${at} ${z}) ${scannedLength(`(local.get ${at})`, from, ctx)})`
     }
 
     case 'mul_hi': {
