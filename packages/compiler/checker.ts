@@ -3141,7 +3141,9 @@ class CheckContext {
     if (table && target.sizes?.length === 1 && typeof target.sizes[0] === 'number') return (target.sizes[0] as number) * 4
     const element = table ? 4 : byteSize(target.element)
     if (element === null) return null
-    const bare = (e: AST.Expr): AST.Expr => {
+    // (elements of no size are refused where the type is: nothing to place)
+    if (element === 0) return 0
+    const bare =(e: AST.Expr): AST.Expr => {
       let el = ungrouped(e)
       while (el.kind === 'AnnotationExpr') el = ungrouped(el.expr)
       return el

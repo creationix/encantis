@@ -374,6 +374,10 @@ describe('found in review', () => {
     expect(x.f()).toBe(4)
   })
 
+  test('placed data of elements with no size is refused, not a crash', () => {
+    expect(errorsOf('data x: []() @ 0 = [(), ()]')[0]).toBe('[]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own')
+  })
+
   test('none has no address', () => {
     expect(errorsOf('export func f() -> *?*u8 => &none')).toEqual(['none has no address: & takes a literal laid out in memory, a value in memory or an element'])
   })
