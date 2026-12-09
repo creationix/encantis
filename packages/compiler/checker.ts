@@ -3675,14 +3675,14 @@ class CheckContext {
       }
     }
     // So is what a repeat repeats, as each of its copies.
-    if (expr.kind === 'RepeatExpr' && this.isDataLiteralExpr(ungrouped(expr.value))) {
+    if (expr.kind === 'RepeatExpr' && this.isDataLiteralExpr(bareLiteral(expr.value))) {
       const innerType = shape.kind === 'slice' ? shape.element
         : pointee?.kind === 'array' ? this.peelArraySize(pointee)
         : null
       const element = innerType && unwrap(innerType)
       // As among the elements of an array literal, an array is no number:
       // [[x; 2]; 4] for a *[4]u8 is not four bytes
-      const value = ungrouped(expr.value)
+      const value = bareLiteral(expr.value)
       if (shape.kind === 'pointer' && element?.kind === 'primitive' && (value.kind === 'ArrayExpr' || value.kind === 'RepeatExpr')) {
         this.error(expr.value.span.start, `${prefix}cannot assign ${typeToString(this.inferExpr(expr.value))} to ${typeToString(innerType!)}`)
       }
@@ -3810,6 +3810,9 @@ class CheckContext {
     while (elemType.kind === 'array') elemType = unwrap(elemType.element)
     if (elemType.kind !== 'primitive' || elemType.max === undefined) return
     const max = elemType.max
+    // What the packer lays out: through parentheses and types written on it
+    while (expr.kind === 'GroupExpr' || expr.kind === 'AnnotationExpr') expr = expr.expr
+    if (expr.kind === 'RepeatExpr') this.validateDataLiteralRange(expr.value, innerType)
     if (expr.kind === 'LiteralExpr' && expr.value.kind === 'string') {
       for (let i = 0; i < expr.value.bytes.length; i++) {
         if (expr.value.bytes[i] >= max) {
@@ -7012,7 +7015,8 @@ class CheckContext {
       const element = t.kind === 'slice' ? t.element : counted
       // (a struct of one byte is no byte: the packer spreads strings only
       // among numbers)
-      if (!element || (unwrap(element).kind === 'primitive' && byteSize(element) === 1)) return
+      const e1 = element && unwrap(element)
+      if (!e1 || (e1.kind === 'primitive' && byteSize(e1) === 1)) return
       const elements = typeToString(element)
       const what = t.kind === 'slice'
         ? `cannot assign a string literal to ${typeToString(type)}`
@@ -16390,4 +16394,12 @@ function breaksOut(body: AST.FuncBody): boolean {
   }
   visitBody(body)
   return found
+}
+
+// A literal as the packer lays it out: through parentheses and the types
+// written on it
+function bareLiteral(expr: AST.Expr): AST.Expr {
+  let e = ungrouped(expr)
+  while (e.kind === 'AnnotationExpr') e = ungrouped(e.expr)
+  return e
 }
