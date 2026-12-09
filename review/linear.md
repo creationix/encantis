@@ -35,7 +35,8 @@ Under A, `linear` is a qualifier like `mut`: it changes what the compiler allows
 - **No declaration is needed.** `func mark() -> linear u32` works as written; `type Mark = linear u32` is an ordinary alias, optional, for readability.
 - **It stands in front of the whole type:** `linear u32`, and `linear *T` for a linear pointer, which stays in registers. `mut` qualifies what a pointer points at and sits inside it; `linear` qualifies the value itself.
 - **Refused:** `*linear T` and `[]linear T`, since a linear value never lives in memory; `?linear T`, since no optional holds one; `linear linear T`.
-- **`consume m` gives the plain type** (`u32` from a `linear u32`), and is an error on a value that isn't linear. `linear x` is an error on a value that already is.
+- **`consume m` gives the plain type** (`u32` from a `linear u32`), and is an error on a value that isn't linear.
+- **`consume` removes an explicit `linear` qualifier, never linearity inside a struct** (ChatGPT). A `(a: linear u32, b: linear u32)` is linear because its fields are, but `consume pair` is an error: it would discharge both obligations silently. Such a struct is taken apart completely, `let (a, b) = pair`, and each field is consumed on its own. `linear x` is an error on a value that already is.
 - Unlike `mut`, which only removes a permission, `linear` adds a duty, which is why it needs the two operations `linear x` and `consume m`.
 
 **B. Opaque, with keywords:** module-private identity, as decided, with keywords instead of a pattern.
@@ -64,7 +65,7 @@ func reset(m: Mark) {
 | Type imports ([gaps question 1](gaps.md)) | not needed | needed | needed |
 | Take apart inline | `consume m` is an expression | `unseal m` | a `let` pattern only |
 
-**Recommendation: A.** It's the smallest feature that catches what linearity is for, forgotten and doubled resets, and it's orthogonal: opacity can come later as its own feature, for ordinary types too, and nominal identity is what [brands](brands.md) would provide. A brand plus `linear` would then give the opaque token, without designing either feature around the other. What A gives up is deliberate misuse (`linear 5`, `consume m` outside the library), and Encantis already trusts programmers with allocator protocols. The other decisions on this page stand: operators never apply (`consume` is how to reach the representation), no `keep`, not a type argument, newest-first release as the allocator's contract, and the library's `keep(m)` and `rewind(m) -> Mark`.
+**Recommendation: A.** It's the smallest feature that catches what linearity is for, forgotten and doubled resets, and it's orthogonal: opacity can come later as its own feature, for ordinary types too, and nominal identity is what [brands](brands.md) would provide. These are three independent properties: **linearity** (no copy, no discard), **identity** (a `Mark` is not an `Fd`, which a brand gives) and **opacity** (only one module builds or inspects one). A brand plus `linear` gives a token that can't be mixed up with another kind, but anyone can still make a brand with `as`; restricting construction is opacity, a separate feature. None is designed around another. (Corrected after ChatGPT's review.) What A gives up is deliberate misuse (`linear 5`, `consume m` outside the library), and Encantis already trusts programmers with allocator protocols. The other decisions on this page stand: operators never apply (`consume` is how to reach the representation), no `keep`, not a type argument, newest-first release as the allocator's contract, and the library's `keep(m)` and `rewind(m) -> Mark`.
 
 ```poll
 id: linear-kind
