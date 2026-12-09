@@ -192,7 +192,7 @@ export interface GlobalDecl extends BaseNode {
   kind: 'GlobalDecl'
   pattern: Pattern
   type: Type | null
-  value: Expr | null
+  value: Expr
 }
 
 // memory, or memory min
@@ -227,7 +227,7 @@ export type Statement =
   | FuncDecl
   | TypeFuncDecl
   | LetStmt
-  | SetStmt
+  | PatternAssign
   | WhileStmt
   | ForStmt
   | LoopStmt
@@ -250,14 +250,13 @@ export interface LetStmt extends BaseNode {
   kind: 'LetStmt'
   pattern: Pattern
   type: Type | null
-  value: Expr | null
+  value: Expr
 }
 
-// set pattern: type = expr
-export interface SetStmt extends BaseNode {
-  kind: 'SetStmt'
-  pattern: Pattern
-  type: Type | null
+// (a, b) = expr: assigns variables that exist through a tuple pattern
+export interface PatternAssign extends BaseNode {
+  kind: 'PatternAssign'
+  pattern: TuplePattern
   value: Expr
 }
 
@@ -301,7 +300,7 @@ export interface BreakStmt extends BaseNode {
   when: Expr | null
 }
 
-// defer expr: runs when the enclosing block exits
+// defer f(x): runs the call when the enclosing block exits
 export interface DeferStmt extends BaseNode {
   kind: 'DeferStmt'
   expr: Expr
@@ -362,7 +361,6 @@ export type Expr =
   | ArrayExpr
   | RepeatExpr
   | IfExpr
-  | MatchExpr
   | TupleExpr
   | GroupExpr
   | SizeofExpr
@@ -548,7 +546,7 @@ export interface RepeatExpr extends BaseNode {
 // if let pattern = expr { ... } elif let ... else ...
 export interface IfExpr extends BaseNode {
   kind: 'IfExpr'
-  pattern: MatchPattern | null // non-null for if-let
+  pattern: LetPattern | null // non-null for if-let
   condition: Expr
   thenBranch: Block
   elifs: ElifBranch[]
@@ -557,45 +555,33 @@ export interface IfExpr extends BaseNode {
 
 export interface ElifBranch extends BaseNode {
   kind: 'ElifBranch'
-  pattern: MatchPattern | null // non-null for elif-let
+  pattern: LetPattern | null // non-null for elif-let
   condition: Expr
   thenBranch: Block
 }
 
-// match expr { patterns => ... }
-export interface MatchExpr extends BaseNode {
-  kind: 'MatchExpr'
-  subject: Expr
-  arms: MatchArm[]
-}
-
-export interface MatchArm extends BaseNode {
-  kind: 'MatchArm'
-  patterns: MatchPattern[]
-  body: FuncBody | Expr
-}
-
+// The pattern of an if let: a name, or a variant of an enum.
 // `span` of a constructor or variant pattern is where its name is written
-export type MatchPattern =
-  | { kind: 'constructor'; type: string; elements: MatchPatternElement[]; span: Span }
-  | { kind: 'tuple'; elements: MatchPatternElement[] }
+export type LetPattern =
+  | { kind: 'constructor'; type: string; elements: LetPatternElement[]; span: Span }
   | { kind: 'variant'; type: string; span: Span }
   // `span` is where the name stands: an if let defines it there
   | { kind: 'binding'; name: string; span: Span }
-  | { kind: 'literal'; value: LiteralValue }
-  | { kind: 'wildcard' }
+
+// What a part of a variant pattern binds: a name, or nothing (_)
+export type PartPattern = { kind: 'binding'; name: string; span: Span } | { kind: 'wildcard' }
 
 // `span` of a part by name is where the field's name is written
-export type MatchPatternElement =
-  | { kind: 'named'; field: string; pattern: MatchPattern; span: Span }
+export type LetPatternElement =
+  | { kind: 'named'; field: string; pattern: PartPattern; span: Span }
   | { kind: 'namedShort'; field: string; span: Span }
-  | { kind: 'positional'; pattern: MatchPattern }
+  | { kind: 'positional'; pattern: PartPattern }
 
 // The name a part of a variant pattern binds and where it is bound, the
 // offset its binding's type is recorded at: a shorthand `r:` binds its
 // field's name where it is written, `r: x` and `x` bind `x`. Null for a part
 // that binds nothing (`_`).
-export function partBinding(part: MatchPatternElement): { name: string; at: number } | null {
+export function partBinding(part: LetPatternElement): { name: string; at: number } | null {
   if (part.kind === 'namedShort') return { name: part.field, at: part.span.start }
   return part.pattern.kind === 'binding' ? { name: part.pattern.name, at: part.pattern.span.start } : null
 }
@@ -806,7 +792,7 @@ export interface ASTVisitor {
 
   // Statements
   visitLetStmt?(node: LetStmt): void | false
-  visitSetStmt?(node: SetStmt): void | false
+  visitPatternAssign?(node: PatternAssign): void | false
   visitWhileStmt?(node: WhileStmt): void | false
   visitForStmt?(node: ForStmt): void | false
   visitLoopStmt?(node: LoopStmt): void | false
@@ -833,7 +819,6 @@ export interface ASTVisitor {
   visitArrayExpr?(node: ArrayExpr): void | false
   visitRepeatExpr?(node: RepeatExpr): void | false
   visitIfExpr?(node: IfExpr): void | false
-  visitMatchExpr?(node: MatchExpr): void | false
   visitTupleExpr?(node: TupleExpr): void | false
   visitGroupExpr?(node: GroupExpr): void | false
   visitSizeofExpr?(node: SizeofExpr): void | false
@@ -927,11 +912,11 @@ export function walkStatement(stmt: Statement, visitor: ASTVisitor): void {
       break
     case 'LetStmt':
       if (visitor.visitLetStmt?.(stmt) !== false) {
-        if (stmt.value) walkExpr(stmt.value, visitor)
+        walkExpr(stmt.value, visitor)
       }
       break
-    case 'SetStmt':
-      if (visitor.visitSetStmt?.(stmt) !== false) {
+    case 'PatternAssign':
+      if (visitor.visitPatternAssign?.(stmt) !== false) {
         walkExpr(stmt.value, visitor)
       }
       break
@@ -1073,18 +1058,6 @@ function walkExpr(expr: Expr, visitor: ASTVisitor): void {
           walkFuncBody(elif.thenBranch, visitor)
         }
         if (expr.else_) walkFuncBody(expr.else_, visitor)
-      }
-      break
-    case 'MatchExpr':
-      if (visitor.visitMatchExpr?.(expr) !== false) {
-        walkExpr(expr.subject, visitor)
-        for (const arm of expr.arms) {
-          if (arm.body.kind === 'Block' || arm.body.kind === 'ArrowBody') {
-            walkFuncBody(arm.body, visitor)
-          } else {
-            walkExpr(arm.body, visitor)
-          }
-        }
       }
       break
     case 'TupleExpr':

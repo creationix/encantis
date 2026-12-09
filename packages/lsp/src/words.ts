@@ -17,7 +17,6 @@ export const BUILTIN_SIGNATURES: Record<string, string> = {
   // Comptime
   sizeof: 'sizeof(T) -> u32',
   // Memory operations
-  memcpy: 'builtin memcpy(dest: [*]u8, src: [*]u8, len: u32)',
   // Float math (f32/f64)
   sqrt: 'builtin sqrt(x: f64) -> f64',
   abs: 'builtin abs(x: f64) -> f64',
@@ -39,7 +38,6 @@ export const BUILTIN_SIGNATURES: Record<string, string> = {
 // What each builtin does, below its signature in a hover
 export const BUILTIN_DOCS: Record<string, string> = {
   sizeof: 'Returns the byte size of a type at compile time.',
-  memcpy: 'Copy bytes from source to destination.',
   sqrt: 'Square root (f32/f64).',
   abs: 'Absolute value (floats and signed integers).',
   ceil: 'Round up to nearest integer (f32/f64).',

@@ -17,16 +17,6 @@ import { calledDecl, writtenParam, writtenResult } from './queries'
 // Actual type checking happens in checker.ts inferBuiltin.
 
 const BUILTIN_SIGNATURES: Record<string, ResolvedType> = {
-  // Memory operations
-  memcpy: func(
-    [
-      { name: 'dest', type: pointer(array(primitive('u8'), ['_'])) },
-      { name: 'src', type: pointer(array(primitive('u8'), ['_'])) },
-      { name: 'len', type: primitive('u32') },
-    ],
-    [],
-  ),
-
   // Float math (f32/f64) - shown as f64, actual type inferred from argument
   sqrt: func([{ name: 'x', type: primitive('f64') }], [{ name: null, type: primitive('f64') }]),
   abs: func([{ name: 'x', type: primitive('f64') }], [{ name: null, type: primitive('f64') }]),
@@ -1266,13 +1256,12 @@ class MetaBuilder {
         this.generateHintsForNested(stmt)
         break
       case 'LetStmt':
-        this.generateHintsForLetPattern(stmt.pattern, stmt.value ?? null)
+        this.generateHintsForLetPattern(stmt.pattern, stmt.value)
         if (stmt.type) this.generateHintsForTypeExpr(stmt.type)
-        if (stmt.value) this.generateHintsForExpr(stmt.value)
+        this.generateHintsForExpr(stmt.value)
         break
-      case 'SetStmt':
+      case 'PatternAssign':
         this.generateHintsForSetPattern(stmt.pattern)
-        if (stmt.type) this.generateHintsForTypeExpr(stmt.type)
         this.generateHintsForExpr(stmt.value)
         break
       case 'ExpressionStmt':
@@ -1384,7 +1373,7 @@ class MetaBuilder {
 
   // A variant pattern names its variant, and each name it binds is a local,
   // defined where it is written, of its field's type
-  private generateHintsForVariantPattern(pattern: AST.MatchPattern): void {
+  private generateHintsForVariantPattern(pattern: AST.LetPattern): void {
     if (pattern.kind !== 'variant' && pattern.kind !== 'constructor') return
     const variant = this.usedSymbol({ kind: 'IdentExpr', name: pattern.type, span: pattern.span })
     if (variant !== undefined && this.checkResult.symbolRefs.has(pattern.span.start)) {
@@ -1709,20 +1698,6 @@ class MetaBuilder {
       case 'CoalesceExpr':
         this.generateHintsForExpr(expr.expr)
         this.generateHintsForExpr(expr.fallback)
-        break
-
-      case 'MatchExpr':
-        this.generateHintsForExpr(expr.subject)
-        for (const arm of expr.arms) {
-          for (const pattern of arm.patterns) this.generateHintsForVariantPattern(pattern)
-          if (arm.body.kind === 'Block') {
-            this.generateHintsForBlock(arm.body)
-          } else if (arm.body.kind === 'ArrowBody') {
-            this.generateHintsForExpr(arm.body.expr)
-          } else {
-            this.generateHintsForExpr(arm.body)
-          }
-        }
         break
 
       case 'CastExpr':

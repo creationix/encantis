@@ -178,16 +178,6 @@ function cloneExprWithSpan(expr: AST.Expr, newSpan: Span): AST.Expr {
         count: cloneExprWithSpan(expr.count, expr.count.span),
         span: newSpan,
       }
-    case 'MatchExpr':
-      return {
-        ...expr,
-        subject: cloneExprWithSpan(expr.subject, expr.subject.span),
-        arms: expr.arms.map((arm) => ({
-          ...arm,
-          body: cloneMatchBodyWithSpan(arm.body),
-        })),
-        span: newSpan,
-      }
     default:
       return { ...expr, span: newSpan }
   }
@@ -207,8 +197,8 @@ function cloneBlockWithSpan(body: AST.Block): AST.Block {
 function cloneStmtWithSpan(stmt: AST.Statement): AST.Statement {
   switch (stmt.kind) {
     case 'LetStmt':
-      return { ...stmt, value: stmt.value ? cloneExprWithSpan(stmt.value, stmt.value.span) : null }
-    case 'SetStmt':
+      return { ...stmt, value: cloneExprWithSpan(stmt.value, stmt.value.span) }
+    case 'PatternAssign':
       return { ...stmt, value: cloneExprWithSpan(stmt.value, stmt.value.span) }
     case 'AssignmentStmt':
       return {
@@ -225,10 +215,9 @@ function cloneStmtWithSpan(stmt: AST.Statement): AST.Statement {
   }
 }
 
-function cloneMatchBodyWithSpan(body: AST.Expr | AST.FuncBody): AST.Expr | AST.FuncBody {
-  return 'kind' in body
-    ? (body.kind === 'Block' || body.kind === 'ArrowBody' ? cloneFuncBodyWithSpan(body as AST.FuncBody) : cloneExprWithSpan(body as AST.Expr, (body as AST.Expr).span))
-    : body
+// What a part of a variant pattern binds: its name, or nothing for _
+function partPattern(name: ohm.Node): AST.PartPattern {
+  return name.sourceString === '_' ? { kind: 'wildcard' } : { kind: 'binding', name: name.sourceString, span: span(name) }
 }
 
 // Helper to get first child if present
@@ -697,9 +686,9 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.DataDecl
   },
 
-  GlobalDecl(_global, patternWithType, assignOpt) {
+  GlobalDecl(_global, patternWithType, assign) {
     const pwt = patternWithType.toAST() as PatternWithType
-    const value = first<AST.Expr>(assignOpt)
+    const value = assign.toAST() as AST.Expr
     return {
       kind: 'GlobalDecl',
       pattern: pwt.pattern,
@@ -1099,61 +1088,24 @@ export const semanticsActions: Record<string, SemanticAction> = {
     return stmt.toAST()
   },
 
-  LetStmt_multi(_let, pattern, assign): AST.LetStmt {
+  LetStmt(_let, patternWithType, assign): AST.LetStmt {
+    const pwt = patternWithType.toAST() as PatternWithType
     return {
       kind: 'LetStmt',
-      pattern: pattern.toAST() as AST.TuplePattern,
-      type: null,
+      pattern: pwt.pattern,
+      type: pwt.type,
       value: assign.toAST() as AST.Expr,
       span: span(this),
     } as AST.LetStmt
   },
 
-  SetStmt_multi(_set, pattern, assign): AST.SetStmt {
+  PatternAssignStmt(_lp, list, _rp, _eq, value): AST.PatternAssign {
     return {
-      kind: 'SetStmt',
-      pattern: pattern.toAST() as AST.TuplePattern,
-      type: null,
-      value: assign.toAST() as AST.Expr,
+      kind: 'PatternAssign',
+      pattern: { kind: 'TuplePattern', elements: list.toAST(), span: { start: _lp.source.startIdx, end: _rp.source.endIdx } },
+      value: value.toAST() as AST.Expr,
       span: span(this),
-    } as AST.SetStmt
-  },
-
-  // a, b, c: a positional tuple pattern, as if written (a, b, c).
-  MultiPattern(head, _comma, rest) {
-    const names = [head, ...rest.asIteration().children]
-    return {
-      kind: 'TuplePattern',
-      elements: names.map((n) => ({
-        kind: 'positional',
-        pattern: { kind: 'IdentPattern', name: n.sourceString, span: span(n) } as AST.IdentPattern,
-      })),
-      span: span(this),
-    } as AST.TuplePattern
-  },
-
-  LetStmt_single(_let, patternWithType, assignOpt): AST.LetStmt {
-    const pwt = patternWithType.toAST() as PatternWithType
-    const value = first<AST.Expr>(assignOpt)
-    return {
-      kind: 'LetStmt',
-      pattern: pwt.pattern,
-      type: pwt.type,
-      value,
-      span: span(this),
-    } as AST.LetStmt
-  },
-
-  SetStmt_single(_set, patternWithType, assign): AST.SetStmt {
-    const pwt = patternWithType.toAST() as PatternWithType
-    const value = assign.toAST() as AST.Expr
-    return {
-      kind: 'SetStmt',
-      pattern: pwt.pattern,
-      type: pwt.type,
-      value,
-      span: span(this),
-    } as AST.SetStmt
+    } as AST.PatternAssign
   },
 
   WhileStmt(_while, condition, body): AST.WhileStmt {
@@ -1780,121 +1732,57 @@ export const semanticsActions: Record<string, SemanticAction> = {
     return body.toAST()
   },
 
-  // ============================================================================
-  // Match Expression
-  // ============================================================================
-
-  MatchExpr(_match, subject, _lb, arms, _rb) {
-    return {
-      kind: 'MatchExpr',
-      subject: subject.toAST(),
-      arms: arms.children.map((a: ohm.Node) => a.toAST()),
-      span: span(this),
-    } as AST.MatchExpr
-  },
-
-  MatchArm(patterns, _arrow, body, _comma) {
-    const ast = body.toAST()
-    // An arm written as return, break or continue always leaves: one that
-    // may not leave is written as the block it is.
-    if (body.ctorName === 'ArmExit' && ((ast as AST.Block).stmts[0] as AST.ReturnStmt | AST.BreakStmt | AST.ContinueStmt).when) {
-      throw new LiteralError(`a match arm that leaves always leaves: write \`${patterns.sourceString} => { ${body.sourceString} }\``, span(body))
-    }
-    return {
-      kind: 'MatchArm',
-      patterns: patterns.toAST(),
-      body: ast,
-      span: span(this),
-    } as AST.MatchArm
-  },
-
-  // The block of the one statement: the arm is that block without braces.
-  ArmExit(stmt) {
-    return {
-      kind: 'Block',
-      stmts: [stmt.toAST()],
-      span: span(this),
-    } as AST.Block
-  },
-
-  ArmExit_bare(_return, _end) {
-    return { kind: 'ReturnStmt', value: null, when: null, span: span(this) } as AST.ReturnStmt
-  },
-
-  MatchPatterns(list) {
-    return list.asIteration().children.map((p: ohm.Node) => p.toAST())
-  },
-
-  MatchPattern_constructor(typeIdent, _lp, elements, _rp) {
+  LetPattern_constructor(typeIdent, _lp, elements, _rp) {
     return {
       kind: 'constructor',
       type: typeIdent.sourceString,
       elements: elements.toAST(),
       span: span(typeIdent),
-    } as AST.MatchPattern
+    } as AST.LetPattern
   },
 
-  MatchPattern_tuple(_lp, elements, _rp) {
-    return {
-      kind: 'tuple',
-      elements: elements.toAST(),
-    } as AST.MatchPattern
-  },
-
-  MatchPattern_variant(typeIdent) {
+  LetPattern_variant(typeIdent) {
     return {
       kind: 'variant',
       type: typeIdent.sourceString,
       span: span(typeIdent),
-    } as AST.MatchPattern
+    } as AST.LetPattern
   },
 
-  MatchPattern_binding(ident) {
+  LetPattern_binding(ident) {
     return {
       kind: 'binding',
       name: ident.sourceString,
       span: span(this),
-    } as AST.MatchPattern
+    } as AST.LetPattern
   },
 
-  MatchPattern_literal(lit) {
-    const value = lit.toAST() as AST.LiteralExpr
-    return {
-      kind: 'literal',
-      value: value.value,
-    } as AST.MatchPattern
-  },
-
-  MatchPattern_wildcard(_underscore) {
-    return { kind: 'wildcard' } as AST.MatchPattern
-  },
-
-  MatchPatternList(list) {
+  LetPatternList(list) {
     return list.asIteration().children.map((e: ohm.Node) => e.toAST())
   },
 
-  MatchPatternElem_named(ident, _colon, pattern) {
+  LetPatternElem_named(ident, _colon, name) {
     return {
       kind: 'named',
       field: ident.sourceString,
       span: span(ident),
-      pattern: pattern.toAST(),
-    } as AST.MatchPatternElement
+      pattern: partPattern(name),
+    } as AST.LetPatternElement
   },
 
-  MatchPatternElem_namedShort(ident, _colon) {
+  LetPatternElem_namedShort(ident, _colon) {
     return {
       kind: 'namedShort',
       field: ident.sourceString,
       span: span(ident),
-    } as AST.MatchPatternElement
+    } as AST.LetPatternElement
   },
 
-  MatchPatternElem_positional(pattern) {
+  LetPatternElem_positional(name) {
     return {
       kind: 'positional',
-      pattern: pattern.toAST(),
-    } as AST.MatchPatternElement
+      pattern: partPattern(name),
+    } as AST.LetPatternElement
   },
 
   // ============================================================================

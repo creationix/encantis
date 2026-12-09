@@ -97,6 +97,8 @@ export interface CodegenContext {
   cells: Map<AST.Expr, RT.PointerRT>
   // Range assignments that fill (see TypeCheckResult.fills)
   fills: Set<AST.SliceExpr>
+  // Range copies of lengths compared at run time (see TypeCheckResult.lengthChecked)
+  lengthChecked: Set<AST.SliceExpr>
   // The calls that pass captured variables (see TypeCheckResult.nestedCalls)
   nestedCalls: TypeCheckResult['nestedCalls']
   // The registers of the variables the function being emitted takes as
@@ -118,7 +120,7 @@ export interface CodegenContext {
   // payloads and patternVariants)
   variants?: Map<AST.Expr, number>
   payloads?: Map<AST.CallExpr, AST.TupleExpr>
-  patternVariants?: Map<AST.MatchPattern, number>
+  patternVariants?: Map<AST.LetPattern, number>
   // The locals of each name a variant pattern binds, by where it is written
   // (see collectLocals)
   patternLocals?: Map<number, string[]>
@@ -149,6 +151,7 @@ function createContext(checkResult: TypeCheckResult, literalRefs: Map<number, { 
     addressed: checkResult.addressed,
     cells: checkResult.cells,
     fills: checkResult.fills,
+    lengthChecked: checkResult.lengthChecked,
     nestedCalls: checkResult.nestedCalls,
     funcSyms: checkResult.funcSyms,
     funcAt: funcsByPlace(checkResult),
@@ -298,8 +301,6 @@ function exprValueToWat(expr: AST.Expr, ctx: CodegenContext): string {
       return arrayToWat(expr, ctx)
     case 'RepeatExpr':
       return repeatToWat(expr, ctx)
-    case 'MatchExpr':
-      return matchToWat(expr, ctx)
     case 'SizeofExpr':
       return sizeofToWat(expr, ctx)
     default:
@@ -1644,15 +1645,6 @@ function builtinToWat(name: string, expr: AST.CallExpr, ctx: CodegenContext): st
   const args = expr.args.filter((a): a is AST.Arg & { value: AST.Expr } => a.value !== null)
 
   switch (name) {
-    case 'memcpy': {
-      // memcpy(dest, src, len) -> memory.copy
-      if (args.length !== 3) return null
-      const dest = exprToWat(args[0].value, ctx)
-      const src = exprToWat(args[1].value, ctx)
-      const len = exprToWat(args[2].value, ctx)
-      return `(memory.copy ${dest} ${src} ${len})`
-    }
-
     // Float-only unary: sqrt, ceil, floor, trunc, nearest
     case 'sqrt':
     case 'ceil':
@@ -2327,6 +2319,25 @@ function checkedIndexToWat(expr: AST.IndexExpr, type: ResolvedType, ctx: Codegen
 // optional result (?[]T) is (0, 0) unless start <= end <= length.
 function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
   const resultType = lookupExprType(expr, ctx)
+  const { setup, first, count, fits } = rangeParts(expr, ctx)
+  let value: string
+  if (resultType?.kind === 'slice' && resultType.optional && fits) {
+    value = `(if (result i32 i32) ${fits} (then ${first} ${count}) (else (i32.const 0) (i32.const 0)))`
+  } else {
+    value = `${first} ${count}`
+  }
+  if (setup.length === 0) return value
+  return `(block (result i32 i32)\n${setup.join('\n')}\n${value})`
+}
+
+// The parts of a range items[start..end]: what evaluates the object and
+// the bounds, in order (N16), each read where it stands or, where it is
+// more than a plain read or a part after it (or `later`, code that runs
+// after the range) sets a local it reads, through a named scratch local;
+// the address of its first element and how many it has; and the test that
+// start <= end <= length, null for a many-pointer, which has no length.
+function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = []): { setup: string[]; first: string; count: string; fits: string | null } {
+  const resultType = lookupExprType(expr, ctx)
   const objType = lookupExprType(expr.object, ctx)
   if (resultType?.kind !== 'slice' || !objType) throw new Error(`Missing types for range at offset ${expr.span.start}`)
   const u = unwrap(objType)
@@ -2334,15 +2345,12 @@ function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
   const uid = scratchId(expr.span.start)
   const setup: string[] = []
   const simple = (wat: string) => /^\((local\.get \$[\w-]+|i32\.const -?\d+)\)$/.test(wat)
-  // The object, then the bounds, in order (N16): a part is read where it
-  // stands, or through the named scratch local where it is more than a plain
-  // read, or where a part after it sets a local it reads.
   const obj = exprToWat(expr.object, ctx)
   const startWat = expr.start ? exprToWat(expr.start, ctx) : null
   const endGiven = expr.end ? exprToWat(expr.end, ctx) : null
-  const later = (...wats: (string | null)[]) => wats.filter((w): w is string => w !== null)
-  const keep = (wat: string, name: string, after: string[] = []): string => {
-    if (simple(wat) && !after.some((w) => setsLocalOf(w, wat))) return wat
+  const after = (...wats: (string | null)[]) => [...wats.filter((w): w is string => w !== null), ...later]
+  const keep = (wat: string, name: string, rest: string[]): string => {
+    if (simple(wat) && !rest.some((w) => setsLocalOf(w, wat))) return wat
     setup.push(`(local.set $__sl_${name}_${uid} ${wat})`)
     return `(local.get $__sl_${name}_${uid})`
   }
@@ -2352,41 +2360,38 @@ function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
   if (u.kind === 'slice') {
     const parts = trySplitMultiValue(obj, 2)
     if (parts) {
-      ptr = keep(parts[0], 'p', later(parts[1], startWat, endGiven))
-      len = keep(parts[1], 'n', later(startWat, endGiven))
+      ptr = keep(parts[0], 'p', after(parts[1], startWat, endGiven))
+      len = keep(parts[1], 'n', after(startWat, endGiven))
     } else {
       setup.push(obj, `(local.set $__sl_n_${uid})`, `(local.set $__sl_p_${uid})`)
       ptr = `(local.get $__sl_p_${uid})`
       len = `(local.get $__sl_n_${uid})`
     }
   } else {
-    ptr = keep(obj, 'p', later(startWat, endGiven))
+    ptr = keep(obj, 'p', after(startWat, endGiven))
     const pointee = u.kind === 'pointer' ? unwrap(u.pointee) : null
     const size = pointee?.kind === 'array' && typeof pointee.sizes?.[0] === 'number' ? pointee.sizes[0] : null
     len = size !== null ? `(i32.const ${size})` : null
   }
-  const start = startWat ? keep(startWat, 'a', later(endGiven)) : '(i32.const 0)'
+  const start = startWat ? keep(startWat, 'a', after(endGiven)) : '(i32.const 0)'
   const endWat = endGiven ?? len
   if (!endWat) throw new Error('a range on a many-pointer needs an end')
-  const end = keep(endWat, 'b')
+  const end = keep(endWat, 'b', after())
 
   const first = start === '(i32.const 0)' ? ptr
     : stride === 1 ? `(i32.add ${ptr} ${start})`
     : `(i32.add ${ptr} (i32.mul ${start} (i32.const ${stride})))`
   const count = start === '(i32.const 0)' ? end : `(i32.sub ${end} ${start})`
-  let value: string
-  if (!resultType.optional) {
-    value = `${first} ${count}`
-  } else {
-    const fits = `(i32.and (i32.le_u ${start} ${end}) (i32.le_u ${end} ${len}))`
-    value = `(if (result i32 i32) ${fits} (then ${first} ${count}) (else (i32.const 0) (i32.const 0)))`
-  }
-  if (setup.length === 0) return value
-  return `(block (result i32 i32)\n${setup.join('\n')}\n${value})`
+  const fits = len === null ? null : `(i32.and (i32.le_u ${start} ${end}) (i32.le_u ${end} ${len}))`
+  return { setup, first, count, fits }
 }
 
 // dst[a..b] = v (fill) or dst[a..b] = src (copy), as memory.fill/memory.copy.
-// The checker has proven the range in bounds and, for a copy, the lengths equal.
+// Both sides are evaluated first. A range not proven to fit (its type is an
+// optional) is tested then, and so are the lengths of a copy not known to
+// be equal (lengthChecked): any that fails traps before anything is
+// written. A copy is memory.copy, which copies overlapping bytes as if
+// through a buffer.
 function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenContext): string {
   const dstType = lookupExprType(target, ctx)
   if (dstType?.kind !== 'slice') throw new Error(`Missing type for range at offset ${target.span.start}`)
@@ -2396,51 +2401,58 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   const uid = scratchId(target.span.start)
   const p = `$__bulk_p_${uid}`
   const n = `$__bulk_n_${uid}`
-  const setDst = `${sliceToWat(target, ctx)}\n(local.set ${n})\n(local.set ${p})`
   const bytes = stride === 1 ? `(local.get ${n})` : `(i32.mul (local.get ${n}) (i32.const ${stride}))`
   const valueType = lookupExprType(value, ctx)
   const vu = valueType ? unwrap(valueType) : null
+  const copy = !ctx.fills.has(target)
+  const lengthChecked = ctx.lengthChecked.has(target)
+  // The source is evaluated after the range: what it does to a local the
+  // range reads is not seen by the range. A range copied from is taken
+  // apart, to be tested where it is not proven to fit.
+  const from = ungroup(value)
+  const fromType = lookupExprType(from, ctx)
+  const srcRange = copy && from.kind === 'SliceExpr' && (lengthChecked || (fromType?.kind === 'slice' && fromType.optional)) ? rangeParts(from, ctx) : null
+  const src = copy && !srcRange ? exprToWat(value, ctx) : ''
+  const dst = rangeParts(target, ctx, srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : copy ? [src] : [])
+  const checks: string[] = []
+  if (dstType.optional && dst.fits) checks.push(dst.fits)
+  const setDst = [...dst.setup, `(local.set ${p} ${dst.first})`, `(local.set ${n} ${dst.count})`].join('\n')
+  const trap = () => (checks.length === 0 ? '' : `\n(if (i32.eqz ${checks.reduce((a, c) => `(i32.and ${a} ${c})`)}) (then (unreachable)))`)
 
-  if (!ctx.fills.has(target)) {
-    // Copy: the source pointer is the first part of a slice, or the pointer
-    // itself. An array held in registers is stored, element by element.
-    const src = exprToWat(value, ctx)
-    if (vu?.kind === 'array') return `${setDst}\n${storeToMemory(vu, `(local.get ${p})`, src, ctx)}`
-    let srcPtr: string
-    if (vu?.kind === 'slice') {
-      srcPtr = slicePointer(src)
-    } else {
-      srcPtr = src
+  if (copy) {
+    // An array held in registers is stored, element by element, from where
+    // it is held once the tests have passed.
+    if (vu?.kind === 'array') {
+      if (lengthChecked) checks.push(`(i32.eq (local.get ${n}) (i32.const ${vu.sizes?.[0] ?? 0}))`)
+      if (checks.length === 0) return `${setDst}\n${storeToMemory(vu, `(local.get ${p})`, src, ctx)}`
+      const temps = typeToWasm(vu).map((type) => scratchLocal(ctx, type))
+      return `${setDst}\n${setLocals(temps, src)}${trap()}\n${storeToMemory(vu, `(local.get ${p})`, temps.map((t) => `(local.get ${t})`).join(' '), ctx)}`
     }
-    return `${setDst}\n(memory.copy (local.get ${p}) ${srcPtr} ${bytes})`
+    if (srcRange) {
+      const sp = scratchLocal(ctx, 'i32')
+      const sn = scratchLocal(ctx, 'i32')
+      if (fromType?.kind === 'slice' && fromType.optional && srcRange.fits) checks.push(srcRange.fits)
+      if (lengthChecked) checks.push(`(i32.eq (local.get ${n}) (local.get ${sn}))`)
+      const setSrc = [...srcRange.setup, `(local.set ${sp} ${srcRange.first})`, `(local.set ${sn} ${srcRange.count})`].join('\n')
+      return `${setDst}\n${setSrc}${trap()}\n(memory.copy (local.get ${p}) (local.get ${sp}) ${bytes})`
+    }
+    // A slice's pointer, or a pointer to an array (of the range's length,
+    // or of one compared with it)
+    if (vu?.kind === 'slice' && lengthChecked) {
+      const sp = scratchLocal(ctx, 'i32')
+      const sn = scratchLocal(ctx, 'i32')
+      checks.push(`(i32.eq (local.get ${n}) (local.get ${sn}))`)
+      return `${setDst}\n${setLocals([sp, sn], src)}${trap()}\n(memory.copy (local.get ${p}) (local.get ${sp}) ${bytes})`
+    }
+    const srcPtr = vu?.kind === 'slice' ? slicePointer(src) : src
+    if (lengthChecked) checks.push(`(i32.eq (local.get ${n}) (i32.const ${(vu && RT.arrayLength(vu)) ?? 0}))`)
+    if (checks.length === 0) return `${setDst}\n(memory.copy (local.get ${p}) ${srcPtr} ${bytes})`
+    const sp = scratchLocal(ctx, 'i32')
+    return `${setDst}\n(local.set ${sp} ${srcPtr})${trap()}\n(memory.copy (local.get ${p}) (local.get ${sp}) ${bytes})`
   }
 
-  // An element that holds an enum is never zeros to a memory.fill: a fill
-  // would write the padding a store leaves. Each element is stored as an
-  // assignment stores it, from what is computed once before the loop: the
-  // values of the parts of a value written as variants (its tags are
-  // constants), or all the registers of any other value.
-  if (RT.enumIn(cell)) {
-    const fixed = fixedParts(cell, value, 0, ctx)
-    let set: string
-    let store: string
-    if (fixed) {
-      const sets: string[] = []
-      const held = fixed.map((part) => {
-        if (CONSTANT.test(part.value)) return part
-        const t = scratchLocal(ctx, typeToWasmSingle(part.type))
-        sets.push(`${part.value}\n(local.set ${t})`)
-        return { ...part, value: `(local.get ${t})` }
-      })
-      set = sets.join('\n')
-      store = storeParts(held, `(local.get ${p})`, ctx)
-    } else {
-      const v = exprToWat(value, ctx)
-      const temps = typeToWasm(cell).map((type) => scratchLocal(ctx, type))
-      set = [v, ...[...temps].reverse().map((t) => `(local.set ${t})`)].join('\n')
-      store = storeRegsAt(cell, `(local.get ${p})`, 0, temps.map((t) => `(local.get ${t})`), { next: 0 }, ctx)
-    }
-    return `${setDst}
+  // A fill: the range, then the value, computed once.
+  const fill = (set: string, store: string) => `${setDst}${trap()}
 ${set}
 (block $__fill_${uid}
   (loop $__fill_next_${uid}
@@ -2449,6 +2461,28 @@ ${set}
     (local.set ${p} (i32.add (local.get ${p}) (i32.const ${stride})))
     (local.set ${n} (i32.sub (local.get ${n}) (i32.const 1)))
     (br $__fill_next_${uid})))`
+
+  // An element that holds an enum is never zeros to a memory.fill: a fill
+  // would write the padding a store leaves. Each element is stored as an
+  // assignment stores it, from what is computed once before the loop: the
+  // values of the parts of a value written as variants (its tags are
+  // constants), or all the registers of any other value.
+  if (RT.enumIn(cell)) {
+    const fixed = fixedParts(cell, value, 0, ctx)
+    if (fixed) {
+      const sets: string[] = []
+      const held = fixed.map((part) => {
+        if (CONSTANT.test(part.value)) return part
+        const t = scratchLocal(ctx, typeToWasmSingle(part.type))
+        sets.push(`${part.value}\n(local.set ${t})`)
+        return { ...part, value: `(local.get ${t})` }
+      })
+      return fill(sets.join('\n'), storeParts(held, `(local.get ${p})`, ctx))
+    }
+    const v = exprToWat(value, ctx)
+    const temps = typeToWasm(cell).map((type) => scratchLocal(ctx, type))
+    const set = [v, ...[...temps].reverse().map((t) => `(local.set ${t})`)].join('\n')
+    return fill(set, storeRegsAt(cell, `(local.get ${p})`, 0, temps.map((t) => `(local.get ${t})`), { next: 0 }, ctx))
   }
 
   const v = exprToWat(value, ctx)
@@ -2459,7 +2493,7 @@ ${set}
   const isZero = !!parts && parts.every((part) => /^\((i32|i64|f32|f64)\.const (0|0x0|-?0\.0+|0e0)\)$/.test(part))
   if ((wasm.length === 1 && stride === 1) || isZero) {
     // Bytes, or zeros of any width: one memory.fill.
-    return `${setDst}\n(memory.fill (local.get ${p}) ${isZero ? '(i32.const 0)' : v} ${bytes})`
+    return `${setDst}${trap()}\n(memory.fill (local.get ${p}) ${isZero ? '(i32.const 0)' : v} ${bytes})`
   }
   // Wider elements, and elements of several values (a struct, a slice, a
   // wide integer): the value is computed once, and stored into each one.
@@ -2474,15 +2508,7 @@ ${set}
     set = [v, ...[...temps].reverse().map((t) => `(local.set ${t})`)].join('\n')
     held = temps.map((t) => `(local.get ${t})`).join(' ')
   }
-  return `${setDst}
-${set}
-(block $__fill_${uid}
-  (loop $__fill_next_${uid}
-    (br_if $__fill_${uid} (i32.eqz (local.get ${n})))
-    ${storeToMemory(cell, `(local.get ${p})`, held, ctx)}
-    (local.set ${p} (i32.add (local.get ${p}) (i32.const ${stride})))
-    (local.set ${n} (i32.sub (local.get ${n}) (i32.const 1)))
-    (br $__fill_next_${uid})))`
+  return fill(set, storeToMemory(cell, `(local.get ${p})`, held, ctx))
 }
 
 // &items[i]: the element's address. For an optional result (?*T, when the
@@ -2799,7 +2825,9 @@ function ifExprToWat(expr: AST.IfExpr, ctx: CodegenContext): string {
   const resultStr = resultTypes.length > 0 ? `(result ${resultTypes.join(' ')})` : ''
   const hasResult = resultTypes.length > 0
   const first = ifArm(expr, ctx, hasResult)
-  const otherwise = expr.else_ ? bodyToWat(expr.else_, ctx, hasResult) : ''
+  // An if with a value and no else is a chain of if lets that takes every
+  // variant apart: a tag none of them has traps.
+  const otherwise = expr.else_ ? bodyToWat(expr.else_, ctx, hasResult) : hasResult ? '(unreachable)' : ''
   const elifs: Arm[] = []
   for (let i = expr.elifs.length - 1; i >= 0; i--) elifs.unshift(ifArm(expr.elifs[i], ctx, hasResult))
   return testChain(
@@ -3116,81 +3144,6 @@ function repeatToWat(expr: AST.RepeatExpr, ctx: CodegenContext): string {
   return `(i32.const 0)`
 }
 
-function matchToWat(expr: AST.MatchExpr, ctx: CodegenContext): string {
-  const enumType = lookupExprType(expr.subject, ctx)
-  if (enumType && unwrap(enumType).kind === 'enum') return matchEnumToWat(expr, enumOf(enumType), ctx)
-  let subject = exprToWat(expr.subject, ctx)
-  const subjectType = lookupExprType(expr.subject, ctx)
-  const subjectTypes = subjectType ? typeToWasm(subjectType) : ['i32']
-  // Each arm's test reads the subject again. Anything but a plain read (a
-  // call, arithmetic) is evaluated once, into a scratch local.
-  let setup = ''
-  if (subjectTypes.length !== 1) {
-    // A slice, a tuple, nothing at all: only `_` takes a subject that isn't
-    // one wasm value, so no arm reads it and it needs no local. It is still
-    // evaluated, for what it does, unless all it does is read.
-    if (!/^(?:\((?:local\.get|global\.get|[if](?:32|64)\.const) [^\s()]+\)\s*)*$/.test(subject)) {
-      setup = `${[subject, ...subjectTypes.map(() => '(drop)')].join('\n')}\n`
-    }
-  } else if (!/^\((?:local\.get|global\.get|[if](?:32|64)\.const) [^\s()]+\)$/.test(subject)) {
-    const local = `$__match_${scratchId(expr.span.start)}`
-    setup = `(local.set ${local} ${subject})\n`
-    subject = `(local.get ${local})`
-  }
-  // Patterns are compared in the subject's type.
-  const wt = subjectTypes[0] ?? 'i32'
-  const type = lookupExprType(expr, ctx)
-  const resultTypes = type ? typeToWasm(type) : []
-  const resultStr = resultTypes.length > 0 ? `(result ${resultTypes.join(' ')})` : ''
-
-  // One if for each arm, nested (or, for many, flat: testChain)
-  // Could optimize to br_table for consecutive integers
-  let otherwise = '(unreachable)'
-  let tested: [string, string][] = []
-
-  for (let i = expr.arms.length - 1; i >= 0; i--) {
-    const arm = expr.arms[i]
-
-    // Check if this is a wildcard (default) pattern
-    const isWildcard = arm.patterns.some((p) => p.kind === 'wildcard')
-
-    const body =
-      arm.body.kind === 'Block' || arm.body.kind === 'ArrowBody'
-        ? bodyToWat(arm.body, ctx, resultTypes.length > 0)
-        : resultTypes.length > 0 ? exprToWat(arm.body, ctx) : discardedExprToWat(arm.body, ctx)
-
-    if (isWildcard) {
-      // The arms after it are never reached.
-      otherwise = body
-      tested = []
-    } else {
-      // Generate condition for patterns
-      const conditions = arm.patterns.map((p) => {
-        if (p.kind === 'literal') {
-          const litValue =
-            p.value.kind === 'int' || p.value.kind === 'float'
-              ? `(${wt}.const ${p.value.kind === 'float' ? floatConstText(wt, p.value) : numberText(p.value.value)})`
-              : p.value.kind === 'bool'
-                ? `(i32.const ${p.value.value ? 1 : 0})`
-                : '(i32.const 0)'
-          return `(${wt}.eq ${subject} ${litValue})`
-        }
-        return '(i32.const 0)'
-      })
-
-      // Combine with OR
-      const cond =
-        conditions.length === 1
-          ? conditions[0]
-          : conditions.reduce((acc, c) => `(i32.or ${acc} ${c})`)
-
-      tested.unshift([cond, body])
-    }
-  }
-
-  return setup + testChain(tested, otherwise, resultStr, (test, then, rest) => `(if ${resultStr} ${test} (then ${then}) (else ${rest}))`, ctx)
-}
-
 // A value of an enum as registers that can be read more than once (a
 // variable's, a global's, a field of one held by value, as they are; anything
 // else, a subject in memory among them, evaluated once into scratch locals,
@@ -3205,14 +3158,14 @@ function enumRegisters(value: AST.Expr, e: RT.EnumRT, ctx: CodegenContext): [str
 }
 
 // The test that a value is the variant a pattern names
-function variantTest(pattern: AST.MatchPattern, tag: string, ctx: CodegenContext): string {
+function variantTest(pattern: AST.LetPattern, tag: string, ctx: CodegenContext): string {
   const k = ctx.patternVariants?.get(pattern)
   if (k === undefined) throw new Error('a variant pattern the checker did not resolve')
   return `(i32.eq ${tag} (i32.const ${k}))`
 }
 
 // The sets of the names a variant pattern binds, each from its slots
-function patternBindingsToWat(pattern: AST.MatchPattern, e: RT.EnumRT, regs: string[], ctx: CodegenContext): string[] {
+function patternBindingsToWat(pattern: AST.LetPattern, e: RT.EnumRT, regs: string[], ctx: CodegenContext): string[] {
   if (pattern.kind !== 'constructor') return []
   const k = ctx.patternVariants?.get(pattern)
   if (k === undefined) return []
@@ -3248,9 +3201,9 @@ function patternBindingsToWat(pattern: AST.MatchPattern, e: RT.EnumRT, regs: str
 }
 
 // Runs `emit` with the names a pattern binds standing for their locals
-function withPatternBindings<T>(pattern: AST.MatchPattern, ctx: CodegenContext, emit: () => T): T {
+function withPatternBindings<T>(pattern: AST.LetPattern, ctx: CodegenContext, emit: () => T): T {
   const bound: [string, string[]][] = []
-  const visit = (p: AST.MatchPattern) => {
+  const visit = (p: AST.LetPattern) => {
     if (p.kind !== 'constructor') return
     for (const part of p.elements) {
       const binding = partBinding(part)
@@ -3261,44 +3214,6 @@ function withPatternBindings<T>(pattern: AST.MatchPattern, ctx: CodegenContext, 
   visit(pattern)
   const run = (i: number): T => (i >= bound.length ? emit() : withBinding(ctx, bound[i][0], bound[i][1], () => run(i + 1)))
   return run(0)
-}
-
-// A match on an enum (reference 5.4): the subject is evaluated once; the arms
-// are nested ifs (flat for many, testChain), the first outermost, each
-// testing the tag for the variants its patterns name (or-ed for several), its
-// then setting its bindings from their slots and then running its body. The
-// first arm that lists _ is the else of the arm before it, and the arms after
-// it are not compiled; with none, the innermost else is (unreachable): a tag
-// no variant has traps.
-function matchEnumToWat(expr: AST.MatchExpr, e: RT.EnumRT, ctx: CodegenContext): string {
-  const [setup, regs] = enumRegisters(expr.subject, e, ctx)
-  const tag = regs[0]
-  const type = lookupExprType(expr, ctx)
-  const resultTypes = type ? typeToWasm(type) : []
-  const resultStr = resultTypes.length > 0 ? `(result ${resultTypes.join(' ')})` : ''
-  const bodyOf = (arm: AST.MatchArm) =>
-    arm.body.kind === 'Block' || arm.body.kind === 'ArrowBody'
-      ? bodyToWat(arm.body, ctx, resultTypes.length > 0)
-      : resultTypes.length > 0 ? exprToWat(arm.body, ctx) : discardedExprToWat(arm.body, ctx)
-  const last = expr.arms.findIndex((arm) => arm.patterns.some((p) => p.kind === 'wildcard'))
-  const arms = last < 0 ? expr.arms : expr.arms.slice(0, last + 1)
-  let otherwise = '(unreachable)'
-  const tested: [string, string][] = []
-  for (let i = arms.length - 1; i >= 0; i--) {
-    const arm = arms[i]
-    if (i === last) {
-      otherwise = bodyOf(arm)
-      continue
-    }
-    const tests = arm.patterns.map((p) => variantTest(p, tag, ctx))
-    const cond = tests.reduce((acc, c) => `(i32.or ${acc} ${c})`)
-    const only = arm.patterns.length === 1 ? arm.patterns[0] : null
-    const sets = only ? patternBindingsToWat(only, e, regs, ctx) : []
-    const body = only ? withPatternBindings(only, ctx, () => bodyOf(arm)) : bodyOf(arm)
-    tested.unshift([cond, [...sets, body].join(' ')])
-  }
-  const result = testChain(tested, otherwise, resultStr, (test, then, rest) => `(if ${resultStr} ${test}\n(then ${then})\n(else ${rest}))`, ctx)
-  return setup ? `${setup}\n${result}` : result
 }
 
 function sizeofToWat(expr: AST.SizeofExpr, ctx: CodegenContext): string {
@@ -3326,8 +3241,8 @@ export function stmtToWat(stmt: AST.Statement, ctx: CodegenContext): string {
       return ''
     case 'LetStmt':
       return letToWat(stmt, ctx)
-    case 'SetStmt':
-      return setToWat(stmt, ctx)
+    case 'PatternAssign':
+      return patternAssignToWat(stmt, ctx)
     case 'AssignmentStmt':
       return assignToWat(stmt, ctx)
     case 'ReturnStmt':
@@ -3460,21 +3375,6 @@ function dropped(value: string, type: ResolvedType | undefined): string {
 }
 
 function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
-  if (!stmt.value) {
-    enterDeclared(stmt, ctx)
-    // A variable given no value starts at zero, or none, each time its
-    // declaration runs (3.3). Wasm zeroes a local once per call, so only in
-    // a loop is it set again, on every pass.
-    const inLoop = (ctx.repeated ?? 0) > 0 || (ctx.deferFrames?.some((frame) => frame.loop) ?? false)
-    const sets: string[] = []
-    for (const [, names] of ctx.declared?.get(stmt) ?? []) {
-      for (const n of names) {
-        const wasm = ctx.claimed?.get(n)?.split(' ').at(-1)
-        if (wasm && inLoop) sets.push(`(local.set $${n} ${zeroOf(wasm)})`)
-      }
-    }
-    return sets.join('\n')
-  }
   // The value is computed before the variable is there.
   const valueWat = exprToWat(stmt.value, ctx)
   enterDeclared(stmt, ctx)
@@ -3521,33 +3421,18 @@ function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
   return ''
 }
 
-function setToWat(stmt: AST.SetStmt, ctx: CodegenContext): string {
+function patternAssignToWat(stmt: AST.PatternAssign, ctx: CodegenContext): string {
   const value = exprToWat(stmt.value, ctx)
-  // set names variables that are there already: locals or globals, each
-  // found where its name is written (a test's import by its declaration)
+  // The pattern names variables that are there already: locals or
+  // globals, each found where its name is written (a test's import by its
+  // declaration)
   const registers = (name: string, at: number) => registersOf({ kind: 'IdentExpr', name, span: { start: at, end: at + name.length } }, ctx)
-
-  if (stmt.pattern.kind === 'IdentPattern' && stmt.pattern.name === '_') return dropped(value, lookupExprType(stmt.value, ctx))
-
-  if (stmt.pattern.kind === 'IdentPattern') {
-    // set x = v is x = v.
-    const regs = registers(stmt.pattern.name, stmt.pattern.span.start)
-    if (regs) return setRegisters(regs, value)
-    return `(local.set $${stmt.pattern.name} ${value})`
+  const valueType = lookupExprType(stmt.value, ctx)
+  const tupleType = valueType && unwrap(valueType)
+  if (!tupleType || tupleType.kind !== 'tuple') {
+    throw new Error(`Missing tuple type for the pattern at offset ${stmt.pattern.span.start}`)
   }
-
-  if (stmt.pattern.kind === 'TuplePattern') {
-    // Get tuple type from the value expression
-    const valueType = lookupExprType(stmt.value, ctx)
-    const tupleType = valueType && unwrap(valueType)
-    if (!tupleType || tupleType.kind !== 'tuple') {
-      throw new Error(`Missing tuple type for set pattern at offset ${stmt.pattern.span.start}`)
-    }
-
-    return `${value}\n${tuplePatternSets(stmt.pattern, tupleType, ctx, registers)}`
-  }
-
-  return ''
+  return `${value}\n${tuplePatternSets(stmt.pattern, tupleType, ctx, registers)}`
 }
 
 function coerceWasmType(wat: string, fromWt: string, toWt: string, signed: boolean): string {
@@ -4048,7 +3933,7 @@ function funcToWatOnce(
   if (!funcType || funcType.kind !== 'func') {
     throw new Error(`Function ${name} not found in symbols`)
   }
-  const captured = nestedInfo ?? checkResult.instanceHidden.get(name)
+  const captured = nestedInfo
 
   // Flatten parameters
   const params: string[] = []
@@ -4080,7 +3965,7 @@ function funcToWatOnce(
     const names = claimLocals(ctx, v.name, v.type, null, false, `capture${v.id} `, true)
     for (const [i, n] of names.entries()) params.push(`(param $${n} ${wasmTypes[i]})`)
     ctx.captureRegs.set(v.id, names)
-    if (nestedInfo && !nestedInfo.hidden.has(v.id)) ctx.params.set(v.name, names)
+    ctx.params.set(v.name, names)
   }
 
   // Flatten returns and add named returns as locals. The variables written
@@ -4324,13 +4209,6 @@ function collectLocals(
     if (stmt.kind === 'LetStmt') ctx.locals.set(name, names)
   }
 
-  // A `let` without a value shares its locals with no other variable: it is
-  // a variable of its own, and does not start as what a loop or a `let` of
-  // its name before it left there (`for c in 3 { }` then `let c: u32`).
-  function unshared(stmt: AST.LetStmt): string {
-    return stmt.value ? '' : `let ${stmt.span.start} `
-  }
-
   // Declare locals for each element of a tuple pattern, and for the elements
   // of an element that is a tuple pattern itself.
   function declarePattern(stmt: AST.LetStmt, pattern: AST.TuplePattern, tupleType: RT.TupleRT) {
@@ -4348,7 +4226,7 @@ function collectLocals(
       const name = elem.kind === 'named' ? elem.binding ?? elem.field : (elem.pattern as AST.IdentPattern).name
       if (name === '_') continue
       // Multi-value fields (slices, tuples) flatten like lets: rest_ptr, rest_len.
-      declare(stmt, name, claimLocals(ctx, name, field.type, locals, false, unshared(stmt), !stmt.value))
+      declare(stmt, name, claimLocals(ctx, name, field.type, locals))
     }
   }
 
@@ -4363,7 +4241,7 @@ function collectLocals(
         if (!type) {
           throw new Error(`Missing type for local '${name}' at offset ${stmt.pattern.span.start}`)
         }
-        declare(stmt, name, claimLocals(ctx, name, type, locals, true, unshared(stmt), !stmt.value))
+        declare(stmt, name, claimLocals(ctx, name, type, locals, true))
       } else if (stmt.pattern.kind === 'TuplePattern') {
         // Get the overall tuple type from the pattern
         const tupleType = checkResult.types.get(typeKey(stmt.pattern.span.start, stmt.pattern.kind))
@@ -4421,7 +4299,7 @@ function collectLocals(
       }
     }
     // Handle let and set statements that may have coalesce/if expressions in value
-    if ((stmt.kind === 'LetStmt' || stmt.kind === 'SetStmt') && stmt.value) {
+    if (stmt.kind === 'LetStmt' || stmt.kind === 'PatternAssign') {
       visitExpr(stmt.value)
     }
     if (stmt.kind === 'ReturnStmt' && stmt.value) {
@@ -4434,7 +4312,7 @@ function collectLocals(
 
   // The locals of the names a variant pattern binds, each of its field's
   // type: seen in its arm or branch only.
-  function patternLocals(pattern: AST.MatchPattern, kind: string) {
+  function patternLocals(pattern: AST.LetPattern, kind: string) {
     if (pattern.kind !== 'constructor') return
     for (const part of pattern.elements) {
       const binding = partBinding(part)
@@ -4534,19 +4412,6 @@ function collectLocals(
     // it needs.
     if (expr.kind === 'RepeatExpr') {
       visitExpr(expr.value)
-    }
-    if (expr.kind === 'MatchExpr') {
-      // Where the subject is kept when it's more than a plain read.
-      const subjectType = checkResult.exprTypes.get(expr.subject)
-      if (subjectType && typeToWasm(subjectType).length === 1) {
-        locals.push({ name: `__match_${scratchId(expr.span.start)}`, type: typeToWasm(subjectType)[0] })
-      }
-      visitExpr(expr.subject)
-      for (const arm of expr.arms) {
-        if (arm.patterns.length === 1) patternLocals(arm.patterns[0], 'match ')
-        if (arm.body.kind === 'Block' || arm.body.kind === 'ArrowBody') visitBody(arm.body)
-        else visitExpr(arm.body)
-      }
     }
     if (expr.kind === 'GroupExpr') {
       visitExpr(expr.expr)
@@ -5195,9 +5060,7 @@ function globalToWat(decl: AST.GlobalDecl, ctx: CodegenContext): string {
   const wasmTypes = typeToWasm(type)
   // The initializer is one constant instruction for each wasm value: exprToWat
   // emits the checker's value for each constant in it.
-  const init = decl.value
-    ? exprToWat(decl.value, ctx)
-    : wasmTypes.map(zeroOf).join(' ')
+  const init = exprToWat(decl.value, ctx)
   const inits = trySplitMultiValue(init, wasmTypes.length)
   if (!inits) throw new Error(`global '${name}' needs a constant for each of its ${wasmTypes.length} values`)
 

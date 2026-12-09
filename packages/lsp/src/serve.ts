@@ -100,7 +100,7 @@ function setTargets(module: Module): Set<number> {
       else add(element.pattern);
     }
   };
-  walkModule(module, { visitSetStmt: (stmt) => add(stmt.pattern) });
+  walkModule(module, { visitPatternAssign: (stmt) => add(stmt.pattern) });
   return found;
 }
 

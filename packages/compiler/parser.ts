@@ -231,7 +231,7 @@ function extractError(
 
   // Function syntax Encantis does not have gets a sentence saying what is
   // written instead, in place of the list of what was expected.
-  const sentence = unsupportedFunctionSyntax(source, pos, expectedText) ?? removedForm(source, pos)
+  const sentence = missingValue(source, pos) ?? unsupportedFunctionSyntax(source, pos, expectedText) ?? removedForm(source, pos)
   if (sentence) {
     const lines = matchResult.message.split('\n')
     let last = lines.length - 1
@@ -335,11 +335,24 @@ function excerpt(source: string, at: number): string {
   return out.join('\n')
 }
 
+// The sentence for a let or a global that ends where its value would start:
+// every let and global takes a value. Null for any other syntax error.
+function missingValue(source: string, pos: number): string | null {
+  const before = source.slice(0, pos).trimEnd()
+  const line = before.slice(before.lastIndexOf('\n') + 1)
+  const declared = /^\s*(let|global)\s+[^=]*$/.exec(line)
+  if (!declared || /^[=,]/.test(source.slice(pos))) return null
+  return declared[1] === 'let' ? 'a let takes a value: let x: T = v' : 'a global takes a value: global x: T = v'
+}
+
 // The sentence for a syntax error at `pos` that is a form the language had
 // and no longer has, saying what is written instead; null for any other.
 function removedForm(source: string, pos: number): string | null {
   const here = source.slice(pos)
   const before = source.slice(0, pos).trimEnd()
+  if (/^set(?!\w)/.test(here)) return 'set was removed: assign through a pattern, (a, b) = v, or to one variable, x = v'
+  if (/^match(?!\w)/.test(here)) return 'match was removed: write if, elif and else, and take an enum apart with if let and elif let, if let Rgb(r, g, b) = c { ... } elif let Gray(v) = c { ... }'
+  if (here.startsWith(',') && /(^|\W)let\s+[a-z_]\w*$/.test(before)) return 'a let takes several names in parentheses: let (a, b) = v'
   if (/^host(?!\w)/.test(here) && before.endsWith('=')) return 'host types (type X = host) were removed'
   if (/^i(128|256|512)(?!\w)/.test(here)) return `${here.slice(0, 4)} was removed: the wide integers are unsigned, u128, u256 and u512`
   if (/^(int|float)\(/.test(here)) return `${here.startsWith('int') ? 'int(N)' : 'float(N)'} was removed: the type of a constant is not written`
