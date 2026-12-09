@@ -3750,7 +3750,7 @@ class CheckContext {
       for (const item of elementsOf(e)) {
         const inner = bare(item)
         const laid = apart && (inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr') && runtime(inner)
-        if (laid || (copied && cells(inner).some(runtime))) {
+        if (laid || (copied && cells(inner).length > 0 && runtime(inner))) {
           this.error(item.span.start, `an element of ${typeToString(expected)} is laid out at compile time: its values must be constants`)
         }
       }

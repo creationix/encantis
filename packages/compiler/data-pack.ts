@@ -699,11 +699,17 @@ function ownCells(element: ResolvedType, value: AST.Expr): boolean {
     if (u.kind === 'enum') return u.variants.some((v) => v.fields?.some((f) => holds(f.type)) ?? false)
     return false
   }
-  let e = ungroup(value)
-  while (e.kind === 'AnnotationExpr') e = ungroup(e.expr)
-  const makes = isMutExpr(value) || e.kind === 'ArrayExpr' || e.kind === 'RepeatExpr' || e.kind === 'TupleExpr' || e.kind === 'CallExpr' ||
-    (e.kind === 'LiteralExpr' && e.value.kind === 'string') || (e.kind === 'UnaryExpr' && e.op === '&')
-  return makes && holds(element)
+  // A struct makes one where one of its values does: (p: 0 as *mut u8)
+  // makes none, and repeats as its bytes do.
+  const makes = (x: AST.Expr): boolean => {
+    let v = ungroup(x)
+    while (v.kind === 'AnnotationExpr') v = ungroup(v.expr)
+    if (isMutExpr(x) || v.kind === 'ArrayExpr' || v.kind === 'RepeatExpr' || (v.kind === 'LiteralExpr' && v.value.kind === 'string') || (v.kind === 'UnaryExpr' && v.op === '&')) return true
+    if (v.kind === 'TupleExpr') return v.elements.some((a) => !!a.value && makes(a.value))
+    if (v.kind === 'CallExpr') return v.args.some((a) => !!a.value && makes(a.value))
+    return false
+  }
+  return holds(element) && makes(value)
 }
 
 // (x) is x: parentheses around one expression parse as a group or a
@@ -1023,7 +1029,9 @@ function buildFieldBytes(expr: AST.Expr, fieldType: ResolvedType, builder: DataS
     // In a later copy of a repeated value it is laid out again, a cell of
     // the copy's own.
     const own = isString || builder.freshCells ? null : builder.dataRef?.((lit as { dataId?: number }).dataId ?? lit.span.start)
-    if (own && t.kind === 'slice') return bytesOf(concatBytes([serializeI32(own.ptr), serializeI32(count)]))
+    // Among numbers its strings and arrays are spread: its length is what
+    // is laid out.
+    if (own && t.kind === 'slice') return bytesOf(concatBytes([serializeI32(own.ptr), serializeI32(unwrap(t.element).kind === 'primitive' ? literalLength(own, t.element) : count)]))
     if (own && t.kind === 'pointer') return bytesOf(serializeI32(own.ptr))
     // A literal given for a mutable pointer or slice is a copy of its own.
     // Its length is the elements laid out, a string among bytes spread.

@@ -1260,7 +1260,7 @@ cannot assign (int(1), int(2)) to *Pt
 an element of *[2]*[2]i32 is laid out at compile time: its values must be constants
 ```
 
-A cell repeated for mutable pointers, alone or in a struct or a row, is laid out again for each copy, at compile time: its values are constants too. A pointer that is no cell is copied as it is.
+A cell repeated for mutable pointers, alone or in a struct or a row, is laid out again for each copy, at compile time: its values are constants too, and so are the other values of a struct that holds one. A pointer that is no cell is copied as it is.
 
 ```ents
 type Pt = (x: i32, y: i32)

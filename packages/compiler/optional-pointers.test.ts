@@ -500,6 +500,15 @@ describe('the pointer model, found in review', () => {
       }
     `)
     expect(v.f()).toBe(77)
+    const u = await run(`
+      type S = (s: []mut u8, n: u32)
+      type Q = (p: *mut u8, n: u32)
+      data b: *[2]S = [(s: mut ["ab", "cd"], n: 0); 2]
+      data q: *[1000]Q = [(p: 0 as *mut u8, n: 0); 1000]
+      export func f() -> u32 => b[0].s.len * 10 + b[1].s.len + q[999].n
+    `)
+    expect(u.f()).toBe(44)
+    expect(errorsOf('type P = (p: *mut u32, n: u32)\nexport func f(x: u32) -> *[2]P => &[(p: mut 7, n: x); 2]')).toEqual(['an element of *[2]P is laid out at compile time: its values must be constants'])
     expect(errorsOf('type P = (a: *mut [1]u32)\nexport func f(x: u32) -> *[2]P => &[(a: mut [x]); 2]\nexport func g(p: *mut [1]u32) -> *[2]P => &[(a: p); 2]')).toEqual(['an element of *[2]P is laid out at compile time: its values must be constants'])
     expect(errorsOf('type Q = (x: u32, y: u32)\nexport func g(x: u32) -> *[2][1]*mut Q => &[[mut (x, 2)]; 2]')).toEqual(['an element of *[2][1]*mut Q is laid out at compile time: its values must be constants'])
     expect(errorsOf('type P = (x: u32, y: u32)\nexport func f(x: u32) -> *[2]*mut P => &[mut (x, 2); 2]')).toEqual(['an element of *[2]*mut P is laid out at compile time: its values must be constants'])
