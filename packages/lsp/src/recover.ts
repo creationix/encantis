@@ -117,7 +117,7 @@ export function recoverParse(text: string, parse: (text: string) => ParseResult,
     leftOut.push(next.span);
   }
   // What parses is the rest as it is written: no declaration runs into what
-  // was left out (a line in a template's text can look like a declaration).
+  // was left out (a line in a string's text can look like a declaration).
   const module = result.module;
   if (module.decls.some((decl) => leftOut.some((out) => decl.span.start < out.end && out.start < decl.span.end))) return null;
   // One span for what was left out at one place

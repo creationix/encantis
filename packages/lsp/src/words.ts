@@ -8,7 +8,7 @@
 export const KEYWORDS: ReadonlySet<string> = new Set([
   'if', 'elif', 'else', 'while', 'for', 'in', 'loop', 'match', 'break', 'continue', 'return', 'when', 'defer',
   'func', 'let', 'set', 'global', 'data', 'def', 'type', 'enum', 'import', 'export', 'memory', 'mut',
-  'as', 'true', 'false', 'int', 'float', 'sizeof', 'comptime', 'assert', 'test',
+  'as', 'true', 'false', 'sizeof', 'comptime', 'assert', 'test',
 ]);
 
 // Builtin function signatures for hover display
@@ -65,11 +65,8 @@ export const TYPE_DOCS: Record<string, string> = {
   u32: '32-bit unsigned integer',
   i64: '64-bit signed integer',
   u64: '64-bit unsigned integer',
-  i128: '128-bit signed integer (SIMD v128)',
   u128: '128-bit unsigned integer (SIMD v128)',
-  i256: '256-bit signed integer (2x SIMD v128)',
   u256: '256-bit unsigned integer (2x SIMD v128)',
-  i512: '512-bit signed integer (4x SIMD v128)',
   u512: '512-bit unsigned integer (4x SIMD v128)',
   f32: '32-bit floating point',
   f64: '64-bit floating point',

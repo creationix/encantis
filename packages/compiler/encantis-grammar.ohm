@@ -114,8 +114,7 @@ Encantis {
   // Definitions
   // ============================================================================
 
-  DefDecl = def ident ":" Type Assign  -- typed
-           | def ident Assign          -- bare
+  DefDecl = def ident Assign
 
   DataDecl = data ident ":" Type Assign  -- typed
            | data ident Assign           -- bare
@@ -130,15 +129,14 @@ Encantis {
   // Memory
   // ============================================================================
 
-  MemoryDecl = memory intLiteral intLiteral?  -- sized
-             | memory                          -- bare
+  MemoryDecl = memory intLiteral  -- sized
+             | memory             -- bare
 
   // ============================================================================
   // Tests
   // ============================================================================
 
-  TestDecl = "test" stringLiteral TestBlock  -- named
-           | "test" TestBlock               -- anonymous
+  TestDecl = "test" stringLiteral TestBlock
 
   TestBlock = "{" TestItem* "}"
 
@@ -166,8 +164,8 @@ Encantis {
            | "?" "*" Type                      -- optPointer
            | "?" typeApplyHead NonemptyListOf<TypeArg, ","> ")"  -- optApply
            | "?" typeIdent                     -- optNamed
-           | "[" arrayFramings "]" mut Type     -- arrayMut
-           | "[" arrayFramings "]" Type        -- array
+           | "[" arrayFraming "]" mut Type     -- arrayMut
+           | "[" arrayFraming "]" Type        -- array
            | ~BracketForm "[" Expr "]" mut Type  -- lengthMut
            | ~BracketForm "[" Expr "]" Type     -- length
            | ~BracketForm "[" typeIdent "]" mut Type  -- lengthUpperMut
@@ -179,11 +177,9 @@ Encantis {
            | "*" mut Type                      -- pointerMut
            | "*" Type                          -- pointer
            | "(" FieldList? ")"                -- composite
-           | ComptimeType                      -- comptimeScalar
            | rangedHead Expr ")"               -- rangedComputed
            | rangedUnsigned                    -- rangedPrimitive
            | PrimitiveType                     -- primitive
-           | host                              -- host
            | typeApplyHead NonemptyListOf<TypeArg, ","> ")"  -- apply
            | typeIdent                         -- named
 
@@ -208,18 +204,12 @@ Encantis {
   TypeArg = Type &("," | ")")  -- type
           | Expr               -- value
 
-        // Lengths and Framing: single or x-separated for multi-dimensional
-        // [_]T = inferred, [5]T = 5 elements, [12x16]T = 12×16 packed
-        // [!x!]T = double null-terminated (2D), [5x?]T = 5 elements, LEB128-prefixed
-        arrayFramings = arrayFraming ("x" arrayFraming)*
-
-        // Single length: _ (inferred) or decimal digits. A number with a
-        // radix prefix is no dimension: [0x10] is the length 16, read as an
-        // expression by BaseType_length.
-        arrayFraming = "_"                               -- inferred
-                    | ~("0" ("x" | "o" | "b")) digit+  -- explicit
-                    | "!"                                -- nullTerminated
-                    | "?"                                -- leb128Prefixed
+  // A length in decimal digits, [5]T, or a framing: [!]T is null-terminated,
+  // [?]T LEB128-prefixed. A number with a radix prefix is no length here:
+  // [0x10] is the length 16, read as an expression by BaseType_length.
+  arrayFraming = ~("0" ("x" | "b")) digit+  -- explicit
+               | "!"                       -- nullTerminated
+               | "?"                       -- leb128Prefixed
 
   UnsignedType = "u512" | "u256" | "u128" | "u64" | "u32" | "u16" | "u8"
 
@@ -230,13 +220,10 @@ Encantis {
   rangedHead = unsignedName "#("
   unsignedName = "u512" | "u256" | "u128" | "u64" | "u32" | "u16" | "u8"
 
-  PrimitiveType = "i512" | "i256" | "i128" | "i64" | "i32" | "i16" | "i8"
+  PrimitiveType = "i64" | "i32" | "i16" | "i8"
                 | UnsignedType
                 | "f32" | "f64"
                 | "bool"
-
-  ComptimeType = int "(" intLiteral ")"      -- int
-               | float "(" floatLiteral ")"  -- float
 
   // ============================================================================
   // Statements
@@ -277,14 +264,14 @@ Encantis {
 
   discard = "_" ~identChar
 
-  WhileStmt = while Expr Body
+  WhileStmt = while Expr Block
 
-  ForStmt = for ForBinding in Expr Body
+  ForStmt = for ForBinding in Expr Block
 
   ForBinding = bindingName "," bindingName  -- withIndex
              | bindingName                  -- valueOnly
 
-  LoopStmt = loop Body
+  LoopStmt = loop Block
 
   ReturnStmt = return Expr? WhenClause?
 
@@ -301,7 +288,6 @@ Encantis {
   AssignmentStmt = LValue assignOp Expr
 
   assignOp = "<<<=" | ">>>=" | "<<=" | ">>="
-           | "+|=" | "-|=" | "*|="
            | "+=" | "-=" | "*=" | "/=" | "%="
            | "&=" | "|=" | "^="
            | "="
@@ -390,13 +376,13 @@ Encantis {
   AddExpr = AddExpr addOp MulExpr  -- add
           | MulExpr
 
-  addOp = "+|" | "-|" | "+" | "-"
+  addOp = "+" | "-"
 
   // Multiplication/Division
   MulExpr = MulExpr mulOp UnaryExpr  -- mul
           | UnaryExpr
 
-  mulOp = "*|" | "*" | "/" | "%"
+  mulOp = "*" | "/" | "%"
 
   // Unary
   UnaryExpr = "-" UnaryExpr   -- neg
@@ -419,9 +405,7 @@ Encantis {
   // Primary (atoms)
   PrimaryExpr = IfExpr
               | MatchExpr
-              | TemplateLiteral
               | ArrayLiteral
-              | sizeof data           -- sizeofData
               | sizeof "(" Type ")"  -- sizeof
               | "(" ArgList ")"      -- tupleOrStruct
               | "(" Expr ")"         -- group
@@ -433,22 +417,6 @@ Encantis {
               | literal
               | ident
 
-  // Template literal: `text ${expr} text`
-  // Lexical tokens consume entire text spans with their delimiters
-  // Syntactic layer handles expression parsing between tokens
-  TemplateLiteral = noSubTemplate                                         -- plain
-                  | templateHead Expr (templateMiddle Expr)* templateTail  -- interpolated
-
-  noSubTemplate = "`" templateChar* "`"
-  templateHead = "`" templateChar* "${"
-  templateMiddle = "}" templateChar* "${"
-  templateTail = "}" templateChar* "`"
-
-  templateChar = "\\`"                          -- escapeTick
-               | "\\${"                        -- escapeDollar
-               | escapeSeq                      -- escape
-               | ~("`" | "${" | "\\") any -- plain
-
   // Array literal: [expr, expr, ...] or [expr; count]
   ArrayLiteral = "[" Expr ";" Expr "]"          -- repeat
                | "[" ListOf<Expr, ","> ","? "]" -- list
@@ -457,13 +425,13 @@ Encantis {
   // If Expression / Branches
   // ============================================================================
 
-  IfExpr = if let MatchPattern "=" Expr Body ElifBranch* ElseBranch?  -- ifLet
-         | if Expr Body ElifBranch* ElseBranch?                       -- if
+  IfExpr = if let MatchPattern "=" Expr Block ElifBranch* ElseBranch?  -- ifLet
+         | if Expr Block ElifBranch* ElseBranch?                       -- if
 
-  ElifBranch = elif let MatchPattern "=" Expr Body  -- elifLet
-             | elif Expr Body                       -- elif
+  ElifBranch = elif let MatchPattern "=" Expr Block  -- elifLet
+             | elif Expr Block                       -- elif
 
-  ElseBranch = else Body
+  ElseBranch = else Block
 
   // ============================================================================
   // Match Expression
@@ -540,7 +508,7 @@ Encantis {
   TypeLit = &typeOnlyStart BaseType
 
   typeOnlyStart = "?" | "*" | "[*]" | "[]" | arrayPrefix | rangedHead | rangedUnsigned
-  arrayPrefix = "[" arrayFramings "]"
+  arrayPrefix = "[" arrayFraming "]"
 
   // ============================================================================
   // Literals
@@ -551,9 +519,9 @@ Encantis {
           | codepointLiteral
           | boolLiteral
 
-  // A number ends where a name could not go on: `0b102`, `0o8`, `0x1g`, a
-  // dozenal `0d12` (removed), `12a`, `1e-10` and `1.0foo` are each one
-  // malformed number, a near miss the actions refuse with what a number of
+  // A number ends where a name could not go on: `0b102`, `0x1g`, an octal
+  // `0o17` or a dozenal `0d12` (radixes removed), `12a`, `1e-10` and `1.0foo`
+  // are each one malformed number, a near miss the actions refuse with what a number of
   // that radix is, never a number that ends early followed by the rest. An
   // integer is not followed by a point and a digit either, so a float that
   // is refused never falls back to its integer part (`0..10` is a range).
@@ -569,7 +537,6 @@ Encantis {
   intLiteral = "-"?
     ( hexLiteral
     | binaryLiteral
-    | octalLiteral
     | decimalLiteral
     )
 
@@ -579,8 +546,6 @@ Encantis {
 
   binaryLiteral = "0b" binaryDigit+
 
-  octalLiteral = "0o" octalDigit+
-
   floatLiteral = "-"? digit+ "." digit+ exponent?
 
   exponent = caseInsensitive<"e"> ("+" | "-")? digit+
@@ -588,7 +553,6 @@ Encantis {
   // A string is double-quoted: bytes in memory.
   stringLiteral = utf8String
                 | hexString
-                | base64String
                 | malformedString
 
   utf8String = "\"" dqChar* "\""
@@ -597,16 +561,14 @@ Encantis {
   // or an escape is one codepoint; the parser refuses none or several.
   codepointLiteral = "'" sqChar* "'"
 
-  // Between the quotes of x"…" and b"…" only whitespace may stand beside
-  // the digits: a comment there is no comment.
+  // Between the quotes of x"…" only whitespace may stand beside the digits:
+  // a comment there is no comment.
   hexString = "x\"" (hexByte | blank)* "\""
-
-  base64String = "b\"" (base64Char | blank)* "\""
 
   blank = " " | "\t" | "\n" | "\r"
 
-  // A near miss of either, which the actions refuse with what it holds, never
-  // a name x or b followed by a string.
+  // A near miss of it, which the actions refuse with what it holds, never a
+  // name x followed by a string. b"…" is refused there too.
   malformedString = ("x" | "b") "\"" dqChar* "\""
 
   // Each kind of quote only excludes its own: "don't" and '"'.
@@ -617,14 +579,11 @@ Encantis {
          | ~("'" | "\\") any
 
   escapeSeq = "\\" "x" hexDigit hexDigit  -- hex
-            | "\\" "u" "{" hexDigit+ "}"  -- unicode
             | "\\" escapeChar             -- simple
 
   escapeChar = "n" | "t" | "r" | "\\" | "\"" | "'"
 
   hexByte = hexDigit hexDigit
-
-  base64Char = asciiLetter | digit | "+" | "/" | "="
 
   boolLiteral = true | false
 
@@ -650,14 +609,12 @@ Encantis {
   // hexDigit is built-in, but we need these custom ones
   binaryDigit = "0" | "1"
 
-  octalDigit = "0".."7"
-
   // Keywords
   keyword = (if | elif | else | while | for | in | loop | match
            | break | continue | return | when | defer
            | func | let | set | global | data | def | type | enum
            | import | export | memory | mut
-           | as | true | false | int | float | sizeof | comptime) ~identChar
+           | as | true | false | sizeof | comptime) ~identChar
 
   if = "if" ~identChar
   elif = "elif" ~identChar
@@ -687,13 +644,8 @@ Encantis {
   as = "as" ~identChar
   true = "true" ~identChar
   false = "false" ~identChar
-  int = "int" ~identChar
-  float = "float" ~identChar
   sizeof = "sizeof" ~identChar
   comptime = "comptime" ~identChar
-  // Not reserved: `host` is a type only where a type is written, and the
-  // checker takes it only as the whole of a type declaration (type X = host).
-  host = "host" ~identChar
 
   // Comments
   comment = lineComment | blockComment

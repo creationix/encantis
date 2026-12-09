@@ -1659,10 +1659,10 @@ async function runProgram(files: Record<string, string>): Promise<{ ran: string[
     if (load.errors.length > 0) throw new Error(load.errors.map((e) => e.message).join('\n'))
     const check = typecheckProgram(load.modules, path, { includeTests: true })
     if (check.errors.length > 0) throw new Error(check.errors.map((e) => e.message).join('\n'))
-    const { wat, testExports, testTitles, standIns } = programToWatWithTests(load.modules, check.results, path)
+    const { wat, testExports, testTitles } = programToWatWithTests(load.modules, check.results, path)
     const bytes = await wasmOfWat(wat)
     const module = await WebAssembly.compile(bytes)
-    const host = createTestHost(module, () => {}, undefined, bytes, standIns)
+    const host = createTestHost(module, () => {}, undefined, bytes)
     const instance = await WebAssembly.instantiate(module, host.imports)
     host.attach(instance)
     const failed: string[] = []
@@ -2667,8 +2667,8 @@ test "main" { assert m() == 1 }`
   })
 
   // What a test build leaves out lays out no data, and what only its tests
-  // lay out comes after the program's data, which keeps its addresses and
-  // its end where the build has nothing more to lay out (9.0, 12.4)
+  // lay out comes after the program's data, which keeps its addresses
+  // (9.0, 12.4)
   test('a test build lays out the data of what it builds, the program\'s first', async () => {
     const gen = `export func tag(comptime k: (u32) -> u32) -> []u8 {
   let s = "a literal of the instance, 40 bytes long"
@@ -2691,9 +2691,8 @@ test "above the program's data" {
 }
 data mine = "abcd"
 export func where_mine() -> u32 => mine as u32
-export func data_end() -> u32 => sizeof data
 test "lib's tests lay out nothing here" {
-  assert one() == 1 && where_mine() == 8 && data_end() > 12
+  assert one() == 1 && where_mine() == 8
 }
 test "an instance only this test asks for comes after" {
   assert tag(dbl).len == 40 && where_mine() == 8
@@ -2844,19 +2843,10 @@ func g(comptime T: type, x: T) -> T {
     }
     func top() -> u32 => base
   }
-  test {
-    let b2: u32 = 1
-    test "u" {
-      assert b2 == 1
-    }
-  }
 }`)).toEqual([
       'a test that holds tests runs only them: move this statement into a test of its own',
       '\'base\' is a variable of the group "out > in \\"x\\"", whose statements are never run (12.3): a test nested in it cannot use it',
       '\'base\' is a variable of the group "out > in \\"x\\"", whose statements are never run (12.3): a function declared at its top cannot use it',
-      'a test needs a name: test "what it checks" { ... }',
-      'a test that holds tests runs only them: move this statement into a test of its own',
-      '\'b2\' is a variable of a group without a name in "out", whose statements are never run (12.3): a test nested in it cannot use it',
     ])
   })
 
@@ -2934,8 +2924,8 @@ test "t3" {
       for (let k = 0; k <= nth; k++) i = src.indexOf(text, i + 1)
       return i
     }
-    expect(hoverText(hover(src, module, result, at('z\n', 0))!)).toBe('local z: u32 — captured from test "say \\"hi\\"\\u{1}"')
-    expect(hoverText(hover(src, module, result, at('y + x') + 4)!)).toBe('local x: u32 — captured from test "say \\"hi\\"\\u{1}".plain')
+    expect(hoverText(hover(src, module, result, at('z\n', 0))!)).toBe('local z: u32 — captured from test "say \\"hi\\"\\x01"')
+    expect(hoverText(hover(src, module, result, at('y + x') + 4)!)).toBe('local x: u32 — captured from test "say \\"hi\\"\\x01".plain')
     expect(hoverText(hover(src, module, result, at('z\n', 1))!)).toBe('local z: u32 — captured from test "g > inner > b"')
     expect(hoverText(hover(src, module, result, at('z\n', 2))!)).toBe('local z: u32 — captured from test "t3"')
     expect(hoverText(hover(src, module, result, at('plus(x', 1))!)).toBe('func plus: func(x: u32) -> u32 — nested in test "g > inner > b"; captures z')
@@ -3394,7 +3384,7 @@ test "${name}" {
   func plus(x: u32) -> u32 => x + z
   assert gapply(plus, 1) == 2
 }
-test "${'y'.repeat(44)}\\u{1}\\u{1}\\u{1}" {
+test "${'y'.repeat(44)}\\x01\\x01\\x01" {
   let z: u32 = 1
   func plus2(x: u32) -> u32 => x + z
   assert gapply(plus2, 1) == 2
@@ -3404,8 +3394,8 @@ test "${'y'.repeat(44)}\\u{1}\\u{1}\\u{1}" {
     const labels = result.instances.map((i) => i.label)
     expect(labels).toEqual([
       `gapply(f = test "${'x'.repeat(46)}\u{1F600}\u{1F600}...)`,
-      // Not \u{1}\u, which cut 57 characters from the start
-      `gapply(f = test "${'y'.repeat(44)}\\u{1}...)`,
+      // Not \x01\x0, which cut 57 characters from the start
+      `gapply(f = test "${'y'.repeat(44)}\\x01...)`,
     ])
     expect(labels.every((label) => label.isWellFormed())).toBe(true)
   })
@@ -3556,11 +3546,10 @@ test "t2 declares f" {
 }`,
     })).toMatchObject({ ran: ['t1 imports f', 't2 declares f'], failed: [] })
     expect(await runProgram({
-      'main.ents': `type Canvas = host
-export func f() -> u32 => 1
+      'main.ents': `export func f() -> u32 => 1
 export func callf() -> u32 => f()
 test "t" {
-  import "env" "f" func hf() -> Canvas
+  import "env" "f" func hf() -> u64
   assert callf() == 1
 }`,
     })).toMatchObject({ ran: ['t'], failed: [] })

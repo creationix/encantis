@@ -173,7 +173,7 @@ test "ok\\x01" {
 `
     await s.open(uri, text)
     const symbols = s.ask<DocumentSymbol[]>('onDocumentSymbol', { textDocument: { uri } })
-    expect(symbols.map((x) => x.name)).toEqual(['f', 'test "q\\"uote"', 'test "c\\u{1}"', 'test "ok\\u{1}"'])
+    expect(symbols.map((x) => x.name)).toEqual(['f', 'test "q\\"uote"', 'test "c\\x01"', 'test "ok\\x01"'])
     expect(symbols[1].selectionRange).toEqual({ start: { line: 1, character: 5 }, end: { line: 1, character: 14 } })
   })
 
@@ -844,10 +844,10 @@ describe('refused values, clashes and left-out declarations in the editor', () =
 
   test('a refused def, data or global hovers with no type, and so is listed', async () => {
     const file = 'file:///ws/rf.ents'
-    const text = 'global gg = -true\ndef dv: u32 = Red\nenum Color { Red, Grey(b: u8) }\ndata dk = -true\nexport func f() -> u32 {\n  let e = dv\n  let m = dk\n  return 0\n}\nfunc u(p: Nope) -> (r: Nope) { r = p }\nexport func w() -> u32 => u(1)\n'
+    const text = 'global gg = -true\ndef dv = Red\nenum Color { Red, Grey(b: u8) }\ndata dk = -true\nexport func f() -> u32 {\n  let e = dv\n  let m = dk\n  return 0\n}\nfunc u(p: Nope) -> (r: Nope) { r = p }\nexport func w() -> u32 => u(1)\n'
     const s = server()
     await s.open(file, text)
-    expect(hoverAt(s, file, text, text.indexOf('dv:'))).toBe('def dv')
+    expect(hoverAt(s, file, text, text.indexOf('dv ='))).toBe('def dv')
     expect(hoverAt(s, file, text, text.indexOf('= dv') + 2)).toBe('def dv')
     expect(hoverAt(s, file, text, text.indexOf('dk ='))).toBe('data dk')
     expect(hoverAt(s, file, text, text.indexOf('= dk') + 2)).toBe('data dk')

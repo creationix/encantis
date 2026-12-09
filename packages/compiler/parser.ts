@@ -5,6 +5,7 @@ import type * as ohm from 'ohm-js'
 import type { Module, Span } from './ast'
 import { LiteralError } from './encantis-actions'
 import { grammar, semantics } from './encantis-grammar'
+import { pieceAt } from './scan'
 
 // Re-export all AST types for consumers
 export * from './ast'
@@ -129,9 +130,8 @@ function tooDeep(source: string): number | null {
 // it). A run of prefixes ends at its operand; one before a bracket lasts as
 // long as the bracket does. `over` is where it first goes deeper than `limit`.
 export function nesting(source: string, limit = Infinity): { deepest: number; over: number | null } {
-  // For each open bracket: the levels outside it, and whether it is the ${ of
-  // a template literal, whose } goes back to the template's text.
-  const open: { levels: number; template: boolean }[] = []
+  // For each open bracket: the levels outside it
+  const open: number[] = []
   let levels = 0
   let run = 0
   let afterOperand = false
@@ -150,27 +150,12 @@ export function nesting(source: string, limit = Infinity): { deepest: number; ov
     afterOperand = false
     reach(levels + run, at)
   }
-  const openBracket = (at: number, template: boolean) => {
-    open.push({ levels, template })
+  const openBracket = (at: number) => {
+    open.push(levels)
     levels += run + 1
     run = 0
     afterOperand = false
     reach(levels, at)
-  }
-  // The text of a template literal from `i`: to its end, or into a ${
-  const templateText = (from: number): number => {
-    let i = from
-    while (i < source.length) {
-      if (source[i] === '\\') i += 2
-      else if (source[i] === '`') {
-        operand()
-        return i + 1
-      } else if (source[i] === '$' && source[i + 1] === '{') {
-        openBracket(i, true)
-        return i + 2
-      } else i++
-    }
-    return i
   }
   let i = 0
   while (i < source.length && over === null) {
@@ -185,25 +170,22 @@ export function nesting(source: string, limit = Infinity): { deepest: number; ov
       while (i < source.length && source[i] !== c) i += source[i] === '\\' ? 2 : 1
       i++
       operand()
-    } else if (c === '`') {
-      i = templateText(i + 1)
     } else if (/[A-Za-z0-9_]/.test(c)) {
       let j = i + 1
       while (j < source.length && /[A-Za-z0-9_]/.test(source[j])) j++
       if (source.slice(i, j) === 'mut') prefix(i)
       else operand()
       i = j
-    } else if (c === '[' && !afterOperand && /^\[(\*|[0-9x_!?]*)\]/.test(source.slice(i, i + 64))) {
+    } else if (c === '[' && !afterOperand && /^\[(\*|[0-9!?]*)\]/.test(source.slice(i, i + 64))) {
       prefix(i)
       i = source.indexOf(']', i) + 1
     } else if (c === '(' || c === '{' || c === '[') {
-      openBracket(i, false)
+      openBracket(i)
       i++
     } else if (c === ')' || c === ']' || c === '}') {
-      const was = open.pop()
-      levels = was?.levels ?? 0
+      levels = open.pop() ?? 0
       operand()
-      i = was?.template ? templateText(i + 1) : i + 1
+      i++
     } else if (!afterOperand && '-~!&*?^'.includes(c)) {
       prefix(i)
       i++
@@ -249,7 +231,7 @@ function extractError(
 
   // Function syntax Encantis does not have gets a sentence saying what is
   // written instead, in place of the list of what was expected.
-  const sentence = unsupportedFunctionSyntax(source, pos, expectedText)
+  const sentence = unsupportedFunctionSyntax(source, pos, expectedText) ?? removedForm(source, pos)
   if (sentence) {
     const lines = matchResult.message.split('\n')
     let last = lines.length - 1
@@ -268,6 +250,7 @@ function extractError(
 }
 
 export const NO_LAMBDAS = 'there are no lambdas: declare a nested function, func name(x: T) -> R => ..., before this statement, and call it or pass its name'
+export const BODY_IS_BLOCK = 'the body of an if, elif, else or loop is a block: write { ... } in place of => ...'
 export const FN_IS_FUNC = 'a function is declared with func: func name(x: T) -> R { ... }'
 export const FUNC_NOT_A_VALUE = 'a function is not a value: declare it as a statement, func name(x: T) -> R => ..., and call it or pass its name'
 export const EXPORT_IN_BODY = 'export is written at module level: a function declared in a body cannot be exported'
@@ -294,33 +277,19 @@ const FUNCTION_START = /^(func|export)(?!\w)/
 // the end of the input, or at the first character of a line that starts
 // with a declaration keyword, and a line at or before it starts, at its
 // first character, with func or export inside a { not closed before
-// it. Braces are counted outside comments, strings and the text of template
-// literals. Gives the first such line's offset and the line of the
+// it. Braces are counted outside comments and strings. Gives the first such line's offset and the line of the
 // outermost { open there.
 function unclosedBody(source: string, pos: number): { at: number; opened: number } | null {
   const rest = source.slice(pos)
   const atLineStart = pos === 0 || source[pos - 1] === '\n'
   if (rest.trim() !== '' && !(atLineStart && DECLARATION_START.test(rest))) return null
-  const open: { at: number; template: boolean }[] = []
+  // Where each { still open is
+  const open: number[] = []
   let i = 0
-  // The text of a template literal from `i`, to its end or into a ${
-  const templateText = (from: number): number => {
-    let k = from
-    while (k < source.length) {
-      if (source[k] === '\\') k += 2
-      else if (source[k] === '`') return k + 1
-      else if (source[k] === '$' && source[k + 1] === '{') {
-        open.push({ at: k, template: true })
-        return k + 2
-      } else k++
-    }
-    return k
-  }
   const lineOf = (at: number) => source.slice(0, at).split('\n').length
   while (i <= pos && i < source.length) {
-    if ((i === 0 || source[i - 1] === '\n') && open.some((o) => !o.template) && FUNCTION_START.test(source.slice(i, i + 8))) {
-      const outer = open.find((o) => !o.template) as { at: number }
-      return { at: i, opened: lineOf(outer.at) }
+    if ((i === 0 || source[i - 1] === '\n') && open.length > 0 && FUNCTION_START.test(source.slice(i, i + 8))) {
+      return { at: i, opened: lineOf(open[0]) }
     }
     const c = source[i]
     if (c === '/' && source[i + 1] === '/') {
@@ -332,14 +301,12 @@ function unclosedBody(source: string, pos: number): { at: number; opened: number
       i++
       while (i < source.length && source[i] !== c && source[i] !== '\n') i += source[i] === '\\' ? 2 : 1
       i++
-    } else if (c === '`') {
-      i = templateText(i + 1)
     } else if (c === '{') {
-      open.push({ at: i, template: false })
+      open.push(i)
       i++
     } else if (c === '}') {
-      const was = open.pop()
-      i = was?.template ? templateText(i + 1) : i + 1
+      open.pop()
+      i++
     } else {
       i++
     }
@@ -368,6 +335,29 @@ function excerpt(source: string, at: number): string {
   return out.join('\n')
 }
 
+// The sentence for a syntax error at `pos` that is a form the language had
+// and no longer has, saying what is written instead; null for any other.
+function removedForm(source: string, pos: number): string | null {
+  const here = source.slice(pos)
+  const before = source.slice(0, pos).trimEnd()
+  if (/^host(?!\w)/.test(here) && before.endsWith('=')) return 'host types (type X = host) were removed'
+  if (/^i(128|256|512)(?!\w)/.test(here)) return `${here.slice(0, 4)} was removed: the wide integers are unsigned, u128, u256 and u512`
+  if (/^(int|float)\(/.test(here)) return `${here.startsWith('int') ? 'int(N)' : 'float(N)'} was removed: the type of a constant is not written`
+  if (/^_\s*\]/.test(here) && before.endsWith('[')) return '[_]T was removed: write the length, [3]T'
+  if (here.startsWith('|') && /[-+*]$/.test(before)) return 'saturating operators (+| -| *|) were removed: compute in a wider type and clamp with min and max'
+  if (here.startsWith('`')) return 'template literals were removed: write the pieces as a list, &["Hi ", name, "!"]'
+  if (here.startsWith('{') && /(^|\W)test$/.test(before)) return 'a test needs a name: test "what it checks" { ... }'
+  if (here.startsWith(':') && /(^|\W)def\s+[a-z_]\w*$/.test(before)) return 'a def\'s type is written on its value: def x = 5:u32'
+  if (/^\d/.test(here) && /(^|\W)memory\s+\d+$/.test(before)) return 'memory takes one size, its pages at the start: memory 1'
+  if (/^data(?!\w)/.test(here) && /(^|\W)sizeof$/.test(before)) return 'sizeof data was removed'
+  if (here.startsWith('u{') && before.endsWith('\\')) {
+    // In single quotes a codepoint is one character, not its UTF-8 bytes
+    const literal = pieceAt(source, pos)
+    return literal && source[literal.start] === "'" ? "\\u{...} escapes were removed: write the character itself, 'é', or its number" : '\\u{...} escapes were removed: write the UTF-8 bytes, \\xHH each'
+  }
+  return null
+}
+
 // The sentence for a syntax error at `pos` that is function syntax Encantis
 // does not have, tried in the order P4, P1, P2, P3, P5, P6; null for any
 // other syntax error, which keeps the parser's list. Each rule is on the
@@ -387,6 +377,8 @@ function unsupportedFunctionSyntax(source: string, pos: number, expected: string
   const arrowExpected = expected.includes('"=>"')
   // P1: |x| x > n, || true
   if (!arrowExpected && (here.startsWith('||') || BAR_PARAMS.test(here))) return NO_LAMBDAS
+  // The body of an if, elif, else or loop is a block: if c => x
+  if (here.startsWith('=>') && /\b(if|elif|else|while|for|loop)\b[^{}]*$/.test(source.slice(lineStart, pos))) return BODY_IS_BLOCK
   // P2: (x) => ..., x => ...
   if (here.startsWith('=>')) {
     const before = source.slice(0, pos).trimEnd()

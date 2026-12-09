@@ -703,7 +703,7 @@ switch (command) {
         totalFailed++
         continue
       }
-      const { wat, testExports, testTitles, standIns } = program
+      const { wat, testExports, testTitles } = program
       if (testExports.length === 0) continue
 
       const w = await wabt()
@@ -722,9 +722,9 @@ switch (command) {
       const mod = await WebAssembly.compile(buffer)
       const source = entryMod?.source ?? ''
       let failedOffset = -1
-      const host = createTestHost(mod, (offset) => { failedOffset = offset }, undefined, buffer, standIns)
-      // A module that does not start (its start function traps, as for a
-      // host global that breaks its type's promise) runs none of its tests.
+      const host = createTestHost(mod, (offset) => { failedOffset = offset }, undefined, buffer)
+      // A module that does not start (it does not instantiate) runs none of
+      // its tests.
       let instance: WebAssembly.Instance
       try {
         instance = await WebAssembly.instantiate(mod, host.imports)

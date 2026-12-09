@@ -5,7 +5,7 @@
 export memory
 
 data names: [][]u8 = ["Alice", "Bob", "Charlie"]
-data scores = [95, 87, 42]:*[_]i32
+data scores = [95, 87, 42]:*[3]i32
 
 // An optional pointer, resolved with if let.
 export func deref_or_zero(p: ?*u32) -> u32 {

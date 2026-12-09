@@ -60,7 +60,7 @@
         },
         {
           "name": "keyword.operator.assignment.augmented.encantis",
-          "match": "<<<=|>>>=|\\+\\|=|-\\|=|\\*\\|=|%=|&=|\\*=|\\+=|-=|/=|\\^=|\\|=|<<=|>>="
+          "match": "<<<=|>>>=|%=|&=|\\*=|\\+=|-=|/=|\\^=|\\|=|<<=|>>="
         },
         {
           "name": "keyword.operator.bitwise.encantis",
@@ -94,22 +94,12 @@
         {
           "comment": "Bracket type: dimension size",
           "name": "constant.numeric.decimal.encantis",
-          "match": "(?<=\\[|x)\\d+(?=[x!?\\]])"
-        },
-        {
-          "comment": "Bracket type: dimension separator",
-          "name": "keyword.operator.dimension.encantis",
-          "match": "(?<=\\d|!|\\?)x(?=\\d|!|\\?)"
+          "match": "(?<=\\[)\\d+(?=[!?\\]])"
         },
         {
           "comment": "Bracket type: framing markers",
           "name": "storage.modifier.framing.encantis",
-          "match": "(?<=\\[\\*?[0-9x_]*)[!?]+"
-        },
-        {
-          "comment": "Bracket type: inferred length",
-          "name": "keyword.other.placeholder.encantis",
-          "match": "(?<=\\[\\*?)_(?=[!?]*\\])"
+          "match": "(?<=\\[\\*?[0-9]*)[!?]+"
         },
         {
           "comment": "An optional type: ?T, ?[]u8, ?*Node",
@@ -118,7 +108,7 @@
         },
         {
           "name": "keyword.operator.arithmetic.encantis",
-          "match": "\\+\\||-\\||\\*\\||/|%|\\*|\\+|-"
+          "match": "/|%|\\*|\\+|-"
         }
       ]
     },
@@ -141,16 +131,6 @@
           "match": "\\bassert(?![a-zA-Z0-9_])"
         },
         {
-          "comment": "A host type's declaration: host is a type there only, and not reserved. Here, before the type keyword, so that it is tried first",
-          "match": "\\b(type)\\s+([A-Z][0-9A-Za-z_]*)\\s*(=)\\s*(host)(?![a-zA-Z0-9_])",
-          "captures": {
-            "1": { "name": "storage.type.encantis" },
-            "2": { "name": "entity.name.type.encantis" },
-            "3": { "name": "keyword.operator.assignment.encantis" },
-            "4": { "name": "support.type.host.encantis" }
-          }
-        },
-        {
           "name": "storage.type.encantis",
           "match": "\\b(func|memory|import|export|data|def|type|enum|global|let|set|as|mut|test|comptime)(?![a-zA-Z0-9_])"
         },
@@ -166,38 +146,8 @@
     "strings": {
       "patterns": [
         {
-          "name": "string.interpolated.encantis",
-          "begin": "`",
-          "end": "`",
-          "beginCaptures": { "0": { "name": "punctuation.definition.string.template.begin.encantis" } },
-          "endCaptures": { "0": { "name": "punctuation.definition.string.template.end.encantis" } },
-          "patterns": [
-            {
-              "name": "meta.template.expression.encantis",
-              "begin": "\\$\\{",
-              "end": "\\}",
-              "beginCaptures": { "0": { "name": "punctuation.definition.template-expression.begin.encantis" } },
-              "endCaptures": { "0": { "name": "punctuation.definition.template-expression.end.encantis" } },
-              "patterns": [
-                { "include": "#comments" },
-                { "include": "#keywords" },
-                { "include": "#operators" },
-                { "include": "#strings" },
-                { "include": "#constants" },
-                { "include": "#variables" }
-              ]
-            },
-            { "include": "#escape-sequences" }
-          ]
-        },
-        {
           "name": "string.quoted.other.hex.encantis",
           "begin": "x\"",
-          "end": "\""
-        },
-        {
-          "name": "string.quoted.other.base64.encantis",
-          "begin": "b\"",
           "end": "\""
         },
         {
@@ -221,10 +171,6 @@
           "match": "\\\\x[0-9a-fA-F]{2}"
         },
         {
-          "name": "constant.character.escape.unicode.encantis",
-          "match": "\\\\u\\{[0-9a-fA-F]+\\}"
-        },
-        {
           "name": "constant.character.escape.encantis",
           "match": "\\\\[ntr\\\\\"']"
         }
@@ -243,10 +189,6 @@
         {
           "name": "constant.numeric.binary.encantis",
           "match": "-?0b[01]+(?![a-zA-Z0-9_])"
-        },
-        {
-          "name": "constant.numeric.octal.encantis",
-          "match": "-?0o[0-7]+(?![a-zA-Z0-9_])"
         },
         {
           "name": "constant.numeric.float.encantis",
@@ -271,11 +213,7 @@
         },
         {
           "name": "entity.name.type.encantis",
-          "match": "\\b(u8|i8|u16|i16|u32|i32|u64|i64|u128|i128|u256|i256|u512|i512|f32|f64|bool)(#[0-9]+)?(?![a-zA-Z0-9_])"
-        },
-        {
-          "name": "support.type.comptime.encantis",
-          "match": "\\b(int|float)(?=\\s*\\()"
+          "match": "\\b(u8|i8|u16|i16|u32|i32|u64|i64|u128|u256|u512|f32|f64|bool)(#[0-9]+)?(?![a-zA-Z0-9_])"
         },
         {
           "name": "support.type.nominal.encantis",
@@ -295,7 +233,7 @@
         },
         {
           "name": "punctuation.accessor.typepun.encantis",
-          "match": "(?<=[a-zA-Z0-9_*\\]])\\.(u8|i8|u16|i16|u32|i32|u64|i64|u128|i128|u256|i256|u512|i512|f32|f64|bool)(?![a-zA-Z0-9_])",
+          "match": "(?<=[a-zA-Z0-9_*\\]])\\.(u8|i8|u16|i16|u32|i32|u64|i64|u128|u256|u512|f32|f64|bool)(?![a-zA-Z0-9_])",
           "captures": {
             "1": { "name": "entity.name.type.encantis" }
           }

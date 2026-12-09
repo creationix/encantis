@@ -590,7 +590,7 @@ func cells(comptime R: type, m: *[2]R) -> u32 {
   for r in m {
     n += r.len
   }
-  return n * m.wid
+  return n * sizeof(R)
 }
 
 export func a(i: u32#2, j: u32#3) -> i32 => cell(i32, grid, i, j)
@@ -606,7 +606,7 @@ test "a table in a generic" {
   assert a(1, 2) == 5
   assert c(1)[0] == 3
   assert c(7) == grid[0]
-  assert d() == 24
+  assert d() == 72
 }
 ```
 
@@ -624,7 +624,7 @@ func cells_i32x3(m: *[2][3]i32) -> u32 {
   for r in m {
     n += r.len
   }
-  return n * m.wid
+  return n * sizeof([3]i32)
 }
 
 export func a(i: u32#2, j: u32#3) -> i32 => cell_i32(grid, i, j)
@@ -992,20 +992,6 @@ export func f(u: Unit) { id(Unit, u) }
 
 ```errors
 type argument T of 'id' cannot be (): it has no values
-```
-
-A type argument that is not a concrete type.
-
-```ents
-type Five = int(5)
-func max(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
-
-func f() -> i32 => max(Five, 5, 5)
-```
-
-```errors
-int(5) is how messages name an untyped constant, not a type
-type argument T of 'max' must be a concrete type
 ```
 
 A later argument that does not fit the type the first one decided.
@@ -2108,18 +2094,6 @@ func f(v: *Vex(u32)) -> u32 => 0
 unknown generic type 'Vex' — did you mean 'Vec'?
 ```
 
-An argument that is not a concrete type.
-
-```ents
-func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
-
-func f(v: *Vec(int(5))) -> u32 => 0
-```
-
-```errors
-int(5) is how messages name an untyped constant, not a type
-```
-
 In the declaration of a generic function these are found where it is declared, once, whatever its calls are.
 
 ```ents
@@ -2689,10 +2663,9 @@ type Box = (size: u32, n: u32)
 func size(b: Box) -> u32 => 99
 func n(b: *Box) -> u32 => 98
 func len(xs: []u8) -> u32 => 97
-func wid(xs: []u8) -> u32 => 96
 
 func through(b: *Box) -> u32 => b.n + n(b)                  // the field, then the function
-func of(xs: []u8) -> u32 => xs.len + len(xs) + xs.wid + wid(xs)   // a slice has .len and .wid
+func of(xs: []u8) -> u32 => xs.len + len(xs)   // a slice has .len
 
 data four = [1:u8, 2, 3, 4]
 data space = mut [0:u8; 8]
@@ -2705,8 +2678,7 @@ test "the member is the member" {
   p.* = b
   assert through(p) == 6 + 98
   assert four.len == 4
-  assert four.wid == 1
-  assert of("abc") == 3 + 97 + 1 + 96
+  assert of("abc") == 3 + 97
 }
 ```
 
@@ -3401,16 +3373,6 @@ func Box(comptime x: f64) -> type => (a: u32)
 
 ```errors
 generic type 'Box' takes comptime type, integer and function parameters only, as (comptime n: u32, comptime T: type, comptime hash: (T) -> u32)
-```
-
-A packed array's dimensions are numbers.
-
-```ents
-func f(comptime n: u32, comptime m: u32, p: *[n x m]u8) -> u32 => 0
-```
-
-```errors
-Expected
 ```
 
 ### Rejected at the call

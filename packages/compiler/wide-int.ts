@@ -1,4 +1,4 @@
-// Runtime helpers for wide integers (i128/u128 up to i512/u512).
+// Runtime helpers for wide integers (u128, u256 and u512).
 //
 // A wide integer is n i64 values on the stack, least significant first. An
 // operation is a call to a generated helper, `$__w<n>_<op>`, taking the n parts
@@ -11,17 +11,18 @@
 export type WideBinaryOp =
   | 'add' | 'sub' | 'mul'
   | 'and' | 'or' | 'xor'
-  | 'shl' | 'shr_u' | 'shr_s' | 'rotl' | 'rotr'
+  | 'shl' | 'shr_u' | 'rotl' | 'rotr'
   | 'eq' | 'ne'
-  | 'lt_u' | 'lt_s' | 'gt_u' | 'gt_s' | 'le_u' | 'le_s' | 'ge_u' | 'ge_s'
-  | 'min_u' | 'min_s' | 'max_u' | 'max_s'
+  | 'lt_u' | 'gt_u' | 'le_u' | 'ge_u'
+  | 'min_u' | 'max_u'
 
-export type WideUnaryOp = 'not' | 'neg' | 'abs'
+export type WideUnaryOp = 'not' | 'neg'
 
 // Stores a wide value (on the stack after the address) to memory.
 export type WideStoreOp = 'store'
 
-// Sign-extends a value of n parts to `to` parts: `sext_<to>`.
+// Sign-extends a value of n parts to `to` parts: `sext_<to>` (an i64 cast to
+// a wide type).
 export type WideSextOp = `sext_${number}`
 
 export function wideHelperName(n: number, op: WideBinaryOp | WideUnaryOp | WideStoreOp | WideSextOp): string {
@@ -92,14 +93,12 @@ function binaryHelper(n: number, op: WideBinaryOp): string {
     }
 
     case 'shl':
-    case 'shr_u':
-    case 'shr_s': {
+    case 'shr_u': {
       // Shift by b mod (64n) bits: q whole limbs, then s bits across limbs.
       // In wasm an i64 shift by 64 is a shift by 0, so s = 0 is selected out.
       const bits = 64 * n
-      const fill = op === 'shr_s' ? `(i64.shr_s ${get('a', n - 1)} (i64.const 63))` : '(i64.const 0)'
-      // Limb i of a, or the fill value outside 0..n-1. For shr_s the fill is the
-      // sign, so bits shifted in from above the top limb are sign bits.
+      const fill = '(i64.const 0)'
+      // Limb i of a, or zero outside 0..n-1
       const limb = (i: number) => (i >= 0 && i < n ? get('a', i) : fill)
       const out = range(n).map(i => {
         let v = fill
@@ -143,22 +142,18 @@ function binaryHelper(n: number, op: WideBinaryOp): string {
     }
 
     case 'min_u':
-    case 'min_s':
-    case 'max_u':
-    case 'max_s': {
+    case 'max_u': {
       // a when it's the lesser (min) or the greater (max), else b.
-      const [which, sign] = op.split('_') as ['min' | 'max', 'u' | 's']
-      const picksA = wideCall(n, `${which === 'min' ? 'lt' : 'gt'}_${sign}`, gets('a', n), gets('b', n))
+      const picksA = wideCall(n, op === 'min_u' ? 'lt_u' : 'gt_u', gets('a', n), gets('b', n))
       return `${head(results(n))}\n  (if ${results(n)} ${picksA} (then ${gets('a', n)}) (else ${gets('b', n)}))\n)`
     }
 
     default: {
       // Ordered comparisons: the first differing limb from the top decides.
-      // The top limb compares signed for _s; the rest are always unsigned.
-      const [rel, sign] = op.split('_') as ['lt' | 'gt' | 'le' | 'ge', 'u' | 's']
+      const rel = op.split('_')[0] as 'lt' | 'gt' | 'le' | 'ge'
       const strict = rel === 'lt' || rel === 'gt' ? rel : rel === 'le' ? 'lt' : 'gt'
       const checks = range(n).reverse().map(i => {
-        const cmp = `(i64.${strict}_${i === n - 1 ? sign : 'u'} ${get('a', i)} ${get('b', i)})`
+        const cmp = `(i64.${strict}_u ${get('a', i)} ${get('b', i)})`
         return `(if (i64.ne ${get('a', i)} ${get('b', i)}) (then (return ${cmp})))`
       })
       const equal = rel === 'le' || rel === 'ge' ? 1 : 0
@@ -171,11 +166,6 @@ function unaryHelper(n: number, op: WideUnaryOp): string {
   const head = `(func ${wideHelperName(n, op)} ${params('a', n)} ${results(n)}`
   if (op === 'not') {
     return `${head}\n  ${range(n).map(i => `(i64.xor ${get('a', i)} (i64.const -1))`).join(' ')}\n)`
-  }
-  if (op === 'abs') {
-    // The sign is the top limb's.
-    const negative = `(i64.lt_s ${get('a', n - 1)} (i64.const 0))`
-    return `${head}\n  (if ${results(n)} ${negative} (then ${wideCall(n, 'neg', gets('a', n))}) (else ${gets('a', n)}))\n)`
   }
   // neg: 0 - a
   const zeros = range(n).map(() => '(i64.const 0)').join(' ')
@@ -213,7 +203,7 @@ export function wideHelpersFor(wat: string): string[] {
       const op = m[2]
       const def = op === 'store' ? storeHelper(n)
         : op.startsWith('sext_') ? sextHelper(n, Number(op.slice(5)))
-        : op === 'not' || op === 'neg' || op === 'abs' ? unaryHelper(n, op)
+        : op === 'not' || op === 'neg' ? unaryHelper(n, op)
         : binaryHelper(n, op as WideBinaryOp)
       out.push(def)
       pending.push(def)
