@@ -808,7 +808,7 @@ function buildMergedBytes(expr: AST.Expr, targetType: ArrayRT, builder: DataSect
 
     // Apply outer framing (final terminator or prefix)
     if (outerFraming) {
-      return applyFraming(combined, outerFraming, getElementSize(elementType), elementParts.length)
+      return applyFraming(combined, outerFraming, getElementSize(elementType), laidOutCount(combined, elementType, innerFramings, elementParts.length))
     }
     return combined
   }
@@ -828,7 +828,7 @@ function buildMergedBytes(expr: AST.Expr, targetType: ArrayRT, builder: DataSect
 
     // Apply outer framing (final terminator or prefix)
     if (outerFraming) {
-      return applyFraming(combined, outerFraming, getElementSize(elementType), count)
+      return applyFraming(combined, outerFraming, getElementSize(elementType), laidOutCount(combined, elementType, innerFramings, count))
     }
     return combined
   }
@@ -883,11 +883,27 @@ function cellAddress(expr: AST.Expr, type: ResolvedType, builder: DataSectionBui
   if (t.kind !== 'slice') return bytesOf(serializeI32(address.ptr))
   let lit = ungroup(expr)
   while (lit.kind === 'AnnotationExpr' || (lit.kind === 'UnaryExpr' && lit.op === '&')) lit = ungroup(lit.kind === 'UnaryExpr' ? lit.operand : lit.expr)
-  const count = lit.kind === 'ArrayExpr' ? lit.elements.length
-    : lit.kind === 'RepeatExpr' ? getRepeatCount(lit, builder)
-    : lit.kind === 'LiteralExpr' && lit.value.kind === 'string' ? lit.value.bytes.length
+  const count = lit.kind === 'ArrayExpr' || lit.kind === 'RepeatExpr' || (lit.kind === 'LiteralExpr' && lit.value.kind === 'string')
+    ? laidOutElements(lit, t.element, builder)
     : literalLength(address, t.element)
   return bytesOf(concatBytes([serializeI32(address.ptr), serializeI32(count)]))
+}
+
+// How many elements a string, array or repeat literal lays out as
+// `element`s. Among scalars a string or an array inside it is spread into
+// its elements: ["ab", "c"] is three bytes, and ["ab"; 3] six.
+function laidOutElements(lit: AST.Expr, element: ResolvedType, builder: DataSectionBuilder): number {
+  const spread = unwrap(element).kind === 'primitive'
+  const count = (e: AST.Expr, top: boolean): number => {
+    let el = ungroup(e)
+    while (el.kind === 'AnnotationExpr') el = ungroup(el.expr)
+    if (!top && !spread) return 1
+    if (el.kind === 'LiteralExpr' && el.value.kind === 'string') return el.value.bytes.length / getElementSize(element)
+    if (el.kind === 'ArrayExpr') return el.elements.reduce((sum, x) => sum + count(x, false), 0)
+    if (el.kind === 'RepeatExpr') return getRepeatCount(el, builder) * count(el.value, false)
+    return 1
+  }
+  return count(lit, true)
 }
 
 function cellPointer(expr: AST.Expr, builder: DataSectionBuilder): DataRef | null {
@@ -927,7 +943,12 @@ function buildFieldBytes(expr: AST.Expr, fieldType: ResolvedType, builder: DataS
   while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
   const isString = lit.kind === 'LiteralExpr' && lit.value.kind === 'string'
   if (isString || lit.kind === 'ArrayExpr' || lit.kind === 'RepeatExpr') {
-    const count = lit.kind === 'ArrayExpr' ? lit.elements.length
+    const pointee = t.kind === 'pointer' ? unwrap(t.pointee) : null
+    const element = t.kind === 'slice' ? t.element
+      : pointee?.kind === 'array' ? (pointee.sizes === null ? pointee.element : null)
+      : t.kind === 'pointer' ? t.pointee : null
+    const count = element ? laidOutElements(lit, element, builder)
+      : lit.kind === 'ArrayExpr' ? lit.elements.length
       : lit.kind === 'RepeatExpr' ? getRepeatCount(lit, builder)
       : lit.kind === 'LiteralExpr' && lit.value.kind === 'string' ? lit.value.bytes.length : 0
     // An array literal that is a cell of its own, which the program stores
@@ -941,7 +962,6 @@ function buildFieldBytes(expr: AST.Expr, fieldType: ResolvedType, builder: DataS
       const ref = serializeLiteral(lit, { kind: 'array', element: t.element, sizes: [count] }, builder, undefined, t.mutable)
       return bytesOf(concatBytes([serializeI32(ref.ptr), serializeI32(count)]))
     }
-    const pointee = t.kind === 'pointer' ? unwrap(t.pointee) : null
     if (t.kind === 'pointer' && pointee?.kind === 'array') {
       // A many-pointer has no count of its own: the literal's.
       const target = pointee.sizes === null ? { ...pointee, sizes: [count] } : pointee
@@ -1022,7 +1042,7 @@ function buildElementBytes(
         parts.push(buildElementBytes(elem, innerElementType, innerFramings, builder))
       }
       const combined = concat(parts)
-      return applyFraming(combined, outerFraming, getElementSize(innerElementType), parts.length)
+      return applyFraming(combined, outerFraming, getElementSize(innerElementType), laidOutCount(combined, innerElementType, innerFramings, parts.length))
     }
 
     for (const elem of expr.elements) {
@@ -1039,7 +1059,7 @@ function buildElementBytes(
     const count = getRepeatCount(expr, builder)
     const combined = repeat(valueBytes, count)
     if (framings.length > 0) {
-      return applyFraming(combined, framings[0], getElementSize(innerElementType), count)
+      return applyFraming(combined, framings[0], getElementSize(innerElementType), laidOutCount(combined, innerElementType, framings.slice(1), count))
     }
     return combined
   }
@@ -1334,9 +1354,20 @@ function applyFramings(
 ): Bytes {
   let result = bytes
   for (const framing of framings) {
-    result = applyFraming(result, framing, elementSize, 0)
+    // One value, or a string's elements: as many as its bytes hold
+    result = applyFraming(result, framing, elementSize, sizeOf(result) / elementSize)
   }
   return result
+}
+
+// How many elements a [?]T's prefix counts: the elements as laid out, not
+// as written. Among scalars a string is spread into its elements
+// (["abc", "de"] is the five bytes of "abcde", and ["ab"; 3] six), so the
+// count is its bytes over the element's size. Elements that are framed
+// sequences of their own, or that are not scalars, are one each.
+function laidOutCount(bytes: Bytes, element: ResolvedType, innerFramings: ArraySize[], written: number): number {
+  if (innerFramings.length > 0 || unwrap(element).kind !== 'primitive') return written
+  return sizeOf(bytes) / getElementSize(element)
 }
 
 // Apply a single framing to bytes
@@ -1354,7 +1385,7 @@ function applyFraming(
 
   if (framing === '?') {
     // Length/count prefix (always LEB128)
-    const prefixBytes = encodeLEB128(count || sizeOf(bytes))
+    const prefixBytes = encodeLEB128(count)
     return concat([bytesOf(prefixBytes), bytes])
   }
 

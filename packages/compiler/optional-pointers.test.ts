@@ -259,11 +259,13 @@ describe('found in review', () => {
     expect(x.f()).toBe(0)
   })
 
-  test('a mut literal for a ?*T is present, a none alone is data, and a placed string counts its prefix in bytes', async () => {
+  test('a mut literal for a ?*T is present, a none alone is data, and a placed string\'s prefix counts its elements', async () => {
     const x = await run('export func f() -> ?*u8 => mut 3:u8\ndata s: *?[]u8 @ 16 = none\nexport func g() -> bool => s.* == none')
     expect(x.f()[1]).toBe(1)
-    const long = 'a'.repeat(128)
-    expect(errorsOf(`data a: *[?]u16 @ 8 = "${long}"\ndata b @ 137 = [1:u8]`)).toEqual(['cannot place b at 137: it overlaps a, at 8 to 138'])
+    // 128 bytes are 64 u16s: a prefix of one byte
+    expect(errorsOf(`data a: *[?]u16 @ 8 = "${'a'.repeat(128)}"\ndata b @ 136 = [1:u8]`)).toEqual(['cannot place b at 136: it overlaps a, at 8 to 137'])
+    // 256 bytes are 128 u16s: a prefix of two
+    expect(errorsOf(`data a: *[?]u16 @ 8 = "${'a'.repeat(256)}"\ndata b @ 265 = [1:u8]`)).toEqual(['cannot place b at 265: it overlaps a, at 8 to 266'])
   })
 
   test('a ?*T field of a mut literal, and globals of a cast none', async () => {
@@ -391,5 +393,57 @@ describe('found in review', () => {
     expect(errorsOf('type P = []Z\ntype Z = ()')).toEqual([
       '[]Z is a sequence in memory of Z, which has no size: its elements would have no addresses of their own',
     ])
+  })
+})
+
+// #412: a [?]T's prefix counts the elements as laid out, a string among
+// bytes being its bytes, not the elements written.
+describe('a length prefix', () => {
+  // The bytes after a prefix under 128, read through a many-pointer
+  const items = 'func items(p: *[?]u8) -> []u8 {\n  let at = p as [*]u8\n  return at[1..1 + at[0] as u32]\n}\n'
+  const sum = 'func sum(s: []u8) -> u32 {\n  let n: u32 = 0\n  for x in s { n += x as u32 }\n  return n\n}\n'
+
+  test('counts the bytes of strings among bytes, repeated or not, in data and in code', async () => {
+    const x = await run(`${items}${sum}
+      data a: *[?]u8 = ["abc", "de"]
+      data b: *[?]u8 = ["-="; 3]
+      data c: *[?]u8 = [1, "ab", (3)]
+      data d: *[?]u8 = ["ab", ""]
+      export func lens() -> u32 => items(a).len * 1000 + items(b).len * 100 + items(c).len * 10 + items(d).len
+      export func sums() -> u32 => sum(items(a)) * 10000 + sum(items(c))
+      export func local() -> u32 {
+        let p: *[?]u8 = &["ab", "c"]
+        return items(p).len
+      }
+    `)
+    expect([x.lens(), x.local()]).toEqual([5642, 3])
+    expect(x.sums()).toBe((97 + 98 + 99 + 100 + 101) * 10000 + 1 + 97 + 98 + 3)
+  })
+
+  test('a long one takes two bytes, and placed data after it is checked for overlap', async () => {
+    const long = 'x'.repeat(100)
+    const x = await run(`data a: *[?]u8 @ 16 = ["${long}", "${long}"]\nexport func f() -> u32 => (a as [*]u8)[0] as u32 + ((a as [*]u8)[1] as u32 << 8)`)
+    // 200 in LEB128 is 0xC8 0x01
+    expect(x.f()).toBe(0xC8 + (0x01 << 8))
+    expect(errorsOf(`data a: *[?]u8 @ 16 = ["${long}", "${long}"]\ndata b @ 217 = [1:u8]`)).toEqual(['cannot place b at 217: it overlaps a, at 16 to 218'])
+    expect(errorsOf(`data a: *[?]u8 @ 16 = ["ab"; 3]\ndata b @ 23 = [1:u8]`)).toEqual([])
+    expect(errorsOf(`data a: *[?]u8 @ 16 = ["ab"; 3]\ndata b @ 22 = [1:u8]`)).toEqual(['cannot place b at 22: it overlaps a, at 16 to 23'])
+  })
+
+  test('a slice laid out in a struct counts the bytes of its strings too', async () => {
+    const x = await run(`
+      type S = (s: []u8)
+      data v: *S = (s: mut ["ab", "c"])
+      data w: *S = (s: ["ab"; 2])
+      data t: *[2][]u8 = [["ab", "c"], ["d"; 2]]
+      export func f() -> u32 => v.s.len * 1000 + w.s.len * 100 + t[0].len * 10 + t[1].len
+    `)
+    expect(x.f()).toBe(3432)
+  })
+
+  test('a string for wider framed elements is a whole number of them', () => {
+    expect(errorsOf('data a: *[?]u16 = "abc"')).toEqual(['cannot assign a string of 3 bytes to *[?]u16: it is no whole number of u16 elements'])
+    expect(errorsOf('data a: *[!]u32 = "abcde"')).toEqual(['cannot assign a string of 5 bytes to *[!]u32: it is no whole number of u32 elements'])
+    expect(modWat('data a: *[?]u16 = "abcd"\nexport func f() -> u32 => a as u32')).toContain('"\\02abcd"')
   })
 })

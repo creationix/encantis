@@ -3152,18 +3152,15 @@ class CheckContext {
     // The elements the packer writes: among scalars a string or an array
     // is spread into its elements, and a repeat repeats what it holds
     const spreads = !table && unwrap(target.element).kind === 'primitive'
-    let spread = false
     const flat = (e: AST.Expr, top: boolean): number | null => {
       const el = bare(e)
       // (a string given for a pointer element is laid out apart: the
       // element is its address)
       if (!top && !spreads) return 1
       if (el.kind === 'LiteralExpr' && el.value.kind === 'string') {
-        if (!top) spread = true
         return el.value.bytes.length / element
       }
       if (el.kind === 'ArrayExpr') {
-        if (!top) spread = true
         let sum = 0
         for (const x of el.elements) {
           const n = flat(x, false)
@@ -3173,7 +3170,6 @@ class CheckContext {
         return sum
       }
       if (el.kind === 'RepeatExpr') {
-        if (!top) spread = true
         const times = this.evalComptimeExpr(el.count, true)
         const each = flat(el.value, false)
         return times?.kind === 'int' && each !== null ? Number(times.value) * each : null
@@ -3188,13 +3184,10 @@ class CheckContext {
     }
     if (count === null) return null
     if (framing === '!') return (count + 1) * element
-    // [?]T: the count in LEB128, then the elements; a string's prefix
-    // counts its bytes, as the packer writes it. Spread elements are not
-    // counted here.
-    if (spread) return null
-    const counted = lit.kind === 'LiteralExpr' && lit.value.kind === 'string' ? lit.value.bytes.length : count
+    // [?]T: the count in LEB128, then the elements. It counts the elements
+    // as laid out, a spread string's each, as the packer writes it.
     let prefix = 1
-    for (let n = counted >>> 7; n > 0; n >>>= 7) prefix++
+    for (let n = count >>> 7; n > 0; n >>>= 7) prefix++
     return prefix + count * element
   }
 
@@ -7062,6 +7055,15 @@ class CheckContext {
     const row = t.kind === 'slice' ? t.element
       : array && fixed && fixed.length > 1 ? { kind: 'array' as const, element: array.element, sizes: fixed.slice(1) }
       : array?.element ?? null
+    // A framed array (*[!]u16, *[?]u16) given a string is that string's
+    // bytes as elements, so they make whole elements: a [?]'s prefix counts
+    // them.
+    const framed = array?.sizes?.length === 1 && (array.sizes[0] === '!' || array.sizes[0] === '?')
+    const each = framed && unwrap(array.element).kind === 'primitive' ? byteSize(array.element) : null
+    if (string !== null && each !== null && each > 1 && string % each !== 0) {
+      this.error(e.span.start, `${prefix}cannot assign a string of ${string} byte${string === 1 ? '' : 's'} to ${typeToString(type)}: it is no whole number of ${typeToString(array!.element)} elements`)
+      return
+    }
     if (array && fixed && string !== null) {
       // Behind a pointer a string is the bytes of the elements, all of them;
       // but the rows of a table are laid out apart, not as these bytes.
