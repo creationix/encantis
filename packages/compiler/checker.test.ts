@@ -1695,6 +1695,8 @@ describe('a literal for a mutable pointer or slice', () => {
       mutCell('mut 0', '*mut u32'), mutCell('mut 5'), mutCell('mut [1, 2]'),
     ])
     expect(errs('global g: *mut u32 = mut 5\ntest "t" {\n  let u = mut [2:u8]\n  assert u[0] == 2\n}')).toEqual([mutCell('mut 5', '*mut u32'), mutCell('mut [2:u8]')])
+    // A data is never none: the cell suggested is the plain pointer
+    expect(errs('func f() -> ?*mut [2]u32 => [1, 2]')).toEqual([expect.stringContaining('`data name: *mut [2]u32 = mut [1, 2]`')])
     // In a generic the type a number takes is the instance's
     expect(errs('func z(comptime T: type) -> *mut T => mut 0\nfunc g() -> u32 => z(u32).*')).toEqual([
       expect.stringContaining('declare a `data` cell, store the values into it and use its name'),

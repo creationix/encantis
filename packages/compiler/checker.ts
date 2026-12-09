@@ -16654,7 +16654,12 @@ function writtenTypeNames(type: unknown): string[] {
 // What to declare for a writable cell outside data: the data of the literal
 // written, where it is constants, or a cell its values are stored into.
 function declaredCell(expr: AST.Expr, written: string, text?: (e: AST.Expr) => string | null, type?: ResolvedType, atModule?: (name: string) => boolean): string {
-  const typed = type && untypedNumber(expr) ? `: ${typeToString(type)}` : ''
+  // (a data is never none: its type is the plain pointer or slice)
+  const u = type && unwrap(type)
+  const plain = u && (u.kind === 'pointer' || u.kind === 'slice') && (u.optional || (u.kind === 'pointer' && u.nullable))
+    ? { ...u, optional: false, ...(u.kind === 'pointer' ? { nullable: false } : {}) } as ResolvedType
+    : type
+  const typed = plain && untypedNumber(expr) ? `: ${typeToString(plain)}` : ''
   return constantLiteral(expr, text, atModule) ? `declare a cell, \`data name${typed} = ${written}\`, and use its name` : 'declare a `data` cell, store the values into it and use its name'
 }
 
