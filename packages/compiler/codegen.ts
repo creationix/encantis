@@ -2452,9 +2452,14 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   }
 
   // A fill: the range, then the value, computed once, both before the
-  // range is tested.
-  const fill = (set: string, store: string) => `${setDst}
-${set}${trap()}
+  // range is tested. Whether it fits is computed with the range, before the
+  // value can change what its bounds read, and trapped on after.
+  const tested = (set: string) => {
+    if (checks.length === 0) return `${setDst}\n${set}`
+    const ok = scratchLocal(ctx, 'i32')
+    return `${setDst}\n(local.set ${ok} ${checks.reduce((a, c) => `(i32.and ${a} ${c})`)})\n${set}\n(if (i32.eqz (local.get ${ok})) (then (unreachable)))`
+  }
+  const fill = (set: string, store: string) => `${tested(set)}
 (block $__fill_${uid}
   (loop $__fill_next_${uid}
     (br_if $__fill_${uid} (i32.eqz (local.get ${n})))
@@ -2497,7 +2502,7 @@ ${set}${trap()}
     // held while the range is tested.
     if (checks.length === 0 || isZero || CONSTANT.test(v)) return `${setDst}${trap()}\n(memory.fill (local.get ${p}) ${isZero ? '(i32.const 0)' : v} ${bytes})`
     const t = scratchLocal(ctx, 'i32')
-    return `${setDst}\n(local.set ${t} ${v})${trap()}\n(memory.fill (local.get ${p}) (local.get ${t}) ${bytes})`
+    return `${tested(`(local.set ${t} ${v})`)}\n(memory.fill (local.get ${p}) (local.get ${t}) ${bytes})`
   }
   // Wider elements, and elements of several values (a struct, a slice, a
   // wide integer): the value is computed once, and stored into each one.

@@ -794,6 +794,8 @@ describe('removed forms', () => {
 
   test('a type that does not parse is no missing value', () => {
     expect(said('func f() {\n  let x: )\n}')).not.toContain('takes a value')
+    expect(said('global g:')).not.toContain('takes a value')
+    expect(said('global (a, b')).not.toContain('takes a value')
   })
 
   test('a ( after a block comment that holds a line break starts a statement', () => {

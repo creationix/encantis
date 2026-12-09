@@ -889,6 +889,32 @@ export func count() -> u32 => calls`)
     e.fill_bytes(3)
     expect(e.count()).toBe(3)
   })
+
+  test('tests the bounds as they were before the value was computed', async () => {
+    const e = await run(`data buf = mut [0:u8; 8]
+data wide = mut [0:u32; 8]
+export func bytes(k: u32) -> u8 {
+  let n = k
+  func value() -> u8 {
+    n = 99
+    return 5
+  }
+  buf[..n] = value()
+  return buf[2]
+}
+export func words(k: u32) -> u32 {
+  let n = k
+  func value() -> u32 {
+    n = 99
+    return 6
+  }
+  wide[..n] = value()
+  return wide[2]
+}`)
+    expect(e.bytes(3)).toBe(5)
+    expect(e.words(3)).toBe(6)
+    expect(() => e.bytes(9)).toThrow()
+  })
 })
 
 // The body of one function of a module, one instruction per line.

@@ -229,9 +229,10 @@ function extractError(
     }
   }
 
-  // A let or global with no value is told where its declaration ends, not
-  // where the parser stopped (the next line, or the end of the file).
-  const missing = missingValue(source, pos)
+  // A let or global with no value, read whole so that a value was what
+  // came next, is told where its declaration ends, not where the parser
+  // stopped (the next line, or the end of the file).
+  const missing = expectedText.includes('"="') ? missingValue(source, pos) : null
   if (missing) {
     const { line, col } = lineAndColumn(source, missing.at)
     return {
