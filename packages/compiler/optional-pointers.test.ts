@@ -226,6 +226,34 @@ describe('found in review', () => {
     expect(modWat('data e: *[0]u8 @ 0xFFFFFFFF = []\nexport func f() -> u32 => e.len')).not.toContain('65536')
   })
 
+  test('&a[i] given for a ?*T keeps its index check', async () => {
+    const x = await run('data a = [1:u8, 2]\nfunc f(i: u32) -> ?*u8 => &a[i]\nexport func g(i: u32) -> u32 => if let p = f(i) { p.* as u32 } else { 9 }')
+    expect([x.g(1), x.g(2)]).toEqual([2, 9])
+  })
+
+  test('an enum in an enum whose slots are wider is checked in those widths', async () => {
+    const x = await run('enum E { A(?*u8), B }\nenum F { C(E), D(u64, u64, u64) }\nexport func f(v: F) -> u32 => 1')
+    expect(x.f(0, 0n, 8n, 1n)).toBe(1)
+    expect(() => x.f(0, 0n, 8n, 2n)).toThrow()
+    expect(x.f(1, 0n, 8n, 2n)).toBe(1)
+  })
+
+  test('the left of == on two slices is read before the right runs', async () => {
+    const x = await run(`
+      data text = "abcd"
+      global s: []u8 = ""
+      func swap() -> []u8 {
+        s = text[0..1] ?? ""
+        return s
+      }
+      export func f() -> bool {
+        s = text[0..2] ?? ""
+        return s == swap()
+      }
+    `)
+    expect(x.f()).toBe(0)
+  })
+
   test('(none) is none, and a sequence of a type declared further down with no size is refused', async () => {
     const x = await run('export func f(p: ?*u8) -> bool => p == (none)')
     expect(x.f(0, 0)).toBe(1)

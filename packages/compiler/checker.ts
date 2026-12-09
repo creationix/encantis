@@ -6468,7 +6468,8 @@ class CheckContext {
     }
     // A literal laid out for a ?*T is its plain address, which gains the flag
     const literal = ungrouped(expr)
-    const laidOut = this.isDataLiteralExpr(literal) || (literal.kind === 'UnaryExpr' && literal.op === '&')
+    // (& of a literal only: &a[i] has a flag of its own, the index's check)
+    const laidOut = this.isDataLiteralExpr(literal) || (literal.kind === 'UnaryExpr' && literal.op === '&' && this.isDataLiteralExpr(ungrouped(literal.operand)))
     if (want.kind === 'pointer' && want.optional && plain.kind === 'pointer' && plain.optional && laidOut && literal === expr) {
       this.exprTypes.set(expr, unwrapOptional(got))
       this.coercions.set(expr, expected)

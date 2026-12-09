@@ -3034,7 +3034,8 @@ function presentToWat(type: ResolvedType, wat: string, ctx: CodegenContext): str
 
 // Whether two values of a type of two words are equal: both words are
 function pairEqualToWat(left: string, right: string, ctx: CodegenContext): string {
-  const l = heldPair(left, ctx)
+  // The left one is read before the right one runs, which may write it
+  const l = trySplitMultiValue(right, 2)?.every((part) => CONSTANT.test(part)) ? heldPair(left, ctx) : heldPair(`(block (result i32 i32) ${left})`, ctx)
   const r = heldPair(right, ctx)
   const test = `(i32.and (i32.eq ${l.first} ${r.first}) (i32.eq ${l.second} ${r.second}))`
   const setup = [l.setup, r.setup].filter((x) => x !== '').join(' ')
@@ -4237,12 +4238,15 @@ function flagChecks(type: ResolvedType, names: string[], kinds: string[] = typeT
     const u = unwrap(t)
     if (u.kind === 'enum') {
       // Its slots, after the tag, hold the payload of the variant it is
+      // in locals of the widths they have here (an outer enum's slots may
+      // be wider than its own)
       const slots = RT.enumSlots(u)
-      const tag = names[at]
+      const [tag, wt] = [names[at], kinds[at]]
       const rest = names.slice(at + 1, at + 1 + slots.length)
+      const restKinds = kinds.slice(at + 1, at + 1 + slots.length)
       u.variants.forEach((v, k) => {
-        const inner = flagChecks(RT.tuple((v.fields ?? []).map((f) => ({ ...f }))), rest, slots)
-        if (inner.length > 0) out.push(`(if (i32.eq (local.get ${tag}) (i32.const ${k})) (then ${inner.join(' ')}))`)
+        const inner = flagChecks(RT.tuple((v.fields ?? []).map((f) => ({ ...f }))), rest, restKinds)
+        if (inner.length > 0) out.push(`(if (${wt}.eq (local.get ${tag}) (${wt}.const ${k})) (then ${inner.join(' ')}))`)
       })
       at += 1 + slots.length
       return
