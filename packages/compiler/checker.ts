@@ -7038,7 +7038,9 @@ class CheckContext {
       : t.kind === 'array' ? countedElement(inner)
       : counted
     // Only where the literal is laid out as elements is `inner` their type.
-    const elements = inner !== type
+    // Among numbers an array is spread into them: what it holds meets the
+    // element type as an element does ([[1, x], 3] for a []i64 widens x).
+    const elements = inner !== type || t.kind === 'primitive'
     for (const elem of expr.kind === 'ArrayExpr' ? expr.elements : [expr.value]) {
       this.checkStringElements(elem, inner, innerCounted, prefix, elements)
     }

@@ -529,8 +529,10 @@ describe('a length prefix', () => {
   })
 
   test('a value in an array spread among wider numbers is widened to them', async () => {
-    const x = await run('export func f(x: i32) -> i64 {\n  let s: []i64 = &[[1, x], 3]\n  return s[1] ?? 0\n}')
-    expect(x.f(-5)).toBe(-5n)
+    const x = await run('export func f(x: i32) -> i64 {\n  let s: []i64 = &[[1, x], 3]\n  return s[1] ?? 0\n}\nexport func g(x: u8) -> i64 {\n  let s: []i64 = &[[2:i32, x], 3]\n  return s[1] ?? 0\n}')
+    expect([x.f(-5), x.g(200)]).toEqual([-5n, 200n])
+    // and is not narrowed, as among the elements of the literal itself
+    expect(errorsOf('export func f(x: f64) -> u32 {\n  let s: []u8 = &[[1, x], 3]\n  return s.len\n}')).toEqual(['cannot assign f64 to u8'])
   })
 
   test('a repeat of a constant array among bytes stores nothing, however long', () => {
