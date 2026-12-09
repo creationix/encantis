@@ -1816,7 +1816,8 @@ export function alignOf(t: ResolvedType): number {
   const u = unwrap(t)
   switch (u.kind) {
     case 'primitive':
-      return Math.min(primitiveByteSize(u) ?? 1, 8)
+      // A number's own size, a wide one's too
+      return primitiveByteSize(u) ?? 1
     case 'pointer':
     case 'slice':
     case 'func':

@@ -230,6 +230,14 @@ export function exprToWat(expr: AST.Expr, ctx: CodegenContext): string {
     const stores = cellStores(literal, cell.pointee, ref.ptr, ctx) ?? storeToMemory(cell.pointee, `(i32.const ${ref.ptr})`, exprValueToWat(expr, ctx), ctx)
     return `${stores}\n(i32.const ${ref.ptr})${flag}`
   }
+  // none, cast or annotated, converted to another optional is that one's
+  // none: constants, also in a global's initializer
+  const to = ctx.coercions.get(expr)
+  if (to && RT.isOptional(to)) {
+    let bare: AST.Expr = expr
+    while (bare.kind === 'CastExpr' || bare.kind === 'AnnotationExpr' || bare.kind === 'GroupExpr') bare = bare.expr
+    if (isNoneLiteral(bare)) return noneOf(to)
+  }
   const wat = wideningOf(expr, ctx)(exprValueToWat(expr, ctx))
   // A constant in a global's initializer has to be constant instructions.
   // Where it isn't as written (1 + 1, an integer widened to a float), the
@@ -4154,9 +4162,11 @@ function funcToWatOnce(
   }
   // A named result starts at zero, except an optional slice, which starts as
   // none: both its words 0xFFFFFFFF (reference 3.4)
+  // A result that is a parameter's registers starts as the parameter.
+  const paramRegs = new Set([...ctx.params.values()].flat())
   const resultsStart = funcType.type.returns.flatMap((ret) => {
     const names = ret.name ? ctx.locals.get(ret.name) : undefined
-    return names ? noneWords(ret.type).map((i) => `(local.set $${names[i]} (i32.const -1))`) : []
+    return names ? noneWords(ret.type).filter((i) => !paramRegs.has(names[i])).map((i) => `(local.set $${names[i]} (i32.const -1))`) : []
   }).join('\n  ')
   // Make named return locals available for early return statements
   ctx.namedReturnLocals = namedReturns.flatMap(r => {

@@ -283,6 +283,13 @@ describe('found in review', () => {
     ])
   })
 
+  test('a named ?[]T result that is a parameter starts as the parameter, a cast none in a struct global is constant, and a u128 is aligned to 16', async () => {
+    const x = await run('export func f(s: ?[]u8) -> (s: ?[]u8) { }\nglobal g: (p: ?*u8, x: u8) = (none as !*u8, 1)\nexport func h() -> bool => g.p == none && g.x == 1')
+    expect(x.f(8, 2)).toEqual([8, 2])
+    expect(x.h()).toBe(1)
+    expect(errorsOf('data a @ 8 = 0:u128')).toEqual(['cannot place a at 8: a u128 is aligned to 16 bytes'])
+  })
+
   test('none has no address', () => {
     expect(errorsOf('export func f() -> *?*u8 => &none')).toEqual(['none has no address: & takes a literal laid out in memory, a value in memory or an element'])
   })
