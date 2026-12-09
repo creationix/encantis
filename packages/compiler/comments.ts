@@ -150,8 +150,7 @@ function isBanner(text: string): boolean {
 
 /**
  * Whether `offset` lies in a comment or in a literal: a string, a codepoint
- * literal such as 'ok', or a template's text (what its ${...} holds is code).
- * Text there names nothing.
+ * literal such as 'ok'. Text there names nothing.
  */
 export function inCommentOrQuote(source: string, offset: number): boolean {
   return pieceAt(source, offset) !== null

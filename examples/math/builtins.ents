@@ -266,28 +266,21 @@ test "clz, ctz and popcnt" {
 
 // === Wide integers ===
 
-func pow2(n: u64) -> i128 => 1:i128 << n
-func max128(a: i128, b: i128) -> i128 => max(a, b)
-func min128(a: i128, b: i128) -> i128 => min(a, b)
-func max_u128(a: u128, b: u128) -> u128 => max(a, b)
-func abs128(a: i128) -> i128 => abs(a)
-func widen128(a: i64, b: i128) -> i128 => min(a, b)
+func pow2(n: u64) -> u128 => 1:u128 << n
+func max128(a: u128, b: u128) -> u128 => max(a, b)
+func min128(a: u128, b: u128) -> u128 => min(a, b)
+func widen128(a: u64, b: u128) -> u128 => min(a, b)
 
-test "min, max and abs on wide integers" {
+test "min and max on wide integers" {
   let big = pow2(100)
-  let low = -big
-  assert max128(-1, 1) == 1
-  assert max128(-1, -2) == -1
+  assert max128(1, 2) == 2
   assert max128(big, 5) == big
   assert min128(big, 5) == 5
-  assert min128(low, 5) == low
-  // The top bit set: the largest u128, not a negative number.
-  let huge = pow2(127) as u128
-  assert max_u128(huge, 1) == huge
-  assert abs128(-5) == 5
-  assert abs128(low) == big
-  assert abs128(big) == big
-  assert widen128(-1, 5) == -1
+  // The top bit set: the largest of the two, a wide integer is unsigned.
+  let huge = pow2(127)
+  assert max128(huge, 1) == huge
+  assert min128(huge, big) == big
+  assert widen128(3, big) == 3
 }
 
 // === A range survives min and max when every operand is inside it ===

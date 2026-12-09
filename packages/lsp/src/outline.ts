@@ -38,7 +38,6 @@ export function outline(module: Module, text: string, positionAt: (offset: numbe
 
   function typeKind(type: Type): SymbolKind {
     if (type.kind === 'CompositeType') return SymbolKind.Struct;
-    if (type.kind === 'HostType') return SymbolKind.Interface;
     return SymbolKind.TypeParameter;
   }
 
@@ -91,7 +90,7 @@ export function outline(module: Module, text: string, positionAt: (offset: numbe
       }
       case 'MemoryDecl': {
         const span = exported?.span ?? decl.span;
-        const symbol = named('memory', SymbolKind.Object, span, decl.span.start, [decl.min, decl.max].filter((n) => n !== null).join(' '));
+        const symbol = named('memory', SymbolKind.Object, span, decl.span.start, decl.min === null ? '' : `${decl.min}`);
         return [label(symbol, exported, 'memory')];
       }
       case 'ExportDecl':
@@ -100,8 +99,8 @@ export function outline(module: Module, text: string, positionAt: (offset: numbe
         return [imported(decl)];
       case 'TestDecl': {
         const children = decl.children.flatMap((child) => symbolsOf(child));
-        const name = decl.name === null ? 'test' : `test ${spellString(decl.name)}`;
-        const quote = decl.name === null ? -1 : text.indexOf('"', decl.span.start);
+        const name = `test ${spellString(decl.name)}`;
+        const quote = text.indexOf('"', decl.span.start);
         const close = quote < 0 ? -1 : quotedEnd(text, quote);
         const selection = quote >= 0 && close > quote && close <= decl.span.end ? range(quote, close) : range(decl.span.start, decl.span.start + 'test'.length);
         return [{ name, kind: SymbolKind.Namespace, range: range(decl.span.start, decl.span.end), selectionRange: selection, ...(children.length > 0 ? { children } : {}) }];

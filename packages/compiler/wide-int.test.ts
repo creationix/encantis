@@ -54,7 +54,7 @@ function rng(seed: number) {
   }
 }
 
-for (const [type, bits, signed] of [['u128', 128, false], ['i128', 128, true], ['u256', 256, false], ['i256', 256, true]] as const) {
+for (const [type, bits] of [['u128', 128], ['u256', 256]] as const) {
   describe(type, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ents-wide-'))
     const file = join(dir, `${type}.ents`)
@@ -62,10 +62,7 @@ for (const [type, bits, signed] of [['u128', 128, false], ['i128', 128, true], [
     const { exports } = await instantiate(file)
     const n = bits / 64
     const mask = (1n << BigInt(bits)) - 1n
-    const wrap = (v: bigint) => {
-      v &= mask
-      return signed && v >> BigInt(bits - 1) ? v - (1n << BigInt(bits)) : v
-    }
+    const wrap = (v: bigint) => v & mask
     const limbs = (v: bigint) => Array.from({ length: n }, (_, i) => BigInt.asIntN(64, (v & mask) >> BigInt(64 * i)))
     const join64 = (parts: bigint[]) => wrap(parts.reduce((acc, p, i) => acc | (BigInt.asUintN(64, p) << BigInt(64 * i)), 0n))
     const call = (name: string, ...args: bigint[]) => (exports[name] as Function)(...args.flatMap(limbs))
@@ -79,14 +76,14 @@ for (const [type, bits, signed] of [['u128', 128, false], ['i128', 128, true], [
         case '|': return wrap(a | b)
         case '^': return wrap(a ^ b)
         case '<<': return wrap(a << BigInt(k))
-        case '>>': return wrap(signed ? a >> BigInt(k) : (a & mask) >> BigInt(k))
+        case '>>': return wrap(a >> BigInt(k))
         case '>>>': return wrap(((a & mask) >> BigInt(k)) | ((a & mask) << BigInt((bits - k) % bits)))
         case '<<<': return wrap(((a & mask) << BigInt(k)) | ((a & mask) >> BigInt((bits - k) % bits)))
       }
       throw new Error(op)
     }
 
-    const next = rng(bits + (signed ? 1 : 0))
+    const next = rng(bits)
     const edges = [0n, 1n, mask, mask - 1n, 1n << 63n, 1n << 64n, (1n << 64n) - 1n, 1n << BigInt(bits - 1)]
     const shifts = [0n, 1n, 63n, 64n, 65n, 127n, BigInt(bits - 1), BigInt(bits), 200n]
     const pairs: [bigint, bigint][] = []
@@ -126,7 +123,7 @@ for (const [type, bits, signed] of [['u128', 128, false], ['i128', 128, true], [
       for (const [a, b] of pairs) {
         expect(['min', a, b, join64(call('min_of', a, b))]).toEqual(['min', a, b, a < b ? a : b])
         expect(['max', a, b, join64(call('max_of', a, b))]).toEqual(['max', a, b, a > b ? a : b])
-        expect(['abs', a, join64(call('abs_of', a))]).toEqual(['abs', a, wrap(a < 0n ? -a : a)])
+        expect(['abs', a, join64(call('abs_of', a))]).toEqual(['abs', a, a])
       }
     })
 

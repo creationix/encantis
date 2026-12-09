@@ -1,7 +1,6 @@
 // Arrays laid out with data, and the types their names can take: pointers to
-// fixed arrays, slices, null-terminated and many-pointers, packed
-// multi-dimensional arrays, slices of strings, repeat literals and mutable
-// data.
+// fixed arrays, slices, null-terminated and many-pointers, tables of rows,
+// slices of strings, repeat literals and mutable data.
 
 export memory
 
@@ -34,18 +33,18 @@ data as_many_ptr: [*]u8 = "hello, world"
 // Explicit fixed-size pointer
 data as_fixed: *[12]u8 = "hello, world"
 
-// === Multi-dimensional packed arrays: *[NxM]T ===
+// === Tables: *[N][M]T, a pointer to each row (see tables.ents) ===
 
-// 3x3 matrix: 9 contiguous i32 values
+// 3x3 matrix: three row pointers, each to three i32 values
 // Indexing peels one dimension: matrix[row] -> *[3]i32
-data matrix: *[3x3]i32 = [
+data matrix: *[3][3]i32 = [
   [1, 2, 3],
   [4, 5, 6],
   [7, 8, 9],
 ]
 
 // 4x4 byte grid with ranged elements
-data grid: *[4x4]u8#16 = [
+data grid: *[4][4]u8#16 = [
   x"00 01 02 03",
   x"04 05 06 07",
   x"08 09 0a 0b",
@@ -61,13 +60,6 @@ data names: [][]u8 = ["alice", "bob", "charlie"]
 data c_names: []*[!]u8 = ["alice", "bob", "charlie"]
 
 // === Tests ===
-
-test "sizeof data is past the end of every data block" {
-  assert sizeof data >= plain as u32 + plain.len * plain.wid
-  assert sizeof data >= mutable_buf as u32 + mutable_buf.len
-  assert sizeof data >= as_fixed as u32 + as_fixed.len
-  assert sizeof data >= matrix as u32 + matrix.len * 3 * matrix.wid
-}
 
 test "fixed arrays" {
   assert plain[0] == 10

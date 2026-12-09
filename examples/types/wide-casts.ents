@@ -1,17 +1,18 @@
-// Conversions between wide integers (i128 and up) and narrower ones: a
-// narrower integer widens to a wide one by itself, sign-extended if it is
-// signed and zero-extended if not, and a cast keeps a wide one's low bits.
+// Conversions between wide integers (u128 and up) and narrower ones: a
+// narrower unsigned integer widens to a wide one by itself, zero-extended, a
+// signed one is cast to it, sign-extended, and a cast keeps a wide one's low
+// bits.
 // And a function whose match arms all return.
 
 export func to_u8(a: u128) -> u8 => a as u8
 export func to_i8(a: u128) -> i8 => a as i8
-export func to_i16(a: i128) -> i16 => a as i16
-export func sum_wide(x: i64) -> i128 => x + x       // an i64 sum, widened to the result
+export func to_i16(a: u128) -> i16 => a as i16
+export func sum_wide(x: i64) -> u128 => (x + x) as u128   // an i64 sum, sign-extended
 func neg1() -> i64 => -1
-export func call_wide() -> i128 => neg1()
+export func call_wide() -> u128 => neg1() as u128
 
 export func hi_of(x: i64) -> i64 {
-  let w: i256 = x + 0                               // a sum, not only a variable, sign-extends
+  let w = (x + 0) as u256                           // a sum, not only a variable, sign-extends
   return (w >> 192) as i64
 }
 
@@ -26,12 +27,12 @@ test "subword casts from wide ints normalize" {
   assert to_u8(256) == 0
   assert to_u8(511) == 255
   assert to_i8(255) == -1
-  assert to_i16(-1) == -1
+  assert to_i16(0xFFFF) == -1
 }
 
-test "signed widening of expressions and calls" {
+test "sign-extending casts of expressions and calls" {
   assert (sum_wide(-3) >> 64) as i64 == -1
-  assert (call_wide() >> 100) as i64 == -1
+  assert (call_wide() >> 64) as i64 == -1
   assert (sum_wide(3) >> 64) as i64 == 0
   assert hi_of(-5) == -1
   assert hi_of(5) == 0
@@ -47,7 +48,7 @@ export func narrow(a: u128) -> u64 => a as u64
 export func narrow32(a: u128) -> u32 => a as u32
 
 export func hi_s(a: i64) -> u64 {
-  let w: i128 = a
+  let w = a as u128
   return (w >> 64) as u64
 }
 

@@ -240,18 +240,12 @@ test "integers" {
     assert add_i64(0x7FFFFFFFFFFFFFFF, 0) == 0x7FFFFFFFFFFFFFFF
   }
 
-  // === Wide integer types (two, four or eight i64s) ===
+  // === Wide unsigned integer types (two, four or eight i64s) ===
 
   test "100 + 200 is 300 in a u128" {
     let a: u128 = 100
     let b: u128 = 200
     assert a + b == 300:u128
-  }
-
-  test "100 + 200 is 300 in an i128" {
-    let a: i128 = 100
-    let b: i128 = 200
-    assert a + b == 300:i128
   }
 
   test "0xFF ^ 0x0F is 0xF0 in a u128" {
@@ -266,23 +260,10 @@ test "integers" {
     assert a ^ b == 0xF0:u256
   }
 
-  test "1000 + 2000 is 3000 in an i256" {
-    let a: i256 = 1000
-    let b: i256 = 2000
-    assert a + b == 3000:i256
-  }
-
   test "~0 in a u512 is all ones, and one more wraps to 0" {
     let zero: u512 = 0
     let all_ones = ~zero
     assert all_ones != zero
     assert all_ones + 1 == zero  // wraps at 512 bits
-  }
-
-  test "0xAB ^ 0xCD is 0x66 in an i512" {
-    let a: i512 = 0xAB
-    let b: i512 = 0xCD
-    assert a ^ b == 0x66:i512
-    assert 0xAB:i512 ^ 0xCD:i512 == 0x66:i512
   }
 }

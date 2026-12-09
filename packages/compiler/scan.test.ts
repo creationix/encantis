@@ -17,20 +17,9 @@ describe('whole names', () => {
   })
 })
 
-// A template's text is a literal and its ${...} is code, whatever the text holds.
-describe('templates', () => {
-  const text = "`a // ' ${n} b` + n"
-  test('the code of an interpolation, after // and a quote in the text', () => {
-    expect(inCommentOrQuote(text, text.indexOf('${') + 2)).toBe(false)
-  })
-  test('the text', () => {
-    expect(inCommentOrQuote(text, 1)).toBe(true)
-    expect(inCommentOrQuote(text, text.indexOf(' b') + 1)).toBe(true)
-  })
-  test('code after the template', () => {
-    expect(inCommentOrQuote(text, text.length - 1)).toBe(false)
-  })
-  test('comments and strings still count', () => {
+// What is in a comment or a quoted string is no code.
+describe('comments and quotes', () => {
+  test('comments and strings count', () => {
     expect(inCommentOrQuote('a // n', 5)).toBe(true)
     expect(inCommentOrQuote('"n" + n', 1)).toBe(true)
     expect(inCommentOrQuote('"n" + n', 6)).toBe(false)

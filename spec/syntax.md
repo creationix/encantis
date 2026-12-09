@@ -74,21 +74,14 @@ A binary integer literal:
 }
 ```
 
-An octal integer literal:
+There is no octal literal: `0o52` is one malformed number.
 
 ```ents Expr
 0o52
 ```
 
-```json AST
-{
-  "kind": "LiteralExpr",
-  "value": {
-    "kind": "int",
-    "value": "42",
-    "radix": 8
-  }
-}
+```errors
+0o52 is no number: octal literals (0o) were removed: write the number in decimal or hex
 ```
 
 There is no dozenal literal: `0d` starts none, and a number does not end before a letter, so `0d36` is one malformed number.
@@ -213,10 +206,10 @@ A double-quoted string holds a single quote with no escape:
 }
 ```
 
-An escape names a byte or a character: `\xHH` is the byte HH, `\u{H..}` the UTF-8 bytes of the character with that codepoint. `"\xE9"` is one byte, `"\u{e9}"` and `"é"` are two:
+An escape names a byte: `\xHH` is the byte HH. A character is its UTF-8 bytes: `"\xE9"` is one byte, `"é"` is two:
 
 ```ents Expr
-"\xE9\u{e9}é\n"
+"\xE9é\n"
 ```
 
 ```json AST
@@ -224,7 +217,7 @@ An escape names a byte or a character: `\xHH` is the byte HH, `\u{H..}` the UTF-
   "kind": "LiteralExpr",
   "value": {
     "kind": "string",
-    "bytes": "x\"e9c3a9c3a90a\""
+    "bytes": "x\"e9c3a90a\""
   }
 }
 ```
@@ -257,7 +250,7 @@ Single quotes hold codepoints, not a string. One codepoint is an integer literal
 }
 ```
 
-Each character is one codepoint, never a byte of its UTF-8 encoding, and so is each escape: `\n`, `\t`, `\r`, `\\`, `\'`, `\"`, `\xHH` (the codepoint HH) and `\u{H..}`. A double quote needs no escape:
+Each character is one codepoint, never a byte of its UTF-8 encoding, and so is each escape: `\n`, `\t`, `\r`, `\\`, `\'`, `\"`, and `\xHH` (the codepoint HH). A double quote needs no escape:
 
 ```ents Expr
 'é'
@@ -276,7 +269,7 @@ Each character is one codepoint, never a byte of its UTF-8 encoding, and so is e
 ```
 
 ```ents Expr
-'\u{1F600}'
+'😀'
 ```
 
 ```json AST

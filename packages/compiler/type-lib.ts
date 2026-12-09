@@ -14,8 +14,6 @@ import {
   manyPointer,
   tuple,
   field,
-  comptimeInt,
-  comptimeFloat,
 } from './types'
 
 // Parse a type string to AST.Type
@@ -30,11 +28,8 @@ export function parseTypeAST(s: string): AST.Type {
 // Convert AST.Type to ResolvedType
 export function astToResolved(ast: AST.Type): ResolvedType {
   switch (ast.kind) {
-    case 'HostType':
-      throw new Error('a host type is declared (type Canvas = host), not written in place')
-
     case 'OptionalType':
-      throw new Error(`?${ast.type.kind === 'TypeRef' ? ast.type.name : 'T'} names a host type, which cannot be resolved without context`)
+      throw new Error(`?${ast.type.kind === 'TypeRef' ? ast.type.name : 'T'} names a type, which cannot be resolved without context`)
 
     case 'PrimitiveType':
       // A bound written as a name or an expression needs the checker.
@@ -42,7 +37,7 @@ export function astToResolved(ast: AST.Type): ResolvedType {
       return primitive(ast.name)
 
     case 'PointerType':
-      return pointer(astToResolved(ast.pointee))
+      return pointer(astToResolved(ast.pointee), ast.mutable, ast.optional)
 
     case 'IndexedType': {
       const element = astToResolved(ast.element)
@@ -54,7 +49,7 @@ export function astToResolved(ast: AST.Type): ResolvedType {
 
       // Slice []T - fat pointer (ptr + len)
       if (ast.size === null && ast.specifiers.length === 0) {
-        return slice(element)
+        return slice(element, ast.mutable, ast.optional)
       }
 
       // Build sizes array from size and specifiers
@@ -62,16 +57,7 @@ export function astToResolved(ast: AST.Type): ResolvedType {
 
       // A length written as an expression needs the checker.
       if (ast.size === 'expr') throw new Error(`an array length written as an expression cannot be resolved without context`)
-      // Add numeric size(s) if present
-      if (ast.size !== null && ast.size !== 'inferred' && ast.size !== 'comptime') {
-        if (Array.isArray(ast.size)) {
-          sizes.push(...ast.size)
-        } else {
-          sizes.push(ast.size)
-        }
-      } else if (ast.size === 'inferred' || ast.size === 'comptime') {
-        sizes.push('_')
-      }
+      if (ast.size !== null) sizes.push(ast.size)
 
       // Add framing specifiers (! for null-terminated, ? for LEB prefix)
       for (const spec of ast.specifiers) {
@@ -87,12 +73,6 @@ export function astToResolved(ast: AST.Type): ResolvedType {
       return tuple(
         ast.fields.map((f) => field(f.ident, astToResolved(f.type))),
       )
-
-    case 'ComptimeIntType':
-      return comptimeInt(ast.value)
-
-    case 'ComptimeFloatType':
-      return comptimeFloat(ast.value)
 
     case 'TypeRef':
       throw new Error(`TypeRef '${ast.name}' cannot be resolved without context`)

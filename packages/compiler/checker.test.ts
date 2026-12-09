@@ -396,6 +396,53 @@ describe('type inference', () => {
       }
     })
 
+    test('nested array without annotation gets inferred lengths', () => {
+      const result = checkModule(`
+        func main() {
+          let arr = ["hello", "world"]
+        }
+      `)
+      expect(result.errors).toHaveLength(0)
+      const offset = result.symbolDefOffsets.get('arr')
+      if (offset) {
+        const type = result.types.get(typeKey(offset, 'IdentPattern'))
+        // Outer: comptime_array of 2 elements, inner: *[5]u8 pointer to 5-byte string
+        expect(typeToString(type!)).toBe('[2]*[5]u8')
+      }
+    })
+
+    // TODO: String literal coercion to *[!]u8 and *[5]u8 needs semantic work
+    test.skip('explicit type annotation is preserved', () => {
+      const result = checkModule(`
+        func main() {
+          let a: *[!]u8 = "hello"
+          let b: *[5]u8 = "world"
+        }
+      `)
+      expect(result.errors).toHaveLength(0)
+      const aOffset = result.symbolDefOffsets.get('a')
+      const bOffset = result.symbolDefOffsets.get('b')
+      if (aOffset && bOffset) {
+        expect(typeToString(result.types.get(typeKey(aOffset, 'IdentPattern'))!)).toBe('*[!]u8')
+        expect(typeToString(result.types.get(typeKey(bOffset, 'IdentPattern'))!)).toBe('*[5]u8')
+      }
+    })
+
+    test('explicit []u8 annotation is preserved (not replaced with length)', () => {
+      const result = checkModule(`
+        func main() {
+          let s: []u8 = "hello"
+        }
+      `)
+      expect(result.errors).toHaveLength(0)
+      const offset = result.symbolDefOffsets.get('s')
+      if (offset) {
+        const type = result.types.get(typeKey(offset, 'IdentPattern'))
+        // Explicit []u8 annotation should be preserved
+        expect(typeToString(type!)).toBe('[]u8')
+      }
+    })
+
     // TODO: String literal coercion to *[_]u8 needs semantic work
     test.skip('*[_]u8 annotation gets filled in with concrete length', () => {
       const result = checkModule(`
@@ -414,10 +461,21 @@ describe('type inference', () => {
   })
 })
 
-// Parse type with extended syntax for testing (named types with =)
-// Syntax: Name=underlying for aliases
+// Parse type with extended syntax for testing: Name=underlying for an alias,
+// and int(N) and float(N) for the type of a constant, which no source writes
 function parseType(s: string): ResolvedType {
   s = s.trim()
+
+  const constant = /^(int|float)\((.*)\)$/.exec(s)
+  if (constant) return constant[1] === 'int' ? comptimeInt(BigInt(constant[2])) : comptimeFloat(Number(constant[2]))
+  // A tuple that holds the type of a constant: (x:int(1), y:int(2))
+  if (s.startsWith('(') && /\b(int|float)\(/.test(s)) {
+    const parts = s.slice(1, -1).split(/,\s*(?![^()]*\))/)
+    return tuple(parts.map((part) => {
+      const named = /^([a-z_]\w*)\s*:\s*(.*)$/.exec(part.trim())
+      return named ? field(named[1], parseType(named[2])) : field(null, parseType(part))
+    }))
+  }
 
   // Named type: Name=underlying
   if (s.includes('=')) {
@@ -529,9 +587,14 @@ describe('typeAssignable', () => {
     ['f64', 'int(9007199254740992)', true],
     ['f64', 'int(9007199254740993)', false],
 
-    // A constant integer is an address, not a slice
-    ['*u8', 'int(0)', true],
+    // A constant integer is no address: only 0 is none of an optional
+    // pointer or slice
+    ['*u8', 'int(0)', false],
+    ['*u8', 'int(256)', false],
+    ['?*u8', 'int(0)', true],
+    ['?*u8', 'int(5)', false],
     ['[]u8', 'int(0)', false],
+    ['?[]u8', 'int(0)', true],
 
     // A pointer becomes a slice by itself only when it knows its length
     ['[]u8', '*[10]u8', true],
@@ -1160,7 +1223,7 @@ describe('globals', () => {
   test('a tuple or struct of constants is a constant too', () => {
     const size = 'type Size = (w: i32, h: i32)\n'
     const message = 'global initializer must be a compile-time constant'
-    expect(errs(`${size}global size: Size = Size(3, 4)\nglobal span: (i32, i32) = (1 + 2, 4)\nglobal view: []u8 = (0, 0)`)).toEqual([])
+    expect(errs(`${size}global size: Size = Size(3, 4)\nglobal span: (i32, i32) = (1 + 2, 4)\nglobal view: []u8 = (0 as [*]u8, 0)`)).toEqual([])
     expect(errs(`${size}func one() -> i32 => 1\nglobal size: Size = Size(one(), 4)`)).toEqual([message])
     expect(errs(`global a: i32 = 1\nglobal pair: (i32, i32) = (a, 2)`)).toEqual([message])
   })
@@ -1180,8 +1243,8 @@ describe('globals', () => {
   test('a global keeps its pointer annotation over a literal initializer', () => {
     const result = checkModule(`
       type Slot = (key: u32, value: u32)
-      global words: [*]mut u32 = 0
-      global slots: [*]mut Slot = 0
+      global words: [*]mut u32
+      global slots: [*]mut Slot
       func f(p: u32) -> u32 {
         words = p as [*]mut u32
         slots = p as [*]mut Slot
@@ -1287,9 +1350,6 @@ describe('tables', () => {
     expect(letType('&grid[1]')).toBe('**[3]i32')
     // A fixed array that is a field of a struct lies in place.
     expect(letType('ps[1].v', 'ps: *[2](k: u8, v: [2]i32)')).toBe('[2]i32')
-    // A packed block is not a table: its row is an address in the block.
-    expect(letType('p[1]', 'p: *[2x3]i32')).toBe('*[3]i32')
-    expect(letType('p[1]', 'p: *mut [2x3]i32')).toBe('*mut [3]i32')
   })
 
   test('a run-time index works on both, each checked on its own', () => {
@@ -1334,28 +1394,15 @@ describe('tables', () => {
     expect(errs('let t: *[2][3]i32 = &[[1, 2, 3], [4, 5, 6]]\nlet u: *[1][1](x: i32, y: i32) = &[[(1, -2)]]\nlet r: *mut [3]i32 = mut [a, 2, 3]', 'a: i32')).toEqual([])
   })
 
-  test('len of a packed *[NxM]T is N, its rows; wid of a slice is the width of an element', () => {
-    // x % K is a u32#K, which pins the constant down.
-    const value = (expr: string, params = '') => errs(`let n: u32#1 = x % ${expr}`, `x: u32, ${params}`)
-    expect(value('p.len', 'p: *[2x3]i32')).toEqual(['cannot assign u32#2 to u32#1'])
-    expect(value('rows.len', 'rows: *[2][3]i32')).toEqual(['cannot assign u32#2 to u32#1'])
-    expect(value('s.wid', 's: []u64')).toEqual(['cannot assign u32#8 to u32#1'])
-    expect(value('rows.wid', 'rows: []mut [3]i32')).toEqual(['cannot assign u32#4 to u32#1'])
-    expect(value('q.wid', 'q: *[]u16')).toEqual(['cannot assign u32#2 to u32#1'])
-  })
-
-  test('len and wid are u32 constants (#203)', () => {
-    // x % K is a u32#K, which pins the constant down: n < 3, w < 5.
-    expect(errs('let n: u32#2 = x % grid.len\nlet w: u32#4 = x % grid.wid\nlet c: u32#4 = x % cube.wid\nlet r: u32#3 = x % grid[0].len', 'x: u32')).toEqual([])
-    expect(errs('let n: u32#1 = x % grid.len\nlet w: u32#3 = x % grid.wid\nlet c: u32#3 = x % cube.wid', 'x: u32')).toEqual([
+  test('len is a u32 constant (#203)', () => {
+    // x % K is a u32#K, which pins the constant down: n < 3.
+    expect(errs('let n: u32#2 = x % grid.len\nlet r: u32#3 = x % grid[0].len', 'x: u32')).toEqual([])
+    expect(errs('let n: u32#1 = x % grid.len', 'x: u32')).toEqual([
       'cannot assign u32#2 to u32#1',
-      'cannot assign u32#4 to u32#3',
-      'cannot assign u32#4 to u32#3',
     ])
     // A u32 whatever it is used as, as sizeof(T) is
-    expect(errs('let n = grid.len\nlet i: u32 = 0\nlet b = i < n\nlet s: i8 = grid.len\nlet w: i32 = s8.wid', 's8: []u16')).toEqual([
+    expect(errs('let n = grid.len\nlet i: u32 = 0\nlet b = i < n\nlet s: i8 = grid.len', 's8: []u16')).toEqual([
       'cannot assign u32 to i8',
-      'cannot assign u32 to i32',
     ])
   })
 
@@ -1389,7 +1436,6 @@ describe('indexes not known to be in range', () => {
     data two = 2:i32
     data ps: *mut [2]*i32 = mut [one, two]
     data bytes: *mut [4]u8 = mut [0; 4]
-    data packed: *[2x3]i32 = [[7, 1, 2], [3, 4, 5]]
   `
   const errs = (body: string, params = '') =>
     checkModule(`${prelude}\nfunc f(${params}) {\n${body}\n}`).errors.map(e => e.message)
@@ -1495,23 +1541,11 @@ describe('indexes not known to be in range', () => {
     expect(errs('let a = p[i]\np[i] = 1', 'p: [*]mut u8, i: u32')).toEqual([])
   })
 
-  test('the row index of a packed *[NxM]T is checked against N', () => {
-    expect(errs('let a = packed[i][j]', 'i: u32#2, j: u32#3')).toEqual([])
-    expect(errs('let a = packed[2][0]')).toEqual(['index 2 out of bounds for *[2x3]i32'])
-    expect(errs('let a = packed[i][0]', 'i: u32')).toEqual([
-      "runtime index on *[2x3]i32 requires 'if let' or '??' (rows are not optional)",
-    ])
-    expect(errs('let a = packed[i][0]', 'i: u32#3')).toEqual([
-      'index type u32#3 may exceed *[2x3]i32 bounds (max index 2 >= 2) — narrow the index range to fit',
-    ])
-    expect(errs('if let r = packed[i] { let a = r[0] }\nlet b = (packed[i] ?? packed[0])[1]', 'i: u32')).toEqual([])
-  })
-
   test('a range that may pass N proves nothing: the index is checked as one with no range', () => {
     // An element that can be none is an optional, as for a u32 index.
     expect(letType('ps[j]', 'j: u32#3')).toBe('?*i32')
     // One that can't is resolved where it is taken, if let and ?? checking it.
-    expect(errs('let a = bytes[j] ?? 0\nif let b = bytes[j] { }\nif let r = packed[k] { }', 'j: u32#5, k: u32#3')).toEqual([])
+    expect(errs('let a = bytes[j] ?? 0\nif let b = bytes[j] { }', 'j: u32#5')).toEqual([])
     // Elsewhere the range was what was meant to prove it.
     expect(errs('let a = bytes[j]', 'j: u32#5')).toEqual([
       'index type u32#5 may exceed *mut [4]u8 bounds (max index 4 >= 4) — narrow the index range to fit',
@@ -1541,17 +1575,15 @@ describe('arrays where a pointer is wanted', () => {
       'cannot assign *[!]u8 to []u8',
     ])
     expect(errs('func m(p: [*]u8) -> u8 => p[1]\nfunc z(p: *[!]u8) -> u32 => p.len\nfunc f(v: *[!]u8) -> u32 => m(v) as u32 + z(v)')).toEqual([])
-    // A framed or packed array is written with its * (#84, #202), and is
-    // what was meant all the same: its uses say nothing more.
-    expect(errs('func f(v: [2x3]i32, z: [!]u8) -> u32 => v.len + z.len')).toEqual([
-      '[2x3]i32 is a packed array, held as its pointer: write *[2x3]i32',
+    // A framed array is written with its * (#84, #202), and is what was
+    // meant all the same: its uses say nothing more.
+    expect(errs('func f(z: [!]u8) -> u32 => z.len')).toEqual([
       '[!]u8 is a framed array, held as its pointer: write *[!]u8',
     ])
-    expect(errs('type E = (name: [!]u8, n: u32)\ndata t: *[2][!]u8 = ["a", "b"]\nfunc f() -> u32 => sizeof([!]u8) + sizeof([2x2]u8)')).toEqual([
+    expect(errs('type E = (name: [!]u8, n: u32)\ndata t: *[2][!]u8 = ["a", "b"]\nfunc f() -> u32 => sizeof([!]u8)')).toEqual([
       '[!]u8 is a framed array, held as its pointer: write *[!]u8',
       '[!]u8 is a framed array, held as its pointer: write *[!]u8',
       '[!]u8 is a framed array, held as its pointer: write *[!]u8',
-      '[2x2]u8 is a packed array, held as its pointer: write *[2x2]u8',
     ])
   })
 
@@ -1713,12 +1745,6 @@ describe('what a literal error says, wherever the literal is', () => {
       .toEqual(['mut goes before a literal (an array, a string or a tuple), not before x'])
   })
 
-  test('a template literal is shown as it is written', () => {
-    expect(errs('func f(x: []u8) -> u32 {\n  let t: []mut []u8 = `a${x}b\\n`\n  return t.len\n}'))
-      .toEqual([constant('`a${x}b\\n`', '[]mut []u8')])
-    expect(errs('func f(x: []u8) -> u32 {\n  let t: []mut []u8 = mut `a${x}b`\n  return t.len\n}')).toEqual([])
-  })
-
   test('an instance keeps the error a literal has of its own', () => {
     const source = 'func fill(s: []mut u8) -> u32 => s.len\nfunc greet(s: []u8) -> u32 => s.len\nfunc take(c: u8) -> u8 => c\nfunc first(p: *u8) -> u8 => p.*\n'
     expect(errs(`${source}func h(comptime T: type, x: T) -> u32 => fill("ab")\nfunc f() -> u32 => h(u8, 1)`))
@@ -1802,7 +1828,7 @@ describe('a string literal as a slice', () => {
   })
 
   test('behind a pointer there is no length to get wrong', () => {
-    expect(errs('data a: *[2]u16 = "abcd"\ndata b: [*]u32 = "abcd"\ndata c: *[2x2]u8 = ["ab", "cd"]\ndata d: *[!]u8 = "abc"')).toEqual([])
+    expect(errs('data a: *[2]u16 = "abcd"\ndata b: [*]u32 = "abcd"\ndata d: *[!]u8 = "abc"')).toEqual([])
   })
 
   test('the same bytes are rejected when they come from a variable', () => {
@@ -1865,8 +1891,8 @@ describe('a slice from a pointer and a length', () => {
     const result = checkModule(`
       type Spot = (c: i32, di: i32)
       type Lane = (cells: []i32, at: Spot)
-      global lanes: []Lane = (0, 0)
-      global rows: [][]i32 = (0, 0)
+      global lanes: []Lane = (0 as [*]Lane, 0)
+      global rows: [][]i32 = (0 as [*][]i32, 0)
       func f(p: [*]u8, q: [*][]i32, n: u32) -> u32 {
         let s: []u8 = (p, n)
         let all: [][]i32 = (q, n)
@@ -1880,7 +1906,9 @@ describe('a slice from a pointer and a length', () => {
   test('its parts are a pointer to the elements and a length an i32 holds', () => {
     const errs = (body: string) =>
       checkModule(`func f(p: [*]i32, m: [*]mut i32, n: u32, w: u64, b: u8, i: i32) {\n${body}\n}`).errors.map(e => e.message)
-    expect(errs('let s: []i32 = (p, n)\nlet t: []i32 = (m, b)\nlet u: []mut i32 = (m, i)\nlet z: []i32 = (0, 0)')).toEqual([])
+    expect(errs('let s: []i32 = (p, n)\nlet t: []i32 = (m, b)\nlet u: []mut i32 = (m, i)\nlet z: []i32 = (0 as [*]i32, 0)')).toEqual([])
+    // Only as makes an address of a number.
+    expect(errs('let z: []i32 = (64, 2)')).toEqual(["slice pointer: cannot assign int(64) to [*]i32: only 'as' makes an address of a number (64 as [*]i32)"])
     expect(errs('let s: []mut i32 = (p, n)')).toEqual(['slice pointer: cannot assign [*]i32 to [*]mut i32'])
     expect(errs('let s: []u8 = (p, n)')).toEqual(['slice pointer: cannot assign [*]i32 to [*]u8'])
     expect(errs('let s: []i32 = (n, n)')).toEqual(['slice pointer: cannot assign u32 to [*]i32'])
@@ -1904,16 +1932,16 @@ describe('a slice from a pointer and a length', () => {
     // These built invalid wasm, or threw while the data section was laid out.
     const errs = (source: string) => checkModule(source).errors.map(e => e.message)
     const message = 'data value must be a literal to lay out: a (ptr, len) pair is a slice already'
-    expect(errs('data s: []i32 = (64, 3)')).toEqual([message])
-    expect(errs('data s = ((64, 3)):[]i32')).toEqual([message])
-    expect(errs('type Bytes = []u8\ndata s: Bytes = (64, 3)')).toEqual([message])
+    expect(errs('data s: []i32 = (64 as [*]i32, 3)')).toEqual([message])
+    expect(errs('data s = ((64 as [*]i32, 3)):[]i32')).toEqual([message])
+    expect(errs('type Bytes = []u8\ndata s: Bytes = (64 as [*]u8, 3)')).toEqual([message])
     // A struct of two fields is a literal, and so is an array of pairs.
-    expect(errs('type Point = (x: i32, y: i32)\ndata p: *Point = (1, 2)\ndata q = (1, 2)\ndata lists: [][]i32 = [(64, 3)]')).toEqual([])
+    expect(errs('type Point = (x: i32, y: i32)\ndata p: *Point = (1, 2)\ndata q = (1, 2)\ndata lists: [][]i32 = [(64 as [*]i32, 3)]')).toEqual([])
   })
 
   test('an element of an array of slices is checked as a slice too', () => {
     const errs = (source: string) => checkModule(source).errors.map(e => e.message)
-    expect(errs('data lists: [][]i32 = [(64, 3), [1, 2], ((0, 0))]')).toEqual([])
+    expect(errs('data lists: [][]i32 = [(64 as [*]i32, 3), [1, 2], ((0 as [*]i32, 0))]')).toEqual([])
     expect(errs('data lists: [][]i32 = [(1.5, 2.5)]')).toEqual([
       'slice pointer: cannot assign float(1.5) to [*]i32',
       'slice length: cannot assign float(2.5) to u32',
@@ -2459,8 +2487,6 @@ describe('values meeting an expected type', () => {
     expect(errs(`func f(c: bool) -> i64 { let v = if c { -1 } else { ~0 }\n return v }`)).toEqual([])
     expect(errs(`func f(c: bool) -> i64 { let v = if c { ~0 } else { 0x8000000000000000 }\n return v }`))
       .toEqual(['cannot assign int(9223372036854775808) to i64'])
-    // A type that holds them both can be given.
-    expect(errs(`func f(c: bool) -> i128 { let v: i128 = if c { -1 } else { 18446744073709551615 }\n return v }`)).toEqual([])
   })
 
   test('each constant branch has to be a value of the type the expression is used as', () => {
@@ -2944,7 +2970,7 @@ describe('builtins', () => {
     expect(types('a: u8, b: u16', 'min(a, b)')).toEqual(['u16', 'u16'])
     expect(types('a: f32, b: f64', 'min(a, b)')).toEqual(['f64', 'f64'])
     expect(types('a: f32, b: f64', 'copysign(a, b)')).toEqual(['f64', 'f64'])
-    expect(types('a: i128, b: i64', 'min(a, b)')).toEqual(['i128', 'i128'])
+    expect(types('a: u128, b: u64', 'min(a, b)')).toEqual(['u128', 'u128'])
   })
 
   test('a narrower operand is marked for widening, as the operand of an operator is', () => {
@@ -3240,7 +3266,7 @@ describe('one function per name', () => {
     // so only its export is one: the others are refused as memory declared
     // again (#40), not as names exported twice.
     const twice = 'memory is already declared: a program has one memory declaration at most'
-    expect(errs('export memory\nexport memory 8\nexport "mem" memory 8 256\nexport "mem" func f() { }')).toEqual([twice, twice])
+    expect(errs('export memory\nexport memory 8\nexport "mem" memory 8\nexport "mem" func f() { }')).toEqual([twice, twice])
     expect(errs('export "memory" func f() { }\nexport memory 8')).toEqual([
       `export name 'memory' is used twice: give one an explicit name, as in export "memory_2" memory`,
     ])
@@ -3335,7 +3361,7 @@ describe('types declared further down', () => {
   test('a global, a def or a data that names a type declared below it is checked against that type', () => {
     expect(errs('global one: Byte = 1\nglobal origin: (first: Byte, second: u16) = (1, 2)\ntype Byte = u8\nfunc f() -> u32 => origin.second + one')).toEqual([])
     expect(errs('global origin: P = P(1, 2)\ntype P = (first: Byte, second: u16)\ntype Byte = u8\nfunc f() -> u32 => origin.second')).toEqual([])
-    expect(errs('data table = [P(3, 4)]\ndef four: Byte = 4\ntype P = (first: Byte, second: u16)\ntype Byte = u8\nfunc f() -> u32 => (table as *P).second + four')).toEqual([])
+    expect(errs('data table = [P(3, 4)]\ndef four = 4:Byte\ntype P = (first: Byte, second: u16)\ntype Byte = u8\nfunc f() -> u32 => (table as *P).second + four')).toEqual([])
     // And refused where it does not fit, as it is above
     expect(errs('global one: Byte = 300\ntype Byte = u8')).toEqual(['cannot assign int(300) to Byte'])
   })
@@ -3580,7 +3606,7 @@ describe('a program declares its memory once', () => {
   }
 
   test('in one module, at the second, saying where the first is', () => {
-    const src = 'memory 1\nexport func f() -> u32 => 1\nexport memory 2 16\n'
+    const src = 'memory 1\nexport func f() -> u32 => 1\nexport memory 2\n'
     const found = typecheck(parse(src).module!, { source: src }).errors
     expect(found.map((e) => e.message)).toEqual([`${twice} (first declared at 1:1)`])
     expect(found[0].offset).toBe(src.indexOf('export memory'))
@@ -3653,7 +3679,7 @@ func d(x: A) -> i8 => x[2]
 func e(m: M, i: u32) -> u32 => m[i]
 func f(p: O) -> i32 => if let q = p { q.* } else { 4 }
 func g(p: PP, q: P) { p.* = q }
-func h(p: PA) -> u32 => p.len + p[2] + p.wid
+func h(p: PA) -> u32 => p.len + p[2]
 func i(p: O, q: *i32) -> i32 => (p ?? q).*
 func j(e: E, i: u32) -> u16 => if let p = e[i] { p.* } else { 0 }
 func k(s: S) -> f64 {
@@ -3966,7 +3992,7 @@ describe('a parameter or a named result cannot have a def\'s name', () => {
     expect(errs('def k = 3\nexport func f(k: u32) -> (k: u32) => k')).toEqual([param('k'), result('k')])
     expect(errs('func f(k: u32) -> u32 => k\ndef k = 3')).toEqual([param('k')])
     // A typed def, one whose value is an expression
-    expect(errs('def k: u8 = 3\ndef m = k + 1\nfunc f(k: u32, m: u32) -> u32 => k + m')).toEqual([param('k'), param('m')])
+    expect(errs('def k = 3:u8\ndef m = k + 1\nfunc f(k: u32, m: u32) -> u32 => k + m')).toEqual([param('k'), param('m')])
   })
 
   test('in a generic, once where it is declared, called or not', () => {
@@ -4334,7 +4360,6 @@ describe('the export names of tests', () => {
   const both = (first: string, second: string, name: string) =>
     `tests "${first}" and "${second}" are both exported as 'test:${name}' in the test build: give each test a name of its own`
 
-  const NAMELESS = 'a test needs a name: test "what it checks" { ... }'
   test('two tests of one export name are an error at the second', () => {
     expect(errs('test "same" { assert true }\ntest "same" { assert true }')).toEqual([both('same', 'same', 'same')])
     // Each character that is not a letter, a digit or _ is _ in the name.
@@ -4347,8 +4372,6 @@ describe('the export names of tests', () => {
     // A group and its tests are joined by __.
     expect(errs('test "a" {\n  test "b" { assert true }\n}\ntest "a__b" { assert true }')).toEqual([both('a > b', 'a__b', 'a__b')])
     expect(errs('test "g" {\n  test "x" { assert true }\n  test "x" { assert true }\n}')).toEqual([both('g > x', 'g > x', 'g__x')])
-    // A test without a name is refused (#220), and passes its group's name on to its tests.
-    expect(errs('test "g" {\n  test {\n    test "x" { assert true }\n  }\n  test "x" { assert true }\n}')).toEqual([both('g > x', 'g > x', 'g__x'), NAMELESS])
     // A test that is empty is a test all the same.
     expect(errs('test "todo" {}\ntest "todo" {}')).toEqual([both('todo', 'todo', 'todo')])
   })
@@ -4357,8 +4380,6 @@ describe('the export names of tests', () => {
     const empty = "a test's name is empty: give it one"
     expect(errs('test "" { assert false }\ntest "g" {\n  test "" { assert false }\n}')).toEqual([empty, empty])
     expect(errs('test "a" { assert true }\ntest "a" { assert true }\ntest "" {\n  test "x" { assert true }\n}')).toEqual([both('a', 'a', 'a'), empty])
-    // A test without a name is no test whose name is empty: it is refused as nameless (#220).
-    expect(errs('test {\n  test "x" { assert true }\n}')).toEqual([NAMELESS])
   })
 
   test('a group is no export: its name may be that of a test', () => {
@@ -4605,19 +4626,18 @@ describe('a refused value says nothing more where it is used', () => {
     ])
   })
   test('a def of a float type is that float where an integer is wanted', () => {
-    expect(placed('func idf(comptime n: u32) -> u32 => n\ndef m: f64 = 1 / 0\ndef nn: f32 = 0 / 0\nglobal g1: [m]u8\nglobal g2: [nn]u8\nexport func f(x: u32#(m)) -> u32 => idf(m)')).toEqual([
+    expect(placed('func idf(comptime n: u32) -> u32 => n\ndef m = 1.0:f64 / 0.0\ndef nn = 0.0:f32 / 0.0\nglobal g1: [m]u8\nglobal g2: [nn]u8\nexport func f(x: u32#(m)) -> u32 => idf(m)')).toEqual([
       '4:13 array length must be an integer: it is float(Infinity)',
       '5:13 array length must be an integer: it is float(NaN)',
       '6:23 range bound must be an integer: it is float(Infinity)',
       '6:41 argument 1: cannot assign f64 to u32',
     ])
   })
-  test('next to other values: elements, branches, a template', () => {
-    expect(errs('type P = (x: u32, y: u32)\nfunc a(b: bool, s: P, x: f32) -> u32 {\n  let t = [-b, true]\n  let u = [s & 1, s]\n  let v = [~x, true]\n  let w = if b { -b } else { P(1, 2) }\n  let m = `a${-b}b`\n  return 0\n}')).toEqual([
+  test('next to other values: elements and branches', () => {
+    expect(errs('type P = (x: u32, y: u32)\nfunc a(b: bool, s: P, x: f32) -> u32 {\n  let t = [-b, true]\n  let u = [s & 1, s]\n  let v = [~x, true]\n  let w = if b { -b } else { P(1, 2) }\n  return 0\n}')).toEqual([
       "'-' needs a number, not bool",
       "'&' cannot be applied to P and int(1)",
       "'~' needs an integer, not f32",
-      "'-' needs a number, not bool",
       "'-' needs a number, not bool",
     ])
   })
@@ -4625,7 +4645,7 @@ describe('a refused value says nothing more where it is used', () => {
     expect(errs('type P = (x: u32, y: u32)\ndata buf = mut [0:u8; 8]\nfunc a(b: bool) -> bool => (-b) as bool\nfunc c(b: bool) -> P => (-b) as P\nfunc d(b: bool) { memcpy(-b, buf, 4) }\nfunc e(b: bool) { memcpy(buf, -b, 4) }\nfunc f(b: bool) -> u32 {\n  let q = (-b)[0..1]\n  return 0\n}')).toEqual(Array(5).fill("'-' needs a number, not bool"))
   })
   test('in a constant: data, a global, a def and its uses', () => {
-    expect(errs('type Point = (x: f32, y: f32)\ndata d: *[2]u32 = [-true, 1]\ndata e = [-true, 1:u32]\ndata f = [Point, 1:u32]\nglobal g: u32 = -true\nglobal h: u32 = u32\ndef k: u32 = -true\ndef unit: u32 = Point\ndef n = Point\ndef t = u32\nfunc u() -> u32 => k + unit + 1\nfunc v() -> [n]u8 => [0; n]\nfunc w() -> u32 => t')).toEqual([
+    expect(errs('type Point = (x: f32, y: f32)\ndata d: *[2]u32 = [-true, 1]\ndata e = [-true, 1:u32]\ndata f = [Point, 1:u32]\nglobal g: u32 = -true\nglobal h: u32 = u32\ndef k = -true\ndef unit = Point\ndef n = Point\ndef t = u32\nfunc u() -> u32 => k + unit + 1\nfunc v() -> [n]u8 => [0; n]\nfunc w() -> u32 => t')).toEqual([
       "'-' needs a number, not bool",
       "'-' needs a number, not bool",
       "'Point' is a type; a type can only be passed for a comptime parameter",
@@ -4793,7 +4813,7 @@ describe('narrowing lasts up to the first assignment (#195, #196)', () => {
   })
 
   test('the constant on either side (#120)', () => {
-    expect(errs('def n: u32 = 12\nfunc f(x: u32) -> u8 {\n  if n > x { return buf[x] }\n  if 3 == x { return buf[x] }\n  if 3 != x { return 0 }\n  return buf[x]\n}')).toEqual([])
+    expect(errs('def n = 12:u32\nfunc f(x: u32) -> u8 {\n  if n > x { return buf[x] }\n  if 3 == x { return buf[x] }\n  if 3 != x { return 0 }\n  return buf[x]\n}')).toEqual([])
   })
 })
 
@@ -4827,8 +4847,8 @@ describe('typed constants give a range (#194)', () => {
   const errs = (src: string) => checkModule(`data sq = [0:u32, 1, 4, 9, 16, 25, 36, 49]\n${src}`).errors.map(e => e.message)
 
   test('a typed literal, a typed def and sizeof are each a K', () => {
-    expect(errs('def mask: u32 = 7\nfunc f(x: u32) -> u32 => sq[x & 7:u32] + sq[x & mask] + sq[x % sizeof(u64)] + sq[x >> 29:u32]')).toEqual([])
-    expect(errs('def mask: u32 = 7\nfunc f(x: u32) {\n  let k = x & mask\n  k += 1\n}')).toEqual(["cannot assign u32#9 to u32#8 (the result of '+=')"])
+    expect(errs('def mask = 7:u32\nfunc f(x: u32) -> u32 => sq[x & 7:u32] + sq[x & mask] + sq[x % sizeof(u64)] + sq[x >> 29:u32]')).toEqual([])
+    expect(errs('def mask = 7:u32\nfunc f(x: u32) {\n  let k = x & mask\n  k += 1\n}')).toEqual(["cannot assign u32#9 to u32#8 (the result of '+=')"])
   })
 
   test('a typed shift count at or past the width is refused, and gives no range', () => {
@@ -4865,5 +4885,16 @@ describe('a look takes back what it said', () => {
     const alone = errs(bad + use)
     expect(alone).toEqual(['array length divides by zero, in Bad(0)'])
     expect(errs(`${bad}func g(comptime T: type, p: *Bad(0), t: T) -> u32 => 0\n${use}`)).toEqual(alone)
+  })
+})
+
+describe('an address from a number', () => {
+  const errs = (source: string) => typecheck(parse(source).module!, { source }).errors.map(e => e.message)
+
+  test('is made with as, which a message writes around the whole constant', () => {
+    expect(errs('func f() {\n  let p: *u8 = 256 + 4\n  let q: ?*u8 = 5\n  let r: *u8 = 64 as *u8\n  let s: ?*u8 = 0\n}')).toEqual([
+      "cannot assign int(260) to *u8: only 'as' makes an address of a number ((256 + 4) as *u8)",
+      "cannot assign int(5) to ?*u8: its none is the literal 0, and only 'as' makes an address of a number (5 as *u8)",
+    ])
   })
 })

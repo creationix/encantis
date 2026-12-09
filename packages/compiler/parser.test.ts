@@ -745,10 +745,6 @@ describe('nested functions', () => {
 }`)
     expect(stmts(f).map((s) => s.kind)).toEqual(['ReturnStmt', 'FuncDecl'])
   })
-
-  test('if (c) => 1 else => 2 still parses', () => {
-    expect(parse(`func f(c: bool) -> u32 => if (c) => 1 else => 2`).errors).toEqual([])
-  })
 })
 
 // What a syntax error says where the source writes a function Encantis does
@@ -825,8 +821,8 @@ describe('unsupported function syntax', () => {
       expect(error?.span.start).toBe(source.indexOf('export'))
     })
 
-    test('braces in comments, strings and template text do not count', () => {
-      const source = `func a() -> u32 {\n  // }\n  let s = "}"\n  let t = \`{ \${s}\`\n  return 1\nfunc b() -> u32 => 1\n`
+    test('braces in comments and strings do not count', () => {
+      const source = `func a() -> u32 {\n  // }\n  let s = "}"\n  let t = "{"\n  return 1\nfunc b() -> u32 => 1\n`
       expect(first(source)?.shortMessage).toBe(missing(1))
     })
 
@@ -835,4 +831,42 @@ describe('unsupported function syntax', () => {
       expect(first(`func a() -> u32 {\n  func b() -> u32 => 1\n  return b()\n`)?.message).not.toContain('does not end')
     })
   })
+})
+
+// What a syntax error says where the source writes a form the language no
+// longer has (#394): what is written instead.
+describe('removed forms', () => {
+  const said = (source: string) => {
+    const errors = parse(source).errors
+    return errors[0]?.shortMessage ?? errors[0]?.message
+  }
+  const cases: [string, string, string][] = [
+    ['a host type', 'type Canvas = host', 'host types (type X = host) were removed'],
+    ['i128', 'func f(a: i128) -> u8 => 1', 'i128 was removed: the wide integers are unsigned, u128, u256 and u512'],
+    ['i512', 'global g: i512', 'i512 was removed'],
+    ['[NxM]T', 'func f(p: *[2x3]u8) -> u8 => 1', 'packed arrays ([NxM]T) were removed: write a table, [2][3]T'],
+    ['[_]T', 'func f(p: *[_]u8) -> u8 => 1', '[_]T was removed: write the length, [3]T'],
+    ['+|', 'func f(a: u8) -> u8 => a +| 1', 'saturating operators (+| -| *|) were removed: compute in a wider type'],
+    ['*|=', 'func f(a: u8) {\n  let b = a\n  b *|= 2\n}', 'saturating operators (+| -| *|) were removed'],
+    ['b"…"', 'data d = b"SGk="', 'base64 strings (b"…") were removed: write the bytes as a hex string, x"…"'],
+    ['0o', 'def o = 0o17', 'octal literals (0o) were removed'],
+    ['\\u{…}', 'data d = "\\u{41}"', '\\u{...} escapes were removed: write the UTF-8 bytes, \\xHH each'],
+    ["\\u{…} in single quotes", "def c = '\\u{df}'", "\\u{...} escapes were removed: write the character itself"],
+    ["\\u{…} in a string with an apostrophe", 'data d = "it\'s \\u{e9}"', '\\u{...} escapes were removed: write the UTF-8 bytes'],
+    ['a malformed number that is no array size', 'func f() -> u32 => 2x3', '2x3 is no number: a number is digits'],
+    ['a template', 'func f(a: []u8) -> [][]u8 => &`a${a}`', 'template literals were removed: write the pieces as a list, &["Hi ", name, "!"]'],
+    ['int(N)', 'func f(a: int(5)) -> u8 => 1', 'int(N) was removed: the type of a constant is not written'],
+    ['float(N)', 'global g: float(1.5)', 'float(N) was removed'],
+    ['a test without a name', 'test { assert true }', 'a test needs a name: test "what it checks" { ... }'],
+    ['=> after if', 'func f(c: bool) -> u32 => if c => 1 else => 2', 'the body of an if, elif, else or loop is a block'],
+    ['=> after loop', 'func f() {\n  loop => break\n}', 'the body of an if, elif, else or loop is a block'],
+    ['def x: T = v', 'def x: u32 = 5', "a def's type is written on its value: def x = 5:u32"],
+    ['memory N M', 'memory 1 2', 'memory takes one size, its pages at the start: memory 1'],
+    ['sizeof data', 'func f() -> u32 => sizeof data', 'sizeof data was removed'],
+  ]
+  for (const [name, source, message] of cases) {
+    test(name, () => {
+      expect(said(source)).toContain(message)
+    })
+  }
 })

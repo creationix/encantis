@@ -168,12 +168,7 @@ enum Twice { Rgb(r: u8, r: u8) }
 enum List { Nil, Cons(i32, List) }
 type Pair = (l: List2, n: u32)
 enum List2 { Nil2, More(Pair) }
-type Canvas = host
-enum Pen { Draw(Canvas) }
 enum Call { Fn((u32) -> u32) }
-enum Later { Hold(Box) }
-type Box = (c: Canvas2)
-type Canvas2 = host
 `
     expect(errors(source)).toEqual([
       "1:6 enum 'Never' has no variants",
@@ -181,9 +176,7 @@ type Canvas2 = host
       "3:25 Rgb: field 'r' is declared twice",
       "4:1 type 'List' contains itself: a type can only refer to itself through a pointer or a slice",
       "6:1 type 'List2' contains itself: a type can only refer to itself through a pointer or a slice",
-      '8:17 an enum payload cannot hold a host reference yet: Canvas, in Draw',
-      '9:16 an enum payload cannot hold a function yet: (u32) -> u32, in Fn',
-      '10:19 an enum payload cannot hold a host reference yet: Canvas2, in Hold',
+      '7:16 an enum payload cannot hold a function yet: (u32) -> u32, in Fn',
     ])
   })
 
@@ -207,7 +200,7 @@ type Later = [2]E
 `
     expect(errors(source)).toEqual([
       "12:11 'Red' is a variant of Color, not a type: write Color",
-      '13:11 cannot make Color optional: only a pointer, a slice or a host reference has a none',
+      '13:11 cannot make Color optional: only a pointer or a slice has a none',
       '14:12 a null-terminated array of an enum is not supported yet: Color',
       '14:26 a null-terminated array of an enum is not supported yet: Cell holds E',
       '14:43 a null-terminated array of an enum is not supported yet: Color',
@@ -221,7 +214,7 @@ type Later = [2]E
       '11:1 def value must be a number or a bool: Grey(3) is a value of the enum Color; use a global',
     ])
     // That is its one error: each use of it, typed or not, is a refused value.
-    expect(errors(`${COLOR}def k = Red\ndef j: u32 = Red\nfunc f() -> u32 {\n  let a: Color = k\n  let b: u32 = j\n  return j + 1\n}\n`)).toEqual([
+    expect(errors(`${COLOR}def k = Red\ndef j = Red\nfunc f() -> u32 {\n  let a: Color = k\n  let b: u32 = j\n  return j + 1\n}\n`)).toEqual([
       '10:1 def value must be a number or a bool: Red is a value of the enum Color; use a global',
       '11:1 def value must be a number or a bool: Red is a value of the enum Color; use a global',
     ])
@@ -526,7 +519,7 @@ ${COLOR}`
 global origin: Point = Point
 global pair: (Point, u32) = (Point, 1)
 data corners: *[1]Point = [Point]
-def unit: u32 = Point
+def unit = Point
 global shade: Color = Color
 func a() -> *Point => &Point
 func b(ps: []Point) -> []Point => ps[Point..]
@@ -534,7 +527,7 @@ func b(ps: []Point) -> []Point => ps[Point..]
       "11:24 'Point' is a type; a type can only be passed for a comptime parameter",
       "12:30 'Point' is a type; a type can only be passed for a comptime parameter",
       "13:28 'Point' is a type; a type can only be passed for a comptime parameter",
-      "14:17 'Point' is a type; a type can only be passed for a comptime parameter",
+      "14:12 'Point' is a type; a type can only be passed for a comptime parameter",
       "15:23 'Color' is an enum: a value of it is one of its variants (Red, Blue, Green, Rgb, Hsl, Grey or Darker)",
       "16:24 'Point' is a type; a type can only be passed for a comptime parameter",
       "17:38 'Point' is a type; a type can only be passed for a comptime parameter",
@@ -788,7 +781,7 @@ export global s: M = U(sizeof(u32))
 export global px: Px = Px(Grey(1 + 1), 2)
 export global p: Paint = Solid(Grey(k + 1))
 export global xs: [2]Color = [Grey(0x0f & 0x3), Red]
-def k32: u32 = 5
+def k32 = 5:u32
 data buf = [1:u8, 2, 3]
 export global ps: M = U((sizeof(u32)))
 export global pl: M = L((buf.len))
@@ -973,7 +966,7 @@ data xs: *[?]Dir = [North, East]
     expect(text).toContain('"\\02\\00\\01")  ;; xs: *[?]Dir')
     expect(text).toContain('spot: *mut [1]Color')
     // An f32 given for an f64 field is the f32 widened, as in a register
-    expect(wat('enum V { Z, D(f64) }\ndef t: f32 = 0.1\ndata d: *[3]V = [D(t), D((t)), D(-t)]\n'))
+    expect(wat('enum V { Z, D(f64) }\ndef t = 0.1:f32\ndata d: *[3]V = [D(t), D((t)), D(-t)]\n'))
       .toContain('"\\01\\00\\00\\00\\a0\\99\\99\\b9?\\01\\00\\00\\00\\a0\\99\\99\\b9?\\01\\00\\00\\00\\a0\\99\\99\\b9\\bf")  ;; d: *[3]V')
   })
 })

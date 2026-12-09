@@ -7,7 +7,7 @@ import { decimalF32, hexToBytes } from './utils'
 // Per-parse defs map used to inline def values during parsing
 // Stores both the value and optional type annotation for wrapping inlined
 // expressions, and where the def's declaration starts
-let currentDefs: Map<string, { value: AST.Expr; type: AST.Type | undefined; decl: number }> = new Map()
+let currentDefs: Map<string, { value: AST.Expr; decl: number }> = new Map()
 // Where each def was inlined: the uses of the defs (Module.defUses)
 let currentDefUses: AST.DefUse[] = []
 // Every def of the module, for the code of a body: a body sees the defs
@@ -57,10 +57,6 @@ function identOrDef(name: string, at: Span): AST.Expr {
   // record the place as a use of the def (Module.defUses)
   const clonedValue = cloneExprWithSpan(def.value, at)
   currentDefUses.push({ decl: def.decl, at: at.start })
-  // If def has a type annotation, wrap in AnnotationExpr so type propagates
-  if (def.type) {
-    return { kind: 'AnnotationExpr', expr: clonedValue, type: def.type, span: at } as AST.AnnotationExpr
-  }
   return clonedValue
 }
 
@@ -149,13 +145,13 @@ function cloneExprWithSpan(expr: AST.Expr, newSpan: Span): AST.Expr {
       return {
         ...expr,
         condition: cloneExprWithSpan(expr.condition, expr.condition.span),
-        thenBranch: cloneFuncBodyWithSpan(expr.thenBranch),
+        thenBranch: cloneBlockWithSpan(expr.thenBranch),
         elifs: expr.elifs.map((e) => ({
           ...e,
           condition: cloneExprWithSpan(e.condition, e.condition.span),
-          thenBranch: cloneFuncBodyWithSpan(e.thenBranch),
+          thenBranch: cloneBlockWithSpan(e.thenBranch),
         })),
-        else_: expr.else_ ? cloneFuncBodyWithSpan(expr.else_) : null,
+        else_: expr.else_ ? cloneBlockWithSpan(expr.else_) : null,
         span: newSpan,
       }
     case 'TupleExpr':
@@ -201,6 +197,10 @@ function cloneFuncBodyWithSpan(body: AST.FuncBody): AST.FuncBody {
   if (body.kind === 'ArrowBody') {
     return { ...body, expr: cloneExprWithSpan(body.expr, body.expr.span) }
   }
+  return cloneBlockWithSpan(body)
+}
+
+function cloneBlockWithSpan(body: AST.Block): AST.Block {
   return { ...body, stmts: body.stmts.map((s) => cloneStmtWithSpan(s)) }
 }
 
@@ -219,7 +219,7 @@ function cloneStmtWithSpan(stmt: AST.Statement): AST.Statement {
     case 'ReturnStmt':
       return { ...stmt, value: stmt.value ? cloneExprWithSpan(stmt.value, stmt.value.span) : null }
     case 'WhileStmt':
-      return { ...stmt, condition: cloneExprWithSpan(stmt.condition, stmt.condition.span), body: cloneFuncBodyWithSpan(stmt.body) }
+      return { ...stmt, condition: cloneExprWithSpan(stmt.condition, stmt.condition.span), body: cloneBlockWithSpan(stmt.body) }
     default:
       return { ...stmt }
   }
@@ -234,14 +234,6 @@ function cloneMatchBodyWithSpan(body: AST.Expr | AST.FuncBody): AST.Expr | AST.F
 // Helper to get first child if present
 function first<T>(iter: ohm.IterationNode): T | null {
   return iter.children[0]?.toAST() ?? null
-}
-
-// The bytes of a template token (head/middle/tail/noSub)
-// The token has delimiters at start/end and templateChar* in between
-function templateTokenBytes(node: OhmNode): Uint8Array {
-  // The second child is always the templateChar* iteration
-  const charsNode = node.children[1]
-  return piecesToBytes(charsNode.children.map((c: OhmNode) => c.toAST() as Piece))
 }
 
 // A character of a quoted literal: text, or the byte a \xHH escape names.
@@ -667,28 +659,13 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.EnumVariant
   },
 
-  DefDecl_typed(_def, ident, _colon, type, assign) {
+  DefDecl(_def, ident, assign) {
     const value = assign.toAST() as AST.Expr
-    const typeAnnotation = type.toAST() as AST.Type
     setDataIdOnLiteral(value)
-    currentDefs.set(ident.toAST() as string, { value, type: typeAnnotation, decl: this.source.startIdx })
+    currentDefs.set(ident.toAST() as string, { value, decl: this.source.startIdx })
     return {
       kind: 'DefDecl',
       ident: ident.toAST(),
-      type: typeAnnotation,
-      value,
-      span: span(this),
-    } as AST.DefDecl
-  },
-
-  DefDecl_bare(_def, ident, assign) {
-    const value = assign.toAST() as AST.Expr
-    setDataIdOnLiteral(value)
-    currentDefs.set(ident.toAST() as string, { value, type: undefined, decl: this.source.startIdx })
-    return {
-      kind: 'DefDecl',
-      ident: ident.toAST(),
-      type: undefined,
       value,
       span: span(this),
     } as AST.DefDecl
@@ -732,13 +709,11 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.GlobalDecl
   },
 
-  MemoryDecl_sized(_memory, min, maxOpt) {
+  MemoryDecl_sized(_memory, min) {
     // A size is decoded as any integer literal is: -0x1 is -1, not NaN.
-    const pages = (lit: ohm.Node) => Number(((lit.toAST() as AST.LiteralExpr).value as { value: bigint }).value)
     return {
       kind: 'MemoryDecl',
-      min: pages(min),
-      max: maxOpt.children[0] ? pages(maxOpt.children[0]) : null,
+      min: Number(((min.toAST() as AST.LiteralExpr).value as { value: bigint }).value),
       span: span(this),
     } as AST.MemoryDecl
   },
@@ -747,26 +722,16 @@ export const semanticsActions: Record<string, SemanticAction> = {
     return {
       kind: 'MemoryDecl',
       min: null,
-      max: null,
       span: span(this),
     } as AST.MemoryDecl
   },
 
-  TestDecl_named(_testKw, name, block): AST.TestDecl {
+  TestDecl(_testKw, name, block): AST.TestDecl {
     const nameLit = name.toAST() as AST.LiteralExpr
     const testName = new TextDecoder().decode((nameLit.value as { bytes: Uint8Array }).bytes)
     return {
       kind: 'TestDecl',
       name: testName,
-      children: block.toAST() as AST.TestItem[],
-      span: span(this),
-    } as AST.TestDecl
-  },
-
-  TestDecl_anonymous(_testKw, block): AST.TestDecl {
-    return {
-      kind: 'TestDecl',
-      name: null,
       children: block.toAST() as AST.TestItem[],
       span: span(this),
     } as AST.TestDecl
@@ -876,8 +841,8 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.PointerType
   },
 
-  // ?Box(u32): an applied generic type that names a pointer, a slice or a
-  // host type, made optional as a name of one is
+  // ?Box(u32): an applied generic type that names a pointer or a slice,
+  // made optional as a name of one is
   BaseType_optApply(_q, head, args, _rp) {
     return {
       kind: 'OptionalType',
@@ -891,7 +856,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.OptionalType
   },
 
-  // ?Canvas: a host type that may be null, its none written 0
+  // ?Buf: a name of a pointer or a slice, made optional
   BaseType_optNamed(_q, typeIdent) {
     return {
       kind: 'OptionalType',
@@ -958,22 +923,20 @@ export const semanticsActions: Record<string, SemanticAction> = {
     return result
   },
 
-  // [framings]mut T - mutable array pointer
-  BaseType_arrayMut(lb, _framings, _rb, mut, _element) {
+  // [5]mut T, [!]mut T: refused
+  BaseType_arrayMut(lb, _framing, _rb, mut, _element) {
     return refusedArrayMut(this, lb, mut)
   },
 
 
-  // [framings]T - array with size/framing
-  // [5]T, [12,16]T, [!]T, [5,!]T, etc
-  // Note: *[N]T is now parsed as pointer -> array via nested rules
-  BaseType_array(_lb, framings, _rb, element) {
-    const { size, specifiers } = framings.toAST() as { size: number | number[] | 'inferred' | null; specifiers: AST.IndexSpecifier[] }
+  // [5]T, [!]T, [?]T: a length written in digits, or a framing
+  BaseType_array(_lb, framing, _rb, element) {
+    const item = framing.toAST() as number | AST.IndexSpecifier
     return {
       kind: 'IndexedType',
       element: element.toAST(),
-      size,
-      specifiers,
+      size: typeof item === 'number' ? item : null,
+      specifiers: typeof item === 'number' ? [] : [item],
       span: span(this),
     } as AST.IndexedType
   },
@@ -1011,41 +974,6 @@ export const semanticsActions: Record<string, SemanticAction> = {
       specifiers: [],
       span: span(this),
     } as AST.IndexedType
-  },
-
-  // Comma-separated framings: dimensions and/or specifiers
-  // [5] -> size=5, [5,16] -> size=[5,16], [!] -> specifier, [5,!] -> size=5 + specifier
-  arrayFramings(first, _xs, rest) {
-    const all = [first.toAST(), ...rest.children.map((f: OhmNode) => f.toAST())]
-
-    // Separate size items (numbers, 'inferred') from specifiers (objects)
-    const sizeItems: (number | 'inferred')[] = []
-    const specifiers: AST.IndexSpecifier[] = []
-
-    for (const item of all) {
-      if (typeof item === 'number' || item === 'inferred') {
-        sizeItems.push(item)
-      } else {
-        specifiers.push(item as AST.IndexSpecifier)
-      }
-    }
-
-    // Determine size
-    let size: number | number[] | 'inferred' | null = null
-    if (sizeItems.includes('inferred')) {
-      size = 'inferred'
-    } else if (sizeItems.length === 1) {
-      size = sizeItems[0] as number
-    } else if (sizeItems.length > 1) {
-      size = sizeItems as number[]
-    }
-
-    return { size, specifiers }
-  },
-
-  // Framing: _ (inferred length)
-  arrayFraming_inferred(_underscore) {
-    return 'inferred' as const
   },
 
   // Framing: decimal digits (explicit length)
@@ -1088,10 +1016,6 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.CompositeType
   },
 
-  BaseType_comptimeScalar(comptime) {
-    return comptime.toAST()
-  },
-
   BaseType_rangedPrimitive(ranged) {
     return ranged.toAST()
   },
@@ -1124,10 +1048,6 @@ export const semanticsActions: Record<string, SemanticAction> = {
     return prim.toAST()
   },
 
-  BaseType_host(_host) {
-    return { kind: 'HostType', span: span(this) } as AST.HostType
-  },
-
   BaseType_named(typeIdent) {
     return typeIdent.toAST()
   },
@@ -1152,24 +1072,6 @@ export const semanticsActions: Record<string, SemanticAction> = {
   // The 8 of Ring(8, u32)
   TypeArg_value(value) {
     return { kind: 'ValueArg', value: value.toAST(), span: span(this) } as AST.ValueArg
-  },
-
-  ComptimeType_int(_int, _lp, value, _rp) {
-    const ast = value.toAST() as AST.LiteralExpr
-    return {
-      kind: 'ComptimeIntType',
-      value: ast.value.kind === 'int' ? ast.value.value : BigInt(0),
-      span: span(this),
-    } as AST.ComptimeIntType
-  },
-
-  ComptimeType_float(_float, _lp, value, _rp) {
-    const ast = value.toAST() as AST.LiteralExpr
-    return {
-      kind: 'ComptimeFloatType',
-      value: ast.value.kind === 'float' ? ast.value.value : 0,
-      span: span(this),
-    } as AST.ComptimeFloatType
   },
 
   PrimitiveType(name) {
@@ -1800,13 +1702,6 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.TupleExpr
   },
 
-  PrimaryExpr_sizeofData(_sizeof, _data) {
-    return {
-      kind: 'SizeofDataExpr',
-      span: span(this),
-    } as AST.SizeofDataExpr
-  },
-
   PrimaryExpr_sizeof(_sizeof, _lp, typeNode, _rp) {
     return {
       kind: 'SizeofExpr',
@@ -2052,51 +1947,6 @@ export const semanticsActions: Record<string, SemanticAction> = {
   // Literals
   // ============================================================================
 
-  TemplateLiteral_plain(tmpl) {
-    const bytes = templateTokenBytes(tmpl)
-    if (bytes.length === 0) {
-      return { kind: 'ArrayExpr', elements: [], template: true, span: span(this) } as AST.ArrayExpr
-    }
-    return {
-      kind: 'ArrayExpr',
-      elements: [{
-        kind: 'LiteralExpr',
-        value: { kind: 'string', bytes },
-        span: span(this),
-      } as AST.LiteralExpr],
-      template: true,
-      span: span(this),
-    } as AST.ArrayExpr
-  },
-
-  TemplateLiteral_interpolated(head, firstExpr, middles, restExprs, tail) {
-    const elements: AST.Expr[] = []
-    const pushSegment = (bytes: Uint8Array, node: OhmNode, trimStart: number, trimEnd: number) => {
-      if (bytes.length > 0) {
-        const s = span(node)
-        elements.push({ kind: 'LiteralExpr', value: { kind: 'string', bytes }, span: { start: s.start + trimStart, end: s.end - trimEnd } } as AST.LiteralExpr)
-      }
-    }
-    // head: `text${ — skip 1 (`) at start, 2 (${) at end
-    pushSegment(templateTokenBytes(head), head, 1, 2)
-    elements.push(firstExpr.toAST() as AST.Expr)
-    const mids = middles.children
-    const rests = restExprs.children
-    for (let i = 0; i < mids.length; i++) {
-      // middle: }text${ — skip 1 (}) at start, 2 (${) at end
-      pushSegment(templateTokenBytes(mids[i]), mids[i], 1, 2)
-      elements.push(rests[i].toAST() as AST.Expr)
-    }
-    // tail: }text` — skip 1 (}) at start, 1 (`) at end
-    pushSegment(templateTokenBytes(tail), tail, 1, 1)
-    return { kind: 'ArrayExpr', elements, template: true, span: span(this) } as AST.ArrayExpr
-  },
-
-  templateChar_escapeTick(_seq) { return '`' },
-  templateChar_escapeDollar(_seq) { return '${' },
-  templateChar_escape(seq) { return seq.toAST() },
-  templateChar_plain(c) { return c.sourceString },
-
   literal(lit) {
     return lit.toAST()
   },
@@ -2136,10 +1986,12 @@ export const semanticsActions: Record<string, SemanticAction> = {
         : digits.startsWith('0b')
           ? 'a binary literal is 0b and digits 0 and 1'
           : digits.startsWith('0o')
-            ? 'an octal literal is 0o and digits 0 to 7'
+            ? 'octal literals (0o) were removed: write the number in decimal or hex'
             : /^[0-9]+[eE][-+]?[0-9]+$/.test(digits)
               ? `a float has digits on both sides of its point: write ${text.replace(/[eE]/, '.0e')}`
-              : 'a number is digits, and a name cannot start with one'
+              : /^[0-9]+x[0-9]+$/.test(digits) && this.source.sourceString[this.source.startIdx - 1] === '['
+                ? `packed arrays ([NxM]T) were removed: write a table, [${digits.replace('x', '][')}]T`
+                : 'a number is digits, and a name cannot start with one'
     throw new LiteralError(`${text} is no number: ${why}`, span(this))
   },
 
@@ -2172,14 +2024,6 @@ export const semanticsActions: Record<string, SemanticAction> = {
     return {
       kind: 'LiteralExpr',
       value: { kind: 'int', value: BigInt(this.sourceString), radix: 2 },
-      span: span(this),
-    } as AST.LiteralExpr
-  },
-
-  octalLiteral(_prefix, _digits) {
-    return {
-      kind: 'LiteralExpr',
-      value: { kind: 'int', value: BigInt(this.sourceString), radix: 8 },
       span: span(this),
     } as AST.LiteralExpr
   },
@@ -2240,31 +2084,10 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   malformedString(prefix, _lq, _chars, _rq) {
-    const why =
-      prefix.sourceString === 'x'
-        ? 'x"…" holds hex digits, two to a byte, and whitespace between bytes'
-        : 'b"…" holds base64 (A to Z, a to z, 0 to 9, + and /, = at the end) and whitespace'
-    throw new LiteralError(`${this.sourceString} is no ${prefix.sourceString === 'x' ? 'hex' : 'base64'} string: ${why}`, span(this))
-  },
-
-  base64String(_prefix, b64Chars, _rq) {
-    const b64 = b64Chars.sourceString.replace(/\s+/g, '')
-    // Base64 characters whose length or padding is wrong: b"A", b"QQ="
-    let binStr: string
-    try {
-      binStr = atob(b64)
-    } catch {
-      throw new LiteralError(`${this.sourceString} is no base64 string: its length or its = padding is wrong`, span(this))
+    if (prefix.sourceString === 'b') {
+      throw new LiteralError(`${this.sourceString}: base64 strings (b"…") were removed: write the bytes as a hex string, x"…"`, span(this))
     }
-    const bytes = new Uint8Array(binStr.length)
-    for (let i = 0; i < binStr.length; i++) {
-      bytes[i] = binStr.charCodeAt(i)
-    }
-    return {
-      kind: 'LiteralExpr',
-      value: { kind: 'string', bytes },
-      span: span(this),
-    } as AST.LiteralExpr
+    throw new LiteralError(`${this.sourceString} is no hex string: x"…" holds hex digits, two to a byte, and whitespace between bytes`, span(this))
   },
 
   dqChar(char) {
@@ -2278,19 +2101,6 @@ export const semanticsActions: Record<string, SemanticAction> = {
   // \xHH is the byte HH in a string, and the codepoint HH in single quotes.
   escapeSeq_hex(_backslash, _x, d1, d2) {
     return { byte: parseInt(d1.sourceString + d2.sourceString, 16) }
-  },
-
-  // \u{H..} is a character by its codepoint: in a string, its UTF-8 bytes.
-  escapeSeq_unicode(_backslash, _u, _lb, digits, _rb) {
-    const hex = digits.sourceString
-    const value = /^0*[0-9a-fA-F]{1,6}$/.test(hex) ? parseInt(hex, 16) : Infinity
-    if (value > 0x10ffff) {
-      throw new LiteralError(`\\u{${hex}} is not a character: the last codepoint is \\u{10FFFF}`, span(this))
-    }
-    if (value >= 0xd800 && value <= 0xdfff) {
-      throw new LiteralError(`\\u{${hex}} is not a character: D800 to DFFF are UTF-16 surrogates, not codepoints`, span(this))
-    }
-    return String.fromCodePoint(value)
   },
 
   escapeSeq_simple(_backslash, char) {

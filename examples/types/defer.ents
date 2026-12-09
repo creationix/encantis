@@ -1,4 +1,4 @@
-// Edge cases for defer: locals inside a deferred expression, arrow loop bodies,
+// Edge cases for defer: locals inside a deferred expression, a break in a loop,
 // and named results set by a trailing value.
 
 global g: i32 = 0
@@ -16,10 +16,10 @@ export func locals() -> i32 {
   return g
 }
 
-export func arrow_loop() -> i32 {
+export func loop_break() -> i32 {
   g = 0
   defer cleanup()
-  loop => if true { break }
+  loop { if true { break } }
   return g
 }
 
@@ -34,8 +34,8 @@ test "locals in a deferred expression" {
   assert g == 5
 }
 
-test "break in an arrow loop body leaves only the loop" {
-  assert arrow_loop() == 0
+test "break in a loop leaves only the loop" {
+  assert loop_break() == 0
   assert g == 1
 }
 

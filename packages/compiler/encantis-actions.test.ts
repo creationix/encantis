@@ -20,12 +20,6 @@ describe('encantis-actions', () => {
       const match = grammar.match(source)
       expect(match.succeeded()).toBe(true)
     })
-
-    test('parses memory declaration with max', () => {
-      const source = `memory 1 4`
-      const match = grammar.match(source)
-      expect(match.succeeded()).toBe(true)
-    })
   })
 
   describe('semantic actions', () => {

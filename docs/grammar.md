@@ -69,10 +69,10 @@ keyword = ( "if" | "elif" | "else" | "while" | "for" | "in" | "loop" | "match"
           | "break" | "continue" | "return" | "when" | "defer"
           | "func" | "let" | "set" | "global" | "data" | "def" | "type" | "enum"
           | "import" | "export" | "memory" | "mut"
-          | "as" | "true" | "false" | "int" | "float" | "sizeof" | "comptime" ) ~identChar
+          | "as" | "true" | "false" | "sizeof" | "comptime" ) ~identChar
 ```
 
-A keyword is not an identifier, though a longer name that starts with one is (`format`, `iffy`, `types`). `comptime` is a keyword: it marks the compile-time parameters of a generic function or a generic type and cannot name a function, a variable or a parameter. `test`, `assert` and `host` are not reserved: each is a keyword only where it starts a test, an `assert` statement or a host type declaration, and anywhere else it is a name.
+A keyword is not an identifier, though a longer name that starts with one is (`format`, `iffy`, `types`). `comptime` is a keyword: it marks the compile-time parameters of a generic function or a generic type and cannot name a function, a variable or a parameter. `test` and `assert` are not reserved: each is a keyword only where it starts a test or an `assert` statement, and anywhere else it is a name.
 
 ### Number Literals
 
@@ -81,12 +81,11 @@ numberLiteral  = floatLiteral ~numberTail | intLiteral ~numberTail | malformedNu
 numberTail     = letter | digit | "_"
 numberLiteral_int also needs no "." digit after it, so 1.0foo is no 1 followed by .0foo
 malformedNumber = "-"? digit+ ("." digit+)? (("e" | "E") ("+" | "-")? digit*)? numberTail*
-                                                -- an error: 0d12, 0b102, 0o8, 0x1g, 12a, 1e-10, 1.0foo
-intLiteral     = "-"? ( hexLiteral | binaryLiteral | octalLiteral | decimalLiteral )
+                                                -- an error: 0d12, 0o17, 0b102, 0x1g, 12a, 1e-10, 1.0foo
+intLiteral     = "-"? ( hexLiteral | binaryLiteral | decimalLiteral )
 decimalLiteral = digit+
 hexLiteral     = "0x" hexDigit+                 -- hexDigit: 0-9, a-f, A-F
 binaryLiteral  = "0b" ("0" | "1")+
-octalLiteral   = "0o" ("0".."7")+
 floatLiteral   = "-"? digit+ "." digit+ exponent?
 exponent       = ("e" | "E") ("+" | "-")? digit+
 ```
@@ -95,7 +94,6 @@ exponent       = ("e" | "E") ("+" | "-")? digit+
 42              // decimal
 0xFF            // hexadecimal (255)
 0b1010          // binary (10)
-0o755           // octal (493)
 -123            // negative
 
 3.14159
@@ -110,16 +108,13 @@ A float has digits on both sides of its point: `1.` and `.5` are not numbers, an
 ### String Literals
 
 ```ebnf
-stringLiteral = utf8String | hexString | base64String | malformedString
+stringLiteral = utf8String | hexString | malformedString
 utf8String    = "\"" dqChar* "\""
 hexString     = "x\"" (hexDigit hexDigit | blank)* "\""
-base64String  = "b\"" (base64Char | blank)* "\""
-base64Char    = asciiLetter | digit | "+" | "/" | "="
 blank         = " " | "\t" | "\n" | "\r"   -- no comment between the quotes
 malformedString = ("x" | "b") "\"" dqChar* "\""   -- a near miss: an error
 dqChar        = escapeSeq | ~("\"" | "\\") any
 escapeSeq     = "\\" "x" hexDigit hexDigit       -- hex: the byte HH
-              | "\\" "u" "{" hexDigit+ "}"       -- unicode: the UTF-8 bytes of codepoint H..
               | "\\" escapeChar                  -- simple
 escapeChar    = "n" | "t" | "r" | "\\" | "\"" | "'"
 ```
@@ -130,12 +125,11 @@ A string is written in double quotes and is bytes in memory:
 "Hello, world!"
 "escapes: \n \t \r \\ \" \'"
 "\x48\x69"          // \xHH is the byte HH
-"\u{e9}"            // \u{H..} is the UTF-8 bytes of that codepoint: two here
+"é"                 // a character is its UTF-8 bytes: two here
 x"48 65 6C 6c 6F"   // hex bytes, either case; spaces between them are ignored
-b"SGVs bG8="        // base64 bytes; spaces are ignored too
 ```
 
-A prefixed string whose content is not hex or base64, or whose base64 length or padding is wrong, is an error at the literal (`x"abc" is no hex string`), never a name `x` or `b` followed by a string.
+A hex string whose content is not hex bytes is an error at the literal (`x"abc" is no hex string`), never a name `x` followed by a string, and so is a string with `b` before it.
 
 ### Codepoint Literals
 
@@ -144,32 +138,13 @@ codepointLiteral = "'" sqChar* "'"
 sqChar           = escapeSeq | ~("'" | "\\") any
 ```
 
-Single quotes hold one codepoint, not a string: one character or escape, which is the integer literal of its value. The escapes are a string's, with `\xHH` the codepoint HH. `''` and several characters (`'ok'`) are errors, and so is a `\u{..}` that names no character (a surrogate, or past `10FFFF`).
+Single quotes hold one codepoint, not a string: one character or escape, which is the integer literal of its value. The escapes are a string's, with `\xHH` the codepoint HH. `''` and several characters (`'ok'`) are errors.
 
 ```encantis
 'a'             // 97
 'é'             // 233
-'\u{1F600}'     // 128512
+'😀'            // 128512
 ```
-
-### Template Literals
-
-```ebnf
-TemplateLiteral = noSubTemplate                                          -- plain
-                | templateHead Expr (templateMiddle Expr)* templateTail  -- interpolated
-noSubTemplate   = "`" templateChar* "`"
-templateHead    = "`" templateChar* "${"
-templateMiddle  = "}" templateChar* "${"
-templateTail    = "}" templateChar* "`"
-templateChar    = "\\`" | "\\${" | escapeSeq | ~("`" | "${" | "\\") any
-```
-
-```encantis
-`hello ${name}\n`
-`${x} of ${total} done`
-```
-
-A template literal is a list of byte strings, a `[][]u8`: its text and the value of each `${...}` in order. `` \` `` and `\${` write a backtick and `${`. A `}` cannot be written in its text.
 
 ### Boolean Literals
 
@@ -240,7 +215,7 @@ export "_start" func main() { }                    // exported as "_start"
 export global counter: i32 = 0
 export memory                                      // exported as "memory"
 export memory 8
-export "mem" memory 8 256
+export "mem" memory 8
 ```
 
 An export without a string takes the declaration's name. A function without a name, and one named with a capital (`func Area(w: u32) -> u32`, `upperName`), parse so that the checker can say what is wrong: a function has a lower-case name (the reference, 3.4).
@@ -328,10 +303,9 @@ type Pair = (i32, i32)               // a tuple
 type BinaryOp = (i32, i32) -> i32    // a function type
 type BytePtr = *u8                   // a pointer
 type Buffer = [1024]u8               // a fixed array
-type Canvas = host                   // a host reference type
 ```
 
-A type's name is upper-case. `host` is a type only as the whole right side of a type declaration: it declares a host reference type, a type of its own that the module cannot look into (reference 2.13). `?Canvas` is its optional form, which may be none (written `0`); a plain `Canvas` never is.
+A type's name is upper-case.
 
 ### Enum Declarations
 
@@ -353,13 +327,12 @@ An enum is a type: its name is used where a type is, and each variant is a value
 ### Definitions
 
 ```ebnf
-DefDecl = "def" ident ":" Type "=" Expr   -- typed
-        | "def" ident "=" Expr            -- bare
+DefDecl = "def" ident "=" Expr
 ```
 
 ```encantis
 def pi = 3.14159:f64
-def max_size: u32 = 1024
+def max_size = 1024:u32                   // a type is written on the value
 def enabled = true
 def next = 'a' + 1
 ```
@@ -399,21 +372,19 @@ A global holds one variable. The grammar takes a pattern, `global (a, b) = (1, 2
 ### Memory
 
 ```ebnf
-MemoryDecl = "memory" intLiteral intLiteral?   -- sized
-           | "memory"                          -- bare
+MemoryDecl = "memory" intLiteral   -- sized
+           | "memory"              -- bare
 ```
 
 ```encantis
 memory          // the compiler sizes it from the program's data, with no maximum
 memory 8        // at least 8 pages of 64 KiB
-memory 8 256    // at least 8 pages, at most 256
 ```
 
 ### Tests
 
 ```ebnf
-TestDecl  = "test" stringLiteral TestBlock   -- named
-          | "test" TestBlock                 -- anonymous
+TestDecl  = "test" stringLiteral TestBlock
 TestBlock = "{" TestItem* "}"
 TestItem  = TestDecl | ImportDecl | DataDecl | DefDecl | FuncDecl | Statement
 ```
@@ -432,7 +403,7 @@ test "parsing" {
 }
 ```
 
-A test holds statements, declarations of its own and nested tests (reference, chapter Tests). The compiler runs only named tests that hold statements and no nested tests: the statements of an anonymous test, and those beside nested tests, parse and are never run.
+A test holds statements, declarations of its own and nested tests (reference, chapter Tests). Every test has a name. The compiler runs only tests that hold statements and no nested tests: the statements beside nested tests parse and are never run.
 
 ---
 
@@ -450,8 +421,8 @@ BaseType = "?" "[*]" "mut" Type                          -- optManyPointerMut
          | "?" "*" Type                                  -- optPointer
          | "?" typeApplyHead NonemptyListOf<TypeArg, ","> ")" -- optApply
          | "?" typeIdent                                 -- optNamed
-         | "[" arrayFramings "]" "mut" Type              -- arrayMut: an error
-         | "[" arrayFramings "]" Type                    -- array
+         | "[" arrayFraming "]" "mut" Type               -- arrayMut: an error
+         | "[" arrayFraming "]" Type                     -- array
          | ~BracketForm "[" Expr "]" "mut" Type          -- lengthMut: an error
          | ~BracketForm "[" Expr "]" Type                -- length
          | ~BracketForm "[" typeIdent "]" "mut" Type     -- lengthUpperMut: an error
@@ -463,41 +434,35 @@ BaseType = "?" "[*]" "mut" Type                          -- optManyPointerMut
          | "*" "mut" Type                                -- pointerMut
          | "*" Type                                      -- pointer
          | "(" FieldList? ")"                            -- composite
-         | ComptimeType                                  -- comptimeScalar
          | rangedHead Expr ")"                           -- rangedComputed
          | rangedUnsigned                                -- rangedPrimitive
          | PrimitiveType                                 -- primitive
-         | "host"                                        -- host
          | typeApplyHead NonemptyListOf<TypeArg, ","> ")" -- apply
          | typeIdent                                     -- named
 
 BracketForm    = "[" ("*" | "!" | "?")
-arrayFramings  = arrayFraming ("x" arrayFraming)*
-arrayFraming   = "_"                                     -- inferred
-               | ~("0" ("x" | "o" | "b")) digit+         -- explicit
+arrayFraming   = ~("0" ("x" | "b")) digit+               -- explicit
                | "!"                                     -- nullTerminated
                | "?"                                     -- leb128Prefixed
 typeApplyHead  = typeIdent "("
 TypeArg        = Type &("," | ")")                       -- type
                | Expr                                    -- value
-PrimitiveType  = "i512" | "i256" | "i128" | "i64" | "i32" | "i16" | "i8"
+PrimitiveType  = "i64" | "i32" | "i16" | "i8"
                | "u512" | "u256" | "u128" | "u64" | "u32" | "u16" | "u8"
                | "f32" | "f64" | "bool"
 rangedUnsigned = unsignedName "#" (digit+ | ident)
 rangedHead     = unsignedName "#("
 unsignedName   = "u512" | "u256" | "u128" | "u64" | "u32" | "u16" | "u8"
-ComptimeType   = "int" "(" intLiteral ")"                -- int
-               | "float" "(" floatLiteral ")"            -- float
 ```
 
 `mut` after `[]`, `[*]` and `*` makes a pointer or slice writable. `mut` after the brackets of a fixed array (`[N]mut T`, `*[!]mut T`) parses only to be refused with where it goes: `[3]mut u8 is no type: mut is written after *, [] or [*], as in *mut [3]u8`.
 
-**Nesting.** Brackets (`(`, `[`, `{`, and the `${` of a template literal), and prefixes before what they apply to (`-`, `~`, `!`, `&`, `*`, `?`, `mut`, `[]`, `[*]`, `[N]`), nest at most 128 deep: a prefix counts until its operand, and one before a bracket as long as the bracket is open. Deeper source is the error `nested more than 128 deep` at the first place it goes deeper, and is not parsed.
+**Nesting.** Brackets (`(`, `[`, `{`), and prefixes before what they apply to (`-`, `~`, `!`, `&`, `*`, `?`, `mut`, `[]`, `[*]`, `[N]`), nest at most 128 deep: a prefix counts until its operand, and one before a bracket as long as the bracket is open. Deeper source is the error `nested more than 128 deep` at the first place it goes deeper, and is not parsed.
 
 ### Primitive and Ranged Types
 
 ```encantis
-i8  i16  i32  i64  i128  i256  i512     // signed integers
+i8  i16  i32  i64                       // signed integers
 u8  u16  u32  u64  u128  u256  u512     // unsigned integers
 f32  f64                                // floats
 bool
@@ -537,14 +502,14 @@ A name after `#` is lexical, as an identifier is, so `u32#n_1` is the bound name
 [*]u8                  // a many-pointer: an address, no length
 ?*Node                 // an optional pointer: a pointer or none
 ?[]u8                  // an optional slice
-?Canvas                // a named type made optional (a host type, or a name for a pointer or slice)
+?Text                  // a named type made optional: a name for a pointer or a slice
 *[]u8                  // a pointer to a slice
 [][]u8                 // a slice of slices
 ```
 
 ### Array Types
 
-An array type is a bracket form followed by the element type. A length is a decimal number or any compile-time constant expression: `[n]T`, `[k * 2]T`, `[(n + 31) / 32]u32`, `[sizeof(T) * 4]u8`, `[0x10]u8`. The bracket forms of `arrayFramings` are tried first; whatever else stands between the brackets is read as an expression, unless it starts with `*`, `!` or `?`, as the forms `[*]`, `[!]` and `[?]` do. A near miss of one of those, `[*:0]u8` or `[!u8]`, is a syntax error at the place that form went wrong. The `x` between dimensions is read only between decimal numbers, so `[0x10]u8` is sixteen bytes and `[2x3]u8` a packed block of two rows of three.
+An array type is a bracket form followed by the element type. A length is a decimal number or any compile-time constant expression: `[n]T`, `[k * 2]T`, `[(n + 31) / 32]u32`, `[sizeof(T) * 4]u8`, `[0x10]u8`. The bracket forms of `arrayFraming` are tried first; whatever else stands between the brackets is read as an expression, unless it starts with `*`, `!` or `?`, as the forms `[*]`, `[!]` and `[?]` do. A near miss of one of those, `[*:0]u8` or `[!u8]`, is a syntax error at the place that form went wrong. A length with a radix prefix is read as an expression, so `[0x10]u8` is sixteen bytes.
 
 ```encantis
 [5]u8                  // five bytes held by value, in registers
@@ -553,14 +518,12 @@ An array type is a bracket form followed by the element type. A length is a deci
 *mut [16]u8            // the same, writable
 *[!]u8                 // a pointer to bytes ending at a zero byte
 *[?]u8                 // a pointer to bytes after their LEB128 length
-*[2x3]i32              // a pointer to 2 rows of 3, packed
 *[2][3]i32             // a pointer to a table: 2 pointers to rows of 3
 [*][5]u8               // a many-pointer to row pointers, rows of 5
 [][3]i32               // a slice of row pointers
-*[_]u8                 // a length inferred from the value: data a: *[_]u8 = "abc"
 ```
 
-Only `[N]T` with a length is a value; every other bracket form is a pointer or a slice. Behind a pointer or a slice, an element that is a fixed array is a row of its own, reached through a row pointer (a table); `[NxM]` lays rows out packed (reference 2.5). A framed (`[!]T`) or packed (`[NxM]T`) array is held as its pointer, and the checker takes one only right after a `*`: `[!]u8`, `[2x3]i32` and `[][!]u8` are errors that say to write the `*` (`*[!]u8`, `*[2x3]i32`, `[]*[!]u8`).
+Only `[N]T` with a length is a value; every other bracket form is a pointer or a slice. Behind a pointer or a slice, an element that is a fixed array is a row of its own, reached through a row pointer (a table, reference 2.5). A framed array (`[!]T`, `[?]T`) is held as its pointer, and the checker takes one only right after a `*`: `[!]u8` and `[][!]u8` are errors that say to write the `*` (`*[!]u8`, `[]*[!]u8`).
 
 ### Generic Types Applied
 
@@ -576,15 +539,6 @@ i32 -> i32 -> i32             // i32 -> (i32 -> i32)
 (i32 -> i32) -> i32           // a function that takes a function
 () -> ()                      // nothing in, nothing out
 ```
-
-### Compile-Time Types
-
-```encantis
-int(42)                // the type of the untyped integer constant 42
-float(3.14)            // the type of the untyped float constant 3.14
-```
-
-These are the types of constants that have no type of their own, as the compiler's messages name them (`cannot assign int(300) to u8`).
 
 ---
 
@@ -632,7 +586,6 @@ set q, r = divmod(18, 5)
 AssignmentStmt = LValue assignOp Expr
 LValue         = ident AccessSuffix*
 assignOp       = "<<<=" | ">>>=" | "<<=" | ">>="
-               | "+|=" | "-|=" | "*|="
                | "+=" | "-=" | "*=" | "/=" | "%="
                | "&=" | "|=" | "^="
                | "="
@@ -649,16 +602,16 @@ ptr.* = v                     // through a pointer
 grid[r][c] = 1
 ```
 
-The target is a name followed by accesses. A tuple of names is assigned with `set`: `(a, b) = ...` is a syntax error. `+|=`, `-|=` and `*|=` are the saturating forms (reference 4.1).
+The target is a name followed by accesses. A tuple of names is assigned with `set`: `(a, b) = ...` is a syntax error.
 
 ### Loops
 
 ```ebnf
-WhileStmt  = "while" Expr Body
-ForStmt    = "for" ForBinding "in" Expr Body
+WhileStmt  = "while" Expr Block
+ForStmt    = "for" ForBinding "in" Expr Block
 ForBinding = bindingName "," bindingName        -- withIndex
            | bindingName                        -- valueOnly
-LoopStmt   = "loop" Body
+LoopStmt   = "loop" Block
 ```
 
 ```encantis
@@ -786,10 +739,10 @@ ShiftExpr    = ShiftExpr shiftOp AddExpr      -- shift
 shiftOp      = "<<<" | ">>>" | "<<" | ">>"
 AddExpr      = AddExpr addOp MulExpr          -- add
              | MulExpr
-addOp        = "+|" | "-|" | "+" | "-"
+addOp        = "+" | "-"
 MulExpr      = MulExpr mulOp UnaryExpr        -- mul
              | UnaryExpr
-mulOp        = "*|" | "*" | "/" | "%"
+mulOp        = "*" | "/" | "%"
 UnaryExpr    = "-" UnaryExpr                  -- neg
              | "~" UnaryExpr                  -- complement
              | "&" UnaryExpr                  -- ref
@@ -805,8 +758,7 @@ PostfixOp    = AccessSuffix
 
 Binary operators group from the left: `a - b - c` is `(a - b) - c`. Some consequences of the levels:
 
-- `comptime` begins no expression: `if comptime x { }` is a syntax error.
-
+- `comptime` begins no expression.
 - The left side of `??` is a postfix expression (an index, a call, a member, a name, a parenthesized expression), and its right side is anything of level 2 or tighter: `xs[i] ?? 0 + 1` is `xs[i] ?? (0 + 1)`. `??` does not chain: `a ?? b ?? c` is a syntax error, so write `a ?? (b ?? c)`.
 - `!` binds more loosely than a comparison: `!a == b` is `!(a == b)`.
 - A cast binds more tightly than a prefix operator: `-x as u32` is `-(x as u32)`, and `&p[1] as [*]u8` is `&(p[1] as [*]u8)`; write `(&p[1]) as [*]u8` for the address cast.
@@ -816,7 +768,6 @@ Binary operators group from the left: `a - b - c` is `(a - b) - c`. Some consequ
 
 ```encantis
 a + b      a - b      a * b      a / b      a % b     // arithmetic; integers wrap
-a +| b     a -| b     a *| b                          // saturating
 a & b      a | b      a ^ b      ~a                   // bitwise
 a << b     a >> b                                     // shifts; >> keeps the sign of a signed value
 a <<< b    a >>> b                                    // rotations
@@ -865,9 +816,7 @@ The name after the dot is a whole identifier, by the same rule as everywhere els
 ```ebnf
 PrimaryExpr = IfExpr
             | MatchExpr
-            | TemplateLiteral
             | ArrayLiteral
-            | "sizeof" "data"                     -- sizeofData
             | "sizeof" "(" Type ")"               -- sizeof
             | "(" ArgList ")"                     -- tupleOrStruct
             | "(" Expr ")"                        -- group
@@ -894,7 +843,6 @@ Red                                                 // a unit variant
 Rgb(1, 2, 3)                                        // a variant with a payload, a constructor
 Vec(u32)(p, 0, 16)                                  // the constructor of a generic type applied
 sizeof(u64)                                         // the size of a type in bytes
-sizeof data                                         // the end of the program's data
 ```
 
 A capitalised name alone (`-- variant`) is a name, as a lower-case one is: a unit variant of an enum (reference 2.9), or, where a type is wanted (an argument for a type parameter, a method call's receiver, `Point.size()`), a type's name, which the checker reads as the type. Tried after `-- constructor`, so `Rgb(1, 2, 3)` stays a constructor; and as for every expression, a line that starts with `(` continues it as a call (1.6). A type that is called constructs a value of it. `Vec(u32)(p, 0, 16)` parses as a call of a call; the checker reads the inner one as the type. A named argument of a constructor and a named element of a tuple literal are the same syntax and mean the same: the value of the field of that name, whatever its place, while an element without a name is the field at its place. Values are computed in the order they are written (reference 2.8).
@@ -911,17 +859,19 @@ Arg           = ident ":" Expr                 -- named
               | Expr                           -- unfinished
 TypeLit       = &typeOnlyStart BaseType
 typeOnlyStart = "?" | "*" | "[*]" | "[]" | arrayPrefix | rangedHead | rangedUnsigned
-arrayPrefix   = "[" arrayFramings "]"
+arrayPrefix   = "[" arrayFraming "]"
 ```
 
 ```encantis
-add(1, 2)                     // arguments by position
+add(1, 2)                     // a function takes its arguments by position
 Point(x: 1.0, y: 2.0)         // a constructor takes names too
 Point(x:, y:)                 // shorthand: x: x, y: y
 p.scale(2.0)                  // a method call: scale(p, 2.0), where p has no member scale
 v.items().sort(less)          // calls chain
 (4:u32).double()              // a literal with its type written on it is a receiver in parentheses
 ```
+
+A function's arguments are positional: a name before one parses, and the checker refuses it (`'add' takes positional arguments`). Names are for a constructor's fields.
 
 **Method calls.** `x.f(a)` is a member access followed by a call: no rule of its own. The checker reads it as `f(x, a)` where `x` has no member `f`, so whether it is a method call depends on the type of `x`, not on how it is written.
 
@@ -946,11 +896,11 @@ A generic type applied is an expression of the same kind: `first(Vec(u32), vs)` 
 ### If
 
 ```ebnf
-IfExpr     = "if" "let" MatchPattern "=" Expr Body ElifBranch* ElseBranch?   -- ifLet
-           | "if" Expr Body ElifBranch* ElseBranch?                          -- if
-ElifBranch = "elif" "let" MatchPattern "=" Expr Body                         -- elifLet
-           | "elif" Expr Body                                                -- elif
-ElseBranch = "else" Body
+IfExpr     = "if" "let" MatchPattern "=" Expr Block ElifBranch* ElseBranch?   -- ifLet
+           | "if" Expr Block ElifBranch* ElseBranch?                          -- if
+ElifBranch = "elif" "let" MatchPattern "=" Expr Block                         -- elifLet
+           | "elif" Expr Block                                                -- elif
+ElseBranch = "else" Block
 ```
 
 ```encantis
@@ -961,13 +911,12 @@ if x > 0 {
 }
 
 let sign = if x > 0 { 1 } elif x < 0 { -1 } else { 0 }
-let sign2 = if x > 0 => 1 elif x < 0 => -1 else => 0    // arrow bodies are expressions
 
 if let name = names[i] { print(name) } else { print("none") }
 let n = if let p = maybe { p.* } else { 0 }
 ```
 
-A branch is a block or `=>` and one expression: `if c => r = 1` is a syntax error, as an assignment is a statement. An `elif let` branch binds its name in its own body, as an `if let` does. The pattern of an `if let` or `elif let` is a name, or a variant pattern of an enum, `if let Rgb(r, _, b) = c` (reference 6.4); the checker refuses any other.
+Each branch is a block: `if c => r = 1` is a syntax error, as is `else if`. An `elif let` branch binds its name in its own body, as an `if let` does. The pattern of an `if let` or `elif let` is a name, or a variant pattern of an enum, `if let Rgb(r, _, b) = c` (reference 6.4); the checker refuses any other.
 
 ### Match
 
@@ -1036,7 +985,7 @@ export "_start" func main() {
 ### Math Functions
 
 ```encantis
-func clamp(x: i32, lo: i32, hi: i32) -> i32 => if x < lo => lo elif x > hi => hi else => x
+func clamp(x: i32, lo: i32, hi: i32) -> i32 => if x < lo { lo } elif x > hi { hi } else { x }
 
 func fibonacci(n: u32) -> u32 => if n < 2 { n } else { fibonacci(n - 1) + fibonacci(n - 2) }
 
