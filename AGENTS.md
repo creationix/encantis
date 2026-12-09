@@ -1,4 +1,4 @@
-<!-- From https://revision.studio/usage.md, version 9d81aec8. -->
+<!-- From https://revision.studio/usage.md, version 53e7a5e6. -->
 ## Live preview
 
 This repository is served by revision, https://revision.studio: each save is live at a URL within a second, and each push is a deploy that stays up.
@@ -32,8 +32,18 @@ Start the agent before anything else: the first time on a machine, it waits on t
 4. Tell the user the URL on its "live at" line, `<project>---<id>.revision.site`. It serves the working tree as it is, committed or not, and its
    pages reload on each save. Leave the agent running while you work. Once it stops, the session's pages say so, and the session is removed
    a week later.
+   On a branch, the agent also says "and at `<project>---<branch>.revision.site`": that address follows the branch to whichever session is
+   working on it, so it stays the same if the checkout or worktree is made again, as a subagent's may be. Give the user that one for a
+   branch they'll come back to.
 5. Before saying it's live, check it: `curl -sI <url>` answers 200, and its `x-revision-root` is the id on the agent's latest
    "published" line. If it isn't, the agent hasn't sent that save yet, or has stopped: read its output.
+6. For browser tests, such as Playwright's, the address is the base URL, and nothing else is needed: pages need no sign-in, and the
+   browser needs no settings for revision. `baseURL: "https://<project>---<branch>.revision.site"` tests the session, which follows the
+   branch; `<project>--<branch>` tests its deploy, after `--wait`.
+
+When one agent works with the user and starts subagents to do the editing, as in worktrees side by side: that agent starts each
+worktree's revision agent itself, as in step 2, so it lasts until that agent's own session ends, whatever the subagents' turns do. Add
+`--timeout forever` if the user comes back to them between gaps. The subagents only edit files; give the user the branch addresses.
 
 ### One project per repository, a branch per topic
 
@@ -47,8 +57,11 @@ own live address under the project, which the dashboard lists by branch. Push a 
 ### Deploying
 
 1. Commit, then push to the `revision` remote the agent added: `git push revision main`. The push prints the URL. In a worktree,
-   `git remote get-url revision` is the project it deploys.
-2. Before saying it's live, check it: `curl -sI <url> | grep -i x-revision-commit` is the commit being served, which should be `git rev-parse HEAD`.
+   `git remote get-url revision` is the project it deploys. If the agent said "deploys from GitHub", push to GitHub instead
+   (`git push origin main`): that deploys, and a push to `revision` isn't needed. This copy needs no change for that.
+2. Before saying it's live, wait for it: `node agent.mjs --server https://revision.studio --wait <project>` (or `<project>--<branch>`) returns once that
+   address serves `HEAD`, or a newer commit that has it, and prints where; after 5 minutes (`--timeout`) it fails, saying what is
+   served. Don't poll `x-revision-commit` in a loop: one `curl -sI <url> | grep -i x-revision-commit` is for checking by hand.
 
 Main (or master) is served at `<project>.revision.site`, any other branch at `<project>--<branch>.revision.site`, a pushed tag at `<project>--<tag>.revision.site`, and
 any pushed commit at `<project>--<first 7 characters of its id>.revision.site`. In a name, anything but letters and digits becomes a dash:
@@ -61,7 +74,7 @@ makes at https://github.com/settings/personal-access-tokens/new ("Only select re
 chat. Deploys stop when it expires, until a new one is saved there. Then every push to GitHub, of any branch or tag, is fetched and
 served as a push to `revision` would be, and a branch deleted there is deleted here. Pushing to `revision` still works too: GitHub's
 pushes then only move a branch forward from it. Where the two have gone different ways, revision keeps its own, and the project's page
-says so, until GitHub has what was pushed here too. Check `x-revision-commit` as above to see it's live: a delivery takes a few seconds.
+says so, until GitHub has what was pushed here too. After pushing to GitHub, `--wait` as above: a delivery takes a few seconds.
 
 - The webhook's secret is the user's to handle. Never ask for it in chat, and don't run a command that prints it: whatever's in your
   context or a `!` command's output is kept in the transcript. The project's page shows a `gh` command the user runs themselves,
@@ -70,9 +83,9 @@ says so, until GitHub has what was pushed here too. Check `x-revision-commit` as
   whole config, and fails with "url cannot be blank".
 - Only the push event is needed: a branch deleted on GitHub comes as a push, with `"deleted": true`.
 - To see it work: `gh api repos/<owner>/<repo>/hooks/<id>/deliveries` shows each delivery, a ping answered 200 and a push 202.
-  Then `curl -sI <address> | grep x-revision-commit` matches the branch's head on GitHub.
-- Once it's linked, the agent says "deploys from GitHub" when it starts. Push to GitHub alone, and change any "push to `revision`"
-  step in `AGENTS.md` to say so.
+  Then `--wait <address> <the branch's head>` returns at once.
+- Once it's linked, the agent says "deploys from GitHub" when it starts. Push to GitHub alone; `AGENTS.md`'s copy of these notes
+  already says so, and needs no change.
 
 ### What's served
 
@@ -92,6 +105,9 @@ Optional, at the repository's root, and read from each commit, so each branch ha
   repository, such as `db`, which then isn't served.
 - `migrations`: the migrations themselves, as a list of SQL statements, in place of `migrations/*.sql`. Each runs once, in order. As with files,
   add to the end; never change or remove one that's been pushed.
+- `exclude`: folders and files, from the repository's root like `root`, that aren't served or kept offline, such as a native app's
+  sources beside a web app: `"exclude": ["tv", "notes/drafts.md"]`. Anything in them is not found, however it's asked for.
+  For what's only the agent's, such as logs, `.gitignore` is still the way: nothing git ignores is served.
 - An option revision doesn't know, a folder that isn't there, or JSON that doesn't parse stops every page with a 500 that says what's wrong,
   so a misspelt one is never silently ignored.
 
@@ -125,7 +141,7 @@ Each is one page of Markdown. Read it before the work it's about, not all of the
 - https://revision.studio/usage/offline.md: the starting pattern for apps, `appUpdate`, the service worker, installing. Before the first page of an app.
 - https://revision.studio/usage/phone.md: the manifest, touch, full screen, sound. Before anything that's touched.
 - https://revision.studio/usage/data.md: migrations, actions, who's calling, signing in. Before storing anything.
-- https://revision.studio/usage/multiplayer.md: players on different devices, through revision's WebRTC peers. Before any networked play.
+- https://revision.studio/usage/multiplayer.md: players on different devices: rooms by a code, relayed by revision, or WebRTC peers. Before any networked play.
 - https://revision.studio/usage/practices.md: the code budget, and keeping a project small. Once the project has more than a few files.
 - https://revision.studio/usage/cloud.md: publishing with `--once`. Before starting the agent anywhere a process can't be kept running.
 - https://revision.studio/usage/changes.md: what changed in revision, newest first. At the start of each later session, down to the date you last read.
@@ -137,7 +153,9 @@ Each is one page of Markdown. Read it before the work it's about, not all of the
   and the browser games are `examples/browser/` (`encantis.revision.site/examples/browser/`). It replaced GitHub Pages and its Jekyll build.
 - The site's pages share the root `_head.html` (icon, theme, `site/site.css`, the service worker) and the Markdown pages `_layout.html`.
   `examples/browser/` (the games) and `site/cards/` (the social cards, rendered to PNG) have empty ones of their own, to keep them out.
-- Main is what's deployed. The project deploys from GitHub (linked on revision's dashboard, with a push webhook), so a merge to main on GitHub is live within seconds with no second push. Pushing to `revision` directly still works, as a faster sync or when GitHub is slow or down, but isn't needed. After a merge, check `x-revision-commit` against the merge commit.
+- Main is what's deployed. The project deploys from GitHub (linked on revision's dashboard, with a push webhook), so a merge to main on
+  GitHub is live within seconds with no second push. Pushing to `revision` directly still works, as a faster sync or when GitHub is slow
+  or down, but isn't needed. After a merge, `node agent.mjs --server https://revision.studio --wait encantis <merge commit>`.
 - The one built thing served is the games' wasm. `bun examples/browser/build.ts` writes `examples/browser/lantern.wasm` and
   `starter.wasm`, which are committed; `examples/browser/game.test.ts` fails when they aren't the release build of the current source,
   so rebuild them after a compiler change that alters them.
