@@ -6485,6 +6485,12 @@ class CheckContext {
   }
 
   private checkExprInner(expr: AST.Expr, expected: ResolvedType, errorContext?: string): ResolvedType {
+    // &none: none has no address (inferUnary says so)
+    if (expr.kind === 'UnaryExpr' && expr.op === '&' && isNoneLiteral(expr.operand)) {
+      const type = this.inferUnary(expr)
+      this.exprTypes.set(expr, type)
+      return type
+    }
     // (x) is x, and meets the type as x does: it has one element whatever
     // the type of x is, so nothing below may take it for a tuple of x's fields.
     const grouped = groupedExpr(expr)
@@ -6607,6 +6613,7 @@ class CheckContext {
 
     // `none` is the none of the optional it is given for (reference 2.5)
     if (expr.kind === 'LiteralExpr' && expr.value.kind === 'none') return this.meetNone(expr, expected, errorContext ? `${errorContext}: ` : '')
+
 
     // a ?? b: the fallback meets what the whole is given for (see inferCoalesce).
     if (expr.kind === 'CoalesceExpr') this.coalesceTargets.set(expr, expected)
@@ -9020,6 +9027,14 @@ class CheckContext {
   }
 
   inferUnary(expr: AST.UnaryExpr): ResolvedType {
+    // none is no value laid out: it has no address
+    if (expr.op === '&' && isNoneLiteral(expr.operand)) {
+      const none = ungrouped(expr.operand)
+      this.noneMet.add(none)
+      this.exprTypes.set(none, RECOVERY)
+      this.error(expr.span.start, `none has no address: & takes a literal laid out in memory, a value in memory or an element`)
+      return RECOVERY
+    }
     // &items[i] is checked as an address, without the bounds rules for reading.
     if (expr.op === '&' && expr.operand.kind === 'IndexExpr') {
       const addr = this.addressOfIndex(expr.operand)

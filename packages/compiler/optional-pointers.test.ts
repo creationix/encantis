@@ -254,6 +254,10 @@ describe('found in review', () => {
     expect(x.f()).toBe(0)
   })
 
+  test('none has no address', () => {
+    expect(errorsOf('export func f() -> *?*u8 => &none')).toEqual(['none has no address: & takes a literal laid out in memory, a value in memory or an element'])
+  })
+
   test('(none) is none, and a sequence of a type declared further down with no size is refused', async () => {
     const x = await run('export func f(p: ?*u8) -> bool => p == (none)')
     expect(x.f(0, 0)).toBe(1)

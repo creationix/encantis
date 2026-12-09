@@ -3049,7 +3049,8 @@ function nullableToWat(from: ResolvedType, wat: string, ctx: CodegenContext): st
   if (u.kind === 'pointer' && u.nullable) return wat
   if (u.kind === 'pointer' && u.optional) {
     const { setup, first, second } = heldPair(wat, ctx)
-    return `(block (result i32) ${setup} (if (i32.and ${second} (i32.eqz ${first})) (then (unreachable))) ${first})`
+    // None is 0 whatever its address word holds
+    return `(block (result i32) ${setup} (if (i32.and ${second} (i32.eqz ${first})) (then (unreachable))) (select ${first} (i32.const 0) ${second}))`
   }
   const known = /^\(i32\.const (-?\d+)\)$/.exec(wat)
   if (known && Number(known[1]) !== 0) return wat
