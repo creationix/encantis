@@ -3152,18 +3152,15 @@ class CheckContext {
     // The elements the packer writes: among scalars a string or an array
     // is spread into its elements, and a repeat repeats what it holds
     const spreads = !table && unwrap(target.element).kind === 'primitive'
-    let spread = false
     const flat = (e: AST.Expr, top: boolean): number | null => {
       const el = bare(e)
       // (a string given for a pointer element is laid out apart: the
       // element is its address)
       if (!top && !spreads) return 1
       if (el.kind === 'LiteralExpr' && el.value.kind === 'string') {
-        if (!top) spread = true
         return el.value.bytes.length / element
       }
       if (el.kind === 'ArrayExpr') {
-        if (!top) spread = true
         let sum = 0
         for (const x of el.elements) {
           const n = flat(x, false)
@@ -3173,7 +3170,6 @@ class CheckContext {
         return sum
       }
       if (el.kind === 'RepeatExpr') {
-        if (!top) spread = true
         const times = this.evalComptimeExpr(el.count, true)
         const each = flat(el.value, false)
         return times?.kind === 'int' && each !== null ? Number(times.value) * each : null
@@ -3188,13 +3184,10 @@ class CheckContext {
     }
     if (count === null) return null
     if (framing === '!') return (count + 1) * element
-    // [?]T: the count in LEB128, then the elements; a string's prefix
-    // counts its bytes, as the packer writes it. Spread elements are not
-    // counted here.
-    if (spread) return null
-    const counted = lit.kind === 'LiteralExpr' && lit.value.kind === 'string' ? lit.value.bytes.length : count
+    // [?]T: the count in LEB128, then the elements. It counts the elements
+    // as laid out, a spread string's each, as the packer writes it.
     let prefix = 1
-    for (let n = counted >>> 7; n > 0; n >>>= 7) prefix++
+    for (let n = count >>> 7; n > 0; n >>>= 7) prefix++
     return prefix + count * element
   }
 
@@ -3634,10 +3627,9 @@ class CheckContext {
         // any struct value: its literals take their fields' types. One that
         // is a slice element is its (ptr, len), checked as any slice value.
         const inner = unwrap(innerType).kind
-        // A string among the numbers of a *[N]T is its bytes only where a
-        // number is one byte, as among a slice's.
-        const counted = shape.kind === 'slice' ? countedElement(innerType)
-          : unwrap(innerType).kind === 'primitive' ? innerType : null
+        // A string among the elements of a *[N]T or a slice is its bytes
+        // only where an element is a one-byte number.
+        const counted = countedElement(innerType)
         for (const elem of (expr as AST.ArrayExpr).elements) {
           // A tuple is never laid out apart behind a pointer element: as
           // for a field or a let, (1, 2) is not a *Pt.
@@ -3683,12 +3675,20 @@ class CheckContext {
       }
     }
     // So is what a repeat repeats, as each of its copies.
-    if (expr.kind === 'RepeatExpr' && this.isDataLiteralExpr(ungrouped(expr.value))) {
+    if (expr.kind === 'RepeatExpr' && this.isDataLiteralExpr(bareLiteral(expr.value))) {
       const innerType = shape.kind === 'slice' ? shape.element
         : pointee?.kind === 'array' ? this.peelArraySize(pointee)
         : null
       const element = innerType && unwrap(innerType)
+      // As among the elements of an array literal, an array is no number:
+      // [[x; 2]; 4] for a *[4]u8 is not four bytes
+      const value = bareLiteral(expr.value)
+      if (shape.kind === 'pointer' && element?.kind === 'primitive' && (value.kind === 'ArrayExpr' || value.kind === 'RepeatExpr')) {
+        this.error(expr.value.span.start, `${prefix}cannot assign ${typeToString(this.inferExpr(expr.value))} to ${typeToString(innerType!)}`)
+      }
       if (innerType) this.refuseNullableLiteral(ungrouped(expr.value), innerType)
+      // Its bytes are below a ranged element's bound, as an element's are
+      if (innerType) this.validateDataLiteralRange(value, innerType)
       if (innerType && element && (element.kind === 'pointer' || element.kind === 'slice') && element.mutable) {
         this.requireMutLiteral(ungrouped(expr.value), innerType, prefix)
       }
@@ -3704,7 +3704,10 @@ class CheckContext {
         }
       }
     }
-    if (shape.kind === 'pointer' || shape.kind === 'slice') this.checkLiteralCount(expr, expected, prefix)
+    // (a framed array written without its *, which is held as its pointer,
+    // is laid out as one)
+    const framedShape = shape.kind === 'array' && shape.sizes?.length === 1 && (shape.sizes[0] === '?' || shape.sizes[0] === '!')
+    if (shape.kind === 'pointer' || shape.kind === 'slice' || framedShape) this.checkLiteralCount(expr, expected, prefix)
     // So are the literals among the elements of a slice of slices, or of a
     // pointer to framed arrays: codegen fills in an element that is known
     // only at run time, but not what is inside one of them.
@@ -3807,6 +3810,9 @@ class CheckContext {
     while (elemType.kind === 'array') elemType = unwrap(elemType.element)
     if (elemType.kind !== 'primitive' || elemType.max === undefined) return
     const max = elemType.max
+    // What the packer lays out: through parentheses and types written on it
+    while (expr.kind === 'GroupExpr' || expr.kind === 'AnnotationExpr') expr = expr.expr
+    if (expr.kind === 'RepeatExpr') this.validateDataLiteralRange(expr.value, innerType)
     if (expr.kind === 'LiteralExpr' && expr.value.kind === 'string') {
       for (let i = 0; i < expr.value.bytes.length; i++) {
         if (expr.value.bytes[i] >= max) {
@@ -7007,7 +7013,10 @@ class CheckContext {
     const t = unwrap(type)
     if (expr.kind === 'LiteralExpr' && expr.value.kind === 'string') {
       const element = t.kind === 'slice' ? t.element : counted
-      if (!element || byteSize(element) === 1) return
+      // (a struct of one byte is no byte: the packer spreads strings only
+      // among numbers)
+      const e1 = element && unwrap(element)
+      if (!e1 || (e1.kind === 'primitive' && byteSize(e1) === 1)) return
       const elements = typeToString(element)
       const what = t.kind === 'slice'
         ? `cannot assign a string literal to ${typeToString(type)}`
@@ -7037,9 +7046,16 @@ class CheckContext {
       : pointee ? this.peelArraySize(pointee)
       : t.kind === 'array' ? this.peelArraySize(t)
       : type
-    const innerCounted = t.kind === 'slice' ? countedElement(inner) : t.kind === 'pointer' ? null : counted
+    // Behind a pointer a string among numbers is their bytes, as in an
+    // array literal: in a repeat too (["ab"; 2] for a *[?]u16 is refused)
+    const innerCounted = t.kind === 'slice' ? countedElement(inner)
+      : t.kind === 'pointer' ? (pointee ? countedElement(inner) : null)
+      : t.kind === 'array' ? countedElement(inner)
+      : counted
     // Only where the literal is laid out as elements is `inner` their type.
-    const elements = inner !== type
+    // Among numbers an array is spread into them: what it holds meets the
+    // element type as an element does ([[1, x], 3] for a []i64 widens x).
+    const elements = inner !== type || t.kind === 'primitive'
     for (const elem of expr.kind === 'ArrayExpr' ? expr.elements : [expr.value]) {
       this.checkStringElements(elem, inner, innerCounted, prefix, elements)
     }
@@ -7062,6 +7078,23 @@ class CheckContext {
     const row = t.kind === 'slice' ? t.element
       : array && fixed && fixed.length > 1 ? { kind: 'array' as const, element: array.element, sizes: fixed.slice(1) }
       : array?.element ?? null
+    // A framed array (*[!]u16, *[?]u16) given a string is that string's
+    // bytes as elements, so they make whole elements: a [?]'s prefix counts
+    // them.
+    const framed = array?.sizes?.length === 1 && (array.sizes[0] === '!' || array.sizes[0] === '?')
+    // Elements that are addresses (a pointer, a slice, a row laid out apart)
+    // are not bytes a string can give
+    const apart = array ? unwrap(array.element).kind : null
+    if (array && string !== null && (apart === 'pointer' || apart === 'slice' || (apart === 'array' && !fixed))) {
+      const elements = typeToString(array.element)
+      this.error(e.span.start, `${prefix}cannot assign a string literal to ${typeToString(type)} — a string is bytes ([]u8); write the ${elements} elements as an array literal`)
+      return
+    }
+    const each = framed ? byteSize(array.element) : null
+    if (string !== null && each !== null && each > 1 && string % each !== 0) {
+      this.error(e.span.start, `${prefix}cannot assign a string of ${string} byte${string === 1 ? '' : 's'} to ${typeToString(type)}: it is no whole number of ${typeToString(array!.element)} elements`)
+      return
+    }
     if (array && fixed && string !== null) {
       // Behind a pointer a string is the bytes of the elements, all of them;
       // but the rows of a table are laid out apart, not as these bytes.
@@ -7086,18 +7119,20 @@ class CheckContext {
       }
       const count = e.kind === 'ArrayExpr' ? e.elements.reduce((sum, el) => sum + length(el), 0)
         : e.kind === 'RepeatExpr' ? this.evalComptimeExpr(e.count) : null
-      const n = typeof count === 'number' ? count : count?.kind === 'int' ? Number(count.value) : null
+      // A repeat of a string lays out its bytes each time: ["ab"; 2] is four
+      const times = typeof count === 'number' ? count : count?.kind === 'int' ? Number(count.value) : null
+      const n = times !== null && e.kind === 'RepeatExpr' ? times * length(e.value) : times
       if (n !== null && n !== fixed[0]) {
         this.error(e.span.start, `${prefix}cannot assign ${n} element${n === 1 ? '' : 's'} to ${typeToString(type)}`)
         return
       }
     }
-    // The rows: fixed arrays, laid out in place or apart, or the literals an
-    // array of pointers points at.
+    // The rows: fixed or framed arrays, laid out in place or apart, or the
+    // literals an array of pointers or slices points at.
     const r = row && unwrap(row)
     if (e.kind !== 'ArrayExpr' && e.kind !== 'RepeatExpr') return
-    const rows = r?.kind === 'array' ? r.sizes?.every((s) => typeof s === 'number')
-      : r?.kind === 'pointer' && unwrap(r.pointee).kind === 'array'
+    const rows = r?.kind === 'array' ? r.sizes?.every((s) => typeof s === 'number') || (r.sizes?.length === 1 && (r.sizes[0] === '?' || r.sizes[0] === '!'))
+      : (r?.kind === 'pointer' && unwrap(r.pointee).kind === 'array') || r?.kind === 'slice'
     if (!r || !rows) return
     for (const element of e.kind === 'ArrayExpr' ? e.elements : [e.value]) this.checkLiteralCount(element, r, prefix)
   }
@@ -16359,4 +16394,12 @@ function breaksOut(body: AST.FuncBody): boolean {
   }
   visitBody(body)
   return found
+}
+
+// A literal as the packer lays it out: through parentheses and the types
+// written on it
+function bareLiteral(expr: AST.Expr): AST.Expr {
+  let e = ungrouped(expr)
+  while (e.kind === 'AnnotationExpr') e = ungrouped(e.expr)
+  return e
 }

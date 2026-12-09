@@ -2126,6 +2126,43 @@ func names(list: [][!]u8) -> u32 => list.len
 
 **Length-prefixed arrays.** Not implemented: a `*[?]T` (a length in LEB128, then the elements) is laid out but not read: indexing one and `.len` are compile errors (`indexing *[?]u8 is not supported yet: its length prefix is not read`).
 
+The length counts the elements as laid out. Among the elements of a number type a string is its bytes, so `["abc", "de"]` given for a `*[?]u8` is laid out as `"abcde"` is, the length 5 and then the five bytes, and `["-="; 3]` is the length 6. A value known only at run time in such a literal is stored at its place, after the length and the strings before it: in `&["abc", x]` for a `*[?]u8`, `x` is the fourth byte after the length 4. A string given whole for a framed array of wider elements (`*[?]u16`, `*[!]u16`, `*[?](u8, u8)`) is its bytes as the elements, so it is a whole number of them (a string among them, in an array or a repeat, is refused as among the elements of any `*[N]T`: among elements, a string is bytes only where an element is a one-byte number (not a struct of one byte), and an array of pointers, slices or rows takes no string as its whole value): `"abcd"` is two `u16`s, and `"abc"` is an error (`cannot assign a string of 3 bytes to *[?]u16: it is no whole number of u16 elements`). Until the prefix is read, a program reads one through a many-pointer:
+
+<!-- spec:begin compile -->
+
+```ents
+data words: *[?]u8 = ["abc", "de"]
+data dashes: *[?]u8 = ["-="; 3]
+
+// The bytes after the prefix, as a slice: a length under 128 is one byte
+func items(p: *[?]u8) -> []u8 {
+  let at = p as [*]u8
+  return at[1..1 + at[0] as u32]
+}
+
+test "a length counts the elements as laid out" {
+  assert items(words).len == 5 && items(dashes).len == 6
+  let n: u32 = 0
+  for b in items(words) { n += b as u32 }
+  assert n == 'a' as u32 + 'b' + 'c' + 'd' + 'e'
+  assert (items(dashes)[5] ?? 0) == '='
+}
+```
+
+<!-- spec:end -->
+
+<!-- spec:begin compile -->
+
+```ents
+data odd: *[?]u16 = "abc"
+```
+
+```errors
+cannot assign a string of 3 bytes to *[?]u16: it is no whole number of u16 elements
+```
+
+<!-- spec:end -->
+
 
 #### Optional Types
 
