@@ -3687,6 +3687,8 @@ class CheckContext {
         this.error(expr.value.span.start, `${prefix}cannot assign ${typeToString(this.inferExpr(expr.value))} to ${typeToString(innerType!)}`)
       }
       if (innerType) this.refuseNullableLiteral(ungrouped(expr.value), innerType)
+      // Its bytes are below a ranged element's bound, as an element's are
+      if (innerType) this.validateDataLiteralRange(expr.value, innerType)
       if (innerType && element && (element.kind === 'pointer' || element.kind === 'slice') && element.mutable) {
         this.requireMutLiteral(ungrouped(expr.value), innerType, prefix)
       }
