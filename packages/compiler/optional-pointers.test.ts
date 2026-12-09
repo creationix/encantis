@@ -525,6 +525,8 @@ describe('a length prefix', () => {
     expect(errorsOf('data a: *[2][?]u16 = [["abc"], ["de"]]')).toEqual([among, among])
     expect(errorsOf('data p: [*][2]u8 = "ab"')).toEqual(['cannot assign a string literal to [*][2]u8 — a string is bytes ([]u8); write the [2]u8 elements as an array literal'])
     expect(errorsOf('data r: *[2][2]u8 = [["a", "b"], ["cd"]]')).toEqual([])
+    expect(errorsOf('data a: [][]*[4]u8 = [[["ab"; 2]]]\ndata b: *[4]u8 = ["ab"; 2]')).toEqual([])
+    expect(errorsOf('data a: *[4]u8 = ["ab"; 3]')).toEqual(['cannot assign 6 elements to *[4]u8'])
     expect(errorsOf('data p: [][]*[?]u16 = [["abc"]]')).toEqual(['cannot assign a string of 3 bytes to *[?]u16: it is no whole number of u16 elements'])
   })
 

@@ -7104,7 +7104,9 @@ class CheckContext {
       }
       const count = e.kind === 'ArrayExpr' ? e.elements.reduce((sum, el) => sum + length(el), 0)
         : e.kind === 'RepeatExpr' ? this.evalComptimeExpr(e.count) : null
-      const n = typeof count === 'number' ? count : count?.kind === 'int' ? Number(count.value) : null
+      // A repeat of a string lays out its bytes each time: ["ab"; 2] is four
+      const times = typeof count === 'number' ? count : count?.kind === 'int' ? Number(count.value) : null
+      const n = times !== null && e.kind === 'RepeatExpr' ? times * length(e.value) : times
       if (n !== null && n !== fixed[0]) {
         this.error(e.span.start, `${prefix}cannot assign ${n} element${n === 1 ? '' : 's'} to ${typeToString(type)}`)
         return
