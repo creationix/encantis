@@ -131,7 +131,7 @@ function namer(check: TypeCheckResult): (type: ResolvedType) => string {
     const candidates = [...(names.get(typeToString(structure(shape))) ?? [])].filter(known);
     if (candidates.length === 1) return candidates[0];
     if (shape.kind === 'pointer' && unwrap(shape.pointee).kind !== 'array') {
-      return `${shape.optional ? '?' : ''}*${shape.mutable ? 'mut ' : ''}${write(shape.pointee)}`;
+      return `${shape.optional ? '?' : shape.nullable ? '!' : ''}*${shape.mutable ? 'mut ' : ''}${write(shape.pointee)}`;
     }
     return typeToString(type);
   };

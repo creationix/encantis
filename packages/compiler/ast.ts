@@ -184,6 +184,8 @@ export interface DataDecl extends BaseNode {
   kind: 'DataDecl'
   ident: string
   type?: Type  // Optional type annotation on LHS
+  // data name @ address: the address it is placed at, a constant
+  at?: Expr
   value: Expr
 }
 
@@ -516,6 +518,8 @@ export type LiteralValue =
   | { kind: 'float'; value: number; f32?: number }
   | { kind: 'string'; bytes: Uint8Array }
   | { kind: 'bool'; value: boolean }
+  // `none`, the none of the optional its context wants
+  | { kind: 'none' }
 
 // A number literal's value negated: a new value, its f32 too where it has
 // one of its own (utils' decimalF32)
@@ -676,6 +680,7 @@ export interface PointerType extends BaseNode {
   pointee: Type
   mutable?: boolean
   optional?: boolean
+  nullable?: boolean // !*T: one word, address 0 is none
 }
 
 // Index specifiers: framing markers for serialization
@@ -699,6 +704,7 @@ export interface IndexedType extends BaseNode {
   manyPointer?: boolean // true for [*]T (thin pointer), false/undefined for []T (fat slice)
   mutable?: boolean // true for []mut T, [*]mut T
   optional?: boolean // true for ?[]T, ?[*]T
+  nullable?: boolean // true for ![*]T
 }
 
 // () or (type, type) or (name: type, name: type). One type without a name in

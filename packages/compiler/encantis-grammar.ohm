@@ -116,8 +116,10 @@ Encantis {
 
   DefDecl = def ident Assign
 
-  DataDecl = data ident ":" Type Assign  -- typed
-           | data ident Assign           -- bare
+  // `@ address` places the entry at that address (reference 3.2)
+  DataDecl = data ident ":" Type DataPlace? Assign  -- typed
+           | data ident DataPlace? Assign           -- bare
+  DataPlace = "@" Expr
 
   // ============================================================================
   // Globals
@@ -164,6 +166,10 @@ Encantis {
            | "?" "*" Type                      -- optPointer
            | "?" typeApplyHead NonemptyListOf<TypeArg, ","> ")"  -- optApply
            | "?" typeIdent                     -- optNamed
+           | "!" "[*]" mut Type                -- nullManyPointerMut
+           | "!" "[*]" Type                    -- nullManyPointer
+           | "!" "*" mut Type                  -- nullPointerMut
+           | "!" "*" Type                      -- nullPointer
            | "[" arrayFraming "]" mut Type     -- arrayMut
            | "[" arrayFraming "]" Type        -- array
            | ~BracketForm "[" Expr "]" mut Type  -- lengthMut
@@ -479,7 +485,7 @@ Encantis {
   // as types where the parameter is one.
   TypeLit = &typeOnlyStart BaseType
 
-  typeOnlyStart = "?" | "*" | "[*]" | "[]" | arrayPrefix | rangedHead | rangedUnsigned
+  typeOnlyStart = "?" | "!*" | "![*]" | "*" | "[*]" | "[]" | arrayPrefix | rangedHead | rangedUnsigned
   arrayPrefix = "[" arrayFraming "]"
 
   // ============================================================================
@@ -490,6 +496,7 @@ Encantis {
           | stringLiteral
           | codepointLiteral
           | boolLiteral
+          | noneLiteral
 
   // A number ends where a name could not go on: `0b102`, `0x1g`, an octal
   // `0o17` or a dozenal `0d12` (radixes removed), `12a`, `1e-10` and `1.0foo`
@@ -558,6 +565,8 @@ Encantis {
   hexByte = hexDigit hexDigit
 
   boolLiteral = true | false
+  // The none of an optional, typed by where it is used (reference 2.5)
+  noneLiteral = none
 
   // ============================================================================
   // Lexical Rules
@@ -586,7 +595,7 @@ Encantis {
            | break | continue | return | when | defer
            | func | let | set | global | data | def | type | enum
            | import | export | memory | mut
-           | as | true | false | sizeof | comptime) ~identChar
+           | as | true | false | none | sizeof | comptime) ~identChar
 
   if = "if" ~identChar
   elif = "elif" ~identChar
@@ -616,6 +625,7 @@ Encantis {
   as = "as" ~identChar
   true = "true" ~identChar
   false = "false" ~identChar
+  none = "none" ~identChar
   sizeof = "sizeof" ~identChar
   comptime = "comptime" ~identChar
 

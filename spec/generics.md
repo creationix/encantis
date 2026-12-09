@@ -3264,9 +3264,9 @@ func total(comptime n: u32, xs: *[n]u32) -> (t: u32) {
   }
 }
 
-data none: *[0]u32 = []
+data nothing: *[0]u32 = []
 
-export func z() -> u32 => total(none)
+export func z() -> u32 => total(nothing)
 ```
 
 A generic nobody calls is only parsed: what its body does with `n` is not checked.
@@ -3593,9 +3593,9 @@ func sum(comptime n: u32, xs: *[n]u32) -> (total: u32) {
   }
 }
 
-data none: *[0]u32 = []
+data nothing: *[0]u32 = []
 
-export func z() -> u32 => sum(none)
+export func z() -> u32 => sum(nothing)
 ```
 
 ```errors

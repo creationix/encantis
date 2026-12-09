@@ -230,7 +230,7 @@ export function generalize(types: readonly ResolvedType[], views: readonly Insta
         return go(here.map(unwrap))
       case 'pointer': {
         const all = here as (typeof first)[]
-        if (all.some((t) => t.mutable !== first.mutable || t.optional !== first.optional)) return null
+        if (all.some((t) => t.mutable !== first.mutable || t.optional !== first.optional || t.nullable !== first.nullable)) return null
         const pointee = go(all.map((t) => t.pointee))
         return pointee && { ...first, pointee }
       }

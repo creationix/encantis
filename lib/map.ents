@@ -60,12 +60,12 @@ func place_of(comptime K: type, comptime V: type, comptime hash: (K) -> u32, com
 // A pointer to k's value, or none. Valid until the next insert.
 export func lookup(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, m: *Map(K, V, hash, eq), k: K) -> ?*mut V {
   let i = m.place_of(hash(k), k)
-  return 0 as ?*mut V when !m.slots[i].used
+  return none when !m.slots[i].used
   // The value is the last field of its entry, and fields are packed in
   // the order they are declared. (&m.slots[i].value, the address of a field,
   // is not in the language yet.)
   let entry = &m.slots[i]
-  return ((entry as u32) + sizeof(Entry(K, V)) - sizeof(V)) as ?*mut V
+  return ((entry as u32) + sizeof(Entry(K, V)) - sizeof(V)) as *mut V
 }
 
 // k's value, or fallback where k has none.
@@ -135,8 +135,8 @@ test "a map from numbers to structs" {
   let p = at.get_or(23, Pt(-1, -1))
   assert p.q == 2
   assert p.r == 3
-  let none = at.get_or(50, Pt(-1, -1))
-  assert none.q == -1
+  let missing = at.get_or(50, Pt(-1, -1))
+  assert missing.q == -1
 }
 
 test "a map from strings, counted" {

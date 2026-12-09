@@ -654,29 +654,37 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
 
-  DataDecl_typed(_data, ident, _colon, type, assign) {
+  DataDecl_typed(_data, ident, _colon, type, place, assign) {
     const value = assign.toAST() as AST.Expr
     const typeAnnotation = type.toAST() as AST.Type
     setDataIdOnLiteral(value)
-    return {
+    const decl: AST.DataDecl = {
       kind: 'DataDecl',
       ident: ident.toAST(),
       type: typeAnnotation,
       value,
       span: span(this),
-    } as AST.DataDecl
+    }
+    if (place.numChildren > 0) decl.at = place.children[0].toAST()
+    return decl
   },
 
-  DataDecl_bare(_data, ident, assign) {
+  DataDecl_bare(_data, ident, place, assign) {
     const value = assign.toAST() as AST.Expr
     setDataIdOnLiteral(value)
-    return {
+    const decl: AST.DataDecl = {
       kind: 'DataDecl',
       ident: ident.toAST(),
       type: undefined,
       value,
       span: span(this),
-    } as AST.DataDecl
+    }
+    if (place.numChildren > 0) decl.at = place.children[0].toAST()
+    return decl
+  },
+
+  DataPlace(_at, expr) {
+    return expr.toAST()
   },
 
   GlobalDecl(_global, patternWithType, assign) {
@@ -845,6 +853,23 @@ export const semanticsActions: Record<string, SemanticAction> = {
       type: typeIdent.toAST(),
       span: span(this),
     } as AST.OptionalType
+  },
+
+  // !*T, ![*]T: a nullable pointer, none at address 0
+  BaseType_nullManyPointerMut(_b, _brackets, _mut, element) {
+    return { kind: 'IndexedType', element: element.toAST(), size: null, specifiers: [], manyPointer: true, mutable: true, nullable: true, span: span(this) } as AST.IndexedType
+  },
+
+  BaseType_nullManyPointer(_b, _brackets, element) {
+    return { kind: 'IndexedType', element: element.toAST(), size: null, specifiers: [], manyPointer: true, nullable: true, span: span(this) } as AST.IndexedType
+  },
+
+  BaseType_nullPointerMut(_b, _star, _mut, type) {
+    return { kind: 'PointerType', pointee: type.toAST(), mutable: true, nullable: true, span: span(this) } as AST.PointerType
+  },
+
+  BaseType_nullPointer(_b, _star, type) {
+    return { kind: 'PointerType', pointee: type.toAST(), nullable: true, span: span(this) } as AST.PointerType
   },
 
   BaseType_optPointer(_q, _star, type) {
@@ -2002,6 +2027,10 @@ export const semanticsActions: Record<string, SemanticAction> = {
       default:
         return c
     }
+  },
+
+  noneLiteral(_none) {
+    return { kind: 'LiteralExpr', value: { kind: 'none' }, span: span(this) } as AST.LiteralExpr
   },
 
   boolLiteral(bool) {

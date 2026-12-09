@@ -837,7 +837,7 @@ cannot assign int(257) to u8
 ```
 
 ```ents
-func none() -> u8 => ''
+func blank() -> u8 => ''
 ```
 
 ```errors
@@ -879,17 +879,17 @@ test "array literals" {
   let empty: []i32 = &[]
   assert sum(empty) == 0
   let maybe: ?[]i32 = &[]
-  assert maybe != 0                  // an empty slice, not none
+  assert maybe != none               // an empty slice, not none
 }
 
 func count(x: [0]u8) -> u32 => x.len + 1
-func none() -> [0]u8 => []
+func nil() -> [0]u8 => []
 global nothing: [0]u8 = []
 
 test "[] for a [0]T is the empty array" {
   let z: [0]u8 = []
   assert count([]) == 1
-  assert count(none()) == 1
+  assert count(nil()) == 1
   assert z.len + nothing.len == 0
 }
 ```
@@ -1709,9 +1709,9 @@ func near(x: u32, p: ?*u8) -> u8 => if x >= buf.len { 0 } elif let b = p { 0 } e
 
 test "an if let among the branches narrows nothing" {
   buf[2] = 5
-  assert at(0, 2) == 5
-  assert at(0, 40) == 0
-  assert near(2, 0) == 5
+  assert at(none, 2) == 5
+  assert at(none, 40) == 0
+  assert near(2, none) == 5
   assert near(2, &buf[0]) == 0
 }
 ```
@@ -2129,15 +2129,25 @@ func names(list: [][!]u8) -> u32 => list.len
 
 #### Optional Types
 
-A pointer and a slice can be **optional**: it then holds a value or none. `?` is written directly before `*`, `[]`, `[*]` or a type name: `?*T`, `?*mut T`, `?*[N]T`, `?*[!]T`, `?[*]T`, `?[]T`, `?[]mut T`, `?Name`. Anything else after `?` is a syntax error: `?u32`, `?[4]u8`, `?[!]u8`, `?(*u8)`, `??*u8`. A number has no none, since every bit pattern of a `u8` is a value, and neither has a tuple, a struct or a fixed array. A name is made optional when it names a pointer or a slice: with `type P = *u8`, `?P` is a `?*u8`, and with `type Count = u32`, `?Count` is `cannot make Count optional: only a pointer or a slice has a none`. An applied generic type is made optional the same way: with `func Box(comptime T: type) -> type => *T`, `?Box(u32)` is a `?*u32`, as `?B` is for `type B = Box(u32)`. A type parameter is checked the same way in each instance: `?T` given `T = u32` is that error, `in keep(T = u32)`.
+A pointer and a slice can be **optional**: it then holds a value or none. There are three forms, each held its own way:
 
-**None** is written `0` wherever an optional is wanted — a `let`, a result, an argument, a field, a global, an element of a literal or of `data` — and in a cast, `0 as ?[]u8` as `0 as ?*u8`. An optional slice that is none is the pointer 0 with the length 0; any slice whose pointer is 0 is none once it is optional. Program data starts at address 8 ([9.0](#90-data-layout)), so no `data` and no literal has the address 0, and an empty slice of real memory (`""`, `p[0..0]`) is not none.
+| Type | Held in registers | In memory | None is |
+|------|-------------------|-----------|---------|
+| `?*T` | two `i32`s: the address, then a flag (1 present, 0 none) | 5 bytes: the address, then a `u8` flag, packed | the flag 0 |
+| `!*T` | one `i32` | 4 bytes | the address 0 |
+| `?[]T` | two `i32`s, as a slice | 8 bytes, as a slice | both words `0xFFFFFFFF` |
 
-- `x == 0` and `x != 0` ask whether it is none (an optional slice compares its pointer). An optional slice compares with nothing but `0`, and with `==` and `!=` only; an optional pointer compares as a pointer does.
-- None is written only as `0`: the literal `0`, also as `-0` or `(0)`, or a `def` whose value is that literal (`def none = 0`). No other constant is an optional: `let p: ?*u32 = 8` is `cannot assign int(8) to ?*u32: its none is the literal 0`, and so is `4 - 4`, whose value is 0 but which is no literal. An optional slice compares with nothing else either: `s == 0:u32` is `'==' cannot be applied to ?[]u8 and u32`, and `s == 1 - 1`, `s == zero` with `def zero = 1 - 1`, `let t: ?[]u8 = 1 - 1` and any other number are errors too. The message prints the constant's value: `'==' cannot be applied to ?[]u8 and int(0)` for `s == 1 - 1`, and `cannot assign int(0) to ?[]u8` for `let t: ?[]u8 = 0 + 0`.
-- A plain value widens to an optional implicitly: a `*T` passes for a `?*T`, a `[]T` for a `?[]T`, also as an argument or a result.
-- A global of an optional type given no value starts as none. A `let` of an optional given no value is none each time control reaches it, on every pass of a loop too ([3.3](#33-variables)).
-- In WebAssembly an optional is held as its plain form is: an `i32` for a pointer, two for a slice.
+`?` is written directly before `*`, `[]`, `[*]` or a type name: `?*T`, `?*mut T`, `?*[N]T`, `?*[!]T`, `?[*]T`, `?[]T`, `?[]mut T`, `?Name`. `!` is written directly before `*` or `[*]`: `!*T`, `!*mut T`, `!*[N]T`, `![*]T`. Anything else after `?` is a syntax error: `?u32`, `?[4]u8`, `?[!]u8`, `?(*u8)`, `??*u8`. A number has no none, since every bit pattern of a `u8` is a value, and neither has a tuple, a struct or a fixed array. A name is made optional when it names a pointer or a slice: with `type P = *u8`, `?P` is a `?*u8`, and with `type Count = u32`, `?Count` is `cannot make Count optional: only a pointer or a slice has a none`. An applied generic type is made optional the same way: with `func Box(comptime T: type) -> type => *T`, `?Box(u32)` is a `?*u32`, as `?B` is for `type B = Box(u32)`. A type parameter is checked the same way in each instance: `?T` given `T = u32` is that error, `in keep(T = u32)`.
+
+**Every address is a pointer.** A plain `*T` may hold any address, 0 too: address 0 is memory like any other. So a `?*T` cannot spend an address on its none, and carries a flag beside the address instead: it can be none, and it can point at address 0. A `!*T` is the one word a C `T *` is, where 0 means none: it cannot point at address 0, and only `nullable(p)` makes one ([Nullable pointers](#nullable-pointers), below). `?*T` is the optional to use; `!*T` is for memory and hosts that speak in nullable words.
+
+**None** is the literal `none`, which takes its type from where it is used: a `let` or a result of an optional type, an argument, a field, a global, an element of a literal or of `data`, the other side of `==`, or a cast, `none as ?*u8`. `0` is always a number, never none: `let p: ?*u32 = 0` is `cannot assign int(0) to ?*u32: none is written none, and 0 is a number`, and `p == 0` is `'==' cannot be applied to ?*u32 and int(0): none is written none, as in x == none`. A `none` with nothing to give it a type (`let x = none`) is `none takes its type from where it is used: give it one, as in let p: ?*u8 = none`, and one where no optional is wanted is `cannot assign none to u32: only an optional (?*T, !*T, ?[]T) has a none`. An array literal of `none` and other values is of the type the others settle on: `[none, p]` is a `[2]?*u8` for `p: ?*u8`.
+
+- `x == none` and `x != none` ask whether it is none. Two optionals of one type compare with `==` and `!=` only: two `?*T`s are equal where both are none or both point at the one address, two `?[]T`s where both are none or both are the same slice (its address and length, [2.6](#26-slices)). An optional compares with nothing else, and has no arithmetic.
+- A plain value widens to an optional implicitly, as an argument or a result too: a `*T` passes for a `?*T` (present), a `!*T` for a `?*T` (none where it is 0), a `[]T` for a `?[]T`. One conversion may also make it less writable: a `*mut T` passes for a `?*T`, a `[]mut T` for a `?[]T`. Nothing passes for a `!*T` but a `!*T`: `nullable(p)` makes one.
+- A global of an optional type given no value starts as none, and so does a named result. A `let` of an optional given no value is none each time control reaches it, on every pass of a loop too ([3.3](#33-variables)).
+- In memory, a load of a `?*T` reads its flag byte too: 1 is present, 0 is none whatever the 4 address bytes hold, and any other value traps. Storing none writes 0 to both. A `?*T` is 5 bytes, `sizeof(?*u8) == 5`, laid out packed like any field ([9.6](#96-structs-and-slices-in-memory)).
+- At the host boundary a `?*T` is its two values; one that comes in (an exported function's parameter, an imported function's result) traps where its flag is neither 0 nor 1. A `!*T` is one `i32`, and a `?[]T` its two.
 
 <!-- spec:begin compile -->
 
@@ -2145,66 +2155,75 @@ A pointer and a slice can be **optional**: it then holds a value or none. `?` is
 type Entry = (key: u32, name: ?[]u8)
 type Name = []u8
 
-data entries: *[2]Entry = [(key: 1, name: 0), (key: 2, name: "two")]
-global last: ?[]u8 = 0
+data entries: *[2]Entry = [(key: 1, name: none), (key: 2, name: "two")]
+global last: ?[]u8 = none
 
 func find(key: u32) -> ?[]u8 {
   for e in entries {
     return e.name when e.key == key
   }
-  return 0
+  return none
 }
 func size(s: ?[]u8) -> u32 => if let x = s { x.len } else { 99 }
-func cell(p: ?*u32) -> u32 => if p == 0 { 0 } else { 1 }
-func unnamed() -> Entry => Entry(9, 0)                     // the field gives the 0 its type
+func cell(p: ?*u32) -> u32 => if p == none { 0 } else { 1 }
+func unnamed() -> Entry => Entry(9, none)                  // the field gives none its type
 func named(s: ?Name) -> u32 => if let x = s { x.len } else { 99 }
 func keep(comptime T: type, x: ?T) -> ?T => x
 func Box(comptime T: type) -> type => *T
 func open(b: ?Box(u32)) -> u32 => if let p = b { p.* } else { 0 }   // a ?*u32
+func at_zero() -> ?*u32 => 0 as *u32                       // present, at address 0
+func untold() -> (s: ?[]u8) { }                            // a named result starts as none
 
-test "none is 0 for an optional pointer and an optional slice" {
-  assert open(0) == 0
+test "none is written none" {
+  assert open(none) == 0
   assert open(&7) == 7
+  assert at_zero() != none
   assert named("ab") == 2
-  assert named(0) == 99
+  assert named(none) == 99
   assert size(keep(find(2))) == 3
-  assert keep(find(1)) == 0
-  assert find(1) == 0
-  assert find(2) != 0
+  assert keep(find(1)) == none
+  assert find(1) == none
+  assert find(2) != none
   assert size(find(2)) == 3
   assert size(find(3)) == 99
-  assert size(0) == 99
+  assert size(none) == 99
   assert size("") == 0
-  assert last == 0
-  assert cell(0) == 0
-  assert unnamed().name == 0
+  assert last == none
+  assert untold() == none
+  assert cell(none) == 0
+  assert unnamed().name == none
+  assert sizeof(?*u32) == 5 && sizeof(!*u32) == 4 && sizeof(?[]u8) == 8
 }
 ```
 
 ```ents
-def zero = 1 - 1
-
-func a(s: ?[]u8) -> bool => s == 1 - 1
-func b(s: ?[]u8) -> bool => s == zero
-func c() -> ?[]u8 => 0 + 0
+func a(s: ?[]u8) -> bool => s == 0
+func b(p: ?*u8) -> bool => p != 0
+func c() -> ?[]u8 => 0
+func d() -> u32 => none
+func e() {
+  let x = none
+}
 ```
 
 ```errors
-'==' cannot be applied to ?[]u8 and int(0)
-'==' cannot be applied to ?[]u8 and int(0)
-cannot assign int(0) to ?[]u8
+'==' cannot be applied to ?[]u8 and int(0): none is written none, as in x == none
+'!=' cannot be applied to ?*u8 and int(0): none is written none, as in x != none
+cannot assign int(0) to ?[]u8: none is written none, and 0 is a number
+cannot assign none to u32: only an optional (?*T, !*T, ?[]T) has a none
+none takes its type from where it is used
 ```
 
 <!-- spec:end -->
 
-**Resolving.** An optional is used as its plain form only once it is resolved, and two things resolve one: `if let v = x { ... }`, which gives the plain value `v` in its first branch ([`if let` Bindings](#if-let-bindings)), and `x ?? fallback`, which is `x`'s value, or `fallback` where `x` is none ([The `??` Operator](#the--operator)). Until then nothing is read through it: indexing it (`q[0]`), dereferencing it (`p.*`), a member of it (`p.x`, `s.len`, `s.ptr`, a type view), a range of it, a loop over it and moving it (`p + 4`) are all errors (`cannot index ?*[3]i32: it may be none — resolve it with 'if let' or '??' first`). It can be compared, as above, and passed where an optional is wanted.
+**Resolving.** An optional is used as its plain form only once it is resolved, and two things resolve one: `if let v = x { ... }`, which gives the plain value `v` in its first branch ([`if let` Bindings](#if-let-bindings)), and `x ?? fallback`, which is `x`'s value, or `fallback` where `x` is none ([The `??` Operator](#the--operator)). Until then nothing is read through it: indexing it (`q[0]`), dereferencing it (`p.*`), a member of it (`p.x`, `s.len`, `s.ptr`, a type view), a range of it, a loop over it, moving it (`p + 4`) and casting it to a number are all errors (`cannot index ?*[3]i32: it may be none — resolve it with 'if let' or '??' first`). It can be compared, as above, and passed where an optional is wanted.
 
 <!-- spec:begin compile -->
 
 ```ents
 type Node = (next: ?*Node, value: u32)
 
-data tail: *Node = (0, 30)
+data tail: *Node = (none, 30)
 data head: *Node = (tail, 10)
 
 func value_after(n: *Node) -> u32 {
@@ -2222,11 +2241,11 @@ test "if let and ?? give the plain pointer" {
 }
 ```
 
-A comparison with `0` asks and resolves nothing: it does not change the type of `x`, inside an `if` or after a guard, so `return 0 when p == 0` leaves `p` a `?*u32`. An early exit on none is written with `if let ... else`, or with a fallback:
+A comparison with `none` asks and resolves nothing: it does not change the type of `x`, inside an `if` or after a guard, so `return 0 when p == none` leaves `p` a `?*u32`. An early exit on none is written with `if let ... else`, or with a fallback:
 
 ```ents
 func read(p: ?*u32) -> u32 {
-  return 0 when p == 0
+  return 0 when p == none
   return p.*
 }
 ```
@@ -2235,18 +2254,19 @@ func read(p: ?*u32) -> u32 {
 cannot dereference ?*u32: it may be none — resolve it with 'if let' or '??' first
 ```
 
-No other number is none, a plain slice has no none, and an optional slice is only ever equal or not to none:
+No number is none, a plain slice has no none, and an optional is only ever equal or not to another of its type:
 
 ```ents
-func f(s: ?[]u8) -> bool {
+func f(s: ?[]u8, r: ?[]u8) -> bool {
   let a: ?[]u8 = 5
-  let b: []u8 = 0
-  return s < 0
+  let b: []u8 = none
+  return s < r
 }
 func g(p: ?*u8, s: ?[]u8) {
   let q: *u8 = p
   let t: []u8 = s
   let u = s as []u8
+  let n = p as u32
 }
 type Count = u32
 func h(c: ?Count) {}
@@ -2255,16 +2275,52 @@ func h(c: ?Count) {}
 ```errors
 cannot make Count optional: only a pointer or a slice has a none
 cannot assign int(5) to ?[]u8
-cannot assign int(0) to []u8
-'<' cannot be applied to ?[]u8 and int(0)
+cannot assign none to []u8
+'<' cannot be applied to ?[]u8 and ?[]u8: an optional compares with == and != only
 cannot assign ?*u8 to *u8: it may be none — resolve it with 'if let' or '??' first
 cannot assign ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first
 cannot cast ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first
+cannot cast ?*u8 to u32: it may be none — resolve it with 'if let' or '??' first
 ```
 
 <!-- spec:end -->
 
-**Plain types and 0.** A plain type has no none, so `== 0` asks nothing of it: a plain slice compared with `0` is an error. A plain pointer still compares with 0, as an address compares with any address, not as a none. Given no value, a number, a plain pointer and a plain slice are zero (0, the address 0, the empty slice) when the function starts, and the `let` does not reset them ([3.3](#33-variables)).
+**Plain types and 0.** A plain type has no none, so `== none` asks nothing of it: `p == none` for a `p: *u8` is `'==' cannot be applied to *u8 and none: *u8 is no optional, and is never none`. A plain pointer compares with `0 as *u8` as with any address. Given no value, a number, a plain pointer and a plain slice are zero (0, the address 0, the empty slice `(0, 0)`) when the function starts, a named result of slice type too, and the `let` does not reset them ([3.3](#33-variables)).
+
+<a id="nullable-pointers"></a>**Nullable pointers.** `nullable(p)` makes a `!*T` of a `*T`, a `*mut T` (a `!*mut T`) or a `?*T`: none stays none, and an address of 0, which a `!*T` would read as none, traps. Where the address is a constant other than 0 it costs nothing. The compiler places `data` and literals from address 8 ([9.0](#90-data-layout)), so no pointer to one is at address 0. A `!*T` resolves as any optional does, to a `*T`, and passes for a `?*T`. It is the type of a C pointer that may be `NULL`: in the C library `encantis lib` writes it is one `uint32_t`, 0 for none.
+
+<!-- spec:begin compile -->
+
+```ents
+data seven = 7:u32
+
+func deref_or(p: !*u32, d: u32) -> u32 => if let q = p { q.* } else { d }
+func widen(p: !*u32) -> ?*u32 => p                         // none where it is 0
+func at(n: u32) -> !*u32 => nullable(n as *u32)            // traps where n is 0
+
+test "a !*T is one word, 0 its none" {
+  assert deref_or(nullable(seven), 0) == 7
+  assert deref_or(none, 3) == 3
+  assert widen(none) == none
+  assert widen(nullable(seven)) != none
+  assert nullable(widen(none)) == none
+  assert deref_or(at(seven as u32), 0) == 7
+}
+```
+
+```ents
+func f(p: *u32) -> !*u32 => p
+func g(p: ?*u32) -> !*u32 => p
+func h(n: u32) -> !*u32 => n as !*u32
+```
+
+```errors
+cannot assign *u32 to !*u32
+cannot assign ?*u32 to !*u32
+cannot cast u32 to !*u32: write nullable(p), which traps where the address is 0
+```
+
+<!-- spec:end -->
 
 #### Mutability
 
@@ -3448,8 +3504,8 @@ This is the whole list. Each conversion applies wherever a value meets a declare
 | `*[!]T` | `[*]T` | the same address; it becomes a `[]T` only explicitly, `(z.ptr, z.len)` |
 | `[*]T` | `*T` | a pointer to the element it points at |
 | `([*]T, u32)`, `(*[N]T, u32)` | `[]T` | a pointer and a length make a slice ([9.4](#94-slice-construction)); with a `[*]mut T` or a `*mut [N]T` first, a `[]mut T` too |
-| `*T`, `[]T` | `?*T`, `?[]T` | a plain value is never none; any of the conversions above can end in an optional: `*[4]u8` → `?[]u8` |
-| the literal `0` | any optional | none ([Optional Types](#optional-types)) |
+| `*T`, `!*T`, `[]T` | `?*T`, `?[]T` | a plain value is never none, and a `!*T` is none where it is 0; any of the conversions above can end in an optional, and drop `mut` on the way: `*[4]u8` → `?[]u8`, `*mut T` → `?*T`, `[]mut T` → `?[]T`. Nothing converts to a `!*T` implicitly: `nullable(p)` makes one ([Optional Types](#optional-types)) |
+| the literal `none` | any optional | none ([Optional Types](#optional-types)) |
 | a string literal | `[]u8`, `*[N]u8` (N its length), `[*]u8`, `*[!]u8`, `*[?]u8`, and their optionals | laid out in memory ([String Literals](#string-literals)) |
 | an array literal | `[N]T`, `*[N]T` (a table `*[N][M]T` too), `*[!]T`, `[]T`, `[*]T` and their optionals | in registers for `[N]T`, laid out in memory for the rest ([2.4](#24-fixed-arrays-value-type)). For a `*[!]T` it is laid out with one element of zeros after it, so `data shorts: *[!]u16 = [1, 2, 3]` has `.len` 3, and an element of zeros in the literal ends it early |
 | a tuple literal | a struct or tuple type | by name where it has names, by position where not ([2.8](#struct-constructors)), each element converted |
@@ -3511,7 +3567,7 @@ test "pointers and slices convert where nothing is lost" {
   let many: [*]mut u8 = bytes          // *mut [4]u8 to [*]mut u8
   assert peek(many) == 1               // [*]mut u8 to *u8
   assert size(bytes) == 4              // to an optional slice
-  assert size(0) == 0                  // 0 is none
+  assert size(none) == 0               // none is none
   assert sum((bytes.ptr, 2)) == 3      // a pointer and a length make a slice
   assert first(word) == 104            // *[!]u8 to [*]u8
   assert shorts.len == 3
@@ -3565,7 +3621,7 @@ test "each fix says what the conversion could not" {
   assert one(shrink(bytes)).* == 1
   assert flip(-1) == 4294967295
   assert lose(-3) == -3.0
-  assert known(0, bytes.ptr).* == 1
+  assert known(none, bytes.ptr).* == 1
 }
 ```
 
@@ -3994,7 +4050,7 @@ What a cast refuses:
 
 - **To `bool`.** A bool is 0 or 1, and cutting a number down to a bit doesn't make one: write the comparison (`x != 0`). A bool casts to a number, and to itself.
 - **Several values to or from one.** A slice, a struct, a tuple and a fixed array held by value are several values. They are cast only to a type they convert to implicitly and are held the same way as (`s as []u8` for a `[]mut u8`); otherwise use `.ptr`, `.len` or the fields (`cannot cast []u8 to [*]u8`, `cannot cast P to Q`).
-- **An optional slice or pointer to its plain form.** It may be none: `cannot cast ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first`. An optional pointer may be none too, so it casts to no plain pointer: `p as *u32` with `p: ?*u32` is `cannot cast ?*u32 to *u32: it may be none — resolve it with 'if let' or '??' first, or cast its address, (p as u32) as *u32`. It is an address, and casts to another optional pointer and to and from an integer: `p as u32` is its address, 0 for none, and `(p as u32) as *u32` is the raw escape that checks nothing. An optional slice casts to no number (`cannot cast ?[]u8 to u32`).
+- **An optional slice or pointer to its plain form.** It may be none: `cannot cast ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first`. An optional pointer may be none too, so it casts to no plain pointer: `p as *u32` with `p: ?*u32` is `cannot cast ?*u32 to *u32: it may be none — resolve it with 'if let' or '??' first`. It casts to another optional pointer of its kind, and to no number and from none: whether it is none is part of it ([Optional Types](#optional-types)), so `p as u32` is `cannot cast ?*u32 to u32: it may be none`, and a number casts to a plain pointer only, `x as *u32`, which then widens. Only `nullable(p)` makes a `!*T` (`cannot cast u32 to !*u32: write nullable(p), which traps where the address is 0`). An optional slice casts to no number (`cannot cast ?[]u8 to u32`).
 - **Between a pointer and a float.** An address is no float: `p as f32` is `cannot cast *u8 to f32: an address is no float — cast through u32, (x as u32) as f32`, and the same for a float to a pointer.
 - **A function's name** to a number or an address: a function has no run-time value ([Function Types and Pointers](#function-types-and-pointers)).
 - **Between a wide integer and a float**: `cannot cast u128 to f64: not supported yet`. *Not implemented.* Cast through `u64` or `i64` where the value fits one.
@@ -4013,7 +4069,6 @@ func c(p: P) -> Q => p as Q
 func d(x: u128) -> f64 => x as f64
 func e(x: u64) -> u32 => u32(x)
 func g(p: ?*u32) -> *u32 => p as *u32
-func h(p: ?*u32) -> *u32 => (p as u32) as *u32
 func i(p: *u8) -> f32 => p as f32
 func j(x: f64) -> *u8 => x as *u8
 ```
@@ -4125,7 +4180,7 @@ test "names are the types they name" {
   let s: S = shorts
   assert last(s) == 3
   assert read(p) == 1
-  assert read(0) == 0
+  assert read(none) == 0
   assert last(list) == 6
   let q: *A = &[7, 8, 9]
   assert last(q) == 9
@@ -4553,6 +4608,38 @@ test "data is a pointer to its bytes" {
   assert origin.1 == 0.0
   assert corners[1].0 == 4
 }
+```
+
+<!-- spec:end -->
+
+**Placed data.** `data name @ address = literal` lays the literal out at that address instead of where the compiler would, with or without a type: `data screen @ 0x10000 = mut [0:u8; 4096]`, `data regs: *mut u32 @ 0 = mut 0:u32`. The address is a constant expression, as a value in data is (below), and the compiler checks, in 64-bit arithmetic, that the entry fits in the 4 GiB of a memory (`cannot place d at 4294967294: its 4 bytes do not fit in a 4 GiB memory`), that the address is a multiple of the alignment of what is laid out (a number's own size, a pointer's or a slice's 4, a struct's or an array's widest part: `cannot place a at 3: a u32 is aligned to 4 bytes`), and that no other placed entry overlaps it (`cannot place c at 516: it overlaps b, at 512 to 520`). Data the compiler places goes around placed data. The highest placed byte sets the least memory the module asks for ([7.3](#73-memory-declarations)), and an entry of zeros costs no bytes in the module, as any zeros do ([9.0](#90-data-layout)). Address 0 is memory like any other: data may be placed there, and a pointer to it is a plain `*T`.
+
+<!-- spec:begin compile -->
+
+```ents
+data screen @ 0x10000 = mut [0:u8; 64]
+data low: *mut u32 @ 0 = mut 7:u32
+data words @ 0x200 = [1:u32, 2]
+
+test "placed data is where it is placed" {
+  assert (screen as u32) == 0x10000
+  assert (low as u32) == 0 && low.* == 7
+  assert (words as u32) == 0x200 && words[1] == 2
+}
+```
+
+```ents
+data a @ 3 = [1:u32]
+data b @ 0x200 = [1:u32, 2]
+data c @ 0x204 = [5:u8]
+data d @ 0xFFFFFFFE = [1:u32]
+export func g() -> u32 => a[0] + b[0] + c[0] + d[0]
+```
+
+```errors
+cannot place a at 3: a u32 is aligned to 4 bytes
+cannot place c at 516: it overlaps b, at 512 to 520
+cannot place d at 4294967294: its 4 bytes do not fit in a 4 GiB memory
 ```
 
 <!-- spec:end -->
@@ -6598,9 +6685,9 @@ func c(x: i32) -> i32 {
 }
 func part(comptime n: u32, x: u32) -> u32 => x / n
 func d(x: u32) -> u32 => part(0, x)
-def none = 0:u32
+def nil = 0:u32
 func e(x: u32) -> u32 => x / (0:u32)
-func g(x: u32) -> u32 => x % none
+func g(x: u32) -> u32 => x % nil
 func h() -> i32 => 1 / 0
 func half() -> f64 => 1 / 0                     // a float division: infinity
 ```
@@ -6758,10 +6845,11 @@ A comparison gives a `bool`. What it compares:
 
 - **Numbers**, of one type after widening, as for arithmetic: an `i32` and a `u32` need a cast. Signed types compare signed (`i32.lt_s`) and unsigned ones unsigned (`i32.lt_u`). A constant takes the value's plain type and has to be one of its values: with `c: u8`, `c < 256` is `cannot assign int(256) to u8`, and with `x: u32`, `x != -1` is `cannot assign int(-1) to u32` (write `x != ~0`). A range does not count: with `k: u32#8`, `k == 9` and `x & 7 == 9` are accepted and always false, and with `k: u8#8`, `k == 300` is `cannot assign int(300) to u8`. Floats compare as IEEE 754 says: NaN is unequal to everything, itself included, so `x != x` is true only for a NaN. Wide integers compare with all six.
 - **Bools**, with `==` and `!=` only (`'<' cannot be applied to bool: cast it to an integer first`).
-- **Pointers**, with all six, as unsigned addresses. A pointer compares with any other pointer and with an integer of at most 32 bits (with a wider one, `p == x` with `x: u64` is `'==' cannot be applied to *u8 and u64`). An optional pointer compares too, and `p == 0` asks whether it is none ([Optional Types](#optional-types)).
-- **Optional slices**, only with a written `0` (the literal or a `def` of 0), by `==` and `!=` ([Optional Types](#optional-types)).
+- **Pointers**, with all six, as unsigned addresses. A pointer compares with any other pointer and with an integer of at most 32 bits (with a wider one, `p == x` with `x: u64` is `'==' cannot be applied to *u8 and u64`).
+- **Slices**, by identity, with `==` and `!=` only: two slices of one type are equal where they have the same address and the same length, whatever their elements hold (`'<' cannot be applied to []u8 and []u8: a slice compares with == and != only`). Comparing contents is a loop, or a library function.
+- **Optionals** (`?*T`, `!*T`, `?[]T`), with `==` and `!=` only: with `none`, which asks whether it is none, and with another of the same type ([Optional Types](#optional-types)).
 
-Nothing else compares: a struct, a tuple, a slice or an array is no operand (`'==' cannot be applied to Point and Point`). Compare them part by part: the fields, or the lengths and then the elements.
+Nothing else compares: a struct, a tuple or an array is no operand (`'==' cannot be applied to Point and Point`). Compare them part by part: the fields, or the elements.
 
 Comparisons group left to right but do not chain: `a < b < c` compares the bool `a < b` with `c`, which is an error, and `a == b == c` compares the bool `a == b` with `c`. With three bools that is allowed and means `(a == b) == c` (`false == false == true` is true); with numbers it is `mismatched operands for '==': bool and i32`. Write `a < b && b < c` and `a == b && b == c`.
 
@@ -6778,6 +6866,7 @@ func below_u(a: u32, b: u32) -> bool => a < b
 func inside(lo: u32, x: u32, hi: u32) -> bool => lo <= x && x < hi
 func is_nan(x: f64) -> bool => x != x
 func before(p: [*]u8, q: [*]u8) -> bool => p < q
+func alike(s: []u8, t: []u8) -> bool => s == t           // the same address and length
 
 test "comparisons" {
   assert same(Point(1, 2), Point(1, 2))
@@ -6786,6 +6875,8 @@ test "comparisons" {
   assert inside(2, 3, 4)
   assert is_nan(0.0 / 0.0)
   assert before(8 as [*]u8, 0x80000000 as [*]u8)       // unsigned addresses
+  let s = "abcabc"
+  assert alike(s[0..3], s[0..3]) && !alike(s[0..3], s[3..6]) && !alike(s[0..3], s[0..2])
 }
 ```
 
@@ -6793,14 +6884,14 @@ test "comparisons" {
 type Point = (x: i32, y: i32)
 
 func same(p: Point, q: Point) -> bool => p == q
-func equal(s: []u8, t: []u8) -> bool => s == t
+func equal(s: []u8, t: []u8) -> bool => s < t
 func less(a: bool, b: bool) -> bool => a < b
 func zero(x: u32) -> bool => !x
 ```
 
 ```errors
 '==' cannot be applied to Point and Point
-'==' cannot be applied to []u8 and []u8
+'<' cannot be applied to []u8 and []u8: a slice compares with == and != only
 '<' cannot be applied to bool: cast it to an integer first
 operand of '!' must be bool, not u32
 ```
@@ -7454,7 +7545,7 @@ runtime index on *[4]i32 requires 'if let' or '??' (no optional type for i32)
 
 <!-- spec:end -->
 
-An optional element can be kept and resolved later. The index is checked where the element is read, which gives the element or none (0); `??` or `if let` tests that where it resolves it. An optional is never read through before it is resolved ([Optional Types](#optional-types)): `names[i][0]` and `names[i].len` are errors, `(names[i] ?? "").len` is not. The slice that `??` gives has a run-time length of its own, so an index into it is resolved again:
+An optional element can be kept and resolved later. The index is checked where the element is read, which gives the element or none; `??` or `if let` tests that where it resolves it. An optional is never read through before it is resolved ([Optional Types](#optional-types)): `names[i][0]` and `names[i].len` are errors, `(names[i] ?? "").len` is not. The slice that `??` gives has a run-time length of its own, so an index into it is resolved again:
 
 <!-- spec:begin compile -->
 
@@ -7514,7 +7605,7 @@ test "?? gives a fallback" {
   assert name(1).len == 3
   assert name(9).len == 1
   assert read(&primes[3]) == 7
-  assert read(0) == 0
+  assert read(none) == 0
   assert missing(4) && !missing(0)
   assert either(9, 2) == 5
   assert either(9, 9) == 1
@@ -7548,7 +7639,7 @@ When the left side is mutable (a `?*mut T`, a `?[]mut T`, or an index or range o
 ```ents
 type Node = (value: u32, next: ?*Node)
 
-data nodes = mut [Node(1, 0), Node(2, 0)]
+data nodes = mut [Node(1, none), Node(2, none)]
 
 // The sum of the values of a list, up to the node whose next is none.
 func total(p: ?*Node) -> (t: u32) {
@@ -7566,7 +7657,7 @@ test "if let unwraps an optional pointer" {
   assert total(&nodes[0]) == 1
   nodes[0].next = &nodes[1]
   assert total(&nodes[0]) == 3
-  assert total(0) == 0
+  assert total(none) == 0
 }
 ```
 
@@ -7665,7 +7756,7 @@ An `elif let name = value` branch is an `if let` in the place of an `elif`: it i
 ```ents
 type Node = (value: u32, next: ?*Node)
 
-data nodes = [Node(1, 0), Node(2, 0)]
+data nodes = [Node(1, none), Node(2, none)]
 data cells = [7:u32, 8, 9]
 data names = ["ab", "cde"]
 global calls: u32 = 0
@@ -7713,17 +7804,17 @@ test "elif let binds as an if let does" {
   assert calls == 0
   assert lazy(false) == 7
   assert calls == 1
-  assert measure(&cells[1], 0) == 8
-  assert measure(0, names[1]) == 4
-  assert measure(0, 0) == 0
+  assert measure(&cells[1], none) == 8
+  assert measure(none, names[1]) == 4
+  assert measure(none, none) == 0
   assert lookup(2, 0) == 9
   assert lookup(7, 1) == 103
   assert lookup(7, 5) == 0
   assert first(&nodes[0], &nodes[1], 0) == 1
-  assert first(0, &nodes[1], 0) == 20
-  assert first(0, 0, 9) == 109
-  assert first(0, 0, 1) == 8
-  assert first(0, 0, 5) == 0
+  assert first(none, &nodes[1], 0) == 20
+  assert first(none, none, 9) == 109
+  assert first(none, none, 1) == 8
+  assert first(none, none, 5) == 0
 }
 ```
 
@@ -7805,7 +7896,7 @@ test "& of an element of a computed slice" {
 
 <!-- spec:end -->
 
-Write `&` only before a literal, an element, or a value that lies in memory. A pointer, a slice, a many-pointer or an optional one that has no place in memory is already an address and lies in no cell: `&` before one is an error (`'p' is already a pointer (*i32): drop the &`), whatever it is (a variable, a parameter, a global, a `data` name, a call's result, a method call's, a cast, a number cast to one, `(4096 as *u32)`, an `if` or a `??`), also in an instance of a generic whose type parameter is a pointer. One that lies in memory has an address as any value there has: `&n.next`, with `n` a `*Node` and `next` a `*Node` field, is the `**Node` where that field is, `&b.items` with `items` a `[]u8` field is a `*[]u8`, and `&ptrs[i]` with `ptrs` a `[*]*i32` is a `**i32`. That is the field's address, not the pointer the field holds, which is `n.next`: `(&n.next) as u32` is `n` plus the field's offset, and `&n.next == 0` is false whatever `next` holds. The address of a place is the same wherever it is given, also to a function whose name others share, to a generic function, and as a method's receiver, `(&b.pos).len2()`. A row of a fixed array of arrays that lies in memory, a field `tiles: [3][4]u8` of a struct a pointer `m` points to, lies in memory too, and the `*[M]T` it is read as is its address: `&m.tiles[1]` is that `*[4]u8` ([Fixed Arrays in Place](#fixed-arrays-in-place)). An element of a `*[!]T` is given no address (`cannot take the address of an element of *[!]u8: make a slice of it first, (z.ptr, z.len), and take the address of the slice's element`): `let s: []u8 = (z.ptr, z.len)` and then `&s[i]`. A string is already its address, so `&` before one is that address: `let p = &"abc"` is the string's own constant `*[3]u8` ([String Literals](#string-literals)), not a writable copy (write `mut "abc"` for that), and `&"abc"` given for a `*[3]u8` or a `[]u8` is the string as `"abc"` is. A cast binds tighter than `&` ([Precedence](#precedence)): `&p[1] as [*]u8` is `&(p[1] as [*]u8)`, which a cast to a pointer makes an error, and `&p[1] as u32` is `&` before a number, which has no address. Where what is cast has an address (an element, or a value that lies in memory) and the cast is not in parentheses, the error that refuses the `&`, or the cast where it is refused itself, says what was meant: `'p[1] as [*]u8' is already a pointer ([*]u8): drop the & (a cast binds tighter than &: for the address of p[1], write (&p[1]) as [*]u8)`, `& requires a literal, a value in memory, or an element of an array, slice or many-pointer (a cast binds tighter than &: ...)`, and, for `&base[k] as u32` with `base` a `[*]Pt`, `cannot cast Pt to u32 (a cast binds tighter than &: for the address of base[k], write (&base[k]) as u32)`. Nothing more is said of that `&`: its value is taken to be the cast's. Write `(&p[1]) as [*]u8`. Of a cast of a variable held in registers (`&s.x as *u8` with `s` a `let` of a struct) only the `&` is refused, since `(&s.x) as *u8` has no address either.
+Write `&` only before a literal, an element, or a value that lies in memory. A pointer, a slice, a many-pointer or an optional one that has no place in memory is already an address and lies in no cell: `&` before one is an error (`'p' is already a pointer (*i32): drop the &`), whatever it is (a variable, a parameter, a global, a `data` name, a call's result, a method call's, a cast, a number cast to one, `(4096 as *u32)`, an `if` or a `??`), also in an instance of a generic whose type parameter is a pointer. One that lies in memory has an address as any value there has: `&n.next`, with `n` a `*Node` and `next` a `*Node` field, is the `**Node` where that field is, `&b.items` with `items` a `[]u8` field is a `*[]u8`, and `&ptrs[i]` with `ptrs` a `[*]*i32` is a `**i32`. That is the field's address, not the pointer the field holds, which is `n.next`: `(&n.next) as u32` is `n` plus the field's offset, and the address is a plain `*?*Node` whatever `next` holds. The address of a place is the same wherever it is given, also to a function whose name others share, to a generic function, and as a method's receiver, `(&b.pos).len2()`. A row of a fixed array of arrays that lies in memory, a field `tiles: [3][4]u8` of a struct a pointer `m` points to, lies in memory too, and the `*[M]T` it is read as is its address: `&m.tiles[1]` is that `*[4]u8` ([Fixed Arrays in Place](#fixed-arrays-in-place)). An element of a `*[!]T` is given no address (`cannot take the address of an element of *[!]u8: make a slice of it first, (z.ptr, z.len), and take the address of the slice's element`): `let s: []u8 = (z.ptr, z.len)` and then `&s[i]`. A string is already its address, so `&` before one is that address: `let p = &"abc"` is the string's own constant `*[3]u8` ([String Literals](#string-literals)), not a writable copy (write `mut "abc"` for that), and `&"abc"` given for a `*[3]u8` or a `[]u8` is the string as `"abc"` is. A cast binds tighter than `&` ([Precedence](#precedence)): `&p[1] as [*]u8` is `&(p[1] as [*]u8)`, which a cast to a pointer makes an error, and `&p[1] as u32` is `&` before a number, which has no address. Where what is cast has an address (an element, or a value that lies in memory) and the cast is not in parentheses, the error that refuses the `&`, or the cast where it is refused itself, says what was meant: `'p[1] as [*]u8' is already a pointer ([*]u8): drop the & (a cast binds tighter than &: for the address of p[1], write (&p[1]) as [*]u8)`, `& requires a literal, a value in memory, or an element of an array, slice or many-pointer (a cast binds tighter than &: ...)`, and, for `&base[k] as u32` with `base` a `[*]Pt`, `cannot cast Pt to u32 (a cast binds tighter than &: for the address of base[k], write (&base[k]) as u32)`. Nothing more is said of that `&`: its value is taken to be the cast's. Write `(&p[1]) as [*]u8`. Of a cast of a variable held in registers (`&s.x as *u8` with `s` a `let` of a struct) only the `&` is refused, since `(&s.x) as *u8` has no address either.
 
 <!-- spec:begin compile -->
 
@@ -7813,15 +7904,15 @@ Write `&` only before a literal, an element, or a value that lies in memory. A p
 type Node = (val: i32, next: ?*Node)
 type Map = (n: u32, tiles: [3][4]u8)
 
-data first: *mut Node = mut (1, 0)
-data second: *mut Node = mut (2, 0)
+data first: *mut Node = mut (1, none)
+data second: *mut Node = mut (2, none)
 data map: *Map = (0, [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]])
 
 // Where n keeps its successor
 func link(n: *mut Node) -> *mut ?*Node => &n.next
 func row(m: *Map) -> *[4]u8 => &m.tiles[1]        // the row's address
 func at(n: *Node) -> u32 => (&n.next) as u32      // the field's address, n + 4
-func last(n: *Node) -> bool => n.next == 0        // what the field holds
+func last(n: *Node) -> bool => n.next == none     // what the field holds
 
 test "a pointer that lies in memory has an address" {
   let slot = link(first)
@@ -7830,7 +7921,6 @@ test "a pointer that lies in memory has an address" {
   assert (slot as u32) == (first as u32) + 4
   assert at(first) == (first as u32) + 4 && at(first) != (second as u32)
   assert !last(first) && last(second)
-  assert !(&second.next == 0)                     // an address is never none
   assert row(map)[2] == 7 && (row(map) as u32) == (map as u32) + 8
 }
 ```
@@ -7839,7 +7929,7 @@ test "a pointer that lies in memory has an address" {
 type Pt = (x: i32, y: i32)
 type Body = (id: u32, pos: Pt, row: [4]u8, next: ?*Body)
 
-data b: *mut Body = mut (7, (3, 4), [1, 1, 1, 1], 0)
+data b: *mut Body = mut (7, (3, 4), [1, 1, 1, 1], none)
 
 func pick_i(p: *i32) -> u32 => 1
 func pick_u(p: *u32) -> u32 => 2
@@ -7929,6 +8019,8 @@ Ranges follow the same bounds rules as indexing. A bound is an integer as an ind
 - A many-pointer (`[*]T`) has no length, so its ranges are unchecked and need an end: `p[0..n]` or `p[..n]` (`a range on a many-pointer needs an end: it has no length`).
 
 A range of a `*mut [N]T` or `[]mut T` is a `[]mut T`.
+
+An empty range at the end of something that ends at the last byte of memory would start at 2³², which no `u32` holds: its address is `0xFFFFFFFF` instead, so each range of a slice starts where its elements are and lies inside the 4 GiB, and the slice `(0xFFFFFFFF, 0)` is no none (a `?[]T` is none only where both words are `0xFFFFFFFF`, and no slice is 4 GiB long). Elements with no size are kept out of memory, so that each element of a slice has an address of its own: a slice, a many-pointer or a pointer to an array of a type of no size (`()`, `[0]u8`) is an error (`[]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own`).
 
 <!-- spec:begin compile -->
 
@@ -8488,7 +8580,7 @@ func signed_passes(n: i32) -> (t: u32) {
   }
 }
 
-func none() -> (t: u32) {
+func nothing() -> (t: u32) {
   for i in -3 {
     t += 1
   }
@@ -8518,7 +8610,7 @@ test "counting" {
   assert passes(3) == 3
   assert signed_passes(3) == 3
   assert signed_passes(-3) == 0
-  assert none() == 0
+  assert nothing() == 0
   assert past() == 4
   assert first(2) == 11 && first(3) == 111
 }
@@ -9702,7 +9794,7 @@ data nine = [9:u8]
 test "a _ beside branches that differ" {
   assert stops(true, true, -3, 4) == 0 && stops(false, true, -3, 4) == -3 && stops(false, false, -3, 4) == 4
   assert nested(true, -3, 4) == -2 && nested(false, -3, 4) == 6
-  assert bound(nine as *u8, -3, 4) == -3 && bound(0, -3, 4) == 4
+  assert bound(nine as *u8, -3, 4) == -3 && bound(none, -3, 4) == 4
   assert either(true, -3, 4) == -3
   assert either(false, -3, 4) == 4
 }
@@ -11297,9 +11389,9 @@ func sum(comptime n: u32, xs: *[n]u32) -> (total: u32) {
   }
 }
 
-data none: *[0]u32 = []
+data nothing: *[0]u32 = []
 
-export func z() -> u32 => sum(none)
+export func z() -> u32 => sum(nothing)
 ```
 
 ```errors
@@ -11605,7 +11697,7 @@ The language allocates nothing at run time. There is no heap, no garbage collect
 
 ### 9.0 Data Layout
 
-Data is laid out from address 8 up. Address 0 is the none of an optional pointer or slice ([Optional Types](#optional-types)), so nothing real may live there, and the bytes 0 to 7 are never used. The compiler chooses the order so that bytes can be shared. First come the null-terminated and length-prefixed arrays (`*[!]T`, `*[?]T`) of every module. Then comes the rest: the data of a module that another imports before the one that imports it, and within a module its `data` declarations in the order they are written, then the literals its code lays out. A program does not depend on that order: it takes an address from the name of the data (`buf as u32`) and never writes one as a number.
+Data is laid out from address 8 up. Address 0 is memory like any other, and data placed with `@` may be there ([3.2](#32-data-declarations-data)); the compiler leaves the bytes 0 to 7 to such data, so a pointer to data it places is never 0, and makes a `!*T` with no check ([Nullable pointers](#nullable-pointers)). The compiler chooses the order so that bytes can be shared. First come the null-terminated and length-prefixed arrays (`*[!]T`, `*[?]T`) of every module. Then comes the rest: the data of a module that another imports before the one that imports it, and within a module its `data` declarations in the order they are written, then the literals its code lays out. A program does not depend on that order: it takes an address from the name of the data (`buf as u32`) and never writes one as a number.
 
 Entries follow one another with no padding and no alignment, so a `u32` or a `u64` may start at an odd address. A wasm load or store takes any address, so this is never an error, though some engines are slower at an unaligned one. Where alignment matters for speed, the program arranges it: it declares its widest data first, or allocates with an allocator that rounds addresses up. `alloc` of `lib/stack.ents` rounds the address it gives up to a multiple of 8, wherever the data laid out before it leaves the stack's start ([13.4](#134-stack-a-bump-allocator)).
 
@@ -11652,7 +11744,7 @@ Where a value lives follows from how it is declared:
 | `let v: [4]u32` | registers | one local per element |
 | `let w: u128` | registers | two `i64` locals |
 | `let s: []u8` | registers | two `i32` locals, the address and the length |
-| `let q: ?*u8`, `let o: ?[]u8` | registers | as the plain pointer and slice, 0 for none |
+| `let q: ?*u8`, `let o: ?[]u8` | registers | `q` as two `i32` locals, the address and a flag; `o` as the slice, `0xFFFFFFFF` twice for none |
 | `let ptr: *[64]u8 = buffer` | registers | one `i32` local holding an address: nothing is allocated |
 | `global g: i32 = 0` | registers | one wasm global, or one per register for a value of several |
 | `data buffer = mut [0:u8; 64]` | memory | 64 bytes laid out at compile time; `buffer` is their address, a constant `*mut [64]u8` |
@@ -11825,8 +11917,9 @@ Each type is held in registers as these wasm values:
 | a ranged integer, `u32#N` | its base type: the range is checked at compile time and nothing of it is left |
 | `*T`, `*[N]T`, `*[!]T`, `*[N][M]T`, `[*]T` | `i32`: the address |
 | `[]T` | `i32 i32`: the address, then the length |
-| `?*T` and every other optional pointer | `i32`, 0 for none |
-| `?[]T` | `i32 i32`, the address 0 and the length 0 for none |
+| `?*T` | `i32 i32`: the address, then a flag, 1 present and 0 none |
+| `!*T`, `![*]T` | `i32`, 0 for none |
+| `?[]T` | `i32 i32`, as a slice, both `0xFFFFFFFF` for none |
 | a struct or tuple, `(a: T1, b: T2, ...)` | the values of each field, in order |
 | a fixed array `[N]T` held by value | the values of each element, in order |
 | an enum, `enum Color { ... }` | `i32`, its tag, then its slots ([Stack Representation](#stack-representation)) |
@@ -11975,8 +12068,9 @@ Any value type can be an element of an array or the target of a pointer. In memo
 | `i32`, `u32`, `f32` | 4 |
 | `i64`, `u64`, `f64` | 8 |
 | `u128` ... `u512` | 16 ... 64, as 64-bit limbs, least significant first |
-| `*T`, `[*]T`, `*[N]T`, `*[!]T`, and an optional pointer | 4: the address, 0 for none |
-| `[]T`, `?[]T` | 8: the address, then the length |
+| `*T`, `[*]T`, `*[N]T`, `*[!]T`, `!*T` | 4: the address (0 for none in a `!*T`) |
+| `?*T` | 5: the address, then a `u8` flag, 1 present and 0 none |
+| `[]T`, `?[]T` | 8: the address, then the length (both `0xFFFFFFFF` for none) |
 | `[N]T` | N × `sizeof(T)` |
 | `(a: T1, b: T2, ...)` | the sum of its fields; field `b` starts where `a` ends |
 | an enum | its tag (1, 2 or 4 bytes by its number of variants), then the largest payload, packed; a smaller one is followed by padding ([Memory Representation](#memory-representation)) |
@@ -12067,7 +12161,7 @@ func spawn(x: i32, y: i32) -> ?*mut Entity {
     pool.count += 1
     return e
   }
-  return 0
+  return none
 }
 
 func x_of(i: u32) -> i32 => (pool.items[i] ?? Entity(-1, -1, false)).x
@@ -12088,8 +12182,8 @@ func sum(s: []u8) -> (t: u32) {
 func row_sum(r: u32#3) -> u32 => sum(map.tiles[r])   // a run-time row: a *mut [4]u8
 
 test "an array field in memory is indexed there" {
-  assert spawn(3, 4) != 0
-  assert spawn(5, 6) != 0
+  assert spawn(3, 4) != none
+  assert spawn(5, 6) != none
   move(1, 10)
   assert x_of(1) == 15
   assert x_of(99) == -1
@@ -12102,7 +12196,7 @@ test "an array field in memory is indexed there" {
   assert pool.count == 64
   let n = count_cell()
   n.* = 0
-  assert spawn(7, 7) != 0
+  assert spawn(7, 7) != none
   assert x_of(0) == 7
 }
 ```
@@ -12180,6 +12274,8 @@ These trap:
 | a load or a store past the end of memory | a many-pointer indexed far past its data, a pointer cast from a number, a `*[!]T` length scan that finds no terminator before the end, an element loop over a slice or `*[N]T` that reaches past the end, at the first element past it (one whose element is `_` loads none) ([Elements](#elements)) |
 | a range fill or a range copy that does not fit | a range assigned to or copied from whose bounds are not `start <= end <= len`, or a copy whose two lengths differ, checked before anything is written; through a many-pointer, past the end of memory ([Filling and Copying](#filling-and-copying)) |
 | an `if let` chain with no `else` that names every variant, whose value has a tag no variant has | [Variant Patterns](#variant-patterns) |
+| a `?*T` in memory whose flag byte is neither 0 nor 1 | where it is loaded, and where one comes in from the host with a flag other than 0 or 1 ([Optional Types](#optional-types)) |
+| `nullable(p)` of an address 0 | a `*T`, or a present `?*T`, at address 0 has no `!*T` ([Nullable pointers](#nullable-pointers)) |
 | an `assert` whose condition is false | outside `encantis test` as well |
 | a call deeper than the engine's call stack | unbounded recursion |
 
@@ -12190,7 +12286,7 @@ These never trap:
 - Integer `+`, `-`, `*`, `<<`, negation and `abs` wrap around in their type: a `u8` 255 plus 1 is 0, and `abs` of the most negative value is that value. A shift count is taken modulo the width ([4.2](#42-bitwise-operators)).
 - Float arithmetic follows IEEE 754: `1.0 / 0.0` is infinity and `0.0 / 0.0` is NaN.
 - A checked index or range that is out of range gives none, which `if let` or `??` resolves ([4.7](#47-bounds-checked-indexing)). A write into an array or a slice needs an index proven in range at compile time, or goes through `&s[i]`, which is checked the same way, so no such write is out of range at run time.
-- A load or a store at any address inside memory, address 0 included. A null pointer is no trap: it reads and writes the unused bytes 0 to 7, which is why an optional pointer is resolved before it is used ([Optional Types](#optional-types)).
+- A load or a store at any address inside memory, address 0 included: address 0 is memory like any other, and a plain pointer may hold it.
 - An index into a many-pointer, which is checked against nothing: inside memory it reads or writes whatever is there.
 
 <!-- spec:begin compile -->
@@ -12229,6 +12325,7 @@ Encantis provides built-in functions that map directly to WASM instructions. The
 | `clz`, `ctz`, `popcnt` | one `i32`, `u32`, `i64` or `u64` | `u8` | [10.2](#102-integer-builtins) |
 | `mul_hi` | two `u64` | `u64` | [10.2](#102-integer-builtins) |
 | `sizeof(T)` | a type | `u32` | [10.4](#104-sizes) |
+| `nullable(p)` | a `*T`, `*mut T` or `?*T` | `!*T`, `!*mut T` | [Nullable pointers](#nullable-pointers) |
 
 A call with another number of operands is an error that says how many it takes (`abs expects 1 argument, got 2`).
 
@@ -13347,7 +13444,7 @@ func find(name: []u8) -> ?*Planet {
     let p = &planets[i]
     return p when same(p.name, name)
   }
-  return 0
+  return none
 }
 
 export func moons(name: []u8) -> u32 => if let p = find(name) { p.moons } else { 0 }
@@ -13355,7 +13452,7 @@ export func moons(name: []u8) -> u32 => if let p = find(name) { p.moons } else {
 test "a planet is found by name" {
   assert moons("Mars") == 2
   assert moons("Pluto") == 0
-  assert find("Venus") != 0
+  assert find("Venus") != none
 }
 ```
 

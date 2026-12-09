@@ -701,7 +701,7 @@ describe('expression codegen', () => {
         if c { return 1 } elif let q = p { return q.* as u32 }
         return 0
       }`)
-      expect(wat).toMatch(/\(if {2}\(local\.get \$c\) \(then \(i32\.const 1\) \(return\)\) \(else \(local\.set \$__iflet_ptr_\w+ \(local\.get \$p\)\)\n\(if {2}\(local\.get \$__iflet_ptr_\w+\) \(then \(local\.set \$q \(local\.get \$__iflet_ptr_\w+\)\)/)
+      expect(wat).toMatch(/\(if {2}\(local\.get \$c\) \(then \(i32\.const 1\) \(return\)\) \(else \(local\.get \$p_ptr\) \(local\.get \$p_some\)\n\(local\.set \$__iflet_len_\w+\)\n\(local\.set \$__iflet_ptr_\w+\)\n\(if {2}\(local\.get \$__iflet_len_\w+\) \(then \(local\.set \$q \(local\.get \$__iflet_ptr_\w+\)\)/)
     })
   })
 })
@@ -1264,14 +1264,14 @@ describe('for loop lowerings', () => {
   const WALKS = `
     type Spot = (c: i32, di: i32, room: i32)
     data words = [1:u32, 2, 3]
-    data none: *[0]u32 = []
+    data nothing: *[0]u32 = []
     func array() -> (t: u32) { for x in words { t += x } }
     func array_index() -> (t: u32) { for i, x in words { t += x + i } }
     func slice(s: []u16) -> (t: u32) { for x in s { t += x } }
     func slice_index(s: []u16) -> (t: u32) { for i, x in s { t += x + i } }
     func spots(s: []Spot) -> (t: i32) { for p in s { t += p.room } }
-    func empty() -> (t: u32) { for x in none { t += x } }
-    func empty_index() -> (t: u32) { for i, x in none { t += i } }
+    func empty() -> (t: u32) { for x in nothing { t += x } }
+    func empty_index() -> (t: u32) { for i, x in nothing { t += i } }
   `
 
   test('a *[N]T walk is tested after each pass, for the pointer being at the end', () => {
@@ -2451,7 +2451,7 @@ describe('tables', () => {
 })
 
 describe('filling a range', () => {
-  test('a fill of zeros is one memory.fill, whatever the element is held in', async () => {
+  test('a fill of zeros, or of the none of an optional slice, is one memory.fill, whatever the element is held in', async () => {
     const code = `
       type Pt = (x: i32, y: i32)
       data pts: *mut [3]Pt = mut [(x: 1, y: 1); 3]
@@ -2460,9 +2460,9 @@ describe('filling a range', () => {
       export func zero() -> i32 {
         pts[0..3] = Pt(0, 0)
         wide[1..4] = 0
-        names[0..2] = 0
-        let none = if names[1] == 0 { 1 } else { 0 }
-        return pts[2].y + (wide[0] as i32) * 10 + (wide[3] as i32) * 100 + none * 1000
+        names[0..2] = none
+        let gone = if names[1] == none { 1 } else { 0 }
+        return pts[2].y + (wide[0] as i32) * 10 + (wide[3] as i32) * 100 + gone * 1000
       }
     `
     const wat = modWat(code)
@@ -2535,7 +2535,7 @@ describe('indexes not known to be in range', () => {
   test('if let and ?? on an element that is an optional itself check the element too', async () => {
     const { setup, bound, fallback } = await run(`
       data one: *[1]i32 = [7]
-      data ps: *mut [2]?*i32 = mut [0, 0]
+      data ps: *mut [2]?*i32 = mut [none, none]
       export func setup() { ps[0] = one.ptr as *i32 }
       export func bound(i: u32) -> i32 => if let p = ps[i] { p.* } else { -1 }
       export func fallback(i: u32) -> i32 => (ps[i] ?? one.ptr as *i32).* - 7
@@ -2556,9 +2556,9 @@ describe('indexes not known to be in range', () => {
       func v(a: [3]?*U) -> u8 => if let x = a[0] { x.n } else { 1 }
       export func run() -> u32 {
         let t = cell as *mut T
-        t.* = T([0 as ?*U, (us as u32 + 1) as *U, 0 as ?*U], 5)
+        t.* = T([none, (us as u32 + 1) as *U, none], 5)
         let first = f(t) as u32
-        t.a[1] = 0 as ?*U
+        t.a[1] = none
         return first * 10000 + f(t) as u32 * 1000 + k(t) as u32 * 10 + v(t.a)
       }
     `)
@@ -2632,7 +2632,7 @@ describe('structs in data arrays', () => {
   test('an address given for a pointer is laid out as that address', async () => {
     const { next, bytes, maybe, cell, count } = await run(`
       type Link = (value: i32, next: *Link, bytes: [*]u8, maybe: ?*i32)
-      data links: *[2]Link = [(1, 64 as *Link, 72 as [*]u8, 0), Link(2, 80 as *Link, 88 as [*]u8, 96 as ?*i32)]
+      data links: *[2]Link = [(1, 64 as *Link, 72 as [*]u8, none), Link(2, 80 as *Link, 88 as [*]u8, 96 as *i32)]
       data cells: []*i32 = [16 as *i32, 24 as *i32]
       data same: *[3]*i32 = [32 as *i32; 3]
       export func next() -> u32 => links[1].next as u32
@@ -3201,7 +3201,7 @@ type List = (next: ?*List, v: u64)
 export func a() -> u32 => sizeof(Pt) + sizeof(*Pt) + sizeof([]u8) + sizeof([4]u32)
 export func b() -> u32 => sizeof([2][3]f32) + sizeof(u8#16) + sizeof((u8, u64)) + sizeof(?*u8)
 export func c() -> u32 => sizeof(List) + sizeof(u512) + sizeof(bool) + sizeof(?[]u8) + sizeof(())
-`)).toEqual([8, 4, 8, 16, 24, 1, 9, 4, 12, 64, 1, 8, 0])
+`)).toEqual([8, 4, 8, 16, 24, 1, 9, 5, 13, 64, 1, 8, 0])
   })
 })
 
@@ -4167,7 +4167,7 @@ describe('the address of an element, where a pointer is expected', () => {
       func l(c: bool, p: *i32, q: *i32) -> *i32 => &(if c { p } else { q })
       func m(p: ?*i32, q: *i32) -> *i32 => &(p ?? q)
       func o() -> u32 => (&(4096 as *u32)) as u32
-      func q() -> u32 => (&(0:?*u32)) as u32
+      func q() -> bool => &(none:?*u32) == none
       func n() -> u32 {
         let s: []u8 = "ab"
         let t = &s
@@ -4314,7 +4314,7 @@ describe('the address of an element, where a pointer is expected', () => {
       }
     `)
     expect(x.shared(64)).toBe(254321)
-    expect(x.generic(64)).toBe(161208)
+    expect(x.generic(64)).toBe(171208)
     expect(x.method(64)).toBe(25)
   })
 
@@ -4341,8 +4341,9 @@ describe('the address of an element, where a pointer is expected', () => {
       }
     `)
     expect(x.next_at(64)).toBe(68)
-    expect(x.items_at(64)).toBe(72)
-    expect(x.many_at(64)).toBe(80)
+    // next is a ?*Node, its address and a flag: five bytes
+    expect(x.items_at(64)).toBe(73)
+    expect(x.many_at(64)).toBe(81)
     expect(x.slot_at(100, 3)).toBe(112)
     expect(x.through_at(40)).toBe(40)
     expect(x.row_at(200)).toBe(204)
@@ -4487,7 +4488,7 @@ describe('the wasm names of variables', () => {
         }
         return n
       }
-      export func pointers() -> f64 => sum(&cells[1], &wides[0]) + sum(0, 0)
+      export func pointers() -> f64 => sum(&cells[1], &wides[0]) + sum(none, none)
     `)
     expect(x.size(1)).toBe(113.5)
     expect(x.size(2)).toBe(109)
@@ -5318,7 +5319,7 @@ describe('a let is seen to the end of its block (3.3)', () => {
   let x: i32 = 3
   return x + y
 }
-test "x is the i32" { assert f(true, &9, 3) == 10 && f(false, 0, 0) == 3 }`
+test "x is the i32" { assert f(true, &9, 3) == 10 && f(false, none, 0) == 3 }`
     expect(await runTestsOfSource(source)).toEqual({ ran: ['x is the i32'], failed: [] })
   })
 

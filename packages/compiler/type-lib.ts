@@ -37,7 +37,7 @@ export function astToResolved(ast: AST.Type): ResolvedType {
       return primitive(ast.name)
 
     case 'PointerType':
-      return pointer(astToResolved(ast.pointee), ast.mutable, ast.optional)
+      return pointer(astToResolved(ast.pointee), ast.mutable, ast.optional, ast.nullable)
 
     case 'IndexedType': {
       const element = astToResolved(ast.element)

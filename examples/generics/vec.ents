@@ -116,10 +116,10 @@ test "sum_to gives back the space it takes" {
 }
 
 test "a vector has room for one element at least" {
-  let none = vec(u32, 0)
-  assert none.cap == 1
-  push(none, 5)
-  push(none, 6)
-  assert none.cap == 2
-  assert get(none, 1) == 6
+  let empty = vec(u32, 0)
+  assert empty.cap == 1
+  push(empty, 5)
+  push(empty, 6)
+  assert empty.cap == 2
+  assert get(empty, 1) == 6
 }

@@ -69,7 +69,7 @@ keyword = ( "if" | "elif" | "else" | "while" | "for" | "in" | "loop" | "match"
           | "break" | "continue" | "return" | "when" | "defer"
           | "func" | "let" | "set" | "global" | "data" | "def" | "type" | "enum"
           | "import" | "export" | "memory" | "mut"
-          | "as" | "true" | "false" | "sizeof" | "comptime" ) ~identChar
+          | "as" | "true" | "false" | "none" | "sizeof" | "comptime" ) ~identChar
 ```
 
 A keyword is not an identifier, though a longer name that starts with one is (`format`, `iffy`, `types`). `match` and `set` were removed from the language and stay reserved: a statement that starts with either is a syntax error that says what to write instead (reference 1.4). `comptime` is a keyword: it marks the compile-time parameters of a generic function or a generic type and cannot name a function, a variable or a parameter. `test` and `assert` are not reserved: each is a keyword only where it starts a test or an `assert` statement, and anywhere else it is a name.
@@ -146,12 +146,15 @@ Single quotes hold one codepoint, not a string: one character or escape, which i
 '😀'            // 128512
 ```
 
-### Boolean Literals
+### Boolean Literals and `none`
 
 ```ebnf
 boolLiteral = "true" | "false"
-literal     = numberLiteral | stringLiteral | codepointLiteral | boolLiteral
+noneLiteral = "none"
+literal     = numberLiteral | stringLiteral | codepointLiteral | boolLiteral | noneLiteral
 ```
+
+`none` is the none of every optional (`?*T`, `!*T`, `?[]T`), its type given by where it is used (reference 2.5). It is a keyword, so it names nothing else.
 
 ---
 
@@ -342,8 +345,9 @@ A `def` names a compile-time value, a number or a bool, written in place whereve
 ### Data
 
 ```ebnf
-DataDecl = "data" ident ":" Type "=" Expr   -- typed
-         | "data" ident "=" Expr            -- bare
+DataDecl  = "data" ident ":" Type DataPlace? "=" Expr   -- typed
+          | "data" ident DataPlace? "=" Expr            -- bare
+DataPlace = "@" Expr                                    -- the address it is placed at
 ```
 
 ```encantis
@@ -351,6 +355,7 @@ data greeting = "Hello, world!"           // *[13]u8
 data table = [1:u64, 2, 3, 4]             // *[4]u64
 data buf = mut [0:u8; 1024]               // *mut [1024]u8
 data names: [][]u8 = ["Ada", "Grace"]     // a slice of slices
+data screen @ 0x10000 = mut [0:u8; 4096]  // placed at that address
 ```
 
 ### Globals
@@ -421,6 +426,10 @@ BaseType = "?" "[*]" "mut" Type                          -- optManyPointerMut
          | "?" "*" Type                                  -- optPointer
          | "?" typeApplyHead NonemptyListOf<TypeArg, ","> ")" -- optApply
          | "?" typeIdent                                 -- optNamed
+         | "!" "[*]" "mut" Type                          -- nullManyPointerMut
+         | "!" "[*]" Type                                -- nullManyPointer
+         | "!" "*" "mut" Type                            -- nullPointerMut
+         | "!" "*" Type                                  -- nullPointer
          | "[" arrayFraming "]" "mut" Type               -- arrayMut: an error
          | "[" arrayFraming "]" Type                     -- array
          | ~BracketForm "[" Expr "]" "mut" Type          -- lengthMut: an error
@@ -500,7 +509,8 @@ A name after `#` is lexical, as an identifier is, so `u32#n_1` is the bound name
 []u8                   // a slice: an address and a length
 []mut u8               // a slice through which bytes are written
 [*]u8                  // a many-pointer: an address, no length
-?*Node                 // an optional pointer: a pointer or none
+?*Node                 // an optional pointer: a pointer or none, its address and a flag
+!*Node                 // a nullable pointer: one word, 0 for none
 ?[]u8                  // an optional slice
 ?Text                  // a named type made optional: a name for a pointer or a slice
 *[]u8                  // a pointer to a slice

@@ -1,0 +1,163 @@
+// Optional pointers and slices (reference 2.5): ?*T is an address and a
+// flag, !*T one word with 0 for none, ?[]T a slice with 0xFFFFFFFF twice for
+// none; placed data (3.2) and slices compared by identity (4.3).
+import { describe, expect, test } from 'bun:test'
+import { parse } from './parser'
+import { typecheck } from './checker'
+import { moduleToWat } from './codegen'
+import { watOfSource } from './test-utils'
+
+function modWat(code: string): string {
+  const parsed = parse(code)
+  if (parsed.errors.length > 0 || !parsed.module) throw new Error(`Parse error: ${parsed.errors[0]?.message}`)
+  const check = typecheck(parsed.module)
+  if (check.errors.length > 0) throw new Error(`Check error: ${check.errors.map((e) => e.message).join('; ')}`)
+  return moduleToWat(parsed.module, check)
+}
+
+const errorsOf = (code: string) => typecheck(parse(code).module!).errors.map((e) => e.message)
+
+async function run(code: string): Promise<Record<string, (...args: number[]) => any>> {
+  const { default: wabt } = await import('wabt')
+  const wasm = (await wabt()).parseWat('test.wat', modWat(code), { multi_value: true, bulk_memory: true })
+  wasm.validate()
+  const { buffer } = wasm.toBinary({})
+  wasm.destroy()
+  const { instance } = await WebAssembly.instantiate(buffer, {})
+  return instance.exports as Record<string, (...args: number[]) => any>
+}
+
+describe('a ?*T', () => {
+  test('is an address and a flag: it can point at address 0, and a flag other than 0 or 1 traps', async () => {
+    const x = await run(`
+      type Node = (next: ?*Node, v: u8)
+      memory 1
+      export func at_zero() -> u32 => if let p = id(0 as *u32) { 1 } else { 0 }
+      func id(p: ?*u32) -> ?*u32 => p
+      export func store(at: u32, gone: bool) {
+        let n = at as *mut Node
+        if gone { n.next = none } else { n.next = at as *Node }
+        n.v = 9
+      }
+      export func present(at: u32) -> u32 => if let p = (at as *Node).next { (p as u32) + 1 } else { 0 }
+      export func flag(at: u32) -> u8 => ((at + 4) as *u8).*
+      export func poke(at: u32, b: u8) {
+        let f = (at + 4) as *mut u8
+        f.* = b
+      }
+      export func pass(p: ?*u8) -> u32 => if let q = p { 1 } else { 0 }
+    `)
+    expect(x.at_zero()).toBe(1)
+    x.store(64, 0)
+    expect(x.present(64)).toBe(65)
+    expect(x.flag(64)).toBe(1)
+    x.store(64, 1)
+    expect(x.present(64)).toBe(0)
+    expect(x.flag(64)).toBe(0)
+    x.poke(64, 2)
+    expect(() => x.present(64)).toThrow()
+    // From the host: the flag is checked where it comes in
+    expect(x.pass(0, 1)).toBe(1)
+    expect(x.pass(0, 0)).toBe(0)
+    expect(() => x.pass(0, 2)).toThrow()
+  })
+
+  test('none is written none, and 0 is a number', () => {
+    expect(errorsOf('func f() -> ?*u8 => 0\nfunc g(p: ?*u8) -> bool => p == 0\nfunc h() -> u32 => none\nfunc k() { let x = none }')).toEqual([
+      'cannot assign int(0) to ?*u8: none is written none, and 0 is a number',
+      "'==' cannot be applied to ?*u8 and int(0): none is written none, as in x == none",
+      'cannot assign none to u32: only an optional (?*T, !*T, ?[]T) has a none',
+      'none takes its type from where it is used: give it one, as in let p: ?*u8 = none',
+    ])
+    expect(errorsOf('func f(p: *mut u8) -> ?*u8 => p\nfunc g(s: []mut u8) -> ?[]u8 => s\nfunc h(p: ?*u8) -> ?*u8 => if p == none { none } else { p }')).toEqual([])
+  })
+})
+
+describe('a !*T', () => {
+  test('nullable() traps on the address 0, and costs nothing for data', async () => {
+    const code = `
+      data seven = 7:u32
+      export func make(n: u32) -> u32 => if let p = nullable(n as *u32) { 1 } else { 0 }
+      export func back(p: ?*u32) -> u32 => if let q = nullable(p) { 1 } else { 0 }
+      export func known() -> u32 => if let p = nullable(seven) { p.* } else { 0 }
+      export func widen(p: !*u32) -> ?*u32 => p
+    `
+    const x = await run(code)
+    expect(x.make(8)).toBe(1)
+    expect(() => x.make(0)).toThrow()
+    expect(x.back(0, 0)).toBe(0)
+    expect(x.back(8, 1)).toBe(1)
+    expect(() => x.back(0, 1)).toThrow()
+    expect(x.known()).toBe(7)
+    expect(x.widen(0)).toEqual([0, 0])
+    expect(x.widen(8)).toEqual([8, 1])
+    const wat = watOfSource(code)
+    const known = wat.slice(wat.indexOf('(func $known'), wat.indexOf('(func $widen'))
+    expect(known).toContain('i32.load')
+    expect(known).not.toContain('unreachable')
+  })
+
+  test('is made only by nullable()', () => {
+    expect(errorsOf('func f(p: *u32) -> !*u32 => p\nfunc g(n: u32) -> !*u32 => n as !*u32')).toEqual([
+      'cannot assign *u32 to !*u32',
+      'cannot cast u32 to !*u32: write nullable(p), which traps where the address is 0',
+    ])
+  })
+})
+
+describe('a ?[]T', () => {
+  test('is none where both words are 0xFFFFFFFF, and (0, 0) is an empty slice', async () => {
+    const x = await run(`
+      export func none_words() -> ?[]u8 => none
+      export func empty() -> ?[]u8 => (0 as [*]u8, 0)
+      export func is_none(s: ?[]u8) -> bool => s == none
+      export func named() -> (s: ?[]u8, t: []u8) { }
+    `)
+    expect(x.none_words()).toEqual([-1, -1])
+    expect(x.empty()).toEqual([0, 0])
+    expect(x.is_none(-1, -1)).toBe(1)
+    expect(x.is_none(0, 0)).toBe(0)
+    expect(x.is_none(-1, 0)).toBe(0)
+    expect(x.named()).toEqual([-1, -1, 0, 0])
+  })
+})
+
+describe('slices', () => {
+  test('compare by address and length', async () => {
+    const x = await run('export func eq(a: []u8, b: []u8) -> bool => a == b\nexport func ne(a: []u8, b: []u8) -> bool => a != b')
+    expect(x.eq(8, 3, 8, 3)).toBe(1)
+    expect(x.eq(8, 3, 8, 2)).toBe(0)
+    expect(x.eq(8, 3, 11, 3)).toBe(0)
+    expect(x.ne(8, 3, 11, 3)).toBe(1)
+  })
+
+  test('of a type with no size are refused', () => {
+    expect(errorsOf('func a(s: []()) -> u32 => s.len\nfunc b(p: *[4][0]u8) -> u32 => 1')).toEqual([
+      '[]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own',
+      '*[4][0]u8 is a sequence in memory of [0]u8, which has no size: its elements would have no addresses of their own',
+    ])
+  })
+})
+
+describe('placed data', () => {
+  test('is at its address, and an entry of zeros adds no segment', () => {
+    const wat = modWat(`
+      data screen @ 0x10000 = mut [0:u8; 64]
+      data low: *mut u32 @ 0 = mut 7:u32
+      data hi = "hi"
+      export func f() -> u32 => (screen as u32) + low.* + hi[0] as u32
+    `)
+    expect(wat).toContain('(memory 2)')
+    expect(wat).toContain('(data (i32.const 0) "\\07")')
+    expect(wat).toContain('(data (i32.const 8) "hi")')
+    expect(wat).not.toContain('(data (i32.const 65536)')
+  })
+
+  test('is checked for fit, alignment and overlap', () => {
+    expect(errorsOf('data a @ 3 = [1:u32]\ndata b @ 0x200 = [1:u32, 2]\ndata c @ 0x204 = [5:u8]\ndata d @ 0xFFFFFFFE = [1:u32]')).toEqual([
+      'cannot place a at 3: a u32 is aligned to 4 bytes',
+      'cannot place c at 516: it overlaps b, at 512 to 520',
+      'cannot place d at 4294967294: its 4 bytes do not fit in a 4 GiB memory',
+    ])
+  })
+})
