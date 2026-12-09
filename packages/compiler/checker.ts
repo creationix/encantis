@@ -3725,13 +3725,32 @@ class CheckContext {
       }
       // A cell repeated for mutable pointers, in a repeated row too, is
       // laid out again for each copy, at compile time too.
-      const copied = again && of.kind === 'pointer' && !!of.mutable
-      const apart = copied || of.kind === 'slice' || (of.kind === 'pointer' && unwrap(of.pointee).kind === 'array')
-      if (!apart) return
+      const holdsCell = (t: ResolvedType): boolean => {
+        const u = unwrap(t)
+        if (u.kind === 'pointer' || u.kind === 'slice') return !!u.mutable
+        if (u.kind === 'array') return isValueArray(u) && holdsCell(u.element)
+        if (u.kind === 'tuple') return u.fields.some((f) => holdsCell(f.type))
+        if (u.kind === 'enum') return u.variants.some((v) => v.fields?.some((f) => holdsCell(f.type)) ?? false)
+        return false
+      }
+      const copied = again && holdsCell(of)
+      const apart = of.kind === 'slice' || (of.kind === 'pointer' && unwrap(of.pointee).kind === 'array')
+      if (!apart && !copied) return
+      const runtime = (x: AST.Expr) => this.literalLeaves(x).some(leaf => !this.evalComptimeExpr(leaf, true))
+      // The `mut` literals in a value, which are cells
+      const cells = (x: AST.Expr, found: AST.Expr[] = []): AST.Expr[] => {
+        const b = bare(x)
+        if ((b as { mut?: boolean }).mut) found.push(b)
+        else if (b.kind === 'TupleExpr') for (const arg of b.elements) { if (arg.value) cells(arg.value, found) }
+        else if (b.kind === 'CallExpr') for (const arg of b.args) { if (arg.value) cells(arg.value, found) }
+        else if (b.kind === 'ArrayExpr') for (const el of b.elements) cells(el, found)
+        else if (b.kind === 'RepeatExpr') cells(b.value, found)
+        return found
+      }
       for (const item of elementsOf(e)) {
         const inner = bare(item)
-        const cell = inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr' || (copied && (inner.kind === 'TupleExpr' || inner.kind === 'CallExpr'))
-        if (cell && this.literalLeaves(inner).some(leaf => !this.evalComptimeExpr(leaf, true))) {
+        const laid = apart && (inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr') && runtime(inner)
+        if (laid || (copied && cells(inner).some(runtime))) {
           this.error(item.span.start, `an element of ${typeToString(expected)} is laid out at compile time: its values must be constants`)
         }
       }

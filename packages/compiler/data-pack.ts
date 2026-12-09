@@ -690,19 +690,20 @@ function serializeSortedParts(
 // the value is a literal that makes the cell it points at (an address
 // written as a number makes none, and repeats as its bytes do).
 function ownCells(element: ResolvedType, value: AST.Expr): boolean {
-  const holds = (t: ResolvedType, depth: number): boolean => {
+  // A value holds no value of its own type: the walk ends at a pointer.
+  const holds = (t: ResolvedType): boolean => {
     const u = unwrap(t)
-    if (depth > 16) return false
     if (u.kind === 'pointer' || u.kind === 'slice') return !!u.mutable
-    if (u.kind === 'array') return isValueArray(u) && holds(u.element, depth + 1)
-    if (u.kind === 'tuple') return u.fields.some((f) => holds(f.type, depth + 1))
+    if (u.kind === 'array') return isValueArray(u) && holds(u.element)
+    if (u.kind === 'tuple') return u.fields.some((f) => holds(f.type))
+    if (u.kind === 'enum') return u.variants.some((v) => v.fields?.some((f) => holds(f.type)) ?? false)
     return false
   }
   let e = ungroup(value)
   while (e.kind === 'AnnotationExpr') e = ungroup(e.expr)
   const makes = isMutExpr(value) || e.kind === 'ArrayExpr' || e.kind === 'RepeatExpr' || e.kind === 'TupleExpr' || e.kind === 'CallExpr' ||
     (e.kind === 'LiteralExpr' && e.value.kind === 'string') || (e.kind === 'UnaryExpr' && e.op === '&')
-  return makes && holds(element, 0)
+  return makes && holds(element)
 }
 
 // (x) is x: parentheses around one expression parse as a group or a
@@ -1019,7 +1020,9 @@ function buildFieldBytes(expr: AST.Expr, fieldType: ResolvedType, builder: DataS
     // An array literal that is a cell of its own, which the program stores
     // its run-time parts into, is that cell: `p: mut [x, 0]` in a tuple laid
     // out. Its address is written here once.
-    const own = isString ? null : builder.dataRef?.((lit as { dataId?: number }).dataId ?? lit.span.start)
+    // In a later copy of a repeated value it is laid out again, a cell of
+    // the copy's own.
+    const own = isString || builder.freshCells ? null : builder.dataRef?.((lit as { dataId?: number }).dataId ?? lit.span.start)
     if (own && t.kind === 'slice') return bytesOf(concatBytes([serializeI32(own.ptr), serializeI32(count)]))
     if (own && t.kind === 'pointer') return bytesOf(serializeI32(own.ptr))
     // A literal given for a mutable pointer or slice is a copy of its own.

@@ -3292,8 +3292,6 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
     const row = u.kind === 'array' && u.sizes !== null && u.sizes.every((s) => typeof s === 'number')
     return row && (inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr') ? inner : null
   }
-  const elements = expr.kind === 'ArrayExpr' ? expr.elements
-    : Array<AST.Expr>(repeatCount(expr, ctx) ?? 0).fill(expr.value)
   // Among numbers a string is its bytes and an array literal its elements,
   // spread: what follows one is past all of them.
   const spread = (elem: AST.Expr): AST.ArrayExpr | AST.RepeatExpr | AST.LiteralExpr | null => {
@@ -3310,6 +3308,8 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
   // it is for a repeat that is a value. One with nothing to store has no slot
   // to visit, however many it has.
   if (expr.kind === 'RepeatExpr' && !inPlace(expr.value) && !joins(expr.value) && !isRuntimeExpr(expr.value, ctx)) return
+  const elements = expr.kind === 'ArrayExpr' ? expr.elements
+    : Array<AST.Expr>(repeatCount(expr, ctx) ?? 0).fill(expr.value)
   const slots = (elem: AST.Expr): number => {
     const e = spread(elem)
     if (!e) return 1

@@ -487,6 +487,20 @@ describe('the pointer model, found in review', () => {
       }
     `)
     expect(w.f(3)).toBe(731)
+    const v = await run(`
+      type P = (a: *mut [1]u32)
+      enum E { A(*mut u32), B }
+      data s: *[2]P = [(a: mut [7]); 2]
+      data e: *[2]E = [A(mut 7); 2]
+      export func f() -> u32 {
+        s[0].a[0] = 2
+        if let A(p) = e[0] { p.* = 8 }
+        let k = if let A(p) = e[1] { p.* } else { 0 }
+        return s[1].a[0] * 10 + k
+      }
+    `)
+    expect(v.f()).toBe(77)
+    expect(errorsOf('type P = (a: *mut [1]u32)\nexport func f(x: u32) -> *[2]P => &[(a: mut [x]); 2]\nexport func g(p: *mut [1]u32) -> *[2]P => &[(a: p); 2]')).toEqual(['an element of *[2]P is laid out at compile time: its values must be constants'])
     expect(errorsOf('type Q = (x: u32, y: u32)\nexport func g(x: u32) -> *[2][1]*mut Q => &[[mut (x, 2)]; 2]')).toEqual(['an element of *[2][1]*mut Q is laid out at compile time: its values must be constants'])
     expect(errorsOf('type P = (x: u32, y: u32)\nexport func f(x: u32) -> *[2]*mut P => &[mut (x, 2); 2]')).toEqual(['an element of *[2]*mut P is laid out at compile time: its values must be constants'])
     expect(errorsOf('data a: *[#]u32 = ["abc"; 2]')).toEqual(['cannot use a string literal among u32 elements — a string is bytes ([]u8); write the u32 elements as an array literal ([1, 2, 3])'])
