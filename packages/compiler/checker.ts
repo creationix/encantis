@@ -67,7 +67,6 @@ import {
   pointeeArray,
   isFloat,
   isInteger,
-  isRowArray,
   isSigned,
   isNumeric,
   isComptime,
@@ -77,7 +76,6 @@ import {
   alignOf,
   isFixedSizes,
   isValueArray,
-  tableRow,
   framedArray,
   countedArray,
   countedHeader,
@@ -4855,9 +4853,9 @@ class CheckContext {
           // here, and 5000000000 is no count.
           if (iterableType.value >= 0n) this.coerce(stmt.iterable, iterableType, primitive('u32'))
         } else if (iterableType.kind === 'slice') {
-          elemType = this.rowOf(iterableType) ?? iterableType.element
+          elemType = iterableType.element
         } else if (pointee?.kind === 'array' && pointee.sizes?.length === 1 && typeof pointee.sizes[0] === 'number') {
-          elemType = this.rowOf(iterableType) ?? pointee.element
+          elemType = pointee.element
           if (pointee.sizes[0] > 0) indexType = primitive('u32', pointee.sizes[0])
         } else if (pointee?.kind === 'array' && (framedArray(iterableType) || countedArray(iterableType))) {
           // A terminated array is read up to its zero, a counted one over
@@ -6506,8 +6504,8 @@ class CheckContext {
     }
     // An element of a fixed array is part of whatever holds the array.
     if (u.kind === 'array' && isValueArray(u)) return this.memoryHolder(e.object)
-    // A row of a table or a packed array is a pointer, not a place.
-    if (this.rowOf(object) || (u.kind === 'pointer' && unwrap(u.pointee).kind === 'array' && (pointeeArray(u)?.sizes?.length ?? 0) > 1)) return null
+    // A packed array is a pointer, not a place.
+    if ((u.kind === 'pointer' && unwrap(u.pointee).kind === 'array' && (pointeeArray(u)?.sizes?.length ?? 0) > 1)) return null
     return u.kind === 'pointer' || u.kind === 'slice' ? object : null
   }
 
@@ -7070,13 +7068,9 @@ class CheckContext {
       : array && fixed && fixed.length > 1 ? { kind: 'array' as const, element: array.element, sizes: fixed.slice(1) }
       : array?.element ?? null
     if (array && fixed && string !== null) {
-      // Behind a pointer a string is the bytes of the elements, all of them;
-      // but the rows of a table are laid out apart, not as these bytes.
-      const table = tableRow(type)
-      if (table) {
-        const elements = typeToString(table.pointee)
-        this.error(e.span.start, `${prefix}cannot assign a string literal to ${typeToString(type)} — a string is bytes ([]u8); write the ${elements} elements as an array literal`)
-      } else if (byteSize(array) !== null && byteSize(array) !== string) {
+      // Behind a pointer a string is the bytes of the elements, all of them,
+      // rows and all.
+      if (byteSize(array) !== null && byteSize(array) !== string) {
         this.error(e.span.start, `${prefix}cannot assign a string of ${string} byte${string === 1 ? '' : 's'} to ${typeToString(type)}`)
       }
       return
@@ -8772,7 +8766,7 @@ class CheckContext {
       }
       if (typeAssignable(leftType, rightType)) this.coerce(expr.right, rightType, leftType)
       else if (typeAssignable(rightType, leftType)) this.coerce(expr.left, leftType, rightType)
-      else this.error(expr.span.start, noOperator(expr.op, leftType, rightType), this.rowNote(expr.span.start, leftType, rightType))
+      else this.error(expr.span.start, noOperator(expr.op, leftType, rightType))
       return
     }
     // A pointer compares with a pointer of its own type alone, by its
@@ -8811,7 +8805,7 @@ class CheckContext {
     const leftOk = check(expr.left, left)
     const rightOk = check(expr.right, right)
     if (!leftOk || !rightOk) {
-      this.error(expr.span.start, noOperator(expr.op, leftType, rightType), this.rowNote(expr.span.start, leftType, rightType))
+      this.error(expr.span.start, noOperator(expr.op, leftType, rightType))
     }
   }
 
@@ -8959,8 +8953,7 @@ class CheckContext {
         : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}`
         : this.layoutHint(expr, actual, to) ?? reordered(from, to, typeToString(expected))
       const [shownActual, shownExpected] = shownApart(actual, expected)
-      this.error(expr.span.start, `${prefix}cannot assign ${shownActual} to ${shownExpected}${why}`,
-        this.rowNote(expr.span.start, actual, expected))
+      this.error(expr.span.start, `${prefix}cannot assign ${shownActual} to ${shownExpected}${why}`)
       return
     }
     const grouped = groupedExpr(expr)
@@ -9542,11 +9535,6 @@ class CheckContext {
         // Pointer dereference: p.* - only valid for basic pointers *T
         // Many-pointers [*]T and slices []T should use [0] syntax instead
         if (unwrappedType.kind === 'pointer') {
-          // A table is row pointers, not the rows: there is no [N][M]T in
-          // memory to load or store whole.
-          if (tableRow(unwrappedType)) {
-            this.error(expr.span.start, `cannot use .* on ${typeToString(objType)}: a table holds pointers to rows that lie apart — load one row with [i].*`)
-          }
           // A many-pointer and a framed array have no length to load by:
           // there is no whole value, as for a slice
           const held = unwrap(unwrappedType.pointee)
@@ -9724,8 +9712,7 @@ class CheckContext {
       this.error(target.span.start, `cannot write through a const range — use *mut or []mut for mutable access`)
     }
     const elem = dst.element
-    // An element as it lies in memory: in a table, the pointer to its row.
-    const cell = tableRow(dst) ?? elem
+    const cell = elem
     const fill = (): void => {
       this.checkExpr(value, cell, 'fill value')
       this.fills.add(target)
@@ -9778,7 +9765,7 @@ class CheckContext {
         this.checkExpr(value, held)
         this.exprTypes.set(value, held)
       } else {
-        this.checkExpr(value, pointer(held, !!tableRow(dst) && dst.mutable))
+        this.checkExpr(value, pointer(held))
       }
       lengths(BigInt(valueType.count))
       return
@@ -9805,8 +9792,7 @@ class CheckContext {
       // Neither. A value of the element type as it is written, or a row a
       // table's rows can't be (a const one in a mutable table), was meant
       // to fill: the fill says why it can't, as `m[i] = r` would.
-      const row = tableRow(dst)
-      if (typeAssignable(elem, valueType) || (row && typeAssignable(pointer(row.pointee), valueType))) {
+      if (typeAssignable(elem, valueType)) {
         fill()
         return
       }
@@ -9817,13 +9803,6 @@ class CheckContext {
     // is; any other optional slice or pointer is resolved first.
     if ((valueType.kind === 'slice' || valueType.kind === 'pointer') && isOptional(valueType) && ungrouped(value).kind !== 'SliceExpr') {
       this.error(value.span.start, `the source may be none: resolve it with ?? or if let first`)
-      return
-    }
-    // A table's elements are pointers to its rows: the rows of a const table
-    // are not to be written through a mutable one (as m[i] = r is refused).
-    const rows = tableRow(valueType)
-    if (rows && !typeAssignable(cell, rows)) {
-      this.error(value.span.start, `cannot copy ${typeToString(valueType)} into a range of ${typeToString(cell)}: its rows are ${typeToString(rows)}`)
       return
     }
     // An array held in registers is stored element by element; its rows are
@@ -9895,39 +9874,6 @@ class CheckContext {
     return true
   }
 
-  // The row pointer an element of a table is (tableRow), remembered with the
-  // table it is an element of, for the note an error about it gets.
-  private rowsOf = new WeakMap<ResolvedType, ResolvedType>()
-
-  private rowOf(table: ResolvedType): PointerRT | null {
-    const row = tableRow(table)
-    if (row) this.rowsOf.set(row, table)
-    return row
-  }
-
-  // In an instance, a type parameter that is a fixed array makes [*]T, []T
-  // and *[N]T tables (2.5): an element is a pointer to its row, where the
-  // generic's code wants a T. The note says so and how to have rows instead.
-  private rowNote(offset: number, actual: ResolvedType, expected: ResolvedType): NonNullable<TypeError['notes']> | undefined {
-    if (offset < INSTANCE_STRIDE) return undefined
-    const tableOf = (row: ResolvedType, value: ResolvedType) => {
-      const table = this.rowsOf.get(row)
-      const pointee = pointeeArray(row)
-      return table && pointee && typeEquals(pointee, value) ? { table, pointee } : null
-    }
-    // &s[i] of a table is where the row pointer is, a **[M]T where a *T
-    // is wanted (4.7).
-    const addressOf = (address: ResolvedType, wanted: ResolvedType) => {
-      const a = unwrap(address)
-      const w = unwrap(wanted)
-      return a.kind === 'pointer' && w.kind === 'pointer' ? tableOf(a.pointee, unwrap(w.pointee)) : null
-    }
-    const found = tableOf(actual, expected) ?? tableOf(expected, actual) ?? addressOf(actual, expected) ?? addressOf(expected, actual)
-    if (!found) return undefined
-    const message = `in a ${typeToString(found.table)} each element is a pointer to its row (reference 2.5): ${rowsAdvice(found.pointee)}`
-    return [{ offset, message }]
-  }
-
   // The type of &items[i] for a slice or *[N]T: *T when the index is known to
   // be in range, otherwise ?*T (none when out of range, checked at runtime).
   // Returns null for other containers, which keep the usual rules.
@@ -9949,17 +9895,14 @@ class CheckContext {
       size = arr.sizes[0]
     } else if (objType.kind === 'pointer' && arr && arr.sizes === null) {
       // A many-pointer has no length: its element's address is never
-      // checked, as reading the element is not (4.7). In a table ([*][M]T)
-      // the element is the row pointer, so &p[i] is a **[M]T.
-      const element = this.rowOf(objType) ?? arr.element
+      // checked, as reading the element is not (4.7).
+      const element = arr.element
       this.inferIndexValue(expr.index)
       this.exprTypes.set(expr, element)
       return pointer(element, !!objType.mutable)
     } else {
       return null
     }
-    // The element of a table is its row pointer: &m[i] is where that is.
-    elem = this.rowOf(objType) ?? elem
     this.inferIndexValue(expr.index)
     this.exprTypes.set(expr, elem)
     const idx = this.constantInType(expr.index)
@@ -10051,11 +9994,7 @@ class CheckContext {
     // A name for a slice, an array or a pointer is the type it names
     const objType = unwrap(this.resolvedFirst(expr.span.start, indexed, 'index'))
 
-    // An element of a table is its row pointer. A row has no optional type:
-    // like a value element, an index not known to be in range is resolved
-    // where it is taken, with if let or ??.
-    const row = this.rowOf(indexed)
-    const noOptional = (elem: ResolvedType) => row ? 'rows are not optional' : `no optional type for ${typeToString(elem)}`
+    const noOptional = (elem: ResolvedType) => `no optional type for ${typeToString(elem)}`
     // An index that isn't known to be in range: the element is an optional
     // when it can be one, checked when it is read; otherwise if let or ??
     // has to resolve the index where it is taken.
@@ -10063,8 +10002,8 @@ class CheckContext {
       // An element whose own type did not resolve may be one that has an
       // optional (a pointer): read, it is refused, and says nothing more. A
       // pointer or a slice to such a type is one, whatever that type is.
-      if (!row && unwrap(elem) === RECOVERY && this.writingTo !== expr) return RECOVERY
-      if (!row && (unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice')) {
+      if (unwrap(elem) === RECOVERY && this.writingTo !== expr) return RECOVERY
+      if ((unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice')) {
         if (this.looking && !this.unproven.has(expr)) this.lookUnproven.push(expr)
         this.unproven.add(expr)
         return optionalOf(elem)
@@ -10073,7 +10012,7 @@ class CheckContext {
       else if (!this.insideIfLetCondition && this.runTimeArgument === 0) {
         this.error(expr.index.span.start, `${problem} requires 'if let' or '??'${why} (${noOptional(elem)})`)
       }
-      return row ?? elem
+      return elem
     }
 
     if (objType.kind === 'slice') {
@@ -10162,7 +10101,7 @@ class CheckContext {
               // checked as one with no range is: an optional element, or
               // one resolved by if let or ??. Elsewhere the range is what
               // was meant to prove it, and is reported.
-              const canBeOptional = !packed && !row && (unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice')
+              const canBeOptional = !packed && (unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice')
               if (idxType?.kind === 'primitive' && idxType.max !== undefined && !canBeOptional && !this.insideIfLetCondition) {
                 this.error(expr.index.span.start, `index type ${typeToString(idxType)} may exceed ${shown} bounds (max index ${idxType.max - 1} >= ${n}) — narrow the index range to fit`)
               } else {
@@ -10175,7 +10114,7 @@ class CheckContext {
         } else if (framedArray(objType) || countedArray(objType)) {
           return this.framedIndex(expr, objType)
         }
-        return packed ? elem : row ?? elem
+        return elem
       }
       // A *T points to one T: index 0 is that T, as .* is, and any other
       // index is past it, unchecked. A [*]T is the way to index past one.
@@ -15359,12 +15298,6 @@ function addressedArray(value: AST.Expr): AST.ArrayExpr | AST.RepeatExpr | null 
   return literal.kind === 'ArrayExpr' || literal.kind === 'RepeatExpr' ? literal : null
 }
 
-// What to write instead where a type parameter that is a fixed array made a
-// table (2.5): rows in place are a struct's array field, or say pointers.
-function rowsAdvice(row: ResolvedType): string {
-  const text = typeToString(row)
-  return `for packed rows use a struct with an array field, (cells: ${text}), or *${text} for the pointers`
-}
 
 // Whether a literal with no type written has to be converted to the type it
 // settled on (settleLiteral): it holds slices, or it writes out rows, each of

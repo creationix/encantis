@@ -428,21 +428,7 @@ export function isValueArray(t: ArrayRT): boolean {
   return t.sizes !== null && t.sizes.length === 1 && typeof t.sizes[0] === 'number'
 }
 
-// Arrays of arrays are nested (5.16): the elements of a *[N][M]T, a
-// [][M]T or a [*][M]T are [M]T values, laid out one after another, and an
-// element is read as its value and reached through its address like any
-// fixed array in memory (Fixed Arrays in Place). A table of row pointers is
-// written as one, *[N]*[M]T. No type is a table: this is null for each.
-export function tableRow(_t: ResolvedType): PointerRT | null {
-  return null
-}
 
-// An array type that, as the element of a pointer or slice, is a row laid
-// out on its own: one with a size, fixed ([M]T), framed ([!]T) or packed
-// ([AxB]T). The size of a row a literal gives ([_]T) is still to be known.
-export function isRowArray(t: ResolvedType): t is ArrayRT {
-  return t.kind === 'array' && t.sizes !== null && t.sizes.length > 0 && !t.sizes.includes('_')
-}
 
 // The array a null-terminated pointer reads (the [!]T of a *[!]T, or the
 // [!]T itself, which is held as its pointer), or null for any other type.

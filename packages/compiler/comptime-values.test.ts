@@ -535,7 +535,6 @@ describe('lengths and bounds in hand-written code', () => {
     ])
     // Held by value, it is n rows of m as well.
     expect(errorsOf('export func f() -> u32 => sizeof([65536][65537]u8)\nexport func g(t: *[1073741824][2]u8) -> u32 => t.len')).toEqual([
-      'array [1073741824][2]u8 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses',
       'array [65536][65537]u8 is too large: 4295032832 bytes, more than the 4294967295 a 32-bit memory addresses',
     ])
   })

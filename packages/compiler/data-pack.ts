@@ -2,7 +2,7 @@
 // Collects string literals, deduplicates, and calculates memory offsets
 
 import type * as AST from './ast'
-import { alignOf, byteSize, countedHeader, enumLayout, isOptional, isRowArray, isValueArray, manyPointer, primitive, unwrap, type ArrayRT, type ArraySize, type PointerRT, type ResolvedType, type SliceRT, type TupleRT } from './types'
+import { alignOf, byteSize, countedHeader, enumLayout, isOptional, isValueArray, manyPointer, primitive, unwrap, type ArrayRT, type ArraySize, type PointerRT, type ResolvedType, type SliceRT, type TupleRT } from './types'
 import {
   bytesToHex,
   concatBytes,
@@ -681,7 +681,7 @@ function serializeSortedParts(
 // each time: the target of a mutable pointer or slice is written through it.
 function ownCells(element: ResolvedType): boolean {
   const u = unwrap(element)
-  return (u.kind === 'pointer' || u.kind === 'slice') && u.mutable
+  return (u.kind === 'pointer' || u.kind === 'slice') && !!u.mutable
 }
 
 // (x) is x: parentheses around one expression parse as a group or a
@@ -1199,9 +1199,6 @@ function serializeSeparate(
   const innerType: ArrayRT = elem.kind === 'slice'
     ? { kind: 'array', element: elem.element, sizes: ['_'] }
     : elem as ArrayRT
-  // A many-pointer to arrays ([*][M]T, [*][!]T) is a table like *[N][M]T:
-  // its elements are row pointers, not (ptr, len) pairs.
-  const rows = isRowArray(elem)
   const childRefs: DataRef[] = []
   // The elements given as (ptr, len): what they hold is what was written.
   const pairs = new Set<DataRef>()
@@ -1237,7 +1234,7 @@ function serializeSeparate(
     }
   }
 
-  const isSlice = elem.kind === 'slice' || (!rows && (targetType.sizes === null || targetType.sizes.length === 0))
+  const isSlice = elem.kind === 'slice' || (targetType.sizes === null || targetType.sizes.length === 0)
   // A (ptr, len) element holds its child's length in elements, not bytes.
   const elementRefs = isSlice
     ? childRefs.map((ref) => pairs.has(ref) ? ref : { ptr: ref.ptr, len: literalLength(ref, innerType.element) })

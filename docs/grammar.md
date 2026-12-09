@@ -449,10 +449,10 @@ BaseType = "?" "[*]" "mut" Type                          -- optManyPointerMut
          | typeApplyHead NonemptyListOf<TypeArg, ","> ")" -- apply
          | typeIdent                                     -- named
 
-BracketForm    = "[" ("*" | "!" | "?")
+BracketForm    = "[" ("*" | "!" | "#" | "?")
 arrayFraming   = ~("0" ("x" | "b")) digit+               -- explicit
                | "!"                                     -- nullTerminated
-               | "?"                                     -- leb128Prefixed
+               | "#"                                     -- counted
 typeApplyHead  = typeIdent "("
 TypeArg        = Type &("," | ")")                       -- type
                | Expr                                    -- value
@@ -519,7 +519,7 @@ A name after `#` is lexical, as an identifier is, so `u32#n_1` is the bound name
 
 ### Array Types
 
-An array type is a bracket form followed by the element type. A length is a decimal number or any compile-time constant expression: `[n]T`, `[k * 2]T`, `[(n + 31) / 32]u32`, `[sizeof(T) * 4]u8`, `[0x10]u8`. The bracket forms of `arrayFraming` are tried first; whatever else stands between the brackets is read as an expression, unless it starts with `*`, `!` or `?`, as the forms `[*]`, `[!]` and `[?]` do. A near miss of one of those, `[*:0]u8` or `[!u8]`, is a syntax error at the place that form went wrong. A length with a radix prefix is read as an expression, so `[0x10]u8` is sixteen bytes.
+An array type is a bracket form followed by the element type. A length is a decimal number or any compile-time constant expression: `[n]T`, `[k * 2]T`, `[(n + 31) / 32]u32`, `[sizeof(T) * 4]u8`, `[0x10]u8`. The bracket forms of `arrayFraming` are tried first; whatever else stands between the brackets is read as an expression, unless it starts with `*`, `!`, `#` or `?`, as the forms `[*]`, `[!]` and `[#]` do (`[?]T` was removed, and says so: a counted array is `*[#]T`). A near miss of one of those, `[*:0]u8` or `[!u8]`, is a syntax error at the place that form went wrong. A length with a radix prefix is read as an expression, so `[0x10]u8` is sixteen bytes.
 
 ```encantis
 [5]u8                  // five bytes held by value, in registers
@@ -527,13 +527,14 @@ An array type is a bracket form followed by the element type. A length is a deci
 *[16]u8                // a pointer to 16 bytes
 *mut [16]u8            // the same, writable
 *[!]u8                 // a pointer to bytes ending at a zero byte
-*[?]u8                 // a pointer to bytes after their LEB128 length
-*[2][3]i32             // a pointer to a table: 2 pointers to rows of 3
-[*][5]u8               // a many-pointer to row pointers, rows of 5
-[][3]i32               // a slice of row pointers
+*[#]u8                 // a pointer to bytes after their u32 count
+*[2][3]i32             // a pointer to 2 rows of 3, in place
+*[2]*[3]i32            // a pointer to a table: 2 pointers to rows of 3
+[*][5]u8               // a many-pointer to rows of 5
+[][3]i32               // a slice of rows of 3
 ```
 
-Only `[N]T` with a length is a value; every other bracket form is a pointer or a slice. Behind a pointer or a slice, an element that is a fixed array is a row of its own, reached through a row pointer (a table, reference 2.5). A framed array (`[!]T`, `[?]T`) is held as its pointer, and the checker takes one only right after a `*`: `[!]u8` and `[][!]u8` are errors that say to write the `*` (`*[!]u8`, `[]*[!]u8`).
+Only `[N]T` with a length is a value; every other bracket form is a pointer or a slice. An element that is a fixed array lies in place, rows one after another, wherever it is (reference 2.5, Nesting); a table of row pointers is written as one, `*[N]*[M]T`. A terminated or counted array (`[!]T`, `[#]T`) is held as its pointer, and the checker takes one only right after a `*`: `[!]u8` and `[][!]u8` are errors that say to write the `*` (`*[!]u8`, `[]*[!]u8`).
 
 ### Generic Types Applied
 

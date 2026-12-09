@@ -39,12 +39,16 @@ export const BUILTIN_SIGNATURES: Record<string, string> = {
   mul_hi: 'builtin mul_hi(a: u64, b: u64) -> u64',
   // Pointers
   nullable: 'builtin nullable(p: *T) -> !*T',
+  cstr_len: 'builtin cstr_len(z: *[!]T) -> u32',
+  cstr: 'builtin cstr(z: *[!]T) -> []T',
 };
 
 // What each builtin does, below its signature in a hover
 export const BUILTIN_DOCS: Record<string, string> = {
   sizeof: 'Returns the byte size of a type at compile time.',
   nullable: 'A !*T of a *T or a ?*T: none stays none, and an address of 0 traps.',
+  cstr_len: 'The length of a terminated array: the elements before its first zero, found by a scan.',
+  cstr: 'The slice of a terminated array: its address and the length a scan finds.',
   sqrt: 'Square root (f32/f64).',
   abs: 'Absolute value (floats and signed integers).',
   ceil: 'Round up to nearest integer (f32/f64).',
