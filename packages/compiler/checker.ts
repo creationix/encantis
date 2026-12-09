@@ -254,6 +254,10 @@ function marked(undo: () => void): void {
 // module's context that a look at real types would keep: an application of
 // a generic type, made of its stand-ins. Null outside such a look.
 let probeMarks: (() => void)[] | null = null
+
+// Whether the look being made is the declaration check of a generic with a
+// value parameter (checkGenericBody)
+let sampledLook = false
 function probeMade(undo: () => void): void {
   probeMarks?.push(undo)
 }
@@ -5069,7 +5073,7 @@ class CheckContext {
         const count = this.castCount(stmt.value, target)
         if (count !== null && SHIFT_OPS.has(op) && this.shiftTooWide(stmt.value, target, count)) return
         const divisor = this.constantAs(stmt.value, target)
-        if (divisor?.some((c) => c.value === 0n) && this.zeroDivisor(op, target, comptimeInt(0n))) this.error(stmt.value.span.start, `integer '${op}' by zero: it always traps`)
+        if (divisor?.some((c) => c.value === 0n) && this.zeroDivisor(op, target, comptimeInt(0n))) this.error(stmt.value.span.start, byZero(op, target))
         return
       }
       const valueType = this.inferExpr(stmt.value)
@@ -8592,7 +8596,7 @@ class CheckContext {
   private zeroDivisor(op: string, param: ParamRT, other: ResolvedType): boolean {
     if (op !== '/' && op !== '%') return false
     const numbers = classNumbers(param.classes)
-    if (!numbers?.length || !numbers.every(isInteger)) return false
+    if (!numbers?.some(isInteger)) return false
     return other.kind === 'comptime_int' && other.value === 0n
   }
 
@@ -8606,6 +8610,11 @@ class CheckContext {
     const other = unwrap(otherSide)
     const needed: TypeClass = op === '==' || op === '!=' ? 'eq' : comparison ? 'ord' : ['+', '-', '*', '/'].includes(op) ? 'num' : 'int'
     const result = comparison ? primitive('bool') : paramSide
+    // What the class gives first: x + n is no + of a T that may be no number
+    if (!inClass(param, needed) && (other.kind === 'param' || isComptimeNumber(other))) {
+      this.error(expr.span.start, classNeeded(`'${op}'`, param, needed))
+      return comparison ? result : RECOVERY
+    }
     if (other.kind === 'param') {
       if (!typeEquals(param, other)) {
         this.error(expr.span.start, `mismatched operands for '${op}': ${typeToString(leftType)} and ${typeToString(rightType)}`)
@@ -8615,7 +8624,7 @@ class CheckContext {
       // is as the constant is, converted (0.5 as T is 0 for an integer T)
       const converted = this.constantAs(expr.right, param)
       if (converted?.some((c) => c.value === 0n) && this.zeroDivisor(op, param, comptimeInt(0n))) {
-        this.error(expr.right.span.start, `integer '${op}' by zero: it always traps`)
+        this.error(expr.right.span.start, byZero(op, param))
         return RECOVERY
       }
       const count = this.castCount(expr.right, param)
@@ -8641,7 +8650,7 @@ class CheckContext {
       } else {
         this.coerce(otherExpr, otherSide, paramSide)
         if (onLeft && this.zeroDivisor(op, param, other)) {
-          this.error(otherExpr.span.start, `integer '${op}' by zero: it always traps`)
+          this.error(otherExpr.span.start, byZero(op, param))
           return RECOVERY
         }
       }
@@ -12900,10 +12909,16 @@ class CheckContext {
       this.bodyCheckFrom = from
       this.probeSample = value
       let found: TypeError[] = []
-      this.withoutNames(() => {
-        this.probe(of, index, value)
-        found = this.errors.slice(from)
-      })
+      const outer = sampledLook
+      sampledLook = valued
+      try {
+        this.withoutNames(() => {
+          this.probe(of, index, value)
+          found = this.errors.slice(from)
+        })
+      } finally {
+        sampledLook = outer
+      }
       this.probed.delete(of)
       return found
     }
@@ -12915,12 +12930,9 @@ class CheckContext {
     // (a length, a range, an index proven by a length, comptime arithmetic)
     // is the instance's.
     const sampled = valued || this.sampledSize
-    if (sampled) {
-      // ... nor where it is said at an expression that holds a sample
-      const holding = samplesHeldAt(of)
-      // (what is said of a value parameter's name, n = 3, is no number's)
-      errors = errors.filter((e) => !numbersError(e.message) && (!holding.has(e.offset) || e.message.includes('comptime value parameter')))
-    }
+    // ... so the declaration says only what no number decides: a name, a
+    // class, what a parameter may be
+    if (sampled) errors = errors.filter((e) => NO_NUMBERS_ERRORS.some((r) => r.test(e.message)))
     for (const value of SAMPLES) {
       if (!sampled || errors.length === 0) break
       const again = errorsOf(value)
@@ -13717,10 +13729,14 @@ class CheckContext {
     const said = withoutHint(error.message)
     if (!this.errors.some((e) => e.offset === error.offset && withoutHint(e.message) === said)) {
       this.errors.push(error)
-      marked(() => {
+      const undo = () => {
         const at = this.errors.indexOf(error)
         if (at >= 0) this.errors.splice(at, 1)
-      })
+      }
+      marked(undo)
+      // (a declaration check that gives value parameters samples keeps no
+      // error of another module either: its numbers are no program's)
+      if (sampledLook) probeMade(undo)
     }
     const inst = offset >= INSTANCE_STRIDE ? this.instances[Math.floor(offset / INSTANCE_STRIDE) - 1] : undefined
     if (inst) this.errorsIn.set(error, { inst, message })
@@ -13959,6 +13975,32 @@ const NUMBERS_ERRORS = [
   /^type .* is too large: \d+ bytes/,
   /^(argument \d+: |receiver: )?cannot assign (int|float)\(/,
 ]
+// What the declaration check of a generic with a value parameter, or that
+// takes a type parameter's size, says: what no number decides
+const NO_NUMBERS_ERRORS = [
+  /^unknown (identifier|type|function)/,
+  /^no (function|field) '/,
+  / needs \w+ to be (num|int|float|eq|ord)\b/,
+  /^'[^']+' needs \w+: /,
+  /comptime (value|function) parameter/,
+  /is already declared/,
+  /expecte(d|s) \d+ arguments?/,
+  /is not a struct or tuple type: it has no constructor/,
+  /^cannot make \w+ optional/,
+  /a value of the type parameter/,
+  /is not a value of (every type|the type parameter)/,
+  /^shift count must be an integer/,
+  /a type parameter casts to and from a number/,
+  /^class '/,
+  /^no type is both/,
+]
+
+// A division of a value of a type parameter by the constant 0
+function byZero(op: string, param: ParamRT): string {
+  const numbers = classNumbers(param.classes) ?? []
+  return numbers.every(isInteger) ? `integer '${op}' by zero: it always traps` : `integer '${op}' by zero: it traps where ${param.name} is an integer type, such as i8`
+}
+
 function numbersError(message: string): boolean {
   return NUMBERS_ERRORS.some((r) => r.test(message))
 }
@@ -13967,42 +14009,6 @@ function numbersError(message: string): boolean {
 // from the others' (a - b is no sample 0)
 function sampleOf(sample: bigint, j: number): bigint {
   return sample * BigInt(j + 1) + BigInt(j * 7)
-}
-
-// Where an expression of a generic holds a sample of the declaration check:
-// the starts of the nodes that hold a value parameter's name, or a sizeof
-// of a type with a type parameter in it
-function samplesHeldAt(of: AST.FuncDecl): Set<number> {
-  const params = genericParams(of).filter((p) => p.comptime)
-  const values = new Set(params.filter((p) => !isTypeParam(p)).map((p) => p.ident as string))
-  const types = new Set(params.filter(isTypeParam).map((p) => p.ident as string))
-  const found = new Set<number>()
-  const names = (node: unknown, set: Set<string>): boolean => {
-    let has = false
-    const look = (n: unknown): void => {
-      if (has || n === null || typeof n !== 'object' || n instanceof Uint8Array) return
-      if (Array.isArray(n)) {
-        n.forEach(look)
-        return
-      }
-      const k = n as { kind?: string; name?: string }
-      if ((k.kind === 'IdentExpr' || k.kind === 'TypeRef') && k.name && set.has(k.name)) has = true
-      for (const v of Object.values(n)) look(v)
-    }
-    look(node)
-    return has
-  }
-  const visit = (node: unknown): boolean => {
-    if (node === null || typeof node !== 'object' || node instanceof Uint8Array) return false
-    if (Array.isArray(node)) return node.map(visit).some(Boolean)
-    const n = node as { kind?: string; name?: string; span?: AST.Span }
-    let holds = (n.kind === 'IdentExpr' && !!n.name && values.has(n.name)) || (n.kind === 'SizeofExpr' && names((n as AST.SizeofExpr).type, types))
-    for (const [key, v] of Object.entries(n)) if (key !== 'span' && visit(v)) holds = true
-    if (holds && n.span) found.add(n.span.start)
-    return holds
-  }
-  visit(of)
-  return found
 }
 
 // A number type of the sample size given, for a type parameter's size in
