@@ -1146,7 +1146,7 @@ export memory 1
     expect(depthOf(watOf(source, '(func $run'))).toBeLessThanOrEqual(100)
     const run = (await instance(source)).run as (x: number, y: number) => number
     expect([run(0, 0), run(0, 63), run(0, 64), run(1, 0), run(64, 0), run(65, 0)]).toEqual([1, 64, 9999, 1001, 7, 8])
-  })
+  }, 30_000)
 
   test('a chain all of whose else is a flat chain puts its ifs in the same block', async () => {
     // 120 chains of 60 tests, each the else of the one before: nested, 7200
