@@ -166,8 +166,11 @@ describe('placed data', () => {
     ])
   })
 
-  test('a table is its row pointers, a framed repeat its elements and end, and an empty entry takes no bytes', async () => {
-    expect(errorsOf('data t: *[2][2]u8 @ 16 = [[1, 2], [3, 4]]\ndata u @ 20 = [9:u32]')).toEqual([
+  test('nested rows are their elements, a table its row pointers, a framed repeat its elements and end, and an empty entry takes no bytes', async () => {
+    expect(errorsOf('data t: *[2][2]u8 @ 16 = [[1, 2], [3, 4]]\ndata u @ 18 = [9:u8]')).toEqual([
+      'cannot place u at 18: it overlaps t, at 16 to 20',
+    ])
+    expect(errorsOf('data t: *[2]*[2]u8 @ 16 = [[1, 2], [3, 4]]\ndata u @ 20 = [9:u32]')).toEqual([
       'cannot place u at 20: it overlaps t, at 16 to 24',
     ])
     expect(errorsOf('data z: *[!]u8 @ 64 = [2:u8; 4]\ndata w @ 68 = [1:u8]')).toEqual([
@@ -225,9 +228,9 @@ describe('found in review', () => {
     expect(x.f(0, 1, 8, 2)).toBe(1)
   })
 
-  test('placed framed tables, length-prefixed arrays and empty entries', () => {
-    expect(errorsOf('data t: *[!][2]u8 @ 16 = [[1, 2], [3, 4]]\ndata u @ 24 = [9:u32]')).toEqual(['cannot place u at 24: it overlaps t, at 16 to 28'])
-    expect(errorsOf('data a: *[?]u8 @ 16 = [1, 2]\ndata b @ 18 = [3:u8]')).toEqual(['cannot place b at 18: it overlaps a, at 16 to 19'])
+  test('placed terminated tables, counted arrays and empty entries', () => {
+    expect(errorsOf('data t: *[!]*[2]u8 @ 16 = [[1, 2], [3, 4]]\ndata u @ 24 = [9:u32]')).toEqual(['cannot place u at 24: it overlaps t, at 16 to 28'])
+    expect(errorsOf('data a: *[#]u8 @ 16 = [1, 2]\ndata b @ 17 = [3:u8]')).toEqual(['cannot place b at 17: it overlaps a, at 12 to 18'])
     expect(modWat('data e: *[0]u8 @ 0xFFFFFFFF = []\nexport func f() -> u32 => e.len')).not.toContain('65536')
   })
 
@@ -259,13 +262,11 @@ describe('found in review', () => {
     expect(x.f()).toBe(0)
   })
 
-  test('a mut literal for a ?*T is present, a none alone is data, and a placed string\'s prefix counts its elements', async () => {
+  test('a mut literal for a ?*T is present, a none alone is data, and a placed string counts its count before it', async () => {
     const x = await run('export func f() -> ?*u8 => mut 3:u8\ndata s: *?[]u8 @ 16 = none\nexport func g() -> bool => s.* == none')
     expect(x.f()[1]).toBe(1)
-    // 128 bytes are 64 u16s: a prefix of one byte
-    expect(errorsOf(`data a: *[?]u16 @ 8 = "${'a'.repeat(128)}"\ndata b @ 136 = [1:u8]`)).toEqual(['cannot place b at 136: it overlaps a, at 8 to 137'])
-    // 256 bytes are 128 u16s: a prefix of two
-    expect(errorsOf(`data a: *[?]u16 @ 8 = "${'a'.repeat(256)}"\ndata b @ 265 = [1:u8]`)).toEqual(['cannot place b at 265: it overlaps a, at 8 to 266'])
+    const long = 'a'.repeat(128)
+    expect(errorsOf(`data a: *[#]u16 @ 16 = "${long}"\ndata b @ 143 = [1:u8]`)).toEqual(['cannot place b at 143: it overlaps a, at 12 to 144'])
   })
 
   test('a ?*T field of a mut literal, and globals of a cast none', async () => {
@@ -396,38 +397,187 @@ describe('found in review', () => {
   })
 })
 
-// #412: a [?]T's prefix counts the elements as laid out, a string among
-// bytes being its bytes, not the elements written.
-describe('a length prefix', () => {
-  // The bytes after a prefix under 128, read through a many-pointer
-  const items = 'func items(p: *[?]u8) -> []u8 {\n  let at = p as [*]u8\n  return at[1..1 + at[0] as u32]\n}\n'
+// Found in review of the pointer model (#394, PR 4)
+describe('the pointer model, found in review', () => {
+  test('placed nested arrays take all their rows, and a moved constant pointer moves by elements', async () => {
+    expect(errorsOf('data s: *[2][2]u64 @ 32 = [[1, 2], [3, 4]]\ndata t @ 40 = [9:u32]')).toEqual(['cannot place t at 40: it overlaps s, at 32 to 64'])
+    const x = await run('global p: [*]u32 = (8 as [*]u32) + 1\nglobal q: [*]u64 = (64 as [*]u64) - 2\nexport func f() -> u32 => (p as u32) * 1000 + q as u32')
+    expect(x.f()).toBe(12048)
+    // A constant count is multiplied in 32 bits, as the instruction does
+    expect(modWat('export func f(p: [*][16777217]u8) -> u32 => (p + 1073741825) as u32')).toContain('(i32.const 1090519041)')
+  })
+
+  test('slices among rows in place, and in a counted array, are their address and length', async () => {
+    const x = await run(`
+      data s: *[2][2][]u8 = [["ab", "cd"], ["x", "yzw"]]
+      data c: *[#][]u8 = ["ab", "cde"]
+      export func f() -> u32 => s[0][1].len * 1000 + (s[1][1][2] ?? 0) as u32
+      export func g() -> u32 => c.len * 100 + (if let t = c[..][1] { t.len * 10 + (t[2] ?? 0) as u32 - 0x60 } else { 0 })
+    `)
+    expect(x.f()).toBe(2000 + 0x77)
+    expect(x.g()).toBe(200 + 30 + 5)
+  })
+
+  test('bytes laid out again aligned keep the unaligned copy', () => {
+    const wat = modWat('data a = [1:u8, 2, 0, 0, 0, 7]\ndata b = [5:u8, 0, 0, 0, 0, 7]\ndata c: *[#]u8 = [7]\ndata pad = [9:u8]\ndata d: *[#]u32 = [7]\nexport func f() -> u32 => c.len + d.len')
+    expect(wat).toContain('"\\01\\00\\00\\00\\07")  ;; c: *[#]u8')
+    expect(wat).toContain('"\\01\\00\\00\\00\\07")  ;; d: *[#]u32')
+  })
+
+  test('a string is a whole number of elements, a slot of a *[!]T is writable, and pointers of two shapes do not compare', () => {
+    expect(errorsOf('data a: *[#]u32 = "abc"\ndata b: [*]u32 = "abcd"')).toEqual(['cannot assign a string of 3 bytes to *[#]u32: it is no whole number of u32 elements'])
+    expect(errorsOf('data z: *[!]u8 = "ab"\nfunc f(q: *mut *[!]u8) { q.* = z }')).toEqual([])
+    expect(errorsOf('func a(p: *[2]u8, q: [*]u8) -> bool => p == q\nfunc b(p: *mut u8, q: *u8, r: ?*u8) -> bool => p == q && r == q')).toEqual([
+      "'==' cannot be applied to *[2]u8 and [*]u8: pointers of two types compare as numbers, (p as u32) == (q as u32)",
+    ])
+  })
+
+  test('a slice among rows counts what it lays out, a repeated row lays out cells of its own, and rows are aligned for their elements', async () => {
+    const x = await run(`
+      data a: *[#][]u8 = [["ab", "c"]]
+      data b: *[1][1][]u8 = [[["ab", "c"]]]
+      export func f() -> u32 => (if let t = a[..][0] { t.len } else { 9 }) * 10 + b[0][0].len
+      export func g() -> u32 {
+        let r: *[2][2]*mut [1]u32 = &[[mut [3]; 2]; 2]
+        r[0][0][0] = 77
+        return r[1][0][0] + r[0][1][0] * 100
+      }
+    `)
+    expect(x.f()).toBe(33)
+    expect(x.g()).toBe(303)
+    expect(errorsOf('data a: *[2][2]u8 @ 1 = [[1, 2], [3, 4]]\ndata b: *[2][2]u64 @ 4 = [[1, 2], [3, 4]]')).toEqual(['cannot place b at 4: a [2]u64 is aligned to 8 bytes'])
+  })
+
+  test('a repeated mutable value is a cell in each copy, a literal apart inside rows is constant, and an optional pointer compares with its own shape', async () => {
+    const x = await run(`
+      data a: *[2]*mut u32 = [mut 7; 2]
+      export func f() -> u32 {
+        a[0].* = 9
+        return a[0].* * 10 + a[1].*
+      }
+    `)
+    expect(x.f()).toBe(97)
+    const y = await run(`
+      data a: *[2]?*mut u32 = [mut 7; 2]
+      data b: *[2][2]*mut u32 = [[mut 7; 2]; 2]
+      export func f() -> u32 {
+        b[0][0].* = 8
+        return (if let p = a[1] { p.* } else { 0 }) * 100 + b[1][1].* * 10 + b[0][1].*
+      }
+    `)
+    expect(y.f()).toBe(777)
+    const z = await run(`
+      type P = (x: u32, y: u32)
+      data b: *[2]*mut P = [mut (1, 2); 2]
+      export func f(x: u8) -> u32 {
+        b[0].x = 7
+        let a: *[#]u8 = &["ab", x]
+        let s: []u8 = &[[1, x], [x; 2], "z", x]
+        return b[1].x * 1000 + ((a[..][2] ?? 0) as u32) * 100 + ((s[2] ?? 0) as u32) * 10 + ((s[5] ?? 0) as u32)
+      }
+    `)
+    expect(z.f(3)).toBe(1333)
+    const w = await run(`
+      type P = (p: *mut u32, n: u32)
+      data a: *[2]*mut P = [mut (mut 7, 1); 2]
+      export func f(x: u8) -> u32 {
+        let b: []u8 = &[[x, 1]; 2]
+        a[0].p.* = 9
+        return a[1].p.* * 100 + ((b[2] ?? 0) as u32) * 10 + ((b[3] ?? 0) as u32)
+      }
+    `)
+    expect(w.f(3)).toBe(731)
+    const v = await run(`
+      type P = (a: *mut [1]u32)
+      enum E { A(*mut u32), B }
+      data s: *[2]P = [(a: mut [7]); 2]
+      data e: *[2]E = [A(mut 7); 2]
+      export func f() -> u32 {
+        s[0].a[0] = 2
+        if let A(p) = e[0] { p.* = 8 }
+        let k = if let A(p) = e[1] { p.* } else { 0 }
+        return s[1].a[0] * 10 + k
+      }
+    `)
+    expect(v.f()).toBe(77)
+    const u = await run(`
+      type S = (s: []mut u8, n: u32)
+      type Q = (p: *mut u8, n: u32)
+      data b: *[2]S = [(s: mut ["ab", "cd"], n: 0); 2]
+      data q: *[1000]Q = [(p: 0 as *mut u8, n: 0); 1000]
+      export func f() -> u32 => b[0].s.len * 10 + b[1].s.len + q[999].n
+    `)
+    expect(u.f()).toBe(44)
+    const t = await run(`
+      data a: *[2][]mut *mut u32 = [mut [mut 7]; 2]
+      data c: *[4]u8 = ["ab"; 2]
+      export func f() -> u32 {
+        if let p = a[0][0] { p.* = 9 }
+        return (if let q = a[1][0] { q.* } else { 0 }) * 1000 + c[3]
+      }
+    `)
+    expect(t.f()).toBe(7098)
+    expect(errorsOf('data a: *[2][2]u8 = [["ab"; 2], [5, 6]]')).toEqual(['cannot assign 4 elements to [2]u8'])
+    const al = await run(`
+      data d: *[#]u256 = [1, 2]
+      data e: *[#]u64 = [1, 2]
+      export func f() -> u32 => ((d as u32) % 32) + ((e as u32) % 8) + d.len * 10 + e.len
+    `)
+    expect(al.f()).toBe(22)
+    expect(errorsOf('func g(p: *[#][2]G) -> u32 => p.len\ntype G = (u32) -> u32')).toEqual(['*[#][2]G is no type: a function value has no place in memory, so no counted array holds one'])
+    expect(errorsOf('data p: *[1][1]*mut [2]u32 = [[[1, 2]]]\ntype F = (u32) -> u32\nexport func f(p: *[#]F) -> u32 => p.len\nexport func g(p: [*]F) -> u32 => (p + 1) as u32')).toEqual([
+      'a literal is constant: write `mut [1, 2]` for a *mut [2]u32',
+      '*[#]F is no type: a function value has no place in memory, so no counted array holds one',
+      "'+' cannot be applied to [*]F and int(1): a many-pointer to F, which has no size, can't be moved",
+    ])
+    expect(errorsOf('export func f() -> [][2]u32 => &[["abc", "abc"]]\nexport func g() -> [][2]u8 => &[["a", "b"]]')).toEqual([
+      'cannot use a string literal among u32 elements — a string is bytes ([]u8); write the u32 elements as an array literal ([1, 2, 3])',
+      'cannot use a string literal among u32 elements — a string is bytes ([]u8); write the u32 elements as an array literal ([1, 2, 3])',
+    ])
+    expect(errorsOf('type P = (p: *mut u32, n: u32)\nexport func f(x: u32) -> *[2]P => &[(p: mut 7, n: x); 2]')).toEqual(['an element of *[2]P is laid out at compile time: its values must be constants'])
+    expect(errorsOf('type P = (a: *mut [1]u32)\nexport func f(x: u32) -> *[2]P => &[(a: mut [x]); 2]\nexport func g(p: *mut [1]u32) -> *[2]P => &[(a: p); 2]')).toEqual(['an element of *[2]P is laid out at compile time: its values must be constants'])
+    expect(errorsOf('type Q = (x: u32, y: u32)\nexport func g(x: u32) -> *[2][1]*mut Q => &[[mut (x, 2)]; 2]')).toEqual(['an element of *[2][1]*mut Q is laid out at compile time: its values must be constants'])
+    expect(errorsOf('type P = (x: u32, y: u32)\nexport func f(x: u32) -> *[2]*mut P => &[mut (x, 2); 2]')).toEqual(['an element of *[2]*mut P is laid out at compile time: its values must be constants'])
+    expect(errorsOf('data a: *[#]u32 = ["abc"; 2]')).toEqual(['cannot use a string literal among u32 elements — a string is bytes ([]u8); write the u32 elements as an array literal ([1, 2, 3])'])
+    expect(errorsOf('func f(p: *[2]u8, s: []u8) -> bool => p == s\nfunc g(p: *[2]u8, s: []u8) -> bool => p[..] == s')).toEqual([
+      "'==' cannot be applied to *[2]u8 and []u8: a pointer is no slice: compare p[..] == s",
+    ])
+    expect(errorsOf('export func f(n: u32) -> *[1][1]*[1]u32 => &[[[n]]]')).toEqual(['an element of *[1][1]*[1]u32 is laid out at compile time: its values must be constants'])
+    expect(errorsOf('func f(p: ?[*]u8, q: *[2]u8) -> bool => p == q\nfunc g(p: ?*[2]u8, q: *[2]u8) -> bool => p == q && p != none')).toEqual([
+      "'==' cannot be applied to ?[*]u8 and *[2]u8: pointers of two types compare as numbers, (p as u32) == (q as u32)",
+    ])
+  })
+})
+
+// #412: a *[#]T's count is the elements as laid out, a string among bytes
+// being its bytes, not the elements written.
+describe('a count', () => {
   const sum = 'func sum(s: []u8) -> u32 {\n  let n: u32 = 0\n  for x in s { n += x as u32 }\n  return n\n}\n'
 
   test('counts the bytes of strings among bytes, repeated or not, in data and in code', async () => {
-    const x = await run(`${items}${sum}
-      data a: *[?]u8 = ["abc", "de"]
-      data b: *[?]u8 = ["-="; 3]
-      data c: *[?]u8 = [1, "ab", (3)]
-      data d: *[?]u8 = ["ab", ""]
-      export func lens() -> u32 => items(a).len * 1000 + items(b).len * 100 + items(c).len * 10 + items(d).len
-      export func sums() -> u32 => sum(items(a)) * 10000 + sum(items(c))
+    const x = await run(`${sum}
+      data a: *[#]u8 = ["abc", "de"]
+      data b: *[#]u8 = ["-="; 3]
+      data c: *[#]u8 = [1, "ab", (3)]
+      data d: *[#]u8 = ["ab", ""]
+      export func lens() -> u32 => a.len * 1000 + b.len * 100 + c.len * 10 + d.len
+      export func sums() -> u32 => sum(a[..]) * 10000 + sum(c[..])
       export func local() -> u32 {
-        let p: *[?]u8 = &["ab", "c"]
-        return items(p).len
+        let p: *[#]u8 = &["ab", "c"]
+        return p.len
       }
     `)
     expect([x.lens(), x.local()]).toEqual([5642, 3])
     expect(x.sums()).toBe((97 + 98 + 99 + 100 + 101) * 10000 + 1 + 97 + 98 + 3)
   })
 
-  test('a long one takes two bytes, and placed data after it is checked for overlap', async () => {
+  test('placed data after it is checked for overlap, by the elements as laid out', async () => {
     const long = 'x'.repeat(100)
-    const x = await run(`data a: *[?]u8 @ 16 = ["${long}", "${long}"]\nexport func f() -> u32 => (a as [*]u8)[0] as u32 + ((a as [*]u8)[1] as u32 << 8)`)
-    // 200 in LEB128 is 0xC8 0x01
-    expect(x.f()).toBe(0xC8 + (0x01 << 8))
-    expect(errorsOf(`data a: *[?]u8 @ 16 = ["${long}", "${long}"]\ndata b @ 217 = [1:u8]`)).toEqual(['cannot place b at 217: it overlaps a, at 16 to 218'])
-    expect(errorsOf(`data a: *[?]u8 @ 16 = ["ab"; 3]\ndata b @ 23 = [1:u8]`)).toEqual([])
-    expect(errorsOf(`data a: *[?]u8 @ 16 = ["ab"; 3]\ndata b @ 22 = [1:u8]`)).toEqual(['cannot place b at 22: it overlaps a, at 16 to 23'])
+    const x = await run(`data a: *[#]u8 @ 16 = ["${long}", "${long}"]\nexport func f() -> u32 => a.len`)
+    expect(x.f()).toBe(200)
+    expect(errorsOf(`data a: *[#]u8 @ 16 = ["${long}", "${long}"]\ndata b @ 215 = [1:u8]`)).toEqual(['cannot place b at 215: it overlaps a, at 12 to 216'])
+    expect(errorsOf(`data a: *[#]u8 @ 16 = ["ab"; 3]\ndata b @ 22 = [1:u8]`)).toEqual([])
+    expect(errorsOf(`data a: *[#]u8 @ 16 = ["ab"; 3]\ndata b @ 21 = [1:u8]`)).toEqual(['cannot place b at 21: it overlaps a, at 12 to 22'])
   })
 
   test('a slice laid out in a struct counts the bytes of its strings too', async () => {
@@ -441,36 +591,36 @@ describe('a length prefix', () => {
     expect(x.f()).toBe(3432)
   })
 
-  test('a string for wider framed elements is a whole number of them', () => {
-    expect(errorsOf('data a: *[?]u16 = "abc"')).toEqual(['cannot assign a string of 3 bytes to *[?]u16: it is no whole number of u16 elements'])
+  test('a string for wider counted or terminated elements is a whole number of them', () => {
+    expect(errorsOf('data a: *[#]u16 = "abc"')).toEqual(['cannot assign a string of 3 bytes to *[#]u16: it is no whole number of u16 elements'])
     expect(errorsOf('data a: *[!]u32 = "abcde"')).toEqual(['cannot assign a string of 5 bytes to *[!]u32: it is no whole number of u32 elements'])
-    expect(modWat('data a: *[?]u16 = "abcd"\nexport func f() -> u32 => a as u32')).toContain('"\\02abcd"')
+    expect(modWat('data a: *[#]u16 = "abcd"\nexport func f() -> u32 => a as u32')).toContain('"\\02\\00\\00\\00abcd"')
     // also in a repeat, a row and for elements that are no numbers
     const among = 'cannot use a string literal among u16 elements — a string is bytes ([]u8); write the u16 elements as an array literal ([1, 2, 3])'
-    expect(errorsOf('data a: *[?]u16 = ["abc"; 1]')).toEqual([among])
+    expect(errorsOf('data a: *[#]u16 = ["abc"; 1]')).toEqual([among])
     expect(errorsOf('data a: *[1]u16 = ["ab"; 1]')).toEqual([among])
-    expect(errorsOf('data a: *[2]*[?]u16 = ["abc", "ab"]')).toEqual(['cannot assign a string of 3 bytes to *[?]u16: it is no whole number of u16 elements'])
-    expect(errorsOf('data a: *[?]*u8 = "abc"')).toEqual(['cannot assign a string literal to *[?]*u8 — a string is bytes ([]u8); write the *u8 elements as an array literal'])
-    expect(errorsOf('data a: *[?](u8, u8) = "abc"')).toEqual(['cannot assign a string of 3 bytes to *[?](u8, u8): it is no whole number of (u8, u8) elements'])
+    expect(errorsOf('data a: *[2]*[#]u16 = ["abc", "ab"]')).toEqual(['cannot assign a string of 3 bytes to *[#]u16: it is no whole number of u16 elements'])
+    expect(errorsOf('data a: *[#]*u8 = "abc"')).toEqual(['cannot assign a string literal to *[#]*u8 — a string is bytes ([]u8); write the *u8 elements as an array literal'])
+    expect(errorsOf('data a: *[#](u8, u8) = "abc"')).toEqual(['cannot assign a string of 3 bytes to *[#](u8, u8): it is no whole number of (u8, u8) elements'])
   })
 
   test('a string is no bytes for elements that are structs or addresses', () => {
     const among = (t: string) => `cannot use a string literal among ${t} elements — a string is bytes ([]u8); write the ${t} elements as an array literal`
-    expect(errorsOf('data a: *[?](u8, u8) = ["abc"; 1]')).toEqual([among('(u8, u8)')])
+    expect(errorsOf('data a: *[#](u8, u8) = ["abc"; 1]')).toEqual([among('(u8, u8)')])
     expect(errorsOf('data a: *[1](u8, u8) = ["ab"]')).toEqual([among('(u8, u8)')])
     expect(errorsOf('data a: [](a: u8) = ["ab"]')).toEqual([among('(a: u8)')])
     const whole = (t: string, e: string) => `cannot assign a string literal to ${t} — a string is bytes ([]u8); write the ${e} elements as an array literal`
-    expect(errorsOf('data a: *[?][]u8 = "abcdefgh"')).toEqual([whole('*[?][]u8', '[]u8')])
+    expect(errorsOf('data a: *[#][]u8 = "abcdefgh"')).toEqual([whole('*[#][]u8', '[]u8')])
     expect(errorsOf('data a: *[1][]u8 = "abcdefgh"')).toEqual([whole('*[1][]u8', '[]u8')])
     expect(errorsOf('data a: *[1]*u8 = "abcd"')).toEqual([whole('*[1]*u8', '*u8')])
-    expect(errorsOf('data a: *[?][2]u8 = "ab"')).toEqual([whole('*[?][2]u8', '[2]u8')])
   })
 
-  test('a value known at run time is stored after the prefix and the strings before it', async () => {
+  test('a value known at run time is stored after the count and the strings before it', async () => {
     const long = 'a'.repeat(127)
-    const x = await run(`${items}
+    const x = await run(`
       export func f(x: u8) -> u32 {
-        let s = items(&["abc", x, "d"])
+        let p: *[#]u8 = &["abc", x, "d"]
+        let s = p[..]
         return s.len * 1000 + (s[3] ?? 0) as u32 * 10 + (s[4] ?? 0) - 'd' as u32
       }
       export func g(x: u8) -> u32 {
@@ -479,17 +629,15 @@ describe('a length prefix', () => {
         return p[3] as u32 * 1000 + (s[2] ?? 0) as u32 * 10 + s.len
       }
       export func h(x: u16) -> u32 {
-        let p: *[?]u16 = &[1, x]
-        let at = p as [*]u8
-        return at[0] as u32 * 1000 + at[3] as u32
+        let p: *[#]u16 = &[1, x]
+        return p.len * 1000 + (p[..][1] ?? 0) as u32
       }
       export func k(x: u8) -> u32 {
-        let p: *[?]u8 = &["${long}", x]
-        let at = p as [*]u8
-        return at[0] as u32 * 100000 + at[1] as u32 * 1000 + at[129] as u32
+        let p: *[#]u8 = &["${long}", x]
+        return p.len * 1000 + (p[..][127] ?? 0) as u32
       }
     `)
-    expect([x.f(9), x.g(9), x.h(9), x.k(9)]).toEqual([5090, 9093, 2009, 12801009])
+    expect([x.f(9), x.g(9), x.h(9), x.k(9)]).toEqual([5090, 9093, 2009, 128009])
   })
 
   test('a value known at run time in an array spread among bytes is stored where it is laid out', async () => {
@@ -511,18 +659,18 @@ describe('a length prefix', () => {
         return s.len * 1000 + (s[3] ?? 0) as u32 * 10 + (s[5] ?? 0) as u32
       }
       export func big() -> u32 {
-        let p: *[?]u8 = &[0; 100000]
-        return (p as [*]u8)[0] as u32
+        let p: *[#]u8 = &[0; 100000]
+        return p.len
       }
     `)
-    expect([x.f(9), x.g(9), x.k(9), x.m(9), x.big()]).toEqual([3029, 3093, 4099, 6099, 0xA0])
+    expect([x.f(9), x.g(9), x.k(9), x.m(9), x.big()]).toEqual([3029, 3093, 4099, 6099, 100000])
   })
 
-  test('a framed row given a string is a whole number of its elements', () => {
-    expect(errorsOf('data a: *[2][?]u16 = ["abc", "de"]')).toEqual(['cannot assign a string of 3 bytes to [?]u16: it is no whole number of u16 elements'])
+  test('a counted or terminated row given a string is a whole number of its elements', () => {
+    expect(errorsOf('data a: *[2]*[#]u16 = ["abc", "de"]')).toEqual(['cannot assign a string of 3 bytes to *[#]u16: it is no whole number of u16 elements'])
     expect(errorsOf('data a: *[2]*[!]u16 = ["abc", "de"]')).toEqual(['cannot assign a string of 3 bytes to *[!]u16: it is no whole number of u16 elements'])
     const among = 'cannot use a string literal among u16 elements — a string is bytes ([]u8); write the u16 elements as an array literal ([1, 2, 3])'
-    expect(errorsOf('data a: *[2][?]u16 = [["abc"], ["de"]]')).toEqual([among, among])
+    expect(errorsOf('data a: *[2]*[#]u16 = [["abc"], ["de"]]')).toEqual([among, among])
     expect(errorsOf('data p: [*][2]u8 = "ab"')).toEqual(['cannot assign a string literal to [*][2]u8 — a string is bytes ([]u8); write the [2]u8 elements as an array literal'])
     expect(errorsOf('data r: *[2][2]u8 = [["a", "b"], ["cd"]]')).toEqual([])
     expect(errorsOf('data a: [][]*[4]u8 = [[["ab"; 2]]]\ndata b: *[4]u8 = ["ab"; 2]')).toEqual([])
@@ -530,8 +678,8 @@ describe('a length prefix', () => {
     expect(errorsOf('data a: *[4]u8#16 = ["ab"; 2]').length).toBeGreaterThan(0)
     expect(errorsOf('data a: *[4]u8#16 = [("ab"); 2]').length).toBeGreaterThan(0)
     expect(errorsOf('export func g(x: u8) -> u32 {\n  let p: *[4]u8 = &[[x; 2]; 4]\n  return p[0] as u32\n}')).toEqual(['cannot assign [2]u8 to u8'])
-    expect(errorsOf('func f() -> [?]u16 => "abc"')).toEqual(['cannot assign a string of 3 bytes to [?]u16: it is no whole number of u16 elements'])
-    expect(errorsOf('data p: [][]*[?]u16 = [["abc"]]')).toEqual(['cannot assign a string of 3 bytes to *[?]u16: it is no whole number of u16 elements'])
+    expect(errorsOf('func f() -> *[#]u16 => "abc"')).toEqual(['cannot assign a string of 3 bytes to *[#]u16: it is no whole number of u16 elements'])
+    expect(errorsOf('data p: [][]*[#]u16 = [["abc"]]')).toEqual(['cannot assign a string of 3 bytes to *[#]u16: it is no whole number of u16 elements'])
   })
 
   test('annotations hide no array or string from the checks', () => {
@@ -553,14 +701,86 @@ describe('a length prefix', () => {
     expect(modWat('export func f(x: u8) -> u32 {\n  let s: []u8 = &[[x; 0]; 1000000]\n  return s.len\n}')).not.toContain('i32.store8')
   })
 
-  test('counts wide numbers by their own width, and ends a *[!]T of them with a whole one', async () => {
-    // ten u128s are 160 bytes: a prefix of one byte, 10
-    const x = await run('data a: *[?]u128 @ 16 = [7; 10]\ndata z: *[!]u128 = [1, 2]\nexport func f() -> u32 => (a as [*]u8)[0] as u32 * 1000 + (a as [*]u8)[1] as u32\nexport func g() -> u32 => z as u32')
+  test('counts wide numbers by their own width', async () => {
+    // ten u128s are 160 bytes after a header of 16 (they are aligned to 16)
+    const x = await run('data a: *[#]u128 @ 16 = [7; 10]\nexport func f() -> u32 => a.len * 1000 + (a as [*]u8)[0] as u32')
     expect(x.f()).toBe(10007)
-    expect(errorsOf('data a: *[?]u128 @ 16 = [7; 10]\ndata b @ 176 = [1:u8]')).toEqual(['cannot place b at 176: it overlaps a, at 16 to 177'])
-    expect(errorsOf('data a: *[?]u128 @ 16 = [7; 10]\ndata b @ 177 = [1:u8]')).toEqual([])
-    expect(modWat('data a: *[?]u128 = [1, 2]\nexport func f() -> u32 => a as u32')).toContain('"\\02\\01')
-    // the terminator of a *[!]u128 is 16 zero bytes: what follows starts after it
-    expect(errorsOf('data z: *[!]u128 @ 16 = [1, 2]\ndata b @ 63 = [1:u8]')).toEqual(['cannot place b at 63: it overlaps z, at 16 to 64'])
+    expect(errorsOf('data a: *[#]u128 @ 16 = [7; 10]\ndata b @ 175 = [1:u8]')).toEqual(['cannot place b at 175: it overlaps a, at 0 to 176'])
+    expect(errorsOf('data a: *[#]u128 @ 16 = [7; 10]\ndata b @ 176 = [1:u8]')).toEqual([])
+    expect(modWat('data a: *[#]u128 = [1, 2]\nexport func f() -> u32 => a as u32')).toContain('\\02\\00\\00\\00\\01')
+    // a *[!]u64 ends with a whole u64 of zeros: what follows starts after it
+    expect(errorsOf('data z: *[!]u64 @ 16 = [1, 2]\ndata b @ 39 = [1:u8]')).toEqual(['cannot place b at 39: it overlaps z, at 16 to 40'])
+  })
+})
+
+// for &x in xs: each element's address, the loop form of &xs[i] (5.19)
+describe('element addresses', () => {
+  test('a loop binds each element\'s address, as writable as the sequence, with an index too', async () => {
+    const x = await run(`
+      type P = (x: i32, vx: i32)
+      data ps: *mut [3]P = mut [(1, 10), (2, 20), (3, 30)]
+      data m: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
+      data z: *[!]u8 = "abc"
+      data c: *[#]u16 = [7, 8]
+      data opt: *mut [2]?*u8 = mut [none, none]
+      export func step() -> i32 {
+        for &p in ps { p.x += p.vx }
+        let t: i32 = 0
+        for i, &p in ps { t += p.x * (i as i32 + 1) }
+        return t
+      }
+      export func sum() -> i32 {
+        let t: i32 = 0
+        for &row in m { for x in row { t += x } }
+        return t
+      }
+      export func walks() -> u32 {
+        let n: u32 = 0
+        for &b in z { n += b.* as u32 }
+        for &w in c { n += w.* as u32 }
+        return n
+      }
+      export func slots() -> u32 {
+        let n: u32 = 0
+        for &q in opt { if q.* == none { n += 1 } }
+        return n
+      }
+      export func clear(s: []mut u8) -> u32 {
+        for &b in s { b.* = 0 }
+        let t: u32 = 0
+        for b in s { t += b as u32 }
+        return t
+      }
+      export func ranged() -> i32 {
+        let t: i32 = 0
+        for &x in (&m[1])[1..3] { t += x.* }
+        return t
+      }
+    `)
+    expect(x.step()).toBe(11 + 22 * 2 + 33 * 3)
+    expect(x.sum()).toBe(21)
+    expect(x.walks()).toBe(97 + 98 + 99 + 15)
+    expect(x.slots()).toBe(2)
+    expect(x.ranged()).toBe(11)
+  })
+
+  test('the slice cstr makes is one value: its length is scanned from its own pointer', async () => {
+    const x = await run('data z: *[!]u8 = "abc"\nexport func f() -> u8 => if let p = &cstr(z)[0] { p.* } else { 0 }\nexport func g() -> u8 => cstr(z)[1] ?? 0')
+    expect([x.f(), x.g()]).toEqual([97, 98])
+  })
+
+  test('the walk loads nothing, as the index loop written by hand', () => {
+    const wat = modWat('type P = (x: i32, vx: i32)\nexport func f(ps: *mut [4]P) {\n  for &p in ps { p.x += 1 }\n}')
+    expect(wat).not.toContain('i32.load offset=4')
+  })
+
+  test('a count loop, an array in registers and a read-only sequence are refused', () => {
+    expect(errorsOf('func a(n: u32) { for &i in n { } }\nfunc b(v: [3]u32) { for &x in v { } }\nfunc c(s: []u8) { for &x in s { x.* = 1 } }\nfunc d(z: *[!]u8) { for &x in z { x.* = 1 } }\nfunc e(o: ?[]u8) { for &x in o { } }')).toEqual([
+      'a count loop has no elements to take the address of: for i in n counts',
+      'for &x takes the address of each element: [3]u32 is held in registers, which have no addresses',
+      'cannot write through const pointer — use *mut for mutable access',
+      'cannot write through const pointer — use *mut for mutable access',
+      "cannot iterate over ?[]u8: it may be none — resolve it with 'if let' or '??' first",
+    ])
   })
 })

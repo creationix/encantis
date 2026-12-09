@@ -5,7 +5,7 @@ import type * as AST from './ast'
 import { argValue, partBinding } from './ast'
 import { typecheck, typeKey, instanceNodes, forNames, namedPartAt, genericDeclaring, isGenericDecl, readAsModuleName, isRefusedType, foreignVariantAt, type TypeCheckResult } from './checker'
 import { ownName, callOf, memberIn, instancesListed, applicationsListed, genericAround, type GenericInfo } from './instances'
-import { type ResolvedType, typeToString, byteSize, func, manyPointer, pointer, array, primitive, VOID, unwrap, enumText, variantSignature } from './types'
+import { type ResolvedType, typeToString, byteSize, func, manyPointer, pointer, array, primitive, slice, VOID, unwrap, enumText, variantSignature } from './types'
 import { LineMap } from './position'
 import { extractComments, findDocComment, type Comment } from './comments'
 import { pieces } from './scan'
@@ -52,6 +52,10 @@ const BUILTIN_SIGNATURES: Record<string, ResolvedType> = {
   clz: func([{ name: 'x', type: primitive('i32') }], [{ name: null, type: primitive('u8') }]),
   ctz: func([{ name: 'x', type: primitive('i32') }], [{ name: null, type: primitive('u8') }]),
   popcnt: func([{ name: 'x', type: primitive('i32') }], [{ name: null, type: primitive('u8') }]),
+
+  // A terminated array scanned for its zero: its length, or the slice of it
+  cstr_len: func([{ name: 'z', type: pointer(array(primitive('u8'), ['!'])) }], [{ name: null, type: primitive('u32') }]),
+  cstr: func([{ name: 'z', type: pointer(array(primitive('u8'), ['!'])) }], [{ name: null, type: slice(primitive('u8')) }]),
 
   // A pointer as a !*T, trapping at the address 0
   nullable: func([{ name: 'p', type: pointer(primitive('u8')) }], [{ name: null, type: pointer(primitive('u8'), false, false, true) }]),

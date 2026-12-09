@@ -62,9 +62,9 @@ export function astToResolved(ast: AST.Type): ResolvedType {
       if (ast.size === 'expr') throw new Error(`an array length written as an expression cannot be resolved without context`)
       if (ast.size !== null) sizes.push(ast.size)
 
-      // Add framing specifiers (! for null-terminated, ? for LEB prefix)
+      // Add framing specifiers (! for terminated, # for counted)
       for (const spec of ast.specifiers) {
-        sizes.push(spec.kind === 'null' ? '!' : '?')
+        sizes.push(spec.kind === 'null' ? '!' : '#')
       }
 
       return array(element, sizes.length > 0 ? sizes : null)

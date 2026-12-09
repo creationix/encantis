@@ -3718,12 +3718,10 @@ export func f(n: u32) -> u32 => clear(n, n) + nope`
   })
 })
 
-describe('a fixed array for T makes [*]T, []T and *[N]T tables', () => {
+describe('a fixed array for T is an element in place', () => {
   const VEC = 'func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)\n'
-  const rowNote = (table: string) =>
-    `in a ${table} each element is a pointer to its row (reference 2.5): for packed rows use a struct with an array field, (cells: [3]i32), or *[3]i32 for the pointers`
 
-  test('an element used as T is refused, with a note that names the rule and the ways round it', () => {
+  test('an element used as T is the row, whether read, passed, looped over or reached through its address', async () => {
     const source = `${VEC}func get(comptime T: type, v: *Vec(T), i: u32) -> T => v.ptr[i]
 func keep(comptime T: type, x: T) -> T => x
 func pass(comptime T: type, v: *Vec(T)) -> T => keep(T, v.ptr[0])
@@ -3736,64 +3734,27 @@ func each(comptime T: type, s: []T) -> u32 {
   return n
 }
 func second(comptime T: type, p: *[2]T) -> T => p[1]
-export func a(v: *Vec([3]i32)) -> i32 => get(v, 0)[1] + pass(v)[0]
-export func b(s: [][3]i32) -> u32 => each(s)
-export func c(p: *[2][3]i32) -> i32 => second(p)[0]`
-    const result = check(source)
-    expect(result.errors.map(e => e.message)).toEqual([
-      'cannot assign *mut [3]i32 to [3]i32, in get(T = [3]i32)',
-      'argument 2: cannot assign *mut [3]i32 to [3]i32, in pass(T = [3]i32)',
-      'cannot assign *[3]i32 to [3]i32, in each(T = [3]i32)',
-      'cannot assign *[3]i32 to [3]i32, in second(T = [3]i32)',
-    ])
-    expect(result.errors.map(e => e.notes?.[0])).toEqual([
-      { offset: source.indexOf('v.ptr[i]'), message: rowNote('[*]mut [3]i32') },
-      { offset: source.indexOf('v.ptr[0]'), message: rowNote('[*]mut [3]i32') },
-      { offset: source.indexOf('x: T = e') + 'x: T = '.length, message: rowNote('[][3]i32') },
-      { offset: source.indexOf('p[1]'), message: rowNote('*[2][3]i32') },
-    ])
-    // The calls the instances were required from come after it.
-    expect(result.errors.map(e => e.notes?.[1]?.message)).toEqual(Array(4).fill('required from'))
-  })
-
-  test('an element reached through its address, or compared with a T, gets the note too', () => {
-    const source = `func at(comptime T: type, s: *[2]T) -> T {
+func at(comptime T: type, s: *[2]T) -> T {
   let p = &s[1]
   return p.*
 }
-func first(comptime T: type, s: []T) -> T {
-  if let p = &s[0] { return p.* }
-  return s[1] ?? s[0]
+func addr(comptime T: type, p: [*]T, i: u32) -> *T => &p[i]
+data grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
+data cells = mut [[7:i32, 8, 9], [10, 11, 12]]
+data vec: *mut Vec([3]i32) = mut (0 as [*]mut [3]i32, 2, 2)
+export func a() -> i32 {
+  vec.ptr = cells as [*]mut [3]i32
+  return get(vec, 1)[1] * 100 + pass(vec)[0]
 }
-func same(comptime T: type, s: *[2]T, x: T) -> bool => s[0] == x
-export func f(t: *[2][3]i32, u: [][3]i32) -> i32 => at(t)[0] + first(u)[1] + (same(t, [1, 2, 3]) as i32)`
-    const result = check(source)
-    expect(result.errors.map(e => e.message)).toEqual([
-      'cannot assign *[3]i32 to [3]i32, in at(T = [3]i32)',
-      'cannot assign *[3]i32 to [3]i32, in first(T = [3]i32)',
-      // A row is no optional: the fallback's index has to be resolved
-      // where it is taken (4.7), in an instance too.
-      "index 0 on [][3]i32 requires 'if let' or '??': a slice's length is only known at run time (rows are not optional), in first(T = [3]i32)",
-      'cannot assign *[3]i32 to [3]i32, in first(T = [3]i32)',
-      "'==' cannot be applied to *[3]i32 and [3]i32, in same(T = [3]i32)",
-    ])
-    expect(result.errors.map(e => e.notes?.[0]?.message)).toEqual([
-      rowNote('*[2][3]i32'), rowNote('[][3]i32'), 'required from', rowNote('[][3]i32'), rowNote('*[2][3]i32'),
-    ])
+export func b() -> u32 => each(grid)
+export func c() -> i32 => second(grid)[0] * 10 + at(grid)[2]
+export func d() -> i32 => addr(grid as [*][3]i32, 1)[2]`
+    expect(check(source).errors.map(e => e.message)).toEqual([])
+    const { a, b, c, d } = await run(source)
+    expect([a(), b(), c(), d()]).toEqual([1107, 2, 46, 6])
   })
 
-  // fix-round-2 types &p[i] of a many-pointer table as where the row pointer
-  // is, a **[M]T: at the merge of claude/dec-latetypes such an address,
-  // given where the generic wants a *T, lost the note it had on that branch.
-  test('the address of an element of a many-pointer table, where a *T is wanted, gets the note too', () => {
-    const source = `func at(comptime T: type, p: [*]T, i: u32) -> *T => &p[i]
-export func f(p: [*][3]i32) -> i32 => at(p, 1)[2]`
-    const result = check(source)
-    expect(result.errors.map(e => e.message)).toEqual(['cannot assign **[3]i32 to *[3]i32, in at(T = [3]i32)'])
-    expect(result.errors[0].notes?.[0]?.message).toBe(rowNote('[*][3]i32'))
-  })
-
-  test('a pointer to a T that is no element of a table gets no such note', () => {
+  test('a pointer to a T is no T', () => {
     const source = `func load(comptime T: type, p: *T) -> T => p
 export func f(p: *[3]i32) -> i32 => load(p)[0]`
     const result = check(source)
@@ -5100,21 +5061,19 @@ export func f(x: f64, n: u32) -> f64 => first(x, n) + (head(7, n as i32) + used(
 // pointers (reference 2.5, Nesting). An applied type is the type its body
 // names, so a table inside a generic type, or one that a type argument makes,
 // is a table by the same rule, and the instance is the table code by hand.
-describe('tables inside generic types, constructors and comptime functions', () => {
-  test('a generic struct with a table field, built by a constructor given a table', async () => {
-    const generic = `data cells8: *mut [2][3]u8 = mut [[1, 2, 3], [4, 5, 6]]
-data cells32: *mut [2][3]i32 = mut [[10, 20, 30], [40, 50, 60]]
+describe('arrays of arrays inside generic types, constructors and comptime functions', () => {
+  test('a generic struct with a nested array field, built by a constructor given one', async () => {
+    const generic = `data cells8 = mut [[1:u8, 2, 3], [4, 5, 6]]
+data cells32 = mut [[10:i32, 20, 30], [40, 50, 60]]
 func Board(comptime T: type) -> type => (cells: *mut [2][3]T, n: u32)
-func board(comptime T: type, m: *mut [2][3]T) -> Board(T) => Board(T)(m, m.len * 100 + sizeof(*mut [3]T))
+func board(comptime T: type, m: *mut [2][3]T) -> Board(T) => Board(T)(m, m.len * 100 + sizeof([3]T))
 func put(comptime T: type, b: Board(T), i: u32#2, j: u32#3, v: T) {
   b.cells[i][j] = v
 }
-func total(comptime T: type, b: Board(T)) -> T {
-  let t: T = 0
+func total(comptime T: type, b: Board(T)) -> (t: T) {
   for r in b.cells {
     t += r[0] + r[1] + r[2]
   }
-  return t
 }
 export func a(i: u32#2, j: u32#3, v: u8) -> u32 {
   let b = board(cells8)
@@ -5127,31 +5086,27 @@ export func c(i: u32#2, j: u32#3, v: i32) -> i32 {
   return total(b) * 1000 + b.n as i32
 }
 `
-    const byHand = `data cells8: *mut [2][3]u8 = mut [[1, 2, 3], [4, 5, 6]]
-data cells32: *mut [2][3]i32 = mut [[10, 20, 30], [40, 50, 60]]
+    const byHand = `data cells8 = mut [[1:u8, 2, 3], [4, 5, 6]]
+data cells32 = mut [[10:i32, 20, 30], [40, 50, 60]]
 type B32 = (cells: *mut [2][3]i32, n: u32)
 type B8 = (cells: *mut [2][3]u8, n: u32)
-func board32(m: *mut [2][3]i32) -> B32 => B32(m, m.len * 100 + sizeof(*mut [3]i32))
-func board8(m: *mut [2][3]u8) -> B8 => B8(m, m.len * 100 + sizeof(*mut [3]u8))
+func board32(m: *mut [2][3]i32) -> B32 => B32(m, m.len * 100 + sizeof([3]i32))
+func board8(m: *mut [2][3]u8) -> B8 => B8(m, m.len * 100 + sizeof([3]u8))
 func put32(b: B32, i: u32#2, j: u32#3, v: i32) {
   b.cells[i][j] = v
 }
 func put8(b: B8, i: u32#2, j: u32#3, v: u8) {
   b.cells[i][j] = v
 }
-func total32(b: B32) -> i32 {
-  let t: i32 = 0
+func total32(b: B32) -> (t: i32) {
   for r in b.cells {
     t += r[0] + r[1] + r[2]
   }
-  return t
 }
-func total8(b: B8) -> u8 {
-  let t: u8 = 0
+func total8(b: B8) -> (t: u8) {
   for r in b.cells {
     t += r[0] + r[1] + r[2]
   }
-  return t
 }
 export func a(i: u32#2, j: u32#3, v: u8) -> u32 {
   let b = board8(cells8)
@@ -5166,345 +5121,91 @@ export func c(i: u32#2, j: u32#3, v: i32) -> i32 {
 `
     await expectSameWasm(generic, byHand)
     const { a, c } = await run(generic)
-    // Row 1 of cells8 becomes [4, 5, 9]; n is N * 100 + the width of a row pointer.
+    // Row 1 of cells8 becomes [4, 5, 9]; n is N * 100 + the size of a row.
     expect(a(1, 2, 9)).toBe(9024)
-    expect(c(1, 0, 7)).toBe(177204)
+    expect(c(1, 0, 7)).toBe(177212)
   })
 
-  test('a generic type as the row: *[2]Row(T) and []Row(T) are tables, a range of one a slice of rows', async () => {
+  test('a generic type as the row: *[2]Row(T) and []Row(T) hold rows in place, a range of one a slice of rows', async () => {
     const generic = `data grid: *[2]Row(i32) = [[1, 2, 3], [4, 5, 6]]
 data lines: []Row(u16) = [[7, 8, 9], [1, 1, 1], [2, 0, 2]]
 func Row(comptime T: type) -> type => [3]T
-func pick(comptime T: type, s: []Row(T), i: u32, j: u32#3) -> T => if let r = s[i] { r[j] } else { 0 }
-func back(comptime T: type, m: *[2]Row(T), i: u32) -> *[3]T => m[i] ?? m[1]
+func pick(comptime T: type, s: []Row(T), i: u32, j: u32#3) -> T => if let r = &s[i] { r[j] } else { 0 }
+func back(comptime T: type, m: *[2]Row(T), i: u32) -> *[3]T => (&m[i]) ?? &m[1]
 func tail(comptime T: type, m: *[2]Row(T)) -> []Row(T) => m[1..2]
 export func a(i: u32, j: u32#3) -> u16 => pick(lines, i, j)
-export func b(i: u32, j: u32#3) -> i32 => back(grid, i)[j] * 10 + tail(grid).len as i32 + sizeof(*Row(i32)) as i32 * 100
+export func b(i: u32, j: u32#3) -> i32 => back(grid, i)[j] * 10 + tail(grid).len as i32 + sizeof(Row(i32)) as i32 * 100
 `
     const byHand = `data grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
 data lines: [][3]u16 = [[7, 8, 9], [1, 1, 1], [2, 0, 2]]
-func pick(s: [][3]u16, i: u32, j: u32#3) -> u16 => if let r = s[i] { r[j] } else { 0 }
-func back(m: *[2][3]i32, i: u32) -> *[3]i32 => m[i] ?? m[1]
+func pick(s: [][3]u16, i: u32, j: u32#3) -> u16 => if let r = &s[i] { r[j] } else { 0 }
+func back(m: *[2][3]i32, i: u32) -> *[3]i32 => (&m[i]) ?? &m[1]
 func tail(m: *[2][3]i32) -> [][3]i32 => m[1..2]
 export func a(i: u32, j: u32#3) -> u16 => pick(lines, i, j)
-export func b(i: u32, j: u32#3) -> i32 => back(grid, i)[j] * 10 + tail(grid).len as i32 + sizeof(*[3]i32) as i32 * 100
+export func b(i: u32, j: u32#3) -> i32 => back(grid, i)[j] * 10 + tail(grid).len as i32 + sizeof([3]i32) as i32 * 100
 `
     await expectSameWasm(generic, byHand)
     const { a, b } = await run(generic)
     expect([a(0, 1), a(2, 2), a(3, 0)]).toEqual([8, 2, 0])
-    expect([b(0, 2), b(5, 0)]).toEqual([431, 441])
+    expect([b(0, 2), b(5, 0)]).toEqual([1231, 1241])
   })
 
-  test('Vec([3]i32) holds row pointers, and Vec(*[3]i32) is a Vec of them', async () => {
-    // [*]mut T with T = [3]i32 is [*]mut [3]i32, a table: an element is a
-    // *mut [3]i32 at a stride of 4, not a [3]i32 at a stride of sizeof(T).
-    const generic = `data space = mut [0:u8; 64]
-data grid: *mut [3][3]i32 = mut [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+  test('Vec([3]i32) holds rows at a stride of 12, and Vec(*[3]i32) row pointers at a stride of 4', async () => {
+    const source = `data space = mut [0:u8; 64]
+data grid = mut [[1:i32, 2, 3], [4, 5, 6], [7, 8, 9]]
 func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 func at(comptime T: type, v: *Vec(T), i: u32) -> T => v.ptr[i]
-func row(comptime T: type, v: *Vec(T), i: u32) -> *mut T => v.ptr[i]
 func width(comptime T: type, v: *Vec(T)) -> u32 => (((&v.ptr[1]) as u32) - ((&v.ptr[0]) as u32)) * 100 + sizeof(T)
 export func a(i: u32, j: u32#3) -> i32 {
   let v = space as *mut Vec([3]i32)
-  v.* = Vec([3]i32)(grid, 3, 3)
-  return row(v, i)[j] * 1000 + width(v) as i32
+  v.* = Vec([3]i32)(grid as [*]mut [3]i32, 3, 3)
+  return (&v.ptr[i]).*[j] * 10000 + width(v) as i32
 }
 export func b(j: u32#3) -> i32 {
   let v = ((space as u32) + 16) as *mut Vec(*[3]i32)
   v.* = Vec(*[3]i32)(((space as u32) + 32) as [*]mut *[3]i32, 0, 3)
-  for r in grid {
-    v.ptr[2 - v.len] = r
+  for i in grid.len {
+    v.ptr[2 - v.len] = &grid[i]
     v.len += 1
   }
-  return at(v, 0)[j] * 10 + width(v) as i32
+  return at(v, 0)[j] * 1000 + width(v) as i32
 }
 `
-    const byHand = `data space = mut [0:u8; 64]
-data grid: *mut [3][3]i32 = mut [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
-type VecP = (ptr: [*]mut *[3]i32, len: u32, cap: u32)
-type VecR = (ptr: [*]mut [3]i32, len: u32, cap: u32)
-func at(v: *VecP, i: u32) -> *[3]i32 => v.ptr[i]
-func row(v: *VecR, i: u32) -> *mut [3]i32 => v.ptr[i]
-func widthR(v: *VecR) -> u32 => (((&v.ptr[1]) as u32) - ((&v.ptr[0]) as u32)) * 100 + sizeof([3]i32)
-func widthP(v: *VecP) -> u32 => (((&v.ptr[1]) as u32) - ((&v.ptr[0]) as u32)) * 100 + sizeof(*[3]i32)
-export func a(i: u32, j: u32#3) -> i32 {
-  let v = space as *mut VecR
-  v.* = VecR(grid, 3, 3)
-  return row(v, i)[j] * 1000 + widthR(v) as i32
-}
-export func b(j: u32#3) -> i32 {
-  let v = ((space as u32) + 16) as *mut VecP
-  v.* = VecP(((space as u32) + 32) as [*]mut *[3]i32, 0, 3)
-  for r in grid {
-    v.ptr[2 - v.len] = r
-    v.len += 1
-  }
-  return at(v, 0)[j] * 10 + widthP(v) as i32
-}
-`
-    await expectSameWasm(generic, byHand)
-    const { a, b } = await run(generic)
-    expect(a(1, 2)).toBe(6412)
-    expect(b(1)).toBe(484)
-    // What is written for any T and returns the element is refused for a row type, as by hand.
-    expect(errorsOf(`func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
-func at(comptime T: type, v: *Vec(T), i: u32) -> T => v.ptr[i]
-export func f(v: *Vec([3]i32)) -> i32 => at(v, 0)[0]`)).toEqual(['cannot assign *mut [3]i32 to [3]i32, in at(T = [3]i32)'])
+    expect(errorsOf(source)).toEqual([])
+    const { a, b } = await run(source)
+    expect([a(0, 0), a(2, 1)]).toEqual([11212, 81212])
+    expect(b(2)).toBe(9404)
   })
 
-  test('comptime functions given rows and tables, and filling a mutable table', async () => {
-    const generic = `data rows: [][3]i32 = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
-data board: *mut [2][3]u8 = mut [[0; 3]; 2]
-func fold(comptime R: type, s: []R, comptime f: (*R) -> i32) -> i32 {
-  let t = 0
-  for r in s {
-    t = t * 10 + f(r)
-  }
-  return t
-}
-func fill(comptime T: type, m: *mut [2][3]T, i: u32#2, comptime g: (u32, u32) -> T) {
-  let r = m[i]
-  for j in 3 {
-    r[j] = g(i, j)
-  }
-}
-func first(r: *[3]i32) -> i32 => r[0]
-func last(r: *[3]i32) -> i32 => r[2]
-func mul(i: u32, j: u32) -> u8 => ((i + 1) * (j + 2)) as u8
-export func a() -> i32 => fold(rows, first) * 1000 + fold(rows, last)
-export func b(i: u32#2, j: u32#3) -> u8 {
-  fill(board, 1, mul)
-  return board[i][j]
-}
-`
-    const byHand = `data rows: [][3]i32 = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
-data board: *mut [2][3]u8 = mut [[0; 3]; 2]
-func fold_first(s: [][3]i32) -> i32 {
-  let t = 0
-  for r in s {
-    t = t * 10 + first(r)
-  }
-  return t
-}
-func fold_last(s: [][3]i32) -> i32 {
-  let t = 0
-  for r in s {
-    t = t * 10 + last(r)
-  }
-  return t
-}
-func fill(m: *mut [2][3]u8, i: u32#2) {
-  let r = m[i]
-  for j in 3 {
-    r[j] = mul(i, j)
-  }
-}
-func first(r: *[3]i32) -> i32 => r[0]
-func last(r: *[3]i32) -> i32 => r[2]
-func mul(i: u32, j: u32) -> u8 => ((i + 1) * (j + 2)) as u8
-export func a() -> i32 => fold_first(rows) * 1000 + fold_last(rows)
-export func b(i: u32#2, j: u32#3) -> u8 {
-  fill(board, 1)
-  return board[i][j]
-}
-`
-    await expectSameWasm(generic, byHand)
-    const { a, b } = await run(generic)
-    expect(a()).toBe(147369)
-    // Row 1 is filled; row 0, its own row of zeros, is not.
-    expect([b(1, 2), b(0, 2)]).toEqual([8, 0])
-  })
-
-  test('a deeper table in a generic struct, and the table rules inside an instance', async () => {
-    const generic = `data cube: *[2][2][3]i32 = [[[1, 2, 3], [4, 5, 6]], [[7, 8, 9], [10, 11, 12]]]
-func Cube(comptime T: type) -> type => (m: *[2][2][3]T, tag: T)
-func at(comptime T: type, c: Cube(T), i: u32#2, j: u32#2, k: u32#3) -> T => c.m[i][j][k] + c.tag
-func widths(comptime T: type, c: Cube(T)) -> u32 => c.m.len * 100 + c.m[0].len * 10 + c.m[0][0].len
-export func a(i: u32#2, j: u32#2, k: u32#3) -> i32 => at(Cube(i32)(cube, 100), i, j, k)
-export func w() -> u32 => widths(Cube(i32)(cube, 0))
-`
-    const byHand = `data cube: *[2][2][3]i32 = [[[1, 2, 3], [4, 5, 6]], [[7, 8, 9], [10, 11, 12]]]
-type Cube = (m: *[2][2][3]i32, tag: i32)
-func at(c: Cube, i: u32#2, j: u32#2, k: u32#3) -> i32 => c.m[i][j][k] + c.tag
-func widths(c: Cube) -> u32 => c.m.len * 100 + c.m[0].len * 10 + c.m[0][0].len
-export func a(i: u32#2, j: u32#2, k: u32#3) -> i32 => at(Cube(cube, 100), i, j, k)
-export func w() -> u32 => widths(Cube(cube, 0))
-`
-    await expectSameWasm(generic, byHand)
-    const { a, w } = await run(generic)
-    expect([a(1, 0, 2), a(0, 1, 0)]).toEqual([109, 104])
-    expect(w()).toBe(223)
-
-    expect(errorsOf(`data grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
-func Board(comptime T: type) -> type => (cells: *[2][3]T, n: u32)
-func whole(comptime T: type, b: Board(T)) -> [2][3]T => b.cells.*
-func lit(comptime T: type, x: T) -> T {
-  let m: *[2][2]T = [[x, 1], [2, 3]]
-  return m[1][1]
-}
-func row(comptime T: type, b: Board(T), i: u32) -> *[3]T => b.cells[i]
-export func f(x: u8, i: u32) -> u8 => lit(x) + whole(Board(i32)(grid, 0))[0][0] as u8 + row(Board(i32)(grid, 0), i)[0] as u8`)).toEqual([
-      'a row of *[2][2]u8 is laid out at compile time: its values must be constants, in lit(T = u8)',
-      'cannot use .* on *[2][3]i32: a table holds pointers to rows that lie apart — load one row with [i].*, in whole(T = i32)',
-      "runtime index on *[2][3]i32 requires 'if let' or '??' (rows are not optional), in row(T = i32)",
-    ])
-  })
-})
-
-describe('method calls on tables', () => {
-  // What is said of a call with a receiver is what is said of the call
-  // written with the receiver as its first argument, at the same place.
-  const said = (source: string) => check(source).errors.map((e) => `${source.slice(e.offset, e.offset + 9)}: ${e.message}`)
-
-  test('a table written out with a row known only at run time is a literal as a receiver too, not a value without an address', () => {
-    const row = 'a row of *[2][3]i32 is laid out at compile time: its values must be constants'
-    const tsum = 'func tsum(m: *[2][3]i32) -> i32 => m[1][2]\n'
-    const g = 'func g(comptime T: type, m: *[2][3]T) -> T => m[1][0]\n'
-    for (const [method, plain] of [
-      [`${tsum}export func a(x: i32) -> i32 => [[x, 2, 3], [4, 5, 6]].tsum()`, `${tsum}export func a(x: i32) -> i32 => tsum([[x, 2, 3], [4, 5, 6]])`],
-      [`${tsum}export func a(x: i32) -> i32 => ([[1, 2, 3], [x, 5, 6]]).tsum()`, `${tsum}export func a(x: i32) -> i32 => tsum(([[1, 2, 3], [x, 5, 6]]))`],
-      [`${tsum}export func a(x: i32) -> i32 => [[x; 3]; 2].tsum()`, `${tsum}export func a(x: i32) -> i32 => tsum([[x; 3]; 2])`],
-      [`${g}export func a(x: i32) -> i32 => [[x, 1, 2], [3, 4, 5]].g(i32)`, `${g}export func a(x: i32) -> i32 => g(i32, [[x, 1, 2], [3, 4, 5]])`],
-    ]) {
-      expect(said(method)).toHaveLength(1)
-      expect(said(method)[0]).toEndWith(`: ${row}`)
-      expect(said(method)).toEqual(said(plain))
-    }
-  })
-
-  test('a row is the receiver as the row pointer m[i] is, and what a table has built in is a member', async () => {
-    const decls = `func sum(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
+  test('comptime functions given rows, and a row or its address as the receiver', async () => {
+    const source = `data grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
+data board = mut [[0:i32; 3]; 2]
+func rsum(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
 func fill(r: *mut [3]i32, v: i32) {
   for j in 3 {
     r[j] = v + (j as i32)
   }
 }
-func cell(m: *[2][3]i32, i: u32#2, j: u32#3) -> i32 => m[i][j]
-func double(n: u32) -> u32 => n * 2
-func firsts(rows: [][3]u16) -> (t: u32) {
-  t = 0
-  for r in rows {
-    t = t * 100 + (r[0] as u32)
-  }
-}
-data grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
-data board: *mut [2][3]i32 = mut [[0; 3]; 2]
-data rows: [][3]u16 = [[10, 20, 30], [40, 50, 60], [70, 80, 90]]
-data tab: *[3][3]u16 = [[11, 21, 31], [41, 51, 61], [71, 81, 91]]
-`
-    const method = `${decls}export func a(i: u32) -> i32 => (grid[i] ?? grid[0]).sum() * 100 + grid.cell(1, 2)
-export func b(v: i32) -> i32 {
-  board[0].fill(v)
-  board[1].fill(v * 10)
-  let s = 0:i32
-  for row in board {
-    s = s * 1000 + row.sum()
-  }
-  return s
-}
-export func c(i: u32) -> u32 => grid.len.double() * 100 + grid[0].len.double() * 10 + (if let r = rows[i] { r.len } else { 0 }) + tab[1..].firsts() * 1000
-`
-    const plain = `${decls}export func a(i: u32) -> i32 => sum(grid[i] ?? grid[0]) * 100 + cell(grid, 1, 2)
-export func b(v: i32) -> i32 {
-  fill(board[0], v)
-  fill(board[1], v * 10)
-  let s = 0:i32
-  for row in board {
-    s = s * 1000 + sum(row)
-  }
-  return s
-}
-export func c(i: u32) -> u32 => double(grid.len) * 100 + double(grid[0].len) * 10 + (if let r = rows[i] { r.len } else { 0 }) + firsts(tab[1..]) * 1000
-`
-    await expectSameWasm(method, plain)
-    const { a, b, c } = await run(method)
-    expect([a(1), a(2)]).toEqual([1506, 606])
-    expect(b(1)).toBe(6033)
-    // .len is 2 rows, a row's .len its 3 cells
-    expect([c(0), c(3)]).toEqual([4171463, 4171460])
-    expect(errorsOf(`func len(m: *[2][3]i32) -> u32 => 9\ndata grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]\nexport func f() -> u32 => grid.len()`)).toEqual([
-      "cannot call non-function type: u32 ('len' is a field here, and a field wins over the function 'len': write len(...))",
-    ])
-  })
-
-  test('a table, a flat array, a row and a slice are each the receiver of the function that takes them', async () => {
-    const data = `data t: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
-data s: *[6]i32 = [13, 14, 15, 16, 17, 18]
-data u: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
-data flat: []i32 = [7, 8, 9, 10]
-`
-    const shared = `func corner_t(m: *[2][3]i32) -> i32 => m[1][2] * 100 + m[0][0]
-func corner_s(m: *[6]i32) -> i32 => m[5] * 10000 + m[2]
-func view_t(m: [][3]i32) -> u32 => m.len * 10 + sizeof(*[3]i32)
-func view_s(m: []i32) -> u32 => 1000 + m.len
-func pick_r(r: *[3]i32) -> i32 => r[2]
-func pick_s(r: []i32) -> i32 => 100 + (r.len as i32)
-${data}export func a() -> i32 => t.corner_t() + s.corner_s() + u.corner_t()
-export func b() -> u32 => t.view_t() * 1000000 + flat.view_s() * 1000 + s.view_s()
-export func c(i: u32#2) -> i32 => t[i].pick_r() * 1000 + flat.pick_s() + u[0].corner_row()
-func corner_row(r: *mut [3]i32) -> i32 => r[0] * 10000
-`
-    const byHand = `func corner_t(m: *[2][3]i32) -> i32 => m[1][2] * 100 + m[0][0]
-func corner_s(m: *[6]i32) -> i32 => m[5] * 10000 + m[2]
-func view_t(m: [][3]i32) -> u32 => m.len * 10 + sizeof(*[3]i32)
-func view_s(m: []i32) -> u32 => 1000 + m.len
-func pick_r(r: *[3]i32) -> i32 => r[2]
-func pick_s(r: []i32) -> i32 => 100 + (r.len as i32)
-${data}export func a() -> i32 => corner_t(t) + corner_s(s) + corner_t(u)
-export func b() -> u32 => view_t(t) * 1000000 + view_s(flat) * 1000 + view_s(s)
-export func c(i: u32#2) -> i32 => pick_r(t[i]) * 1000 + pick_s(flat) + corner_row(u[0])
-func corner_row(r: *mut [3]i32) -> i32 => r[0] * 10000
-`
-    await expectSameWasm(shared, byHand)
-    const { a, b, c } = await run(shared)
-    expect(a()).toBe(181217)
-    // the table is a slice of 2 rows, the flat slice 4 elements and the flat array 6
-    expect(b()).toBe(25005006)
-    expect(c(1)).toBe(16104)
-    // A row of a mutable table is passed for the const pointer.
-    expect(errorsOf(`func pick(r: *[3]i32) -> i32 => r[2]\n${data}export func a() -> i32 => u[1].pick()`)).toEqual([])
-  })
-
-  test('a row decides T of a generic *[3]T or []T, and a table decides T of *[2][3]T and R of *[2]R', async () => {
-    const data = `data grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
-data bytes: *[2][3]u8 = [[7, 8, 9], [10, 11, 12]]
-`
-    const generic = `func total(comptime T: type, r: *[3]T) -> T => r[0] + r[1] + r[2]
-func first(comptime T: type, xs: []T) -> T => xs[0] ?? 0
-func cell(comptime T: type, m: *[2][3]T, i: u32#2, j: u32#3) -> T => m[i][j]
-func rowlen(comptime R: type, m: *[2]R, i: u32#2) -> u32 => m[i].len * 10 + (((&m[1]) as u32) - ((&m[0]) as u32))
 func fold(comptime T: type, m: *[2][3]T, comptime f: (*[3]T) -> T) -> (t: T) {
-  t = 0
-  for row in m {
-    t += row.f()
+  for i in m.len {
+    t += (&m[i]).f()
   }
 }
-func rsum(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
-${data}export func a() -> i32 => grid[1].total() * 100 + grid[0].first() + grid.cell(1, 0) * 10000 + grid.fold(rsum) * 1000000
-export func b() -> u32 => (bytes[1].total() as u32) + (bytes.cell(0, 2) as u32) * 1000 + grid.rowlen(1) * 100000 + bytes.rowlen(0) * 10000000
-`
-    const byHand = `func total_i32(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
-func total_u8(r: *[3]u8) -> u8 => r[0] + r[1] + r[2]
-func first_i32(xs: []i32) -> i32 => xs[0] ?? 0
-func cell_i32(m: *[2][3]i32, i: u32#2, j: u32#3) -> i32 => m[i][j]
-func cell_u8(m: *[2][3]u8, i: u32#2, j: u32#3) -> u8 => m[i][j]
-func rowlen_i32(m: *[2][3]i32, i: u32#2) -> u32 => m[i].len * 10 + (((&m[1]) as u32) - ((&m[0]) as u32))
-func rowlen_u8(m: *[2][3]u8, i: u32#2) -> u32 => m[i].len * 10 + (((&m[1]) as u32) - ((&m[0]) as u32))
-func fold_i32_rsum(m: *[2][3]i32) -> (t: i32) {
-  t = 0
-  for row in m {
-    t += rsum(row)
-  }
+func cell(comptime T: type, m: *[2][3]T, i: u32#2, j: u32#3) -> T => m[i][j]
+func rowlen(comptime R: type, m: *[2]R) -> u32 => m[1].len * 10 + (((&m[1]) as u32) - ((&m[0]) as u32))
+export func a() -> i32 => grid.fold(rsum) * 1000 + grid.cell(1, 0) * 10 + (&grid[0]).rsum()
+export func b(v: i32) -> i32 {
+  (&board[0]).fill(v)
+  (&board[1]).fill(v * 10)
+  return board.fold(rsum)
 }
-func rsum(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
-${data}export func a() -> i32 => total_i32(grid[1]) * 100 + first_i32(grid[0]) + cell_i32(grid, 1, 0) * 10000 + fold_i32_rsum(grid) * 1000000
-export func b() -> u32 => (total_u8(bytes[1]) as u32) + (cell_u8(bytes, 0, 2) as u32) * 1000 + rowlen_i32(grid, 1) * 100000 + rowlen_u8(bytes, 0) * 10000000
+export func c() -> u32 => grid.rowlen() + grid.len * 1000
 `
-    await expectSameWasm(generic, byHand)
-    const { a, b } = await run(generic)
-    expect(a()).toBe(21041501)
-    // The rows in the instance are 4 bytes apart, a row pointer each, not sizeof(R)
-    expect(b()).toBe(343409033)
+    expect(errorsOf(source)).toEqual([])
+    const { a, b, c } = await run(source)
+    expect(a()).toBe(21046)
+    expect(b(1)).toBe(39)
+    expect(c()).toBe(2042)
   })
 })
 

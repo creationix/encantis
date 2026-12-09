@@ -378,6 +378,7 @@ function removedForm(source: string, pos: number): string | null {
   if (/^i(128|256|512)(?!\w)/.test(here)) return `${here.slice(0, 4)} was removed: the wide integers are unsigned, u128, u256 and u512`
   if (/^(int|float)\(/.test(here)) return `${here.startsWith('int') ? 'int(N)' : 'float(N)'} was removed: the type of a constant is not written`
   if (/^_\s*\]/.test(here) && before.endsWith('[')) return '[_]T was removed: write the length, [3]T'
+  if (/^\?\s*\]/.test(here) && before.endsWith('[')) return '[?]T was removed: a counted array is *[#]T, its u32 count just before its elements'
   if (here.startsWith('|') && /[-+*]$/.test(before)) return 'saturating operators (+| -| *|) were removed: compute in a wider type and clamp with min and max'
   if (here.startsWith('`')) return 'template literals were removed: write the pieces as a list, &["Hi ", name, "!"]'
   if (here.startsWith('{') && /(^|\W)test$/.test(before)) return 'a test needs a name: test "what it checks" { ... }'

@@ -92,9 +92,9 @@ export interface SliceRT {
 // Array size specifier - can be a number or a framing marker
 // Numbers are compile-time known sizes, strings are framing:
 // - "_" = inferred at compile-time
-// - "!" = null-terminated (runtime sentinel)
-// - "?" = LEB128 prefix (runtime length header)
-export type ArraySize = number | '_' | '!' | '?'
+// - "!" = terminated: ends at its first zero element (*[!]T)
+// - "#" = counted: a u32 count just before the elements (*[#]T)
+export type ArraySize = number | '_' | '!' | '#'
 
 // Array type: [N]T, [N,M]T, [_]T, [!]T, [?]T
 // This is a value type (not a pointer). Use *[N]T (PointerRT wrapping ArrayRT) for pointer-to-array.
@@ -277,12 +277,12 @@ export interface FieldPlace {
    [_]T → { kind: 'array', element: T, sizes: ["_"] } // used for comptime
    [N]T → { kind: 'array', element: T, sizes: [N] }
    [!]T → { kind: 'array', element: T, sizes: ["!"] }
-   [?]T → { kind: 'array', element: T, sizes: ["?"] }
+   [#]T → { kind: 'array', element: T, sizes: ["#"] }
    [*]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: null } }
   *[N]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: [N] } }
   *[_]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: ["_"] } }
   *[!]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: ["!"] } }
-  *[?]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: ["?"] } }
+  *[#]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: ["#"] } }
 *[N,M]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: [N,M] } }
 *[!,!]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: ["!","!"] } }
 
@@ -426,35 +426,7 @@ export function isValueArray(t: ArrayRT): boolean {
   return t.sizes !== null && t.sizes.length === 1 && typeof t.sizes[0] === 'number'
 }
 
-// A pointer or slice whose element is an array (*[N][M]T, [][M]T, [*][M]T,
-// and rows that are framed or packed: *[N][!]T, *[N][AxB]T) is a table: each
-// element is a pointer to its row, which is laid out on its own, as the data
-// packer lays out the literal. A fixed array that is a field of a struct, or a
-// value in registers, lies in place instead. Returns the row pointer an
-// element is (*[M]T, *mut [M]T in a mutable table), or null when the type
-// isn't a table. *[NxM]T is one packed block, not a table.
-export function tableRow(t: ResolvedType): PointerRT | null {
-  const u = unwrap(t)
-  const pointee = pointeeArray(u)
-  let element: ResolvedType
-  if (u.kind === 'slice') {
-    element = u.element
-  } else if (u.kind === 'pointer' && pointee && (pointee.sizes === null || pointee.sizes.length === 1)) {
-    element = pointee.element
-  } else {
-    return null
-  }
-  const row = unwrap(element)
-  if (!isRowArray(row)) return null
-  return pointer(row, u.mutable)
-}
 
-// An array type that, as the element of a pointer or slice, is a row laid
-// out on its own: one with a size, fixed ([M]T), framed ([!]T) or packed
-// ([AxB]T). The size of a row a literal gives ([_]T) is still to be known.
-export function isRowArray(t: ResolvedType): t is ArrayRT {
-  return t.kind === 'array' && t.sizes !== null && t.sizes.length > 0 && !t.sizes.includes('_')
-}
 
 // The array a null-terminated pointer reads (the [!]T of a *[!]T, or the
 // [!]T itself, which is held as its pointer), or null for any other type.
@@ -464,9 +436,17 @@ export function framedArray(t: ResolvedType): ArrayRT | null {
   return array.kind === 'array' && array.sizes?.length === 1 && array.sizes[0] === '!' ? array : null
 }
 
+// The array a counted pointer reads (the [#]T of a *[#]T), or null for any
+// other type.
+export function countedArray(t: ResolvedType): ArrayRT | null {
+  const u = unwrap(t)
+  const array = u.kind === 'pointer' ? unwrap(u.pointee) : u
+  return array.kind === 'array' && array.sizes?.length === 1 && array.sizes[0] === '#' ? array : null
+}
+
 // Helper to check if a size is a framing specifier
-export function isFraming(size: ArraySize): size is '!' | '?' {
-  return size === '!' || size === '?'
+export function isFraming(size: ArraySize): size is '!' | '#' {
+  return size === '!' || size === '#'
 }
 
 export function tuple(fields: ResolvedField[]): TupleRT {
@@ -1158,8 +1138,8 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     }
   }
 
-  // Pointer-to-array can coerce to framed array: *[N]T -> [!]T, [?]T
-  if (t.kind === 'array' && t.sizes?.some(s => s === '!' || s === '?') &&
+  // Pointer-to-array can coerce to framed array: *[N]T -> [!]T
+  if (t.kind === 'array' && t.sizes?.some(s => s === '!') &&
       sPointee?.kind === 'array') {
     const elemResult = typeAssignResult(t.element, sPointee.element)
     if (elemResult.compatible && elemResult.lossiness === 'lossless' && elemResult.reinterpret) {
@@ -1812,6 +1792,13 @@ export function byteSize(t: ResolvedType): number | null {
 // The alignment a value of a type wants in memory, up to 8 bytes: a number's
 // size, 4 for a pointer or a slice, a struct's or an array's widest part
 // (reference 3.2, `data name @ address`).
+// The bytes before the first element of a counted array (*[#]T): its u32
+// count, and before it the padding that aligns elements wider than 4 bytes
+// (5.18): as many bytes as an element is aligned to, 4 at least
+export function countedHeader(element: ResolvedType): number {
+  return Math.max(alignOf(element), 4)
+}
+
 export function alignOf(t: ResolvedType): number {
   const u = unwrap(t)
   switch (u.kind) {

@@ -123,7 +123,7 @@ def level_count = 5
 // a wall, anything else floor. A table: each row is a pointer to its string,
 // so a row written in several levels is stored once, and a row that isn't 24
 // bytes is a compile error.
-type Level = (sx: u8, sy: u8, rows: *[map_h][map_w]u8)
+type Level = (sx: u8, sy: u8, rows: *[map_h]*[map_w]u8)
 
 data levels: *[level_count]Level = [
   // First Light
@@ -414,8 +414,7 @@ func update_wisps(dt: f32) {
   let p: *Player = &world.player
   let pace = 1.4 + world.round as f32 * 0.3 + world.level as f32 * 0.12
   let alive: u32 = 0
-  for i in max_wisps {
-    let w = &world.wisps[i]
+  for &w in world.wisps {
     continue when !w.alive
     w.age += dt
     let dx = p.x - w.x
@@ -473,8 +472,7 @@ func update_sparks(dt: f32) {
   for i in max_sparks {
     if world.sparks[i].alive { shown += 1 }
   }
-  for i in max_sparks {
-    let s = &world.sparks[i]
+  for &s in world.sparks {
     if !s.alive {
       continue when shown >= world.goal
       let (x, y) = open_tile(3.0)
@@ -502,8 +500,7 @@ func update_sparks(dt: f32) {
 }
 
 func update_motes(dt: f32) {
-  for i in max_motes {
-    let m = &world.motes[i]
+  for &m in world.motes {
     continue when m.life <= 0.0
     m.life -= dt
     m.x += m.vx * dt

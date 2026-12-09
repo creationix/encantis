@@ -33,10 +33,10 @@ data as_many_ptr: [*]u8 = "hello, world"
 // Explicit fixed-size pointer
 data as_fixed: *[12]u8 = "hello, world"
 
-// === Tables: *[N][M]T, a pointer to each row (see tables.ents) ===
+// === Arrays of arrays: *[N][M]T, rows in place (see tables.ents) ===
 
-// 3x3 matrix: three row pointers, each to three i32 values
-// Indexing peels one dimension: matrix[row] -> *[3]i32
+// 3x3 matrix: three rows of three i32 values, one after another
+// Indexing peels one dimension: matrix[row] -> [3]i32, &matrix[row] -> *[3]i32
 data matrix: *[3][3]i32 = [
   [1, 2, 3],
   [4, 5, 6],
@@ -88,8 +88,8 @@ test "slices" {
 }
 
 test "null-terminated" {
-  assert (as_cstr[0] ?? 0) == 'h'
-  assert as_cstr.len == 12             // scans for the null terminator
+  assert (cstr(as_cstr)[0] ?? 0) == 'h'  // a slice of it, its length scanned for
+  assert cstr_len(as_cstr) == 12       // scans for the null terminator
   assert as_cstr.ptr[12] == 0          // which a [*]u8 reads unchecked
 }
 
@@ -116,5 +116,5 @@ test "nested string arrays" {
   assert names.len == 3
   assert (names[1] ?? "").len == 3
   assert c_names.len == 3
-  assert (c_names[2] ?? "").len == 7        // scanned for its zero byte
+  assert cstr_len(c_names[2] ?? "") == 7    // scanned for its zero byte
 }

@@ -149,6 +149,11 @@ describe('formatter', () => {
     expect(formatted).toBe("def k: u32 = 3\ndata t = [3:u32, 1]\nfunc f(a: i32, c: *mut u8) -> (s: i32) {\n  let p = P(x: 1.5, y: -2:f32, n:)\n  let c = 'a':u8\n  let w = a[0]:i64 * b:i64 + (a):u32\n  assert w:i64 == 3:i64\n}\nfunc g(\n  x: u32,\n  y: u32,\n) {}\n")
   })
 
+  test('the & of an element address loop stands against its name', () => {
+    const formatted = formatEncantis('func f(s: []u8) {\n  for i ,  & x in s { f(x) }\n  for &  y in s { f(y) }\n}\n')
+    expect(formatted).toBe('func f(s: []u8) {\n  for i, &x in s { f(x) }\n  for &y in s { f(y) }\n}\n')
+  })
+
   test('a method call is spaced like a member followed by a call', () => {
     const formatted = formatEncantis('func f(v: *mut V)->u32=>v . items( ) .hash ( ).min( v.u32s ,2 )\n')
     expect(formatted).toBe('func f(v: *mut V) -> u32 => v.items().hash().min(v.u32s, 2)\n')

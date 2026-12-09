@@ -234,7 +234,7 @@
         },
         {
           "name": "support.function.encantis",
-          "match": "\\b(sizeof|sqrt|abs|ceil|floor|trunc|nearest|min|max|copysign|clz|ctz|popcnt|mul_hi|memory-size|memory-grow)(?![a-zA-Z0-9_])"
+          "match": "\\b(sizeof|sqrt|abs|ceil|floor|trunc|nearest|min|max|copysign|clz|ctz|popcnt|mul_hi|memory-size|memory-grow|cstr_len|cstr|nullable)(?![a-zA-Z0-9_])"
         },
         {
           "name": "punctuation.accessor.tuple.encantis",

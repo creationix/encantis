@@ -13,10 +13,9 @@
 // Each element type is its own copy of each function (push<u32>,
 // push<<x:i32|y:i32>>), and a type the program never pushes costs nothing.
 //
-// An element that is a fixed array, Vec([3]i32), is a table: ptr is a
-// [*]mut [3]i32, whose elements are pointers to rows (reference 2.5), so a
-// push of a [3]i32 is refused in the instance. A struct with an array field
-// lies in place: Vec((cells: [3]i32)) holds packed rows of 12 bytes.
+// An element that is a fixed array lies in place (reference 2.5): ptr of a
+// Vec([3]i32) is a [*]mut [3]i32, rows of 12 bytes one after another, and
+// so is it for a struct with an array field, Vec((cells: [3]i32)).
 
 import "./stack" (
   "mark" func mark() -> u32
@@ -140,8 +139,8 @@ test "structs" {
   assert path.len == 4
 }
 
-// A fixed array is a table of rows when it is an element; in a struct of one
-// field it lies in place.
+// A fixed array lies in place as an element, and so does a struct of one
+// field that holds one.
 type Row = (cells: [3]i32)
 
 test "packed rows through a struct of one field" {

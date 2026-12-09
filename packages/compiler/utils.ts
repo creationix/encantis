@@ -46,35 +46,6 @@ export function concatBytes(parts: Uint8Array[]): Uint8Array {
   return result
 }
 
-// === LEB128 encoding ===
-
-/** Encode unsigned integer as LEB128 */
-export function encodeLEB128(value: number): Uint8Array {
-  const bytes: number[] = []
-  do {
-    let byte = value & 0x7f
-    value >>>= 7
-    if (value !== 0) byte |= 0x80
-    bytes.push(byte)
-  } while (value !== 0)
-  return new Uint8Array(bytes)
-}
-
-/** Decode unsigned LEB128 to number */
-export function decodeLEB128(bytes: Uint8Array, offset = 0): { value: number; bytesRead: number } {
-  let value = 0
-  let shift = 0
-  let bytesRead = 0
-  while (offset + bytesRead < bytes.length) {
-    const byte = bytes[offset + bytesRead]
-    value |= (byte & 0x7f) << shift
-    bytesRead++
-    if ((byte & 0x80) === 0) break
-    shift += 7
-  }
-  return { value, bytesRead }
-}
-
 // === Integer serialization (little-endian) ===
 
 /** Serialize integer to little-endian bytes */

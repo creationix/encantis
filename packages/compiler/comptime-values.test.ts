@@ -459,8 +459,8 @@ describe('the grammar', () => {
 
   test('a near miss of a bracket form of before is the syntax error it was', () => {
     const expected = (text: string) => parse(`func f(p: ${text}) -> u32 => 0`).errors.map((e) => e.message.split('\n').find((l) => l.includes('Expected')))
-    expect(expected('[*:0]u8')).toEqual(['Expected "?", "!", or a digit'])
-    expect(expected('[*!]u8')).toEqual(['Expected "?", "!", or a digit'])
+    expect(expected('[*:0]u8')).toEqual(['Expected "#", "!", or a digit'])
+    expect(expected('[*!]u8')).toEqual(['Expected "#", "!", or a digit'])
     expect(expected('*[!u8]')).toEqual(['Expected "]"'])
     expect(expected('[!:u8]')).toEqual(['Expected "]"'])
   })
@@ -528,11 +528,13 @@ describe('lengths and bounds in hand-written code', () => {
     expect(instancesOf('func len(comptime n: u32, p: *[n]u8) -> u32 => n\ndef m = ~0:u8\nexport func e(p: *[m]u8) -> u32 => len(~0:u8, p) + len(p)')).toEqual(['len<255>'])
   })
 
-  test('behind a pointer, an array of arrays is a table of row pointers, and its size is theirs', () => {
-    expect(errorsOf('export func f(t: *[65536][65537]u8, i: u32#65536) -> u32 => t[i].len\nfunc tr(comptime n: u32, comptime T: type, t: *[n]T) -> u32 => t.len\nexport func g(t: *[65536][65537]u8) -> u32 => tr(t)')).toEqual([])
-    // Held by value, it is n rows of m; n row pointers are 4 bytes each.
+  test('an array of arrays is nested behind a pointer too, and a table of row pointers is not', () => {
+    expect(errorsOf('export func f(t: *[65536]*[65537]u8, i: u32#65536) -> u32 => t[i].len\nfunc tr(comptime n: u32, comptime T: type, t: *[n]T) -> u32 => t.len\nexport func g(t: *[65536]*[65537]u8) -> u32 => tr(t)')).toEqual([])
+    expect(errorsOf('export func f(t: *[65536][65537]u8) -> u32 => t.len')).toEqual([
+      'array [65536][65537]u8 is too large: 4295032832 bytes, more than the 4294967295 a 32-bit memory addresses',
+    ])
+    // Held by value, it is n rows of m as well.
     expect(errorsOf('export func f() -> u32 => sizeof([65536][65537]u8)\nexport func g(t: *[1073741824][2]u8) -> u32 => t.len')).toEqual([
-      'array [1073741824][2]u8 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses',
       'array [65536][65537]u8 is too large: 4295032832 bytes, more than the 4294967295 a 32-bit memory addresses',
     ])
   })

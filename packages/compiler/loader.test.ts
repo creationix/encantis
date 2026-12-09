@@ -658,13 +658,16 @@ test "laid over a struct of the same shape, and over the type itself" {
   // push, which stores a T there and computes the storage in sizeof(T), is
   // refused for it, never compiled to something that is wrong. A struct of
   // one field lies in place.
-  test('Vec([3]i32) is refused in push with the table rule, and Vec((cells: [3]i32)) is packed', async () => {
+  test('Vec([3]i32) holds rows in place, as Vec((cells: [3]i32)) does', async () => {
     const files = {
       ...LIB,
-      'rows.ents': `${VEC}export func f(r: *[3]i32) -> u32 {
-  let rows = vec([3]i32, 2)
-  rows.push(r.*)
-  return rows.len
+      'rows.ents': `${VEC}export func f(n: i32) -> i32 {
+  let rows = vec([3]i32, 1)
+  for i in 3 {
+    rows.push([n, i as i32, 7])
+  }
+  let words = rows.ptr as [*]i32
+  return words[8] + words[3] * 10
 }
 `,
       'packed.ents': `${VEC}type Row = (cells: [3]i32)
@@ -679,16 +682,11 @@ export func f(n: i32) -> i32 {
 `,
     }
     await inDir(files, async (dir) => {
-      const { check } = await program(join(dir, 'rows.ents'))
-      const errors = check.results.get(join(dir, 'lib', 'vec.ents'))?.errors ?? []
-      expect(errors.map((e) => e.message)).toEqual(['cannot assign [3]i32 to *mut [3]i32, in push(T = [3]i32)'])
-      expect(errors[0].notes?.[0].message).toStartWith('in a [*]mut [3]i32 each element is a pointer to its row (reference 2.5)')
-      expect(check.results.get(join(dir, 'rows.ents'))?.errors.map((e) => e.message)).toEqual([
-        'push(T = [3]i32) cannot be instantiated: cannot assign [3]i32 to *mut [3]i32 (vec.ents:57:18)',
-      ])
-      const instance = await instantiate(join(dir, 'packed.ents'))
       // Rows of 12 bytes one after another: word 8 is the last row's 7, word 3 the second row's n.
-      expect((instance.exports.f as (n: number) => number)(5)).toBe(57)
+      for (const file of ['rows.ents', 'packed.ents']) {
+        const instance = await instantiate(join(dir, file))
+        expect((instance.exports.f as (n: number) => number)(5)).toBe(57)
+      }
     })
   })
 

@@ -287,52 +287,6 @@ describe('type inference', () => {
     })
   })
 
-  describe('framing specifiers (! and ?)', () => {
-    // TODO: These tests need semantic work - string literals are [*N]u8 (many-pointers)
-    // and can't directly coerce to *[?]u8 or *[!]u8 (pointers to framed arrays)
-    test.skip('*[?]u8 for LEB128-prefixed string', () => {
-      const result = checkModule(`
-        func main() {
-          let a: *[?]u8 = "hello"
-        }
-      `)
-      expect(result.errors).toHaveLength(0)
-      const aOffset = result.symbolDefOffsets.get('a')
-      if (aOffset) {
-        const aType = result.types.get(typeKey(aOffset, 'IdentPattern'))
-        expect(typeToString(aType!)).toBe('*[?]u8')
-      }
-    })
-
-    test.skip('*[!]u8 for null-terminated string', () => {
-      const result = checkModule(`
-        func main() {
-          let a: *[!]u8 = "hello"
-        }
-      `)
-      expect(result.errors).toHaveLength(0)
-      const aOffset = result.symbolDefOffsets.get('a')
-      if (aOffset) {
-        const aType = result.types.get(typeKey(aOffset, 'IdentPattern'))
-        expect(typeToString(aType!)).toBe('*[!]u8')
-      }
-    })
-
-    test.skip('*[?]u8 for LEB128-prefixed array', () => {
-      const result = checkModule(`
-        func main() {
-          let arr: *[?]u8 = [1, 2, 3]
-        }
-      `)
-      expect(result.errors).toHaveLength(0)
-      const offset = result.symbolDefOffsets.get('arr')
-      if (offset) {
-        const type = result.types.get(typeKey(offset, 'IdentPattern'))
-        expect(typeToString(type!)).toBe('*[?]u8')
-      }
-    })
-  })
-
   describe('comptime list behavior', () => {
     test('string literal without annotation gets concrete length', () => {
       const result = checkModule(`
@@ -1322,10 +1276,10 @@ describe('writes through pointers', () => {
   })
 })
 
-describe('tables', () => {
-  // *[N][M]T, [][M]T and [*][M]T hold pointers to rows laid out apart: an
-  // element is a row pointer, *[M]T.
-  const tables = `
+describe('arrays of arrays', () => {
+  // *[N][M]T, [][M]T and [*][M]T point at rows of M in place: an element is
+  // a row, [M]T, and &m[i] its address, *[M]T.
+  const nested = `
     data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]
     data board: *mut [2][3]i32 = mut [[0; 3]; 2]
     data rows: [][2]i32 = [[7, 1], [3, 4], [5, 6]]
@@ -1335,26 +1289,27 @@ describe('tables', () => {
     data fixed: *[3]i32 = [1, 2, 3]
     data pair: *[2]i32 = [5, 6]
   `
-  const check = (body: string, params = '') => checkModule(`${tables}\nfunc f(${params}) {\n${body}\n}`)
+  const check = (body: string, params = '') => checkModule(`${nested}\nfunc f(${params}) {\n${body}\n}`)
   const errs = (body: string, params = '') => check(body, params).errors.map(e => e.message)
   const letType = (value: string, params = '') => {
-    const source = `${tables}\nfunc f(${params}) {\nlet r = ${value}\n}`
+    const source = `${nested}\nfunc f(${params}) {\nlet r = ${value}\n}`
     const result = checkModule(source)
     expect(result.errors.map(e => e.message)).toEqual([])
     return typeAt(result, source.indexOf('let r =') + 4)
   }
 
-  test('an element is a pointer to its row', () => {
-    expect(letType('grid[1]')).toBe('*[3]i32')
-    expect(letType('board[1]')).toBe('*mut [3]i32')
-    expect(letType('rows[i] ?? pair', 'i: u32')).toBe('*[2]i32')
-    expect(letType('many[5]')).toBe('*[2]i32')
-    expect(letType('cube[1]')).toBe('*[2][2]i32')
-    expect(letType('cube[1][0]')).toBe('*[2]i32')
+  test('an element is its row, and its address a pointer to the row', () => {
+    expect(letType('grid[1]')).toBe('[3]i32')
+    expect(letType('board[1]')).toBe('[3]i32')
+    expect(letType('many[5]')).toBe('[2]i32')
+    expect(letType('cube[1]')).toBe('[2][2]i32')
     expect(letType('grid[1][2]')).toBe('i32')
     expect(letType('grid[i][j]', 'i: u32#2, j: u32#3')).toBe('i32')
-    expect(letType('&grid[1]')).toBe('**[3]i32')
-    // A fixed array that is a field of a struct lies in place.
+    expect(letType('&grid[1]')).toBe('*[3]i32')
+    expect(letType('&board[1]')).toBe('*mut [3]i32')
+    expect(letType('&cube[1][0]')).toBe('*[2]i32')
+    expect(letType('(&rows[i]) ?? pair', 'i: u32')).toBe('*[2]i32')
+    // A fixed array that is a field of a struct lies in place too.
     expect(letType('ps[1].v', 'ps: *[2](k: u8, v: [2]i32)')).toBe('[2]i32')
   })
 
@@ -1363,41 +1318,35 @@ describe('tables', () => {
     expect(errs('let a = grid[i][j]', 'i: u32#3, j: u32#3')).toEqual([
       'index type u32#3 may exceed *[2][3]i32 bounds (max index 2 >= 2) — narrow the index range to fit',
     ])
-    expect(errs('let a = grid[0][j]', 'j: u32#4')).toEqual([
-      'index type u32#4 may exceed *[3]i32 bounds (max index 3 >= 3) — narrow the index range to fit',
-    ])
     expect(errs('let a = grid[2][0]')).toEqual(['index 2 out of bounds for *[2][3]i32'])
   })
 
-  test('a row has no optional type: an unproven row index is resolved where it is taken', () => {
-    const unresolved = (table: string) => `runtime index on ${table} requires 'if let' or '??' (rows are not optional)`
-    expect(errs('let r = grid[i]', 'i: u32')).toEqual([unresolved('*[2][3]i32')])
-    expect(errs('let r = rows[i][0]', 'i: u32')).toEqual([unresolved('[][2]i32')])
+  test('an unproven row index is resolved where the row is taken', () => {
+    expect(errs('let r = rows[i][0]', 'i: u32')).toEqual([
+      "runtime index on [][2]i32 requires 'if let' or '??' (no optional type for [2]i32)",
+    ])
     // ?? and if let resolve the index they are given, not the row it is taken from.
-    expect(errs('let r = grid[i][0] ?? 0', 'i: u32')).toEqual([unresolved('*[2][3]i32')])
-    expect(errs('let r = grid[0][j] ?? 0\nlet s = grid[i] ?? spare', 'i: u32, j: u32')).toEqual([])
-    expect(errs('if let r = rows[i] { let x = r[1] }', 'i: u32')).toEqual([])
+    expect(errs('let r = grid[i][0] ?? 0', 'i: u32')).toEqual([
+      "runtime index on *[2][3]i32 requires 'if let' or '??' (no optional type for [3]i32)",
+    ])
+    expect(errs('let r = grid[0][j] ?? 0\nlet s = (&grid[i]) ?? spare', 'i: u32, j: u32')).toEqual([])
+    expect(errs('if let r = &rows[i] { let x = r[1] }', 'i: u32')).toEqual([])
     // A many-pointer has no length: its rows are never checked.
     expect(errs('let r = many[i][1]', 'i: u32')).toEqual([])
   })
 
-  test('writes go through the row pointer', () => {
+  test('writes go in place', () => {
     const constPointer = 'cannot write through const pointer — use *mut for mutable access'
     expect(errs('board[i][j] = 5\nboard[1][0] += 1', 'i: u32#2, j: u32#3')).toEqual([])
     expect(errs('grid[1][0] = 5')).toEqual([constPointer])
-    expect(errs('if let r = rows[0] { r[0] = 5 }')).toEqual([constPointer])
-    // m[i] = r points row i at r.
-    expect(errs('board[1] = spare')).toEqual([])
-    expect(errs('grid[1] = fixed')).toEqual([constPointer])
-    expect(errs('board[1] = fixed')).toEqual(['cannot assign *[3]i32 to *mut [3]i32'])
+    // m[i] = r copies the row value r into row i.
+    expect(errs('board[1] = spare.*\nboard[0] = [1, 2, 3]')).toEqual([])
+    expect(errs('grid[1] = fixed.*')).toEqual([constPointer])
+    expect(errs('board[1] = fixed')).toEqual(['cannot assign *[3]i32 to [3]i32'])
   })
 
-  test('the rows of a table literal are constants: they are laid out apart, at compile time', () => {
-    const row = (type: string) => `a row of ${type} is laid out at compile time: its values must be constants`
-    expect(errs('let t: *[2][3]i32 = &[[a, 2, 3], [4, 5, 6]]\nlet u: *[2][3]i32 = &[v, [1, 2, 3]]\nlet w: [][2]i32 = &[[a; 2]; 3]', 'a: i32, v: [3]i32')).toEqual([
-      row('*[2][3]i32'), row('*[2][3]i32'), row('[][2]i32'),
-    ])
-    expect(errs('let t: *[2][3]i32 = &[[1, 2, 3], [4, 5, 6]]\nlet u: *[1][1](x: i32, y: i32) = &[[(1, -2)]]\nlet r: *mut [3]i32 = mut [a, 2, 3]', 'a: i32')).toEqual([])
+  test('the rows of a literal laid out in a function are stored as its elements are', () => {
+    expect(errs('let t: *[2][3]i32 = &[[a, 2, 3], [4, 5, 6]]\nlet u: *[2][3]i32 = &[v, [1, 2, 3]]\nlet w: [][2]i32 = &[[a; 2]; 3]', 'a: i32, v: [3]i32')).toEqual([])
   })
 
   test('len is a u32 constant (#203)', () => {
@@ -1406,27 +1355,25 @@ describe('tables', () => {
     expect(errs('let n: u32#1 = x % grid.len', 'x: u32')).toEqual([
       'cannot assign u32#2 to u32#1',
     ])
-    // A u32 whatever it is used as, as sizeof(T) is
     expect(errs('let n = grid.len\nlet i: u32 = 0\nlet b = i < n\nlet s: i8 = grid.len', 's8: []u16')).toEqual([
       'cannot assign u32 to i8',
     ])
   })
 
-  test('each element of a loop is a row pointer', () => {
-    const source = `${tables}\nfunc f() {\nfor r in grid { let a = r[2] }\nfor s in rows { let b = s[1] }\nfor w in board { w[0] = 1 }\n}`
+  test('each element of a loop is a row', () => {
+    const source = `${nested}\nfunc f() {\nfor r in grid { let a = r[2] }\nfor s in rows { let b = s[1] }\n}`
     const result = checkModule(source)
     expect(result.errors.map(e => e.message)).toEqual([])
-    expect(typeAt(result, source.indexOf('r in grid'), 'ForBinding')).toBe('*[3]i32')
-    expect(typeAt(result, source.indexOf('s in rows'), 'ForBinding')).toBe('*[2]i32')
-    expect(typeAt(result, source.indexOf('w in board'), 'ForBinding')).toBe('*mut [3]i32')
+    expect(typeAt(result, source.indexOf('r in grid'), 'ForBinding')).toBe('[3]i32')
+    expect(typeAt(result, source.indexOf('s in rows'), 'ForBinding')).toBe('[2]i32')
   })
 
-  test('a row passes as a pointer or a slice; the table cannot be loaded whole', () => {
+  test('a row passes by its address as a pointer or a slice, and the whole loads as one value', () => {
     const fns = 'func sum(r: *[3]i32) -> i32 => r[0]\nfunc total(s: []i32) -> i32 => s[0] ?? 0\n'
-    const source = (body: string) => `${tables}\n${fns}func f() {\n${body}\n}`
-    expect(checkModule(source('let a = sum(grid[1]) + total(grid[1])\nlet v = grid[1].*')).errors.map(e => e.message)).toEqual([])
-    expect(errs('let v = grid.*')).toEqual([
-      'cannot use .* on *[2][3]i32: a table holds pointers to rows that lie apart — load one row with [i].*',
+    const source = (body: string) => `${nested}\n${fns}func f() {\n${body}\n}`
+    expect(checkModule(source('let a = sum(&grid[1]) + total(&grid[1])\nlet v = grid.*\nlet w = (&grid[1]).*')).errors.map(e => e.message)).toEqual([])
+    expect(checkModule(source('let a = sum(grid[1])')).errors.map(e => e.message)).toEqual([
+      'argument 1: cannot assign [3]i32 to *[3]i32',
     ])
   })
 })
@@ -1492,7 +1439,9 @@ describe('indexes not known to be in range', () => {
       'writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])',
     ])
     expect(errs('z[0] = 1', 'z: *mut [!]u8')).toEqual([
-      'writing to an element of *mut [!]u8 needs its index checked: its length is only found at run time, by a scan',
+      '*mut [!]u8 is no type: a terminated array is read-only, *[!]u8 (write a buffer, then end it with a zero)',
+      'cannot index *[!]u8: loop over it (for x in z), or make it a slice with cstr(z)',
+      'cannot write through const pointer — use *mut for mutable access',
     ])
     // A field of the element is written as the element is: once, as a write.
     expect(errs('s[i].x = 1\ns[0].y += 2\nm[i].x = 3', 's: []mut Pt, i: u32, m: *mut [4]Pt')).toEqual([
@@ -1501,7 +1450,7 @@ describe('indexes not known to be in range', () => {
     ])
     // Only the element written to: the row it is in is read.
     expect(errs('m[i][0] = 1', 'm: *mut [2][3]u8, i: u32')).toEqual([
-      "runtime index on *mut [2][3]u8 requires 'if let' or '??' (rows are not optional)",
+      "runtime index on *mut [2][3]u8 requires 'if let' or '??' (no optional type for [3]u8)",
     ])
     expect(errs('if let p = &s[i] { p.* = 1 }\nb[i & 15] = 1', 's: []mut u8, b: *mut [16]u8, i: u32')).toEqual([])
   })
@@ -1510,27 +1459,22 @@ describe('indexes not known to be in range', () => {
     const constant = (k: number, type: string, why: string) =>
       `index ${k} on ${type} requires 'if let' or '??': a slice's length is only known at run time (${why})`
     expect(errs('let a = s[0]', 's: []u8')).toEqual([constant(0, '[]u8', 'no optional type for u8')])
-    expect(errs('let a = rows[1][0]', 'rows: [][2]i32')).toEqual([constant(1, '[][2]i32', 'rows are not optional')])
+    expect(errs('let a = rows[1][0]', 'rows: [][2]i32')).toEqual([constant(1, '[][2]i32', 'no optional type for [2]i32')])
     expect(errs('s[0] = 1', 's: []mut u8')).toEqual(['writing to an element of a slice needs its index checked: use if let on its address (&s[i])'])
     expect(letType('names[0]')).toBe('?[]u8')
     expect(errs('let a = s[0] ?? 0\nif let b = s[2] { }\nlet c = s.ptr[0]', 's: []u8')).toEqual([])
   })
 
-  test('a *[!]T is indexed like a slice, its length found by a scan; what has no length is not checked', () => {
-    const scan = "its length is only found at run time, by a scan"
-    expect(errs('let a = z[i]', 'z: *[!]i32, i: u32')).toEqual(["runtime index on *[!]i32 requires 'if let' or '??' (no optional type for i32)"])
-    expect(errs('let a = z[1]', 'z: *[!]i32')).toEqual([`index 1 on *[!]i32 requires 'if let' or '??': ${scan} (no optional type for i32)`])
-    expect(errs('let a = z[1] ?? 0\nlet n = z.len\nif let b = z[i] { }', 'z: *[!]i32, i: u32')).toEqual([])
+  test('a *[!]T is not indexed, nor a *[#]T but whole; what has no length is not checked', () => {
+    expect(errs('let a = z[i]', 'z: *[!]i32, i: u32')).toEqual(['cannot index *[!]i32: loop over it (for x in z), or make it a slice with cstr(z)'])
+    expect(errs('let a = c[1]', 'c: *[#]i32')).toEqual(['cannot index *[#]i32: make it a slice of its count first, c[..][i]'])
+    expect(errs('let a = cstr(z)[1] ?? 0\nlet n = cstr_len(z)\nlet k = c.len\nlet b = c[..][1] ?? 0', 'z: *[!]i32, c: *[#]i32')).toEqual([])
     expect(errs('let r = m[0][1] ?? 0\nlet s = m[i]', 'm: *[2][3]u8, i: u32')).toEqual([
-      "runtime index on *[2][3]u8 requires 'if let' or '??' (rows are not optional)",
+      "runtime index on *[2][3]u8 requires 'if let' or '??' (no optional type for [3]u8)",
     ])
-    expect(errs('let n = s.len', 's: *[!]Pt')).toEqual([])
-    expect(errs('let n = s.len', 's: *[!](i32, i32, i32)')).toEqual([
-      'cannot find the length of *[!](i32, i32, i32): the scan for its zero end needs elements of 1, 2, 4 or 8 bytes',
-    ])
-    expect(errs('let a = p[0]\nlet n = p.len', 'p: *[?]u8')).toEqual([
-      'indexing *[?]u8 is not supported yet: its length prefix is not read',
-      '.len of *[?]u8 is not supported yet: its length prefix is not read',
+    expect(errs('let n = s.len', 's: *[!]u8')).toEqual(['*[!]u8 has no .len: its length is found by a scan for its zero, cstr_len(s)'])
+    expect(errs('let n = 0', 's: *[!]Pt')).toEqual([
+      '*[!]Pt: the elements of a terminated array are integers or pointers, which end it where they are zero',
     ])
     const nothing = (what: string, type: string) => `${what} has nothing to check here: ${type} has no length, so its index is never checked — index it directly`
     expect(errs('let a = mp[i] ?? 0\nif let b = mp[i] { }', 'mp: [*]i32, i: u32')).toEqual([nothing('??', '[*]i32'), nothing('if let', '[*]i32')])
@@ -1575,21 +1519,21 @@ describe('arrays where a pointer is wanted', () => {
     // A literal after & is laid out in memory.
     expect(errs(`${prelude}func f() -> i32 => sum(&[1, 2, 3]) + len(&[1, 2]) as i32`)).toEqual([])
     // A *[!]T has no length to make a slice with until it is scanned for:
-    // (v.ptr, v.len) is the slice (9.5).
+    // cstr(v) is the slice (9.5).
     expect(errs('func n(s: []u8) -> u32 => s.len\nfunc f(v: *[!]u8) -> u32 => n(v)\nfunc g(v: *[!]u8) -> u32 {\n  let s: []u8 = v\n  return s.len\n}')).toEqual([
       'argument 1: cannot assign *[!]u8 to []u8',
       'cannot assign *[!]u8 to []u8',
     ])
-    expect(errs('func m(p: [*]u8) -> u8 => p[1]\nfunc z(p: *[!]u8) -> u32 => p.len\nfunc f(v: *[!]u8) -> u32 => m(v) as u32 + z(v)')).toEqual([])
+    expect(errs('func m(p: [*]u8) -> u8 => p[1]\nfunc z(p: *[!]u8) -> u32 => cstr_len(p)\nfunc f(v: *[!]u8) -> u32 => m(v) as u32 + z(v)')).toEqual([])
     // A framed array is written with its * (#84, #202), and is what was
     // meant all the same: its uses say nothing more.
-    expect(errs('func f(z: [!]u8) -> u32 => z.len')).toEqual([
-      '[!]u8 is a framed array, held as its pointer: write *[!]u8',
+    expect(errs('func f(z: [!]u8) -> u32 => cstr_len(z)')).toEqual([
+      '[!]u8 is a terminated array, held as its pointer: write *[!]u8',
     ])
     expect(errs('type E = (name: [!]u8, n: u32)\ndata t: *[2][!]u8 = ["a", "b"]\nfunc f() -> u32 => sizeof([!]u8)')).toEqual([
-      '[!]u8 is a framed array, held as its pointer: write *[!]u8',
-      '[!]u8 is a framed array, held as its pointer: write *[!]u8',
-      '[!]u8 is a framed array, held as its pointer: write *[!]u8',
+      '[!]u8 is a terminated array, held as its pointer: write *[!]u8',
+      '[!]u8 is a terminated array, held as its pointer: write *[!]u8',
+      '[!]u8 is a terminated array, held as its pointer: write *[!]u8',
     ])
   })
 

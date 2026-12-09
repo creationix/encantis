@@ -1685,7 +1685,7 @@ describe('structs in memory', () => {
         return p.len * 10 + (if p.ptr as u32 == bytes as u32 { 1 } else { 0 })
       }
       export func array(c: bool) -> i32 {
-        let p: *mut [2]i32 = pairs[0]
+        let p: *mut [2]i32 = &pairs[0]
         p.* = [1, if c {
           p.*[0] = 9
           2
@@ -2294,10 +2294,10 @@ describe('globals of several wasm values', () => {
   })
 })
 
-describe('tables', () => {
-  // The data packer lays *[N][M]T, [][M]T and [*][M]T out as rows apart and a
-  // table of their addresses; every read and write goes through that table.
-  const TABLES = `
+describe('arrays of arrays', () => {
+  // The data packer lays *[N][M]T, [][M]T and [*][M]T out as rows one after
+  // another; every read and write is in place, at the row's offset.
+  const NESTED = `
     data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]
     data rows: [][2]i32 = [[7, 1], [3, 4], [5, 6]]
     data many: [*][2]i32 = [[10, 11], [12, 13]]
@@ -2306,13 +2306,13 @@ describe('tables', () => {
   const cells = (f: (i: number, j: number) => unknown, n: number, m: number) =>
     Array.from({ length: n }, (_, i) => Array.from({ length: m }, (_, j) => f(i, j))).flat()
 
-  test('a cell is read through its row pointer, with constant or run-time indexes', async () => {
-    const { at, k00, k12, deep, slice, many2 } = await run(`${TABLES}
+  test('a cell is read in place, with constant or run-time indexes', async () => {
+    const { at, k00, k12, deep, slice, many2 } = await run(`${NESTED}
       export func at(i: u32#2, j: u32#3) -> i32 => grid[i][j]
       export func k00() -> i32 => grid[0][0]
       export func k12() -> i32 => grid[1][2]
       export func deep(i: u32#2, j: u32#2, k: u32#2) -> i32 => cube[i][j][k]
-      export func slice(i: u32, j: u32#2) -> i32 => if let r = rows[i] { r[j] } else { -1 }
+      export func slice(i: u32, j: u32#2) -> i32 => if let r = &rows[i] { r[j] } else { -1 }
       export func many2(i: u32, j: u32#2) -> i32 => many[i][j]
     `)
     expect(cells(at, 2, 3)).toEqual([7, 1, 2, 3, 4, 5])
@@ -2322,95 +2322,48 @@ describe('tables', () => {
     expect([many2(0, 1), many2(1, 0)]).toEqual([11, 12])
   })
 
-  test('a row index is checked against N or the slice length, at a stride of 4', async () => {
-    const { row, slice } = await run(`${TABLES}
-      export func row(i: u32) -> i32 => if let r = grid[i] { r[0] * 10 + r[2] } else { -1 }
-      export func slice(i: u32) -> i32 => (rows[i] ?? cube[1][1])[1]
+  test('the rows lie one after another, and a row index is checked against N or the slice length', async () => {
+    const { row, slice, gap } = await run(`${NESTED}
+      export func row(i: u32) -> i32 => if let r = &grid[i] { r[0] * 10 + r[2] } else { -1 }
+      export func slice(i: u32) -> i32 => (rows[i] ?? [0, 8])[1]
+      export func gap() -> u32 => ((&grid[1]) as u32) - (grid as u32)
     `)
     expect([row(0), row(1), row(2), row(-1)]).toEqual([72, 35, -1, -1])
     expect([slice(0), slice(2), slice(3)]).toEqual([1, 6, 8])
-    expect(modWat(`${TABLES}\nexport func f(i: u32#2) -> u32 => grid[i] as u32`)).toMatch(/\(i32\.mul \(local\.get \$i\) \(i32\.const 4\)\)/)
+    expect(gap()).toBe(12)
+    expect(modWat(`${NESTED}\nexport func f(i: u32#2) -> u32 => (&grid[i]) as u32`)).toMatch(/\(i32\.mul \(local\.get \$i\) \(i32\.const 12\)\)/)
   })
 
-  test('writes go through the row pointer, and a row can be pointed elsewhere', async () => {
-    const { write, repoint, distinct } = await run(`
-      data board: *mut [2][3]i32 = mut [[0; 3]; 2]
-      data other: *mut [2][3]i32 = mut [[0, 0, 0], [0, 0, 0]]
-      data zeros: *[2][3]i32 = [[0, 0, 0], [0, 0, 0]]
-      data spare: *mut [3]i32 = mut [40, 41, 42]
+  test('writes go in place, and a row is copied in', async () => {
+    const { write, row, table } = await run(`
+      data board = mut [[0:i32; 3]; 2]
+      data spare = mut [40:i32, 41, 42]
+      data t = mut [spare, mut [0:i32; 3]]
       export func write(i: u32#2, j: u32#3, v: i32) -> i32 {
         board[i][j] = v
         board[i][j] += 1
         return board[i][j]
       }
-      export func repoint() -> i32 {
-        board[1] = spare
+      export func row() -> i32 {
+        board[1] = spare.*
         board[1][0] = 50
-        return spare[0] * 100 + board[1][2]
+        return spare[0] * 100 + board[1][0]
       }
-      export func distinct() -> i32 {
-        other[0][1] = 7
-        // Each row of a mutable table is its own, shared with no other data.
-        return other[1][1] * 100 + zeros[0][1] * 10 + other[0][1]
+      export func table() -> i32 {
+        t[1] = spare
+        t[1][0] = 7
+        return spare[0]
       }
     `)
     expect([write(1, 2, 8), write(0, 0, 3), write(1, 0, 0)]).toEqual([9, 4, 1])
-    expect(repoint()).toBe(5042)
-    expect(distinct()).toBe(7)
-  })
-
-  test('rows that are framed are row pointers too, and a *[!]T is checked against its scanned length', async () => {
-    const { row, name, lens, wide, framed } = await run(`
-      data m: *[2]*[!]u8 = ["ab", "cde"]
-      data names: []*[!]u8 = ["alice", "bob"]
-      data t: *[!][2]i32 = [[7, 1], [3, 4]]
-      data z: *[!]i32 = [7, 1, 3]
-      data w: *[!]u64 = [7, 1, 3]
-      export func row(i: u32, j: u32) -> u32 => if let r = m[i] { (r[j] ?? 0) as u32 + r.len * 1000 } else { 9 }
-      export func name(i: u32) -> u32 => if let r = names[i] { r.len } else { 99 }
-      export func lens() -> u32 => t.len * 100 + z.len * 10 + w.len
-      export func wide(i: u32) -> u64 => w[i] ?? 0
-      export func framed(i: u32) -> i32 => if let r = t[i] { r[0] * 10 + r[1] } else { -1 }
-    `)
-    expect([row(0, 0), row(0, 1), row(0, 2), row(1, 2), row(2, 0)]).toEqual([2097, 2098, 2000, 3101, 9])
-    expect([name(0), name(1), name(2)]).toEqual([5, 3, 99])
-    expect(lens()).toBe(233)
-    expect([wide(0), wide(2), wide(3)]).toEqual([7n, 3n, 0n])
-    expect([framed(0), framed(1), framed(2)]).toEqual([71, 34, -1])
-  })
-
-  test('a *[!]T of structs or slices ends with one whole zero element, which its scan finds', async () => {
-    // Each is followed by bytes that aren't zero: a terminator shorter than
-    // an element would let the scan run on into them.
-    const { pairs, alias, rows, words, local } = await run(`
-      type Pr = (a: u16, b: u16)
-      type W = u16
-      data pr: *[!]Pr = [(a: 1, b: 2), (a: 0, b: 3), (a: 4, b: 0)]
-      data after: *[4]u8 = [7, 7, 7, 7]
-      data wa: *[!]W = [1, 2]
-      data after2: *[4]u8 = [7, 7, 7, 7]
-      data rs: *[2]*[!]Pr = [[(a: 1, b: 1)], [(a: 2, b: 2), (a: 3, b: 0)]]
-      data after3: *[4]u8 = [7, 7, 7, 7]
-      data ws: *[!][]u8 = ["ab", "f", "cde"]
-      data after4: *[4]u8 = [7, 7, 7, 7]
-      export func pairs(i: u32) -> u32 => pr.len * 1000 + (if let x = pr[i] { x.a as u32 * 10 + x.b as u32 } else { 99 })
-      export func alias() -> u32 => wa.len
-      export func rows() -> u32 => (if let r = rs[1] { r.len } else { 9 }) * 10 + (if let r = rs[0] { r.len } else { 9 })
-      export func words(i: u32) -> u32 => ws.len * 10 + (if let x = ws[i] { x.len } else { 9 })
-      export func local() -> u32 {
-        let z: *[!]Pr = &[(a: 5, b: 6), (a: 7, b: 8)]
-        return z.len
-      }
-    `)
-    expect([pairs(0), pairs(1), pairs(2), pairs(3)]).toEqual([3012, 3003, 3040, 3099])
-    expect([alias(), rows(), local()]).toEqual([2, 21, 2])
-    expect([words(0), words(1), words(2), words(3)]).toEqual([32, 31, 33, 39])
+    expect(row()).toBe(4050)
+    expect(table()).toBe(7)
   })
 
   test('len, sizeof, loops, lets, arguments and ranges', async () => {
-    const { lens, loops, pass, addr, range, copy } = await run(`${TABLES}
-      data board: *mut [2][3]i32 = mut [[0; 3]; 2]
-      data rowsOf: *mut [2][3]i32 = mut [[7, 1, 2], [3, 4, 5]]
+    const { lens, loops, pass, addr, range, copy } = await run(`${NESTED}
+      data board = mut [[0:i32; 3]; 2]
+      data rowsOf = mut [[7:i32, 1, 2], [3, 4, 5]]
       func sum(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
       func total(s: []i32) -> i32 {
         let t = 0
@@ -2426,7 +2379,7 @@ describe('tables', () => {
       }
       export func pass(i: u32#2) -> i32 {
         let r = grid[i]
-        return sum(r) * 100 + total(grid[i])
+        return (r[0] + r[1] + r[2]) * 100 + total(&grid[i]) + sum(&grid[i]) * 0
       }
       export func addr(i: u32#2) -> i32 {
         let p = &grid[i]
@@ -2496,7 +2449,7 @@ describe('indexes not known to be in range', () => {
       data cells: *mut [2]*i32 = mut [0 as *i32, 0 as *i32]
       export func setup() {
         cells[0] = numbers.ptr as *i32
-        cells[1] = (numbers.ptr + 4) as *i32
+        cells[1] = (numbers.ptr + 1) as *i32
       }
       export func len(i: u32) -> u32 {
         let n = names[i]
@@ -2522,7 +2475,7 @@ describe('indexes not known to be in range', () => {
       data bytes: *[2]u8 = [5, 6]
       export func cell(j: u32#3) -> i32 {
         cells[0] = numbers.ptr as *i32
-        cells[1] = (numbers.ptr + 4) as *i32
+        cells[1] = (numbers.ptr + 1) as *i32
         let p = cells[j]
         return if let q = p { q.* } else { -1 }
       }
@@ -4107,18 +4060,18 @@ describe('the address of an element, where a pointer is expected', () => {
     expect(x.own()).toBe(9212)
   })
 
-  test('of a row of a many-pointer table is where its row pointer is', async () => {
+  test('of a row of a many-pointer to rows is where the row is', async () => {
     const x = await run(`
       data rows: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
       func sum(r: *[3]i32) -> i32 => r[0] + r[1] * 10 + r[2] * 100
       export func row(i: u32) -> i32 {
         let q = &(rows as [*][3]i32)[i]
-        return sum(q.*)
+        return sum(q)
       }
       export func write(i: u32) -> i32 {
-        let q: *mut *mut [3]i32 = &(rows as [*]mut [3]i32)[i]
-        q.*[0] = 9
-        return sum(rows[1])
+        let q: *mut [3]i32 = &(rows as [*]mut [3]i32)[i]
+        q[0] = 9
+        return sum(&rows[1])
       }
     `)
     expect(x.row(1)).toBe(654)
@@ -4127,7 +4080,7 @@ describe('the address of an element, where a pointer is expected', () => {
       func sum(r: *[3]i32) -> i32 => r[0]
       func f(p: [*][3]i32, i: u32) -> i32 => sum(&p[i])
     `).module as AST.Module).errors.map((e) => e.message)
-    expect(errs).toEqual(['argument 1: cannot assign **[3]i32 to *[3]i32'])
+    expect(errs).toEqual([])
   })
 
   test('of a variable is none', () => {
@@ -4255,7 +4208,7 @@ describe('the address of an element, where a pointer is expected', () => {
       "'s.x as *u8' is already a pointer (*u8): drop the &",
       "'a[1] as *u8' is already a pointer (*u8): drop the &",
       "'(p.x as *u8)' is already a pointer (*u8): drop the &",
-      "index 0 on *[!]u8 requires 'if let' or '??': its length is only found at run time, by a scan (no optional type for u8)",
+      'cannot index *[!]u8: loop over it (for x in z), or make it a slice with cstr(z)',
     ])
   })
 
@@ -4278,8 +4231,8 @@ describe('the address of an element, where a pointer is expected', () => {
       func b(z: *[!]*u8) -> ?**u8 => &z[0]
     `).module as AST.Module).errors.map((e) => e.message)
     expect(errs).toEqual([
-      "cannot take the address of an element of *[!]u8: make a slice of it first, (z.ptr, z.len), and take the address of the slice's element",
-      "cannot take the address of an element of *[!]*u8: make a slice of it first, (z.ptr, z.len), and take the address of the slice's element",
+      'cannot index *[!]u8: loop over it (for x in z), or make it a slice with cstr(z)',
+      'cannot index *[!]*u8: loop over it (for x in z), or make it a slice with cstr(z)',
     ])
   })
 
@@ -4327,7 +4280,7 @@ describe('the address of an element, where a pointer is expected', () => {
       func many(n: *Node) -> *[*]u8 => &n.many
       func slot(a: [*]*i32, i: u32) -> **i32 => &a[i]
       func through(pp: **i32) -> **i32 => &pp.*
-      func row(p: *[3][4]u8) -> **[4]u8 => &p[1]
+      func row(p: *[3][4]u8) -> *[4]u8 => &p[1]
       export func next_at(n: u32) -> u32 => link(n as *mut Node) as u32
       export func items_at(n: u32) -> u32 => items(n as *Node) as u32
       export func many_at(n: u32) -> u32 => many(n as *Node) as u32
@@ -4346,7 +4299,7 @@ describe('the address of an element, where a pointer is expected', () => {
     expect(x.many_at(64)).toBe(81)
     expect(x.slot_at(100, 3)).toBe(112)
     expect(x.through_at(40)).toBe(40)
-    expect(x.row_at(200)).toBe(204)
+    expect(x.row_at(200)).toBe(204)        // row 1, 4 bytes on
     expect(x.store(64, 1234)).toBe(1234)
   })
 })
@@ -4723,19 +4676,16 @@ describe('a mut literal given for a mutable pointer or slice', () => {
     expect(go()).toBe(20081000 + 104 + 30 + 400)
   })
 
-  test('so is each element of a slice of mutable slices, and each row of a mutable pointer to framed arrays', async () => {
+  test('so is each element of a slice of mutable slices, and each row a mutable table points at', async () => {
     // Each element written with mut, or all of them under the mut of the literal they are in.
     const { run: go } = await run(`
       data c = "ab"
       data cc: *[2]u8 = [1, 2]
-      data p: *mut [2]*mut [!]u8 = mut ["ab", "ab"]
+      data p: *mut [2]*mut [2]u8 = mut ["ab", "ab"]
       data q: *[2][]mut u8 = [mut "ab", mut "ab"]
       data r: [][]mut u8 = mut [[1, 2], [1, 2]]
       export func run(v: u8) -> u32 {
-        if let a = p[0] {
-          let w = a as [*]mut u8
-          w[0] = v
-        }
+        p[0][0] = v
         if let e = &q[0][0] { e.* = v }
         if let b = r[0] { if let e = &b[0] { e.* = v } }
         let s: [][]mut u8 = &[mut [1, 2], mut [1, 2]]

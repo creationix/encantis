@@ -574,7 +574,7 @@ export func f(xs: []u8) -> u8 {
 }
 ```
 
-A table works the same in a generic. Matched against `*[2][3]i32`, `*[2][3]T` binds `T` to `i32` and `*[2]R` binds `R` to `[3]i32`; either way the parameter is a table, each element a pointer to its row, and the instance is the function written out for it.
+An array of arrays works the same in a generic. Matched against `*[2][3]i32`, `*[2][3]T` binds `T` to `i32` and `*[2]R` binds `R` to `[3]i32`; either way the parameter points at two rows of three in place, and the instance is the function written out for it.
 
 ```ents
 data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]
@@ -584,7 +584,7 @@ func cell(comptime T: type, m: *[2][3]T, i: u32#2, j: u32#3) -> T => m[i][j]
 func put(comptime T: type, m: *mut [2][3]T, i: u32#2, j: u32#3, v: T) {
   m[i][j] = v
 }
-func row(comptime R: type, m: *[2]R, i: u32) -> *R => if let r = m[i] { r } else { m[0] }
+func row(comptime R: type, m: *[2]R, i: u32) -> *R => if let r = &m[i] { r } else { &m[0] }
 func cells(comptime R: type, m: *[2]R) -> u32 {
   let n: u32 = 0
   for r in m {
@@ -600,12 +600,12 @@ export func b(i: u32#2, j: u32#3, v: u8) {
 export func c(i: u32) -> *[3]i32 => row(grid, i)
 export func d() -> u32 => cells(grid)
 
-test "a table in a generic" {
+test "an array of arrays in a generic" {
   b(1, 2, 9)
   assert board[1][2] == 9
   assert a(1, 2) == 5
   assert c(1)[0] == 3
-  assert c(7) == grid[0]
+  assert c(7) == &grid[0]
   assert d() == 72
 }
 ```
@@ -618,7 +618,7 @@ func cell_i32(m: *[2][3]i32, i: u32#2, j: u32#3) -> i32 => m[i][j]
 func put_u8(m: *mut [2][3]u8, i: u32#2, j: u32#3, v: u8) {
   m[i][j] = v
 }
-func row_i32x3(m: *[2][3]i32, i: u32) -> *[3]i32 => if let r = m[i] { r } else { m[0] }
+func row_i32x3(m: *[2][3]i32, i: u32) -> *[3]i32 => if let r = &m[i] { r } else { &m[0] }
 func cells_i32x3(m: *[2][3]i32) -> u32 {
   let n: u32 = 0
   for r in m {
@@ -635,12 +635,12 @@ export func c(i: u32) -> *[3]i32 => row_i32x3(grid, i)
 export func d() -> u32 => cells_i32x3(grid)
 ```
 
-So does a slice of rows: `[]R` with `R = [2]i32` is a `[][2]i32`, whose elements are row pointers.
+So does a slice of rows: `[]R` with `R = [2]i32` is a `[][2]i32`, whose elements are rows of two in place.
 
 ```ents
 data rows: [][2]i32 = [[7, 1], [3, 4], [5, 6]]
 
-func at(comptime T: type, s: [][2]T, i: u32, j: u32#2) -> T => if let r = s[i] { r[j] } else { 0 }
+func at(comptime T: type, s: [][2]T, i: u32, j: u32#2) -> T => if let r = &s[i] { r[j] } else { 0 }
 func sum(comptime R: type, s: []R) -> i32 {
   let t = 0
   for r in s {
@@ -662,7 +662,7 @@ test "a slice of rows in a generic" {
 ```ents same-wasm
 data rows: [][2]i32 = [[7, 1], [3, 4], [5, 6]]
 
-func at_i32(s: [][2]i32, i: u32, j: u32#2) -> i32 => if let r = s[i] { r[j] } else { 0 }
+func at_i32(s: [][2]i32, i: u32, j: u32#2) -> i32 => if let r = &s[i] { r[j] } else { 0 }
 func sum_i32x2(s: [][2]i32) -> i32 {
   let t = 0
   for r in s {
@@ -1168,7 +1168,7 @@ export func f() -> u32 => deep(u8, 1)
 type arguments grow without end while instantiating 'deep'
 ```
 
-A fixed array for `T` makes `[*]T`, `[]T` and `*[N]T` tables (reference 2.5): an element is a pointer to its row, not a `T`, so an instance that uses one as a `T` is refused. The error has a note that names the rule and the two ways round it: a struct with an array field, `(cells: [3]i32)`, for rows packed in place, or `*[3]i32` for pointers to rows (see Generic types, Accepted).
+A fixed array for `T` is an element like any other (reference 2.5, Nesting): `[*]T` with `T = [3]i32` is a `[*][3]i32`, rows of three in place, and an instance that reads one as a `T` reads the row.
 
 ```ents
 func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
@@ -1176,10 +1176,6 @@ func get(comptime T: type, v: *Vec(T), i: u32) -> T => v.ptr[i]
 
 export func f(v: *Vec([3]i32)) -> i32 => get(v, 1)[2]
 export func g(v: *Vec(u32)) -> u32 => get(v, 1)
-```
-
-```errors
-cannot assign *mut [3]i32 to [3]i32, in get(T = [3]i32)
 ```
 
 ## Generic types
@@ -2723,18 +2719,13 @@ push takes *mut Vec(u32) first; the receiver is a Vec(u32), which is held in reg
 norm takes *Pt first; the receiver is a Pt, which is held in registers and has no address
 ```
 
-An array written out is no such value: laid out with `&` for a pointer, it is laid out in memory, as it is when it is written as the first argument. A table written out is laid out when the program is compiled, so a row known only at run time is what is wrong with it, said as it is of the argument.
+An array written out is no such value: laid out with `&` for a pointer, it is laid out in memory, as it is when it is written as the first argument, rows known only at run time and all.
 
 ```ents
 func tsum(m: *[2][3]i32) -> i32 => m[1][2]
 
 func f(x: i32) -> i32 => (&[[x, 2, 3], [4, 5, 6]]).tsum()
 func g(x: i32) -> i32 => (&[[1, 2, 3], [x; 3]]).tsum()
-```
-
-```errors
-a row of *[2][3]i32 is laid out at compile time: its values must be constants
-a row of *[2][3]i32 is laid out at compile time: its values must be constants
 ```
 
 Nor is a pointer followed for a value: the receiver is an argument like any other.
@@ -3227,18 +3218,18 @@ export func j(p: *[sizeof(u64) * 4]u8, i: u32#(k + 1)) -> u8 => p[i]
 def k = 4
 ```
 
-A typed constant is what it is in any expression, in a length too: `~0:u8` is 255. And behind a pointer an array of fixed arrays is a table, `n` row pointers, so its size is theirs: `*[65536][65537]u8` is as `*[65536]*[65537]u8` is, though `[65536][65537]u8` held by value is too large.
+A typed constant is what it is in any expression, in a length too: `~0:u8` is 255. An array of arrays is nested wherever it is, so `*[65536][65537]u8` points at more than a 32-bit memory holds and is too large, while the table `*[65536]*[65537]u8` holds only its row pointers.
 
 ```ents
 def m = ~0:u8
 
 export func f(p: *[m]u8, i: u32#(~0:u8)) -> u32 => p.len + i
-export func g(t: *[65536][65537]u8, i: u32#65536) -> u32 => t[i].len
+export func g(t: *[65536]*[65537]u8, i: u32#65536) -> u32 => t[i].len
 ```
 
 ```ents same-wasm
 export func f(p: *[255]u8, i: u32#255) -> u32 => p.len + i
-export func g(t: *[65536][65537]u8, i: u32#65536) -> u32 => t[i].len
+export func g(t: *[65536]*[65537]u8, i: u32#65536) -> u32 => t[i].len
 ```
 
 `-n` is the negative number, as `-k` is where `def k = 3` puts 3 for `k`.

@@ -1122,7 +1122,7 @@ cannot assign int(300) to u8
 cannot assign i32 to u8
 ```
 
-Data is laid out when the program is compiled, and nothing fills it in later: each value in it is a literal, a constant expression, or the name of data declared before it. In a function, a literal's values known only at run time are stored into it when it is evaluated, except in a literal laid out apart from it: an element of a slice of slices or a row of a table.
+Data is laid out when the program is compiled, and nothing fills it in later: each value in it is a literal, a constant expression, or the name of data declared before it. In a function, a literal's values known only at run time are stored into it when it is evaluated, except in a literal laid out apart from it: an element of a slice of slices. The rows of an array of arrays lie in it, and are stored into as its elements are.
 
 ```ents
 def k = 4
@@ -1142,7 +1142,6 @@ func f(x: i32) -> i32 {
 ```
 
 ```errors
-a row of *[2][2]i32 is laid out at compile time: its values must be constants
 an element of [][]i32 is laid out at compile time: its values must be constants
 ```
 
@@ -1165,11 +1164,11 @@ data 'a' is laid out at compile time: its values must be constants
 data 'b' is laid out at compile time: its values must be constants
 data 'c' is laid out at compile time: its values must be constants
 an element of [][]i32 is laid out at compile time: its values must be constants
-a row of *[2][2]i32 is laid out at compile time: its values must be constants
+data 'e' is laid out at compile time: its values must be constants
 data 'f' is laid out at compile time: its values must be constants
 ```
 
-An array literal for a `*[N]T` has N elements, and each row of a table has M. Behind a pointer a string is the bytes of all the elements; the rows of a table are laid out apart, so a string cannot be them.
+An array literal for a `*[N]T` has N elements, and each row of a `*[N][M]T` has M. Behind a pointer a string is the bytes of all the elements, rows and all: `"abcd"` is a `*[2][2]u8`, and so is `["ab", "cd"]`.
 
 ```ents
 data a: *[3]i32 = [1, 2, 3]
@@ -1189,7 +1188,7 @@ data d: *[2][2]i32 = [[1, 2], [3]]
 data e: [][2]i32 = [[1, 2], [3, 4, 5]]
 data f: *[8]u8 = "abcd"
 data g: *[4]u32 = "abcd"
-data h: *[2][2]u8 = "abcd"
+data h: *[2][2]u8 = "abc"
 
 func row() -> *mut [4][]u8 => mut "abcd"
 ```
@@ -1202,7 +1201,7 @@ cannot assign 1 element to [2]i32
 cannot assign 3 elements to [2]i32
 cannot assign a string of 4 bytes to *[8]u8
 cannot assign a string of 4 bytes to *[4]u32
-cannot assign a string literal to *[2][2]u8 — a string is bytes ([]u8); write the [2]u8 elements as an array literal
+cannot assign a string of 3 bytes to *[2][2]u8
 cannot assign a string literal to *mut [4][]u8 — a string is bytes ([]u8); write the []u8 elements as an array literal
 ```
 
@@ -1259,6 +1258,23 @@ cannot assign 3 elements to *[2]i32
 cannot assign a string of 3 bytes to *[2]u8
 cannot assign (int(1), int(2)) to *Pt
 an element of *[2]*[2]i32 is laid out at compile time: its values must be constants
+```
+
+A cell repeated for mutable pointers, alone or in a struct or a row, is laid out again for each copy, at compile time: its values are constants too, and so are the other values of a struct that holds one. A pointer that is no cell is copied as it is.
+
+```ents
+type Pt = (x: i32, y: i32)
+type Box = (p: *mut Pt)
+data a: *[2]*mut Pt = [mut (1, 2); 2]
+
+func f(x: i32) -> *[2]*mut Pt => &[mut (x, 2); 2]
+func g(x: i32) -> *[2]Box => &[(p: mut (x, 2)); 2]
+func h(q: *mut Pt) -> *[2]Box => &[(p: q); 2]
+```
+
+```errors
+an element of *[2]*mut Pt is laid out at compile time: its values must be constants
+an element of *[2]Box is laid out at compile time: its values must be constants
 ```
 
 A range copy writes its destination, as a write through an index does: it is a `*mut` pointer.
@@ -1694,13 +1710,13 @@ func put_buf(i: u32, v: u8) {
 }
 ```
 
-## Tables
+## Nested arrays
 
-In a pointer or slice whose element is a fixed array (`*[N][M]T`, `[][M]T`, `[*][M]T`), each element is a pointer to its row. `m[i]` is that row pointer, a `*[M]T`, and `m[i][j]` indexes the row. Each index is checked on its own, and both can be known only at run time.
+An array of arrays is nested wherever it is (reference 2.5, Nesting): `*[N][M]T`, `[][M]T` and `[*][M]T` point at rows of M elements laid out one after another. `m[i]` is row `i`, a `[M]T` value, and `m[i][j]` reads one element of it in memory, through the row's address. Each index is checked on its own.
 
 ```ents
 data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]
-data board: *mut [2][3]i32 = mut [[0; 3]; 2]
+data board = mut [[0:i32; 3]; 2]
 
 func sum(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
 
@@ -1711,12 +1727,12 @@ func put(i: u32#2, j: u32#3, v: i32) {
 }
 
 func rows(i: u32#2) -> i32 {
-  let r = grid[i]
-  return sum(r) + sum(board[i])
+  let r = grid[i]                  // a [3]i32 value
+  return r[0] + sum(&board[i])
 }
 ```
 
-A row has no optional type. A row index that isn't known to be in range is resolved where it is taken, with `if let` or `??`, against `N` or a slice's length. `??` and `if let` resolve only the index they are given, so the row in `m[i][j] ?? 0` still has to be in range.
+A row index that isn't known to be in range is resolved where the row is taken: its address with `if let` or `??`, or the row value of a slice. `??` and `if let` resolve only the index they are given, so the row in `m[i][j] ?? 0` still has to be in range.
 
 ```ents
 data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]
@@ -1728,70 +1744,55 @@ func c(i: u32#3, j: u32#3) -> i32 => grid[i][j]
 ```
 
 ```errors
-runtime index on *[2][3]i32 requires 'if let' or '??' (rows are not optional)
-runtime index on [][2]i32 requires 'if let' or '??' (rows are not optional)
+runtime index on *[2][3]i32 requires 'if let' or '??' (no optional type for [3]i32)
+runtime index on [][2]i32 requires 'if let' or '??' (no optional type for [2]i32)
 index type u32#3 may exceed *[2][3]i32 bounds (max index 2 >= 2)
 ```
 
 ```ents
 data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]
 data rows: [][2]i32 = [[7, 1], [3, 4]]
-data zeros: *[2]i32 = [0, 0]
 
-func a(i: u32, j: u32#3) -> i32 => if let r = grid[i] { r[j] } else { 0 }
-func b(i: u32, j: u32#2) -> i32 => (rows[i] ?? zeros)[j]
+func a(i: u32, j: u32#3) -> i32 => if let r = &grid[i] { r[j] } else { 0 }
+func b(i: u32, j: u32#2) -> i32 => if let r = &rows[i] { r[j] } else { 0 }
 ```
 
-A write goes through the row pointer, so the table has to be mutable. Assigning to `m[i]` points the row elsewhere; there is no `[N][M]T` in the table to load or store whole.
+A write needs a mutable pointer. `m[i] = r` copies a row value into row `i`.
 
 ```ents
 data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]
-data board: *mut [2][3]i32 = mut [[0; 3]; 2]
-data spare: *mut [3]i32 = mut [1, 2, 3]
+data board = mut [[0:i32; 3]; 2]
+data spare: *[3]i32 = [1, 2, 3]
 
 func f() {
   grid[0][0] = 1
   board[1] = spare
-  board[0] = grid[0]
-  let all = grid.*
 }
 ```
 
 ```errors
 cannot write through const pointer
-cannot assign *[3]i32 to *mut [3]i32
-cannot use .* on *[2][3]i32
+cannot assign *[3]i32 to [3]i32
 ```
 
-A table literal is laid out when the program is compiled, its rows apart from it, so every value in it is a constant.
-
-```ents
-func f(a: i32) -> i32 {
-  let t: *[2][3]i32 = &[[a, 2, 3], [4, 5, 6]]
-  return t[0][0]
-}
-```
-
-```errors
-a row of *[2][3]i32 is laid out at compile time: its values must be constants
-```
-
-A row is zeroed, or copied, as the array it is.
+A row is zeroed, or copied, as the array it is, and a whole nested array is copied as its elements.
 
 <!-- spec:begin compile -->
 
 ```ents
-data board: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
+data board = mut [[1:i32, 2, 3], [4, 5, 6]]
 data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]
 data after: *[2]i32 = [77, 88]
-data cube: *mut [2][2][2]i32 = mut [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
+data cube = mut [[[1:i32, 2], [3, 4]], [[5, 6], [7, 8]]]
 
 func clear() {
-  for row in board { row[..] = 0 }
-  for row in cube { for cells in row { cells[..] = 0 } }
+  for i in board.len { board[i][..] = 0 }
+  for i in cube.len {
+    for j in cube[i].len { cube[i][j][..] = 0 }
+  }
 }
 func fill(i: u32#2) {
-  board[i][..] = grid[i]
+  board[i][..] = &grid[i]
 }
 
 test "rows are zeroed and copied one by one" {
@@ -1803,95 +1804,74 @@ test "rows are zeroed and copied one by one" {
   assert board[1][0] == 3
   assert board[0][0] == 0
   assert after[0] == 77
+  board[..] = grid[..]
+  assert board[0][0] == 7 && board[1][2] == 5
+  board[0] = [9, 9, 9]
+  assert board[0][1] == 9 && board[1][0] == 3
 }
 ```
 
 <!-- spec:end -->
 
-A name for the array is the array (reference 2.11): with `type Grid = [2][3]i32`, a `*Grid` is a `*[2][3]i32`, a table, and a `*Row` is a `*[3]i32`. They compile to the module written without the names.
+A name for the array is the array (reference 2.11): with `type Grid = [2][3]i32`, a `*Grid` is a `*[2][3]i32`, and a `*Row` is a `*[3]i32`. They compile to the module written without the names.
 
 <!-- spec:begin compile -->
 
 ```ents
 type Row = [3]i32
 type Grid = [2]Row
-type Tab = *[2]Row
 
 data grid: *Grid = [[1, 2, 3], [4, 5, 6]]
-data tab: Tab = [[0, 1, 2], [3, 4, 5]]
-data spare: *mut Row = mut [0, 0, 0]
-data four: *[4]i32 = [7, 8, 9, 10]
+data spare = mut [0:i32, 0, 0]
 
-func at(g: *Grid, i: u32, j: u32) -> i32 => if let r = g[i] { r[j] ?? -1 } else { -2 }
-func total(g: *Grid) -> i32 {
-  let n = 0
+func at(g: *Grid, i: u32, j: u32) -> i32 => if let r = &g[i] { r[j] ?? -1 } else { -2 }
+func total(g: *Grid) -> (n: i32) {
   for row in g {
-    for x in row { n += x }
+    n += row[0] + row[1] + row[2]
   }
-  return n
 }
 func second(g: *Grid) -> i32 => (&g[1]).*[0]
-func first(g: *Grid) -> i32 => if let r = g[1] { r[0] } else { 0 }
 func last(r: *Row) -> i32 => r[r.len - 1]
 func count(comptime T: type, s: []T) -> u32 => s.len
 func copy(r: *Row) -> i32 {
   spare[..] = r
   return spare[2]
 }
-func lengths(r: *Row) -> u32 {
-  let both = [r, four]
-  return both[0].len + both[1].len
-}
-func rows(t: Tab) -> u32 => t.len + t[1].len
 
 test "a pointer to a name for an array is a pointer to the array" {
   assert at(grid, 1, 2) == 6
   assert at(grid, 2, 0) == -2
   assert total(grid) == 21
   assert second(grid) == 4
-  assert first(grid) == 4
-  assert last(grid[1]) == 6
+  assert last(&grid[1]) == 6
   assert count(grid) == 2
-  assert count(grid[0]) == 3
-  assert copy(grid[1]) == 6
-  assert lengths(grid[0]) == 7
-  assert rows(tab) == 5
-  assert total(tab) == 15
+  assert count(&grid[0]) == 3
+  assert copy(&grid[1]) == 6
 }
 ```
 
 ```ents same-wasm
 data grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
-data tab: *[2][3]i32 = [[0, 1, 2], [3, 4, 5]]
-data spare: *mut [3]i32 = mut [0, 0, 0]
-data four: *[4]i32 = [7, 8, 9, 10]
+data spare = mut [0:i32, 0, 0]
 
-func at(g: *[2][3]i32, i: u32, j: u32) -> i32 => if let r = g[i] { r[j] ?? -1 } else { -2 }
-func total(g: *[2][3]i32) -> i32 {
-  let n = 0
+func at(g: *[2][3]i32, i: u32, j: u32) -> i32 => if let r = &g[i] { r[j] ?? -1 } else { -2 }
+func total(g: *[2][3]i32) -> (n: i32) {
   for row in g {
-    for x in row { n += x }
+    n += row[0] + row[1] + row[2]
   }
-  return n
 }
 func second(g: *[2][3]i32) -> i32 => (&g[1]).*[0]
-func first(g: *[2][3]i32) -> i32 => if let r = g[1] { r[0] } else { 0 }
 func last(r: *[3]i32) -> i32 => r[r.len - 1]
 func count(comptime T: type, s: []T) -> u32 => s.len
 func copy(r: *[3]i32) -> i32 {
   spare[..] = r
   return spare[2]
 }
-func lengths(r: *[3]i32) -> u32 {
-  let both = [r, four]
-  return both[0].len + both[1].len
-}
-func rows(t: *[2][3]i32) -> u32 => t.len + t[1].len
 ```
 
 <!-- spec:end -->
 
-So it is at every depth, and through names of names: with `type Cube = [2][3][4]u8`, a `*Cube` is a table of tables, `c[1]` a `*[3][4]u8` loaded from it and `c[1][2]` a `*[4]u8` loaded from that, as in the `*[2][3][4]u8` it stands for. A slice or many-pointer of a name for rows, a table of names, and a type parameter that is one read the same way.
+So it is at every depth, and through names of names: with `type Cube = [2][3][4]u8`, `c[1][2][3]` of a `*Cube` reads one byte, at `((1 × 3) + 2) × 4 + 3`, as in the `*[2][3][4]u8` it stands for. A slice or many-pointer of a name for rows, and a type parameter that is one, read the same way.
 
 <!-- spec:begin compile -->
 
@@ -1913,7 +1893,7 @@ func whole(comptime T: type, p: *T) -> u8 => p[1][2][3]
 func viaWhole(c: *Box) -> u8 => whole(Cube, c)
 func lens(c: *Cube) -> u32 => c.len * 100 + c[0].len * 10 + c[0][0].len
 
-test "a name for an array of arrays is the table it stands for" {
+test "a name for an array of arrays is the nested array it stands for" {
   assert at(cube) == 24
   assert plane(planes, 1) == 24
   assert plane(planes, 2) == 0
@@ -1921,6 +1901,7 @@ test "a name for an array of arrays is the table it stands for" {
   assert deep(hyper) == 9
   assert viaWhole(cube) == 24
   assert lens(cube) == 234
+  assert sizeof(Cube) == 24
 }
 ```
 
@@ -1997,7 +1978,7 @@ func at(i: i32) -> i32 => xs[i] ?? -1
 func part(a: i32, b: i32) -> u32 => if let s = xs[a..b] { s.len } else { 99 }
 func rest(s: []i32, a: i8) -> u32 => if let r = s[a..] { r.len } else { 99 }
 func before(a: i32, b: i32) -> i32 {
-  let p = xs as [*]i32 + 8
+  let p = xs as [*]i32 + 2
   let s = p[a..b]
   return (s[0] ?? 0) * 100 + s.len as i32
 }
@@ -2234,7 +2215,7 @@ cannot copy 4 elements into a range of 8
 range 0..20 is out of bounds for *mut [16]u8
 ```
 
-A value that can be assigned to one element fills the range, whatever the element is: a struct, a slice, a string where the elements are slices, a wide integer, a row pointer of a table. Anything else is copied in: an array literal is laid out as the range's elements are, and an array held in registers is stored element by element. A generic fills with a value of its type parameter for any type.
+A value that can be assigned to one element fills the range, whatever the element is: a struct, a slice, a string where the elements are slices, a wide integer, a row of an array of arrays. Anything else is copied in: an array literal is laid out as the range's elements are, and an array held in registers is stored element by element. A generic fills with a value of its type parameter for any type.
 
 <!-- spec:begin compile -->
 
@@ -2259,7 +2240,8 @@ func names() {
   let p = cells as [*]mut []u8
   p[1..3] = "abc"
 }
-func rows() { grid[0..2] = spare }
+func rows() { grid[0..2] = spare.* }
+func copied() { grid[1..3] = [[7, 7], [8, 8]] }
 func big() { wide[1..3] = 5 }
 func literal(x: i32) { ints[1..4] = [x, 7, 8] }
 func held() {
@@ -2272,7 +2254,7 @@ func table(comptime T: type, n: u32, v: T) -> [*]mut T {
   return p
 }
 
-test "a range is filled with a struct, a slice, a row pointer, a wide integer" {
+test "a range is filled with a struct, a slice, a row, a wide integer" {
   points((x: 3, y: -4))
   assert (cells as [*]Pt)[2].y == -4
   assert (cells as [*]i32)[6] == 0
@@ -2284,8 +2266,10 @@ test "a range is filled with a struct, a slice, a row pointer, a wide integer" {
   assert (cells as [*][]u8)[0].len == 4
   rows()
   grid[0][0] = 1
-  assert grid[1][0] == 1
+  assert grid[1][0] == 9               // each row a copy
   assert grid[2][0] == 5
+  copied()
+  assert grid[2][1] == 8 && grid[0][0] == 1
   big()
   assert wide[0] == 0
   assert wide[2] == 5
@@ -2310,14 +2294,12 @@ test "a generic fills with a value of its type parameter" {
 
 <!-- spec:end -->
 
-A fill value that is no element, or a copy whose elements are not the range's, is refused for what it is. A table's elements are its row pointers: rows of a const table are not copied into a mutable one, as `m[i] = r` is refused for them, and an array in registers has no rows to point to. A value of the element type as it is written, a row in registers, or a const row for a mutable table, is meant to fill, and is refused as `m[i] = r` is.
+A fill value that is no element, or a copy whose elements are not the range's, is refused for what it is.
 
 ```ents
 type Pt = (x: i32, y: i32)
 
 data cells = mut [0:u8; 64]
-data grid: *[2][2]i32 = [[1, 2], [3, 4]]
-data board: *mut [2][2]i32 = mut [[0, 0], [0, 0]]
 
 func a() {
   let p = cells as [*]mut Pt
@@ -2327,27 +2309,11 @@ func b(xs: []u8) {
   let p = cells as [*]mut []i32
   p[0..3] = xs
 }
-func c() { board[0..2] = grid }
-func d() { board[0..2] = [[1, 2], [3, 4]] }
-func e() {
-  let v: [2][2]i32 = [[1, 2], [3, 4]]
-  board[0..2] = v
-}
-func f(row: [2]i32) { board[0..2] = row }
-func g() { board[0..2] = grid[1] }
-func h(comptime T: type, p: *mut [2]T, v: T) { p[0..2] = v }
-func k(row: [2]i32) { h([2]i32, board, row) }
 ```
 
 ```errors
 fill value: cannot assign int(0) to Pt
 cannot copy []u8 into a range of []i32
-cannot copy *[2][2]i32 into a range of *mut [2]i32: its rows are *[2]i32
-a literal is constant: write `mut [[1, 2], [3, 4]]` for a *mut [2][2]i32
-cannot copy [2][2]i32 into a range of *mut [2]i32: its rows are held in registers
-fill value: cannot assign [2]i32 to *mut [2]i32
-fill value: cannot assign *[2]i32 to *mut [2]i32
-fill value: cannot assign [2]i32 to *mut [2]i32, in h(T = [2]i32)
 ```
 
 ## Builtins
@@ -2718,7 +2684,7 @@ an index must be an integer of at most 32 bits, not P
 an index must be an integer of at most 32 bits, not bool
 an index must be an integer of at most 32 bits, not bool
 an index must be an integer of at most 32 bits, not bool
-cannot take a range of *[!]u8: use a slice or a pointer to an array of N elements, *[N]T
+cannot take a range of *[!]u8: make it a slice with cstr(word)
 a range bound must be an integer of at most 32 bits, not bool
 ```
 
