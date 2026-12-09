@@ -3129,6 +3129,13 @@ class CheckContext {
       : repeat?.kind === 'int' ? Number(repeat.value)
       : null
     if (count === null) return null
+    // A string or an array among the elements of an array of scalars is
+    // spread into it by the packer: its size is not counted here
+    if (!table && lit.kind === 'ArrayExpr' && unwrap(target.element).kind === 'primitive' && lit.elements.some((e) => {
+      let el = ungrouped(e)
+      while (el.kind === 'AnnotationExpr') el = ungrouped(el.expr)
+      return (el.kind === 'LiteralExpr' && el.value.kind === 'string') || el.kind === 'ArrayExpr' || el.kind === 'RepeatExpr'
+    })) return null
     if (framing === '!') return (count + 1) * element
     // [?]T: the count in LEB128, then the elements; a string's prefix
     // counts its bytes, as the packer writes it

@@ -947,6 +947,12 @@ function buildFieldBytes(expr: AST.Expr, fieldType: ResolvedType, builder: DataS
       const target = pointee.sizes === null ? { ...pointee, sizes: [count] } : pointee
       return bytesOf(serializeI32(serializeLiteral(lit, target, builder, undefined, t.mutable).ptr))
     }
+    // A pointer to one element given a string or an array literal
+    // (*u8 = "a"): the literal is laid out apart, and this is its address.
+    if (t.kind === 'pointer' && pointee) {
+      const target: ArrayRT = { kind: 'array', element: t.pointee, sizes: [count] }
+      return bytesOf(serializeI32(serializeLiteral(lit, target, builder, undefined, t.mutable).ptr))
+    }
   }
   return buildElementBytes(expr, fieldType, [], builder)
 }
@@ -988,7 +994,7 @@ function buildElementBytes(
   let lit = ungroup(expr)
   while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
   const laidOut = (lit.kind === 'LiteralExpr' && lit.value.kind === 'string') || lit.kind === 'ArrayExpr' || lit.kind === 'RepeatExpr'
-  if (pointer.kind === 'pointer' && pointer.pointee.kind === 'array' && laidOut) {
+  if (pointer.kind === 'pointer' && laidOut) {
     const address = buildFieldBytes(lit, elementType, builder)
     return framings.length === 0 ? address : applyFramings(address, framings, 4)
   }

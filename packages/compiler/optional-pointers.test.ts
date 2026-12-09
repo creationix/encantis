@@ -298,6 +298,12 @@ describe('found in review', () => {
     expect(x.r(8, 0, 0)).toEqual([8, 0])
   })
 
+  test('a string given for a ?*u8 in a table is laid out apart, and a spread placed literal is not sized', async () => {
+    const x = await run('data a: *[2]?*u8 = ["a", "b"]\nexport func f() -> u32 => if let p = a[1] { p.* } else { 0 }')
+    expect(x.f()).toBe(98)
+    expect(errorsOf('data a: *[!]u8 @ 8 = ["abc", "de"]')).toEqual(['cannot place a: its size is not known when the program is compiled'])
+  })
+
   test('none has no address', () => {
     expect(errorsOf('export func f() -> *?*u8 => &none')).toEqual(['none has no address: & takes a literal laid out in memory, a value in memory or an element'])
   })
