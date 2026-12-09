@@ -895,6 +895,23 @@ This replaces "a plain pointer is never 0" (§9 rule 5).
 - **A named result of slice type starts as the empty slice `(0, 0)`** (`slice-default` A); a pointer has no default.
 - **A global may be declared without a value, and is then written before it's read** (2026-12-09, the owner, replacing `global-placeholder` A's `0 as *T`). `global gen: *mut Rng` has no value yet: reading it before it is written is an error. It is checked statically per export, through the functions each export calls: every path that reads it must have written it first in the same call. An export that reads it without writing it first is an error, even if another export sets it earlier, which the compiler can't see; such a global takes a real value instead. It works for every type. This is not the removed zero default: the wasm global holds 0 only because wasm needs an initial value, and no code can observe it. Monkey Fist's builder state (`hexbuild.ents:220`, "set up again by every call") is written at the start of `hex_build` and read by the helpers it calls, so its 51 globals drop their `= 0`.
 - **A `let` without a value follows the same rule** (2026-12-09, the owner): `let x: T` must be written before it's read on every path, checked inside its function (definite assignment, as in Rust, Java and C#). A declaration without a value means the same thing everywhere: no value yet. It is not a zero default: a read before a write is an error, so a forgotten branch is caught instead of reading 0. Together these replace the removal of "declarations with no value" (audit.md) and PR 2's "every `let` and `global` takes a value". Named results keep their defaults, zero or the empty slice.
+- **The details of "no value yet"** (2026-12-09, after ChatGPT's review):
+  - **An exported global takes a real value,** since the host could otherwise read it before any export has run.
+  - **A named result of pointer type starts with no value** and must be assigned before every return, as a `let` would; named results of numbers and slices keep their defaults (zero, the empty slice `(0, 0)`).
+  - **The global check is compositional:** each function has two inferred facts, the globals it *requires* already written and the globals it definitely *initializes* when it returns normally. An export is valid when every requirement of its body and calls is initialized before it, on every path. No annotations.
+  - **A struct is written whole** in this release: assigning its fields one by one doesn't count as writing it.
+  - **`defer` is checked in the order things run,** at each exit.
+  - **An unused `let` without a value is fine:** nothing is owed until it is read.
+  - **One analysis:** whether a binding holds a value is what definite assignment and linear consumption both track, so they share one flow pass.
+
+**The principle** (ChatGPT): the compiler tracks whether a variable has a value whenever it can do so statically, rather than make the programmer encode it at run time. These are independent properties of a value or binding:
+
+| Feature | Expresses | Costs at run time |
+|---|---|---|
+| `?T` | the value may be absent | a tag, or a spare bit pattern |
+| no value in a declaration | the value isn't available yet | nothing |
+| `linear T` | an available value must be consumed | nothing |
+| `mut` | memory may be written through this pointer | nothing |
 
 ## 6. The chosen design, worked through
 
