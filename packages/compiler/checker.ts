@@ -7141,9 +7141,11 @@ class CheckContext {
         while (lit.kind === 'AnnotationExpr') lit = ungrouped(lit.expr)
         return bytes && lit.kind === 'LiteralExpr' && lit.value.kind === 'string' ? lit.value.bytes.length : 1
       }
-      const count = e.kind === 'ArrayExpr' ? e.elements.reduce((sum, el) => sum + length(el), 0)
-        : e.kind === 'RepeatExpr' ? this.evalComptimeExpr(e.count) : null
-      const n = typeof count === 'number' ? count : count?.kind === 'int' ? Number(count.value) : null
+      // A repeat of a string among bytes is its bytes as many times
+      const repeats = e.kind === 'RepeatExpr' ? this.evalComptimeExpr(e.count) : null
+      const times = typeof repeats === 'number' ? repeats : repeats?.kind === 'int' ? Number(repeats.value) : null
+      const n = e.kind === 'ArrayExpr' ? e.elements.reduce((sum, el) => sum + length(el), 0)
+        : e.kind === 'RepeatExpr' && times !== null ? times * length(e.value) : null
       if (n !== null && n !== fixed[0]) {
         this.error(e.span.start, `${prefix}cannot assign ${n} element${n === 1 ? '' : 's'} to ${typeToString(type)}`)
         return

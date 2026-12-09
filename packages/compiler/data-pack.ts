@@ -1021,7 +1021,7 @@ function cellPointer(expr: AST.Expr, builder: DataSectionBuilder): DataRef | nul
 
 // Lays out copy `i` of a repeated value: each copy after the first makes
 // cells of its own.
-function copyOf(i: number, builder: DataSectionBuilder, build: () => Bytes): Bytes {
+function copyOf<T>(i: number, builder: DataSectionBuilder, build: () => T): T {
   const was = builder.freshCells
   builder.freshCells = was || i > 0
   try {
@@ -1290,7 +1290,9 @@ function serializeSeparate(
   // written through it, and the elements of a slice of mutable slices through
   // themselves: each is its own, shared with no other data.
   const mutableChildren = elem.kind === 'slice' ? elem.mutable : writable
-  for (const element of elements) {
+  // Each copy of a repeated row lays out cells of its own
+  for (const [i, element] of elements.entries()) copyOf(expr.kind === 'RepeatExpr' ? i : 0, builder, () => place(element))
+  function place(element: AST.Expr): void {
     const child = ungroup(element)
     if (isNone(child, elem)) {
       const ref = { ptr: 0xffffffff, len: 0xffffffff }

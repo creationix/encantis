@@ -508,6 +508,16 @@ describe('the pointer model, found in review', () => {
       export func f() -> u32 => b[0].s.len * 10 + b[1].s.len + q[999].n
     `)
     expect(u.f()).toBe(44)
+    const t = await run(`
+      data a: *[2][]mut *mut u32 = [mut [mut 7]; 2]
+      data c: *[4]u8 = ["ab"; 2]
+      export func f() -> u32 {
+        if let p = a[0][0] { p.* = 9 }
+        return (if let q = a[1][0] { q.* } else { 0 }) * 1000 + c[3]
+      }
+    `)
+    expect(t.f()).toBe(7098)
+    expect(errorsOf('data a: *[2][2]u8 = [["ab"; 2], [5, 6]]')).toEqual(['cannot assign 4 elements to [2]u8'])
     expect(errorsOf('export func f() -> [][2]u32 => &[["abc", "abc"]]\nexport func g() -> [][2]u8 => &[["a", "b"]]')).toEqual([
       'cannot use a string literal among u32 elements — a string is bytes ([]u8); write the u32 elements as an array literal ([1, 2, 3])',
       'cannot use a string literal among u32 elements — a string is bytes ([]u8); write the u32 elements as an array literal ([1, 2, 3])',
