@@ -153,8 +153,9 @@ Each is one page of Markdown. Read it before the work it's about, not all of the
   and the browser games are `examples/browser/` (`encantis.revision.site/examples/browser/`). It replaced GitHub Pages and its Jekyll build.
 - The site's pages share the root `_head.html` (icon, theme, `site/site.css`, the service worker) and the Markdown pages `_layout.html`.
   `examples/browser/` (the games) and `site/cards/` (the social cards, rendered to PNG) have empty ones of their own, to keep them out.
-- Main is what's deployed, from GitHub: a merge to main on GitHub is live within seconds, with no push to `revision`; check it with
-  `node agent.mjs --server https://revision.studio --wait encantis <commit>`.
+- Main is what's deployed. The project deploys from GitHub (linked on revision's dashboard, with a push webhook), so a merge to main on
+  GitHub is live within seconds with no second push. Pushing to `revision` directly still works, as a faster sync or when GitHub is slow
+  or down, but isn't needed. After a merge, `node agent.mjs --server https://revision.studio --wait encantis <merge commit>`.
 - The one built thing served is the games' wasm. `bun examples/browser/build.ts` writes `examples/browser/lantern.wasm` and
   `starter.wasm`, which are committed; `examples/browser/game.test.ts` fails when they aren't the release build of the current source,
   so rebuild them after a compiler change that alters them.
