@@ -1324,6 +1324,9 @@ describe('writes through pointers', () => {
     // An optional is resolved first
     expect(view('return view(Spot, s).len', 's: ?[]u8')).toEqual(["cannot view ?[]u8 as Spot: it may be none — resolve it with 'if let' or '??' first"])
     expect(view('return view(Spot, 5).len', '')).toEqual(['cannot view int(5) as Spot: view reads memory through a pointer or a slice'])
+    // A function has no size: memory of functions is no bytes
+    expect(checkModule('type F = (u32) -> u32\nfunc f(s: []F) -> u32 => s.u8.len\nfunc g(s: []F) -> u32 => view(u8, s).len').errors.map((e) => e.message))
+      .toEqual(['cannot view []F: its elements have no size in memory', expect.stringContaining('cannot view []F as u8')])
     // Bytes written into a bool would make it no bool: the view of one reads only
     expect(view('let b = view(u8, p)\n b[0] = 2\n return 0', 'p: *mut bool')).toEqual(['cannot write through const pointer — use *mut for mutable access'])
     expect(view('let b = view(u8, p)\n b[0] = 2\n return 0', 'p: *mut (a: u8, b: bool)')).toEqual(['cannot write through const pointer — use *mut for mutable access'])
@@ -1831,6 +1834,10 @@ describe('a string literal as a slice', () => {
     }
     expect(errs('data d: *[2][2]bool = ["ab", "cd"]')).toEqual([bools, bools])
     expect(errs('func take(b: []bool) -> u32 => b.len\nfunc f() -> u32 => take("ab")')).toEqual([`argument 1: ${bools}`])
+    // A bool in an enum's payload too
+    expect(errs('enum E { A(b: bool), B }\ndata d: *[1]E = x"0002"')).toEqual([bools])
+    // Told where it is checked for real, after a look at a method call took it back
+    expect(errs('func take(s: []bool) -> u32 => s.len\nfunc plus(x: u32) -> u32 => x + 1\nfunc g() -> u32 => (take("ab") + 1).plus()')).toEqual([`argument 1: ${bools}`])
     // Written as bools, they are
     expect(errs('data d: *[4]bool = [true; 4]\ndata e: []bool = [[true], [false]]')).toEqual([])
   })

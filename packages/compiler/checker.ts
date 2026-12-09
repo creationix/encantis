@@ -3669,15 +3669,17 @@ class CheckContext {
   // is any of 256 values. So a string is refused wherever its bytes would be
   // bools, or lie among bool elements: []bool = "ab", *[4]bool = ["ab"; 2],
   // a row of a *[2][2]bool (#417). Told once for each string.
-  private readonly stringBoolsTold = new Set<number>()
   private refuseStringBools(expr: AST.Expr, type: ResolvedType, prefix: string): void {
     const e = ungrouped(expr)
     const t = unwrap(type)
     if (e.kind === 'LiteralExpr' && e.value.kind === 'string') {
       const bytes = t.kind === 'slice' ? t.element : t.kind === 'pointer' ? t.pointee : type
-      if (!holdsBool(bytes) || this.stringBoolsTold.has(e.span.start)) return
-      this.stringBoolsTold.add(e.span.start)
-      this.error(e.span.start, `${prefix}cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])`)
+      if (!holdsBool(bytes)) return
+      // Once for a string, by what stands among the errors: an error a look
+      // took back is told again where the string is checked for real
+      const message = `${prefix}cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])`
+      if (this.errors.some((x) => x.offset === e.span.start && x.message === message)) return
+      this.error(e.span.start, message)
       return
     }
     if (e.kind !== 'ArrayExpr' && e.kind !== 'RepeatExpr') return
@@ -9831,6 +9833,11 @@ class CheckContext {
           return RECOVERY
         }
 
+        // Memory of what has no size (a function) is no bytes to view
+        if (unwrappedType.kind === 'slice' || unwrappedType.kind === 'pointer') {
+          this.error(expr.span.start, `cannot view ${typeToString(objType)}: its elements have no size in memory`)
+          return RECOVERY
+        }
         // A value in registers, a number or an array held by value, has no
         // memory to view (4.6)
         if (objType !== RECOVERY) {
@@ -16556,6 +16563,7 @@ function holdsBool(type: ResolvedType): boolean {
   if (t.kind === 'primitive') return t.name === 'bool'
   if (t.kind === 'array') return holdsBool(t.element)
   if (t.kind === 'tuple') return t.fields.some((f) => holdsBool(f.type))
+  if (t.kind === 'enum') return t.variants.some((v) => (v.fields ?? []).some((f) => holdsBool(f.type)))
   return false
 }
 

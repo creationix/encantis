@@ -419,10 +419,11 @@ export function viewOf(source: ResolvedType, view: ResolvedType): ResolvedType |
   const u = unwrap(source)
   const size = byteSize(view)
   if (!size) return null
-  if (u.kind === 'slice') return u.optional ? null : slice(view, u.mutable && viewable(u.element))
+  // (the source's elements have a size too: a function has none)
+  if (u.kind === 'slice') return u.optional || !byteSize(u.element) ? null : slice(view, u.mutable && viewable(u.element))
   if (u.kind !== 'pointer' || u.optional || u.nullable) return null
   const pointee = unwrap(u.pointee)
-  if (pointee.kind === 'array' && pointee.sizes === null) return manyPointer(view, u.mutable && viewable(pointee.element))
+  if (pointee.kind === 'array' && pointee.sizes === null) return byteSize(pointee.element) ? manyPointer(view, u.mutable && viewable(pointee.element)) : null
   if (pointee.kind === 'array' && pointee.sizes?.some((s) => typeof s !== 'number')) return null
   const bytes = byteSize(pointee)
   return bytes === null ? null : pointer(array(view, [Math.floor(bytes / size)]), u.mutable && viewable(pointee))

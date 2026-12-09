@@ -758,7 +758,7 @@ byte 0 value 0x7a exceeds u8#4 range
 
 <!-- spec:end -->
 
-**A string is never bools.** A `bool` is 0 or 1, and a string's bytes are any byte, so a string is refused wherever bool elements are wanted: for a `[]bool`, a `*[N]bool`, an element of an array of them (`*[4]bool = ["ab"; 2]`), and a struct or tuple holding a bool laid out from one. The error says to write the bools as an array literal:
+**A string is never bools.** A `bool` is 0 or 1, and a string's bytes are any byte, so a string is refused wherever bool elements are wanted: for a `[]bool`, a `*[N]bool`, an element of an array of them (`*[4]bool = ["ab"; 2]`), and a struct, a tuple or an enum's payload holding a bool laid out from one. The error says to write the bools as an array literal:
 
 <!-- spec:begin compile -->
 
