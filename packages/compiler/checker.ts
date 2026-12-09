@@ -7088,7 +7088,10 @@ class CheckContext {
       : pointee ? this.peelArraySize(pointee)
       : t.kind === 'array' ? this.peelArraySize(t)
       : type
-    const innerCounted = t.kind === 'slice' ? countedElement(inner) : t.kind === 'pointer' ? null : counted
+    // A row in place counts its own elements: a string among its numbers
+    // is its bytes only where a number is one byte.
+    const innerCounted = t.kind === 'slice' ? countedElement(inner) : t.kind === 'pointer' ? null
+      : t.kind === 'array' ? countedElement(inner) ?? counted : counted
     // Only where the literal is laid out as elements is `inner` their type.
     const elements = inner !== type
     for (const elem of expr.kind === 'ArrayExpr' ? expr.elements : [expr.value]) {

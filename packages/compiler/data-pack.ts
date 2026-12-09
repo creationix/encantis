@@ -699,17 +699,38 @@ function ownCells(element: ResolvedType, value: AST.Expr): boolean {
     if (u.kind === 'enum') return u.variants.some((v) => v.fields?.some((f) => holds(f.type)) ?? false)
     return false
   }
-  // A struct makes one where one of its values does: (p: 0 as *mut u8)
-  // makes none, and repeats as its bytes do.
-  const makes = (x: AST.Expr): boolean => {
+  // Whether `x`, for a `t`, makes a cell where a mutable pointer or slice is:
+  // walked field by field, so (p: 0 as *mut u8, a: [0]) makes none, and
+  // repeats as its bytes do.
+  const makes = (t: ResolvedType, x: AST.Expr): boolean => {
+    if (!holds(t)) return false
+    const u = unwrap(t)
     let v = ungroup(x)
     while (v.kind === 'AnnotationExpr') v = ungroup(v.expr)
-    if (isMutExpr(x) || v.kind === 'ArrayExpr' || v.kind === 'RepeatExpr' || (v.kind === 'LiteralExpr' && v.value.kind === 'string') || (v.kind === 'UnaryExpr' && v.op === '&')) return true
-    if (v.kind === 'TupleExpr') return v.elements.some((a) => !!a.value && makes(a.value))
-    if (v.kind === 'CallExpr') return v.args.some((a) => !!a.value && makes(a.value))
-    return false
+    if (u.kind === 'pointer' || u.kind === 'slice') {
+      return isMutExpr(x) || v.kind === 'ArrayExpr' || v.kind === 'RepeatExpr' || v.kind === 'TupleExpr' || v.kind === 'CallExpr' ||
+        (v.kind === 'LiteralExpr' && v.value.kind === 'string') || (v.kind === 'UnaryExpr' && v.op === '&')
+    }
+    if (u.kind === 'array') {
+      if (v.kind === 'ArrayExpr') return v.elements.some((el) => makes(u.element, el))
+      if (v.kind === 'RepeatExpr') return makes(u.element, v.value)
+      return false
+    }
+    if (u.kind === 'tuple' && (v.kind === 'TupleExpr' || v.kind === 'CallExpr')) {
+      const args = v.kind === 'TupleExpr' ? v.elements : v.args
+      return args.some((a, i) => {
+        if (!a.value) return false
+        const f = a.name ? u.fields.find((g) => g.name === a.name) : u.fields[i]
+        return f ? makes(f.type, a.value) : true
+      })
+    }
+    // A variant's payload: as a value of any of its fields
+    if (u.kind === 'enum' && v.kind === 'CallExpr') {
+      return v.args.some((a) => !!a.value && u.variants.some((w) => w.fields?.some((f) => makes(f.type, a.value!)) ?? false))
+    }
+    return isMutExpr(x)
   }
-  return holds(element) && makes(value)
+  return makes(element, value)
 }
 
 // (x) is x: parentheses around one expression parse as a group or a
