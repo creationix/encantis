@@ -5224,8 +5224,8 @@ return needs a value: the function returns u32
 **Named results.** Named results are variables of the function, declared in the signature, `-> (name: Type)`. Each starts at zero, the one variable of a function that has no value written ([3.3](#33-variables)). How the result is made:
 
 - **The body ends, or a bare `return`:** the results are returned as they are.
-- **The body ends in an expression with a value:** that value replaces what the body assigned, and widens to the results' types as a `return` value does. Only the last statement counts, and only when it is an expression with a value, of any kind: arithmetic (`acc * 2`), a field (`p.x`), a comparison, a cast, an index, a call with a result, a literal, a variable, or an `if` with an `else` (or an `if let` chain that names every variant) whose every branch ends in a value or exits. So `n = 10` followed by `bump()` returns what `bump()` gives. A statement leaves the results as the body set them, and drops a value inside it: an assignment, a `let`, a loop, a call with no result, an `if` without an `else` (it is `()`). An `if` last, of which one branch ends in a value and another in neither a value nor an exit, would drop that value on some paths, and is an error at the branch with no value: `n = 1` followed by `if c { 5 } else { n = 3 }` is `this branch ends in no value, while another gives the results one, which would be dropped: end it in a value too, or make the last statement no value`. A last line that starts with `(` or an operator continues the line before it ([1.6](#16-statements-and-line-breaks)): `n = 1` followed by a line `-v` is `n = 1 - v`. With several results, named or not, the value fills them *by position*, whatever its own fields are called, as `let (a, b) = f()` binds (an expression body and `return value` alike, so `func plain(n: u32) -> (u32, u32) => split(n)` returns `split`'s `hi` and `lo`): in `func flip(p: (u32, u32)) -> (y: u32, x: u32) => p`, `y` gets `p.0`, and a `(y: u32, x: u32)` value that ends a body with the results `(x: u32, y: u32)` puts its `y` in `x`. Only a tuple literal written with names fills them *by name* ([2.8](#struct-constructors)), also as the value of a branch of an `if` (each branch is a value of its own, as in `picked` below). An expression body is such a value.
-- **`return value`:** stores its value in the results, then the deferred calls run, and the results are returned as they then are, as at every exit ([Defer](#defer)): with `defer if n > 0 { n += 1 }`, `return 5` returns 6. With several results, the value fills them *by position*, as a value that ends the body does, whatever its own fields are called: in `flip` written with a block, `return p` gives `y` `p.0`. Only a tuple literal written with names fills them by name.
+- **The body ends in an expression with a value:** that value replaces what the body assigned, and widens to the results' types as a `return` value does. Only the last statement counts, and only when it is an expression with a value, of any kind: arithmetic (`acc * 2`), a field (`p.x`), a comparison, a cast, an index, a call with a result, a literal, a variable, or an `if` with an `else` (or an `if let` chain that names every variant) whose every branch ends in a value or exits. So `n = 10` followed by `bump()` returns what `bump()` gives. A statement leaves the results as the body set them, and drops a value inside it: an assignment, a `let`, a loop, a call with no result, an `if` without an `else` (it is `()`). An `if` last, of which one branch ends in a value and another in neither a value nor an exit, would drop that value on some paths, and is an error at the branch with no value: `n = 1` followed by `if c { 5 } else { n = 3 }` is `this branch ends in no value, while another gives the results one, which would be dropped: end it in a value too, or make the last statement no value`. A last line that starts with an operator continues the line before it ([1.6](#16-statements-and-line-breaks)); one that starts with `(` starts a statement of its own: `n = 1` followed by a line `-v` is `n = 1 - v`. With several results, named or not, the value fills them *by position*, whatever its own fields are called, as `let (a, b) = f()` binds (an expression body and `return value` alike, so `func plain(n: u32) -> (u32, u32) => split(n)` returns `split`'s `hi` and `lo`): in `func flip(p: (u32, u32)) -> (y: u32, x: u32) => p`, `y` gets `p.0`, and a `(y: u32, x: u32)` value that ends a body with the results `(x: u32, y: u32)` puts its `y` in `x`. Only a tuple literal written with names fills them *by name* ([2.8](#struct-constructors)), also as the value of a branch of an `if` (each branch is a value of its own, as in `picked` below). An expression body is such a value.
+- **`return value`:** stores its value in the results, then the deferred calls run, and the results are returned as they then are, as at every exit ([Defer](#defer)): with `defer bump()`, where `bump` is a nested function declared before it, `func bump() { if n > 0 { n += 1 } }`, `return 5` returns 6. With several results, the value fills them *by position*, as a value that ends the body does, whatever its own fields are called: in `flip` written with a block, `return p` gives `y` `p.0`. Only a tuple literal written with names fills them by name.
 - **A result named like a parameter** is that parameter (below).
 
 A function that builds its result in a loop names it, `-> (total: u32)`, and adds to it, rather than declaring a variable and returning it (`total` and `sign` below): the result is the variable.
@@ -8974,7 +8974,7 @@ test "when" {
 
 `defer f(x)` calls `f(x)` when the enclosing block exits, by any path: falling off its end, `break` or `continue` (which run the blocks they leave, up to the loop body), or `return` (which runs every open block). Deferred calls run newest first, and only those reached before the exit run. The enclosing block is the innermost `{ ... }`: a function body, a branch or a loop body (so a `defer` there runs at the end of each pass). A body written with `=>` holds no statement, so no `defer`. A `defer` in a nested function belongs to it: it runs at that function's exits, never at those of the function around it, and the variables the nested function writes are given back after it has run ([Nested Functions](#nested-functions)).
 
-`defer` takes a call, of a function or a method, and nothing else: `defer if dirty { flush() }`, `defer n + 1` and `defer inc` (a function's name, not called) are `defer takes a call: defer f(x)`; an assignment is a statement, so `defer x = 0` is a syntax error. A choice made at exit, or an assignment, is a function of its own: a nested function, which reads and writes the variables of its function, is the way to defer one ([Nested Functions](#nested-functions)).
+`defer` takes a call, of a function or a method, and nothing else: `defer if dirty { flush() }`, `defer n + 1` and `defer inc` (a function's name, not called) are `defer takes a call: defer f(x)`, and a constructor, which is written as a call (`defer Pt(1, 2)`), is `defer takes a call of a function: Pt(...) makes a value, which nothing would take`; an assignment is a statement, so `defer x = 0` is a syntax error. A choice made at exit, or an assignment, is a function of its own: a nested function, which reads and writes the variables of its function, is the way to defer one ([Nested Functions](#nested-functions)).
 
 <!-- spec:begin compile -->
 
@@ -9099,15 +9099,19 @@ test "named results are read after the deferred calls" {
 ```ents
 func flush() { }
 
+type Pt = (x: i32, y: i32)
+
 func f(n: u32, dirty: bool) {
   defer if dirty { flush() }
   defer n + 1
+  defer Pt(1, 2)
 }
 ```
 
 ```errors
 defer takes a call: defer f(x)
 defer takes a call: defer f(x)
+defer takes a call of a function: Pt(...) makes a value, which nothing would take
 ```
 
 <!-- spec:end -->

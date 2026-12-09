@@ -4082,8 +4082,11 @@ class CheckContext {
       case 'UnaryExpr':
         // `&[1, 2]` and `&[]`, laid out in the data section: its address
         // of constants only, which are packed there
-        if (expr.op !== '&' || (expr.operand.kind !== 'ArrayExpr' && expr.operand.kind !== 'RepeatExpr') || expr.operand.dataId === undefined) return false
-        return (expr.operand.kind === 'ArrayExpr' ? expr.operand.elements : [expr.operand.value]).every((e) => this.isConstantInitializer(e))
+        {
+          const laid = ungrouped(expr.operand)
+          if (expr.op !== '&' || (laid.kind !== 'ArrayExpr' && laid.kind !== 'RepeatExpr') || laid.dataId === undefined) return false
+          return (laid.kind === 'ArrayExpr' ? laid.elements : [laid.value]).every((e) => this.isConstantInitializer(e))
+        }
       case 'ArrayExpr':
       case 'RepeatExpr':
         // An array behind a pointer or a slice lives in the data section,
@@ -4515,6 +4518,10 @@ class CheckContext {
           if (deferred.kind !== 'IdentExpr') {
             this.markStatement(stmt.expr, true)
             this.inferExpr(stmt.expr)
+          }
+          // A constructor is written as a call, and makes a value only
+          if (deferred.kind === 'CallExpr' && (this.payloads.has(deferred) || this.calls.get(deferred)?.kind === 'TupleExpr' || (deferred.callee.kind === 'IdentExpr' && this.lookup(deferred.callee.name)?.kind === 'type'))) {
+            this.error(stmt.expr.span.start, `defer takes a call of a function: ${exprText(deferred.callee) ?? 'this'}(...) makes a value, which nothing would take`)
           }
         } finally {
           this.deferLoopDepth = prev
@@ -9326,6 +9333,13 @@ class CheckContext {
       this.fills.add(target)
     }
     const dstLen = this.rangeLength(target)
+    // A range of a length known here is no more bytes than 32 bits count:
+    // its bytes are what memory.copy and memory.fill are given.
+    const width = byteSize(cell)
+    if (dstLen !== null && width !== null && dstLen * BigInt(width) > 0xffffffffn) {
+      this.error(target.span.start, `a range of ${dstLen} ${typeToString(cell)} is ${dstLen * BigInt(width)} bytes, more than memory holds`)
+      return
+    }
     const lengths = (srcLen: bigint | null): void => {
       if (dstLen === null || srcLen === null) {
         this.lengthChecked.add(target)
