@@ -366,6 +366,12 @@ describe('found in review', () => {
     expect(modWat('import "env" "n" func n() -> u32\nexport func f() -> u32 => n() + n()')).not.toContain('local')
   })
 
+  test('a plain pointer among ?*Ts gains its flag wherever it stands, and data annotated optional is refused', async () => {
+    const x = await run('export func f(p: ?*u8, q: *u8, r: !*u8) -> u32 {\n  let a = [p, q, r]\n  return (if a[0] == none { 1 } else { 0 }) + (if a[1] != none { 2 } else { 0 }) + (if a[2] == none { 4 } else { 0 })\n}')
+    expect(x.f(0, 0, 9, 0)).toBe(7)
+    expect(errorsOf('data a = [1:u8, 2]:?*[2]u8')).toEqual(['data is never none: write `*[2]u8`'])
+  })
+
   test('none has no address', () => {
     expect(errorsOf('export func f() -> *?*u8 => &none')).toEqual(['none has no address: & takes a literal laid out in memory, a value in memory or an element'])
   })

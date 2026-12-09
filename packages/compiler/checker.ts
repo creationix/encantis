@@ -3258,6 +3258,12 @@ class CheckContext {
     if (dataLiteral) {
       // Determine the pointer type with mutability
       let ptrType = dataLiteral.ptrType
+      // Data is never none, whichever type says what it is (`[1, 2]:?*[2]u8`)
+      const tagged = unwrap(ptrType)
+      if (!declaredType && tagged.kind === 'pointer' && isOptional(tagged)) {
+        ptrType = unwrapOptional(tagged)
+        this.error(value.span.start, `data is never none: write \`${typeToString(ptrType)}\``)
+      }
       const shape = unwrap(ptrType)
       if (isMut && shape.kind === 'pointer') {
         ptrType = pointer(shape.pointee, true)
@@ -10257,7 +10263,17 @@ class CheckContext {
     const own = types.filter((t) => !holdsRefused(t))
     const type = this.unifyTypes(own.length > 0 ? own : types)
     const literal = (t: ResolvedType) => t.kind === 'comptime_array' || t.kind === 'comptime_list'
-    if (!types.some((t) => isComptimeNumber(unwrap(t))) && types.every((t) => literal(unwrap(t)) || typeAssignable(type, t))) return type
+    if (!types.some((t) => isComptimeNumber(unwrap(t))) && types.every((t) => literal(unwrap(t)) || typeAssignable(type, t))) {
+      // A plain pointer among ?*Ts gains its flag, wherever it stands
+      const u = unwrap(type)
+      if (u.kind === 'pointer' && u.optional) {
+        for (const [i, element] of elements.entries()) {
+          const t = unwrap(types[i])
+          if (t.kind === 'pointer' && !t.optional) this.coerce(element, types[i], type)
+        }
+      }
+      return type
+    }
     // Elements with no one type are that one error, and nothing more is
     // said of them.
     const settled = this.unifyElements(elements, types)
