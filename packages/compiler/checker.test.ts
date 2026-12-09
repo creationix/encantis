@@ -1695,6 +1695,10 @@ describe('a literal for a mutable pointer or slice', () => {
       mutCell('mut 0', '*mut u32'), mutCell('mut 5'), mutCell('mut [1, 2]'),
     ])
     expect(errs('global g: *mut u32 = mut 5\ntest "t" {\n  let u = mut [2:u8]\n  assert u[0] == 2\n}')).toEqual([mutCell('mut 5', '*mut u32'), mutCell('mut [2:u8]')])
+    // A type that points at itself is named without walking it forever
+    expect(errs('type Node = (v: i32, next: ?*Node)\nfunc f() -> *mut Node => mut (1, none)')).toEqual([
+      expect.stringContaining('`mut (1, none)` would be a writable cell'),
+    ])
     // A type parameter's constructor in a generic is a literal too
     expect(errs('type P = (x: u32, y: u32)\nfunc make(comptime T: type) -> *mut T => &mut T(1, 2)\nfunc g() -> u32 => make(P).x'))
       .toEqual(['`mut T(1, 2)` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it'])

@@ -16595,18 +16595,22 @@ function variantNames(type: ResolvedType): string {
 
 // Whether every number in a type is the one a literal alone is (i32, f64),
 // so that a data of the literal alone has the type
-function defaultNumbers(type: ResolvedType): boolean {
+// (a type that holds a pointer to itself is walked once: type Node =
+// (v: i32, next: ?*Node))
+function defaultNumbers(type: ResolvedType, seen = new Set<ResolvedType>()): boolean {
   const t = unwrap(type)
+  if (seen.has(t)) return true
+  seen.add(t)
   switch (t.kind) {
     case 'primitive':
       return t.max === undefined && ['i32', 'f64', 'bool'].includes(t.name)
     case 'pointer':
-      return defaultNumbers(t.pointee)
+      return defaultNumbers(t.pointee, seen)
     case 'slice':
     case 'array':
-      return defaultNumbers(t.element)
+      return defaultNumbers(t.element, seen)
     case 'tuple':
-      return t.fields.every((f) => defaultNumbers(f.type))
+      return t.fields.every((f) => defaultNumbers(f.type, seen))
     default:
       return false
   }
