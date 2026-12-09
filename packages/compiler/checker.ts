@@ -7107,11 +7107,11 @@ class CheckContext {
         return
       }
     }
-    // The rows: fixed arrays, laid out in place or apart, or the literals an
-    // array of pointers points at.
+    // The rows: fixed or framed arrays, laid out in place or apart, or the
+    // literals an array of pointers points at.
     const r = row && unwrap(row)
     if (e.kind !== 'ArrayExpr' && e.kind !== 'RepeatExpr') return
-    const rows = r?.kind === 'array' ? r.sizes?.every((s) => typeof s === 'number')
+    const rows = r?.kind === 'array' ? r.sizes?.every((s) => typeof s === 'number') || (r.sizes?.length === 1 && (r.sizes[0] === '?' || r.sizes[0] === '!'))
       : r?.kind === 'pointer' && unwrap(r.pointee).kind === 'array'
     if (!r || !rows) return
     for (const element of e.kind === 'ArrayExpr' ? e.elements : [e.value]) this.checkLiteralCount(element, r, prefix)

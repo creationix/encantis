@@ -492,6 +492,37 @@ describe('a length prefix', () => {
     expect([x.f(9), x.g(9), x.h(9), x.k(9)]).toEqual([5090, 9093, 2009, 12801009])
   })
 
+  test('a value known at run time in an array spread among bytes is stored where it is laid out', async () => {
+    const x = await run(`
+      export func f(x: u8) -> u32 {
+        let s: []u8 = &["", [1, 2], x]
+        return s.len * 1000 + (s[1] ?? 0) as u32 * 10 + (s[2] ?? 0) as u32
+      }
+      export func g(x: u8) -> u32 {
+        let s: []u8 = &[[1, x], 3]
+        return s.len * 1000 + (s[1] ?? 0) as u32 * 10 + (s[2] ?? 0) as u32
+      }
+      export func k(x: u8) -> u32 {
+        let s: []u8 = &[[1, x]; 2]
+        return s.len * 1000 + (s[1] ?? 0) as u32 * 10 + (s[3] ?? 0) as u32
+      }
+      export func m(x: u8) -> u32 {
+        let s: []u8 = &["ab", [x; 2], "c", x]
+        return s.len * 1000 + (s[3] ?? 0) as u32 * 10 + (s[5] ?? 0) as u32
+      }
+      export func big() -> u32 {
+        let p: *[?]u8 = &[0; 100000]
+        return (p as [*]u8)[0] as u32
+      }
+    `)
+    expect([x.f(9), x.g(9), x.k(9), x.m(9), x.big()]).toEqual([3029, 3093, 4099, 6099, 0xA0])
+  })
+
+  test('a framed row given a string is a whole number of its elements', () => {
+    expect(errorsOf('data a: *[2][?]u16 = ["abc", "de"]')).toEqual(['cannot assign a string of 3 bytes to [?]u16: it is no whole number of u16 elements'])
+    expect(errorsOf('data a: *[2]*[!]u16 = ["abc", "de"]')).toEqual(['cannot assign a string of 3 bytes to *[!]u16: it is no whole number of u16 elements'])
+  })
+
   test('counts wide numbers by their own width, and ends a *[!]T of them with a whole one', async () => {
     // ten u128s are 160 bytes: a prefix of one byte, 10
     const x = await run('data a: *[?]u128 @ 16 = [7; 10]\ndata z: *[!]u128 = [1, 2]\nexport func f() -> u32 => (a as [*]u8)[0] as u32 * 1000 + (a as [*]u8)[1] as u32\nexport func g() -> u32 => z as u32')
