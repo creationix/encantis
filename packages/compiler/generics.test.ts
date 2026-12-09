@@ -119,7 +119,7 @@ export func e(p: *Node) -> u32 => first(*(next: ?*Node, v: u32), p)`)).toEqual([
     // results. An instance's `-> T` never does: its body returns a T.
     const source = `func id(comptime T: type, a: T) -> T => a
 func back(comptime T: type, a: T) -> T { return a }
-func none(comptime T: type, a: T) -> T { return }
+func bare(comptime T: type, a: T) -> T { return }
 export func f(a: (u32, u8)) -> ((u32, u8)) => back((u32, u8), id(a))
 export func g(q: i32, r: i32) -> i32 {
   let p = back((q: i32, r: i32), id((q: i32, r: i32), (q: q, r: r)))
@@ -129,8 +129,8 @@ export func g(q: i32, r: i32) -> i32 {
     const instance = await WebAssembly.instantiate(await WebAssembly.compile(await wasmOfSource(source)))
     expect((instance.exports.g as (q: number, r: number) => number)(3, 4)).toBe(7)
     // Not a function with the named results q and r, which a bare return hands back.
-    expect(errorsOf(`${source}\nexport func h(q: i32) -> i32 => none((q: i32, r: i32), (q: q, r: 2)).q`)).toEqual([
-      'return needs a value: the function returns ((q: i32, r: i32)), in none(T = (q: i32, r: i32))',
+    expect(errorsOf(`${source}\nexport func h(q: i32) -> i32 => bare((q: i32, r: i32), (q: q, r: 2)).q`)).toEqual([
+      'return needs a value: the function returns ((q: i32, r: i32)), in bare(T = (q: i32, r: i32))',
     ])
   })
 
@@ -151,7 +151,7 @@ export func h(x: u64) -> u8 => wrap(x)`
       'wrap<u64>',
     ])
     const instance = await WebAssembly.instantiate(await WebAssembly.compile(await wasmOfSource(source)))
-    expect((instance.exports.g as () => number)()).toBe(8 + 4 + 9)
+    expect((instance.exports.g as () => number)()).toBe(8 + 5 + 9)
     expect((instance.exports.h as (x: bigint) => number)(5n)).toBe(1)
   })
 
@@ -876,8 +876,8 @@ export func g(a: u32, b: u32) -> u32 => max(a, b)`
       { offset: source.indexOf('a > b'), message: `${noOperator('>', 'Pt')}, in max(T = Pt)` },
     ])
     const eq = `func same(comptime T: type, a: T, b: T) -> bool => a == b
-export func f(a: []u8, b: []u8) -> bool => same(a, b)`
-    expect(errorsOf(eq)).toEqual([`${noOperator('==', '[]u8')}, in same(T = []u8)`])
+export func f(a: [2]u8, b: [2]u8) -> bool => same(a, b)`
+    expect(errorsOf(eq)).toEqual([`${noOperator('==', '[2]u8')}, in same(T = [2]u8)`])
   })
 
   // The checks are the ones every function gets (inferUnary, compound
@@ -3697,7 +3697,7 @@ func f1(comptime T: type, a: T) -> bool => f2(a)
 export func g(xs: []u8) -> bool => f1(xs)
 export func h(x: u32) -> bool => f4(x)`
     const result = check(source)
-    expect(result.errors.map(e => e.message)).toEqual([`${noOperator('>', '[]u8')}, in f6(T = []u8)`])
+    expect(result.errors.map(e => e.message)).toEqual([`${noOperator('>', '[]u8')}: a slice compares with == and != only, in f6(T = []u8)`])
     // Innermost first: the call in f5 asked for f6, the call in f4 for f5, ...
     expect(result.errors[0].notes).toEqual(['f6(a)', 'f5(a)', 'f4(a)', 'f3(a)'].map(call => ({ offset: source.indexOf(call), message: 'required from' })))
     // Every position is in the source.
@@ -4926,7 +4926,7 @@ func stamp(comptime T: type, v: ?*Vec(T)) -> u8 {
 export func f(some: bool, x: u16, big: u32) -> i64 {
   let made = make(u16, 0, 3)
   made.ptr[0] = x
-  let v: ?*Vec(u16) = if some { made } else { 0 }
+  let v: ?*Vec(u16) = if some { made } else { none }
   let p = head(v, 9)
   return count(v, -1, big) * 1000000 + (p.first as u32 * 1000 + p.second * 100 + stamp(v) as u32) as i64
 }
@@ -4947,7 +4947,7 @@ func stamp(v: ?*Vec) -> u8 {
 export func f(some: bool, x: u16, big: u32) -> i64 {
   let made = make(0, 3)
   made.ptr[0] = x
-  let v: ?*Vec = if some { made } else { 0 }
+  let v: ?*Vec = if some { made } else { none }
   let p = head(v, 9)
   return count(v, -1, big) * 1000000 + (p.first as u32 * 1000 + p.second * 100 + stamp(v) as u32) as i64
 }

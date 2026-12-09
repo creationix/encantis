@@ -928,7 +928,7 @@ export func a(i: u32, p: ?*u32, d: bool) -> u32 {
 }
 test "narrowed" {
   let x = five as *u32
-  assert a(2, 0, false) == 4
+  assert a(2, none, false) == 4
   assert a(1, x, false) == 2 + 1 + 5
   assert a(5, x, true) == 0
 }`

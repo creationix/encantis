@@ -340,7 +340,7 @@ export function formatEncantis(source: string): string {
     'break', 'continue', 'return', 'when',
     'func', 'let', 'set', 'global', 'data', 'def', 'type', 'enum',
     'import', 'export', 'memory', 'mut',
-    'as', 'true', 'false', 'int', 'float', 'sizeof', 'comptime',
+    'as', 'true', 'false', 'none', 'int', 'float', 'sizeof', 'comptime',
   ])
 
   const FOUR_OPS = new Set(['<<<=', '>>>='])

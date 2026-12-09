@@ -4,7 +4,7 @@ import { parse } from '@encantis/compiler/parser'
 import { typecheck, typecheckProgram, type ProgramCheckResult, type TypeCheckResult } from '@encantis/compiler/checker'
 import type { Module } from '@encantis/compiler/ast'
 import { buildMeta } from '@encantis/compiler/meta'
-import { BuildError, moduleToWat, programToWat, programToWatWithTests } from '@encantis/compiler/codegen'
+import { BuildError, moduleToWat, noneImports, programToWat, programToWatWithTests } from '@encantis/compiler/codegen'
 import { getSourceImports, loadModule } from '@encantis/compiler/loader'
 import { bigintReplacer } from '@encantis/compiler/utils'
 import { formatEncantis } from '@encantis/compiler/formatter'
@@ -722,7 +722,7 @@ switch (command) {
       const mod = await WebAssembly.compile(buffer)
       const source = entryMod?.source ?? ''
       let failedOffset = -1
-      const host = createTestHost(mod, (offset) => { failedOffset = offset }, undefined, buffer)
+      const host = createTestHost(mod, (offset) => { failedOffset = offset }, undefined, buffer, noneImports(load.modules, check.results))
       // A module that does not start (it does not instantiate) runs none of
       // its tests.
       let instance: WebAssembly.Instance

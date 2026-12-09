@@ -37,14 +37,17 @@ export function astToResolved(ast: AST.Type): ResolvedType {
       return primitive(ast.name)
 
     case 'PointerType':
-      return pointer(astToResolved(ast.pointee), ast.mutable, ast.optional)
+      return pointer(astToResolved(ast.pointee), ast.mutable, ast.optional, ast.nullable)
 
     case 'IndexedType': {
       const element = astToResolved(ast.element)
 
       // Many-pointer [*]T - pointer to unbounded array
       if (ast.manyPointer) {
-        return manyPointer(element)
+        const many = manyPointer(element, ast.mutable)
+        if (ast.optional) many.optional = true
+        if (ast.nullable) many.nullable = true
+        return many
       }
 
       // Slice []T - fat pointer (ptr + len)

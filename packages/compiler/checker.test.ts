@@ -587,14 +587,20 @@ describe('typeAssignable', () => {
     ['f64', 'int(9007199254740992)', true],
     ['f64', 'int(9007199254740993)', false],
 
-    // A constant integer is no address: only 0 is none of an optional
-    // pointer or slice
+    // A constant integer is no address, and no none: none is written none
     ['*u8', 'int(0)', false],
     ['*u8', 'int(256)', false],
-    ['?*u8', 'int(0)', true],
+    ['?*u8', 'int(0)', false],
     ['?*u8', 'int(5)', false],
     ['[]u8', 'int(0)', false],
-    ['?[]u8', 'int(0)', true],
+    ['?[]u8', 'int(0)', false],
+    // A pointer and a !*T become a ?*T; only nullable() makes a !*T
+    ['?*u8', '*u8', true],
+    ['?*u8', '!*u8', true],
+    ['?*u8', '*mut u8', true],
+    ['!*u8', '*u8', false],
+    ['*u8', '!*u8', false],
+    ['?[]u8', '[]mut u8', true],
 
     // A pointer becomes a slice by itself only when it knows its length
     ['[]u8', '*[10]u8', true],
@@ -1464,8 +1470,8 @@ describe('indexes not known to be in range', () => {
     expect(errs('let a = p + 1\np -= 1', 'p: ?[*]u8')).toEqual([unresolved("use '+' on", '?[*]u8'), unresolved("use '-=' on", '?[*]u8')])
     expect(errs('let a = &q[1]', 'q: ?*[3]i32')).toEqual([unresolved('index', '?*[3]i32')])
     expect(errs('let a = p.u32', 'p: ?*u8')).toEqual([unresolved('use .u32 on', '?*u8')])
-    // Comparing one, with 0 too, and passing it on as an optional are fine.
-    expect(errs('let a = p == 0 as ?*u8\nlet b: ?*u8 = p', 'p: ?*u8')).toEqual([])
+    // Comparing one, with none too, and passing it on as an optional are fine.
+    expect(errs('let a = p == none\nlet c = p == q\nlet b: ?*u8 = p', 'p: ?*u8, q: ?*u8')).toEqual([])
   })
 
   test('a write needs an index known to be in range, whatever the element is', () => {
@@ -2338,7 +2344,9 @@ describe('operand types', () => {
   test('pointer arithmetic takes 32-bit integers', () => {
     expect(errs(`func f(p: [*]u8, n: u32, q: [*]u8) -> bool => p + n < q`)).toEqual([])
     expect(errs(`func f(p: [*]u8, n: i64) { let q = p + n }`)).toEqual(["'+' cannot be applied to [*]u8 and i64"])
-    expect(errs(`func f(a: []u8, b: []u8) -> bool => a == b`)).toEqual(["'==' cannot be applied to []u8 and []u8"])
+    // Slices compare by their address and length
+    expect(errs(`func f(a: []u8, b: []u8) -> bool => a == b`)).toEqual([])
+    expect(errs(`func f(a: []u8, b: []u8) -> bool => a < b`)).toEqual(["'<' cannot be applied to []u8 and []u8: a slice compares with == and != only"])
   })
 
   test('an index is an integer of at most 32 bits', () => {
@@ -2804,14 +2812,13 @@ describe('operands of operators', () => {
     `)).toEqual([noOperator('>', 'Pt'), noOperator('==', 'Pt'), noOperator('+', 'Pt')])
   })
 
-  test('a slice, a tuple and an array have none either', () => {
+  test('a tuple and an array have none either; a slice compares for equality only', () => {
     expect(errs(`
-      func a(x: []u8, y: []u8) -> bool => x == y
+      func a(x: []u8, y: []u8) -> bool => x == y && x != y
       func b(x: (i32, i32), y: (i32, i32)) -> bool => x != y
       func c(x: [4]u8, y: [4]u8) -> bool => x < y
       func d(x: []u8) -> bool => x == 0
     `)).toEqual([
-      noOperator('==', '[]u8'),
       noOperator('!=', '(i32, i32)'),
       noOperator('<', '[4]u8'),
       noOperator('==', '[]u8', 'int(0)'),
@@ -2878,7 +2885,7 @@ describe('operands of operators', () => {
       func a(x: u32, y: u8) -> bool => x > y
       func b(x: bool, y: bool) -> bool => x == y
       func c(p: *Pt, q: *Pt) -> bool => p == q
-      func d(p: ?*Pt) -> bool => p != 0
+      func d(p: ?*Pt) -> bool => p != none
       func e(p: Pt, q: Pt) -> bool => p.q == q.q && p.r < q.r
       func f(xs: []u8, ys: []u8) -> bool => xs.len == ys.len || xs.ptr == ys.ptr
     `)).toEqual([])
@@ -4158,7 +4165,7 @@ describe('the variables of a for or an if let', () => {
   test('an if let binding cannot have the name of a variable seen where it is', () => {
     expect(errs('func f(p: ?*u32) -> u32 {\n if let p = p {\n return p.*\n }\n return 0\n}')).toEqual([ifLet('p', 'a parameter')])
     // Of the binding's type or another: either was a variable the branch could not see.
-    expect(errs('func f(p: ?*u32) -> u32 {\n let q: ?*u32 = 0\n if let q = p {\n return q.*\n }\n return 7\n}'))
+    expect(errs('func f(p: ?*u32) -> u32 {\n let q: ?*u32 = none\n if let q = p {\n return q.*\n }\n return 7\n}'))
       .toEqual([ifLet('q', 'a variable in scope')])
     expect(errs('func f(p: ?*u32) -> f64 {\n let q: f64 = 0.5\n if let q = p {\n return q.* as f64\n }\n return q\n}'))
       .toEqual([ifLet('q', 'a variable in scope')])
@@ -4839,7 +4846,8 @@ describe('an address from a number', () => {
   test('is made with as, which a message writes around the whole constant', () => {
     expect(errs('func f() {\n  let p: *u8 = 256 + 4\n  let q: ?*u8 = 5\n  let r: *u8 = 64 as *u8\n  let s: ?*u8 = 0\n}')).toEqual([
       "cannot assign int(260) to *u8: only 'as' makes an address of a number ((256 + 4) as *u8)",
-      "cannot assign int(5) to ?*u8: its none is the literal 0, and only 'as' makes an address of a number (5 as *u8)",
+      "cannot assign int(5) to ?*u8: only 'as' makes an address of a number (5 as *u8)",
+      'cannot assign int(0) to ?*u8: none is written none, and 0 is a number',
     ])
   })
 })

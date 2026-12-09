@@ -74,6 +74,7 @@ import {
   intBitWidth,
   isBool,
   byteSize,
+  alignOf,
   isFixedSizes,
   isValueArray,
   tableRow,
@@ -81,6 +82,7 @@ import {
   totalElements,
   optionalOf,
   isOptional,
+  isTaggedPointer,
   unwrapOptional,
   PRIMITIVE_NAMES,
   writtenAs,
@@ -462,6 +464,9 @@ export interface TypeError {
 export interface PendingLiteral {
   id: number          // AST offset (also the key for DataTarget type lookup)
   expr: AST.Expr      // The literal expression (check expr.mut for mutable flag)
+  // `data name @ address`: where it is placed, and its size in bytes
+  at?: number
+  size?: number
 }
 
 export interface TypeCheckResult {
@@ -992,6 +997,21 @@ export function typecheckProgram(
     if (memory && ctx.memoryAt !== null && build.has(path)) {
       const at = memory.ctx.memoryAt as number
       ctx.error(ctx.memoryAt, `${MEMORY_TWICE}${memory.ctx.firstDeclared(at, ctx.shownFile(memory.path))}`)
+    }
+    // So is all the data placed in it: an entry overlaps none of another
+    // module's either
+    if (build.has(path)) {
+      for (const mine of ctx.placedData) {
+        if (mine.end <= mine.at) continue
+        for (const earlier of checked) {
+          if (!build.has(earlier.path)) continue
+          const other = earlier.ctx.placedData.find((p) => p.end > p.at && mine.at < p.end && p.at < mine.end)
+          if (other) {
+            ctx.error(mine.offset, `cannot place ${mine.name} at ${mine.at}: it overlaps ${other.name}, at ${other.at} to ${other.end}, in ${ctx.shownFile(earlier.path)}`)
+            break
+          }
+        }
+      }
     }
     checked.push({ path, ctx, module: loaded.module })
     const grown = drain()
@@ -1655,6 +1675,10 @@ class CheckContext {
   // The elements of null-terminated arrays written while the module's types
   // are declared, checked once they are (see noEnumIn)
   private framedChecks: { element: ResolvedType; at: number }[] | null = []
+  // Sequences in memory whose element type was declared further down
+  // Where a literal's address given for a !*T was refused (span ends)
+  private nullableRefused = new Set<number>()
+  private noSizeChecks: { type: AST.Type; element: ResolvedType; pointee?: boolean }[] | null = []
 
   // A null-terminated array of what holds an enum by value, at any depth,
   // is refused: the enum, or the element and the enum it holds.
@@ -1697,6 +1721,14 @@ class CheckContext {
     const framed = this.framedChecks ?? []
     this.framedChecks = null
     for (const check of framed) this.noEnumIn(check.element, check.at)
+    const unsized = this.noSizeChecks ?? []
+    this.noSizeChecks = null
+    for (const check of unsized) {
+      const named = this.resolveForwardRefsInType(check.element)
+      const resolved = unwrap(named)
+      if (!check.pointee) this.refuseNoSize(check.type, named)
+      else if (resolved.kind === 'array' && resolved.sizes !== null) this.refuseNoSize(check.type, resolved.element)
+    }
   }
 
   addLiteral(id: number, expr: AST.Expr, serializationType: ArrayRT): void {
@@ -1723,9 +1755,16 @@ class CheckContext {
   // packer to lay out (and codegen not to store again when the program runs).
   private settleLiterals(): void {
     this.settleShifts()
+    this.settleNones()
     this.placeInferredStrings()
     const from = Math.min(this.literalsSettled, this.pendingLiterals.length)
-    for (const { expr } of this.pendingLiterals.slice(from)) {
+    for (const { id, expr } of this.pendingLiterals.slice(from)) {
+      // A sequence in memory of what has no size is refused, inferred as
+      // written: its elements would have no addresses of their own
+      const target = this.types.get(typeKey(id, 'DataTarget'))
+      if (target?.kind === 'array' && !unresolved(target.element) && byteSize(target.element) === 0) {
+        this.error(expr.span.start, `${typeToString(target)} is a sequence in memory of ${typeToString(target.element)}, which has no size: its elements would have no addresses of their own`)
+      }
       for (const leaf of this.literalLeaves(expr)) {
         if (this.constants.has(leaf)) continue
         const value = this.evalComptimeExpr(leaf, true)
@@ -2964,7 +3003,7 @@ class CheckContext {
       }
 
       case 'pointer':
-        return pointer(this.resolveForwardRefsInType(t.pointee, made), t.mutable, t.optional)
+        return pointer(this.resolveForwardRefsInType(t.pointee, made), t.mutable, t.optional, t.nullable)
 
       case 'array':
         return array(this.resolveForwardRefsInType(t.element, made), t.sizes)
@@ -3046,6 +3085,120 @@ class CheckContext {
   }
 
   collectData(decl: AST.DataDecl): void {
+    this.collectDataValue(decl)
+    if (decl.at) this.placeData(decl)
+  }
+
+  // Entries placed with `data name @ address` in this module, by address,
+  // each with the offset of its address: the program checks them against
+  // the other modules' (one memory holds them all)
+  placedData: { at: number; end: number; name: string; offset: number }[] = []
+
+  // `data name @ address` (reference 3.2): the address is a constant, the
+  // entry lies in a 4 GiB memory, starts at a multiple of its alignment and
+  // overlaps no other placed entry, all in exact arithmetic.
+  private placeData(decl: AST.DataDecl): void {
+    const at = decl.at as AST.Expr
+    const address = this.typeNumber(at, 'data address')
+    if (address === null) return
+    const sym = this.currentScope.symbols.get(decl.ident)
+    const id = sym?.kind === 'def' && sym.value?.kind === 'data_ptr' ? sym.value.id : null
+    const pending = id === null ? undefined : this.pendingLiterals.find((lit) => lit.id === id)
+    const target = id === null ? undefined : this.types.get(typeKey(id, 'DataTarget'))
+    if (!pending || !target || target.kind !== 'array') return
+    const size = this.laidOutSize(pending.expr, target)
+    if (size === null) {
+      this.error(at.span.start, `cannot place ${decl.ident}: its size is not known when the program is compiled`)
+      return
+    }
+    const limit = 1n << 32n
+    if (address < 0n || address >= limit || address + BigInt(size) > limit) {
+      this.error(at.span.start, `cannot place ${decl.ident} at ${address}: its ${size} bytes do not fit in a 4 GiB memory`)
+      return
+    }
+    const align = unwrap(target.element).kind === 'array' ? 4 : alignOf(target.element)
+    if (address % BigInt(align) !== 0n) {
+      this.error(at.span.start, `cannot place ${decl.ident} at ${address}: a ${typeToString(target.element)} is aligned to ${align} bytes`)
+      return
+    }
+    const start = Number(address)
+    const end = start + size
+    const other = this.placedData.find((p) => start < p.end && p.at < end && size > 0 && p.end > p.at)
+    if (other) {
+      this.error(at.span.start, `cannot place ${decl.ident} at ${address}: it overlaps ${other.name}, at ${other.at} to ${other.end}`)
+      return
+    }
+    this.placedData.push({ at: start, end, name: decl.ident, offset: at.span.start })
+    pending.at = start
+    pending.size = size
+  }
+
+  // The bytes a literal laid out as `target` takes: an array of a known
+  // length, or a string or an array literal ended by a zero element
+  private laidOutSize(expr: AST.Expr, target: ArrayRT): number | null {
+    // A table is its row pointers: the rows are laid out where they fit
+    const table = unwrap(target.element).kind === 'array'
+    if (table && target.sizes?.length === 1 && typeof target.sizes[0] === 'number') return (target.sizes[0] as number) * 4
+    const element = table ? 4 : byteSize(target.element)
+    if (element === null) return null
+    // (elements of no size are refused where the type is: nothing to place)
+    if (element === 0) return 0
+    const bare =(e: AST.Expr): AST.Expr => {
+      let el = ungrouped(e)
+      while (el.kind === 'AnnotationExpr') el = ungrouped(el.expr)
+      return el
+    }
+    const lit = bare(expr)
+    // The elements the packer writes: among scalars a string or an array
+    // is spread into its elements, and a repeat repeats what it holds
+    const spreads = !table && unwrap(target.element).kind === 'primitive'
+    let spread = false
+    const flat = (e: AST.Expr, top: boolean): number | null => {
+      const el = bare(e)
+      // (a string given for a pointer element is laid out apart: the
+      // element is its address)
+      if (!top && !spreads) return 1
+      if (el.kind === 'LiteralExpr' && el.value.kind === 'string') {
+        if (!top) spread = true
+        return el.value.bytes.length / element
+      }
+      if (el.kind === 'ArrayExpr') {
+        if (!top) spread = true
+        let sum = 0
+        for (const x of el.elements) {
+          const n = flat(x, false)
+          if (n === null) return null
+          sum += n
+        }
+        return sum
+      }
+      if (el.kind === 'RepeatExpr') {
+        if (!top) spread = true
+        const times = this.evalComptimeExpr(el.count, true)
+        const each = flat(el.value, false)
+        return times?.kind === 'int' && each !== null ? Number(times.value) * each : null
+      }
+      return top ? null : 1
+    }
+    const count = flat(lit, true)
+    const framing = target.sizes?.length === 1 ? target.sizes[0] : null
+    if (framing !== '!' && framing !== '?') {
+      const known = table ? null : byteSize(target)
+      return count !== null ? count * element : known
+    }
+    if (count === null) return null
+    if (framing === '!') return (count + 1) * element
+    // [?]T: the count in LEB128, then the elements; a string's prefix
+    // counts its bytes, as the packer writes it. Spread elements are not
+    // counted here.
+    if (spread) return null
+    const counted = lit.kind === 'LiteralExpr' && lit.value.kind === 'string' ? lit.value.bytes.length : count
+    let prefix = 1
+    for (let n = counted >>> 7; n > 0; n >>>= 7) prefix++
+    return prefix + count * element
+  }
+
+  private collectDataValue(decl: AST.DataDecl): void {
     if (this.currentScope === this.moduleScope && this.takenByGeneric(decl.ident, decl.span.start)) return
     if (this.currentScope === this.moduleScope && this.takenByAnother(decl.ident, decl.span.start, 'value')) return
     this.dataValues.add(addressedLiteral(decl.value))
@@ -3107,6 +3260,12 @@ class CheckContext {
     if (dataLiteral) {
       // Determine the pointer type with mutability
       let ptrType = dataLiteral.ptrType
+      // Data is never none, whichever type says what it is (`[1, 2]:?*[2]u8`)
+      const tagged = unwrap(ptrType)
+      if (!declaredType && tagged.kind === 'pointer' && isOptional(tagged)) {
+        ptrType = unwrapOptional(tagged)
+        this.error(value.span.start, `data is never none: write \`${typeToString(ptrType)}\``)
+      }
       const shape = unwrap(ptrType)
       if (isMut && shape.kind === 'pointer') {
         ptrType = pointer(shape.pointee, true)
@@ -3202,6 +3361,12 @@ class CheckContext {
   // uses say nothing more.
   private dataType(decl: AST.DataDecl, type: ResolvedType): ResolvedType {
     const shape = unwrap(type)
+    // Data is never none: its name is a plain pointer (a ?[]T is a slice)
+    if (shape.kind === 'pointer' && isOptional(shape)) {
+      const plain = unwrapOptional(shape)
+      this.error(decl.type!.span.start, `data is never none: write \`${typeToString(plain)}\``)
+      return plain
+    }
     if (unresolved(type) || shape.kind === 'pointer' || shape.kind === 'slice') return type
     const named = pointer(type, this.exprHasMut(ungrouped(decl.value)))
     this.error(decl.type!.span.start, `the type written on data is the name's, a pointer to what is laid out: write \`${typeToString(named)}\``)
@@ -3435,6 +3600,15 @@ class CheckContext {
 
   // What a literal laid out in memory for `expected` holds: its elements,
   // the literals it lays out apart, its count.
+  // A literal's address is no !*T: only nullable() converts into one, which
+  // traps where the address is 0. Said once for a literal.
+  private refuseNullableLiteral(expr: AST.Expr, expected: ResolvedType): void {
+    const want = unwrap(expected)
+    if (want.kind !== 'pointer' || !want.nullable || this.nullableRefused.has(expr.span.end)) return
+    this.nullableRefused.add(expr.span.end)
+    this.error(expr.span.start, `cannot assign ${typeToString(unwrapOptional(want))} to ${typeToString(expected)}: write nullable(p), which traps where the address is 0`)
+  }
+
   private checkDataLiteralParts(expr: AST.Expr, expected: ResolvedType, arrType: ArrayRT, prefix: string): void {
     // A name for a pointer or a slice is the type it names (see checkExpr).
     const shape = unwrap(expected)
@@ -3498,6 +3672,7 @@ class CheckContext {
             if (scalar && (literal.kind === 'ArrayExpr' || literal.kind === 'RepeatExpr')) {
               this.error(elem.span.start, `${prefix}cannot assign ${typeToString(this.inferExpr(elem))} to ${typeToString(innerType)}`)
             }
+            this.refuseNullableLiteral(literal, innerType)
             this.validateDataLiteralRange(elem, innerType)
             this.checkStringElements(elem, innerType, counted, prefix)
             this.exprTypes.set(elem, innerType)
@@ -3513,6 +3688,7 @@ class CheckContext {
         : pointee?.kind === 'array' ? this.peelArraySize(pointee)
         : null
       const element = innerType && unwrap(innerType)
+      if (innerType) this.refuseNullableLiteral(ungrouped(expr.value), innerType)
       if (innerType && element && (element.kind === 'pointer' || element.kind === 'slice') && element.mutable) {
         this.requireMutLiteral(ungrouped(expr.value), innerType, prefix)
       }
@@ -4046,6 +4222,8 @@ class CheckContext {
     if (inner && !this.isConstantInitializer(inner)) return false
     // A refused value has its error
     if (!inner && this.refusedValue(expr)) return true
+    // none is constants: 0s, or 0xFFFFFFFFs for a ?[]T
+    if (isNoneLiteral(expr)) return true
     const value = this.evalComptimeExpr(expr, true)
     if (value) {
       this.constants.set(expr, value)
@@ -5491,7 +5669,12 @@ class CheckContext {
         const outer = this.pointee
         this.pointee = type.pointee
         try {
-          return pointer(this.resolveType(type.pointee), type.mutable, type.optional)
+          const pointee = this.resolveType(type.pointee)
+          const held = unwrap(pointee)
+          if (held.kind === 'array' && held.sizes !== null) this.refuseNoSize(type, held.element)
+          // A pointee declared further down is looked at once it is
+          else if (unresolved(pointee) || held.kind === 'forward_ref') this.noSizeChecks?.push({ type, element: pointee, pointee: true })
+          return pointer(pointee, type.mutable, type.optional, type.nullable)
         } finally {
           this.pointee = outer
         }
@@ -5507,11 +5690,13 @@ class CheckContext {
           return this.resolveTypeParts({ kind: 'PointerType', pointee: type, span: type.span })
         }
         const element = this.resolveType(type.element)
+        if (type.manyPointer || (type.size === null && type.specifiers.length === 0)) this.refuseNoSize(type, element)
 
         // Many-pointer [*]T or [*]mut T
         if (type.manyPointer) {
           const result = manyPointer(element, type.mutable)
           if (type.optional) result.optional = true
+          if (type.nullable) result.nullable = true
           return result
         }
 
@@ -5659,10 +5844,23 @@ class CheckContext {
     }
   }
 
+  // A sequence in memory (a slice, a many-pointer, an array behind a
+  // pointer) holds no elements of no size (reference 9.0): every element has
+  // an address of its own.
+  private refuseNoSize(type: AST.Type, element: ResolvedType): void {
+    // A type declared further down is checked once the types all are
+    if ((unresolved(element) || byteSize(element) === null) && this.noSizeChecks) {
+      this.noSizeChecks.push({ type, element })
+      return
+    }
+    if (unresolved(element) || byteSize(element) !== 0) return
+    this.error(type.span.start, `${typeText(type)} is a sequence in memory of ${typeToString(element)}, which has no size: its elements would have no addresses of their own`)
+  }
+
   // The number a length or a bound is written as: any compile-time constant,
   // computed exactly, as no type (a u32's `/` and `>>` would take wrapped
   // operands). Null, with the error reported, for anything else.
-  private typeNumber(expr: AST.Expr, what: 'array length' | 'range bound'): bigint | null {
+  private typeNumber(expr: AST.Expr, what: 'array length' | 'range bound' | 'data address'): bigint | null {
     // The value of a refused def has its error at the def.
     if (this.refusedDefUse(ungrouped(expr))) return null
     this.collectDefsIn(expr)
@@ -6347,6 +6545,49 @@ class CheckContext {
   // This allows comptime types to resolve based on context
   // Optional errorContext is prepended to error messages (e.g., "argument 1: ")
   checkExpr(expr: AST.Expr, expected: ResolvedType, errorContext?: string): ResolvedType {
+    const type = this.checkExprInner(expr, expected, errorContext)
+    // A plain pointer given for a ?*T gains its flag, whichever way it was
+    // checked (a literal laid out for it too): codegen converts it.
+    const want = unwrap(expected)
+    const got = this.exprTypes.get(expr) ?? type
+    const plain = unwrap(got)
+    if (want.kind === 'pointer' && want.optional && plain.kind === 'pointer' && !plain.optional && !this.coercions.has(expr) && !groupedExpr(expr)) {
+      this.coercions.set(expr, expected)
+    }
+    // A literal laid out for a ?*T is its plain address, which gains the flag
+    const literal = ungrouped(expr)
+    // Into a !*T only nullable() converts, a literal's address too
+    // (&[1, 2] and the [1, 2] under it end together: said once)
+    const literalAddress = this.isDataLiteralExpr(literal) || writtenMut(literal)
+      || (literal.kind === 'UnaryExpr' && literal.op === '&' && ['LiteralExpr', 'AnnotationExpr', 'ArrayExpr', 'RepeatExpr', 'TupleExpr'].includes(ungrouped(literal.operand).kind))
+    if (literal === expr && literalAddress) this.refuseNullableLiteral(expr, expected)
+    // (a mut one is a cell, whose type is the value's: the cell gives the flag)
+    if (want.kind === 'pointer' && want.optional && writtenMut(literal) && literal === expr && plain.kind !== 'pointer') {
+      this.coercions.set(expr, expected)
+    }
+    // (& of a literal only: &a[i] has a flag of its own, the index's check)
+    const laidOut = this.isDataLiteralExpr(literal) || writtenMut(literal) || (literal.kind === 'UnaryExpr' && literal.op === '&' && this.isDataLiteralExpr(ungrouped(literal.operand)))
+    if (want.kind === 'pointer' && want.optional && plain.kind === 'pointer' && plain.optional && laidOut && literal === expr) {
+      this.exprTypes.set(expr, unwrapOptional(got))
+      this.coercions.set(expr, expected)
+      // The literal under the & is the address the & gives: the flag once
+      if (literal.kind === 'UnaryExpr') {
+        const operand = ungrouped(literal.operand)
+        if (isTaggedPointer(this.coercions.get(operand) ?? VOID)) this.coercions.delete(operand)
+        const own = this.exprTypes.get(operand)
+        if (own && isTaggedPointer(own)) this.exprTypes.set(operand, unwrapOptional(own))
+      }
+    }
+    return type
+  }
+
+  private checkExprInner(expr: AST.Expr, expected: ResolvedType, errorContext?: string): ResolvedType {
+    // &none: none has no address (inferUnary says so)
+    if (expr.kind === 'UnaryExpr' && expr.op === '&' && isNoneLiteral(expr.operand)) {
+      const type = this.inferUnary(expr)
+      this.exprTypes.set(expr, type)
+      return type
+    }
     // (x) is x, and meets the type as x does: it has one element whatever
     // the type of x is, so nothing below may take it for a tuple of x's fields.
     const grouped = groupedExpr(expr)
@@ -6466,6 +6707,10 @@ class CheckContext {
       }
       return type
     }
+
+    // `none` is the none of the optional it is given for (reference 2.5)
+    if (expr.kind === 'LiteralExpr' && expr.value.kind === 'none') return this.meetNone(expr, expected, errorContext ? `${errorContext}: ` : '')
+
 
     // a ?? b: the fallback meets what the whole is given for (see inferCoalesce).
     if (expr.kind === 'CoalesceExpr') this.coalesceTargets.set(expr, expected)
@@ -6724,7 +6969,8 @@ class CheckContext {
       (inferred.kind === 'array' && (hasInferredMarker(inferred.sizes) || isFixedSizes(inferred.sizes)))
     const expectedHasInferredSize = shape.kind === 'array' && hasInferredMarker(shape.sizes)
     const compatible = typeAssignable(expected, inferred)
-    const recordType = expected.kind === 'named' && !(shape.kind === 'slice' && unwrap(inferred).kind === 'pointer') ? expected
+    const otherWords = (shape.kind === 'slice' && unwrap(inferred).kind === 'pointer') || (isTaggedPointer(shape) && !isTaggedPointer(inferred))
+    const recordType = expected.kind === 'named' && !otherWords ? expected
       : (isComptimeLiteral && !expectedHasInferredSize && compatible ? expected : inferred)
     this.exprTypes.set(expr, recordType)
 
@@ -6989,6 +7235,11 @@ class CheckContext {
         // Explicit cast - always returns the target type (may generate conversion code)
         const named = ungrouped(expr.expr)
         if (named.kind === 'IdentExpr') this.worded.add(named)
+        // none as ?*T: the cast gives the none its type
+        if (isNoneLiteral(expr.expr)) {
+          const to = this.resolveType(expr.type)
+          return this.meetNone(named, to, '') === RECOVERY ? RECOVERY : to
+        }
         const from = this.inferExpr(expr.expr)
         const to = this.resolveType(expr.type)
         const problem = this.castProblemOf(expr.expr, from, to)
@@ -7026,6 +7277,12 @@ class CheckContext {
 
       case 'bool':
         return primitive('bool')
+
+      case 'none':
+        // Its type comes from where it is used (checkExpr, coerce); one that
+        // meets none is refused where the function ends (settleNones).
+        if (!this.noneMet.has(expr)) this.unmetNones.push(expr)
+        return RECOVERY
     }
   }
 
@@ -7861,6 +8118,24 @@ class CheckContext {
         return comptimeInt(BigInt(size))
       }
 
+      // nullable(p): a *T or a ?*T as a !*T, which traps where the address
+      // is 0 (reference 2.5)
+      case 'nullable': {
+        if (args.length !== 1) {
+          this.error(expr.span.start, `nullable expects 1 argument, got ${args.length}`)
+          return RECOVERY
+        }
+        const type = this.inferExpr(args[0].value)
+        if (type === RECOVERY) return RECOVERY
+        const u = unwrap(type)
+        if (u.kind !== 'pointer') {
+          this.error(args[0].value.span.start, `nullable takes a pointer (*T or ?*T), got ${typeToString(type)}`)
+          return RECOVERY
+        }
+        this.types.set(typeKey(expr.span.start, 'BuiltinCall'), type)
+        return pointer(u.pointee, u.mutable, false, true)
+      }
+
       case 'mul_hi': {
         if (args.length !== 2) {
           this.error(expr.span.start, `mul_hi expects 2 arguments, got ${args.length}`)
@@ -7961,6 +8236,33 @@ class CheckContext {
   // own type: each takes the type it is used as.
   private constantShifts = new WeakMap<AST.Expr, ResolvedType>()
 
+  // `none` literals inferred with nothing to give them a type, and those a
+  // type met (checkExpr, coerce), as an optional or with its error said
+  private unmetNones: AST.LiteralExpr[] = []
+  private noneMet = new WeakSet<AST.Expr>()
+
+  // The type a `none` meets: an optional's, whose none it is
+  private meetNone(expr: AST.Expr, expected: ResolvedType, prefix: string): ResolvedType {
+    this.noneMet.add(expr)
+    if (expected === RECOVERY || unresolved(expected) || isOptional(expected)) {
+      this.exprTypes.set(expr, expected)
+      return expected
+    }
+    this.error(expr.span.start, `${prefix}cannot assign none to ${typeToString(expected)}: only an optional (?*T, !*T, ?[]T) has a none`)
+    this.exprTypes.set(expr, RECOVERY)
+    return RECOVERY
+  }
+
+  private settleNones(): void {
+    const nones = this.unmetNones
+    this.unmetNones = []
+    for (const expr of nones) {
+      if (this.noneMet.has(expr)) continue
+      this.noneMet.add(expr)
+      this.error(expr.span.start, `none takes its type from where it is used: give it one, as in let p: ?*u8 = none`)
+    }
+  }
+
   private unsettledShifts: { shift: AST.BinaryExpr; type: ResolvedType; fits: boolean }[] = []
 
   // The constant shifts that kept the count's type: their constant has to
@@ -8012,9 +8314,9 @@ class CheckContext {
   // What is wrong with an arithmetic or bitwise operator on a pointer, if
   // anything. An optional pointer is told to be resolved first, elsewhere.
   private pointerArithmetic(op: string, left: ResolvedType, right: ResolvedType, leftType: ResolvedType, rightType: ResolvedType): string | null {
-    const plain = (t: ResolvedType) => t.kind === 'pointer' && !t.optional
+    const plain = (t: ResolvedType) => t.kind === 'pointer' && !isOptional(t)
     if (!plain(left) && !plain(right)) return null
-    if ((left.kind === 'pointer' && left.optional) || (right.kind === 'pointer' && right.optional)) return null
+    if ((left.kind === 'pointer' && isOptional(left)) || (right.kind === 'pointer' && isOptional(right))) return null
     const said = noOperator(op, leftType, rightType)
     if (plain(left) && plain(right)) {
       return op === '-' ? `${said}: the distance between two pointers is the difference of their addresses, (q as u32) - (p as u32)` : `${said}: a pointer moves by a number of bytes`
@@ -8030,6 +8332,29 @@ class CheckContext {
   }
 
   inferBinary(expr: AST.BinaryExpr): ResolvedType {
+    // x == none, x != none: whether an optional is none (reference 2.5)
+    const noneSide = (expr.op === '==' || expr.op === '!=') ? [expr.left, expr.right].find(isNoneLiteral) : undefined
+    if (noneSide) {
+      const other = noneSide === expr.left ? expr.right : expr.left
+      if (isNoneLiteral(other)) {
+        this.error(expr.span.start, `none ${expr.op} none compares nothing: compare an optional with none`)
+        for (const side of [noneSide, other]) {
+          this.exprTypes.set(side, RECOVERY)
+          this.exprTypes.set(ungrouped(side), RECOVERY)
+        }
+        return primitive('bool')
+      }
+      const otherType = this.inferExpr(other)
+      if (otherType !== RECOVERY && !isOptional(otherType)) {
+        const [l, r] = noneSide === expr.left ? ['none', typeToString(otherType)] : [typeToString(otherType), 'none']
+        this.error(expr.span.start, `'${expr.op}' cannot be applied to ${l} and ${r}: ${typeToString(otherType)} is no optional, and is never none`)
+      }
+      // (none) is none: the literal inside has the type too
+      const noneType = isOptional(otherType) ? otherType : RECOVERY
+      this.exprTypes.set(noneSide, noneType)
+      this.exprTypes.set(ungrouped(noneSide), noneType)
+      return primitive('bool')
+    }
     const leftType = this.inferExpr(expr.left)
     const rightType = this.inferExpr(expr.right)
     if (leftType === RECOVERY || rightType === RECOVERY) {
@@ -8395,22 +8720,31 @@ class CheckContext {
       this.error(expr.span.start, `${noOperator(expr.op, leftType, rightType)}: '${named}' is a function, which has no run-time value yet`)
       return
     }
-    // An optional slice is none where its pointer is 0: it is compared with
-    // 0, and only for equality, as an optional pointer is.
-    const optionalSlice = (type: ResolvedType) => {
-      const t = unwrap(type)
-      return t.kind === 'slice' && !!t.optional
-    }
-    const zero = (type: ResolvedType) => {
-      const t = unwrap(type)
-      return t.kind === 'comptime_int' && t.value === 0n
-    }
-    // Only where 0 is written: nothing computed is none (1 - 1, 0 + 0).
-    const none = optionalSlice(leftType) && zero(rightType) && this.writtenZero(expr.right) ? expr.right
-      : zero(leftType) && optionalSlice(rightType) && this.writtenZero(expr.left) ? expr.left
-      : null
-    if (none && (expr.op === '==' || expr.op === '!=')) {
-      this.coerce(none, none === expr.left ? leftType : rightType, primitive('u32'))
+    // An optional, or a slice, compares for equality only, with a value of
+    // its own type: an optional by whether it is none and where it points,
+    // a slice by its address and its length (its identity, not its
+    // contents). The one converts to the other's type where it can, as a
+    // *T to a ?*T. Its none is written `none`: 0 is a number.
+    const apart = (type: ResolvedType) => isOptional(type) || unwrap(type).kind === 'slice'
+    if ((apart(leftType) || apart(rightType)) && COMPARISON_OPS.has(expr.op)) {
+      const zero = (operand: AST.Expr, type: ResolvedType) => unwrap(type).kind === 'comptime_int' && this.writtenZero(operand)
+      if ((isOptional(leftType) && zero(expr.right, rightType)) || (isOptional(rightType) && zero(expr.left, leftType))) {
+        this.error(expr.span.start, `${noOperator(expr.op, leftType, rightType)}: none is written none, as in x ${expr.op === '!=' ? '!=' : '=='} none`)
+        return
+      }
+      if (expr.op !== '==' && expr.op !== '!=') {
+        this.error(expr.span.start, `${noOperator(expr.op, leftType, rightType)}: ${isOptional(leftType) || isOptional(rightType) ? 'an optional' : 'a slice'} compares with == and != only`)
+        return
+      }
+      // A literal is no address until it is laid out: &[1, 2] is one
+      const bare = (operand: AST.Expr) => ['ArrayExpr', 'RepeatExpr', 'TupleExpr'].includes(ungrouped(operand).kind)
+      if (bare(expr.left) || bare(expr.right)) {
+        this.error(expr.span.start, noOperator(expr.op, leftType, rightType))
+        return
+      }
+      if (typeAssignable(leftType, rightType)) this.coerce(expr.right, rightType, leftType)
+      else if (typeAssignable(rightType, leftType)) this.coerce(expr.left, leftType, rightType)
+      else this.error(expr.span.start, noOperator(expr.op, leftType, rightType), this.rowNote(expr.span.start, leftType, rightType))
       return
     }
     const check = (operand: AST.Expr, type: ResolvedType): boolean => {
@@ -8531,6 +8865,10 @@ class CheckContext {
   }
 
   private coerce(expr: AST.Expr, actual: ResolvedType, expected: ResolvedType, prefix = ''): void {
+    if (isNoneLiteral(expr)) {
+      this.meetNone(ungrouped(expr), expected, prefix)
+      return
+    }
     // Its error is already reported: what it is used for says nothing more.
     // Nor does what is assigned to something of a type that did not resolve.
     if (actual === RECOVERY || unresolved(expected)) return
@@ -8558,11 +8896,13 @@ class CheckContext {
     const literal = expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr'
     const elementwise = literal && from.kind === 'comptime_array' && to.kind === 'array'
       && to.sizes?.length === 1 && to.sizes[0] === from.count
-    // None of an optional pointer or slice is written 0, the literal: nothing
-    // computed is one, whatever its value.
-    if ((to.kind === 'slice' || to.kind === 'pointer') && to.optional && from.kind === 'comptime_int' && !this.writtenZero(expr)) {
-      const cast = to.kind === 'pointer' ? `, and only 'as' makes an address of a number (${addressCast(expr, from.value, this.source)} as ${typeToString(unwrapOptional(to))})` : ''
-      this.error(expr.span.start, `${prefix}cannot assign ${typeToString(actual)} to ${typeToString(expected)}: its none is the literal 0${cast}`)
+    // No number is an optional: its none is written `none`, and only `as`
+    // makes an address of a number.
+    if (isOptional(to) && from.kind === 'comptime_int') {
+      const why = this.writtenZero(expr) ? `: none is written none, and 0 is a number`
+        : to.kind === 'pointer' ? `: only 'as' makes an address of a number (${addressCast(expr, from.value, this.source)} as ${typeToString(unwrapOptional(to))})`
+        : ''
+      this.error(expr.span.start, `${prefix}cannot assign ${typeToString(actual)} to ${typeToString(expected)}${why}`)
       return
     }
     if (!elementwise && !typeAssignable(expected, fitting)) {
@@ -8579,13 +8919,8 @@ class CheckContext {
     const grouped = groupedExpr(expr)
     if (to.kind === 'primitive' && isComptimeNumber(from)) {
       this.typeConstant(expr, expected, actual)
-    } else if (to.kind === 'pointer' && from.kind === 'comptime_int') {
-      // 0 for an optional pointer: the address 0.
-      this.coerce(expr, actual, addressType(from), prefix)
-      this.exprTypes.set(expr, expected)
-    } else if (to.kind === 'slice' && from.kind === 'comptime_int') {
-      // 0 for an optional slice: the address 0, and a length of 0.
-      this.coerce(expr, actual, addressType(from), prefix)
+    } else if (to.kind === 'pointer' && to.optional && from.kind === 'pointer' && !from.optional) {
+      // A ?*T is its address and a flag: a *T or a !*T gains the flag.
       this.coercions.set(expr, expected)
     } else if (to.kind === 'primitive' && from.kind === 'primitive') {
       if (from.name !== to.name) {
@@ -8795,6 +9130,14 @@ class CheckContext {
   }
 
   inferUnary(expr: AST.UnaryExpr): ResolvedType {
+    // none is no value laid out: it has no address
+    if (expr.op === '&' && isNoneLiteral(expr.operand)) {
+      const none = ungrouped(expr.operand)
+      this.noneMet.add(none)
+      this.exprTypes.set(none, RECOVERY)
+      this.error(expr.span.start, `none has no address: & takes a literal laid out in memory, a value in memory or an element`)
+      return RECOVERY
+    }
     // &items[i] is checked as an address, without the bounds rules for reading.
     if (expr.op === '&' && expr.operand.kind === 'IndexExpr') {
       const addr = this.addressOfIndex(expr.operand)
@@ -9354,7 +9697,7 @@ class CheckContext {
       // table at the address 0. A plain pointer element still takes an
       // address written as one (`0 as *u8`), and an optional one takes 0 as none.
       const ptr = unwrap(cell)
-      if (valueType.kind === 'comptime_int' && ptr.kind === 'pointer' && !ptr.optional) {
+      if (valueType.kind === 'comptime_int' && ptr.kind === 'pointer' && !isOptional(ptr)) {
         const t = exprText(target.object) ?? 't'
         const n = exprText(value) ?? 'n'
         this.error(value.span.start, tableRow(dst)
@@ -9414,7 +9757,7 @@ class CheckContext {
     }
     // A range is checked where it is copied from, as the range copied into
     // is; any other optional slice or pointer is resolved first.
-    if ((valueType.kind === 'slice' || valueType.kind === 'pointer') && valueType.optional && ungrouped(value).kind !== 'SliceExpr') {
+    if ((valueType.kind === 'slice' || valueType.kind === 'pointer') && isOptional(valueType) && ungrouped(value).kind !== 'SliceExpr') {
       this.error(value.span.start, `the source may be none: resolve it with ?? or if let first`)
       return
     }
@@ -9812,7 +10155,7 @@ class CheckContext {
     if (expr.kind !== 'IndexExpr') return
     const objType = this.exprTypes.get(expr.object)
     const u = objType && unwrap(objType)
-    if (u?.kind !== 'pointer' || u.optional) return
+    if (u?.kind !== 'pointer' || isOptional(u)) return
     const pointee = unwrap(u.pointee)
     if (pointee.kind === 'array' && pointee.sizes !== null) return
     const element = pointee.kind === 'array' ? pointee.element : pointee
@@ -9895,14 +10238,18 @@ class CheckContext {
       return comptimeList([])
     }
 
-    // Infer element types and unify
-    const elemTypes = expr.elements.map((e) => this.inferExpr(e))
+    // Infer element types and unify. A none among them takes the type the
+    // others settle on: [none, p] is a [2]?*u8 for p: ?*u8.
+    const nones = typedByContext ? [] : expr.elements.filter(isNoneLiteral)
+    const elements = nones.length > 0 && nones.length < expr.elements.length ? expr.elements.filter((e) => !isNoneLiteral(e)) : expr.elements
+    const elemTypes = elements.map((e) => this.inferExpr(e))
     const numbers = elemTypes.every(t => isScalar(unwrap(t)))
     const tuples = elemTypes.every(t => unwrap(t).kind === 'tuple')
     const elementType = typedByContext ? this.unifyTypes(elemTypes)
-      : numbers ? this.unifyElements(expr.elements, elemTypes)
-      : tuples ? this.settleTuples(expr.elements, elemTypes)
-      : this.settleMixed(expr.elements, elemTypes)
+      : numbers ? this.unifyElements(elements, elemTypes)
+      : tuples ? this.settleTuples(elements, elemTypes)
+      : this.settleMixed(elements, elemTypes)
+    if (elements !== expr.elements) for (const none of nones) this.meetNone(ungrouped(none), elementType, '')
 
     // Return comptime array literal - can coerce to []T, *[N]T, [N]T
     return comptimeArrayLiteral(elementType, expr.elements.length)
@@ -9918,7 +10265,17 @@ class CheckContext {
     const own = types.filter((t) => !holdsRefused(t))
     const type = this.unifyTypes(own.length > 0 ? own : types)
     const literal = (t: ResolvedType) => t.kind === 'comptime_array' || t.kind === 'comptime_list'
-    if (!types.some((t) => isComptimeNumber(unwrap(t))) && types.every((t) => literal(unwrap(t)) || typeAssignable(type, t))) return type
+    if (!types.some((t) => isComptimeNumber(unwrap(t))) && types.every((t) => literal(unwrap(t)) || typeAssignable(type, t))) {
+      // A plain pointer among ?*Ts gains its flag, wherever it stands
+      const u = unwrap(type)
+      if (u.kind === 'pointer' && u.optional) {
+        for (const [i, element] of elements.entries()) {
+          const t = unwrap(types[i])
+          if (t.kind === 'pointer' && !t.optional) this.coerce(element, types[i], type)
+        }
+      }
+      return type
+    }
     // Elements with no one type are that one error, and nothing more is
     // said of them.
     const settled = this.unifyElements(elements, types)
@@ -13128,7 +13485,7 @@ export const BUILTIN_NAMES: ReadonlySet<string> = new Set([
   'sqrt', 'ceil', 'floor', 'trunc', 'nearest', 'copysign',
   'min', 'max', 'abs',
   'clz', 'ctz', 'popcnt',
-  'sizeof', 'mul_hi',
+  'sizeof', 'mul_hi', 'nullable',
 ])
 
 // === Generics helpers ===
@@ -13521,9 +13878,9 @@ export function typeText(type: AST.Type): string {
     case 'BoundType':
       return typeToString(type.type)
     case 'PointerType':
-      return `${type.optional ? '?' : ''}*${type.mutable ? 'mut ' : ''}${typeText(type.pointee)}`
+      return `${type.optional ? '?' : type.nullable ? '!' : ''}*${type.mutable ? 'mut ' : ''}${typeText(type.pointee)}`
     case 'IndexedType': {
-      return `${type.optional ? '?' : ''}[${indexedSize(type)}]${type.mutable ? 'mut ' : ''}${typeText(type.element)}`
+      return `${type.optional ? '?' : type.nullable ? '!' : ''}[${indexedSize(type)}]${type.mutable ? 'mut ' : ''}${typeText(type.element)}`
     }
     case 'CompositeType':
       return `(${type.fields.map((f) => (f.ident ? `${f.ident}: ` : '') + typeText(f.type)).join(', ')})`
@@ -13556,9 +13913,9 @@ export function shownTypeText(type: AST.Type): string {
     case 'TypeApply':
       return `${type.name}(${type.args.map((a) => (a.kind === 'ValueArg' ? lengthText(a.value) : shownTypeText(a))).join(', ')})`
     case 'PointerType':
-      return `${type.optional ? '?' : ''}*${type.mutable ? 'mut ' : ''}${shownTypeText(type.pointee)}`
+      return `${type.optional ? '?' : type.nullable ? '!' : ''}*${type.mutable ? 'mut ' : ''}${shownTypeText(type.pointee)}`
     case 'IndexedType': {
-      return `${type.optional ? '?' : ''}[${indexedSize(type)}]${type.mutable ? 'mut ' : ''}${shownTypeText(type.element)}`
+      return `${type.optional ? '?' : type.nullable ? '!' : ''}[${indexedSize(type)}]${type.mutable ? 'mut ' : ''}${shownTypeText(type.element)}`
     }
     case 'OptionalType':
       return `?${shownTypeText(type.type)}`
@@ -14757,8 +15114,14 @@ function castProblem(from: ResolvedType, to: ResolvedType): string | null {
     if (f.kind === 'enum' && t.kind === 'enum' && typeEquals(f, t)) return null
     return f.kind === 'enum' ? `${cannot}: an enum is no number; take it apart with if let` : `${cannot}: an enum value is made by naming its variant`
   }
-  // 0 is none for an optional slice, as it is for an optional pointer.
-  if (f.kind === 'comptime_int' && f.value === 0n && t.kind === 'slice' && t.optional) return null
+  // Into a !*T a pointer converts with nullable(p), which traps at 0
+  if (t.kind === 'pointer' && t.nullable && !(f.kind === 'pointer' && f.nullable)) return `${cannot}: write nullable(p), which traps where the address is 0`
+  // No number is an optional: none is written none (reference 2.5)
+  if (isOptional(t) && f.kind !== 'pointer' && f.kind !== 'slice') {
+    return `${cannot}: none is written none${t.kind === 'pointer' ? `, and an address is made a plain pointer, x as ${typeToString(unwrapOptional(t))}` : ''}`
+  }
+  // A ?*T is no number: whether it is none is part of it
+  if (f.kind === 'pointer' && isOptional(f) && t.kind !== 'pointer') return `${cannot}: it may be none — resolve it with 'if let' or '??' first`
   if (!single(f) || !single(t)) {
     const same = !single(f) && !single(t) && typeAssignable(to, from) && sameRepresentation(f, t)
     return same ? null : cannot
@@ -14768,8 +15131,8 @@ function castProblem(from: ResolvedType, to: ResolvedType): string | null {
   if ((wide(f) && float(t)) || (float(f) && wide(t))) return `${cannot}: not supported yet`
   // An address is no float (#200), and an optional pointer may be none (#199)
   if ((f.kind === 'pointer' && float(t)) || (float(f) && t.kind === 'pointer')) return `${cannot}: an address is no float — cast through u32, (x as u32) as ${typeToString(to)}`
-  if (f.kind === 'pointer' && f.optional && t.kind === 'pointer' && !t.optional) {
-    return `${cannot}: it may be none — resolve it with 'if let' or '??' first, or cast its address, (p as u32) as ${typeToString(to)}`
+  if (f.kind === 'pointer' && isOptional(f) && t.kind === 'pointer' && !isOptional(t)) {
+    return `${cannot}: it may be none — resolve it with 'if let' or '??' first`
   }
   // A bool is 0 or 1. Cutting a number down to its low bits doesn't make one
   // (256 isn't false), and which test is meant is for the program to say.
@@ -14882,11 +15245,18 @@ function representation(t: ResolvedType & { kind: 'primitive' }): string {
 
 // Whether a value of one type can be used as another it's assignable to
 // without converting any of the wasm values it's held in.
+// `none`, the literal, in parentheses too
+export function isNoneLiteral(expr: AST.Expr): boolean {
+  const e = ungrouped(expr)
+  return e.kind === 'LiteralExpr' && e.value.kind === 'none'
+}
+
 function sameRepresentation(from: ResolvedType, to: ResolvedType): boolean {
   const a = unwrap(from)
   const b = unwrap(to)
-  // A slice is two values, a pointer to an array one
+  // A slice is two values, a pointer to an array one, a ?*T two
   if ((a.kind === 'slice') !== (b.kind === 'slice')) return false
+  if (a.kind === 'pointer' && b.kind === 'pointer' && !!a.optional !== !!b.optional) return false
   if (a.kind === 'primitive' && b.kind === 'primitive') return representation(a) === representation(b)
   if (a.kind === 'tuple' && b.kind === 'tuple') {
     return a.fields.every((f, i) => b.fields[i] !== undefined && sameRepresentation(f.type, b.fields[i].type))
@@ -15639,7 +16009,7 @@ function writtenLiteral(expr: AST.Expr, typeOf: (e: AST.Expr) => ResolvedType | 
         }
         if (v.kind === 'int' && e.quoted) return spellCodepoints([Number(v.value)], "'")
         if (v.kind === 'int' && v.radix === 16) return `${v.value < 0n ? '-' : ''}0x${(v.value < 0n ? -v.value : v.value).toString(16)}`
-        return String(v.value)
+        return v.kind === 'none' ? 'none' : String(v.value)
       }
       case 'ArrayExpr':
         return `[${e.elements.map(text).join(', ')}]`

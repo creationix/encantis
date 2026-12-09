@@ -315,7 +315,9 @@ and calls only that one is enough. An export that takes or gives a host referenc
 more than one result, has no FFI function: \`${n}-ffi.h\` names them. Values go in and out as
 arguments and results. Where the program gives a pointer or a slice, that is an offset into
 its memory (\`${n}_ffi_memory(p)\`, \`${n}_ffi_memory_size(p)\` bytes), whose address can change
-when the memory grows. Build the FFI as a shared library, for example:
+when the memory grows. A \`?*T\` is two values, the offset and a flag (1 present, 0 none), a
+\`!*T\` one, 0 for none, and a \`?[]T\` two, both 0xFFFFFFFF for none. Build the FFI as a
+shared library, for example:
 
 - macOS: \`cc -O2 -shared -fvisibility=hidden -o lib${n}.dylib ${files.join(' ')}\`
 - Android (NDK, each ABI): \`$CC -O2 -shared -fPIC -fvisibility=hidden -o lib${n}.so ${files.join(' ')} -lm\`

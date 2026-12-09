@@ -2,7 +2,7 @@
 // Collects string literals, deduplicates, and calculates memory offsets
 
 import type * as AST from './ast'
-import { byteSize, enumLayout, isOptional, isRowArray, isValueArray, manyPointer, primitive, unwrap, type ArrayRT, type ArraySize, type ResolvedType, type SliceRT, type TupleRT } from './types'
+import { byteSize, enumLayout, isOptional, isRowArray, isValueArray, manyPointer, primitive, unwrap, type ArrayRT, type ArraySize, type PointerRT, type ResolvedType, type SliceRT, type TupleRT } from './types'
 import {
   bytesToHex,
   concatBytes,
@@ -173,7 +173,7 @@ export interface DataSection {
  * Deduplicates identical byte sequences using hex-encoded keys.
  * Also deduplicates by finding substrings within already-written data.
  */
-// Bytes at the start of memory that never hold data (address 0 is "none").
+// Bytes at the start of memory that data the compiler places never takes
 const NULL_PAGE = 8
 
 export class DataSectionBuilder {
@@ -235,7 +235,7 @@ export class DataSectionBuilder {
     return {
       entries,
       // With no data at all, there's no data section (and no reserved bytes).
-      totalSize: entries.length > 0 ? this.currentOffset : 0,
+      totalSize: entries.length > 0 ? Math.max(this.currentOffset, this.placedEnd) : 0,
       autoDataStart: 0,
       errors: [],
     }
@@ -244,13 +244,52 @@ export class DataSectionBuilder {
   // Intern arbitrary bytes, returning a DataRef
   // Used by type-aware serialization
   // If skipDedup is true, always allocate new space (for mutable data)
-  internBytes(given: Uint8Array | Bytes, skipDedup = false, isOptional = false): DataRef {
-    void isOptional // data never starts at 0 (see NULL_PAGE)
+  // The ranges `data name @ address` places entries in, which data the
+  // compiler places goes around
+  private reserved: { start: number; end: number }[] = []
+  private placedEnd = 0
+
+  // Keeps [start, start + size) for an entry placed there
+  reserve(start: number, size: number): void {
+    // An empty entry takes no bytes
+    if (size === 0) return
+    for (const r of this.reserved) {
+      if (start < r.end && r.start < start + size) throw new Error(`data placed at ${start} overlaps data placed at ${r.start} to ${r.end}`)
+    }
+    this.reserved.push({ start, end: start + size })
+    this.placedEnd = Math.max(this.placedEnd, start + size)
+  }
+
+  // Bytes placed at an address of their own, shared with no other data
+  private placeAt(bytes: Bytes, at: number): DataRef {
+    const entry = dataEntry(bytes, at, true)
+    this.mutEntries.push(entry)
+    // An empty entry takes no bytes, and asks for no memory
+    if (entry.length > 0) this.placedEnd = Math.max(this.placedEnd, at + entry.length)
+    return { ptr: at, len: entry.length }
+  }
+
+  // Where `size` bytes of compiler-placed data can go from `offset`: past
+  // any placed range they would overlap
+  private freeFrom(offset: number, size: number): number {
+    for (let moved = true; moved; ) {
+      moved = false
+      for (const r of this.reserved) {
+        if (offset < r.end && r.start < offset + size) {
+          offset = r.end
+          moved = true
+        }
+      }
+    }
+    return offset
+  }
+
+  internBytes(given: Uint8Array | Bytes, skipDedup = false, at?: number): DataRef {
     const bytes = given instanceof Uint8Array ? bytesOf(given) : given
+    if (at !== undefined) return this.placeAt(bytes, at)
     const size = sizeOf(bytes)
-    // No bytes need no place of their own, mutable or not. But the address 0
-    // is none for an optional pointer or slice, and `""` is a slice: an
-    // empty literal is where the data starts.
+    // No bytes need no place of their own, mutable or not. An empty literal
+    // is where the data starts, which is never 0 (see NULL_PAGE).
     if (size === 0) return { ptr: Math.max(this.dataStart, NULL_PAGE), len: 0 }
 
     const key = bytesToKey(bytes)
@@ -271,6 +310,7 @@ export class DataSectionBuilder {
     }
 
     // 3. Not found (or skipDedup) - write new bytes
+    this.currentOffset = this.freeFrom(this.currentOffset, size)
     const entry = dataEntry(bytes, this.currentOffset, false)
     if (skipDedup) {
       // Mutable data: track separately, don't share with future lookups
@@ -703,13 +743,18 @@ export function serializeLiteral(
   builder: DataSectionBuilder,
   childRefs?: Map<number, DataRef>,
   mutable = false,
+  at?: number,
 ): DataRef {
   const writable = mutable || isMutExpr(expr)
   const skipDedup = writable || hasRuntimePart(expr, builder)
-  if (isMergedBrackets(targetType) || (targetType.element.kind !== 'array' && targetType.element.kind !== 'slice')) {
-    return serializeMerged(expr, targetType, builder, skipDedup)
+  // A none alone is its words, as an element of a row would be
+  let bare: AST.Expr = expr
+  while (bare.kind === 'AnnotationExpr' || bare.kind === 'GroupExpr' || bare.kind === 'CastExpr') bare = bare.expr
+  const none = bare.kind === 'LiteralExpr' && bare.value.kind === 'none'
+  if (none || isMergedBrackets(targetType) || (targetType.element.kind !== 'array' && targetType.element.kind !== 'slice')) {
+    return serializeMerged(expr, targetType, builder, skipDedup, at)
   } else {
-    return serializeSeparate(expr, targetType, builder, skipDedup, childRefs, writable)
+    return serializeSeparate(expr, targetType, builder, skipDedup, childRefs, writable, at)
   }
 }
 
@@ -719,10 +764,10 @@ function serializeMerged(
   targetType: ArrayRT,
   builder: DataSectionBuilder,
   skipDedup: boolean,
+  at?: number,
 ): DataRef {
   const bytes = buildMergedBytes(expr, targetType, builder)
-  const optional = isOptional(targetType.element)
-  return builder.internBytes(bytes, skipDedup, optional)
+  return builder.internBytes(bytes, skipDedup, at)
 }
 
 // Build the complete byte sequence for merged brackets
@@ -873,6 +918,8 @@ function cellPointer(expr: AST.Expr, builder: DataSectionBuilder): DataRef | nul
 }
 
 function buildFieldBytes(expr: AST.Expr, fieldType: ResolvedType, builder: DataSectionBuilder): Bytes {
+  const optional = unwrap(fieldType)
+  if (optional.kind === 'pointer' && optional.optional) return buildElementBytes(expr, fieldType, [], builder)
   const cell = cellAddress(expr, fieldType, builder)
   if (cell) return cell
   const t = unwrap(fieldType)
@@ -900,6 +947,12 @@ function buildFieldBytes(expr: AST.Expr, fieldType: ResolvedType, builder: DataS
       const target = pointee.sizes === null ? { ...pointee, sizes: [count] } : pointee
       return bytesOf(serializeI32(serializeLiteral(lit, target, builder, undefined, t.mutable).ptr))
     }
+    // A pointer to one element given a string or an array literal
+    // (*u8 = "a"): the literal is laid out apart, and this is its address.
+    if (t.kind === 'pointer' && pointee) {
+      const target: ArrayRT = { kind: 'array', element: t.pointee, sizes: [count] }
+      return bytesOf(serializeI32(serializeLiteral(lit, target, builder, undefined, t.mutable).ptr))
+    }
   }
   return buildElementBytes(expr, fieldType, [], builder)
 }
@@ -912,6 +965,14 @@ function buildElementBytes(
   framings: ArraySize[],
   builder: DataSectionBuilder,
 ): Bytes {
+  if (isNone(expr, elementType)) return applyFramings(noneBytes(elementType), framings, getElementSize(elementType))
+  // A ?*T that is present: the address, then its flag, 1
+  const tagged = unwrap(elementType)
+  if (tagged.kind === 'pointer' && tagged.optional) {
+    const plain: PointerRT = { ...tagged }
+    delete plain.optional
+    return applyFramings(concat([buildFieldBytes(expr, plain, builder), bytesOf(new Uint8Array([1]))]), framings, 5)
+  }
   const cell = cellAddress(expr, elementType, builder)
   if (cell) return framings.length === 0 ? cell : applyFramings(cell, framings, unwrap(elementType).kind === 'slice' ? 8 : 4)
   // Unwrap AnnotationExpr (e.g., 0:u32 in [0:u32;12]), unless the checker
@@ -925,7 +986,6 @@ function buildElementBytes(
   // A name, or a reference to a type declared further down (also where a
   // type refers to itself), is laid out as the type it names.
   elementType = unwrap(elementType)
-  if (framings.length === 0 && isNone(expr, elementType, builder)) return zerosOf(8)
 
   // An element that is a pointer to an array, given as a literal
   // (*[2]*[3]i32 = [[1, 2, 3], [4, 5, 6]], *[2][*]u8 = ["ab", "cd"]): the
@@ -934,7 +994,7 @@ function buildElementBytes(
   let lit = ungroup(expr)
   while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
   const laidOut = (lit.kind === 'LiteralExpr' && lit.value.kind === 'string') || lit.kind === 'ArrayExpr' || lit.kind === 'RepeatExpr'
-  if (pointer.kind === 'pointer' && pointer.pointee.kind === 'array' && laidOut) {
+  if (pointer.kind === 'pointer' && laidOut) {
     const address = buildFieldBytes(lit, elementType, builder)
     return framings.length === 0 ? address : applyFramings(address, framings, 4)
   }
@@ -1084,6 +1144,7 @@ function serializeSeparate(
   skipDedup: boolean,
   refsMap?: Map<number, DataRef>,
   writable = skipDedup,
+  at?: number,
 ): DataRef {
   // [row; n] is n rows, each laid out like a row written out.
   const elements = expr.kind === 'RepeatExpr' ? Array<AST.Expr>(getRepeatCount(expr, builder)).fill(expr.value)
@@ -1110,8 +1171,8 @@ function serializeSeparate(
   const mutableChildren = elem.kind === 'slice' ? elem.mutable : writable
   for (const element of elements) {
     const child = ungroup(element)
-    if (isNone(child, elem, builder)) {
-      const ref = { ptr: 0, len: 0 }
+    if (isNone(child, elem)) {
+      const ref = { ptr: 0xffffffff, len: 0xffffffff }
       childRefs.push(ref)
       pairs.add(ref)
     } else if (isSerializableExpr(child)) {
@@ -1142,20 +1203,24 @@ function serializeSeparate(
     : childRefs
   const pointerBytes = encodePointerArray(elementRefs, getFramings(targetType.sizes), isSlice)
 
-  const optional = isOptional(targetType.element)
-  const ref = builder.internBytes(pointerBytes, skipDedup, optional)
+  const ref = builder.internBytes(pointerBytes, skipDedup, at)
   return { ptr: ref.ptr, len: childRefs.length }
 }
 
-// 0 where an optional slice is wanted: none, a pointer and a length of 0.
-function isNone(expr: AST.Expr, type: ResolvedType, builder: DataSectionBuilder): boolean {
-  const t = unwrap(type)
-  if (t.kind !== 'slice' || !t.optional) return false
+// `none` where an optional is wanted
+function isNone(expr: AST.Expr, type: ResolvedType): boolean {
+  if (!isOptional(type)) return false
   let e = ungroup(expr)
   while (e.kind === 'AnnotationExpr') e = ungroup(e.expr)
-  if (e.kind === 'LiteralExpr') return e.value.kind === 'int' && BigInt(e.value.value) === 0n
-  const value = constantOf(e, builder)
-  return value?.kind === 'int' && value.value === 0n
+  return e.kind === 'LiteralExpr' && e.value.kind === 'none'
+}
+
+// The bytes of the none of an optional (reference 9.6): a ?*T's five
+// zeros, a !*T's address 0, a ?[]T's two words 0xFFFFFFFF
+function noneBytes(type: ResolvedType): Bytes {
+  const t = unwrap(type)
+  if (t.kind === 'slice') return bytesOf(new Uint8Array(8).fill(0xff))
+  return zerosOf(t.kind === 'pointer' && t.optional ? 5 : 4)
 }
 
 // The value the checker worked out for an element, through an annotation.
@@ -1251,6 +1316,13 @@ function literalToBytes(expr: AST.LiteralExpr, written: ResolvedType): Uint8Arra
     return new Uint8Array([lit.value ? 1 : 0])
   }
 
+  if (lit.kind === 'none') {
+    const none = noneBytes(elementType)
+    const all = new Uint8Array(sizeOf(none))
+    all.set(none.head)
+    return all
+  }
+
   throw new TypeError(`Cannot serialize unknown literal`)
 }
 
@@ -1315,7 +1387,8 @@ function getElementSize(written: ResolvedType): number {
         return 8
     }
   }
-  // For pointer types (nested indexed), pointers are 4 bytes (i32)
+  // For pointer types (nested indexed), pointers are 4 bytes (i32), a ?*T 5
+  if (type.kind === 'pointer' && type.optional) return 5
   if (type.kind === 'array' || type.kind === 'pointer') {
     return 4
   }
@@ -1575,8 +1648,9 @@ export function buildProgramDataSection(
   dataBuilder.variants = options.variants
   dataBuilder.payloads = options.payloads
   dataBuilder.cells = options.cells
-  // Address 0 means "none" for optional pointers and slices, so program data
-  // never starts there: the first 8 bytes stay unused, keeping 8-byte alignment.
+  // Data the compiler places starts above 0 (reference 9.0), so a pointer to
+  // it is never 0 and is a !*T at no cost: the first 8 bytes are left for
+  // data placed there, keeping 8-byte alignment.
   dataBuilder.setAutoDataStart(NULL_PAGE)
   const literalRefs = sources.map(() => new Map<number, DataRef>())
 
@@ -1605,7 +1679,7 @@ export function buildProgramDataSection(
       return refs.get(id) ?? null
     }
     try {
-      refs.set(lit.id, serializeLiteral(lit.expr, lit.type, dataBuilder, refs))
+      refs.set(lit.id, serializeLiteral(lit.expr, lit.type, dataBuilder, refs, false, lit.at))
     } catch (e) {
       // Laying a literal out takes for granted that it passed the checker. In
       // a module that didn't (the editor asks for metadata as it is typed), a
@@ -1616,6 +1690,9 @@ export function buildProgramDataSection(
       dataBuilder.dataRef = outer
     }
   }
+
+  // What `data name @ address` places is kept clear of everything else
+  for (const lit of withTypes) if (lit.at !== undefined) dataBuilder.reserve(lit.at, lit.size ?? 0)
 
   // Sort by priority for better deduplication
   // Priority: more specifiers > fixed-size > slices

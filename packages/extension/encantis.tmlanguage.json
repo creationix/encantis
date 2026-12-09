@@ -107,6 +107,11 @@
           "match": "\\?(?=[\\[*(A-Za-z])"
         },
         {
+          "comment": "A nullable pointer type: !*T, ![*]T",
+          "name": "storage.modifier.optional.encantis",
+          "match": "!(?=\\*|\\[\\*\\])"
+        },
+        {
           "name": "keyword.operator.arithmetic.encantis",
           "match": "/|%|\\*|\\+|-"
         }
@@ -181,6 +186,10 @@
         {
           "name": "constant.language.boolean.encantis",
           "match": "\\b(true|false)(?![a-zA-Z0-9_])"
+        },
+        {
+          "name": "constant.language.none.encantis",
+          "match": "\\bnone(?![a-zA-Z0-9_])"
         },
         {
           "name": "constant.numeric.hex.encantis",

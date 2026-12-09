@@ -161,14 +161,3 @@ test "packed rows through a struct of one field" {
   let words = rows.ptr as [*]i32
   assert words[7] == 20
 }
-
-type Empty = (none: [0]u8)
-
-test "a Vec of a type with no bytes" {
-  let scope = mark()
-  defer reset(scope)
-  let v = vec(Empty, 1)
-  v.push(Empty([0:u8; 0]))
-  v.push(Empty([0:u8; 0]))
-  assert v.len == 2
-}

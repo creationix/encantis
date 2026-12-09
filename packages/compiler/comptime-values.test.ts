@@ -242,7 +242,7 @@ describe('instances', () => {
   })
 
   test('n = 0 is a number like any other', () => {
-    expect(errorsOf('func total(comptime n: u32, xs: *[n]u32) -> (t: u32) {\n  for x in xs {\n    t += x\n  }\n}\ndata none: *[0]u32 = []\nexport func z() -> u32 => total(none)')).toEqual([])
+    expect(errorsOf('func total(comptime n: u32, xs: *[n]u32) -> (t: u32) {\n  for x in xs {\n    t += x\n  }\n}\ndata nothing: *[0]u32 = []\nexport func z() -> u32 => total(nothing)')).toEqual([])
     expect(errorsOf('func scratch(comptime n: u32) -> *mut [n]u8 => mut [0:u8; n]\nexport func z() -> *mut [0]u8 => scratch(0)')).toEqual([])
   })
 })

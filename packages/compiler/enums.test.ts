@@ -681,7 +681,7 @@ export func dot() -> Shape => Dot(make_point())
 export func is_north(d: Dir) -> bool => d == North
 global last: Json = Number(1.5)
 global start: Shape = Dot((1.0, 2.0))
-global none: Json = Null
+global null_json: Json = Null
 enum M { A(i32), B(f64) }
 global minus: M = A(-1)
 `
@@ -721,9 +721,9 @@ global minus: M = A(-1)
       '(global $start_0 (mut i32) (i32.const 1065353216))',
       '(global $start_1 (mut i32) (i32.const 1073741824))',
       '(global $start_2 (mut f32) (f32.const 0))',
-      '(global $none_tag (mut i32) (i32.const 0))',
-      '(global $none_0 (mut i64) (i64.const 0))',
-      '(global $none_1 (mut i32) (i32.const 0))',
+      '(global $null_json_tag (mut i32) (i32.const 0))',
+      '(global $null_json_0 (mut i64) (i64.const 0))',
+      '(global $null_json_1 (mut i32) (i32.const 0))',
       '(global $minus_tag (mut i32) (i32.const 0))',
       '(global $minus_0 (mut i64) (i64.const 4294967295))',
     ])

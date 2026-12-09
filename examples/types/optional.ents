@@ -1,11 +1,14 @@
-// Optional pointers and slices, ?*T and ?[]T: none is written 0, and held as
-// the address 0. An optional is read only after if let or ?? has resolved it,
-// and an index checked at run time is resolved the same way.
+// Optional pointers and slices, ?*T, !*T and ?[]T: none is written none. A
+// ?*T is an address and a flag, so every address, 0 too, is a value; a !*T
+// is one word, none at the address 0, as C's pointers are. An optional is
+// read only after if let or ?? has resolved it, and an index checked at run
+// time is resolved the same way.
 
 export memory
 
 data names: [][]u8 = ["Alice", "Bob", "Charlie"]
 data scores = [95, 87, 42]:*[3]i32
+data seven = 7:u32
 
 // An optional pointer, resolved with if let.
 export func deref_or_zero(p: ?*u32) -> u32 {
@@ -14,6 +17,9 @@ export func deref_or_zero(p: ?*u32) -> u32 {
   }
   return 0
 }
+
+// A nullable pointer, as a C library takes one: none at the address 0.
+export func deref_c(p: !*u32) -> u32 => if let val = p { val.* } else { 0 }
 
 // An optional slice, resolved with ??.
 export func slice_len(s: ?[]u8) -> u32 => (s ?? "empty").len
@@ -48,9 +54,12 @@ export func find_name(i: u32) -> u32 {
 
 test "an optional pointer or slice is resolved before it is read" {
   assert deref_or_zero(&7) == 7
-  assert deref_or_zero(0) == 0
+  assert deref_or_zero(none) == 0
+  assert deref_c(nullable(seven)) == 7
+  assert deref_c(none) == 0
   assert slice_len("hi") == 2
-  assert slice_len(0) == 5
+  assert slice_len("") == 0
+  assert slice_len(none) == 5
 }
 
 test "an index checked at run time is resolved like an optional" {

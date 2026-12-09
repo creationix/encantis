@@ -6,7 +6,8 @@
 // imported function is a stub that throws if a test calls it, so a module that
 // imports from its host can still have its other code tested. An imported
 // global is given the zero of its wasm type (0, 0n), read from the module's
-// import section when its bytes are given.
+// import section when its bytes are given, or all ones where `ones` names it
+// (the none of an optional slice).
 
 const ENOSYS = 52
 const EBADF = 8
@@ -25,6 +26,9 @@ export function createTestHost(
   },
   // The module's bytes, for the types of the globals it imports
   bytes?: Uint8Array,
+  // The imported globals that start as all ones (the none of an optional
+  // slice), as `module` and `name` joined by a NUL (noneImports)
+  ones: Set<string> = new Set(),
 ): TestHost {
   let memory: WebAssembly.Memory | null = null
   const view = () => {
@@ -60,7 +64,7 @@ export function createTestHost(
     test: { __assert_fail: (offset: number) => onAssertFail(offset) },
   }
   for (const g of bytes ? importedGlobals(bytes) : []) {
-    const zero = ZEROS[g.type]
+    const zero = ones.has(`${g.module}\0${g.name}`) && g.type === 'i32' ? -1 : ZEROS[g.type]
     if (zero === undefined) continue
     imports[g.module] ??= {}
     imports[g.module][g.name] = new WebAssembly.Global({ value: g.type as keyof WebAssembly.ValueTypeMap, mutable: g.mutable }, zero)

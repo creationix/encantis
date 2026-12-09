@@ -107,6 +107,6 @@ test "parse numbers" {
   let (value: n, rest: r3, ok: good) = parse_i64("-42,")
   assert good
   assert n == -42
-  let (value: z, rest: r4, ok: none) = parse_u64("x")
-  assert !none
+  let (value: z, rest: r4, ok: bad) = parse_u64("x")
+  assert !bad
 }
