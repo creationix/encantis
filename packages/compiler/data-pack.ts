@@ -200,6 +200,9 @@ export class DataSectionBuilder {
   /** Set while a later copy of a repeated value is laid out: a cell made
    *  for a value in it is laid out again, a cell of the copy's own. */
   freshCells = false
+  /** The literal a fresh cell is being laid out for: its own bytes, not
+   *  its cell again. */
+  inCell: AST.Expr | null = null
   private internedMap = new Map<string, DataEntry>()
   /** Mutable entries that skip deduplication */
   private mutEntries: DataEntry[] = []
@@ -973,15 +976,16 @@ function cellPointer(expr: AST.Expr, builder: DataSectionBuilder): DataRef | nul
   while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
   // In a later copy of a repeated value (`[mut 7; 2]` given for
   // `*[2]*mut u32`), the value is laid out again, in a cell of its own.
+  if (lit === builder.inCell) return null
   const cell = builder.cells.get(e) as PointerRT | undefined
   if (builder.freshCells && cell && ((lit.kind === 'LiteralExpr' && lit.value.kind !== 'string') || lit.kind === 'TupleExpr' || lit.kind === 'CallExpr')) {
-    const cells = builder.cells
-    builder.cells = undefined
+    const was = builder.inCell
+    builder.inCell = lit
     try {
       const bytes = buildElementBytes(lit, cell.pointee, [], builder)
       return builder.internBytes(bytes, true, undefined, Math.min(alignOf(cell.pointee), 8))
     } finally {
-      builder.cells = cells
+      builder.inCell = was
     }
   }
   return builder.dataRef?.((lit as { dataId?: number }).dataId ?? lit.span.start) ?? null

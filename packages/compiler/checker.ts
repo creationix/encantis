@@ -3716,15 +3716,16 @@ class CheckContext {
       return inner
     }
     const elementsOf = (e: AST.Expr): AST.Expr[] => e.kind === 'ArrayExpr' ? e.elements : e.kind === 'RepeatExpr' ? [e.value] : []
-    const walk = (e: AST.Expr, element: ResolvedType): void => {
+    const walk = (e: AST.Expr, element: ResolvedType, repeated: boolean): void => {
       const of = unwrap(element)
+      const again = repeated || e.kind === 'RepeatExpr'
       if (of.kind === 'array' && isValueArray(of)) {
-        for (const row of elementsOf(e)) walk(bare(row), of.element)
+        for (const row of elementsOf(e)) walk(bare(row), of.element, again)
         return
       }
-      // A cell repeated for mutable pointers is laid out again for each
-      // copy, at compile time too.
-      const copied = e.kind === 'RepeatExpr' && of.kind === 'pointer' && !!of.mutable
+      // A cell repeated for mutable pointers, in a repeated row too, is
+      // laid out again for each copy, at compile time too.
+      const copied = again && of.kind === 'pointer' && !!of.mutable
       const apart = copied || of.kind === 'slice' || (of.kind === 'pointer' && unwrap(of.pointee).kind === 'array')
       if (!apart) return
       for (const item of elementsOf(e)) {
@@ -3735,7 +3736,7 @@ class CheckContext {
         }
       }
     }
-    if (framings <= 1 && (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr')) walk(expr, arrType.element)
+    if (framings <= 1 && (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr')) walk(expr, arrType.element, false)
   }
 
   // How many `mut` literals the one being checked is inside. A `mut` literal

@@ -3292,10 +3292,6 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
     const row = u.kind === 'array' && u.sizes !== null && u.sizes.every((s) => typeof s === 'number')
     return row && (inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr') ? inner : null
   }
-  // A repeat literal has its value in every slot, computed once per slot as
-  // it is for a repeat that is a value. One with nothing to store has no slot
-  // to visit, however many it has.
-  if (expr.kind === 'RepeatExpr' && !inPlace(expr.value) && !isRuntimeExpr(expr.value, ctx)) return
   const elements = expr.kind === 'ArrayExpr' ? expr.elements
     : Array<AST.Expr>(repeatCount(expr, ctx) ?? 0).fill(expr.value)
   // Among numbers a string is its bytes and an array literal its elements,
@@ -3306,6 +3302,14 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
     while (inner.kind === 'AnnotationExpr') inner = ungroup(inner.expr)
     return inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr' || (inner.kind === 'LiteralExpr' && inner.value.kind === 'string') ? inner : null
   }
+  const joins = (elem: AST.Expr): boolean => {
+    const e = spread(elem)
+    return !!e && e.kind !== 'LiteralExpr'
+  }
+  // A repeat literal has its value in every slot, computed once per slot as
+  // it is for a repeat that is a value. One with nothing to store has no slot
+  // to visit, however many it has.
+  if (expr.kind === 'RepeatExpr' && !inPlace(expr.value) && !joins(expr.value) && !isRuntimeExpr(expr.value, ctx)) return
   const slots = (elem: AST.Expr): number => {
     const e = spread(elem)
     if (!e) return 1

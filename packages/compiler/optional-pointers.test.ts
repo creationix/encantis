@@ -477,6 +477,17 @@ describe('the pointer model, found in review', () => {
       }
     `)
     expect(z.f(3)).toBe(1333)
+    const w = await run(`
+      type P = (p: *mut u32, n: u32)
+      data a: *[2]*mut P = [mut (mut 7, 1); 2]
+      export func f(x: u8) -> u32 {
+        let b: *[#]u8 = &[[x, 1]; 2]
+        a[0].p.* = 9
+        return a[1].p.* * 100 + ((b[..][2] ?? 0) as u32) * 10 + ((b[..][3] ?? 0) as u32)
+      }
+    `)
+    expect(w.f(3)).toBe(731)
+    expect(errorsOf('type Q = (x: u32, y: u32)\nexport func g(x: u32) -> *[2][1]*mut Q => &[[mut (x, 2)]; 2]')).toEqual(['an element of *[2][1]*mut Q is laid out at compile time: its values must be constants'])
     expect(errorsOf('type P = (x: u32, y: u32)\nexport func f(x: u32) -> *[2]*mut P => &[mut (x, 2); 2]')).toEqual(['an element of *[2]*mut P is laid out at compile time: its values must be constants'])
     expect(errorsOf('data a: *[#]u32 = ["abc"; 2]')).toEqual(['cannot use a string literal among u32 elements — a string is bytes ([]u8); write the u32 elements as an array literal ([1, 2, 3])'])
     expect(errorsOf('func f(p: *[2]u8, s: []u8) -> bool => p == s\nfunc g(p: *[2]u8, s: []u8) -> bool => p[..] == s')).toEqual([
