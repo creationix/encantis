@@ -9822,7 +9822,8 @@ class CheckContext {
           this.error(expr.span.start, `.${typeToString(punType)} is no view: a ${typeToString(punType)} has bit patterns that are no ${typeToString(punType)}; read the bytes, .u8, and compare them (b != 0)`)
           return RECOVERY
         }
-        const viewed = viewOf(objType, punType)
+        // (a fixed array in memory is viewed where it lies, p.a.u8)
+        const viewed = viewOf(this.reachInPlace(expr.object, objType), punType)
         if (viewed) return viewed
         if (unwrappedType.kind === 'pointer' && (framedArray(unwrappedType) || countedArray(unwrappedType))) {
           const counted = countedArray(unwrappedType) !== null

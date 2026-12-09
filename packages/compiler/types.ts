@@ -403,7 +403,8 @@ export function viewable(t: ResolvedType): boolean {
   const u = unwrap(t)
   if (u.kind === 'primitive') return u.name !== 'bool' && u.max === undefined
   if (u.kind === 'tuple') return u.fields.every((f) => viewable(f.type))
-  if (u.kind === 'array') return isValueArray(u) && viewable(u.element)
+  // (an array in place may be several fixed dimensions at once, [2][3]u16)
+  if (u.kind === 'array') return u.sizes !== null && u.sizes.length > 0 && u.sizes.every((n) => typeof n === 'number') && viewable(u.element)
   return false
 }
 

@@ -4411,8 +4411,10 @@ function funcToWatOnce(
 )`
 }
 
-// The exported functions, whose parameters come from a host
-const hostEntered = new WeakSet<AST.FuncDecl>()
+// The exported functions, whose parameters come from a host: the entry
+// module's, the only ones the wasm exports (a library's export is called
+// from inside), marked anew for each module or program compiled
+let hostEntered = new WeakSet<AST.FuncDecl>()
 
 // The checks of the ?*Ts a value from a host holds, given the locals its
 // wasm values are in and their wasm types. One in the payload of an enum,
@@ -5006,6 +5008,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): s
   if ([...checkResult.symbols.values()].some((sym) => sym.kind === 'generic' && sym.signatureOnly)) {
     throw new Error('a module that imports a generic function is compiled as part of its program: compile the program from its entry module')
   }
+  hostEntered = new WeakSet()
   for (const decl of module.decls) if (decl.kind === 'ExportDecl' && decl.item.kind === 'FuncDecl') hostEntered.add(decl.item)
   // Build data section from collected literals
   const { dataBuilder, literalRefs } = buildDataSection(checkResult.literals, checkResult.types, {
@@ -5797,6 +5800,7 @@ export function programToWat(
   // Each module's exported functions by the name they are exported under,
   // which is what an importer names: not always the name of the function.
   const perModuleExports = new Map<string, Map<string, string>>()
+  hostEntered = new WeakSet()
   // Each module's prefix, empty for the entry's
   const prefixes = new Map<string, string>()
   for (const [path, loaded] of modules) {
@@ -5812,7 +5816,7 @@ export function programToWat(
         const known = funcNames?.get(decl) ?? decl.ident
         modNameMap.set(known, prefix ? `${prefix}$${known}` : known)
       }
-      if (decl.kind === 'ExportDecl' && decl.item.kind === 'FuncDecl') hostEntered.add(decl.item)
+      if (path === entryPath && decl.kind === 'ExportDecl' && decl.item.kind === 'FuncDecl') hostEntered.add(decl.item)
       if (decl.kind === 'ExportDecl' && decl.item.kind === 'FuncDecl' && decl.item.ident) {
         const known = funcNames?.get(decl.item) ?? decl.item.ident
         const mangled = prefix ? `${prefix}$${known}` : known

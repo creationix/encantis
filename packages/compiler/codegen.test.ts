@@ -884,7 +884,16 @@ export func word(i: u32) -> u32 => block.u32[i] ?? 99
 export func store(i: u32, v: u16) {
   if let w = &block.u16[i] { w.* = v }
 }
-export func first() -> u8 => block[0]`)
+export func first() -> u8 => block[0]
+type Grid = (n: u32, a: [2][3]u16)
+data grid: *mut Grid = mut (0, [[1, 2, 3], [4, 5, 6]])
+export func in_place() -> u32 {
+  let q = view(u8, grid.a)
+  q[0] = 7
+  let r = grid.a.u8
+  r[3] = 1
+  return grid.a.u32.len * 100000 + grid.a[0][0] as u32 * 1000 + grid.a[0][1] as u32
+}`)
     expect(e.u32s(7)).toBe(1)                     // rounded down
     expect(e.u32s(8)).toBe(2)
     expect(e.u8s(3)).toBe(12)
@@ -898,6 +907,7 @@ export func first() -> u8 => block[0]`)
     expect(e.word(2)).toBe(99)                      // past the extent: none
     e.store(0, 0x0B0A)
     expect(e.first()).toBe(0x0A)
+    expect(e.in_place()).toBe(3 * 100000 + 7 * 1000 + 0x102)   // a fixed array in memory is viewed where it lies
   })
 })
 
@@ -927,6 +937,25 @@ export func put(at: u32, n: u32) {
     expect(e.nul(0)).toBe(1)                       // 0 is none
     expect(e.nul(104)).toBe(1)
     expect(() => e.nul(2)).toThrow()
+  })
+
+  test("only at the wasm's own exports: a library's export is called from inside", async () => {
+    const { mkdtemp, writeFile } = await import('fs/promises')
+    const { tmpdir } = await import('os')
+    const { join } = await import('path')
+    const { loadModule } = await import('./loader')
+    const { typecheckProgram } = await import('./checker')
+    const { programToWat } = await import('./codegen')
+    const dir = await mkdtemp(join(tmpdir(), 'ents-'))
+    await writeFile(join(dir, 'lib.ents'), 'export func first(s: *[#]u32) -> u32 => 1\n')
+    const main = join(dir, 'main.ents')
+    await writeFile(main, 'import "./lib" "first" func first(s: *[#]u32) -> u32\ndata xs: *[#]u32 = [1, 2]\nexport func f(s: *[#]u32) -> u32 => first(xs)\n')
+    const load = await loadModule(main)
+    const check = typecheckProgram(load.modules, main)
+    const wat = programToWat(load.modules, check.results, main)
+    const body = (name: string) => wat.slice(wat.indexOf(`(func $${name} `), wat.indexOf('\n  )', wat.indexOf(`(func $${name} `)))
+    expect(body('f')).toContain('unreachable')
+    expect(body('lib$first')).not.toContain('unreachable')
   })
 })
 
