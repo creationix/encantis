@@ -3,8 +3,6 @@ import {
   bytesToHex,
   hexToBytes,
   concatBytes,
-  encodeLEB128,
-  decodeLEB128,
   serializeInt,
   serializeI32,
   serializeFloat,
@@ -59,42 +57,6 @@ describe('concatBytes', () => {
   test('handles single array', () => {
     const a = new Uint8Array([1, 2, 3])
     expect(concatBytes([a])).toEqual(new Uint8Array([1, 2, 3]))
-  })
-})
-
-describe('LEB128 encoding', () => {
-  test('encodeLEB128 encodes small values', () => {
-    expect(encodeLEB128(0)).toEqual(new Uint8Array([0x00]))
-    expect(encodeLEB128(1)).toEqual(new Uint8Array([0x01]))
-    expect(encodeLEB128(127)).toEqual(new Uint8Array([0x7f]))
-  })
-
-  test('encodeLEB128 encodes multi-byte values', () => {
-    expect(encodeLEB128(128)).toEqual(new Uint8Array([0x80, 0x01]))
-    expect(encodeLEB128(255)).toEqual(new Uint8Array([0xff, 0x01]))
-    expect(encodeLEB128(300)).toEqual(new Uint8Array([0xac, 0x02]))
-    expect(encodeLEB128(16384)).toEqual(new Uint8Array([0x80, 0x80, 0x01]))
-  })
-
-  test('decodeLEB128 decodes values', () => {
-    expect(decodeLEB128(new Uint8Array([0x00]))).toEqual({ value: 0, bytesRead: 1 })
-    expect(decodeLEB128(new Uint8Array([0x7f]))).toEqual({ value: 127, bytesRead: 1 })
-    expect(decodeLEB128(new Uint8Array([0x80, 0x01]))).toEqual({ value: 128, bytesRead: 2 })
-    expect(decodeLEB128(new Uint8Array([0xac, 0x02]))).toEqual({ value: 300, bytesRead: 2 })
-  })
-
-  test('decodeLEB128 with offset', () => {
-    const bytes = new Uint8Array([0x99, 0xac, 0x02, 0x77])
-    expect(decodeLEB128(bytes, 1)).toEqual({ value: 300, bytesRead: 2 })
-  })
-
-  test('encodeLEB128 and decodeLEB128 are inverses', () => {
-    for (const n of [0, 1, 127, 128, 255, 300, 16383, 16384, 1000000]) {
-      const encoded = encodeLEB128(n)
-      const decoded = decodeLEB128(encoded)
-      expect(decoded.value).toBe(n)
-      expect(decoded.bytesRead).toBe(encoded.length)
-    }
   })
 })
 

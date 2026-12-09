@@ -94,9 +94,7 @@ export interface SliceRT {
 // - "_" = inferred at compile-time
 // - "!" = terminated: ends at its first zero element (*[!]T)
 // - "#" = counted: a u32 count just before the elements (*[#]T)
-// - "?" = the LEB128 prefix of [?]T, a form that was removed: nothing
-//   makes one now, and the data packer's code for it is left for #412
-export type ArraySize = number | '_' | '!' | '#' | '?'
+export type ArraySize = number | '_' | '!' | '#'
 
 // Array type: [N]T, [N,M]T, [_]T, [!]T, [?]T
 // This is a value type (not a pointer). Use *[N]T (PointerRT wrapping ArrayRT) for pointer-to-array.
@@ -447,8 +445,8 @@ export function countedArray(t: ResolvedType): ArrayRT | null {
 }
 
 // Helper to check if a size is a framing specifier
-export function isFraming(size: ArraySize): size is '!' | '#' | '?' {
-  return size === '!' || size === '#' || size === '?'
+export function isFraming(size: ArraySize): size is '!' | '#' {
+  return size === '!' || size === '#'
 }
 
 export function tuple(fields: ResolvedField[]): TupleRT {
@@ -1140,8 +1138,8 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     }
   }
 
-  // Pointer-to-array can coerce to framed array: *[N]T -> [!]T, [?]T
-  if (t.kind === 'array' && t.sizes?.some(s => s === '!' || s === '?') &&
+  // Pointer-to-array can coerce to framed array: *[N]T -> [!]T
+  if (t.kind === 'array' && t.sizes?.some(s => s === '!') &&
       sPointee?.kind === 'array') {
     const elemResult = typeAssignResult(t.element, sPointee.element)
     if (elemResult.compatible && elemResult.lossiness === 'lossless' && elemResult.reinterpret) {

@@ -109,7 +109,6 @@ The compiler implements everything this reference describes except what this tab
 | Destructuring a global, `global (a, b) = (1, 2)` | Refused: `global destructuring is not supported yet` | [3.3](#33-variables) |
 | A type pun that loads or stores, `ptr.u32` as the `u32` at `ptr`, `ptr.u32 = v` | `ptr.u32` is the pointer as a `[*]u32`, so its value is that pointer, and assigning to it is refused: write `ptr.u32[0]` and `ptr.u32[0] = v` | [4.6](#46-pointer-operations) |
 | On `u128` and wider: `/`, `%`, the bit counts, and casts to and from a float | Refused (`'/' on u128 is not supported yet`, `cannot cast u128 to f64: not supported yet`) | [2.2](#22-primitive-types), [2.10](#explicit-casts) |
-| Reading a `*[?]T` (elements after a LEB128 length) | Lays one out, and refuses indexing it and its `.len` (`... is not supported yet: its length prefix is not read`) | [2.5](#25-pointer-types) |
 | Compile-time execution, `comptime expr` (`data crc = comptime fill_crc`), and compile-time `for` and `assert` | Not parsed: a syntax error | [8.10](#810-how-this-is-compile-time-evaluation), [15.2](#152-comptime-evaluation) |
 | Comptime parameters other than types, integers and functions (`comptime ok: bool`); writing some comptime arguments and inferring the others; generic types whose body is several statements | Each is refused with an error | [8.9](#89-not-implemented), [8.10](#810-how-this-is-compile-time-evaluation) |
 | `memory-size()` and `memory-grow(n)` | Not built in: `memory` is a keyword, so a call of either is a syntax error | [10.3](#103-memory-builtins) |
@@ -2190,6 +2189,36 @@ a counted array is made a slice whole, s[..]: take a range of that, s[..][a..b]
 
 <!-- spec:end -->
 
+**What a count counts.** A counted array's count is its elements as laid out. Among the elements of a number type a string is its bytes, so `["abc", "de"]` given for a `*[#]u8` is laid out as `"abcde"` is, the count 5 and then the five bytes, and `["-="; 3]` has the count 6. A value known only at run time in such a literal is stored at its place, after the strings before it: in `&["abc", x]` for a `*[#]u8`, `x` is the fourth byte. A string given whole for a counted or terminated array of wider elements (`*[#]u16`, `*[!]u16`, `*[#](u8, u8)`) is its bytes as the elements, so it is a whole number of them (a string among them, in an array or a repeat, is refused as among the elements of any `*[N]T`: among elements, a string is bytes only where an element is a one-byte number (not a struct of one byte), and an array of pointers, slices or rows laid out apart takes no string as its whole value): `"abcd"` is two `u16`s, and `"abc"` is an error (`cannot assign a string of 3 bytes to *[#]u16: it is no whole number of u16 elements`).
+
+<!-- spec:begin compile -->
+
+```ents
+data words: *[#]u8 = ["abc", "de"]
+data dashes: *[#]u8 = ["-="; 3]
+
+test "a count counts the elements as laid out" {
+  assert words.len == 5 && dashes.len == 6
+  let n: u32 = 0
+  for b in words { n += b as u32 }
+  assert n == 'a' as u32 + 'b' + 'c' + 'd' + 'e'
+  assert (dashes[..][5] ?? 0) == '='
+}
+```
+
+<!-- spec:end -->
+
+<!-- spec:begin compile -->
+
+```ents
+data odd: *[#]u16 = "abc"
+```
+
+```errors
+cannot assign a string of 3 bytes to *[#]u16: it is no whole number of u16 elements
+```
+
+<!-- spec:end -->
 
 #### Optional Types
 
@@ -11761,7 +11790,7 @@ The language allocates nothing at run time. There is no heap, no garbage collect
 
 ### 9.0 Data Layout
 
-Data is laid out from address 8 up. Address 0 is memory like any other, and data placed with `@` may be there ([3.2](#32-data-declarations-data)); the compiler leaves the bytes 0 to 7 to such data, so a pointer to data it places is never 0, and makes a `!*T` with no check ([Nullable pointers](#nullable-pointers)). The compiler chooses the order so that bytes can be shared. First come the null-terminated and length-prefixed arrays (`*[!]T`, `*[?]T`) of every module. Then comes the rest: the data of a module that another imports before the one that imports it, and within a module its `data` declarations in the order they are written, then the literals its code lays out. A program does not depend on that order: it takes an address from the name of the data (`buf as u32`) and never writes one as a number.
+Data is laid out from address 8 up. Address 0 is memory like any other, and data placed with `@` may be there ([3.2](#32-data-declarations-data)); the compiler leaves the bytes 0 to 7 to such data, so a pointer to data it places is never 0, and makes a `!*T` with no check ([Nullable pointers](#nullable-pointers)). The compiler chooses the order so that bytes can be shared. First come the terminated arrays (`*[!]T`) of every module. Then comes the rest: the data of a module that another imports before the one that imports it, and within a module its `data` declarations in the order they are written, then the literals its code lays out. A program does not depend on that order: it takes an address from the name of the data (`buf as u32`) and never writes one as a number.
 
 Entries follow one another with no padding and no alignment, so a `u32` or a `u64` may start at an odd address. A wasm load or store takes any address, so this is never an error, though some engines are slower at an unaligned one. Where alignment matters for speed, the program arranges it: it declares its widest data first, or allocates with an allocator that rounds addresses up. `alloc` of `lib/stack.ents` rounds the address it gives up to a multiple of 8, wherever the data laid out before it leaves the stack's start ([13.4](#134-stack-a-bump-allocator)).
 

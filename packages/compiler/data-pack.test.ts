@@ -13,10 +13,10 @@ import { parse } from './parser'
 
 // Helper to create a u8 array type with sizes/framings
 // size: numeric size or null for unbounded
-// framings: '!' for null-terminated, '?' for LEB128 prefix
+// framings: '!' for null-terminated
 function u8Array(
   size: number | null,
-  ...framings: Array<'null' | 'leb128' | 'u8'>
+  ...framings: Array<'null'>
 ) {
   const sizes: ArraySize[] = []
   if (size !== null) {
@@ -24,9 +24,6 @@ function u8Array(
   }
   for (const f of framings) {
     if (f === 'null') sizes.push('!')
-    else if (f === 'leb128') sizes.push('?')
-    // Note: 'u8' prefix is treated as LEB128 for now
-    else if (f === 'u8') sizes.push('?')
   }
   return array(primitive('u8'), sizes.length > 0 ? sizes : null)
 }
@@ -85,29 +82,6 @@ describe('layoutLiterals', () => {
       expect(ref).toBeDefined()
       expect(ref!.len).toBe(3) // 'h', 'i', 0
       expect(result.entries[0].bytes).toEqual(new Uint8Array([104, 105, 0]))
-    })
-
-    test('u8[/u8] - length prefixed with u8', () => {
-      const result = layoutLiterals([
-        { id: 'a', value: bytes('abc'), type: u8Array(null, 'u8') },
-      ])
-
-      expect(result.errors).toHaveLength(0)
-      const ref = result.refs.get('a')
-      expect(ref).toBeDefined()
-      expect(ref!.len).toBe(4) // length byte + 'a', 'b', 'c'
-      expect(result.entries[0].bytes).toEqual(new Uint8Array([3, 97, 98, 99]))
-    })
-
-    test('u8[/leb128] - LEB128 length prefixed', () => {
-      const result = layoutLiterals([
-        { id: 'a', value: bytes('ab'), type: u8Array(null, 'leb128') },
-      ])
-
-      expect(result.errors).toHaveLength(0)
-      const ref = result.refs.get('a')
-      expect(ref!.len).toBe(3) // LEB128(2) + 'a', 'b'
-      expect(result.entries[0].bytes).toEqual(new Uint8Array([2, 97, 98]))
     })
   })
 

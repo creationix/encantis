@@ -287,52 +287,6 @@ describe('type inference', () => {
     })
   })
 
-  describe('framing specifiers (! and ?)', () => {
-    // TODO: These tests need semantic work - string literals are [*N]u8 (many-pointers)
-    // and can't directly coerce to *[?]u8 or *[!]u8 (pointers to framed arrays)
-    test.skip('*[?]u8 for LEB128-prefixed string', () => {
-      const result = checkModule(`
-        func main() {
-          let a: *[?]u8 = "hello"
-        }
-      `)
-      expect(result.errors).toHaveLength(0)
-      const aOffset = result.symbolDefOffsets.get('a')
-      if (aOffset) {
-        const aType = result.types.get(typeKey(aOffset, 'IdentPattern'))
-        expect(typeToString(aType!)).toBe('*[?]u8')
-      }
-    })
-
-    test.skip('*[!]u8 for null-terminated string', () => {
-      const result = checkModule(`
-        func main() {
-          let a: *[!]u8 = "hello"
-        }
-      `)
-      expect(result.errors).toHaveLength(0)
-      const aOffset = result.symbolDefOffsets.get('a')
-      if (aOffset) {
-        const aType = result.types.get(typeKey(aOffset, 'IdentPattern'))
-        expect(typeToString(aType!)).toBe('*[!]u8')
-      }
-    })
-
-    test.skip('*[?]u8 for LEB128-prefixed array', () => {
-      const result = checkModule(`
-        func main() {
-          let arr: *[?]u8 = [1, 2, 3]
-        }
-      `)
-      expect(result.errors).toHaveLength(0)
-      const offset = result.symbolDefOffsets.get('arr')
-      if (offset) {
-        const type = result.types.get(typeKey(offset, 'IdentPattern'))
-        expect(typeToString(type!)).toBe('*[?]u8')
-      }
-    })
-  })
-
   describe('comptime list behavior', () => {
     test('string literal without annotation gets concrete length', () => {
       const result = checkModule(`

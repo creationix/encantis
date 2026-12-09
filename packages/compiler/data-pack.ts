@@ -6,7 +6,6 @@ import { alignOf, byteSize, countedHeader, enumLayout, isOptional, isValueArray,
 import {
   bytesToHex,
   concatBytes,
-  encodeLEB128,
   serializeInt,
   serializeI32,
   serializeF64,
@@ -15,15 +14,16 @@ import {
 } from './utils'
 
 // Helper to extract framing specifiers from sizes array
-// Framings are non-numeric sizes: '!' (null-term) and '?' (LEB prefix)
+// Framings laid out with the elements: '!', a zero element after them. (A
+// counted array's count, '#', is laid out by serializeLiteral.)
 function getFramings(sizes: ArraySize[] | null): ArraySize[] {
   if (!sizes) return []
-  return sizes.filter(s => s === '!' || s === '?')
+  return sizes.filter(s => s === '!')
 }
 
 // Helper to check if a size is a framing specifier
-function isFraming(s: ArraySize): s is '!' | '?' {
-  return s === '!' || s === '?'
+function isFraming(s: ArraySize): s is '!' {
+  return s === '!'
 }
 
 // Helper to get numeric sizes from sizes array
@@ -625,7 +625,7 @@ function collectParts(
 //   1. Non-pointer-arrays first (sorted by specifier count, more = higher)
 //   2. Pointer arrays last (sorted by depth desc, then specifier count)
 function partSortScore(part: SerializablePart): number {
-  const specCount = part.type.sizes?.filter(s => s === '!' || s === '?').length ?? 0
+  const specCount = part.type.sizes?.filter(s => s === '!').length ?? 0
 
   if (part.isPointerArray) {
     // Pointer arrays come after ALL non-pointer-arrays
@@ -894,7 +894,7 @@ function buildMergedBytes(expr: AST.Expr, targetType: ArrayRT, builder: DataSect
 
     // Apply outer framing (final terminator or prefix)
     if (outerFraming) {
-      return applyFraming(combined, outerFraming, getElementSize(elementType), elementParts.length)
+      return applyFraming(combined, outerFraming, getElementSize(elementType))
     }
     return combined
   }
@@ -916,7 +916,7 @@ function buildMergedBytes(expr: AST.Expr, targetType: ArrayRT, builder: DataSect
 
     // Apply outer framing (final terminator or prefix)
     if (outerFraming) {
-      return applyFraming(combined, outerFraming, getElementSize(elementType), count)
+      return applyFraming(combined, outerFraming, getElementSize(elementType))
     }
     return combined
   }
@@ -971,11 +971,27 @@ function cellAddress(expr: AST.Expr, type: ResolvedType, builder: DataSectionBui
   if (t.kind !== 'slice') return bytesOf(serializeI32(address.ptr))
   let lit = ungroup(expr)
   while (lit.kind === 'AnnotationExpr' || (lit.kind === 'UnaryExpr' && lit.op === '&')) lit = ungroup(lit.kind === 'UnaryExpr' ? lit.operand : lit.expr)
-  const count = lit.kind === 'ArrayExpr' ? lit.elements.length
-    : lit.kind === 'RepeatExpr' ? getRepeatCount(lit, builder)
-    : lit.kind === 'LiteralExpr' && lit.value.kind === 'string' ? lit.value.bytes.length
+  const count = lit.kind === 'ArrayExpr' || lit.kind === 'RepeatExpr' || (lit.kind === 'LiteralExpr' && lit.value.kind === 'string')
+    ? laidOutElements(lit, t.element, builder)
     : literalLength(address, t.element)
   return bytesOf(concatBytes([serializeI32(address.ptr), serializeI32(count)]))
+}
+
+// How many elements a string, array or repeat literal lays out as
+// `element`s. Among scalars a string or an array inside it is spread into
+// its elements: ["ab", "c"] is three bytes, and ["ab"; 3] six.
+function laidOutElements(lit: AST.Expr, element: ResolvedType, builder: DataSectionBuilder): number {
+  const spread = unwrap(element).kind === 'primitive'
+  const count = (e: AST.Expr, top: boolean): number => {
+    let el = ungroup(e)
+    while (el.kind === 'AnnotationExpr') el = ungroup(el.expr)
+    if (!top && !spread) return 1
+    if (el.kind === 'LiteralExpr' && el.value.kind === 'string') return el.value.bytes.length / getElementSize(element)
+    if (el.kind === 'ArrayExpr') return el.elements.reduce((sum, x) => sum + count(x, false), 0)
+    if (el.kind === 'RepeatExpr') return getRepeatCount(el, builder) * count(el.value, false)
+    return 1
+  }
+  return count(lit, true)
 }
 
 function cellPointer(expr: AST.Expr, builder: DataSectionBuilder): DataRef | null {
@@ -1041,7 +1057,12 @@ function buildFieldBytes(expr: AST.Expr, fieldType: ResolvedType, builder: DataS
   while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
   const isString = lit.kind === 'LiteralExpr' && lit.value.kind === 'string'
   if (isString || lit.kind === 'ArrayExpr' || lit.kind === 'RepeatExpr') {
-    const count = lit.kind === 'ArrayExpr' ? lit.elements.length
+    const pointee = t.kind === 'pointer' ? unwrap(t.pointee) : null
+    const element = t.kind === 'slice' ? t.element
+      : pointee?.kind === 'array' ? (pointee.sizes === null ? pointee.element : null)
+      : t.kind === 'pointer' ? t.pointee : null
+    const count = element ? laidOutElements(lit, element, builder)
+      : lit.kind === 'ArrayExpr' ? lit.elements.length
       : lit.kind === 'RepeatExpr' ? getRepeatCount(lit, builder)
       : lit.kind === 'LiteralExpr' && lit.value.kind === 'string' ? lit.value.bytes.length : 0
     // An array literal that is a cell of its own, which the program stores
@@ -1060,7 +1081,6 @@ function buildFieldBytes(expr: AST.Expr, fieldType: ResolvedType, builder: DataS
       const ref = serializeLiteral(lit, { kind: 'array', element: t.element, sizes: ['_'] }, builder, undefined, t.mutable)
       return bytesOf(concatBytes([serializeI32(ref.ptr), serializeI32(literalLength(ref, t.element))]))
     }
-    const pointee = t.kind === 'pointer' ? unwrap(t.pointee) : null
     if (t.kind === 'pointer' && pointee?.kind === 'array') {
       // A many-pointer has no count of its own: the literal's.
       const target = pointee.sizes === null ? { ...pointee, sizes: [count] } : pointee
@@ -1144,7 +1164,7 @@ function buildElementBytes(
         parts.push(buildElementBytes(elem, innerElementType, innerFramings, builder))
       }
       const combined = concat(parts)
-      return applyFraming(combined, outerFraming, getElementSize(innerElementType), parts.length)
+      return applyFraming(combined, outerFraming, getElementSize(innerElementType))
     }
 
     for (const elem of expr.elements) {
@@ -1162,7 +1182,7 @@ function buildElementBytes(
       ? concat(Array.from({ length: count }, (_, i) => copyOf(i, builder, () => buildElementBytes(expr.value, innerElementType, framings.slice(1), builder))))
       : repeat(buildElementBytes(expr.value, innerElementType, framings.slice(1), builder), count)
     if (framings.length > 0) {
-      return applyFraming(combined, framings[0], getElementSize(innerElementType), count)
+      return applyFraming(combined, framings[0], getElementSize(innerElementType))
     }
     return combined
   }
@@ -1387,7 +1407,7 @@ function encodePointerArray(
     const framing = framings[framings.length - 1]
     // For pointer arrays, element size is 4 (i32 pointer) or 8 (slice pair)
     const elemSize = isSlice ? 8 : 4
-    return applyFraming(combined, framing, elemSize, refs.length)
+    return applyFraming(combined, framing, elemSize)
   }
 
   return combined
@@ -1457,28 +1477,21 @@ function applyFramings(
 ): Bytes {
   let result = bytes
   for (const framing of framings) {
-    result = applyFraming(result, framing, elementSize, 0)
+    result = applyFraming(result, framing, elementSize)
   }
   return result
 }
 
 // Apply a single framing to bytes
-// Framing is '!' (null-terminated) or '?' (LEB128 prefix)
+// Framing is '!' (null-terminated)
 function applyFraming(
   bytes: Bytes,
   framing: ArraySize,
   elementSize: number,
-  count: number,
 ): Bytes {
   if (framing === '!') {
     // Null terminator: append zeros of element width
     return { head: bytes.head, zeros: bytes.zeros + elementSize }
-  }
-
-  if (framing === '?') {
-    // Length/count prefix (always LEB128)
-    const prefixBytes = encodeLEB128(count || sizeOf(bytes))
-    return concat([bytesOf(prefixBytes), bytes])
   }
 
   // Other sizes (numbers, '_') don't modify the bytes
@@ -1490,33 +1503,12 @@ function applyFraming(
 // whole element, a struct's or a slice's too.
 function getElementSize(written: ResolvedType): number {
   const type = unwrap(written)
-  if (type.kind === 'tuple' || type.kind === 'slice') return byteSize(type) ?? 1
-  if (type.kind === 'primitive') {
-    switch (type.name) {
-      case 'i8':
-      case 'u8':
-      case 'bool':
-        return 1
-      case 'i16':
-      case 'u16':
-        return 2
-      case 'i32':
-      case 'u32':
-      case 'f32':
-        return 4
-      case 'i64':
-      case 'u64':
-      case 'f64':
-        return 8
-    }
-  }
-  // For pointer types (nested indexed), pointers are 4 bytes (i32), a ?*T 5
-  if (type.kind === 'pointer' && type.optional) return 5
-  if (type.kind === 'array' || type.kind === 'pointer') {
-    return 4
-  }
-  // Default to 1 byte
-  return 1
+  // A row of a table, or what an element pointer points at, is laid out
+  // apart: the element is its address.
+  if (type.kind === 'array') return 4
+  // Every number (u128 is 16 bytes), pointer (a ?*T 5), slice, struct and
+  // enum has its size
+  return byteSize(type) || 1
 }
 
 // === Standalone Data Layout API ===
@@ -1850,7 +1842,7 @@ function literalSortScore(type: ArrayRT): number {
 // Max specifiers in any single bracket level
 // Merged brackets like *[![!u8]] have 2, separate *[!*[!u8]] has max 1
 function maxSpecifiersInBracket(type: ArrayRT): number {
-  const thisLevel = type.sizes?.filter(s => s === '!' || s === '?').length ?? 0
+  const thisLevel = type.sizes?.filter(s => s === '!').length ?? 0
   if (type.element.kind === 'array') {
     return Math.max(thisLevel, maxSpecifiersInBracket(type.element))
   }

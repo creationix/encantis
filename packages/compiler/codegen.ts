@@ -3262,8 +3262,25 @@ function emitRuntimeSlots(expr: AST.ArrayExpr | AST.RepeatExpr, ref: { ptr: numb
     : null
   if (!elemType) return ''
   const parts: string[] = []
+  // (a *[#]T's address is its first element's, after its count)
   runtimeStores(expr, elemType, ref.ptr, ctx, parts)
   return parts.length > 0 ? parts.join('\n') + '\n' : ''
+}
+
+// The elements a part of a literal lays out: among numbers a string or an
+// array in it is spread into its elements, as the packer lays them out
+// (["abc", x] for a *[4]u8 has x at 3, [[1, 2], x] for a []u8 at 2), and
+// anything else is one.
+function slotsOf(elem: AST.Expr, elemType: ResolvedType, ctx: CodegenContext, top = true): number {
+  const size = byteSize(elemType) ?? 0
+  const spread = unwrap(elemType).kind === 'primitive' && size > 0
+  let e = ungroup(elem)
+  while (e.kind === 'AnnotationExpr') e = ungroup(e.expr)
+  if (!top && !spread) return 1
+  if (e.kind === 'LiteralExpr' && e.value.kind === 'string') return e.value.bytes.length / size
+  if (e.kind === 'ArrayExpr') return e.elements.reduce((sum, x) => sum + slotsOf(x, elemType, ctx, false), 0)
+  if (e.kind === 'RepeatExpr') return (repeatCount(e, ctx) ?? 0) * slotsOf(e.value, elemType, ctx, false)
+  return 1
 }
 
 // What one element of an array literal is: a row of [NxM]T is a [M]T, which
@@ -3292,49 +3309,51 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
     const row = u.kind === 'array' && u.sizes !== null && u.sizes.every((s) => typeof s === 'number')
     return row && (inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr') ? inner : null
   }
-  // Among numbers a string is its bytes and an array literal its elements,
-  // spread: what follows one is past all of them.
-  const spread = (elem: AST.Expr): AST.ArrayExpr | AST.RepeatExpr | AST.LiteralExpr | null => {
-    if (u.kind !== 'primitive') return null
+  // Among numbers an array inside the literal is spread into its elements
+  // (a slice's [[1, x], 3] is [1, x, 3]): its values are stored where they
+  // are laid out.
+  const spread = (elem: AST.Expr): AST.ArrayExpr | AST.RepeatExpr | null => {
     let inner = ungroup(elem)
     while (inner.kind === 'AnnotationExpr') inner = ungroup(inner.expr)
-    return inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr' || (inner.kind === 'LiteralExpr' && inner.value.kind === 'string') ? inner : null
+    return u.kind === 'primitive' && (inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr') ? inner : null
   }
   // A repeat literal has its value in every slot, computed once per slot as
   // it is for a repeat that is a value. One with nothing to store has no slot
   // to visit, however many it has.
-  const stores = (x: AST.Expr): boolean => {
-    let v = ungroup(x)
-    while (v.kind === 'AnnotationExpr') v = ungroup(v.expr)
-    if (v.kind === 'ArrayExpr') return v.elements.some(stores)
-    if (v.kind === 'RepeatExpr') return stores(v.value)
-    return isRuntimeExpr(x, ctx)
+  // (a row in place has something to store where a value in it is known
+  // only at run time, at any depth)
+  const stored = (e: AST.Expr): boolean => {
+    const inner = spread(e) ?? inPlace(e)
+    if (!inner) return isRuntimeExpr(e, ctx)
+    // (a repeat of none has nothing to store, whatever it would repeat)
+    return inner.kind === 'ArrayExpr' ? inner.elements.some(stored) : (repeatCount(inner, ctx) ?? 0) > 0 && stored(inner.value)
   }
-  if (expr.kind === 'RepeatExpr' && !stores(expr.value)) return
+  if (expr.kind === 'RepeatExpr' && !stored(expr.value)) return
   const elements = expr.kind === 'ArrayExpr' ? expr.elements
     : Array<AST.Expr>(repeatCount(expr, ctx) ?? 0).fill(expr.value)
-  const slots = (elem: AST.Expr): number => {
-    const e = spread(elem)
-    if (!e) return 1
-    if (e.kind === 'LiteralExpr') return e.value.kind === 'string' ? Math.floor(e.value.bytes.length / elemSize) : 1
-    if (e.kind === 'ArrayExpr') return e.elements.reduce((n, x) => n + slots(x), 0)
-    return (repeatCount(e, ctx) ?? 0) * slots(e.value)
-  }
+  // Where each element starts: after the elements the ones before it lay
+  // out, a string's bytes or a spread array's elements
+  const starts: number[] = []
   let next = 0
-  const storeAt = (elem: AST.Expr): void => {
-    storeSlot(elem, next)
-    next += slots(elem)
+  if (expr.kind === 'ArrayExpr') {
+    for (const elem of expr.elements) {
+      starts.push(next)
+      next += slotsOf(elem, elemType, ctx, false)
+    }
   }
+  const each = expr.kind === 'RepeatExpr' ? slotsOf(expr.value, elemType, ctx, false) : 0
   // A repeat's value runs once per slot
-  if (expr.kind === 'RepeatExpr') repeatedly(ctx, () => elements.forEach(storeAt))
-  else elements.forEach(storeAt)
+  if (expr.kind === 'RepeatExpr') repeatedly(ctx, () => elements.forEach(storeSlot))
+  else elements.forEach(storeSlot)
   function storeSlot(elem: AST.Expr, i: number): void {
-    const at = base + i * elemSize
+    const at = base + (expr.kind === 'ArrayExpr' ? starts[i] : i * each) * elemSize
+    const inner = spread(elem)
+    if (inner) {
+      runtimeStores(inner, elemType, at, ctx, parts)
+      return
+    }
     const row = inPlace(elem)
-    const joined = spread(elem)
-    if (joined && joined.kind !== 'LiteralExpr') {
-      runtimeStores(joined, elemType, at, ctx, parts)
-    } else if (row && u.kind === 'array') {
+    if (row && u.kind === 'array') {
       runtimeStores(row, packedRow(u), at, ctx, parts)
     } else if (isRuntimeExpr(elem, ctx)) {
       const value = exprToWat(elem, ctx)
