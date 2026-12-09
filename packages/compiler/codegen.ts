@@ -1613,7 +1613,9 @@ function partStores(value: AST.Expr, type: ResolvedType, place: number, ctx: Cod
   if (nested !== null) return nested
   const held = unwrap(type)
   if ((held.kind === 'pointer' || held.kind === 'slice') && laidOutLiteral(value, type, ctx)) {
-    return held.kind === 'slice' ? `(block\n${exprToWat(value, ctx)}\ndrop\ndrop)` : `(drop ${exprToWat(value, ctx)})`
+    // Each value it gives is dropped: a slice's two, a ?*T's address and flag
+    const words = typeToWasm(ctx.coercions.get(value) ?? type).length
+    return words > 1 ? `(block\n${exprToWat(value, ctx)}\n${Array(words).fill('drop').join('\n')})` : `(drop ${exprToWat(value, ctx)})`
   }
   return storeToMemory(type, `(i32.const ${place})`, exprToWat(value, ctx), ctx, value)
 }
@@ -5313,7 +5315,10 @@ function globalToWat(decl: AST.GlobalDecl, ctx: CodegenContext): string {
   const wasmTypes = typeToWasm(type)
   // The initializer is one constant instruction for each wasm value: exprToWat
   // emits the checker's value for each constant in it.
-  const init = exprToWat(decl.value, ctx)
+  // none, cast or annotated as any optional, is the global's own none
+  let bare: AST.Expr = decl.value
+  while (bare.kind === 'CastExpr' || bare.kind === 'AnnotationExpr' || bare.kind === 'GroupExpr') bare = bare.expr
+  const init = isNoneLiteral(bare) ? noneOf(type) : exprToWat(decl.value, ctx)
   const inits = trySplitMultiValue(init, wasmTypes.length)
   if (!inits) throw new Error(`global '${name}' needs a constant for each of its ${wasmTypes.length} values`)
 

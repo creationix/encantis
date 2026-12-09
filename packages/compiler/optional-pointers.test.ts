@@ -262,6 +262,12 @@ describe('found in review', () => {
     expect(errorsOf(`data a: *[?]u16 @ 8 = "${long}"\ndata b @ 137 = [1:u8]`)).toEqual(['cannot place b at 137: it overlaps a, at 8 to 138'])
   })
 
+  test('a ?*T field of a mut literal, and globals of a cast none', async () => {
+    const x = await run('type T = (p: ?*[2]u8)\nfunc m(x: u8) -> *mut T => mut T(mut [x, 2])\nexport func f(x: u8) -> u8 => (m(x).p ?? &[0:u8, 0])[0]\nglobal p: ?*u8 = none as !*u8\nglobal s: ?[]u8 = none as ?*[2]u8\nexport func g() -> bool => p == none && s == none')
+    expect(x.f(7)).toBe(7)
+    expect(x.g()).toBe(1)
+  })
+
   test('none has no address', () => {
     expect(errorsOf('export func f() -> *?*u8 => &none')).toEqual(['none has no address: & takes a literal laid out in memory, a value in memory or an element'])
   })
@@ -269,6 +275,9 @@ describe('found in review', () => {
   test('(none) is none, and a sequence of a type declared further down with no size is refused', async () => {
     const x = await run('export func f(p: ?*u8) -> bool => p == (none)')
     expect(x.f(0, 0)).toBe(1)
+    expect(errorsOf('type P = *A\ntype A = [2][0]u8')).toEqual([
+      '*A is a sequence in memory of [0]u8, which has no size: its elements would have no addresses of their own',
+    ])
     expect(errorsOf('type P = []Z\ntype Z = ()')).toEqual([
       '[]Z is a sequence in memory of Z, which has no size: its elements would have no addresses of their own',
     ])

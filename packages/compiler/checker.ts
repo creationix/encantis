@@ -1661,7 +1661,7 @@ class CheckContext {
   // are declared, checked once they are (see noEnumIn)
   private framedChecks: { element: ResolvedType; at: number }[] | null = []
   // Sequences in memory whose element type was declared further down
-  private noSizeChecks: { type: AST.Type; element: ResolvedType }[] | null = []
+  private noSizeChecks: { type: AST.Type; element: ResolvedType; pointee?: boolean }[] | null = []
 
   // A null-terminated array of what holds an enum by value, at any depth,
   // is refused: the enum, or the element and the enum it holds.
@@ -1706,7 +1706,12 @@ class CheckContext {
     for (const check of framed) this.noEnumIn(check.element, check.at)
     const unsized = this.noSizeChecks ?? []
     this.noSizeChecks = null
-    for (const check of unsized) this.refuseNoSize(check.type, this.resolveForwardRefsInType(check.element))
+    for (const check of unsized) {
+      const named = this.resolveForwardRefsInType(check.element)
+      const resolved = unwrap(named)
+      if (!check.pointee) this.refuseNoSize(check.type, named)
+      else if (resolved.kind === 'array' && resolved.sizes !== null) this.refuseNoSize(check.type, resolved.element)
+    }
   }
 
   addLiteral(id: number, expr: AST.Expr, serializationType: ArrayRT): void {
@@ -5588,6 +5593,8 @@ class CheckContext {
           const pointee = this.resolveType(type.pointee)
           const held = unwrap(pointee)
           if (held.kind === 'array' && held.sizes !== null) this.refuseNoSize(type, held.element)
+          // A pointee declared further down is looked at once it is
+          else if (unresolved(pointee) || held.kind === 'forward_ref') this.noSizeChecks?.push({ type, element: pointee, pointee: true })
           return pointer(pointee, type.mutable, type.optional, type.nullable)
         } finally {
           this.pointee = outer
