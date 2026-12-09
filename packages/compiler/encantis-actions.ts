@@ -1989,7 +1989,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
             ? 'octal literals (0o) were removed: write the number in decimal or hex'
             : /^[0-9]+[eE][-+]?[0-9]+$/.test(digits)
               ? `a float has digits on both sides of its point: write ${text.replace(/[eE]/, '.0e')}`
-              : /^[0-9]+x[0-9]+$/.test(digits)
+              : /^[0-9]+x[0-9]+$/.test(digits) && this.source.sourceString[this.source.startIdx - 1] === '['
                 ? `packed arrays ([NxM]T) were removed: write a table, [${digits.replace('x', '][')}]T`
                 : 'a number is digits, and a name cannot start with one'
     throw new LiteralError(`${text} is no number: ${why}`, span(this))

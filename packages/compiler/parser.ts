@@ -5,6 +5,7 @@ import type * as ohm from 'ohm-js'
 import type { Module, Span } from './ast'
 import { LiteralError } from './encantis-actions'
 import { grammar, semantics } from './encantis-grammar'
+import { pieceAt } from './scan'
 
 // Re-export all AST types for consumers
 export * from './ast'
@@ -343,7 +344,7 @@ function removedForm(source: string, pos: number): string | null {
   if (/^i(128|256|512)(?!\w)/.test(here)) return `${here.slice(0, 4)} was removed: the wide integers are unsigned, u128, u256 and u512`
   if (/^(int|float)\(/.test(here)) return `${here.startsWith('int') ? 'int(N)' : 'float(N)'} was removed: the type of a constant is not written`
   if (/^_\s*\]/.test(here) && before.endsWith('[')) return '[_]T was removed: write the length, [3]T'
-  if (here.startsWith('|') && /[-+*]$/.test(before)) return 'saturating operators (+| -| *|) were removed: write the bounds with min and max'
+  if (here.startsWith('|') && /[-+*]$/.test(before)) return 'saturating operators (+| -| *|) were removed: compute in a wider type and clamp with min and max'
   if (here.startsWith('`')) return 'template literals were removed: write the pieces as a list, &["Hi ", name, "!"]'
   if (here.startsWith('{') && /(^|\W)test$/.test(before)) return 'a test needs a name: test "what it checks" { ... }'
   if (here.startsWith(':') && /(^|\W)def\s+[a-z_]\w*$/.test(before)) return 'a def\'s type is written on its value: def x = 5:u32'
@@ -351,8 +352,8 @@ function removedForm(source: string, pos: number): string | null {
   if (/^data(?!\w)/.test(here) && /(^|\W)sizeof$/.test(before)) return 'sizeof data was removed'
   if (here.startsWith('u{') && before.endsWith('\\')) {
     // In single quotes a codepoint is one character, not its UTF-8 bytes
-    const quote = source.lastIndexOf("'", pos) > source.lastIndexOf('"', pos)
-    return quote ? "\\u{...} escapes were removed: write the character itself, 'é', or its number" : '\\u{...} escapes were removed: write the UTF-8 bytes, \\xHH each'
+    const literal = pieceAt(source, pos)
+    return literal && source[literal.start] === "'" ? "\\u{...} escapes were removed: write the character itself, 'é', or its number" : '\\u{...} escapes were removed: write the UTF-8 bytes, \\xHH each'
   }
   return null
 }
