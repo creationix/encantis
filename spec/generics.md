@@ -1110,6 +1110,47 @@ func none_(comptime T: ord, x: T) -> bool => x > 0
 0 is not a value of the type parameter T: ord, which may be no number: declare comptime T: num
 ```
 
+A shift by no integer, and an integer division by the constant 0, are refused for every type of the class.
+
+```ents
+func d(comptime T: int, x: T) -> T => x << 1.5
+func e(comptime T: int, x: T) -> T => x / 0
+func f(comptime T: int, x: T) -> T {
+  let y = x
+  y %= 0
+  return y
+}
+```
+
+```errors
+shift count must be an integer, not float(1.5)
+integer '/' by zero: it always traps
+integer '%' by zero: it always traps
+```
+
+What the numbers decide is the instance's where a value parameter or a type parameter's size is among them: a length of `12 / (n / 3)`, a `sizeof(T)` in a length, a many-pointer to a `T` moved. An instance of a body refused where it is declared still says what its numbers decide.
+
+```ents
+func a(comptime n: u32, p: *[12 / (n / 3)]u8) -> u32 => p.len
+func b(comptime T: type, p: *[sizeof(T)]u8) -> u32 => p.len
+func c(comptime T: int, p: [*]T) -> [*]T => p + 1
+func g(comptime T: type, comptime n: u32, x: T, p: *[n]u8) -> u8 {
+  let z = x + x
+  return p[3]
+}
+
+data six: *[6]u8 = [1, 2, 3, 4, 5, 6]
+data four: *[4]u8 = [1, 2, 3, 4]
+data two: *[2]u8 = [1, 2]
+
+export func k(q: [*]u32) -> u32 => a(6, six) + b(u32, four) + (c(q) as u32) + g(1:u32, two) as u32
+```
+
+```errors
+'+' needs T to be num: declare comptime T: num
+index 3 out of bounds for *[2]u8, in g(T = u32, n = 2)
+```
+
 A value of a type parameter is of no other type, and has no fields, no constructor and no none.
 
 ```ents
