@@ -161,14 +161,6 @@ describe('formatter', () => {
     expect(formatted).toBe('func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32)\nfunc f(v: *Vec(u32)) -> u32 => Vec(u32)(v.ptr, 0).len\n')
   })
 
-  // A host type and its optional form are spaced as any type and ?*T are.
-  test('a host type and an optional one are spaced like any other type', () => {
-    const formatted = formatEncantis('type Canvas=host\nglobal c : ?Canvas=0\nfunc f(x :?Canvas ,y: Canvas)->Canvas=>x??y\n')
-    expect(formatted).toBe('type Canvas = host\nglobal c: ?Canvas = 0\nfunc f(x: ?Canvas, y: Canvas) -> Canvas => x ?? y\n')
-    expect(formatEncantis(formatted)).toBe(formatted)
-    expect(shape(formatted)).toEqual(shape('type Canvas = host\nglobal c: ?Canvas = 0\nfunc f(x: ?Canvas, y: Canvas) -> Canvas => x ?? y\n'))
-  })
-
   test('a comptime parameter and a type argument are spaced like any other', () => {
     const formatted = formatEncantis('func max( comptime   T: type ,a :T)->T=>a\nfunc f(a: i32)->i32=>max (i32 , -a)\n')
     expect(formatted).toBe('func max(comptime T: type, a: T) -> T => a\nfunc f(a: i32) -> i32 => max(i32, -a)\n')
@@ -276,7 +268,7 @@ func i(assert: i32, n: i32) -> i32 {
   })
 
   test('a block comment closing before a multiline literal stays intact', () => {
-    const source = "func f() {\n  /* comment\n  end */ let s = `abc  \ndef`\n  /* next\nend */ let q = \"a\n b\"\n}\n"
+    const source = "func f() {\n  /* comment\n  end */ let s = \"abc  \ndef\"\n  /* next\nend */ let q = \"a\n b\"\n}\n"
     expect(formatEncantis(source)).toBe(source)
     expect(shape(formatEncantis(source))).toEqual(shape(source))
   })
@@ -293,7 +285,7 @@ ${'  foo()\n'.repeat(300)}  if true {
   assert - n < 2
   let n = assert
   assert - n < 3
-  let size = sizeof /* data size */ data
+  let size = sizeof /* in bytes */ (u64)
   assert - n < 4
   let negated = -1
   assert - n < 5
@@ -359,14 +351,14 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
   // there it is not drawn up to it the way the name of a called function is.
   // A decimal number went on over any point and the letters after an x, so
   // `0..0x1F` was read as the number 0..0x1 and the name F, and came out as
-  // `0..0x1 F`; an exponent, an octal number and a base64 string
-  // were split after their first letter. Every form of literal is one word,
+  // `0..0x1 F`; an exponent and a hex string were split after their first
+  // letter. Every form of literal is one word,
   // right after the points of a range too, and keeps its spacing.
   test('a number and a string literal are never split, after the points of a range neither', () => {
-    const literals = ['0x1F', '0b101', '0o17', '31', '2.5', '1.5e3', '1.0e-12', '6.022E+23', '0x1F:u32', '-1', '-1.5e-10', 'n']
+    const literals = ['0x1F', '0b101', '31', '2.5', '1.5e3', '1.0e-12', '6.022E+23', '0x1F:u32', '-1', '-1.5e-10', 'n']
     const lines = [
       ...literals.flatMap(n => [`let a = p[0..${n}]`, `let a = p[${n}..]`, `let a = p[..${n}]`, `let a = p[${n}..${n}]`]),
-      'let f = 1.0e300', 'let s = b"SGk=" == x"48 69"', 'let q = t.0.len + t.0.1', 'let d = 0o755 * 0b1010',
+      'let f = 1.0e300', 'let s = x"48 69"', 'let q = t.0.len + t.0.1', 'let d = 0x755 * 0b1010',
     ]
     const program = `export func f(p: *[64]u8, t: ((*[2]u8, u8), u8), n: u32) {\n${lines.map(l => `  ${l}\n`).join('')}}\n`
     const formatted = formatEncantis(program.replaceAll(': ', ':'))
@@ -374,22 +366,19 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
     expect(shape(formatted)).toEqual(shape(program))
   })
 
-  // A string or a template that goes on over lines was formatted line by
-  // line, but the spaces a line of it ends with, the indentation of the next
-  // and its blank lines are its text: `"ab  \n    cd"` came out as
-  // `"ab\n  cd "`, and a template's `${n}` on a line of its own as `$ { n }`.
-  test('a string or a template that goes on over lines keeps its text', () => {
+  // A string that goes on over lines was formatted line by line, but the
+  // spaces a line of it ends with, the indentation of the next and its blank
+  // lines are its text: `"ab  \n    cd"` came out as `"ab\n  cd "`.
+  test('a string that goes on over lines keeps its text', () => {
     const literal = [
       '"ab   ', '      ', '', '', '   cd { [ ( // not a comment', '  ef"',
     ]
-    const template = ['`x${n}', '    y ${n}   ', 'z`']
     const hex = ['x"01', '        02 03"']
     const program = (indent: (line: string) => string) => [
       'export func f(n: u32) -> u32 {',
       `${indent('let a =')} ${literal.join('\n')}`,
-      `${indent('let b =')} ${template.join('\n')}.len`,
       `${indent('let c =')} ${hex.join('\n')}`,
-      `${indent('return a.len + b + c.len')}`,
+      `${indent('return a.len + c.len')}`,
       '}',
       '',
     ].join('\n')
@@ -403,16 +392,16 @@ ${'  foo()\n'.repeat(300)}  return match n { 1 => assert -n, _ => n }
   // A literal in single quotes is codepoints, not a string, and stays as it
   // is written: its quotes, its characters and its escapes.
   test('a literal in single quotes is kept as written', () => {
-    const source = "def tab = '\\t'\nfunc f(c: u8)->bool=>c=='a'||c==   '\\''||c=='é'||c=='\\u{e9}'\nfunc g()->i32{\n  let o='o'\n  return o -'\\x30'\n}\n"
+    const source = "def tab = '\\t'\nfunc f(c: u8)->bool=>c=='a'||c==   '\\''||c=='é'\nfunc g()->i32{\n  let o='o'\n  return o -'\\x30'\n}\n"
     const once = formatEncantis(source)
-    expect(once).toBe("def tab = '\\t'\nfunc f(c: u8) -> bool => c == 'a' || c == '\\'' || c == 'é' || c == '\\u{e9}'\nfunc g() -> i32 {\n  let o = 'o'\n  return o - '\\x30'\n}\n")
+    expect(once).toBe("def tab = '\\t'\nfunc f(c: u8) -> bool => c == 'a' || c == '\\'' || c == 'é'\nfunc g() -> i32 {\n  let o = 'o'\n  return o - '\\x30'\n}\n")
     expect(formatEncantis(once)).toBe(once)
     expect(shape(once)).toEqual(shape(source))
   })
 
-  // A space after b would make the base64 string an identifier and a string.
-  test('a hex or base64 string keeps its prefix', () => {
-    const source = 'data k = b"SGVs bG8="\ndata h = x"41 42"\n'
+  // A space after x would make the hex string an identifier and a string.
+  test('a hex string keeps its prefix', () => {
+    const source = 'data h = x"41 42"\n'
     expect(formatEncantis(source)).toBe(source)
     expect(shape(formatEncantis(source))).toEqual(shape(source))
   })

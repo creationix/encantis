@@ -378,7 +378,7 @@ Monkey Fist allocates almost entirely from the bump stack (`lib/stack.ents`):
 | `free` of an allocation | 0 |
 | A mark kept in a global across calls (`settled` in `weave.ents`) | 1 global, 4 assignments |
 
-The discipline is: take a mark, `defer reset(scope)`, and allocate anything that must outlive the scope *before* taking the mark. The examples' `lib/` follows the same discipline. Host references appear in one example (`examples/types/host.ents`) and have nothing to release.
+The discipline is: take a mark, `defer reset(scope)`, and allocate anything that must outlive the scope *before* taking the mark. The examples' `lib/` follows the same discipline.
 
 There are four bug classes, from cheapest to catch to dearest:
 1. **A mark never reset:** a leak until an outer reset.

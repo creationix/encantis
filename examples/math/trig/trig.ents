@@ -35,8 +35,8 @@ export func main() {
   // Each buffer literal is a cell of its own, so the texts written into
   // them don't overwrite one another.
   let (d:, a:) = to_polar((x:, y:))
-  print(&`Polar coordinates: (${write_float(mut [0:u8; room], d)}, ${write_float(mut [0:u8; room], a)})`)
+  print(&["Polar coordinates: (", write_float(mut [0:u8; room], d), ", ", write_float(mut [0:u8; room], a), ")"])
 
   set (x:, y:) = from_polar((d:, a:))
-  print(&`Cartesian coordinates: (${write_float(mut [0:u8; room], x)}, ${write_float(mut [0:u8; room], y)})`)
+  print(&["Cartesian coordinates: (", write_float(mut [0:u8; room], x), ", ", write_float(mut [0:u8; room], y), ")"])
 }

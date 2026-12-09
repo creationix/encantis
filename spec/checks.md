@@ -403,7 +403,7 @@ branches have different types: (int(3), int(4), int(5)) and (int(1), int(2))
 An `if let` is a value too, and goes on to `elif` and `else` branches like any `if`.
 
 ```ents
-data scores = [95, 87, 42]:*[_]i32
+data scores = [95, 87, 42]:*[3]i32
 
 func a(i: u32) -> i32 {
   let s = if let score = scores[i] { score } else { -1 }
@@ -738,7 +738,7 @@ type Size = (w: i32, h: f64)
 
 data table = [1:i32, 2, 3]
 
-global order: []i32 = (0, 0)
+global order: []i32 = (0 as [*]i32, 0)
 global view: []i32 = (table as [*]i32, 2:u32)
 global size: Size = Size(3, 2 + 2)
 global row: [2]i64 = [1 << 40, 5:i32]
@@ -1016,19 +1016,15 @@ cannot take .ptr of [2]i32: a fixed array held by value has no address (where it
 An array literal indexed where it is written is its elements, held in registers: a constant index picks one, and any other is an error, as for a fixed array in a variable:
 
 ```ents
-type Canvas = host
-
 func a(x: u32, y: u32) -> u32 => [x, y][1]
 func b(x: u32, y: u32, i: u32) -> u32 => [x, y][i]
 func c(i: u32) -> i32 => [10, 20, 30][i] ?? 7
-func d(c: Canvas, i: u32) -> Canvas => [c, c][i]
 func e(x: u32) -> u32 => [x, x][2]
 ```
 
 ```errors
 dynamic index on an array literal — its elements are held in registers and picked by a constant index: lay it out in memory with & to index it at run time
 dynamic index on an array literal — its elements are held in registers
-dynamic index on an array literal of Canvas — an element of an array held in registers is reached by a constant index only, and a host reference is never in memory
 index 2 out of bounds for [2]u32
 ```
 
@@ -1037,8 +1033,6 @@ A constant index is any the compiler works out, not only a literal: `(1)`, `0 + 
 <!-- spec:begin compile -->
 
 ```ents
-type Canvas = host
-
 def one = 1
 
 func a(x: i32, y: i32) -> i32 => [x, y][(1)]
@@ -1046,7 +1040,6 @@ func b(x: i32, y: i32) -> i32 => [x, y][0 + 1]
 func c(x: i32, y: i32) -> i32 => [x, y][1 - 1]
 func d(x: i32, y: i32) -> i32 => [x, y][one]
 func e() -> u32 => ["ab", "cde"][0 + 1].len
-func f(c: Canvas, d: Canvas) -> Canvas => [c, d][0 + 1]
 func g(x: i32, y: i32, i: u32#2) -> i32 {
   let p = &[x, y]
   return p[i]
@@ -1175,7 +1168,7 @@ func f(x: i32) -> u32 {
 }
 
 func g(x: []u8) -> u32 {
-  let parts: []mut []u8 = `a${x}b`
+  let parts: []mut []u8 = ["a", x, "b"]
   return parts.len
 }
 ```
@@ -1192,7 +1185,7 @@ a literal is constant: write `mut [x, 8]` for a *mut [2]i32
 argument 1: a literal is constant: write `mut "hello"` for a []mut u8
 receiver: a literal is constant: write `(mut "ab")` for a []mut u8
 a literal is constant: write `mut ""` for a []mut u8
-a literal is constant: write `mut `a${x}b`` for a []mut []u8
+a literal is constant: write `mut ["a", x, "b"]` for a []mut []u8
 ```
 
 `mut` goes on the literal itself, so before a method call it is a syntax error that shows the parentheses:
@@ -1249,13 +1242,14 @@ data names: [][]i32 = [ones, [k, 1]]
 
 func f(x: i32) -> i32 {
   let a: *[2]i32 = &[x, 2]
-  let p: *[2x2]i32 = &[[x, 1], [2, 3]]
+  let p: *[2][2]i32 = &[[x, 1], [2, 3]]
   let s: [][]i32 = &[ones, [x, 1]]
   return a[0] + p[0][0]
 }
 ```
 
 ```errors
+a row of *[2][2]i32 is laid out at compile time: its values must be constants
 an element of [][]i32 is laid out at compile time: its values must be constants
 ```
 
@@ -1282,12 +1276,12 @@ a row of *[2][2]i32 is laid out at compile time: its values must be constants
 data 'f' is laid out at compile time: its values must be constants
 ```
 
-An array literal for a `*[N]T` has N elements, and each row of a table or of a `*[NxM]T` has M. Behind a pointer a string is the bytes of all the elements; the rows of a table are laid out apart, so a string cannot be them.
+An array literal for a `*[N]T` has N elements, and each row of a table has M. Behind a pointer a string is the bytes of all the elements; the rows of a table are laid out apart, so a string cannot be them.
 
 ```ents
 data a: *[3]i32 = [1, 2, 3]
 data b: *[2]u16 = "abcd"
-data c: *[2x2]u8 = ["ab", "cd"]
+data c: *[2][2]u8 = ["ab", "cd"]
 data d: *[2][2]i32 = [[1, 2], [3, 4]]
 data e: *[4]u8 = [7; 4]
 data f: *[!]u8 = "abc"
@@ -1413,8 +1407,8 @@ A pair `(ptr, len)` where a slice is expected is that slice, whatever its elemen
 type Spot = (c: i32, di: i32)
 type Lane = (cells: []i32, at: Spot)
 
-global lanes: []Lane = (0, 0)
-global rows: [][]i32 = (0, 0)
+global lanes: []Lane = (0 as [*]Lane, 0)
+global rows: [][]i32 = (0 as [*][]i32, 0)
 
 func f(p: [*]Lane, q: [*][]i32, n: u32) -> u32 {
   lanes = (p, n)
@@ -2274,7 +2268,7 @@ func vowel(c: u8) -> bool => match c {
   'a', 'e', 'i', 'o', 'u' => true
   _ => false
 }
-func is_e(c: u8) -> bool => c == 'é' || c == '\xE9' || c == '\u{e9}'
+func is_e(c: u8) -> bool => c == 'é' || c == '\xE9'
 func at_end(c: u8) -> bool => c == newline || c == '\''
 func lower(c: u8) -> bool => c >= 'a' && c <= 'z'
 func same(p: *[2]u8) -> bool => p == "ab"
@@ -2284,7 +2278,7 @@ A codepoint that does not fit is refused as its number is. A string is never a c
 
 ```ents
 func latin() -> u8 {
-  let c: u8 = '\u{101}'
+  let c: u8 = 'ā'
   return c
 }
 func is_a(c: u8) -> bool => c == "a"
@@ -2322,7 +2316,7 @@ data greeting: []u8 = 'h'
 cannot assign 'h' to []u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("h")
 ```
 
-Single quotes hold exactly one character, and an escape names a character: `\u{D800}` to `\u{DFFF}` are UTF-16 surrogates, and none is past `\u{10FFFF}`. Several characters are an error, not a tuple of codepoints: write a string, or the codepoints one by one, `('o', 'k')`.
+Single quotes hold exactly one character or one escape. Several characters are an error, not a tuple of codepoints: write a string, or the codepoints one by one, `('o', 'k')`.
 
 ```ents
 func f() -> u8 => ''
@@ -2338,14 +2332,6 @@ func f() -> u32 => 'ok'
 
 ```errors
 'ok' holds 2 characters: a single-quoted literal is one codepoint; write a string in double quotes, or one codepoint each
-```
-
-```ents
-func f() -> u32 => '\u{d800}'
-```
-
-```errors
-\u{d800} is not a character: D800 to DFFF are UTF-16 surrogates, not codepoints
 ```
 
 Assigning to a range fills it (`buf[a..b] = 0`) or copies into it (`buf[a..b] = src`), as `memory.fill` and `memory.copy`. The range is written, so it must be known to fit, like an indexed write. A fill can have a runtime length; a copy needs both lengths known at compile time, and equal.
@@ -2838,7 +2824,7 @@ An expression that is refused takes a type that fits wherever it is used, so wha
 ```ents
 type Count = u32
 func a(t: (u32, u8)) -> u32 => t.2
-func b(p: *u64) -> u32 => p.wid
+func b(p: *u64) -> u32 => p.len
 func c(x: u64) -> Count => Count(x)
 func d(x: u32) -> u32 => abs(x, x)
 func e() -> i32 => memory_size()
@@ -2848,7 +2834,7 @@ func g(p: ?*u8) -> u64 => if let q = p { 1 } else { r.* }
 
 ```errors
 invalid tuple index
-no field 'wid' on type *u64
+no field 'len' on type *u64
 Count is u32, which has no constructor: to convert a number write x as Count
 abs expects 1 argument, got 2
 unknown identifier 'memory_size'

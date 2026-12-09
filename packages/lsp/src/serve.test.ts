@@ -640,7 +640,7 @@ describe('a def where it is used', () => {
   // alone, and where the value is an expression ('a' + 1, 1 + 2) its use was
   // the expression's parts, with no def to go to.
   test('is the def, also one whose value is an expression, and each use is a reference', () => {
-    const source = "def n = 1 + 2\ndef nxt = 'a' + 1\ndef lf: u8 = '\\n'\nexport func f(c: u8) -> bool => c == nxt || c == lf || n + n == 6\n"
+    const source = "def n = 1 + 2\ndef nxt = 'a' + 1\ndef lf = '\\n':u8\nexport func f(c: u8) -> bool => c == nxt || c == lf || n + n == 6\n"
     const server = serverFor(source)
     const value = (hover: unknown) => ((hover as Hover).contents as MarkupContent).value
     const start = (location: unknown) => {
@@ -669,7 +669,7 @@ describe('a def where it is used', () => {
   // which starts at the minus: the use, from the minus on, was that literal,
   // and the name with its minus was no name.
   test('is the def where it is negated', () => {
-    const source = 'def k = 5\ndef h: f64 = 0.5\nexport func f(x: i32) -> f64 => (-k + k - -x) as f64 + -h\n'
+    const source = 'def k = 5\ndef h = 0.5:f64\nexport func f(x: i32) -> f64 => (-k + k - -x) as f64 + -h\n'
     const server = serverFor(source)
     const value = (hover: unknown) => ((hover as Hover).contents as MarkupContent).value
     const start = (location: unknown) => {
@@ -729,50 +729,18 @@ describe('a def where it is used', () => {
   })
 })
 
-describe('a single-quoted literal in a template', () => {
-  // What a template's ${...} holds is code: a literal there was passed over
-  // with the template's text, from one backtick to the next, and hovering it
-  // showed nothing. A quote there may hold a } or a backtick.
-  test('shows its codepoints in an interpolation', () => {
-    const source = `func name(c: u8) -> []u8 => "x"
-func pair(a: u8, b: u8) -> []u8 => "y"
-export func g() -> [][]u8 => \`<\${name('a')}|\${pair('}', '\`')}>\` // 'c'
-export func h() -> u8 => 'd'
-`
+describe('a quoted literal over lines', () => {
+  // A string can go on over lines, and an apostrophe in a comment is no
+  // quote: a literal after it is still shown.
+  test('a string is whole over lines, and an apostrophe in a comment is text', () => {
+    const source = "export func g() -> []u8 => \"one\ntwo\"\n/* don't\n'q' */ export func h() -> u8 => 'm'\n"
     const hover = hoverIn(source)
-    for (const [literal, shown] of [["'a'", "'a':u8 = 97"], ["'}'", "'}':u8 = 125"], ["'`'", "'`':u8 = 96"], ["'d'", "'d':u8 = 100"]]) {
-      for (const at of [0, 1, 2]) expect(hover(source.indexOf(literal) + at)).toContain(shown)
-    }
-    // The template's text is still its own, and a comment is not code.
-    expect(hover(source.indexOf('|'))).toContain('"|":[]u8')
-    expect(hover(source.indexOf('>`'))).toContain('">":[]u8')
-    expect(hover(source.indexOf("'c'") + 1)).toBeNull()
-  })
-
-  // A template's text can go on over lines, and was read a line at a time:
-  // a piece of text on a later line showed nothing, and an apostrophe there
-  // was taken for a quote, so that a literal after it showed nothing either.
-  test('a piece of text is whole over lines, and an apostrophe in it is text', () => {
-    const source = "func take(c: u8) -> []u8 => \"x\"\nexport func g() -> [][]u8 => `first\nit's ${take('m')} end\nlast`\n/* don't\n'q' */ export func h() -> []u8 => \"one\ntwo\"\n"
-    const hover = hoverIn(source)
-    for (const at of [0, 1, 2]) expect(hover(source.indexOf("'m'") + at)).toContain("'m':u8 = 109")
-    for (const at of [source.indexOf('first'), source.indexOf("it's") + 2]) expect(hover(at)).toContain('"first\\nit\'s ":[]u8')
-    expect(hover(source.indexOf('last'))).toContain('" end\\nlast":[]u8')
-    // So can a string, and a comment, which is not code.
-    expect(hover(source.indexOf('two'))).toContain('"one\\ntwo":[]u8')
+    for (const at of [source.indexOf('one'), source.indexOf('two')]) expect(hover(at)).toContain('"one\\ntwo":[]u8')
     expect(hover(source.indexOf("'q'") + 1)).toBeNull()
-    // What is shown is the piece of text, from its first line to its last.
-    const range = (serverFor(source)('onHover', source.indexOf('last')) as Hover).range
-    expect(range).toEqual({ start: { line: 2, character: 17 }, end: { line: 3, character: 4 } })
-  })
-
-  // An escaped backtick or ${ is the template's text: the piece of text
-  // ended at it.
-  test('a piece of text is whole past an escape', () => {
-    const source = 'func name(c: u8) -> []u8 => "x"\nexport func g() -> [][]u8 => `a\\`b${name(1)}c\\${d ${name(2)}`\n'
-    const hover = hoverIn(source)
-    for (const at of [0, 1, 2, 3]) expect(hover(source.indexOf('a\\`b') + at)).toContain('"a\\`b":[]u8')
-    for (const at of [0, 1, 2, 3, 4, 5]) expect(hover(source.indexOf('c\\${d') + at)).toContain('"c\\${d ":[]u8')
+    for (const at of [0, 1, 2]) expect(hover(source.indexOf("'m'") + at)).toContain("'m':u8 = 109")
+    // What is shown is the string, from its first line to its last.
+    const range = (serverFor(source)('onHover', source.indexOf('two')) as Hover).range
+    expect(range).toEqual({ start: { line: 0, character: 27 }, end: { line: 1, character: 4 } })
   })
 })
 

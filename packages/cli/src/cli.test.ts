@@ -362,28 +362,6 @@ export func clear() {
     }
   }
 
-  // A host reference is an externref, which binaryen takes (reference
-  // types are among its features) and keeps: the release build still hands
-  // the host's values back as they came.
-  test('--release keeps host references', async () => {
-    const { exitCode, written } = await wasm(['--release'], { example: 'examples/types/host.ents' })
-    expect(exitCode).toBe(0)
-    const shown: unknown[][] = []
-    const stopped: unknown[] = []
-    const timer = { name: 'timer' }
-    const { instance } = await WebAssembly.instantiate(written as Uint8Array, {
-      dom: { show: (e: unknown, n: number) => shown.push([e, n]), every: () => timer, stop: (t: unknown) => stopped.push(t) },
-    })
-    const label = { name: 'label' }
-    const exports = instance.exports as Record<string, CallableFunction>
-    exports.mount(label)
-    for (let i = 0; i < 10; i++) exports.tick()
-    expect(shown[0]).toEqual([label, 0])
-    expect(shown[10][0]).toBe(label)
-    expect(stopped).toEqual([timer])
-    expect(stopped[0]).toBe(timer)
-  })
-
   // --version names the binaryen it optimizes with: two builds are of the
   // same tools when their versions say the same.
   test('--version names binaryen', () => {
@@ -541,10 +519,7 @@ export func depth(t: Tree) -> u32 {
   }, 60_000)
 })
 
-// encantis test gives each imported global the zero of its type. A module
-// whose start function traps (a plain host global given null, against the
-// promise of its type) runs none of its tests, and says why, without
-// crashing.
+// encantis test gives each imported global the zero of its type.
 describe('encantis test and imported globals', () => {
   async function runTests(source: string) {
     const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
@@ -559,25 +534,15 @@ describe('encantis test and imported globals', () => {
   }
 
   test('a module that imports globals has its tests run', async () => {
-    const { exitCode, stdout } = await runTests('type Canvas = host\nimport "env" (\n  "c" global c: ?Canvas\n  "n" global n: u32\n)\ntest "zeros" {\n  assert c == 0\n  assert n == 0\n}\n')
+    const { exitCode, stdout } = await runTests('import "env" (\n  "f" global f: f64\n  "n" global n: u32\n)\ntest "zeros" {\n  assert f == 0.0\n  assert n == 0\n}\n')
     expect(stdout).toContain('pass: zeros')
     expect(exitCode).toBe(0)
   })
 
-  // A plain host global is never null: the test host gives it a stand-in,
-  // and the module's start check passes.
-  test('a module that imports a plain host global has its tests run', async () => {
-    const { exitCode, stdout } = await runTests('type Canvas = host\nimport "env" "c" global c: Canvas\nexport func f() -> Canvas => c\nexport func add(a: i32, b: i32) -> i32 => a + b\ntest "adds" {\n  assert add(1, 2) == 3\n}\n')
-    expect(stdout).toContain('pass: adds')
-    expect(exitCode).toBe(0)
-  })
-
-  // Data larger than a memory with a fixed maximum does not fit when the
-  // module is instantiated.
   // A memory too small for the data once kept the module from starting: it
   // is now refused where the program is built, at the declaration (#53).
   test('a memory too small for the data is refused where it is built', async () => {
-    const { exitCode, stderr } = await runTests('memory 1 1\ndata big = [1:u8; 70000]\nexport func f() -> u32 => big.len\ntest "never runs" {\n  assert true\n}\n')
+    const { exitCode, stderr } = await runTests('memory 1\ndata big = [1:u8; 70000]\nexport func f() -> u32 => big.len\ntest "never runs" {\n  assert true\n}\n')
     expect(stderr).toContain(':1:1: memory minimum 1 is too small for the data: it ends at 70008 bytes, which needs 2 pages')
     expect(exitCode).toBe(1)
   })
@@ -742,7 +707,7 @@ export func main(s: i32) -> i32 {
 
 func join(x_n: i32, n: i32) -> i32 => x_n-n
 
-export func greet(who: []u8) -> [][]u8 => \`hello // ' \${who}\`
+export func greet(who: []u8) -> [][]u8 => &["hello // ' ", who]
 `
   async function hoverAt(at: string) {
     const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
@@ -776,9 +741,9 @@ export func greet(who: []u8) -> [][]u8 => \`hello // ' \${who}\`
     expect(await hoverAt('10:x_n')).toBe('local x_n: i32\n')
   })
 
-  // A template's text names nothing, but what its ${...} holds is code, even
-  // after a // or a quote in the text.
-  test('the code of a template, not its text', async () => {
+  // A string's text names nothing, and what follows it is code, even after a
+  // // or a quote in the string.
+  test('the code after a string, not its text', async () => {
     expect(await hoverAt('12:who')).toBe('local who: []u8\n')
     expect(await hoverAt('12:hello')).toBe("'hello' not found on line 12 of names.ents\n")
   })

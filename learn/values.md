@@ -13,7 +13,7 @@ Encantis has the number types WebAssembly has, and wider ones:
 |---|---|
 | `u8` `u16` `u32` `u64` | unsigned integers of 8 to 64 bits |
 | `i8` `i16` `i32` `i64` | signed integers of 8 to 64 bits |
-| `u128` `u256` `u512`, `i128` `i256` `i512` | wide integers, made of 64-bit parts |
+| `u128` `u256` `u512` | wide unsigned integers, made of 64-bit parts |
 | `f32` `f64` | floating-point numbers |
 | `bool` | `true` or `false` |
 

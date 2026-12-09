@@ -5,7 +5,7 @@ import type * as AST from './ast'
 import { argValue, partBinding } from './ast'
 import { typecheck, typeKey, instanceNodes, forNames, namedPartAt, genericDeclaring, isGenericDecl, readAsModuleName, isRefusedType, foreignVariantAt, type TypeCheckResult } from './checker'
 import { ownName, callOf, memberIn, instancesListed, applicationsListed, genericAround, type GenericInfo } from './instances'
-import { type ResolvedType, typeToString, byteSize, func, manyPointer, pointer, array, primitive, VOID, unwrap, tableRow, enumText, variantSignature } from './types'
+import { type ResolvedType, typeToString, byteSize, func, manyPointer, pointer, array, primitive, VOID, unwrap, enumText, variantSignature } from './types'
 import { LineMap } from './position'
 import { extractComments, findDocComment, type Comment } from './comments'
 import { pieces } from './scan'
@@ -772,10 +772,7 @@ class MetaBuilder {
     const sym = this.checkResult.symbols.get(decl.ident.name)
     if (!sym || sym.kind !== 'type') return
 
-    // A host type is shown as what it is declared as (type Canvas = host),
-    // not as its own name; a name for one is that type.
-    const u = unwrap(sym.type)
-    const declared = u.kind === 'host' && !u.optional && u.name === decl.ident.name ? 'host' : this.shownType(decl.type, sym.type)
+    const declared = this.shownType(decl.type, sym.type)
     const symbolIndex = this.addSymbol(decl.ident.name, 'type', declared, decl.ident.span.start)
     this.typeRegistry.registerWithSymbol(sym.type, symbolIndex)
   }
@@ -1544,7 +1541,7 @@ class MetaBuilder {
           const dotIdx = exprText.lastIndexOf('.' + expr.member.name)
           if (dotIdx !== -1) {
             const memberOffset = expr.span.start + dotIdx + 1 // +1 to skip the dot
-            // Compute compile-time value for .len and .wid on indexed types
+            // Compute compile-time value for .len on indexed types
             let comptimeValue: string | undefined
             const objType = this.exprType(expr.object)
             if (objType) {
@@ -1559,11 +1556,6 @@ class MetaBuilder {
                     comptimeValue = String(arrayType.sizes[0])
                   }
                   // Slices have runtime length, no comptime value
-                } else if (expr.member.name === 'wid') {
-                  const elemSize = byteSize(tableRow(objType) ?? arrayType.element)
-                  if (elemSize !== null) {
-                    comptimeValue = String(elemSize)
-                  }
                 }
               }
             }

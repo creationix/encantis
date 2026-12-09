@@ -7,9 +7,6 @@ export type PrimitiveName =
   | 'i16'
   | 'i32'
   | 'i64'
-  | 'i128'
-  | 'i256'
-  | 'i512'
   | 'u8'
   | 'u16'
   | 'u32'
@@ -22,7 +19,7 @@ export type PrimitiveName =
   | 'bool'
 
 // Type classification constants
-const SIGNED: readonly PrimitiveName[] = ['i8', 'i16', 'i32', 'i64', 'i128', 'i256', 'i512']
+const SIGNED: readonly PrimitiveName[] = ['i8', 'i16', 'i32', 'i64']
 const UNSIGNED: readonly PrimitiveName[] = ['u8', 'u16', 'u32', 'u64', 'u128', 'u256', 'u512']
 const INTEGER: readonly PrimitiveName[] = [...SIGNED, ...UNSIGNED]
 const FLOAT: readonly PrimitiveName[] = ['f32', 'f64']
@@ -39,11 +36,8 @@ const INT_BOUNDS: Record<string, [bigint, bigint]> = {
   u32: [0n, 4294967295n],
   i64: [-9223372036854775808n, 9223372036854775807n],
   u64: [0n, 18446744073709551615n],
-  i128: [-(2n ** 127n), 2n ** 127n - 1n],
   u128: [0n, 2n ** 128n - 1n],
-  i256: [-(2n ** 255n), 2n ** 255n - 1n],
   u256: [0n, 2n ** 256n - 1n],
-  i512: [-(2n ** 511n), 2n ** 511n - 1n],
   u512: [0n, 2n ** 512n - 1n],
 }
 
@@ -68,7 +62,6 @@ export type ResolvedType =
   | ComptimeArrayRT
   | NamedRT
   | ForwardRefRT
-  | HostRT
   | EnumRT
 
 // Primitive types: i32, u8, f64, bool, etc.
@@ -219,21 +212,6 @@ function brandsApart(a: ResolvedType, b: ResolvedType): boolean {
   return !!x && !!y && x.key !== y.key
 }
 
-// A host reference: a value of the host's (a JavaScript object, say) that the
-// module holds and hands back but cannot look into, declared with
-// `type Canvas = host`. It is nominal: `name` is the declaration's, and two
-// host types are the same type when their names are. It has no bytes, so it
-// is never in memory. Kept as its own kind all the way to codegen, so that a
-// backend chooses its representation: wasm's is an externref.
-//
-// A plain one (Canvas) is never null: it has no default, and 0 is not one.
-// The optional one (?Canvas) may be: 0 is none, and it starts as none.
-export interface HostRT {
-  kind: 'host'
-  name: string
-  optional?: boolean // true for ?Canvas
-}
-
 // An enum, a tagged union: a value is one of its variants, each with its
 // payload, a field list as a struct's, or none (a unit variant). A variant's
 // tag is its place in the list, from 0. Its identity is structural, as a
@@ -330,13 +308,13 @@ export function slice(element: ResolvedType, mutable?: boolean, optional?: boole
   return result
 }
 
-// A name for a pointer, a slice or a host type is the type it names: these
-// see through it.
+// A name for a pointer or a slice is the type it names: these see through
+// it.
 // A name given functions (NamedRT.brand) stays a type of its own: ?Ptr(u32,
 // hash) is its own name.
 export function optionalOf(type: ResolvedType): ResolvedType {
   const u = unwrap(type)
-  if (u.kind !== 'pointer' && u.kind !== 'slice' && u.kind !== 'host') return type
+  if (u.kind !== 'pointer' && u.kind !== 'slice') return type
   const made: ResolvedType = { ...u, optional: true }
   const brand = brandOf(type)
   return brand ? named(`?${typeToString(type)}`, made, brand) : made
@@ -344,7 +322,7 @@ export function optionalOf(type: ResolvedType): ResolvedType {
 
 export function isOptional(type: ResolvedType): boolean {
   const u = unwrap(type)
-  return (u.kind === 'pointer' || u.kind === 'slice' || u.kind === 'host') && !!u.optional
+  return (u.kind === 'pointer' || u.kind === 'slice') && !!u.optional
 }
 
 export function unwrapOptional(written: ResolvedType): ResolvedType {
@@ -364,7 +342,6 @@ export function unwrapOptional(written: ResolvedType): ResolvedType {
     delete result.optional
     return result
   }
-  if (type.kind === 'host' && type.optional) return hostRef(type.name)
   return type
 }
 
@@ -515,20 +492,12 @@ export function named(name: string, type: ResolvedType, brand?: Brand): NamedRT 
   return brand ? { kind: 'named', name, type, brand } : { kind: 'named', name, type }
 }
 
-export function hostRef(name: string, optional?: boolean): HostRT {
-  const result: HostRT = { kind: 'host', name }
-  if (optional) result.optional = true
-  return result
-}
-
 // The first part of a type that `picks`, among what the type holds by value:
 // the type itself, under any name, a field of a struct or tuple, an element of
 // a fixed array or of an array literal. A pointer or a slice holds nothing by
 // value: what it points at is asked about where it is made. This is the one
 // question asked of a type wherever it may reach memory (a value with no
-// bytes is never there) and wherever it would start with a default (a value
-// that may not be none has none): host references ask it now, and function
-// values are meant to ask it the same way.
+// bytes is never there): enums and function values ask it.
 export function heldIn<T extends ResolvedType>(t: ResolvedType, picks: (t: ResolvedType) => t is T, seen: Set<ResolvedType> = new Set()): T | null {
   if (seen.has(t)) return null
   seen.add(t)
@@ -576,27 +545,10 @@ export function enumIn(t: ResolvedType): EnumRT | null {
   return heldIn(t, isEnum)
 }
 
-const isHost = (t: ResolvedType): t is HostRT => t.kind === 'host'
-const isPlainHost = (t: ResolvedType): t is HostRT => t.kind === 'host' && !t.optional
-
-// The first host reference a type holds by value, or null: such a type is
-// never in memory.
-export function hostIn(t: ResolvedType): HostRT | null {
-  return heldIn(t, isHost)
-}
-
 // The first function type a type holds by value, or null: a function has no
 // run-time value yet, so no size either.
 export function funcIn(t: ResolvedType): FuncRT | null {
   return heldIn(t, (u): u is FuncRT => u.kind === 'func')
-}
-
-// The first plain host reference (one that is never null) a type holds by
-// value, or null: such a type has no default, so it gets its value where it
-// is declared, and a value of it that the host gives is checked where it
-// comes in.
-export function plainHostIn(t: ResolvedType): HostRT | null {
-  return heldIn(t, isPlainHost)
 }
 
 export function forwardRef(name: string): ForwardRefRT {
@@ -793,9 +745,6 @@ export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed):
       // Forward refs are equal if they reference the same type name
       return b.kind === 'forward_ref' && a.name === b.name
 
-    case 'host':
-      return a.name === (b as HostRT).name && !!a.optional === !!(b as HostRT).optional
-
     case 'enum': {
       const bEnum = b as EnumRT
       if (a.variants.length !== bEnum.variants.length) return false
@@ -898,20 +847,15 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     return fitsRange(t, s) ? lossless(true) : INCOMPATIBLE
   }
 
-  // 0 is none for an optional slice, as for an optional pointer: its
-  // pointer is 0 (and so is its length). Any other number is no slice.
-  // Nothing computed is that 0 (1 - 1, 0 + 0).
-  if (s.kind === 'comptime_int' && s.value === 0n && !s.steps && t.kind === 'slice' && t.optional) {
+  // 0 is none for an optional pointer or slice: its pointer is 0 (and so
+  // is a slice's length). Any other number is no pointer and no slice: only
+  // `as` makes an address of a number. Nothing computed is that 0 (1 - 1,
+  // 0 + 0).
+  if (s.kind === 'comptime_int' && s.value === 0n && !s.steps && (t.kind === 'slice' || t.kind === 'pointer') && t.optional) {
     return lossless(false)
   }
 
-  // 0 is none for an optional host reference, as for an optional pointer.
-  // A plain one is never null, and no number is one.
-  if (s.kind === 'comptime_int' && s.value === 0n && !s.steps && t.kind === 'host' && t.optional) {
-    return lossless(false)
-  }
-
-  // Non-optional widens to optional: *T → ?*T, []T → ?[]T, Canvas → ?Canvas
+  // Non-optional widens to optional: *T → ?*T, []T → ?[]T
   if (isOptional(t) && !isOptional(s)) {
     return typeAssignResult(unwrapOptional(t), s)
   }
@@ -921,13 +865,6 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // Not reinterpretable: comptime has no bytes, concrete type does
   if (s.kind === 'comptime_int' && t.kind === 'primitive') {
     return constantFits(t, s) && !stepOutside(t, s) ? lossless(false) : INCOMPATIBLE
-  }
-
-  // Comptime int can coerce to pointer types (raw address), from 0 to
-  // 0xFFFFFFFF (#197). A slice is two values, a pointer and a length: an
-  // address alone isn't one.
-  if (s.kind === 'comptime_int' && t.kind === 'pointer') {
-    return s.value >= 0n && s.value <= 0xFFFFFFFFn ? lossless(false) : INCOMPATIBLE
   }
 
   // Comptime float can coerce to f32 or f64, where it is a value of it: a
@@ -1361,9 +1298,6 @@ export function typeToString(t: ResolvedType, opts?: { compact?: boolean }): str
       // Forward reference - just show the type name
       return t.name
 
-    case 'host':
-      return `${t.optional ? '?' : ''}${t.name}`
-
     case 'enum':
       return t.name ?? enumText(t, opts)
   }
@@ -1502,13 +1436,10 @@ export function primitiveByteSize(t: ResolvedType): number | null {
     case 'u64':
     case 'f64':
       return 8
-    case 'i128':
     case 'u128':
       return 16
-    case 'i256':
     case 'u256':
       return 32
-    case 'i512':
     case 'u512':
       return 64
     default:
@@ -1649,8 +1580,7 @@ export function memoryParts(t: ResolvedType): MemoryPart[] | null {
 // The wasm values a value of a type held by value is laid out in, in order:
 // a number, a bool, a pointer or a function one; a slice two (ptr, then len);
 // a wide integer its 64-bit limbs, least significant first; a struct or tuple
-// its fields in turn, a fixed array its elements in turn; a host reference an
-// externref; an enum its i32 tag, then its slots (enumSlots). Comptime types
+// its fields in turn, a fixed array its elements in turn; an enum its i32 tag, then its slots (enumSlots). Comptime types
 // have none: they are given a concrete type before they are laid out.
 export function wasmTypes(t: ResolvedType): string[] {
   const u = unwrap(t)
@@ -1685,8 +1615,6 @@ export function wasmTypes(t: ResolvedType): string[] {
       return ['i32']
     case 'void':
       return []
-    case 'host':
-      return ['externref']
     case 'enum':
       return ['i32', ...enumSlots(u)]
     case 'comptime_int':
@@ -2021,60 +1949,17 @@ export function typeRegisters(t: ResolvedType, memo: Map<ResolvedType, number> =
 }
 
 // Two types for one message, each as it is shown, and where the two would read
-// alike but are not the same type (two modules' Canvas, one a host type and
-// the other an i32 or another name for a host type), each with what it
-// stands for: Canvas (i32) and Canvas (a host type).
+// alike but are not the same type (two modules' Id, one an i32 and the other
+// a u64), each with what it stands for: Id (i32) and Id (u64).
 export function shownApart(a: ResolvedType, b: ResolvedType): [string, string] {
   const [sa, sb] = [typeToString(a), typeToString(b)]
   if (sa !== sb || typeEquals(a, b)) return [sa, sb]
   const standsFor = (t: ResolvedType, shown: string): string => {
     const u = unwrap(t)
-    if (u.kind === 'host') {
-      const own = typeToString(u)
-      return own === shown ? `${shown} (a host type)` : `${shown} (host type ${own})`
-    }
     const plain = u.kind === 'enum' ? enumText(u) : typeToString(u)
     return plain === shown ? shown : `${shown} (${plain})`
   }
   return [standsFor(a, sa), standsFor(b, sb)]
-}
-
-// How many of the registers typeRegisters counts hold a host reference. A
-// value too large for its registers is moved into memory, behind a pointer,
-// but these cannot be: what is over the limit because of them is advised to
-// hold fewer at once.
-export function hostRegisters(t: ResolvedType, open: Set<ResolvedType> = new Set()): number {
-  if (open.has(t)) return 0
-  open.add(t)
-  const of = (type: ResolvedType) => hostRegisters(type, open)
-  const times = (n: number, each: number) => Math.min(n * each, Number.MAX_SAFE_INTEGER)
-  const sum = (types: ResolvedType[]) => types.reduce((total, type) => Math.min(total + of(type), Number.MAX_SAFE_INTEGER), 0)
-  let n = 0
-  switch (t.kind) {
-    case 'host':
-      n = 1
-      break
-    case 'named':
-      n = of(t.type)
-      break
-    case 'forward_ref':
-      n = t.target ? of(t.target) : 0
-      break
-    case 'array':
-      n = t.sizes?.length === 1 && typeof t.sizes[0] === 'number' ? times(t.sizes[0], of(t.element)) : 0
-      break
-    case 'comptime_array':
-      n = times(t.count, of(t.element))
-      break
-    case 'tuple':
-      n = sum(t.fields.map((f) => f.type))
-      break
-    case 'comptime_list':
-      n = sum(t.elements)
-      break
-  }
-  open.delete(t)
-  return n
 }
 
 // === Instance keys ===
@@ -2125,9 +2010,6 @@ export function canonicalKey(t: ResolvedType, open: readonly { name: string; dep
     }
     case 'void':
       return '()'
-    case 'host':
-      // Nominal: its name is the type (id<Canvas>).
-      return `${t.optional ? '?' : ''}${t.name}`
     case 'func':
       // The names of parameters and results are not part of a function's
       // type: (x: i32) -> i32 and (y: i32) -> i32 take the same functions.

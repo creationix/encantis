@@ -5,15 +5,15 @@ data space = mut [0:u8; 4096]
 
 type Slot = (key: u32, value: u32)
 
-global words: [*]mut u32 = 0
-global slots: [*]mut Slot = 0
+global words: [*]mut u32
+global slots: [*]mut Slot
 global count: u32 = 0
 
 // Lays out n words in space, and n slots after them.
 func setup(n: u32) {
-  assert n <= space.len / (words.wid + slots.wid)     // both arrays fit in space
+  assert n <= space.len / (sizeof(u32) + sizeof(Slot))     // both arrays fit in space
   words = space as [*]mut u32
-  slots = (words + n * words.wid) as [*]mut Slot
+  slots = (words + n * sizeof(u32)) as [*]mut Slot
   count = n
 }
 

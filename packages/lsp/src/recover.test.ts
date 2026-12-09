@@ -70,11 +70,6 @@ describe('text that does not parse', () => {
     expect(recovered(`func a() -> u32 => \n${b}func c( => 3\n${f}`)).toEqual({ declared: ['b', 'f'], leftOut: ['func a() -> u32 => \n', 'func c( => 3\n'] })
   })
 
-  // A line of a template's text can start like a declaration.
-  test('what looks like a declaration in a template is its text', () => {
-    expect(recovered('func a() -> [][]u8 => `x\nfunc b() -> u32 => 2\n` + \nfunc c() -> u32 => 3\n')).toEqual({ declared: ['c'], leftOut: ['func a() -> [][]u8 => `x\nfunc b() -> u32 => 2\n` + \n'] })
-  })
-
   test('text that parses is as it is', () => {
     expect(recovered(`${b}${f}`)).toEqual({ declared: ['b', 'f'], leftOut: [] })
   })

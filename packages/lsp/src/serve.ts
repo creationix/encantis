@@ -972,7 +972,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         // Just type, no symbol - use expr if available for full context.
         // A literal's line breaks are shown as the escapes they stand for.
         let displayName = hint.expr ?? (multiline ? word.replace(/\r/g, '\\r').replace(/\n/g, '\\n') : word);
-        // Wrap unquoted string values (template literal segments) in quotes
+        // Wrap unquoted string values in quotes
         if (/^\[?]?u8$|^\*\[\d+]u8$/.test(typeStr) && !/^["'`[]/.test(displayName)) {
           displayName = `"${displayName}"`;
         }
@@ -1717,8 +1717,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   }));
 
   function getWordAtOffset(text: string, offset: number): { word: string; start: number; end: number } | null {
-    // A literal (a string, one in single quotes, a piece of a template's
-    // text) is one word, on as many lines as it goes on for.
+    // A literal (a string, one in single quotes) is one word, on as many lines as it goes on for.
     const literal = literalAt(text, offset);
     if (literal) return literal;
 

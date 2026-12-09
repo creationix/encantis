@@ -86,7 +86,7 @@ export memory
 def stdout = 1
 
 func greet(name: []u8) {
-  fd_write(stdout, &`Hello, ${name}!\n`, mut 0)
+  fd_write(stdout, &["Hello, ", name, "!\n"], mut 0)
 }
 
 export "_start" func main() {
@@ -94,25 +94,7 @@ export "_start" func main() {
 }
 ```
 
-A template literal, `` `Hello, ${name}!\n` ``, is a list of byte ranges: here `"Hello, "`, `name` and `"!\n"`, which is exactly the list `fd_write` writes in one call. The library's `io` module wraps this up, along with reading and command-line arguments.
-
-## Host values
-
-Some host values aren't numbers: a canvas, a DOM node, a file handle. A host type holds one, as a WebAssembly `externref`.
-
-```ents
-type Canvas = host
-
-import "canvas" (
-  "fill_rect" func fill_rect(c: Canvas, x: f32, y: f32, w: f32, h: f32)
-)
-
-export func draw(c: Canvas, t: f32) {
-  fill_rect(c, t * 10, 20, 32, 32)
-}
-```
-
-The module can hold a `Canvas`, pass it along and give it back, but not look inside it, do arithmetic on it or put it in memory. A plain `Canvas` is never null: the module checks one once where it comes in from the host. `?Canvas` is one that may be missing, and `if let` or `??` turn it into a `Canvas` where it exists.
+`&["Hello, ", name, "!\n"]` is a list of byte ranges laid out in memory: `"Hello, "`, `name` and `"!\n"`, which is exactly the list `fd_write` writes in one call. The library's `io` module wraps this up, along with reading and command-line arguments.
 
 ## Native apps
 

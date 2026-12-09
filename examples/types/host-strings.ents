@@ -1,11 +1,12 @@
 // The ways a function hands the host a string: each kind of pointer or slice
-// a string literal converts to, a table of strings, and templates. The host
-// reads the bytes through the exported memory.
+// a string literal converts to, and tables of strings. The host reads the bytes
+// through the exported memory.
 //
 // Every string is laid out in the data section when the module is built
-// (reference 1.5). A template given for a slice of slices is one cell for its
-// place in the source, into which each ${...} is stored when the function
-// runs, so the slice a call returns is overwritten by the next call.
+// (reference 1.5). A table that holds a value known only when the function
+// runs is one cell for its place in the source, into which each such value is
+// stored when the function runs, so the slice a call returns is overwritten by
+// the next call.
 
 export memory
 
@@ -30,10 +31,10 @@ export func return_slice_of_slices() -> [][]u8 => &["Hello", "World"]
 export func return_nested_cstr() -> *[2]*[!]u8 => &["Hello", "World"]
 
 // Five slices: three of constant text, name's and color's
-export func template_literal(name: []u8, color: []u8) -> [][]u8 => &`Welcome ${name} who likes ${color}.`
+export func greeting(name: []u8, color: []u8) -> [][]u8 => &["Welcome ", name, " who likes ", color, "."]
 
 // Five zero-terminated texts
-export func template_null_literal(name: *[!]u8, color: *[!]u8) -> []*[!]u8 => &`Welcome ${name} who likes ${color}.`
+export func greeting_cstr(name: *[!]u8, color: *[!]u8) -> []*[!]u8 => &["Welcome ", name, " who likes ", color, "."]
 
 test "each kind of string has its length" {
   assert return_slice().len == 4
@@ -50,15 +51,15 @@ test "each kind of string has its length" {
   assert (rows[1][0] ?? 0) == 'W'
 }
 
-test "a template is its fragments" {
-  let parts = template_literal("Ann", "red")
+test "a table of strings holds the ones given at run time" {
+  let parts = greeting("Ann", "red")
   assert parts.len == 5
   assert (parts[0] ?? "").len == 8     // "Welcome "
   assert (parts[1] ?? "").len == 3     // name
   assert (parts[2] ?? "").len == 11    // " who likes "
   assert (parts[3] ?? "").len == 3     // color
   assert (parts[4] ?? "").len == 1     // "."
-  let texts = template_null_literal("Ann", "red")
+  let texts = greeting_cstr("Ann", "red")
   assert texts.len == 5
   let name = texts[1] ?? "?"
   assert name.len == 3

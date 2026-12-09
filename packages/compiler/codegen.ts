@@ -22,7 +22,6 @@ import {
 } from './types'
 import * as RT from './types'
 import { dataToWat, buildDataSection, buildProgramDataSection, literalLength, type DataRef, type DataSectionBuilder } from './data-pack'
-import { saturatingCall, saturatingHelpersFor } from './saturate'
 import { wideCall, wideHelperName, wideHelpersFor, type WideBinaryOp } from './wide-int'
 import { f32Of } from './utils'
 
@@ -195,30 +194,9 @@ export function typeToWasm(t: ResolvedType): string[] {
  * Get the single WASM type for a resolved type.
  * For multi-value types (tuples), returns the first type.
  */
-// The value a wasm type starts as: zero, or the null reference.
+// The value a wasm type starts as: zero
 export function zeroOf(wasmType: string): string {
-  return wasmType === 'externref' ? '(ref.null extern)' : `(${wasmType}.const 0)`
-}
-
-// Which of the wasm values of a type (in typeToWasm's order) hold a plain
-// host reference. The module never makes a null one, so only a value the host
-// gives (an exported function's parameter, an imported function's result, an
-// imported global) can be null against its type; each is checked where it
-// comes in. A later backend can hold a plain one as a (ref extern), which the
-// engine checks instead.
-export function nonNullSlots(t: ResolvedType): boolean[] {
-  const u = unwrap(t)
-  if (u.kind === 'host') return [!u.optional]
-  if (u.kind === 'tuple') return u.fields.flatMap((f) => nonNullSlots(f.type))
-  if (u.kind === 'array' && u.sizes?.length === 1 && typeof u.sizes[0] === 'number') {
-    return Array(u.sizes[0]).fill(nonNullSlots(u.element)).flat()
-  }
-  return typeToWasm(t).map(() => false)
-}
-
-// A trap where the host broke its promise: a null for a plain host reference
-function nullTrap(value: string): string {
-  return `(if (ref.is_null ${value}) (then (unreachable)))`
+  return `(${wasmType}.const 0)`
 }
 
 function typeToWasmSingle(t: ResolvedType): string {
@@ -244,14 +222,6 @@ export function exprToWat(expr: AST.Expr, ctx: CodegenContext): string {
     const stores = cellStores(literal, cell.pointee, ref.ptr, ctx) ?? storeToMemory(cell.pointee, `(i32.const ${ref.ptr})`, exprValueToWat(expr, ctx), ctx)
     return `${stores}\n(i32.const ${ref.ptr})`
   }
-  // `sizeof data` is a constant once the data is laid out: widened, it is
-  // that constant in the wider type, which a global's initializer needs
-  // (global end: u64 = sizeof data), in an aggregate too.
-  const widened = expr.kind === 'SizeofDataExpr' && ctx.coercions.get(expr)
-  if (widened) {
-    const constant = constantToWat({ kind: 'int', value: BigInt(dataEnd(ctx)) }, widened)
-    if (constant) return constant
-  }
   const wat = wideningOf(expr, ctx)(exprValueToWat(expr, ctx))
   // A constant in a global's initializer has to be constant instructions.
   // Where it isn't as written (1 + 1, an integer widened to a float), the
@@ -266,12 +236,6 @@ const CONSTANT = /^\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\)$/
 // One constant instruction, or several: the parts of a value that takes more
 // than one wasm value (a u128 is two i64)
 const CONSTANTS = /^\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\)(?:\s+\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\))*$/
-
-// `sizeof data`: the address just past the data, which starts at 8, the
-// bytes below it never used, so that no address handed out is 0, none (#111)
-function dataEnd(ctx: CodegenContext): number {
-  return Math.max(8, ctx.dataSectionSize ?? 0)
-}
 
 // Every implicit widening happens here: the checker says which expressions
 // meet a wider type (as an operand, an argument, an initializer, a branch).
@@ -338,8 +302,6 @@ function exprValueToWat(expr: AST.Expr, ctx: CodegenContext): string {
       return matchToWat(expr, ctx)
     case 'SizeofExpr':
       return sizeofToWat(expr, ctx)
-    case 'SizeofDataExpr':
-      return `(i32.const ${dataEnd(ctx)})`
     default:
       throw new Error(`Unhandled expression kind: ${(expr as AST.Expr).kind}`)
   }
@@ -355,8 +317,6 @@ function literalToWat(expr: AST.LiteralExpr, ctx: CodegenContext): string {
       if (!type) {
         throw new Error(`Missing type for integer literal at offset ${expr.span.start}`)
       }
-      // 0 where a host reference is wanted is the null one.
-      if (unwrap(type).kind === 'host') return '(ref.null extern)'
       const wt = typeToWasmSingle(type)
       const np = wideIntParts(type)
       if (np > 0) {
@@ -653,14 +613,14 @@ function trySplitMultiValue(wat: string, n: number): string[] | null {
 }
 
 // The wide-integer helper for a binary operator.
-function wideBinaryOp(op: string, signed: boolean, type: ResolvedType): WideBinaryOp {
-  const s = signed ? 's' : 'u'
+// A wide integer is unsigned: u128, u256 or u512.
+function wideBinaryOp(op: string, type: ResolvedType): WideBinaryOp {
   const ops: Record<string, WideBinaryOp> = {
     '+': 'add', '-': 'sub', '*': 'mul',
     '&': 'and', '|': 'or', '^': 'xor',
-    '<<': 'shl', '>>': signed ? 'shr_s' : 'shr_u', '>>>': 'rotr', '<<<': 'rotl',
+    '<<': 'shl', '>>': 'shr_u', '>>>': 'rotr', '<<<': 'rotl',
     '==': 'eq', '!=': 'ne',
-    '<': `lt_${s}`, '>': `gt_${s}`, '<=': `le_${s}`, '>=': `ge_${s}`,
+    '<': 'lt_u', '>': 'gt_u', '<=': 'le_u', '>=': 'ge_u',
   }
   const helper = ops[op]
   if (!helper) throw new Error(`operator '${op}' on ${RT.typeToString(type)} is not supported yet`)
@@ -1377,10 +1337,9 @@ function cellOf(expr: AST.Expr, ctx: CodegenContext): RT.PointerRT | undefined {
 
 const COMPARISON_OPS: ReadonlySet<string> = new Set(['==', '!=', '<', '>', '<=', '>='])
 const SHIFT_OPS: ReadonlySet<string> = new Set(['<<', '>>', '<<<', '>>>'])
-const SATURATING_OPS: ReadonlySet<string> = new Set(['+|', '-|', '*|'])
 
 // The wasm instruction for a binary operator on operands of one type, each a
-// single wasm value. A saturating one is a call (see scalarBinaryToWat).
+// single wasm value.
 function binaryInstruction(op: string, type: ResolvedType): string {
   const wt = typeToWasmSingle(type)
   const float = isFloat(type)
@@ -1411,8 +1370,6 @@ function binaryInstruction(op: string, type: ResolvedType): string {
 // `left op right` on operands of one type that is a single wasm value. The
 // result of an 8- or 16-bit operation is cut back to its width.
 function scalarBinaryToWat(op: string, type: ResolvedType, left: string, right: string): string {
-  const u = unwrap(type)
-  if (SATURATING_OPS.has(op) && u.kind === 'primitive') return saturatingCall(op, u.name, left, right)
   const bits = (primitiveByteSize(type) ?? 4) * 8
   if (bits < 32 && (op === '<<<' || op === '>>>')) {
     // An i32 rotation would take a u8 or u16 through the unused high bits.
@@ -1443,13 +1400,6 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
   // Logical (short-circuit)
   if (op === '&&') return `(if (result i32) ${left} (then ${right}) (else (i32.const 0)))`
   if (op === '||') return `(if (result i32) ${left} (then (i32.const 1)) (else ${right}))`
-
-  // A host reference compared with 0: whether it is null.
-  const leftHost = unwrap(valueType(expr.left, ctx) ?? RT.VOID).kind === 'host'
-  if ((op === '==' || op === '!=') && (leftHost || unwrap(valueType(expr.right, ctx) ?? RT.VOID).kind === 'host')) {
-    const isNull = `(ref.is_null ${leftHost ? left : right})`
-    return op === '==' ? isNull : `(i32.eqz ${isNull})`
-  }
 
   // An optional slice compared with 0 (none): its pointer is.
   const leftSlice = unwrap(valueType(expr.left, ctx) ?? RT.VOID).kind === 'slice'
@@ -1482,7 +1432,7 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
     const lp = limbwise ? trySplitMultiValue(left, nWide) : null
     const rp = lp ? trySplitMultiValue(right, nWide) : null
     if (limbwise && lp && rp) return limbwise(lp, rp)
-    return wideCall(nWide, wideBinaryOp(op, isSigned(operandType), operandType), left, right)
+    return wideCall(nWide, wideBinaryOp(op, operandType), left, right)
   }
   return scalarBinaryToWat(op, operandType, left, right)
 }
@@ -1737,7 +1687,7 @@ function builtinToWat(name: string, expr: AST.CallExpr, ctx: CodegenContext): st
 
       const sign = isSigned(type) ? 's' : 'u'
       const nWide = wideIntParts(type)
-      if (nWide > 1) return wideCall(nWide, `${name}_${sign}`, widenA(a), widenB(b))
+      if (nWide > 1) return wideCall(nWide, `${name as 'min' | 'max'}_u`, widenA(a), widenB(b))
       // select takes both values and the comparison takes them again: a b (a < b).
       // b runs between the two uses of a; nothing runs between the two of b.
       const [a1, a2] = useTwice(a, widenA, builtinScratchLocal(name, 0, expr), b)
@@ -1752,11 +1702,8 @@ function builtinToWat(name: string, expr: AST.CallExpr, ctx: CodegenContext): st
       const wt = typeToWasmSingle(type)
       const arg = exprToWat(args[0].value, ctx)
       if (isFloat(type)) return `(${wt}.abs ${arg})`
-      // Unsigned integer: abs is identity
+      // Unsigned integer (a wide one too): abs is identity
       if (!isSigned(type)) return arg
-
-      const nWide = wideIntParts(type)
-      if (nWide > 1) return wideCall(nWide, 'abs', arg)
       // select(x, -x, x >= 0). The most negative value has no positive in its
       // type: -x wraps back to it, as negation does.
       const [x, again] = useTwice(arg, (wat) => wat, builtinScratchLocal(name, 0, expr), '')
@@ -1834,30 +1781,13 @@ function callToWat(expr: AST.CallExpr, ctx: CodegenContext): string {
     }
   }
 
-  // The arguments, each converted to its parameter's type where the checker
-  // says (a pointer to an array to a slice, a widening)
-  const args = expr.args.map((arg) => {
-    if (arg.value) return exprToWat(arg.value, ctx)
-    if (arg.name) return identToWat({ kind: 'IdentExpr', name: arg.name, span: arg.span }, ctx)
-    return ''
-  }).filter(Boolean).join(' ')
+  // The arguments, by position (a call takes no names), each converted to
+  // its parameter's type where the checker says (a pointer to an array to a
+  // slice, a widening)
+  const args = expr.args.map((arg) => (arg.value ? exprToWat(arg.value, ctx) : '')).filter(Boolean).join(' ')
 
   const watName = ctx.nameMap.get(funcName) ?? funcName
-  const call = `(call $${watName}${args ? ' ' + args : ''})`
-  // A plain host reference the host gives back is checked as it comes in.
-  // The function called is the one the checker found for the call, which
-  // by name could be a test's of the name (#74).
-  const def = expr.callee.span.start < INSTANCE_STRIDE ? ctx.symbolRefs?.get(expr.callee.span.start) : undefined
-  const sym = (def !== undefined ? ctx.funcAt?.get(def) : undefined) ?? ctx.symbols.get(funcName)
-  if (sym?.kind !== 'func' || !sym.host) return call
-  const checked = sym.type.returns.flatMap((r) => nonNullSlots(r.type))
-  if (!checked.includes(true)) return call
-  const types = sym.type.returns.flatMap((r) => typeToWasm(r.type))
-  const held = types.map((t) => scratchLocal(ctx, t))
-  const sets = [...held].reverse().map((l) => `(local.set ${l})`).join(' ')
-  const traps = held.filter((_, i) => checked[i]).map((l) => nullTrap(`(local.get ${l})`)).join(' ')
-  const gets = held.map((l) => `(local.get ${l})`).join(' ')
-  return `(block (result ${types.join(' ')}) ${call} ${sets} ${traps} ${gets})`
+  return `(call $${watName}${args ? ' ' + args : ''})`
 }
 
 // The registers a captured variable has in the function being emitted: the
@@ -1874,11 +1804,9 @@ function captureRegsOf(v: CapturedVar, ctx: CodegenContext): string[] {
 // middle of an expression that is a block whose value is the call's own
 // results; as a statement (`statement`) it is the instructions as they are.
 function nestedCallToWat(expr: AST.CallExpr, info: NestedCall, ctx: CodegenContext, statement: boolean): string {
-  const args = expr.args.map((arg) => {
-    if (arg.value) return exprToWat(arg.value, ctx)
-    if (arg.name) return identToWat({ kind: 'IdentExpr', name: arg.name, span: arg.span }, ctx)
-    return ''
-  }).filter(Boolean)
+  // A call takes no names: each argument is a value (the checker refuses
+  // the others).
+  const args = expr.args.map((arg) => (arg.value ? exprToWat(arg.value, ctx) : '')).filter(Boolean)
   const gets = info.captures.flatMap((v) => captureRegsOf(v, ctx).map((n) => `(local.get $${n})`))
   const watName = ctx.nameMap.get(info.callee) ?? info.callee
   const operands = [...args, ...gets]
@@ -2217,17 +2145,9 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
       if (member.name === 'ptr' || member.name === 'len') {
         return slicePartToWat(expr, member.name === 'ptr' ? 0 : 1, ctx)
       }
-      if (member.name === 'wid') {
-        // Element byte size is always compile-time known
-        const elemSize = byteSize(RT.tableRow(objType) ?? objType.element)
-        if (elemSize === null) {
-          throw new Error(`Cannot determine element size for ${objType.element.kind}`)
-        }
-        return `(i32.const ${elemSize})`
-      }
     }
 
-    // Handle .ptr, .len, .wid on array types
+    // Handle .ptr, .len on array types
     if (objType?.kind === 'array') {
       if (member.name === 'ptr') {
         // For array, return the array pointer itself
@@ -2242,18 +2162,10 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
         if (RT.framedArray(objType)) return scannedLength(exprToWat(expr.object, ctx), objType, ctx)
         throw new Error('Array length must be compile-time known')
       }
-      if (member.name === 'wid') {
-        const elemSize = byteSize(objType.element)
-        if (elemSize === null) {
-          throw new Error(`Cannot determine element size for ${objType.element.kind}`)
-        }
-        return `(i32.const ${elemSize})`
-      }
     }
 
-    // Handle .ptr, .len, .wid on pointer-to-slice types
+    // Handle .ptr, .len on pointer-to-slice types
     if (objType?.kind === 'pointer' && objType.pointee.kind === 'slice') {
-      const sliceType = objType.pointee
       if (member.name === 'ptr') {
         // For pointer-to-slice, .ptr loads the pointer field from memory
         return `(i32.load ${exprToWat(expr.object, ctx)})`
@@ -2262,16 +2174,9 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
         // For pointer-to-slice, .len loads the length field (offset +4)
         return `(i32.load offset=4 ${exprToWat(expr.object, ctx)})`
       }
-      if (member.name === 'wid') {
-        const elemSize = byteSize(RT.tableRow(sliceType) ?? sliceType.element)
-        if (elemSize === null) {
-          throw new Error(`Cannot determine element size for ${sliceType.element.kind}`)
-        }
-        return `(i32.const ${elemSize})`
-      }
     }
 
-    // Handle .ptr, .len, .wid on pointer-to-array types
+    // Handle .ptr, .len on pointer-to-array types
     if (objType?.kind === 'pointer' && objType.pointee.kind === 'array') {
       const arrayType = objType.pointee
       if (member.name === 'ptr') {
@@ -2286,13 +2191,6 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
         }
         if (RT.framedArray(objType)) return scannedLength(exprToWat(expr.object, ctx), objType, ctx)
         throw new Error('Array length must be compile-time known')
-      }
-      if (member.name === 'wid') {
-        const elemSize = byteSize(RT.tableRow(objType) ?? arrayType.element)
-        if (elemSize === null) {
-          throw new Error(`Cannot determine element size for ${arrayType.element.kind}`)
-        }
-        return `(i32.const ${elemSize})`
       }
     }
   }
@@ -2721,12 +2619,6 @@ function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
     return `${parts.join('\n')}\n(if ${resultStr} (local.get $${ptrLocal}) (then (local.get $${ptrLocal}) (local.get $${lenLocal})) (else ${fallbackVal}))`
   }
 
-  // Optional host reference: an externref, none where it is null
-  if (unwrap(elemType).kind === 'host') {
-    const refLocal = `__coal_ref_${uid}`
-    return `(local.set $${refLocal} ${leftWat})\n(if ${resultStr} (ref.is_null (local.get $${refLocal})) (then ${fallbackVal}) (else (local.get $${refLocal})))`
-  }
-
   // Pointer optional: single i32 — check nonzero
   parts.push(`(local.set $${ptrLocal} ${leftWat})`)
   return `${parts.join('\n')}\n(if ${resultStr} (local.get $${ptrLocal}) (then (local.get $${ptrLocal})) (else ${fallbackVal}))`
@@ -2885,13 +2777,6 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
       `(local.set $${n} (local.get $${i === 0 ? ptrLocal : lenLocal}))`
     ).join('\n')
     return { setup: `${condWat}\n(local.set $${lenLocal})\n(local.set $${ptrLocal})`, test: `(local.get $${ptrLocal})`, body: `${bindWat}\n${thenBody}` }
-  }
-
-  // Optional host reference: an externref, none where it is null
-  if (unwrap(elemType).kind === 'host') {
-    const refLocal = `__iflet_ref_${uid}`
-    const bindRef = `(local.set $${bindingNames[0]} (local.get $${refLocal}))`
-    return { setup: `(local.set $${refLocal} ${condWat})`, test: `(i32.eqz (ref.is_null (local.get $${refLocal})))`, body: `${bindRef}\n${thenBody}` }
   }
 
   // Pointer optional: single i32
@@ -3084,8 +2969,6 @@ function castToWat(expr: AST.CastExpr, ctx: CodegenContext): string {
   const fromType = lookupExprType(expr.expr, ctx)
   const toType = lookupExprType(expr, ctx)
   if (!fromType || !toType) return inner
-  // A cast to a host reference is of 0, the null one, or of one already.
-  if (unwrap(toType).kind === 'host') return unwrap(fromType).kind === 'host' ? inner : '(ref.null extern)'
   return emitConversion(inner, fromType, toType)
 }
 
@@ -3581,14 +3464,13 @@ function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
     enterDeclared(stmt, ctx)
     // A variable given no value starts at zero, or none, each time its
     // declaration runs (3.3). Wasm zeroes a local once per call, so only in
-    // a loop is it set again, on every pass; an optional host reference is
-    // set to none wherever it is declared.
+    // a loop is it set again, on every pass.
     const inLoop = (ctx.repeated ?? 0) > 0 || (ctx.deferFrames?.some((frame) => frame.loop) ?? false)
     const sets: string[] = []
     for (const [, names] of ctx.declared?.get(stmt) ?? []) {
       for (const n of names) {
         const wasm = ctx.claimed?.get(n)?.split(' ').at(-1)
-        if (wasm && (inLoop || wasm === 'externref')) sets.push(`(local.set $${n} ${zeroOf(wasm)})`)
+        if (wasm && inLoop) sets.push(`(local.set $${n} ${zeroOf(wasm)})`)
       }
     }
     return sets.join('\n')
@@ -3703,7 +3585,7 @@ function assignToWat(stmt: AST.AssignmentStmt, ctx: CodegenContext): string {
     const rhs = SHIFT_OPS.has(op) ? shiftCountToWat(value, valueType(stmt.value, ctx), type) : value
     const nv = wideIntParts(type)
     const result = nv > 1
-      ? wideCall(nv, wideBinaryOp(op, isSigned(type), type), current, rhs)
+      ? wideCall(nv, wideBinaryOp(op, type), current, rhs)
       : scalarBinaryToWat(op, type, current, rhs)
     return assign(result)
   }
@@ -4128,11 +4010,8 @@ export function funcToWat(
   watName?: string,
   extraSymbols?: Map<string, CheckSymbol>,
   dataSectionSize?: number,
-  // Exported to the host: a plain host reference among its parameters is
-  // checked as it comes in.
-  exported = false,
 ): string {
-  const write = (shallow: boolean) => funcToWatOnce(decl, checkResult, literalRefs, nameMap, watName, extraSymbols, dataSectionSize, exported, shallow)
+  const write = (shallow: boolean) => funcToWatOnce(decl, checkResult, literalRefs, nameMap, watName, extraSymbols, dataSectionSize, shallow)
   // Code nested deeper than MAX_NESTED_DEPTH, as chains of tests in loops
   // or in one another's arms can be, is written again with each chain in the
   // form that nests less: the depth that counts is the function's.
@@ -4151,7 +4030,6 @@ function funcToWatOnce(
   watName: string | undefined,
   extraSymbols: Map<string, CheckSymbol> | undefined,
   dataSectionSize: number | undefined,
-  exported: boolean,
   shallow: boolean,
 ): string {
   const ctx = createContext(checkResult, literalRefs, nameMap, dataSectionSize)
@@ -4274,19 +4152,9 @@ function funcToWatOnce(
   const localStr = declareUsedLocals([...dedupedLocals, ...(ctx.scratch ?? [])], `${body}\n${epilogue}`, '\n  ')
   const paramsStr = params.join(' ')
   const emitName = watName ?? name
-  // Every wasm param a value from the host comes in by, by its name, or by
-  // its index where it has none: one without a name is checked too, though
-  // nothing reads it.
-  let slot = 0
-  const entry = exported ? paramTypes.flatMap((param) => {
-    const names = param.name ? ctx.params.get(param.name) ?? [] : []
-    const checks = nonNullSlots(param.type).flatMap((checked, i) => (checked ? [nullTrap(`(local.get ${names[i] ? `$${names[i]}` : slot + i})`)] : []))
-    slot += typeToWasm(param.type).length
-    return checks
-  }) : []
   return `(func $${emitName} ${paramsStr} ${resultStr}
   ${localStr}
-  ${entry.map((check) => `${check}\n  `).join('')}${body}
+  ${body}
   ${epilogue}
 )`
 }
@@ -4311,97 +4179,6 @@ function nestedToWat(
     out.push(...nestedToWat(decl, checkResult, literalRefs, nameMap, dataSectionSize, extraSymbols))
   }
   return out
-}
-
-// An exported function whose parameters hold a plain host reference checks
-// them as they come in from the host (funcToWat's entry checks). A call the
-// module makes to it passes values that are never null already, so when the
-// module calls it too, it is emitted without the checks, and exported through
-// a wrapper that checks and then calls it: the checks run once, where a value
-// comes in from the host, and nowhere else. A function the module does not
-// call keeps them in its own entry, and has no wrapper.
-type HostEntry = { at: number; watName: string; unchecked: () => string; wrapper: string }
-
-function hostEntry(decl: AST.FuncDecl, checkResult: TypeCheckResult, watName: string, at: number, unchecked: () => string): HostEntry | null {
-  const name = checkResult.funcNames.get(decl) ?? decl.ident ?? 'anonymous'
-  const sym = checkResult.symbols.get(name)
-  if (sym?.kind !== 'func') return null
-  const params = sym.type.params.flatMap((p) => {
-    const checked = nonNullSlots(p.type)
-    return typeToWasm(p.type).map((type, i) => ({ type, checked: checked[i] }))
-  })
-  if (!params.some((p) => p.checked)) return null
-  const results = sym.type.returns.flatMap((r) => typeToWasm(r.type))
-  const signature = [...params.map((p) => `(param ${p.type})`), ...(results.length > 0 ? [`(result ${results.join(' ')})`] : [])].join(' ')
-  const checks = params.flatMap((p, i) => (p.checked ? [nullTrap(`(local.get ${i})`)] : []))
-  const call = `(call $${watName}${params.map((_, i) => ` (local.get ${i})`).join('')})`
-  const wrapper = `(func $__export_${watName} ${signature}\n  ${[...checks, call].join('\n  ')}\n)`
-  return { at, watName, unchecked, wrapper }
-}
-
-// Gives each exported function the module also calls its wrapper (see
-// hostEntry), once every function that could call it is in `parts`.
-function routeHostEntries(parts: string[], entries: HostEntry[]): void {
-  for (const entry of entries) {
-    const escaped = entry.watName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const called = new RegExp(`\\((?:return_)?call \\$${escaped}[\\s)]`)
-    if (!parts.some((part) => called.test(part))) continue
-    parts[entry.at] = `${entry.unchecked()}\n${entry.wrapper}`
-    const target = `(func $${entry.watName}))`
-    for (const [i, part] of parts.entries()) {
-      if (part.startsWith('  (export ') && part.endsWith(target)) parts[i] = `${part.slice(0, -target.length)}(func $__export_${entry.watName}))`
-    }
-  }
-}
-
-// The functions a module exports to the host, whose parameters come in from
-// outside
-function hostExports(module: AST.Module): Set<AST.FuncDecl> {
-  const exported = new Set<AST.FuncDecl>()
-  for (const decl of module.decls) {
-    if (decl.kind === 'ExportDecl' && decl.item.kind === 'FuncDecl' && !isGenericExport(decl)) exported.add(decl.item)
-  }
-  return exported
-}
-
-// The globals imported from the host that hold a plain host reference are
-// checked once, when the module starts: a start function that traps if the
-// host gave null for one. Nothing for a module without such a global. Each
-// wasm global checked comes with the names it is imported by, for a test
-// host to give it a value that keeps the promise.
-type HostGlobalCheck = { module: string; name: string; check: string }
-
-// With `testNames`, the WAT names of what the tests import, the globals the
-// tests import are checked too.
-function hostGlobalChecks(module: AST.Module, ctx: CodegenContext, testNames?: Map<AST.ImportItem, string>): HostGlobalCheck[] {
-  const checks: HostGlobalCheck[] = []
-  const imports = (decls: readonly AST.Declaration[] | readonly AST.TestItem[]): void => {
-    for (const decl of decls) {
-      if (decl.kind === 'TestDecl') {
-        if (testNames) imports(decl.children)
-        continue
-      }
-      if (decl.kind !== 'ImportDecl' || isSourceImport(decl.module)) continue
-      for (const item of decl.items) {
-        if (item.item.kind !== 'ImportGlobal') continue
-        const sym = importedGlobal(item.item, ctx.symbols)
-        if (sym?.kind !== 'global') continue
-        const checked = nonNullSlots(sym.type)
-        const names = globalNames(item.item.ident, sym.type, ctx, testNames?.get(item))
-        const suffixes = flatSuffixes(sym.type)
-        for (const [i, n] of names.entries()) {
-          if (checked[i]) checks.push({ module: decl.module, name: `${item.name}${suffixes[i]}`, check: nullTrap(`(global.get $${n})`) })
-        }
-      }
-    }
-  }
-  imports(module.decls)
-  return checks
-}
-
-function hostGlobalsStart(checks: HostGlobalCheck[]): string[] {
-  if (checks.length === 0) return []
-  return [`  (func $__host_globals\n    ${checks.map((c) => c.check).join('\n    ')}\n  )`, '  (start $__host_globals)']
 }
 
 // The wasm locals (or params) a variable is held in. A variable of one wasm
@@ -4685,8 +4462,6 @@ function collectLocals(
       locals.push({ name: `__iflet_idx_${uid}`, type: 'i32' })
       ctx.locals.set(`__iflet_idx_${uid}`, [`__iflet_idx_${uid}`])
     }
-    // An optional host reference is held while it is tested for null.
-    if (unwrap(elemType).kind === 'host') locals.push({ name: `__iflet_ref_${uid}`, type: 'externref' })
     // Temporary locals for null check
     locals.push({ name: `__iflet_ptr_${uid}`, type: 'i32' })
     locals.push({ name: `__iflet_len_${uid}`, type: 'i32' })
@@ -4732,9 +4507,6 @@ function collectLocals(
       if (expr.expr.kind === 'IndexExpr') {
         locals.push({ name: `__coal_idx_${uid}`, type: 'i32' })
       }
-      // An optional host reference is held while it is tested for null.
-      const held = checkResult.types.get(typeKey(expr.span.start, 'CoalesceBinding'))
-      if (held && unwrap(held).kind === 'host') locals.push({ name: `__coal_ref_${uid}`, type: 'externref' })
       locals.push({ name: `__coal_ptr_${uid}`, type: 'i32' })
       locals.push({ name: `__coal_len_${uid}`, type: 'i32' })
       if (expr.expr.kind === 'IndexExpr') {
@@ -4922,18 +4694,10 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): s
   if (hasMemory) parts.push(memoryWat())
 
   // Collect function declarations
-  const exported = hostExports(module)
-  const hostEntries: HostEntry[] = []
   for (const fn of funcsInOrder(module.decls, checkResult, untestedInstances(new Map([['', checkResult]]), new Set()).get(''))) {
-    if (exported.has(fn)) {
-      const watName = checkResult.funcNames.get(fn) ?? fn.ident ?? 'anonymous'
-      const entry = hostEntry(fn, checkResult, watName, parts.length, () => funcToWat(fn, checkResult, literalRefs, undefined, undefined, undefined, dataSection.totalSize))
-      if (entry) hostEntries.push(entry)
-    }
-    parts.push(funcToWat(fn, checkResult, literalRefs, undefined, undefined, undefined, dataSection.totalSize, exported.has(fn)))
+    parts.push(funcToWat(fn, checkResult, literalRefs, undefined, undefined, undefined, dataSection.totalSize))
     parts.push(...nestedToWat(fn, checkResult, literalRefs, undefined, dataSection.totalSize))
   }
-  parts.push(...hostGlobalsStart(hostGlobalChecks(module, ctx)))
 
   // Collect globals
   for (const decl of module.decls) {
@@ -4951,7 +4715,6 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): s
       parts.push(exportToWat(decl, ctx))
     }
   }
-  routeHostEntries(parts, hostEntries)
 
   // Data section
   if (dataSection.totalSize > 0) {
@@ -4962,7 +4725,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): s
   }
 
   // Emit helper functions if referenced
-  parts.push(...wideHelpersFor(parts.join('\n')), ...saturatingHelpersFor(parts.join('\n')))
+  parts.push(...wideHelpersFor(parts.join('\n')))
   if (parts.some(p => p.includes('$__mul_hi'))) {
     parts.push(MUL_HI_WAT)
   }
@@ -5116,7 +4879,7 @@ function needsMemory(parts: string[]): boolean {
 
 // The memory a module declares, or that its program is given: at least the
 // pages its data takes.
-function memoryDeclWat(memDecl: { exportName: string | null; min: number | null; max: number | null; at: number } | null, dataSize: number, path?: string): string {
+function memoryDeclWat(memDecl: { exportName: string | null; min: number | null; at: number } | null, dataSize: number, path?: string): string {
   const implicitMin = Math.max(1, Math.ceil(dataSize / 65536))
   const min = memDecl ? (memDecl.min ?? implicitMin) : implicitMin
   // The data is laid out in the memory when the module starts (7.3).
@@ -5125,11 +4888,9 @@ function memoryDeclWat(memDecl: { exportName: string | null; min: number | null;
     error.path = path
     throw error
   }
-  const max = memDecl?.max ?? null
-  const maxStr = max !== null ? ` ${max}` : ''
   return memDecl?.exportName
-    ? `  (memory (export ${watString(memDecl.exportName)}) ${min}${maxStr})`
-    : `  (memory ${min}${maxStr})`
+    ? `  (memory (export ${watString(memDecl.exportName)}) ${min})`
+    : `  (memory ${min})`
 }
 
 // The names of the tests of a test build (testBuildNames).
@@ -5336,13 +5097,13 @@ function hasMemoryDecl(module: AST.Module): boolean {
   return false
 }
 
-function getMemoryDecl(module: AST.Module): { exportName: string | null; min: number | null; max: number | null; at: number } | null {
+function getMemoryDecl(module: AST.Module): { exportName: string | null; min: number | null; at: number } | null {
   for (const decl of module.decls) {
     if (decl.kind === 'MemoryDecl') {
-      return { exportName: null, min: decl.min, max: decl.max, at: decl.span.start }
+      return { exportName: null, min: decl.min, at: decl.span.start }
     }
     if (decl.kind === 'ExportDecl' && decl.item.kind === 'MemoryDecl') {
-      return { exportName: decl.name, min: decl.item.min, max: decl.item.max, at: decl.span.start }
+      return { exportName: decl.name, min: decl.item.min, at: decl.span.start }
     }
   }
   return null
@@ -5451,7 +5212,6 @@ function constantToWat(value: ComptimeValue, type: ResolvedType): string | null 
     return Array.from({ length: wide }, (_, i) => `(i64.const ${BigInt.asIntN(64, value.value >> BigInt(i * 64))})`).join(' ')
   }
   if (typeToWasm(type).length !== 1) return null
-  if (unwrap(type).kind === 'host') return '(ref.null extern)'
   const wt = typeToWasmSingle(type)
   if (value.kind === 'bool') return `(i32.const ${value.value ? 1 : 0})`
   if (value.kind === 'data_ptr' || value.kind === 'type' || value.kind === 'func') return null
@@ -5515,18 +5275,8 @@ function resolveAstType(type: AST.Type): ResolvedType {
       if (type.size === null && !type.manyPointer) {
         return { kind: 'slice', element }
       }
-      // Array: [N]T, [_]T, [*]T, etc.
-      let sizes: RT.ArraySize[] | null = null
-      if (type.size === null && type.manyPointer) {
-        // Many-pointer [*]T - null sizes
-        sizes = null
-      } else if (type.size === 'inferred') {
-        sizes = ['_']
-      } else if (typeof type.size === 'number') {
-        sizes = [type.size]
-      } else if (Array.isArray(type.size)) {
-        sizes = type.size
-      }
+      // Array: [N]T, or [*]T with no sizes
+      const sizes: RT.ArraySize[] | null = typeof type.size === 'number' ? [type.size] : null
       return { kind: 'array', element, sizes }
     }
     case 'CompositeType':
@@ -5621,9 +5371,7 @@ export function programToWat(
   loadedModules: Map<string, LoadedModule>,
   checkedModules: Map<string, TypeCheckResult>,
   entryPath: string,
-  // standIns: filled in, in a test build, with the imported globals that
-  // hold a plain host reference (see hostGlobalChecks)
-  options?: { includeTests?: boolean; testFiles?: string[]; standIns?: { module: string; name: string }[] },
+  options?: { includeTests?: boolean; testFiles?: string[] },
 ): string {
   // The modules whose tests are built: only their test blocks' imports are
   // part of the program.
@@ -5882,11 +5630,7 @@ export function programToWat(
   const memoryAt = parts.length
   if (hasMemory) parts.push(memoryDeclWat(memDecl, dataSection.totalSize, memDeclModule ?? undefined))
 
-  // Emit functions from all modules. The entry module's exports are the
-  // host's to call.
-  const entryExports = modules.get(entryPath) ? hostExports((modules.get(entryPath) as LoadedModule).module) : new Set<AST.FuncDecl>()
-  const globalChecks: HostGlobalCheck[] = []
-  const hostEntries: HostEntry[] = []
+  // Emit functions from all modules
   for (const [path, loaded] of modules) {
     const result = checkResults.get(path)
     if (!result) continue
@@ -5895,17 +5639,10 @@ export function programToWat(
       if (!fn.ident) continue
       const known = result.funcNames.get(fn) ?? fn.ident
       const watName = modNameMap.get(known) ?? known
-      if (entryExports.has(fn)) {
-        const entry = hostEntry(fn, result, watName, parts.length, () => inModule(path, () => funcToWat(fn, result, refsOf(path), modNameMap, watName, undefined, dataSection.totalSize)))
-        if (entry) hostEntries.push(entry)
-      }
-      parts.push(inModule(path, () => funcToWat(fn, result, refsOf(path), modNameMap, watName, undefined, dataSection.totalSize, entryExports.has(fn))))
+      parts.push(inModule(path, () => funcToWat(fn, result, refsOf(path), modNameMap, watName, undefined, dataSection.totalSize)))
       parts.push(...inModule(path, () => nestedToWat(fn, result, refsOf(path), modNameMap, dataSection.totalSize)))
     }
-    globalChecks.push(...hostGlobalChecks(loaded.module, createContext(result, refsOf(path), modNameMap, dataSection.totalSize), tested.has(path) ? testNames.imports : undefined))
   }
-  parts.push(...hostGlobalsStart(globalChecks))
-  options?.standIns?.push(...globalChecks.map(({ module, name }) => ({ module, name })))
 
   // Emit globals from all modules
   for (const [path, loaded] of modules) {
@@ -5949,7 +5686,6 @@ export function programToWat(
       }
     }
   }
-  routeHostEntries(parts, hostEntries)
 
   // Data section
   if (dataSection.totalSize > 0) {
@@ -5958,7 +5694,7 @@ export function programToWat(
     }
   }
 
-  parts.push(...wideHelpersFor(parts.join('\n')), ...saturatingHelpersFor(parts.join('\n')))
+  parts.push(...wideHelpersFor(parts.join('\n')))
   if (parts.some(p => p.includes('$__mul_hi'))) {
     parts.push(MUL_HI_WAT)
   }
@@ -5977,7 +5713,7 @@ export function programToWatWithTests(
   checkResults: Map<string, TypeCheckResult>,
   entryPath: string,
   testFiles?: string[],
-): { wat: string; testExports: string[]; testTitles: string[]; standIns: { module: string; name: string }[] } {
+): { wat: string; testExports: string[]; testTitles: string[] } {
   // testExports are the names the tests are exported under (test:<name>), in
   // the order to run them; testTitles are the names as written, nested ones
   // joined with ' > ', for display.
@@ -5988,9 +5724,6 @@ export function programToWatWithTests(
     testExports.push(exportName)
     testTitles.push(title)
   }
-  // The imported globals of a plain host type: a test host gives each one a
-  // value that is not null (createTestHost), as the host promises to.
-  const standIns: { module: string; name: string }[] = []
-  const wat = programToWat(modules, checkResults, entryPath, { includeTests: true, testFiles: filesToTest, standIns })
-  return { wat, testExports, testTitles, standIns }
+  const wat = programToWat(modules, checkResults, entryPath, { includeTests: true, testFiles: filesToTest })
+  return { wat, testExports, testTitles }
 }

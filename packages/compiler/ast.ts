@@ -172,11 +172,9 @@ export interface EnumVariant extends BaseNode {
 }
 
 // def name = expr
-// def name:Type = expr
 export interface DefDecl extends BaseNode {
   kind: 'DefDecl'
   ident: string
-  type?: Type  // Optional type annotation on LHS
   value: Expr
 }
 
@@ -197,17 +195,16 @@ export interface GlobalDecl extends BaseNode {
   value: Expr | null
 }
 
-// memory min [max]
+// memory, or memory min
 export interface MemoryDecl extends BaseNode {
   kind: 'MemoryDecl'
   min: number | null
-  max: number | null
 }
 
-// test "name" { ... } or test { ... }
+// test "name" { ... }
 export interface TestDecl extends BaseNode {
   kind: 'TestDecl'
-  name: string | null
+  name: string
   children: TestItem[]
 }
 
@@ -268,7 +265,7 @@ export interface SetStmt extends BaseNode {
 export interface WhileStmt extends BaseNode {
   kind: 'WhileStmt'
   condition: Expr
-  body: FuncBody
+  body: Block
 }
 
 // for binding in expr { ... }
@@ -276,7 +273,7 @@ export interface ForStmt extends BaseNode {
   kind: 'ForStmt'
   binding: ForBinding
   iterable: Expr
-  body: FuncBody
+  body: Block
 }
 
 export interface ForBinding extends BaseNode {
@@ -288,7 +285,7 @@ export interface ForBinding extends BaseNode {
 // loop { ... }
 export interface LoopStmt extends BaseNode {
   kind: 'LoopStmt'
-  body: FuncBody
+  body: Block
 }
 
 // return [expr] [when expr]
@@ -338,9 +335,6 @@ export type AssignOp =
   | '>>='
   | '<<<='
   | '>>>='
-  | '+|='
-  | '-|='
-  | '*|='
 
 // Standalone expression
 export interface ExpressionStmt extends BaseNode {
@@ -372,7 +366,6 @@ export type Expr =
   | TupleExpr
   | GroupExpr
   | SizeofExpr
-  | SizeofDataExpr
 
 // left op right
 export interface BinaryExpr extends BaseNode {
@@ -400,12 +393,9 @@ export type BinaryOp =
   | '>>>'
   | '+'
   | '-'
-  | '+|'
-  | '-|'
   | '*'
   | '/'
   | '%'
-  | '*|'
 
 // op expr
 export interface UnaryExpr extends BaseNode {
@@ -522,7 +512,7 @@ export interface LiteralExpr extends BaseNode {
 }
 
 export type LiteralValue =
-  | { kind: 'int'; value: bigint; radix: 10 | 16 | 2 | 8 }
+  | { kind: 'int'; value: bigint; radix: 10 | 16 | 2 }
   // f32: the f32 nearest the decimals written, where it is not the f32
   // nearest `value` (a decimal just past halfway between two f32s)
   | { kind: 'float'; value: number; f32?: number }
@@ -541,8 +531,6 @@ export function negatedLiteral(value: LiteralValue): LiteralValue {
 export interface ArrayExpr extends BaseNode {
   kind: 'ArrayExpr'
   elements: Expr[]
-  // Written as a template literal (`a${x}b`): its fragments and values.
-  template?: true
   mut?: boolean  // mutable data, skip deduplication in data section
   dataId?: number  // ID for data section lookup (survives def substitution cloning)
 }
@@ -562,16 +550,16 @@ export interface IfExpr extends BaseNode {
   kind: 'IfExpr'
   pattern: MatchPattern | null // non-null for if-let
   condition: Expr
-  thenBranch: FuncBody
+  thenBranch: Block
   elifs: ElifBranch[]
-  else_: FuncBody | null
+  else_: Block | null
 }
 
 export interface ElifBranch extends BaseNode {
   kind: 'ElifBranch'
   pattern: MatchPattern | null // non-null for elif-let
   condition: Expr
-  thenBranch: FuncBody
+  thenBranch: Block
 }
 
 // match expr { patterns => ... }
@@ -631,11 +619,6 @@ export interface SizeofExpr extends BaseNode {
   type: Type
 }
 
-// sizeof(data) — total data section size in bytes
-export interface SizeofDataExpr extends BaseNode {
-  kind: 'SizeofDataExpr'
-}
-
 // ============================================================================
 // L-Values (assignable expressions)
 // ============================================================================
@@ -674,14 +657,11 @@ export type Type =
   | PointerType
   | IndexedType
   | CompositeType
-  | ComptimeIntType
-  | ComptimeFloatType
   | TypeRef
   | TypeApply
   | TypeType
   | BoundType
   | FuncType
-  | HostType
   | OptionalType
 
 export interface PrimitiveType extends BaseNode {
@@ -718,21 +698,18 @@ export type IndexSpecifier =
   | { kind: 'null' }   // null-terminated (!)
   | { kind: 'prefix' } // LEB128 length prefix (?)
 
-// Bracket types: []T, [*]T, [5]T, [12,16]T, [!]T, [*5!]T, etc.
+// Bracket types: []T, [*]T, [5]T, [n]T, [!]T, [?]T
 export interface IndexedType extends BaseNode {
   kind: 'IndexedType'
   element: Type
   // Size can be:
-  // - number: single dimension [5]T
-  // - number[]: multi-dimensional packed [12,16]T
-  // - 'inferred': inferred from literal [_]T
-  // - 'comptime': comptime list [T]
+  // - number: a length in digits, [5]T
   // - 'expr': a length written as a constant expression, [n]T, [k * 2]T, in
   //   `length`, for the checker to compute
-  // - null: unknown/slice []T
-  size: number | number[] | 'inferred' | 'comptime' | 'expr' | null
+  // - null: no length, []T, [*]T, [!]T, [?]T
+  size: number | 'expr' | null
   length?: Expr
-  specifiers: IndexSpecifier[] // framing: ! and ? markers
+  specifiers: IndexSpecifier[] // framing: [!]T or [?]T, at most one
   manyPointer?: boolean // true for [*]T (thin pointer), false/undefined for []T (fat slice)
   mutable?: boolean // true for []mut T, [*]mut T
   optional?: boolean // true for ?[]T, ?[*]T
@@ -780,16 +757,9 @@ export interface TypeType extends BaseNode {
   kind: 'TypeType'
 }
 
-// `host`, the right side of `type Canvas = host`: a reference to a value of
-// the host's, opaque to the module (a wasm externref). Each declaration is a
-// type of its own.
-export interface HostType extends BaseNode {
-  kind: 'HostType'
-}
-
-// `?Canvas`: the host type a name stands for, as one that may be null (none,
-// written 0). A plain host type is never null. Its own node, so that a type
-// parameter put in for the name (?T) is still made optional.
+// `?Buf`: the pointer or slice a name stands for, as one that may be none.
+// Its own node, so that a type parameter put in for the name (?T) is still
+// made optional.
 export interface OptionalType extends BaseNode {
   kind: 'OptionalType'
   type: Type
@@ -801,18 +771,6 @@ export interface BoundType extends BaseNode {
   kind: 'BoundType'
   name: string // the type parameter it replaced
   type: ResolvedType
-}
-
-// Comptime integer: int(value)
-export interface ComptimeIntType extends BaseNode {
-  kind: 'ComptimeIntType'
-  value: bigint
-}
-
-// Comptime float: float(value)
-export interface ComptimeFloatType extends BaseNode {
-  kind: 'ComptimeFloatType'
-  value: number
 }
 
 // Function type: input -> output

@@ -493,7 +493,6 @@ function members(text: string, dot: number, current: Source | null, parsed: Sour
   if (inner.kind === 'slice' || inner.kind === 'array') {
     if (inner.kind === 'slice' || inner.sizes !== null) field('len', 'u32', '1');
     if (inner.kind === 'slice' || t.kind === 'pointer' || !isValueArray(inner)) field('ptr', `[*]${typeToString(inner.element)}`, '1');
-    field('wid', 'u32: the width of an element', '1');
   }
 
   // Functions called as methods: x.f(a) is f(x, a), for an f whose first

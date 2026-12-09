@@ -37,10 +37,9 @@ export function formatEncantis(source: string): string {
   const inBlockComment = new Uint8Array(source.length)
   const bracketPositions: number[] = []
   const bracketChars: string[] = []
-  const templateStack: number[] = []
   const previousCodeAt = new Map<number, number>()
   const comments: { start: number; end: number; removed: number }[] = []
-  // The line breaks inside a string or a template, each with where the text
+  // The line breaks inside a string, each with where the text
   // it is in starts: the lines they begin are part of the literal, and are
   // left as they are written.
   const breaksInLiteral = new Map<number, number>()
@@ -63,24 +62,6 @@ export function formatEncantis(source: string): string {
       i++
     }
     if (i < source.length) i++
-  }
-
-  function scanTemplateContent(): boolean {
-    const start = i
-    while (i < source.length) {
-      if (source[i] === '\\') { if (source[i + 1] === '\n') breaksInLiteral.set(i + 1, start); i += 2; continue }
-      if (source[i] === '\n') breaksInLiteral.set(i, start)
-      if (source[i] === '`') { i++; return false }
-      if (source[i] === '$' && i + 1 < source.length && source[i + 1] === '{') {
-        i++
-        bracketPositions.push(i)
-        bracketChars.push('{')
-        i++
-        return true
-      }
-      i++
-    }
-    return false
   }
 
   while (i < source.length) {
@@ -111,38 +92,14 @@ export function formatEncantis(source: string): string {
       previousCode = i - 1
       continue
     }
-    if ((ch === 'x' || ch === 'b') && source[i + 1] === '"') {
+    if (ch === 'x' && source[i + 1] === '"') {
       i++; skipString('"')
       previousCode = i - 1
       continue
     }
-    if (ch === '`') {
-      i++
-      if (scanTemplateContent()) templateStack.push(1)
-      previousCode = i - 1
-      continue
-    }
-    if (ch === '{' || ch === '(' || ch === '[') {
+    if ('{([})]'.includes(ch)) {
       bracketPositions.push(i)
       bracketChars.push(ch)
-      if (ch === '{' && templateStack.length > 0) templateStack[templateStack.length - 1]++
-      i++
-      continue
-    }
-    if (ch === '}' || ch === ')' || ch === ']') {
-      bracketPositions.push(i)
-      bracketChars.push(ch)
-      if (ch === '}' && templateStack.length > 0) {
-        const top = templateStack.length - 1
-        templateStack[top]--
-        if (templateStack[top] === 0) {
-          templateStack.pop()
-          i++
-          if (scanTemplateContent()) templateStack.push(1)
-          previousCode = i - 1
-          continue
-        }
-      }
       i++
       continue
     }
@@ -298,7 +255,7 @@ export function formatEncantis(source: string): string {
     let afterAssert = false
     while (previous !== undefined && previous >= 0) {
       const ch = source[previous]
-      if ('{)}]"\'`'.includes(ch) || (ch === '*' && previousCodeAt.has(previous))) return !afterAssert
+      if ('{)}]"\''.includes(ch) || (ch === '*' && previousCodeAt.has(previous))) return !afterAssert
       if ('.=+-*/%<>!~&|^,:#'.includes(ch) || (ch === '?' && source[previous - 1] === '?')) return afterAssert
       if (!/[a-zA-Z0-9_]/.test(ch)) return undefined
       let start = previous
@@ -418,45 +375,19 @@ export function formatEncantis(source: string): string {
         tokens.push({ kind: 'comment', text: line.slice(j) }); break
       }
       if (line[j] === '"' || line[j] === "'") { scanString(line[j]); continue }
-      // x"48 65" (hex bytes) and b"SGk=" (base64): the prefix is part of the string
-      if ((line[j] === 'x' || line[j] === 'b') && line[j + 1] === '"') {
+      // x"48 65" (hex bytes): the prefix is part of the string
+      if (line[j] === 'x' && line[j + 1] === '"') {
         const start = j; j += 2
         while (j < line.length && line[j] !== '"') j++
         if (j < line.length) j++
         tokens.push({ kind: 'str', text: line.slice(start, j) }); continue
       }
-      if (line[j] === '`') {
-        const start = j; j++
-        while (j < line.length && line[j] !== '`') {
-          if (line[j] === '\\') { j += 2; continue }
-          if (line[j] === '$' && line[j + 1] === '{') {
-            j += 2
-            let braces = 1
-            while (j < line.length && braces > 0) {
-              if (line[j] === '"' || line[j] === "'") {
-                const q = line[j]; j++
-                while (j < line.length && line[j] !== q) { if (line[j] === '\\') j++; j++ }
-                if (j < line.length) j++; continue
-              }
-              if (line[j] === '{') braces++
-              else if (line[j] === '}') braces--
-              if (braces > 0) j++
-            }
-            if (j < line.length) j++
-            continue
-          }
-          j++
-        }
-        if (j < line.length) j++
-        tokens.push({ kind: 'str', text: line.slice(start, j) }); continue
-      }
-
       if (line[j] === '(') {
         tokens.push({ kind: 'open', text: '(' }); j++; continue
       }
       if (line[j] === '[') {
         const rest = line.slice(j + 1)
-        const m = rest.match(/^([0-9?!_]+(?:x[0-9?!_]+)*|\*)\]/)
+        const m = rest.match(/^([0-9]+|[?!*])\]/)
         if (m) {
           tokens.push({ kind: 'open', text: '[' })
           tokens.push({ kind: 'num', text: m[1] })
@@ -712,7 +643,7 @@ export function formatEncantis(source: string): string {
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
     const raw = lines[lineIdx]
-    // A line a string or a template goes on into is its text, spaces and
+    // A line a string goes on into is its text, spaces and
     // blank lines too.
     if (breaksInLiteral.has(offset - 1)) {
       out.push(raw)
@@ -721,8 +652,8 @@ export function formatEncantis(source: string): string {
       continue
     }
     // One whose end a literal goes on past is formatted up to the literal,
-    // which keeps the spaces it ends with; where that cannot be (the text
-    // after the end of a template's ${...}), the line is left as it is.
+    // which keeps the spaces it ends with; where that cannot be, the line is
+    // left as it is.
     const literal = breaksInLiteral.get(offset + raw.length)
     const trimmed = literal !== undefined ? raw.trimStart() : raw.trim()
     if (literal !== undefined) {

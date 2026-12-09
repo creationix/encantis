@@ -1,7 +1,7 @@
 // An `if let` is an if: it can be used as a value, and it can go on to elif
 // and else branches when there is nothing to bind.
 
-data scores = [95, 87, 42]:*[_]i32
+data scores = [95, 87, 42]:*[3]i32
 data bytes = [7:u8, 8, 9]
 
 // As a value: the bound element, or the fallback.

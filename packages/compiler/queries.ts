@@ -258,7 +258,7 @@ function valueDeclaredAt(module: AST.Module, offset: number, name: string): numb
         const found = find(decl.children)
         if (found !== undefined) return found
       } else if ((decl.kind === 'DataDecl' || decl.kind === 'DefDecl') && decl.ident === name
-        && offset > decl.span.start && offset < (decl.type ?? decl.value).span.start) {
+        && offset > decl.span.start && offset < (decl.kind === 'DataDecl' && decl.type ? decl.type : decl.value).span.start) {
         return decl.span.start
       }
     }
@@ -479,7 +479,7 @@ function functionAround(module: AST.Module, checkResult: TypeCheckResult, offset
       const decl = item.kind === 'ExportDecl' ? item.item : item
       if (offset < decl.span.start || offset >= decl.span.end) continue
       if (decl.kind === 'FuncDecl') return decl.ident ?? undefined
-      if (decl.kind === 'TestDecl') return find(decl.children) ?? (decl.name !== null ? `test ${spellString(decl.name)}` : 'test')
+      if (decl.kind === 'TestDecl') return find(decl.children) ?? `test ${spellString(decl.name)}`
     }
     return undefined
   }
@@ -604,7 +604,7 @@ export function hover(
     }
     const result: HoverResult = {
       name,
-      type: symbolTypeString(sym, source, name),
+      type: symbolTypeString(sym, source),
       kind: sym.kind === 'def' && sym.value.kind === 'data_ptr' ? 'data' : sym.kind,
     }
     // A generic is shown with its instances, a generic type with its
@@ -831,7 +831,7 @@ export function documentSymbols(
           symbols.push({
             name: decl.ident,
             kind: 'func',
-            type: sym ? symbolTypeString(sym, source, undefined, decl.signature) : '',
+            type: sym ? symbolTypeString(sym, source, decl.signature) : '',
             offset: decl.span.start,
             length: decl.ident.length,
             exported: false,
@@ -856,7 +856,7 @@ export function documentSymbols(
         symbols.push({
           name: decl.ident,
           kind: 'type',
-          type: sym ? symbolTypeString(sym, source, decl.ident) : '',
+          type: sym ? symbolTypeString(sym, source) : '',
           offset: decl.identSpan.start,
           length: decl.ident.length,
           exported: false,
@@ -866,7 +866,7 @@ export function documentSymbols(
           symbols.push({
             name: v.name,
             kind: 'variant',
-            type: variant?.kind === 'variant' ? symbolTypeString(variant, source, v.name) : '',
+            type: variant?.kind === 'variant' ? symbolTypeString(variant, source) : '',
             offset: v.span.start,
             length: v.name.length,
             exported: false,
@@ -919,7 +919,7 @@ export function documentSymbols(
           symbols.push({
             name: item.ident,
             kind: 'func',
-            type: sym ? symbolTypeString(sym, source, undefined, item.signature) : '',
+            type: sym ? symbolTypeString(sym, source, item.signature) : '',
             offset: item.span.start,
             length: item.ident.length,
             exported: true,
@@ -1130,7 +1130,7 @@ function writtenSignature(source: string, { input, output }: AST.FuncSignature):
   return `${text(input.span.start, input.span.end)}${returns}`
 }
 
-function symbolTypeString(sym: CheckSymbol, source?: string, name?: string, signature?: AST.FuncSignature): string {
+function symbolTypeString(sym: CheckSymbol, source?: string, signature?: AST.FuncSignature): string {
   // A generic has a signature per instance, not one of its own: what there is
   // to show is the one it was written with.
   if (sym.kind === 'generic') {
@@ -1157,13 +1157,10 @@ function symbolTypeString(sym: CheckSymbol, source?: string, name?: string, sign
     const e = unwrap(sym.type)
     return e.kind === 'enum' ? variantSignature(e.variants[sym.index], base) : base
   }
-  // A host type is named for itself: what it is, is a host reference. A
-  // name for it (type Screen = Canvas) is that type.
+  // An enum is written out
   if (sym.kind === 'type') {
     const u = unwrap(sym.type)
-    // An enum is written out
-    if (u.kind === 'enum') return enumText(u)
-    return u.kind === 'host' && !u.optional && (name === undefined || u.name === name) ? 'host' : base
+    return u.kind === 'enum' ? enumText(u) : base
   }
   return base + typeCostAnnotation(sym.type)
 }
