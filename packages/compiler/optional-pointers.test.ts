@@ -457,6 +457,19 @@ describe('the pointer model, found in review', () => {
       }
     `)
     expect(x.f()).toBe(97)
+    const y = await run(`
+      data a: *[2]?*mut u32 = [mut 7; 2]
+      data b: *[2][2]*mut u32 = [[mut 7; 2]; 2]
+      export func f() -> u32 {
+        b[0][0].* = 8
+        return (if let p = a[1] { p.* } else { 0 }) * 100 + b[1][1].* * 10 + b[0][1].*
+      }
+    `)
+    expect(y.f()).toBe(777)
+    expect(errorsOf('data a: *[#]u32 = ["abc"; 2]')).toEqual(['cannot use a string literal among u32 elements — a string is bytes ([]u8); write the u32 elements as an array literal ([1, 2, 3])'])
+    expect(errorsOf('func f(p: *[2]u8, s: []u8) -> bool => p == s\nfunc g(p: *[2]u8, s: []u8) -> bool => p[..] == s')).toEqual([
+      "'==' cannot be applied to *[2]u8 and []u8: a pointer is no slice: compare p[..] == s",
+    ])
     expect(errorsOf('export func f(n: u32) -> *[1][1]*[1]u32 => &[[[n]]]')).toEqual(['an element of *[1][1]*[1]u32 is laid out at compile time: its values must be constants'])
     expect(errorsOf('func f(p: ?[*]u8, q: *[2]u8) -> bool => p == q\nfunc g(p: ?*[2]u8, q: *[2]u8) -> bool => p == q && p != none')).toEqual([
       "'==' cannot be applied to ?[*]u8 and *[2]u8: pointers of two types compare as numbers, (p as u32) == (q as u32)",

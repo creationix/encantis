@@ -3696,6 +3696,9 @@ class CheckContext {
         : null
       const element = innerType && unwrap(innerType)
       if (innerType) this.refuseNullableLiteral(ungrouped(expr.value), innerType)
+      // A string repeated among numbers is its bytes where a number is one
+      // byte, as among an array literal's elements.
+      if (innerType && shape.kind === 'pointer' && element?.kind === 'primitive') this.checkStringElements(expr.value, innerType, innerType, prefix)
       if (innerType && element && (element.kind === 'pointer' || element.kind === 'slice') && element.mutable) {
         this.requireMutLiteral(ungrouped(expr.value), innerType, prefix)
       }
@@ -8793,6 +8796,12 @@ class CheckContext {
       // Two pointers, one optional, are of one shape as plain ones are
       const pointers = unwrap(leftType).kind === 'pointer' && unwrap(rightType).kind === 'pointer'
       const plain = (t: ResolvedType): ResolvedType => ({ ...(unwrap(t) as PointerRT), mutable: false, optional: false, nullable: false })
+      // and a pointer is no slice: p[..] == s compares the slices.
+      const kinds = [unwrap(leftType).kind, unwrap(rightType).kind]
+      if (kinds.includes('pointer') && kinds.includes('slice')) {
+        this.error(expr.span.start, `${noOperator(expr.op, leftType, rightType)}: a pointer is no slice: compare p[..] ${expr.op} s`)
+        return
+      }
       if (pointers && !typeEquals(plain(leftType), plain(rightType))) {
         this.error(expr.span.start, `${noOperator(expr.op, leftType, rightType)}: pointers of two types compare as numbers, (p as u32) ${expr.op} (q as u32)`)
         return
