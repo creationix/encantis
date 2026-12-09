@@ -349,7 +349,11 @@ function removedForm(source: string, pos: number): string | null {
   if (here.startsWith(':') && /(^|\W)def\s+[a-z_]\w*$/.test(before)) return 'a def\'s type is written on its value: def x = 5:u32'
   if (/^\d/.test(here) && /(^|\W)memory\s+\d+$/.test(before)) return 'memory takes one size, its pages at the start: memory 1'
   if (/^data(?!\w)/.test(here) && /(^|\W)sizeof$/.test(before)) return 'sizeof data was removed'
-  if (here.startsWith('u{') && before.endsWith('\\')) return '\\u{...} escapes were removed: write the UTF-8 bytes, \\xHH each'
+  if (here.startsWith('u{') && before.endsWith('\\')) {
+    // In single quotes a codepoint is one character, not its UTF-8 bytes
+    const quote = source.lastIndexOf("'", pos) > source.lastIndexOf('"', pos)
+    return quote ? "\\u{...} escapes were removed: write the character itself, 'é', or its number" : '\\u{...} escapes were removed: write the UTF-8 bytes, \\xHH each'
+  }
   return null
 }
 

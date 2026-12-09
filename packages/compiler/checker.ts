@@ -8685,13 +8685,14 @@ class CheckContext {
     // None of an optional pointer or slice is written 0, the literal: nothing
     // computed is one, whatever its value.
     if ((to.kind === 'slice' || to.kind === 'pointer') && to.optional && from.kind === 'comptime_int' && !this.writtenZero(expr)) {
-      this.error(expr.span.start, `${prefix}cannot assign ${typeToString(actual)} to ${typeToString(expected)}: its none is the literal 0`)
+      const cast = to.kind === 'pointer' ? `, and only 'as' makes an address of a number (${addressCast(expr, from.value, this.source)} as ${typeToString(unwrapOptional(to))})` : ''
+      this.error(expr.span.start, `${prefix}cannot assign ${typeToString(actual)} to ${typeToString(expected)}: its none is the literal 0${cast}`)
       return
     }
     if (!elementwise && !typeAssignable(expected, fitting)) {
       const step = from.kind === 'comptime_int' && to.kind === 'primitive' && comptimeIntFits(from.value, to) ? stepOutside(to, from) : null
       const why = step ? `: one of its steps is ${typeToString(step)}`
-        : from.kind === 'comptime_int' && to.kind === 'pointer' ? `: only 'as' makes an address of a number (${this.source?.slice(expr.span.start, expr.span.end) ?? String(from.value)} as ${typeToString(expected)})`
+        : from.kind === 'comptime_int' && to.kind === 'pointer' ? `: only 'as' makes an address of a number (${addressCast(expr, from.value, this.source)} as ${typeToString(expected)})`
         : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}`
         : this.layoutHint(expr, actual, to) ?? reordered(from, to, typeToString(expected))
       const [shownActual, shownExpected] = shownApart(actual, expected)
@@ -15194,6 +15195,15 @@ function holdsAddress(type: ResolvedType | undefined): boolean {
 function countedElement(element: ResolvedType): ResolvedType | null {
   const kind = unwrap(element).kind
   return kind === 'slice' || kind === 'array' || kind === 'pointer' ? null : element
+}
+
+// A constant as it is written, to be cast to an address: in parentheses
+// where it is more than a literal or a name (256 + 4)
+function addressCast(expr: AST.Expr, value: bigint, source: string | undefined): string {
+  const e = ungrouped(expr)
+  if (!source) return String(value)
+  const text = source.slice(e.span.start, e.span.end)
+  return e.kind === 'LiteralExpr' || e.kind === 'IdentExpr' ? text : `(${text})`
 }
 
 // The integer type a constant has as an address or an offset from one: 32

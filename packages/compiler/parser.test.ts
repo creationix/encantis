@@ -851,6 +851,7 @@ describe('removed forms', () => {
     ['b"…"', 'data d = b"SGk="', 'base64 strings (b"…") were removed: write the bytes as a hex string, x"…"'],
     ['0o', 'def o = 0o17', 'octal literals (0o) were removed'],
     ['\\u{…}', 'data d = "\\u{41}"', '\\u{...} escapes were removed: write the UTF-8 bytes, \\xHH each'],
+    ["\\u{…} in single quotes", "def c = '\\u{df}'", "\\u{...} escapes were removed: write the character itself"],
     ['a template', 'func f(a: []u8) -> [][]u8 => &`a${a}`', 'template literals were removed: write the pieces as a list, &["Hi ", name, "!"]'],
     ['int(N)', 'func f(a: int(5)) -> u8 => 1', 'int(N) was removed: the type of a constant is not written'],
     ['float(N)', 'global g: float(1.5)', 'float(N) was removed'],

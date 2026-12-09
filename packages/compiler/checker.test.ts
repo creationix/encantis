@@ -4887,3 +4887,14 @@ describe('a look takes back what it said', () => {
     expect(errs(`${bad}func g(comptime T: type, p: *Bad(0), t: T) -> u32 => 0\n${use}`)).toEqual(alone)
   })
 })
+
+describe('an address from a number', () => {
+  const errs = (source: string) => typecheck(parse(source).module!, { source }).errors.map(e => e.message)
+
+  test('is made with as, which a message writes around the whole constant', () => {
+    expect(errs('func f() {\n  let p: *u8 = 256 + 4\n  let q: ?*u8 = 5\n  let r: *u8 = 64 as *u8\n  let s: ?*u8 = 0\n}')).toEqual([
+      "cannot assign int(260) to *u8: only 'as' makes an address of a number ((256 + 4) as *u8)",
+      "cannot assign int(5) to ?*u8: its none is the literal 0, and only 'as' makes an address of a number (5 as *u8)",
+    ])
+  })
+})
