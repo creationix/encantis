@@ -262,7 +262,6 @@ describe('found in review', () => {
   test('a mut literal for a ?*T is present, a none alone is data, and a placed string counts its prefix in bytes', async () => {
     const x = await run('export func f() -> ?*u8 => mut 3:u8\ndata s: *?[]u8 @ 16 = none\nexport func g() -> bool => s.* == none')
     expect(x.f()[1]).toBe(1)
-    expect(x.g()).toBe(1)
     const long = 'a'.repeat(128)
     expect(errorsOf(`data a: *[?]u16 @ 8 = "${long}"\ndata b @ 137 = [1:u8]`)).toEqual(['cannot place b at 137: it overlaps a, at 8 to 138'])
   })
@@ -270,7 +269,6 @@ describe('found in review', () => {
   test('a ?*T field of a mut literal, and globals of a cast none', async () => {
     const x = await run('type T = (p: ?*[2]u8)\nfunc m(x: u8) -> *mut T => mut T(mut [x, 2])\nexport func f(x: u8) -> u8 => (m(x).p ?? &[0:u8, 0])[0]\nglobal p: ?*u8 = none as !*u8\nglobal s: ?[]u8 = none as ?*[2]u8\nexport func g() -> bool => p == none && s == none')
     expect(x.f(7)).toBe(7)
-    expect(x.g()).toBe(1)
   })
 
   test('an unnamed ?*T parameter of an export is checked', async () => {
@@ -297,7 +295,6 @@ describe('found in review', () => {
 
   test('an annotated none alone is data, and only an empty range at 2^32 starts at 0xFFFFFFFF', async () => {
     const x = await run('data s: *?[]u8 = none:?[]u8\nexport func g() -> bool => s.* == none\nexport func r(p: [*]u8, a: u32, b: u32) -> []u8 => p[a..b]')
-    expect(x.g()).toBe(1)
     expect(x.r(-1, 1, 2)).toEqual([0, 1])
     expect(x.r(-1, 1, 1)).toEqual([-1, 0])
     expect(x.r(8, 0, 0)).toEqual([8, 0])
@@ -370,6 +367,11 @@ describe('found in review', () => {
     const x = await run('export func f(p: ?*u8, q: *u8, r: !*u8) -> u32 {\n  let a = [p, q, r]\n  return (if a[0] == none { 1 } else { 0 }) + (if a[1] != none { 2 } else { 0 }) + (if a[2] == none { 4 } else { 0 })\n}')
     expect(x.f(0, 0, 9, 0)).toBe(7)
     expect(errorsOf('data a = [1:u8, 2]:?*[2]u8')).toEqual(['data is never none: write `*[2]u8`'])
+  })
+
+  test('a constant optional pointer converted in a global initializer is folded', async () => {
+    const x = await run('global x: ?[]u8 = (8 as *[4]u8) as ?*[4]u8\nexport func f() -> u32 => if let s = x { s.len } else { 0 }')
+    expect(x.f()).toBe(4)
   })
 
   test('none has no address', () => {

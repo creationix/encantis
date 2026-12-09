@@ -3082,6 +3082,9 @@ function emitConversion(inner: string, fromType: ResolvedType, toType: ResolvedT
   const fromU = unwrap(fromType)
   if (toU.kind === 'pointer' && toU.optional && fromU.kind === 'pointer' && !fromU.optional) {
     if (!fromU.nullable) return `${inner} (i32.const 1)`
+    // (a constant is converted here: a global's initializer is one)
+    const known = /^\(i32\.const (-?\d+)\)$/.exec(inner)
+    if (known) return `${inner} (i32.const ${Number(known[1]) === 0 ? 0 : 1})`
     if (isSimple(inner)) return `${inner} (i32.ne ${inner} (i32.const 0))`
     if (!ctx) throw new Error('a !*T made a ?*T needs a scratch local')
     const tmp = scratchLocal(ctx, 'i32')
@@ -3093,6 +3096,13 @@ function emitConversion(inner: string, fromType: ResolvedType, toType: ResolvedT
     const len = RT.arrayLength(fromType)
     // An optional pointer to an array, none or not, into a ?[]T
     if (fromU.kind === 'pointer' && (fromU.optional || fromU.nullable) && len !== null) {
+      // Constants are converted here: a global's initializer is one
+      const parts = fromU.optional ? trySplitMultiValue(inner, 2) : [inner, inner]
+      const consts = parts?.map((part) => /^\(i32\.const (-?\d+)\)$/.exec(part))
+      if (consts && consts.every((c) => c !== null)) {
+        const present = Number((consts[1] as RegExpExecArray)[1]) !== 0
+        return present ? `${parts![0]} (i32.const ${len})` : '(i32.const -1) (i32.const -1)'
+      }
       if (!ctx) throw new Error('an optional pointer made a ?[]T needs scratch locals')
       const { setup, first, second } = fromU.optional ? heldPair(inner, ctx) : (() => {
         const tmp = scratchLocal(ctx, 'i32')
