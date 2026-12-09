@@ -525,11 +525,18 @@ describe('a length prefix', () => {
     expect(errorsOf('data a: *[2][?]u16 = [["abc"], ["de"]]')).toEqual([among, among])
     expect(errorsOf('data p: [*][2]u8 = "ab"')).toEqual(['cannot assign a string literal to [*][2]u8 — a string is bytes ([]u8); write the [2]u8 elements as an array literal'])
     expect(errorsOf('data r: *[2][2]u8 = [["a", "b"], ["cd"]]')).toEqual([])
+    expect(errorsOf('data p: [][]*[?]u16 = [["abc"]]')).toEqual(['cannot assign a string of 3 bytes to *[?]u16: it is no whole number of u16 elements'])
+  })
+
+  test('a value in an array spread among wider numbers is widened to them', async () => {
+    const x = await run('export func f(x: i32) -> i64 {\n  let s: []i64 = &[[1, x], 3]\n  return s[1] ?? 0\n}')
+    expect(x.f(-5)).toBe(-5n)
   })
 
   test('a repeat of a constant array among bytes stores nothing, however long', () => {
     const wat = modWat('export func f() -> u32 {\n  let s: []u8 = &[[0]; 1000000]\n  return s.len\n}')
     expect(wat).not.toContain('i32.store8')
+    expect(modWat('export func f(x: u8) -> u32 {\n  let s: []u8 = &[[x; 0]; 1000000]\n  return s.len\n}')).not.toContain('i32.store8')
   })
 
   test('counts wide numbers by their own width, and ends a *[!]T of them with a whole one', async () => {

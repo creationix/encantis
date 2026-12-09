@@ -3277,7 +3277,8 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
   const stored = (e: AST.Expr): boolean => {
     const inner = spread(e)
     if (!inner) return isRuntimeExpr(e, ctx)
-    return inner.kind === 'ArrayExpr' ? inner.elements.some(stored) : stored(inner.value)
+    // (a repeat of none has nothing to store, whatever it would repeat)
+    return inner.kind === 'ArrayExpr' ? inner.elements.some(stored) : (repeatCount(inner, ctx) ?? 0) > 0 && stored(inner.value)
   }
   if (expr.kind === 'RepeatExpr' && !inPlace(expr.value) && !stored(expr.value)) return
   const elements = expr.kind === 'ArrayExpr' ? expr.elements
@@ -3317,7 +3318,12 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
           parts.push(`(i32.const ${at})\n${value}\n(local.set $__slot_len)\n(i32.store)\n(i32.store (i32.const ${at + 4}) (local.get $__slot_len))`)
         }
       } else {
-        parts.push(storeToMemory(elemType, `(i32.const ${at})`, value, ctx, elem))
+        // A value in an array spread among numbers has no widening of its
+        // own recorded: it is widened here to the element (x: i32 in a
+        // []i64's [[1, x], 3])
+        const from = !ctx.coercions.has(elem) && u.kind === 'primitive' ? lookupExprType(elem, ctx) : null
+        const widened = from && typeToWasm(from).join() !== typeToWasm(elemType).join() ? emitConversion(value, from, elemType, ctx) : value
+        parts.push(storeToMemory(elemType, `(i32.const ${at})`, widened, ctx, elem))
       }
     }
   }
