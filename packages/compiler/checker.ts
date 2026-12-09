@@ -79,6 +79,8 @@ import {
   isValueArray,
   tableRow,
   framedArray,
+  countedArray,
+  countedHeader,
   totalElements,
   optionalOf,
   isOptional,
@@ -1672,26 +1674,25 @@ class CheckContext {
   looking = 0
   attempting = 0
 
-  // The elements of null-terminated arrays written while the module's types
-  // are declared, checked once they are (see noEnumIn)
-  private framedChecks: { element: ResolvedType; at: number }[] | null = []
+  // The elements of terminated arrays written while the module's types are
+  // declared, checked once they are (see terminatedElement)
+  private framedChecks: { element: ResolvedType; at: number; shown: string }[] | null = []
   // Sequences in memory whose element type was declared further down
   // Where a literal's address given for a !*T was refused (span ends)
   private nullableRefused = new Set<number>()
   private noSizeChecks: { type: AST.Type; element: ResolvedType; pointee?: boolean }[] | null = []
 
-  // A null-terminated array of what holds an enum by value, at any depth,
-  // is refused: the enum, or the element and the enum it holds.
-  private noEnumIn(element: ResolvedType, at: number): void {
+  // The elements of a terminated array are integers or plain pointers, each
+  // read as one word that is zero at its end (5.16).
+  private terminatedElement(element: ResolvedType, at: number, shown: string): void {
     if (this.framedChecks) {
-      this.framedChecks.push({ element, at })
+      this.framedChecks.push({ element, at, shown })
       return
     }
-    const held = heldIn(element, (t): t is ResolvedType => t.kind === 'enum' || (t.kind === 'named' && unwrap(t).kind === 'enum'))
-    if (!held) return
-    const shown = typeToString(element)
-    const holds = unwrap(element) === unwrap(held) ? '' : ` holds ${typeToString(held)}`
-    this.error(at, `a null-terminated array of an enum is not supported yet: ${shown}${holds}`)
+    const u = unwrap(this.resolveForwardRefsInType(element))
+    if (u === RECOVERY || unresolved(element)) return
+    if (u.kind === 'primitive' ? isInteger(u) && (byteSize(u) ?? 16) <= 8 : u.kind === 'pointer' && !isOptional(u)) return
+    this.error(at, `${shown}: the elements of a terminated array are integers or pointers, which end it where they are zero`)
   }
 
   // Whether a struct of `bytes` bytes fits a 32-bit memory; an error if not.
@@ -1720,7 +1721,7 @@ class CheckContext {
     }
     const framed = this.framedChecks ?? []
     this.framedChecks = null
-    for (const check of framed) this.noEnumIn(check.element, check.at)
+    for (const check of framed) this.terminatedElement(check.element, check.at, check.shown)
     const unsized = this.noSizeChecks ?? []
     this.noSizeChecks = null
     for (const check of unsized) {
@@ -3112,7 +3113,8 @@ class CheckContext {
       return
     }
     const limit = 1n << 32n
-    if (address < 0n || address >= limit || address + BigInt(size) > limit) {
+    const below = target.sizes?.length === 1 && target.sizes[0] === '#' ? BigInt(countedHeader(target.element)) : 0n
+    if (address < 0n || address >= limit || address - below + BigInt(size) > limit) {
       this.error(at.span.start, `cannot place ${decl.ident} at ${address}: its ${size} bytes do not fit in a 4 GiB memory`)
       return
     }
@@ -3121,7 +3123,14 @@ class CheckContext {
       this.error(at.span.start, `cannot place ${decl.ident} at ${address}: a ${typeToString(target.element)} is aligned to ${align} bytes`)
       return
     }
-    const start = Number(address)
+    // A counted array's address is its first element's: its header, the
+    // count and any padding, lies just below it (5.18)
+    const header = target.sizes?.length === 1 && target.sizes[0] === '#' ? countedHeader(target.element) : 0
+    if (address < BigInt(header)) {
+      this.error(at.span.start, `cannot place ${decl.ident} at ${address}: its count lies in the ${header} bytes before its elements, below address 0`)
+      return
+    }
+    const start = Number(address) - header
     const end = start + size
     const other = this.placedData.find((p) => start < p.end && p.at < end && size > 0 && p.end > p.at)
     if (other) {
@@ -3182,12 +3191,14 @@ class CheckContext {
     }
     const count = flat(lit, true)
     const framing = target.sizes?.length === 1 ? target.sizes[0] : null
-    if (framing !== '!' && framing !== '?') {
+    if (framing !== '!' && framing !== '?' && framing !== '#') {
       const known = table ? null : byteSize(target)
       return count !== null ? count * element : known
     }
     if (count === null) return null
     if (framing === '!') return (count + 1) * element
+    // *[#]T: its header, then the elements
+    if (framing === '#') return countedHeader(target.element) + count * element
     // [?]T: the count in LEB128, then the elements; a string's prefix
     // counts its bytes, as the packer writes it. Spread elements are not
     // counted here.
@@ -3693,25 +3704,15 @@ class CheckContext {
         this.requireMutLiteral(ungrouped(expr.value), innerType, prefix)
       }
     }
-    // The rows of a table are laid out apart from it, at compile time: a
-    // row or a cell known only at run time has no place to be stored. A
-    // framed or packed row is held as its pointer, which can be.
-    const row = tableRow(expected)
-    if (row && isValueArray(row.pointee as ArrayRT) && (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr')) {
-      for (const row of expr.kind === 'ArrayExpr' ? expr.elements : [expr.value]) {
-        if (!this.isConstantInitializer(row)) {
-          this.error(row.span.start, `a row of ${typeToString(expected)} is laid out at compile time: its values must be constants`)
-        }
-      }
-    }
     if (shape.kind === 'pointer' || shape.kind === 'slice') this.checkLiteralCount(expr, expected, prefix)
-    // So are the literals among the elements of a slice of slices, or of a
-    // pointer to framed arrays: codegen fills in an element that is known
-    // only at run time, but not what is inside one of them.
-    const framings = arrType.sizes?.filter(s => s === '!' || s === '?').length ?? 0
+    // The literals among the elements of a slice of slices, or of an array
+    // of pointers to arrays, are laid out apart, at compile time: codegen
+    // fills in an element that is known only at run time, but not what is
+    // inside one of them. Rows of an array of arrays lie in place.
+    const framings = arrType.sizes?.filter(s => s === '!' || s === '#').length ?? 0
     const of = unwrap(arrType.element)
-    const apart = !tableRow(expected) && framings <= 1 &&
-      (of.kind === 'slice' || of.kind === 'array' || (of.kind === 'pointer' && unwrap(of.pointee).kind === 'array'))
+    const apart = framings <= 1 &&
+      (of.kind === 'slice' || (of.kind === 'pointer' && unwrap(of.pointee).kind === 'array'))
     if (apart && (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr')) {
       for (const element of expr.kind === 'ArrayExpr' ? expr.elements : [expr.value]) {
         let inner = ungrouped(element)
@@ -4858,6 +4859,10 @@ class CheckContext {
         } else if (pointee?.kind === 'array' && pointee.sizes?.length === 1 && typeof pointee.sizes[0] === 'number') {
           elemType = this.rowOf(iterableType) ?? pointee.element
           if (pointee.sizes[0] > 0) indexType = primitive('u32', pointee.sizes[0])
+        } else if (pointee?.kind === 'array' && (framedArray(iterableType) || countedArray(iterableType))) {
+          // A terminated array is read up to its zero, a counted one over
+          // its count, read once (5.16)
+          elemType = pointee.element
         } else if (iterableType.kind === 'pointer' && pointee?.kind === 'array' && pointee.sizes !== null && pointee.sizes.length > 1 && pointee.sizes.every((s) => typeof s === 'number')) {
           // A packed *[NxM]T is walked by its rows, each the *[M]T that p[i]
           // is (#215).
@@ -5672,6 +5677,13 @@ class CheckContext {
           const pointee = this.resolveType(type.pointee)
           const held = unwrap(pointee)
           if (held.kind === 'array' && held.sizes !== null) this.refuseNoSize(type, held.element)
+          // A terminated array is read-only, and ends at an element that is
+          // zero: an integer, or a pointer (5.16)
+          if (framedArray(pointee) && type.mutable) {
+            this.error(type.span.start, `${typeText(type)} is no type: a terminated array is read-only, *[!]${typeToString(held.kind === 'array' ? held.element : held)} (write a buffer, then end it with a zero)`)
+            return pointer(pointee, false, type.optional, type.nullable)
+          }
+          if (framedArray(pointee) && held.kind === 'array') this.terminatedElement(held.element, type.span.start, typeText(type))
           // A pointee declared further down is looked at once it is
           else if (unresolved(pointee) || held.kind === 'forward_ref') this.noSizeChecks?.push({ type, element: pointee, pointee: true })
           return pointer(pointee, type.mutable, type.optional, type.nullable)
@@ -5681,11 +5693,12 @@ class CheckContext {
       }
 
       case 'IndexedType': {
-        // An array held as its pointer, framed ([!]T), is written right
-        // after its *: no other type is it (#84, #202)
-        const framed = type.specifiers.some((s) => s.kind === 'null')
+        // An array held as its pointer, terminated ([!]T) or counted
+        // ([#]T), is written right after its *: no other type is it (#84,
+        // #202)
+        const framed = type.specifiers.length > 0
         if (framed && this.pointee !== type) {
-          this.error(type.span.start, `${typeText(type)} is a framed array, held as its pointer: write *${typeText(type)}`)
+          this.error(type.span.start, `${typeText(type)} is ${type.specifiers[0].kind === 'null' ? 'a terminated' : 'a counted'} array, held as its pointer: write *${typeText(type)}`)
           // What was meant, so that its uses say nothing more
           return this.resolveTypeParts({ kind: 'PointerType', pointee: type, span: type.span })
         }
@@ -5728,24 +5741,18 @@ class CheckContext {
           sizes.push(type.size)
         }
 
-        // Add framing specifiers (! for null-terminated, ? for LEB prefix)
+        // Add framing specifiers (! for terminated, # for counted)
         for (const spec of type.specifiers) {
-          sizes.push(spec.kind === 'null' ? '!' : '?')
+          sizes.push(spec.kind === 'null' ? '!' : '#')
         }
 
-        // A null-terminated array ends at its first element whose bytes are
-        // all zero, and a value that holds an enum can be its zero without
-        // its bytes being zero (an enum's padding is never written).
-        if (sizes.includes('!')) this.noEnumIn(element, type.span.start)
 
-        // If only specifiers and no size, that's valid: [!]T, [?]T
+        // If only specifiers and no size, that's valid: [!]T, [#]T
         const result = array(element, sizes.length > 0 ? sizes : null)
         // An array has at most 4294967295 bytes, wherever it is: its size is
         // a u32 (sizeof), and so is the byte offset of every element a proven
-        // index reaches. Behind a pointer, an array of fixed arrays is a
-        // table, n row pointers (Nesting), each row an array of its own.
-        const table = this.pointee === type && sizes.length === 1 && typeof sizes[0] === 'number' && isRowArray(unwrap(element))
-        const bytes = table ? (sizes[0] as number) * 4 : arrayBytes(result)
+        // index reaches. An array of arrays is nested, its rows in place.
+        const bytes = arrayBytes(result)
         if (bytes !== null && bytes > MAX_ARRAY_BYTES) {
           this.error(type.span.start, arrayTooLarge(result, bytes))
           return RECOVERY
@@ -6869,7 +6876,7 @@ class CheckContext {
     }
 
     // Array/string literals against pointer/slice/framed-array target: allocate in data section
-    const isFramedArray = shape.kind === 'array' && shape.sizes?.some(s => s === '!' || s === '?')
+    const isFramedArray = shape.kind === 'array' && shape.sizes?.some(s => s === '!' || s === '#')
     // A tuple is not an array (2.7): (1, 2, 3) is no *[3]u8 and no [!]u8.
     // (A slice is its (ptr, len), which a tuple for one gives above.)
     if (expr.kind === 'TupleExpr' && (pointee?.kind === 'array' || isFramedArray)) {
@@ -8136,6 +8143,25 @@ class CheckContext {
         return pointer(u.pointee, u.mutable, false, true)
       }
 
+      // cstr_len(z): the number of elements of a *[!]T before its zero,
+      // found by a scan; cstr(z): the slice of them (5.16)
+      case 'cstr_len':
+      case 'cstr': {
+        if (args.length !== 1) {
+          this.error(expr.span.start, `${name} expects 1 argument, got ${args.length}`)
+          return RECOVERY
+        }
+        const type = this.inferExpr(args[0].value)
+        if (type === RECOVERY) return RECOVERY
+        const framed = unwrap(type).kind === 'pointer' && !isOptional(type) ? framedArray(type) : null
+        if (!framed) {
+          this.error(args[0].value.span.start, `${name} takes a terminated array (*[!]T), got ${typeToString(type)}`)
+          return RECOVERY
+        }
+        this.types.set(typeKey(expr.span.start, 'BuiltinCall'), type)
+        return name === 'cstr' ? slice(framed.element) : primitive('u32')
+      }
+
       case 'mul_hi': {
         if (args.length !== 2) {
           this.error(expr.span.start, `mul_hi expects 2 arguments, got ${args.length}`)
@@ -8319,15 +8345,17 @@ class CheckContext {
     if ((left.kind === 'pointer' && isOptional(left)) || (right.kind === 'pointer' && isOptional(right))) return null
     const said = noOperator(op, leftType, rightType)
     if (plain(left) && plain(right)) {
-      return op === '-' ? `${said}: the distance between two pointers is the difference of their addresses, (q as u32) - (p as u32)` : `${said}: a pointer moves by a number of bytes`
+      return op === '-' ? `${said}: there is no pointer difference: subtract their addresses, (q as u32) - (p as u32)` : `${said}: a pointer moves by a number of elements`
     }
     if (plain(right)) return op === '+' ? `${said}: write the pointer first, p + n` : `${said}: a pointer moves by + and - alone`
     if (op !== '+' && op !== '-') return `${said}: a pointer moves by + and - alone`
     const target = (left as PointerRT).pointee
     const held = unwrap(target)
     if (held.kind !== 'array' || held.sizes !== null) {
-      return `${said}: only a many-pointer moves by bytes (cast it, as [*]${typeToString(held.kind === 'array' ? held.element : target)})`
+      return `${said}: only a many-pointer moves (cast it, as [*]${typeToString(held.kind === 'array' ? held.element : target)})`
     }
+    // It moves by elements, so an element has a size
+    if (byteSize(held.element) === 0) return `${said}: a many-pointer to ${typeToString(held.element)}, which has no size, can't be moved`
     return null
   }
 
@@ -8747,6 +8775,25 @@ class CheckContext {
       else this.error(expr.span.start, noOperator(expr.op, leftType, rightType), this.rowNote(expr.span.start, leftType, rightType))
       return
     }
+    // A pointer compares with a pointer of its own type alone, by its
+    // address: == and != for any, and the order of the addresses for a
+    // many-pointer. Anything else compares addresses as numbers, p as u32.
+    const pointerSide = (type: ResolvedType) => unwrap(type).kind === 'pointer'
+    if (COMPARISON_OPS.has(expr.op) && (pointerSide(leftType) || pointerSide(rightType))) {
+      const said = noOperator(expr.op, leftType, rightType)
+      if (!pointerSide(leftType) || !pointerSide(rightType)) {
+        this.error(expr.span.start, `${said}: a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) ${expr.op} n`)
+        return
+      }
+      if (expr.op !== '==' && expr.op !== '!=' && (pointeeArray(leftType)?.sizes !== null || pointeeArray(rightType)?.sizes !== null)) {
+        this.error(expr.span.start, `${said}: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) ${expr.op} (q as u32)`)
+        return
+      }
+      if (typeAssignable(leftType, rightType)) this.coerce(expr.right, rightType, leftType)
+      else if (typeAssignable(rightType, leftType)) this.coerce(expr.left, leftType, rightType)
+      else this.error(expr.span.start, `${said}: pointers of two types compare as numbers, (p as u32) ${expr.op} (q as u32)`)
+      return
+    }
     const check = (operand: AST.Expr, type: ResolvedType): boolean => {
       const t = unwrap(type)
       if (t.kind === 'pointer' || t.kind === 'func') return true
@@ -9142,16 +9189,13 @@ class CheckContext {
     if (expr.op === '&' && expr.operand.kind === 'IndexExpr') {
       const addr = this.addressOfIndex(expr.operand)
       if (addr) return addr
-      // An element of a *[!]T would be checked against the length its scan
-      // finds: no address is given for one, which a slice of it has.
+      // A *[!]T or a *[#]T is not indexed: a slice of it is (framedIndex)
       const object = this.exprTypes.get(expr.operand.object)
-      const framed = object && pointeeArray(object)
-      if (object && framed && framed.sizes?.length === 1 && framed.sizes[0] === '!') {
-        const text = this.textOf(expr.operand.object) ?? exprText(expr.operand.object) ?? 'z'
-        this.error(expr.span.start, `cannot take the address of an element of ${typeToString(object)}: make a slice of it first, (${text}.ptr, ${text}.len), and take the address of the slice's element`)
+      if (object && (framedArray(object) || countedArray(object))) {
+        const element = this.framedIndex(expr.operand, unwrap(object))
         this.inferIndexValue(expr.operand.index)
         const u = unwrap(object)
-        return pointer(framed.element, u.kind === 'pointer' && !!u.mutable, true)
+        return pointer(element, u.kind === 'pointer' && !!u.mutable, true)
       }
     }
     const said = this.errorsReported
@@ -9332,22 +9376,18 @@ class CheckContext {
     if (this.packedRow(e)) return true
     if (e.kind === 'IndexExpr') {
       const object = this.exprTypes.get(e.object)
-      const framed = object && pointeeArray(object)
-      if (framed && framed.sizes?.length === 1 && framed.sizes[0] === '!') return false
+      if (object && (framedArray(object) || countedArray(object))) return false
     }
     const type = this.exprTypes.get(e)
     return !!type && this.placeAddress(e, type) !== null
   }
 
-  // .len of a *[!]T is found by a scan; a *[?]T's length prefix is not read
-  // yet.
+  // A *[!]T has no .len: its length is found by a scan, which is written
+  // (cstr_len). A *[#]T's .len is its count.
   private lengthRead(expr: AST.MemberExpr, objType: ResolvedType): void {
-    this.scannable(expr.span.start, objType)
-    const u = unwrap(objType)
-    const array = u.kind === 'pointer' ? unwrap(u.pointee) : u
-    if (array.kind === 'array' && array.sizes?.[0] === '?') {
-      this.error(expr.span.start, `.len of ${typeToString(objType)} is not supported yet: its length prefix is not read`)
-    }
+    if (!framedArray(objType)) return
+    const text = this.textOf(expr.object) ?? 'z'
+    this.error(expr.span.start, `${typeToString(objType)} has no .len: its length is found by a scan for its zero, cstr_len(${text})`)
   }
 
   // An optional pointer or slice may be none: it is resolved with if let or
@@ -9609,6 +9649,21 @@ class CheckContext {
       mutable = !!(objType as { mutable?: boolean }).mutable
       if (!expr.end) this.error(expr.span.start, `a range on a many-pointer needs an end: it has no length`)
       proven = true
+    } else if (countedArray(objType)) {
+      // s[..] is the slice of a counted array's elements, its count read
+      // once and the whole span checked (5.16); a part of it is a range of
+      // that slice.
+      elem = (pointee as ArrayRT).element
+      mutable = !!(objType as { mutable?: boolean }).mutable
+      if (expr.start || expr.end) {
+        const text = this.textOf(expr.object) ?? 's'
+        this.error(expr.span.start, `a counted array is made a slice whole, ${text}[..]: take a range of that, ${text}[..][a..b]`)
+      }
+      proven = true
+    } else if (framedArray(objType)) {
+      const text = this.textOf(expr.object) ?? 'z'
+      this.error(expr.span.start, `cannot take a range of ${typeToString(objType)}: make it a slice with cstr(${text})`)
+      return RECOVERY
     } else if (pointee?.kind === 'array' && pointee.sizes?.length === 1 && typeof pointee.sizes[0] === 'number') {
       elem = pointee.element
       mutable = !!(objType as { mutable?: boolean }).mutable
@@ -9693,17 +9748,20 @@ class CheckContext {
     const valueType = unwrap(this.inferExpr(value))
     const isScalar = valueType.kind === 'primitive' || valueType.kind === 'comptime_int' || valueType.kind === 'comptime_float'
     if (isScalar) {
-      // A number fills no pointers: `t[..] = 0` would point every row of a
-      // table at the address 0. A plain pointer element still takes an
-      // address written as one (`0 as *u8`), and an optional one takes 0 as none.
+      // A number fills no pointers: `t[..] = 0` would point every element
+      // at the address 0. A plain pointer element still takes an address
+      // written as one (`0 as *u8`), and an optional one takes 0 as none.
+      // Nor does it fill rows, which are arrays: each row is filled.
       const ptr = unwrap(cell)
+      const t = exprText(target.object) ?? 't'
+      const n = exprText(value) ?? 'n'
       if (valueType.kind === 'comptime_int' && ptr.kind === 'pointer' && !isOptional(ptr)) {
-        const t = exprText(target.object) ?? 't'
-        const n = exprText(value) ?? 'n'
-        this.error(value.span.start, tableRow(dst)
-          ? `a fill of ${t}'s rows takes a row pointer, not a number: to fill each row, write for row in ${t} { row[..] = ${n} }`
-          : `a fill of pointers takes a pointer, not a number: for an address, write ${n} as ${typeToString(cell)}`)
+        this.error(value.span.start, `a fill of pointers takes a pointer, not a number: for an address, write ${n} as ${typeToString(cell)}`)
         this.inferExpr(value)
+        return
+      }
+      if (ptr.kind === 'array' && isValueArray(ptr)) {
+        this.error(value.span.start, `a fill of ${t}'s rows takes a row, ${typeToString(cell)}, not a number: to fill each row, write for i in ${t}.len { ${t}[i][..] = ${n} }`)
         return
       }
       fill()
@@ -9953,35 +10011,25 @@ class CheckContext {
     const container = this.exprTypes.get(target.object)
     this.error(target.index.span.start, container && unwrap(container).kind === 'slice'
       ? `writing to an element of a slice needs its index checked: use if let on its address (&s[i])`
-      : container && framedArray(container)
-      ? `writing to an element of ${typeToString(container)} needs its index checked: its length is only found at run time, by a scan`
       : `writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])`)
   }
 
   // An index into a null-terminated *[!]T (or [!]T): its length is only
   // found at run time, by a scan for the zero element at its end, so no index
   // is known to be in range, a constant one either, as on a slice.
-  private framedIndex(expr: AST.IndexExpr, objType: ResolvedType, unproven: (elem: ResolvedType, problem: string, why?: string) => ResolvedType): ResolvedType {
-    const framed = framedArray(objType) as ArrayRT
-    this.scannable(expr.span.start, objType)
-    const shown = typeToString(pointer(framed))
-    const idx = this.evalComptimeExpr(expr.index)
-    return idx?.kind === 'int'
-      ? unproven(framed.element, `index ${idx.value} on ${shown}`, `: its length is only found at run time, by a scan`)
-      : unproven(framed.element, `runtime index on ${shown}`)
+  // A *[!]T is read by a loop, or made a slice by a scan (cstr); a *[#]T
+  // is made a slice of its count first, s[..]. Neither is indexed (5.16).
+  private framedIndex(expr: AST.IndexExpr, objType: ResolvedType): ResolvedType {
+    const array = (framedArray(objType) ?? countedArray(objType)) as ArrayRT
+    const text = this.textOf(expr.object) ?? 's'
+    const shown = typeToString(objType.kind === 'array' ? pointer(array) : objType)
+    this.error(expr.span.start, framedArray(objType)
+      ? `cannot index ${shown}: loop over it (for x in ${text}), or make it a slice with cstr(${text})`
+      : `cannot index ${shown}: make it a slice of its count first, ${text}[..][i]`)
+    return array.element
   }
 
-  // The length of a *[!]T is the number of elements before the first one
-  // whose bytes are all zero: a scan reads each element as one integer, so
-  // it has to be 1, 2, 4 or 8 bytes wide.
-  private scannable(offset: number, objType: ResolvedType): void {
-    const framed = framedArray(objType)
-    if (!framed) return
-    const element = tableRow(objType) ?? framed.element
-    const width = byteSize(element)
-    if (width === 1 || width === 2 || width === 4 || width === 8) return
-    this.error(offset, `cannot find the length of ${typeToString(pointer(framed))}: the scan for its zero end needs elements of 1, 2, 4 or 8 bytes`)
-  }
+
 
   inferIndex(expr: AST.IndexExpr): ResolvedType {
     // if let and ?? resolve the index they are given, not one it is taken
@@ -10061,11 +10109,7 @@ class CheckContext {
 
     if (objType.kind === 'array') {
       // A [!]T is held as its pointer, and indexed as a *[!]T is.
-      if (framedArray(objType)) return this.framedIndex(expr, objType, unproven)
-      if (objType.sizes?.[0] === '?') {
-        this.error(expr.span.start, `indexing ${typeToString(objType)} is not supported yet: its length prefix is not read`)
-        return objType.element
-      }
+      if (framedArray(objType) || countedArray(objType)) return this.framedIndex(expr, objType)
       // Multi-dimensional: [N,M]T indexed once returns *[M]T
       if (objType.sizes && objType.sizes.length > 1) {
         const remainingDims = objType.sizes.slice(1)
@@ -10128,10 +10172,8 @@ class CheckContext {
           } else if (idx.value < 0n || idx.value >= BigInt(n)) {
             this.error(expr.index.span.start, `index ${idx.value} out of bounds for ${shown}`)
           }
-        } else if (framedArray(objType)) {
-          return this.framedIndex(expr, objType, unproven)
-        } else if (sizes?.[0] === '?') {
-          this.error(expr.span.start, `indexing ${typeToString(objType)} is not supported yet: its length prefix is not read`)
+        } else if (framedArray(objType) || countedArray(objType)) {
+          return this.framedIndex(expr, objType)
         }
         return packed ? elem : row ?? elem
       }
@@ -13485,7 +13527,7 @@ export const BUILTIN_NAMES: ReadonlySet<string> = new Set([
   'sqrt', 'ceil', 'floor', 'trunc', 'nearest', 'copysign',
   'min', 'max', 'abs',
   'clz', 'ctz', 'popcnt',
-  'sizeof', 'mul_hi', 'nullable',
+  'sizeof', 'mul_hi', 'nullable', 'cstr_len', 'cstr',
 ])
 
 // === Generics helpers ===
@@ -13858,7 +13900,7 @@ function indexedSize(type: AST.IndexedType): string {
   if (type.manyPointer) return '*'
   if (type.size === 'expr') return lengthText(type.length as AST.Expr)
   if (type.size !== null) return `${type.size}`
-  return type.specifiers.map((s) => (s.kind === 'null' ? '!' : '?')).join('')
+  return type.specifiers.map((s) => (s.kind === 'null' ? '!' : '#')).join('')
 }
 
 // A type as it was written, for a message
@@ -16064,7 +16106,7 @@ function constOf(type: ResolvedType, target: ResolvedType): boolean {
 function wantsAddress(type: ResolvedType): boolean {
   const t = unwrap(type)
   return t.kind === 'pointer' || t.kind === 'slice' ||
-    (t.kind === 'array' && !!t.sizes?.some((s) => s === '!' || s === '?'))
+    (t.kind === 'array' && !!t.sizes?.some((s) => s === '!' || s === '#'))
 }
 
 // An array written out, element by element or as a repeat: passed for a

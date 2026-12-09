@@ -53,8 +53,8 @@ type Entry = (key: *[!]u8, bytes: *[3]u8, code: u8)
 data entries: *[2]Entry = [("ab", "xyz", 1), Entry("hij", [7, 8, 9], 2)]
 
 test "a pointer field points at its own literal too" {
-  assert entries[0].key.len == 2       // scanned for the zero byte "ab" ends with
-  assert entries[1].key.len == 3
+  assert cstr_len(entries[0].key) == 2 // scanned for the zero byte "ab" ends with
+  assert cstr_len(entries[1].key) == 3
   assert entries[0].bytes[2] == 'z'
   assert entries[1].bytes[1] == 8
   assert entries[1].code == 2

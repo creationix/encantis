@@ -667,11 +667,11 @@ A string is written in double quotes and holds UTF-8 text: `"hello"`, `"héllo"`
 | `\\` `\"` `\'` | a backslash, a double quote, a single quote (`"don't"` needs no escape) |
 | `\xHH` | the one byte `HH`, two hex digits in either case: `"\xE9"` is one byte, which need not be valid UTF-8 |
 
-Any other character after a backslash is a syntax error, `\0` among them: a zero byte is `\x00`. A string may hold one. As a `*[!]u8` its length is still what the scan for the zero end finds, so `"ab\x00cd"` there has `.len` 2, while as the `*[5]u8` it is by itself it has 5. A character outside ASCII is written as itself, or as its UTF-8 bytes, `\xHH` each: `"é"` is `"\xC3\xA9"`.
+Any other character after a backslash is a syntax error, `\0` among them: a zero byte is `\x00`. A string may hold one. As a `*[!]u8` it still ends at its first zero, so `"ab\x00cd"` there has `cstr_len` 2, while as the `*[5]u8` it is by itself it has `.len` 5. A character outside ASCII is written as itself, or as its UTF-8 bytes, `\xHH` each: `"é"` is `"\xC3\xA9"`.
 
 A hex string, `x"…"` (double quotes only), writes bytes rather than text: it holds hex digits, two to a byte, either case, with whitespace allowed between bytes: `x"9d61 b19d"` is the four bytes 0x9D, 0x61, 0xB1, 0x9D. Between the quotes stand only hex digits and whitespace: an odd number of digits, a byte's two digits split by whitespace (`x"a bc"`) and a comment (`x"de /* note */ ad"`) are each a syntax error at the literal, `x"abc" is no hex string`, wherever it is written.
 
-A string is bytes in memory: the compiler lays them out in the data section ([9.0](#90-data-layout)) when it builds the module, and the string's value is their address. A string is constant: nothing writes it, and equal strings may share their bytes. With nothing to give it a type (`let s = "abc"`, the source of `buf[0..3] = "abc"`, a branch of an untyped `if`), a string is a `*[N]u8`, a pointer to its N bytes, whose `.len` is N. It converts to the pointer and slice types of bytes: a `[]u8` (its address and length), a `[*]u8`, and a `*[!]u8`, for which it is laid out with a zero byte after it ([2.5](#25-pointer-types)). `mut "abc"` is a `*mut [3]u8`, a writable copy of its own ([The `mut` Keyword on Literals](#the-mut-keyword-on-literals)).
+A string is bytes in memory: the compiler lays them out in the data section ([9.0](#90-data-layout)) when it builds the module, and the string's value is their address. A string is constant: nothing writes it, and equal strings may share their bytes. With nothing to give it a type (`let s = "abc"`, the source of `buf[0..3] = "abc"`, a branch of an untyped `if`), a string is a `*[N]u8`, a pointer to its N bytes, whose `.len` is N. It converts to the pointer and slice types of bytes: a `[]u8` (its address and length), a `[*]u8`, a `*[!]u8`, for which it is laid out with a zero byte after it, and a `*[#]u8`, for which it is laid out after its length, a `u32` ([2.5](#25-pointer-types)). `mut "abc"` is a `*mut [3]u8`, a writable copy of its own ([The `mut` Keyword on Literals](#the-mut-keyword-on-literals)).
 
 <!-- spec:begin compile -->
 
@@ -692,7 +692,7 @@ test "strings" {
   assert "é".len == 2
   assert "\xE9".len == 1
   assert "é"[1] == 0xA9 && "\xC3\xA9"[1] == 0xA9
-  assert "ab\x00cd".len == 5 && cut.len == 2
+  assert "ab\x00cd".len == 5 && cstr_len(cut) == 2
   assert count("a\tb\tc", '\t') == 2
   assert count("two
 lines", '\n') == 1
@@ -926,7 +926,7 @@ Nothing is laid out in memory unless the source says so. A literal is laid out i
 - an array literal written `mut` where a mutable pointer or slice is wanted ([The `mut` Keyword on Literals](#the-mut-keyword-on-literals));
 - the value of a `data` declaration ([3.2](#32-data-declarations-data)).
 
-What is inside a literal that is laid out is laid out with it where its type is a pointer or a slice: the rows of a table, the elements of a slice of slices, a slice field of a struct. An array literal anywhere else where a pointer or a slice is wanted is an error that shows it written with `&`: `sum([1, 2, 3])`, for `sum(xs: []u32)`, is ``a literal is laid out in memory only where written so: write `&[1, 2, 3]` for a []u32``. So is a tuple or a constructor where a pointer to its struct is wanted: `(1, 2)` for a `*Point` is ``cannot assign (int(1), int(2)) to *Point: write `&(1, 2)` to lay it out in memory``. A number where a pointer is wanted is refused, never laid out: only `as` makes an address of one ([An address from a number](#25-pointer-types)).
+What is inside a literal that is laid out is laid out with it where its type is a pointer or a slice: what the elements of an array of pointers point at, the elements of a slice of slices, a slice field of a struct. An array literal anywhere else where a pointer or a slice is wanted is an error that shows it written with `&`: `sum([1, 2, 3])`, for `sum(xs: []u32)`, is ``a literal is laid out in memory only where written so: write `&[1, 2, 3]` for a []u32``. So is a tuple or a constructor where a pointer to its struct is wanted: `(1, 2)` for a `*Point` is ``cannot assign (int(1), int(2)) to *Point: write `&(1, 2)` to lay it out in memory``. A number where a pointer is wanted is refused, never laid out: only `as` makes an address of one ([An address from a number](#25-pointer-types)).
 
 <!-- spec:begin compile -->
 
@@ -1085,13 +1085,13 @@ test "a tuple's constant parts are written once, as an array's are" {
 
 <!-- spec:end -->
 
-A literal laid out apart from the one it is in, an element of a slice of slices (`[][]i32`), what an element of an array of pointers points at (`*[2]*[3]i32 = [[1, 2, 3], [4, 5, 6]]`, `*[2][*]u8 = ["ab", "cd"]`: each element is the address of its literal) or a row of a table ([2.5](#nesting)), is laid out when the program is compiled, so its values must be constants: `let t: [][]i32 = [[a, 2], [3]]` is an error (`an element of [][]i32 is laid out at compile time: its values must be constants`). An element that is a value and not a literal (a variable, a call's result) is a run-time part of the one cell: `[decimal(n), "!"]` given for a `[][]u8` is a cell of two slices, the first stored each time the literal is evaluated and the second a constant string's address and length.
+A literal laid out apart from the one it is in, an element of a slice of slices (`[][]i32`), what an element of an array of pointers points at (`*[2]*[3]i32 = [[1, 2, 3], [4, 5, 6]]`, `*[2][*]u8 = ["ab", "cd"]`: each element is the address of its literal), is laid out when the program is compiled, so its values must be constants: `let t: [][]i32 = [[a, 2], [3]]` is an error (`an element of [][]i32 is laid out at compile time: its values must be constants`). An element that is a value and not a literal (a variable, a call's result) is a run-time part of the one cell: `[decimal(n), "!"]` given for a `[][]u8` is a cell of two slices, the first stored each time the literal is evaluated and the second a constant string's address and length.
 
 #### The `mut` Keyword on Literals
 
-A literal is constant unless it is written with `mut`, wherever it is: where a mutable pointer or slice is wanted, a literal without `mut` is an error that shows it written with the keyword. `let buf: []mut u8 = [0:u8; 20]` is ``a literal is constant: write `mut [0:u8; 20]` for a []mut u8``; the same goes for `data s: []mut i32 = [20, 8]`, an argument `"abc"` for a `[]mut u8` parameter (`mut "abc"`), a slice field of a struct (`Buf(mut [0:u8; 4], 0)`), an element of a slice of mutable slices (`data q: *[2][]mut u8 = [mut "ab", mut "cd"]`), the table literal of a `*mut [N][M]T` and a list of slices for a `[]mut []u8` (`mut ["a", x, "b"]`). The receiver of a method call is shown in parentheses, ``receiver: a literal is constant: write `(mut "abc")` for a []mut u8``, as `mut` goes on the literal itself: `mut "abc".fill()` would be `mut` of the call, and is a syntax error that says so. Only where a mutable pointer or slice is wanted: the fallback of `??` is given for what the whole is given for ([4.7](#the--operator)), so in `println(digits[i..] ?? "")`, with `digits` a `*mut [24]u8` and `println` taking a `[]u8`, `""` needs no `mut`.
+A literal is constant unless it is written with `mut`, wherever it is: where a mutable pointer or slice is wanted, a literal without `mut` is an error that shows it written with the keyword. `let buf: []mut u8 = [0:u8; 20]` is ``a literal is constant: write `mut [0:u8; 20]` for a []mut u8``; the same goes for `data s: []mut i32 = [20, 8]`, an argument `"abc"` for a `[]mut u8` parameter (`mut "abc"`), a slice field of a struct (`Buf(mut [0:u8; 4], 0)`), an element of a slice of mutable slices (`data q: *[2][]mut u8 = [mut "ab", mut "cd"]`), the literal of a `*mut [N][M]T` and a list of slices for a `[]mut []u8` (`mut ["a", x, "b"]`). The receiver of a method call is shown in parentheses, ``receiver: a literal is constant: write `(mut "abc")` for a []mut u8``, as `mut` goes on the literal itself: `mut "abc".fill()` would be `mut` of the call, and is a syntax error that says so. Only where a mutable pointer or slice is wanted: the fallback of `??` is given for what the whole is given for ([4.7](#the--operator)), so in `println(digits[i..] ?? "")`, with `digits` a `*mut [24]u8` and `println` taking a `[]u8`, `""` needs no `mut`.
 
-`mut` makes the literal writable and its own, shared with no other literal: what it lays out apart too, the rows of a table (`data t: *mut [2][3]i32 = mut [[0; 3]; 2]` is two rows of zeros), the elements of a slice of slices (`mut [[1, 2], [1, 2]]` for a `[][]mut u8`) and the slice fields of its structs. `mut` goes before a literal: a number, a string, an array or a tuple, a tuple given for a struct among them, and a constructor, which is a tuple literal too: `data spot = mut Point(1, 2)` is `data spot: *mut Point = mut (1, 2)`. Before another call it is an error (`mut goes before a literal (an array, a string, a tuple or a constructor), not before f(1)`), and before anything else a syntax error.
+`mut` makes the literal writable and its own, shared with no other literal: what it lays out apart too, what the elements of an array of pointers point at (`data t: *mut [2]*mut [3]i32 = mut [[0; 3]; 2]` is two rows of zeros of their own), the elements of a slice of slices (`mut [[1, 2], [1, 2]]` for a `[][]mut u8`) and the slice fields of its structs. `mut` goes before a literal: a number, a string, an array or a tuple, a tuple given for a struct among them, and a constructor, which is a tuple literal too: `data spot = mut Point(1, 2)` is `data spot: *mut Point = mut (1, 2)`. Before another call it is an error (`mut goes before a literal (an array, a string, a tuple or a constructor), not before f(1)`), and before anything else a syntax error.
 
 `&` before a literal lays it out as a constant cell, `mut` as a writable one, for every literal: a number, a tuple, a constructor, an array or a string. A string is always in memory, so `mut "hello"` is a `*mut [5]u8`, and `&"abc"` is the `*[3]u8` that `"abc"` is, wherever it is given. `&[1, 2, 3]` is a `*[3]i32`, `&(1.0, 2.0)` a `*(f64, f64)`, `&Point(1, 2)` a `*Point` and `&0:u32` a `*u32`: writing through any of them is refused like a write through any const pointer (`cannot write through const pointer`), and given for a `*mut T` each is ``a literal is constant: write `mut [1, 2]` for a *mut [2]i32``. `mut` before a literal where a pointer or a slice is wanted lays it out in a writable cell of its own and is that `*mut T` or `[]mut T` (given for a const one, it is a writable cell used as a const one): `mut 5` for a `*mut u32`, `mut (1, 2)` and `mut Point(1, 2)` for a `*mut Point`, `mut [0:u8; 3]` for a `[]mut u8`. An array needs no type to be laid out: `mut [1, 2, 3]` alone is a `*mut [3]i32`. Inside a literal that is laid out, a part given for a pointer is laid out apart the same way, and the part is its address: `data ps: *[2]*mut u32 = [mut 5, mut 6]` holds the addresses of two cells, and `&[mut 4]` for a `*[1]*mut u32` is a constant cell that points at a writable one. What a const `&` literal holds is constant as it is: `&["x"]` for a `*[1][]mut u8` needs `&[mut "x"]`. Each `mut` cell is one for its place in the source, kept from one evaluation to the next ([Literals in Memory](#literals-in-memory)). `&mut` before a literal is no spelling of its own: ``drop the &: `mut (1, 2)` is a writable cell of its own already``.
 
@@ -1924,7 +1924,7 @@ test "a value is copied, a reference shares" {
 
 `[N]T` is N elements of `T`, held by value: like a tuple, it is N times the wasm values of `T` (`[4]u8` is four `i32`s, `[2]u128` four `i64`s), in no memory. It is copied when it is passed, returned or assigned.
 
-**Lengths.** A length is a compile-time constant: a number, a `def` (`def size = 64` makes `[size]u8` and `*mut [size]u8` types), a comptime value parameter ([8.7](#87-comptime-value-parameters)), `sizeof` of a type ([10.4](#104-sizes)), the `.len` of a `*[N]T`, a cast of a constant (`[4 as u32]u8`), or arithmetic on these, `[k * 2]u8`, `[sizeof(Pt) * 4]u8`. In a signature, a length reads the function's comptime parameters and none of its others: beside `p: *[4]u32`, a parameter `q: *[p.len]u32` is `array length must be a compile-time constant` (in the body, `*[p.len]u32` is a `*[4]u32`). A length is computed exactly, as no type, and the type has the number in it: `[2 + 2]u8` is `[4]u8`. A number with a radix prefix is a length too, `[0x10]u8` is sixteen bytes. A length is at least 0 (`[0]u8` holds nothing; `array length cannot be negative: it is -1`), an integer (`array length must be an integer: it is float(2)`) and at most 4294967295 (`*[4294967296]u8` is `array length 4294967296 is too large: an array has at most 4294967295 elements`), and an array, wherever it is (in registers, in memory or behind a pointer), has at most 4294967295 bytes: `sizeof` of an array is a `u32`, and so is the byte offset of every element a proven index reaches. `*[1000000000]u64` is `array [1000000000]u64 is too large: 8000000000 bytes, more than the 4294967295 a 32-bit memory addresses`. So does a struct, whose `sizeof` and field offsets are `u32`s too: `(a: [4294967295]u8, b: u8)` is `type (a: [4294967295]u8, b: u8) is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses`, where it is written. Behind a pointer or a slice, an array of fixed arrays is a table ([Nesting](#nesting)), `n` row pointers, so its size is theirs: `*[65536][65537]u8` is 65536 pointers to rows of 65537 bytes, as `*[65536]*[65537]u8` is. A typed constant is what it is in any expression: `[300:u8]u8` is `cannot assign int(300) to u8`, and `[~0:u8]u8` is `[255]u8`. A length that divides by zero, `[64 / 0]u8`, is `array length divides by zero`. `[n - 1]u8` (or `[n-1]u8`) is one shorter than `[n]u8`.
+**Lengths.** A length is a compile-time constant: a number, a `def` (`def size = 64` makes `[size]u8` and `*mut [size]u8` types), a comptime value parameter ([8.7](#87-comptime-value-parameters)), `sizeof` of a type ([10.4](#104-sizes)), the `.len` of a `*[N]T`, a cast of a constant (`[4 as u32]u8`), or arithmetic on these, `[k * 2]u8`, `[sizeof(Pt) * 4]u8`. In a signature, a length reads the function's comptime parameters and none of its others: beside `p: *[4]u32`, a parameter `q: *[p.len]u32` is `array length must be a compile-time constant` (in the body, `*[p.len]u32` is a `*[4]u32`). A length is computed exactly, as no type, and the type has the number in it: `[2 + 2]u8` is `[4]u8`. A number with a radix prefix is a length too, `[0x10]u8` is sixteen bytes. A length is at least 0 (`[0]u8` holds nothing; `array length cannot be negative: it is -1`), an integer (`array length must be an integer: it is float(2)`) and at most 4294967295 (`*[4294967296]u8` is `array length 4294967296 is too large: an array has at most 4294967295 elements`), and an array, wherever it is (in registers, in memory or behind a pointer), has at most 4294967295 bytes: `sizeof` of an array is a `u32`, and so is the byte offset of every element a proven index reaches. `*[1000000000]u64` is `array [1000000000]u64 is too large: 8000000000 bytes, more than the 4294967295 a 32-bit memory addresses`. So does a struct, whose `sizeof` and field offsets are `u32`s too: `(a: [4294967295]u8, b: u8)` is `type (a: [4294967295]u8, b: u8) is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses`, where it is written. An array of fixed arrays is nested wherever it is ([Nesting](#nesting)), so `*[65536][65537]u8` is too large as well; a table of row pointers, `*[65536]*[65537]u8`, is not. A typed constant is what it is in any expression: `[300:u8]u8` is `cannot assign int(300) to u8`, and `[~0:u8]u8` is `[255]u8`. A length that divides by zero, `[64 / 0]u8`, is `array length divides by zero`. `[n - 1]u8` (or `[n-1]u8`) is one shorter than `[n]u8`.
 
 
 **Indexing.** The elements are registers, which wasm cannot index by a run-time value, so an array held in registers is indexed only by a compile-time constant, checked against N when the program is compiled. A run-time index, a ranged one too, is an error: an array that is indexed at run time belongs in memory, behind a pointer or a slice. An element of an array variable can be assigned, `v[1] = 9`. An array that lies in memory as a field of a struct a pointer points to (`p.items`) has an address, and there it is indexed by any index as the `*[N]T` it is: see [Fixed Arrays in Place](#fixed-arrays-in-place). An array literal indexed where it is written is such an array: `[10:u32, 20, 30][i]` is `dynamic index on an array literal — its elements are held in registers and picked by a constant index: lay it out in memory with & to index it at run time`. Lay it out with `&`, `(&[10:u32, 20, 30])[i] ?? 0`, or name it with `data`.
@@ -2010,19 +2010,32 @@ type (a: Tail, b: u8) is too large: 4294967296 bytes, more than the 4294967295 a
 
 ### 2.5 Pointer Types
 
-A pointer is an address in the module's one 32-bit linear memory: one wasm `i32` in registers, 4 bytes in memory. Every pointer type starts with `*` or a bracket form, so a reference never looks like a value. What it points at decides how it is read:
+A pointer is an address in the module's one 32-bit linear memory: one wasm `i32` in registers, 4 bytes in memory. Every pointer type starts with `*` or a bracket form, so a reference never looks like a value. There are six, told apart by **where the extent comes from**, how many elements the pointer reaches:
 
-| Type | Points at | `.len` | `.ptr` | `p[i]` |
-|------|-----------|--------|--------|--------|
-| `*T` | one `T`; `p.*` is it | — | — | `p[0]` only, as `p.*` ([4.6](#46-pointer-operations)) |
-| `*[N]T` | N elements; `p.*` loads all N as a `[N]T` | N | `[*]T` | checked against N ([4.7](#47-bounds-checked-indexing)) |
-| `*[N][M]T` | a table: N pointers to rows of M ([Nesting](#nesting)) | N | `[*][M]T` | row pointer `i`, loaded, checked against N |
-| `*[!]T` | elements up to the first all-zero one | scanned | `[*]T` | checked against the scanned length |
-| `[*]T` | elements, of a count it does not know | — | itself | not checked |
-| `[]T` | a slice: pointer and length ([2.6](#26-slices)) | at run time | `[*]T` | checked against `.len` |
-| `[N]T` | (a value, [2.4](#24-fixed-arrays-value-type)) | N | — | constant index only |
+| Type | Meaning | Extent | Size |
+|------|---------|--------|-----:|
+| `*T` | one `T`; `p.*` is it | one element | 4 B |
+| `*[N]T` | N elements; `p.*` loads all N as a `[N]T` | a constant, N | 4 B |
+| `[]T` | a slice: pointer and length ([2.6](#26-slices)) | the length beside it | 8 B |
+| `*[#]T` | a counted array | a `u32` count stored just before its elements | 4 B, and the count once per array |
+| `*[!]T` | a terminated array | its first element that is zero | 4 B |
+| `[*]T` | a many-pointer | none: it does not know | 4 B |
 
-`.len` is the number of elements (of rows, for a table), a `u32`. Where the type has the number (`.len` of a `*[N]T` or a `[N]T`), it is a `u32` constant, as `sizeof(T)` is ([10.4](#104-sizes)): `let n = p.len` is a `u32`, `i < p.len` compares two `u32`s, and `-> i8 => p.len` is `cannot assign u32 to i8`. Its value is known, so it sizes a type (`[p.len]u8`), bounds a range and gives an operator one (`x % p.len`, [Ranged Integers](#ranged-integers)). Where the number is known only at run time (`.len` of a slice or of a `*[!]T`), it is a plain `u32`. `p.len * sizeof(T)` is the bytes a `*[N]T` points at. A `*T` has no `.len` (`no field 'len' on type *u64`): `sizeof(T)` is the size of what it points at. `.ptr` is the address as a many-pointer, `[*]T`, or `[*]mut T` for a mutable pointer or slice (`.ptr` of a `*mut [N]T` is a `[*]mut T`); a `[*]T` has no `.len`. Besides these, a pointer to a struct reaches its fields (`p.x`), a pointer to a tuple its parts (`p.0`), through the one pointer ([9.6](#96-structs-and-slices-in-memory)), and every pointer has the type views `p.u8` ... `p.f64` ([4.6](#type-punned-memory-access)).
+The notation is a small vocabulary: `*` an address, `[N]` a fixed extent, `[]` an extent beside it, `[*]` an unknown one, `#` a stored count, `!` zero is special (the end of a `*[!]T`, the none of a `!*T`), `?` optional and `mut` writable ([Mutability](#mutability)). Extent, mutability and optionality are independent of each other. Most programs need `*T`, `*[N]T` and `[]T`; the other three are for a representation that memory, or a host, already has.
+
+How each is read:
+
+| Type | `.len` | `.ptr` | `p[i]` | `for x in p` |
+|------|--------|--------|--------|--------------|
+| `*T` | — | — | `p[0]` only, as `p.*` ([4.6](#46-pointer-operations)) | — |
+| `*[N]T` | N | `[*]T` | checked against N ([4.7](#47-bounds-checked-indexing)) | the N elements |
+| `[]T` | at run time | `[*]T` | checked against `.len` | its elements |
+| `*[#]T` | its count | `[*]T` | none: `p[..]` is its slice, indexed | the elements its count gives |
+| `*[!]T` | none: `cstr_len(p)` scans | `[*]T` | none: `cstr(p)` is its slice, indexed | the elements before its zero |
+| `[*]T` | — | itself | not checked | — |
+| `[N]T` | N | — | constant index only | — (a value, [2.4](#24-fixed-arrays-value-type)) |
+
+`.len` is the number of elements, a `u32`. Where the type has the number (`.len` of a `*[N]T` or a `[N]T`), it is a `u32` constant, as `sizeof(T)` is ([10.4](#104-sizes)): `let n = p.len` is a `u32`, `i < p.len` compares two `u32`s, and `-> i8 => p.len` is `cannot assign u32 to i8`. Its value is known, so it sizes a type (`[p.len]u8`), bounds a range and gives an operator one (`x % p.len`, [Ranged Integers](#ranged-integers)). Where the number is known only at run time (`.len` of a slice or of a `*[#]T`), it is a plain `u32`. `p.len * sizeof(T)` is the bytes a `*[N]T` points at. A `*T` has no `.len` (`no field 'len' on type *u64`): `sizeof(T)` is the size of what it points at. `.ptr` is the address as a many-pointer, `[*]T`, or `[*]mut T` for a mutable pointer or slice (`.ptr` of a `*mut [N]T` is a `[*]mut T`); a `[*]T` has no `.len`. Besides these, a pointer to a struct reaches its fields (`p.x`), a pointer to a tuple its parts (`p.0`), through the one pointer ([9.6](#96-structs-and-slices-in-memory)), and a pointer to numbers has the type views `p.u8` ... `p.f64` ([4.6](#type-punned-memory-access)).
 
 <!-- spec:begin compile -->
 
@@ -2033,6 +2046,7 @@ data count = mut 0:u32
 data table: *[4]u16 = [10, 20, 30, 40]
 data name: *[!]u8 = "ada"
 data pairs: *[2]Pair = [(1, 2), (3, 4)]
+data cells = mut [1:u16, 2, 3, 4]
 
 func bump(p: *mut u32) -> u32 {
   p.* += 1                         // .* is the u32 at p
@@ -2053,12 +2067,11 @@ test "pointers" {
   assert whole(table)[3] == 40
   assert bytes(table) == 8
   assert peek(table.ptr, 2) == 30
-  assert name.len == 3
-  assert (name[1] ?? 0) == 'd'
+  assert cstr_len(name) == 3
+  assert (cstr(name)[1] ?? 0) == 'd'
   assert second(&pairs[1]) == 4
-  let t = mut [1:u16, 2, 3, 4]
-  clear(t)
-  assert t[0] == 0
+  clear(cells)
+  assert cells[0] == 0
 }
 ```
 
@@ -2103,28 +2116,79 @@ cannot assign int(256) to *u8: only 'as' makes an address of a number (256 as *u
 
 <!-- spec:end -->
 
-**Null-terminated arrays.** A `*[!]T` ends at its first element whose bytes are all zero (the terminator the literal is laid out with: one whole element of zeros, a struct's or a slice's `(ptr, len)` too, so the elements of a `*[!][]u8` are pairs as in any array of slices), so `.len` reads elements until it finds it; the scan reads each element as one integer, so `T` must be 1, 2, 4 or 8 bytes wide (`cannot find the length of *[!]Rgb: the scan for its zero end needs elements of 1, 2, 4 or 8 bytes`). The type itself, and `data` of it, is accepted; what is refused is what scans: `.len`, any index, and so the slice `(z.ptr, z.len)`. `z.ptr` and the conversion to a `[*]Rgb` are not. Its length known only at run time, every index into a `*[!]T`, a constant one too, is checked as one into a slice is ([4.7](#47-bounds-checked-indexing)): `z[i] ?? 0`, `if let x = z[1]`, each scanning for the length. `z[0]` alone is `index 0 on *[!]u16 requires 'if let' or '??': its length is only found at run time, by a scan`. A `*[!]T` is no slice until its length is scanned for: `(z.ptr, z.len)` makes one ([9.5](#95-array-type-conversions)), and passing a `*[!]u8` where a `[]u8` is wanted is an error.
+**Terminated arrays.** A `*[!]T` ends at its first element that is zero, the terminator a literal is laid out with: a C string is a `*[!]u8`, and C's `argv` a `*[!]*[!]u8`. Its elements are integers (of at most 64 bits) or plain pointers, each read as one word that is zero at the end (`*[!]Rgb: the elements of a terminated array are integers or pointers, which end it where they are zero`); in a `*[!]*T` a zero element is the end, so such an array can't hold a pointer to address 0. It is **read-only**: there is no `*mut [!]T` (`*mut [!]u8 is no type: a terminated array is read-only, *[!]u8 (write a buffer, then end it with a zero)`), since a write could move its end. It has no length until one is scanned for, so it is read in two ways only:
 
-**Written with its pointer.** A framed array (`[!]T`, `[?]T`) is held as its pointer, so it is written right after the `*` that says so: `*[!]u8`, `*mut [!]u8`. Anywhere else (a parameter's or a field's type, an element of a slice or an array, a type argument, `sizeof`) the type without its `*` is an error that says to write it, and the type is taken as the pointer meant, so its uses say nothing more. A table's rows are pointers too: a table of framed rows is `*[N]*[!]T`, and a slice of them `[]*[!]T`.
+- `for x in z` (and `for i, x in z`) reads its elements up to the zero, testing each before its pass.
+- `cstr_len(z)` scans for the zero and gives the number of elements before it, a `u32`; `cstr(z)` gives the `[]T` of them, which is indexed, ranged and passed as any slice. Each call scans again: keep the slice where it is used more than once.
+
+`z.len`, an index `z[i]`, the address of an element `&z[i]` and a range of one are errors that say which to write (`*[!]u8 has no .len: its length is found by a scan for its zero, cstr_len(z)`, `cannot index *[!]u8: loop over it (for x in z), or make it a slice with cstr(z)`). `z.ptr` is its address as a `[*]T`, and a `*[!]T` passes where a `[*]T` is wanted. A `*[!]T` is no slice, and passing one where a `[]u8` is wanted is an error.
+
+**Counted arrays.** A `*[#]T` points at its first element, and its count, a `u32`, lies in the 4 bytes just before it; elements of 8 bytes start at a multiple of 8, with 4 bytes of padding before the count. It is a stored form of a slice: one pointer, as one word in memory, where a slice is two, and one count for every pointer to the array. It is made by a `data` literal (`data names: *[#]u8 = "abc"`), whose address is its first element's. It is read through its count:
+
+- `s.len` checks that the count lies in memory (the pointer is at least 4) and reads it, a `u32`. It claims nothing about the elements.
+- `s[..]` is the `[]T` of its elements: it reads the count once, checks that the whole span lies in memory with that copy (in 64 bits, so it can't wrap), and gives the slice. That conversion is always written; a `*[#]T` passes for no slice by itself. A part of it is a range of that slice, `s[..][1..]` (`s[1..]` is `a counted array is made a slice whole, s[..]: take a range of that, s[..][a..b]`).
+- `for x in s` reads the count once and checks the span as `s[..]` does, then walks the elements.
+
+There is no `s[i]` (`cannot index *[#]u32: make it a slice of its count first, s[..][i]`). `*mut [#]T` writes its elements, never its count: `s[..]` of one is a `[]mut T`. Its element has a size (`[#]()` is refused, as for every array in memory).
+
+**Written with its pointer.** A terminated or counted array is held as its pointer, so it is written right after the `*` that says so: `*[!]u8`, `*[#]u32`, `*mut [#]u32`. Anywhere else (a parameter's or a field's type, an element of a slice or an array, a type argument, `sizeof`) the type without its `*` is an error that says to write it, and the type is taken as the pointer meant, so its uses say nothing more. An array of them is an array of their pointers: `*[N]*[!]T`, `[]*[!]T`.
 
 <!-- spec:begin compile -->
 
 ```ents
-type Entry = (name: [!]u8, n: u32)
+data name: *[!]u8 = "ada"
+data words: *[!]*[!]u8 = ["one", "two"]
+data primes: *[#]u32 = [2, 3, 5, 7]
+data wide: *[#]u64 = [1, 2]
 
-func size(s: [!]u8) -> u32 => s.len
-func names(list: [][!]u8) -> u32 => list.len
+func letters(z: *[!]u8) -> (n: u32) {
+  for c in z { n += 1 }
+}
+func total(s: *[#]u32) -> (t: u32) {
+  for x in s { t += x }
+}
+func second(s: *[#]u32) -> u32 => s[..][1] ?? 0
+
+test "terminated and counted arrays" {
+  assert letters(name) == 3 && cstr_len(name) == 3
+  assert (cstr(name)[0] ?? 0) == 'a'
+  let n: u32 = 0
+  for w in words { n += cstr_len(w) }
+  assert n == 6
+  assert primes.len == 4 && total(primes) == 17 && second(primes) == 3
+  let all = primes[..]                            // a []u32 of 4
+  assert all.len == 4
+  assert (wide as u32) % 8 == 0 && wide.len == 2
+  assert (((primes as u32) - 4) as *u32).* == 4    // the count, just before the elements
+}
+```
+
+```ents
+type Entry = (name: [!]u8, n: u32)
+type Rgb = (r: u8, g: u8, b: u8)
+
+func size(s: [!]u8) -> u32 => 0
+func names(list: [][#]u8) -> u32 => list.len
+func colours(z: *[!]Rgb) {}
+func write(z: *mut [!]u8) {}
+func at(z: *[!]u8, s: *[#]u32, i: u32) -> u32 => z[i] as u32 + s[i]
+func length(z: *[!]u8) -> u32 => z.len
+func part(s: *[#]u32) -> []u32 => s[1..]
 ```
 
 ```errors
-[!]u8 is a framed array, held as its pointer: write *[!]u8
-[!]u8 is a framed array, held as its pointer: write *[!]u8
-[!]u8 is a framed array, held as its pointer: write *[!]u8
+[!]u8 is a terminated array, held as its pointer: write *[!]u8
+[!]u8 is a terminated array, held as its pointer: write *[!]u8
+[#]u8 is a counted array, held as its pointer: write *[#]u8
+*[!]Rgb: the elements of a terminated array are integers or pointers, which end it where they are zero
+*mut [!]u8 is no type: a terminated array is read-only, *[!]u8 (write a buffer, then end it with a zero)
+cannot index *[!]u8: loop over it (for x in z), or make it a slice with cstr(z)
+cannot index *[#]u32: make it a slice of its count first, s[..][i]
+*[!]u8 has no .len: its length is found by a scan for its zero, cstr_len(z)
+a counted array is made a slice whole, s[..]: take a range of that, s[..][a..b]
 ```
 
 <!-- spec:end -->
-
-**Length-prefixed arrays.** Not implemented: a `*[?]T` (a length in LEB128, then the elements) is laid out but not read: indexing one and `.len` are compile errors (`indexing *[?]u8 is not supported yet: its length prefix is not read`).
 
 
 #### Optional Types
@@ -2416,61 +2480,55 @@ Line 1, col 18
 
 #### Nesting
 
-A pointer can point at any type that lies in memory: `*[]T` points at a slice (its pointer and length, 8 bytes), `**T` at a pointer, `*[N]Point` at N structs. An array of arrays behind a pointer, `*[N][M]T`, is a **table**: its N elements are pointers to rows of M elements, and each row is laid out on its own. The same goes for any pointer or slice whose element is a fixed array — `*mut [N][M]T`, `[][M]T`, `[]mut [M]T`, `[*][M]T` — and for deeper ones: in `*[2][3][4]T` each element is a `*[3][4]T`, itself a table. Rows that are framed are laid out on their own too, and since such an array is written with its `*` ([2.5](#25-pointer-types)), their pointers are written as such: an element of `*[N]*[!]T` is a `*[!]T`; a `*[!][M]T` is a table whose row pointers end with a null one. An array of pointers to framed rows is used as a table of fixed rows: `.len` is N, `for row in t` binds each row pointer ([5.2](#52-loops)), and `t[i] = r` stores one.
+A pointer can point at any type that lies in memory: `*[]T` points at a slice (its pointer and length, 8 bytes), `**T` at a pointer, `*[N]Point` at N structs. An array of arrays is **nested**: `[N][M]T` is N arrays of M elements, laid out one after another, N × M elements with no pointers between them, wherever it is (in registers, in memory, behind a pointer or a slice). So `*[N][M]T` points at N × M elements, `[][M]T` is a slice of rows of M, and `[*][M]T` steps a row at a time. A table of rows that lie apart is written as one, an array of pointers: `*[N]*[M]T`, `[]*[!]u8`.
 
-A fixed array that is a field of a struct is the exception: it lies in place, packed, wherever the struct is ([Fixed Arrays in Place](#fixed-arrays-in-place)). A generic type that puts a type parameter behind a pointer makes a table of it too when it is given a fixed array, so a row that should lie in place is wrapped in a one-field struct: `Vec((cells: [3]i32))` ([8.5](#85-generic-types)).
+Indexing is uniform: `xs[i]` is always the element's value, and `&xs[i]` its address.
 
-In a table:
-
-- `m[i]` loads row pointer `i` (a stride of 4 bytes) and is a `*[M]T`, or a `*mut [M]T` when the table is mutable. `m[i][j]` then indexes that row.
-- Each index is bounds-checked on its own, by the rules of [4.7](#47-bounds-checked-indexing): `m[i]` against N (a slice's rows against its `.len`), `m[i][j]` against M; a constant or ranged index is proven at compile time. A row has no optional type: like an element of a value type, a row index that isn't proven is resolved where it is taken, with `if let r = m[i]` or `m[i] ?? other`. `??` and `if let` resolve the index they are given, so in `m[i][j] ?? 0` the row index still has to be in range. A many-pointer (`[*][M]T`) has no length, so its row index is never checked.
-- A mutable table passes where a read-only one is wanted, `*mut [N][M]T` for `*[N][M]T` or `[][M]T`, since a row's mutability is the table's; a generic `*[n][m]T` infers from it too.
-- `m.len` is N, the number of rows, and `m[i].len` is M. A row pointer is 4 bytes, so `m.len * 4` is the size of the table itself. A range copy of a table copies its row pointers, and a fill of the table takes a row pointer, never a number: `m[..] = 0` is refused ([Filling and Copying](#filling-and-copying)). A row is zeroed or copied as the array it is, `for row in m { row[..] = 0 }`, and in a deeper table each row of rows: `for row in m { for cells in row { cells[..] = 0 } }` for a `*mut [2][2][2]T`.
-- `sizeof(*[N][M]T)` is 4, as for any pointer. `sizeof([N][M]T)` is `N × M × sizeof(T)`: that is the value, which lies in place as a field of a struct ([9.6](#96-structs-and-slices-in-memory)) or in registers. Reached where it lies in memory, it is packed, its rows one after another ([Fixed Arrays in Place](#fixed-arrays-in-place)), not a table.
-- `for row in m` binds each row pointer, as `m[i]` gives it: a `*[M]T`, or a `*mut [M]T` in a mutable table.
-- `let r = m[i]` is the row pointer, not a copy of the row; `m[i].*` loads the row as a `[M]T` value. A row passes where a `*[M]T` is expected, and like any `*[M]T` where a `[]T` is.
-- `m[i][j] = v` writes through the row pointer, so it needs a mutable table. `m[i] = r` stores a row pointer: it points row `i` at `r` (a `*mut [M]T` in a `*mut [N][M]T`), and from then on the two share their cells. To copy values into a row instead, write `m[i].* = [1, 2, 3]`.
-- `&m[i]` is the address of the row pointer: a `**[M]T`, or `*mut *mut [M]T` in a mutable table (optional, as in [4.7](#element-addresses-and-writes), when `i` isn't proven).
-- `m.*` is an error: the rows lie apart, so there is no `[N][M]T` to load or store whole.
-- A table written as a literal is laid out when the program is compiled, rows and table alike, so its values must be constants (a framed row is held as its pointer, so a variable can stand for one). With `mut` each row is its own: `data board: *mut [2][3]i32 = mut [[0; 3]; 2]` is two rows of zeros, not one row twice. With no type written a literal of rows is a table too, repeated or not: `data cells = mut [[0:u8; 3]; 2]` is a `*mut [2][3]u8`.
+- `m[i]` of a `*[N][M]T` is row `i`, a `[M]T` value, checked against N as any index is ([4.7](#47-bounds-checked-indexing)). Read whole (`let r = m[i]`, an argument, a `return`), it is loaded into registers.
+- A row lies in memory, so it is reached through its address wherever it is indexed at run time, ranged, looped over or given to `&`, as any fixed array in memory is ([Fixed Arrays in Place](#fixed-arrays-in-place)): `m[i][j]` reads one element and nothing else is loaded. `&m[i]` is the row's address, a `*[M]T` (a `*mut [M]T` in a mutable one, optional where `i` isn't proven). Where the row index is proven, `m[1][j] ?? 0` checks `j` as any index; where it isn't, take the row's address first, `if let r = &m[i] { r[j] ?? 0 }`.
+- `m[i][j] = v` writes one element, `m[i] = r` copies the M elements of the row value `r` into row `i`, and both need a mutable pointer.
+- `m.len` is N and `m[i].len` is M. `sizeof([N][M]T)` is `N × M × sizeof(T)`, and `m.*` loads all of it as a `[N][M]T`.
+- `for row in m` binds each row by value, a `[M]T`; for the address of each, loop over the index, `for i in m.len`, and take `&m[i]`.
+- A range copy or fill of a nested array copies or fills its elements: `m[..] = n[..]` copies N rows, and a fill takes a row value.
+- A literal of rows is laid out whole: `data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]` is six `i32`s.
 
 <!-- spec:begin compile -->
 
 ```ents
-data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]   // two rows, then a table of their two addresses
-data rows: [][2]i32 = [[7, 1], [3, 4], [5, 6]]   // a slice of three row pointers
-data board: *mut [2][3]i32 = mut [[0; 3]; 2]
-data spare = mut [9:i32, 9, 9]
-data cells = mut [[0:u8; 3]; 2]                  // a *mut [2][3]u8: two rows of their own
+data grid: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]   // six i32s, row after row
+data rows: [][2]i32 = [[7, 1], [3, 4], [5, 6]]   // a slice of three rows of two
+data board = mut [[0:i32; 3]; 2]                 // a *mut [2][3]i32, zeros
+data words: *[2]*[!]u8 = ["one", "three"]        // a table: two pointers
 
 func cell(i: u32#2, j: u32#3) -> i32 => grid[i][j]
-func row_sum(i: u32) -> i32 => if let r = grid[i] { r[0] + r[1] + r[2] } else { 0 }
-func second(i: u32) -> i32 => (rows[i] ?? &[-1, -1])[1]
+func row_sum(i: u32) -> i32 => if let r = &grid[i] { r[0] + r[1] + r[2] } else { 0 }
+func second(i: u32) -> i32 => if let r = rows[i] { r[1] } else { -1 }
 func total(m: *[2][3]i32) -> (t: i32) {
-  for row in m {
-    for v in row { t += v }
+  for row in m {                                 // each row, a [3]i32 value
+    t += row[0] + row[1] + row[2]
   }
 }
 
-test "a table is row pointers" {
+test "an array of arrays is nested" {
   assert cell(1, 2) == 5
   assert row_sum(0) == 10
   assert row_sum(5) == 0
   assert second(1) == 4
   assert second(3) == -1
   assert total(grid) == 22
-  assert grid.len == 2 && grid[1].len == 3
-  assert grid[1].*[2] == 5
+  assert grid.len == 2 && grid[1].len == 3 && sizeof([2][3]i32) == 24
+  assert ((&grid[1][0]) as u32) - (grid as u32) == 12      // row 1 is 12 bytes on
   board[0][2] = 4
-  board[1] = spare
+  board[1] = [9, 9, 9]
   assert board[0][2] == 4 && board[1][0] == 9
-  assert total(board) == 31                      // a mutable table is read as one
-  cells[0][1] = 5
-  assert cells[0][1] == 5 && cells[1][1] == 0 && cells[1].len == 3
+  assert total(board) == 31                      // a mutable one is read as one
+  assert cstr_len(words[1]) == 5
 }
 ```
 
 <!-- spec:end -->
+
+A generic type that puts a type parameter behind a pointer puts a fixed array there in place too: `Vec([3]i32)` holds rows of three ([8.5](#85-generic-types)).
 
 ### 2.6 Slices
 
@@ -2478,7 +2536,7 @@ test "a table is row pointers" {
 
 - `s.ptr` is the pointer, a `[*]T` (a `[*]mut T` for a `[]mut T`), and `s.len` the number of elements, a `u32`.
 - A `*[N]T` becomes a slice of its N elements wherever a slice is wanted, and so does a string or an array literal; a range `p[a..b]` is a slice of part of an array or of another slice ([4.8](#48-slicerange-syntax)).
-- A tuple of a pointer and a length is a slice wherever a slice is wanted: `(p, n)`, or `(ptr: p, len: n)` in either order. A many-pointer alone is not a slice, since it has no length (`cannot assign [*]u32 to []u32`), nor is a `*[!]T` until its length is scanned, `(z.ptr, z.len)`, nor any number.
+- A tuple of a pointer and a length is a slice wherever a slice is wanted: `(p, n)`, or `(ptr: p, len: n)` in either order. A many-pointer alone is not a slice, since it has no length (`cannot assign [*]u32 to []u32`), nor is a `*[!]T` until its length is scanned, `cstr(z)`, nor a `*[#]T` until its count is read, `s[..]`, nor any number.
 - The length is known only at run time, so no index into a slice is proven when the program is compiled, a constant one either: every element read is checked against `.len` and resolved with `if let` or `??` ([4.7](#47-bounds-checked-indexing)), and an element is written through its address, `if let p = &s[i] { p.* = v }`.
 - `for x in s` loads each element in turn, and `for i, x in s` gives its index too ([5.2](#52-loops)).
 - A slice is a value: passing or assigning one copies the pointer and the length, and the elements are shared. Writing through a `[]mut T` changes the memory every slice of it sees.
@@ -2964,13 +3022,13 @@ An enum goes wherever a value type goes: a parameter, a result, a `let`, a `glob
 |---|---|
 | `?Color` | `cannot make Color optional: only a pointer or a slice has a none` |
 | `def c = Red` | `def value must be a number or a bool: Red is a value of the enum Color; use a global` |
-| a null-terminated array whose element holds an enum by value, at any depth: `*[!]Color`, `*[!]Cell` with `type Cell = (e: E, n: u16)` (**Not implemented**) | `a null-terminated array of an enum is not supported yet: Color`, `...: Cell holds E` |
+| a terminated array of enums, `*[!]Color`, or of structs that hold one | `*[!]Color: the elements of a terminated array are integers or pointers, which end it where they are zero` |
 | a variant's name as a type, `c: Red` | `'Red' is a variant of Color, not a type: write Color` |
 | an enum with no variants, `enum Never {}` | `enum 'Never' has no variants` |
 | a payload field name twice, `Rgb(r: u8, r: u8)` | `Rgb: field 'r' is declared twice` |
 | a function type in a payload (**Not implemented**) | `an enum payload cannot hold a function yet: (u32) -> u32, in Fn` |
 
-A null-terminated array ends at its first element whose bytes are all zero, and a value that holds an enum can be its zero without its bytes being zero (the padding of an enum is never written, [Memory Representation](#memory-representation)), so its length would depend on what was stored before. A length-prefixed one, `*[?]Color`, is allowed, laid out as any `*[?]T` is and, as every `*[?]T`, not read yet.
+A terminated array ends at its first element that is zero, and its elements are integers or pointers ([2.5](#25-pointer-types)). A counted one, `*[#]Color`, holds enums as any array in memory does.
 
 <!-- spec:begin compile -->
 
@@ -2986,7 +3044,7 @@ def c = Red
 func f(x: Red) -> u32 => 1
 func g(x: ?Color) -> u32 => 1
 func h(p: *[!]Color, q: *[!]Cell) -> u32 => 1
-data list: *[?]E = [A, B(1)]
+data list: *[#]E = [A, B(1)]
 ```
 
 ```errors
@@ -2996,8 +3054,8 @@ an enum payload cannot hold a function yet: (u32) -> u32, in Fn
 def value must be a number or a bool: Red is a value of the enum Color; use a global
 'Red' is a variant of Color, not a type: write Color
 cannot make Color optional: only a pointer or a slice has a none
-a null-terminated array of an enum is not supported yet: Color
-a null-terminated array of an enum is not supported yet: Cell holds E
+*[!]Color: the elements of a terminated array are integers or pointers, which end it where they are zero
+*[!]Cell: the elements of a terminated array are integers or pointers, which end it where they are zero
 ```
 
 <!-- spec:end -->
@@ -3497,17 +3555,16 @@ This is the whole list. Each conversion applies wherever a value meets a declare
 | a narrower number | a wider number that holds all its values | [Implicit Widening](#implicit-widening) |
 | `u32#N` | `u32#M` with M ≥ N, and what `u32` widens to | the same for each unsigned type; a plain unsigned type is bounded by its width, so a `u8` is a `u32#256`, and a ranged value of a narrower unsigned type is a wider one whose bound is at least its own: a `u8#8` is a `u32#8` |
 | an untyped constant | any number type that holds its value exactly | [Comptime Literal Promotion](#comptime-literal-promotion) |
-| `*mut T`, `[]mut T`, `[*]mut T` | `*T`, `[]T`, `[*]T` | mutable to const ([Mutability](#mutability)); inside, a const pointer's target converts as a const slice's element does (below): a `*mut *mut u8` is a `**u8`. A table's rows follow the table: a `*mut [N][M]T` is a `*[N][M]T` ([Nesting](#nesting)) |
+| `*mut T`, `[]mut T`, `[*]mut T` | `*T`, `[]T`, `[*]T` | mutable to const ([Mutability](#mutability)); inside, a const pointer's target converts as a const slice's element does (below): a `*mut *mut u8` is a `**u8`. A `*mut [N][M]T` is a `*[N][M]T` ([Nesting](#nesting)) |
 | `*[N]T` | `[]T` | the slice of its N elements; `*mut [N]T` gives a `[]mut T` or a `[]T` ([9.5](#95-array-type-conversions)) |
 | `*[N]T` | `[*]T` | the same address; a `*mut [N]T` gives a `[*]mut T` or a `[*]T` |
-| `*[N][M]T` | `[][M]T` | a table is a slice of its row pointers ([Nesting](#nesting)) |
-| `*[!]T` | `[*]T` | the same address; it becomes a `[]T` only explicitly, `(z.ptr, z.len)` |
+| `*[!]T`, `*[#]T` | `[*]T` | the same address; a `*[!]T` becomes a `[]T` only explicitly, `cstr(z)`, and a `*[#]T` too, `s[..]` |
 | `[*]T` | `*T` | a pointer to the element it points at |
 | `([*]T, u32)`, `(*[N]T, u32)` | `[]T` | a pointer and a length make a slice ([9.4](#94-slice-construction)); with a `[*]mut T` or a `*mut [N]T` first, a `[]mut T` too |
 | `*T`, `!*T`, `[]T` | `?*T`, `?[]T` | a plain value is never none, and a `!*T` is none where it is 0; any of the conversions above can end in an optional, and drop `mut` on the way: `*[4]u8` → `?[]u8`, `*mut T` → `?*T`, `[]mut T` → `?[]T`. Nothing converts to a `!*T` implicitly: `nullable(p)` makes one ([Optional Types](#optional-types)) |
 | the literal `none` | any optional | none ([Optional Types](#optional-types)) |
-| a string literal | `[]u8`, `*[N]u8` (N its length), `[*]u8`, `*[!]u8`, `*[?]u8`, and their optionals | laid out in memory ([String Literals](#string-literals)) |
-| an array literal | `[N]T`, `*[N]T` (a table `*[N][M]T` too), `*[!]T`, `[]T`, `[*]T` and their optionals | in registers for `[N]T`, laid out in memory for the rest ([2.4](#24-fixed-arrays-value-type)). For a `*[!]T` it is laid out with one element of zeros after it, so `data shorts: *[!]u16 = [1, 2, 3]` has `.len` 3, and an element of zeros in the literal ends it early |
+| a string literal | `[]u8`, `*[N]u8` (N its length), `[*]u8`, `*[!]u8`, `*[#]u8`, and their optionals | laid out in memory ([String Literals](#string-literals)) |
+| an array literal | `[N]T`, `*[N]T` (a `*[N][M]T` too), `*[!]T`, `*[#]T`, `[]T`, `[*]T` and their optionals | in registers for `[N]T`, laid out in memory for the rest ([2.4](#24-fixed-arrays-value-type)). For a `*[!]T` it is laid out with one element of zeros after it, so `data shorts: *[!]u16 = [1, 2, 3]` has `cstr_len` 3, and an element of zeros in the literal ends it early; for a `*[#]T` after its count |
 | a tuple literal | a struct or tuple type | by name where it has names, by position where not ([2.8](#struct-constructors)), each element converted |
 | a struct, tuple or fixed array value | one with the same names whose fields convert with no change in wasm value | `(x: i8, y: i8)` → `(x: i32, y: i32)`, `[3]u8` → `[3]u32` ([9.2](#structural-coercion)) |
 | `[]T`, and what converts to a `[]T` | `[]U`, const, when each `T` is read in memory as a `U` is | `[]mut []mut u8` → `[][]u8`, `[]u32#4` → `[]u32`, `*[4]u32#4` → `[]u32`, `[]*mut u8` → `[]*u8`. A const pointer to a number or a pointer does the same (`*u32#4` → `*u32`, `**mut u8` → `**u8`); a `*mut` keeps its target type (`*mut u32#4` is no `*mut u32`), and so does a many-pointer (`[*]u32#4` is no `[*]u32`), and `[](x: i8, y: i8)` is no `[](x: i32, y: i32)`, whose elements are wider in memory |
@@ -3570,7 +3627,7 @@ test "pointers and slices convert where nothing is lost" {
   assert size(none) == 0               // none is none
   assert sum((bytes.ptr, 2)) == 3      // a pointer and a length make a slice
   assert first(word) == 104            // *[!]u8 to [*]u8
-  assert shorts.len == 3
+  assert cstr_len(shorts) == 3
 }
 ```
 
@@ -3608,7 +3665,7 @@ data bytes = [1:u8, 2, 3, 4, 5, 6, 7, 8]
 func many(s: []u8) -> [*]u8 => s.ptr                      // the pointer, without the length
 func one(p: *[4]u8) -> *u8 => &p[0]                       // the address of an element
 func open(p: [*]u8, n: u32) -> []u8 => (p, n)             // a length the caller vouches for
-func scan(z: *[!]u8) -> []u8 => (z.ptr, z.len)            // the length, scanned for
+func scan(z: *[!]u8) -> []u8 => cstr(z)                   // the length, scanned for
 func shrink(p: *[8]u8) -> *[4]u8 => p as *[4]u8           // a cast: the first four
 func flip(x: i32) -> u32 => x as u32
 func lose(x: i64) -> f64 => x as f64
@@ -4145,7 +4202,7 @@ What can be done with the type written out can be done with its name:
 - A name for a pointer is dereferenced, one for a slice or an array has `.ptr`, `.len` and elements, and one for an optional is unwrapped by `if let` and `??`.
 - A literal is laid out for a name as for the type it names: `data list: S = [4, 5, 6]`, `let q: *A = &[1, 2, 3]`.
 - A pointer to an array becomes a slice under any of their names, and the conversions of [Every Implicit Conversion](#every-implicit-conversion) apply to names as to what they name.
-- A pointer to a name for an array is a pointer to that array in every use: with `type Row = [3]i32`, a `*Row` has `.len` 3, indexes, loops and converts and is ranged as a `*[3]i32` is, and with `type Grid = [2]Row` a `*Grid` is a `*[2][3]i32`, a table ([Nesting](#nesting)). That holds at every depth and through names of names: with `type Cube = [2][3][4]u8`, a `*Cube` is a table of tables as a `*[2][3][4]u8` is, and `c[1][2][3]` loads two row pointers before the byte.
+- A pointer to a name for an array is a pointer to that array in every use: with `type Row = [3]i32`, a `*Row` has `.len` 3, indexes, loops and converts and is ranged as a `*[3]i32` is, and with `type Grid = [2]Row` a `*Grid` is a `*[2][3]i32`, rows in place ([Nesting](#nesting)). That holds at every depth and through names of names: with `type Cube = [2][3][4]u8`, a `*Cube` is a `*[2][3][4]u8`, and `c[1][2][3]` loads the one byte, 23 bytes on.
 - A name for a struct is its constructor: `Pt(1, 2)` with `type Pt = Point` ([2.8](#struct-constructors)).
 - A name for an enum is that enum: `type Hue = Color` takes the same variants and patterns ([2.9](#identity)).
 - A name for a number is cast to with `as` (`n as Count`). `Count(n)` is no cast, and neither is `u32(n)` ([Explicit Casts](#explicit-casts)).
@@ -4491,7 +4548,7 @@ test "an f32 def widens from its own type, in data as in code" {
 
 <!-- spec:end -->
 
-An `f32` worked out from an expression, `(16777217.0 + 0.1):f32`, is computed in `f32` step by step, in code and wherever it is laid out in data: as an element, repeated or in a row of a table, never from the `f64` value of the expression rounded once:
+An `f32` worked out from an expression, `(16777217.0 + 0.1):f32`, is computed in `f32` step by step, in code and wherever it is laid out in data: as an element, repeated or in a row of an array of arrays, never from the `f64` value of the expression rounded once:
 
 <!-- spec:begin compile -->
 
@@ -4644,7 +4701,7 @@ cannot place d at 4294967294: its 4 bytes do not fit in a 4 GiB memory
 
 <!-- spec:end -->
 
-**A type written for data** is the type of the name, as it is for a `let` or a `global`: a pointer or a slice to what is laid out. `data cells: *[3]i32 = [1, 2, 3]` is a `*[3]i32`, `data view: []u8 = "hello"` a slice, whose type does not hold the length, `data name: *[!]u8 = "hi"` a framed pointer ([2.5](#25-pointer-types)), `data stats: *mut Tally = mut (0, 0)` a `*mut Tally` and `data limit: *u32 = 100` a `*u32`. What is laid out is checked against what the pointer points to, as any value is ([2.10](#210-type-conversions)): `data d: *u32 = 1.5`, `data b: *u8 = 300:u32` and `data t: *u32 = (1, 2)` are errors, and so are the first two and the third as elements of an array (`data a: *[2]u32 = [(1, 2), 7]`, in parentheses too: `[((1, 2)), 7]`). A `*mut` or a `[]mut` needs a `mut` literal ([Mutability](#mutability)).
+**A type written for data** is the type of the name, as it is for a `let` or a `global`: a pointer or a slice to what is laid out. `data cells: *[3]i32 = [1, 2, 3]` is a `*[3]i32`, `data view: []u8 = "hello"` a slice, whose type does not hold the length, `data name: *[!]u8 = "hi"` a terminated array ([2.5](#25-pointer-types)), `data stats: *mut Tally = mut (0, 0)` a `*mut Tally` and `data limit: *u32 = 100` a `*u32`. What is laid out is checked against what the pointer points to, as any value is ([2.10](#210-type-conversions)): `data d: *u32 = 1.5`, `data b: *u8 = 300:u32` and `data t: *u32 = (1, 2)` are errors, and so are the first two and the third as elements of an array (`data a: *[2]u32 = [(1, 2), 7]`, in parentheses too: `[((1, 2)), 7]`). A `*mut` or a `[]mut` needs a `mut` literal ([Mutability](#mutability)).
 
 Any other type, the type of the value laid out, is an error that shows the pointer to write: `data stats: Tally = mut (0, 0)` is ``the type written on data is the name's, a pointer to what is laid out: write `*mut Tally` ``, and `data c: [3]i32 = [1, 2, 3]` is the same error with `*[3]i32`. The name is that pointer all the same, so its uses say nothing more.
 
@@ -6845,7 +6902,7 @@ A comparison gives a `bool`. What it compares:
 
 - **Numbers**, of one type after widening, as for arithmetic: an `i32` and a `u32` need a cast. Signed types compare signed (`i32.lt_s`) and unsigned ones unsigned (`i32.lt_u`). A constant takes the value's plain type and has to be one of its values: with `c: u8`, `c < 256` is `cannot assign int(256) to u8`, and with `x: u32`, `x != -1` is `cannot assign int(-1) to u32` (write `x != ~0`). A range does not count: with `k: u32#8`, `k == 9` and `x & 7 == 9` are accepted and always false, and with `k: u8#8`, `k == 300` is `cannot assign int(300) to u8`. Floats compare as IEEE 754 says: NaN is unequal to everything, itself included, so `x != x` is true only for a NaN. Wide integers compare with all six.
 - **Bools**, with `==` and `!=` only (`'<' cannot be applied to bool: cast it to an integer first`).
-- **Pointers**, with all six, as unsigned addresses. A pointer compares with any other pointer and with an integer of at most 32 bits (with a wider one, `p == x` with `x: u64` is `'==' cannot be applied to *u8 and u64`).
+- **Pointers**, by identity, with a pointer of the same type alone: `==` and `!=` for every pointer, and all six, as unsigned addresses, for two many-pointers (`[*]T`). A mutable pointer compares with a read-only one of its type, as it converts to one. Anything else compares addresses as numbers, through `as u32`: `p == 8` is `'==' cannot be applied to *u8 and int(8): a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) == n`, `p < q` for two `*[4]u8`s is `'<' cannot be applied to *[4]u8 and *[4]u8: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) < (q as u32)`, and a `*u8` and a `*u16` are `'==' cannot be applied to *u8 and *u16: pointers of two types compare as numbers, (p as u32) == (q as u32)`. Whether two equal literals share an address is unspecified, so `==` on their addresses is too.
 - **Slices**, by identity, with `==` and `!=` only: two slices of one type are equal where they have the same address and the same length, whatever their elements hold (`'<' cannot be applied to []u8 and []u8: a slice compares with == and != only`). Comparing contents is a loop, or a library function.
 - **Optionals** (`?*T`, `!*T`, `?[]T`), with `==` and `!=` only: with `none`, which asks whether it is none, and with another of the same type ([Optional Types](#optional-types)).
 
@@ -6887,6 +6944,11 @@ func same(p: Point, q: Point) -> bool => p == q
 func equal(s: []u8, t: []u8) -> bool => s < t
 func less(a: bool, b: bool) -> bool => a < b
 func zero(x: u32) -> bool => !x
+func at(p: *u8) -> bool => p == 8
+func order(p: *[4]u8, q: *[4]u8) -> bool => p < q
+func mixed(p: *u8, q: *u16) -> bool => p == q
+func same_cell(p: *mut u8, q: *u8) -> bool => p == q        // a mutable one compares with a read-only one
+func at_8(p: *u8) -> bool => p as u32 == 8
 ```
 
 ```errors
@@ -6894,6 +6956,9 @@ func zero(x: u32) -> bool => !x
 '<' cannot be applied to []u8 and []u8: a slice compares with == and != only
 '<' cannot be applied to bool: cast it to an integer first
 operand of '!' must be bool, not u32
+'==' cannot be applied to *u8 and int(8): a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) == n
+'<' cannot be applied to *[4]u8 and *[4]u8: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) < (q as u32)
+'==' cannot be applied to *u8 and *u16: pointers of two types compare as numbers, (p as u32) == (q as u32)
 ```
 
 <!-- spec:end -->
@@ -7230,7 +7295,7 @@ cannot assign u32 to u32#16 (the result of '<<=')
 
 #### Arithmetic
 
-`p + n` and `p - n`, with `p` a many-pointer `[*]T` and `n` an integer of at most 32 bits, move `p` by `n` **bytes**, not elements, and give a `[*]T` again; `p += n` and `p -= n` move a pointer variable. To step by elements, multiply by the element's size (`p + i * sizeof(T)`), or take an element's address with `&p[i]` ([Element Addresses and Writes](#element-addresses-and-writes)). The distance between two pointers in bytes is the difference of their addresses: `(q as u32) - (p as u32)`. Pointers compare as unsigned addresses ([4.3](#43-comparison-operators)), which is how a loop walks one to an end:
+`p + n` and `p - n`, with `p` a many-pointer `[*]T` and `n` an integer of at most 32 bits, move `p` by `n` **elements**, as `p[n]` indexes, and give a `[*]T` again; `p += n` and `p -= n` move a pointer variable. `p + n` is the address `n * sizeof(T)` bytes on. A byte offset goes through a `[*]u8`: `((p as [*]u8) + 3) as [*]u32`. There is no pointer difference: the distance between two pointers is the difference of their addresses, `(q as u32) - (p as u32)`, in bytes. Two many-pointers of one type are ordered by their addresses, as unsigned numbers ([4.3](#43-comparison-operators)), which is how a loop walks one to an end:
 
 <!-- spec:begin compile -->
 
@@ -7238,19 +7303,20 @@ cannot assign u32 to u32#16 (the result of '<<=')
 data words = [10:u32, 20, 30, 40]
 
 func sum(p: [*]u32, n: u32) -> (total: u32) {
-  let end = p + n * sizeof(u32)
+  let end = p + n
   while p < end {
     total += p[0]
-    p += sizeof(u32)            // 4 bytes on: the next u32
+    p += 1                      // the next u32, 4 bytes on
   }
 }
 
 func gap(p: [*]u32, q: [*]u32) -> u32 => (q as u32) - (p as u32)
 
-test "pointer arithmetic counts bytes" {
+test "pointer arithmetic counts elements" {
   assert sum(words, 4) == 100
-  assert sum((words as [*]u32) + 8, 2) == 70
-  assert gap(words, (words as [*]u32) + 12) == 12
+  assert sum((words as [*]u32) + 2, 2) == 70
+  assert gap(words, (words as [*]u32) + 3) == 12
+  assert (((words as [*]u8) + 4) as [*]u32)[0] == 20
 }
 ```
 
@@ -7280,27 +7346,27 @@ func step(p: *u32) {
 ```
 
 ```errors
-'+' cannot be applied to *u32 and int(4): only a many-pointer moves by bytes (cast it, as [*]u32)
-'+' cannot be applied to *[4]u32 and int(4): only a many-pointer moves by bytes (cast it, as [*]u32)
-'-' cannot be applied to [*]u32 and [*]u32: the distance between two pointers is the difference of their addresses, (q as u32) - (p as u32)
-'+' cannot be applied to [*]u8 and [*]u8: a pointer moves by a number of bytes
+'+' cannot be applied to *u32 and int(4): only a many-pointer moves (cast it, as [*]u32)
+'+' cannot be applied to *[4]u32 and int(4): only a many-pointer moves (cast it, as [*]u32)
+'-' cannot be applied to [*]u32 and [*]u32: there is no pointer difference: subtract their addresses, (q as u32) - (p as u32)
+'+' cannot be applied to [*]u8 and [*]u8: a pointer moves by a number of elements
 '*' cannot be applied to [*]u8 and int(2): a pointer moves by + and - alone
 '&' cannot be applied to [*]u8 and int(7): a pointer moves by + and - alone
 '+' cannot be applied to int(4) and [*]u8: write the pointer first, p + n
-'+=' cannot be applied to *u32 and int(4): only a many-pointer moves by bytes (cast it, as [*]u32)
+'+=' cannot be applied to *u32 and int(4): only a many-pointer moves (cast it, as [*]u32)
 ```
 
 <!-- spec:end -->
 
-A slice takes no arithmetic: take a range of it instead (`s[1..]`, [4.8](#48-slicerange-syntax)). An optional pointer is resolved first. Write the pointer first: `n + p` is not a pointer. A `*T` or a `*[N]T` is cast to a many-pointer to move it (`(p as [*]u32) + 4`): a `*[4]u32` moved on would still claim its four elements.
+A slice takes no arithmetic: take a range of it instead (`s[1..]`, [4.8](#48-slicerange-syntax)). An optional pointer is resolved first. Write the pointer first: `n + p` is not a pointer. A `*T` or a `*[N]T` is cast to a many-pointer to move it (`(p as [*]u32) + 1`): a `*[4]u32` moved on would still claim its four elements.
 
 #### Indexing
 
-`p[i]` on a many-pointer `[*]T` is the element `i` places on: the byte offset is `i * sizeof(T)`, so `ptr + n` counts bytes where `ptr[n]` counts elements. A many-pointer has no length, so its index is never checked ([4.7](#47-bounds-checked-indexing)), and `p[-1]` is the element before the one `p` points to.
+`p[i]` on a many-pointer `[*]T` is the element `i` places on: the byte offset is `i * sizeof(T)`, and `p[n]` is `(p + n)[0]`. A many-pointer has no length, so its index is never checked ([4.7](#47-bounds-checked-indexing)), and `p[-1]` is the element before the one `p` points to.
 
 A `*T` points to one `T`: `p[0]` is that `T`, as `p.*` is, and any other index is an error (`cannot index *u8 past its one element: read it with .*, or index a [*]u8`). A pointer to elements read one after another is a `[*]T`; on a `[*]T`, read the first element as `p[0]`.
 
-`.*` loads what a pointer of known size points at: the `T` of a `*T`, and all N elements of a `*[N]T` as a `[N]T` value. A slice, a many-pointer `[*]T` and a null-terminated `*[!]T` have no whole value to load or store: `.*` of one, read or written, is `cannot use .* on [*]u32 - use [0] to access the first element`. Index them (`p[0]`).
+`.*` loads what a pointer of known size points at: the `T` of a `*T`, and all N elements of a `*[N]T` as a `[N]T` value. A slice, a many-pointer `[*]T`, a terminated `*[!]T` and a counted `*[#]T` have no whole value to load or store: `.*` of one, read or written, is `cannot use .* on [*]u32 - use [0] to access the first element`. Index them (`p[0]`).
 
 An array pointer, a slice and their elements are indexed with a bounds check where the index is not known to be in range: [4.7](#47-bounds-checked-indexing).
 
@@ -7309,14 +7375,14 @@ An array pointer, a slice and their elements are indexed with a bounds check whe
 ```ents
 data nums = [10:i32, 20, 30, 40]
 
-func third(p: [*]i32) -> i32 => p[2]          // 8 bytes on
+func third(p: [*]i32) -> i32 => p[2]          // 8 bytes on, as p + 2 is
 func before(p: [*]i32) -> i32 => p[-1]
 func first(p: *i32) -> i32 => p[0]            // the same as p.*
 
 test "a many-pointer indexes by elements" {
   assert third(nums) == 30
-  assert third((nums as [*]i32) + 4) == 40
-  assert before((nums as [*]i32) + 8) == 20
+  assert third((nums as [*]i32) + 1) == 40
+  assert before((nums as [*]i32) + 2) == 20
   assert first(&nums[1]) == 20
 }
 ```
@@ -7330,14 +7396,14 @@ cannot index *i32 past its one element: read it with .*, or index a [*]i32
 ```
 
 ```ents
-data name: *mut [!]u8 = mut "abc"
+data name: *[!]u8 = "abc"
 func first(p: [*]u32) -> u32 => p.*
-func rename() { name.* = "xy" }
+func whole() -> u8 => name.*
 ```
 
 ```errors
 cannot use .* on [*]u32 - use [0] to access the first element
-cannot use .* on *mut [!]u8 - use [0] to access the first element
+cannot use .* on *[!]u8 - use [0] to access the first element
 ```
 
 <!-- spec:end -->
@@ -7484,7 +7550,7 @@ test "a proven range is taken by ?? and if let" {
 
 A slice's length is only known at run time, so a constant index into a slice is checked like any run-time one: `s[0] ?? 0`, or `if let`. A ranged index whose range may pass `N` proves nothing, and is checked like any run-time index: its element is an optional where it can be one, and `if let` or `??` resolves it; anywhere else it is an error.
 
-**A run-time index** is checked when the program runs. Where the element is a pointer or a slice, the element read is an optional, none when the index is out of range (the row pointers of a table are the exception, see [Nesting](#nesting)): `names[i]` on a `[][]u8` is a `?[]u8`. `??` gives a fallback for none, and `if let` branches on it:
+**A run-time index** is checked when the program runs. Where the element is a pointer or a slice, the element read is an optional, none when the index is out of range: `names[i]` on a `[][]u8` is a `?[]u8`. `??` gives a fallback for none, and `if let` branches on it:
 
 <!-- spec:begin compile -->
 
@@ -7896,7 +7962,7 @@ test "& of an element of a computed slice" {
 
 <!-- spec:end -->
 
-Write `&` only before a literal, an element, or a value that lies in memory. A pointer, a slice, a many-pointer or an optional one that has no place in memory is already an address and lies in no cell: `&` before one is an error (`'p' is already a pointer (*i32): drop the &`), whatever it is (a variable, a parameter, a global, a `data` name, a call's result, a method call's, a cast, a number cast to one, `(4096 as *u32)`, an `if` or a `??`), also in an instance of a generic whose type parameter is a pointer. One that lies in memory has an address as any value there has: `&n.next`, with `n` a `*Node` and `next` a `*Node` field, is the `**Node` where that field is, `&b.items` with `items` a `[]u8` field is a `*[]u8`, and `&ptrs[i]` with `ptrs` a `[*]*i32` is a `**i32`. That is the field's address, not the pointer the field holds, which is `n.next`: `(&n.next) as u32` is `n` plus the field's offset, and the address is a plain `*?*Node` whatever `next` holds. The address of a place is the same wherever it is given, also to a function whose name others share, to a generic function, and as a method's receiver, `(&b.pos).len2()`. A row of a fixed array of arrays that lies in memory, a field `tiles: [3][4]u8` of a struct a pointer `m` points to, lies in memory too, and the `*[M]T` it is read as is its address: `&m.tiles[1]` is that `*[4]u8` ([Fixed Arrays in Place](#fixed-arrays-in-place)). An element of a `*[!]T` is given no address (`cannot take the address of an element of *[!]u8: make a slice of it first, (z.ptr, z.len), and take the address of the slice's element`): `let s: []u8 = (z.ptr, z.len)` and then `&s[i]`. A string is already its address, so `&` before one is that address: `let p = &"abc"` is the string's own constant `*[3]u8` ([String Literals](#string-literals)), not a writable copy (write `mut "abc"` for that), and `&"abc"` given for a `*[3]u8` or a `[]u8` is the string as `"abc"` is. A cast binds tighter than `&` ([Precedence](#precedence)): `&p[1] as [*]u8` is `&(p[1] as [*]u8)`, which a cast to a pointer makes an error, and `&p[1] as u32` is `&` before a number, which has no address. Where what is cast has an address (an element, or a value that lies in memory) and the cast is not in parentheses, the error that refuses the `&`, or the cast where it is refused itself, says what was meant: `'p[1] as [*]u8' is already a pointer ([*]u8): drop the & (a cast binds tighter than &: for the address of p[1], write (&p[1]) as [*]u8)`, `& requires a literal, a value in memory, or an element of an array, slice or many-pointer (a cast binds tighter than &: ...)`, and, for `&base[k] as u32` with `base` a `[*]Pt`, `cannot cast Pt to u32 (a cast binds tighter than &: for the address of base[k], write (&base[k]) as u32)`. Nothing more is said of that `&`: its value is taken to be the cast's. Write `(&p[1]) as [*]u8`. Of a cast of a variable held in registers (`&s.x as *u8` with `s` a `let` of a struct) only the `&` is refused, since `(&s.x) as *u8` has no address either.
+Write `&` only before a literal, an element, or a value that lies in memory. A pointer, a slice, a many-pointer or an optional one that has no place in memory is already an address and lies in no cell: `&` before one is an error (`'p' is already a pointer (*i32): drop the &`), whatever it is (a variable, a parameter, a global, a `data` name, a call's result, a method call's, a cast, a number cast to one, `(4096 as *u32)`, an `if` or a `??`), also in an instance of a generic whose type parameter is a pointer. One that lies in memory has an address as any value there has: `&n.next`, with `n` a `*Node` and `next` a `*Node` field, is the `**Node` where that field is, `&b.items` with `items` a `[]u8` field is a `*[]u8`, and `&ptrs[i]` with `ptrs` a `[*]*i32` is a `**i32`. That is the field's address, not the pointer the field holds, which is `n.next`: `(&n.next) as u32` is `n` plus the field's offset, and the address is a plain `*?*Node` whatever `next` holds. The address of a place is the same wherever it is given, also to a function whose name others share, to a generic function, and as a method's receiver, `(&b.pos).len2()`. A row of a fixed array of arrays that lies in memory, a field `tiles: [3][4]u8` of a struct a pointer `m` points to, lies in memory too, and the `*[M]T` it is read as is its address: `&m.tiles[1]` is that `*[4]u8` ([Fixed Arrays in Place](#fixed-arrays-in-place)). An element of a `*[!]T` is given no address, as it is not indexed (`cannot index *[!]u8: loop over it (for x in z), or make it a slice with cstr(z)`): `let s = cstr(z)` and then `&s[i]`. A string is already its address, so `&` before one is that address: `let p = &"abc"` is the string's own constant `*[3]u8` ([String Literals](#string-literals)), not a writable copy (write `mut "abc"` for that), and `&"abc"` given for a `*[3]u8` or a `[]u8` is the string as `"abc"` is. A cast binds tighter than `&` ([Precedence](#precedence)): `&p[1] as [*]u8` is `&(p[1] as [*]u8)`, which a cast to a pointer makes an error, and `&p[1] as u32` is `&` before a number, which has no address. Where what is cast has an address (an element, or a value that lies in memory) and the cast is not in parentheses, the error that refuses the `&`, or the cast where it is refused itself, says what was meant: `'p[1] as [*]u8' is already a pointer ([*]u8): drop the & (a cast binds tighter than &: for the address of p[1], write (&p[1]) as [*]u8)`, `& requires a literal, a value in memory, or an element of an array, slice or many-pointer (a cast binds tighter than &: ...)`, and, for `&base[k] as u32` with `base` a `[*]Pt`, `cannot cast Pt to u32 (a cast binds tighter than &: for the address of base[k], write (&base[k]) as u32)`. Nothing more is said of that `&`: its value is taken to be the cast's. Write `(&p[1]) as [*]u8`. Of a cast of a variable held in registers (`&s.x as *u8` with `s` a `let` of a struct) only the `&` is refused, since `(&s.x) as *u8` has no address either.
 
 <!-- spec:begin compile -->
 
@@ -7989,7 +8055,7 @@ func held(a: i32) -> u32 {
 '(o ?? q)' is already a pointer (*i32): drop the &
 '(4096 as *u32)' is already a pointer (*u32): drop the &
 'base[k] as [*]Pt' is already a pointer ([*]Pt): drop the & (a cast binds tighter than &: for the address of base[k], write (&base[k]) as [*]Pt)
-cannot take the address of an element of *[!]u8: make a slice of it first, (z.ptr, z.len), and take the address of the slice's element
+cannot index *[!]u8: loop over it (for x in z), or make it a slice with cstr(z)
 'p[1] as [*]u8' is already a pointer ([*]u8): drop the & (a cast binds tighter than &: for the address of p[1], write (&p[1]) as [*]u8)
 cannot cast Pt to u32 (a cast binds tighter than &: for the address of base[k], write (&base[k]) as u32)
 & requires a literal, a value in memory, or an element of an array, slice or many-pointer (a cast binds tighter than &: for the address of p[1], write (&p[1]) as u32)
@@ -8010,7 +8076,7 @@ A range makes a slice over part of an array or slice, with no copying. It is wri
 | `xs[..b]` | the first `b` |
 | `xs[..]` | all of them, as a slice |
 
-A range is taken of a slice, a pointer to an array `*[N]T` (a table too, whose elements are its row pointers), and a many-pointer `[*]T`. A `*[!]T` takes none (`cannot take a range of *[!]u8: use a slice or a pointer to an array of N elements, *[N]T`): range the slice made from one instead, `let s: []u8 = (z.ptr, z.len)` and then `s[1..]`.
+A range is taken of a slice, a pointer to an array `*[N]T`, and a many-pointer `[*]T`. Of a counted `*[#]T` it is the whole, `s[..]`, which is its slice ([2.5](#25-pointer-types)). A `*[!]T` takes none (`cannot take a range of *[!]u8: make it a slice with cstr(z)`): range the slice made from one instead, `cstr(z)[1..]`.
 
 Ranges follow the same bounds rules as indexing. A bound is an integer as an index is, of at most 32 bits, signed or not (`a range bound must be an integer of at most 32 bits, not i64`), and a negative one is out of range as a negative index is: `xs[a..b]` with `a = -1` is none, and on a `*[N]T` a negative constant bound is an error (`range -1..2 is out of bounds for *[4]i32`).
 
@@ -8065,7 +8131,7 @@ a range on a many-pointer needs an end: it has no length
 
 Assigning to a range fills it or copies into it: `buffer[..] = 0` gives every element the value, and `cv[0..8] = hs[0..8]` copies 8 elements. A range takes `=` only: `buf[0..4] += 1` is `a range can only be assigned with =`.
 
-What is assigned says which. A value that can be assigned to one element is a fill, whatever the element is, and even where it is an array of elements as well (a `Node` of `type Node = *[2]Node`): a number, a struct (`points[0..n] = origin`), a slice (`names[0..3] = "?"` makes each of three `[]u8` the same one-byte string), a pointer, and in a table a row pointer, so every row of the range then points at the same cells. A number fills no pointers: where the elements are plain pointers, a number is refused as their fill, as it is in an assignment of one ([An address from a number](#25-pointer-types)). On a table it is the rows that were meant, so `board[..] = 0` on a `*mut [2][3]i32` is `a fill of board's rows takes a row pointer, not a number: to fill each row, write for row in board { row[..] = 0 }`; on another array of pointers it is `a fill of pointers takes a pointer, not a number: for an address, write 0 as *[4]u8`, and the cast is the way to write one. An optional pointer takes `0` as its none. Anything else is the elements to copy: a slice or a pointer to an array of the element type, an array literal (`buf[0..2] = [1, 2]`, laid out as the range's elements are), or an array held in registers, which is stored element by element. A table's rows are copied as its row pointers, so rows of a const table do not go into a mutable one (`cannot copy *[2][3]i32 into a range of *mut [3]i32: its rows are *[3]i32`), as `m[i] = r` is refused for them; an array literal copied there is written `mut`. A value that is neither is refused as the one it was meant as: a value of the element type as written, a `[3]i32` in registers or a const row for a `*mut [2][3]i32`, as a fill (`fill value: cannot assign [3]i32 to *mut [3]i32`, as `m[i] = r` says), anything else as a copy (`cannot copy []u8 into a range of []i32`).
+What is assigned says which. A value that can be assigned to one element is a fill, whatever the element is, and even where it is an array of elements as well (a `Node` of `type Node = *[2]Node`): a number, a struct (`points[0..n] = origin`), a slice (`names[0..3] = "?"` makes each of three `[]u8` the same one-byte string), a pointer, and in an array of arrays a row, copied into each row of the range. A number fills no pointers: where the elements are plain pointers, a number is refused as their fill, as it is in an assignment of one ([An address from a number](#25-pointer-types)). On an array of arrays it is the rows' elements that were meant, so `board[..] = 0` on a `*mut [2][3]i32` is `a fill of board's rows takes a row, [3]i32, not a number: to fill each row, write for i in board.len { board[i][..] = 0 }`; on another array of pointers it is `a fill of pointers takes a pointer, not a number: for an address, write 0 as *[4]u8`, and the cast is the way to write one. An optional pointer takes `0` as its none. Anything else is the elements to copy: a slice or a pointer to an array of the element type, an array literal (`buf[0..2] = [1, 2]`, laid out as the range's elements are), or an array held in registers, which is stored element by element. An array of arrays copies its rows' elements: `board[..] = grid` with both `*[2][3]i32` copies six. A value that is neither is refused as the one it was meant as: a value of the element type as written as a fill (`fill value: cannot assign int(0) to Pt`), anything else as a copy (`cannot copy []u8 into a range of []i32`).
 
 A fill of bytes, or of zeros of any element (a struct of zeros, a wide integer 0, none for an optional slice), is one `memory.fill`; any other fill computes the value once and stores it into each element in a loop, and so does any fill of elements that hold an enum, whose padding is never written ([Memory Representation](#memory-representation)). A copy is one `memory.copy`, or the stores of an array held in registers.
 
@@ -8139,12 +8205,12 @@ data board: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
 data names: *mut [2]*[4]u8 = mut ["abcd", "efgh"]
 
 func wipe() { board[..] = 0 }
-func wipe_rows() { for row in board { row[..] = 0 } }
+func wipe_rows() { for i in board.len { board[i][..] = 0 } }
 func forget() { names[..] = 0 }
 ```
 
 ```errors
-a fill of board's rows takes a row pointer, not a number: to fill each row, write for row in board { row[..] = 0 }
+a fill of board's rows takes a row, [3]i32, not a number: to fill each row, write for i in board.len { board[i][..] = 0 }
 a fill of pointers takes a pointer, not a number: for an address, write 0 as *[4]u8
 ```
 
@@ -8272,7 +8338,7 @@ func f(v: Vec(u32)) { v.push(7) }
 push takes *mut Vec(u32) first; the receiver is a Vec(u32), which is held in registers and has no address
 ```
 
-An array written out is not such a value: passed for a pointer it is laid out in memory, as it is when it is the first argument, so `[1, 2, 3].sum()` calls `sum(r: *[3]i32)`, and a table written out with a row known only at run time is refused for that row ([2.5](#nesting)).
+An array written out is not such a value: passed for a pointer it is laid out in memory, as it is when it is the first argument, so `[1, 2, 3].sum()` calls `sum(r: *[3]i32)`, and `[[x, 2], [3, 4]].f()` calls `f(m: *[2][2]i32)` with `x` stored into its first row.
 
 Otherwise the errors of `x.f(a)` are those of `f(x, a)`, reported at the name of the method and worded for the call as it was written: `x` is the receiver and the arguments are counted after it, as in `'double' expected 0 arguments after the receiver, got 1` for `n.double(1)`. With neither a member nor a function of that name, one error says both. A field that is called is still the field:
 
@@ -8641,7 +8707,7 @@ cannot assign to 'i': a loop variable is read-only: copy it into a let to change
 
 - a slice, `[]T` or `[]mut T`;
 - a pointer to a fixed array, `*[N]T` or `*mut [N]T`: a `data` block, a string literal, or a fixed array that lies in memory, such as the field `p.cells` of the struct a pointer `p` points to;
-- a table, `*[N][M]T`, whose elements are its row pointers, each a `*[M]T` ([Nesting](#nesting)). An array of pointers to framed rows, `*[N]*[!]T`, is a pointer to a fixed array, each element a `*[!]T`.
+- a pointer to an array of arrays, `*[N][M]T`, whose elements are its rows, each a `[M]T` value loaded whole ([Nesting](#nesting)); to walk the elements of each row, loop over the row index and take the row's address, `for i in m.len { for x in &m[i] { ... } }`. An array of pointers to rows, `*[N]*[M]T` or `*[N]*[!]T`, is a pointer to a fixed array too, each element a row pointer.
 
 The loop walks a pointer from the first element to the end of the array, loading each element into the variable as it gets there, so it needs no bounds checks. It runs one pass for each element, `N` for a `*[N]T` and `len` for a slice, from whatever address it starts at: a `*[N]T` walk stops when the pointer reaches the address `N` elements past its start, and a slice walk counts the elements it has left ([11.3](#113-control-flow-instructions)). A slice or array pointer is not checked against memory, so one that reaches past the end of memory, made from a number (`(0xFFFFFFF0 as [*]u8, 32)`, `4096 as *[1073741823]u32`) or with a length too large for its address, traps at the first element past the end, as a load there does ([9.7](#97-traps)), after the passes over the elements before it. A loop whose element is `_` loads nothing, so it runs its passes without that trap. (In a memory of 65536 pages, which every 32-bit address is in, the pointer goes on from the last address to 0 instead, and only an element that straddles 2^32 traps.) The slice or pointer is evaluated once, before the loop: assigning another slice to the variable it came from changes nothing about the loop. The elements are read one pass at a time, so a write to a later element in the body is what the loop reads when it gets there. An element can be of any type: a struct or a slice is loaded whole, each of its values into a register. The variable is a copy, and read-only: to change it, copy it into a `let`.
 
@@ -8678,8 +8744,8 @@ func rises(xs: []i32) -> (count: u32) {
 }
 
 func grid_sum() -> (t: u32) {
-  for row in grid {                // each row is a *[3]u8
-    for x in row {
+  for i in grid.len {              // i is a u32#2
+    for x in &grid[i] {            // the address of row i, a *[3]u8
       t += x
     }
   }
@@ -8689,7 +8755,7 @@ data names: *[3]*[!]u8 = ["ada", "grace", "alan"]
 
 func name_len() -> (t: u32) {
   for name in names {              // each element is a *[!]u8
-    t += name.len
+    t += cstr_len(name)
   }
 }
 
@@ -8724,10 +8790,11 @@ test "element loops" {
 
 <!-- spec:end -->
 
+A terminated `*[!]T` is looped over up to its first zero element, each tested before its pass, and a counted `*[#]T` over the elements its count gives, the count read once and the span checked as `s[..]` does ([2.5](#25-pointer-types)).
+
 Nothing else is looped over, and each has its way:
 
 - a many-pointer, `[*]T`, has no length: make a slice of it and a length, `let s: []T = (p, n)`;
-- a `*[!]T` has its length only when it is scanned for: make the slice once, `(z.ptr, z.len)`, and loop over that;
 - an array held in registers, a `[N]T` variable or an array literal written in place, is indexed by constants only ([2.4](#24-fixed-arrays-value-type)): a loop needs it in memory, so write `for x in &[1, 2, 3]` (a cell of its own, [Literals in Memory](#literals-in-memory)), give the variable a slice type, `let xs: []i32 = [1, 2, 3]`, or lay the array out with `data`;
 - an optional slice, `?[]T`, may be none: resolve it with `if let` or `??` first;
 - a pointer to one value, `*T`, and a number that isn't an integer of at most 32 bits.
@@ -8736,7 +8803,6 @@ Nothing else is looped over, and each has its way:
 
 ```ents
 func a(p: [*]u32) { for x in p { } }
-func b(z: *[!]u8) { for c in z { } }
 func d(v: [3]u32) { for x in v { } }
 func e(o: ?[]u32) { for x in o { } }
 func f(n: i64) { for i in n { } }
@@ -8744,7 +8810,6 @@ func f(n: i64) { for i in n { } }
 
 ```errors
 cannot iterate over [*]u32: use a count, a slice, or a pointer to a fixed-size array
-cannot iterate over *[!]u8: use a count, a slice, or a pointer to a fixed-size array
 cannot iterate over [3]u32: use a count, a slice, or a pointer to a fixed-size array
 cannot iterate over ?[]u32: it may be none — resolve it with 'if let' or '??' first
 a loop count must be an integer of at most 32 bits, not i64
@@ -8755,15 +8820,14 @@ data name = "abc":*[!]u8
 data grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
 
 func bytes(z: *[!]u8) -> (t: u32) {
-  let s: []u8 = (z.ptr, z.len)     // scans for the length once
-  for c in s {
+  for c in z {                     // up to its zero
     t += c
   }
 }
 
 func cells() -> (t: i32) {
-  for row in grid {                // each row pointer, a *[3]i32
-    for x in row {
+  for i in grid.len {
+    for x in &grid[i] {            // the address of each row, a *[3]i32
       t += x
     }
   }
@@ -8785,14 +8849,14 @@ func literal() -> (t: i32) {
 }
 
 func first_column(p: *mut [2][3]i32) {
-  for row in p {                   // each row is a *mut [3]i32
-    row[0] = 0
+  for i in p.len {
+    p[i][0] = 0                    // a write in place
   }
 }
 
 data board: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
 
-test "a slice for a *[!]T, a row pointer for a table, a count for two arrays" {
+test "a terminated array, rows by their addresses, a count for two arrays" {
   assert bytes(name) == 294
   assert cells() == 21
   assert dot() == 10
@@ -8972,8 +9036,8 @@ data grid: *[3][3]u8 = [[1, 2, 0], [3, 0, 4], [0, 5, 6]]
 
 // The sum of each row's cells before its first 0.
 func leading() -> (t: u32) {
-  for row in grid {
-    for c in row {
+  for i in grid.len {
+    for c in &grid[i] {
       break when c == 0            // leaves the loop over the cells
       t += c
     }                              // and the loop over the rows goes on
@@ -8982,8 +9046,8 @@ func leading() -> (t: u32) {
 
 // The index of the first row of grid that holds x, or grid.len.
 func row_of(x: u8) -> u32 {
-  for i, row in grid {
-    for c in row {
+  for i in grid.len {
+    for c in &grid[i] {
       return i when c == x         // return leaves both loops
     }
   }
@@ -10910,7 +10974,7 @@ test "one vector for each element type" {
 }
 ```
 
-**A fixed array for T.** With `T = [3]i32`, `[*]mut T` is `[*]mut [3]i32`, a table ([Nesting](#nesting)): each element is a pointer to its row, so code that uses an element as a `T`, as `get` above does, is refused in that instance, with a note that names the rule. For rows packed in place, make the element a struct with an array field, `Vec((cells: [3]i32))`: it lies in place, 12 bytes at a stride of 12, and `v.ptr[i].cells[2]` is one load (the array lies in place, and is indexed there as the `*[3]i32` it is, by any index: [Fixed Arrays in Place](#fixed-arrays-in-place)); for pointers to rows that lie elsewhere, say so, `Vec(*[3]i32)`.
+**A fixed array for T.** With `T = [3]i32`, `[*]mut T` is `[*]mut [3]i32`, rows of three in place ([Nesting](#nesting)): 12 bytes at a stride of 12, each element a `[3]i32` as `get` above reads it, and `v.ptr[i][2]` one load (the row lies in place, and is indexed there as the `*[3]i32` it is: [Fixed Arrays in Place](#fixed-arrays-in-place)). For pointers to rows that lie elsewhere, say so, `Vec(*[3]i32)`.
 
 A generic type may refer to itself through a pointer or a slice, directly or through another generic type, as any type may ([Types That Refer to Themselves](#types-that-refer-to-themselves)): `List(u32)` inside the body of `List(u32)` is the type being made.
 
@@ -11269,7 +11333,7 @@ In an instance, `n` is the number the call gave, written in place of the name, e
 - **In an expression** it is that number, and has no type of its own, as a literal has none: it takes the type its place gives it. `x < n`, `let y: u8 = n`, `return n` and `f(n)` are what they are with `8` written there (and the shorthand `P(n:, x:)` is `P(n: 8, x: x)`), and `-n` is the number `-8`, as it is where `def n = 8` puts 8; with `n = -3`, `-n` is `3`. `let k = n` gives `k` the type `let k = 8` gives (`i32`, or `i64` for a number that an `i32` does not hold): write `let k: u32 = n` for a variable that has one type in every instance.
 - **Arithmetic on it is arithmetic on constants**: computed exactly, then held to the type its place gives, as with the number written there. `func dbl(comptime n: u32, x: u32) -> u32 => x + n * 2` called with `n = 3000000000` is `cannot assign int(6000000000) to u32, in dbl(n = 3000000000)`, the error `x + 3000000000 * 2` gives; nothing wraps.
 - **It is not a variable.** `n = 3`, `n += 1` and `(n, x) = ...` are errors (`cannot assign to 'n': it is a comptime value parameter`, `cannot assign to 'n': it is a comptime value parameter`), and so is a binding that reuses its name; each is reported in every instance, as any mistake in a body is ([8.3](#83-requirements)).
-- **In a type** it is a length or a bound: `[n]T`, `*[n]T`, `*mut [n]T`, `[n][m]T`, `*[n][m]T` (a table, [Nesting](#nesting)), `u32#n`, and an argument of a generic type, `Ring(n, T)`. Any constant expression may stand there: `[n * 2]T`, `[(n + 31) / 32]u32`, `[n * sizeof(T)]u8`, `u32#(n + 1)`. A length is written between the brackets; a bound follows `#` directly when it is a name or a number, and in parentheses otherwise.
+- **In a type** it is a length or a bound: `[n]T`, `*[n]T`, `*mut [n]T`, `[n][m]T`, `*[n][m]T` ([Nesting](#nesting)), `u32#n`, and an argument of a generic type, `Ring(n, T)`. Any constant expression may stand there: `[n * 2]T`, `[(n + 31) / 32]u32`, `[n * sizeof(T)]u8`, `u32#(n + 1)`. A length is written between the brackets; a bound follows `#` directly when it is a name or a number, and in parentheses otherwise.
 - **Every rule about a number holds for it**, because in the instance it is one: `for i in n` counts with `i: u32#n` ([Ranged Integers](#ranged-integers)); for an unsigned `x`, `x % n` is a `u32#n` and `x & (n - 1)` is a `u32#n`; `v[n - 1]` is a constant index; `[0:u8; n]` is `n` zeros; `sizeof([n]T)` is `n * sizeof(T)`; `.len` of a `*[n]T` is `n`. So does every rule about the number `0`, where a body is instantiated with it ([Bounds](#bounds)).
 - **A test of it is an ordinary `if`.** There is no compile-time `if`: `if n == 0 { ... } else { ... }` is in every instance with both branches, each checked there, and compiles to the test of a constant that the instance written by hand would have.
 - **A field's name is not a use of it.** In `func G(comptime n: u32) -> type => (n: u32, items: [n]u8)`, `G(3)` is `(n: u32, items: [3]u8)`, and in a body `p.n` and the literal `(n: 1, m: n)` name the field `n`. The shorthand `P(n:)` is the one place where the name gives both the field and its value.
@@ -11500,12 +11564,12 @@ argument 1: cannot assign int(-1) to u32, in pow(e = 0)
 
 #### With the rest of the language
 
-- **Tables.** A pointer or slice whose element is a fixed array is a table ([Nesting](#nesting)) whatever its lengths are: a `t: *[n][m]T` is `n` row pointers, `t.len` is `n` and `t[i].len` is `m`. Lengths are matched by shape, never by layout: `*[n][m]T` against a `*[2][3]i32` gives `n = 2`, `m = 3`. The same holds for a type parameter that turns out to be a fixed array ([8.5](#85-generic-types)): `*[n]T` against a `*[2][3]i32` gives `n = 2` and `T = [3]i32`, and the instance has a table, whose `xs[i]` is a row pointer, not a `T`.
+- **Arrays of arrays.** A pointer or slice whose element is a fixed array points at rows in place ([Nesting](#nesting)) whatever its lengths are: a `t: *[n][m]T` is `n × m` elements, `t.len` is `n` and `t[i].len` is `m`. Lengths are matched by shape: `*[n][m]T` against a `*[2][3]i32` gives `n = 2`, `m = 3`. The same holds for a type parameter that turns out to be a fixed array ([8.5](#85-generic-types)): `*[n]T` against a `*[2][3]i32` gives `n = 2` and `T = [3]i32`, and the instance's `xs[i]` is a `T`.
 - **Modules.** A source import writes a value parameter as it is declared: `"push" func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T)` (what a generic's import writes is not compared with the export, [7.1](#71-imports)). An instance belongs to the generic's module ([8.8](#88-generics-across-modules)), and a value argument is computed in the module that wrote it, with that module's `def`s.
 - **`def`.** A `def` is a number with a name, so it sizes a type wherever it is in scope, in a generic or not: with `def size = 64`, `*mut [size]u8` and `u32#size` are types.
 - **In the editor.** A value parameter shows its number in each instance: `n: u32 — in sum(n = 4): 4; in sum(n = 8): 8`.
 
-A table with value-parameter lengths is read as a table written by hand: here `m[i]` loads the row pointer and `m[i][i]` the cell, both proven by `i: u32#n`.
+An array of arrays with value-parameter lengths is read as one written by hand: here `m[i][i]` loads the cell at `(i × n + i) × 4`, both indexes proven by `i: u32#n`.
 
 ```ents
 func trace(comptime n: u32, m: *[n][n]i32) -> (t: i32) {
@@ -11721,17 +11785,17 @@ data tag: *[!]u8 = "ok"
 data lo = "llo"
 
 test "data is laid out from address 8, one entry after another" {
-  assert tag == 8                   // a *[!]T first: "ok" and its zero byte
-  assert greeting == 11
-  assert pair == 16                 // right after the 5 bytes of greeting: no alignment
+  assert tag as u32 == 8            // a *[!]T first: "ok" and its zero byte
+  assert greeting as u32 == 11
+  assert pair as u32 == 16          // right after the 5 bytes of greeting: no alignment
   assert pair[1] == 8
-  assert lo == 13                   // the last three bytes of "Hello"
+  assert lo as u32 == 13            // the last three bytes of "Hello"
 }
 ```
 
 <!-- spec:end -->
 
-A pointer compares with a number as its address ([4.3](#43-comparison-operators)), so the test needs no cast.
+A pointer compares only with a pointer of its type ([4.3](#43-comparison-operators)), so the test compares the addresses as numbers.
 
 ### 9.1 Registers and Memory
 
@@ -11990,7 +12054,9 @@ cannot assign (int(1), int(2), int(3)) to []i32
 | `[]T` | `[*]T` | `s.ptr` |
 | `[]T` | `u32` | `s.len` |
 | `*[!]T` | `[*]T` | implicit, or `z.ptr` |
-| `*[!]T` | `[]T` | `(z.ptr, z.len)`: the length is scanned for |
+| `*[!]T` | `[]T` | `cstr(z)`: the length is scanned for |
+| `*[#]T` | `[*]T` | implicit, or `s.ptr` |
+| `*[#]T` | `[]T` | `s[..]`: the count is read and the span checked |
 | `[*]T` and a length | `[]T` | `p[0..n]`, or the pair `(p, n)` ([9.4](#94-slice-construction)) |
 | `[*]T` | `[]T` | error: it has no length (`cannot assign [*]u8 to []u8`) |
 | `*T` | `[*]T` | a cast, `q as [*]T` |
@@ -12140,7 +12206,7 @@ The same goes for slices held in memory, at any depth: `lists[k] = make()`, `opt
 
 A fixed array that is a field of a struct in memory lies there in place, its elements one after another at the field's offset. There it has an address, and wherever an index is not a constant it is reached through that address, as the `*[N]T` it is: `p.items[i]` with `p` a `*mut Pool` is `p.items` seen as a `*mut [64]Entity`, indexed. Nothing is loaded but the element, and the rules are a `*[N]T`'s ([4.7](#47-bounds-checked-indexing)): a constant or ranged index is proven and needs no check, any other is resolved with `if let` or `??`, and a write with one goes through the element's address, `&p.items[i]`, a `?*mut Entity`. The pointer is as mutable as the place: through a `*Pool` it is a `*[64]Entity`, and a write is refused as any write through a const pointer is. A loop, a range and `&` reach the array the same way: `for e in p.items`, `p.items[a..b]`, and `&p.items`, which is the `*mut [64]Entity` itself, to pass where a pointer or a slice is wanted. Any other value in memory has its address too: `&p.count` is a `*mut u32`. A constant index picks the element where it lies: `p.items[2].x` is one load at a constant offset. Read whole, with no index, range, loop or `&`, the field is the array's value: `let c = p.items` loads its N elements into registers (`p.items` and `p.*.items` are the same), and a later write to `p.items[0]` does not change `c`. That value is no slice: with `bag.items` a `[3]u32` (below), `sum(bag.items)` for a `[]u32` is `argument 1: cannot assign [3]u32 to []u32`, so pass the place, `sum(&bag.items)`.
 
-An array of fixed arrays lies there packed, row after row (`sizeof([N][M]T)` is `N × M × sizeof(T)`), so in place its rows lie one after another, not a table of row pointers ([Nesting](#nesting)): `m.tiles[r][c]` is the byte `r × M + c` from the start of the field, with the row index checked against N and the column against M. A row reached by a run-time index, `m.tiles[r]` with `r` ranged or resolved, is a `*[M]T`: it passes where a `[]T` is wanted, and `m.tiles[r][..] = src` with `src` a `*[M]T` copies the M elements with one `memory.copy`. A constant index picks the row where it lies, as it picks any element. Indexed, ranged, looped over, stored to or given to `&`, that row is reached in place: `m.tiles[0][2]`, `m.tiles[0][..] = src`, `for t in m.tiles[1]`, `m.tiles[0] = src.*`, `&m.tiles[0]`. Read whole, it is the row's value, a `[M]T` loaded into registers, so with `sum(s: []u8)`, `sum(m.tiles[0])` is `argument 1: cannot assign [4]u8 to []u8`: pass `&m.tiles[0]`.
+An array of fixed arrays lies there nested, row after row (`sizeof([N][M]T)` is `N × M × sizeof(T)`), as it does everywhere ([Nesting](#nesting)): `m.tiles[r][c]` is the byte `r × M + c` from the start of the field, with the row index checked against N and the column against M. A row reached by a run-time index, `m.tiles[r]` with `r` ranged or resolved, is a `*[M]T`: it passes where a `[]T` is wanted, and `m.tiles[r][..] = src` with `src` a `*[M]T` copies the M elements with one `memory.copy`. A constant index picks the row where it lies, as it picks any element. Indexed, ranged, looped over, stored to or given to `&`, that row is reached in place: `m.tiles[0][2]`, `m.tiles[0][..] = src`, `for t in m.tiles[1]`, `m.tiles[0] = src.*`, `&m.tiles[0]`. Read whole, it is the row's value, a `[M]T` loaded into registers, so with `sum(s: []u8)`, `sum(m.tiles[0])` is `argument 1: cannot assign [4]u8 to []u8`: pass `&m.tiles[0]`.
 
 Only a value in memory has an address. A struct in a variable, a parameter or a call's result is held in registers ([9.2](#92-by-value-vs-by-reference-passing)), and so is each field of it: indexing its array at run time is an error, as for any fixed array in registers, and so is `&` of it.
 
@@ -13215,7 +13281,7 @@ An address is cast to the pointer it is used as: `alloc(sizeof(Pt) * 4) as [*]mu
 | `items_mut(comptime T: type, v: *mut Vec(T)) -> []mut T` | The same, to change in place |
 | `clear(comptime T: type, v: *mut Vec(T))` | Empties it and keeps its storage |
 
-An element type that is a fixed array makes the Vec a table of row pointers ([Nesting](#nesting)): a `Vec([3]i32)` cannot push a `[3]i32`. A struct with an array field lies in place, so `Vec((cells: [3]i32))` holds packed rows.
+An element type that is a fixed array lies in place ([Nesting](#nesting)): a `Vec([3]i32)` holds rows of three, 12 bytes each, and pushes a `[3]i32`.
 
 ### 13.6 `fixedvec`, `ring`, `bits` and `fixedalloc`: Fixed Capacity
 

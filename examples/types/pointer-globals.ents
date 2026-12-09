@@ -13,7 +13,7 @@ global count: u32 = 0
 func setup(n: u32) {
   assert n <= space.len / (sizeof(u32) + sizeof(Slot))     // both arrays fit in space
   words = space as [*]mut u32
-  slots = (words + n * sizeof(u32)) as [*]mut Slot
+  slots = (words + n) as [*]mut Slot                          // n words on
   count = n
 }
 

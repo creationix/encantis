@@ -123,7 +123,7 @@ def level_count = 5
 // a wall, anything else floor. A table: each row is a pointer to its string,
 // so a row written in several levels is stored once, and a row that isn't 24
 // bytes is a compile error.
-type Level = (sx: u8, sy: u8, rows: *[map_h][map_w]u8)
+type Level = (sx: u8, sy: u8, rows: *[map_h]*[map_w]u8)
 
 data levels: *[level_count]Level = [
   // First Light

@@ -197,25 +197,27 @@ Encantis {
   // lengthUpper is a near miss of length, [N]T with a value parameter named
   // as a type would be: it parses so that the checker can say to write n.
 
-  // What starts a bracket form of the types of before ([*]T, [!]T, [?]T)
-  // starts no length: `!u8` or `?x` is no number. A near miss of one of
+  // What starts a bracket form of the types of before ([*]T, [!]T, [#]T)
+  // starts no length: `!u8` or `#x` is no number. A near miss of one of
   // those forms ([*:0]u8, [!u8]) is then the syntax error it was before
   // lengths were expressions, at the place that form went wrong. (Looked
   // for before the "[", so that what a syntax error says was expected
-  // after it is what it was.)
-  BracketForm = "[" ("*" | "!" | "?")
+  // after it is what it was.) `[?]T` is a form that was removed, which the
+  // parser names.
+  BracketForm = "[" ("*" | "!" | "#" | "?")
 
   // An argument of a generic type: a type, or a number for a value parameter,
   // Ring(8, u32) or Bits(n * 2). A type is tried first.
   TypeArg = Type &("," | ")")  -- type
           | Expr               -- value
 
-  // A length in decimal digits, [5]T, or a framing: [!]T is null-terminated,
-  // [?]T LEB128-prefixed. A number with a radix prefix is no length here:
-  // [0x10] is the length 16, read as an expression by BaseType_length.
+  // A length in decimal digits, [5]T, or a framing: [!]T ends at a zero,
+  // [#]T has its u32 count before its elements. A number with a radix
+  // prefix is no length here: [0x10] is the length 16, read as an
+  // expression by BaseType_length.
   arrayFraming = ~("0" ("x" | "b")) digit+  -- explicit
                | "!"                       -- nullTerminated
-               | "?"                       -- leb128Prefixed
+               | "#"                       -- counted
 
   UnsignedType = "u512" | "u256" | "u128" | "u64" | "u32" | "u16" | "u8"
 

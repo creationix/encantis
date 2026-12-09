@@ -2,7 +2,7 @@
 // Collects string literals, deduplicates, and calculates memory offsets
 
 import type * as AST from './ast'
-import { byteSize, enumLayout, isOptional, isRowArray, isValueArray, manyPointer, primitive, unwrap, type ArrayRT, type ArraySize, type PointerRT, type ResolvedType, type SliceRT, type TupleRT } from './types'
+import { alignOf, byteSize, countedHeader, enumLayout, isOptional, isRowArray, isValueArray, manyPointer, primitive, unwrap, type ArrayRT, type ArraySize, type PointerRT, type ResolvedType, type SliceRT, type TupleRT } from './types'
 import {
   bytesToHex,
   concatBytes,
@@ -284,10 +284,26 @@ export class DataSectionBuilder {
     return offset
   }
 
-  internBytes(given: Uint8Array | Bytes, skipDedup = false, at?: number): DataRef {
+  // `align`: where the bytes must start at a multiple of it (a counted
+  // array, whose elements follow its header aligned)
+  internBytes(given: Uint8Array | Bytes, skipDedup = false, at?: number, align = 1): DataRef {
     const bytes = given instanceof Uint8Array ? bytesOf(given) : given
     if (at !== undefined) return this.placeAt(bytes, at)
     const size = sizeOf(bytes)
+    if (align > 1) {
+      const entry = skipDedup ? undefined : this.internedMap.get(bytesToKey(bytes))
+      if (entry && entry.offset % align === 0) return { ptr: entry.offset, len: entry.length }
+      this.currentOffset = this.freeFrom(Math.ceil(this.currentOffset / align) * align, size)
+      while (this.currentOffset % align !== 0) this.currentOffset = this.freeFrom(Math.ceil(this.currentOffset / align) * align, size)
+      const made = dataEntry(bytes, this.currentOffset, false)
+      if (skipDedup) this.mutEntries.push(made)
+      else {
+        this.internedMap.set(bytesToKey(bytes), made)
+        this.regions = null
+      }
+      this.currentOffset += size
+      return { ptr: made.offset, len: made.length }
+    }
     // No bytes need no place of their own, mutable or not. An empty literal
     // is where the data starts, which is never 0 (see NULL_PAGE).
     if (size === 0) return { ptr: Math.max(this.dataStart, NULL_PAGE), len: 0 }
@@ -549,8 +565,8 @@ function collectParts(
 ): number {
   const thisId = partIdCounter++
 
-  if (isMergedBrackets(type) || (type.element.kind !== 'array' && type.element.kind !== 'slice')) {
-    // Merged or leaf: serialize as a single unit
+  if (isMergedBrackets(type) || unwrap(type.element).kind !== 'slice') {
+    // Merged or leaf (rows of an array of arrays lie in place): serialize as a single unit
     parts.push({
       id: thisId,
       expr,
@@ -661,6 +677,13 @@ function serializeSortedParts(
   return refMap
 }
 
+// Whether a literal given for an element is laid out as a cell of its own
+// each time: the target of a mutable pointer or slice is written through it.
+function ownCells(element: ResolvedType): boolean {
+  const u = unwrap(element)
+  return (u.kind === 'pointer' || u.kind === 'slice') && u.mutable
+}
+
 // (x) is x: parentheses around one expression parse as a group or a
 // one-element tuple, and what is laid out is the expression inside.
 function ungroup(expr: AST.Expr): AST.Expr {
@@ -747,11 +770,25 @@ export function serializeLiteral(
 ): DataRef {
   const writable = mutable || isMutExpr(expr)
   const skipDedup = writable || hasRuntimePart(expr, builder)
+  // A counted array: its elements, laid out as an array of them, after its
+  // count; the pointer is at the first element, aligned for it (5.16), and
+  // `at`, where it is placed, is where its header starts
+  if (targetType.sizes?.length === 1 && targetType.sizes[0] === '#') {
+    const elements = buildMergedBytes(expr, { ...targetType, sizes: ['_'] }, builder)
+    const size = byteSize(targetType.element) ?? 1
+    const header = countedHeader(targetType.element)
+    const count = size === 0 ? 0 : sizeOf(elements) / size
+    const bytes = concat([zerosOf(header - 4), bytesOf(serializeI32(count)), elements])
+    const ref = builder.internBytes(bytes, skipDedup, at, Math.min(alignOf(targetType.element), 8))
+    return { ptr: ref.ptr + header, len: count }
+  }
   // A none alone is its words, as an element of a row would be
   let bare: AST.Expr = expr
   while (bare.kind === 'AnnotationExpr' || bare.kind === 'GroupExpr' || bare.kind === 'CastExpr') bare = bare.expr
   const none = bare.kind === 'LiteralExpr' && bare.value.kind === 'none'
-  if (none || isMergedBrackets(targetType) || (targetType.element.kind !== 'array' && targetType.element.kind !== 'slice')) {
+  // Arrays of arrays are nested, laid out in place one after another (5.16);
+  // an array of slices holds (ptr, len) pairs, each slice laid out apart.
+  if (none || isMergedBrackets(targetType) || unwrap(targetType.element).kind !== 'slice') {
     return serializeMerged(expr, targetType, builder, skipDedup, at)
   } else {
     return serializeSeparate(expr, targetType, builder, skipDedup, childRefs, writable, at)
@@ -822,9 +859,11 @@ function buildMergedBytes(expr: AST.Expr, targetType: ArrayRT, builder: DataSect
     const outerFraming = framings[0]
     const innerFramings = framings.slice(1)
 
-    // Serialize the value once, and repeat it count times
-    const elemBytes = buildElementBytes(expr.value, elementType, innerFramings, builder)
-    const combined = repeat(elemBytes, count)
+    // Serialize the value once, and repeat it count times; a literal given
+    // for a mutable pointer or slice is a cell of its own in each copy.
+    const combined = ownCells(elementType)
+      ? concat(Array.from({ length: count }, () => buildElementBytes(expr.value, elementType, innerFramings, builder)))
+      : repeat(buildElementBytes(expr.value, elementType, innerFramings, builder), count)
 
     // Apply outer framing (final terminator or prefix)
     if (outerFraming) {
@@ -1035,9 +1074,10 @@ function buildElementBytes(
     // [value; count] - repeat the value bytes count times
     // If elementType is a slice, unwrap it for the inner elements
     const innerElementType = arrayElementType(elementType)
-    const valueBytes = buildElementBytes(expr.value, innerElementType, framings.slice(1), builder)
     const count = getRepeatCount(expr, builder)
-    const combined = repeat(valueBytes, count)
+    const combined = ownCells(innerElementType)
+      ? concat(Array.from({ length: count }, () => buildElementBytes(expr.value, innerElementType, framings.slice(1), builder)))
+      : repeat(buildElementBytes(expr.value, innerElementType, framings.slice(1), builder), count)
     if (framings.length > 0) {
       return applyFraming(combined, framings[0], getElementSize(innerElementType), count)
     }
@@ -1127,11 +1167,12 @@ function arrayElementType(written: ResolvedType): ResolvedType {
 }
 
 // How many elements a literal has, from the reference to it. A reference
-// counts bytes, except for a literal that is an array of pointers to its own
-// literals (separate brackets), where it already counts elements.
+// counts bytes, except for a literal that is an array of slices (separate
+// brackets), where it already counts elements. Rows of an array of arrays
+// lie in place, counted in bytes.
 export function literalLength(ref: DataRef, written: ResolvedType): number {
   const element = unwrap(written)
-  if (element.kind === 'array' || element.kind === 'slice') return ref.len
+  if (element.kind === 'slice') return ref.len
   const size = byteSize(element)
   return size ? ref.len / size : ref.len
 }

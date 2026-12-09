@@ -224,7 +224,7 @@ test "a returned slice is stored directly" {
 test "a slice rebuilt from its own fields" {
   let lists = spots() as [*]mut []i32
   let base = words()
-  lists[1] = (base + 8, 5)
+  lists[1] = (base + 2, 5)
   lists[1] = (base, (lists[1].ptr as u32) - (base as u32))
   assert lists[1].len == 8
 }

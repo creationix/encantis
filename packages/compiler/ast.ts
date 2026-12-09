@@ -684,12 +684,12 @@ export interface PointerType extends BaseNode {
 }
 
 // Index specifiers: framing markers for serialization
-// ! = null-terminated, ? = LEB128 length prefix
+// ! = ends at a zero element, # = a u32 count before the elements
 export type IndexSpecifier =
-  | { kind: 'null' }   // null-terminated (!)
-  | { kind: 'prefix' } // LEB128 length prefix (?)
+  | { kind: 'null' }  // terminated (!)
+  | { kind: 'count' } // counted (#)
 
-// Bracket types: []T, [*]T, [5]T, [n]T, [!]T, [?]T
+// Bracket types: []T, [*]T, [5]T, [n]T, [!]T, [#]T
 export interface IndexedType extends BaseNode {
   kind: 'IndexedType'
   element: Type
@@ -697,10 +697,10 @@ export interface IndexedType extends BaseNode {
   // - number: a length in digits, [5]T
   // - 'expr': a length written as a constant expression, [n]T, [k * 2]T, in
   //   `length`, for the checker to compute
-  // - null: no length, []T, [*]T, [!]T, [?]T
+  // - null: no length, []T, [*]T, [!]T, [#]T
   size: number | 'expr' | null
   length?: Expr
-  specifiers: IndexSpecifier[] // framing: [!]T or [?]T, at most one
+  specifiers: IndexSpecifier[] // framing: [!]T or [#]T, at most one
   manyPointer?: boolean // true for [*]T (thin pointer), false/undefined for []T (fat slice)
   mutable?: boolean // true for []mut T, [*]mut T
   optional?: boolean // true for ?[]T, ?[*]T

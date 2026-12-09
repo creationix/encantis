@@ -185,23 +185,23 @@ enum Call { Fn((u32) -> u32) }
     ])
   })
 
-  test('a variant is no type, no enum is optional, and no null-terminated array holds one (E10 to E12)', () => {
+  test('a variant is no type, no enum is optional, and no terminated array holds one (E10 to E12)', () => {
     const source = `${COLOR}type Cell = (e: E, n: u16)
 enum E { A, B(u8) }
 func f(c: Red) -> u32 => 1
 func g(c: ?Color) -> u32 => 1
 func h(p: *[!]Color, q: *[!]Cell, r: *[2]*[!]Color) -> u32 => 1
-func i(p: *[?]Color, q: *[!]u8) -> u32 => 1
+func i(p: *[#]Color, q: *[!]u8) -> u32 => 1
 func j(p: *[!]Later) -> u32 => 1
 type Later = [2]E
 `
     expect(errors(source)).toEqual([
       "12:11 'Red' is a variant of Color, not a type: write Color",
       '13:11 cannot make Color optional: only a pointer or a slice has a none',
-      '14:12 a null-terminated array of an enum is not supported yet: Color',
-      '14:26 a null-terminated array of an enum is not supported yet: Cell holds E',
-      '14:43 a null-terminated array of an enum is not supported yet: Color',
-      '16:12 a null-terminated array of an enum is not supported yet: Later holds E',
+      '14:11 *[!]Color: the elements of a terminated array are integers or pointers, which end it where they are zero',
+      '14:25 *[!]Cell: the elements of a terminated array are integers or pointers, which end it where they are zero',
+      '14:42 *[!]Color: the elements of a terminated array are integers or pointers, which end it where they are zero',
+      '16:11 *[!]Later: the elements of a terminated array are integers or pointers, which end it where they are zero',
     ])
   })
 
@@ -932,12 +932,12 @@ export memory 1
 data palette: *[3]Color = [Red, Rgb(10, 20, 30), Grey(7)]
 data doc: *[2]Json = [String("hi"), Number(1.5)]
 data spot = mut [Red]
-data xs: *[?]Dir = [North, East]
+data xs: *[#]Dir = [North, East]
 `
     const text = wat(source)
     expect(text).toContain('"\\00\\00\\00\\00\\00\\03\\0a\\14\\1e\\00\\05\\07")  ;; palette: *[3]Color')
     expect(text).toMatch(/\(data \(i32\.const (\d+)\) "hi"\)\n\s*\(data \(i32\.const \d+\) "\\03\\(..)\\00\\00\\00\\02\\00\\00\\00\\02\\00\\00\\00\\00\\00\\00\\f8\?"\)  ;; doc: \*\[2\]Json/)
-    expect(text).toContain('"\\02\\00\\01")  ;; xs: *[?]Dir')
+    expect(text).toContain('"\\02\\00\\00\\00\\00\\01")  ;; xs: *[#]Dir')
     expect(text).toContain('spot: *mut [1]Color')
     // An f32 given for an f64 field is the f32 widened, as in a register
     expect(wat('enum V { Z, D(f64) }\ndef t = 0.1:f32\ndata d: *[3]V = [D(t), D((t)), D(-t)]\n'))

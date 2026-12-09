@@ -323,7 +323,7 @@ describe('buildDataSection', () => {
   })
 })
 
-describe('tables', () => {
+describe('arrays of arrays and tables', () => {
   // The bytes of a module's data section, as 32-bit words from address 8.
   const words = (source: string): number[] => {
     const check = typecheck(parse(source).module!)
@@ -334,23 +334,23 @@ describe('tables', () => {
     return Array.from(new Uint32Array(memory.buffer.slice(8)))
   }
 
-  test('the rows lie apart, and the table holds their addresses', () => {
-    expect(words('data m: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]')).toEqual([7, 1, 2, 3, 4, 5, 8, 20])
-    expect(words('data s: [][2]i32 = [[7, 1], [3, 4]]')).toEqual([7, 1, 3, 4, 8, 16])
-  })
-
-  test('a many-pointer to rows holds row pointers too, not (ptr, len) pairs', () => {
-    expect(words('data p: [*][2]i32 = [[7, 1], [3, 4]]')).toEqual([7, 1, 3, 4, 8, 16])
+  test('the rows of an array of arrays lie in place, one after another', () => {
+    expect(words('data m: *[2][3]i32 = [[7, 1, 2], [3, 4, 5]]')).toEqual([7, 1, 2, 3, 4, 5])
+    expect(words('data s: [][2]i32 = [[7, 1], [3, 4]]')).toEqual([7, 1, 3, 4])
+    expect(words('data p: [*][2]i32 = [[7, 1], [3, 4]]')).toEqual([7, 1, 3, 4])
   })
 
   test('a repeated row is a row for each element', () => {
-    expect(words('data c: *[3][2]i32 = [[1, 2]; 3]')).toEqual([1, 2, 8, 8, 8])
+    expect(words('data c: *[3][2]i32 = [[1, 2]; 3]')).toEqual([1, 2, 1, 2, 1, 2])
   })
 
-  test('the rows of a mutable table are its own', () => {
-    // Each row of `mut` has an address of its own, even where the bytes are
-    // the same as another row's or another literal's.
-    expect(words('data a: *[2]i32 = [0, 0]\ndata b: *mut [2][2]i32 = mut [[0; 2]; 2]')).toEqual([0, 0, 0, 0, 0, 0, 16, 24])
+  test('a table of row pointers lays its rows apart, a row written twice once', () => {
+    expect(words('data t: *[2]*[2]i32 = [[7, 1], [3, 4]]')).toEqual([7, 1, 3, 4, 8, 16])
+    expect(words('data t: *[2]*[2]i32 = [[7, 1], [7, 1]]')).toEqual([7, 1, 8, 8])
+  })
+
+  test('the rows a mutable table points at are its own', () => {
+    expect(words('data a: *[2]i32 = [0, 0]\ndata b: *mut [2]*mut [2]i32 = mut [[0; 2]; 2]')).toEqual([0, 0, 0, 0, 0, 0, 16, 24])
   })
 })
 

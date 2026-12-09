@@ -23,10 +23,8 @@
 // is `buf`: a field wins over a function of its name, so one called `items`
 // would hide the function `items` from v.items().
 //
-// An element that is a fixed array makes buf a table (reference 2.5), whose
-// elements are row pointers, so a push of a [3]i32 is refused in the
-// instance. A struct with an array field lies in place:
-// FixedVec(8, (cells: [3]i32)).
+// An element that is a fixed array lies in place in buf (reference 2.5):
+// FixedVec(8, [3]i32) holds eight rows of three, one after another.
 
 export func FixedVec(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), buf: *mut [n]T)
 

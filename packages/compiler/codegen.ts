@@ -1402,6 +1402,8 @@ function binaryInstruction(op: string, type: ResolvedType): string {
 // `left op right` on operands of one type that is a single wasm value. The
 // result of an 8- or 16-bit operation is cut back to its width.
 function scalarBinaryToWat(op: string, type: ResolvedType, left: string, right: string): string {
+  // A many-pointer moves by elements (4.6): p + n is n elements on
+  if ((op === '+' || op === '-') && unwrap(type).kind === 'pointer') right = elementsToBytes(right, type)
   const bits = (primitiveByteSize(type) ?? 4) * 8
   if (bits < 32 && (op === '<<<' || op === '>>>')) {
     // An i32 rotation would take a u8 or u16 through the unused high bits.
@@ -1410,6 +1412,18 @@ function scalarBinaryToWat(op: string, type: ResolvedType, left: string, right: 
     left = `(i32.mul ${value} (i32.const ${bits === 8 ? 0x01010101 : 0x00010001}))`
   }
   return truncateSubWord(`(${binaryInstruction(op, type)} ${left} ${right})`, type)
+}
+
+// The bytes a count of elements of a many-pointer spans: n * sizeof(T),
+// folded where n is a constant
+function elementsToBytes(count: string, type: ResolvedType): string {
+  const element = RT.pointeeArray(type)?.element
+  const size = element ? byteSize(element) : null
+  if (size === null) throw new Error(`a many-pointer of elements of no known size is moved: ${RT.typeToString(type)}`)
+  if (size === 1) return count
+  const constant = /^\(i32\.const (-?\d+)\)$/.exec(count)
+  if (constant) return `(i32.const ${(Number(constant[1]) * size) | 0})`
+  return `(i32.mul ${count} (i32.const ${size}))`
 }
 
 // A shift or rotate count can be any integer type; wasm wants it in the
@@ -1762,6 +1776,18 @@ function builtinToWat(name: string, expr: AST.CallExpr, ctx: CodegenContext): st
       if (args.length !== 1) return null
       const from = builtinOperandType(expr, ctx)
       return nullableToWat(from, exprToWat(args[0].value, ctx), ctx)
+    }
+
+    // cstr_len(z) scans a *[!]T for its zero; cstr(z) is the slice of the
+    // elements before it, z evaluated once
+    case 'cstr_len':
+    case 'cstr': {
+      if (args.length !== 1) return null
+      const from = builtinOperandType(expr, ctx)
+      const z = exprToWat(args[0].value, ctx)
+      if (name === 'cstr_len') return scannedLength(z, from, ctx)
+      const at = scratchLocal(ctx, 'i32')
+      return `(local.tee ${at} ${z}) ${scannedLength(`(local.get ${at})`, from, ctx)}`
     }
 
     case 'mul_hi': {
@@ -2213,7 +2239,7 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
         if (typeof size === 'number') {
           return `(i32.const ${size})`
         }
-        if (RT.framedArray(objType)) return scannedLength(exprToWat(expr.object, ctx), objType, ctx)
+        if (RT.countedArray(objType)) return countedLength(exprToWat(expr.object, ctx), objType, ctx, false)
         throw new Error('Array length must be compile-time known')
       }
     }
@@ -2243,7 +2269,7 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
         if (typeof size === 'number') {
           return `(i32.const ${size})`
         }
-        if (RT.framedArray(objType)) return scannedLength(exprToWat(expr.object, ctx), objType, ctx)
+        if (RT.countedArray(objType)) return countedLength(exprToWat(expr.object, ctx), objType, ctx, false)
         throw new Error('Array length must be compile-time known')
       }
     }
@@ -2361,9 +2387,6 @@ function checkedIndexToWat(expr: AST.IndexExpr, type: ResolvedType, ctx: Codegen
   } else if (u?.kind === 'pointer' && u.pointee.kind === 'array' && typeof u.pointee.sizes?.[0] === 'number') {
     base = keep(obj)
     len = `(i32.const ${u.pointee.sizes[0]})`
-  } else if (u && RT.framedArray(u)) {
-    base = keep(obj)
-    len = keep(scannedLength(base, u, ctx))
   } else {
     throw new Error(`Cannot check this index at offset ${expr.span.start}`)
   }
@@ -2433,6 +2456,11 @@ function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = 
       ptr = `(local.get $__sl_p_${uid})`
       len = `(local.get $__sl_n_${uid})`
     }
+  } else if (RT.countedArray(u)) {
+    // s[..] of a counted array: its count read once, and the whole span
+    // checked with it
+    ptr = keep(obj, 'p', [])
+    len = keep(countedLength(ptr, u, ctx, true), 'n', [])
   } else {
     ptr = keep(obj, 'p', after(startWat, endGiven))
     const pointee = u.kind === 'pointer' ? unwrap(u.pointee) : null
@@ -2663,17 +2691,42 @@ function addressOfIndexToWat(expr: AST.UnaryExpr, target: AST.IndexExpr, ctx: Co
   return computed ? `(block (result i32 i32) ${computed}${whole})` : whole
 }
 
-// The length of a null-terminated *[!]T (or [!]T): how many elements come
-// before the first one whose bytes are all zero, as the data packer ends it.
-// Each element is read as one integer of its width (the checker allows 1, 2,
-// 4 or 8 bytes); a row of a table is its pointer. `ptr` is evaluated once.
-function scannedLength(ptr: string, objType: ResolvedType, ctx: CodegenContext): string {
+// How an element of a terminated *[!]T is read to see whether it is its
+// end: one integer of its width (an integer or a pointer, 1, 2, 4 or 8
+// bytes), and the test that it is zero.
+function terminator(objType: ResolvedType): { load: string; zero: string; width: number } {
   const framed = RT.framedArray(objType)
-  if (!framed) throw new Error(`no length to scan for in ${RT.typeToString(objType)}`)
-  const width = byteSize(RT.tableRow(objType) ?? framed.element)
+  if (!framed) throw new Error(`no end to scan for in ${RT.typeToString(objType)}`)
+  const width = byteSize(framed.element)
   const load = width === 1 ? 'i32.load8_u' : width === 2 ? 'i32.load16_u' : width === 4 ? 'i32.load' : width === 8 ? 'i64.load' : null
-  if (!load) throw new Error(`cannot scan for the end of ${RT.typeToString(objType)}`)
-  const zero = width === 8 ? 'i64.eqz' : 'i32.eqz'
+  if (!load || width === null) throw new Error(`cannot scan for the end of ${RT.typeToString(objType)}`)
+  return { load, zero: width === 8 ? 'i64.eqz' : 'i32.eqz', width }
+}
+
+// The count of a counted *[#]T at `ptr`: the u32 just before its first
+// element, read once. The pointer is checked to be at least 4, so that the
+// count lies in memory; where `span` is asked (s[..], for), the elements
+// that count gives are checked to lie in memory too, their end computed in
+// 64 bits (5.16, 5.18). `ptr` is evaluated once.
+function countedLength(ptr: string, objType: ResolvedType, ctx: CodegenContext, span: boolean): string {
+  const counted = RT.countedArray(objType)
+  const size = counted && byteSize(counted.element)
+  if (!counted || size === null) throw new Error(`no count to read in ${RT.typeToString(objType)}`)
+  const at = scratchLocal(ctx, 'i32')
+  const header = `(local.set ${at} ${ptr}) (if (i32.lt_u (local.get ${at}) (i32.const 4)) (then (unreachable)))`
+  const count = `(i32.load (i32.sub (local.get ${at}) (i32.const 4)))`
+  if (!span) return `(block (result i32) ${header} ${count})`
+  const n = scratchLocal(ctx, 'i32')
+  const end = `(i64.add (i64.extend_i32_u (local.get ${at})) (i64.mul (i64.extend_i32_u (local.get ${n})) (i64.const ${size})))`
+  const memory = `(i64.shl (i64.extend_i32_u (memory.size)) (i64.const 16))`
+  return `(block (result i32) ${header} (local.set ${n} ${count}) (if (i64.gt_u ${end} ${memory}) (then (unreachable))) (local.get ${n}))`
+}
+
+// The length of a terminated *[!]T: how many elements come before the first
+// one that is zero, as the data packer ends it (cstr_len). `ptr` is
+// evaluated once.
+function scannedLength(ptr: string, objType: ResolvedType, ctx: CodegenContext): string {
+  const { load, zero, width } = terminator(objType)
   const at = scratchLocal(ctx, 'i32')
   const n = scratchLocal(ctx, 'i32')
   const label = `$__scan${at.slice(1)}`
@@ -3957,6 +4010,41 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
 )`
   }
 
+  if (RT.countedArray(u)) {
+    // A counted array is walked as the slice of its count, read once and
+    // its span checked: the elements it has left are counted down.
+    return `${startIndex}(local.set ${ptr} ${iterWat})
+(local.set ${end} ${countedLength(`(local.get ${ptr})`, u, ctx, true)})
+(block $break
+  (loop $next
+    (br_if $break (i32.eqz (local.get ${end})))
+    ${bind}
+    (block $continue
+      ${body}
+    )
+    (local.set ${ptr} ${step})
+    (local.set ${end} (i32.sub (local.get ${end}) (i32.const 1)))${stepIndex}
+    (br $next)
+  )
+)`
+  }
+  if (RT.framedArray(u)) {
+    // A terminated array is walked up to its first zero element, tested
+    // before each pass.
+    const { load: word, zero } = terminator(u)
+    return `${startIndex}(local.set ${ptr} ${iterWat})
+(block $break
+  (loop $next
+    (br_if $break (${zero} (${word} (local.get ${ptr}))))
+    ${bind}
+    (block $continue
+      ${body}
+    )
+    (local.set ${ptr} ${step})${stepIndex}
+    (br $next)
+  )
+)`
+  }
   const pointee = u.kind === 'pointer' ? unwrap(u.pointee) : null
   const count = pointee?.kind === 'array' ? pointee.sizes?.[0] : null
   if (typeof count !== 'number') throw new Error(`cannot iterate over ${RT.typeToString(u)}`)

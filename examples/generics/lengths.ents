@@ -28,7 +28,7 @@ func join(comptime a: u32, comptime b: u32, x: *[a]u8, y: *[b]u8, out: *mut [a +
 // The proof that i is in range is the caller's: a u32#n.
 func get(comptime n: u32, comptime T: type, xs: *[n]T, i: u32#n) -> T => xs[i]
 
-// A table of n rows of n: m[i] is a row pointer, m[i][i] a cell.
+// n rows of n in place: m[i][i] is the cell (i * n + i) * 4 bytes on.
 func trace(comptime n: u32, m: *[n][n]i32) -> (t: i32) {
   for i in n {
     t += m[i][i]
@@ -81,7 +81,7 @@ test "an index proven by its range" {
   assert width(15) == 6
 }
 
-test "a table" {
+test "an array of arrays" {
   assert diagonal() == 15
 }
 
