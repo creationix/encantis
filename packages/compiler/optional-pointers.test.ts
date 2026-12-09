@@ -268,6 +268,21 @@ describe('found in review', () => {
     expect(x.g()).toBe(1)
   })
 
+  test('an unnamed ?*T parameter of an export is checked', async () => {
+    const x = await run('export func f(?*u8) -> u32 => 1')
+    expect(x.f(0, 1)).toBe(1)
+    expect(() => x.f(0, 2)).toThrow()
+  })
+
+  test('an optional is compared with no bare literal, a !*T casts to no number, and a literal is no !*T', () => {
+    expect(errorsOf('func f(s: ?*[3]u8) -> bool => s == [1:u8, 2, 3]')).toEqual(["'==' cannot be applied to ?*[3]u8 and [3]u8"])
+    expect(errorsOf('func f(p: !*u8) -> u32 => p as u32')).toEqual(["cannot cast !*u8 to u32: it may be none — resolve it with 'if let' or '??' first"])
+    expect(errorsOf('func f() -> !*[2]u8 => &[1, 2]\nfunc g() -> !*u8 => mut 1:u8')).toEqual([
+      'cannot assign *[2]u8 to !*[2]u8: write nullable(p), which traps where the address is 0',
+      'cannot assign *u8 to !*u8: write nullable(p), which traps where the address is 0',
+    ])
+  })
+
   test('none has no address', () => {
     expect(errorsOf('export func f() -> *?*u8 => &none')).toEqual(['none has no address: & takes a literal laid out in memory, a value in memory or an element'])
   })

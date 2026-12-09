@@ -4204,9 +4204,14 @@ function funcToWatOnce(
   }
 
   // A ?*T a host passes is checked where it comes in, as one loaded is
+  // (a parameter with no name by the indices of its wasm values)
+  let index = 0
   const entry = hostEntered.has(decl) ? paramTypes.flatMap((param) => {
-    const names = param.name ? ctx.params.get(param.name) : undefined
-    return names ? flagChecks(param.type, names.map((n) => `$${n}`)) : []
+    const count = typeToWasm(param.type).length
+    const named = param.name ? ctx.params.get(param.name) : undefined
+    const names = named ? named.map((n) => `$${n}`) : Array.from({ length: count }, (_, i) => String(index + i))
+    index += count
+    return flagChecks(param.type, names)
   }).join('\n  ') : ''
   if (entry) body = `${entry}\n  ${body}`
   const localStr = declareUsedLocals([...dedupedLocals, ...(ctx.scratch ?? [])], `${body}\n${epilogue}`, '\n  ')

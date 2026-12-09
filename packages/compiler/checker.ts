@@ -1661,6 +1661,8 @@ class CheckContext {
   // are declared, checked once they are (see noEnumIn)
   private framedChecks: { element: ResolvedType; at: number }[] | null = []
   // Sequences in memory whose element type was declared further down
+  // Where a literal's address given for a !*T was refused (span ends)
+  private nullableRefused = new Set<number>()
   private noSizeChecks: { type: AST.Type; element: ResolvedType; pointee?: boolean }[] | null = []
 
   // A null-terminated array of what holds an enum by value, at any depth,
@@ -6477,6 +6479,14 @@ class CheckContext {
     }
     // A literal laid out for a ?*T is its plain address, which gains the flag
     const literal = ungrouped(expr)
+    // Into a !*T only nullable() converts, a literal's address too
+    // (&[1, 2] and the [1, 2] under it end together: said once)
+    const literalAddress = this.isDataLiteralExpr(literal) || writtenMut(literal)
+      || (literal.kind === 'UnaryExpr' && literal.op === '&' && ['LiteralExpr', 'AnnotationExpr', 'ArrayExpr', 'RepeatExpr', 'TupleExpr'].includes(ungrouped(literal.operand).kind))
+    if (want.kind === 'pointer' && want.nullable && literal === expr && literalAddress && !this.nullableRefused.has(expr.span.end)) {
+      this.nullableRefused.add(expr.span.end)
+      this.error(expr.span.start, `cannot assign ${typeToString(unwrapOptional(want))} to ${typeToString(expected)}: write nullable(p), which traps where the address is 0`)
+    }
     // (a mut one is a cell, whose type is the value's: the cell gives the flag)
     if (want.kind === 'pointer' && want.optional && writtenMut(literal) && literal === expr && plain.kind !== 'pointer') {
       this.coercions.set(expr, expected)
@@ -8650,6 +8660,12 @@ class CheckContext {
       }
       if (expr.op !== '==' && expr.op !== '!=') {
         this.error(expr.span.start, `${noOperator(expr.op, leftType, rightType)}: ${isOptional(leftType) || isOptional(rightType) ? 'an optional' : 'a slice'} compares with == and != only`)
+        return
+      }
+      // A literal is no address until it is laid out: &[1, 2] is one
+      const bare = (operand: AST.Expr) => ['ArrayExpr', 'RepeatExpr', 'TupleExpr'].includes(ungrouped(operand).kind)
+      if (bare(expr.left) || bare(expr.right)) {
+        this.error(expr.span.start, noOperator(expr.op, leftType, rightType))
         return
       }
       if (typeAssignable(leftType, rightType)) this.coerce(expr.right, rightType, leftType)
@@ -15021,7 +15037,7 @@ function castProblem(from: ResolvedType, to: ResolvedType): string | null {
     return `${cannot}: none is written none${t.kind === 'pointer' ? `, and an address is made a plain pointer, x as ${typeToString(unwrapOptional(t))}` : ''}`
   }
   // A ?*T is no number: whether it is none is part of it
-  if (f.kind === 'pointer' && f.optional && t.kind !== 'pointer') return `${cannot}: it may be none — resolve it with 'if let' or '??' first`
+  if (f.kind === 'pointer' && isOptional(f) && t.kind !== 'pointer') return `${cannot}: it may be none — resolve it with 'if let' or '??' first`
   if (!single(f) || !single(t)) {
     const same = !single(f) && !single(t) && typeAssignable(to, from) && sameRepresentation(f, t)
     return same ? null : cannot
