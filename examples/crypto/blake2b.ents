@@ -109,7 +109,8 @@ func blake2b(input: []u8, digest_len: u64) {
   }
 
   pad[..] = 0
-  memcpy(pad, ptr, remaining) // the loop leaves at most block_size bytes
+  let bytes = pad as *mut [block_size]u8
+  bytes[..remaining] = ptr[..remaining] // the loop leaves at most block_size bytes
   compress(pad, count + remaining, true)
 }
 

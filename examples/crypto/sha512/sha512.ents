@@ -94,7 +94,7 @@ func compress(block: *[block_size]u8) {
   for t in k.len {
     let t1 = h + big_sigma1(e) + ch(e, f, g) + k[t] + w[t]
     let t2 = big_sigma0(a) + maj(a, b, c)
-    set a, b, c, d, e, f, g, h = (t1 + t2, a, b, c, d + t1, e, f, g)
+    (a, b, c, d, e, f, g, h) = (t1 + t2, a, b, c, d + t1, e, f, g)
   }
 
   state[0] += a
@@ -124,7 +124,7 @@ export func sha512_with_iv(hash_iv: *[8]u64, input: []u8, output: *mut [64]u8) {
   // slice's length in bits fits 64 bits, so the first 8 of those bytes stay 0.
   let rest = input.len % block_size
   pad_block[..] = 0
-  memcpy(pad_block, ptr, rest) // rest is less than block_size, so it fits
+  pad_block[..rest] = ptr[..rest] // rest is less than block_size, so it fits
   pad_block[rest] = 0x80
   if rest >= block_size - 16 {
     compress(pad_block)

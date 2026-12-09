@@ -229,6 +229,20 @@ function extractError(
     }
   }
 
+  // A let or global with no value, read whole so that a value was what
+  // came next, is told where its declaration ends, not where the parser
+  // stopped (the next line, or the end of the file).
+  const missing = expectedText.includes('"="') ? missingValue(source, pos) : null
+  if (missing) {
+    const { line, col } = lineAndColumn(source, missing.at)
+    return {
+      message: `Line ${line}, col ${col}:\n${excerpt(source, missing.at)}\n${missing.sentence}`,
+      shortMessage: missing.sentence,
+      span: { start: missing.at, end: missing.at + 1 },
+      expected,
+    }
+  }
+
   // Function syntax Encantis does not have gets a sentence saying what is
   // written instead, in place of the list of what was expected.
   const sentence = unsupportedFunctionSyntax(source, pos, expectedText) ?? removedForm(source, pos)
@@ -335,11 +349,31 @@ function excerpt(source: string, at: number): string {
   return out.join('\n')
 }
 
+// The sentence for a let or a global that ends where its value would start:
+// every let and global takes a value. Null for any other syntax error.
+function missingValue(source: string, pos: number): { sentence: string; at: number } | null {
+  const before = source.slice(0, pos).trimEnd()
+  const line = before.slice(before.lastIndexOf('\n') + 1)
+  const declared = /^\s*(let|global)\s+[^=]*$/.exec(line)
+  if (!declared) return null
+  // The declaration ends with its line: the parser stopped on a later one,
+  // or at the end of the line. Stopped inside it, it could not read the
+  // type (let x: ), global g: i512 = 0), which says so itself.
+  const rest = source.slice(pos).split('\n')[0]
+  const sameLine = !source.slice(before.length, pos).includes('\n')
+  if (sameLine && rest.trim() !== '') return null
+  const sentence = declared[1] === 'let' ? 'a let takes a value: let x: T = v' : 'a global takes a value: global x: T = v'
+  return { sentence, at: before.length }
+}
+
 // The sentence for a syntax error at `pos` that is a form the language had
 // and no longer has, saying what is written instead; null for any other.
 function removedForm(source: string, pos: number): string | null {
   const here = source.slice(pos)
   const before = source.slice(0, pos).trimEnd()
+  if (/^set(?!\w)/.test(here)) return 'set was removed: assign through a pattern, (a, b) = v, or to one variable, x = v'
+  if (/^match(?!\w)/.test(here)) return 'match was removed: write if, elif and else, and take an enum apart with if let and elif let, if let Rgb(r, g, b) = c { ... } elif let Grey(v) = c { ... }'
+  if (here.startsWith(',') && /(^|\W)let\s+[a-z_]\w*$/.test(before)) return 'a let takes several names in parentheses: let (a, b) = v'
   if (/^host(?!\w)/.test(here) && before.endsWith('=')) return 'host types (type X = host) were removed'
   if (/^i(128|256|512)(?!\w)/.test(here)) return `${here.slice(0, 4)} was removed: the wide integers are unsigned, u128, u256 and u512`
   if (/^(int|float)\(/.test(here)) return `${here.startsWith('int') ? 'int(N)' : 'float(N)'} was removed: the type of a constant is not written`

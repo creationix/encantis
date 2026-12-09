@@ -56,7 +56,7 @@ UPDATE_SPEC=1 bun test spec
 
 ## Files
 
-- `syntax.md`: literals, enums and match, by grammar rule.
+- `syntax.md`: literals and enums, by grammar rule.
 - `checks.md`: programs the checker accepts or rejects, among them two functions of one name.
 - `generics.md`: generic functions, generic types, comptime function parameters, method calls and the calls a generic's body makes: how they parse, what is accepted, and the error for everything that is not.
 

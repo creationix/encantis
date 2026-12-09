@@ -7,7 +7,7 @@
 // The words decide w, so calls are inferred: on a *mut [4]u32, set_bit is
 // set_bit<4>. An index is a u32#(w * 32), so `i >> 5` is below w and each
 // word is read and written without a check: one shift, one load, one `or`,
-// one store. (set is a keyword, the start of `set (a, b) = ...`, so the
+// one store. (set is a reserved word, so the
 // functions are set_bit, clear_bit and has_bit.)
 //
 // A bitset of a number of bits that is no multiple of 32 takes the words

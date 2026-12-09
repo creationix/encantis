@@ -17,7 +17,7 @@ import { signatureHelp as calledSignature } from '@encantis/compiler/queries';
 import { isValueArray, PRIMITIVE_NAMES, type ResolvedType, typeToString, unwrap } from '@encantis/compiler/types';
 import { type CompletionItem, CompletionItemKind, MarkupKind, type SignatureHelp } from 'vscode-languageserver/lib/common/api';
 import { pieceAt } from './scan';
-import { BUILTIN_DOCS, BUILTIN_SIGNATURES, KEYWORDS, TYPE_DOCS } from './words';
+import { BUILTIN_DOCS, BUILTIN_SIGNATURES, KEYWORDS, REMOVED, TYPE_DOCS } from './words';
 
 // An analysis to look names up in: its text, module, checker result and meta
 export interface Source {
@@ -102,7 +102,7 @@ function sourceFor(text: string, offset: number, current: Source | null, parsed:
 // innermost block, for, if or match arm it is declared in. The name an if let
 // binds, in the branch's head, is seen in its branch alone: not in an elif or
 // else after it.
-const SCOPES = new Set(['Block', 'ForStmt', 'IfExpr', 'MatchArm']);
+const SCOPES = new Set(['Block', 'ForStmt', 'IfExpr']);
 
 function scopeOf(func: FuncDecl, at: number): { start: number; end: number } {
   const scope = { start: at, end: func.span.end };
@@ -214,7 +214,7 @@ export function complete(text: string, offset: number, current: Source | null, p
     });
   }
   for (const name of [...PRIMITIVE_NAMES]) add({ label: name, kind: CompletionItemKind.Keyword, detail: TYPE_DOCS[name] ?? 'type', sortText: `3${name}` });
-  for (const name of KEYWORDS) add({ label: name, kind: CompletionItemKind.Keyword, sortText: `4${name}` });
+  for (const name of KEYWORDS) if (!REMOVED.has(name)) add({ label: name, kind: CompletionItemKind.Keyword, sortText: `4${name}` });
   return items;
 }
 

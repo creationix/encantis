@@ -25,16 +25,12 @@ export func gimli(state: *mut [12]u32) {
 
     // The linear layer, on the first row: a small swap with the round
     // constant every fourth round, a big swap two rounds after each
-    match round & 3 {
-      0 => {
-        let small: [4]u32 = [state[1] ^ (round_constant | round), state[0], state[3], state[2]]
-        state[0..4] = small
-      }
-      2 => {
-        let big: [4]u32 = [state[2], state[3], state[0], state[1]]
-        state[0..4] = big
-      }
-      _ => {}
+    if round & 3 == 0 {
+      let small: [4]u32 = [state[1] ^ (round_constant | round), state[0], state[3], state[2]]
+      state[0..4] = small
+    } elif round & 3 == 2 {
+      let big: [4]u32 = [state[2], state[3], state[0], state[1]]
+      state[0..4] = big
     }
 
     round -= 1

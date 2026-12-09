@@ -99,7 +99,7 @@ test "an expression body supplies named results" {
 }
 
 // As a call's results passed on: they fill the named results in order,
-// whatever the call names them, under an if or a match too.
+// whatever the call names them, under an if too.
 func digits(n: u32) -> (u32, u32) => (n / 10, n % 10)
 
 export func tens(n: u32) -> (q: u32, r: u32) => digits(n)

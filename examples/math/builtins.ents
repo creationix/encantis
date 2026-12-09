@@ -144,21 +144,18 @@ test "a literal takes the type of the other operand" {
   assert signed_one(-3.5) == -1.0
 }
 
-// === An `if` or a `match` as an operand ===
+// === An `if` as an operand ===
 
 func mirror(x: i64, flip: bool) -> i64 => max(x, if flip { -x } else { x })
 func mirror_first(x: i64, flip: bool) -> i64 => max(if flip { -x } else { x }, x)
-func stepped(x: i64, k: i32) -> i64 => max(x, match k {
-  0 => x + 1
-  _ => 5
-})
+func stepped(x: i64, k: i32) -> i64 => max(x, if k == 0 { x + 1 } else { 5 })
 func widened(x: i64, a: i32, small: bool) -> i64 => max(x, if small { a } else { 5 })
 func at_least(x: i32, bail: bool) -> i32 {
   let m = max(x, if bail { return -1 } else { 1 })
   return m
 }
 
-test "an if or a match operand is typed arm by arm" {
+test "an if operand is typed branch by branch" {
   assert mirror(-5, true) == 5
   assert mirror(-5, false) == -5
   assert mirror_first(-5, true) == 5
@@ -299,12 +296,12 @@ test "min of a ranged index needs no bounds check" {
 data bytes = mut [0:u8; 8]
 data quad = mut [1:u32, 2, 3, 4]
 
-func stamp(upper: bool) { memcpy(bytes, if upper { "ABCD" } else { "abcd" }, 4) }
+func stamp(upper: bool) { bytes[..4] = if upper { "ABCD" } else { "abcd" } }
 
 // The source is chosen by whether `at` is an index of `text`.
-func stamp_found(text: []u8, at: u32) { memcpy(bytes, if let found = text[at] { "ABCD" } else { "abcd" }, 4) }
+func stamp_found(text: []u8, at: u32) { bytes[..4] = if let found = text[at] { "ABCD" } else { "abcd" } }
 
-test "memcpy and range fills" {
+test "range copies and fills" {
   stamp(true)
   assert bytes[3] == 'D'
   stamp(false)
@@ -313,7 +310,7 @@ test "memcpy and range fills" {
   assert bytes[1] == 'B'
   stamp_found("xy", 2)
   assert bytes[1] == 'b'
-  memcpy(bytes, "abcdefgh", 8)
+  bytes[..] = "abcdefgh"
   assert bytes[0] == 'a'
   assert bytes[7] == 'h'
   bytes[..2] = 7

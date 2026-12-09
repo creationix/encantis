@@ -1243,8 +1243,8 @@ describe('globals', () => {
   test('a global keeps its pointer annotation over a literal initializer', () => {
     const result = checkModule(`
       type Slot = (key: u32, value: u32)
-      global words: [*]mut u32
-      global slots: [*]mut Slot
+      global words: [*]mut u32 = 64 as [*]mut u32
+      global slots: [*]mut Slot = 64 as [*]mut Slot
       func f(p: u32) -> u32 {
         words = p as [*]mut u32
         slots = p as [*]mut Slot
@@ -1966,35 +1966,41 @@ describe('a slice from a pointer and a length', () => {
 })
 
 describe('defer', () => {
-  test('a deferred expression cannot return', () => {
-    const result = checkModule(`func f(n: u32) { defer if n > 0 { return } }`)
-    expect(result.errors.map(e => e.message)).toContain('cannot return from inside a deferred expression')
+  test('defer takes a call', () => {
+    const result = checkModule(`func g(x: u32) {}\nfunc f(n: u32) {\n  defer if n > 0 { g(1) }\n  defer n + 1\n}`)
+    expect(result.errors.map(e => e.message)).toEqual(['defer takes a call: defer f(x)', 'defer takes a call: defer f(x)'])
   })
 
-  test('a deferred expression cannot break or continue an outer loop', () => {
+  test('a deferred call cannot return', () => {
+    const result = checkModule(`func g(x: u32) {}\nfunc f(n: u32) { defer g(if n > 0 { return } else { 1 }) }`)
+    expect(result.errors.map(e => e.message)).toEqual(['cannot return from inside a deferred expression'])
+  })
+
+  test('a deferred call cannot break or continue an outer loop', () => {
     const result = checkModule(`
+      func g(x: u32) {}
       func f(n: u32) {
         loop {
-          defer if n > 1 { break }
-          defer if n > 2 { continue }
+          defer g(if n > 1 { break } else { 1 })
+          defer g(if n > 2 { continue } else { 1 })
           break
         }
       }
     `)
-    const messages = result.errors.map(e => e.message)
-    expect(messages).toContain('cannot break out of a deferred expression')
-    expect(messages).toContain('cannot continue out of a deferred expression')
+    expect(result.errors.map(e => e.message)).toEqual(['cannot break out of a deferred expression', 'cannot continue out of a deferred expression'])
   })
 
-  test('a loop inside a deferred expression can break and continue', () => {
+  test('a loop inside a deferred call can break and continue', () => {
     const result = checkModule(`
+      func g(x: u32) {}
       func f() {
-        defer if true {
+        defer g(if true {
           for j in 3 {
             continue when j == 1
             break when j == 2
           }
-        }
+          1
+        } else { 2 })
       }
     `)
     expect(result.errors).toHaveLength(0)
@@ -2048,18 +2054,14 @@ describe('missing return', () => {
     }`)).toEqual([])
   })
 
-  test('a match with a catch-all arm, where every arm returns, is accepted', () => {
-    expect(errs(`func f(x: i32) -> i32 {
-      match x {
-        0 => { return 1 }
-        _ => { return 2 }
-      }
+  test('a chain of if lets that names every variant, where every branch returns, is accepted', () => {
+    expect(errs(`enum D { A, B }
+    func f(d: D) -> i32 {
+      if let A = d { return 1 } elif let B = d { return 2 }
     }`)).toEqual([])
-    expect(errs(`func f(x: i32) -> i32 {
-      match x {
-        0 => { return 1 }
-        1 => { return 2 }
-      }
+    expect(errs(`enum D { A, B, C }
+    func f(d: D) -> i32 {
+      if let A = d { return 1 } elif let B = d { return 2 }
     }`)).toContain("function 'f' can reach its end without returning a value")
   })
 
@@ -2210,10 +2212,10 @@ describe('operand types', () => {
     expect(index('x >> 28')).toEqual([])
     expect(index('x & (3 | 12)')).toEqual([])
     expect(index('x % (4 * 4)')).toEqual([])
-    // An if or match of constants is a constant with no one value: x >> 1
-    // isn't below 16 because x >> 28 is.
+    // An if of constants is a constant with no one value: x >> 1 isn't
+    // below 16 because x >> 28 is.
     expect(index('x >> (if c { 1 } else { 28 })')).toEqual(unproven)
-    expect(index('x >> (match k { 0 => 28\n _ => 0 })')).toEqual(unproven)
+    expect(index('x >> (if k == 0 { 28 } else { 0 })')).toEqual(unproven)
     expect(index('x & (if c { 3 } else { 15 })')).toEqual(unproven)
     // ~15 as the u32 it is: 4294967280, which bounds nothing below 16
     expect(index('x & ~15')).toEqual(['index type u32#4294967281 may exceed *[16]u8 bounds (max index 4294967280 >= 16) — narrow the index range to fit'])
@@ -2309,7 +2311,7 @@ describe('operand types', () => {
     // The default holds the steps of every branch, nested ones too: these are i64s.
     const wide = ['cannot assign i64 to i32']
     expect(errs(`func f(c: bool) -> i32 { let v = if c { 2147483647 } else { (2147483647 + 1) / 2 }\n return v }`)).toEqual(wide)
-    expect(errs(`func f(c: bool, d: bool) -> i32 { let v = if c { 1 } else { match d { true => 2, false => (2147483647 + 1) / 2 } }\n return v }`)).toEqual(wide)
+    expect(errs(`func f(c: bool, d: bool) -> i32 { let v = if c { 1 } else { if d { 2 } else { (2147483647 + 1) / 2 } }\n return v }`)).toEqual(wide)
     // An operand of several values: each value of the whole is computed.
     expect(errs(`func f(c: bool) -> i32 { let v = 1 + (if c { 2147483648 } else { 2147483649 })\n return v }`)).toEqual(wide)
     expect(errs(`func f(c: bool) -> i32 { let v = 2147483647 + (if c { 0 } else { 1 })\n return v }`)).toEqual(wide)
@@ -2328,10 +2330,9 @@ describe('operand types', () => {
     expect(errs(`data t = mut [0:u8; 16]\nfunc f() { t[0..~4294967200] = 1 }`)).toEqual(past)
     expect(errs(`data t = mut [0:u8; 16]\nfunc f() -> []u8 => t[~4294967295..~4294967200]`)).toEqual(past)
     expect(errs(`data t = mut [0:u8; 16]\nfunc f() { t[~4294967295..~4294967279] = 1 }`)).toEqual([])
-    expect(errs(`data t = mut [0:u8; 16]\ndata s = [0:u8; 16]\nfunc f() { memcpy(t, s, ~4294967200) }`)).toEqual(['memcpy length 95 exceeds buffer size 16 bytes'])
-    expect(errs(`data t = mut [0:u8; 16]\ndata s = [0:u8; 16]\nfunc f() { memcpy(t, s, ~0) }`)).toEqual(['memcpy length 4294967295 exceeds buffer size 16 bytes'])
-    expect(errs(`data t = mut [0:u8; 16]\ndata s = [0:u8; 128]\nfunc f() { memcpy(t, s, ~4294967200) }`)).toEqual(['memcpy length 95 exceeds buffer size 16 bytes'])
-    expect(errs(`data t = mut [0:u8; 16]\nfunc f() { memcpy(t, t, ~4294967279) }`)).toEqual([])
+    expect(errs(`data t = mut [0:u8; 16]\ndata s = [0:u8; 128]\nfunc f() { t[..~4294967200] = s[..~4294967200] }`)).toEqual(past)
+    expect(errs(`data t = mut [0:u8; 16]\ndata s = [0:u8; 16]\nfunc f() { t[..~0] = s[..16] }`)).toEqual(['range 0..4294967295 is out of bounds for *mut [16]u8', 'cannot copy 16 elements into a range of 4294967295'])
+    expect(errs(`data t = mut [0:u8; 16]\nfunc f() { t[..~4294967279] = t[..~4294967279] }`)).toEqual([])
   })
 
   test('pointer arithmetic takes 32-bit integers', () => {
@@ -2375,14 +2376,13 @@ describe('values meeting an expected type', () => {
         a = n
         b += n
         total = n
-        set a = n
+        a = n
         let p = Pair(n, x)
         let q: (i64, f64) = (n, n)
         return take(n, n)
       }
       func g(c: bool, n: i32, x: f64) -> f64 => if c { n } else { x }
-      func h(k: i32, n: i32, big: i64) -> i64 => match k { 0 => n
-        _ => big }
+      func h(k: i32, n: i32, big: i64) -> i64 => if k == 0 { n } else { big }
     `)).toEqual([])
   })
 
@@ -2391,7 +2391,7 @@ describe('values meeting an expected type', () => {
     expect(errs(`func f(a: i32) -> f32 => a`)).toEqual(['cannot assign i32 to f32'])
     expect(errs(`func f(a: i64) { let x: f64 = a }`)).toEqual(['cannot assign i64 to f64'])
     expect(errs(`func f(a: f64) { let x: f32 = 0.0\n x += a }`)).toEqual(['cannot assign f64 to f32'])
-    expect(errs(`func f(a: i64) { let x: i32 = 0\n set x = a }`)).toEqual(['cannot assign i64 to i32'])
+    expect(errs(`func f(a: i64) { let x: i32 = 0\n x = a }`)).toEqual(['cannot assign i64 to i32'])
   })
 
   test('(x) is x: a struct in parentheses meets a type as the struct does', () => {
@@ -2423,12 +2423,11 @@ describe('values meeting an expected type', () => {
     ])
   })
 
-  test('the branches of an if or match settle on one type', () => {
+  test('the branches of an if settle on one type', () => {
     const source = `func f(c: bool, n: i32, big: i64, x: f64) {
       let a = if c { n } else { big }
       let b = if c { 1 } else { x }
-      let d = match n { 0 => n
-        _ => big }
+      let d = if n == 0 { n } elif n == 1 { 1 } else { big }
       let e = if c { 1 } else { 2 }
     }`
     const result = checkModule(source)
@@ -2444,7 +2443,7 @@ describe('values meeting an expected type', () => {
     const narrowed = ['cannot assign i64 to i32']
     expect(errs(`func f(c: bool) -> i32 { let v = if c { -2147483648 } else { 2147483648 }\n return v }`)).toEqual(narrowed)
     expect(errs(`func f(c: bool) -> i32 { let v = if c { 2147483648 } else { -2147483648 }\n return v }`)).toEqual(narrowed)
-    expect(errs(`func f(k: i32) -> i32 { let v = match k { 0 => -2147483648\n 1 => 5\n _ => 2147483648 }\n return v }`)).toEqual(narrowed)
+    expect(errs(`func f(k: i32) -> i32 { let v = if k == 0 { -2147483648 } elif k == 1 { 5 } else { 2147483648 }\n return v }`)).toEqual(narrowed)
     expect(errs(`func f(c: bool, d: bool) -> i32 { let v = if c { -2147483648 } else { if d { 1 } else { 1073741824 * 2 } }\n return v }`)).toEqual(narrowed)
     expect(errs(`func f(c: bool) -> i32 { let v = if c { -2147483648 } else { 2147483647 }\n return v }`)).toEqual([])
     // A constant no i64 holds has no default, 2^63 to 2^64 - 1 too: it would be another number.
@@ -2471,13 +2470,12 @@ describe('values meeting an expected type', () => {
     const past = ['cannot assign int(18446744073709551615) to i64']
     expect(errs(`func f(c: bool) -> i64 { let v = if c { -1 } else { 18446744073709551615 }\n return v }`)).toEqual(past)
     expect(errs(`func f(c: bool) -> i64 { let v = if c { 18446744073709551615 } else { -1 }\n return v }`)).toEqual(past)
-    expect(errs(`func f(k: i32) -> i64 { let v = match k { 0 => -1\n 1 => 18446744073709551615\n _ => 0 }\n return v }`)).toEqual(past)
+    expect(errs(`func f(k: i32) -> i64 { let v = if k == 0 { -1 } elif k == 1 { 18446744073709551615 } else { 0 }\n return v }`)).toEqual(past)
     expect(errs(`func f(c: bool, d: bool) -> i64 { let v = if c { if d { -1 } else { 5 } } else { 18446744073709551615 }\n return v }`)).toEqual(past)
     expect(errs(`func f(c: bool, d: bool) -> i64 { let v = if c { -1 } else { if d { 5 } else { 18446744073709551615 } }\n return v }`)).toEqual(past)
     expect(errs(`def k = 3\nfunc f(c: bool) -> i64 { let v = if c { 1 - k } else { 18446744073709551615 }\n return v }`)).toEqual(past)
     expect(errs(`func f(c: bool) -> i64 { let v = if c { -9223372036854775808 } else { 9223372036854775808 }\n return v }`))
       .toEqual(['cannot assign int(9223372036854775808) to i64'])
-    expect(errs(`func f(c: bool) -> i32 => match (if c { -1 } else { 18446744073709551615 }) { -1 => 1\n _ => 2 }`)).toEqual(past)
     // Every value of an i64 is fine, and so is a complement, which is one; a
     // constant past it is no i64 with nothing to type it, a 64-bit pattern too.
     expect(errs(`func f(c: bool) -> i64 { let v = if c { -9223372036854775808 } else { 9223372036854775807 }\n return v }`)).toEqual([])
@@ -2493,7 +2491,7 @@ describe('values meeting an expected type', () => {
     const negative = ['cannot assign int(-2147483648) to u32']
     expect(errs(`func f(c: bool, n: u32) -> u32 => n / (if c { -2147483648 } else { 2147483648 })`)).toEqual(negative)
     expect(errs(`func f(c: bool, n: u32) -> u32 => n / (if c { 2147483648 } else { -2147483648 })`)).toEqual(negative)
-    expect(errs(`func f(k: i32, n: u32) -> u32 => n + match k { 0 => 5\n _ => -1 }`)).toEqual(['cannot assign int(-1) to u32'])
+    expect(errs(`func f(k: i32, n: u32) -> u32 => n + (if k == 0 { 5 } else { -1 })`)).toEqual(['cannot assign int(-1) to u32'])
     expect(errs(`func f(c: bool, d: bool, n: u32) -> u32 => n + (if c { 1 } else { if d { 2 } else { -3 } })`)).toEqual(['cannot assign int(-3) to u32'])
     expect(errs(`func f(c: bool, n: i32) -> i32 => n + (if c { -2147483648 } else { 2147483648 })`)).toEqual(['cannot assign int(2147483648) to i32'])
     expect(errs(`func f(c: bool, n: i64) -> i64 => n + (if c { -2147483648 } else { 2147483648 })`)).toEqual([])
@@ -2522,7 +2520,7 @@ describe('values meeting an expected type', () => {
 
   test('branches that are tuples with constants in them agree field by field', () => {
     // 0.2.1 built these; comparing the tuples whole, (0, 1) wasn't a (1, 0).
-    expect(errs(`func f(d: i32) -> i32 { let (dx, dy) = match d { 0 => (1, 0)\n 1 => (0, 1)\n _ => (-1, -1) }\n return dx + dy }`)).toEqual([])
+    expect(errs(`func f(d: i32) -> i32 { let (dx, dy) = if d == 0 { (1, 0) } elif d == 1 { (0, 1) } else { (-1, -1) }\n return dx + dy }`)).toEqual([])
     expect(errs(`func f(c: bool) -> i32 { let t = if c { (1, 2) } else { (3, 4) }\n return t.1 }`)).toEqual([])
     expect(errs(`func f(c: bool, x: i32) -> i32 { let t = if c { (x, 2) } else { (3, 4) }\n return t.0 }`)).toEqual([])
     expect(errs(`func f(c: bool, x: i32) -> i32 { let t = if c { ((1, 2), x) } else { ((3, 4), 5) }\n return t.0.1 }`)).toEqual([])
@@ -2556,8 +2554,7 @@ describe('values meeting an expected type', () => {
       func f(c: bool, n: i32) {
         if c { a() } else { b() }
         if c { a() } else { n = 2 }
-        match n { 0 => a()
-          _ => b() }
+        if n == 0 { a() } elif n == 1 { b() }
       }
     `)).toEqual([])
   })
@@ -2697,7 +2694,7 @@ describe('values meeting an expected type', () => {
     expect(errs(`func other(n: u32) -> (r: u32, x: u32) => (n, n)\nfunc f(n: u32) -> (q: u32, r: u32) => other(n)`)).toEqual([])
     expect(errs(`func f(t: (u32, u32)) -> (q: u32, r: u32) => t`)).toEqual([])
     expect(errs(`${pair}func f(n: u32, c: bool) -> (q: u32, r: u32) => if c { pair(n) } else { (0, 0) }`)).toEqual([])
-    expect(errs(`${pair}func f(n: u32, k: i32) -> (q: u32, r: u32) => match k { 0 => pair(n)\n _ => (n, 1) }`)).toEqual([])
+    expect(errs(`${pair}func f(n: u32, k: i32) -> (q: u32, r: u32) => if k == 0 { pair(n) } else { (n, 1) }`)).toEqual([])
     // Each still has to fit the result it fills, and there have to be as many.
     expect(errs(`${pair}func f(n: u32) -> (q: u64, r: u64) => pair(n)`))
       .toEqual(['cannot convert (u32, u32) to (u64, u64) implicitly: convert its fields'])
@@ -2727,25 +2724,6 @@ describe('values meeting an expected type', () => {
       .toEqual(['cannot convert (u32, u32) to (u64, u64) implicitly: convert its fields'])
   })
 
-  test('a match pattern has to be a value of the subject\'s type', () => {
-    expect(errs(`func f(x: i64) -> i32 => match x { 5000000000 => 1\n _ => 0 }`)).toEqual([])
-    expect(errs(`func f(x: f64) -> i32 => match x { 1 => 1\n 2.5 => 2\n _ => 0 }`)).toEqual([])
-    expect(errs(`func f(x: u8) -> i32 => match x { 300 => 1\n _ => 0 }`)).toEqual(['cannot match u8 against int(300)'])
-    expect(errs(`func f(x: i32) -> i32 => match x { true => 1\n _ => 0 }`)).toEqual(['cannot match i32 against bool'])
-    expect(errs(`func f(x: i32) -> i32 => match x { 1.5 => 1\n _ => 0 }`)).toEqual(['cannot match i32 against float(1.5)'])
-  })
-
-  test('a constant match subject is compared in its default type', () => {
-    expect(errs(`func f() -> i32 => match 1 { 1 => 2\n _ => 3 }`)).toEqual([])
-    expect(errs(`def k = 1\nfunc f() -> i32 => match k { 1 => 2\n _ => 3 }`)).toEqual([])
-    expect(errs(`func f(a: [3]u8) -> i32 => match a.len { 3 => 2\n _ => 3 }`)).toEqual([])
-    expect(errs(`func f() -> i32 => match 5000000000 { 5000000000 => 2\n 1 => 1\n _ => 3 }`)).toEqual([])
-    expect(errs(`func f() -> i32 => match 0.5 { 0.5 => 2\n 1 => 1\n _ => 3 }`)).toEqual([])
-    expect(errs(`func f(c: bool) -> i32 => match if c { 1 } else { 2 } { 1 => 2\n _ => 3 }`)).toEqual([])
-    expect(errs(`func f() -> i32 => match 1 { 5000000000 => 2\n _ => 3 }`)).toEqual(['cannot match i32 against int(5000000000)'])
-    expect(errs(`func f() -> i32 => match 1 { 1.5 => 2\n _ => 3 }`)).toEqual(['cannot match i32 against float(1.5)'])
-  })
-
   test('a struct value is not widened field by field', () => {
     expect(errs(`
       type Small = (a: i32, b: i32)
@@ -2754,8 +2732,8 @@ describe('values meeting an expected type', () => {
     `)).toEqual(['cannot convert Small to Big implicitly: convert its fields'])
     expect(errs(`
       func two() -> (i32, i32) => (1, 2)
-      func f() { let a: i64 = 0\n let b: i64 = 0\n set (a, b) = two() }
-    `)).toEqual(["cannot set 'a' (i64) from a field of type i32", "cannot set 'b' (i64) from a field of type i32"])
+      func f() { let a: i64 = 0\n let b: i64 = 0\n (a, b) = two() }
+    `)).toEqual(["cannot assign to 'a' (i64) from a field of type i32", "cannot assign to 'b' (i64) from a field of type i32"])
   })
 })
 
@@ -3026,10 +3004,10 @@ describe('builtins', () => {
     // A def is a constant like a literal.
     const withDef = 'def two = 2\nfunc f(i: u32#8) { let r = max(i, two) }'
     expect(typeAt(checkModule(withDef), withDef.indexOf('r ='))).toBe('u32#8')
-    // An if or a match of literals has a literal's type, and any of their values.
+    // An if of literals has a literal's type, and any of their values.
     expect(types('i: u32#8, c: bool', 'max(i, if c { 1 } else { 100 })')).toEqual(['u32', 'u32'])
     expect(types('i: u32#8, c: bool', 'max(if c { 1 } else { 100 }, i)')).toEqual(['u32', 'u32'])
-    expect(types('i: u32#8, k: i32', 'max(i, match k {\n 0 => 1\n _ => 100\n })')).toEqual(['u32', 'u32'])
+    expect(types('i: u32#8, k: i32', 'max(i, if k == 0 { 1 } elif k == 1 { 2 } else { 100 })')).toEqual(['u32', 'u32'])
     expect(errs(`
       data table = [10:u8, 20, 30, 40]
       func f(i: u32#4, c: bool) -> u8 => table[max(i, if c { 1 } else { 100 })]
@@ -3050,8 +3028,8 @@ describe('builtins', () => {
     }`)).toEqual([])
   })
 
-  test('an if or a match operand is checked arm by arm', () => {
-    // Its arms give it the type of the other operand, or widen to it as a whole.
+  test('an if operand is checked branch by branch', () => {
+    // Its branches give it the type of the other operand, or widen to it as a whole.
     expect(types('x: i64, c: bool', 'max(x, if c { 0 - x } else { x })')).toEqual(['i64', 'i64'])
     expect(types('x: i64, c: bool', 'max(if c { 0 - x } else { x }, x)')).toEqual(['i64', 'i64'])
     expect(types('x: f32, c: bool', 'copysign(x, if c { x - 1.0 } else { 1.0 })')).toEqual(['f32', 'f32'])
@@ -3060,8 +3038,8 @@ describe('builtins', () => {
       let m = max(x, if c { return -1 } else { 1 })
       return m
     }`)).toEqual([])
-    // Its literals take the type of its other arms.
-    expect(types('x: i64, k: i32', 'max(x, match k {\n 0 => x + 1\n _ => 5\n })')).toEqual(['i64', 'i64'])
+    // Its literals take the type of its other branches.
+    expect(types('x: i64, k: i32', 'max(x, if k == 0 { x + 1 } else { 5 })')).toEqual(['i64', 'i64'])
     expect(types('x: i64, a: i32, c: bool', 'max(x, if c { a } else { 5 })')).toEqual(['i64', 'i64'])
     expect(types('a: i32, b: i64, c: bool', 'max(a, if c { b } else { 5 })')).toEqual(['i64', 'i64'])
     expect(errs(`func f(x: f32, c: bool) -> f32 => max(x, if c { x } else { 1.5:f64 })`)).toEqual(['cannot assign f64 to f32'])
@@ -3069,13 +3047,13 @@ describe('builtins', () => {
 
   test('a let in a branch of an operand is declared once, however often the operand is checked', () => {
     // A constant operand is checked again against the type of the others,
-    // and a pointer operand of memcpy against its own.
+    // and the source of a range copy against its destination.
     expect(errs(`func f(x: u64, c: bool) -> u64 => mul_hi(if c { let k = 1\n 5 } else { 2 }, x)`)).toEqual([])
-    expect(errs(`func f(x: i64, k: i32) -> i64 => max(match k {\n 0 => { let one = 1\n 5 }\n _ => 2\n }, x)`)).toEqual([])
+    expect(errs(`func f(x: i64, k: i32) -> i64 => max(if k == 0 { let one = 1\n 5 } else { 2 }, x)`)).toEqual([])
     expect(errs(`func f(x: f32, c: bool) -> f32 => copysign(if c { let k = 1\n 5.0 } else { 2.0 }, x)`)).toEqual([])
     expect(errs(`
       data buf = mut [0:u8; 8]
-      func f(c: bool) { memcpy(buf, if c { let k = 1\n "ABCD" } else { "abcd" }, 4) }
+      func f(c: bool) { buf[..4] = if c { let k = 1\n "ABCD" } else { "abcd" } }
     `)).toEqual([])
     // A second let of the name is still one too many.
     expect(errs(`func f(x: i64, c: bool) -> i64 => max(if c { let k = 1\n let k = 2\n 5 } else { 2 }, x)`))
@@ -3084,8 +3062,8 @@ describe('builtins', () => {
       .toEqual(["'x' is already declared in this scope"])
   })
 
-  test('an if or a match operand takes the range away', () => {
-    // The range of one arm is not the range of the others.
+  test('an if operand takes the range away', () => {
+    // The range of one branch is not the range of the others.
     expect(types('i: u32#4, j: u32#4, c: bool', 'max(i, if c { j } else { 9 })')).toEqual(['u32', 'u32'])
     expect(types('i: u32#4, j: u32#4, c: bool', 'max(if c { j } else { 9 }, i)')).toEqual(['u32', 'u32'])
     expect(errs(`
@@ -3171,15 +3149,16 @@ describe('builtins', () => {
     expect(errs(`func f(a: u64, x: f64) -> u64 => mul_hi(a, x)`)).toEqual(['mul_hi requires an integer type, got f64'])
   })
 
-  test('memcpy checks its source like its destination', () => {
-    const src = (param: string) => `
+  test('a range copy takes a source of any kind of the element type', () => {
+    const src = (param: string, from = 's') => `
       data buf = mut [0:u8; 16]
-      func f(${param}) { memcpy(buf, s, 8) }
+      func f(${param}) { buf[..8] = ${from} }
     `
     expect(errs(src('s: *[8]u8'))).toEqual([])
-    expect(errs(src('s: [*]u8'))).toEqual([])
-    expect(errs(src('s: []u8'))).toEqual(['memcpy src: expected *[N]T, got []u8'])
-    expect(errs(src('s: i32'))).toEqual(['memcpy src: expected *[N]T, got i32'])
+    expect(errs(src('s: [*]u8', 's[..8]'))).toEqual([])
+    // A slice's length is compared when the program runs.
+    expect(errs(src('s: []u8'))).toEqual([])
+    expect(errs(src('s: i32'))).toEqual(['fill value: cannot assign i32 to u8'])
   })
 })
 
@@ -3424,8 +3403,8 @@ describe('types too large to write out', () => {
     expect(errs('func f(x: [1073741824]u8) -> u8 => 0')).toEqual([large('[1073741824]u8')])
     // [N]T is the array and N of T: 65535 bytes are 65536 parts, the limit.
     // (A parameter is held to 1000 registers besides: see the size of a function.)
-    expect(errs('global x: [65535]u8\nfunc f() -> u8 => x[0]')).toEqual([])
-    expect(errs('global x: [65536]u8\nfunc f() -> u8 => x[0]')).toEqual([large('[65536]u8')])
+    expect(errs('global x: [65535]u8 = [0; 65535]\nfunc f() -> u8 => x[0]')).toEqual([])
+    expect(errs('global x: [65536]u8 = [0; 65536]\nfunc f() -> u8 => x[0]')).toEqual([large('[65536]u8')])
     expect(errs('func f(x: [65536]u8) -> u8 => x[0]')).toEqual([large('[65536]u8')])
     // An array of none still writes out its element once.
     expect(errs(`func f(x: [0]${halves}) -> u8 => 0`)).toEqual([large(`[0]${halves}`)])
@@ -3446,7 +3425,7 @@ describe('types too large to write out', () => {
     const named = large(`(a: ${big}, b: i32)`)
     expect(errs(`func f(p: *${big}) -> i32 {\n  for i in 2 {\n    let (a:, b:) = (a: p.*, b: 1)\n    return b\n  }\n  return 0\n}`)).toEqual([named])
     expect(errs(`func f(p: *${big}) -> i32 {\n  let b = 2\n  let (a:, b:) = (a: p.*, b: 1)\n  return b\n}`)).toEqual([named, "'b' is already declared in this scope"])
-    expect(errs(`global g: ${big}\nfunc f() -> u8 => 0`)).toEqual([large(big)])
+    expect(errs(`global g: ${big} = [0; 1048576]\nfunc f() -> u8 => 0`)).toEqual([large(big)])
     expect(errs(`import "m" "g" global g: ${big}\nimport "m" "h" func h(x: ${big}) -> u8\nfunc f() -> u8 => 0`)).toEqual([large(big), large(big)])
     // A struct is held with its fields, and the element of a loop or an if let is held
     expect(errs(`${S}func f(s: S) -> u8 => s.b`)).toEqual([large('S')])
@@ -3496,7 +3475,7 @@ describe('the size of a function', () => {
     // The values of a function add up, the variables with them
     expect(at('func f(p: *mut [20000]u8, q: *[20000]u8) {\n  p.* = q.*\n  p.* = q.*\n  p.* = q.* // the third\n}')).toEqual([`q.*: ${over('[20000]u8 is 20000')}`])
     expect(at('func f(p: *[30000]u8) -> u8 {\n  let x: [30000]u8 = p.*\n  return x[1]\n}')).toEqual([`p.*: ${over('[30000]u8 is 30000')}`])
-    expect(at('func f() -> u8 {\n  let x: [30000]u8\n  let y: [30000]u8\n  return x[1] + y[1]\n}')).toEqual([`y: : ${over('y: [30000]u8 is 30000')}`])
+    expect(at('func f(p: *[30000]u8) -> u8 {\n  let x: [30000]u8 = p.*\n  let y: [30000]u8 = p.*\n  return x[1] + y[1]\n}')).toEqual([`p.*: ${over('[30000]u8 is 30000')}`])
   })
 
   test('a place read in part is not computed, nor one written', () => {
@@ -3506,10 +3485,8 @@ describe('the size of a function', () => {
     // Nor is a literal laid out in memory, unless a value in it is only known when the program runs
     expect(errs('func sum(p: *[100000]u8) -> u8 => p[0]\nfunc f() -> u8 => sum(&[0; 100000])')).toEqual([])
     expect(errs('func sum(p: *[100000]u8) -> u8 => p[0]\nfunc k(x: u32) -> u8 => x as u8\nfunc f(a: u32) -> u8 => sum(&[k(a); 100000])')).toEqual([over('u8, written out 100000 times, is 100000')])
-    // What a def is copied in with is said where the def is used
-    expect(at('def t = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)\nfunc f() -> u8 {\n  let x: [49995]u8\n  return t.3\n}').at(-1)).toEqual(`t.3: ${over(null)}`)
     // A field written (a:) is the variable a
-    expect(errs('func f() -> u8 {\n  let a: [20000]u8\n  let p: *[2](a: [20000]u8) = &[(a:), (a:)]\n  return p[1].a[0]\n}')).toEqual([over('[20000]u8 is 20000')])
+    expect(errs('func f(q: *[20000]u8) -> u8 {\n  let a: [20000]u8 = q.*\n  let p: *[2](a: [20000]u8) = &[(a:), (a:)]\n  return p[1].a[0]\n}')).toEqual([over('[20000]u8 is 20000')])
   })
 
   test('a deferred expression counts at each exit that writes it out', () => {
@@ -3539,12 +3516,12 @@ describe('the size of a function', () => {
     expect(errs(src)).toEqual([])
   }, 4000)
 
-  test('an if, a match or a ?? gives at most 1000 registers', () => {
+  test('an if or a ?? gives at most 1000 registers', () => {
     const value = (n: number) => `func f(c: bool, p: *[${n}]u8, q: *[${n}]u8) -> u8 => (if c { p.* } else { q.* })[3]`
     expect(errs(value(1000))).toEqual([])
     expect(errs(value(1001))).toEqual([block('an if', '[1001]u8', 1001)])
     expect(errs(value(1073741824))).toEqual([block('an if', '[1073741824]u8', 1073741824)])
-    expect(errs('func f(c: u32, p: *[1001]u8, q: *[1001]u8) -> u8 => (match c { 0 => p.*, _ => q.* })[2]')).toEqual([block('a match', '[1001]u8', 1001)])
+    expect(errs('func f(c: u32, p: *[1001]u8, q: *[1001]u8) -> u8 => (if c == 0 { p.* } elif c == 1 { q.* } else { p.* })[2]')).toEqual([block('an if', '[1001]u8', 1001)])
     expect(errs('type R = (a: [1001]u8)\nfunc f(s: []R, q: *R, i: u32) -> u8 => (s[i] ?? q.*).a[2]')).toEqual([block('a ??', 'R', 1001)])
   })
 
@@ -3564,12 +3541,12 @@ describe('the size of a function', () => {
   })
 
   test('the globals, imports and exports of a program are those of one wasm module', () => {
-    const globals = (n: number) => Array.from({ length: n }, (_, i) => `global g${i}: [65535]u8\n`).join('')
+    const globals = (n: number) => Array.from({ length: n }, (_, i) => `global g${i}: [65535]u8 = [0; 65535]\n`).join('')
     // 15 are 983025 wasm globals, 16 more than the 1000000 a module has
     expect(errs(globals(15))).toEqual([])
     expect(at(globals(16))).toEqual(['g15: the program has more than 1000000 wasm globals, the most a wasm module has (here g15: [65535]u8 is 65535) — keep a large value in memory, as data'])
     const share = 'share a large value through memory, behind a pointer'
-    expect(errs('export global a: [65535]u8\nexport global b: [65535]u8')).toEqual([`the program exports more than 100000 wasm functions, globals and memories, the most a wasm module has (here b: [65535]u8 is 65535) — ${share}`])
+    expect(errs('export global a: [65535]u8 = [0; 65535]\nexport global b: [65535]u8 = [0; 65535]')).toEqual([`the program exports more than 100000 wasm functions, globals and memories, the most a wasm module has (here b: [65535]u8 is 65535) — ${share}`])
     expect(errs('import "m" "a" global a: [65535]u8\nimport "m" "b" global b: [65535]u8')).toEqual([`the program imports more than 100000 wasm functions and globals, the most a wasm module has (here b: [65535]u8 is 65535) — ${share}`])
     // The modules of a program are one wasm module: their globals add up, in
     // the order the modules are checked, the imported one first. Only the
@@ -3578,7 +3555,7 @@ describe('the size of a function', () => {
     // backslashes).
     const [lib, main] = [resolve('/p/lib.ents'), resolve('/p/main.ents')]
     const modules = new Map([
-      [lib, `${globals(8)}export global big: [65535]u8\nexport global more: [65535]u8\n`],
+      [lib, `${globals(8)}export global big: [65535]u8 = [0; 65535]\nexport global more: [65535]u8 = [0; 65535]\n`],
       [main, `import "./lib" "big" global big: [65535]u8\n${globals(8)}export func f() -> u8 => big[0]\n`],
     ].map(([path, src]) => [path, { module: parse(src).module!, source: src }]))
     const program = typecheckProgram(modules, main)
@@ -3797,8 +3774,8 @@ describe('arguments by place and by name', () => {
         let k: u32 = n + 1
         if c { (hi: k, lo: 3) } else { (lo: 4, hi: k) }
       }
-      func arms(m: u32) -> (lo: u32, hi: u32) {
-        match m { 0 => (hi: m, lo: 3), _ => { (lo: m, hi: 1:u8) } }
+      func chained(m: u32) -> (lo: u32, hi: u32) {
+        if m == 0 { (hi: m, lo: 3) } elif m == 1 { (lo: m, hi: 1:u8) } else { (lo: 2, hi: m) }
       }
     `)).toEqual([])
   })
@@ -3908,7 +3885,7 @@ describe('a name declared twice at the top of a module', () => {
 describe('only a variable is assigned', () => {
   const errs = (src: string) => checkModule(src).errors.map(e => e.message)
 
-  test('by = or by set: a def, a data block or a function is not one', () => {
+  test('by = or by a pattern: a def, a data block or a function is not one', () => {
     expect(errs(`
       func f() -> i32 => 1
       def k = 3
@@ -3920,25 +3897,25 @@ describe('only a variable is assigned', () => {
         f = 5
       }
       func b(p: i32) {
-        set d = e
-        set (p, k) = (1, 2)
-        set (x: p, y: f) = (x: 1, y: 2)
+        d = e
+        (p, k) = (1, 2)
+        (x: p, y: f) = (x: 1, y: 2)
       }
     `)).toEqual([
       "cannot assign to 'd': it is not a variable",
       "cannot assign to 'k': it is not a variable",
       "cannot assign to 'f': it is not a variable",
-      "cannot set 'd': it is not a variable",
-      "cannot set 'k': it is not a variable",
-      "cannot set 'f': it is not a variable",
+      "cannot assign to 'd': it is not a variable",
+      "cannot assign to 'k': it is not a variable",
+      "cannot assign to 'f': it is not a variable",
     ])
     // Locals, params, named results and globals are.
     expect(errs(`
       global g: i32 = 0
       func a(p: i32) -> (q: i32) {
         let v = 0
-        set (g, p, v) = (1, 2, 3)
-        set q = g + p + v
+        (g, p, v) = (1, 2, 3)
+        q = g + p + v
         g = 4
         p += 1
       }
@@ -4077,9 +4054,9 @@ describe('a name declared again says where the first declaration is', () => {
       "'y' is already declared in this scope (first declared at 3:12)",
       "'x' is already declared in this scope (first declared at 3:8)",
     ])
-    expect(errs('func g(o: ?*u32, k: u32) -> u32 {\n  if let v = o {\n    let v = 3\n    return match k { v => v }\n  }\n  return 0\n}')).toEqual([
-      "'v' is already declared in this scope (first declared at 2:10)",
-      "'v' is already declared: a match binding cannot reuse the name of an if let binding in scope (first declared at 2:10)",
+    expect(errs('enum O { S(u32), N }\nfunc g(p: ?*u32, o: O) -> u32 {\n  if let v = p {\n    let v = 3\n    return if let S(v) = o { v } else { 0 }\n  }\n  return 0\n}')).toEqual([
+      "'v' is already declared in this scope (first declared at 3:10)",
+      "'v' is already declared: an if let binding cannot reuse the name of an if let binding in scope (first declared at 3:10)",
     ])
     // A let refused since a function has the name: a loop variable, which
     // may hide a function, may take it after it
@@ -4088,15 +4065,15 @@ describe('a name declared again says where the first declaration is', () => {
     ])
   })
 
-  test('a loop variable, an if let binding and a match binding', () => {
+  test('a loop variable and an if let binding', () => {
     expect(errs('func f(n: u32) -> u32 {\n  for n in 3 { }\n  return 0\n}'))
       .toEqual(["'n' is already declared: a loop variable cannot reuse the name of a parameter (first declared at 1:8)"])
     expect(errs('func f() {\n  for i in 3 {\n    for i in 4 { }\n  }\n}'))
       .toEqual(["'i' is already declared: a loop variable cannot reuse the name of a loop variable in scope (first declared at 2:7)"])
     expect(errs('func f(p: ?*u32) -> u32 {\n  if let p = p { return 1 }\n  return 0\n}'))
       .toEqual(["'p' is already declared: an if let binding cannot reuse the name of a parameter (first declared at 1:8)"])
-    expect(errs('def size = 4\nfunc f(m: u32) -> u32 => match m {\n  size => 1\n  _ => 0\n}'))
-      .toEqual(["'size' is already declared: a match binding cannot reuse the name of a def (first declared at 1:5)"])
+    expect(errs('enum O { S(u32), N }\ndef size = 4\nfunc f(o: O) -> u32 => if let S(size) = o { 1 } else { 0 }'))
+      .toEqual(["'size' is already declared: an if let binding cannot reuse the name of a def (first declared at 2:5)"])
   })
 
   test('a parameter with a def\'s name, declared before or after the function, or in its test', () => {
@@ -4146,11 +4123,10 @@ describe('a name declared again says where the first declaration is', () => {
   })
 })
 
-describe('the variables of a for, an if let or a match arm', () => {
+describe('the variables of a for or an if let', () => {
   const errs = (src: string) => checkModule(src).errors.map(e => e.message)
   const loop = (name: string, what: string) => `'${name}' is already declared: a loop variable cannot reuse the name of ${what}`
   const ifLet = (name: string, what: string) => `'${name}' is already declared: an if let binding cannot reuse the name of ${what}`
-  const arm = (name: string, what: string) => `'${name}' is already declared: a match binding cannot reuse the name of ${what}`
 
   test('a loop variable cannot have the name of a variable seen where the loop is', () => {
     // Bug 11 of the board-builder port: the loop took the variable over.
@@ -4197,14 +4173,11 @@ describe('the variables of a for, an if let or a match arm', () => {
       .toEqual([ifLet('v', 'a variable in scope')])
   })
 
-  test('a match binding cannot have the name of a variable seen where the match is', () => {
-    expect(errs('func f(n: u32, k: u32) -> u32 => match k {\n 0 => 1\n n => n + 1\n}')).toEqual([arm('n', 'a parameter')])
-    // (A tuple pattern is refused as well: match compares no tuple yet.)
-    expect(errs('func f(x: i32, p: (i32, i32)) -> i32 => match p {\n (x, 0) => 1\n _ => 0\n}')).toEqual([
-      arm('x', 'a parameter'), 'match cannot compare a tuple pattern yet: compare one field at a time',
-    ])
-    expect(errs('func f(k: u32) -> u32 {\n let t: u32 = 0\n for n in 3 {\n t += match k {\n n => 1\n _ => 0\n }\n }\n return t\n}'))
-      .toEqual([arm('n', 'a loop variable in scope')])
+  test('a part of a variant pattern cannot have the name of a variable seen where it is', () => {
+    const O = 'enum O { S(u32), N }\n'
+    expect(errs(`${O}func f(n: u32, o: O) -> u32 => if let S(n) = o { n } else { 0 }`)).toEqual([ifLet('n', 'a parameter')])
+    expect(errs(`${O}func f(o: O) -> u32 {\n let t: u32 = 0\n for n in 3 {\n t += if let S(n) = o { 1 } else { 0 }\n }\n return t\n}`))
+      .toEqual([ifLet('n', 'a loop variable in scope')])
   })
 
   // An argument that decides a type parameter is looked at before it is
@@ -4217,7 +4190,7 @@ describe('the variables of a for, an if let or a match arm', () => {
       expect(errs(`${calls}func f(p: ?*u32, v: u32) -> u32 => ${call}(if let v = p { v.* } else { 0 })`)).toEqual([ifLet('v', 'a parameter')])
       expect(errs(`${calls}func f(c: bool, i: u32) -> u32 => ${call}(if c {\n let t: u32 = 0\n for i in 3 { t += i }\n t\n} else { 0 })`))
         .toEqual([loop('i', 'a parameter')])
-      expect(errs(`${calls}func f(k: u32, n: u32) -> u32 => ${call}(match k {\n 0 => 1\n n => n\n})`)).toEqual([arm('n', 'a parameter')])
+      expect(errs(`${calls}enum O { S(u32), N }\nfunc f(o: O, n: u32) -> u32 => ${call}(if let S(n) = o { n } else { 0 })`)).toEqual([ifLet('n', 'a parameter')])
       // And without a clash it is one declaration, however often it is looked at.
       expect(errs(`${calls}func f(p: ?*u32) -> u32 => ${call}(if let v = p { v.* } else { 0 }) + ${call}(if let v = p { v.* } else { 1 })`)).toEqual([])
     }
@@ -4333,8 +4306,6 @@ describe('elif let', () => {
   })
 
   test('takes what an if let takes, with its messages', () => {
-    expect(errs('func f(c: bool, p: ?*u32) -> u32 {\n if c { } elif let _ = p {\n return 1\n }\n return 0\n}')).toEqual(['if let takes a name, or a variant pattern of an enum'])
-    expect(errs(`${cells}func f(c: bool, i: u32) -> u32 {\n if c { } elif let (x, y) = cells[i] {\n return x\n }\n return 0\n}`)).toEqual(['if let takes a name, or a variant pattern of an enum'])
     expect(errs('func f(c: bool, n: u32) -> u32 {\n if c { } elif let m = n {\n return m\n }\n return 0\n}')).toEqual(['if let requires an optional expression or bounds-checked index'])
     expect(errs('func f(c: bool, mp: [*]i32, i: u32) {\n if c { } elif let b = mp[i] { }\n}'))
       .toEqual(['if let has nothing to check here: [*]i32 has no length, so its index is never checked — index it directly'])
@@ -4483,7 +4454,7 @@ describe('a refused value says nothing more where it is used', () => {
     return `${before.length}:${before[before.length - 1].length + 1} ${e.message}`
   })
   test('the .len of an array whose type did not resolve is a constant all the same, refused', () => {
-    expect(placed('def k = -true\nglobal xs: [k]u8\nglobal ys: Nope\ndef m = xs.len\nglobal g: u32 = ys.len\ndata d = [xs.len, 1:u32]\nexport func f(p: *[k]u8, q: *Nope, s: []Nope, n: u32) -> u32 {\n  let a = [0:u8; p.len]\n  let b = [0:u8; q.len]\n  let c = [0:u8; s.len]\n  let e = [0:u8; p.len + n]\n  return m + g\n}')).toEqual([
+    expect(placed('def k = -true\nglobal xs: [k]u8 = [0; 4]\nglobal ys: Nope = 0\ndef m = xs.len\nglobal g: u32 = ys.len\ndata d = [xs.len, 1:u32]\nexport func f(p: *[k]u8, q: *Nope, s: []Nope, n: u32) -> u32 {\n  let a = [0:u8; p.len]\n  let b = [0:u8; q.len]\n  let c = [0:u8; s.len]\n  let e = [0:u8; p.len + n]\n  return m + g\n}')).toEqual([
       "1:9 '-' needs a number, not bool",
       "3:12 unknown type 'Nope'",
       "7:30 unknown type 'Nope'",
@@ -4492,14 +4463,14 @@ describe('a refused value says nothing more where it is used', () => {
       '11:18 repeat count must be a compile-time integer',
     ])
   })
-  test('an if or a match is no constant, whatever its branches hold', () => {
-    expect(placed('func idf(comptime n: u32) -> u32 => n\ndef k1 = if true { -true } else { 1 }\nexport func f() -> u32 {\n  let a = [0:u8; match 1 { 0 => -true\n _ => 1 }]\n  return idf(if true { -true } else { 1 })\n}')).toEqual([
+  test('an if is no constant, whatever its branches hold', () => {
+    expect(placed('func idf(comptime n: u32) -> u32 => n\ndef k1 = if true { -true } else { 1 }\nexport func f() -> u32 {\n  let a = [0:u8; if false { -true } elif true { 2 } else { 1 }]\n  return idf(if true { -true } else { 1 })\n}')).toEqual([
       "2:20 '-' needs a number, not bool",
       '2:1 def value must be a compile-time constant',
-      "4:33 '-' needs a number, not bool",
+      "4:29 '-' needs a number, not bool",
       '4:18 repeat count must be a compile-time integer',
-      "6:24 '-' needs a number, not bool",
-      "6:14 argument 1 of 'idf' must be a compile-time constant: n is a comptime value parameter",
+      "5:24 '-' needs a number, not bool",
+      "5:14 argument 1 of 'idf' must be a compile-time constant: n is a comptime value parameter",
     ])
   })
   test('a tuple that holds a refused value still meets the other branches in its other parts', () => {
@@ -4559,7 +4530,7 @@ describe('a refused value says nothing more where it is used', () => {
     ])
   })
   test('a variant of an enum left out is refused where a constant is wanted too', () => {
-    expect(placed('enum Q { A }\nenum Q { B }\nfunc idf(comptime n: u32) -> u32 => n\nfunc Buf(comptime n: u32) -> type => (items: [n]u8)\nglobal g: [B]u8\ndata dd: *[B]u8 = [1, 2]\nexport func f1() -> u32 => idf(B)\nexport func f2(r: Buf(B), p: *[B]u8) -> u32 => 0')).toEqual([
+    expect(placed('enum Q { A }\nenum Q { B }\nfunc idf(comptime n: u32) -> u32 => n\nfunc Buf(comptime n: u32) -> type => (items: [n]u8)\nglobal g: [B]u8 = [0; 4]\ndata dd: *[B]u8 = [1, 2]\nexport func f1() -> u32 => idf(B)\nexport func f2(r: Buf(B), p: *[B]u8) -> u32 => 0')).toEqual([
       "2:6 'Q' is already declared",
     ])
   })
@@ -4589,7 +4560,7 @@ describe('a refused value says nothing more where it is used', () => {
     ])
   })
   test('a variant of an enum left out leaves what else is wrong where a constant is wanted', () => {
-    expect(placed('enum Q { A }\nenum Q { B }\nfunc idf(comptime n: u32) -> u32 => n\nglobal g2: [B + nofunc()]u8\nglobal g3: [B + -true]u8\nglobal g4: [B + 1]u8\nexport func f(x: u32) -> u32 => idf(B + x) + idf(-true + B) + idf(B + zz) + idf(B * 2)')).toEqual([
+    expect(placed('enum Q { A }\nenum Q { B }\nfunc idf(comptime n: u32) -> u32 => n\nglobal g2: [B + nofunc()]u8 = [0; 4]\nglobal g3: [B + -true]u8 = [0; 4]\nglobal g4: [B + 1]u8 = [0; 4]\nexport func f(x: u32) -> u32 => idf(B + x) + idf(-true + B) + idf(B + zz) + idf(B * 2)')).toEqual([
       "2:6 'Q' is already declared",
       "4:17 unknown identifier 'nofunc'",
       '5:13 array length must be a compile-time constant',
@@ -4616,7 +4587,7 @@ describe('a refused value says nothing more where it is used', () => {
     ])
   })
   test('a variant of an enum left out is a constant to what is around it in a comptime argument', () => {
-    expect(placed('enum Q { A }\nenum Q { B }\nfunc idf(comptime n: u32) -> u32 => n\nfunc two() -> u32 => 2\nfunc Buf(comptime n: u32) -> type => (items: [n]u8)\nglobal g: [B / 0]u8\nexport func f(r: Buf(B + two())) -> u32 => idf(B + two()) + idf(B % 0) + idf(B + true)')).toEqual([
+    expect(placed('enum Q { A }\nenum Q { B }\nfunc idf(comptime n: u32) -> u32 => n\nfunc two() -> u32 => 2\nfunc Buf(comptime n: u32) -> type => (items: [n]u8)\nglobal g: [B / 0]u8 = [0; 4]\nexport func f(r: Buf(B + two())) -> u32 => idf(B + two()) + idf(B % 0) + idf(B + true)')).toEqual([
       "2:6 'Q' is already declared",
       '6:12 array length divides by zero',
       "7:22 argument 1 of 'Buf' must be a compile-time constant: n is a comptime value parameter",
@@ -4626,7 +4597,7 @@ describe('a refused value says nothing more where it is used', () => {
     ])
   })
   test('a def of a float type is that float where an integer is wanted', () => {
-    expect(placed('func idf(comptime n: u32) -> u32 => n\ndef m = 1.0:f64 / 0.0\ndef nn = 0.0:f32 / 0.0\nglobal g1: [m]u8\nglobal g2: [nn]u8\nexport func f(x: u32#(m)) -> u32 => idf(m)')).toEqual([
+    expect(placed('func idf(comptime n: u32) -> u32 => n\ndef m = 1.0:f64 / 0.0\ndef nn = 0.0:f32 / 0.0\nglobal g1: [m]u8 = [0; 4]\nglobal g2: [nn]u8 = [0; 4]\nexport func f(x: u32#(m)) -> u32 => idf(m)')).toEqual([
       '4:13 array length must be an integer: it is float(Infinity)',
       '5:13 array length must be an integer: it is float(NaN)',
       '6:23 range bound must be an integer: it is float(Infinity)',
@@ -4642,7 +4613,7 @@ describe('a refused value says nothing more where it is used', () => {
     ])
   })
   test('cast, given to a builtin, ranged', () => {
-    expect(errs('type P = (x: u32, y: u32)\ndata buf = mut [0:u8; 8]\nfunc a(b: bool) -> bool => (-b) as bool\nfunc c(b: bool) -> P => (-b) as P\nfunc d(b: bool) { memcpy(-b, buf, 4) }\nfunc e(b: bool) { memcpy(buf, -b, 4) }\nfunc f(b: bool) -> u32 {\n  let q = (-b)[0..1]\n  return 0\n}')).toEqual(Array(5).fill("'-' needs a number, not bool"))
+    expect(errs('type P = (x: u32, y: u32)\ndata buf = mut [0:u8; 8]\nfunc a(b: bool) -> bool => (-b) as bool\nfunc c(b: bool) -> P => (-b) as P\nfunc e(b: bool) { buf[..] = -b }\nfunc f(b: bool) -> u32 {\n  let q = (-b)[0..1]\n  return 0\n}')).toEqual(Array(4).fill("'-' needs a number, not bool"))
   })
   test('in a constant: data, a global, a def and its uses', () => {
     expect(errs('type Point = (x: f32, y: f32)\ndata d: *[2]u32 = [-true, 1]\ndata e = [-true, 1:u32]\ndata f = [Point, 1:u32]\nglobal g: u32 = -true\nglobal h: u32 = u32\ndef k = -true\ndef unit = Point\ndef n = Point\ndef t = u32\nfunc u() -> u32 => k + unit + 1\nfunc v() -> [n]u8 => [0; n]\nfunc w() -> u32 => t')).toEqual([
@@ -4683,7 +4654,7 @@ describe('a refused value says nothing more where it is used', () => {
     ])
   })
   test('next to constants alone, a refused value is the whole: no type is guessed from them', () => {
-    expect(errs('type Point = (x: i32, y: i32)\nfunc f(a: u32, c: bool) -> u32 {\n  let xs = [-true, 1]\n  let p: u8 = xs[0]\n  let ys = [Point, 1]\n  let q: u8 = ys[0]\n  let x = if c { -true } else { 1 }\n  let r: u8 = x\n  let y = match a {\n    0 => min(true, 1)\n    _ => 1\n  }\n  let s: u8 = y\n  return xs[1] + x + a\n}')).toEqual([
+    expect(errs('type Point = (x: i32, y: i32)\nfunc f(a: u32, c: bool) -> u32 {\n  let xs = [-true, 1]\n  let p: u8 = xs[0]\n  let ys = [Point, 1]\n  let q: u8 = ys[0]\n  let x = if c { -true } else { 1 }\n  let r: u8 = x\n  let y = if a == 0 { min(true, 1) } else { 1 }\n  let s: u8 = y\n  return xs[1] + x + a\n}')).toEqual([
       "'-' needs a number, not bool",
       "'Point' is a type; a type can only be passed for a comptime parameter",
       "'-' needs a number, not bool",
@@ -4708,14 +4679,13 @@ describe('a refused value says nothing more where it is used', () => {
     ])
   })
   test('a pointer to a type that did not resolve is checked as a pointer all the same', () => {
-    expect(errs('type Point = (x: i32, y: i32)\nfunc g() -> u32 => 1\nfunc f(p: *[4]Nope, q: [*]Nope, s: []Nope, m: *mut [4]u8, r: *Nope) {\n  memcpy(p, m, 4)\n  memcpy(q, m, 4)\n  let a = p[5..9]\n  let b = q[1..]\n  let c = p as Point\n  let d = s as u32\n  let e = g as *Nope\n  let h = p as *u8\n  let i = r[0..2]\n  memcpy(r, m, 4)\n}')).toEqual([
+    expect(errs('type Point = (x: i32, y: i32)\nfunc g() -> u32 => 1\nfunc f(p: *[4]Nope, q: [*]Nope, s: []Nope, m: *mut [4]u8, r: *Nope) {\n  p[..] = m\n  q[..4] = m\n  let a = p[5..9]\n  let b = q[1..]\n  let c = p as Point\n  let d = s as u32\n  let e = g as *Nope\n  let h = p as *u8\n  let i = r[0..2]\n  r[..] = m\n}')).toEqual([
       "unknown type 'Nope'",
       "unknown type 'Nope'",
       "unknown type 'Nope'",
       "unknown type 'Nope'",
-      'memcpy dest: cannot write through const pointer *[4]Nope — use *mut for mutable access',
-      'memcpy dest: many-pointer has no bounds — use a sized pointer for safe memory operations',
-      'memcpy dest: cannot write through const pointer [*]Nope — use *mut for mutable access',
+      'cannot write through a const range — use *mut or []mut for mutable access',
+      'cannot write through a const range — use *mut or []mut for mutable access',
       'range 5..9 is out of bounds for *[4]Nope',
       'a range on a many-pointer needs an end: it has no length',
       'cannot cast *[4]Nope to Point',
@@ -4761,31 +4731,6 @@ describe('a refused value says nothing more where it is used', () => {
   })
 })
 
-describe('a memcpy length of a ranged type (#237)', () => {
-  const warnings = (source: string) => checkModule(source).warnings.map((w) => w.message)
-  test('one whose largest value fits is verified, with no warning', () => {
-    const pad = 'data pad = mut [0:u8; 64]\n'
-    expect(warnings(`${pad}export func f(src: []u8) -> u8 {\n  memcpy(pad, src.ptr, src.len % 64)\n  return pad[0]\n}`)).toEqual([])
-    expect(warnings(`${pad}export func f(src: []u8) -> u8 {\n  memcpy(pad, src.ptr, src.len % 66)\n  return pad[0]\n}`))
-      .toEqual(['memcpy length is not a compile-time constant — cannot verify bounds (buffer is 64 bytes)'])
-  })
-})
-
-describe('a pattern an earlier one already matches warns (#213)', () => {
-  const warnings = (source: string) => checkModule(source).warnings.map((w) => w.message).filter((m) => m.startsWith('this pattern'))
-  test('a value again, an arm after _, and a variant again, by name or by a pattern that only binds', () => {
-    expect(warnings("func f(c: u8) -> u32 => match c {\n  'a', 'e' => 1\n  'o', 'a' => 2\n  _ => 0\n  'y' => 4\n}")).toEqual([
-      'this pattern never matches: an earlier pattern matches 97 already',
-      'this pattern never matches: an earlier _ matches every value',
-    ])
-    const opt = 'enum Opt { None, Some(v: u32) }\n'
-    expect(warnings(`${opt}func f(o: Opt) -> u32 => match o {\n  Some(x) => x\n  Some(y) => y + 1\n  None => 0\n}`))
-      .toEqual(['this pattern never matches: an earlier pattern matches Some already'])
-    expect(warnings(`${opt}func f(o: Opt) -> u32 => match o {\n  Some(_) => 1\n  None => 0\n  None => 2\n}`))
-      .toEqual(['this pattern never matches: an earlier pattern matches None already'])
-  })
-})
-
 describe('narrowing lasts up to the first assignment (#195, #196)', () => {
   const errs = (src: string) => checkModule(`data buf = mut [0:u8; 12]\n${src}`).errors.map(e => e.message)
   const unproven = "runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)"
@@ -4807,9 +4752,9 @@ describe('narrowing lasts up to the first assignment (#195, #196)', () => {
     expect(errs('func f(x: u32, p: ?*u8) -> u8 {\n  if let b = p { } elif x < 12 { } else { return 0 }\n  return buf[x]\n}')).toEqual([unproven])
   })
 
-  test('a match arm of numbers narrows a variable subject', () => {
-    expect(errs('func f(x: u32) -> u8 => match x { 11 => buf[x], _ => 0 }')).toEqual([])
-    expect(errs('func f(x: u32) -> u8 => match x { 1, 12 => buf[x], _ => 0 }')).toEqual(['index type u32#13 may exceed *mut [12]u8 bounds (max index 12 >= 12) — narrow the index range to fit'])
+  test('a comparison with a number narrows a variable', () => {
+    expect(errs('func f(x: u32) -> u8 => if x == 11 { buf[x] } else { 0 }')).toEqual([])
+    expect(errs('func f(x: u32) -> u8 => if x == 12 { buf[x] } else { 0 }')).toEqual(['index type u32#13 may exceed *mut [12]u8 bounds (max index 12 >= 12) — narrow the index range to fit'])
   })
 
   test('the constant on either side (#120)', () => {
@@ -4896,5 +4841,52 @@ describe('an address from a number', () => {
       "cannot assign int(260) to *u8: only 'as' makes an address of a number ((256 + 4) as *u8)",
       "cannot assign int(5) to ?*u8: its none is the literal 0, and only 'as' makes an address of a number (5 as *u8)",
     ])
+  })
+})
+
+describe('values that need no else, constants and sources that may be none', () => {
+  const errs = (src: string) => checkModule(src).errors.map(e => e.message)
+
+  test('a literal laid out for a global holds constants only', () => {
+    const message = 'global initializer must be a compile-time constant'
+    expect(errs('func get() -> u8 => 1\nglobal g: *[2]u8 = &[get(), 1]')).toEqual([message])
+    expect(errs('func get() -> u8 => 1\nglobal g: *mut [2]u8 = mut [get(), 1]')).toEqual([message])
+    expect(errs('global g: []u8 = &[1, 2]\nglobal e: []i32 = &[]\nglobal m: []mut u8 = mut []')).toEqual([])
+  })
+
+  test('a range copy from a pointer that may be none is resolved first', () => {
+    expect(errs('func f(d: []mut u8, s: ?*[2]u8) { d[..] = s }')).toEqual(['the source may be none: resolve it with ?? or if let first'])
+  })
+
+  test('a range copy takes its length from its source, in parentheses too', () => {
+    expect(errs('func f(d: []mut u8, s: [*]u8) { d[..] = s }')).toEqual(['[*]u8 has no length to copy: copy a range of it, s[..n]'])
+    expect(errs('func f(d: []mut u8, t: []u8) { d[0..4] = (t[0..3]) }')).toEqual(['cannot copy 3 elements into a range of 4'])
+    expect(errs('func f(d: []mut u8, s: [*]u8) { d[..] = (s[..d.len]) }')).toEqual([])
+  })
+
+  test('a complete chain assigned through a pattern widens a field another one leaves out', () => {
+    expect(errs('enum E { A(x: i32), B(y: u32) }\nfunc f(e: E) -> i64 {\n  let a: i64 = 0\n  (a, _) = if let A(x) = e { (x, 0) } elif let B(y) = e { (y, 0) }\n  return a\n}')).toEqual([])
+  })
+
+  test('a chain that only assigns named results needs no branch for every variant', () => {
+    expect(errs('enum E { A, B }\nfunc f(e: E) -> (r: u32) {\n  if let A = e { r = 1 }\n}')).toEqual([])
+  })
+
+  test('an if let in parentheses as a statement has no value to take', () => {
+    expect(errs('enum E { A, B }\nfunc log() {}\nfunc f(x: E) {\n  (if let A = x { log() })\n}')).toEqual([])
+  })
+
+  test('a constructor is no call to defer, and a range of more bytes than memory is refused', () => {
+    expect(errs('type Pt = (x: i32, y: i32)\nfunc f() { defer Pt(1, 2) }')).toEqual(['defer takes a call of a function: Pt(...) makes a value, which nothing would take'])
+    expect(errs('func f(d: [*]mut u32, s: [*]u32) { d[..1073741824] = s[..1073741824] }')).toEqual(['a range of 1073741824 u32 is 4294967296 bytes, more than memory holds'])
+    expect(errs('global xs: []i32 = &([1, 2])')).toEqual([])
+  })
+
+  test('a call in parentheses is a call to defer', () => {
+    expect(errs('func flush() {}\nfunc f() { defer (flush()) }')).toEqual([])
+  })
+
+  test('a complete chain assigned through a pattern gives its literals the variables\' types', () => {
+    expect(errs('enum E { A, B }\nfunc f(e: E) -> u8 {\n  let a: u8 = 0\n  let b: u8 = 0\n  (a, b) = if let A = e { (1, 2) } elif let B = e { (3, 4) }\n  return a + b\n}')).toEqual([])
   })
 })

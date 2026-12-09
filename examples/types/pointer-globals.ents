@@ -5,8 +5,8 @@ data space = mut [0:u8; 4096]
 
 type Slot = (key: u32, value: u32)
 
-global words: [*]mut u32
-global slots: [*]mut Slot
+global words: [*]mut u32 = space as [*]mut u32
+global slots: [*]mut Slot = space as [*]mut Slot
 global count: u32 = 0
 
 // Lays out n words in space, and n slots after them.

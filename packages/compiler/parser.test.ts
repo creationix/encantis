@@ -177,9 +177,9 @@ describe('parser', () => {
       expect(expr('[Red, Grey(7)]')).toMatchObject({ kind: 'ArrayExpr', elements: [{ kind: 'IdentExpr', name: 'Red' }, { kind: 'CallExpr' }] })
       expect(expr('[Red; 8]')).toMatchObject({ kind: 'RepeatExpr', value: { kind: 'IdentExpr', name: 'Red' } })
       expect(expr('d == North')).toMatchObject({ kind: 'BinaryExpr', right: { kind: 'IdentExpr', name: 'North' } })
-      expect(expr('match d { North => East, _ => West }')).toMatchObject({
-        kind: 'MatchExpr',
-        arms: [{ body: { kind: 'IdentExpr', name: 'East' } }, { body: { kind: 'IdentExpr', name: 'West' } }],
+      expect(expr('if d == North { East } else { West }')).toMatchObject({
+        kind: 'IfExpr',
+        thenBranch: { stmts: [{ expr: { kind: 'IdentExpr', name: 'East' } }] },
       })
       expect(expr('Solid(Red)')).toMatchObject({ kind: 'CallExpr', callee: { name: 'Solid' }, args: [{ value: { kind: 'IdentExpr', name: 'Red' } }] })
     })
@@ -193,11 +193,19 @@ describe('parser', () => {
       expect(result.errors).toEqual([])
     })
 
-    test('a line that starts with ( continues the variant before it, as a call', () => {
+    test('a line that starts with ( starts a statement: it does not call the variant before it', () => {
       const result = parse('func f(a: u8) {\n  let c = Red\n  (a)\n}')
       expect(result.errors).toEqual([])
       const body = (result.module?.decls[0] as FuncDecl).body
-      expect(body.kind === 'Block' && body.stmts[0]).toMatchObject({ kind: 'LetStmt', value: { kind: 'CallExpr', callee: { name: 'Red' } } })
+      expect(body.kind === 'Block' && body.stmts.map((s) => s.kind)).toEqual(['LetStmt', 'ExpressionStmt'])
+      expect(body.kind === 'Block' && body.stmts[0]).toMatchObject({ kind: 'LetStmt', value: { kind: 'IdentExpr', name: 'Red' } })
+    })
+
+    test('nor a call before it: (a, b) = v on the next line assigns', () => {
+      const result = parse('func f() {\n  let (a, b) = g()\n  (a, b) = (b, a)\n}')
+      expect(result.errors).toEqual([])
+      const body = (result.module?.decls[0] as FuncDecl).body
+      expect(body.kind === 'Block' && body.stmts.map((s) => s.kind)).toEqual(['LetStmt', 'PatternAssign'])
     })
 
     test('a type name is the receiver of a method call', () => {
@@ -206,96 +214,20 @@ describe('parser', () => {
     })
 
     test('variant patterns say where their names are written', () => {
-      const source = 'match c { Red => 0, Rgb(r:, g: x, _) => 1, _ => 2 }'
-      const match = expr(source) as unknown as { arms: { patterns: { span?: { start: number; end: number }; elements?: { span?: { start: number; end: number } }[] }[] }[] }
+      const source = 'if let Red = c { 0 } elif let Rgb(r:, g: x) = c { 1 } elif let Gray(_) = c { 2 }'
+      type Pattern = { span?: { start: number; end: number }; elements?: { span?: { start: number; end: number } }[] }
+      const chain = expr(source) as unknown as { pattern: Pattern; elifs: { pattern: Pattern }[] }
       const at = (s?: { start: number; end: number }) => (s ? source.slice(s.start, s.end) : null)
-      expect(at(match.arms[0].patterns[0].span)).toBe('Red')
-      expect(at(match.arms[1].patterns[0].span)).toBe('Rgb')
-      expect(match.arms[1].patterns[0].elements?.map((e) => at(e.span))).toEqual(['r', 'g', null])
-    })
-  })
-
-  describe('match expressions', () => {
-    test('parses match with literal patterns', () => {
-      const source = `func test(x: i32) -> i32 { match x { 0 => 1, 1 => 2, _ => 0 } }`
-      const result = parse(source)
-      expect(result.errors).toHaveLength(0)
+      expect(at(chain.pattern.span)).toBe('Red')
+      expect(at(chain.elifs[0].pattern.span)).toBe('Rgb')
+      expect(chain.elifs[0].pattern.elements?.map((e) => at(e.span))).toEqual(['r', 'g'])
+      expect(chain.elifs[1].pattern.elements?.map((e) => at(e.span))).toEqual([null])
     })
 
-    test('parses match with variant patterns', () => {
-      const source = `func test(c: Color) { match c { Red => 1, Blue => 2 } }`
-      const result = parse(source)
-      expect(result.errors).toHaveLength(0)
-    })
-
-    test('parses match with constructor patterns', () => {
-      const source = `func test(c: Color) { match c { RGB(r, g, b) => r, Grey(b) => b } }`
-      const result = parse(source)
-      expect(result.errors).toHaveLength(0)
-    })
-
-    test('parses match with tuple patterns', () => {
-      const source = `func test(p: (i32, i32)) { match p { (0, y) => y, (x, 0) => x, _ => 0 } }`
-      const result = parse(source)
-      expect(result.errors).toHaveLength(0)
-    })
-
-    test('parses match with named pattern elements', () => {
-      const source = `func test(p: Point) { match p { Point(x: 0, y:) => y, _ => 0 } }`
-      const result = parse(source)
-      expect(result.errors).toHaveLength(0)
-    })
-
-    test('parses match with binding patterns', () => {
-      const source = `func test(x: i32) { match x { n => n * 2 } }`
-      const result = parse(source)
-      expect(result.errors).toHaveLength(0)
-    })
-
-    // The arms of the match `f` returns, each body as the kinds of its statements.
-    const armBodies = (source: string) => {
-      const result = parse(source)
-      expect(result.errors).toHaveLength(0)
-      const fn = result.module?.decls[0] as FuncDecl
-      const match = (fn.body as ArrowBody).expr
-      if (match.kind !== 'MatchExpr') throw new Error('no match')
-      return match.arms.map((a) => (a.body.kind === 'Block' ? a.body.stmts.map((s) => s.kind) : a.body.kind))
-    }
-
-    test('an arm that exits is the block of its statement', () => {
-      expect(armBodies(`func f(x: i32) -> i32 => match x {
-  0 => return 1
-  1 => break
-  2 => continue, 3 => { return 0 when x > 0 }
-  _ => x
-}`)).toEqual([['ReturnStmt'], ['BreakStmt'], ['ContinueStmt'], ['ReturnStmt'], 'IdentExpr'])
-    })
-
-    test('an arm that leaves takes no when', () => {
-      for (const [arm, block] of [
-        ['Fails => return 0 when x', 'Fails => { return 0 when x }'],
-        ['A, B => return when x > 1', 'A, B => { return when x > 1 }'],
-        ['_ => break when x', '_ => { break when x }'],
-        ['_ => continue when x', '_ => { continue when x }'],
-      ]) {
-        const source = `func f(t: Taps, x: i32) -> i32 => match t {\n  ${arm}\n}`
-        const result = parse(source)
-        expect(result.errors.map((e) => e.shortMessage)).toEqual([`a match arm that leaves always leaves: write \`${block}\``])
-        // At the statement, after the =>
-        expect(result.errors[0].span.start).toBe(source.indexOf(arm) + arm.indexOf('=>') + 3)
+    test('a part of a variant pattern is a name or _', () => {
+      for (const part of ['0', '(a, b)', 'Rgb(r)', 'x: 0']) {
+        expect(parse(`func f(c: Color) { if let Gray(${part}) = c { } }`).errors).toHaveLength(1)
       }
-    })
-
-    test('a bare return does not take the next arm as its value', () => {
-      expect(armBodies(`func f(x: i32) => match x {
-  0 => return
-  (y) => {}
-}`)).toEqual([['ReturnStmt'], []])
-      expect(armBodies('func f(x: i32) => match x { 0 => return, _ => return }')).toEqual([['ReturnStmt'], ['ReturnStmt']])
-      expect(armBodies(`func f(x: i32) => match x {
-  0 => return // done
-  _ => {}
-}`)).toEqual([['ReturnStmt'], []])
     })
   })
 
@@ -318,11 +250,6 @@ describe('parser', () => {
       expect(result.errors).toHaveLength(0)
     })
 
-    test('parses if-let with tuple pattern', () => {
-      const source = `func test(p: (i32, i32)) { if let (0, y) = p { y } }`
-      const result = parse(source)
-      expect(result.errors).toHaveLength(0)
-    })
 
     test('parses mixed if and elif-let', () => {
       const source = `func test(c: Color, x: bool) { if x { 1 } elif let RGB(r, g, b) = c { r } else { 0 } }`
@@ -557,16 +484,6 @@ describe('parser', () => {
       expect(parse('f(x: []u8)', { startRule: 'Expr' }).errors).toHaveLength(1)
     })
 
-    test('a type at the end of a match arm does not swallow the pattern on the next line', () => {
-      const result = parse(`func f(x: (i32, i32)) -> Meters => match x {
-  (0, y) => y as Meters
-  (a, b) => a as Meters
-}`)
-      expect(result.errors).toEqual([])
-      const body = (result.module?.decls[0] as FuncDecl).body
-      expect(body.kind === 'ArrowBody' && body.expr.kind === 'MatchExpr' && body.expr.arms.length).toBe(2)
-    })
-
     test('a cast to a named type does not swallow a parenthesis on the next line', () => {
       const result = parse('func f(x: u32) -> u32 {\n  let y = x as Meters\n  (y)\n}')
       expect(result.errors).toEqual([])
@@ -712,7 +629,7 @@ describe('nested functions', () => {
   for i in n { func d() { } }
   while n > 0 { func e() { } }
   loop { func k() { } }
-  let v = match n { 0 => { func m() { } } _ => { } }
+  let v = if n == 0 { func m() { } } else { }
   func outer() { func inner() { func deepest() { } } }
   return 0
 }`)
@@ -788,8 +705,6 @@ describe('unsupported function syntax', () => {
   const kept: [string, string][] = [
     ['a call of a function named fn on a broken line', `func f() -> u32 => fn(1) + )`],
     ['the typo a | | b', `func f(a: u32, b: u32) -> u32 => a | | b`],
-    ['a match arm 1 | 2 =>', `func f(a: u32) -> u32 => match a { 1 | 2 => 3 }`],
-    ['a match arm a | b =>', `func f(a: u32, b: u32) -> u32 => match a { a | b => 3 }`],
     ['export export at module level', `export export func f() {}`],
     ['a missing parenthesis', `func main( {`],
     ['export of something that is not a function in a body', `func f(x: u32) -> u32 {\n  let y = x\n  export y\n}`],
@@ -843,7 +758,7 @@ describe('removed forms', () => {
   const cases: [string, string, string][] = [
     ['a host type', 'type Canvas = host', 'host types (type X = host) were removed'],
     ['i128', 'func f(a: i128) -> u8 => 1', 'i128 was removed: the wide integers are unsigned, u128, u256 and u512'],
-    ['i512', 'global g: i512', 'i512 was removed'],
+    ['i512', 'global g: i512 = 0', 'i512 was removed'],
     ['[NxM]T', 'func f(p: *[2x3]u8) -> u8 => 1', 'packed arrays ([NxM]T) were removed: write a table, [2][3]T'],
     ['[_]T', 'func f(p: *[_]u8) -> u8 => 1', '[_]T was removed: write the length, [3]T'],
     ['+|', 'func f(a: u8) -> u8 => a +| 1', 'saturating operators (+| -| *|) were removed: compute in a wider type'],
@@ -856,17 +771,35 @@ describe('removed forms', () => {
     ['a malformed number that is no array size', 'func f() -> u32 => 2x3', '2x3 is no number: a number is digits'],
     ['a template', 'func f(a: []u8) -> [][]u8 => &`a${a}`', 'template literals were removed: write the pieces as a list, &["Hi ", name, "!"]'],
     ['int(N)', 'func f(a: int(5)) -> u8 => 1', 'int(N) was removed: the type of a constant is not written'],
-    ['float(N)', 'global g: float(1.5)', 'float(N) was removed'],
+    ['float(N)', 'global g: float(1.5) = 1.5', 'float(N) was removed'],
     ['a test without a name', 'test { assert true }', 'a test needs a name: test "what it checks" { ... }'],
     ['=> after if', 'func f(c: bool) -> u32 => if c => 1 else => 2', 'the body of an if, elif, else or loop is a block'],
     ['=> after loop', 'func f() {\n  loop => break\n}', 'the body of an if, elif, else or loop is a block'],
     ['def x: T = v', 'def x: u32 = 5', "a def's type is written on its value: def x = 5:u32"],
     ['memory N M', 'memory 1 2', 'memory takes one size, its pages at the start: memory 1'],
     ['sizeof data', 'func f() -> u32 => sizeof data', 'sizeof data was removed'],
+    ['set', 'func f(a: u32) -> u32 {\n  let b = a\n  set b = 2\n  return b\n}', 'set was removed: assign through a pattern, (a, b) = v, or to one variable, x = v'],
+    ['set of several names', 'func f() {\n  let (a, b) = (1, 2)\n  set a, b = (b, a)\n}', 'set was removed'],
+    ['match', 'func f(a: u32) -> u32 => match a { 1 => 2, _ => 3 }', 'match was removed: write if, elif and else, and take an enum apart with if let and elif let'],
+    ['a match statement', 'func f(a: u32) {\n  match a {\n    _ => {}\n  }\n}', 'match was removed'],
+    ['let a, b', 'func f() {\n  let a, b = (1, 2)\n}', 'a let takes several names in parentheses: let (a, b) = v'],
+    ['a let without a value', 'func f() {\n  let a: u32\n}', 'a let takes a value: let x: T = v'],
+    ['a global without a value', 'global g: u32\nfunc f() {}', 'a global takes a value: global x: T = v'],
   ]
   for (const [name, source, message] of cases) {
     test(name, () => {
       expect(said(source)).toContain(message)
     })
   }
+
+  test('a type that does not parse is no missing value', () => {
+    expect(said('func f() {\n  let x: )\n}')).not.toContain('takes a value')
+    expect(said('global g:')).not.toContain('takes a value')
+    expect(said('global (a, b')).not.toContain('takes a value')
+  })
+
+  test('a ( after a block comment that holds a line break starts a statement', () => {
+    const source = 'func g(x: u32) -> u32 => x\nfunc f() -> u32 {\n  let (a, b) = (1:u32, 2:u32)\n  let c = g(a) /* a\n  b */ (a, b) = (b, a)\n  let d = g /* one line */ (b)\n  return a + c + d\n}\n'
+    expect(parse(source).errors).toEqual([])
+  })
 })

@@ -1,4 +1,4 @@
-// The branches of an if or match that are all constants make a constant. With
+// The branches of an if that are all constants make a constant. With
 // no type from where it's used, it takes the default that holds every branch:
 // i32, or i64 when any branch needs one.
 
@@ -21,12 +21,8 @@ func named(c: bool) -> i64 {
   return v
 }
 
-func by_arm(k: i32) -> i64 {
-  let v = match k {
-    0 => -2147483648
-    1 => 5
-    _ => 2147483648
-  }
+func by_elif(k: i32) -> i64 {
+  let v = if k == 0 { -2147483648 } elif k == 1 { 5 } else { 2147483648 }
   return v
 }
 
@@ -66,9 +62,9 @@ test "constant branches default to a type that holds each of them" {
   assert flipped(true) == 2147483648
   assert flipped(false) == -2147483648
   assert named(false) == 2147483648
-  assert by_arm(0) == -2147483648
-  assert by_arm(1) == 5
-  assert by_arm(2) == 2147483648
+  assert by_elif(0) == -2147483648
+  assert by_elif(1) == 5
+  assert by_elif(2) == 2147483648
   assert nested(true, false) == -2147483648
   assert nested(false, true) == 1
   assert nested(false, false) == 2147483648
@@ -81,25 +77,17 @@ test "constant branches default to a type that holds each of them" {
   assert mixed(false) == 2147483648.0
 }
 
-// The subject of a match is typed the same way.
-func subject(c: bool) -> i32 => match if c { low } else { high } {
-  -2147483648 => 2
-  2147483648 => 1
-  _ => 3
-}
+// Compared with a constant, they are typed the same way.
+func compared(c: bool) -> i32 => if (if c { low } else { high }) == 2147483648 { 1 } else { 2 }
 
-test "a match on constant branches compares in the type that holds them" {
-  assert subject(false) == 1
-  assert subject(true) == 2
+test "constant branches compare in the type that holds them" {
+  assert compared(false) == 1
+  assert compared(true) == 2
 }
 
 // Tuples of constants agree field by field, each field as it would by itself.
 func step(d: i32) -> i32 {
-  let (dx, dy) = match d {
-    0 => (1, 0)
-    1 => (0, 1)
-    _ => (-1, -1)
-  }
+  let (dx, dy) = if d == 0 { (1, 0) } elif d == 1 { (0, 1) } else { (-1, -1) }
   return dx * 10 + dy
 }
 

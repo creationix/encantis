@@ -1,6 +1,6 @@
 import "./lit-util" ("ustamp" func ustamp() -> u8 "uword" func uword() -> u8)
 data mbuf = mut [0:u8; 4]
-export func mstamp() -> u8 { memcpy(mbuf, "ABCD", 4)
+export func mstamp() -> u8 { mbuf[..] = "ABCD"
 return mbuf[0] }
 func mpick(comptime T: type, x: T) -> []u8 => "MAIN"
 export func mword() -> u8 => mpick(u8, 1)[0] ?? 0

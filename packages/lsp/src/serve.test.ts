@@ -530,7 +530,7 @@ export func d() -> i32 {
   return 0
 }
 type Q = (p: P)
-global gq: Q
+global gq: Q = (p: (x: 0, y: 0))
 export func dq() -> u32 {
   let z = gq
   return 1
@@ -783,35 +783,28 @@ test "t" {
     expect(def(source.indexOf('apply(plus') + 6)).toBe(line(source.indexOf('func plus')))
   })
 
-  // A nested function in an if, an else or a match arm at the top of a test
-  // is one as in a loop's body there; a function a test imports is defined
-  // at its import; an instance is named by its label; a test's name with a
-  // backtick in it keeps its code span whole
+  // A nested function in an if, an else or an elif at the top of a test is
+  // one as in a loop's body there; a function a test imports is defined at
+  // its import; a test's name with a backtick in it keeps its code span whole
   test('hover and definition at a test\'s functions in its blocks and at its imports', () => {
     const blocks = `func apply(comptime f: () -> u32) -> u32 => f()
-func gapply(comptime f: (u32) -> u32, x: u32) -> u32 {
-  func gh(y: u32) -> u32 => f(y)
-  return gh(x)
-}
 test "a\`b" {
   let z: u32 = 1
   import "env" "hostg" func hostg() -> u32
   if z == 1 {
     func inif() -> u32 => z
-    assert apply(inif) == 1
+    assert inif() == 1
   } else {
     func inelse() -> u32 => z
     assert inelse() == 1
   }
-  match z {
-    1 => {
-      func inarm() -> u32 => z
-      assert inarm() == 1
-    }
-    _ => { }
+  if z == 2 {
+  } elif z == 1 {
+    func inarm() -> u32 => z
+    assert inarm() == 1
   }
   func plus(x: u32) -> u32 => x + z
-  assert apply(hostg) + gapply(plus, 1) > 0
+  assert apply(hostg) + plus(1) > 0
 }
 `
     const hover = hoverIn(blocks)
@@ -820,8 +813,8 @@ test "a\`b" {
     const def = (offset: number) => (ask('onDefinition', offset) as Location | null)?.range.start.line
     const refs = (offset: number) => (ask('onReferences', offset, { context: { includeDeclaration: true } }) as Location[] | null)?.map((l) => l.range.start.line)
     expect(hover(blocks.indexOf('inif()'))).toContain('nested in ``test "a`b"``; captures z')
-    expect(hover(blocks.indexOf('inif)'))).toContain('nested in ``test "a`b"``; captures z')
-    expect(def(blocks.indexOf('inif)'))).toBe(line(blocks.indexOf('func inif')))
+    expect(hover(blocks.indexOf('inif() == 1'))).toContain('nested in ``test "a`b"``; captures z')
+    expect(def(blocks.indexOf('inif() == 1'))).toBe(line(blocks.indexOf('func inif')))
     expect(hover(blocks.indexOf('inelse() ->'))).toContain('captures z')
     expect(def(blocks.indexOf('inelse() == 1'))).toBe(line(blocks.indexOf('func inelse')))
     expect(hover(blocks.indexOf('inarm() ->'))).toContain('captures z')
@@ -829,13 +822,12 @@ test "a\`b" {
     expect(hover(blocks.indexOf('apply(hostg') + 6)).toContain('func hostg() -> u32')
     expect(def(blocks.indexOf('apply(hostg') + 6)).toBe(line(blocks.indexOf('func hostg')))
     expect(refs(blocks.indexOf('hostg() -> u32'))).toEqual([line(blocks.indexOf('func hostg')), line(blocks.indexOf('apply(hostg'))])
-    expect(hover(blocks.indexOf('gh(y'))).toContain('nested in ``gapply(f = test "a`b".plus)``')
   })
 
-  // A block of an if or a match anywhere in a statement holds nested
+  // A block of an if or an elif anywhere in a statement holds nested
   // functions as a statement's does: a let's value, a returned value, an
   // arrow body, an assert's operand
-  test('hover, definition and references at a nested function in an if or match expression', () => {
+  test('hover, definition and references at a nested function in an if or elif expression', () => {
     const exprs = `export func m1(z: u32) -> u32 {
   let r: u32 = if z == 1 {
     func a() -> u32 => z + 1
@@ -844,13 +836,12 @@ test "a\`b" {
   return r
 }
 export func m2(z: u32) -> u32 {
-  return match z {
-    1 => {
-      func b() -> u32 => z
-      b()
-    }
-    _ => 0
-  }
+  return if z == 0 {
+    0
+  } elif z == 1 {
+    func b() -> u32 => z
+    b()
+  } else { 0 }
 }
 export func m3(z: u32) -> u32 => if z > 0 {
   func c() -> u32 => z
@@ -863,13 +854,12 @@ test "exprs" {
     inlet()
   } else { 0 }
   assert r == 2
-  assert (match z {
-    1 => {
-      func inmatch() -> u32 => z
-      inmatch()
-    }
-    _ => 0
-  }) == 1
+  assert (if z == 0 {
+    0
+  } elif z == 1 {
+    func inelif() -> u32 => z
+    inelif()
+  } else { 0 }) == 1
 }
 `
     const hover = hoverIn(exprs)
@@ -884,22 +874,7 @@ test "exprs" {
     expect(hover(exprs.indexOf('c() ->'))).toContain('nested in `m3`; captures z')
     expect(hover(exprs.indexOf('inlet() ->'))).toContain('nested in `test "exprs"`; captures z')
     expect(def(exprs.indexOf('inlet()\n'))).toBe(line(exprs.indexOf('func inlet')))
-    expect(hover(exprs.indexOf('inmatch() ->'))).toContain('nested in `test "exprs"`; captures z')
-  })
-
-  // A label or a type that holds a backtick (a test's name) is a code span of
-  // its own in what hover lists: what it calls and what it is per instance
-  test('hover keeps each label and type with a backtick in it one code span', () => {
-    const ticks = `func gapply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
-test "a\`b" {
-  let z: u32 = 1
-  func plus(x: u32) -> u32 => x + z
-  assert gapply(plus, 1) == 2
-}
-`
-    const hover = hoverIn(ticks)
-    expect(hover(ticks.indexOf('gapply(plus'))).toContain('calls ``gapply(f = test "a`b".plus)``')
-    expect(hover(ticks.indexOf('f(x)'))).toContain('- in ``gapply(f = test "a`b".plus)``: ``test "a`b".plus(x: u32) -> u32``')
+    expect(hover(exprs.indexOf('inelif() ->'))).toContain('nested in `test "exprs"`; captures z')
   })
 
   // A function and an import of one name in a test: the second is refused,
@@ -937,16 +912,13 @@ test "a\`b" {
   return gh(x)
 }
 func modf(x: u32) -> u32 => x + 1
-export func usemod(n: u32) -> u32 {
-  func addn(x: u32) -> u32 => x + n
-  return gapply(addn, 1) + gapply(modf, 2)
-}
+func dbl(x: u32) -> u32 => x * 2
+export func usemod(n: u32) -> u32 => gapply(dbl, n) + gapply(modf, 2)
 `
     const hover = hoverIn(generic)
     const shown = hover(generic.indexOf('gh(y'))
     expect(shown).toContain('nested in `gapply`')
-    expect(shown).toContain('- in `gapply(f = usemod.addn)`: captures v, n')
-    expect(shown).toContain('- in `gapply(f = modf)`: captures v')
+    expect(shown).toContain('- in `gapply(f = dbl)`, `gapply(f = modf)`: captures v')
   })
 
   // A name only a test declares, given for a comptime function parameter
@@ -1205,12 +1177,10 @@ export func m() -> u32 {
 
   // A test's import whose name the last item of its group of the name took
   // (a global, the test's second name) is not the name: the global's import
-  // and a use of the global are not that function (ninth review)
+  // is not that function (ninth review)
   test('a grouped import\'s function whose name a later global took is not found by its name', () => {
     const source = `test "t" {
-  let y: u32 = 1
   import "env" ("x" func now() -> u32 "z" global now: u32)
-  match y { now => {} _ => {} }
   assert true
 }
 test "u" {
@@ -1220,11 +1190,10 @@ test "u" {
 `
     const at = hoverIn(source)
     expect(at(source.indexOf('now: u32'))).toBeNull()
-    expect(at(source.indexOf('now =>'))).toBeNull()
     // One whose later item of the name is a function is its own
     expect(at(source.indexOf('two(x'))).toContain('func two(x: u64) -> u64')
     const ask = serverFor(source)
     const def = ask('onDefinition', source.indexOf('two(x')) as Location | null
-    expect(def?.range.start).toEqual({ line: 7, character: 25 })
+    expect(def?.range.start).toEqual({ line: 5, character: 25 })
   })
 })

@@ -49,7 +49,7 @@ There are three loops. `while` tests its condition before each pass, `loop` runs
 ```ents
 func gcd(a: u32, b: u32) -> u32 {
   while b != 0 {
-    set a, b = (b, a % b)
+    (a, b) = (b, a % b)
   }
   return a
 }
@@ -71,7 +71,7 @@ test "while and loop" {
 }
 ```
 
-`set a, b = (b, a % b)` assigns both at once, so the swap needs no temporary. `return count when n == 0` is a `return` with a condition. `break when` and `continue when` work the same way, and they keep a loop's exits on one line each.
+`(a, b) = (b, a % b)` assigns both at once, so the swap needs no temporary. `return count when n == 0` is a `return` with a condition. `break when` and `continue when` work the same way, and they keep a loop's exits on one line each.
 
 A parameter is a variable like any other: `gcd` changes `a` and `b`, and `digits` changes `n`.
 
@@ -131,24 +131,23 @@ test "walking" {
 
 `max` is a builtin, and so are `min`, `abs`, `sqrt` and the bit counts. `xs[0] ?? 0` is the first element, or 0 when there isn't one: a slice's length is only known when the program runs, so indexing one may miss, and `??` says what to use then. The [memory chapter](memory.md) has more on this.
 
-## match
+## Choosing among values
 
-`match` compares a value with patterns, in order, and gives the result of the first arm that fits. An arm can list several patterns, and `_` fits anything.
+There's no `switch`: an `if` with `elif`s compares a value with each case in turn.
 
 ```ents
-func days_in(month: u32, leap: bool) -> u32 => match month {
-  2 => if leap { 29 } else { 28 }
-  4, 6, 9, 11 => 30
-  _ => 31
+func days_in(month: u32, leap: bool) -> u32 {
+  if month == 2 {
+    return if leap { 29 } else { 28 }
+  } elif month == 4 || month == 6 || month == 9 || month == 11 {
+    return 30
+  }
+  return 31
 }
 
-func kind(c: u8) -> u8 => match c {
-  ' ', '\t', '\n' => 's'
-  '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' => 'd'
-  _ => '?'
-}
+func kind(c: u8) -> u8 => if c == ' ' || c == '\t' || c == '\n' { 's' } elif c >= '0' && c <= '9' { 'd' } else { '?' }
 
-test "match" {
+test "choosing" {
   assert days_in(2, true) == 29
   assert days_in(9, false) == 30
   assert days_in(12, false) == 31
@@ -157,7 +156,7 @@ test "match" {
 }
 ```
 
-`match` on numbers is a chain of comparisons in WebAssembly. Its best use is on enums, which the [structs chapter](structs.md) covers: there the compiler checks that every variant is handled.
+An enum is taken apart with `if let` and `elif let`, which the [structs chapter](structs.md) covers.
 
 Next: [functions](functions.md).
 

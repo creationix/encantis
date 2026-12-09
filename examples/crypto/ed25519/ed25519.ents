@@ -97,7 +97,7 @@ export func sign(sig: *mut [64]u8, msg: []u8, privkey: *[32]u8, pubkey: *[32]u8)
   assert msg.len <= max_msg
   let signature = sig as *mut Signature
   expand(privkey)
-  memcpy(&transcript.msg, msg.ptr, msg.len)
+  transcript.msg[..msg.len] = msg
 
   // r = SHA-512(prefix || msg) mod L
   transcript.key[..] = expanded[32..]
@@ -136,7 +136,7 @@ export func verify(sig: *[64]u8, msg: []u8, pubkey: *[32]u8) -> bool {
   assert msg.len <= max_msg
   transcript.r[..] = &signature.r
   transcript.key[..] = pubkey
-  memcpy(&transcript.msg, msg.ptr, msg.len)
+  transcript.msg[..msg.len] = msg
   hash_mod_l(k, 0, msg.len)
 
   // S B == R + k A, the check without the cofactor 8 that RFC 8032 allows

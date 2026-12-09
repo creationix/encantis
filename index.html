@@ -313,15 +313,16 @@ test "clamp keeps a value in range" {
       </div>
       <div class="principle">
         <h3>Enums, with payloads</h3>
-        <p>Tagged unions and <code>match</code>, checked for every variant. In registers an enum is its tag and room for its largest variant: a <code>Shape</code> is an <code>i32</code> and two <code>f32</code>s.</p>
+        <p>Tagged unions, taken apart with <code>if let</code>: a chain that names every variant needs no <code>else</code>. In registers an enum is its tag and room for its largest variant: a <code>Shape</code> is an <code>i32</code> and two <code>f32</code>s.</p>
 <pre><code class="language-ents">enum Shape {
   Circle(r: f32)
   Rect(w: f32, h: f32)
 }
 
-func area(s: Shape) -> f32 => match s {
-  Circle(r) => 3.14159 * r * r
-  Rect(w, h) => w * h
+func area(s: Shape) -> f32 => if let Circle(r) = s {
+  3.14159 * r * r
+} elif let Rect(w, h) = s {
+  w * h
 }</code></pre>
       </div>
       <div class="principle">

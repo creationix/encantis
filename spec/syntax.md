@@ -310,7 +310,7 @@ Several characters are no literal: a codepoint is one character.
 'ok' holds 2 characters: a single-quoted literal is one codepoint
 ```
 
-As a match pattern, a codepoint is its number.
+`match` was removed, and is a reserved word that points at what replaces it:
 
 ```ents Expr
 match c {
@@ -319,61 +319,8 @@ match c {
 }
 ```
 
-```json AST
-{
-  "kind": "MatchExpr",
-  "subject": {
-    "kind": "IdentExpr",
-    "name": "c"
-  },
-  "arms": [
-    {
-      "kind": "MatchArm",
-      "patterns": [
-        {
-          "kind": "literal",
-          "value": {
-            "kind": "int",
-            "value": "97",
-            "radix": 10
-          }
-        },
-        {
-          "kind": "literal",
-          "value": {
-            "kind": "int",
-            "value": "10",
-            "radix": 10
-          }
-        }
-      ],
-      "body": {
-        "kind": "LiteralExpr",
-        "value": {
-          "kind": "int",
-          "value": "1",
-          "radix": 10
-        }
-      }
-    },
-    {
-      "kind": "MatchArm",
-      "patterns": [
-        {
-          "kind": "wildcard"
-        }
-      ],
-      "body": {
-        "kind": "LiteralExpr",
-        "value": {
-          "kind": "int",
-          "value": "0",
-          "radix": 10
-        }
-      }
-    }
-  ]
-}
+```errors
+match was removed: write if, elif and else, and take an enum apart with if let and elif let
 ```
 
 Single quotes hold one character, not none:
@@ -497,15 +444,20 @@ Enum literals are the bare names for unit variants, and the name with arguments 
 }
 ```
 
-These enum variants can be pattern matched using a match expression.
+These enum variants are taken apart with a chain of `if let` and `elif let`.
 
 ```ents FuncDecl
-func colorToHex(color: Color) -> u32 => match color {
-  Red => 0xff0000,
-  Blue => 0x0000ff,
-  Green => 0x00ff00,
-  RGB(r,g,b) => (r as u32) << 16 | (g as u32) << 8 | (b as u32),
-  Dark(c) => colorToHex(c) >> 1 & 0x7f7f7f,
-  Light(c) => colorToHex(c) << 1 | 0x010101,
+func colorToHex(color: Color) -> u32 => if let Red = color {
+  0xff0000
+} elif let Blue = color {
+  0x0000ff
+} elif let Green = color {
+  0x00ff00
+} elif let RGB(r, g, b) = color {
+  (r as u32) << 16 | (g as u32) << 8 | (b as u32)
+} elif let Dark(c) = color {
+  colorToHex(c) >> 1 & 0x7f7f7f
+} elif let Light(c) = color {
+  colorToHex(c) << 1 | 0x010101
 }
 ```

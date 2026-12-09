@@ -56,7 +56,7 @@ func f(n: u32) -> u32 {
   }
   return half(a)
 }`)).toEqual([
-        "'twice' is used before its declaration: the nested functions of a block are seen from the first of them to the end of the block",
+        "'twice' is used before its declaration: a nested function is seen from its declaration to the end of its block, so it calls itself and those declared before it",
         "'half' is seen only in the block it is declared in",
       ])
     })
@@ -70,22 +70,18 @@ export func f(n: u32) -> u32 {
 }`)).toEqual([])
     })
 
-    test('the nested functions of a block see each other in any order', async () => {
-      const source = `
+    test('a nested function cannot call one declared after it: no mutual recursion', () => {
+      expect(errorsOf(`
 export func parity(n: u32) -> bool {
   func even(k: u32) -> bool => if k == 0 { true } else { odd(k - 1) }
   func odd(k: u32) -> bool => if k == 0 { false } else { even(k - 1) }
   return even(n)
-}
-test "parity" {
-  assert parity(4)
-  assert !parity(7)
-}`
-      expect(errorsOf(source)).toEqual([])
-      expect((await runTestsOfSource(source)).failed).toEqual([])
+}`)).toEqual([
+        "'odd' is used before its declaration: a nested function is seen from its declaration to the end of its block, so it calls itself and those declared before it",
+      ])
     })
 
-    test('from the first of them to the end of the block, statements between them included', async () => {
+    test('from its own declaration to the end of the block, not before it', async () => {
       const source = `
 export func f(n: u32) -> u32 {
   let a = later(n)
@@ -94,21 +90,33 @@ export func f(n: u32) -> u32 {
   func later(x: u32) -> u32 => x * 2
   return a + b + first()
 }`
-      expect(errorsOf(source)).toEqual([
-        "'later' is used before its declaration: the nested functions of a block are seen from the first of them to the end of the block",
-      ])
-      expect(errorsOf(source.replace('let a = later(n)', 'let a = n'))).toEqual([])
+      const before = "'later' is used before its declaration: a nested function is seen from its declaration to the end of its block, so it calls itself and those declared before it"
+      expect(errorsOf(source)).toEqual([before, before, before])
+      expect(errorsOf(`
+export func f(n: u32) -> u32 {
+  let a = n
+  func later(x: u32) -> u32 => x * 2
+  func first() -> u32 => later(1)
+  let b = later(n)
+  return a + b + first()
+}`)).toEqual([])
     })
 
-    test('a parameter of one cannot take the name of another of its block, declared before or after it', () => {
+    test('a parameter of one cannot take the name of another declared before it, and can of one declared after it', () => {
       expect(errorsOf(`
 func f() -> u32 {
+  func b() -> u32 => 1
+  func a(b: u32) -> u32 => b
+  return a(b())
+}`)).toEqual([
+        "'b' is already declared: a parameter of a nested function cannot reuse the name of a nested function in scope (first declared at 3:8)",
+      ])
+      expect(errorsOf(`
+export func f() -> u32 {
   func a(b: u32) -> u32 => b
   func b() -> u32 => 1
   return a(b())
-}`)).toEqual([
-        "'b' is already declared: a parameter of a nested function cannot reuse the name of a nested function in scope (first declared at 4:8)",
-      ])
+}`)).toEqual([])
     })
 
     test('the nested functions of different blocks are apart', () => {
@@ -119,10 +127,10 @@ func f(n: u32) -> u32 {
   }
   func b() -> u32 => 1
   return b()
-}`)).toEqual(["'b' is used before its declaration: the nested functions of a block are seen from the first of them to the end of the block"])
+}`)).toEqual(["'b' is used before its declaration: a nested function is seen from its declaration to the end of its block, so it calls itself and those declared before it"])
     })
 
-    test('in every block, and nested to any depth', () => {
+    test('in every block, at any depth of blocks', () => {
       const result = check(`
 export func f(n: u32) -> u32 {
   let total: u32 = 0
@@ -131,10 +139,8 @@ export func f(n: u32) -> u32 {
     add()
   }
   if n > 2 {
-    func outer() {
-      func inner() { total += 10 }
-      inner()
-    }
+    func inner() { total += 10 }
+    func outer() { inner() }
     outer()
   }
   return total
@@ -142,7 +148,20 @@ export func f(n: u32) -> u32 {
       expect(result.errors).toEqual([])
       expect(setsOf(result, 'f.add')).toEqual({ captures: ['total', 'i'], writes: ['total'] })
       expect(setsOf(result, 'f.outer')).toEqual({ captures: ['total'], writes: ['total'] })
-      expect(setsOf(result, 'f.outer.inner')).toEqual({ captures: ['total'], writes: ['total'] })
+      expect(setsOf(result, 'f.inner')).toEqual({ captures: ['total'], writes: ['total'] })
+    })
+
+    test('not in a nested function: it is declared beside it', () => {
+      expect(errorsOf(`
+export func f(n: u32) -> u32 {
+  func a(k: u32) -> u32 {
+    func b(j: u32) -> u32 => j + 1
+    return b(k)
+  }
+  return a(n)
+}`)).toEqual([
+        "a nested function cannot declare a function: declare 'b' before 'a', in the function around it",
+      ])
     })
   })
 
@@ -360,19 +379,21 @@ func f() -> u32 {
   func early() -> u32 => late
   let late: u32 = 5
   return early()
-}`)).toEqual(["'late' is declared after 'early': the nested functions of a block use only the variables declared before the first of them"])
+}`)).toEqual(["'late' is declared after 'early': a nested function uses only the variables declared before it"])
   })
 
-  test('nor a variable declared between the nested functions of its block (N11)', () => {
-    expect(errorsOf(`
+  test('a variable declared between the nested functions of its block is seen in the later one (N11)', () => {
+    const result = check(`
 func f() -> u32 {
   let a: u32 = 1
-  func one() -> u32 => a + two()
+  func one() -> u32 => a
   let b: u32 = 2
-  let c = b + one()
-  func two() -> u32 => b
-  return c
-}`)).toEqual(["'b' is declared after 'one': the nested functions of a block use only the variables declared before the first of them"])
+  func two() -> u32 => b + one()
+  return two()
+}`)
+    expect(result.errors).toEqual([])
+    expect(setsOf(result, 'f.one').captures).toEqual(['a'])
+    expect(setsOf(result, 'f.two').captures).toEqual(['a', 'b'])
   })
 
   test('what a later nested function of a block is told is said where it stands', () => {
@@ -427,21 +448,20 @@ func f(x: u32) -> u32 {
   let g = inc
   return apply(inc, x)
 }`)).toEqual([
-      "'inc' is a nested function: it can only be called, or given for a comptime function parameter",
-      "'inc' is a nested function: it can only be called, or given for a comptime function parameter",
+      "'inc' is a nested function: it can only be called",
+      "'inc' is a nested function: it can only be called",
     ])
   })
 
   test('its address and a cast of it say nothing more than N39', () => {
-    const n39 = "'inc' is a nested function: it can only be called, or given for a comptime function parameter"
+    const n39 = "'inc' is a nested function: it can only be called"
     expect(errorsOf(`
 func f(x: u32) -> u32 {
   func inc(y: u32) -> u32 => y + 1
-  defer inc
   let p = &inc
   let k = inc as u32
   return x
-}`)).toEqual([n39, n39, n39])
+}`)).toEqual([n39, n39])
   })
 
   test('a name refused because a variable has it stays the variable\'s', () => {
@@ -484,22 +504,22 @@ export func f() -> u32 {
 })
 
 describe('nested functions: captures and writes (N13)', () => {
-  test('through calls in any order: each its own closure, not the whole block\'s', () => {
+  test('through calls of itself and of earlier ones: each its own closure, not the whole block\'s', () => {
     const result = check(`
 export func f(n: u32) -> u32 {
   let x: u32 = 1
   let y: u32 = 0
-  func a(k: u32) -> u32 => if k == 0 { x } else { b(k - 1) }
+  func a(k: u32) -> u32 => if k == 0 { x } else { a(k - 1) }
   func b(k: u32) -> u32 {
     y += 1
     return a(k)
   }
-  func c() -> u32 => a(n)
+  func c() -> u32 => b(n)
   func d() -> u32 => 7
   return c() + d() + y
 }`)
     expect(result.errors).toEqual([])
-    expect(setsOf(result, 'f.a')).toEqual({ captures: ['x', 'y'], writes: ['y'] })
+    expect(setsOf(result, 'f.a')).toEqual({ captures: ['x'], writes: [] })
     expect(setsOf(result, 'f.b')).toEqual({ captures: ['x', 'y'], writes: ['y'] })
     expect(setsOf(result, 'f.c')).toEqual({ captures: ['n', 'x', 'y'], writes: ['y'] })
     expect(setsOf(result, 'f.d')).toEqual({ captures: [], writes: [] })
@@ -521,35 +541,17 @@ export func tally(xs: []u32) -> u32 {
     expect(setsOf(result, 'tally.add_twice')).toEqual({ captures: ['total'], writes: ['total'] })
   })
 
-  test('outer function first, each in the order its text declares them', () => {
+  test('each in the order its text declares them', () => {
     const result = check(`
 export func f(a: u32) -> (r: u32) {
   let b: u32 = 1
   func g(c: u32) -> u32 {
     let d: u32 = c
-    func h() -> u32 => d + b + c + a + r
-    return h()
+    return d + b + c + a + r
   }
   return g(a)
 }`)
-    expect(setsOf(result, 'f.g.h')).toEqual({ captures: ['a', 'r', 'b', 'c', 'd'], writes: [] })
     expect(setsOf(result, 'f.g')).toEqual({ captures: ['a', 'r', 'b'], writes: [] })
-  })
-
-  test('a grandchild calling its grandparent\'s earlier nested function', () => {
-    const result = check(`
-export func f() -> u32 {
-  let n: u32 = 0
-  func bump() { n += 1 }
-  func g() {
-    func h() { bump() }
-    h()
-  }
-  g()
-  return n
-}`)
-    expect(setsOf(result, 'f.g')).toEqual({ captures: ['n'], writes: ['n'] })
-    expect(setsOf(result, 'f.g.h')).toEqual({ captures: ['n'], writes: ['n'] })
   })
 
   test('a variable named only in a nested function it never calls still counts', () => {
@@ -612,8 +614,8 @@ export func f() -> i32 {
   let y: i32 = 0
   let z: i32 = 0
   func g() {
-    set (a, b) = (1, 2)
-    set (x:, y: z) = pt()
+    (a, b) = (1, 2)
+    (x:, y: z) = pt()
   }
   func h() -> Point => Point(x:, y:)
   g()
@@ -824,7 +826,7 @@ describe('nested functions: narrowing (N18)', () => {
     expect(refused(`func f(i: u32) -> u32 {
   let j: u32 = 0
   if i < 4 {
-    set (i, j) = (100000, 0)
+    (i, j) = (100000, 0)
     return buf[i]
   }
   return 0
@@ -1174,15 +1176,14 @@ test "nested twice" {
 
   // A test's function is $__test<n> in the output, and what it declares is
   // named under it, a nested function too (#61): two groups of one name
-  // that each give a nested function of one name are two tests apart.
+  // that each declare a nested function of one name are two tests apart.
   test('a test\'s nested functions are named under the test, $__test<n>', async () => {
-    const source = `func twice(comptime f: (u32) -> u32, x: u32) -> u32 => f(f(x))
-test "g" {
+    const source = `test "g" {
   test "x" {
     let k: u32 = 1
     if true {
       func f(x: u32) -> u32 => x + k
-      assert twice(f, 1) == 3
+      assert f(f(1)) == 3
     }
   }
 }
@@ -1191,14 +1192,13 @@ test "g" {
     let k: u32 = 2
     if true {
       func f(x: u32) -> u32 => x + k
-      assert twice(f, 1) == 5
+      assert f(f(1)) == 5
     }
   }
 }`
     const result = check(source)
     expect(result.errors).toEqual([])
     expect([...result.nested.values()].map((n) => n.path)).toEqual(['__test2.f', '__test4.f'])
-    expect(result.instances.map((i) => i.name)).toEqual(['twice<__test2.f>', 'twice<__test4.f>'])
     expect(await runTestsOfSource(source)).toEqual({ ran: ['g > x', 'g > y'], failed: [] })
   })
 })
@@ -1259,7 +1259,7 @@ export func climbs(n: u32) -> (ways: u32, calls: u32) {
   walk(n)
 }`, `
 export func climbs(n: u32) -> (ways: u32, calls: u32) {
-  set (ways, calls) = walk(n, ways, calls)
+  (ways, calls) = walk(n, ways, calls)
 }
 func walk(left: u32, ways: u32, calls: u32) -> (ways: u32, calls: u32) {
   calls += 1
@@ -1267,55 +1267,23 @@ func walk(left: u32, ways: u32, calls: u32) -> (ways: u32, calls: u32) {
     ways += 1
     return
   }
-  set (ways, calls) = walk(left - 1, ways, calls)
-  if left >= 2 { set (ways, calls) = walk(left - 2, ways, calls) }
+  (ways, calls) = walk(left - 1, ways, calls)
+  if left >= 2 { (ways, calls) = walk(left - 2, ways, calls) }
 }`)
   })
 
-  test('mutual recursion with written captures', async () => {
-    await sameBytes(`
-export func steps(n: u32) -> (calls: u32) {
-  func even(k: u32) {
-    calls += 1
-    if k > 0 { odd(k - 1) }
-  }
-  func odd(k: u32) {
-    calls += 2
-    if k > 0 { even(k - 1) }
-  }
-  even(n)
-}`, `
-export func steps(n: u32) -> (calls: u32) {
-  calls = even(n, calls)
-}
-func even(k: u32, calls: u32) -> (calls: u32) {
-  calls += 1
-  if k > 0 { calls = odd(k - 1, calls) }
-}
-func odd(k: u32, calls: u32) -> (calls: u32) {
-  calls += 2
-  if k > 0 { calls = even(k - 1, calls) }
-}`)
-  })
-
-  test('placed after their function, in pre-order (E21)', async () => {
+  test('placed after their function, in order (E21)', async () => {
     await sameBytes(`
 export func a() -> u32 {
-  func b() -> u32 {
-    func c() -> u32 => 1
-    return c()
-  }
-  func d() -> u32 => 2
+  func b() -> u32 => 1
+  func d() -> u32 => b() + 2
   return b() + d()
 }`, `
 export func a() -> u32 {
   return b() + d()
 }
-func b() -> u32 {
-  return c()
-}
-func c() -> u32 => 1
-func d() -> u32 => 2`)
+func b() -> u32 => 1
+func d() -> u32 => b() + 2`)
   })
 
   test('a call in an expression that writes a capture is a block; as a statement it is not', () => {
@@ -1442,19 +1410,18 @@ func later() -> u32 {
 }
 func outer() -> u32 {
   let n: u32 = 0
+  func five() { n = 5 }
   func g() -> (r: u32) {
-    defer if true {
-      r = 7
-      n = 5
-    }
+    defer five()
     r = 1
   }
   return g() * 10 + n
 }
 func bare() -> u32 {
   let n: u32 = 0
+  func five() { n = 5 }
   func g() -> (r: u32) {
-    defer if true { n = 5 }
+    defer five()
     r = 1
     return
   }
@@ -1518,7 +1485,7 @@ test "kinds of variables" {
 }
 test "exits" {
   assert later() == 111
-  assert outer() == 75
+  assert outer() == 15
   assert bare() == 15
   assert arrow() == 5
   assert early(2) == 203
@@ -1570,15 +1537,13 @@ test "counts" {
     expect(wat).not.toContain('see')
   })
 
-  test('nested functions of tests, of a function of a test, and of a case-2 function run', async () => {
+  test('nested functions of tests, calling each other, and of a case-2 function run', async () => {
     const { failed, ran } = await runTestsOfSource(`
 test "counts" {
   let seen: u32 = 0
   func see(x: u32) { seen += x }
-  func twice(x: u32) -> u32 {
-    func half(y: u32) -> u32 => y / 2
-    return half(x) * 4
-  }
+  func half(y: u32) -> u32 => y / 2
+  func twice(x: u32) -> u32 => half(x) * 4
   see(2)
   see(twice(3))
   for i in 3 {
@@ -1695,361 +1660,55 @@ const SORT = `func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -
 const signatureOf = (wat: string, name: string) => wat.split('\n').find((line) => line.trim().startsWith(`(func $${name} `))?.trim()
 
 describe('nested functions: comptime function parameters (N29 to N37)', () => {
-  test('a nested function that captures, given for a comptime function parameter (E10)', async () => {
-    const source = `${SORT}
-export func by_distance(xs: []mut i32, center: i32) -> u32 {
-  let compared: u32 = 0
-  func closer(a: i32, b: i32) -> bool {
-    compared += 1
-    return abs(a - center) < abs(b - center)
-  }
+  test('a nested function is not given for a comptime function parameter, nor a function of a test', () => {
+    expect(errorsOf(`${SORT}
+func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
+export func by_distance(xs: []mut i32, center: i32) {
+  func closer(a: i32, b: i32) -> bool => abs(a - center) < abs(b - center)
   xs.sort(closer)
-  return compared
 }
-data nums = mut [5:i32, -1, 8, 3]
-test "sorted" {
-  assert by_distance(nums, 4) == 6
-  assert nums[0] == 5 && nums[1] == 3 && nums[2] == 8 && nums[3] == -1
-}`
-    const result = check(source)
-    expect(result.errors).toEqual([])
-    expect(result.instances.map((i) => [i.name, i.label])).toEqual([['sort<i32|by_distance.closer>', 'sort(T = i32, before = by_distance.closer)']])
-    const wat = watOfSource(source)
-    expect(signatureOf(wat, 'sort<i32|by_distance.closer>')).toBe('(func $sort<i32|by_distance.closer> (param $xs_ptr i32) (param $xs_len i32) (param $center i32) (param $compared i32) (result i32)')
-    expect(signatureOf(wat, 'by_distance.closer')).toBe('(func $by_distance.closer (param $a i32) (param $b i32) (param $center i32) (param $compared i32) (result i32 i32)')
-    expect((await runTestsOfSource(source)).failed).toEqual([])
-  })
-
-  test('mutually recursive nested functions: given for a comptime parameter, and in a generic', async () => {
-    const source = `${SORT}
-// Evens first, each part in increasing order; how many comparisons that took
-export func evens_first(xs: []mut u32) -> u32 {
-  let compared: u32 = 0
-  func before(a: u32, b: u32) -> bool {
-    compared += 1
-    if is_even(a) != is_even(b) { return is_even(a) }
-    return a < b
-  }
-  func is_even(k: u32) -> bool => if k == 0 { true } else { is_odd(k - 1) }
-  func is_odd(k: u32) -> bool => if k == 0 { false } else { is_even(k - 1) }
-  xs.sort(before)
-  return compared
+export func go(n: u32) -> u32 {
+  func inc(x: u32) -> u32 => x + n
+  return apply(inc, n)
 }
-func hops(comptime T: type, n: T, comptime step: (T) -> T) -> u32 {
-  let count: u32 = 0
-  func ping(k: T) {
-    if k == 0 { return }
-    count += 1
-    pong(step(k))
-  }
-  func pong(k: T) {
-    if k == 0 { return }
-    count += 1
-    ping(step(k))
-  }
-  ping(n)
-  return count
-}
-func down(k: u32) -> u32 => k - 1
-func down64(k: u64) -> u64 => k - 1
-data nums = mut [5:u32, 2, 3, 4]
-test "sorted" {
-  assert evens_first(nums) > 0
-  assert nums[0] == 2 && nums[1] == 4 && nums[2] == 3 && nums[3] == 5
-  assert hops(5:u32, down) == 5
-  assert hops(3:u64, down64) == 3
-}`
-    const result = check(source)
-    expect(result.errors).toEqual([])
-    expect(setsOf(result, 'evens_first.before')).toEqual({ captures: ['compared'], writes: ['compared'] })
-    expect(setsOf(result, 'evens_first.is_even')).toEqual({ captures: [], writes: [] })
-    expect(setsOf(result, 'hops<u32|down>.ping')).toEqual({ captures: ['count'], writes: ['count'] })
-    expect((await runTestsOfSource(source)).failed).toEqual([])
+test "t" {
+  func triple(x: u32) -> u32 => x * 3
+  assert apply(triple, 2) == 6
+}`)).toEqual([
+      "argument 1 of 'sort' must be a function declared at module level: 'closer' is declared in a function",
+      "argument 1 of 'apply' must be a function declared at module level: 'inc' is declared in a function",
+      "argument 1 of 'apply' must be a function declared at module level: 'triple' is declared in a test",
+    ])
   })
 
   test('a nested function of a generic calls the function given for its parameter (E25)', async () => {
-    const source = `func each_twice(comptime visit: (u32) -> (), xs: []u32) {
+    const source = `global total: u32 = 0
+func each_twice(comptime visit: (u32) -> (), xs: []u32) {
   func both(x: u32) {
     visit(x)
     visit(x)
   }
   for x in xs { both(x) }
 }
+func add(x: u32) { total += x }
 export func total_twice(xs: []u32) -> u32 {
-  let total: u32 = 0
-  func add(x: u32) { total += x }
+  total = 0
   each_twice(add, xs)
   return total
 }
 test "twice" { assert total_twice(&[1, 2, 3]) == 12 }`
-    expect(signatureOf(watOfSource(source), 'each_twice<total_twice.add>.both')).toBe('(func $each_twice<total_twice.add>.both (param $x i32) (param $total i32) (result i32)')
+    expect(signatureOf(watOfSource(source), 'each_twice<add>.both')).toBe('(func $each_twice<add>.both (param $x i32)')
     expect((await runTestsOfSource(source)).failed).toEqual([])
-  })
-
-  test('own captures first, then the hidden ones, through two generics (count_seen)', async () => {
-    const source = `func count_if(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> (n: u32) {
-  for x in xs {
-    if keep(x) { n += 1 }
-  }
-}
-func count_seen(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> u32 {
-  let seen: u32 = 0
-  func k2(x: T) -> bool {
-    seen += 1
-    return keep(x)
-  }
-  return xs.count_if(k2) + seen
-}
-export func over_limit(xs: []u32, limit: u32) -> u32 {
-  func big(x: u32) -> bool => x > limit
-  return xs.count_seen(big)
-}
-test "t" { assert over_limit(&[1, 5, 9], 4) == 5 }`
-    const wat = watOfSource(source)
-    expect(signatureOf(wat, 'count_seen<u32|over_limit.big>.k2')).toBe('(func $count_seen<u32|over_limit.big>.k2 (param $x i32) (param $seen i32) (param $limit i32) (result i32 i32)')
-    expect(signatureOf(wat, 'count_if<u32|count_seen<u32|over_limit.big>.k2>')).toBe('(func $count_if<u32|count_seen<u32|over_limit.big>.k2> (param $xs_ptr i32) (param $xs_len i32) (param $seen i32) (param $limit i32) (result i32 i32)')
-    expect((await runTestsOfSource(source)).failed).toEqual([])
-  })
-
-  test('two functions given with an overlapping capture: one copy, in parameter order', () => {
-    const wat = watOfSource(`func pair(comptime f: () -> u32, comptime g: () -> u32) -> u32 => f() + g()
-export func go(a: u32, b: u32) -> u32 {
-  let c: u32 = 1
-  func one() -> u32 => b + a
-  func two() -> u32 {
-    c += a
-    return c
-  }
-  return pair(one, two) + c
-}`)
-    expect(signatureOf(wat, 'pair<go.one|go.two>')).toBe('(func $pair<go.one|go.two> (param $a i32) (param $b i32) (param $c i32) (result i32 i32)')
-  })
-
-  describe('a captured variable never shares a register with a variable of the instance of the same name (N30)', () => {
-    test('a named result, a let and a loop variable of the generic', async () => {
-      const source = `data small = [1:u32, 5, 9, 2, 7]
-func count_if(comptime keep: (u32) -> bool, xs: []u32) -> (n: u32) {
-  for x in xs {
-    if keep(x) { n += 1 }
-  }
-}
-export func by_result() -> u32 {
-  let n: u32 = 0
-  func inc(x: u32) -> bool {
-    n += x
-    return n > 6
-  }
-  let a = count_if(inc, small)
-  return a * 10000 + n
-}
-func count_let(comptime keep: (u32) -> bool, xs: []u32) -> u32 {
-  let seen: u32 = 0
-  let c: u32 = 0
-  for x in xs {
-    seen += 1
-    if keep(x) { c += 1 }
-  }
-  return c * 100 + seen
-}
-export func by_let(k: u32) -> u32 {
-  let seen: u32 = 0
-  func keep(x: u32) -> bool {
-    seen += 10
-    return x > k
-  }
-  return count_let(keep, small) * 1000 + seen
-}
-func count_loop(comptime keep: (u32) -> bool, n: u32) -> u32 {
-  let c: u32 = 0
-  for i in n {
-    if keep(i) { c += 1 }
-  }
-  return c
-}
-export func by_loop_variable(k: u32) -> u32 {
-  let i: u32 = 100
-  func keep(x: u32) -> bool {
-    i += 1
-    return x > k
-  }
-  return count_loop(keep, 8) * 1000 + i
-}
-test "results" {
-  assert by_result() == 30024
-  assert by_let(4) == 305050
-  assert by_loop_variable(4) == 3108
-}`
-      const wat = watOfSource(source)
-      expect(signatureOf(wat, 'count_if<by_result.inc>')).toBe('(func $count_if<by_result.inc> (param $xs_ptr i32) (param $xs_len i32) (param $n i32) (result i32 i32)')
-      expect(wat).toContain('(local $_1_n i32)')
-      expect((await runTestsOfSource(source)).failed).toEqual([])
-    })
-
-    test('a parameter of the generic, and the comparator of an argsort that captures xs', async () => {
-      const source = `${SORT}
-data vals = [40:u32, 10, 30, 20]
-data idx = mut [0:u32, 1, 2, 3]
-export func argsort(xs: []u32, order: []mut u32) {
-  func by_value(a: u32, b: u32) -> bool => (xs[a] ?? 0) < (xs[b] ?? 0)
-  order.sort(by_value)
-}
-func count_lim(comptime keep: (u32) -> bool, xs: []u32, limit: u32) -> u32 {
-  let c: u32 = 0
-  for x in xs {
-    if keep(x) && x < limit { c += 1 }
-  }
-  return c
-}
-export func by_param(limit: u32) -> u32 {
-  func keep(x: u32) -> bool => x > limit
-  return count_lim(keep, &[1, 5, 9, 2, 7], 8)
-}
-test "sorted" {
-  argsort(vals, idx)
-  assert idx[0] == 1 && idx[1] == 3 && idx[2] == 2 && idx[3] == 0
-  assert by_param(4) == 2
-}`
-      expect(signatureOf(watOfSource(source), 'sort<u32|argsort.by_value>')).toBe('(func $sort<u32|argsort.by_value> (param $xs_ptr i32) (param $xs_len i32) (param $_1_xs_ptr i32) (param $_1_xs_len i32)')
-      expect((await runTestsOfSource(source)).failed).toEqual([])
-    })
-
-    test('a comparator for sort that captures x and i, the names of its locals', async () => {
-      const source = `${SORT}
-export func by_distance(xs: []mut i32, x: i32) -> u32 {
-  let i: u32 = 0
-  func closer(a: i32, b: i32) -> bool {
-    i += 1
-    return abs(a - x) < abs(b - x)
-  }
-  xs.sort(closer)
-  return i
-}
-data nums = mut [5:i32, -1, 8, 3]
-test "sorted" {
-  assert by_distance(nums, 4) == 6
-  assert nums[0] == 5 && nums[1] == 3 && nums[2] == 8 && nums[3] == -1
-}`
-      expect((await runTestsOfSource(source)).failed).toEqual([])
-    })
-
-    test('a nested function of the generic: its own parameter, and a variable it captures, named like a hidden one', async () => {
-      const source = `func each_twice(comptime visit: (u32) -> (), xs: []u32) {
-  func both(x: u32) {
-    visit(x)
-    visit(x)
-  }
-  for v in xs { both(v) }
-}
-export func total_twice(xs: []u32, x: u32) -> u32 {
-  let total: u32 = 0
-  func add(v: u32) { total += v + x }
-  each_twice(add, xs)
-  return total
-}
-func outer_g(comptime f: (u32) -> u32, x: u32) -> u32 {
-  let acc: u32 = 0
-  func step(y: u32) -> u32 {
-    acc += f(y)
-    return acc
-  }
-  return step(x) + step(x)
-}
-export func by_nested(k: u32) -> u32 {
-  let acc: u32 = 1
-  func f(y: u32) -> u32 {
-    acc *= 2
-    return y + acc
-  }
-  return outer_g(f, k) * 100 + acc
-}
-test "t" {
-  assert total_twice(&[1, 2], 10) == 46
-  assert by_nested(3) == 1704
-}`
-      const wat = watOfSource(source)
-      expect(signatureOf(wat, 'each_twice<total_twice.add>.both')).toBe('(func $each_twice<total_twice.add>.both (param $x i32) (param $_1_x i32) (param $total i32) (result i32)')
-      expect(signatureOf(wat, 'outer_g<by_nested.f>.step')).toBe('(func $outer_g<by_nested.f>.step (param $y i32) (param $acc i32) (param $_1_acc i32) (result i32 i32 i32)')
-      expect((await runTestsOfSource(source)).failed).toEqual([])
-    })
-
-    test('a narrowed index of the generic is not overwritten by the write-back', async () => {
-      const source = `data buf = [1:u32, 2, 3, 4]
-data secret = [77:u32, 88, 99]
-func probe(comptime keep: () -> (), n: u32) -> u32 {
-  let i = n
-  if i < 4 {
-    keep()
-    return buf[i]
-  }
-  return 0
-}
-export func run(k: u32) -> u32 {
-  let i: u32 = 0
-  func keep() { i = k }
-  return probe(keep, 1)
-}
-test "buf[1]" {
-  assert run(5) == 2
-  assert run(100000) == 2
-}`
-      expect((await runTestsOfSource(source)).failed).toEqual([])
-    })
-
-    test('in a test, and across modules', async () => {
-      expect((await runTestsOfSource(`data small = [1:u32, 5, 9, 2, 7]
-func count_if(comptime keep: (u32) -> bool, xs: []u32) -> (n: u32) {
-  for x in xs {
-    if keep(x) { n += 1 }
-  }
-}
-test "clash" {
-  let n: u32 = 0
-  func inc(x: u32) -> bool {
-    n += x
-    return n > 6
-  }
-  let a = count_if(inc, small)
-  assert a == 3
-  assert n == 24
-}`)).failed).toEqual([])
-      const { ran, failed } = await runProgram({
-        'main.ents': `import "./lib" (
-  "count_seen" func count_seen(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> u32
-)
-data small = [1:u32, 5, 9, 2, 7]
-export func run(limit: u32) -> u32 {
-  let seen: u32 = 0
-  func big(x: u32) -> bool {
-    seen += 1
-    return x > limit
-  }
-  return small.count_seen(big) * 100 + seen
-}
-test "t" { assert run(4) == 305005 }`,
-        'lib.ents': `export func count_seen(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> u32 {
-  let seen: u32 = 0
-  let c: u32 = 0
-  for x in xs {
-    seen += 10
-    if keep(x) { c += 1 }
-  }
-  return c * 1000 + seen
-}`,
-      })
-      expect(ran).toEqual(['t'])
-      expect(failed).toEqual([])
-    })
   })
 
   test('each instance of a generic has its own nested functions (E11)', async () => {
-    const source = `func count_if(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> (n: u32) {
-  for x in xs {
-    if keep(x) { n += 1 }
+    const source = `func over(comptime T: type, xs: []T, limit: T) -> u32 {
+  let n: u32 = 0
+  func big(x: T) {
+    if x > limit { n += 1 }
   }
-}
-func over(comptime T: type, xs: []T, limit: T) -> u32 {
-  func big(x: T) -> bool => x > limit
-  return xs.count_if(big)
+  for x in xs { big(x) }
+  return n
 }
 data small = [1:u32, 5, 9]
 data wide = [0.5, 2.5]
@@ -2059,73 +1718,9 @@ test "own" {
 }`
     const result = check(source)
     expect(result.errors).toEqual([])
-    expect(result.instances.map((i) => i.name).sort()).toEqual(['count_if<f64|over<f64>.big>', 'count_if<u32|over<u32>.big>', 'over<f64>', 'over<u32>'])
+    expect(result.instances.map((i) => i.name).sort()).toEqual(['over<f64>', 'over<u32>'])
+    expect([...result.nested.values()].map((n) => n.path).sort()).toEqual(['over<f64>.big', 'over<u32>.big'])
     expect((await runTestsOfSource(source)).failed).toEqual([])
-  })
-
-  test('two calls giving one nested function share an instance; two nested functions are two', () => {
-    const result = check(`func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
-export func go(n: u32) -> u32 {
-  func a(x: u32) -> u32 => x + n
-  func b(x: u32) -> u32 => x + n
-  let t: u32 = 0
-  for i in 3 { t += apply(a, i) }
-  return t + apply(a, 1) + apply(b, 1)
-}`)
-    expect(result.errors).toEqual([])
-    expect(result.instances.map((i) => i.name)).toEqual(['apply<go.a>', 'apply<go.b>'])
-  })
-
-  test('a generic that gives its own nested function to itself stops at the limit', () => {
-    expect(errorsOf(`func start() { }
-func grow(comptime f: () -> ()) {
-  func again() { f() }
-  grow(again)
-}
-export func go() { grow(start) }`)[0]).toStartWith("too many nested instantiations (64) while instantiating 'grow'")
-  })
-
-  test('a nested function that gives itself to a generic it calls: one instance', async () => {
-    const source = `func each(comptime f: (u32) -> (), n: u32) {
-  for i in n { f(i) }
-}
-export func depth(n: u32) -> u32 {
-  let total: u32 = 0
-  func visit(k: u32) {
-    total += 1
-    if k > 0 { each(visit, k - 1) }
-  }
-  visit(n)
-  return total
-}
-test "visits" { assert depth(3) == 3 && depth(4) == 5 }`
-    const result = check(source)
-    expect(result.errors).toEqual([])
-    expect(result.instances.map((i) => i.name)).toEqual(['each<depth.visit>'])
-    expect((await runTestsOfSource(source)).failed).toEqual([])
-  })
-
-  test('functions declared in a test are given too (N37)', async () => {
-    const source = `${SORT}
-data nums = mut [5:i32, -1, 8, 3]
-test "a test sorts with a comparator that captures" {
-  let center: i32 = 4
-  func closer(a: i32, b: i32) -> bool => abs(a - center) < abs(b - center)
-  func desc(a: i32, b: i32) -> bool => a > b
-  nums.sort(closer)
-  assert nums[0] == 5 && nums[1] == 3 && nums[2] == 8 && nums[3] == -1
-  nums.sort(desc)
-  assert nums[0] == 8 && nums[3] == -1
-}`
-    const result = check(source)
-    expect(result.errors).toEqual([])
-    expect(result.instances.map((i) => [i.name, i.label])).toEqual([
-      ['sort<i32|__test1.closer>', 'sort(T = i32, before = test "a test sorts with a comparator that captures".closer)'],
-      ['sort<i32|__test1.desc>', 'sort(T = i32, before = test "a test sorts with a comparator that captures".desc)'],
-    ])
-    const { failed, ran } = await runTestsOfSource(source)
-    expect(ran.length).toBe(1)
-    expect(failed).toEqual([])
   })
 
   // An instance given a function a test imports calls the import by its
@@ -2141,17 +1736,11 @@ test "gives a host import" {
 test "gives a source import" {
   import "./slib.ents" ("g" func tri(x: u32) -> u32)
   assert apply(tri, 2) == 6
-}
-test "gives a nested function that calls one" {
-  import "./slib.ents" ("g" func tri(x: u32) -> u32)
-  let k: u32 = 1
-  func plus(x: u32) -> u32 => tri(x) + k
-  assert apply(plus, 2) == 7
 }`
     const { ran, failed, wat } = await runProgram({ 'main.ents': source, 'slib.ents': 'export func g(x: u32) -> u32 => x * 3' })
     expect(wat).toContain('(call $__test1.f (local.get $x))')
     expect(wat).toContain('(call $slib$g (local.get $x))')
-    expect(ran).toEqual(['gives a host import', 'gives a source import', 'gives a nested function that calls one'])
+    expect(ran).toEqual(['gives a host import', 'gives a source import'])
     expect(failed).toEqual([])
   })
 
@@ -2163,10 +1752,6 @@ func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
 func outer(comptime T: type, x: T) -> u32 => apply(helper, 2)
 export func use(x: u32) -> u32 => outer(x)
 test "before them" { assert use(0) == 3 }
-test "declares" {
-  func triple(x: u32) -> u32 => x * 3
-  assert apply(triple, 2) == 6
-}
 test "imports" {
   import "./slib.ents" ("g" func tri(x: u32) -> u32)
   assert apply(tri, 2) == 6
@@ -2185,8 +1770,8 @@ test "after them" {
 }`
     const { ran, failed, wat } = await runProgram({ 'main.ents': source, 'slib.ents': 'export func g(x: u32) -> u32 => x * 3' })
     expect(failed).toEqual([])
-    expect(ran.length).toBe(5)
-    expect(wat.match(/\(func \$apply<[^ ]*/g)).toEqual(['(func $apply<__test2.triple>', '(func $apply<__test4.ask>', '(func $apply<g@slib>', '(func $apply<helper>'])
+    expect(ran.length).toBe(4)
+    expect(wat.match(/\(func \$apply<[^ ]*/g)).toEqual(['(func $apply<__test3.ask>', '(func $apply<g@slib>', '(func $apply<helper>'])
   })
 
   // As a module's import of it is: every name of one function makes one
@@ -2212,10 +1797,6 @@ export func later(x: u32) -> u32 => apply(g, x) + 1`
   test('across modules: the importer\'s tests call the module\'s function, after the module\'s tests that give their own', async () => {
     const lib = `func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
 func helper(x: u32) -> u32 => x + 1
-test "declares" {
-  func hundred(x: u32) -> u32 => x + 100
-  assert apply(hundred, 2) == 102
-}
 test "imports" {
   import "./slib.ents" ("g" func tri(x: u32) -> u32)
   assert apply(tri, 2) == 6
@@ -2227,86 +1808,15 @@ test "main" { assert later(2) == 3 }`
     const { ran, failed } = await runProgram({ 'main.ents': main, 'lib.ents': lib, 'slib.ents': 'export func g(x: u32) -> u32 => x * 3' })
     expect(ran).toEqual(['main'])
     expect(failed).toEqual([])
-    expect(await runTestsOfSource(lib, { 'slib.ents': 'export func g(x: u32) -> u32 => x * 3' })).toEqual({ ran: ['declares', 'imports', 'after them'], failed: [] })
-  })
-
-  test('narrowing sees a write made through a comptime argument', () => {
-    expect(errorsOf(`data buf = [1:u32, 2, 3, 4]
-func apply(comptime f: () -> ()) { f() }
-func at(i: u32) -> u32 {
-  func far() { i = 100 }
-  if i < 4 {
-    apply(far)
-    return buf[i]
-  }
-  return 0
-}`).some((e) => e.startsWith("runtime index on *[4]u32 requires 'if let' or '??'"))).toBe(true)
-  })
-
-  test('across modules: the instance of another module\'s generic calls the nested function by its extern name (N33)', async () => {
-    const { failed, wat } = await runProgram({
-      'sorting.ents': `export ${SORT}`,
-      'main.ents': `import "./sorting" "sort" func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool)
-export func by_distance(xs: []mut i32, center: i32) -> u32 {
-  let compared: u32 = 0
-  func closer(a: i32, b: i32) -> bool {
-    compared += 1
-    return abs(a - center) < abs(b - center)
-  }
-  xs.sort(closer)
-  return compared
-}
-data nums = mut [5:i32, -1, 8, 3]
-test "sorted" {
-  assert by_distance(nums, 4) == 6
-  assert nums[0] == 5 && nums[1] == 3 && nums[2] == 8 && nums[3] == -1
-}`,
-    })
-    expect(failed).toEqual([])
-    expect(signatureOf(wat, 'sorting$sort<i32|by_distance.closer@main>')).toBe('(func $sorting$sort<i32|by_distance.closer@main> (param $xs_ptr i32) (param $xs_len i32) (param $center i32) (param $compared i32) (result i32)')
-  })
-
-  test('across modules: count_seen in another module, the same order', async () => {
-    const { failed, wat } = await runProgram({
-      'lib.ents': `export func count_if(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> (n: u32) {
-  for x in xs {
-    if keep(x) { n += 1 }
-  }
-}
-export func count_seen(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> u32 {
-  let seen: u32 = 0
-  func k2(x: T) -> bool {
-    seen += 1
-    return keep(x)
-  }
-  return xs.count_if(k2) + seen
-}`,
-      'main.ents': `import "./lib" "count_seen" func count_seen(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> u32
-export func over_limit(xs: []u32, limit: u32) -> u32 {
-  func big(x: u32) -> bool => x > limit
-  return xs.count_seen(big)
-}
-test "t" { assert over_limit(&[1, 5, 9], 4) == 5 }`,
-    })
-    expect(failed).toEqual([])
-    expect(signatureOf(wat, 'lib$count_seen<u32|over_limit.big@main>.k2')).toBe('(func $lib$count_seen<u32|over_limit.big@main>.k2 (param $x i32) (param $seen i32) (param $limit i32) (result i32 i32)')
+    expect(await runTestsOfSource(lib, { 'slib.ents': 'export func g(x: u32) -> u32 => x * 3' })).toEqual({ ran: ['imports', 'after them'], failed: [] })
   })
 
   // An imported module's tests are checked with the program and not built
   // (12.5): an instance one of them gives its function is not emitted.
-  test('across modules: an imported module\'s own tests give their functions, and the importer\'s tests build', async () => {
+  test('across modules: an imported module\'s own tests give their imports, and the importer\'s tests build', async () => {
     const lib = `export func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x) + f(x)
 export func twice(x: u32) -> u32 => apply(double, x)
 func double(x: u32) -> u32 => x * 2
-test "lib's plain" {
-  func add(x: u32) -> u32 => x + 1
-  assert apply(add, 1) == 4
-}
-test "lib's capturing" {
-  let k: u32 = 1
-  func add(x: u32) -> u32 => x + k
-  assert apply(add, 1) == 4
-}
 test "lib's import" {
   import "./other.ents" ("g" func tri(x: u32) -> u32)
   assert apply(tri, 1) == 6
@@ -2318,63 +1828,29 @@ test "lib's import" {
 )
 func inc(x: u32) -> u32 => x + 1
 test "main's" {
-  let k: u32 = 10
-  func plus(x: u32) -> u32 => x + k
-  assert apply(plus, 1) == 22 && apply(inc, 1) == 4 && twice(3) == 12
+  assert apply(inc, 1) == 4 && twice(3) == 12
 }`
     const { ran, failed, wat } = await runProgram({ 'main.ents': main, 'lib.ents': lib, 'other.ents': other })
     expect(ran).toEqual(["main's"])
     expect(failed).toEqual([])
-    expect(wat).not.toContain('__test1.add')
-    expect(wat).not.toContain('__test2.add')
-    expect(wat).not.toContain('__test3.tri')
-    expect(wat).toContain('(func $lib$apply<__test1.plus@main>')
+    expect(wat).not.toContain('tri')
     expect(wat).toContain('(func $lib$apply<double>')
     // Built by itself, the module's own tests pass
-    expect(await runTestsOfSource(lib, { 'other.ents': other })).toEqual({ ran: ["lib's plain", "lib's capturing", "lib's import"], failed: [] })
+    expect(await runTestsOfSource(lib, { 'other.ents': other })).toEqual({ ran: ["lib's import"], failed: [] })
   })
 
-  // An instance left out takes with it those given its nested functions,
-  // in its module and in a third one, to a fixed point
-  test('across modules: an instance given a nested function of one left out is left out too', async () => {
-    const third = `export func run(comptime h: (u32) -> u32, x: u32) -> u32 {
-  func twice(y: u32) -> u32 => h(h(y))
-  return pass(twice, x)
-}
-export func pass(comptime p: (u32) -> u32, x: u32) -> u32 => p(x)`
-    const lib = `import "./third.ents" ("run" func run(comptime h: (u32) -> u32, x: u32) -> u32)
-export func apply(comptime f: (u32) -> u32, x: u32) -> u32 {
-  func g(y: u32) -> u32 => f(y) + 1
-  return run(g, x) + again(g, x)
-}
-export func again(comptime h: (u32) -> u32, x: u32) -> u32 => h(x)
-test "lib's" {
-  func add(x: u32) -> u32 => x + 1
-  assert apply(add, 1) == 8
-}`
-    const main = `import "./lib.ents" ("apply" func apply(comptime f: (u32) -> u32, x: u32) -> u32)
-func inc(x: u32) -> u32 => x + 1
-test "main's" { assert apply(inc, 1) == 8 }`
-    const { ran, failed, wat } = await runProgram({ 'main.ents': main, 'lib.ents': lib, 'third.ents': third })
-    expect(ran).toEqual(["main's"])
-    expect(failed).toEqual([])
-    expect(wat).not.toContain('__test1.add')
-    expect(wat).toContain('(func $third$pass<run<apply<inc@main>.g@lib>.twice>')
-    expect(await runTestsOfSource(lib, { 'third.ents': third })).toEqual({ ran: ["lib's"], failed: [] })
-  })
 })
 
 describe('nested functions: the editor (N42)', () => {
-  const source = `${SORT}
-export func by_distance(xs: []mut i32, center: i32) -> u32 {
+  const source = `export func by_distance(xs: []mut i32, center: i32) -> u32 {
   let compared: u32 = 0
   func closer(a: i32, b: i32) -> bool {
     compared += 1
     return abs(a - center) < abs(b - center)
   }
   func plain(a: i32) -> i32 => a
-  xs.sort(closer)
-  return compared + plain(1) as u32
+  let near = closer(1, 2)
+  return compared + plain(1) as u32 + near as u32
 }
 `
   const at = (text: string, nth = 0) => {
@@ -2388,9 +1864,9 @@ export func by_distance(xs: []mut i32, center: i32) -> u32 {
     return { module, result: typecheck(module, { source }) }
   }
 
-  test('hover on its name, a call and a comptime argument', () => {
+  test('hover on its name and a call', () => {
     const { module, result } = setup()
-    for (const offset of [at('closer(a'), at('closer)')]) {
+    for (const offset of [at('closer(a'), at('closer(1')]) {
       const h = hover(source, module, result, offset)!
       expect(hoverText(h)).toBe('func closer: func(a: i32, b: i32) -> bool — nested in by_distance; captures center, compared (writes compared)')
       expect(h.captures).toBe('center, compared (writes compared)')
@@ -2398,14 +1874,14 @@ export func by_distance(xs: []mut i32, center: i32) -> u32 {
     expect(hoverText(hover(source, module, result, at('plain(1)'))!)).toBe('func plain: func(a: i32) -> i32 — nested in by_distance')
   })
 
-  test('a call of a later nested function of the block: hover, definition and references', () => {
+  test('a call of an earlier nested function of the block: hover, definition and references', () => {
     const src = `export func outer(n: u32) -> bool {
   let calls: u32 = 0
-  func even(k: u32) -> bool {
+  func odd(k: u32) -> bool {
     calls += 1
-    return if k == 0 { true } else { odd(k - 1) }
+    return k % 2 == 1
   }
-  func odd(k: u32) -> bool => if k == 0 { false } else { even(k - 1) }
+  func even(k: u32) -> bool => if k == 0 { true } else { odd(k - 1) }
   return even(n)
 }`
     const module = parse(src).module!
@@ -2428,9 +1904,9 @@ export func by_distance(xs: []mut i32, center: i32) -> u32 {
   test('definition, references and rename', () => {
     const { module, result } = setup()
     const def = at('closer(a')
-    expect(gotoDefinition(source, module, result, at('closer)'))?.location.offset).toBe(def)
-    expect(findReferences(source, module, result, def)?.references.map((r) => r.offset)).toEqual([at('closer)')])
-    expect(rename(source, module, result, at('closer)'))?.locations.map((l) => l.offset)).toEqual([def, at('closer)')])
+    expect(gotoDefinition(source, module, result, at('closer(1'))?.location.offset).toBe(def)
+    expect(findReferences(source, module, result, def)?.references.map((r) => r.offset)).toEqual([at('closer(1')])
+    expect(rename(source, module, result, at('closer(1'))?.locations.map((l) => l.offset)).toEqual([def, at('closer(1')])
     // A captured variable's uses inside the nested function are its uses
     const compared = at('compared: u32')
     expect(gotoDefinition(source, module, result, at('compared += 1'))?.location.offset).toBe(compared)
@@ -2463,23 +1939,20 @@ test "t" {
   // A test's frame is __test<n> in the output, and named as its source
   // names it everywhere it is shown: hover and an instance's label
   test('deeper in a test, hover and labels name the test, not __test<n>', () => {
-    const src = `func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
-test "one" {
+    const src = `test "one" {
   let k: u32 = 1
-  func step(x: u32) -> u32 {
-    let y = x + k
+  if k > 0 {
+    let y = k + 1
     func g() -> u32 => y
-    return g()
+    assert g() == 2
   }
-  assert apply(step, 1) == 2
 }`
     const module = parse(src).module!
     const result = typecheck(module, { source: src, includeTests: true })
     expect(result.errors).toEqual([])
-    expect(hoverText(hover(src, module, result, src.indexOf('y\n'))!)).toBe('local y: u32 — captured from test "one".step')
-    expect(hoverText(hover(src, module, result, src.indexOf('g()'))!)).toBe('func g: func() -> u32 — nested in test "one".step; captures y')
-    expect(result.instances.map((i) => [i.name, i.label])).toEqual([['apply<__test1.step>', 'apply(f = test "one".step)']])
-    expect([...result.nested.values()].map((n) => n.path)).toEqual(['__test1.step', '__test1.step.g'])
+    expect(hoverText(hover(src, module, result, src.indexOf('y\n'))!)).toBe('local y: u32 — captured from test "one"')
+    expect(hoverText(hover(src, module, result, src.indexOf('g()'))!)).toBe('func g: func() -> u32 — nested in test "one"; captures y')
+    expect([...result.nested.values()].map((n) => n.path)).toEqual(['__test1.g'])
   })
 
   // Passed on to another generic, the comptime parameter keeps the label of
@@ -2492,23 +1965,18 @@ test "one" {
 func outer(comptime f: (u32) -> u32, x: u32) -> u32 => apply(f, x) + 1
 test "t" {
   let k: u32 = 1
-  func plain(x: u32) -> u32 => x + 1
-  func cap(x: u32) -> u32 => x + k
   import "env" "h" func hf(x: u32) -> u32
-  assert outer(plain, 1) + outer(cap, 1) == 6
   if k == 2 { assert outer(hf, 1) == 3 }
 }`
     const module = parse(src).module!
     const result = typecheck(module, { source: src, includeTests: true })
     expect(result.errors.map((e) => e.message)).toEqual([
-      'cannot assign u32 to u8, in apply(f = test "t".plain)',
-      'cannot assign u32 to u8, in apply(f = test "t".cap)',
       'cannot assign u32 to u8, in apply(f = test "t".hf)',
     ])
     expect(result.instances.map((i) => i.label).filter((l) => l.startsWith('apply'))).toEqual([
-      'apply(f = test "t".plain)', 'apply(f = test "t".cap)', 'apply(f = test "t".hf)',
+      'apply(f = test "t".hf)',
     ])
-    expect(hoverText(hover(src, module, result, src.indexOf('f(x)'))!)).toContain('in apply(f = test "t".cap): test "t".cap(x: u32) -> u32')
+    expect(hoverText(hover(src, module, result, src.indexOf('f(x)'))!)).toContain('in apply(f = test "t".hf): test "t".hf(x: u32) -> u32')
   })
 
   // As the test runner names a test: its groups' names before its own, a
@@ -2516,28 +1984,26 @@ test "t" {
   test('the test is named as the runner names it, with its groups, its name written as a string', () => {
     const src = `func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
 test "a" {
-  let k: u32 = 1
-  func step(x: u32) -> u32 => x + k
+  import "env" "step" func step(x: u32) -> u32
   assert apply(step, 1) == 2
 }
 test "g1" {
   test "inner" {
-    let k: u32 = 2
-    func step(x: u32) -> u32 => x + k
+    import "env" "step" func step(x: u32) -> u32
     assert apply(step, 1) == 3
   }
 }
 test "g2" {
   test "inner" {
-    let k: u32 = 3
-    func step(x: u32) -> u32 => x + k
+    import "env" "step" func step(x: u32) -> u32
     assert apply(step, 1) == 4
   }
 }
 test "say \\"hi\\"" {
+  import "env" "step" func step(x: u32) -> u32
   let k: u32 = 4
-  func step(x: u32) -> u32 => x + k
-  assert apply(step, 1) == 5
+  func near(x: u32) -> u32 => x + k
+  assert apply(step, near(1)) == 5
 }`
     const module = parse(src).module!
     const result = typecheck(module, { source: src, includeTests: true })
@@ -2548,36 +2014,12 @@ test "say \\"hi\\"" {
       ['apply<__test5.step>', 'apply(f = test "g2 > inner".step)'],
       ['apply<__test6.step>', 'apply(f = test "say \\"hi\\"".step)'],
     ])
-    expect(hoverText(hover(src, module, result, src.lastIndexOf('step(x'))!)).toBe('func step: func(x: u32) -> u32 — nested in test "say \\"hi\\""; captures k')
-  })
-
-  // A function of a test that captures nothing is the test's too: it and
-  // what is nested in it are shown under the test
-  test('a test\'s plain function, and what is nested in it, are shown under the test', () => {
-    const src = `func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
-test "one" {
-  func twice(x: u32) -> u32 => x * 2
-  func helper(x: u32) -> u32 {
-    let y = x + 1
-    func inner(z: u32) -> u32 => y + z
-    return apply(twice, 1) + apply(inner, 0)
-  }
-  assert helper(1) == 4
-}`
-    const module = parse(src).module!
-    const result = typecheck(module, { source: src, includeTests: true })
-    expect(result.errors).toEqual([])
-    expect(result.instances.map((i) => [i.name, i.label])).toEqual([
-      ['apply<__test1.twice>', 'apply(f = test "one".twice)'],
-      ['apply<__test1.helper.inner>', 'apply(f = test "one".helper.inner)'],
-    ])
-    expect(hoverText(hover(src, module, result, src.indexOf('inner(z'))!)).toBe('func inner: func(z: u32) -> u32 — nested in test "one".helper; captures y')
+    expect(hoverText(hover(src, module, result, src.lastIndexOf('near(x'))!)).toBe('func near: func(x: u32) -> u32 — nested in test "say \\"hi\\""; captures k')
   })
 
   test('document symbols list it after its function, by its path', () => {
     const { module, result } = setup()
     expect(documentSymbols(source, module, result).map((s) => `${s.name}: ${s.type}`)).toEqual([
-      'sort: generic func(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool)',
       'by_distance: func(xs: []mut i32, center: i32) -> u32',
       'by_distance.closer: func(a: i32, b: i32) -> bool',
       'by_distance.plain: func(a: i32) -> i32',
@@ -2610,7 +2052,7 @@ describe('nested functions: names a test takes, messages and the editor', () => 
 test "declares" {
   func tf() -> u32 => 2
   import "env" "hf" func hf() -> u32
-  assert apply(tf) == 2
+  assert tf() == 2
   if tf() == 3 { assert apply(hf) == 0 }
 }
 export func below() -> u32 => apply(tf)
@@ -2677,8 +2119,8 @@ test "main" { assert m() == 1 }`
     const lib = `import "./gen.ents" ("tag" func tag(comptime k: (u32) -> u32) -> []u8)
 export func dbl(x: u32) -> u32 => x * 2
 export func one() -> u32 => 1
-test "lib asks for tag<dbl> and tag<its own function>" {
-  func tf(x: u32) -> u32 => x * 2
+test "lib asks for tag<dbl> and tag<its own import>" {
+  import "env" "tf" func tf(x: u32) -> u32
   assert tag(dbl).len == 40 && tag(tf).len == 40
   data blob = "lib test data, 20 b."
   assert blob.len == 20
@@ -2706,34 +2148,10 @@ test "an instance only this test asks for comes after" {
     expect(plain.wat).not.toContain('a literal of the instance')
   })
 
-  // Each name of a match arm is its own declaration: the later clash with
-  // any of them is told what that one could not take. The nested function
-  // refused each name leaves it with the global, as if it were not there.
-  test('a later clash is told the place of what each name of a refused match arm could not take', () => {
-    expect(errorsOf(`global a: u32 = 0
-global b: u32 = 0
-global total: u32 = 0
-export func h(x: u32) -> u32 {
-  match x { a, b => { } }
-  if true { func a() -> u32 => 1 }
-  let a: u32 = 1
-  if true { func b() -> u32 => 1 }
-  let b: u32 = 1
-  match x { 1, total => { } }
-  if true { func total() -> u32 => 1 }
-  let total: u32 = 1
-  return 0
-}`).filter((e) => e.includes('in this scope'))).toEqual([
-      "'a' is already declared in this scope (first declared at 1:8)",
-      "'b' is already declared in this scope (first declared at 2:8)",
-      "'total' is already declared in this scope (first declared at 3:8)",
-    ])
-  })
-
   // The third declaration of a name is told the first place (3.3): where a
-  // nested function was refused a global's, def's or data block's name, or
-  // a match arm a global's, the place of what had the name
-  test('a later clash is told the place of what a refused nested function or match arm could not take', () => {
+  // nested function was refused a global's, def's or data block's name, the
+  // place of what had the name
+  test('a later clash is told the place of what a refused nested function could not take', () => {
     expect(testErrorsOf(`global total: u32 = 0
 def k = 3
 data bytes = [1:u8, 2]
@@ -2749,11 +2167,10 @@ func g() -> u32 {
   return 0
 }
 func h(xs: []u32) -> u32 {
-  match xs.len { total => { } }
   if true { func total() -> u32 => 1 }
   let total: u32 = 1
   if true { func bytes() -> u32 => 1 }
-  match xs.len { bytes => { } }
+  let bytes: u32 = 1
   return 0
 }
 test "t" {
@@ -2770,13 +2187,12 @@ test "t" {
       "'total' is already declared: a loop variable cannot reuse the name of a global (first declared at 1:8)",
       "'k' is already declared: a nested function cannot reuse the name of a def (first declared at 2:5)",
       "'k' is already declared in this scope (first declared at 2:5)",
-      "'total' is already declared: a match binding cannot reuse the name of a global (first declared at 1:8)",
       "'total' is already declared: a nested function cannot reuse the name of a global (first declared at 1:8)",
       "'total' is already declared in this scope (first declared at 1:8)",
       "'bytes' is already declared: a nested function cannot reuse the name of a data block (first declared at 3:6)",
-      "'bytes' is already declared: a match binding cannot reuse the name of a data block (first declared at 3:6)",
-      "'d' is already declared: a function declared in a test cannot reuse the name of a def (first declared at 24:7)",
-      "'d' is already declared in this scope (first declared at 24:7)",
+      "'bytes' is already declared in this scope (first declared at 3:6)",
+      "'d' is already declared: a function declared in a test cannot reuse the name of a def (first declared at 23:7)",
+      "'d' is already declared in this scope (first declared at 23:7)",
     ])
   })
 
@@ -2795,10 +2211,7 @@ func g(x: u32) -> (k: u32) {
   k = 1
 }
 func b(x: u32) -> u32 {
-  func c(k: u32) -> u32 {
-    func d(k: u32) -> u32 => k
-    return d(k)
-  }
+  func c(k: u32) -> u32 => k
   return c(x)
 }`)).toEqual([
       "'k' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)",
@@ -2807,7 +2220,6 @@ func b(x: u32) -> u32 {
       "'k' is already declared: a loop variable cannot reuse the name of a def (first declared at 1:5)",
       "'k' is already declared in this scope (first declared at 1:5)",
       "'k' is already declared: a loop variable cannot reuse the name of a def (first declared at 1:5)",
-      "'k' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)",
       "'k' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)",
     ])
   })
@@ -2853,11 +2265,10 @@ func g(comptime T: type, x: T) -> T {
   // A test named with an empty string has a name, written as the string is
   // (the name is refused, 12.6, and what it declares is still named)
   test('a test with an empty name is named test ""', () => {
-    const src = `func apply(comptime f: () -> u32) -> u32 => f()
-test "" {
+    const src = `test "" {
   let z: u32 = 1
   func plus() -> u32 => z
-  assert apply(plus) == 1
+  assert plus() == 1
 }
 test "" {
   let gv: u32 = 1
@@ -2883,39 +2294,34 @@ test "" {
   return gh(x)
 }
 test "t" {
-  let z: u32 = 1
-  func plus(x: u32) -> u32 => x + z
-  assert gapply(plus, 1) == 3
+  import "env" "plus" func plus(x: u32) -> u32
+  let z: u32 = 0
+  if z == 1 { assert gapply(plus, 1) == 3 }
 }`
     const { module, result } = checkWithTests(src)
     expect(result.errors).toEqual([])
-    expect(hover(src, module, result, src.indexOf('gh(y'))).toMatchObject({ nestedIn: 'gapply(f = test "t".plus)', captures: 'v, z' })
+    expect(hover(src, module, result, src.indexOf('gh(y'))).toMatchObject({ nestedIn: 'gapply(f = test "t".plus)', captures: 'v' })
   })
 
   // Hover names the function a captured variable is declared in as the
   // checker names it, and a test's name is written as an Encantis string is
   test('captured from names the test as nested in does, escaped as a string is', () => {
-    const src = `func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
-test "say \\"hi\\"\\x01" {
+    const src = `test "say \\"hi\\"\\x01" {
   let z: u32 = 1
   func plus(x: u32) -> u32 => x + z
-  func plain(x: u32) -> u32 {
-    func inner(y: u32) -> u32 => y + x
-    return inner(1)
-  }
-  assert apply(plus, 1) + apply(plain, 1) == 4
+  assert plus(1) == 2
 }
 test "g" {
   test "inner > b" {
     let z: u32 = 2
     func plus(x: u32) -> u32 => x + z
-    assert apply(plus, 1) == 3
+    assert plus(1) == 3
   }
 }
 test "t3" {
   let z: u32 = 4
   func plus(x: u32) -> u32 => x + z
-  assert apply(plus, 1) == 5
+  assert plus(1) == 5
 }`
     const { module, result } = checkWithTests(src)
     expect(result.errors).toEqual([])
@@ -2925,7 +2331,6 @@ test "t3" {
       return i
     }
     expect(hoverText(hover(src, module, result, at('z\n', 0))!)).toBe('local z: u32 — captured from test "say \\"hi\\"\\x01"')
-    expect(hoverText(hover(src, module, result, at('y + x') + 4)!)).toBe('local x: u32 — captured from test "say \\"hi\\"\\x01".plain')
     expect(hoverText(hover(src, module, result, at('z\n', 1))!)).toBe('local z: u32 — captured from test "g > inner > b"')
     expect(hoverText(hover(src, module, result, at('z\n', 2))!)).toBe('local z: u32 — captured from test "t3"')
     expect(hoverText(hover(src, module, result, at('plus(x', 1))!)).toBe('func plus: func(x: u32) -> u32 — nested in test "g > inner > b"; captures z')
@@ -2961,7 +2366,7 @@ func f() -> u32 => 1
 export func above() -> u32 => apply(f)
 test "declares f" {
   func f() -> u32 => 2
-  assert apply(f) == 2
+  assert f() == 2
 }
 export func below() -> u32 => apply(f)
 test "later" {
@@ -2971,7 +2376,7 @@ test "later" {
     expect(result.errors.map((e) => e.message)).toEqual(["'f' is already declared: a function declared in a test cannot reuse the name of a function of the module (first declared at 2:6)"])
     const own = src.indexOf('f() -> u32 => 1')
     const test = src.indexOf('f() -> u32 => 2')
-    const uses = ['above() -> u32 => apply(', 'assert apply(', 'below() -> u32 => apply(', 'assert apply(f) == 1'].map((t, i) => src.indexOf(t) + (i === 3 ? 'assert apply('.length : t.length))
+    const uses = ['above() -> u32 => apply(', 'assert ', 'below() -> u32 => apply(', 'assert apply(f) == 1'].map((t, i) => src.indexOf(t) + (i === 3 ? 'assert apply('.length : t.length))
     expect(rename(src, module, result, own)?.locations.map((l) => l.offset)).toEqual([own, uses[0], uses[2], uses[3]])
     expect(rename(src, module, result, test)?.locations.map((l) => l.offset)).toEqual([test, uses[1]])
     expect(gotoDefinition(src, module, result, uses[2])?.location.offset).toBe(src.indexOf('func f() -> u32 => 1'))
@@ -3166,10 +2571,8 @@ test "one" { assert m() == 1 }
 test "two" {
   import "env" "console.log" func(msg: []u8)
   func helper() -> u32 => 2
-  func console() -> u32 {
-    func log() -> u32 => 3
-    return log()
-  }
+  func log() -> u32 => 3
+  func console() -> u32 => log()
   assert helper() + console() == 5
 }`,
     })).toMatchObject({ ran: ['one', 'two'], failed: [] })
@@ -3223,36 +2626,26 @@ test "t" {
     ])
   })
 
-  // A field written alone in a match pattern binds its name where it stands,
-  // also in a pattern that is refused (a variant pattern on a u32, #51)
-  test('a field written alone in a match pattern is defined where its name is', () => {
+  // A field written alone in a variant pattern binds its name where it
+  // stands, also in a pattern that is refused (a variant pattern on a u32, #51)
+  test('a field written alone in a variant pattern is defined where its name is', () => {
     expect(errorsOf(`export func f(x: u32) -> u32 {
-  match x {
-    0 => { }
-    Pt(_, k:) => { }
-    _ => { }
-  }
+  if let Pt(_, k:) = x { }
   if true { func k() -> u32 => 1 }
   return 0
 }`)).toEqual([
-      'cannot match u32 against the variant pattern Pt: only an enum has variants',
-      "'k' is already declared in 'f': a nested function's name is its own in the whole function that declares it (first declared at 4:11)",
+      'cannot take u32 apart with the variant pattern Pt: only an enum has variants',
+      "'k' is already declared in 'f': a nested function's name is its own in the whole function that declares it (first declared at 2:16)",
     ])
   })
 
   // A refused nested function leaves the name with what had it: a later
   // declaration is told the place of the name's first declaration, with the
-  // message of that one's kind, also after a match binding of the name (one
-  // that is the whole pattern, which is refused, #52)
+  // message of that one's kind
   test('a let after a refused nested function is told what it is told without it', () => {
     expect(errorsOf(`func tf() -> u32 => 1
 global gl: u32 = 0
 export func f(x: u32) -> u32 {
-  match x {
-    0 => { }
-    tf => { }
-    _ => { }
-  }
   if true { func tf() -> u32 => 2 }
   let tf: u32 = 1
   return 0
@@ -3263,7 +2656,6 @@ export func k(x: u32) -> u32 {
   let gl: u32 = 1
   return 0
 }`)).toEqual([
-      'a name as the whole pattern is not implemented: write _ and use the subject',
       "'tf' is already declared: a nested function cannot reuse the name of a function of the module (first declared at 1:6)",
       "'tf' is already declared in this scope (first declared at 1:6)",
       "'gl' is already declared: a nested function cannot reuse the name of a global (first declared at 2:8)",
@@ -3380,13 +2772,11 @@ test "t" {
   return gh(x)
 }
 test "${name}" {
-  let z: u32 = 1
-  func plus(x: u32) -> u32 => x + z
+  import "env" "plus" func plus(x: u32) -> u32
   assert gapply(plus, 1) == 2
 }
 test "${'y'.repeat(44)}\\x01\\x01\\x01" {
-  let z: u32 = 1
-  func plus2(x: u32) -> u32 => x + z
+  import "env" "plus" func plus2(x: u32) -> u32
   assert gapply(plus2, 1) == 2
 }`
     const parsed = parse(source, { filePath: 'test.ents' })
@@ -3401,23 +2791,23 @@ test "${'y'.repeat(44)}\\x01\\x01\\x01" {
   })
 
   // At a nested function in a generic's body: nested in the generic, and
-  // what it captures in each instance
-  test('hover at a nested function of a generic names what it captures in each instance', () => {
+  // what it captures in its instances
+  test('hover at a nested function of a generic names its instances and what it captures', () => {
     const source = `func gapply(comptime f: (u32) -> u32, x: u32) -> u32 {
   let v: u32 = x
   func gh(y: u32) -> u32 => f(y + v)
   return gh(x)
 }
 func modf(x: u32) -> u32 => x + 1
+func modg(x: u32) -> u32 => x + 2
 export func usemod(n: u32) -> u32 {
-  func addn(x: u32) -> u32 => x + n
-  return gapply(addn, 1) + gapply(modf, 2)
+  return gapply(modg, 1) + gapply(modf, 2)
 }
 `
     const parsed = parse(source, { filePath: 'test.ents' })
     const result = typecheck(parsed.module!, { source })
     expect(hoverText(hover(source, parsed.module!, result, source.indexOf('gh(y'))!)).toBe(
-      'func gh: func(y: u32) -> u32 — nested in gapply; in gapply(f = usemod.addn): captures v, n; in gapply(f = modf): captures v',
+      'func gh: func(y: u32) -> u32 — nested in gapply; in gapply(f = modg), gapply(f = modf): captures v',
     )
   })
 
@@ -4052,7 +3442,7 @@ export func two() -> u32 => gapply(u32, 2) + gapply(u64, 3)
 test "a" {
   assert g(1) == 11
   func g(x: i32) -> i32 => x + 10
-}`)).toEqual([`'g' is used before its declaration: the nested functions of a block are seen from the first of them to the end of the block`])
+}`)).toEqual([`'g' is used before its declaration: a nested function is seen from its declaration to the end of its block, so it calls itself and those declared before it`])
   })
 })
 
@@ -4166,27 +3556,22 @@ export func two() -> u32 => gapply(u32, 2) + gapply(u64, 3)
 })
 
 // #268 and #271 were written apart: nested functions that take, return,
-// capture, write and match enums, and one given for a comptime function
-// parameter over enums in data.
+// capture, write and take apart enums, and one over enums in data.
 describe('nested functions: with enums', () => {
-  test('a nested function takes, returns, captures, writes and matches enums', async () => {
+  test('a nested function takes, returns, captures, writes and takes apart enums', async () => {
     const source = `enum Shape {
   Dot,
   Circle(r: u32),
   Rect(w: u32, h: u32)
 }
 
-// A nested function that takes an enum, matches it, and writes a captured
+// A nested function that takes an enum apart, and writes a captured
 // enum variable; another that returns an enum.
 export func total(n: u32) -> u32 {
   let sum: u32 = 0
   let last: Shape = Dot
   func add(s: Shape) {
-    sum += match s {
-      Dot => 0
-      Circle(r) => r * 3
-      Rect(w, h) => w * h
-    }
+    sum += if let Dot = s { 0 } elif let Circle(r) = s { r * 3 } elif let Rect(w, h) = s { w * h }
     last = s
   }
   func make(i: u32) -> Shape => if i % 3 == 0 { Dot } elif i % 3 == 1 { Circle(i) } else { Rect(i, 2) }
@@ -4205,33 +3590,20 @@ export func scaled(s: Shape, k: u32) -> u32 {
     if let Rect(w, h) = s {
       return w * h * k
     }
-    return match s {
-      Circle(r) => r * k
-      _ => 0
-    }
+    return if let Circle(r) = s { r * k } else { 0 }
   }
   return area() + area()
 }
 
-// A nested function given for a comptime function parameter, comparing
-// enums by what they hold.
-func count_if(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> (n: u32) {
-  for x in xs {
-    if keep(x) {
-      n += 1
-    }
-  }
-}
-
+// A nested function comparing enums by what they hold, every variant taken
+// apart by a chain that needs no else.
 data shapes = [Dot, Circle(2), Rect(3, 4), Circle(9), Dot]
 
-export func big(limit: u32) -> u32 {
-  func larger(s: Shape) -> bool => match s {
-    Dot => false
-    Circle(r) => r * 3 > limit
-    Rect(w, h) => w * h > limit
+export func big(limit: u32) -> (n: u32) {
+  func larger(s: Shape) -> bool => if let Dot = s { false } elif let Circle(r) = s { r * 3 > limit } elif let Rect(w, h) = s { w * h > limit }
+  for s in shapes {
+    if larger(s) { n += 1 }
   }
-  return count_if(Shape, shapes, larger)
 }
 
 test "nested functions and enums" {

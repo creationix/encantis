@@ -206,15 +206,14 @@ describe('rename', () => {
   }
 
   const PAINT = `enum Color { Red, Rgb(r: u8, g: u8, b: u8), Hsl(h: u8, s: u8, l: u8) }
-func light(c: Color) -> u8 => match c {
-  Red => 128
-  Rgb(r, _, _) => r
-  Hsl(l:) => l
+func light(c: Color) -> u8 => if let Red = c {
+  128
+} elif let Rgb(r, _, _) = c {
+  r
+} elif let Hsl(l:) = c {
+  l
 }
-func pick(comptime T: type, x: T) -> u32 => match x {
-  Red => 1
-  _ => 0
-}
+func pick(comptime T: type, x: T) -> u32 => if let Red = x { 1 } else { 0 }
 func f() -> u32 => light(Hsl(l: 3, h: 1, s: 2)) + pick(Red)
 `
 
@@ -228,7 +227,7 @@ func f() -> u32 => light(Hsl(l: 3, h: 1, s: 2)) + pick(Red)
     // A shorthand is written out where only the field is renamed
     const field = await renamed(PAINT, PAINT.indexOf('l: u8'), 'light')
     expect(field).toContain('Hsl(h: u8, s: u8, light: u8)')
-    expect(field).toContain('Hsl(light: l) => l')
+    expect(field).toContain('Hsl(light: l) = c')
     expect(field).toContain('Hsl(light: 3, h: 1, s: 2)')
     expect(await refused(PAINT, PAINT.indexOf('Red'), 'red')).toContain("'red' is not a type's name")
   })
@@ -506,7 +505,7 @@ describe('an enum: definition, references and highlights', () => {
   const COLORS = `enum Color { Red, Rgb(r: u8, g: u8, b: u8) }
 global gl: Color = Rgb(1, 2, 3)
 func mk(k: u8) -> Color => Rgb(r: k, g: 0, b: k)
-func f(c: Color) -> u8 => match c { Red => 0, Rgb(r: x, g:, b:) => x + g + b }
+func f(c: Color) -> u8 => if let Red = c { 0 } elif let Rgb(r: x, g:, b:) = c { x + g + b }
 func g() -> u8 => f(mk(1)) + f(gl) + f(Red)
 `
   type Place = { uri?: string; range: { start: { line: number; character: number } }; kind?: number }
@@ -522,8 +521,8 @@ func g() -> u8 => f(mk(1)) + f(gl) + f(Red)
     const s = server()
     await s.open(uri, COLORS)
     const color = ['0:5', '1:11', '2:18', '3:10']
-    const rgb = ['0:18', '1:19', '2:27', '3:46']
-    const r = ['0:22', '2:31', '3:50']
+    const rgb = ['0:18', '1:19', '2:27', '3:56']
+    const r = ['0:22', '2:31', '3:60']
     for (const [word, places] of [['Color', color], ['Rgb', rgb], ['r:', r]] as const) {
       for (let n = 0; n < places.length; n++) {
         const offset = nth(word, n)
@@ -538,7 +537,7 @@ func g() -> u8 => f(mk(1)) + f(gl) + f(Red)
     }
     // A unit variant, where it is declared and where it is a value or a pattern
     for (let n = 0; n < 3; n++) {
-      expect(s.at<Place[]>('onReferences', uri, COLORS, nth('Red', n), { context: { includeDeclaration: false } }).map(at)).toEqual(['3:36', '4:39'])
+      expect(s.at<Place[]>('onReferences', uri, COLORS, nth('Red', n), { context: { includeDeclaration: false } }).map(at)).toEqual(['3:33', '4:39'])
     }
   })
 
@@ -572,11 +571,11 @@ describe('an enum: what the editor says where names meet', () => {
     const json = 'file:///ws/json.ents'
     const main = 'file:///ws/main.ents'
     const jsonText = 'enum Json { None, Number(f64) }\nexport func num(x: f64) -> Json => Number(x)\n'
-    const mainText = 'import "./json.ents" "num" func num(x: f64) -> Json\nenum Token { None, Word([]u8) }\nexport func val(x: f64) -> f64 => match num(x) {\n  None => 0.0\n  Number(n) => n\n}\nexport func k() -> Token => None\n'
+    const mainText = 'import "./json.ents" "num" func num(x: f64) -> Json\nenum Token { None, Word([]u8) }\nexport func val(x: f64) -> f64 => if let None = num(x) {\n  0.0\n} elif let Number(n) = num(x) {\n  n\n} else { 1.0 }\nexport func k() -> Token => None\n'
     const files = new Map([[pathOf(json) as string, jsonText], [pathOf(main) as string, mainText]])
     const s = server({ findFiles: async () => [json, main], readFile: async (path) => files.get(path) ?? null })
     await s.open(main, mainText)
-    const pattern = mainText.indexOf('None =>')
+    const pattern = mainText.indexOf('None = num')
     expect(hovered(s, main, mainText, pattern)).toBe('```encantis\nvariant None: Json = 0\n```')
     expect(s.at('onDefinition', main, mainText, pattern)).toBeNull()
     expect(s.at('onReferences', main, mainText, pattern, { context: { includeDeclaration: true } })).toBeNull()
@@ -584,18 +583,18 @@ describe('an enum: what the editor says where names meet', () => {
       "'None' here is a variant of Json that this module does not declare: rename it where it is declared",
     )
     // Token's None is used once, by k
-    expect(s.at<Place[]>('onReferences', main, mainText, mainText.indexOf('None,'), { context: { includeDeclaration: false } }).map(at)).toEqual(['6:28'])
+    expect(s.at<Place[]>('onReferences', main, mainText, mainText.indexOf('None,'), { context: { includeDeclaration: false } }).map(at)).toEqual(['7:28'])
   })
 
   test('a module that restates an enum takes apart a value of it with its own variants', async () => {
     const json = 'file:///ws/json.ents'
     const main = 'file:///ws/main.ents'
     const jsonText = 'enum Json { None, Number(f64) }\nexport func num(x: f64) -> Json => Number(x)\n'
-    const mainText = 'import "./json.ents" "num" func num(x: f64) -> Json\nenum Json { None, Number(f64) }\nexport func val(x: f64) -> f64 => match num(x) {\n  None => 0.0\n  Number(n) => n\n}\n'
+    const mainText = 'import "./json.ents" "num" func num(x: f64) -> Json\nenum Json { None, Number(f64) }\nexport func val(x: f64) -> f64 => if let None = num(x) {\n  0.0\n} elif let Number(n) = num(x) {\n  n\n} else { 1.0 }\n'
     const files = new Map([[pathOf(json) as string, jsonText], [pathOf(main) as string, mainText]])
     const s = server({ findFiles: async () => [json, main], readFile: async (path) => files.get(path) ?? null })
     await s.open(main, mainText)
-    expect(s.at<Place[]>('onReferences', main, mainText, mainText.indexOf('None,'), { context: { includeDeclaration: true } }).map(at)).toEqual(['1:12', '3:2'])
+    expect(s.at<Place[]>('onReferences', main, mainText, mainText.indexOf('None,'), { context: { includeDeclaration: true } }).map(at)).toEqual(['1:12', '2:41'])
     expect(at(s.at<Place>('onDefinition', main, mainText, mainText.indexOf('Number(n)')))).toBe('1:18')
   })
 
@@ -627,15 +626,15 @@ describe('an enum: what the editor says where names meet', () => {
   })
 
   test('a name of a refused pattern, and a variable given a refused value, are shown with no type', async () => {
-    const text = 'enum Color { Red, Grey(b: u8) }\nfunc b(c: Color) -> u8 => 0\nfunc a(c: Color, t: bool) -> u8 {\n  let x = -t\n  return match c {\n    Grey(b, extra) => b\n    _ => 0\n  }\n}\n'
+    const text = 'enum Color { Red, Grey(b: u8) }\nfunc b(c: Color) -> u8 => 0\nfunc a(c: Color, t: bool) -> u8 {\n  let x = -t\n  if let Grey(b, extra) = c {\n    return b\n  }\n  return 0\n}\n'
     const s = server()
     await s.open(uri, text)
     const bound = text.indexOf('b, extra')
-    const used = text.indexOf('=> b') + 3
+    const used = text.indexOf('return b') + 7
     for (const offset of [bound, used]) {
       expect(hovered(s, uri, text, offset)).toBe('```encantis\nlet b\n```')
-      expect(at(s.at<Place>('onDefinition', uri, text, offset))).toBe('5:9')
-      expect(s.at<Place[]>('onDocumentHighlight', uri, text, offset).map(at)).toEqual(['5:9:write', '5:22:read'])
+      expect(at(s.at<Place>('onDefinition', uri, text, offset))).toBe('4:14')
+      expect(s.at<Place[]>('onDocumentHighlight', uri, text, offset).map(at)).toEqual(['4:14:write', '5:11:read'])
     }
     expect(hovered(s, uri, text, text.indexOf('x ='))).toBe('```encantis\nlet x\n```')
     const hints = s.ask<{ label: string }[]>('onInlayHint', { textDocument: { uri }, range: { start: { line: 0, character: 0 }, end: { line: 9, character: 0 } } })
@@ -670,25 +669,25 @@ describe('an enum: what the editor says where names meet', () => {
   })
 
   test("a variant whose name an earlier declaration has is its own enum's: hover, definition, references and rename", async () => {
-    const text = 'enum A { Red, Green }\nenum B { Blue, Red }\nexport func f(b: B) -> u32 => match b {\n  Blue => 0\n  Red => 1\n}\nexport func h() -> A => Red\n'
+    const text = 'enum A { Red, Green }\nenum B { Blue, Red }\nexport func f(b: B) -> u32 => if let Blue = b {\n  0\n} elif let Red = b {\n  1\n}\nexport func h() -> A => Red\n'
     const s = server()
     await s.open(uri, text)
     const declared = text.indexOf('Red }')
-    const pattern = text.indexOf('Red =>')
+    const pattern = text.indexOf('Red = b')
     for (const offset of [declared, pattern]) {
       expect(hovered(s, uri, text, offset)).toBe('```encantis\nvariant Red: B = 1\n```')
       expect(at(s.at<Place>('onDefinition', uri, text, offset))).toBe('1:15')
-      expect(s.at<Place[]>('onReferences', uri, text, offset, { context: { includeDeclaration: true } }).map(at)).toEqual(['1:15', '4:2'])
+      expect(s.at<Place[]>('onReferences', uri, text, offset, { context: { includeDeclaration: true } }).map(at)).toEqual(['1:15', '4:11'])
     }
     const edit = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', uri, text, pattern, { newName: 'Rouge' })
-    expect(applied(text, edit, uri)).toBe(text.replace('Blue, Red', 'Blue, Rouge').replace('Red => 1', 'Rouge => 1'))
+    expect(applied(text, edit, uri)).toBe(text.replace('Blue, Red', 'Blue, Rouge').replace('Red = b', 'Rouge = b'))
   })
 
   test("a variant renamed where its enum is declared is checked against the modules that take its values apart", async () => {
     const json = 'file:///ws/json.ents'
     const main = 'file:///ws/main.ents'
     const jsonText = 'enum Json { None, Number(f64), Text(s: []u8) }\nexport func num(x: f64) -> Json => Number(x)\n'
-    const mainText = 'import "./json.ents" "num" func num(x: f64) -> Json\nexport func val(x: f64) -> u32 => match num(x) {\n  Text(s: t) => t.len\n  _ => 0\n}\n'
+    const mainText = 'import "./json.ents" "num" func num(x: f64) -> Json\nexport func val(x: f64) -> u32 => if let Text(s: t) = num(x) { t.len } else { 0 }\n'
     const files = new Map([[pathOf(json) as string, jsonText], [pathOf(main) as string, mainText]])
     const s = server({ findFiles: async () => [json, main], readFile: async (path) => files.get(path) ?? null })
     await s.open(json, jsonText)
@@ -705,7 +704,7 @@ describe('an enum: what the editor says where names meet', () => {
     const json = 'file:///ws/json.ents'
     const main = 'file:///ws/main.ents'
     const jsonText = 'enum Json { None, Number(f64) }\nexport func num(x: f64) -> Json => Number(x)\n'
-    const mainText = 'import "./json.ents" "num" func num(x: f64) -> Json\ntype P = (n: u32, x: u32)\nfunc mk(comptime n: u32, x: u32) -> P => P(n:, x:)\nfunc pick(comptime T: type, x: f64, d: T) -> T => match num(x) {\n  Number(v) => d\n  _ => d\n}\nexport func c(x: u32) -> u32 => mk(3, x).x + pick(1.0, 2:u32)\n'
+    const mainText = 'import "./json.ents" "num" func num(x: f64) -> Json\ntype P = (n: u32, x: u32)\nfunc mk(comptime n: u32, x: u32) -> P => P(n:, x:)\nfunc pick(comptime T: type, x: f64, d: T) -> T => if let Number(v) = num(x) { d } else { d }\nexport func c(x: u32) -> u32 => mk(3, x).x + pick(1.0, 2:u32)\n'
     const files = new Map([[pathOf(json) as string, jsonText], [pathOf(main) as string, mainText]])
     const s = server({ findFiles: async () => [json, main], readFile: async (path) => files.get(path) ?? null })
     await s.open(main, mainText)
@@ -738,21 +737,21 @@ describe('highlights', () => {
     expect(highlights.map(at)).toEqual(['1:6:write', '2:2:write', '3:2:write', '3:10:read', '4:5:read', '5:9:read'])
   })
 
-  test("a name before a match arm's => is read, not written", async () => {
-    const text = 'enum Color { Red, Grey(u8) }\ntype Point = (x: i32)\nfunc mk(a: i32) -> Point => Point(a)\nfunc f(c: Color) -> u8 => match c {\n  Red => 0\n  Grey => 1\n}\n'
+  test("a variant pattern before an = is read, not written", async () => {
+    const text = 'enum Color { Red, Grey(u8) }\ntype Point = (x: i32)\nfunc mk(a: i32) -> Point => Point(a)\nfunc f(c: Color) -> u8 => if let Red = c {\n  0\n} elif let Grey(_) = c {\n  1\n}\n'
     const s = server()
     await s.open(uri, text)
-    expect(s.at<Highlight[]>('onDocumentHighlight', uri, text, text.indexOf('Red =>')).map(at)).toEqual(['0:13:write', '4:2:read'])
-    expect(s.at<Highlight[]>('onDocumentHighlight', uri, text, text.indexOf('Grey =>')).map(at)).toEqual(['0:18:write', '5:2:read'])
+    expect(s.at<Highlight[]>('onDocumentHighlight', uri, text, text.indexOf('Red = c')).map(at)).toEqual(['0:13:write', '3:33:read'])
+    expect(s.at<Highlight[]>('onDocumentHighlight', uri, text, text.indexOf('Grey(_)')).map(at)).toEqual(['0:18:write', '5:11:read'])
     expect(s.at<Highlight[]>('onDocumentHighlight', uri, text, text.indexOf('Point =>')).map(at)).toEqual(['1:5:write', '2:19:read', '2:28:read'])
   })
 
-  test("a type's name before an = is read, and each name a set assigns is written", async () => {
-    const text = 'type Point = (x: i32, y: i32)\nfunc dm(a: u32) -> (u32, u32) => (a, a)\nexport func f(n: u32) -> u32 {\n  let p: Point = Point(1, 2)\n  let q: u32 = 0\n  let r: u32 = 0\n  set (q, r) = dm(n)\n  set q, r = dm(n)\n  return q + r\n}\n'
+  test("a type's name before an = is read, and each name a pattern assignment assigns is written", async () => {
+    const text = 'type Point = (x: i32, y: i32)\nfunc dm(a: u32) -> (u32, u32) => (a, a)\nexport func f(n: u32) -> u32 {\n  let p: Point = Point(1, 2)\n  let q: u32 = 0\n  let r: u32 = 0\n  (q, r) = dm(n)\n  (q, r) = dm(n)\n  return q + r\n}\n'
     const s = server()
     await s.open(uri, text)
     expect(s.at<Highlight[]>('onDocumentHighlight', uri, text, text.indexOf('Point =')).map(at)).toEqual(['0:5:write', '3:9:read', '3:17:read'])
-    expect(s.at<Highlight[]>('onDocumentHighlight', uri, text, text.indexOf('q: u32')).map(at)).toEqual(['4:6:write', '6:7:write', '7:6:write', '8:9:read'])
+    expect(s.at<Highlight[]>('onDocumentHighlight', uri, text, text.indexOf('q: u32')).map(at)).toEqual(['4:6:write', '6:3:write', '7:3:write', '8:9:read'])
     const target = text.indexOf('q, r)')
     expect(s.at<{ contents: { value: string } }>('onHover', uri, text, target)?.contents.value).toBe('```encantis\nlet q: u32\n```')
   })
@@ -881,7 +880,7 @@ describe('refused values, clashes and left-out declarations in the editor', () =
 
   test('a variant whose name an earlier declaration has is shown as its enum\'s where it is declared', async () => {
     const file = 'file:///ws/cv.ents'
-    const text = 'enum A { Red }\nenum B { Blue(x: u8), Red(r: u8) }\nexport func f(b: B) -> u32 => match b {\n  Red(r) => r as u32\n  _ => 0\n}\n'
+    const text = 'enum A { Red }\nenum B { Blue(x: u8), Red(r: u8) }\nexport func f(b: B) -> u32 => if let Red(r) = b { r as u32 } else { 0 }\n'
     const s = server()
     await s.open(file, text)
     const red = text.indexOf('Red(r: u8)')
@@ -889,7 +888,7 @@ describe('refused values, clashes and left-out declarations in the editor', () =
     expect((await tokensOf(s, file)).get('2:23')).toBe((await tokensOf(s, file)).get('2:10'))
     // a declaration, as Blue's is; Red in the pattern is not one
     const modifiers = await tokensOf(s, file, 4)
-    expect([modifiers.get('2:23'), modifiers.get('2:10'), modifiers.get('4:3')]).toEqual([1, 1, 0])
+    expect([modifiers.get('2:23'), modifiers.get('2:10'), modifiers.get('3:38')]).toEqual([1, 1, 0])
     const symbols = s.ask<DocumentSymbol[]>('onDocumentSymbol', { textDocument: { uri: file } })
     const b = symbols.find((d) => d.name === 'B')
     expect(b?.children?.map((c) => [c.name, c.detail])).toEqual([['Blue', '(x: u8) -> B'], ['Red', '(r: u8) -> B']])
@@ -897,7 +896,7 @@ describe('refused values, clashes and left-out declarations in the editor', () =
 
   test('an enum or a type declared second declares nothing: nothing is answered at its name', async () => {
     const file = 'file:///ws/lo.ents'
-    const text = 'enum Q { A, B(n: u8) }\nenum Q { C }\ntype Q = (n: u8)\nexport func f(q: Q) -> u32 => match q {\n  A => 1\n  B(n:) => n as u32\n}\n'
+    const text = 'enum Q { A, B(n: u8) }\nenum Q { C }\ntype Q = (n: u8)\nexport func f(q: Q) -> u32 => if let A = q { 1 } elif let B(n:) = q { n as u32 }\n'
     const s = server()
     await s.open(file, text)
     for (const at of [text.indexOf('Q { C'), text.indexOf('Q = (')]) {
@@ -925,7 +924,7 @@ describe('refused values, clashes and left-out declarations in the editor', () =
     const lib = 'file:///ws/lib.ents'
     const use = 'file:///ws/use.ents'
     const libText = 'type Text = u32\nenum Json { None, Number(f64), Text(s: []u8) }\nexport func num(x: f64) -> Json => Number(x)\n'
-    const useText = 'import "./lib.ents" "num" func num(x: f64) -> Json\nexport func val(x: f64) -> u32 => match num(x) {\n  None => 0\n  Number(n) => n as u32\n  Text(s:) => s.len\n}\n'
+    const useText = 'import "./lib.ents" "num" func num(x: f64) -> Json\nexport func val(x: f64) -> u32 => if let None = num(x) { 0 } elif let Number(n) = num(x) { n as u32 } elif let Text(s:) = num(x) { s.len } else { 0 }\n'
     const files = new Map([[pathOf(lib) as string, libText], [pathOf(use) as string, useText]])
     const s = server({ findFiles: async () => [lib, use], readFile: async (path) => files.get(path) ?? null })
     await s.open(lib, libText)

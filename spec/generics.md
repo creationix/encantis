@@ -1182,28 +1182,6 @@ export func g(v: *Vec(u32)) -> u32 => get(v, 1)
 cannot assign *mut [3]i32 to [3]i32, in get(T = [3]i32)
 ```
 
-Bytes counted with `sizeof(T)` are the rows, not a table of them. A table's bytes are its row pointers, so `memcpy` checks a length against those. The same code is right for a `T` that is no fixed array.
-
-```ents
-data a: *mut [2][3]i32 = mut [[1, 2, 3], [4, 5, 6]]
-data b: *[2][3]i32 = [[7, 8, 9], [10, 11, 12]]
-data n: *mut [2]u32 = mut [1, 2]
-
-func copy(comptime T: type, d: *mut [2]T, s: *[2]T) {
-  memcpy(d, s, 2 * sizeof(T))
-}
-export func f() {
-  copy(a, b)
-}
-export func g() {
-  copy(n, n)
-}
-```
-
-```errors
-memcpy length 24 exceeds buffer size 8 bytes, in copy(T = [3]i32)
-```
-
 ## Generic types
 
 A generic type is declared like a function whose result is `type` and whose body is a type. It is a declaration of its own kind, with its parameters and its body.
@@ -1762,7 +1740,7 @@ export func a(c: bool, n: []u8, p: Pt) -> u32 => pick(Named([]u8, Pt), c, (name:
 export func b() -> u32 => wrap(7:u64)
 ```
 
-A fixed array for `T` makes `[*]mut T` a table (reference 2.5), whose elements are pointers to rows; a struct with an array field lies in place instead. So a container of rows packed in place is a `Vec` of such a struct: `sizeof(T)` is 12, the stride of `v.ptr` is 12, and growing it by `len * sizeof(T)` bytes copies every row. It compiles to the same module as the container written out for the struct.
+A fixed array for `T` makes `[*]mut T` a table (reference 2.5), whose elements are pointers to rows; a struct with an array field lies in place instead. So a container of rows packed in place is a `Vec` of such a struct: `sizeof(T)` is 12, the stride of `v.ptr` is 12, and growing it copies every row, `len` elements of 12 bytes. It compiles to the same module as the container written out for the struct.
 
 ```ents
 data space = mut [0:u8; 4096]
@@ -1783,9 +1761,9 @@ func vec(comptime T: type, cap: u32) -> *mut Vec(T) {
 }
 
 func grow(comptime T: type, v: *mut Vec(T)) {
-  let moved = alloc(v.cap * 2 * sizeof(T))
-  memcpy(moved as *mut [4096]u8, v.ptr, v.len * sizeof(T))
-  v.ptr = moved as [*]mut T
+  let moved = alloc(v.cap * 2 * sizeof(T)) as [*]mut T
+  moved[0..v.len] = v.ptr[0..v.len]
+  v.ptr = moved
   v.cap *= 2
 }
 
@@ -1834,9 +1812,9 @@ func vec_cells(cap: u32) -> *mut VecCells {
 }
 
 func grow_cells(v: *mut VecCells) {
-  let moved = alloc(v.cap * 2 * 12)
-  memcpy(moved as *mut [4096]u8, v.ptr, v.len * 12)
-  v.ptr = moved as [*]mut Cells
+  let moved = alloc(v.cap * 2 * 12) as [*]mut Cells
+  moved[0..v.len] = v.ptr[0..v.len]
+  v.ptr = moved
   v.cap *= 2
 }
 
@@ -2308,31 +2286,6 @@ test "passed on" {
 }
 ```
 
-A function that a test declares, given in the test: the instance calls it by the name its test gives it, and exists in the test build only. Also when it has the name of a function of the module: inside the test the name is the test's function, and the instance is another one.
-
-```ents
-func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) { }
-data space = mut [0:u8; 64]
-
-test "t" {
-  func by_low_bits(a: i32, b: i32) -> bool => (a & 7) < (b & 7)
-  sort((space as [*]mut i32)[0..4], by_low_bits)
-}
-```
-
-```ents
-func twice(comptime T: type, comptime f: (T) -> T, x: T) -> T => f(f(x))
-func helper(x: u32) -> u32 => x + 1
-
-export func go() -> u32 => twice(helper, 1)
-
-test "t" {
-  func ten(x: u32) -> u32 => x + 10
-  assert twice(ten, 1) == 21
-  assert go() == 3
-}
-```
-
 An imported function, and a generic with no type parameter at all.
 
 ```ents
@@ -2366,6 +2319,35 @@ func f(xs: []mut i32) { sort(xs, less) }
 
 ```errors
 argument 2 of 'sort' must be the name of a function: before is a comptime function parameter
+```
+
+A function declared in a function or in a test: a nested function can only be called.
+
+```ents
+func apply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
+
+export func go(x: u32) -> u32 {
+  func inc(y: u32) -> u32 => y + 1
+  return apply(inc, x)
+}
+```
+
+```errors
+argument 1 of 'apply' must be a function declared at module level: 'inc' is declared in a function
+```
+
+```ents
+func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) { }
+data space = mut [0:u8; 64]
+
+test "t" {
+  func by_low_bits(a: i32, b: i32) -> bool => (a & 7) < (b & 7)
+  sort((space as [*]mut i32)[0..4], by_low_bits)
+}
+```
+
+```errors
+argument 2 of 'sort' must be a function declared at module level: 'by_low_bits' is declared in a test
 ```
 
 A function of another signature.
@@ -3580,10 +3562,10 @@ func f(comptime n: u32, p: ?*u32, x: u32) -> u32 {
   n = 3
   n += 1
   let y = 1
-  set (n, y) = (1, 2)
+  (n, y) = (1, 2)
   for n in 4 { }
   if let n = p { return 1 }
-  return match x { n => 1 }
+  return x
 }
 func h(comptime n: u32) -> u32 {
   let n = 5
@@ -3596,10 +3578,9 @@ export func g(p: ?*u32, x: u32) -> u32 => f(8, p, x) + h(8)
 ```errors
 cannot assign to 'n': it is a comptime value parameter, in f(n = 8)
 cannot assign to 'n': it is a comptime value parameter, in f(n = 8)
-cannot set 'n': it is a comptime value parameter, in f(n = 8)
+cannot assign to 'n': it is a comptime value parameter, in f(n = 8)
 'n' is already declared: a loop variable cannot reuse the name of a comptime value parameter (first declared at 1:17), in f(n = 8)
 'n' is already declared: an if let binding cannot reuse the name of a comptime value parameter (first declared at 1:17), in f(n = 8)
-'n' is already declared: a match binding cannot reuse the name of a comptime value parameter (first declared at 1:17), in f(n = 8)
 'n' is already declared in this scope (first declared at 10:17), in h(n = 8)
 ```
 

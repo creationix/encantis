@@ -122,11 +122,11 @@ test "between" {
 
 ## Variables
 
-`let` declares a variable in a function. It has a type, written or taken from its value, and it can be changed. A variable with no value starts at zero.
+`let` declares a variable in a function. It has a type, written or taken from its value, and it can be changed. It always takes a value where it's declared.
 
 ```ents
 func sum_to(n: u32) -> u32 {
-  let total: u32          // zero
+  let total: u32 = 0
   let i = 0:u32
   while i <= n {
     total += i

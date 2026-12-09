@@ -123,7 +123,7 @@ Encantis {
   // Globals
   // ============================================================================
 
-  GlobalDecl = global PatternWithType Assign?
+  GlobalDecl = global PatternWithType Assign
 
   // ============================================================================
   // Memory
@@ -234,7 +234,6 @@ Encantis {
   // forms of the module rule; the checker refuses the generic ones there.
   Statement = FuncDecl
             | LetStmt
-            | SetStmt
             | WhileStmt
             | ForStmt
             | LoopStmt
@@ -243,6 +242,7 @@ Encantis {
             | ContinueStmt
             | DeferStmt
             | AssertStmt
+            | PatternAssignStmt
             | AssignmentStmt
             | ExpressionStmt
 
@@ -250,16 +250,14 @@ Encantis {
 
   assert = "assert" ~identChar
 
-  // let a, b = f() binds multiple values by position: the same as let (a, b) = f().
-  LetStmt = let MultiPattern Assign       -- multi
-          | let PatternWithType Assign?   -- single
+  // Every let takes a value.
+  LetStmt = let PatternWithType Assign
 
-  SetStmt = set MultiPattern Assign       -- multi
-          | set PatternWithType Assign    -- single
+  // (a, b) = v assigns variables that exist through a pattern, as let
+  // declares new ones. "=" is not the start of "==".
+  PatternAssignStmt = "(" PatternList ")" "=" ~"=" Expr
 
-  MultiPattern = bindingName "," NonemptyListOf<bindingName, ",">
-
-  // A name a let, a set or a loop binds, or _ for a value nobody reads
+  // A name a loop binds, or _ for a value nobody reads
   bindingName = ident | discard
 
   discard = "_" ~identChar
@@ -279,8 +277,9 @@ Encantis {
 
   ContinueStmt = continue WhenClause?
 
-  // defer expr: runs expr when the enclosing block exits, newest first, on every
-  // path out (falling off the end, break, continue, return).
+  // defer f(x): runs the call when the enclosing block exits, newest first,
+  // on every path out (falling off the end, break, continue, return). What
+  // is deferred is a call; the checker refuses anything else.
   DeferStmt = defer Expr
 
   WhenClause = when Expr
@@ -397,20 +396,21 @@ Encantis {
            | PostfixExpr
 
   // Postfix (highest precedence for operators)
-  PostfixExpr = PrimaryExpr PostfixOp*
+  // A ( on the next line starts a statement, (a, b) = v, and is no call
+  // of what ends the line before it.
+  PostfixExpr = PrimaryExpr (~#(parenOnNextLine) PostfixOp)*
               
   PostfixOp = AccessSuffix
             | "(" ArgList? ")"  -- call
 
   // Primary (atoms)
   PrimaryExpr = IfExpr
-              | MatchExpr
               | ArrayLiteral
               | sizeof "(" Type ")"  -- sizeof
               | "(" ArgList ")"      -- tupleOrStruct
               | "(" Expr ")"         -- group
               | "(" ")"              -- unit
-              | typeIdent "(" ArgList? ")"  -- constructor
+              | typeIdent ~#(parenOnNextLine) "(" ArgList? ")"  -- constructor
               // A unit variant, Red, or a type's name where it is read as
               // a type (an argument, a method call's receiver)
               | typeIdent                   -- variant
@@ -425,58 +425,30 @@ Encantis {
   // If Expression / Branches
   // ============================================================================
 
-  IfExpr = if let MatchPattern "=" Expr Block ElifBranch* ElseBranch?  -- ifLet
+  IfExpr = if let LetPattern "=" Expr Block ElifBranch* ElseBranch?  -- ifLet
          | if Expr Block ElifBranch* ElseBranch?                       -- if
 
-  ElifBranch = elif let MatchPattern "=" Expr Block  -- elifLet
+  ElifBranch = elif let LetPattern "=" Expr Block  -- elifLet
              | elif Expr Block                       -- elif
 
   ElseBranch = else Block
 
   // ============================================================================
-  // Match Expression
+  // Patterns of if let
   // ============================================================================
 
-  MatchExpr = match Expr "{" MatchArm* "}"
-
-  // An arm that exits is the statement without its braces: `Fails =>
-  // return 0` is `Fails => { return 0 }` (reference 5.4).
-  MatchArm = MatchPatterns "=>" (Block | ArmExit | Expr) ","?
-
-  // A return's value starts on its line: a bare `return` that ends the line
-  // does not take the next arm as its value. The arm always leaves: one with
-  // `when` is read only to say to write the block (reference 5.4).
-  ArmExit = return #armEnds  -- bare
-          | ReturnStmt
-          | BreakStmt
-          | ContinueStmt
-
-  // A comment on the line is skipped; one that goes on to the next line
-  // ends it, as a line break does.
-  armEnds = &((" " | "\t" | inlineComment)* ("\n" | "\r" | "," | "}" | "//" | "/*"))
-  inlineComment = "/*" (~"*/" ~"\n" ~"\r" any)* "*/"
-
-  MatchPatterns = NonemptyListOf<MatchPattern, ",">
-
-  // Match patterns support:
-  // - Point(0, y)    constructor with nested patterns
-  // - (0, y)         tuple pattern
-  // - Red            unit variant (typeIdent)
-  // - x              binding (ident, lowercase)
-  // - 42, 'a', true  literals ('ok' is the tuple pattern (111, 107))
-  // - _              wildcard
-  MatchPattern = typeIdent "(" MatchPatternList ")"  -- constructor
-               | "(" MatchPatternList ")"            -- tuple
+  // if let x = v binds the value of an optional, an index or a range;
+  // if let Rgb(r, g, b) = c takes apart an enum value of that variant, each
+  // part a name or _, all by position or all by field name (r: red, g:).
+  LetPattern = typeIdent "(" LetPatternList ")"  -- constructor
                | typeIdent                           -- variant
-               | literal                             -- literal
                | ident                               -- binding
-               | "_"                                 -- wildcard
 
-  MatchPatternList = NonemptyListOf<MatchPatternElem, ",">
+  LetPatternList = NonemptyListOf<LetPatternElem, ",">
 
-  MatchPatternElem = ident ":" MatchPattern  -- named
-                   | ident ":"               -- namedShort
-                   | MatchPattern            -- positional
+  LetPatternElem = ident ":" bindingName  -- named
+                   | ident ":"              -- namedShort
+                   | bindingName            -- positional
 
   // ============================================================================
   // Arguments
@@ -646,6 +618,11 @@ Encantis {
   false = "false" ~identChar
   sizeof = "sizeof" ~identChar
   comptime = "comptime" ~identChar
+
+  // Spaces and comments that hold a line break, and then a (: a line break
+  // of its own, or one in a block comment
+  parenOnNextLine = (" " | "\t" | lineComment | oneLineComment)* ("\n" | "\r" | blockComment) space* "("
+  oneLineComment = "/*" (~"*/" ~"\n" ~"\r" any)* "*/"
 
   // Comments
   comment = lineComment | blockComment

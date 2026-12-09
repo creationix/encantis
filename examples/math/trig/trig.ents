@@ -37,6 +37,6 @@ export func main() {
   let (d:, a:) = to_polar((x:, y:))
   print(&["Polar coordinates: (", write_float(mut [0:u8; room], d), ", ", write_float(mut [0:u8; room], a), ")"])
 
-  set (x:, y:) = from_polar((d:, a:))
+  (x:, y:) = from_polar((d:, a:))
   print(&["Cartesian coordinates: (", write_float(mut [0:u8; room], x), ", ", write_float(mut [0:u8; room], y), ")"])
 }

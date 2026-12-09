@@ -2,7 +2,7 @@
 // Produces a TypeCheckResult with concrete types attached to all AST nodes
 
 import type * as AST from './ast'
-import { argValue, negatedLiteral, ungroupedType, walkFuncBody, walkStatement } from './ast'
+import { argValue, negatedLiteral, partBinding, ungroupedType, walkFuncBody, walkStatement } from './ast'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import { posix } from 'path'
 import { f32Of } from './utils'
@@ -104,7 +104,7 @@ export type ComptimeValue =
   | { kind: 'type'; type: ResolvedType }  // the argument of `comptime T: type`
   // The argument of a comptime function parameter: a function of the module,
   // by the name it is called by
-  | { kind: 'func'; name: string; type: ResolvedType & { kind: 'func' }; sets?: CaptureSets; shown?: string }
+  | { kind: 'func'; name: string; type: ResolvedType & { kind: 'func' }; shown?: string }
 
 export type Symbol =
   | { kind: 'type'; type: ResolvedType; unique: boolean }
@@ -113,8 +113,7 @@ export type Symbol =
   // function (ComptimeValue). `host`: imported from the host, whose
   // results come in from outside the module.
   // `nested`: a function declared in a body (reference 3.4). `sets`: what a
-  // call of it captures and writes, for a nested function and for a
-  // comptime function parameter given a function that captures (N13, N30).
+  // call of it captures and writes (N13).
   | { kind: 'func'; type: ResolvedType & { kind: 'func' }; alias?: string; host?: true; nested?: NestedFunc; sets?: CaptureSets; shown?: string }
   // `fromHost`: imported from the host, which gives its value once: an
   // immutable wasm global, read-only here
@@ -122,7 +121,7 @@ export type Symbol =
   // `valueParam`: a comptime value parameter's name inside an instance (see
   // bindComptimeValues)
   | { kind: 'def'; type: ResolvedType; value: ComptimeValue; valueParam?: true }
-  // `binding`: a variable a `for`, an `if let` or a match arm binds, which
+  // `binding`: a variable a `for` or an `if let` binds, which
   // its body alone sees; a `let` has none
   | { kind: 'local'; type: ResolvedType; binding?: BindingKind }
   | { kind: 'param'; type: ResolvedType }
@@ -175,10 +174,6 @@ export interface Instance {
   owner: CheckContext   // the module that declares the generic
   // The instances the body calls
   requests: Instance[]
-  // The variables the functions given for its comptime function parameters
-  // capture, which it takes as parameters after its own, and those of them
-  // they write, which it gives back after its own results (N30)
-  hidden: CaptureSets
   // Who asked for it outside an instance's body: code of a module that is
   // no test's (`module`), or the tests of these modules, by path. A build
   // leaves out an instance that only tests it does not build asked for,
@@ -256,7 +251,7 @@ function probeMade(undo: () => void): void {
   probeMarks?.push(undo)
 }
 
-// Whether the binding of a pattern declared at `offset` (a match arm's, an if
+// Whether the binding of a pattern declared at `offset` (an if
 // let's) is a refused value: a name of a refused pattern. The editor shows it
 // with no type, where it is bound and where it is used.
 export const refusedBindingAt = (check: TypeCheckResult, offset: number): boolean => check.types.get(typeKey(offset, 'Binding')) === RECOVERY
@@ -345,15 +340,8 @@ export interface NestedFunc extends CaptureSets {
   // As messages and the editor name it (by_distance.closer, test "t".see)
   shown: string
   type: FuncRT
-  // Captures that reach it through a comptime function parameter of the
-  // instance it is in: they have no name in its body (N30)
-  hidden: Set<number>
   // The function or test whose body declares it
   parent: AST.FuncDecl | AST.TestDecl
-  // The first nested function of its block, where they are all declared
-  // and from which they are seen (N5): it uses the variables seen there.
-  // Itself at the top of a test (N36).
-  first: AST.FuncDecl
   // Where its name is written
   nameAt: number
   sym: Symbol & { kind: 'func' }
@@ -437,13 +425,12 @@ interface Narrowed {
 let nextVarId = 1
 
 // What declared a variable that a body alone sees (see bindName).
-export type BindingKind = 'loop' | 'if let' | 'match'
+export type BindingKind = 'loop' | 'if let'
 
 // What makes a declaration the checker can meet more than once: a pattern of
 // a let, a named element of one, the variables of a for, an if let or elif
-// let, a match arm (see CheckContext.declared), and
-// a match on an enum, whose coverage is said once.
-type Declaration = AST.Pattern | AST.PatternElement | AST.ForBinding | AST.IfExpr | AST.ElifBranch | AST.MatchArm | AST.MatchExpr
+// let (see CheckContext.declared).
+type Declaration = AST.Pattern | AST.PatternElement | AST.ForBinding | AST.IfExpr | AST.ElifBranch
 
 // === Type Key Helper ===
 
@@ -511,7 +498,7 @@ export interface TypeCheckResult {
   // this module. A field declared there names itself. `p.x`, `x:` in a
   // pattern, a constructor and a literal given for a struct are uses; a use in
   // a generic's body names the field of each instance, which may be more than
-  // one. A match pattern is not counted: it compares no field yet.
+  // one. A variant pattern is not counted: it compares no field yet.
   fieldNames: Map<number, { file: string | null; offset: number }[]>
   // Literals that need data section serialization (for codegen)
   literals: PendingLiteral[]
@@ -559,6 +546,13 @@ export interface TypeCheckResult {
   // Ranges assigned one value that every element of them gets (a fill,
   // `p[a..b] = v`), as opposed to the elements of an array to copy in.
   fills: Set<AST.SliceExpr>
+  // Range copies whose lengths are not both known when the program is
+  // compiled: they are compared when it runs, and a copy of a length other
+  // than its range's traps before anything is written.
+  lengthChecked: Set<AST.SliceExpr>
+  // The if let chains with no else that take every variant of an enum
+  // apart: a tag none of them names traps
+  exhaustive: { has(chain: AST.IfExpr): boolean }
   // The variant each value of an enum written as a variant is, by its tag:
   // a unit variant's name (Red) and a variant's constructor (Rgb(1, 2, 3)).
   // Its type in exprTypes is the enum.
@@ -567,9 +561,9 @@ export interface TypeCheckResult {
   // whose type in exprTypes is the struct of the variant's fields, and whose
   // field order (fieldOrder) is that of a constructor of that struct.
   payloads: Map<AST.CallExpr, AST.TupleExpr>
-  // The variant each accepted variant pattern of a match, an if let or an
+  // The variant each accepted variant pattern of an if let or an
   // elif let names, by its tag in the enum of the value it takes apart
-  patternVariants: Map<AST.MatchPattern, number>
+  patternVariants: Map<AST.LetPattern, number>
   // The enum each accepted variant pattern takes apart, by where the
   // pattern's name is written: the editor's answer there where the enum is
   // not the module's own (another module's, which a function of it returns)
@@ -598,8 +592,6 @@ export interface TypeCheckResult {
   // The calls of nested functions, and of instances that take captured
   // variables, by the call that is compiled (see NestedCall)
   nestedCalls: Map<AST.CallExpr, NestedCall>
-  // The captured variables an instance takes and gives back, by its name
-  instanceHidden: Map<string, CaptureSets>
   // What each function the module or a test declares or imports is, by its
   // declaration: by name, a test's function of a module function's name, or
   // of another test's, would be the last one declared (#74), and the output
@@ -706,8 +698,8 @@ type ModuleSizeUse = { at: number; n: number; shown: string | null }
 // one error for each, where the count goes over, in the order the modules
 // were checked.
 // An enum's value is held whole in registers wherever it is used: a load, a
-// store and a match take all of it, so a large payload goes behind a pointer.
-const ENUM_HELD_WHOLE = 'an enum is held whole in registers wherever its value is used (a load, a store, a match): keep a large payload behind a pointer (a field *[N]T, not [N]T)'
+// store and an if let take all of it, so a large payload goes behind a pointer.
+const ENUM_HELD_WHOLE = 'an enum is held whole in registers wherever its value is used (a load, a store, an if let): keep a large payload behind a pointer (a field *[N]T, not [N]T)'
 
 function checkModuleSize(modules: readonly { ctx: CheckContext; module: AST.Module; entry: boolean }[]): void {
   const counted = modules.map(({ ctx, module, entry }) => ({ ctx, uses: ctx.moduleSizeUses(module, entry) }))
@@ -848,6 +840,8 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     addressed: ctx.addressed,
     cells: ctx.cells,
     fills: ctx.fills,
+    lengthChecked: ctx.lengthChecked,
+    exhaustive: ctx.exhaustive,
     variants: ctx.variants,
     payloads: ctx.payloads,
     patternVariants: ctx.patternVariants,
@@ -859,7 +853,6 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     nestedOf: ctx.nestedOf,
     varFrames: ctx.varFrames,
     nestedCalls: ctx.nestedCalls,
-    instanceHidden: new Map(ctx.instances.filter((i) => i.hidden.captures.length > 0).map((i) => [i.name, i.hidden])),
     funcSyms: ctx.funcSyms,
     refusedOwn: ctx.refusedOwn,
     fileNames: ctx.fileNames,
@@ -1306,13 +1299,13 @@ class CheckContext {
   // (see TypeCheckResult.payloads)
   payloads = new Map<AST.CallExpr, AST.TupleExpr>()
   // The variant each variant pattern names (see TypeCheckResult.patternVariants)
-  patternVariants = new Map<AST.MatchPattern, number>()
+  patternVariants = new Map<AST.LetPattern, number>()
   // The enum each one takes apart (see TypeCheckResult.patternEnums)
   patternEnums = new Map<number, ResolvedType>()
-  // if and match expressions used as statements: nothing takes their value,
+  // if expressions used as statements: nothing takes their value,
   // so their branches don't have to agree on a type.
   statementExprs = new Set<AST.Expr>()
-  // The constant each branch of an if or match of constants is by itself.
+  // The constant each branch of an if of constants is by itself.
   // The branches share one type, and each has to be a value of it.
   branchConstants = new Map<AST.Expr, ResolvedType>()
   // The patterns that have declared their local. An operand of a builtin is
@@ -1320,7 +1313,7 @@ class CheckContext {
   // one of its branches is then the same declaration, not a second one.
   // A look (see peek) declares in a scope of its own, and is no first time:
   // what it adds is taken out when it ends (`lookDeclared`, see declare).
-  // The same goes for the variables of a `for`, an `if let` or a match arm,
+  // The same goes for the variables of a `for` or an `if let`,
   // and for a named element of a tuple pattern, `(x:)` or `(x: a)`.
   declared = new Set<Declaration>()
   lookDeclared: Declaration[] = []
@@ -1343,6 +1336,8 @@ class CheckContext {
   underAddress = new WeakSet<AST.CastExpr>()
   // Range assignments that fill (see TypeCheckResult.fills)
   fills = new Set<AST.SliceExpr>()
+  // Range copies of lengths compared at run time (see TypeCheckResult.lengthChecked)
+  lengthChecked = new Set<AST.SliceExpr>()
   // The element an assignment writes to, while its target is inferred: an
   // index into it that isn't known to be in range is reported as a write.
   writingTo: AST.IndexExpr | null = null
@@ -1477,7 +1472,7 @@ class CheckContext {
   // TypeCheckResult)
   varFrames = new Map<number, string>()
   // Each variable of a function, by where it is declared (registerVar), and
-  // for a match arm's name refused, which binds nothing, what had the name
+  // for a pattern's name refused, which binds nothing, what had the name
   private varAt = new Map<number, Symbol>()
   // The functions being checked, innermost last (see FuncFrame), the
   // variable each variable symbol is, and the nested functions, their
@@ -1578,9 +1573,9 @@ class CheckContext {
   // The defs whose value is refused, by where each is declared, with the
   // length of its name: a use of one is a refused value (refusedDefUse)
   private refusedDefs = new Map<number, number>()
-  // The matches on an enum this check found to handle every variant, or to
-  // have a _ arm: no value falls through one (exprTerminates)
-  private exhaustive = new WeakSet<AST.MatchExpr>()
+  // The if let chains with no else that this check found to take every
+  // variant of an enum apart: no value falls through one (exprTerminates)
+  readonly exhaustive = new WeakSet<AST.IfExpr>()
   // The module's generic types, in the order they are declared, and how deep
   // in applications of them a type is being resolved
   typeFuncs: (Symbol & { kind: 'typefunc' })[] = []
@@ -2794,7 +2789,7 @@ class CheckContext {
     // What a payload cannot hold yet, once every type it names is declared
     this.payloadChecks.push({ decl, type: resolved as EnumRT })
     if (decl.variants.length === 0) {
-      // Zero would be no value of it, and a match on it could not cover it.
+      // Zero would be no value of it, and an if let chain on it could not cover it.
       this.error(decl.identSpan.start, `enum '${name}' has no variants`)
       resolved = RECOVERY
     }
@@ -3915,8 +3910,8 @@ class CheckContext {
       type = this.resolveType(decl.type)
       // As in checkLetStmt: the value is checked against the annotation, which
       // stands, so `global p: ?*i32 = 0` is a pointer, not the literal's i32.
-      if (decl.value) this.checkExpr(decl.value, type)
-    } else if (decl.value) {
+      this.checkExpr(decl.value, type)
+    } else {
       // As in checkLetStmt: a constant takes its default type, down to its
       // literals, so `global g = 2147483648` is an i64 that can be assigned;
       // a literal that holds slices holds each as a slice of its length.
@@ -3924,14 +3919,11 @@ class CheckContext {
       type = this.concretize(valueType)
       this.settleLiteral(decl.value, type)
       this.typeDefault(decl.value, type, valueType)
-    } else {
-      this.error(decl.span.start, 'global needs type annotation or initializer')
-      type = primitive('i32')
     }
 
     // A global's value is a constant. A value refused already (a constant
     // that overflows) is told once.
-    if (decl.value && !this.overflowsIn(decl.value) && !this.isConstantInitializer(decl.value)) {
+    if (!this.overflowsIn(decl.value) && !this.isConstantInitializer(decl.value)) {
       this.error(decl.value.span.start, `global initializer must be a compile-time constant`)
     }
     const written = decl.type
@@ -3960,13 +3952,13 @@ class CheckContext {
 
   // Whether an expression is no constant whatever its type: it reads a value
   // known only when the program runs (a global, a parameter or a variable,
-  // whether or not its type resolved), or holds an if or a match, which are
+  // whether or not its type resolved), or holds an if, which is
   // never constants (3.1). The .len of one that is no slice reads
   // nothing of it: an array's length is known when it is compiled (`p.len`
   // for p: *[N]T, 1.5), and where the array's type did not resolve, that
   // length is refused with it.
   private readsRunTime(expr: AST.Expr): boolean {
-    if (holdsNode(expr, (node) => node.kind === 'IfExpr' || node.kind === 'MatchExpr')) return true
+    if (holdsNode(expr, (node) => node.kind === 'IfExpr')) return true
     const lengthOnly = (node: { kind?: string }) => {
       if (node.kind !== 'MemberExpr') return false
       const member = (node as AST.MemberExpr)
@@ -4087,11 +4079,19 @@ class CheckContext {
       case 'IdentExpr':
         // A function's index, or a unit variant
         return this.lookup(expr.name)?.kind === 'func' || this.variants.has(expr)
+      case 'UnaryExpr':
+        // `&[1, 2]` and `&[]`, laid out in the data section: its address
+        // of constants only, which are packed there
+        {
+          const laid = ungrouped(expr.operand)
+          if (expr.op !== '&' || (laid.kind !== 'ArrayExpr' && laid.kind !== 'RepeatExpr') || laid.dataId === undefined) return false
+          return (laid.kind === 'ArrayExpr' ? laid.elements : [laid.value]).every((e) => this.isConstantInitializer(e))
+        }
       case 'ArrayExpr':
       case 'RepeatExpr':
         // An array behind a pointer or a slice lives in the data section,
-        // like a string. One held in registers is its elements.
-        if (expr.dataId !== undefined) return true
+        // like a string, and one held in registers is its elements: either
+        // way, its elements are constants.
         return (expr.kind === 'ArrayExpr' ? expr.elements : [expr.value]).every(e => this.isConstantInitializer(e))
       default:
         // A string lives in the data section.
@@ -4173,13 +4173,11 @@ class CheckContext {
       return vars
     }
     let stray = false
-    // The functions at its top are the nested functions of a block (N5):
-    // seen from the first of them to the end of the test, with the tests
-    // nested in it, and calling each other in any order. A group's cannot
-    // use its variables, since its statements never run (12.3): such a
-    // function is taken to capture nothing, so its calls say nothing more.
-    const funcs = nestedGroup(decl.children.filter((item): item is AST.FuncDecl => item.kind === 'FuncDecl'))
-    for (const item of funcs) this.groups.set(item, funcs)
+    // The functions at its top are nested functions of the test (N5): each
+    // seen from its declaration to the end of the test, with the tests
+    // nested in it. A group's cannot use its variables, since its
+    // statements never run (12.3): such a function is taken to capture
+    // nothing, so its calls say nothing more.
     for (const item of decl.children) {
       switch (item.kind) {
         case 'TestDecl':
@@ -4198,26 +4196,17 @@ class CheckContext {
             if (sym?.kind === 'func' && sym.host) this.testFuncNames.set(sym, { name: `${id}.${name}`, shown: `${shown}.${name}` })
           }
           break
-        case 'FuncDecl':
-          if (isGroup && item === funcs[0]) {
-            for (const f of funcs) {
-              for (const [v, offsets] of this.captureUses(f).named) {
-                const name = this.varById.get(v)?.v.name
-                if (name !== undefined) for (const at of offsets) this.error(at, `'${name}' is a variable of ${this.groupShown()}, whose statements are never run (12.3): a function declared at its top cannot use it`)
-              }
+        case 'FuncDecl': {
+          const named = isGroup && !!item.ident && !isGenericDecl(item)
+          if (named) {
+            for (const [v, offsets] of this.captureUses(item).named) {
+              const name = this.varById.get(v)?.v.name
+              if (name !== undefined) for (const at of offsets) this.error(at, `'${name}' is a variable of ${this.groupShown()}, whose statements are never run (12.3): a function declared at its top cannot use it`)
             }
           }
-          this.checkNestedDecl(item)
-          if (isGroup && item === funcs[0]) {
-            for (const f of funcs) {
-              const nested = this.nestedFuncs.get(f)
-              if (nested) {
-                nested.captures = []
-                nested.writes = []
-              }
-            }
-          }
+          this.checkNestedDecl(item, named ? (nested) => { nested.captures = []; nested.writes = [] } : undefined)
           break
+        }
         case 'TypeFuncDecl':
           this.checkNestedDecl(item)
           break
@@ -4244,81 +4233,6 @@ class CheckContext {
   // written as a string is, `the group "shapes > rectangles"`
   private groupShown(): string {
     return `the group ${spellString(this.openTests.map((t) => t.name).join(' > '))}`
-  }
-
-  // A many-pointer is refused where it's written through; memcpy may read from one.
-  private checkMemOpPtr(expr: AST.Expr, context: string, allowManyPointer = false, written = false): ResolvedType {
-    const type = this.inferExpr(expr)
-    // A refused value has its error, and so has a pointer to a type that
-    // did not resolve, which may or may not be an array. A pointer to an
-    // array of one, or a slice of one, is still checked as a pointer: its
-    // bounds and whether it is mutable do not depend on what it holds.
-    if (type === RECOVERY || pointsToRefused(type)) return type
-    const u = unwrap(type)
-    const arr = pointeeArray(u)
-    if (arr) {
-      if (arr.sizes === null && !allowManyPointer) {
-        this.error(expr.span.start, `${context}: many-pointer has no bounds — use a sized pointer for safe memory operations`)
-      }
-      // The destination is written, as through an index: it has to be *mut.
-      if (written && (u.kind !== 'pointer' || !u.mutable)) {
-        this.error(expr.span.start, `${context}: cannot write through const pointer ${typeToString(type)} — use *mut for mutable access`)
-      }
-      // A string literal gets its bytes in the data section when it's checked
-      // against the type it's used at, as the argument of a function is. So
-      // does one in an arm of an `if` or a `match`. Parentheses around the
-      // operand change nothing.
-      const value = ungrouped(expr)
-      if (value.kind === 'LiteralExpr' || value.kind === 'IfExpr' || value.kind === 'MatchExpr') this.checkExpr(value, type)
-      return type
-    }
-    this.error(expr.span.start, `${context}: expected *[N]T, got ${typeToString(type)}`)
-    return type
-  }
-
-  private checkMemOpBounds(ptrExpr: AST.Expr, lenExpr: AST.Expr, op: string): void {
-    // Find buffer size from the dest pointer type
-    let srcExpr = ptrExpr
-    if (srcExpr.kind === 'CastExpr') srcExpr = srcExpr.expr
-    if (srcExpr.kind === 'MemberExpr' && srcExpr.member.kind === 'type') srcExpr = srcExpr.object
-
-    const srcType = this.exprTypes.get(srcExpr)
-    // Elements of a type that did not resolve have no size.
-    if (!srcType || unresolved(srcType)) return
-
-    const arrType = pointeeArray(srcType)
-    if (!arrType?.sizes || !arrType.sizes.every(s => typeof s === 'number')) return
-
-    const totalCount = totalElements(arrType.sizes)
-    if (totalCount === null) return
-    // A table's elements are its row pointers (2.5): those are its bytes.
-    const row = tableRow(srcType)
-    const elemSize = byteSize(row ?? arrType.element)
-    if (elemSize === null) return
-    const bufferSize = totalCount * elemSize
-
-    // A length counted in rows (n * sizeof(T) for a T that is a fixed array)
-    // is past a table's bytes: the note says why, and what to write instead.
-    const advice = ptrExpr.span.start >= INSTANCE_STRIDE ? rowsAdvice(row?.pointee ?? arrType)
-      : 'copy the rows one by one, as the arrays they are'
-    const notes = row
-      ? [{ offset: ptrExpr.span.start, message: `a ${typeToString(srcType)} is a table of ${totalCount} pointers to rows, which lie apart (reference 2.5): ${advice}` }]
-      : undefined
-
-    // Length must be a comptime constant to verify bounds
-    const len = this.constantInType(lenExpr)
-    // A ranged length whose largest value fits is verified as well (#237)
-    const lenType = this.exprTypes.get(lenExpr)
-    const ranged = lenType ? unwrap(lenType) : null
-    if ((!len || len.kind !== 'int') && ranged?.kind === 'primitive' && ranged.max !== undefined && ranged.max - 1 <= bufferSize) return
-    if (!len || len.kind !== 'int') {
-      this.warn(lenExpr.span.start, `${op} length is not a compile-time constant — cannot verify bounds (buffer is ${bufferSize} bytes)`, notes)
-      return
-    }
-
-    if (Number(len.value) > bufferSize) {
-      this.error(lenExpr.span.start, `${op} length ${len.value} exceeds buffer size ${bufferSize} bytes`, notes)
-    }
   }
 
   private isManyPointer(t: ResolvedType): boolean {
@@ -4423,7 +4337,7 @@ class CheckContext {
       const tail = named ? decl.body.stmts.at(-1) : undefined
       // A tuple literal with names among its elements fills the results of
       // those names, as it gives a struct its fields, also where it is the
-      // value of a branch of an if or a match. Such a value is checked
+      // value of a branch of an if. Such a value is checked
       // against the results where it stands, as an expression body is, and
       // a branch whose value is no such literal fills them in order.
       const results = unwrap(this.returnValueType())
@@ -4469,19 +4383,16 @@ class CheckContext {
     this.variables = prevVariables
   }
 
-  // A body with named results that ends in an if or a match of which one
+  // A body with named results that ends in an if of which one
   // branch ends in a value and another neither in a value nor in an exit
   // would drop the value silently: refused at that branch (#211).
   private halfValued(written: AST.Expr): void {
     const expr = ungrouped(written)
-    const branches: (AST.FuncBody | AST.Expr)[] = expr.kind === 'IfExpr' && expr.else_
-      ? [expr.thenBranch, ...expr.elifs.map((e) => e.thenBranch), expr.else_]
-      : expr.kind === 'MatchExpr' ? expr.arms.map((a) => a.body) : []
+    const branches: AST.FuncBody[] = expr.kind === 'IfExpr' ? completeBranches(expr, this.exhaustive) ?? [] : []
     if (branches.length === 0) return
     const valued = (type: ResolvedType | undefined) => !!type && type.kind !== 'void' && !(type.kind === 'tuple' && type.fields.length === 0)
     const kinds = branches.map((b): 'value' | 'exit' | 'none' => {
       if (b.kind === 'ArrowBody') return valued(this.exprTypes.get(b.expr)) ? 'value' : 'none'
-      if (b.kind !== 'Block') return valued(this.exprTypes.get(b)) ? 'value' : 'none'
       if (blockTerminates(b.stmts, this.exhaustive)) return 'exit'
       const last = b.stmts.at(-1)
       return last?.kind === 'ExpressionStmt' && valued(this.exprTypes.get(last.expr)) ? 'value' : 'none'
@@ -4579,12 +4490,11 @@ class CheckContext {
       case 'LetStmt':
         this.checkLetStmt(stmt)
         break
-      case 'SetStmt':
-        this.checkSetStmt(stmt)
+      case 'PatternAssign':
+        this.checkPatternAssign(stmt)
         break
       case 'ExpressionStmt':
-        if (valueUsed) this.statementExprs.delete(stmt.expr)
-        else this.statementExprs.add(stmt.expr)
+        this.markStatement(stmt.expr, !valueUsed)
         if (valueUsed && this.namedTail?.expr === stmt.expr) {
           // The trailing value of a body that gives the named results by
           // name: checked against them (see checkFuncBody).
@@ -4599,8 +4509,20 @@ class CheckContext {
         this.deferLoopDepth = this.loopDepth
         this.deferDepth++
         try {
-          this.statementExprs.add(stmt.expr)
-          this.inferExpr(stmt.expr)
+          // What is deferred is a call: an expression that only computes a
+          // value would compute it for nothing.
+          // A name by itself (defer flush) is that one error; what else
+          // is written is checked still, for its own errors.
+          const deferred = ungrouped(stmt.expr)
+          if (deferred.kind !== 'CallExpr') this.error(stmt.expr.span.start, `defer takes a call: defer f(x)`)
+          if (deferred.kind !== 'IdentExpr') {
+            this.markStatement(stmt.expr, true)
+            this.inferExpr(stmt.expr)
+          }
+          // A constructor is written as a call, and makes a value only
+          if (deferred.kind === 'CallExpr' && (this.payloads.has(deferred) || this.calls.get(deferred)?.kind === 'TupleExpr' || (deferred.callee.kind === 'IdentExpr' && this.lookup(deferred.callee.name)?.kind === 'type'))) {
+            this.error(stmt.expr.span.start, `defer takes a call of a function: ${exprText(deferred.callee) ?? 'this'}(...) makes a value, which nothing would take`)
+          }
         } finally {
           this.deferLoopDepth = prev
           this.deferDepth--
@@ -4954,8 +4876,8 @@ class CheckContext {
       type = this.resolveType(stmt.type)
       // The expected type goes down into the value; the annotation stands,
       // even where the value does not fit it.
-      if (stmt.value) this.checkExpr(stmt.value, type)
-    } else if (stmt.value) {
+      this.checkExpr(stmt.value, type)
+    } else {
       const valueType = this.inferExpr(stmt.value)
       // Check for empty comptime_list - needs type annotation
       if (valueType.kind === 'comptime_list' && valueType.elements.length === 0) {
@@ -4966,9 +4888,6 @@ class CheckContext {
       this.settleLiteral(stmt.value, type)
       // A constant initializer takes the variable's type, down to its literals.
       this.typeDefault(stmt.value, type, valueType)
-    } else {
-      this.error(stmt.span.start, 'let needs type annotation or initializer')
-      type = primitive('i32')
     }
     // The variable is held by value: said where its type is written, or else
     // at the variable
@@ -4999,20 +4918,24 @@ class CheckContext {
     return sym?.kind === 'global' && sym.fromHost ? at.name : null
   }
 
-  checkSetStmt(stmt: AST.SetStmt): void {
-    // set x = v assigns like x = v: the value is checked against x's type.
-    // set (a, b) = (1, x) checks a tuple literal, or the branches of an if
-    // or match, against the types of a and b, as `let (a, b): (A, B) = ...`
-    // does: each constant takes its variable's type, and each value widens
-    // to it. Any other value is already on the stack, as it is.
+  // Whether nothing takes an expression's value, through the parentheses
+  // around it: (if c { f() }) as a statement is one too.
+  private markStatement(expr: AST.Expr, statement: boolean): void {
+    for (let e: AST.Expr | null = expr; e; e = groupedExpr(e)) {
+      if (statement) this.statementExprs.add(e)
+      else this.statementExprs.delete(e)
+    }
+  }
+
+  checkPatternAssign(stmt: AST.PatternAssign): void {
+    // (a, b) = (1, x) checks a tuple literal, or the branches of an if,
+    // against the types of a and b, as `let (a, b): (A, B) = ...` does: each
+    // constant takes its variable's type, and each value widens to it. Any
+    // other value is already on the stack, as it is.
     const target = this.setTarget(stmt.pattern, stmt.value)
     const value = ungrouped(stmt.value)
-    const literal = stmt.pattern.kind === 'IdentPattern' || value.kind === 'TupleExpr' || value.kind === 'MatchExpr'
-      || (value.kind === 'IfExpr' && value.else_ !== null)
+    const literal = value.kind === 'TupleExpr' || (value.kind === 'IfExpr' && mayComplete(value))
     if (target && literal) {
-      // Codegen reads the type of a variable set by name, as it does the
-      // place of an assignment.
-      if (stmt.pattern.kind === 'IdentPattern') this.types.set(typeKey(stmt.pattern.span.start, stmt.pattern.kind), target)
       // A value refused against the variables' types has said what was
       // wrong: its fields are not checked against them again.
       const before = this.errorsReported
@@ -5080,7 +5003,7 @@ class CheckContext {
 
   // The type of the part at `path` of a value that is no literal written
   // out to that depth: what a _ in a set takes. Where the value is an if or
-  // a match, its branches each give only that part, in their own scopes
+  // an if, its branches each give only that part, in their own scopes
   // (an if let's binding) and agreeing as branches do: their other parts,
   // which each meet a variable's type, may differ (x: i32 in one, y: u32 in
   // the other).
@@ -5105,13 +5028,13 @@ class CheckContext {
         if (pattern.name === '_') break
         const sym = this.lookup(pattern.name)
         if (!sym) {
-          this.error(pattern.span.start, `cannot set '${pattern.name}': not defined (use 'let' to create a new binding)`)
+          this.error(pattern.span.start, `cannot assign to '${pattern.name}': not defined (use 'let' to create a new binding)`)
         } else if (!isVariable(sym)) {
-          this.error(pattern.span.start, `cannot set '${declaredName(pattern.name)}': ${notAVariable(sym)}`)
+          this.error(pattern.span.start, `cannot assign to '${declaredName(pattern.name)}': ${notAVariable(sym)}`)
         } else if (sym.kind === 'global' && sym.fromHost) {
-          this.error(pattern.span.start, `cannot set '${pattern.name}': ${READ_ONLY_IMPORT}`)
+          this.error(pattern.span.start, `cannot assign to '${pattern.name}': ${READ_ONLY_IMPORT}`)
         } else if (isLoopVariable(sym)) {
-          this.error(pattern.span.start, `cannot set '${pattern.name}': ${READ_ONLY_LOOP}`)
+          this.error(pattern.span.start, `cannot assign to '${pattern.name}': ${READ_ONLY_LOOP}`)
         }
         // The variable set is used here, as an assignment's target is
         this.recordReference(pattern.name, pattern.span.start)
@@ -5121,7 +5044,7 @@ class CheckContext {
         const unwrappedType = unwrap(type)
         // A refused value: only the names the pattern sets are looked at.
         if (type === RECOVERY || unwrappedType.kind !== 'tuple') {
-          if (type !== RECOVERY) this.error(pattern.span.start, `cannot destructure non-tuple type in set: ${typeToString(type)}`)
+          if (type !== RECOVERY) this.error(pattern.span.start, `cannot take apart a value of a type that is no tuple or struct: ${typeToString(type)}`)
           for (const element of pattern.elements) {
             if (element.kind === 'positional') this.validatePatternBindingsExist(element.pattern, RECOVERY)
             else this.validatePatternBindingsExist({ kind: 'IdentPattern', name: element.binding ?? element.field, span: { ...pattern.span, start: namedPartAt(element) } }, RECOVERY)
@@ -5134,7 +5057,7 @@ class CheckContext {
           const sym = this.lookup(varName)
           if (!sym || !fieldType || !isVariable(sym)) return
           if (!typeAssignable(sym.type, fieldType) || !sameRepresentation(fieldType, sym.type)) {
-            this.error(pattern.span.start, `cannot set '${varName}' (${typeToString(sym.type)}) from a field of type ${typeToString(fieldType)}`)
+            this.error(pattern.span.start, `cannot assign to '${varName}' (${typeToString(sym.type)}) from a field of type ${typeToString(fieldType)}`)
           }
         }
         this.checkPatternParts(pattern, unwrappedType, type)
@@ -5143,13 +5066,13 @@ class CheckContext {
             const varName = element.binding ?? element.field
             const sym = this.lookup(varName)
             if (!sym) {
-              this.error(pattern.span.start, `cannot set '${varName}': not defined`)
+              this.error(pattern.span.start, `cannot assign to '${varName}': not defined`)
             } else if (!isVariable(sym)) {
-              this.error(pattern.span.start, `cannot set '${declaredName(varName)}': ${notAVariable(sym)}`)
+              this.error(pattern.span.start, `cannot assign to '${declaredName(varName)}': ${notAVariable(sym)}`)
             } else if (sym.kind === 'global' && sym.fromHost) {
-              this.error(pattern.span.start, `cannot set '${varName}': ${READ_ONLY_IMPORT}`)
+              this.error(pattern.span.start, `cannot assign to '${varName}': ${READ_ONLY_IMPORT}`)
             } else if (isLoopVariable(sym)) {
-              this.error(pattern.span.start, `cannot set '${varName}': ${READ_ONLY_LOOP}`)
+              this.error(pattern.span.start, `cannot assign to '${varName}': ${READ_ONLY_LOOP}`)
             }
             this.recordReference(varName, namedPartAt(element))
             // As in a let: a part names a field the value has, or nothing
@@ -5188,11 +5111,11 @@ class CheckContext {
   // Where each variable a let declares is declared
   private letAt = new WeakMap<Symbol, number>()
 
-  // Declares a variable that a `for`, an `if let` or a match arm binds, in
+  // Declares a variable that a `for` or an `if let` binds, in
   // `scope`, the scope its body is checked in. It never has the name of a
   // variable the body would see without it: a parameter, a named result, a
   // variable declared before it in a block around it (a `let` is seen to
-  // the end of its block), the variable of a `for`, `if let` or match arm around it, or
+  // the end of its block), the variable of a `for` or `if let` around it, or
   // a global, whose name a `let` cannot have either. Nor does it have the
   // name of a `def` or a `data` block, which stand for a value wherever
   // they are written (a def's is put in by the parser, and a deferred
@@ -5202,7 +5125,7 @@ class CheckContext {
   // declared). An error is reported at `at`, the definition recorded at `defAt`.
   private bindName(
     scope: Scope, name: string, type: ResolvedType | null, at: number, kind: BindingKind,
-    node: AST.ForBinding | AST.IfExpr | AST.ElifBranch | AST.MatchArm, defAt = at,
+    node: AST.ForBinding | AST.IfExpr | AST.ElifBranch, defAt = at,
   ): void {
     // A loop's _ binds nothing: no name to clash, none to read
     if (name === '_') {
@@ -5220,11 +5143,11 @@ class CheckContext {
     if (nestedFirst && this.frame) {
       if (!this.declared.has(node)) this.error(at, this.ownNameError(name, this.frame, nestedFirst))
     } else if (taken && !this.declared.has(node)) {
-      const what = kind === 'loop' ? 'a loop variable' : kind === 'if let' ? 'an if let binding' : 'a match binding'
+      const what = kind === 'loop' ? 'a loop variable' : 'an if let binding'
       this.error(at, `'${name}' is already declared: ${what} cannot reuse the name of ${taken}${this.declaredFirst(name, existing)}`)
     }
     if (!type) {
-      // Nothing is bound (a match arm's name): refused, it is still no first
+      // Nothing is bound (a refused pattern's name): refused, it is still no first
       // of the name for a later clash, which is told what had the name
       if (taken && existing) this.varAt.set(defAt, existing)
       return
@@ -5963,7 +5886,7 @@ class CheckContext {
 
   // The variables of the function or test being checked, by where each is
   // defined: its named parameters and results, and what a let, a for, an
-  // if let or a match arm binds (checkSize).
+  // if let binds (checkSize).
   private variables: Map<number, { name: string; type: ResolvedType; of?: 'param' | 'return' }> | null = null
 
   // `of`: the variable is a parameter or a named result
@@ -6048,7 +5971,7 @@ class CheckContext {
   // expression is written at each exit, a return without a value reads the
   // named results again). A value computes as much code as it
   // has registers, so this bounds the body as well; and a value an if, an if
-  // let, a match or a ?? gives is a wasm block's results, at most 1000
+  // let, an if or a ?? gives is a wasm block's results, at most 1000
   // (MAX_RESULT_REGISTERS). One error where the count goes over, at the value
   // or the variable that takes it over, and one for each block that gives
   // too much, where the count is then not said; nothing is said of a function
@@ -6244,15 +6167,6 @@ class CheckContext {
           }
           if (expr.else_) block(expr.else_, n)
           return
-        case 'MatchExpr':
-          own()
-          blockValue(expr, 'a match')
-          value(expr.subject, n, false)
-          for (const arm of expr.arms) {
-            if (arm.body.kind === 'Block' || arm.body.kind === 'ArrowBody') block(arm.body, n)
-            else value(arm.body, n, false)
-          }
-          return
         case 'TypeExpr':
           return
         default:
@@ -6280,7 +6194,7 @@ class CheckContext {
           case 'LetStmt':
             if (stmt.value) value(stmt.value, n, false)
             return
-          case 'SetStmt':
+          case 'PatternAssign':
             value(stmt.value, n, false)
             return
           case 'AssignmentStmt': {
@@ -6540,27 +6454,17 @@ class CheckContext {
     }
 
     // Bidirectional: propagate expected type into if-expression branches,
-    // with the binding of an if let or elif let in scope in its own.
-    if (expr.kind === 'IfExpr' && expr.else_) {
+    // with the binding of an if let or elif let in scope in its own. A
+    // chain of variant patterns may take every variant, and have a value
+    // without an else (checkIfChain).
+    if (expr.kind === 'IfExpr' && mayComplete(expr)) {
       const type = this.checkIfChain(expr, expected)
       this.exprTypes.set(expr, type)
+      // A chain that runs none of its branches for some value has none
+      if (!expr.else_ && type.kind === 'void' && expected.kind !== 'void' && !(expected.kind === 'tuple' && expected.fields.length === 0)) {
+        this.error(expr.span.start, `${errorContext ? `${errorContext}: ` : ''}cannot assign () to ${typeToString(expected)}`)
+      }
       return type
-    }
-
-    // Bidirectional: propagate expected type into match-expression arms
-    if (expr.kind === 'MatchExpr') {
-      const bindings = this.checkMatchSubject(expr)
-      expr.arms.forEach((arm, i) => {
-        this.inArm(expr, arm, bindings[i], () => {
-          if (arm.body.kind === 'Block' || arm.body.kind === 'ArrowBody') {
-            this.checkBodyAgainst(arm.body, expected)
-          } else {
-            this.checkExpr(arm.body, expected)
-          }
-        })
-      })
-      this.exprTypes.set(expr, expected)
-      return expected
     }
 
     // a ?? b: the fallback meets what the whole is given for (see inferCoalesce).
@@ -7081,9 +6985,6 @@ class CheckContext {
       case 'IfExpr':
         return this.inferIf(expr)
 
-      case 'MatchExpr':
-        return this.inferMatch(expr)
-
       case 'CastExpr': {
         // Explicit cast - always returns the target type (may generate conversion code)
         const named = ungrouped(expr.expr)
@@ -7171,7 +7072,7 @@ class CheckContext {
         // A nested function is called, or given at compile time, and never
         // a value (N39).
         if (sym.nested) {
-          this.error(expr.span.start, `'${expr.name}' is a nested function: it can only be called, or given for a comptime function parameter`)
+          this.error(expr.span.start, `'${expr.name}' is a nested function: it can only be called`)
           return RECOVERY
         }
         if (sym.alias) {
@@ -7297,11 +7198,6 @@ class CheckContext {
         named = sym
         this.calls.set(expr, { ...expr, callee: { ...expr.callee, name: sym.alias } })
         this.recordReference(name, expr.callee.span.start)
-        // One that captures takes the variables the instance has for it (N30).
-        if (sym.sets && sym.sets.captures.length > 0) {
-          const lowered = this.calls.get(expr) as AST.CallExpr
-          this.nestedCalls.set(lowered, { callee: sym.alias, captures: sym.sets.captures, writes: sym.sets.writes, returns: sym.type.returns.map((r) => r.type) })
-        }
       } else if (sym?.kind === 'func' && sym.nested) {
         // A nested function: a direct call of its wasm function, which
         // takes the variables it captures after the arguments (N23)
@@ -7863,7 +7759,7 @@ class CheckContext {
     return wanted && pointsTo(wanted) ? typeToString(wanted) : null
   }
 
-  // Handle builtin functions: memcpy, sqrt, min, ...
+  // Handle builtin functions: sqrt, min, ...
   // Returns null if not a builtin, otherwise returns the result type.
   // The BuiltinCall entry each one records is what tells codegen that the call
   // is to the builtin: the name alone could be a function of the program's.
@@ -7881,23 +7777,6 @@ class CheckContext {
     const args = expr.args.filter((a): a is AST.Arg & { value: AST.Expr } => a.value !== null)
 
     switch (name) {
-      case 'memcpy': {
-        // memcpy(dest: *[_]u8, src: *[_]u8, len: u32) -> ()
-        if (args.length !== 3) {
-          this.error(expr.span.start, `memcpy expects 3 arguments (dest, src, len), got ${args.length}`)
-          return VOID
-        }
-
-        this.checkMemOpPtr(args[0].value, 'memcpy dest', false, true)
-        this.checkMemOpPtr(args[1].value, 'memcpy src', true)
-        this.checkExpr(args[2].value, primitive('u32'), 'memcpy len')
-        this.checkMemOpBounds(args[0].value, args[2].value, 'memcpy')
-        this.checkMemOpBounds(args[1].value, args[2].value, 'memcpy')
-
-        this.types.set(typeKey(expr.span.start, 'BuiltinCall'), VOID)
-        return VOID
-      }
-
       // Float-only: sqrt, ceil, floor, trunc, nearest, copysign
       case 'sqrt':
       case 'ceil':
@@ -8018,10 +7897,10 @@ class CheckContext {
     // value, which what the call is used for says nothing more of
     const fallback = RECOVERY
     const types = args.map((arg) => this.inferExpr(arg.value))
-    // Inference types an `if` or a `match` from all of its arms, and leaves it
+    // Inference types an `if` from all of its branches, and leaves it
     // without a type when one of them has no value. Checking it against the
-    // type of the other operands is what says which arm that is.
-    const branching = args.map((arg) => arg.value.kind === 'IfExpr' || arg.value.kind === 'MatchExpr')
+    // type of the other operands is what says which branch that is.
+    const branching = args.map((arg) => arg.value.kind === 'IfExpr')
     // An operand that takes its type from the others: a constant, and a
     // branching one that inference left without a type.
     const hasTyped = fixed !== null || types.some((t) => !isComptime(t) && accepts(t))
@@ -8218,7 +8097,7 @@ class CheckContext {
     // compared by their tags, for equality only.
     if ((op === '==' || op === '!=') && left.kind === 'enum' && right.kind === 'enum' && typeEquals(left, right)) {
       if (left.variants.every((v) => v.fields === null)) return primitive('bool')
-      this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: an enum with a payload is compared with match or if let`)
+      this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: an enum with a payload is compared with if let`)
       return primitive('bool')
     }
 
@@ -8254,7 +8133,7 @@ class CheckContext {
     // For an unsigned value and a constant K >= 0:
     //   x & K  → max value K          x % K → max value K-1 (K > 0)
     //   x >> K → max value (max >> K), where max is the range or the type's width
-    // The bound comes from the constant's own value. An if or match of
+    // The bound comes from the constant's own value. An if of
     // constants has a constant type but no one value: no range from that.
     const computeRange = (base: ResolvedType, constant: AST.Expr, constantOnRight: boolean): ResolvedType =>
       this.operatorRange(expr.op, base, constant, constantOnRight)
@@ -8481,7 +8360,7 @@ class CheckContext {
       // Bitwise operators and shifts keep a bit pattern one: ~0 << 4, ~3 | 1.
       const bits = (left.bits || right.bits) && (BITWISE_OPS.has(expr.op) || SHIFT_OPS.has(expr.op))
       const steps = [...(left.steps ?? []), constantValue(left), ...(right.steps ?? []), constantValue(right)]
-      // An operand that is an if or a match of constants has no one value,
+      // An operand that is an if of constants has no one value,
       // and neither has the whole: it stands in by its operands, whose steps
       // it keeps, and proves no count or range.
       if (value?.kind !== 'int') {
@@ -8568,7 +8447,7 @@ class CheckContext {
 
   // Whether a constant is none as it is written: the literal 0 (-0 is one,
   // written with its sign), also in parentheses, or as each value of an if
-  // (an if let and an elif let among its branches too) or a match. Nothing
+  // (an if let and an elif let among its branches too). Nothing
   // computed is (0 + 0, -(0), "".len), whatever its value. A def's name is
   // its value written there, and a value parameter's is the
   // number its call gave (8.7), before this is asked: `def z = 0` and a
@@ -8579,12 +8458,9 @@ class CheckContext {
       case 'LiteralExpr':
         return e.value.kind === 'int' && e.value.value === 0n
       case 'IfExpr': {
-        if (!e.else_) return false
-        const bodies = [e.thenBranch, ...e.elifs.map((elif) => elif.thenBranch), e.else_]
-        return bodies.every((body) => bodyExits(body, this.exhaustive) || this.branchZero(body))
+        const bodies = completeBranches(e, this.exhaustive)
+        return !!bodies && bodies.every((body) => bodyExits(body, this.exhaustive) || this.branchZero(body))
       }
-      case 'MatchExpr':
-        return e.arms.every((arm) => bodyExits(arm.body, this.exhaustive) || this.branchZero(arm.body))
       default:
         return false
     }
@@ -8880,9 +8756,6 @@ class CheckContext {
         for (const elif of expr.elifs) tail(elif.thenBranch)
         if (expr.else_) tail(expr.else_)
         break
-      case 'MatchExpr':
-        for (const arm of expr.arms) tail(arm.body)
-        break
       default: {
         // A constant with a fixed form (items.len, sizeof(T)) is emitted in its
         // default type and converted like any other value.
@@ -8900,13 +8773,11 @@ class CheckContext {
     this.exprTypes.set(expr, type)
   }
 
-  // The least constant an if or match of constants can be, through branches
+  // The least constant an if of constants can be, through branches
   // that are ifs or matches themselves. Null for any other expression. A
   // complement doesn't count: ~0 is a bit pattern, not a negative value.
   private leastBranch(expr: AST.Expr): bigint | null {
-    const bodies = expr.kind === 'IfExpr' ? [expr.thenBranch, ...expr.elifs.map(elif => elif.thenBranch), expr.else_]
-      : expr.kind === 'MatchExpr' ? expr.arms.map(arm => arm.body)
-      : null
+    const bodies = expr.kind === 'IfExpr' ? [expr.thenBranch, ...expr.elifs.map(elif => elif.thenBranch), expr.else_] : null
     if (!bodies) return null
     let least: bigint | null = null
     for (const body of bodies) {
@@ -8915,7 +8786,7 @@ class CheckContext {
       if (!value || !own || (own.kind === 'comptime_int' && own.bits)) continue
       const inner = groupedExpr(value) ?? value
       const constant = this.evalComptimeExpr(inner)
-      const low = inner.kind === 'IfExpr' || inner.kind === 'MatchExpr' ? this.leastBranch(inner)
+      const low = inner.kind === 'IfExpr' ? this.leastBranch(inner)
         : constant?.kind === 'int' ? constant.value
         : null
       if (low !== null && (least === null || low < least)) least = low
@@ -9255,7 +9126,7 @@ class CheckContext {
           }
         }
         if (unwrappedType.kind === 'enum') {
-          this.error(expr.span.start, `no field '${expr.member.name}' on type ${typeToString(objType)}: take a variant apart with match or if let`)
+          this.error(expr.span.start, `no field '${expr.member.name}' on type ${typeToString(objType)}: take a variant apart with if let`)
           return RECOVERY
         }
         this.error(expr.span.start, `no field '${expr.member.name}' on type ${typeToString(objType)}`)
@@ -9438,10 +9309,11 @@ class CheckContext {
   // dst[a..b] = v fills the range with v, a value of its element type (a
   // number, a struct, a slice, a pointer: anything an element can be
   // assigned); dst[a..b] = src copies the elements of src into it, a slice
-  // or an array of that element type that is no element itself. The range is written, so it must be
-  // in bounds without a runtime check, like an indexed write. A copy also
-  // needs both lengths known at compile time and equal; memcpy is the
-  // explicit form for a runtime length.
+  // or an array of that element type that is no element itself. A range
+  // whose bounds are not proven to fit (its type is an optional) is checked
+  // when the program runs, and one that does not fit traps, as a source
+  // range does. A copy's lengths are equal: an error where both are known,
+  // compared when the program runs where not (lengthChecked).
   checkRangeAssignment(target: AST.SliceExpr, op: string, value: AST.Expr): void {
     if (op !== '=') {
       this.error(target.span.start, `a range can only be assigned with =`)
@@ -9450,9 +9322,6 @@ class CheckContext {
     const dst = this.inferSlice(target)
     this.exprTypes.set(target, dst)
     if (dst.kind !== 'slice') return
-    if (dst.optional) {
-      this.error(target.span.start, `writing to a range needs bounds known to fit: use constant or ranged bounds (on a slice, only s[..])`)
-    }
     if (!dst.mutable) {
       this.error(target.span.start, `cannot write through a const range — use *mut or []mut for mutable access`)
     }
@@ -9464,9 +9333,16 @@ class CheckContext {
       this.fills.add(target)
     }
     const dstLen = this.rangeLength(target)
+    // A range of a length known here is no more bytes than 32 bits count:
+    // its bytes are what memory.copy and memory.fill are given.
+    const width = byteSize(cell)
+    if (dstLen !== null && width !== null && dstLen * BigInt(width) > 0xffffffffn) {
+      this.error(target.span.start, `a range of ${dstLen} ${typeToString(cell)} is ${dstLen * BigInt(width)} bytes, more than memory holds`)
+      return
+    }
     const lengths = (srcLen: bigint | null): void => {
       if (dstLen === null || srcLen === null) {
-        this.error(target.span.start, `copying into a range needs both lengths known at compile time; use memcpy for a runtime length`)
+        this.lengthChecked.add(target)
       } else if (dstLen !== srcLen) {
         this.error(target.span.start, `cannot copy ${srcLen} elements into a range of ${dstLen}`)
       }
@@ -9536,8 +9412,10 @@ class CheckContext {
       this.error(value.span.start, `cannot copy ${typeToString(valueType)} into a range of ${typeToString(elem)}`)
       return
     }
-    if (valueType.kind === 'slice' && valueType.optional) {
-      this.error(value.span.start, `the source range may be out of bounds: resolve it with ?? or if let first`)
+    // A range is checked where it is copied from, as the range copied into
+    // is; any other optional slice or pointer is resolved first.
+    if ((valueType.kind === 'slice' || valueType.kind === 'pointer') && valueType.optional && ungrouped(value).kind !== 'SliceExpr') {
+      this.error(value.span.start, `the source may be none: resolve it with ?? or if let first`)
       return
     }
     // A table's elements are pointers to its rows: the rows of a const table
@@ -9554,10 +9432,17 @@ class CheckContext {
       return
     }
     let srcLen: bigint | null = null
-    if (value.kind === 'SliceExpr') srcLen = this.rangeLength(value)
+    const from = ungrouped(value)
+    if (from.kind === 'SliceExpr') srcLen = this.rangeLength(from)
     else {
       const arr = valueType.kind === 'pointer' ? unwrap(valueType.pointee) : valueType
       if (arr.kind === 'array' && arr.sizes?.length === 1 && typeof arr.sizes[0] === 'number') srcLen = BigInt(arr.sizes[0])
+      // A many-pointer, or a pointer to an array of no length written,
+      // says nothing of how much to copy: a range of it does.
+      else if (valueType.kind !== 'slice') {
+        this.error(value.span.start, `${typeToString(valueType)} has no length to copy: copy a range of it, ${exprText(value) ?? 'p'}[..n]`)
+        return
+      }
     }
     lengths(srcLen)
   }
@@ -9566,20 +9451,18 @@ class CheckContext {
   // (concretize). A literal that holds slices, [three, four] for pointers to
   // arrays of different lengths, holds each as a slice of its length (9.5),
   // and the rows of one written out are each that type: the literals it is
-  // made of, written out or as the branches of an if or a match, are
+  // made of, written out or as the branches of an if, are
   // converted to it, element by element.
   private settleLiteral(expr: AST.Expr, type: ResolvedType): void {
     const value = ungrouped(expr)
-    // A refused if or match has its error: its branches say nothing more.
+    // A refused if has its error: its branches say nothing more.
     if (this.exprTypes.get(value) === RECOVERY) return
     if (value.kind === 'ArrayExpr' || value.kind === 'RepeatExpr' || value.kind === 'TupleExpr') {
       const own = this.exprTypes.get(value)
       if (own && settles(value, type) && this.rowsAlike(value, type)) this.coerce(value, own, type)
       return
     }
-    const bodies = value.kind === 'IfExpr' ? [value.thenBranch, ...value.elifs.map((elif) => elif.thenBranch), value.else_]
-      : value.kind === 'MatchExpr' ? value.arms.map((arm) => arm.body)
-      : []
+    const bodies = value.kind === 'IfExpr' ? [value.thenBranch, ...value.elifs.map((elif) => elif.thenBranch), value.else_] : []
     for (const body of bodies) {
       const tail = body ? bodyValue(body) : null
       if (tail) this.settleLiteral(tail, type)
@@ -10113,7 +9996,7 @@ class CheckContext {
     return this.checkIfChain(expr)
   }
 
-  // The type of an if or match with no expected type: the one type every
+  // The type of an if with no expected type: the one type every
   // branch's value widens to. A branch that always exits has no say, and if
   // any other branch has no value, neither has the expression. Branches that
   // don't agree are an error where the value is used; in a statement they
@@ -10288,9 +10171,52 @@ class CheckContext {
     }
     const else_ = expr.else_
     if (else_) this.withNarrowing(this.boundsAfterAllFalse(seen), [...ran, else_], expr.span.start, () => branch(else_))
+    // A chain of if lets that takes every variant of an enum apart always
+    // runs one of its branches, as an if with an else does
+    const chain = bound ? this.variantChain(expr) : null
+    for (const p of chain?.again ?? []) this.warn(p.span.start, `'${p.type}' is taken by an earlier branch: this one never runs`)
+    if (!else_ && chain && chain.missing.length === 0) this.exhaustive.add(expr)
+    // One that misses some, used as a value, says which: it has no value
+    // where none of its branches runs.
+    const valueless = (t: ResolvedType | undefined) => !t || t.kind === 'void' || (t.kind === 'tuple' && t.fields.length === 0)
+    const gives = [expr.thenBranch, ...expr.elifs.map((elif) => elif.thenBranch)].some((b) => {
+      const tail = bodyValue(b)
+      return !!tail && !valueless(this.exprTypes.get(tail))
+    })
+    if (!else_ && chain && chain.missing.length > 0 && valueUsed && gives && !(expected && valueless(expected))) {
+      const missing = chain.missing.map((name) => `'${name}'`).join(', ')
+      this.error(expr.span.start, `this if has a value only where one of its branches runs, and it takes no ${missing}: add an elif let for ${chain.missing.length === 1 ? 'it' : 'each'}, or an else`)
+      return expected ?? this.unifyBranches(branches, valueUsed)
+    }
     // Without an else branch, the expression can't produce a value
-    if (!else_ || !bound) return VOID
+    if (!completeBranches(expr, this.exhaustive) || !bound) return VOID
     return expected ?? this.unifyBranches(branches, valueUsed)
+  }
+
+  // Where every branch of an if is an if let or elif let with a variant
+  // pattern of the same variable: the variants of its enum they leave out,
+  // and the patterns that name a variant an earlier one names. Each pattern
+  // takes its whole variant (its parts are names or _), and the branches are
+  // tried in turn on that one value.
+  private variantChain(expr: AST.IfExpr): { missing: string[]; again: Extract<AST.LetPattern, { type: string }>[] } | null {
+    const subject = ungrouped(expr.condition)
+    if (subject.kind !== 'IdentExpr') return null
+    const covered = new Set<number>()
+    const again: Extract<AST.LetPattern, { type: string }>[] = []
+    let e: EnumRT | null = null
+    for (const arm of [expr, ...expr.elifs]) {
+      const p = arm.pattern
+      const value = ungrouped(arm.condition)
+      if (!p || p.kind === 'binding' || value.kind !== 'IdentExpr' || value.name !== subject.name) return null
+      const index = this.patternVariants.get(p)
+      const t = this.patternEnums.get(p.span.start)
+      if (index === undefined || !t || unwrap(t).kind !== 'enum') return null
+      if (covered.has(index)) again.push(p)
+      covered.add(index)
+      e = unwrap(t) as EnumRT
+    }
+    if (!e) return null
+    return { missing: e.variants.filter((_, k) => !covered.has(k)).map((v) => v.name), again }
   }
 
   // An `if let` or `elif let` branch: its value is checked for having one
@@ -10353,7 +10279,7 @@ class CheckContext {
   // value, an enum, is that variant, with the names bound to its fields.
   // The value is a value like any other: an index into it is checked as
   // any index is, and a variant pattern tests one thing, its variant.
-  private ifLetVariant(arm: AST.IfExpr | AST.ElifBranch, pattern: AST.MatchPattern & { kind: 'variant' | 'constructor' }, branch: () => void): boolean {
+  private ifLetVariant(arm: AST.IfExpr | AST.ElifBranch, pattern: AST.LetPattern & { kind: 'variant' | 'constructor' }, branch: () => void): boolean {
     const valueType = this.inferExpr(arm.condition)
     const said = this.declared.has(arm)
     const error = (message: string) => {
@@ -10371,7 +10297,7 @@ class CheckContext {
       this.bindName(then, name, null, arm.span.start, 'if let', arm, at)
       if (this.errorsReported > reported) clashes.add(name)
     }
-    const found = this.variantPattern(pattern, valueType, arm.condition, 'if let', error)
+    const found = this.variantPattern(pattern, valueType, arm.condition, error)
     const twice = found.bindings ? boundTwice(pattern, 'if let', clashes, error, (at) => this.firstDeclared(at)) : []
     this.declare(arm)
     const bindings = onceEach(found.bindings ?? patternBindings(pattern, arm.span.start).map((b) => ({ ...b, type: RECOVERY })), twice)
@@ -10423,166 +10349,8 @@ class CheckContext {
       })
     }
     const expr = body.kind === 'ArrowBody' ? body.expr : body
-    if (valueUsed) this.statementExprs.delete(expr)
-    else this.statementExprs.add(expr)
+    this.markStatement(expr, !valueUsed)
     return this.inferExpr(expr)
-  }
-
-  // A literal pattern is compared with the subject, so it has to be a value
-  // of the subject's type; a variant pattern names a variant of the
-  // subject's enum, and takes its payload apart. The names a pattern binds
-  // are its arm's own, and no more free to take than those of a `for`.
-  // Gives each arm's bindings, which its body is checked with (inArm).
-  private checkMatchSubject(expr: AST.MatchExpr): Binding[][] {
-    let subjectType = this.inferExpr(expr.subject)
-    // A constant subject (1, a def, a fixed array's len) has no type for the
-    // patterns to be compared in: it takes its default one, as the
-    // initializer of a let without a type does.
-    if (isComptimeNumber(subjectType)) {
-      const type = this.concretize(subjectType)
-      this.typeConstant(expr.subject, type, subjectType, false)
-      subjectType = type
-    }
-    const subject = unwrap(stripMax(subjectType))
-    const covered = new Set<number>()
-    let catchAll = false
-    // The literal values the arms match so far (#212, #213), and whether a
-    // pattern was refused: what the arms cover is then not known.
-    const values = new Set<string>()
-    const wholeVariants = new Set<number>()
-    let anyRefused = false
-    const ranged = unwrap(subjectType)
-    const max = ranged.kind === 'primitive' ? ranged.max : undefined
-    const inSource = expr.span.start < INSTANCE_STRIDE
-    const unreached = (arm: AST.MatchArm, why: string, said: boolean) => {
-      if (inSource && !said) this.warn(arm.span.start, `this pattern never matches: ${why}`)
-    }
-    // An unknown variant or a name as the whole pattern leaves what the
-    // arms cover unknown: no coverage error is added to it.
-    let unknownCover = false
-    const armBindings = expr.arms.map((arm) => {
-      const bindings: Binding[] = []
-      // A name that clashes is that one error, and is still declared: its
-      // uses in the arm are its own, and say nothing more. Each name is
-      // defined where it stands, as ownNamesOf has it: a later clash is told
-      // what that one could not take (see ownFirst)
-      const clashes = new Set<string>()
-      const before = this.errorsReported
-      for (const { name, at } of arm.patterns.flatMap((p) => patternBindings(p, arm.span.start))) {
-        const reported = this.errorsReported
-        this.bindName(this.currentScope, name, null, arm.span.start, 'match', arm, at)
-        if (this.errorsReported > reported) clashes.add(name)
-      }
-      // A name an accepted pattern binds twice
-      const twice: string[] = []
-      const clashed = this.errorsReported > before
-      const said = this.declared.has(arm)
-      this.declare(arm)
-      const error = (message: string) => {
-        if (!said) this.error(arm.span.start, message)
-        else this.errorsReported++
-      }
-      let refused = false
-      for (const pattern of arm.patterns) {
-        if (catchAll) unreached(arm, 'an earlier _ matches every value', said)
-        if (pattern.kind === 'wildcard') {
-          catchAll = true
-          continue
-        }
-        // Only a number, a bool or _ is compared: a tuple pattern would
-        // never match.
-        if (pattern.kind === 'tuple') {
-          error(`match cannot compare a tuple pattern yet: compare one field at a time`)
-          refused = true
-          continue
-        }
-        if (pattern.kind === 'binding') {
-          // Said where the name does not clash: a clash is the one error.
-          if (!clashed) error('a name as the whole pattern is not implemented: write _ and use the subject')
-          refused = true
-          unknownCover = true
-          continue
-        }
-        if (pattern.kind === 'variant' || pattern.kind === 'constructor') {
-          const found = this.variantPattern(pattern, subjectType, expr.subject, 'match', error)
-          if (found.unknown) unknownCover = true
-          // A variant's name, or its constructor that only binds names or
-          // _, matches the whole variant: once is enough (#213)
-          const whole = pattern.kind === 'variant' || pattern.elements.every((e) =>
-            e.kind === 'namedShort' || e.pattern.kind === 'binding' || e.pattern.kind === 'wildcard')
-          if (found.index !== null && wholeVariants.has(found.index) && !catchAll) unreached(arm, `an earlier pattern matches ${pattern.type} already`, said)
-          if (found.index !== null && whole) wholeVariants.add(found.index)
-          if (found.index !== null) covered.add(found.index)
-          if (found.bindings === null) refused = true
-          else {
-            twice.push(...boundTwice(pattern, 'match', clashes, error, (at) => this.firstDeclared(at)))
-            bindings.push(...found.bindings)
-          }
-          continue
-        }
-        const value = pattern.value
-        const type = value.kind === 'int' ? comptimeInt(value.value)
-          : value.kind === 'float' ? comptimeFloat(value.value)
-          : value.kind === 'bool' ? primitive('bool')
-          : null
-        const comparable = subject.kind === 'primitive' && (byteSize(subject) ?? 16) <= 8
-        if (!type || !comparable || !typeAssignable(subject, type)) {
-          const shown = type ? typeToString(type) : 'a string'
-          const hint = value.kind === 'string' && isInteger(subject) ? ` — ${notACharacter(value.bytes)}` : ''
-          error(`cannot match ${typeToString(subjectType)} against ${shown}${hint}`)
-          anyRefused = true
-          continue
-        }
-        // A value outside a ranged subject's range would never match: an
-        // error in the source, a dead arm in an instance (#214)
-        if (max !== undefined && value.kind === 'int' && (value.value < 0n || value.value >= BigInt(max)) && inSource) {
-          error(`cannot match ${typeToString(subjectType)} against ${typeToString(type)}: a ${typeToString(subjectType)} is below ${max}, so this arm would never run`)
-          anyRefused = true
-          continue
-        }
-        const key = value.kind === 'int' ? `i${value.value}` : value.kind === 'bool' ? `b${value.value}` : value.kind === 'float' ? `f${value.value}` : ''
-        if (values.has(key) && !catchAll) unreached(arm, `an earlier pattern matches ${key.slice(1)} already`, said)
-        values.add(key)
-      }
-      // An arm of several patterns matches where any of them does, and
-      // binds nothing: which pattern matched is not known in its body.
-      if (arm.patterns.length > 1 && bindings.length > 0 && !refused) {
-        const binding = arm.patterns.find((p) => patternBindings(p, arm.span.start).length > 0)
-        error(`an arm of several patterns binds no names: give ${binding ? patternText(binding) : 'it'} an arm of its own`)
-        refused = true
-      }
-      // A refused pattern still declares the names it would bind, as refused
-      // values: their uses say nothing more.
-      if (refused) {
-        anyRefused = true
-        return onceEach(arm.patterns.flatMap((p) => patternBindings(p, arm.span.start)).map((b) => ({ ...b, type: RECOVERY })), twice)
-      }
-      return onceEach(bindings, twice)
-    })
-    // A match on an enum handles every variant, or has a _ arm.
-    if (subject.kind === 'enum') {
-      const missing = subject.variants.filter((_, k) => !covered.has(k)).map((v) => v.name)
-      if (catchAll || missing.length === 0) this.exhaustive.add(expr)
-      else if (!unknownCover && !this.declared.has(expr)) {
-        this.error(expr.span.start, `match on ${typeToString(subjectType)} does not handle ${spoken(missing)}: add an arm for each, or a _ arm`)
-      }
-      this.declare(expr)
-    } else if (!catchAll && !unknownCover && !anyRefused && subjectType !== RECOVERY && !unresolved(subjectType)) {
-      // Any other match covers every value too (#212): a _ arm, both bools,
-      // or each value of a small ranged subject. Any other subject (a
-      // pointer, a slice, a struct) takes no literal pattern: only _ covers it.
-      const all = subject.kind !== 'primitive' ? false
-        : isBool(subject) ? values.has('btrue') && values.has('bfalse')
-        : max !== undefined && max <= 4096 && Array.from({ length: max }, (_, k) => values.has(`i${k}`)).every(Boolean)
-      // Such a match ends where its every arm does (blockTerminates)
-      if (all) this.exhaustive.add(expr)
-      else if (!this.declared.has(expr)) {
-        const bool = subject.kind === 'primitive' && isBool(subject)
-        this.error(expr.span.start, `match on ${typeToString(subjectType)} does not handle every value: add a _ arm${bool ? ', or an arm for true and one for false' : ''}`)
-      }
-      this.declare(expr)
-    }
-    return armBindings
   }
 
   // A variant pattern, Red or Rgb(r, g, b), on a value of `valueType`: the
@@ -10590,8 +10358,8 @@ class CheckContext {
   // types, null where the pattern is refused (said through `error`).
   // `unknown`: it names no variant of the enum.
   private variantPattern(
-    pattern: AST.MatchPattern & { kind: 'variant' | 'constructor' }, valueType: ResolvedType, value: AST.Expr,
-    context: 'match' | 'if let', error: (message: string) => void,
+    pattern: AST.LetPattern & { kind: 'variant' | 'constructor' }, valueType: ResolvedType, value: AST.Expr,
+    error: (message: string) => void,
   ): { index: number | null; bindings: Binding[] | null; unknown?: true } {
     const e = unwrap(stripMax(valueType))
     if (valueType === RECOVERY) return { index: null, bindings: null }
@@ -10603,17 +10371,15 @@ class CheckContext {
       const sym = this.lookup(pattern.type)
       if (pattern.kind === 'constructor' && sym?.kind === 'type' && unwrap(sym.type).kind === 'tuple') {
         this.recordReference(pattern.type, pattern.span.start)
-        error(context === 'match'
-          ? 'match cannot compare a struct pattern yet: compare one field at a time'
-          : `if let cannot compare a struct pattern yet: take it apart with let ${structPatternHint(pattern)} = ${exprText(value) ?? '...'}`)
+        error(`if let cannot compare a struct pattern yet: take it apart with let ${structPatternHint(pattern)} = ${exprText(value) ?? '...'}`)
         return { index: null, bindings: null }
       }
       const pointee = e.kind === 'pointer' ? unwrap(e.pointee) : null
       if (pointee?.kind === 'enum') {
-        error(`cannot match ${typeToString(valueType)} against the variant pattern ${pattern.type}: match what it points to, ${exprText(value) ?? '...'}.*`)
+        error(`cannot take ${typeToString(valueType)} apart with the variant pattern ${pattern.type}: take apart what it points to, ${exprText(value) ?? '...'}.*`)
         return { index: null, bindings: null }
       }
-      error(`cannot match ${typeToString(valueType)} against the variant pattern ${pattern.type}: only an enum has variants`)
+      error(`cannot take ${typeToString(valueType)} apart with the variant pattern ${pattern.type}: only an enum has variants`)
       return { index: null, bindings: null }
     }
     const index = e.variants.findIndex((v) => v.name === pattern.type)
@@ -10635,15 +10401,8 @@ class CheckContext {
     }
     const fields = variant.fields
     const parts = pattern.elements
-    // A part is a name or _, nothing else.
-    const inner = (part: AST.MatchPatternElement) => (part.kind === 'namedShort' ? null : part.pattern)
-    if (parts.some((part) => {
-      const p = inner(part)
-      return p !== null && p.kind !== 'binding' && p.kind !== 'wildcard'
-    })) {
-      error('a part of a variant pattern is a name or _: compare the value in the arm')
-      return { index, bindings: null }
-    }
+    // A part is a name or _
+    const inner = (part: AST.LetPatternElement) => (part.kind === 'namedShort' ? null : part.pattern)
     const byName = parts.filter((part) => part.kind !== 'positional').length
     if (byName > 0 && byName < parts.length) {
       error('a variant pattern takes its parts all by position or all by name')
@@ -10694,38 +10453,6 @@ class CheckContext {
     // The module's enum, or one alike (a module restates an enum it takes
     // from another, which is the same type: identity is structural)
     if (sym?.kind === 'variant' && sym.index === index && typeEquals(unwrap(sym.type), e)) this.recordReference(name, at)
-  }
-
-  // Runs `check` with an arm's bindings in a scope of its own, which its
-  // body alone sees. A `let` in the body is declared around it, as a let in
-  // the body of a `for` is (letScope). An arm whose patterns are numbers
-  // narrows a variable it matches to below the largest of them (#196).
-  private inArm<T>(expr: AST.MatchExpr, arm: AST.MatchArm, bindings: Binding[], check: () => T): T {
-    let subject = expr.subject
-    while (subject.kind === 'GroupExpr') subject = subject.expr
-    const numbers = arm.patterns.map((p) => (p.kind === 'literal' && p.value.kind === 'int' ? p.value.value : -1n))
-    if (subject.kind === 'IdentExpr' && numbers.length > 0 && numbers.every((n) => n >= 0n)) {
-      // Numbers bind nothing
-      const most = numbers.reduce((a, b) => (b > a ? b : a))
-      return this.withNarrowing(new Map([[subject.name, most + 1n]]), [arm], arm.span.start, check)
-    }
-    if (bindings.length === 0) return check()
-    const prevScope = this.currentScope
-    const scope: Scope = { parent: prevScope, symbols: new Map(), bindings: true }
-    for (const b of bindings) this.bindName(scope, b.name, b.type, arm.span.start, 'match', arm, b.at)
-    this.currentScope = scope
-    try {
-      return check()
-    } finally {
-      this.currentScope = prevScope
-    }
-  }
-
-  inferMatch(expr: AST.MatchExpr): ResolvedType {
-    const valueUsed = !this.statementExprs.has(expr)
-    const bindings = this.checkMatchSubject(expr)
-    const branches: Branch[] = expr.arms.map((arm, i) => this.inArm(expr, arm, bindings[i], () => ({ body: arm.body, type: this.inferBody(arm.body, valueUsed) })))
-    return this.unifyBranches(branches, valueUsed)
   }
 
   inferSizeof(expr: AST.SizeofExpr): ResolvedType {
@@ -11086,7 +10813,7 @@ class CheckContext {
       if (!inCopy && a.funcArg.kind === 'IdentExpr') this.collectFuncEarly(a.funcArg.name)
       const value = inCopy ?? this.evalComptimeArg(name, p, a.funcArg, a.place.replace(/ of '.*'$/, ''), owner)
       if (value?.kind !== 'func') return null
-      if (value.sets || value.shown) {
+      if (value.shown) {
         this.error(a.funcArg.span.start, `${a.place} must be a function declared at module level: a generic type is given no nested function or function of a test`)
         return null
       }
@@ -11630,23 +11357,6 @@ class CheckContext {
       span: expr.span,
     }
     this.calls.set(expr, lowered)
-    // An instance given functions that capture takes their variables, and
-    // gives back those they write (N30): the call passes and assigns them.
-    if (inst.hidden.captures.length > 0) {
-      this.nestedCalls.set(lowered, { callee: lowered.callee.kind === 'IdentExpr' ? lowered.callee.name : inst.name, ...inst.hidden, returns: sig.returns.map((r) => r.type) })
-      const memo = new Map<ResolvedType, number>()
-      const count = (types: readonly ResolvedType[]) => types.reduce((a, t) => Math.min(a + (t === RECOVERY ? 0 : typeRegisters(t, memo)), Number.MAX_SAFE_INTEGER), 0)
-      const params = count(sig.params.map((p) => p.type))
-      const results = count(sig.returns.map((r) => r.type))
-      const taken = params + count(inst.hidden.captures.map((v) => v.type))
-      const given = results + count(inst.hidden.writes.map((v) => v.type))
-      if (params <= MAX_PARAM_REGISTERS && taken > MAX_PARAM_REGISTERS) {
-        this.error(expr.span.start, `the parameters are ${taken} registers with the variables the functions given capture, more than the ${MAX_PARAM_REGISTERS} a wasm function takes — pass a large value by pointer, in ${inst.label}`)
-      }
-      if (results <= MAX_RESULT_REGISTERS && given > MAX_RESULT_REGISTERS) {
-        this.error(expr.span.start, `the results are ${given} registers with the variables the functions given write, more than the ${MAX_RESULT_REGISTERS} a wasm function gives back — give a large value back through a pointer, in ${inst.label}`)
-      }
-    }
     // What the editor shows at the call: the signature of the instance, as
     // this call wrote its types
     this.exprTypes.set(expr.callee, sig)
@@ -12014,17 +11724,18 @@ class CheckContext {
         return null
       }
       this.recordReference(arg.name, arg.span.start)
-      // A nested function is given by its path, with what it captures and
-      // writes, which the instance takes and gives back (N29, N30); a
-      // comptime parameter passed on brings those of the function it was
-      // given, and how it is shown. A function a test declares, or imports
-      // from the host, is called by the name its test gives it, which is
-      // also its name in the instance's key (N37). One a test imports from
-      // another module is that module's function, as a module's import is:
-      // every name of one function makes one instance (8.4).
+      // A function declared in a body, or in a test, is no comptime
+      // argument: what it uses of the function around it has no place in
+      // an instance. A comptime parameter passed on is the function it was
+      // given, and how it is shown. A function a test imports from the host
+      // is called by the name its test gives it, which is also its name in
+      // the instance's key (N37). One a test imports from another module is
+      // that module's function, as a module's import is: every name of one
+      // function makes one instance (8.4).
       if (target.nested) {
-        const sets = target.nested.captures.length > 0 ? target.nested : undefined
-        return { kind: 'func', name: target.nested.path, type: target.type, sets, shown: target.nested.shown }
+        const where = target.nested.parent.kind === 'TestDecl' ? 'a test' : 'a function'
+        this.error(arg.span.start, `${place} of '${callee}' must be a function declared at module level: '${arg.name}' is declared in ${where}`)
+        return null
       }
       const imported = this.testOrigins.get(target)
       const origin = imported === undefined ? null : this.originAt(imported)
@@ -12035,7 +11746,7 @@ class CheckContext {
       }
       const ofTest = this.testFuncNames.get(target)
       if (ofTest) return { kind: 'func', name: ofTest.name, type: target.type, shown: ofTest.shown }
-      return { kind: 'func', name: target.alias ?? arg.name, type: target.type, sets: target.sets, shown: target.shown }
+      return { kind: 'func', name: target.alias ?? arg.name, type: target.type, shown: target.shown }
     }
     const ast = this.typeApplied(arg)
     if (!ast) {
@@ -12134,7 +11845,6 @@ class CheckContext {
       chain,
       owner,
       requests: [],
-      hidden: hiddenCaptures(held),
       askedBy: { module: false, program: false, tests: new Set() },
     }
     requester?.requests.push(inst)
@@ -12288,7 +11998,7 @@ class CheckContext {
       const value = inst.args[i]
       if (value.kind !== 'func') return
       const name = param.ident as string
-      const sym: Symbol = { kind: 'func', type: value.type, alias: value.name, sets: value.sets, shown: value.shown }
+      const sym: Symbol = { kind: 'func', type: value.type, alias: value.name, shown: value.shown }
       scope.symbols.set(name, sym)
       // For the editor: the parameter is defined at its name, which stands
       // after the `comptime` its span starts with.
@@ -12299,7 +12009,7 @@ class CheckContext {
   // Inside an instance a value parameter's name, where it is read, is already
   // its number (bindTypes). The name is still declared, as a def of the
   // number beside the parameters, so that the rules about names see it: a
-  // `let`, a loop or a match arm cannot bind it again, and it cannot be
+  // `let`, a loop or an if let cannot bind it again, and it cannot be
   // assigned to (D14).
   private bindComptimeValues(inst: Instance, scope: Scope): void {
     const comptimeParams = genericParams(inst.of).filter((p) => p.comptime)
@@ -12372,7 +12082,6 @@ class CheckContext {
       chain: { size: 1, keySize: 0, stopped: false },
       owner: this,
       requests: [],
-      hidden: hiddenCaptures(held),
       askedBy: { module: false, program: false, tests: new Set() },
       probe: true,
     }
@@ -12802,15 +12511,13 @@ class CheckContext {
   // each in its body, computed where it is declared (N13): the variables seen
   // there that its body names, and the captures of the nested functions and
   // comptime function parameters seen there that it calls or gives.
-  private captureSets(decl: AST.FuncDecl): CaptureSets & { named: Map<number, number[]>; hidden: Set<number> } {
-    const uses = this.captureUses(decl)
-    return { ...this.orderCaptures(uses), named: uses.named }
+  private captureSets(decl: AST.FuncDecl): CaptureSets {
+    return this.orderCaptures(this.captureUses(decl))
   }
 
   // What a nested function's body uses by itself (see captureSets): the
   // variables it names and assigns, and the capture sets of the functions
-  // it calls or gives, which may still grow where it is one of a block's
-  // nested functions (see declareGroup)
+  // declared before it that it calls
   private captureUses(decl: AST.FuncDecl): CaptureUses {
     const names = namesInBody(decl.body)
     // A name the function declares itself, where that declaration is seen,
@@ -12849,81 +12556,24 @@ class CheckContext {
   }
 
   // What a function captures and writes: what its body uses, and what the
-  // functions it calls or gives capture and write as they stand now. In
-  // order: the variables of its own functions, outer first and each in the
-  // order its text declares them, then those an instance's comptime function
-  // parameters bring, in the instance's order.
-  private orderCaptures(uses: CaptureUses): CaptureSets & { hidden: Set<number> } {
+  // functions it calls capture and write. In order: the variables of its own
+  // functions, outer first and each in the order its text declares them.
+  private orderCaptures(uses: CaptureUses): CaptureSets {
     const used = new Map(uses.used)
     const written = new Set(uses.written)
     for (const sets of uses.called) {
       for (const v of sets.captures) if (!used.has(v.id)) used.set(v.id, v)
       for (const v of sets.writes) written.add(v.id)
     }
-    const chain = new Set<FuncFrame>()
-    for (let f = this.frame; f; f = f.parent) chain.add(f)
-    const hiddenOrder = this.frame ? [...chain].at(-1)?.instance?.hidden.captures ?? [] : []
-    const hidden = new Set<number>()
     const key = (v: CapturedVar): [number, number] => {
       const info = this.varById.get(v.id)
-      if (info && chain.has(info.frame)) return [info.frame.depth, info.at]
-      hidden.add(v.id)
-      return [Number.MAX_SAFE_INTEGER, hiddenOrder.findIndex((h) => h.id === v.id)]
+      return info ? [info.frame.depth, info.at] : [Number.MAX_SAFE_INTEGER, 0]
     }
     const keyed = [...used.values()].map((v) => ({ v, k: key(v) }))
     keyed.sort((a, b) => a.k[0] - b.k[0] || a.k[1] - b.k[1])
     const captures = keyed.map(({ v }) => v)
-    return { captures, writes: captures.filter((v) => written.has(v.id)), hidden }
+    return { captures, writes: captures.filter((v) => written.has(v.id)) }
   }
-
-  // Declares the nested functions of a block where the first of them stands
-  // (N5): each is seen from there to the end of the block, so they call each
-  // other in any order. Each captures and writes what its body uses and what
-  // the functions it calls capture and write, through any chain of calls,
-  // itself included: the least sets that hold that, reached by growing them
-  // until none grows. All their bodies are checked there, with the variables
-  // and narrowings seen at the first of them; what the body of a later one is
-  // told is said where that one stands (toldLater).
-  private declareGroup(group: readonly AST.FuncDecl[]): void {
-    const fresh = !this.nestedFuncs.has(group[0])
-    // What a later one is told is kept for where it stands
-    const told = (i: number, step: () => void) => {
-      const errors = this.errors.length
-      const warnings = this.warnings.length
-      step()
-      if (i === 0) return
-      const kept = this.toldLater.get(group[i]) ?? { errors: [], warnings: [] }
-      kept.errors.push(...this.errors.splice(errors))
-      kept.warnings.push(...this.warnings.splice(warnings))
-      this.toldLater.set(group[i], kept)
-    }
-    const members: NestedFunc[] = []
-    for (const [i, decl] of group.entries()) told(i, () => members.push(this.declareNested(decl, { captures: [], writes: [], hidden: new Set() }, group[0])))
-    if (fresh) {
-      const uses = group.map((decl) => this.captureUses(decl))
-      for (let grew = true; grew; ) {
-        grew = false
-        for (const [i, nested] of members.entries()) {
-          const next = this.orderCaptures(uses[i])
-          if (next.captures.length !== nested.captures.length || next.writes.length !== nested.writes.length) grew = true
-          nested.captures = next.captures
-          nested.writes = next.writes
-          nested.hidden = next.hidden
-        }
-      }
-      for (const [i, nested] of members.entries()) told(i, () => this.checkCaptureRegisters(nested))
-    }
-    for (const [i, nested] of members.entries()) told(i, () => this.checkFuncBody(nested.decl, nested))
-  }
-
-  // What the body of a nested function after the first of its block was
-  // told, checked where the first stands (declareGroup), to be said where it
-  // stands, in the order of the source
-  private readonly toldLater = new Map<AST.FuncDecl, { errors: TypeError[]; warnings: TypeError[] }>()
-
-  // The nested functions declared directly in a block being checked, in
-  // order, by each of them (see inBlock)
-  private readonly groups = new WeakMap<AST.FuncDecl, readonly AST.FuncDecl[]>()
 
   // Its wasm function takes its parameters and the registers of what it
   // captures, and gives back its results and those of what it writes (N40)
@@ -12945,7 +12595,7 @@ class CheckContext {
 
   // Declares a nested function in the scope being checked (N5 to N10, N13,
   // N40), once: met again (a block checked twice), it is the same function.
-  private declareNested(decl: AST.FuncDecl, sets: CaptureSets & { hidden: Set<number> } = this.captureSets(decl), first = decl): NestedFunc {
+  private declareNested(decl: AST.FuncDecl): NestedFunc {
     const known = this.nestedFuncs.get(decl)
     if (known) {
       if (!known.unbound) this.currentScope.symbols.set(known.name, known.sym)
@@ -12979,9 +12629,12 @@ class CheckContext {
     if (!this.currentInstance) for (const { at, message } of this.signatureNameErrors(decl)) this.error(at, message)
     const type = this.resolveSignature(decl.signature)
     const sym: Symbol & { kind: 'func' } = { kind: 'func', type }
+    // What it captures is computed before its name is seen: a call of
+    // itself adds nothing to it.
+    const sets = this.captureSets(decl)
     const nested: NestedFunc = {
       decl, name, path: `${frame.path}.${name}`, shown: `${frame.shownPath}.${name}`, type,
-      captures: sets.captures, writes: sets.writes, hidden: sets.hidden, parent: frame.owner, nameAt, sym, first,
+      captures: sets.captures, writes: sets.writes, parent: frame.owner, nameAt, sym,
     }
     sym.nested = nested
     sym.sets = nested
@@ -13009,7 +12662,7 @@ class CheckContext {
   }
 
   // A `func` statement in a body (N1 to N4)
-  private checkNestedDecl(decl: AST.FuncDecl | AST.TypeFuncDecl): void {
+  private checkNestedDecl(decl: AST.FuncDecl | AST.TypeFuncDecl, capturesNothing?: (nested: NestedFunc) => void): void {
     const where = this.frame?.inTest ? 'a test' : 'a function'
     if (decl.kind === 'TypeFuncDecl') {
       this.error(decl.span.start, `a generic type is declared at module level, not inside ${where}`)
@@ -13027,17 +12680,21 @@ class CheckContext {
       this.error(decl.span.start, `a function declared in ${body} needs a name: func name(x: T) -> R => ...`)
       return
     }
-    // The first nested function of its block declares them all (N5); a
-    // later one says where it stands what its body was told
-    const group = this.groups.get(decl) ?? [decl]
-    if (group[0] === decl) {
-      this.declareGroup(group)
+    // A nested function declares none of its own: it is declared beside it
+    // instead, in the function or test around it.
+    const inside = this.frame?.nested
+    if (inside) {
+      const around = this.frame?.parent?.kind === 'test' ? 'the test' : 'the function'
+      this.error(this.funcNameAt(decl), `a nested function cannot declare a function: declare '${decl.ident}' before '${inside.name}', in ${around} around it`)
+      // Known by name all the same, so that its calls say nothing more.
+      if (!this.lookup(decl.ident)) this.currentScope.symbols.set(decl.ident, { kind: 'func', type: this.resolveSignature(decl.signature) })
       return
     }
-    const told = this.toldLater.get(decl)
-    this.toldLater.delete(decl)
-    for (const e of told?.errors ?? []) if (!this.errors.some((k) => k.offset === e.offset && k.message === e.message)) this.errors.push(e)
-    for (const w of told?.warnings ?? []) if (!this.warnings.some((k) => k.offset === w.offset && k.message === w.message)) this.warnings.push(w)
+    // Each is declared where it stands, and seen from there to the end of
+    // its block: it calls itself and those declared before it (N5).
+    const nested = this.declareNested(decl)
+    capturesNothing?.(nested)
+    this.checkFuncBody(nested.decl, nested)
   }
 
   // Checks the statements of a block in a scope of its own where it
@@ -13050,8 +12707,6 @@ class CheckContext {
     this.currentScope = block
     try {
       if (!stmts.some((st) => st.kind === 'FuncDecl' || st.kind === 'TypeFuncDecl')) return check()
-      const group = nestedGroup(stmts)
-      for (const decl of group) this.groups.set(decl, group)
       this.currentScope = { parent: block, symbols: new Map(), bindings: true }
       return check()
     } finally {
@@ -13121,7 +12776,7 @@ class CheckContext {
         const target = (node as AST.AssignmentStmt).target
         return targetRoot(target)?.name === name && !!type && assignsItsRoot(target, type)
       }
-      if (n.kind === 'SetStmt') return setPatternNames((node as AST.SetStmt).pattern).some((p) => p.name === name)
+      if (n.kind === 'PatternAssign') return setPatternNames((node as AST.PatternAssign).pattern).some((p) => p.name === name)
       if (n.kind !== 'CallExpr') return false
       const call = node as AST.CallExpr
       if (call.callee.kind === 'IdentExpr' && writes(call.callee.name)) return true
@@ -13174,14 +12829,14 @@ class CheckContext {
       if (funcs.length === 0) continue
       const before = funcs.some((e) => e.from > at && at >= e.block.start && at < e.block.end)
       return before
-        ? `'${name}' is used before its declaration: the nested functions of a block are seen from the first of them to the end of the block`
+        ? `'${name}' is used before its declaration: a nested function is seen from its declaration to the end of its block, so it calls itself and those declared before it`
         : `'${name}' is seen only in the block it is declared in`
     }
     for (let child = this.frame, f = child?.parent ?? null; child && f; child = f, f = f.parent) {
-      const first = child.nested?.first
-      if (first === undefined) continue
-      if ((this.ownNames(f).get(name) ?? []).some((e) => e.func === null && e.at > first.span.start)) {
-        return `'${name}' is declared after '${first.ident}': the nested functions of a block use only the variables declared before the first of them`
+      const decl = child.nested?.decl
+      if (decl === undefined) continue
+      if ((this.ownNames(f).get(name) ?? []).some((e) => e.func === null && e.at > decl.span.start)) {
+        return `'${name}' is declared after '${decl.ident}': a nested function uses only the variables declared before it`
       }
     }
     return null
@@ -13464,7 +13119,6 @@ class CheckContext {
 // The names inferBuiltin answers to. What is asked of a name before a call
 // of it is inferred (whether x.sqrt() can be the call sqrt(x)) is asked here.
 export const BUILTIN_NAMES: ReadonlySet<string> = new Set([
-  'memcpy',
   'sqrt', 'ceil', 'floor', 'trunc', 'nearest', 'copysign',
   'min', 'max', 'abs',
   'clz', 'ctz', 'popcnt',
@@ -15095,7 +14749,7 @@ function castProblem(from: ResolvedType, to: ResolvedType): string | null {
   // is one of its values.
   if (f.kind === 'enum' || t.kind === 'enum') {
     if (f.kind === 'enum' && t.kind === 'enum' && typeEquals(f, t)) return null
-    return f.kind === 'enum' ? `${cannot}: an enum is no number; match on it` : `${cannot}: an enum value is made by naming its variant`
+    return f.kind === 'enum' ? `${cannot}: an enum is no number; take it apart with if let` : `${cannot}: an enum value is made by naming its variant`
   }
   // 0 is none for an optional slice, as it is for an optional pointer.
   if (f.kind === 'comptime_int' && f.value === 0n && t.kind === 'slice' && t.optional) return null
@@ -15247,16 +14901,25 @@ function unsignedLimit(t: ResolvedType): bigint | null {
   return Number.isFinite(bits) && bits > 0 ? 1n << BigInt(bits) : null
 }
 
-// One branch of an if or match, with the type of its value.
+// One branch of an if, with the type of its value.
 type Branch = { body: AST.FuncBody | AST.Expr; type: ResolvedType }
 
 // A name a pattern binds: its type, and where it is written
 type Binding = { name: string; type: ResolvedType; at: number }
 
-// The matches on an enum that handle every variant, or have a _ arm: no
-// value falls through one (exprTerminates). A check keeps its own
+// The if let chains with no else that take every variant of an enum apart:
+// no value falls through one (exprTerminates). A check keeps its own
 // (CheckContext.exhaustive).
-type Exhaustive = { has(match: AST.MatchExpr): boolean }
+type Exhaustive = { has(chain: AST.IfExpr): boolean }
+
+// The branches of an if that always runs one of them: one with an else, or
+// a chain of if lets that takes every variant of an enum apart. Null for
+// any other, which may run none.
+function completeBranches(expr: AST.IfExpr, exhaustive: Exhaustive): AST.Block[] | null {
+  const branches = [expr.thenBranch, ...expr.elifs.map((elif) => elif.thenBranch)]
+  if (expr.else_) return [...branches, expr.else_]
+  return exhaustive.has(expr) ? branches : null
+}
 
 // Whether a branch's value is an array literal with no type of its own that
 // is to be laid out in memory as the pointer or slice the branches are.
@@ -15443,8 +15106,8 @@ function namesInBody(body: AST.FuncBody): BodyNames {
         else walk(a.value)
         return
       }
-      case 'SetStmt': {
-        const st = node as AST.SetStmt
+      case 'PatternAssign': {
+        const st = node as AST.PatternAssign
         for (const { name, at } of setPatternNames(st.pattern)) {
           add(name, at)
           names.targets.push({ root: name, target: null })
@@ -15482,7 +15145,7 @@ function namesInBody(body: AST.FuncBody): BodyNames {
 // those uses: not a parameter, a named result or a `let` of the function or
 // of a nested function the use is in (all seen in the whole of their
 // function), nor a nested function declared in one of them, nor the
-// binding of a `for`, an `if let`, an `elif let` or a match arm around the
+// binding of a `for`, an `if let` or an `elif let` around the
 // use. Method names and assignment roots count too, with no offset of their
 // own.
 function freeNamesOf(decl: AST.FuncDecl): Map<string, number[]> {
@@ -15498,16 +15161,7 @@ function freeNamesOf(decl: AST.FuncDecl): Map<string, number[]> {
     for (const n of names) more.add(n)
     return more
   }
-  const matchedNames = (p: AST.MatchPattern, found: string[] = []): string[] => {
-    if (p.kind === 'binding') found.push(p.name)
-    else if (p.kind === 'constructor' || p.kind === 'tuple') {
-      for (const e of p.elements) {
-        if (e.kind === 'namedShort') found.push(e.field)
-        else matchedNames(e.pattern, found)
-      }
-    }
-    return found
-  }
+  const matchedNames = (p: AST.LetPattern): string[] => patternBindings(p).map((b) => b.name)
   // The names a function declares for the whole of itself: its parameters,
   // named results, lets, and the nested functions declared in it
   const functionNames = (d: AST.FuncDecl): string[] => {
@@ -15553,8 +15207,8 @@ function freeNamesOf(decl: AST.FuncDecl): Map<string, number[]> {
         else walk(a.value, bound)
         return
       }
-      case 'SetStmt': {
-        const st = node as AST.SetStmt
+      case 'PatternAssign': {
+        const st = node as AST.PatternAssign
         for (const { name, at } of setPatternNames(st.pattern)) use(name, bound, at)
         walk(st.value, bound)
         return
@@ -15597,11 +15251,6 @@ function freeNamesOf(decl: AST.FuncDecl): Map<string, number[]> {
         }
         return
       }
-      case 'MatchArm': {
-        const arm = node as AST.MatchArm
-        walk(arm.body, with_(bound, arm.patterns.flatMap((p) => matchedNames(p))))
-        return
-      }
     }
     for (const child of codeEntries(node)) walk(child, bound)
   }
@@ -15642,14 +15291,8 @@ function ownNamesOf(
       }
     }
   }
-  const matched = (p: AST.MatchPattern, at: number, block: AST.Span) => {
-    if (p.kind === 'binding') add(p.name, p.span?.start ?? at, block)
-    else if (p.kind === 'constructor' || p.kind === 'tuple') {
-      for (const e of p.elements) {
-        if (e.kind === 'namedShort') add(e.field, e.span?.start ?? at, block)
-        else matched(e.pattern, at, block)
-      }
-    }
+  const matched = (p: AST.LetPattern, at: number, block: AST.Span) => {
+    for (const b of patternBindings(p, at)) add(b.name, b.at, block)
   }
   const walk = (node: unknown, block: AST.Span): void => {
     if (Array.isArray(node)) {
@@ -15666,15 +15309,9 @@ function ownNamesOf(
       }
       case 'TypeFuncDecl':
         return
-      case 'Block': {
-        const b = node as AST.Block
-        const from = nestedGroup(b.stmts)[0]?.span.start
-        for (const st of b.stmts) {
-          if (st.kind === 'FuncDecl' && st.ident && from !== undefined && !isGenericDecl(st)) add(st.ident, nameAt(st), b.span, st, from)
-          else walk(st, b.span)
-        }
+      case 'Block':
+        for (const st of (node as AST.Block).stmts) walk(st, (node as AST.Block).span)
         return
-      }
       case 'LetStmt':
         pattern((node as AST.LetStmt).pattern, block)
         break
@@ -15687,17 +15324,12 @@ function ownNamesOf(
         if (p) matched(p, (node as AST.IfExpr).span.start, block)
         break
       }
-      case 'MatchArm':
-        for (const p of (node as AST.MatchArm).patterns) matched(p, (node as AST.MatchArm).span.start, block)
-        break
     }
     for (const child of codeEntries(node)) walk(child, block)
   }
   if (Array.isArray(body)) {
-    const items = body as readonly AST.TestItem[]
-    const from = nestedGroup(items.filter((item): item is AST.FuncDecl => item.kind === 'FuncDecl'))[0]?.span.start
-    for (const item of items) {
-      if (item.kind === 'FuncDecl' && item.ident && from !== undefined && !isGenericDecl(item)) add(item.ident, nameAt(item), span, item, from)
+    for (const item of body as readonly AST.TestItem[]) {
+      if (item.kind === 'FuncDecl' && item.ident && !isGenericDecl(item)) add(item.ident, nameAt(item), span, item)
       else if (STATEMENT_KINDS.has(item.kind)) walk(item, span)
     }
   } else {
@@ -15706,16 +15338,16 @@ function ownNamesOf(
   return names
 }
 
-// The nested functions a block declares, in order: those that are seen
-// from the first of them to the end of the block, and call each other in
-// any order (N5). One without a name, or generic, is refused and none.
-function nestedGroup(stmts: readonly AST.Statement[]): AST.FuncDecl[] {
-  return stmts.filter((st): st is AST.FuncDecl => st.kind === 'FuncDecl' && !!st.ident && !isGenericDecl(st))
+// Whether an if may run one of its branches whatever happens, before it is
+// checked: it has an else, or each branch takes a variant apart, and they
+// may name every variant between them (checkIfChain).
+function mayComplete(expr: AST.IfExpr): boolean {
+  return !!expr.else_ || [expr, ...expr.elifs].every((arm) => arm.pattern && arm.pattern.kind !== 'binding')
 }
 
 // The kinds of statement, which a test's body holds among its declarations
 const STATEMENT_KINDS: ReadonlySet<string> = new Set<AST.Statement['kind']>([
-  'LetStmt', 'SetStmt', 'WhileStmt', 'ForStmt', 'LoopStmt', 'ReturnStmt', 'BreakStmt',
+  'LetStmt', 'PatternAssign', 'WhileStmt', 'ForStmt', 'LoopStmt', 'ReturnStmt', 'BreakStmt',
   'DeferStmt', 'ContinueStmt', 'AssertStmt', 'AssignmentStmt', 'ExpressionStmt',
 ])
 
@@ -15751,7 +15383,7 @@ function groupedExpr(expr: AST.Expr): AST.Expr | null {
   return null
 }
 
-// What a name a `for`, an `if let` or a match arm cannot bind is, as the
+// What a name a `for` or an `if let` cannot bind is, as the
 // error says: a variable, a `def` or `data` block, or a comptime function
 // parameter. Null for a name it can hide: a function's.
 function takenName(sym: Symbol): string | null {
@@ -15765,7 +15397,6 @@ function takenName(sym: Symbol): string | null {
     case 'local':
       return sym.binding === 'loop' ? 'a loop variable in scope'
         : sym.binding === 'if let' ? 'an if let binding in scope'
-        : sym.binding === 'match' ? 'a match binding in scope'
         : 'a variable in scope'
     case 'def':
       return sym.valueParam ? 'a comptime value parameter' : sym.value.kind === 'data_ptr' ? 'a data block' : 'a def'
@@ -15777,25 +15408,10 @@ function takenName(sym: Symbol): string | null {
   }
 }
 
-// The variables an instance takes for the functions given for its comptime
-// function parameters (N30): those the first one captures in its order, then
-// those of the next not listed yet, and so on; and of them those some given
-// function writes, in the same order.
-function hiddenCaptures(args: readonly ComptimeValue[]): CaptureSets {
-  const captures: CapturedVar[] = []
-  const written = new Set<number>()
-  for (const arg of args) {
-    if (arg.kind !== 'func' || !arg.sets) continue
-    for (const v of arg.sets.captures) if (!captures.some((c) => c.id === v.id)) captures.push(v)
-    for (const v of arg.sets.writes) written.add(v.id)
-  }
-  return { captures, writes: captures.filter((v) => written.has(v.id)) }
-}
-
 // A name a pattern binds twice, `Rgb(r, r, _)`, is refused as a name that
 // clashes is, said through `error`; the names given back are declared once,
 // as refused values (onceEach).
-function boundTwice(pattern: AST.MatchPattern, kind: BindingKind, clashes: Set<string>, error: (message: string) => void, where: (at: number) => string): string[] {
+function boundTwice(pattern: AST.LetPattern, kind: BindingKind, clashes: Set<string>, error: (message: string) => void, where: (at: number) => string): string[] {
   const first = new Map<string, number>()
   const twice: string[] = []
   for (const { name, at } of patternBindings(pattern)) {
@@ -15806,8 +15422,7 @@ function boundTwice(pattern: AST.MatchPattern, kind: BindingKind, clashes: Set<s
     }
     if (clashes.has(name) || twice.includes(name)) continue
     twice.push(name)
-    const what = kind === 'if let' ? 'an if let binding' : 'a match binding'
-    error(`'${name}' is already declared: ${what} cannot reuse the name of another in its pattern${where(seen)}`)
+    error(`'${name}' is already declared: an if let binding cannot reuse the name of another in its pattern${where(seen)}`)
   }
   return twice
 }
@@ -15826,39 +15441,24 @@ function onceEach<B extends { name: string; type: ResolvedType }>(bindings: B[],
 }
 
 // A pattern as it is written, for a message
-function patternText(pattern: AST.MatchPattern): string {
-  const part = (e: AST.MatchPatternElement) => (e.kind === 'namedShort' ? `${e.field}:` : e.kind === 'named' ? `${e.field}: ${patternText(e.pattern)}` : patternText(e.pattern))
-  switch (pattern.kind) {
-    case 'binding':
-      return pattern.name
-    case 'variant':
-      return pattern.type
-    case 'constructor':
-      return `${pattern.type}(${pattern.elements.map(part).join(', ')})`
-    case 'tuple':
-      return `(${pattern.elements.map(part).join(', ')})`
-    case 'wildcard':
-      return '_'
-    case 'literal':
-      return pattern.value.kind === 'int' ? String(pattern.value.value) : pattern.value.kind === 'float' ? String(pattern.value.value) : pattern.value.kind === 'bool' ? String(pattern.value.value) : '...'
-  }
-}
 
 // The let pattern that takes apart what a struct pattern names: (x, y)
-function structPatternHint(pattern: AST.MatchPattern & { kind: 'constructor' }): string {
+function structPatternHint(pattern: AST.LetPattern & { kind: 'constructor' }): string {
   return `(${pattern.elements.map((e, i) => (e.kind === 'positional' ? (e.pattern.kind === 'binding' ? e.pattern.name : `_${i}`) : `${e.field}:`)).join(', ')})`
 }
 
-// The names a match pattern binds, wherever they are in it, with where each
-// is defined: where the name stands, a field written alone's too (`at`, where
-// its arm starts, for a pattern made without places)
-function patternBindings(pattern: AST.MatchPattern, at = 0): { name: string; at: number }[] {
+// The names an if let pattern binds, with where each is defined: where the
+// name stands, a field written alone's too (`at`, where its branch starts,
+// for a pattern made without places)
+function patternBindings(pattern: AST.LetPattern, at = 0): { name: string; at: number }[] {
   switch (pattern.kind) {
     case 'binding':
       return [{ name: pattern.name, at: pattern.span?.start ?? at }]
     case 'constructor':
-    case 'tuple':
-      return pattern.elements.flatMap((e) => (e.kind === 'namedShort' ? [{ name: e.field, at: e.span?.start ?? at }] : patternBindings(e.pattern, at)))
+      return pattern.elements.flatMap((e) => {
+        const b = partBinding(e)
+        return b ? [{ name: b.name, at: e.kind === 'namedShort' ? (e.span?.start ?? at) : b.at }] : []
+      })
     default:
       return []
   }
@@ -15933,16 +15533,12 @@ function namedLiteral(expr: AST.Expr): boolean {
 }
 
 // Whether a named literal is the value of `expr`, or the value of one of the
-// branches of an if or a match `expr` is.
+// branches of an if `expr` is.
 function givesNamedLiteral(expr: AST.Expr): boolean {
   const value = ungrouped(expr)
   if (value.kind === 'IfExpr') {
     const bodies = [value.thenBranch, ...value.elifs.map((elif) => elif.thenBranch), value.else_]
     return bodies.some((body) => body !== null && bodyGivesNamedLiteral(body))
-  }
-  if (value.kind === 'MatchExpr') {
-    return value.arms.some((arm) =>
-      arm.body.kind === 'Block' || arm.body.kind === 'ArrowBody' ? bodyGivesNamedLiteral(arm.body) : givesNamedLiteral(arm.body))
   }
   return namedLiteral(value)
 }
@@ -16159,29 +15755,22 @@ function projectBranches(expr: AST.Expr, path: number[], exits: (body: AST.FuncB
     const e = projectBranches(b.expr, path, exits)
     return e && { ...b, expr: e }
   }
-  if (u.kind === 'IfExpr' && u.else_) {
+  // An if with an else, or a chain of variant patterns that may name every
+  // variant (mayComplete)
+  if (u.kind === 'IfExpr' && mayComplete(u)) {
     const then = block(u.thenBranch)
     const elifs = u.elifs.map((elif) => {
       const b = block(elif.thenBranch)
       return b && { ...elif, thenBranch: b }
     })
-    const otherwise = block(u.else_)
-    if (!then || !otherwise || elifs.some((b) => !b)) return null
+    const otherwise = u.else_ ? block(u.else_) : null
+    if (!then || (u.else_ && !otherwise) || elifs.some((b) => !b)) return null
     return { ...u, thenBranch: then, elifs: elifs as AST.ElifBranch[], else_: otherwise }
-  }
-  if (u.kind === 'MatchExpr') {
-    const arms = u.arms.map((arm) => {
-      const b = arm.body.kind === 'Block' || arm.body.kind === 'ArrowBody' ? body(arm.body)
-        : exits(arm.body) ? arm.body : projectBranches(arm.body as AST.Expr, path, exits)
-      return b && { ...arm, body: b }
-    })
-    if (arms.some((a) => !a)) return null
-    return { ...u, arms: arms as AST.MatchArm[] }
   }
   return null
 }
 
-// Each value of `l op r` where one of them is an if or a match of constants,
+// Each value of `l op r` where one of them is an if of constants,
 // computed exactly; null where one can't be (a quotient by 0), or there
 // would be too many.
 // Whether an array literal with no type of its own is a part of a type
@@ -16346,18 +15935,9 @@ function bodyTerminates(body: AST.FuncBody | AST.Expr, exhaustive: Exhaustive): 
 }
 
 function exprTerminates(expr: AST.Expr, exhaustive: Exhaustive): boolean {
-  if (expr.kind === 'IfExpr') {
-    return !!expr.else_ && bodyTerminates(expr.thenBranch, exhaustive) &&
-      expr.elifs.every(e => bodyTerminates(e.thenBranch, exhaustive)) && bodyTerminates(expr.else_, exhaustive)
-  }
-  if (expr.kind === 'MatchExpr') {
-    // Every arm returns, and some arm catches everything (a wildcard or a bare
-    // binding), so no value falls through.
-    // A match on an enum that handles every variant does too (exhaustive).
-    const catchAll = exhaustive.has(expr) || expr.arms.some(arm => arm.patterns.some(p => p.kind === 'wildcard' || p.kind === 'binding'))
-    return catchAll && expr.arms.every(arm => bodyTerminates(arm.body, exhaustive))
-  }
-  return false
+  if (expr.kind !== 'IfExpr') return false
+  const branches = completeBranches(expr, exhaustive)
+  return !!branches && branches.every((b) => bodyTerminates(b, exhaustive))
 }
 
 // Whether a loop body contains a break for that loop (not for a nested loop).
@@ -16399,8 +15979,6 @@ function breaksOut(body: AST.FuncBody): boolean {
       visitBody(e.thenBranch)
       for (const elif of e.elifs) visitBody(elif.thenBranch)
       if (e.else_) visitBody(e.else_)
-    } else if (e.kind === 'MatchExpr') {
-      for (const arm of e.arms) visitBody(arm.body)
     }
   }
   visitBody(body)
