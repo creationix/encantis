@@ -998,6 +998,21 @@ export function typecheckProgram(
       const at = memory.ctx.memoryAt as number
       ctx.error(ctx.memoryAt, `${MEMORY_TWICE}${memory.ctx.firstDeclared(at, ctx.shownFile(memory.path))}`)
     }
+    // So is all the data placed in it: an entry overlaps none of another
+    // module's either
+    if (build.has(path)) {
+      for (const mine of ctx.placedData) {
+        if (mine.end <= mine.at) continue
+        for (const earlier of checked) {
+          if (!build.has(earlier.path)) continue
+          const other = earlier.ctx.placedData.find((p) => p.end > p.at && mine.at < p.end && p.at < mine.end)
+          if (other) {
+            ctx.error(mine.offset, `cannot place ${mine.name} at ${mine.at}: it overlaps ${other.name}, at ${other.at} to ${other.end}, in ${ctx.shownFile(earlier.path)}`)
+            break
+          }
+        }
+      }
+    }
     checked.push({ path, ctx, module: loaded.module })
     const grown = drain()
     for (const earlier of checked) {
@@ -1743,7 +1758,13 @@ class CheckContext {
     this.settleNones()
     this.placeInferredStrings()
     const from = Math.min(this.literalsSettled, this.pendingLiterals.length)
-    for (const { expr } of this.pendingLiterals.slice(from)) {
+    for (const { id, expr } of this.pendingLiterals.slice(from)) {
+      // A sequence in memory of what has no size is refused, inferred as
+      // written: its elements would have no addresses of their own
+      const target = this.types.get(typeKey(id, 'DataTarget'))
+      if (target?.kind === 'array' && !unresolved(target.element) && byteSize(target.element) === 0) {
+        this.error(expr.span.start, `${typeToString(target)} is a sequence in memory of ${typeToString(target.element)}, which has no size: its elements would have no addresses of their own`)
+      }
       for (const leaf of this.literalLeaves(expr)) {
         if (this.constants.has(leaf)) continue
         const value = this.evalComptimeExpr(leaf, true)
@@ -3068,8 +3089,10 @@ class CheckContext {
     if (decl.at) this.placeData(decl)
   }
 
-  // Entries placed with `data name @ address` in this module, by address
-  private placedData: { at: number; end: number; name: string }[] = []
+  // Entries placed with `data name @ address` in this module, by address,
+  // each with the offset of its address: the program checks them against
+  // the other modules' (one memory holds them all)
+  placedData: { at: number; end: number; name: string; offset: number }[] = []
 
   // `data name @ address` (reference 3.2): the address is a constant, the
   // entry lies in a 4 GiB memory, starts at a multiple of its alignment and
@@ -3105,7 +3128,7 @@ class CheckContext {
       this.error(at.span.start, `cannot place ${decl.ident} at ${address}: it overlaps ${other.name}, at ${other.at} to ${other.end}`)
       return
     }
-    this.placedData.push({ at: start, end, name: decl.ident })
+    this.placedData.push({ at: start, end, name: decl.ident, offset: at.span.start })
     pending.at = start
     pending.size = size
   }
@@ -3541,6 +3564,15 @@ class CheckContext {
 
   // What a literal laid out in memory for `expected` holds: its elements,
   // the literals it lays out apart, its count.
+  // A literal's address is no !*T: only nullable() converts into one, which
+  // traps where the address is 0. Said once for a literal.
+  private refuseNullableLiteral(expr: AST.Expr, expected: ResolvedType): void {
+    const want = unwrap(expected)
+    if (want.kind !== 'pointer' || !want.nullable || this.nullableRefused.has(expr.span.end)) return
+    this.nullableRefused.add(expr.span.end)
+    this.error(expr.span.start, `cannot assign ${typeToString(unwrapOptional(want))} to ${typeToString(expected)}: write nullable(p), which traps where the address is 0`)
+  }
+
   private checkDataLiteralParts(expr: AST.Expr, expected: ResolvedType, arrType: ArrayRT, prefix: string): void {
     // A name for a pointer or a slice is the type it names (see checkExpr).
     const shape = unwrap(expected)
@@ -3604,6 +3636,7 @@ class CheckContext {
             if (scalar && (literal.kind === 'ArrayExpr' || literal.kind === 'RepeatExpr')) {
               this.error(elem.span.start, `${prefix}cannot assign ${typeToString(this.inferExpr(elem))} to ${typeToString(innerType)}`)
             }
+            this.refuseNullableLiteral(literal, innerType)
             this.validateDataLiteralRange(elem, innerType)
             this.checkStringElements(elem, innerType, counted, prefix)
             this.exprTypes.set(elem, innerType)
@@ -3619,6 +3652,7 @@ class CheckContext {
         : pointee?.kind === 'array' ? this.peelArraySize(pointee)
         : null
       const element = innerType && unwrap(innerType)
+      if (innerType) this.refuseNullableLiteral(ungrouped(expr.value), innerType)
       if (innerType && element && (element.kind === 'pointer' || element.kind === 'slice') && element.mutable) {
         this.requireMutLiteral(ungrouped(expr.value), innerType, prefix)
       }
@@ -6490,10 +6524,7 @@ class CheckContext {
     // (&[1, 2] and the [1, 2] under it end together: said once)
     const literalAddress = this.isDataLiteralExpr(literal) || writtenMut(literal)
       || (literal.kind === 'UnaryExpr' && literal.op === '&' && ['LiteralExpr', 'AnnotationExpr', 'ArrayExpr', 'RepeatExpr', 'TupleExpr'].includes(ungrouped(literal.operand).kind))
-    if (want.kind === 'pointer' && want.nullable && literal === expr && literalAddress && !this.nullableRefused.has(expr.span.end)) {
-      this.nullableRefused.add(expr.span.end)
-      this.error(expr.span.start, `cannot assign ${typeToString(unwrapOptional(want))} to ${typeToString(expected)}: write nullable(p), which traps where the address is 0`)
-    }
+    if (literal === expr && literalAddress) this.refuseNullableLiteral(expr, expected)
     // (a mut one is a cell, whose type is the value's: the cell gives the flag)
     if (want.kind === 'pointer' && want.optional && writtenMut(literal) && literal === expr && plain.kind !== 'pointer') {
       this.coercions.set(expr, expected)

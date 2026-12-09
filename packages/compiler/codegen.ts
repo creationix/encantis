@@ -1445,7 +1445,8 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
   // are equal where both words are.
   const pairType = valueType(expr.left, ctx)
   if ((op === '==' || op === '!=') && pairType && typeToWasm(pairType).length === 2 && wideIntParts(pairType) === 0) {
-    const equal = pairEqualToWat(left, right, ctx)
+    const u = unwrap(pairType)
+    const equal = pairEqualToWat(left, right, ctx, u.kind === 'pointer' && !!u.optional)
     return op === '==' ? equal : `(i32.eqz ${equal})`
   }
 
@@ -3043,12 +3044,17 @@ function presentToWat(type: ResolvedType, wat: string, ctx: CodegenContext): str
   return setup ? `(block (result i32) ${setup} ${test})` : test
 }
 
-// Whether two values of a type of two words are equal: both words are
-function pairEqualToWat(left: string, right: string, ctx: CodegenContext): string {
+// Whether two values of a type of two words are equal: both words are.
+// Two ?*Ts are equal where both are none, whatever their address words
+// hold (a host may give a none with an address), or both are present at
+// the same address.
+function pairEqualToWat(left: string, right: string, ctx: CodegenContext, tagged = false): string {
   // The left one is read before the right one runs, which may write it
   const l = trySplitMultiValue(right, 2)?.every((part) => CONSTANT.test(part)) ? heldPair(left, ctx) : heldPair(`(block (result i32 i32) ${left})`, ctx)
   const r = heldPair(right, ctx)
-  const test = `(i32.and (i32.eq ${l.first} ${r.first}) (i32.eq ${l.second} ${r.second}))`
+  const test = tagged
+    ? `(i32.and (i32.eq (i32.eqz ${l.second}) (i32.eqz ${r.second})) (i32.or (i32.eqz ${l.second}) (i32.eq ${l.first} ${r.first})))`
+    : `(i32.and (i32.eq ${l.first} ${r.first}) (i32.eq ${l.second} ${r.second}))`
   const setup = [l.setup, r.setup].filter((x) => x !== '').join(' ')
   return setup ? `(block (result i32) ${setup} ${test})` : test
 }
@@ -4311,6 +4317,29 @@ function noneWords(type: ResolvedType): number[] {
     at += typeToWasm(u).length
   }
   walk(type)
+  return out
+}
+
+// The wasm globals a program imports from its host that a test host gives
+// all ones rather than 0: the words of an optional slice, whose none they
+// are (reference 9.7, an imported global is the zero of its type). Each is
+// `module` and `name` joined by a NUL.
+export function noneImports(modules: Map<string, LoadedModule>, checkResults: Map<string, TypeCheckResult>): Set<string> {
+  const out = new Set<string>()
+  const visit = (decls: (AST.Declaration | AST.TestItem)[], symbols: Map<string, CheckSymbol> | undefined): void => {
+    for (const decl of decls) {
+      if (decl.kind === 'TestDecl') visit(decl.children, symbols)
+      if (decl.kind !== 'ImportDecl' || isSourceImport(decl.module)) continue
+      for (const item of decl.items) {
+        if (item.item.kind !== 'ImportGlobal') continue
+        const sym = symbols && importedGlobal(item.item, symbols)
+        const type = sym?.kind === 'global' ? sym.type : resolveAstType(item.item.type)
+        const suffixes = flatSuffixes(type)
+        for (const i of noneWords(type)) out.add(`${decl.module}\0${item.name}${suffixes[i]}`)
+      }
+    }
+  }
+  for (const [path, loaded] of modules) visit(loaded.module.decls, checkResults.get(path)?.symbols)
   return out
 }
 

@@ -1,6 +1,6 @@
 import { loadModule } from './loader'
 import { typecheck, typecheckProgram } from './checker'
-import { moduleToWat, programToWat, programToWatWithTests } from './codegen'
+import { moduleToWat, noneImports, programToWat, programToWatWithTests } from './codegen'
 import { parse } from './parser'
 import { createTestHost } from './test-host'
 import { mkdtemp, rm, writeFile } from 'fs/promises'
@@ -55,7 +55,7 @@ export async function runTestsOfSource(source: string, others: Record<string, st
     const { wat, testExports, testTitles } = programToWatWithTests(load.modules, check.results, path)
     const bytes = await wasmOfWat(wat)
     const module = await WebAssembly.compile(bytes)
-    const host = createTestHost(module, () => {}, undefined, bytes)
+    const host = createTestHost(module, () => {}, undefined, bytes, noneImports(load.modules, check.results))
     const instance = await WebAssembly.instantiate(module, host.imports)
     host.attach(instance)
     const failed: string[] = []

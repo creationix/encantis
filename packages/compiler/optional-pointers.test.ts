@@ -5,7 +5,12 @@ import { describe, expect, test } from 'bun:test'
 import { parse } from './parser'
 import { typecheck } from './checker'
 import { moduleToWat } from './codegen'
-import { watOfSource } from './test-utils'
+import { runTestsOfSource, watOfSource } from './test-utils'
+import { loadModule } from './loader'
+import { typecheckProgram } from './checker'
+import { mkdtemp, rm, writeFile } from 'fs/promises'
+import { tmpdir } from 'os'
+import { join } from 'path'
 
 function modWat(code: string): string {
   const parsed = parse(code)
@@ -17,13 +22,13 @@ function modWat(code: string): string {
 
 const errorsOf = (code: string) => typecheck(parse(code).module!).errors.map((e) => e.message)
 
-async function run(code: string): Promise<Record<string, (...args: number[]) => any>> {
+async function run(code: string, imports: WebAssembly.Imports = {}): Promise<Record<string, (...args: number[]) => any>> {
   const { default: wabt } = await import('wabt')
   const wasm = (await wabt()).parseWat('test.wat', modWat(code), { multi_value: true, bulk_memory: true })
   wasm.validate()
   const { buffer } = wasm.toBinary({})
   wasm.destroy()
-  const { instance } = await WebAssembly.instantiate(buffer, {})
+  const { instance } = await WebAssembly.instantiate(buffer, imports)
   return instance.exports as Record<string, (...args: number[]) => any>
 }
 
@@ -302,6 +307,55 @@ describe('found in review', () => {
     const x = await run('data a: *[2]?*u8 = ["a", "b"]\nexport func f() -> u32 => if let p = a[1] { p.* } else { 0 }')
     expect(x.f()).toBe(98)
     expect(errorsOf('data a: *[!]u8 @ 8 = ["abc", "de"]')).toEqual(['cannot place a: its size is not known when the program is compiled'])
+  })
+
+  test('a ?*T from the host that is none equals any none, whatever its address word holds', async () => {
+    const g = (v: number) => new WebAssembly.Global({ value: 'i32', mutable: false }, v)
+    const code = 'import "env" (\n  "p" global p: ?*u8\n)\nexport func f(a: *u8, some: bool) -> bool { let q: ?*u8 = if some { a } else { none }\n return p == q }'
+    const none = await run(code, { env: { p_ptr: g(123), p_some: g(0) } })
+    expect(none.f(0, 0)).toBe(1)
+    expect(none.f(123, 1)).toBe(0)
+    const present = await run(code, { env: { p_ptr: g(123), p_some: g(1) } })
+    expect(present.f(123, 1)).toBe(1)
+    expect(present.f(124, 1)).toBe(0)
+    expect(present.f(0, 0)).toBe(0)
+  })
+
+  test('a []!*T element is read as one word, none where it is 0', () => {
+    const wat = modWat('export func f(s: []!*u8, i: u32) -> u8 => if let p = s[i] { p.* } else { 7 }')
+    expect(wat).toContain('(local.tee $__tmp_0 (i32.load (i32.add (local.get $s_ptr) (i32.mul (local.get $i) (i32.const 4))))) (i32.ne (local.get $__tmp_0) (i32.const 0))')
+    expect(wat).not.toContain('(i32.const 5)')
+  })
+
+  test('the test host gives an imported ?[]T global none, and a []T one empty', async () => {
+    expect(await runTestsOfSource('import "env" (\n  "s" global s: ?[]u8\n  "e" global e: []u8\n)\ntest "none" {\n  assert s == none\n  assert e.len == 0\n}\n')).toEqual({ ran: ['none'], failed: [] })
+  })
+
+  test('a literal laid out for a !*T among the elements of data is refused, a repeat\'s too', () => {
+    const refused = 'cannot assign [*]u8 to ![*]u8: write nullable(p), which traps where the address is 0'
+    expect(errorsOf('data a: *[2]![*]u8 = ["a", "b"]\ndata b: *[2]![*]u8 = ["a"; 2]')).toEqual([refused, refused, refused])
+  })
+
+  test('an inferred sequence in memory of what has no size is refused', () => {
+    expect(errorsOf('data a = [(), ()]\ndata z = [[0:u8; 0]; 2]\nfunc f() -> u32 {\n  let p = &[(), ()]\n  let v = [(), ()]\n  return 0\n}')).toEqual([
+      '[2]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own',
+      '[2][0]u8 is a sequence in memory of [0]u8, which has no size: its elements would have no addresses of their own',
+      '[2]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own',
+    ])
+  })
+
+  test('placed data overlapping another module\'s is refused', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-placed-'))
+    try {
+      await writeFile(join(dir, 'lib.ents'), 'data a @ 16 = 1:u32\nexport func get() -> u32 => a.*\n')
+      await writeFile(join(dir, 'main.ents'), 'import "./lib" "get" func get() -> u32\ndata b @ 18 = 2:u8\ndata c @ 20 = 3:u8\nexport func f() -> u32 => get() + b.* + c.*\n')
+      const path = join(dir, 'main.ents')
+      const load = await loadModule(path)
+      const check = typecheckProgram(load.modules, path)
+      expect(check.errors.map((e) => e.message)).toEqual(['cannot place b at 18: it overlaps a, at 16 to 20, in lib.ents'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   test('none has no address', () => {
