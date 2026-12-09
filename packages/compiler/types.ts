@@ -1153,7 +1153,8 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     if (t.mutable && !typeEquals(t.element, sPointee.element)) return INCOMPATIBLE
     const elemResult = typeAssignResult(t.element, sPointee.element)
     if (elemResult.compatible && elemResult.lossiness === 'lossless' && elemResult.reinterpret) {
-      return lossless(true)
+      // An optional one is tested for none on the way: no longer the same bits
+      return lossless(!isOptional(s))
     }
   }
 

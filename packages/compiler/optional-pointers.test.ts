@@ -160,4 +160,51 @@ describe('placed data', () => {
       'cannot place d at 4294967294: its 4 bytes do not fit in a 4 GiB memory',
     ])
   })
+
+  test('a table is its row pointers, a framed repeat its elements and end, and an empty entry takes no bytes', async () => {
+    expect(errorsOf('data t: *[2][2]u8 @ 16 = [[1, 2], [3, 4]]\ndata u @ 20 = [9:u32]')).toEqual([
+      'cannot place u at 20: it overlaps t, at 16 to 24',
+    ])
+    expect(errorsOf('data z: *[!]u8 @ 64 = [2:u8; 4]\ndata w @ 68 = [1:u8]')).toEqual([
+      'cannot place w at 68: it overlaps z, at 64 to 69',
+    ])
+    const x = await run('data a @ 8 = [1:u32]\ndata e: *[0]u8 @ 9 = []\nexport func f() -> u32 => a[0] + e.len')
+    expect(x.f()).toBe(1)
+  })
+})
+
+describe('found in review', () => {
+  test('a ?*[N]T made a ?[]T is tested for none, and has the length N', async () => {
+    const x = await run('export func f(p: ?*[3]u8) -> ?[]u8 => p\nexport func g(p: !*[3]u8) -> ?[]u8 => p')
+    expect(x.f(8, 1)).toEqual([8, 3])
+    expect(x.f(0, 0)).toEqual([-1, -1])
+    expect(x.g(8)).toEqual([8, 3])
+    expect(x.g(0)).toEqual([-1, -1])
+  })
+
+  test('no slice of nullable pointers is a slice of optional slices', () => {
+    expect(errorsOf('func f(p: []!*[3]u8) -> []?[]u8 => p')).toEqual(['cannot assign []!*[3]u8 to []?[]u8'])
+  })
+
+  test('a !*[N]T is resolved before a range copies from it', () => {
+    expect(errorsOf('data d = mut [0:u8; 4]\nfunc f(s: !*[4]u8) { d[0..4] = s }')).toEqual([
+      'the source may be none: resolve it with ?? or if let first',
+    ])
+  })
+
+  test('a ?*T in the payload of an enum from the host is checked where its variant is the one given', async () => {
+    const x = await run('enum E { A(?*u8), B(u32, u32) }\nexport func f(e: E) -> u32 => if let A(p) = e { if p == none { 0 } else { 1 } } else { 2 }')
+    expect(x.f(0, 8, 1)).toBe(1)
+    expect(x.f(0, 8, 0)).toBe(0)
+    expect(() => x.f(0, 8, 2)).toThrow()
+    expect(x.f(1, 8, 2)).toBe(2)
+  })
+
+  test('(none) is none, and a sequence of a type declared further down with no size is refused', async () => {
+    const x = await run('export func f(p: ?*u8) -> bool => p == (none)')
+    expect(x.f(0, 0)).toBe(1)
+    expect(errorsOf('type P = []Z\ntype Z = ()')).toEqual([
+      '[]Z is a sequence in memory of Z, which has no size: its elements would have no addresses of their own',
+    ])
+  })
 })

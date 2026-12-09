@@ -253,7 +253,9 @@ function wideningOf(expr: AST.Expr, ctx: CodegenContext): (wat: string) => strin
   const from = to && lookupExprType(expr, ctx)
   // An integer up to 32 bits already fills its i32: widening one within that
   // costs nothing.
-  if (!to || !from || typeToWasm(from).join() === typeToWasm(to).join()) return (wat) => wat
+  // A ?*[N]T made a ?[]T is two i32s as the slice is, and still converted
+  const toSlice = !!to && !!from && unwrap(to).kind === 'slice' && unwrap(from).kind === 'pointer'
+  if (!to || !from || (!toSlice && typeToWasm(from).join() === typeToWasm(to).join())) return (wat) => wat
   return (wat) => emitConversion(wat, from, to, ctx)
 }
 
@@ -1820,11 +1822,10 @@ function callToWat(expr: AST.CallExpr, ctx: CodegenContext): string {
   const sym = ctx.symbols.get(funcName)
   if (sym?.kind === 'func' && sym.host) {
     const results = RT.tuple(sym.type.returns.map((r) => ({ name: null, type: r.type })))
-    const flags = flagWords(results)
-    if (flags.length > 0) {
-      const wasm = typeToWasm(results)
-      const temps = wasm.map((w) => scratchLocal(ctx, w))
-      const checks = flags.map((i) => flagCheck(temps[i - 1], temps[i])).join(' ')
+    const wasm = typeToWasm(results)
+    const temps = wasm.map((w) => scratchLocal(ctx, w))
+    const checks = flagChecks(results, temps).join(' ')
+    if (checks) {
       return `(block (result ${wasm.join(' ')}) ${call} ${[...temps].reverse().map((t) => `(local.set ${t})`).join(' ')} ${checks} ${temps.map((t) => `(local.get ${t})`).join(' ')})`
     }
   }
@@ -4201,7 +4202,7 @@ function funcToWatOnce(
   // A ?*T a host passes is checked where it comes in, as one loaded is
   const entry = hostEntered.has(decl) ? paramTypes.flatMap((param) => {
     const names = param.name ? ctx.params.get(param.name) : undefined
-    return names ? flagWords(param.type).map((i) => flagCheck(`$${names[i - 1]}`, `$${names[i]}`)) : []
+    return names ? flagChecks(param.type, names.map((n) => `$${n}`)) : []
   }).join('\n  ') : ''
   if (entry) body = `${entry}\n  ${body}`
   const localStr = declareUsedLocals([...dedupedLocals, ...(ctx.scratch ?? [])], `${body}\n${epilogue}`, '\n  ')
@@ -4233,6 +4234,48 @@ function flagWords(type: ResolvedType): number[] {
       return
     }
     if (u.kind === 'pointer' && u.optional) out.push(at + 1)
+    at += typeToWasm(u).length
+  }
+  walk(type)
+  return out
+}
+
+// The checks of the ?*Ts a value from a host holds, given the locals its
+// wasm values are in (flagWords). One in the payload of an enum is checked
+// where its variant is the one the tag names: another variant's values may
+// be anything there. Its slot may be an i64 one, the i32 extended.
+function flagChecks(type: ResolvedType, names: string[]): string[] {
+  const out: string[] = []
+  let at = 0
+  const walk = (t: ResolvedType): void => {
+    const u = unwrap(t)
+    if (u.kind === 'enum') {
+      const slots = RT.enumSlots(u)
+      const tag = names[at]
+      u.variants.forEach((v, k) => {
+        const inner = flagWords(RT.tuple((v.fields ?? []).map((f) => ({ ...f }))))
+        if (inner.length === 0) return
+        const checks = inner.map((i) => {
+          const [address, flag] = [names[at + i], names[at + 1 + i]]
+          const [wa, wf] = [slots[i - 1], slots[i]]
+          if (wa === 'i32' && wf === 'i32') return flagCheck(address, flag)
+          const set = wf === 'i64' ? `(i32.wrap_i64 (local.get ${flag}))` : `(local.get ${flag})`
+          return `(if (${wf}.gt_u (local.get ${flag}) (${wf}.const 1)) (then (unreachable))) (local.set ${address} (select (local.get ${address}) (${wa}.const 0) ${set}))`
+        })
+        out.push(`(if (i32.eq (local.get ${tag}) (i32.const ${k})) (then ${checks.join(' ')}))`)
+      })
+      at += typeToWasm(u).length
+      return
+    }
+    if (u.kind === 'tuple') {
+      for (const f of u.fields) walk(f.type)
+      return
+    }
+    if (u.kind === 'array' && RT.isValueArray(u)) {
+      for (let i = 0; i < (u.sizes?.[0] as number); i++) walk(u.element)
+      return
+    }
+    if (u.kind === 'pointer' && u.optional) out.push(flagCheck(names[at], names[at + 1]))
     at += typeToWasm(u).length
   }
   walk(type)

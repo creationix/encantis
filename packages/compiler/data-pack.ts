@@ -251,6 +251,8 @@ export class DataSectionBuilder {
 
   // Keeps [start, start + size) for an entry placed there
   reserve(start: number, size: number): void {
+    // An empty entry takes no bytes
+    if (size === 0) return
     for (const r of this.reserved) {
       if (start < r.end && r.start < start + size) throw new Error(`data placed at ${start} overlaps data placed at ${r.start} to ${r.end}`)
     }

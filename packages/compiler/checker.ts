@@ -1660,6 +1660,8 @@ class CheckContext {
   // The elements of null-terminated arrays written while the module's types
   // are declared, checked once they are (see noEnumIn)
   private framedChecks: { element: ResolvedType; at: number }[] | null = []
+  // Sequences in memory whose element type was declared further down
+  private noSizeChecks: { type: AST.Type; element: ResolvedType }[] | null = []
 
   // A null-terminated array of what holds an enum by value, at any depth,
   // is refused: the enum, or the element and the enum it holds.
@@ -1702,6 +1704,9 @@ class CheckContext {
     const framed = this.framedChecks ?? []
     this.framedChecks = null
     for (const check of framed) this.noEnumIn(check.element, check.at)
+    const unsized = this.noSizeChecks ?? []
+    this.noSizeChecks = null
+    for (const check of unsized) this.refuseNoSize(check.type, this.resolveForwardRefsInType(check.element))
   }
 
   addLiteral(id: number, expr: AST.Expr, serializationType: ArrayRT): void {
@@ -3081,7 +3086,7 @@ class CheckContext {
       this.error(at.span.start, `cannot place ${decl.ident} at ${address}: its ${size} bytes do not fit in a 4 GiB memory`)
       return
     }
-    const align = alignOf(target.element)
+    const align = unwrap(target.element).kind === 'array' ? 4 : alignOf(target.element)
     if (address % BigInt(align) !== 0n) {
       this.error(at.span.start, `cannot place ${decl.ident} at ${address}: a ${typeToString(target.element)} is aligned to ${align} bytes`)
       return
@@ -3101,14 +3106,19 @@ class CheckContext {
   // The bytes a literal laid out as `target` takes: an array of a known
   // length, or a string or an array literal ended by a zero element
   private laidOutSize(expr: AST.Expr, target: ArrayRT): number | null {
+    // A table is its row pointers: the rows are laid out where they fit
+    const rows = target.sizes?.length === 1 && typeof target.sizes[0] === 'number' && unwrap(target.element).kind === 'array'
+    if (rows) return (target.sizes![0] as number) * 4
     const known = byteSize(target)
     if (known !== null) return known
     const element = byteSize(target.element)
     if (element === null || target.sizes?.length !== 1 || target.sizes[0] !== '!') return null
     let lit = ungrouped(expr)
     while (lit.kind === 'AnnotationExpr') lit = ungrouped(lit.expr)
+    const repeat = lit.kind === 'RepeatExpr' ? this.evalComptimeExpr(lit.count, true) : null
     const count = lit.kind === 'LiteralExpr' && lit.value.kind === 'string' ? lit.value.bytes.length / element
       : lit.kind === 'ArrayExpr' ? lit.elements.length
+      : repeat?.kind === 'int' ? Number(repeat.value)
       : null
     return count === null ? null : (count + 1) * element
   }
@@ -5738,6 +5748,11 @@ class CheckContext {
   // pointer) holds no elements of no size (reference 9.0): every element has
   // an address of its own.
   private refuseNoSize(type: AST.Type, element: ResolvedType): void {
+    // A type declared further down is checked once the types all are
+    if ((unresolved(element) || byteSize(element) === null) && this.noSizeChecks) {
+      this.noSizeChecks.push({ type, element })
+      return
+    }
     if (unresolved(element) || byteSize(element) !== 0) return
     this.error(type.span.start, `${typeText(type)} is a sequence in memory of ${typeToString(element)}, which has no size: its elements would have no addresses of their own`)
   }
@@ -8192,8 +8207,10 @@ class CheckContext {
       const other = noneSide === expr.left ? expr.right : expr.left
       if (isNoneLiteral(other)) {
         this.error(expr.span.start, `none ${expr.op} none compares nothing: compare an optional with none`)
-        this.exprTypes.set(noneSide, RECOVERY)
-        this.exprTypes.set(other, RECOVERY)
+        for (const side of [noneSide, other]) {
+          this.exprTypes.set(side, RECOVERY)
+          this.exprTypes.set(ungrouped(side), RECOVERY)
+        }
         return primitive('bool')
       }
       const otherType = this.inferExpr(other)
@@ -8201,7 +8218,10 @@ class CheckContext {
         const [l, r] = noneSide === expr.left ? ['none', typeToString(otherType)] : [typeToString(otherType), 'none']
         this.error(expr.span.start, `'${expr.op}' cannot be applied to ${l} and ${r}: ${typeToString(otherType)} is no optional, and is never none`)
       }
-      this.exprTypes.set(noneSide, isOptional(otherType) ? otherType : RECOVERY)
+      // (none) is none: the literal inside has the type too
+      const noneType = isOptional(otherType) ? otherType : RECOVERY
+      this.exprTypes.set(noneSide, noneType)
+      this.exprTypes.set(ungrouped(noneSide), noneType)
       return primitive('bool')
     }
     const leftType = this.inferExpr(expr.left)
@@ -9532,7 +9552,7 @@ class CheckContext {
       // table at the address 0. A plain pointer element still takes an
       // address written as one (`0 as *u8`), and an optional one takes 0 as none.
       const ptr = unwrap(cell)
-      if (valueType.kind === 'comptime_int' && ptr.kind === 'pointer' && !ptr.optional) {
+      if (valueType.kind === 'comptime_int' && ptr.kind === 'pointer' && !isOptional(ptr)) {
         const t = exprText(target.object) ?? 't'
         const n = exprText(value) ?? 'n'
         this.error(value.span.start, tableRow(dst)
@@ -9592,7 +9612,7 @@ class CheckContext {
     }
     // A range is checked where it is copied from, as the range copied into
     // is; any other optional slice or pointer is resolved first.
-    if ((valueType.kind === 'slice' || valueType.kind === 'pointer') && valueType.optional && ungrouped(value).kind !== 'SliceExpr') {
+    if ((valueType.kind === 'slice' || valueType.kind === 'pointer') && isOptional(valueType) && ungrouped(value).kind !== 'SliceExpr') {
       this.error(value.span.start, `the source may be none: resolve it with ?? or if let first`)
       return
     }
@@ -9990,7 +10010,7 @@ class CheckContext {
     if (expr.kind !== 'IndexExpr') return
     const objType = this.exprTypes.get(expr.object)
     const u = objType && unwrap(objType)
-    if (u?.kind !== 'pointer' || u.optional) return
+    if (u?.kind !== 'pointer' || isOptional(u)) return
     const pointee = unwrap(u.pointee)
     if (pointee.kind === 'array' && pointee.sizes !== null) return
     const element = pointee.kind === 'array' ? pointee.element : pointee
