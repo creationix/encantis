@@ -16554,7 +16554,8 @@ function constantLiteral(expr: AST.Expr, text?: (e: AST.Expr) => string | null, 
     case 'LiteralExpr':
       return true
     case 'AnnotationExpr':
-      return each(e.expr)
+      // (a type written on it is named where the data is: not a T)
+      return each(e.expr) && (!atModule || writtenTypeNames(e.type).every(atModule))
     case 'UnaryExpr':
       return e.op === '-' && each(e.operand)
     case 'ArrayExpr':
@@ -16632,6 +16633,15 @@ function untypedNumber(expr: AST.Expr): boolean {
     default:
       return false
   }
+}
+
+// The names a type written in the source refers to (Point, T)
+function writtenTypeNames(type: unknown): string[] {
+  if (!type || typeof type !== 'object') return []
+  if (Array.isArray(type)) return type.flatMap(writtenTypeNames)
+  const t = type as { kind?: unknown; name?: unknown }
+  const own = t.kind === 'TypeRef' && typeof t.name === 'string' ? [t.name] : []
+  return [...own, ...Object.entries(type).flatMap(([k, v]) => (k === 'span' ? [] : writtenTypeNames(v)))]
 }
 
 // What to declare for a writable cell outside data: the data of the literal
