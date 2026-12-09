@@ -3716,12 +3716,20 @@ class CheckContext {
       return inner
     }
     const elementsOf = (e: AST.Expr): AST.Expr[] => e.kind === 'ArrayExpr' ? e.elements : e.kind === 'RepeatExpr' ? [e.value] : []
-    const walk = (e: AST.Expr, element: ResolvedType, repeated: boolean): void => {
+    const walk = (e: AST.Expr, element: ResolvedType, repeated: boolean, inRow = false): void => {
       const of = unwrap(element)
       const again = repeated || e.kind === 'RepeatExpr'
       if (of.kind === 'array' && isValueArray(of)) {
-        for (const row of elementsOf(e)) walk(bare(row), of.element, again)
+        for (const row of elementsOf(e)) walk(bare(row), of.element, again, true)
         return
+      }
+      // A literal for a mutable pointer or slice in a row is written `mut`,
+      // as one among the elements of the array itself is.
+      if (inRow && (of.kind === 'pointer' || of.kind === 'slice') && of.mutable) {
+        for (const item of elementsOf(e)) {
+          const inner = bare(item)
+          if (this.isDataLiteralExpr(inner)) this.requireMutLiteral(inner, element, prefix)
+        }
       }
       // A cell repeated for mutable pointers, in a repeated row too, is
       // laid out again for each copy, at compile time too.
@@ -5726,6 +5734,11 @@ class CheckContext {
           if (terminated && type.mutable) {
             this.error(type.span.start, `${typeText(type)} is no type: a terminated array is read-only, *[!]${typeToString(held.kind === 'array' ? held.element : held)} (write a buffer, then end it with a zero)`)
             return pointer(pointee, false, type.optional, type.nullable)
+          }
+          // A counted array's elements are laid out after its count: a
+          // function value has no place in memory to be one.
+          if (held.kind === 'array' && held.sizes?.includes('#') && unwrap(held.element).kind === 'func') {
+            this.error(type.span.start, `${typeText(type)} is no type: a function value has no place in memory, so no counted array holds one`)
           }
           if (terminated) this.terminatedElement(held.element, type.span.start, typeText(type))
           // A pointee declared further down is looked at once it is
@@ -8407,7 +8420,7 @@ class CheckContext {
       return `${said}: only a many-pointer moves (cast it, as [*]${typeToString(held.kind === 'array' ? held.element : target)})`
     }
     // It moves by elements, so an element has a size
-    if (byteSize(held.element) === 0) return `${said}: a many-pointer to ${typeToString(held.element)}, which has no size, can't be moved`
+    if ((byteSize(held.element) ?? 0) === 0) return `${said}: a many-pointer to ${typeToString(held.element)}, which has no size, can't be moved`
     return null
   }
 

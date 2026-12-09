@@ -518,6 +518,11 @@ describe('the pointer model, found in review', () => {
     `)
     expect(t.f()).toBe(7098)
     expect(errorsOf('data a: *[2][2]u8 = [["ab"; 2], [5, 6]]')).toEqual(['cannot assign 4 elements to [2]u8'])
+    expect(errorsOf('data p: *[1][1]*mut [2]u32 = [[[1, 2]]]\ntype F = (u32) -> u32\nexport func f(p: *[#]F) -> u32 => p.len\nexport func g(p: [*]F) -> u32 => (p + 1) as u32')).toEqual([
+      'a literal is constant: write `mut [1, 2]` for a *mut [2]u32',
+      '*[#]F is no type: a function value has no place in memory, so no counted array holds one',
+      "'+' cannot be applied to [*]F and int(1): a many-pointer to F, which has no size, can't be moved",
+    ])
     expect(errorsOf('export func f() -> [][2]u32 => &[["abc", "abc"]]\nexport func g() -> [][2]u8 => &[["a", "b"]]')).toEqual([
       'cannot use a string literal among u32 elements — a string is bytes ([]u8); write the u32 elements as an array literal ([1, 2, 3])',
       'cannot use a string literal among u32 elements — a string is bytes ([]u8); write the u32 elements as an array literal ([1, 2, 3])',
