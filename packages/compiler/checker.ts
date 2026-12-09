@@ -1713,7 +1713,7 @@ class CheckContext {
       return
     }
     const u = this.resolveForwardRefsInType(element)
-    if (unwrap(u) === RECOVERY || unresolved(element) || unresolved(u) || byteSize(u) !== null || holdsParam(u)) return
+    if (unwrap(u) === RECOVERY || unresolved(element) || unresolved(u) || byteSize(u) !== null || (holdsParam(u) && !funcIn(u))) return
     this.error(at, `${shown} is no type: a function value has no place in memory, so no counted array holds one`)
   }
 
@@ -5127,6 +5127,18 @@ class CheckContext {
       if (value.kind === 'comptime_int') {
         this.coerce(stmt.value, valueType, stripMax(targetType))
         this.checkShiftCount(stmt.span.start, stmt.value, targetType)
+      } else if (value.kind === 'param') {
+        // A count of an int type parameter is an integer count (8.3)
+        if (!inClass(value, 'int')) {
+          this.error(stmt.value.span.start, classNeeded(`'${stmt.op}'`, value, 'int'))
+          return
+        }
+        const bits = BigInt((byteSize(target) ?? 4) * 8)
+        const over = this.constantAs(stmt.value, value)?.find((c) => c.value < 0n || c.value >= bits)
+        if (over) {
+          this.error(stmt.value.span.start, `shift count ${over.value} is not below the width of ${typeToString(targetType)}, ${bits} bits`)
+          return
+        }
       } else if (!isInteger(value)) {
         this.error(stmt.value.span.start, `'${stmt.op}' needs an integer count, not ${typeToString(valueType)}`)
         return
@@ -8752,6 +8764,10 @@ class CheckContext {
       const width = isInteger(left) ? (byteSize(left) ?? 0) : 0
       // A rotation keeps the left operand's width, whatever the count's
       const rotation = op === '<<<' || op === '>>>'
+      if (width === 0) {
+        this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: only an integer is shifted`)
+        return RECOVERY
+      }
       if (width < 8 && !rotation) {
         this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: the shift is as wide as the wider of the two, which depends on ${right.name}; cast the count, as in x ${op} (n as u32)`)
         return RECOVERY

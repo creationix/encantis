@@ -1369,14 +1369,22 @@ func c(comptime T: num, p: *[#]T) -> u32 => p.len
 export func e(n: u8, x: u64) -> u64 => (h(n) as u64) + (b(n) as u64) + w(x, n)
 ```
 
-A narrower value shifted by such a count is as wide as the wider of the two, which the declaration cannot know.
+A narrower value shifted by such a count is as wide as the wider of the two, which the declaration cannot know; a rotation keeps its value's width, and a shift in place its target's.
 
 ```ents
 func d(comptime T: int, x: u32, n: T) -> u32 => x << n
+func r(comptime T: int, x: u8, n: T) -> u8 => x <<< n
+func q(comptime T: int, v: u64, n: T) -> u64 {
+  let w = v
+  w <<= n
+  return w
+}
+func b(comptime T: int, n: T, x: bool) -> bool => x <<< n
 ```
 
 ```errors
 '<<' cannot be applied to u32 and T: the shift is as wide as the wider of the two, which depends on T; cast the count, as in x << (n as u32)
+'<<<' cannot be applied to bool and T: only an integer is shifted
 ```
 
 What each class takes: every type below is accepted.
