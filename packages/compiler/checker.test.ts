@@ -4858,6 +4858,16 @@ describe('values that need no else, constants and sources that may be none', () 
     expect(errs('func f(d: []mut u8, s: ?*[2]u8) { d[..] = s }')).toEqual(['the source may be none: resolve it with ?? or if let first'])
   })
 
+  test('a range copy takes its length from its source, in parentheses too', () => {
+    expect(errs('func f(d: []mut u8, s: [*]u8) { d[..] = s }')).toEqual(['[*]u8 has no length to copy: copy a range of it, s[..n]'])
+    expect(errs('func f(d: []mut u8, t: []u8) { d[0..4] = (t[0..3]) }')).toEqual(['cannot copy 3 elements into a range of 4'])
+    expect(errs('func f(d: []mut u8, s: [*]u8) { d[..] = (s[..d.len]) }')).toEqual([])
+  })
+
+  test('a call in parentheses is a call to defer', () => {
+    expect(errs('func flush() {}\nfunc f() { defer (flush()) }')).toEqual([])
+  })
+
   test('a complete chain assigned through a pattern gives its literals the variables\' types', () => {
     expect(errs('enum E { A, B }\nfunc f(e: E) -> u8 {\n  let a: u8 = 0\n  let b: u8 = 0\n  (a, b) = if let A = e { (1, 2) } elif let B = e { (3, 4) }\n  return a + b\n}')).toEqual([])
   })

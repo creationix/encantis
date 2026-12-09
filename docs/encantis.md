@@ -7979,7 +7979,7 @@ A fill of bytes, or of zeros of any element (a struct of zeros, a wide integer 0
 
 The bounds of a range that is assigned to, or copied from, can be known only at run time. Where they are not proven as for a range that is read (constant or ranged bounds on a `*[N]T`, the whole of a slice `s[..]`, any range of a many-pointer), the range is not an optional: it is checked when the assignment runs, `start <= end <= len`, and a range that does not fit traps (`unreachable`) before anything is written. A copy's two lengths must be equal: where both are known when the program is compiled, a difference is an error (`cannot copy 3 elements into a range of 4`); otherwise they are compared when it runs, and a difference traps, before anything is written. So `d[..] = s` copies a slice into a slice of the same length, and `buf[i..i + n] = s[j..j + n]` copies `n` elements between any two places that hold them.
 
-Both sides are evaluated, the destination's address and bounds first, before any check runs. A length of zero writes nothing. The source and the destination may overlap, in one array or two views of the same memory: the copy is `memory.copy`, which gives the destination what the source held before the copy, as `memmove` does. The source has to be there: a value whose type is optional, such as a `?[]u8` variable, is `the source may be none: resolve it with ?? or if let first`.
+Both sides are evaluated, the destination's address and bounds first, before any check runs. A length of zero writes nothing. The source and the destination may overlap, in one array or two views of the same memory: the copy is `memory.copy`, which gives the destination what the source held before the copy, as `memmove` does. The source has to be there: a value whose type is optional, such as a `?[]u8` or `?*[2]u8` variable, is `the source may be none: resolve it with ?? or if let first`. And it says how much it holds: a many-pointer `s` by itself is `[*]u8 has no length to copy: copy a range of it, s[..n]`. Parentheses around the source change none of this.
 
 <!-- spec:begin compile -->
 
@@ -8030,12 +8030,14 @@ test "run-time bounds are checked where the range is written" {
 data buf = mut [0:u8; 8]
 
 func whole(s: ?[]u8) { buf[..] = s }
-func short() { buf[0..4] = "abc" }
+func short() { buf[0..4] = ("abc") }
+func endless(s: [*]u8) { buf[..] = s }
 ```
 
 ```errors
 the source may be none: resolve it with ?? or if let first
 cannot copy 3 elements into a range of 4
+[*]u8 has no length to copy: copy a range of it, s[..n]
 ```
 
 ```ents

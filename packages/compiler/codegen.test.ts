@@ -867,6 +867,30 @@ async function run(code: string): Promise<Record<string, (...args: number[]) => 
   return instance.exports as Record<string, (...args: number[]) => unknown>
 }
 
+describe('a range fill with bounds tested when it runs', () => {
+  test('computes its value before the bounds are tested', async () => {
+    const e = await run(`data buf = mut [0:u8; 8]
+data wide = mut [0:u32; 4]
+global calls: u32 = 0
+func next_byte() -> u8 {
+  calls += 1
+  return 7
+}
+func next_word() -> u32 {
+  calls += 1
+  return 9
+}
+export func fill_bytes(n: u32) { buf[0..n] = next_byte() }
+export func fill_words(n: u32) { wide[0..n] = next_word() }
+export func count() -> u32 => calls`)
+    expect(() => e.fill_bytes(99)).toThrow()
+    expect(() => e.fill_words(99)).toThrow()
+    expect(e.count()).toBe(2)
+    e.fill_bytes(3)
+    expect(e.count()).toBe(3)
+  })
+})
+
 // The body of one function of a module, one instruction per line.
 function bodyOf(code: string, name: string): string[] {
   const parseResult = parse(code)

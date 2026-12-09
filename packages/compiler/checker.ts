@@ -4507,8 +4507,9 @@ class CheckContext {
           // value would compute it for nothing.
           // A name by itself (defer flush) is that one error; what else
           // is written is checked still, for its own errors.
-          if (stmt.expr.kind !== 'CallExpr') this.error(stmt.expr.span.start, `defer takes a call: defer f(x)`)
-          if (stmt.expr.kind !== 'IdentExpr') {
+          const deferred = ungrouped(stmt.expr)
+          if (deferred.kind !== 'CallExpr') this.error(stmt.expr.span.start, `defer takes a call: defer f(x)`)
+          if (deferred.kind !== 'IdentExpr') {
             this.statementExprs.add(stmt.expr)
             this.inferExpr(stmt.expr)
           }
@@ -9405,10 +9406,17 @@ class CheckContext {
       return
     }
     let srcLen: bigint | null = null
-    if (value.kind === 'SliceExpr') srcLen = this.rangeLength(value)
+    const from = ungrouped(value)
+    if (from.kind === 'SliceExpr') srcLen = this.rangeLength(from)
     else {
       const arr = valueType.kind === 'pointer' ? unwrap(valueType.pointee) : valueType
       if (arr.kind === 'array' && arr.sizes?.length === 1 && typeof arr.sizes[0] === 'number') srcLen = BigInt(arr.sizes[0])
+      // A many-pointer, or a pointer to an array of no length written,
+      // says nothing of how much to copy: a range of it does.
+      else if (valueType.kind !== 'slice') {
+        this.error(value.span.start, `${typeToString(valueType)} has no length to copy: copy a range of it, ${exprText(value) ?? 'p'}[..n]`)
+        return
+      }
     }
     lengths(srcLen)
   }

@@ -2451,9 +2451,10 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
     return `${setDst}\n(local.set ${sp} ${srcPtr})${trap()}\n(memory.copy (local.get ${p}) (local.get ${sp}) ${bytes})`
   }
 
-  // A fill: the range, then the value, computed once.
-  const fill = (set: string, store: string) => `${setDst}${trap()}
-${set}
+  // A fill: the range, then the value, computed once, both before the
+  // range is tested.
+  const fill = (set: string, store: string) => `${setDst}
+${set}${trap()}
 (block $__fill_${uid}
   (loop $__fill_next_${uid}
     (br_if $__fill_${uid} (i32.eqz (local.get ${n})))
@@ -2492,8 +2493,11 @@ ${set}
   const parts = wasm.length === 1 ? [v] : trySplitMultiValue(v, wasm.length)
   const isZero = !!parts && parts.every((part) => /^\((i32|i64|f32|f64)\.const (0|0x0|-?0\.0+|0e0)\)$/.test(part))
   if ((wasm.length === 1 && stride === 1) || isZero) {
-    // Bytes, or zeros of any width: one memory.fill.
-    return `${setDst}${trap()}\n(memory.fill (local.get ${p}) ${isZero ? '(i32.const 0)' : v} ${bytes})`
+    // Bytes, or zeros of any width: one memory.fill. A value computed is
+    // held while the range is tested.
+    if (checks.length === 0 || isZero || CONSTANT.test(v)) return `${setDst}${trap()}\n(memory.fill (local.get ${p}) ${isZero ? '(i32.const 0)' : v} ${bytes})`
+    const t = scratchLocal(ctx, 'i32')
+    return `${setDst}\n(local.set ${t} ${v})${trap()}\n(memory.fill (local.get ${p}) (local.get ${t}) ${bytes})`
   }
   // Wider elements, and elements of several values (a struct, a slice, a
   // wide integer): the value is computed once, and stored into each one.
