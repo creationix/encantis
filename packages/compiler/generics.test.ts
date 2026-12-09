@@ -1221,6 +1221,22 @@ export func f(a: u32) -> u32 => max(a, 1, 2)`
       await rm(dir, { recursive: true })
     }
   })
+
+  // The parameters a generic type's import writes are not compared with the
+  // export's, but name one class each, as a declaration's do
+  test('an import of a generic type that joins classes with + is refused when the program is checked', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-generics-'))
+    try {
+      await writeFile(join(dir, 'util.ents'), 'export func Box(comptime T: int) -> type => (x: T)\n')
+      const entry = join(dir, 'main.ents')
+      await writeFile(entry, 'import "./util" "Box" func Box(comptime T: int + ord) -> type\nexport func f(b: Box(u32)) -> u32 => b.x\n')
+      const load = await loadModule(entry)
+      const program = typecheckProgram(load.modules, entry, { includeTests: false })
+      expect(program.errors.map((e) => e.message)).toEqual(['a type parameter names one class: write `comptime T: int` (int includes ord)'])
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
 })
 
 // The checker keeps the type of an expression, its implicit conversion and

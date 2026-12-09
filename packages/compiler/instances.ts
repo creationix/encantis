@@ -595,7 +595,8 @@ function genericAt(module: AST.Module, offset: number): AST.FuncDecl | null {
   return around?.kind === 'FuncDecl' ? around : null
 }
 
-// What a type parameter is declared as: its class, `int`, or `type`
+// What a type parameter is declared as: its class, `int`, or `type`; classes
+// joined by + (an error) as written
 function classOf(type: AST.Type): string {
-  return (type.kind === 'TypeType' && type.class) || 'type'
+  return (type.kind === 'TypeType' && (type.class ?? type.joined?.join(' + '))) || 'type'
 }

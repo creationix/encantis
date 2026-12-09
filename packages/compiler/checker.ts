@@ -2468,6 +2468,12 @@ class CheckContext {
       this.error(at, `a host import cannot have comptime parameters`)
       return
     }
+    // The parameters it writes are not compared with the export's, but are
+    // written as a declaration's are: one class each
+    for (const p of imported.params) {
+      const problem = joinedProblem(p)
+      if (problem) this.error(p.type.span.start, problem)
+    }
     if (!depExports) {
       // Checked on its own, the module cannot know what the type is: it is
       // known by name, so that its uses say nothing, and the module is

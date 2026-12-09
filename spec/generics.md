@@ -4092,7 +4092,6 @@ import "./containers" "clamp" func clamp(comptime T: ord + num, x: T) -> T
 ```errors
 a type parameter names one class: write `comptime T: num` (num includes ord)
 ```
-
 An imported generic's name is unique in its module.
 
 ```ents
