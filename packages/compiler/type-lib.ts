@@ -44,7 +44,10 @@ export function astToResolved(ast: AST.Type): ResolvedType {
 
       // Many-pointer [*]T - pointer to unbounded array
       if (ast.manyPointer) {
-        return manyPointer(element)
+        const many = manyPointer(element, ast.mutable)
+        if (ast.optional) many.optional = true
+        if (ast.nullable) many.nullable = true
+        return many
       }
 
       // Slice []T - fat pointer (ptr + len)

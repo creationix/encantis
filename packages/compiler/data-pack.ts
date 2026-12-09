@@ -747,7 +747,9 @@ export function serializeLiteral(
 ): DataRef {
   const writable = mutable || isMutExpr(expr)
   const skipDedup = writable || hasRuntimePart(expr, builder)
-  if (isMergedBrackets(targetType) || (targetType.element.kind !== 'array' && targetType.element.kind !== 'slice')) {
+  // A none alone is its words, as an element of a row would be
+  const none = expr.kind === 'LiteralExpr' && expr.value.kind === 'none'
+  if (none || isMergedBrackets(targetType) || (targetType.element.kind !== 'array' && targetType.element.kind !== 'slice')) {
     return serializeMerged(expr, targetType, builder, skipDedup, at)
   } else {
     return serializeSeparate(expr, targetType, builder, skipDedup, childRefs, writable, at)

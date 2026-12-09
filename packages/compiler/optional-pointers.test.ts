@@ -254,6 +254,14 @@ describe('found in review', () => {
     expect(x.f()).toBe(0)
   })
 
+  test('a mut literal for a ?*T is present, a none alone is data, and a placed string counts its prefix in bytes', async () => {
+    const x = await run('export func f() -> ?*u8 => mut 3:u8\ndata s: *?[]u8 @ 16 = none\nexport func g() -> bool => s.* == none')
+    expect(x.f()[1]).toBe(1)
+    expect(x.g()).toBe(1)
+    const long = 'a'.repeat(128)
+    expect(errorsOf(`data a: *[?]u16 @ 8 = "${long}"\ndata b @ 137 = [1:u8]`)).toEqual(['cannot place b at 137: it overlaps a, at 8 to 138'])
+  })
+
   test('none has no address', () => {
     expect(errorsOf('export func f() -> *?*u8 => &none')).toEqual(['none has no address: & takes a literal laid out in memory, a value in memory or an element'])
   })
