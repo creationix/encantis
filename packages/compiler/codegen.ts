@@ -1422,7 +1422,7 @@ function elementsToBytes(count: string, type: ResolvedType): string {
   if (size === null) throw new Error(`a many-pointer of elements of no known size is moved: ${RT.typeToString(type)}`)
   if (size === 1) return count
   const constant = /^\(i32\.const (-?\d+)\)$/.exec(count)
-  if (constant) return `(i32.const ${(Number(constant[1]) * size) | 0})`
+  if (constant) return `(i32.const ${Math.imul(Number(constant[1]), size)})`
   return `(i32.mul ${count} (i32.const ${size}))`
 }
 

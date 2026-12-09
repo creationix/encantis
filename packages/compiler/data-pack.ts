@@ -296,7 +296,9 @@ export class DataSectionBuilder {
       this.currentOffset = this.freeFrom(Math.ceil(this.currentOffset / align) * align, size)
       while (this.currentOffset % align !== 0) this.currentOffset = this.freeFrom(Math.ceil(this.currentOffset / align) * align, size)
       const made = dataEntry(bytes, this.currentOffset, false)
-      if (skipDedup) this.mutEntries.push(made)
+      // The same bytes laid out unaligned stay where they are, for what
+      // already points at them: this copy is kept beside them.
+      if (skipDedup || entry) this.mutEntries.push(made)
       else {
         this.internedMap.set(bytesToKey(bytes), made)
         this.regions = null
@@ -1037,6 +1039,9 @@ function buildElementBytes(
     const address = buildFieldBytes(lit, elementType, builder)
     return framings.length === 0 ? address : applyFramings(address, framings, 4)
   }
+  // So is a slice among the elements of a row in place (*[2][2][]u8): the
+  // element is its address and length.
+  if (pointer.kind === 'slice' && laidOut && framings.length === 0) return buildFieldBytes(lit, elementType, builder)
 
   if (expr.kind === 'LiteralExpr') {
     // If elementType is a slice, we need to unwrap it to get the actual element type

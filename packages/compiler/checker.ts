@@ -3143,10 +3143,8 @@ class CheckContext {
   // The bytes a literal laid out as `target` takes: an array of a known
   // length, or a string or an array literal ended by a zero element
   private laidOutSize(expr: AST.Expr, target: ArrayRT): number | null {
-    // A table is its row pointers: the rows are laid out where they fit
-    const table = unwrap(target.element).kind === 'array'
-    if (table && target.sizes?.length === 1 && typeof target.sizes[0] === 'number') return (target.sizes[0] as number) * 4
-    const element = table ? 4 : byteSize(target.element)
+    // Rows of an array of arrays lie in place, each an element
+    const element = byteSize(target.element)
     if (element === null) return null
     // (elements of no size are refused where the type is: nothing to place)
     if (element === 0) return 0
@@ -3158,7 +3156,7 @@ class CheckContext {
     const lit = bare(expr)
     // The elements the packer writes: among scalars a string or an array
     // is spread into its elements, and a repeat repeats what it holds
-    const spreads = !table && unwrap(target.element).kind === 'primitive'
+    const spreads = unwrap(target.element).kind === 'primitive'
     let spread = false
     const flat = (e: AST.Expr, top: boolean): number | null => {
       const el = bare(e)
@@ -3190,7 +3188,7 @@ class CheckContext {
     const count = flat(lit, true)
     const framing = target.sizes?.length === 1 ? target.sizes[0] : null
     if (framing !== '!' && framing !== '?' && framing !== '#') {
-      const known = table ? null : byteSize(target)
+      const known = byteSize(target)
       return count !== null ? count * element : known
     }
     if (count === null) return null
@@ -3963,9 +3961,17 @@ class CheckContext {
           return constant?.kind === 'int' ? constant.value : value
         }
         const divisor = held(expr.right, r)
+        // A many-pointer moves by elements (4.6), as its instruction does
+        const moved = (op: 1n | -1n): ComptimeValue | null => {
+          const t = this.exprTypes.get(expr.left)
+          const u = t && unwrap(t)
+          if (u?.kind !== 'pointer') return { kind: 'int', value: l + op * r }
+          const size = byteSize(pointeeArray(u)?.element ?? u.pointee)
+          return size === null ? null : { kind: 'int', value: BigInt.asUintN(32, l + op * r * BigInt(size)) }
+        }
         switch (expr.op) {
-          case '+': return { kind: 'int', value: l + r }
-          case '-': return { kind: 'int', value: l - r }
+          case '+': return moved(1n)
+          case '-': return moved(-1n)
           case '*': return { kind: 'int', value: l * r }
           case '/': return divisor !== 0n ? { kind: 'int', value: held(expr.left, l) / divisor } : null
           case '%': return divisor !== 0n ? { kind: 'int', value: held(expr.left, l) % divisor } : null
@@ -5677,11 +5683,13 @@ class CheckContext {
           if (held.kind === 'array' && held.sizes !== null) this.refuseNoSize(type, held.element)
           // A terminated array is read-only, and ends at an element that is
           // zero: an integer, or a pointer (5.16)
-          if (framedArray(pointee) && type.mutable) {
+          // (only the array itself: *mut *[!]u8 is a slot that holds one)
+          const terminated = held.kind === 'array' && framedArray(held)
+          if (terminated && type.mutable) {
             this.error(type.span.start, `${typeText(type)} is no type: a terminated array is read-only, *[!]${typeToString(held.kind === 'array' ? held.element : held)} (write a buffer, then end it with a zero)`)
             return pointer(pointee, false, type.optional, type.nullable)
           }
-          if (framedArray(pointee) && held.kind === 'array') this.terminatedElement(held.element, type.span.start, typeText(type))
+          if (terminated) this.terminatedElement(held.element, type.span.start, typeText(type))
           // A pointee declared further down is looked at once it is
           else if (unresolved(pointee) || held.kind === 'forward_ref') this.noSizeChecks?.push({ type, element: pointee, pointee: true })
           return pointer(pointee, type.mutable, type.optional, type.nullable)
@@ -7067,6 +7075,13 @@ class CheckContext {
     const row = t.kind === 'slice' ? t.element
       : array && fixed && fixed.length > 1 ? { kind: 'array' as const, element: array.element, sizes: fixed.slice(1) }
       : array?.element ?? null
+    // A string for elements of no fixed number is as many as its bytes make,
+    // whole: "abc" is no u32s.
+    const width = array && !fixed ? byteSize(array.element) : null
+    if (string !== null && width && string % width !== 0) {
+      this.error(e.span.start, `${prefix}cannot assign a string of ${string} byte${string === 1 ? '' : 's'} to ${typeToString(type)}: it is no whole number of ${typeToString(array!.element)}`)
+      return
+    }
     if (array && fixed && string !== null) {
       // Behind a pointer a string is the bytes of the elements, all of them,
       // rows and all.
@@ -8783,8 +8798,12 @@ class CheckContext {
         this.error(expr.span.start, `${said}: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) ${expr.op} (q as u32)`)
         return
       }
-      if (typeAssignable(leftType, rightType)) this.coerce(expr.right, rightType, leftType)
-      else if (typeAssignable(rightType, leftType)) this.coerce(expr.left, leftType, rightType)
+      // Of one type: what is pointed at, and how its extent is known; a
+      // mutable one is the const one, and a plain one the optional one.
+      const shape = (t: ResolvedType): ResolvedType => ({ ...(unwrap(t) as PointerRT), mutable: false, optional: false, nullable: false })
+      const same = typeEquals(shape(leftType), shape(rightType))
+      if (same && typeAssignable(leftType, rightType)) this.coerce(expr.right, rightType, leftType)
+      else if (same && typeAssignable(rightType, leftType)) this.coerce(expr.left, leftType, rightType)
       else this.error(expr.span.start, `${said}: pointers of two types compare as numbers, (p as u32) ${expr.op} (q as u32)`)
       return
     }

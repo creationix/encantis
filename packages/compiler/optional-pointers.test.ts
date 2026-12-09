@@ -166,8 +166,11 @@ describe('placed data', () => {
     ])
   })
 
-  test('a table is its row pointers, a framed repeat its elements and end, and an empty entry takes no bytes', async () => {
-    expect(errorsOf('data t: *[2][2]u8 @ 16 = [[1, 2], [3, 4]]\ndata u @ 20 = [9:u32]')).toEqual([
+  test('nested rows are their elements, a table its row pointers, a framed repeat its elements and end, and an empty entry takes no bytes', async () => {
+    expect(errorsOf('data t: *[2][2]u8 @ 16 = [[1, 2], [3, 4]]\ndata u @ 18 = [9:u8]')).toEqual([
+      'cannot place u at 18: it overlaps t, at 16 to 20',
+    ])
+    expect(errorsOf('data t: *[2]*[2]u8 @ 16 = [[1, 2], [3, 4]]\ndata u @ 20 = [9:u32]')).toEqual([
       'cannot place u at 20: it overlaps t, at 16 to 24',
     ])
     expect(errorsOf('data z: *[!]u8 @ 64 = [2:u8; 4]\ndata w @ 68 = [1:u8]')).toEqual([
@@ -390,6 +393,42 @@ describe('found in review', () => {
     ])
     expect(errorsOf('type P = []Z\ntype Z = ()')).toEqual([
       '[]Z is a sequence in memory of Z, which has no size: its elements would have no addresses of their own',
+    ])
+  })
+})
+
+// Found in review of the pointer model (#394, PR 4)
+describe('the pointer model, found in review', () => {
+  test('placed nested arrays take all their rows, and a moved constant pointer moves by elements', async () => {
+    expect(errorsOf('data s: *[2][2]u64 @ 32 = [[1, 2], [3, 4]]\ndata t @ 40 = [9:u32]')).toEqual(['cannot place t at 40: it overlaps s, at 32 to 64'])
+    const x = await run('global p: [*]u32 = (8 as [*]u32) + 1\nglobal q: [*]u64 = (64 as [*]u64) - 2\nexport func f() -> u32 => (p as u32) * 1000 + q as u32')
+    expect(x.f()).toBe(12048)
+    // A constant count is multiplied in 32 bits, as the instruction does
+    expect(modWat('export func f(p: [*][16777217]u8) -> u32 => (p + 1073741825) as u32')).toContain('(i32.const 1090519041)')
+  })
+
+  test('slices among rows in place, and in a counted array, are their address and length', async () => {
+    const x = await run(`
+      data s: *[2][2][]u8 = [["ab", "cd"], ["x", "yzw"]]
+      data c: *[#][]u8 = ["ab", "cde"]
+      export func f() -> u32 => s[0][1].len * 1000 + (s[1][1][2] ?? 0) as u32
+      export func g() -> u32 => c.len * 100 + (if let t = c[..][1] { t.len * 10 + (t[2] ?? 0) as u32 - 0x60 } else { 0 })
+    `)
+    expect(x.f()).toBe(2000 + 0x77)
+    expect(x.g()).toBe(200 + 30 + 5)
+  })
+
+  test('bytes laid out again aligned keep the unaligned copy', () => {
+    const wat = modWat('data a = [1:u8, 2, 0, 0, 0, 7]\ndata b = [5:u8, 0, 0, 0, 0, 7]\ndata c: *[#]u8 = [7]\ndata pad = [9:u8]\ndata d: *[#]u32 = [7]\nexport func f() -> u32 => c.len + d.len')
+    expect(wat).toContain('"\\01\\00\\00\\00\\07")  ;; c: *[#]u8')
+    expect(wat).toContain('"\\01\\00\\00\\00\\07")  ;; d: *[#]u32')
+  })
+
+  test('a string is a whole number of elements, a slot of a *[!]T is writable, and pointers of two shapes do not compare', () => {
+    expect(errorsOf('data a: *[#]u32 = "abc"\ndata b: [*]u32 = "abcd"')).toEqual(['cannot assign a string of 3 bytes to *[#]u32: it is no whole number of u32'])
+    expect(errorsOf('data z: *[!]u8 = "ab"\nfunc f(q: *mut *[!]u8) { q.* = z }')).toEqual([])
+    expect(errorsOf('func a(p: *[2]u8, q: [*]u8) -> bool => p == q\nfunc b(p: *mut u8, q: *u8, r: ?*u8) -> bool => p == q && r == q')).toEqual([
+      "'==' cannot be applied to *[2]u8 and [*]u8: pointers of two types compare as numbers, (p as u32) == (q as u32)",
     ])
   })
 })
