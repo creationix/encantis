@@ -33,7 +33,7 @@ export func sort_ids(ids: []mut i32) { sort(ids, by_cost_desc) }
 export func sort_up(xs: []mut i32) { sort(i32, xs, ascending) }
 
 test "ints sort ascending" {
-  let a = mut [3:i32, -1, 2, -1]
+  data a = mut [3:i32, -1, 2, -1]
   sort(a, ascending)
   assert a[0] == -1
   assert a[1] == -1
@@ -42,7 +42,7 @@ test "ints sort ascending" {
 }
 
 test "ids sort by cost, highest first, equal costs keeping their order" {
-  let ids = mut [0:i32, 1, 2, 3, 4, 5]
+  data ids = mut [0:i32, 1, 2, 3, 4, 5]
   sort_ids(ids)
   assert ids[0] == 5
   assert ids[1] == 0
@@ -53,7 +53,7 @@ test "ids sort by cost, highest first, equal costs keeping their order" {
 }
 
 test "an id past the table costs as its remainder does" {
-  let ids = mut [7:i32, 0, -1]
+  data ids = mut [7:i32, 0, -1]
   sort_ids(ids)
   assert ids[0] == 0          // costs[0], 5
   assert ids[1] == -1         // 4294967295 % 6 is 3: costs[3], 3
@@ -61,7 +61,7 @@ test "an id past the table costs as its remainder does" {
 }
 
 test "another element type, and a comptime function that decides T" {
-  let f = mut [1.5, 4.0, 2.5]
+  data f = mut [1.5, 4.0, 2.5]
   sort(f, longer)
   assert f[0] == 4.0
   assert f[2] == 1.5

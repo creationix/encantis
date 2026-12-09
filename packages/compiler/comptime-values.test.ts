@@ -235,7 +235,7 @@ describe('instances', () => {
   })
 
   test('a buffer for each number, laid out once', async () => {
-    const source = 'func scratch(comptime n: u32) -> *mut [n]u8 => mut [0:u8; n]\nexport func a() -> u32 => (scratch(16) as u32) + (scratch(64) as u32)\nexport func b() -> bool => scratch(16) == scratch(16)\n'
+    const source = 'func scratch(comptime n: u32) -> *[n]u8 => &[0:u8; n]\nexport func a() -> u32 => (scratch(16) as u32) + (scratch(64) as u32)\nexport func b() -> bool => scratch(16) == scratch(16)\n'
     const wat = watOfSource(source)
     expect(wat).toContain('16 zero bytes at 0x8')
     expect(wat).toContain('64 zero bytes at 0x18')
@@ -243,7 +243,7 @@ describe('instances', () => {
 
   test('n = 0 is a number like any other', () => {
     expect(errorsOf('func total(comptime n: u32, xs: *[n]u32) -> (t: u32) {\n  for x in xs {\n    t += x\n  }\n}\ndata nothing: *[0]u32 = []\nexport func z() -> u32 => total(nothing)')).toEqual([])
-    expect(errorsOf('func scratch(comptime n: u32) -> *mut [n]u8 => mut [0:u8; n]\nexport func z() -> *mut [0]u8 => scratch(0)')).toEqual([])
+    expect(errorsOf('func scratch(comptime n: u32) -> *[n]u8 => &[0:u8; n]\nexport func z() -> *[0]u8 => scratch(0)')).toEqual([])
   })
 })
 

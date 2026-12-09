@@ -41,13 +41,17 @@ def eio = 29:i32
 
 data buffer = mut [0:u8; 0x4000]
 
+// Where WASI writes how many bytes a call read or wrote.
+data nread = mut 0:u32
+data nwritten = mut 0:u32
+
 func errno_name(code: i32) -> []u8 => errnos[code] ?? "UNKNOWN"
 
 // Reports a WASI error on standard error and exits with its code; nothing
 // for 0, which is no error.
 func try(msg: []u8, code: i32) {
   return when code == 0
-  fd_write(stderr, &["Error ", msg, ": ", errno_name(code), "\n"], mut 0)
+  fd_write(stderr, &["Error ", msg, ": ", errno_name(code), "\n"], nwritten)
   proc_exit(code)
 }
 
@@ -56,23 +60,18 @@ func try(msg: []u8, code: i32) {
 // is left fails as EIO: the next call would ask for the same bytes again.
 func write_all(fd: i32, bytes: []u8) -> i32 {
   let left = bytes
-  let written: *mut u32 = mut 0
-  let iov: *mut [1][]u8 = mut [bytes]
   while left.len > 0 {
-    iov[0] = left
-    let err = fd_write(fd, iov, written)
+    let err = fd_write(fd, &[left], nwritten)
     return err when err != 0
-    return eio when written.* == 0
-    left = left[written.*..] ?? ""
+    return eio when nwritten.* == 0
+    left = left[nwritten.*..] ?? ""
   }
   return 0
 }
 
 export "_start" func main() {
-  let nread: *mut u32 = mut 0
-  let iov: *mut [1][]mut u8 = mut [buffer]
   loop {
-    try("reading from stdin", fd_read(stdin, iov, nread))
+    try("reading from stdin", fd_read(stdin, &[buffer], nread))
     break when nread.* == 0
     let chunk = buffer[..nread.*] ?? buffer
     try("writing to stdout", write_all(stdout, chunk))

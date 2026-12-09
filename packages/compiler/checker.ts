@@ -94,6 +94,8 @@ import {
   classClosure,
   classesShown,
   classNumbers,
+  viewable,
+  viewOf,
 } from './types'
 import type { ParamRT, TypeClass } from './types'
 
@@ -768,6 +770,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
   for (const [expr, type] of ctx.exprTypes) {
     ctx.exprTypes.set(expr, concrete(type))
   }
+  ctx.refuseMutCells(module)
   ctx.refuseIdleMut()
   ctx.refuseZeroDivisors()
   // Symbols derive their types from the concretized types map
@@ -1528,6 +1531,60 @@ class CheckContext {
       this.error(expr.right.span.start, `integer '${expr.op}' by zero: it always traps`)
     }
   }
+  // Only `data` declares a writable cell (type-system.md §5.16): `mut`
+  // before a literal anywhere but in a data's value is an error that says
+  // what to write. Its source offsets, [start, end), are the data values'.
+  private readonly dataSpans: [number, number][] = []
+  private readonly mutCellsTold = new WeakSet<object>()
+  private inDataValue(at: number): boolean {
+    return this.dataSpans.some(([start, end]) => at >= start && at < end)
+  }
+  refuseMutCells(module: AST.Module): void {
+    const seen = new WeakSet<object>()
+    const walk = (node: unknown): void => {
+      if (!node || typeof node !== 'object' || ArrayBuffer.isView(node) || seen.has(node)) return
+      seen.add(node)
+      if (Array.isArray(node)) {
+        for (const n of node) walk(n)
+        return
+      }
+      const n = node as { kind?: unknown; span?: unknown }
+      if (n.kind === 'TestDecl' && this.options.includeTests === false) return
+      // A data's own value may be mut; its address and its type may not
+      if (n.kind === 'DataDecl') {
+        const d = node as AST.DataDecl
+        walk(d.at)
+        walk(d.type)
+        return
+      }
+      if (typeof n.kind === 'string' && writtenMut(n as AST.Expr) && (n.kind !== 'CallExpr' || this.isConstructor(n as AST.Expr) || this.paramConstructor(n as AST.CallExpr))) {
+        const expr = n as AST.Expr
+        if (this.mutCellsTold.has(expr)) return
+        this.mutCellsTold.add(expr)
+        // (one error for a literal: what was said of it already stands)
+        for (let e: AST.Expr = expr; ; e = (e as AST.AnnotationExpr | AST.GroupExpr).expr) {
+          this.mutRefused.add(e)
+          if (e.kind !== 'AnnotationExpr' && e.kind !== 'GroupExpr') break
+        }
+        if (this.errors.some((e) => e.offset >= expr.span.start && e.offset < expr.span.end)) return
+        const shown = this.textOf(expr) ?? writtenLiteral(expr, (e) => this.exprTypes.get(e))
+        const text = shown.startsWith('mut ') ? shown : `mut ${shown}`
+        const held = this.exprTypes.get(expr)
+        const cellType = untypedNumber(expr) || laidWithFrame(held) ? held : undefined
+        const cell = cellType && cellType !== RECOVERY ? (['pointer', 'slice'].includes(unwrap(cellType).kind) ? cellType : pointer(cellType, true)) : undefined
+        const named = cell && (!defaultNumbers(cell) || laidWithFrame(cell)) ? `: ${typeToString(cell)}` : '' 
+        // (in a generic's body the type its numbers take is the instance's:
+        // no one data declares it)
+        const verbatim = constantLiteral(expr, (e) => this.textOf(e), (n) => this.moduleScope.symbols.has(n)) && !(untypedNumber(expr) && !cellType)
+        const declare = verbatim ? `declare \`data name${named} = ${text}\` and use its name` : 'declare a `data` cell, store the values into it and use its name'
+        this.error(expr.span.start, `\`${text}\` would be a writable cell, which only \`data\` declares: ${declare}, allocate the memory (lib/stack.ents), or drop \`mut\` where nothing writes it`)
+        return
+      }
+      for (const [key, value] of Object.entries(n)) if (key !== 'span') walk(value)
+    }
+    walk(module.decls)
+  }
+
   // The value of each `data`, which is laid out whatever it is (mut 5 too)
   readonly dataValues = new Set<AST.Expr>()
   private readonly mutRefused = new Set<AST.Expr>()
@@ -3268,6 +3325,7 @@ class CheckContext {
   private collectDataValue(decl: AST.DataDecl): void {
     if (this.currentScope === this.moduleScope && this.takenByGeneric(decl.ident, decl.span.start)) return
     if (this.currentScope === this.moduleScope && this.takenByAnother(decl.ident, decl.span.start, 'value')) return
+    this.dataSpans.push([decl.value.span.start, decl.value.span.end])
     this.dataValues.add(addressedLiteral(decl.value))
     // With a declared type the value is checked against it below: an array
     // literal's elements are not settled on a type of their own here.
@@ -3656,6 +3714,12 @@ class CheckContext {
   // A struct's constructor, Point(1, 2) or Vec(u32)(p, 0, cap), once it is
   // checked: the tuple literal of its type, which goes wherever one goes
   // (#192): after `&` or `mut`, and as the value of a `data`.
+  // A call of a type parameter, T(1, 2), in a generic's own body: a
+  // constructor in each instance, and named by nothing at module level
+  private paramConstructor(expr: AST.CallExpr): boolean {
+    return expr.callee.kind === 'IdentExpr' && /^[A-Z]/.test(expr.callee.name) && !this.lookup(expr.callee.name)
+  }
+
   private isConstructor(expr: AST.Expr): boolean {
     if (expr.kind !== 'CallExpr' || this.payloads.has(expr)) return false
     if (this.calls.get(expr)?.kind === 'TupleExpr') return true
@@ -3676,7 +3740,41 @@ class CheckContext {
     this.error(expr.span.start, `cannot assign ${typeToString(unwrapOptional(want))} to ${typeToString(expected)}: write nullable(p), which traps where the address is 0`)
   }
 
+  // A string's bytes are no bools: a bool is 0 or 1, and a byte of a string
+  // is any of 256 values. So a string is refused wherever its bytes would be
+  // bools, or lie among bool elements: []bool = "ab", *[4]bool = ["ab"; 2],
+  // a row of a *[2][2]bool (#417). Told once for each string.
+  private refuseStringBools(expr: AST.Expr, type: ResolvedType, prefix: string): void {
+    // (a type written on the string changes nothing of its bytes: "ab":*[2]u8)
+    let e = ungrouped(expr)
+    while (e.kind === 'AnnotationExpr') e = ungrouped(e.expr)
+    const t = unwrap(type)
+    if (e.kind === 'LiteralExpr' && e.value.kind === 'string') {
+      const bytes = t.kind === 'slice' ? t.element : t.kind === 'pointer' ? t.pointee : type
+      // A string's bytes fill plain integers only: a bool is 0 or 1, an
+      // enum's tag names a variant (#417, #426)
+      const message = holdsBool(bytes)
+        ? `${prefix}cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])`
+        : holdsEnum(bytes)
+          ? `${prefix}cannot use a string literal as ${typeToString(holdsEnum(bytes)!)} values — an enum's tag names a variant, and a string's bytes are any byte; write the variants as an array literal ([${variantNames(holdsEnum(bytes)!)}])`
+          : null
+      if (!message) return
+      // Once for a string, by what stands among the errors: an error a look
+      // took back is told again where the string is checked for real
+      if (this.errors.some((x) => x.offset === e.span.start && x.message === message)) return
+      this.error(e.span.start, message)
+      return
+    }
+    if (e.kind !== 'ArrayExpr' && e.kind !== 'RepeatExpr') return
+    const arr = t.kind === 'array' ? t : pointeeArray(t)
+    const inner = t.kind === 'slice' ? t.element
+      : arr ? (arr.sizes && arr.sizes.length > 1 ? array(arr.element, arr.sizes.slice(1)) : arr.element)
+      : type
+    for (const elem of e.kind === 'ArrayExpr' ? e.elements : [e.value]) this.refuseStringBools(elem, inner, prefix)
+  }
+
   private checkDataLiteralParts(expr: AST.Expr, expected: ResolvedType, arrType: ArrayRT, prefix: string): void {
+    this.refuseStringBools(expr, expected, prefix)
     // A name for a pointer or a slice is the type it names (see checkExpr).
     const shape = unwrap(expected)
     const pointee = shape.kind === 'pointer' ? unwrap(shape.pointee) : null
@@ -3861,11 +3959,18 @@ class CheckContext {
   private requireLayout(expr: AST.Expr, expected: ResolvedType, prefix: string): void {
     if (this.layingOut > 0 || this.attempting > 0 || writtenMut(expr)) return
     if (expr.kind !== 'ArrayExpr' && expr.kind !== 'RepeatExpr') return
+    // [] for a slice is the empty slice: nothing is laid out
+    if (expr.kind === 'ArrayExpr' && expr.elements.length === 0 && unwrap(expected).kind === 'slice') return
     this.literalMistakes++
     // `&` lays out a constant cell, `mut` a writable one (reference 1.5).
     const u = unwrap(expected)
     const writable = (u.kind === 'pointer' || u.kind === 'slice') && !!u.mutable
     const written = `${writable ? 'mut ' : '&'}${writtenLiteral(expr, (e) => this.exprTypes.get(e))}`
+    // Only data declares a writable cell
+    if (writable && !this.inDataValue(expr.span.start)) {
+      this.error(expr.span.start, `${prefix}a literal is constant, and a ${typeToString(expected)} is writable: ${declaredCell(expr, written, (e) => this.textOf(e), expected, (n) => this.moduleScope.symbols.has(n))}, or allocate the memory (lib/stack.ents)`)
+      return
+    }
     const fix = prefix === 'receiver: ' ? `(${written})` : written
     this.error(expr.span.start, `${prefix}a literal is laid out in memory only where written so: write \`${fix}\` for a ${typeToString(expected)}`)
   }
@@ -3891,6 +3996,8 @@ class CheckContext {
   private refusedRefMut = new WeakSet<AST.Expr>()
   private refuseRefMut(ref: AST.Expr, literal: AST.Expr, prefix: string, held?: ResolvedType): void {
     if (this.refusedRefMut.has(ref) || this.attempting > 0) return
+    // Outside data the cell itself is refused (refuseMutCells)
+    if (!this.inDataValue(ref.span.start)) return
     this.refusedRefMut.add(ref)
     const operand = ref.kind === 'UnaryExpr' ? ref.operand : literal
     const shown = this.textOf(operand) ?? writtenLiteral(literal, (e) => this.exprTypes.get(e))
@@ -3905,9 +4012,22 @@ class CheckContext {
 
   private requireMutLiteral(expr: AST.Expr, expected: ResolvedType, prefix: string): void {
     if (this.mutLiterals > 0 || this.attempting > 0 || writtenMut(expr) || this.mutRequired.has(expr)) return
+    // [] has no element to write: it is the empty slice, writable or not
+    if (ungrouped(expr).kind === 'ArrayExpr' && (ungrouped(expr) as AST.ArrayExpr).elements.length === 0 && unwrap(expected).kind === 'slice') return
     this.mutRequired.add(expr)
     this.literalMistakes++
     const written = `mut ${writtenLiteral(expr, (e) => this.exprTypes.get(e))}`
+    // Only data declares a writable cell: outside one, the cell is named.
+    // An empty one has nothing to write: it is [].
+    const bare = ungrouped(expr)
+    if (bare.kind === 'LiteralExpr' && bare.value.kind === 'string' && bare.value.bytes.length === 0 && unwrap(expected).kind === 'slice') {
+      this.error(expr.span.start, `${prefix}a literal is constant: write \`[]\` for an empty ${typeToString(expected)}`)
+      return
+    }
+    if (!this.inDataValue(expr.span.start)) {
+      this.error(expr.span.start, `${prefix}a literal is constant, and a ${typeToString(expected)} is writable: ${declaredCell(expr, written, (e) => this.textOf(e), expected, (n) => this.moduleScope.symbols.has(n))}, or allocate the memory (lib/stack.ents)`)
+      return
+    }
     const fix = prefix === 'receiver: ' ? `(${written})` : written
     this.error(expr.span.start, `${prefix}a literal is constant: write \`${fix}\` for a ${typeToString(expected)}`)
   }
@@ -4913,7 +5033,20 @@ class CheckContext {
             break
           }
         }
-        // p.u32 is p itself, seen as a pointer to u32 values: it loads nothing,
+        // A view's pointer and length are worked out from its source, never
+        // stored: s.u8.len is no place (its elements are, s.u8[0])
+        if (stmt.target.kind === 'MemberExpr' && stmt.target.member.kind === 'field') {
+          const inner = ungrouped(stmt.target.object)
+          const viewed = (inner.kind === 'MemberExpr' && inner.member.kind === 'type')
+            || (inner.kind === 'CallExpr' && inner.callee.kind === 'IdentExpr' && inner.callee.name === 'view' && !this.lookup('view'))
+          if (viewed) {
+            this.error(stmt.span.start, `cannot assign to a part of a type view: it is worked out from its source, not stored — write to its elements, or to the source`)
+            this.writingTo = null
+            this.inferExpr(stmt.value)
+            break
+          }
+        }
+        // p.u32 is the memory p reaches seen as u32 values: it loads nothing,
         // so there is no place behind it to store to. The place is p.u32[0].
         if (stmt.target.kind === 'MemberExpr' && stmt.target.member.kind === 'type') {
           const pun = typeToString(this.resolveType(stmt.target.member.type))
@@ -4921,14 +5054,14 @@ class CheckContext {
           // same: the pun is it as a many-pointer, as on any other.
           const object = this.exprTypes.get(stmt.target.object)
           const of = object && unwrap(object)
-          const shown = targetType && unwrap(targetType).kind === 'pointer' ? typeToString(targetType)
+          const shown = targetType && ['pointer', 'slice'].includes(unwrap(targetType).kind) ? typeToString(targetType)
             : of?.kind === 'pointer' && unresolved(of) ? `[*]${of.mutable ? 'mut ' : ''}${pun}`
             : null
           // A view of a value in registers was refused already
           if (shown || targetType !== RECOVERY) {
             this.error(stmt.span.start, shown
-              ? `cannot assign to .${pun}: it is the pointer as ${shown}, not the ${pun} it points at — write .${pun}[0] = value to store one`
-              : `cannot assign to .${pun}: a type pun is not a place a value can be stored to`)
+              ? `cannot assign to .${pun}: it is the memory seen as ${shown}, not the ${pun} at its start — write .${pun}[0] = value to store one`
+              : `cannot assign to .${pun}: a type view is not a place a value can be stored to`)
           }
           this.writingTo = null
           this.inferExpr(stmt.value)
@@ -7208,6 +7341,9 @@ class CheckContext {
       // among numbers)
       const e1 = element && unwrap(element)
       if (!e1 || (e1.kind === 'primitive' && byteSize(e1) === 1)) return
+      // (one error for a string: what refuseStringBools said of it stands)
+      const at = expr.span.start
+      if (this.errors.some((x) => x.offset === at && x.message.includes('cannot use a string literal as '))) return
       const elements = typeToString(element)
       const what = t.kind === 'slice'
         ? `cannot assign a string literal to ${typeToString(type)}`
@@ -8379,6 +8515,39 @@ class CheckContext {
         return name === 'cstr' ? slice(framed.element) : primitive('u32')
       }
 
+      // view(T, p): what p reaches, read as T's, as p.u32 is for a number
+      // (type-system.md §5.12, §5.16): for a struct, a tuple or an array
+      // whose every bit pattern is a value.
+      case 'view': {
+        if (args.length !== 2) {
+          this.error(expr.span.start, `view expects 2 arguments, a type and a pointer or slice, got ${args.length}`)
+          return RECOVERY
+        }
+        const written = this.typeApplied(args[0].value)
+        if (!written) {
+          this.error(args[0].value.span.start, 'view expects a type first, view(T, bytes)')
+          this.inferExpr(args[1].value)
+          return RECOVERY
+        }
+        const as = this.resolveType(written)
+        const source = this.reachInPlace(args[1].value, this.inferExpr(args[1].value))
+        if (as === RECOVERY || source === RECOVERY) return RECOVERY
+        const shown = typeToString(as)
+        if (!viewable(as) || !byteSize(as)) {
+          this.error(args[0].value.span.start, `cannot view memory as ${shown}: only numbers, and structs, tuples and arrays of them, have a byte for every bit pattern`)
+          return RECOVERY
+        }
+        const viewed = viewOf(source, as)
+        if (!viewed) {
+          const u = unwrap(source)
+          const fix = countedArray(source) ? ': make it a slice first, s[..]' : framedArray(source) ? ': a terminated array has no length to view; make it a slice first, cstr(z)' : isOptional(source) ? ": it may be none — resolve it with 'if let' or '??' first" : u.kind === 'pointer' || u.kind === 'slice' ? '' : ': view reads memory through a pointer or a slice'
+          this.error(args[1].value.span.start, `cannot view ${typeToString(source)} as ${shown}${fix}`)
+          return RECOVERY
+        }
+        this.types.set(typeKey(expr.span.start, 'BuiltinCall'), viewed)
+        return viewed
+      }
+
       case 'mul_hi': {
         if (args.length !== 2) {
           this.error(expr.span.start, `mul_hi expects 2 arguments, got ${args.length}`)
@@ -9316,7 +9485,10 @@ class CheckContext {
       if (this.filling.has(literal)) return null
     }
     const bare = text?.replace(/^mut /, '')
-    return bare ? `: write \`${to.mutable ? 'mut ' : '&'}${bare}\` to lay it out in memory` : null
+    if (!bare) return null
+    // Only data declares a writable cell
+    if (to.mutable && !this.inDataValue(expr.span.start)) return `: a writable cell is ${constantLiteral(literal, (e) => this.textOf(e), (n) => this.moduleScope.symbols.has(n)) ? `declared, \`data name = mut ${bare}\`, and used by its name` : 'a `data` cell the values are stored into, used by its name'}`
+    return `: write \`${to.mutable ? 'mut ' : '&'}${bare}\` to lay it out in memory`
   }
 
   private coerce(expr: AST.Expr, actual: ResolvedType, expected: ResolvedType, prefix = ''): void {
@@ -9974,20 +10146,30 @@ class CheckContext {
       }
 
       case 'type': {
-        // Type pun: ptr.u32, array.u64, etc.
-        // Returns a many-pointer to the punned type, preserving mutability
+        // A type view, p.u32: the same memory read as T's, counted in T's
+        // elements, as mutable as its source (type-system.md §5.16). Only
+        // a type every bit pattern of which is a value is viewed: not a
+        // bool.
         const punType = this.resolveType(expr.member.type)
-
-        // For slice types: []u8.u32 → [*]u32 (preserves slice mutability)
-        if (unwrappedType.kind === 'slice') {
-          return manyPointer(punType, unwrappedType.mutable)
+        const size = byteSize(punType)
+        if (!viewable(punType) || !size) {
+          this.error(expr.span.start, `.${typeToString(punType)} is no view: a ${typeToString(punType)} has bit patterns that are no ${typeToString(punType)}; read the bytes, .u8, and compare them (b != 0)`)
+          return RECOVERY
+        }
+        // (a fixed array in memory is viewed where it lies, p.a.u8)
+        const viewed = viewOf(this.reachInPlace(expr.object, objType), punType)
+        if (viewed) return viewed
+        if (unwrappedType.kind === 'pointer' && (framedArray(unwrappedType) || countedArray(unwrappedType))) {
+          const counted = countedArray(unwrappedType) !== null
+          this.error(expr.span.start, `cannot view ${typeToString(objType)}: ${counted ? 'make it a slice first, s[..]' : 'a terminated array has no length to view; make it a slice first, cstr(z)'}`)
+          return RECOVERY
         }
 
-        // For pointer types: preserve mutability through type pun
-        if (unwrappedType.kind === 'pointer') {
-          return manyPointer(punType, unwrappedType.mutable)
+        // Memory of what has no size (a function) is no bytes to view
+        if (unwrappedType.kind === 'slice' || unwrappedType.kind === 'pointer') {
+          this.error(expr.span.start, `cannot view ${typeToString(objType)}: its elements have no size in memory`)
+          return RECOVERY
         }
-
         // A value in registers, a number or an array held by value, has no
         // memory to view (4.6)
         if (objType !== RECOVERY) {
@@ -14017,7 +14199,7 @@ export const BUILTIN_NAMES: ReadonlySet<string> = new Set([
   'sqrt', 'ceil', 'floor', 'trunc', 'nearest', 'copysign',
   'min', 'max', 'abs',
   'clz', 'ctz', 'popcnt',
-  'sizeof', 'mul_hi', 'nullable', 'cstr_len', 'cstr',
+  'sizeof', 'mul_hi', 'nullable', 'cstr_len', 'cstr', 'view',
 ])
 
 // === Generics helpers ===
@@ -16969,6 +17151,142 @@ function hasAnnotation(expr: AST.Expr): boolean {
     if (expr.kind !== 'GroupExpr') return false
     expr = expr.expr
   }
+}
+
+// Whether a literal holds constants only, so that a data can hold it:
+// numbers, strings, and arrays, repeats and tuples of them.
+// A repeat's count is one where it is written as a number: in an instance a
+// comptime parameter's number stands where its name is written, which no
+// module-level data sees (text gives what the source writes).
+function constantLiteral(expr: AST.Expr, text?: (e: AST.Expr) => string | null, atModule?: (name: string) => boolean): boolean {
+  const e = ungrouped(expr)
+  const each = (x: AST.Expr): boolean => constantLiteral(x, text, atModule)
+  switch (e.kind) {
+    case 'LiteralExpr':
+      return true
+    case 'AnnotationExpr':
+      // (a type written on it is named where the data is: not a T)
+      return each(e.expr) && (!atModule || writtenTypeNames(e.type).every(atModule))
+    case 'UnaryExpr':
+      return e.op === '-' && each(e.operand)
+    case 'ArrayExpr':
+      return e.elements.every(each)
+    case 'RepeatExpr':
+      return each(e.value) && e.count.kind === 'LiteralExpr' && /^(0x[0-9a-f_]+|[0-9_]+)$/i.test((text?.(e.count) ?? '0').trim())
+    case 'TupleExpr':
+      // (a field written v: reads the variable v, which no data sees)
+      return e.elements.every((el) => !!el.value && each(el.value))
+    case 'CallExpr':
+      // (a constructor a data can name: not a type parameter, T(1, 2))
+      return e.callee.kind === 'IdentExpr' && /^[A-Z]/.test(e.callee.name) && (atModule?.(e.callee.name) ?? true) && e.args.every((a) => !!a.value && each(a.value))
+    default:
+      return false
+  }
+}
+
+// The enum a type holds, by value: in an array, a field or a payload
+function holdsEnum(type: ResolvedType): ResolvedType | null {
+  const t = unwrap(type)
+  if (t.kind === 'enum') return type
+  if (t.kind === 'array') return holdsEnum(t.element)
+  if (t.kind === 'tuple') {
+    for (const f of t.fields) {
+      const found = holdsEnum(f.type)
+      if (found) return found
+    }
+  }
+  return null
+}
+
+// The first variants of an enum, as written in a literal of them
+function variantNames(type: ResolvedType): string {
+  const t = unwrap(type)
+  return t.kind === 'enum' ? t.variants.slice(0, 2).map((v) => v.fields?.length ? `${v.name}(...)` : v.name).join(', ') : ''
+}
+
+// Whether every number in a type is the one a literal alone is (i32, f64),
+// so that a data of the literal alone has the type
+// (a type that holds a pointer to itself is walked once: type Node =
+// (v: i32, next: ?*Node))
+function defaultNumbers(type: ResolvedType, seen = new Set<ResolvedType>()): boolean {
+  const t = unwrap(type)
+  if (seen.has(t)) return true
+  seen.add(t)
+  switch (t.kind) {
+    case 'primitive':
+      return t.max === undefined && ['i32', 'f64', 'bool'].includes(t.name)
+    case 'pointer':
+      return defaultNumbers(t.pointee, seen)
+    case 'slice':
+    case 'array':
+      return defaultNumbers(t.element, seen)
+    case 'tuple':
+      return t.fields.every((f) => defaultNumbers(f.type, seen))
+    default:
+      return false
+  }
+}
+
+// Whether a literal holds a number with no type written on it, which a data
+// declared of the literal alone would give a type of its own
+function untypedNumber(expr: AST.Expr): boolean {
+  const e = ungrouped(expr)
+  switch (e.kind) {
+    case 'LiteralExpr':
+      return e.value.kind !== 'string'
+    case 'AnnotationExpr':
+      return false
+    case 'UnaryExpr':
+      return untypedNumber(e.operand)
+    case 'ArrayExpr':
+      // (one element with a type gives it to the others: [1:u32, 2])
+      return e.elements.length > 0 && e.elements.every(untypedNumber)
+    case 'RepeatExpr':
+      return untypedNumber(e.value)
+    case 'TupleExpr':
+      return e.elements.some((el) => !!el.value && untypedNumber(el.value))
+    default:
+      return false
+  }
+}
+
+// Whether a type is laid out with a count or a terminator, which a data
+// of the literal alone is not: its type is written for it
+function laidWithFrame(type: ResolvedType | undefined): boolean {
+  const u = type && unwrap(type)
+  return !!u && u.kind === 'pointer' && (countedArray(u) !== null || framedArray(u) !== null)
+}
+
+// The names a type written in the source refers to (Point, T)
+function writtenTypeNames(type: unknown): string[] {
+  if (!type || typeof type !== 'object') return []
+  if (Array.isArray(type)) return type.flatMap(writtenTypeNames)
+  const t = type as { kind?: unknown; name?: unknown }
+  const own = t.kind === 'TypeRef' && typeof t.name === 'string' ? [t.name] : []
+  return [...own, ...Object.entries(type).flatMap(([k, v]) => (k === 'span' ? [] : writtenTypeNames(v)))]
+}
+
+// What to declare for a writable cell outside data: the data of the literal
+// written, where it is constants, or a cell its values are stored into.
+function declaredCell(expr: AST.Expr, written: string, text?: (e: AST.Expr) => string | null, type?: ResolvedType, atModule?: (name: string) => boolean): string {
+  // (a data is never none: its type is the plain pointer or slice)
+  const u = type && unwrap(type)
+  const plain = u && (u.kind === 'pointer' || u.kind === 'slice') && (u.optional || (u.kind === 'pointer' && u.nullable))
+    ? { ...u, optional: false, ...(u.kind === 'pointer' ? { nullable: false } : {}) } as ResolvedType
+    : type
+  const typed = plain && (untypedNumber(expr) || laidWithFrame(plain)) ? `: ${typeToString(plain)}` : ''
+  return constantLiteral(expr, text, atModule) ? `declare a cell, \`data name${typed} = ${written}\`, and use its name` : 'declare a `data` cell, store the values into it and use its name'
+}
+
+// Whether a value of a type held in memory has a bool in it: a bool, or an
+// array, tuple or struct with one.
+function holdsBool(type: ResolvedType): boolean {
+  const t = unwrap(type)
+  if (t.kind === 'primitive') return t.name === 'bool'
+  if (t.kind === 'array') return holdsBool(t.element)
+  if (t.kind === 'tuple') return t.fields.some((f) => holdsBool(f.type))
+  if (t.kind === 'enum') return t.variants.some((v) => (v.fields ?? []).some((f) => holdsBool(f.type)))
+  return false
 }
 
 // Whether a literal is written with `mut` (mut [1, 2], mut "ab":[]mut u8).

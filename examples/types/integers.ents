@@ -47,10 +47,11 @@ func load_u128(i: u32#(buf_u128.len)) -> u128 => buf_u128[i]
 
 // === Type punning ===
 
-// A type view reads the bytes of a buffer as another integer type. Its index
-// is never checked.
-func pun_u8_as_u32(i: u32) -> u32 => buf_u8.u32[i]
-func pun_u32_as_u8(i: u32) -> u8 => buf_u32.u8[i]
+// A type view reads the bytes of a buffer as another integer type, over the
+// same bytes: buf_u8.u32 is a *mut [4]u32 and buf_u32.u8 a *mut [16]u8, whose
+// indexes are proven as any array's.
+func pun_u8_as_u32(i: u32#(buf_u8.len / 4)) -> u32 => buf_u8.u32[i]
+func pun_u32_as_u8(i: u32#(buf_u32.len * 4)) -> u8 => buf_u32.u8[i]
 
 // === Bitwise ===
 

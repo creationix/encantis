@@ -3,6 +3,12 @@
 // that number, so what a length proves (an index in range) it proves in
 // every instance, and the instance's loads and stores have no checks.
 
+import "../../lib/stack" (
+  "mark" func mark() -> u32
+  "reset" func reset(m: u32)
+  "zeroed" func zeroed(n: u32) -> u32
+)
+
 // n is inferred from the length of the array, or written.
 func sum(comptime n: u32, xs: *[n]u32) -> (total: u32) {
   for i in n {
@@ -35,8 +41,8 @@ func trace(comptime n: u32, m: *[n][n]i32) -> (t: i32) {
   }
 }
 
-// A buffer of n bytes for each n, laid out once.
-func scratch(comptime n: u32) -> *mut [n]u8 => mut [0:u8; n]
+// n zeroed bytes on the stack of lib/stack.ents, typed by their number.
+func zeros(comptime n: u32) -> *mut [n]u8 => zeroed(n) as *mut [n]u8
 
 data primes = [2:u32, 3, 5, 7]
 data squares = [1:u32, 4, 9, 16, 25, 36, 49, 64]
@@ -56,7 +62,6 @@ export func hello() -> u8 {
 }
 export func width(k: u32) -> u16 => get(widths, k & 7)
 export func diagonal() -> i32 => trace(grid)
-export func buffer() -> *mut [16]u8 => scratch(16)
 
 test "sums of two lengths" {
   assert sums() == 17 + 204
@@ -85,9 +90,13 @@ test "an array of arrays" {
   assert diagonal() == 15
 }
 
-test "one buffer for each size" {
-  let a = buffer()
+test "a buffer of each size" {
+  let scope = mark()
+  defer reset(scope)
+  let a = zeros(16)
   a[3] = 9
-  assert scratch(16)[3] == 9
-  assert scratch(32)[3] == 0
+  let b = zeros(32)
+  assert a.len == 16 && b.len == 32
+  assert a[3] == 9
+  assert b[3] == 0
 }

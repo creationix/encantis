@@ -25,8 +25,10 @@ import "wasi_snapshot_preview1" "fd_write"
 
 export memory
 
+data written = mut 0:u32
+
 export "_start" func main() {
-  fd_write(1, &["Hello, ", "world!\n"], mut 0)
+  fd_write(1, &["Hello, ", "world!\n"], written)
 }
 ```
 
@@ -42,7 +44,8 @@ That's a complete WASI program, and every line of it is visible in the module it
 - `import` declares a function the host provides: WASI's `fd_write`, which writes a list of byte ranges to a file descriptor.
 - `export memory` lets the host read the module's memory, which is where those bytes are.
 - `export "_start"` names `main` as the function a WASI host runs.
-- `["Hello, ", "world!\n"]` is a list of two strings: a `[][]u8`, a slice of slices of bytes. The compiler lays out the strings and the list of their addresses and lengths in the module's data section, where `fd_write` expects them. `mut 0` is a cell of memory for the count `fd_write` writes back.
+- `["Hello, ", "world!\n"]` is a list of two strings: a `[][]u8`, a slice of slices of bytes. The compiler lays out the strings and the list of their addresses and lengths in the module's data section, where `fd_write` expects them.
+- `data written = mut 0:u32` declares a cell of memory, a `*mut u32`, for the count `fd_write` writes back. Only `data` declares a writable cell.
 
 ## A function and its test
 

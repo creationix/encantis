@@ -89,7 +89,7 @@ func ascending(a: i32, b: i32) -> bool => a < b
 func descending(a: i32, b: i32) -> bool => a > b
 
 test "functions as parameters" {
-  let a = mut [3:i32, -1, 2]
+  data a = mut [3:i32, -1, 2]
   sort(a, ascending)
   assert a[0] == -1 && a[2] == 3
   sort(a, descending)

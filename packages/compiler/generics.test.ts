@@ -612,18 +612,7 @@ export func b(p: *Link) -> u32 => val(p)
 export func c(p: *Node) -> u32 => val(Link, p)
 export func d(p: *Link) -> u32 => val(Node, p)`
     expect(instancesOf(source)).toEqual(['val<<next:?*@0|v:i32>>'])
-
-    // A mutable literal is one buffer per instance, so the count shows at run time.
-    const counting = `type Node = (next: ?*Link, v: i32)
-type Link = Node
-func cell(comptime T: type) -> *mut [1]u32 => mut [0:u32; 1]
-func bump(comptime T: type) -> u32 {
-  let c = cell(T) as *mut u32
-  c.* += 1
-  return c.*
-}
-export func f() -> u32 => bump(Node) * 10 + bump(Link)`
-    expect((await run(counting)).f()).toBe(12)
+    expect([(await run(source)).a(0), (await run(source)).d(0)]).toEqual([9, 9])
   })
 
   test('the same recursive struct written twice is accepted in either order', () => {
@@ -1685,50 +1674,36 @@ export func d(n: u32) -> u32 => total_u32(n) + window_u8(n).len
     expect(exports.c(4)).toBe(10n)
   })
 
-  test('a mutable literal in a generic body is one buffer per instance', async () => {
+  test('a mutable literal in a generic body is refused: only data declares a cell (5.16)', () => {
     const generic = `func cell(comptime T: num, x: T) -> *mut T {
   let p: *mut T = mut 0
   p.* = x
   return p
 }
 export func a() -> *mut u32 => cell(u32, 1)
-export func b() -> *mut u64 => cell(u64, 2)
 `
-    const byHand = `func cell_u32(x: u32) -> *mut u32 {
-  let p: *mut u32 = mut 0
-  p.* = x
-  return p
-}
-func cell_u64(x: u64) -> *mut u64 {
-  let p: *mut u64 = mut 0
-  p.* = x
-  return p
-}
-export func a() -> *mut u32 => cell_u32(1)
-export func b() -> *mut u64 => cell_u64(2)
-`
-    await expectSameWasm(generic, byHand)
-    const exports = await run(generic)
-    expect(exports.a()).not.toBe(exports.b())
+    expect(errorsOf(generic)).toEqual(['`mut 0` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it'])
   })
 
   test('the literals of instances are laid out in the order of the instances, not of the calls', async () => {
     // Asked for as u8, f64, i16; emitted, like the functions, as f64, i16, u8.
-    const generic = `func scratch(comptime T: type, x: T) -> *mut [4]u8 => mut "abcd"
-export func s1() -> *mut [4]u8 => scratch(1:u8)
-export func s2() -> *mut [4]u8 => scratch(1.5:f64)
-export func s3() -> *mut [4]u8 => scratch(1:i16)
+    // (each cell holds an x, so no two are one)
+    const generic = `func scratch(comptime T: type, x: T) -> *[1]T => &[x]
+export func s1() -> *[1]u8 => scratch(1:u8)
+export func s2() -> *[1]f64 => scratch(1.5:f64)
+export func s3() -> *[1]i16 => scratch(1:i16)
 `
-    const byHand = `func scratch_f64(x: f64) -> *mut [4]u8 => mut "abcd"
-func scratch_i16(x: i16) -> *mut [4]u8 => mut "abcd"
-func scratch_u8(x: u8) -> *mut [4]u8 => mut "abcd"
-export func s1() -> *mut [4]u8 => scratch_u8(1:u8)
-export func s2() -> *mut [4]u8 => scratch_f64(1.5:f64)
-export func s3() -> *mut [4]u8 => scratch_i16(1:i16)
+    const byHand = `func scratch_f64(x: f64) -> *[1]f64 => &[x]
+func scratch_i16(x: i16) -> *[1]i16 => &[x]
+func scratch_u8(x: u8) -> *[1]u8 => &[x]
+export func s1() -> *[1]u8 => scratch_u8(1:u8)
+export func s2() -> *[1]f64 => scratch_f64(1.5:f64)
+export func s3() -> *[1]i16 => scratch_i16(1:i16)
 `
     await expectSameWasm(generic, byHand)
     const exports = await run(generic)
-    expect([exports.s2(), exports.s3(), exports.s1()]).toEqual([8, 12, 16])
+    const [f64, i16, u8] = [exports.s2(), exports.s3(), exports.s1()] as number[]
+    expect(f64 < i16 && i16 < u8).toBe(true)
   })
 
   test('a pointer or slice type that is only measured gives the module no memory', async () => {

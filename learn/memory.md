@@ -25,7 +25,7 @@ test "data" {
 }
 ```
 
-`primes` is a `*[6]u32`, a pointer to six `u32`s, and `greeting` is a `*[5]u8`. Data is read-only unless it says `mut`. `[0:u8; 256]` is 256 zero bytes, and `mut` lets the program write to them.
+`primes` is a `*[6]u32`, a pointer to six `u32`s, and `greeting` is a `*[5]u8`. Data is read-only unless it says `mut`. `[0:u8; 256]` is 256 zero bytes, and `mut` lets the program write to them. Only `data` says `mut` on a literal: memory a function writes is declared like this, at the top of the file or a test, or allocated (see `defer` below).
 
 The compiler places everything for you: data starts at address 8, each value aligned for its type, so `0` is never a valid address. A string written anywhere in a program, as an argument for example, is laid out the same way.
 

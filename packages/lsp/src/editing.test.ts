@@ -1118,6 +1118,10 @@ export func f(n: u32, t: (i32, i32), q: *mut A) -> u32 {
     const pointer = (await completeIn(GENERIC, GENERIC.replace('  return second', '  let z = q.|\n  return second'))).map((i) => i.label)
     expect(pointer.slice(0, 2)).toEqual(['x', '*'])
     expect(pointer).toContain('u32')
+    // A view keeps the extent of what it reads: shown as the checker types it
+    const detail = (await completeIn(GENERIC, GENERIC.replace('  return second', '  let z = q.|\n  return second'))).find((i) => i.label === 'u8')?.detail
+    expect(detail).toBe('*mut [4]u8: the memory read as u8')
+    expect(pointer).not.toContain('bool')
     // A value is no memory to read as another type.
     expect((await completeIn(GENERIC, GENERIC.replace('  return second', '  let z = t.|\n  return second'))).map((i) => i.label)).not.toContain('u32')
   })

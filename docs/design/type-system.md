@@ -9,7 +9,7 @@
 | Struct widening (§5.2) | **A field declared with a concrete type never widens.** Abstract types stay through generic types (`Pair(T)`, inferred from uses) and through literals with no declared type, whose fields are decided by their uses (L2) |
 | Literals (§5.1) | **L2:** a literal is typed by its uses |
 | Overloading (§5.3) | **O2:** none. Operations reach a generic as comptime function parameters, and a generic type can take them, `Set(K, hash, eq)`, so its operations find them through the type (done in #376) |
-| Generics (§5.5) | **R2:** checked once. The only requirements are built-in classes (`num`, `int`, `float`, `eq`, `ord`, `storable`); a literal in a generic must fit every type of its class |
+| Generics (§5.5) | **R2:** checked once. The only requirements are built-in classes (`num`, `int`, `float`, `eq`, `ord`, combined with `+`; `storable` was dropped, §5.19); a literal in a generic must fit every type of its class |
 | `if comptime` (§5.6) | **C3:** removed |
 | Ranges (§5.8) | **N2:** an interval analysis after inference. **A proof never changes a type:** an unproven index is an error outside `if let` and `??` |
 | Spatial safety (§5.12) | **S2:** pointers valid by construction, with `unsafe` hatches. Full Rust semantics ruled out |
@@ -17,7 +17,7 @@
 | Fields of a type parameter (§5.10) | **P1:** none. A type parameter is opaque, and field requirements (P2) stay open for later |
 | Recursion under `--checks none` (§5.12) | **Refused** unless bounded. Monkey Fist's four recursive searches become worklists for that build (audit.md) |
 | Soundness (§9) | **Registers trusted, memory checked when read:** validate pointer-bearing values on load; check or prove every register birth; plain pointers have no default; ranged casts checked or `unsafe`. Allocator memory is ordinary (the write-only rule was dropped once loads validate) |
-| After Codex's review (§5.1, §5.2, §5.5, §5.9) | **W2 narrowed** to numbers, with exact unification and single coercions elsewhere. **Integer constants stay integers** (`7 / 2` is 3). **`T: storable`** for memory, **uniform indexing** (`xs[i]` is the element, `&xs[i]` a row pointer), and the classes `num`, `int`, `float`, `eq`, `ord`. Marks only in registers, `top_address()` split from `mark()`, and `reset` asserts `at <= top` |
+| After Codex's review (§5.1, §5.2, §5.5, §5.9) | **W2 narrowed** to numbers, with exact unification and single coercions elsewhere. **Integer constants stay integers** (`7 / 2` is 3). ~~`T: storable` for memory~~ (dropped, §5.19), **uniform indexing** (`xs[i]` is the element, `&xs[i]` a row pointer), and the classes `num`, `int`, `float`, `eq`, `ord`. Marks only in registers, `top_address()` split from `mark()`, and `reset` asserts `at <= top` |
 | After the second review (§5.5, §5.12, §9) | **`[N][M]T` is always nested arrays,** and a table of row pointers is written `[N]*[M]T`. **A plain pointer is never 0.** **Host-writable globals are validated when read,** imported ones once at start, and boundary values recursively. **Pointer casts can't enlarge an extent.** **Bulk operations check their spans.** **`--checks none` refuses unbounded recursion** |
 | Branded types (§5.13, §5.14) | **Deferred to a later release** (2026-12-08). The design below is kept as the starting point: `type RopeId = brand u32`, an opaque id, and tables that claim their brand, `[RopeId]Rope` |
 | After the third review (§5.14) | **A variable takes the widest type its uses accept** (the greatest lower bound of its typed uses, else the least of what flows in). **Operands meet at one of their own types,** never a third. **A proof never changes a type:** an unproven index is an error outside `if let` and `??`. **A literal in a generic must fit every type of its class.** Linear marks guarantee resets on normal exits only |
@@ -279,7 +279,7 @@ Under B, the receiver's type must be known *where the call stands*, because it d
 **Options:**
 - **R1, templates, as today.** Check per instance, and make the editor's view a best-effort symbolic check that may say nothing.
 - **R2, checked once against stated requirements.** A type parameter is a *rigid* type variable inside the body, opaque except for what its declaration says:
-  - built-in classes, for the few operator uses: `T: eq` (`==`, `!=`), `T: ord` (`<` and the rest), `T: num`, `T: int`, `T: float`, and `T: storable` for memory (below);
+  - built-in classes, for the few operator uses: `T: eq` (`==`, `!=`), `T: ord` (`<` and the rest), `T: num`, `T: int`, `T: float` (`T: storable` for memory, below, was dropped in §5.19);
   - (proposed, not taken) user requirements that name functions, as in §5.3 O3. Under O2 a generic takes such functions as comptime function parameters instead.
 
   The body is checked once. An instance only substitutes, and can't fail except through range proofs (§5.8). Still monomorphized, still zero cost.
@@ -290,7 +290,7 @@ Under B, the receiver's type must be known *where the call stands*, because it d
 | Errors | At the call, "in sort(T = Pt)" | At the generic's declaration, or at the call, "Pt is not ord" | Both kinds |
 | Editor facts in unused generics | Probe (pattern 4: the #366 bugs) | Complete, from the one check | Partial |
 | What a generic needs is visible | Only by reading the body | In its signature | Partly |
-| Code to change | None | Generics that use `==`, `<` or arithmetic on `T` gain a class. `hash`/`eq` are passed as functions (O2). Containers (`Vec`, `Map`'s storage) need only `T: storable` | Few |
+| Code to change | None | Generics that use `==`, `<` or arithmetic on `T` gain a class. `hash`/`eq` are passed as functions (O2). Containers (`Vec`, `Map`'s storage) need no class (`storable` was dropped, §5.19) | Few |
 | `if comptime` on a type parameter | Works | Needs §5.6 | Works, unchecked |
 | Cost to implement cleanly | High: per-instance facts, probes, site lookup | Low: one check, and instances substitute | Highest: both paths |
 
@@ -299,7 +299,7 @@ Under B, the receiver's type must be known *where the call stands*, because it d
 **Comptime values in types.** Inside a body checked once, `[a + b]u8` and `[b + a]u8` must be recognised as the same type without numbers. The recommendation is to **normalize lengths as linear expressions over the comptime parameters** (sums of a constant times a parameter, plus a constant). Equal normal forms are the same type; anything else isn't, and needs a cast or a different signature. That covers every length in our code (`a + b`, `n * 2`, `n - 1`), and is decidable and simple. Non-linear lengths (`a * b`) compare only as written.
 
 **Refined after Codex's review (decided):**
-- **Memory needs a class.** Linear values can't be in memory, so a body that puts a `T` in memory (`*T`, `[]T`, `sizeof(T)`, `alloc(T, n)`) requires `T: storable`: every type except one that holds, at any depth, a linear value. (Host references were the other kind; the audit removed host types, and they'd join this rule if they return.)
+- **Memory needs a class** (superseded: dropped in §5.19, since linear types are never type arguments). Linear values can't be in memory, so a body that puts a `T` in memory (`*T`, `[]T`, `sizeof(T)`, `alloc(T, n)`) requires `T: storable`: every type except one that holds, at any depth, a linear value. (Host references were the other kind; the audit removed host types, and they'd join this rule if they return.)
 - **Indexing is uniform, and `[N][M]T` is always nested arrays (decided after the second review).** Today `*[N][M]T` is a *table*, N row pointers four bytes apart, and `xs[i]` on it gives a row pointer, so in a generic `xs[i]` would change type when `T` is an array. From now on `[N][M]T` in memory is N rows of M elements laid out one after another, what `[NxM]T` is today, and `xs[i]` is always the element's value, a whole row; `&xs[i]` is a pointer to it. A table of row pointers is written as what it is, `[N]*[M]T`. One layout, no special case, and `[NxM]T`, now redundant, is removed (audit.md).
 - **Finer operator classes.** One `num` class would promise operations some numbers don't have, like `%` on floats or `<<` on anything but integers. The classes:
   - `num`: `+ - * /`, unary `-`, and comparisons;
@@ -771,7 +771,7 @@ So `let a = 0; let b = a; f_u8(a); g_u64(b)` gives `a: u8` (the greatest lower b
 
 **5. Brands (corrected; brands are deferred, §5.13).**
 - **Comparisons are the base's:** a brand of a number has all six, a brand of a pointer `==` and `!=`, a brand of a slice none (rule 4 of §5.13, corrected).
-- **Classes:** a brand is in `eq`, `ord` and `storable` exactly when its base is, and never in `num`, `int` or `float`, so a generic can't do arithmetic on an id.
+- **Classes:** a brand is in `eq` and `ord` exactly when its base is, and never in `num`, `int` or `float`, so a generic can't do arithmetic on an id.
 - **What a brand guarantees:** it stops accidental mixing and implicit structural conversion. A branded index says which kind of table it is for, not which table it came from. It doesn't stop a deliberate `as`, so it doesn't protect a container's invariants by itself; that would need construction private to a module, a separate feature.
 - **Identity of a generic brand:** its declaration plus its canonical comptime arguments, interned once, so two `Set(u32, hash, eq)` written apart are one type, and two with different functions are two.
 - **A range of a claimed table** (`ropes[2..5]`) starts again at 0, so it is a plain slice: keeping the brand would give old ids new meanings. The whole table, `ropes[..]`, keeps it.
@@ -957,7 +957,7 @@ With no overloading (O2), every call names one function, so there is no search.
 
 **Breaking changes:**
 1. **Overloading is removed (O2), done in #376.** `hash` and `eq` are comptime function parameters of `Set(K, hash, eq)` and `Map(K, V, hash, eq)`, named once where the container is made, and the call-site lookup (`callAtSite`) is gone.
-2. **Generic requirements (R2).** Generics that use `==`, `<` or arithmetic on a type parameter say so in the signature (`T: eq`, `T: ord`, `T: num`, `T: int`, `T: float`), and those that put a `T` in memory say `T: storable`. Reference §8.3, "a generic states no requirements", is replaced. A type parameter is opaque: no fields (P1).
+2. **Generic requirements (R2).** Generics that use `==`, `<` or arithmetic on a type parameter say so in the signature (`T: eq`, `T: ord`, `T: num`, `T: int`, `T: float`). (`T: storable` for memory was dropped, §5.19.) Reference §8.3, "a generic states no requirements", is replaced. A type parameter is opaque: no fields (P1).
 3. **`if comptime` is removed (C3).** No code uses it.
 4. **Struct values don't widen.** A field declared with a concrete type never widens. Literals with no declared type, and generic types, stay abstract until their uses decide them.
 5. **Pointers are valid by construction (S2).** Allocation is typed (`alloc(T, n)`), host buffers are read through checked views, and integer-to-pointer casts (other than proven constants) and many-pointer indexing and arithmetic are `unsafe`.
@@ -998,7 +998,7 @@ That's what makes `encantis lib --checks none` safe natively, given what the emb
 
 **Why each part holds:**
 - **Inference (B, narrowed W2, L2).** The solver works only on numbers, whose chains are finite, so it terminates. A join that isn't unique, or doesn't exist, is an error, never a guess, and an operator never invents a type its operands don't have. Everything else unifies exactly or takes one step of the conversion table at a typed site, and elaboration makes each conversion explicit. Every implicit conversion keeps the value.
-- **Generics (R2).** A type parameter is opaque (P1), nothing is overloaded (O2), indexing is uniform, and memory needs `T: storable`. So nothing in a body depends on the type argument except what an instance still checks: range proofs, legal lengths, and comptime arithmetic that has no value (§5.5). A literal fits every type of its class, so it never fails an instance. Lengths compare by linear normal form, which can refuse but never wrongly accept.
+- **Generics (R2).** A type parameter is opaque (P1), nothing is overloaded (O2), and indexing is uniform (memory needs no class: linear types are never type arguments, §5.19). So nothing in a body depends on the type argument except what an instance still checks: range proofs, legal lengths, and comptime arithmetic that has no value (§5.5). A literal fits every type of its class, so it never fails an instance. Lengths compare by linear normal form, which can refuse but never wrongly accept.
 - **Stores.** A store through a validated pointer, `p.* = v` or `xs[i] = v` with a proven index, writes only within the extent that was validated: the lowering uses the same base, index, stride and extent, and a value read whole is validated field by field, so no emitted store can fall outside its span.
 - **Linear marks.** They live only in registers, there are no linear globals, no linear type argument unless declared, and a `keep` value is neither used up nor stored. A trap that skips a reset leaks the stack above the mark, since the host may call the instance again (§5.14); every pointer still stays inside memory.
 - **Effects (E1).** They over-approximate, and an import has every effect unless it declares fewer.

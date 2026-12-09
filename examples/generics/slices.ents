@@ -51,10 +51,10 @@ test "the same functions on bytes" {
 }
 
 test "sum and fill for two element types" {
-  let a: []mut u64 = mut [0; 4]
+  data a = mut [0:u64; 4]
   fill(a, 5)
   assert sum(a) == 20
-  let b: []mut u16 = mut [0; 3]
+  data b = mut [0:u16; 3]
   fill(u16, b, 7)
   assert sum(b) == 21
 }

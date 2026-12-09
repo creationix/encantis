@@ -2845,13 +2845,13 @@ describe('nested functions: test builds, names and the editor (sixth review)', (
   // own data is (9.0)
   test('an instance only a module that tests import asks for comes after the program\'s data', async () => {
     const files = {
-      'gen.ents': 'export func cell(comptime T: type) -> *mut u32 => mut 0:u32',
-      'only.ents': `import "./gen" "cell" func cell(comptime T: type) -> *mut u32
-export func ocell() -> u32 => cell(u64) as u32`,
-      'main.ents': `import "./gen" "cell" func cell(comptime T: type) -> *mut u32
+      'gen.ents': 'export func cell(comptime T: type, x: u32) -> *[1]u32 => &[x]',
+      'only.ents': `import "./gen" "cell" func cell(comptime T: type, x: u32) -> *[1]u32
+export func ocell() -> u32 => cell(u64, 0) as u32`,
+      'main.ents': `import "./gen" "cell" func cell(comptime T: type, x: u32) -> *[1]u32
 data mine = "main's data"
 export func addr_mine() -> u32 => mine as u32
-export func addr_cell() -> u32 => cell(u8) as u32
+export func addr_cell() -> u32 => cell(u8, 0) as u32
 test "the program's data keeps its addresses" {
   import "./only" "ocell" func ocell() -> u32
   assert ocell() == 23 && addr_cell() == 8 && addr_mine() == 12
@@ -2867,18 +2867,14 @@ test "the program's data keeps its addresses" {
   // them keep their places (9.0)
   test('two files of one name keep their tags when a test imports the second first', async () => {
     const files = {
-      'gen.ents': `export func apply(comptime f: () -> u32) -> *mut u32 {
-  let c: *mut u32 = mut 0
-  c.* = f()
-  return c
-}`,
+      'gen.ents': 'export func apply(comptime f: () -> u32) -> *[1]u32 => &[f()]',
       'x/s.ents': 'export func inc() -> u32 => 100',
       'y/s.ents': 'export func inc() -> u32 => 200',
       'main.ents': `test "a test above the imports imports y/s" {
   import "./y/s" "inc" func yinc() -> u32
   assert yinc() == 200
 }
-import "./gen" "apply" func apply(comptime f: () -> u32) -> *mut u32
+import "./gen" "apply" func apply(comptime f: () -> u32) -> *[1]u32
 import "./x/s" "inc" func xinc() -> u32
 import "./y/s" "inc" func yinc() -> u32
 export func addr_x() -> u32 => apply(xinc) as u32
