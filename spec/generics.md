@@ -1197,7 +1197,6 @@ func s5(comptime T: int, x: T) -> T => x / 0:T
 func s6(comptime T: int, x: T) -> T => x / (18446744073709551616 as T)
 func s7(comptime T: num, x: T) -> T => x / 0
 func s8(comptime T: int) -> T => 1 / (0 as T)
-func s9(comptime T: int) -> T => 1 << (8 as T)
 ```
 
 ```errors
@@ -1208,8 +1207,9 @@ integer '/' by zero: it always traps
 integer '/' by zero: it always traps
 integer '/' by zero: it traps where T is i8
 integer '/' by zero: it always traps
-shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
 ```
+
+A constant shifted by such a count has its count checked at the width its place gives it, in each instance: `1 << (16 as T)` is a `u32` where it is one.
 
 An instance of a body refused for a number says it no more.
 

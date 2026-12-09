@@ -8743,21 +8743,24 @@ class CheckContext {
         this.error(expr.span.start, classNeeded(`'${op}'`, right, 'int'))
         return RECOVERY
       }
+      // (its count is checked at the width its place gives it, in each
+      // instance)
       if (left.kind === 'comptime_int') {
-        const count = this.castCount(expr.right, right)
-        if (count !== null && this.shiftTooWide(expr.right, right, count)) return RECOVERY
         this.constantShifts.set(expr, leftType)
         return rightType
       }
       const width = isInteger(left) ? (byteSize(left) ?? 0) : 0
-      if (width < 8) {
+      // A rotation keeps the left operand's width, whatever the count's
+      const rotation = op === '<<<' || op === '>>>'
+      if (width < 8 && !rotation) {
         this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: the shift is as wide as the wider of the two, which depends on ${right.name}; cast the count, as in x ${op} (n as u32)`)
         return RECOVERY
       }
       const value = this.constantAs(expr.right, right)
-      const over = value?.find((c) => c.value < 0n || c.value >= 64n)
+      const bits = BigInt(width * 8)
+      const over = value?.find((c) => c.value < 0n || c.value >= bits)
       if (over) {
-        this.error(expr.right.span.start, `shift count ${over.value} is not below the width of ${typeToString(leftType)}, 64 bits`)
+        this.error(expr.right.span.start, `shift count ${over.value} is not below the width of ${typeToString(leftType)}, ${bits} bits`)
         return RECOVERY
       }
       return stripMax(leftType)
@@ -12963,7 +12966,7 @@ class CheckContext {
       this.probeSample = value
       let found: TypeError[] = []
       const outer = sampledLook
-      sampledLook = valued
+      sampledLook = valued || sizesSampled(of)
       try {
         this.withoutNames(() => {
           this.probe(of, index, value)
@@ -14070,6 +14073,26 @@ function numbersError(message: string): boolean {
 // from the others' (a - b is no sample 0)
 function sampleOf(sample: bigint, j: number): bigint {
   return sample * BigInt(j + 1) + BigInt(j * 7)
+}
+
+// Whether a generic takes the size of a type that holds a type parameter
+// of its own, which its declaration check gives a sample
+function sizesSampled(of: AST.FuncDecl): boolean {
+  const types = new Set(genericParams(of).filter((p) => p.comptime && isTypeParam(p)).map((p) => p.ident as string))
+  let found = false
+  const visit = (n: unknown, inSizeof: boolean): void => {
+    if (found || n === null || typeof n !== 'object' || n instanceof Uint8Array) return
+    if (Array.isArray(n)) {
+      for (const x of n) visit(x, inSizeof)
+      return
+    }
+    const k = n as { kind?: string; name?: string }
+    if (inSizeof && k.kind === 'TypeRef' && k.name && types.has(k.name)) found = true
+    const into = inSizeof || k.kind === 'SizeofExpr'
+    for (const v of Object.values(n)) visit(v, into)
+  }
+  visit(of, false)
+  return found
 }
 
 // A number type of the sample size given, for a type parameter's size in
