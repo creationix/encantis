@@ -1556,7 +1556,7 @@ class CheckContext {
         const cellType = untypedNumber(expr) ? this.exprTypes.get(expr) : undefined
         const cell = cellType && cellType !== RECOVERY ? (['pointer', 'slice'].includes(unwrap(cellType).kind) ? cellType : pointer(cellType, true)) : undefined
         const named = cell && !defaultNumbers(cell) ? `: ${typeToString(cell)}` : '' 
-        const declare = constantLiteral(expr, (e) => this.textOf(e)) ? `declare \`data name${named} = ${text}\` and use its name` : 'declare a `data` cell, store the values into it and use its name'
+        const declare = constantLiteral(expr, (e) => this.textOf(e), (n) => this.moduleScope.symbols.has(n)) ? `declare \`data name${named} = ${text}\` and use its name` : 'declare a `data` cell, store the values into it and use its name'
         this.error(expr.span.start, `\`${text}\` would be a writable cell, which only \`data\` declares: ${declare}, allocate the memory (lib/stack.ents), or drop \`mut\` where nothing writes it`)
         return
       }
@@ -3902,7 +3902,7 @@ class CheckContext {
     const written = `${writable ? 'mut ' : '&'}${writtenLiteral(expr, (e) => this.exprTypes.get(e))}`
     // Only data declares a writable cell
     if (writable && !this.inDataValue(expr.span.start)) {
-      this.error(expr.span.start, `${prefix}a literal is constant, and a ${typeToString(expected)} is writable: ${declaredCell(expr, written, (e) => this.textOf(e), expected)}, or allocate the memory (lib/stack.ents)`)
+      this.error(expr.span.start, `${prefix}a literal is constant, and a ${typeToString(expected)} is writable: ${declaredCell(expr, written, (e) => this.textOf(e), expected, (n) => this.moduleScope.symbols.has(n))}, or allocate the memory (lib/stack.ents)`)
       return
     }
     const fix = prefix === 'receiver: ' ? `(${written})` : written
@@ -3959,7 +3959,7 @@ class CheckContext {
       return
     }
     if (!this.inDataValue(expr.span.start)) {
-      this.error(expr.span.start, `${prefix}a literal is constant, and a ${typeToString(expected)} is writable: ${declaredCell(expr, written, (e) => this.textOf(e), expected)}, or allocate the memory (lib/stack.ents)`)
+      this.error(expr.span.start, `${prefix}a literal is constant, and a ${typeToString(expected)} is writable: ${declaredCell(expr, written, (e) => this.textOf(e), expected, (n) => this.moduleScope.symbols.has(n))}, or allocate the memory (lib/stack.ents)`)
       return
     }
     const fix = prefix === 'receiver: ' ? `(${written})` : written
@@ -9182,7 +9182,7 @@ class CheckContext {
     const bare = text?.replace(/^mut /, '')
     if (!bare) return null
     // Only data declares a writable cell
-    if (to.mutable && !this.inDataValue(expr.span.start)) return `: a writable cell is ${constantLiteral(literal, (e) => this.textOf(e)) ? `declared, \`data name = mut ${bare}\`, and used by its name` : 'a `data` cell the values are stored into, used by its name'}`
+    if (to.mutable && !this.inDataValue(expr.span.start)) return `: a writable cell is ${constantLiteral(literal, (e) => this.textOf(e), (n) => this.moduleScope.symbols.has(n)) ? `declared, \`data name = mut ${bare}\`, and used by its name` : 'a `data` cell the values are stored into, used by its name'}`
     return `: write \`${to.mutable ? 'mut ' : '&'}${bare}\` to lay it out in memory`
   }
 
@@ -16547,9 +16547,9 @@ function hasAnnotation(expr: AST.Expr): boolean {
 // A repeat's count is one where it is written as a number: in an instance a
 // comptime parameter's number stands where its name is written, which no
 // module-level data sees (text gives what the source writes).
-function constantLiteral(expr: AST.Expr, text?: (e: AST.Expr) => string | null): boolean {
+function constantLiteral(expr: AST.Expr, text?: (e: AST.Expr) => string | null, atModule?: (name: string) => boolean): boolean {
   const e = ungrouped(expr)
-  const each = (x: AST.Expr): boolean => constantLiteral(x, text)
+  const each = (x: AST.Expr): boolean => constantLiteral(x, text, atModule)
   switch (e.kind) {
     case 'LiteralExpr':
       return true
@@ -16562,9 +16562,11 @@ function constantLiteral(expr: AST.Expr, text?: (e: AST.Expr) => string | null):
     case 'RepeatExpr':
       return each(e.value) && e.count.kind === 'LiteralExpr' && /^(0x[0-9a-f_]+|[0-9_]+)$/i.test((text?.(e.count) ?? '0').trim())
     case 'TupleExpr':
-      return e.elements.every((el) => !el.value || each(el.value))
+      // (a field written v: reads the variable v, which no data sees)
+      return e.elements.every((el) => !!el.value && each(el.value))
     case 'CallExpr':
-      return e.callee.kind === 'IdentExpr' && /^[A-Z]/.test(e.callee.name) && e.args.every((a) => !a.value || each(a.value))
+      // (a constructor a data can name: not a type parameter, T(1, 2))
+      return e.callee.kind === 'IdentExpr' && /^[A-Z]/.test(e.callee.name) && (atModule?.(e.callee.name) ?? true) && e.args.every((a) => !!a.value && each(a.value))
     default:
       return false
   }
@@ -16634,9 +16636,9 @@ function untypedNumber(expr: AST.Expr): boolean {
 
 // What to declare for a writable cell outside data: the data of the literal
 // written, where it is constants, or a cell its values are stored into.
-function declaredCell(expr: AST.Expr, written: string, text?: (e: AST.Expr) => string | null, type?: ResolvedType): string {
+function declaredCell(expr: AST.Expr, written: string, text?: (e: AST.Expr) => string | null, type?: ResolvedType, atModule?: (name: string) => boolean): string {
   const typed = type && untypedNumber(expr) ? `: ${typeToString(type)}` : ''
-  return constantLiteral(expr, text) ? `declare a cell, \`data name${typed} = ${written}\`, and use its name` : 'declare a `data` cell, store the values into it and use its name'
+  return constantLiteral(expr, text, atModule) ? `declare a cell, \`data name${typed} = ${written}\`, and use its name` : 'declare a `data` cell, store the values into it and use its name'
 }
 
 // Whether a value of a type held in memory has a bool in it: a bool, or an

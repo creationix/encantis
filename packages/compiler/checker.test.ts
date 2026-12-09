@@ -1697,7 +1697,7 @@ describe('a literal for a mutable pointer or slice', () => {
     expect(errs('global g: *mut u32 = mut 5\ntest "t" {\n  let u = mut [2:u8]\n  assert u[0] == 2\n}')).toEqual([mutCell('mut 5', '*mut u32'), mutCell('mut [2:u8]')])
     // A type parameter's constructor in a generic is a literal too
     expect(errs('type P = (x: u32, y: u32)\nfunc make(comptime T: type) -> *mut T => &mut T(1, 2)\nfunc g() -> u32 => make(P).x'))
-      .toEqual([mutCell('mut T(1, 2)')])
+      .toEqual(['`mut T(1, 2)` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it'])
     expect(errs('func k(x: u32) -> u32 => x\nfunc j() -> u32 => mut k(1)'))
       .toEqual(['mut goes before a literal (an array, a string, a tuple or a constructor), not before k(1)'])
     // Where the literal's numbers have no type, the cell is given the one wanted
