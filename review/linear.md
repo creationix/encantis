@@ -5,7 +5,7 @@ description: Minimal linear types and regions, decided on 2026-12-08; one questi
 
 # Linear marks and regions
 
-**Decided by the owner on 2026-12-08,** recorded in [type-system.md §5.9](../docs/design/type-system.md#59-linear-types-allocator-marks-and-how-far-toward-regions): linear-ops A, linear-open A (reopened by question 7), linear-keep C, linear-generic A, marks-order-v2 A. On regions the owner answered "not sure. I either want full regions or the most simple thing possible": this release has poisoning only, and whether full regions come later stays open. ChatGPT's review added the conformance details now in §5.9: no linear payloads in optionals or enums, no linear types at the host boundary, complete destructuring, and loops.
+**Decided by the owner on 2026-12-08,** recorded in [type-system.md §5.9](../docs/design/type-system.md#59-linear-types-allocator-marks-and-how-far-toward-regions): linear-ops A, linear-open A (replaced by question 7), linear-kind A (2026-12-09: structural), linear-keep C, linear-generic A, marks-order-v2 A. On regions the owner answered "not sure. I either want full regions or the most simple thing possible": this release has poisoning only, and whether full regions come later stays open. ChatGPT's review added the conformance details now in §5.9: no linear payloads in optionals or enums, no linear types at the host boundary, complete destructuring, and loops.
 
 ## 7. Reopened: structural or opaque linear types?
 

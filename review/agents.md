@@ -17,7 +17,7 @@ A: Bring back *[?]T as a counted array (recommended)
 B: Slices only
 ```
 
-Fetch the pages with `curl`, which gets their Markdown (a browser gets HTML). The open question is `linear-kind` on [linear.md](linear.md); the others are decided, and new ones will be listed on [the review index](index.md). If a page you read looks older than its source on GitHub, a cache served you an old copy: read the commit's own address instead, `https://encantis--<first 8 characters of the commit>.revision.site/review/<page>.md`, which never changes. For the background, read the decided design in [type-system.md](../docs/design/type-system.md) and [audit.md](../docs/design/audit.md), and the language in [encantis.md](../docs/encantis.md). Form your own view: a "recommended" option is the page author's, not a decision.
+Fetch the pages with `curl`, which gets their Markdown (a browser gets HTML). Every question asked so far is decided; and new ones will be listed on [the review index](index.md). If a page you read looks older than its source on GitHub, a cache served you an old copy: read the commit's own address instead, `https://encantis--<first 8 characters of the commit>.revision.site/review/<page>.md`, which never changes. For the background, read the decided design in [type-system.md](../docs/design/type-system.md) and [audit.md](../docs/design/audit.md), and the language in [encantis.md](../docs/encantis.md). Form your own view: a "recommended" option is the page author's, not a decision.
 
 ## 2. Write the report
 
