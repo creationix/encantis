@@ -2015,6 +2015,10 @@ export function typeRegisters(t: ResolvedType, memo: Map<ResolvedType, number> =
       // The tag, then the slots (enumSlots)
       n = 1 + enumSlots(t).length
       break
+    case 'pointer':
+      // A ?*T is its address and its flag
+      n = t.optional ? 2 : 1
+      break
     default:
       // A pointer, a function (a table index), a number not yet given a type
       n = 1

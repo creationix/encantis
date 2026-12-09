@@ -4218,53 +4218,33 @@ function funcToWatOnce(
 // The exported functions, whose parameters come from a host
 const hostEntered = new WeakSet<AST.FuncDecl>()
 
-// Which of the wasm values of a type held by value are the flags of a ?*T
-// (its address is the value before)
-function flagWords(type: ResolvedType): number[] {
-  const out: number[] = []
-  let at = 0
-  const walk = (t: ResolvedType): void => {
-    const u = unwrap(t)
-    if (u.kind === 'tuple') {
-      for (const f of u.fields) walk(f.type)
-      return
-    }
-    if (u.kind === 'array' && RT.isValueArray(u)) {
-      for (let i = 0; i < (u.sizes?.[0] as number); i++) walk(u.element)
-      return
-    }
-    if (u.kind === 'pointer' && u.optional) out.push(at + 1)
-    at += typeToWasm(u).length
-  }
-  walk(type)
-  return out
-}
-
 // The checks of the ?*Ts a value from a host holds, given the locals its
-// wasm values are in (flagWords). One in the payload of an enum is checked
-// where its variant is the one the tag names: another variant's values may
-// be anything there. Its slot may be an i64 one, the i32 extended.
-function flagChecks(type: ResolvedType, names: string[]): string[] {
+// wasm values are in and their wasm types. One in the payload of an enum,
+// at any depth, is checked where its variant is the one the tag names:
+// another variant's values may be anything there. Its slot may be an i64
+// one, the i32 extended.
+function flagChecks(type: ResolvedType, names: string[], kinds: string[] = typeToWasm(type)): string[] {
   const out: string[] = []
   let at = 0
+  const check = (address: number, flag: number): string => {
+    const [a, f] = [names[address], names[flag]]
+    const [wa, wf] = [kinds[address], kinds[flag]]
+    if (wa === 'i32' && wf === 'i32') return flagCheck(a, f)
+    const set = wf === 'i64' ? `(i32.wrap_i64 (local.get ${f}))` : `(local.get ${f})`
+    return `(if (${wf}.gt_u (local.get ${f}) (${wf}.const 1)) (then (unreachable))) (local.set ${a} (select (local.get ${a}) (${wa}.const 0) ${set}))`
+  }
   const walk = (t: ResolvedType): void => {
     const u = unwrap(t)
     if (u.kind === 'enum') {
+      // Its slots, after the tag, hold the payload of the variant it is
       const slots = RT.enumSlots(u)
       const tag = names[at]
+      const rest = names.slice(at + 1, at + 1 + slots.length)
       u.variants.forEach((v, k) => {
-        const inner = flagWords(RT.tuple((v.fields ?? []).map((f) => ({ ...f }))))
-        if (inner.length === 0) return
-        const checks = inner.map((i) => {
-          const [address, flag] = [names[at + i], names[at + 1 + i]]
-          const [wa, wf] = [slots[i - 1], slots[i]]
-          if (wa === 'i32' && wf === 'i32') return flagCheck(address, flag)
-          const set = wf === 'i64' ? `(i32.wrap_i64 (local.get ${flag}))` : `(local.get ${flag})`
-          return `(if (${wf}.gt_u (local.get ${flag}) (${wf}.const 1)) (then (unreachable))) (local.set ${address} (select (local.get ${address}) (${wa}.const 0) ${set}))`
-        })
-        out.push(`(if (i32.eq (local.get ${tag}) (i32.const ${k})) (then ${checks.join(' ')}))`)
+        const inner = flagChecks(RT.tuple((v.fields ?? []).map((f) => ({ ...f }))), rest, slots)
+        if (inner.length > 0) out.push(`(if (i32.eq (local.get ${tag}) (i32.const ${k})) (then ${inner.join(' ')}))`)
       })
-      at += typeToWasm(u).length
+      at += 1 + slots.length
       return
     }
     if (u.kind === 'tuple') {
@@ -4275,7 +4255,7 @@ function flagChecks(type: ResolvedType, names: string[]): string[] {
       for (let i = 0; i < (u.sizes?.[0] as number); i++) walk(u.element)
       return
     }
-    if (u.kind === 'pointer' && u.optional) out.push(flagCheck(names[at], names[at + 1]))
+    if (u.kind === 'pointer' && u.optional) out.push(check(at, at + 1))
     at += typeToWasm(u).length
   }
   walk(type)

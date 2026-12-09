@@ -264,7 +264,8 @@ export class DataSectionBuilder {
   private placeAt(bytes: Bytes, at: number): DataRef {
     const entry = dataEntry(bytes, at, true)
     this.mutEntries.push(entry)
-    this.placedEnd = Math.max(this.placedEnd, at + entry.length)
+    // An empty entry takes no bytes, and asks for no memory
+    if (entry.length > 0) this.placedEnd = Math.max(this.placedEnd, at + entry.length)
     return { ptr: at, len: entry.length }
   }
 

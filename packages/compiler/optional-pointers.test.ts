@@ -200,6 +200,32 @@ describe('found in review', () => {
     expect(x.f(1, 8, 2)).toBe(2)
   })
 
+  test('a literal laid out for a ?*T is present, and data is never none', async () => {
+    const x = await run('export func f() -> ?*[2]u8 => &[1:u8, 2]\nexport func g() -> ?[*]u8 => "ab"\nexport func h() -> u8 => (f() ?? &[0:u8, 0])[1]')
+    expect(x.f()[1]).toBe(1)
+    expect(x.g()[1]).toBe(1)
+    expect(x.h()).toBe(2)
+    expect(errorsOf('data x: ?*u8 @ 0 = 7:u8\ndata y: !*[2]u8 = [1, 2]')).toEqual(['data is never none: write `*u8`', 'data is never none: write `*[2]u8`'])
+  })
+
+  test('a ?*T is two registers of the thousand a function has', () => {
+    expect(errorsOf('export func f(p: [501]?*u8) -> u32 => 1').length).toBe(1)
+  })
+
+  test('a ?*T in an enum in an enum from the host is checked', async () => {
+    const x = await run('enum E { A(?*u8), B }\nenum F { C(E), D }\nexport func f(v: F) -> u32 => 1')
+    expect(x.f(0, 0, 8, 1)).toBe(1)
+    expect(() => x.f(0, 0, 8, 2)).toThrow()
+    expect(x.f(1, 0, 8, 2)).toBe(1)
+    expect(x.f(0, 1, 8, 2)).toBe(1)
+  })
+
+  test('placed framed tables, length-prefixed arrays and empty entries', () => {
+    expect(errorsOf('data t: *[!][2]u8 @ 16 = [[1, 2], [3, 4]]\ndata u @ 24 = [9:u32]')).toEqual(['cannot place u at 24: it overlaps t, at 16 to 28'])
+    expect(errorsOf('data a: *[?]u8 @ 16 = [1, 2]\ndata b @ 18 = [3:u8]')).toEqual(['cannot place b at 18: it overlaps a, at 16 to 19'])
+    expect(modWat('data e: *[0]u8 @ 0xFFFFFFFF = []\nexport func f() -> u32 => e.len')).not.toContain('65536')
+  })
+
   test('(none) is none, and a sequence of a type declared further down with no size is refused', async () => {
     const x = await run('export func f(p: ?*u8) -> bool => p == (none)')
     expect(x.f(0, 0)).toBe(1)

@@ -3107,12 +3107,13 @@ class CheckContext {
   // length, or a string or an array literal ended by a zero element
   private laidOutSize(expr: AST.Expr, target: ArrayRT): number | null {
     // A table is its row pointers: the rows are laid out where they fit
-    const rows = target.sizes?.length === 1 && typeof target.sizes[0] === 'number' && unwrap(target.element).kind === 'array'
-    if (rows) return (target.sizes![0] as number) * 4
-    const known = byteSize(target)
+    const table = unwrap(target.element).kind === 'array'
+    if (table && target.sizes?.length === 1 && typeof target.sizes[0] === 'number') return (target.sizes[0] as number) * 4
+    const known = table ? null : byteSize(target)
     if (known !== null) return known
-    const element = byteSize(target.element)
-    if (element === null || target.sizes?.length !== 1 || target.sizes[0] !== '!') return null
+    const element = table ? 4 : byteSize(target.element)
+    const framing = target.sizes?.length === 1 ? target.sizes[0] : null
+    if (element === null || (framing !== '!' && framing !== '?')) return null
     let lit = ungrouped(expr)
     while (lit.kind === 'AnnotationExpr') lit = ungrouped(lit.expr)
     const repeat = lit.kind === 'RepeatExpr' ? this.evalComptimeExpr(lit.count, true) : null
@@ -3120,7 +3121,12 @@ class CheckContext {
       : lit.kind === 'ArrayExpr' ? lit.elements.length
       : repeat?.kind === 'int' ? Number(repeat.value)
       : null
-    return count === null ? null : (count + 1) * element
+    if (count === null) return null
+    if (framing === '!') return (count + 1) * element
+    // [?]T: the count in LEB128, then the elements
+    let prefix = 1
+    for (let n = count >>> 7; n > 0; n >>>= 7) prefix++
+    return prefix + count * element
   }
 
   private collectDataValue(decl: AST.DataDecl): void {
@@ -3280,6 +3286,12 @@ class CheckContext {
   // uses say nothing more.
   private dataType(decl: AST.DataDecl, type: ResolvedType): ResolvedType {
     const shape = unwrap(type)
+    // Data is never none: its name is a plain pointer (a ?[]T is a slice)
+    if (shape.kind === 'pointer' && isOptional(shape)) {
+      const plain = unwrapOptional(shape)
+      this.error(decl.type!.span.start, `data is never none: write \`${typeToString(plain)}\``)
+      return plain
+    }
     if (unresolved(type) || shape.kind === 'pointer' || shape.kind === 'slice') return type
     const named = pointer(type, this.exprHasMut(ungrouped(decl.value)))
     this.error(decl.type!.span.start, `the type written on data is the name's, a pointer to what is laid out: write \`${typeToString(named)}\``)
@@ -6453,6 +6465,20 @@ class CheckContext {
     const plain = unwrap(got)
     if (want.kind === 'pointer' && want.optional && plain.kind === 'pointer' && !plain.optional && !this.coercions.has(expr) && !groupedExpr(expr)) {
       this.coercions.set(expr, expected)
+    }
+    // A literal laid out for a ?*T is its plain address, which gains the flag
+    const literal = ungrouped(expr)
+    const laidOut = this.isDataLiteralExpr(literal) || (literal.kind === 'UnaryExpr' && literal.op === '&')
+    if (want.kind === 'pointer' && want.optional && plain.kind === 'pointer' && plain.optional && laidOut && literal === expr) {
+      this.exprTypes.set(expr, unwrapOptional(got))
+      this.coercions.set(expr, expected)
+      // The literal under the & is the address the & gives: the flag once
+      if (literal.kind === 'UnaryExpr') {
+        const operand = ungrouped(literal.operand)
+        if (isTaggedPointer(this.coercions.get(operand) ?? VOID)) this.coercions.delete(operand)
+        const own = this.exprTypes.get(operand)
+        if (own && isTaggedPointer(own)) this.exprTypes.set(operand, unwrapOptional(own))
+      }
     }
     return type
   }
