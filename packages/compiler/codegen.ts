@@ -2443,11 +2443,12 @@ function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = 
   const end = keep(endWat, 'b', after())
 
   const moved = stride === 1 ? `(i32.add ${ptr} ${start})` : `(i32.add ${ptr} (i32.mul ${start} (i32.const ${stride})))`
+  const empty = `(i32.eq ${start} ${end})`
   // The empty range at the end of an object that ends at the last byte of
   // memory would start at 2^32: it starts at 0xFFFFFFFF instead (9.4),
   // which only that range can compute as 0 with a start that isn't.
   const first = start === '(i32.const 0)' ? ptr
-    : `(select (i32.const -1) ${moved} ${/^\(i32\.const \d+\)$/.test(start) ? `(i32.eqz ${moved})` : `(i32.and (i32.eqz ${moved}) (i32.ne ${start} (i32.const 0)))`})`
+    : `(select (i32.const -1) ${moved} (i32.and (i32.eqz ${moved}) ${/^\(i32\.const \d+\)$/.test(start) ? empty : `(i32.and ${empty} (i32.ne ${start} (i32.const 0)))`}))`
   const count = start === '(i32.const 0)' ? end : `(i32.sub ${end} ${start})`
   const fits = len === null ? null : `(i32.and (i32.le_u ${start} ${end}) (i32.le_u ${end} ${len}))`
   const constant = (wat: string) => /^\(i32\.const (\d+)\)$/.exec(wat)?.[1]

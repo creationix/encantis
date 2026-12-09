@@ -748,7 +748,9 @@ export function serializeLiteral(
   const writable = mutable || isMutExpr(expr)
   const skipDedup = writable || hasRuntimePart(expr, builder)
   // A none alone is its words, as an element of a row would be
-  const none = expr.kind === 'LiteralExpr' && expr.value.kind === 'none'
+  let bare: AST.Expr = expr
+  while (bare.kind === 'AnnotationExpr' || bare.kind === 'GroupExpr' || bare.kind === 'CastExpr') bare = bare.expr
+  const none = bare.kind === 'LiteralExpr' && bare.value.kind === 'none'
   if (none || isMergedBrackets(targetType) || (targetType.element.kind !== 'array' && targetType.element.kind !== 'slice')) {
     return serializeMerged(expr, targetType, builder, skipDedup, at)
   } else {

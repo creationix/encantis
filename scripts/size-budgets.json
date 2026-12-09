@@ -5,16 +5,16 @@
     "examples/alloc/stack.ents": { "measured": 445, "budget": 454 },
     "examples/alloc/heap.ents": { "measured": 362, "budget": 370 },
     "examples/containers/main.ents": { "measured": 2249, "budget": 2294 },
-    "examples/crypto/ed25519/ed25519.ents": { "measured": 10118, "budget": 10321 },
+    "examples/crypto/ed25519/ed25519.ents": { "measured": 10126, "budget": 10329 },
     "examples/crypto/gimli/gimli.ents": { "measured": 621, "budget": 634 },
     "examples/crypto/sha256/sha256.ents": { "measured": 1130, "budget": 1153 },
     "examples/crypto/sha512/sha512.ents": { "measured": 1673, "budget": 1707 },
     "examples/data/crit-bit/crit-bit.ents": { "measured": 1106, "budget": 1129 },
     "examples/generics/sort.ents": { "measured": 341, "budget": 348 },
     "examples/generics/vec.ents": { "measured": 336, "budget": 343 },
-    "examples/wasi/tee/tee.ents": { "measured": 2387, "budget": 2435 },
-    "lib/text.ents": { "measured": 1060, "budget": 1082 },
-    "examples/browser/lantern.ents": { "measured": 6885, "budget": 7023 },
+    "examples/wasi/tee/tee.ents": { "measured": 2393, "budget": 2441 },
+    "lib/text.ents": { "measured": 1085, "budget": 1107 },
+    "examples/browser/lantern.ents": { "measured": 6891, "budget": 7029 },
     "examples/browser/starter.ents": { "measured": 976, "budget": 996 }
   }
 }

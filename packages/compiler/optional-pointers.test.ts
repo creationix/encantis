@@ -290,6 +290,14 @@ describe('found in review', () => {
     expect(errorsOf('data a @ 8 = 0:u128')).toEqual(['cannot place a at 8: a u128 is aligned to 16 bytes'])
   })
 
+  test('an annotated none alone is data, and only an empty range at 2^32 starts at 0xFFFFFFFF', async () => {
+    const x = await run('data s: *?[]u8 = none:?[]u8\nexport func g() -> bool => s.* == none\nexport func r(p: [*]u8, a: u32, b: u32) -> []u8 => p[a..b]')
+    expect(x.g()).toBe(1)
+    expect(x.r(-1, 1, 2)).toEqual([0, 1])
+    expect(x.r(-1, 1, 1)).toEqual([-1, 0])
+    expect(x.r(8, 0, 0)).toEqual([8, 0])
+  })
+
   test('none has no address', () => {
     expect(errorsOf('export func f() -> *?*u8 => &none')).toEqual(['none has no address: & takes a literal laid out in memory, a value in memory or an element'])
   })
