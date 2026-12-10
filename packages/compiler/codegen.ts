@@ -3638,6 +3638,9 @@ function tuplePatternSets(
   ctx: CodegenContext,
   // `at`: where the name is written, which the checker found it from
   registers: (name: string, at: number) => Registers | null = (name) => ({ names: ctx.locals.get(name) ?? [name], global: false }),
+  // The value's own type, where a variable of a number is wider than its
+  // field: the field is converted as it is set (an inferred variable)
+  from?: RT.TupleRT,
 ): string {
   const partFor = new Map<number, AST.Pattern>()
   pattern.elements.forEach((elem, position) => {
@@ -3660,6 +3663,12 @@ function tuplePatternSets(
     const slots = typeToWasm(fieldType).length
     // _ binds nothing: its field is dropped, as a field no part takes is
     const regs = part?.kind === 'IdentPattern' && part.name !== '_' ? registers(part.name, part.span.start) : null
+    const own = from?.fields[i]?.type
+    if (regs && own && slots === 1 && typeToWasm(own).length === 1 && !RT.typeEquals(own, fieldType)) {
+      const tmp = scratchLocal(ctx, typeToWasm(own)[0])
+      sets.push(`(local.set ${tmp}) (${regs.global ? 'global' : 'local'}.set $${regs.names[0]} ${emitConversion(`(local.get ${tmp})`, own, fieldType, ctx)})`)
+      continue
+    }
     for (let k = slots - 1; k >= 0; k--) {
       const name = regs?.names[k]
       sets.push(regs && name ? `(${regs.global ? 'global' : 'local'}.set $${name})` : '(drop)')
@@ -3726,7 +3735,9 @@ function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
       throw new Error(`Missing tuple type for pattern at offset ${stmt.pattern.span.start}`)
     }
 
-    return `${valueWat}\n${tuplePatternSets(stmt.pattern, tupleType, ctx)}`
+    const own = lookupExprType(stmt.value, ctx)
+    const from = own && unwrap(own).kind === 'tuple' ? (unwrap(own) as RT.TupleRT) : undefined
+    return `${valueWat}\n${tuplePatternSets(stmt.pattern, tupleType, ctx, undefined, from)}`
   }
 
   return ''

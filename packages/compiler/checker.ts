@@ -1749,9 +1749,6 @@ class CheckContext {
   // typed site, its argument may have decided a type parameter (what is
   // inside one, a call of its own, is)
   private noBounds = new WeakSet<AST.Expr>()
-  // The variables given to a generic, at the type they had there, kept
-  // across the checks of a body (settlingTypes)
-  private fixed: Map<number, ResolvedType> | null = null
   attempting = 0
 
   // The elements of terminated arrays written while the module's types are
@@ -4727,7 +4724,6 @@ class CheckContext {
       return
     }
     let pins = new Map<number, ResolvedType>()
-    const fixed = new Map<number, ResolvedType>()
     const marks = literalMarks(body, () => false)
     for (let round = 0; ; round++) {
       let settled = false
@@ -4735,18 +4731,15 @@ class CheckContext {
         const flow: Flow = { vars: new Map(), of: new Map() }
         const prevFlow = this.flow
         const prevPins = this.pins
-        const prevFixed = this.fixed
         this.flow = flow
         this.pins = pins
-        this.fixed = fixed
         try {
           check()
         } finally {
           this.flow = prevFlow
           this.pins = prevPins
-          this.fixed = prevFixed
         }
-        const solved = solveFlow(flow, (types) => this.concretize(this.unifyTypes(types)), fixed)
+        const solved = solveFlow(flow, (types) => this.concretize(this.unifyTypes(types)))
         settled = round >= flow.vars.size + 3 || [...flow.vars.values()].every((v) => typeEquals(solved.get(v.at) ?? v.given, v.given))
         pins = solved
         // The last check is kept, with the conflicts it found said
@@ -4852,7 +4845,12 @@ class CheckContext {
       this.namedTail = prevTail
       const tailType = tail?.kind === 'ExpressionStmt' ? this.exprTypes.get(tail.expr) : undefined
       if (!byName && tail?.kind === 'ExpressionStmt' && tailType && tailType.kind !== 'void' && !(tailType.kind === 'tuple' && tailType.fields.length === 0)) {
-        this.coerce(tail.expr, tailType, this.resultsFilledBy(tailType))
+        const filled = this.resultsFilledBy(tailType)
+        // A variable the body ends in goes to the results, as a returned one
+        if (plainNumber(filled)) {
+          for (const end of branchTails(tail.expr)) this.flowVarOf(end)?.ups.push({ type: stripMax(filled), at: end.span.start })
+        }
+        this.coerce(tail.expr, tailType, filled)
       }
       if (tail?.kind === 'ExpressionStmt') this.halfValued(tail.expr)
       // A block body with unnamed results has to return on every path: there
@@ -5514,9 +5512,10 @@ class CheckContext {
     const flow = this.flow
     const value = ungrouped(stmt.value)
     const pattern = stmt.pattern
-    if (!flow || this.looking > 0 || pattern.kind !== 'TuplePattern' || value.kind !== 'TupleExpr') return false
+    if (!flow || this.looking > 0 || pattern.kind !== 'TuplePattern') return false
+    if (!pattern.elements.every((e) => e.kind === 'positional')) return false
+    if (value.kind !== 'TupleExpr' || value.elements.some((a) => a.name)) return this.flowTupleValue(stmt, pattern)
     if (pattern.elements.length !== value.elements.length) return false
-    if (!pattern.elements.every((e) => e.kind === 'positional') || value.elements.some((a) => a.name)) return false
     const own = this.peek(stmt.value)
     const ownTuple = unwrap(this.concretize(own))
     if (ownTuple.kind !== 'tuple' || ownTuple.fields.length !== value.elements.length) return false
@@ -5537,6 +5536,44 @@ class CheckContext {
       const at = ungrouped(given).kind !== 'AnnotationExpr' ? this.evalComptimeExpr(given) : null
       const elementOwn = at?.kind === 'int' ? comptimeInt(at.value) : at?.kind === 'float' ? comptimeFloat(at.value) : (this.exprTypes.get(given) ?? types[i])
       this.flowInto(v, given, this.coercions.has(given) ? ownTuple.fields[i].type : elementOwn)
+      flow.vars.set(v.at, v)
+      const sym = this.lookup(name.name)
+      if (sym) flow.of.set(sym, v.at)
+    }
+    return true
+  }
+
+  // `let (a, b) = pair()`: a tuple value, which is not widened, gives each
+  // name of a number its field, converted where the variable is wider
+  private flowTupleValue(stmt: AST.LetStmt, pattern: AST.TuplePattern): boolean {
+    const flow = this.flow
+    if (!flow) return false
+    if (!pattern.elements.every((e) => e.kind === 'positional' && e.pattern.kind === 'IdentPattern')) return false
+    const names = pattern.elements.map((e) => (e.kind === 'positional' && e.pattern.kind === 'IdentPattern' && e.pattern.name !== '_' ? e.pattern : null))
+    const looked = unwrap(this.concretize(this.peek(stmt.value)))
+    if (looked.kind !== 'tuple' || looked.fields.length !== names.length) return false
+    const own = this.inferExpr(stmt.value)
+    const ownTuple = unwrap(own)
+    if (ownTuple.kind !== 'tuple' || ownTuple.fields.length !== names.length || ownTuple.fields.some((f) => isComptimeNumber(unwrap(f.type)))) {
+      // (not a value of its own type: checked as any let)
+      const type = this.concretize(own)
+      this.settleLiteral(stmt.value, type)
+      this.typeDefault(stmt.value, type, own)
+      this.bindPattern(pattern, this.heldByValue(type, pattern.span.start, () => typeToString(type)))
+      return true
+    }
+    const single = (t: ResolvedType) => plainNumber(t) && (byteSize(t) ?? 16) <= 8
+    const types = ownTuple.fields.map((f, i) => {
+      const name = names[i]
+      const pin = name ? this.pins?.get(name.span.start) : undefined
+      return pin && single(f.type) && single(pin) && numberWidens(f.type, pin) ? pin : f.type
+    })
+    const bound = tuple(ownTuple.fields.map((f, i) => ({ ...f, type: types[i] })))
+    this.bindPattern(pattern, this.heldByValue(bound, pattern.span.start, () => typeToString(bound)))
+    for (const [i, name] of names.entries()) {
+      const field = ownTuple.fields[i].type
+      if (!name || !single(field)) continue
+      const v: FlowVar = { name: name.name, at: name.span.start, given: types[i], lits: [], lows: [{ type: stripMax(field), at: stmt.value.span.start }], ups: [], from: [], misfits: [] }
       flow.vars.set(v.at, v)
       const sym = this.lookup(name.name)
       if (sym) flow.of.set(sym, v.at)
@@ -5589,12 +5626,10 @@ class CheckContext {
   // Gives true where its type does not fit, which is said once the body is
   // settled (flowConflicts), in place of the error the site would give.
   private flowOut(expr: AST.Expr, expected: ResolvedType): boolean {
+    // (given to a generic it is no typed site: it is the type it settles
+    // on there too, which may decide a type parameter)
+    if (this.noBounds.has(ungrouped(expr))) return false
     const v = this.flowVarOf(expr)
-    if (this.noBounds.has(ungrouped(expr))) {
-      // It may have decided a type parameter: its type is what it was there
-      if (v && this.fixed && !this.fixed.has(v.at)) this.fixed.set(v.at, v.given)
-      return false
-    }
     if (!v || !plainNumber(expected)) return false
     const bound = { type: stripMax(expected), at: expr.span.start }
     v.ups.push(bound)
@@ -7161,8 +7196,8 @@ class CheckContext {
     // element type: an upper bound, though the literal is converted whole
     const list = ungrouped(expr)
     const shape = unwrap(expected)
-    if (this.flow && list.kind === 'ArrayExpr' && shape.kind === 'array' && shape.sizes?.length === 1) {
-      for (const element of list.elements) {
+    if (this.flow && (list.kind === 'ArrayExpr' || list.kind === 'RepeatExpr') && shape.kind === 'array' && shape.sizes?.length === 1) {
+      for (const element of list.kind === 'ArrayExpr' ? list.elements : [list.value]) {
         const v = this.flowVarOf(element)
         if (v && plainNumber(shape.element)) v.ups.push({ type: stripMax(shape.element), at: element.span.start })
       }
@@ -9962,7 +9997,7 @@ class CheckContext {
     // its value and each step, and the result then meets the float type
     // whole: where an f64 is wanted, 7 / 2 is 3, converted to 3.0.
     // (a negated literal is a literal: -1 as an f64 is the constant -1.0)
-    const operation = expr.kind === 'BinaryExpr' || (expr.kind === 'UnaryExpr' && ungrouped(expr.operand).kind !== 'LiteralExpr')
+    const operation = expr.kind === 'BinaryExpr' || (expr.kind === 'UnaryExpr' && (expr.op === '~' || ungrouped(expr.operand).kind !== 'LiteralExpr'))
     if (operation && unwrap(actual).kind === 'comptime_int' && type.kind === 'comptime_float') return
     if (operation && unwrap(actual).kind === 'comptime_int' && isFloat(unwrap(type)) && !isComptimeNumber(unwrap(type))) {
       // Only the result meets the float type: its steps are integer ones
@@ -10529,7 +10564,16 @@ class CheckContext {
     let refusedBound = false
     const bound = (e: AST.Expr | null): { value: bigint | null; max: bigint | null } => {
       if (!e) return { value: null, max: null }
-      const type = this.inferIndexValue(e, 'a range bound')
+      // if let and ?? check the range they are given, not an index a bound
+      // is read from: in xs[ys[i]..] ?? "", ys[i] still has to be in range
+      const resolvable = this.insideIfLetCondition
+      this.insideIfLetCondition = false
+      let type: ResolvedType
+      try {
+        type = this.inferIndexValue(e, 'a range bound')
+      } finally {
+        this.insideIfLetCondition = resolvable
+      }
       if (type === RECOVERY) refusedBound = true
       const t = unwrap(type)
       const c = this.constantInType(e) as unknown as { kind: string; value?: bigint } | null
@@ -15695,7 +15739,7 @@ type FlowVar = {
 type Flow = { vars: Map<number, FlowVar>; of: Map<Symbol, number> }
 
 // Every plain number type, for the greatest lower bound of upper bounds
-const NUMBER_TYPES: ResolvedType[] = ['u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64', 'f32', 'f64'].map((n) => primitive(n as PrimitiveRT['name']))
+const NUMBER_TYPES: ResolvedType[] = ['u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64', 'u128', 'i128', 'u256', 'i256', 'u512', 'i512', 'f32', 'f64'].map((n) => primitive(n as PrimitiveRT['name']))
 
 // The expressions through which `if let` and `??` check an index
 const CHECKED_THROUGH = new Set<string>(['IndexExpr', 'SliceExpr', 'GroupExpr', 'MemberExpr', 'AnnotationExpr'])
@@ -15755,7 +15799,7 @@ function untypedLetIn(body: unknown, seen = new Set<object>()): boolean {
 // constants' default. Upper bounds flow back along `let b = a` and `b = a`,
 // and each variable's solution forward. `defaults` gives the default of
 // constants. A variable whose types meet at no type keeps the type it had.
-function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType, fixed: Map<number, ResolvedType>): Map<number, ResolvedType> {
+function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType): Map<number, ResolvedType> {
   const vars = [...flow.vars.values()]
   const ups = new Map<number, FlowBound[]>(vars.map((v) => [v.at, [...v.ups]]))
   for (let changed = true; changed; ) {
@@ -15778,8 +15822,6 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   const choose = (v: FlowVar): ResolvedType => {
     const lows = [...v.lows.map((b) => b.type), ...v.from.flatMap((f) => solved.get(f.v) ?? [])]
     const upper = (ups.get(v.at) ?? []).map((b) => b.type)
-    const fixedType = fixed.get(v.at)
-    if (fixedType) return fixedType
     // The widest number type that widens to each of them, written or not:
     // an i64 and a u64 meet at u32
     const below = NUMBER_TYPES.filter((c) => upper.every((w) => numberWidens(c, w)))

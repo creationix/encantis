@@ -5020,6 +5020,21 @@ test "plus zero" { assert 1.0 / negz() > 0.0 }
 `)).toEqual({ ran: ['plus zero'], failed: [] })
   })
 
+  test('a field of a tuple value bound to a wider inferred variable is converted', async () => {
+    expect(await runTests(`
+func pair(x: u8) -> (u8, u32) => (x, 1)
+func f(x: u8) -> i64 {
+  let (t, w) = pair(x)
+  t += x
+  w += 1
+  let a: i64 = t
+  let b: i64 = w
+  return a + b
+}
+test "wide" { assert f(200) == 402 }
+`)).toEqual({ ran: ['wide'], failed: [] })
+  })
+
   test('a module function or export named as the test build names a test', async () => {
     expect(await runTests(`
       func test_xor() -> u32 => 1

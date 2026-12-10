@@ -2303,7 +2303,8 @@ describe('operand types', () => {
     expect(errs(`func f(x: u32) -> u32 => x & -4`)).toEqual(['cannot assign int(-4) to u32'])
     // A range is a bound on the value, not a width.
     expect(errs(`func f() { let i: u32#8 = ~3 }`)).toEqual(['cannot assign int(-4) to u32#8'])
-    expect(errs(`func f(x: f64) -> f64 => x * ~3`)).toEqual(["'~' needs an integer, not f64"])
+    // an integer constant's complement is an integer, -4, which meets the f64 as -4.0
+    expect(errs(`func f(x: f64) -> f64 => x * ~3`)).toEqual([])
   })
 
   test('a range comes only from a constant whose value is known', () => {
@@ -5059,8 +5060,27 @@ describe('inferred variables', () => {
     expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n t += x\n let r = 0\n r += t\n return r\n}', 't')).toBe('u8')
   })
 
-  test('a variable given to a generic keeps the type it had there', () => {
-    expect(errs('func size(comptime T: type, x: T) -> u32 => sizeof(T)\nfunc f(a: u8, b: u16) -> u32 {\n let v = a\n let n = v.size()\n v = b\n return n\n}')).toEqual(['cannot assign u16 to u8'])
+  test('a variable given to a generic is the type it settles on there too', () => {
+    const size = 'func size(comptime T: type, x: T) -> u32 => sizeof(T)\n'
+    expect(typeOf(`${size}func f(a: u8, b: u16) -> u32 {\n let v = a\n let n = v.size()\n v = b\n return n\n}`, 'v')).toBe('u16')
+    expect(typeOf(`${size}func f(x: u8) -> u32 {\n let t = x\n let y: i32 = t\n return t.size()\n}`, 't')).toBe('i32')
+  })
+
+  test('a variable a body with named results ends in goes to them', () => {
+    expect(typeOf('func f(x: u8) -> (n: i32) {\n let t = x\n t += x\n t\n}', 't')).toBe('i32')
+  })
+
+  test('the value of a repeat literal at a typed site goes to the element type', () => {
+    expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n t += x\n let a: [2]i32 = [t; 2]\n return a[1]\n}', 't')).toBe('i32')
+  })
+
+  test('the names a tuple value gives are inferred variables, its fields converted', () => {
+    const src = 'func pair(x: u8) -> (u8, u8) => (x, x)\nfunc f(x: u8) -> i32 {\n let (t, _) = pair(x)\n t += x\n return t\n}'
+    expect(typeAt(checkModule(src), src.indexOf('(t, _)') + 1)).toBe('i32')
+  })
+
+  test('wide integers are number types the uses can settle on', () => {
+    expect(typeOf('func f(x: u64) -> u128 {\n let t = x\n t += x\n return t\n}', 't')).toBe('u128')
   })
 
   test('the names of a tuple let are inferred variables', () => {
@@ -5153,11 +5173,18 @@ describe('integer constants meeting a float type', () => {
   const errs = (src: string) => checkModule(src).errors.map((e) => e.message)
   test('only the result meets it, not its steps', () => {
     expect(errs('func f() -> f32 => 33554432 - 33554432')).toEqual([])
+    expect(errs('func f() -> f64 => ~1')).toEqual([])
   })
 })
 
 describe('if let and ?? check the index they are given', () => {
   const errs = (src: string) => checkModule(src).errors.map((e) => e.message)
+  test('not an index a range bound is read from', () => {
+    expect(errs('func f(xs: []u8, ys: []u32, i: u32) -> []u8 => xs[ys[i]..] ?? ""')).toEqual([
+      "runtime index on []u32 requires 'if let' or '??' (no optional type for u32)",
+    ])
+  })
+
   test('not an index its index is read from', () => {
     expect(errs('func f(xs: []u32, ys: []u8, i: u32) -> u8 => ys[xs[i]] ?? 99')).toEqual([
       "runtime index on []u32 requires 'if let' or '??' (no optional type for u32)",
