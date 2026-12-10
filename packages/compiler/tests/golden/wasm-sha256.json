@@ -97,6 +97,7 @@
   "lib/wasi.ents": "5e2264348dc3b60a961f89b06df9302535262a335e19545406ce046fdf71f169",
   "packages/compiler/tests/fixtures/generics/byhand.ents": "7b23bf36c2030225cb8183ad3065f54fb3515205ebe7fd2f2060f3445b4106c9",
   "packages/compiler/tests/fixtures/generics/containers.ents": "813dace3ad8aec00ec560d8a05277ccc99588614ca69da307b8f8264d6a1d9d4",
+  "packages/compiler/tests/fixtures/generics/fixedalloc-big.ents": "c2e3d3bbd8cc09814fe125a13a75004a1659096dd2edff61194462fc3df1ec5f",
   "packages/compiler/tests/fixtures/generics/main.ents": "7b23bf36c2030225cb8183ad3065f54fb3515205ebe7fd2f2060f3445b4106c9",
   "packages/compiler/tests/fixtures/generics/other.ents": "1074f83801db8908f1f3ed87728a700acb8cac337937575d1a59f0212555a18d",
   "packages/compiler/tests/fixtures/generics/stack.ents": "f8689edc4fb5bc7bd3963f7b0cc42612c54e134fc78580f68d615be520f2d031",
