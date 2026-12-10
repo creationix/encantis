@@ -1851,12 +1851,18 @@ function callToWat(expr: AST.CallExpr, ctx: CodegenContext): string {
   // The arguments, by position (a call takes no names), each converted to
   // its parameter's type where the checker says (a pointer to an array to a
   // slice, a widening)
-  const args = expr.args.map((arg) => (arg.value ? exprToWat(arg.value, ctx) : '')).filter(Boolean).join(' ')
+  const sym = ctx.symbols.get(funcName)
+  const host = sym?.kind === 'func' && sym.host ? sym.type.params : null
+  const args = expr.args.map((arg, i) => {
+    if (!arg.value) return ''
+    const wat = exprToWat(arg.value, ctx)
+    const align = host?.[i] ? externAlign(host[i].type) : 1
+    return align > 1 ? alignedAddress(wat, host?.[i].type as ResolvedType, align, ctx) : wat
+  }).filter(Boolean).join(' ')
 
   const watName = ctx.nameMap.get(funcName) ?? funcName
   const call = `(call $${watName}${args ? ' ' + args : ''})`
   // A ?*T a host gives back is checked where it comes in, as one loaded is
-  const sym = ctx.symbols.get(funcName)
   if (sym?.kind === 'func' && sym.host) {
     const results = RT.tuple(sym.type.returns.map((r) => ({ name: null, type: r.type })))
     const wasm = typeToWasm(results)
@@ -1868,6 +1874,37 @@ function callToWat(expr: AST.CallExpr, ctx: CodegenContext): string {
     }
   }
   return call
+}
+
+// The alignment an address given to the host promises (type-system 5.17):
+// a pointer to, or a slice or many-pointer of, an extern struct (or a fixed
+// array of them) points at a multiple of the struct's alignment, which C
+// reading it in place counts on. 1 for anything else: a packed struct's
+// fields are packed, and wasm needs no alignment.
+function externAlign(type: ResolvedType): number {
+  const u = unwrap(type)
+  let target: ResolvedType | null = null
+  if (u.kind === 'pointer') {
+    const pointee = unwrap(u.pointee)
+    target = pointee.kind === 'array' ? pointee.element : u.pointee
+  } else if (u.kind === 'slice') target = u.element
+  if (!target) return 1
+  const extern = (t: ResolvedType): boolean => {
+    const v = unwrap(t)
+    return v.kind === 'tuple' ? !!v.extern : v.kind === 'array' && RT.isValueArray(v) && extern(v.element)
+  }
+  return extern(target) ? RT.alignOf(target) : 1
+}
+
+// An address for the host, checked where it crosses: traps unless it is a
+// multiple of `align`. A slice or an optional pointer is checked by its
+// address, its first value (none's is 0).
+function alignedAddress(wat: string, type: ResolvedType, align: number, ctx: CodegenContext): string {
+  const wasm = typeToWasm(type)
+  const temps = wasm.map((w) => scratchLocal(ctx, w))
+  const sets = [...temps].reverse().map((t) => `(local.set ${t})`).join(' ')
+  const check = `(if (i32.and (local.get ${temps[0]}) (i32.const ${align - 1})) (then (unreachable)))`
+  return `(block (result ${wasm.join(' ')}) ${wat} ${sets} ${check} ${temps.map((t) => `(local.get ${t})`).join(' ')})`
 }
 
 // The registers a captured variable has in the function being emitted: the
@@ -2623,7 +2660,10 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   // All ones, as the none of an optional slice is: words of 0xFFFFFFFF
   const words = RT.memoryParts(cell)
   const isOnes = !!parts && parts.every((part) => part === '(i32.const -1)') && !!words && words.every((w) => byteSize(w.type) === 4)
-  if ((wasm.length === 1 && stride === 1) || isZero || isOnes) {
+  // A fill writes every byte, so it is only for an element with no padding
+  // (an extern struct's is never written)
+  const dense = !!words && words.reduce((n, w) => n + (byteSize(w.type) ?? 0), 0) === stride
+  if ((wasm.length === 1 && stride === 1) || (dense && (isZero || isOnes))) {
     // Bytes, or zeros or ones of any width: one memory.fill. A value
     // computed is held while the range is tested.
     if (tests().length === 0 || isZero || isOnes || CONSTANT.test(v)) return `${setDst}${trap()}\n(memory.fill (local.get ${p}) ${isZero ? '(i32.const 0)' : isOnes ? '(i32.const 255)' : v} ${bytes})`

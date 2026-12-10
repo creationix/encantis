@@ -3,6 +3,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import { formatEncantis } from './formatter'
+import { buildMeta } from './meta'
 import { parse } from './parser'
 import { typecheck } from './checker'
 import { buildDataSection } from './data-pack'
@@ -121,4 +122,65 @@ describe('aligned data', () => {
     const { exports } = await compileAndInstantiate('data s = "x"\nexport func f(x: u64) -> u32 => (&[x, 0]) as u32')
     expect((exports.f as (x: bigint) => number)(1n) % 8).toBe(0)
   })
+})
+
+describe('found in review', () => {
+  test('an array read out of memory keeps its own layout', async () => {
+    const { exports } = await compileAndInstantiate(`type E = extern (a: u8, b: u32)
+type P = (a: u8, b: u32)
+data e: *[1]E = [(1, 0x01020304)]
+export func f() -> u32 {
+  let x: [1]P = e.*
+  return x[0].b
+}`)
+    expect((exports.f as () => number)()).toBe(0x01020304)
+  })
+
+  test('a generic inferred from an extern struct with a ranged field keeps its layout', async () => {
+    const { exports } = await compileAndInstantiate(`type E = extern (a: u8#2, b: u32)
+func size(comptime T: type, x: T) -> u32 => sizeof(T)
+export func f() -> u32 => size(E(1, 2)) * 10 + size(E, E(1, 2))`)
+    expect((exports.f as () => number)()).toBe(88)
+  })
+
+  test('filling a range with zeros leaves the padding', async () => {
+    const { exports } = await compileAndInstantiate(`type E = extern (a: u8, b: u32)
+data e: *mut [2]E = mut [(1, 2), (3, 4)]
+export func f() -> u32 {
+  let bytes = e as [*]mut u8
+  bytes[1] = 77
+  e[..] = E(0, 0)
+  return (bytes[1] as u32) * 1000 + e[1].b
+}`)
+    expect((exports.f as () => number)()).toBe(77000)
+  })
+
+  test('a pointer to an extern struct is checked for alignment where it is given to the host', async () => {
+    const source = `type E = extern (a: u8, b: u32)
+type Outer = (tag: u8, e: E)
+import "host" "take" func take(p: *E) -> u32
+data box: *Outer = (0, (1, 2))
+data alone: *E = (1, 2)
+export func inside() -> u32 => take(&box.e)
+export func aligned() -> u32 => take(alone)`
+    const { instance } = await WebAssembly.instantiate(await wasmOfSource(source), { host: { take: (p: number) => p % 4 } })
+    expect((instance.exports.aligned as () => number)()).toBe(0)
+    expect(() => (instance.exports.inside as () => number)()).toThrow()
+  })
+
+  test('an aligned copy of constant bytes is shared', async () => {
+    const { exports } = await compileAndInstantiate(`data a = [9:u8]
+data b = [1:u8, 0, 0, 0]
+data c = [1:u32]
+data d = [1:u32]
+export func f() -> u32 => (d as u32) - (c as u32) + (c as u32) % 4`)
+    expect((exports.f as () => number)()).toBe(0)
+  })
+})
+
+test('the editor shows an extern struct as declared, extern too', () => {
+  const source = 'type Word = u32\ntype E = extern (a: u8, b: Word)\n'
+  const built = buildMeta(parse(source).module!, source)
+  const e = built.symbols.find((s) => s.name === 'E')
+  expect(built.types[e?.type ?? -1].type).toBe('extern (a: u8, b: Word)')
 })

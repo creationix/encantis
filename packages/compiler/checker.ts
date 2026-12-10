@@ -5954,7 +5954,7 @@ class CheckContext {
       && t.fields.every((f, i) => f.name === first.fields[i].name))) {
       const fields = first.fields.map((f, i) =>
         ({ ...f, type: this.concretize(this.unifyTypes(tuples.map((t) => (t as TupleRT).fields[i].type))) }))
-      if (fields.some((f, i) => holdsSlice(f.type) && !holdsSlice(this.concretize(first.fields[i].type)))) return tuple(fields)
+      if (fields.some((f, i) => holdsSlice(f.type) && !holdsSlice(this.concretize(first.fields[i].type)))) return tuple(fields, first.extern)
     }
 
     // Mixed or other types - concretize first element as fallback
@@ -7314,8 +7314,13 @@ class CheckContext {
     // When checking against an explicit type annotation, prefer the expected type
     // so hovers show what the user wrote (e.g., []u8 not [13]u8 for string literals)
     // Exception: when expected has 'inferred' size, use the resolved type with actual length
+    // An array written out takes the type it is given for; one read out of
+    // memory (e.*, p.items) keeps its own, which is how it is read.
+    let written = expr
+    while (written.kind === 'GroupExpr' || written.kind === 'AnnotationExpr') written = written.expr
+    const arrayLiteral = written.kind === 'ArrayExpr' || written.kind === 'RepeatExpr' || written.kind === 'LiteralExpr'
     const isComptimeLiteral = inferred.kind === 'comptime_int' || inferred.kind === 'comptime_float' ||
-      (inferred.kind === 'array' && (hasInferredMarker(inferred.sizes) || isFixedSizes(inferred.sizes)))
+      (inferred.kind === 'array' && (hasInferredMarker(inferred.sizes) || (isFixedSizes(inferred.sizes) && arrayLiteral)))
     const expectedHasInferredSize = shape.kind === 'array' && hasInferredMarker(shape.sizes)
     const compatible = typeAssignable(expected, inferred)
     const otherWords = (shape.kind === 'slice' && unwrap(inferred).kind === 'pointer') || (isTaggedPointer(shape) && !isTaggedPointer(inferred))
@@ -11077,7 +11082,7 @@ class CheckContext {
       const tupleType = tuple(first.fields.map((f, i) => {
         const of = tuples.map(t => t.fields[i].type)
         return { ...f, type: of.every(isComptimeNumber) ? this.concretize(standIn(of)) : this.commonType(of).type }
-      }))
+      }), first.extern)
       return { type: tupleType, odd: types.find(t => !fits(tupleType, t)) }
     }
     // A tuple that holds a refused value next to one of another shape is
@@ -14905,7 +14910,7 @@ function refusedShape(types: ResolvedType[]): ResolvedType | null {
     const tuples = types.filter((t): t is TupleRT => t.kind === 'tuple' && t.fields.length === first.fields.length && t.fields.every((f, i) => f.name === first.fields[i].name))
     if (tuples.length !== types.length) return null
     const fields = first.fields.map((f, i) => ({ ...f, type: refusedShape(tuples.map((t) => t.fields[i].type)) }))
-    return fields.every((f) => f.type) ? tuple(fields as typeof first.fields) : null
+    return fields.every((f) => f.type) ? tuple(fields as typeof first.fields, first.extern) : null
   }
   if (first.kind === 'comptime_array') {
     const arrays = types.filter((t) => t.kind === 'comptime_array' && t.count === first.count) as (typeof first)[]
@@ -15023,7 +15028,7 @@ function withoutRanges(type: ResolvedType): ResolvedType {
   if (u.kind === 'primitive') return u.max !== undefined ? primitive(u.name) : type
   if (type.kind !== 'tuple') return type
   const fields = type.fields.map((f) => ({ ...f, type: withoutRanges(f.type) }))
-  return fields.every((f, i) => f.type === type.fields[i].type) ? type : tuple(fields)
+  return fields.every((f, i) => f.type === type.fields[i].type) ? type : { ...type, fields }
 }
 
 // The error for a type too large to write out
@@ -15587,7 +15592,7 @@ function arraysOfOtherLengthsAsSlices(types: ResolvedType[]): ResolvedType[] {
   return tuples.map((t, k) => {
     const fields = [...t.fields]
     sliced.forEach((s, i) => { if (s) fields[places[k][i]] = field(fields[places[k][i]].name, s) })
-    return tuple(fields)
+    return { ...t, fields }
   })
 }
 

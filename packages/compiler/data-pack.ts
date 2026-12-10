@@ -306,7 +306,8 @@ export class DataSectionBuilder {
 
     if (!skipDedup) {
       // 1. Check exact-match cache first (fast path)
-      if (known && known.offset % align === 0) return { ptr: known.offset, len: known.length }
+      const copy = known && known.offset % align !== 0 ? this.internedMap.get(`${key}@${align}`) : known
+      if (copy) return { ptr: copy.offset, len: copy.length }
 
       // 2. Scan existing data for substring match
       const existingOffset = this.findSubstring(bytes, align)
@@ -321,13 +322,13 @@ export class DataSectionBuilder {
     this.currentOffset = this.freeFrom(alignUp(this.currentOffset, align), size)
     while (this.currentOffset % align !== 0) this.currentOffset = this.freeFrom(alignUp(this.currentOffset, align), size)
     const entry = dataEntry(bytes, this.currentOffset, false)
-    // Mutable data is tracked apart and shared with no later lookup. So are
-    // bytes laid out again aligned where the same bytes lie unaligned: those
-    // stay where they are, for what already points at them.
-    if (skipDedup || known) this.mutEntries.push(entry)
+    // Mutable data is tracked apart and shared with no later lookup.
+    if (skipDedup) this.mutEntries.push(entry)
     else {
-      // Immutable data: cache for deduplication
-      this.internedMap.set(key, entry)
+      // Immutable data: cache for deduplication. Bytes laid out again
+      // aligned, where the same bytes lie unaligned, are kept under a key of
+      // their own: the others stay where they are, for what points at them.
+      this.internedMap.set(known ? `${key}@${align}` : key, entry)
       this.regions = null
     }
     this.currentOffset += size
