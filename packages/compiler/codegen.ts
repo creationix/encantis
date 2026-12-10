@@ -3664,12 +3664,15 @@ function tuplePatternSets(
     // _ binds nothing: its field is dropped, as a field no part takes is
     const regs = part?.kind === 'IdentPattern' && part.name !== '_' ? registers(part.name, part.span.start) : null
     const own = from?.fields[i]?.type
-    if (regs && own && typeToWasm(own).length === 1 && !RT.typeEquals(own, fieldType)) {
-      const tmp = scratchLocal(ctx, typeToWasm(own)[0])
+    if (regs && own && !RT.typeEquals(own, fieldType)) {
+      // The field's values off the stack, last first, converted, and set
+      // last first, as the stack holds them (a wide one is several values)
+      const tmps = typeToWasm(own).map((wt) => scratchLocal(ctx, wt))
       const kind = regs.global ? 'global' : 'local'
-      // (a wide one is several values: set last first, as the stack holds them)
+      const takes = [...tmps].reverse().map((t) => `(local.set ${t})`).join(' ')
+      const value = tmps.map((t) => `(local.get ${t})`).join(' ')
       const sets_ = regs.names.slice(0, slots).map((n) => `(${kind}.set $${n})`).reverse().join(' ')
-      sets.push(`(local.set ${tmp}) ${emitConversion(`(local.get ${tmp})`, own, fieldType, ctx)} ${sets_}`)
+      sets.push(`${takes} ${emitConversion(value, own, fieldType, ctx)} ${sets_}`)
       continue
     }
     for (let k = slots - 1; k >= 0; k--) {

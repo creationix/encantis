@@ -5526,7 +5526,8 @@ class CheckContext {
     const value = ungrouped(stmt.value)
     const pattern = stmt.pattern
     if (!flow || this.looking > 0 || pattern.kind !== 'TuplePattern') return false
-    if (value.kind !== 'TupleExpr' || value.elements.some((a) => a.name)) return this.flowTupleValue(stmt, pattern)
+    const byPosition = pattern.elements.every((e) => e.kind === 'positional')
+    if (value.kind !== 'TupleExpr' || (value.elements.some((a) => a.name) && !byPosition)) return this.flowTupleValue(stmt, pattern)
     if (!pattern.elements.every((e) => e.kind === 'positional')) return false
     if (pattern.elements.length !== value.elements.length) return false
     const own = this.peek(stmt.value)
@@ -5539,6 +5540,11 @@ class CheckContext {
       return pin && plainNumber(f.type) ? pin : f.type
     })
     const expected = tuple(ownTuple.fields.map((f, i) => ({ ...f, type: types[i] })))
+    // (a variable given in it is copied: what it flows into says where it goes)
+    for (const arg of value.elements) {
+      const given = argValue(arg)
+      if (given) this.noBounds.add(ungrouped(given))
+    }
     const checked = this.checkExpr(stmt.value, expected)
     const held = this.heldByValue(expected, pattern.span.start, () => typeToString(expected))
     this.bindPattern(pattern, checked === RECOVERY ? RECOVERY : held)
@@ -5589,7 +5595,7 @@ class CheckContext {
       this.bindPattern(pattern, this.heldByValue(type, pattern.span.start, () => typeToString(type)))
       return true
     }
-    const single = (t: ResolvedType) => plainNumber(t) && (byteSize(t) ?? 16) <= 8
+    const single = (t: ResolvedType) => plainNumber(t)
     const types = ownTuple.fields.map((f, i) => {
       const name = names[i]
       const pin = name ? this.pins?.get(name.span.start) : undefined
@@ -5777,8 +5783,6 @@ class CheckContext {
         if (own) this.flowInto(v, given, own)
       } else if (fields?.[i]) {
         if (plainNumber(fields[i].type) || isInteger(unwrap(fields[i].type))) v.lows.push({ type: stripMax(fields[i].type), at: value.span.start })
-      } else {
-        v.refused = true
       }
     }
   }
@@ -15869,8 +15873,32 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   }
   const solved = new Map<number, ResolvedType>()
   const fits = (lits: FlowBound[], t: ResolvedType) => lits.every((l) => typeAssignable(t, l.type))
-  const choose = (v: FlowVar): ResolvedType => {
-    const lows = [...v.lows.map((b) => b.type), ...v.from.flatMap((f) => solved.get(f.v) ?? [])]
+  // A variable that a type flows into, itself or through the variables that
+  // flow into it; the others hold constants only, which flow on as
+  // constants: a default is never a type that flows on (a cycle of copies
+  // keeps no i32 its one typed input does not give it)
+  const byAt = new Map(vars.map((v) => [v.at, v]))
+  const typed = new Set<number>()
+  for (let changed = true; changed; ) {
+    changed = false
+    for (const v of vars) {
+      if (typed.has(v.at)) continue
+      if (v.lows.length > 0 || v.from.some((f) => typed.has(f.v))) {
+        typed.add(v.at)
+        changed = true
+      }
+    }
+  }
+  const constantsOf = (v: FlowVar, seen = new Set<number>()): FlowBound[] => {
+    if (seen.has(v.at)) return []
+    seen.add(v.at)
+    return [...v.lits, ...v.from.flatMap((f) => (typed.has(f.v) || !byAt.get(f.v) ? [] : constantsOf(byAt.get(f.v) as FlowVar, seen)))]
+  }
+  const choose = (v: FlowVar): ResolvedType | null => {
+    const lows = [...v.lows.map((b) => b.type), ...v.from.flatMap((f) => (typed.has(f.v) ? (solved.get(f.v) ?? []) : []))]
+    // (a type flows in, through a variable not solved yet: wait for it)
+    if (typed.has(v.at) && lows.length === 0) return null
+    v = { ...v, lits: constantsOf(v) }
     const upper = (ups.get(v.at) ?? []).map((b) => b.type)
     // The widest number type that widens to each of them, written or not:
     // an i64 and a u64 meet at u32
@@ -15887,6 +15915,7 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     let changed = false
     for (const v of vars) {
       const t = choose(v)
+      if (!t) continue
       const before = solved.get(v.at)
       if (!before || !typeEquals(before, t)) {
         solved.set(v.at, t)

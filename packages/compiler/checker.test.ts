@@ -5097,6 +5097,22 @@ describe('inferred variables', () => {
     ])
   })
 
+  test('a variable copied into a tuple let gets no bound from it', () => {
+    expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n let (r, _) = (t, 2)\n t += x\n return t\n}', 't')).toBe('i32')
+  })
+
+  test('a tuple literal with names taken apart by position', () => {
+    expect(errs('func f(x: u8) -> i32 {\n let (t, _) = (n: x, m: 1)\n t += x\n return t\n}')).toEqual([])
+  })
+
+  test('a cycle of copies takes the type that flows in, not a default', () => {
+    expect(typeOf('func f(x: u8) -> i32 {\n let a = 0\n let b = a\n a = b\n b = x\n b += x\n return b as i32\n}', 'b')).toBe('u8')
+  })
+
+  test('a pattern assignment that says nothing of a variable keeps its other errors', () => {
+    expect(errs('func f(a: f64, b: u32, c: bool) {\n let v = a\n v = b\n (v, _) = if c { (a, 1) } else { (a, 2) }\n}')).toHaveLength(1)
+  })
+
   test('wide integers are number types the uses can settle on', () => {
     expect(typeOf('func f(x: u64) -> u128 {\n let t = x\n t += x\n return t\n}', 't')).toBe('u128')
   })

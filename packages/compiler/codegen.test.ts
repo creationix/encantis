@@ -5020,6 +5020,29 @@ test "plus zero" { assert 1.0 / negz() > 0.0 }
 `)).toEqual({ ran: ['plus zero'], failed: [] })
   })
 
+  test('a wide field of a tuple value bound to a wider inferred variable is converted', async () => {
+    expect(await runTests(`
+func pair(x: u128) -> (u128, u8) => (x, 0)
+func f(x: u128) -> u256 {
+  let (t, _) = pair(x)
+  t += x
+  return t
+}
+test "wide" { assert f((1 as u128) << 127) == (1 as u256) << 128 }
+`)).toEqual({ ran: ['wide'], failed: [] })
+  })
+
+  test('a tuple literal with names taken apart by position gives inferred variables', async () => {
+    expect(await runTests(`
+func f(x: u8) -> i32 {
+  let (t, _) = (n: x, m: 1)
+  t += x
+  return t
+}
+test "named" { assert f(200) == 400 }
+`)).toEqual({ ran: ['named'], failed: [] })
+  })
+
   test('a part by name of a tuple let is an inferred variable', async () => {
     expect(await runTests(`
 func f(p: (n: u8, k: u8)) -> i32 {
