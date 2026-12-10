@@ -5069,6 +5069,19 @@ describe('inferred variables', () => {
     expect(typeOf(`${size}func f(x: u8) -> u32 {\n let t = x\n let y: i32 = t\n return t.size()\n}`, 't')).toBe('i32')
   })
 
+  test('a variable of constants takes an operand type only where its values fit it', () => {
+    // '-' rules out an unsigned type, '+' growing it a type below 32 bits
+    expect(errs('func g(n: u64) -> bool {\n let v = 1\n v = -v\n return v < n\n}')).toEqual(["'v' holds only constants, but it is computed with '-', which a u64 may not hold, so it is an i32, which does not meet the u64: write its type"])
+    expect(errs('func h(x: u8) -> u8 {\n let c = 0\n for i in 300 { c = c + 1 }\n return c + x\n}')).toEqual(['cannot assign i32 to u8'])
+    expect(errs('func h(n: u32) -> u32 {\n let i = 0\n i -= 1\n return i + n\n}')).toEqual(["'i' holds only constants, but it is computed with '-', which a u32 may not hold, so it is an i32, which does not meet the u32: write its type", 'cannot assign i32 to u32'])
+    // a constant it holds that the type does not
+    expect(errs('func h(x: u8) -> bool {\n let c = 300\n return c < x\n}')).toEqual([])
+    // and where all hold: the operand's type
+    expect(errs('func c(n: u32) -> u32 {\n let i = 0\n while i < n { i += 1 }\n return i\n}')).toEqual([])
+    expect(errs('func c(n: u64) -> u64 {\n let i = 0\n while i < n { i = i + 1 }\n return i\n}')).toEqual([])
+    expect(errs('func c(x: u8) -> u8 {\n let lim = 200\n if x < lim { return x }\n return lim\n}')).toEqual([])
+  })
+
   test('a receiver goes to the sites it is given to as any variable does', () => {
     const fns = 'func narrow(x: u8) -> u8 => x\nfunc size(comptime T: type, x: T) -> u32 => sizeof(T)\n'
     expect(errs(`${fns}func f(a: u16) -> u8 {\n let v = a\n return v.narrow()\n}`)).toEqual(["'v' takes a u16, but goes to a u8"])

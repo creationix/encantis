@@ -5160,13 +5160,7 @@ func f(p: u32) -> u64 {
   v += v + p
   return m64(v)
 }
-func g(n: u64) -> bool {
-  let v = 1
-  v = -v
-  return v < n
-}
 test "self" {
-  assert !g(5)
   assert a(true) == 3.5
   assert a(false) == 0.5
   assert b() == 3.5
