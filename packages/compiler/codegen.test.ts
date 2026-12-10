@@ -5073,7 +5073,7 @@ func copy() -> i32 {
 test "explicit" { assert explicit(200) == 400 }
 test "parts" { assert parts((200, 200)) == 400 }
 test "element" { assert element(200) == 400 }
-test "copy" { assert copy() == 400 }
+test "copy" { assert copy() == 144 }
 `)).toEqual({ ran: ['explicit', 'parts', 'element', 'copy'], failed: [] })
   })
 

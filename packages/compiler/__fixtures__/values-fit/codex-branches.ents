@@ -1,0 +1,20 @@
+func copybranch(x: u8, flag: bool) -> i32 {
+  let t = x
+  t += x
+  let v = if flag { t } else { t + 1 }
+  return v
+}
+func onlyop(x: u8, flag: bool) -> i32 {
+  let t = x
+  t += x
+  let v = if flag { t + 1 } else { 2 }
+  return v
+}
+func opt(c: bool, x: u8) -> (n: i32, m: i32) {
+  let t = x
+  t += x
+  (if c { t } else { t }, 0)
+}
+test "branch" { assert copybranch(200, true) == 400 }
+test "op" { assert onlyop(200, true) == 145 }
+test "named" { assert opt(true, 200).n == 400 }

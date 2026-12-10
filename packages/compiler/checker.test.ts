@@ -5150,6 +5150,10 @@ describe('inferred variables', () => {
     expect(errs('func f(x: u8) -> i32 {\n let (t, _) = (n: x, m: 1)\n t += x\n return t\n}')).toEqual([])
   })
 
+  test('a name by field in a nested pattern is not widened either', () => {
+    expect(errs('func f(x: u8) -> i32 {\n let ((t:, s:), _) = ((t: x, s: x), x)\n t += x\n return t\n}')).toEqual(["'t' is a u8, the field it is taken from, but its uses want an i32: a name in a nested pattern is not widened, write its type"])
+  })
+
   test('a cycle of copies takes the type that flows in, not a default', () => {
     expect(typeOf('func f(x: u8) -> i32 {\n let a = 0\n let b = a\n a = b\n b = x\n b += x\n return b as i32\n}', 'b')).toBe('u8')
   })

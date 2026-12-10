@@ -4877,7 +4877,8 @@ class CheckContext {
             for (const [i, arg] of value.elements.entries()) {
               const element = arg.name ? null : argValue(arg)
               const to = filledShape.fields[i]?.type
-              if (element && to && plainNumber(to)) this.flowVarOf(element)?.ups.push({ type: stripMax(to), at: element.span.start })
+              if (!element || !to || !plainNumber(to)) continue
+              for (const inner of branchTails(element)) this.flowVarOf(inner)?.ups.push({ type: stripMax(to), at: inner.span.start })
             }
           }
         }
@@ -5557,7 +5558,10 @@ class CheckContext {
     const flow = this.flow
     if (!flow || this.looking > 0) return
     if (pattern.kind === 'TuplePattern') {
-      for (const e of pattern.elements) if (e.kind === 'positional') this.exactNames(e.pattern, depth + 1)
+      for (const e of pattern.elements) {
+        const part = e.kind === 'positional' ? e.pattern : ({ kind: 'IdentPattern', name: e.binding ?? e.field, span: { ...e.span, start: namedPartAt(e) } } as AST.Pattern)
+        this.exactNames(part, depth + 1)
+      }
       return
     }
     // (a name the let's pattern made an inferred variable is not exact)
@@ -16419,9 +16423,10 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     const root = constOnly.has(v.at) ? find(v.at) : null
     const upper = (ups.get(v.at) ?? []).map((b) => b.type)
     const lits = root !== null ? groupLits(root) : constantsOf(v)
-    // Only constants, and no typed site: its group's type, else their default
-    if (root !== null && upper.length === 0) return answer(root) ?? (lits.length > 0 ? defaults(lits.map((l) => l.type)) : v.given)
     const lows = [...v.lows.map((b) => b.type), ...v.from.flatMap((f) => (typed.has(f.v) ? (solved.get(f.v) ?? []) : []))]
+    // Only constants, no typed site, and no copy of a variable a type
+    // decides: its group's type, else their default
+    if (root !== null && upper.length === 0 && lows.length === 0) return answer(root) ?? (lits.length > 0 ? defaults(lits.map((l) => l.type)) : v.given)
     // (a type flows in, through a variable not solved yet: wait for it)
     if (typed.has(v.at) && lows.length === 0 && upper.length === 0 && root === null) return null
     // The widest number type that widens to each of them, written or not:
