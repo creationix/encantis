@@ -1910,7 +1910,9 @@ function hostAddressChecks(type: ResolvedType, at: (i: number) => Slot, from = 0
     const addr = word(from)
     if (u.kind === 'slice') {
       const len = word(from + 1)
-      return [{ addr, align, when: [`(i32.ne ${len} (i32.const 0))`, `(i32.ne (i32.and ${addr} ${len}) (i32.const -1))`] }]
+      // An optional one's none is both words 0xFFFFFFFF; a plain one has none
+      const none = u.optional ? [`(i32.ne (i32.and ${addr} ${len}) (i32.const -1))`] : []
+      return [{ addr, align, when: [`(i32.ne ${len} (i32.const 0))`, ...none] }]
     }
     return [{ addr, align, when: u.kind === 'pointer' && u.optional ? [word(from + 1)] : [] }]
   }

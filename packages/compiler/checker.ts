@@ -1796,6 +1796,7 @@ class CheckContext {
     return false
   }
   private sizeChecks: { type: ResolvedType; at: number }[] | null = []
+  private arrayChecks: { type: ResolvedType; at: number }[] | null = []
 
   // The functions given to generic types while the module's types are being
   // declared, compared once they all are (see typeFuncFuncs)
@@ -1822,6 +1823,13 @@ class CheckContext {
     for (const check of sized) {
       const bytes = byteSize(check.type)
       if (bytes !== null) this.fitsMemory(check.type, bytes, check.at)
+    }
+    const arrays = this.arrayChecks ?? []
+    this.arrayChecks = null
+    for (const check of arrays) {
+      const resolved = this.resolveForwardRefsInType(check.type)
+      const bytes = resolved.kind === 'array' ? arrayBytes(resolved) : null
+      if (bytes !== null && bytes > MAX_ARRAY_BYTES) this.error(check.at, arrayTooLarge(check.type, bytes))
     }
     const framed = this.framedChecks ?? []
     this.framedChecks = null
@@ -6094,6 +6102,10 @@ class CheckContext {
         if (bytes !== null && bytes > MAX_ARRAY_BYTES) {
           this.error(type.span.start, arrayTooLarge(result, bytes))
           return RECOVERY
+        }
+        // One of a type declared further down is measured once it is
+        if (bytes === null && this.arrayChecks && result.sizes?.every((n) => typeof n === 'number')) {
+          this.arrayChecks.push({ type: result, at: type.span.start })
         }
         return result
       }

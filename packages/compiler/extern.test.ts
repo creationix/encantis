@@ -324,3 +324,20 @@ export func f() -> u32 => go() + take()`,
   }, { take: (p: number) => p })
   expect((exports.f as () => number)()).toBe(9)
 })
+
+describe('found in the fifth review', () => {
+  test('an array of a type declared further down is measured', () => {
+    expect(errorsOf(`type Rows = *[536870912]E
+type E = extern (a: u8, b: u32)
+export func f(rows: Rows) -> u32 => rows.len`)).toEqual([expect.stringContaining('is too large: 4294967296 bytes')])
+  })
+
+  test('only an optional slice is let through as none', async () => {
+    const exports = await program({
+      'main.ents': `type E = extern (x: u32)
+import "host" "take" func take(s: []E) -> u32
+export func f() -> u32 => take((0xffffffff as [*]E, 0xffffffff))`,
+    }, { take: () => 77 })
+    expect(() => (exports.f as () => number)()).toThrow()
+  })
+})
