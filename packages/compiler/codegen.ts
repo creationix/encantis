@@ -1955,7 +1955,8 @@ function hostWrapper(name: string, params: ResolvedType[], results: string[]): {
     base += wasm[i].length
   }
   if (checks.length === 0) return null
-  const inner = `__host_${name}`
+  // `!` is in no name the source or a module prefix makes
+  const inner = `${name}!host`
   const flat = wasm.flat()
   const tests = checks.map((c) => [...c.when, `(i32.and ${c.addr} (i32.const ${c.align - 1}))`]
     .reduceRight((then, test) => `(if ${test} (then ${then}))`, '(unreachable)'))

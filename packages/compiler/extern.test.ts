@@ -311,3 +311,16 @@ export func f(p: u32) -> u32 => take(Box(Ptr(p as *E)))`,
     expect(() => (exports.f as (p: number) => number)(9)).toThrow()
   })
 })
+
+test('the import a host check calls has a name no module gives (#438)', async () => {
+  const exports = await program({
+    'lib.ents': `type E = extern (x: u32)
+import "host" "take" func take(p: *E) -> u32
+export func go() -> u32 => take(8 as *E)`,
+    '__host_lib.ents': 'export func take() -> u32 => 1',
+    'main.ents': `import "./lib" "go" func go() -> u32
+import "./__host_lib" "take" func take() -> u32
+export func f() -> u32 => go() + take()`,
+  }, { take: (p: number) => p })
+  expect((exports.f as () => number)()).toBe(9)
+})
