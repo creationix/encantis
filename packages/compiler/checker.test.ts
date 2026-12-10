@@ -3522,7 +3522,7 @@ describe('types too large to write out', () => {
     expect(errs(`func f(p: *${big}) -> u8 {\n  let x: ${big} = p.*\n  return 0\n}`)).toEqual([large(big)])
     expect(errs(`func f(p: *${big}) -> u8 {\n  let x = p.*\n  return 0\n}`)).toEqual([large(big)])
     // A pattern of it is one error, whatever names it binds
-    expect(errs(`func f(p: *${big}) -> u8 {\n  let (a, b) = (p.*, 1)\n  return b\n}`)).toEqual([large(`(${big}, i32)`)])
+    expect(errs(`func f(p: *${big}) -> u8 {\n  let (a, b) = (p.*, 1)\n  return b\n}`)).toEqual([large(`(${big}, u8)`)])
     // and its names are declared as a let's are: seen to the end of the
     // block, and never taking the name of a variable already declared
     const named = large(`(a: ${big}, b: i32)`)
@@ -5043,6 +5043,40 @@ describe('inferred variables', () => {
     expect(errs('func f(a: u32, b: f64) {\n let v = a\n v = b\n}')).toEqual(['cannot assign f64 to u32'])
   })
 
+  test('a variable declared in a branch flows on from it', () => {
+    expect(typeOf('func f(x: u8, c: bool) -> i32 {\n let r = if c {\n  let t = x\n  t += x\n  t\n } else { x }\n return r\n}', 't')).toBe('i32')
+  })
+
+  test('an element of an array literal at a typed site goes to the element type', () => {
+    expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n t += x\n let a: [1]i32 = [t]\n return a[0]\n}', 't')).toBe('i32')
+  })
+
+  test('the narrowest type of its uses need not be written: an i64 and a u64 meet at u32', () => {
+    expect(typeOf('func s(x: i64) {}\nfunc f(x: u8) -> u64 {\n let t = x\n t += x\n s(t)\n return t\n}', 't')).toBe('u32')
+  })
+
+  test('a compound assignment carries no bound back to what is added', () => {
+    expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n t += x\n let r = 0\n r += t\n return r\n}', 't')).toBe('u8')
+  })
+
+  test('a variable given to a generic keeps the type it had there', () => {
+    expect(errs('func size(comptime T: type, x: T) -> u32 => sizeof(T)\nfunc f(a: u8, b: u16) -> u32 {\n let v = a\n let n = v.size()\n v = b\n return n\n}')).toEqual(['cannot assign u16 to u8'])
+  })
+
+  test('the names of a tuple let are inferred variables', () => {
+    const src = 'func f(x: u8) -> i32 {\n let (t, b) = (x, x)\n t += x\n return t\n}'
+    expect(typeAt(checkModule(src), src.indexOf('(t, b)') + 1)).toBe('i32')
+  })
+
+  test('a function in a test settles its variables', () => {
+    expect(typeOf('test "t" {\n func twice(x: u8) -> i32 {\n  let t = x\n  t += x\n  return t\n }\n assert twice(200) == 400\n}', 't')).toBe('i32')
+  })
+
+  test('a long chain of variables settles', () => {
+    const lets = Array.from({ length: 10 }, (_, i) => ` let v${i + 1} = v${i} + x`).join('\n')
+    expect(errs(`func f(x: u8) -> i32 {\n let v0 = x\n v0 += x\n${lets}\n let z: i32 = v0\n return v10\n}`)).toEqual([])
+  })
+
   test('a variable a branch ends in takes the bound of what the if is given to', () => {
     expect(typeOf('func f(x: u8, c: bool) -> i32 {\n let t = x\n t += x\n let r = if c { t } else { x }\n return r\n}', 't')).toBe('i32')
   })
@@ -5124,6 +5158,12 @@ describe('integer constants meeting a float type', () => {
 
 describe('if let and ?? check the index they are given', () => {
   const errs = (src: string) => checkModule(src).errors.map((e) => e.message)
+  test('not an index its index is read from', () => {
+    expect(errs('func f(xs: []u32, ys: []u8, i: u32) -> u8 => ys[xs[i]] ?? 99')).toEqual([
+      "runtime index on []u32 requires 'if let' or '??' (no optional type for u32)",
+    ])
+  })
+
   test('not an index in a call inside it', () => {
     expect(errs('func opt(p: ?*u8) -> ?*u8 => p\nfunc f(xs: []*u8, i: u32) -> u8 {\n if let p = opt(xs[i]) { return p.* }\n return 0\n}')).toEqual([
       "runtime index on []*u8 requires 'if let' or '??'",
