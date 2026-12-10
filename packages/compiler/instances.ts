@@ -423,7 +423,7 @@ export function ownName(
       return { kind: 'value parameter', type: source.slice(declared.span.start, declared.span.end), ...listed(listing(applied, shownApp, number)) }
     }
     if (param >= 0) {
-      return { kind: 'type parameter', type: classesOf(generic.params[param].type), ...listed(listing(applied, shownApp, (a) => show(a.args[param]))) }
+      return { kind: 'type parameter', type: classOf(generic.params[param].type), ...listed(listing(applied, shownApp, (a) => show(a.args[param]))) }
     }
     const written = writtenAt(generic, offset, source)
     const path = fieldPath(generic.body, offset)
@@ -440,7 +440,7 @@ export function ownName(
   if (param && param.type.kind === 'TypeType') {
     return {
       kind: 'type parameter',
-      type: classesOf(param.type),
+      type: classOf(param.type),
       ...listed(listing(views, (v) => v.info.label, (v) => {
         const value = v.bound.get(name)
         return value?.kind === 'type' ? show(value.type) : undefined
@@ -595,7 +595,8 @@ function genericAt(module: AST.Module, offset: number): AST.FuncDecl | null {
   return around?.kind === 'FuncDecl' ? around : null
 }
 
-// What a type parameter is declared as: its classes, `int + ord`, or `type`
-function classesOf(type: AST.Type): string {
-  return (type.kind === 'TypeType' && type.classes?.join(' + ')) || 'type'
+// What a type parameter is declared as: its class, `int`, or `type`; classes
+// joined by + (an error) as written
+function classOf(type: AST.Type): string {
+  return (type.kind === 'TypeType' && (type.class ?? type.joined?.join(' + '))) || 'type'
 }

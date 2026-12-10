@@ -10307,7 +10307,7 @@ test "lines" {
 
 <!-- spec:end -->
 
-The declaration an import writes is what a reader of the importing file sees, and what an editor knows of the function when it checks that file without the other (below), so it is written as the export is. When the program is checked, the types a function's import writes (of its parameters and results) and those a global's import writes are checked against the export's, and a difference is an error at the import that shows both: an import that writes `"tally" func tally(x: u32) -> u64` for an export `tally() -> u32` is `import 'tally' of './util' writes func(x: u32) -> u64, but the module exports func() -> u32`. Names are not compared: `-> u32` imports an export `-> (p: u32)`. What is imported is the export, with its own signature. The signature of a generic, and the parameters of a generic type, are not compared, but for the classes of a generic function's type parameters ([8.3](#83-requirements)), which a file checked alone holds its calls to: an import that writes `comptime T: type` for an export's `comptime T: ord` is `import 'larger' of './lib' writes comptime T: type, but the module declares comptime T: ord` (`int + ord` and `int` are the same classes), and one that leaves a type parameter out, or writes no comptime parameter at all, is an error too. Otherwise one that writes `"Bag" func Bag(comptime T: type, comptime U: type) -> type` for an export with one parameter is applied as the export is, `Bag(u32)`. The kind must match, and the name must be exported:
+The declaration an import writes is what a reader of the importing file sees, and what an editor knows of the function when it checks that file without the other (below), so it is written as the export is. When the program is checked, the types a function's import writes (of its parameters and results) and those a global's import writes are checked against the export's, and a difference is an error at the import that shows both: an import that writes `"tally" func tally(x: u32) -> u64` for an export `tally() -> u32` is `import 'tally' of './util' writes func(x: u32) -> u64, but the module exports func() -> u32`. Names are not compared: `-> u32` imports an export `-> (p: u32)`. What is imported is the export, with its own signature. The signature of a generic, and the parameters of a generic type, are not compared, but for the classes of a generic function's type parameters ([8.3](#83-requirements)), which a file checked alone holds its calls to: an import that writes `comptime T: type` for an export's `comptime T: ord` is `import 'larger' of './lib' writes comptime T: type, but the module declares comptime T: ord`, and one that leaves a type parameter out, or writes no comptime parameter at all, is an error too. Otherwise one that writes `"Bag" func Bag(comptime T: type, comptime U: type) -> type` for an export with one parameter is applied as the export is, `Bag(u32)`. The kind must match, and the name must be exported:
 
 | Mistake | Error |
 |---|---|
@@ -10857,7 +10857,7 @@ export func h(p: *u8, q: *u8) -> bool => same(p, q)
 | `int` | what `num` does, and `%`, `&`, `\|`, `^`, `~`, the shifts and rotations | `i8` to `i64`, `u8` to `u64` |
 | `float` | what `num` does, and `sqrt`, `ceil`, `floor`, `trunc`, `nearest`, `copysign` | `f32` and `f64` |
 
-**Which classes include which.** `int` and `float` include `num`, `num` includes `ord`, and `ord` includes `eq`: a `T: int` may do everything a `T: eq` may. Classes are written `comptime T: num`, one or more joined by `+`, and `comptime T: type` is a type parameter of no class. Since every two classes but `int` and `float` are one inside the other, one class is all a parameter needs; a combination is accepted (`int + ord` is `int`), a class written twice is an error, and so is `int + float`, which no type is. A class is no reserved word: `int` and `ord` are classes only after the colon of a type parameter. Each class promises exactly what the reference defines for every type of it, so a body checked against it works for each of them: `%` is no `float` operation, and a ranged integer or a wide one is no `num`, since arithmetic on a `u32#8` gives a `u32` and `u128` has no `/` yet ([2.2](#22-primitive-types)). The bit counts `clz`, `ctz` and `popcnt` take 32 and 64 bits only, so no class gives them.
+**Which classes include which.** `int` and `float` include `num`, `num` includes `ord`, and `ord` includes `eq`: a `T: int` may do everything a `T: eq` may. A type parameter names one class, `comptime T: num`, and `comptime T: type` is a type parameter of no class. Since every two classes but `int` and `float` are one inside the other, one class is all a parameter needs: classes joined with `+` are an error that names the one to write (`comptime T: int + ord` is `a type parameter names one class: write \`comptime T: int\` (int includes ord)`), and `int + float` is `no type is both int and float`, which is also what a body is told that needs a `T: int` to be `float` (`sqrt needs T to be float, and T is int: no type is both int and float`). A class is no reserved word: `int` and `ord` are classes only after the colon of a type parameter. Each class promises exactly what the reference defines for every type of it, so a body checked against it works for each of them: `%` is no `float` operation, and a ranged integer or a wide one is no `num`, since arithmetic on a `u32#8` gives a `u32` and `u128` has no `/` yet ([2.2](#22-primitive-types)). The bit counts `clz`, `ctz` and `popcnt` take 32 and 64 bits only, so no class gives them.
 
 Each operator of a class takes two values of the one type parameter, or one and a constant, and gives a `T` (a `bool` for a comparison). A `T` and a `u32` are two types, as `u8` and `u32` are, and meet nowhere: convert with `as`. A shift's count is a `T` or a constant below the width of every type of the class, so below 8 for an `int`.
 
@@ -10990,7 +10990,7 @@ no function 'hash' accepts (K)
 no field 'nothing' on type K, and no function 'nothing' accepts (K)
 ```
 
-A call of another generic passes the classes on: the type it is given must be of the classes the callee declares, a type parameter by its own:
+A call of another generic passes the classes on: the type it is given must be of the class the callee declares, a type parameter by its own:
 
 ```ents
 func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
@@ -11005,7 +11005,7 @@ func largest(comptime T: eq, a: T, b: T, c: T) -> T => larger(larger(a, b), c)
 
 #### At the call
 
-A type argument, written or inferred, is of the classes its parameter declares, or the call is refused where it is written. The generic's body is not looked at again:
+A type argument, written or inferred, is of the class its parameter declares, or the call is refused where it is written. The generic's body is not looked at again:
 
 ```ents
 type Pt = (q: i32, r: i32)
@@ -11111,7 +11111,7 @@ type arguments grow without end while instantiating 'nest'
 - A generic shows its instances, a call of it the instance it calls, and a method call `x.f(a)` the call `f(x, a)` it is.
 - A generic type shows its declaration and its applications (`in Pair(u32): (a: u32, b: u32)`), and its type parameters and fields what each application makes them, also a field of an element it holds (`k` in `items: [*](k: K, v: V)`).
 
-Instances that agree are listed together, and past twelve instances the rest are counted. A generic nothing instantiates has no instance to go by: a call in its body counts as a use of the function of its name, only what is written there (a parameter's type, in terms of the type parameters) is shown, and its type parameters and comptime function parameters are found where they are used. A type parameter shows its classes, `T: int + ord`, wherever it is shown.
+Instances that agree are listed together, and past twelve instances the rest are counted. A generic nothing instantiates has no instance to go by: a call in its body counts as a use of the function of its name, only what is written there (a parameter's type, in terms of the type parameters) is shown, and its type parameters and comptime function parameters are found where they are used. A type parameter shows its class, `T: int`, wherever it is shown.
 
 What "zero cost" does not promise: no inlining (a generic `larger` is a call where the builtin `max` is an inline `select`), and no merging of instances that happen to compile to the same bytes (`swap` for `u32` and for `i32` are two functions, as two hand-written functions would be).
 

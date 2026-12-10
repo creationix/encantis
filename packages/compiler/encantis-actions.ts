@@ -78,7 +78,7 @@ function funcSignature(input: ohm.Node, outputOpt: ohm.IterationNode, at: Span):
   } as AST.FuncSignature
 }
 
-// comptime T: type, comptime T: int + ord
+// comptime T: type, comptime T: int
 function comptimeTypeParam(name: ohm.Node, classes: ohm.Node, at: Span): AST.Field {
   return {
     kind: 'Field',
@@ -552,8 +552,10 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   TypeClasses_classes(list) {
+    // One class; several joined by + are a near miss the checker refuses
     const classes = list.asIteration().children.map((c: ohm.Node) => c.sourceString.trim() as AST.TypeClass)
-    return { kind: 'TypeType', classes, span: span(this) } as AST.TypeType
+    if (classes.length > 1) return { kind: 'TypeType', joined: classes, span: span(this) } as AST.TypeType
+    return { kind: 'TypeType', class: classes[0], span: span(this) } as AST.TypeType
   },
 
   Param_plain(field) {

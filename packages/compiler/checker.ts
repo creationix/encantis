@@ -91,8 +91,7 @@ import {
   type BrandFunc,
   brandOf,
   inClass,
-  classClosure,
-  classesShown,
+  including,
   classNumbers,
   viewable,
   viewOf,
@@ -2360,9 +2359,9 @@ class CheckContext {
     }
     const written = genericParams({ ...exported, signature: item.item.signature }).filter(isTypeParam)
     const declared = genericParams(exported).filter(isTypeParam)
-    const shown = (p: AST.Field) => classesShown((p.type as AST.TypeType).classes ?? []) || 'type'
+    const shown = (p: AST.Field) => declaredClass(p) ?? 'type'
     for (const w of written) {
-      const problem = classesProblem(w)
+      const problem = joinedProblem(w)
       if (problem) {
         this.error(w.type.span.start, problem)
         return
@@ -2374,8 +2373,7 @@ class CheckContext {
         this.error(item.span.start, `import '${item.name}' of '${module}' writes no comptime ${p.ident}: ${shown(p)}, which the module declares`)
         return
       }
-      const same = (a: AST.Field, b: AST.Field) => [...classClosure((a.type as AST.TypeType).classes ?? [])].sort().join() === [...classClosure((b.type as AST.TypeType).classes ?? [])].sort().join()
-      if (!same(p, w)) {
+      if (declaredClass(p) !== declaredClass(w)) {
         this.error(item.span.start, `import '${item.name}' of '${module}' writes comptime ${w.ident}: ${shown(w)}, but the module declares comptime ${p.ident}: ${shown(p)}`)
         return
       }
@@ -2486,6 +2484,12 @@ class CheckContext {
     if (!isSourceImport(decl.module)) {
       this.error(at, `a host import cannot have comptime parameters`)
       return
+    }
+    // The parameters it writes are not compared with the export's, but are
+    // written as a declaration's are: one class each
+    for (const p of imported.params) {
+      const problem = joinedProblem(p)
+      if (problem) this.error(p.type.span.start, problem)
     }
     if (!depExports) {
       // Checked on its own, the module cannot know what the type is: it is
@@ -5323,10 +5327,10 @@ class CheckContext {
       }
       const valueType = this.inferExpr(stmt.value)
       const value = unwrap(valueType)
-      const width = Math.min(...(classNumbers(target.classes) ?? []).map((n) => (byteSize(n) ?? 4) * 8), 64)
+      const width = Math.min(...(classNumbers(target.class) ?? []).map((n) => (byteSize(n) ?? 4) * 8), 64)
       if (value.kind === 'comptime_int') {
         if (value.value < 0n || value.value >= BigInt(width)) {
-          this.error(stmt.value.span.start, `shift count ${value.value} is not below the width of every type ${target.name}: ${classesShown(target.classes)} may be, which is ${width} bits at least`)
+          this.error(stmt.value.span.start, `shift count ${value.value} is not below the width of every type ${target.name}: ${target.class} may be, which is ${width} bits at least`)
         } else this.coerce(stmt.value, valueType, primitive('u32'))
       } else if (!typeEquals(value, target)) {
         this.error(stmt.span.start, `${noOperator(stmt.op, targetType, valueType)}: a value of the type parameter ${target.name} meets one of ${target.name} or a constant`)
@@ -9278,7 +9282,7 @@ class CheckContext {
     const value = this.evalComptimeExpr(operand)
     if (!value || (value.kind !== 'int' && value.kind !== 'float')) return null
     const all: { value: bigint; width: number; type: ResolvedType }[] = []
-    for (const t of classNumbers(param.classes) ?? []) {
+    for (const t of classNumbers(param.class) ?? []) {
       const converted = e.kind === 'CastExpr' ? castConstant(value, t) : value
       if (converted?.kind === 'int') all.push({ value: converted.value, width: (byteSize(t) ?? 4) * 8, type: t })
     }
@@ -9287,7 +9291,7 @@ class CheckContext {
 
   private shiftTooWide(at: AST.Expr, param: ParamRT, { count, width }: { count: bigint; width: number }): boolean {
     if (count >= 0n && count < BigInt(width)) return false
-    this.error(at.span.start, `shift count ${count} is not below the width of every type ${param.name}: ${classesShown(param.classes)} may be, which is ${width} bits at least`)
+    this.error(at.span.start, `shift count ${count} is not below the width of every type ${param.name}: ${param.class} may be, which is ${width} bits at least`)
     return true
   }
 
@@ -9295,7 +9299,7 @@ class CheckContext {
   // which traps whatever the type
   private zeroDivisor(op: string, param: ParamRT, other: ResolvedType): boolean {
     if (op !== '/' && op !== '%') return false
-    const numbers = classNumbers(param.classes)
+    const numbers = classNumbers(param.class)
     if (!numbers?.some(isInteger)) return false
     return other.kind === 'comptime_int' && other.value === 0n
   }
@@ -9326,7 +9330,7 @@ class CheckContext {
     } else if (isComptimeNumber(other)) {
       if (SHIFT_OPS.has(op) && onLeft) {
         // A constant count is below the width of each type it may be
-        const numbers = classNumbers(param.classes) ?? []
+        const numbers = classNumbers(param.class) ?? []
         const width = Math.min(...numbers.map((n) => (byteSize(n) ?? 4) * 8), 64)
         if (other.kind !== 'comptime_int') {
           this.error(otherExpr.span.start, `shift count must be an integer, not ${typeToString(other)}`)
@@ -9334,7 +9338,7 @@ class CheckContext {
         }
         const count = other.value
         if ((count < 0n || count >= BigInt(width))) {
-          this.error(otherExpr.span.start, `shift count ${count} is not below the width of every type ${param.name}: ${classesShown(param.classes)} may be, which is ${width} bits at least`)
+          this.error(otherExpr.span.start, `shift count ${count} is not below the width of every type ${param.name}: ${param.class} may be, which is ${width} bits at least`)
           return RECOVERY
         }
         this.coerce(otherExpr, otherSide, primitive('u32'))
@@ -12090,8 +12094,8 @@ class CheckContext {
         reject(at, `a parameter of type 'type' must be comptime: write 'comptime T: type'`)
       } else if (!/^[A-Z]/.test(p.ident)) {
         reject(at, `a type parameter's name starts with an upper-case letter: write 'comptime T: type'`)
-      } else if (classesProblem(p)) {
-        reject(p.type.span.start, classesProblem(p) as string)
+      } else if (joinedProblem(p)) {
+        reject(p.type.span.start, joinedProblem(p) as string)
       } else if (typeParams.has(p.ident)) {
         reject(at, `type parameter '${p.ident}' is declared twice`)
       } else if (this.isTypeName(p.ident)) {
@@ -12196,7 +12200,7 @@ class CheckContext {
         } else if (kindOf(p) === 'func') {
           if (names.has(name)) reject(p.span.start, `parameter '${name}' is declared twice`)
           names.add(name)
-        } else if (classesProblem(p)) reject(p.type.span.start, classesProblem(p) as string)
+        } else if (joinedProblem(p)) reject(p.type.span.start, joinedProblem(p) as string)
         else if (names.has(name)) reject(p.span.start, `type parameter '${name}' is declared twice`)
         else if (this.isTypeName(name)) reject(p.span.start, `type parameter '${name}' has the name of a type declared in this module`)
         else if (this.variantNames.has(name)) reject(p.span.start, `type parameter '${name}' has the name of a variant declared in this module`)
@@ -14862,13 +14866,13 @@ const NO_NUMBERS_ERRORS = [
   /^(argument \d+: |receiver: )?cannot assign /,
   /^shift count must be an integer/,
   /a type parameter casts to and from a number/,
-  /^class '/,
+  /^a type parameter names one class/,
   /^no type is both/,
 ]
 
 // A division of a value of a type parameter by the constant 0
 function byZero(op: string, param: ParamRT, divisors: { value: bigint; type?: ResolvedType }[]): string {
-  const numbers = classNumbers(param.classes) ?? []
+  const numbers = classNumbers(param.class) ?? []
   if (numbers.every(isInteger) && divisors.every((d) => d.value === 0n)) return `integer '${op}' by zero: it always traps`
   const zero = divisors.find((d) => d.value === 0n)?.type
   return `integer '${op}' by zero: it traps where ${param.name} is ${zero ? typeToString(zero) : 'an integer type, such as i8'}`
@@ -15007,7 +15011,7 @@ function brandKeyOf(f: BrandFunc): string {
 
 // The type a type parameter is in its generic's body, checked once (8.3)
 function paramType(param: AST.Field, of: AST.FuncDecl): ParamRT {
-  return { kind: 'param', name: param.ident as string, classes: (param.type as AST.TypeType).classes ?? [], of }
+  return { kind: 'param', name: param.ident as string, class: declaredClass(param), of }
 }
 
 // Whether a type holds a type parameter, a generic's checked once (8.3)
@@ -15017,40 +15021,50 @@ function holdsParam(type: ResolvedType): boolean {
 
 // What a type parameter is told where it lacks the class an operation needs
 function classNeeded(what: string, param: ParamRT, needed: TypeClass): string {
-  const fix = `declare comptime ${param.name}: ${classesShown([...param.classes, needed])}`
-  const is = param.classes.length > 0 ? `, and ${param.name} is ${classesShown(param.classes)}` : ''
+  const is = param.class ? `, and ${param.name} is ${param.class}` : ''
+  const both = including([param.class, needed])
+  const fix = both ? `declare comptime ${param.name}: ${both}` : `no type is both ${param.class} and ${needed}`
   return `${what} needs ${param.name} to be ${needed}${is}: ${fix}`
 }
 
 // What a constant is told where it is no value of some type a type
 // parameter may be: the first such type
 function constantNotOfParam(constant: ResolvedType, param: ParamRT): string {
-  const numbers = classNumbers(param.classes)
+  const numbers = classNumbers(param.class)
   const shown = constant.kind === 'comptime_int' ? String(constant.value) : constant.kind === 'comptime_float' ? String(constant.value) : typeToString(constant)
-  if (!numbers) return `${shown} is not a value of the type parameter ${param.name}${param.classes.length > 0 ? `: ${classesShown(param.classes)}` : ''}, which may be no number: declare comptime ${param.name}: ${classesShown([...param.classes, 'num'])}`
+  if (!numbers) return `${shown} is not a value of the type parameter ${param.name}${param.class ? `: ${param.class}` : ''}, which may be no number: declare comptime ${param.name}: ${including([param.class, 'num'])}`
   const outside = numbers.find((n) => !typeAssignable(n, constant))
-  return `${shown} is not a value of every type ${param.name}: ${classesShown(param.classes)} may be${outside ? `, such as ${typeToString(outside)}` : ''}`
+  return `${shown} is not a value of every type ${param.name}: ${param.class} may be${outside ? `, such as ${typeToString(outside)}` : ''}`
 }
 
-// What is wrong with the classes a type parameter declares, if anything:
-// each is written once, and some type is of them all.
-function classesProblem(param: AST.Field): string | null {
-  const classes = param.type.kind === 'TypeType' ? param.type.classes ?? [] : []
-  const twice = classes.find((c, i) => classes.indexOf(c) !== i)
-  if (twice) return `class '${twice}' is written twice`
-  if (classes.includes('int') && classes.includes('float')) return `no type is both int and float`
-  return null
+// The class a type parameter declares, null for `type`
+function declaredClass(param: AST.Field): TypeClass | null {
+  return (param.type.kind === 'TypeType' && param.type.class) || null
 }
 
-// Why a type is no argument for a type parameter, by the classes it
+// What a type parameter that joins classes with `+` is told: it names one
+// class (reference 8.3), the one that includes the others, if some type is
+// of them all.
+function joinedProblem(param: AST.Field): string | null {
+  const joined = param.type.kind === 'TypeType' ? param.type.joined : undefined
+  if (!joined) return null
+  const one = including(joined)
+  if (!one) return `no type is both int and float`
+  const others = [...new Set(joined)].filter((c) => c !== one)
+  const why = others.length > 0 ? ` (${one} includes ${others.join(' and ')})` : ''
+  return `a type parameter names one class: write \`comptime ${param.ident}: ${one}\`${why}`
+}
+
+// Why a type is no argument for a type parameter, by the class it
 // declares; null where it is one
 function classProblem(callee: string, param: AST.Field, type: ResolvedType): string | null {
-  const classes: readonly TypeClass[] = (param.type as AST.TypeType).classes ?? []
-  const missing = classes.filter((c) => !inClass(type, c))
-  if (missing.length === 0) return null
+  const needed = declaredClass(param)
+  if (!needed || inClass(type, needed)) return null
   const shown = typeToString(type)
-  const fix = unwrap(type).kind === 'param' ? `: declare comptime ${shown}: ${classesShown([...(unwrap(type) as ParamRT).classes, ...missing])}` : ''
-  return `'${callee}' needs ${param.ident}: ${classesShown(classes)}, and ${shown} is not ${classesShown(missing)}${fix}`
+  const t = unwrap(type)
+  const both = t.kind === 'param' ? including([t.class, needed]) : null
+  const fix = t.kind !== 'param' ? '' : both ? `: declare comptime ${shown}: ${both}` : `: no type is both ${t.class} and ${needed}`
+  return `'${callee}' needs ${param.ident}: ${needed}, and ${shown} is not ${needed}${fix}`
 }
 
 function isTypeParam(param: AST.Field): boolean {
@@ -16777,10 +16791,10 @@ function castProblem(from: ResolvedType, to: ResolvedType): string | null {
   // (8.3), which each instance checks as the cast it is
   if (f.kind === 'param' || t.kind === 'param') {
     if (typeEquals(f, t)) return null
-    const numbered = (x: ResolvedType) => (x.kind === 'param' ? classNumbers(x.classes) !== null : (x.kind === 'primitive' && !isBool(x)) || isComptimeNumber(x))
+    const numbered = (x: ResolvedType) => (x.kind === 'param' ? classNumbers(x.class) !== null : (x.kind === 'primitive' && !isBool(x)) || isComptimeNumber(x))
     if (numbered(f) && numbered(t)) {
       // ... where it is that cast for every type of the class
-      const each = (x: ResolvedType): ResolvedType[] => (x.kind === 'param' ? (classNumbers(x.classes) ?? []) : [x])
+      const each = (x: ResolvedType): ResolvedType[] => (x.kind === 'param' ? (classNumbers(x.class) ?? []) : [x])
       for (const a of each(f)) {
         for (const b of each(t)) {
           const problem = castProblem(a, b)
@@ -16792,7 +16806,7 @@ function castProblem(from: ResolvedType, to: ResolvedType): string | null {
       return null
     }
     const param = (f.kind === 'param' ? f : t) as ParamRT
-    return `${cannot}: a type parameter casts to and from a number where it is num, int or float${classNumbers(param.classes) === null ? `: declare comptime ${param.name}: ${classesShown([...param.classes, 'num'])}` : ''}`
+    return `${cannot}: a type parameter casts to and from a number where it is num, int or float${classNumbers(param.class) === null ? `: declare comptime ${param.name}: ${including([param.class, 'num'])}` : ''}`
   }
   // An enum is cast to its own type alone: it is no number, and no number
   // is one of its values.
