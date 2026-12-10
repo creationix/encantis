@@ -5124,6 +5124,53 @@ test "paren" { assert paren() == 44 }
 `)).toEqual({ ran: ['typed', 'operand', 'paren'], failed: [] })
   })
 
+  test('a variable of constants computed with through other operators keeps its values', async () => {
+    expect(await runTests(`
+func a(x: u8) -> bool {
+  let c = 0
+  c = (c ^ 255) + 1
+  return c < x
+}
+func b(x: u8) -> bool {
+  let c = 0
+  for i in 300 { c = (c | 0) + 1 }
+  return c > x
+}
+func d(x: u8) -> bool {
+  let c = 0
+  c = c / 1 + 100
+  return c < x
+}
+func e(x: u8) -> bool {
+  let c = 1
+  c = (c & 255) << 4
+  return c < x
+}
+func times(x: u8) -> u8 {
+  let k = 3
+  return x * k
+}
+func padded(n: u32) -> u32 {
+  let pad = 4
+  return n - pad
+}
+func sum(n: u32) -> u32 {
+  let c = 0
+  for i in 3 { c = c + n }
+  return c
+}
+test "fit" {
+  assert !a(5)
+  assert b(50)
+  assert !d(5)
+  assert !e(5)
+  assert times(5) == 15
+  assert padded(5) == 1
+  assert sum(2) == 6
+}
+`)).toEqual({ ran: ['fit'], failed: [] })
+  })
+
   test('a value that holds the variable itself is no bound on it', async () => {
     expect(await runTests(`
 func m64(x: u64) -> u64 => x

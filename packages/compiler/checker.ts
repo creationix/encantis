@@ -5188,6 +5188,7 @@ class CheckContext {
         this.checkMutability(stmt.target, stmt.span.start)
         this.writingTo = null
         const into = this.flowVarOf(stmt.target)
+        if (into) into.reassigned = true
         if (targetType && stmt.op === '=' && into) {
           // What is assigned to an inferred variable flows into it
           this.flowAssign(into, stmt.value, targetType)
@@ -5318,7 +5319,7 @@ class CheckContext {
   // to apply to x's type, and v has to widen to it (x can't widen to v's).
   private checkCompoundAssignment(stmt: AST.AssignmentStmt, targetType: ResolvedType): void {
     const op = stmt.op.slice(0, -1)
-    this.flowOp(stmt.target, op, stmt.span.start)
+    this.flowOp(stmt.target, op, stmt.span.start, { expr: stmt.value, type: VOID })
     const target = unwrap(this.resolvedFirst(stmt.span.start, targetType, `use '${stmt.op}' on`))
     // A variable of a type parameter: as its operator does (paramOperands)
     if (target.kind === 'param') {
@@ -5702,8 +5703,8 @@ class CheckContext {
   // takes it (`i < n`, solveFlow). A shift's operands are apart.
   private operandBounds(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType): void {
     if (!this.flow || this.looking > 0) return
-    this.flowOp(expr.left, expr.op, expr.span.start)
-    if (!SHIFT_OPS.has(expr.op)) this.flowOp(expr.right, expr.op, expr.span.start)
+    this.flowOp(expr.left, expr.op, expr.span.start, { expr: expr.right, type: rightType })
+    if (!SHIFT_OPS.has(expr.op)) this.flowOp(expr.right, expr.op, expr.span.start, { expr: expr.left, type: leftType })
     if (SHIFT_OPS.has(expr.op) || expr.op === '&&' || expr.op === '||') return
     this.operandBound(expr.left, rightType, expr.right)
     this.operandBound(expr.right, leftType, expr.left)
@@ -5712,18 +5713,20 @@ class CheckContext {
   // `otherExpr`: the other operand, where it is written; an inferred
   // variable bounds through what it settles on, never its first guess
   private operandBound(side: AST.Expr, other: ResolvedType, otherExpr?: AST.Expr | FlowVar): void {
-    const otherVar = otherExpr && 'lits' in otherExpr ? otherExpr : otherExpr ? this.flowVarOf(otherExpr) : null
-    if (!otherVar && (other === RECOVERY || !plainNumber(other) || isComptimeNumber(unwrap(other)))) return
-    for (const end of branchTails(side)) {
-      const v = this.flowVarOf(end)
-      if (!v || v === otherVar) continue
-      if (otherVar) {
+    // (an operand computed from inferred variables in their own type, `j`
+    // or `j + 1`, bounds through what they settle on)
+    const otherVars = otherExpr && 'lits' in otherExpr ? [otherExpr] : otherExpr ? this.carriedVars(otherExpr) : []
+    if (otherVars.length === 0 && (other === RECOVERY || !plainNumber(other) || isComptimeNumber(unwrap(other)))) return
+    // (and so is a variable this operand is computed from: `0 - v < n`)
+    for (const v of this.carriedVars(side)) {
+      if (otherVars.includes(v)) continue
+      if (otherVars.length > 0) {
         if (!v.operandVars) v.operandVars = []
-        v.operandVars.push({ v: otherVar.at, at: end.span.start })
+        for (const u of otherVars) v.operandVars.push({ v: u.at, at: side.span.start })
         continue
       }
       if (!v.operands) v.operands = []
-      v.operands.push({ type: stripMax(other), at: end.span.start })
+      v.operands.push({ type: stripMax(other), at: side.span.start })
     }
   }
 
@@ -5736,25 +5739,77 @@ class CheckContext {
   }
 
   // An operator computes with an inferred variable (valuesOutside)
-  private flowOp(side: AST.Expr | AST.LValue, op: string, at: number): void {
-    if (!this.flow || this.looking > 0 || !GROWING_OPS.has(op)) return
-    for (const end of side.kind === 'IdentPattern' || side.kind === 'IdentExpr' ? [side] : 'span' in side && side.kind.endsWith('Expr') ? branchTails(side as AST.Expr) : []) {
-      const v = this.flowVarOf(end)
-      if (!v) continue
+  // `other`: the other operand of a binary operator, and its type; none
+  // for a unary one
+  private flowOp(side: AST.Expr | AST.LValue, op: string, at: number, other?: { expr: AST.Expr; type: ResolvedType }): void {
+    if (!this.flow || this.looking > 0 || !(GROWING_OPS.has(op) || (op === '~' && !other))) return
+    const otherConst = other ? isComptimeNumber(unwrap(other.type)) : undefined
+    const otherVars = other ? this.carriedVars(other.expr).map((u) => u.at) : undefined
+    for (const v of this.carriedVars(side)) {
       if (!v.ops) v.ops = []
-      v.ops.push({ op, at })
+      v.ops.push(other ? { op, at, otherConst, otherVars } : { op, at, unary: true })
     }
+  }
+
+  // The inferred variables whose value an expression's value is computed
+  // from in their own type: through the operators whose result is their
+  // operands' type (`(c ^ 255) + 1` computes with c), and the branches of
+  // an if
+  private carriedVars(side: AST.Expr | AST.LValue): FlowVar[] {
+    if (side.kind === 'IdentPattern') {
+      const v = this.flowVarOf(side)
+      return v ? [v] : []
+    }
+    if (!side.kind.endsWith('Expr')) return []
+    const out: FlowVar[] = []
+    const walk = (expr: AST.Expr): void => {
+      const e = ungrouped(expr)
+      if (e.kind === 'IfExpr') {
+        for (const tail of branchTails(e)) if (tail !== e) walk(tail)
+        return
+      }
+      const v = this.flowVarOf(e)
+      if (v) {
+        if (!out.includes(v)) out.push(v)
+        return
+      }
+      if (e.kind === 'UnaryExpr' && (e.op === '-' || e.op === '~')) walk(e.operand)
+      else if (e.kind === 'BinaryExpr' && CARRYING_OPS.has(e.op)) {
+        walk(e.left)
+        if (!SHIFT_OPS.has(e.op)) walk(e.right)
+      }
+    }
+    walk(side as AST.Expr)
+    return out
   }
 
   // What to say where a variable of constants meets an operand whose type
   // it could not take (valuesOutside): ask for its type
   private unmetIn(side: AST.Expr): string | null {
-    const v = this.flowVarOf(side)
-    const unmet = v && this.unmetOperands?.get(v.at)
-    if (!v || !unmet) return null
+    for (const v of this.carriedVars(side)) {
+      const said = this.unmetSaid(v)
+      if (said) return said
+    }
+    return null
+  }
+
+  private unmetSaid(v: FlowVar): string | null {
+    const unmet = this.unmetOperands?.get(v.at)
+    if (!unmet) return null
     const where = (at: number) => (this.source ? ` at ${lineAndColumn(this.source, at % INSTANCE_STRIDE)}` : '')
     const article = (t: ResolvedType) => (/^[if]\d/.test(typeToString(t)) ? 'an ' : 'a ')
-    return `'${v.name}' holds only constants, but it ${unmet.why.what}${where(unmet.why.at)}, which ${article(unmet.type)}${typeToString(unmet.type)} may not hold, so it is ${article(v.given)}${typeToString(v.given)}, which does not meet the ${typeToString(unmet.type)}${where(unmet.at)}: write its type`
+    return `'${v.name}' holds only constants, but it ${unmet.why.what}${where(unmet.why.at)}, which ${article(unmet.type)}${typeToString(unmet.type)} it meets${where(unmet.at)} may not hold, so it is ${article(v.given)}${typeToString(v.given)}: write its type`
+  }
+
+  // The same, for a value computed from such a variable that does not fit
+  // where it goes (`x * k` returned as the u8 x is)
+  private unmetWithin(expr: AST.Expr): string | null {
+    if (!this.unmetOperands?.size) return null
+    for (const v of this.carriedVars(expr)) {
+      const said = this.unmetSaid(v)
+      if (said) return said
+    }
+    return null
   }
 
   // The inferred variable an expression names, by itself (in parentheses too)
@@ -5984,6 +6039,7 @@ class CheckContext {
       if (element.kind !== 'positional' || element.pattern.kind !== 'IdentPattern') continue
       const v = this.flowVarOf(element.pattern)
       if (!v) continue
+      v.reassigned = true
       if (literal.kind === 'TupleExpr' && !type) {
         const given = literal.elements[i] ? argValue(literal.elements[i]) : null
         if (!given) continue
@@ -10140,6 +10196,11 @@ class CheckContext {
         : from.kind === 'comptime_int' && to.kind === 'pointer' ? `: only 'as' makes an address of a number (${addressCast(expr, from.value, this.source)} as ${typeToString(expected)})`
         : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}`
         : this.layoutHint(expr, actual, to) ?? reordered(from, to, typeToString(expected))
+      const unmet = isNumeric(from) && isNumeric(to) ? this.unmetWithin(expr) : null
+      if (unmet) {
+        this.error(expr.span.start, `${prefix}cannot assign ${typeToString(actual)} to ${typeToString(expected)}: ${unmet}`)
+        return
+      }
       const [shownActual, shownExpected] = shownApart(actual, expected)
       this.error(expr.span.start, `${prefix}cannot assign ${shownActual} to ${shownExpected}${why}`)
       return
@@ -10430,6 +10491,7 @@ class CheckContext {
         // The operand's range doesn't survive: -x of a u32#8 isn't below 8.
         return stripMax(operandType)
       case '~':
+        this.flowOp(expr.operand, '~', expr.span.start)
         if (operand.kind === 'param') return this.paramOperand(expr, operandType, 'int')
         // A bit pattern: ~3 is -4, and in a u32 it's 0xfffffffc.
         if (operand.kind === 'comptime_int') return keepInexact(operand, comptimeInt(~operand.value, true, operandSteps(operand)), (v) => ~v)
@@ -16029,7 +16091,12 @@ type FlowVar = {
   operandVars?: { v: number; at: number }[]
   // The operators that compute with it (`-v`, `v + 1`, `v *= 2`): what an
   // operand's type must hold for a variable of constants to take it
-  ops?: { op: string; at: number }[]
+  // (`unary`: `-v`, `~v`, which always count; a binary one counts where the
+  // variable is reassigned, or where its other operand is untyped too: a
+  // constant, `otherConst`, or a variable of constants, `otherVars`)
+  ops?: { op: string; at: number; unary?: true; otherConst?: boolean; otherVars?: number[] }[]
+  // Assigned to after its let
+  reassigned?: true
   // An operand's type it could not take, and why (solveFlow)
   unmet?: { type: ResolvedType; at: number; why: { at: number; what: string } }
   // A value refused where it flows in: nothing more is said of it
@@ -16059,27 +16126,34 @@ function namesParameterOf(type: AST.Type, decl: AST.FuncDecl): boolean {
 
 // The operators whose result is their operands' type, as a compound
 // assignment's is
-const ARITHMETIC_OPS: ReadonlySet<string> = new Set(['+', '-', '*', '/', '%', '&', '|', '^', '+|', '-|', '*|', '+%', '-%', '*%'])
+const ARITHMETIC_OPS: ReadonlySet<string> = new Set(['+', '-', '*', '/', '%', '&', '|', '^'])
+
+// The operators whose result is computed in their operands' type, a shift's
+// left operand's (carriedVars)
+const CARRYING_OPS: ReadonlySet<string> = new Set([...ARITHMETIC_OPS, '<<', '>>'])
 
 // Why a variable of constants can't take an integer operand's type: a
 // constant it holds that the type does not, `-` on it where the type is
 // unsigned, or an operator that grows it (`+`, `-`, `*`, `<<`) where the type
 // is narrower than 32 bits, since how far it grows is not known
 // (type-system.md §5.19)
-function valuesOutside(v: FlowVar, t: ResolvedType, lits: FlowBound[]): { at: number; what: string } | null {
+function valuesOutside(v: FlowVar, t: ResolvedType, lits: FlowBound[], untyped: (at: number) => boolean): { at: number; what: string } | null {
   const outside = lits.find((l) => !typeAssignable(t, l.type))
   if (outside) return { at: outside.at, what: `holds ${typeToString(outside.type)}` }
   const p = unwrap(t)
   if (p.kind !== 'primitive' || !isInteger(p)) return null
-  const negated = !isSigned(p) ? (v.ops ?? []).find((o) => o.op.startsWith('-')) : undefined
+  // (a binary operator counts where the variable is reassigned, or where
+  // its other operand is untyped too: `n - pad` with a u32 n is a u32 one)
+  const ops = (v.ops ?? []).filter((o) => o.unary || v.reassigned || o.otherConst || o.otherVars?.some(untyped))
+  const negated = !isSigned(p) ? ops.find((o) => o.op === '-' || o.op === '~') : undefined
   if (negated) return { at: negated.at, what: `is computed with '${negated.op}'` }
-  const grows = (intBitWidth(p) ?? 32) < 32 ? (v.ops ?? []).find((o) => GROWING_OPS.has(o.op)) : undefined
+  const grows = (intBitWidth(p) ?? 32) < 32 ? ops.find((o) => GROWING_OPS.has(o.op)) : undefined
   if (grows) return { at: grows.at, what: `is computed with '${grows.op}'` }
   return null
 }
 
 // The operators that can take a value past the range of a narrow type
-const GROWING_OPS: ReadonlySet<string> = new Set(['+', '-', '*', '<<', '+|', '-|', '*|', '+%', '-%', '*%'])
+const GROWING_OPS: ReadonlySet<string> = new Set(['+', '-', '*', '<<'])
 
 // Every plain number type, for the greatest lower bound of upper bounds
 const NUMBER_TYPES: ResolvedType[] = ['u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64', 'u128', 'i128', 'u256', 'i256', 'u512', 'i512', 'f32', 'f64'].map((n) => primitive(n as PrimitiveRT['name']))
@@ -16175,7 +16249,10 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     })]
     if (operands.length === 0 || v.lows.length > 0) return null
     const join = operands.find((o) => operands.every((k) => numberWidens(k.type, o.type) && sameFamily(k.type, o.type))) ?? operands[0]
-    const why = valuesOutside(v, join.type, constantsOf(v))
+    const why = valuesOutside(v, join.type, constantsOf(v), (at) => {
+      const u = byAt.get(at)
+      return !!u && u !== v && u.lows.length === 0 && !u.from.some((f) => typed.has(f.v))
+    })
     if (why) {
       v.unmet = { type: join.type, at: join.at, why }
       return null
