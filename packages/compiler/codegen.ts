@@ -1897,16 +1897,22 @@ function externAlign(type: ResolvedType): number {
 // 0xFFFFFFFF), an enum holds the variant whose payload it is in (its slots,
 // enumSlots, a 64-bit one wrapped). A struct's and an array's are its parts'.
 type AddressCheck = { addr: string; align: number; when: string[] }
-function hostAddressChecks(type: ResolvedType, at: (i: number) => string, from = 0): AddressCheck[] {
+type Slot = { wat: string; wide: boolean }
+function hostAddressChecks(type: ResolvedType, at: (i: number) => Slot, from = 0): AddressCheck[] {
   const u = unwrap(type)
   const align = externAlign(u)
+  // A value as an i32: one in a 64-bit enum slot is wrapped, once
+  const word = (i: number): string => {
+    const slot = at(i)
+    return slot.wide ? `(i32.wrap_i64 ${slot.wat})` : slot.wat
+  }
   if (align > 1) {
-    const addr = at(from)
+    const addr = word(from)
     if (u.kind === 'slice') {
-      const len = at(from + 1)
+      const len = word(from + 1)
       return [{ addr, align, when: [`(i32.ne ${len} (i32.const 0))`, `(i32.ne (i32.and ${addr} ${len}) (i32.const -1))`] }]
     }
-    return [{ addr, align, when: u.kind === 'pointer' && u.optional ? [at(from + 1)] : [] }]
+    return [{ addr, align, when: u.kind === 'pointer' && u.optional ? [word(from + 1)] : [] }]
   }
   if (u.kind === 'tuple') {
     let i = from
@@ -1922,10 +1928,13 @@ function hostAddressChecks(type: ResolvedType, at: (i: number) => string, from =
   }
   if (u.kind === 'enum') {
     const slots = RT.enumSlots(u)
-    const slot = (j: number) => (slots[j] === 'i64' ? `(i32.wrap_i64 ${at(from + 1 + j)})` : at(from + 1 + j))
+    const slot = (j: number): Slot => {
+      const held = at(from + 1 + j)
+      return { wat: held.wat, wide: held.wide || slots[j] === 'i64' }
+    }
     return u.variants.flatMap((v, k) => {
       if (!v.fields || v.fields.length === 0) return []
-      return hostAddressChecks(RT.tuple(v.fields), slot).map((c) => ({ ...c, when: [`(i32.eq ${at(from)} (i32.const ${k}))`, ...c.when] }))
+      return hostAddressChecks(RT.tuple(v.fields), slot).map((c) => ({ ...c, when: [`(i32.eq ${word(from)} (i32.const ${k}))`, ...c.when] }))
     })
   }
   return []
@@ -1942,7 +1951,7 @@ function hostWrapper(name: string, params: ResolvedType[], results: string[]): {
   let base = 0
   for (const [i, p] of params.entries()) {
     const from = base
-    checks.push(...hostAddressChecks(p, (j) => `(local.get ${from + j})`))
+    checks.push(...hostAddressChecks(p, (j) => ({ wat: `(local.get ${from + j})`, wide: false })))
     base += wasm[i].length
   }
   if (checks.length === 0) return null

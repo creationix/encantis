@@ -290,3 +290,24 @@ export func f(at: u32) -> u32 => take(none) + take(at as *E)`,
     expect(() => (exports.f as (at: number) => number)(9)).toThrow()
   })
 })
+
+describe('found in the fourth review', () => {
+  test('a *[N]T field does not read as a []T field in memory', () => {
+    expect(errorsOf(`type A = extern (v: []*[2]u8)
+type B = extern (v: [][]u8)
+func length(bs: []B) -> u32 => 0
+func f(a: *[1]A) -> u32 => length(a)`)).toHaveLength(1)
+  })
+
+  test('an enum in an enum with a 64-bit slot is checked once', async () => {
+    const exports = await program({
+      'main.ents': `type E = extern (n: u32)
+enum Inner { Ptr(*E), Wide(u64) }
+enum Outer { Box(Inner) }
+import "host" "take" func take(x: Outer) -> u32
+export func f(p: u32) -> u32 => take(Box(Ptr(p as *E)))`,
+    }, { take: () => 3 })
+    expect((exports.f as (p: number) => number)(8)).toBe(3)
+    expect(() => (exports.f as (p: number) => number)(9)).toThrow()
+  })
+})

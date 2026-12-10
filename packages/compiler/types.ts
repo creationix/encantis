@@ -1275,8 +1275,9 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     if (t.mutable && !typeEquals(t.element, sPointee.element)) return INCOMPATIBLE
     const elemResult = typeAssignResult(t.element, sPointee.element)
     if (elemResult.compatible && elemResult.lossiness === 'lossless' && elemResult.reinterpret) {
-      // An optional one is tested for none on the way: no longer the same bits
-      return lossless(!isOptional(s))
+      // A slice is the pointer and a length it adds: not the same bits, so
+      // a sequence of *[N]T in memory is no sequence of []T
+      return lossless(false)
     }
   }
 
