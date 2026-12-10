@@ -1891,27 +1891,42 @@ function externAlign(type: ResolvedType): number {
 }
 
 // The addresses among the wasm values of a type held by value that the host
-// is promised aligned (externAlign): the index of each among the values, and
-// its alignment. A slice's is its first value; one whose address is
-// 0xFFFFFFFF, a none or an empty slice at the end of memory, has no element
-// there and is not checked. A none pointer's address is 0. A struct's and
-// an array's are its parts'.
-type AddressCheck = { at: number; align: number; slice: boolean }
-function hostAddressChecks(type: ResolvedType, from = 0): AddressCheck[] {
+// is promised aligned (externAlign): how each is read, as an i32, from the
+// value `at` reads value i of, its alignment, and what must hold for it to be
+// there: a ?*T's flag is set, a slice is not empty nor none (both words
+// 0xFFFFFFFF), an enum holds the variant whose payload it is in (its slots,
+// enumSlots, a 64-bit one wrapped). A struct's and an array's are its parts'.
+type AddressCheck = { addr: string; align: number; when: string[] }
+function hostAddressChecks(type: ResolvedType, at: (i: number) => string, from = 0): AddressCheck[] {
   const u = unwrap(type)
   const align = externAlign(u)
-  if (align > 1) return [{ at: from, align, slice: u.kind === 'slice' }]
+  if (align > 1) {
+    const addr = at(from)
+    if (u.kind === 'slice') {
+      const len = at(from + 1)
+      return [{ addr, align, when: [`(i32.ne ${len} (i32.const 0))`, `(i32.ne (i32.and ${addr} ${len}) (i32.const -1))`] }]
+    }
+    return [{ addr, align, when: u.kind === 'pointer' && u.optional ? [at(from + 1)] : [] }]
+  }
   if (u.kind === 'tuple') {
-    let at = from
+    let i = from
     return u.fields.flatMap((f) => {
-      const found = hostAddressChecks(f.type, at)
-      at += typeToWasm(f.type).length
+      const found = hostAddressChecks(f.type, at, i)
+      i += typeToWasm(f.type).length
       return found
     })
   }
   if (u.kind === 'array' && RT.isValueArray(u)) {
     const width = typeToWasm(u.element).length
-    return Array.from({ length: u.sizes?.[0] as number }, (_, i) => hostAddressChecks(u.element, from + i * width)).flat()
+    return Array.from({ length: u.sizes?.[0] as number }, (_, k) => hostAddressChecks(u.element, at, from + k * width)).flat()
+  }
+  if (u.kind === 'enum') {
+    const slots = RT.enumSlots(u)
+    const slot = (j: number) => (slots[j] === 'i64' ? `(i32.wrap_i64 ${at(from + 1 + j)})` : at(from + 1 + j))
+    return u.variants.flatMap((v, k) => {
+      if (!v.fields || v.fields.length === 0) return []
+      return hostAddressChecks(RT.tuple(v.fields), slot).map((c) => ({ ...c, when: [`(i32.eq ${at(from)} (i32.const ${k}))`, ...c.when] }))
+    })
   }
   return []
 }
@@ -1926,22 +1941,20 @@ function hostWrapper(name: string, params: ResolvedType[], results: string[]): {
   const checks: AddressCheck[] = []
   let base = 0
   for (const [i, p] of params.entries()) {
-    checks.push(...hostAddressChecks(p).map((c) => ({ ...c, at: c.at + base })))
+    const from = base
+    checks.push(...hostAddressChecks(p, (j) => `(local.get ${from + j})`))
     base += wasm[i].length
   }
   if (checks.length === 0) return null
   const inner = `__host_${name}`
   const flat = wasm.flat()
-  const tests = checks.map((c) => {
-    const misaligned = `(i32.and (local.get ${c.at}) (i32.const ${c.align - 1}))`
-    const test = c.slice ? `(i32.and (i32.ne ${misaligned} (i32.const 0)) (i32.ne (local.get ${c.at}) (i32.const -1)))` : misaligned
-    return `    (if ${test} (then (unreachable)))`
-  })
+  const tests = checks.map((c) => [...c.when, `(i32.and ${c.addr} (i32.const ${c.align - 1}))`]
+    .reduceRight((then, test) => `(if ${test} (then ${then}))`, '(unreachable)'))
   return {
     inner,
     wat: [
       `  (func $${name} ${flat.map((w) => `(param ${w})`).join(' ')}${results.length ? ` (result ${results.join(' ')})` : ''}`,
-      ...tests,
+      ...tests.map((t) => `    ${t}`),
       `    (call $${inner} ${flat.map((_, i) => `(local.get ${i})`).join(' ')})`,
       '  )',
     ].join('\n'),

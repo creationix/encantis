@@ -1183,7 +1183,9 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
       const fieldResult = typeAssignResult(tf.type, sf.type)
       // Tuple coercion only allows lossless field conversions
       if (!fieldResult.compatible || fieldResult.lossiness !== 'lossless') return INCOMPATIBLE
-      if (!fieldResult.reinterpret) allReinterpret = false
+      // A field held alike in registers may lie apart in memory (a *[N]T
+      // is one word, the []T it passes for two): then so do the structs
+      if (!fieldResult.reinterpret || byteSize(tf.type) !== byteSize(sf.type)) allReinterpret = false
     }
     // A struct and an extern struct of the same fields are the same values,
     // laid out apart in memory

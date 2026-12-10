@@ -246,3 +246,47 @@ export func f() -> u32 => take(none)`,
     expect((exports.f as () => number)()).toBe(42)
   })
 })
+
+describe('found in the third review', () => {
+  test('a struct passes for another only where its fields lie alike in memory', () => {
+    expect(errorsOf(`type A = extern (buf: *[2]u8, tag: u32)
+type B = extern (buf: []u8, tag: u32)
+func tag(xs: []B) -> u32 => 0
+func f(a: *[1]A) -> u32 => tag(a)`)).toHaveLength(1)
+  })
+
+  test('a slice is checked unless it is empty or none, at any address', async () => {
+    const exports = await program({
+      'main.ents': `type E = extern (x: u32)
+import "host" "take" func take(s: []E) -> u32
+export func last() -> u32 => take((0xffffffff as [*]E, 1))
+export func empty() -> u32 => take((3 as [*]E, 0))`,
+    }, { take: () => 7 })
+    expect(() => (exports.last as () => number)()).toThrow()
+    expect((exports.empty as () => number)()).toBe(7)
+  })
+
+  test('a pointer in the payload an enum holds is checked', async () => {
+    const exports = await program({
+      'main.ents': `type E = extern (a: u8, b: u32)
+type Outer = (tag: u8, e: E)
+enum Arg { Empty, Some(*E), Wide(u64) }
+data box: *Outer = (0, (1, 2))
+import "host" "take" func take(p: Arg) -> u32
+export func some() -> u32 => take(Some(&box.e))
+export func wide() -> u32 => take(Wide(9))`,
+    }, { take: () => 5 })
+    expect(() => (exports.some as () => number)()).toThrow()
+    expect((exports.wide as () => number)()).toBe(5)
+  })
+
+  test('a ?*E none is not checked, whatever its address word holds', async () => {
+    const exports = await program({
+      'main.ents': `type E = extern (x: u32)
+import "host" "take" func take(p: ?*E) -> u32
+export func f(at: u32) -> u32 => take(none) + take(at as *E)`,
+    }, { take: (p: number, flag: number) => (flag ? p : 1) })
+    expect((exports.f as (at: number) => number)(8)).toBe(9)
+    expect(() => (exports.f as (at: number) => number)(9)).toThrow()
+  })
+})
