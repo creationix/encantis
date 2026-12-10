@@ -413,3 +413,31 @@ export func branch(i: u32) -> u32 { if let v = box.p[i] { return v } return 99 }
     expect([e.count(), e.pick(1), e.branch(1), e.pick(2)]).toEqual([2, 43, 43, 99])
   })
 })
+
+describe('found in the eighth review', () => {
+  test('a literal that names its struct is that struct in data and under &', () => {
+    expect(errorsOf(`type E = extern (a: u8, b: u32)
+type P = (a: u8, b: u32)
+data p: *P = E(1, 42)`)).toEqual([expect.stringContaining('cannot convert *E to *P')])
+    expect(errorsOf(`type E = extern (a: u8, b: u32)
+type P = (a: u8, b: u32)
+func take(p: *P) -> u32 => 0
+func f() -> u32 => take(&((1, 42):E))`)).toEqual([expect.stringContaining('cannot convert *E to *P')])
+    expect(errorsOf(`type E = extern (a: u8, b: u32)
+data e: *E = E(1, 42)
+data q: *E = (1, 42):E`)).toEqual([])
+  })
+
+  test('the address of an element through a named array type', async () => {
+    const { instance } = await WebAssembly.instantiate(await wasmOfSource(`type Box = (p: *Row)
+type Row = [2]u32
+data a: *[2]u32 @ 64 = [42, 43]
+data box: *Box @ 128 = (p: a)
+export func f() -> u32 => (&box.p[1]) as u32`))
+    expect((instance.exports.f as () => number)()).toBe(68)
+  })
+
+  test('a string fills no address in rows', () => {
+    expect(errorsOf('data x: *[1][1]*u8 = "ABCD"')).toEqual([expect.stringContaining('cannot use a string literal as *u8')])
+  })
+})

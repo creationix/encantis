@@ -2776,9 +2776,9 @@ function addressOfIndexToWat(expr: AST.UnaryExpr, target: AST.IndexExpr, ctx: Co
       base = `(local.get ${ptr})`
       len = `(local.get ${length})`
     }
-  } else if (u.kind === 'pointer' && u.pointee.kind === 'array' && typeof u.pointee.sizes?.[0] === 'number') {
-    len = `(i32.const ${u.pointee.sizes[0]})`
-  } else if (u.kind === 'pointer' && u.pointee.kind === 'array' && u.pointee.sizes === null) {
+  } else if (u.kind === 'pointer' && unwrap(u.pointee).kind === 'array' && typeof (unwrap(u.pointee) as RT.ArrayRT).sizes?.[0] === 'number') {
+    len = `(i32.const ${(unwrap(u.pointee) as RT.ArrayRT).sizes?.[0]})`
+  } else if (u.kind === 'pointer' && unwrap(u.pointee).kind === 'array' && (unwrap(u.pointee) as RT.ArrayRT).sizes === null) {
     // A many-pointer's element: its address, unchecked.
     return indexOffset(target.object, base, exprToWat(target.index, ctx), ctx).offset
   } else {

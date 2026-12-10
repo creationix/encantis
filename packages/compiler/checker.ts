@@ -3467,7 +3467,8 @@ class CheckContext {
       // as any value is (2.10): a number laid out by itself as one in an
       // array is. A *mut needs a `mut` literal.
       const reported = this.errors.length
-      if (declaredType) this.layOut(() => this.checkExpr(value, type))
+      if (declaredShape?.kind === 'pointer') this.refuseOtherLayout(value, type, declaredType!, '')
+      if (declaredType && this.errors.length === reported) this.layOut(() => this.checkExpr(value, type))
       if (declaredShape?.kind === 'pointer' && declaredShape.mutable && this.errors.length === reported) this.requireMutLiteral(expr, declaredType!, '')
       if (this.errors.length === reported) {
         const arrType: ArrayRT = { kind: 'array', element: type, sizes: [1] }
@@ -3755,20 +3756,28 @@ class CheckContext {
     return sym?.kind === 'type' && unwrap(sym.type).kind === 'tuple'
   }
 
-  // A constructor laid out in a cell is the struct it names, and `&` of it
-  // a pointer to that struct (1.5): given for a pointer to a struct laid out
-  // otherwise (an extern one for a packed one, a field of either), it is the
-  // pointer it is, which does not convert.
-  private refuseOtherLayout(operand: AST.Expr, cell: ResolvedType, expected: ResolvedType, prefix: string): void {
-    if (operand.kind !== 'CallExpr' || !this.isConstructor(operand)) return
-    const callee = operand.callee
-    const sym = callee.kind === 'IdentExpr' ? this.lookup(callee.name) : undefined
-    const applied = callee.kind === 'CallExpr' ? this.typeApplied(callee) : null
-    const made = sym?.kind === 'type' ? sym.type : applied ? this.resolveType(applied) : null
+  // A literal that names its struct, a constructor or one written with its
+  // type ((1, 2):E), laid out in a cell is that struct, and its address a
+  // pointer to it (1.5): given for a pointer to a struct laid out otherwise
+  // (an extern one for a packed one, a field of either), it is the pointer
+  // it is, which does not convert. So is the value of a `data`.
+  private refuseOtherLayout(written: AST.Expr, cell: ResolvedType, expected: ResolvedType, prefix: string): void {
+    const e = ungrouped(written)
+    let made: ResolvedType | null = null
+    let name = ''
+    if (e.kind === 'AnnotationExpr') {
+      made = this.resolveType(e.type)
+      name = typeText(e.type)
+    } else if (e.kind === 'CallExpr' && this.isConstructor(e)) {
+      const callee = e.callee
+      const sym = callee.kind === 'IdentExpr' ? this.lookup(callee.name) : undefined
+      const applied = callee.kind === 'CallExpr' ? this.typeApplied(callee) : null
+      made = sym?.kind === 'type' ? sym.type : applied ? this.resolveType(applied) : null
+      name = sym?.kind === 'type' ? (callee as AST.IdentExpr).name : applied ? typeText(applied) : ''
+    }
     if (!made || unwrap(made) === RECOVERY || unwrap(made).kind !== 'tuple') return
     if (typeAssignable(pointer(cell, false), pointer(made, false))) return
-    const name = sym?.kind === 'type' ? (callee as AST.IdentExpr).name : typeText(applied!)
-    this.error(operand.span.start, `${prefix}cannot convert *${name} to ${typeToString(expected)}: they point to structs laid out apart in memory`)
+    this.error(e.span.start, `${prefix}cannot convert *${name} to ${typeToString(expected)}: they point to structs laid out apart in memory`)
   }
 
   // What a literal laid out in memory for `expected` holds: its elements,
@@ -7029,7 +7038,7 @@ class CheckContext {
       }
       // (A slice is laid out above: what is left is a pointer.)
       const cell = (shape as PointerRT).pointee
-      this.refuseOtherLayout(operand, cell, expected, prefix)
+      this.refuseOtherLayout(expr.operand, cell, expected, prefix)
       this.layOut(() => this.checkExpr(expr.operand, cell, errorContext))
       // Give the literal its own cell in the data section, as inferExpr does.
       if (operand.kind !== 'TupleExpr' && operand.kind !== 'CallExpr') {
@@ -17267,6 +17276,8 @@ function holdsEnum(type: ResolvedType): ResolvedType | null {
 function notBytes(type: ResolvedType, inStruct = false): ResolvedType | null {
   const t = unwrap(type)
   if (t.kind === 'pointer' || t.kind === 'slice') return inStruct ? type : null
+  // Rows of addresses: each a struct of them, as far as bytes go
+  if (t.kind === 'array' && unwrap(t.element).kind === 'array') return notBytes(t.element, true)
   // Elements by themselves are integers; a struct's fields fixed-width numbers
   if (t.kind === 'primitive' && !inStruct && (t.name === 'f32' || t.name === 'f64')) return type
   if (t.kind === 'array') return notBytes(t.element, inStruct)
