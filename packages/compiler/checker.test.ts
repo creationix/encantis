@@ -5052,8 +5052,9 @@ describe('inferred variables', () => {
     const noMeet = (name: string, int: string) => `'${name}' takes float(3.5) and ${int}: an integer and a float meet at no type, convert one with 'as'`
     const mixed = (first: string, second: string) => `func f(x: u8) {\n ${first}\n ${second}\n b = a\n b = a + x\n a = b\n a = b + x\n}`
     expect([errs(mixed('let a = 1', 'let b = 3.5')), errs(mixed('let b = 3.5', 'let a = 1'))]).toEqual([[noMeet('b', 'a u8')], [noMeet('b', 'a u8')]])
+    // (an operator's operands meet at a float, b + y with y: u16, as written)
     const looped = (first: string, second: string) => `func f(y: u16, z: f32) {\n ${first}\n ${second}\n b = c + 1\n c = b + y\n b = z\n}`
-    expect([errs(looped('let b = 0', 'let c = 3.5')), errs(looped('let c = 3.5', 'let b = 0'))]).toEqual([[noMeet('c', 'a u16')], [noMeet('c', 'a u16')]])
+    expect(both(looped('let b = 0', 'let c = 3.5'), looped('let c = 3.5', 'let b = 0'), ['b', 'c'])).toEqual([['f32', 'f32'], ['f32', 'f32']])
     const copied = (first: string, second: string) => `func f(x: u8) {\n ${first}\n ${second}\n b = a\n}`
     expect([errs(copied('let a = x', 'let b = 3.5')), errs(copied('let b = 3.5', 'let a = x'))]).toEqual([[noMeet('b', 'a u8')], [noMeet('b', 'a u8')]])
     // (an integer constant is no integer type: it fits the float)
@@ -5138,7 +5139,7 @@ describe('inferred variables', () => {
   })
 
   test('an integer and a float, or two of one width and other signedness, meet at no type', () => {
-    expect(errs('func f(a: u32, b: i32) {\n let v = a\n v = b\n}')).toEqual(['cannot assign i32 to u32'])
+    expect(errs('func f(a: u32, b: i32) {\n let v = a\n v = b\n}')).toEqual(["'v' takes a u32 and an i32: they meet at no type, write its type"])
     expect(errs('func f(a: u32, b: f64) {\n let v = a\n v = b\n}')).toEqual(["'v' takes a u32 and an f64: an integer and a float meet at no type, convert one with 'as'"])
   })
 
@@ -5177,7 +5178,8 @@ describe('inferred variables', () => {
     expect(typeOf('func f(n: u32) -> u32 {\n let i = 0\n while i < n { i += 1 }\n return i\n}', 'i')).toBe('u32')
     expect(typeOf('func f(n: u32) -> u32 {\n let total: u32 = 0\n let i = 0\n total += i\n return total\n}', 'i')).toBe('u32')
     expect(typeOf('func f(n: u64) {\n let i = -1\n let b = i < n\n}', 'i')).toBe('i32')
-    expect(errs('func f(n: u32, m: i32) -> bool {\n let i = 0\n return i < n && i < m\n}')).toEqual(["mismatched operands for '<': u32 and i32 (cast one side explicitly)"])
+    // (with no one type for them, it asks for its type)
+    expect(errs('func f(n: u32, m: i32) -> bool {\n let i = 0\n return i < n && i < m\n}')).toEqual(["'i' meets a u32 and an i32: they meet at no type, write its type"])
   })
 
   test('a variable a body with named results ends in goes to them', () => {
