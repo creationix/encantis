@@ -39,7 +39,7 @@ export function inlayHints(source: HintSource, from: number, to: number, positio
   // which keeps the names of types (Vec(Cell)), or else as the meta has it
   // (a refused value has no type to show)
   const typeAt = (offset: number): string | null => {
-    const written = check.written.get(offset);
+    const written = check.written(offset);
     if (written !== undefined) return written;
     const at = positionAt(offset);
     const hint = meta.hints[`${at.line}:${at.character}`];
@@ -134,7 +134,7 @@ export function inlayHints(source: HintSource, from: number, to: number, positio
 // The type of the name bound at an offset as a hint shows it, where the
 // checker recorded one there; hover shows a variable so
 export function bindingShown(check: TypeCheckResult, offset: number): string | null {
-  return check.written.get(offset) ?? null;
+  return check.written(offset) ?? null;
 }
 
 // A literal as written, or a negated one: what a parameter's name says the

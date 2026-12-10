@@ -104,7 +104,7 @@ function solved(text: string) {
   const parsed = parse(text)
   if (!parsed.module) throw new Error(parsed.errors.map((e) => e.message).join('\n'))
   const check = typecheck(parsed.module)
-  const types = Object.fromEntries(untyped(parsed.module).map((s) => [(s.pattern as AST.IdentPattern).name, check.written.get(s.pattern.span.start) ?? null]).sort())
+  const types = Object.fromEntries(untyped(parsed.module).map((s) => [(s.pattern as AST.IdentPattern).name, check.written(s.pattern.span.start) ?? null]).sort())
   const errors = check.errors.map((e) => e.message.replace(/ at \d+:\d+/g, '').replace(/^('\w+' (?:takes|meets|goes to)) .*/, '$1')).sort()
   return { types, errors, module: parsed.module, check }
 }
@@ -140,7 +140,7 @@ describe('the order of the statements says nothing of the types (3.3)', () => {
       compiled++
       let written = text
       for (const s of untyped(module).sort((x, y) => y.pattern.span.end - x.pattern.span.end)) {
-        written = `${written.slice(0, s.pattern.span.end)}: ${check.written.get(s.pattern.span.start)}${written.slice(s.pattern.span.end)}`
+        written = `${written.slice(0, s.pattern.span.end)}: ${check.written(s.pattern.span.start)}${written.slice(s.pattern.span.end)}`
       }
       const spelled = parse(written).module as AST.Module
       const again = typecheck(spelled)

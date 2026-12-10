@@ -521,9 +521,10 @@ export interface TypeCheckResult {
   // a generic's body names the field of each instance, which may be more than
   // one. A variant pattern is not counted: it compares no field yet.
   fieldNames: Map<number, { file: string | null; offset: number }[]>
-  // The type of each name the module binds, by its offset, as the module
-  // writes it (written.ts), which the editor shows; null where it is refused
-  written: Map<number, string | null>
+  // The type of the name the module binds at an offset, as the module writes
+  // it (written.ts), which the editor shows; null where it is refused. (Each
+  // is written when one is first asked for: a compile asks for none.)
+  written: (at: number) => string | null | undefined
   // Literals that need data section serialization (for codegen)
   literals: PendingLiteral[]
   // The instances of this module's generic functions, in the order they were
@@ -860,7 +861,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     symbolRefs: ctx.symbolRefs,
     symbolDefOffsets: ctx.symbolDefOffsets,
     fieldNames: ctx.fieldNames(),
-    written: ctx.writtenTypes(),
+    written: (at) => ctx.writtenAt(at),
     literals: ctx.pendingLiterals,
     instances: ctx.instances.map(instanceInfo),
     applications: ctx.applications,
@@ -13709,7 +13710,13 @@ class CheckContext {
   private readonly brandedTypes = new Map<string, ResolvedType>()
 
   // TypeCheckResult.written
-  writtenTypes(): Map<number, string | null> {
+  private writtenAll: Map<number, string | null> | undefined
+  writtenAt(at: number): string | null | undefined {
+    this.writtenAll ??= this.writtenTypes()
+    return this.writtenAll.get(at)
+  }
+
+  private writtenTypes(): Map<number, string | null> {
     const symbols = [...this.moduleScope.symbols]
     const types = symbols.flatMap(([name, s]): [string, ResolvedType][] => (s.kind === 'type' ? [[name, this.brandedTypes.get(name) ?? s.type]] : []))
     // An application of a generic type, by the names this module has for
@@ -16498,11 +16505,8 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // meets as §5.2 and §5.14 say, and gives what has no one type
   const lowsOf = (v: FlowVar, check: boolean): FlowBound[] | FlowProblem | null => {
     const bounds = [...v.lows]
-    const add = (u: number, at: number, to: FlowBound[]): boolean => {
-      const t = solved.get(u)
-      if (t) to.push({ type: t, at })
-      return t !== null
-    }
+    // (false where it is no one type)
+    const add = (u: number, at: number, to: FlowBound[], t = solved.get(u)): boolean => (t ? to.push({ type: t, at }) > 0 : t !== null)
     for (const f of v.from) if (!add(f.v, f.at, bounds)) return null
     for (const term of v.terms ?? []) {
       const parts = [...term.types]
@@ -16553,8 +16557,8 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // Then each is checked with the others as solved, whatever the order
   const lows = new Map<number, FlowBound | null>()
   const problems = new Map<number, FlowProblem>()
-  const checked = vars.map((v) => ({ v, bounds: lowsOf(v, true) }))
-  for (const { v, bounds } of checked) {
+  for (const v of vars) {
+    const bounds = lowsOf(v, true)
     const joined = Array.isArray(bounds) ? joinOf(bounds) : undefined
     if (bounds && !Array.isArray(bounds)) problems.set(v.at, bounds)
     else if (Array.isArray(joined)) problems.set(v.at, { kind: 'join', one: joined[0], other: joined[1] })
@@ -16579,10 +16583,8 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     }
     const low = lows.get(v.at)
     const sites = ups.get(v.at) ?? []
-    if (sites.length > 0 && !meetOf(sites.map((b) => b.type))) {
-      const [one, other] = apart(sites, (a, b) => !!meetOf([a.type, b.type]))
-      problems.set(v.at, { kind: 'meet', one, other })
-    }
+    const [one, other] = sites.length > 0 && !meetOf(sites.map((b) => b.type)) ? apart(sites, (a, b) => !!meetOf([a.type, b.type])) : []
+    if (one && other) problems.set(v.at, { kind: 'meet', one, other })
     // (a float constant where an integer type flows in: they meet at no type)
     const float = low && !isFloat(unwrap(low.type)) ? v.lits.find((l) => unwrap(l.type).kind === 'comptime_float') : undefined
     if (float && low) problems.set(v.at, { kind: 'join', one: low, other: float })
