@@ -5993,7 +5993,7 @@ class CheckContext {
     if (!v || !plainNumber(expected)) return false
     const bound = { type: stripMax(expected), at: expr.span.start }
     v.ups.push(bound)
-    if (v.refused || v.given === RECOVERY || typeAssignable(expected, v.given)) return false
+    if (v.given === RECOVERY || typeAssignable(expected, v.given)) return false
     v.misfits.push(bound)
     this.inferExpr(expr)
     const type = v.given
