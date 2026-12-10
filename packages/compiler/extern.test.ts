@@ -506,3 +506,14 @@ export func f(at: u32) -> u32 => take(Arg(at as *E, 1))`,
     expect(() => (exports.f as (at: number) => number)(9)).toThrow()
   })
 })
+
+test('an array written on a data value is given for a slice declared, and a mut one is as mutable', () => {
+  expect(errorsOf(`type E = extern (a: u8, b: u32)
+type P = (a: u8, b: u32)
+data a: []P = [(1, 42)]:[1]E
+export func f() -> u32 => a.ptr[0].b`)).toEqual([expect.stringContaining('cannot assign *[1]E to []P')])
+  expect(errorsOf(`data a: *mut [2]u32 = mut [1, 2]:[2]u32
+export func f() -> u32 => a[1]`)).toEqual([])
+  expect(errorsOf(`data q: *[1]u32 = "ABCD":*[4]u8
+export func f() -> u32 => q.len`)).toEqual(['cannot assign *[4]u8 to *[1]u32'])
+})

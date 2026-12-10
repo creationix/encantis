@@ -3382,15 +3382,18 @@ class CheckContext {
     // the *[1]E it makes, which a *[1]P is not.)
     if (declaredType && value.kind === 'AnnotationExpr') {
       const annotated = this.resolveType(value.type)
-      const arrayed = unwrap(annotated).kind === 'array' && unwrap(declaredType).kind === 'pointer'
-      const written = arrayed ? pointer(annotated, false) : annotated
+      const shape = unwrap(declaredType)
+      const arrayed = unwrap(annotated).kind === 'array' && (shape.kind === 'pointer' || shape.kind === 'slice')
+      // (as writable as declared: whether the literal is written `mut` is asked apart)
+      const mutable = (shape.kind === 'pointer' || shape.kind === 'slice') && !!shape.mutable
+      const written = arrayed ? pointer(annotated, mutable) : annotated
       const kind = unwrap(written).kind
       const declared = unwrap(declaredType)
       // (or the value of the cell: none:?[]u8 for a *?[]u8)
       const ofCell = declared.kind === 'pointer' && typeAssignable(declared.pointee, written)
       if ((kind === 'pointer' || kind === 'slice') && unwrap(written) !== RECOVERY && !ofCell && !typeAssignable(declaredType, written)) {
+        // (The name is still declared, as declared: its uses say nothing more.)
         this.error(value.span.start, `cannot assign ${typeToString(written)} to ${typeToString(declaredType)}`)
-        return
       }
     }
     const literalType = declaredType ?? (value.kind === 'AnnotationExpr' ? inferredType : null)
