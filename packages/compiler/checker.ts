@@ -5584,6 +5584,40 @@ class CheckContext {
       if (e.kind === 'named') names[index] = { name: e.binding ?? e.field, span: { ...e.span, start: namedPartAt(e) } }
       else if (e.pattern.kind === 'IdentPattern' && e.pattern.name !== '_') names[index] = e.pattern
     }
+    // A tuple literal is checked against the variables' types, each element
+    // converted as it is in `let (a, b): (A, B) = ...`
+    const literal = ungrouped(stmt.value)
+    if (literal.kind === 'TupleExpr' && literal.elements.length === looked.fields.length) {
+      const elementOf = (i: number) => {
+        const named = looked.fields[i].name
+        const arg = (named ? literal.elements.find((a) => a.name === named) : undefined) ?? literal.elements[i]
+        return arg ? argValue(arg) : null
+      }
+      const types = looked.fields.map((f, i) => {
+        const name = names[i]
+        const pin = name ? this.pins?.get(name.span.start) : undefined
+        return pin && plainNumber(f.type) ? pin : f.type
+      })
+      const expected = tuple(looked.fields.map((f, i) => ({ ...f, type: types[i] })))
+      for (const arg of literal.elements) {
+        const given = argValue(arg)
+        if (given) this.noBounds.add(ungrouped(given))
+      }
+      const checked = this.checkExpr(stmt.value, expected)
+      this.bindPattern(pattern, checked === RECOVERY ? RECOVERY : this.heldByValue(expected, pattern.span.start, () => typeToString(expected)))
+      for (const [i, name] of names.entries()) {
+        const given = elementOf(i)
+        if (!name || !given || !plainNumber(types[i])) continue
+        const v: FlowVar = { name: name.name, at: name.span.start, given: types[i], lits: [], lows: [], ups: [], from: [], misfits: [] }
+        const constant = ungrouped(given).kind !== 'AnnotationExpr' ? this.evalComptimeExpr(given) : null
+        const elementOwn = constant?.kind === 'int' ? comptimeInt(constant.value) : constant?.kind === 'float' ? comptimeFloat(constant.value) : (this.exprTypes.get(given) ?? types[i])
+        this.flowInto(v, given, this.coercions.has(given) && !constant ? looked.fields[i].type : elementOwn)
+        flow.vars.set(v.at, v)
+        const sym = this.lookup(name.name)
+        if (sym) flow.of.set(sym, v.at)
+      }
+      return true
+    }
     const own = this.inferExpr(stmt.value)
     const ownTuple = unwrap(own)
     if (ownTuple.kind !== 'tuple' || ownTuple.fields.length !== names.length || ownTuple.fields.some((f) => isComptimeNumber(unwrap(f.type)))) {
@@ -5749,6 +5783,13 @@ class CheckContext {
       // A value refused against the variables' types has said what was
       // wrong: its fields are not checked against them again.
       const before = this.errorsReported
+      // (a variable given in it is copied: what it flows into says where it goes)
+      if (this.flow && value.kind === 'TupleExpr') {
+        for (const arg of value.elements) {
+          const given = argValue(arg)
+          if (given && this.flowVarOf(given)) this.noBounds.add(ungrouped(given))
+        }
+      }
       const checked = this.checkExpr(stmt.value, target)
       this.validatePatternBindingsExist(stmt.pattern, this.errorsReported > before ? RECOVERY : checked)
       this.flowThroughPattern(stmt.pattern, stmt.value, null)
@@ -7143,7 +7184,9 @@ class CheckContext {
     // `if let` and `??` check the index they are given, or the place it
     // is part of: not an index inside a call, an operator or a literal
     const resolvable = this.insideIfLetCondition
-    if (resolvable && !CHECKED_THROUGH.has(expr.kind)) this.insideIfLetCondition = false
+    // ((x) is a tuple of one element)
+    const parenthesized = expr.kind === 'TupleExpr' && expr.elements.length === 1 && !expr.elements[0].name
+    if (resolvable && !CHECKED_THROUGH.has(expr.kind) && !parenthesized) this.insideIfLetCondition = false
     let type: ResolvedType
     try {
       type = this.inferExprInner(expr)
@@ -15797,7 +15840,7 @@ function namesParameterOf(type: AST.Type, decl: AST.FuncDecl): boolean {
 const NUMBER_TYPES: ResolvedType[] = ['u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64', 'u128', 'i128', 'u256', 'i256', 'u512', 'i512', 'f32', 'f64'].map((n) => primitive(n as PrimitiveRT['name']))
 
 // The expressions through which `if let` and `??` check an index
-const CHECKED_THROUGH = new Set<string>(['IndexExpr', 'SliceExpr', 'GroupExpr', 'MemberExpr', 'AnnotationExpr'])
+const CHECKED_THROUGH = new Set<string>(['IndexExpr', 'SliceExpr', 'GroupExpr', 'AnnotationExpr'])
 
 // The plain pointer a type holds by value, where its zero would have to be
 // one: itself, a field, an element of an array held in registers, or a part

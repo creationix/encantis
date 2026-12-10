@@ -5077,6 +5077,25 @@ test "copy" { assert copy() == 144 }
 `)).toEqual({ ran: ['explicit', 'parts', 'element', 'copy'], failed: [] })
   })
 
+  test('a tuple literal with names taken apart by name, and a copy in a pattern assignment', async () => {
+    expect(await runTests(`
+func named(x: u8) -> i32 {
+  let (t:, y:) = (t: x, y: 1)
+  t += x
+  return t
+}
+func copied(x: u8) -> i32 {
+  let a = 1
+  let b = x
+  (a, _) = (b, 0)
+  b += x
+  return b as i32
+}
+test "named" { assert named(200) == 400 }
+test "copied" { assert copied(200) == 144 }
+`)).toEqual({ ran: ['named', 'copied'], failed: [] })
+  })
+
   test('a part by name of a tuple let is an inferred variable', async () => {
     expect(await runTests(`
 func f(p: (n: u8, k: u8)) -> i32 {

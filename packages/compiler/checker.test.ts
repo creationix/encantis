@@ -5213,6 +5213,16 @@ describe('integer constants meeting a float type', () => {
 
 describe('if let and ?? check the index they are given', () => {
   const errs = (src: string) => checkModule(src).errors.map((e) => e.message)
+  test('not an index under a member: xs[i].p checks p only', () => {
+    expect(errs('type S = (p: ?*u8, x: u32)\nfunc f(xs: []S, i: u32) -> i32 => if let q = xs[i].p { 1 } else { 0 }')).toEqual([
+      "runtime index on []S requires 'if let' or '??' (no optional type for S)",
+    ])
+  })
+
+  test('an index in parentheses is checked', () => {
+    expect(errs('func f(xs: []*u8, i: u32) -> u8 => if let q = (xs[i]) { q.* } else { 0 }')).toEqual([])
+  })
+
   test('not an index a range bound is read from', () => {
     expect(errs('func f(xs: []u8, ys: []u32, i: u32) -> []u8 => xs[ys[i]..] ?? ""')).toEqual([
       "runtime index on []u32 requires 'if let' or '??' (no optional type for u32)",
