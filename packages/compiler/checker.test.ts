@@ -5044,6 +5044,10 @@ describe('inferred variables', () => {
     const copies = (first: string, second: string) => `func f() -> f64 {\n ${first}\n ${second}\n let d = 0\n a = b\n d = b\n b = a + d\n return d\n}`
     const [floatA, floatB] = both(copies('let a = 3.5', 'let b = 0'), copies('let b = 0', 'let a = 3.5'), ['a', 'b', 'd'])
     expect([floatA, floatB]).toEqual([['f64', 'f64', 'f64'], ['f64', 'f64', 'f64']])
+    // a value of variables and typed operands, b = a + x, gives the
+    // variables as copies and x's type, never what a was guessed to be
+    const mixed = (first: string, second: string) => `func f(x: u8) {\n ${first}\n ${second}\n b = a\n b = a + x\n a = b\n a = b + x\n}`
+    expect(errs(mixed('let a = 1', 'let b = 3.5'))).toEqual(errs(mixed('let b = 3.5', 'let a = 1')))
     const [fa, fb] = both('func f(x: u8) -> i32 {\n let a = 100\n let b = 200\n if a < b { return (x + b) as i32 }\n return 0\n}', 'func f(x: u8) -> i32 {\n let b = 200\n let a = 100\n if a < b { return (x + b) as i32 }\n return 0\n}', ['a', 'b'])
     expect(fa).toEqual(fb)
     const [ca, cb] = both('func c(n: u16) -> u16 {\n let one = 1\n let i = n\n i -= one\n return i\n}', 'func c(n: u16) -> u16 {\n let i = n\n let one = 1\n i -= one\n return i\n}', ['one', 'i'])
@@ -5066,6 +5070,11 @@ describe('inferred variables', () => {
     expect(errs('global a = [[]; 2]')).toEqual(['cannot infer element type of empty array literal'])
     // nor what a branch gives
     expect(errs('func f(c: bool) {\n let a = if c { ([], 1) } else { ([], 2) }\n}')).toEqual(['cannot infer element type of empty array literal'])
+    // nor in a tuple a pattern takes apart, nor in a data's value
+    expect(errs('func f() {\n let (a, b) = (&[], 1)\n}')).toEqual(['cannot infer element type of empty array literal'])
+    expect(errs('data b = ([], 1)')).toEqual(['cannot infer element type of empty array literal'])
+    // a data's value is of its default type, which has to hold it
+    expect(errs('data a = 9223372036854775808')).toEqual(['cannot assign int(9223372036854775808) to i64'])
     // and a constant repeated is checked against the element type it is given
     expect(errs('func f() -> i64 {\n let a = [9223372036854775808; 2]\n return a[0]\n}')).toEqual(['cannot assign int(9223372036854775808) to i64'])
   })

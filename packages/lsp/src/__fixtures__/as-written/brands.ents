@@ -25,6 +25,29 @@ export func called(cb: (i32) -> i32) {
   let g = cb
 }
 
+// ... nor is a struct holding an application given other functions
+func other(v: u32) -> u32 => v + 1
+type Wrapped = (inner: Box(u32, hash))
+export func wrapped(w: Wrapped) -> u32 => w.inner.x
+export func unwrapped(p: (inner: Box(u32, other))) -> u32 {
+  let a = p
+  return a.inner.x
+}
+
+// An application whose function a parameter hides is named by a type of
+// the module that is it
+type Hashed = Box(u32, hash)
+export func hidden(p: Box(u32, hash), hash: u32) -> u32 {
+  let a = p
+  return a.x + hash
+}
+
+// A function type's parts keep their names
+enum Color { Red, Green }
+export func colored(cb: (Color) -> u32) {
+  let g = cb
+}
+
 data cell = mut 7:u32
 
 test "brands" {

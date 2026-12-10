@@ -14,7 +14,7 @@
 import { type CallExpr, type Expr, type LetPattern, type Module, partBinding, type Pattern } from '@encantis/compiler/ast';
 import { isRefusedType, namedPartAt, type TypeCheckResult } from '@encantis/compiler/checker';
 import { bindingTypeAt } from '@encantis/compiler/instances';
-import { brandOf, named, type ResolvedType, typeToString, unwrap } from '@encantis/compiler/types';
+import { brandOf, named, type ResolvedType, typeEquals, typeToString, unwrap } from '@encantis/compiler/types';
 import { formatLine } from '@encantis/compiler/formatter';
 import type { MetaOutput } from '@encantis/compiler/meta';
 import { type InlayHint, InlayHintKind, type Position } from 'vscode-languageserver/lib/common/api';
@@ -160,16 +160,23 @@ export function bindingShown(check: TypeCheckResult, offset: number): string | n
 // no name for is written out.
 function namer(check: TypeCheckResult): (type: ResolvedType) => string {
   const names = new Map<string, Set<string>>();
+  // (the names of types given functions, or holding one that is: a plain
+  // struct of their fields is none of them)
   const branded = new Set<string>();
+  const aliases: [string, ResolvedType][] = [];
   const add = (name: string, type: ResolvedType) => {
+    if (holdsBrand(type)) branded.add(name);
     const shape = unwrap(type);
     if (shape.kind !== 'tuple' && shape.kind !== 'enum') return;
     const key = typeToString(structure(shape));
     names.set(key, (names.get(key) ?? new Set()).add(name));
-    if (brandOf(type)) branded.add(name);
   };
   for (const [name, symbol] of check.symbols) {
-    if (symbol.kind === 'type') add(name, symbol.type);
+    if (symbol.kind !== 'type') continue;
+    // (the type as declared, with the functions its applications are given)
+    const declared = check.brandedTypes.get(name);
+    add(name, declared ?? symbol.type);
+    if (declared) aliases.push([name, declared]);
   }
   for (const [name, applied] of check.appliedHere) add(name, applied);
   // A name whose types are all names of this module (Vec(Cell), not Vec(Pt)
@@ -179,11 +186,16 @@ function namer(check: TypeCheckResult): (type: ResolvedType) => string {
   // The type with each part that a name of the module fits under that name:
   // the part itself, or what a pointer, a slice, an array or a field holds
   const local = (type: ResolvedType, seen: Set<ResolvedType>): ResolvedType => {
-    // (an application given functions is written as it is, by its name)
-    if (type.kind === 'named' && type.brand && known(type.name)) return type;
+    // A type given functions, or holding one, as the checker kept it for a
+    // binding: by a name of this module that is that type (type Hashed =
+    // Box(u32, hash)), or else by its own, the application as written
+    // (Box(u32, hash)); never by a name only its fields fit
+    if (type.kind === 'named' && holdsBrand(type)) {
+      const alias = aliases.find(([, t]) => typeEquals(t, type));
+      if (alias) return named(alias[0], unwrap(type));
+      if (known(type.name) && (type.brand || check.symbols.get(type.name)?.kind === 'type')) return type;
+    }
     const shape = unwrap(type);
-    // (an application given functions names only a type that is it: it
-    // comes as itself, above, and is never a name for a plain struct)
     const candidates = [...(names.get(typeToString(structure(shape))) ?? [])].filter((c) => known(c) && !branded.has(c));
     const own = type.kind === 'named' && candidates.includes(type.name) ? type.name : candidates[0];
     if (own) return named(own, shape);
@@ -197,6 +209,12 @@ function namer(check: TypeCheckResult): (type: ResolvedType) => string {
         return { ...shape, element: local(shape.element, seen) };
       case 'tuple':
         return { ...shape, fields: shape.fields.map((f) => ({ ...f, type: local(f.type, seen) })) };
+      case 'func':
+        return {
+          ...shape,
+          params: shape.params.map((f) => ({ ...f, type: local(f.type, seen) })),
+          returns: shape.returns.map((f) => ({ ...f, type: local(f.type, seen) })),
+        };
       default:
         return structure(type);
     }
@@ -230,6 +248,18 @@ function asWritten(shown: string): string {
     i = end + 1;
   }
   return out;
+}
+
+// Whether a type is or holds an application of a generic type given
+// functions, behind a pointer, in a slice, an array or a field
+function holdsBrand(type: ResolvedType, seen = new Set<ResolvedType>()): boolean {
+  if (seen.has(type)) return false;
+  seen.add(type);
+  if (brandOf(type)) return true;
+  const u = unwrap(type);
+  if (u.kind === 'pointer') return holdsBrand(u.pointee, seen);
+  if (u.kind === 'slice' || u.kind === 'array') return holdsBrand(u.element, seen);
+  return u.kind === 'tuple' && u.fields.some((f) => holdsBrand(f.type, seen));
 }
 
 // A type with no names left in it, at any depth: what two types that are

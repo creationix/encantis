@@ -525,6 +525,9 @@ export interface TypeCheckResult {
   // resolved to their structure, which drops the functions, and the editor
   // shows the type that keeps them
   brandedBindings: Map<number, ResolvedType>
+  // So for a type this module declares that is or holds such an application
+  // (type Hashed = Box(u32, hash)), by its name
+  brandedTypes: Map<string, ResolvedType>
   // The applications of generic types this module writes, its own or
   // imported, by how they read (Box(Local)): what each name means here.
   // (Another module's application, Box(Secret), names its own types.)
@@ -866,6 +869,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     symbolDefOffsets: ctx.symbolDefOffsets,
     fieldNames: ctx.fieldNames(),
     brandedBindings: ctx.brandedBindings,
+    brandedTypes: ctx.brandedTypes,
     appliedHere: ctx.appliedHere,
     literals: ctx.pendingLiterals,
     instances: ctx.instances.map(instanceInfo),
@@ -3095,6 +3099,7 @@ class CheckContext {
     }
     this.moduleScope.symbols.set(name, { kind: 'type', type: resolved, unique })
     this.typeCache.set(name, resolved)
+    if (holdsBrand(resolved)) this.brandedTypes.set(name, resolved)
     this.recordDefinition(name, decl.ident.span.start)
     this.typeDeclaredAt.set(name, decl.span.start)
     // Remove from pending since it's now defined
@@ -3532,6 +3537,10 @@ class CheckContext {
       const reported = this.errors.length
       if (declaredShape?.kind === 'pointer') this.refuseOtherLayout(value, type, declaredType!, '')
       if (declaredType && this.errors.length === reported) this.layOut(() => this.checkExpr(value, type))
+      // With no type written, its type is the value's default, which has to
+      // hold it, as a let's does
+      else if (!declaredType && emptyArrayIn(expr)) this.error(value.span.start, 'cannot infer element type of empty array literal')
+      else if (!declaredType) this.typeDefault(expr, type, inferredType)
       if (declaredShape?.kind === 'pointer' && declaredShape.mutable && this.errors.length === reported) this.requireMutLiteral(expr, declaredType!, '')
       if (this.errors.length === reported) {
         const arrType: ArrayRT = { kind: 'array', element: type, sizes: [1] }
@@ -5604,6 +5613,8 @@ class CheckContext {
       // even where the value does not fit it.
       this.checkExpr(stmt.value, type)
     } else if (this.flowTupleLet(stmt)) {
+      // (an empty literal in it has no type to write, as below)
+      if (emptyArrayIn(stmt.value)) this.error(stmt.value.span.start, 'cannot infer element type of empty array literal')
       this.exactNames(stmt.pattern, 0)
       return
     } else {
@@ -5905,6 +5916,16 @@ class CheckContext {
       v.lits.push(...leaves.lits)
       return
     }
+    // One of variables and typed operands (`a + x`) is of the type they
+    // meet at: the variables flow in as copies, the typed operands as their
+    // types, never the type the variables were guessed to have
+    const mixed = from ? null : this.leavesOf(value)
+    if (mixed && mixed.vars.length > 0 && mixed.typed.every((t) => t.type && plainNumber(t.type))) {
+      for (const u of mixed.vars) if (u !== v) v.from.push({ v: u.at, at, op })
+      for (const t of mixed.typed) v.lows.push({ type: stripMax(t.type as ResolvedType), at: t.at, operand: true })
+      v.lits.push(...mixed.lits)
+      return
+    }
     // A variable a branch ends in flows in as the branch's value does (the
     // branches themselves meet at the if's type, which flows in whole)
     if (!from && ungrouped(value).kind === 'IfExpr') {
@@ -6007,7 +6028,7 @@ class CheckContext {
       // one converted to the other's type was converted unseen (§5.2)
       {
         const type = solved.get(v.at) ?? v.given
-        const lows = [...v.lows, ...v.from.map((f) => ({ type: solved.get(f.v) ?? type, at: f.at }))].filter((l) => plainNumber(l.type))
+        const lows = [...v.lows.filter((l) => !l.operand), ...v.from.map((f) => ({ type: solved.get(f.v) ?? type, at: f.at }))].filter((l) => plainNumber(l.type))
         const other = lows.find((l) => !sameFamily(l.type, type))
         const own = lows.find((l) => sameFamily(l.type, type))
         if (other && own && !v.refused && lows.every((l) => numberWidens(l.type, type))) {
@@ -13689,6 +13710,8 @@ class CheckContext {
   // object, which a look does not take back
   private settling: { asks: Set<Instance>; made: Set<Instance> } | null = null
   readonly brandedBindings = new Map<number, ResolvedType>()
+  // TypeCheckResult.brandedTypes
+  readonly brandedTypes = new Map<string, ResolvedType>()
   // TypeCheckResult.appliedHere
   readonly appliedHere = new Map<string, ResolvedType>()
 
@@ -16232,7 +16255,9 @@ export const blockWork = { ended: 0, walked: 0 }
 // What flows into and out of the variables of one function body whose
 // type is inferred (type-system.md §5.2, §5.14, §5.15): a `let` with no
 // type that holds a number. Each is known by the offset of its name.
-type FlowBound = { type: ResolvedType; at: number }
+// (`operand`: the type of a typed operand of a value the variable is given,
+// `a + x`, which the operator converts: no value of that type goes in)
+type FlowBound = { type: ResolvedType; at: number; operand?: true }
 type FlowVar = {
   name: string
   at: number
@@ -16461,6 +16486,9 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
       const on = !typed.has(w) && (copies.get(w) ?? []).some((x) => x !== w)
       return on ? endsOf(w, seen) : [w]
     })
+  // (a float among the constants makes their default a float, whatever
+  // order they are met in)
+  const floatsFirst = (lits: FlowBound[]) => lits.map((l) => l.type).sort((x, y) => Number(unwrap(y).kind === 'comptime_float') - Number(unwrap(x).kind === 'comptime_float'))
   const choose = (v: FlowVar, final: boolean): ResolvedType | null => {
     // A receiver is the type it had where its method call stands
     const receiver = receivers?.get(v.at)
@@ -16491,10 +16519,7 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     // hold them, else their default
     if (operand && plainNumber(operand) && fits(v.lits, operand)) return stripMax(operand)
     if (!final && typed.has(v.at)) return null
-    // (a float among the constants makes their default a float, whatever
-    // order they are met in)
-    const floatsFirst = v.lits.map((l) => l.type).sort((x, y) => Number(unwrap(y).kind === 'comptime_float') - Number(unwrap(x).kind === 'comptime_float'))
-    return v.lits.length > 0 ? defaults(floatsFirst) : v.given
+    return v.lits.length > 0 ? defaults(floatsFirst(v.lits)) : v.given
   }
   for (let round = 0, final = false; round <= 2 * vars.length + 2; round++) {
     let changed = false
