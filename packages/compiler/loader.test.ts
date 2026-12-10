@@ -626,6 +626,16 @@ test "laid over a struct of the same shape, and over the type itself" {
     expect(alloc(capacity)).toBe(base)
   })
 
+  // A size whose bytes wrap a u32 traps before it is allocated.
+  test('lib/fixedalloc traps on a capacity whose bytes do not fit a u32', async () => {
+    const fixture = resolve(import.meta.dir, 'tests/fixtures/generics/fixedalloc-big.ents')
+    const { instance } = await WebAssembly.instantiate(await compileToWasm(fixture), {})
+    const { big_ring, big_vec, small } = instance.exports as Record<string, () => number>
+    expect(big_ring).toThrow(/unreachable/)
+    expect(big_vec).toThrow(/unreachable/)
+    expect(small()).toBe(0)
+  })
+
   // The stack the generics fixtures use checks as lib/stack does.
   test("the generics fixtures' stack traps on a size near 2^32 too", async () => {
     const fixture = resolve(import.meta.dir, 'tests/fixtures/generics/stack.ents')

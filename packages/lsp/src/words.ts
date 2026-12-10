@@ -7,7 +7,7 @@
 // `test`, which start statements and declarations
 export const KEYWORDS: ReadonlySet<string> = new Set([
   'if', 'elif', 'else', 'while', 'for', 'in', 'loop', 'match', 'break', 'continue', 'return', 'when', 'defer',
-  'func', 'let', 'set', 'global', 'data', 'def', 'type', 'enum', 'import', 'export', 'memory', 'mut',
+  'func', 'let', 'set', 'global', 'data', 'def', 'type', 'enum', 'extern', 'import', 'export', 'memory', 'mut',
   'as', 'true', 'false', 'none', 'sizeof', 'comptime', 'assert', 'test',
 ]);
 

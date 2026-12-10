@@ -2,16 +2,12 @@
 // `encantis run` (or any WASI runtime). Nothing allocates: input goes into a
 // buffer you pass in, and output is written straight from the slices given.
 
-import "wasi_snapshot_preview1" (
-  "fd_read" func fd_read(fd: i32, iovs: [][]mut u8, nread: *mut u32) -> i32
-  "fd_write" func fd_write(fd: i32, iovs: [][]u8, nwritten: *mut u32) -> i32
+import "./wasi" (
+  "read" func read(fd: u32, buf: []mut u8) -> (n: u32, err: u16)
+  "write" func write(fd: u32, bytes: []u8) -> (n: u32, err: u16)
 )
 
 data digits = mut [0:u8; 24]
-
-// Where WASI writes how many bytes a call read or wrote. Each call reads it
-// before the next call, so one cell is enough.
-data count = mut 0:u32
 
 // Reads all of standard input into buf, and returns the part that was filled.
 // Input longer than buf is cut off at buf.len.
@@ -21,9 +17,9 @@ export func read_all(buf: []mut u8) -> []u8 {
   loop {
     let free = buf[total..] ?? buf
     return buf[..total] ?? buf when free.len == 0 || total == buf.len
-    let err = fd_read(0, &[free], count)
-    return buf[..total] ?? buf when err != 0 || count.* == 0
-    total += count.*
+    let (n:, err:) = read(0, free)
+    return buf[..total] ?? buf when err != 0 || n == 0
+    total += n
   }
 }
 
@@ -31,8 +27,9 @@ export func read_all(buf: []mut u8) -> []u8 {
 export func print(s: []u8) {
   let left = s
   while left.len > 0 {
-    return when fd_write(1, &[left], count) != 0
-    left = left[count.*..] ?? ""
+    let (n:, err:) = write(1, left)
+    return when err != 0
+    left = left[n..] ?? ""
   }
 }
 

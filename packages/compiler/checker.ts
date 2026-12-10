@@ -74,6 +74,7 @@ import {
   isBool,
   byteSize,
   alignOf,
+  hasCLayout,
   isFixedSizes,
   isValueArray,
   framedArray,
@@ -1799,6 +1800,20 @@ class CheckContext {
     this.error(at, `${shown} is no type: a function value has no place in memory, so no counted array holds one`)
   }
 
+  // A field of an extern struct is laid out as C lays it out, so it is of a
+  // type C has a layout for (hasCLayout). One of a type declared further
+  // down is checked once the types are declared.
+  private externChecks: { type: ResolvedType; name: string; at: number }[] | null = []
+  private externField(type: ResolvedType, name: string, at: number): void {
+    if (this.externChecks) {
+      this.externChecks.push({ type, name, at })
+      return
+    }
+    const u = this.resolveForwardRefsInType(type)
+    if (unwrap(u) === RECOVERY || unresolved(u) || hasCLayout(u)) return
+    this.error(at, `field ${name}: ${typeToString(type)} has no C layout: an extern struct holds numbers up to 64 bits, bools, pointers, slices, extern structs and fixed arrays of them`)
+  }
+
   // Whether a struct of `bytes` bytes fits a 32-bit memory; an error if not.
   private fitsMemory(made: ResolvedType, bytes: number, at: number): boolean {
     if (bytes <= MAX_ARRAY_BYTES) return true
@@ -1806,6 +1821,7 @@ class CheckContext {
     return false
   }
   private sizeChecks: { type: ResolvedType; at: number }[] | null = []
+  private arrayChecks: { type: ResolvedType; at: number }[] | null = []
 
   // The functions given to generic types while the module's types are being
   // declared, compared once they all are (see typeFuncFuncs)
@@ -1833,12 +1849,22 @@ class CheckContext {
       const bytes = byteSize(check.type)
       if (bytes !== null) this.fitsMemory(check.type, bytes, check.at)
     }
+    const arrays = this.arrayChecks ?? []
+    this.arrayChecks = null
+    for (const check of arrays) {
+      const resolved = this.resolveForwardRefsInType(check.type)
+      const bytes = resolved.kind === 'array' ? arrayBytes(resolved) : null
+      if (bytes !== null && bytes > MAX_ARRAY_BYTES) this.error(check.at, arrayTooLarge(check.type, bytes))
+    }
     const framed = this.framedChecks ?? []
     this.framedChecks = null
     for (const check of framed) this.terminatedElement(check.element, check.at, check.shown)
     const counted = this.countedChecks ?? []
     this.countedChecks = null
     for (const check of counted) this.countedElement(check.element, check.at, check.shown)
+    const externs = this.externChecks ?? []
+    this.externChecks = null
+    for (const check of externs) this.externField(check.type, check.name, check.at)
     const unsized = this.noSizeChecks ?? []
     this.noSizeChecks = null
     for (const check of unsized) {
@@ -3169,7 +3195,7 @@ class CheckContext {
         return slice(this.resolveForwardRefsInType(t.element, made), t.mutable, t.optional)
 
       case 'tuple':
-        return tuple(t.fields.map(f => ({ ...f, type: this.resolveForwardRefsInType(f.type, made) })))
+        return { ...t, fields: t.fields.map(f => ({ ...f, type: this.resolveForwardRefsInType(f.type, made) })) }
 
       case 'func':
         return func(
@@ -3376,6 +3402,26 @@ class CheckContext {
     // and so nothing for the name to point at. Single quotes are codepoints,
     // which no slice is, whatever their number.
     const literal = value.kind === 'AnnotationExpr' ? ungrouped(value.expr) : value
+    // A pointer written on the value as well is the value's, and is given
+    // for the one declared as any value is: "ABCD":*[4]u8 is no *[1]u32
+    // (An array written is laid out as itself: [(1, 2)]:[1]E for a *[1]P is
+    // the *[1]E it makes, which a *[1]P is not.)
+    if (declaredType && value.kind === 'AnnotationExpr') {
+      const annotated = this.resolveType(value.type)
+      const shape = unwrap(declaredType)
+      const arrayed = unwrap(annotated).kind === 'array' && (shape.kind === 'pointer' || shape.kind === 'slice')
+      // (as writable as declared: whether the literal is written `mut` is asked apart)
+      const mutable = (shape.kind === 'pointer' || shape.kind === 'slice') && !!shape.mutable
+      const written = arrayed ? pointer(annotated, mutable) : annotated
+      const kind = unwrap(written).kind
+      const declared = unwrap(declaredType)
+      // (or the value of the cell: none:?[]u8 for a *?[]u8)
+      const ofCell = declared.kind === 'pointer' && typeAssignable(declared.pointee, written)
+      if ((kind === 'pointer' || kind === 'slice') && unwrap(written) !== RECOVERY && !ofCell && !typeAssignable(declaredType, written)) {
+        // (The name is still declared, as declared: its uses say nothing more.)
+        this.error(value.span.start, `cannot assign ${typeToString(written)} to ${typeToString(declaredType)}`)
+      }
+    }
     const literalType = declaredType ?? (value.kind === 'AnnotationExpr' ? inferredType : null)
     const codepoints = quotedCodepoints(literal)
     if (codepoints && literalType && wantsAddress(literalType)) {
@@ -3471,7 +3517,8 @@ class CheckContext {
       // as any value is (2.10): a number laid out by itself as one in an
       // array is. A *mut needs a `mut` literal.
       const reported = this.errors.length
-      if (declaredType) this.layOut(() => this.checkExpr(value, type))
+      if (declaredShape?.kind === 'pointer') this.refuseOtherLayout(value, type, declaredType!, '')
+      if (declaredType && this.errors.length === reported) this.layOut(() => this.checkExpr(value, type))
       if (declaredShape?.kind === 'pointer' && declaredShape.mutable && this.errors.length === reported) this.requireMutLiteral(expr, declaredType!, '')
       if (this.errors.length === reported) {
         const arrType: ArrayRT = { kind: 'array', element: type, sizes: [1] }
@@ -3759,6 +3806,30 @@ class CheckContext {
     return sym?.kind === 'type' && unwrap(sym.type).kind === 'tuple'
   }
 
+  // A literal that names its struct, a constructor or one written with its
+  // type ((1, 2):E), laid out in a cell is that struct, and its address a
+  // pointer to it (1.5): given for a pointer to a struct laid out otherwise
+  // (an extern one for a packed one, a field of either), it is the pointer
+  // it is, which does not convert. So is the value of a `data`.
+  private refuseOtherLayout(written: AST.Expr, cell: ResolvedType, expected: ResolvedType, prefix: string): void {
+    const e = ungrouped(written)
+    let made: ResolvedType | null = null
+    let name = ''
+    if (e.kind === 'AnnotationExpr') {
+      made = this.resolveType(e.type)
+      name = typeText(e.type)
+    } else if (e.kind === 'CallExpr' && this.isConstructor(e)) {
+      const callee = e.callee
+      const sym = callee.kind === 'IdentExpr' ? this.lookup(callee.name) : undefined
+      const applied = callee.kind === 'CallExpr' ? this.typeApplied(callee) : null
+      made = sym?.kind === 'type' ? sym.type : applied ? this.resolveType(applied) : null
+      name = sym?.kind === 'type' ? (callee as AST.IdentExpr).name : applied ? typeText(applied) : ''
+    }
+    if (!made || unwrap(made) === RECOVERY || unwrap(made).kind !== 'tuple') return
+    if (typeAssignable(pointer(cell, false), pointer(made, false))) return
+    this.error(e.span.start, `${prefix}cannot convert *${name} to ${typeToString(expected)}: they point to structs laid out apart in memory`)
+  }
+
   // What a literal laid out in memory for `expected` holds: its elements,
   // the literals it lays out apart, its count.
   // A literal's address is no !*T: only nullable() converts into one, which
@@ -3787,7 +3858,9 @@ class CheckContext {
         ? `${prefix}cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])`
         : holdsEnum(bytes)
           ? `${prefix}cannot use a string literal as ${typeToString(holdsEnum(bytes)!)} values — an enum's tag names a variant, and a string's bytes are any byte; write the variants as an array literal ([${variantNames(holdsEnum(bytes)!)}])`
-          : null
+          : t.kind !== 'slice' && notBytes(bytes)
+            ? `${prefix}cannot use a string literal as ${typeToString(notBytes(bytes)!)} — a string's bytes fill integers, and numbers in structs, not addresses or the padding of an extern struct; write it as a literal`
+            : null
       if (!message) return
       // Once for a string, by what stands among the errors: an error a look
       // took back is told again where the string is checked for real
@@ -6450,7 +6523,7 @@ class CheckContext {
           if (ct !== f.type) changed = true
           return { ...f, type: ct }
         })
-        return changed ? tuple(fields) : type
+        return changed ? { ...type, fields } : type
       }
       case 'pointer': {
         const ct = this.concretize(type.pointee)
@@ -6528,7 +6601,7 @@ class CheckContext {
       && t.fields.every((f, i) => f.name === first.fields[i].name))) {
       const fields = first.fields.map((f, i) =>
         ({ ...f, type: this.concretize(this.unifyTypes(tuples.map((t) => (t as TupleRT).fields[i].type))) }))
-      if (fields.some((f, i) => holdsSlice(f.type) && !holdsSlice(this.concretize(first.fields[i].type)))) return tuple(fields)
+      if (fields.some((f, i) => holdsSlice(f.type) && !holdsSlice(this.concretize(first.fields[i].type)))) return tuple(fields, first.extern)
     }
 
     // Mixed or other types - concretize first element as fallback
@@ -6669,6 +6742,10 @@ class CheckContext {
           this.error(type.span.start, arrayTooLarge(result, bytes))
           return RECOVERY
         }
+        // One of a type declared further down is measured once it is
+        if (bytes === null && this.arrayChecks && result.sizes?.every((n) => typeof n === 'number')) {
+          this.arrayChecks.push({ type: result, at: type.span.start })
+        }
         return result
       }
 
@@ -6677,7 +6754,8 @@ class CheckContext {
         const inner = ungroupedType(type)
         if (inner !== type) return this.resolveType(inner)
         const fields = type.fields.map((f) => this.declaredField(f, this.resolveType(f.type)))
-        const made = tuple(fields)
+        const made = tuple(fields, type.extern)
+        if (type.extern) for (const [i, f] of fields.entries()) this.externField(f.type, f.name ?? String(i), type.fields[i].span.start)
         // A struct has at most 4294967295 bytes, as an array has: its size
         // and its fields' offsets are u32s. Held in registers it is a struct
         // all the same.
@@ -7597,6 +7675,7 @@ class CheckContext {
       }
       // (A slice is laid out above: what is left is a pointer.)
       const cell = (shape as PointerRT).pointee
+      this.refuseOtherLayout(expr.operand, cell, expected, prefix)
       this.layOut(() => this.checkExpr(expr.operand, cell, errorContext))
       // Give the literal its own cell in the data section, as inferExpr does.
       if (operand.kind !== 'TupleExpr' && operand.kind !== 'CallExpr') {
@@ -7625,6 +7704,7 @@ class CheckContext {
     // own: `mut (mut 5, 3)` lays out two cells.)
     if (cellKind && shape.kind === 'pointer' && writtenMut(cellLiteral) && !this.filling.has(cellLiteral)) {
       const cell = (shape as PointerRT).pointee
+      this.refuseOtherLayout(expr, cell, expected, errorContext ? `${errorContext}: ` : '')
       const said = this.errorsReported
       this.filling.add(cellLiteral)
       try {
@@ -7912,12 +7992,23 @@ class CheckContext {
     // When checking against an explicit type annotation, prefer the expected type
     // so hovers show what the user wrote (e.g., []u8 not [13]u8 for string literals)
     // Exception: when expected has 'inferred' size, use the resolved type with actual length
+    // An array written out takes the type it is given for; one read out of
+    // memory (e.*, p.items) keeps its own, which is how it is read.
+    let written = expr
+    while (written.kind === 'GroupExpr' || written.kind === 'AnnotationExpr') written = written.expr
+    const arrayLiteral = written.kind === 'ArrayExpr' || written.kind === 'RepeatExpr' || written.kind === 'LiteralExpr'
     const isComptimeLiteral = inferred.kind === 'comptime_int' || inferred.kind === 'comptime_float' ||
-      (inferred.kind === 'array' && (hasInferredMarker(inferred.sizes) || isFixedSizes(inferred.sizes)))
+      (inferred.kind === 'array' && (hasInferredMarker(inferred.sizes) || (isFixedSizes(inferred.sizes) && arrayLiteral)))
     const expectedHasInferredSize = shape.kind === 'array' && hasInferredMarker(shape.sizes)
     const compatible = typeAssignable(expected, inferred)
     const otherWords = (shape.kind === 'slice' && unwrap(inferred).kind === 'pointer') || (isTaggedPointer(shape) && !isTaggedPointer(inferred))
-    const recordType = expected.kind === 'named' && !otherWords ? expected
+    // A name is shown only for the type it names: a value of another type,
+    // a struct read out of memory with another layout (q.* of a *(x: i8) for
+    // a (x: i32), an extern struct for a packed one), keeps its own, which is
+    // how it is read, and is converted where it is assigned.
+    const named = expected.kind === 'named' && !otherWords &&
+      (typeEquals(expected, inferred) || (isComptimeLiteral && compatible) || !['tuple', 'array'].includes(unwrap(inferred).kind))
+    const recordType = named ? expected
       : (isComptimeLiteral && !expectedHasInferredSize && compatible ? expected : inferred)
     this.exprTypes.set(expr, recordType)
 
@@ -9001,7 +9092,7 @@ class CheckContext {
       })
     } else {
       // The receiver decides them as it would behind the pointer.
-      matchType(first.type.pointee, receiver, typeParams, bound, false, expand)
+      matchType(first.type.pointee, receiver, typeParams, bound, expand)
     }
     if (mentionsUnbound(first.type, typeParams, bound, expand)) return null
     const wanted = quietly(sym.owner, () => sym.owner.resolveBound(first.type, bound))
@@ -11745,7 +11836,7 @@ class CheckContext {
       const tupleType = tuple(first.fields.map((f, i) => {
         const of = tuples.map(t => t.fields[i].type)
         return { ...f, type: of.every(isComptimeNumber) ? this.concretize(standIn(of)) : this.commonType(of).type }
-      }))
+      }), first.extern)
       return { type: tupleType, odd: types.find(t => !fits(tupleType, t)) }
     }
     // A tuple that holds a refused value next to one of another shape is
@@ -13053,12 +13144,12 @@ class CheckContext {
     // counts is what its body does with the type parameter.
     const expand = (applied: AST.TypeApply) => owner.expandTypeApply(applied)
     const mentions = (type: AST.Type, of: readonly string[]) => mentionsUnbound(type, of, bound, expand)
-    const match = (pattern: AST.Type, actual: ResolvedType, into: Map<string, ResolvedType>, value = true) =>
-      matchType(pattern, actual, typeParams, into, value, expand)
+    const match = (pattern: AST.Type, actual: ResolvedType, into: Map<string, ResolvedType>) =>
+      matchType(pattern, actual, typeParams, into, expand)
     // The functions found through the types of arguments (typeGivenFuncs)
     for (const [param, given] of funcs) {
       if (pairs.some((p) => p.param === param) || !mentions(param.type, typeParams)) continue
-      match(param.type, given.type, bound, false)
+      match(param.type, given.type, bound)
       typed.push(param)
     }
     for (const { param, arg, index } of pairs) {
@@ -13067,7 +13158,7 @@ class CheckContext {
       // like any argument's type. Nothing of it is a value the call holds.
       const given = funcs.get(param)
       if (given) {
-        match(param.type, given.type, bound, false)
+        match(param.type, given.type, bound)
         typed.push(param)
         continue
       }
@@ -13083,14 +13174,15 @@ class CheckContext {
         return null
       }
       argTypes.set(param, type)
+      const argument = asTypeArgument(arg, type)
       if (hasOwnType(type)) {
-        match(param.type, type, bound)
+        match(param.type, argument, bound)
         typed.push(param)
       } else {
         // The typed parts of an argument decide as a typed argument does:
         // keep((i, 1)) with i a u32 gives T = u32. The literals in it
         // decide nothing (see matchType).
-        match(param.type, type, bound)
+        match(param.type, argument, bound)
         untyped.push({ param, arg, type })
       }
     }
@@ -13130,7 +13222,7 @@ class CheckContext {
     }
     // What the literals would be on their own, to show what to write
     const guess = new Map(bound)
-    for (const u of untyped) match(u.param.type, this.concretize(u.type), guess)
+    for (const u of untyped) match(u.param.type, asTypeArgument(u.arg, this.concretize(u.type)), guess)
     const written = shownArgs((p) => {
       const type = guess.get(p)
       return type ? typeToString(type) : p
@@ -15630,7 +15722,7 @@ function fillRefused(from: ResolvedType, to: ResolvedType): ResolvedType {
   const t = unwrap(to)
   if (f.kind === 'tuple') {
     if (t.kind !== 'tuple' || t.fields.length !== f.fields.length) return from
-    return tuple(f.fields.map((field, i) => ({ ...field, type: fillRefused(field.type, t.fields[i].type) })))
+    return { ...f, fields: f.fields.map((field, i) => ({ ...field, type: fillRefused(field.type, t.fields[i].type) })) }
   }
   if (f.kind === 'pointer') {
     if (t.kind === 'pointer') return { ...f, pointee: fillRefused(f.pointee, t.pointee) }
@@ -15663,7 +15755,7 @@ function refusedShape(types: ResolvedType[]): ResolvedType | null {
     const tuples = types.filter((t): t is TupleRT => t.kind === 'tuple' && t.fields.length === first.fields.length && t.fields.every((f, i) => f.name === first.fields[i].name))
     if (tuples.length !== types.length) return null
     const fields = first.fields.map((f, i) => ({ ...f, type: refusedShape(tuples.map((t) => t.fields[i].type)) }))
-    return fields.every((f) => f.type) ? tuple(fields as typeof first.fields) : null
+    return fields.every((f) => f.type) ? tuple(fields as typeof first.fields, first.extern) : null
   }
   if (first.kind === 'comptime_array') {
     const arrays = types.filter((t) => t.kind === 'comptime_array' && t.count === first.count) as (typeof first)[]
@@ -15760,7 +15852,7 @@ function plain(type: ResolvedType): ResolvedType {
     }
     case 'tuple': {
       const fields = type.fields.map((f) => ({ ...f, type: plain(f.type) }))
-      return fields.every((f, i) => f.type === type.fields[i].type) ? type : tuple(fields)
+      return fields.every((f, i) => f.type === type.fields[i].type) ? type : { ...type, fields }
     }
     case 'func': {
       const [params, returns] = [type.params, type.returns].map((fs) => fs.map((f) => ({ ...f, type: plain(f.type) })))
@@ -15772,16 +15864,22 @@ function plain(type: ResolvedType): ResolvedType {
   }
 }
 
-// What a value's type is as a type argument: without a range the value was
-// only known to lie in. A loop counter that is a u32#12 here decides u32, also
-// as part of a tuple. A range someone wrote stays where a value cannot have
-// picked it up: behind a pointer, in a slice, under a struct's name.
-function withoutRanges(type: ResolvedType): ResolvedType {
+// What an argument's type is as a type argument: without a range the value
+// was only known to lie in. A loop counter that is a u32#12 here decides u32,
+// also as an element of a tuple literal, whose elements convert one by one.
+// A struct or tuple value is never converted, so its type is the type
+// argument exactly, the ranges of its fields included: what the call would be
+// with that type written. A range stays behind a pointer and in a slice too.
+function asTypeArgument(arg: AST.Expr, type: ResolvedType): ResolvedType {
   const u = unwrap(type)
   if (u.kind === 'primitive') return u.max !== undefined ? primitive(u.name) : type
-  if (type.kind !== 'tuple') return type
-  const fields = type.fields.map((f) => ({ ...f, type: withoutRanges(f.type) }))
-  return fields.every((f, i) => f.type === type.fields[i].type) ? type : tuple(fields)
+  const literal = ungrouped(arg)
+  if (type.kind !== 'tuple' || literal.kind !== 'TupleExpr' || literal.elements.length !== type.fields.length) return type
+  const fields = type.fields.map((f, i) => {
+    const element = argValue(literal.elements[i])
+    return element ? { ...f, type: asTypeArgument(element, f.type) } : f
+  })
+  return fields.every((f, i) => f.type === type.fields[i].type) ? type : { ...type, fields }
 }
 
 // The error for a type too large to write out
@@ -15942,7 +16040,6 @@ function matchType(
   actual: ResolvedType,
   typeParams: readonly string[],
   bound: Map<string, ResolvedType>,
-  value = true,
   expand?: ExpandTypeApply,
   expanding: readonly string[] = [],
 ): void {
@@ -15952,22 +16049,20 @@ function matchType(
       // A later argument never re-decides, and () decides nothing, nor does
       // an untyped literal, also where it is a part of a typed tuple.
       if (!typeParams.includes(pattern.name) || bound.has(pattern.name) || isUnit(actual) || !hasOwnType(actual)) return
-      // `value`: nothing but tuples lies between the argument and this part
-      // of it, so it is a value the argument holds, not memory it points to.
-      bound.set(pattern.name, value ? withoutRanges(actual) : actual)
+      bound.set(pattern.name, actual)
       return
     case 'OptionalType':
       // ?T laid over a pointer or a slice, optional or not, gives T the plain
       // one. Over anything else it gives T that type, which ?T then says has
       // no none.
-      matchType(pattern.type, isOptional(u) ? unwrapOptional(u) : actual, typeParams, bound, value, expand, expanding)
+      matchType(pattern.type, isOptional(u) ? unwrapOptional(u) : actual, typeParams, bound, expand, expanding)
       return
     case 'PointerType':
       // A many-pointer is not a pointer to something T could be: what it
       // points to is an array of unknown length, which is no type by itself.
       // Only [*]T matches it.
       if (u.kind === 'pointer' && !(u.pointee.kind === 'array' && u.pointee.sizes === null)) {
-        matchType(pattern.pointee, u.pointee, typeParams, bound, false, expand, expanding)
+        matchType(pattern.pointee, u.pointee, typeParams, bound, expand, expanding)
       }
       return
     case 'IndexedType': {
@@ -15981,19 +16076,19 @@ function matchType(
       const element =
         u.kind === 'slice' || u.kind === 'array' ? u.element
         : pointeeArray(u)?.element ?? null
-      if (element) matchType(pattern.element, element, typeParams, bound, false, expand, expanding)
+      if (element) matchType(pattern.element, element, typeParams, bound, expand, expanding)
       return
     }
     case 'CompositeType':
       if (ungroupedType(pattern) !== pattern) {
-        matchType(ungroupedType(pattern), actual, typeParams, bound, value, expand, expanding)
+        matchType(ungroupedType(pattern), actual, typeParams, bound, expand, expanding)
       } else if (u.kind === 'tuple' && u.fields.length === pattern.fields.length) {
         // A field is laid over the argument's field of its name, which a
         // tuple literal with names gives in any order, or else over the
         // one at its place.
         pattern.fields.forEach((f, i) => {
           const named = f.ident ? u.fields.find((g) => g.name === f.ident) : undefined
-          matchType(f.type, (named ?? u.fields[i]).type, typeParams, bound, value, expand, expanding)
+          matchType(f.type, (named ?? u.fields[i]).type, typeParams, bound, expand, expanding)
         })
       }
       return
@@ -16005,7 +16100,7 @@ function matchType(
         const types = written.kind === 'CompositeType' ? written.fields.map((f) => f.type) : [written]
         if (types.length !== fields.length) return
         types.forEach((t, i) => {
-          matchType(t, fields[i].type, typeParams, bound, false, expand, expanding)
+          matchType(t, fields[i].type, typeParams, bound, expand, expanding)
         })
       }
       side(pattern.input, u.params)
@@ -16020,7 +16115,7 @@ function matchType(
       // Vec(Vec(T)) is another one, and binds T.
       const applied = typeText(pattern)
       const body = expanding.includes(applied) ? null : expand?.(pattern)
-      if (body) matchType(body, actual, typeParams, bound, value, expand, [...expanding, applied])
+      if (body) matchType(body, actual, typeParams, bound, expand, [...expanding, applied])
       return
     }
     default:
@@ -16563,7 +16658,7 @@ function arraysOfOtherLengthsAsSlices(types: ResolvedType[]): ResolvedType[] {
   return tuples.map((t, k) => {
     const fields = [...t.fields]
     sliced.forEach((s, i) => { if (s) fields[places[k][i]] = field(fields[places[k][i]].name, s) })
-    return tuple(fields)
+    return { ...t, fields }
   })
 }
 
@@ -18206,6 +18301,28 @@ function holdsEnum(type: ResolvedType): ResolvedType | null {
   if (t.kind === 'tuple') {
     for (const f of t.fields) {
       const found = holdsEnum(f.type)
+      if (found) return found
+    }
+  }
+  return null
+}
+
+// What a string's bytes cannot fill: a float element, an address in a
+// struct (a pointer or a slice field), or an extern struct with padding,
+// which is zeros (9.6). (An address a string is given for by itself is
+// refused where strings are.)
+function notBytes(type: ResolvedType, inStruct = false, inRow = false): ResolvedType | null {
+  const t = unwrap(type)
+  if (t.kind === 'pointer' || t.kind === 'slice') return inStruct || inRow ? type : null
+  // Elements by themselves are integers; a struct's fields fixed-width numbers
+  if (t.kind === 'primitive' && !inStruct && (t.name === 'f32' || t.name === 'f64')) return type
+  // (Rows of addresses are addresses as much as a struct's fields are)
+  if (t.kind === 'array') return notBytes(t.element, inStruct, inRow || unwrap(t.element).kind === 'array')
+  if (t.kind === 'tuple') {
+    const fields = t.fields.reduce((n, f) => n + (byteSize(f.type) ?? 0), 0)
+    if (t.extern && byteSize(t) !== fields) return type
+    for (const f of t.fields) {
+      const found = notBytes(f.type, true)
       if (found) return found
     }
   }

@@ -462,7 +462,9 @@ class MetaBuilder {
   // checker's. Not in a generic's body, whose types depend on the instance.
   private shownType(written: AST.Type | null | undefined, type: ResolvedType): ResolvedType | string {
     if (!written || this.copies || isRefusedType(type) || !namesType(written)) return type
-    return writtenText(this.source, written.span.start, written.span.end)
+    const text = writtenText(this.source, written.span.start, written.span.end)
+    // An extern struct's text starts at its parenthesis
+    return written.kind === 'CompositeType' && written.extern ? `extern ${text}` : text
   }
 
   // The hint of a struct's field where it is declared, with its type as written

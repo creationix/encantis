@@ -4,17 +4,17 @@
 // program, with the error's code as its exit status.
 // Usage: echo "hello" | ./tee.ents
 
-import "wasi_snapshot_preview1" (
-  "fd_read" func fd_read(fd: i32, iovs: [][]mut u8, nread: *mut u32) -> i32
-  "fd_write" func fd_write(fd: i32, iovs: [][]u8, nwritten: *mut u32) -> i32
-  "proc_exit" func proc_exit(code: i32)
+import "../../../lib/wasi" (
+  "read" func read(fd: u32, buf: []mut u8) -> (n: u32, err: u16)
+  "write" func write(fd: u32, bytes: []u8) -> (n: u32, err: u16)
+  "exit" func exit(code: u32)
 )
 
 export memory
 
-def stdin = 0:i32
-def stdout = 1:i32
-def stderr = 2:i32
+def stdin = 0:u32
+def stdout = 1:u32
+def stderr = 2:u32
 
 // The names of WASI's error codes, by code.
 data errnos = [
@@ -37,47 +37,44 @@ data errnos = [
 ]
 
 // What write_all gives when a write takes none of the bytes
-def eio = 29:i32
+def eio = 29:u16
 
 data buffer = mut [0:u8; 0x4000]
 
-// Where WASI writes how many bytes a call read or wrote.
-data nread = mut 0:u32
-data nwritten = mut 0:u32
-
-func errno_name(code: i32) -> []u8 => errnos[code] ?? "UNKNOWN"
+func errno_name(code: u16) -> []u8 => errnos[code] ?? "UNKNOWN"
 
 // Reports a WASI error on standard error and exits with its code; nothing
 // for 0, which is no error.
-func try(msg: []u8, code: i32) {
+func try(msg: []u8, code: u16) {
   return when code == 0
-  fd_write(stderr, &["Error ", msg, ": ", errno_name(code), "\n"], nwritten)
-  proc_exit(code)
+  for part in &["Error ", msg, ": ", errno_name(code), "\n"] { write(stderr, part) }
+  exit(code)
 }
 
 // Writes all of bytes to fd, in as many calls as that takes: 0, or the error
 // code of the call that failed. A call that succeeds but writes none of what
 // is left fails as EIO: the next call would ask for the same bytes again.
-func write_all(fd: i32, bytes: []u8) -> i32 {
+func write_all(fd: u32, bytes: []u8) -> u16 {
   let left = bytes
   while left.len > 0 {
-    let err = fd_write(fd, &[left], nwritten)
+    let (n:, err:) = write(fd, left)
     return err when err != 0
-    return eio when nwritten.* == 0
-    left = left[nwritten.*..] ?? ""
+    return eio when n == 0
+    left = left[n..] ?? ""
   }
   return 0
 }
 
 export "_start" func main() {
   loop {
-    try("reading from stdin", fd_read(stdin, &[buffer], nread))
-    break when nread.* == 0
-    let chunk = buffer[..nread.*] ?? buffer
+    let (n:, err:) = read(stdin, buffer)
+    try("reading from stdin", err)
+    break when n == 0
+    let chunk = buffer[..n] ?? buffer
     try("writing to stdout", write_all(stdout, chunk))
     // A write to standard error that fails cannot be reported there.
-    let err = write_all(stderr, chunk)
-    if err != 0 { proc_exit(err) }
+    let failed = write_all(stderr, chunk)
+    if failed != 0 { exit(failed) }
   }
 }
 
@@ -87,7 +84,7 @@ test "the names of error codes" {
   assert eq(errno_name(eio), "EIO")
   assert eq(errno_name(76), "ENOTCAPABLE")
   assert eq(errno_name(77), "UNKNOWN")
-  assert eq(errno_name(-1), "UNKNOWN")
+  assert eq(errno_name(65535), "UNKNOWN")
 }
 
 test "write_all gives the code of a write that fails" {

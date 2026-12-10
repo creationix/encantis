@@ -68,7 +68,7 @@ A `-` is never part of a name: `n-1` is `n` minus 1. The letters are ASCII.
 keyword = ( "if" | "elif" | "else" | "while" | "for" | "in" | "loop" | "match"
           | "break" | "continue" | "return" | "when" | "defer"
           | "func" | "let" | "set" | "global" | "data" | "def" | "type" | "enum"
-          | "import" | "export" | "memory" | "mut"
+          | "import" | "export" | "memory" | "mut" | "extern"
           | "as" | "true" | "false" | "none" | "sizeof" | "comptime" ) ~identChar
 ```
 
@@ -303,7 +303,8 @@ The name is upper-case, the result is the keyword `type`, and the body is one ty
 ### Type Declarations
 
 ```ebnf
-TypeDecl = "type" typeIdent "=" Type
+TypeDecl = "type" typeIdent "=" "extern" "(" FieldList ")"
+         | "type" typeIdent "=" Type
 ```
 
 ```encantis
@@ -312,9 +313,10 @@ type Pair = (i32, i32)               // a tuple
 type BinaryOp = (i32, i32) -> i32    // a function type
 type BytePtr = *u8                   // a pointer
 type Buffer = [1024]u8               // a fixed array
+type Ciovec = extern (buf: [*]u8, buf_len: u32)   // a struct with C's layout
 ```
 
-A type's name is upper-case.
+A type's name is upper-case. `extern` before a struct's parentheses gives it wasm32's C layout in memory (reference 9.6); it is written only there, as all of a type declaration's body, and `extern (u32)` is a struct of one field, not a `u32`.
 
 ### Enum Declarations
 
