@@ -195,7 +195,7 @@ jobs:
         run: |
           cd release
           name="encantis-${{ needs.package.outputs.version }}-${{ matrix.platform }}"
-          if [ -f "$name.zip" ]; then unzip -q "$name.zip"; else tar -xzf "$name.tar.gz"; fi
+          if [ -f "$name.zip" ]; then if command -v unzip >/dev/null; then unzip -q "$name.zip"; else 7z x -y -bd "$name.zip" >/dev/null; fi; else tar -xzf "$name.tar.gz"; fi
           exe=encantis; [ -f "$name.zip" ] && exe=encantis.exe
           echo "BIN=$PWD/$name/$exe" >> "$GITHUB_ENV"
       - name: Run
