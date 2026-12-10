@@ -5086,6 +5086,11 @@ describe('inferred variables', () => {
     const none = 'none takes its type from where it is used: give it one, as in let p: ?*u8 = none'
     expect(errs('func f() {\n let a = &[none]\n}')).toEqual([none])
     expect(errs('global a = &[none]')).toEqual([none])
+    expect(errs('func f() {\n let a = [(none, 1)]\n}')).toEqual([none])
+    expect(errs('global a = [(none, 1)]')).toEqual([none])
+    // a constant laid out is of its default type, which has to hold it
+    expect(errs('func f() -> i64 {\n let a = &9223372036854775808\n return a.*\n}')).toEqual(['cannot assign int(9223372036854775808) to i64'])
+    expect(errs('func f() -> i64 {\n let a = &(9223372036854775808, 1)\n return a.1\n}')).toEqual(['cannot assign int(9223372036854775808) to i64'])
   })
 
   test('a variable is the widest type its typed uses accept', () => {

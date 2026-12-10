@@ -74,6 +74,21 @@ export func handed(cb: (Box(u32, hash)) -> u32) {
   let g = cb
 }
 
+// A struct of the module whose fields are the same but given the function
+// at another field is not it
+type Left = (a: Box(u32, hash), b: (x: u32))
+export func sides(p: (a: (x: u32), b: Box(u32, hash)), q: Left) -> u32 {
+  let y = p
+  return unbox(y.b) + q.b.x
+}
+
+// An optional of a type of the module is written as one
+type Pt = Ptr(u32, hash)
+export func maybe(p: ?Ptr(u32, hash), hash: u32) -> u32 {
+  let q = p
+  return hash
+}
+
 data cell = mut 7:u32
 
 test "brands" {

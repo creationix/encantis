@@ -10443,7 +10443,8 @@ class CheckContext {
     // field, by name where it has names (see settleTuples).
     if (expr.kind === 'ArrayExpr' && to.kind === 'array' && from.kind === 'comptime_array') {
       const element = this.peelArraySize(to)
-      if (unwrap(element).kind !== 'tuple') return
+      // (a field no row gives a type, (none, 1), has none to meet)
+      if (unwrap(element).kind !== 'tuple' || holdsRefused(unwrap(element))) return
       for (const value of expr.elements) {
         const own = this.exprTypes.get(value)
         if (ungrouped(value).kind === 'TupleExpr') this.checkExpr(value, element)
@@ -10726,6 +10727,10 @@ class CheckContext {
           if (settled && litExpr.kind === 'TupleExpr' && holdsComptimeArray(operandType)) {
             return this.checkExpr(expr, pointer(this.concretize(operandType), writtenMut(litExpr)))
           }
+          // A constant laid out is of its default type, which has to hold
+          // it: &9223372036854775808 is no *i64
+          const constant = unwrap(operandType)
+          if (settled && (isComptimeNumber(constant) || constant.kind === 'tuple')) this.typeDefault(litExpr, this.concretize(operandType), operandType)
           const arrType: ArrayRT = { kind: 'array', element: operandType, sizes: [1] }
           // &literal is a constant cell, which may share its bytes with an
           // equal one; &mut literal a writable one of its own.
@@ -11763,6 +11768,9 @@ class CheckContext {
     // that does fits wherever it is used, and says nothing of the others.
     const own = settled.filter((t) => !holdsRefused(t))
     if (odd) return this.unifyTypes(own.length > 0 ? own : settled)
+    // (a field no tuple gives a type, a none alone, is met by nothing: that
+    // none is refused where the function ends)
+    if (holdsRefused(type)) return type
     for (const [i, element] of elements.entries()) if (!unresolved(types[i])) this.coerce(element, types[i], type)
     return type
   }

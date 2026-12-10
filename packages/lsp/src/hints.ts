@@ -14,7 +14,7 @@
 import { type CallExpr, type Expr, type LetPattern, type Module, partBinding, type Pattern } from '@encantis/compiler/ast';
 import { isRefusedType, namedPartAt, type TypeCheckResult } from '@encantis/compiler/checker';
 import { bindingTypeAt } from '@encantis/compiler/instances';
-import { brandOf, named, type ResolvedType, typeEquals, typeToString, unwrap } from '@encantis/compiler/types';
+import { brandOf, canonicalKey, isOptional, named, type ResolvedType, typeToString, unwrap, unwrapOptional } from '@encantis/compiler/types';
 import { formatLine } from '@encantis/compiler/formatter';
 import type { MetaOutput } from '@encantis/compiler/meta';
 import { type InlayHint, InlayHintKind, type Position } from 'vscode-languageserver/lib/common/api';
@@ -194,8 +194,15 @@ function namer(check: TypeCheckResult): (type: ResolvedType) => string {
     // struct of its fields is it)
     const brand = holdsBrand(type);
     if (brand) {
-      const alias = aliases.find(([, t]) => typeEquals(t, type));
+      // (the same type with each function where it is: a key of it, as
+      // typeEquals takes a plain struct for any application of its fields)
+      const key = canonicalKey(type);
+      const alias = aliases.find(([, t]) => canonicalKey(t) === key);
       if (alias) return named(alias[0], unwrap(type));
+      // (or an optional of one: ?P for a ?Ptr(u32, hash))
+      const some = isOptional(type) ? canonicalKey(unwrapOptional(type)) : null;
+      const of = some && aliases.find(([, t]) => canonicalKey(t) === some);
+      if (of) return named(`?${of[0]}`, unwrap(type));
       if (type.kind === 'named' && known(type.name) && (type.brand || check.symbols.get(type.name)?.kind === 'type')) return type;
     }
     const shape = unwrap(type);
