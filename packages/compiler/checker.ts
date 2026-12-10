@@ -3372,6 +3372,19 @@ class CheckContext {
     // and so nothing for the name to point at. Single quotes are codepoints,
     // which no slice is, whatever their number.
     const literal = value.kind === 'AnnotationExpr' ? ungrouped(value.expr) : value
+    // A pointer written on the value as well is the value's, and is given
+    // for the one declared as any value is: "ABCD":*[4]u8 is no *[1]u32
+    if (declaredType && value.kind === 'AnnotationExpr') {
+      const written = this.resolveType(value.type)
+      const kind = unwrap(written).kind
+      const declared = unwrap(declaredType)
+      // (or the value of the cell: none:?[]u8 for a *?[]u8)
+      const ofCell = declared.kind === 'pointer' && typeAssignable(declared.pointee, written)
+      if ((kind === 'pointer' || kind === 'slice') && unwrap(written) !== RECOVERY && !ofCell && !typeAssignable(declaredType, written)) {
+        this.error(value.span.start, `cannot assign ${typeToString(written)} to ${typeToString(declaredType)}`)
+        return
+      }
+    }
     const literalType = declaredType ?? (value.kind === 'AnnotationExpr' ? inferredType : null)
     const codepoints = quotedCodepoints(literal)
     if (codepoints && literalType && wantsAddress(literalType)) {
@@ -7067,7 +7080,7 @@ class CheckContext {
     // own: `mut (mut 5, 3)` lays out two cells.)
     if (cellKind && shape.kind === 'pointer' && writtenMut(cellLiteral) && !this.filling.has(cellLiteral)) {
       const cell = (shape as PointerRT).pointee
-      this.refuseOtherLayout(cellLiteral, cell, expected, errorContext ? `${errorContext}: ` : '')
+      this.refuseOtherLayout(expr, cell, expected, errorContext ? `${errorContext}: ` : '')
       const said = this.errorsReported
       this.filling.add(cellLiteral)
       try {
@@ -17273,14 +17286,13 @@ function holdsEnum(type: ResolvedType): ResolvedType | null {
 // struct (a pointer or a slice field), or an extern struct with padding,
 // which is zeros (9.6). (An address a string is given for by itself is
 // refused where strings are.)
-function notBytes(type: ResolvedType, inStruct = false): ResolvedType | null {
+function notBytes(type: ResolvedType, inStruct = false, inRow = false): ResolvedType | null {
   const t = unwrap(type)
-  if (t.kind === 'pointer' || t.kind === 'slice') return inStruct ? type : null
-  // Rows of addresses: each a struct of them, as far as bytes go
-  if (t.kind === 'array' && unwrap(t.element).kind === 'array') return notBytes(t.element, true)
+  if (t.kind === 'pointer' || t.kind === 'slice') return inStruct || inRow ? type : null
   // Elements by themselves are integers; a struct's fields fixed-width numbers
   if (t.kind === 'primitive' && !inStruct && (t.name === 'f32' || t.name === 'f64')) return type
-  if (t.kind === 'array') return notBytes(t.element, inStruct)
+  // (Rows of addresses are addresses as much as a struct's fields are)
+  if (t.kind === 'array') return notBytes(t.element, inStruct, inRow || unwrap(t.element).kind === 'array')
   if (t.kind === 'tuple') {
     const fields = t.fields.reduce((n, f) => n + (byteSize(f.type) ?? 0), 0)
     if (t.extern && byteSize(t) !== fields) return type

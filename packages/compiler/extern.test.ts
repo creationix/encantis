@@ -441,3 +441,44 @@ export func f() -> u32 => (&box.p[1]) as u32`))
     expect(errorsOf('data x: *[1][1]*u8 = "ABCD"')).toEqual([expect.stringContaining('cannot use a string literal as *u8')])
   })
 })
+
+describe('found in the ninth review', () => {
+  test('a mut cell written with its struct keeps its layout', () => {
+    expect(errorsOf(`type E = extern (a: u8, b: u32)
+type P = (a: u8, b: u32)
+type Box = (p: *mut P)
+data box: *Box = (p: mut (1, 42):E)`)).toEqual([expect.stringContaining('cannot convert *E to *mut P')])
+  })
+
+  test('a string is no rows of floats', () => {
+    expect(errorsOf('data a: *[1][1]f32 = "ABCD"')).toEqual([expect.stringContaining('cannot use a string literal as f32')])
+  })
+
+  test('a named array type is an array where an element is stored and checked', async () => {
+    const { instance } = await WebAssembly.instantiate(await wasmOfSource(`type Box = (p: *Row)
+type Row = [2]u32
+type Ptrs = (p: *Pair)
+type Pair = [2]*u32
+data n: *u32 = 42
+data row: *[2]*u32 = [n, n]
+data ptrs: *Ptrs = (p: row)
+export func f(x: u32) -> u32 {
+  let b: *Box = &(p: &[x, 2])
+  return b.p[0]
+}
+export func g(i: u32) -> u32 {
+  if let p = ptrs.p[i] { return p.* }
+  return 0
+}`))
+    const e = instance.exports as Record<string, (x: number) => number>
+    expect([e.f(1), e.g(1), e.g(2)]).toEqual([1, 42, 0])
+  })
+})
+
+test('a pointer written on a data value is given for the one declared (#447)', () => {
+  expect(errorsOf('data q: *[1]u32 = "ABCD":*[4]u8')).toEqual(['cannot assign *[4]u8 to *[1]u32'])
+  expect(errorsOf(`type E = extern (a: u8, b: u32)
+type P = (a: u8, b: u32)
+data q: *[1]E = [(1, 2)]:*[1]P`)).toEqual([expect.stringContaining('cannot assign *[1]P to *[1]E')])
+  expect(errorsOf('data s: []u8 = "abc":*[3]u8')).toEqual([])
+})

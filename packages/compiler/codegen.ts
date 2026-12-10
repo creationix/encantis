@@ -2501,9 +2501,9 @@ function checkedIndexToWat(expr: AST.IndexExpr, type: ResolvedType, ctx: Codegen
       base = `(local.get ${ptr})`
       len = `(local.get ${length})`
     }
-  } else if (u?.kind === 'pointer' && u.pointee.kind === 'array' && typeof u.pointee.sizes?.[0] === 'number') {
+  } else if (u?.kind === 'pointer' && unwrap(u.pointee).kind === 'array' && typeof (unwrap(u.pointee) as RT.ArrayRT).sizes?.[0] === 'number') {
     base = keep(obj)
-    len = `(i32.const ${u.pointee.sizes[0]})`
+    len = `(i32.const ${(unwrap(u.pointee) as RT.ArrayRT).sizes?.[0]})`
   } else {
     throw new Error(`Cannot check this index at offset ${expr.span.start}`)
   }
@@ -3382,7 +3382,7 @@ function emitRuntimeSlots(expr: AST.ArrayExpr | AST.RepeatExpr, ref: { ptr: numb
   if (!type) return ''
   // Get the element type to determine stride
   const elemType = type.kind === 'slice' ? type.element
-    : type.kind === 'pointer' && type.pointee.kind === 'array' ? packedRow(type.pointee)
+    : type.kind === 'pointer' && unwrap(type.pointee).kind === 'array' ? packedRow(unwrap(type.pointee) as RT.ArrayRT)
     : null
   if (!elemType) return ''
   const parts: string[] = []
