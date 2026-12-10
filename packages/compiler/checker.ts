@@ -3494,6 +3494,12 @@ class CheckContext {
       // Use checkExpr to propagate element types and register the data literal
       // checkExpr's data literal path handles pendingLiterals, dataId, and element checking
       const reported = this.errors.length
+      // With no type written, an empty literal in it has none to write, and
+      // a repeated constant meets the element type: [9223372036854775808; 2]
+      // is no [2]i64
+      const pointee = unwrap(ptrType).kind === 'pointer' ? (unwrap(ptrType) as PointerRT).pointee : null
+      if (!declaredType && emptyArrayIn(literal)) this.error(value.span.start, 'cannot infer element type of empty array literal')
+      else if (!declaredType && pointee && literal.kind === 'RepeatExpr') this.typeDefault(literal, this.concretize(pointee), inferredType)
       this.layOut(() => this.checkExpr(dataLiteral.expr, ptrType))
       // Unless checking it found something wrong already, such as a row of a
       // table that isn't constant.
@@ -6376,8 +6382,16 @@ class CheckContext {
     scope.symbols.set(name, sym)
     this.registerVar(sym, name, defAt)
     this.types.set(typeKey(defAt, 'Binding'), type)
+    this.keepBrand(defAt, type)
     this.recordDefinition(name, defAt, sym)
     this.noteVariable(defAt, name, type)
+  }
+
+  // A binding of a type given functions keeps it as it is, for the names
+  // the editor shows it by (the type of a binding is kept with no brand)
+  private keepBrand(at: number, type: ResolvedType): void {
+    if (holdsBrand(type)) this.brandedBindings.set(at, type)
+    else this.brandedBindings.delete(at)
   }
 
   bindPattern(pattern: AST.Pattern, type: ResolvedType): void {
@@ -6404,8 +6418,7 @@ class CheckContext {
         this.registerVar(sym, pattern.name, pattern.span.start)
         this.letAt.set(sym, pattern.span.start)
         this.types.set(typeKey(pattern.span.start, pattern.kind), type)
-        if (holdsBrand(type)) this.brandedBindings.set(pattern.span.start, type)
-        else this.brandedBindings.delete(pattern.span.start)
+        this.keepBrand(pattern.span.start, type)
         this.recordDefinition(pattern.name, pattern.span.start, sym)
         this.noteVariable(pattern.span.start, pattern.name, type)
         break
@@ -6514,6 +6527,7 @@ class CheckContext {
     this.registerVar(sym, varName, at)
     this.letAt.set(sym, at)
     this.types.set(typeKey(at, 'Binding'), type)
+    this.keepBrand(at, type)
     this.recordDefinition(varName, at, sym)
     this.noteVariable(at, varName, type)
   }
@@ -10701,8 +10715,8 @@ class CheckContext {
           // slices), as it is where a pointer to that type is wanted: its
           // elements meet that type, and the ones known only when the
           // program runs are stored into its cell.
-          // (One that is wrong already is refused as it is.)
-          const settled = this.errorsReported === said
+          // (One that is wrong already, or holds a none of no type, is refused as it is.)
+          const settled = this.errorsReported === said && !holdsRefused(operandType)
           if (settled && (litExpr.kind === 'ArrayExpr' || litExpr.kind === 'RepeatExpr') && operandType.kind === 'comptime_array') {
             const cell = this.concretize(operandType)
             if (unwrap(cell).kind === 'array') return this.checkExpr(expr, pointer(cell, writtenMut(litExpr)))
@@ -16345,13 +16359,13 @@ function plainPointerIn(t: ResolvedType, seen = new Set<ResolvedType>()): Resolv
 
 // Whether a value is or holds an empty array literal, `[]`, or the address
 // of one, `&[]`, also as an element of a tuple literal, `(&[], 1)`, of an
-// array literal made of them, `[[]; 2]`, or as what every branch of an if gives:
+// array literal, `[[], [1]]` or `[[]; 2]`, or as what every branch of an if gives:
 // a value whose type no one can write
 function emptyArrayIn(expr: AST.Expr): boolean {
   const e = ungrouped(expr)
   if (e.kind === 'IfExpr') return branchTails(e).length > 0 && branchTails(e).every(emptyArrayIn)
   if (e.kind === 'UnaryExpr' && e.op === '&') return emptyArrayIn(e.operand)
-  if (e.kind === 'ArrayExpr') return e.elements.every(emptyArrayIn)
+  if (e.kind === 'ArrayExpr') return e.elements.length === 0 || e.elements.some(emptyArrayIn)
   if (e.kind === 'RepeatExpr') return emptyArrayIn(e.value)
   return e.kind === 'TupleExpr' && e.elements.some((arg) => {
     const value = argValue(arg)
@@ -16360,7 +16374,8 @@ function emptyArrayIn(expr: AST.Expr): boolean {
 }
 
 // Whether a type is or holds an application of a generic type given
-// functions, behind a pointer, in a slice, an array or a field
+// functions, behind a pointer, in a slice, an array, a field or a function's
+// parameter or result
 function holdsBrand(type: ResolvedType, seen = new Set<ResolvedType>()): boolean {
   if (seen.has(type)) return false
   seen.add(type)
@@ -16374,6 +16389,8 @@ function holdsBrand(type: ResolvedType, seen = new Set<ResolvedType>()): boolean
       return holdsBrand(u.element, seen)
     case 'tuple':
       return u.fields.some((f) => holdsBrand(f.type, seen))
+    case 'func':
+      return [...u.params, ...u.returns].some((f) => holdsBrand(f.type, seen))
     default:
       return false
   }

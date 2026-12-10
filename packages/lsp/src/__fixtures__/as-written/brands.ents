@@ -48,6 +48,32 @@ export func colored(cb: (Color) -> u32) {
   let g = cb
 }
 
+// A result that is one tuple is written in parentheses of its own
+export func paired(cb: () -> ((u32, u32))) {
+  let g = cb
+}
+
+// A part of a pattern, a struct of the module of the same fields, a pointer
+// a type of the module is, a function's parameter: each keeps the functions
+func unbox(comptime K: type, comptime h: (K) -> u32, b: Box(K, h)) -> u32 => h(b.x)
+export func part(p: (v: Box(u32, hash))) -> u32 {
+  let (v:) = p
+  return unbox(v)
+}
+type Plain = (inner: (x: u32))
+export func inPlain(p: (inner: Box(u32, hash)), q: Plain) -> u32 {
+  let a = p
+  return unbox(a.inner) + q.inner.x
+}
+type P = *Box(u32, hash)
+export func pointed(p: *Box(u32, hash), hash: u32) -> u32 {
+  let a = p
+  return a.x + hash
+}
+export func handed(cb: (Box(u32, hash)) -> u32) {
+  let g = cb
+}
+
 data cell = mut 7:u32
 
 test "brands" {

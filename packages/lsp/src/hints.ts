@@ -190,13 +190,16 @@ function namer(check: TypeCheckResult): (type: ResolvedType) => string {
     // binding: by a name of this module that is that type (type Hashed =
     // Box(u32, hash)), or else by its own, the application as written
     // (Box(u32, hash)); never by a name only its fields fit
-    if (type.kind === 'named' && holdsBrand(type)) {
+    // (Box(u32, hash), *Box(u32, hash), (inner: Box(u32, hash)): no plain
+    // struct of its fields is it)
+    const brand = holdsBrand(type);
+    if (brand) {
       const alias = aliases.find(([, t]) => typeEquals(t, type));
       if (alias) return named(alias[0], unwrap(type));
-      if (known(type.name) && (type.brand || check.symbols.get(type.name)?.kind === 'type')) return type;
+      if (type.kind === 'named' && known(type.name) && (type.brand || check.symbols.get(type.name)?.kind === 'type')) return type;
     }
     const shape = unwrap(type);
-    const candidates = [...(names.get(typeToString(structure(shape))) ?? [])].filter((c) => known(c) && !branded.has(c));
+    const candidates = brand ? [] : [...(names.get(typeToString(structure(shape))) ?? [])].filter((c) => known(c) && !branded.has(c));
     const own = type.kind === 'named' && candidates.includes(type.name) ? type.name : candidates[0];
     if (own) return named(own, shape);
     if (seen.has(shape)) return type;
@@ -251,7 +254,8 @@ function asWritten(shown: string): string {
 }
 
 // Whether a type is or holds an application of a generic type given
-// functions, behind a pointer, in a slice, an array or a field
+// functions, behind a pointer, in a slice, an array, a field or a function's
+// parameter or result
 function holdsBrand(type: ResolvedType, seen = new Set<ResolvedType>()): boolean {
   if (seen.has(type)) return false;
   seen.add(type);
@@ -259,6 +263,7 @@ function holdsBrand(type: ResolvedType, seen = new Set<ResolvedType>()): boolean
   const u = unwrap(type);
   if (u.kind === 'pointer') return holdsBrand(u.pointee, seen);
   if (u.kind === 'slice' || u.kind === 'array') return holdsBrand(u.element, seen);
+  if (u.kind === 'func') return [...u.params, ...u.returns].some((f) => holdsBrand(f.type, seen));
   return u.kind === 'tuple' && u.fields.some((f) => holdsBrand(f.type, seen));
 }
 

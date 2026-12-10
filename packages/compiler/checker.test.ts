@@ -5077,6 +5077,15 @@ describe('inferred variables', () => {
     expect(errs('data a = 9223372036854775808')).toEqual(['cannot assign int(9223372036854775808) to i64'])
     // and a constant repeated is checked against the element type it is given
     expect(errs('func f() -> i64 {\n let a = [9223372036854775808; 2]\n return a[0]\n}')).toEqual(['cannot assign int(9223372036854775808) to i64'])
+    // also in a data's value, and there an empty one has no type either
+    expect(errs('data a = [9223372036854775808; 2]')).toEqual(['cannot assign int(9223372036854775808) to i64'])
+    expect(errs('data a = [[]; 2]')).toEqual(['cannot infer element type of empty array literal'])
+    // an empty row beside one that is not is no array of one type
+    expect(errs('func f() {\n let a = &[[], [1]]\n}')).toEqual(['cannot infer element type of empty array literal'])
+    // and a none laid out with nothing to type it has no type
+    const none = 'none takes its type from where it is used: give it one, as in let p: ?*u8 = none'
+    expect(errs('func f() {\n let a = &[none]\n}')).toEqual([none])
+    expect(errs('global a = &[none]')).toEqual([none])
   })
 
   test('a variable is the widest type its typed uses accept', () => {

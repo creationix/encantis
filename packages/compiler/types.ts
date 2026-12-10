@@ -1436,9 +1436,12 @@ export function typeToString(t: ResolvedType, opts?: { compact?: boolean }): str
           ? '()'
           : `(${t.params.map((f) => fieldToString(f, opts)).join(sep)})`
       if (t.returns.length === 0) return compact ? `${params}->()` : `func${params}`
+      // (one result that is a tuple written out is in parentheses of its
+      // own: () -> ((u32, u32)) is no () -> (u32, u32), of two results)
+      const one = t.returns.length === 1 && t.returns[0].name === null ? t.returns[0].type : null
       const returns =
-        t.returns.length === 1 && t.returns[0].name === null
-          ? typeToString(t.returns[0].type, opts)
+        one && !(one.kind === 'tuple' && !one.extern)
+          ? typeToString(one, opts)
           : `(${t.returns.map((f) => fieldToString(f, opts)).join(sep)})`
       return compact ? `${params}${arrow}${returns}` : `func${params}${arrow}${returns}`
     }
