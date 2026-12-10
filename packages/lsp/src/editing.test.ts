@@ -854,6 +854,18 @@ export func g(p: (x: u8)) -> u8 {
     expect(labels.map((h) => h.label)).toEqual([': Local', ': []Local', ': (myField: Local, n: i32)'])
   })
 
+  test("a generic type is named as this module writes it, not by another module's names", async () => {
+    const lib = 'file:///ws/box.ents'
+    const main = 'file:///ws/main.ents'
+    const libText = 'type Secret = (x: u8)\nexport func Box(comptime T: type) -> type => (item: T)\nexport func make() -> Box(Secret) => (item: (x: 1))\n'
+    const mainText = 'type Local = (x: u8)\ntype Secret = i32\nimport "./box" "Box" func Box(comptime T: type) -> type\nimport "./box" "make" func make() -> Box(Local)\nexport func f() -> u8 {\n  let v = make()\n  return v.item.x\n}\n'
+    const files = new Map([[pathOf(lib) as string, libText], [pathOf(main) as string, mainText]])
+    const s = server({ findFiles: async () => [lib, main], readFile: async (path) => files.get(path) ?? null })
+    await s.open(main, mainText)
+    const labels = s.ask<{ label: string }[]>('onInlayHint', { textDocument: { uri: main }, range: { start: { line: 0, character: 0 }, end: { line: 9, character: 0 } } })
+    expect(labels.map((h) => h.label)).toEqual([': Box(Local)'])
+  })
+
   test('only in the lines asked for', async () => {
     expect(await hinted(text, text, { start: { line: 6, character: 0 }, end: { line: 7, character: 0 } })).toEqual(['for i⟨: u32⟩ in n {'])
   })

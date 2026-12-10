@@ -1,0 +1,17 @@
+// A type given functions keeps them in its hint, also where it is a pointer
+// or is behind one
+
+func Ptr(comptime K: type, comptime h: (K) -> u32) -> type => *K
+func hash(v: u32) -> u32 => v
+func get(comptime K: type, comptime h: (K) -> u32, p: Ptr(K, h)) -> u32 => h(p.*)
+
+export func direct(p: Ptr(u32, hash)) -> u32 {
+  let a = p
+  return get(a)
+}
+
+data cell = mut 7:u32
+
+test "brands" {
+  assert direct(cell) == 7
+}

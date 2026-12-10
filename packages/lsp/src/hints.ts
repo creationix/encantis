@@ -41,7 +41,7 @@ export function inlayHints(source: HintSource, from: number, to: number, positio
   // The type of the name bound at an offset: as the checker resolved it,
   // which keeps the names of types (Vec(Cell)), or else as the meta has it
   const typeAt = (offset: number): string | null => {
-    const resolved = bindingTypeAt(check, offset);
+    const resolved = check.brandedBindings.get(offset) ?? bindingTypeAt(check, offset);
     // A refused value has no type to show.
     if (isRefusedType(resolved)) return null;
     let shown: string | null = resolved ? written(resolved) : null;
@@ -143,7 +143,7 @@ export function inlayHints(source: HintSource, from: number, to: number, positio
 // generic's body, whose names are of a type in each instance); hover shows
 // a variable so
 export function bindingShown(check: TypeCheckResult, offset: number): string | null {
-  const resolved = bindingTypeAt(check, offset);
+  const resolved = check.brandedBindings.get(offset) ?? bindingTypeAt(check, offset);
   return resolved && !isRefusedType(resolved) ? namer(check)(resolved) : null;
 }
 
@@ -169,8 +169,8 @@ function namer(check: TypeCheckResult): (type: ResolvedType) => string {
   };
   for (const [name, symbol] of check.symbols) {
     if (symbol.kind === 'type') add(name, symbol.type);
-    else if (symbol.kind === 'typefunc') for (const applied of symbol.cache.values()) add(typeToString(applied), applied);
   }
+  for (const [name, applied] of check.appliedHere) add(name, applied);
   // A name whose types are all names of this module (Vec(Cell), not Vec(Pt)
   // of the module that declares Vec)
   // (a name is a word of its own: no field's name, myField, has one in it)
@@ -178,6 +178,8 @@ function namer(check: TypeCheckResult): (type: ResolvedType) => string {
   // The type with each part that a name of the module fits under that name:
   // the part itself, or what a pointer, a slice, an array or a field holds
   const local = (type: ResolvedType, seen: Set<ResolvedType>): ResolvedType => {
+    // (an application given functions is written as it is, by its name)
+    if (type.kind === 'named' && type.brand && known(type.name)) return type;
     const shape = unwrap(type);
     const candidates = [...(names.get(typeToString(structure(shape))) ?? [])].filter(known);
     const one = candidates.length === 1 || !candidates.some((c) => branded.has(c));

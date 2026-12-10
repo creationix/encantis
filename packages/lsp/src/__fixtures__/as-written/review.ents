@@ -26,6 +26,35 @@ export func sized(a: u8, b: u16) -> u32 {
   return n
 }
 
+// ... also where another function asks for the same instance again
+export func sizedAgain(a: u8, b: u16) -> u32 {
+  let v = a
+  let n = size(v)
+  v = b
+  return n
+}
+
+// Variables of constants copied to each other and on to a float variable
+// are floats, whichever let is first
+export func cycleA() -> f64 {
+  let a = 1
+  let b = 2
+  let d = 3.5
+  d = b
+  b = a
+  a = b
+  return (a / 2) as f64
+}
+export func cycleB() -> f64 {
+  let b = 2
+  let a = 1
+  let d = 3.5
+  d = b
+  b = a
+  a = b
+  return (a / 2) as f64
+}
+
 // An inferred variable's value is checked against its type, as a written
 // one's is: an if gives an i64 from each branch
 export func branched(p: bool, x: u8) -> i64 {
@@ -111,6 +140,9 @@ export func either(x: u8, flag: bool) -> i32 {
 }
 
 test "review" {
+  assert sizedAgain(1, 2) == 2
+  assert cycleA() == 0.5
+  assert cycleB() == 0.5
   assert halfA(2) == 0.5
   assert halfB(2) == 0.5
   assert nested(255) == 0

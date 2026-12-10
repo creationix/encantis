@@ -244,6 +244,7 @@ describe('types are solved as if written: each program, with its inlay hints wri
     order: readFileSync(join(import.meta.dir, '__fixtures__/as-written/order.ents'), 'utf8'),
     patterns: readFileSync(join(import.meta.dir, '__fixtures__/as-written/patterns.ents'), 'utf8'),
     review: readFileSync(join(import.meta.dir, '__fixtures__/as-written/review.ents'), 'utf8'),
+    brands: readFileSync(join(import.meta.dir, '__fixtures__/as-written/brands.ents'), 'utf8'),
   }
   for (const [name, text] of Object.entries(programs)) {
     test(name, async () => {

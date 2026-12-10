@@ -520,6 +520,15 @@ export interface TypeCheckResult {
   // a generic's body names the field of each instance, which may be more than
   // one. A variant pattern is not counted: it compares no field yet.
   fieldNames: Map<number, { file: string | null; offset: number }[]>
+  // The type of a name a let binds where it is an application of a generic
+  // type given functions, Ptr(u32, hash), by its offset: the types above are
+  // resolved to their structure, which drops the functions, and the editor
+  // shows the type that keeps them
+  brandedBindings: Map<number, ResolvedType>
+  // The applications of generic types this module writes, its own or
+  // imported, by how they read (Box(Local)): what each name means here.
+  // (Another module's application, Box(Secret), names its own types.)
+  appliedHere: Map<string, ResolvedType>
   // Literals that need data section serialization (for codegen)
   literals: PendingLiteral[]
   // The instances of this module's generic functions, in the order they were
@@ -856,6 +865,8 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     symbolRefs: ctx.symbolRefs,
     symbolDefOffsets: ctx.symbolDefOffsets,
     fieldNames: ctx.fieldNames(),
+    brandedBindings: ctx.brandedBindings,
+    appliedHere: ctx.appliedHere,
     literals: ctx.pendingLiterals,
     instances: ctx.instances.map(instanceInfo),
     applications: ctx.applications,
@@ -6370,6 +6381,8 @@ class CheckContext {
         this.registerVar(sym, pattern.name, pattern.span.start)
         this.letAt.set(sym, pattern.span.start)
         this.types.set(typeKey(pattern.span.start, pattern.kind), type)
+        if (holdsBrand(type)) this.brandedBindings.set(pattern.span.start, type)
+        else this.brandedBindings.delete(pattern.span.start)
         this.recordDefinition(pattern.name, pattern.span.start, sym)
         this.noteVariable(pattern.span.start, pattern.name, type)
         break
@@ -12729,7 +12742,10 @@ class CheckContext {
     // Vec(u32) are one type, and each reads as it was written.
     const key = `${args.map((a) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? brandKeyOf(a) : canonicalKey(a))).join('|')} ${shown}`
     const cached = settled ? typefunc.cache.get(key) : undefined
-    if (cached) return cached
+    if (cached) {
+      if (cached !== RECOVERY) this.appliedHere.set(shown, cached)
+      return cached
+    }
     // The same application again, inside its own body: the type it makes,
     // which is what it is once the body is resolved.
     const applying = typefunc.applying?.get(key)
@@ -12851,6 +12867,7 @@ class CheckContext {
     }
     if (!listed) probeMade(() => owner.applications.delete(typefunc.decl))
     owner.applications.set(typefunc.decl, applied)
+    if (settled) this.appliedHere.set(shown, resolved)
     return resolved
   }
 
@@ -13566,10 +13583,13 @@ class CheckContext {
     if (existing) {
       this.settling?.asks.add(existing)
       if (existing.retracted) {
-        // (asked for again: it is the program's after all)
+        // (asked for again: it is the program's after all, unless what asks
+        // is again a check with other types, which settles it as it settles
+        // what it makes)
         if (existing.retracted.queued) owner.instanceQueue.push(existing)
         existing.retracted = undefined
         this.firstInstance(existing)
+        this.settling?.made.add(existing)
       }
       requester?.requests.push(existing)
       if (!requester && !this.asked.has(existing)) this.asked.set(existing, { at, told: false })
@@ -13659,6 +13679,9 @@ class CheckContext {
   // are being solved, and those its checks made (settlingTypes); held in an
   // object, which a look does not take back
   private settling: { asks: Set<Instance>; made: Set<Instance> } | null = null
+  readonly brandedBindings = new Map<number, ResolvedType>()
+  // TypeCheckResult.appliedHere
+  readonly appliedHere = new Map<string, ResolvedType>()
 
   // An instance a check of a body made, with types its variables did not
   // settle on, which the body's final check did not ask for: no instance of
@@ -16287,16 +16310,37 @@ function plainPointerIn(t: ResolvedType, seen = new Set<ResolvedType>()): Resolv
 }
 
 // Whether a value is or holds an empty array literal, `[]`, or the address
-// of one, `&[]`, also as an element of a tuple literal, `(&[], 1)`: a value
-// whose type no one can write
+// of one, `&[]`, also as an element of a tuple literal, `(&[], 1)`, or of an
+// array literal made of them, `[[]; 2]`: a value whose type no one can write
 function emptyArrayIn(expr: AST.Expr): boolean {
   const e = ungrouped(expr)
   if (e.kind === 'UnaryExpr' && e.op === '&') return emptyArrayIn(e.operand)
-  if (e.kind === 'ArrayExpr') return e.elements.length === 0
+  if (e.kind === 'ArrayExpr') return e.elements.every(emptyArrayIn)
+  if (e.kind === 'RepeatExpr') return emptyArrayIn(e.value)
   return e.kind === 'TupleExpr' && e.elements.some((arg) => {
     const value = argValue(arg)
     return value !== null && emptyArrayIn(value)
   })
+}
+
+// Whether a type is or holds an application of a generic type given
+// functions, behind a pointer, in a slice, an array or a field
+function holdsBrand(type: ResolvedType, seen = new Set<ResolvedType>()): boolean {
+  if (seen.has(type)) return false
+  seen.add(type)
+  if (brandOf(type)) return true
+  const u = unwrap(type)
+  switch (u.kind) {
+    case 'pointer':
+      return holdsBrand(u.pointee, seen)
+    case 'slice':
+    case 'array':
+      return holdsBrand(u.element, seen)
+    case 'tuple':
+      return u.fields.some((f) => holdsBrand(f.type, seen))
+    default:
+      return false
+  }
 }
 
 // A plain number type: what an inferred variable can be
@@ -16397,6 +16441,15 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   for (const w of vars) {
     for (const f of w.from) if (!f.op) copies.set(f.v, [...(copies.get(f.v) ?? []), w.at])
   }
+  // The variables a variable's copies end in: each it is copied to, or,
+  // for one of constants that is copied on, those its copies end in
+  const endsOf = (at: number, seen: Set<number>): number[] =>
+    (copies.get(at) ?? []).flatMap((w) => {
+      if (seen.has(w)) return []
+      seen.add(w)
+      const on = !typed.has(w) && (copies.get(w) ?? []).some((x) => x !== w)
+      return on ? endsOf(w, seen) : [w]
+    })
   const choose = (v: FlowVar, final: boolean): ResolvedType | null => {
     // A receiver is the type it had where its method call stands
     const receiver = receivers?.get(v.at)
@@ -16408,14 +16461,14 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     v = { ...v, lits: constantsOf(v) }
     const least = meet((ups.get(v.at) ?? []).map((b) => b.type))
     if (least && plainNumber(least) && lows.every((l) => numberWidens(l, least) && sameFamily(l, least)) && fits(v.lits, least)) return stripMax(least)
-    // Constants alone, copied to variables: a type each of them takes, once
-    // they are solved (`let a = 1; let b = a; b < n` with n: u8 makes both
-    // u8s; each of them solved first, whatever the order, unless they are
-    // copied back to it, and `force` is set)
-    const sinks = typed.has(v.at) ? [] : (copies.get(v.at) ?? []).filter((w) => w !== v.at)
+    // Constants alone, copied to variables: a type each variable its copies
+    // end in takes, once they are solved (`let a = 1; let b = a; b < n` with
+    // n: u8 makes both u8s). A copy to a variable of constants that is copied
+    // on goes on through it, so variables copied to each other wait on no one.
+    const sinks = typed.has(v.at) ? [] : endsOf(v.at, new Set([v.at]))
     if (sinks.length > 0) {
       const into = sinks.flatMap((w) => solved.get(w) ?? [])
-      if (!final || (into.length < sinks.length && !force)) return null
+      if (!final || into.length < sinks.length) return null
       const most = meet(into)
       if (most && plainNumber(most) && fits(v.lits, most)) return stripMax(most)
     }
@@ -16432,7 +16485,6 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     const floatsFirst = v.lits.map((l) => l.type).sort((x, y) => Number(unwrap(y).kind === 'comptime_float') - Number(unwrap(x).kind === 'comptime_float'))
     return v.lits.length > 0 ? defaults(floatsFirst) : v.given
   }
-  let force = false
   for (let round = 0, final = false; round <= 2 * vars.length + 2; round++) {
     let changed = false
     for (const v of vars) {
@@ -16444,12 +16496,7 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
         changed = true
       }
     }
-    if (!changed && final) {
-      // (variables copied to each other, waiting on each other: each takes
-      // what is solved of the others)
-      if (force || vars.every((v) => solved.has(v.at))) break
-      force = true
-    }
+    if (!changed && final) break
     if (!changed) final = true
   }
   return solved
