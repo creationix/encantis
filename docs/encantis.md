@@ -793,7 +793,7 @@ cannot use a string literal as Dir values — an enum's tag names a variant, and
 
 <!-- spec:end -->
 
-A string's bytes fill plain integer elements only (and fixed-width numbers in structs of them).
+A string's bytes fill plain integer elements only (and fixed-width numbers in structs of them): never an address (a pointer or slice field), nor an `extern` struct with padding, whose padding is zeros ([C Layout](#c-layout-extern)).
 
 A string is never a character: next to a number, given for one or matched against one it is an error, which shows how the character is written (`'==' cannot be applied to u8 and a string — a string is bytes in memory, not a character: a character is written in single quotes ('a')`).
 

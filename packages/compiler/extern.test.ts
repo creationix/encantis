@@ -352,3 +352,33 @@ export func f() -> u32 => 1`,
   }, { 'a!': () => 0, 'a!%host': () => 0, 'a!!host': () => 0 })
   expect((exports.f as () => number)()).toBe(1)
 })
+
+describe('found in the sixth review', () => {
+  test('a pointer to an array type declared further down steps by its element', async () => {
+    const { instance } = await WebAssembly.instantiate(await wasmOfSource(`type E = extern (a: u8, b: u32)
+type Box = extern (p: *Row)
+type Row = [2]E
+data a: *[2]E = [(1, 42), (2, 43)]
+data box: *Box = (p: a)
+export func f() -> u32 => box.p[1].b`))
+    expect((instance.exports.f as () => number)()).toBe(43)
+  })
+
+  test('a constructor laid out in a cell is the struct it names', () => {
+    const errors = errorsOf(`type E = extern (a: u8, b: u32)
+type P = (a: u8, b: u32)
+func offset(p: *P) -> u32 => 0
+func f() -> u32 => offset(&E(1, 42))
+func g() -> u32 => offset(&P(1, 42))`)
+    expect(errors).toEqual([expect.stringContaining('cannot convert *E to *P')])
+  })
+
+  test('a string fills no address and no padding', () => {
+    expect(errorsOf(`type E = extern (p: *u8)
+data x: *[1]E = "ABCD"`)).toEqual([expect.stringContaining('cannot use a string literal as *u8')])
+    expect(errorsOf(`type E = extern (a: u8, b: u32)
+data e: *[1]E = "ABCDEFGH"`)).toEqual([expect.stringContaining('cannot use a string literal as E')])
+    expect(errorsOf(`type E = extern (a: u32, b: u32)
+data e: *[1]E = "ABCDEFGH"`)).toEqual([])
+  })
+})

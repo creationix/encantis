@@ -2432,9 +2432,10 @@ function indexOffset(object: AST.Expr, base: string, index: string, ctx: Codegen
   if (arrayType) {
     if (arrayType.kind === 'slice' || arrayType.kind === 'array') {
       elemSize = byteSize(arrayType.element) ?? 1
-    } else if (arrayType.kind === 'pointer' && arrayType.pointee.kind === 'array') {
+    } else if (arrayType.kind === 'pointer' && unwrap(arrayType.pointee).kind === 'array') {
       // Multi-dim *[N,M]T: stride is the full inner dimension size, not just the element
-      const innerArray = arrayType.pointee
+      // (under its name as well: *Row for Row = [2]E)
+      const innerArray = unwrap(arrayType.pointee) as RT.ArrayRT
       if (innerArray.sizes && innerArray.sizes.length > 1) {
         const innerSizes = innerArray.sizes.slice(1)
         const innerTotal = innerSizes.reduce((a: number, b) => a * (typeof b === 'number' ? b : 1), 1)

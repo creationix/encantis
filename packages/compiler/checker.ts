@@ -3755,6 +3755,19 @@ class CheckContext {
     return sym?.kind === 'type' && unwrap(sym.type).kind === 'tuple'
   }
 
+  // A constructor laid out in a cell is laid out as the struct it names: one
+  // given for a pointer to a struct laid out apart (an extern one for a
+  // packed one, or the other way) is that pointer, which is not the other.
+  private refuseOtherLayout(operand: AST.Expr, cell: ResolvedType, expected: ResolvedType, prefix: string): void {
+    if (operand.kind !== 'CallExpr' || operand.callee.kind !== 'IdentExpr' || !this.isConstructor(operand)) return
+    const sym = this.lookup(operand.callee.name)
+    if (sym?.kind !== 'type') return
+    const made = unwrap(sym.type)
+    const want = unwrap(cell)
+    if (made.kind !== 'tuple' || want.kind !== 'tuple' || !!made.extern === !!want.extern) return
+    this.error(operand.span.start, `${prefix}cannot convert *${operand.callee.name} to ${typeToString(expected)}: an extern struct and a packed one are laid out apart in memory`)
+  }
+
   // What a literal laid out in memory for `expected` holds: its elements,
   // the literals it lays out apart, its count.
   // A literal's address is no !*T: only nullable() converts into one, which
@@ -3783,7 +3796,9 @@ class CheckContext {
         ? `${prefix}cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])`
         : holdsEnum(bytes)
           ? `${prefix}cannot use a string literal as ${typeToString(holdsEnum(bytes)!)} values — an enum's tag names a variant, and a string's bytes are any byte; write the variants as an array literal ([${variantNames(holdsEnum(bytes)!)}])`
-          : null
+          : notBytes(bytes)
+            ? `${prefix}cannot use a string literal as ${typeToString(notBytes(bytes)!)} — a string's bytes fill numbers only, not addresses or the padding of an extern struct; write it as a literal`
+            : null
       if (!message) return
       // Once for a string, by what stands among the errors: an error a look
       // took back is told again where the string is checked for real
@@ -7011,6 +7026,7 @@ class CheckContext {
       }
       // (A slice is laid out above: what is left is a pointer.)
       const cell = (shape as PointerRT).pointee
+      this.refuseOtherLayout(operand, cell, expected, prefix)
       this.layOut(() => this.checkExpr(expr.operand, cell, errorContext))
       // Give the literal its own cell in the data section, as inferExpr does.
       if (operand.kind !== 'TupleExpr' && operand.kind !== 'CallExpr') {
@@ -7039,6 +7055,7 @@ class CheckContext {
     // own: `mut (mut 5, 3)` lays out two cells.)
     if (cellKind && shape.kind === 'pointer' && writtenMut(cellLiteral) && !this.filling.has(cellLiteral)) {
       const cell = (shape as PointerRT).pointee
+      this.refuseOtherLayout(cellLiteral, cell, expected, errorContext ? `${errorContext}: ` : '')
       const said = this.errorsReported
       this.filling.add(cellLiteral)
       try {
@@ -17234,6 +17251,24 @@ function holdsEnum(type: ResolvedType): ResolvedType | null {
   if (t.kind === 'tuple') {
     for (const f of t.fields) {
       const found = holdsEnum(f.type)
+      if (found) return found
+    }
+  }
+  return null
+}
+
+// What in a struct a string's bytes cannot fill: an address (a pointer or a
+// slice field), or an extern struct with padding, which is zeros (9.6). (An
+// address a string is given for by itself is refused where strings are.)
+function notBytes(type: ResolvedType, inStruct = false): ResolvedType | null {
+  const t = unwrap(type)
+  if (t.kind === 'pointer' || t.kind === 'slice') return inStruct ? type : null
+  if (t.kind === 'array') return notBytes(t.element, inStruct)
+  if (t.kind === 'tuple') {
+    const fields = t.fields.reduce((n, f) => n + (byteSize(f.type) ?? 0), 0)
+    if (t.extern && byteSize(t) !== fields) return type
+    for (const f of t.fields) {
+      const found = notBytes(f.type, true)
       if (found) return found
     }
   }
