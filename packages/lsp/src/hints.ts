@@ -147,15 +147,17 @@ export function bindingShown(check: TypeCheckResult, offset: number): string | n
 }
 
 // How a type is written by the names the module knows for it. A binding's
-// type is resolved to its structure; a struct the module names (a type it
-// declares, a generic type applied: Vec(Cell)) is written by that name, also
-// behind a pointer, where one name of those the module knows fits it. An
-// alias of anything else (type Index = u32) is not used for it.
+// type is resolved to its structure; a struct or an enum the module names (a
+// type it declares, a generic type applied: Vec(Cell)) is written by that
+// name, also behind a pointer, where one name of those the module knows fits
+// it. An alias of anything else (type Index = u32) is not used for it. A
+// type that would be written with a name the module does not know (an enum
+// of another module, alike to one of this module or to none) is written out.
 function namer(check: TypeCheckResult): (type: ResolvedType) => string {
   const names = new Map<string, Set<string>>();
   const add = (name: string, type: ResolvedType) => {
     const shape = unwrap(type);
-    if (shape.kind !== 'tuple') return;
+    if (shape.kind !== 'tuple' && shape.kind !== 'enum') return;
     const key = typeToString(structure(shape));
     names.set(key, (names.get(key) ?? new Set()).add(name));
   };
@@ -173,7 +175,8 @@ function namer(check: TypeCheckResult): (type: ResolvedType) => string {
     if (shape.kind === 'pointer' && unwrap(shape.pointee).kind !== 'array') {
       return `${shape.optional ? '?' : shape.nullable ? '!' : ''}*${shape.mutable ? 'mut ' : ''}${write(shape.pointee)}`;
     }
-    return typeToString(type);
+    const written = typeToString(type);
+    return known(written) ? written : typeToString(structure(type));
   };
   return write;
 }
@@ -194,6 +197,8 @@ function structure(type: ResolvedType, seen = new Set<ResolvedType>()): Resolved
       return { ...t, element: structure(t.element, seen) };
     case 'tuple':
       return { ...t, fields: t.fields.map((f) => ({ ...f, type: structure(f.type, seen) })) };
+    case 'enum':
+      return { ...t, name: undefined, variants: t.variants.map((v) => ({ ...v, fields: v.fields?.map((f) => ({ ...f, type: structure(f.type, seen) })) ?? null })) };
     case 'func':
       return {
         ...t,

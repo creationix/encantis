@@ -823,6 +823,31 @@ export func f(s: Shape, x: u8) -> u32 {
     expect(['start =', 'v)', 'tall)', 'l,'].map(hover)).toEqual(['global start: i32', 'let v: u16', 'let tall: u16', 'let l: u8'])
   })
 
+  test('a name after a comment that says it has its hint where it is declared', async () => {
+    const source = `data // bytes
+ bytes = [1:u8, 2]
+export func f() -> u32 {
+  let s: u32 = 0
+  for ix, // elem
+    elem in bytes { s += elem }
+  return s
+}
+`
+    expect(await hinted(source)).toEqual(['bytes⟨: *[2]u8⟩ = [1:u8, 2]', 'for ix⟨: u32#2⟩, // elem', 'elem⟨: u8⟩ in bytes { s += elem }'])
+  })
+
+  test("an enum of another module is shown by this module's name for it, or written out", async () => {
+    const lib = 'file:///ws/en.ents'
+    const main = 'file:///ws/main.ents'
+    const libText = 'enum Secret { A, B }\nexport func first() -> Secret => A\n'
+    const mainText = 'enum Local { A, B }\nimport "./en" "first" func first() -> Local\nexport func f() -> bool {\n  let q = first()\n  return q == A\n}\n'
+    const files = new Map([[pathOf(lib) as string, libText], [pathOf(main) as string, mainText]])
+    const s = server({ findFiles: async () => [lib, main], readFile: async (path) => files.get(path) ?? null })
+    await s.open(main, mainText)
+    const labels = s.ask<{ label: string }[]>('onInlayHint', { textDocument: { uri: main }, range: { start: { line: 0, character: 0 }, end: { line: 9, character: 0 } } })
+    expect(labels.map((h) => h.label)).toEqual([': Local'])
+  })
+
   test('only in the lines asked for', async () => {
     expect(await hinted(text, text, { start: { line: 6, character: 0 }, end: { line: 7, character: 0 } })).toEqual(['for i⟨: u32⟩ in n {'])
   })

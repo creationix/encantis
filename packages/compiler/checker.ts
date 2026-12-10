@@ -2971,11 +2971,13 @@ class CheckContext {
   }
 
   // Where a declaration's name is written, past the keywords it starts with
-  // (see firstDeclared)
+  // and any comment among them (see firstDeclared)
   private nameAt(offset: number): number {
     if (!this.source) return offset
-    const keywords = /^(?:(?:export|func|def|data|global|memory)\s+)+/.exec(this.source.slice(offset, offset + 64))
-    return keywords && /^[A-Za-z_]/.test(this.source.slice(offset + keywords[0].length)) ? offset + keywords[0].length : offset
+    const keywords = /(?:(?:export|func|def|data|global|memory)(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)+)+/y
+    keywords.lastIndex = offset
+    const found = keywords.exec(this.source)
+    return found && /[A-Za-z_]/.test(this.source[offset + found[0].length] ?? '') ? offset + found[0].length : offset
   }
 
   // An enum: a type, under its name, whose values are its variants. Its
@@ -5926,14 +5928,12 @@ class CheckContext {
       }
     }
     // (what it is by itself flows in; it is checked against the variable's
-    // type, as a value assigned to a written one is)
-    const own = op ? this.inferExpr(value) : this.peek(value)
+    // type, as a value assigned or added to a written one is)
+    const own = this.peek(value)
     // (one a receiver's fixed type does not hold is said once, at the end)
     const fixed = this.receiverTypes?.get(v.at)
     const unfit = fixed && plainNumber(own) && !numberWidens(stripMax(own), fixed)
-    if (op) {
-      if (!unfit) this.coerce(value, own, targetType)
-    } else if (unfit || own === RECOVERY) this.inferExpr(value)
+    if (unfit || own === RECOVERY) this.inferExpr(value)
     else {
       this.flowsInto(value)
       this.checkExpr(value, targetType)
@@ -6061,11 +6061,8 @@ class CheckContext {
       const before = this.errorsReported
       // (a variable given in it is copied: what it flows into says where it goes)
       if (this.flow && value.kind === 'TupleExpr' && stmt.pattern.kind === 'TuplePattern') {
-        for (const [i, arg] of value.elements.entries()) {
-          const given = argValue(arg)
-          const part = stmt.pattern.elements[i]
-          const into = part?.kind === 'positional' && part.pattern.kind === 'IdentPattern' ? this.flowVarOf(part.pattern) : null
-          if (given && into && this.flowVarOf(given)) this.noBounds.add(ungrouped(given))
+        for (const { given } of this.patternParts(stmt.pattern, value, null)) {
+          if (given && this.flowVarOf(given)) this.noBounds.add(ungrouped(given))
         }
       }
       // (the value's own fields, looked at before it is checked, which keeps
@@ -6093,21 +6090,39 @@ class CheckContext {
     if (!this.flow || this.looking > 0 || pattern.kind !== 'TuplePattern') return
     const literal = ungrouped(value)
     const fields = type && unwrap(type).kind === 'tuple' ? (unwrap(type) as { fields: ResolvedField[] }).fields : null
-    for (const [i, element] of pattern.elements.entries()) {
-      if (element.kind !== 'positional' || element.pattern.kind !== 'IdentPattern') continue
-      const v = this.flowVarOf(element.pattern)
-      if (!v) continue
-      if (literal.kind === 'TupleExpr' && !type) {
-        const given = literal.elements[i] ? argValue(literal.elements[i]) : null
-        if (!given) continue
-        const ownField = ownFields?.[i]?.type
+    for (const { v, index, given } of this.patternParts(pattern, literal.kind === 'TupleExpr' && !type ? literal : null, fields)) {
+      if (given) {
+        const ownField = index === null ? undefined : ownFields?.[index]?.type
         const constant = ownField && isComptimeNumber(unwrap(ownField)) ? this.evalComptimeExpr(given) : null
         const own = constant?.kind === 'int' ? comptimeInt(constant.value) : constant?.kind === 'float' ? comptimeFloat(constant.value) : this.exprTypes.get(given)
         if (own) this.flowInto(v, given, own)
-      } else if (fields?.[i]) {
-        if (plainNumber(fields[i].type) || isInteger(unwrap(fields[i].type))) v.lows.push({ type: stripMax(fields[i].type), at: value.span.start })
+      } else if (index !== null && fields?.[index]) {
+        if (plainNumber(fields[index].type) || isInteger(unwrap(fields[index].type))) v.lows.push({ type: stripMax(fields[index].type), at: value.span.start })
       }
     }
+  }
+
+  // The inferred variables an assignment's tuple pattern names, each with
+  // what it is given: the element of a tuple literal (`literal`) that stands
+  // where it does or has its field's name, or else the index of the value's
+  // field (`fields`), by position or by name.
+  private patternParts(pattern: AST.TuplePattern, literal: AST.TupleExpr | null, fields: ResolvedField[] | null): { v: FlowVar; index: number | null; given: AST.Expr | null }[] {
+    const parts: { v: FlowVar; index: number | null; given: AST.Expr | null }[] = []
+    for (const [i, element] of pattern.elements.entries()) {
+      const name = element.kind === 'named' ? element.binding ?? element.field : element.pattern.kind === 'IdentPattern' ? element.pattern.name : null
+      if (!name) continue
+      const v = this.flowVarOf({ kind: 'IdentPattern', name, span: pattern.span })
+      if (!v) continue
+      if (literal) {
+        const arg = element.kind === 'named' ? literal.elements.find((a) => a.name === element.field) : literal.elements[i]
+        const index = arg ? literal.elements.indexOf(arg) : -1
+        if (arg) parts.push({ v, index, given: argValue(arg) })
+      } else {
+        const index = element.kind === 'named' ? (fields?.findIndex((f) => f.name === element.field) ?? -1) : i
+        if (index >= 0) parts.push({ v, index, given: null })
+      }
+    }
+    return parts
   }
 
   // The type `set` assigns to through a pattern: the variable's, or the
@@ -16354,6 +16369,17 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // (`final`: a variable a type flows into takes its constants' default
   // only once nothing else is solved, so that the order of the variables
   // says nothing: a default is the one choice a later type would undo)
+  // The widest number type that widens to each of them, written or not: an
+  // i64 and a u64 meet at u32
+  const meet = (upper: ResolvedType[]): ResolvedType | undefined => {
+    const below = NUMBER_TYPES.filter((c) => upper.every((w) => numberWidens(c, w)))
+    return upper.length === 0 ? undefined : below.find((c) => below.every((d) => numberWidens(d, c)))
+  }
+  // The variables each one is copied to (`let b = a`, `b = a`)
+  const copies = new Map<number, number[]>()
+  for (const w of vars) {
+    for (const f of w.from) if (!f.op) copies.set(f.v, [...(copies.get(f.v) ?? []), w.at])
+  }
   const choose = (v: FlowVar, final: boolean): ResolvedType | null => {
     // A receiver is the type it had where its method call stands
     const receiver = receivers?.get(v.at)
@@ -16363,12 +16389,17 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     const operand = lows.length === 0 && v.from.every((f) => !typed.has(f.v)) ? operandType(v) : null
     if (typed.has(v.at) && lows.length === 0 && (ups.get(v.at) ?? []).length === 0 && !operand) return null
     v = { ...v, lits: constantsOf(v) }
-    const upper = (ups.get(v.at) ?? []).map((b) => b.type)
-    // The widest number type that widens to each of them, written or not:
-    // an i64 and a u64 meet at u32
-    const below = NUMBER_TYPES.filter((c) => upper.every((w) => numberWidens(c, w)))
-    const least = upper.length === 0 ? undefined : below.find((c) => below.every((d) => numberWidens(d, c)))
+    const least = meet((ups.get(v.at) ?? []).map((b) => b.type))
     if (least && plainNumber(least) && lows.every((l) => numberWidens(l, least) && sameFamily(l, least)) && fits(v.lits, least)) return stripMax(least)
+    // Constants alone, copied to variables: a type each of them takes, once
+    // they are solved (`let a = 1; let b = a; b < n` with n: u8 makes both
+    // u8s)
+    const sinks = typed.has(v.at) ? [] : (copies.get(v.at) ?? [])
+    if (sinks.length > 0) {
+      if (!final) return null
+      const into = meet(sinks.flatMap((w) => solved.get(w) ?? []))
+      if (into && plainNumber(into) && fits(v.lits, into)) return stripMax(into)
+    }
     if (lows.length > 0) {
       const most = lows.find((l) => lows.every((k) => numberWidens(k, l) && sameFamily(k, l)))
       return most ? stripMax(most) : v.given

@@ -591,9 +591,11 @@ class MetaBuilder {
     const searchText = this.source.slice(start, end)
     const keywordIdx = searchText.indexOf(keyword)
     if (keywordIdx !== -1) {
-      let i = start + keywordIdx + keyword.length
-      while (i < this.source.length && /\s/.test(this.source[i])) i++
-      return i
+      // (past the spaces and comments after it)
+      const between = /(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/y
+      between.lastIndex = start + keywordIdx + keyword.length
+      between.exec(this.source)
+      return between.lastIndex
     }
     return start
   }
