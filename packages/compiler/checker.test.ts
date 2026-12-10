@@ -5113,6 +5113,13 @@ describe('inferred variables', () => {
     expect(errs('func f(a: f64, b: u32, c: bool) {\n let v = a\n v = b\n (v, _) = if c { (a, 1) } else { (a, 2) }\n}')).toHaveLength(1)
   })
 
+  test('a name of a nested pattern its uses would widen is an error, not a wrap', () => {
+    expect(errs('func f(x: u8) -> i32 {\n let ((t, _), _) = ((x, x), x)\n t += x\n return t\n}')).toEqual([
+      "'t' is a u8, the field it is taken from, but its uses want an i32: a name in a nested pattern is not widened, write its type",
+    ])
+    expect(errs('func f(x: u8) -> u8 {\n let ((t, _), _) = ((x, x), x)\n t += x\n return t\n}')).toEqual([])
+  })
+
   test('wide integers are number types the uses can settle on', () => {
     expect(typeOf('func f(x: u64) -> u128 {\n let t = x\n t += x\n return t\n}', 't')).toBe('u128')
   })

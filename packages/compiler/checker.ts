@@ -4740,7 +4740,7 @@ class CheckContext {
           this.pins = prevPins
         }
         const solved = solveFlow(flow, (types) => this.concretize(this.unifyTypes(types)))
-        settled = round >= flow.vars.size + 3 || [...flow.vars.values()].every((v) => typeEquals(solved.get(v.at) ?? v.given, v.given))
+        settled = round >= flow.vars.size + 3 || [...flow.vars.values()].every((v) => v.exact || typeEquals(solved.get(v.at) ?? v.given, v.given))
         pins = solved
         // The last check is kept, with the conflicts it found said
         if (settled) this.flowConflicts(flow, solved)
@@ -5474,6 +5474,7 @@ class CheckContext {
       // even where the value does not fit it.
       this.checkExpr(stmt.value, type)
     } else if (this.flowTupleLet(stmt)) {
+      this.exactNames(stmt.pattern, 0)
       return
     } else {
       const valueType = this.inferExpr(stmt.value)
@@ -5515,6 +5516,26 @@ class CheckContext {
 
     // Add bindings from pattern and record types
     this.bindPattern(stmt.pattern, type)
+    if (!stmt.type) this.exactNames(stmt.pattern, 0)
+  }
+
+  // The names of numbers in a pattern nested in a tuple let's pattern are
+  // their fields' types, which nothing widens: a use that would is an error
+  // rather than a wrap (flowConflicts)
+  private exactNames(pattern: AST.Pattern, depth: number): void {
+    const flow = this.flow
+    if (!flow || this.looking > 0) return
+    if (pattern.kind === 'TuplePattern') {
+      for (const e of pattern.elements) if (e.kind === 'positional') this.exactNames(e.pattern, depth + 1)
+      return
+    }
+    // (a name the let's pattern made an inferred variable is not exact)
+    if (depth < 1 || pattern.kind !== 'IdentPattern' || pattern.name === '_') return
+    const sym = this.lookup(pattern.name)
+    if (!sym || !isVariable(sym) || sym.type === RECOVERY || !plainNumber(sym.type) || flow.of.has(sym)) return
+    const v: FlowVar = { name: pattern.name, at: pattern.span.start, given: sym.type, lits: [], lows: [{ type: stripMax(sym.type), at: pattern.span.start }], ups: [], from: [], misfits: [], exact: true }
+    flow.vars.set(v.at, v)
+    flow.of.set(sym, v.at)
   }
 
   // `let (a, b) = (x, y)`: each name of a number is an inferred variable,
@@ -5715,6 +5736,11 @@ class CheckContext {
     const where = (at: number) => (this.source ? ` at ${lineAndColumn(this.source, at % INSTANCE_STRIDE)}` : '')
     const article = (t: ResolvedType) => (t.kind === 'comptime_int' || t.kind === 'comptime_float' ? '' : /^[if]\d/.test(typeToString(t)) ? 'an ' : 'a ')
     for (const v of flow.vars.values()) {
+      const wider = solved.get(v.at)
+      if (v.exact && wider && !typeEquals(wider, v.given)) {
+        this.error(v.at, `'${v.name}' is ${article(v.given)}${typeToString(v.given)}, the field it is taken from, but its uses want ${article(wider)}${typeToString(wider)}: a name in a nested pattern is not widened, write its type`)
+        continue
+      }
       // Integers and floats that flow in have no one type to meet at: the
       // one converted to the other's type was converted unseen (§5.2)
       {
@@ -15818,6 +15844,9 @@ type FlowVar = {
   misfits: FlowBound[]
   // A value refused where it flows in: nothing more is said of it
   refused?: true
+  // A name of a nested pattern, which is its field's type: one its uses
+  // would widen is an error (flowConflicts)
+  exact?: true
 }
 type Flow = { vars: Map<number, FlowVar>; of: Map<Symbol, number> }
 
