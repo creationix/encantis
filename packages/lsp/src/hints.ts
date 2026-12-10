@@ -14,7 +14,7 @@
 import { type CallExpr, type Expr, type LetPattern, type Module, partBinding, type Pattern } from '@encantis/compiler/ast';
 import { isRefusedType, namedPartAt, type TypeCheckResult } from '@encantis/compiler/checker';
 import { bindingTypeAt } from '@encantis/compiler/instances';
-import { named, type ResolvedType, typeToString, unwrap } from '@encantis/compiler/types';
+import { brandOf, named, type ResolvedType, typeToString, unwrap } from '@encantis/compiler/types';
 import { formatLine } from '@encantis/compiler/formatter';
 import type { MetaOutput } from '@encantis/compiler/meta';
 import { type InlayHint, InlayHintKind, type Position } from 'vscode-languageserver/lib/common/api';
@@ -150,17 +150,22 @@ export function bindingShown(check: TypeCheckResult, offset: number): string | n
 // How a type is written by the names the module knows for it. A binding's
 // type is resolved to its structure; a struct or an enum the module names (a
 // type it declares, a generic type applied: Vec(Cell)) is written by that
-// name, also behind a pointer, where one name of those the module knows fits
-// it. An alias of anything else (type Index = u32) is not used for it. A
-// type that would be written with a name the module does not know (an enum
-// of another module, alike to one of this module or to none) is written out.
+// name, also behind a pointer, in a slice, an array or a field: by the one
+// name that fits it, or by its own or the first of several that are one
+// type. (Applications given functions, Set(K, hash, eq), are types of their
+// own: of two of them that fit, neither is used.) An alias of anything else
+// (type Index = u32) is not used for it, and no name of another module is
+// (one there may be another type here): a struct or an enum this module has
+// no name for is written out.
 function namer(check: TypeCheckResult): (type: ResolvedType) => string {
   const names = new Map<string, Set<string>>();
+  const branded = new Set<string>();
   const add = (name: string, type: ResolvedType) => {
     const shape = unwrap(type);
     if (shape.kind !== 'tuple' && shape.kind !== 'enum') return;
     const key = typeToString(structure(shape));
     names.set(key, (names.get(key) ?? new Set()).add(name));
+    if (brandOf(type)) branded.add(name);
   };
   for (const [name, symbol] of check.symbols) {
     if (symbol.kind === 'type') add(name, symbol.type);
@@ -168,14 +173,16 @@ function namer(check: TypeCheckResult): (type: ResolvedType) => string {
   }
   // A name whose types are all names of this module (Vec(Cell), not Vec(Pt)
   // of the module that declares Vec)
-  const known = (name: string) => (name.match(/[A-Z][A-Za-z0-9_]*/g) ?? []).every((part) => check.symbols.has(part));
-  // The type with each part that one name of the module fits under that
-  // name: the part itself, or what a pointer, a slice, an array or a field
-  // holds
+  // (a name is a word of its own: no field's name, myField, has one in it)
+  const known = (name: string) => (name.match(/\b[A-Z][A-Za-z0-9_]*/g) ?? []).every((part) => check.symbols.has(part));
+  // The type with each part that a name of the module fits under that name:
+  // the part itself, or what a pointer, a slice, an array or a field holds
   const local = (type: ResolvedType, seen: Set<ResolvedType>): ResolvedType => {
     const shape = unwrap(type);
     const candidates = [...(names.get(typeToString(structure(shape))) ?? [])].filter(known);
-    if (candidates.length === 1) return named(candidates[0], shape);
+    const one = candidates.length === 1 || !candidates.some((c) => branded.has(c));
+    const own = type.kind === 'named' && candidates.includes(type.name) ? type.name : candidates[0];
+    if (own && one) return named(own, shape);
     if (seen.has(shape)) return type;
     seen.add(shape);
     switch (shape.kind) {
@@ -187,7 +194,7 @@ function namer(check: TypeCheckResult): (type: ResolvedType) => string {
       case 'tuple':
         return { ...shape, fields: shape.fields.map((f) => ({ ...f, type: local(f.type, seen) })) };
       default:
-        return type;
+        return structure(type);
     }
   };
   return (type: ResolvedType): string => {

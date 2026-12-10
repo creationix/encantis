@@ -5058,6 +5058,9 @@ describe('inferred variables', () => {
     // nor in a tuple, nor as a global's value
     expect(errs('func f() -> i32 {\n let a = (&[], 1)\n return a.1\n}')).toEqual(['cannot infer element type of empty array literal'])
     expect(errs('global a = &[]')).toEqual(['cannot infer element type of empty array literal'])
+    // nor has an empty literal itself, there
+    expect(errs('func f() -> i32 {\n let a = ([], 1)\n return a.1\n}')).toEqual(['cannot infer element type of empty array literal'])
+    expect(errs('global a = []')).toEqual(['cannot infer element type of empty array literal'])
   })
 
   test('a variable is the widest type its typed uses accept', () => {

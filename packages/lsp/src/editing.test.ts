@@ -844,12 +844,14 @@ export func g(p: (x: u8)) -> u8 {
     const lib = 'file:///ws/en.ents'
     const main = 'file:///ws/main.ents'
     const libText = 'enum Secret { A, B }\nexport func first() -> Secret => A\nexport func all(s: []Secret) -> []Secret => s\n'
-    const mainText = 'enum Local { A, B }\nimport "./en" "first" func first() -> Local\nimport "./en" "all" func all(s: []Local) -> []Local\nexport func f(s: []Local) -> bool {\n  let q = first()\n  let r = all(s)\n  return q == A && r.len > 0\n}\n'
+    // (Secret is another type here, Other the same as Local; a field's name
+    // with a capital in it is no type's)
+    const mainText = 'enum Local { A, B }\ntype Other = Local\ntype Secret = i32\nimport "./en" "first" func first() -> Local\nimport "./en" "all" func all(s: []Local) -> []Local\nexport func f(s: []Local) -> bool {\n  let q = first()\n  let r = all(s)\n  let pair = (myField: q, n: 1)\n  return pair.myField == A && r.len > 0\n}\n'
     const files = new Map([[pathOf(lib) as string, libText], [pathOf(main) as string, mainText]])
     const s = server({ findFiles: async () => [lib, main], readFile: async (path) => files.get(path) ?? null })
     await s.open(main, mainText)
-    const labels = s.ask<{ label: string }[]>('onInlayHint', { textDocument: { uri: main }, range: { start: { line: 0, character: 0 }, end: { line: 9, character: 0 } } })
-    expect(labels.map((h) => h.label)).toEqual([': Local', ': []Local'])
+    const labels = s.ask<{ label: string }[]>('onInlayHint', { textDocument: { uri: main }, range: { start: { line: 0, character: 0 }, end: { line: 12, character: 0 } } })
+    expect(labels.map((h) => h.label)).toEqual([': Local', ': []Local', ': (myField: Local, n: i32)'])
   })
 
   test('only in the lines asked for', async () => {

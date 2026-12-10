@@ -4449,7 +4449,7 @@ class CheckContext {
       // a literal that holds slices holds each as a slice of its length.
       const valueType = this.inferExpr(decl.value)
       type = this.concretize(valueType)
-      if (addressOfEmpty(decl.value)) this.error(decl.value.span.start, 'cannot infer element type of empty array literal')
+      if (emptyArrayIn(decl.value)) this.error(decl.value.span.start, 'cannot infer element type of empty array literal')
       this.settleLiteral(decl.value, type)
       this.typeDefault(decl.value, type, valueType)
     }
@@ -5609,7 +5609,7 @@ class CheckContext {
       const own = this.concretize(valueType)
       // An empty array literal has no type to write: also its address, `&[]`,
       // and either in a tuple, `(&[], 1)`
-      if ((valueType.kind === 'comptime_list' && valueType.elements.length === 0) || addressOfEmpty(stmt.value)) {
+      if ((valueType.kind === 'comptime_list' && valueType.elements.length === 0) || emptyArrayIn(stmt.value)) {
         this.error(stmt.value.span.start, 'cannot infer element type of empty array literal')
       }
       if (asWritten && pinned) type = pinned
@@ -6059,17 +6059,14 @@ class CheckContext {
       // wrong: its fields are not checked against them again.
       const before = this.errorsReported
       // (a variable given in it is copied: what it flows into says where it goes)
-      if (this.flow && value.kind === 'TupleExpr' && stmt.pattern.kind === 'TuplePattern') {
-        for (const { given } of this.patternParts(stmt.pattern, value, null)) {
+      if (this.flow && stmt.pattern.kind === 'TuplePattern') {
+        for (const { given } of this.patternParts(stmt.pattern, stmt.value, null)) {
           if (given && this.flowVarOf(given)) this.noBounds.add(ungrouped(given))
         }
       }
-      // (the value's own fields, looked at before it is checked, which keeps
-      // their conversions)
-      const ownValue = this.flow && this.looking === 0 && value.kind === 'TupleExpr' ? unwrap(this.peek(stmt.value)) : null
       const checked = this.checkExpr(stmt.value, target)
       this.validatePatternBindingsExist(stmt.pattern, this.errorsReported > before ? RECOVERY : checked)
-      this.flowThroughPattern(stmt.pattern, stmt.value, null, ownValue?.kind === 'tuple' ? ownValue.fields : null)
+      this.flowThroughPattern(stmt.pattern, stmt.value, null)
       return
     }
     // A constant left in the value takes its default type, which is then
@@ -6082,44 +6079,52 @@ class CheckContext {
   }
 
   // What a pattern assignment gives the inferred variables among its names
-  // flows into them: each element of a tuple literal, or each field of the
-  // value's type (checkFuncBody)
-  // (`ownFields`: the value's own fields, looked at before it was checked)
-  private flowThroughPattern(pattern: AST.Pattern, value: AST.Expr, type: ResolvedType | null, ownFields: ResolvedField[] | null = null): void {
+  // flows into them: each element of a tuple literal (a constant as a
+  // constant), or each field of the value's type (checkFuncBody)
+  private flowThroughPattern(pattern: AST.Pattern, value: AST.Expr, type: ResolvedType | null): void {
     if (!this.flow || this.looking > 0 || pattern.kind !== 'TuplePattern') return
-    const literal = ungrouped(value)
-    const fields = type && unwrap(type).kind === 'tuple' ? (unwrap(type) as { fields: ResolvedField[] }).fields : null
-    for (const { v, index, given } of this.patternParts(pattern, literal.kind === 'TupleExpr' && !type ? literal : null, fields)) {
+    for (const { v, given, field } of this.patternParts(pattern, value, type)) {
       if (given) {
-        const ownField = index === null ? undefined : ownFields?.[index]?.type
-        const constant = ownField && isComptimeNumber(unwrap(ownField)) ? this.evalComptimeExpr(given) : null
+        const leaves = this.leavesOf(given)
+        const constant = leaves.vars.length === 0 && leaves.typed.length === 0 ? this.evalComptimeExpr(given) : null
         const own = constant?.kind === 'int' ? comptimeInt(constant.value) : constant?.kind === 'float' ? comptimeFloat(constant.value) : this.exprTypes.get(given)
         if (own) this.flowInto(v, given, own)
-      } else if (index !== null && fields?.[index]) {
-        if (plainNumber(fields[index].type) || isInteger(unwrap(fields[index].type))) v.lows.push({ type: stripMax(fields[index].type), at: value.span.start })
+      } else if (field && (plainNumber(field) || isInteger(unwrap(field)))) {
+        v.lows.push({ type: stripMax(field), at: value.span.start })
       }
     }
   }
 
-  // The inferred variables an assignment's tuple pattern names, each with
-  // what it is given: the element of a tuple literal (`literal`) that stands
-  // where it does or has its field's name, or else the index of the value's
-  // field (`fields`), by position or by name.
-  private patternParts(pattern: AST.TuplePattern, literal: AST.TupleExpr | null, fields: ResolvedField[] | null): { v: FlowVar; index: number | null; given: AST.Expr | null }[] {
-    const parts: { v: FlowVar; index: number | null; given: AST.Expr | null }[] = []
+  // The inferred variables an assignment's tuple pattern names, at any
+  // depth, each with what it is given: the element of a tuple literal that
+  // stands where it does or has its field's name (in each branch of an if
+  // that gives the literal), or else the type of the value's field, by
+  // position or by name (`type`: the value's, where it is no literal).
+  private patternParts(pattern: AST.TuplePattern, value: AST.Expr, type: ResolvedType | null): { v: FlowVar; given: AST.Expr | null; field: ResolvedType | null }[] {
+    const parts: { v: FlowVar; given: AST.Expr | null; field: ResolvedType | null }[] = []
+    const literal = ungrouped(value)
+    if (!type && literal.kind === 'IfExpr') {
+      for (const end of branchTails(literal)) parts.push(...this.patternParts(pattern, end, null))
+      return parts
+    }
+    const tuple = !type && literal.kind === 'TupleExpr' ? literal : null
+    const whole = tuple ? null : unwrap(type ?? this.exprTypes.get(value) ?? VOID)
+    const fields = whole?.kind === 'tuple' ? whole.fields : null
     for (const [i, element] of pattern.elements.entries()) {
-      const name = element.kind === 'named' ? element.binding ?? element.field : element.pattern.kind === 'IdentPattern' ? element.pattern.name : null
-      if (!name) continue
-      const v = this.flowVarOf({ kind: 'IdentPattern', name, span: pattern.span })
-      if (!v) continue
-      if (literal) {
-        const arg = element.kind === 'named' ? literal.elements.find((a) => a.name === element.field) : literal.elements[i]
-        const index = arg ? literal.elements.indexOf(arg) : -1
-        if (arg) parts.push({ v, index, given: argValue(arg) })
-      } else {
-        const index = element.kind === 'named' ? (fields?.findIndex((f) => f.name === element.field) ?? -1) : i
-        if (index >= 0) parts.push({ v, index, given: null })
+      const index = element.kind === 'positional' ? i
+        : tuple ? tuple.elements.findIndex((a) => a.name === element.field)
+        : (fields?.findIndex((f) => f.name === element.field) ?? -1)
+      const arg = tuple?.elements[index]
+      const given = arg ? argValue(arg) : null
+      const field = fields?.[index]?.type ?? null
+      if (!given && !field) continue
+      if (element.kind === 'positional' && element.pattern.kind === 'TuplePattern') {
+        parts.push(...this.patternParts(element.pattern, given ?? value, given ? null : field))
+        continue
       }
+      const name = element.kind === 'named' ? element.binding ?? element.field : element.pattern.kind === 'IdentPattern' ? element.pattern.name : null
+      const v = name ? this.flowVarOf({ kind: 'IdentPattern', name, span: pattern.span }) : null
+      if (v) parts.push({ v, given, field: given ? null : field })
     }
     return parts
   }
@@ -16281,18 +16286,16 @@ function plainPointerIn(t: ResolvedType, seen = new Set<ResolvedType>()): Resolv
   return null
 }
 
-// Whether a value is or holds the address of an empty array literal, `&[]`,
-// also as an element of a tuple literal, `(&[], 1)`: a value whose type no
-// one can write
-function addressOfEmpty(expr: AST.Expr): boolean {
+// Whether a value is or holds an empty array literal, `[]`, or the address
+// of one, `&[]`, also as an element of a tuple literal, `(&[], 1)`: a value
+// whose type no one can write
+function emptyArrayIn(expr: AST.Expr): boolean {
   const e = ungrouped(expr)
-  if (e.kind === 'UnaryExpr' && e.op === '&') {
-    const array = ungrouped(e.operand)
-    return array.kind === 'ArrayExpr' && array.elements.length === 0
-  }
+  if (e.kind === 'UnaryExpr' && e.op === '&') return emptyArrayIn(e.operand)
+  if (e.kind === 'ArrayExpr') return e.elements.length === 0
   return e.kind === 'TupleExpr' && e.elements.some((arg) => {
     const value = argValue(arg)
-    return value !== null && addressOfEmpty(value)
+    return value !== null && emptyArrayIn(value)
   })
 }
 
@@ -16407,12 +16410,14 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     if (least && plainNumber(least) && lows.every((l) => numberWidens(l, least) && sameFamily(l, least)) && fits(v.lits, least)) return stripMax(least)
     // Constants alone, copied to variables: a type each of them takes, once
     // they are solved (`let a = 1; let b = a; b < n` with n: u8 makes both
-    // u8s)
-    const sinks = typed.has(v.at) ? [] : (copies.get(v.at) ?? [])
+    // u8s; each of them solved first, whatever the order, unless they are
+    // copied back to it, and `force` is set)
+    const sinks = typed.has(v.at) ? [] : (copies.get(v.at) ?? []).filter((w) => w !== v.at)
     if (sinks.length > 0) {
-      if (!final) return null
-      const into = meet(sinks.flatMap((w) => solved.get(w) ?? []))
-      if (into && plainNumber(into) && fits(v.lits, into)) return stripMax(into)
+      const into = sinks.flatMap((w) => solved.get(w) ?? [])
+      if (!final || (into.length < sinks.length && !force)) return null
+      const most = meet(into)
+      if (most && plainNumber(most) && fits(v.lits, most)) return stripMax(most)
     }
     if (lows.length > 0) {
       const most = lows.find((l) => lows.every((k) => numberWidens(k, l) && sameFamily(k, l)))
@@ -16427,6 +16432,7 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     const floatsFirst = v.lits.map((l) => l.type).sort((x, y) => Number(unwrap(y).kind === 'comptime_float') - Number(unwrap(x).kind === 'comptime_float'))
     return v.lits.length > 0 ? defaults(floatsFirst) : v.given
   }
+  let force = false
   for (let round = 0, final = false; round <= 2 * vars.length + 2; round++) {
     let changed = false
     for (const v of vars) {
@@ -16438,7 +16444,12 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
         changed = true
       }
     }
-    if (!changed && final) break
+    if (!changed && final) {
+      // (variables copied to each other, waiting on each other: each takes
+      // what is solved of the others)
+      if (force || vars.every((v) => solved.has(v.at))) break
+      force = true
+    }
     if (!changed) final = true
   }
   return solved
