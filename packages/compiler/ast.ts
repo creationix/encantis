@@ -714,6 +714,9 @@ export interface IndexedType extends BaseNode {
 export interface CompositeType extends BaseNode {
   kind: 'CompositeType'
   fields: Field[]
+  // `type T = extern (...)`: laid out in memory as wasm32's C lays out a
+  // struct (reference 9.6). Only a type declaration writes one.
+  extern?: true
 }
 
 // A type in parentheses is the type inside, however many there are: (u32) is
@@ -721,7 +724,7 @@ export interface CompositeType extends BaseNode {
 // Only the parentheses after `->` and around parameters are a list as well,
 // and those are read as one before the types in them are.
 export function ungroupedType(type: Type): Type {
-  while (type.kind === 'CompositeType' && type.fields.length === 1 && !type.fields[0].ident && !type.fields[0].comptime) {
+  while (type.kind === 'CompositeType' && !type.extern && type.fields.length === 1 && !type.fields[0].ident && !type.fields[0].comptime) {
     type = type.fields[0].type
   }
   return type

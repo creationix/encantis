@@ -2,7 +2,7 @@
 // Collects string literals, deduplicates, and calculates memory offsets
 
 import type * as AST from './ast'
-import { alignOf, byteSize, countedHeader, enumLayout, isOptional, isValueArray, manyPointer, primitive, unwrap, type ArrayRT, type ArraySize, type PointerRT, type ResolvedType, type SliceRT, type TupleRT } from './types'
+import { alignOf, alignUp, dataAlign, byteSize, structLayout, countedHeader, enumLayout, isOptional, isValueArray, manyPointer, primitive, unwrap, type ArrayRT, type ArraySize, type PointerRT, type ResolvedType, type SliceRT, type TupleRT } from './types'
 import {
   bytesToHex,
   concatBytes,
@@ -290,58 +290,45 @@ export class DataSectionBuilder {
     return offset
   }
 
-  // `align`: where the bytes must start at a multiple of it (a counted
-  // array, whose elements follow its header aligned)
+  // `align`: where the bytes must start at a multiple of it, the alignment
+  // of what they hold, up to 8 (type-system 5.17). Shared bytes are shared
+  // only where they lie at such a multiple.
   internBytes(given: Uint8Array | Bytes, skipDedup = false, at?: number, align = 1): DataRef {
     const bytes = given instanceof Uint8Array ? bytesOf(given) : given
     if (at !== undefined) return this.placeAt(bytes, at)
     const size = sizeOf(bytes)
-    if (align > 1) {
-      const entry = skipDedup ? undefined : this.internedMap.get(bytesToKey(bytes))
-      if (entry && entry.offset % align === 0) return { ptr: entry.offset, len: entry.length }
-      this.currentOffset = this.freeFrom(Math.ceil(this.currentOffset / align) * align, size)
-      while (this.currentOffset % align !== 0) this.currentOffset = this.freeFrom(Math.ceil(this.currentOffset / align) * align, size)
-      const made = dataEntry(bytes, this.currentOffset, false)
-      // The same bytes laid out unaligned stay where they are, for what
-      // already points at them: this copy is kept beside them.
-      if (skipDedup || entry) this.mutEntries.push(made)
-      else {
-        this.internedMap.set(bytesToKey(bytes), made)
-        this.regions = null
-      }
-      this.currentOffset += size
-      return { ptr: made.offset, len: made.length }
-    }
     // No bytes need no place of their own, mutable or not. An empty literal
     // is where the data starts, which is never 0 (see NULL_PAGE).
-    if (size === 0) return { ptr: Math.max(this.dataStart, NULL_PAGE), len: 0 }
+    if (size === 0) return { ptr: alignUp(Math.max(this.dataStart, NULL_PAGE), align), len: 0 }
 
     const key = bytesToKey(bytes)
+    const known = this.internedMap.get(key)
 
     if (!skipDedup) {
       // 1. Check exact-match cache first (fast path)
-      const entry = this.internedMap.get(key)
-      if (entry) {
-        return { ptr: entry.offset, len: entry.length }
-      }
+      const copy = known && known.offset % align !== 0 ? this.internedMap.get(`${key}@${align}`) : known
+      if (copy) return { ptr: copy.offset, len: copy.length }
 
       // 2. Scan existing data for substring match
-      const existingOffset = this.findSubstring(bytes)
+      const existingOffset = this.findSubstring(bytes, align)
       if (existingOffset !== -1) {
         // Found! Return ref without adding to entries (we're reusing, not writing)
         return { ptr: existingOffset, len: size }
       }
     }
 
-    // 3. Not found (or skipDedup) - write new bytes
-    this.currentOffset = this.freeFrom(this.currentOffset, size)
+    // 3. Not found (or skipDedup) - write new bytes, at the next free
+    // multiple of align
+    this.currentOffset = this.freeFrom(alignUp(this.currentOffset, align), size)
+    while (this.currentOffset % align !== 0) this.currentOffset = this.freeFrom(alignUp(this.currentOffset, align), size)
     const entry = dataEntry(bytes, this.currentOffset, false)
-    if (skipDedup) {
-      // Mutable data: track separately, don't share with future lookups
-      this.mutEntries.push(entry)
-    } else {
-      // Immutable data: cache for deduplication
-      this.internedMap.set(key, entry)
+    // Mutable data is tracked apart and shared with no later lookup.
+    if (skipDedup) this.mutEntries.push(entry)
+    else {
+      // Immutable data: cache for deduplication. Bytes laid out again
+      // aligned, where the same bytes lie unaligned, are kept under a key of
+      // their own: the others stay where they are, for what points at them.
+      this.internedMap.set(known ? `${key}@${align}` : key, entry)
       this.regions = null
     }
     this.currentOffset += size
@@ -372,13 +359,13 @@ export class DataSectionBuilder {
   // can change at runtime, and the gaps it leaves would otherwise read as zeros
   // and match any run of zero bytes. The first match in address order, as a
   // scan of every byte would find it, but the zeros an entry ends with are
-  // only counted, never visited.
-  private findSubstring(needle: Bytes): number {
+  // only counted, never visited. Only a match at a multiple of align counts.
+  private findSubstring(needle: Bytes, align = 1): number {
     const size = sizeOf(needle)
     if (this.currentOffset < size) return -1
     if (size === 0) return 0
     for (const region of this.immutableRegions()) {
-      const at = findIn(region, needle)
+      const at = findIn(region, needle, align)
       if (at !== -1) return at
     }
     return -1
@@ -392,8 +379,8 @@ function bytesToKey(bytes: Bytes): string {
 }
 
 // The first place in a run of entries with no gap between them where the
-// needle's bytes are, or -1.
-function findIn(region: DataEntry[], needle: Bytes): number {
+// needle's bytes are, at a multiple of align, or -1.
+function findIn(region: DataEntry[], needle: Bytes, align = 1): number {
   const start = region[0].offset
   const end = region.at(-1)!.offset + region.at(-1)!.length
   const size = sizeOf(needle)
@@ -422,26 +409,20 @@ function findIn(region: DataEntry[], needle: Bytes): number {
     return true
   }
   const matchesAt = (p: number): boolean => {
-    if (p < start || p + size > end) return false
+    if (p < start || p + size > end || p % align !== 0) return false
     for (let k = 0; k < needle.head.length; k++) if (byteAt(p + k) !== needle.head[k]) return false
     return zerosIn(p + needle.head.length, p + size)
   }
   if (needle.head.length === 0) {
-    // All zeros: the first run of `size` of them.
-    let run = 0
+    // All zeros: the first run of `size` of them from a multiple of align.
     let runStart = start
+    const fits = (runEnd: number) => runEnd - alignUp(runStart, align) >= size
     for (const entry of region) {
       for (let i = 0; i < entry.head.length; i++) {
-        if (entry.head[i] === 0) {
-          if (++run === size) return runStart
-        } else {
-          run = 0
-          runStart = entry.offset + i + 1
-        }
+        if (entry.head[i] !== 0) runStart = entry.offset + i + 1
+        else if (fits(entry.offset + i + 1)) return alignUp(runStart, align)
       }
-      const tail = entry.length - entry.head.length
-      if (run + tail >= size) return runStart
-      run += tail
+      if (fits(entry.offset + entry.length)) return alignUp(runStart, align)
     }
     return -1
   }
@@ -673,7 +654,7 @@ function serializeSortedParts(
       const childrenAreSlices = innerType.kind === 'slice' ||
         (innerType.kind === 'array' && (innerType.sizes === null || innerType.sizes.length === 0))
       const pointerBytes = encodePointerArray(childRefs, getFramings(part.type.sizes), childrenAreSlices)
-      const ref = builder.internBytes(pointerBytes, skipDedup)
+      const ref = builder.internBytes(pointerBytes, skipDedup, undefined, 4)
       refMap.set(part.id, ref)
     } else {
       // Merged or leaf: serialize directly, a counted array after its count
@@ -853,7 +834,7 @@ function serializeMerged(
   at?: number,
 ): DataRef {
   const bytes = buildMergedBytes(expr, targetType, builder)
-  return builder.internBytes(bytes, skipDedup, at)
+  return builder.internBytes(bytes, skipDedup, at, dataAlign(targetType))
 }
 
 // Build the complete byte sequence for merged brackets
@@ -1027,7 +1008,7 @@ function cellPointer(expr: AST.Expr, builder: DataSectionBuilder): DataRef | nul
     builder.inCell = lit
     try {
       const bytes = buildElementBytes(lit, cell.pointee, [], builder)
-      return builder.internBytes(bytes, true, undefined, Math.min(alignOf(cell.pointee), 8))
+      return builder.internBytes(bytes, true, undefined, dataAlign(cell.pointee))
     } finally {
       builder.inCell = was
     }
@@ -1226,14 +1207,21 @@ function buildElementBytes(
   }
 
   // A struct written out, as a tuple or a constructor: its fields one after
-  // another, as they lie in memory. A field only known when the program runs
-  // stays zero here.
+  // another, as they lie in memory, with zeros for the padding of an extern
+  // struct. A field only known when the program runs stays zero here.
   const values = struct.kind === 'tuple' ? structFieldValues(expr, struct, builder) : null
-  if (values && struct.kind === 'tuple') {
-    return concat(struct.fields.map((f, i) => {
+  const layout = struct.kind === 'tuple' ? structLayout(struct) : null
+  if (values && layout && struct.kind === 'tuple') {
+    const parts: Bytes[] = []
+    let at = 0
+    struct.fields.forEach((f, i) => {
+      parts.push(zerosOf(layout.offsets[i] - at))
       const value = values[i]
-      return value ? buildFieldBytes(value, f.type, builder) : zerosOf(byteSize(f.type) ?? 0)
-    }))
+      parts.push(value ? buildFieldBytes(value, f.type, builder) : zerosOf(byteSize(f.type) ?? 0))
+      at = layout.offsets[i] + (byteSize(f.type) ?? 0)
+    })
+    parts.push(zerosOf(layout.size - at))
+    return concat(parts)
   }
 
   // Runtime expressions (calls, identifiers, etc.) — emit zero placeholder
@@ -1346,7 +1334,7 @@ function serializeSeparate(
     : childRefs
   const pointerBytes = encodePointerArray(elementRefs, getFramings(targetType.sizes), isSlice)
 
-  const ref = builder.internBytes(pointerBytes, skipDedup, at)
+  const ref = builder.internBytes(pointerBytes, skipDedup, at, 4)
   return { ptr: ref.ptr, len: childRefs.length }
 }
 

@@ -1076,12 +1076,8 @@ function loadAt(type: ResolvedType, addr: () => string, offset: number, ctx: Cod
   const u = unwrap(type)
   if (u.kind === 'enum') return loadEnumAt(u, addr, offset, ctx)
   if (u.kind === 'tuple') {
-    let at = offset
-    return u.fields.map((f) => {
-      const wat = loadAt(f.type, addr, at, ctx)
-      at += byteSize(f.type) ?? 0
-      return wat
-    }).join(' ')
+    const offsets = fieldOffsets(u)
+    return u.fields.map((f, i) => loadAt(f.type, addr, offset + offsets[i], ctx)).join(' ')
   }
   if (u.kind === 'array' && RT.isValueArray(u)) {
     const stride = byteSize(u.element) ?? 0
@@ -1091,6 +1087,13 @@ function loadAt(type: ResolvedType, addr: () => string, offset: number, ctx: Cod
   const parts = RT.memoryParts(u)
   if (!parts) throw new Error(`${RT.typeToString(type)} has no fixed size in memory`)
   return parts.map((p) => `(${loadOp(p.type)}${atOffset(offset + p.offset)} ${addr()})`).join(' ')
+}
+
+// Where each field of a struct lies in memory, from the struct's start
+function fieldOffsets(u: RT.TupleRT): number[] {
+  const layout = RT.structLayout(u)
+  if (!layout) throw new Error(`${RT.typeToString(u)} has no fixed size in memory`)
+  return layout.offsets
 }
 
 // A ?*T in memory (reference 9.6): its flag, the byte after the address,
@@ -1208,12 +1211,8 @@ function storeRegsAt(type: ResolvedType, base: string, offset: number, regs: str
     return out.join('\n')
   }
   if (u.kind === 'tuple') {
-    let at = offset
-    return u.fields.map((f) => {
-      const wat = storeRegsAt(f.type, base, at, regs, cursor, ctx)
-      at += byteSize(f.type) ?? 0
-      return wat
-    }).filter((x) => x !== '').join('\n')
+    const offsets = fieldOffsets(u)
+    return u.fields.map((f, i) => storeRegsAt(f.type, base, offset + offsets[i], regs, cursor, ctx)).filter((x) => x !== '').join('\n')
   }
   if (u.kind === 'array' && RT.isValueArray(u)) {
     const stride = byteSize(u.element) ?? 0
@@ -1269,13 +1268,12 @@ function fixedParts(type: ResolvedType, expr: AST.Expr, offset: number, ctx: Cod
     const tuple = value.kind === 'TupleExpr' ? value : lowered?.kind === 'TupleExpr' ? lowered : constructed
     if (!tuple || ctx.fieldOrder.has(tuple) || tuple.elements.length !== u.fields.length || tuple.elements.some((e) => e.name !== null)) return null
     const parts: StoredPart[] = []
-    let at = offset
+    const offsets = fieldOffsets(u)
     for (const [j, f] of u.fields.entries()) {
       const v = argValue(tuple.elements[j])
-      const inner = v && fixedParts(f.type, v, at, ctx)
+      const inner = v && fixedParts(f.type, v, offset + offsets[j], ctx)
       if (!inner) return null
       parts.push(...inner)
-      at += byteSize(f.type) ?? 0
     }
     return parts
   }
@@ -1606,14 +1604,8 @@ function cellStores(expr: AST.Expr, type: ResolvedType, at: number, ctx: Codegen
     return stores.join('\n')
   }
   if (literal.kind !== 'TupleExpr' || u.kind !== 'tuple') return null
-  const offsets: number[] = []
-  let offset = 0
-  for (const f of u.fields) {
-    offsets.push(offset)
-    const size = byteSize(f.type)
-    if (size === null) return null
-    offset += size
-  }
+  const offsets = RT.structLayout(u)?.offsets
+  if (!offsets) return null
   const stores: string[] = []
   for (const [k, element] of literal.elements.entries()) {
     const value = argValue(element)
@@ -1860,11 +1852,11 @@ function callToWat(expr: AST.CallExpr, ctx: CodegenContext): string {
   // its parameter's type where the checker says (a pointer to an array to a
   // slice, a widening)
   const args = expr.args.map((arg) => (arg.value ? exprToWat(arg.value, ctx) : '')).filter(Boolean).join(' ')
+  const sym = ctx.symbols.get(funcName)
 
   const watName = ctx.nameMap.get(funcName) ?? funcName
   const call = `(call $${watName}${args ? ' ' + args : ''})`
   // A ?*T a host gives back is checked where it comes in, as one loaded is
-  const sym = ctx.symbols.get(funcName)
   if (sym?.kind === 'func' && sym.host) {
     const results = RT.tuple(sym.type.returns.map((r) => ({ name: null, type: r.type })))
     const wasm = typeToWasm(results)
@@ -1876,6 +1868,109 @@ function callToWat(expr: AST.CallExpr, ctx: CodegenContext): string {
     }
   }
   return call
+}
+
+// The alignment an address given to the host promises (type-system 5.17):
+// a pointer to, or a slice or many-pointer of, an extern struct (or a fixed
+// array of them) points at a multiple of the struct's alignment, which C
+// reading it in place counts on. 1 for anything else: a packed struct's
+// fields are packed, and wasm needs no alignment.
+function externAlign(type: ResolvedType): number {
+  const u = unwrap(type)
+  let target: ResolvedType | null = null
+  if (u.kind === 'pointer') {
+    const pointee = unwrap(u.pointee)
+    target = pointee.kind === 'array' ? pointee.element : u.pointee
+  } else if (u.kind === 'slice') target = u.element
+  if (!target) return 1
+  const extern = (t: ResolvedType): boolean => {
+    const v = unwrap(t)
+    return v.kind === 'tuple' ? !!v.extern : v.kind === 'array' && RT.isValueArray(v) && extern(v.element)
+  }
+  return extern(target) ? RT.alignOf(target) : 1
+}
+
+// The addresses among the wasm values of a type held by value that the host
+// is promised aligned (externAlign): how each is read, as an i32, from the
+// value `at` reads value i of, its alignment, and what must hold for it to be
+// there: a ?*T's flag is set, a slice is not empty nor none (both words
+// 0xFFFFFFFF), an enum holds the variant whose payload it is in (its slots,
+// enumSlots, a 64-bit one wrapped). A struct's and an array's are its parts'.
+type AddressCheck = { addr: string; align: number; when: string[] }
+type Slot = { wat: string; wide: boolean }
+function hostAddressChecks(type: ResolvedType, at: (i: number) => Slot, from = 0): AddressCheck[] {
+  const u = unwrap(type)
+  const align = externAlign(u)
+  // A value as an i32: one in a 64-bit enum slot is wrapped, once
+  const word = (i: number): string => {
+    const slot = at(i)
+    return slot.wide ? `(i32.wrap_i64 ${slot.wat})` : slot.wat
+  }
+  if (align > 1) {
+    const addr = word(from)
+    if (u.kind === 'slice') {
+      const len = word(from + 1)
+      // An optional one's none is both words 0xFFFFFFFF; a plain one has none
+      const none = u.optional ? [`(i32.ne (i32.and ${addr} ${len}) (i32.const -1))`] : []
+      return [{ addr, align, when: [`(i32.ne ${len} (i32.const 0))`, ...none] }]
+    }
+    return [{ addr, align, when: u.kind === 'pointer' && u.optional ? [word(from + 1)] : [] }]
+  }
+  if (u.kind === 'tuple') {
+    let i = from
+    return u.fields.flatMap((f) => {
+      const found = hostAddressChecks(f.type, at, i)
+      i += typeToWasm(f.type).length
+      return found
+    })
+  }
+  if (u.kind === 'array' && RT.isValueArray(u)) {
+    const width = typeToWasm(u.element).length
+    return Array.from({ length: u.sizes?.[0] as number }, (_, k) => hostAddressChecks(u.element, at, from + k * width)).flat()
+  }
+  if (u.kind === 'enum') {
+    const slots = RT.enumSlots(u)
+    const slot = (j: number): Slot => {
+      const held = at(from + 1 + j)
+      return { wat: held.wat, wide: held.wide || slots[j] === 'i64' }
+    }
+    return u.variants.flatMap((v, k) => {
+      if (!v.fields || v.fields.length === 0) return []
+      return hostAddressChecks(RT.tuple(v.fields), slot).map((c) => ({ ...c, when: [`(i32.eq ${word(from)} (i32.const ${k}))`, ...c.when] }))
+    })
+  }
+  return []
+}
+
+// An imported function given addresses the host is promised aligned is
+// imported under a name of its own, and called through a function of its
+// name that checks them where they cross, and traps on a misaligned one. So
+// every call is checked, however it is reached: a method call, a comptime
+// function parameter, another module's generic.
+function hostWrapper(name: string, params: ResolvedType[], results: string[]): { inner: string; wat: string } | null {
+  const wasm = params.map((p) => typeToWasm(p))
+  const checks: AddressCheck[] = []
+  let base = 0
+  for (const [i, p] of params.entries()) {
+    const from = base
+    checks.push(...hostAddressChecks(p, (j) => ({ wat: `(local.get ${from + j})`, wide: false })))
+    base += wasm[i].length
+  }
+  if (checks.length === 0) return null
+  // No other name holds a % not followed by two hex digits (unnamedImportWat)
+  const inner = `${name}%host`
+  const flat = wasm.flat()
+  const tests = checks.map((c) => [...c.when, `(i32.and ${c.addr} (i32.const ${c.align - 1}))`]
+    .reduceRight((then, test) => `(if ${test} (then ${then}))`, '(unreachable)'))
+  return {
+    inner,
+    wat: [
+      `  (func $${name} ${flat.map((w) => `(param ${w})`).join(' ')}${results.length ? ` (result ${results.join(' ')})` : ''}`,
+      ...tests.map((t) => `    ${t}`),
+      `    (call $${inner} ${flat.map((_, i) => `(local.get ${i})`).join(' ')})`,
+      '  )',
+    ].join('\n'),
+  }
 }
 
 // The registers a captured variable has in the function being emitted: the
@@ -2265,8 +2360,8 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
     }
 
     // Handle .ptr, .len on pointer-to-array types
-    if (objType?.kind === 'pointer' && objType.pointee.kind === 'array') {
-      const arrayType = objType.pointee
+    if (objType?.kind === 'pointer' && unwrap(objType.pointee).kind === 'array') {
+      const arrayType = unwrap(objType.pointee) as RT.ArrayRT
       if (member.name === 'ptr') {
         // For pointer-to-array, .ptr is just the pointer value itself
         return exprToWat(expr.object, ctx)
@@ -2337,9 +2432,10 @@ function indexOffset(object: AST.Expr, base: string, index: string, ctx: Codegen
   if (arrayType) {
     if (arrayType.kind === 'slice' || arrayType.kind === 'array') {
       elemSize = byteSize(arrayType.element) ?? 1
-    } else if (arrayType.kind === 'pointer' && arrayType.pointee.kind === 'array') {
+    } else if (arrayType.kind === 'pointer' && unwrap(arrayType.pointee).kind === 'array') {
       // Multi-dim *[N,M]T: stride is the full inner dimension size, not just the element
-      const innerArray = arrayType.pointee
+      // (under its name as well: *Row for Row = [2]E)
+      const innerArray = unwrap(arrayType.pointee) as RT.ArrayRT
       if (innerArray.sizes && innerArray.sizes.length > 1) {
         const innerSizes = innerArray.sizes.slice(1)
         const innerTotal = innerSizes.reduce((a: number, b) => a * (typeof b === 'number' ? b : 1), 1)
@@ -2405,9 +2501,9 @@ function checkedIndexToWat(expr: AST.IndexExpr, type: ResolvedType, ctx: Codegen
       base = `(local.get ${ptr})`
       len = `(local.get ${length})`
     }
-  } else if (u?.kind === 'pointer' && u.pointee.kind === 'array' && typeof u.pointee.sizes?.[0] === 'number') {
+  } else if (u?.kind === 'pointer' && unwrap(u.pointee).kind === 'array' && typeof (unwrap(u.pointee) as RT.ArrayRT).sizes?.[0] === 'number') {
     base = keep(obj)
-    len = `(i32.const ${u.pointee.sizes[0]})`
+    len = `(i32.const ${(unwrap(u.pointee) as RT.ArrayRT).sizes?.[0]})`
   } else {
     throw new Error(`Cannot check this index at offset ${expr.span.start}`)
   }
@@ -2631,7 +2727,10 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   // All ones, as the none of an optional slice is: words of 0xFFFFFFFF
   const words = RT.memoryParts(cell)
   const isOnes = !!parts && parts.every((part) => part === '(i32.const -1)') && !!words && words.every((w) => byteSize(w.type) === 4)
-  if ((wasm.length === 1 && stride === 1) || isZero || isOnes) {
+  // A fill writes every byte, so it is only for an element with no padding
+  // (an extern struct's is never written)
+  const dense = !!words && words.reduce((n, w) => n + (byteSize(w.type) ?? 0), 0) === stride
+  if ((wasm.length === 1 && stride === 1) || (dense && (isZero || isOnes))) {
     // Bytes, or zeros or ones of any width: one memory.fill. A value
     // computed is held while the range is tested.
     if (tests().length === 0 || isZero || isOnes || CONSTANT.test(v)) return `${setDst}${trap()}\n(memory.fill (local.get ${p}) ${isZero ? '(i32.const 0)' : isOnes ? '(i32.const 255)' : v} ${bytes})`
@@ -2677,9 +2776,9 @@ function addressOfIndexToWat(expr: AST.UnaryExpr, target: AST.IndexExpr, ctx: Co
       base = `(local.get ${ptr})`
       len = `(local.get ${length})`
     }
-  } else if (u.kind === 'pointer' && u.pointee.kind === 'array' && typeof u.pointee.sizes?.[0] === 'number') {
-    len = `(i32.const ${u.pointee.sizes[0]})`
-  } else if (u.kind === 'pointer' && u.pointee.kind === 'array' && u.pointee.sizes === null) {
+  } else if (u.kind === 'pointer' && unwrap(u.pointee).kind === 'array' && typeof (unwrap(u.pointee) as RT.ArrayRT).sizes?.[0] === 'number') {
+    len = `(i32.const ${(unwrap(u.pointee) as RT.ArrayRT).sizes?.[0]})`
+  } else if (u.kind === 'pointer' && unwrap(u.pointee).kind === 'array' && (unwrap(u.pointee) as RT.ArrayRT).sizes === null) {
     // A many-pointer's element: its address, unchecked.
     return indexOffset(target.object, base, exprToWat(target.index, ctx), ctx).offset
   } else {
@@ -2835,9 +2934,9 @@ function coalesceIndexToWat(indexExpr: AST.IndexExpr, elemType: ResolvedType, fa
 
   if (objType?.kind === 'slice') {
     parts.push(`${obj}\n(local.set $${lenLocal})\n(local.set $${ptrLocal})`)
-  } else if (objType?.kind === 'pointer' && objType.pointee.kind === 'array') {
+  } else if (objType?.kind === 'pointer' && unwrap(objType.pointee).kind === 'array') {
     parts.push(`(local.set $${ptrLocal} ${obj})`)
-    const arrayType = objType.pointee
+    const arrayType = unwrap(objType.pointee) as RT.ArrayRT
     // N, also of a packed *[NxM]T, whose rows are counted the same way
     if (arrayType.sizes && typeof arrayType.sizes[0] === 'number') {
       parts.push(`(local.set $${lenLocal} (i32.const ${arrayType.sizes[0]}))`)
@@ -2922,9 +3021,9 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
 
     if (objType?.kind === 'slice') {
       parts.push(`${obj}\n(local.set $${lenLocal})\n(local.set $${ptrLocal})`)
-    } else if (objType?.kind === 'pointer' && objType.pointee.kind === 'array') {
+    } else if (objType?.kind === 'pointer' && unwrap(objType.pointee).kind === 'array') {
       parts.push(`(local.set $${ptrLocal} ${obj})`)
-      const arrayType = objType.pointee
+      const arrayType = unwrap(objType.pointee) as RT.ArrayRT
       // N, also of a packed *[NxM]T, whose rows are counted the same way
       if (arrayType.sizes && typeof arrayType.sizes[0] === 'number') {
         parts.push(`(local.set $${lenLocal} (i32.const ${arrayType.sizes[0]}))`)
@@ -3283,7 +3382,7 @@ function emitRuntimeSlots(expr: AST.ArrayExpr | AST.RepeatExpr, ref: { ptr: numb
   if (!type) return ''
   // Get the element type to determine stride
   const elemType = type.kind === 'slice' ? type.element
-    : type.kind === 'pointer' && type.pointee.kind === 'array' ? packedRow(type.pointee)
+    : type.kind === 'pointer' && unwrap(type.pointee).kind === 'array' ? packedRow(unwrap(type.pointee) as RT.ArrayRT)
     : null
   if (!elemType) return ''
   const parts: string[] = []
@@ -5028,13 +5127,14 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): s
   claimGlobals(module, checkResult.symbols, ctx.nameMap, globals)
   programGlobals.set(checkResult.symbols, globals)
   const parts: string[] = ['(module']
+  const hostWrappers: string[] = []
   let hasMemory = dataSection.totalSize > 0 || hasMemoryDecl(module) || usesMemory(checkResult)
 
   // Collect imports
   for (const decl of module.decls) {
     if (decl.kind === 'ImportDecl') {
       for (const item of decl.items) {
-        parts.push(importItemToWat(decl.module, item, ctx, unnamedImportName(item, checkResult.funcNames, '')))
+        parts.push(importItemToWat(decl.module, item, ctx, unnamedImportName(item, checkResult.funcNames, ''), hostWrappers))
       }
     }
   }
@@ -5042,6 +5142,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): s
   // Add memory if needed: here, or where it goes once the code is known to
   // reach memory (needsMemory)
   const memoryAt = parts.length
+  parts.push(...hostWrappers)
   const memoryWat = (): string => memoryDeclWat(getMemoryDecl(module), dataSection.totalSize)
   if (hasMemory) parts.push(memoryWat())
 
@@ -5463,7 +5564,7 @@ function getMemoryDecl(module: AST.Module): { exportName: string | null; min: nu
 
 // `watName`: the name in the WAT, where it is not the name the module knows
 // the import by (an import a test declares).
-function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenContext, watName?: string): string {
+function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenContext, watName?: string, wrappers?: string[]): string {
   const imp = item.item
 
   if (imp.kind === 'ImportFunc') {
@@ -5500,6 +5601,14 @@ function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenC
       }
     }
 
+    // A signature whose input is a type's name (`func take Arg -> u32`)
+    // takes that struct's fields, as the checker made them its parameters
+    if (imp.signature.input.kind !== 'CompositeType' && sym?.kind === 'func') {
+      for (const param of sym.type.params) {
+        for (const f of flattenType(param.type)) params.push(`(param ${f.wasmType})`)
+      }
+    }
+
     // Parse output type for results
     if (imp.signature.output.kind === 'CompositeType') {
       const fields = imp.signature.output.fields
@@ -5519,7 +5628,10 @@ function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenC
     const paramsStr = params.join(' ')
     const resultsStr = results.length > 0 ? `(result ${results.join(' ')})` : ''
 
-    return `  (import ${watString(moduleName)} ${watString(item.name)} (func $${watName ?? ctx.nameMap.get(name) ?? name} ${paramsStr} ${resultsStr}))`
+    const funcName = watName ?? ctx.nameMap.get(name) ?? name
+    const wrapper = wrappers && !isSourceImport(moduleName) && sym?.kind === 'func' ? hostWrapper(funcName, sym.type.params.map((p) => p.type), results) : null
+    if (wrapper) wrappers?.push(wrapper.wat)
+    return `  (import ${watString(moduleName)} ${watString(item.name)} (func $${wrapper?.inner ?? funcName} ${paramsStr} ${resultsStr}))`
   }
 
   if (imp.kind === 'ImportGlobal') {
@@ -5935,6 +6047,7 @@ export function programToWat(
   }
 
   const parts: string[] = ['(module']
+  const hostWrappers: string[] = []
 
   // Emit host imports — top-level always, test-scoped only for the modules
   // whose tests are built, named as testBuildNames says
@@ -5946,7 +6059,7 @@ export function programToWat(
     for (const decl of loaded.module.decls) {
       if (decl.kind === 'ImportDecl' && !isSourceImport(decl.module)) {
         for (const item of decl.items) {
-          parts.push(importItemToWat(decl.module, item, ctx, unnamedImportName(item, result.funcNames, prefixes.get(path) ?? '')))
+          parts.push(importItemToWat(decl.module, item, ctx, unnamedImportName(item, result.funcNames, prefixes.get(path) ?? ''), hostWrappers))
         }
       }
     }
@@ -5955,7 +6068,7 @@ export function programToWat(
       for (const item of items) {
         if (item.kind === 'TestDecl') testImports(item.children)
         if (item.kind !== 'ImportDecl' || isSourceImport(item.module)) continue
-        for (const imported of item.items) parts.push(importItemToWat(item.module, imported, ctx, testNames.imports.get(imported)))
+        for (const imported of item.items) parts.push(importItemToWat(item.module, imported, ctx, testNames.imports.get(imported), hostWrappers))
       }
     }
     for (const decl of loaded.module.decls) if (decl.kind === 'TestDecl') testImports(decl.children)
@@ -5964,6 +6077,8 @@ export function programToWat(
   if (options?.includeTests) {
     parts.push('  (import "test" "__assert_fail" (func $__assert_fail (param i32)))')
   }
+  // The functions that check what imports are given come after every import
+  parts.push(...hostWrappers)
 
   // Memory — at most one declaration program-wide
   let hasMemory = dataSection.totalSize > 0 || [...checkResults.values()].some(r => usesMemory(r))

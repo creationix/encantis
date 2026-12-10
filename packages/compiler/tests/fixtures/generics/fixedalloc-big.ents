@@ -1,0 +1,12 @@
+// lib/fixedalloc's containers of a capacity whose bytes do not fit a u32,
+// which trap before anything is allocated (loader.test.ts)
+import "../../../../../lib/fixedalloc" (
+  "ring" func ring(comptime n: u32, comptime T: type) -> *mut Ring(n, T)
+  "fixedvec" func fixedvec(comptime n: u32, comptime T: type) -> *mut FixedVec(n, T)
+)
+import "../../../../../lib/ring" "Ring" func Ring(comptime n: u32#2147483649, comptime T: type) -> type
+import "../../../../../lib/fixedvec" "FixedVec" func FixedVec(comptime n: u32, comptime T: type) -> type
+
+export func big_ring() -> u32 => ring(0x3FFFFFFF, u32) as u32
+export func big_vec() -> u32 => fixedvec(0x3FFFFFFF, u32) as u32
+export func small() -> u32 => ring(4, u32) as u32 % 8

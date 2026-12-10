@@ -1,0 +1,46 @@
+// WASI's calls, each wrapped once: a function that takes slices and gives
+// what the call wrote back as its results, beside WASI's error code. The
+// code is a u16, 0 for none, so a code a newer host adds is a number like
+// any other. What a call writes back is read only when it succeeded.
+//
+// A program that uses these exports its memory (`export memory`), which
+// WASI reads and writes.
+
+// The C structs WASI reads in place: an address and a length, laid out as
+// wasm32's C lays them out.
+type Iovec = extern (buf: [*]mut u8, buf_len: u32)
+type Ciovec = extern (buf: [*]u8, buf_len: u32)
+
+import "wasi_snapshot_preview1" (
+  "fd_read" func fd_read(fd: u32, iovs: []Iovec, nread: *mut u32) -> u16
+  "fd_write" func fd_write(fd: u32, iovs: []Ciovec, nwritten: *mut u32) -> u16
+  "proc_exit" func proc_exit(code: u32)
+)
+
+// Where a call writes how many bytes it read or wrote. Each wrapper reads
+// it before it returns, so one cell is enough.
+data count = mut 0:u32
+
+// Reads from fd into buf: how many bytes were read, 0 at the end of the
+// input, and the error code.
+export func read(fd: u32, buf: []mut u8) -> (n: u32, err: u16) {
+  err = fd_read(fd, &[Iovec(buf.ptr, buf.len)], count)
+  if err == 0 { n = count.* }
+}
+
+// Writes bytes to fd: how many of them were written, which may be fewer,
+// and the error code.
+export func write(fd: u32, bytes: []u8) -> (n: u32, err: u16) {
+  err = fd_write(fd, &[Ciovec(bytes.ptr, bytes.len)], count)
+  if err == 0 { n = count.* }
+}
+
+// Ends the program with an exit code.
+export func exit(code: u32) {
+  proc_exit(code)
+}
+
+test "an iovec is laid out as C lays it out" {
+  assert sizeof(Iovec) == 8
+  assert sizeof(Ciovec) == 8
+}

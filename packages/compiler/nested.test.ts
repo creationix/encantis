@@ -2854,7 +2854,7 @@ export func addr_mine() -> u32 => mine as u32
 export func addr_cell() -> u32 => cell(u8, 0) as u32
 test "the program's data keeps its addresses" {
   import "./only" "ocell" func ocell() -> u32
-  assert ocell() == 23 && addr_cell() == 8 && addr_mine() == 12
+  assert ocell() == 24 && addr_cell() == 8 && addr_mine() == 12
 }`,
     }
     const plain = (await buildPlain(files)).exports

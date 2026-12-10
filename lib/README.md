@@ -2,7 +2,7 @@
 
 Small helpers written in Encantis. They're plain source files: import them by relative path, or copy them next to your program.
 
-- `io.ents` and `text.ents` are for programs that read text and print results (Advent of Code style). They don't allocate: input goes into a buffer you provide, and parsing returns slices of it.
+- `io.ents` (on `wasi.ents`) and `text.ents` are for programs that read text and print results (Advent of Code style). They don't allocate: input goes into a buffer you provide, and parsing returns slices of it.
 - `stack.ents`, `vec.ents`, `set.ents`, `map.ents` and `sort.ents` are generic containers, for any element or key type, on a bump stack. Each element type is its own copy of the functions that use it, so a container costs what the same code written for that one type would.
 - `fixedvec.ents`, `ring.ents` and `bits.ents` (with `fixedalloc.ents` to allocate the first two on the stack) are containers of a fixed capacity, which is in their type (a comptime value parameter, reference 8.7): `FixedVec(8, u32)`, `Ring(8, u32)`, a bitset over a `*mut [4]u32`. Every index into them is proven by the capacity and compiles to a plain load or store. Each capacity is its own copy of the functions, as each element type is.
 
@@ -15,6 +15,16 @@ Standard input and output over WASI, for programs run with `encantis run`.
 | `read_all(buf: []mut u8) -> []u8` | Reads all of stdin into `buf`, returns the filled part |
 | `print(s: []u8)`, `println(s: []u8)` | Writes `s` (and a newline) to stdout |
 | `print_u64(n: u64)`, `print_i64(n: i64)` | Writes a number and a newline |
+
+## wasi.ents
+
+Each WASI call `io.ents` uses, wrapped once: it takes slices and returns what the call wrote back beside WASI's error code, a `u16` (0 for none). The iovecs WASI reads are `extern` structs, laid out as C lays them out.
+
+| Function | What it does |
+| --- | --- |
+| `read(fd: u32, buf: []mut u8) -> (n: u32, err: u16)` | Reads from `fd` into `buf` |
+| `write(fd: u32, bytes: []u8) -> (n: u32, err: u16)` | Writes `bytes` to `fd`; `n` may be fewer |
+| `exit(code: u32)` | Ends the program |
 
 ## text.ents
 
@@ -82,7 +92,7 @@ Where an element goes is `(head + i) % n`, a `u32#n`: a remainder by a constant,
 
 ## fixedalloc.ents
 
-`fixedvec(n, T) -> *mut FixedVec(n, T)` and `ring(n, T) -> *mut Ring(n, T)`: an empty `FixedVec` or `Ring`, the header and the `n` elements in one allocation on the stack of `stack.ents`. They are in a file of their own so that `fixedvec.ents` and `ring.ents` import nothing: a program that holds its containers elsewhere (in `data`, or in memory of its own) gets none of the stack.
+`fixedvec(n, T) -> *mut FixedVec(n, T)` and `ring(n, T) -> *mut Ring(n, T)`: an empty `FixedVec` or `Ring`, the header and the `n` elements in one allocation on the stack of `stack.ents`, the elements at the next multiple of 8 after the header, so aligned for any `T`. They are in a file of their own so that `fixedvec.ents` and `ring.ents` import nothing: a program that holds its containers elsewhere (in `data`, or in memory of its own) gets none of the stack.
 
 ## bits.ents
 
