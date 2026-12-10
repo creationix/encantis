@@ -5124,6 +5124,49 @@ test "paren" { assert paren() == 44 }
 `)).toEqual({ ran: ['typed', 'operand', 'paren'], failed: [] })
   })
 
+  test('a typed constant in a tuple let or pattern assignment keeps its own type', async () => {
+    expect(await runTests(`
+type P = (a: u64, b: u64)
+func size(comptime T: type, x: T) -> u32 => sizeof(T)
+func a(x: u8) -> u32 {
+  let (n, m) = (sizeof(P), x)
+  return size(n)
+}
+func b(x: u8) -> u32 {
+  let (n:, m:) = (n: sizeof(P) + 1, m: x)
+  return size(n)
+}
+func c(arr: *[4]u8, x: u8) -> u32 {
+  let (n, m) = (arr.len, x)
+  return size(n)
+}
+func d(x: u8) -> u32 {
+  let n = 0
+  let m = x
+  (n, m) = (sizeof(P), x)
+  return size(n)
+}
+func e(x: u8) -> u32 {
+  let i = 0
+  i = i + sizeof(P)
+  return size(i)
+}
+func f(x: u8) -> u64 {
+  let n = 0
+  let m = x
+  (n, m) = (5, x)
+  return n
+}
+test "typed constants" {
+  assert a(1) == 4
+  assert b(1) == 4
+  assert d(1) == 4
+  assert e(1) == 4
+  assert f(1) == 5
+}
+`)).toEqual({ ran: ['typed constants'], failed: [] })
+  })
+
   test('receivers fixed with solved types, tuple lets widened to i64 and f64, operands, i = i + 1', async () => {
     expect(await runTests(`
 func size(comptime T: type, x: T) -> u32 => sizeof(T)

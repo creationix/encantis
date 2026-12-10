@@ -5590,7 +5590,8 @@ class CheckContext {
       const given = value.elements[i] ? argValue(value.elements[i]) : null
       if (!name || !given || !plainNumber(types[i])) continue
       const v: FlowVar = { name: name.name, at: name.span.start, given: types[i], lits: [], lows: [], ups: [], from: [], misfits: [] }
-      const at = !typedIn(given) ? this.evalComptimeExpr(given) : null
+      const ownField = (unwrap(own) as { fields?: ResolvedField[] }).fields?.[i]?.type
+      const at = ownField && isComptimeNumber(unwrap(ownField)) ? this.evalComptimeExpr(given) : null
       const elementOwn = at?.kind === 'int' ? comptimeInt(at.value) : at?.kind === 'float' ? comptimeFloat(at.value) : (this.exprTypes.get(given) ?? types[i])
       this.flowInto(v, given, this.coercions.has(given) ? ownTuple.fields[i].type : elementOwn)
       flow.vars.set(v.at, v)
@@ -5607,7 +5608,8 @@ class CheckContext {
     if (!flow) return false
     if (!pattern.elements.every((e) => e.kind === 'named' || e.pattern.kind === 'IdentPattern')) return false
     const positional = pattern.elements.some((e) => e.kind === 'positional')
-    const looked = unwrap(this.concretize(this.peek(stmt.value)))
+    const peeked = this.peek(stmt.value)
+    const looked = unwrap(this.concretize(peeked))
     if (looked.kind !== 'tuple' || (!pattern.elements.some((e) => e.kind === 'named') && looked.fields.length !== pattern.elements.length)) return false
     // The variable each field gives, by the field's position: a part by name
     // takes the field of its name
@@ -5647,7 +5649,8 @@ class CheckContext {
         const given = elementOf(i)
         if (!name || !given || !plainNumber(types[i])) continue
         const v: FlowVar = { name: name.name, at: name.span.start, given: types[i], lits: [], lows: [], ups: [], from: [], misfits: [] }
-        const constant = !typedIn(given) ? this.evalComptimeExpr(given) : null
+        const ownField = (unwrap(peeked) as { fields?: ResolvedField[] }).fields?.[i]?.type
+        const constant = ownField && isComptimeNumber(unwrap(ownField)) ? this.evalComptimeExpr(given) : null
         const elementOwn = constant?.kind === 'int' ? comptimeInt(constant.value) : constant?.kind === 'float' ? comptimeFloat(constant.value) : (this.exprTypes.get(given) ?? types[i])
         this.flowInto(v, given, this.coercions.has(given) && !constant ? looked.fields[i].type : elementOwn)
         flow.vars.set(v.at, v)
@@ -5754,8 +5757,10 @@ class CheckContext {
     if (!op && sum.kind === 'BinaryExpr' && ARITHMETIC_OPS.has(sum.op)) {
       const [self, other] = this.flowVarOf(sum.left) === v ? [sum.left, sum.right] : this.flowVarOf(sum.right) === v ? [sum.right, sum.left] : [null, null]
       if (self && other) {
+        // (looked at before it is checked, which keeps its conversion)
+        const untyped = isComptimeNumber(unwrap(this.peek(other)))
         const own = this.inferExpr(value)
-        const constant = !typedIn(other) ? this.evalComptimeExpr(other) : null
+        const constant = untyped ? this.evalComptimeExpr(other) : null
         const otherOwn = constant?.kind === 'int' ? comptimeInt(constant.value) : constant?.kind === 'float' ? comptimeFloat(constant.value) : (this.exprTypes.get(other) ?? own)
         this.flowInto(v, other, otherOwn, true)
         const fixed = this.receiverTypes?.get(v.at)
@@ -5892,9 +5897,12 @@ class CheckContext {
           if (given && into && this.flowVarOf(given)) this.noBounds.add(ungrouped(given))
         }
       }
+      // (the value's own fields, looked at before it is checked, which keeps
+      // their conversions)
+      const ownValue = this.flow && this.looking === 0 && value.kind === 'TupleExpr' ? unwrap(this.peek(stmt.value)) : null
       const checked = this.checkExpr(stmt.value, target)
       this.validatePatternBindingsExist(stmt.pattern, this.errorsReported > before ? RECOVERY : checked)
-      this.flowThroughPattern(stmt.pattern, stmt.value, null)
+      this.flowThroughPattern(stmt.pattern, stmt.value, null, ownValue?.kind === 'tuple' ? ownValue.fields : null)
       return
     }
     // A constant left in the value takes its default type, which is then
@@ -5909,7 +5917,8 @@ class CheckContext {
   // What a pattern assignment gives the inferred variables among its names
   // flows into them: each element of a tuple literal, or each field of the
   // value's type (checkFuncBody)
-  private flowThroughPattern(pattern: AST.Pattern, value: AST.Expr, type: ResolvedType | null): void {
+  // (`ownFields`: the value's own fields, looked at before it was checked)
+  private flowThroughPattern(pattern: AST.Pattern, value: AST.Expr, type: ResolvedType | null, ownFields: ResolvedField[] | null = null): void {
     if (!this.flow || this.looking > 0 || pattern.kind !== 'TuplePattern') return
     const literal = ungrouped(value)
     const fields = type && unwrap(type).kind === 'tuple' ? (unwrap(type) as { fields: ResolvedField[] }).fields : null
@@ -5920,7 +5929,8 @@ class CheckContext {
       if (literal.kind === 'TupleExpr' && !type) {
         const given = literal.elements[i] ? argValue(literal.elements[i]) : null
         if (!given) continue
-        const constant = !typedIn(given) ? this.evalComptimeExpr(given) : null
+        const ownField = ownFields?.[i]?.type
+        const constant = ownField && isComptimeNumber(unwrap(ownField)) ? this.evalComptimeExpr(given) : null
         const own = constant?.kind === 'int' ? comptimeInt(constant.value) : constant?.kind === 'float' ? comptimeFloat(constant.value) : this.exprTypes.get(given)
         if (own) this.flowInto(v, given, own)
       } else if (fields?.[i]) {
@@ -15980,16 +15990,6 @@ function namesParameterOf(type: AST.Type, decl: AST.FuncDecl): boolean {
     return Object.entries(node).some(([k, v]) => k !== 'span' && walk(v))
   }
   return walk(type)
-}
-
-// Whether an expression gives a part of itself a type (`200 as u8`,
-// `(1:u32)`): then it is no untyped constant
-function typedIn(node: unknown): boolean {
-  if (node === null || typeof node !== 'object') return false
-  if (Array.isArray(node)) return node.some(typedIn)
-  const n = node as { kind?: string }
-  if (n.kind === 'CastExpr' || n.kind === 'AnnotationExpr') return true
-  return Object.entries(node).some(([k, v]) => k !== 'span' && typedIn(v))
 }
 
 // The operators whose result is their operands' type, as a compound
