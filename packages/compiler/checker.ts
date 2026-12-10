@@ -5715,6 +5715,14 @@ class CheckContext {
     }
   }
 
+  // Whether an expression reads the inferred variable anywhere in it
+  private mentions(node: unknown, v: FlowVar): boolean {
+    if (node === null || typeof node !== 'object') return false
+    if (Array.isArray(node)) return node.some((n) => this.mentions(n, v))
+    if ((node as { kind?: string }).kind === 'IdentExpr' && this.flowVarOf(node as AST.Expr) === v) return true
+    return Object.entries(node).some(([k, n]) => k !== 'span' && typeof n === 'object' && this.mentions(n, v))
+  }
+
   // The inferred variable an expression names, by itself (in parentheses too)
   private flowVarOf(expr: AST.Expr | AST.LValue): FlowVar | null {
     if (!this.flow || this.looking > 0) return null
@@ -5735,6 +5743,22 @@ class CheckContext {
       return
     }
     const from = this.flowVarOf(value)
+    // A value that holds the variable itself has, as far as the variable
+    // goes, the type the variable was guessed to have: that guess is no
+    // bound (`v = -v`, `v += v * v`, `v = if c { v } else { 1 }`)
+    if (from !== v && plainNumber(own) && typeEquals(stripMax(own), stripMax(v.given)) && this.mentions(value, v)) {
+      if (ungrouped(value).kind === 'IfExpr') {
+        for (const tail of branchTails(value)) {
+          const inner = this.flowVarOf(tail)
+          if (inner && inner !== v) v.from.push({ v: inner.at, at: tail.span.start, op })
+          else if (!inner) {
+            const t = this.exprTypes.get(tail)
+            if (t && isComptimeNumber(unwrap(t))) v.lits.push({ type: unwrap(t), at: tail.span.start })
+          }
+        }
+      }
+      return
+    }
     // A variable a branch ends in flows in as the branch's value does (the
     // branches themselves meet at the if's type, which flows in whole)
     if (!from && ungrouped(value).kind === 'IfExpr') {

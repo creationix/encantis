@@ -5124,6 +5124,60 @@ test "paren" { assert paren() == 44 }
 `)).toEqual({ ran: ['typed', 'operand', 'paren'], failed: [] })
   })
 
+  test('a value that holds the variable itself is no bound on it', async () => {
+    expect(await runTests(`
+func m64(x: u64) -> u64 => x
+func a(c: bool) -> f64 {
+  let v = 7
+  v = if c { v } else { 1 }
+  v /= 2
+  return v
+}
+func b() -> f64 {
+  let v = 7
+  v += v * 0
+  v /= 2
+  return v
+}
+func n() -> f64 {
+  let v = 7
+  v = -v
+  v /= 2
+  return v
+}
+func d() -> u64 {
+  let v = 200
+  v += v * v
+  return v
+}
+func e(c: bool) -> u64 {
+  let v = 7
+  v = if c { 7 } else { v }
+  return v
+}
+func f(p: u32) -> u64 {
+  let v = 200
+  v += v + p
+  return m64(v)
+}
+func g(n: u64) -> bool {
+  let v = 1
+  v = -v
+  return v < n
+}
+test "self" {
+  assert !g(5)
+  assert a(true) == 3.5
+  assert a(false) == 0.5
+  assert b() == 3.5
+  assert n() == -3.5
+  assert d() == 40200
+  assert e(false) == 7
+  assert f(1) == 401
+}
+`)).toEqual({ ran: ['self'], failed: [] })
+  })
+
   test('a typed constant in a tuple let or pattern assignment keeps its own type', async () => {
     expect(await runTests(`
 type P = (a: u64, b: u64)
