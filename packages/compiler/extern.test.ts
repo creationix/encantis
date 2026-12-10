@@ -8,7 +8,30 @@ import { parse } from './parser'
 import { typecheck } from './checker'
 import { buildDataSection } from './data-pack'
 import { alignOf, fieldByteOffset, memoryParts, primitive, slice, structLayout, tuple, byteSize, type ResolvedField } from './types'
-import { wasmOfSource, watOfSource } from './test-utils'
+import { wasmOfSource, wasmOfWat, watOfSource } from './test-utils'
+import { loadModule } from './loader'
+import { typecheckProgram } from './checker'
+import { programToWat } from './codegen'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+// A program of several files, instantiated with `host` as its host module
+async function program(files: Record<string, string>, host: Record<string, unknown>): Promise<WebAssembly.Exports> {
+  const dir = await mkdtemp(join(tmpdir(), 'encantis-extern-'))
+  try {
+    for (const [name, source] of Object.entries(files)) await writeFile(join(dir, name), source)
+    const path = join(dir, 'main.ents')
+    const load = await loadModule(path, { includeTests: false })
+    const checked = typecheckProgram(load.modules, path, { includeTests: false })
+    if (checked.errors.length > 0) throw new Error(checked.errors.map((e) => e.message).join('\n'))
+    const bytes = await wasmOfWat(programToWat(load.modules, checked.results, path))
+    const { instance } = await WebAssembly.instantiate(bytes, { host } as WebAssembly.Imports)
+    return instance.exports
+  } finally {
+    await rm(dir, { recursive: true })
+  }
+}
 
 async function compileAndInstantiate(source: string): Promise<{ exports: WebAssembly.Exports }> {
   const { instance } = await WebAssembly.instantiate(await wasmOfSource(source))
@@ -183,4 +206,43 @@ test('the editor shows an extern struct as declared, extern too', () => {
   const built = buildMeta(parse(source).module!, source)
   const e = built.symbols.find((s) => s.name === 'E')
   expect(built.types[e?.type ?? -1].type).toBe('extern (a: u8, b: Word)')
+})
+
+describe('found in the second review', () => {
+  test('a host function reached through a generic of another module is checked too', async () => {
+    const exports = await program({
+      'lib.ents': 'export func apply(comptime T: type, comptime cb: (T) -> u32, x: T) -> u32 => cb(x)',
+      'main.ents': `type E = extern (a: u8, b: u32)
+type Outer = (tag: u8, e: E)
+import "./lib" "apply" func apply(comptime T: type, comptime cb: (T) -> u32, x: T) -> u32
+import "host" "take" func take(p: *E) -> u32
+data box: *Outer = (0, (1, 2))
+data alone: *E = (1, 2)
+export func inside() -> u32 => apply(*E, take, &box.e)
+export func aligned() -> u32 => apply(*E, take, alone) % 4`,
+    }, { take: (p: number) => p })
+    expect((exports.aligned as () => number)()).toBe(0)
+    expect(() => (exports.inside as () => number)()).toThrow()
+  })
+
+  test('a pointer to an extern struct in a struct given to the host is checked', async () => {
+    const exports = await program({
+      'main.ents': `type E = extern (a: u8, b: u32)
+type Outer = (tag: u8, e: E)
+type Arg = (p: *E, n: u32)
+import "host" "take" func take(arg: Arg) -> u32
+data box: *Outer = (0, (1, 2))
+export func f() -> u32 => take(Arg(&box.e, 1))`,
+    }, { take: (p: number) => p })
+    expect(() => (exports.f as () => number)()).toThrow()
+  })
+
+  test('none for an optional slice of extern structs reaches the host', async () => {
+    const exports = await program({
+      'main.ents': `type E = extern (a: u32)
+import "host" "take" func take(p: ?[]E) -> u32
+export func f() -> u32 => take(none)`,
+    }, { take: () => 42 })
+    expect((exports.f as () => number)()).toBe(42)
+  })
 })

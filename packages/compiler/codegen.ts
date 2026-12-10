@@ -1851,14 +1851,8 @@ function callToWat(expr: AST.CallExpr, ctx: CodegenContext): string {
   // The arguments, by position (a call takes no names), each converted to
   // its parameter's type where the checker says (a pointer to an array to a
   // slice, a widening)
+  const args = expr.args.map((arg) => (arg.value ? exprToWat(arg.value, ctx) : '')).filter(Boolean).join(' ')
   const sym = ctx.symbols.get(funcName)
-  const host = sym?.kind === 'func' && sym.host ? sym.type.params : null
-  const args = expr.args.map((arg, i) => {
-    if (!arg.value) return ''
-    const wat = exprToWat(arg.value, ctx)
-    const align = host?.[i] ? externAlign(host[i].type) : 1
-    return align > 1 ? alignedAddress(wat, host?.[i].type as ResolvedType, align, ctx) : wat
-  }).filter(Boolean).join(' ')
 
   const watName = ctx.nameMap.get(funcName) ?? funcName
   const call = `(call $${watName}${args ? ' ' + args : ''})`
@@ -1896,15 +1890,62 @@ function externAlign(type: ResolvedType): number {
   return extern(target) ? RT.alignOf(target) : 1
 }
 
-// An address for the host, checked where it crosses: traps unless it is a
-// multiple of `align`. A slice or an optional pointer is checked by its
-// address, its first value (none's is 0).
-function alignedAddress(wat: string, type: ResolvedType, align: number, ctx: CodegenContext): string {
-  const wasm = typeToWasm(type)
-  const temps = wasm.map((w) => scratchLocal(ctx, w))
-  const sets = [...temps].reverse().map((t) => `(local.set ${t})`).join(' ')
-  const check = `(if (i32.and (local.get ${temps[0]}) (i32.const ${align - 1})) (then (unreachable)))`
-  return `(block (result ${wasm.join(' ')}) ${wat} ${sets} ${check} ${temps.map((t) => `(local.get ${t})`).join(' ')})`
+// The addresses among the wasm values of a type held by value that the host
+// is promised aligned (externAlign): the index of each among the values, and
+// its alignment. A slice's is its first value; one whose address is
+// 0xFFFFFFFF, a none or an empty slice at the end of memory, has no element
+// there and is not checked. A none pointer's address is 0. A struct's and
+// an array's are its parts'.
+type AddressCheck = { at: number; align: number; slice: boolean }
+function hostAddressChecks(type: ResolvedType, from = 0): AddressCheck[] {
+  const u = unwrap(type)
+  const align = externAlign(u)
+  if (align > 1) return [{ at: from, align, slice: u.kind === 'slice' }]
+  if (u.kind === 'tuple') {
+    let at = from
+    return u.fields.flatMap((f) => {
+      const found = hostAddressChecks(f.type, at)
+      at += typeToWasm(f.type).length
+      return found
+    })
+  }
+  if (u.kind === 'array' && RT.isValueArray(u)) {
+    const width = typeToWasm(u.element).length
+    return Array.from({ length: u.sizes?.[0] as number }, (_, i) => hostAddressChecks(u.element, from + i * width)).flat()
+  }
+  return []
+}
+
+// An imported function given addresses the host is promised aligned is
+// imported under a name of its own, and called through a function of its
+// name that checks them where they cross, and traps on a misaligned one. So
+// every call is checked, however it is reached: a method call, a comptime
+// function parameter, another module's generic.
+function hostWrapper(name: string, params: ResolvedType[], results: string[]): { inner: string; wat: string } | null {
+  const wasm = params.map((p) => typeToWasm(p))
+  const checks: AddressCheck[] = []
+  let base = 0
+  for (const [i, p] of params.entries()) {
+    checks.push(...hostAddressChecks(p).map((c) => ({ ...c, at: c.at + base })))
+    base += wasm[i].length
+  }
+  if (checks.length === 0) return null
+  const inner = `__host_${name}`
+  const flat = wasm.flat()
+  const tests = checks.map((c) => {
+    const misaligned = `(i32.and (local.get ${c.at}) (i32.const ${c.align - 1}))`
+    const test = c.slice ? `(i32.and (i32.ne ${misaligned} (i32.const 0)) (i32.ne (local.get ${c.at}) (i32.const -1)))` : misaligned
+    return `    (if ${test} (then (unreachable)))`
+  })
+  return {
+    inner,
+    wat: [
+      `  (func $${name} ${flat.map((w) => `(param ${w})`).join(' ')}${results.length ? ` (result ${results.join(' ')})` : ''}`,
+      ...tests,
+      `    (call $${inner} ${flat.map((_, i) => `(local.get ${i})`).join(' ')})`,
+      '  )',
+    ].join('\n'),
+  }
 }
 
 // The registers a captured variable has in the function being emitted: the
@@ -5060,13 +5101,14 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): s
   claimGlobals(module, checkResult.symbols, ctx.nameMap, globals)
   programGlobals.set(checkResult.symbols, globals)
   const parts: string[] = ['(module']
+  const hostWrappers: string[] = []
   let hasMemory = dataSection.totalSize > 0 || hasMemoryDecl(module) || usesMemory(checkResult)
 
   // Collect imports
   for (const decl of module.decls) {
     if (decl.kind === 'ImportDecl') {
       for (const item of decl.items) {
-        parts.push(importItemToWat(decl.module, item, ctx, unnamedImportName(item, checkResult.funcNames, '')))
+        parts.push(importItemToWat(decl.module, item, ctx, unnamedImportName(item, checkResult.funcNames, ''), hostWrappers))
       }
     }
   }
@@ -5074,6 +5116,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): s
   // Add memory if needed: here, or where it goes once the code is known to
   // reach memory (needsMemory)
   const memoryAt = parts.length
+  parts.push(...hostWrappers)
   const memoryWat = (): string => memoryDeclWat(getMemoryDecl(module), dataSection.totalSize)
   if (hasMemory) parts.push(memoryWat())
 
@@ -5495,7 +5538,7 @@ function getMemoryDecl(module: AST.Module): { exportName: string | null; min: nu
 
 // `watName`: the name in the WAT, where it is not the name the module knows
 // the import by (an import a test declares).
-function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenContext, watName?: string): string {
+function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenContext, watName?: string, wrappers?: string[]): string {
   const imp = item.item
 
   if (imp.kind === 'ImportFunc') {
@@ -5551,7 +5594,10 @@ function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenC
     const paramsStr = params.join(' ')
     const resultsStr = results.length > 0 ? `(result ${results.join(' ')})` : ''
 
-    return `  (import ${watString(moduleName)} ${watString(item.name)} (func $${watName ?? ctx.nameMap.get(name) ?? name} ${paramsStr} ${resultsStr}))`
+    const funcName = watName ?? ctx.nameMap.get(name) ?? name
+    const wrapper = wrappers && !isSourceImport(moduleName) && sym?.kind === 'func' ? hostWrapper(funcName, sym.type.params.map((p) => p.type), results) : null
+    if (wrapper) wrappers?.push(wrapper.wat)
+    return `  (import ${watString(moduleName)} ${watString(item.name)} (func $${wrapper?.inner ?? funcName} ${paramsStr} ${resultsStr}))`
   }
 
   if (imp.kind === 'ImportGlobal') {
@@ -5967,6 +6013,7 @@ export function programToWat(
   }
 
   const parts: string[] = ['(module']
+  const hostWrappers: string[] = []
 
   // Emit host imports — top-level always, test-scoped only for the modules
   // whose tests are built, named as testBuildNames says
@@ -5978,7 +6025,7 @@ export function programToWat(
     for (const decl of loaded.module.decls) {
       if (decl.kind === 'ImportDecl' && !isSourceImport(decl.module)) {
         for (const item of decl.items) {
-          parts.push(importItemToWat(decl.module, item, ctx, unnamedImportName(item, result.funcNames, prefixes.get(path) ?? '')))
+          parts.push(importItemToWat(decl.module, item, ctx, unnamedImportName(item, result.funcNames, prefixes.get(path) ?? ''), hostWrappers))
         }
       }
     }
@@ -5987,7 +6034,7 @@ export function programToWat(
       for (const item of items) {
         if (item.kind === 'TestDecl') testImports(item.children)
         if (item.kind !== 'ImportDecl' || isSourceImport(item.module)) continue
-        for (const imported of item.items) parts.push(importItemToWat(item.module, imported, ctx, testNames.imports.get(imported)))
+        for (const imported of item.items) parts.push(importItemToWat(item.module, imported, ctx, testNames.imports.get(imported), hostWrappers))
       }
     }
     for (const decl of loaded.module.decls) if (decl.kind === 'TestDecl') testImports(decl.children)
@@ -5996,6 +6043,8 @@ export function programToWat(
   if (options?.includeTests) {
     parts.push('  (import "test" "__assert_fail" (func $__assert_fail (param i32)))')
   }
+  // The functions that check what imports are given come after every import
+  parts.push(...hostWrappers)
 
   // Memory — at most one declaration program-wide
   let hasMemory = dataSection.totalSize > 0 || [...checkResults.values()].some(r => usesMemory(r))
