@@ -749,11 +749,14 @@ export interface ValueArg extends BaseNode {
   value: Expr
 }
 
-// The keyword `type`, as the type of a comptime parameter, or the classes
-// of one, `comptime T: int + ord` (reference 8.3), as written
+// The keyword `type`, as the type of a comptime parameter, or the class of
+// one, `comptime T: int` (reference 8.3). Classes joined by `+` (`int + ord`)
+// are a near miss, parsed so that the checker can say which one class to
+// write: they are `joined`, and `class` is then unset.
 export interface TypeType extends BaseNode {
   kind: 'TypeType'
-  classes?: TypeClass[]
+  class?: TypeClass
+  joined?: TypeClass[]
 }
 
 // The classes a type parameter can be of (reference 8.3)

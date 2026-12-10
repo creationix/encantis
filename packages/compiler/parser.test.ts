@@ -285,6 +285,15 @@ describe('parser', () => {
       expect('identSpan' in a).toBe(false)
     })
 
+    test('a type parameter names one class; classes joined by + parse, for the checker to explain', () => {
+      const [one] = paramsOf('func f(comptime T: int, x: T) -> T => x')
+      expect(one).toMatchObject({ comptime: true, ident: 'T', type: { kind: 'TypeType', class: 'int' } })
+      expect('joined' in one.type).toBe(false)
+      const [joined] = paramsOf('func f(comptime T: int + ord, x: T) -> T => x')
+      expect(joined).toMatchObject({ comptime: true, ident: 'T', type: { kind: 'TypeType', joined: ['int', 'ord'] } })
+      expect('class' in joined.type).toBe(false)
+    })
+
     test('a comptime parameter may stand anywhere in the list', () => {
       const fields = paramsOf('func at(xs: []T, comptime T: type, i: u32) -> T => xs.ptr[i]')
       expect(fields.map(f => f.comptime === true)).toEqual([false, true, false])

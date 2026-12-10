@@ -96,8 +96,9 @@ Encantis {
   // comptimeTypeLower, comptimeValueUpper and typeNoComptime are near misses
   // of comptimeType and comptimeValue. They parse so that the checker can say
   // what to write instead.
-  // A type parameter is `type`, any type, or the classes it is of, one or
-  // more joined by + (comptime T: int + ord).
+  // A type parameter is `type`, any type, or the one class it is of
+  // (comptime T: int). Classes joined by + (comptime T: int + ord) are a
+  // near miss, parsed so that the checker can say which one to write.
   Param = comptime typeIdent ":" TypeClasses  -- comptimeType
         | comptime ident ":" TypeClasses      -- comptimeTypeLower
         | comptime ident TypeAnnotation       -- comptimeValue
