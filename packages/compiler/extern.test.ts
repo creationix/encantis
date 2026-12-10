@@ -341,3 +341,14 @@ export func f() -> u32 => take((0xffffffff as [*]E, 0xffffffff))`,
     expect(() => (exports.f as () => number)()).toThrow()
   })
 })
+
+test('the checked import keeps a name of its own beside unnamed imports', async () => {
+  const exports = await program({
+    'main.ents': `type E = extern (x: u32)
+import "host" "a!" func(p: *E) -> u32
+import "host" "a!%host" func() -> u32
+import "host" "a!!host" func() -> u32
+export func f() -> u32 => 1`,
+  }, { 'a!': () => 0, 'a!%host': () => 0, 'a!!host': () => 0 })
+  expect((exports.f as () => number)()).toBe(1)
+})
