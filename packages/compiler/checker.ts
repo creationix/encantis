@@ -74,6 +74,7 @@ import {
   isBool,
   byteSize,
   alignOf,
+  hasCLayout,
   isFixedSizes,
   isValueArray,
   framedArray,
@@ -1774,6 +1775,20 @@ class CheckContext {
     this.error(at, `${shown} is no type: a function value has no place in memory, so no counted array holds one`)
   }
 
+  // A field of an extern struct is laid out as C lays it out, so it is of a
+  // type C has a layout for (hasCLayout). One of a type declared further
+  // down is checked once the types are declared.
+  private externChecks: { type: ResolvedType; name: string; at: number }[] | null = []
+  private externField(type: ResolvedType, name: string, at: number): void {
+    if (this.externChecks) {
+      this.externChecks.push({ type, name, at })
+      return
+    }
+    const u = this.resolveForwardRefsInType(type)
+    if (unwrap(u) === RECOVERY || unresolved(u) || hasCLayout(u)) return
+    this.error(at, `field ${name}: ${typeToString(type)} has no C layout: an extern struct holds numbers up to 64 bits, bools, pointers, slices, extern structs and fixed arrays of them`)
+  }
+
   // Whether a struct of `bytes` bytes fits a 32-bit memory; an error if not.
   private fitsMemory(made: ResolvedType, bytes: number, at: number): boolean {
     if (bytes <= MAX_ARRAY_BYTES) return true
@@ -1814,6 +1829,9 @@ class CheckContext {
     const counted = this.countedChecks ?? []
     this.countedChecks = null
     for (const check of counted) this.countedElement(check.element, check.at, check.shown)
+    const externs = this.externChecks ?? []
+    this.externChecks = null
+    for (const check of externs) this.externField(check.type, check.name, check.at)
     const unsized = this.noSizeChecks ?? []
     this.noSizeChecks = null
     for (const check of unsized) {
@@ -3139,7 +3157,7 @@ class CheckContext {
         return slice(this.resolveForwardRefsInType(t.element, made), t.mutable, t.optional)
 
       case 'tuple':
-        return tuple(t.fields.map(f => ({ ...f, type: this.resolveForwardRefsInType(f.type, made) })))
+        return { ...t, fields: t.fields.map(f => ({ ...f, type: this.resolveForwardRefsInType(f.type, made) })) }
 
       case 'func':
         return func(
@@ -5858,7 +5876,7 @@ class CheckContext {
           if (ct !== f.type) changed = true
           return { ...f, type: ct }
         })
-        return changed ? tuple(fields) : type
+        return changed ? { ...type, fields } : type
       }
       case 'pointer': {
         const ct = this.concretize(type.pointee)
@@ -6085,7 +6103,8 @@ class CheckContext {
         const inner = ungroupedType(type)
         if (inner !== type) return this.resolveType(inner)
         const fields = type.fields.map((f) => this.declaredField(f, this.resolveType(f.type)))
-        const made = tuple(fields)
+        const made = tuple(fields, type.extern)
+        if (type.extern) for (const [i, f] of fields.entries()) this.externField(f.type, f.name ?? String(i), type.fields[i].span.start)
         // A struct has at most 4294967295 bytes, as an array has: its size
         // and its fields' offsets are u32s. Held in registers it is a struct
         // all the same.
@@ -7300,7 +7319,13 @@ class CheckContext {
     const expectedHasInferredSize = shape.kind === 'array' && hasInferredMarker(shape.sizes)
     const compatible = typeAssignable(expected, inferred)
     const otherWords = (shape.kind === 'slice' && unwrap(inferred).kind === 'pointer') || (isTaggedPointer(shape) && !isTaggedPointer(inferred))
-    const recordType = expected.kind === 'named' && !otherWords ? expected
+    // A name is shown only for the type it names: a value of another type,
+    // a struct read out of memory with another layout (q.* of a *(x: i8) for
+    // a (x: i32), an extern struct for a packed one), keeps its own, which is
+    // how it is read, and is converted where it is assigned.
+    const named = expected.kind === 'named' && !otherWords &&
+      (typeEquals(expected, inferred) || (isComptimeLiteral && compatible) || !['tuple', 'array'].includes(unwrap(inferred).kind))
+    const recordType = named ? expected
       : (isComptimeLiteral && !expectedHasInferredSize && compatible ? expected : inferred)
     this.exprTypes.set(expr, recordType)
 
@@ -14847,7 +14872,7 @@ function fillRefused(from: ResolvedType, to: ResolvedType): ResolvedType {
   const t = unwrap(to)
   if (f.kind === 'tuple') {
     if (t.kind !== 'tuple' || t.fields.length !== f.fields.length) return from
-    return tuple(f.fields.map((field, i) => ({ ...field, type: fillRefused(field.type, t.fields[i].type) })))
+    return { ...f, fields: f.fields.map((field, i) => ({ ...field, type: fillRefused(field.type, t.fields[i].type) })) }
   }
   if (f.kind === 'pointer') {
     if (t.kind === 'pointer') return { ...f, pointee: fillRefused(f.pointee, t.pointee) }
@@ -14977,7 +15002,7 @@ function plain(type: ResolvedType): ResolvedType {
     }
     case 'tuple': {
       const fields = type.fields.map((f) => ({ ...f, type: plain(f.type) }))
-      return fields.every((f, i) => f.type === type.fields[i].type) ? type : tuple(fields)
+      return fields.every((f, i) => f.type === type.fields[i].type) ? type : { ...type, fields }
     }
     case 'func': {
       const [params, returns] = [type.params, type.returns].map((fs) => fs.map((f) => ({ ...f, type: plain(f.type) })))

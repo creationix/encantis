@@ -3,7 +3,7 @@
 // so a page without JavaScript shows the same code, uncoloured.
 
 const KEYWORDS = new Set(('if elif else while for in loop match break continue return when defer func let set global ' +
-  'data def type enum import export memory inline mut as true false int float sizeof comptime test assert host').split(' '))
+  'data def type enum extern import export memory inline mut as true false int float sizeof comptime test assert host').split(' '))
 const TYPES = /^(?:[ui](?:8|16|32|64|128|256|512)|f32|f64|bool)$/
 
 // One alternative per kind of token, in the order they are tried.

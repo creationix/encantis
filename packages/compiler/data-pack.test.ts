@@ -358,12 +358,12 @@ describe('zeros', () => {
     expect(section.entries.map((e) => [e.offset, e.length, e.head.length])).toEqual([
       [8, 2147483648, 0],
       [2147483656, 1, 1],
-      [2147483657, 4294967292, 0],
+      [2147483660, 4294967292, 0],
     ])
     expect(dataToWat(section)).toEqual([
       '  ;; 2147483648 zero bytes at 0x8 — 2147483648 zero bytes',
       '(data (i32.const 2147483656) "\\07")  ;; 1 bytes',
-      '  ;; 4294967292 zero bytes at 0x80000009 — 4294967292 zero bytes',
+      '  ;; 4294967292 zero bytes at 0x8000000c — 4294967292 zero bytes',
     ])
   })
 

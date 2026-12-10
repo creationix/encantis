@@ -28,7 +28,10 @@ Encantis {
   // Type Declarations
   // ============================================================================
 
-  TypeDecl = type typeIdent "=" Type
+  // `extern` lays a struct out as wasm32's C does: each field aligned, the
+  // size a multiple of its alignment (reference 9.6)
+  TypeDecl = type typeIdent "=" extern "(" FieldList ")"  -- extern
+           | type typeIdent "=" Type                     -- plain
 
   // ============================================================================
   // Enum Declarations (Tagged Unions / ADTs)
@@ -604,7 +607,7 @@ Encantis {
   keyword = (if | elif | else | while | for | in | loop | match
            | break | continue | return | when | defer
            | func | let | set | global | data | def | type | enum
-           | import | export | memory | mut
+           | import | export | memory | mut | extern
            | as | true | false | none | sizeof | comptime) ~identChar
 
   if = "if" ~identChar
@@ -632,6 +635,7 @@ Encantis {
   export = "export" ~identChar
   memory = "memory" ~identChar
   mut = "mut" ~identChar
+  extern = "extern" ~identChar
   as = "as" ~identChar
   true = "true" ~identChar
   false = "false" ~identChar

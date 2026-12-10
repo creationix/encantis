@@ -1076,12 +1076,8 @@ function loadAt(type: ResolvedType, addr: () => string, offset: number, ctx: Cod
   const u = unwrap(type)
   if (u.kind === 'enum') return loadEnumAt(u, addr, offset, ctx)
   if (u.kind === 'tuple') {
-    let at = offset
-    return u.fields.map((f) => {
-      const wat = loadAt(f.type, addr, at, ctx)
-      at += byteSize(f.type) ?? 0
-      return wat
-    }).join(' ')
+    const offsets = fieldOffsets(u)
+    return u.fields.map((f, i) => loadAt(f.type, addr, offset + offsets[i], ctx)).join(' ')
   }
   if (u.kind === 'array' && RT.isValueArray(u)) {
     const stride = byteSize(u.element) ?? 0
@@ -1091,6 +1087,13 @@ function loadAt(type: ResolvedType, addr: () => string, offset: number, ctx: Cod
   const parts = RT.memoryParts(u)
   if (!parts) throw new Error(`${RT.typeToString(type)} has no fixed size in memory`)
   return parts.map((p) => `(${loadOp(p.type)}${atOffset(offset + p.offset)} ${addr()})`).join(' ')
+}
+
+// Where each field of a struct lies in memory, from the struct's start
+function fieldOffsets(u: RT.TupleRT): number[] {
+  const layout = RT.structLayout(u)
+  if (!layout) throw new Error(`${RT.typeToString(u)} has no fixed size in memory`)
+  return layout.offsets
 }
 
 // A ?*T in memory (reference 9.6): its flag, the byte after the address,
@@ -1208,12 +1211,8 @@ function storeRegsAt(type: ResolvedType, base: string, offset: number, regs: str
     return out.join('\n')
   }
   if (u.kind === 'tuple') {
-    let at = offset
-    return u.fields.map((f) => {
-      const wat = storeRegsAt(f.type, base, at, regs, cursor, ctx)
-      at += byteSize(f.type) ?? 0
-      return wat
-    }).filter((x) => x !== '').join('\n')
+    const offsets = fieldOffsets(u)
+    return u.fields.map((f, i) => storeRegsAt(f.type, base, offset + offsets[i], regs, cursor, ctx)).filter((x) => x !== '').join('\n')
   }
   if (u.kind === 'array' && RT.isValueArray(u)) {
     const stride = byteSize(u.element) ?? 0
@@ -1269,13 +1268,12 @@ function fixedParts(type: ResolvedType, expr: AST.Expr, offset: number, ctx: Cod
     const tuple = value.kind === 'TupleExpr' ? value : lowered?.kind === 'TupleExpr' ? lowered : constructed
     if (!tuple || ctx.fieldOrder.has(tuple) || tuple.elements.length !== u.fields.length || tuple.elements.some((e) => e.name !== null)) return null
     const parts: StoredPart[] = []
-    let at = offset
+    const offsets = fieldOffsets(u)
     for (const [j, f] of u.fields.entries()) {
       const v = argValue(tuple.elements[j])
-      const inner = v && fixedParts(f.type, v, at, ctx)
+      const inner = v && fixedParts(f.type, v, offset + offsets[j], ctx)
       if (!inner) return null
       parts.push(...inner)
-      at += byteSize(f.type) ?? 0
     }
     return parts
   }
@@ -1606,14 +1604,8 @@ function cellStores(expr: AST.Expr, type: ResolvedType, at: number, ctx: Codegen
     return stores.join('\n')
   }
   if (literal.kind !== 'TupleExpr' || u.kind !== 'tuple') return null
-  const offsets: number[] = []
-  let offset = 0
-  for (const f of u.fields) {
-    offsets.push(offset)
-    const size = byteSize(f.type)
-    if (size === null) return null
-    offset += size
-  }
+  const offsets = RT.structLayout(u)?.offsets
+  if (!offsets) return null
   const stores: string[] = []
   for (const [k, element] of literal.elements.entries()) {
     const value = argValue(element)

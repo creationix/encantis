@@ -330,11 +330,11 @@ These words are reserved: none of them is a name, so none can name a variable, a
 | Kind | Keywords |
 |------|----------|
 | Control flow | `if` `elif` `else` `while` `for` `in` `loop` `break` `continue` `return` `when` `defer` |
-| Declarations | `func` `let` `global` `def` `data` `type` `enum` `import` `export` `memory` `comptime` |
+| Declarations | `func` `let` `global` `def` `data` `type` `enum` `extern` `import` `export` `memory` `comptime` |
 | Removed, still reserved | `match` `set` |
 | Values and operators | `true` `false` `mut` `as` `sizeof` |
 
-A keyword is a whole word: followed by a letter, a digit or `_` it is part of a longer name (`iffy`, `format`, `memory_size`). A name holds no `-`: `memory-size` is the keyword `memory`, a minus and `size`, a syntax error. `enum` declares an enum type ([2.9](#29-enum-types-algebraic-data-types)).
+A keyword is a whole word: followed by a letter, a digit or `_` it is part of a longer name (`iffy`, `format`, `memory_size`). A name holds no `-`: `memory-size` is the keyword `memory`, a minus and `size`, a syntax error. `enum` declares an enum type ([2.9](#29-enum-types-algebraic-data-types)), and `extern` gives a struct C's layout in memory ([C Layout](#c-layout-extern)).
 
 `match` and `set` were part of the language and were removed. They stay reserved, and the parser points from either to what replaces it: an `if` chain, with `if let` and `elif let` for an enum ([6.3](#63-if-let-bindings)), and an assignment through a pattern ([4.5](#assigning-several-variables)).
 
@@ -2665,7 +2665,7 @@ type Color = (r: u8, g: u8, b: u8, a: u8)
 
 <!-- spec:end -->
 
-A struct is held as its fields, in registers, in the order they are declared ([9.3](#93-wasm-type-mapping)); in memory they lie one after another, with no padding ([9.6](#96-structs-and-slices-in-memory)). Its fields keep their positions, so `p.0` is `p.x`. Struct types are structural: two struct types with the same field names and types in the same order are one type, whatever they are called ([2.11](#211-type-names)), and a value whose fields are held the same way passes for one (`(x: i8, y: i8)` for `(x: i32, y: i32)`, [9.2](#structural-coercion)). A struct is not compared with `==` ([2.1](#21-unified-value-model)).
+A struct is held as its fields, in registers, in the order they are declared ([9.3](#93-wasm-type-mapping)); in memory they lie one after another, with no padding ([9.6](#96-structs-and-slices-in-memory)), unless it is declared `extern`, which lays it out as C does ([C Layout](#c-layout-extern)). Its fields keep their positions, so `p.0` is `p.x`. Struct types are structural: two struct types with the same field names and types in the same order are one type, whatever they are called ([2.11](#211-type-names)), and a value whose fields are held the same way passes for one (`(x: i8, y: i8)` for `(x: i32, y: i32)`, [9.2](#structural-coercion)). A struct is not compared with `==` ([2.1](#21-unified-value-model)).
 
 #### Struct Constructors
 
@@ -3336,7 +3336,7 @@ test "a slot gives back the bits that went in" {
 
 ##### Memory Representation
 
-In memory an enum is byte-packed, with no alignment, as everything in memory is ([9.6](#96-structs-and-slices-in-memory)):
+In memory an enum is byte-packed, with no padding but its own, as a struct is ([9.6](#96-structs-and-slices-in-memory)):
 
 1. **The tag**, the smallest unsigned integer that counts the variants: `u8` for up to 256 variants, `u16` for up to 65536, else `u32` (which the limit of 65535 variants keeps from arising).
 2. **The payload** of the variant the tag names, right after it, its fields packed as a struct's are.
@@ -4179,7 +4179,7 @@ Expected
 
 ### 2.11 Type Names
 
-`type Name = Type` gives a type a name. A `type` declaration stands at module level (in a function body it is a syntax error), and the name is a type identifier, which starts with a capital letter ([1.3](#13-type-identifiers)). The declarations of a module come in any order: a name can be used above the line that declares it, and names can refer to each other, also round to themselves through a pointer or a slice ([Types That Refer to Themselves](#types-that-refer-to-themselves)). A name is declared once in its module: a second `type` of the same name is refused (`'P' is already declared (first declared at 4:6)`), and the first stands ([How variants are named](#how-variants-are-named)). A name is not exported or imported: a module that needs the type declares it again or writes it out ([7.1](#71-imports)).
+`type Name = Type` gives a type a name. A `type` declaration stands at module level (in a function body it is a syntax error), and the name is a type identifier, which starts with a capital letter ([1.3](#13-type-identifiers)). The declarations of a module come in any order: a name can be used above the line that declares it, and names can refer to each other, also round to themselves through a pointer or a slice ([Types That Refer to Themselves](#types-that-refer-to-themselves)). A name is declared once in its module: a second `type` of the same name is refused (`'P' is already declared (first declared at 4:6)`), and the first stands ([How variants are named](#how-variants-are-named)). A name is not exported or imported: a module that needs the type declares it again or writes it out ([7.1](#71-imports)). `type Name = extern (fields)` declares a struct with C's layout in memory ([C Layout](#c-layout-extern)); it can only be declared so, by name, and a module that needs it declares it again, `extern` too.
 
 A name is not a new type. It is the type it names, wherever it is used: `type Meters = u32` and `type Feet = u32` are both `u32`, so a `Meters` passes where a `Feet` is wanted, and either is a `u32` in arithmetic. Messages say the name that was written (`cannot assign int(8) to Small`). Any type can be named: a number, a ranged integer (`type Small = u32#8`), a pointer, a slice, an array, an optional, a tuple or struct, a function type (`type Scale = (u32) -> u32`), a generic type applied (`type Bytes = Vec(u8)`, [8.5](#85-generic-types)), or a name (`type Pt = Point`). A name in parentheses is the name, as any type is ([2.7](#27-tuple-types)).
 
@@ -4812,7 +4812,7 @@ data 'xs' is laid out at compile time: its values must be constants
 
 <!-- spec:end -->
 
-The blocks are laid out one after another from address 8 up, with no padding between them and none inside them: an address need not be a multiple of its type's size, which wasm loads and stores allow. Where data lies in memory, and how equal constant literals share their bytes, is in [9.0](#90-data-layout).
+The blocks are laid out one after another from address 8 up, each starting at a multiple of its type's alignment, up to 8 bytes, with no padding inside them but an `extern` struct's ([9.6](#96-structs-and-slices-in-memory)). Where data lies in memory, and how equal constant literals share their bytes, is in [9.0](#90-data-layout).
 
 A `data` block declared in a `test` block is that test's, as a `def` there is. The name is no variable: assigning it is an error (`cannot assign to 'buf': it is not a variable`); what it points to is written through it, when it is `mut`.
 
@@ -11114,7 +11114,7 @@ func make(comptime T: type, x: i32) -> T => T(x)
 T is not a struct or tuple type: it has no constructor; to convert a number write x as T
 ```
 
-**Size and layout.** `sizeof(T)` and `sizeof(Vec(T))` are constants in each instance. A struct's size is the sum of its fields' sizes: fields are packed in declaration order with no padding ([9.6](#96-structs-and-slices-in-memory)). `sizeof((bool, u32, []u32))` is 13.
+**Size and layout.** `sizeof(T)` and `sizeof(Vec(T))` are constants in each instance. A struct's size is the sum of its fields' sizes: fields are packed in declaration order with no padding ([9.6](#96-structs-and-slices-in-memory)). `sizeof((bool, u32, []u32))` is 13. A generic type's body is never `extern`: only a `type` declaration gives a struct C's layout.
 
 **Where a container's header lives.** A `Vec(u32)` in a local is three wasm locals and has no address. A function that changes a container takes a pointer to it, so the header lives in memory and the program holds a pointer: `vec(u32, 16)` returns `*mut Vec(u32)`.
 
@@ -11949,7 +11949,7 @@ The language allocates nothing at run time. There is no heap, no garbage collect
 
 Data is laid out from address 8 up. Address 0 is memory like any other, and data placed with `@` may be there ([3.2](#32-data-declarations-data)); the compiler leaves the bytes 0 to 7 to such data, so a pointer to data it places is never 0, and makes a `!*T` with no check ([Nullable pointers](#nullable-pointers)). The compiler chooses the order so that bytes can be shared. First come the terminated arrays (`*[!]T`) of every module. Then comes the rest: the data of a module that another imports before the one that imports it, and within a module its `data` declarations in the order they are written, then the literals its code lays out. A program does not depend on that order: it takes an address from the name of the data (`buf as u32`) and never writes one as a number.
 
-Entries follow one another with no padding and no alignment, so a `u32` or a `u64` may start at an odd address. A wasm load or store takes any address, so this is never an error, though some engines are slower at an unaligned one. Where alignment matters for speed, the program arranges it: it declares its widest data first, or allocates with an allocator that rounds addresses up. `alloc` of `lib/stack.ents` rounds the address it gives up to a multiple of 8, wherever the data laid out before it leaves the stack's start ([13.4](#134-stack-a-bump-allocator)).
+Each entry starts at a multiple of the alignment of what it holds, up to 8 bytes ([9.6](#96-structs-and-slices-in-memory)): an array of `u32`s at a multiple of 4, of `u64`s, `f64`s or wider numbers at a multiple of 8, of pointers or slices at a multiple of 4, a string anywhere. The bytes skipped before an entry stay zero. A literal cell (`&[x, 0]`, `&Point(1, 2)`) starts aligned the same way, and so does an allocation: `alloc` of `lib/stack.ents` gives a multiple of 8 ([13.4](#134-stack-a-bump-allocator)). Inside an entry nothing is padded but an `extern` struct ([C Layout](#c-layout-extern)): a field of a packed struct starts where the one before it ends, so a `u32` there may lie at an odd address. A wasm load or store takes any address, so that is never an error, though some engines are slower at an unaligned one; an import that needs a field aligned takes an `extern` struct. A constant literal shares bytes with another (below) only where they lie at a multiple of its alignment.
 
 A literal laid out in memory takes one place in the data for each place it is written in the source:
 
@@ -11966,15 +11966,17 @@ The test build ([12. Tests](#12-tests)) lays out more than the program: after al
 
 ```ents
 data greeting = "Hello"
-data pair = [7:u32, 8]
+data pair = [7:u32, 8, 9]
+data wide = [5:u64]
 data tag: *[!]u8 = "ok"
 data lo = "llo"
 
-test "data is laid out from address 8, one entry after another" {
+test "data is laid out from address 8, one entry after another, each aligned" {
   assert tag as u32 == 8            // a *[!]T first: "ok" and its zero byte
   assert greeting as u32 == 11
-  assert pair as u32 == 16          // right after the 5 bytes of greeting: no alignment
+  assert pair as u32 == 16          // right after the 5 bytes of greeting, a multiple of 4
   assert pair[1] == 8
+  assert wide as u32 == 32          // pair ends at 28: the next multiple of 8
   assert lo as u32 == 13            // the last three bytes of "Hello"
 }
 ```
@@ -12310,7 +12312,7 @@ branches have different types: *[3]u8 and *[2]u8
 
 ### 9.6 Structs and Slices in Memory
 
-Any value type can be an element of an array or the target of a pointer. In memory a value is its parts one after another, in declaration order, with no padding and no alignment: the language is byte-oriented. A number is stored little-endian, as wasm memory is: the `u32` `0x01020304` is the bytes 4, 3, 2, 1 from its address up.
+Any value type can be an element of an array or the target of a pointer. In memory a value is its parts one after another, in declaration order, with no padding: the language is byte-oriented. The one exception is a struct declared `extern`, which is laid out as C lays it out ([C Layout](#c-layout-extern)). Where a value starts is another matter: data, literal cells and allocations start at a multiple of its alignment, up to 8 bytes ([9.0](#90-data-layout)). The alignment of a number is its size, of a pointer or a slice 4, of a struct, an array or an enum its widest part's. A number is stored little-endian, as wasm memory is: the `u32` `0x01020304` is the bytes 4, 3, 2, 1 from its address up.
 
 | Type | Bytes in memory |
 |------|-----------------|
@@ -12325,6 +12327,7 @@ Any value type can be an element of an array or the target of a pointer. In memo
 | `[]T`, `?[]T` | 8: the address, then the length (both `0xFFFFFFFF` for none) |
 | `[N]T` | N × `sizeof(T)` |
 | `(a: T1, b: T2, ...)` | the sum of its fields; field `b` starts where `a` ends |
+| `extern (a: T1, b: T2, ...)` | as C lays it out: each field at a multiple of its alignment, and the size a multiple of the widest field's ([C Layout](#c-layout-extern)) |
 | an enum | its tag (1, 2 or 4 bytes by its number of variants), then the largest payload, packed; a smaller one is followed by padding ([Memory Representation](#memory-representation)) |
 | `()` | 0 |
 
@@ -12387,6 +12390,76 @@ test "structs in memory are loaded and stored field by field" {
 <!-- spec:end -->
 
 The same goes for slices held in memory, at any depth: `lists[k] = make()`, `opts[i].lane.cells.len`, `for x in opts[i].lane.cells { ... }`.
+
+#### C Layout: `extern`
+
+Memory that something else reads in place, a WASI host, JavaScript through a `DataView`, or C compiled to wasm, is laid out as C lays it out. `type Name = extern (fields)` declares a struct with wasm32's C layout: each field starts at the next multiple of its alignment, the struct is aligned to its widest field, and its size is rounded up to that, so each element of an array of it is aligned too. A pointer is 4 bytes, aligned to 4. Any other struct stays packed.
+
+```
+type Fdstat = extern (filetype: u8, flags: u16, rights_base: u64, rights_inheriting: u64)
+//   filetype at 0, a byte of padding, flags at 2, 4 bytes of padding,
+//   rights_base at 8, rights_inheriting at 16: 24 bytes, aligned to 8
+```
+
+`extern` is written only before the parentheses of a `type` declaration's body, which it is all of ([2.11](#211-type-names)); a generic type's body and a struct written in place are packed. `extern (u32)` is a struct of one field, not a `u32`. A field of an extern struct has a C layout of its own: a number up to 64 bits or a `bool`, a pointer that is one address (`*T`, `!*T`, `[*]T`, `*[N]T`, `*[!]T`, `*[#]T`), a slice (an address and a `u32` length, C's `(T *ptr, size_t len)`), another extern struct, or a fixed array of these. Anything else is an error where the field is written: `field next: ?*Node has no C layout: an extern struct holds numbers up to 64 bits, bools, pointers, slices, extern structs and fixed arrays of them` for a `?*T` (an address and a flag byte), and the same for an enum, a packed struct, or a `u128` and wider.
+
+In registers an extern struct is a struct like any other: its fields, and nothing for its padding. A value converts between it and a packed struct of the same fields, as any struct value does ([Structural Coercion](#structural-coercion)), and a literal of the fields makes one where one is wanted. In memory they are laid out apart, so they are two types: a `*Fdstat` is no pointer to the packed struct of its fields (`cannot assign *Fdstat to *(filetype: u8, ...)`). Its padding is zero in `data` and in a literal cell, and a store writes its fields and never its padding. `sizeof` counts the padding.
+
+<!-- spec:begin compile -->
+
+```ents
+type Fdstat = extern (filetype: u8, flags: u16, rights_base: u64, rights_inheriting: u64)
+type Packed = (filetype: u8, flags: u16, rights_base: u64, rights_inheriting: u64)
+type Tail = extern (a: u64, b: u8)       // 16 bytes: 7 of padding after b
+type Ciovec = extern (buf: [*]u8, buf_len: u32)
+
+data stat: *mut Fdstat = mut (2, 3, 4, 5)
+data tails: *mut [2]Tail = mut [(1, 2), (3, 4)]
+
+func bump(t: *mut [2]Tail, i: u32#2) -> u8 {
+  t[i].b += 1                             // one load and one store, at 16 * i + 8
+  return t[i].b
+}
+
+test "an extern struct is laid out as C lays it out" {
+  assert sizeof(Fdstat) == 24
+  assert sizeof(Packed) == 19
+  assert sizeof(Tail) == 16
+  assert sizeof(Ciovec) == 8
+  assert (stat as u32) % 8 == 0           // data starts aligned to its type
+  let bytes = stat as [*]u8
+  assert bytes[0] == 2 && bytes[1] == 0   // filetype, then a byte of padding
+  assert bytes[2] == 3                    // flags at 2
+  assert bytes[8] == 4                    // rights_base at 8
+  stat.flags = 9
+  assert bytes[2] == 9
+  let p: Packed = stat.*                  // the same fields, in registers
+  assert p.rights_inheriting == 5
+  assert bump(tails, 1) == 5
+  assert (tails as [*]u8)[24] == 5        // the second Tail's b
+}
+```
+
+```ents
+type Node = extern (v: u32, next: ?*Node)
+```
+
+```errors
+field next: ?*Node has no C layout: an extern struct holds numbers up to 64 bits, bools, pointers, slices, extern structs and fixed arrays of them
+```
+
+```ents
+type Fdstat = extern (filetype: u8, flags: u16)
+func f(p: *Fdstat) -> *(filetype: u8, flags: u16) => p
+```
+
+```errors
+cannot assign *Fdstat to *(filetype: u8, flags: u16)
+```
+
+<!-- spec:end -->
+
+WASI's calls take such structs: `fd_write` reads a list of `ciovec`s, each an address and a length, and `fd_fdstat_get` writes an `fdstat`. [`lib/wasi.ents`](../lib/wasi.ents) wraps each call once ([13.2](#132-io-input-and-output-over-wasi)).
 
 #### Fixed Arrays in Place
 
@@ -12751,7 +12824,7 @@ unknown identifier 'memset'
 
 ### 10.4 Sizes
 
-`sizeof(T)` is the number of bytes a value of type `T` takes in memory ([9.6](#96-structs-and-slices-in-memory)): 1 for a `u8` or a `bool`, 4 for any pointer, 8 for any slice, the sum of the fields for a struct, N times the element for `[N]T`, the tag and its largest payload for an enum ([Memory Representation](#memory-representation)), 0 for `()`. Its operand is a type, never a value: `sizeof(x)` of a variable is a syntax error, so the size of what a variable holds is the size of its type. It is a `u32` constant, which widens as a `u32` does (to a `u64`, not to an `i32` or a `u8`: `cannot assign u32 to u8`), and the compiler knows it wherever a constant is wanted: a length (`[sizeof(Pt) * 4]u8`), a range (`u32#(sizeof(Pt))`), a `def`, a global's initializer, a value in `data`. `sizeof(*[!]T)` is 4, as for any pointer; `[!]T` without its `*` is refused, there as anywhere ([2.5](#25-pointer-types)).
+`sizeof(T)` is the number of bytes a value of type `T` takes in memory ([9.6](#96-structs-and-slices-in-memory)): 1 for a `u8` or a `bool`, 4 for any pointer, 8 for any slice, the sum of the fields for a struct (and its padding for an `extern` one, [C Layout](#c-layout-extern)), N times the element for `[N]T`, the tag and its largest payload for an enum ([Memory Representation](#memory-representation)), 0 for `()`. Its operand is a type, never a value: `sizeof(x)` of a variable is a syntax error, so the size of what a variable holds is the size of its type. It is a `u32` constant, which widens as a `u32` does (to a `u64`, not to an `i32` or a `u8`: `cannot assign u32 to u8`), and the compiler knows it wherever a constant is wanted: a length (`[sizeof(Pt) * 4]u8`), a range (`u32#(sizeof(Pt))`), a `def`, a global's initializer, a value in `data`. `sizeof(*[!]T)` is 4, as for any pointer; `[!]T` without its `*` is refused, there as anywhere ([2.5](#25-pointer-types)).
 
 <!-- spec:begin compile -->
 
@@ -12904,7 +12977,7 @@ A value in memory is read and written one wasm value at a time, at its offset ([
 | a wide integer | one `i64.load` per limb, from the lowest | one `i64.store` per limb |
 | a slice, a struct, a fixed array | one access per part, each at its offset | the same |
 
-A constant offset is the instruction's `offset=` immediate: `p.y` of a `*Point` with `type Point = (x: f32, y: f32)` is `(f32.load offset=4 p)`. So is the offset of a field of a field, and of a field of an indexed element: `xs[i].y` of a `*[4]Point` is `(f32.load offset=4 (i32.add xs (i32.mul i (i32.const 8))))`. A field read or written by itself and a whole struct read or written are alike: the address and the offset are added without wrapping, so an access that would pass the end of a 32-bit address traps. An index computes the address as the start plus the index times the element's size. The alignment the instructions declare is the natural one, which is only a hint: data is not aligned ([9.0](#90-data-layout)), and an unaligned access gives the same result.
+A constant offset is the instruction's `offset=` immediate: `p.y` of a `*Point` with `type Point = (x: f32, y: f32)` is `(f32.load offset=4 p)`. So is the offset of a field of a field, and of a field of an indexed element: `xs[i].y` of a `*[4]Point` is `(f32.load offset=4 (i32.add xs (i32.mul i (i32.const 8))))`. A field read or written by itself and a whole struct read or written are alike: the address and the offset are added without wrapping, so an access that would pass the end of a 32-bit address traps. An index computes the address as the start plus the index times the element's size. The alignment the instructions declare is the natural one, which is only a hint: a field of a packed struct may lie at any address ([9.0](#90-data-layout)), and an unaligned access gives the same result.
 
 ### 11.5 Functions the Compiler Adds
 
@@ -13419,6 +13492,14 @@ For programs that a WASI host runs, such as `encantis run`. The program exports 
 | `print(s: []u8)` | Writes `s` to standard output |
 | `println(s: []u8)` | Writes `s` and a newline |
 | `print_u64(n: u64)`, `print_i64(n: i64)` | Writes `n` in decimal (with `-` when negative) and a newline |
+
+`io` is built on [`lib/wasi.ents`](../lib/wasi.ents), which wraps each WASI call it uses once: a function that takes slices and returns what the call wrote back beside WASI's error code, a `u16` that is 0 for none. The `iovec`s WASI reads are `extern` structs ([C Layout](#c-layout-extern)), and the count it writes back goes into a `data` cell, read only when the call succeeded. A program that needs more of WASI imports these, or wraps another call the same way.
+
+| Function | What it does |
+|---|---|
+| `read(fd: u32, buf: []mut u8) -> (n: u32, err: u16)` | Reads from `fd` into `buf`: how many bytes, 0 at the end of the input |
+| `write(fd: u32, bytes: []u8) -> (n: u32, err: u16)` | Writes `bytes` to `fd`: how many were written, which may be fewer |
+| `exit(code: u32)` | Ends the program with an exit code |
 
 <!-- spec:begin compile -->
 

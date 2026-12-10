@@ -80,6 +80,16 @@ test "a table of structs" {
 
 `items[i].price` is one 16-bit load, from the address of the element plus the offset of `price`. Only the field you read is loaded.
 
+There is no padding between fields: `Item` is 10 bytes, `price` right after the 8 of `name`. When something else reads the memory in place, a WASI host or C compiled to wasm, declare the struct `extern` to lay it out as C does, each field aligned:
+
+```ents
+type Fdstat = extern (filetype: u8, flags: u16, rights: u64)
+
+test "C's layout" {
+  assert sizeof(Fdstat) == 16    // filetype at 0, flags at 2, rights at 8
+}
+```
+
 ## Enums
 
 An enum is one of several variants, and each variant can carry fields. `if let` and `elif let` take it apart.

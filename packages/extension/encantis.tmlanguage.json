@@ -146,7 +146,7 @@
         },
         {
           "name": "storage.type.encantis",
-          "match": "\\b(func|memory|import|export|data|def|type|enum|global|let|set|as|mut|test|comptime)(?![a-zA-Z0-9_])"
+          "match": "\\b(func|memory|import|export|data|def|type|enum|extern|global|let|set|as|mut|test|comptime)(?![a-zA-Z0-9_])"
         },
         {
           "comment": "How the editor's hovers name a parameter, a result or a builtin (input x: T, builtin sqrt(...)); in code these are ordinary names",

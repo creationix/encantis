@@ -200,6 +200,10 @@ export interface ArrayRT {
 export interface TupleRT {
   kind: 'tuple'
   fields: ResolvedField[]
+  // `type T = extern (...)`: laid out in memory as wasm32's C lays out a
+  // struct, each field aligned (structLayout). In registers it is a struct
+  // like any other.
+  extern?: true
 }
 
 // Function type
@@ -572,8 +576,8 @@ export function isFraming(size: ArraySize): size is '!' | '#' {
   return size === '!' || size === '#'
 }
 
-export function tuple(fields: ResolvedField[]): TupleRT {
-  return { kind: 'tuple', fields }
+export function tuple(fields: ResolvedField[], extern?: boolean): TupleRT {
+  return extern ? { kind: 'tuple', fields, extern: true } : { kind: 'tuple', fields }
 }
 
 export function func(
@@ -848,7 +852,7 @@ export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed):
 
     case 'tuple': {
       const bTuple = b as TupleRT
-      if (a.fields.length !== bTuple.fields.length) return false
+      if (a.fields.length !== bTuple.fields.length || !!a.extern !== !!bTuple.extern) return false
       return a.fields.every((f, i) => fieldEquals(f, bTuple.fields[i], assumed))
     }
 
@@ -1181,7 +1185,9 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
       if (!fieldResult.compatible || fieldResult.lossiness !== 'lossless') return INCOMPATIBLE
       if (!fieldResult.reinterpret) allReinterpret = false
     }
-    return lossless(allReinterpret)
+    // A struct and an extern struct of the same fields are the same values,
+    // laid out apart in memory
+    return lossless(allReinterpret && !!t.extern === !!s.extern)
   }
 
   // Array type coercion
@@ -1419,7 +1425,7 @@ export function typeToString(t: ResolvedType, opts?: { compact?: boolean }): str
     case 'tuple': {
       if (t.fields.length === 0) return '()'
       const fields = t.fields.map((f) => fieldToString(f, opts)).join(sep)
-      return `(${fields})`
+      return `${t.extern ? 'extern ' : ''}(${fields})`
     }
 
     case 'func': {
@@ -1671,14 +1677,9 @@ export function fieldByteOffset(t: ResolvedType, field: string | number): number
     return null
   }
   if (u.kind === 'tuple') {
-    let offset = 0
-    for (const [i, f] of u.fields.entries()) {
-      if (typeof field === 'number' ? i === field : f.name === field) return offset
-      const size = byteSize(f.type)
-      if (size === null) return null
-      offset += size
-    }
-    return null
+    const i = typeof field === 'number' ? (field < u.fields.length ? field : -1) : u.fields.findIndex((f) => f.name === field)
+    if (i < 0) return null
+    return structLayout(u)?.offsets[i] ?? null
   }
   return null
 }
@@ -1691,8 +1692,9 @@ export interface MemoryPart {
 }
 
 // A value type in memory, as the scalars it flattens to, in the order of its
-// wasm values (typeToWasm). Fields are packed with no padding, so the offsets
-// agree with byteSize and fieldByteOffset. Null for a type with no fixed size.
+// wasm values (typeToWasm), at the offsets structLayout gives its fields, so
+// they agree with byteSize and fieldByteOffset. Null for a type with no fixed
+// size.
 export function memoryParts(t: ResolvedType): MemoryPart[] | null {
   const u = unwrap(t)
   switch (u.kind) {
@@ -1713,14 +1715,13 @@ export function memoryParts(t: ResolvedType): MemoryPart[] | null {
         { offset: 4, type: primitive('u32') },
       ]
     case 'tuple': {
+      const layout = structLayout(u)
+      if (layout === null) return null
       const parts: MemoryPart[] = []
-      let offset = 0
-      for (const f of u.fields) {
+      for (const [i, f] of u.fields.entries()) {
         const fieldParts = memoryParts(f.type)
-        const size = byteSize(f.type)
-        if (fieldParts === null || size === null) return null
-        for (const p of fieldParts) parts.push({ offset: offset + p.offset, type: p.type })
-        offset += size
+        if (fieldParts === null) return null
+        for (const p of fieldParts) parts.push({ offset: layout.offsets[i] + p.offset, type: p.type })
       }
       return parts
     }
@@ -1905,15 +1906,8 @@ export function byteSize(t: ResolvedType): number | null {
       return total * elemSize
     }
 
-    case 'tuple': {
-      let total = 0
-      for (const f of u.fields) {
-        const fieldSize = byteSize(f.type)
-        if (fieldSize === null) return null
-        total += fieldSize
-      }
-      return total
-    }
+    case 'tuple':
+      return structLayout(u)?.size ?? null
 
     case 'void':
       return 0
@@ -1926,9 +1920,16 @@ export function byteSize(t: ResolvedType): number | null {
   }
 }
 
-// The alignment a value of a type wants in memory, up to 8 bytes: a number's
-// size, 4 for a pointer or a slice, a struct's or an array's widest part
-// (reference 3.2, `data name @ address`).
+// Data entries, literal cells and allocations start at a multiple of their
+// type's alignment, up to 8 bytes (type-system 5.17)
+export const MAX_ALIGN = 8
+
+// Where a data entry or a literal cell of a type starts: at a multiple of
+// its alignment, up to MAX_ALIGN
+export function dataAlign(t: ResolvedType): number {
+  return Math.min(alignOf(t), MAX_ALIGN)
+}
+
 // The bytes before the first element of a counted array (*[#]T): its u32
 // count, and before it the padding that aligns elements wider than 4 bytes
 // (5.18): as many bytes as an element is aligned to, 4 at least
@@ -1936,11 +1937,15 @@ export function countedHeader(element: ResolvedType): number {
   return Math.max(alignOf(element), 4)
 }
 
+// The alignment a value of a type wants in memory: a number's size, a wide
+// one's too, 4 for a pointer or a slice, a struct's, an array's or an enum's
+// widest part (reference 9.6). Each field of an extern struct starts at a
+// multiple of it; a field of a packed struct starts where the one before it
+// ends. `data name @ address` is placed at a multiple of it.
 export function alignOf(t: ResolvedType): number {
   const u = unwrap(t)
   switch (u.kind) {
     case 'primitive':
-      // A number's own size, a wide one's too
       return primitiveByteSize(u) ?? 1
     case 'pointer':
     case 'slice':
@@ -1958,6 +1963,59 @@ export function alignOf(t: ResolvedType): number {
     }
     default:
       return 1
+  }
+}
+
+// Rounds n up to a multiple of align
+export function alignUp(n: number, align: number): number {
+  return Math.ceil(n / align) * align
+}
+
+// Where each field of a struct starts in memory, and the struct's size: the
+// one layout pass every offset is read from (reference 9.6). A struct is
+// packed, each field starting where the one before it ends. An extern struct
+// is laid out as wasm32's C lays it out: each field at the next multiple of
+// its alignment, and the size rounded up to the struct's, so that in an
+// array each element is aligned too. Null where a field has no size.
+export interface StructLayout {
+  offsets: number[]
+  size: number
+}
+
+export function structLayout(t: TupleRT): StructLayout | null {
+  const offsets: number[] = []
+  let offset = 0
+  for (const f of t.fields) {
+    const size = byteSize(f.type)
+    if (size === null) return null
+    if (t.extern) offset = alignUp(offset, alignOf(f.type))
+    offsets.push(offset)
+    offset += size
+  }
+  return { offsets, size: t.extern ? alignUp(offset, alignOf(t)) : offset }
+}
+
+// Whether a type has a layout C gives it too, and so can be a field of an
+// extern struct: a number up to 64 bits or a bool, a pointer that is one
+// address (*T, !*T, [*]T, *[N]T, *[!]T, *[#]T), a slice (an address and a
+// u32 length, as C's (T *, size_t)), another extern struct, or a fixed array
+// of these. Not a ?*T (an address and a flag byte), an enum or a packed
+// struct, which C has no layout for, nor a wider integer.
+export function hasCLayout(t: ResolvedType): boolean {
+  const u = unwrap(t)
+  switch (u.kind) {
+    case 'primitive':
+      return (primitiveByteSize(u) ?? 16) <= 8
+    case 'pointer':
+      return !u.optional
+    case 'slice':
+      return true
+    case 'array':
+      return isValueArray(u) && hasCLayout(u.element)
+    case 'tuple':
+      return !!u.extern
+    default:
+      return false
   }
 }
 
@@ -2213,7 +2271,7 @@ export function canonicalKey(t: ResolvedType, open: readonly { name: string; dep
       // and is written with it above. By itself it must not read as one.
       return `[${t.sizes === null ? '...' : t.sizes.join('x')}]${inner(t.element)}`
     case 'tuple': {
-      return unrolled(t, open, depth) ?? `(${fields(t.fields, true)})`
+      return unrolled(t, open, depth) ?? `${t.extern ? 'extern' : ''}(${fields(t.fields, true)})`
     }
     case 'void':
       return '()'

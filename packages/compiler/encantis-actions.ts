@@ -619,11 +619,27 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.Block
   },
 
-  TypeDecl(_type, ident, _eq, type) {
+  TypeDecl_plain(_type, ident, _eq, type) {
     return {
       kind: 'TypeDecl',
       ident: ident.toAST(),
       type: type.toAST(),
+      span: span(this),
+    } as AST.TypeDecl
+  },
+
+  // type T = extern (...): a struct with C's layout. Its type starts at the
+  // parenthesis, as any struct's does.
+  TypeDecl_extern(_type, ident, _eq, _extern, lp, fieldList, rp) {
+    return {
+      kind: 'TypeDecl',
+      ident: ident.toAST(),
+      type: {
+        kind: 'CompositeType',
+        fields: fieldList.toAST(),
+        extern: true,
+        span: { start: lp.source.startIdx, end: rp.source.endIdx },
+      } as AST.CompositeType,
       span: span(this),
     } as AST.TypeDecl
   },
