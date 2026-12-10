@@ -1,8 +1,0 @@
-func f(x: u8) -> i32 {
-  let c = 200
-  let d = if x > 0 { c } else { 0 }
-  let e = d + d
-  if c > x { return e as i32 }
-  return 0
-}
-test "t" { assert f(10) == 400 }

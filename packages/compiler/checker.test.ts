@@ -5006,6 +5006,46 @@ describe('inferred variables', () => {
   const typeOf = (src: string, name: string) => typeAt(checkModule(src), src.indexOf(`let ${name}`) + 4)
   const fns = 'func f8(x: u8) -> u8 => x\nfunc wide(x: u64) -> u64 => x\n'
 
+  // Every variable has one type, solved from what the program says of it,
+  // and the program means what it would with that type written (3.3,
+  // type-system.md §5.19; packages/lsp/src/as-written.test.ts writes the
+  // editor's hints in and compares the wasm)
+  test('types are solved as if written', () => {
+    const solved = (src: string, name: string) => {
+      expect(errs(src)).toEqual([])
+      return typeOf(src, name)
+    }
+    // a counter meets its bound
+    expect(solved('func f(n: u32) -> u32 {\n let i = 0\n while i < n { i += 1 }\n return i\n}', 'i')).toBe('u32')
+    // what flows in, joined
+    expect(solved('func f(a: u8, b: u16, p: bool) -> bool {\n let m = a\n if p { m = b }\n return m > 0\n}', 'm')).toBe('u16')
+    // a constant only asks that its value fit
+    expect(solved('func f(x: u8) -> bool {\n let lim = 200\n return x < lim\n}', 'lim')).toBe('u8')
+    expect(solved('func f(x: u8) -> bool {\n let lim = 300\n return x < lim\n}', 'lim')).toBe('i32')
+    // nothing else decides it: i32
+    expect(solved('func f() -> bool {\n let n = 5\n return n > 0\n}', 'n')).toBe('i32')
+    // a builtin's operands meet as an operator's do
+    expect(solved('func f(xs: []u32) -> u32 {\n let best = 0\n for x in xs { best = max(best, x) }\n return best\n}', 'best')).toBe('u32')
+    // an inferred u8 counter is a u8, which wraps as a written one does
+    expect(solved('func f(x: u8) -> bool {\n let c = 0\n for i in 300 { c += 1 }\n return c > x\n}', 'c')).toBe('u8')
+    // a cycle of variables takes the type that flows into it (#459)
+    const search = 'func search(n: u32) -> u32 {\n let lo = 0\n let hi = n\n while lo < hi {\n  let mid = lo + (hi - lo) / 2\n  if mid < 5 { lo = mid + 1 } else { hi = mid }\n }\n return lo\n}'
+    expect([solved(search, 'lo'), typeOf(search, 'mid')]).toEqual(['u32', 'u32'])
+  })
+
+  test('the order of the lets says nothing of the types', () => {
+    const both = (a: string, b: string, names: string[]) => {
+      expect([errs(a), errs(b)]).toEqual([[], []])
+      return [names.map((n) => typeOf(a, n)), names.map((n) => typeOf(b, n))]
+    }
+    const [sa, sb] = both('func s(n: u8) -> i32 {\n let step = 2\n let i = n\n i += step\n return i as i32\n}', 'func s(n: u8) -> i32 {\n let i = n\n let step = 2\n i += step\n return i as i32\n}', ['step', 'i'])
+    expect(sa).toEqual(sb)
+    const [fa, fb] = both('func f(x: u8) -> i32 {\n let a = 100\n let b = 200\n if a < b { return (x + b) as i32 }\n return 0\n}', 'func f(x: u8) -> i32 {\n let b = 200\n let a = 100\n if a < b { return (x + b) as i32 }\n return 0\n}', ['a', 'b'])
+    expect(fa).toEqual(fb)
+    const [ca, cb] = both('func c(n: u16) -> u16 {\n let one = 1\n let i = n\n i -= one\n return i\n}', 'func c(n: u16) -> u16 {\n let i = n\n let one = 1\n i -= one\n return i\n}', ['one', 'i'])
+    expect([ca, cb]).toEqual([['u16', 'u16'], ['u16', 'u16']])
+  })
+
   test('a variable is the widest type its typed uses accept', () => {
     expect(typeOf(`${fns}func f(x: u8) -> i32 {\n let total = 0\n total += x\n return total\n}`, 'total')).toBe('i32')
     expect(typeOf(`${fns}func f() {\n let v = 0\n f8(v)\n wide(v)\n}`, 'v')).toBe('u8')
@@ -5069,35 +5109,6 @@ describe('inferred variables', () => {
     expect(typeOf(`${size}func f(x: u8) -> u32 {\n let t = x\n let y: i32 = t\n return t.size()\n}`, 't')).toBe('i32')
   })
 
-  test('a variable of constants takes an operand type only where its values fit it', () => {
-    // '-' and '~' rule out an unsigned type, '+' growing it a type below 32 bits
-    expect(errs('func g(n: u64) -> bool {\n let v = 1\n v = -v\n return v < n\n}')).toEqual(["'v' holds only constants, but it is computed with '-', which a u64 it meets may not hold, so it is an i32: write its type"])
-    expect(errs('func g(n: u32) -> bool {\n let v = 0\n v = ~v\n return v < n\n}')).toEqual(["'v' holds only constants, but it is computed with '~', which a u32 it meets may not hold, so it is an i32: write its type"])
-    expect(errs('func h(x: u8) -> u8 {\n let c = 0\n for i in 300 { c = c + 1 }\n return c + x\n}')).toEqual([`cannot assign i32 to u8: ${"'c' holds only constants, but it is computed with '+', which a u8 it meets may not hold, so it is an i32: write its type"}`])
-    expect(errs('func h(n: u32) -> u32 {\n let i = 0\n i -= 1\n return i + n\n}')).toEqual(["'i' holds only constants, but it is computed with '-', which a u32 it meets may not hold, so it is an i32: write its type", `cannot assign i32 to u32: ${"'i' holds only constants, but it is computed with '-', which a u32 it meets may not hold, so it is an i32: write its type"}`])
-    // through the operators it is computed with in its own type
-    expect(errs('func g(n: u64) -> bool {\n let v = 1\n v = 0 - (v | 0)\n return v < n\n}')).toEqual(["'v' holds only constants, but it is computed with '-', which a u64 it meets may not hold, so it is an i32: write its type"])
-    expect(errs('func g(n: u32) -> bool {\n let v = 1\n v = -(v * 1)\n return v < n\n}')).toEqual(["'v' holds only constants, but it is computed with '-', which a u32 it meets may not hold, so it is an i32: write its type"])
-    // and where it is an operand by a part of one
-    expect(errs('func g(n: u64) -> bool {\n let v = 1\n return 0 - v < n\n}')).toEqual(["'v' holds only constants, but it is computed with '-', which a u64 it meets may not hold, so it is an i32: write its type"])
-    expect(errs('func g(n: u32) -> bool {\n let v = 1\n return -v < n\n}')).toEqual(["'v' holds only constants, but it is computed with '-', which a u32 it meets may not hold, so it is an i32: write its type"])
-    // the variable itself as the other operand is untyped too
-    expect(errs('func h(x: u8) -> u8 {\n let k = 16\n return x / (k * k)\n}')).toEqual([`cannot assign i32 to u8: ${"'k' holds only constants, but it is computed with '*', which a u8 it meets may not hold, so it is an i32: write its type"}`])
-    expect(errs('func h(n: u32) -> bool {\n let v = 5\n return v - v - v < n\n}')).toEqual(["'v' holds only constants, but it is computed with '-', which a u32 it meets may not hold, so it is an i32: write its type"])
-    // a generic whose result is the variable's type computes with it
-    expect(errs('func add(comptime T: int, a: T, b: T) -> T => a + b\nfunc h(x: u8) -> u8 {\n let c = 0\n c = add(c, 1)\n return c + x\n}')).toEqual([`cannot assign i32 to u8: ${"'c' holds only constants, but it is computed with 'add(...)', which a u8 it meets may not hold, so it is an i32: write its type"}`])
-    // a binary operator counts where the variable is reassigned, or its
-    // other operand is untyped too: n - pad and x * k are of n's and x's type
-    expect(errs('func h(n: u32) -> u32 {\n let pad = 4\n return n - pad\n}')).toEqual([])
-    expect(errs('func h(x: u8) -> u8 {\n let k = 3\n return x * k\n}')).toEqual([])
-    // a constant it holds that the type does not
-    expect(errs('func h(x: u8) -> bool {\n let c = 300\n return c < x\n}')).toEqual([])
-    // and where all hold: the operand's type
-    expect(errs('func c(n: u32) -> u32 {\n let i = 0\n while i < n { i += 1 }\n return i\n}')).toEqual([])
-    expect(errs('func c(n: u64) -> u64 {\n let i = 0\n while i < n { i = i + 1 }\n return i\n}')).toEqual([])
-    expect(errs('func c(x: u8) -> u8 {\n let lim = 200\n if x < lim { return x }\n return lim\n}')).toEqual([])
-  })
-
   test('a receiver goes to the sites it is given to as any variable does', () => {
     const fns = 'func narrow(x: u8) -> u8 => x\nfunc size(comptime T: type, x: T) -> u32 => sizeof(T)\n'
     expect(errs(`${fns}func f(a: u16) -> u8 {\n let v = a\n return v.narrow()\n}`)).toEqual(["'v' takes a u16, but goes to a u8"])
@@ -5119,9 +5130,9 @@ describe('inferred variables', () => {
     expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n t += x\n let a: [2]i32 = [t; 2]\n return a[1]\n}', 't')).toBe('i32')
   })
 
-  test('the names a tuple value gives are inferred variables, its fields converted', () => {
+  test('the names a tuple value gives are its fields\' types, as if written', () => {
     const src = 'func pair(x: u8) -> (u8, u8) => (x, x)\nfunc f(x: u8) -> i32 {\n let (t, _) = pair(x)\n t += x\n return t\n}'
-    expect(typeAt(checkModule(src), src.indexOf('(t, _)') + 1)).toBe('i32')
+    expect(typeAt(checkModule(src), src.indexOf('(t, _)') + 1)).toBe('u8')
   })
 
   test('a compound assignment into a typed place gives its operand no bound', () => {

@@ -1,9 +1,0 @@
-func size(comptime T: type, x: T) -> u32 => sizeof(T)
-func byte(x: u8) -> u8 => x
-func f() -> u32 {
-  let a = 1
-  byte(a)
-  let b = a
-  return size(b)
-}
-test "copy" { assert f() == 1 }

@@ -1,8 +1,0 @@
-func mul(comptime T: num, a: T) -> T => a * a
-func g(x: u8) -> i32 {
-  let c = 200
-  let d = mul(c)
-  if c > x { return d as i32 }
-  return 0
-}
-test "t" { assert g(1) == 40000 }

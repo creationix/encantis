@@ -1,15 +1,18 @@
 // =============================================================================
 // Inlay hints: what the compiler inferred, written into the line
 //
-// - after a name a `let` or a `for` binds with no type written, its type
-//   (`let w: i32 = p.x * k`)
+// - after each name bound with no type written, its type, as the checker
+//   solved it (`let w: i32 = p.x * k`): a `let`'s, by position or by field
+//   (`let (t: u8, s: u16) = pair`, after the colon of a part by its field's
+//   name), a `for`'s, an `if let`'s and `elif let`'s, and an untyped
+//   `global`'s and `data`'s
 // - before an argument that is a literal, the name of its parameter
 //   (`shift(origin, by: 3)`), as the checker resolved the call: a generic's
 //   to its instance, a method call's to the call it is (x.f(a) is f(x, a))
 // =============================================================================
 
-import type { CallExpr, Expr, Module, Pattern } from '@encantis/compiler/ast';
-import { isRefusedType, type TypeCheckResult } from '@encantis/compiler/checker';
+import { type CallExpr, type Expr, type LetPattern, type Module, partBinding, type Pattern } from '@encantis/compiler/ast';
+import { isRefusedType, namedPartAt, type TypeCheckResult } from '@encantis/compiler/checker';
 import { bindingTypeAt } from '@encantis/compiler/instances';
 import { type ResolvedType, typeToString, unwrap } from '@encantis/compiler/types';
 import { formatLine } from '@encantis/compiler/formatter';
@@ -48,20 +51,43 @@ export function inlayHints(source: HintSource, from: number, to: number, positio
       const type = hint && meta.types[hint.type]?.type;
       shown = type ? formatLine(type) : null;
     }
-    if (!shown) return null;
-    return shown.length > LONGEST ? `${shown.slice(0, LONGEST - 1)}…` : shown;
+    return shown;
   };
 
-  const typeHint = (name: string, at: number) => {
-    if (at < 0 || !within(at)) return;
+  // `short`: a part by its field's name, `x:`, whose type is shown after
+  // its colon (`x: u8`)
+  const typeHint = (name: string, at: number, short = false) => {
+    if (at < 0 || name === '_' || !within(at)) return;
     const type = typeAt(at);
-    if (type) hints.push({ position: positionAt(at + name.length), label: `: ${type}`, kind: InlayHintKind.Type });
+    if (!type) return;
+    // (one too long is cut, and shown whole where the editor shows more)
+    const cut = type.length > LONGEST ? `${type.slice(0, LONGEST - 1)}…` : type;
+    const whole = cut === type ? {} : { tooltip: type };
+    const colon = short ? text.indexOf(':', at + name.length) : -1;
+    if (colon >= 0) hints.push({ position: positionAt(colon + 1), label: cut, kind: InlayHintKind.Type, paddingLeft: true, ...whole });
+    else hints.push({ position: positionAt(at + name.length), label: `: ${cut}`, kind: InlayHintKind.Type, ...whole });
   };
 
   // The names a pattern binds, as each is written
   const bound = (pattern: Pattern): void => {
     if (pattern.kind === 'IdentPattern') typeHint(pattern.name, pattern.span.start);
-    else for (const element of pattern.elements) if (element.kind === 'positional') bound(element.pattern);
+    else if (pattern.kind === 'TuplePattern') {
+      for (const element of pattern.elements) {
+        if (element.kind === 'positional') bound(element.pattern);
+        else typeHint(element.binding ?? element.field, namedPartAt(element), element.binding === null);
+      }
+    }
+  };
+
+  // The names an `if let`'s or `elif let`'s pattern binds
+  const boundByLet = (pattern: LetPattern | null): void => {
+    if (pattern?.kind === 'binding') typeHint(pattern.name, pattern.span.start);
+    else if (pattern?.kind === 'constructor') {
+      for (const part of pattern.elements) {
+        const binding = partBinding(part);
+        if (binding) typeHint(binding.name, binding.at, part.kind === 'namedShort');
+      }
+    }
   };
 
   const parameterHints = (call: CallExpr): void => {
@@ -89,9 +115,14 @@ export function inlayHints(source: HintSource, from: number, to: number, positio
     const n = node as { kind?: string; span?: { start: number; end: number } };
     // Nothing of it is in the part asked for
     if (n.span && (n.span.end < from || n.span.start > to)) return;
-    if (n.kind === 'LetStmt') {
+    if (n.kind === 'LetStmt' || n.kind === 'GlobalDecl') {
       const stmt = node as { pattern: Pattern; type: unknown };
       if (stmt.type === null) bound(stmt.pattern);
+    } else if (n.kind === 'DataDecl') {
+      const data = node as { ident: string; type?: unknown; span: { start: number } };
+      if (!data.type) typeHint(data.ident, nameAfter(text, data.ident, data.span.start));
+    } else if (n.kind === 'IfExpr' || n.kind === 'ElifBranch') {
+      boundByLet((node as { pattern: LetPattern | null }).pattern);
     } else if (n.kind === 'ForBinding') {
       const binding = node as { value: string; index: string | null; span: { start: number } };
       for (const name of [binding.index, binding.value]) {
@@ -104,6 +135,15 @@ export function inlayHints(source: HintSource, from: number, to: number, positio
   };
   visit(source.module.decls);
   return hints.sort((a, b) => a.position.line - b.position.line || a.position.character - b.position.character);
+}
+
+// The type of the name bound at an offset as a hint shows it, by the names
+// the module knows for it, where the checker recorded one there (not in a
+// generic's body, whose names are of a type in each instance); hover shows
+// a variable so
+export function bindingShown(check: TypeCheckResult, offset: number): string | null {
+  const resolved = bindingTypeAt(check, offset);
+  return resolved && !isRefusedType(resolved) ? namer(check)(resolved) : null;
 }
 
 // How a type is written by the names the module knows for it. A binding's

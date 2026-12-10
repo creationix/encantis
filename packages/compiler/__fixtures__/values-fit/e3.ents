@@ -1,8 +1,0 @@
-func g(x: u8) -> i32 {
-  let a = 200
-  let b = 100
-  let e = a + b
-  if b > x { return e as i32 }
-  return 0
-}
-test "t" { assert g(1) == 300 }

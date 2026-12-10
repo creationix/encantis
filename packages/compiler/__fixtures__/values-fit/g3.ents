@@ -1,5 +1,0 @@
-func a7(x: u16) -> u16 {
-  let mask = 255
-  return (x & mask) << 8 | x >> 8
-}
-test "t" { assert a7(1) == 256 }

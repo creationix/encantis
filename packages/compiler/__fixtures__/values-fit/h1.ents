@@ -1,5 +1,0 @@
-func f(x: u8) -> u8 {
-  let k = 3
-  return x * k + 1
-}
-test "t" { assert f(5) == 16 }

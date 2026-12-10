@@ -5020,7 +5020,7 @@ test "plus zero" { assert 1.0 / negz() > 0.0 }
 `)).toEqual({ ran: ['plus zero'], failed: [] })
   })
 
-  test('a wide field of a tuple value bound to a wider inferred variable is converted', async () => {
+  test('a name a wide tuple value gives is its field\'s type, as if written', async () => {
     expect(await runTests(`
 func pair(x: u128) -> (u128, u8) => (x, 0)
 func f(x: u128) -> u256 {
@@ -5028,7 +5028,7 @@ func f(x: u128) -> u256 {
   t += x
   return t
 }
-test "wide" { assert f((1 as u128) << 127) == (1 as u256) << 128 }
+test "wide" { assert f((1 as u128) << 127) == 0 }
 `)).toEqual({ ran: ['wide'], failed: [] })
   })
 
@@ -5071,7 +5071,7 @@ func copy() -> i32 {
   return b as i32
 }
 test "explicit" { assert explicit(200) == 400 }
-test "parts" { assert parts((200, 200)) == 400 }
+test "parts" { assert parts((200, 200)) == 144 }
 test "element" { assert element(200) == 400 }
 test "copy" { assert copy() == 144 }
 `)).toEqual({ ran: ['explicit', 'parts', 'element', 'copy'], failed: [] })
@@ -5124,120 +5124,36 @@ test "paren" { assert paren() == 44 }
 `)).toEqual({ ran: ['typed', 'operand', 'paren'], failed: [] })
   })
 
-  // Each program a review of the values-fit rule tried (type-system.md
-  // §5.19): a group of variables of constants, copied, updated, given to
-  // generics and shifted, keeps every value it computes
-  test('the values-fit rule keeps the values of each program in __fixtures__/values-fit', async () => {
-    const { readdirSync, readFileSync } = await import('node:fs')
-    const dir = new URL('./__fixtures__/values-fit/', import.meta.url)
-    const files = readdirSync(dir).filter((f) => f.endsWith('.ents'))
-    expect(files.length).toBeGreaterThan(30)
-    for (const file of files) {
-      const result = await runTests(readFileSync(new URL(file, dir), 'utf8'))
-      expect({ file, failed: result.failed }).toEqual({ file, failed: [] })
-      expect(result.ran.length).toBeGreaterThan(0)
-    }
-  })
-
-  test('a variable of constants as both operands, copied, or given to a generic keeps its values', async () => {
+  // As if written (3.3): an inferred u8 counter is a u8, and wraps as
+  // `let c: u8 = 0` does; a cycle of variables a u32 flows into is a u32
+  test('an inferred variable computes in the type it is solved to', async () => {
     expect(await runTests(`
-func id(comptime T: type, v: T) -> T => v
-func add(comptime T: int, a: T, b: T) -> T => a + b
-func twice(x: u8) -> bool {
-  let a = 200
-  return a + a > x
+func counted(x: u8) -> bool {
+  let c = 0
+  for i in 300 { c += 1 }
+  return c > x
 }
-func square(x: u8) -> bool {
-  let k = 16
-  return k * k > x
+func written(x: u8) -> bool {
+  let c: u8 = 0
+  for i in 300 { c += 1 }
+  return c > x
 }
-func shifted(x: u8) -> bool {
-  let s = 4
-  return s << s > x
-}
-func copied(x: u8) -> bool {
-  let a = 0
-  let b = 0
-  for i in 300 {
-    b = a + 1
-    a = b
+func search(n: u32) -> u32 {
+  let lo = 0
+  let hi = n
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if mid < 5 { lo = mid + 1 } else { hi = mid }
   }
-  return b > x
+  return lo
 }
-func typed_copy(x: u8, y: u8) -> bool {
-  let a = 100
-  if a < x { return false }
-  let b = a
-  let d = 200
-  return d + b > y
+test "wraps" {
+  assert !counted(50)
+  assert counted(43)
+  assert counted(50) == written(50)
 }
-func through_id(x: u8) -> bool {
-  let c = 0
-  for i in 300 { c = id(c) + 1 }
-  return c > x
-}
-func through_add(x: u8) -> bool {
-  let c = 0
-  for i in 300 { c = add(c, 1) }
-  return c > x
-}
-test "round 5" {
-  assert twice(250)
-  assert square(5)
-  assert shifted(5)
-  assert copied(50)
-  assert typed_copy(5, 50)
-  assert through_id(50)
-  assert through_add(50)
-}
-`)).toEqual({ ran: ['round 5'], failed: [] })
-  })
-
-  test('a variable of constants computed with through other operators keeps its values', async () => {
-    expect(await runTests(`
-func a(x: u8) -> bool {
-  let c = 0
-  c = (c ^ 255) + 1
-  return c < x
-}
-func b(x: u8) -> bool {
-  let c = 0
-  for i in 300 { c = (c | 0) + 1 }
-  return c > x
-}
-func d(x: u8) -> bool {
-  let c = 0
-  c = c / 1 + 100
-  return c < x
-}
-func e(x: u8) -> bool {
-  let c = 1
-  c = (c & 255) << 4
-  return c < x
-}
-func times(x: u8) -> u8 {
-  let k = 3
-  return x * k
-}
-func padded(n: u32) -> u32 {
-  let pad = 4
-  return n - pad
-}
-func sum(n: u32) -> u32 {
-  let c = 0
-  for i in 3 { c = c + n }
-  return c
-}
-test "fit" {
-  assert !a(5)
-  assert b(50)
-  assert !d(5)
-  assert !e(5)
-  assert times(5) == 15
-  assert padded(5) == 1
-  assert sum(2) == 6
-}
-`)).toEqual({ ran: ['fit'], failed: [] })
+test "search" { assert search(4000000000) == 5 }
+`)).toEqual({ ran: ['wraps', 'search'], failed: [] })
   })
 
   test('a value that holds the variable itself is no bound on it', async () => {
@@ -5403,18 +5319,18 @@ test "operands" {
 `)).toEqual({ ran: ['receiver', 'tuples', 'operands'], failed: [] })
   })
 
-  test('a part by name of a tuple let is an inferred variable', async () => {
+  test('a part by name of a tuple value is its field\'s type', async () => {
     expect(await runTests(`
 func f(p: (n: u8, k: u8)) -> i32 {
   let (n:, k:) = p
   n += k
   return n
 }
-test "fields" { assert f((200, 200)) == 400 }
+test "fields" { assert f((200, 200)) == 144 }
 `)).toEqual({ ran: ['fields'], failed: [] })
   })
 
-  test('a field of a tuple value bound to a wider inferred variable is converted', async () => {
+  test('a field of a tuple value is not widened: the name wraps in its field\'s type', async () => {
     expect(await runTests(`
 func pair(x: u8) -> (u8, u32) => (x, 1)
 func f(x: u8) -> i64 {
@@ -5425,7 +5341,7 @@ func f(x: u8) -> i64 {
   let b: i64 = w
   return a + b
 }
-test "wide" { assert f(200) == 402 }
+test "wide" { assert f(200) == 146 }
 `)).toEqual({ ran: ['wide'], failed: [] })
   })
 

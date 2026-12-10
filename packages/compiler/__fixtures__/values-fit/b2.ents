@@ -1,9 +1,0 @@
-func Pair(comptime T: type) -> type => (a: T, b: T)
-func mk(comptime T: num, a: T) -> Pair(T) => (a + a, a)
-func f(x: u8) -> i32 {
-  let c = 200
-  let p = mk(c)
-  if c > x { return p.a as i32 }
-  return 0
-}
-test "t" { assert f(1) == 400 }

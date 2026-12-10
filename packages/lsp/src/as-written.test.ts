@@ -1,0 +1,247 @@
+// Types are solved as if written (reference 3.3): a program means what it
+// would with every inferred type spelled out. The editor's inlay hints are
+// the types it shows for the names bound with none written, so the program
+// with each hint written in as text has to compile to the same bytes. A hint
+// that is missing, or that says another type than the one the program was
+// compiled with, fails it; hover has to say the type its hint does.
+
+import { describe, expect, test } from 'bun:test'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import type * as AST from '@encantis/compiler/ast'
+import { partBinding } from '@encantis/compiler/ast'
+import { isGenericDecl, namedPartAt, typecheckProgram } from '@encantis/compiler/checker'
+import { programToWatWithTests } from '@encantis/compiler/codegen'
+import { loadModule } from '@encantis/compiler/loader'
+import { parse } from '@encantis/compiler/parser'
+import { wasmOfWat } from '@encantis/compiler/test-utils'
+import { type Connection, type InlayHint, InlayHintKind } from 'vscode-languageserver/lib/common/api'
+import { startServer, uriOf } from './serve'
+
+type Handler = (params: unknown) => unknown
+
+function server() {
+  const handlers = new Map<string, Handler>()
+  const sent = new Map<string, unknown>()
+  const connection = new Proxy({}, {
+    get(_target, name: string) {
+      if (name === 'client') return { register: async () => {} }
+      if (name === 'languages') return { semanticTokens: { on: () => {} }, inlayHint: { on: (h: Handler) => handlers.set('onInlayHint', h) } }
+      if (name === 'listen') return () => {}
+      if (name === 'sendDiagnostics') return (p: { uri: string; diagnostics: unknown }) => sent.set(p.uri, p.diagnostics)
+      return (handler: Handler) => {
+        handlers.set(name, handler)
+        return { dispose() {} }
+      }
+    },
+  }) as Connection
+  startServer(connection, { readFile: (path) => readFile(path, 'utf8').catch(() => null) })
+  return {
+    async open(uri: string, text: string) {
+      handlers.get('onDidOpenTextDocument')?.({ textDocument: { uri, languageId: 'encantis', version: 1, text } })
+      for (let i = 0; i < 400 && !sent.has(uri); i++) await Bun.sleep(5)
+    },
+    ask<T>(name: string, params: unknown): T {
+      return handlers.get(name)?.(params) as T
+    },
+  }
+}
+
+const position = (text: string, offset: number) => {
+  const before = text.slice(0, offset)
+  return { line: before.split('\n').length - 1, character: offset - before.lastIndexOf('\n') - 1 }
+}
+
+// A name bound with no type written: where it is, where its hint stands, and
+// what hover says it is
+type Site = { name: string; at: number; hintAt: number }
+
+// The names a module binds with no type written, and the places a type can
+// be written for them: after a `let`'s or a `global`'s pattern and a
+// `data`'s name. A name of a `for` or an `if let`, or one a pattern takes
+// from a tuple value (its field's type, nothing inferred), has its hint
+// checked, with no place to write it.
+function sitesOf(text: string, module: AST.Module) {
+  const sites: Site[] = []
+  const writes: { at: number; type: (hint: (site: Site) => string) => string | null }[] = []
+  const name = (n: string, at: number, short = false): Site => {
+    const site = { name: n, at, hintAt: short ? text.indexOf(':', at + n.length) + 1 : at + n.length }
+    // (`_` binds nothing)
+    if (n !== '_') sites.push(site)
+    return site
+  }
+  // The type a pattern's names are written as, `(a: T, (U, V))`, or null
+  // where a part binds nothing (no hint says its type)
+  const patternType = (pattern: AST.Pattern): ((hint: (site: Site) => string) => string | null) => {
+    if (pattern.kind === 'IdentPattern') {
+      if (pattern.name === '_') return () => null
+      const site = name(pattern.name, pattern.span.start)
+      return (hint) => hint(site)
+    }
+    const parts = pattern.elements.map((e) => {
+      if (e.kind === 'positional') return patternType(e.pattern)
+      const site = name(e.binding ?? e.field, namedPartAt(e), e.binding === null)
+      return (hint: (site: Site) => string) => `${e.field}: ${hint(site)}`
+    })
+    return (hint) => {
+      const types = parts.map((p) => p(hint))
+      return types.includes(null) ? null : `(${types.join(', ')})`
+    }
+  }
+  const letPattern = (pattern: AST.LetPattern | null) => {
+    if (pattern?.kind === 'binding') name(pattern.name, pattern.span.start)
+    else if (pattern?.kind === 'constructor') {
+      for (const part of pattern.elements) {
+        const b = partBinding(part)
+        if (b) name(b.name, b.at, part.kind === 'namedShort')
+      }
+    }
+  }
+  // (in a generic's body a name's type is its instances', one in each:
+  // no one type is written for it there)
+  let generic = 0
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== 'object') return
+    if (Array.isArray(node)) {
+      node.forEach(visit)
+      return
+    }
+    const n = node as { kind?: string }
+    if (n.kind === 'FuncDecl' && isGenericDecl(node as AST.FuncDecl)) {
+      generic++
+      for (const [key, value] of Object.entries(node)) if (key !== 'span') visit(value)
+      generic--
+      return
+    }
+    if ((n.kind === 'LetStmt' || n.kind === 'GlobalDecl') && (node as AST.LetStmt).type === null) {
+      const stmt = node as AST.LetStmt
+      const type = patternType(stmt.pattern)
+      // (a tuple value's names are its fields' types, which a pattern by
+      // field need not all name: nothing is inferred, and nothing written)
+      let value = stmt.value
+      while (value.kind === 'GroupExpr') value = value.expr
+      if (generic === 0 && (stmt.pattern.kind === 'IdentPattern' || value.kind === 'TupleExpr')) writes.push({ at: stmt.pattern.span.end, type })
+    } else if (n.kind === 'DataDecl' && !(node as AST.DataDecl).type) {
+      const data = node as AST.DataDecl
+      const site = name(data.ident, text.indexOf(data.ident, data.span.start + 'data'.length))
+      writes.push({ at: site.at + data.ident.length, type: (hint) => hint(site) })
+    } else if (n.kind === 'ForBinding') {
+      const binding = node as AST.ForBinding
+      let from = binding.span.start
+      for (const each of [binding.index, binding.value]) {
+        if (!each) continue
+        const at = text.indexOf(each, from)
+        name(each, at)
+        from = at + each.length
+      }
+    } else if (n.kind === 'IfExpr' || n.kind === 'ElifBranch') {
+      letPattern((node as AST.IfExpr).pattern)
+    }
+    for (const [key, value] of Object.entries(node)) if (key !== 'span') visit(value)
+  }
+  visit(module.decls)
+  return { sites, writes }
+}
+
+// The WAT of a program, its tests included, with the entry's text given
+async function watOf(path: string, text: string): Promise<string> {
+  const load = await loadModule(path, { includeTests: true, readFile: async (p) => (p === path ? text : readFile(p, 'utf8').catch(() => null)) })
+  if (load.errors.length > 0) throw new Error(load.errors.map((e) => e.message).join('\n'))
+  const check = typecheckProgram(load.modules, path, { includeTests: true })
+  if (check.errors.length > 0) throw new Error(check.errors.map((e) => e.message).join('\n'))
+  return programToWatWithTests(load.modules, check.results, path).wat
+}
+
+// The program with every hint written in, and what is wrong with the hints
+async function asWritten(path: string, text: string) {
+  const parsed = parse(text)
+  if (!parsed.module) throw new Error(parsed.errors.map((e) => e.message).join('\n'))
+  const { sites, writes } = sitesOf(text, parsed.module)
+  const s = server()
+  const uri = uriOf(path)
+  await s.open(uri, text)
+  const lines = text.split('\n').length
+  const hints = s.ask<InlayHint[]>('onInlayHint', { textDocument: { uri }, range: { start: { line: 0, character: 0 }, end: { line: lines, character: 0 } } })
+  const byPlace = new Map(hints.filter((h) => h.kind === InlayHintKind.Type).map((h) => [`${h.position.line}:${h.position.character}`, String(h.tooltip ?? h.label).replace(/^:?\s*/, '')]))
+  const wrong: string[] = []
+  const hintOf = (site: Site): string => {
+    const p = position(text, site.hintAt)
+    const hint = byPlace.get(`${p.line}:${p.character}`)
+    if (hint === undefined) wrong.push(`no hint for '${site.name}' at ${p.line + 1}:${p.character + 1}`)
+    return hint ?? '?'
+  }
+  for (const site of sites) {
+    const hint = hintOf(site)
+    const hover = s.ask<{ contents: { value: string } } | null>('onHover', { textDocument: { uri }, position: position(text, site.at) })
+    const shown = hover?.contents.value.split('\n')[1] ?? ''
+    const type = shown.match(new RegExp(`^\\w+ ${site.name}: (.*?)(?: = .*)?$`))?.[1]
+    if (type !== hint) wrong.push(`'${site.name}' at ${position(text, site.at).line + 1}: hint ${hint}, hover ${shown}`)
+  }
+  // (and the program as it is, with as many spaces in their places: the
+  // same program, whose offsets, which an assert's message is found by, are
+  // the written one's)
+  let written = text
+  let spaced = text
+  for (const w of [...writes].sort((a, b) => b.at - a.at)) {
+    const type = w.type(hintOf)
+    if (!type) continue
+    written = `${written.slice(0, w.at)}: ${type}${written.slice(w.at)}`
+    spaced = `${spaced.slice(0, w.at)}${' '.repeat(type.length + 2)}${spaced.slice(w.at)}`
+  }
+  return { written, spaced, wrong, count: sites.length }
+}
+
+async function expectAsWritten(path: string, text: string) {
+  const { written, spaced, wrong, count } = await asWritten(path, text)
+  const inferred = await watOf(path, spaced)
+  let spelled: string
+  try {
+    spelled = await watOf(path, written)
+  } catch (e) {
+    const lines = text.split('\n')
+    const changed = written.split('\n').flatMap((line, i) => (line === lines[i] ? [] : [`${i + 1}: ${line.trim()}`]))
+    throw new Error(`${path} with its hints written in:\n${(e as Error).message}\n${changed.join('\n')}`)
+  }
+  const same = Buffer.from(await wasmOfWat(spelled)).equals(Buffer.from(await wasmOfWat(inferred)))
+  // (where they differ, the first lines of the WAT that do)
+  const a = inferred.split('\n')
+  const b = spelled.split('\n')
+  const first = a.findIndex((line, i) => line !== b[i])
+  const differ = same ? [] : [...a.slice(first, first + 3), '---', ...b.slice(first, first + 3)]
+  expect({ path, wrong, differ }).toEqual({ path, wrong: [], differ: [] })
+  return count
+}
+
+const ROOT = resolve(import.meta.dir, '../../..')
+
+describe('types are solved as if written: each program, with its inlay hints written in, compiles to the same wasm', () => {
+  const programs: Record<string, string> = {
+    counter: 'export func count(n: u32) -> u32 {\n  let i = 0\n  while i < n { i += 1 }\n  return i\n}\n',
+    joined: 'export func pick(a: u8, b: u16, p: bool) -> bool {\n  let m = a\n  if p { m = b }\n  return m > 0\n}\n',
+    limit: 'export func below(x: u8) -> bool {\n  let lim = 200\n  return x < lim\n}\nexport func over(x: u8) -> bool {\n  let lim = 300\n  return x < lim\n}\n',
+    unused: 'export func five() -> bool {\n  let n = 5\n  return n > 0\n}\n',
+    best: "export func biggest(xs: []u32) -> u32 {\n  let best = 0\n  for x in xs { best = max(best, x) }\n  return best\n}\n",
+    wraps: 'export func wraps(x: u8) -> bool {\n  let c = 0\n  for i in 300 { c += 1 }\n  return c > x\n}\ntest "wraps" { assert !wraps(50) }\n',
+    search: 'export func search(n: u32) -> u32 {\n  let lo = 0\n  let hi = n\n  while lo < hi {\n    let mid = lo + (hi - lo) / 2\n    if mid < 5 { lo = mid + 1 } else { hi = mid }\n  }\n  return lo\n}\n',
+    order: readFileSync(join(import.meta.dir, '__fixtures__/as-written/order.ents'), 'utf8'),
+    patterns: readFileSync(join(import.meta.dir, '__fixtures__/as-written/patterns.ents'), 'utf8'),
+  }
+  for (const [name, text] of Object.entries(programs)) {
+    test(name, async () => {
+      expect(await expectAsWritten(join(ROOT, `${name}.ents`), text)).toBeGreaterThan(0)
+    })
+  }
+
+  // Every program of lib/ and examples/
+  const files = (dir: string): string[] =>
+    readdirSync(dir).flatMap((f) => {
+      const path = join(dir, f)
+      return statSync(path).isDirectory() ? files(path) : f.endsWith('.ents') ? [path] : []
+    })
+  for (const path of [...files(join(ROOT, 'lib')), ...files(join(ROOT, 'examples'))]) {
+    test(path.slice(ROOT.length + 1), async () => {
+      await expectAsWritten(path, readFileSync(path, 'utf8'))
+    })
+  }
+})

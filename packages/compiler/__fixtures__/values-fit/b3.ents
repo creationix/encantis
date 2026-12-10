@@ -1,8 +1,0 @@
-func pick(comptime T: num, comptime U: num, a: T, b: U) -> T => a + a
-func f(x: u8) -> i32 {
-  let c = 200
-  let d = pick(c, x)
-  if c > x { return d as i32 }
-  return 0
-}
-test "t" { assert f(1) == 400 }

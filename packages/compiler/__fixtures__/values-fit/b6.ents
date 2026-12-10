@@ -1,7 +1,0 @@
-func f(x: u8) -> i32 {
-  let c = 0
-  for i in 300 { c = (c as i64 + 1) as i32 }
-  if c > x { return c as i32 }
-  return 0
-}
-test "t" { assert f(10) == 300 }
