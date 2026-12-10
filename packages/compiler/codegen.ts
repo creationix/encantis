@@ -5601,6 +5601,14 @@ function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenC
       }
     }
 
+    // A signature whose input is a type's name (`func take Arg -> u32`)
+    // takes that struct's fields, as the checker made them its parameters
+    if (imp.signature.input.kind !== 'CompositeType' && sym?.kind === 'func') {
+      for (const param of sym.type.params) {
+        for (const f of flattenType(param.type)) params.push(`(param ${f.wasmType})`)
+      }
+    }
+
     // Parse output type for results
     if (imp.signature.output.kind === 'CompositeType') {
       const fields = imp.signature.output.fields

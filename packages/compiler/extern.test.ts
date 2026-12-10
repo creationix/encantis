@@ -482,3 +482,27 @@ type P = (a: u8, b: u32)
 data q: *[1]E = [(1, 2)]:*[1]P`)).toEqual([expect.stringContaining('cannot assign *[1]P to *[1]E')])
   expect(errorsOf('data s: []u8 = "abc":*[3]u8')).toEqual([])
 })
+
+describe('found in the last review', () => {
+  test('an array written on a data value with its struct is that array', () => {
+    expect(errorsOf(`type E = extern (a: u8, b: u32)
+type P = (a: u8, b: u32)
+data a: *[2]P = [(1, 42), (2, 43)]:[2]E`)).toEqual([expect.stringContaining('cannot assign *[2]E to *[2]P')])
+    expect(errorsOf(`type E = extern (a: u8, b: u32)
+type P = (a: u8, b: u32)
+data q: *[1]E = [(1, 42)]:[1]P`)).toEqual([expect.stringContaining('cannot assign *[1]P to *[1]E')])
+    expect(errorsOf(`data x: *[3]u8 = [1, 2, 3]:[3]u8
+data y: []u8 = [1, 2]:[2]u8`)).toEqual([])
+  })
+
+  test('an import whose input is a type name takes its fields, checked at the host', async () => {
+    const exports = await program({
+      'main.ents': `type E = extern (x: u32)
+type Arg = (p: *E, n: u32)
+import "host" "take" func take Arg -> u32
+export func f(at: u32) -> u32 => take(Arg(at as *E, 1))`,
+    }, { take: (p: number, n: number) => p + n })
+    expect((exports.f as (at: number) => number)(8)).toBe(9)
+    expect(() => (exports.f as (at: number) => number)(9)).toThrow()
+  })
+})

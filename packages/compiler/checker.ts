@@ -3378,8 +3378,12 @@ class CheckContext {
     const literal = value.kind === 'AnnotationExpr' ? ungrouped(value.expr) : value
     // A pointer written on the value as well is the value's, and is given
     // for the one declared as any value is: "ABCD":*[4]u8 is no *[1]u32
+    // (An array written is laid out as itself: [(1, 2)]:[1]E for a *[1]P is
+    // the *[1]E it makes, which a *[1]P is not.)
     if (declaredType && value.kind === 'AnnotationExpr') {
-      const written = this.resolveType(value.type)
+      const annotated = this.resolveType(value.type)
+      const arrayed = unwrap(annotated).kind === 'array' && unwrap(declaredType).kind === 'pointer'
+      const written = arrayed ? pointer(annotated, false) : annotated
       const kind = unwrap(written).kind
       const declared = unwrap(declaredType)
       // (or the value of the cell: none:?[]u8 for a *?[]u8)
