@@ -138,7 +138,7 @@ export function instancesOf(check: TypeCheckResult, generic: AST.FuncDecl): Inst
   const known = views.get(generic)
   if (known) return known
   const comptime = comptimeParams(generic)
-  const made = check.instances.filter((inst) => inst.of === generic).map((info) => ({
+  const made = check.instances.filter((inst) => inst.of === generic && !inst.retracted).map((info) => ({
     info,
     shift: info.decl.span.start - generic.span.start,
     bound: new Map(comptime.map((p, i) => [p.ident as string, info.args[i]])),

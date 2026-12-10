@@ -5044,6 +5044,13 @@ describe('inferred variables', () => {
     expect(fa).toEqual(fb)
     const [ca, cb] = both('func c(n: u16) -> u16 {\n let one = 1\n let i = n\n i -= one\n return i\n}', 'func c(n: u16) -> u16 {\n let i = n\n let one = 1\n i -= one\n return i\n}', ['one', 'i'])
     expect([ca, cb]).toEqual([['u16', 'u16'], ['u16', 'u16']])
+    // (a default is chosen only once no type would undo it)
+    const [da, db] = both('func f(x: u8, y: u16) -> i32 {\n let b = 300\n let c = y\n c += b\n if b < x {}\n return c as i32\n}', 'func f(x: u8, y: u16) -> i32 {\n let c = y\n let b = 300\n c += b\n if b < x {}\n return c as i32\n}', ['b', 'c'])
+    expect([da, db]).toEqual([['u16', 'u16'], ['u16', 'u16']])
+  })
+
+  test('the address of an empty literal has no type to infer', () => {
+    expect(errs('func f() -> u8 {\n let a = &[]\n return 0\n}')).toEqual(['cannot infer element type of empty array literal'])
   })
 
   test('a variable is the widest type its typed uses accept', () => {

@@ -117,11 +117,13 @@ function sitesOf(text: string, module: AST.Module) {
     if ((n.kind === 'LetStmt' || n.kind === 'GlobalDecl') && (node as AST.LetStmt).type === null) {
       const stmt = node as AST.LetStmt
       const type = patternType(stmt.pattern)
-      // (a tuple value's names are its fields' types, which a pattern by
-      // field need not all name: nothing is inferred, and nothing written)
+      // (a tuple value's names are its fields' types: nothing is inferred,
+      // and nothing written. A tuple literal's type is written where the
+      // pattern takes each of its elements in its order, all by position or
+      // all by field, as a written type has to)
       let value = stmt.value
       while (value.kind === 'GroupExpr') value = value.expr
-      if (generic === 0 && (stmt.pattern.kind === 'IdentPattern' || value.kind === 'TupleExpr')) writes.push({ at: stmt.pattern.span.end, type })
+      if (generic === 0 && (stmt.pattern.kind === 'IdentPattern' || (value.kind === 'TupleExpr' && takesInOrder(stmt.pattern, value)))) writes.push({ at: stmt.pattern.span.end, type })
     } else if (n.kind === 'DataDecl' && !(node as AST.DataDecl).type) {
       const data = node as AST.DataDecl
       const site = name(data.ident, text.indexOf(data.ident, data.span.start + 'data'.length))
@@ -142,6 +144,20 @@ function sitesOf(text: string, module: AST.Module) {
   }
   visit(module.decls)
   return { sites, writes }
+}
+
+// Whether a pattern takes each element of a tuple literal, in its order:
+// all by position from elements with no names, or all by field from
+// elements named so, at every depth
+function takesInOrder(pattern: AST.Pattern, value: AST.Expr): boolean {
+  while (value.kind === 'GroupExpr') value = value.expr
+  if (pattern.kind === 'IdentPattern') return true
+  if (value.kind !== 'TupleExpr' || value.elements.length !== pattern.elements.length) return false
+  return pattern.elements.every((e, i) => {
+    const arg = value.elements[i]
+    if (e.kind === 'positional') return arg.name === null && arg.value !== null && takesInOrder(e.pattern, arg.value)
+    return arg.name === e.field
+  })
 }
 
 // The WAT of a program, its tests included, with the entry's text given
@@ -226,6 +242,7 @@ describe('types are solved as if written: each program, with its inlay hints wri
     search: 'export func search(n: u32) -> u32 {\n  let lo = 0\n  let hi = n\n  while lo < hi {\n    let mid = lo + (hi - lo) / 2\n    if mid < 5 { lo = mid + 1 } else { hi = mid }\n  }\n  return lo\n}\n',
     order: readFileSync(join(import.meta.dir, '__fixtures__/as-written/order.ents'), 'utf8'),
     patterns: readFileSync(join(import.meta.dir, '__fixtures__/as-written/patterns.ents'), 'utf8'),
+    review: readFileSync(join(import.meta.dir, '__fixtures__/as-written/review.ents'), 'utf8'),
   }
   for (const [name, text] of Object.entries(programs)) {
     test(name, async () => {

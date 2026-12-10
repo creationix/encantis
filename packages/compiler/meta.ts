@@ -517,7 +517,7 @@ class MetaBuilder {
         // what they are in each (see annotateInstances). A generic nothing
         // has called yet has none, and only its written types to show (see
         // addGenericNames).
-        const first = this.checkResult.instances.find((inst) => inst.of === decl)
+        const first = this.checkResult.instances.find((inst) => inst.of === decl && !inst.retracted)
         if (sym.decl !== decl || !first) return
         this.copies = instanceNodes(decl, first.decl)
         this.shift = first.decl.span.start - decl.span.start
@@ -1038,7 +1038,7 @@ class MetaBuilder {
         }
         continue
       }
-      if (this.checkResult.instances.some((inst) => inst.of === decl)) continue
+      if (this.checkResult.instances.some((inst) => inst.of === decl && !inst.retracted)) continue
       const output = decl.signature.output.kind === 'CompositeType' ? decl.signature.output.fields : []
       const results = new Set(output.flatMap((f) => (f.ident ? [f.ident] : [])))
       for (const field of [...output, ...own.filter((f) => !f.comptime)]) {

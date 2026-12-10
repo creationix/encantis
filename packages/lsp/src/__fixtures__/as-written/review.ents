@@ -1,0 +1,57 @@
+// Programs a review found to mean something else with their types written
+
+// A default is never chosen before a type that would undo it: the same
+// types in either order of the lets
+export func f(x: u8, y: u16) -> i32 {
+  let b = 300
+  let c = y
+  c += b
+  if b < x {}
+  return c as i32
+}
+export func g(x: u8, y: u16) -> i32 {
+  let c = y
+  let b = 300
+  c += b
+  if b < x {}
+  return c as i32
+}
+
+// Only the instance of the type v settles on is made
+func size(comptime T: type, x: T) -> u32 => sizeof(T)
+export func sized(a: u8, b: u16) -> u32 {
+  let v = a
+  let n = size(v)
+  v = b
+  return n
+}
+
+// An inferred variable's value is checked against its type, as a written
+// one's is: an if gives an i64 from each branch
+export func branched(p: bool, x: u8) -> i64 {
+  let a = if p { x + x } else { x }
+  return a
+}
+export func reassigned(p: bool, x: u8, y: u8) -> i64 {
+  let d = y
+  d = if p { x + x } else { x }
+  return d
+}
+
+// Tuple literals taken apart by position, by field, and by field in another
+// order
+export func parts(x: u8) -> i64 {
+  let (a, b) = (y: x, z: 2)
+  let (y:) = (y: x, z: 2)
+  let (z:, w: q) = (z: x, w: 2)
+  let (n:, m:) = (m: x, n: 2)
+  return a + b + y + z + q + n + m
+}
+
+test "review" {
+  assert f(0, 65535) == g(0, 65535)
+  assert sized(1, 2) == 2
+  assert branched(true, 200) == 144     // x + x is a u8 sum, as written
+  assert reassigned(false, 200, 0) == 200
+  assert parts(1) == 10
+}

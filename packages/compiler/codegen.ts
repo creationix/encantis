@@ -5114,7 +5114,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): s
 function funcsInOrder(decls: AST.Declaration[], checkResult: TypeCheckResult, left: ReadonlySet<string> = new Set()): AST.FuncDecl[] {
   const instancesOf = new Map<AST.FuncDecl, AST.FuncDecl[]>()
   for (const inst of checkResult.instances) {
-    if (left.has(inst.name)) continue
+    if (left.has(inst.name) || inst.retracted) continue
     instancesOf.set(inst.of, [...(instancesOf.get(inst.of) ?? []), inst.decl])
   }
   const funcs: AST.FuncDecl[] = []
@@ -5150,6 +5150,7 @@ function untestedInstances(checkResults: ReadonlyMap<string, TypeCheckResult>, t
   }
   for (const result of checkResults.values()) {
     for (const inst of result.instances) {
+      if (inst.retracted) continue
       if ((withoutTests ? inst.askedBy.program : inst.askedBy.module) || [...inst.askedBy.tests].some((path) => tested.has(path))) keep(inst)
     }
   }

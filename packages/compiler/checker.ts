@@ -192,6 +192,10 @@ export interface Instance {
   // A look at a generic nothing instantiates (probeGenerics): in no list,
   // asking for no instance, its errors taken back
   probe?: true
+  // Asked for only by a check of a body its variables' types were not
+  // settled in yet (settlingTypes): not checked, not built, unless asked
+  // for again. `queued`: it waited in its owner's queue.
+  retracted?: { queued: boolean }
 }
 
 // Everything one call in ordinary code brought into being: the instance it
@@ -639,6 +643,9 @@ export interface InstanceInfo {
   // asks for, of this module or another (see Instance)
   askedBy: { readonly module: boolean; readonly program: boolean; readonly tests: ReadonlySet<string> }
   readonly requests: readonly InstanceInfo[]
+  // Asked for only while the types of a body's variables were being
+  // solved, with types they did not settle on: no instance of the program
+  readonly retracted: boolean
 }
 
 // One InstanceInfo for each instance, whichever module's result lists it or
@@ -648,8 +655,10 @@ function instanceInfo(inst: Instance): InstanceInfo {
   let info = instanceInfos.get(inst)
   if (!info) {
     info = {
-      of: inst.of, decl: inst.decl, name: inst.name, label: inst.label, args: inst.args, askedBy: inst.askedBy,
+      of: inst.of, decl: inst.decl, name: inst.name, label: inst.label, args: inst.args,
+      get askedBy() { return inst.askedBy },
       get requests() { return inst.requests.map(instanceInfo) },
+      get retracted() { return inst.retracted !== undefined },
     }
     instanceInfos.set(inst, info)
   }
@@ -4733,8 +4742,20 @@ class CheckContext {
     }
     let pins = new Map<number, ResolvedType>()
     const marks = literalMarks(body, () => false)
+    const made = new Set<Instance>()
+    this.settling = { asks: new Set(), made }
+    try {
+      this.settleRounds(body, check, pins, marks, made)
+    } finally {
+      this.settling = null
+    }
+  }
+
+  private settleRounds(body: unknown, check: () => void, pins: Map<number, ResolvedType>, marks: ReturnType<typeof literalMarks>, made: Set<Instance>): void {
     for (let round = 0; ; round++) {
       let settled = false
+      const asks = new Set<Instance>()
+      if (this.settling) this.settling.asks = asks
       this.onlyNames(() => {
         const flow: Flow = { vars: new Map(), of: new Map() }
         // (each check fixes each receiver anew, with the types the check
@@ -4760,7 +4781,11 @@ class CheckContext {
         if (settled) this.flowConflicts(flow, solved)
         return settled
       }, false, true)
-      if (settled) return
+      if (settled) {
+        // (what only a check with other types asked for is not made)
+        for (const inst of made) if (!asks.has(inst) && !inst.retracted) this.retract(inst)
+        return
+      }
       for (const { node, marks: m } of marks) {
         delete node.mut
         delete node.dataId
@@ -5495,21 +5520,26 @@ class CheckContext {
       this.exactNames(stmt.pattern, 0)
       return
     } else {
-      const valueType = this.inferExpr(stmt.value)
+      // A variable of a number takes the type its uses settled on
+      // (checkFuncBody), as if it were written: its value is checked
+      // against that type, as a written one's is, and what it is by
+      // itself is what flows in
+      const named = stmt.pattern.kind === 'IdentPattern' && stmt.pattern.name !== '_' ? stmt.pattern : null
+      const pinned = named && this.looking === 0 ? this.pins?.get(named.span.start) : undefined
+      const peeked = pinned ? this.peek(stmt.value) : null
+      const asWritten = pinned && peeked && peeked !== RECOVERY && (plainNumber(this.concretize(peeked)) || isComptimeNumber(unwrap(peeked)))
+      if (asWritten) this.flowsInto(stmt.value)
+      const valueType = asWritten && peeked ? (this.checkExpr(stmt.value, pinned) === RECOVERY ? RECOVERY : peeked) : this.inferExpr(stmt.value)
       // Check for empty comptime_list - needs type annotation
-      if (valueType.kind === 'comptime_list' && valueType.elements.length === 0) {
+      // (as is the address of one, `&[]`, which has no type to write either)
+      const addressed = ungrouped(stmt.value)
+      const empty = addressed.kind === 'UnaryExpr' && addressed.op === '&' && ungrouped(addressed.operand).kind === 'ArrayExpr' && (ungrouped(addressed.operand) as AST.ArrayExpr).elements.length === 0
+      if ((valueType.kind === 'comptime_list' && valueType.elements.length === 0) || empty) {
         this.error(stmt.value.span.start, 'cannot infer element type of empty array literal')
       }
-      // A variable of a number takes the type its uses settled on
-      // (checkFuncBody), as if it were written
-      const named = stmt.pattern.kind === 'IdentPattern' && stmt.pattern.name !== '_' ? stmt.pattern : null
-      // (a refused value says nothing of the variable's type)
-      const pin = named && this.looking === 0 && valueType !== RECOVERY ? this.pins?.get(named.span.start) : undefined
       const own = this.concretize(valueType)
-      if (pin && (plainNumber(own) || isComptimeNumber(unwrap(valueType)))) {
-        type = pin
-        this.coerce(stmt.value, valueType, pin)
-      } else {
+      if (asWritten && pinned) type = pinned
+      else {
         // Concretize comptime types for variables
         type = own
         this.settleLiteral(stmt.value, type)
@@ -5773,8 +5803,8 @@ class CheckContext {
           const inner = this.flowVarOf(tail)
           if (inner && inner !== v) v.from.push({ v: inner.at, at: tail.span.start, op })
           else if (!inner) {
-            const t = this.exprTypes.get(tail)
-            if (t && isComptimeNumber(unwrap(t))) v.lits.push({ type: unwrap(t), at: tail.span.start })
+            const leaves = this.leavesOf(tail)
+            if (leaves.vars.length === 0 && leaves.typed.length === 0) v.lits.push(...leaves.lits)
           }
         }
       }
@@ -5822,14 +5852,29 @@ class CheckContext {
         return
       }
     }
-    const own = this.inferExpr(value)
+    // (what it is by itself flows in; it is checked against the variable's
+    // type, as a value assigned to a written one is)
+    const own = op ? this.inferExpr(value) : this.peek(value)
+    // (one a receiver's fixed type does not hold is said once, at the end)
+    const fixed = this.receiverTypes?.get(v.at)
+    const unfit = fixed && plainNumber(own) && !numberWidens(stripMax(own), fixed)
+    if (op) {
+      if (!unfit) this.coerce(value, own, targetType)
+    } else if (unfit || own === RECOVERY) this.inferExpr(value)
+    else {
+      this.flowsInto(value)
+      this.checkExpr(value, targetType)
+    }
     this.flowInto(v, value, own, op)
     // (`total += i`: i meets total's type as an operand)
     if (op) this.operandBound(value, v.given, v)
-    // (one a receiver's fixed type does not hold is said once, at the end)
-    const fixed = this.receiverTypes?.get(v.at)
-    if (fixed && plainNumber(own) && !numberWidens(stripMax(own), fixed)) return
-    this.coerce(value, own, targetType)
+  }
+
+  // A value that flows into an inferred variable, checked against its type:
+  // a variable it is, or a branch ends in, is no typed site there
+  private flowsInto(value: AST.Expr): void {
+    for (const end of branchTails(value)) this.noBounds.add(ungrouped(end))
+    this.noBounds.add(ungrouped(value))
   }
 
   // Where a variable is given at a typed site: an upper bound on its type.
@@ -13408,6 +13453,13 @@ class CheckContext {
     const owner = sym.owner
     const existing = sym.instances.get(key)
     if (existing) {
+      this.settling?.asks.add(existing)
+      if (existing.retracted) {
+        // (asked for again: it is the program's after all)
+        if (existing.retracted.queued) owner.instanceQueue.push(existing)
+        existing.retracted = undefined
+        this.firstInstance(existing)
+      }
       requester?.requests.push(existing)
       if (!requester && !this.asked.has(existing)) this.asked.set(existing, { at, told: false })
       if (!requester) this.askedFor(existing)
@@ -13476,6 +13528,8 @@ class CheckContext {
     }
     sym.instances.set(key, inst)
     owner.instances.push(inst)
+    this.settling?.asks.add(inst)
+    this.settling?.made.add(inst)
     if (!sym.signatureOnly) owner.instanceQueue.push(inst)
     // The signature exists from here on, which is all a call needs. The body
     // waits for drainInstances. Its value parameters are numbers in it now;
@@ -13488,6 +13542,36 @@ class CheckContext {
       owner.signatureNames = before
     }
     return inst
+  }
+
+  // The instances asked for in this check of a body whose variables' types
+  // are being solved, and those its checks made (settlingTypes); held in an
+  // object, which a look does not take back
+  private settling: { asks: Set<Instance>; made: Set<Instance> } | null = null
+
+  // An instance a check of a body made, with types its variables did not
+  // settle on, which the body's final check did not ask for: no instance of
+  // the program, and the editor's tables are filled from another
+  private retract(inst: Instance): void {
+    const queue = inst.owner.instanceQueue
+    const at = queue.indexOf(inst)
+    if (at >= 0) queue.splice(at, 1)
+    inst.retracted = { queued: at >= 0 }
+    inst.askedBy = { module: false, program: false, tests: new Set() }
+    this.asked.delete(inst)
+    const requester = this.currentInstance
+    if (requester) requester.requests = requester.requests.filter((r) => r !== inst)
+    if (inst.first) {
+      inst.first = false
+      this.firstInstance(inst)
+    }
+  }
+
+  // The first instance of a generic that is not retracted is its first
+  private firstInstance(inst: Instance): void {
+    const live = inst.owner.instances.filter((i) => i.of === inst.of && !i.retracted)
+    if (live.some((i) => i.first)) return
+    if (live[0]) live[0].first = true
   }
 
   // An instance asked for by this module's code, outside an instance's
@@ -16172,7 +16256,10 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     seen.add(v.at)
     return [...v.lits, ...v.from.flatMap((f) => (typed.has(f.v) || !byAt.get(f.v) ? [] : constantsOf(byAt.get(f.v) as FlowVar, seen)))]
   }
-  const choose = (v: FlowVar): ResolvedType | null => {
+  // (`final`: a variable a type flows into takes its constants' default
+  // only once nothing else is solved, so that the order of the variables
+  // says nothing: a default is the one choice a later type would undo)
+  const choose = (v: FlowVar, final: boolean): ResolvedType | null => {
     // A receiver is the type it had where its method call stands
     const receiver = receivers?.get(v.at)
     if (receiver) return receiver
@@ -16194,12 +16281,13 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     // Only constants: the type of the typed operands it meets, where they
     // hold them, else their default
     if (operand && plainNumber(operand) && fits(v.lits, operand)) return stripMax(operand)
+    if (!final && typed.has(v.at)) return null
     return v.lits.length > 0 ? defaults(v.lits.map((l) => l.type)) : v.given
   }
-  for (let round = 0; round <= vars.length + 1; round++) {
+  for (let round = 0, final = false; round <= 2 * vars.length + 2; round++) {
     let changed = false
     for (const v of vars) {
-      const t = choose(v)
+      const t = choose(v, final)
       if (!t) continue
       const before = solved.get(v.at)
       if (!before || !typeEquals(before, t)) {
@@ -16207,7 +16295,8 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
         changed = true
       }
     }
-    if (!changed) break
+    if (!changed && final) break
+    if (!changed) final = true
   }
   return solved
 }
