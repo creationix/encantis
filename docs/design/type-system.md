@@ -28,7 +28,8 @@
 | After the fourth review, decided (§5.15) | **Upper bounds flow back through copies;** newest-first release of marks is the allocator's contract, not checked statically (`marks-order-v2`, [linear review](../../review/linear.md)); **re-entry from the host traps under `--checks none`** unless the embedder allows it (2026-12-08). **Reopened:** address 0 and the top of memory, since the owner wants every address usable ([addresses and memory](../../review/memory.md)) |
 | Addresses and memory (§5.18) | **Every address is usable,** 0 to the last byte; addresses `u32`, boundaries 64-bit; one object at most 4 GiB − 1 bytes. `?*T` is 5 bytes in memory; `?[]T` is none when both words are all ones; host may pass 0; `data x @ addr`; compiler data starts above 0; counted arrays point at their elements; slices compare by address and length (2026-12-08) |
 | Gaps from Monkey Fist (§5.19) | `if let` and `??` on an index test the index, then an optional element; no `storable`; casts on number-class type parameters; a `none` literal, so `0` is always a number; less writable and optional in one conversion; empty slice default `(0, 0)`; a `let` or `global` without a value is written before it's read: per function, or per export for globals (2026-12-09) |
-| Effects (§5.11) | **E1:** inferred effects with no syntax, shown in hover and the C header, and required only where a rule needs them |
+| Effects (§5.11) | ~~**E1:** inferred effects with no syntax~~ Removed (§5.20) until a rule needs them |
+| Simplification pass (§5.20) | **Address 0 is null:** `?*T` is 4 bytes with 0 for none, and `!*T`, `nullable` and the tagged `?*T` are gone. **No counted arrays** (`*[#]T`). **An unproven index traps** unless proven (still an error under `--checks none`). **Globals always take a value.** **Linear types deferred** past the Rust rewrite. **No effects** (2026-12-10) |
 
 **Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
 - speculative checks that write and then undo;
@@ -926,6 +927,17 @@ This replaces "a plain pointer is never 0" (§9 rule 5).
 | no value in a declaration | the value isn't available yet | nothing |
 | `linear T` | an available value must be consumed | nothing |
 | `mut` | memory may be written through this pointer | nothing |
+
+### 5.20 Simplification pass
+
+**Decided by the owner on 2026-12-10.** He asked for a pass over these decisions, preferring the smaller and simpler design wherever a rule costs more logic than it earns. Where an entry below conflicts with an earlier section, this one wins.
+
+- **Address 0 is null.** A plain pointer is never address 0: the compiler places no data there, and a host passing 0 for a `*T` is refused at the boundary. `?*T` is 4 bytes with 0 for none, in registers and in memory, as in C and JavaScript, and `?[]T` is none when its address is 0. This replaces "every address is usable" (§5.18) and rule 5 of §9. `!*T`, `nullable(p)`, the 5-byte tagged `?*T` and the `0xFFFFFFFF` none-slice are removed. `data x @ 0` is refused.
+- **No counted arrays.** `*[#]T`, `alloc_counted` and the header layout are removed (§5.15 point 7, §5.16). A stored sequence is a `[]T`, 8 bytes. [#425](https://github.com/creationix/encantis/issues/425) no longer applies.
+- **An unproven index traps.** `xs[i]` checks its index at run time unless the range pass proves it, so the prover only removes checks and never decides which programs compile. `if let` and `??` still give the checked, optional form. Under `--checks none` an unproven index stays an error. This replaces "an unproven index is an error outside `if let` and `??`" (§5.8, §5.14 point 3); "a proof never changes a type" still holds.
+- **Globals always take a value.** The per-export "written before it's read" analysis for globals (§5.19) is dropped. A global with no natural value is a `?*T` or another optional. A `let` without a value keeps definite assignment, checked within its function.
+- **Linear types are deferred** past the Rust rewrite, as brands are (§5.9, §5.13). The flow pass shared with definite assignment tracks only whether a `let` holds a value.
+- **Effects are removed** (§5.11) until a rule needs one.
 
 ## 6. The chosen design, worked through
 
