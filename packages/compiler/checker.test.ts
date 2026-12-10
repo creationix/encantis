@@ -5060,10 +5060,20 @@ describe('inferred variables', () => {
     expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n t += x\n let r = 0\n r += t\n return r\n}', 't')).toBe('u8')
   })
 
-  test('a variable given to a generic is the type it settles on there too', () => {
+  test('a variable given to a generic is its whole-function type; a receiver is fixed where the call stands', () => {
     const size = 'func size(comptime T: type, x: T) -> u32 => sizeof(T)\n'
-    expect(typeOf(`${size}func f(a: u8, b: u16) -> u32 {\n let v = a\n let n = v.size()\n v = b\n return n\n}`, 'v')).toBe('u16')
+    expect(typeOf(`${size}func f(a: u8, b: u16) -> u32 {\n let v = a\n let n = size(v)\n v = b\n return n\n}`, 'v')).toBe('u16')
+    expect(errs(`${size}func f(a: u8, b: u16) -> u32 {\n let v = a\n let n = v.size()\n v = b\n return n\n}`)).toEqual([
+      "'v' is a u8 where its method is called, and a u16 flows into it: a receiver's type is fixed where the call stands, convert the value or write the variable's type",
+    ])
     expect(typeOf(`${size}func f(x: u8) -> u32 {\n let t = x\n let y: i32 = t\n return t.size()\n}`, 't')).toBe('i32')
+  })
+
+  test('a variable of constants takes the type of the typed operands it meets', () => {
+    expect(typeOf('func f(n: u32) -> u32 {\n let i = 0\n while i < n { i += 1 }\n return i\n}', 'i')).toBe('u32')
+    expect(typeOf('func f(n: u32) -> u32 {\n let total: u32 = 0\n let i = 0\n total += i\n return total\n}', 'i')).toBe('u32')
+    expect(typeOf('func f(n: u64) {\n let i = -1\n let b = i < n\n}', 'i')).toBe('i32')
+    expect(errs('func f(n: u32, m: i32) -> bool {\n let i = 0\n return i < n && i < m\n}')).toEqual(["mismatched operands for '<': u32 and i32 (cast one side explicitly)"])
   })
 
   test('a variable a body with named results ends in goes to them', () => {

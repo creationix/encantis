@@ -122,12 +122,12 @@ test "between" {
 
 ## Variables
 
-`let` declares a variable in a function. It has a type, and it can be changed. It always takes a value where it's declared. The type is written, `let total: u32 = 0`, or the compiler works it out: a variable of anything but a number has its value's type, and a number takes the widest type the places it goes to accept (an argument, a return, a typed variable), or else the type of what is put into it. Below, `total` is returned as a `u32`, so it is one. An operator never decides its operands' type: `i <= n` and `total += i` say nothing about `i`, which only has constants put into it, so its type is written.
+`let` declares a variable in a function. It has a type, and it can be changed. It always takes a value where it's declared. The type is written, `let total: u32 = 0`, or the compiler works it out: a variable of anything but a number has its value's type, and a number takes the widest type the places it goes to accept (an argument, a return, a typed variable), or else the type of what is put into it. Below, `total` is returned as a `u32`, so it is one. `i` only has constants put into it, so it takes the type of the typed values it meets: `i <= n` and `total += i` make it a `u32` too.
 
 ```ents
 func sum_to(n: u32) -> u32 {
   let total = 0
-  let i: u32 = 0
+  let i = 0
   while i <= n {
     total += i
     i += 1
