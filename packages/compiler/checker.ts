@@ -5637,7 +5637,7 @@ class CheckContext {
       const own = this.concretize(valueType)
       // An empty array literal has no type to write: also its address, `&[]`,
       // and either in a tuple, `(&[], 1)`
-      if ((valueType.kind === 'comptime_list' && valueType.elements.length === 0) || emptyArrayIn(stmt.value)) {
+      if (emptyArrayIn(stmt.value)) {
         this.error(stmt.value.span.start, 'cannot infer element type of empty array literal')
       }
       if (asWritten && pinned) type = pinned
