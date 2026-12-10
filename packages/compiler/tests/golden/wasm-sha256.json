@@ -67,7 +67,7 @@
   "examples/types/named-results.ents": "c05dddacab1641977e70ae34993ca71b8f06fa3ce6b8a64c5c062b4e601558fa",
   "examples/types/narrowing-casts.ents": "f9d8790d471cb5def6704a9667696ea54df9495731d1a341446ed6bc827762de",
   "examples/types/nested-operands.ents": "6e16c5d68e1de8fe661a78390fe280b85e8aaf5578613fc8bca6b8d3873a3686",
-  "examples/types/optional.ents": "0138b76e866f94a7e408bc8c17880051be15f8509434aadb0e146b34f8364e80",
+  "examples/types/optional.ents": "bcdd57f193464b604f7197cab6ed8ee674f62f334462f7a54b3c1eb4118428d9",
   "examples/types/pointer-globals.ents": "1bf3fcd800e9b399b642f4472fe6a010e092d483c6f0a4445ad8e5a71fbeebd4",
   "examples/types/positional-destructuring.ents": "4945323ab05d54c808474cf70bccde1783088220fb43db7ae8f7686f3e2695ae",
   "examples/types/range-assign.ents": "310c33a383d5ded659b3d5c5d5742a973dcc9f3f2c233f91881d9ca6526707fb",

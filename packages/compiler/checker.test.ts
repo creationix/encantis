@@ -1459,12 +1459,16 @@ describe('indexes not known to be in range', () => {
     return typeAt(result, source.indexOf('let r =') + 4)
   }
 
-  test('an element that can be none is an optional, and nothing is read through it', () => {
-    expect(letType('names[i]', 'i: u32')).toBe('?[]u8')
-    expect(letType('ps[i]', 'i: u32')).toBe('?*i32')
-    expect(errs('let n = names[i][0] ?? 0', 'i: u32')).toEqual([unresolved('index', '?[]u8')])
-    expect(errs('let n = names[i].len', 'i: u32')).toEqual([unresolved('use .len on', '?[]u8')])
+  // A proof never changes a type (type-system.md §5.14): the element has
+  // its own type, and an index not known to be in range is an error outside
+  // if let and ??, which check it.
+  test('an element at an index not known to be in range is resolved where it is read', () => {
+    expect(errs('let r = names[i]', 'i: u32')).toEqual(["runtime index on [][]u8 requires 'if let' or '??'"])
+    expect(errs('let r = ps[i]', 'i: u32')).toEqual(["runtime index on *mut [2]*i32 requires 'if let' or '??'"])
+    expect(errs('let n = names[i].len', 'i: u32')).toEqual(["runtime index on [][]u8 requires 'if let' or '??'"])
     expect(errs('let n = (names[i] ?? "")[0] ?? 0', 'i: u32')).toEqual([])
+    expect(errs('if let n = names[i] { let k = n.len }', 'i: u32')).toEqual([])
+    expect(letType('names[i] ?? ""', 'i: u32')).toBe('[]u8')
   })
 
   test('an optional is not indexed, dereferenced, ranged, iterated, moved, or read through', () => {
@@ -1520,7 +1524,7 @@ describe('indexes not known to be in range', () => {
     expect(errs('let a = s[0]', 's: []u8')).toEqual([constant(0, '[]u8', 'no optional type for u8')])
     expect(errs('let a = rows[1][0]', 'rows: [][2]i32')).toEqual([constant(1, '[][2]i32', 'no optional type for [2]i32')])
     expect(errs('s[0] = 1', 's: []mut u8')).toEqual(['writing to an element of a slice needs its index checked: use if let on its address (&s[i])'])
-    expect(letType('names[0]')).toBe('?[]u8')
+    expect(errs('let a = names[0]')).toEqual(["index 0 on [][]u8 requires 'if let' or '??': a slice's length is only known at run time"])
     expect(errs('let a = s[0] ?? 0\nif let b = s[2] { }\nlet c = s.ptr[0]', 's: []u8')).toEqual([])
   })
 
@@ -1551,8 +1555,8 @@ describe('indexes not known to be in range', () => {
   })
 
   test('a range that may pass N proves nothing: the index is checked as one with no range', () => {
-    // An element that can be none is an optional, as for a u32 index.
-    expect(letType('ps[j]', 'j: u32#3')).toBe('?*i32')
+    // An element that is a pointer too: if let and ?? check it.
+    expect(errs('let a = ps[j]', 'j: u32#3')).toEqual(["runtime index on *mut [2]*i32 requires 'if let' or '??'"])
     // One that can't is resolved where it is taken, if let and ?? checking it.
     expect(errs('let a = bytes[j] ?? 0\nif let b = bytes[j] { }', 'j: u32#5')).toEqual([])
     // Elsewhere the range was what was meant to prove it.
@@ -4673,16 +4677,17 @@ describe('a refused value says nothing more where it is used', () => {
     expect(placed('export func f(t: *[4]*u8, u: *[4]Nope, w: *mut [4]Nope, n: u32) -> u32 {\n  let a = t[n]\n  let b = u[n]\n  let c = u[5]\n  w[n] = 5\n  return 0\n}')).toEqual([
       "1:34 unknown type 'Nope'",
       "1:51 unknown type 'Nope'",
+      "2:13 runtime index on *[4]*u8 requires 'if let' or '??'",
       '4:13 index 5 out of bounds for *[4]Nope',
       '5:5 writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])',
     ])
   })
-  test('an element that is a pointer or a slice to a type that did not resolve is optional read, whatever that type is', () => {
+  test('an element that is a pointer or a slice to a type that did not resolve is checked by if let, whatever that type is', () => {
     expect(placed('func take(x: u32) {}\nfunc f(xs: *[4]*[2]Nope, ys: *[4][]Nope, i: u32) {\n  if let p = xs[i] { p[0] = p[1] }\n  if xs[i] { return }\n  if let s = ys[i] { take(s) }\n}')).toEqual([
       "2:20 unknown type 'Nope'",
       "2:36 unknown type 'Nope'",
       '3:22 cannot write through const pointer — use *mut for mutable access',
-      '4:6 condition must be bool, not ?*[2]i32',
+      '4:6 condition must be bool, not *[2]i32',
       '5:27 argument 1: cannot assign []i32 to u32',
     ])
   })
@@ -5049,7 +5054,7 @@ describe('values that are not widened', () => {
   test('a struct, tuple or array value keeps its own type', () => {
     expect(errs('type P = (x: i8, y: i8)\ntype Q = (x: i32, y: i32)\nfunc f(p: P) -> Q => p')).toEqual(['cannot convert P to Q implicitly: convert its fields'])
     expect(errs('func f(v: [3]u8) -> [3]u32 => v')).toEqual(['cannot convert [3]u8 to [3]u32 implicitly: convert its fields'])
-    expect(errs('func f(t: (p: *mut u8, n: u32)) -> (p: *u8, n: u32) => t')).toEqual(['cannot convert (p: *mut u8, n: u32) to (p: *u8, n: u32) implicitly: convert its fields'])
+    expect(errs('func f(t: (p: *mut u8, n: u32)) -> ((p: *u8, n: u32)) => t')).toEqual(['cannot convert (p: *mut u8, n: u32) to (p: *u8, n: u32) implicitly: convert its fields'])
   })
 
   test('a literal still converts element by element', () => {
@@ -5065,5 +5070,22 @@ describe('integer constants stay integers', () => {
     expect(errs('func f() -> f32 => 16777216 + 1')).toEqual(['cannot assign int(16777217) to f32'])
     expect(errs('func f() -> f32 => 1.0 * (8388608 * 4)')).toEqual(['cannot assign int(33554432) to f32'])
     expect(errs('func f() -> f64 => 1 / 0')).toEqual(["integer '/' by zero: it always traps"])
+  })
+})
+
+describe('plain pointers have no default', () => {
+  const errs = (src: string) => checkModule(src).errors.map((e) => e.message)
+  const none = (name: string, held: string, written: string) =>
+    `result '${name}' has no starting value: a named result starts at zero, and ${held} is never zero; return the value instead (-> ${written}), or make it optional`
+
+  test('a named result neither is nor holds a plain pointer', () => {
+    expect(errs('func f(p: *u8) -> (q: *u8) { q = p }')).toEqual([none('q', '*u8', '*u8')])
+    expect(errs('func f(p: [*]u8) -> (q: [*]u8, n: u32) { q = p }')).toEqual([none('q', '[*]u8', '[*]u8')])
+    expect(errs('enum E { A(p: *u8), B }\nfunc f() -> (e: E) { }')).toEqual([none('e', '*u8', 'E')])
+    expect(errs('func f(p: *u8) -> (q: [2]*u8) { }')).toEqual([none('q', '*u8', '[2]*u8')])
+  })
+
+  test('an optional, a nullable pointer, a slice and an enum whose first variant holds none have a zero', () => {
+    expect(errs('enum E { B, A(p: *u8) }\nfunc f() -> (p: ?*u8, z: !*u8, s: []u8, e: E) { }')).toEqual([])
   })
 })

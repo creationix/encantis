@@ -45,9 +45,10 @@ export func has_score(i: u32) -> bool {
   return false
 }
 
-// A ?[]u8 can be kept in a variable and resolved later.
+// An element at an index not known to be in range is resolved where it is
+// read; a ?[]u8 can then be kept in a variable and resolved later.
 export func find_name(i: u32) -> u32 {
-  let maybe = names[i]
+  let maybe: ?[]u8 = if let n = names[i] { n } else { none }
   let resolved = maybe ?? "nobody"
   return resolved.len
 }

@@ -2360,7 +2360,7 @@ cannot cast ?*u8 to u32: it may be none — resolve it with 'if let' or '??' fir
 
 <!-- spec:end -->
 
-**Plain types and 0.** A plain type has no none, so `== none` asks nothing of it: `p == none` for a `p: *u8` is `'==' cannot be applied to *u8 and none: *u8 is no optional, and is never none`. A plain pointer compares with `0 as *u8` as with any address. Given no value, a number, a plain pointer and a plain slice are zero (0, the address 0, the empty slice `(0, 0)`) when the function starts, a named result of slice type too, and the `let` does not reset them ([3.3](#33-variables)).
+**Plain types and 0.** A plain type has no none, so `== none` asks nothing of it: `p == none` for a `p: *u8` is `'==' cannot be applied to *u8 and none: *u8 is no optional, and is never none`. A plain pointer compares with `0 as *u8` as with any address. A plain pointer has no default: a named result, which starts at its type's zero, cannot be one or hold one (a field, an element of an array held in registers, a part of an enum's first variant), `result 'p' has no starting value: a named result starts at zero, and *u8 is never zero; return the value instead (-> *u8), or make it optional`. A named result of a number starts at 0, of a slice at the empty slice `(0, 0)`, of an optional at none ([3.4](#34-functions)).
 
 <a id="nullable-pointers"></a>**Nullable pointers.** `nullable(p)` makes a `!*T` of a `*T`, a `*mut T` (a `!*mut T`) or a `?*T`: none stays none, and an address of 0, which a `!*T` would read as none, traps. Where the address is a constant other than 0 it costs nothing. The compiler places `data` and literals from address 8 ([9.0](#90-data-layout)), so no pointer to one is at address 0. A `!*T` resolves as any optional does, to a `*T`, and passes for a `?*T`. It is the type of a C pointer that may be `NULL`: in the C library `encantis lib` writes it is one `uint32_t`, 0 for none.
 
@@ -5452,12 +5452,43 @@ return needs a value: the function returns u32
 
 <!-- spec:end -->
 
-**Named results.** Named results are variables of the function, declared in the signature, `-> (name: Type)`. Each starts at zero, the one variable of a function that has no value written ([3.3](#33-variables)). How the result is made:
+**Named results.** Named results are variables of the function, declared in the signature, `-> (name: Type)`. Each starts at zero, the one variable of a function that has no value written ([3.3](#33-variables)): a number at 0, a slice at the empty slice, an optional at none, a struct at the zero of each field, an enum at its first variant. A plain pointer has no zero, so a named result is never one and never holds one: `-> (p: *u8)` and `-> (pair: (at: *u8, n: u32))` are errors (`result 'p' has no starting value: ...`); return the value, `-> *u8`, or name a `?*u8`. How the result is made:
 
 - **The body ends, or a bare `return`:** the results are returned as they are.
 - **The body ends in an expression with a value:** that value replaces what the body assigned, and widens to the results' types as a `return` value does. Only the last statement counts, and only when it is an expression with a value, of any kind: arithmetic (`acc * 2`), a field (`p.x`), a comparison, a cast, an index, a call with a result, a literal, a variable, or an `if` with an `else` (or an `if let` chain that names every variant) whose every branch ends in a value or exits. So `n = 10` followed by `bump()` returns what `bump()` gives. A statement leaves the results as the body set them, and drops a value inside it: an assignment, a `let`, a loop, a call with no result, an `if` without an `else` (it is `()`). An `if` last, of which one branch ends in a value and another in neither a value nor an exit, would drop that value on some paths, and is an error at the branch with no value: `n = 1` followed by `if c { 5 } else { n = 3 }` is `this branch ends in no value, while another gives the results one, which would be dropped: end it in a value too, or make the last statement no value`. A last line that starts with an operator continues the line before it ([1.6](#16-statements-and-line-breaks)); one that starts with `(` starts a statement of its own: `n = 1` followed by a line `-v` is `n = 1 - v`. With several results, named or not, the value fills them *by position*, whatever its own fields are called, as `let (a, b) = f()` binds (an expression body and `return value` alike, so `func plain(n: u32) -> (u32, u32) => split(n)` returns `split`'s `hi` and `lo`): in `func flip(p: (u32, u32)) -> (y: u32, x: u32) => p`, `y` gets `p.0`, and a `(y: u32, x: u32)` value that ends a body with the results `(x: u32, y: u32)` puts its `y` in `x`. Only a tuple literal written with names fills them *by name* ([2.8](#struct-constructors)), also as the value of a branch of an `if` (each branch is a value of its own, as in `picked` below). An expression body is such a value.
 - **`return value`:** stores its value in the results, then the deferred calls run, and the results are returned as they then are, as at every exit ([Defer](#defer)): with `defer bump()`, where `bump` is a nested function declared before it, `func bump() { if n > 0 { n += 1 } }`, `return 5` returns 6. With several results, the value fills them *by position*, as a value that ends the body does, whatever its own fields are called: in `flip` written with a block, `return p` gives `y` `p.0`. Only a tuple literal written with names fills them by name.
 - **A result named like a parameter** is that parameter (below).
+
+<!-- spec:begin compile -->
+
+```ents
+func first(p: *u8) -> (q: *u8) {
+  q = p
+}
+func pair(p: *u8) -> (at: (p: *u8, n: u32)) {
+  at = (p, 1)
+}
+```
+
+```errors
+result 'q' has no starting value: a named result starts at zero, and *u8 is never zero; return the value instead (-> *u8), or make it optional
+result 'at' has no starting value: a named result starts at zero, and *u8 is never zero; return the value instead (-> (p: *u8, n: u32)), or make it optional
+```
+
+```ents
+func first(p: *u8) -> *u8 => p
+func maybe(p: *u8, c: bool) -> (q: ?*u8) {
+  if c { q = p }                       // none where c is false
+}
+
+test "a pointer result is returned" {
+  let b = "hi"
+  assert first(b.ptr).* == 104
+  assert maybe(b.ptr, false) == none
+}
+```
+
+<!-- spec:end -->
 
 A function that builds its result in a loop names it, `-> (total: u32)`, and adds to it, rather than declaring a variable and returning it (`total` and `sign` below): the result is the variable.
 
@@ -7667,9 +7698,9 @@ test "a proven range is taken by ?? and if let" {
 <!-- spec:end -->
 
 
-A slice's length is only known at run time, so a constant index into a slice is checked like any run-time one: `s[0] ?? 0`, or `if let`. A ranged index whose range may pass `N` proves nothing, and is checked like any run-time index: its element is an optional where it can be one, and `if let` or `??` resolves it; anywhere else it is an error.
+A slice's length is only known at run time, so a constant index into a slice is checked like any run-time one: `s[0] ?? 0`, or `if let`. A ranged index whose range may pass `N` proves nothing, and is checked like any run-time index: `if let` or `??` resolves it, and anywhere else it is an error.
 
-**A run-time index** is checked when the program runs. Where the element is a pointer or a slice, the element read is an optional, none when the index is out of range: `names[i]` on a `[][]u8` is a `?[]u8`. `??` gives a fallback for none, and `if let` branches on it:
+**A run-time index** is checked when the program runs, by `??` or `if let`, and only there: anywhere else an index that isn't proven is an error, `runtime index on [][]u8 requires 'if let' or '??'`. `??` gives a fallback for an index out of range, and `if let` branches on it:
 
 <!-- spec:begin compile -->
 
@@ -7695,7 +7726,7 @@ test "a run-time index is resolved with ?? or if let" {
 
 <!-- spec:end -->
 
-**Primitive element types** have no optional form (no value of a `u8` or an `i32` is left over to mean none), so a run-time index into an array of numbers is resolved where it is written, by `??` or `if let`:
+**Elements of numbers** are resolved the same way, where they are written, by `??` or `if let` (no value of a `u8` or an `i32` is left over to mean none, so the message says there is no optional type for one):
 
 <!-- spec:begin compile -->
 
@@ -7730,7 +7761,7 @@ runtime index on *[4]i32 requires 'if let' or '??' (no optional type for i32)
 
 <!-- spec:end -->
 
-An optional element can be kept and resolved later. The index is checked where the element is read, which gives the element or none; `??` or `if let` tests that where it resolves it. An optional is never read through before it is resolved ([Optional Types](#optional-types)): `names[i][0]` and `names[i].len` are errors, `(names[i] ?? "").len` is not. The slice that `??` gives has a run-time length of its own, so an index into it is resolved again:
+**A proof never changes a type.** `xs[i]` is always a value of the element type, proven or not; whether the index is proven decides only whether it is accepted where it stands (type-system.md §5.14). An element at an index that isn't proven is never kept to be resolved later: `let held = names[i]` and `names[i].len` are errors, and `(names[i] ?? "").len` is not. The slice that `??` gives has a run-time length of its own, so an index into it is resolved again. To keep an element that may be missing, make the optional where the index is checked, `if let n = names[i] { n } else { none }`:
 
 <!-- spec:begin compile -->
 
@@ -7740,7 +7771,7 @@ data names: [][]u8 = ["ab", "cde"]
 func first(i: u32) -> u8 => (names[i] ?? "")[0] ?? 0
 
 func size(i: u32) -> u32 {
-  let held = names[i]           // a ?[]u8
+  let held: ?[]u8 = if let n = names[i] { n } else { none }
   let n = held ?? "none"
   return n.len
 }
@@ -7758,16 +7789,21 @@ data names: [][]u8 = ["ab", "cde"]
 
 func first(i: u32) -> u8 => (names[i] ?? "")[0]
 func size(i: u32) -> u32 => names[i].len
+func held(i: u32) -> u32 {
+  let h = names[i]
+  return 0
+}
 ```
 
 ```errors
 index 0 on []u8 requires 'if let' or '??': a slice's length is only known at run time (no optional type for u8)
-cannot use .len on ?[]u8: it may be none — resolve it with 'if let' or '??' first
+runtime index on [][]u8 requires 'if let' or '??'
+runtime index on [][]u8 requires 'if let' or '??'
 ```
 
 <!-- spec:end -->
 
-When the elements are optionals themselves (`[]?*T`), the element of an index that isn't proven is that optional, none when the index is out of range, and `if let` and `??` check both the index and the element. An array value of optionals (`[3]?*T`, held in registers or as a field of a struct in memory, `t.a[1]`) is indexed only by a constant in range, so there they check the element.
+When the elements are optionals themselves (`[]?*T`), `if let` and `??` check the index and then the element, whether the index is proven or not: `if let p = paths[i]` binds a `*T` when `i` is in range and the element there is not none. An array value of optionals (`[3]?*T`, held in registers or as a field of a struct in memory, `t.a[1]`) is indexed only by a constant in range, so there they check the element.
 
 #### The `??` Operator
 

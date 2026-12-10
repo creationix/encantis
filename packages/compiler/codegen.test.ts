@@ -2534,7 +2534,7 @@ describe('filling a range', () => {
 })
 
 describe('indexes not known to be in range', () => {
-  test('an optional element read at an unproven index is none when the index is out of range', async () => {
+  test('an element at an unproven index is checked by if let, which runs its else out of range', async () => {
     const code = `
       data names: [][]u8 = ["Alice", "Bob", "Charlie"]
       data numbers: *[2]i32 = [7, 8]
@@ -2544,20 +2544,15 @@ describe('indexes not known to be in range', () => {
         cells[1] = (numbers.ptr + 1) as *i32
       }
       export func len(i: u32) -> u32 {
-        let n = names[i]
-        if let s = n { return s.len }
+        if let s = names[i] { return s.len }
         return 99
       }
-      export func cell(i: u32) -> i32 {
-        let p = cells[i]
-        return if let q = p { q.* } else { -1 }
-      }
+      export func cell(i: u32) -> i32 => if let q = cells[i] { q.* } else { -1 }
     `
     const { setup, len, cell } = await run(code)
     setup()
     expect([len(0), len(2), len(3), len(-1), len(1000000)]).toEqual([5, 7, 99, 99, 99])
     expect([cell(0), cell(1), cell(2), cell(-1)]).toEqual([7, 8, -1, -1])
-    expect(modWat(code)).toContain('(if (result i32 i32) (i32.lt_u (local.get $i) (i32.const 3))')
   })
 
   test('an index whose range may pass N is checked at run time', async () => {
@@ -2568,8 +2563,7 @@ describe('indexes not known to be in range', () => {
       export func cell(j: u32#3) -> i32 {
         cells[0] = numbers.ptr as *i32
         cells[1] = (numbers.ptr + 1) as *i32
-        let p = cells[j]
-        return if let q = p { q.* } else { -1 }
+        return if let q = cells[j] { q.* } else { -1 }
       }
       export func byte(j: u32#3) -> u32 => (bytes[j] ?? 9) as u32 * 10 + (if let b = bytes[j] { b as u32 } else { 9 })
     `)

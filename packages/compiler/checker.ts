@@ -4946,6 +4946,12 @@ class CheckContext {
         this.types.set(typeKey(field.span.start, field.kind), resolvedType)
         this.recordDefinition(field.ident, field.span.start, sym)
         if (param?.kind !== 'param') this.noteVariable(field.span.start, field.ident, resolvedType, kind)
+        // A named result starts at its type's zero, and a plain pointer has
+        // none (type-system.md §9 rule 4): not at any depth
+        const held = kind === 'return' && param?.kind !== 'param' ? plainPointerIn(resolvedType) : null
+        if (held) {
+          this.error(field.span.start, `result '${field.ident}' has no starting value: a named result starts at zero, and ${typeToString(held)} is never zero; return the value instead (-> ${typeText(field.type)}), or make it optional`)
+        }
         if (param?.kind === 'param') this.recordInOut(param, sym)
       }
     }
@@ -10791,10 +10797,17 @@ class CheckContext {
       // optional (a pointer): read, it is refused, and says nothing more. A
       // pointer or a slice to such a type is one, whatever that type is.
       if (unwrap(elem) === RECOVERY && this.writingTo !== expr) return RECOVERY
-      if ((unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice')) {
+      // A proof never changes a type (type-system.md §5.14): the element is
+      // of its own type, and an index that isn't proven is checked only by
+      // if let and ??, which read it as an optional, none out of range.
+      if ((unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice') && (this.insideIfLetCondition || this.writingTo === expr)) {
         if (this.looking && !this.unproven.has(expr)) this.lookUnproven.push(expr)
         this.unproven.add(expr)
         return optionalOf(elem)
+      }
+      if (unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice') {
+        if (this.runTimeArgument === 0 && !unresolved(elem)) this.error(expr.index.span.start, `${problem} requires 'if let' or '??'${why}`)
+        return elem
       }
       if (this.writingTo === expr) this.unprovenWrite(expr)
       else if (!this.insideIfLetCondition && this.runTimeArgument === 0) {
@@ -15529,6 +15542,32 @@ type FlowVar = {
   refused?: true
 }
 type Flow = { vars: Map<number, FlowVar>; of: Map<Symbol, number> }
+
+// The plain pointer a type holds by value, where its zero would have to be
+// one: itself, a field, an element of an array held in registers, or a part
+// of an enum's first variant (its zero). Null where it holds none: a ?*T, a
+// !*T and a slice have a zero of their own.
+function plainPointerIn(t: ResolvedType, seen = new Set<ResolvedType>()): ResolvedType | null {
+  const u = unwrap(t)
+  if (seen.has(u)) return null
+  seen.add(u)
+  if (u.kind === 'pointer') return u.optional || u.nullable ? null : t
+  if (u.kind === 'tuple') {
+    for (const f of u.fields) {
+      const found = plainPointerIn(f.type, seen)
+      if (found) return found
+    }
+    return null
+  }
+  if (u.kind === 'array' && isValueArray(u)) return plainPointerIn(u.element, seen)
+  if (u.kind === 'enum') {
+    for (const f of u.variants[0]?.fields ?? []) {
+      const found = plainPointerIn(f.type, seen)
+      if (found) return found
+    }
+  }
+  return null
+}
 
 // A plain number type: what an inferred variable can be
 function plainNumber(t: ResolvedType): boolean {
