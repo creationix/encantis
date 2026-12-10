@@ -382,3 +382,34 @@ data e: *[1]E = "ABCDEFGH"`)).toEqual([expect.stringContaining('cannot use a str
 data e: *[1]E = "ABCDEFGH"`)).toEqual([])
   })
 })
+
+describe('found in the seventh review', () => {
+  test('a constructor of a generic type or with fields laid out apart keeps its pointer', () => {
+    expect(errorsOf(`type E = extern (a: u8, b: u32)
+func Pair(comptime T: type) -> type => (a: u8, b: T)
+func take(p: *E) -> u32 => 7
+func f() -> u32 => take(&Pair(u32)(1, 42))`)).toEqual([expect.stringContaining('cannot convert *Pair(u32) to *E')])
+    expect(errorsOf(`type E = extern (a: u8, b: u32)
+type P = (a: u8, b: u32)
+type A = (v: E)
+type B = (v: P)
+func take(x: *A) -> u32 => 9
+func f() -> u32 => take(&B(P(1, 42)))`)).toEqual([expect.stringContaining('cannot convert *B to *A')])
+  })
+
+  test('a string is no floats', () => {
+    expect(errorsOf('data fs: *[1]f32 = "ABCD"')).toEqual([expect.stringContaining('cannot use a string literal as f32')])
+  })
+
+  test('a pointer to an array type declared further down has its length', async () => {
+    const { instance } = await WebAssembly.instantiate(await wasmOfSource(`type Box = extern (p: *Row)
+type Row = [2]u32
+data a: *[2]u32 = [42, 43]
+data box: *Box = (p: a)
+export func count() -> u32 => box.p.len
+export func pick(i: u32) -> u32 => box.p[i] ?? 99
+export func branch(i: u32) -> u32 { if let v = box.p[i] { return v } return 99 }`))
+    const e = instance.exports as Record<string, (i?: number) => number>
+    expect([e.count(), e.pick(1), e.branch(1), e.pick(2)]).toEqual([2, 43, 43, 99])
+  })
+})

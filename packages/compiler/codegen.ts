@@ -2360,8 +2360,8 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
     }
 
     // Handle .ptr, .len on pointer-to-array types
-    if (objType?.kind === 'pointer' && objType.pointee.kind === 'array') {
-      const arrayType = objType.pointee
+    if (objType?.kind === 'pointer' && unwrap(objType.pointee).kind === 'array') {
+      const arrayType = unwrap(objType.pointee) as RT.ArrayRT
       if (member.name === 'ptr') {
         // For pointer-to-array, .ptr is just the pointer value itself
         return exprToWat(expr.object, ctx)
@@ -2934,9 +2934,9 @@ function coalesceIndexToWat(indexExpr: AST.IndexExpr, elemType: ResolvedType, fa
 
   if (objType?.kind === 'slice') {
     parts.push(`${obj}\n(local.set $${lenLocal})\n(local.set $${ptrLocal})`)
-  } else if (objType?.kind === 'pointer' && objType.pointee.kind === 'array') {
+  } else if (objType?.kind === 'pointer' && unwrap(objType.pointee).kind === 'array') {
     parts.push(`(local.set $${ptrLocal} ${obj})`)
-    const arrayType = objType.pointee
+    const arrayType = unwrap(objType.pointee) as RT.ArrayRT
     // N, also of a packed *[NxM]T, whose rows are counted the same way
     if (arrayType.sizes && typeof arrayType.sizes[0] === 'number') {
       parts.push(`(local.set $${lenLocal} (i32.const ${arrayType.sizes[0]}))`)
@@ -3021,9 +3021,9 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
 
     if (objType?.kind === 'slice') {
       parts.push(`${obj}\n(local.set $${lenLocal})\n(local.set $${ptrLocal})`)
-    } else if (objType?.kind === 'pointer' && objType.pointee.kind === 'array') {
+    } else if (objType?.kind === 'pointer' && unwrap(objType.pointee).kind === 'array') {
       parts.push(`(local.set $${ptrLocal} ${obj})`)
-      const arrayType = objType.pointee
+      const arrayType = unwrap(objType.pointee) as RT.ArrayRT
       // N, also of a packed *[NxM]T, whose rows are counted the same way
       if (arrayType.sizes && typeof arrayType.sizes[0] === 'number') {
         parts.push(`(local.set $${lenLocal} (i32.const ${arrayType.sizes[0]}))`)

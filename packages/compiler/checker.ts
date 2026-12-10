@@ -3755,17 +3755,20 @@ class CheckContext {
     return sym?.kind === 'type' && unwrap(sym.type).kind === 'tuple'
   }
 
-  // A constructor laid out in a cell is laid out as the struct it names: one
-  // given for a pointer to a struct laid out apart (an extern one for a
-  // packed one, or the other way) is that pointer, which is not the other.
+  // A constructor laid out in a cell is the struct it names, and `&` of it
+  // a pointer to that struct (1.5): given for a pointer to a struct laid out
+  // otherwise (an extern one for a packed one, a field of either), it is the
+  // pointer it is, which does not convert.
   private refuseOtherLayout(operand: AST.Expr, cell: ResolvedType, expected: ResolvedType, prefix: string): void {
-    if (operand.kind !== 'CallExpr' || operand.callee.kind !== 'IdentExpr' || !this.isConstructor(operand)) return
-    const sym = this.lookup(operand.callee.name)
-    if (sym?.kind !== 'type') return
-    const made = unwrap(sym.type)
-    const want = unwrap(cell)
-    if (made.kind !== 'tuple' || want.kind !== 'tuple' || !!made.extern === !!want.extern) return
-    this.error(operand.span.start, `${prefix}cannot convert *${operand.callee.name} to ${typeToString(expected)}: an extern struct and a packed one are laid out apart in memory`)
+    if (operand.kind !== 'CallExpr' || !this.isConstructor(operand)) return
+    const callee = operand.callee
+    const sym = callee.kind === 'IdentExpr' ? this.lookup(callee.name) : undefined
+    const applied = callee.kind === 'CallExpr' ? this.typeApplied(callee) : null
+    const made = sym?.kind === 'type' ? sym.type : applied ? this.resolveType(applied) : null
+    if (!made || unwrap(made) === RECOVERY || unwrap(made).kind !== 'tuple') return
+    if (typeAssignable(pointer(cell, false), pointer(made, false))) return
+    const name = sym?.kind === 'type' ? (callee as AST.IdentExpr).name : typeText(applied!)
+    this.error(operand.span.start, `${prefix}cannot convert *${name} to ${typeToString(expected)}: they point to structs laid out apart in memory`)
   }
 
   // What a literal laid out in memory for `expected` holds: its elements,
@@ -3796,8 +3799,8 @@ class CheckContext {
         ? `${prefix}cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])`
         : holdsEnum(bytes)
           ? `${prefix}cannot use a string literal as ${typeToString(holdsEnum(bytes)!)} values — an enum's tag names a variant, and a string's bytes are any byte; write the variants as an array literal ([${variantNames(holdsEnum(bytes)!)}])`
-          : notBytes(bytes)
-            ? `${prefix}cannot use a string literal as ${typeToString(notBytes(bytes)!)} — a string's bytes fill numbers only, not addresses or the padding of an extern struct; write it as a literal`
+          : t.kind !== 'slice' && notBytes(bytes)
+            ? `${prefix}cannot use a string literal as ${typeToString(notBytes(bytes)!)} — a string's bytes fill integers, and numbers in structs, not addresses or the padding of an extern struct; write it as a literal`
             : null
       if (!message) return
       // Once for a string, by what stands among the errors: an error a look
@@ -17257,12 +17260,15 @@ function holdsEnum(type: ResolvedType): ResolvedType | null {
   return null
 }
 
-// What in a struct a string's bytes cannot fill: an address (a pointer or a
-// slice field), or an extern struct with padding, which is zeros (9.6). (An
-// address a string is given for by itself is refused where strings are.)
+// What a string's bytes cannot fill: a float element, an address in a
+// struct (a pointer or a slice field), or an extern struct with padding,
+// which is zeros (9.6). (An address a string is given for by itself is
+// refused where strings are.)
 function notBytes(type: ResolvedType, inStruct = false): ResolvedType | null {
   const t = unwrap(type)
   if (t.kind === 'pointer' || t.kind === 'slice') return inStruct ? type : null
+  // Elements by themselves are integers; a struct's fields fixed-width numbers
+  if (t.kind === 'primitive' && !inStruct && (t.name === 'f32' || t.name === 'f64')) return type
   if (t.kind === 'array') return notBytes(t.element, inStruct)
   if (t.kind === 'tuple') {
     const fields = t.fields.reduce((n, f) => n + (byteSize(f.type) ?? 0), 0)
