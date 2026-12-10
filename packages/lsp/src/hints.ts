@@ -12,9 +12,7 @@
 // =============================================================================
 
 import { type CallExpr, type Expr, type LetPattern, type Module, partBinding, type Pattern } from '@encantis/compiler/ast';
-import { isRefusedType, namedPartAt, type TypeCheckResult } from '@encantis/compiler/checker';
-import { bindingTypeAt } from '@encantis/compiler/instances';
-import { brandOf, canonicalKey, isOptional, named, type ResolvedType, typeToString, unwrap, unwrapOptional } from '@encantis/compiler/types';
+import { namedPartAt, type TypeCheckResult } from '@encantis/compiler/checker';
 import { formatLine } from '@encantis/compiler/formatter';
 import type { MetaOutput } from '@encantis/compiler/meta';
 import { type InlayHint, InlayHintKind, type Position } from 'vscode-languageserver/lib/common/api';
@@ -35,23 +33,18 @@ export interface HintSource {
 export function inlayHints(source: HintSource, from: number, to: number, positionAt: (offset: number) => Position, answers: (offset: number) => boolean): InlayHint[] {
   const { text, check, meta } = source;
   const hints: InlayHint[] = [];
-  const written = namer(check);
   const within = (offset: number) => offset >= from && offset <= to && answers(offset);
 
-  // The type of the name bound at an offset: as the checker resolved it,
+  // The type of the name bound at an offset: as the checker writes it,
   // which keeps the names of types (Vec(Cell)), or else as the meta has it
+  // (a refused value has no type to show)
   const typeAt = (offset: number): string | null => {
-    const resolved = check.brandedBindings.get(offset) ?? bindingTypeAt(check, offset);
-    // A refused value has no type to show.
-    if (isRefusedType(resolved)) return null;
-    let shown: string | null = resolved ? written(resolved) : null;
-    if (!shown) {
-      const at = positionAt(offset);
-      const hint = meta.hints[`${at.line}:${at.character}`];
-      const type = hint && meta.types[hint.type]?.type;
-      shown = type ? formatLine(type) : null;
-    }
-    return shown;
+    const written = check.written.get(offset);
+    if (written !== undefined) return written;
+    const at = positionAt(offset);
+    const hint = meta.hints[`${at.line}:${at.character}`];
+    const type = hint && meta.types[hint.type]?.type;
+    return type ? formatLine(type) : null;
   };
 
   // `short`: a part by its field's name, `x:`, whose type is shown after
@@ -138,169 +131,10 @@ export function inlayHints(source: HintSource, from: number, to: number, positio
   return hints.sort((a, b) => a.position.line - b.position.line || a.position.character - b.position.character);
 }
 
-// The type of the name bound at an offset as a hint shows it, by the names
-// the module knows for it, where the checker recorded one there (not in a
-// generic's body, whose names are of a type in each instance); hover shows
-// a variable so
+// The type of the name bound at an offset as a hint shows it, where the
+// checker recorded one there; hover shows a variable so
 export function bindingShown(check: TypeCheckResult, offset: number): string | null {
-  const resolved = check.brandedBindings.get(offset) ?? bindingTypeAt(check, offset);
-  return resolved && !isRefusedType(resolved) ? namer(check)(resolved) : null;
-}
-
-// How a type is written by the names the module knows for it. A binding's
-// type is resolved to its structure; a struct or an enum the module names (a
-// type it declares, a generic type applied: Vec(Cell)) is written by that
-// name, also behind a pointer, in a slice, an array or a field: by the one
-// name that fits it, or by its own or the first of several that are one
-// type. (An application given functions, Set(K, hash, eq), is a type of
-// its own: it names only a binding the checker says is of it, through
-// brandedBindings.) An alias of anything else
-// (type Index = u32) is not used for it, and no name of another module is
-// (one there may be another type here): a struct or an enum this module has
-// no name for is written out.
-function namer(check: TypeCheckResult): (type: ResolvedType) => string {
-  const names = new Map<string, Set<string>>();
-  // (the names of types given functions, or holding one that is: a plain
-  // struct of their fields is none of them)
-  const branded = new Set<string>();
-  const aliases: [string, ResolvedType][] = [];
-  const add = (name: string, type: ResolvedType) => {
-    if (holdsBrand(type)) branded.add(name);
-    const shape = unwrap(type);
-    if (shape.kind !== 'tuple' && shape.kind !== 'enum') return;
-    const key = typeToString(structure(shape));
-    names.set(key, (names.get(key) ?? new Set()).add(name));
-  };
-  for (const [name, symbol] of check.symbols) {
-    if (symbol.kind !== 'type') continue;
-    // (the type as declared, with the functions its applications are given)
-    const declared = check.brandedTypes.get(name);
-    add(name, declared ?? symbol.type);
-    if (declared) aliases.push([name, declared]);
-  }
-  for (const [name, applied] of check.appliedHere) add(name, applied);
-  // A name whose types are all names of this module (Vec(Cell), not Vec(Pt)
-  // of the module that declares Vec)
-  // (a name is a word of its own: no field's name, myField, has one in it)
-  const known = (name: string) => (name.match(/\b[A-Z][A-Za-z0-9_]*/g) ?? []).every((part) => check.symbols.has(part));
-  // The type with each part that a name of the module fits under that name:
-  // the part itself, or what a pointer, a slice, an array or a field holds
-  const local = (type: ResolvedType, seen: Set<ResolvedType>): ResolvedType => {
-    // A type given functions, or holding one, as the checker kept it for a
-    // binding: by a name of this module that is that type (type Hashed =
-    // Box(u32, hash)), or else by its own, the application as written
-    // (Box(u32, hash)); never by a name only its fields fit
-    // (Box(u32, hash), *Box(u32, hash), (inner: Box(u32, hash)): no plain
-    // struct of its fields is it)
-    const brand = holdsBrand(type);
-    if (brand) {
-      // (the same type with each function where it is: a key of it, as
-      // typeEquals takes a plain struct for any application of its fields)
-      const key = canonicalKey(type);
-      const alias = aliases.find(([, t]) => canonicalKey(t) === key);
-      if (alias) return named(alias[0], unwrap(type));
-      // (or an optional of one: ?P for a ?Ptr(u32, hash))
-      const some = isOptional(type) ? canonicalKey(unwrapOptional(type)) : null;
-      const of = some && aliases.find(([, t]) => canonicalKey(t) === some);
-      if (of) return named(`?${of[0]}`, unwrap(type));
-      if (type.kind === 'named' && known(type.name) && (type.brand || check.symbols.get(type.name)?.kind === 'type')) return type;
-    }
-    const shape = unwrap(type);
-    const candidates = brand ? [] : [...(names.get(typeToString(structure(shape))) ?? [])].filter((c) => known(c) && !branded.has(c));
-    const own = type.kind === 'named' && candidates.includes(type.name) ? type.name : candidates[0];
-    if (own) return named(own, shape);
-    if (seen.has(shape)) return type;
-    seen.add(shape);
-    switch (shape.kind) {
-      case 'pointer':
-        return { ...shape, pointee: local(shape.pointee, seen) };
-      case 'slice':
-      case 'array':
-        return { ...shape, element: local(shape.element, seen) };
-      case 'tuple':
-        return { ...shape, fields: shape.fields.map((f) => ({ ...f, type: local(f.type, seen) })) };
-      case 'func':
-        return {
-          ...shape,
-          params: shape.params.map((f) => ({ ...f, type: local(f.type, seen) })),
-          returns: shape.returns.map((f) => ({ ...f, type: local(f.type, seen) })),
-        };
-      default:
-        return structure(type);
-    }
-  };
-  return (type: ResolvedType): string => {
-    const written = typeToString(local(type, new Set()));
-    return asWritten(known(written) ? written : typeToString(structure(type)));
-  };
-}
-
-// A type as it is written in a program: a function type is `(i32) -> i32`
-// and `(i32) -> ()`, where messages say `func(i32) -> i32` and `func(i32)`
-function asWritten(shown: string): string {
-  let out = '';
-  for (let i = 0; i < shown.length; ) {
-    const at = shown.indexOf('func(', i);
-    if (at < 0 || /[A-Za-z0-9_]/.test(shown[at - 1] ?? ' ')) {
-      if (at < 0) return out + shown.slice(i);
-      out += shown.slice(i, at + 5);
-      i = at + 5;
-      continue;
-    }
-    let depth = 0;
-    let end = at + 4;
-    for (; end < shown.length; end++) {
-      if (shown[end] === '(') depth++;
-      else if (shown[end] === ')' && --depth === 0) break;
-    }
-    const params = asWritten(shown.slice(at + 4, end + 1));
-    out += shown.slice(i, at) + params + (shown.startsWith(' -> ', end + 1) ? '' : ' -> ()');
-    i = end + 1;
-  }
-  return out;
-}
-
-// Whether a type is or holds an application of a generic type given
-// functions, behind a pointer, in a slice, an array, a field or a function's
-// parameter or result
-function holdsBrand(type: ResolvedType, seen = new Set<ResolvedType>()): boolean {
-  if (seen.has(type)) return false;
-  seen.add(type);
-  if (brandOf(type)) return true;
-  const u = unwrap(type);
-  if (u.kind === 'pointer') return holdsBrand(u.pointee, seen);
-  if (u.kind === 'slice' || u.kind === 'array') return holdsBrand(u.element, seen);
-  if (u.kind === 'func') return [...u.params, ...u.returns].some((f) => holdsBrand(f.type, seen));
-  return u.kind === 'tuple' && u.fields.some((f) => holdsBrand(f.type, seen));
-}
-
-// A type with no names left in it, at any depth: what two types that are
-// the same are written as alike. A type that refers to itself (type Node =
-// (next: ?*Node)) keeps the reference, which is written by its name.
-function structure(type: ResolvedType, seen = new Set<ResolvedType>()): ResolvedType {
-  let t = type;
-  while (t.kind === 'named') t = t.type;
-  if (seen.has(t)) return t;
-  seen.add(t);
-  switch (t.kind) {
-    case 'pointer':
-      return { ...t, pointee: structure(t.pointee, seen) };
-    case 'slice':
-    case 'array':
-      return { ...t, element: structure(t.element, seen) };
-    case 'tuple':
-      return { ...t, fields: t.fields.map((f) => ({ ...f, type: structure(f.type, seen) })) };
-    case 'enum':
-      return { ...t, name: undefined, variants: t.variants.map((v) => ({ ...v, fields: v.fields?.map((f) => ({ ...f, type: structure(f.type, seen) })) ?? null })) };
-    case 'func':
-      return {
-        ...t,
-        params: t.params.map((f) => ({ ...f, type: structure(f.type, seen) })),
-        returns: t.returns.map((f) => ({ ...f, type: structure(f.type, seen) })),
-      };
-    default:
-      return t;
-  }
+  return check.written.get(offset) ?? null;
 }
 
 // A literal as written, or a negated one: what a parameter's name says the

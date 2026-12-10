@@ -6,6 +6,7 @@ import { argValue, negatedLiteral, partBinding, ungroupedType, walkFuncBody, wal
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import { posix } from 'path'
 import { f32Of } from './utils'
+import { holdsBrand, writer } from './written'
 import {
   flatSuffixes,
   funcIn,
@@ -520,18 +521,9 @@ export interface TypeCheckResult {
   // a generic's body names the field of each instance, which may be more than
   // one. A variant pattern is not counted: it compares no field yet.
   fieldNames: Map<number, { file: string | null; offset: number }[]>
-  // The type of a name a let binds where it is an application of a generic
-  // type given functions, Ptr(u32, hash), by its offset: the types above are
-  // resolved to their structure, which drops the functions, and the editor
-  // shows the type that keeps them
-  brandedBindings: Map<number, ResolvedType>
-  // So for a type this module declares that is or holds such an application
-  // (type Hashed = Box(u32, hash)), by its name
-  brandedTypes: Map<string, ResolvedType>
-  // The applications of generic types this module writes, its own or
-  // imported, by how they read (Box(Local)): what each name means here.
-  // (Another module's application, Box(Secret), names its own types.)
-  appliedHere: Map<string, ResolvedType>
+  // The type of each name the module binds, by its offset, as the module
+  // writes it (written.ts), which the editor shows; null where it is refused
+  written: Map<number, string | null>
   // Literals that need data section serialization (for codegen)
   literals: PendingLiteral[]
   // The instances of this module's generic functions, in the order they were
@@ -868,9 +860,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     symbolRefs: ctx.symbolRefs,
     symbolDefOffsets: ctx.symbolDefOffsets,
     fieldNames: ctx.fieldNames(),
-    brandedBindings: ctx.brandedBindings,
-    brandedTypes: ctx.brandedTypes,
-    appliedHere: ctx.appliedHere,
+    written: ctx.writtenTypes(),
     literals: ctx.pendingLiterals,
     instances: ctx.instances.map(instanceInfo),
     applications: ctx.applications,
@@ -6378,16 +6368,9 @@ class CheckContext {
     scope.symbols.set(name, sym)
     this.registerVar(sym, name, defAt)
     this.types.set(typeKey(defAt, 'Binding'), type)
-    this.keepBrand(defAt, type)
+    this.bound.set(defAt, type)
     this.recordDefinition(name, defAt, sym)
     this.noteVariable(defAt, name, type)
-  }
-
-  // A binding of a type given functions keeps it as it is, for the names
-  // the editor shows it by (the type of a binding is kept with no brand)
-  private keepBrand(at: number, type: ResolvedType): void {
-    if (holdsBrand(type)) this.brandedBindings.set(at, type)
-    else this.brandedBindings.delete(at)
   }
 
   bindPattern(pattern: AST.Pattern, type: ResolvedType): void {
@@ -6414,7 +6397,7 @@ class CheckContext {
         this.registerVar(sym, pattern.name, pattern.span.start)
         this.letAt.set(sym, pattern.span.start)
         this.types.set(typeKey(pattern.span.start, pattern.kind), type)
-        this.keepBrand(pattern.span.start, type)
+        this.bound.set(pattern.span.start, type)
         this.recordDefinition(pattern.name, pattern.span.start, sym)
         this.noteVariable(pattern.span.start, pattern.name, type)
         break
@@ -6523,7 +6506,7 @@ class CheckContext {
     this.registerVar(sym, varName, at)
     this.letAt.set(sym, at)
     this.types.set(typeKey(at, 'Binding'), type)
-    this.keepBrand(at, type)
+    this.bound.set(at, type)
     this.recordDefinition(varName, at, sym)
     this.noteVariable(at, varName, type)
   }
@@ -12791,7 +12774,7 @@ class CheckContext {
     const key = `${args.map((a) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? brandKeyOf(a) : canonicalKey(a))).join('|')} ${shown}`
     const cached = settled ? typefunc.cache.get(key) : undefined
     if (cached) {
-      if (cached !== RECOVERY) this.appliedHere.set(shown, cached)
+      if (cached !== RECOVERY && !this.currentInstance) this.applied.set(shown, cached)
       return cached
     }
     // The same application again, inside its own body: the type it makes,
@@ -12840,6 +12823,7 @@ class CheckContext {
     owner.applyError = null
     const resolved = named(shown, owner.resolveType(body))
     if (brand) resolved.brand = brand
+    applicationOf.set(resolved, { generic: typefunc, args })
     // (Set by error() while the body was resolved, which the compiler cannot see)
     const bodyError = owner.applyError as CheckContext['applyError']
     owner.applyError = outerError ?? bodyError
@@ -12915,7 +12899,7 @@ class CheckContext {
     }
     if (!listed) probeMade(() => owner.applications.delete(typefunc.decl))
     owner.applications.set(typefunc.decl, applied)
-    if (settled) this.appliedHere.set(shown, resolved)
+    if (settled && !this.currentInstance) this.applied.set(shown, resolved)
     return resolved
   }
 
@@ -13727,11 +13711,43 @@ class CheckContext {
   // are being solved, and those its checks made (settlingTypes); held in an
   // object, which a look does not take back
   private settling: { asks: Set<Instance>; made: Set<Instance> } | null = null
-  readonly brandedBindings = new Map<number, ResolvedType>()
-  // TypeCheckResult.brandedTypes
-  readonly brandedTypes = new Map<string, ResolvedType>()
-  // TypeCheckResult.appliedHere
-  readonly appliedHere = new Map<string, ResolvedType>()
+  // The type of each name bound, by its offset, with the functions its
+  // types are given (`types` keeps it with none)
+  private readonly bound = new Map<number, ResolvedType>()
+  // The applications of generic types this module writes, its own or
+  // imported, by how they read (Box(Local)): what each name means here. (An
+  // instance's, Box(Secret) of the module that asked, names its types.)
+  private readonly applied = new Map<string, ResolvedType>()
+  // Each type the module declares that is or holds an application of a
+  // generic type given functions (type Hashed = Box(u32, hash)), as
+  // declared: its symbol's type, resolved to its structure, drops them
+  private readonly brandedTypes = new Map<string, ResolvedType>()
+
+  // TypeCheckResult.written
+  writtenTypes(): Map<number, string | null> {
+    const symbols = [...this.moduleScope.symbols]
+    const types = symbols.flatMap(([name, s]): [string, ResolvedType][] => (s.kind === 'type' ? [[name, this.brandedTypes.get(name) ?? s.type]] : []))
+    // An application of a generic type, by the names this module has for
+    // the generic type, the functions given and the types given
+    const generics = new Map(symbols.flatMap(([name, s]): [Symbol, string][] => (s.kind === 'typefunc' ? [[s, name]] : [])))
+    const application = (type: ResolvedType, write: (type: ResolvedType) => string): string | null => {
+      const app = applicationOf.get(type)
+      const name = app && generics.get(app.generic)
+      if (!app || !name) return null
+      const args = app.args.map((a) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? (this.moduleScope.symbols.get(a.shown)?.kind === 'func' ? a.shown : null) : write(a)))
+      return args.every((a) => a !== null) ? `${name}(${args.join(', ')})` : null
+    }
+    const write = writer({ types, applied: this.applied, application })
+    // (as `types` has it, finished, but with the functions it is given)
+    const written = new Map<number, string | null>()
+    for (const [key, type] of this.types) {
+      const [at, kind] = key.split(':')
+      if ((kind !== 'IdentPattern' && kind !== 'Binding') || Number(at) >= INSTANCE_STRIDE) continue
+      const given = this.bound.get(Number(at))
+      written.set(Number(at), isRefusedType(type) ? null : write(given && holdsBrand(given) ? given : type))
+    }
+    return written
+  }
 
   // An instance a check of a body made, with types its variables did not
   // settle on, which the body's final check did not ask for: no instance of
@@ -16384,29 +16400,6 @@ function emptyArrayIn(expr: AST.Expr): boolean {
   })
 }
 
-// Whether a type is or holds an application of a generic type given
-// functions, behind a pointer, in a slice, an array, a field or a function's
-// parameter or result
-function holdsBrand(type: ResolvedType, seen = new Set<ResolvedType>()): boolean {
-  if (seen.has(type)) return false
-  seen.add(type)
-  if (brandOf(type)) return true
-  const u = unwrap(type)
-  switch (u.kind) {
-    case 'pointer':
-      return holdsBrand(u.pointee, seen)
-    case 'slice':
-    case 'array':
-      return holdsBrand(u.element, seen)
-    case 'tuple':
-      return u.fields.some((f) => holdsBrand(f.type, seen))
-    case 'func':
-      return [...u.params, ...u.returns].some((f) => holdsBrand(f.type, seen))
-    default:
-      return false
-  }
-}
-
 // A plain number type: what an inferred variable can be
 function plainNumber(t: ResolvedType): boolean {
   const u = unwrap(t)
@@ -16428,6 +16421,9 @@ function untypedLetIn(body: unknown, seen = new Set<object>()): boolean {
   if (node.kind === 'LetStmt' && !node.type && (node.pattern.kind === 'IdentPattern' || node.pattern.kind === 'TuplePattern')) return true
   return Object.entries(body).some(([key, value]) => key !== 'span' && untypedLetIn(value, seen))
 }
+
+// The generic type and the arguments of each application of one
+const applicationOf = new WeakMap<ResolvedType, { generic: Symbol; args: (ResolvedType | bigint | BrandFunc)[] }>()
 
 // What a variable's bounds have no one type for: two lower bounds that join
 // at none (`join`), the operands of a value that flows in, which meet at
