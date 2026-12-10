@@ -5064,6 +5064,10 @@ describe('inferred variables', () => {
     // nor an array of them
     expect(errs('func f() {\n let a = [[]; 2]\n}')).toEqual(['cannot infer element type of empty array literal'])
     expect(errs('global a = [[]; 2]')).toEqual(['cannot infer element type of empty array literal'])
+    // nor what a branch gives
+    expect(errs('func f(c: bool) {\n let a = if c { ([], 1) } else { ([], 2) }\n}')).toEqual(['cannot infer element type of empty array literal'])
+    // and a constant repeated is checked against the element type it is given
+    expect(errs('func f() -> i64 {\n let a = [9223372036854775808; 2]\n return a[0]\n}')).toEqual(['cannot assign int(9223372036854775808) to i64'])
   })
 
   test('a variable is the widest type its typed uses accept', () => {

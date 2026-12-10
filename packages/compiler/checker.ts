@@ -5879,6 +5879,8 @@ class CheckContext {
       return
     }
     const from = this.flowVarOf(value)
+    // (`a = a` says nothing of a)
+    if (from === v) return
     // A value that holds the variable itself has, as far as the variable
     // goes, the type the variable was guessed to have: that guess is no
     // bound (`v = -v`, `v += v * v`, `v = if c { v } else { 1 }`)
@@ -5908,7 +5910,7 @@ class CheckContext {
     if (!from && ungrouped(value).kind === 'IfExpr') {
       for (const tail of branchTails(value)) {
         const inner = this.flowVarOf(tail)
-        if (inner) v.from.push({ v: inner.at, at: tail.span.start, op })
+        if (inner && inner !== v) v.from.push({ v: inner.at, at: tail.span.start, op })
       }
     }
     if (from) v.from.push({ v: from.at, at, op })
@@ -10412,6 +10414,13 @@ class CheckContext {
         if (ungrouped(value).kind === 'TupleExpr') this.checkExpr(value, element)
         else if (own) this.coerce(value, own, element)
       }
+      return
+    }
+    // A repeated value takes the element type as a lone value would:
+    // [9223372036854775808; 2] is no [2]i64
+    if (expr.kind === 'RepeatExpr' && to.kind === 'array' && from.kind === 'comptime_array') {
+      const own = this.exprTypes.get(expr.value)
+      if (own) this.typeDefault(expr.value, this.peelArraySize(to), own)
       return
     }
     if (expr.kind !== 'TupleExpr' || to.kind !== 'tuple' || from.kind !== 'tuple' || to.fields.length !== expr.elements.length) return
@@ -16310,10 +16319,12 @@ function plainPointerIn(t: ResolvedType, seen = new Set<ResolvedType>()): Resolv
 }
 
 // Whether a value is or holds an empty array literal, `[]`, or the address
-// of one, `&[]`, also as an element of a tuple literal, `(&[], 1)`, or of an
-// array literal made of them, `[[]; 2]`: a value whose type no one can write
+// of one, `&[]`, also as an element of a tuple literal, `(&[], 1)`, of an
+// array literal made of them, `[[]; 2]`, or as what every branch of an if gives:
+// a value whose type no one can write
 function emptyArrayIn(expr: AST.Expr): boolean {
   const e = ungrouped(expr)
+  if (e.kind === 'IfExpr') return branchTails(e).length > 0 && branchTails(e).every(emptyArrayIn)
   if (e.kind === 'UnaryExpr' && e.op === '&') return emptyArrayIn(e.operand)
   if (e.kind === 'ArrayExpr') return e.elements.every(emptyArrayIn)
   if (e.kind === 'RepeatExpr') return emptyArrayIn(e.value)

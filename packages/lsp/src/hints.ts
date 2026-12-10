@@ -152,8 +152,9 @@ export function bindingShown(check: TypeCheckResult, offset: number): string | n
 // type it declares, a generic type applied: Vec(Cell)) is written by that
 // name, also behind a pointer, in a slice, an array or a field: by the one
 // name that fits it, or by its own or the first of several that are one
-// type. (Applications given functions, Set(K, hash, eq), are types of their
-// own: of two of them that fit, neither is used.) An alias of anything else
+// type. (An application given functions, Set(K, hash, eq), is a type of
+// its own: it names only a binding the checker says is of it, through
+// brandedBindings.) An alias of anything else
 // (type Index = u32) is not used for it, and no name of another module is
 // (one there may be another type here): a struct or an enum this module has
 // no name for is written out.
@@ -181,10 +182,11 @@ function namer(check: TypeCheckResult): (type: ResolvedType) => string {
     // (an application given functions is written as it is, by its name)
     if (type.kind === 'named' && type.brand && known(type.name)) return type;
     const shape = unwrap(type);
-    const candidates = [...(names.get(typeToString(structure(shape))) ?? [])].filter(known);
-    const one = candidates.length === 1 || !candidates.some((c) => branded.has(c));
+    // (an application given functions names only a type that is it: it
+    // comes as itself, above, and is never a name for a plain struct)
+    const candidates = [...(names.get(typeToString(structure(shape))) ?? [])].filter((c) => known(c) && !branded.has(c));
     const own = type.kind === 'named' && candidates.includes(type.name) ? type.name : candidates[0];
-    if (own && one) return named(own, shape);
+    if (own) return named(own, shape);
     if (seen.has(shape)) return type;
     seen.add(shape);
     switch (shape.kind) {
@@ -201,8 +203,33 @@ function namer(check: TypeCheckResult): (type: ResolvedType) => string {
   };
   return (type: ResolvedType): string => {
     const written = typeToString(local(type, new Set()));
-    return known(written) ? written : typeToString(structure(type));
+    return asWritten(known(written) ? written : typeToString(structure(type)));
   };
+}
+
+// A type as it is written in a program: a function type is `(i32) -> i32`
+// and `(i32) -> ()`, where messages say `func(i32) -> i32` and `func(i32)`
+function asWritten(shown: string): string {
+  let out = '';
+  for (let i = 0; i < shown.length; ) {
+    const at = shown.indexOf('func(', i);
+    if (at < 0 || /[A-Za-z0-9_]/.test(shown[at - 1] ?? ' ')) {
+      if (at < 0) return out + shown.slice(i);
+      out += shown.slice(i, at + 5);
+      i = at + 5;
+      continue;
+    }
+    let depth = 0;
+    let end = at + 4;
+    for (; end < shown.length; end++) {
+      if (shown[end] === '(') depth++;
+      else if (shown[end] === ')' && --depth === 0) break;
+    }
+    const params = asWritten(shown.slice(at + 4, end + 1));
+    out += shown.slice(i, at) + params + (shown.startsWith(' -> ', end + 1) ? '' : ' -> ()');
+    i = end + 1;
+  }
+  return out;
 }
 
 // A type with no names left in it, at any depth: what two types that are

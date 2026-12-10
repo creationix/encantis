@@ -10,6 +10,21 @@ export func direct(p: Ptr(u32, hash)) -> u32 {
   return get(a)
 }
 
+// A plain struct of the same fields as an application given functions is
+// not that application
+func Box(comptime K: type, comptime h: (K) -> u32) -> type => (x: K)
+export func boxed(b: Box(u32, hash)) -> u32 => b.x
+export func plain(p: (x: u32), hash: u32) -> u32 {
+  let a = p
+  return a.x + hash
+}
+
+// A function type is written as one: (i32) -> i32 (a function value is
+// only held: calling one is not supported yet)
+export func called(cb: (i32) -> i32) {
+  let g = cb
+}
+
 data cell = mut 7:u32
 
 test "brands" {

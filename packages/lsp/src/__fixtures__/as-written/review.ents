@@ -55,6 +55,14 @@ export func cycleB() -> f64 {
   return (a / 2) as f64
 }
 
+// A copy of a variable to itself says nothing of its type
+export func selfCopy(n: u8) -> bool {
+  let a = 255
+  a = a
+  a += 1
+  return a < n
+}
+
 // An inferred variable's value is checked against its type, as a written
 // one's is: an if gives an i64 from each branch
 export func branched(p: bool, x: u8) -> i64 {
@@ -141,6 +149,7 @@ export func either(x: u8, flag: bool) -> i32 {
 
 test "review" {
   assert sizedAgain(1, 2) == 2
+  assert selfCopy(1)
   assert cycleA() == 0.5
   assert cycleB() == 0.5
   assert halfA(2) == 0.5
