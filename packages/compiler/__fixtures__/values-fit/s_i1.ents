@@ -1,0 +1,16 @@
+func ap(comptime T: num, comptime op: (T, T) -> T, a: T, b: T) -> T => op(a, b)
+func addu(a: u8, b: u8) -> u8 => a + b
+func sq(comptime T: num, a: T) -> T => a * a
+func neg(comptime T: num, a: T) -> T => 0 - a
+func f(x: u8) -> i32 {
+  let c = 200
+  let d = sq(c) + x
+  return d as i32
+}
+func g(x: u8) -> i32 {
+  let c = 200
+  if neg(c) < x { return 1 }
+  return 0
+}
+test "  assert f(1) == 40001" {   assert f(1) == 40001 }
+test "  assert g(1) == 1" {   assert g(1) == 1 }

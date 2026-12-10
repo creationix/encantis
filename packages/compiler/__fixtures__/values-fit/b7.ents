@@ -1,0 +1,10 @@
+func f(x: u8) -> i32 {
+  let c = 0
+  for i in 300 {
+    let p = (c, 1)
+    c = p.0 + 1
+  }
+  if c > x { return c as i32 }
+  return 0
+}
+test "t" { assert f(10) == 300 }

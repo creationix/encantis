@@ -1,0 +1,5 @@
+func h(x: u16) -> u16 {
+  let lo = 15
+  return (x & lo) + 1
+}
+test "t" { assert h(1) == 2 }

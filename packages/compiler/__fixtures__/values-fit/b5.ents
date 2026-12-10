@@ -1,0 +1,10 @@
+func f(x: u8) -> i32 {
+  let c = 250
+  let n = 0
+  while c + 10 > x {
+    n += 1
+    if n > 3 { break }
+  }
+  return n
+}
+test "t" { assert f(255) == 4 }

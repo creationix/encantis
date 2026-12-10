@@ -1,0 +1,22 @@
+func a(x: u8) -> u8 {
+  let k = 3
+  return x * k + 1
+}
+func b(x: u32) -> u32 {
+  let pad = 4
+  return (x - pad) * 2
+}
+func c(x: u8) -> u8 {
+  let lo = 15
+  return (x & lo) + 1
+}
+func d(x: i32) -> i32 {
+  let base = 10
+  return -(x % base)
+}
+test "p2" {
+  assert a(5) == 16
+  assert b(5) == 2
+  assert c(31) == 16
+  assert d(13) == -3
+}

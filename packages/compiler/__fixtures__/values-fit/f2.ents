@@ -1,0 +1,11 @@
+func f(x: u8) -> i32 {
+  let c = 200
+  let e = 0
+  for i in 2 {
+    e = (c + c) as i32
+    for j in 2 { if j > 5 { c = 100 } }
+  }
+  if c > x { return e }
+  return 0
+}
+test "t" { assert f(100) == 400 }

@@ -1,0 +1,28 @@
+func h(x: u8) -> i32 {
+  let c = 100
+  let (p, q) = (c, c)
+  let r = p + q
+  if x < c { return r as i32 }
+  return 0
+}
+func k(x: u8) -> i32 {
+  let c = 100
+  let p = 0
+  let q = 0
+  (p, q) = (c, c)
+  let r = p * 3
+  if x < c { return r as i32 }
+  return 0
+}
+func m(x: u8) -> i32 {
+  let c = 100
+  let p = (c, c)
+  let r = p.0 + p.1
+  if x < c { return r as i32 }
+  return 0
+}
+test "t" { 
+  assert h(1) == 200
+  assert k(1) == 300
+  assert m(1) == 200
+}

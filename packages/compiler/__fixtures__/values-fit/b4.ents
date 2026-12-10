@@ -1,0 +1,6 @@
+func f(x: u8) -> bool {
+  let c = 200
+  let d = c
+  return d < x
+}
+test "t" { assert f(250) }

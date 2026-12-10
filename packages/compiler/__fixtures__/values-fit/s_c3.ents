@@ -1,0 +1,14 @@
+func f(x: u8) -> i32 {
+  let s = 100
+  let d = s << 2
+  if s > x { return d as i32 }
+  return 0
+}
+func g(x: u8) -> i32 {
+  let s = 7
+  let d = 3 << s
+  if s > x { return d as i32 }
+  return 0
+}
+test "  assert f(10) == 400 " {   assert f(10) == 400  }
+test "  assert g(1) == 384" {   assert g(1) == 384 }

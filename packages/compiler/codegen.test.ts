@@ -5073,7 +5073,7 @@ func copy() -> i32 {
 test "explicit" { assert explicit(200) == 400 }
 test "parts" { assert parts((200, 200)) == 400 }
 test "element" { assert element(200) == 400 }
-test "copy" { assert copy() == 144 }
+test "copy" { assert copy() == 400 }
 `)).toEqual({ ran: ['explicit', 'parts', 'element', 'copy'], failed: [] })
   })
 
@@ -5122,6 +5122,21 @@ test "typed" { assert typed(200) == 400 }
 test "operand" { assert operand(200) == 144 }
 test "paren" { assert paren() == 44 }
 `)).toEqual({ ran: ['typed', 'operand', 'paren'], failed: [] })
+  })
+
+  // Each program a review of the values-fit rule tried (type-system.md
+  // §5.19): a group of variables of constants, copied, updated, given to
+  // generics and shifted, keeps every value it computes
+  test('the values-fit rule keeps the values of each program in __fixtures__/values-fit', async () => {
+    const { readdirSync, readFileSync } = await import('node:fs')
+    const dir = new URL('./__fixtures__/values-fit/', import.meta.url)
+    const files = readdirSync(dir).filter((f) => f.endsWith('.ents'))
+    expect(files.length).toBeGreaterThan(30)
+    for (const file of files) {
+      const result = await runTests(readFileSync(new URL(file, dir), 'utf8'))
+      expect({ file, failed: result.failed }).toEqual({ file, failed: [] })
+      expect(result.ran.length).toBeGreaterThan(0)
+    }
   })
 
   test('a variable of constants as both operands, copied, or given to a generic keeps its values', async () => {

@@ -1,0 +1,27 @@
+func f(x: u8) -> i32 {
+  let c = 200
+  let d = (if x > 0 { c } else { c }) + 100
+  if c > x { return d as i32 }
+  return 0
+}
+func g(x: u8) -> i32 {
+  let c = 100
+  let d = c
+  d += 1
+  d *= 3
+  if c > x { return d as i32 }
+  return 0
+}
+func h(x: u8) -> i32 {
+  let c = 100
+  let d = 0
+  d = c
+  d = d * 3
+  if d > x { return d as i32 }
+  return 0
+}
+test "t" { 
+  assert f(1) == 300 
+  assert g(1) == 303 
+  assert h(1) == 300 
+}
