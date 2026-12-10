@@ -4449,6 +4449,7 @@ class CheckContext {
       // a literal that holds slices holds each as a slice of its length.
       const valueType = this.inferExpr(decl.value)
       type = this.concretize(valueType)
+      if (addressOfEmpty(decl.value)) this.error(decl.value.span.start, 'cannot infer element type of empty array literal')
       this.settleLiteral(decl.value, type)
       this.typeDefault(decl.value, type, valueType)
     }
@@ -5605,14 +5606,12 @@ class CheckContext {
       const asWritten = pinned && peeked && peeked !== RECOVERY && (plainNumber(this.concretize(peeked)) || isComptimeNumber(unwrap(peeked)))
       if (asWritten) this.flowsInto(stmt.value)
       const valueType = asWritten && peeked ? (this.checkExpr(stmt.value, pinned) === RECOVERY ? RECOVERY : peeked) : this.inferExpr(stmt.value)
-      // Check for empty comptime_list - needs type annotation
-      // (as is the address of one, `&[]`, which has no type to write either)
-      const addressed = ungrouped(stmt.value)
-      const empty = addressed.kind === 'UnaryExpr' && addressed.op === '&' && ungrouped(addressed.operand).kind === 'ArrayExpr' && (ungrouped(addressed.operand) as AST.ArrayExpr).elements.length === 0
-      if ((valueType.kind === 'comptime_list' && valueType.elements.length === 0) || empty) {
+      const own = this.concretize(valueType)
+      // An empty array literal has no type to write: also its address, `&[]`,
+      // and either in a tuple, `(&[], 1)`
+      if ((valueType.kind === 'comptime_list' && valueType.elements.length === 0) || addressOfEmpty(stmt.value)) {
         this.error(stmt.value.span.start, 'cannot infer element type of empty array literal')
       }
-      const own = this.concretize(valueType)
       if (asWritten && pinned) type = pinned
       else {
         // Concretize comptime types for variables
@@ -16282,6 +16281,21 @@ function plainPointerIn(t: ResolvedType, seen = new Set<ResolvedType>()): Resolv
   return null
 }
 
+// Whether a value is or holds the address of an empty array literal, `&[]`,
+// also as an element of a tuple literal, `(&[], 1)`: a value whose type no
+// one can write
+function addressOfEmpty(expr: AST.Expr): boolean {
+  const e = ungrouped(expr)
+  if (e.kind === 'UnaryExpr' && e.op === '&') {
+    const array = ungrouped(e.operand)
+    return array.kind === 'ArrayExpr' && array.elements.length === 0
+  }
+  return e.kind === 'TupleExpr' && e.elements.some((arg) => {
+    const value = argValue(arg)
+    return value !== null && addressOfEmpty(value)
+  })
+}
+
 // A plain number type: what an inferred variable can be
 function plainNumber(t: ResolvedType): boolean {
   const u = unwrap(t)
@@ -16408,7 +16422,10 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     // hold them, else their default
     if (operand && plainNumber(operand) && fits(v.lits, operand)) return stripMax(operand)
     if (!final && typed.has(v.at)) return null
-    return v.lits.length > 0 ? defaults(v.lits.map((l) => l.type)) : v.given
+    // (a float among the constants makes their default a float, whatever
+    // order they are met in)
+    const floatsFirst = v.lits.map((l) => l.type).sort((x, y) => Number(unwrap(y).kind === 'comptime_float') - Number(unwrap(x).kind === 'comptime_float'))
+    return v.lits.length > 0 ? defaults(floatsFirst) : v.given
   }
   for (let round = 0, final = false; round <= 2 * vars.length + 2; round++) {
     let changed = false

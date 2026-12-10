@@ -5040,6 +5040,10 @@ describe('inferred variables', () => {
     }
     const [sa, sb] = both('func s(n: u8) -> i32 {\n let step = 2\n let i = n\n i += step\n return i as i32\n}', 'func s(n: u8) -> i32 {\n let i = n\n let step = 2\n i += step\n return i as i32\n}', ['step', 'i'])
     expect(sa).toEqual(sb)
+    // a float among the constants of copies makes them all f64s, met first or last
+    const copies = (first: string, second: string) => `func f() -> f64 {\n ${first}\n ${second}\n let d = 0\n a = b\n d = b\n b = a + d\n return d\n}`
+    const [floatA, floatB] = both(copies('let a = 3.5', 'let b = 0'), copies('let b = 0', 'let a = 3.5'), ['a', 'b', 'd'])
+    expect([floatA, floatB]).toEqual([['f64', 'f64', 'f64'], ['f64', 'f64', 'f64']])
     const [fa, fb] = both('func f(x: u8) -> i32 {\n let a = 100\n let b = 200\n if a < b { return (x + b) as i32 }\n return 0\n}', 'func f(x: u8) -> i32 {\n let b = 200\n let a = 100\n if a < b { return (x + b) as i32 }\n return 0\n}', ['a', 'b'])
     expect(fa).toEqual(fb)
     const [ca, cb] = both('func c(n: u16) -> u16 {\n let one = 1\n let i = n\n i -= one\n return i\n}', 'func c(n: u16) -> u16 {\n let i = n\n let one = 1\n i -= one\n return i\n}', ['one', 'i'])
@@ -5051,6 +5055,9 @@ describe('inferred variables', () => {
 
   test('the address of an empty literal has no type to infer', () => {
     expect(errs('func f() -> u8 {\n let a = &[]\n return 0\n}')).toEqual(['cannot infer element type of empty array literal'])
+    // nor in a tuple, nor as a global's value
+    expect(errs('func f() -> i32 {\n let a = (&[], 1)\n return a.1\n}')).toEqual(['cannot infer element type of empty array literal'])
+    expect(errs('global a = &[]')).toEqual(['cannot infer element type of empty array literal'])
   })
 
   test('a variable is the widest type its typed uses accept', () => {

@@ -82,3 +82,12 @@ export function nameAfter(text: string, name: string, from: number): number {
   }
   return inCode(text.length);
 }
+
+// Where the next character that is not a space or in a comment is, from an
+// offset in code: the colon after a short part `x /* c */ :`
+export function codeAfter(text: string, from: number): number {
+  const between = /(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/y;
+  between.lastIndex = from;
+  between.exec(text);
+  return between.lastIndex;
+}

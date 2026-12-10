@@ -14,11 +14,11 @@
 import { type CallExpr, type Expr, type LetPattern, type Module, partBinding, type Pattern } from '@encantis/compiler/ast';
 import { isRefusedType, namedPartAt, type TypeCheckResult } from '@encantis/compiler/checker';
 import { bindingTypeAt } from '@encantis/compiler/instances';
-import { type ResolvedType, typeToString, unwrap } from '@encantis/compiler/types';
+import { named, type ResolvedType, typeToString, unwrap } from '@encantis/compiler/types';
 import { formatLine } from '@encantis/compiler/formatter';
 import type { MetaOutput } from '@encantis/compiler/meta';
 import { type InlayHint, InlayHintKind, type Position } from 'vscode-languageserver/lib/common/api';
-import { nameAfter } from './scan';
+import { codeAfter, nameAfter } from './scan';
 
 // A type longer than this is cut, as an editor line has little room.
 const LONGEST = 48;
@@ -63,7 +63,8 @@ export function inlayHints(source: HintSource, from: number, to: number, positio
     // (one too long is cut, and shown whole where the editor shows more)
     const cut = type.length > LONGEST ? `${type.slice(0, LONGEST - 1)}…` : type;
     const whole = cut === type ? {} : { tooltip: type };
-    const colon = short ? text.indexOf(':', at + name.length) : -1;
+    const after = short ? codeAfter(text, at + name.length) : -1;
+    const colon = text[after] === ':' ? after : -1;
     if (colon >= 0) hints.push({ position: positionAt(colon + 1), label: cut, kind: InlayHintKind.Type, paddingLeft: true, ...whole });
     else hints.push({ position: positionAt(at + name.length), label: `: ${cut}`, kind: InlayHintKind.Type, ...whole });
   };
@@ -168,17 +169,31 @@ function namer(check: TypeCheckResult): (type: ResolvedType) => string {
   // A name whose types are all names of this module (Vec(Cell), not Vec(Pt)
   // of the module that declares Vec)
   const known = (name: string) => (name.match(/[A-Z][A-Za-z0-9_]*/g) ?? []).every((part) => check.symbols.has(part));
-  const write = (type: ResolvedType): string => {
+  // The type with each part that one name of the module fits under that
+  // name: the part itself, or what a pointer, a slice, an array or a field
+  // holds
+  const local = (type: ResolvedType, seen: Set<ResolvedType>): ResolvedType => {
     const shape = unwrap(type);
     const candidates = [...(names.get(typeToString(structure(shape))) ?? [])].filter(known);
-    if (candidates.length === 1) return candidates[0];
-    if (shape.kind === 'pointer' && unwrap(shape.pointee).kind !== 'array') {
-      return `${shape.optional ? '?' : shape.nullable ? '!' : ''}*${shape.mutable ? 'mut ' : ''}${write(shape.pointee)}`;
+    if (candidates.length === 1) return named(candidates[0], shape);
+    if (seen.has(shape)) return type;
+    seen.add(shape);
+    switch (shape.kind) {
+      case 'pointer':
+        return { ...shape, pointee: local(shape.pointee, seen) };
+      case 'slice':
+      case 'array':
+        return { ...shape, element: local(shape.element, seen) };
+      case 'tuple':
+        return { ...shape, fields: shape.fields.map((f) => ({ ...f, type: local(f.type, seen) })) };
+      default:
+        return type;
     }
-    const written = typeToString(type);
+  };
+  return (type: ResolvedType): string => {
+    const written = typeToString(local(type, new Set()));
     return known(written) ? written : typeToString(structure(type));
   };
-  return write;
 }
 
 // A type with no names left in it, at any depth: what two types that are

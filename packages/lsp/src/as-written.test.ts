@@ -15,6 +15,7 @@ import { isGenericDecl, namedPartAt, typecheckProgram } from '@encantis/compiler
 import { programToWatWithTests } from '@encantis/compiler/codegen'
 import { loadModule } from '@encantis/compiler/loader'
 import { parse } from '@encantis/compiler/parser'
+import { codeAfter, nameAfter } from '@encantis/compiler/scan'
 import { wasmOfWat } from '@encantis/compiler/test-utils'
 import { type Connection, type InlayHint, InlayHintKind } from 'vscode-languageserver/lib/common/api'
 import { startServer, uriOf } from './serve'
@@ -66,7 +67,7 @@ function sitesOf(text: string, module: AST.Module) {
   const sites: Site[] = []
   const writes: { at: number; type: (hint: (site: Site) => string) => string | null }[] = []
   const name = (n: string, at: number, short = false): Site => {
-    const site = { name: n, at, hintAt: short ? text.indexOf(':', at + n.length) + 1 : at + n.length }
+    const site = { name: n, at, hintAt: short ? codeAfter(text, at + n.length) + 1 : at + n.length }
     // (`_` binds nothing)
     if (n !== '_') sites.push(site)
     return site
@@ -126,14 +127,14 @@ function sitesOf(text: string, module: AST.Module) {
       if (generic === 0 && (stmt.pattern.kind === 'IdentPattern' || (value.kind === 'TupleExpr' && takesInOrder(stmt.pattern, value)))) writes.push({ at: stmt.pattern.span.end, type })
     } else if (n.kind === 'DataDecl' && !(node as AST.DataDecl).type) {
       const data = node as AST.DataDecl
-      const site = name(data.ident, text.indexOf(data.ident, data.span.start + 'data'.length))
+      const site = name(data.ident, nameAfter(text, data.ident, data.span.start + 'data'.length))
       writes.push({ at: site.at + data.ident.length, type: (hint) => hint(site) })
     } else if (n.kind === 'ForBinding') {
       const binding = node as AST.ForBinding
       let from = binding.span.start
       for (const each of [binding.index, binding.value]) {
         if (!each) continue
-        const at = text.indexOf(each, from)
+        const at = nameAfter(text, each, from)
         name(each, at)
         from = at + each.length
       }

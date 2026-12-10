@@ -832,20 +832,24 @@ export func f() -> u32 {
     elem in bytes { s += elem }
   return s
 }
+export func g(p: (x: u8)) -> u8 {
+  let (x /* : */ :) = p
+  return x
+}
 `
-    expect(await hinted(source)).toEqual(['bytes⟨: *[2]u8⟩ = [1:u8, 2]', 'for ix⟨: u32#2⟩, // elem', 'elem⟨: u8⟩ in bytes { s += elem }'])
+    expect(await hinted(source)).toEqual(['bytes⟨: *[2]u8⟩ = [1:u8, 2]', 'for ix⟨: u32#2⟩, // elem', 'elem⟨: u8⟩ in bytes { s += elem }', 'let (x /* : */ :⟨u8⟩) = p'])
   })
 
   test("an enum of another module is shown by this module's name for it, or written out", async () => {
     const lib = 'file:///ws/en.ents'
     const main = 'file:///ws/main.ents'
-    const libText = 'enum Secret { A, B }\nexport func first() -> Secret => A\n'
-    const mainText = 'enum Local { A, B }\nimport "./en" "first" func first() -> Local\nexport func f() -> bool {\n  let q = first()\n  return q == A\n}\n'
+    const libText = 'enum Secret { A, B }\nexport func first() -> Secret => A\nexport func all(s: []Secret) -> []Secret => s\n'
+    const mainText = 'enum Local { A, B }\nimport "./en" "first" func first() -> Local\nimport "./en" "all" func all(s: []Local) -> []Local\nexport func f(s: []Local) -> bool {\n  let q = first()\n  let r = all(s)\n  return q == A && r.len > 0\n}\n'
     const files = new Map([[pathOf(lib) as string, libText], [pathOf(main) as string, mainText]])
     const s = server({ findFiles: async () => [lib, main], readFile: async (path) => files.get(path) ?? null })
     await s.open(main, mainText)
     const labels = s.ask<{ label: string }[]>('onInlayHint', { textDocument: { uri: main }, range: { start: { line: 0, character: 0 }, end: { line: 9, character: 0 } } })
-    expect(labels.map((h) => h.label)).toEqual([': Local'])
+    expect(labels.map((h) => h.label)).toEqual([': Local', ': []Local'])
   })
 
   test('only in the lines asked for', async () => {
