@@ -5013,6 +5013,13 @@ describe('the functions and exports of tests', () => {
   // have names in the WAT that no function of the module can have.
   const runTests = async (source: string, others?: Record<string, string>) => (await import('./test-utils')).runTestsOfSource(source, others)
 
+  test('an integer constant negated is an integer: -(1 / 2) as an f64 is +0.0', async () => {
+    expect(await runTests(`
+func negz() -> f64 => -(1 / 2)
+test "plus zero" { assert 1.0 / negz() > 0.0 }
+`)).toEqual({ ran: ['plus zero'], failed: [] })
+  })
+
   test('a module function or export named as the test build names a test', async () => {
     expect(await runTests(`
       func test_xor() -> u32 => 1

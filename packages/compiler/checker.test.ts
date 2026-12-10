@@ -5043,6 +5043,31 @@ describe('inferred variables', () => {
     expect(errs('func f(a: u32, b: f64) {\n let v = a\n v = b\n}')).toEqual(['cannot assign f64 to u32'])
   })
 
+  test('a variable a branch ends in takes the bound of what the if is given to', () => {
+    expect(typeOf('func f(x: u8, c: bool) -> i32 {\n let t = x\n t += x\n let r = if c { t } else { x }\n return r\n}', 't')).toBe('i32')
+  })
+
+  test('a call inside the argument of a generic is a typed site', () => {
+    const src = 'func id(comptime T: type, v: T) -> T => v\nfunc wide(v: i32) -> i32 => v\nfunc f(x: u8) -> u32 {\n let a = x\n a += x\n return id(u32, wide(a) as u32)\n}'
+    expect(typeOf(src, 'a')).toBe('i32')
+  })
+
+  test('an integer and a float that flow into one variable are an error', () => {
+    expect(errs('func f(a: f64, b: u32) {\n let v = a\n v = b\n}')).toEqual([
+      "'v' takes an f64 and a u32: an integer and a float meet at no type, convert one with 'as'",
+    ])
+  })
+
+  test('a body checked again says its errors again', () => {
+    expect(errs('func f() -> u8 {\n let x = 1\n let q = none\n return x\n}')).toEqual(['none takes its type from where it is used: give it one, as in let p: ?*u8 = none'])
+    expect(errs('func f() -> u8 {\n let x = 1\n let q: *mut u8 = &1\n q.* = 7\n return x\n}')).toHaveLength(1)
+  })
+
+  test('what a pattern assignment gives a variable flows into it', () => {
+    expect(typeOf('func f(x: u8, y: u16) {\n let a = x\n let b = 0\n (a, b) = (y, 1)\n}', 'a')).toBe('u16')
+    expect(typeOf('func p() -> (u32, u32) => (5, 6)\nfunc f(x: u8) {\n let a = x\n let b = 0\n (a, b) = p()\n}', 'a')).toBe('u32')
+  })
+
   test('a test body settles its variables too', () => {
     expect(errs(`${fns}test "t" {\n let v = 0\n assert f8(v) == 0\n}`)).toEqual([])
   })
@@ -5087,5 +5112,21 @@ describe('plain pointers have no default', () => {
 
   test('an optional, a nullable pointer, a slice and an enum whose first variant holds none have a zero', () => {
     expect(errs('enum E { B, A(p: *u8) }\nfunc f() -> (p: ?*u8, z: !*u8, s: []u8, e: E) { }')).toEqual([])
+  })
+})
+
+describe('integer constants meeting a float type', () => {
+  const errs = (src: string) => checkModule(src).errors.map((e) => e.message)
+  test('only the result meets it, not its steps', () => {
+    expect(errs('func f() -> f32 => 33554432 - 33554432')).toEqual([])
+  })
+})
+
+describe('if let and ?? check the index they are given', () => {
+  const errs = (src: string) => checkModule(src).errors.map((e) => e.message)
+  test('not an index in a call inside it', () => {
+    expect(errs('func opt(p: ?*u8) -> ?*u8 => p\nfunc f(xs: []*u8, i: u32) -> u8 {\n if let p = opt(xs[i]) { return p.* }\n return 0\n}')).toEqual([
+      "runtime index on []*u8 requires 'if let' or '??'",
+    ])
   })
 })
