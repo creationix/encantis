@@ -5043,6 +5043,40 @@ test "named" { assert f(200) == 400 }
 `)).toEqual({ ran: ['named'], failed: [] })
   })
 
+  test('inferred variables through explicit type arguments, mixed patterns, if elements and copies', async () => {
+    expect(await runTests(`
+func id(comptime T: type, v: T) -> T => v
+func explicit(x: u8) -> i32 {
+  let t = x
+  t += x
+  return id(i32, t)
+}
+func parts(p: (n: u8, k: u8)) -> i32 {
+  let (n:, k) = p
+  n += k
+  return n
+}
+func element(x: u8) -> i32 {
+  let a = x
+  a += x
+  let xs: [1]i32 = [if x > 0 { a } else { x }]
+  return xs[0]
+}
+func narrow(v: u8) -> u8 => v
+func copy() -> i32 {
+  let a = 200
+  narrow(a)
+  let b = a
+  b += a
+  return b as i32
+}
+test "explicit" { assert explicit(200) == 400 }
+test "parts" { assert parts((200, 200)) == 400 }
+test "element" { assert element(200) == 400 }
+test "copy" { assert copy() == 144 }
+`)).toEqual({ ran: ['explicit', 'parts', 'element', 'copy'], failed: [] })
+  })
+
   test('a part by name of a tuple let is an inferred variable', async () => {
     expect(await runTests(`
 func f(p: (n: u8, k: u8)) -> i32 {

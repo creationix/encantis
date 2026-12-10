@@ -5569,21 +5569,20 @@ class CheckContext {
     if (!flow) return false
     if (!pattern.elements.every((e) => e.kind === 'named' || e.pattern.kind === 'IdentPattern')) return false
     const positional = pattern.elements.some((e) => e.kind === 'positional')
-    // (positional parts among parts by name take the fields left: as any let)
-    if (positional && pattern.elements.some((e) => e.kind === 'named')) return false
     const looked = unwrap(this.concretize(this.peek(stmt.value)))
-    if (looked.kind !== 'tuple' || (positional && looked.fields.length !== pattern.elements.length)) return false
+    if (looked.kind !== 'tuple' || (!pattern.elements.some((e) => e.kind === 'named') && looked.fields.length !== pattern.elements.length)) return false
     // The variable each field gives, by the field's position: a part by name
     // takes the field of its name
+    // (a positional part takes the field of its position, a part by name
+    // the field of its name; one field taken twice is checked as any let)
     const names: ({ name: string; span: AST.Span } | null)[] = looked.fields.map(() => null)
+    const taken = new Set<number>()
     for (const [i, e] of pattern.elements.entries()) {
-      if (e.kind === 'positional') {
-        if (e.pattern.kind === 'IdentPattern' && e.pattern.name !== '_') names[i] = e.pattern
-      } else {
-        const index = looked.fields.findIndex((f) => f.name === e.field)
-        if (index < 0) return false
-        names[index] = { name: e.binding ?? e.field, span: { ...e.span, start: namedPartAt(e) } }
-      }
+      const index = e.kind === 'named' ? looked.fields.findIndex((f) => f.name === e.field) : i
+      if (index < 0 || index >= looked.fields.length || taken.has(index)) return false
+      taken.add(index)
+      if (e.kind === 'named') names[index] = { name: e.binding ?? e.field, span: { ...e.span, start: namedPartAt(e) } }
+      else if (e.pattern.kind === 'IdentPattern' && e.pattern.name !== '_') names[index] = e.pattern
     }
     const own = this.inferExpr(stmt.value)
     const ownTuple = unwrap(own)
@@ -7234,8 +7233,10 @@ class CheckContext {
     const shape = unwrap(expected)
     if (this.flow && (list.kind === 'ArrayExpr' || list.kind === 'RepeatExpr') && shape.kind === 'array' && shape.sizes?.length === 1) {
       for (const element of list.kind === 'ArrayExpr' ? list.elements : [list.value]) {
-        const v = this.flowVarOf(element)
-        if (v && plainNumber(shape.element)) v.ups.push({ type: stripMax(shape.element), at: element.span.start })
+        for (const end of branchTails(element)) {
+          const v = this.flowVarOf(end)
+          if (v && plainNumber(shape.element)) v.ups.push({ type: stripMax(shape.element), at: end.span.start })
+        }
       }
     }
     const type = this.checkExprInner(expr, expected, errorContext)
@@ -12726,7 +12727,7 @@ class CheckContext {
     // (an argument may have decided a type parameter: no typed site)
     for (const { param, arg, index } of pairs) {
       if (param.comptime) continue
-      if (!param.type || namesParameterOf(param.type, sym.decl)) this.noBounds.add(ungrouped(arg))
+      if (!explicit && (!param.type || namesParameterOf(param.type, sym.decl))) this.noBounds.add(ungrouped(arg))
       this.checkExpr(arg, sig.params[runtimeArgs.length].type, this.place(expr, index))
       runtimeArgs.push(expr.args[index])
     }
@@ -15883,7 +15884,7 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     changed = false
     for (const v of vars) {
       if (typed.has(v.at)) continue
-      if (v.lows.length > 0 || v.from.some((f) => typed.has(f.v))) {
+      if (v.lows.length > 0 || (ups.get(v.at) ?? []).length > 0 || v.from.some((f) => typed.has(f.v))) {
         typed.add(v.at)
         changed = true
       }
@@ -15897,7 +15898,7 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   const choose = (v: FlowVar): ResolvedType | null => {
     const lows = [...v.lows.map((b) => b.type), ...v.from.flatMap((f) => (typed.has(f.v) ? (solved.get(f.v) ?? []) : []))]
     // (a type flows in, through a variable not solved yet: wait for it)
-    if (typed.has(v.at) && lows.length === 0) return null
+    if (typed.has(v.at) && lows.length === 0 && (ups.get(v.at) ?? []).length === 0) return null
     v = { ...v, lits: constantsOf(v) }
     const upper = (ups.get(v.at) ?? []).map((b) => b.type)
     // The widest number type that widens to each of them, written or not:
