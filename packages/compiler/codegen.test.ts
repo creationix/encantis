@@ -5096,6 +5096,34 @@ test "copied" { assert copied(200) == 144 }
 `)).toEqual({ ran: ['named', 'copied'], failed: [] })
   })
 
+  test('typed and untyped targets of a tuple, operands through an if, and a typed constant in parentheses', async () => {
+    expect(await runTests(`
+func typed(x: u8) -> i32 {
+  let t = x
+  t += x
+  let n: i32 = 0
+  (n, _) = (t, 0)
+  return n
+}
+func operand(x: u8) -> i32 {
+  let t = x
+  t += x
+  let v: i32 = 0
+  v += if x == 0 { t } else { t }
+  return v
+}
+func paren() -> u32 {
+  let (t, _) = ((200 as u8), 0)
+  t += 100
+  return t as u32
+}
+func empty() -> (xs: [0]*u8) {}
+test "typed" { assert typed(200) == 400 }
+test "operand" { assert operand(200) == 144 }
+test "paren" { assert paren() == 44 }
+`)).toEqual({ ran: ['typed', 'operand', 'paren'], failed: [] })
+  })
+
   test('a part by name of a tuple let is an inferred variable', async () => {
     expect(await runTests(`
 func f(p: (n: u8, k: u8)) -> i32 {

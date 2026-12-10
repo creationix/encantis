@@ -5230,6 +5230,12 @@ describe('if let and ?? check the index they are given', () => {
     expect(errs('func f(xs: []*u8, i: u32) -> u8 => if let q = (xs[i]) { q.* } else { 0 }')).toEqual([])
   })
 
+  test('not the row a range is taken of', () => {
+    expect(errs('func f(xs: [][2]u8, i: u32) -> []u8 => xs[i][..] ?? ""')).toEqual([
+      "runtime index on [][2]u8 requires 'if let' or '??' (no optional type for [2]u8)",
+    ])
+  })
+
   test('not an index a range bound is read from', () => {
     expect(errs('func f(xs: []u8, ys: []u32, i: u32) -> []u8 => xs[ys[i]..] ?? ""')).toEqual([
       "runtime index on []u32 requires 'if let' or '??' (no optional type for u32)",

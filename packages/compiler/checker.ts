@@ -5376,6 +5376,7 @@ class CheckContext {
     if (into) this.flowAssign(into, stmt.value, targetType, true)
     else {
       // (an operand of the operator: no typed site for a variable)
+      for (const end of branchTails(stmt.value)) this.noBounds.add(ungrouped(end))
       this.noBounds.add(ungrouped(stmt.value))
       this.checkExpr(stmt.value, targetType)
     }
@@ -5573,7 +5574,7 @@ class CheckContext {
       const given = value.elements[i] ? argValue(value.elements[i]) : null
       if (!name || !given || !plainNumber(types[i])) continue
       const v: FlowVar = { name: name.name, at: name.span.start, given: types[i], lits: [], lows: [], ups: [], from: [], misfits: [] }
-      const at = ungrouped(given).kind !== 'AnnotationExpr' ? this.evalComptimeExpr(given) : null
+      const at = isComptimeNumber(unwrap(this.peekOwn(given))) ? this.evalComptimeExpr(given) : null
       const elementOwn = at?.kind === 'int' ? comptimeInt(at.value) : at?.kind === 'float' ? comptimeFloat(at.value) : (this.exprTypes.get(given) ?? types[i])
       this.flowInto(v, given, this.coercions.has(given) ? ownTuple.fields[i].type : elementOwn)
       flow.vars.set(v.at, v)
@@ -5630,7 +5631,7 @@ class CheckContext {
         const given = elementOf(i)
         if (!name || !given || !plainNumber(types[i])) continue
         const v: FlowVar = { name: name.name, at: name.span.start, given: types[i], lits: [], lows: [], ups: [], from: [], misfits: [] }
-        const constant = ungrouped(given).kind !== 'AnnotationExpr' ? this.evalComptimeExpr(given) : null
+        const constant = isComptimeNumber(unwrap(this.peekOwn(given))) ? this.evalComptimeExpr(given) : null
         const elementOwn = constant?.kind === 'int' ? comptimeInt(constant.value) : constant?.kind === 'float' ? comptimeFloat(constant.value) : (this.exprTypes.get(given) ?? types[i])
         this.flowInto(v, given, this.coercions.has(given) && !constant ? looked.fields[i].type : elementOwn)
         flow.vars.set(v.at, v)
@@ -5666,6 +5667,15 @@ class CheckContext {
       if (sym) flow.of.set(sym, v.at)
     }
     return true
+  }
+
+  // The type an element of a tuple literal has by itself: a constant's, or
+  // the type it was given (`200 as u8`, `(1:u32)`)
+  private peekOwn(expr: AST.Expr): ResolvedType {
+    const e = ungrouped(expr)
+    if (e.kind === 'LiteralExpr') return this.inferLiteral(e)
+    if (e.kind === 'AnnotationExpr' || e.kind === 'CastExpr') return VOID
+    return this.peek(expr)
   }
 
   // The inferred variable an expression names, by itself (in parentheses too)
@@ -5810,10 +5820,12 @@ class CheckContext {
       // wrong: its fields are not checked against them again.
       const before = this.errorsReported
       // (a variable given in it is copied: what it flows into says where it goes)
-      if (this.flow && value.kind === 'TupleExpr') {
-        for (const arg of value.elements) {
+      if (this.flow && value.kind === 'TupleExpr' && stmt.pattern.kind === 'TuplePattern') {
+        for (const [i, arg] of value.elements.entries()) {
           const given = argValue(arg)
-          if (given && this.flowVarOf(given)) this.noBounds.add(ungrouped(given))
+          const part = stmt.pattern.elements[i]
+          const into = part?.kind === 'positional' && part.pattern.kind === 'IdentPattern' ? this.flowVarOf(part.pattern) : null
+          if (given && into && this.flowVarOf(given)) this.noBounds.add(ungrouped(given))
         }
       }
       const checked = this.checkExpr(stmt.value, target)
@@ -5844,7 +5856,7 @@ class CheckContext {
       if (literal.kind === 'TupleExpr' && !type) {
         const given = literal.elements[i] ? argValue(literal.elements[i]) : null
         if (!given) continue
-        const constant = ungrouped(given).kind !== 'AnnotationExpr' ? this.evalComptimeExpr(given) : null
+        const constant = isComptimeNumber(unwrap(this.peekOwn(given))) ? this.evalComptimeExpr(given) : null
         const own = constant?.kind === 'int' ? comptimeInt(constant.value) : constant?.kind === 'float' ? comptimeFloat(constant.value) : this.exprTypes.get(given)
         if (own) this.flowInto(v, given, own)
       } else if (fields?.[i]) {
@@ -10666,7 +10678,17 @@ class CheckContext {
   // checked at runtime.
   inferSlice(expr: AST.SliceExpr): ResolvedType {
     // A fixed array in memory is ranged where it is there, as a *[N]T.
-    const ranged = this.reachInPlace(expr.object, this.inferExpr(expr.object))
+    // (if let and ?? check the range, not an index the row is read at:
+    // xs[i][..] ?? "" still needs i in range)
+    const resolvable = this.insideIfLetCondition
+    this.insideIfLetCondition = false
+    let object: ResolvedType
+    try {
+      object = this.inferExpr(expr.object)
+    } finally {
+      this.insideIfLetCondition = resolvable
+    }
+    const ranged = this.reachInPlace(expr.object, object)
     const objType = unwrap(this.resolvedFirst(expr.span.start, ranged, 'take a range of'))
     // A bound is what an index is: an integer of at most 32 bits, signed or
     // not. A negative one is, as an unsigned number, past any length.
@@ -15887,7 +15909,7 @@ function plainPointerIn(t: ResolvedType, seen = new Set<ResolvedType>()): Resolv
     }
     return null
   }
-  if (u.kind === 'array' && isValueArray(u)) return plainPointerIn(u.element, seen)
+  if (u.kind === 'array' && isValueArray(u)) return u.sizes?.some((n) => n === 0) ? null : plainPointerIn(u.element, seen)
   if (u.kind === 'enum') {
     for (const f of u.variants[0]?.fields ?? []) {
       const found = plainPointerIn(f.type, seen)
