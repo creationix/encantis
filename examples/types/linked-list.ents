@@ -10,7 +10,7 @@ type Odd = (even: ?*Even, v: u32)
 
 // The sum of the values from h to the end of the list.
 export func sum(h: ?*Node) -> u32 {
-  let total: u32 = 0
+  let total = 0                   // a u32: it is returned as one
   loop {
     if let n = h {
       total += n.v

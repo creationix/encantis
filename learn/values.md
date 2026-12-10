@@ -55,7 +55,7 @@ test "literals" {
 }
 ```
 
-`def` names a constant. It's pasted in at each use, so it costs nothing and takes the type of whatever it's used as. Hexadecimal, binary and octal literals start with `0x`, `0b` and `0o`. There are no digit separators: `1_000` is a syntax error.
+`def` names a constant. It's pasted in at each use, so it costs nothing and takes the type of whatever it's used as. Hexadecimal and binary literals start with `0x` and `0b`. There are no digit separators: `1_000` is a syntax error.
 
 A character in single quotes is its number: `'a'` is 97, and `'\n'` is 10. A string in double quotes is bytes in memory, which the [memory chapter](memory.md) covers.
 
@@ -122,12 +122,12 @@ test "between" {
 
 ## Variables
 
-`let` declares a variable in a function. It has a type, written or taken from its value, and it can be changed. It always takes a value where it's declared.
+`let` declares a variable in a function. It has a type, and it can be changed. It always takes a value where it's declared. The type is written, `let total: u32 = 0`, or the compiler works it out: a variable of anything but a number has its value's type, and a number takes the widest type the places it goes to accept (an argument, a return, a typed variable), or else the type of what is put into it. Below, `total` is returned as a `u32`, so it is one, and `i` is added to `total`, so it is a `u32` too. An operator's result never decides its operands' type: `i <= n` says nothing about `i`.
 
 ```ents
 func sum_to(n: u32) -> u32 {
-  let total: u32 = 0
-  let i = 0:u32
+  let total = 0
+  let i = 0
   while i <= n {
     total += i
     i += 1

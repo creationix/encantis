@@ -3347,8 +3347,9 @@ describe('module codegen', () => {
       global count: u32 = 1:u32 << 8
       global zero: f64 = 0.0 * -1.0
     `)
-    expect(wat).toContain('(global $real (mut f64) (f64.const 3.5))')
-    expect(wat).toContain('(global $third (mut f32) (f32.const 0.3333333432674408))')
+    // Integer constants stay integers: 7 / 2 is 3, 1 / 3 is 0
+    expect(wat).toContain('(global $real (mut f64) (f64.const 3))')
+    expect(wat).toContain('(global $third (mut f32) (f32.const 0))')
     expect(wat).toContain('(global $byte (mut i32) (i32.const 255))')
     expect(wat).toContain('(global $word (mut i64) (i64.const 4294967295))')
     expect(wat).toContain('(global $count (mut i32) (i32.const 256))')
@@ -4808,7 +4809,7 @@ describe('values of literals laid out in memory', () => {
       data xs: *[3]i32 = [1 + 1, k * 2, -3]
       data ys: *[4]u32 = [sizeof(u16), k + 1, 1 << 3, ~0]
       data tt: *[2][2]u32 = [[sizeof(u64), k * 2], [~0, 3]]
-      data fs: *[2]f32 = [1 / 4, k * 0.5]
+      data fs: *[2]f32 = [1.0 / 4, k * 0.5]
       func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
       func gen(comptime T: type) -> u32 {
         let m: *[2][2]u32 = &[[sizeof(T), 1], [2, sizeof(Pair(T, T))]]

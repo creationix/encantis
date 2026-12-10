@@ -1523,7 +1523,10 @@ class CheckContext {
   private readonly zeroDivisionsTold = new Set<AST.BinaryExpr>()
   refuseZeroDivisors(): void {
     for (const expr of this.constantZeroDivisions) {
-      const type = this.coercions.get(expr) ?? this.exprTypes.get(expr)
+      // (the type it is computed in: an integer one where it is then given
+      // as a float, since integer constants stay integers)
+      const own = this.exprTypes.get(expr)
+      const type = own && !isComptimeNumber(unwrap(own)) ? own : this.coercions.get(expr) ?? own
       if (!type || !isInteger(type) || this.zeroDivisionsTold.has(expr)) continue
       // Where it is refused already (a comptime argument that divides by zero)
       if (this.errors.some((e) => e.offset >= expr.span.start && e.offset <= expr.span.end)) continue
@@ -1736,6 +1739,13 @@ class CheckContext {
   // How many looks are open (see untraced), and of them how many are attempts
   // (see attempt)
   looking = 0
+  // The variables whose types are inferred in the body being checked, what
+  // flows into and out of them (checkFuncBody), and the types they are
+  // checked with
+  private flow: Flow | null = null
+  private pins: Map<number, ResolvedType> | null = null
+  // Set where an argument decides a type parameter, which is no typed site
+  private noBounds = 0
   attempting = 0
 
   // The elements of terminated arrays written while the module's types are
@@ -4555,6 +4565,11 @@ class CheckContext {
   }
 
   checkTestDecl(decl: AST.TestDecl, group: { name: string; scope: Scope; vars: Set<string> } | null = null): void {
+    // Its variables' types are settled as a function's are
+    this.settlingTypes(decl.children.filter((item) => STATEMENT_KINDS.has(item.kind)), () => this.checkTestDeclOnce(decl, group))
+  }
+
+  private checkTestDeclOnce(decl: AST.TestDecl, group: { name: string; scope: Scope; vars: Set<string> } | null): void {
     // A test nested in a group sees what the group declares, and not its
     // variables: the group's statements are never run (12.3, N36).
     const around: Scope = group
@@ -4687,7 +4702,57 @@ class CheckContext {
   // `nested`: a function declared in a body, checked where it stands with
   // the scope there around it (N1, N10). `path`: the name the output gives a
   // function of a test (see FuncFrame.path).
+  // A body is checked with the types of its variables settled (type-system
+  // §5.2, §5.14, §5.15): each `let` with no type that holds a number takes
+  // the widest type its typed uses accept, where that holds what flows into
+  // it, else the least type that holds what flows into it. The body is
+  // checked with each variable at the type it had in the check before, and
+  // what flowed into and out of each is noted; where a variable comes out
+  // of another type, the check is taken back and made again with the new
+  // types. Most bodies are checked once.
   checkFuncBody(decl: AST.FuncDecl, nested: NestedFunc | null = null, path?: string): void {
+    if (nested) this.checkFuncBodyOnce(decl, nested, path)
+    else this.settlingTypes(decl.body, () => this.checkFuncBodyOnce(decl, nested, path))
+  }
+
+  private settlingTypes(body: unknown, check: () => void): void {
+    if (this.flow || !untypedLetIn(body)) {
+      check()
+      return
+    }
+    let pins = new Map<number, ResolvedType>()
+    const marks = literalMarks(body, () => false)
+    for (let round = 0; ; round++) {
+      let settled = false
+      this.withoutNames(() => {
+        const flow: Flow = { vars: new Map(), of: new Map() }
+        const prevFlow = this.flow
+        const prevPins = this.pins
+        this.flow = flow
+        this.pins = pins
+        try {
+          check()
+        } finally {
+          this.flow = prevFlow
+          this.pins = prevPins
+        }
+        const solved = solveFlow(flow, (types) => this.concretize(this.unifyTypes(types)))
+        settled = round === 3 || [...flow.vars.values()].every((v) => typeEquals(solved.get(v.at) ?? v.given, v.given))
+        pins = solved
+        // The last check is kept, with the conflicts it found said
+        if (settled) this.flowConflicts(flow, solved)
+        return settled
+      })
+      if (settled) return
+      for (const { node, marks: m } of marks) {
+        delete node.mut
+        delete node.dataId
+        Object.assign(node, m)
+      }
+    }
+  }
+
+  private checkFuncBodyOnce(decl: AST.FuncDecl, nested: NestedFunc | null = null, path?: string): void {
     const inst = !nested && this.currentInstance?.decl === decl ? this.currentInstance : null
     const shownName = inst ? inst.of.ident : decl.ident
     const frame = {
@@ -5077,7 +5142,11 @@ class CheckContext {
         // (checkMutability looks at the target again: still the write.)
         this.checkMutability(stmt.target, stmt.span.start)
         this.writingTo = null
-        if (targetType && stmt.op === '=') {
+        const into = this.flowVarOf(stmt.target)
+        if (targetType && stmt.op === '=' && into) {
+          // What is assigned to an inferred variable flows into it
+          this.flowAssign(into, stmt.value, targetType)
+        } else if (targetType && stmt.op === '=') {
           this.checkExpr(stmt.value, targetType)
         } else if (targetType) {
           this.checkCompoundAssignment(stmt, targetType)
@@ -5280,7 +5349,9 @@ class CheckContext {
       return
     }
     const reported = this.errorsReported
-    this.checkExpr(stmt.value, targetType)
+    const into = SHIFT_OPS.has(op) ? null : this.flowVarOf(stmt.target)
+    if (into) this.flowAssign(into, stmt.value, targetType)
+    else this.checkExpr(stmt.value, targetType)
     // An integer division by the constant 0 always traps (#226)
     if ((op === '/' || op === '%') && !isFloat(target) && this.errorsReported === reported) {
       const divisor = this.evalComptimeExpr(stmt.value)
@@ -5381,11 +5452,30 @@ class CheckContext {
       if (valueType.kind === 'comptime_list' && valueType.elements.length === 0) {
         this.error(stmt.value.span.start, 'cannot infer element type of empty array literal')
       }
-      // Concretize comptime types for variables
-      type = this.concretize(valueType)
-      this.settleLiteral(stmt.value, type)
-      // A constant initializer takes the variable's type, down to its literals.
-      this.typeDefault(stmt.value, type, valueType)
+      // A variable of a number takes the type its uses settled on
+      // (checkFuncBody), as if it were written
+      const named = stmt.pattern.kind === 'IdentPattern' && stmt.pattern.name !== '_' ? stmt.pattern : null
+      const pin = named && this.looking === 0 ? this.pins?.get(named.span.start) : undefined
+      const own = this.concretize(valueType)
+      if (pin && (plainNumber(own) || isComptimeNumber(unwrap(valueType)))) {
+        type = pin
+        this.coerce(stmt.value, valueType, pin)
+      } else {
+        // Concretize comptime types for variables
+        type = own
+        this.settleLiteral(stmt.value, type)
+        // A constant initializer takes the variable's type, down to its literals.
+        this.typeDefault(stmt.value, type, valueType)
+      }
+      if (named && this.flow && this.looking === 0 && plainNumber(type)) {
+        const v: FlowVar = { name: named.name, at: named.span.start, given: type, lits: [], lows: [], ups: [], from: [], misfits: [] }
+        this.flowInto(v, stmt.value, valueType)
+        this.flow.vars.set(v.at, v)
+        this.bindPattern(stmt.pattern, type)
+        const sym = this.lookup(named.name)
+        if (sym) this.flow.of.set(sym, v.at)
+        return
+      }
     }
     // The variable is held by value: said where its type is written, or else
     // at the variable
@@ -5395,6 +5485,81 @@ class CheckContext {
 
     // Add bindings from pattern and record types
     this.bindPattern(stmt.pattern, type)
+  }
+
+  // The inferred variable an expression names, by itself (in parentheses too)
+  private flowVarOf(expr: AST.Expr | AST.LValue): FlowVar | null {
+    if (!this.flow || this.looking > 0) return null
+    const e = expr.kind === 'IdentPattern' ? expr : ungrouped(expr as AST.Expr)
+    if (e.kind !== 'IdentExpr' && e.kind !== 'IdentPattern') return null
+    const sym = this.lookup(e.name)
+    const at = sym && this.flow.of.get(sym)
+    return at === undefined || at === null ? null : (this.flow.vars.get(at) ?? null)
+  }
+
+  // A value flows into an inferred variable: its value, an assignment, a
+  // compound assignment. `own` is the value's type by itself.
+  private flowInto(v: FlowVar, value: AST.Expr, own: ResolvedType): void {
+    const at = value.span.start
+    // A refused value says nothing of the variable
+    if (own === RECOVERY) {
+      v.refused = true
+      return
+    }
+    const from = this.flowVarOf(value)
+    if (from) v.from.push({ v: from.at, at })
+    else if (isComptimeNumber(unwrap(own))) v.lits.push({ type: unwrap(own), at })
+    else if (plainNumber(own)) v.lows.push({ type: stripMax(own), at })
+    else if (unwrap(own).kind === 'primitive' && isInteger(unwrap(own))) v.lows.push({ type: stripMax(own), at })
+  }
+
+  // A value assigned or added to an inferred variable: checked against the
+  // variable's type as it stands, and noted as flowing into it
+  private flowAssign(v: FlowVar, value: AST.Expr, targetType: ResolvedType): void {
+    const own = this.inferExpr(value)
+    this.flowInto(v, value, own)
+    this.coerce(value, own, targetType)
+  }
+
+  // Where a variable is given at a typed site: an upper bound on its type.
+  // Gives true where its type does not fit, which is said once the body is
+  // settled (flowConflicts), in place of the error the site would give.
+  private flowOut(expr: AST.Expr, expected: ResolvedType): boolean {
+    if (this.noBounds > 0) return false
+    const v = this.flowVarOf(expr)
+    if (!v || !plainNumber(expected)) return false
+    const bound = { type: stripMax(expected), at: expr.span.start }
+    v.ups.push(bound)
+    if (v.refused || typeAssignable(expected, v.given)) return false
+    v.misfits.push(bound)
+    this.inferExpr(expr)
+    const type = v.given
+    this.exprTypes.set(expr, type)
+    if (ungrouped(expr) !== expr) this.exprTypes.set(ungrouped(expr), type)
+    return true
+  }
+
+  // The typed sites an inferred variable's type did not fit:
+  // "`v` takes a u16 at 3:5, but goes to a u8 at 5:3"
+  private flowConflicts(flow: Flow, solved: Map<number, ResolvedType>): void {
+    const where = (at: number) => (this.source ? ` at ${lineAndColumn(this.source, at % INSTANCE_STRIDE)}` : '')
+    const article = (t: ResolvedType) => (t.kind === 'comptime_int' || t.kind === 'comptime_float' ? '' : /^[if]\d/.test(typeToString(t)) ? 'an ' : 'a ')
+    for (const v of flow.vars.values()) {
+      if (v.misfits.length === 0) continue
+      const type = solved.get(v.at) ?? v.given
+      for (const misfit of v.misfits) {
+        // What made it too wide for the site: a type or a constant that
+        // flows into it and is no value of the site's type
+        const lows = [...v.lows, ...v.from.map((f) => ({ type: solved.get(f.v) ?? type, at: f.at }))]
+        const reason = lows.find((l) => !typeAssignable(misfit.type, l.type)) ?? lows.find((l) => typeEquals(l.type, type))
+        // A constant's default type is said as a type is
+        if (!reason) {
+          this.error(misfit.at, `cannot assign ${typeToString(type)} to ${typeToString(misfit.type)}`)
+          continue
+        }
+        this.error(misfit.at, `'${v.name}' takes ${article(reason.type)}${typeToString(reason.type)}${where(reason.at)}, but goes to ${article(misfit.type)}${typeToString(misfit.type)}${where(misfit.at)}`)
+      }
+    }
   }
 
   // The global imported from the host that an assignment's target is, or a
@@ -6875,6 +7040,8 @@ class CheckContext {
   // This allows comptime types to resolve based on context
   // Optional errorContext is prepended to error messages (e.g., "argument 1: ")
   checkExpr(expr: AST.Expr, expected: ResolvedType, errorContext?: string): ResolvedType {
+    // An inferred variable given at a typed site (checkFuncBody)
+    if (this.flow && this.flowOut(expr, expected)) return expected
     const type = this.checkExprInner(expr, expected, errorContext)
     // A plain pointer given for a ?*T gains its flag, whichever way it was
     // checked (a literal laid out for it too): codegen converts it.
@@ -9594,6 +9761,11 @@ class CheckContext {
           if (!done || !typeEquals(done, elementType)) this.coerce(element, type, elementType, prefix)
         }
       }
+    } else if ((from.kind === 'tuple' || (from.kind === 'array' && isValueArray(from))) && (to.kind === 'tuple' || (to.kind === 'array' && isValueArray(to))) && !typeAssignable(fitting, expected)) {
+      // A struct, tuple or array value is not widened (type-system.md
+      // §5.2): its fields are its type's, exactly. A literal is converted
+      // element by element (above).
+      this.error(expr.span.start, `${prefix}cannot convert ${typeToString(actual)} to ${typeToString(expected)} implicitly: convert its fields`)
     } else if (!sameRepresentation(unwrap(fitting), to)) {
       // Any other struct or tuple value is several wasm values already on
       // the stack: its fields can't be widened in place. An array held in
@@ -9657,6 +9829,19 @@ class CheckContext {
   // the comptime type of an enclosing constant expression; `actual` is the
   // comptime type the expression was inferred as.
   private typeConstant(expr: AST.Expr, type: ResolvedType, actual: ResolvedType, checkLiterals = true): void {
+    // Integer constants stay integers (2.10): an operator on integer
+    // constants is integer arithmetic, done in the default type that holds
+    // its value and each step, and the result then meets the float type
+    // whole: where an f64 is wanted, 7 / 2 is 3, converted to 3.0.
+    if (expr.kind === 'BinaryExpr' && unwrap(actual).kind === 'comptime_int' && type.kind === 'comptime_float') return
+    if (expr.kind === 'BinaryExpr' && unwrap(actual).kind === 'comptime_int' && isFloat(unwrap(type)) && !isComptimeNumber(unwrap(type))) {
+      if (!typeAssignable(type, actual)) this.error(expr.span.start, `cannot assign ${typeToString(actual)} to ${typeToString(type)}`)
+      const own = this.concretize(actual)
+      this.typeDefault(expr, own, actual)
+      this.exprTypes.set(expr, own)
+      this.coercions.set(expr, type)
+      return
+    }
     const again = (inner: AST.Expr, check = checkLiterals) => {
       const innerType = this.exprTypes.get(inner)
       if (innerType && isComptimeNumber(unwrap(innerType))) this.typeConstant(inner, type, innerType, check)
@@ -12314,10 +12499,16 @@ class CheckContext {
     // Every other argument is an ordinary argument of the instance.
     const sig = sym.owner.signatureAs(inst, args)
     const runtimeArgs: AST.Arg[] = []
-    for (const { param, arg, index } of pairs) {
-      if (param.comptime) continue
-      this.checkExpr(arg, sig.params[runtimeArgs.length].type, this.place(expr, index))
-      runtimeArgs.push(expr.args[index])
+    // (an argument may have decided a type parameter: no typed site)
+    this.noBounds++
+    try {
+      for (const { param, arg, index } of pairs) {
+        if (param.comptime) continue
+        this.checkExpr(arg, sig.params[runtimeArgs.length].type, this.place(expr, index))
+        runtimeArgs.push(expr.args[index])
+      }
+    } finally {
+      this.noBounds--
     }
 
     // The arguments are the written call's own nodes, so the types and
@@ -13086,47 +13277,60 @@ class CheckContext {
   // was: the look adds to them only (a Map and a Set keep the order things
   // are added in), and what it added is of no code (codegen reads them as
   // the program's: the types of usesMemory, the literals settleLiterals lays out).
-  private onlyNames(look: () => void, names = true): void {
+  // A look that returns true is kept whole instead: what it did stands
+  // (a function body checked once its variables' types are settled, see
+  // checkFuncBody).
+  private onlyNames(look: () => void | boolean, names = true): void {
     // What names are, kept; and the scratch of one application of a generic
     // type, cleared at the next (applyMade), which nothing reads after it
     const kept = new Set<unknown>(names ? [this.references, this.symbolRefs, this.fieldDecls, this.firstUses, this.varFrames, this.applyMade, this.fieldUses] : [this.applyMade])
     type Table = Map<unknown, unknown> | Set<unknown> | unknown[]
     // Each Map and Set notes the keys the look adds to it, which are taken
     // out after it: as many as it added, not as many as the table holds.
-    const tables: { name: string; table: Table; size: number; added: unknown[]; before?: unknown[] }[] = []
+    const tables: { name: string; table: Table; size: number; added: unknown[]; before?: unknown[]; own?: PropertyDescriptor }[] = []
     const entries = (table: Table): unknown[] => (Array.isArray(table) ? [...table] : [...table.entries()].flat())
     for (const [name, value] of Object.entries(this)) {
       if (kept.has(value)) continue
       if (!(value instanceof Map || value instanceof Set || Array.isArray(value))) continue
       const added: unknown[] = []
+      // A look inside a look: the outer one notes what this one adds too
+      const own = value instanceof Map ? Object.getOwnPropertyDescriptor(value, 'set') : value instanceof Set ? Object.getOwnPropertyDescriptor(value, 'add') : undefined
       if (value instanceof Map) {
+        const set = (value.set as (key: unknown, v: unknown) => typeof value).bind(value)
         value.set = (key: unknown, v: unknown) => {
           if (!value.has(key)) added.push(key)
-          return Map.prototype.set.call(value, key, v) as typeof value
+          return set(key, v)
         }
       } else if (value instanceof Set) {
+        const add = (value.add as (key: unknown) => typeof value).bind(value)
         value.add = (key: unknown) => {
           if (!value.has(key)) added.push(key)
-          return Set.prototype.add.call(value, key) as typeof value
+          return add(key)
         }
       }
       const size = Array.isArray(value) ? value.length : value.size
-      tables.push({ name, table: value, size, added, ...(lookChecks.appendOnly ? { before: entries(value) } : {}) })
+      tables.push({ name, table: value, size, added, own, ...(lookChecks.appendOnly ? { before: entries(value) } : {}) })
     }
     let changed: string | null = null
     const outer = probeMarks
     probeMarks = []
+    let keep = false
     try {
-      look()
+      keep = look() === true
     } finally {
       // What it made in any module's context, the last first
       const marks = probeMarks
       probeMarks = outer
-      for (const undo of marks.reverse()) undo()
-      lookChecks.taken += marks.length
-      for (const { name, table, size, added, before } of tables) {
-        if (table instanceof Map) delete (table as { set?: unknown }).set
-        else if (table instanceof Set) delete (table as { add?: unknown }).add
+      if (keep) outer?.push(...marks)
+      else for (const undo of marks.reverse()) undo()
+      if (!keep) lookChecks.taken += marks.length
+      for (const { name, table, size, added, before, own } of tables) {
+        const method = table instanceof Map ? 'set' : 'add'
+        if (!Array.isArray(table)) {
+          if (own) Object.defineProperty(table, method, own)
+          else delete (table as { set?: unknown; add?: unknown })[method]
+        }
+        if (keep) continue
         // That the look only added to it, where the tests ask (lookChecks)
         if (before) {
           const now = entries(table)
@@ -15300,6 +15504,107 @@ export const blockWork = { ended: 0, walked: 0 }
 
 // The marks the checker leaves on the literals of an expression (that it is
 // writable data, and which data entry it is), to put them back as they were.
+// What flows into and out of the variables of one function body whose
+// type is inferred (type-system.md §5.2, §5.14, §5.15): a `let` with no
+// type that holds a number. Each is known by the offset of its name.
+type FlowBound = { type: ResolvedType; at: number }
+type FlowVar = {
+  name: string
+  at: number
+  // The type the variable was checked with
+  given: ResolvedType
+  // Constants given it, which only have to fit its type
+  lits: FlowBound[]
+  // Types that flow into it: its value, what is assigned and added to it
+  lows: FlowBound[]
+  // Types it flows into at a typed site: an argument, a return, a typed
+  // let, a store into a typed place
+  ups: FlowBound[]
+  // Variables that flow into it, `let b = a`, `b = a`: a's solution is a
+  // lower bound of b, and b's upper bounds are a's too
+  from: { v: number; at: number }[]
+  // Typed sites its type did not fit, said once the body is settled
+  misfits: FlowBound[]
+  // A value refused where it flows in: nothing more is said of it
+  refused?: true
+}
+type Flow = { vars: Map<number, FlowVar>; of: Map<Symbol, number> }
+
+// A plain number type: what an inferred variable can be
+function plainNumber(t: ResolvedType): boolean {
+  const u = unwrap(t)
+  return u.kind === 'primitive' && u.max === undefined && (isInteger(u) || isFloat(u))
+}
+
+// a ≤ b: a widens to b in one step of the number chains, integer to float
+// included (a typed site converts it)
+const numberWidens = (a: ResolvedType, b: ResolvedType): boolean => typeEquals(unwrap(a), unwrap(b)) || typeAssignable(b, a)
+const sameFamily = (a: ResolvedType, b: ResolvedType): boolean => isFloat(unwrap(a)) === isFloat(unwrap(b))
+
+// Whether a body declares a variable with no type, so that its type is
+// inferred from its uses
+function untypedLetIn(body: unknown, seen = new Set<object>()): boolean {
+  if (body === null || typeof body !== 'object' || body instanceof Uint8Array || seen.has(body)) return false
+  seen.add(body)
+  if (Array.isArray(body)) return body.some((e) => untypedLetIn(e, seen))
+  const node = body as AST.LetStmt
+  if (node.kind === 'LetStmt' && !node.type && node.pattern.kind === 'IdentPattern') return true
+  return Object.entries(body).some(([key, value]) => key !== 'span' && untypedLetIn(value, seen))
+}
+
+// The type of each variable of a flow: the greatest lower bound of its upper
+// bounds where that holds every type that flows into it and fits its
+// constants; else the least upper bound of what flows into it, of the same
+// kind (integers or floats) and one of those types; with only constants, the
+// constants' default. Upper bounds flow back along `let b = a` and `b = a`,
+// and each variable's solution forward. `defaults` gives the default of
+// constants. A variable whose types meet at no type keeps the type it had.
+function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType): Map<number, ResolvedType> {
+  const vars = [...flow.vars.values()]
+  const ups = new Map<number, FlowBound[]>(vars.map((v) => [v.at, [...v.ups]]))
+  for (let changed = true; changed; ) {
+    changed = false
+    for (const v of vars) {
+      for (const { v: from } of v.from) {
+        const into = ups.get(from)
+        if (!into) continue
+        for (const u of ups.get(v.at) ?? []) {
+          if (!into.includes(u)) {
+            into.push(u)
+            changed = true
+          }
+        }
+      }
+    }
+  }
+  const solved = new Map<number, ResolvedType>()
+  const fits = (lits: FlowBound[], t: ResolvedType) => lits.every((l) => typeAssignable(t, l.type))
+  const choose = (v: FlowVar): ResolvedType => {
+    const lows = [...v.lows.map((b) => b.type), ...v.from.flatMap((f) => solved.get(f.v) ?? [])]
+    const upper = (ups.get(v.at) ?? []).map((b) => b.type)
+    const least = upper.find((u) => upper.every((w) => numberWidens(u, w)))
+    if (least && plainNumber(least) && lows.every((l) => numberWidens(l, least) && sameFamily(l, least)) && fits(v.lits, least)) return stripMax(least)
+    if (lows.length > 0) {
+      const most = lows.find((l) => lows.every((k) => numberWidens(k, l) && sameFamily(k, l)))
+      return most ? stripMax(most) : v.given
+    }
+    return v.lits.length > 0 ? defaults(v.lits.map((l) => l.type)) : v.given
+  }
+  for (let round = 0; round <= vars.length + 1; round++) {
+    let changed = false
+    for (const v of vars) {
+      const t = choose(v)
+      const before = solved.get(v.at)
+      if (!before || !typeEquals(before, t)) {
+        solved.set(v.at, t)
+        changed = true
+      }
+    }
+    if (!changed) break
+  }
+  return solved
+}
+
 type LiteralMarks = { mut?: boolean; dataId?: number }
 function literalMarks(node: unknown, skip: (call: AST.CallExpr) => boolean, found: { node: LiteralMarks; marks: LiteralMarks }[] = []) {
   if (Array.isArray(node)) {
