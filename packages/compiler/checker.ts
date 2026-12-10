@@ -5751,6 +5751,46 @@ class CheckContext {
     }
   }
 
+  // The arguments of a call of a generic whose result is the type parameter
+  // they are of (`id(c)`, `add(c, 1)` with `-> T`): its result is computed
+  // from them in their type
+  private genericCarrying(call: AST.CallExpr): AST.Expr[] {
+    if (call.callee.kind !== 'IdentExpr') return []
+    const sym = this.lookup(call.callee.name)
+    if (sym?.kind !== 'generic') return []
+    const sig = sym.decl.signature
+    const output = sig.output
+    if (output.kind !== 'TypeRef') return []
+    const fields = sig.input.kind === 'CompositeType' ? sig.input.fields : []
+    const param = fields.find((f) => f.comptime && f.ident === output.name)
+    if (!param) return []
+    const given = call.args.length === fields.length ? fields : fields.filter((f) => !f.comptime)
+    const out: AST.Expr[] = []
+    for (const [i, arg] of call.args.entries()) {
+      const f = arg.name ? given.find((g) => g.ident === arg.name) : given[i]
+      if (f && !f.comptime && f.type.kind === 'TypeRef' && f.type.name === output.name && arg.value) out.push(arg.value)
+    }
+    return out
+  }
+
+  // A call of a generic computes with the variables it carries as an
+  // operator that grows them may (genericCarrying): counted as `+` is
+  private flowGenericCall(call: AST.CallExpr): void {
+    if (!this.flow || this.looking > 0) return
+    const args = this.genericCarrying(call)
+    if (args.length === 0) return
+    const name = (call.callee as AST.IdentExpr).name
+    for (const arg of args) {
+      const others = args.filter((a) => a !== arg)
+      const otherConst = others.length > 0 && others.every((a) => isComptimeNumber(unwrap(this.exprTypes.get(a) ?? VOID)))
+      const otherVars = others.flatMap((a) => this.carriedVars(a).map((u) => u.at))
+      for (const v of this.carriedVars(arg)) {
+        if (!v.ops) v.ops = []
+        v.ops.push({ op: `${name}(...)`, at: call.span.start, otherConst, otherVars, grows: true })
+      }
+    }
+  }
+
   // The inferred variables whose value an expression's value is computed
   // from in their own type: through the operators whose result is their
   // operands' type (`(c ^ 255) + 1` computes with c), and the branches of
@@ -5771,6 +5811,10 @@ class CheckContext {
       const v = this.flowVarOf(e)
       if (v) {
         if (!out.includes(v)) out.push(v)
+        return
+      }
+      if (e.kind === 'CallExpr') {
+        for (const arg of this.genericCarrying(e)) walk(arg)
         return
       }
       if (e.kind === 'UnaryExpr' && (e.op === '-' || e.op === '~')) walk(e.operand)
@@ -8394,6 +8438,12 @@ class CheckContext {
   // attempt, which keeps nothing of a failure but that it was one. Only a
   // look is cut short: what the check records, it records.
   inferCall(expr: AST.CallExpr): ResolvedType {
+    const type = this.inferCallOnly(expr)
+    this.flowGenericCall(expr)
+    return type
+  }
+
+  private inferCallOnly(expr: AST.CallExpr): ResolvedType {
     if (this.looking) {
       const settled = this.settled.get(expr)
       if (settled) return settled
@@ -16094,7 +16144,7 @@ type FlowVar = {
   // (`unary`: `-v`, `~v`, which always count; a binary one counts where the
   // variable is reassigned, or where its other operand is untyped too: a
   // constant, `otherConst`, or a variable of constants, `otherVars`)
-  ops?: { op: string; at: number; unary?: true; otherConst?: boolean; otherVars?: number[] }[]
+  ops?: { op: string; at: number; unary?: true; otherConst?: boolean; otherVars?: number[]; grows?: true }[]
   // Assigned to after its let
   reassigned?: true
   // An operand's type it could not take, and why (solveFlow)
@@ -16147,7 +16197,7 @@ function valuesOutside(v: FlowVar, t: ResolvedType, lits: FlowBound[], untyped: 
   const ops = (v.ops ?? []).filter((o) => o.unary || v.reassigned || o.otherConst || o.otherVars?.some(untyped))
   const negated = !isSigned(p) ? ops.find((o) => o.op === '-' || o.op === '~') : undefined
   if (negated) return { at: negated.at, what: `is computed with '${negated.op}'` }
-  const grows = (intBitWidth(p) ?? 32) < 32 ? ops.find((o) => GROWING_OPS.has(o.op)) : undefined
+  const grows = (intBitWidth(p) ?? 32) < 32 ? ops.find((o) => o.grows || GROWING_OPS.has(o.op)) : undefined
   if (grows) return { at: grows.at, what: `is computed with '${grows.op}'` }
   return null
 }
@@ -16251,7 +16301,7 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     const join = operands.find((o) => operands.every((k) => numberWidens(k.type, o.type) && sameFamily(k.type, o.type))) ?? operands[0]
     const why = valuesOutside(v, join.type, constantsOf(v), (at) => {
       const u = byAt.get(at)
-      return !!u && u !== v && u.lows.length === 0 && !u.from.some((f) => typed.has(f.v))
+      return !!u && holdsConstants(u)
     })
     if (why) {
       v.unmet = { type: join.type, at: join.at, why }
@@ -16264,6 +16314,16 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // constants: a default is never a type that flows on (a cycle of copies
   // keeps no i32 its one typed input does not give it)
   const byAt = new Map(vars.map((v) => [v.at, v]))
+  // A variable no type flows into, by itself or through the variables that
+  // flow into it (an operand's type it may take is no type flowing in)
+  const holdsConstants = (v: FlowVar, seen = new Set<number>()): boolean => {
+    if (seen.has(v.at)) return true
+    seen.add(v.at)
+    return v.lows.length === 0 && v.from.every((f) => {
+      const u = byAt.get(f.v)
+      return !!u && holdsConstants(u, seen)
+    })
+  }
   const constantsOf = (v: FlowVar, seen = new Set<number>()): FlowBound[] => {
     if (seen.has(v.at)) return []
     seen.add(v.at)

@@ -5081,6 +5081,11 @@ describe('inferred variables', () => {
     // and where it is an operand by a part of one
     expect(errs('func g(n: u64) -> bool {\n let v = 1\n return 0 - v < n\n}')).toEqual(["'v' holds only constants, but it is computed with '-', which a u64 it meets may not hold, so it is an i32: write its type"])
     expect(errs('func g(n: u32) -> bool {\n let v = 1\n return -v < n\n}')).toEqual(["'v' holds only constants, but it is computed with '-', which a u32 it meets may not hold, so it is an i32: write its type"])
+    // the variable itself as the other operand is untyped too
+    expect(errs('func h(x: u8) -> u8 {\n let k = 16\n return x / (k * k)\n}')).toEqual([`cannot assign i32 to u8: ${"'k' holds only constants, but it is computed with '*', which a u8 it meets may not hold, so it is an i32: write its type"}`])
+    expect(errs('func h(n: u32) -> bool {\n let v = 5\n return v - v - v < n\n}')).toEqual(["'v' holds only constants, but it is computed with '-', which a u32 it meets may not hold, so it is an i32: write its type"])
+    // a generic whose result is the variable's type computes with it
+    expect(errs('func add(comptime T: int, a: T, b: T) -> T => a + b\nfunc h(x: u8) -> u8 {\n let c = 0\n c = add(c, 1)\n return c + x\n}')).toEqual([`cannot assign i32 to u8: ${"'c' holds only constants, but it is computed with 'add(...)', which a u8 it meets may not hold, so it is an i32: write its type"}`])
     // a binary operator counts where the variable is reassigned, or its
     // other operand is untyped too: n - pad and x * k are of n's and x's type
     expect(errs('func h(n: u32) -> u32 {\n let pad = 4\n return n - pad\n}')).toEqual([])

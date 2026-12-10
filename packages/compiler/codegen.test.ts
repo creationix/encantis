@@ -5124,6 +5124,60 @@ test "paren" { assert paren() == 44 }
 `)).toEqual({ ran: ['typed', 'operand', 'paren'], failed: [] })
   })
 
+  test('a variable of constants as both operands, copied, or given to a generic keeps its values', async () => {
+    expect(await runTests(`
+func id(comptime T: type, v: T) -> T => v
+func add(comptime T: int, a: T, b: T) -> T => a + b
+func twice(x: u8) -> bool {
+  let a = 200
+  return a + a > x
+}
+func square(x: u8) -> bool {
+  let k = 16
+  return k * k > x
+}
+func shifted(x: u8) -> bool {
+  let s = 4
+  return s << s > x
+}
+func copied(x: u8) -> bool {
+  let a = 0
+  let b = 0
+  for i in 300 {
+    b = a + 1
+    a = b
+  }
+  return b > x
+}
+func typed_copy(x: u8, y: u8) -> bool {
+  let a = 100
+  if a < x { return false }
+  let b = a
+  let d = 200
+  return d + b > y
+}
+func through_id(x: u8) -> bool {
+  let c = 0
+  for i in 300 { c = id(c) + 1 }
+  return c > x
+}
+func through_add(x: u8) -> bool {
+  let c = 0
+  for i in 300 { c = add(c, 1) }
+  return c > x
+}
+test "round 5" {
+  assert twice(250)
+  assert square(5)
+  assert shifted(5)
+  assert copied(50)
+  assert typed_copy(5, 50)
+  assert through_id(50)
+  assert through_add(50)
+}
+`)).toEqual({ ran: ['round 5'], failed: [] })
+  })
+
   test('a variable of constants computed with through other operators keeps its values', async () => {
     expect(await runTests(`
 func a(x: u8) -> bool {
