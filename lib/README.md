@@ -92,7 +92,7 @@ Where an element goes is `(head + i) % n`, a `u32#n`: a remainder by a constant,
 
 ## fixedalloc.ents
 
-`fixedvec(n, T) -> *mut FixedVec(n, T)` and `ring(n, T) -> *mut Ring(n, T)`: an empty `FixedVec` or `Ring`, the header and the `n` elements in one allocation on the stack of `stack.ents`. They are in a file of their own so that `fixedvec.ents` and `ring.ents` import nothing: a program that holds its containers elsewhere (in `data`, or in memory of its own) gets none of the stack.
+`fixedvec(n, T) -> *mut FixedVec(n, T)` and `ring(n, T) -> *mut Ring(n, T)`: an empty `FixedVec` or `Ring`, the header and the `n` elements in one allocation on the stack of `stack.ents`, the elements at the next multiple of 8 after the header, so aligned for any `T`. They are in a file of their own so that `fixedvec.ents` and `ring.ents` import nothing: a program that holds its containers elsewhere (in `data`, or in memory of its own) gets none of the stack.
 
 ## bits.ents
 

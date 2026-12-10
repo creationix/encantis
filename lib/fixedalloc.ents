@@ -1,6 +1,8 @@
 // The containers of a fixed capacity, FixedVec(n, T) and Ring(n, T),
 // allocated on the stack of stack.ents: the header and the n elements in one
-// allocation, the elements right after the header.
+// allocation, the elements after the header at the next multiple of 8, so
+// aligned as any T is (an extern struct's address is checked where it
+// crosses to the host).
 //
 //   let scope = mark()
 //   defer reset(scope)
@@ -15,29 +17,35 @@ import "./stack" (
   "mark" func mark() -> u32
   "reset" func reset(m: u32)
   "alloc" func alloc(n: u32) -> u32
+  "extend" func extend(n: u32) -> u32
 )
 import "./fixedvec" "FixedVec" func FixedVec(comptime n: u32, comptime T: type) -> type
 import "./ring" "Ring" func Ring(comptime n: u32#2147483649, comptime T: type) -> type
 
+// Where elements go after a header of this many bytes: the next multiple of 8
+func after(header: u32) -> u32 => (header + 7) / 8 * 8
+
 // An empty FixedVec(n, T) of fixedvec.ents.
 export func fixedvec(comptime n: u32, comptime T: type) -> *mut FixedVec(n, T) {
-  let at = alloc(sizeof(FixedVec(n, T)) + n * sizeof(T))
+  let head = after(sizeof(FixedVec(n, T)))
+  let at = alloc(head + n * sizeof(T))
   let v = at as *mut FixedVec(n, T)
-  v.* = FixedVec(n, T)(0, (at + sizeof(FixedVec(n, T))) as *mut [n]T)
+  v.* = FixedVec(n, T)(0, (at + head) as *mut [n]T)
   return v
 }
 
 // An empty Ring(n, T) of ring.ents.
 export func ring(comptime n: u32, comptime T: type) -> *mut Ring(n, T) {
-  let at = alloc(sizeof(Ring(n, T)) + n * sizeof(T))
+  let head = after(sizeof(Ring(n, T)))
+  let at = alloc(head + n * sizeof(T))
   let r = at as *mut Ring(n, T)
-  r.* = Ring(n, T)(0, 0, (at + sizeof(Ring(n, T))) as *mut [n]T)
+  r.* = Ring(n, T)(0, 0, (at + head) as *mut [n]T)
   return r
 }
 
 type Pt = (x: i32, y: i32)
 
-test "a FixedVec: its elements lie right after the header" {
+test "a FixedVec: its elements lie right after its 8-byte header" {
   import "./fixedvec" (
     "push" func push(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T), x: T) -> bool
     "last" func last(comptime n: u32, comptime T: type, v: *FixedVec(n, T)) -> T
@@ -76,10 +84,26 @@ test "a Ring" {
   let scope = mark()
   defer reset(scope)
   let r = ring(3, u64)
-  assert (r.items as u32) == (r as u32) + sizeof(Ring(3, u64))
+  // The 12-byte header is followed by 4 bytes, so the elements are aligned
+  assert sizeof(Ring(3, u64)) == 12
+  assert (r.items as u32) == (r as u32) + 16
+  assert (r.items as u32) % 8 == 0
   for i in 7 {
     r.ring_push((i * i) as u64)
   }
   assert r.oldest(0) == 16
   assert r.newest() == 36
+}
+
+type Stat = extern (kind: u8, size: u64)
+
+test "the elements are aligned for an extern struct, which the host reads in place" {
+  let scope = mark()
+  defer reset(scope)
+  extend(4)
+  let r = ring(4, Stat)
+  let v = fixedvec(4, Stat)
+  assert (r.items as u32) % 8 == 0
+  assert (v.buf as u32) % 8 == 0
+  assert sizeof(Stat) == 16
 }
