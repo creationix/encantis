@@ -4732,12 +4732,14 @@ class CheckContext {
       return
     }
     let pins = new Map<number, ResolvedType>()
-    const receivers = new Map<number, ResolvedType>()
     const marks = literalMarks(body, () => false)
     for (let round = 0; ; round++) {
       let settled = false
       this.onlyNames(() => {
         const flow: Flow = { vars: new Map(), of: new Map() }
+        // (each check fixes each receiver anew, with the types the check
+        // before solved: never the first check's guesses)
+        const receivers = new Map<number, ResolvedType>()
         const prevFlow = this.flow
         const prevPins = this.pins
         const prevReceivers = this.receiverTypes
@@ -4752,7 +4754,7 @@ class CheckContext {
           this.receiverTypes = prevReceivers
         }
         const solved = solveFlow(flow, (types) => this.concretize(this.unifyTypes(types)), receivers)
-        settled = round >= flow.vars.size + 3 || [...flow.vars.values()].every((v) => v.exact || typeEquals(solved.get(v.at) ?? v.given, v.given))
+        settled = round >= flow.vars.size + 3 || [...flow.vars.values()].every((v) => v.exact || typeEquals(solved.get(v.at) ?? v.given, v.given)) && [...receivers].every(([at, t]) => typeEquals(t, pins.get(at) ?? t))
         pins = solved
         // The last check is kept, with the conflicts it found said
         if (settled) this.flowConflicts(flow, solved)
@@ -5588,7 +5590,7 @@ class CheckContext {
       const given = value.elements[i] ? argValue(value.elements[i]) : null
       if (!name || !given || !plainNumber(types[i])) continue
       const v: FlowVar = { name: name.name, at: name.span.start, given: types[i], lits: [], lows: [], ups: [], from: [], misfits: [] }
-      const at = isComptimeNumber(unwrap(this.peekOwn(given))) ? this.evalComptimeExpr(given) : null
+      const at = !typedIn(given) ? this.evalComptimeExpr(given) : null
       const elementOwn = at?.kind === 'int' ? comptimeInt(at.value) : at?.kind === 'float' ? comptimeFloat(at.value) : (this.exprTypes.get(given) ?? types[i])
       this.flowInto(v, given, this.coercions.has(given) ? ownTuple.fields[i].type : elementOwn)
       flow.vars.set(v.at, v)
@@ -5645,7 +5647,7 @@ class CheckContext {
         const given = elementOf(i)
         if (!name || !given || !plainNumber(types[i])) continue
         const v: FlowVar = { name: name.name, at: name.span.start, given: types[i], lits: [], lows: [], ups: [], from: [], misfits: [] }
-        const constant = isComptimeNumber(unwrap(this.peekOwn(given))) ? this.evalComptimeExpr(given) : null
+        const constant = !typedIn(given) ? this.evalComptimeExpr(given) : null
         const elementOwn = constant?.kind === 'int' ? comptimeInt(constant.value) : constant?.kind === 'float' ? comptimeFloat(constant.value) : (this.exprTypes.get(given) ?? types[i])
         this.flowInto(v, given, this.coercions.has(given) && !constant ? looked.fields[i].type : elementOwn)
         flow.vars.set(v.at, v)
@@ -5683,30 +5685,28 @@ class CheckContext {
     return true
   }
 
-  // The type an element of a tuple literal has by itself: a constant's, or
-  // the type it was given (`200 as u8`, `(1:u32)`)
-  private peekOwn(expr: AST.Expr): ResolvedType {
-    const e = ungrouped(expr)
-    if (e.kind === 'LiteralExpr') return this.inferLiteral(e)
-    if (e.kind === 'AnnotationExpr' || e.kind === 'CastExpr') return VOID
-    return this.peek(expr)
-  }
-
   // An inferred variable that is an operand of an operator meets the type
   // of the other, where that is a typed value: a variable of constants
   // takes it (`i < n`, solveFlow). A shift's operands are apart.
   private operandBounds(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType): void {
     if (!this.flow || this.looking > 0 || SHIFT_OPS.has(expr.op) || expr.op === '&&' || expr.op === '||') return
-    for (const [side, other] of [[expr.left, rightType], [expr.right, leftType]] as const) {
-      this.operandBound(side, other)
-    }
+    this.operandBound(expr.left, rightType, expr.right)
+    this.operandBound(expr.right, leftType, expr.left)
   }
 
-  private operandBound(side: AST.Expr, other: ResolvedType): void {
-    if (other === RECOVERY || !plainNumber(other) || isComptimeNumber(unwrap(other))) return
+  // `otherExpr`: the other operand, where it is written; an inferred
+  // variable bounds through what it settles on, never its first guess
+  private operandBound(side: AST.Expr, other: ResolvedType, otherExpr?: AST.Expr | FlowVar): void {
+    const otherVar = otherExpr && 'lits' in otherExpr ? otherExpr : otherExpr ? this.flowVarOf(otherExpr) : null
+    if (!otherVar && (other === RECOVERY || !plainNumber(other) || isComptimeNumber(unwrap(other)))) return
     for (const end of branchTails(side)) {
       const v = this.flowVarOf(end)
-      if (!v) continue
+      if (!v || v === otherVar) continue
+      if (otherVar) {
+        if (!v.operandVars) v.operandVars = []
+        v.operandVars.push({ v: otherVar.at, at: end.span.start })
+        continue
+      }
       if (!v.operands) v.operands = []
       v.operands.push({ type: stripMax(other), at: end.span.start })
     }
@@ -5749,10 +5749,25 @@ class CheckContext {
   // A value assigned or added to an inferred variable: checked against the
   // variable's type as it stands, and noted as flowing into it
   private flowAssign(v: FlowVar, value: AST.Expr, targetType: ResolvedType, op = false): void {
+    // `i = i + 1` is `i += 1`: the other operand flows in through the operator
+    const sum = ungrouped(value)
+    if (!op && sum.kind === 'BinaryExpr' && ARITHMETIC_OPS.has(sum.op)) {
+      const [self, other] = this.flowVarOf(sum.left) === v ? [sum.left, sum.right] : this.flowVarOf(sum.right) === v ? [sum.right, sum.left] : [null, null]
+      if (self && other) {
+        const own = this.inferExpr(value)
+        const constant = !typedIn(other) ? this.evalComptimeExpr(other) : null
+        const otherOwn = constant?.kind === 'int' ? comptimeInt(constant.value) : constant?.kind === 'float' ? comptimeFloat(constant.value) : (this.exprTypes.get(other) ?? own)
+        this.flowInto(v, other, otherOwn, true)
+        const fixed = this.receiverTypes?.get(v.at)
+        if (fixed && plainNumber(own) && !numberWidens(stripMax(own), fixed)) return
+        this.coerce(value, own, targetType)
+        return
+      }
+    }
     const own = this.inferExpr(value)
     this.flowInto(v, value, own, op)
     // (`total += i`: i meets total's type as an operand)
-    if (op) this.operandBound(value, v.given)
+    if (op) this.operandBound(value, v.given, v)
     // (one a receiver's fixed type does not hold is said once, at the end)
     const fixed = this.receiverTypes?.get(v.at)
     if (fixed && plainNumber(own) && !numberWidens(stripMax(own), fixed)) return
@@ -5793,7 +5808,7 @@ class CheckContext {
         if (wider && !v.refused) {
           this.error(wider.at, `'${v.name}' is ${article(v.receiver.type)}${typeToString(v.receiver.type)} where its method is called${where(v.receiver.at)}, and ${article(wider.type)}${typeToString(wider.type)} flows into it${where(wider.at)}: a receiver's type is fixed where the call stands, convert the value or write the variable's type`)
         }
-        continue
+        // (and where it goes to a site narrower than that type, below)
       }
       const wider = solved.get(v.at)
       if (v.exact && wider && !typeEquals(wider, v.given)) {
@@ -5905,7 +5920,7 @@ class CheckContext {
       if (literal.kind === 'TupleExpr' && !type) {
         const given = literal.elements[i] ? argValue(literal.elements[i]) : null
         if (!given) continue
-        const constant = isComptimeNumber(unwrap(this.peekOwn(given))) ? this.evalComptimeExpr(given) : null
+        const constant = !typedIn(given) ? this.evalComptimeExpr(given) : null
         const own = constant?.kind === 'int' ? comptimeInt(constant.value) : constant?.kind === 'float' ? comptimeFloat(constant.value) : this.exprTypes.get(given)
         if (own) this.flowInto(v, given, own)
       } else if (fields?.[i]) {
@@ -15939,6 +15954,9 @@ type FlowVar = {
   // The types of the typed operands it meets (`i < n`): a variable that
   // holds only constants takes their type (type-system.md §5.19)
   operands?: FlowBound[]
+  // The inferred variables among them: what they settle on, where a type
+  // decides it (never a default)
+  operandVars?: { v: number; at: number }[]
   // A value refused where it flows in: nothing more is said of it
   refused?: true
   // A method call's receiver: its type there, which nothing widens
@@ -15963,6 +15981,20 @@ function namesParameterOf(type: AST.Type, decl: AST.FuncDecl): boolean {
   }
   return walk(type)
 }
+
+// Whether an expression gives a part of itself a type (`200 as u8`,
+// `(1:u32)`): then it is no untyped constant
+function typedIn(node: unknown): boolean {
+  if (node === null || typeof node !== 'object') return false
+  if (Array.isArray(node)) return node.some(typedIn)
+  const n = node as { kind?: string }
+  if (n.kind === 'CastExpr' || n.kind === 'AnnotationExpr') return true
+  return Object.entries(node).some(([k, v]) => k !== 'span' && typedIn(v))
+}
+
+// The operators whose result is their operands' type, as a compound
+// assignment's is
+const ARITHMETIC_OPS: ReadonlySet<string> = new Set(['+', '-', '*', '/', '%', '&', '|', '^', '+|', '-|', '*|', '+%', '-%', '*%'])
 
 // Every plain number type, for the greatest lower bound of upper bounds
 const NUMBER_TYPES: ResolvedType[] = ['u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64', 'u128', 'i128', 'u256', 'i256', 'u512', 'i512', 'f32', 'f64'].map((n) => primitive(n as PrimitiveRT['name']))
@@ -16044,13 +16076,17 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     }
   }
   const solved = new Map<number, ResolvedType>()
+  const typed = new Set<number>()
   const fits = (lits: FlowBound[], t: ResolvedType) => lits.every((l) => typeAssignable(t, l.type))
   // The type the typed operands of a variable of constants meet at, the
   // one each of them widens to; null where there are none. Where they meet
   // at no type it is the first one's, and the operator where another is met
   // says they don't meet (`i < n` and `i < m` with a u32 n and an i32 m)
   const operandType = (v: FlowVar): ResolvedType | null => {
-    const operands = v.operands ?? []
+    const operands = [...(v.operands ?? []), ...(v.operandVars ?? []).flatMap((o) => {
+      const t = typed.has(o.v) ? solved.get(o.v) : undefined
+      return t ? [{ type: t, at: o.at }] : []
+    })]
     if (operands.length === 0 || v.lows.length > 0) return null
     const join = operands.find((o) => operands.every((k) => numberWidens(k.type, o.type) && sameFamily(k.type, o.type)))
     return join ? join.type : operands[0].type
@@ -16060,12 +16096,12 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // constants: a default is never a type that flows on (a cycle of copies
   // keeps no i32 its one typed input does not give it)
   const byAt = new Map(vars.map((v) => [v.at, v]))
-  const typed = new Set<number>()
   for (let changed = true; changed; ) {
     changed = false
     for (const v of vars) {
       if (typed.has(v.at)) continue
-      if (v.lows.length > 0 || (ups.get(v.at) ?? []).length > 0 || operandType(v) || receivers?.has(v.at) || v.from.some((f) => typed.has(f.v))) {
+      const operandTyped = (v.operands ?? []).length > 0 || (v.operandVars ?? []).some((o) => typed.has(o.v))
+      if (v.lows.length > 0 || (ups.get(v.at) ?? []).length > 0 || operandTyped || receivers?.has(v.at) || v.from.some((f) => typed.has(f.v))) {
         typed.add(v.at)
         changed = true
       }

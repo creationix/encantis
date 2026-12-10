@@ -5124,6 +5124,78 @@ test "paren" { assert paren() == 44 }
 `)).toEqual({ ran: ['typed', 'operand', 'paren'], failed: [] })
   })
 
+  test('receivers fixed with solved types, tuple lets widened to i64 and f64, operands, i = i + 1', async () => {
+    expect(await runTests(`
+func size(comptime T: type, x: T) -> u32 => sizeof(T)
+func receiver(a: u16) -> u32 {
+  let w = 0
+  w += a
+  let v = w + 1
+  return v.size()
+}
+func t1(x: u8) -> i64 {
+  let (t, u) = (x, x)
+  return t
+}
+func t2(x: u8) -> f64 {
+  let (t, u) = (7 / 2, x)
+  return t
+}
+func t3(x: f32) -> f64 {
+  let (t:, u:) = (t: x, u: 1)
+  return t
+}
+func t4(x: u8) -> i64 {
+  let t = x
+  let u = x
+  (t, u) = (x, x)
+  return t
+}
+func t5(x: u8) -> i64 {
+  let (p, w) = ((x, x), x)
+  return w
+}
+func ord1(n: u32) -> u32 {
+  let total = 0
+  let i = 0
+  while true {
+    total += i
+    if i >= n { break }
+    i += 1
+  }
+  return total
+}
+func ord2(n: u32) -> u32 {
+  let total = 0
+  let i = 0
+  while true {
+    if i >= n { break }
+    total += i
+    i += 1
+  }
+  return total
+}
+func inc(n: u64) -> u64 {
+  let i = 0
+  while i < n { i = i + 1 }
+  return i
+}
+test "receiver" { assert receiver(1) == 2 }
+test "tuples" {
+  assert t1(200) == 200
+  assert t2(5) == 3.0
+  assert t3(1.5) == 1.5
+  assert t4(7) == 7
+  assert t5(9) == 9
+}
+test "operands" {
+  assert ord1(3) == 6
+  assert ord2(3) == 3
+  assert inc(5) == 5
+}
+`)).toEqual({ ran: ['receiver', 'tuples', 'operands'], failed: [] })
+  })
+
   test('a part by name of a tuple let is an inferred variable', async () => {
     expect(await runTests(`
 func f(p: (n: u8, k: u8)) -> i32 {

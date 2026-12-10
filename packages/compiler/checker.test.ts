@@ -5069,6 +5069,12 @@ describe('inferred variables', () => {
     expect(typeOf(`${size}func f(x: u8) -> u32 {\n let t = x\n let y: i32 = t\n return t.size()\n}`, 't')).toBe('i32')
   })
 
+  test('a receiver goes to the sites it is given to as any variable does', () => {
+    const fns = 'func narrow(x: u8) -> u8 => x\nfunc size(comptime T: type, x: T) -> u32 => sizeof(T)\n'
+    expect(errs(`${fns}func f(a: u16) -> u8 {\n let v = a\n return v.narrow()\n}`)).toEqual(["'v' takes a u16, but goes to a u8"])
+    expect(errs(`${fns}func f(a: u16) -> u8 {\n let v = a\n let n = v.size()\n return narrow(v)\n}`)).toEqual(["'v' takes a u16, but goes to a u8"])
+  })
+
   test('a variable of constants takes the type of the typed operands it meets', () => {
     expect(typeOf('func f(n: u32) -> u32 {\n let i = 0\n while i < n { i += 1 }\n return i\n}', 'i')).toBe('u32')
     expect(typeOf('func f(n: u32) -> u32 {\n let total: u32 = 0\n let i = 0\n total += i\n return total\n}', 'i')).toBe('u32')
