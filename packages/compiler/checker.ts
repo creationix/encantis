@@ -4847,8 +4847,17 @@ class CheckContext {
       if (!byName && tail?.kind === 'ExpressionStmt' && tailType && tailType.kind !== 'void' && !(tailType.kind === 'tuple' && tailType.fields.length === 0)) {
         const filled = this.resultsFilledBy(tailType)
         // A variable the body ends in goes to the results, as a returned one
-        if (plainNumber(filled)) {
-          for (const end of branchTails(tail.expr)) this.flowVarOf(end)?.ups.push({ type: stripMax(filled), at: end.span.start })
+        const filledShape = unwrap(filled)
+        for (const end of branchTails(tail.expr)) {
+          const value = ungrouped(end)
+          if (plainNumber(filled)) this.flowVarOf(end)?.ups.push({ type: stripMax(filled), at: end.span.start })
+          else if (value.kind === 'TupleExpr' && filledShape.kind === 'tuple') {
+            for (const [i, arg] of value.elements.entries()) {
+              const element = arg.name ? null : argValue(arg)
+              const to = filledShape.fields[i]?.type
+              if (element && to && plainNumber(to)) this.flowVarOf(element)?.ups.push({ type: stripMax(to), at: element.span.start })
+            }
+          }
         }
         this.coerce(tail.expr, tailType, filled)
       }
@@ -5365,7 +5374,11 @@ class CheckContext {
     const reported = this.errorsReported
     const into = SHIFT_OPS.has(op) ? null : this.flowVarOf(stmt.target)
     if (into) this.flowAssign(into, stmt.value, targetType, true)
-    else this.checkExpr(stmt.value, targetType)
+    else {
+      // (an operand of the operator: no typed site for a variable)
+      this.noBounds.add(ungrouped(stmt.value))
+      this.checkExpr(stmt.value, targetType)
+    }
     // An integer division by the constant 0 always traps (#226)
     if ((op === '/' || op === '%') && !isFloat(target) && this.errorsReported === reported) {
       const divisor = this.evalComptimeExpr(stmt.value)
@@ -5513,8 +5526,8 @@ class CheckContext {
     const value = ungrouped(stmt.value)
     const pattern = stmt.pattern
     if (!flow || this.looking > 0 || pattern.kind !== 'TuplePattern') return false
-    if (!pattern.elements.every((e) => e.kind === 'positional')) return false
     if (value.kind !== 'TupleExpr' || value.elements.some((a) => a.name)) return this.flowTupleValue(stmt, pattern)
+    if (!pattern.elements.every((e) => e.kind === 'positional')) return false
     if (pattern.elements.length !== value.elements.length) return false
     const own = this.peek(stmt.value)
     const ownTuple = unwrap(this.concretize(own))
@@ -5548,10 +5561,24 @@ class CheckContext {
   private flowTupleValue(stmt: AST.LetStmt, pattern: AST.TuplePattern): boolean {
     const flow = this.flow
     if (!flow) return false
-    if (!pattern.elements.every((e) => e.kind === 'positional' && e.pattern.kind === 'IdentPattern')) return false
-    const names = pattern.elements.map((e) => (e.kind === 'positional' && e.pattern.kind === 'IdentPattern' && e.pattern.name !== '_' ? e.pattern : null))
+    if (!pattern.elements.every((e) => e.kind === 'named' || e.pattern.kind === 'IdentPattern')) return false
+    const positional = pattern.elements.some((e) => e.kind === 'positional')
+    // (positional parts among parts by name take the fields left: as any let)
+    if (positional && pattern.elements.some((e) => e.kind === 'named')) return false
     const looked = unwrap(this.concretize(this.peek(stmt.value)))
-    if (looked.kind !== 'tuple' || looked.fields.length !== names.length) return false
+    if (looked.kind !== 'tuple' || (positional && looked.fields.length !== pattern.elements.length)) return false
+    // The variable each field gives, by the field's position: a part by name
+    // takes the field of its name
+    const names: ({ name: string; span: AST.Span } | null)[] = looked.fields.map(() => null)
+    for (const [i, e] of pattern.elements.entries()) {
+      if (e.kind === 'positional') {
+        if (e.pattern.kind === 'IdentPattern' && e.pattern.name !== '_') names[i] = e.pattern
+      } else {
+        const index = looked.fields.findIndex((f) => f.name === e.field)
+        if (index < 0) return false
+        names[index] = { name: e.binding ?? e.field, span: { ...e.span, start: namedPartAt(e) } }
+      }
+    }
     const own = this.inferExpr(stmt.value)
     const ownTuple = unwrap(own)
     if (ownTuple.kind !== 'tuple' || ownTuple.fields.length !== names.length || ownTuple.fields.some((f) => isComptimeNumber(unwrap(f.type)))) {
@@ -5566,7 +5593,7 @@ class CheckContext {
     const types = ownTuple.fields.map((f, i) => {
       const name = names[i]
       const pin = name ? this.pins?.get(name.span.start) : undefined
-      return pin && single(f.type) && single(pin) && numberWidens(f.type, pin) ? pin : f.type
+      return pin && single(f.type) && plainNumber(pin) && numberWidens(f.type, pin) ? pin : f.type
     })
     const bound = tuple(ownTuple.fields.map((f, i) => ({ ...f, type: types[i] })))
     this.bindPattern(pattern, this.heldByValue(bound, pattern.span.start, () => typeToString(bound)))
@@ -5601,10 +5628,11 @@ class CheckContext {
       return
     }
     const from = this.flowVarOf(value)
-    // A variable a branch ends in flows in as the branch's value does
-    if (!from) {
+    // A variable a branch ends in flows in as the branch's value does (the
+    // branches themselves meet at the if's type, which flows in whole)
+    if (!from && ungrouped(value).kind === 'IfExpr') {
       for (const tail of branchTails(value)) {
-        const inner = tail !== value ? this.flowVarOf(tail) : null
+        const inner = this.flowVarOf(tail)
         if (inner) v.from.push({ v: inner.at, at: tail.span.start, op })
       }
     }
@@ -5860,7 +5888,11 @@ class CheckContext {
         const fits = (varName: string, fieldType: ResolvedType | undefined) => {
           const sym = this.lookup(varName)
           if (!sym || !fieldType || !isVariable(sym)) return
-          if (!typeAssignable(sym.type, fieldType) || !sameRepresentation(fieldType, sym.type)) {
+          const [to, from] = [unwrap(sym.type), unwrap(fieldType)]
+          const aggregate = (t: ResolvedType) => t.kind === 'tuple' || (t.kind === 'array' && isValueArray(t))
+          // (a struct, tuple or array value is not widened: its fields match)
+          const widened = aggregate(to) && aggregate(from) && !typeEquals(to, from)
+          if (widened || !typeAssignable(sym.type, fieldType) || !sameRepresentation(fieldType, sym.type)) {
             this.error(pattern.span.start, `cannot assign to '${varName}' (${typeToString(sym.type)}) from a field of type ${typeToString(fieldType)}`)
           }
         }
@@ -7937,6 +7969,9 @@ class CheckContext {
         // Type annotation - use bidirectional type checking to propagate type down
         // This allows [1,2,3]:[]i8 to know each element should be i8
         const annotationType = this.resolveType(expr.type)
+        // (x:u128 widens the value where it stands, not the variable: no
+        // typed site for it)
+        this.noBounds.add(ungrouped(expr.expr))
         this.checkExpr(expr.expr, annotationType)
         return annotationType
       }
@@ -12687,7 +12722,7 @@ class CheckContext {
     // (an argument may have decided a type parameter: no typed site)
     for (const { param, arg, index } of pairs) {
       if (param.comptime) continue
-      this.noBounds.add(ungrouped(arg))
+      if (!param.type || namesParameterOf(param.type, sym.decl)) this.noBounds.add(ungrouped(arg))
       this.checkExpr(arg, sig.params[runtimeArgs.length].type, this.place(expr, index))
       runtimeArgs.push(expr.args[index])
     }
@@ -15737,6 +15772,21 @@ type FlowVar = {
   refused?: true
 }
 type Flow = { vars: Map<number, FlowVar>; of: Map<Symbol, number> }
+
+// Whether a parameter's type names a comptime parameter of its generic:
+// then an argument may decide it, and is no typed site
+function namesParameterOf(type: AST.Type, decl: AST.FuncDecl): boolean {
+  const names = new Set(genericParams(decl).filter((p) => p.comptime).map((p) => p.ident))
+  const walk = (node: unknown): boolean => {
+    if (node === null || typeof node !== 'object') return false
+    if (Array.isArray(node)) return node.some(walk)
+    const n = node as { kind?: string; name?: string; ident?: string }
+    if (typeof n.name === 'string' && names.has(n.name)) return true
+    if (typeof n.ident === 'string' && names.has(n.ident)) return true
+    return Object.entries(node).some(([k, v]) => k !== 'span' && walk(v))
+  }
+  return walk(type)
+}
 
 // Every plain number type, for the greatest lower bound of upper bounds
 const NUMBER_TYPES: ResolvedType[] = ['u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64', 'u128', 'i128', 'u256', 'i256', 'u512', 'i512', 'f32', 'f64'].map((n) => primitive(n as PrimitiveRT['name']))

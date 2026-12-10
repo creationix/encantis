@@ -5020,6 +5020,17 @@ test "plus zero" { assert 1.0 / negz() > 0.0 }
 `)).toEqual({ ran: ['plus zero'], failed: [] })
   })
 
+  test('a part by name of a tuple let is an inferred variable', async () => {
+    expect(await runTests(`
+func f(p: (n: u8, k: u8)) -> i32 {
+  let (n:, k:) = p
+  n += k
+  return n
+}
+test "fields" { assert f((200, 200)) == 400 }
+`)).toEqual({ ran: ['fields'], failed: [] })
+  })
+
   test('a field of a tuple value bound to a wider inferred variable is converted', async () => {
     expect(await runTests(`
 func pair(x: u8) -> (u8, u32) => (x, 1)

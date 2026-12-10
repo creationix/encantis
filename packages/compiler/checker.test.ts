@@ -5079,6 +5079,24 @@ describe('inferred variables', () => {
     expect(typeAt(checkModule(src), src.indexOf('(t, _)') + 1)).toBe('i32')
   })
 
+  test('a compound assignment into a typed place gives its operand no bound', () => {
+    expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n t += x\n let r: i32 = 0\n r += t\n return r\n}', 't')).toBe('u8')
+  })
+
+  test('a tuple a named-result body ends in gives each variable its result', () => {
+    expect(typeOf('func f(x: u8) -> (n: i32, m: i32) {\n let t = x\n t += x\n (t, t)\n}', 't')).toBe('i32')
+  })
+
+  test('a parameter of a generic whose type is no type parameter is a typed site', () => {
+    expect(typeOf('func g(comptime n: u32, x: i32) -> i32 => x\nfunc f(x: u8) -> i32 {\n let t = x\n t += x\n return g(1, t)\n}', 't')).toBe('i32')
+  })
+
+  test('a struct value set through a pattern is not widened', () => {
+    expect(errs('type A = (x: u8, y: u8)\ntype B = (x: u32, y: u32)\nfunc f(a: (A, u32), b: B) -> B {\n let t: B = b\n (t, _) = a\n return t\n}')).toEqual([
+      "cannot assign to 't' (B) from a field of type A",
+    ])
+  })
+
   test('wide integers are number types the uses can settle on', () => {
     expect(typeOf('func f(x: u64) -> u128 {\n let t = x\n t += x\n return t\n}', 't')).toBe('u128')
   })
