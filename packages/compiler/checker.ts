@@ -5928,7 +5928,7 @@ class CheckContext {
     const mixed = from ? null : this.leavesOf(value)
     if (mixed && mixed.vars.length > 0 && mixed.typed.every((t) => t.type && plainNumber(t.type))) {
       for (const u of mixed.vars) if (u !== v) v.from.push({ v: u.at, at, op })
-      for (const t of mixed.typed) v.lows.push({ type: stripMax(t.type as ResolvedType), at: t.at, operand: true })
+      for (const t of mixed.typed) v.lows.push({ type: stripMax(t.type as ResolvedType), at: t.at })
       v.lits.push(...mixed.lits)
       return
     }
@@ -6014,6 +6014,10 @@ class CheckContext {
   private flowConflicts(flow: Flow, solved: Map<number, ResolvedType>): void {
     const where = (at: number) => (this.source ? ` at ${lineAndColumn(this.source, at % INSTANCE_STRIDE)}` : '')
     const article = (t: ResolvedType) => (t.kind === 'comptime_int' || t.kind === 'comptime_float' ? '' : /^[if]\d/.test(typeToString(t)) ? 'an ' : 'a ')
+    const mixed = mixedNumbers(flow)
+    // (where every one of them takes both through one place, the last one
+    // says so)
+    const lastMixed = [...mixed].every(([, b]) => b.int.at === b.float.at) ? Math.max(...mixed.keys()) : null
     for (const v of flow.vars.values()) {
       if (v.receiver) {
         // A receiver is fixed where its call stands: what flows in after
@@ -6031,15 +6035,13 @@ class CheckContext {
         continue
       }
       // Integers and floats that flow in have no one type to meet at: the
-      // one converted to the other's type was converted unseen (§5.2)
-      {
-        const type = solved.get(v.at) ?? v.given
-        const lows = [...v.lows.filter((l) => !l.operand), ...v.from.map((f) => ({ type: solved.get(f.v) ?? type, at: f.at }))].filter((l) => plainNumber(l.type))
-        const other = lows.find((l) => !sameFamily(l.type, type))
-        const own = lows.find((l) => sameFamily(l.type, type))
-        if (other && own && !v.refused && lows.every((l) => numberWidens(l.type, type))) {
-          this.error(other.at, `'${v.name}' takes ${article(own.type)}${typeToString(own.type)}${where(own.at)} and ${article(other.type)}${typeToString(other.type)}${where(other.at)}: an integer and a float meet at no type, convert one with 'as'`)
-        }
+      // one converted to the other's type would be converted unseen (§5.2)
+      // (said where they meet, not again where they flow on together)
+      const both = mixed.get(v.at)
+      if (both && !v.refused && (both.int.at !== both.float.at || v.at === lastMixed)) {
+        const [one, other] = both.int.at < both.float.at ? [both.int, both.float] : [both.float, both.int]
+        this.error(other.at, `'${v.name}' takes ${article(one.type)}${typeToString(one.type)}${where(one.at)} and ${article(other.type)}${typeToString(other.type)}${where(other.at)}: an integer and a float meet at no type, convert one with 'as'`)
+        continue
       }
       if (v.misfits.length === 0) continue
       const type = solved.get(v.at) ?? v.given
@@ -16277,9 +16279,7 @@ export const blockWork = { ended: 0, walked: 0 }
 // What flows into and out of the variables of one function body whose
 // type is inferred (type-system.md §5.2, §5.14, §5.15): a `let` with no
 // type that holds a number. Each is known by the offset of its name.
-// (`operand`: the type of a typed operand of a value the variable is given,
-// `a + x`, which the operator converts: no value of that type goes in)
-type FlowBound = { type: ResolvedType; at: number; operand?: true }
+type FlowBound = { type: ResolvedType; at: number }
 type FlowVar = {
   name: string
   at: number
@@ -16426,6 +16426,45 @@ function untypedLetIn(body: unknown, seen = new Set<object>()): boolean {
   return Object.entries(body).some(([key, value]) => key !== 'span' && untypedLetIn(value, seen))
 }
 
+// The variables an integer type and a float reach, each with the first of
+// each that does: a type that flows in (an operand beside a variable too,
+// `b + y`), a float constant, or a variable that flows in and is reached by
+// one. They meet at no type (§5.2): decided from every bound at once, never
+// from what a variable was solved to, so the order of the lets says nothing.
+// (An integer constant fits a float: `let a = 1; let b = 3.5; b = a` is two
+// f64s.)
+function mixedNumbers(flow: Flow): Map<number, { int: FlowBound; float: FlowBound }> {
+  const reach = new Map<number, { int?: FlowBound; float?: FlowBound }>()
+  const first = (a: FlowBound | undefined, b: FlowBound | undefined) => (!a || (b && b.at < a.at) ? b : a)
+  for (const v of flow.vars.values()) {
+    const own: { int?: FlowBound; float?: FlowBound } = {}
+    for (const b of [...v.lows, ...v.lits]) {
+      const t = unwrap(b.type)
+      if (t.kind === 'comptime_float' || (t.kind === 'primitive' && isFloat(t))) own.float = first(own.float, b)
+      else if (t.kind === 'primitive' && isInteger(t)) own.int = first(own.int, b)
+    }
+    reach.set(v.at, own)
+  }
+  for (let changed = true; changed; ) {
+    changed = false
+    for (const v of flow.vars.values()) {
+      const to = reach.get(v.at)!
+      for (const f of v.from) {
+        const by = reach.get(f.v)
+        for (const kind of ['int', 'float'] as const) {
+          const was = to[kind]
+          const through = by?.[kind]
+          to[kind] = first(was, through && { type: through.type, at: f.at })
+          if (to[kind] !== was) changed = true
+        }
+      }
+    }
+  }
+  const mixed = new Map<number, { int: FlowBound; float: FlowBound }>()
+  for (const [at, { int, float }] of reach) if (int && float) mixed.set(at, { int, float })
+  return mixed
+}
+
 // The type of each variable of a flow: the greatest lower bound of its upper
 // bounds where that holds every type that flows into it and fits its
 // constants; else the least upper bound of what flows into it, of the same
@@ -16514,7 +16553,11 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // (a float among the constants makes their default a float, whatever
   // order they are met in)
   const floatsFirst = (lits: FlowBound[]) => lits.map((l) => l.type).sort((x, y) => Number(unwrap(y).kind === 'comptime_float') - Number(unwrap(x).kind === 'comptime_float'))
+  // (one an integer and a float reach is refused, flowConflicts: a float, so
+  // that its uses say nothing more)
+  const mixed = mixedNumbers(flow)
   const choose = (v: FlowVar, final: boolean): ResolvedType | null => {
+    if (mixed.has(v.at)) return primitive('f64')
     // A receiver is the type it had where its method call stands
     const receiver = receivers?.get(v.at)
     if (receiver) return receiver

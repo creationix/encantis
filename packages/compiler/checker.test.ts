@@ -5046,8 +5046,19 @@ describe('inferred variables', () => {
     expect([floatA, floatB]).toEqual([['f64', 'f64', 'f64'], ['f64', 'f64', 'f64']])
     // a value of variables and typed operands, b = a + x, gives the
     // variables as copies and x's type, never what a was guessed to be
+    // An integer type and a float that reach one variable are refused
+    // (§5.2), decided from every bound at once: in either order, the same
+    // error, which asks for a cast (#470)
+    const noMeet = (name: string, int: string) => `'${name}' takes float(3.5) and ${int}: an integer and a float meet at no type, convert one with 'as'`
     const mixed = (first: string, second: string) => `func f(x: u8) {\n ${first}\n ${second}\n b = a\n b = a + x\n a = b\n a = b + x\n}`
-    expect(errs(mixed('let a = 1', 'let b = 3.5'))).toEqual(errs(mixed('let b = 3.5', 'let a = 1')))
+    expect([errs(mixed('let a = 1', 'let b = 3.5')), errs(mixed('let b = 3.5', 'let a = 1'))]).toEqual([[noMeet('b', 'a u8')], [noMeet('b', 'a u8')]])
+    const looped = (first: string, second: string) => `func f(y: u16, z: f32) {\n ${first}\n ${second}\n b = c + 1\n c = b + y\n b = z\n}`
+    expect([errs(looped('let b = 0', 'let c = 3.5')), errs(looped('let c = 3.5', 'let b = 0'))]).toEqual([[noMeet('c', 'a u16')], [noMeet('c', 'a u16')]])
+    const copied = (first: string, second: string) => `func f(x: u8) {\n ${first}\n ${second}\n b = a\n}`
+    expect([errs(copied('let a = x', 'let b = 3.5')), errs(copied('let b = 3.5', 'let a = x'))]).toEqual([[noMeet('b', 'a u8')], [noMeet('b', 'a u8')]])
+    // (an integer constant is no integer type: it fits the float)
+    const constant = (first: string, second: string) => `func f() -> f64 {\n ${first}\n ${second}\n b = a\n return b\n}`
+    expect(both(constant('let a = 1', 'let b = 3.5'), constant('let b = 3.5', 'let a = 1'), ['a', 'b'])).toEqual([['f64', 'f64'], ['f64', 'f64']])
     const [fa, fb] = both('func f(x: u8) -> i32 {\n let a = 100\n let b = 200\n if a < b { return (x + b) as i32 }\n return 0\n}', 'func f(x: u8) -> i32 {\n let b = 200\n let a = 100\n if a < b { return (x + b) as i32 }\n return 0\n}', ['a', 'b'])
     expect(fa).toEqual(fb)
     const [ca, cb] = both('func c(n: u16) -> u16 {\n let one = 1\n let i = n\n i -= one\n return i\n}', 'func c(n: u16) -> u16 {\n let i = n\n let one = 1\n i -= one\n return i\n}', ['one', 'i'])
@@ -5128,7 +5139,7 @@ describe('inferred variables', () => {
 
   test('an integer and a float, or two of one width and other signedness, meet at no type', () => {
     expect(errs('func f(a: u32, b: i32) {\n let v = a\n v = b\n}')).toEqual(['cannot assign i32 to u32'])
-    expect(errs('func f(a: u32, b: f64) {\n let v = a\n v = b\n}')).toEqual(['cannot assign f64 to u32'])
+    expect(errs('func f(a: u32, b: f64) {\n let v = a\n v = b\n}')).toEqual(["'v' takes a u32 and an f64: an integer and a float meet at no type, convert one with 'as'"])
   })
 
   test('a variable declared in a branch flows on from it', () => {
