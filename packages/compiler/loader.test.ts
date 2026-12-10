@@ -9,7 +9,7 @@ import wabt from 'wabt'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 
 const fixtures = resolve(import.meta.dir, 'tests/fixtures/modular')
 
@@ -624,6 +624,30 @@ test "laid over a struct of the same shape, and over the type itself" {
     reset(base + capacity)
     reset(base)
     expect(alloc(capacity)).toBe(base)
+  })
+
+  // A size whose bytes wrap a u32 traps before it is allocated.
+  test('lib/fixedalloc traps on a capacity whose bytes do not fit a u32', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-fixedalloc-'))
+    try {
+      const at = relative(dir, join(lib, 'fixedalloc')).replaceAll('\\', '/')
+      await writeFile(join(dir, 'main.ents'), `import "${at}" (
+  "ring" func ring(comptime n: u32, comptime T: type) -> *mut Ring(n, T)
+  "fixedvec" func fixedvec(comptime n: u32, comptime T: type) -> *mut FixedVec(n, T)
+)
+import "${relative(dir, join(lib, 'ring')).replaceAll('\\', '/')}" "Ring" func Ring(comptime n: u32#2147483649, comptime T: type) -> type
+import "${relative(dir, join(lib, 'fixedvec')).replaceAll('\\', '/')}" "FixedVec" func FixedVec(comptime n: u32, comptime T: type) -> type
+export func big_ring() -> u32 => ring(0x3FFFFFFF, u32) as u32
+export func big_vec() -> u32 => fixedvec(0x3FFFFFFF, u32) as u32
+export func small() -> u32 => ring(4, u32) as u32 % 8`)
+      const { instance } = await WebAssembly.instantiate(await compileToWasm(join(dir, 'main.ents')), {})
+      const { big_ring, big_vec, small } = instance.exports as Record<string, () => number>
+      expect(big_ring).toThrow(/unreachable/)
+      expect(big_vec).toThrow(/unreachable/)
+      expect(small()).toBe(0)
+    } finally {
+      await rm(dir, { recursive: true })
+    }
   })
 
   // The stack the generics fixtures use checks as lib/stack does.

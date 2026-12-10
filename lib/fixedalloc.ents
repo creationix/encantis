@@ -25,18 +25,22 @@ import "./ring" "Ring" func Ring(comptime n: u32#2147483649, comptime T: type) -
 // Where elements go after a header of this many bytes: the next multiple of 8
 func after(header: u32) -> u32 => (header + 7) / 8 * 8
 
-// An empty FixedVec(n, T) of fixedvec.ents.
+// An empty FixedVec(n, T) of fixedvec.ents. Traps when the header and the
+// elements are more bytes than a u32 counts.
 export func fixedvec(comptime n: u32, comptime T: type) -> *mut FixedVec(n, T) {
   let head = after(sizeof(FixedVec(n, T)))
+  assert n <= (0xFFFFFFFF - head) / max(1, sizeof(T))
   let at = alloc(head + n * sizeof(T))
   let v = at as *mut FixedVec(n, T)
   v.* = FixedVec(n, T)(0, (at + head) as *mut [n]T)
   return v
 }
 
-// An empty Ring(n, T) of ring.ents.
+// An empty Ring(n, T) of ring.ents. Traps when the header and the elements
+// are more bytes than a u32 counts.
 export func ring(comptime n: u32, comptime T: type) -> *mut Ring(n, T) {
   let head = after(sizeof(Ring(n, T)))
+  assert n <= (0xFFFFFFFF - head) / max(1, sizeof(T))
   let at = alloc(head + n * sizeof(T))
   let r = at as *mut Ring(n, T)
   r.* = Ring(n, T)(0, 0, (at + head) as *mut [n]T)

@@ -6,7 +6,7 @@
   "examples/aoc/day1.ents": "4187c778878f63ef2af67f1c4f80cdae21fba4f6da60466ff4983868b1e4ad94",
   "examples/browser/lantern.ents": "9ddea33ef80cb9c6540584289fa7c718394e1e1fd5fe05f93afed782db089866",
   "examples/browser/starter.ents": "eb7d2378ba054ff486de9b88472425ae12824ae0fcf628bc11b83d762aa7383d",
-  "examples/containers/fixed.ents": "9eef2b78c144a360675e19611f67fb64c895b17c4be5fd4daa509ecd09aae7c7",
+  "examples/containers/fixed.ents": "c8cb5ceb4ecbe88c763d0b0b37bb549666a23d801df704b06fdf5894e55ac291",
   "examples/containers/main.ents": "7a2d354c69dca2dab7484efc38dcb5ad97e72b2521e7c77ce57a67c7ca960dd8",
   "examples/crypto/base64url/base64url.ents": "42651620cab453329a5c7548125ee0d475dddc1cbc54958067e4f7ea0ae552ae",
   "examples/crypto/blake2b.ents": "054e029337b9f5ce6cc84f2841456845e4be17ebe3af576fbede45af0ecd2a75",
