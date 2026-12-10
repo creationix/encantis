@@ -5865,24 +5865,9 @@ class CheckContext {
     return sym?.kind === 'generic' && namesParameterOf(sym.decl.signature.output, sym.decl) && call.args.some((a) => a.value && this.flowVarOf(a.value))
   }
 
-  // The inferred variables and constants a value is computed from, where
-  // nothing else is part of its type: null where something typed is
-  private untypedLeaves(expr: AST.Expr): { vars: FlowVar[]; lits: FlowBound[] } | null {
-    const leaves = this.leavesOf(expr)
-    return leaves.typed.length === 0 ? leaves : null
-  }
-
   private isNumberDef(e: AST.IdentExpr): boolean {
     const sym = this.readAs.get(e) ?? this.lookup(e.name)
     return sym?.kind === 'def' && isComptimeNumber(unwrap(sym.type))
-  }
-
-  // Whether an expression reads the inferred variable anywhere in it
-  private mentions(node: unknown, v: FlowVar): boolean {
-    if (node === null || typeof node !== 'object') return false
-    if (Array.isArray(node)) return node.some((n) => this.mentions(n, v))
-    if ((node as { kind?: string }).kind === 'IdentExpr' && this.flowVarOf(node as AST.Expr) === v) return true
-    return Object.entries(node).some(([k, n]) => k !== 'span' && typeof n === 'object' && this.mentions(n, v))
   }
 
   // The inferred variable an expression names, by itself (in parentheses too)
@@ -16496,33 +16481,16 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   const byAt = new Map(vars.map((v) => [v.at, v]))
   const sourcesOf = (v: FlowVar) => [...v.from.map((f) => f.v), ...(v.terms ?? []).flatMap((t) => t.vars)]
   // The variables a typed value flows into, through any variable
-  const typed = new Set<number>()
-  for (let changed = true; changed; ) {
-    changed = false
-    for (const v of vars) {
-      if (typed.has(v.at) || !(v.lows.length > 0 || (v.terms ?? []).some((t) => t.types.length > 0) || sourcesOf(v).some((u) => typed.has(u)))) continue
-      typed.add(v.at)
-      changed = true
-    }
-  }
+  const holdsTyped = (v: FlowVar | undefined, seen: Set<FlowVar>): boolean =>
+    !!v && !seen.has(v) && !!seen.add(v) && (v.lows.length > 0 || (v.terms ?? []).some((t) => t.types.length > 0) || sourcesOf(v).some((u) => holdsTyped(byAt.get(u), seen)))
+  const typed = new Set(vars.filter((v) => holdsTyped(v, new Set())).map((v) => v.at))
   // The variables each one is copied to, and its upper bounds: its typed
   // sites and theirs
   const copies = new Map<number, { v: number; at: number }[]>()
   for (const w of vars) for (const f of w.from) copies.set(f.v, [...(copies.get(f.v) ?? []), { v: w.at, at: f.at }])
-  const ups = new Map<number, FlowBound[]>(vars.map((v) => [v.at, [...v.ups]]))
-  for (let changed = true; changed; ) {
-    changed = false
-    for (const v of vars) {
-      const into = ups.get(v.at) as FlowBound[]
-      for (const w of copies.get(v.at) ?? []) {
-        for (const u of ups.get(w.v) ?? []) {
-          if (into.includes(u)) continue
-          into.push(u)
-          changed = true
-        }
-      }
-    }
-  }
+  const upsOf = (v: FlowVar | undefined, seen: Set<FlowVar>): FlowBound[] =>
+    !v || seen.has(v) || !seen.add(v) ? [] : [...v.ups, ...(copies.get(v.at) ?? []).flatMap((w) => upsOf(byAt.get(w.v), seen))]
+  const ups = new Map(vars.map((v) => [v.at, upsOf(v, new Set())]))
   const fits = (lits: FlowBound[], t: ResolvedType) => lits.every((l) => typeAssignable(t, l.type))
   // What each variable is solved to so far (null: nothing is one type)
   const solved = new Map<number, ResolvedType | null>()
