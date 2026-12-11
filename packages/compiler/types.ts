@@ -1389,7 +1389,9 @@ function sizesToString(sizes: ArraySize[] | null): string {
 // name of its own to show.
 export const writtenAs = new WeakMap<ResolvedType, string>()
 
-export function typeToString(t: ResolvedType, opts?: { compact?: boolean }): string {
+// (`written`: a function type as a program writes it, `(i32) -> ()`, where
+// messages say `func(i32)`)
+export function typeToString(t: ResolvedType, opts?: { compact?: boolean; written?: boolean }): string {
   const written = writtenAs.get(t)
   if (written !== undefined) return written
   const compact = opts?.compact ?? false
@@ -1435,12 +1437,16 @@ export function typeToString(t: ResolvedType, opts?: { compact?: boolean }): str
         t.params.length === 0
           ? '()'
           : `(${t.params.map((f) => fieldToString(f, opts)).join(sep)})`
-      if (t.returns.length === 0) return compact ? `${params}->()` : `func${params}`
+      const func = opts?.written ? '' : 'func'
+      if (t.returns.length === 0) return compact ? `${params}->()` : opts?.written ? `${params} -> ()` : `func${params}`
+      // (one result that is a tuple written out is in parentheses of its
+      // own: () -> ((u32, u32)) is no () -> (u32, u32), of two results)
+      const one = t.returns.length === 1 && t.returns[0].name === null ? t.returns[0].type : null
       const returns =
-        t.returns.length === 1 && t.returns[0].name === null
-          ? typeToString(t.returns[0].type, opts)
+        one && !(one.kind === 'tuple' && !one.extern)
+          ? typeToString(one, opts)
           : `(${t.returns.map((f) => fieldToString(f, opts)).join(sep)})`
-      return compact ? `${params}${arrow}${returns}` : `func${params}${arrow}${returns}`
+      return compact ? `${params}${arrow}${returns}` : `${func}${params}${arrow}${returns}`
     }
 
     case 'void':
@@ -1493,7 +1499,7 @@ export function variantSignature(v: EnumVariantRT, enumName: string): string {
   return v.fields === null ? enumName : `(${v.fields.map((f) => fieldToString(f)).join(', ')}) -> ${enumName}`
 }
 
-function fieldToString(f: ResolvedField, opts?: { compact?: boolean }): string {
+function fieldToString(f: ResolvedField, opts?: { compact?: boolean; written?: boolean }): string {
   const sep = opts?.compact ? ':' : ': '
   if (f.name) {
     return `${f.name}${sep}${typeToString(f.type, opts)}`

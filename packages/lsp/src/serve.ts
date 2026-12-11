@@ -62,7 +62,7 @@ import { namesIn, recoverParse, untrusted } from './recover';
 import { leftOutSymbols, outline } from './outline';
 import { BUILTIN_DOCS, BUILTIN_SIGNATURES, TYPE_DOCS } from './words';
 import { complete, signatureHelp } from './complete';
-import { inlayHints } from './hints';
+import { bindingShown, inlayHints } from './hints';
 import { applyRename, planRename, type RenamePlan, refusedName } from './rename';
 import { payloadFieldNamed, rename, leftOutNameAt, clashingVariantAt, hover as queryHover } from '@encantis/compiler/queries';
 import { literalAt, nameAfter, pieces } from './scan';
@@ -946,7 +946,11 @@ export function startServer(connection: Connection, options: ServerOptions = {})
           if (!answersFor(cached, document, symbol)) return null;
           // A refused value (a name of a refused pattern, a variable given a
           // refused operator's result) has no type to show: its name alone.
-          const display = symbol.refused ? refusedDisplay(symbol) : formatLine(formatSymbolDisplay(shownValue(cached, symbol), typeStr));
+          // (a variable's type as its inlay hint shows it, by the names of
+          // its types: let p: Point)
+          const [defLine, defCharacter] = symbol.def.split(':').map(Number);
+          const named = symbol.kind === 'local' || symbol.kind === 'global' || symbol.kind === 'data' ? bindingShown(cached.check, document.offsetAt({ line: defLine, character: defCharacter })) : null;
+          const display = symbol.refused ? refusedDisplay(symbol) : named ? formatSymbolDisplay(shownValue(cached, symbol), named) : formatLine(formatSymbolDisplay(shownValue(cached, symbol), typeStr));
           let value = `\`\`\`encantis\n${display}\n\`\`\``;
           value += hintDetails(hint, meta);
           value += nestedDetails(cached, wordInfo.start);

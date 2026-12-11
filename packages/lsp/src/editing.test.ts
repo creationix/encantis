@@ -799,6 +799,73 @@ export func f(n: u32) -> i32 {
     ])
   })
 
+  test('a part by field, an if let, an elif let, a global and a data have one too, and hover says the same', async () => {
+    const source = `enum Shape { Dot, Box(w: u16, h: u16), Pair(u8, u8) }
+global start = 7
+data table = [1:u64, 2]
+export func f(s: Shape, x: u8) -> u32 {
+  let (t:, s: v) = (t: x, s: 1)
+  if let Box(w:, h: tall) = s { return w + tall + t + v }
+  elif let Pair(l, r) = s { return (l + r) as u32 }
+  return start as u32 + table[0] as u32
+}
+`
+    expect(await hinted(source)).toEqual([
+      'global start⟨: i32⟩ = 7',
+      'data table⟨: *[2]u64⟩ = [1:u64, 2]',
+      'let (t:⟨u8⟩, s: v⟨: u16⟩) = (t: x, s: 1)',
+      'if let Box(w:⟨u16⟩, h: tall⟨: u16⟩) = s { return w + tall + t + v }',
+      'elif let Pair(l⟨: u8⟩, r⟨: u8⟩) = s { return (l + r) as u32 }',
+    ])
+    const s = server()
+    await s.open(uri, source)
+    const hover = (word: string) => s.at<{ contents: { value: string } }>('onHover', uri, source, source.indexOf(word)).contents.value.split('\n')[1]
+    expect(['start =', 'v)', 'tall)', 'l,'].map(hover)).toEqual(['global start: i32', 'let v: u16', 'let tall: u16', 'let l: u8'])
+  })
+
+  test('a name after a comment that says it has its hint where it is declared', async () => {
+    const source = `data // bytes
+ bytes = [1:u8, 2]
+export func f() -> u32 {
+  let s: u32 = 0
+  for ix, // elem
+    elem in bytes { s += elem }
+  return s
+}
+export func g(p: (x: u8)) -> u8 {
+  let (x /* : */ :) = p
+  return x
+}
+`
+    expect(await hinted(source)).toEqual(['bytes⟨: *[2]u8⟩ = [1:u8, 2]', 'for ix⟨: u32#2⟩, // elem', 'elem⟨: u8⟩ in bytes { s += elem }', 'let (x /* : */ :⟨u8⟩) = p'])
+  })
+
+  test("an enum of another module is shown by this module's name for it, or written out", async () => {
+    const lib = 'file:///ws/en.ents'
+    const main = 'file:///ws/main.ents'
+    const libText = 'enum Secret { A, B }\nexport func first() -> Secret => A\nexport func all(s: []Secret) -> []Secret => s\n'
+    // (Secret is another type here, Other the same as Local; a field's name
+    // with a capital in it is no type's)
+    const mainText = 'enum Local { A, B }\ntype Other = Local\ntype Secret = i32\nimport "./en" "first" func first() -> Local\nimport "./en" "all" func all(s: []Local) -> []Local\nexport func f(s: []Local) -> bool {\n  let q = first()\n  let r = all(s)\n  let pair = (myField: q, n: 1)\n  return pair.myField == A && r.len > 0\n}\n'
+    const files = new Map([[pathOf(lib) as string, libText], [pathOf(main) as string, mainText]])
+    const s = server({ findFiles: async () => [lib, main], readFile: async (path) => files.get(path) ?? null })
+    await s.open(main, mainText)
+    const labels = s.ask<{ label: string }[]>('onInlayHint', { textDocument: { uri: main }, range: { start: { line: 0, character: 0 }, end: { line: 12, character: 0 } } })
+    expect(labels.map((h) => h.label)).toEqual([': Local', ': []Local', ': (myField: Local, n: i32)'])
+  })
+
+  test("a generic type is named as this module writes it, not by another module's names", async () => {
+    const lib = 'file:///ws/box.ents'
+    const main = 'file:///ws/main.ents'
+    const libText = 'type Secret = (x: u8)\nexport func Box(comptime T: type) -> type => (item: T)\nexport func make() -> Box(Secret) => (item: (x: 1))\n'
+    const mainText = 'type Local = (x: u8)\ntype Secret = i32\nimport "./box" "Box" func Box(comptime T: type) -> type\nimport "./box" "make" func make() -> Box(Local)\nexport func f() -> u8 {\n  let v = make()\n  return v.item.x\n}\n'
+    const files = new Map([[pathOf(lib) as string, libText], [pathOf(main) as string, mainText]])
+    const s = server({ findFiles: async () => [lib, main], readFile: async (path) => files.get(path) ?? null })
+    await s.open(main, mainText)
+    const labels = s.ask<{ label: string }[]>('onInlayHint', { textDocument: { uri: main }, range: { start: { line: 0, character: 0 }, end: { line: 9, character: 0 } } })
+    expect(labels.map((h) => h.label)).toEqual([': Box(Local)'])
+  })
+
   test('only in the lines asked for', async () => {
     expect(await hinted(text, text, { start: { line: 6, character: 0 }, end: { line: 7, character: 0 } })).toEqual(['for i⟨: u32⟩ in n {'])
   })

@@ -3,7 +3,7 @@
 
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType } from './ast'
-import { typeKey, isNoneLiteral, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
+import { typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import type { LoadedModule } from './loader'
 import {
@@ -3737,6 +3737,9 @@ function tuplePatternSets(
   ctx: CodegenContext,
   // `at`: where the name is written, which the checker found it from
   registers: (name: string, at: number) => Registers | null = (name) => ({ names: ctx.locals.get(name) ?? [name], global: false }),
+  // The value's own type, where a variable of a number is wider than its
+  // field: the field is converted as it is set (an inferred variable)
+  from?: RT.TupleRT,
 ): string {
   const partFor = new Map<number, AST.Pattern>()
   pattern.elements.forEach((elem, position) => {
@@ -3759,6 +3762,18 @@ function tuplePatternSets(
     const slots = typeToWasm(fieldType).length
     // _ binds nothing: its field is dropped, as a field no part takes is
     const regs = part?.kind === 'IdentPattern' && part.name !== '_' ? registers(part.name, part.span.start) : null
+    const own = from?.fields[i]?.type
+    if (regs && own && !RT.typeEquals(own, fieldType)) {
+      // The field's values off the stack, last first, converted, and set
+      // last first, as the stack holds them (a wide one is several values)
+      const tmps = typeToWasm(own).map((wt) => scratchLocal(ctx, wt))
+      const kind = regs.global ? 'global' : 'local'
+      const takes = [...tmps].reverse().map((t) => `(local.set ${t})`).join(' ')
+      const value = tmps.map((t) => `(local.get ${t})`).join(' ')
+      const sets_ = regs.names.slice(0, slots).map((n) => `(${kind}.set $${n})`).reverse().join(' ')
+      sets.push(`${takes} ${emitConversion(value, own, fieldType, ctx)} ${sets_}`)
+      continue
+    }
     for (let k = slots - 1; k >= 0; k--) {
       const name = regs?.names[k]
       sets.push(regs && name ? `(${regs.global ? 'global' : 'local'}.set $${name})` : '(drop)')
@@ -3825,7 +3840,9 @@ function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
       throw new Error(`Missing tuple type for pattern at offset ${stmt.pattern.span.start}`)
     }
 
-    return `${valueWat}\n${tuplePatternSets(stmt.pattern, tupleType, ctx)}`
+    const own = lookupExprType(stmt.value, ctx)
+    const from = own && unwrap(own).kind === 'tuple' ? (unwrap(own) as RT.TupleRT) : undefined
+    return `${valueWat}\n${tuplePatternSets(stmt.pattern, tupleType, ctx, undefined, from)}`
   }
 
   return ''
@@ -4674,6 +4691,8 @@ function nestedToWat(
 function claimLocals(
   ctx: Pick<CodegenContext, 'claimed'>, name: string, type: ResolvedType, locals: LocalDecl[] | null, plainIfOne = false, kind = '', alone = false,
 ): string[] {
+  // (a name of no type is said by the checker, and never compiled)
+  if (isRefusedType(type)) throw new Error(`'${name}' has no type`)
   ctx.claimed ??= new Map()
   const claimed = ctx.claimed
   const flat = flattenType(type)
@@ -5198,7 +5217,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): s
 function funcsInOrder(decls: AST.Declaration[], checkResult: TypeCheckResult, left: ReadonlySet<string> = new Set()): AST.FuncDecl[] {
   const instancesOf = new Map<AST.FuncDecl, AST.FuncDecl[]>()
   for (const inst of checkResult.instances) {
-    if (left.has(inst.name)) continue
+    if (left.has(inst.name) || inst.retracted) continue
     instancesOf.set(inst.of, [...(instancesOf.get(inst.of) ?? []), inst.decl])
   }
   const funcs: AST.FuncDecl[] = []
@@ -5234,6 +5253,7 @@ function untestedInstances(checkResults: ReadonlyMap<string, TypeCheckResult>, t
   }
   for (const result of checkResults.values()) {
     for (const inst of result.instances) {
+      if (inst.retracted) continue
       if ((withoutTests ? inst.askedBy.program : inst.askedBy.module) || [...inst.askedBy.tests].some((path) => tested.has(path))) keep(inst)
     }
   }

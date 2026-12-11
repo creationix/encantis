@@ -1,21 +1,22 @@
 // =============================================================================
 // Inlay hints: what the compiler inferred, written into the line
 //
-// - after a name a `let` or a `for` binds with no type written, its type
-//   (`let w: i32 = p.x * k`)
+// - after each name bound with no type written, its type, as the checker
+//   solved it (`let w: i32 = p.x * k`): a `let`'s, by position or by field
+//   (`let (t: u8, s: u16) = pair`, after the colon of a part by its field's
+//   name), a `for`'s, an `if let`'s and `elif let`'s, and an untyped
+//   `global`'s and `data`'s
 // - before an argument that is a literal, the name of its parameter
 //   (`shift(origin, by: 3)`), as the checker resolved the call: a generic's
 //   to its instance, a method call's to the call it is (x.f(a) is f(x, a))
 // =============================================================================
 
-import type { CallExpr, Expr, Module, Pattern } from '@encantis/compiler/ast';
-import { isRefusedType, type TypeCheckResult } from '@encantis/compiler/checker';
-import { bindingTypeAt } from '@encantis/compiler/instances';
-import { type ResolvedType, typeToString, unwrap } from '@encantis/compiler/types';
+import { type CallExpr, type Expr, type LetPattern, type Module, partBinding, type Pattern } from '@encantis/compiler/ast';
+import { namedPartAt, type TypeCheckResult } from '@encantis/compiler/checker';
 import { formatLine } from '@encantis/compiler/formatter';
 import type { MetaOutput } from '@encantis/compiler/meta';
 import { type InlayHint, InlayHintKind, type Position } from 'vscode-languageserver/lib/common/api';
-import { nameAfter } from './scan';
+import { codeAfter, nameAfter } from './scan';
 
 // A type longer than this is cut, as an editor line has little room.
 const LONGEST = 48;
@@ -32,36 +33,55 @@ export interface HintSource {
 export function inlayHints(source: HintSource, from: number, to: number, positionAt: (offset: number) => Position, answers: (offset: number) => boolean): InlayHint[] {
   const { text, check, meta } = source;
   const hints: InlayHint[] = [];
-  const written = namer(check);
   const within = (offset: number) => offset >= from && offset <= to && answers(offset);
 
-  // The type of the name bound at an offset: as the checker resolved it,
+  // The type of the name bound at an offset: as the checker writes it,
   // which keeps the names of types (Vec(Cell)), or else as the meta has it
+  // (a refused value has no type to show)
   const typeAt = (offset: number): string | null => {
-    const resolved = bindingTypeAt(check, offset);
-    // A refused value has no type to show.
-    if (isRefusedType(resolved)) return null;
-    let shown: string | null = resolved ? written(resolved) : null;
-    if (!shown) {
-      const at = positionAt(offset);
-      const hint = meta.hints[`${at.line}:${at.character}`];
-      const type = hint && meta.types[hint.type]?.type;
-      shown = type ? formatLine(type) : null;
-    }
-    if (!shown) return null;
-    return shown.length > LONGEST ? `${shown.slice(0, LONGEST - 1)}…` : shown;
+    const written = check.written(offset);
+    if (written !== undefined) return written;
+    const at = positionAt(offset);
+    const hint = meta.hints[`${at.line}:${at.character}`];
+    const type = hint && meta.types[hint.type]?.type;
+    return type ? formatLine(type) : null;
   };
 
-  const typeHint = (name: string, at: number) => {
-    if (at < 0 || !within(at)) return;
+  // `short`: a part by its field's name, `x:`, whose type is shown after
+  // its colon (`x: u8`)
+  const typeHint = (name: string, at: number, short = false) => {
+    if (at < 0 || name === '_' || !within(at)) return;
     const type = typeAt(at);
-    if (type) hints.push({ position: positionAt(at + name.length), label: `: ${type}`, kind: InlayHintKind.Type });
+    if (!type) return;
+    // (one too long is cut, and shown whole where the editor shows more)
+    const cut = type.length > LONGEST ? `${type.slice(0, LONGEST - 1)}…` : type;
+    const whole = cut === type ? {} : { tooltip: type };
+    const after = short ? codeAfter(text, at + name.length) : -1;
+    const colon = text[after] === ':' ? after : -1;
+    if (colon >= 0) hints.push({ position: positionAt(colon + 1), label: cut, kind: InlayHintKind.Type, paddingLeft: true, ...whole });
+    else hints.push({ position: positionAt(at + name.length), label: `: ${cut}`, kind: InlayHintKind.Type, ...whole });
   };
 
   // The names a pattern binds, as each is written
   const bound = (pattern: Pattern): void => {
     if (pattern.kind === 'IdentPattern') typeHint(pattern.name, pattern.span.start);
-    else for (const element of pattern.elements) if (element.kind === 'positional') bound(element.pattern);
+    else if (pattern.kind === 'TuplePattern') {
+      for (const element of pattern.elements) {
+        if (element.kind === 'positional') bound(element.pattern);
+        else typeHint(element.binding ?? element.field, namedPartAt(element), element.binding === null);
+      }
+    }
+  };
+
+  // The names an `if let`'s or `elif let`'s pattern binds
+  const boundByLet = (pattern: LetPattern | null): void => {
+    if (pattern?.kind === 'binding') typeHint(pattern.name, pattern.span.start);
+    else if (pattern?.kind === 'constructor') {
+      for (const part of pattern.elements) {
+        const binding = partBinding(part);
+        if (binding) typeHint(binding.name, binding.at, part.kind === 'namedShort');
+      }
+    }
   };
 
   const parameterHints = (call: CallExpr): void => {
@@ -89,9 +109,14 @@ export function inlayHints(source: HintSource, from: number, to: number, positio
     const n = node as { kind?: string; span?: { start: number; end: number } };
     // Nothing of it is in the part asked for
     if (n.span && (n.span.end < from || n.span.start > to)) return;
-    if (n.kind === 'LetStmt') {
+    if (n.kind === 'LetStmt' || n.kind === 'GlobalDecl') {
       const stmt = node as { pattern: Pattern; type: unknown };
       if (stmt.type === null) bound(stmt.pattern);
+    } else if (n.kind === 'DataDecl') {
+      const data = node as { ident: string; type?: unknown; span: { start: number } };
+      if (!data.type) typeHint(data.ident, nameAfter(text, data.ident, data.span.start));
+    } else if (n.kind === 'IfExpr' || n.kind === 'ElifBranch') {
+      boundByLet((node as { pattern: LetPattern | null }).pattern);
     } else if (n.kind === 'ForBinding') {
       const binding = node as { value: string; index: string | null; span: { start: number } };
       for (const name of [binding.index, binding.value]) {
@@ -106,63 +131,10 @@ export function inlayHints(source: HintSource, from: number, to: number, positio
   return hints.sort((a, b) => a.position.line - b.position.line || a.position.character - b.position.character);
 }
 
-// How a type is written by the names the module knows for it. A binding's
-// type is resolved to its structure; a struct the module names (a type it
-// declares, a generic type applied: Vec(Cell)) is written by that name, also
-// behind a pointer, where one name of those the module knows fits it. An
-// alias of anything else (type Index = u32) is not used for it.
-function namer(check: TypeCheckResult): (type: ResolvedType) => string {
-  const names = new Map<string, Set<string>>();
-  const add = (name: string, type: ResolvedType) => {
-    const shape = unwrap(type);
-    if (shape.kind !== 'tuple') return;
-    const key = typeToString(structure(shape));
-    names.set(key, (names.get(key) ?? new Set()).add(name));
-  };
-  for (const [name, symbol] of check.symbols) {
-    if (symbol.kind === 'type') add(name, symbol.type);
-    else if (symbol.kind === 'typefunc') for (const applied of symbol.cache.values()) add(typeToString(applied), applied);
-  }
-  // A name whose types are all names of this module (Vec(Cell), not Vec(Pt)
-  // of the module that declares Vec)
-  const known = (name: string) => (name.match(/[A-Z][A-Za-z0-9_]*/g) ?? []).every((part) => check.symbols.has(part));
-  const write = (type: ResolvedType): string => {
-    const shape = unwrap(type);
-    const candidates = [...(names.get(typeToString(structure(shape))) ?? [])].filter(known);
-    if (candidates.length === 1) return candidates[0];
-    if (shape.kind === 'pointer' && unwrap(shape.pointee).kind !== 'array') {
-      return `${shape.optional ? '?' : shape.nullable ? '!' : ''}*${shape.mutable ? 'mut ' : ''}${write(shape.pointee)}`;
-    }
-    return typeToString(type);
-  };
-  return write;
-}
-
-// A type with no names left in it, at any depth: what two types that are
-// the same are written as alike. A type that refers to itself (type Node =
-// (next: ?*Node)) keeps the reference, which is written by its name.
-function structure(type: ResolvedType, seen = new Set<ResolvedType>()): ResolvedType {
-  let t = type;
-  while (t.kind === 'named') t = t.type;
-  if (seen.has(t)) return t;
-  seen.add(t);
-  switch (t.kind) {
-    case 'pointer':
-      return { ...t, pointee: structure(t.pointee, seen) };
-    case 'slice':
-    case 'array':
-      return { ...t, element: structure(t.element, seen) };
-    case 'tuple':
-      return { ...t, fields: t.fields.map((f) => ({ ...f, type: structure(f.type, seen) })) };
-    case 'func':
-      return {
-        ...t,
-        params: t.params.map((f) => ({ ...f, type: structure(f.type, seen) })),
-        returns: t.returns.map((f) => ({ ...f, type: structure(f.type, seen) })),
-      };
-    default:
-      return t;
-  }
+// The type of the name bound at an offset as a hint shows it, where the
+// checker recorded one there; hover shows a variable so
+export function bindingShown(check: TypeCheckResult, offset: number): string | null {
+  return check.written(offset) ?? null;
 }
 
 // A literal as written, or a negated one: what a parameter's name says the

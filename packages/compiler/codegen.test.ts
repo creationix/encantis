@@ -2534,7 +2534,7 @@ describe('filling a range', () => {
 })
 
 describe('indexes not known to be in range', () => {
-  test('an optional element read at an unproven index is none when the index is out of range', async () => {
+  test('an element at an unproven index is checked by if let, which runs its else out of range', async () => {
     const code = `
       data names: [][]u8 = ["Alice", "Bob", "Charlie"]
       data numbers: *[2]i32 = [7, 8]
@@ -2544,20 +2544,15 @@ describe('indexes not known to be in range', () => {
         cells[1] = (numbers.ptr + 1) as *i32
       }
       export func len(i: u32) -> u32 {
-        let n = names[i]
-        if let s = n { return s.len }
+        if let s = names[i] { return s.len }
         return 99
       }
-      export func cell(i: u32) -> i32 {
-        let p = cells[i]
-        return if let q = p { q.* } else { -1 }
-      }
+      export func cell(i: u32) -> i32 => if let q = cells[i] { q.* } else { -1 }
     `
     const { setup, len, cell } = await run(code)
     setup()
     expect([len(0), len(2), len(3), len(-1), len(1000000)]).toEqual([5, 7, 99, 99, 99])
     expect([cell(0), cell(1), cell(2), cell(-1)]).toEqual([7, 8, -1, -1])
-    expect(modWat(code)).toContain('(if (result i32 i32) (i32.lt_u (local.get $i) (i32.const 3))')
   })
 
   test('an index whose range may pass N is checked at run time', async () => {
@@ -2568,8 +2563,7 @@ describe('indexes not known to be in range', () => {
       export func cell(j: u32#3) -> i32 {
         cells[0] = numbers.ptr as *i32
         cells[1] = (numbers.ptr + 1) as *i32
-        let p = cells[j]
-        return if let q = p { q.* } else { -1 }
+        return if let q = cells[j] { q.* } else { -1 }
       }
       export func byte(j: u32#3) -> u32 => (bytes[j] ?? 9) as u32 * 10 + (if let b = bytes[j] { b as u32 } else { 9 })
     `)
@@ -3347,8 +3341,9 @@ describe('module codegen', () => {
       global count: u32 = 1:u32 << 8
       global zero: f64 = 0.0 * -1.0
     `)
-    expect(wat).toContain('(global $real (mut f64) (f64.const 3.5))')
-    expect(wat).toContain('(global $third (mut f32) (f32.const 0.3333333432674408))')
+    // Integer constants stay integers: 7 / 2 is 3, 1 / 3 is 0
+    expect(wat).toContain('(global $real (mut f64) (f64.const 3))')
+    expect(wat).toContain('(global $third (mut f32) (f32.const 0))')
     expect(wat).toContain('(global $byte (mut i32) (i32.const 255))')
     expect(wat).toContain('(global $word (mut i64) (i64.const 4294967295))')
     expect(wat).toContain('(global $count (mut i32) (i32.const 256))')
@@ -4808,7 +4803,7 @@ describe('values of literals laid out in memory', () => {
       data xs: *[3]i32 = [1 + 1, k * 2, -3]
       data ys: *[4]u32 = [sizeof(u16), k + 1, 1 << 3, ~0]
       data tt: *[2][2]u32 = [[sizeof(u64), k * 2], [~0, 3]]
-      data fs: *[2]f32 = [1 / 4, k * 0.5]
+      data fs: *[2]f32 = [1.0 / 4, k * 0.5]
       func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
       func gen(comptime T: type) -> u32 {
         let m: *[2][2]u32 = &[[sizeof(T), 1], [2, sizeof(Pair(T, T))]]
@@ -5017,6 +5012,338 @@ describe('the functions and exports of tests', () => {
   // of the module can begin with, and its function and those it declares
   // have names in the WAT that no function of the module can have.
   const runTests = async (source: string, others?: Record<string, string>) => (await import('./test-utils')).runTestsOfSource(source, others)
+
+  test('an integer constant negated is an integer: -(1 / 2) as an f64 is +0.0', async () => {
+    expect(await runTests(`
+func negz() -> f64 => -(1 / 2)
+test "plus zero" { assert 1.0 / negz() > 0.0 }
+`)).toEqual({ ran: ['plus zero'], failed: [] })
+  })
+
+  test('a name a wide tuple value gives is its field\'s type, as if written', async () => {
+    expect(await runTests(`
+func pair(x: u128) -> (u128, u8) => (x, 0)
+func f(x: u128) -> u256 {
+  let (t, _) = pair(x)
+  t += x
+  return t
+}
+test "wide" { assert f((1 as u128) << 127) == 0 }
+`)).toEqual({ ran: ['wide'], failed: [] })
+  })
+
+  test('a tuple literal with names taken apart by position gives inferred variables', async () => {
+    expect(await runTests(`
+func f(x: u8) -> i32 {
+  let (t, _) = (n: x, m: 1)
+  t += x
+  return t
+}
+test "named" { assert f(200) == 400 }
+`)).toEqual({ ran: ['named'], failed: [] })
+  })
+
+  test('inferred variables through explicit type arguments, mixed patterns, if elements and copies', async () => {
+    expect(await runTests(`
+func id(comptime T: type, v: T) -> T => v
+func explicit(x: u8) -> i32 {
+  let t = x
+  t += x
+  return id(i32, t)
+}
+func parts(p: (n: u8, k: u8)) -> i32 {
+  let (n:, k) = p
+  n += k
+  return n
+}
+func element(x: u8) -> i32 {
+  let a = x
+  a += x
+  let xs: [1]i32 = [if x > 0 { a } else { x }]
+  return xs[0]
+}
+func narrow(v: u8) -> u8 => v
+func copy() -> i32 {
+  let a = 200
+  narrow(a)
+  let b = a
+  b += a
+  return b as i32
+}
+test "explicit" { assert explicit(200) == 400 }
+test "parts" { assert parts((200, 200)) == 144 }
+test "element" { assert element(200) == 400 }
+test "copy" { assert copy() == 144 }
+`)).toEqual({ ran: ['explicit', 'parts', 'element', 'copy'], failed: [] })
+  })
+
+  test('a tuple literal with names taken apart by name, and a copy in a pattern assignment', async () => {
+    expect(await runTests(`
+func named(x: u8) -> i32 {
+  let (t:, y:) = (t: x, y: 1)
+  t += x
+  return t
+}
+func copied(x: u8) -> i32 {
+  let a = 1
+  let b = x
+  (a, _) = (b, 0)
+  b += x
+  return b as i32
+}
+test "named" { assert named(200) == 400 }
+test "copied" { assert copied(200) == 144 }
+`)).toEqual({ ran: ['named', 'copied'], failed: [] })
+  })
+
+  test('typed and untyped targets of a tuple, operands through an if, and a typed constant in parentheses', async () => {
+    expect(await runTests(`
+func typed(x: u8) -> i32 {
+  let t = x
+  t += x
+  let n: i32 = 0
+  (n, _) = (t, 0)
+  return n
+}
+func operand(x: u8) -> i32 {
+  let t = x
+  t += x
+  let v: i32 = 0
+  v += if x == 0 { t } else { t }
+  return v
+}
+func paren() -> u32 {
+  let (t, _) = ((200 as u8), 0)
+  t += 100
+  return t as u32
+}
+func empty() -> (xs: [0]*u8) {}
+test "typed" { assert typed(200) == 400 }
+test "operand" { assert operand(200) == 144 }
+test "paren" { assert paren() == 44 }
+`)).toEqual({ ran: ['typed', 'operand', 'paren'], failed: [] })
+  })
+
+  // As if written (3.3): an inferred u8 counter is a u8, and wraps as
+  // `let c: u8 = 0` does; a cycle of variables a u32 flows into is a u32
+  test('an inferred variable computes in the type it is solved to', async () => {
+    expect(await runTests(`
+func counted(x: u8) -> bool {
+  let c = 0
+  for i in 300 { c += 1 }
+  return c > x
+}
+func written(x: u8) -> bool {
+  let c: u8 = 0
+  for i in 300 { c += 1 }
+  return c > x
+}
+func search(n: u32) -> u32 {
+  let lo = 0
+  let hi = n
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if mid < 5 { lo = mid + 1 } else { hi = mid }
+  }
+  return lo
+}
+test "wraps" {
+  assert !counted(50)
+  assert counted(43)
+  assert counted(50) == written(50)
+}
+test "search" { assert search(4000000000) == 5 }
+`)).toEqual({ ran: ['wraps', 'search'], failed: [] })
+  })
+
+  test('a value that holds the variable itself is no bound on it', async () => {
+    expect(await runTests(`
+func m64(x: u64) -> u64 => x
+func a(c: bool) -> f64 {
+  let v = 7
+  v = if c { v } else { 1 }
+  v /= 2
+  return v
+}
+func b() -> f64 {
+  let v = 7
+  v += v * 0
+  v /= 2
+  return v
+}
+func n() -> f64 {
+  let v = 7
+  v = -v
+  v /= 2
+  return v
+}
+func d() -> u64 {
+  let v = 200
+  v += v * v
+  return v
+}
+func e(c: bool) -> u64 {
+  let v = 7
+  v = if c { 7 } else { v }
+  return v
+}
+func f(p: u32) -> u64 {
+  let v = 200
+  v += v + p
+  return m64(v)
+}
+test "self" {
+  assert a(true) == 3.5
+  assert a(false) == 0.5
+  assert b() == 3.5
+  assert n() == -3.5
+  assert d() == 40200
+  assert e(false) == 7
+  assert f(1) == 401
+}
+`)).toEqual({ ran: ['self'], failed: [] })
+  })
+
+  test('a typed constant in a tuple let or pattern assignment keeps its own type', async () => {
+    expect(await runTests(`
+type P = (a: u64, b: u64)
+func size(comptime T: type, x: T) -> u32 => sizeof(T)
+func a(x: u8) -> u32 {
+  let (n, m) = (sizeof(P), x)
+  return size(n)
+}
+func b(x: u8) -> u32 {
+  let (n:, m:) = (n: sizeof(P) + 1, m: x)
+  return size(n)
+}
+func c(arr: *[4]u8, x: u8) -> u32 {
+  let (n, m) = (arr.len, x)
+  return size(n)
+}
+func d(x: u8) -> u32 {
+  let n = 0
+  let m = x
+  (n, m) = (sizeof(P), x)
+  return size(n)
+}
+func e(x: u8) -> u32 {
+  let i = 0
+  i = i + sizeof(P)
+  return size(i)
+}
+func f(x: u8) -> u64 {
+  let n = 0
+  let m = x
+  (n, m) = (5, x)
+  return n
+}
+test "typed constants" {
+  assert a(1) == 4
+  assert b(1) == 4
+  assert d(1) == 4
+  assert e(1) == 4
+  assert f(1) == 5
+}
+`)).toEqual({ ran: ['typed constants'], failed: [] })
+  })
+
+  test('receivers fixed with solved types, tuple lets widened to i64 and f64, operands, i = i + 1', async () => {
+    expect(await runTests(`
+func size(comptime T: type, x: T) -> u32 => sizeof(T)
+func receiver(a: u16) -> u32 {
+  let w = 0
+  w += a
+  let v = w + 1
+  return v.size()
+}
+func t1(x: u8) -> i64 {
+  let (t, u) = (x, x)
+  return t
+}
+func t2(x: u8) -> f64 {
+  let (t, u) = (7 / 2, x)
+  return t
+}
+func t3(x: f32) -> f64 {
+  let (t:, u:) = (t: x, u: 1)
+  return t
+}
+func t4(x: u8) -> i64 {
+  let t = x
+  let u = x
+  (t, u) = (x, x)
+  return t
+}
+func t5(x: u8) -> i64 {
+  let (p, w) = ((x, x), x)
+  return w
+}
+func ord1(n: u32) -> u32 {
+  let total = 0
+  let i = 0
+  while true {
+    total += i
+    if i >= n { break }
+    i += 1
+  }
+  return total
+}
+func ord2(n: u32) -> u32 {
+  let total = 0
+  let i = 0
+  while true {
+    if i >= n { break }
+    total += i
+    i += 1
+  }
+  return total
+}
+func inc(n: u64) -> u64 {
+  let i = 0
+  while i < n { i = i + 1 }
+  return i
+}
+test "receiver" { assert receiver(1) == 2 }
+test "tuples" {
+  assert t1(200) == 200
+  assert t2(5) == 3.0
+  assert t3(1.5) == 1.5
+  assert t4(7) == 7
+  assert t5(9) == 9
+}
+test "operands" {
+  assert ord1(3) == 6
+  assert ord2(3) == 3
+  assert inc(5) == 5
+}
+`)).toEqual({ ran: ['receiver', 'tuples', 'operands'], failed: [] })
+  })
+
+  test('a part by name of a tuple value is its field\'s type', async () => {
+    expect(await runTests(`
+func f(p: (n: u8, k: u8)) -> i32 {
+  let (n:, k:) = p
+  n += k
+  return n
+}
+test "fields" { assert f((200, 200)) == 144 }
+`)).toEqual({ ran: ['fields'], failed: [] })
+  })
+
+  test('a field of a tuple value is not widened: the name wraps in its field\'s type', async () => {
+    expect(await runTests(`
+func pair(x: u8) -> (u8, u32) => (x, 1)
+func f(x: u8) -> i64 {
+  let (t, w) = pair(x)
+  t += x
+  w += 1
+  let a: i64 = t
+  let b: i64 = w
+  return a + b
+}
+test "wide" { assert f(200) == 146 }
+`)).toEqual({ ran: ['wide'], failed: [] })
+  })
 
   test('a module function or export named as the test build names a test', async () => {
     expect(await runTests(`

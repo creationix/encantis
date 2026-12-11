@@ -1,0 +1,39 @@
+// The same function with its two lets swapped: a different type for i, and one refused
+func sa(n: u8) -> i32 {
+  let step = 2
+  let i = n
+  i += step
+  return i as i32
+}
+func sb(n: u8) -> i32 {
+  let i = n
+  let step = 2
+  i += step
+  return i as i32
+}
+func f(x: u8) -> i32 {
+  let a = 100
+  let b = 200
+  if a < b { return (x + b) as i32 }
+  return 0
+}
+func g(x: u8) -> i32 {
+  let b = 200
+  let a = 100
+  if a < b { return (x + b) as i32 }
+  return 0
+}
+test "a == b" { assert sa(255) == sb(255) }
+test "f == g" { assert f(100) == g(100) }
+func c(n: u16) -> u16 {
+  let one = 1
+  let i = n
+  i -= one
+  return i
+}
+func c2(n: u16) -> u16 {
+  let i = n
+  let one = 1
+  i -= one
+  return i
+}

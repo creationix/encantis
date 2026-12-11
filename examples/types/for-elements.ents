@@ -42,7 +42,7 @@ test "empty slice" {
 }
 
 test "pointer to a fixed array" {
-  let t: u32 = 0
+  let t = 0                       // takes the type of what is added to it
   for n in nums {
     t += n
   }
@@ -50,7 +50,7 @@ test "pointer to a fixed array" {
 }
 
 test "slices of slices" {
-  let total: u32 = 0
+  let total = 0                   // a u32: each w.len is
   let count: u32 = 0
   for w in words {
     total += w.len

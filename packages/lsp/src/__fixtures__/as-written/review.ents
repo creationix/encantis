@@ -1,0 +1,167 @@
+// Programs a review found to mean something else with their types written
+
+// A default is never chosen before a type that would undo it: the same
+// types in either order of the lets
+export func f(x: u8, y: u16) -> i32 {
+  let b = 300
+  let c = y
+  c += b
+  if b < x {}
+  return c as i32
+}
+export func g(x: u8, y: u16) -> i32 {
+  let c = y
+  let b = 300
+  c += b
+  if b < x {}
+  return c as i32
+}
+
+// Only the instance of the type v settles on is made
+func size(comptime T: type, x: T) -> u32 => sizeof(T)
+export func sized(a: u8, b: u16) -> u32 {
+  let v = a
+  let n = size(v)
+  v = b
+  return n
+}
+
+// ... also where another function asks for the same instance again
+export func sizedAgain(a: u8, b: u16) -> u32 {
+  let v = a
+  let n = size(v)
+  v = b
+  return n
+}
+
+// Variables of constants copied to each other and on to a float variable
+// are floats, whichever let is first
+export func cycleA() -> f64 {
+  let a = 1
+  let b = 2
+  let d = 3.5
+  d = b
+  b = a
+  a = b
+  return (a / 2) as f64
+}
+export func cycleB() -> f64 {
+  let b = 2
+  let a = 1
+  let d = 3.5
+  d = b
+  b = a
+  a = b
+  return (a / 2) as f64
+}
+
+// A copy of a variable to itself says nothing of its type
+export func selfCopy(n: u8) -> bool {
+  let a = 255
+  a = a
+  a += 1
+  return a < n
+}
+
+// An inferred variable's value is checked against its type, as a written
+// one's is: an if gives an i64 from each branch
+export func branched(p: bool, x: u8) -> i64 {
+  let a = if p { x + x } else { x }
+  return a
+}
+export func reassigned(p: bool, x: u8, y: u8) -> i64 {
+  let d = y
+  d = if p { x + x } else { x }
+  return d
+}
+
+// Tuple literals taken apart by position, by field, and by field in another
+// order
+export func parts(x: u8) -> i64 {
+  let (a, b) = (y: x, z: 2)
+  let (y:) = (y: x, z: 2)
+  let (z:, w: q) = (z: x, w: 2)
+  let (n:, m:) = (m: x, n: 2)
+  return a + b + y + z + q + n + m
+}
+
+// A pattern assignment by field gives its variables what a positional one
+// does: a is a u8, and wraps as a written one would
+export func named(x: u8) -> i32 {
+  let a = 0
+  let b = 0
+  (p: a, q: b) = (p: x, q: 0)
+  a += 1
+  return a as i32 + b
+}
+
+// What is added to an inferred variable is checked against its type, as
+// for a written one: the if gives a u64 from each branch
+export func added(x: u8, flag: bool) -> u64 {
+  let a = 0
+  a += if flag { x } else { 1 }
+  return a
+}
+
+// A variable of constants copied to another takes the type that one does
+export func copied(n: u8) -> bool {
+  let a = 1
+  let b = a
+  return b < n
+}
+
+// A variable of constants copied to itself and to a float variable is a
+// float, whichever let is first
+export func halfA(y: u16) -> f64 {
+  let a = 3.5
+  let b = 1
+  b = b
+  a = b
+  if a < y { return (b / 2) as f64 }
+  return 0
+}
+export func halfB(y: u16) -> f64 {
+  let b = 1
+  let a = 3.5
+  b = b
+  a = b
+  if a < y { return (b / 2) as f64 }
+  return 0
+}
+
+// A nested pattern, and an if that gives tuple literals, give their
+// variables what a flat pattern does
+export func nested(x: u8) -> i32 {
+  let a = 0
+  let b = 0
+  let c = 0
+  ((a, b), c) = ((x, 0), 0)
+  a += 1
+  return a as i32 + b + c
+}
+export func either(x: u8, flag: bool) -> i32 {
+  let a = 0
+  let b = 0
+  (a, b) = if flag { (x, 0) } else { (x, 0) }
+  a += 1
+  return a as i32 + b
+}
+
+test "review" {
+  assert sizedAgain(1, 2) == 2
+  assert selfCopy(1)
+  assert cycleA() == 0.5
+  assert cycleB() == 0.5
+  assert halfA(2) == 0.5
+  assert halfB(2) == 0.5
+  assert nested(255) == 0
+  assert either(255, true) == 0
+  assert named(255) == 0
+  assert added(200, true) == 200
+  assert copied(2)
+  assert f(0, 65535) == g(0, 65535)
+  assert sized(1, 2) == 2
+  assert branched(true, 200) == 144     // x + x is a u8 sum, as written
+  assert reassigned(false, 200, 0) == 200
+  assert parts(1) == 10
+}
