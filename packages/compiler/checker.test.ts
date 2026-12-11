@@ -5048,13 +5048,15 @@ describe('inferred variables', () => {
     // variables as copies and x's type, never what a was guessed to be
     // An integer type and a float that reach one variable are refused
     // (§5.2), decided from every bound at once: in either order, the same
-    // error, which asks for a cast (#470)
+    // error, which asks for a cast (#470); an operator's operands meet at a
+    // float that holds the integer, a + x at an f32, as written (to the
+    // solver, an integer type below i16 with a float at f32, others at f64)
     const noMeet = (name: string, int: string) => `'${name}' takes float(3.5) and ${int}: an integer and a float meet at no type, convert one with 'as'`
     const mixed = (first: string, second: string) => `func f(x: u8) {\n ${first}\n ${second}\n b = a\n b = a + x\n a = b\n a = b + x\n}`
-    expect([errs(mixed('let a = 1', 'let b = 3.5')), errs(mixed('let b = 3.5', 'let a = 1'))]).toEqual([[noMeet('b', 'a u8')], [noMeet('b', 'a u8')]])
-    // (an operator's operands meet at a float, b + y with y: u16, as written)
+    expect(both(mixed('let a = 1', 'let b = 3.5'), mixed('let b = 3.5', 'let a = 1'), ['a', 'b'])).toEqual([['f32', 'f32'], ['f32', 'f32']])
+    // (an operator's operands meet at a float, b + y with y: u16)
     const looped = (first: string, second: string) => `func f(y: u16, z: f32) {\n ${first}\n ${second}\n b = c + 1\n c = b + y\n b = z\n}`
-    expect(both(looped('let b = 0', 'let c = 3.5'), looped('let c = 3.5', 'let b = 0'), ['b', 'c'])).toEqual([['f32', 'f32'], ['f32', 'f32']])
+    expect(both(looped('let b = 0', 'let c = 3.5'), looped('let c = 3.5', 'let b = 0'), ['b', 'c'])).toEqual([['f64', 'f64'], ['f64', 'f64']])
     const copied = (first: string, second: string) => `func f(x: u8) {\n ${first}\n ${second}\n b = a\n}`
     expect([errs(copied('let a = x', 'let b = 3.5')), errs(copied('let b = 3.5', 'let a = x'))]).toEqual([[noMeet('b', 'a u8')], [noMeet('b', 'a u8')]])
     // (an integer constant is no integer type: it fits the float)
@@ -5138,9 +5140,50 @@ describe('inferred variables', () => {
     expect(errs('func f() -> u8 {\n let t = 300\n return t\n}')).toEqual(['cannot assign i32 to u8'])
   })
 
-  test('an integer and a float, or two of one width and other signedness, meet at no type', () => {
-    expect(errs('func f(a: u32, b: i32) {\n let v = a\n v = b\n}')).toEqual(["'v' takes a u32 and an i32: they meet at no type, write its type"])
+  test('a variable is the least type that holds what flows in: an i8 and a u8 give an i16', () => {
+    expect(typeOf('func f(a: i8, b: u8) -> i16 {\n let v = a\n v = b\n return v\n}', 'v')).toBe('i16')
+    expect(typeOf('func f(a: u32, b: i32) {\n let v = a\n v = b\n}', 'v')).toBe('i64')
+    expect(errs('func f(a: i8, b: u8) -> i8 {\n let v = a\n v = b\n return v\n}')).toEqual(["'v' takes a u8, but goes to an i8"])
+  })
+
+  test('an integer and a float, or a u64 and a signed type, meet at no type', () => {
+    expect(errs('func f(a: u64, b: i8) {\n let v = a\n v = b\n}')).toEqual(["'v' takes a u64 and an i8: they meet at no type, write its type"])
     expect(errs('func f(a: u32, b: f64) {\n let v = a\n v = b\n}')).toEqual(["'v' takes a u32 and an f64: an integer and a float meet at no type, convert one with 'as'"])
+  })
+
+  test('what has no one type is said once, where it starts, in either order of the lets', () => {
+    const noType = (name: string, a: string, b: string) => `'${name}' takes ${a} and ${b}: they meet at no type, write its type`
+    // (a variable refused for its own inputs is said, never compiled as some type)
+    expect(errs('func f(h: u64, c: i32) -> u64 {\n let v = h\n v += c\n return v\n}')).toEqual([noType('v', 'a u64', 'an i32')])
+    expect(errs('func f(s: i8, b: u16) -> u8 {\n let v0 = s\n let v1 = b\n v1 = v0:u64\n (v1, v0) = (v0, v1)\n return v1\n}').sort()).toEqual([noType('v0', 'an i8', 'a u64'), noType('v1', 'an i8', 'a u64')])
+    // (too wide for the site of the variable it is copied to: said at it, and
+    // the copy says nothing more)
+    expect(errs('func f(e: i64) -> u64 {\n let v = e\n let w = v\n return w\n}')).toEqual(["'v' takes an i64, but goes to a u64"])
+    // (a receiver too)
+    const size = 'func size(comptime T: type, v: T) -> u32 => sizeof(T)\n'
+    expect(errs(`${size}func f(e: i64, h: u64) -> i64 {\n let v = e\n let n = v.size()\n v -= h\n return v / 2\n}`)).toEqual([noType('v', 'an i64', 'a u64')])
+    expect(typeOf(`${size}func f(a: u8) -> f64 {\n let v = 3.5\n v = max(v, a)\n let n = v.size()\n return v\n}`, 'v')).toBe('f32')
+    // (one of constants, copied, compared and given to a u64: the same in either order)
+    const meets = (first: string, second: string) => `func f(e: i64, h: u64) -> u32 {\n let hits: u32 = 0\n ${first}\n ${second}\n v2 += e\n let c5 = v1\n let cc5 = c5\n if cc5 >= h { hits += 1 }\n v2 = min(v2, v1)\n return hits\n}`
+    const each = ['c5', 'cc5', 'v1', 'v2'].map((name) => `'${name}' meets an i64 and a u64: they meet at no type, write its type`)
+    expect([errs(meets('let v1 = 255', 'let v2 = 70000')).sort(), errs(meets('let v2 = 70000', 'let v1 = 255')).sort()]).toEqual([each, each])
+    const sites = (first: string, second: string) => `func to_u64(v: u64) -> u64 => v\nfunc f() -> i32 {\n ${first}\n ${second}\n let _ = to_u64(v2)\n if v1 <= v2 { return 0 }\n return v1\n}`
+    const goes = ['v1', 'v2'].map((name) => `'${name}' goes to a u64 and an i32: they meet at no type, write its type`)
+    expect([errs(sites('let v1 = 100000', 'let v2 = 200')).sort(), errs(sites('let v2 = 200', 'let v1 = 100000')).sort()]).toEqual([goes, goes])
+    // (an operator meets an integer type and a float at the float, as written)
+    const floats = (first: string, second: string) => `func f(x: f32, a: u8) -> f64 {\n ${first}\n ${second}\n v0 = v1\n v0 += a\n v0 += 2.0\n return v0 / 3.0\n}`
+    expect([typeOf(floats('let v0 = 1', 'let v1 = x'), 'v0'), typeOf(floats('let v1 = x', 'let v0 = 1'), 'v0')]).toEqual(['f32', 'f32'])
+    // (the least type that holds both, through a cycle of copies too)
+    expect(typeOf('func f(s: i8, b: u8) -> bool {\n let v = s\n let w = b\n v = w\n w = v\n return w > 0\n}', 'w')).toBe('i16')
+    expect(typeOf('func f(a: u32, b: i32) -> bool {\n let v = a\n v += b\n return v > 0\n}', 'v')).toBe('i64')
+    // (one that has no type through another is silent: the error is v2's)
+    const h6 = errs('func f(d: u32, e: i64) -> u32 {\n let v3 = d\n let v1 = d\n let v2 = e\n let t0: f32 = v2\n v3 = v1 + v2\n let v4 = e\n v1 = v4\n v4 = v3 + 2.0\n return 0\n}')
+    expect(h6).toContain("'v2' takes an i64, but goes to an f32")
+    // (one of no type that a method is called on is no receiver of no type
+    // in the next check: it is checked as what it climbed to, and says so)
+    const id = 'func id(comptime T: type, v: T) -> T => v\n'
+    const loops = errs(`${id}export func f(d: u32, h: u64) -> u32 {\n let hits: u32 = 0\n let v0 = 5000000000\n let v1 = d\n let v3 = v1\n let v4 = h\n let r3 = v3.id()\n if r3 > v0 { hits += 1 }\n let t4: i32 = v1\n loop {\n v1 += v4\n if v3 > v1 { break }\n }\n loop {\n v1 += v0\n if v3 > v1 { break }\n }\n return hits\n}`)
+    expect(loops).toContain(noType('v1', 'an i32', 'a u64'))
   })
 
   test('a variable declared in a branch flows on from it', () => {
@@ -5178,8 +5221,9 @@ describe('inferred variables', () => {
     expect(typeOf('func f(n: u32) -> u32 {\n let i = 0\n while i < n { i += 1 }\n return i\n}', 'i')).toBe('u32')
     expect(typeOf('func f(n: u32) -> u32 {\n let total: u32 = 0\n let i = 0\n total += i\n return total\n}', 'i')).toBe('u32')
     expect(typeOf('func f(n: u64) {\n let i = -1\n let b = i < n\n}', 'i')).toBe('i32')
-    // (with no one type for them, it asks for its type)
-    expect(errs('func f(n: u32, m: i32) -> bool {\n let i = 0\n return i < n && i < m\n}')).toEqual(["'i' meets a u32 and an i32: they meet at no type, write its type"])
+    // (the least type that holds them; with none, it asks for its type)
+    expect(typeOf('func f(n: u32, m: i32) -> bool {\n let i = 0\n return i < n && i < m\n}', 'i')).toBe('i64')
+    expect(errs('func f(n: u64, m: i32) -> bool {\n let i = 0\n return i < n && i < m\n}')).toEqual(["'i' meets a u64 and an i32: they meet at no type, write its type"])
   })
 
   test('a variable a body with named results ends in goes to them', () => {

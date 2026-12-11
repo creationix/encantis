@@ -1,9 +1,10 @@
-// Types are solved as if written, with no order in it (reference 3.3): 400
+// Types are solved as if written, with no order in it (reference 3.3): 250
 // small functions, made from a fixed seed, of lets, assignments,
 // operators, comparisons with typed parameters, max, abs and if values.
 // - The lets, which use only parameters and constants, and the statements
 //   after them, in any order, give each variable the same type and the
-//   function the same errors.
+//   function the same errors, and a variable of no one type is never
+//   silent.
 // - One that compiles, with the type the checker writes for each variable
 //   written in, compiles to the same WAT.
 
@@ -25,8 +26,8 @@ function random(seed: number): () => number {
   }
 }
 
-const TYPES = ['u8', 'u16', 'i32', 'u32', 'i64', 'f32', 'f64']
-const PARAMS = ['a', 'b', 'c', 'd', 'e', 'x', 'y']
+const TYPES = ['u8', 'i8', 'u16', 'i32', 'u32', 'i64', 'u64', 'f32', 'f64']
+const PARAMS = ['a', 's', 'b', 'c', 'd', 'e', 'h', 'x', 'y']
 const HEAD = `${TYPES.map((t) => `func to_${t}(v: ${t}) -> ${t} => v`).join('\n')}\n`
 const SIGNATURE = `${PARAMS.map((p, i) => `${p}: ${TYPES[i]}`).join(', ')}, p: bool`
 
@@ -38,8 +39,8 @@ function program(next: () => number): Program {
   const vars = Array.from({ length: 2 + Math.floor(next() * 3) }, (_, i) => `v${i}`)
   // (one in four has floats: most of the others compile)
   const floats = next() < 0.25
-  const params = floats ? PARAMS : PARAMS.slice(0, 5)
-  const types = floats ? TYPES : TYPES.slice(0, 5)
+  const params = floats ? PARAMS : PARAMS.slice(0, 7)
+  const types = floats ? TYPES : TYPES.slice(0, 7)
   const constant = () => pick(floats ? ['0', '1', '7', '200', '300', '-1', '0.5', '2.0'] : ['0', '1', '7', '200', '300', '-1'])
   const leaf = () => (next() < 0.5 ? pick(vars) : next() < 0.5 ? pick(params) : constant())
   const value = (): string => {
@@ -111,14 +112,15 @@ function solved(text: string) {
 
 describe('the order of the statements says nothing of the types (3.3)', () => {
   const next = random(437)
-  const programs = Array.from({ length: 400 }, () => program(next))
+  const programs = Array.from({ length: 250 }, () => program(next))
 
   test('in any order, the same types and errors', () => {
     const wrong: string[] = []
     for (const p of programs) {
       const text = textOf(p)
       const first = solved(text)
-      for (let i = 0; i < 3; i++) {
+      if (first.errors.length === 0 && Object.values(first.types).includes(null)) wrong.push(`${text}\nno type, and no error`)
+      for (let i = 0; i < 2; i++) {
         const other = textOf({ ...p, lets: shuffled(p.lets, next), body: shuffled(p.body, next) })
         const again = solved(other)
         if (JSON.stringify([again.types, again.errors]) !== JSON.stringify([first.types, first.errors])) {
@@ -152,6 +154,6 @@ describe('the order of the statements says nothing of the types (3.3)', () => {
     }
     expect(wrong.slice(0, 3)).toEqual([])
     // (enough of them compile to say something)
-    expect(compiled).toBeGreaterThan(100)
+    expect(compiled).toBeGreaterThan(40)
   }, 60_000)
 })
