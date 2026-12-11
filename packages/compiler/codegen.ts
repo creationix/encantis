@@ -3,7 +3,7 @@
 
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType } from './ast'
-import { typeKey, isNoneLiteral, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
+import { typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import type { LoadedModule } from './loader'
 import {
@@ -4691,6 +4691,8 @@ function nestedToWat(
 function claimLocals(
   ctx: Pick<CodegenContext, 'claimed'>, name: string, type: ResolvedType, locals: LocalDecl[] | null, plainIfOne = false, kind = '', alone = false,
 ): string[] {
+  // (a name of no type is said by the checker, and never compiled)
+  if (isRefusedType(type)) throw new Error(`'${name}' has no type`)
   ctx.claimed ??= new Map()
   const claimed = ctx.claimed
   const flat = flattenType(type)
