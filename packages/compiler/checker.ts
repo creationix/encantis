@@ -1506,6 +1506,9 @@ class CheckContext {
   // of a generic's first instance. Kept apart from symbolDefOffsets, which
   // holds the one definition of each of the module's names.
   localDefs = new Map<Symbol, number>()
+  // The names of the module's parameters and locals: a function of one of
+  // them is no type's argument a hint can write (writtenTypes)
+  localNames = new Set<string>()
   // Where each variable of a function or a test was declared, in every
   // instance too (localDefs keeps the generic's own only): what a message
   // refusing a second declaration of its name says (see declaredFirst).
@@ -5789,19 +5792,27 @@ class CheckContext {
     const vars: FlowVar[] = []
     const lits: FlowBound[] = []
     const typed: { type: ResolvedType | null; at: number }[] = []
+    // (the variables met, each time)
+    let met = 0
     const walk = (x: AST.Expr): void => {
       const e = ungrouped(x)
       const v = this.flowVarOf(e)
       const tails = e.kind === 'IfExpr' ? branchTails(e) : []
       const method = e.kind === 'CallExpr' ? this.methodCalls.get(e) : undefined
       const call = e.kind !== 'CallExpr' ? null : typeof method === 'object' ? method : e
+      const operands = call && this.operandsOf(call)
       if (v) {
+        met++
         if (!vars.includes(v)) vars.push(v)
       } else if (tails.length > 0 && !tails.includes(e)) tails.forEach(walk)
       else if (e.kind === 'UnaryExpr' && (e.op === '-' || e.op === '~')) walk(e.operand)
       else if (e.kind === 'BinaryExpr' && SHIFT_OPS.has(e.op)) {
-        const left = this.leavesOf(e.left)
-        walk(left.vars.length + left.typed.length === 0 ? e.right : e.left)
+        const [before, typedBefore, litsBefore] = [met, typed.length, lits.length]
+        walk(e.left)
+        const constant = () => met === before && typed.length === typedBefore
+        const left = constant() ? lits.splice(litsBefore) : []
+        if (left.length > 0) walk(e.right)
+        if (left.length > 0 && constant()) lits.splice(litsBefore, Infinity, ...left)
       } else if (e.kind === 'BinaryExpr' && ARITHMETIC_OPS.has(e.op)) {
         walk(e.left)
         walk(e.right)
@@ -5809,8 +5820,8 @@ class CheckContext {
         const { elements } = ungrouped(e.object) as AST.TupleExpr
         const part = e.member.kind === 'index' ? elements[e.member.value] : elements.find((a) => a.name === (e.member as { name: string }).name)
         if (part && argValue(part)) walk(argValue(part) as AST.Expr)
-      } else if (call && this.ofItsOperands(call)) {
-        for (const arg of call.args) if (arg.value && isNumeric(unwrap(this.exprTypes.get(arg.value) ?? VOID))) walk(arg.value)
+      } else if (operands) {
+        for (const arg of operands) if (isNumeric(unwrap(this.exprTypes.get(arg) ?? VOID))) walk(arg)
       } else {
         // (a constant: a literal, or a def of one)
         const constant = (e.kind === 'LiteralExpr' && isComptimeNumber(unwrap(this.inferLiteral(e)))) || (e.kind === 'IdentExpr' && this.isNumberDef(e)) ? this.evalComptimeExpr(e) : null
@@ -5822,14 +5833,21 @@ class CheckContext {
     return { vars, lits, typed }
   }
 
-  // A call whose value is of the type of its operands: a builtin as min or
-  // abs, and a generic whose result is a type parameter, given an inferred
-  // variable (its instance is what the variable is solved to)
-  private ofItsOperands(call: AST.CallExpr): boolean {
+  // The arguments a call's value is of the type of: a builtin's as min or
+  // abs, and a generic's whose result is a type parameter, those it is
+  // given for parameters of that type, where an inferred variable is among
+  // them (its instance is what the variable is solved to)
+  private operandsOf(call: AST.CallExpr): AST.Expr[] | null {
     const callee = call.callee.kind === 'IdentExpr' ? call.callee.name : null
     const sym = callee ? this.lookup(callee) : null
-    if (callee && OPERAND_BUILTINS.has(callee) && sym?.kind !== 'func' && sym?.kind !== 'generic') return true
-    return sym?.kind === 'generic' && namesParameterOf(sym.decl.signature.output, sym.decl) && call.args.some((a) => a.value && this.flowVarOf(a.value))
+    const values = call.args.flatMap((a) => (a.value ? [a.value] : []))
+    if (callee && OPERAND_BUILTINS.has(callee) && sym?.kind !== 'func' && sym?.kind !== 'generic') return values
+    if (sym?.kind !== 'generic' || !namesParameterOf(sym.decl.signature.output, sym.decl) || call.args.some((a) => a.name)) return null
+    const params = genericParams(sym.decl)
+    const given = call.args.length === params.length ? params : params.filter((p) => !p.comptime)
+    const result = typeText(sym.decl.signature.output)
+    const of = values.filter((_, i) => given.length === values.length && typeText(given[i].type) === result)
+    return of.some((a) => this.flowVarOf(a)) ? of : null
   }
 
   private isNumberDef(e: AST.IdentExpr): boolean {
@@ -5879,7 +5897,7 @@ class CheckContext {
       // its steps; a refused one has none, and says nothing more)
       if (own === RECOVERY) v.refused = true
       else if (isComptimeNumber(unwrap(own))) v.lits.push({ type: unwrap(own), at: value.span.start })
-      else if (plainNumber(own)) v.lows.push({ type: stripMax(own), at: value.span.start })
+      else if (plainNumber(stripMax(own))) v.lows.push({ type: stripMax(own), at: value.span.start })
       return
     }
     v.consts = [...(v.consts ?? []), ...leaves.lits]
@@ -13692,10 +13710,11 @@ class CheckContext {
       const app = applicationOf.get(type)
       const name = app && generics.get(app.generic)
       if (!app || !name) return null
-      const args = app.args.map((a) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? (this.moduleScope.symbols.get(a.shown)?.kind === 'func' ? a.shown : null) : write(a)))
+      const args = app.args.map((a) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? (this.moduleScope.symbols.get(a.shown)?.kind === 'func' && !this.localNames.has(a.shown) ? a.shown : null) : write(a)))
       return args.every((a) => a !== null) ? `${name}(${args.join(', ')})` : null
     }
-    const write = writer({ types, applied: this.applied, application })
+    const applied = [...this.applied].filter(([shown]) => !shown.split(/\W+/).some((name) => this.localNames.has(name)))
+    const write = writer({ types, applied, application })
     // (as `types` has it, finished, but with the functions it is given)
     const written = new Map<number, string | null>()
     for (const [key, type] of this.types) {
@@ -15043,6 +15062,7 @@ class CheckContext {
     }
     if (local) this.localDefs.set(local, offset)
     else this.symbolDefOffsets.set(name, offset)
+    if (local?.kind === 'local' || local?.kind === 'param') this.localNames.add(name)
     // The uses of a type met before it was declared
     const before = local ? undefined : this.typeUsesBefore.get(name)
     this.references.set(offset, before ?? [])

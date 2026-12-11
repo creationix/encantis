@@ -67,20 +67,21 @@ export function wholeName(text: string, at: number, length: number): boolean {
 // not as a part of a longer name (see wholeName), or -1.
 // `from` is in code, as a declaration's start is, and a name in a comment or
 // in a string after it is passed over.
+// (each candidate is looked at with the text up to it read from where code
+// is known to be: no further, so a name found ends the reading)
 export function nameAfter(text: string, name: string, from: number): number {
   let code = from;
-  const inCode = (end: number) => {
-    for (let at = text.indexOf(name, code); at !== -1 && at + name.length <= end; at = text.indexOf(name, at + 1)) {
-      if (wholeName(text, at, name.length)) return at;
+  for (let at = text.indexOf(name, from); at !== -1; at = text.indexOf(name, Math.max(at + 1, code))) {
+    let inside: Piece | undefined;
+    for (const piece of pieces(text, at, code)) {
+      if (piece.end > at) inside = piece;
+      else code = piece.end;
     }
-    return -1;
-  };
-  for (const piece of pieces(text, text.length, from)) {
-    const found = inCode(piece.start);
-    if (found !== -1) return found;
-    code = piece.end;
+    if (inside) code = inside.end;
+    else if (wholeName(text, at, name.length)) return at;
+    else code = at;
   }
-  return inCode(text.length);
+  return -1;
 }
 
 // Where the next character that is not a space or in a comment is, from an

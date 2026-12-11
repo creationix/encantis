@@ -5218,6 +5218,19 @@ describe('inferred variables', () => {
     expect(errs('func f(d: u32, x: f32) -> bool {\n let v = d\n let w = v + x\n return w > 0.0\n}')).toEqual(["mismatched operands for '+': u32 and f32 (cast one side explicitly)"])
     // (a cycle says so once, in either order of the lets)
     const cycle = (lets: string[]) => errs(`func f(h: u64, c: i32, p: bool) -> bool {\n ${lets.join('\n ')}\n if p { a = b + h }\n if p { b = d + c }\n if p { d = a }\n return a > 0\n}`)
+    // (a generic's result is a copy of the arguments given for parameters of
+    // its type, no others)
+    expect(solved('func first(comptime T: type, x: T, ignore: i64) -> T => x\nfunc f(a: u8, r: i64) -> u8 {\n let v = a\n let b = first(v, r)\n return b\n}', 'b')).toBe('u8')
+    // (a ranged value flows in as its type)
+    expect(solved('func f(q: u32#8) -> bool {\n let a = 0\n a = q\n return a > 1\n}', 'a')).toBe('u32')
+    // (a hint names no function a name of the body hides there)
+    const hidden = 'func Ptr(comptime T: type, comptime h: (u32) -> u32) -> type => (p: *T, n: u32)\nfunc hash(k: u32) -> u32 => k\nfunc f(p: Ptr(u32, hash), hash: u32) -> u32 {\n let a = p\n return a.n + hash\n}'
+    expect(checkModule(hidden).written(hidden.indexOf('let a') + 4)).toBe('(p: *u32, n: u32)')
+    // (a chain of shifts is followed once, each part once)
+    const chain = `func f(x: u32) -> u32 {\n let v = x\n let w = v${' << 1'.repeat(30)}\n return w\n}`
+    const start = performance.now()
+    expect(solved(chain, 'w')).toBe('u32')
+    expect(performance.now() - start).toBeLessThan(1000)
     const once = [noType('a', 'a u64', 'an i32')]
     expect([cycle(['let a = 0', 'let b = 0', 'let d = 0']), cycle(['let d = 0', 'let b = 0', 'let a = 0'])]).toEqual([once, once])
   })

@@ -24,4 +24,14 @@ describe('comments and quotes', () => {
     expect(inCommentOrQuote('"n" + n', 1)).toBe(true)
     expect(inCommentOrQuote('"n" + n', 6)).toBe(false)
   })
+  test('a name in a comment or a string after a declaration is passed over', () => {
+    expect(nameAfter('func f() // n\n "n" + n', 'n', 0)).toBe(21)
+    expect(nameAfter('n /* n */', 'n', 1)).toBe(-1)
+  })
+  test('a name found ends the reading: an outline of a long file is quick', () => {
+    const text = Array.from({ length: 20000 }, (_, i) => `func f${i}(x: u32) -> u32 => x`).join('\n')
+    const start = performance.now()
+    for (let i = 0; i < 20000; i += 7) expect(nameAfter(text, `f${i}`, text.indexOf(`func f${i}(`))).toBe(text.indexOf(`func f${i}(`) + 5)
+    expect(performance.now() - start).toBeLessThan(1000)
+  })
 })
