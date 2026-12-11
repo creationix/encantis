@@ -3957,7 +3957,7 @@ func f(x: f64) -> f32 {
 ```
 
 ```errors
-'z' takes an f64 at 3:7, but goes to an f32 at 4:16
+cannot assign f64 to f32
 ```
 
 <!-- spec:end -->
@@ -4972,17 +4972,19 @@ How it is solved:
 Both kinds of bound are solved together to a least fixpoint, with no guess or order of statements in it, in this order of what a variable is known to hold: nothing yet; integer constants, below every integer type and below float constants; float constants, below `f32`, below `f64`; an integer type below another that holds every one of its values (`u8` below `i16`, `u32` below `i64`); and no one type, at the top. No integer type is below a float. Two of them **join** at the least that is above both, which is unique: **a variable's type is the least type that holds everything flowing into it**, so an `i8` and a `u8` give an `i16`, and a `u32` and an `i32` an `i64`. A `u64` and a signed type have no join (no type holds both), and neither have an integer type and a float. A variable a float flows into, by itself, through an operator or through another variable, or whose typed sites meet at a float, is a float from the start, so its value never goes from an integer to a float. Operators keep their own rule (2.10): their operands meet at one of their own types, so `a + b` with `a: u32` and `b: i32` is an error at the `+`, though a variable both flow into is an `i64`. Then:
 
 - The variable is the narrowest type of its upper bounds (their meet, which need not be written: a variable given to an `i64` and returned as a `u64` is a `u32`), where that holds its lower bounds and its constants.
-- Otherwise it is the join of its lower bounds, and each typed site that doesn't hold it is an error that names both places (`'v' takes a u16 at 5:7, but goes to a u8 at 6:17`).
+- Otherwise it is the join of its lower bounds and that meet, and a typed site that doesn't hold it is an error there, as with the type written: `let v = a; v = b; narrow(v)` with `a: u8`, `b: u16` and `narrow(x: u8)` makes `v` a `u16`, and `narrow(v)` is `argument 1: cannot assign u16 to u8`. Where the two have no join it is the error below (`'v' takes an i64 at 2:11, but goes to a u64 at 4:9: ...`).
 - Where its lower bounds have no join, its operands meet at no one type, or no one type fits its typed sites, it is an error that names the variable and two of its bounds, and asks for its type:
   - a `u64` and an `i32`: `let v = a` followed by `v = b` is `'v' takes a u64 at 2:11 and an i32 at 3:7: they meet at no type, write its type`;
   - an integer and a float never join: `let v = a` with `a: f64` followed by `v = b` with `b: u32` is `'v' takes an f64 at 2:11 and a u32 at 3:7: an integer and a float meet at no type, convert one with 'as'`;
   - so is `let total = 0.0` followed by `total = x` with `x: u8`, where the integer flows in by itself: write `x as f64`, or the variable's type. `total = total + x` is no error: the `+` meets at the float, so a float flows in, and `total` is an `f32`, which holds every `u8`.
-- Each fault is said once, where it starts. A variable that has no type only because one it flows from has none says nothing more, nor does one given an operator whose operands meet at no type, which is said at the operator. A cycle of variables that have no type, which nothing else said, says so once, at its variable first by name, with two of its inputs or of the types its sites meet at (`'a' takes a u64 at 5:18 and an i32 at 6:18: ...`). A variable left with no type where nothing in the module is said is `'v' has no one type: write its type`: a variable of no type is never compiled.
+- Each fault is said once, where it starts. A variable that has no type only because one it flows from has none says nothing more, nor does one given an operator whose operands meet at no type, which is said at the operator. A cycle of variables that have no type, which nothing else said, says so once, at its variable first by name, with two of its inputs or of the types its sites meet at (`'a' takes a u64 at 5:18 and an i32 at 6:18: ...`). A variable left with no type where nothing else is said is `'v' has no one type: write its type`: a variable of no type is never compiled.
 - Once nothing changes, a variable that holds only constants takes their default: an `i32`, an `i64` where a constant needs it, or an `f64` where a float constant is among them. That type then flows on as a typed value does, to a least fixpoint again.
 
-**A method call's receiver is fixed where the call stands** (§5.2 of type-system.md), because the method is looked up by the receiver's type: `v.size()` resolves with the type `v` has from what comes before the call, and later bounds don't widen it. A value assigned to it later that its type doesn't hold is an error, never a different method: with `let v = a` (`a: u8`), `let n = v.size()` and then `v = b` (`b: u16`) is `'v' is a u8 where its method is called at 4:11, and a u16 flows into it at 5:7: a receiver's type is fixed where the call stands, convert the value or write the variable's type`. A variable given to a generic as an argument is different: `size(v)` uses `v`'s whole-function type, a `u16` there.
+**The solution only proposes; the program as written decides.** What flows where depends on the types (a generic's type argument, a method's receiver, an operator's own rule), so the function is checked in rounds, each with the types the one before solved, until they say the same. Then it is checked once more with each variable of its solved type, exactly as if that type were written, and that check's errors are the function's errors: a program is accepted only if it is accepted with its types written in, and means what it means then. A variable of no type only because a refused value flows into it is of its own value's type in that check, which says the refusal (`let v = h; let g = id(s + v); v = g` with `h: u64`, `s: i32` is the `+`'s error). Where that check says nothing, a variable left with no type, or one the rounds did not settle on (they came back to types they had solved before, or went on too long), is `'v' has no one type: write its type`.
 
-The editor shows the type each name was solved to, as an inlay hint after every name bound with none written (a `let`'s, by position or by field, a `for`'s, an `if let`'s, an untyped `global`'s or `data`'s), and hover says the same. Written in, the hints give the same program: the compiler's tests write them into every example and compare the wasm. Code whose meaning depends on a width, such as a hash, still writes the width down.
+**A method call's receiver is fixed where the call stands** (§5.2 of type-system.md), because the method is looked up by the receiver's type: `v.size()` resolves with the type `v` has from what comes before the call, and later bounds don't widen it. A value assigned to it later that its type doesn't hold is an error, as with its type written, never a different method: with `let v = a` (`a: u8`), `let n = v.size()` and then `v = b` (`b: u16`) is `cannot assign u16 to u8` at `b`. A variable given to a generic as an argument is different: `size(v)` uses `v`'s whole-function type, a `u16` there.
+
+The editor shows the type each name was solved to, as an inlay hint after every name bound with none written (a `let`'s, by position or by field, a `for`'s, an `if let`'s, an untyped `global`'s or `data`'s), and hover says the same. Written in, the hints give the same program: the compiler's tests write them into every example and compare the wasm. A hint is the type as it is written where the name is bound: where a name in scope there hides a function the type is given (a parameter `hash`, for `Box(u32, hash)`) and the module has no other name for it, there is no hint, since the struct written out would be another type. Code whose meaning depends on a width, such as a hash, still writes the width down.
 
 <!-- spec:begin compile -->
 
@@ -5138,9 +5140,9 @@ func mixed(n: u64, m: i32) -> bool {
 ```
 
 ```errors
-'v' takes a u16 at 5:7, but goes to a u8 at 6:17
+argument 1: cannot assign u16 to u8
 'v' takes a u64 at 10:11 and an i32 at 11:7: they meet at no type, write its type
-'v' is a u8 where its method is called at 19:11, and a u16 flows into it at 20:7
+cannot assign u16 to u8
 'i' meets a u64 at 26:10 and an i32 at 26:19: they meet at no type, write its type
 ```
 

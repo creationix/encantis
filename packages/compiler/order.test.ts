@@ -119,10 +119,13 @@ describe('the order of the statements says nothing of the types (3.3)', () => {
     for (const p of programs) {
       const text = textOf(p)
       const first = solved(text)
-      if (first.errors.length === 0 && Object.values(first.types).includes(null)) wrong.push(`${text}\nno type, and no error`)
+      // (and no variable is left of no type with nothing said)
+      const unsaid = (r: ReturnType<typeof solved>) => r.errors.length === 0 && Object.values(r.types).includes(null)
+      if (unsaid(first)) wrong.push(`${text}\nno type, and no error`)
       for (let i = 0; i < 2; i++) {
         const other = textOf({ ...p, lets: shuffled(p.lets, next), body: shuffled(p.body, next) })
         const again = solved(other)
+        if (unsaid(again)) wrong.push(`${other}\nno type, and no error`)
         if (JSON.stringify([again.types, again.errors]) !== JSON.stringify([first.types, first.errors])) {
           wrong.push(`${text}\n${JSON.stringify(first.types)} ${JSON.stringify(first.errors)}\n---\n${other}\n${JSON.stringify(again.types)} ${JSON.stringify(again.errors)}`)
           break

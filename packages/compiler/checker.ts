@@ -787,7 +787,6 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
   ctx.refuseMutCells(module)
   ctx.refuseIdleMut()
   ctx.refuseZeroDivisors()
-  for (const v of ctx.errors.length === 0 ? ctx.unsaidVars : []) ctx.error(v.at, `'${v.name}' has no one type: write its type`)
   // Symbols derive their types from the concretized types map
   for (const [name, sym] of ctx.moduleScope.symbols) {
     if (sym.kind === 'generic' || sym.kind === 'typefunc') continue
@@ -1499,15 +1498,14 @@ class CheckContext {
   // Counts every report, also one that repeats an error already listed: an
   // expression can be inferred twice, and fails the second time too.
   errorsReported = 0
-  // The variables left of no type where nothing was said (settleRounds)
-  unsaidVars: { at: number; name: string }[] = []
   // Where each parameter, local, loop variable and if-let binding is defined,
   // by its symbol (see recordDefinition): in the generic's source for those
   // of a generic's first instance. Kept apart from symbolDefOffsets, which
   // holds the one definition of each of the module's names.
   localDefs = new Map<Symbol, number>()
-  // The names of the module's parameters and locals: a function of one of
-  // them is no type's argument a hint can write (writtenTypes)
+  // The names of the module's parameters and locals: where one is in scope,
+  // a function of its name is no type's argument a hint can write
+  // (writtenTypes)
   localNames = new Set<string>()
   // Where each variable of a function or a test was declared, in every
   // instance too (localDefs keeps the generic's own only): what a message
@@ -4830,12 +4828,12 @@ class CheckContext {
   // of another type, the check is taken back and made again with the new
   // types. Most bodies are checked once.
   checkFuncBody(decl: AST.FuncDecl, nested: NestedFunc | null = null, path?: string): void {
-    if (nested && this.flow) this.checkFuncBodyOnce(decl, nested, path)
+    if (nested && this.pins) this.checkFuncBodyOnce(decl, nested, path)
     else this.settlingTypes(decl.body, () => this.checkFuncBodyOnce(decl, nested, path))
   }
 
   private settlingTypes(body: unknown, check: () => void): void {
-    if (this.flow || !untypedLetIn(body)) {
+    if (this.pins || !untypedLetIn(body)) {
       check()
       return
     }
@@ -4850,54 +4848,67 @@ class CheckContext {
     }
   }
 
+  // The rounds only propose types: each checks the body with the types the
+  // one before solved, noting what flows where, and keeps nothing. The body
+  // is then checked once more with each variable of the type solved for it,
+  // exactly as if it were written, and that check is the body's: its errors
+  // are the body's errors. A variable left of no type, or one the rounds did
+  // not settle, is said where that check said nothing.
   private settleRounds(body: unknown, check: () => void, pins: Map<number, ResolvedType>, marks: ReturnType<typeof literalMarks>, made: Set<Instance>): void {
-    for (let round = 0; ; round++) {
-      let settled = false
-      const asks = new Set<Instance>()
-      if (this.settling) this.settling.asks = asks
+    let flow: Flow = { vars: new Map(), of: new Map() }
+    let solved: ReturnType<typeof solveFlow> | null = null
+    let moving: FlowVar[] = []
+    const literalsSettled = this.literalsSettled
+    // (rounds that come back to types they proposed before go round: they
+    // stop there, as rounds that go on too long do)
+    const proposed = new Set<string>()
+    let again = false
+    for (let round = 0; round === 0 || (moving.length > 0 && !again && round < flow.vars.size + 3); round++) {
       this.onlyNames(() => {
-        const flow: Flow = { vars: new Map(), of: new Map() }
+        flow = { vars: new Map(), of: new Map() }
         // (each check fixes each receiver anew, with the types the check
         // before solved: never the first check's guesses)
         const receivers = new Map<number, ResolvedType>()
-        const prevFlow = this.flow
-        const prevPins = this.pins
-        const prevReceivers = this.receiverTypes
-        this.flow = flow
-        this.pins = pins
-        this.receiverTypes = receivers
-        const reported = this.errorsReported
-        try {
-          check()
-        } finally {
-          this.flow = prevFlow
-          this.pins = prevPins
-          this.receiverTypes = prevReceivers
-        }
-        const solved = solveFlow(flow, (types) => this.concretize(this.unifyTypes(types)), receivers)
+        this.withFlow(flow, pins, receivers, check)
+        solved = solveFlow(flow, (types) => this.concretize(this.unifyTypes(types)), receivers)
         // (one of no one type is checked again as refused)
-        const same = (v: FlowVar) => { const t = solved.types.get(v.at) ?? v.given; return t === RECOVERY ? v.given === RECOVERY : v.given !== RECOVERY && typeEquals(t, v.given) }
-        settled = round >= flow.vars.size + 3 || [...flow.vars.values()].every((v) => v.exact || same(v)) && [...receivers].every(([at, t]) => typeEquals(t, pins.get(at) ?? t))
-        pins = solved.types
-        // The last check is kept, with the conflicts it found said (one left
-        // of no type, unsaid, is said if nothing of the module is: finalize)
-        if (settled) this.flowConflicts(flow, solved)
-        for (const v of settled && this.errorsReported === reported ? flow.vars.values() : []) {
-          const unsaid = { at: v.at, name: v.name }
-          if (solved.types.get(v.at) === RECOVERY && this.unsaidVars.push(unsaid)) marked(() => this.unsaidVars.splice(this.unsaidVars.indexOf(unsaid), 1))
-        }
-        return settled
+        const types = solved.types
+        const same = (v: FlowVar) => { const t = types.get(v.at) ?? v.given; return t === RECOVERY ? v.given === RECOVERY : v.given !== RECOVERY && typeEquals(t, v.given) }
+        moving = [...flow.vars.values()].filter((v) => !v.exact && !same(v))
+        if ([...receivers].some(([at, t]) => !typeEquals(t, pins.get(at) ?? t))) moving.push(...flow.vars.values())
+        pins = types
+        const key = [...types].map(([at, t]) => `${at}:${t === RECOVERY ? '' : typeToString(t)}`).join()
+        again = proposed.has(key)
+        proposed.add(key)
       }, false, true)
-      if (settled) {
-        // (what only a check with other types asked for is not made)
-        for (const inst of made) if (!asks.has(inst) && !inst.retracted) this.retract(inst)
-        return
-      }
       for (const { node, marks: m } of marks) {
         delete node.mut
         delete node.dataId
         Object.assign(node, m)
       }
+      this.literalsSettled = literalsSettled
+    }
+    const asks = new Set<Instance>()
+    if (this.settling) this.settling.asks = asks
+    const reported = this.errorsReported
+    // (one of no type for no reason of its own, but a refused value that
+    // flows into it, is of its value's type there: the refusal is said)
+    const last = solved as ReturnType<typeof solveFlow> | null
+    this.withFlow(null, new Map([...pins].filter(([at, t]) => t !== RECOVERY || !last?.refused.has(at) || last.problems.has(at))), null, check)
+    // (what only a check with other types asked for is not made)
+    for (const inst of made) if (!asks.has(inst) && !inst.retracted) this.retract(inst)
+    if (this.errorsReported === reported && solved) this.noOneType(flow, solved, moving)
+  }
+
+  private withFlow(flow: Flow | null, pins: Map<number, ResolvedType>, receivers: Map<number, ResolvedType> | null, check: () => void): void {
+    const prev = [this.flow, this.pins, this.receiverTypes] as const
+    this.flow = flow
+    this.pins = pins
+    this.receiverTypes = receivers
+    try {
+      check()
+    } finally {
+      ;[this.flow, this.pins, this.receiverTypes] = prev
     }
   }
 
@@ -5655,7 +5666,7 @@ class CheckContext {
         this.typeDefault(stmt.value, type, valueType)
       }
       if (named && this.flow && this.looking === 0 && plainNumber(type)) {
-        const v: FlowVar = { name: named.name, at: named.span.start, given: type, lits: [], lows: [], ups: [], from: [], misfits: [] }
+        const v: FlowVar = { name: named.name, at: named.span.start, given: type, lits: [], lows: [], ups: [], from: [] }
         this.flowInto(v, stmt.value, valueType)
         this.flow.vars.set(v.at, v)
         this.bindPattern(stmt.pattern, type)
@@ -5677,7 +5688,7 @@ class CheckContext {
 
   // The names of numbers in a pattern nested in a tuple literal's let are
   // their fields' types, which nothing widens: a use that would is an error
-  // rather than a wrap (flowConflicts). (A tuple value's names are its
+  // rather than a wrap. (A tuple value's names are its
   // fields' types, as written: no use widens them, so none is an error.)
   private exactNames(pattern: AST.Pattern, depth: number): void {
     const flow = this.flow
@@ -5693,7 +5704,7 @@ class CheckContext {
     if (depth < 1 || pattern.kind !== 'IdentPattern' || pattern.name === '_') return
     const sym = this.lookup(pattern.name)
     if (!sym || !isVariable(sym) || sym.type === RECOVERY || !plainNumber(sym.type) || flow.of.has(sym)) return
-    const v: FlowVar = { name: pattern.name, at: pattern.span.start, given: sym.type, lits: [], lows: [{ type: stripMax(sym.type), at: pattern.span.start }], ups: [], from: [], misfits: [], exact: true }
+    const v: FlowVar = { name: pattern.name, at: pattern.span.start, given: sym.type, lits: [], lows: [{ type: stripMax(sym.type), at: pattern.span.start }], ups: [], from: [], exact: true }
     flow.vars.set(v.at, v)
     flow.of.set(sym, v.at)
   }
@@ -5709,7 +5720,7 @@ class CheckContext {
     const flow = this.flow
     const pattern = stmt.pattern
     const literal = ungrouped(stmt.value)
-    if (!flow || this.looking > 0 || pattern.kind !== 'TuplePattern' || literal.kind !== 'TupleExpr') return false
+    if (!this.pins || this.looking > 0 || pattern.kind !== 'TuplePattern' || literal.kind !== 'TupleExpr') return false
     const peeked = this.peek(stmt.value)
     const looked = unwrap(this.concretize(peeked))
     if (looked.kind !== 'tuple' || literal.elements.length !== looked.fields.length) return false
@@ -5742,10 +5753,10 @@ class CheckContext {
     }
     const checked = this.checkExpr(stmt.value, expected)
     this.bindPattern(pattern, checked === RECOVERY ? RECOVERY : this.heldByValue(expected, pattern.span.start, () => typeToString(expected)))
-    for (const [i, name] of names.entries()) {
+    for (const [i, name] of flow ? names.entries() : []) {
       const given = elementOf(i)
-      if (!name || !given || !plainNumber(types[i])) continue
-      const v: FlowVar = { name: name.name, at: name.span.start, given: types[i], lits: [], lows: [], ups: [], from: [], misfits: [] }
+      if (!flow || !name || !given || !plainNumber(types[i])) continue
+      const v: FlowVar = { name: name.name, at: name.span.start, given: types[i], lits: [], lows: [], ups: [], from: [] }
       const ownField = (unwrap(peeked) as { fields?: ResolvedField[] }).fields?.[i]?.type
       const constant = ownField && isComptimeNumber(unwrap(ownField)) ? this.evalComptimeExpr(given) : null
       const elementOwn = constant?.kind === 'int' ? comptimeInt(constant.value) : constant?.kind === 'float' ? comptimeFloat(constant.value) : (this.exprTypes.get(given) ?? types[i])
@@ -5949,8 +5960,8 @@ class CheckContext {
   }
 
   // Where a variable is given at a typed site: an upper bound on its type.
-  // Gives true where its type does not fit, which is said once the body is
-  // settled (flowConflicts), in place of the error the site would give.
+  // Gives true where its type does not fit: the check that settles the body
+  // says so, if it still does not, in place of the error the site gives.
   private flowOut(expr: AST.Expr, expected: ResolvedType): boolean {
     // (given to a generic it is no typed site: it is the type it settles
     // on there too, which may decide a type parameter)
@@ -5960,7 +5971,6 @@ class CheckContext {
     const bound = { type: stripMax(expected), at: expr.span.start }
     v.ups.push(bound)
     if (v.given === RECOVERY || typeAssignable(expected, v.given)) return false
-    v.misfits.push(bound)
     this.inferExpr(expr)
     const type = v.given
     this.exprTypes.set(expr, type)
@@ -5968,50 +5978,33 @@ class CheckContext {
     return true
   }
 
-  // What an inferred variable's bounds have no one type for, and the typed
-  // sites its type did not fit: "`v` takes a u16 at 3:5, but goes to a u8
-  // at 5:3"
-  private flowConflicts(flow: Flow, solved: ReturnType<typeof solveFlow>): void {
+  // Said where the body's check said nothing: each variable left of no type,
+  // by what has no one type (`'v' takes an i32 at 3:5 and a u64 at 4:3`),
+  // once for what flows on from it; and, where that says nothing, each one
+  // the rounds did not settle, and each of no type, by itself. (Where the
+  // module has errors already, one of no type says nothing more: a value
+  // refused there is of no type here.)
+  private noOneType(flow: Flow, solved: ReturnType<typeof solveFlow>, moving: FlowVar[]): void {
     const where = (at: number) => (this.source ? ` at ${lineAndColumn(this.source, at % INSTANCE_STRIDE)}` : '')
     const article = (t: ResolvedType) => (t.kind === 'comptime_int' || t.kind === 'comptime_float' ? '' : /^[if]\d/.test(typeToString(t)) ? 'an ' : 'a ')
     const said = (b: FlowBound) => `${article(b.type)}${typeToString(b.type)}${where(b.at)}`
-    for (const v of flow.vars.values()) {
-      // No one type for what flows in, or for where it goes: an integer and
-      // a float, a u64 and an i32, an i8 and a u8 it goes to
+    const reported = this.errorsReported
+    const none = [...flow.vars.values()].filter((v) => solved.types.get(v.at) === RECOVERY)
+    for (const v of none) {
       const problem = solved.problems.get(v.at)
-      if (problem) {
-        const { one, other } = problem
-        const why = isFloaty(heldOf(one.type)) !== isFloaty(heldOf(other.type)) ? "an integer and a float meet at no type, convert one with 'as'" : 'they meet at no type, write its type'
-        const how = problem.kind === 'join' ? 'takes' : problem.kind === 'operands' ? 'meets' : 'goes to'
-        if (problem.kind === 'none') this.error(v.at, `'${v.name}' has no one type: write its type`)
-        else this.error(other.at, `'${v.name}' ${how} ${said(one)} and ${said(other)}: ${why}`)
-        continue
-      }
-      // What flows into it, the first that is no value of a type
-      const items = solved.items.get(v.at) ?? []
-      // (a constant's default type is said as a type is, below)
-      const unfit = (t: ResolvedType) => items.filter((i) => !numberWidens(i.type, t) && i.type !== RECOVERY && !isComptimeNumber(unwrap(i.type))).sort((a, b) => a.at - b.at)[0]
-      const low = v.receiver && v.receiver.type !== RECOVERY && unfit(v.receiver.type)
-      if (v.receiver && low) {
-        // A receiver is fixed where its call stands: what flows in after
-        // has to be a value of that type
-        this.error(low.at, `'${v.name}' is ${article(v.receiver.type)}${typeToString(v.receiver.type)} where its method is called${where(v.receiver.at)}, and ${article(low.type)}${typeToString(low.type)} flows into it${where(low.at)}: a receiver's type is fixed where the call stands, convert the value or write the variable's type`)
-        // (and where it goes to a site narrower than that type, below)
-      }
-      const wider = solved.types.get(v.at)
-      if (v.exact && wider && !typeEquals(wider, v.given)) {
-        this.error(v.at, `'${v.name}' is ${article(v.given)}${typeToString(v.given)}, the field it is taken from, but its uses want ${article(wider)}${typeToString(wider)}: a name in a nested pattern is not widened, write its type`)
-        continue
-      }
-      for (const misfit of solved.wide.get(v.at) ?? (solved.types.get(v.at) === RECOVERY ? [] : v.misfits)) {
-        // What made it too wide for the site: a type or a constant that
-        // flows into it and is no value of the site's type
-        const reason = unfit(misfit.type)
-        // A constant's default type is said as a type is
-        if (!reason) this.error(misfit.at, `cannot assign ${typeToString(wider ?? v.given)} to ${typeToString(misfit.type)}`)
-        else this.error(misfit.at, `'${v.name}' takes ${said(reason)}, but goes to ${said(misfit)}`)
-      }
+      if (!problem || problem.kind === 'none') continue
+      const { one, other } = problem
+      const why = isFloaty(heldOf(one.type)) !== isFloaty(heldOf(other.type)) ? "an integer and a float meet at no type, convert one with 'as'" : 'they meet at no type, write its type'
+      const how = problem.kind === 'goes' ? `takes ${said(one)}, but goes to` : `${problem.kind === 'join' ? 'takes' : problem.kind === 'operands' ? 'meets' : 'goes to'} ${said(one)} and`
+      this.error(other.at, `'${v.name}' ${how} ${said(other)}: ${why}`)
     }
+    // (a name of a nested pattern is its field's type, which nothing widens)
+    for (const v of flow.vars.values()) {
+      const wider = solved.types.get(v.at)
+      if (v.exact && wider && !typeEquals(wider, v.given)) this.error(v.at, `'${v.name}' is ${article(v.given)}${typeToString(v.given)}, the field it is taken from, but its uses want ${article(wider)}${typeToString(wider)}: a name in a nested pattern is not widened, write its type`)
+    }
+    if (this.errorsReported !== reported) return
+    for (const v of new Set([...moving, ...(this.errors.length > 0 ? [] : none)])) this.error(v.at, `'${v.name}' has no one type: write its type`)
   }
 
   // The global imported from the host that an assignment's target is, or a
@@ -6338,7 +6331,7 @@ class CheckContext {
     scope.symbols.set(name, sym)
     this.registerVar(sym, name, defAt)
     this.types.set(typeKey(defAt, 'Binding'), type)
-    this.bound.set(defAt, type)
+    this.bound.set(defAt, { type, scope: this.currentScope })
     this.recordDefinition(name, defAt, sym)
     this.noteVariable(defAt, name, type)
   }
@@ -6367,7 +6360,7 @@ class CheckContext {
         this.registerVar(sym, pattern.name, pattern.span.start)
         this.letAt.set(sym, pattern.span.start)
         this.types.set(typeKey(pattern.span.start, pattern.kind), type)
-        this.bound.set(pattern.span.start, type)
+        this.bound.set(pattern.span.start, { type, scope: this.currentScope })
         this.recordDefinition(pattern.name, pattern.span.start, sym)
         this.noteVariable(pattern.span.start, pattern.name, type)
         break
@@ -6476,7 +6469,7 @@ class CheckContext {
     this.registerVar(sym, varName, at)
     this.letAt.set(sym, at)
     this.types.set(typeKey(at, 'Binding'), type)
-    this.bound.set(at, type)
+    this.bound.set(at, { type, scope: this.currentScope })
     this.recordDefinition(varName, at, sym)
     this.noteVariable(at, varName, type)
   }
@@ -8974,11 +8967,7 @@ class CheckContext {
     const v = flow && this.receiverTypes && this.looking === 0 ? this.flowVarOf(receiver) : null
     if (flow && v && this.receiverTypes && !this.receiverTypes.has(v.at)) {
       const sofar = solveFlow(flow, (types) => this.concretize(this.unifyTypes(types)), this.receiverTypes)
-      const type = sofar.types.get(v.at) ?? v.given
-      this.receiverTypes.set(v.at, type)
-      v.receiver = { type, at: receiver.span.start }
-    } else if (v && this.receiverTypes?.has(v.at)) {
-      if (!v.receiver) v.receiver = { type: this.receiverTypes.get(v.at) as ResolvedType, at: receiver.span.start }
+      this.receiverTypes.set(v.at, sofar.types.get(v.at) ?? v.given)
     }
     // What is said of the call is said at the method's name: the calls of a
     // chain all start where the chain does.
@@ -13682,8 +13671,9 @@ class CheckContext {
   // object, which a look does not take back
   private settling: { asks: Set<Instance>; made: Set<Instance> } | null = null
   // The type of each name bound, by its offset, with the functions its
-  // types are given (`types` keeps it with none)
-  private readonly bound = new Map<number, ResolvedType>()
+  // types are given (`types` keeps it with none), and the scope it is bound
+  // in: what the names a hint writes are there (writtenTypes)
+  private readonly bound = new Map<number, { type: ResolvedType; scope: Scope }>()
   // The applications of generic types this module writes, its own or
   // imported, by how they read (Box(Local)): what each name means here. (An
   // instance's, Box(Secret) of the module that asked, names its types.)
@@ -13704,24 +13694,50 @@ class CheckContext {
     const symbols = [...this.moduleScope.symbols]
     const types = symbols.flatMap(([name, s]): [string, ResolvedType][] => (s.kind === 'type' ? [[name, this.brandedTypes.get(name) ?? s.type]] : []))
     // An application of a generic type, by the names this module has for
-    // the generic type, the functions given and the types given
+    // the generic type, the functions given and the types given. One given
+    // a function the scope hides, or of a generic it has no name for, has no
+    // name there: written out, it would be another type, so nothing is.
     const generics = new Map(symbols.flatMap(([name, s]): [Symbol, string][] => (s.kind === 'typefunc' ? [[s, name]] : [])))
+    let hides = new Set<string>()
+    let unnamed = false
     const application = (type: ResolvedType, write: (type: ResolvedType) => string): string | null => {
       const app = applicationOf.get(type)
       const name = app && generics.get(app.generic)
-      if (!app || !name) return null
-      const args = app.args.map((a) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? (this.moduleScope.symbols.get(a.shown)?.kind === 'func' && !this.localNames.has(a.shown) ? a.shown : null) : write(a)))
-      return args.every((a) => a !== null) ? `${name}(${args.join(', ')})` : null
+      const args = app && name ? app.args.map((a) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? (this.moduleScope.symbols.get(a.shown)?.kind === 'func' && !hides.has(a.shown) ? a.shown : null) : write(a))) : []
+      if (app && name && args.every((a) => a !== null)) return `${name}(${args.join(', ')})`
+      unnamed ||= !!brandOf(type)
+      return null
     }
-    const applied = [...this.applied].filter(([shown]) => !shown.split(/\W+/).some((name) => this.localNames.has(name)))
-    const write = writer({ types, applied, application })
+    // (the names of the module a name of the scope at the binding hides,
+    // declared before it)
+    const candidates = [...this.localNames].filter((n) => this.moduleScope.symbols.has(n))
+    const hidden = (at: number, scope: Scope | null) => {
+      const found = new Set<string>()
+      for (; scope && scope !== this.moduleScope; scope = scope.parent) {
+        for (const n of candidates) {
+          const sym = scope.symbols.get(n)
+          if (sym && (this.declaredAt.get(sym) ?? 0) <= at) found.add(n)
+        }
+      }
+      return found
+    }
+    const writers = new Map<string, (type: ResolvedType) => string>()
+    const writerHiding = (names: Set<string>) => {
+      const key = [...names].sort().join()
+      const made = writers.get(key) ?? writer({ types, applied: [...this.applied].filter(([shown]) => !shown.split(/\W+/).some((n) => names.has(n))), application })
+      writers.set(key, made)
+      return made
+    }
     // (as `types` has it, finished, but with the functions it is given)
     const written = new Map<number, string | null>()
     for (const [key, type] of this.types) {
       const [at, kind] = key.split(':')
       if ((kind !== 'IdentPattern' && kind !== 'Binding') || Number(at) >= INSTANCE_STRIDE) continue
-      const given = this.bound.get(Number(at))
-      written.set(Number(at), isRefusedType(type) ? null : write(given && holdsBrand(given) ? given : type))
+      const bound = this.bound.get(Number(at))
+      hides = hidden(Number(at), bound?.scope ?? null)
+      unnamed = false
+      const text = isRefusedType(type) ? null : writerHiding(hides)(bound && holdsBrand(bound.type) ? bound.type : type)
+      written.set(Number(at), unnamed ? null : text)
     }
     return written
   }
@@ -13997,13 +14013,11 @@ class CheckContext {
   // was: the look adds to them only (a Map and a Set keep the order things
   // are added in), and what it added is of no code (codegen reads them as
   // the program's: the types of usesMemory, the literals settleLiterals lays out).
-  // A look that returns true is kept whole instead: what it did stands
-  // (a function body checked once its variables' types are settled, see
-  // checkFuncBody).
-  // With `weak`, the marks the look leaves in WeakMaps and WeakSets (an
-  // error said once) are taken back too: a body checked again says them
-  // again.
-  private onlyNames(look: () => void | boolean, names = true, weak = false): void {
+  // With `weak`, the look is a round of a body's check (settleRounds): the
+  // marks it leaves in WeakMaps and WeakSets (an error said once) are taken
+  // back too, as the body's last check says them again, and what it writes
+  // over (a name's symbol, made again) is no change.
+  private onlyNames(look: () => void, names = true, weak = false): void {
     type Weak = WeakMap<object, unknown> | WeakSet<object>
     const weakTables: { table: Weak; added: object[]; own?: PropertyDescriptor }[] = []
     // What names are, kept; and the scratch of one application of a generic
@@ -14049,26 +14063,24 @@ class CheckContext {
         }
       }
       const size = Array.isArray(value) ? value.length : value.size
-      tables.push({ name, table: value, size, added, own, ...(lookChecks.appendOnly ? { before: entries(value) } : {}) })
+      tables.push({ name, table: value, size, added, own, ...(lookChecks.appendOnly && !weak ? { before: entries(value) } : {}) })
     }
     let changed: string | null = null
     const outer = probeMarks
     probeMarks = []
-    let keep = false
     try {
-      keep = look() === true
+      look()
     } finally {
       // What it made in any module's context, the last first
       const marks = probeMarks
       probeMarks = outer
-      if (keep) outer?.push(...marks)
-      else for (const undo of marks.reverse()) undo()
-      if (!keep) lookChecks.taken += marks.length
+      for (const undo of marks.reverse()) undo()
+      lookChecks.taken += marks.length
       for (const { table, added, own } of weakTables) {
         const method = table instanceof WeakMap ? 'set' : 'add'
         if (own) Object.defineProperty(table, method, own)
         else delete (table as unknown as Record<string, unknown>)[method]
-        if (!keep) for (const key of added) table.delete(key)
+        for (const key of added) table.delete(key)
       }
       for (const { name, table, size, added, before, own } of tables) {
         const method = table instanceof Map ? 'set' : 'add'
@@ -14076,7 +14088,6 @@ class CheckContext {
           if (own) Object.defineProperty(table, method, own)
           else delete (table as { set?: unknown; add?: unknown })[method]
         }
-        if (keep) continue
         // That the look only added to it, where the tests ask (lookChecks)
         if (before) {
           const now = entries(table)
@@ -16290,8 +16301,6 @@ type FlowVar = {
   // Variables copied into it, `let b = a`, `b = a`: a's lower bound is
   // one of b's, and b's upper bounds are a's too
   from: { v: number; at: number }[]
-  // Typed sites its type did not fit, said once the body is settled
-  misfits: FlowBound[]
   // The types of the typed operands it meets (`i < n`): a variable that
   // holds only constants takes their type (type-system.md §5.19)
   operands?: FlowBound[]
@@ -16301,10 +16310,8 @@ type FlowVar = {
   // A refused value flows into it, of no one type: nothing more is said
   // of it
   refused?: true
-  // A method call's receiver: its type there, which nothing widens
-  receiver?: FlowBound
   // A name of a nested pattern, which is its field's type: one its uses
-  // would widen is an error (flowConflicts)
+  // would widen is an error (the body's last check says so)
   exact?: true
 }
 type Flow = { vars: Map<number, FlowVar>; of: Map<Symbol, number> }
@@ -16404,7 +16411,7 @@ const applicationOf = new WeakMap<ResolvedType, { generic: Symbol; args: (Resolv
 // What a variable's bounds have no one type for: two inputs that join at
 // none (`join`), two typed operands it meets that join at none (`operands`),
 // two typed sites no one type fits (`meet`), or none of these (`none`)
-type FlowProblem = { kind: 'join' | 'operands' | 'meet' | 'none'; one: FlowBound; other: FlowBound }
+type FlowProblem = { kind: 'join' | 'operands' | 'meet' | 'goes' | 'none'; one: FlowBound; other: FlowBound }
 
 // What a variable is known to hold, in the order its type is solved in
 // (reference 3.3): nothing yet, integer constants, float constants, a number
@@ -16514,7 +16521,11 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     xs
       .flatMap((a) => ys.filter((b) => b.bound.at !== a.bound.at && apart(a, b)).map((b) => (a.bound.at < b.bound.at ? [a, b] : [b, a])))
       .sort(([a, b], [c, d]) => rank(a, b) - rank(c, d) || a.bound.at - c.bound.at || b.bound.at - d.bound.at)[0] ?? []
-  const problem = ([one, other]: Input[]): FlowProblem => ({ kind: one.kind === 'meet' && other.kind === 'meet' ? 'meet' : one.kind === 'operand' || other.kind === 'operand' ? 'operands' : 'join', one: one.bound, other: other.bound })
+  // (what flows in and a site it goes to: the site second)
+  const problem = ([one, other]: Input[]): FlowProblem =>
+    one.kind === 'meet' && other.kind !== 'meet'
+      ? { kind: other.kind === 'operand' ? 'operands' : 'goes', one: other.bound, other: one.bound }
+      : { kind: one.kind === 'meet' && other.kind === 'meet' ? 'meet' : one.kind === 'operand' || other.kind === 'operand' ? 'operands' : other.kind === 'meet' ? 'goes' : 'join', one: one.bound, other: other.bound }
   // Its inputs, each with where it is; `selfless`: but its operators of
   // itself; `parts`: as said, an operator of no type of itself (as what the
   // rest join at) or of `cycle`, and the operands one of constants meets,
@@ -16543,7 +16554,8 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   }
   const lowOf = (v: FlowVar, mode?: 'selfless'): Held => inputsOf(v, mode).reduce<Held>((h, i) => heldJoin(h, i.held), 'none')
   // What it is: the meet of its sites where that holds what it holds, else
-  // both (a receiver is what it was where its method call stands)
+  // both, which a site is then too narrow for (a receiver is what it was
+  // where its method call stands)
   const chosen = (v: FlowVar, low = lowOf(v), met = meets.get(v.at), receiver = receivers?.get(v.at)): Held =>
     receiver ? heldOf(receiver) : met === undefined ? low : fitsIn(low, met) ? met : heldJoin(low, met)
   // The constants that flow into a variable of constants, through the
@@ -16568,25 +16580,17 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     }
     for (const [at, d] of defaulted) held.set(at, heldJoin(value(at), d))
   }
-  // Said of each: its sites, which no one type fits; its own inputs, which
-  // have no one type; or, too wide for its sites and its copies' sites, each
-  // site it does not fit. An operator of others with no type is said where
-  // it is, and so is a refused value.
+  // Said of each: its sites, which no one type fits, or its own inputs,
+  // which have no one type. A refused value is said where it is.
   const problems = new Map<number, FlowProblem>()
-  const items = new Map<number, FlowBound[]>()
-  const wide = new Map<number, FlowBound[]>()
   const said = new Set<number>()
   for (const v of vars) {
     const inputs = inputsOf(v, 'parts').filter((i) => i.held !== 'top')
-    items.set(v.at, inputs.map((i) => i.bound))
     const met = meets.get(v.at)
     const sites = (ups.get(v.at) as FlowBound[]).map((s): Input => ({ held: stripMax(s.type), bound: s, kind: 'meet' }))
     const apart = met === 'top' ? apartOf(sites, sites, (a, b) => typeof heldMeet(a.held, b.held) === 'string') : apartOf(inputs)
-    const low = lowOf(v)
-    const operator = (v.terms ?? []).some((t) => !t.vars.includes(v.at) && t.vars.every((u) => value(u) !== 'top') && operatorValue([...t.types.map((b) => heldOf(b.type)), ...t.vars.map(value)], !!t.float) === 'top')
     if (apart.length > 0) problems.set(v.at, problem(apart))
-    else if (typeof low !== 'string' && met !== undefined && met !== 'top' && !fitsIn(low, met)) wide.set(v.at, sites.filter((s) => !fitsIn(low, s.held)).map((s) => s.bound))
-    if (apart.length > 0 || wide.has(v.at) || v.refused || operator) said.add(v.at)
+    if (apart.length > 0 || v.refused) said.add(v.at)
   }
   // One of no type that flows from one said, or from another cycle, says
   // nothing; a cycle that nothing said flows into says so once, at its first
@@ -16606,8 +16610,10 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     const apart = apartOf([...cycle].flatMap((u) => [...inputsOf(byAt.get(u) as FlowVar, 'parts', cycle), ...site(u)]).filter((i) => i.held !== 'top'))
     problems.set(v.at, apart.length > 0 ? problem(apart) : { kind: 'none', one: shown('top', v.at), other: shown('top', v.at) })
   }
-  const types = new Map(vars.map((v) => [v.at, wide.has(v.at) ? (lowOf(v) as ResolvedType) : value(v.at) === 'top' ? RECOVERY : typeof value(v.at) !== 'string' ? (value(v.at) as ResolvedType) : v.given]))
-  return { types, items, problems, wide }
+  const types = new Map(vars.map((v) => [v.at, value(v.at) === 'top' ? RECOVERY : typeof value(v.at) !== 'string' ? (value(v.at) as ResolvedType) : v.given]))
+  // (those of no type a refused value flows into)
+  const refused = new Set(vars.filter((v) => value(v.at) === 'top' && reaches(v, (u) => !!u.refused, inputVars)).map((v) => v.at))
+  return { types, problems, refused }
 }
 
 type LiteralMarks = { mut?: boolean; dataId?: number }

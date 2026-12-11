@@ -252,6 +252,17 @@ describe('types are solved as if written: each program, with its inlay hints wri
     })
   }
 
+  // A type its binding's scope has no name for has no hint: written out,
+  // it would be another type (a parameter hides `hash`)
+  test('hidden', async () => {
+    const text = 'func Box(comptime K: type, comptime h: (K) -> u32) -> type => (x: K)\nfunc hash(v: u32) -> u32 => v\nfunc unbox(comptime K: type, comptime h: (K) -> u32, b: Box(K, h)) -> u32 => h(b.x)\nexport func use(p: Box(u32, hash), hash: u32) -> u32 {\n  let a = p\n  return unbox(a) + hash\n}\n'
+    const path = join(ROOT, 'hidden.ents')
+    const { wrong } = await asWritten(path, text)
+    // (hover still says what the type is called in the module)
+    expect([...new Set(wrong)]).toEqual(["no hint for 'a' at 5:8", "'a' at 5: hint ?, hover let a: Box(u32, hash)"])
+    expect(await watOf(path, text)).toContain('func')
+  })
+
   // Every program of lib/ and examples/
   const files = (dir: string): string[] =>
     readdirSync(dir).flatMap((f) => {

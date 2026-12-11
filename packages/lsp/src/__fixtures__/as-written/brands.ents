@@ -89,6 +89,17 @@ export func maybe(p: ?Ptr(u32, hash), hash: u32) -> u32 {
   return hash
 }
 
+// A name that hides a function in another function, or in a scope the
+// binding is not in, hides nothing at it
+export func elsewhere(hash: u32) -> u32 => hash
+export func shown(p: Box(u32, hash), xs: []u32, o: ?*u32) -> u32 {
+  let a = p
+  let t = 0
+  for hash in xs { t += hash }
+  if let hash = o { return hash.* + t }
+  return unbox(a) + t
+}
+
 data cell = mut 7:u32
 
 test "brands" {
