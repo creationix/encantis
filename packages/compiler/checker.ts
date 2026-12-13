@@ -5888,7 +5888,9 @@ class CheckContext {
     const tails = e.kind === 'IfExpr' ? branchTails(e) : []
     if (!op && leaves.vars.length > 0 && tails.length > 0 && !tails.includes(e)) {
       for (const tail of tails) {
-        const constant = this.leavesOf(tail).vars.length === 0 ? this.evalComptimeExpr(tail) : null
+        // (a constant of a type of its own, 1:u64, is a typed value)
+        const typed = this.exprTypes.get(ungrouped(tail))
+        const constant = this.leavesOf(tail).vars.length === 0 && (!typed || isComptimeNumber(unwrap(typed))) ? this.evalComptimeExpr(tail) : null
         const own = constant?.kind === 'int' ? comptimeInt(constant.value) : constant?.kind === 'float' ? comptimeFloat(constant.value) : this.exprTypes.get(ungrouped(tail))
         if (own) this.flowInto(v, tail, own)
       }
@@ -9828,8 +9830,8 @@ class CheckContext {
     // ...and a constant shifted by a count takes the other operand's type:
     // x | 1 << i with x a u64 is a 64-bit shift.
     if (!isComptimeNumber(left) && !isComptimeNumber(right) && isInteger(left) && isInteger(right)) {
-      const leftShift = this.shiftOf(expr.left)
-      const rightShift = this.shiftOf(expr.right)
+      const leftShift = this.constantShift(expr.left)
+      const rightShift = this.constantShift(expr.right)
       // A shift that is a constant once retyped bounds the result as any
       // typed constant does: x & (1 << (2:u32)) is a u32#5.
       const shifted = (type: ResolvedType) => (comparison ? primitive('bool') : this.typedConstantRange(expr, leftType, rightType, type) ?? type)
@@ -16493,10 +16495,24 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   type Input = { held: Held; bound: FlowBound; kind?: 'operand' | 'meet' }
   const conflict = (a: Input, b: Input) => heldJoin(a.held, b.held) === 'top' && !((a.kind === 'operand' || b.kind === 'operand') && (fitsIn(a.held, b.held) || fitsIn(b.held, a.held)))
   const rank = (...xs: Input[]) => xs.reduce((n, i) => n + (i.kind === 'meet' ? 2 : i.kind ? 1 : 0), 0)
-  const apartOf = (xs: Input[], ys = xs, apart = conflict) =>
-    xs
+  // (inputs alike, of one type and kind, are apart from the same others:
+  // the first two places of each are enough, so the pairs compared are of
+  // the types, not of every assignment)
+  const fewest = (xs: Input[]): Input[] => {
+    const kept = new Map<string, Input[]>()
+    for (const x of [...xs].sort((a, b) => a.bound.at - b.bound.at)) {
+      const key = `${x.kind ?? ''} ${typeof x.held === 'string' ? x.held : typeToString(x.held)}`
+      const same = kept.get(key) ?? []
+      if (same.length < 2 && !same.some((y) => y.bound.at === x.bound.at)) kept.set(key, [...same, x])
+    }
+    return [...kept.values()].flat()
+  }
+  const apartOf = (all: Input[], others = all, apart = conflict) => {
+    const [xs, ys] = [fewest(all), fewest(others)]
+    return xs
       .flatMap((a) => ys.filter((b) => b.bound.at !== a.bound.at && apart(a, b)).map((b) => (a.bound.at < b.bound.at ? [a, b] : [b, a])))
       .sort(([a, b], [c, d]) => rank(a, b) - rank(c, d) || a.bound.at - c.bound.at || b.bound.at - d.bound.at)[0] ?? []
+  }
   // (what flows in and a site it goes to: the site second)
   const problem = ([one, other]: Input[]): FlowProblem =>
     one.kind === 'meet' && other.kind !== 'meet'

@@ -5213,6 +5213,29 @@ describe('inferred variables', () => {
     expect(errs(`${id}func f(b: u32, d: u8) -> i32 {\n let v2 = -32769\n let r0 = v2.id()\n v2 = b << d\n return v2\n}`)).toEqual(['cannot assign u32 to i32'])
   })
 
+  test('a constant of a type of its own is a typed value in a branch, in either order', () => {
+    const branch = (one: string, two: string) => `func f(c: bool) -> u64 {\n let a = 1:u8\n let b = if c { ${one} } else { ${two} }\n return b as u64\n}`
+    expect(typeOf(branch('a', '1:u64'), 'b')).toBe('u64')
+    expect(typeOf(branch('1:u64', 'a'), 'b')).toBe('u64')
+    expect(typeOf(branch('a', '(300 as u16)'), 'b')).toBe('u16')
+    expect(typeOf(branch('a', '1'), 'b')).toBe('u8')
+  })
+
+  test('a complemented constant shift has the width of what it is used with', () => {
+    expect(errs('func f(x: u64, n: u32) -> u64 => x | ~(1 << n)')).toEqual([])
+    expect(errs('func f(x: u64, n: u32) -> u64 => x & -(1 << n)')).toEqual([])
+  })
+
+  test('assignments of the same type are compared as one input, however many', () => {
+    const many = (extra: string) => `func f(x: u8, y: i64${extra}) -> u8 {\n let v = x\n${' v = x\n'.repeat(2000)} return v\n}`
+    const t0 = performance.now()
+    expect(errs(many(''))).toEqual([])
+    expect(errs(`func f(x: u64, y: i8) -> u64 {\n let v = x\n${' v = x\n'.repeat(1000)} v = y\n${' v = x\n'.repeat(1000)} return 0\n}`)).toEqual([
+      "'v' takes a u64 and an i8: they meet at no type, write its type",
+    ])
+    expect(performance.now() - t0).toBeLessThan(5000)
+  })
+
   test('what a value is made of flows in, never a guess at its type, and no variable of no type is unsaid', () => {
     const noType = (name: string, a: string, b: string) => `'${name}' takes ${a} and ${b}: they meet at no type, write its type`
     const id = 'func id(comptime T: type, v: T) -> T => v\n'
