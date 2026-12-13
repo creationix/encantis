@@ -2250,7 +2250,7 @@ describe('operand types', () => {
     expect(errs(`func f(a: i32) { if a != 0 { } }`)).toEqual([])
   })
 
-  test('a shift takes any integer count and keeps the value\'s sign', () => {
+  test('a shift takes any integer count and has its value\'s type (#465)', () => {
     const source = `func f(a: i32, n: u8, w: u64) {
       let x = a >> n
       let y = a << w
@@ -2259,8 +2259,13 @@ describe('operand types', () => {
     const result = checkModule(source)
     expect(result.errors).toEqual([])
     expect(typeAt(result, source.indexOf('x ='))).toBe('i32')
-    expect(typeAt(result, source.indexOf('y ='))).toBe('i64')
-    expect(typeAt(result, source.indexOf('z ='))).toBe('u64')
+    expect(typeAt(result, source.indexOf('y ='))).toBe('i32')
+    // (a constant shifted is a constant: its default, or the type it is used as)
+    expect(typeAt(result, source.indexOf('z ='))).toBe('i32')
+    expect(errs('func f(w: u64) -> u64 => 1 << w')).toEqual([])
+    expect(errs('func f(v: u16, h: u64) -> u16 => v << h')).toEqual([])
+    expect(errs('func f(a: u8, b: u64) -> u8 {\n let w: u8 = a\n w = w << b\n return w\n}')).toEqual([])
+    expect(errs('func f(i: u32) -> u32 => ~(1 << (i & 31))')).toEqual([])
   })
 
   test('a rotation stays in the value\'s type, whatever the count\'s', () => {
@@ -5201,9 +5206,11 @@ describe('inferred variables', () => {
     const said = ['argument 2: cannot assign u16 to u8']
     expect([going(''), going(' let z = 1\n'), going(' let z = 1\n let y = z\n')]).toEqual([said, said, said])
     expect(errs(`${id}func f(h: u64, s: i32) -> u32 {\n let v2 = h\n let g3 = id(s + v2)\n v2 = g3\n return 0\n}`)).toEqual(["mismatched operands for '+': i32 and u64 (cast one side explicitly)"])
-    // (a shift into a receiver's fixed type is checked as written: refused)
-    expect(errs(`${id}func f(b: u16, d: u32) -> i32 {\n let v1 = b\n let v2 = -32769\n let r0 = v2.id()\n v2 = v1 << d\n return v2\n}`)).toEqual(['cannot assign u32 to i32'])
-    expect(errs(`${id}func f(b: u16, d: u32) -> i32 {\n let v2 = -32769\n let r0 = v2.id()\n v2 = b << d\n return v2\n}`)).toEqual(['cannot assign u32 to i32'])
+    // (what flows into a receiver's fixed type is checked as written: a
+    // shift has its value's type, which an i32 holds)
+    expect(errs(`${id}func f(b: u16, d: u32) -> i32 {\n let v1 = b\n let v2 = -32769\n let r0 = v2.id()\n v2 = v1 << d\n return v2\n}`)).toEqual([])
+    expect(errs(`${id}func f(b: u16, d: u64) -> i32 {\n let v2 = -32769\n let r0 = v2.id()\n v2 = b << d\n return v2\n}`)).toEqual([])
+    expect(errs(`${id}func f(b: u32, d: u8) -> i32 {\n let v2 = -32769\n let r0 = v2.id()\n v2 = b << d\n return v2\n}`)).toEqual(['cannot assign u32 to i32'])
   })
 
   test('what a value is made of flows in, never a guess at its type, and no variable of no type is unsaid', () => {
@@ -5227,7 +5234,7 @@ describe('inferred variables', () => {
     // (what the flow does not follow is said, never compiled: here the
     // refused shift, at its value's type)
     expect(errs('func f(c: i32) -> u32 {\n let v = 1.5\n v = c << v\n return 0\n}')).toEqual(["'<<' needs integer operands, not f64"])
-    expect(errs('func f(s: i8, d: u32) -> u32 {\n let v1 = s\n v1 = d << v1\n return 0\n}').length).toBeGreaterThan(0)
+    expect(typeOf('func f(s: i8, d: u32) -> u32 {\n let v1 = s\n v1 = d << v1\n return 0\n}', 'v1')).toBe('i64')
     // (an operator meets at the least float that holds its integers, through
     // a variable as written; one that holds none is said at the operator)
     expect(solved('func f(b: u16, x: f32) -> bool {\n let v = b\n let w = v + x\n return w > 0.0\n}', 'w')).toBe('f32')

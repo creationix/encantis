@@ -552,7 +552,7 @@ describe('expression codegen', () => {
 
     test('a shift count is fitted to the value, which keeps its sign', () => {
       expect(funcWat('func f(x: i64, n: u8) -> i64 => x >> n')).toContain('(i64.shr_s (local.get $x) (i64.extend_i32_u (local.get $n)))')
-      expect(funcWat('func f(x: i32, n: u64) -> i64 => x >> n')).toContain('(i64.shr_s (i64.extend_i32_s (local.get $x)) (local.get $n))')
+      expect(funcWat('func f(x: i32, n: u64) -> i64 => x >> n')).toContain('(i64.extend_i32_s (i32.shr_s (local.get $x) (i32.wrap_i64 (local.get $n))))')
       expect(funcWat('func f(x: u32, n: u64) -> u32 { x <<= n\n return x }')).toContain('(i32.shl (local.get $x) (i32.wrap_i64 (local.get $n)))')
     })
 

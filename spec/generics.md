@@ -1365,7 +1365,7 @@ type Later = bool
 'Box' needs T: num, and Later is not num
 ```
 
-A constant shifted by a count of a type parameter has the count's type until its place gives it one, as with any integer count; a value as wide as any count keeps its type; and a terminated or counted array may hold a type parameter.
+A shift by a count of a type parameter has its value's type, as a shift by any integer count does: a constant shifted takes the type its place gives it, and a value keeps its own; and a terminated or counted array may hold a type parameter.
 
 ```ents
 func h(comptime T: int, n: T) -> u32 => 1 << n
@@ -1378,7 +1378,7 @@ func o(comptime T: int, n: T, x: u32) -> u32 => x | (1 << n)
 export func e(n: u8, x: u64) -> u64 => (h(n) as u64) + (b(n) as u64) + w(x, n) + (o(n, 1) as u64)
 ```
 
-A narrower value shifted by such a count is as wide as the wider of the two, which the declaration cannot know; a rotation keeps its value's width, and a shift in place its target's.
+A value shifted by such a count keeps its type, a narrower one too, and so does a rotation and a shift in place; only an integer is shifted.
 
 ```ents
 func d(comptime T: int, x: u32, n: T) -> u32 => x << n
@@ -1392,7 +1392,6 @@ func b(comptime T: int, n: T, x: bool) -> bool => x <<< n
 ```
 
 ```errors
-'<<' cannot be applied to u32 and T: the shift is as wide as the wider of the two, which depends on T; cast the count, as in x << (n as u32)
 '<<<' cannot be applied to bool and T: only an integer is shifted
 ```
 

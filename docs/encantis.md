@@ -3754,7 +3754,7 @@ cannot assign int(33554432) to f32
 
 <!-- spec:end -->
 
-**Integer constants stay integers.** An operator whose operands are integer constants is integer arithmetic, whatever type its result then meets: `7 / 2` is 3 everywhere, and where an `f64` is wanted it is 3 converted, 3.0. `7 % 2` there is 1.0. It is computed in the default type that holds its value and each of its steps (below), and only the result meets the float type, as a whole. A float literal makes a float operation only of the operator it is an operand of: `1.0 + 7 / 2` is 4.0, `7.0 / 2` is 3.5, and in `7 / 2 == 3.5` the integer 3 meets the float 3.5, which it is not. There are two exceptions to a constant taking the type it is used as. A constant shifted by a count that has a type takes the count's type ([4.2](#42-bitwise-operators)). And a float literal beside an integer value makes the operation an `f64` one, if the integer widens to `f64`, also where an `f32` is wanted: with `k: u8`, `k * 0.5` returned as an `f32` is `cannot assign f64 to f32`, so write `k * 0.5:f32` (beside an `f32` value, `x * 0.5`, the literal is an `f32`):
+**Integer constants stay integers.** An operator whose operands are integer constants is integer arithmetic, whatever type its result then meets: `7 / 2` is 3 everywhere, and where an `f64` is wanted it is 3 converted, 3.0. `7 % 2` there is 1.0. It is computed in the default type that holds its value and each of its steps (below), and only the result meets the float type, as a whole. A float literal makes a float operation only of the operator it is an operand of: `1.0 + 7 / 2` is 4.0, `7.0 / 2` is 3.5, and in `7 / 2 == 3.5` the integer 3 meets the float 3.5, which it is not. There is one exception to a constant taking the type it is used as (a constant shifted by a count that has a type takes it too, [4.2](#42-bitwise-operators)): a float literal beside an integer value makes the operation an `f64` one, if the integer widens to `f64`, also where an `f32` is wanted: with `k: u8`, `k * 0.5` returned as an `f32` is `cannot assign f64 to f32`, so write `k * 0.5:f32` (beside an `f32` value, `x * 0.5`, the literal is an `f32`):
 
 <!-- spec:begin compile -->
 
@@ -4961,7 +4961,7 @@ tuple has 3 fields, but pattern has 2
 
 How it is solved:
 
-- **Lower bounds** are what flows into the variable: a typed value; a variable copied into it (`let b = a`, `b = a`), also as an element of a tuple literal (`(a, x).0`), as the result of a generic whose result is the type of the parameter it is given for (`id(a)`, `a.id()`; not an argument for a parameter of another type), or as the count a constant is shifted by, whose type the shift has (`1 << a`, [4.2](#42-bitwise-operators)); and the value of an operator it is given, each operand that is a variable taken at the type it is solved to. That value is the join (below) of its integer operands; with a float among them, it is the least float at or above its floats that holds each integer type among them, and with a float constant among integers alone, an `f64`. So `a + x` with `a` a `u8` and `x` a `u16` gives a `u16`, `a + y` with `y: f32` an `f32`, and `a + 3.5` an `f64`. Where the operator's own rule (2.10) refuses its operands as solved, `u32 + f32`, the error is said at the operator.
+- **Lower bounds** are what flows into the variable: a typed value; a variable copied into it (`let b = a`, `b = a`), also as an element of a tuple literal (`(a, x).0`), as the result of a generic whose result is the type of the parameter it is given for (`id(a)`, `a.id()`; not an argument for a parameter of another type); and the value of an operator it is given, each operand that is a variable taken at the type it is solved to. That value is the join (below) of its integer operands; with a float among them, it is the least float at or above its floats that holds each integer type among them, and with a float constant among integers alone, an `f64`. So `a + x` with `a` a `u8` and `x` a `u16` gives a `u16`, `a + y` with `y: f32` an `f32`, and `a + 3.5` an `f64`. Where the operator's own rule (2.10) refuses its operands as solved, `u32 + f32`, the error is said at the operator.
 - **A variable that holds only constants** takes the join of the typed operands it meets (constants have no type of their own), where its constants fit that join:
   - `let i = 0; while i < n` with `n: u32` makes `i` a `u32`;
   - `let lim = 200; x < lim` with `x: u8` makes `lim` a `u8`, while `let lim = 300` makes it an `i32`, which `x` widens to;
@@ -7022,20 +7022,17 @@ integer '/' by zero: it always traps
 
 `~` of a constant is a bit pattern in the type it's used as, so it fits an unsigned type that holds its operand: `~7` is `0xfffffff8` as a `u32`. As a signed type it is the number with those bits: `~0` is -1 as an `i8`, `~7` is -8 as an `i32`, and `let m = ~0` is the `i32` -1. A negative constant doesn't fit an unsigned type: `x & -8` needs a signed `x` (`cannot assign int(-8) to u32`).
 
-The count of a shift or rotate can be any integer type: it doesn't have to match the value, and only its low bits are used: the count modulo the width the value is shifted in, which is 32 bits for a value of 32 bits or fewer and the value's own width otherwise. So with a count `n: u32` of 32, `x << n` on a `u32` is `x`, and on a `u8` too, while with an `n` of 8 it is 0 on a `u8`. A constant count is different: it has to be below the width of the type shifted, as below. Which type a shift is done in, and the type of its result:
+**A shift has its value's type; its count only has to be an integer**, as in C, Rust and Zig (decided by the owner on 2026-12-13, #465). The count can be any integer type: it doesn't have to match the value, and only its low bits are used: the count modulo the width the value is shifted in, which is 32 bits for a value of 32 bits or fewer and the value's own width otherwise. So with a count `n: u32` of 32, `x << n` on a `u32` is `x`, and on a `u8` too, while with an `n` of 8 it is 0 on a `u8`. A constant count is different: it has to be below the width of the type shifted, as below. Which type a shift is done in, and the type of its result:
 
 | Value | Count | The shift is done in | Result |
 |-------|-------|----------------------|--------|
 | any integer | a constant | the value's type; the count has to be a value of it, below its width | the value's type |
-| `u8`, `i8`, `u16`, `i16` | typed, no wider than the value | 32 bits, by the count modulo 32, then cut to the value's width | the value's type |
-| 32 bits or wider | typed, no wider than the value | the value's width, by the count modulo it | the value's type |
-| any integer | typed, wider than the value | the count's width with the value's signedness, the value widened first | that type |
-| a constant | typed | the type the shift is used as, as any constant takes; with nothing to give it one, the count's type without its range | that type |
+| `u8`, `i8`, `u16`, `i16` | typed | 32 bits, by the count modulo 32, then cut to the value's width | the value's type |
+| 32 bits or wider | typed | the value's width, by the count modulo it | the value's type |
+| a constant | typed | the type the shift is used as, as any constant takes; with nothing to give it one, the constant's default (an `i32`, or an `i64` where the constant needs one) | that type |
 | a constant | a constant | exactly, by a count below the width of the type it is used as | the type the shift is used as |
 
-So on a `u8`, `x << n` with `n: u32` is a `u32` (returned as a `u8` it is `cannot assign u32 to u8`), and `1 << n` takes the type it is used as, a `u32` in `let w: u32 = 1 << n` for `n: u8` too. `x <<= n` always keeps `x`'s type ([4.5](#45-assignment-and-compound-assignment)). The paragraphs below give the details.
-
-The result has the value's type, unless the count's type is wider. Then the shift is done in the integer type of the count's width and the value's signedness, the value widening to it first (sign-extended if it is signed), and that type is the result's. So with a `u8` value, a `u32` or an `i32` count gives a `u32`, and a `u64` or an `i64` count a `u64`; with an `i8` value, a `u32` count gives an `i32` (`i32.shr_s`), and a `u64` count an `i64`.
+So on a `u8`, `x << n` is a `u8` whatever the type of `n`, `v << h` with `v: u16` and `h: u64` a `u16`, and `1 << n` takes the type it is used as, a `u32` in `let w: u32 = 1 << n` for `n: u8` too. `x = x << n` and `x <<= n` are one shift, which keeps `x`'s type ([4.5](#45-assignment-and-compound-assignment)). A shift in a wider type widens the value first: `(b as u32) << n`. The paragraphs below give the details.
 
 A constant count takes the value's type and has to be a value of it, below the width of that type, for every shift and rotation, `x <<= 40` too: on a `u32`, `x >> 31` is a shift by the `u32` 31, while `x >> 32` is `shift count 32 is not below the width of u32, 32 bits`, and on a `u8`, `x << 8` is refused as well (`x << 256` is `cannot assign int(256) to u8`). A count of a run-time value is taken modulo the width, as above; a constant one is never. A negative count is taken by its low bits like any other, so `x << -3` on an `i32` is `x << 29`, and so is a negative count of a constant: `1 << -3` is 536870912 as an `i32`, its type where nothing gives one, and 2^61 as an `i64`. Otherwise two constants shift exactly, as other operators on constants do ([Comptime Literal Promotion](#comptime-literal-promotion)), by a count below the width of the type the shift is used as: `1 << 40` is 1099511627776, an `i64` where nothing gives it a type, `1 << 33` is no `u32`, and `60 >> 34` is refused as a `u32` and is 0 as a `u64`. A shift whose exact value no `i64` holds, `1 << 64` with nothing to type it, has no default and is refused as `18446744073709551616` is.
 
@@ -7065,7 +7062,7 @@ shift count 33 is not below the width of u32, 32 bits
 
 <!-- spec:end -->
 
-A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it takes the count's type, without its range: `let m = 1 << n` is a `u32` for `n: u32`. `let w: u32 = 1 << n` with `n: u8` is a 32-bit shift, 256 for `n = 8`, and `256 << n` returned as a `u32` is one too: the constant has to fit only the type the shift ends up with, and so does a constant count and the result: `1 << (32:u32)` returned as a `u64` is 4294967296, and `1 << (8:u32)` returned as a `u8` is `shift count 8 is not below the width of u8, 8 bits`. That type has no range, so `1 << n` returned as a `u32#4` is `cannot assign u32 to u32#4`. A constant shift is a constant all the same, and bounds what it is used with as any typed constant does: `x & (1 << (2:u32))` is a `u32#5`, which indexes eight elements.
+A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it is the constant's default: `let m = 1 << n` is an `i32` for any integer `n`, as `let m = 1` is, unless its uses solve it to another type ([3.3](#33-variables)). `let w: u32 = 1 << n` with `n: u8` is a 32-bit shift, 256 for `n = 8`, and `256 << n` returned as a `u32` is one too: the constant has to fit only the type the shift ends up with, and so does a constant count and the result: `1 << (32:u32)` returned as a `u64` is 4294967296, and `1 << (8:u32)` returned as a `u8` is `shift count 8 is not below the width of u8, 8 bits`. That type has no range, so `1 << n` returned as a `u32#4` is `cannot assign u32 to u32#4`. A constant shift is a constant all the same, and bounds what it is used with as any typed constant does: `x & (1 << (2:u32))` is a `u32#5`, which indexes eight elements.
 
 A rotation is always within the value's own width, whatever the count's type: `x <<< 1` on a `u8` moves its top bit to the bottom.
 
@@ -7075,9 +7072,10 @@ A rotation is always within the value's own width, whatever the count's type: `x
 func align(n: u32) -> u32 => (n + 7) & ~7      // round up to a multiple of 8
 func low_byte(x: u64) -> u64 => x & ~(~0 << 8)
 func halve(x: i32) -> i32 => x >> 1            // keeps the sign
-func spread(b: u8, n: u32) -> u32 => b << n    // shifted as a u32: the count is wider
-func sar(x: i8, n: u32) -> i32 => x >> n       // an i32, shifted with x's sign
-func sar64(x: i8, n: u64) -> i64 => x >> n     // an i64: the count is 64 bits
+func spread(b: u8, n: u32) -> u32 => (b as u32) << n   // a u32 shift: b widened first
+func lost(b: u8, n: u32) -> u32 => b << n      // a u8 shift, widened as it is returned
+func sar(x: i8, n: u32) -> i32 => x >> n       // an i8 shift, with x's sign
+func sar64(x: i8, n: u64) -> i64 => x >> n     // an i8 shift too: the count only counts
 func bit(n: u8) -> u8 => 1 << n                // a u8 shift
 func with_bit(x: u64, i: u32) -> u64 => x | 1 << i   // a u64 shift: the type it is used as
 func wide(n: u8) -> u32 {
@@ -7096,6 +7094,7 @@ test "bits" {
   assert low_byte(0x1234) == 0x34
   assert halve(-8) == -4
   assert spread(0x80, 4) == 0x800
+  assert lost(0x80, 4) == 0
   assert sar(-128, 4) == -8
   assert sar64(-128, 4) == -8
   assert bit(7) == 128

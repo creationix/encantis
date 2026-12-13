@@ -5803,8 +5803,6 @@ class CheckContext {
     const vars: FlowVar[] = []
     const lits: FlowBound[] = []
     const typed: { type: ResolvedType | null; at: number }[] = []
-    // (the variables met, each time)
-    let met = 0
     const walk = (x: AST.Expr): void => {
       const e = ungrouped(x)
       const v = this.flowVarOf(e)
@@ -5813,18 +5811,13 @@ class CheckContext {
       const call = e.kind !== 'CallExpr' ? null : typeof method === 'object' ? method : e
       const operands = call && this.operandsOf(call)
       if (v) {
-        met++
         if (!vars.includes(v)) vars.push(v)
       } else if (tails.length > 0 && !tails.includes(e)) tails.forEach(walk)
       else if (e.kind === 'UnaryExpr' && (e.op === '-' || e.op === '~')) walk(e.operand)
-      else if (e.kind === 'BinaryExpr' && SHIFT_OPS.has(e.op)) {
-        const [before, typedBefore, litsBefore] = [met, typed.length, lits.length]
-        walk(e.left)
-        const constant = () => met === before && typed.length === typedBefore
-        const left = constant() ? lits.splice(litsBefore) : []
-        if (left.length > 0) walk(e.right)
-        if (left.length > 0 && constant()) lits.splice(litsBefore, Infinity, ...left)
-      } else if (e.kind === 'BinaryExpr' && ARITHMETIC_OPS.has(e.op)) {
+      // (a shift is of its value's type, whatever its count's: 1 << n is a
+      // constant's)
+      else if (e.kind === 'BinaryExpr' && SHIFT_OPS.has(e.op)) walk(e.left)
+      else if (e.kind === 'BinaryExpr' && ARITHMETIC_OPS.has(e.op)) {
         walk(e.left)
         walk(e.right)
       } else if (e.kind === 'MemberExpr' && ungrouped(e.object).kind === 'TupleExpr') {
@@ -5905,8 +5898,10 @@ class CheckContext {
     const types = leaves.typed.flatMap((t) => (t.type && t.type !== RECOVERY && isNumeric(unwrap(t.type)) && unwrap(t.type).kind === 'primitive' ? [{ type: stripMax(t.type), at: t.at }] : []))
     if (vars.length === 0) {
       // (a value of no variable is of its own type, a constant one with
-      // its steps; a refused one has none, and says nothing more)
+      // its steps, also shifted, 1 << n; a refused one has none, and says
+      // nothing more)
       if (own === RECOVERY) v.refused = true
+      else if (this.constantShift(value)) v.lits.push(...leaves.lits)
       else if (isComptimeNumber(unwrap(own))) v.lits.push({ type: unwrap(own), at: value.span.start })
       else if (plainNumber(stripMax(own))) v.lows.push({ type: stripMax(own), at: value.span.start })
       return
@@ -9416,18 +9411,14 @@ class CheckContext {
     }
   }
 
-  private unsettledShifts: { shift: AST.BinaryExpr; type: ResolvedType; fits: boolean }[] = []
+  private unsettledShifts: { shift: AST.BinaryExpr; type: ResolvedType }[] = []
 
-  // The constant shifts that kept the count's type: their constant has to
-  // fit it, and a constant count be below its width.
+  // The constant shifts that kept the constant's default: a constant count
+  // is below its width.
   private settleShifts(): void {
     const shifts = this.unsettledShifts
     this.unsettledShifts = []
-    for (const { shift, type, fits } of shifts) {
-      if (this.exprTypes.get(shift) !== type) continue
-      if (!fits) this.coerce(shift.left, this.constantShifts.get(shift) as ResolvedType, type)
-      this.settleShift(shift, type)
-    }
+    for (const { shift, type } of shifts) if (this.exprTypes.get(shift) === type) this.settleShift(shift, type)
   }
 
   // A constant shift at the type it ends up with: a constant count below its
@@ -9442,27 +9433,36 @@ class CheckContext {
     if (this.errorsReported === reported) this.constantFits(shift, type)
   }
 
+  // A constant shifted by a count, also under `~` or `-`: ~(1 << n)
+  private constantShift(expr: AST.Expr): boolean {
+    const e = ungrouped(expr)
+    return !!this.shiftOf(e) || (e.kind === 'UnaryExpr' && (e.op === '~' || e.op === '-') && this.constantShift(e.operand))
+  }
+
   private shiftOf(expr: AST.Expr): AST.BinaryExpr | null {
     const e = ungrouped(expr)
     return e.kind === 'BinaryExpr' && this.constantShifts.has(e) ? e : null
   }
 
-  // Gives a constant shifted by a count the integer type it is used as:
-  // whether it did.
+  // Gives a constant shifted by a count the integer type it is used as,
+  // also through `~` and `-` (~(1 << n)): whether it did.
   private retypeShift(expr: AST.Expr, type: ResolvedType): boolean {
     const shift = this.shiftOf(expr)
+    const inner = ungrouped(expr)
+    const unary = inner.kind === 'UnaryExpr' && (inner.op === '~' || inner.op === '-') ? inner : null
     const to = unwrap(type)
     // (a value of an int type parameter is one of an integer type)
     const param = to.kind === 'param' && inClass(to, 'int')
-    if (!shift || (!param && (to.kind !== 'primitive' || !isInteger(to)))) return false
+    if ((!shift && !unary) || (!param && (to.kind !== 'primitive' || !isInteger(to)))) return false
     const plain = stripMax(type)
-    this.coerce(shift.left, this.constantShifts.get(shift) as ResolvedType, plain)
+    if (unary && !this.retypeShift(unary.operand, plain)) return false
+    if (shift) this.coerce(shift.left, this.constantShifts.get(shift) as ResolvedType, plain)
     for (let e: AST.Expr = expr; ; e = groupedExpr(e) as AST.Expr) {
       this.exprTypes.set(e, plain)
       this.coercions.delete(e)
-      if (e === shift) break
+      if (e === inner) break
     }
-    if (this.looking === 0 && !param) this.settleShift(shift, plain)
+    if (shift && this.looking === 0 && !param) this.settleShift(shift, plain)
     return true
   }
 
@@ -9656,12 +9656,9 @@ class CheckContext {
 
     const left = unwrap(leftType)
     const right = unwrap(rightType)
-    // A shift of another value by a count of a type parameter is the shift
-    // by an integer count, which an int's is: 1 << n is as wide as its place
-    // (a constant shifted has the count's type until its place gives it one)
-    // A shift of another value by a count of a type parameter: a constant
-    // shifted has the count's type until its place gives it one, 1 << n; a
-    // value as wide as any count keeps its type, x << n of a u64
+    // A shift of another value by a count of a type parameter has the
+    // value's type, as any shift does: 1 << n the constant's until its place
+    // gives it one, x << n the type of x
     if (SHIFT_OPS.has(op) && left.kind !== 'param' && right.kind === 'param') {
       if (!inClass(right, 'int')) {
         this.error(expr.span.start, classNeeded(`'${op}'`, right, 'int'))
@@ -9671,17 +9668,13 @@ class CheckContext {
       // instance)
       if (left.kind === 'comptime_int') {
         this.constantShifts.set(expr, leftType)
-        return rightType
+        const type = this.concretize(leftType)
+        this.coerce(expr.left, leftType, type)
+        return type
       }
       const width = isInteger(left) ? (byteSize(left) ?? 0) : 0
-      // A rotation keeps the left operand's width, whatever the count's
-      const rotation = op === '<<<' || op === '>>>'
       if (width === 0) {
         this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: only an integer is shifted`)
-        return RECOVERY
-      }
-      if (width < 8 && !rotation) {
-        this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: the shift is as wide as the wider of the two, which depends on ${right.name}; cast the count, as in x ${op} (n as u32)`)
         return RECOVERY
       }
       const value = this.constantAs(expr.right, right)
@@ -9693,12 +9686,10 @@ class CheckContext {
       }
       return stripMax(leftType)
     }
-    // A constant shifted by a count of a type parameter, beside an integer,
-    // has that integer's type, as it has beside one in any shift: x | (1 << n)
-    const retyped =
-      (left.kind === 'param' && this.shiftOf(expr.left) && isInteger(right) && right.kind === 'primitive' && this.retypeShift(expr.left, rightType)) ||
-      (right.kind === 'param' && this.shiftOf(expr.right) && isInteger(left) && left.kind === 'primitive' && this.retypeShift(expr.right, leftType))
-    if (retyped) return this.inferBinaryOf(expr, left.kind === 'param' ? rightType : leftType, right.kind === 'param' ? leftType : rightType)
+    // A constant shifted by a count, beside a value of a type parameter, has
+    // its type, as it has an integer's beside one: x | (1 << n)
+    const retyped = (right.kind === 'param' && left.kind !== 'param' && this.retypeShift(expr.left, rightType)) || (left.kind === 'param' && right.kind !== 'param' && this.retypeShift(expr.right, leftType))
+    if (retyped) return this.inferBinaryOf(expr, left.kind === 'param' ? leftType : rightType, left.kind === 'param' ? leftType : rightType)
     // A type parameter has the operators of its classes (8.3)
     if (left.kind === 'param' || right.kind === 'param') return this.paramOperands(expr, leftType, rightType)
     // An integer division by the constant 0 always traps (#226)
@@ -9808,17 +9799,13 @@ class CheckContext {
     }
 
     if (SHIFT_OPS.has(op)) {
-      // 1 << n takes the type it is used as, as a constant does: the count's
-      // type until something gives it one (retypeShift).
+      // 1 << n takes the type it is used as, as a constant does: the
+      // constant's default until something gives it one (retypeShift).
       if (left.kind === 'comptime_int') {
-        const type = stripMax(rightType)
+        const type = this.concretize(leftType)
         this.constantShifts.set(expr, leftType)
-        // A constant the count's type does not hold (256 << n, n a u8) is
-        // checked against it only if nothing gives the shift another type
-        // by the end of the function (settleShifts).
-        const fits = typeAssignable(type, left)
-        if (fits) this.coerce(expr.left, leftType, type)
-        if (this.looking === 0) this.unsettledShifts.push({ shift: expr, type, fits })
+        this.coerce(expr.left, leftType, type)
+        if (this.looking === 0) this.unsettledShifts.push({ shift: expr, type })
         return type
       }
       if (right.kind === 'comptime_int') {
@@ -9826,27 +9813,16 @@ class CheckContext {
         this.checkShiftCount(expr.span.start, expr.right, leftType)
         return computeRange(leftType, expr.right, true)
       }
-      // The count keeps its own type: only its low bits matter. The value is
-      // shifted in its own type too, unless the count is wider: then in the
-      // count's width, with the value's sign (u8 << u32 is a 32-bit shift).
-      // A rotation is always within the value's own width.
-      const width = byteSize(right) ?? 0
-      const rotation = op === '<<<' || op === '>>>'
-      // A constant count with a type is below the width it shifts in, as one
-      // without a type is (4.2): wasm would take `x >> 32` as `x >> 0`.
-      const known = this.evalComptimeExpr(expr.right, true)?.kind === 'int'
-      if (rotation || width <= (byteSize(left) ?? 0)) {
-        if (!known) return stripMax(leftType)
-        const reported = this.errorsReported
-        this.checkShiftCount(expr.span.start, expr.right, leftType)
-        // and keeps the bits left (#194)
-        if (op === '>>' && this.errorsReported === reported) return this.operatorRange(op, unwrap(leftType), expr.right, true)
-        return stripMax(leftType)
-      }
-      const type = primitive(`${isSigned(left) ? 'i' : 'u'}${width * 8}` as PrimitiveName)
-      if (known) this.checkShiftCount(expr.span.start, expr.right, type)
-      this.coerce(expr.left, leftType, type)
-      return type
+      // A shift has its value's type; the count keeps its own, which only
+      // has to be an integer: only its low bits matter (4.2, as in C, Rust
+      // and Zig). A constant count with a type is below the value's width,
+      // as one without a type is: wasm would take `x >> 32` as `x >> 0`.
+      if (this.evalComptimeExpr(expr.right, true)?.kind !== 'int') return stripMax(leftType)
+      const reported = this.errorsReported
+      this.checkShiftCount(expr.span.start, expr.right, leftType)
+      // and keeps the bits left (#194)
+      if (op === '>>' && this.errorsReported === reported) return this.operatorRange(op, unwrap(leftType), expr.right, true)
+      return stripMax(leftType)
     }
 
     // ...and a constant shifted by a count takes the other operand's type:
