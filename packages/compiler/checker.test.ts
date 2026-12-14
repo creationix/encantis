@@ -5221,6 +5221,41 @@ describe('inferred variables', () => {
     expect(typeOf(branch('a', '1'), 'b')).toBe('u8')
   })
 
+  test('a constant shifted is a constant until its place types it, and so is what is computed of it and constants', () => {
+    const ok = [
+      'func f(x: u32, n: u32) -> u32 => x & ((1 << n) - 1)',
+      'func f(n: u32) -> u32 => (1 << n) - 1',
+      'func f(a: u32, b: u32) -> u32 => (1 << a) | (1 << b)',
+      'func f(n: u32) -> u32 => (1) << n',
+      'func f(n: u32) -> u32 => (2 - 1) << n',
+      'func f(n: u32) -> u32 => ~0 << n',
+      'func f(x: u32, n: u32) -> u32 => x & ~(~0 << n)',
+      'def three = 1 + 2\nfunc f(n: u32) -> u32 => three << n',
+      'def wide = 1 << 40\nfunc f(n: u32) -> u64 => wide << n',
+      'func f(n: u32) -> u64 => (1 << 5) << n',
+      'func f(a: u32, b: u32) -> u64 => (1 << a) << b',
+      'func f(p: bool, n: u32, x: u64) -> u64 {\n let v = if p { 1 << n } else { x }\n return v\n}',
+      'func f(x: i64, n: u32) -> i64 => x & ((1 << n) - 1)',
+    ]
+    for (const source of ok) expect([source, errs(source)]).toEqual([source, []])
+    expect(typeOf('func f(n: u32) -> i32 {\n let m = (1 << n) - 1\n return m\n}', 'm')).toBe('i32')
+    // (a variable of it is one of constants, as let bit = 1 is: its type
+    // is not given back through bit - 1)
+    const through = (value: string) => errs(`func f(x: u32, a: u32) -> u32 {\n let bit = ${value}\n let mask = bit - 1\n return x & mask\n}`)
+    expect(through('1 << a')).toEqual(through('1'))
+  })
+
+  test('a value of a type parameter is shifted by a count of any integer type, and keeps its type', () => {
+    expect(errs('func sh(comptime T: int, x: T, n: u32) -> T => x << n\nexport func e(x: u8, n: u32) -> u8 => sh(x, n)')).toEqual([])
+    expect(errs('func sh(comptime T: int, comptime U: int, x: T, n: U) -> T => x >>> n\nexport func e(x: u8, n: u64) -> u8 => sh(x, n)')).toEqual([])
+    expect(errs('func sh(comptime T: int, x: T, n: u32) -> T {\n let y = x\n y <<= n\n return y\n}\nexport func e(x: u16, n: u32) -> u16 => sh(x, n)')).toEqual([])
+    expect(errs('func sh(comptime T: int, comptime U: int, x: T, n: U) -> T {\n let y = x\n y >>= n\n return y\n}\nexport func e(x: u16, n: i8) -> u16 => sh(x, n)')).toEqual([])
+    const wide = 'shift count 8 is not below the width of every type T: int may be, which is 8 bits at least'
+    expect(errs('func t(comptime T: int, x: T) -> T => x << (8:u32)')).toEqual([wide])
+    expect(errs('func s(comptime T: int, x: T) -> T {\n let y = x\n y <<= (8:u32)\n return y\n}')).toEqual([wide])
+    expect(errs('func sh(comptime T: num, x: T, n: u32) -> T => x << n')).toEqual(["'<<' needs T to be int, and T is num: declare comptime T: int"])
+  })
+
   test('a complemented constant shift has the width of what it is used with', () => {
     expect(errs('func f(x: u64, n: u32) -> u64 => x | ~(1 << n)')).toEqual([])
     expect(errs('func f(x: u64, n: u32) -> u64 => x & -(1 << n)')).toEqual([])

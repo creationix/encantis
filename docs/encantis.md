@@ -7062,7 +7062,7 @@ shift count 33 is not below the width of u32, 32 bits
 
 <!-- spec:end -->
 
-A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it is the constant's default: `let m = 1 << n` is an `i32` for any integer `n`, as `let m = 1` is, unless its uses solve it to another type ([3.3](#33-variables)). `let w: u32 = 1 << n` with `n: u8` is a 32-bit shift, 256 for `n = 8`, and `256 << n` returned as a `u32` is one too: the constant has to fit only the type the shift ends up with, and so does a constant count and the result: `1 << (32:u32)` returned as a `u64` is 4294967296, and `1 << (8:u32)` returned as a `u8` is `shift count 8 is not below the width of u8, 8 bits`. That type has no range, so `1 << n` returned as a `u32#4` is `cannot assign u32 to u32#4`. A constant shift is a constant all the same, and bounds what it is used with as any typed constant does: `x & (1 << (2:u32))` is a `u32#5`, which indexes eight elements.
+A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it is the constant's default: `let m = 1 << n` is an `i32` for any integer `n`, as `let m = 1` is, unless its uses solve it to another type ([3.3](#33-variables)). What is computed of such shifts and constants alone is a constant too, typed by its place as a whole: `x & ((1 << n) - 1)` with `x` an `i64` is a 64-bit shift, and `(1 << a) | (1 << b)`, `~0 << n` and `(1 << a) << b` take the type they are used as. `let w: u32 = 1 << n` with `n: u8` is a 32-bit shift, 256 for `n = 8`, and `256 << n` returned as a `u32` is one too: the constant has to fit only the type the shift ends up with, and so does a constant count and the result: `1 << (32:u32)` returned as a `u64` is 4294967296, and `1 << (8:u32)` returned as a `u8` is `shift count 8 is not below the width of u8, 8 bits`. That type has no range, so `1 << n` returned as a `u32#4` is `cannot assign u32 to u32#4`. A constant shift is a constant all the same, and bounds what it is used with as any typed constant does: `x & (1 << (2:u32))` is a `u32#5`, which indexes eight elements.
 
 A rotation is always within the value's own width, whatever the count's type: `x <<< 1` on a `u8` moves its top bit to the bottom.
 
@@ -7078,6 +7078,7 @@ func sar(x: i8, n: u32) -> i32 => x >> n       // an i8 shift, with x's sign
 func sar64(x: i8, n: u64) -> i64 => x >> n     // an i8 shift too: the count only counts
 func bit(n: u8) -> u8 => 1 << n                // a u8 shift
 func with_bit(x: u64, i: u32) -> u64 => x | 1 << i   // a u64 shift: the type it is used as
+func low_bits(x: i64, n: u32) -> i64 => x & ((1 << n) - 1)   // an i64 shift, and an i64 - 1
 func wide(n: u8) -> u32 {
   let w: u32 = 1 << n                          // a u32 shift
   return w
@@ -7100,6 +7101,7 @@ test "bits" {
   assert bit(7) == 128
   assert bit(8) == 0
   assert with_bit(0, 40) == 0x10000000000
+  assert low_bits(-1, 40) == 0xffffffffff
   assert wide(8) == 256
   assert rotr(1, 1) == 0x80000000
   assert swap_nibbles(0x12) == 0x21
@@ -10949,7 +10951,7 @@ export func h(p: *u8, q: *u8) -> bool => same(p, q)
 
 **Which classes include which.** `int` and `float` include `num`, `num` includes `ord`, and `ord` includes `eq`: a `T: int` may do everything a `T: eq` may. A type parameter names one class, `comptime T: num`, and `comptime T: type` is a type parameter of no class. Since every two classes but `int` and `float` are one inside the other, one class is all a parameter needs: classes joined with `+` are an error that names the one to write (`comptime T: int + ord` is `a type parameter names one class: write \`comptime T: int\` (int includes ord)`), and `int + float` is `no type is both int and float`, which is also what a body is told that needs a `T: int` to be `float` (`sqrt needs T to be float, and T is int: no type is both int and float`). A class is no reserved word: `int` and `ord` are classes only after the colon of a type parameter. Each class promises exactly what the reference defines for every type of it, so a body checked against it works for each of them: `%` is no `float` operation, and a ranged integer or a wide one is no `num`, since arithmetic on a `u32#8` gives a `u32` and `u128` has no `/` yet ([2.2](#22-primitive-types)). The bit counts `clz`, `ctz` and `popcnt` take 32 and 64 bits only, so no class gives them.
 
-Each operator of a class takes two values of the one type parameter, or one and a constant, and gives a `T` (a `bool` for a comparison). A `T` and a `u32` are two types, as `u8` and `u32` are, and meet nowhere: convert with `as`. A shift's count is a `T` or a constant below the width of every type of the class, so below 8 for an `int`.
+Each operator of a class takes two values of the one type parameter, or one and a constant, and gives a `T` (a `bool` for a comparison). A `T` and a `u32` are two types, as `u8` and `u32` are, and meet nowhere: convert with `as`. A shift has its value's type, as any shift does ([4.2](#42-bitwise-operators)): a `T` shifted by a count of any integer type, `x << n` with `n` a `u32` or another type parameter of `int`, is a `T`, and so is `x <<= n`. A constant count is below the width of every type of the class, so below 8 for an `int`.
 
 ```ents
 func larger(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }

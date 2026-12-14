@@ -1378,10 +1378,11 @@ func o(comptime T: int, n: T, x: u32) -> u32 => x | (1 << n)
 export func e(n: u8, x: u64) -> u64 => (h(n) as u64) + (b(n) as u64) + w(x, n) + (o(n, 1) as u64)
 ```
 
-A value shifted by such a count keeps its type, a narrower one too, and so does a rotation and a shift in place; only an integer is shifted.
+A value shifted by such a count keeps its type, a narrower one too, and so does a rotation and a shift in place; only an integer is shifted. A value of a type parameter keeps its type too, shifted by a count of any integer type.
 
 ```ents
 func d(comptime T: int, x: u32, n: T) -> u32 => x << n
+func t(comptime T: int, comptime U: int, x: T, n: u32, m: U) -> T => (x << n) >> m
 func r(comptime T: int, x: u8, n: T) -> u8 => x <<< n
 func q(comptime T: int, v: u64, n: T) -> u64 {
   let w = v

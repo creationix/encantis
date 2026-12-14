@@ -5478,7 +5478,12 @@ class CheckContext {
         if (value.value < 0n || value.value >= BigInt(width)) {
           this.error(stmt.value.span.start, `shift count ${value.value} is not below the width of every type ${target.name}: ${target.class} may be, which is ${width} bits at least`)
         } else this.coerce(stmt.value, valueType, primitive('u32'))
-      } else if (!typeEquals(value, target)) {
+      } else if (value.kind === 'param' ? inClass(value, 'int') : value.kind === 'primitive' && isInteger(value)) {
+        // (a count of any integer type, x <<= n, 4.2; a constant one below
+        // the width)
+        const count = this.evalComptimeExpr(stmt.value, true)
+        if (count?.kind === 'int') this.shiftTooWide(stmt.value, target, { count: count.value, width })
+      } else {
         this.error(stmt.span.start, `${noOperator(stmt.op, targetType, valueType)}: a value of the type parameter ${target.name} meets one of ${target.name} or a constant`)
       }
       return
@@ -9383,8 +9388,9 @@ class CheckContext {
   }
 
   // The shifts of a constant by a typed count (1 << n), with the constant's
-  // own type: each takes the type it is used as.
-  private constantShifts = new WeakMap<AST.Expr, ResolvedType>()
+  // own type, and what is computed of them and constants alone ((1 << n) -
+  // 1, (1 << a) << b), with none: each takes the type it is used as.
+  private constantShifts = new WeakMap<AST.Expr, ResolvedType | null>()
 
   // `none` literals inferred with nothing to give them a type, and those a
   // type met (checkExpr, coerce), as an optional or with its error said
@@ -9413,14 +9419,27 @@ class CheckContext {
     }
   }
 
+  // A constant shifted by a count, 1 << n, is a constant of no type of its
+  // own (4.2): it takes the type it is used as (retypeShift), or else, at
+  // the end, the constant's default (settleShifts). Its constant is given
+  // its type once, then.
+  // (what is computed of them is settled first, with what it holds;
+  // `typedShifts`: those a place gave a type, outside a look)
   private unsettledShifts: { shift: AST.BinaryExpr; type: ResolvedType }[] = []
+  private typedShifts = new WeakSet<AST.Expr>()
+  private shiftedConstant(expr: AST.BinaryExpr, constant: ResolvedType | null, ...types: ResolvedType[]): ResolvedType {
+    const typed = types.filter((t) => unwrap(t).kind !== 'comptime_int')
+    const type = constant ? this.concretize(constant) : typed.reduce((a, b) => ((byteSize(b) ?? 0) > (byteSize(a) ?? 0) ? b : a))
+    this.constantShifts.set(expr, constant)
+    this.typedShifts.delete(expr)
+    if (this.looking === 0) this.unsettledShifts.push({ shift: expr, type })
+    return type
+  }
 
-  // The constant shifts that kept the constant's default: a constant count
-  // is below its width.
   private settleShifts(): void {
     const shifts = this.unsettledShifts
     this.unsettledShifts = []
-    for (const { shift, type } of shifts) if (this.exprTypes.get(shift) === type) this.settleShift(shift, type)
+    for (const { shift, type } of shifts.reverse()) if (!this.typedShifts.has(shift)) this.retypeShift(shift, type)
   }
 
   // A constant shift at the type it ends up with: a constant count below its
@@ -9435,36 +9454,36 @@ class CheckContext {
     if (this.errorsReported === reported) this.constantFits(shift, type)
   }
 
-  // A constant shifted by a count, also under `~` or `-`: ~(1 << n)
+  // A constant shifted by a count, or what is computed of such and of
+  // constants alone, also under `~` or `-`: ~(1 << n), (1 << n) - 1
   private constantShift(expr: AST.Expr): boolean {
     const e = ungrouped(expr)
-    return !!this.shiftOf(e) || (e.kind === 'UnaryExpr' && (e.op === '~' || e.op === '-') && this.constantShift(e.operand))
+    return (e.kind === 'BinaryExpr' && this.constantShifts.has(e)) || (e.kind === 'UnaryExpr' && (e.op === '~' || e.op === '-') && this.constantShift(e.operand))
   }
 
-  private shiftOf(expr: AST.Expr): AST.BinaryExpr | null {
-    const e = ungrouped(expr)
-    return e.kind === 'BinaryExpr' && this.constantShifts.has(e) ? e : null
-  }
-
-  // Gives a constant shifted by a count the integer type it is used as,
-  // also through `~` and `-` (~(1 << n)): whether it did.
+  // Gives such a constant the integer type it is used as: whether it did.
+  // Each constant in it is given the type once, here.
   private retypeShift(expr: AST.Expr, type: ResolvedType): boolean {
-    const shift = this.shiftOf(expr)
     const inner = ungrouped(expr)
-    const unary = inner.kind === 'UnaryExpr' && (inner.op === '~' || inner.op === '-') ? inner : null
     const to = unwrap(type)
     // (a value of an int type parameter is one of an integer type)
     const param = to.kind === 'param' && inClass(to, 'int')
-    if ((!shift && !unary) || (!param && (to.kind !== 'primitive' || !isInteger(to)))) return false
+    if (!this.constantShift(inner) || (!param && (to.kind !== 'primitive' || !isInteger(to)))) return false
     const plain = stripMax(type)
-    if (unary && !this.retypeShift(unary.operand, plain)) return false
-    if (shift) this.coerce(shift.left, this.constantShifts.get(shift) as ResolvedType, plain)
+    if (inner.kind === 'UnaryExpr') this.retypeShift(inner.operand, plain)
+    else if (inner.kind === 'BinaryExpr') {
+      if (this.looking === 0) this.typedShifts.add(inner)
+      const constant = this.constantShifts.get(inner)
+      if (constant) this.coerce(inner.left, constant, plain)
+      // (a shift's count keeps its type)
+      else for (const side of SHIFT_OPS.has(inner.op) ? [inner.left] : [inner.left, inner.right]) if (!this.retypeShift(side, plain)) this.coerce(side, this.exprTypes.get(ungrouped(side)) as ResolvedType, plain)
+    }
     for (let e: AST.Expr = expr; ; e = groupedExpr(e) as AST.Expr) {
       this.exprTypes.set(e, plain)
       this.coercions.delete(e)
       if (e === inner) break
     }
-    if (shift && this.looking === 0 && !param) this.settleShift(shift, plain)
+    if (inner.kind === 'BinaryExpr' && this.constantShifts.get(inner) && this.looking === 0 && !param) this.settleShift(inner, plain)
     return true
   }
 
@@ -9544,6 +9563,19 @@ class CheckContext {
     const other = unwrap(otherSide)
     const needed: TypeClass = op === '==' || op === '!=' ? 'eq' : comparison ? 'ord' : ['+', '-', '*', '/'].includes(op) ? 'num' : 'int'
     const result = comparison ? primitive('bool') : paramSide
+    // A value of an int type parameter shifted by a count of any integer
+    // type keeps its type, as any shift does (4.2): x << n
+    // (one of T is as below, a constant cast to T checked as T converts it)
+    if (SHIFT_OPS.has(op) && onLeft && (other.kind === 'param' ? !typeEquals(param, other) && inClass(other, 'int') : other.kind === 'primitive' && isInteger(other))) {
+      if (!inClass(param, 'int')) {
+        this.error(expr.span.start, classNeeded(`'${op}'`, param, 'int'))
+        return RECOVERY
+      }
+      // A constant count is below the width of each type it may be
+      const width = Math.min(...(classNumbers(param.class) ?? []).map((n) => (byteSize(n) ?? 4) * 8), 64)
+      const count = this.evalComptimeExpr(otherExpr, true)
+      return count?.kind === 'int' && this.shiftTooWide(otherExpr, param, { count: count.value, width }) ? RECOVERY : paramSide
+    }
     // What the class gives first: x + n is no + of a T that may be no number
     if (!inClass(param, needed) && (other.kind === 'param' || isComptimeNumber(other))) {
       this.error(expr.span.start, classNeeded(`'${op}'`, param, needed))
@@ -9668,12 +9700,7 @@ class CheckContext {
       }
       // (its count is checked at the width its place gives it, in each
       // instance)
-      if (left.kind === 'comptime_int') {
-        this.constantShifts.set(expr, leftType)
-        const type = this.concretize(leftType)
-        this.coerce(expr.left, leftType, type)
-        return type
-      }
+      if (left.kind === 'comptime_int') return this.shiftedConstant(expr, leftType)
       const width = isInteger(left) ? (byteSize(left) ?? 0) : 0
       if (width === 0) {
         this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: only an integer is shifted`)
@@ -9800,16 +9827,13 @@ class CheckContext {
       return result
     }
 
+    // What is computed of constants shifted and constants alone is a
+    // constant too: (1 << n) - 1, (1 << a) << b
+    const constant = (side: AST.Expr, type: ResolvedType) => this.constantShift(side) || unwrap(type).kind === 'comptime_int'
+    const withShift = this.constantShift(expr.left) || this.constantShift(expr.right)
+    if ((SHIFT_OPS.has(op) && this.constantShift(expr.left)) || (ARITHMETIC_OPS.has(op) && withShift && constant(expr.left, leftType) && constant(expr.right, rightType))) return this.shiftedConstant(expr, null, leftType, rightType)
     if (SHIFT_OPS.has(op)) {
-      // 1 << n takes the type it is used as, as a constant does: the
-      // constant's default until something gives it one (retypeShift).
-      if (left.kind === 'comptime_int') {
-        const type = this.concretize(leftType)
-        this.constantShifts.set(expr, leftType)
-        this.coerce(expr.left, leftType, type)
-        if (this.looking === 0) this.unsettledShifts.push({ shift: expr, type })
-        return type
-      }
+      if (left.kind === 'comptime_int') return this.shiftedConstant(expr, leftType)
       if (right.kind === 'comptime_int') {
         this.coerce(expr.right, rightType, stripMax(leftType))
         this.checkShiftCount(expr.span.start, expr.right, leftType)
@@ -11758,7 +11782,9 @@ class CheckContext {
       const literal = value && addressedArray(value) && b.type.kind === 'pointer' ? b.type.pointee : null
       return literal && (literal.kind === 'comptime_array' || literal.kind === 'comptime_list') ? literal : b.type
     }
-    const common = this.commonType(valued.map(own))
+    // (a constant shifted, 1 << n, has the others' type, as a constant has)
+    const typed = valued.filter((b) => { const value = bodyValue(b.body); return !value || !this.constantShift(value) })
+    const common = this.commonType((typed.length > 0 ? typed : valued).map(own))
     type = common.type
     const odd = valued.find(b => own(b) === common.odd)
     if (odd) {
