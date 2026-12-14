@@ -5137,8 +5137,42 @@ describe('inferred variables', () => {
     expect(typeOf(`${fns}func f(a: u8, b: u16) -> u64 {\n let v = b\n v = a\n return wide(v)\n}`, 'v')).toBe('u64')
   })
 
-  test('an operator result never flows back into its operands', () => {
-    expect(typeOf(`${fns}func f() -> u64 {\n let v = 0\n return wide(v + 1)\n}`, 'v')).toBe('i32')
+  test('a use bounds whatever flows into the value used: copies, tuple elements, generic results, operands', () => {
+    const id = 'func id(comptime T: type, v: T) -> T => v\nfunc to8(v: u8) -> u8 => v\n'
+    // (a typed site of a value computed from a variable of constants, and a
+    // typed operand it meets, are uses of it: #480)
+    expect(typeOf(`${fns}func f() -> u64 {\n let v = 0\n return wide(v + 1)\n}`, 'v')).toBe('u64')
+    expect(typeOf('func f() -> u8 {\n let a = 1\n return a + 1\n}', 'a')).toBe('u8')
+    for (const lines of [['to8(n)', 'let r = n < b'], ['let r = n < b', 'to8(n)']]) {
+      expect(typeOf(`${id}func f(b: u64) -> bool {\n let n = 1\n ${lines.join('\n ')}\n return r\n}`, 'n')).toBe('u8')
+    }
+    // (a use flows back through copies, tuple elements and generic results:
+    // #481)
+    expect(typeOf(`${id}func f() -> u8 {\n let a = 1\n let b = (a, 0).0\n return b\n}`, 'a')).toBe('u8')
+    expect(typeOf(`${id}func f() -> u8 {\n let a = 1\n let b = id(a)\n return b\n}`, 'a')).toBe('u8')
+    for (const src of ['func f(big: u64) -> u64 {\n let c = 1\n let x = c + 1\n x = big\n return x\n}', 'func f(big: u64) -> u64 {\n let x = big\n let c = 1\n x = c + 1\n return x\n}']) {
+      expect(typeOf(src, 'c')).toBe('u64')
+    }
+    // (and through operators, to what an operator's value is computed from:
+    // #487; not a shift's count)
+    for (const first of ['let bit = 1 << a', 'let bit = 1']) {
+      const src = `func f(x: u32, a: u32) -> u32 {\n ${first}\n let mask = bit - 1\n return x & mask\n}`
+      expect([typeOf(src, 'bit'), typeOf(src, 'mask')]).toEqual(['u32', 'u32'])
+    }
+    expect(typeOf('func f(big: u64) -> u64 {\n let c = 1\n let x = 1 << c\n x = big\n return x\n}', 'c')).toBe('i32')
+    for (const src of ['func f(x: u64) -> u64 {\n let k = 3\n let scale = k * 2\n return x * scale\n}', 'func f(x: u64) -> u64 {\n let k = 3\n let r = x\n let scale = k * 2\n r = r * scale\n return r\n}']) {
+      expect([typeOf(src, 'k'), typeOf(src, 'scale')]).toEqual(['u64', 'u64'])
+    }
+    // (an integer and a float have no meet: a variable of constants that
+    // goes to both asks for its type, in either order)
+    const float = (lines: string[]) => errs(`func f(y: f64) -> f64 {\n let n = 1\n ${lines.join('\n ')}\n return s\n}`)
+    expect(float(['let k: u8 = n', 'let s = n + y'])).toEqual(["'n' goes to a u8 and an f64: an integer and a float meet at no type, convert one with 'as'"])
+    expect(float(['let s = n + y', 'let k: u8 = n'])).toEqual(["'n' goes to an f64 and a u8: an integer and a float meet at no type, convert one with 'as'"])
+    // (a variable of a typed value is of that type: what an operator
+    // computed from it is used as, and the typed operands it meets, are
+    // widened to where they stand)
+    expect(typeOf('func f(x: u8, b: u64) -> bool {\n let a = x\n return a < b\n}', 'a')).toBe('u8')
+    expect(typeOf('func f(x: u8) -> i32 {\n let a = x\n let s = a + 1\n return s\n}', 'a')).toBe('u8')
   })
 
   test('a use too narrow for what flows in is refused there, as if the type were written', () => {
@@ -5172,13 +5206,16 @@ describe('inferred variables', () => {
     const size = 'func size(comptime T: type, v: T) -> u32 => sizeof(T)\n'
     expect(errs(`${size}func f(e: i64, h: u64) -> i64 {\n let v = e\n let n = v.size()\n v -= h\n return v / 2\n}`)).toEqual(['cannot assign u64 to i64'])
     expect(typeOf(`${size}func f(a: u8) -> f64 {\n let v = 3.5\n v = max(v, a)\n let n = v.size()\n return v\n}`, 'v')).toBe('f32')
-    // (one of constants, copied, compared and given to a u64: the same in either order)
+    // (one of constants, copied, compared with a u64 and meeting an i64:
+    // the narrowest of them, a u32, in either order)
     const meets = (first: string, second: string) => `func f(e: i64, h: u64) -> u32 {\n let hits: u32 = 0\n ${first}\n ${second}\n v2 += e\n let c5 = v1\n let cc5 = c5\n if cc5 >= h { hits += 1 }\n v2 = min(v2, v1)\n return hits\n}`
-    const once = ["'c5' meets an i64 and a u64: they meet at no type, write its type"]
-    expect([errs(meets('let v1 = 255', 'let v2 = 70000')), errs(meets('let v2 = 70000', 'let v1 = 255'))]).toEqual([once, once])
+    expect([typeOf(meets('let v1 = 255', 'let v2 = 70000'), 'v1'), typeOf(meets('let v2 = 70000', 'let v1 = 255'), 'v1')]).toEqual(['u32', 'u32'])
     const sites = (first: string, second: string) => `func to_u64(v: u64) -> u64 => v\nfunc f() -> i32 {\n ${first}\n ${second}\n let _ = to_u64(v2)\n if v1 <= v2 { return 0 }\n return v1\n}`
-    const goes = ["'v1' goes to a u64 and an i32: they meet at no type, write its type"]
-    expect([errs(sites('let v1 = 100000', 'let v2 = 200')).sort(), errs(sites('let v2 = 200', 'let v1 = 100000')).sort()]).toEqual([goes, goes])
+    // (a use an operand gives that its constants do not fit gives way: the
+    // other operand is widened)
+    for (const order of [['let v1 = 100000', 'let v2 = 200'], ['let v2 = 200', 'let v1 = 100000']]) {
+      expect([typeOf(sites(order[0], order[1]), 'v1'), typeOf(sites(order[0], order[1]), 'v2')]).toEqual(['i32', 'u16'])
+    }
     // (an operator meets an integer type and a float at the float, as written)
     const floats = (first: string, second: string) => `func f(x: f32, a: u8) -> f64 {\n ${first}\n ${second}\n v0 = v1\n v0 += a\n v0 += 2.0\n return v0 / 3.0\n}`
     expect([typeOf(floats('let v0 = 1', 'let v1 = x'), 'v0'), typeOf(floats('let v1 = x', 'let v0 = 1'), 'v0')]).toEqual(['f32', 'f32'])
@@ -5192,7 +5229,7 @@ describe('inferred variables', () => {
     // cycle of no type it is in says so)
     const id = 'func id(comptime T: type, v: T) -> T => v\n'
     const loops = errs(`${id}export func f(d: u32, h: u64) -> u32 {\n let hits: u32 = 0\n let v0 = 5000000000\n let v1 = d\n let v3 = v1\n let v4 = h\n let r3 = v3.id()\n if r3 > v0 { hits += 1 }\n let t4: i32 = v1\n loop {\n v1 += v4\n if v3 > v1 { break }\n }\n loop {\n v1 += v0\n if v3 > v1 { break }\n }\n return hits\n}`)
-    expect(loops).toEqual(["'v0' takes a u64, but goes to an i32: they meet at no type, write its type"])
+    expect(loops).toEqual(["'v1' takes a u64 and an i64: they meet at no type, write its type"])
   })
 
   test('the body is checked last with each variable of its solved type, as if written: that check is its verdict', () => {
@@ -5410,13 +5447,14 @@ describe('inferred variables', () => {
     expect(errs(`${fns}func f(a: u16) -> u8 {\n let v = a\n let n = v.size()\n return narrow(v)\n}`)).toEqual(['argument 1: cannot assign u16 to u8'])
   })
 
-  test('a variable of constants takes the type of the typed operands it meets', () => {
+  test('a variable of constants goes to the typed operands it meets', () => {
     expect(typeOf('func f(n: u32) -> u32 {\n let i = 0\n while i < n { i += 1 }\n return i\n}', 'i')).toBe('u32')
     expect(typeOf('func f(n: u32) -> u32 {\n let total: u32 = 0\n let i = 0\n total += i\n return total\n}', 'i')).toBe('u32')
     expect(typeOf('func f(n: u64) {\n let i = -1\n let b = i < n\n}', 'i')).toBe('i32')
-    // (the least type that holds them; with none, it asks for its type)
-    expect(typeOf('func f(n: u32, m: i32) -> bool {\n let i = 0\n return i < n && i < m\n}', 'i')).toBe('i64')
-    expect(errs('func f(n: u64, m: i32) -> bool {\n let i = 0\n return i < n && i < m\n}')).toEqual(["'i' meets a u64 and an i32: they meet at no type, write its type"])
+    // (they are its uses: it is the narrowest type of them, which need not
+    // be written)
+    expect(typeOf('func f(n: u32, m: i32) -> bool {\n let i = 0\n return i < n && i < m\n}', 'i')).toBe('u16')
+    expect(typeOf('func f(n: u64, m: i32) -> bool {\n let i = 0\n return i < n && i < m\n}', 'i')).toBe('u16')
   })
 
   test('a variable a body with named results ends in goes to them', () => {

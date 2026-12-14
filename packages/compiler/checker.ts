@@ -5774,27 +5774,22 @@ class CheckContext {
   }
 
   // An inferred variable that is an operand of an operator meets the type
-  // of the other, where that is a typed value: a variable of constants
-  // takes it (`i < n`, solveFlow). A shift's operands are apart.
+  // of the other: a use of a variable of constants (`i < n`, solveFlow). A
+  // shift's operands are apart.
   private operandBounds(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType): void {
     if (!this.flow || this.looking > 0 || SHIFT_OPS.has(expr.op) || expr.op === '&&' || expr.op === '||') return
     this.operandBound(expr.left, rightType, expr.right)
     this.operandBound(expr.right, leftType, expr.left)
   }
 
-  // `otherExpr`: the other operand, where it is written; an inferred
-  // variable bounds through what it settles on, never its first guess. An
-  // operand is of the type of what it is computed from in that type (`v` in
-  // `0 - v < n`), each part of which so meets the other's.
+  // `other`: the other operand's type, as this round checks it (with each
+  // inferred variable of the type the round before solved: the rounds end
+  // where that is what it settles on). Each variable an operand is computed
+  // from in its type (`v` in `0 - v < n`) meets it, but one in the other.
   private operandBound(side: AST.Expr, other: ResolvedType, otherExpr?: AST.Expr | FlowVar): void {
-    const parts = !otherExpr ? null : 'lits' in otherExpr ? { vars: [otherExpr], lits: [], typed: [] } : this.leavesOf(otherExpr)
-    const typed: { type: ResolvedType | null }[] = parts && (parts.vars.length > 0 || parts.typed.length > 0) ? parts.typed : [{ type: other }]
-    const types = typed.map((t) => t.type ?? other).filter((t) => t !== RECOVERY && plainNumber(t) && !isComptimeNumber(unwrap(t)))
-    for (const v of this.leavesOf(side).vars) {
-      if (parts?.vars.includes(v)) continue
-      v.operandVars = [...(v.operandVars ?? []), ...(parts?.vars ?? []).map((u) => ({ v: u.at, at: side.span.start }))]
-      v.operands = [...(v.operands ?? []), ...types.map((t) => ({ type: stripMax(t), at: side.span.start }))]
-    }
+    if (other === RECOVERY || !plainNumber(other) || isComptimeNumber(unwrap(other))) return
+    const others = !otherExpr ? [] : 'lits' in otherExpr ? [otherExpr] : this.leavesOf(otherExpr).vars
+    for (const v of this.leavesOf(side).vars) if (!others.includes(v)) (v.operands ??= []).push({ type: stripMax(other), at: side.span.start })
   }
 
   // What a value is computed from in its own type: the inferred variables,
@@ -5967,10 +5962,14 @@ class CheckContext {
   private flowOut(expr: AST.Expr, expected: ResolvedType): boolean {
     // (given to a generic it is no typed site: it is the type it settles
     // on there too, which may decide a type parameter)
-    if (this.noBounds.has(ungrouped(expr))) return false
+    if (this.noBounds.has(ungrouped(expr)) || !plainNumber(expected) || expected === RECOVERY) return false
     const v = this.flowVarOf(expr)
-    if (!v || !plainNumber(expected) || expected === RECOVERY) return false
     const bound = { type: stripMax(expected), at: expr.span.start }
+    // (a value computed from variables bounds those of constants, where
+    // they fit it: `f(v + 1)`; an if's branches are checked at the site
+    // each by itself)
+    if (!v && this.looking === 0 && ungrouped(expr).kind !== 'IfExpr') for (const u of this.leavesOf(expr).vars) (u.operands ??= []).push(bound)
+    if (!v) return false
     v.ups.push(bound)
     if (v.given === RECOVERY || typeAssignable(expected, v.given)) return false
     this.inferExpr(expr)
@@ -5997,7 +5996,7 @@ class CheckContext {
       if (!problem || problem.kind === 'none') continue
       const { one, other } = problem
       const why = isFloaty(heldOf(one.type)) !== isFloaty(heldOf(other.type)) ? "an integer and a float meet at no type, convert one with 'as'" : 'they meet at no type, write its type'
-      const how = problem.kind === 'goes' ? `takes ${said(one)}, but goes to` : `${problem.kind === 'join' ? 'takes' : problem.kind === 'operands' ? 'meets' : 'goes to'} ${said(one)} and`
+      const how = problem.kind === 'goes' ? `takes ${said(one)}, but goes to` : `${problem.kind === 'join' ? 'takes' : 'goes to'} ${said(one)} and`
       this.error(other.at, `'${v.name}' ${how} ${said(other)}: ${why}`)
     }
     // (a name of a nested pattern is its field's type, which nothing widens)
@@ -16330,18 +16329,17 @@ type FlowVar = {
   // from: the variables and the types of the typed operands, and whether a
   // float constant is among them (`a + x`, `v += 3.5`)
   terms?: FlowTerm[]
-  // Types it flows into at a typed site: an argument, a return, a typed
-  // let, a store into a typed place
+  // Its uses, the types it flows into at a typed site: an argument, a
+  // return, a typed let, a store into a typed place. What flows into it has
+  // them too.
   ups: FlowBound[]
   // Variables copied into it, `let b = a`, `b = a`: a's lower bound is
-  // one of b's, and b's upper bounds are a's too
+  // one of b's
   from: { v: number; at: number }[]
-  // The types of the typed operands it meets (`i < n`): a variable that
-  // holds only constants takes their type (type-system.md §5.19)
+  // The types of the operands it meets (`i < n`), an inferred one's as it
+  // is checked, and of the typed sites of values computed from it
+  // (`f(v + 1)`): uses too, of a variable that holds only constants
   operands?: FlowBound[]
-  // The inferred variables among them: what they settle on, where a type
-  // decides it (never a default)
-  operandVars?: { v: number; at: number }[]
   // A refused value flows into it, of no one type: nothing more is said
   // of it
   refused?: true
@@ -16444,9 +16442,9 @@ function untypedLetIn(body: unknown, seen = new Set<object>()): boolean {
 const applicationOf = new WeakMap<ResolvedType, { generic: Symbol; args: (ResolvedType | bigint | BrandFunc)[] }>()
 
 // What a variable's bounds have no one type for: two inputs that join at
-// none (`join`), two typed operands it meets that join at none (`operands`),
-// two typed sites no one type fits (`meet`), or none of these (`none`)
-type FlowProblem = { kind: 'join' | 'operands' | 'meet' | 'goes' | 'none'; one: FlowBound; other: FlowBound }
+// none (`join`), two uses no one type fits (`meet`), an input and a use
+// (`goes`), or none of these (`none`)
+type FlowProblem = { kind: 'join' | 'meet' | 'goes' | 'none'; one: FlowBound; other: FlowBound }
 
 // What a variable is known to hold, in the order its type is solved in
 // (reference 3.3): nothing yet, integer constants, float constants, a number
@@ -16590,11 +16588,29 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   }
   // The variables a typed value flows into: the others hold only constants
   const typed = reaching((u) => u.lows.length > 0 || !!u.refused || (u.terms ?? []).some((t) => t.types.length > 0))
-  // The variables each one is copied to, and its typed sites and theirs
-  const copies = new Map<number, { v: number; at: number }[]>()
-  for (const w of vars) for (const f of w.from) copies.set(f.v, [...(copies.get(f.v) ?? []), { v: w.at, at: f.at }])
-  const upWalks = walks((v) => varsOf((copies.get(v.at) ?? []).map((w) => w.v)), (v) => v.ups.length > 0)
-  const ups = new Map(vars.map((v) => [v.at, metBy(upWalks.get(v) as Walk).flatMap((u) => u.ups)]))
+  // The variables each one flows into, copied or through an operator
+  // (`op`), with where
+  type Into = { v: number; at: number; op?: true }
+  const copies = new Map<number, Into[]>()
+  const into = (u: number, to: Into) => copies.get(u)?.push(to) ?? copies.set(u, [to])
+  for (const w of vars) {
+    for (const f of w.from) into(f.v, { v: w.at, at: f.at })
+    for (const t of w.terms ?? []) for (const u of t.vars) into(u, { v: w.at, at: t.at, op: true })
+  }
+  // The constants that flow into a variable of constants, through the
+  // variables of constants it is made from: its default is of them, a float
+  // first
+  const constantWalks = walks((v) => varsOf(sourcesOf(v)).filter((u) => !typed.has(u.at)), (v) => v.lits.length + (v.consts ?? []).length > 0)
+  const constantsOf = (v: FlowVar) => metBy(constantWalks.get(v) as Walk).flatMap((u) => [...u.lits, ...(u.consts ?? [])].map((l) => l.type))
+  // Its uses: its typed sites, and, of a variable of constants, the typed
+  // operands it meets and the sites of values computed from it, where its
+  // constants fit them (else the other operand is what is widened). A use
+  // bounds what flows into the value used too: what is copied into it, and
+  // into a variable of constants what an operator is computed from (one of
+  // a typed value is of that type, which the operator widens where it is).
+  const usesOf = new Map(vars.map((v) => [v, [...v.ups, ...(typed.has(v.at) ? [] : (v.operands ?? []).filter((o) => constantsOf(v).every((t) => typeAssignable(o.type, t))))]]))
+  const upWalks = walks((v) => varsOf((copies.get(v.at) ?? []).filter((w) => !w.op || !typed.has(v.at)).map((w) => w.v)), (v) => (usesOf.get(v) as FlowBound[]).length > 0)
+  const ups = new Map(vars.map((v) => [v.at, metBy(upWalks.get(v) as Walk).flatMap((u) => usesOf.get(u) as FlowBound[])]))
   const fits = (lits: FlowBound[], t: ResolvedType) => lits.every((l) => typeAssignable(t, l.type))
   // The meet of its sites, where its constants fit it ('top': no type fits
   // them all)
@@ -16603,22 +16619,21 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     return [v.at, met === 'top' || (typeof met !== 'string' && !fits(v.lits, met)) ? undefined : typeof met === 'string' ? 'top' : met] as const
   }))
   // The variables each takes from: copied in, in its operators, and, of
-  // constants alone, the operands it meets and, going to no typed site, what
-  // it is copied to
-  const inputVars = (v: FlowVar) => [...sourcesOf(v), ...(typed.has(v.at) ? [] : [...(v.operandVars ?? []).map((o) => o.v), ...((ups.get(v.at) ?? []).length === 0 ? (copies.get(v.at) ?? []).map((w) => w.v) : [])])]
+  // constants alone going to no typed site, what it flows into
+  const inputVars = (v: FlowVar) => [...sourcesOf(v), ...(typed.has(v.at) || (ups.get(v.at) ?? []).length > 0 ? [] : (copies.get(v.at) ?? []).map((w) => w.v))]
   // A variable a float flows into, or whose sites meet at one, is a float
   // from the start
   const float = (v: FlowVar) =>
-    [...v.lits, ...v.lows, ...(v.terms ?? []).flatMap((t) => [...t.types, ...(t.float ? [t.float] : [])]), ...(typed.has(v.at) ? [] : (v.operands ?? [])), ...[receivers?.get(v.at) ?? []].flat().map((type) => ({ type }))].some((b) => isFloaty(heldOf(b.type))) || isFloaty(meets.get(v.at) ?? 'none')
+    [...v.lits, ...v.lows, ...(v.terms ?? []).flatMap((t) => [...t.types, ...(t.float ? [t.float] : [])]), ...[receivers?.get(v.at) ?? []].flat().map((type) => ({ type }))].some((b) => isFloaty(heldOf(b.type))) || isFloaty(meets.get(v.at) ?? 'none')
   const inputs = (v: FlowVar) => varsOf(inputVars(v))
   const held = new Map([...reaching(float, inputs)].map((at) => [at, 'float' as Held]))
   const value = (at: number): Held => held.get(at) ?? 'none'
   const shown = (h: Held, at: number): FlowBound => ({ type: h === 'float' ? primitive('f64') : typeof h === 'string' ? RECOVERY : h, at })
-  // Two inputs that have no one type, the first by kind and position (with
-  // an operand, those an operator does not meet at)
-  type Input = { held: Held; bound: FlowBound; kind?: 'operand' | 'meet' }
-  const conflict = (a: Input, b: Input) => heldJoin(a.held, b.held) === 'top' && !((a.kind === 'operand' || b.kind === 'operand') && (fitsIn(a.held, b.held) || fitsIn(b.held, a.held)))
-  const rank = (...xs: Input[]) => xs.reduce((n, i) => n + (i.kind === 'meet' ? 2 : i.kind ? 1 : 0), 0)
+  // Two inputs that have no one type, the first by kind and position (a
+  // site, `meet`, last)
+  type Input = { held: Held; bound: FlowBound; kind?: 'meet' }
+  const conflict = (a: Input, b: Input) => heldJoin(a.held, b.held) === 'top'
+  const rank = (...xs: Input[]) => xs.filter((i) => i.kind).length
   // (inputs alike, of one type and kind, are apart from the same others:
   // the first two places of each are enough, so the pairs compared are of
   // the types, not of every assignment)
@@ -16640,14 +16655,13 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // (what flows in and a site it goes to: the site second)
   const problem = ([one, other]: Input[]): FlowProblem =>
     one.kind === 'meet' && other.kind !== 'meet'
-      ? { kind: other.kind === 'operand' ? 'operands' : 'goes', one: other.bound, other: one.bound }
-      : { kind: one.kind === 'meet' && other.kind === 'meet' ? 'meet' : one.kind === 'operand' || other.kind === 'operand' ? 'operands' : other.kind === 'meet' ? 'goes' : 'join', one: one.bound, other: other.bound }
+      ? { kind: 'goes', one: other.bound, other: one.bound }
+      : { kind: one.kind === 'meet' && other.kind === 'meet' ? 'meet' : other.kind === 'meet' ? 'goes' : 'join', one: one.bound, other: other.bound }
   // Its inputs, each with where it is; `selfless`: but its operators of
   // itself; `parts`: as said, an operator of no type of itself (as what the
-  // rest join at) or of `cycle`, and the operands one of constants meets,
-  // each operand by itself, with none of `cycle`
+  // rest join at) or of `cycle`, with none of `cycle`
   const inputsOf = (v: FlowVar, mode?: 'parts' | 'selfless', cycle = new Set<number>()): Input[] => {
-    const of = (u: number, at: number, kind?: 'operand'): Input[] => (cycle.has(u) ? [] : [{ held: value(u), bound: shown(value(u), at), kind }])
+    const of = (u: number, at: number): Input[] => (cycle.has(u) ? [] : [{ held: value(u), bound: shown(value(u), at) }])
     const out: Input[] = [...v.lows, ...v.lits].map((b) => ({ held: heldOf(b.type), bound: b }))
     if (v.refused) out.push({ held: 'top', bound: shown('top', v.at) })
     for (const f of v.from) out.push(...of(f.v, f.at))
@@ -16659,13 +16673,9 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
       if (mode === 'parts' && (term.vars.some((u) => cycle.has(u)) || (result === 'top' && term.vars.includes(v.at)))) out.push(...operands, ...(term.float ? [{ held: 'float' as Held, bound: term.float }] : []))
       else out.push({ held: result, bound: shown(result, term.at) })
     }
-    if (typed.has(v.at)) return out
-    const operands = [...(v.operands ?? []).map((o) => ({ held: heldOf(o.type), bound: o, kind: 'operand' as const })), ...(v.operandVars ?? []).flatMap((o) => of(o.v, o.at, 'operand'))]
-    const met = operatorValue(operands.map((o) => o.held), false)
-    const fitting = typeof met === 'string' || fits(v.lits, met) ? met : isIntType(met) ? 'int' : 'float'
-    out.push(...(mode === 'parts' ? operands : [{ held: fitting, bound: shown(fitting, v.at) }]))
-    // (and, going to no typed site, what it is copied to is a use too)
-    if ((ups.get(v.at) ?? []).length === 0) for (const w of copies.get(v.at) ?? []) out.push(...of(w.v, w.at))
+    // (and, of constants alone going to no typed site, what it flows into is
+    // a use too)
+    if (!typed.has(v.at) && (ups.get(v.at) ?? []).length === 0) for (const w of copies.get(v.at) ?? []) out.push(...of(w.v, w.at))
     return out
   }
   const lowOf = (v: FlowVar, mode?: 'selfless'): Held => inputsOf(v, mode).reduce<Held>((h, i) => heldJoin(h, i.held), 'none')
@@ -16674,11 +16684,6 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // where its method call stands)
   const chosen = (v: FlowVar, low = lowOf(v), met = meets.get(v.at), receiver = receivers?.get(v.at)): Held =>
     receiver ? heldOf(receiver) : met === undefined ? low : fitsIn(low, met) ? met : heldJoin(low, met)
-  // The constants that flow into a variable of constants, through the
-  // variables of constants it is made from: its default is of them, a float
-  // first
-  const constantWalks = walks((v) => varsOf(sourcesOf(v)).filter((u) => !typed.has(u.at)), (v) => v.lits.length + (v.consts ?? []).length > 0)
-  const constantsOf = (v: FlowVar) => metBy(constantWalks.get(v) as Walk).flatMap((u) => [...u.lits, ...(u.consts ?? [])].map((l) => l.type))
   for (let changed = true; changed; ) {
     changed = false
     for (const v of vars) {

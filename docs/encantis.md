@@ -4955,25 +4955,28 @@ tuple has 3 fields, but pattern has 2
 **The type of a variable of a number: solved as if written.** A `let` with no type whose value is a number (a constant, or a value of a plain integer or float type, not a ranged one) has one type, solved from what the whole function says of it, not from its value alone (type-system.md §5.19). The function then means exactly what it would with that type written: `let c = 0` that the solution makes a `u8` is `let c: u8 = 0`, and wraps where that one does. Types flow both ways, from where a value goes and from what flows into it:
 
 - **What flows into it** is its value, what is assigned to it (`v = e`, `(v, w) = ...`), and what is added to it or otherwise combined with it by a compound assignment (`v += e`; not the count of a shift). `v = v + e` is `v += e`. A value computed from variables and constants alone (`lo + (hi - lo) / 2`, through `+ - * / % & | ^`, a shift's value, a unary `-` or `~`, the branches of an `if`) is of their type, so each of those variables flows in as a copy does. A constant adds no type: it only asks that its value fit.
-- **Where it goes** are the typed sites it is given at: an argument of a function (not of a generic, where it may decide a type parameter), a returned value, a typed `let`, and a store into a place of a known type (`p.x = v`, `xs[i] = v`, a named result, a global, a typed variable). An operator's result never flows back to its operands: `f(v + 1)` says nothing of `v`'s type, nor does `r += v` where `r` has a type, or `v:u128`, which widens the value where it stands. An argument of a generic is a typed site where its parameter's type names no type parameter (`x: i32` in `g(comptime n: u32, x: i32)`).
+- **Where it goes** are its uses: the typed sites it is given at, an argument of a function (not of a generic, where it may decide a type parameter), a returned value, a typed `let`, and a store into a place of a known type (`p.x = v`, `xs[i] = v`, a named result, a global, a typed variable). An argument of a generic is a typed site where its parameter's type names no type parameter (`x: i32` in `g(comptime n: u32, x: i32)`). `v:u128` is no use: it widens the value where it stands.
+- **A use bounds whatever flows into the value used:** what is copied into it, an element of a tuple literal taken from it (`(a, 0).0`), the argument of a generic whose result is the type of that parameter (`id(a)`), and the operands of an operator, but a shift's count. An operator's value is the join of its operands, so it is at or below a type exactly when each operand is. With `big: u64`, `let c = 1; let x = c + 1; x = big` makes `c` a `u64`; with `x: u32`, `let bit = 1 << a; let mask = bit - 1; return x & mask` makes `bit` and `mask` `u32`s. Through an operator a use reaches only a variable that holds only constants: one that holds a typed value is of that type, and the operator widens it where it stands (with `x: u8`, `let a = x; let s = a + 1` returned as an `i32` keeps `a` a `u8`).
 - **Variables flow into variables:** in `let b = a`, or `b = a`, what `a` is flows into `b`, and where `b` goes `a` goes too. A variable that a branch of an `if` ends in flows into what the `if` gives its value to. A variable given to a generic is the type it settles on in the whole function, which decides the type parameter. A variable a body with named results ends in goes to them, as a returned one does. `let (a, b) = (x, y)` declares two variables, as `let a = x` and `let b = y` do. A tuple value is not widened: `let (a, b) = pair()` gives each name its field's type, as `let (a, b): (u8, u32) = pair()` would. A name in a pattern nested in another, `let ((t, _), _) = ...`, is the type of its field, and one its uses would widen is an error that says to write its type.
-- **Operands meet at one of their own types:** an operator's two operands, and the operands of a builtin such as `max`, have one type, so a variable that is one meets the type of the other: `i < n` with `n: u32` asks for a `u32` `i`. The other operand counts with the parts it is computed from (`w + h + t` is its typed parts' type, and what the variables among them settle on), and a variable among them counts with what it settles on, never its first guess, so the order of the `let`s says nothing.
+- **Operands meet at one of their own types:** an operator's two operands, and the operands of a builtin such as `max`, have one type, so a variable that is one meets the type of the other, which is then a use of it, as a typed site is: `i < n` with `n: u32` asks for a `u32` `i`. So for every operator whose operands meet: arithmetic, bitwise and a comparison, whose value is a `bool`; not a shift. The other operand counts with its type, a variable's what it settles on, never its first guess, so the order of the `let`s says nothing.
 
 How it is solved:
 
 - **Lower bounds** are what flows into the variable: a typed value; a variable copied into it (`let b = a`, `b = a`), also as an element of a tuple literal (`(a, x).0`), as the result of a generic whose result is the type of the parameter it is given for (`id(a)`, `a.id()`; not an argument for a parameter of another type); and the value of an operator it is given, each operand that is a variable taken at the type it is solved to. That value is the join (below) of its integer operands; with a float among them, it is the least float at or above its floats that holds each integer type among them, and with a float constant among integers alone, an `f64`. So `a + x` with `a` a `u8` and `x` a `u16` gives a `u16`, `a + y` with `y: f32` an `f32`, and `a + 3.5` an `f64`. Where the operator's own rule (2.10) refuses its operands as solved, `u32 + f32`, the error is said at the operator.
-- **A variable that holds only constants** takes the join of the typed operands it meets (constants have no type of their own), where its constants fit that join:
-  - `let i = 0; while i < n` with `n: u32` makes `i` a `u32`;
+- **A variable that holds only constants** has, as uses, the operands it meets and the typed sites of values computed from it (`f(v + 1)`, `return a + 1`, `r += v` with `r` typed), each where its constants fit it; where they don't, the other operand is what is widened:
+  - `let i = 0; while i < n` with `n: u32` makes `i` a `u32`, and `i < n && i < m` with `n: u64` and `m: i32` a `u16`, the narrowest type of the two;
   - `let lim = 200; x < lim` with `x: u8` makes `lim` a `u8`, while `let lim = 300` makes it an `i32`, which `x` widens to;
-  - with no typed site, what it is copied to counts as a use too (`let a = 1; let b = a; b < n`).
+  - `let n = 1; narrow(n); return n < b` with `narrow(x: u8)` and `b: u64` makes `n` a `u8`, in either order;
+  - with `y: f64`, `let n = 1; let k: u8 = n; return n + y` is `'n' goes to a u8 at 3:15 and an f64 at 4:10: an integer and a float meet at no type, convert one with 'as'`;
+  - with no typed site, what it flows into counts as a use too (`let a = 1; let b = a; b < n`).
 - **A variable that holds a typed value takes nothing from its operands**: in `let a = x; let c = a + 3.5` with `x: u8`, `a` is a `u8` and the addition an `f64` one.
-- **Upper bounds** are the typed sites the variable goes to (an argument, a return, a typed `let`, a store into a typed place), and those of the variables it is copied to.
+- **Upper bounds** are its uses, and those of the values it flows into, as above.
 
 Both kinds of bound are solved together to a least fixpoint, with no guess or order of statements in it, in this order of what a variable is known to hold: nothing yet; integer constants, below every integer type and below float constants; float constants, below `f32`, below `f64`; an integer type below another that holds every one of its values (`u8` below `i16`, `u32` below `i64`); and no one type, at the top. No integer type is below a float. Two of them **join** at the least that is above both, which is unique: **a variable's type is the least type that holds everything flowing into it**, so an `i8` and a `u8` give an `i16`, and a `u32` and an `i32` an `i64`. A constant that flows in is held by its value: `let v = 300` followed by `v = x` with `x: u8` makes `v` a `u16`, the least integer type above the `u8` that holds 300, and with `let v = -1` an `i16`. A `u64` and a signed type have no join (no type holds both), and neither have an integer type and a float. A variable a float flows into, by itself, through an operator or through another variable, or whose typed sites meet at a float, is a float from the start, so its value never goes from an integer to a float. Operators keep their own rule (2.10): their operands meet at one of their own types, so `a + b` with `a: u32` and `b: i32` is an error at the `+`, though a variable both flow into is an `i64`. Then:
 
 - The variable is the narrowest type of its upper bounds (their meet, which need not be written: a variable given to an `i64` and returned as a `u64` is a `u32`), where that holds its lower bounds and its constants.
 - Otherwise it is the join of its lower bounds and that meet, and a typed site that doesn't hold it is an error there, as with the type written: `let v = a; v = b; narrow(v)` with `a: u8`, `b: u16` and `narrow(x: u8)` makes `v` a `u16`, and `narrow(v)` is `argument 1: cannot assign u16 to u8`. Where the two have no join it is the error below (`'v' takes an i64 at 2:11, but goes to a u64 at 4:9: ...`).
-- Where its lower bounds have no join, its operands meet at no one type, or no one type fits its typed sites, it is an error that names the variable and two of its bounds, and asks for its type:
+- Where its lower bounds have no join, or no one type fits its uses, it is an error that names the variable and two of its bounds, and asks for its type:
   - a `u64` and an `i32`: `let v = a` followed by `v = b` is `'v' takes a u64 at 2:11 and an i32 at 3:7: they meet at no type, write its type`;
   - an integer and a float never join: `let v = a` with `a: f64` followed by `v = b` with `b: u32` is `'v' takes an f64 at 2:11 and a u32 at 3:7: an integer and a float meet at no type, convert one with 'as'`;
   - so is `let total = 0.0` followed by `total = x` with `x: u8`, where the integer flows in by itself: write `x as f64`, or the variable's type. `total = total + x` is no error: the `+` meets at the float, so a float flows in, and `total` is an `f32`, which holds every `u8`.
@@ -5085,6 +5088,42 @@ func search(n: u32) -> u32 {
   return lo
 }
 
+func met(b: u64) -> bool {
+  let n = 1                    // a u8: it goes to a u8 and meets a u64
+  narrow(n)
+  return n < b
+}
+
+func grown(big: u64) -> u64 {
+  let c = 1                    // a u64: x goes to a u64, and c flows into x
+  let x = c + 1
+  x = big
+  return x
+}
+
+func low_bits(x: u32, a: u32) -> u32 {
+  let bit = 1 << a             // a u32: mask goes to one, and bit flows into mask
+  let mask = bit - 1           // a u32: it meets x
+  return x & mask
+}
+
+func scaled(x: u64) -> u64 {
+  let k = 3                    // a u64, through scale
+  let scale = k * 2            // a u64: it meets x
+  return x * scale
+}
+
+func first() -> u8 {
+  let a = 1                    // a u8: b goes to a u8, and a flows into b
+  let b = (a, 0).0
+  return b
+}
+
+func mixed(n: u64, m: i32) -> bool {
+  let i = 0                    // a u16: the narrowest type of a u64 and an i32
+  return i < n && i < m
+}
+
 func size(comptime T: type, x: T) -> u32 => sizeof(T)
 
 func whole(a: u8, b: u16) -> u32 {
@@ -5113,6 +5152,12 @@ test "a variable takes the type it is solved to" {
   assert mean(&[1, 2, 4]) == 2.0
   assert fmean(&[1, 2, 4]) > 2.3
   assert both() == 0
+  assert met(3)
+  assert grown(7) == 7
+  assert low_bits(255, 4) == 15
+  assert scaled(5) == 30
+  assert first() == 1
+  assert mixed(1, 1)
 }
 ```
 
@@ -5139,18 +5184,12 @@ func fixed(a: u8, b: u16) -> u32 {
   v = b
   return n
 }
-
-func mixed(n: u64, m: i32) -> bool {
-  let i = 0
-  return i < n && i < m
-}
 ```
 
 ```errors
 argument 1: cannot assign u16 to u8
 'v' takes a u64 at 10:11 and an i32 at 11:7: they meet at no type, write its type
 cannot assign u16 to u8
-'i' meets a u64 at 26:10 and an i32 at 26:19: they meet at no type, write its type
 ```
 
 <!-- spec:end -->
