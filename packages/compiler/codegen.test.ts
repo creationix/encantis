@@ -972,6 +972,26 @@ export func n() -> u32 => get().len`), { multi_value: true, bulk_memory: true })
     given = [0xFFF0, 5]
     expect(() => n()).toThrow()
   })
+
+  test("in an enum's payload is checked by the tag its variant is read by, a 64-bit slot's wrapped", async () => {
+    const e = await run(`memory 1
+enum Inner { A(xs: []u8), B }
+enum Outer { X(i: Inner), Y(v: u64) }
+export func f(o: Outer) -> u32 => if let X(i) = o { if let A(xs) = i { xs.len } else { 0 } } else { 1 }`)
+    expect(e.f(0, 0n, 0, 3)).toBe(3)
+    expect(() => e.f(0, 0n, 0, 0x20000)).toThrow()
+    // The inner tag is A in its low 32 bits, which the body reads it by
+    expect(() => e.f(0, 0x100000000n, 0, 0x20000)).toThrow()
+    expect(e.f(0, 1n, 0, 0x20000)).toBe(0)
+  })
+
+  test('is checked only where the host calls: a call from inside checks nothing', async () => {
+    const e = await run(`memory 1
+export func count(xs: []u64) -> u32 => xs.len
+export func inside() -> u32 => count((0 as [*]u64, 0x10000000))`)
+    expect(() => e.count(0, 0x10000000)).toThrow()
+    expect(e.inside()).toBe(0x10000000)
+  })
 })
 
 describe('a plain pointer from the host', () => {
@@ -990,7 +1010,8 @@ describe('a plain pointer from the host', () => {
     const check = typecheckProgram(load.modules, main)
     const wat = programToWat(load.modules, check.results, main)
     const body = (name: string) => wat.slice(wat.indexOf(`(func $${name} `), wat.indexOf('\n  )', wat.indexOf(`(func $${name} `)))
-    expect(body('f')).toContain('unreachable')
+    expect(body('f%entry')).toContain('unreachable')
+    expect(body('f')).not.toContain('unreachable')
     expect(body('lib$first')).not.toContain('unreachable')
   })
 })
