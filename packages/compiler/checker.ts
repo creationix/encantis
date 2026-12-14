@@ -16521,17 +16521,80 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   const vars = [...flow.vars.values()]
   const byAt = new Map(vars.map((v) => [v.at, v]))
   const sourcesOf = (v: FlowVar) => [...v.from.map((f) => f.v), ...(v.terms ?? []).flatMap((t) => t.vars)]
-  // Whether a variable is so, or one it takes from, through any variable
-  const reaches = (v: FlowVar | undefined, own: (v: FlowVar) => boolean, next = sourcesOf, seen = new Set<FlowVar>()): boolean =>
-    !!v && !seen.has(v) && !!seen.add(v) && (own(v) || next(v).some((u) => reaches(byAt.get(u), own, next, seen)))
+  const varsOf = (ats: number[]) => ats.flatMap((u) => byAt.get(u) ?? [])
+  // The parts of the variables that reach each other through `next`
+  // (Tarjan's), each after the parts it reaches: each walk below is made
+  // once, a part at a time. (The path is a list, not calls: it may be as
+  // long as the body. So are the walks below.)
+  const parts = (next: (v: FlowVar) => FlowVar[]) => {
+    const [index, part, stack, found] = [new Map<FlowVar, number>(), new Map<FlowVar, Set<FlowVar>>(), [] as FlowVar[], [] as Set<FlowVar>[]]
+    const path: { v: FlowVar; next: FlowVar[]; i: number; low: number }[] = []
+    const enter = (v: FlowVar) => {
+      path.push({ v, next: next(v), i: 0, low: index.size })
+      stack.push(v)
+      index.set(v, index.size)
+    }
+    for (const root of vars) {
+      if (!index.has(root)) enter(root)
+      while (path.length > 0) {
+        const at = path[path.length - 1]
+        const w = at.next[at.i++]
+        if (w && !index.has(w)) enter(w)
+        else if (w) at.low = Math.min(at.low, part.has(w) ? at.low : (index.get(w) as number))
+        else if (path.pop() && path.length > 0) path[path.length - 1].low = Math.min(path[path.length - 1].low, at.low)
+        if (w || at.low < (index.get(at.v) as number)) continue
+        found.push(new Set(stack.splice(stack.lastIndexOf(at.v))))
+        for (const u of found[found.length - 1]) part.set(u, found[found.length - 1])
+      }
+    }
+    return found
+  }
+  // The variables that are so, or take from one that is, through any
+  // variable
+  const reaching = (own: (v: FlowVar) => boolean, next = (v: FlowVar) => varsOf(sourcesOf(v))) => {
+    const found = new Set<number>()
+    for (const part of parts(next)) if ([...part].some((v) => own(v) || next(v).some((w) => found.has(w.at)))) for (const v of part) found.add(v.at)
+    return found
+  }
+  // Each variable's walk through `next`, as the variables `keep` takes that
+  // it meets, in order, each once (a walk that leaves its part meets what
+  // the walk of where it goes meets, in its order). A walk is kept as what
+  // it meets in its part and the walks it goes on to, each once, and is read
+  // when it is asked for: one that only goes on to another is that one.
+  type Walk = (FlowVar | Walk)[]
+  const metBy = (walk: Walk) => {
+    const [met, seen, todo] = [new Set<FlowVar>(), new Set<Walk>(), [walk] as Walk]
+    for (let x = todo.pop(); x; x = todo.pop()) {
+      if (!Array.isArray(x)) met.add(x)
+      else if (!seen.has(x) && seen.add(x)) todo.push(...[...x].reverse())
+    }
+    return [...met]
+  }
+  const walks = (next: (v: FlowVar) => FlowVar[], keep: (v: FlowVar) => boolean) => {
+    const found = new Map<FlowVar, Walk>()
+    for (const part of parts(next)) {
+      for (const v of part) {
+        const [order, seen, todo] = [[] as Walk, new Set<FlowVar | Walk>(), [v]]
+        for (let u = todo.pop(); u; u = todo.pop()) {
+          if (seen.has(u) || !seen.add(u)) continue
+          const walk = part.has(u) ? undefined : (found.get(u) as Walk)
+          if (walk && !seen.has(walk) && seen.add(walk)) order.push(walk)
+          if (walk) continue
+          if (keep(u)) order.push(u)
+          todo.push(...[...next(u)].reverse())
+        }
+        found.set(v, order.length === 1 && Array.isArray(order[0]) ? order[0] : order)
+      }
+    }
+    return found
+  }
   // The variables a typed value flows into: the others hold only constants
-  const typed = new Set(vars.filter((v) => reaches(v, (u) => u.lows.length > 0 || !!u.refused || (u.terms ?? []).some((t) => t.types.length > 0))).map((v) => v.at))
+  const typed = reaching((u) => u.lows.length > 0 || !!u.refused || (u.terms ?? []).some((t) => t.types.length > 0))
   // The variables each one is copied to, and its typed sites and theirs
   const copies = new Map<number, { v: number; at: number }[]>()
   for (const w of vars) for (const f of w.from) copies.set(f.v, [...(copies.get(f.v) ?? []), { v: w.at, at: f.at }])
-  const upsOf = (v: FlowVar | undefined, seen: Set<FlowVar>): FlowBound[] =>
-    !v || seen.has(v) || !seen.add(v) ? [] : [...v.ups, ...(copies.get(v.at) ?? []).flatMap((w) => upsOf(byAt.get(w.v), seen))]
-  const ups = new Map(vars.map((v) => [v.at, upsOf(v, new Set())]))
+  const upWalks = walks((v) => varsOf((copies.get(v.at) ?? []).map((w) => w.v)), (v) => v.ups.length > 0)
+  const ups = new Map(vars.map((v) => [v.at, metBy(upWalks.get(v) as Walk).flatMap((u) => u.ups)]))
   const fits = (lits: FlowBound[], t: ResolvedType) => lits.every((l) => typeAssignable(t, l.type))
   // The meet of its sites, where its constants fit it ('top': no type fits
   // them all)
@@ -16547,7 +16610,8 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // from the start
   const float = (v: FlowVar) =>
     [...v.lits, ...v.lows, ...(v.terms ?? []).flatMap((t) => [...t.types, ...(t.float ? [t.float] : [])]), ...(typed.has(v.at) ? [] : (v.operands ?? [])), ...[receivers?.get(v.at) ?? []].flat().map((type) => ({ type }))].some((b) => isFloaty(heldOf(b.type))) || isFloaty(meets.get(v.at) ?? 'none')
-  const held = new Map(vars.filter((v) => reaches(v, float, inputVars)).map((v) => [v.at, 'float' as Held]))
+  const inputs = (v: FlowVar) => varsOf(inputVars(v))
+  const held = new Map([...reaching(float, inputs)].map((at) => [at, 'float' as Held]))
   const value = (at: number): Held => held.get(at) ?? 'none'
   const shown = (h: Held, at: number): FlowBound => ({ type: h === 'float' ? primitive('f64') : typeof h === 'string' ? RECOVERY : h, at })
   // Two inputs that have no one type, the first by kind and position (with
@@ -16613,8 +16677,8 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // The constants that flow into a variable of constants, through the
   // variables of constants it is made from: its default is of them, a float
   // first
-  const constantsOf = (v: FlowVar, seen = new Set<number>()): ResolvedType[] =>
-    seen.has(v.at) || !seen.add(v.at) ? [] : [...v.lits, ...(v.consts ?? [])].map((l) => l.type).concat(sourcesOf(v).flatMap((u) => (typed.has(u) || !byAt.get(u) ? [] : constantsOf(byAt.get(u) as FlowVar, seen))))
+  const constantWalks = walks((v) => varsOf(sourcesOf(v)).filter((u) => !typed.has(u.at)), (v) => v.lits.length + (v.consts ?? []).length > 0)
+  const constantsOf = (v: FlowVar) => metBy(constantWalks.get(v) as Walk).flatMap((u) => [...u.lits, ...(u.consts ?? [])].map((l) => l.type))
   for (let changed = true; changed; ) {
     changed = false
     for (const v of vars) {
@@ -16634,8 +16698,9 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
         changed = true
         continue
       }
+      if (h === 'top' || typeof h !== 'string') continue
       const constants = constantsOf(v).sort((x, y) => Number(unwrap(y).kind === 'comptime_float') - Number(unwrap(x).kind === 'comptime_float'))
-      if (h === 'top' || typeof h !== 'string' || (h !== 'float' && constants.length === 0)) continue
+      if (h !== 'float' && constants.length === 0) continue
       defaulted.set(v.at, h === 'float' ? primitive('f64') : defaults(constants))
       changed = true
     }
@@ -16656,16 +16721,21 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // One of no type that flows from one said, or from another cycle, says
   // nothing; a cycle that nothing said flows into says so once, at its first
   // variable by name: two of its inputs or sites, else that it has no type
-  const upstream = (v: FlowVar, seen = new Set<number>()): Set<number> => {
-    for (const u of inputVars(v)) if (!seen.has(u) && value(u) === 'top' && byAt.get(u) && seen.add(u)) upstream(byAt.get(u) as FlowVar, seen)
+  const upstream = (v: FlowVar) => {
+    const [seen, todo] = [new Set<number>(), [...inputVars(v)].reverse()]
+    for (let u = todo.pop(); u !== undefined; u = todo.pop()) if (!seen.has(u) && value(u) === 'top' && byAt.get(u) && seen.add(u)) todo.push(...[...inputVars(byAt.get(u) as FlowVar)].reverse())
     return seen
   }
+  // (the first of each part of no type that nothing outside it flows into)
+  const top = (v: FlowVar) => value(v.at) === 'top'
+  const firsts = new Set<FlowVar>()
+  for (const part of parts((v) => (top(v) ? inputs(v).filter(top) : []))) {
+    const first = [...part].reduce((m, u) => (u.name < m.name || (u.name === m.name && u.at < m.at) ? u : m))
+    if (top(first) && [...part].every((u) => !said.has(u.at) && inputs(u).every((w) => !top(w) || part.has(w)))) firsts.add(first)
+  }
   for (const v of vars) {
-    if (value(v.at) !== 'top' || said.has(v.at)) continue
-    const above = upstream(v)
-    const cycle = new Set([v.at, ...[...above].filter((u) => upstream(byAt.get(u) as FlowVar).has(v.at))])
-    const name = (u: number) => byAt.get(u)?.name ?? ''
-    if ([...above].some((u) => said.has(u) || !cycle.has(u) || name(u) < v.name || (name(u) === v.name && u < v.at))) continue
+    if (!firsts.has(v)) continue
+    const cycle = new Set([v.at, ...upstream(v)])
     const site = (u: number, met = meets.get(u) ?? 'top'): Input[] =>
       met === 'top' ? [] : (ups.get(u) ?? []).filter((b) => heldBelow(met, stripMax(b.type))).slice(0, 1).map((bound) => ({ held: met, bound, kind: 'meet' }))
     const apart = apartOf([...cycle].flatMap((u) => [...inputsOf(byAt.get(u) as FlowVar, 'parts', cycle), ...site(u)]).filter((i) => i.held !== 'top'))
@@ -16673,7 +16743,7 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   }
   const types = new Map(vars.map((v) => [v.at, value(v.at) === 'top' ? RECOVERY : typeof value(v.at) !== 'string' ? (value(v.at) as ResolvedType) : v.given]))
   // (those of no type a refused value flows into)
-  const refused = new Set(vars.filter((v) => value(v.at) === 'top' && reaches(v, (u) => !!u.refused, inputVars)).map((v) => v.at))
+  const refused = new Set([...reaching((u) => !!u.refused, inputs)].filter((at) => value(at) === 'top'))
   return { types, problems, refused }
 }
 
