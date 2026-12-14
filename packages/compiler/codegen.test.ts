@@ -372,6 +372,48 @@ describe('expression codegen', () => {
     })
   })
 
+  // Every value an operator computes is a register (reference 3.3): of the
+  // type it is used as where that holds what flows in, else the join of its
+  // operands; a use flows back through the operators under it.
+  describe('an operator is a register of the type it is used as', () => {
+    const ops = (code: string) => [...funcWat(code).matchAll(/\((i32|i64|f32|f64)\.(\w+)/g)].map((m) => `${m[1]}.${m[2]}`).filter((o) => !/\.(const|get|set)$/.test(o) && !o.startsWith('local'))
+    test('a typed use widens the operator, its operands widened where they stand', () => {
+      // (it agrees with let v = a; v = v * b; return v, a u64 too)
+      expect(ops('func g(a: u32, b: u32) -> u64 => a * b')).toEqual(['i64.mul', 'i64.extend_i32_u', 'i64.extend_i32_u'])
+      // (a u32 add, with no wrap at 8 bits)
+      expect(ops('func g(a: u8, b: u8) -> u32 {\n let r: u32 = a + b\n return r\n}')).toEqual(['i32.add'])
+    })
+    test('a use flows back through the operators under it', () => {
+      expect(ops('func g(a: u32, b: u32, c: u32) -> u64 {\n let r: u64 = (a * b) + c\n return r\n}')).toEqual(['i64.add', 'i64.mul', 'i64.extend_i32_u', 'i64.extend_i32_u', 'i64.extend_i32_u'])
+    })
+    test('with no typed use, the operands meet at the least type that holds both', () => {
+      expect(ops('func g(a: u32, b: i32) -> bool => a + b > 0')).toEqual(['i64.gt_s', 'i64.add', 'i64.extend_i32_u', 'i64.extend_i32_s'])
+      expect(ops('func g(a: i8, b: u8) -> i16 {\n let s = a + b\n return s\n}')).toContain('i32.add')
+    })
+    test('a comparison\'s operands are a register, whose use widens the operators in it', () => {
+      expect(ops('func g(a: u8, b: u32) -> bool => a < b')).toEqual(['i32.lt_u'])
+      expect(ops('func g(a: u32, b: u32, c: u64) -> bool => (a * b) < c')).toEqual(['i64.lt_u', 'i64.mul', 'i64.extend_i32_u', 'i64.extend_i32_u'])
+    })
+    test('a shift\'s register is its value; the count is none of it', () => {
+      expect(ops('func g(a: u8, n: u32) -> u32 => a << n')).toEqual(['i32.shl'])
+      expect(ops('func g(a: u32, n: u32) -> u64 => a << n')).toEqual(['i64.shl', 'i64.extend_i32_u', 'i64.extend_i32_u'])
+    })
+    test('a negation and a complement are registers too', () => {
+      expect(ops('func g(a: i32) -> i64 => -a')).toEqual(['i64.sub', 'i64.extend_i32_s'])
+      expect(funcWat('func g(a: u8) -> u32 => ~a')).toContain('(i32.xor (local.get $a) (i32.const -1))')
+    })
+    test('an annotation is a typed use; a cast is a boundary', () => {
+      expect(ops('func g(a: u32, b: u32) -> u64 => (a * b):u64')).toEqual(['i64.mul', 'i64.extend_i32_u', 'i64.extend_i32_u'])
+      expect(ops('func g(a: u32, b: u32) -> u64 => (a * b) as u64')).toEqual(['i64.extend_i32_u', 'i32.mul'])
+      expect(ops('func g(a: u32, b: u32) -> u64 => a:u64 * b')).toEqual(['i64.mul', 'i64.extend_i32_u', 'i64.extend_i32_u'])
+      expect(ops('func g(p: bool, a: u32, b: u32) -> u64 => (if p { a * b } else { b }):u64')).toContain('i64.mul')
+    })
+    test('an integer is converted to a float where it stands, and a constant is worked out in its own type', () => {
+      expect(ops('func g(a: u16, b: u16) -> f64 => a + b')).toEqual(['f64.convert_i32_u', 'i32.and', 'i32.add'])
+      expect(funcWat('func g() -> u32 => ~0:u8')).toContain('255')
+    })
+  })
+
   // An operand is typed by its own node: a nested expression that starts or
   // ends where its parent does must not take the parent's type.
   describe('nested operands keep their own types', () => {
@@ -390,14 +432,16 @@ describe('expression codegen', () => {
       expect(wat).toContain('(f64.ge (local.get $a) (f64.mul (f64.const 0.72) (local.get $b)))')
     })
 
-    test('a narrower product is computed in its own type, then widened', () => {
+    test('a narrower product is computed in the type of the sum it is an operand of', () => {
       const wat = funcWat('func f(a: i64, b: i32, c: i32) -> i64 => a + b * c')
-      expect(wat).toContain('(i64.add (local.get $a) (i64.extend_i32_s (i32.mul (local.get $b) (local.get $c))))')
+      expect(wat).toContain('(i64.add (local.get $a) (i64.mul (i64.extend_i32_s (local.get $b)) (i64.extend_i32_s (local.get $c))))')
+      // (what `as` converts is computed in its own type)
+      expect(funcWat('func f(a: i64, b: i32, c: i32) -> i64 => a + (b * c) as i64')).toContain('(i64.add (local.get $a) (i64.extend_i32_s (i32.mul (local.get $b) (local.get $c))))')
     })
 
-    test('a narrower sum on the right of a comparison widens with its sign', () => {
+    test('a narrower sum on the right of a comparison is computed in the type the operands meet at', () => {
       const wat = funcWat('func f(a: i64, b: i32, c: i32) -> bool => a < b + c')
-      expect(wat).toContain('(i64.lt_s (local.get $a) (i64.extend_i32_s (i32.add (local.get $b) (local.get $c))))')
+      expect(wat).toContain('(i64.lt_s (local.get $a) (i64.add (i64.extend_i32_s (local.get $b)) (i64.extend_i32_s (local.get $c))))')
     })
 
     test('comparisons on both sides of a logical operator', () => {
@@ -411,13 +455,13 @@ describe('expression codegen', () => {
       expect(wat).toContain('i32.lt_u')
     })
 
-    test('a compound assignment reads the type of an operator value', () => {
+    test('a compound assignment computes an operator value in the type of what it assigns', () => {
       const wat = funcWat(`func f(a: i32, b: i32) -> i64 {
         let x: i64 = 1
         x += a * b
         return x
       }`)
-      expect(wat).toContain('(i64.add (local.get $x) (i64.extend_i32_s (i32.mul (local.get $a) (local.get $b))))')
+      expect(wat).toContain('(i64.add (local.get $x) (i64.mul (i64.extend_i32_s (local.get $a)) (i64.extend_i32_s (local.get $b))))')
     })
   })
 
@@ -556,7 +600,9 @@ describe('expression codegen', () => {
       // (a constant shifted twice, the outer count a u64: 32-bit shifts)
       expect(funcWat('func a(n: u32, m: u64) -> bool => ((1 << n) << m) == 0')).toContain('(i32.shl (i32.shl (i32.const 1) (local.get $n)) (i32.wrap_i64 (local.get $m)))')
       expect(funcWat('func f(x: i64, n: u8) -> i64 => x >> n')).toContain('(i64.shr_s (local.get $x) (i64.extend_i32_u (local.get $n)))')
-      expect(funcWat('func f(x: i32, n: u64) -> i64 => x >> n')).toContain('(i64.extend_i32_s (i32.shr_s (local.get $x) (i32.wrap_i64 (local.get $n))))')
+      expect(funcWat('func f(x: i32, n: u64) -> i32 => x >> n')).toContain('(i32.shr_s (local.get $x) (i32.wrap_i64 (local.get $n)))')
+      // (a shift's value is a register of the type of its use; its count is not)
+      expect(funcWat('func f(x: i32, n: u64) -> i64 => x >> n')).toContain('(i64.shr_s (i64.extend_i32_s (local.get $x)) (local.get $n))')
       expect(funcWat('func f(x: u32, n: u64) -> u32 { x <<= n\n return x }')).toContain('(i32.shl (local.get $x) (i32.wrap_i64 (local.get $n)))')
     })
 

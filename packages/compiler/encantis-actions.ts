@@ -1841,6 +1841,10 @@ export const semanticsActions: Record<string, SemanticAction> = {
     return list.asIteration().children.map((a: ohm.Node) => a.toAST())
   },
 
+  Arg_annotated(_name, _colon, _type, expr, _end) {
+    return { kind: 'Arg', name: null, value: expr.toAST(), span: span(expr) } as AST.Arg
+  },
+
   Arg_named(name, _colon, expr) {
     return {
       kind: 'Arg',

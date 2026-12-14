@@ -2217,11 +2217,40 @@ describe('operand types', () => {
     expect(widened).toEqual([['a', 'i64']])
   })
 
-  test('types neither of which holds the other need a cast', () => {
-    expect(errs(`func f(a: i32, b: u32) -> bool => a < b`)).toEqual(["mismatched operands for '<': i32 and u32 (cast one side explicitly)"])
+  test('a name and a type after `(` or `,` is the name given the type; a value names a field', () => {
+    const tuple = (src: string) => {
+      const result = checkModule(src)
+      expect(result.errors.map((e) => e.message)).toEqual([])
+      const t = [...result.exprTypes].find(([e]) => e.kind === 'TupleExpr')
+      return t && typeToString(t[1])
+    }
+    expect(tuple('func g(c: u8) -> u64 {\n let t = (c:u64, 1)\n return t.0\n}')).toBe('(u64, i32)')
+    // (a capitalised name, by what it names: a type, or a variant)
+    expect(tuple('type Index = u64\nfunc g(c: u8) -> u64 {\n let t = (c: Index, 1)\n return t.0\n}')).toBe('(u64, i32)')
+    expect(tuple('enum Color { Red, Green }\nfunc g() -> bool {\n let t = (c: Red, n: 1)\n return t.c == Green\n}')).toBe('(c: Color, n: i32)')
+    expect(errs('func g(x: u32) -> u32 => x\nfunc f(b: u8) -> u32 => g(b:u32)')).toEqual([])
+    // (a name in parentheses takes it as well, and so does a negation in them)
+    expect(errs('func g(x: u32) -> u32 => x\nfunc f(b: u8) -> u32 => g(((b)):u32) + g((b):u32)\nfunc h(x: i32) -> i64 => (-x):i64')).toEqual([])
+    // (names given types are a struct where a type is wanted)
+    expect(errs('func size(comptime T: type) -> u32 => sizeof(T)\nfunc f() -> u32 => size((at: u8, n: u32)) + size((p: []u8))')).toEqual([])
+  })
+
+  test('integer types neither of which holds the other meet at the least that holds both', () => {
+    // (the operands are a register of the join of their types: 3.3)
+    const typeOf = (src: string) => {
+      const result = checkModule(src)
+      expect(result.errors).toEqual([])
+      const sum = [...result.exprTypes].find(([e]) => e.kind === 'BinaryExpr' && e.op === '+')
+      return sum && typeToString(sum[1])
+    }
+    expect(typeOf(`func f(a: u32, b: i32) -> bool => a + b > 0`)).toBe('i64')
+    expect(typeOf(`func f(a: i8, b: u8) { let x = a + b }`)).toBe('i16')
+    expect(errs(`func f(a: i32, b: u32) -> bool => a < b`)).toEqual([])
+    // (with none, or an integer and a float neither of which holds the
+    // other, a cast)
+    expect(errs(`func f(a: u64, b: i64) -> bool => a + b > 0`)).toEqual(["mismatched operands for '+': u64 and i64 (cast one side explicitly)"])
     expect(errs(`func f(a: i32, b: f32) -> bool => a == b`)).toEqual(["mismatched operands for '==': i32 and f32 (cast one side explicitly)"])
     expect(errs(`func f(a: i64, b: f64) { let x = a * b }`)).toEqual(["mismatched operands for '*': i64 and f64 (cast one side explicitly)"])
-    expect(errs(`func f(a: i8, b: u8) { let x = a + b }`)).toEqual(["mismatched operands for '+': i8 and u8 (cast one side explicitly)"])
   })
 
   test('bool is not a number', () => {

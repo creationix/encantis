@@ -452,7 +452,7 @@ describe('parser', () => {
       const grammar = await Bun.file(new URL('./encantis-grammar.ohm', import.meta.url)).text()
       const rule = grammar.slice(grammar.indexOf('\n  Arg = '), grammar.indexOf('\n  TypeLit = '))
       expect([...rule.matchAll(/-- (\w+)/g)].map(m => m[1])).toEqual([
-        'named', 'shorthand', 'type', 'positional', 'otherType', 'unfinished',
+        'annotated', 'named', 'shorthand', 'type', 'positional', 'otherType', 'unfinished',
       ])
     })
 
@@ -465,32 +465,34 @@ describe('parser', () => {
     })
 
     test('a struct type written in place is a type argument', () => {
-      // Its field types are not all expressions, so it is no expression: it
-      // is read as the type it is, as after a colon.
-      const fields = (source: string) => {
-        const result = parse(source, { startRule: 'Expr' })
-        expect(result.errors).toEqual([])
-        const arg = (result.module as unknown as { args: { value: { kind: string; type?: { kind: string; fields: { ident: string | null }[] } } }[] }).args[0]
-        expect(arg.value.kind).toBe('TypeExpr')
-        return arg.value.type?.fields.map(f => f.ident)
-      }
-      expect(fields('size((at: *Pt, n: u8))')).toEqual(['at', 'n'])
-      expect(fields('pick((name: []u8, at: Pt), a, b)')).toEqual(['name', 'at'])
-      // One that is also an expression stays an expression: the checker
-      // reads it as a type where the parameter is one. (p: ?*Node) is the
-      // name p given a type, in parentheses.
+      // Each field is a name given a type, which is an expression too: the
+      // checker reads it as a struct type where the parameter is a type (a
+      // field's value is never a type). (p: ?*Node) is the name p given a
+      // type, in parentheses.
       const kind = (source: string) => (parse(source, { startRule: 'Expr' }).module as unknown as { args: { value: { kind: string } }[] }).args[0].value.kind
+      expect(kind('size((at: *Pt, n: u8))')).toBe('TupleExpr')
+      expect(kind('pick((name: []u8, at: Pt), a, b)')).toBe('TupleExpr')
       expect(kind('pick((q: i32, r: i32), a, b)')).toBe('TupleExpr')
       expect(kind('size((at: Pt, n: u8))')).toBe('TupleExpr')
       expect(kind('pick((*u8, u32), a, b)')).toBe('TupleExpr')
-      expect(kind('id((p: ?*Node), v)')).toBe('GroupExpr')
+      expect(kind('id((p: ?*Node), v)')).toBe('TupleExpr')
+      // (a function type is no expression: it is read as the type it is)
+      expect(kind('apply((at: Pt, n: u8) -> u32, f)')).toBe('TypeExpr')
     })
 
     test('a named argument takes a value: a capitalised name is one', () => {
       // T is an expression (a unit variant, or a type's name, which the
-      // checker refuses as a value); a type that is no expression is not.
-      expect(parse('f(x: T)', { startRule: 'Expr' }).errors).toHaveLength(0)
-      expect(parse('f(x: []u8)', { startRule: 'Expr' }).errors).toHaveLength(1)
+      // checker reads as an annotation); a type that is no expression makes
+      // the name an annotated one, as a number type does
+      const arg = (source: string) => (parse(source, { startRule: 'Expr' }).module as unknown as { args: { name: string | null; value: { kind: string } }[] }).args[0]
+      expect(arg('f(x: T)')).toMatchObject({ name: 'x', value: { kind: 'IdentExpr' } })
+      expect(arg('f(x: []u8)')).toMatchObject({ name: null, value: { kind: 'AnnotationExpr' } })
+      expect(arg('f(b:u32)')).toMatchObject({ name: null, value: { kind: 'AnnotationExpr', expr: { name: 'b' }, type: { name: 'u32' } } })
+      expect(arg('f(b: u32#8, 1)')).toMatchObject({ name: null, value: { kind: 'AnnotationExpr', type: { name: 'u32', max: 8 } } })
+      expect(arg('f(a:u16 + b)')).toMatchObject({ name: null, value: { kind: 'BinaryExpr', left: { kind: 'AnnotationExpr' } } })
+      // (a name that starts like a number type is a value: u32s, i8x)
+      expect(arg('f(x: u32s)')).toMatchObject({ name: 'x', value: { kind: 'IdentExpr', name: 'u32s' } })
+      expect(arg('Point(x: 1.0, y: 2.0)')).toMatchObject({ name: 'x', value: { kind: 'LiteralExpr' } })
     })
 
     test('a cast to a named type does not swallow a parenthesis on the next line', () => {

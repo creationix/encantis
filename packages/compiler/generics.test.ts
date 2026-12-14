@@ -499,16 +499,18 @@ export func d(p: *Unit) -> u32 => at(p)`
     test('decides the wider type when its branches differ, and the narrower branch is widened', async () => {
       const source = `${MAX}export func f(c: bool, x: u32, y: u64) -> u64 => max(if c { x + 1 } else { y }, y)`
       expect(instancesOf(source)).toEqual(['max<u64>'])
-      // x + 1 is a u32 addition, widened where the branch ends: once, although
-      // the argument was inferred to find T and then checked against it.
+      // x + 1 is a u64 addition, the type its branch is used as: x is widened
+      // once, although the argument was inferred to find T and then checked
+      // against it.
       const f = funcWat(watOfSource(source), 'f')
       expect(f.match(/i64\.extend_i32_u/g)).toEqual(['i64.extend_i32_u'])
-      expect(f).toContain('(i64.extend_i32_u (i32.add (local.get $x) (i32.const 1)))')
+      expect(f).toContain('(i64.add (i64.extend_i32_u (local.get $x)) (i64.const 1))')
       const instance = await WebAssembly.instantiate(await WebAssembly.compile(await wasmOfSource(source)))
       const run = instance.exports.f as (c: number, x: number, y: bigint) => bigint
       expect(run(1, 5, 3n)).toBe(6n)
       expect(run(0, 5, 3n)).toBe(3n)
-      expect(run(1, -1, 0n)).toBe(0n)
+      // (the u32 4294967295 plus 1, in 64 bits: no wrap)
+      expect(run(1, -1, 0n)).toBe(4294967296n)
     })
 
     test('without an else has no value, and is one error at the argument', () => {

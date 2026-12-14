@@ -102,7 +102,7 @@ cannot assign (u32, u32) to (lo: u32, hi: u32, top: u32)
 
 ## Operands
 
-The two operands of an arithmetic, bitwise or comparison operator end up in one type: the narrower one widens to the other's. An integer widens to a wider integer that holds all its values, `f32` to `f64`, and an integer to a float whose mantissa holds it.
+The two operands of an arithmetic, bitwise or comparison operator end up in one type: the least that holds both, or the type the operator's value is used as where that holds them ([3.3](../docs/encantis.md#33-variables)). An integer widens to a wider integer that holds all its values, `f32` to `f64`, and an integer to a float whose mantissa holds it; a signed and an unsigned integer type meet at the signed type that holds both.
 
 ```ents
 func a(r: f64, n: i32) -> f64 => r * n
@@ -113,16 +113,17 @@ func e(x: u32, y: i64) -> bool => x == y
 func f(x: f32, n: u16) -> f32 => x - n
 ```
 
-Types neither of which holds the other need a cast: signed with unsigned of the same width, or an integer too wide for the float.
+Types no one type holds need a cast: a `u64` with a signed type, or an integer too wide for the float. An `i32` and a `u32` meet at an `i64`.
 
 ```ents
-func a(x: i32, y: u32) -> bool => x < y
+func a(x: i64, y: u64) -> bool => x < y
 func b(x: i32, y: f32) -> bool => x == y
 func c(x: i64, y: f64) -> f64 => x * y
+func d(x: i32, y: u32) -> bool => x < y
 ```
 
 ```errors
-mismatched operands for '<': i32 and u32
+mismatched operands for '<': i64 and u64
 mismatched operands for '==': i32 and f32
 mismatched operands for '*': i64 and f64
 ```
@@ -2844,13 +2845,9 @@ branches have different types: [0]i32 and [1]i32: give the value its type, as in
 cannot convert [2]i32 to []i32 implicitly: an array held in registers has no address for a slice
 ```
 
-A tuple with a primitive type's name among its parts is refused with it: `(x:i64)` was likely meant as the annotation `x:i64`, and what the tuple is given to says nothing more.
+A tuple with a primitive type's name among its parts is refused with it, and what the tuple is given to says nothing more. (`(x:i64)` is the annotation `x:i64`, in parentheses.)
 
 ```ents
-func h(x: i32) -> i64 {
-  let y = (x:i64)
-  return y
-}
 func k() -> i64 {
   let z = (u8, 1)
   return z
@@ -2858,7 +2855,6 @@ func k() -> i64 {
 ```
 
 ```errors
-'i64' is a type
 'u8' is a type
 ```
 

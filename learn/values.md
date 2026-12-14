@@ -76,14 +76,14 @@ test "widening" {
 
 In `total`, `small` meets `big` and widens to `u64`. In `average`, `a + b` is a `u8` (so it wraps at 256: keep that in mind when adding bytes), and it widens to `f32` to meet `2.0:f32`. A float literal that meets nothing else is an `f64`, so `(a + b) / 2.0` would be an `f64`, and returning it as an `f32` is an error: narrowing a float is a cast.
 
-Nothing else converts by itself. An `i32` and a `u32` don't mix, because neither holds all of the other's values, and the error says so:
+Nothing narrows by itself. An `i32` and a `u32` meet at an `i64`, the least type that holds both, and an `i64` is no `i32`:
 
 ```ents
 func mix(a: i32, b: u32) -> i32 => a + b
 ```
 
 ```errors
-mismatched operands for '+': i32 and u32 (cast one side explicitly)
+cannot assign i64 to i32
 ```
 
 ## Casts

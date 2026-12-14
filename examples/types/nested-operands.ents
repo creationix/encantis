@@ -1,5 +1,5 @@
-// Every expression has its own type, however it nests. An operand keeps its
-// type inside a larger expression that starts or ends where it does, and a
+// Every expression has its own type, however it nests: an operator's value is
+// a register of the type of its use, where that holds what flows in, and a
 // block's last expression gives an if expression its value.
 
 // Arithmetic on the right of a comparison.
@@ -31,16 +31,19 @@ test "remainder and shift on the right keep their sign" {
   assert shifted_is(-2, -8, 2)          // -8 >> 2 is -2
 }
 
-// A narrower operation inside a wider one is done in its own type, then widened.
+// An operation inside a wider one is done in the wider type; what `as`
+// converts is done in its own.
 func add_product(a: i64, b: i32, c: i32) -> i64 => a + b * c
+func add_wrapped(a: i64, b: i32, c: i32) -> i64 => a + (b * c) as i64
 func below_sum(a: i64, b: i32, c: i32) -> bool => a < b + c
 
-test "an i32 product wraps before it widens to i64" {
-  assert add_product(1, 65536, 65536) == 1          // 2^32 wraps to 0 in i32
+test "an i32 product is done in 64 bits inside an i64 sum" {
+  assert add_product(1, 65536, 65536) == 4294967297
+  assert add_wrapped(1, 65536, 65536) == 1          // 2^32 wraps to 0 in i32
   assert add_product(10, -3, 4) == -2
 }
 
-test "an i32 sum widens to i64 with its sign" {
+test "an i32 sum is done in 64 bits beside an i64, with its sign" {
   assert below_sum(-5, -1, -1)                      // -5 < -2
   assert !below_sum(0, -1, -1)
 }

@@ -7619,6 +7619,7 @@ class CheckContext {
   }
 
   private checkExprInner(expr: AST.Expr, expected: ResolvedType, errorContext?: string): ResolvedType {
+    this.annotatedArgs(expr)
     // &none: none has no address (inferUnary says so)
     if (expr.kind === 'UnaryExpr' && expr.op === '&' && isNoneLiteral(expr.operand)) {
       const type = this.inferUnary(expr)
@@ -7754,6 +7755,13 @@ class CheckContext {
     // a ?? b: the fallback meets what the whole is given for (see inferCoalesce).
     if (expr.kind === 'CoalesceExpr') this.coalesceTargets.set(expr, expected)
     const inferred = this.inferExprInner(expr, true)
+    // (an operator's register is of the type of its use, where that holds
+    // what flows in)
+    if (this.widens(expr, inferred, expected)) {
+      this.exprTypes.set(expr, inferred)
+      this.widenRegister(expr, expected)
+      return expected
+    }
     const prefix = errorContext ? `${errorContext}: ` : ''
 
     // A single-quoted literal is codepoints, never a string, nor a constant
@@ -8223,6 +8231,7 @@ class CheckContext {
 
   // typedByContext: the expression is about to meet an expected type.
   inferExprInner(expr: AST.Expr, typedByContext = false): ResolvedType {
+    this.annotatedArgs(expr)
     // `mut [1, 2, 3]` with nothing to type it is a writable cell of its own,
     // a *mut [3]i32, as it is where that pointer is wanted (reference 1.5).
     if (!typedByContext && this.layingOut === 0 && (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr') && writtenMut(expr)) {
@@ -9662,6 +9671,60 @@ class CheckContext {
     return RECOVERY
   }
 
+  // Every value an operator computes is a register (reference 3.3), of the
+  // type of its use where that holds what flows in: the join of its
+  // operands, each a register too. A typed use (an argument, a `let` of a
+  // type, `e:T`) or the operator it is an operand of widens it, and its
+  // operands with it, each value widened where it stands. A comparison's
+  // operands are a register of their own; a shift's count, a rotation, and
+  // what `as` converts are none of its operands. An integer is converted to
+  // a float where it stands, and a constant is worked out in the type it has
+  // (`~0:u8` is 255 wherever it goes).
+  private widens(expr: AST.Expr, own: ResolvedType, use: ResolvedType): boolean {
+    const e = ungrouped(expr)
+    return registerOperands(e) !== null && plainNumber(stripMax(own)) && plainNumber(use) && !typeEquals(unwrap(stripMax(own)), unwrap(use)) && numberWidens(stripMax(own), use) && isInteger(unwrap(stripMax(own))) === isInteger(unwrap(use)) && !this.constantShifts.has(e) && this.evalComptimeExpr(e) === null
+  }
+
+  private widenRegister(written: AST.Expr, type: ResolvedType): void {
+    const expr = ungrouped(written)
+    const operands = registerOperands(expr)
+    const own = this.exprTypes.get(written)
+    // (a number written is one of the type: nothing converts it)
+    if (expr.kind === 'LiteralExpr' && (expr.value.kind === 'int' || expr.value.kind === 'float')) {
+      for (const node of new Set([written, expr])) {
+        this.exprTypes.set(node, type)
+        this.coercions.delete(node)
+      }
+      return
+    }
+    if (!operands || !own || this.constantShifts.has(expr)) {
+      if (own) this.coerce(written, own, type)
+      return
+    }
+    for (const node of new Set([written, expr])) {
+      this.exprTypes.set(node, type)
+      this.coercions.delete(node)
+    }
+    for (const operand of operands) this.widenRegister(operand, type)
+  }
+
+  // `name: T` among arguments or the elements of a tuple, where T is a type
+  // (`(c: Index)`, `f(v: Vec(u32))`), is `name` given that type, as `name:T`
+  // is anywhere: a field's value is never a type. (The parser reads it so
+  // where T is no value, `u32`, `[]u8`; a capitalised name is read here.)
+  private annotatedArgs(expr: AST.Expr): void {
+    const args = expr.kind === 'CallExpr' ? expr.args : expr.kind === 'TupleExpr' ? expr.elements : []
+    for (const arg of args) {
+      const value = arg.name !== null ? arg.value : null
+      const head = value?.kind === 'IdentExpr' ? value.name : value?.kind === 'CallExpr' && value.callee.kind === 'IdentExpr' ? value.callee.name : null
+      const kind = head && /^[A-Z]/.test(head) ? this.lookup(head)?.kind : undefined
+      const type = value && (kind === 'type' || kind === 'typefunc') ? this.typeApplied(value) : null
+      if (!type || !value || arg.name === null) continue
+      const name: AST.IdentExpr = { kind: 'IdentExpr', name: arg.name, span: { start: arg.span.start, end: arg.span.start + arg.name.length } }
+      Object.assign(arg, { name: null, value: { kind: 'AnnotationExpr', expr: name, type, span: { start: arg.span.start, end: value.span.end } } })
+    }
+  }
+
   inferBinary(expr: AST.BinaryExpr): ResolvedType {
     // x == none, x != none: whether an optional is none (reference 2.5)
     const noneSide = (expr.op === '==' || expr.op === '!=') ? [expr.left, expr.right].find(isNoneLiteral) : undefined
@@ -9697,7 +9760,14 @@ class CheckContext {
       }
       return ['==', '!=', '<', '>', '<=', '>=', '&&', '||'].includes(expr.op) ? primitive('bool') : RECOVERY
     }
-    return this.inferBinaryOf(expr, leftType, rightType)
+    const type = this.inferBinaryOf(expr, leftType, rightType)
+    // (an operand that is a register is of the type of the one it flows
+    // into: the operator's, or a comparison's operands')
+    const shared = COMPARISON_OPS.has(expr.op) ? this.coercions.get(expr.left) ?? this.exprTypes.get(expr.left) ?? leftType : type
+    for (const [side, own] of [[expr.left, leftType], [expr.right, rightType]] as const) {
+      if ((side === expr.left || !SHIFT_OPS.has(expr.op)) && this.widens(side, own, stripMax(shared))) this.widenRegister(side, stripMax(shared))
+    }
+    return type
   }
 
   // A binary operator on operands of the types given
@@ -9916,6 +9986,10 @@ class CheckContext {
       type = plainLeft
     } else if (typeAssignable(plainRight, plainLeft)) {
       type = plainRight
+    } else if (isInteger(left) && isInteger(right) && heldJoin(unwrap(plainLeft), unwrap(plainRight)) !== 'top') {
+      // (two integer types neither of which holds the other meet at the
+      // least that holds both: a u32 and an i32 at an i64)
+      type = heldJoin(unwrap(plainLeft), unwrap(plainRight)) as ResolvedType
     } else {
       this.error(expr.span.start, `mismatched operands for '${op}': ${typeToString(leftType)} and ${typeToString(rightType)} (cast one side explicitly)`)
       return fallback
@@ -15659,14 +15733,17 @@ function typeOfArg(expr: AST.Expr, apply?: ApplyOf, isVariant?: (name: string) =
         : null
     case 'TupleExpr': {
       if (expr.elements.length === 0) return null
-      // (u32) is u32, as a type in parentheses is anywhere.
+      // (u32) is u32, as a type in parentheses is anywhere. A name given a
+      // type, `(v: f64)`, is a field of it.
+      const named = (el: AST.Arg) => (!el.name && el.value?.kind === 'AnnotationExpr' && el.value.expr.kind === 'IdentExpr' ? el.value : null)
       const only = expr.elements[0]
-      if (expr.elements.length === 1 && !only.name) return only.value ? typeOfArg(only.value, apply, isVariant) : null
+      if (expr.elements.length === 1 && !only.name && !named(only)) return only.value ? typeOfArg(only.value, apply, isVariant) : null
       const fields: AST.Field[] = []
       for (const el of expr.elements) {
-        const type = el.value ? typeOfArg(el.value, apply, isVariant) : null
+        const annotated = named(el)
+        const type = annotated ? annotated.type : el.value ? typeOfArg(el.value, apply, isVariant) : null
         if (!type) return null
-        fields.push({ kind: 'Field', ident: el.name, type, span: el.span })
+        fields.push({ kind: 'Field', ident: annotated ? (annotated.expr as AST.IdentExpr).name : el.name, type, span: el.span })
       }
       return { kind: 'CompositeType', fields, span: expr.span }
     }
@@ -18190,6 +18267,16 @@ function isVariable(sym: Symbol): sym is Extract<Symbol, { kind: 'local' | 'para
 }
 
 // `expr` without the parentheses around it, however many there are.
+// The operands of an operator whose value is a register of its operands'
+// type (an arithmetic, bitwise or shift operator's value, a negation, a
+// complement), each a register of that type too; null for any other value
+function registerOperands(expr: AST.Expr): AST.Expr[] | null {
+  if (expr.kind === 'UnaryExpr') return expr.op === '-' || expr.op === '~' ? [expr.operand] : null
+  if (expr.kind !== 'BinaryExpr') return null
+  if (ARITHMETIC_OPS.has(expr.op)) return [expr.left, expr.right]
+  return expr.op === '<<' || expr.op === '>>' ? [expr.left] : null
+}
+
 function ungrouped(expr: AST.Expr): AST.Expr {
   const inner = groupedExpr(expr)
   return inner ? ungrouped(inner) : expr
