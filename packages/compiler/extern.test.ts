@@ -105,9 +105,12 @@ export func f() -> u32 {
     expect((exports.f as () => number)()).toBe(0x01020304 * 2 + 4)
   })
 
-  test('a named struct read out of memory keeps the layout it is read with', () => {
-    // A (x: i8) is not loaded as the (x: i32) it is given for
-    const wat = watOfSource('type W = (x: i32)\nexport func g(q: *(x: i8)) -> i32 {\n  let p: W = q.*\n  return p.x\n}')
+  test('a struct read out of memory is of the type it is read as', () => {
+    // A (x: i8) is no (x: i32): a struct value is never converted, and the
+    // load is of the type the pointer says
+    expect(errorsOf('type W = (x: i32)\nexport func g(q: *(x: i8)) -> i32 {\n  let p: W = q.*\n  return p.x\n}'))
+      .toEqual(['cannot convert (x: i8) to W implicitly: convert its fields'])
+    const wat = watOfSource('export func g(q: *(x: i8)) -> i32 {\n  let p = q.*\n  return p.x\n}')
     expect(wat).toContain('(i32.load8_s (local.get $q))')
   })
 

@@ -138,16 +138,18 @@ test "a constant expression is computed in the type it's used as" {
   assert plus_four(10) == 14
 }
 
-// A shift's count is any integer type. The result has the value's type, or the
-// count's when the count is wider: then the value widens to it first.
+// A shift's count is any integer type. The result has the value's type,
+// whatever the count's: a wider shift widens the value first.
 func shifted(x: i64, n: u8) -> i64 => x << n
 func arithmetic(x: i32, n: u32) -> i32 => x >> n
-func counted(x: u32, n: u64) -> u64 => x << n
+func counted(x: u32, n: u64) -> u64 => (x as u64) << n
+func narrow(x: u32, n: u64) -> u64 => x << n
 
 test "a shift takes a count of any integer type" {
   assert shifted(-1, 40) == -1099511627776
   assert arithmetic(-16, 2) == -4
   assert counted(1, 40) == 1099511627776
+  assert narrow(1, 40) == 256             // a u32 shift: 40 is 8 in 32 bits
 }
 
 // The elements of an array literal widen to the element type, in registers

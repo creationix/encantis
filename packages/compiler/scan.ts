@@ -14,9 +14,9 @@ export interface Piece {
 // The pieces of the text, read from its start past comments and escapes, in
 // order, up to the one that `until` is in or on. Each can go on over lines,
 // and only from the start of the text is it known whether a line starts in
-// one.
-export function* pieces(text: string, until: number): Generator<Piece> {
-  let i = 0;
+// one, unless `from` is known to be in code.
+export function* pieces(text: string, until: number, from = 0): Generator<Piece> {
+  let i = from;
   while (i < text.length && i <= until) {
     const ch = text[i];
     if (ch === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) {
@@ -65,9 +65,30 @@ export function wholeName(text: string, at: number, length: number): boolean {
 
 // Where a name is first written as a whole name in a text, from an offset on:
 // not as a part of a longer name (see wholeName), or -1.
+// `from` is in code, as a declaration's start is, and a name in a comment or
+// in a string after it is passed over.
+// (each candidate is looked at with the text up to it read from where code
+// is known to be: no further, so a name found ends the reading)
 export function nameAfter(text: string, name: string, from: number): number {
-  for (let at = text.indexOf(name, from); at !== -1; at = text.indexOf(name, at + 1)) {
-    if (wholeName(text, at, name.length)) return at;
+  let code = from;
+  for (let at = text.indexOf(name, from); at !== -1; at = text.indexOf(name, Math.max(at + 1, code))) {
+    let inside: Piece | undefined;
+    for (const piece of pieces(text, at, code)) {
+      if (piece.end > at) inside = piece;
+      else code = piece.end;
+    }
+    if (inside) code = inside.end;
+    else if (wholeName(text, at, name.length)) return at;
+    else code = at;
   }
   return -1;
+}
+
+// Where the next character that is not a space or in a comment is, from an
+// offset in code: the colon after a short part `x /* c */ :`
+export function codeAfter(text: string, from: number): number {
+  const between = /(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/y;
+  between.lastIndex = from;
+  between.exec(text);
+  return between.lastIndex;
 }

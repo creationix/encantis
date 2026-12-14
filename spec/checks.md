@@ -612,7 +612,7 @@ global mask: u8 = ~0 << 4
 global base: [*]u8 = table
 ```
 
-The value is the one the expression has in the types its parts have: `7 / 2` is 3.5 as an `f64` and 3 as an `i32`. A constant never overflows, so `200:u8 + 100:u8` is an error (300 is no `u8`), where the same sum of two `u8` variables would wrap.
+The value is the one the expression has in the types its parts have: `7 / 2` is the integer 3, 3.0 as an `f64` and 3 as an `i32`. A constant never overflows, so `200:u8 + 100:u8` is an error (300 is no `u8`), where the same sum of two `u8` variables would wrap.
 
 ```ents
 global halves: f64 = 7 / 2

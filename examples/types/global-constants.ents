@@ -27,7 +27,8 @@ global single: f64 = (0.1 as f32) as f64
 global start: u32 = table as u32
 global second: [*]u16 = table as [*]u16
 
-global halves: f64 = 7 / 2
+global halves: f64 = 7 / 2       // 3.0: integer constants stay integers
+global real: f64 = 7.0 / 2       // 3.5
 global pairs: i32 = 7 / 2
 // A constant never overflows: 200:u8 + 100:u8 is an error (300 is no u8),
 // while the same sum of two u8 variables wraps at run time (sum, below).
@@ -81,7 +82,8 @@ test "an address cast to an integer or another pointer is the same address" {
 }
 
 test "a constant is worked out in the type it has" {
-  assert halves == 3.5
+  assert halves == 3.0
+  assert real == 3.5
   assert pairs == 3
   assert bytes == 255
   assert sum(200, 100) == 44         // u8 arithmetic on values wraps

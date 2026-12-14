@@ -1,0 +1,107 @@
+// A type given functions keeps them in its hint, also where it is a pointer
+// or is behind one
+
+func Ptr(comptime K: type, comptime h: (K) -> u32) -> type => *K
+func hash(v: u32) -> u32 => v
+func get(comptime K: type, comptime h: (K) -> u32, p: Ptr(K, h)) -> u32 => h(p.*)
+
+export func direct(p: Ptr(u32, hash)) -> u32 {
+  let a = p
+  return get(a)
+}
+
+// A plain struct of the same fields as an application given functions is
+// not that application
+func Box(comptime K: type, comptime h: (K) -> u32) -> type => (x: K)
+export func boxed(b: Box(u32, hash)) -> u32 => b.x
+export func plain(p: (x: u32), hash: u32) -> u32 {
+  let a = p
+  return a.x + hash
+}
+
+// A function type is written as one: (i32) -> i32 (a function value is
+// only held: calling one is not supported yet)
+export func called(cb: (i32) -> i32) {
+  let g = cb
+}
+
+// ... nor is a struct holding an application given other functions
+func other(v: u32) -> u32 => v + 1
+type Wrapped = (inner: Box(u32, hash))
+export func wrapped(w: Wrapped) -> u32 => w.inner.x
+export func unwrapped(p: (inner: Box(u32, other))) -> u32 {
+  let a = p
+  return a.inner.x
+}
+
+// An application whose function a parameter hides is named by a type of
+// the module that is it
+type Hashed = Box(u32, hash)
+export func hidden(p: Box(u32, hash), hash: u32) -> u32 {
+  let a = p
+  return a.x + hash
+}
+
+// A function type's parts keep their names
+enum Color { Red, Green }
+export func colored(cb: (Color) -> u32) {
+  let g = cb
+}
+
+// A result that is one tuple is written in parentheses of its own
+export func paired(cb: () -> ((u32, u32))) {
+  let g = cb
+}
+
+// A part of a pattern, a struct of the module of the same fields, a pointer
+// a type of the module is, a function's parameter: each keeps the functions
+func unbox(comptime K: type, comptime h: (K) -> u32, b: Box(K, h)) -> u32 => h(b.x)
+export func part(p: (v: Box(u32, hash))) -> u32 {
+  let (v:) = p
+  return unbox(v)
+}
+type Plain = (inner: (x: u32))
+export func inPlain(p: (inner: Box(u32, hash)), q: Plain) -> u32 {
+  let a = p
+  return unbox(a.inner) + q.inner.x
+}
+type P = *Box(u32, hash)
+export func pointed(p: *Box(u32, hash), hash: u32) -> u32 {
+  let a = p
+  return a.x + hash
+}
+export func handed(cb: (Box(u32, hash)) -> u32) {
+  let g = cb
+}
+
+// A struct of the module whose fields are the same but given the function
+// at another field is not it
+type Left = (a: Box(u32, hash), b: (x: u32))
+export func sides(p: (a: (x: u32), b: Box(u32, hash)), q: Left) -> u32 {
+  let y = p
+  return unbox(y.b) + q.b.x
+}
+
+// An optional of a type of the module is written as one
+type Pt = Ptr(u32, hash)
+export func maybe(p: ?Ptr(u32, hash), hash: u32) -> u32 {
+  let q = p
+  return hash
+}
+
+// A name that hides a function in another function, or in a scope the
+// binding is not in, hides nothing at it
+export func elsewhere(hash: u32) -> u32 => hash
+export func shown(p: Box(u32, hash), xs: []u32, o: ?*u32) -> u32 {
+  let a = p
+  let t = 0
+  for hash in xs { t += hash }
+  if let hash = o { return hash.* + t }
+  return unbox(a) + t
+}
+
+data cell = mut 7:u32
+
+test "brands" {
+  assert direct(cell) == 7
+}

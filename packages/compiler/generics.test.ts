@@ -324,6 +324,24 @@ export func f() -> u32 {
 }`)).toEqual(["cannot infer U for 'pair' from untyped literals: write pair(u32, i32, ...) or give a literal its type"])
   })
 
+  test('a struct value decides its own type, the ranges of its fields included', () => {
+    // A struct value is never converted, so T is what the call would be
+    // with T written: size(E, e), not size((a: u8, b: u32), e)
+    const source = `type E = (a: u8#2, b: u32)
+func size(comptime T: type, x: T) -> u32 => sizeof(T)
+export func f(e: E) -> u32 => size(E(1, 2)) + size(e) + size(E, e)
+export func g(n: u32) -> u32 {
+  let s: u32 = 0
+  for i in 12 {
+    let t = (i, n)
+    s += size(t) + size((i, n))
+  }
+  return s
+}`
+    expect(errorsOf(source)).toEqual([])
+    expect(instancesOf(source)).toEqual(['size<<a:u8#2|b:u32>>', 'size<<u32#12|u32>>', 'size<<u32|u32>>'])
+  })
+
   test('a tuple decides by its typed parts, and its literals by themselves never do', () => {
     const KEEP = 'func keep(comptime T: type, p: (T, T)) -> T => p.0\n'
     // i decides T in either place; the literal takes the type T turns out to be.

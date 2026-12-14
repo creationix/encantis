@@ -1,0 +1,36 @@
+// Every kind of name bound with no type written
+enum Shape { Dot, Box(w: u16, h: u16), Pair(u8, u8) }
+type P = (x: u8, y: u16, z: u32)
+global start = 7
+global origin = 0:u32
+data table = [1:u64, 2, 3, 4]
+data buf = mut [0:u8; 16]
+
+func pair(x: u8) -> (u8, u32) => (x, 1)
+func point() -> P => (x: 1, y: 2, z: 3)
+
+export func lets(x: u8, n: u32) -> u32 {
+  let (a, b) = (x, 0)
+  b += n
+  let (t:, s: v) = (t: x, s: 1)
+  v += n
+  let (c, d) = pair(x)
+  let (x: px, z:) = point()
+  let ((e, f), g) = ((x, 1), n)
+  (a, _) = (x, 0)
+  return b + v + d + z + g + (a + c + t + px + e + f) as u32
+}
+
+export func lets_of(s: Shape, xs: []u16, k: u32) -> u32 {
+  let total = 0
+  for i, w in xs { total += w + i as u16 }
+  if let Box(w:, h: tall) = s { total += w + tall }
+  elif let Pair(l, r) = s { total += (l + r) as u16 }
+  if let p = &buf[k] { p.* = 3 }
+  return total as u32 + start as u32 + origin + table[0] as u32
+}
+
+test "patterns" {
+  assert lets(2, 3) > 0
+  assert lets_of(Box(1, 2), &[1, 2], 1) == 15
+}
