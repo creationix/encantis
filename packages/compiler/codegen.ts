@@ -1836,14 +1836,14 @@ function callToWat(expr: AST.CallExpr, ctx: CodegenContext): string {
 
   const watName = ctx.nameMap.get(funcName) ?? funcName
   const call = `(call $${watName}${args ? ' ' + args : ''})`
-  // A ?*T a host gives back is checked where it comes in, as one loaded is
+  // What a host gives back is checked where it comes in (hostChecks)
   if (sym?.kind === 'func' && sym.host) {
     const results = RT.tuple(sym.type.returns.map((r) => ({ name: null, type: r.type })))
     const wasm = typeToWasm(results)
-    // (scratch locals only where a flag is checked)
-    if (flagChecks(results, wasm.map((_, i) => `t${i}`)).length > 0) {
+    // (scratch locals only where something is checked)
+    if (hostChecks(results, wasm.map((_, i) => `t${i}`)).length > 0) {
       const temps = wasm.map((w) => scratchLocal(ctx, w))
-      const checks = flagChecks(results, temps).join(' ')
+      const checks = hostChecks(results, temps).join(' ')
       return `(block (result ${wasm.join(' ')}) ${call} ${[...temps].reverse().map((t) => `(local.set ${t})`).join(' ')} ${checks} ${temps.map((t) => `(local.get ${t})`).join(' ')})`
     }
   }
@@ -4420,15 +4420,15 @@ function funcToWatOnce(
     epilogue = epilogue ? `${epilogue}\n  ${ctx.writesBack}` : ctx.writesBack
   }
 
-  // A ?*T a host passes is checked where it comes in, as one loaded is
-  // (a parameter with no name by the indices of its wasm values)
+  // What a host passes is checked where it comes in (hostChecks; a
+  // parameter with no name by the indices of its wasm values)
   let index = 0
   const entry = hostEntered.has(decl) ? paramTypes.flatMap((param) => {
     const count = typeToWasm(param.type).length
     const named = param.name ? ctx.params.get(param.name) : undefined
     const names = named ? named.map((n) => `$${n}`) : Array.from({ length: count }, (_, i) => String(index + i))
     index += count
-    return flagChecks(param.type, names)
+    return hostChecks(param.type, names)
   }).join('\n  ') : ''
   if (entry) body = `${entry}\n  ${body}`
   const localStr = declareUsedLocals([...dedupedLocals, ...(ctx.scratch ?? [])], `${body}\n${epilogue}`, '\n  ')
@@ -4446,14 +4446,17 @@ function funcToWatOnce(
 // from inside), marked anew for each module or program compiled
 let hostEntered = new WeakSet<AST.FuncDecl>()
 
-// The checks of the ?*Ts a value from a host holds, given the locals its
-// wasm values are in and their wasm types. One in the payload of an enum,
-// at any depth, is checked where its variant is the one the tag names:
-// another variant's values may be anything there. Its slot may be an i64
-// one, the i32 extended.
-function flagChecks(type: ResolvedType, names: string[], kinds: string[] = typeToWasm(type)): string[] {
+// The checks of a value from a host, given the locals its wasm values are
+// in and their wasm types (type-system 5.12): a ?*T's flag is 0 or 1, and
+// what each pointer and slice it holds points at lies in memory, its end
+// worked out in 64 bits. A none is not checked. One in the payload of an
+// enum, at any depth, is checked where its variant is the one the tag
+// names: another variant's values may be anything there. Its slot may be an
+// i64 one, the i32 extended.
+function hostChecks(type: ResolvedType, names: string[], kinds: string[] = typeToWasm(type)): string[] {
   const out: string[] = []
   let at = 0
+  const get = (i: number): string => (kinds[i] === 'i64' ? `(i32.wrap_i64 (local.get ${names[i]}))` : `(local.get ${names[i]})`)
   const check = (address: number, flag: number): string => {
     const [a, f] = [names[address], names[flag]]
     const [wa, wf] = [kinds[address], kinds[flag]]
@@ -4461,6 +4464,11 @@ function flagChecks(type: ResolvedType, names: string[], kinds: string[] = typeT
     const set = wf === 'i64' ? `(i32.wrap_i64 (local.get ${f}))` : `(local.get ${f})`
     return `(if (${wf}.gt_u (local.get ${f}) (${wf}.const 1)) (then (unreachable))) (local.set ${a} (select (local.get ${a}) (${wa}.const 0) ${set}))`
   }
+  const memory = '(i64.shl (i64.extend_i32_u (memory.size)) (i64.const 16))'
+  // Traps where `bytes` from the address at `address` go past the end of
+  // memory
+  const inMemory = (address: number, bytes: string): string =>
+    `(if (i64.gt_u (i64.add (i64.extend_i32_u ${get(address)}) ${bytes}) ${memory}) (then (unreachable)))`
   const walk = (t: ResolvedType): void => {
     const u = unwrap(t)
     if (u.kind === 'enum') {
@@ -4472,7 +4480,7 @@ function flagChecks(type: ResolvedType, names: string[], kinds: string[] = typeT
       const rest = names.slice(at + 1, at + 1 + slots.length)
       const restKinds = kinds.slice(at + 1, at + 1 + slots.length)
       u.variants.forEach((v, k) => {
-        const inner = flagChecks(RT.tuple((v.fields ?? []).map((f) => ({ ...f }))), rest, restKinds)
+        const inner = hostChecks(RT.tuple((v.fields ?? []).map((f) => ({ ...f }))), rest, restKinds)
         if (inner.length > 0) out.push(`(if (${wt}.eq (local.get ${tag}) (${wt}.const ${k})) (then ${inner.join(' ')}))`)
       })
       at += 1 + slots.length
@@ -4486,19 +4494,35 @@ function flagChecks(type: ResolvedType, names: string[], kinds: string[] = typeT
       for (let i = 0; i < (u.sizes?.[0] as number); i++) walk(u.element)
       return
     }
+    // A slice's elements lie in memory, at most 4 GiB - 1 bytes of them;
+    // a ?[]T's where it is not none (both words all ones)
+    const element = u.kind === 'slice' ? byteSize(u.element) : null
+    if (u.kind === 'slice' && element !== null) {
+      const bytes = element === 1 ? `(i64.extend_i32_u ${get(at + 1)})` : `(i64.mul (i64.extend_i32_u ${get(at + 1)}) (i64.const ${element}))`
+      const big = element > 1 ? ` (if (i64.gt_u ${bytes} (i64.const 0xFFFFFFFF)) (then (unreachable)))` : ''
+      const checks = `${inMemory(at, bytes)}${big}`
+      out.push(u.optional ? `(if (i32.ne (i32.and ${get(at)} ${get(at + 1)}) (i32.const -1)) (then ${checks}))` : checks)
+    }
     if (u.kind === 'pointer' && u.optional) out.push(check(at, at + 1))
+    // What a pointer points at lies in memory: one value, or N of them
+    // (a many-pointer's and a *[!]T's extent is not known). Where it is
+    // optional, only a present one.
+    const held = u.kind === 'pointer' ? u : null
+    const extent = held && !RT.countedArray(held) ? byteSize(held.pointee) : null
+    if (held && extent !== null) {
+      const checks = inMemory(at, `(i64.const ${extent})`)
+      out.push(held.optional ? `(if ${get(at + 1)} (then ${checks}))` : held.nullable ? `(if ${get(at)} (then ${checks}))` : checks)
+    }
     // A *[#]T's count and elements lie in memory: the address is at least
     // 4 and inside memory, and the count it reads there covers elements
     // inside memory too. Where it is optional, only a present one.
-    const held = u.kind === 'pointer' ? u : null
     const counted = held ? RT.countedArray(held) : null
     const size = counted && byteSize(counted.element)
     if (held && counted && size !== null) {
-      const a = kinds[at] === 'i64' ? `(i32.wrap_i64 (local.get ${names[at]}))` : `(local.get ${names[at]})`
-      const memory = '(i64.shl (i64.extend_i32_u (memory.size)) (i64.const 16))'
+      const a = get(at)
       const count = `(i64.extend_i32_u (i32.load (i32.sub ${a} (i32.const 4))))`
       const checks = `(if (i32.or (i32.lt_u ${a} (i32.const 4)) (i64.gt_u (i64.extend_i32_u ${a}) ${memory})) (then (unreachable))) (if (i64.gt_u (i64.add (i64.extend_i32_u ${a}) (i64.mul ${count} (i64.const ${size}))) ${memory}) (then (unreachable)))`
-      const present = held.optional ? (kinds[at + 1] === 'i32' ? `(local.get ${names[at + 1]})` : `(i32.wrap_i64 (local.get ${names[at + 1]}))`) : held.nullable ? a : null
+      const present = held.optional ? get(at + 1) : held.nullable ? a : null
       out.push(present ? `(if ${present} (then ${checks}))` : checks)
     }
     at += typeToWasm(u).length

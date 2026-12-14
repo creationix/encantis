@@ -1961,7 +1961,10 @@ class CheckContext {
         this.literalLeaves(e.value, leaves)
         break
       case 'TupleExpr':
-        for (const element of e.elements) if (element.value) this.literalLeaves(element.value, leaves)
+        for (const element of e.elements) {
+          const value = argValue(element)
+          if (value) this.literalLeaves(value, leaves)
+        }
         break
       case 'CallExpr': {
         // A variant's constructor is its tag and its payload's values
@@ -1970,7 +1973,10 @@ class CheckContext {
         const built = this.calls.get(e)
         if (built?.kind === 'TupleExpr') return this.literalLeaves(built, leaves)
         if (e.callee.kind === 'IdentExpr' && this.lookup(e.callee.name)?.kind === 'type') {
-          for (const arg of e.args) if (arg.value) this.literalLeaves(arg.value, leaves)
+          for (const arg of e.args) {
+            const value = argValue(arg)
+            if (value) this.literalLeaves(value, leaves)
+          }
           break
         }
         leaves.push(e)

@@ -663,6 +663,13 @@ async function instance(source: string, imports: WebAssembly.Imports = {}): Prom
 
 const lines = (...ls: string[]) => ls.join('\n')
 
+// The check that what a pointer or slice from the host points at lies in
+// memory: `bytes` from the address `p`
+const within = (p: string, bytes: string) =>
+  `(if (i64.gt_u (i64.add (i64.extend_i32_u ${p}) ${bytes}) (i64.shl (i64.extend_i32_u (memory.size)) (i64.const 16))) (then (unreachable)))`
+// ...and one in the payload of Darker, the variant of tag 6 of a Color
+const darker = (c: string) => `(if (i32.eq (local.get $${c}_tag) (i32.const 6)) (then ${within(`(local.get $${c}_0)`, '(i64.const 5)')}))`
+
 describe('an enum in registers (3.1 to 3.4)', () => {
   const SOURCE = `${COLOR}${JSON_ENUM}type Point = (x: f32, y: f32)
 enum Shape { Dot(Point), Circle(at: Point, r: f32), Path([]Point) }
@@ -691,7 +698,7 @@ global minus: M = A(-1)
     expect(watOf(SOURCE, '(func $red')).toBe(lines('(func $red  (result i32 i32 i32 i32)', '(i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0)', ')'))
     expect(watOf(SOURCE, '(func $number')).toBe(lines('(func $number (param $x f64) (result i32 i64 i32)', '(i32.const 2) (i64.reinterpret_f64 (local.get $x)) (i32.const 0)', ')'))
     expect(watOf(SOURCE, '(func $flag')).toBe(lines('(func $flag (param $b i32) (result i32 i64 i32)', '(i32.const 1) (i64.extend_i32_u (local.get $b)) (i32.const 0)', ')'))
-    expect(watOf(SOURCE, '(func $text')).toBe(lines('(func $text (param $s_ptr i32) (param $s_len i32) (result i32 i64 i32)', '(i32.const 3) (i64.extend_i32_u (local.get $s_ptr)) (local.get $s_len)', ')'))
+    expect(watOf(SOURCE, '(func $text')).toBe(lines('(func $text (param $s_ptr i32) (param $s_len i32) (result i32 i64 i32)', within('(local.get $s_ptr)', '(i64.extend_i32_u (local.get $s_len))'), '(i32.const 3) (i64.extend_i32_u (local.get $s_ptr)) (local.get $s_len)', ')'))
     expect(watOf(SOURCE, '(func $disk')).toBe(lines('(func $disk (param $p_x f32) (param $p_y f32) (param $r f32) (result i32 i32 i32 f32)', '(i32.const 1) (i32.reinterpret_f32 (local.get $p_x)) (i32.reinterpret_f32 (local.get $p_y)) (local.get $r)', ')'))
     expect(watOf(SOURCE, '(func $is_north')).toBe(lines('(func $is_north (param $d i32) (result i32)', '(i32.eq (local.get $d) (i32.const 0))', ')'))
   })
@@ -789,6 +796,7 @@ export func viaid(c: Color) -> Color => id(c)
 `
     expect(watOf(source, '(func $col')).toBe(lines(
       '(func $col (param $p_c_tag i32) (param $p_c_0 i32) (param $p_c_1 i32) (param $p_c_2 i32) (param $p_a i32) (result i32 i32 i32 i32)',
+      darker('p_c'),
       '(local.get $p_c_tag) (local.get $p_c_0) (local.get $p_c_1) (local.get $p_c_2)',
       ')',
     ))
@@ -842,14 +850,16 @@ export memory 1
   ]
 
   test('a load reads the tag, then the fields of the variant it names', () => {
-    expect(watOf(SOURCE, '(func $load ')).toBe(lines('(func $load (param $p i32) (result i32 i32 i32 i32)', '(local $__tmp_0 i32)', ...LOAD, ')'))
-    expect(watOf(SOURCE, '(func $load_dir')).toBe(lines('(func $load_dir (param $p i32) (result i32)', '(i32.load8_u (local.get $p))', ')'))
+    expect(watOf(SOURCE, '(func $load ')).toBe(lines('(func $load (param $p i32) (result i32 i32 i32 i32)', '(local $__tmp_0 i32)', within('(local.get $p)', '(i64.const 5)'), ...LOAD, ')'))
+    expect(watOf(SOURCE, '(func $load_dir')).toBe(lines('(func $load_dir (param $p i32) (result i32)', within('(local.get $p)', '(i64.const 1)'), '(i32.load8_u (local.get $p))', ')'))
   })
 
   test('a store writes the tag and that variant\'s fields, never the padding', () => {
-    expect(watOf(SOURCE, '(func $put ')).toBe(lines('(func $put (param $p i32) (param $k i32)', '(i32.store8 (local.get $p) (i32.const 5))', '(i32.store8 offset=1 (local.get $p) (local.get $k))', ')'))
+    expect(watOf(SOURCE, '(func $put ')).toBe(lines('(func $put (param $p i32) (param $k i32)', within('(local.get $p)', '(i64.const 5)'), '(i32.store8 (local.get $p) (i32.const 5))', '(i32.store8 offset=1 (local.get $p) (local.get $k))', ')'))
     expect(watOf(SOURCE, '(func $copy')).toBe(lines(
       '(func $copy (param $p i32) (param $c_tag i32) (param $c_0 i32) (param $c_1 i32) (param $c_2 i32)',
+      within('(local.get $p)', '(i64.const 5)'),
+      darker('c'),
       ...STORE('$p', (n) => `(local.get $c_${n})`),
       ')',
     ))
@@ -859,17 +869,21 @@ export memory 1
     expect(watOf(SOURCE, '(func $load_px')).toBe(lines(
       '(func $load_px (param $q i32) (result i32 i32 i32 i32 i32)',
       '(local $__tmp_0 i32)',
+      within('(local.get $q)', '(i64.const 6)'),
       ...LOAD.map((l) => l.replaceAll('$p)', '$q)')).map((l, i, all) => (i === all.length - 1 ? `${l} (i32.load8_u offset=5 (local.get $q))` : l)),
       ')',
     ))
     expect(watOf(SOURCE, '(func $store_px')).toBe(lines(
       '(func $store_px (param $q i32) (param $px_c_tag i32) (param $px_c_0 i32) (param $px_c_1 i32) (param $px_c_2 i32) (param $px_a i32)',
+      within('(local.get $q)', '(i64.const 6)'),
+      darker('px_c'),
       ...STORE('$q', (n) => `(local.get $px_c_${n})`),
       '(i32.store8 offset=5 (local.get $q) (local.get $px_a))',
       ')',
     ))
     expect(watOf(SOURCE, '(func $put_px')).toBe(lines(
       '(func $put_px (param $q i32) (param $k i32)',
+      within('(local.get $q)', '(i64.const 6)'),
       '(i32.store8 (local.get $q) (i32.const 5))',
       '(i32.store8 offset=1 (local.get $q) (local.get $k))',
       '(i32.store8 offset=5 (local.get $q) (i32.const 9))',
@@ -879,6 +893,7 @@ export memory 1
     expect(watOf(SOURCE, '(func $call_px')).toBe(lines(
       '(func $call_px (param $q i32)',
       ...[0, 1, 2, 3, 4].map((i) => `(local $__tmp_${i} i32)`),
+      within('(local.get $q)', '(i64.const 6)'),
       '(call $make_px)',
       ...[4, 3, 2, 1, 0].map((i) => `(local.set $__tmp_${i})`),
       ...STORE('$q', (n) => Object.fromEntries(temps)[n]),
@@ -986,6 +1001,7 @@ export memory 1
       '(func $red_part (param $c_tag i32) (param $c_0 i32) (param $c_1 i32) (param $c_2 i32) (result i32)',
       '(local $r i32)',
       '(local $b i32)',
+      darker('c'),
       '(if (result i32) (i32.eq (local.get $c_tag) (i32.const 0)) (then (i32.const 255)) (else (if (result i32) (i32.eq (local.get $c_tag) (i32.const 3)) (then (local.set $r (local.get $c_0)) (local.get $r)) (else (if (result i32) (i32.eq (local.get $c_tag) (i32.const 5)) (then (local.set $b (local.get $c_0)) (local.get $b)) (else (i32.const 0)))))))',
       ')',
     ))
@@ -993,6 +1009,12 @@ export memory 1
       '(func $as_number (param $j_tag i32) (param $j_0 i64) (param $j_1 i32) (result f64)',
       '(local $x f64)',
       '(local $b i32)',
+      // The slices of String, Array and Object, of 1-, 9- and 17-byte elements
+      ...[[3, 1], [4, 9], [5, 17]].map(([tag, size]) => {
+        const bytes = size === 1 ? '(i64.extend_i32_u (local.get $j_1))' : `(i64.mul (i64.extend_i32_u (local.get $j_1)) (i64.const ${size}))`
+        const big = size === 1 ? '' : ` (if (i64.gt_u ${bytes} (i64.const 0xFFFFFFFF)) (then (unreachable)))`
+        return `(if (i32.eq (local.get $j_tag) (i32.const ${tag})) (then ${within('(i32.wrap_i64 (local.get $j_0))', bytes)}${big}))`
+      }),
       '(if (result f64) (i32.eq (local.get $j_tag) (i32.const 2)) (then (local.set $x (f64.reinterpret_i64 (local.get $j_0))) (local.get $x)) (else (if (result f64) (i32.eq (local.get $j_tag) (i32.const 1)) (then (local.set $b (i32.wrap_i64 (local.get $j_0))) (if (result f64) (local.get $b) (then (f64.const 1)) (else (f64.const 0)))) (else (f64.const 0)))))',
       ')',
     ))
@@ -1029,8 +1051,8 @@ export memory 1
   test('the same modules as the numbers written out', async () => {
     const same = async (a: string, b: string) => expect(Buffer.from(await binary(a)).equals(Buffer.from(await binary(b)))).toBe(true)
     await same(
-      `${JSON_ENUM}export func classify(j: Json) -> u32 => if let Null = j { 0 } elif let Number(_) = j { 1 } else { 2 }\n`,
-      'export func classify(tag: u32, a: u64, b: u32) -> u32 => if tag == 0 { 0 } elif tag == 2 { 1 } else { 2 }\n',
+      `${JSON_ENUM}func classify(j: Json) -> u32 => if let Null = j { 0 } elif let Number(_) = j { 1 } else { 2 }\n`,
+      'func classify(tag: u32, a: u64, b: u32) -> u32 => if tag == 0 { 0 } elif tag == 2 { 1 } else { 2 }\n',
     )
   })
 

@@ -10335,7 +10335,7 @@ export func row(i: u32) -> u32 => i / columns
 
 A generic cannot be imported from the host: `a host import cannot have comptime parameters`.
 
-A value that comes in from the host, as an imported function's result or an imported global's value, is taken as its wasm value: nothing checks that a `u8` is below 256 or a `bool` is 0 or 1. The host has to give values of the declared types.
+A value that comes in from the host, as an imported function's result or an imported global's value, is taken as its wasm value: nothing checks that a `u8` is below 256 or a `bool` is 0 or 1. The host has to give values of the declared types. A pointer or slice an imported function returns is the exception: what it points at is checked to lie in memory, as an exported function's parameter is ([What the host sees](#what-the-host-sees)).
 
 A global imported from the host is the host's, given once when the module starts, so it is read-only: assigning it, a field or an element of it, with `=`, a compound assignment or a pattern, is an error. What it points to is not the global: a `*mut` global imported from the host can be written through. A global of several wasm values is imported as one wasm global per value, named as [7.2](#72-exports) says: `size` below is the host's `size_w` and `size_h`.
 
@@ -10628,7 +10628,28 @@ test "nearest" {
 
 <!-- spec:end -->
 
-The host is trusted to pass values of the declared types. Nothing is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function, and a `u32#6` parameter given 7 is 7, though the checker took it to be below 6 ([Ranged Integers](#ranged-integers)). An enum's tag is not checked either: given a tag no variant has, an `if let` chain with no `else` that names every variant traps ([Variant Patterns](#variant-patterns)), and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
+A pointer or slice the host passes is checked where it comes in, once, before the body runs: what it points at lies in memory, its end worked out in 64 bits, so it cannot wrap past 4 GiB. A `*T` is checked for its one value, a `*[N]T` for its N, and a `[]T` for its length's elements, which are also at most 4 GiB − 1 bytes; otherwise the call traps ([9.7](#97-traps)). So an index proven against a slice's length reads inside the slice. It is checked wherever it lies in the parameters, in a struct, a fixed array, or the payload of the variant an enum holds, and an imported function's result is checked the same way. A none is not checked, and neither is a many-pointer (`[*]T`) or a `*[!]T`, which have no extent to check (a `*[#]T` is checked for its count, [Counted arrays](#25-pointer-types)). A library's export, called from inside the program, is not checked:
+
+<!-- spec:begin compile -->
+
+```ents
+memory 1
+
+export func last(xs: []u64) -> u64 {
+  if let x = xs[xs.len - 1] { return x }
+  return 0
+}
+
+test "a slice that lies in memory" {
+  assert last(&[1, 2, 3]) == 3
+}
+```
+
+<!-- spec:end -->
+
+Called from JavaScript, `last(0, 0x2000)` takes the whole 64 KiB memory, and `last(8, 0x2000)` traps at entry: its last element would lie past the end. Without the check, `last(0, 0x20000001)` would read `xs[0x20000000]` at address 2³² + 0, which is 0 in 32 bits.
+
+The host is trusted to pass values of the declared types otherwise. Nothing else is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function, and a `u32#6` parameter given 7 is 7, though the checker took it to be below 6 ([Ranged Integers](#ranged-integers)). An enum's tag is not checked either: given a tag no variant has, an `if let` chain with no `else` that names every variant traps ([Variant Patterns](#variant-patterns)), and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
 
 An exported global is a mutable wasm global, which the host can read and write; one of several values is one wasm global per value, named `name_part` as a parameter is (`size_w`, `order_ptr` and `order_len` for a slice, `pos_0` and `pos_1` for a tuple exported as `"pos"`, `g_tag`, `g_0`, ... for an enum). A part's name is an export name like any other: `export global size: (w: u32, h: u32)` beside an `export func size_w()` is `export name 'size_w' is used twice`, as above. A global imported from the host is an immutable wasm global.
 
@@ -12863,7 +12884,7 @@ These trap:
 | a range fill or a range copy that does not fit | a range assigned to or copied from whose bounds are not `start <= end <= len`, or a copy whose two lengths differ, checked before anything is written; through a many-pointer, past the end of memory ([Filling and Copying](#filling-and-copying)) |
 | an `if let` chain with no `else` that names every variant, whose value has a tag no variant has | [Variant Patterns](#variant-patterns) |
 | a `?*T` in memory whose flag byte is neither 0 nor 1 | where it is loaded, and where one comes in from the host with a flag other than 0 or 1 ([Optional Types](#optional-types)) |
-| a `*[#]T` from the host whose count or span lies past the end of memory | where it comes in, an exported function's parameter or an imported function's result ([2.5](#25-pointer-types)) |
+| a pointer or slice from the host that points past the end of memory | where it comes in, an exported function's parameter or an imported function's result: a `*T` or `*[N]T` whose value or values, a `[]T` whose elements (more than 4 GiB − 1 bytes of them too), a `*[#]T` whose count or span ([What the host sees](#what-the-host-sees)) |
 | `nullable(p)` of an address 0 | a `*T`, or a present `?*T`, at address 0 has no `!*T` ([Nullable pointers](#nullable-pointers)) |
 | an `assert` whose condition is false | outside `encantis test` as well |
 | a call deeper than the engine's call stack | unbounded recursion |
