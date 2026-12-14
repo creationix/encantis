@@ -5258,6 +5258,10 @@ describe('inferred variables', () => {
     expect(typeOf('func f(x: u8) {\n let v = 300\n v = x\n}', 'v')).toBe('u16')
     expect(typeOf('func f(x: u8) {\n let v = -1\n v = x\n}', 'v')).toBe('i16')
     expect(typeOf('func f(x: i8) {\n let v = 200\n v = x\n}', 'v')).toBe('i16')
+    // (after what flows in, as a default: whatever order it comes in, 2^32
+    // beside a u8 and an i64 is an i64)
+    const order = (one: string, two: string) => typeOf(`func f(a: u8, e: i64) {\n let v = 4294967296\n ${one}\n ${two}\n}`, 'v')
+    expect([order('v = a', 'v = e'), order('v = e', 'v = a')]).toEqual(['i64', 'i64'])
   })
 
   test('a value of a type parameter is shifted by a count of any integer type, and keeps its type', () => {

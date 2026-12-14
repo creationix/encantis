@@ -9439,7 +9439,13 @@ class CheckContext {
   private settleShifts(): void {
     const shifts = this.unsettledShifts
     this.unsettledShifts = []
-    for (const { shift, type } of shifts.reverse()) if (!this.typedShifts.has(shift)) this.retypeShift(shift, type)
+    // (what its place converts it to stays: let x: f64 = 1 << n)
+    for (const { shift, type } of shifts.reverse()) {
+      if (this.typedShifts.has(shift)) continue
+      const conversion = this.coercions.get(shift)
+      this.retypeShift(shift, type)
+      if (conversion) this.coercions.set(shift, conversion)
+    }
   }
 
   // Each step of a constant shift at the type it ends up with: a constant
@@ -16577,9 +16583,7 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     if ((ups.get(v.at) ?? []).length === 0) for (const w of copies.get(v.at) ?? []) out.push(...of(w.v, w.at))
     return out
   }
-  // (with its constants by their values: 300 and a u8 are a u16)
-  const holding = (h: Held, lits: FlowBound[]): Held => (!isIntType(h) || fits(lits, h as ResolvedType) ? h : (LEAST_INTS.find((t) => heldBelow(h, t) && fits(lits, t)) ?? 'top'))
-  const lowOf = (v: FlowVar, mode?: 'selfless'): Held => holding(inputsOf(v, mode).reduce<Held>((h, i) => heldJoin(h, i.held), 'none'), v.lits)
+  const lowOf = (v: FlowVar, mode?: 'selfless'): Held => inputsOf(v, mode).reduce<Held>((h, i) => heldJoin(h, i.held), 'none')
   // What it is: the meet of its sites where that holds what it holds, else
   // both, which a site is then too narrow for (a receiver is what it was
   // where its method call stands)
@@ -16597,9 +16601,18 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
       changed ||= heldName(next) !== heldName(value(v.at))
       held.set(v.at, next)
     }
+    // Then, as a default is, the least integer type above what it holds
+    // that holds its constants by their values (300 and a u8 are a u16)
     const defaulted = new Map<number, Held>()
     for (const v of changed ? [] : vars) {
       const h = value(v.at)
+      // (where none does, the constant is refused where it is, as written)
+      const holding = isIntType(h) && !fits(v.lits, h as ResolvedType) ? LEAST_INTS.find((t) => heldBelow(h, t) && fits(v.lits, t)) : undefined
+      if (holding) {
+        defaulted.set(v.at, holding)
+        changed = true
+        continue
+      }
       const constants = constantsOf(v).sort((x, y) => Number(unwrap(y).kind === 'comptime_float') - Number(unwrap(x).kind === 'comptime_float'))
       if (h === 'top' || typeof h !== 'string' || (h !== 'float' && constants.length === 0)) continue
       defaulted.set(v.at, h === 'float' ? primitive('f64') : defaults(constants))
