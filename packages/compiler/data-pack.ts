@@ -2,6 +2,7 @@
 // Collects string literals, deduplicates, and calculates memory offsets
 
 import type * as AST from './ast'
+import { argValue } from './ast'
 import { alignOf, alignUp, dataAlign, byteSize, structLayout, countedHeader, enumLayout, isOptional, isValueArray, manyPointer, primitive, unwrap, type ArrayRT, type ArraySize, type PointerRT, type ResolvedType, type SliceRT, type TupleRT } from './types'
 import {
   bytesToHex,
@@ -700,14 +701,18 @@ function ownCells(element: ResolvedType, value: AST.Expr): boolean {
     if (u.kind === 'tuple' && (v.kind === 'TupleExpr' || v.kind === 'CallExpr')) {
       const args = v.kind === 'TupleExpr' ? v.elements : v.args
       return args.some((a, i) => {
-        if (!a.value) return false
+        const value = argValue(a)
+        if (!value) return false
         const f = a.name ? u.fields.find((g) => g.name === a.name) : u.fields[i]
-        return f ? makes(f.type, a.value) : true
+        return f ? makes(f.type, value) : true
       })
     }
     // A variant's payload: as a value of any of its fields
     if (u.kind === 'enum' && v.kind === 'CallExpr') {
-      return v.args.some((a) => !!a.value && u.variants.some((w) => w.fields?.some((f) => makes(f.type, a.value!)) ?? false))
+      return v.args.some((a) => {
+        const value = argValue(a)
+        return !!value && u.variants.some((w) => w.fields?.some((f) => makes(f.type, value)) ?? false)
+      })
     }
     return isMutExpr(x)
   }
@@ -759,12 +764,12 @@ function hasRuntimePart(expr: AST.Expr, builder: DataSectionBuilder): boolean {
     case 'RepeatExpr':
       return hasRuntimePart(e.value, builder)
     case 'TupleExpr':
-      return e.elements.some((element) => !element.value || hasRuntimePart(element.value, builder))
+      return e.elements.some((element) => !argValue(element) || hasRuntimePart(argValue(element)!, builder))
     case 'CallExpr': {
       const built = builder.built?.get(e)
       if (built?.kind === 'TupleExpr') return hasRuntimePart(built, builder)
       if (e.callee.kind === 'IdentExpr' && /^[A-Z]/.test(e.callee.name)) {
-        return e.args.some((arg) => !arg.value || hasRuntimePart(arg.value, builder))
+        return e.args.some((arg) => !argValue(arg) || hasRuntimePart(argValue(arg)!, builder))
       }
       return !builder.constants?.has(e)
     }
@@ -936,7 +941,7 @@ function structFieldValues(expr: AST.Expr, struct: TupleRT, builder: DataSection
   } else {
     return null
   }
-  return struct.fields.map((_, i) => args[i]?.value ?? null)
+  return struct.fields.map((_, i) => (args[i] ? argValue(args[i]) : null))
 }
 
 // The bytes of one field of a struct. A slice or array-pointer field given as
@@ -1198,7 +1203,8 @@ function buildElementBytes(
       byField(payload, builder).forEach((arg, i) => {
         const f = fields[i]
         if (!f) return
-        parts.push(arg?.value ? buildFieldBytes(arg.value, f.type, builder) : zerosOf(byteSize(f.type) ?? 0))
+        const value = arg ? argValue(arg) : null
+        parts.push(value ? buildFieldBytes(value, f.type, builder) : zerosOf(byteSize(f.type) ?? 0))
         size += byteSize(f.type) ?? 0
       })
     }
@@ -1240,7 +1246,7 @@ function isSlicePair(expr: AST.Expr): expr is AST.TupleExpr {
 // literal that is laid out on its own, and the count of elements. A part only
 // known when the program runs stays zero here.
 function slicePairBytes(expr: AST.TupleExpr, type: SliceRT, builder: DataSectionBuilder): Bytes {
-  const [ptr, len] = byField(expr, builder).map((part) => part?.value ?? null)
+  const [ptr, len] = byField(expr, builder).map((part) => (part ? argValue(part) : null))
   return concat([
     ptr ? buildFieldBytes(ptr, manyPointer(type.element, type.mutable), builder) : zerosOf(4),
     len ? buildElementBytes(len, primitive('u32'), [], builder) : zerosOf(4),

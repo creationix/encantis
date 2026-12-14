@@ -122,7 +122,7 @@ describe('a ?[]T', () => {
     expect(x.empty()).toEqual([0, 0])
     expect(x.is_none(-1, -1)).toBe(1)
     expect(x.is_none(0, 0)).toBe(0)
-    expect(x.is_none(-1, 0)).toBe(0)
+    expect(() => x.is_none(-1, 0)).toThrow()     // present: 0xFFFFFFFF is past the end of memory
     expect(x.named()).toEqual([-1, -1, 0, 0])
   })
 })
