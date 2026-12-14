@@ -9330,11 +9330,16 @@ class CheckContext {
     // without a type when one of them has no value. Checking it against the
     // type of the other operands is what says which branch that is.
     const branching = args.map((arg) => arg.value.kind === 'IfExpr')
-    // An operand that takes its type from the others: a constant, and a
-    // branching one that inference left without a type.
-    const hasTyped = fixed !== null || types.some((t) => !isComptime(t) && accepts(t))
-    const fromOthers = types.map((t, i) => isComptime(t) || (hasTyped && branching[i] && t.kind === 'void'))
+    // An operand that takes its type from the others: a constant, a constant
+    // shifted (max(z, 1 << n)), and a branching one that inference left
+    // without a type.
+    const shifted = args.map((arg) => this.constantShift(arg.value))
+    const hasTyped = fixed !== null || types.some((t, i) => !isComptime(t) && !shifted[i] && accepts(t))
+    const fromOthers = types.map((t, i) => isComptime(t) || shifted[i] || (hasTyped && branching[i] && t.kind === 'void'))
 
+    // (of constants and constants shifted alone, min and max are one: max(1
+    // << a, 1 << b) is typed by its place)
+    if ((name === 'min' || name === 'max') && shifted.some(Boolean) && types.every((t, i) => shifted[i] || unwrap(t).kind === 'comptime_int')) return this.shiftedConstant(expr, null, ...types)
     let common = fixed
     for (const [i, type] of types.entries()) {
       if (fromOthers[i]) continue
@@ -9365,7 +9370,7 @@ class CheckContext {
         : sized
     }
     for (const [i, type] of types.entries()) {
-      if (fromOthers[i]) this.checkExpr(args[i].value, common, name)
+      if (fromOthers[i] && !shifted[i]) this.checkExpr(args[i].value, common, name)
       else this.coerce(args[i].value, type, common, `${name}: `)
     }
     this.types.set(typeKey(expr.span.start, 'BuiltinCall'), common)
@@ -9423,29 +9428,30 @@ class CheckContext {
   // own (4.2): it takes the type it is used as (retypeShift), or else, at
   // the end, the constant's default (settleShifts). Its constant is given
   // its type once, then.
-  // (what is computed of them is settled first, with what it holds;
-  // `typedShifts`: those a place gave a type, outside a look)
-  private unsettledShifts: { shift: AST.BinaryExpr; type: ResolvedType }[] = []
-  private typedShifts = new WeakSet<AST.Expr>()
-  private shiftedConstant(expr: AST.BinaryExpr, constant: ResolvedType | null, ...types: ResolvedType[]): ResolvedType {
+  // (those no place gave a type yet, outside a look, with their default;
+  // what is computed of them is settled first, with what it holds)
+  private unsettledShifts = new Map<AST.Expr, ResolvedType>()
+  private shiftedConstant(expr: AST.BinaryExpr | AST.IfExpr | AST.CallExpr, constant: ResolvedType | null, ...types: ResolvedType[]): ResolvedType {
     const typed = types.filter((t) => unwrap(t).kind !== 'comptime_int')
     const type = constant ? this.concretize(constant) : typed.reduce((a, b) => ((byteSize(b) ?? 0) > (byteSize(a) ?? 0) ? b : a))
     this.constantShifts.set(expr, constant)
-    this.typedShifts.delete(expr)
-    if (this.looking === 0) this.unsettledShifts.push({ shift: expr, type })
+    // (at the end: a root after what it is made of)
+    if (this.looking === 0) {
+      this.unsettledShifts.delete(expr)
+      this.unsettledShifts.set(expr, type)
+    }
     return type
   }
 
   private settleShifts(): void {
-    const shifts = this.unsettledShifts
-    this.unsettledShifts = []
     // (what its place converts it to stays: let x: f64 = 1 << n)
-    for (const { shift, type } of shifts.reverse()) {
-      if (this.typedShifts.has(shift)) continue
+    for (const [shift, type] of [...this.unsettledShifts].reverse()) {
+      if (!this.unsettledShifts.has(shift)) continue
       const conversion = this.coercions.get(shift)
       this.retypeShift(shift, type)
       if (conversion) this.coercions.set(shift, conversion)
     }
+    this.unsettledShifts.clear()
   }
 
   // Each step of a constant shift at the type it ends up with: a constant
@@ -9462,10 +9468,11 @@ class CheckContext {
   }
 
   // A constant shifted by a count, or what is computed of such and of
-  // constants alone, also under `~` or `-`: ~(1 << n), (1 << n) - 1
+  // constants alone, also under `~` or `-`, as an if's branches and min's
+  // or max's operands: ~(1 << n), (1 << n) - 1, if p { 1 << n } else { 0 }
   private constantShift(expr: AST.Expr): boolean {
     const e = ungrouped(expr)
-    return (e.kind === 'BinaryExpr' && this.constantShifts.has(e)) || (e.kind === 'UnaryExpr' && (e.op === '~' || e.op === '-') && this.constantShift(e.operand))
+    return this.constantShifts.has(e) || (e.kind === 'UnaryExpr' && (e.op === '~' || e.op === '-') && this.constantShift(e.operand))
   }
 
   // Gives such a constant the integer type it is used as: whether it did.
@@ -9478,13 +9485,21 @@ class CheckContext {
     if (!this.constantShift(inner) || (!param && (to.kind !== 'primitive' || !isInteger(to)))) return false
     const plain = stripMax(type)
     const reported = this.errorsReported
+    if (this.looking === 0) this.unsettledShifts.delete(inner)
     if (inner.kind === 'UnaryExpr') this.retypeShift(inner.operand, plain)
     else if (inner.kind === 'BinaryExpr') {
-      if (this.looking === 0) this.typedShifts.add(inner)
       const constant = this.constantShifts.get(inner)
       if (constant) this.coerce(inner.left, constant, plain)
       // (a shift's count keeps its type)
       else for (const side of SHIFT_OPS.has(inner.op) ? [inner.left] : [inner.left, inner.right]) if (!this.retypeShift(side, plain)) this.coerce(side, this.exprTypes.get(ungrouped(side)) as ResolvedType, plain)
+    } else if (inner.kind === 'CallExpr') {
+      for (const { value } of inner.args) if (value && !this.retypeShift(value, plain)) this.coerce(value, this.exprTypes.get(ungrouped(value)) as ResolvedType, plain)
+      this.types.set(typeKey(inner.span.start, 'BuiltinCall'), plain)
+    } else if (inner.kind === 'IfExpr') {
+      for (const body of [inner.thenBranch, ...inner.elifs.map((b) => b.thenBranch), ...(inner.else_ ? [inner.else_] : [])]) {
+        const value = bodyExits(body, this.exhaustive) ? null : bodyValue(body)
+        if (value && !this.retypeShift(value, plain)) this.coerce(value, this.exprTypes.get(ungrouped(value)) as ResolvedType, plain)
+      }
     }
     for (let e: AST.Expr = expr; ; e = groupedExpr(e) as AST.Expr) {
       this.exprTypes.set(e, plain)
@@ -11766,7 +11781,7 @@ class CheckContext {
   // any other branch has no value, neither has the expression. Branches that
   // don't agree are an error where the value is used; in a statement they
   // just leave the expression without one.
-  private unifyBranches(branches: Branch[], valueUsed: boolean): ResolvedType {
+  private unifyBranches(branches: Branch[], valueUsed: boolean, expr?: AST.IfExpr): ResolvedType {
     const valued = branches.filter(b => !bodyExits(b.body, this.exhaustive))
     if (valued.length === 0 || valued.some(b => b.type.kind === 'void')) return VOID
     let type = valued[0].type
@@ -11783,6 +11798,12 @@ class CheckContext {
         this.typeConstant(value, type, b.type)
       }
       return type
+    }
+    // Constants and constants shifted are a constant shift, typed by its
+    // place as a whole: if p { 1 << n } else { 0 }
+    const values = valued.map((b) => bodyValue(b.body))
+    if (expr && values.some((v) => v && this.constantShift(v)) && valued.every((b, i) => unwrap(b.type).kind === 'comptime_int' || !!values[i] && this.constantShift(values[i] as AST.Expr))) {
+      return this.shiftedConstant(expr, null, ...valued.map((b) => b.type))
     }
     // `&` before an array literal lays it out as the others' type, as the
     // literal is where that type is wanted: `if c { xs } else { &[] }`.
@@ -11953,11 +11974,11 @@ class CheckContext {
     if (!else_ && chain && chain.missing.length > 0 && valueUsed && gives && !(expected && valueless(expected))) {
       const missing = chain.missing.map((name) => `'${name}'`).join(', ')
       this.error(expr.span.start, `this if has a value only where one of its branches runs, and it takes no ${missing}: add an elif let for ${chain.missing.length === 1 ? 'it' : 'each'}, or an else`)
-      return expected ?? this.unifyBranches(branches, valueUsed)
+      return expected ?? this.unifyBranches(branches, valueUsed, expr)
     }
     // Without an else branch, the expression can't produce a value
     if (!completeBranches(expr, this.exhaustive) || !bound) return VOID
-    return expected ?? this.unifyBranches(branches, valueUsed)
+    return expected ?? this.unifyBranches(branches, valueUsed, expr)
   }
 
   // Where every branch of an if is an if let or elif let with a variant

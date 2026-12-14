@@ -5253,6 +5253,20 @@ describe('inferred variables', () => {
     expect(errs('func g(comptime T: int, n: T) -> u64 => (1 << n) << n\nexport func h(n: u8) -> u64 => g(n)')).toEqual([])
   })
 
+  test('an if of constants and constant shifts, and min and max of them, is a constant shift', () => {
+    const ok = [
+      'export func f(n: u32, p: bool) -> i32 {\n let v = if p { 1 << n } else { 0 }\n return v\n}',
+      'export func g(n: u32, p: bool, x: i64) -> i64 {\n let v = x\n v = if p { 1 << n } else { 1 }\n return v\n}',
+      'export func h(n: u32, p: bool, x: i64) -> bool => (if p { 1 << n } else { 0 }) == x',
+      'export func k(n: u32, p: bool, x: i64) -> i64 => x + if p { 1 << n } else { 2 << n }',
+      'export func m(n: u32, p: bool) -> u64 {\n let v = if p { 1 << n } else { 2 << n }\n return v\n}',
+      'export func f(n: u32, z: u64) -> u64 => max(z, 1 << n)',
+      'export func f(a: u32, b: u32) -> u64 => max(1 << a, 1 << b)',
+    ]
+    for (const source of ok) expect([source, errs(source)]).toEqual([source, []])
+    expect(typeOf('export func m(n: u32, p: bool) -> u64 {\n let v = if p { 1 << n } else { 2 << n }\n return v\n}', 'v')).toBe('u64')
+  })
+
   test('a variable of a type and constants holds the constants by their values', () => {
     expect(typeOf('func f(x: u8) -> u32 {\n let v = 300\n v = x\n return v\n}', 'v')).toBe('u32')
     expect(typeOf('func f(x: u8) {\n let v = 300\n v = x\n}', 'v')).toBe('u16')

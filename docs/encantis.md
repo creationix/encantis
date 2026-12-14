@@ -7069,7 +7069,7 @@ shift count 33 is not below the width of u32, 32 bits
 
 <!-- spec:end -->
 
-A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it is the constant's default: `let m = 1 << n` is an `i32` for any integer `n`, as `let m = 1` is, unless its uses solve it to another type ([3.3](#33-variables)). What is computed of such shifts and constants alone is a constant too, typed by its place as a whole: `x & ((1 << n) - 1)` with `x` an `i64` is a 64-bit shift, and `(1 << a) | (1 << b)`, `~0 << n` and `(1 << a) << b` take the type they are used as. No count is part of its type, at any depth: with nothing to type it, `(1 << n) << m` is an `i32` for a `u64` `m`. Each step is checked at the type it ends up with, as a constant's are: returned as a `u8`, `(1 << n) << 40` is `shift count 40 is not below the width of u8, 8 bits`, and `(1 << 1:u8) + 255` is `cannot assign int(257) to u8`. `let w: u32 = 1 << n` with `n: u8` is a 32-bit shift, 256 for `n = 8`, and `256 << n` returned as a `u32` is one too: the constant has to fit only the type the shift ends up with, and so does a constant count and the result: `1 << (32:u32)` returned as a `u64` is 4294967296, and `1 << (8:u32)` returned as a `u8` is `shift count 8 is not below the width of u8, 8 bits`. That type has no range, so `1 << n` returned as a `u32#4` is `cannot assign u32 to u32#4`. A constant shift is a constant all the same, and bounds what it is used with as any typed constant does: `x & (1 << (2:u32))` is a `u32#5`, which indexes eight elements.
+A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it is the constant's default: `let m = 1 << n` is an `i32` for any integer `n`, as `let m = 1` is, unless its uses solve it to another type ([3.3](#33-variables)). What is computed of such shifts and constants alone is a constant too, typed by its place as a whole: `x & ((1 << n) - 1)` with `x` an `i64` is a 64-bit shift, and `(1 << a) | (1 << b)`, `~0 << n` and `(1 << a) << b` take the type they are used as. So does an `if` whose values are such shifts and constants, `if p { 1 << n } else { 0 }`, and `min` or `max` of them; beside a typed value, `max(z, 1 << n)`, a constant shift takes its type, as a constant does. No count is part of its type, at any depth: with nothing to type it, `(1 << n) << m` is an `i32` for a `u64` `m`. Each step is checked at the type it ends up with, as a constant's are: returned as a `u8`, `(1 << n) << 40` is `shift count 40 is not below the width of u8, 8 bits`, and `(1 << 1:u8) + 255` is `cannot assign int(257) to u8`. `let w: u32 = 1 << n` with `n: u8` is a 32-bit shift, 256 for `n = 8`, and `256 << n` returned as a `u32` is one too: the constant has to fit only the type the shift ends up with, and so does a constant count and the result: `1 << (32:u32)` returned as a `u64` is 4294967296, and `1 << (8:u32)` returned as a `u8` is `shift count 8 is not below the width of u8, 8 bits`. That type has no range, so `1 << n` returned as a `u32#4` is `cannot assign u32 to u32#4`. A constant shift is a constant all the same, and bounds what it is used with as any typed constant does: `x & (1 << (2:u32))` is a `u32#5`, which indexes eight elements.
 
 A rotation is always within the value's own width, whatever the count's type: `x <<< 1` on a `u8` moves its top bit to the bottom.
 
@@ -7087,6 +7087,8 @@ func bit(n: u8) -> u8 => 1 << n                // a u8 shift
 func with_bit(x: u64, i: u32) -> u64 => x | 1 << i   // a u64 shift: the type it is used as
 func low_bits(x: i64, n: u32) -> i64 => x & ((1 << n) - 1)   // an i64 shift, and an i64 - 1
 func past(n: u32, m: u64) -> bool => ((1 << n) << m) == 0     // i32 shifts: a count is no width
+func either(x: i64, n: u32, p: bool) -> i64 => x + if p { 1 << n } else { 2 << n }   // i64 shifts
+func top_bit(z: u64, n: u32) -> u64 => max(z, 1 << n)          // a u64 shift
 func wide(n: u8) -> u32 {
   let w: u32 = 1 << n                          // a u32 shift
   return w
@@ -7111,6 +7113,8 @@ test "bits" {
   assert with_bit(0, 40) == 0x10000000000
   assert low_bits(-1, 40) == 0xffffffffff
   assert past(31, 1) && !past(30, 1)
+  assert either(0, 40, false) == 0x20000000000
+  assert top_bit(0, 40) == 0x10000000000
   assert wide(8) == 256
   assert rotr(1, 1) == 0x80000000
   assert swap_nibbles(0x12) == 0x21
