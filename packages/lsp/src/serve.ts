@@ -949,7 +949,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
           // (a variable's type as its inlay hint shows it, by the names of
           // its types: let p: Point)
           const [defLine, defCharacter] = symbol.def.split(':').map(Number);
-          const named = symbol.kind === 'local' || symbol.kind === 'global' || symbol.kind === 'data' ? bindingShown(cached.check, document.offsetAt({ line: defLine, character: defCharacter })) : null;
+          const named = symbol.kind === 'local' || symbol.kind === 'global' || symbol.kind === 'data' ? bindingShown(cached.check, cached.module, document.offsetAt({ line: defLine, character: defCharacter })) : null;
           const display = symbol.refused ? refusedDisplay(symbol) : named ? formatSymbolDisplay(shownValue(cached, symbol), named) : formatLine(formatSymbolDisplay(shownValue(cached, symbol), typeStr));
           let value = `\`\`\`encantis\n${display}\n\`\`\``;
           value += hintDetails(hint, meta);

@@ -41,6 +41,16 @@ describe('hover', () => {
     expect(hover(source.indexOf("'\\n'") + 2)).toContain("'\\n':u8 = 10")
   })
 
+  test('a variable is shown with its type as written, and with its solved type where none is', () => {
+    const source = 'type Index = u32\nglobal g: Index = 0\nexport func f(x: u32) -> u32 {\n  let a: Index = x\n  let b = a\n  let c = x\n  return a + b + c + g\n}\n'
+    const hover = hoverIn(source)
+    expect(hover(source.indexOf('a: Index'))).toContain('let a: Index')
+    expect(hover(source.indexOf('a + b'))).toContain('let a: Index')
+    expect(hover(source.indexOf('g: Index'))).toContain('global g: Index')
+    expect(hover(source.indexOf('+ g') + 2)).toContain('global g: Index')
+    expect(hover(source.indexOf('c = x'))).toContain('let c: u32')
+  })
+
   test('a name of the module is shown where it is declared and where it is used', () => {
     const source = 'global x: u32 = 0\nexport func f(n: u32) -> u32 => n + x\n'
     const hover = hoverIn(source)

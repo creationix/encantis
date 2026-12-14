@@ -132,9 +132,29 @@ export function inlayHints(source: HintSource, from: number, to: number, positio
 }
 
 // The type of the name bound at an offset as a hint shows it, where the
-// checker recorded one there; hover shows a variable so
-export function bindingShown(check: TypeCheckResult, offset: number): string | null {
-  return check.written(offset) ?? null;
+// checker recorded one there and its declaration writes none; hover shows a
+// variable so. One with its type written is shown as written: let a: Index.
+export function bindingShown(check: TypeCheckResult, module: Module, offset: number): string | null {
+  return typeWritten(module, offset) ? null : (check.written(offset) ?? null);
+}
+
+// Whether the declaration that binds the name at an offset writes its type
+function typeWritten(module: Module, offset: number): boolean {
+  let written = false;
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const each of node) visit(each);
+      return;
+    }
+    const n = node as { kind?: string; span?: { start: number; end: number }; type?: { span: { start: number } } | null };
+    if (n.span && (offset < n.span.start || offset >= n.span.end)) return;
+    // (the innermost: a let in the value of another is its own)
+    if (n.kind === 'LetStmt' || n.kind === 'GlobalDecl' || n.kind === 'DataDecl') written = !!n.type && offset < n.type.span.start;
+    for (const [key, value] of Object.entries(node)) if (key !== 'span') visit(value);
+  };
+  visit(module.decls);
+  return written;
 }
 
 // A literal as written, or a negated one: what a parameter's name says the
