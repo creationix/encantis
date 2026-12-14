@@ -5245,6 +5245,21 @@ describe('inferred variables', () => {
     expect(through('1 << a')).toEqual(through('1'))
   })
 
+  test('a constant shift is as wide as its value, whatever its counts, and each of its steps is checked at that width', () => {
+    expect(errs('func f(n: u8) -> u8 => (1 << n) << 40')).toEqual(['shift count 40 is not below the width of u8, 8 bits'])
+    expect(errs('func f() -> u8 => (1 << 1:u8) + 255')).toEqual(['cannot assign int(257) to u8'])
+    expect(errs('func f() -> u8 => -(1 << 1:u8)')).toEqual(['cannot assign int(-2) to u8'])
+    expect(errs('func f(comptime T: int, x: T, n: u32) -> T => x << (256 << n)')).toEqual([])
+    expect(errs('func g(comptime T: int, n: T) -> u64 => (1 << n) << n\nexport func h(n: u8) -> u64 => g(n)')).toEqual([])
+  })
+
+  test('a variable of a type and constants holds the constants by their values', () => {
+    expect(typeOf('func f(x: u8) -> u32 {\n let v = 300\n v = x\n return v\n}', 'v')).toBe('u32')
+    expect(typeOf('func f(x: u8) {\n let v = 300\n v = x\n}', 'v')).toBe('u16')
+    expect(typeOf('func f(x: u8) {\n let v = -1\n v = x\n}', 'v')).toBe('i16')
+    expect(typeOf('func f(x: i8) {\n let v = 200\n v = x\n}', 'v')).toBe('i16')
+  })
+
   test('a value of a type parameter is shifted by a count of any integer type, and keeps its type', () => {
     expect(errs('func sh(comptime T: int, x: T, n: u32) -> T => x << n\nexport func e(x: u8, n: u32) -> u8 => sh(x, n)')).toEqual([])
     expect(errs('func sh(comptime T: int, comptime U: int, x: T, n: U) -> T => x >>> n\nexport func e(x: u8, n: u64) -> u8 => sh(x, n)')).toEqual([])

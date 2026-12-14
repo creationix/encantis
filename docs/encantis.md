@@ -4969,7 +4969,7 @@ How it is solved:
 - **A variable that holds a typed value takes nothing from its operands**: in `let a = x; let c = a + 3.5` with `x: u8`, `a` is a `u8` and the addition an `f64` one.
 - **Upper bounds** are the typed sites the variable goes to (an argument, a return, a typed `let`, a store into a typed place), and those of the variables it is copied to.
 
-Both kinds of bound are solved together to a least fixpoint, with no guess or order of statements in it, in this order of what a variable is known to hold: nothing yet; integer constants, below every integer type and below float constants; float constants, below `f32`, below `f64`; an integer type below another that holds every one of its values (`u8` below `i16`, `u32` below `i64`); and no one type, at the top. No integer type is below a float. Two of them **join** at the least that is above both, which is unique: **a variable's type is the least type that holds everything flowing into it**, so an `i8` and a `u8` give an `i16`, and a `u32` and an `i32` an `i64`. A `u64` and a signed type have no join (no type holds both), and neither have an integer type and a float. A variable a float flows into, by itself, through an operator or through another variable, or whose typed sites meet at a float, is a float from the start, so its value never goes from an integer to a float. Operators keep their own rule (2.10): their operands meet at one of their own types, so `a + b` with `a: u32` and `b: i32` is an error at the `+`, though a variable both flow into is an `i64`. Then:
+Both kinds of bound are solved together to a least fixpoint, with no guess or order of statements in it, in this order of what a variable is known to hold: nothing yet; integer constants, below every integer type and below float constants; float constants, below `f32`, below `f64`; an integer type below another that holds every one of its values (`u8` below `i16`, `u32` below `i64`); and no one type, at the top. No integer type is below a float. Two of them **join** at the least that is above both, which is unique: **a variable's type is the least type that holds everything flowing into it**, so an `i8` and a `u8` give an `i16`, and a `u32` and an `i32` an `i64`. A constant that flows in is held by its value: `let v = 300` followed by `v = x` with `x: u8` makes `v` a `u16`, the least integer type above the `u8` that holds 300, and with `let v = -1` an `i16`. A `u64` and a signed type have no join (no type holds both), and neither have an integer type and a float. A variable a float flows into, by itself, through an operator or through another variable, or whose typed sites meet at a float, is a float from the start, so its value never goes from an integer to a float. Operators keep their own rule (2.10): their operands meet at one of their own types, so `a + b` with `a: u32` and `b: i32` is an error at the `+`, though a variable both flow into is an `i64`. Then:
 
 - The variable is the narrowest type of its upper bounds (their meet, which need not be written: a variable given to an `i64` and returned as a `u64` is a `u32`), where that holds its lower bounds and its constants.
 - Otherwise it is the join of its lower bounds and that meet, and a typed site that doesn't hold it is an error there, as with the type written: `let v = a; v = b; narrow(v)` with `a: u8`, `b: u16` and `narrow(x: u8)` makes `v` a `u16`, and `narrow(v)` is `argument 1: cannot assign u16 to u8`. Where the two have no join it is the error below (`'v' takes an i64 at 2:11, but goes to a u64 at 4:9: ...`).
@@ -5042,6 +5042,12 @@ func signs(a: i8, b: u8, p: bool) -> i16 {
   return v
 }
 
+func held(x: u8, p: bool) -> bool {
+  let v = 300                  // a u16: the least type above a u8 that holds 300
+  if p { v = x }
+  return v > 255
+}
+
 func below(x: u8) -> bool {
   let lim = 200                // a u8: it meets x, and 200 fits
   return x < lim
@@ -5095,6 +5101,7 @@ test "a variable takes the type it is solved to" {
   assert joined(1, 300, true)
   assert signs(-1, 200, true) == 200
   assert signs(-1, 200, false) == -1
+  assert held(1, false) && !held(1, true)
   assert below(3)
   assert over(3)
   assert five()
@@ -7062,7 +7069,7 @@ shift count 33 is not below the width of u32, 32 bits
 
 <!-- spec:end -->
 
-A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it is the constant's default: `let m = 1 << n` is an `i32` for any integer `n`, as `let m = 1` is, unless its uses solve it to another type ([3.3](#33-variables)). What is computed of such shifts and constants alone is a constant too, typed by its place as a whole: `x & ((1 << n) - 1)` with `x` an `i64` is a 64-bit shift, and `(1 << a) | (1 << b)`, `~0 << n` and `(1 << a) << b` take the type they are used as. `let w: u32 = 1 << n` with `n: u8` is a 32-bit shift, 256 for `n = 8`, and `256 << n` returned as a `u32` is one too: the constant has to fit only the type the shift ends up with, and so does a constant count and the result: `1 << (32:u32)` returned as a `u64` is 4294967296, and `1 << (8:u32)` returned as a `u8` is `shift count 8 is not below the width of u8, 8 bits`. That type has no range, so `1 << n` returned as a `u32#4` is `cannot assign u32 to u32#4`. A constant shift is a constant all the same, and bounds what it is used with as any typed constant does: `x & (1 << (2:u32))` is a `u32#5`, which indexes eight elements.
+A constant value shifted by a count that has a type takes the type it is used as, as any constant does ([Comptime Literal Promotion](#comptime-literal-promotion)): `x | 1 << i`, with `x` a `u64` and `i` a `u32`, is a 64-bit shift that sets bit `i`, and with nothing to give it a type it is the constant's default: `let m = 1 << n` is an `i32` for any integer `n`, as `let m = 1` is, unless its uses solve it to another type ([3.3](#33-variables)). What is computed of such shifts and constants alone is a constant too, typed by its place as a whole: `x & ((1 << n) - 1)` with `x` an `i64` is a 64-bit shift, and `(1 << a) | (1 << b)`, `~0 << n` and `(1 << a) << b` take the type they are used as. No count is part of its type, at any depth: with nothing to type it, `(1 << n) << m` is an `i32` for a `u64` `m`. Each step is checked at the type it ends up with, as a constant's are: returned as a `u8`, `(1 << n) << 40` is `shift count 40 is not below the width of u8, 8 bits`, and `(1 << 1:u8) + 255` is `cannot assign int(257) to u8`. `let w: u32 = 1 << n` with `n: u8` is a 32-bit shift, 256 for `n = 8`, and `256 << n` returned as a `u32` is one too: the constant has to fit only the type the shift ends up with, and so does a constant count and the result: `1 << (32:u32)` returned as a `u64` is 4294967296, and `1 << (8:u32)` returned as a `u8` is `shift count 8 is not below the width of u8, 8 bits`. That type has no range, so `1 << n` returned as a `u32#4` is `cannot assign u32 to u32#4`. A constant shift is a constant all the same, and bounds what it is used with as any typed constant does: `x & (1 << (2:u32))` is a `u32#5`, which indexes eight elements.
 
 A rotation is always within the value's own width, whatever the count's type: `x <<< 1` on a `u8` moves its top bit to the bottom.
 
@@ -7079,6 +7086,7 @@ func sar64(x: i8, n: u64) -> i64 => x >> n     // an i8 shift too: the count onl
 func bit(n: u8) -> u8 => 1 << n                // a u8 shift
 func with_bit(x: u64, i: u32) -> u64 => x | 1 << i   // a u64 shift: the type it is used as
 func low_bits(x: i64, n: u32) -> i64 => x & ((1 << n) - 1)   // an i64 shift, and an i64 - 1
+func past(n: u32, m: u64) -> bool => ((1 << n) << m) == 0     // i32 shifts: a count is no width
 func wide(n: u8) -> u32 {
   let w: u32 = 1 << n                          // a u32 shift
   return w
@@ -7102,6 +7110,7 @@ test "bits" {
   assert bit(8) == 0
   assert with_bit(0, 40) == 0x10000000000
   assert low_bits(-1, 40) == 0xffffffffff
+  assert past(31, 1) && !past(30, 1)
   assert wide(8) == 256
   assert rotr(1, 1) == 0x80000000
   assert swap_nibbles(0x12) == 0x21

@@ -9442,16 +9442,17 @@ class CheckContext {
     for (const { shift, type } of shifts.reverse()) if (!this.typedShifts.has(shift)) this.retypeShift(shift, type)
   }
 
-  // A constant shift at the type it ends up with: a constant count below its
-  // width (4.2, #163), and then a constant result that is a value of it.
-  private shiftsSettled = new WeakMap<AST.BinaryExpr, string>()
-  private settleShift(shift: AST.BinaryExpr, type: ResolvedType): void {
+  // Each step of a constant shift at the type it ends up with: a constant
+  // count below its width (4.2, #163), and then a constant result that is a
+  // value of it.
+  private shiftsSettled = new WeakMap<AST.Expr, string>()
+  private settleShift(step: AST.BinaryExpr | AST.UnaryExpr, type: ResolvedType): void {
     const key = typeToString(type)
-    if (this.shiftsSettled.get(shift) === key) return
-    this.shiftsSettled.set(shift, key)
+    if (this.shiftsSettled.get(step) === key) return
+    this.shiftsSettled.set(step, key)
     const reported = this.errorsReported
-    this.checkShiftCount(shift.span.start, shift.right, type)
-    if (this.errorsReported === reported) this.constantFits(shift, type)
+    if (step.kind === 'BinaryExpr' && SHIFT_OPS.has(step.op)) this.checkShiftCount(step.span.start, step.right, type)
+    if (this.errorsReported === reported) this.constantFits(step, type)
   }
 
   // A constant shifted by a count, or what is computed of such and of
@@ -9470,6 +9471,7 @@ class CheckContext {
     const param = to.kind === 'param' && inClass(to, 'int')
     if (!this.constantShift(inner) || (!param && (to.kind !== 'primitive' || !isInteger(to)))) return false
     const plain = stripMax(type)
+    const reported = this.errorsReported
     if (inner.kind === 'UnaryExpr') this.retypeShift(inner.operand, plain)
     else if (inner.kind === 'BinaryExpr') {
       if (this.looking === 0) this.typedShifts.add(inner)
@@ -9483,7 +9485,7 @@ class CheckContext {
       this.coercions.delete(e)
       if (e === inner) break
     }
-    if (inner.kind === 'BinaryExpr' && this.constantShifts.get(inner) && this.looking === 0 && !param) this.settleShift(inner, plain)
+    if ((inner.kind === 'BinaryExpr' || inner.kind === 'UnaryExpr') && this.looking === 0 && !param && this.errorsReported === reported) this.settleShift(inner, plain)
     return true
   }
 
@@ -9701,6 +9703,7 @@ class CheckContext {
       // (its count is checked at the width its place gives it, in each
       // instance)
       if (left.kind === 'comptime_int') return this.shiftedConstant(expr, leftType)
+      if (this.constantShift(expr.left)) return this.shiftedConstant(expr, null, leftType)
       const width = isInteger(left) ? (byteSize(left) ?? 0) : 0
       if (width === 0) {
         this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: only an integer is shifted`)
@@ -9717,7 +9720,8 @@ class CheckContext {
     }
     // A constant shifted by a count, beside a value of a type parameter, has
     // its type, as it has an integer's beside one: x | (1 << n)
-    const retyped = (right.kind === 'param' && left.kind !== 'param' && this.retypeShift(expr.left, rightType)) || (left.kind === 'param' && right.kind !== 'param' && this.retypeShift(expr.right, leftType))
+    // (a count is no operand the other side types: x << (256 << n))
+    const retyped = !SHIFT_OPS.has(op) && ((right.kind === 'param' && left.kind !== 'param' && this.retypeShift(expr.left, rightType)) || (left.kind === 'param' && right.kind !== 'param' && this.retypeShift(expr.right, leftType)))
     if (retyped) return this.inferBinaryOf(expr, left.kind === 'param' ? leftType : rightType, left.kind === 'param' ? leftType : rightType)
     // A type parameter has the operators of its classes (8.3)
     if (left.kind === 'param' || right.kind === 'param') return this.paramOperands(expr, leftType, rightType)
@@ -9831,7 +9835,7 @@ class CheckContext {
     // constant too: (1 << n) - 1, (1 << a) << b
     const constant = (side: AST.Expr, type: ResolvedType) => this.constantShift(side) || unwrap(type).kind === 'comptime_int'
     const withShift = this.constantShift(expr.left) || this.constantShift(expr.right)
-    if ((SHIFT_OPS.has(op) && this.constantShift(expr.left)) || (ARITHMETIC_OPS.has(op) && withShift && constant(expr.left, leftType) && constant(expr.right, rightType))) return this.shiftedConstant(expr, null, leftType, rightType)
+    if ((SHIFT_OPS.has(op) && this.constantShift(expr.left)) || (ARITHMETIC_OPS.has(op) && withShift && constant(expr.left, leftType) && constant(expr.right, rightType))) return this.shiftedConstant(expr, null, ...(SHIFT_OPS.has(op) ? [leftType] : [leftType, rightType]))
     if (SHIFT_OPS.has(op)) {
       if (left.kind === 'comptime_int') return this.shiftedConstant(expr, leftType)
       if (right.kind === 'comptime_int') {
@@ -16426,6 +16430,9 @@ type FlowProblem = { kind: 'join' | 'operands' | 'meet' | 'goes' | 'none'; one: 
 // type is below a float.
 type Held = ResolvedType | 'none' | 'int' | 'float' | 'top'
 
+// The integer types, each before those it is below
+const LEAST_INTS = (['u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64'] as const).map((n) => primitive(n))
+
 const heldName = (h: Held) => (typeof h === 'string' ? h : (unwrap(h) as PrimitiveRT).name)
 const isIntType = (h: Held) => typeof h !== 'string' && /^[ui]\d/.test(heldName(h))
 const widthOf = (h: Held) => Number(heldName(h).slice(1))
@@ -16570,7 +16577,9 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     if ((ups.get(v.at) ?? []).length === 0) for (const w of copies.get(v.at) ?? []) out.push(...of(w.v, w.at))
     return out
   }
-  const lowOf = (v: FlowVar, mode?: 'selfless'): Held => inputsOf(v, mode).reduce<Held>((h, i) => heldJoin(h, i.held), 'none')
+  // (with its constants by their values: 300 and a u8 are a u16)
+  const holding = (h: Held, lits: FlowBound[]): Held => (!isIntType(h) || fits(lits, h as ResolvedType) ? h : (LEAST_INTS.find((t) => heldBelow(h, t) && fits(lits, t)) ?? 'top'))
+  const lowOf = (v: FlowVar, mode?: 'selfless'): Held => holding(inputsOf(v, mode).reduce<Held>((h, i) => heldJoin(h, i.held), 'none'), v.lits)
   // What it is: the meet of its sites where that holds what it holds, else
   // both, which a site is then too narrow for (a receiver is what it was
   // where its method call stands)
