@@ -5671,7 +5671,7 @@ class CheckContext {
         this.typeDefault(stmt.value, type, valueType)
       }
       if (named && this.flow && this.looking === 0 && plainNumber(type)) {
-        const v: FlowVar = { name: named.name, at: named.span.start, given: type, lits: [], lows: [], ups: [], from: [] }
+        const v: FlowVar = { name: named.name, at: named.span.start, given: type, lits: [], lows: [], ups: [], from: [], operands: [] }
         this.flowInto(v, stmt.value, valueType)
         this.flow.vars.set(v.at, v)
         this.bindPattern(stmt.pattern, type)
@@ -5709,7 +5709,7 @@ class CheckContext {
     if (depth < 1 || pattern.kind !== 'IdentPattern' || pattern.name === '_') return
     const sym = this.lookup(pattern.name)
     if (!sym || !isVariable(sym) || sym.type === RECOVERY || !plainNumber(sym.type) || flow.of.has(sym)) return
-    const v: FlowVar = { name: pattern.name, at: pattern.span.start, given: sym.type, lits: [], lows: [{ type: stripMax(sym.type), at: pattern.span.start }], ups: [], from: [], exact: true }
+    const v: FlowVar = { name: pattern.name, at: pattern.span.start, given: sym.type, lits: [], lows: [{ type: stripMax(sym.type), at: pattern.span.start }], ups: [], from: [], operands: [], exact: true }
     flow.vars.set(v.at, v)
     flow.of.set(sym, v.at)
   }
@@ -5761,7 +5761,7 @@ class CheckContext {
     for (const [i, name] of flow ? names.entries() : []) {
       const given = elementOf(i)
       if (!flow || !name || !given || !plainNumber(types[i])) continue
-      const v: FlowVar = { name: name.name, at: name.span.start, given: types[i], lits: [], lows: [], ups: [], from: [] }
+      const v: FlowVar = { name: name.name, at: name.span.start, given: types[i], lits: [], lows: [], ups: [], from: [], operands: [] }
       const ownField = (unwrap(peeked) as { fields?: ResolvedField[] }).fields?.[i]?.type
       const constant = ownField && isComptimeNumber(unwrap(ownField)) ? this.evalComptimeExpr(given) : null
       const elementOwn = constant?.kind === 'int' ? comptimeInt(constant.value) : constant?.kind === 'float' ? comptimeFloat(constant.value) : (this.exprTypes.get(given) ?? types[i])
@@ -5789,7 +5789,7 @@ class CheckContext {
   private operandBound(side: AST.Expr, other: ResolvedType, otherExpr?: AST.Expr | FlowVar): void {
     if (other === RECOVERY || !plainNumber(other) || isComptimeNumber(unwrap(other))) return
     const others = !otherExpr ? [] : 'lits' in otherExpr ? [otherExpr] : this.leavesOf(otherExpr).vars
-    for (const v of this.leavesOf(side).vars) if (!others.includes(v)) (v.operands ??= []).push({ type: stripMax(other), at: side.span.start })
+    for (const v of this.leavesOf(side).vars) if (!others.includes(v)) v.operands.push({ type: stripMax(other), at: side.span.start })
   }
 
   // What a value is computed from in its own type: the inferred variables,
@@ -5968,7 +5968,7 @@ class CheckContext {
     // (a value computed from variables bounds those of constants, where
     // they fit it: `f(v + 1)`; an if's branches are checked at the site
     // each by itself)
-    if (!v && this.looking === 0 && ungrouped(expr).kind !== 'IfExpr') for (const u of this.leavesOf(expr).vars) (u.operands ??= []).push(bound)
+    if (!v && this.looking === 0 && ungrouped(expr).kind !== 'IfExpr') for (const u of this.leavesOf(expr).vars) u.operands.push(bound)
     if (!v) return false
     v.ups.push(bound)
     if (v.given === RECOVERY || typeAssignable(expected, v.given)) return false
@@ -16339,7 +16339,7 @@ type FlowVar = {
   // The types of the operands it meets (`i < n`), an inferred one's as it
   // is checked, and of the typed sites of values computed from it
   // (`f(v + 1)`): uses too, of a variable that holds only constants
-  operands?: FlowBound[]
+  operands: FlowBound[]
   // A refused value flows into it, of no one type: nothing more is said
   // of it
   refused?: true
@@ -16608,7 +16608,7 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // bounds what flows into the value used too: what is copied into it, and
   // into a variable of constants what an operator is computed from (one of
   // a typed value is of that type, which the operator widens where it is).
-  const usesOf = new Map(vars.map((v) => [v, [...v.ups, ...(typed.has(v.at) ? [] : (v.operands ?? []).filter((o) => constantsOf(v).every((t) => typeAssignable(o.type, t))))]]))
+  const usesOf = new Map(vars.map((v) => [v, [...v.ups, ...(typed.has(v.at) ? [] : v.operands.filter((o) => constantsOf(v).every((t) => typeAssignable(o.type, t))))]]))
   const upWalks = walks((v) => varsOf((copies.get(v.at) ?? []).filter((w) => !w.op || !typed.has(v.at)).map((w) => w.v)), (v) => (usesOf.get(v) as FlowBound[]).length > 0)
   const ups = new Map(vars.map((v) => [v.at, metBy(upWalks.get(v) as Walk).flatMap((u) => usesOf.get(u) as FlowBound[])]))
   const fits = (lits: FlowBound[], t: ResolvedType) => lits.every((l) => typeAssignable(t, l.type))
