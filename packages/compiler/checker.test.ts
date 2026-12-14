@@ -2478,6 +2478,19 @@ describe('operand types', () => {
     expect(errs(`func f(a: []u8, b: []u8) -> bool => a < b`)).toEqual(["'<' cannot be applied to []u8 and []u8: a slice compares with == and != only"])
   })
 
+  test('an operation is checked at the width its register is decided to be', () => {
+    expect(errs(`func f(x: u8) -> u32 => x << 12`)).toEqual([])
+    expect(errs(`func f(x: u8) -> u32 => x + 300`)).toEqual([])
+    expect(errs(`func f(x: u8) -> u8 => x << 12`)).toEqual(['shift count 12 is not below the width of u8, 8 bits'])
+    expect(errs(`func f(x: u64, y: u64) -> u128 => x / y`)).toEqual(["'/' on u128 is not supported yet"])
+  })
+
+  test('a type parameter and a type alias are annotations of an argument', () => {
+    expect(errs(`func id(comptime T: type, a: T) -> T => a\nfunc g(comptime T: type, a: T) -> T => id(T, a:T)\nexport func f(a: u32) -> u32 => g(u32, a)`)).toEqual([])
+    // (the type is the operand next to the name: (a:Index) + b)
+    expect(errs(`type Index = u32\nfunc g(x: u32) -> u32 => x\nexport func f(a: u8, b: u8) -> u32 => g(a: Index + b)`)).toEqual([])
+  })
+
   test('an index is an integer of at most 32 bits', () => {
     expect(errs(`func f(p: [*]i32, i: i64) -> i32 => p[i]`)).toEqual(['an index must be an integer of at most 32 bits, not i64'])
     expect(errs(`func f(p: [*]i32, i: u8) -> i32 => p[i]`)).toEqual([])

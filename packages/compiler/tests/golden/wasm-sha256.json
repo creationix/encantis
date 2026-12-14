@@ -64,7 +64,7 @@
   "examples/types/integers.ents": "2741df2cb15313ed5d1f970aed9dabeeee3d0a087a63dd6392b1d14095aa40f9",
   "examples/types/language-features.ents": "085ca5be1f5eddb2b1aa7ce99e353efb01d72d9c635d8a4af122d880bfe2e858",
   "examples/types/linked-list.ents": "fefc98d9114bf4e642affad972168f6e74963a15e81b711631bd6a9a3749cfed",
-  "examples/types/named-results.ents": "c41ad18ac721edecf892e8bd5297c1f950fc1ab0836faf3cf07d960f52d76ada",
+  "examples/types/named-results.ents": "ab92a7c409e7b7b2b20dc33ed307f16d44f722e56ad3bc2bbb3d804327e42e95",
   "examples/types/narrowing-casts.ents": "f9d8790d471cb5def6704a9667696ea54df9495731d1a341446ed6bc827762de",
   "examples/types/nested-operands.ents": "a15072ef9d6e4f7be76b362a68cf1729d41d512967f4482a6c64ef5546b577ac",
   "examples/types/optional.ents": "eeeadc68f08d9387d20141661df085b6e9485f8611dea4cce8c14f4e987b2b3e",

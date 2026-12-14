@@ -401,6 +401,25 @@ describe('expression codegen', () => {
       expect(ops('func g(a: u8) -> u32 => a <<< 1')).toEqual(['i32.rotl'])
       expect(ops('func g(a: u32, n: u8) -> u64 => a >>> n')).toEqual(['i64.rotr', 'i64.extend_i32_u', 'i64.extend_i32_u'])
     })
+    test('a register\'s width is decided once, and the walk stops at each value it is computed from', async () => {
+      // (an integer register among float operands is converted where it
+      // stands: no f64.and; a typed constant is worked out in its own
+      // type; an if's branches are each widened; a width-dependent check is
+      // made at the width decided)
+      const src = `func mixed(x: u8, y: f32) -> f64 => (x & 3) + y
+func typed(x: u32) -> u64 => x + (~0:u8)
+func branches(x: u32, p: bool) -> u64 => (if p { x * x } else { x }) + x
+func shifted(x: u8) -> u32 => x << 12
+func added(x: u8) -> u32 => x + 300
+test "mixed" { assert mixed(7, 1.5) == 4.5 }
+test "typed" { assert typed(0) == 255 }
+test "branches" { assert branches(65536, true) == 4295032832 }
+test "shifted" { assert shifted(255) == 1044480 }
+test "added" { assert added(255) == 555 }
+`
+      expect(funcWat('func g(x: u8, y: f32) -> f64 => (x & 3) + y')).not.toContain('f64.and')
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['mixed', 'typed', 'branches', 'shifted', 'added'], failed: [] })
+    })
     test('an if and its branches are a register: each branch flows in, and the use flows back (#485)', () => {
       expect(ops('func g(p: bool, a: u16) -> u32 {\n let v = if p { a } else { 70000 }\n return v\n}')).not.toContain('i64.extend_i32_u')
       expect(ops('func g(p: bool, a: u32, b: u32) -> u64 => if p { a * b } else { b }')).toContain('i64.mul')
