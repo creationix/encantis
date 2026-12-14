@@ -5316,6 +5316,22 @@ describe('inferred variables', () => {
     expect(typecheck(constants).errors).toEqual([])
     expect(typecheck(none).errors.map((e) => e.message)).toEqual(["'v0' takes an i32 and an f32: an integer and a float meet at no type, convert one with 'as'"])
     expect(performance.now() - t0).toBeLessThan(4500)
+    // (a constant on every link: each is solved from its own and those
+    // before it, and the walks before are kept once, not again for each)
+    const lets = Array.from({ length: 1999 }, (_, i) => ` let v${i + 1} = v${i}\n v${i + 1} = ${i + 1}\n`).join('')
+    const each = parse(`func f() -> i32 {\n let v0 = 0\n${lets} return v1999\n}`).module as Parameters<typeof typecheck>[0]
+    const t1 = performance.now()
+    expect(typecheck(each).errors).toEqual([])
+    expect(performance.now() - t1).toBeLessThan(1500)
+  })
+
+  test('a long path through a flow is followed without a call for each step', () => {
+    // (each variable takes from the next, declared after it: a path as long
+    // as the body, which a walk by calls would follow by as many calls)
+    const n = 9000
+    const lets = Array.from({ length: n }, (_, i) => ` let v${i} = x\n`).join('')
+    const steps = Array.from({ length: n - 1 }, (_, i) => ` v${i} = v${i + 1} + x\n`).join('')
+    expect(errs(`func f(x: f32) -> f32 {\n${lets}${steps} return v0\n}`)).toEqual([])
   })
 
   test('what a value is made of flows in, never a guess at its type, and no variable of no type is unsaid', () => {
