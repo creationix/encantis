@@ -493,17 +493,19 @@ export func high(n: i32) -> (t: u32) {
 
   // release() has a try that runs binaryen's rse pass once before -Oz, and
   // keeps it where it is the smallest: this module is 4 bytes smaller with it
-  // (110 bytes against 114, with the binaryen package.json pins). Without the
+  // (114 bytes against 118, with the binaryen package.json pins; its tree is
+  // a many-pointer and a count, so the host's call is not checked, and the
+  // export is the function itself). Without the
   // pass, here a binaryen whose runPasses does nothing, that try is the plain
   // -Oz one. (#172; without the try, release builds of examples/ and lib/
   // are 45 bytes larger.)
   test('--release keeps the try that runs rse first where it is smaller', async () => {
     const source = `export "mem" memory
-type Tree = (kids: []Tree, v: u32)
+type Tree = (kids: [*]Tree, n: u32, v: u32)
 export func depth(t: Tree) -> u32 {
   let deepest: u32 = 0
-  for k in t.kids {
-    deepest = max(deepest, depth(k))
+  for i in t.n {
+    deepest = max(deepest, depth(t.kids[i]))
   }
   return deepest + 1
 }

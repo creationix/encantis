@@ -46,4 +46,12 @@ test "strcmp" {
     assert strcmp("abcde", "ab") == 1
     assert strcmp("", "xyz") == -1
   }
+
+  // A slice of 2^31 + 1 bytes from address 0: one string is empty, so no
+  // byte is read, only the lengths compared.
+  test "a string of 2 GiB or more is after its prefix" {
+    let long: []u8 = (0 as [*]u8, 0x80000001)
+    assert strcmp(long, "") > 0
+    assert strcmp("", long) < 0
+  }
 }

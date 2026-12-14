@@ -1855,19 +1855,7 @@ function callToWat(expr: AST.CallExpr, ctx: CodegenContext): string {
   const sym = ctx.symbols.get(funcName)
 
   const watName = ctx.nameMap.get(funcName) ?? funcName
-  const call = `(call $${watName}${args ? ' ' + args : ''})`
-  // What a host gives back is checked where it comes in (hostChecks)
-  if (sym?.kind === 'func' && sym.host) {
-    const results = RT.tuple(sym.type.returns.map((r) => ({ name: null, type: r.type })))
-    const wasm = typeToWasm(results)
-    // (scratch locals only where something is checked)
-    if (hostChecks(results, wasm.map((_, i) => `t${i}`)).length > 0) {
-      const temps = wasm.map((w) => scratchLocal(ctx, w))
-      const checks = hostChecks(results, temps).join(' ')
-      return `(block (result ${wasm.join(' ')}) ${call} ${[...temps].reverse().map((t) => `(local.set ${t})`).join(' ')} ${checks} ${temps.map((t) => `(local.get ${t})`).join(' ')})`
-    }
-  }
-  return call
+  return `(call $${watName}${args ? ' ' + args : ''})`
 }
 
 // The alignment an address given to the host promises (type-system 5.17):
@@ -1942,35 +1930,51 @@ function hostAddressChecks(type: ResolvedType, at: (i: number) => Slot, from = 0
   return []
 }
 
-// An imported function given addresses the host is promised aligned is
+// An imported function that is given addresses the host is promised
+// aligned, or gives back what is checked where it comes in (hostChecks), is
 // imported under a name of its own, and called through a function of its
-// name that checks them where they cross, and traps on a misaligned one. So
-// every call is checked, however it is reached: a method call, a comptime
-// function parameter, another module's generic.
-function hostWrapper(name: string, params: ResolvedType[], results: string[]): { inner: string; wat: string } | null {
-  const wasm = params.map((p) => typeToWasm(p))
+// name that checks them where they cross, and traps on a misaligned or
+// outside one. So every call is checked, however it is reached: a method
+// call, a comptime function parameter, another module's generic.
+function hostWrapper(name: string, params: ResolvedType[], returns: ResolvedType[]): { inner: string; wat: string } | null {
   const checks: AddressCheck[] = []
   let base = 0
-  for (const [i, p] of params.entries()) {
+  for (const p of params) {
     const from = base
     checks.push(...hostAddressChecks(p, (j) => ({ wat: `(local.get ${from + j})`, wide: false })))
-    base += wasm[i].length
+    base += typeToWasm(p).length
   }
-  if (checks.length === 0) return null
-  // No other name holds a % not followed by two hex digits (unnamedImportWat)
-  const inner = `${name}%host`
-  const flat = wasm.flat()
   const tests = checks.map((c) => [...c.when, `(i32.and ${c.addr} (i32.const ${c.align - 1}))`]
     .reduceRight((then, test) => `(if ${test} (then ${then}))`, '(unreachable)'))
-  return {
-    inner,
-    wat: [
-      `  (func $${name} ${flat.map((w) => `(param ${w})`).join(' ')}${results.length ? ` (result ${results.join(' ')})` : ''}`,
-      ...tests.map((t) => `    ${t}`),
-      `    (call $${inner} ${flat.map((_, i) => `(local.get ${i})`).join(' ')})`,
-      '  )',
-    ].join('\n'),
-  }
+  // No other name holds a % not followed by two hex digits (unnamedImportWat)
+  const inner = `${name}%host`
+  const wat = crossing(name, inner, params, returns, tests, true)
+  return wat ? { inner, wat } : null
+}
+
+// A function `name` of the wasm values of `params` and `returns` that calls
+// `callee` with its parameters and gives back its results: `before` first,
+// on its parameters (the locals 0 on), and, where `checked`, the hostChecks
+// of what it gives back after. Null where it would check nothing.
+function crossing(name: string, callee: string, params: ResolvedType[], returns: ResolvedType[], before: string[], checked: boolean): string | null {
+  const flat = params.flatMap((p) => typeToWasm(p))
+  const results = RT.tuple(returns.map((type) => ({ name: null, type })))
+  const wasm = typeToWasm(results)
+  const locals = wasm.map((_, i) => String(flat.length + i))
+  const after = checked ? hostChecks(results, locals) : []
+  if (before.length === 0 && after.length === 0) return null
+  const call = `(call $${callee} ${flat.map((_, i) => `(local.get ${i})`).join(' ')})`
+  const out = after.length === 0 ? [call] : [
+    call,
+    [...locals].reverse().map((l) => `(local.set ${l})`).join(' '),
+    ...after,
+    locals.map((l) => `(local.get ${l})`).join(' '),
+  ]
+  return [
+    `  (func $${name} ${flat.map((w) => `(param ${w})`).join(' ')}${wasm.length ? ` (result ${wasm.join(' ')})` : ''}${after.length ? ` (local ${wasm.join(' ')})` : ''}`,
+    ...[...before, ...out].map((t) => `    ${t}`),
+    '  )',
+  ].join('\n')
 }
 
 // The registers a captured variable has in the function being emitted: the
@@ -4480,7 +4484,7 @@ function funcToWatOnce(
   // set.
   const tailLocals = namedReturns.flatMap(r => ctx.locals.get(r.name) ?? [])
   // An expression body is the function's result.
-  let body = decl.body.kind === 'ArrowBody' ? bodyToWat(decl.body, ctx, true) : bodyToWat(decl.body, ctx, false, false, tailLocals)
+  const body = decl.body.kind === 'ArrowBody' ? bodyToWat(decl.body, ctx, true) : bodyToWat(decl.body, ctx, false, false, tailLocals)
 
   // Generate epilogue: push named returns onto stack. An expression body's
   // value is the result already.
@@ -4506,17 +4510,10 @@ function funcToWatOnce(
     epilogue = epilogue ? `${epilogue}\n  ${ctx.writesBack}` : ctx.writesBack
   }
 
-  // What a host passes is checked where it comes in (hostChecks; a
-  // parameter with no name by the indices of its wasm values)
-  let index = 0
-  const entry = hostEntered.has(decl) ? paramTypes.flatMap((param) => {
-    const count = typeToWasm(param.type).length
-    const named = param.name ? ctx.params.get(param.name) : undefined
-    const names = named ? named.map((n) => `$${n}`) : Array.from({ length: count }, (_, i) => String(index + i))
-    index += count
-    return hostChecks(param.type, names)
-  }).join('\n  ') : ''
-  if (entry) body = `${entry}\n  ${body}`
+  // What a host passes is checked where it comes in, in the function it
+  // calls, which then calls this one (entryWrapper): a call from inside
+  // checks nothing
+  const entry = hostEntered.has(decl) ? entryWrapper(watName ?? name, paramTypes.map((p) => p.type), funcType.type.returns.map((r) => r.type)) : null
   const localStr = declareUsedLocals([...dedupedLocals, ...(ctx.scratch ?? [])], `${body}\n${epilogue}`, '\n  ')
   const paramsStr = params.join(' ')
   const emitName = watName ?? name
@@ -4524,7 +4521,23 @@ function funcToWatOnce(
   ${localStr}${resultsStart ? `\n  ${resultsStart}` : ''}
   ${body}
   ${epilogue}
-)`
+)${entry ? `\n${entry}` : ''}`
+}
+
+// The function the host calls for an exported function `name` whose
+// parameters are checked where they come in (hostChecks): it checks them,
+// by the indices of their wasm values, and calls the function. Null where
+// nothing is checked, and the host calls the function itself. Its name is
+// the function's and `%entry`, which no other name holds (hostWrapper).
+function entryWrapper(name: string, params: ResolvedType[], returns: ResolvedType[]): string | null {
+  let index = 0
+  const checks = params.flatMap((p) => {
+    const count = typeToWasm(p).length
+    const names = Array.from({ length: count }, (_, i) => String(index + i))
+    index += count
+    return hostChecks(p, names)
+  })
+  return crossing(`${name}%entry`, name, params, returns, checks, false)
 }
 
 // The exported functions, whose parameters come from a host: the entry
@@ -4562,12 +4575,11 @@ function hostChecks(type: ResolvedType, names: string[], kinds: string[] = typeT
       // in locals of the widths they have here (an outer enum's slots may
       // be wider than its own)
       const slots = RT.enumSlots(u)
-      const [tag, wt] = [names[at], kinds[at]]
       const rest = names.slice(at + 1, at + 1 + slots.length)
       const restKinds = kinds.slice(at + 1, at + 1 + slots.length)
       u.variants.forEach((v, k) => {
         const inner = hostChecks(RT.tuple((v.fields ?? []).map((f) => ({ ...f }))), rest, restKinds)
-        if (inner.length > 0) out.push(`(if (${wt}.eq (local.get ${tag}) (${wt}.const ${k})) (then ${inner.join(' ')}))`)
+        if (inner.length > 0) out.push(`(if (i32.eq ${get(at)} (i32.const ${k})) (then ${inner.join(' ')}))`)
       })
       at += 1 + slots.length
       return
@@ -5673,7 +5685,7 @@ function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenC
     const resultsStr = results.length > 0 ? `(result ${results.join(' ')})` : ''
 
     const funcName = watName ?? ctx.nameMap.get(name) ?? name
-    const wrapper = wrappers && !isSourceImport(moduleName) && sym?.kind === 'func' ? hostWrapper(funcName, sym.type.params.map((p) => p.type), results) : null
+    const wrapper = wrappers && !isSourceImport(moduleName) && sym?.kind === 'func' ? hostWrapper(funcName, sym.type.params.map((p) => p.type), sym.type.returns.map((r) => r.type)) : null
     if (wrapper) wrappers?.push(wrapper.wat)
     return `  (import ${watString(moduleName)} ${watString(item.name)} (func $${wrapper?.inner ?? funcName} ${paramsStr} ${resultsStr}))`
   }
@@ -5742,7 +5754,10 @@ function exportToWat(decl: AST.ExportDecl, ctx: CodegenContext): string {
   if (item.kind === 'FuncDecl') {
     const funcName = ctx.funcNames.get(item) ?? item.ident ?? 'anonymous'
     const watName = ctx.nameMap.get(funcName) ?? funcName
-    return `  (export ${watString(name)} (func $${watName}))`
+    // Through the function that checks what the host passes, where there is one
+    const sym = ctx.funcSyms?.get(item) ?? ctx.symbols.get(funcName)
+    const checked = sym?.kind === 'func' && entryWrapper(watName, sym.type.params.map((p) => p.type), []) !== null
+    return `  (export ${watString(name)} (func $${watName}${checked ? '%entry' : ''}))`
   }
 
   if (item.kind === 'GlobalDecl') {
