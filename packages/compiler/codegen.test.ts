@@ -705,7 +705,7 @@ describe('expression codegen', () => {
         if c { return 1 } elif let q = p { return q.* as u32 }
         return 0
       }`)
-      expect(wat).toMatch(/\(if {2}\(local\.get \$c\) \(then \(i32\.const 1\) \(return\)\) \(else \(local\.get \$p_ptr\) \(local\.get \$p_some\)\n\(local\.set \$__iflet_len_\w+\)\n\(local\.set \$__iflet_ptr_\w+\)\n\(if {2}\(local\.get \$__iflet_len_\w+\) \(then \(local\.set \$q \(local\.get \$__iflet_ptr_\w+\)\)/)
+      expect(wat).toMatch(/\(if {2}\(local\.get \$c\) \(then \(i32\.const 1\) \(return\)\) \(else \(local\.set \$__iflet_ptr_\w+ \(local\.get \$p\)\)\n\(if {2}\(local\.get \$__iflet_ptr_\w+\) \(then \(local\.set \$q \(local\.get \$__iflet_ptr_\w+\)\)/)
     })
   })
 })
@@ -940,19 +940,21 @@ export func unknown(p: [*]u8) -> u32 => 1`)
     expect(() => e.in2(0x10001, 0, 1)).toThrow()
     expect(e.packed(0, 13107, 0)).toBe(0)          // 65535 bytes
     expect(() => e.packed(0, 13108, 0)).toThrow()
-    expect(e.opt(-1, -1)).toBe(9)                  // none is not checked
-    expect(e.opt(0, 3)).toBe(3)
-    expect(() => e.opt(0, 0x10000000)).toThrow()
+    expect(e.opt(0, 0x10000000)).toBe(9)           // none, at address 0: not checked
+    expect(e.opt(8, 3)).toBe(3)
+    expect(() => e.opt(8, 0x10000000)).toThrow()
     expect(e.one(0xFFF8)).toBe(1)
     expect(() => e.one(0xFFF9)).toThrow()
+    expect(() => e.one(0)).toThrow()                // a plain pointer is never 0
     expect(e.row(0xFFF0)).toBe(1)
     expect(() => e.row(0xFFF1)).toThrow()
-    expect(e.maybe(0xFFFFFFFF, 0)).toBe(1)         // none: not checked
-    expect(e.maybe(0xFFF8, 1)).toBe(1)
-    expect(() => e.maybe(0xFFF9, 1)).toThrow()
+    expect(e.maybe(0)).toBe(1)                     // none: not checked
+    expect(e.maybe(0xFFF8)).toBe(1)
+    expect(() => e.maybe(0xFFF9)).toThrow()
     expect(e.held(5, 0, 10)).toBe(5)               // a slice inside a struct
     expect(() => e.held(5, 0xFFFF, 2)).toThrow()
     expect(e.unknown(0xFFFFFFFF)).toBe(1)          // a many-pointer has no extent to check
+    expect(() => e.unknown(0)).toThrow()           // but is never 0
   })
 
   test("is checked where an imported function's result comes in", async () => {
@@ -972,34 +974,7 @@ export func n() -> u32 => get().len`), { multi_value: true, bulk_memory: true })
   })
 })
 
-describe('a *[#]T from the host', () => {
-  test('is checked where it comes in: its count and its span lie in memory', async () => {
-    const e = await run(`memory 1
-export func len(s: *[#]u32) -> u32 => 7
-export func opt(s: ?*[#]u32) -> u32 => 1
-export func nul(s: !*[#]u32) -> u32 => 1
-export func put(at: u32, n: u32) {
-  let c = at as *mut u32
-  c.* = n
-}`)
-    e.put(100, 3)
-    expect(e.len(104)).toBe(7)
-    expect(() => e.len(0)).toThrow()               // no room for the count
-    expect(() => e.len(3)).toThrow()
-    expect(() => e.len(70000)).toThrow()           // past the end of memory
-    e.put(100, 0x4000)                             // 64 KiB of elements from 104: past the end
-    expect(() => e.len(104)).toThrow()
-    e.put(100, 0x40000001)                         // a span that wraps 32 bits
-    expect(() => e.len(104)).toThrow()
-    e.put(100, 3)
-    expect(e.opt(0, 0)).toBe(1)                    // none: not checked
-    expect(e.opt(104, 1)).toBe(1)
-    expect(() => e.opt(0, 1)).toThrow()
-    expect(e.nul(0)).toBe(1)                       // 0 is none
-    expect(e.nul(104)).toBe(1)
-    expect(() => e.nul(2)).toThrow()
-  })
-
+describe('a plain pointer from the host', () => {
   test("only at the wasm's own exports: a library's export is called from inside", async () => {
     const { mkdtemp, writeFile } = await import('fs/promises')
     const { tmpdir } = await import('os')
@@ -1008,9 +983,9 @@ export func put(at: u32, n: u32) {
     const { typecheckProgram } = await import('./checker')
     const { programToWat } = await import('./codegen')
     const dir = await mkdtemp(join(tmpdir(), 'ents-'))
-    await writeFile(join(dir, 'lib.ents'), 'export func first(s: *[#]u32) -> u32 => 1\n')
+    await writeFile(join(dir, 'lib.ents'), 'export func first(p: *u32) -> u32 => 1\n')
     const main = join(dir, 'main.ents')
-    await writeFile(main, 'import "./lib" "first" func first(s: *[#]u32) -> u32\ndata xs: *[#]u32 = [1, 2]\nexport func f(s: *[#]u32) -> u32 => first(xs)\n')
+    await writeFile(main, 'import "./lib" "first" func first(p: *u32) -> u32\ndata x = 1:u32\nexport func f(p: *u32) -> u32 => first(x)\n')
     const load = await loadModule(main)
     const check = typecheckProgram(load.modules, main)
     const wat = programToWat(load.modules, check.results, main)
@@ -1115,8 +1090,8 @@ export func peek() -> u32 => (16 as *u32).*`)
   })
 
   test('a range of a constant length tests no bytes', () => {
-    const wat = modWat(`export func f(d: [*]mut u32, s: [*]u32) { d[2..10] = s[..8] }
-export func g(d: [*]mut u32) { d[..1073741823] = 0 }`)
+    const wat = modWat(`func f(d: [*]mut u32, s: [*]u32) { d[2..10] = s[..8] }
+func g(d: [*]mut u32) { d[..1073741823] = 0 }`)
     expect(wat).not.toContain('unreachable')
   })
 
@@ -2867,7 +2842,7 @@ describe('structs in data arrays', () => {
         return three.ptr[0].len * 100 + three.ptr[1].len * 10 + three.ptr[2].len
       }
     `)
-    expect([field(), local(), slices(), mixed(0, 5)]).toEqual([6434852, 3748, 64324, 523])
+    expect([field(), local(), slices(), mixed(8, 5)]).toEqual([6434852, 3748, 64324, 523])
   })
 
   test('a repeat literal of a runtime value is stored when it is reached', async () => {
@@ -3320,7 +3295,7 @@ type List = (next: ?*List, v: u64)
 export func a() -> u32 => sizeof(Pt) + sizeof(*Pt) + sizeof([]u8) + sizeof([4]u32)
 export func b() -> u32 => sizeof([2][3]f32) + sizeof(u8#16) + sizeof((u8, u64)) + sizeof(?*u8)
 export func c() -> u32 => sizeof(List) + sizeof(u512) + sizeof(bool) + sizeof(?[]u8) + sizeof(())
-`)).toEqual([8, 4, 8, 16, 24, 1, 9, 5, 13, 64, 1, 8, 0])
+`)).toEqual([8, 4, 8, 16, 24, 1, 9, 4, 12, 64, 1, 8, 0])
   })
 })
 
@@ -4441,7 +4416,7 @@ describe('the address of an element, where a pointer is expected', () => {
       }
     `)
     expect(x.shared(64)).toBe(254321)
-    expect(x.generic(64)).toBe(171208)
+    expect(x.generic(64)).toBe(161208)
     expect(x.method(64)).toBe(25)
   })
 
@@ -4468,9 +4443,9 @@ describe('the address of an element, where a pointer is expected', () => {
       }
     `)
     expect(x.next_at(64)).toBe(68)
-    // next is a ?*Node, its address and a flag: five bytes
-    expect(x.items_at(64)).toBe(73)
-    expect(x.many_at(64)).toBe(81)
+    // next is a ?*Node, one word: four bytes
+    expect(x.items_at(64)).toBe(72)
+    expect(x.many_at(64)).toBe(80)
     expect(x.slot_at(100, 3)).toBe(112)
     expect(x.through_at(40)).toBe(40)
     expect(x.row_at(200)).toBe(204)        // row 1, 4 bytes on

@@ -457,8 +457,8 @@ describe('the grammar', () => {
 
   test('a near miss of a bracket form of before is the syntax error it was', () => {
     const expected = (text: string) => parse(`func f(p: ${text}) -> u32 => 0`).errors.map((e) => e.message.split('\n').find((l) => l.includes('Expected')))
-    expect(expected('[*:0]u8')).toEqual(['Expected "#", "!", or a digit'])
-    expect(expected('[*!]u8')).toEqual(['Expected "#", "!", or a digit'])
+    expect(expected('[*:0]u8')).toEqual(['Expected "!" or a digit'])
+    expect(expected('[*!]u8')).toEqual(['Expected "!" or a digit'])
     expect(expected('*[!u8]')).toEqual(['Expected "]"'])
     expect(expected('[!:u8]')).toEqual(['Expected "]"'])
   })

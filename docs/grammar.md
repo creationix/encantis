@@ -154,7 +154,7 @@ noneLiteral = "none"
 literal     = numberLiteral | stringLiteral | codepointLiteral | boolLiteral | noneLiteral
 ```
 
-`none` is the none of every optional (`?*T`, `!*T`, `?[]T`), its type given by where it is used (reference 2.5). It is a keyword, so it names nothing else.
+`none` is the none of every optional (`?*T`, `?[]T`), its type given by where it is used (reference 2.5). It is a keyword, so it names nothing else.
 
 ---
 

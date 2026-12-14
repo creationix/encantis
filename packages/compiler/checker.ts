@@ -7540,17 +7540,7 @@ class CheckContext {
         }
       }
     }
-    const type = this.checkExprInner(expr, expected, errorContext)
-    const want = unwrap(expected)
-    const got = this.exprTypes.get(expr) ?? type
-    const plain = unwrap(got)
-    // A literal laid out for a ?*T is its plain address
-    const literal = ungrouped(expr)
-    const laidOut = this.isDataLiteralExpr(literal) || writtenMut(literal) || (literal.kind === 'UnaryExpr' && literal.op === '&' && this.isDataLiteralExpr(ungrouped(literal.operand)))
-    if (want.kind === 'pointer' && want.optional && plain.kind === 'pointer' && plain.optional && laidOut && literal === expr) {
-      this.exprTypes.set(expr, unwrapOptional(got))
-    }
-    return type
+    return this.checkExprInner(expr, expected, errorContext)
   }
 
   private checkExprInner(expr: AST.Expr, expected: ResolvedType, errorContext?: string): ResolvedType {
@@ -8029,7 +8019,7 @@ class CheckContext {
       : t.kind === 'array' ? this.peelArraySize(t)
       : type
     // Behind a pointer a string among numbers is their bytes, as in an
-    // array literal: in a repeat too (["ab"; 2] for a *[#]u16 is refused).
+    // array literal: in a repeat too (["ab"; 2] for a *[!]u16 is refused).
     // A row in place counts its own elements.
     const innerCounted = t.kind === 'slice' ? countedElement(inner)
       : t.kind === 'pointer' ? (pointee ? countedElement(inner) : null)
@@ -8069,9 +8059,9 @@ class CheckContext {
       this.error(e.span.start, `${prefix}cannot assign a string literal to ${typeToString(type)} — a string is bytes ([]u8); write the ${elements} elements as an array literal`)
       return
     }
-    // A string for elements of no fixed number (*[!]u16, *[#]u16, [*]u16)
-    // is that string's bytes as elements, so they make whole elements: "abc"
-    // is no u16s, and a *[#]'s count counts them.
+    // A string for elements of no fixed number (*[!]u16, [*]u16) is that
+    // string's bytes as elements, so they make whole elements: "abc" is no
+    // u16s.
     const width = array && !fixed ? byteSize(array.element) : null
     if (string !== null && width && width > 1 && string % width !== 0) {
       this.error(e.span.start, `${prefix}cannot assign a string of ${string} byte${string === 1 ? '' : 's'} to ${typeToString(type)}: it is no whole number of ${typeToString(array!.element)} elements`)
@@ -9330,7 +9320,7 @@ class CheckContext {
       this.exprTypes.set(expr, expected)
       return expected
     }
-    this.error(expr.span.start, `${prefix}cannot assign none to ${typeToString(expected)}: only an optional (?*T, !*T, ?[]T) has a none`)
+    this.error(expr.span.start, `${prefix}cannot assign none to ${typeToString(expected)}: only an optional (?*T, ?[]T) has a none`)
     this.exprTypes.set(expr, RECOVERY)
     return RECOVERY
   }
@@ -10239,9 +10229,6 @@ class CheckContext {
     const grouped = groupedExpr(expr)
     if (to.kind === 'primitive' && isComptimeNumber(from)) {
       this.typeConstant(expr, expected, actual)
-    } else if (to.kind === 'pointer' && to.optional && from.kind === 'pointer' && !from.optional) {
-      // A ?*T is its address and a flag: a *T or a !*T gains the flag.
-      this.coercions.set(expr, expected)
     } else if (to.kind === 'primitive' && from.kind === 'primitive') {
       if (from.name !== to.name) {
         this.exprTypes.set(expr, actual)
@@ -11587,14 +11574,6 @@ class CheckContext {
     const type = this.unifyTypes(own.length > 0 ? own : types)
     const literal = (t: ResolvedType) => t.kind === 'comptime_array' || t.kind === 'comptime_list'
     if (!types.some((t) => isComptimeNumber(unwrap(t))) && types.every((t) => literal(unwrap(t)) || typeAssignable(type, t))) {
-      // A plain pointer among ?*Ts gains its flag, wherever it stands
-      const u = unwrap(type)
-      if (u.kind === 'pointer' && u.optional) {
-        for (const [i, element] of elements.entries()) {
-          const t = unwrap(types[i])
-          if (t.kind === 'pointer' && !t.optional) this.coerce(element, types[i], type)
-        }
-      }
       return type
     }
     // Elements with no one type are that one error, and nothing more is
@@ -16286,8 +16265,8 @@ const CHECKED_THROUGH = new Set<string>(['IndexExpr', 'SliceExpr', 'GroupExpr', 
 
 // The plain pointer a type holds by value, where its zero would have to be
 // one: itself, a field, an element of an array held in registers, or a part
-// of an enum's first variant (its zero). Null where it holds none: a ?*T, a
-// !*T and a slice have a zero of their own.
+// of an enum's first variant (its zero). Null where it holds none: a ?*T
+// and a slice have a zero of their own.
 function plainPointerIn(t: ResolvedType, seen = new Set<ResolvedType>()): ResolvedType | null {
   const u = unwrap(t)
   if (seen.has(u)) return null
@@ -17490,9 +17469,8 @@ export function isNoneLiteral(expr: AST.Expr): boolean {
 function sameRepresentation(from: ResolvedType, to: ResolvedType): boolean {
   const a = unwrap(from)
   const b = unwrap(to)
-  // A slice is two values, a pointer to an array one, a ?*T two
+  // A slice is two values, a pointer one
   if ((a.kind === 'slice') !== (b.kind === 'slice')) return false
-  if (a.kind === 'pointer' && b.kind === 'pointer' && !!a.optional !== !!b.optional) return false
   if (a.kind === 'primitive' && b.kind === 'primitive') return representation(a) === representation(b)
   if (a.kind === 'tuple' && b.kind === 'tuple') {
     return a.fields.every((f, i) => b.fields[i] !== undefined && sameRepresentation(f.type, b.fields[i].type))

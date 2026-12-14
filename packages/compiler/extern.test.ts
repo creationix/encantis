@@ -283,12 +283,12 @@ export func wide() -> u32 => take(Wide(9))`,
     expect((exports.wide as () => number)()).toBe(5)
   })
 
-  test('a ?*E none is not checked, whatever its address word holds', async () => {
+  test('a ?*E none goes to the host as 0, and is not checked', async () => {
     const exports = await program({
       'main.ents': `type E = extern (x: u32)
 import "host" "take" func take(p: ?*E) -> u32
 export func f(at: u32) -> u32 => take(none) + take(at as *E)`,
-    }, { take: (p: number, flag: number) => (flag ? p : 1) })
+    }, { take: (p: number) => p || 1 })
     expect((exports.f as (at: number) => number)(8)).toBe(9)
     expect(() => (exports.f as (at: number) => number)(9)).toThrow()
   })

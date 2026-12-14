@@ -56,8 +56,6 @@ const BUILTIN_SIGNATURES: Record<string, ResolvedType> = {
   // A terminated array scanned for its zero: its length, or the slice of it
   cstr_len: func([{ name: 'z', type: pointer(array(primitive('u8'), ['!'])) }], [{ name: null, type: primitive('u32') }]),
   cstr: func([{ name: 'z', type: pointer(array(primitive('u8'), ['!'])) }], [{ name: null, type: slice(primitive('u8')) }]),
-
-  // A pointer as a !*T, trapping at the address 0
 }
 
 // Build a simplified expression string for hover hints

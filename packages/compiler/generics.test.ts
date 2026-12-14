@@ -151,7 +151,7 @@ export func h(x: u64) -> u8 => wrap(x)`
       'wrap<u64>',
     ])
     const instance = await WebAssembly.instantiate(await WebAssembly.compile(await wasmOfSource(source)))
-    expect((instance.exports.g as () => number)()).toBe(8 + 5 + 9)
+    expect((instance.exports.g as () => number)()).toBe(8 + 4 + 9)
     expect((instance.exports.h as (x: bigint) => number)(5n)).toBe(1)
   })
 
@@ -630,7 +630,7 @@ export func b(p: *Link) -> u32 => val(p)
 export func c(p: *Node) -> u32 => val(Link, p)
 export func d(p: *Link) -> u32 => val(Node, p)`
     expect(instancesOf(source)).toEqual(['val<<next:?*@0|v:i32>>'])
-    expect([(await run(source)).a(0), (await run(source)).d(0)]).toEqual([9, 9])
+    expect([(await run(source)).a(8), (await run(source)).d(8)]).toEqual([8, 8])
   })
 
   test('the same recursive struct written twice is accepted in either order', () => {
@@ -1613,7 +1613,7 @@ describe('zero cost', () => {
   })
 
   test('a larger program is the module written by hand, byte for byte', async () => {
-    expect(await expectSameWasm(Z1_GENERIC, Z1_BY_HAND)).toHaveLength(625)
+    expect(await expectSameWasm(Z1_GENERIC, Z1_BY_HAND)).toHaveLength(633)
   })
 
   test('data literals in a generic body are laid out as in the functions written by hand', async () => {

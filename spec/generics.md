@@ -1365,14 +1365,13 @@ type Later = bool
 'Box' needs T: num, and Later is not num
 ```
 
-A shift by a count of a type parameter has its value's type, as a shift by any integer count does: a constant shifted takes the type its place gives it, and a value keeps its own; and a terminated or counted array may hold a type parameter.
+A shift by a count of a type parameter has its value's type, as a shift by any integer count does: a constant shifted takes the type its place gives it, and a value keeps its own; and a terminated array may hold a type parameter.
 
 ```ents
 func h(comptime T: int, n: T) -> u32 => 1 << n
 func b(comptime T: int, n: T) -> T => (1 << n) + n
 func w(comptime T: int, x: u64, n: T) -> u64 => (x << n) + (x << (8 as T))
 func z(comptime T: int, p: *[!]T) -> u32 => cstr_len(p)
-func c(comptime T: num, p: *[#]T) -> u32 => p.len
 func o(comptime T: int, n: T, x: u32) -> u32 => x | (1 << n)
 
 export func e(n: u8, x: u64) -> u64 => (h(n) as u64) + (b(n) as u64) + w(x, n) + (o(n, 1) as u64)
