@@ -58,7 +58,6 @@ const BUILTIN_SIGNATURES: Record<string, ResolvedType> = {
   cstr: func([{ name: 'z', type: pointer(array(primitive('u8'), ['!'])) }], [{ name: null, type: slice(primitive('u8')) }]),
 
   // A pointer as a !*T, trapping at the address 0
-  nullable: func([{ name: 'p', type: pointer(primitive('u8')) }], [{ name: null, type: pointer(primitive('u8'), false, false, true) }]),
 }
 
 // Build a simplified expression string for hover hints

@@ -37,7 +37,7 @@ export function astToResolved(ast: AST.Type): ResolvedType {
       return primitive(ast.name)
 
     case 'PointerType':
-      return pointer(astToResolved(ast.pointee), ast.mutable, ast.optional, ast.nullable)
+      return pointer(astToResolved(ast.pointee), ast.mutable, ast.optional)
 
     case 'IndexedType': {
       const element = astToResolved(ast.element)
@@ -46,7 +46,6 @@ export function astToResolved(ast: AST.Type): ResolvedType {
       if (ast.manyPointer) {
         const many = manyPointer(element, ast.mutable)
         if (ast.optional) many.optional = true
-        if (ast.nullable) many.nullable = true
         return many
       }
 
@@ -62,9 +61,9 @@ export function astToResolved(ast: AST.Type): ResolvedType {
       if (ast.size === 'expr') throw new Error(`an array length written as an expression cannot be resolved without context`)
       if (ast.size !== null) sizes.push(ast.size)
 
-      // Add framing specifiers (! for terminated, # for counted)
+      // Add framing specifiers (! for terminated)
       for (const spec of ast.specifiers) {
-        sizes.push(spec.kind === 'null' ? '!' : '#')
+        sizes.push('!')
       }
 
       return array(element, sizes.length > 0 ? sizes : null)

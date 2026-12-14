@@ -39,7 +39,6 @@ export const BUILTIN_SIGNATURES: Record<string, string> = {
   popcnt: 'builtin popcnt(x: i32) -> u8',
   mul_hi: 'builtin mul_hi(a: u64, b: u64) -> u64',
   // Pointers
-  nullable: 'builtin nullable(p: *T) -> !*T',
   cstr_len: 'builtin cstr_len(z: *[!]T) -> u32',
   cstr: 'builtin cstr(z: *[!]T) -> []T',
 };
@@ -48,7 +47,6 @@ export const BUILTIN_SIGNATURES: Record<string, string> = {
 export const BUILTIN_DOCS: Record<string, string> = {
   sizeof: 'Returns the byte size of a type at compile time.',
   view: 'The memory a pointer or slice reaches seen as elements of T, a type of numbers, keeping its extent.',
-  nullable: 'A !*T of a *T or a ?*T: none stays none, and an address of 0 traps.',
   cstr_len: 'The length of a terminated array: the elements before its first zero, found by a scan.',
   cstr: 'The slice of a terminated array: its address and the length a scan finds.',
   sqrt: 'Square root (f32/f64).',
