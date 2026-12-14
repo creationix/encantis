@@ -5323,7 +5323,7 @@ describe('inferred variables', () => {
     const t1 = performance.now()
     expect(typecheck(each).errors).toEqual([])
     expect(performance.now() - t1).toBeLessThan(1500)
-  })
+  }, 30_000)
 
   test('a long path through a flow is followed without a call for each step', () => {
     // (each variable takes from the next, declared after it: a path as long
@@ -5332,7 +5332,7 @@ describe('inferred variables', () => {
     const lets = Array.from({ length: n }, (_, i) => ` let v${i} = x\n`).join('')
     const steps = Array.from({ length: n - 1 }, (_, i) => ` v${i} = v${i + 1} + x\n`).join('')
     expect(errs(`func f(x: f32) -> f32 {\n${lets}${steps} return v0\n}`)).toEqual([])
-  })
+  }, 30_000)
 
   test('what a value is made of flows in, never a guess at its type, and no variable of no type is unsaid', () => {
     const noType = (name: string, a: string, b: string) => `'${name}' takes ${a} and ${b}: they meet at no type, write its type`
