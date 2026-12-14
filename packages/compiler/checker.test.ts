@@ -2481,6 +2481,12 @@ describe('operand types', () => {
   test('an index is an integer of at most 32 bits', () => {
     expect(errs(`func f(p: [*]i32, i: i64) -> i32 => p[i]`)).toEqual(['an index must be an integer of at most 32 bits, not i64'])
     expect(errs(`func f(p: [*]i32, i: u8) -> i32 => p[i]`)).toEqual([])
+    // An i32 and a u32 meet at an i64, which no index is: nothing fits both
+    const sum = `global w: [*]mut i32 = 0 as [*]mut i32\nfunc f(out: i32, n: u32) -> i32 {\n let s = 0\n for j in n { s += w[out + j] }\n return s\n}`
+    expect(errs(sum)).toEqual(["'out + j' needs i64 to hold i32 and u32, but an index is at most 32 bits: cast one of them"])
+    expect(errs(`func f(p: []u8, a: i32, b: u32) -> []u8 => p[(a + b)..]`)).toEqual(["'a + b' needs i64 to hold i32 and u32, but a range bound is at most 32 bits: cast one of them"])
+    expect(errs(`func f(a: i32, b: u32) { for i in a * b {} }`)).toEqual(["'a * b' needs i64 to hold i32 and u32, but a loop count is at most 32 bits: cast one of them"])
+    expect(errs(`func f(p: [*]i32, a: i32, b: u32) -> i32 => p[a + (b as i32)]`)).toEqual([])
   })
 
   test('casts convert between numbers, bools and addresses', () => {
@@ -4419,7 +4425,7 @@ describe('elif let', () => {
     expect(errs('func f(c: bool, p: ?*u8) -> u8 => if c { 1 } elif let q = p { q.* } else { 300 }')).toEqual(['cannot assign int(300) to u8'])
     // With no type given, the branches settle on one type together, as an elif's do.
     expect(errs('func f(c: bool, p: ?*u32) -> i64 {\n let r = if c { 1:u8 } elif let v = p { v.* } else { 5000000000 }\n return r\n}')).toEqual([])
-    expect(errs('func f(c: bool, p: ?*u32) -> u32 {\n let r = if c { 1:u8 } elif let v = p { v.* } else { 5000000000 }\n return r\n}')).toEqual(['cannot assign i64 to u32'])
+    expect(errs('func f(c: bool, p: ?*u32) -> u32 {\n let r = if c { 1:u8 } elif let v = p { v.* } else { 5000000000 }\n return r\n}')).toEqual(['cannot assign u64 to u32'])
     expect(errs('func f(c: bool, p: ?*u32, xs: []i32) -> u32 {\n let v = if c { xs } elif let q = p { &[1] } else { &[] }\n return v.len\n}')).toEqual([])
     expect(errs('func f(c: bool, p: ?*u32, x: i32) -> u32 {\n let v = if c { 1 } elif let q = p { q.* } else { x }\n return 0\n}'))
       .toEqual(['branches have different types: i32 and u32 (cast one explicitly)'])
@@ -5197,11 +5203,18 @@ describe('inferred variables', () => {
     const float = (lines: string[]) => errs(`func f(y: f64) -> f64 {\n let n = 1\n ${lines.join('\n ')}\n return s\n}`)
     expect(float(['let k: u8 = n', 'let s = n + y'])).toEqual(["'n' goes to a u8 and an f64: an integer and a float meet at no type, convert one with 'as'"])
     expect(float(['let s = n + y', 'let k: u8 = n'])).toEqual(["'n' goes to an f64 and a u8: an integer and a float meet at no type, convert one with 'as'"])
-    // (a variable of a typed value is of that type: what an operator
-    // computed from it is used as, and the typed operands it meets, are
-    // widened to where they stand)
+    // (a variable of a typed value is a register too: of the type what an
+    // operator computed from it is used as, #498; a typed operand it meets
+    // in a comparison is no use, and is widened where it stands)
     expect(typeOf('func f(x: u8, b: u64) -> bool {\n let a = x\n return a < b\n}', 'a')).toBe('u8')
-    expect(typeOf('func f(x: u8) -> i32 {\n let a = x\n let s = a + 1\n return s\n}', 'a')).toBe('u8')
+    expect(typeOf('func f(x: u8) -> i32 {\n let a = x\n let s = a + 1\n return s\n}', 'a')).toBe('i32')
+    // (an if is a register: its branches flow in each by itself, #485)
+    expect(typeOf('func f(p: bool, a: u16) -> u32 {\n let v = if p { a } else { 70000 }\n return v\n}', 'v')).toBe('u32')
+    expect(typeOf('func f(p: bool, a: u16) -> bool {\n let v = if p { a } else { 70000 }\n return v > 0\n}', 'v')).toBe('u32')
+    // (an index, a range's bound and a count cap a register at 32 bits of
+    // its signedness, #498, and widen none: a u8 index stays a u8)
+    expect(typeOf('func f(xs: []u8, count: u64) -> u64 {\n let left = xs.len\n let _ = xs[..left]\n return count + left\n}', 'left')).toBe('u32')
+    expect(typeOf('func f(xs: *[16]u8, b: u8) -> u8 {\n let i = b\n return xs[i >> 4]\n}', 'i')).toBe('u8')
   })
 
   test('a use too narrow for what flows in is refused there, as if the type were written', () => {
@@ -5245,9 +5258,10 @@ describe('inferred variables', () => {
     for (const order of [['let v1 = 100000', 'let v2 = 200'], ['let v2 = 200', 'let v1 = 100000']]) {
       expect([typeOf(sites(order[0], order[1]), 'v1'), typeOf(sites(order[0], order[1]), 'v2')]).toEqual(['i32', 'u16'])
     }
-    // (an operator meets an integer type and a float at the float, as written)
+    // (an operator meets an integer type and a float at the float, as
+    // written; v0 / 3.0 is used as an f64, and so is v0, a register)
     const floats = (first: string, second: string) => `func f(x: f32, a: u8) -> f64 {\n ${first}\n ${second}\n v0 = v1\n v0 += a\n v0 += 2.0\n return v0 / 3.0\n}`
-    expect([typeOf(floats('let v0 = 1', 'let v1 = x'), 'v0'), typeOf(floats('let v1 = x', 'let v0 = 1'), 'v0')]).toEqual(['f32', 'f32'])
+    expect([typeOf(floats('let v0 = 1', 'let v1 = x'), 'v0'), typeOf(floats('let v1 = x', 'let v0 = 1'), 'v0')]).toEqual(['f64', 'f64'])
     // (the least type that holds both, through a cycle of copies too)
     expect(typeOf('func f(s: i8, b: u8) -> bool {\n let v = s\n let w = b\n v = w\n w = v\n return w > 0\n}', 'w')).toBe('i16')
     expect(typeOf('func f(a: u32, b: i32) -> bool {\n let v = a\n v += b\n return v > 0\n}', 'v')).toBe('i64')
@@ -5258,7 +5272,9 @@ describe('inferred variables', () => {
     // cycle of no type it is in says so)
     const id = 'func id(comptime T: type, v: T) -> T => v\n'
     const loops = errs(`${id}export func f(d: u32, h: u64) -> u32 {\n let hits: u32 = 0\n let v0 = 5000000000\n let v1 = d\n let v3 = v1\n let v4 = h\n let r3 = v3.id()\n if r3 > v0 { hits += 1 }\n let t4: i32 = v1\n loop {\n v1 += v4\n if v3 > v1 { break }\n }\n loop {\n v1 += v0\n if v3 > v1 { break }\n }\n return hits\n}`)
-    expect(loops).toEqual(["'v1' takes a u64 and an i64: they meet at no type, write its type"])
+    // (v4 is a register used as v1 is, which goes to an i32: it is said
+    // there, where it starts)
+    expect(loops).toEqual(["'v4' takes a u64, but goes to an i32: they meet at no type, write its type"])
   })
 
   test('the body is checked last with each variable of its solved type, as if written: that check is its verdict', () => {
@@ -5459,8 +5475,8 @@ describe('inferred variables', () => {
     expect(typeOf('func s(x: i64) {}\nfunc f(x: u8) -> u64 {\n let t = x\n t += x\n s(t)\n return t\n}', 't')).toBe('u32')
   })
 
-  test('a compound assignment carries no bound back to what is added', () => {
-    expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n t += x\n let r = 0\n r += t\n return r\n}', 't')).toBe('u8')
+  test('a compound assignment carries its use back to what is added, as r = r + t does', () => {
+    expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n t += x\n let r = 0\n r += t\n return r\n}', 't')).toBe('i32')
   })
 
   test('a variable given to a generic is its whole-function type; a receiver is fixed where the call stands', () => {
@@ -5499,8 +5515,10 @@ describe('inferred variables', () => {
     expect(typeAt(checkModule(src), src.indexOf('(t, _)') + 1)).toBe('u8')
   })
 
-  test('a compound assignment into a typed place gives its operand no bound', () => {
-    expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n t += x\n let r: i32 = 0\n r += t\n return r\n}', 't')).toBe('u8')
+  test('a compound assignment into a typed place gives its operand its type, as a use', () => {
+    expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n t += x\n let r: i32 = 0\n r += t\n return r\n}', 't')).toBe('i32')
+    // (and caps it: seen |= v with seen: u8 keeps v a u8, used as a u32 too)
+    expect(typeOf('func f(p: *[4]u8, k: u32) -> u32 {\n let bits: u32 = 0\n let seen: u8 = 0\n let v = p[k & 3]\n seen |= v\n bits = (bits << 6) | v\n return bits + seen\n}', 'v')).toBe('u8')
   })
 
   test('a tuple a named-result body ends in gives each variable its result', () => {

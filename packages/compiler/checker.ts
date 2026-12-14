@@ -5348,6 +5348,7 @@ class CheckContext {
         // *[N]T: one in registers is no loop's.
         const iterated = this.reachInPlace(stmt.iterable, this.inferExpr(stmt.iterable))
         const iterableType = unwrap(this.resolvedFirst(stmt.iterable.span.start, iterated, 'iterate over'))
+        this.boundUse(stmt.iterable, iterableType)
         // Determine element type from iterable
         let elemType: ResolvedType = primitive('u32') // default: unsigned index
         // The index of an element loop: a u32#N over a *[N]T (#230), which
@@ -5399,7 +5400,7 @@ class CheckContext {
           elemType = RECOVERY
         } else if (!isInteger(iterableType) || (byteSize(iterableType) ?? 8) > 4) {
           // The loop variable is a u32 compared with the count.
-          this.error(stmt.iterable.span.start, `a loop count must be an integer of at most 32 bits, not ${typeToString(iterableType)}`)
+          this.error(stmt.iterable.span.start, this.tooWide(stmt.iterable, iterableType, 'a loop count') ?? `a loop count must be an integer of at most 32 bits, not ${typeToString(iterableType)}`)
         }
         // The value of each element is held by value in the variable; with
         // &, its address is, as &xs[i] is: writable where the sequence is,
@@ -5538,9 +5539,9 @@ class CheckContext {
     const into = SHIFT_OPS.has(op) ? null : this.flowVarOf(stmt.target)
     if (into) this.flowAssign(into, stmt.value, targetType, true)
     else {
-      // (an operand of the operator: no typed site for a variable, but the
-      // type a variable of constants meets)
-      if (this.flow && this.looking === 0) this.operandBound(stmt.value, targetType)
+      // (`x op= e` is `x = x op e`: the operator's register is of x's type,
+      // a use of what it is computed from, as at any typed site)
+      if (this.flow && this.looking === 0 && plainNumber(targetType)) for (const u of this.leavesOf(stmt.value).vars) u.operands.push({ type: stripMax(targetType), at: stmt.value.span.start })
       for (const end of branchTails(stmt.value)) this.noBounds.add(ungrouped(end))
       this.noBounds.add(ungrouped(stmt.value))
       this.checkExpr(stmt.value, targetType)
@@ -5789,7 +5790,7 @@ class CheckContext {
   private operandBound(side: AST.Expr, other: ResolvedType, otherExpr?: AST.Expr | FlowVar): void {
     if (other === RECOVERY || !plainNumber(other) || isComptimeNumber(unwrap(other))) return
     const others = !otherExpr ? [] : 'lits' in otherExpr ? [otherExpr] : this.leavesOf(otherExpr).vars
-    for (const v of this.leavesOf(side).vars) if (!others.includes(v)) v.operands.push({ type: stripMax(other), at: side.span.start })
+    for (const v of this.leavesOf(side).vars) if (!others.includes(v)) v.operands.push({ type: stripMax(other), at: side.span.start, met: true })
   }
 
   // What a value is computed from in its own type: the inferred variables,
@@ -5886,13 +5887,16 @@ class CheckContext {
     }
     const leaves = this.leavesOf(value)
     const tails = e.kind === 'IfExpr' ? branchTails(e) : []
-    if (!op && leaves.vars.length > 0 && tails.length > 0 && !tails.includes(e)) {
+    if (!op && tails.length > 0 && !tails.includes(e)) {
+      // Each branch flows in by itself, an if being a register (§3.3): a
+      // constant as it is, with its steps (one of a type of its own, 1:u64,
+      // is a typed value), and an integer of an if that is a float as that
+      // float, which it is converted to where it stands
       for (const tail of tails) {
-        // (a constant of a type of its own, 1:u64, is a typed value)
+        const parts = this.leavesOf(tail)
         const typed = this.exprTypes.get(ungrouped(tail))
-        const constant = this.leavesOf(tail).vars.length === 0 && (!typed || isComptimeNumber(unwrap(typed))) ? this.evalComptimeExpr(tail) : null
-        const own = constant?.kind === 'int' ? comptimeInt(constant.value) : constant?.kind === 'float' ? comptimeFloat(constant.value) : this.exprTypes.get(ungrouped(tail))
-        if (own) this.flowInto(v, tail, own)
+        const mine = parts.vars.length + parts.typed.length === 0 ? this.peek(tail) : typed && isInteger(unwrap(typed)) && isFloat(unwrap(own)) ? own : typed
+        if (mine) this.flowInto(v, tail, mine)
       }
       return
     }
@@ -5959,12 +5963,12 @@ class CheckContext {
   // Where a variable is given at a typed site: an upper bound on its type.
   // Gives true where its type does not fit: the check that settles the body
   // says so, if it still does not, in place of the error the site gives.
-  private flowOut(expr: AST.Expr, expected: ResolvedType): boolean {
+  private flowOut(expr: AST.Expr, expected: ResolvedType, cap = false): boolean {
     // (given to a generic it is no typed site: it is the type it settles
     // on there too, which may decide a type parameter)
     if (this.noBounds.has(ungrouped(expr)) || !plainNumber(expected) || expected === RECOVERY) return false
     const v = this.flowVarOf(expr)
-    const bound = { type: stripMax(expected), at: expr.span.start }
+    const bound: FlowBound = { type: stripMax(expected), at: expr.span.start, ...(cap && { cap }) }
     // (a value computed from variables bounds those of constants, where
     // they fit it: `f(v + 1)`; an if's branches are checked at the site
     // each by itself)
@@ -11433,17 +11437,36 @@ class CheckContext {
   private inferIndexValue(index: AST.Expr, what = 'an index'): ResolvedType {
     const type = this.inferExpr(index)
     const t = unwrap(type)
+    this.boundUse(index, t)
     if (t.kind === 'comptime_int' && t.bits) {
       // A bit pattern is the u32 it stands for: ~4294967280 is 15.
       this.checkExpr(index, primitive('u32'))
     } else if (t.kind === 'comptime_int') {
       this.coerce(index, type, addressType(t))
     } else if (!isInteger(t) || (byteSize(t) ?? 8) > 4) {
-      this.error(index.span.start, `${what} must be an integer of at most 32 bits, not ${typeToString(type)}`)
+      this.error(index.span.start, this.tooWide(index, type, what) ?? `${what} must be an integer of at most 32 bits, not ${typeToString(type)}`)
       // Refused: whether it is in range is not asked as well
       return RECOVERY
     }
     return type
+  }
+
+  // An operator of operands of at most 32 bits whose value is wider, as an
+  // i32 and a u32 meet at an i64, where an index, a bound or a count is
+  // at most 32 bits: nothing fits both (`'out + j' needs i64 to hold i32
+  // and u32, but an index is at most 32 bits: cast one of them`)
+  private tooWide(expr: AST.Expr, type: ResolvedType, what = 'an index'): string | null {
+    const e = ungrouped(expr)
+    if (e.kind !== 'BinaryExpr' || !registerOperands(e) || !isInteger(unwrap(type))) return null
+    const own = [e.left, e.right].map((o) => stripMax(unwrap(this.peek(o))))
+    if (!own.every((o) => o.kind === 'primitive' && isInteger(o) && (byteSize(o) ?? 8) <= 4) || typeEquals(own[0], own[1])) return null
+    return `'${this.textOf(e)}' needs ${typeToString(type)} to hold ${typeToString(own[0])} and ${typeToString(own[1])}, but ${what} is at most 32 bits: cast one of them`
+  }
+
+  // An index, a range's bound and a count are typed uses (§3.3): an
+  // integer of 32 bits of its own signedness
+  private boundUse(expr: AST.Expr, t: ResolvedType): void {
+    if (this.flow && t.kind === 'primitive' && isInteger(t)) this.flowOut(expr, primitive(isSigned(t) ? 'i32' : 'u32'), true)
   }
 
   // A write to an element whose index isn't known to be in range, whatever
@@ -15683,6 +15706,8 @@ function exprText(expr: AST.Expr): string | null {
       const args = expr.args.map((a) => (a.value === null ? `${a.name}:` : all([a.name === null ? '' : `${a.name}: `, exprText(a.value)])))
       return all([exprText(expr.callee), '(', ...args.flatMap((a, i) => (i === 0 ? [a] : [', ', a])), ')'])
     }
+    case 'BinaryExpr':
+      return all([exprText(expr.left), ` ${expr.op} `, exprText(expr.right)])
     default:
       return null
   }
@@ -16389,7 +16414,10 @@ export const blockWork = { ended: 0, walked: 0 }
 // What flows into and out of the variables of one function body whose
 // type is inferred (type-system.md §5.2, §5.14, §5.15): a `let` with no
 // type that holds a number. Each is known by the offset of its name.
-type FlowBound = { type: ResolvedType; at: number }
+// (`cap`: an index, a range's bound or a count, which bounds a register but
+// widens none: a u8 used as an index stays a u8; `met`: the type of an
+// operand it meets, a use of a variable that holds only constants)
+type FlowBound = { type: ResolvedType; at: number; cap?: true; met?: true }
 type FlowVar = {
   name: string
   at: number
@@ -16415,7 +16443,7 @@ type FlowVar = {
   from: { v: number; at: number }[]
   // The types of the operands it meets (`i < n`), an inferred one's as it
   // is checked, and of the typed sites of values computed from it
-  // (`f(v + 1)`): uses too, of a variable that holds only constants
+  // (`f(v + 1)`): uses too
   operands: FlowBound[]
   // A refused value flows into it, of no one type: nothing more is said
   // of it
@@ -16665,8 +16693,8 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   }
   // The variables a typed value flows into: the others hold only constants
   const typed = reaching((u) => u.lows.length > 0 || !!u.refused || (u.terms ?? []).some((t) => t.types.length > 0))
-  // The variables each one flows into, copied or through an operator
-  // (`op`), with where
+  // The variables each one flows into, copied or through an operator, with
+  // where
   type Into = { v: number; at: number; op?: true }
   const copies = new Map<number, Into[]>()
   const into = (u: number, to: Into) => copies.get(u)?.push(to) ?? copies.set(u, [to])
@@ -16679,25 +16707,29 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // first
   const constantWalks = walks((v) => varsOf(sourcesOf(v)).filter((u) => !typed.has(u.at)), (v) => v.lits.length + (v.consts ?? []).length > 0)
   const constantsOf = (v: FlowVar) => metBy(constantWalks.get(v) as Walk).flatMap((u) => [...u.lits, ...(u.consts ?? [])].map((l) => l.type))
-  // Its uses: its typed sites, and, of a variable of constants, the typed
-  // operands it meets and the sites of values computed from it, where its
+  // Its uses: its typed sites and the sites of values computed from it, and,
+  // of a variable of constants, the typed operands it meets, where its
   // constants fit them (else the other operand is what is widened). A use
-  // bounds what flows into the value used too: what is copied into it, and
-  // into a variable of constants what an operator is computed from (one of
-  // a typed value is of that type, which the operator widens where it is).
-  const usesOf = new Map(vars.map((v) => [v, [...v.ups, ...(typed.has(v.at) ? [] : v.operands.filter((o) => constantsOf(v).every((t) => typeAssignable(o.type, t))))]]))
-  const upWalks = walks((v) => varsOf((copies.get(v.at) ?? []).filter((w) => !w.op || !typed.has(v.at)).map((w) => w.v)), (v) => (usesOf.get(v) as FlowBound[]).length > 0)
+  // bounds what flows into the
+  // value used too, copied or through an operator: a register, named or
+  // not, is of the type it is used as (§3.3), an integer of an integer type
+  // and a float of a float type
+  const floats = reaching((u) => [...u.lows, ...(u.terms ?? []).flatMap((t) => [...t.types, ...(t.float ? [t.float] : [])])].some((b) => isFloaty(heldOf(b.type))))
+  const kindOf = (v: FlowVar, h: Held) => !typed.has(v.at) || isFloaty(h) === floats.has(v.at)
+  const usesOf = new Map(vars.map((v) => [v, [...v.ups, ...v.operands.filter((o) => !(o.met && typed.has(v.at)) && kindOf(v, heldOf(o.type)) && constantsOf(v).every((t) => typeAssignable(o.type, t)))]]))
+  const upWalks = walks((v) => varsOf((copies.get(v.at) ?? []).filter((w) => !w.op || kindOf(v, floats.has(w.v) ? 'float' : 'int')).map((w) => w.v)), (v) => (usesOf.get(v) as FlowBound[]).length > 0)
   const ups = new Map(vars.map((v) => [v.at, metBy(upWalks.get(v) as Walk).flatMap((u) => usesOf.get(u) as FlowBound[])]))
   const fits = (lits: FlowBound[], t: ResolvedType) => lits.every((l) => typeAssignable(t, l.type))
   // The meet of its sites, where its constants fit it ('top': no type fits
-  // them all)
+  // them all); of caps alone, a bound that is no type of its own
+  const capped = new Set(vars.filter((v) => (ups.get(v.at) as FlowBound[]).every((s) => s.cap)).map((v) => v.at))
   const meets = new Map(vars.map((v) => {
     const met = (ups.get(v.at) as FlowBound[]).reduce<Held>((m, s) => heldMeet(m, stripMax(s.type)), 'top')
     return [v.at, met === 'top' || (typeof met !== 'string' && !fits(v.lits, met)) ? undefined : typeof met === 'string' ? 'top' : met] as const
   }))
   // The variables each takes from: copied in, in its operators, and, of
   // constants alone going to no typed site, what it flows into
-  const inputVars = (v: FlowVar) => [...sourcesOf(v), ...(typed.has(v.at) || (ups.get(v.at) ?? []).length > 0 ? [] : (copies.get(v.at) ?? []).map((w) => w.v))]
+  const inputVars = (v: FlowVar) => [...sourcesOf(v), ...(typed.has(v.at) || !capped.has(v.at) ? [] : (copies.get(v.at) ?? []).map((w) => w.v))]
   // A variable a float flows into, or whose sites meet at one, is a float
   // from the start
   const float = (v: FlowVar) =>
@@ -16752,7 +16784,7 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     }
     // (and, of constants alone going to no typed site, what it flows into is
     // a use too)
-    if (!typed.has(v.at) && (ups.get(v.at) ?? []).length === 0) for (const w of copies.get(v.at) ?? []) out.push(...of(w.v, w.at))
+    if (!typed.has(v.at) && capped.has(v.at)) for (const w of copies.get(v.at) ?? []) out.push(...of(w.v, w.at))
     return out
   }
   const lowOf = (v: FlowVar, mode?: 'selfless'): Held => inputsOf(v, mode).reduce<Held>((h, i) => heldJoin(h, i.held), 'none')
@@ -16760,7 +16792,7 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // both, which a site is then too narrow for (a receiver is what it was
   // where its method call stands)
   const chosen = (v: FlowVar, low = lowOf(v), met = meets.get(v.at), receiver = receivers?.get(v.at)): Held =>
-    receiver ? heldOf(receiver) : met === undefined ? low : fitsIn(low, met) ? met : heldJoin(low, met)
+    receiver ? heldOf(receiver) : met === undefined ? low : fitsIn(low, met) ? (capped.has(v.at) ? low : met) : heldJoin(low, met)
   for (let changed = true; changed; ) {
     changed = false
     for (const v of vars) {
@@ -18274,7 +18306,7 @@ function registerOperands(expr: AST.Expr): AST.Expr[] | null {
   if (expr.kind === 'UnaryExpr') return expr.op === '-' || expr.op === '~' ? [expr.operand] : null
   if (expr.kind !== 'BinaryExpr') return null
   if (ARITHMETIC_OPS.has(expr.op)) return [expr.left, expr.right]
-  return expr.op === '<<' || expr.op === '>>' ? [expr.left] : null
+  return SHIFT_OPS.has(expr.op) ? [expr.left] : null
 }
 
 function ungrouped(expr: AST.Expr): AST.Expr {

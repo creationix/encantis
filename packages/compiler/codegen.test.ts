@@ -397,6 +397,13 @@ describe('expression codegen', () => {
     test('a shift\'s register is its value; the count is none of it', () => {
       expect(ops('func g(a: u8, n: u32) -> u32 => a << n')).toEqual(['i32.shl'])
       expect(ops('func g(a: u32, n: u32) -> u64 => a << n')).toEqual(['i64.shl', 'i64.extend_i32_u', 'i64.extend_i32_u'])
+      // (a rotation too: a u8 rotated as a u32 is a u32 rotation)
+      expect(ops('func g(a: u8) -> u32 => a <<< 1')).toEqual(['i32.rotl'])
+      expect(ops('func g(a: u32, n: u8) -> u64 => a >>> n')).toEqual(['i64.rotr', 'i64.extend_i32_u', 'i64.extend_i32_u'])
+    })
+    test('an if and its branches are a register: each branch flows in, and the use flows back (#485)', () => {
+      expect(ops('func g(p: bool, a: u16) -> u32 {\n let v = if p { a } else { 70000 }\n return v\n}')).not.toContain('i64.extend_i32_u')
+      expect(ops('func g(p: bool, a: u32, b: u32) -> u64 => if p { a * b } else { b }')).toContain('i64.mul')
     })
     test('a negation and a complement are registers too', () => {
       expect(ops('func g(a: i32) -> i64 => -a')).toEqual(['i64.sub', 'i64.extend_i32_s'])
@@ -5169,7 +5176,7 @@ func paren() -> u32 {
 }
 func empty() -> (xs: [0]*u8) {}
 test "typed" { assert typed(200) == 400 }
-test "operand" { assert operand(200) == 144 }
+test "operand" { assert operand(200) == 400 }
 test "paren" { assert paren() == 44 }
 `)).toEqual({ ran: ['typed', 'operand', 'paren'], failed: [] })
   })

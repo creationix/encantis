@@ -813,14 +813,14 @@ export func f(s: Shape, x: u8) -> u32 {
     expect(await hinted(source)).toEqual([
       'global start⟨: i32⟩ = 7',
       'data table⟨: *[2]u64⟩ = [1:u64, 2]',
-      'let (t:⟨u8⟩, s: v⟨: u16⟩) = (t: x, s: 1)',
+      'let (t:⟨u32⟩, s: v⟨: u32⟩) = (t: x, s: 1)',
       'if let Box(w:⟨u16⟩, h: tall⟨: u16⟩) = s { return w + tall + t + v }',
       'elif let Pair(l⟨: u8⟩, r⟨: u8⟩) = s { return (l + r) as u32 }',
     ])
     const s = server()
     await s.open(uri, source)
     const hover = (word: string) => s.at<{ contents: { value: string } }>('onHover', uri, source, source.indexOf(word)).contents.value.split('\n')[1]
-    expect(['start =', 'v)', 'tall)', 'l,'].map(hover)).toEqual(['global start: i32', 'let v: u16', 'let tall: u16', 'let l: u8'])
+    expect(['start =', 'v)', 'tall)', 'l,'].map(hover)).toEqual(['global start: i32', 'let v: u32', 'let tall: u16', 'let l: u8'])
   })
 
   test('a name after a comment that says it has its hint where it is declared', async () => {
