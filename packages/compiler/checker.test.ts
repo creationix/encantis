@@ -5251,6 +5251,33 @@ describe('inferred variables', () => {
     expect(typeOf(`${tbl}func f(n: u32, p: bool) -> u32 {\n let i = 7\n i = i - n\n return (tbl as [*]u32)[if p { 2 } else { i }]\n}`, 'i')).toBe('u32')
     expect(typeOf(`${tbl}func f(n: i32) -> u32 {\n let i = 7\n i = i - n\n return (tbl as [*]u32)[i]\n}`, 'i')).toBe('i32')
     expect(typeOf(`${tbl}func f(n: u32) -> u32 {\n let i = 7\n let w = n\n w = i\n return (tbl as [*]u32)[i]\n}`, 'i')).toBe('u32')
+    // (no use reaches a receiver, whatever the call's value goes to: a
+    // let with a type or with none, a return)
+    for (const use of ['let r = v.abs()\n return r', 'let r: u64 = v.abs()\n return r', 'return v.abs()', 'let r = v.max(x)\n return r', 'return v.id()']) {
+      expect(typeOf(`${id}func f(x: u8) -> u64 {\n let v = x\n v += 1\n ${use}\n}`, 'v')).toBe('u8')
+    }
+    // (a cap is of the signedness of what the variable holds but for
+    // itself: `i += n` holds what `n` is, whatever wide site `i` goes to)
+    const g = 'global g: i64 = 0\n'
+    expect(typeOf(`${g}func f(n: u32, xs: [*]u32) -> i64 {\n let i = 3\n let r = xs[i]\n i += n\n g = i\n return g\n}`, 'i')).toBe('u32')
+    expect(typeOf(`${g}func f(n: u32, xs: [*]u32) -> i64 {\n let i = 3\n let r = xs[i]\n i = n\n g = i\n return g\n}`, 'i')).toBe('u32')
+    expect(typeOf(`${g}func f(a: u8, b: u8, xs: [*]u32) -> u32 {\n let k = a + b\n g = k\n return xs[k & 7]\n}`, 'k')).toBe('u32')
+    // (a ranged operand meets as its type does)
+    for (const cond of ['i < (h & 3)', 'i < h % 5', 'i < (h >> 60)']) {
+      const src = `func f(h: u64) -> bool {\n let i = 2\n return ${cond}\n}`
+      expect(errs(src)).toEqual([])
+      expect(typeOf(src, 'i')).toBe('u64')
+    }
+    // (a constant beside variables alone is held as one that flows in is)
+    expect(typeOf('func f(a: u8) -> u8 {\n let v0 = 127\n let v1 = ((-2) + v0) - 127\n v1 &= a\n return 0\n}', 'v1')).toBe('i16')
+    expect(errs('func f(a: u8) -> u8 {\n let v0 = 127\n let v1 = ((-2) + v0) - 127\n v1 &= a\n return 0\n}')).toEqual([])
+    // (a cap that reaches a variable through an operator is solved as one
+    // that reaches it directly)
+    for (const at of ['xs[k + 1]', '(xs + (k + 1))[0]', 'xs[k]']) {
+      const src = `func f(a: u32, b: u64, xs: [*]u8) -> u64 {\n let k = a\n return b + k + ${at}\n}`
+      expect(errs(src)).toEqual([])
+      expect(typeOf(src, 'k')).toBe('u32')
+    }
     // (a builtin's method form fixes its receiver, as any method call does)
     expect(typeOf('func f(x: u8) -> u64 {\n let v = x\n let z = v.abs() == 0\n v += 1\n return v\n}', 'v')).toBe('u8')
     expect(typeOf('func f(x: u8) -> u64 {\n let v = x\n let z = abs(v) == 0\n v += 1\n return v\n}', 'v')).toBe('u64')

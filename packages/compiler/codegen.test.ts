@@ -533,9 +533,37 @@ func shifted(m: u8) -> u8 {\n let v = m / max(3 >>> 3, 255)\n return v\n}
 test "least" { assert least(255) == 0 }
 test "most" { assert most(255) == 510 }
 test "shifted" { assert shifted(255) == 1 }
+func product() -> i64 => max(65536, 2) * 65536
+func named() -> i64 {\n let r = -abs(-65536) * 65536\n return r\n}
+test "product" { assert product() == 4294967296 }
+test "named" { assert named() == -4294967296 }
 `
-      expect(await runTestsOfSource(src)).toEqual({ ran: ['least', 'most', 'shifted'], failed: [] })
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['least', 'most', 'shifted', 'product', 'named'], failed: [] })
       expect(typecheck(parse('func f(m: u8) -> u8 => min(1, -1) + m').module as AST.Module).errors.map((e) => e.message)).toEqual(['min: cannot assign int(-1) to u8'])
+    })
+    test('a method call fixes its receiver whatever its value goes to', async () => {
+      const src = `func untyped(x: u8) -> u64 {\n let v = x\n v += 1\n let r = v.abs()\n return r\n}
+func typed(x: u8) -> u64 {\n let v = x\n v += 1\n let r: u64 = v.abs()\n return r\n}
+func returned(x: u8) -> u64 {\n let v = x\n v += 1\n return v.abs()\n}
+func called(x: u8) -> u64 {\n let v = x\n v += 1\n let r = abs(v)\n return r\n}
+test "untyped" { assert untyped(255) == 0 }
+test "typed" { assert typed(255) == 0 }
+test "returned" { assert returned(255) == 0 }
+test "called" { assert called(255) == 256 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['untyped', 'typed', 'returned', 'called'], failed: [] })
+    })
+    test('a cap is of the signedness of what the variable holds but for itself', async () => {
+      const src = `data tbl = [11:u32, 22, 33, 44, 55, 66, 77, 88]
+global g: i64 = 0
+func added(n: u16) -> i64 {\n let i = 2147483600\n let p = tbl as [*]u32\n let q = p + i\n i += n\n g = i\n return g\n}
+func assigned(n: u16) -> i64 {\n let i = 2147483600\n let p = tbl as [*]u32\n let q = p + i\n i = n + 2147483600\n g = i\n return g\n}
+func counted(h: u64) -> u32 {\n let i = 0\n let r = 0:u32\n while i < (h & 3) {\n r += 1\n i += 1\n }\n return r\n}
+test "added" { assert added(100) == 2147483700 }
+test "assigned" { assert assigned(100) == 2147483700 }
+test "counted" { assert counted(7) == 3 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['added', 'assigned', 'counted'], failed: [] })
     })
     test('a value computed and given its type is a use, as a typed let of it is', async () => {
       const src = `func annotated(x: u8) -> u64 {\n let v = x\n v += 255\n return (v + 1):u64\n}

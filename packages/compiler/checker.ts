@@ -5795,7 +5795,7 @@ class CheckContext {
   private operandsMeet(parts: (AST.Expr | FlowVar)[], types: ResolvedType[]): void {
     if (!this.flow || this.looking > 0) return
     for (const [j, other] of parts.entries()) {
-      if (types[j] === RECOVERY || !plainNumber(types[j]) || isComptimeNumber(unwrap(types[j]))) continue
+      if (types[j] === RECOVERY || !plainNumber(stripMax(types[j])) || isComptimeNumber(unwrap(types[j]))) continue
       const leaves = 'lits' in other ? { vars: [other], typed: [] } : this.leavesOf(other)
       const of = leaves.typed.length === 0 && leaves.vars.length > 0 ? leaves.vars.map((u) => u.at) : undefined
       for (const [i, side] of parts.entries()) {
@@ -5826,7 +5826,7 @@ class CheckContext {
     const kind = (t: ResolvedType | null) => !!t && plainNumber(t) && isFloat(unwrap(t)) !== float
     if (leaves.typed.some((t) => kind(t.type ?? this.valueOf(t.expr)))) return
     const along = leaves.vars.length > 1 ? leaves.vars.map((u) => u.at) : undefined
-    for (const u of leaves.vars) if (!others.includes(u)) u.operands.push({ ...bound, ...(along && { along: along.filter((w) => w !== u.at) }) })
+    for (const u of leaves.vars) if (!others.includes(u) && !leaves.fixed.includes(u)) u.operands.push({ ...bound, ...(along && { along: along.filter((w) => w !== u.at) }) })
     // (a variable a branch of an if declares is not in scope yet: the use
     // reaches it where the branch is checked, `j` in `(if p { let j = x + 1;
     // j } else { y }) + 1`)
@@ -5843,12 +5843,13 @@ class CheckContext {
     this.flow?.pending.delete(expr)
   }
 
-  private leavesOf(expr: AST.Expr): { vars: FlowVar[]; lits: FlowBound[]; typed: { type: ResolvedType | null; at: number; expr: AST.Expr }[]; unseen: AST.Expr[] } {
+  private leavesOf(expr: AST.Expr): { vars: FlowVar[]; lits: FlowBound[]; typed: { type: ResolvedType | null; at: number; expr: AST.Expr }[]; unseen: AST.Expr[]; fixed: FlowVar[] } {
     const vars: FlowVar[] = []
     const lits: FlowBound[] = []
     const typed: { type: ResolvedType | null; at: number; expr: AST.Expr }[] = []
     // (names not in scope here, declared in a branch of an if: typed by
     // what they were, and reached by a use where they are declared)
+    const fixed: FlowVar[] = []
     const unseen: AST.Expr[] = []
     const walk = (x: AST.Expr): void => {
       const e = ungrouped(x)
@@ -5858,6 +5859,10 @@ class CheckContext {
       // `+` is; a generic's are those of its type parameter's type, in its
       // method form too, whether the call was looked at before or not)
       const operands = e.kind !== 'CallExpr' ? null : (this.registerParts(e) ?? this.operandsOf(this.methodCall(e, 'generic') ?? e))
+      // (a variable that is a method call's receiver is fixed where the
+      // call stands: it flows into the call's value, and no use reaches it)
+      const receiver = operands && e.kind === 'CallExpr' && e.callee.kind === 'MemberExpr' && this.flowVarOf(ungrouped(e.callee.object))
+      if (receiver) fixed.push(receiver)
       if (v) {
         if (!vars.includes(v)) vars.push(v)
       } else if (tails.length > 0 && !tails.includes(e)) tails.forEach(walk)
@@ -5884,7 +5889,7 @@ class CheckContext {
       }
     }
     walk(expr)
-    return { vars, lits, typed, unseen }
+    return { vars, lits, typed, unseen, fixed }
   }
 
   // The arguments a call's value is of the type of: a builtin's as min or
@@ -5967,8 +5972,11 @@ class CheckContext {
       else if (plainNumber(stripMax(own))) v.lows.push({ type: as && isInteger(unwrap(own)) ? as.as : stripMax(own), at: value.span.start })
       return
     }
-    v.consts = [...(v.consts ?? []), ...leaves.lits]
+    // (a constant beside variables alone is held as one that flows in is:
+    // `(-2) + v` with a u8 is of a type that holds both)
     const float = leaves.lits.find((l) => unwrap(l.type).kind === 'comptime_float')
+    if (types.length === 0 && !op && !float) v.lits.push(...leaves.lits)
+    else v.consts = [...(v.consts ?? []), ...leaves.lits]
     v.terms = [...(v.terms ?? []), { vars, types, float, at: value.span.start, ...as }]
   }
 
@@ -9791,9 +9799,10 @@ class CheckContext {
         // (`~` of a float, and a float builtin of an integer operand, are
         // refused where they are checked: such a builtin takes floats alone)
         if (held === 'top' || (e.kind === 'UnaryExpr' && e.op === '~' && isFloaty(held)) || (floatOnly && all.some((p) => p.held !== 'none' && !isFloaty(p.held)))) return null
-        // (a builtin of constants with no type is computed where it stands,
-        // at the type it is used as, as a constant is of it, #523)
-        if (!constant || (e.kind === 'CallExpr' && typeof held === 'string')) regs.registers.add(e)
+        // (a builtin of constants with no type, and what is computed of one,
+        // is no constant the compiler works out: it is computed where it
+        // stands, at the type it is used as, as a constant is of it, #523)
+        if (!constant || (typeof held === 'string' && this.evalComptimeExpr(e) === null)) regs.registers.add(e)
         if (typeof held === 'string') return { held: 'none', constant, float }
         regs.own.set(e, held)
         return { held, constant, float }
@@ -17103,8 +17112,10 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // each cap of that signedness (of a variable of constants, that of the
   // type it has with no cap): nothing depends on the order the variables
   // are in, or on what one was taken for when its cap was met.
-  if (vars.some((v) => v.ups.some((s) => s.cap))) {
-    const own = vars.map((v) => [v.at, [lowOf(v), value(v.at)].find(isIntType)] as const)
+  if (vars.some((v) => (ups.get(v.at) as FlowBound[]).some((s) => s.cap))) {
+    // (what it holds but for itself: `i += n` holds what `n` is)
+    const apart = (v: FlowVar) => inputsOf(v, 'parts').reduce<Held>((h, i) => heldJoin(h, i.held), 'none')
+    const own = vars.map((v) => [v.at, [apart(v), lowOf(v), value(v.at)].find(isIntType)] as const)
     signs = new Map(own.flatMap(([at, h]) => (h ? [[at, primitive(heldName(h)[0] === 'i' ? 'i32' : 'u32')] as const] : [])))
     held.clear()
     for (const at of floating) held.set(at, 'float')
