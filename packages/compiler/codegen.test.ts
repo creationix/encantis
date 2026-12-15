@@ -915,6 +915,83 @@ export func in_place() -> u32 {
   })
 })
 
+describe('a pointer or slice from the host', () => {
+  test('is checked where it comes in: what it points at lies in memory (#451)', async () => {
+    const e = await run(`memory 1
+type P = (a: u8, b: u32)
+type E = extern (a: u8, b: u32)
+export func in2(xs: []u64, i: u32) -> u64 => xs[i] ?? 7
+export func packed(xs: []P, i: u32) -> u32 => if let p = xs[i] { p.b } else { 7 }
+export func ext(xs: []E, i: u32) -> u32 => if let p = xs[i] { p.b } else { 7 }
+export func opt(xs: ?[]u64) -> u32 => if let s = xs { s.len } else { 9 }
+export func one(p: *u64) -> u32 => 1
+export func row(p: *[4]u32) -> u32 => 1
+export func maybe(p: ?*u64) -> u32 => 1
+export func held(s: (n: u32, xs: []u8)) -> u32 => s.n
+export func unknown(p: [*]u8) -> u32 => 1`)
+    // 2 GiB of u64s, of 5-byte and of 8-byte structs, in 64 KiB
+    expect(() => e.in2(0, 0x10000000, 1)).toThrow()
+    expect(() => e.packed(0, 0x10000000, 1)).toThrow()
+    expect(() => e.ext(0, 0x10000000, 1)).toThrow()
+    expect(e.in2(0, 0x2000, 1)).toBe(0n)            // the whole memory
+    expect(() => e.in2(8, 0x2000, 1)).toThrow()      // one element past it
+    expect(() => e.in2(0, 0x20000001, 1)).toThrow()  // 2^32 + 8 bytes: wraps 32 bits
+    expect(e.in2(0x10000, 0, 1)).toBe(7n)           // empty, at the end of memory
+    expect(() => e.in2(0x10001, 0, 1)).toThrow()
+    expect(e.packed(0, 13107, 0)).toBe(0)          // 65535 bytes
+    expect(() => e.packed(0, 13108, 0)).toThrow()
+    expect(e.opt(-1, -1)).toBe(9)                  // none is not checked
+    expect(e.opt(0, 3)).toBe(3)
+    expect(() => e.opt(0, 0x10000000)).toThrow()
+    expect(e.one(0xFFF8)).toBe(1)
+    expect(() => e.one(0xFFF9)).toThrow()
+    expect(e.row(0xFFF0)).toBe(1)
+    expect(() => e.row(0xFFF1)).toThrow()
+    expect(e.maybe(0xFFFFFFFF, 0)).toBe(1)         // none: not checked
+    expect(e.maybe(0xFFF8, 1)).toBe(1)
+    expect(() => e.maybe(0xFFF9, 1)).toThrow()
+    expect(e.held(5, 0, 10)).toBe(5)               // a slice inside a struct
+    expect(() => e.held(5, 0xFFFF, 2)).toThrow()
+    expect(e.unknown(0xFFFFFFFF)).toBe(1)          // a many-pointer has no extent to check
+  })
+
+  test("is checked where an imported function's result comes in", async () => {
+    const { default: wabt } = await import('wabt')
+    const wasm = (await wabt()).parseWat('test.wat', modWat(`memory 1
+import "env" "get" func get() -> []u32
+export func n() -> u32 => get().len`), { multi_value: true, bulk_memory: true })
+    wasm.validate()
+    const { buffer } = wasm.toBinary({})
+    wasm.destroy()
+    let given = [0, 4]
+    const { instance } = await WebAssembly.instantiate(buffer, { env: { get: () => given } })
+    const n = instance.exports.n as () => number
+    expect(n()).toBe(4)
+    given = [0xFFF0, 5]
+    expect(() => n()).toThrow()
+  })
+
+  test("in an enum's payload is checked by the tag its variant is read by, a 64-bit slot's wrapped", async () => {
+    const e = await run(`memory 1
+enum Inner { A(xs: []u8), B }
+enum Outer { X(i: Inner), Y(v: u64) }
+export func f(o: Outer) -> u32 => if let X(i) = o { if let A(xs) = i { xs.len } else { 0 } } else { 1 }`)
+    expect(e.f(0, 0n, 0, 3)).toBe(3)
+    expect(() => e.f(0, 0n, 0, 0x20000)).toThrow()
+    // The inner tag is A in its low 32 bits, which the body reads it by
+    expect(() => e.f(0, 0x100000000n, 0, 0x20000)).toThrow()
+    expect(e.f(0, 1n, 0, 0x20000)).toBe(0)
+  })
+
+  test('is checked only where the host calls: a call from inside checks nothing', async () => {
+    const e = await run(`memory 1
+export func count(xs: []u64) -> u32 => xs.len
+export func inside() -> u32 => count((0 as [*]u64, 0x10000000))`)
+    expect(() => e.count(0, 0x10000000)).toThrow()
+    expect(e.inside()).toBe(0x10000000)
+  })
+})
+
 describe('a *[#]T from the host', () => {
   test('is checked where it comes in: its count and its span lie in memory', async () => {
     const e = await run(`memory 1
@@ -958,7 +1035,8 @@ export func put(at: u32, n: u32) {
     const check = typecheckProgram(load.modules, main)
     const wat = programToWat(load.modules, check.results, main)
     const body = (name: string) => wat.slice(wat.indexOf(`(func $${name} `), wat.indexOf('\n  )', wat.indexOf(`(func $${name} `)))
-    expect(body('f')).toContain('unreachable')
+    expect(body('f%entry')).toContain('unreachable')
+    expect(body('f')).not.toContain('unreachable')
     expect(body('lib$first')).not.toContain('unreachable')
   })
 })
@@ -2172,7 +2250,7 @@ describe('what the editor is told adds no memory', () => {
   // reason for the module to have a memory: the value it is taken from never
   // was one.
   test('a pointer taken out of a struct by a named part of a pattern', () => {
-    const wat = modWat(`export func f(t: (a: *u8, b: u32)) -> u32 {
+    const wat = modWat(`func f(t: (a: *u8, b: u32)) -> u32 {
   let (a:, b:) = t
   return b
 }`)
@@ -2632,6 +2710,25 @@ describe('structs in data arrays', () => {
       }
     `)
     expect([pair(), short(), real(), repeat()]).toEqual([-39, 7, 2.5, -2])
+  })
+
+  test('take a field written in shorthand from the name it stands for (#467)', async () => {
+    const { packed, ext, nested, variant } = await run(`
+      def a = 1:u8
+      def b = 42:u32
+      type P = (a: u8, b: u32)
+      type E = extern (a: u8, b: u32)
+      enum V { W(a: u8, b: u32) }
+      data e: *P = (a:, b:)
+      data x: *E = (b:, a:)
+      data n: *[2]P = [(a:, b: 7), P(a:, b:)]
+      data v: *[1]V = [W(a:, b:)]
+      export func packed() -> u32 => e.b * 1000 + e.a
+      export func ext() -> u32 => x.b * 1000 + x.a
+      export func nested() -> u32 => n[0].b * 1000 + n[1].b
+      export func variant() -> u32 => if let W(b: k) = v[0] { k } else { 0 }
+    `)
+    expect([packed(), ext(), nested(), variant()]).toEqual([42001, 42001, 7042, 42])
   })
 
   test('of a type that refers to itself are laid out as that type, at any depth', async () => {
