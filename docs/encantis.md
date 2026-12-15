@@ -5145,7 +5145,7 @@ func signs(a: i8, b: u8, p: bool) -> i16 {
 }
 
 func held(x: u8, p: bool) -> bool {
-  let v = 300                  // a u16: the least type above a u8 that holds 300
+  let v = 300                  // an i32: 300 is no u8, and with no use it is its default type
   if p { v = x }
   return v > 255
 }
