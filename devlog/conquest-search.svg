@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 462" role="img" aria-labelledby="t d">
+<title id="t">The learned contribution for one hypothetical move</title>
+<desc id="d">A 70 percent chance of gaining 0.4 plus a discounted follow-up worth 0.11. A 30 percent chance of losing 0.2. Net expected change is positive 0.297.</desc>
+<style>
+text{font:20px system-ui,sans-serif;text-anchor:middle;fill:#f3f3e5}
+.b{font-weight:bold;fill:#ffd180}.s{fill:#9edbd4;font-size:17px;letter-spacing:1px;font-weight:bold}
+</style>
+<rect width="500" height="462" rx="14" fill="#142e34"/>
+<text class="s" x="250" y="34">ONE CANDIDATE MOVE</text>
+<text x="250" y="65">Try for a port with a boat</text>
+<path d="M250 79v15H135v28M250 94h125v28M135 217v30M375 217v127H135v-12M250 344v25" fill="none" stroke="#90c8c1" stroke-width="2"/>
+<path fill="#90c8c1" d="M128 116h14l-7 10zM368 116h14l-7 10zM128 241h14l-7 10zM243 363h14l-7 10z"/>
+<rect x="16" y="130" width="238" height="87" rx="10" fill="#1e4946"/>
+<rect x="266" y="130" width="218" height="87" rx="10" fill="#553638"/>
+<text x="135" y="161" class="b">70% · Success</text><text x="375" y="161" style="fill:#ffc8bb;font-weight:bold">30% · Failure</text>
+<text x="135" y="194">Gain port   +0.40</text><text x="375" y="194">Lose boat   −0.20</text>
+<rect x="16" y="254" width="238" height="78" rx="10" fill="#1e4946"/>
+<text x="135" y="283">Next land   +0.20*</text><text x="135" y="312" class="b">× 0.55 = +0.11</text>
+<text x="375" y="283">*Already weighted</text><text x="375" y="311">by its own odds</text>
+<text x="250" y="402">0.70 × (0.40 + 0.11) − 0.30 × 0.20</text>
+<text x="250" y="437" class="b">Expected change   +0.297</text>
+</svg>
