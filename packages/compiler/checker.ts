@@ -5824,9 +5824,13 @@ class CheckContext {
     const leaves = this.leavesOf(expr)
     const float = isFloat(unwrap(bound.type))
     const kind = (t: ResolvedType | null) => !!t && plainNumber(t) && isFloat(unwrap(t)) !== float
-    if (leaves.typed.some((t) => kind(t.type ?? this.valueOf(t.expr)))) return
+    // (a float use among integer types alone is one of a variable that is
+    // a float by what flows in, which makes the register one: `mixed`)
+    const beside = leaves.typed.map((t) => t.type ?? this.valueOf(t.expr))
+    const mixed = beside.some(kind)
+    if (mixed && (!float || beside.some((t) => !!t && plainNumber(t) && isFloat(unwrap(t))))) return
     const along = leaves.vars.length > 1 ? leaves.vars.map((u) => u.at) : undefined
-    for (const u of leaves.vars) if (!others.includes(u) && !leaves.fixed.includes(u)) u.operands.push({ ...bound, ...(along && { along: along.filter((w) => w !== u.at) }) })
+    for (const u of leaves.vars) if (!others.includes(u) && !leaves.fixed.includes(u)) u.operands.push({ ...bound, ...(mixed && { mixed }), ...(along && { along: along.filter((w) => w !== u.at) }) })
     // (a variable a branch of an if declares is not in scope yet: the use
     // reaches it where the branch is checked, `j` in `(if p { let j = x + 1;
     // j } else { y }) + 1`)
@@ -9780,7 +9784,9 @@ class CheckContext {
         if (branches) placed--
       }
       if (parts?.some((p) => p === null)) return null
-      if (branches && parts?.every((p) => p?.constant)) parts = undefined
+      // (an if of constants is a constant; one given a type, `1:u8`, is a
+      // typed branch)
+      if (branches && parts?.every((p) => p?.constant && p.held === 'none')) parts = undefined
       const all = parts as Part[] | undefined
       const constant = !branches && !!all?.every((p) => p.constant) && (e.kind !== 'BinaryExpr' || !SHIFT_OPS.has(e.op) || this.evalComptimeExpr(e.right) !== null)
       // (a builtin that takes floats alone gives a float, of constants a
@@ -9789,7 +9795,7 @@ class CheckContext {
       const floatOnly = builtin?.kind === 'IdentExpr' && FLOAT_BUILTINS.has(builtin.name)
       const float = !!all?.some((p) => p.float) || (floatOnly && constant)
       if (all) {
-        const held = all.some((p) => p.held !== 'none') ? registerJoin(all.map((p) => p.held), float) : 'none'
+        const held = all.some((p) => p.held !== 'none') ? registerJoin(all.map((p) => p.held), float, e.kind === 'BinaryExpr' && FLOAT_OPS.has(e.op)) : 'none'
         // (a constant branch beside typed ones only has to fit the use;
         // with no use it is as in an if alone, below)
         if (branches && held !== 'none') for (const [i, b] of branches.entries()) if (all[i].held === 'none' && all[i].constant) {
@@ -16641,7 +16647,7 @@ export const blockWork = { ended: 0, walked: 0 }
 // variables that operand is computed from alone, whose type its type is;
 // `along`: the other variables of the value used, which, being of the other
 // kind, make it no use of this one)
-type FlowBound = { type: ResolvedType; at: number; cap?: true; met?: true; along?: number[]; of?: number[] }
+type FlowBound = { type: ResolvedType; at: number; cap?: true; met?: true; mixed?: true; along?: number[]; of?: number[] }
 type FlowVar = {
   name: string
   at: number
@@ -16838,14 +16844,18 @@ function operatorValue(parts: Held[], floatConstant: boolean): Held {
   return parts.filter(isIntType).reduce(holds, least)
 }
 
+const FLOAT_OPS = new Set(['+', '-', '*', '/'])
+
 // What a register of operands of these types is, as an operator's rule
 // has it (inferBinaryOf): integers at their join, and with a float among
 // them, the join of the floats, where it holds each integer ('top' where
 // none does: `i32 + f32` asks for a cast, and so does a float constant
 // among integers, which is said where they meet)
-function registerJoin(parts: Held[], floatConstant: boolean): Held {
+function registerJoin(parts: Held[], floatConstant: boolean, converts = false): Held {
   const floats = parts.filter(isFloaty)
-  if (floats.length === 0) return floatConstant ? 'top' : parts.reduce(heldJoin, 'none')
+  // (`converts`: the integers of `+`, `-`, `*` and `/` with a float
+  // constant are an f64, as `a + 0.0` is by itself, where it holds each)
+  if (floats.length === 0) return !floatConstant ? parts.reduce(heldJoin, 'none') : converts && parts.every((p) => p === 'none' || (isIntType(p) && typeAssignable(primitive('f64'), p as ResolvedType))) ? primitive('f64') : 'top'
   const float = floats.reduce(heldJoin, 'none')
   return parts.every((p) => isFloaty(p) || p === 'none' || (float !== 'top' && typeAssignable(float as ResolvedType, p as ResolvedType))) ? float : 'top'
 }
@@ -16983,7 +16993,7 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   const floats = reaching((u) => floatIn(u) || u.ups.some((b) => isFloaty(heldOf(b.type))))
   const kindOf = (v: FlowVar, h: Held) => !typed.has(v.at) || isFloaty(h) === floats.has(v.at)
   const ofKind = (o: FlowBound) => (o.along ?? []).every((u) => kindOf(byAt.get(u) as FlowVar, heldOf(o.type)))
-  const usesOf = new Map(vars.map((v) => [v, [...v.ups, ...v.operands.filter((o) => !(o.met && typed.has(v.at)) && !together(o) && kindOf(v, heldOf(o.type)) && ofKind(o) && constantsOf(v).every((t) => typeAssignable(o.type, t)))]]))
+  const usesOf = new Map(vars.map((v) => [v, [...v.ups, ...v.operands.filter((o) => !(o.met && typed.has(v.at)) && !together(o) && kindOf(v, heldOf(o.type)) && ofKind(o) && (!o.mixed || [v.at, ...(o.along ?? [])].some((u) => floatsIn.has(u))) && constantsOf(v).every((t) => typeAssignable(o.type, t)))]]))
   const upWalks = walks((v) => varsOf((copies.get(v.at) ?? []).map((w) => w.v)), (v) => (usesOf.get(v) as FlowBound[]).length > 0)
   const ups = new Map(vars.map((v) => [v.at, metBy(upWalks.get(v) as Walk).flatMap((u) => (usesOf.get(u) as FlowBound[]).filter((o) => u === v || kindOf(v, heldOf(o.type))))]))
   const fits = (lits: FlowBound[], t: ResolvedType) => lits.every((l) => typeAssignable(t, l.type))
@@ -18974,9 +18984,10 @@ function branchTails(expr: AST.Expr): AST.Expr[] {
 
 // The expression a branch takes its value from, if it ends in one.
 // The value each branch of an if ends in, or null where one ends in none
+// (a branch that always exits has none to give)
 function ifValues(e: AST.IfExpr): AST.Expr[] | null {
-  const values = [e.thenBranch, ...e.elifs.map((b) => b.thenBranch), ...(e.else_ ? [e.else_] : [])].map(bodyValue)
-  return values.every((v) => v !== null) ? (values as AST.Expr[]) : null
+  const values = [e.thenBranch, ...e.elifs.map((b) => b.thenBranch), ...(e.else_ ? [e.else_] : [])].filter((b) => !alwaysExits(b)).map(bodyValue)
+  return values.length > 0 && values.every((v) => v !== null) ? (values as AST.Expr[]) : null
 }
 
 function bodyValue(body: AST.FuncBody | AST.Expr): AST.Expr | null {

@@ -565,6 +565,26 @@ test "counted" { assert counted(7) == 3 }
 `
       expect(await runTestsOfSource(src)).toEqual({ ran: ['added', 'assigned', 'counted'], failed: [] })
     })
+    test('a float use reaches the floats of a register beside its integers, named or not', async () => {
+      const src = `func constant(x: f32, a: u8) -> f64 => (x * x) + (a + 0.0)
+func plain(x: f32, a: u8) -> f64 => (x * x) + a
+func inline(x: f32, a: u8) -> f64 {\n let v = x\n v *= x\n return v + a\n}
+func named(x: f32, a: u8) -> f64 {\n let v = x\n v *= x\n let r = v + a\n return r\n}
+test "constant" { assert constant(1.0e20, 1) < 2.0e40 }
+test "plain" { assert plain(1.0e20, 1) < 2.0e40 }
+test "inline" { assert inline(1.0e20, 1) < 2.0e40 }
+test "named" { assert named(1.0e20, 1) < 2.0e40 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['constant', 'plain', 'inline', 'named'], failed: [] })
+    })
+    test('an if among operands: a branch that exits gives no value, and a typed literal is a typed branch', async () => {
+      const src = `func exits(x: u8, p: bool) -> u32 => (if p { return 0 } else { x << 12 }) + 1
+func literal(p: bool) -> u16 => (if p { 1:u8 } else { 300 }) + 1
+test "exits" { assert exits(255, false) == 1044481 }
+test "literal" { assert literal(false) == 301 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['exits', 'literal'], failed: [] })
+    })
     test('a value computed and given its type is a use, as a typed let of it is', async () => {
       const src = `func annotated(x: u8) -> u64 {\n let v = x\n v += 255\n return (v + 1):u64\n}
 func named(x: u8) -> u64 {\n let v = x\n v += 255\n let r: u64 = v + 1\n return r\n}
