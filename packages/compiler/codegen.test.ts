@@ -403,8 +403,8 @@ describe('expression codegen', () => {
     })
     test('a register\'s width is decided once, and the walk stops at each value it is computed from', async () => {
       // (an integer register among float operands is converted where it
-      // stands: no f64.and; a typed constant is worked out in its own
-      // type; an if's branches are each widened; a width-dependent check is
+      // stands: no f64.and; a complement of a typed constant is of its
+      // register's width, as of a variable; an if's branches are each widened; a width-dependent check is
       // made at the width decided)
       const src = `func mixed(x: u8, y: f32) -> f64 => (x & 3) + y
 func typed(x: u32) -> u64 => x + (~0:u8)
@@ -412,7 +412,7 @@ func branches(x: u32, p: bool) -> u64 => (if p { x * x } else { x }) + x
 func shifted(x: u8) -> u32 => x << 12
 func added(x: u8) -> u32 => x + 300
 test "mixed" { assert mixed(7, 1.5) == 4.5 }
-test "typed" { assert typed(0) == 255 }
+test "typed" { assert typed(0) == 18446744073709551615 }
 test "branches" { assert branches(65536, true) == 4295032832 }
 test "shifted" { assert shifted(255) == 1044480 }
 test "added" { assert added(255) == 555 }
@@ -741,10 +741,11 @@ test "given" { assert given(true, 255, 0) == 257 }
       expect(ops('func g(a: u32, b: u32) -> u64 => a:u64 * b')).toEqual(['i64.mul', 'i64.extend_i32_u', 'i64.extend_i32_u'])
       expect(ops('func g(p: bool, a: u32, b: u32) -> u64 => (if p { a * b } else { b }):u64')).toContain('i64.mul')
     })
-    test('integers given to a float that holds them are added as floats, and a typed constant is worked out in its own type', () => {
+    test('integers given to a float that holds them are added as floats, and a complement of a typed constant is of its register\'s type', () => {
       expect(ops('func g(a: u16, b: u16) -> f64 => a + b')).toEqual(['f64.add', 'f64.convert_i32_u', 'f64.convert_i32_u'])
       expect(ops('func g(a: u16, b: u16) -> f64 => a % b')).toContain('i32.rem_u')
-      expect(funcWat('func g() -> u32 => ~0:u8')).toContain('255')
+      expect(funcWat('func g() -> u32 => ~0:u8')).toContain('(i32.xor (i32.const 0) (i32.const -1))')
+      expect(funcWat('func g() -> u32 => (~0:u8) as u32')).toContain('255')
     })
   })
 

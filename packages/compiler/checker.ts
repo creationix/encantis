@@ -5679,9 +5679,9 @@ class CheckContext {
         // A constant initializer takes the variable's type, down to its literals.
         this.typeDefault(stmt.value, type, valueType)
       }
-      if (named && this.flow && type !== RECOVERY && plainNumber(stripMax(type))) {
+      if (named && this.flow && plainNumber(stripMax(type))) {
         this.bindPattern(stmt.pattern, type)
-        this.declareInferred(named, stripMax(type), register, valueType === RECOVERY)
+        this.declareInferred(named, type === RECOVERY ? type : stripMax(type), register, valueType === RECOVERY)
         return
       }
     }
@@ -9611,7 +9611,7 @@ class CheckContext {
         if (known) fixed.add(e)
         if (call?.callee.kind === 'IdentExpr' && FLOAT_BUILTINS.has(call.callee.name)) n.floats = true
         if (e.kind === 'UnaryExpr' ? e.op === '~' : e.kind === 'BinaryExpr' && integersOnly(e.op)) n.ints = true
-        if (!known && (branches || !constant)) regs.registers.add(e)
+        if (!known) regs.registers.add(e)
         ;(passing > 0 ? passed : nodes).push(n)
         into.from.push({ n: e, at })
         return true
@@ -9734,6 +9734,15 @@ class CheckContext {
     } else if (e.kind === 'BinaryExpr') {
       const right = SHIFT_OPS.has(e.op) ? this.inferExpr(e.right) : types[1]
       result = right === RECOVERY ? RECOVERY : this.inferBinaryOf(e, types[0], right)
+    }
+    // (of constants alone, typed ones among them, it never overflows: the
+    // number its operands give has to be one of its type, as what the
+    // compiler works out of untyped ones has)
+    const to = unwrap(type)
+    const exact = result !== RECOVERY && to.kind === 'primitive' && isInteger(to) && (e.kind === 'BinaryExpr' || e.kind === 'UnaryExpr') ? exactOf(e.op, parts.map((part) => this.evalComptimeExpr(part, true))) : null
+    if (exact !== null && !comptimeIntFits(exact, to as PrimitiveRT)) {
+      this.error(e.span.start, `cannot assign ${typeToString(comptimeInt(exact))} to ${typeToString(type)}`)
+      result = RECOVERY
     }
     for (const node of new Set([written, e, ...(call ? [call] : [])])) {
       this.exprTypes.set(node, result)
@@ -16569,6 +16578,17 @@ function namesParameterOf(type: AST.Type, decl: AST.FuncDecl): boolean {
 // The operators whose result is their operands' type, as a compound
 // assignment's is
 // The operators of integers alone: the shifts, `%` and the bitwise ones
+// The number an arithmetic operator gives of integer constants, computed
+// exactly; null for any other operator or operand, and for a division by
+// zero (said where it is checked)
+function exactOf(op: string, values: (ComptimeValue | null)[]): bigint | null {
+  const ints = values.flatMap((v) => (v?.kind === 'int' ? [v.value] : []))
+  if (ints.length !== values.length) return null
+  const [a, b] = ints
+  if (ints.length === 1) return op === '-' ? -a : null
+  return op === '+' ? a + b : op === '-' ? a - b : op === '*' ? a * b : op === '/' && b !== 0n ? a / b : null
+}
+
 const integersOnly = (op: string) => !['+', '-', '*', '/'].includes(op)
 
 const ARITHMETIC_OPS: ReadonlySet<string> = new Set(['+', '-', '*', '/', '%', '&', '|', '^'])

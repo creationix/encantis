@@ -523,7 +523,7 @@ describe('lengths and bounds in hand-written code', () => {
   test('a typed constant is what it is in any expression', async () => {
     expect(errorsOf('export func f(p: *[300:u8]u8) -> u32 => p.len')).toEqual(['cannot assign int(300) to u8'])
     await expectSameWasm('def m = ~0:u8\nexport func a(p: *[m]u8) -> u32 => p.len\nexport func b(i: u32#(~0:u8)) -> u32 => i\n', 'export func a(p: *[255]u8) -> u32 => p.len\nexport func b(i: u32#255) -> u32 => i\n')
-    expect(instancesOf('func len(comptime n: u32, p: *[n]u8) -> u32 => n\ndef m = ~0:u8\nexport func e(p: *[m]u8) -> u32 => len(~0:u8, p) + len(p)')).toEqual(['len<255>'])
+    expect(instancesOf('func len(comptime n: u32, p: *[n]u8) -> u32 => n\ndef m = ~0:u8\nexport func e(p: *[m]u8) -> u32 => len((~0:u8) as u32, p) + len(p)')).toEqual(['len<255>'])
   })
 
   test('an array of arrays is nested behind a pointer too, and a table of row pointers is not', () => {

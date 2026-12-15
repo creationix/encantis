@@ -3809,7 +3809,7 @@ test "a constant is computed in the type it is used as" {
 
 Each step of a constant expression is then computed in that type. What the compiler proves from a constant (an index in bounds, a range, the count of a loop) it proves from that value: as a `u32`, `~0 >> 28` is 15, and `for k in n / 4` with `def n = 8` counts to 2, so `k` is a `u32#2`.
 
-In a constant expression of integers alone, every step is computed exactly, on integers of unbounded size, and has to be a value of the type the expression meets: its own value, and each number computed on the way to it, its untyped literals and `def`s among them. So no step wraps: whatever the type, the constant is the number the expression says. A constant never overflows, whether its type is written or taken from where it is used: an operator of constants with a type, `200:u8 + 100`, `0:u8 - 1:u8` or `0xffffffff:u32 * 2`, is computed exactly too, and its value has to be one of its type (`cannot assign int(300) to u8`). Only arithmetic on values known at run time wraps ([4.1](#41-arithmetic-operators)): `x + 100` with `x: u8` of 200 is 44. A constant meant to have all its bits set is written so, `0xffffffff` or `~0:u32` (`~` never overflows). Where a `u32` is wanted, `2 - 3`, `0 - 1`, `(0 - 1) + 1` and `(0 - 1) / 4` are all errors, since -1 is no `u32`, while `3 - 2` is 1. Where a `u8` is wanted, `100 - 200` and `300 - 100` are errors. The message prints the value, and where only a step is outside the type, that step too (`cannot assign int(0) to u32: one of its steps is int(-1)`). A computed operand of `-` or `~` is a step too: as an `i8`, `-(100 + 28)` is refused for its step 128, while `-128` and `-(128)` are a negated literal, which is -128. A `def` is its expression written in its place, and its steps count as well:
+In a constant expression of integers alone, every step is computed exactly, on integers of unbounded size, and has to be a value of the type the expression meets: its own value, and each number computed on the way to it, its untyped literals and `def`s among them. So no step wraps: whatever the type, the constant is the number the expression says. A constant never overflows, whether its type is written or taken from where it is used: an operator of constants with a type, `200:u8 + 100`, `0:u8 - 1:u8` or `0xffffffff:u32 * 2`, is computed exactly too, in the type of its register ([3.3](#33-variables)), and its value has to be one of that type: as a `u8` it is `cannot assign int(300) to u8`, and given to an `i32` it is 300. Only arithmetic on values known at run time wraps ([4.1](#41-arithmetic-operators)): `x + 100` with `x: u8` of 200 is 44. A constant meant to have all its bits set is written so, `0xffffffff` or `~0:u32` (`~` never overflows). Where a `u32` is wanted, `2 - 3`, `0 - 1`, `(0 - 1) + 1` and `(0 - 1) / 4` are all errors, since -1 is no `u32`, while `3 - 2` is 1. Where a `u8` is wanted, `100 - 200` and `300 - 100` are errors. The message prints the value, and where only a step is outside the type, that step too (`cannot assign int(0) to u32: one of its steps is int(-1)`). A computed operand of `-` or `~` is a step too: as an `i8`, `-(100 + 28)` is refused for its step 128, while `-128` and `-(128)` are a negated literal, which is -128. A `def` is its expression written in its place, and its steps count as well:
 
 <!-- spec:begin compile -->
 
@@ -3833,7 +3833,7 @@ cannot assign int(200) to u8: one of its steps is int(300)
 cannot assign int(32768) to u16: one of its steps is int(65536)
 cannot assign int(1) to u32: one of its steps is int(5000000000)
 cannot assign int(300) to u8
-cannot assign int(-1) to u8
+cannot assign int(-1) to u32
 cannot assign int(8589934590) to u32
 ```
 
@@ -3886,7 +3886,7 @@ cannot assign int(-2147483648) to i32: one of its steps is int(2147483648)
 
 <!-- spec:end -->
 
-A step's exact value is computed as on integers of unbounded size: `(0 - 1) >> 1` is -1 (a right shift of a negative number keeps its sign), `(0 - 1) << 4` is -16 and `3 << 31` is 6442450944, so all three are errors where a `u32` is wanted. A shift's constant count has to be below the width of the type it is used as ([4.2](#42-bitwise-operators)): as a `u32`, `16 >> 32` is refused, not 0 nor the 16 a wasm shift by 32 would give. A `~` makes a bit pattern ([4.2](#42-bitwise-operators)), and so does a bitwise operator or a shift with a bit-pattern operand (`~0 << 12`, `~3 | 1`, `~(~0 << 4)`). Where the number checked is a bit pattern, it fits an unsigned type when the number it is the complement of does, and is not refused for being negative: as a `u32`, `~0 << 12` is 0xFFFFF000, while `~0 << 40` is `cannot assign int(-1099511627776) to u32`. Arithmetic on a bit pattern gives a plain number again: as a `u32`, `~0 - 1` and `~0 * 2` are checked as -2 and are errors (write `~1` for 0xFFFFFFFE), while `~0 + 1` is 0, and accepted, its step `~0` being a bit pattern.
+A step's exact value is computed as on integers of unbounded size: `(0 - 1) >> 1` is -1 (a right shift of a negative number keeps its sign), `(0 - 1) << 4` is -16 and `3 << 31` is 6442450944, so all three are errors where a `u32` is wanted. A shift's constant count has to be below the width of the type it is used as ([4.2](#42-bitwise-operators)): as a `u32`, `16 >> 32` is refused, not 0 nor the 16 a wasm shift by 32 would give. A `~` makes a bit pattern ([4.2](#42-bitwise-operators)), and so does a bitwise operator or a shift with a bit-pattern operand (`~0 << 12`, `~3 | 1`, `~(~0 << 4)`). Where the number checked is a bit pattern, it fits an unsigned type when the number it is the complement of does, and is not refused for being negative: as a `u32`, `~0 << 12` is 0xFFFFF000, while `~0 << 40` is `shift count 40 is not below the width of u32, 32 bits`. A bit pattern is a number of its register's type, as `let v = ~0` is ([3.3](#33-variables)), and arithmetic on it is exact in that type: as a `u32`, `~0` is 4294967295, so `~0 - 1` is 0xFFFFFFFE, while `~0 + 1` and `~0 * 2` are past the largest `u32` and are errors (`cannot assign int(4294967296) to u32`).
 
 <!-- spec:begin compile -->
 
@@ -3894,26 +3894,26 @@ A step's exact value is computed as on integers of unbounded size: `(0 - 1) >> 1
 func high() -> u32 => ~0 << 12          // a bit pattern: 0xFFFFF000
 func all_but_low() -> u32 => ~1         // 0xFFFFFFFE
 func low_nibble(x: u32) -> u32 => x & ~(~0 << 4)
+func below() -> u32 => ~0 - 1           // ~0 is the u32 of all ones, as `let v = ~0` is: 0xFFFFFFFE
 
 test "a bit pattern stays one through bitwise steps" {
   assert high() == 0xFFFFF000
   assert all_but_low() == 0xFFFFFFFE
+  assert below() == 0xFFFFFFFE
   assert low_nibble(0x1234) == 4
 }
 ```
 
 ```ents
-func a() -> u32 => ~0 - 1               // arithmetic: a number again, -2
 func b() -> u32 => (0 - 1) >> 1         // -1 shifted keeps its sign: -1
 func c() -> u32 => 3 << 31              // 6442450944
-func d() -> u32 => ~0 << 40             // the complement of 1099511627775, past 32 bits
+func d() -> u32 => ~0 << 40             // a count past the 32 bits
 ```
 
 ```errors
-cannot assign int(-2) to u32
 cannot assign int(-1) to u32
 cannot assign int(6442450944) to u32
-cannot assign int(-1099511627776) to u32
+shift count 40 is not below the width of u32, 32 bits
 ```
 
 <!-- spec:end -->
@@ -4976,7 +4976,7 @@ tuple has 3 fields, but pattern has 2
 
 <!-- spec:end -->
 
-**Every number is a register, solved by one rule, as if written.** A `let` with no type whose value is a number (a constant, or a value of a plain integer or float type, not a ranged one) is a register with a name, and every value an operator computes is a register with none (type-system.md §5.19). Both are solved by the same rule, so `let v = e` followed by a use of `v` means what the use of `e` itself means. The function then means exactly what it would with each type written: `let c = 0` that the solution makes a `u8` is `let c: u8 = 0`, and wraps where that one does. Any expression can be given its type: `(e):T` sets it, `e as T` converts it ([2.10](#implicit-widening)).
+**Every number is a register, solved by one rule, as if written.** A `let` with no type whose value is a number (a constant, or a value of an integer or float type) is a register with a name, and every value an operator computes is a register with none (type-system.md §5.19). Both are solved by the same rule, so `let v = e` followed by a use of `v` means what the use of `e` itself means. The function then means exactly what it would with each type written: `let c = 0` that the solution makes a `u8` is `let c: u8 = 0`, and wraps where that one does. Any expression can be given its type: `(e):T` sets it, `e as T` converts it ([2.10](#implicit-widening)).
 
 What a register is:
 
@@ -4995,7 +4995,7 @@ The rule:
 - **A register is the narrowest of its uses that holds what flows in.** What flows in has a least type that holds it, the join of the types that flow in (an `i8` and a `u8` join at an `i16`, a `u32` and an `i32` at an `i64`; a `u64` and a signed type at none). Its uses have a narrowest type, their meet (an `i64` and a `u64` meet at a `u32`). The register is the meet where that holds the join; otherwise the join of the two, and the site that doesn't hold it is an error, as with the type written (`cannot assign u16 to u8`). With no use it is the join of what flows in.
 - **A float is above the integers it holds** ([2.10](#210-type-conversions)): an `f32` holds a `u8`, an `i8`, a `u16` and an `i16`, an `f64` those and a `u32` and an `i32`, and no float holds an `i64` or a `u64`. So a float is a use, and flows in, as any type does. `func f(a: u8, b: u8) -> f64 => a + b` is an `f64` addition, 300.0 for 200 and 100, and `a / b` used as an `f64` is a float division, 3.5 for 7 and 2 (C divides the integers, and gives 3.0); both are the same with `let v = a + b` written first. A float that flows in, a value of a float type or a float constant, joins the integers at the float that holds them: `x * a` with an `f32` and a `u32` multiplies as `f64`s, and `a + 0.5` with `a: u8` is an `f32` where it is used as one, and an `f64` otherwise. An integer that no float there holds is an error, as with the types written (`cannot assign u64 to f64`, or `mismatched operands`: cast one side). An integer use is narrower than a float that holds it: `let i = a + b` used as an index and returned as an `f64` is a `u32`, converted where it is returned. A counter used only in float arithmetic is a float register: write its type, `let n: u32 = 0`, to count in integers.
 - **The operators of integers alone** (`% & | ^ ~` and the shifts) are integer registers always: a float is no use of one, which is converted there (`a % b` used as an `f64` is the integer remainder), and a float operand is refused. **The builtins of floats alone** (`sqrt`, `ceil`, `floor`, `trunc`, `nearest`, `copysign`) are float registers always: an integer operand is converted, as `+` converts it (`sqrt(n)` with `n: i32` is an `f64` root).
-- **A constant only has to fit.** It adds no type. A register of constants alone takes its uses' type, a float's too: `let n = 7` given to an `f64` is an `f64`, and `7 / 2` given to one is 3.5, as `n / 2` is. With no use it takes their default: an `i32`, an `i64` where a constant or a step to one needs it, an `f64` where one is a float. A constant with its type written, `7:u8` or `~(0:u8)`, is a value of that type. What the compiler works out of integer constants in an integer register it also checks ([Comptime Literal Promotion](#comptime-literal-promotion)): the value and each step to it have to be values of the register's type.
+- **A constant only has to fit.** It adds no type. A register of constants alone takes its uses' type, a float's too: `let n = 7` given to an `f64` is an `f64`, and `7 / 2` given to one is 3.5, as `n / 2` is. With no use it takes their default: an `i32`, an `i64` where a constant or a step to one needs it, an `f64` where one is a float. A literal with its type written, `7:u8`, is a value of that type, as a variable of it is, and an operator over it is a register like any other: `~(0:u8)` used as a `u32` is 0xFFFFFFFF, as `~x` with `x: u8` is. Nothing is worked out before its register has its type. What the compiler works out of integer constants in an integer register it also checks ([Comptime Literal Promotion](#comptime-literal-promotion)): the value and each step to it have to be values of the register's type.
 - **A constant that the register's type does not hold** is an error where the register has a use (`func f(x: u8) -> u8 => x + 300` is `cannot assign int(300) to u8`). With no use, the register takes the constant's default type where that holds what flows in: `x < 300` with `x: u8` compares as `i32`s, and `if p { x } else { 300 }` by itself is an `i32`.
 - **An index, a range's bound, a loop's count and a pointer's offset cap a register at 32 bits**: with other uses the cap is one more, a `u32` or an `i32` by the signedness of what flows in (of constants alone, by its other uses); alone it widens nothing, so a `u8` used as an index stays a `u8`. A cap reaches what the capped value is computed from: `xs[k & 7]` caps `k`.
 - **Where nothing fits, it is an error** that names the variable and two of its bounds: `'v' takes a u64 at 2:11 and an i32 at 3:7: they meet at no type, write its type`, or `'v' takes an i64 at 2:11, but goes to a u64 at 4:9: ...`. It is said once, where it starts: a variable of no type only because one that flows into it has none says nothing more. A variable of no type is never compiled.
@@ -5515,7 +5515,7 @@ test "an initializer is worked out as the program would" {
 
 <!-- spec:end -->
 
-The value is the one the expression has in the type it is given to, as anywhere ([3.3](#33-variables)): `7 / 2` starts an `f64` global as 3.5 and an `i32` one as 3. A constant never overflows, so `200:u8 + 100:u8` is `cannot assign int(300) to u8`, whatever the global's type.
+The value is the one the expression has in the type it is given to, as anywhere ([3.3](#33-variables)): `7 / 2` starts an `f64` global as 3.5 and an `i32` one as 3. A literal with its type is a value of it, so `200:u8 + 100:u8` starts an `i32` global as 300, as the sum of two `u8` variables used as an `i32` is. A constant never overflows the register it is computed in: where that is a `u8`, the same sum is `cannot assign int(300) to u8`.
 
 A cast of an address is a constant when it keeps the address whole: to another pointer type, or to `i32` or `u32`. A value that needs a call or another global isn't a constant: assign it in a function.
 

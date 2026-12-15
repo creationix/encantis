@@ -171,7 +171,7 @@ func b() -> u8 {
 
 ```errors
 cannot assign int(-8) to u32
-cannot assign int(-301) to u8
+cannot assign int(300) to u8
 ```
 
 `%`, the bitwise operators and the shifts are for integers. A bool isn't a number, and a number isn't a bool: conditions and the operands of `&&`, `||` and `!` are bools.
@@ -614,7 +614,7 @@ global mask: u8 = ~0 << 4
 global base: [*]u8 = table
 ```
 
-The value is the one the expression has in the type it is given to: `7 / 2` is 3.5 as an `f64` and 3 as an `i32`. A constant never overflows, so `200:u8 + 100:u8` is an error (300 is no `u8`), where the same sum of two `u8` variables would wrap.
+The value is the one the expression has in the type it is given to: `7 / 2` is 3.5 as an `f64` and 3 as an `i32`. A literal with its type is a value of it: `200:u8 + 100:u8` given to an `i32` is 300, as with two `u8` variables. A constant never overflows the register it is computed in: given to a `u8` the sum is an error (300 is no `u8`), where the same sum of two `u8` variables would wrap.
 
 ```ents
 global halves: f64 = 7 / 2
@@ -623,7 +623,7 @@ global bytes: i32 = 200:u8 + 55:u8
 ```
 
 ```ents
-global wrapped: i32 = 200:u8 + 100:u8
+global wrapped: u8 = 200:u8 + 100:u8
 ```
 
 ```errors

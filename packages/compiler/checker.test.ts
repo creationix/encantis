@@ -1088,7 +1088,7 @@ describe('globals', () => {
       { kind: 'float', value: Math.fround(1 / 3) },
       { kind: 'float', value: 3.5 },
       { kind: 'int', value: 3n },
-      // Typed arithmetic is exact, and fits its operands' type (2.10).
+      // Typed arithmetic is exact, and fits its register's type (2.10, 3.3).
       { kind: 'int', value: 255n },
       { kind: 'int', value: 4294967295n },
       { kind: 'int', value: 1n },
@@ -1096,14 +1096,18 @@ describe('globals', () => {
       { kind: 'int', value: 256n },
       { kind: 'int', value: -4n },
       { kind: 'int', value: 1n },
-      { kind: 'float', value: Math.fround(Math.fround(0.1) + Math.fround(0.2)) },
+      // (two f32 values given to an f64 are added as f64s, as variables are)
+      { kind: 'float', value: Math.fround(0.1) + Math.fround(0.2) },
       { kind: 'int', value: 1099511627776n },
     ])
   })
 
-  test('a typed constant never overflows (2.10)', () => {
-    expect(errs(`global byte: i32 = 200:u8 + 100:u8`)).toEqual(['cannot assign int(300) to u8'])
-    expect(errs(`global word: u64 = 0xFFFFFFFF:u32 + 1`)).toEqual(['cannot assign int(4294967296) to u32'])
+  test('a typed constant never overflows its register (2.10, 3.3)', () => {
+    // (a literal with its type is a value of it: the sum is an i32 one)
+    expect(errs(`global byte: i32 = 200:u8 + 100:u8`)).toEqual([])
+    expect(errs(`global byte: u8 = 200:u8 + 100:u8`)).toEqual(['cannot assign int(300) to u8'])
+    expect(errs(`global word: u64 = 0xFFFFFFFF:u32 + 1`)).toEqual([])
+    expect(errs(`global word: u32 = 0xFFFFFFFF:u32 + 1`)).toEqual(['cannot assign int(4294967296) to u32'])
     expect(errs(`global under: u32 = (7:u32 - 9:u32) / 2`)).toEqual(['cannot assign int(-2) to u32'])
     expect(errs(`global ones: u32 = ~0:u32\nglobal top: u32 = 1:u32 << 31`)).toEqual([])
   })
@@ -2325,9 +2329,13 @@ describe('operand types', () => {
       let h = w ^ ~0
       x &= ~7
     }`)).toEqual([])
-    expect(errs(`func f() { let a: u8 = ~300 }`)).toEqual(['cannot assign int(-301) to u8'])
-    // Arithmetic on a complement is a number again, and a negative one.
-    expect(errs(`func f() { let a: u32 = ~0 - 1 }`)).toEqual(['cannot assign int(-2) to u32'])
+    expect(errs(`func f() { let a: u8 = ~300 }`)).toEqual(['cannot assign int(300) to u8'])
+    // A complement is a number of its register's type, as `let v = ~0` is,
+    // and arithmetic on it is exact there.
+    expect(errs(`func f() { let a: u32 = ~0 - 1 }`)).toEqual([])
+    expect(errs(`func f() { let a: u32 = ~0 + 1 }`)).toEqual(['cannot assign int(4294967296) to u32'])
+    expect(errs(`func f() -> u64 => max(min(2, 255), ~(-65535))`)).toEqual(['cannot assign int(-65535) to u64'])
+    expect(errs(`func f() -> u64 {\n let v = -65535\n return max(min(2, 255), ~v)\n}`)).toEqual(['cannot assign int(-65535) to u64'])
     expect(errs(`func f(x: u32) -> u32 => x & -4`)).toEqual(['cannot assign int(-4) to u32'])
     // A range is a bound on the value, not a width.
     expect(errs(`func f() { let i: u32#8 = ~3 }`)).toEqual(['cannot assign int(-4) to u32#8'])
@@ -2450,7 +2458,7 @@ describe('operand types', () => {
     expect(errs(`func f(c: bool) -> i32 => 2147483647 + (if c { 0 } else { 1 })`)).toEqual(['cannot assign int(2147483648) to i32'])
     // A computed operand of - or ~ is a step itself; a literal is not (-128 is an i8).
     expect(errs(`func f() -> i32 => -(-2147483648 / -1)`)).toEqual(['cannot assign int(-2147483648) to i32: one of its steps is int(2147483648)'])
-    expect(errs(`func f() -> u32 => ~(0 - 1)`)).toEqual(step)
+    expect(errs(`func f() -> u32 => ~(0 - 1)`)).toEqual(['cannot assign int(-1) to u32'])
     expect(errs(`func f() -> i8 => -128`)).toEqual([])
   })
 
@@ -4976,7 +4984,7 @@ describe('typed constants give a range (#194)', () => {
   })
 
   test('a typed constant is its exact value, which fits its type', () => {
-    expect(errs('func f(x: u32) {\n  let k = x % ((0:u8 - 1:u8) + 2:u32)\n}')).toEqual(['cannot assign int(-1) to u8'])
+    expect(errs('func f(x: u32) {\n  let k = x % ((0:u8 - 1:u8) + 2:u32)\n}')).toEqual(['cannot assign int(-1) to u32'])
     const big = '((255:u8 + 0:u8) + 2:u32)'
     expect(errs(`func f(x: u32) {\n  let k: u32#1 = x % ${big}\n}`)).toEqual(['cannot assign u32#257 to u32#1'])
     expect(errs(`func f() {\n  for i in ${big} {\n    let k: u32#1 = i\n  }\n}`)).toEqual(['cannot assign u32#257 to u32#1'])
