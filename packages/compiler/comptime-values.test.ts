@@ -288,7 +288,7 @@ describe('generic types with value parameters', () => {
       "generic types are nested more than 1000 deep in 'T3(1)'",
     ])
     expect(errorsOf('func T2(comptime n: u32) -> type => (a: *T2(n * 2), b: *T2(n * 2 + 1))\nexport func f(t: *T2(1)) -> u32 => 0')).toEqual([
-      "argument 1 of 'T2': cannot assign int(4294967296) to u32, in T2(2147483648)",
+      "generic types are nested more than 1000 deep in 'T2(1)'",
     ])
     // Numbers that come round make each type once, also while the module's
     // types are collected

@@ -672,6 +672,33 @@ test "an operator over a typed literal is a register" { assert ones() == 0xFFFFF
       expect(errs('data t = [1:u32, 2]\nfunc f() -> u32 => ((t as [*]u32) + ((~(-100)) & 7))[0]')).toEqual(['cannot assign int(-100) to u32'])
       expect(errs('func f(a: i32, b: i32) -> f32 {\n let v = a + b\n return v\n}')).toEqual(['cannot assign i32 to f32'])
     })
+    test('an operator of constants wraps in its type as any arithmetic does, named or inline', async () => {
+      const src = `func sum() -> u8 => 200 + 100
+func named() -> u8 {\n let v = 200\n return v + 100\n}
+func ones() -> u32 => ~0 + 1
+func top() -> u8 => 128:u8 << 1
+func wide() -> i32 => 128:u8 << 1
+func under() -> u32 => 2 - 3
+func inline() -> bool => 2147483647 + 1 > 0
+func let_() -> bool {\n let v = 2147483647 + 1\n return v > 0\n}
+func cast() -> i64 => (2147483647 + 1) as i64
+func pair() -> i64 {\n let t = (2147483647 + 1, 2)\n return t.0 as i64\n}
+global g: u8 = 200 + 100
+global d = 2147483647 + 1
+data buf = [1:u8, 2, 3]
+func at() -> u8 => buf[(0 - 1) & 1]
+test "constants wrap" {
+  assert sum() == 44 && named() == 44 && ones() == 0 && top() == 0 && wide() == 256 && under() == 0xFFFFFFFF
+  assert !inline() && !let_() && cast() == -2147483648 && pair() == -2147483648
+  assert g == 44 && d == -2147483648 && at() == 2
+}
+`
+      expect((await runTestsOfSource(src)).failed).toEqual([])
+      const errs = (source: string) => typecheck(parse(source).module as AST.Module).errors.map((e) => e.message)
+      expect(errs('func f() -> u8 => 300 - 100')).toEqual(['cannot assign int(300) to u8'])
+      expect(errs('func f() -> u8 => 300:u8')).toEqual(['cannot assign int(300) to u8'])
+      expect(errs('func f() -> u32 => 1 << 40')).toEqual(['shift count 40 is not below the width of u32, 32 bits'])
+    })
     test('no tree is declined, and no look leaves an error of a width the value does not have (second review of #497)', async () => {
       const src = `func halved(p: bool) -> f64 => (if p { 7 } else { 8 }) / 2
 func named(p: bool) -> f64 {\n let v = if p { 7 } else { 8 }\n return v / 2\n}

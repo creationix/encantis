@@ -3726,7 +3726,7 @@ A constant with no type of its own — an integer or float literal written witho
 
 Where nothing gives it a type, an integer constant is an `i32`, or an `i64` if it does not fit one, and a float constant an `f64` ([1.5](#15-literals)).
 
-A number is what is checked, not a type: `1.0 + 42` is an `f32` where an `f32` is wanted, since 42 is exactly one, while `1.0 + 16777217` is an error there:
+A number is what is checked, not a type: `1.0 + 42` is an `f32` where an `f32` is wanted, since 42 is exactly one, while `1.0 + 16777217` is an error there. Each literal is checked, not what is computed from them:
 
 <!-- spec:begin compile -->
 
@@ -3734,7 +3734,7 @@ A number is what is checked, not a type: `1.0 + 42` is an `f32` where an `f32` i
 func a() -> f32 => 1.0 + 42          // OK: 42 is an f32 exactly
 func b() -> f32 => 1.0 + 16777216    // OK: 2^24 is too
 func c() -> f32 => 1.0 + 16777217    // ERROR: the nearest f32 is 16777216
-func d() -> u8 => 255 + 1            // ERROR: 256 is no u8
+func d() -> u8 => 256 - 1            // ERROR: 256 is no u8
 func e(x: f32) -> f32 => x * 3.5e38  // ERROR: past the largest f32
 func g() -> f32 => 3.4028234e38      // OK: the largest f32
 func h() -> f32 => 3.4028235677973366e38  // OK: nearest the largest f32, as written
@@ -3809,41 +3809,40 @@ test "a constant is computed in the type it is used as" {
 
 Each step of a constant expression is then computed in that type. What the compiler proves from a constant (an index in bounds, a range, the count of a loop) it proves from that value: as a `u32`, `~0 >> 28` is 15, and `for k in n / 4` with `def n = 8` counts to 2, so `k` is a `u32#2`.
 
-In a constant expression of integers alone, every step is computed exactly, on integers of unbounded size, and has to be a value of the type the expression meets: its own value, and each number computed on the way to it, its untyped literals and `def`s among them. So no step wraps: whatever the type, the constant is the number the expression says. A constant never overflows, whether its type is written or taken from where it is used: an operator of constants with a type, `200:u8 + 100`, `0:u8 - 1:u8` or `0xffffffff:u32 * 2`, is computed exactly too, in the type of its register ([3.3](#33-variables)), and its value has to be one of that type: as a `u8` it is `cannot assign int(300) to u8`, and given to an `i32` it is 300. Only arithmetic on values known at run time wraps ([4.1](#41-arithmetic-operators)): `x + 100` with `x: u8` of 200 is 44. A constant meant to have all its bits set is written so, `0xffffffff` or `~0:u32` (`~` never overflows). Where a `u32` is wanted, `2 - 3`, `0 - 1`, `(0 - 1) + 1` and `(0 - 1) / 4` are all errors, since -1 is no `u32`, while `3 - 2` is 1. Where a `u8` is wanted, `100 - 200` and `300 - 100` are errors. The message prints the value, and where only a step is outside the type, that step too (`cannot assign int(0) to u32: one of its steps is int(-1)`). A computed operand of `-` or `~` is a step too: as an `i8`, `-(100 + 28)` is refused for its step 128, while `-128` and `-(128)` are a negated literal, which is -128. A `def` is its expression written in its place, and its steps count as well:
+An operator of constants is arithmetic like any other: it is computed in the type of its register ([3.3](#33-variables)) and wraps as that type does ([4.1](#41-arithmetic-operators)), so a value has one meaning whether its operands are written as numbers or held in variables. What has to be a value of the type is each literal, the untyped ones and those of the `def`s it uses among them. As a `u8`, `200 + 100` is 44, as `x + 100` with `x: u8` of 200 is, and `300 - 100` is `cannot assign int(300) to u8`. As a `u32`, `2 - 3` is 0xFFFFFFFF and `~0 + 1` is 0. A typed literal is a value of its type in the register it is used in: `128:u8 << 1` is 0 as a `u8` and 256 given to an `i32`. A minus before a literal is the literal it writes: `-128` and `-(128)` are the `i8` -128, and `-(100)` is no `u8`. A `def` is its expression written in its place:
 
 <!-- spec:begin compile -->
 
 ```ents
 def page = 64 * 1024
 
-func a() -> u32 => 2 - 3                // ERROR: -1 is no u32
-func b() -> u32 => (0 - 1) + 1          // ERROR: a step is -1
-func c() -> u8 => 300 - 100             // ERROR: a step is 300
-func d() -> u16 => page / 2             // ERROR: a step is 65536
+func c() -> u8 => 300 - 100             // ERROR: 300 is no u8
 func e() -> u32 => 5000000000 - 4999999999
-func f() -> u8 => 200:u8 + 100          // ERROR: typed, and 300 is no u8
-func g() -> u32 => (0:u8 - 1:u8) + 2:u32  // ERROR: the step 0:u8 - 1:u8
-func h() -> u32 => 0xffffffff:u32 * 2   // ERROR: past the largest u32
+func f() -> u8 => -(100)                // ERROR: -100 is no u8
+func g() -> u8 => 300:u8 - 100          // ERROR: typed, and 300 is no u8
 ```
 
 ```errors
-cannot assign int(-1) to u32
-cannot assign int(0) to u32: one of its steps is int(-1)
-cannot assign int(200) to u8: one of its steps is int(300)
-cannot assign int(32768) to u16: one of its steps is int(65536)
-cannot assign int(1) to u32: one of its steps is int(5000000000)
 cannot assign int(300) to u8
-cannot assign int(-1) to u32
-cannot assign int(8589934590) to u32
+cannot assign int(5000000000) to u32
+cannot assign int(4999999999) to u32
+cannot assign int(-100) to u8
+cannot assign int(300) to u8
 ```
 
 ```ents
 def n = 8
+def page = 64 * 1024
 data two = [7:u32, 9]
 
 func one() -> u32 => 3 - 2
-func ones() -> u32 => ~0:u32 - 0xfffffffe:u32     // exact: 1
-func wraps(x: u8) -> u8 => x + 100                 // a value wraps at run time
+func ones() -> u32 => ~0:u32 - 0xfffffffe:u32     // 1
+func wraps(x: u8) -> u8 => x + 100                 // a value wraps
+func sum() -> u8 => 200 + 100                      // and so do constants: 44
+func under() -> u32 => 2 - 3                       // 0xFFFFFFFF
+func half() -> u16 => page / 2                     // 64 * 1024 is 0 as a u16
+func top() -> u8 => 128:u8 << 1                    // 0
+func wide() -> i32 => 128:u8 << 1                  // 256: the register is an i32
 func quarter() -> u32 {
   let t: u32 = 0
   for k in n / 4 { t += two[k] }        // k is a u32#2: two[k] needs no check
@@ -3855,9 +3854,11 @@ func passes() -> u32 {
   return t
 }
 
-test "a constant is its exact value" {
+test "constants are computed in their type" {
   assert one() == 1 && ones() == 1
-  assert wraps(200) == 44
+  assert wraps(200) == 44 && sum() == 44
+  assert under() == 0xFFFFFFFF && half() == 0
+  assert top() == 0 && wide() == 256
   assert quarter() == 16
   assert passes() == 0
 }
@@ -3865,28 +3866,32 @@ test "a constant is its exact value" {
 
 <!-- spec:end -->
 
-With nothing to type it, a constant expression takes the default that holds its value and every step: `5000000000 - 4999999999` is an `i64` subtraction. An `if` of constants has the steps of each branch, and an operator with one as an operand is computed for each value it can have, each of which has to fit as a step does:
+With nothing to type it, a constant expression is computed in the default of its literals: `2147483647 + 1` is an `i32` sum, which wraps to -2147483648 as `v + 1` does with `let v = 2147483647`, and `5000000000 - 4999999999` is an `i64` subtraction. An `if` of constants is a register over its branches, and an operator with one as an operand is computed in the type they share:
 
 <!-- spec:begin compile -->
 
 ```ents
 func f(c: bool) -> i32 {
-  let v = if c { 1 } else { (2147483647 + 1) / 2 }    // no i32: a step is 2147483648
+  let v = if c { 1 } else { (2147483647 + 1) / 2 }
   return v
 }
 func g(c: bool) -> i32 => 2147483647 + (if c { 0 } else { 1 })
-func h() -> i32 => -(-2147483648 / -1)                // the quotient is a step
-```
+func named() -> bool {
+  let v = 2147483647 + 1
+  return v > 0
+}
+func inline() -> bool => 2147483647 + 1 > 0
 
-```errors
-cannot assign int(1073741824) to i32: one of its steps is int(2147483648)
-cannot assign int(2147483648) to i32
-cannot assign int(-2147483648) to i32: one of its steps is int(2147483648)
+test "constants wrap in their default" {
+  assert f(false) == -1073741824
+  assert g(false) == -2147483648
+  assert !named() && !inline()
+}
 ```
 
 <!-- spec:end -->
 
-A step's exact value is computed as on integers of unbounded size: `(0 - 1) >> 1` is -1 (a right shift of a negative number keeps its sign), `(0 - 1) << 4` is -16 and `3 << 31` is 6442450944, so all three are errors where a `u32` is wanted. A shift's constant count has to be below the width of the type it is used as ([4.2](#42-bitwise-operators)): as a `u32`, `16 >> 32` is refused, not 0 nor the 16 a wasm shift by 32 would give. A `~` makes a bit pattern ([4.2](#42-bitwise-operators)), and so does a bitwise operator or a shift with a bit-pattern operand (`~0 << 12`, `~3 | 1`, `~(~0 << 4)`). Where the number checked is a bit pattern, it fits an unsigned type when the number it is the complement of does, and is not refused for being negative: as a `u32`, `~0 << 12` is 0xFFFFF000, while `~0 << 40` is `shift count 40 is not below the width of u32, 32 bits`. A bit pattern is a number of its register's type, as `let v = ~0` is ([3.3](#33-variables)), and arithmetic on it is exact in that type: as a `u32`, `~0` is 4294967295, so `~0 - 1` is 0xFFFFFFFE, while `~0 + 1` and `~0 * 2` are past the largest `u32` and are errors (`cannot assign int(4294967296) to u32`).
+Shifts are computed in the type too: as a `u32`, `(0 - 1) >> 1` is 0x7FFFFFFF and `3 << 31` is 0x80000000. A shift's constant count has to be below the width of the type it is used as ([4.2](#42-bitwise-operators)): as a `u32`, `16 >> 32` is refused, not 0 nor the 16 a wasm shift by 32 would give. A `~` makes a bit pattern ([4.2](#42-bitwise-operators)), and so does a bitwise operator or a shift with a bit-pattern operand (`~0 << 12`, `~3 | 1`, `~(~0 << 4)`). Where the number checked is a bit pattern, it fits an unsigned type when the number it is the complement of does, and is not refused for being negative: as a `u32`, `~0 << 12` is 0xFFFFF000, while `~0 << 40` is `shift count 40 is not below the width of u32, 32 bits`. A bit pattern is a number of its register's type, as `let v = ~0` is ([3.3](#33-variables)), and arithmetic on it is arithmetic in that type: as a `u32`, `~0` is 4294967295, so `~0 - 1` is 0xFFFFFFFE and `~0 + 1` wraps to 0.
 
 <!-- spec:begin compile -->
 
@@ -3905,14 +3910,10 @@ test "a bit pattern stays one through bitwise steps" {
 ```
 
 ```ents
-func b() -> u32 => (0 - 1) >> 1         // -1 shifted keeps its sign: -1
-func c() -> u32 => 3 << 31              // 6442450944
 func d() -> u32 => ~0 << 40             // a count past the 32 bits
 ```
 
 ```errors
-cannot assign int(-1) to u32
-cannot assign int(6442450944) to u32
 shift count 40 is not below the width of u32, 32 bits
 ```
 
@@ -3943,13 +3944,11 @@ test "constant branches take the default that holds them all" {
 
 <!-- spec:end -->
 
-An integer constant with no type that fits no `i64` has no default: `let d = 99999999999999999999` is `cannot assign int(99999999999999999999) to i64`, and so are one from 2^63 to 2^64 − 1 and a constant expression with such a value or step (`let e = 1 << 64`). The fix is a type: `let x: u128 = 18446744073709551616`, `18446744073709551615:u64`. Nor have branches of which one is negative and another past an `i64`: `if c { -1 } else { 18446744073709551615 }` needs a type that holds both.
+An integer constant with no type that fits no `i64` has no default: `let d = 99999999999999999999` is `cannot assign int(99999999999999999999) to i64`, and so is one from 2^63 to 2^64 − 1. (A constant expression of literals that fit wraps in its default: `10000000000 * 10000000000` is an `i64` product.) The fix is a type: `let x: u128 = 18446744073709551616`, `18446744073709551615:u64`. Nor have branches of which one is negative and another past an `i64`: `if c { -1 } else { 18446744073709551615 }` needs a type that holds both.
 
 <!-- spec:begin compile -->
 
 ```ents
-global g = 10000000000 * 10000000000
-
 func f() -> i64 {
   let a = 9223372036854775808
   let b = 1 << 64
@@ -3958,9 +3957,8 @@ func f() -> i64 {
 ```
 
 ```errors
-cannot assign int(100000000000000000000) to i64
 cannot assign int(9223372036854775808) to i64
-cannot assign int(18446744073709551616) to i64
+shift count 64 is not below the width of i32, 32 bits
 ```
 
 <!-- spec:end -->
@@ -5515,7 +5513,7 @@ test "an initializer is worked out as the program would" {
 
 <!-- spec:end -->
 
-The value is the one the expression has in the type it is given to, as anywhere ([3.3](#33-variables)): `7 / 2` starts an `f64` global as 3.5 and an `i32` one as 3. A literal with its type is a value of it, so `200:u8 + 100:u8` starts an `i32` global as 300, as the sum of two `u8` variables used as an `i32` is. A constant never overflows the register it is computed in: where that is a `u8`, the same sum is `cannot assign int(300) to u8`.
+The value is the one the expression has in the type it is given to, as anywhere ([3.3](#33-variables)): `7 / 2` starts an `f64` global as 3.5 and an `i32` one as 3. A literal with its type is a value of it, so `200:u8 + 100:u8` starts an `i32` global as 300, as the sum of two `u8` variables used as an `i32` is. A constant is computed in its register as any value is: where that is a `u8`, the same sum wraps to 44.
 
 A cast of an address is a constant when it keeps the address whole: to another pointer type, or to `i32` or `u32`. A value that needs a call or another global isn't a constant: assign it in a function.
 
@@ -7086,7 +7084,7 @@ The two operands and the result are one register ([3.3](#33-variables)), after [
 - an integer `/` or `%` by zero;
 - an `i32` or `i64` `/` of its most negative value by -1, whose quotient does not fit (`%` of the same is 0).
 
-An `i8` or `i16` is divided in 32 bits, so `x / -1` with `x: i8` of -128 does not trap: it is 128, wrapped back to -128 (as constants, `-128:i8 / -1` is `cannot assign int(128) to i8`). An integer division by a divisor whose constant value is 0 always traps, so it is an error wherever it is written: `x / 0`, `x / (0:u32)`, `x % zero` for `def zero = 0` or `def zero = 0:u32`, and `x /= 0`, with `x` an integer, are each `integer '/' by zero: it always traps` (with its operator), in a generic's instance too, where a comptime value parameter is 0 (`x / n` in `part(0, x)`). Two integer constants divided by 0 in an integer register are the same error. A float division gives infinity or NaN: `1.0 / 0`, and `1 / 0` given to an `f64`, which is a float division too ([3.3](#33-variables)). A quotient of two constants is otherwise checked as any constant is: where an `i32` is wanted, `-2147483648 / -1` is `cannot assign int(2147483648) to i32`, not a trap (as an `i64` it is 2147483648), and `-2147483648 % -1` is 0. Where the value has to be a constant (a `def`, a global's initializer, a length or a bound), a division by zero is an error: `def value must be a compile-time constant`, `array length divides by zero`, `range bound divides by zero` (`u32#(4 / 0)`), and for the count of a repeat literal (`[0:u8; 4 / 0]`), `repeat count must be a compile-time integer`.
+An `i8` or `i16` is divided in 32 bits, so `x / -1` with `x: i8` of -128 does not trap: it is 128, wrapped back to -128. An integer division by a divisor whose constant value is 0 always traps, so it is an error wherever it is written: `x / 0`, `x / (0:u32)`, `x % zero` for `def zero = 0` or `def zero = 0:u32`, and `x /= 0`, with `x` an integer, are each `integer '/' by zero: it always traps` (with its operator), in a generic's instance too, where a comptime value parameter is 0 (`x / n` in `part(0, x)`). Two integer constants divided by 0 in an integer register are the same error. A float division gives infinity or NaN: `1.0 / 0`, and `1 / 0` given to an `f64`, which is a float division too ([3.3](#33-variables)). A quotient of two constants is otherwise checked as any constant is: where an `i32` is wanted, `-2147483648 / -1` is `cannot assign int(2147483648) to i32`, not a trap (as an `i64` it is 2147483648), and `-2147483648 % -1` is 0. Where the value has to be a constant (a `def`, a global's initializer, a length or a bound), a division by zero is an error: `def value must be a compile-time constant`, `array length divides by zero`, `range bound divides by zero` (`u32#(4 / 0)`), and for the count of a repeat literal (`[0:u8; 4 / 0]`), `repeat count must be a compile-time integer`.
 
 **Floats** follow IEEE 754, as wasm's `f64.div` does, and never trap: `1.0 / 0.0` is infinity and `0.0 / 0.0` is NaN. `%` takes integers only (`'%' needs integer operands, not f64`).
 
@@ -7154,8 +7152,8 @@ integer '%' by zero: it always traps
 integer '/=' by zero: it always traps
 integer '/' by zero: it always traps
 integer '%' by zero: it always traps
-integer '/' by zero: it always traps, in part(n = 0)
 integer '/' by zero: it always traps
+integer '/' by zero: it always traps, in part(n = 0)
 ```
 
 <!-- spec:end -->
@@ -11947,7 +11945,7 @@ Rules:
 In an instance, `n` is the number the call gave, written in place of the name, exactly as `def n = 8` would put it there.
 
 - **In an expression** it is that number, and has no type of its own, as a literal has none: it takes the type its place gives it. `x < n`, `let y: u8 = n`, `return n` and `f(n)` are what they are with `8` written there (and the shorthand `P(n:, x:)` is `P(n: 8, x: x)`), and `-n` is the number `-8`, as it is where `def n = 8` puts 8; with `n = -3`, `-n` is `3`. `let k = n` gives `k` the type `let k = 8` gives (`i32`, or `i64` for a number that an `i32` does not hold): write `let k: u32 = n` for a variable that has one type in every instance.
-- **Arithmetic on it is arithmetic on constants**: computed exactly, then held to the type its place gives, as with the number written there. `func dbl(comptime n: u32, x: u32) -> u32 => x + n * 2` called with `n = 3000000000` is `cannot assign int(6000000000) to u32, in dbl(n = 3000000000)`, the error `x + 3000000000 * 2` gives; nothing wraps.
+- **Arithmetic on it is arithmetic on constants**: computed in the type its place gives, as with the number written there. `func dbl(comptime n: u32, x: u32) -> u32 => x + n * 2` called with `n = 3000000000` is `x + 3000000000 * 2`, which wraps as any `u32` product does.
 - **It is not a variable.** `n = 3`, `n += 1` and `(n, x) = ...` are errors (`cannot assign to 'n': it is a comptime value parameter`, `cannot assign to 'n': it is a comptime value parameter`), and so is a binding that reuses its name; each is reported once, where the generic is declared, as any mistake in a body is ([8.3](#83-requirements)).
 - **In a type** it is a length or a bound: `[n]T`, `*[n]T`, `*mut [n]T`, `[n][m]T`, `*[n][m]T` ([Nesting](#nesting)), `u32#n`, and an argument of a generic type, `Ring(n, T)`. Any constant expression may stand there: `[n * 2]T`, `[(n + 31) / 32]u32`, `[n * sizeof(T)]u8`, `u32#(n + 1)`. A length is written between the brackets; a bound follows `#` directly when it is a name or a number, and in parentheses otherwise.
 - **Every rule about a number holds for it**, because in the instance it is one: `for i in n` counts with `i: u32#n` ([Ranged Integers](#ranged-integers)); for an unsigned `x`, `x % n` is a `u32#n` and `x & (n - 1)` is a `u32#n`; `v[n - 1]` is a constant index; `[0:u8; n]` is `n` zeros; `sizeof([n]T)` is `n * sizeof(T)`; `.len` of a `*[n]T` is `n`. So does every rule about the number `0`, where a body is instantiated with it ([Bounds](#bounds)).
@@ -12164,7 +12162,7 @@ test "an array held in place" {
 - **Zero cost.** An instance is the generic with each value parameter replaced by its number, and it compiles to the bytes of that function written by hand. Nothing of `n` exists at run time beyond the constants the hand-written function would have, and none is folded that the hand-written one would not fold: `32 - k` in `rotl<7>` is `(i32.sub (i32.const 32) (i32.const 7))` as `32 - 7` is.
 - **Statics.** A literal in the body belongs to each instance, as for type parameters: `func zeros(comptime n: u32) -> *[n]u8 => &[0:u8; n]` is one constant cell of `n` bytes for each `n`, laid out once. A buffer of `n` bytes to write is allocated: `zeroed(n) as *mut [n]u8` with the library's stack ([13.4](#134-stack-a-bump-allocator)), as `examples/generics/lengths.ents` does.
 - **One copy per number.** Each value is a function of its own, as each type is: `sum` over arrays of five lengths is five functions. A long body that needs the length only for a few proofs can take a slice in a plain function and keep the generic a short wrapper.
-- **Recursion.** A generic may call itself with the same arguments; that is run-time recursion in one instance. A recursion on a value parameter that changes does not end: an `if` keeps both of its branches in every instance, so each instance asks for the next. Recurse on a plain parameter instead:
+- **Recursion.** A generic may call itself with the same arguments; that is run-time recursion in one instance. A recursion on a value parameter that changes does not end: an `if` keeps both of its branches in every instance, so each instance asks for the next (`e - 1` wraps at 0, as any `u32` does), up to the limit of nested instantiations. Recurse on a plain parameter instead:
 
 ```ents
 func pow(comptime e: u32, x: u64) -> u64 => if e == 0 { 1 } else { x * pow(e - 1, x) }
@@ -12173,7 +12171,7 @@ export func cube(x: u64) -> u64 => pow(3, x)
 ```
 
 ```errors
-argument 1: cannot assign int(-1) to u32, in pow(e = 0)
+too many nested instantiations (64) while instantiating 'pow', in pow(e = 4294967236)
 ```
 
 `pow<3>` asks for `pow<2>`, and so on to `pow<0>`, whose `else` asks for `pow(0 - 1, x)`. A value that grows instead is stopped by its type or by the limits of [8.4](#84-instances) (64 nested instantiations, 1000 from one call).

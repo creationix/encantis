@@ -58,7 +58,7 @@ These hold today and are not up for change here. They are the constraints any de
 1. **Every function signature is written.** Exports become wasm signatures, so a function's parameter and result types are part of its ABI, and today every function declares them. Inference is needed *inside* function bodies.
 2. **Zero cost, little magic** (CLAUDE.md). A type exists only at compile time. Generics are monomorphized: each instance is the function written by hand, byte for byte. No type information exists at run time, and there are no vtables or boxing.
 3. **Widening without casts.** A `u8` is used as a `u32`, an `i32` as an `f64`, a `*mut T` as a `*T`, a `*T` as a `?*T`, and a `*[4]u8` as a `[]u8`. Anything that loses information needs `as`.
-4. **Untyped constants are exact.** `255` is a `u8` and `256` is not. `16777217` is not an `f32`, and constants never overflow.
+4. **Untyped constants are exact.** `255` is a `u8` and `256` is not. `16777217` is not an `f32`. Each literal has to fit its type; an operator of constants is computed in its register's type and wraps there as any arithmetic does (decided 2026-12-15: no exception for constants; a lint for a constant expression that wraps is #535).
 5. **Compile-time parameters**, `comptime T: type`, `comptime n: u32` and `comptime f: (T, T) -> bool`, put values into types: `[n]T`, `u32#n`, `*[a + b]u8`.
 6. **Ranged integers**, such as `u32#8`, prove indexes in bounds with no run-time check.
 7. **Flow facts:** `if let` resolves an optional, `x < 12` narrows a range, and an assignment ends narrowing.

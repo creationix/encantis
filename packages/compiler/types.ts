@@ -968,7 +968,9 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // that holds it exactly
   // Not reinterpretable: comptime has no bytes, concrete type does
   if (s.kind === 'comptime_int' && t.kind === 'primitive') {
-    return constantFits(t, s) && !stepOutside(t, s) ? lossless(false) : INCOMPATIBLE
+    // (a computed one by its literals: it is computed in the type, where
+    // it wraps as any arithmetic does)
+    return (s.steps ? !stepOutside(t, s) : constantFits(t, s)) ? lossless(false) : INCOMPATIBLE
   }
 
   // Comptime float can coerce to f32 or f64, where it is a value of it: a

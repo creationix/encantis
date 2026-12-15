@@ -3677,7 +3677,7 @@ argument 1 of 'sum' must be a compile-time constant: n is a comptime value param
 argument 2 of 'get' must be a type: T is a type parameter
 ```
 
-A number the parameter's type does not hold: the errors of any argument.
+A number the parameter's type does not hold: the errors of any argument. One computed is computed in that type, where it wraps: `0 - 1` is 4294967295 as a `u32`.
 
 ```ents
 func sum(comptime n: u32, xs: *[n]u32) -> u32 => 0
@@ -3692,7 +3692,7 @@ func e(p: *[4]u32) -> u32 => sum(true, p)
 
 ```errors
 argument 1: cannot assign int(300) to u8
-argument 1: cannot assign int(-1) to u32
+array [4294967295]u32 is too large: 17179869180 bytes, more than the 4294967295 a 32-bit memory addresses, in sum(n = 4294967295)
 argument 1: cannot assign float(1.5) to u32
 argument 1: cannot assign int(4294967296) to u32
 argument 1: cannot assign bool to u32
@@ -3903,7 +3903,7 @@ export func g(v: [4]u32) -> u32 => total(v)
 dynamic index on value type [4]u32 — use a pointer or slice for dynamic access, in total(n = 4)
 ```
 
-Recursion on a value that changes: with no compile-time `if`, each instance asks for the next, until a value its type refuses or the limit of nested instantiations.
+Recursion on a value that changes: with no compile-time `if`, each instance asks for the next, until the limit of nested instantiations (`e - 1` wraps at 0, as any `u32` does).
 
 ```ents
 func pow(comptime e: u32, x: u64) -> u64 => if e == 0 { 1 } else { x * pow(e - 1, x) }
@@ -3914,7 +3914,7 @@ export func g(x: u32) -> u32 => count(0, x)
 ```
 
 ```errors
-argument 1: cannot assign int(-1) to u32, in pow(e = 0)
+too many nested instantiations (64) while instantiating 'pow', in pow(e = 4294967236)
 too many nested instantiations (64) while instantiating 'count', in count(n = 63)
 ```
 
@@ -3947,7 +3947,7 @@ export func h(t: *T2(1)) -> u32 => 0
 ```errors
 range bound must be at least 1: u32#0 has no values, in Ring(0, u32)
 range bound must be at least 1: u32#0 has no values, in Ring(0, u8)
-argument 1 of 'T2': cannot assign int(4294967296) to u32, in T2(2147483648)
+generic types are nested more than 1000 deep in 'T2(1)'
 ```
 
 A length that divides by zero.

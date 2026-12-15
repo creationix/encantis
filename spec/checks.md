@@ -614,16 +614,17 @@ global mask: u8 = ~0 << 4
 global base: [*]u8 = table
 ```
 
-The value is the one the expression has in the type it is given to: `7 / 2` is 3.5 as an `f64` and 3 as an `i32`. A literal with its type is a value of it: `200:u8 + 100:u8` given to an `i32` is 300, as with two `u8` variables. A constant never overflows the register it is computed in: given to a `u8` the sum is an error (300 is no `u8`), where the same sum of two `u8` variables would wrap.
+The value is the one the expression has in the type it is given to: `7 / 2` is 3.5 as an `f64` and 3 as an `i32`. A literal with its type is a value of it: `200:u8 + 100:u8` given to an `i32` is 300, as with two `u8` variables. A constant is computed in its register as any value is: given to a `u8` the sum wraps to 44, as the same sum of two `u8` variables does. Each literal has to be a value of its type.
 
 ```ents
 global halves: f64 = 7 / 2
 global pairs: i32 = 7 / 2
 global bytes: i32 = 200:u8 + 55:u8
+global wrapped: u8 = 200:u8 + 100:u8
 ```
 
 ```ents
-global wrapped: u8 = 200:u8 + 100:u8
+global literal: u8 = 300:u8 - 100:u8
 ```
 
 ```errors
@@ -672,7 +673,7 @@ func one() -> i32 => 1
 
 global a: i32 = one()
 global b: i32 = a
-global c: u8 = 200 + 100
+global c: u8 = 300 - 100
 global d: i64 = one() as i64
 global e: u32 = -1.5 as u32
 ```
@@ -1726,7 +1727,7 @@ shift count 36 is not below the width of u8, 8 bits
 writing to an element needs an index known to be in range
 ```
 
-A constant is its exact value, and every step of it has to fit the type it takes: as a `u32`, `0 - 1` is an error wherever it is a step, also of a constant whose value fits. A bit pattern is all ones in its type: `~0 >> 28` is 15.
+A constant index is computed as the `u32` it is, where it wraps as any arithmetic does: `0 - 1` is 0xFFFFFFFF there. A bit pattern is all ones in the same way.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -1739,10 +1740,9 @@ func e() { buf[(0 - 1) % 16] = 5 }
 ```
 
 ```errors
-cannot assign int(0) to u32: one of its steps is int(-1)
-cannot assign int(0) to u32: one of its steps is int(-1)
-cannot assign int(0) to u32: one of its steps is int(-1)
-index -1 out of bounds for *mut [16]u8
+index 16 out of bounds for *mut [16]u8
+index type u32#17 may exceed *mut [16]u8 bounds (max index 16 >= 16) — narrow the index range to fit
+index 16 out of bounds for *mut [16]u8
 ```
 
 A range bound is a bit pattern's value in their type too: `~4294967200` is 95 as a `u32`, not a negative number that would fit anywhere.
