@@ -5823,8 +5823,8 @@ class CheckContext {
     // reaches it where the branch is checked, `j` in `(if p { let j = x + 1;
     // j } else { y }) + 1`)
     if (leaves.unseen.length === 0 || !this.flow) return
-    let pending = this.pendingUses.get(this.flow)
-    if (!pending) this.pendingUses.set(this.flow, (pending = new Map()))
+    const pending = this.pendingUses.get(this.flow) ?? new Map<AST.Expr, FlowBound[]>()
+    this.pendingUses.set(this.flow, pending)
     for (const name of leaves.unseen) pending.set(name, [...(pending.get(name) ?? []), bound])
   }
 
