@@ -553,6 +553,22 @@ test "called" { assert called(255) == 256 }
 `
       expect(await runTestsOfSource(src)).toEqual({ ran: ['untyped', 'typed', 'returned', 'called'], failed: [] })
     })
+    test('a named register is the anonymous one: #504, #514, #526, #529, #533', async () => {
+      const src = `func to_u8(v: u8) -> u8 => v
+func met(x: u8, b: u32) -> bool {\n let a = x\n a = a + 1\n return a < b\n}
+func nested(s: i8, n: u32) -> u64 {\n let v0 = 100\n v0 <<<= (to_u8(3) - (s % v0))\n return 4294967295 >> n\n}
+func branch(x: f32, t: i16, p: bool) -> f32 {\n let k = 1000\n return x + (if p { t } else { k })\n}
+func named(x: f32, t: i16, p: bool) -> f32 {\n let k = 1000\n let v = if p { t } else { k }\n return x + v\n}
+func under(p: bool, x: u32) -> i64 => (if p { x } else { -1 }) + 1
+func built() -> u64 {\n let v = max(1, 2)\n return v as u64\n}
+test "met" { assert met(255, 300) }
+test "nested" { assert nested(1, 2) == 1073741823 }
+test "branch" { assert branch(1.5, 2, false) == 1001.5 && named(1.5, 2, false) == 1001.5 }
+test "under" { assert under(false, 5) == 0 && under(true, 4294967295) == 4294967296 }
+test "built" { assert built() == 2 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['met', 'nested', 'branch', 'under', 'built'], failed: [] })
+    })
     test('a cap is of the signedness of what the variable holds but for itself', async () => {
       const src = `data tbl = [11:u32, 22, 33, 44, 55, 66, 77, 88]
 global g: i64 = 0
