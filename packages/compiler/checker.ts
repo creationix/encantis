@@ -7830,9 +7830,10 @@ class CheckContext {
     // (an operator's register is of the type of its use, where that holds
     // what flows in: its width is decided before anything is checked at it)
     const regs = this.registerParts(expr) && plainNumber(expected) ? this.registersOf(expr) : null
-    // (where no operand has a type, the register is of the type it is used
-    // as, as a constant is: `(if p { 7 } else { 1 << n }) + 1`, `abs(1 << n)`)
-    const typeless = regs && !regs.typed && isInteger(unwrap(expected))
+    // (where no operand has a type, an if or a builtin among them is of the
+    // type it is used as, as a constant is: `(if p { 7 } else { 1 << n }) +
+    // 1`, `abs(1 << n)`; a constant shifted alone is one already)
+    const typeless = regs && !regs.typed && isInteger(unwrap(expected)) && [...regs.registers].some((r) => r.kind === 'IfExpr' || r.kind === 'CallExpr')
     if (regs?.registers.has(expr) && (typeless || (regs.typed && numberWidens(regs.typed, expected) && isFloaty(regs.typed) === isFloaty(expected)))) return this.checkRegister(expr, expected, regs)
     const inferred = this.inferExprInner(expr, true)
     const prefix = errorContext ? `${errorContext}: ` : ''
