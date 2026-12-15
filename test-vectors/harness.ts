@@ -48,16 +48,24 @@ export async function createHarness(
 
     // Otherwise in pages the memory grows by for input, past all the
     // module's data, kept for the next input that fits
+    let source = data
     if (!input || input.room < data.length) {
-      const pages = Math.max(1, Math.ceil(data.length / 65536))
+      // Growing detaches a view of this memory: such a source is copied first
+      if (data.buffer === memory.buffer) source = data.slice()
+      const end = memory.buffer.byteLength
+      // The region kept grows in place where it still ends memory; a new one
+      // starts at memory's end, and never at 0, which is null
+      const at = input && input.at + input.room === end ? input.at : Math.max(end, 8)
+      const pages = Math.max(1, Math.ceil((at + data.length - end) / 65536))
       try {
-        input = { at: memory.grow(pages) * 65536, room: pages * 65536 }
+        memory.grow(pages)
       } catch {
         throw new Error('the memory cannot grow for input: give writeInput the export of a buffer')
       }
+      input = { at, room: end + pages * 65536 - at }
     }
-    new Uint8Array(memory.buffer).set(data, input.at)
-    return { ptr: input.at, len: data.length }
+    new Uint8Array(memory.buffer).set(source, input.at)
+    return { ptr: input.at, len: source.length }
   }
 
   function readOutput(ptr: number, len: number): Uint8Array {
