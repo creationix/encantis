@@ -229,7 +229,7 @@ export func aligned() -> u32 => apply(*E, take, alone) % 4`,
   })
 
   test('a slice a host function gives back through a generic of another module is checked (#451)', async () => {
-    let given = [0, 4]
+    let given = [8, 4]
     const exports = await program({
       'lib.ents': 'export func call(comptime cb: () -> []u32) -> u32 => cb().len',
       'main.ents': `memory 1

@@ -1441,10 +1441,15 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
     return op === '!=' ? present : `(i32.eqz ${present})`
   }
   // Two slices, by their address and length, are equal where both words
-  // are.
+  // are; where either is optional, as optionals: two nones are equal,
+  // whatever their lengths, in either order
   const pairType = valueType(expr.left, ctx)
   if ((op === '==' || op === '!=') && pairType && typeToWasm(pairType).length === 2 && wideIntParts(pairType) === 0) {
-    const equal = pairEqualToWat(left, right, ctx, RT.isOptional(pairType))
+    const optional = [expr.left, expr.right].some((side) => {
+      const type = valueType(side, ctx)
+      return !!type && RT.isOptional(type)
+    })
+    const equal = pairEqualToWat(left, right, ctx, optional)
     return op === '==' ? equal : `(i32.eqz ${equal})`
   }
 
@@ -4459,7 +4464,10 @@ function hostChecks(type: ResolvedType, names: string[], kinds: string[] = typeT
     if (u.kind === 'slice' && element !== null) {
       const bytes = element === 1 ? `(i64.extend_i32_u ${get(at + 1)})` : `(i64.mul (i64.extend_i32_u ${get(at + 1)}) (i64.const ${element}))`
       const big = element > 1 ? ` ${trap(`(i64.gt_u ${bytes} (i64.const 0xFFFFFFFF))`)}` : ''
-      const checks = `${trap(outside(at, bytes))}${big}`
+      // A plain one at address 0 is only the empty one: its first element
+      // would have the address of none
+      const atZero = `(i32.and (i32.eqz ${get(at)}) (i32.ne ${get(at + 1)} (i32.const 0)))`
+      const checks = `${trap(u.optional ? outside(at, bytes) : `(i32.or ${atZero} ${outside(at, bytes)})`)}${big}`
       out.push(u.optional ? `(if ${get(at)} (then ${checks}))` : checks)
     }
     // A plain pointer is not address 0, and what it points at lies in

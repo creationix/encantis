@@ -45,9 +45,10 @@ export async function createHarness(
       return { ptr, len: data.length }
     }
 
-    // Otherwise write at offset 0 (simplest convention)
-    new Uint8Array(memory.buffer).set(data, 0)
-    return { ptr: 0, len: data.length }
+    // Otherwise write at offset 8, the first a pointer can have (address 0
+    // is null, and a plain slice there is only the empty one)
+    new Uint8Array(memory.buffer).set(data, 8)
+    return { ptr: 8, len: data.length }
   }
 
   function readOutput(ptr: number, len: number): Uint8Array {

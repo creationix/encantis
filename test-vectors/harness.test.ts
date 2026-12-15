@@ -36,10 +36,10 @@ describe('test harness', () => {
     const h = await createHarness(wasm)
 
     const input = new TextEncoder().encode('determinism test')
+    const { ptr } = h.writeInput(input)
+    const r1 = h.call('xxh64', ptr, input.length, 0n) as bigint
     h.writeInput(input)
-    const r1 = h.call('xxh64', 0, input.length, 0n) as bigint
-    h.writeInput(input)
-    const r2 = h.call('xxh64', 0, input.length, 0n) as bigint
+    const r2 = h.call('xxh64', ptr, input.length, 0n) as bigint
     expect(r1).toBe(r2)
   })
 
