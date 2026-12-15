@@ -1068,6 +1068,37 @@ describe('a plain pointer from the host', () => {
   })
 })
 
+describe('a range fill of a float or of an unsigned integer', () => {
+  test('-1.0 is stored as -1.0, never as the bytes 255 (a NaN)', async () => {
+    const e = await run(`memory 1
+type S = (a: f32, b: i32)
+data fl = mut [0.0:f32; 4]
+data db = mut [0.0:f64; 2]
+data st = mut [S(0.0, 0); 2]
+export func f32s() -> f32 { fl[..] = -1.0
+  return fl[3] }
+export func f64s() -> f64 { db[..] = -1.0
+  return db[1] }
+export func many(p: [*]mut f32, n: u32) -> f32 { p[..n] = -1.0
+  return p[n - 1] }
+export func structs() -> f32 { st[..] = S(-1.0, -1)
+  return st[1].a + (st[1].b as f32) }`)
+    expect([e.f32s(), e.f64s(), e.many(64, 3), e.structs()]).toEqual([-1, -1, -1, -2])
+  })
+
+  test('the largest u32 and u64 are all ones, one memory.fill of 255', async () => {
+    const source = `memory 1
+export func w(p: [*]mut u32, n: u32) { p[..n] = 0xFFFFFFFF }
+export func d(p: [*]mut u64, n: u32) { p[..n] = 0xFFFFFFFFFFFFFFFF }
+export func at(p: [*]u32) -> u32 => p[0]`
+    expect(modWat(source).match(/\(memory\.fill [^\n]*\(i32\.const 255\)/g)).toHaveLength(2)
+    const e = await run(source)
+    e.w(16, 1)
+    e.d(24, 1)
+    expect([e.at(16) >>> 0, e.at(20), e.at(24) >>> 0, e.at(28) >>> 0]).toEqual([0xFFFFFFFF, 0, 0xFFFFFFFF, 0xFFFFFFFF])
+  })
+})
+
 describe('a range fill of all ones', () => {
   test('is one memory.fill of the byte 255, which tests the whole span before it writes', async () => {
     const source = `memory 1

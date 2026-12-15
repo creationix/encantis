@@ -463,6 +463,55 @@ Bun.plugin({
   // does what the unoptimized one does: a walk that leaves memory traps at
   // the first element past it (#161), and a pass that assigns i past a
   // signed count is the last (#257).
+  test('an empty range of the empty slice at address 0 is copied and filled as one at 8, in a release build too', async () => {
+    const source = `export memory 1
+data buf = mut [0:u8; 16]
+func empty() -> (s: []mut u8) { }
+export func cpfrom(s: []u8, n: u32) -> u32 {
+  let r = s[..n] ?? "x"
+  buf[0..r.len] = r
+  return r.len + 10
+}
+export func cpfrom2(s: []u8, n: u32) -> u32 {
+  if let r = s[..n] {
+    if let d = buf[..r.len] { d[..] = r }
+    return r.len + 10
+  }
+  return 0
+}
+export func fillm(s: []mut u8, n: u32) -> u32 {
+  if let r = s[..n] {
+    r[..] = 7
+    return r.len + 10
+  }
+  return 0
+}
+export func fillz(s: []mut u8, n: u32) -> u32 {
+  if let r = s[..n] {
+    r[..] = 0
+    return r.len + 10
+  }
+  return 0
+}
+export func cpto(s: []mut u8, n: u32) -> u32 {
+  if let r = s[..n] {
+    if let b = buf[..r.len] { r[..] = b }
+    return r.len + 10
+  }
+  return 0
+}
+export func defaults(n: u32) -> u32 => cpfrom(empty(), n) + cpfrom2(empty(), n) + fillm(empty(), n) + fillz(empty(), n) + cpto(empty(), n)
+`
+    const debug = await watToWasm('empty.ents', watOfSource(source))
+    for (const wasm of [debug, await optimizeWasm(debug, 'release')]) {
+      const m = (await WebAssembly.instantiate(wasm, {})).instance.exports as Record<string, (...args: number[]) => number>
+      expect([m.cpfrom(0, 0, 0), m.cpfrom2(0, 0, 0), m.fillm(0, 0, 0), m.fillz(0, 0, 0), m.cpto(0, 0, 0)]).toEqual([10, 10, 10, 10, 10])
+      expect(m.defaults(0)).toBe(50)
+      // One past the empty slice: none
+      expect([m.cpfrom(0, 0, 1), m.cpfrom2(0, 0, 1), m.fillm(0, 0, 1), m.fillz(0, 0, 1), m.cpto(0, 0, 1)]).toEqual([11, 0, 0, 0, 0])
+    }
+  }, 60_000)
+
   test('a release build keeps what a loop does', async () => {
     const source = `
 export func count32(s: []u32) -> (n: u32) {

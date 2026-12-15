@@ -2512,9 +2512,10 @@ function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
   let value: string
   if (resultType?.kind === 'slice' && resultType.optional && fits) {
     // An empty range that fits is not none: one at address 0, of the empty
-    // (0, 0), starts at 0xFFFFFFFF, as one at 2^32 does (rangeParts). Its
-    // parts are locals and constants, read twice.
-    const present = `(select (i32.const -1) ${first} (i32.eqz (i32.or ${first} ${count})))`
+    // (0, 0), starts at 8, the end of the null page, which lies in memory,
+    // so an empty fill or copy there is one. Its parts are locals and
+    // constants, read twice.
+    const present = `(select (i32.const 8) ${first} (i32.eqz (i32.or ${first} ${count})))`
     value = `(if (result i32 i32) ${fits} (then ${present} ${count}) (else (i32.const 0) (i32.const 0)))`
   } else {
     value = `${first} ${count}`
@@ -2707,10 +2708,12 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   // wide integer or a none all of zeros, too).
   const parts = wasm.length === 1 ? [v] : trySplitMultiValue(v, wasm.length)
   const isZero = !!parts && parts.every((part) => /^\((i32|i64|f32|f64)\.const (0|0x0|-?0\.0+|0e0)\)$/.test(part))
-  // All ones: every value a constant -1 of its whole width in memory
+  // All ones: every value an integer of all ones, of its whole width in
+  // memory (a float of all ones is a NaN, never a constant written)
   const words = RT.memoryParts(cell)
-  const isOnes = !!parts && !!words && parts.length === words.length &&
-    parts.every((part, i) => part === `(${wasm[i]}.const -1)` && byteSize(words[i].type) === (wasm[i] === 'i64' ? 8 : 4))
+  const ONES: Record<string, string[]> = { i32: ['-1', '4294967295'], i64: ['-1', '18446744073709551615'] }
+  const isOnes = !!parts && !!words && parts.length === words.length && parts.every((part, i) =>
+    (ONES[wasm[i]] ?? []).some((n) => part === `(${wasm[i]}.const ${n})`) && byteSize(words[i].type) === (wasm[i] === 'i64' ? 8 : 4))
   // A fill writes every byte, so it is only for an element with no padding
   // (an extern struct's is never written)
   const dense = !!words && words.reduce((n, w) => n + (byteSize(w.type) ?? 0), 0) === stride
