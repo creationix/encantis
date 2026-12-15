@@ -102,7 +102,7 @@ cannot assign (u32, u32) to (lo: u32, hi: u32, top: u32)
 
 ## Operands
 
-The two operands of an arithmetic, bitwise or comparison operator end up in one type: the least that holds both, or the type the operator's value is used as where that holds them ([3.3](../docs/encantis.md#33-variables)). An integer widens to a wider integer that holds all its values, `f32` to `f64`, and an integer to a float whose mantissa holds it; a signed and an unsigned integer type meet at the signed type that holds both.
+The two operands of an arithmetic, bitwise or comparison operator end up in one type: the least that holds both, or the type the operator's value is used as where that holds them ([3.3](../docs/encantis.md#33-variables)). An integer widens to a wider integer that holds all its values, and `f32` to `f64`; a signed and an unsigned integer type meet at the signed type that holds both, and an integer and a float at the least float that holds the integer (an `i32` and an `f32` at an `f64`).
 
 ```ents
 func a(r: f64, n: i32) -> f64 => r * n
@@ -113,19 +113,20 @@ func e(x: u32, y: i64) -> bool => x == y
 func f(x: f32, n: u16) -> f32 => x - n
 ```
 
-Types no one type holds need a cast: a `u64` with a signed type, or an integer too wide for the float. An `i32` and a `u32` meet at an `i64`.
+Types no one type holds need a cast: a `u64` with a signed type, or an integer no float holds. An `i32` and a `u32` meet at an `i64`, and an `i32` and an `f32` at an `f64`.
 
 ```ents
 func a(x: i64, y: u64) -> bool => x < y
 func b(x: i32, y: f32) -> bool => x == y
 func c(x: i64, y: f64) -> f64 => x * y
 func d(x: i32, y: u32) -> bool => x < y
+func e(x: u64) -> f64 => x + 0.5
 ```
 
 ```errors
 mismatched operands for '<': i64 and u64
-mismatched operands for '==': i32 and f32
 mismatched operands for '*': i64 and f64
+mismatched operands for '+': u64 and float(0.5)
 ```
 
 A constant takes the type it's used as, and each literal has to fit by its own value. A float literal beside an integer makes the operation an `f64` one.
@@ -333,7 +334,7 @@ func e(c: bool) -> i64 {
 ```
 
 ```errors
-cannot assign i64 to i32
+cannot assign int(2147483648) to i32
 cannot assign int(-1) to u32
 cannot assign int(9007199254740993) to f64
 cannot assign int(18446744073709551615) to i64
@@ -2441,7 +2442,7 @@ func g(x: i32) -> i32 => min(x, 1.5)
 
 ```errors
 max: cannot assign int(300) to u8
-min: cannot assign float(1.5) to i32
+cannot assign f64 to i32
 ```
 
 Typed operands meet at the wider of their types, as an operator's do: `max(a, b)` of a `u32` and an `i32` is an `i64`, which a `u32` doesn't hold. Types that neither widen to the other don't mix.

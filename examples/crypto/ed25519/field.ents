@@ -60,10 +60,10 @@ export func fe_carry(h: Fe) -> Fe {
 export func fe_mul(f: Fe, g: Fe) -> Fe {
   let (f0, f1, f2, f3, f4) = f
   let (g0, g1, g2, g3, g4) = g
-  let g1_19 = g1 * 19
-  let g2_19 = g2 * 19
-  let g3_19 = g3 * 19
-  let g4_19 = g4 * 19
+  let g1_19: u64 = g1 * 19
+  let g2_19: u64 = g2 * 19
+  let g3_19: u64 = g3 * 19
+  let g4_19: u64 = g4 * 19
   let t0 = f0:u128 * g0 + f1:u128 * g4_19 + f2:u128 * g3_19 + f3:u128 * g2_19 + f4:u128 * g1_19
   let t1 = f0:u128 * g1 + f1:u128 * g0 + f2:u128 * g4_19 + f3:u128 * g3_19 + f4:u128 * g2_19
   let t2 = f0:u128 * g2 + f1:u128 * g1 + f2:u128 * g0 + f3:u128 * g4_19 + f4:u128 * g3_19

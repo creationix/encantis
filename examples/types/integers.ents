@@ -131,7 +131,7 @@ test "integers" {
     let y: u8 = 100
     let sum = x + y  // 300 wraps to 44
     assert sum == 44
-    assert sum:u32 < 256  // the i32 that holds the u8 holds 44, not 300
+    assert (sum as u32) < 256  // converted as the u8 it is: 44, not 300
     // Division on the wrapped value gives the u8 result
     assert sum / 2 == 22
   }

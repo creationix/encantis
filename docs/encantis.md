@@ -3872,7 +3872,7 @@ With nothing to type it, a constant expression takes the default that holds its 
 
 ```ents
 func f(c: bool) -> i32 {
-  let v = if c { 1 } else { (2147483647 + 1) / 2 }    // an i64: a step is 2147483648
+  let v = if c { 1 } else { (2147483647 + 1) / 2 }    // no i32: a step is 2147483648
   return v
 }
 func g(c: bool) -> i32 => 2147483647 + (if c { 0 } else { 1 })
@@ -3880,7 +3880,7 @@ func h() -> i32 => -(-2147483648 / -1)                // the quotient is a step
 ```
 
 ```errors
-cannot assign i64 to i32
+cannot assign int(1073741824) to i32: one of its steps is int(2147483648)
 cannot assign int(2147483648) to i32
 cannot assign int(-2147483648) to i32: one of its steps is int(2147483648)
 ```
@@ -3992,7 +3992,7 @@ Each of these is an error, with the fix it names:
 <!-- spec:begin compile -->
 
 ```ents
-func a(x: i32, y: f32) -> f32 => x + y    // an i32 doesn't fit f32's mantissa
+func a(x: i32, y: f32) -> f32 => x + y    // an f64 sum: an f32 holds no i32
 func b(x: i32, y: u32) -> i32 => x + y    // an i64 sum: an i32 holds no u32
 func c(x: i64, y: u64) -> bool => x < y   // no type holds both
 func d(x: i64) -> i32 => x                // narrowing
@@ -4001,7 +4001,7 @@ func g(x: f64) -> f64 => x % 2.0          // % and the bitwise operators need in
 ```
 
 ```errors
-mismatched operands for '+': i32 and f32 (cast one side explicitly)
+cannot assign f64 to f32
 cannot assign i64 to i32
 mismatched operands for '<': i64 and u64 (cast one side explicitly)
 cannot assign i64 to i32
@@ -4977,32 +4977,31 @@ tuple has 3 fields, but pattern has 2
 
 <!-- spec:end -->
 
-**Every number is a register of one rule: solved as if written.** A `let` with no type whose value is a number (a constant, or a value of a plain integer or float type, not a ranged one) is a named register, and every value an operator computes is an anonymous one (type-system.md §5.19). The function then means exactly what it would with each type written: `let c = 0` that the solution makes a `u8` is `let c: u8 = 0`, and wraps where that one does. Any expression can be given its type: `(e):T` sets it, `e as T` converts it ([2.10](#implicit-widening)).
+**Every number is a register, solved by one rule, as if written.** A `let` with no type whose value is a number (a constant, or a value of a plain integer or float type, not a ranged one) is a register with a name, and every value an operator computes is a register with none (type-system.md §5.19). Both are solved by the same rule, so `let v = e` followed by a use of `v` means what the use of `e` itself means. The function then means exactly what it would with each type written: `let c = 0` that the solution makes a `u8` is `let c: u8 = 0`, and wraps where that one does. Any expression can be given its type: `(e):T` sets it, `e as T` converts it ([2.10](#implicit-widening)).
 
-- **An untyped register fits its use.** Its type is the narrowest of its uses (the meet of its upper bounds), where that holds what flows in. With no typed use, it is the least type that holds every typed input (their join). With only constants flowing in, their default applies at the end. Where nothing fits, it is an error.
-- **Typed slots never change.** A parameter, a typed `let`, a global, a field and `e:T` keep their type, and a value given to one is widened where it stands, as an expression that needs it wider widens it.
-- **An operator's operands flow into its register, and its value is that register.** With `u32`s `a` and `b`, `func g(a: u32, b: u32) -> u64 => a * b` is a 64-bit product, as `let v = a; v = v * b; return v` is; `let r: u32 = x + y` with `u8`s adds in 32 bits, with no wrap at 8; and `let r: u64 = (a * b) + c` computes the whole tree in 64 bits, as a use flows back through operators. With no typed use, `a + i` with `i: i32` adds as `i64`s and `s + t` with an `i8` and a `u8` as `i16`s, while a `u64` and an `i64` meet at no type (an error), and `let r: i32 = w + i` with `w: i64` is `cannot assign i64 to i32`: the use is narrower than what flows in. A comparison's operands meet in one register and its value is a `bool`: `x < a` with `x: u8` compares as `u32`s, and `(a * b) < c` with `c: u64` multiplies in 64 bits, meeting being a use. A shift's or a rotation's register is its value side; its count is never part of it: with `a: u8`, `a <<< 1` used as a `u32` is a 32-bit rotation. An `if` used as a value is a register too: each branch flows into it by itself, and its uses flow back into each, so `let v = if p { a } else { 70000 }` with `a: u16`, returned as a `u32`, is a `u32`. Among an operator's operands it is one more, each branch computed at the register's type: `(if p { m } else { s }) + 1` with `m: u8` and `s: i8` adds as `i16`s, and `(if p { 7 } else { 1 << n }) + 1` used as a `u32` is a `u32`, as a constant would be. By itself, as what `as` converts, its value is still the join of its branches and each is computed there: with `a: u8` and `b: u16`, `(if p { ~a } else { b }) as u32` is a `u16` complement, 65535 for `a = 0`, as `let v = if p { ~a } else { b }` is. An `if` of constants alone is a constant, and a constant branch beside typed ones only has to fit the type the `if` is used as. With no use, one the typed branches' type does not hold takes its default type, where that holds them, wherever the `if` stands ([2.10](#implicit-widening)): `(if p { -2 } else { m }) > 0` with `m: u8` compares as `i32`s, and `(if p { ~m } else { 300 }) as u32`, the same with `+ 0` before the cast, and `let v = if p { ~m } else { 300 }` all complement an `i32`. Each branch is checked once, at that type, where it stands: in its own scope and under its conditions. A builtin whose value is of its operands' type is an operator: `min`, `max`, `abs`, `copysign`, `sqrt`, `ceil`, `floor`, `trunc` and `nearest` ([10.1](#101-numeric-builtins)). Its operands flow into its register and its use flows back into them, as through `+`: `func f(a: u8, b: u8) -> u32 => max(a + b, a * b)` adds and multiplies as `u32`s, so `f(200, 100)` is 20000, and a one-operand builtin (`abs`, `sqrt`, ...) is a register of its operand, as a negation is. Of constants alone it is computed at the type it is used as, as a constant is of it: `min(1, 2) + m` with `m: u8` is a `u8` sum, and `min(1, -1) + m` is `min: cannot assign int(-1) to u8`; so is what is computed of one, `max(65536, 2) * 65536` returned as an `i64` being a 64-bit product; by itself it has their default type. A builtin that takes floats alone gives a float constant of constants: `a + sqrt(4)` with `a: u8` is an `f64` sum, as `a + 2.0` is. The builtins whose value has a type of its own, `clz`, `ctz` and `popcnt` (a `u8`), `mul_hi` (a `u64`), `sizeof` and `view`, are not: their operands are registers of their own, as a comparison's and a shift's count are. An integer is converted to a float where it stands, a constant expression is worked out in the type it has, and what `as` converts is computed in its own type.
+What a register is:
 
-Types flow both ways, from where a value goes and from what flows into it:
+- **A variable** declared with no type: `let v = e`, each name of `let (a, b) = (x, y)`. It has one type for its whole life.
+- **The value of an operator:** `+ - * / % & | ^`, a unary `-` or `~`, a shift (of its value side: the count is a tree of its own, of its own type), a builtin whose value is of its operands' type (`min`, `max`, `abs`, `copysign`, `sqrt`, `ceil`, `floor`, `trunc`, `nearest`), and an `if` with an `else` used as a value, over its branches. A comparison's two operands meet in one register, and its value is a `bool`.
+- **A method call is the call it is:** `v.abs()` is `abs(v)` and `v.id()` is `id(v)`, with nothing more said of the receiver.
+- **A typed slot is no register, and never changes:** a parameter, a typed `let`, a global, a field, `e:T`, `e as T`, a call's value. A value given to one is widened where it stands. `e:T` is a typed site of `e`, a use of it, as a typed `let` of it is (`(a * b):u64` multiplies in 64 bits, and `v:u64` makes an untyped `v` a `u64`); `e as T` converts `e` as it is, and is no use. `clz`, `ctz`, `popcnt`, `mul_hi`, `sizeof` and a view have types of their own: their operands are trees of their own.
 
-- **What flows into it** is its value, what is assigned to it (`v = e`, `(v, w) = ...`), and what is added to it or otherwise combined with it by a compound assignment (`v += e`; not the count of a shift). `v = v + e` is `v += e`. A value computed from variables and constants alone (`lo + (hi - lo) / 2`, through `+ - * / % & | ^`, a shift's value, a unary `-` or `~`, the branches of an `if`) is of their type, so each of those variables flows in as a copy does. A constant adds no type: it only asks that its value fit.
-- **Where it goes** are its uses: the typed sites it is given at, an argument of a function (not of a generic, where it may decide a type parameter), a returned value, a typed `let`, a store into a place of a known type (`p.x = v`, `xs[i] = v`, a named result, a global, a typed variable), and a compound assignment into one (`r += v` with `r: i32` is `r = r + v`, a use of `v` as an `i32`). An argument of a generic is a typed site where its parameter's type names no type parameter (`x: i32` in `g(comptime n: u32, x: i32)`). `v:u128` is no use: it widens the value where it stands. A value computed and given its type is one, of what it is computed from, as a typed `let` of it is: `(v + 1):u64` makes `v` a `u64`, as `let r: u64 = v + 1` does.
-- **An index, a range's bound, a loop's count and a pointer's offset (`n` in `p + n`, `p - n`, `p += n`, `p -= n`) cap a register** at 32 bits of its own signedness, a `u32`, or an `i32` if it is signed: with other uses they are one more, and alone they widen nothing, so a `u8` used as an index stays a `u8` (`digits[b >> 4]` is proven in range). Of an `if`, each branch is capped: `xs[if p { k } else { 0 }]` caps `k`. The signedness is that of what the variable holds, whatever wide site it also goes to: with `n: u32`, `let i = 7; i = i - n; xs[i]` makes `i` a `u32`, and so does `i += n` with `g = i` into an `i64` after it. A cap that reaches a variable through an operator, `xs[k + 1]`, is the same cap. With `count: u64`, `let remaining = input.len` used in `bytes[..remaining]` and in `count + remaining` is a `u32`, widened where it stands in the sum. Where an operator's operands meet only above 32 bits, nothing fits: `w[out + j]` with `out: i32` and `j: u32` is `'out + j' needs i64 to hold i32 and u32, but an index is at most 32 bits: cast one of them`, and `p + (x + y)` the same with `an offset`. With `a: u8` and `e: i64`, `let k = a; p += k; return e + k + p[0]` makes `k` a `u32`.
-- **A use bounds whatever flows into the value used:** what is copied into it, an element of a tuple literal taken from it (`(a, 0).0`), the argument of a generic whose result is the type of that parameter (`id(a)`), and the operands of an operator, but a shift's count. An operator's value is the join of its operands, so it is at or below a type exactly when each operand is. With `big: u64`, `let c = 1; let x = c + 1; x = big` makes `c` a `u64`; with `x: u32`, `let bit = 1 << a; let mask = bit - 1; return x & mask` makes `bit` and `mask` `u32`s. A named register is one as an anonymous one is, whatever flows into it: with `x: u8`, `let a = x; let s = a + 1` returned as an `i32` makes `a` an `i32`, and `f(v + 1)` or `return a + 1` is a use of `v` and `a`. A use reaches an integer register only from an integer type, and a float register only from a float, at every step: with `x: u8`, `let a = x; let c = a + 3.5` keeps `a` a `u8`, converted where it stands. An integer computed and then given to a float is converted where it goes: with `a` and `b` `u8`s, `let v = a; let s = v + b` returned as an `f64` adds as `u8`s, as `return a + b` does, and `let v0 = 2; return x / (s / v0)` with `x: f32` and `s: i8` divides `s` as an `i8`. A register with a float in it is a float register, and the use reaches its floats: with `x: f32` and `a: u8`, `let v = x; v *= x; return v + a` in a function returning an `f64` makes `v` an `f64`, as `let r = v + a; return r` does, and `(x * x) + (a + 0.0)` multiplies as `f64`s, `a + 0.0` being an `f64` register. A comparison's operands are converted however they are written: `(a) < t`, `(a as u8) < t` and `(7:u32) <= h + h` compare in the type the operands meet at.
-- **Variables flow into variables:** in `let b = a`, or `b = a`, what `a` is flows into `b`, and where `b` goes `a` goes too. A variable that a branch of an `if` ends in flows into what the `if` gives its value to; where the `if` is a float and the variable an integer, it is converted there, as any integer branch is (`let x = a; let v = if p { x } else { b }` with `a: u8` and `b: f32` keeps `x` a `u8`). A variable given to a generic is the type it settles on in the whole function, which decides the type parameter. A variable a body with named results ends in goes to them, as a returned one does. `let (a, b) = (x, y)` declares two variables, as `let a = x` and `let b = y` do. A tuple value is not widened: `let (a, b) = pair()` gives each name its field's type, as `let (a, b): (u8, u32) = pair()` would. A name in a pattern nested in another, `let ((t, _), _) = ...`, is the type of its field, and one its uses would widen is an error that says to write its type.
-- **Meeting an operand is a use of a variable that holds only constants:** an operator's two operands, and the operands of a builtin such as `max`, are one register, so such a variable that is one meets the type of the other, which is then a use of it, as a typed site is: `i < n` with `n: u32` asks for a `u32` `i`. One that holds a typed value is widened where it stands. So for every operator whose operands meet: arithmetic, bitwise and a comparison, whose value is a `bool`; not a shift. The other operand counts with its type, a variable's what it settles on, never its first guess, so the order of the `let`s says nothing. Two variables of constants that meet have no type to give each other: each goes where the other goes, so `let a = 40000; let b = 40000; a = a + b` returned as a `u64` makes both `u64`s, as `a += b` does.
+What flows into a register, and where it goes:
 
-How it is solved:
+- **What flows in** are an operator's operands, an `if`'s branches, a variable's value, what is assigned to it (`v = e`, `(v, w) = ...`), and the other operand of a compound assignment (`v += e` is `v = v + e`). What a generic call passes through (`id(a)`, where the result is the type of that parameter) and an element taken from a tuple literal (`(a, 0).0`) flow on as copies. Registers that flow into each other, as `v` and `v + e` in `v = v + e`, are one register.
+- **Where it goes** are its uses: the typed sites it is given at (an argument of a function, a returned value, a typed `let`, a store into a place of a known type, a named result), and each register it flows into, which counts as what that one is apart from it: what else flows into it, and its own uses. So a use flows back through operators, to whatever the value is computed from: `let r: u64 = (a * b) + c` computes the whole tree in 64 bits, and so it does with `let p = a * b` written first. An argument of a generic is a use only where its parameter's type names no type parameter; otherwise the variable given is the type it has in the whole function, which decides the type parameter.
 
-- **Lower bounds** are what flows into the variable: a typed value; a variable copied into it (`let b = a`, `b = a`), also as an element of a tuple literal (`(a, x).0`), as the result of a generic whose result is the type of the parameter it is given for (`id(a)`, `a.id()`; not an argument for a parameter of another type); and the value of an operator it is given, each operand that is a variable taken at the type it is solved to. That value is the join (below) of its integer operands; with a float among them, it is the least float at or above its floats that holds each integer type among them, and with a float constant among integers alone, an `f64`. So `a + x` with `a` a `u8` and `x` a `u16` gives a `u16`, `a + y` with `y: f32` an `f32`, and `a + 3.5` an `f64`. Where the operator's own rule (2.10) refuses its operands as solved, `u32 + f32`, the error is said at the operator.
-- **A variable that holds only constants** has, as uses, the operands it meets too, and each of its uses counts where its constants fit it; where they don't, the other operand is what is widened:
-  - `let i = 0; while i < n` with `n: u32` makes `i` a `u32`, and `i < n && i < m` with `n: u64` and `m: i32` a `u16`, the narrowest type of the two;
-  - `let lim = 200; x < lim` with `x: u8` makes `lim` a `u8`, while `let lim = 300` makes it an `i32`, which `x` widens to;
-  - `let n = 1; narrow(n); return n < b` with `narrow(x: u8)` and `b: u64` makes `n` a `u8`, in either order;
-  - with `y: f64`, `let n = 1; let k: u8 = n; return n + y` is `'n' goes to a u8 at 3:15 and an f64 at 4:10: an integer and a float meet at no type, convert one with 'as'`;
-  - with no typed site, what it flows into counts as a use too (`let a = 1; let b = a; b < n`).
-- **A variable that holds a typed value takes nothing from the operands it meets**: in `let a = x; let c = a + 3.5` with `x: u8`, `a` is a `u8` and the addition an `f64` one.
-- **Upper bounds** are its uses, and those of the values it flows into, as above.
+The rule:
+
+- **A register is the narrowest of its uses that holds what flows in.** What flows in has a least type that holds it, the join of the types that flow in (an `i8` and a `u8` join at an `i16`, a `u32` and an `i32` at an `i64`; a `u64` and a signed type at none). Its uses have a narrowest type, their meet (an `i64` and a `u64` meet at a `u32`). The register is the meet where that holds the join; otherwise the join of the two, and the site that doesn't hold it is an error, as with the type written (`cannot assign u16 to u8`). With no use it is the join of what flows in.
+- **A float that flows in makes it a float register:** a value of a float type or a float constant. An integer that flows into one is converted where it flows in, and has to fit: a `u8` and a `u16` fit an `f32`, an `i32` and a `u32` an `f64`, and an `i64` or a `u64` no float (`mismatched operands`, cast one side). So `x * a` with an `f32` and a `u32` multiplies as `f64`s, and `a + 0.5` with `a: u8` is an `f32` where it is used as one, and an `f64` otherwise. For every operator, builtin and `if` alike: `min(a, 0.5)` is a float.
+- **A use never crosses from a float to an integer.** A register of integers given to a float, or flowing into a float register, is computed as the integers it is and converted there: `func f(a: u8, b: u8) -> f64 => a + b` adds `u8`s, and `(a * b) + 0.5` multiplies them as `u8`s. A named one is the same: `let s = a; s += b; return s` returned as an `f64` keeps `s` a `u8`. The operators of integers alone (`% & | ^ ~` and the shifts) are integer registers always, and refuse a float; the builtins of floats alone (`sqrt`, `ceil`, `floor`, `trunc`, `nearest`, `copysign`) are float registers always, and refuse a value of an integer type (`sqrt requires a float type, got i32`).
+- **A constant only has to fit.** It adds no type. A register of constants alone takes its uses' type, a float's too (`let n = 7` given to an `f64` is an `f64`), and with no use their default: an `i32`, an `i64` where a constant or a step to one needs it, an `f64` where one is a float. An expression of constants the compiler works out is itself a constant, never a register: `7 / 2` is `3` wherever it stands. What it does not work out is a register of constants, of the width it is used at: `1 << n`, `~1`, `max(1, 2)`.
+- **A constant that the register's type does not hold** is an error where the register has a use (`func f(x: u8) -> u8 => x + 300` is `cannot assign int(300) to u8`). With no use, the register takes the constant's default type where that holds what flows in: `x < 300` with `x: u8` compares as `i32`s, and `if p { x } else { 300 }` by itself is an `i32`.
+- **An index, a range's bound, a loop's count and a pointer's offset cap a register at 32 bits**: with other uses the cap is one more, a `u32` or an `i32` by the signedness of what flows in (of constants alone, by its other uses); alone it widens nothing, so a `u8` used as an index stays a `u8`. A cap reaches what the capped value is computed from: `xs[k & 7]` caps `k`.
+- **Where nothing fits, it is an error** that names the variable and two of its bounds: `'v' takes a u64 at 2:11 and an i32 at 3:7: they meet at no type, write its type`, or `'v' takes an i64 at 2:11, but goes to a u64 at 4:9: ...`. It is said once, where it starts: a variable of no type only because one that flows into it has none says nothing more. A variable of no type is never compiled.
+
+The order of the statements says nothing: the registers of a function are solved together, to a fixpoint.
 
 <!-- spec:begin compile -->
 
@@ -5015,12 +5014,39 @@ func through(a: u8, b: u8) -> f64 {
 }
 func moved(a: u8, b: u8) -> f64 {
   let v = a                    // a u8
-  let s = v                    // an f64 by its use: v is converted where it flows in
+  let s = v                    // a u8: integers flow in, and s is converted where it goes
   s += b
   return s
 }
+func named(a: u32, b: u32, c: u32) -> u64 {
+  let p = a * b                // a u64, as a * b is in (a * b) + c
+  return p + c
+}
+func inline(a: u32, b: u32, c: u32) -> u64 => (a * b) + c
+func bit(a: u8, b: u8) -> u32 {
+  let v = 1 << a               // a u32: a register of a constant, of the width it is used at
+  return v + b
+}
+func flipped(b: u16) -> u16 {
+  let v = ~1                   // a u16
+  return v / b
+}
+func method(x: u8) -> u64 {
+  let v = x                    // a u64: v.abs() is abs(v), and its use reaches v
+  v += 1
+  return v.abs()
+}
+func half(a: u8) -> f32 => a + 0.5                   // an f32 addition
+func least(a: u8) -> f64 => min(a, 0.5)              // an f64 min
+func scaled(x: f32, a: u32) -> f64 => x * a          // f64s: no f32 holds a u32
+func below(x: u8) -> bool => x < 300                 // i32s: 300 is no u8
+func met(x: u8, b: u64) -> bool {
+  let a = x                    // a u64: it meets b
+  a += 1
+  return a < b
+}
 func ratio(x: f32, s: i8) -> f32 {
-  let v0 = 2                   // an i8: it meets s, an integer computed and converted
+  let v0 = 2                   // an i8: it meets s, in an integer division converted where it goes
   return x / (s / v0)
 }
 func chosen(p: bool, a: u8, b: u16) -> u32 => (if p { ~a } else { b }) as u32   // a u16 complement
@@ -5037,7 +5063,15 @@ func step(a: u8, e: i64) -> i64 {
 
 test "converted where it goes" {
   assert through(255, 255) == 254
-  assert moved(255, 255) == 510
+  assert moved(255, 255) == 254
+  assert named(4000000000, 4, 1) == inline(4000000000, 4, 1) && named(4000000000, 4, 1) == 16000000001
+  assert bit(20, 100) == 1048676
+  assert flipped(2) == 32767
+  assert method(255) == 256
+  assert half(1) == 1.5 && least(1) == 0.5
+  assert scaled(1.5, 4000000000) == 6000000000.0
+  assert below(255)
+  assert met(255, 256) == false
   assert ratio(8, 4) == 4
   assert chosen(true, 0, 0) == 65535
   assert id(u32, chosen(true, 0, 0)) == 65535
@@ -5050,20 +5084,7 @@ test "converted where it goes" {
 
 <!-- spec:end -->
 
-Both kinds of bound are solved together to a least fixpoint, with no guess or order of statements in it, in this order of what a variable is known to hold: nothing yet; integer constants, below every integer type and below float constants; float constants, below `f32`, below `f64`; an integer type below another that holds every one of its values (`u8` below `i16`, `u32` below `i64`); and no one type, at the top. No integer type is below a float. Two of them **join** at the least that is above both, which is unique: **a variable's type is the least type that holds everything flowing into it**, so an `i8` and a `u8` give an `i16`, and a `u32` and an `i32` an `i64`. A constant that flows in is held by its value: `let v = 300` followed by `v = x` with `x: u8` makes `v` a `u16`, the least integer type above the `u8` that holds 300, and with `let v = -1` an `i16`. So is an integer constant in an operator beside variables alone: with `let k = 127`, `let v = (-2) + k` followed by `v &= x` makes `v` an `i16`. A `u64` and a signed type have no join (no type holds both), and neither have an integer type and a float. A variable a float flows into, by itself, through an operator or through another variable, or whose typed sites meet at a float, is a float from the start, so its value never goes from an integer to a float. What is a float by its sites alone takes the integers flowing in as they are converted: `let v = a; let s = v; s += b` returned as an `f64`, with `a` and `b` `u8`s, makes `s` an `f64` and adds as `f64`s, and `v` a `u8`. An operator's register follows the same order: `a + b` with `a: u32` and `b: i32` is an `i64` addition, and with `a: u64` an error at the `+`. Then:
-
-- The variable is the narrowest type of its upper bounds (their meet, which need not be written: a variable given to an `i64` and returned as a `u64` is a `u32`), where that holds its lower bounds and its constants.
-- Otherwise it is the join of its lower bounds and that meet, and a typed site that doesn't hold it is an error there, as with the type written: `let v = a; v = b; narrow(v)` with `a: u8`, `b: u16` and `narrow(x: u8)` makes `v` a `u16`, and `narrow(v)` is `argument 1: cannot assign u16 to u8`. Where the two have no join it is the error below (`'v' takes an i64 at 2:11, but goes to a u64 at 4:9: ...`).
-- Where its lower bounds have no join, or no one type fits its uses, it is an error that names the variable and two of its bounds, and asks for its type:
-  - a `u64` and an `i32`: `let v = a` followed by `v = b` is `'v' takes a u64 at 2:11 and an i32 at 3:7: they meet at no type, write its type`;
-  - an integer and a float never join: `let v = a` with `a: f64` followed by `v = b` with `b: u32` is `'v' takes an f64 at 2:11 and a u32 at 3:7: an integer and a float meet at no type, convert one with 'as'`;
-  - so is `let total = 0.0` followed by `total = x` with `x: u8`, where the integer flows in by itself: write `x as f64`, or the variable's type. `total = total + x` is no error: the `+` meets at the float, so a float flows in, and `total` is an `f32`, which holds every `u8`.
-- Each fault is said once, where it starts. A variable that has no type only because one it flows from has none says nothing more, nor does one given an operator whose operands meet at no type, which is said at the operator. A cycle of variables that have no type, which nothing else said, says so once, at its variable first by name, with two of its inputs or of the types its sites meet at (`'a' takes a u64 at 5:18 and an i32 at 6:18: ...`). A variable left with no type where nothing else is said is `'v' has no one type: write its type`: a variable of no type is never compiled.
-- Once nothing changes, a variable that holds only constants takes their default: an `i32`, an `i64` where a constant needs it, or an `f64` where a float constant is among them. That type then flows on as a typed value does, to a least fixpoint again.
-
-**The solution only proposes; the program as written decides.** What flows where depends on the types (a generic's type argument, a method's receiver, an operator's own rule), so the function is checked in rounds, each with the types the one before solved, until they say the same. Then it is checked once more with each variable of its solved type, exactly as if that type were written, and that check's errors are the function's errors: a program is accepted only if it is accepted with its types written in, and means what it means then. A variable of no type only because a refused value flows into it is of its own value's type in that check, which says the refusal (`let v = h; let g = id(s + v); v = g` with `h: u64`, `s: i32` is the `+`'s error). Where that check says nothing, a variable left with no type, or one the rounds did not settle on (they came back to types they had solved before, or went on too long), is `'v' has no one type: write its type`.
-
-**A method call's receiver is fixed where the call stands** (§5.2 of type-system.md), because the method is looked up by the receiver's type: `v.size()` resolves with the type `v` has from what comes before the call, and later bounds don't widen it. So for a builtin's method form: with `x: u8`, `let v = x; let z = v.abs() == 0; v += 1` keeps `v` a `u8` whatever it is returned as, where `abs(v)` leaves it to its uses. No use reaches a receiver through the call either: `let r: u64 = v.abs()` and `return v.abs()` in a function returning a `u64` keep `v` a `u8`, as `let r = v.abs()` does. A value assigned to it later that its type doesn't hold is an error, as with its type written, never a different method: with `let v = a` (`a: u8`), `let n = v.size()` and then `v = b` (`b: u16`) is `cannot assign u16 to u8` at `b`. A variable given to a generic as an argument is different: `size(v)` uses `v`'s whole-function type, a `u16` there.
+**The solution only proposes; the program as written decides.** What flows where depends on the types (a generic's type argument, a method's receiver, an operator's own rule), so the function is checked in rounds, each with the types the one before solved, until they say the same. Then it is checked once more with each variable of its solved type, exactly as if that type were written, and that check's errors are the function's errors: a program is accepted only if it is accepted with its types written in, and means what it means then. A variable of no type only because a refused value flows into it is of its own value's type in that check, which says the refusal. Where that check says nothing, a variable left with no type, or one the rounds did not settle on (they came back to types they had solved before, or went on too long), is `'v' has no one type: write its type`.
 
 The editor shows the type each name was solved to, as an inlay hint after every name bound with none written (a `let`'s, by position or by field, a `for`'s, an `if let`'s, an untyped `global`'s or `data`'s), and hover says the same. Written in, the hints give the same program: the compiler's tests write them into every example and compare the wasm. A hint is the type as it is written where the name is bound: where a name in scope there hides a function the type is given (a parameter `hash`, for `Box(u32, hash)`) and the module has no other name for it, there is no hint, since the struct written out would be another type. Code whose meaning depends on a width, such as a hash, still writes the width down.
 
@@ -5254,20 +5275,16 @@ func g(a: u64, b: i32) -> u32 {
   return 0
 }
 
-func size(comptime T: type, x: T) -> u32 => sizeof(T)
+func h(x: u8) -> u8 => x + 300
 
-func fixed(a: u8, b: u16) -> u32 {
-  let v = a
-  let n = v.size()
-  v = b
-  return n
-}
+func k(a: u64) -> f64 => a + 0.5
 ```
 
 ```errors
 argument 1: cannot assign u16 to u8
 'v' takes a u64 at 10:11 and an i32 at 11:7: they meet at no type, write its type
-cannot assign u16 to u8
+cannot assign int(300) to u8
+mismatched operands for '+': u64 and float(0.5) (cast one side explicitly)
 ```
 
 <!-- spec:end -->

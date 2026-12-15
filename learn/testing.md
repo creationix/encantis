@@ -68,11 +68,11 @@ An `assert` can also go in ordinary code. There it traps when it fails, which is
 `encantis check` checks a program, its tests included, without building it, and prints each error as `file:line:col: message`. The messages name both sides of a mismatch and, where there's an obvious fix, say what to write:
 
 ```ents
-func scale(x: f32, k: i32) -> f32 => x * k
+func scale(x: f32, k: i64) -> f32 => x * k
 ```
 
 ```errors
-mismatched operands for '*': f32 and i32 (cast one side explicitly)
+mismatched operands for '*': f32 and i64 (cast one side explicitly)
 ```
 
 ## Formatting
