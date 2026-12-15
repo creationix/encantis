@@ -5734,7 +5734,9 @@ describe('constants are registers', () => {
     expect(errs('func f() -> f32 => 16777216 + 1')).toEqual([])
     expect(errs('func f() -> f32 => 1.0 * (8388608 * 4)')).toEqual([])
     expect(errs('func f() -> f32 => 1.0 * 33554432')).toEqual(['cannot assign int(33554432) to f32'])
-    expect(errs('func f() -> f64 => 1 / 0')).toEqual(["integer '/' by zero: it always traps"])
+    // (given to a float it is a float division: infinity)
+    expect(errs('func f() -> f64 => 1 / 0')).toEqual([])
+    expect(errs('func f() -> i32 => 1 / 0')).toEqual(["integer '/' by zero: it always traps"])
   })
 })
 
