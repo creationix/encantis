@@ -867,7 +867,7 @@ A capitalised name alone (`-- variant`) is a name, as a lower-case one is: a uni
 
 ```ebnf
 ArgList       = NonemptyListOf<Arg, ",">
-Arg           = &(ident ":" AnnotationType) Expr &("," | ")")   -- annotated
+Arg           = &(ident ":" TypeLit) Expr &("," | ")")   -- annotated
               | ident ":" Expr                 -- named
               | ident ":"                      -- shorthand
               | TypeLit &("," | ")")           -- type
@@ -875,7 +875,6 @@ Arg           = &(ident ":" AnnotationType) Expr &("," | ")")   -- annotated
               | Type &("," | ")")              -- otherType
               | Expr                           -- unfinished
 TypeLit       = &typeOnlyStart BaseType
-AnnotationType = PrimitiveType #(~identChar) | TypeLit
 typeOnlyStart = "?" | "*" | "[*]" | "[]" | arrayPrefix | rangedHead | rangedUnsigned
 arrayPrefix   = "[" arrayFraming "]"
 ```
@@ -891,7 +890,7 @@ clz(b:u32)                    // b given the type u32: a type is no field's valu
 (a:u16 + b, c: []u8)          // the sum of a as a u16 and b, and c given a slice type
 ```
 
-A function's arguments are positional: a name before one parses, and the checker refuses it (`'add' takes positional arguments`). Names are for a constructor's fields. `name: T` where `T` is a type is the name given that type (`-- annotated`), since a field's value is never a type: the parser reads it so where `T` is a number type or a type no expression is (`TypeLit`); a capitalised name after `name:` is an expression, which the checker reads as an annotation where it names a type (`(c: Index)`) and as a field's value where it names a value (`(c: Red)`).
+A function's arguments are positional: a name before one parses, and the checker refuses it (`'add' takes positional arguments`). Names are for a constructor's fields. `name: T` where `T` is a type is the name given that type (`-- annotated`), since a field's value is never a type: the parser reads it so where `T` is a type no expression is (`TypeLit`); a name after `name:` (`u32`, `Index`) is an expression, which the checker reads by what the name is in scope: an annotation where it names a type (`(b: u32)`, `(c: Index)`), and a field's value where it names a value (`(c: Red)`, or `(x: u32)` beside a parameter named `u32`).
 
 **Method calls.** `x.f(a)` is a member access followed by a call: no rule of its own. The checker reads it as `f(x, a)` where `x` has no member `f`, so whether it is a method call depends on the type of `x`, not on how it is written.
 

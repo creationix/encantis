@@ -1082,10 +1082,11 @@ describe('globals', () => {
     `)
     expect(result.errors).toEqual([])
     expect([...result.constants.values()]).toEqual([
-      // Integer constants stay integers: 7 / 2 is 3 where a float is wanted too.
-      { kind: 'int', value: 3n },
-      { kind: 'int', value: 0n },
-      { kind: 'int', value: 3n },
+      // A register of constants is of the type it is used at: 7 / 2 is 3.5
+      // where a float is wanted, and a def is its expression written there.
+      { kind: 'float', value: 3.5 },
+      { kind: 'float', value: Math.fround(1 / 3) },
+      { kind: 'float', value: 3.5 },
       { kind: 'int', value: 3n },
       // Typed arithmetic is exact, and fits its operands' type (2.10).
       { kind: 'int', value: 255n },
@@ -2674,9 +2675,8 @@ describe('values meeting an expected type', () => {
     expect(errs(`func f(p: ?*u8, a: i32) -> i64 => if let q = p { a } else { }`)).toEqual(['this branch has no value: expected i64'])
     // The binding is the then branch's alone.
     expect(errs(`func f(p: ?*u8, b: u32) -> i64 => if let q = p { 1 } else { q.* }`)[0]).toContain("unknown identifier 'q'")
-    // With no type wanted, the branches still have to agree between them.
-    expect(errs(`func f(p: ?*u8, a: i32, b: u32) -> i64 { let v = if let q = p { a } else { b }\n return v }`))
-      .toEqual(['branches have different types: u32 and i32 (cast one explicitly)'])
+    // With no type wanted, numbers are a register of the branches (3.3).
+    expect(errs(`func f(p: ?*u8, a: i32, b: u32) -> i64 { let v = if let q = p { a } else { b }\n return v }`)).toEqual([])
   })
 
   test('branches that are tuples with constants in them agree field by field', () => {
@@ -2702,8 +2702,10 @@ describe('values meeting an expected type', () => {
   })
 
   test('branches that cannot agree are an error where the value is used', () => {
-    expect(errs(`func f(c: bool, a: i32, b: u32) { let v = if c { a } else { b } }`))
-      .toEqual(['branches have different types: u32 and i32 (cast one explicitly)'])
+    // (numbers are a register of the branches, the type that holds both)
+    expect(errs(`func f(c: bool, a: i32, b: u32) { let v = if c { a } else { b } }`)).toEqual([])
+    expect(errs(`func f(c: bool, a: i64, b: u64) { let v = if c { a } else { b } }`))
+      .toEqual(['branches have different types: u64 and i64 (cast one explicitly)'])
     expect(errs(`func f(c: bool, a: i32) -> i32 => if c { a } else { a = 2 }`))
       .toEqual(['this branch has no value: expected i32'])
   })
@@ -3136,8 +3138,10 @@ describe('builtins', () => {
   })
 
   test('each builtin takes only its own kind of operand', () => {
-    expect(errs(`func f(x: i32) -> f64 => sqrt(x)`)).toContain('sqrt requires a float type, got i32')
-    expect(errs(`func f(x: f64, n: i32) -> f64 => copysign(x, n)`)).toContain('copysign requires a float type, got i32')
+    // (a builtin of floats converts an integer, as + does)
+    expect(errs(`func f(x: i32) -> f64 => sqrt(x)`)).toEqual([])
+    expect(errs(`func f(x: f64, n: i32) -> f64 => copysign(x, n)`)).toEqual([])
+    expect(errs(`func f(x: u64) -> f64 => sqrt(x)`)).not.toEqual([])
     expect(errs(`func f(x: bool) -> bool => max(x, x)`)).toContain('max requires a numeric type, got bool')
     expect(errs(`func f(p: *u8) -> *u8 => abs(p)`)).toContain('abs requires a numeric type, got *u8')
   })
@@ -4449,8 +4453,7 @@ describe('elif let', () => {
     expect(errs('func f(c: bool, p: ?*u32) -> i64 {\n let r = if c { 1:u8 } elif let v = p { v.* } else { 5000000000 }\n return r\n}')).toEqual([])
     expect(errs('func f(c: bool, p: ?*u32) -> u32 {\n let r = if c { 1:u8 } elif let v = p { v.* } else { 5000000000 }\n return r\n}')).toEqual(['cannot assign int(5000000000) to u32'])
     expect(errs('func f(c: bool, p: ?*u32, xs: []i32) -> u32 {\n let v = if c { xs } elif let q = p { &[1] } else { &[] }\n return v.len\n}')).toEqual([])
-    expect(errs('func f(c: bool, p: ?*u32, x: i32) -> u32 {\n let v = if c { 1 } elif let q = p { q.* } else { x }\n return 0\n}'))
-      .toEqual(['branches have different types: i32 and u32 (cast one explicitly)'])
+    expect(errs('func f(c: bool, p: ?*u32, x: i32) -> u32 {\n let v = if c { 1 } elif let q = p { q.* } else { x }\n return 0\n}')).toEqual([])
   })
 
   test('its binding and its lets are seen in its branch only', () => {
@@ -5118,7 +5121,7 @@ describe('inferred variables', () => {
     const looped = (first: string, second: string) => `func f(y: u16, z: f32) {\n ${first}\n ${second}\n b = c + 1\n c = b + y\n b = z\n}`
     expect(both(looped('let b = 0', 'let c = 3.5'), looped('let c = 3.5', 'let b = 0'), ['b', 'c'])).toEqual([['f32', 'f32'], ['f32', 'f32']])
     const copied = (first: string, second: string) => `func f(x: u8) {\n ${first}\n ${second}\n b = a\n}`
-    expect(both(copied('let a = x', 'let b = 3.5'), copied('let b = 3.5', 'let a = x'), ['a', 'b'])).toEqual([['u8', 'f64'], ['u8', 'f64']])
+    expect(both(copied('let a = x', 'let b = 3.5'), copied('let b = 3.5', 'let a = x'), ['a', 'b'])).toEqual([['f64', 'f64'], ['f64', 'f64']])
     // (an integer constant is no integer type: it fits the float)
     const constant = (first: string, second: string) => `func f() -> f64 {\n ${first}\n ${second}\n b = a\n return b\n}`
     expect(both(constant('let a = 1', 'let b = 3.5'), constant('let b = 3.5', 'let a = 1'), ['a', 'b'])).toEqual([['f64', 'f64'], ['f64', 'f64']])
@@ -5173,7 +5176,7 @@ describe('inferred variables', () => {
   })
 
   test('with no typed use it is the least type that holds what flows in', () => {
-    expect(typeOf(`func f(xs: []u32) -> f64 {\n let total = 0\n for x in xs { total += x }\n return total / xs.len\n}`, 'total')).toBe('u32')
+    expect(typeOf(`func f(xs: []u32) -> f64 {\n let total = 0\n for x in xs { total += x }\n return total / xs.len\n}`, 'total')).toBe('f64')
     expect(typeOf(`func f(x: u8) {\n let t = 0\n t += x\n}`, 't')).toBe('u8')
     expect(typeOf('func f() {\n let t = 0\n}', 't')).toBe('i32')
     expect(typeOf('func f() {\n let t = 5000000000\n}', 't')).toBe('i64')
@@ -5217,11 +5220,11 @@ describe('inferred variables', () => {
     for (const src of ['func f(x: u64) -> u64 {\n let k = 3\n let scale = k * 2\n return x * scale\n}', 'func f(x: u64) -> u64 {\n let k = 3\n let r = x\n let scale = k * 2\n r = r * scale\n return r\n}']) {
       expect([typeOf(src, 'k'), typeOf(src, 'scale')]).toEqual(['u64', 'u64'])
     }
-    // (an integer and a float have no meet: a variable of constants that
-    // goes to both asks for its type, in either order)
+    // (an integer use is narrower than the float that holds it: a variable
+    // of constants that goes to both is the integer, in either order)
     const float = (lines: string[]) => errs(`func f(y: f64) -> f64 {\n let n = 1\n ${lines.join('\n ')}\n return s\n}`)
-    expect(float(['let k: u8 = n', 'let s = n + y'])).toEqual(["'n' goes to a u8 and an f64: an integer and a float meet at no type, convert one with 'as'"])
-    expect(float(['let s = n + y', 'let k: u8 = n'])).toEqual(["'n' goes to an f64 and a u8: an integer and a float meet at no type, convert one with 'as'"])
+    expect(float(['let k: u8 = n', 'let s = n + y'])).toEqual([])
+    expect(float(['let s = n + y', 'let k: u8 = n'])).toEqual([])
     // (a variable of a typed value is a register too: of the type what an
     // operator computed from it is used as, #498, and of the type of the
     // operand it meets in a comparison, as an operator there is, #504)
@@ -5715,13 +5718,14 @@ describe('values that are not widened', () => {
   })
 })
 
-describe('integer constants stay integers', () => {
+describe('constants are registers', () => {
   const errs = (src: string) => checkModule(src).errors.map((e) => e.message)
 
-  test('an integer operation meets a float type whole', () => {
+  test('integer constants given to a float are computed as floats: each has to fit, no step is checked', () => {
     expect(errs('func f() -> f64 => 7 / 2')).toEqual([])
-    expect(errs('func f() -> f32 => 16777216 + 1')).toEqual(['cannot assign int(16777217) to f32'])
-    expect(errs('func f() -> f32 => 1.0 * (8388608 * 4)')).toEqual(['cannot assign int(33554432) to f32'])
+    expect(errs('func f() -> f32 => 16777216 + 1')).toEqual([])
+    expect(errs('func f() -> f32 => 1.0 * (8388608 * 4)')).toEqual([])
+    expect(errs('func f() -> f32 => 1.0 * 33554432')).toEqual(['cannot assign int(33554432) to f32'])
     expect(errs('func f() -> f64 => 1 / 0')).toEqual(["integer '/' by zero: it always traps"])
   })
 })
@@ -5745,8 +5749,8 @@ describe('plain pointers have no default', () => {
 
 describe('integer constants meeting a float type', () => {
   const errs = (src: string) => checkModule(src).errors.map((e) => e.message)
-  test('only the result meets it, not its steps', () => {
-    expect(errs('func f() -> f32 => 33554432 - 33554432')).toEqual([])
+  test('each meets it, as a float constant', () => {
+    expect(errs('func f() -> f32 => 33554432 - 33554432')).toEqual(['cannot assign int(33554432) to f32', 'cannot assign int(33554432) to f32'])
     expect(errs('func f() -> f64 => ~1')).toEqual([])
   })
 })

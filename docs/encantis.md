@@ -3756,7 +3756,7 @@ func f() -> f64 => 1.0e309
 
 <!-- spec:end -->
 
-A constant expression with a float literal anywhere in it is a float constant. Each of its float steps is done in the float type and takes the nearest value, as a float constant does, and no such step is checked. What has to be exact is each integer in it: each integer literal on its own, also inside the `def`s it uses, and each operation on integer constants alone, which is integer arithmetic (below) whose value then meets the float type. So where an `f32` is wanted, `1.0 + 16777216` is accepted although the sum rounds to 2^24, and so is `1.0 * 8388608 * 4`, whose steps are both `f32` ones, while `1.0 * (8388608 * 4)` is refused: `8388608 * 4` is the integer 33554432, which is no `f32` constant. A constant expression of integers alone is checked by the rule below, also where it meets a float type:
+A constant expression computed as a float, because a float literal is in it or because it is given to a float, is float arithmetic throughout ([3.3](#33-variables)): each step is done in the float type and takes the nearest value, as a float constant does, and no step is checked. What has to be exact is each integer literal in it, also inside the `def`s it uses. So where an `f32` is wanted, `1.0 + 16777216` and `16777216 + 1` are accepted although the sum rounds to 2^24, and so are `1.0 * 8388608 * 4` and `1.0 * (8388608 * 4)`, whose steps are `f32` ones, while a literal 33554432 is refused: it is no `f32` constant.
 
 <!-- spec:begin compile -->
 
@@ -3765,19 +3765,17 @@ def big = 33554432
 
 func e() -> f32 => 1.0 * 8388608 * 4     // OK: each literal is exact, each step an f32 one
 func f() -> f32 => 1.0 * big             // ERROR: 33554432 is no f32 constant
-func g() -> f32 => 16777216 + 1          // ERROR: integers alone: the sum is checked
-func h() -> f32 => 1.0 * (8388608 * 4)   // ERROR: so is the integer product
+func g() -> f32 => 16777216 + 1          // OK: an f32 addition
+func h() -> f32 => 1.0 * (8388608 * 4)   // OK: an f32 product
 ```
 
 ```errors
-cannot assign int(33554432) to f32
-cannot assign int(16777217) to f32
 cannot assign int(33554432) to f32
 ```
 
 <!-- spec:end -->
 
-**Integer constants stay integers.** An operator whose operands are integer constants is integer arithmetic, whatever type its result then meets: `7 / 2` is 3 everywhere, and where an `f64` is wanted it is 3 converted, 3.0. `7 % 2` there is 1.0. It is computed in the default type that holds its value and each of its steps (below), and only the result meets the float type, as a whole. A float literal makes a float operation only of the operator it is an operand of: `1.0 + 7 / 2` is 4.0, `7.0 / 2` is 3.5, and in `7 / 2 == 3.5` the integer 3 meets the float 3.5, which it is not. There is one exception to a constant taking the type it is used as (a constant shifted by a count that has a type takes it too, [4.2](#42-bitwise-operators)): a float literal beside an integer value makes the operation an `f64` one, if the integer widens to `f64`, also where an `f32` is wanted: with `k: u8`, `k * 0.5` returned as an `f32` is `cannot assign f64 to f32`, so write `k * 0.5:f32` (beside an `f32` value, `x * 0.5`, the literal is an `f32`):
+**Constants are computed in the type they are used as.** An operator whose operands are constants is a register of constants ([3.3](#33-variables)): where an `f64` is wanted, `7 / 2` is a float division, 3.5, as it is with `let n = 7` and `n / 2`; where an integer is wanted, or nothing is, it is 3. With no use (`(7 / 2) as f64`) it is computed in the default type that holds its value and each of its steps (below). A float anywhere in the expression makes the registers it flows into float ones: `1.0 + 7 / 2` is 4.5, and `7 / 2 == 3.5` is true. An operator of integers alone stays one: `7 % 2` is 1, and 1.0 where a float is wanted. A float literal beside an integer value makes the operation a float one, of the float it is used as where that holds the integer, and an `f64` otherwise: with `k: u8`, `k * 0.5` returned as an `f32` is an `f32` product.
 
 <!-- spec:begin compile -->
 
@@ -3798,11 +3796,12 @@ test "a constant is computed in the type it is used as" {
   assert third() == 1.0:f32 / 3.0:f32
   assert big() == 5000000001
   assert halves(5) == 2.5
-  let h: f64 = 7 / 2         // an integer division: 3, as an f64
-  assert h == 3.0
-  assert 7.0 / 2 == 3.5 && 7 / 2 == 3
-  assert 7 / 2 != 3.5
-  assert 1.0 + 7 / 2 == 4.0
+  let h: f64 = 7 / 2         // an f64 division: 3.5
+  assert h == 3.5
+  let w = 7 / 2              // an i32 division: 3
+  assert w == 3
+  assert 7 / 2 == 3.5        // the operands meet as floats
+  assert 1.0 + 7 / 2 == 4.5
 }
 ```
 
@@ -4994,9 +4993,9 @@ What flows into a register, and where it goes:
 The rule:
 
 - **A register is the narrowest of its uses that holds what flows in.** What flows in has a least type that holds it, the join of the types that flow in (an `i8` and a `u8` join at an `i16`, a `u32` and an `i32` at an `i64`; a `u64` and a signed type at none). Its uses have a narrowest type, their meet (an `i64` and a `u64` meet at a `u32`). The register is the meet where that holds the join; otherwise the join of the two, and the site that doesn't hold it is an error, as with the type written (`cannot assign u16 to u8`). With no use it is the join of what flows in.
-- **A float that flows in makes it a float register:** a value of a float type or a float constant. An integer that flows into one is converted where it flows in, and has to fit: a `u8` and a `u16` fit an `f32`, an `i32` and a `u32` an `f64`, and an `i64` or a `u64` no float (`mismatched operands`, cast one side). So `x * a` with an `f32` and a `u32` multiplies as `f64`s, and `a + 0.5` with `a: u8` is an `f32` where it is used as one, and an `f64` otherwise. For every operator, builtin and `if` alike: `min(a, 0.5)` is a float.
-- **A use never crosses from a float to an integer.** A register of integers given to a float, or flowing into a float register, is computed as the integers it is and converted there: `func f(a: u8, b: u8) -> f64 => a + b` adds `u8`s, and `(a * b) + 0.5` multiplies them as `u8`s. A named one is the same: `let s = a; s += b; return s` returned as an `f64` keeps `s` a `u8`. The operators of integers alone (`% & | ^ ~` and the shifts) are integer registers always, and refuse a float; the builtins of floats alone (`sqrt`, `ceil`, `floor`, `trunc`, `nearest`, `copysign`) are float registers always, and refuse a value of an integer type (`sqrt requires a float type, got i32`).
-- **A constant only has to fit.** It adds no type. A register of constants alone takes its uses' type, a float's too (`let n = 7` given to an `f64` is an `f64`), and with no use their default: an `i32`, an `i64` where a constant or a step to one needs it, an `f64` where one is a float. An expression of constants the compiler works out is itself a constant, never a register: `7 / 2` is `3` wherever it stands. What it does not work out is a register of constants, of the width it is used at: `1 << n`, `~1`, `max(1, 2)`.
+- **A float is above the integers it holds** ([2.10](#210-type-conversions)): an `f32` holds a `u8`, an `i8`, a `u16` and an `i16`, an `f64` those and a `u32` and an `i32`, and no float holds an `i64` or a `u64`. So a float is a use, and flows in, as any type does. `func f(a: u8, b: u8) -> f64 => a + b` is an `f64` addition, 300.0 for 200 and 100, and `a / b` used as an `f64` is a float division, 3.5 for 7 and 2 (C divides the integers, and gives 3.0); both are the same with `let v = a + b` written first. A float that flows in, a value of a float type or a float constant, joins the integers at the float that holds them: `x * a` with an `f32` and a `u32` multiplies as `f64`s, and `a + 0.5` with `a: u8` is an `f32` where it is used as one, and an `f64` otherwise. An integer that no float there holds is an error, as with the types written (`cannot assign u64 to f64`, or `mismatched operands`: cast one side). An integer use is narrower than a float that holds it: `let i = a + b` used as an index and returned as an `f64` is a `u32`, converted where it is returned. A counter used only in float arithmetic is a float register: write its type, `let n: u32 = 0`, to count in integers.
+- **The operators of integers alone** (`% & | ^ ~` and the shifts) are integer registers always: a float is no use of one, which is converted there (`a % b` used as an `f64` is the integer remainder), and a float operand is refused. **The builtins of floats alone** (`sqrt`, `ceil`, `floor`, `trunc`, `nearest`, `copysign`) are float registers always: an integer operand is converted, as `+` converts it (`sqrt(n)` with `n: i32` is an `f64` root).
+- **A constant only has to fit.** It adds no type. A register of constants alone takes its uses' type, a float's too: `let n = 7` given to an `f64` is an `f64`, and `7 / 2` given to one is 3.5, as `n / 2` is. With no use it takes their default: an `i32`, an `i64` where a constant or a step to one needs it, an `f64` where one is a float. A constant with its type written, `7:u8` or `~(0:u8)`, is a value of that type. What the compiler works out of integer constants in an integer register it also checks ([Comptime Literal Promotion](#comptime-literal-promotion)): the value and each step to it have to be values of the register's type.
 - **A constant that the register's type does not hold** is an error where the register has a use (`func f(x: u8) -> u8 => x + 300` is `cannot assign int(300) to u8`). With no use, the register takes the constant's default type where that holds what flows in: `x < 300` with `x: u8` compares as `i32`s, and `if p { x } else { 300 }` by itself is an `i32`.
 - **An index, a range's bound, a loop's count and a pointer's offset cap a register at 32 bits**: with other uses the cap is one more, a `u32` or an `i32` by the signedness of what flows in (of constants alone, by its other uses); alone it widens nothing, so a `u8` used as an index stays a `u8`. A cap reaches what the capped value is computed from: `xs[k & 7]` caps `k`.
 - **Where nothing fits, it is an error** that names the variable and two of its bounds: `'v' takes a u64 at 2:11 and an i32 at 3:7: they meet at no type, write its type`, or `'v' takes an i64 at 2:11, but goes to a u64 at 4:9: ...`. It is said once, where it starts: a variable of no type only because one that flows into it has none says nothing more. A variable of no type is never compiled.
@@ -5008,16 +5007,29 @@ The order of the statements says nothing: the registers of a function are solved
 ```ents
 func id(comptime T: type, v: T) -> T => v
 func through(a: u8, b: u8) -> f64 {
-  let v = a                    // a u8: the f64 is no use of an integer
-  let s = v + b                // a u8 addition, converted where s goes to the f64
+  let v = a                    // an f64: it flows into s
+  let s = v + b                // an f64 addition: the f64 holds a u8, and is its use
   return s
 }
-func moved(a: u8, b: u8) -> f64 {
-  let v = a                    // a u8
-  let s = v                    // a u8: integers flow in, and s is converted where it goes
-  s += b
-  return s
+func direct(a: u8, b: u8) -> f64 => a + b            // the same addition
+func ratio2(a: u8, b: u8) -> f64 => a / b            // an f64 division
+func rest(a: u8, b: u8) -> f64 => a % b              // a u8 remainder, converted: % is of integers alone
+func indexed(a: u8, b: u8) -> f64 {
+  let i = a + b                // a u32: the index is narrower than the f64 that holds it
+  let w = (words as [*]u32)[i]
+  return i
 }
+func counted(n: u32) -> f64 {
+  let c: u32 = 0               // written, to count in integers: untyped it would be an f64
+  for k in n { c += 1 }
+  return c
+}
+func root(n: i32) -> f64 => sqrt(n)                  // an f64 root: n is converted
+func lone(p: bool, m: u8, s: i8) -> i32 {
+  let v = if p { m } else { s }                      // an i16: an if is a register of its branches
+  return v as i32
+}
+func halves() -> f64 => 7 / 2                        // an f64 division of constants: 3.5
 func named(a: u32, b: u32, c: u32) -> u64 {
   let p = a * b                // a u64, as a * b is in (a * b) + c
   return p + c
@@ -5046,7 +5058,7 @@ func met(x: u8, b: u64) -> bool {
   return a < b
 }
 func ratio(x: f32, s: i8) -> f32 {
-  let v0 = 2                   // an i8: it meets s, in an integer division converted where it goes
+  let v0 = 2                   // an f32: s / v0 goes to an f32, which holds an i8
   return x / (s / v0)
 }
 func chosen(p: bool, a: u8, b: u16) -> u32 => (if p { ~a } else { b }) as u32   // a u16 complement
@@ -5061,9 +5073,11 @@ func step(a: u8, e: i64) -> i64 {
   return e + k + p[0]
 }
 
-test "converted where it goes" {
-  assert through(255, 255) == 254
-  assert moved(255, 255) == 254
+test "one rule for every register" {
+  assert through(255, 255) == 510 && direct(200, 100) == 300
+  assert ratio2(7, 2) == 3.5 && rest(7, 2) == 1
+  assert indexed(1, 1) == 2 && counted(3) == 3
+  assert root(16) == 4 && lone(false, 200, -5) == -5 && halves() == 3.5
   assert named(4000000000, 4, 1) == inline(4000000000, 4, 1) && named(4000000000, 4, 1) == 16000000001
   assert bit(20, 100) == 1048676
   assert flipped(2) == 32767
@@ -5072,7 +5086,7 @@ test "converted where it goes" {
   assert scaled(1.5, 4000000000) == 6000000000.0
   assert below(255)
   assert met(255, 256) == false
-  assert ratio(8, 4) == 4
+  assert ratio(8, 5) == 3.2
   assert chosen(true, 0, 0) == 65535
   assert id(u32, chosen(true, 0, 0)) == 65535
   assert joined(false, 0, -5) == -4
@@ -5102,9 +5116,9 @@ export func twice(x: u8) -> i32 {
 }
 
 func mean(xs: []u32) -> f64 {
-  let total = 0                // a u32: u32s flow into it, and it goes to no typed site
+  let total = 0                // an f64: it goes to one, which holds the u32s that flow in
   for x in xs { total += x }
-  return total / xs.len        // a u32 division, converted to f64 by the return
+  return total / xs.len        // an f64 division
 }
 
 func fmean(xs: []u32) -> f64 {
@@ -5248,7 +5262,7 @@ test "a variable takes the type it is solved to" {
   assert !counter(50)
   assert search(4000000000) == 5
   assert whole(1, 2) == 2
-  assert mean(&[1, 2, 4]) == 2.0
+  assert mean(&[1, 2, 4]) > 2.3
   assert fmean(&[1, 2, 4]) > 2.3
   assert both() == 0
   assert met(3)
@@ -5475,7 +5489,7 @@ global span: (u32, f64) = (4 * page, 1 / 4.0)
 global bits: u32 = -1 as u32     // 4294967295
 global low: u8 = 300 as u8       // 44, as the cast gives at run time
 global bytes: [*]u8 = table as [*]u8
-global halves: f64 = 7 / 2       // 3.0: integer constants stay integers
+global halves: f64 = 7 / 2       // 3.5: constants are computed in the type they are given to
 global real: f64 = 7.0 / 2       // 3.5
 global pairs: i32 = 7 / 2        // 3
 global size: u32 = table.len * sizeof(u16)   // 6
@@ -5490,7 +5504,7 @@ test "an initializer is worked out as the program would" {
   assert bits == 4294967295
   assert low == 44
   assert bytes[2] == 2
-  assert halves == 3.0 && real == 3.5
+  assert halves == 3.5 && real == 3.5
   assert pairs == 3
   assert size == 6
   at[1] = 7
@@ -5501,7 +5515,7 @@ test "an initializer is worked out as the program would" {
 
 <!-- spec:end -->
 
-The value is the one the expression has in the types its parts have: `7 / 2` is the integer 3, which starts an `f64` global as 3.0 and an `i32` one as 3, and `7.0 / 2` an `f64` one as 3.5. A constant never overflows, so `200:u8 + 100:u8` is `cannot assign int(300) to u8`, whatever the global's type.
+The value is the one the expression has in the type it is given to, as anywhere ([3.3](#33-variables)): `7 / 2` starts an `f64` global as 3.5 and an `i32` one as 3. A constant never overflows, so `200:u8 + 100:u8` is `cannot assign int(300) to u8`, whatever the global's type.
 
 A cast of an address is a constant when it keeps the address whole: to another pointer type, or to `i32` or `u32`. A value that needs a call or another global isn't a constant: assign it in a function.
 
@@ -8925,9 +8939,9 @@ condition must be bool, not u32
 
 <!-- spec:end -->
 
-**As a value.** An `if` with an `else` is also an expression. Its value is the value of the branch taken: the last expression of its block. So every branch needs one, unless it always exits (`return`, `break`, `continue`): a branch that ends in a statement and goes on has no value (`this branch has no value: expected i32`). The branches widen to one type, like operands ([Implicit Widening](#implicit-widening)), and with a value the wasm `if` has that type's results. Branches of which neither type holds the other are an error, `branches have different types: i8 and u8 (cast one explicitly)`, unless a type is given for the whole: with a `u8` and an `i8` branch, `let v: i16 = if c { a } else { b }` is fine, each branch widening to the `i16` on its own. An `if` without an `else` has no value: it is of type `()`, the empty tuple, and using it as a number is an error (`cannot assign () to i32`). The one exception is a chain of `if let`s that names every variant of an enum, which always runs one of its branches ([Variant Patterns](#variant-patterns)). A function's block body is not such a value: with an unnamed result its last expression is not returned (write `return`, or an expression body), and with named results it fills them only when every branch ends in a value or exits; otherwise it is a statement, which leaves them as its branches set them ([3.4](#34-functions)).
+**As a value.** An `if` with an `else` is also an expression. Its value is the value of the branch taken: the last expression of its block. So every branch needs one, unless it always exits (`return`, `break`, `continue`): a branch that ends in a statement and goes on has no value (`this branch has no value: expected i32`). An `if` of numbers is a register of its branches ([3.3](#33-variables)), wherever it stands: with a `u8` and an `i8` branch, `let v = if c { a } else { b }` is an `i16`, as `(if c { a } else { b }) + 1` adds `i16`s, and given to a `u32` each branch is a `u32`. With a value the wasm `if` has that type's results. Branches that no one type holds are an error, `branches have different types: u64 and i64 (cast one explicitly)`. An `if` without an `else` has no value: it is of type `()`, the empty tuple, and using it as a number is an error (`cannot assign () to i32`). The one exception is a chain of `if let`s that names every variant of an enum, which always runs one of its branches ([Variant Patterns](#variant-patterns)). A function's block body is not such a value: with an unnamed result its last expression is not returned (write `return`, or an expression body), and with named results it fills them only when every branch ends in a value or exits; otherwise it is a statement, which leaves them as its branches set them ([3.4](#34-functions)).
 
-A branch whose value has no type of its own takes the type of the others when that type holds it, as an element of an array literal does ([Array Literals](#array-literals)), and not as an operand does. A constant that type does not hold takes its own default instead, and the other branches widen to it when they can: with nothing to type the whole, `if c { 200:u8 } else { 300 }` is an `i32` and `if c { n } else { 5000000000 }` with `n: u32` an `i64`, while `if c { n } else { -1 }` is `branches have different types: int(-1) and u32 (cast one explicitly)`, since no `i32` holds every `u32`. (An operator refuses such a constant: `x + 300` with a `u8` `x` is `cannot assign int(300) to u8`.) Where a type is given for the whole, every branch is checked against it: `-> u8 => if c { 200:u8 } else { 300 }` is `cannot assign int(300) to u8`. Likewise an array literal written with `&` next to a slice or a pointer is laid out as one, so `if c { xs } else { &[] }` with `xs: []i32` is a `[]i32`, and so is `if c { xs } else { &[7, 8] }`, with or without a type written for the `let` it is given to. The same goes for `elif`. Where nothing gives the whole a type (a `let` without one), a branch that is itself an `if` whose values are array literals is not laid out so: it is checked as a value of its own first, so `let v = if a { xs } else { if b { &[1] } else { &[] } }` is refused (`branches have different types: *[0]i32 and *[1]i32: give the value its type, ...`). Where a type is given (a `let` with a type, a function's result, an argument), every literal is laid out for it, however deeply it is nested: a function `-> []i32` whose body is `if a { xs } else { if b { &[1] } else { &[] } }` is accepted. Otherwise use `elif`.
+A branch whose value has no type of its own takes the type of the others when that type holds it, as an element of an array literal does ([Array Literals](#array-literals)), and not as an operand does. A constant that type does not hold takes its own default instead, and the other branches widen to it when they can: with nothing to type the whole, `if c { 200:u8 } else { 300 }` is an `i32` and `if c { n } else { 5000000000 }` with `n: u32` an `i64`, and so is `if c { n } else { -1 }`, the type that holds a `u32` and -1. (An operator refuses such a constant: `x + 300` with a `u8` `x` is `cannot assign int(300) to u8`.) Where a type is given for the whole, every branch is checked against it: `-> u8 => if c { 200:u8 } else { 300 }` is `cannot assign int(300) to u8`. Likewise an array literal written with `&` next to a slice or a pointer is laid out as one, so `if c { xs } else { &[] }` with `xs: []i32` is a `[]i32`, and so is `if c { xs } else { &[7, 8] }`, with or without a type written for the `let` it is given to. The same goes for `elif`. Where nothing gives the whole a type (a `let` without one), a branch that is itself an `if` whose values are array literals is not laid out so: it is checked as a value of its own first, so `let v = if a { xs } else { if b { &[1] } else { &[] } }` is refused (`branches have different types: *[0]i32 and *[1]i32: give the value its type, ...`). Where a type is given (a `let` with a type, a function's result, an argument), every literal is laid out for it, however deeply it is nested: a function `-> []i32` whose body is `if a { xs } else { if b { &[1] } else { &[] } }` is accepted. Otherwise use `elif`.
 
 <!-- spec:begin compile -->
 
@@ -8974,11 +8988,6 @@ func g(c: bool, t: i32) -> i32 => if c { t } else { t = 0 }
 
 func byte(c: bool) -> u8 => if c { 200:u8 } else { 300 }
 
-func minus(c: bool, n: u32) -> i64 {
-  let v = if c { n } else { -1 }
-  return v
-}
-
 func nested(a: bool, b: bool, xs: []i32) -> u32 {
   let v = if a { xs } else { if b { &[1] } else { &[] } }
   return v.len
@@ -8989,7 +8998,6 @@ func nested(a: bool, b: bool, xs: []i32) -> u32 {
 cannot assign () to i32
 this branch has no value: expected i32
 cannot assign int(300) to u8
-branches have different types: int(-1) and u32 (cast one explicitly)
 branches have different types: *[0]i32 and *[1]i32: give the value its type
 ```
 
@@ -13096,7 +13104,7 @@ A call with another number of operands is an error that says how many it takes (
 | `min(a, b)` | two integers or two floats | their type | The smaller | float: `f32.min`/`f64.min`; integer: a `select` on `lt_s` or `lt_u` |
 | `max(a, b)` | two integers or two floats | their type | The larger | float: `f32.max`/`f64.max`; integer: a `select` on `gt_s` or `gt_u` |
 
-The float builtins take a float, and the others a number: anything else is an error (`sqrt requires a float type, got i32`, `max requires a numeric type, got bool`). Each of these builtins is an operator, its value a register of its operands ([3.3](#33-variables)): their operands are typed together, like the operands of a binary operator, and its use flows back into them, so `max(a + b, a * b)` with `u8`s, used as a `u32`, adds and multiplies as `u32`s. The builtins of [10.2](#102-integer-builtins) to [10.5](#105-memory-views) are not operators: their value has a type of its own. A literal takes the type of the other operand, whichever comes first, and has to fit it (`min(x, 300)` with `x: u8` is `min: cannot assign int(300) to u8`), and two typed operands meet at the wider type ([2.10](#implicit-widening)). With only literals, the operands take their default type, `i32` or `f64`, and an integer literal given to a float builtin is an `f64`: `sqrt(2)` is `sqrt(2.0)`, an `f64` also where an `f32` is wanted (`cannot assign f64 to f32`), so a typed literal says which, `sqrt(2.0:f32)`.
+The float builtins work in floats, and convert an integer operand as `+` does (`sqrt(n)` with `n: i32` is an `f64` root); the others take a number. Anything else is an error (`max requires a numeric type, got bool`). Each of these builtins is an operator, its value a register of its operands ([3.3](#33-variables)): their operands are typed together, like the operands of a binary operator, and its use flows back into them, so `max(a + b, a * b)` with `u8`s, used as a `u32`, adds and multiplies as `u32`s. The builtins of [10.2](#102-integer-builtins) to [10.5](#105-memory-views) are not operators: their value has a type of its own. A literal takes the type of the other operand, whichever comes first, and has to fit it (`min(x, 300)` with `x: u8` is `min: cannot assign int(300) to u8`), and two typed operands meet at the wider type ([2.10](#implicit-widening)). With only literals, the operands take their default type, `i32` or `f64`, and an integer literal given to a float builtin is an `f64`: `sqrt(2)` is `sqrt(2.0)`, an `f64` also where an `f32` is wanted (`cannot assign f64 to f32`), so a typed literal says which, `sqrt(2.0:f32)`.
 
 On integers, `min` and `max` compare signed or unsigned as the operands' type says, and `abs` of an unsigned value is the value itself. `abs` of the most negative value of a type wraps back to it, as negating it does: `abs(-128:i8)` is `-128`. `min`, `max` and `abs` also take the wide integers, `u128` to `u512`, through functions the compiler adds ([11.5](#115-functions-the-compiler-adds)). `min` and `max` return one of their operands, so when every operand is in a range ([Ranged Integers](#ranged-integers)), or is a constant inside the widest of those ranges, the result has the widest range: with `i: u32#4`, `min(i, 2)` is still a `u32#4`, and indexes a `*[4]T` with no check, but `min(i, 7)` is a plain `u32`. On floats they are the wasm instructions: NaN if either operand is NaN, and `-0.0` below `0.0`.
 
@@ -13180,13 +13188,11 @@ test "mul_hi" {
 ```ents
 func a(x: u8) -> u8 => clz(x)
 func b(x: i64, y: i64) -> u64 => mul_hi(x, y)
-func c(x: i32) -> f64 => sqrt(x)
 ```
 
 ```errors
 clz requires i32, u32, i64 or u64, got u8
 mul_hi: cannot assign i64 to u64
-sqrt requires a float type, got i32
 ```
 
 <!-- spec:end -->

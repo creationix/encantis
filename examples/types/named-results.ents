@@ -68,7 +68,7 @@ export func split(n: u32) -> (hi: u32, lo: u32) {
 }
 
 export func widened(n: u16) -> (count: u64, half: f64) {
-  (n, n / 2)                        // a u16 division, then widened: 9 gives 4.0
+  (n, n / 2)                        // an f64 division, the result's type: 9 gives 4.5
 }
 
 export func swapped(n: u32) -> (lo: u32, hi: u32) {
@@ -81,7 +81,7 @@ test "a trailing value fills the named results in order" {
   assert a.lo == 0x5678
   let b = widened(9)
   assert b.count == 9
-  assert b.half == 4.0
+  assert b.half == 4.5
   let c = swapped(0x12345678)
   assert c.lo == 0x5678
   assert c.hi == 0x1234

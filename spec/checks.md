@@ -294,7 +294,7 @@ func c(k: i32, n: i32, big: i64) -> i64 => if k == 0 { n } else { big }
 ```
 
 ```ents
-func a(c: bool, x: i32, y: u32) -> i64 {
+func a(c: bool, x: i64, y: u64) -> i64 {
   let v = if c { x } else { y }
   return v
 }
@@ -303,7 +303,7 @@ func b(c: bool, x: i32) -> i32 => if c { x } else { x = 2 }
 ```
 
 ```errors
-branches have different types: u32 and i32
+branches have different types: u64 and i64
 this branch has no value: expected i32
 ```
 
@@ -387,7 +387,7 @@ Its branches meet a declared type like any other `if`'s: each widens to it, even
 ```ents
 func a(p: ?*u8, n: i32, u: u32) -> i64 => if let q = p { n } else { u }
 
-func b(p: ?*u8, n: i32, u: u32) -> i64 {
+func b(p: ?*u8, n: i64, u: u64) -> i64 {
   let v = if let q = p { n } else { u }
   return v
 }
@@ -396,7 +396,7 @@ func c(p: ?*u8, u: u32) -> i64 => if let q = p { 1 } else { q.* }
 ```
 
 ```errors
-branches have different types: u32 and i32
+branches have different types: u64 and i64
 unknown identifier 'q'
 ```
 
@@ -614,7 +614,7 @@ global mask: u8 = ~0 << 4
 global base: [*]u8 = table
 ```
 
-The value is the one the expression has in the types its parts have: `7 / 2` is the integer 3, 3.0 as an `f64` and 3 as an `i32`. A constant never overflows, so `200:u8 + 100:u8` is an error (300 is no `u8`), where the same sum of two `u8` variables would wrap.
+The value is the one the expression has in the type it is given to: `7 / 2` is 3.5 as an `f64` and 3 as an `i32`. A constant never overflows, so `200:u8 + 100:u8` is an error (300 is no `u8`), where the same sum of two `u8` variables would wrap.
 
 ```ents
 global halves: f64 = 7 / 2
@@ -2463,15 +2463,17 @@ cannot assign i64 to u32
 min: cannot assign i64 to f32
 ```
 
-`sqrt`, `ceil`, `floor`, `trunc`, `nearest` and `copysign` take floats; `min`, `max` and `abs` take any numeric type.
+`sqrt`, `ceil`, `floor`, `trunc`, `nearest` and `copysign` work in floats, and convert an integer operand as `+` does; `min`, `max` and `abs` take any numeric type.
 
 ```ents
 func f(n: i32) -> f64 => sqrt(n)
+```
+
+```ents
 func g(b: bool) -> bool => max(b, b)
 ```
 
 ```errors
-sqrt requires a float type, got i32
 max requires a numeric type, got bool
 ```
 

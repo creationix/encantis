@@ -481,10 +481,11 @@ Encantis {
   // or (q: i32, r: i32), stays an expression, which the checker reads as a
   // type where the parameter is one. The last alternative is there for the
   // error after an expression that is followed by something else.
-  // `name: T` where T is a type no value is (a number type, `[]u8`) is the
-  // name given that type, as anywhere else, never a field of the value T:
-  // `f(b:u32)`, `(a:u16 + b)` (a capitalised name the checker reads).
-  Arg = &(ident ":" AnnotationType) Expr &("," | ")")  -- annotated
+  // `name: T` where T can only be a type (`[]u8`, `*T`) is the name given
+  // that type, as anywhere else. Where T is a name (`u32`, `Index`) the
+  // checker reads it: the name of a value in scope is a field's value, and
+  // the name of a type the type the name is given.
+  Arg = &(ident ":" TypeLit) Expr &("," | ")")  -- annotated
       | ident ":" Expr            -- named
       | ident ":"                 -- shorthand
       | TypeLit &("," | ")")      -- type
@@ -497,9 +498,6 @@ Encantis {
   // (u32, u32) and Point(1, 2) stay expressions, and the checker reads them
   // as types where the parameter is one.
   TypeLit = &typeOnlyStart BaseType
-
-  AnnotationType = PrimitiveType #(~identChar)
-                 | TypeLit
 
   typeOnlyStart = "?" | "*" | "[*]" | "[]" | arrayPrefix | rangedHead | rangedUnsigned
   arrayPrefix = "[" arrayFraming "]"

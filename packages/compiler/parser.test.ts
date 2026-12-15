@@ -482,14 +482,15 @@ describe('parser', () => {
 
     test('a named argument takes a value: a capitalised name is one', () => {
       // T is an expression (a unit variant, or a type's name, which the
-      // checker reads as an annotation); a type that is no expression makes
-      // the name an annotated one, as a number type does
+      // checker reads as an annotation, as it does a number type's, which a
+      // variable may be named); a type that is no expression makes the name
+      // an annotated one
       const arg = (source: string) => (parse(source, { startRule: 'Expr' }).module as unknown as { args: { name: string | null; value: { kind: string } }[] }).args[0]
       expect(arg('f(x: T)')).toMatchObject({ name: 'x', value: { kind: 'IdentExpr' } })
       expect(arg('f(x: []u8)')).toMatchObject({ name: null, value: { kind: 'AnnotationExpr' } })
-      expect(arg('f(b:u32)')).toMatchObject({ name: null, value: { kind: 'AnnotationExpr', expr: { name: 'b' }, type: { name: 'u32' } } })
+      expect(arg('f(b:u32)')).toMatchObject({ name: 'b', value: { kind: 'IdentExpr', name: 'u32' } })
       expect(arg('f(b: u32#8, 1)')).toMatchObject({ name: null, value: { kind: 'AnnotationExpr', type: { name: 'u32', max: 8 } } })
-      expect(arg('f(a:u16 + b)')).toMatchObject({ name: null, value: { kind: 'BinaryExpr', left: { kind: 'AnnotationExpr' } } })
+      expect(arg('f(a:u16 + b)')).toMatchObject({ name: 'a', value: { kind: 'BinaryExpr', left: { kind: 'IdentExpr', name: 'u16' } } })
       // (a name that starts like a number type is a value: u32s, i8x)
       expect(arg('f(x: u32s)')).toMatchObject({ name: 'x', value: { kind: 'IdentExpr', name: 'u32s' } })
       expect(arg('Point(x: 1.0, y: 2.0)')).toMatchObject({ name: 'x', value: { kind: 'LiteralExpr' } })

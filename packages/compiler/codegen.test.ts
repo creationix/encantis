@@ -438,17 +438,17 @@ test "typed" { assert typed(4) && typed(3) == false }
 `
       expect(await runTestsOfSource(src)).toEqual({ ran: ['grouped', 'cast', 'annotated', 'wide', 'float', 'constant', 'typed'], failed: [] })
     })
-    test('a float use reaches no integer, through a variable or a compound assignment: the integer is converted where it goes to the float', async () => {
+    test('a float use reaches the integers it holds, through a variable or a compound assignment; an integer use beside it is narrower', async () => {
       const src = `func through(a: u8, b: u8) -> f64 {\n let v = a\n let s = v + b\n return s\n}
 func halved(a: u8) -> f64 {\n let v0 = a\n let v1 = v0 / 2\n return v1\n}
 func beside(a: u8, b: u8) -> f64 {\n let v = a\n let s = v + b\n let k: u8 = v\n return s\n}
 func ratio(x: f32, s: i8) -> f32 {\n let v0 = 2\n return x / (s / v0)\n}
 func moved(a: u8, b: u8) -> f64 {\n let v = a\n let s = v\n s += b\n return s\n}
-test "through" { assert through(255, 255) == 254 }
-test "halved" { assert halved(255) == 127 }
-test "beside" { assert beside(255, 255) == 254 }
-test "ratio" { assert ratio(8, 4) == 4 }
-test "moved" { assert moved(255, 255) == 254 }
+test "through" { assert through(255, 255) == 510 }
+test "halved" { assert halved(255) == 127.5 }
+test "beside" { assert beside(255, 255) == 510 }
+test "ratio" { assert ratio(8, 5) == 3.2 }
+test "moved" { assert moved(255, 255) == 510 }
 `
       expect(await runTestsOfSource(src)).toEqual({ ran: ['through', 'halved', 'beside', 'ratio', 'moved'], failed: [] })
     })
@@ -622,15 +622,42 @@ test "count" { assert count(true, 3, 5) == 11 }
 `
       expect(await runTestsOfSource(src)).toEqual({ ran: ['index', 'offset', 'bound', 'count'], failed: [] })
     })
-    test('an integer branch of an if of floats is converted where it stands, a variable too', async () => {
+    test('an integer branch of an if of floats is a float there, a variable too', async () => {
       const src = `func named(p: bool, a: u8, b: f32) -> f64 {\n let x = a\n let v = if p { x } else { b }\n return v\n}
 func direct(p: bool, a: u8, b: f32) -> f64 {\n let v = if p { a } else { b }\n return v\n}
 func summed(p: bool, a: u8, b: f32) -> f64 {\n let x = a\n let v = if p { x + 1 } else { b }\n return v\n}
 test "named" { assert named(true, 3, 2.0) == 3.0 && named(false, 3, 2.5) == 2.5 }
 test "direct" { assert direct(true, 3, 2.0) == 3.0 }
-test "summed" { assert summed(true, 255, 2.0) == 0.0 }
+test "summed" { assert summed(true, 255, 2.0) == 256.0 }
 `
       expect(await runTestsOfSource(src)).toEqual({ ran: ['named', 'direct', 'summed'], failed: [] })
+    })
+    test('a result, an element, a compound assignment and an index are uses like any other (review of #497, #528)', async () => {
+      const src = `func id(comptime T: type, v: T) -> T => v
+data words = [10:u32, 20, 30, 40]
+func tail(a: u8, b: u8) -> (r: u64) { a * b }
+func returned(a: u8, b: u8) -> (r: u64) { return a * b }
+func element(x: u8) -> [1]u64 => [x * x]
+func named(x: u8) -> [1]u64 {\n let a = x * x\n return [a]\n}
+func repeated(x: u8) -> [2]u64 => [x * x; 2]
+func method(a: u32, b: u64) -> u64 {\n let k = a\n return b + k + (words as [*]u32)[k.abs()]\n}
+func generic(a: u32, b: u64) -> u64 {\n let k = a\n return b + k + (words as [*]u32)[id(k)]\n}
+func part(a: u32, b: u64) -> u64 {\n let k = a\n return b + k + (words as [*]u32)[(k, 0).0]\n}
+func rest() -> bool {\n let v = 3\n v %= 2\n return v < 1.5\n}
+func spelled() -> bool {\n let v = 3\n v = v % 2\n return v < 1.5\n}
+func single() -> f32 {\n let a = 1\n if a < 0.5 { return 0 }\n return a\n}
+func field(u32: u32) -> u32 {\n let p = (x: u32, y: u32)\n return p.x + p.y\n}
+test "tail" { assert tail(200, 2) == 400 && returned(200, 2) == 400 }
+test "element" { assert element(200)[0] == 40000 && named(200)[0] == 40000 && repeated(200)[1] == 40000 }
+test "index" { assert method(1, 5) == 26 && generic(1, 5) == 26 && part(1, 5) == 26 }
+test "compound" { assert rest() && spelled() }
+test "single" { assert single() == 1.0 }
+test "field" { assert field(7) == 14 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['tail', 'element', 'index', 'compound', 'single', 'field'], failed: [] })
+      const errs = (source: string) => typecheck(parse(source).module as AST.Module).errors.map((e) => e.message)
+      expect(errs('func f(a: u64, b: u64) -> f64 => a + b')).toEqual(['cannot assign u64 to f64'])
+      expect(errs('func f(a: i32, b: i32) -> f32 {\n let v = a + b\n return v\n}')).toEqual(['cannot assign i32 to f32'])
     })
     test('a builtin whose value is of its operands\' type is an operator: the use flows back into its operands (#506)', async () => {
       const src = `func top(a: u8, b: u8) -> u32 => max(a + b, a * b)
@@ -714,8 +741,9 @@ test "given" { assert given(true, 255, 0) == 257 }
       expect(ops('func g(a: u32, b: u32) -> u64 => a:u64 * b')).toEqual(['i64.mul', 'i64.extend_i32_u', 'i64.extend_i32_u'])
       expect(ops('func g(p: bool, a: u32, b: u32) -> u64 => (if p { a * b } else { b }):u64')).toContain('i64.mul')
     })
-    test('an integer is converted to a float where it stands, and a constant is worked out in its own type', () => {
-      expect(ops('func g(a: u16, b: u16) -> f64 => a + b')).toEqual(['f64.convert_i32_u', 'i32.and', 'i32.add'])
+    test('integers given to a float that holds them are added as floats, and a typed constant is worked out in its own type', () => {
+      expect(ops('func g(a: u16, b: u16) -> f64 => a + b')).toEqual(['f64.add', 'f64.convert_i32_u', 'f64.convert_i32_u'])
+      expect(ops('func g(a: u16, b: u16) -> f64 => a % b')).toContain('i32.rem_u')
       expect(funcWat('func g() -> u32 => ~0:u8')).toContain('255')
     })
   })
@@ -3870,9 +3898,9 @@ describe('module codegen', () => {
       global count: u32 = 1:u32 << 8
       global zero: f64 = 0.0 * -1.0
     `)
-    // Integer constants stay integers: 7 / 2 is 3, 1 / 3 is 0
-    expect(wat).toContain('(global $real (mut f64) (f64.const 3))')
-    expect(wat).toContain('(global $third (mut f32) (f32.const 0))')
+    // Constants are computed in the type they are given to
+    expect(wat).toContain('(global $real (mut f64) (f64.const 3.5))')
+    expect(wat).toContain('(global $third (mut f32) (f32.const 0.3333333432674408))')
     expect(wat).toContain('(global $byte (mut i32) (i32.const 255))')
     expect(wat).toContain('(global $word (mut i64) (i64.const 4294967295))')
     expect(wat).toContain('(global $count (mut i32) (i32.const 256))')
@@ -5542,10 +5570,11 @@ describe('the functions and exports of tests', () => {
   // have names in the WAT that no function of the module can have.
   const runTests = async (source: string, others?: Record<string, string>) => (await import('./test-utils')).runTestsOfSource(source, others)
 
-  test('an integer constant negated is an integer: -(1 / 2) as an f64 is +0.0', async () => {
+  test('constants given to a float are computed as floats: -(1 / 2) as an f64 is -0.5, -(1 % 2) the integer', async () => {
     expect(await runTests(`
 func negz() -> f64 => -(1 / 2)
-test "plus zero" { assert 1.0 / negz() > 0.0 }
+func rem() -> f64 => -(1 % 2)
+test "plus zero" { assert negz() == -0.5 && rem() == -1.0 }
 `)).toEqual({ ran: ['plus zero'], failed: [] })
   })
 
@@ -5835,7 +5864,7 @@ func inc(n: u64) -> u64 {
 test "receiver" { assert receiver(1) == 2 }
 test "tuples" {
   assert t1(200) == 200
-  assert t2(5) == 3.0
+  assert t2(5) == 3.5
   assert t3(1.5) == 1.5
   assert t4(7) == 7
   assert t5(9) == 9
