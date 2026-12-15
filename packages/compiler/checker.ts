@@ -4951,6 +4951,16 @@ class CheckContext {
   }
 
   private checkFuncBodyIn(decl: AST.FuncDecl, inst: Instance | null, nested: boolean): void {
+    const looks = this.looks
+    this.looks = undefined
+    try {
+      this.checkFuncBodyLooked(decl, inst, nested)
+    } finally {
+      this.looks = looks
+    }
+  }
+
+  private checkFuncBodyLooked(decl: AST.FuncDecl, inst: Instance | null, nested: boolean): void {
     const prevVariables = this.variables
     this.variables = new Map()
     // Create function scope with params and named returns
@@ -5803,7 +5813,7 @@ class CheckContext {
     const leaves = this.leavesOf(expr)
     const float = isFloat(unwrap(bound.type))
     const kind = (t: ResolvedType | null) => !!t && plainNumber(t) && isFloat(unwrap(t)) !== float
-    if (leaves.typed.some((t) => kind(t.type ?? this.peek(t.expr)))) return
+    if (leaves.typed.some((t) => kind(t.type ?? this.valueOf(t.expr)))) return
     const along = leaves.vars.length > 1 ? leaves.vars.map((u) => u.at) : undefined
     for (const u of leaves.vars) if (!others.includes(u)) u.operands.push({ ...bound, ...(along && { along: along.filter((w) => w !== u.at) }) })
   }
@@ -5974,7 +5984,7 @@ class CheckContext {
   private flowOut(expr: AST.Expr, expected: ResolvedType, cap = false): boolean {
     // (given to a generic it is no typed site: it is the type it settles
     // on there too, which may decide a type parameter)
-    if (this.noBounds.has(ungrouped(expr)) || !plainNumber(expected) || expected === RECOVERY) return false
+    if (this.noBounds.has(ungrouped(expr)) || this.joining.has(ungrouped(expr)) || !plainNumber(expected) || expected === RECOVERY) return false
     const v = this.flowVarOf(expr)
     const bound: FlowBound = { type: stripMax(expected), at: expr.span.start, ...(cap && { cap }) }
     // (a value computed from variables bounds those of constants, where
@@ -7493,7 +7503,7 @@ class CheckContext {
     if (resolvable && !CHECKED_THROUGH.has(expr.kind) && !parenthesized) this.insideIfLetCondition = false
     let type: ResolvedType
     try {
-      type = this.inferExprInner(expr)
+      type = this.withLooks(() => this.inferExprInner(expr))
     } finally {
       this.insideIfLetCondition = resolvable
     }
@@ -7586,7 +7596,46 @@ class CheckContext {
         }
       }
     }
-    return this.checkExprInner(expr, expected, errorContext)
+    return this.withLooks(() => this.checkExprInner(expr, expected, errorContext))
+  }
+
+  // What a register's walk looked at, for the outermost expression being
+  // checked: each value by itself (registersOf), and each if inferred as
+  // written (ifLook). A value is looked at before it is checked, and its
+  // parts in turn: kept, each is looked at once, not once more per value
+  // around it (`((a == b) == c) == d`, `g(a + g(a + ...))`). An
+  // expression's parts are where they are, so what they are by themselves
+  // is the same throughout.
+  private looks?: { values: Map<AST.Expr, ResolvedType>; ifs: Map<AST.Expr, ResolvedType> }
+
+  private withLooks<T>(f: () => T): T {
+    if (this.looks) return f()
+    this.looks = { values: new Map(), ifs: new Map() }
+    try {
+      return f()
+    } finally {
+      this.looks = undefined
+    }
+  }
+
+  // A value by itself, looked at once (see looks)
+  private valueOf(expr: AST.Expr): ResolvedType {
+    const kept = this.looks?.values.get(expr)
+    if (kept) return kept
+    const type = this.peek(expr)
+    this.looks?.values.set(expr, type)
+    return type
+  }
+
+  // An if inferred as written, where it stands, with its errors taken back:
+  // what its branches join at, and, recorded, what each branch value is
+  // there, in its scope and under its conditions (see looks)
+  private ifLook(expr: AST.IfExpr): ResolvedType {
+    const kept = this.looks?.ifs.get(expr)
+    if (kept) return kept
+    const type = this.attempt(expr, () => this.checkIfChain(expr))
+    this.looks?.ifs.set(expr, type)
+    return type
   }
 
   private checkExprInner(expr: AST.Expr, expected: ResolvedType, errorContext?: string): ResolvedType {
@@ -7727,7 +7776,7 @@ class CheckContext {
     if (expr.kind === 'CoalesceExpr') this.coalesceTargets.set(expr, expected)
     // (an operator's register is of the type of its use, where that holds
     // what flows in: its width is decided before anything is checked at it)
-    const regs = registerOperands(expr) && plainNumber(expected) ? this.registersOf(expr) : null
+    const regs = this.registerParts(expr) && plainNumber(expected) ? this.registersOf(expr) : null
     // (where no operand has a type, an if among them is of the type it is
     // used as, as a constant is: `(if p { 7 } else { 1 << n }) + 1`)
     const typeless = regs && !regs.typed && isInteger(unwrap(expected)) && [...regs.registers].some((r) => r.kind === 'IfExpr')
@@ -9103,6 +9152,10 @@ class CheckContext {
       return RECOVERY
     }
     const args = expr.args.filter((a): a is AST.Arg & { value: AST.Expr } => a.value !== null)
+    // (one whose value is of its operands' type is an operator, a register
+    // of them)
+    const register = OPERAND_BUILTINS.has(name) ? this.asRegister(expr) : null
+    if (register) return register
 
     switch (name) {
       // Float-only: sqrt, ceil, floor, trunc, nearest, copysign
@@ -9275,6 +9328,7 @@ class CheckContext {
     args: { value: AST.Expr }[],
     kind: 'float' | 'integer' | 'numeric',
     fixed: ResolvedType | null = null,
+    checked?: ResolvedType[],
   ): ResolvedType {
     // A type parameter is accepted where its classes are what is wanted (8.3)
     const cls: TypeClass = kind === 'float' ? 'float' : kind === 'integer' ? 'int' : 'num'
@@ -9284,7 +9338,7 @@ class CheckContext {
     // What checking goes on with after an operand of the wrong kind: a refused
     // value, which what the call is used for says nothing more of
     const fallback = RECOVERY
-    const types = args.map((arg) => this.inferExpr(arg.value))
+    const types = checked ?? args.map((arg) => this.inferExpr(arg.value))
     // (an inferred variable among them meets the others, as an operand of
     // an operator does: `max(best, x)`)
     if (this.flow && this.looking === 0) {
@@ -9643,15 +9697,25 @@ class CheckContext {
   private registersOf(...exprs: AST.Expr[]): Registers | null {
     const regs: Registers = { own: new Map(), registers: new Set() }
     const constants: bigint[] = []
+    // (inside an if's branches, what each value is there, as its look
+    // recorded it)
+    let placed = 0
     type Part = { held: Held; constant: boolean; float: boolean }
     const walk = (x: AST.Expr): Part | null => {
       const e = ungrouped(x)
       // (an if's value is a register of its branches, which are its
-      // operands. One whose branches declare names, or bind them, is a
-      // value by itself, and so is one of constants, which is a constant)
-      const branches = e.kind === 'IfExpr' && valueIf(e) ? branchTails(e) : null
-      const operands = branches ?? registerOperands(e)
-      let parts = operands?.map(walk)
+      // operands, each what it is where it stands, in its scope and under
+      // its conditions (ifLook); one of constants is a constant)
+      const branches = e.kind === 'IfExpr' && e.else_ ? ifValues(e) : null
+      if (branches) this.ifLook(e as AST.IfExpr)
+      const operands = branches ?? this.registerParts(e)
+      if (branches) placed++
+      let parts: (Part | null)[] | undefined
+      try {
+        parts = operands?.map(walk)
+      } finally {
+        if (branches) placed--
+      }
       if (parts?.some((p) => p === null)) return null
       if (branches && parts?.every((p) => p?.constant)) parts = undefined
       const all = parts as Part[] | undefined
@@ -9666,15 +9730,17 @@ class CheckContext {
           const c = this.evalComptimeExpr(b)
           if (c?.kind === 'int') constants.push(c.value)
         }
-        // (`~` of a float is refused where it is checked)
-        if (held === 'top' || (e.kind === 'UnaryExpr' && e.op === '~' && isFloaty(held))) return null
+        // (`~` of a float, and a float builtin of an integer operand, are
+        // refused where they are checked: such a builtin takes floats alone)
+        const floatOnly = e.kind === 'CallExpr' && e.callee.kind === 'IdentExpr' && FLOAT_BUILTINS.has(e.callee.name)
+        if (held === 'top' || (e.kind === 'UnaryExpr' && e.op === '~' && isFloaty(held)) || (floatOnly && all.some((p) => p.held !== 'none' && !isFloaty(p.held)))) return null
         if (!constant) regs.registers.add(e)
         if (typeof held === 'string') return { held: 'none', constant, float }
         regs.own.set(e, held)
         return { held, constant, float }
       }
       // (a value: what it is by itself)
-      const t = this.peek(x)
+      const t = (placed > 0 && this.evalComptimeExpr(x) === null ? this.exprTypes.get(e) : undefined) ?? this.valueOf(x)
       const u = unwrap(t)
       regs.own.set(e, t)
       if (isComptimeNumber(u)) return { held: 'none', constant: true, float: u.kind === 'comptime_float' }
@@ -9691,6 +9757,17 @@ class CheckContext {
     return regs
   }
 
+  // The operands of a value that is a register of them: an operator's
+  // (registerOperands), and a builtin's whose value is of their type
+  // (OPERAND_BUILTINS), written as a call of it with its operands in order
+  private registerParts(e: AST.Expr): AST.Expr[] | null {
+    const own = registerOperands(e)
+    if (own || e.kind !== 'CallExpr' || e.callee.kind !== 'IdentExpr' || !OPERAND_BUILTINS.has(e.callee.name)) return own
+    const kind = this.lookup(e.callee.name)?.kind
+    if (kind === 'func' || kind === 'generic' || e.args.some((a) => a.name !== null || !a.value)) return null
+    return e.args.length === (BINARY_BUILTINS.has(e.callee.name) ? 2 : 1) ? e.args.map((a) => a.value as AST.Expr) : null
+  }
+
   // A register checked at the type it is: its operands at that type, each
   // register among them by the same walk, and each value it is computed
   // from checked against that type where it stands. What is widened is the
@@ -9698,9 +9775,19 @@ class CheckContext {
   // checked against the type, and an integer register among float
   // operands is converted where it stands (`(x & 3) + y` with `y: f32`).
   private checkRegister(written: AST.Expr, type: ResolvedType, regs: Registers): ResolvedType {
-    const e = ungrouped(written) as AST.UnaryExpr | AST.BinaryExpr
+    const e = ungrouped(written) as AST.UnaryExpr | AST.BinaryExpr | AST.CallExpr
     let result: ResolvedType = type
-    if (e.kind === 'UnaryExpr') result = this.checkOperand(e.operand, type, regs) === RECOVERY ? RECOVERY : type
+    if (e.kind === 'CallExpr') {
+      const name = (e.callee as AST.IdentExpr).name
+      const args = e.args.map((a) => ({ value: a.value as AST.Expr }))
+      // (a constant operand is one still: a range is kept through it)
+      const types = args.map((a) => {
+        const checked = this.checkOperand(a.value, type, regs, name)
+        const own = regs.own.get(ungrouped(a.value))
+        return own && isComptimeNumber(unwrap(own)) && checked !== RECOVERY ? own : checked
+      })
+      result = types.includes(RECOVERY) ? RECOVERY : this.builtinOperandType(e, name, args, FLOAT_BUILTINS.has(name) ? 'float' : 'numeric', null, types)
+    } else if (e.kind === 'UnaryExpr') result = this.checkOperand(e.operand, type, regs) === RECOVERY ? RECOVERY : type
     else {
       const left = this.checkOperand(e.left, type, regs)
       const right = SHIFT_OPS.has(e.op) ? this.inferExpr(e.right) : this.checkOperand(e.right, type, regs)
@@ -9714,13 +9801,13 @@ class CheckContext {
     return result
   }
 
-  private checkOperand(operand: AST.Expr, type: ResolvedType, regs: Registers): ResolvedType {
+  private checkOperand(operand: AST.Expr, type: ResolvedType, regs: Registers, context?: string): ResolvedType {
     const own = regs.own.get(ungrouped(operand))
-    if (own && registerOperands(ungrouped(operand)) && regs.registers.has(ungrouped(operand)) && isFloaty(own) === isFloaty(type)) return this.checkRegister(operand, type, regs)
+    if (own && this.registerParts(ungrouped(operand)) && regs.registers.has(ungrouped(operand)) && isFloaty(own) === isFloaty(type)) return this.checkRegister(operand, type, regs)
     // (no use of its own: the register's is said where it is used; an if's
     // branches are each checked at the type)
     this.flowsInto(operand)
-    this.checkExpr(operand, type)
+    this.checkExpr(operand, type, context)
     // (a range it has is kept: a u8#4 widened is below 4 still)
     const mine = unwrap(this.exprTypes.get(operand) ?? type)
     if (mine === RECOVERY) return RECOVERY
@@ -9729,7 +9816,7 @@ class CheckContext {
 
   // An operator of numbers as a register, of the type of its own operands,
   // or a comparison of two (null where it is none: see registersOf)
-  private asRegister(expr: AST.BinaryExpr | AST.UnaryExpr): ResolvedType | null {
+  private asRegister(expr: AST.BinaryExpr | AST.UnaryExpr | AST.CallExpr): ResolvedType | null {
     if (expr.kind === 'BinaryExpr' && COMPARISON_OPS.has(expr.op)) {
       const regs = this.registersOf(expr.left, expr.right)
       if (!regs?.held) return null
@@ -9738,7 +9825,7 @@ class CheckContext {
       this.operandBounds(expr, regs.own.get(ungrouped(expr.left)) ?? left, regs.own.get(ungrouped(expr.right)) ?? right)
       return left === RECOVERY || right === RECOVERY ? primitive('bool') : this.inferBinaryOf(expr, left, right)
     }
-    const regs = registerOperands(expr) ? this.registersOf(expr) : null
+    const regs = this.registerParts(expr) ? this.registersOf(expr) : null
     return regs?.held && regs.registers.has(expr) ? this.checkRegister(expr, regs.held, regs) : null
   }
 
@@ -11880,9 +11967,27 @@ class CheckContext {
     return comptimeArrayLiteral(valueType, count)
   }
 
+  // An if whose value is a number is a register (reference 3.3): its
+  // branches are computed at the type they join at, each checked once at it
+  // where it stands (`(if p { ~a } else { b }) as u32` with a u8 and a u16
+  // complements a u16)
   inferIf(expr: AST.IfExpr): ResolvedType {
-    return this.checkIfChain(expr)
+    if (this.statementExprs.has(expr) || !expr.else_) return this.checkIfChain(expr)
+    const joined = this.ifLook(expr)
+    if (joined === RECOVERY || !plainNumber(joined)) return this.checkIfChain(expr)
+    // (the join is no use of a branch: it bounds no variable there)
+    const ends = [expr, ...branchTails(expr)].map(ungrouped).filter((e) => !this.joining.has(e))
+    for (const e of ends) this.joining.add(e)
+    try {
+      return this.checkExpr(expr, joined)
+    } finally {
+      for (const e of ends) this.joining.delete(e)
+    }
   }
+
+  // The if being checked at the type its branches join at, and its
+  // branches' values (inferIf)
+  private joining = new Set<AST.Expr>()
 
   // The type of an if with no expected type: the one type every
   // branch's value widens to. A branch that always exits has no say, and if
@@ -11965,10 +12070,6 @@ class CheckContext {
       // An array literal next to a pointer or a slice is laid out as one, as
       // it is wherever it meets that type: `if c { xs } else { [] }`.
       if (laidOutLiteral(value, own(b), type) || (addressedArray(value) && (unwrap(type).kind === 'slice' || unwrap(type).kind === 'pointer'))) this.checkExpr(value, type)
-      // (an if of numbers is a register, and so its branches' use (reference
-      // 3.3): one computed is computed at the type they join at, `~a` with
-      // `a: u8` beside a u16 a u16 complement)
-      else if (registerOperands(ungrouped(value)) && plainNumber(b.type) && plainNumber(type) && !typeEquals(unwrap(b.type), unwrap(type))) this.checkExpr(value, type)
       else this.coerce(value, b.type, type)
     }
     // A branch refused for the type of the others refuses the whole.
@@ -16480,8 +16581,12 @@ type Flow = { vars: Map<number, FlowVar>; of: Map<Symbol, number> }
 type Registers = { own: Map<AST.Expr, ResolvedType>; registers: Set<AST.Expr>; held?: ResolvedType; typed?: ResolvedType }
 type FlowTerm = { vars: number[]; types: FlowBound[]; float?: FlowBound; at: number }
 
-// The builtins whose value is of the type their operands meet at
+// The builtins whose value is of the type their operands meet at: each is
+// an operator, its value a register of its operands (reference 3.3), with
+// how many it takes; the float ones take floats alone
 const OPERAND_BUILTINS = new Set(['min', 'max', 'abs', 'sqrt', 'ceil', 'floor', 'trunc', 'nearest', 'copysign'])
+const BINARY_BUILTINS = new Set(['min', 'max', 'copysign'])
+const FLOAT_BUILTINS = new Set(['sqrt', 'ceil', 'floor', 'trunc', 'nearest', 'copysign'])
 
 // Whether a parameter's type names a comptime parameter of its generic:
 // then an argument may decide it, and is no typed site
@@ -18717,11 +18822,10 @@ function branchTails(expr: AST.Expr): AST.Expr[] {
 }
 
 // The expression a branch takes its value from, if it ends in one.
-// Whether an if is a choice of values alone: an else, no if let, and each
-// branch a value and nothing more
-function valueIf(e: AST.IfExpr): boolean {
-  const bodies = [e.thenBranch, ...e.elifs.map((b) => b.thenBranch), ...(e.else_ ? [e.else_] : [])]
-  return !!e.else_ && !e.pattern && e.elifs.every((b) => !b.pattern) && bodies.every((b) => b.stmts.length === 1 && bodyValue(b) !== null)
+// The value each branch of an if ends in, or null where one ends in none
+function ifValues(e: AST.IfExpr): AST.Expr[] | null {
+  const values = [e.thenBranch, ...e.elifs.map((b) => b.thenBranch), ...(e.else_ ? [e.else_] : [])].map(bodyValue)
+  return values.every((v) => v !== null) ? (values as AST.Expr[]) : null
 }
 
 function bodyValue(body: AST.FuncBody | AST.Expr): AST.Expr | null {

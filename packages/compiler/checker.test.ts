@@ -3112,15 +3112,16 @@ describe('builtins', () => {
     expect(widened(`func f(a: f32, b: f64) -> f64 => copysign(a, b)`)).toEqual([['a', 'f64']])
     expect(widened(`func f(a: u32, b: u8) -> u64 => mul_hi(a, b)`)).toEqual([['a', 'u64'], ['b', 'u64']])
     expect(widened(`func f(a: i64, b: i64) -> i64 => max(a, b)`)).toEqual([])
-    // An if with a type of its own is widened as a whole.
-    expect(widened(`func f(x: i64, a: i32, c: bool) -> i64 => max(x, if c { a } else { 5 })`)).toEqual([['IfExpr', 'i64']])
+    // An if is a register of its branches: each is widened, as an operand of `+` is.
+    expect(widened(`func f(x: i64, a: i32, c: bool) -> i64 => max(x, if c { a } else { 5 })`)).toEqual([['a', 'i64']])
     // So is a constant that is not a literal: the length of an array is an i32.
     expect(widened(`func f(x: i64, p: *[4]i32) -> i64 => max(x, p.len)`)).toEqual([['MemberExpr', 'i64']])
   })
 
   test('operands that share no type are an error', () => {
-    expect(errs(`func f(a: u32, b: i32) -> u32 => max(a, b)`)).toEqual(['max: cannot assign i32 to u32'])
-    expect(errs(`func f(a: i32, b: u32) -> i32 => max(a, b)`)).toEqual(['max: cannot assign u32 to i32'])
+    // (a u32 and an i32 meet at an i64, as in `a + b`, which is no u32 or i32)
+    expect(errs(`func f(a: u32, b: i32) -> u32 => max(a, b)`)).toEqual(['cannot assign i64 to u32'])
+    expect(errs(`func f(a: i32, b: u32) -> i32 => max(a, b)`)).toEqual(['cannot assign i64 to i32'])
     expect(errs(`func f(a: f32, b: i64) -> f32 => min(a, b)`)).toEqual(['min: cannot assign i64 to f32'])
   })
 
@@ -5705,5 +5706,39 @@ describe('if let and ?? check the index they are given', () => {
     expect(errs('func opt(p: ?*u8) -> ?*u8 => p\nfunc f(xs: []*u8, i: u32) -> u8 {\n if let p = opt(xs[i]) { return p.* }\n return 0\n}')).toEqual([
       "runtime index on []*u8 requires 'if let' or '??'",
     ])
+  })
+})
+
+describe('an if of numbers is a register of its branches (3.3)', () => {
+  const errs = (src: string) => checkModule(src).errors.map((e) => e.message)
+
+  test('each branch is checked once, at the type they join at, in its scope and under its conditions', () => {
+    // (a branch's names are its own; a complement is of the joined width)
+    expect(errs('func f(p: bool, x: u8, y: u16) -> u32 => (if p {\n let k: u8 = x\n ~k\n} else { y }) as u32')).toEqual([])
+    expect(errs('func f(p: bool, q: bool, x: u8) -> u32 => (if p { if q {\n let a = x\n a\n} else { x } } else { x }) + 1')).toEqual([])
+    // (an index proven by the condition stays proven)
+    expect(errs('data xs = [1:u8, 2, 3, 4]\nfunc f(i: u32, b: u16) -> u32 => (if i < 4 { xs[i] } else { b }) + 1')).toEqual([])
+    // (a shift's count is checked at the joined width: 10 is within a u16)
+    expect(errs('func f(p: bool, x: u8, y: u16) -> u32 => (if p { x << 10 } else { y }) as u32')).toEqual([])
+    expect(errs('func f(p: bool, x: u8, y: u16) -> u32 => (if p { x << 20 } else { y }) as u32')).toHaveLength(1)
+  })
+
+  test('nested operands are looked at once each: the work grows with the depth, not twice per level', () => {
+    const nest = (d: number, f: (s: string) => string, leaf: string) => {
+      let s = leaf
+      for (let i = 0; i < d; i++) s = f(s)
+      return s
+    }
+    const sources = [
+      `func f(a: bool) -> bool => ${nest(30, (s) => `(${s} == a)`, 'a')}`,
+      `func g(x: u32) -> u32 => x\nfunc f(a: u32) -> u32 => ${nest(30, (s) => `g(a + ${s})`, 'a')}`,
+      `func f(a: u32) -> bool => ${nest(30, (s) => `((${s}) as u32 < a)`, 'a')}`,
+      `func f(a: u8, b: u16) -> u32 => ${nest(30, (s) => `max(a + b, ${s})`, 'a')}`,
+    ]
+    for (const src of sources) {
+      const start = performance.now()
+      expect(errs(src)).toEqual([])
+      expect(performance.now() - start).toBeLessThan(1000)
+    }
   })
 })

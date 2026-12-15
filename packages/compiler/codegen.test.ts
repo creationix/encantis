@@ -484,6 +484,25 @@ test "moved" { assert moved(2, 5) == 37 }
 `
       expect(await runTestsOfSource(src)).toEqual({ ran: ['moved'], failed: [] })
     })
+    test('a builtin whose value is of its operands\' type is an operator: the use flows back into its operands (#506)', async () => {
+      const src = `func top(a: u8, b: u8) -> u32 => max(a + b, a * b)
+func bottom(a: u8, b: u8) -> u32 => min(a + b, a * b)
+func gap(a: u8, b: u8) -> i32 => abs(b - a)
+func root(a: f32) -> f64 => sqrt(a * a)
+test "max" { assert top(200, 100) == 20000 }
+test "min" { assert bottom(200, 100) == 300 }
+test "abs" { assert gap(250, 50) == 200 }
+test "sqrt" { assert root(100000000000000000000.0) > 1.0e19 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['max', 'min', 'abs', 'sqrt'], failed: [] })
+      // (a builtin whose value has a type of its own is no operator: its
+      // operands are registers of their own, as a comparison's are)
+      expect(ops('func g(a: u32, b: u32) -> u64 => clz(a + b)')).toEqual(['i64.extend_i32_u', 'i32.clz', 'i32.add'])
+      expect(ops('func g(a: u32, b: u32) -> u64 => ctz(a * b)')).toEqual(['i64.extend_i32_u', 'i32.ctz', 'i32.mul'])
+      expect(ops('func g(a: u32, b: u32) -> u64 => popcnt(a - b)')).toEqual(['i64.extend_i32_u', 'i32.popcnt', 'i32.sub'])
+      expect(funcWat('func g(a: u8, b: u8) -> u128 => mul_hi(a + b, b)')).toContain('(i64.extend_i32_u (i32.and (i32.add (local.get $a) (local.get $b)) (i32.const 255)))')
+      expect(ops('func g(a: u8) -> u32 => sizeof(u64) + a')).toEqual(['i32.add'])
+    })
     test('an if and its branches are a register: each branch flows in, and the use flows back (#485)', () => {
       expect(ops('func g(p: bool, a: u16) -> u32 {\n let v = if p { a } else { 70000 }\n return v\n}')).not.toContain('i64.extend_i32_u')
       expect(ops('func g(p: bool, a: u32, b: u32) -> u64 => if p { a * b } else { b }')).toContain('i64.mul')
@@ -3435,10 +3454,10 @@ describe('builtin codegen', () => {
       expect(body('func f(p: *[4]i32) -> i64 => abs(p.len)')).toBe('(i64.extend_i32_u (i32.const 4))')
     })
 
-    test('the literal branches of an if operand take its type, and it is widened as a whole', () => {
+    test('the literal branches of an if operand take its type, and its branches are widened, as an operator\'s are', () => {
       expect(body('func f(x: i64, k: i32) -> i64 => max(x, if k == 0 { x + 1 } else { 5 })')).toContain('(else (i64.const 5))')
       expect(body('func f(x: i64, a: i32, c: bool) -> i64 => max(x, if c { a } else { 5 })'))
-        .toContain('(i64.extend_i32_s (if (result i32) (local.get $c) (then (local.get $a)) (else (i32.const 5))))')
+        .toContain('(if (result i64) (local.get $c) (then (i64.extend_i32_s (local.get $a))) (else (i64.const 5)))')
       expect(body('func f(x: i64, c: bool) -> i64 => max(x, if c { 0 - x } else { 5 })'))
         .toContain('(if (result i64) (local.get $c) (then (i64.sub (i64.const 0) (local.get $x))) (else (i64.const 5)))')
     })

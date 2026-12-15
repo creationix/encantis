@@ -2444,7 +2444,7 @@ max: cannot assign int(300) to u8
 min: cannot assign float(1.5) to i32
 ```
 
-Typed operands meet at the wider of their types. Types that neither widen to the other don't mix.
+Typed operands meet at the wider of their types, as an operator's do: `max(a, b)` of a `u32` and an `i32` is an `i64`, which a `u32` doesn't hold. Types that neither widen to the other don't mix.
 
 ```ents
 func widest(a: i32, b: i64) -> i64 => max(a, b)
@@ -2458,7 +2458,7 @@ func g(a: f32, b: i64) -> f32 => min(a, b)
 ```
 
 ```errors
-max: cannot assign i32 to u32
+cannot assign i64 to u32
 min: cannot assign i64 to f32
 ```
 

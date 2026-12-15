@@ -153,7 +153,10 @@ describe('the order of the statements says nothing of the types (3.3)', () => {
         wrong.push(`${written}\n${again.errors.map((e) => e.message).join('\n')}`)
         continue
       }
-      if (moduleToWat(spelled, again) !== moduleToWat(module, check)) wrong.push(`${written}\nanother WAT`)
+      // (a builtin's scratch local is named by where the call is, which
+      // the written types move)
+      const wat = (m: AST.Module, c: ReturnType<typeof typecheck>) => moduleToWat(m, c).replace(/(\$__[a-z]+_\d+)_\d+/g, '$1')
+      if (wat(spelled, again) !== wat(module, check)) wrong.push(`${written}\nanother WAT`)
     }
     expect(wrong.slice(0, 3)).toEqual([])
     // (enough of them compile to say something)

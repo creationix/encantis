@@ -36,7 +36,7 @@
   "examples/generics/sort.ents": "b65613a5300e4e5b2bb892725196d67e71d14a26acd9cc104323661a37e346c5",
   "examples/generics/vec.ents": "2c5a0d2834ea95c4e3d020bdc793a312ad37d6adcda3c98007cc9ac346723205",
   "examples/math/arithmetic.ents": "c5f5addcecd0e4b0391d8df3616bc54d8140cbcb35fd34d932bc82d381d7600a",
-  "examples/math/builtins.ents": "2423ae1cc47cbe04a770a779c2e13923199369573a05e4ec9b248bd39523fd3c",
+  "examples/math/builtins.ents": "ecceb4ab57a4b71e17629c81c327b97a4bd8b51964829520dc78c7861bf96a5f",
   "examples/math/own-max.ents": "74bc1aa840a0677949ed7d0da34bcd50601715c65a612e4daf58110f7b98fbde",
   "examples/math/trig/strcmp.ents": "6025b87ce12ce660605f9d7a8cb5c630f4f8b6f0cf979a256dd01ed5efcf802e",
   "examples/math/trig/trig.ents": "b1ae4f5ded25d9cab667cfe07b707dcc669f2a8ba826d1a7f6831650d40c4739",
