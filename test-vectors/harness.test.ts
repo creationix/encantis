@@ -43,22 +43,23 @@ describe('test harness', () => {
     expect(r1).toBe(r2)
   })
 
-  test('input goes in pages the memory grows by: never at 0, grown in place, from its own memory too', async () => {
-    const h = await createHarness(await wasmOfSource('export memory 0\nexport func sum(s: []u8) -> u32 {\n  let t: u32 = 0\n  for b in s { t += b }\n  return t\n}\n'))
-    // A whole page, in a memory of no pages: past the null page
+  test('input goes in pages the memory grows by: grown in place, and from its own memory too', async () => {
+    const h = await createHarness(await wasmOfSource('export memory 1\nexport func sum(s: []u8) -> u32 {\n  let t: u32 = 0\n  for b in s { t += b }\n  return t\n}\n'))
+    // A whole page, past the module's page
     const page = new Uint8Array(65536).fill(1)
     const first = h.writeInput(page)
-    expect(first.ptr).toBe(8)
+    expect(first.ptr).toBe(65536)
     expect(h.call('sum', first.ptr, first.len)).toBe(65536)
     expect(h.memory!.buffer.byteLength).toBe(2 * 65536)
     // A larger input grows the region where it ends memory, in place
     const two = h.writeInput(new Uint8Array(2 * 65536).fill(2))
-    expect(two.ptr).toBe(8)
+    expect(two.ptr).toBe(65536)
     expect(h.memory!.buffer.byteLength).toBe(3 * 65536)
     // A view of the memory itself is copied before the memory grows
     const own = new Uint8Array(h.memory!.buffer, 0, 3 * 65536)
     const three = h.writeInput(own)
-    expect(three.ptr).toBe(8)
+    expect(three.ptr).toBe(65536)
+    expect(h.memory!.buffer.byteLength).toBe(4 * 65536)
     expect(h.call('sum', three.ptr, three.len)).toBe(2 * 2 * 65536)
   })
 

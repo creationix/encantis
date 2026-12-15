@@ -712,6 +712,7 @@ export function typecheck(module: AST.Module, options?: TypecheckOptions): TypeC
   ctx.checkModule(module)
   ctx.probeGenerics()
   checkModuleSize([{ ctx, module, entry: true }])
+  refuseMemoryOfNoPages([ctx])
   return finalize(ctx, module)
 }
 
@@ -745,6 +746,30 @@ function checkModuleSize(modules: readonly { ctx: CheckContext; module: AST.Modu
       break
     }
   }
+}
+
+// Address 0 is null, and the null page is in page 0: a memory of no pages
+// holds no pointer or slice. A program whose memory is declared with 0 pages
+// and that has a pointer or a slice anywhere, in any module of the build, is
+// that error, once, at the declaration.
+function refuseMemoryOfNoPages(modules: readonly CheckContext[]): void {
+  const declared = modules.find((ctx) => ctx.memoryAt !== null && ctx.memoryPages === 0)
+  if (!declared) return
+  // A pointer or a slice, or a value that holds one: a struct's field, an
+  // array's element, an enum's payload
+  const holds = (type: ResolvedType): boolean => {
+    const u = unwrap(type)
+    if (u.kind === 'pointer' || u.kind === 'slice') return true
+    if (u.kind === 'tuple') return u.fields.some((f) => holds(f.type))
+    if (u.kind === 'array') return holds(u.element)
+    if (u.kind === 'enum') return u.variants.some((v) => (v.fields ?? []).some((f) => holds(f.type)))
+    return false
+  }
+  const addressed = modules.some((ctx) =>
+    // A sizeof's operand is a type named, not a value the program has
+    [...ctx.types].some(([key, type]) => !key.endsWith(':SizeofType') && holds(type)) ||
+    [...ctx.exprTypes.values()].some(holds))
+  if (addressed) declared.error(declared.memoryAt as number, 'pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1`')
 }
 
 function contextFor(options?: TypecheckOptions): CheckContext {
@@ -1054,6 +1079,7 @@ export function typecheckProgram(
     if (ctx.probeGenerics()) results.set(path, finalize(ctx, module))
   }
   checkModuleSize(checked.map(({ path, ctx, module }) => ({ ctx, module, entry: path === entryPath })))
+  refuseMemoryOfNoPages(checked.filter(({ path }) => build.has(path)).map(({ ctx }) => ctx))
   return { results, errors: [...results.values()].flatMap((result) => result.errors) }
 }
 
@@ -1463,6 +1489,8 @@ class CheckContext {
   // Where the module's memory is declared (its first memory declaration):
   // a program has one at most, in any of its modules.
   memoryAt: number | null = null
+  // The pages the module's memory declaration gives, null for its default
+  memoryPages: number | null = null
   options: TypecheckOptions = DEFAULT_OPTIONS
   // In a program of several modules, every module's context by its path (see
   // typecheckProgram): an instance of a generic is checked in the module
@@ -2156,6 +2184,7 @@ class CheckContext {
     }
     if (this.memoryAt === null) {
       this.memoryAt = at
+      this.memoryPages = size
       return
     }
     this.error(at, `${MEMORY_TWICE}${this.firstDeclared(this.memoryAt)}`)

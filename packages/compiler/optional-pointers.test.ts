@@ -298,6 +298,30 @@ describe('found in review', () => {
     expect(await runTestsOfSource('import "env" (\n  "s" global s: ?[]u8\n  "e" global e: []u8\n)\ntest "none" {\n  assert s == none\n  assert e.len == 0\n}\n')).toEqual({ ran: ['none'], failed: [] })
   })
 
+  test('a memory of no pages holds no pointer or slice: address 0, null, is in page 0 (#512)', async () => {
+    const refused = 'pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1`'
+    for (const code of [
+      'export memory 0\nexport func size(s: []u8) -> u32 => s.len',
+      'memory 0\nglobal p: ?*u32 = none',
+      'memory 0\ntype P = (at: [*]u8, n: u32)\nfunc f(p: P) -> u32 => p.n',
+      'memory 0\nfunc f() -> u32 {\n  let q: ?[]u8 = none\n  return 0\n}',
+      'memory 0\nfunc f(x: u32) -> u32 => (x as *u32).*',
+    ]) expect(errorsOf(code)).toEqual([refused])
+    // Without pointers and slices, no pages are enough
+    expect(errorsOf('export memory 0\nexport func twice(x: u32) -> u32 => x * 2')).toEqual([])
+    // Nor in another module of the program
+    const dir = await mkdtemp(join(tmpdir(), 'ents-'))
+    try {
+      await writeFile(join(dir, 'lib.ents'), 'export func size(s: []u8) -> u32 => s.len\n')
+      const main = join(dir, 'main.ents')
+      await writeFile(main, 'import "./lib" "size" func size(s: []u8) -> u32\nexport memory 0\nexport func f() -> u32 => 0\n')
+      const load = await loadModule(main)
+      expect(typecheckProgram(load.modules, main).errors.map((e) => e.message)).toEqual([refused])
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
   test('none among the elements of an array or slice of ?[]T is laid out as zeros, so it is none', async () => {
     const source = `memory 1
 data a: *[2]?[]u8 = [none, "ab"]

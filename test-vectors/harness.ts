@@ -54,8 +54,8 @@ export async function createHarness(
       if (data.buffer === memory.buffer) source = data.slice()
       const end = memory.buffer.byteLength
       // The region kept grows in place where it still ends memory; a new one
-      // starts at memory's end, and never at 0, which is null
-      const at = input && input.at + input.room === end ? input.at : Math.max(end, 8)
+      // starts at memory's end (a module with pointers has a page at least)
+      const at = input && input.at + input.room === end ? input.at : end
       const pages = Math.max(1, Math.ceil((at + data.length - end) / 65536))
       try {
         memory.grow(pages)
