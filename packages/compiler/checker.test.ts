@@ -4437,7 +4437,7 @@ describe('elif let', () => {
     expect(errs('func f(c: bool, p: ?*u8) -> u8 => if c { 1 } elif let q = p { q.* } else { 300 }')).toEqual(['cannot assign int(300) to u8'])
     // With no type given, the branches settle on one type together, as an elif's do.
     expect(errs('func f(c: bool, p: ?*u32) -> i64 {\n let r = if c { 1:u8 } elif let v = p { v.* } else { 5000000000 }\n return r\n}')).toEqual([])
-    expect(errs('func f(c: bool, p: ?*u32) -> u32 {\n let r = if c { 1:u8 } elif let v = p { v.* } else { 5000000000 }\n return r\n}')).toEqual(['cannot assign u64 to u32'])
+    expect(errs('func f(c: bool, p: ?*u32) -> u32 {\n let r = if c { 1:u8 } elif let v = p { v.* } else { 5000000000 }\n return r\n}')).toEqual(['cannot assign i64 to u32'])
     expect(errs('func f(c: bool, p: ?*u32, xs: []i32) -> u32 {\n let v = if c { xs } elif let q = p { &[1] } else { &[] }\n return v.len\n}')).toEqual([])
     expect(errs('func f(c: bool, p: ?*u32, x: i32) -> u32 {\n let v = if c { 1 } elif let q = p { q.* } else { x }\n return 0\n}'))
       .toEqual(['branches have different types: i32 and u32 (cast one explicitly)'])
@@ -5222,7 +5222,23 @@ describe('inferred variables', () => {
     expect(typeOf('func f(x: u8) -> i32 {\n let a = x\n let s = a + 1\n return s\n}', 'a')).toBe('i32')
     // (an if is a register: its branches flow in each by itself, #485)
     expect(typeOf('func f(p: bool, a: u16) -> u32 {\n let v = if p { a } else { 70000 }\n return v\n}', 'v')).toBe('u32')
-    expect(typeOf('func f(p: bool, a: u16) -> bool {\n let v = if p { a } else { 70000 }\n return v > 0\n}', 'v')).toBe('u32')
+    // (with no use, a branch's constant takes its default type, as in an if alone)
+    expect(typeOf('func f(p: bool, a: u16) -> bool {\n let v = if p { a } else { 70000 }\n return v > 0\n}', 'v')).toBe('i32')
+    // (two variables of constants that meet are one register's operands:
+    // neither's first guess is a type for the other)
+    expect(typeOf('func f() -> u64 {\n let a = 40000\n let b = 40000\n a = a + b\n return a\n}', 'b')).toBe('u64')
+    expect(typeOf('func f() -> u64 {\n let a = 40000\n let b = 40000\n a += b\n return a\n}', 'b')).toBe('u64')
+    expect(typeOf('func f(x: u8) -> bool {\n let a = 1\n let b = 2\n let c: u8 = a\n return a < b\n}', 'b')).toBe('u8')
+    // (a variable a branch declares takes the site its value goes to, where
+    // the call was looked at first: the scope's variable, not the look's)
+    expect(typeOf('func to_u8(v: u8) -> u8 => v\nfunc f(s: i8) -> u8 => to_u8(if s < 3 {\n let j = 0\n j\n} else { 5 })', 'j')).toBe('u8')
+    // (a builtin's method form fixes its receiver, as any method call does)
+    expect(typeOf('func f(x: u8) -> u64 {\n let v = x\n let z = v.abs() == 0\n v += 1\n return v\n}', 'v')).toBe('u8')
+    expect(typeOf('func f(x: u8) -> u64 {\n let v = x\n let z = abs(v) == 0\n v += 1\n return v\n}', 'v')).toBe('u64')
+    // (a bound reaches each branch of an if)
+    expect(typeOf('func f(xs: [*]u8, p: bool, a: u32, b: u64) -> u64 {\n let k = a\n return b + k + xs[if p { k } else { 0 }]\n}', 'k')).toBe('u32')
+    // (a branch flows in as what it is by itself, whatever the if joins at)
+    expect(typeOf('func f(p: bool, m: u8, w: u16) -> u32 {\n let v = if p { ~m } else { w }\n v = 70000\n return v as u32\n}', 'v')).toBe('u32')
     // (an index, a range's bound and a count cap a register at 32 bits of
     // its signedness, #498, and widen none: a u8 index stays a u8)
     expect(typeOf('func f(xs: []u8, count: u64) -> u64 {\n let left = xs.len\n let _ = xs[..left]\n return count + left\n}', 'left')).toBe('u32')

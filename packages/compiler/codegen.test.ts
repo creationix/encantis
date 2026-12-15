@@ -484,6 +484,71 @@ test "moved" { assert moved(2, 5) == 37 }
 `
       expect(await runTestsOfSource(src)).toEqual({ ran: ['moved'], failed: [] })
     })
+    test('two variables of constants that meet give each other no type: a = a + b is a += b', async () => {
+      const src = `func expanded() -> u64 {\n let a = 40000\n let b = 40000\n a = a + b\n return a\n}
+func compound() -> u64 {\n let a = 40000\n let b = 40000\n a += b\n return a\n}
+func compared(x: u64) -> u64 {\n let i = 0\n let n = 70000\n while i < n { i += 1 }\n return i + x\n}
+test "expanded" { assert expanded() == 80000 }
+test "compound" { assert compound() == 80000 }
+test "compared" { assert compared(1) == 70001 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['expanded', 'compound', 'compared'], failed: [] })
+    })
+    test('a builtin\'s method form fixes its receiver where it stands, as any method call does', async () => {
+      const src = `func method(x: u8) -> u64 {\n let v = x\n let z = v.abs() == 0\n v += 1\n return v\n}
+func called(x: u8) -> u64 {\n let v = x\n let z = abs(v) == 0\n v += 1\n return v\n}
+test "method" { assert method(255) == 0 }
+test "called" { assert called(255) == 256 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['method', 'called'], failed: [] })
+    })
+    test('an if with a constant branch is of one type alone, among operands and as a let\'s value', async () => {
+      const src = `func alone(p: bool, m: u8) -> u32 => (if p { ~m } else { 300 }) as u32
+func among(p: bool, m: u8) -> u32 => ((if p { ~m } else { 300 }) + 0) as u32
+func named(p: bool, m: u8) -> u32 {\n let v = if p { ~m } else { 300 }\n return v as u32\n}
+func copied(p: bool, m: u8) -> u32 {\n let x = m\n let v = if p { ~x } else { 300 }\n return v as u32\n}
+func summed(p: bool, m: u8) -> u32 {\n let v = (if p { ~m } else { 300 }) + 0\n return v as u32\n}
+func used(p: bool, m: u8) -> u16 {\n let v = if p { ~m } else { 300 }\n return v\n}
+test "alone" { assert alone(true, 0) == 4294967295 && alone(false, 0) == 300 }
+test "among" { assert among(true, 0) == 4294967295 }
+test "named" { assert named(true, 0) == 4294967295 }
+test "copied" { assert copied(true, 0) == 4294967295 }
+test "summed" { assert summed(true, 0) == 4294967295 }
+test "used" { assert used(true, 0) == 65535 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['alone', 'among', 'named', 'copied', 'summed', 'used'], failed: [] })
+    })
+    test('a builtin of constants keeps the type it has by itself', async () => {
+      const src = `func root(a: u8) -> f64 => a + sqrt(4)
+func method(a: u8) -> f64 => a + 4.0.sqrt()
+test "root" { assert root(1) == 3.0 }
+test "method" { assert method(1) == 3.0 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['root', 'method'], failed: [] })
+    })
+    test('an index, an offset, a range bound and a count cap an if\'s branches', async () => {
+      const src = `data words = [10:u32, 20, 30, 40]
+func index(p: bool, a: u32, b: u64) -> u64 {\n let xs = words as [*]u32\n let k = a\n return b + k + xs[if p { k } else { 0 }]\n}
+func offset(p: bool, a: u32, b: u64) -> u64 {\n let xs = words as [*]u32\n let k = a\n let q = xs + (if p { k } else { 0 })\n return b + k + q[0]\n}
+func bound(xs: []u32, p: bool, a: u32, b: u64) -> u64 {\n let k = a\n return if let q = xs[(if p { k } else { 0 })..] { b + k + q.len } else { 0 }\n}
+func count(p: bool, a: u32, b: u64) -> u64 {\n let k = a\n let n = 0:u64\n for _ in (if p { k } else { 0 }) { n += 1 }\n return b + k + n\n}
+test "index" { assert index(true, 2, 5) == 37 && index(false, 2, 5) == 17 }
+test "offset" { assert offset(true, 3, 5) == 48 }
+test "bound" { assert bound(words, true, 1, 5) == 9 }
+test "count" { assert count(true, 3, 5) == 11 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['index', 'offset', 'bound', 'count'], failed: [] })
+    })
+    test('an integer branch of an if of floats is converted where it stands, a variable too', async () => {
+      const src = `func named(p: bool, a: u8, b: f32) -> f64 {\n let x = a\n let v = if p { x } else { b }\n return v\n}
+func direct(p: bool, a: u8, b: f32) -> f64 {\n let v = if p { a } else { b }\n return v\n}
+func summed(p: bool, a: u8, b: f32) -> f64 {\n let x = a\n let v = if p { x + 1 } else { b }\n return v\n}
+test "named" { assert named(true, 3, 2.0) == 3.0 && named(false, 3, 2.5) == 2.5 }
+test "direct" { assert direct(true, 3, 2.0) == 3.0 }
+test "summed" { assert summed(true, 255, 2.0) == 0.0 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['named', 'direct', 'summed'], failed: [] })
+    })
     test('a builtin whose value is of its operands\' type is an operator: the use flows back into its operands (#506)', async () => {
       const src = `func top(a: u8, b: u8) -> u32 => max(a + b, a * b)
 func bottom(a: u8, b: u8) -> u32 => min(a + b, a * b)

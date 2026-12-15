@@ -4850,7 +4850,7 @@ class CheckContext {
   // are the body's errors. A variable left of no type, or one the rounds did
   // not settle, is said where that check said nothing.
   private settleRounds(body: unknown, check: () => void, pins: Map<number, ResolvedType>, marks: ReturnType<typeof literalMarks>, made: Set<Instance>): void {
-    let flow: Flow = { vars: new Map(), of: new Map() }
+    let flow: Flow = { vars: new Map(), of: new Map(), pending: new Map() }
     let solved: ReturnType<typeof solveFlow> | null = null
     let moving: FlowVar[] = []
     const literalsSettled = this.literalsSettled
@@ -4860,10 +4860,11 @@ class CheckContext {
     let again = false
     for (let round = 0; round === 0 || (moving.length > 0 && !again && round < flow.vars.size + 3); round++) {
       this.onlyNames(() => {
-        flow = { vars: new Map(), of: new Map() }
+        flow = { vars: new Map(), of: new Map(), pending: new Map() }
         // (each check fixes each receiver anew, with the types the check
         // before solved: never the first check's guesses)
         const receivers = new Map<number, ResolvedType>()
+        this.placed = new WeakMap()
         this.withFlow(flow, pins, receivers, check)
         solved = solveFlow(flow, (types) => this.concretize(this.unifyTypes(types)), receivers)
         // (one of no one type is checked again as refused)
@@ -5782,23 +5783,30 @@ class CheckContext {
     return true
   }
 
-  // An inferred variable that is an operand of an operator meets the type
-  // of the other: a use of a variable of constants (`i < n`, solveFlow). A
-  // shift's operands are apart.
-  private operandBounds(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType): void {
-    if (!this.flow || this.looking > 0 || SHIFT_OPS.has(expr.op) || expr.op === '&&' || expr.op === '||') return
-    this.operandBound(expr.left, rightType, expr.right)
-    this.operandBound(expr.right, leftType, expr.left)
+  // The operands of one register meet (an operator's, a builtin's; `total
+  // += i`: a variable and what is added to it): each inferred variable an
+  // operand is computed from in its type (`v` in `0 - v < n`) meets the type
+  // of each other operand, a use of a variable of constants (`i < n`,
+  // solveFlow). That type is as this round checks it, with each inferred
+  // variable of the type the round before solved: the rounds end where that
+  // is what it settles on. (`of`: the variables the other is computed from,
+  // where it is of them and constants alone: its type is then only theirs,
+  // which the solver has)
+  private operandsMeet(parts: (AST.Expr | FlowVar)[], types: ResolvedType[]): void {
+    if (!this.flow || this.looking > 0) return
+    for (const [j, other] of parts.entries()) {
+      if (types[j] === RECOVERY || !plainNumber(types[j]) || isComptimeNumber(unwrap(types[j]))) continue
+      const leaves = 'lits' in other ? { vars: [other], typed: [] } : this.leavesOf(other)
+      const of = leaves.typed.length === 0 && leaves.vars.length > 0 ? leaves.vars.map((u) => u.at) : undefined
+      for (const [i, side] of parts.entries()) {
+        if (i !== j && !('lits' in side)) this.useThrough(side, { type: stripMax(types[j]), at: side.span.start, met: true, ...(of && { of }) }, leaves.vars)
+      }
+    }
   }
 
-  // `other`: the other operand's type, as this round checks it (with each
-  // inferred variable of the type the round before solved: the rounds end
-  // where that is what it settles on). Each variable an operand is computed
-  // from in its type (`v` in `0 - v < n`) meets it, but one in the other.
-  private operandBound(side: AST.Expr, other: ResolvedType, otherExpr?: AST.Expr | FlowVar): void {
-    if (other === RECOVERY || !plainNumber(other) || isComptimeNumber(unwrap(other))) return
-    const others = !otherExpr ? [] : 'lits' in otherExpr ? [otherExpr] : this.leavesOf(otherExpr).vars
-    this.useThrough(side, { type: stripMax(other), at: side.span.start, met: true }, others)
+  // (a shift's operands are apart)
+  private operandBounds(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType): void {
+    if (!SHIFT_OPS.has(expr.op) && expr.op !== '&&' && expr.op !== '||') this.operandsMeet([expr.left, expr.right], [leftType, rightType])
   }
 
   // What a value is computed from in its own type: the inferred variables,
@@ -5822,28 +5830,17 @@ class CheckContext {
     // (a variable a branch of an if declares is not in scope yet: the use
     // reaches it where the branch is checked, `j` in `(if p { let j = x + 1;
     // j } else { y }) + 1`)
-    if (leaves.unseen.length === 0 || !this.flow) return
-    const pending = this.pendingUses.get(this.flow) ?? new Map<AST.Expr, FlowBound[]>()
-    this.pendingUses.set(this.flow, pending)
-    for (const name of leaves.unseen) pending.set(name, [...(pending.get(name) ?? []), bound])
+    for (const name of leaves.unseen) this.flow?.pending.set(name, [...(this.flow.pending.get(name) ?? []), bound])
   }
-
-  // The uses of a name a branch declares, said before it is in scope, for
-  // each round (useThrough)
-  private pendingUses = new WeakMap<Flow, Map<AST.Expr, FlowBound[]>>()
 
   // A name is in scope where it is checked: a use said of it before is its
   // use (useThrough)
   private reached(expr: AST.Expr): void {
-    const pending = this.flow && this.looking === 0 && expr.kind === 'IdentExpr' ? this.pendingUses.get(this.flow) : undefined
-    const bounds = pending?.get(expr)
-    // (the name as the scope has it now: what a look read it as is gone)
-    const sym = bounds && this.lookup((expr as AST.IdentExpr).name)
-    const at = sym && this.flow?.of.get(sym)
-    const v = at !== undefined && at !== null ? this.flow?.vars.get(at) : undefined
+    const bounds = this.looking === 0 ? this.flow?.pending.get(expr) : undefined
+    const v = bounds && this.flowVarOf(expr, true)
     if (!bounds || !v) return
     v.operands.push(...bounds)
-    pending?.delete(expr)
+    this.flow?.pending.delete(expr)
   }
 
   private leavesOf(expr: AST.Expr): { vars: FlowVar[]; lits: FlowBound[]; typed: { type: ResolvedType | null; at: number; expr: AST.Expr }[]; unseen: AST.Expr[] } {
@@ -5916,12 +5913,14 @@ class CheckContext {
     return sym?.kind === 'def' && isComptimeNumber(unwrap(sym.type))
   }
 
-  // The inferred variable an expression names, by itself (in parentheses too)
-  private flowVarOf(expr: AST.Expr | AST.LValue): FlowVar | null {
+  // The inferred variable an expression names, by itself (in parentheses
+  // too): the one it was read as, where it was checked; `unread`: before it
+  // is, the one the scope has (what a look read it as is gone)
+  private flowVarOf(expr: AST.Expr | AST.LValue, unread = false): FlowVar | null {
     if (!this.flow || this.looking > 0) return null
     const e = expr.kind === 'IdentPattern' ? expr : ungrouped(expr as AST.Expr)
     if (e.kind !== 'IdentExpr' && e.kind !== 'IdentPattern') return null
-    const sym = (e.kind === 'IdentExpr' ? this.readAs.get(e) : undefined) ?? this.lookup(e.name)
+    const sym = (e.kind === 'IdentExpr' && !unread ? this.readAs.get(e) : undefined) ?? this.lookup(e.name)
     const at = sym && this.flow.of.get(sym)
     return at === undefined || at === null ? null : (this.flow.vars.get(at) ?? null)
   }
@@ -5933,26 +5932,30 @@ class CheckContext {
   // is copied, a constant is a constant, each branch of an if flows in by
   // itself, and a value of operators is a term of the variables and typed
   // operands it is computed from (solveFlow).
-  private flowInto(v: FlowVar, value: AST.Expr, own: ResolvedType, op = false): void {
+  // `branch`: the value is a branch's of an if of that type by itself (a
+  // constant, where its branches are constants: one constant, as any).
+  private flowInto(v: FlowVar, value: AST.Expr, own: ResolvedType, op = false, branch?: ResolvedType): void {
     const e = ungrouped(value)
     const from = this.flowVarOf(e)
+    // (an integer of an if that is a float is converted to that float where
+    // it stands: what flows in is the float)
+    const as = branch && isFloat(unwrap(branch)) ? { as: branch } : undefined
     if (from === v) return
     if (from && !op) {
-      v.from.push({ v: from.at, at: value.span.start })
+      v.from.push({ v: from.at, at: value.span.start, ...as })
       return
     }
     const leaves = this.leavesOf(value)
     const tails = e.kind === 'IfExpr' ? branchTails(e) : []
     if (!op && tails.length > 0 && !tails.includes(e)) {
-      // Each branch flows in by itself, an if being a register (§3.3): a
-      // constant as it is, with its steps (one of a type of its own, 1:u64,
-      // is a typed value), and an integer of an if that is a float as that
-      // float, which it is converted to where it stands
+      // Each branch flows in by itself, an if being a register (§3.3): what
+      // it is by itself where it stands (ifLook), never what the if's join
+      // made of it; a constant as it is, with its steps (one of a type of
+      // its own, 1:u64, is a typed value)
       for (const tail of tails) {
         const parts = this.leavesOf(tail)
-        const typed = this.exprTypes.get(ungrouped(tail))
-        const mine = parts.vars.length + parts.typed.length === 0 ? this.peek(tail) : typed && isInteger(unwrap(typed)) && isFloat(unwrap(own)) ? own : typed
-        if (mine) this.flowInto(v, tail, mine)
+        const mine = parts.vars.length + parts.typed.length === 0 ? this.peek(tail) : (this.placed.get(ungrouped(tail)) ?? this.exprTypes.get(ungrouped(tail)))
+        if (mine) this.flowInto(v, tail, mine, false, own)
       }
       return
     }
@@ -5964,13 +5967,13 @@ class CheckContext {
       // nothing more)
       if (own === RECOVERY) v.refused = true
       else if (this.constantShift(value)) v.lits.push(...leaves.lits)
-      else if (isComptimeNumber(unwrap(own))) v.lits.push({ type: unwrap(own), at: value.span.start })
-      else if (plainNumber(stripMax(own))) v.lows.push({ type: stripMax(own), at: value.span.start })
+      else if (isComptimeNumber(unwrap(own))) v.lits.push({ type: unwrap(own), at: value.span.start, ...(branch && !isComptimeNumber(unwrap(branch)) && { branch: true }) })
+      else if (plainNumber(stripMax(own))) v.lows.push({ type: as && isInteger(unwrap(own)) ? as.as : stripMax(own), at: value.span.start })
       return
     }
     v.consts = [...(v.consts ?? []), ...leaves.lits]
     const float = leaves.lits.find((l) => unwrap(l.type).kind === 'comptime_float')
-    v.terms = [...(v.terms ?? []), { vars, types, float, at: value.span.start }]
+    v.terms = [...(v.terms ?? []), { vars, types, float, at: value.span.start, ...as }]
   }
 
   // A value assigned or added to an inferred variable: checked against the
@@ -6005,8 +6008,7 @@ class CheckContext {
       this.checkExpr(value, targetType)
     }
     this.flowInto(v, value, own, op)
-    // (`total += i`: i meets total's type as an operand)
-    if (op) this.operandBound(value, v.given, v)
+    if (op) this.operandsMeet([value, v], [RECOVERY, v.given])
   }
 
   // A value that flows into an inferred variable, checked against its type:
@@ -6023,7 +6025,8 @@ class CheckContext {
     // (given to a generic it is no typed site: it is the type it settles
     // on there too, which may decide a type parameter)
     if (this.noBounds.has(ungrouped(expr)) || this.joining.has(ungrouped(expr)) || !plainNumber(expected) || expected === RECOVERY) return false
-    const v = this.flowVarOf(expr)
+    // (a site is said before its value is checked, a bound after)
+    const v = this.flowVarOf(expr, !cap)
     const bound: FlowBound = { type: stripMax(expected), at: expr.span.start, ...(cap && { cap }) }
     // (a value computed from variables bounds those of constants, where
     // they fit it: `f(v + 1)`; an if's branches are checked at the site
@@ -7646,11 +7649,16 @@ class CheckContext {
   // around it (`((a == b) == c) == d`, `g(a + g(a + ...))`). An
   // expression's parts are where they are, so what they are by themselves
   // is the same throughout.
-  private looks?: { values: Map<AST.Expr, ResolvedType>; ifs: Map<AST.Expr, ResolvedType>; placed: Map<unknown, ResolvedType> }
+  private looks?: { values: Map<AST.Expr, ResolvedType>; ifs: Map<AST.Expr, ResolvedType> }
+
+  // What each part of an if's branch values is by itself where it stands,
+  // in its scope and under its conditions, as the if's last look found it
+  // (ifLook): what flows from it, whatever it is then checked at
+  private placed = new WeakMap<object, ResolvedType>()
 
   private withLooks<T>(f: () => T): T {
     if (this.looks) return f()
-    this.looks = { values: new Map(), ifs: new Map(), placed: new Map() }
+    this.looks = { values: new Map(), ifs: new Map() }
     try {
       return f()
     } finally {
@@ -7675,16 +7683,13 @@ class CheckContext {
     if (kept) return kept
     // (what each part of a branch value is there is kept before the look
     // is taken back)
-    const placed = this.looks?.placed
     const type = this.attempt(expr, () => {
       const joined = this.checkIfChain(expr)
-      if (placed) {
-        holdsNode(ifValues(expr), (node) => {
-          const t = this.exprTypes.get(node as AST.Expr)
-          if (t) placed.set(node, t)
-          return false
-        })
-      }
+      holdsNode(ifValues(expr), (node) => {
+        const t = this.exprTypes.get(node as AST.Expr)
+        if (t) this.placed.set(node as object, t)
+        return false
+      })
       return joined
     })
     this.looks?.ifs.set(expr, type)
@@ -9044,15 +9049,18 @@ class CheckContext {
   // the first argument that is not a comptime one, passed as it is written.
   // Gives the type of that call, or null where f is a member of x and the
   // call is one of that member's value.
-  private inferMethodCall(expr: AST.CallExpr, receiver: AST.Expr, name: string): ResolvedType | null {
-    // A receiver's type is fixed where the call stands (§5.2): what the
-    // bounds before it give
+  // A receiver's type is fixed where the call stands (§5.2): what the
+  // bounds before it give. So for every method call, a builtin's too.
+  private fixReceiver(receiver: AST.Expr): void {
     const flow = this.flow
     const v = flow && this.receiverTypes && this.looking === 0 ? this.flowVarOf(receiver) : null
-    if (flow && v && this.receiverTypes && !this.receiverTypes.has(v.at)) {
-      const sofar = solveFlow(flow, (types) => this.concretize(this.unifyTypes(types)), this.receiverTypes)
-      this.receiverTypes.set(v.at, sofar.types.get(v.at) ?? v.given)
-    }
+    if (!flow || !v || !this.receiverTypes || this.receiverTypes.has(v.at)) return
+    const sofar = solveFlow(flow, (types) => this.concretize(this.unifyTypes(types)), this.receiverTypes)
+    this.receiverTypes.set(v.at, sofar.types.get(v.at) ?? v.given)
+  }
+
+  private inferMethodCall(expr: AST.CallExpr, receiver: AST.Expr, name: string): ResolvedType | null {
+    this.fixReceiver(receiver)
     // What is said of the call is said at the method's name: the calls of a
     // chain all start where the chain does.
     const at = expr.callee.span.end - name.length
@@ -9395,11 +9403,7 @@ class CheckContext {
     const types = checked ?? args.map((arg) => this.inferExpr(arg.value))
     // (an inferred variable among them meets the others, as an operand of
     // an operator does: `max(best, x)`; checked as a register, they met)
-    if (this.flow && this.looking === 0 && !checked) {
-      for (const [i, arg] of args.entries()) {
-        for (const [j, other] of args.entries()) if (i !== j) this.operandBound(arg.value, types[j], other.value)
-      }
-    }
+    if (!checked) this.operandsMeet(args.map((arg) => arg.value), types)
     // Inference types an `if` from all of its branches, and leaves it
     // without a type when one of them has no value. Checking it against the
     // type of the other operands is what says which branch that is.
@@ -9774,19 +9778,21 @@ class CheckContext {
       if (branches && parts?.every((p) => p?.constant)) parts = undefined
       const all = parts as Part[] | undefined
       const constant = !branches && !!all?.every((p) => p.constant) && (e.kind !== 'BinaryExpr' || !SHIFT_OPS.has(e.op) || this.evalComptimeExpr(e.right) !== null)
-      const float = !!all?.some((p) => p.float)
+      // (a builtin that takes floats alone gives a float, of constants a
+      // float constant: `a + sqrt(4)` is as `a + 2.0`)
+      const builtin = all && e.kind === 'CallExpr' ? this.builtinCall(e)?.callee : undefined
+      const floatOnly = builtin?.kind === 'IdentExpr' && FLOAT_BUILTINS.has(builtin.name)
+      const float = !!all?.some((p) => p.float) || (floatOnly && constant)
       if (all) {
         const held = all.some((p) => p.held !== 'none') ? registerJoin(all.map((p) => p.held), float) : 'none'
-        // (a constant branch beside typed ones flows in as a constant does
-        // into a variable, held by its value: with no use, `if p { -2 }
-        // else { m }` with `m: u8` is an i16)
+        // (a constant branch beside typed ones only has to fit the use;
+        // with no use it is as in an if alone, below)
         if (branches && held !== 'none') for (const [i, b] of branches.entries()) if (all[i].held === 'none' && all[i].constant) {
           const c = this.evalComptimeExpr(b)
           if (c?.kind === 'int') constants.push(c.value)
         }
         // (`~` of a float, and a float builtin of an integer operand, are
         // refused where they are checked: such a builtin takes floats alone)
-        const floatOnly = e.kind === 'CallExpr' && e.callee.kind === 'IdentExpr' && FLOAT_BUILTINS.has(e.callee.name)
         if (held === 'top' || (e.kind === 'UnaryExpr' && e.op === '~' && isFloaty(held)) || (floatOnly && all.some((p) => p.held !== 'none' && !isFloaty(p.held)))) return null
         if (!constant) regs.registers.add(e)
         if (typeof held === 'string') return { held: 'none', constant, float }
@@ -9794,7 +9800,7 @@ class CheckContext {
         return { held, constant, float }
       }
       // (a value: what it is by itself)
-      const t = (placed > 0 && this.evalComptimeExpr(x) === null ? this.looks?.placed.get(e) : undefined) ?? this.valueOf(x)
+      const t = (placed > 0 && this.evalComptimeExpr(x) === null ? this.placed.get(e) : undefined) ?? this.valueOf(x)
       const u = unwrap(t)
       regs.own.set(e, t)
       if (isComptimeNumber(u)) return { held: 'none', constant: true, float: u.kind === 'comptime_float' }
@@ -9804,8 +9810,13 @@ class CheckContext {
     const parts = exprs.map(walk)
     if (parts.some((p) => p === null)) return null
     const typed = registerJoin(parts.map((p) => (p as Part).held), parts.some((p) => p?.float))
-    const holding = (t: Held) => constants.every((c) => typeAssignable(t as ResolvedType, comptimeInt(c)))
-    const held = isIntType(typed) && !holding(typed) ? (LEAST_INTS.find((t) => heldBelow(typed, t) && holding(t)) ?? 'top') : typed
+    // (with no use, a branch's constant the typed operands' type does not
+    // hold takes its default type, where that holds them, as in an if
+    // alone (commonType): `if p { -2 } else { m }` with `m: u8` is an i32)
+    const held = !isIntType(typed) ? typed : constants.reduce<Held>((h, c) => {
+      const own = this.concretize(comptimeInt(c))
+      return h === 'top' || typeAssignable(h as ResolvedType, comptimeInt(c)) ? h : heldBelow(h, own) ? own : 'top'
+    }, typed)
     if (held === 'top' || typed === 'top') return null
     if (typeof held !== 'string') [regs.held, regs.typed] = [held, typed as ResolvedType]
     return regs
@@ -9846,7 +9857,10 @@ class CheckContext {
     const e = ungrouped(written) as AST.UnaryExpr | AST.BinaryExpr | AST.CallExpr
     // (a builtin's method form is the call it is: `a.max(b)` is `max(a, b)`)
     const call = e.kind === 'CallExpr' ? this.builtinCall(e) : null
-    if (call && e.kind === 'CallExpr' && call !== e) this.calls.set(e, call)
+    if (call && e.kind === 'CallExpr' && call !== e) {
+      this.calls.set(e, call)
+      this.fixReceiver((e.callee as AST.MemberExpr).object)
+    }
     const name = call ? (call.callee as AST.IdentExpr).name : undefined
     const parts = this.registerParts(e) ?? []
     const types = parts.map((part) => this.checkOperand(part, type, regs, name))
@@ -9854,10 +9868,7 @@ class CheckContext {
     // register's: a variable of constants takes the other's, `c + x` and
     // `max(c, x)` alike; a shift's count is no operand)
     const own = parts.map((part, i) => regs.own.get(ungrouped(part)) ?? types[i])
-    if (parts.length === 2 && this.flow && this.looking === 0) {
-      this.operandBound(parts[0], own[1], parts[1])
-      this.operandBound(parts[1], own[0], parts[0])
-    }
+    this.operandsMeet(parts, own)
     let result: ResolvedType = type
     if (types.includes(RECOVERY)) result = RECOVERY
     else if (call && name) {
@@ -11649,7 +11660,9 @@ class CheckContext {
   // An index, a range's bound, a count and a pointer's offset are typed
   // uses (§3.3): an integer of 32 bits of its own signedness
   private boundUse(expr: AST.Expr, t: ResolvedType): void {
-    if (this.flow && t.kind === 'primitive' && isInteger(t)) this.flowOut(expr, primitive(isSigned(t) ? 'i32' : 'u32'), true)
+    if (!this.flow || t.kind !== 'primitive' || !isInteger(t)) return
+    // (of an if, each branch's value is what is bounded)
+    for (const tail of branchTails(expr)) this.flowOut(tail, primitive(isSigned(t) ? 'i32' : 'u32'), true)
   }
 
   // A write to an element whose index isn't known to be in range, whatever
@@ -16607,17 +16620,19 @@ export const blockWork = { ended: 0, walked: 0 }
 // type that holds a number. Each is known by the offset of its name.
 // (`cap`: an index, a range's bound or a count, which bounds a register but
 // widens none: a u8 used as an index stays a u8; `met`: the type of an
-// operand it meets, a use of a variable that holds only constants; `along`:
-// the other variables of the value used, which, being of the other kind,
-// make it no use of this one)
-type FlowBound = { type: ResolvedType; at: number; cap?: true; met?: true; along?: number[] }
+// operand it meets, a use of a variable that holds only constants; `of`: the
+// variables that operand is computed from alone, whose type its type is;
+// `along`: the other variables of the value used, which, being of the other
+// kind, make it no use of this one)
+type FlowBound = { type: ResolvedType; at: number; cap?: true; met?: true; along?: number[]; of?: number[] }
 type FlowVar = {
   name: string
   at: number
   // The type the variable was checked with
   given: ResolvedType
   // Constants given it, which only have to fit its type
-  lits: FlowBound[]
+  // (`branch`: one that is a branch of an if)
+  lits: (FlowBound & { branch?: true })[]
   // The constants operators it is given are computed with: only its
   // default, where it holds constants alone, is of them
   consts?: FlowBound[]
@@ -16633,7 +16648,9 @@ type FlowVar = {
   ups: FlowBound[]
   // Variables copied into it, `let b = a`, `b = a`: a's lower bound is
   // one of b's
-  from: { v: number; at: number }[]
+  // (`as`: the float an if it is a branch of is, which an integer is
+  // converted to where it stands)
+  from: { v: number; at: number; as?: ResolvedType }[]
   // The types of the operands it meets (`i < n`), an inferred one's as it
   // is checked, and of the typed sites of values computed from it
   // (`f(v + 1)`): uses too
@@ -16645,7 +16662,9 @@ type FlowVar = {
   // would widen is an error (the body's last check says so)
   exact?: true
 }
-type Flow = { vars: Map<number, FlowVar>; of: Map<Symbol, number> }
+// (`pending`: the uses of a name a branch declares, said before it is in
+// scope)
+type Flow = { vars: Map<number, FlowVar>; of: Map<Symbol, number>; pending: Map<AST.Expr, FlowBound[]> }
 // The registers of a tree (Checker.registersOf): what each is by itself,
 // the operators and ifs among them, and what the whole is (undefined where
 // no operand has a type: `(if p { 7 } else { 1 << n }) + 1` is of the type
@@ -16653,7 +16672,7 @@ type Flow = { vars: Map<number, FlowVar>; of: Map<Symbol, number> }
 // alone, what a use has to hold, where an if's constant branch makes `held`
 // wider)
 type Registers = { own: Map<AST.Expr, ResolvedType>; registers: Set<AST.Expr>; held?: ResolvedType; typed?: ResolvedType }
-type FlowTerm = { vars: number[]; types: FlowBound[]; float?: FlowBound; at: number }
+type FlowTerm = { vars: number[]; types: FlowBound[]; float?: FlowBound; at: number; as?: ResolvedType }
 
 // The builtins whose value is of the type their operands meet at: each is
 // an operator, its value a register of its operands (reference 3.3), with
@@ -16914,9 +16933,19 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   type Into = { v: number; at: number }
   const copies = new Map<number, Into[]>()
   const into = (u: number, to: Into) => copies.get(u)?.push(to) ?? copies.set(u, [to])
+  // (two variables of constants that meet are the operands of one register:
+  // neither has a type to give the other, whatever it was guessed to be, so
+  // each goes where the other goes)
+  const together = (o: FlowBound) => !!o.met && !!o.of && o.of.every((u) => !typed.has(u))
   for (const w of vars) {
     for (const f of w.from) into(f.v, { v: w.at, at: f.at })
     for (const t of w.terms ?? []) for (const u of t.vars) into(u, { v: w.at, at: t.at })
+    for (const o of typed.has(w.at) ? [] : w.operands.filter(together)) {
+      for (const u of o.of ?? []) {
+        into(u, { v: w.at, at: o.at })
+        into(w.at, { v: u, at: o.at })
+      }
+    }
   }
   // The constants that flow into a variable of constants, through the
   // variables of constants it is made from: its default is of them, a float
@@ -16937,7 +16966,7 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   const floats = reaching((u) => floatIn(u) || u.ups.some((b) => isFloaty(heldOf(b.type))))
   const kindOf = (v: FlowVar, h: Held) => !typed.has(v.at) || isFloaty(h) === floats.has(v.at)
   const ofKind = (o: FlowBound) => (o.along ?? []).every((u) => kindOf(byAt.get(u) as FlowVar, heldOf(o.type)))
-  const usesOf = new Map(vars.map((v) => [v, [...v.ups, ...v.operands.filter((o) => !(o.met && typed.has(v.at)) && kindOf(v, heldOf(o.type)) && ofKind(o) && constantsOf(v).every((t) => typeAssignable(o.type, t)))]]))
+  const usesOf = new Map(vars.map((v) => [v, [...v.ups, ...v.operands.filter((o) => !(o.met && typed.has(v.at)) && !together(o) && kindOf(v, heldOf(o.type)) && ofKind(o) && constantsOf(v).every((t) => typeAssignable(o.type, t)))]]))
   const upWalks = walks((v) => varsOf((copies.get(v.at) ?? []).map((w) => w.v)), (v) => (usesOf.get(v) as FlowBound[]).length > 0)
   const ups = new Map(vars.map((v) => [v.at, metBy(upWalks.get(v) as Walk).flatMap((u) => (usesOf.get(u) as FlowBound[]).filter((o) => u === v || kindOf(v, heldOf(o.type))))]))
   const fits = (lits: FlowBound[], t: ResolvedType) => lits.every((l) => typeAssignable(t, l.type))
@@ -16992,16 +17021,18 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // rest join at) or of `cycle`, with none of `cycle`
   const inputsOf = (v: FlowVar, mode?: 'parts' | 'selfless', cycle = new Set<number>()): Input[] => {
     const of = (u: number, at: number): Input[] => (cycle.has(u) ? [] : [{ held: value(u), bound: shown(value(u), at) }])
+    // (an integer that is a branch of an if of floats is that float)
+    const branch = (i: Input, as?: ResolvedType): Input => (as && isIntType(i.held) ? { held: stripMax(as), bound: shown(stripMax(as), i.bound.at) } : i)
     const out: Input[] = [...v.lows, ...v.lits].map((b) => ({ held: heldOf(b.type), bound: b }))
     if (v.refused) out.push({ held: 'top', bound: shown('top', v.at) })
-    for (const f of v.from) out.push(...of(f.v, f.at))
+    for (const f of v.from) out.push(...of(f.v, f.at).map((i) => branch(i, f.as)))
     const self = mode === 'parts' ? lowOf(v, 'selfless') : value(v.at)
     for (const term of v.terms ?? []) {
       if (mode === 'selfless' && term.vars.includes(v.at)) continue
       const operands = [...term.types.map((t) => ({ held: heldOf(t.type), bound: t })), ...term.vars.flatMap((u) => (u === v.at && !cycle.has(u) ? [{ held: self, bound: shown(self, v.at) }] : of(u, term.at)))]
       const result = operatorValue(operands.map((o) => o.held), !!term.float)
       if (mode === 'parts' && (term.vars.some((u) => cycle.has(u)) || (result === 'top' && term.vars.includes(v.at)))) out.push(...operands, ...(term.float ? [{ held: 'float' as Held, bound: term.float }] : []))
-      else out.push({ held: result, bound: shown(result, term.at) })
+      else out.push(branch({ held: result, bound: shown(result, term.at) }, term.as))
     }
     // (and, of constants alone going to no typed site, what it flows into is
     // a use too)
@@ -17031,7 +17062,11 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
     for (const v of changed ? [] : vars) {
       const h = value(v.at)
       // (where none does, the constant is refused where it is, as written)
-      const holding = isIntType(h) && !fits(v.lits, h as ResolvedType) ? LEAST_INTS.find((t) => heldBelow(h, t) && fits(v.lits, t)) : undefined
+      // (but a branch of an if takes its default type, where that holds
+      // the rest, as in an if alone: `if p { m } else { 300 }` with a u8 is
+      // an i32)
+      const odd = isIntType(h) ? v.lits.filter((l) => l.branch && !typeAssignable(h as ResolvedType, l.type)).map((l) => ({ type: l.type, own: defaults([l.type]) })) : []
+      const holding = odd.length > 0 ? odd.reduce<Held>((t, l) => (heldBelow(t, l.own) && typeAssignable(l.own, l.type) ? l.own : 'top'), h) : isIntType(h) && !fits(v.lits, h as ResolvedType) ? LEAST_INTS.find((t) => heldBelow(h, t) && fits(v.lits, t)) : undefined
       if (holding) {
         defaulted.set(v.at, holding)
         changed = true
