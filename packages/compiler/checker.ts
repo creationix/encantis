@@ -16860,7 +16860,10 @@ function solveFlow(all: Iterable<FlowNode>, defaults: (types: ResolvedType[]) =>
     const goes = (t: Held) => (isFloaty(t) ? !r.ints : !floats)
     const uses = r.ups.map((b) => ({ type: stripMax(b.type) as Held, at: b.at })).filter((b) => goes(b.type))
     for (const [o, at] of r.outs) {
-      const apart = flowing(o, (s) => s.type, r, o.floor, o.up ?? 'none')
+      // (one whose constants that does not hold is no less than their
+      // default: `let w = 256; w = s; w = w - v` is no i8 for `v` to meet)
+      const least = flowing(o, (s) => s.type, r, o.floor, o.up ?? 'none')
+      const apart = isIntType(least) && !fits(o, least) ? heldJoin(least, ownDefault(o)) : least
       if ((typeof apart !== 'string' || apart === 'float') && goes(apart)) uses.push({ type: apart, at })
     }
     // (a cap is of the signedness of what flows in: of constants alone, of
