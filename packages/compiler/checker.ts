@@ -5659,7 +5659,7 @@ class CheckContext {
       // (what it is alone only says whether it is a number: whatever is
       // wrong with it is said where it is checked at the type, as written)
       const peeked = pinned ? this.attempt(stmt.value, () => this.inferExpr(stmt.value)) : null
-      const asWritten = pinned && peeked && peeked !== RECOVERY && (plainNumber(this.concretize(peeked)) || isComptimeNumber(unwrap(peeked)))
+      const asWritten = pinned && peeked && peeked !== RECOVERY && (plainNumber(stripMax(this.concretize(peeked))) || isComptimeNumber(unwrap(peeked)))
       if (asWritten) this.flowsInto(stmt.value)
       const register = named ? this.flowOf(stmt.value, named.span.start, named.span.start) : null
       // (one of no one type is checked as before, and refused again)
@@ -5670,7 +5670,8 @@ class CheckContext {
       if (emptyArrayIn(stmt.value)) {
         this.error(stmt.value.span.start, 'cannot infer element type of empty array literal')
       }
-      if (asWritten && pinned) type = pinned
+      // (a value of a range keeps it where the variable is of its type)
+      if (asWritten && pinned) type = pinned !== RECOVERY && own !== RECOVERY && typeEquals(pinned, stripMax(own)) ? own : pinned
       else {
         // Concretize comptime types for variables
         type = own
@@ -5678,9 +5679,9 @@ class CheckContext {
         // A constant initializer takes the variable's type, down to its literals.
         this.typeDefault(stmt.value, type, valueType)
       }
-      if (named && this.flow && plainNumber(type)) {
+      if (named && this.flow && type !== RECOVERY && plainNumber(stripMax(type))) {
         this.bindPattern(stmt.pattern, type)
-        this.declareInferred(named, type, register, valueType === RECOVERY)
+        this.declareInferred(named, stripMax(type), register, valueType === RECOVERY)
         return
       }
     }
@@ -16681,6 +16682,10 @@ function heldJoin(a: Held, b: Held): Held {
   return isIntType(a) && isIntType(b) && widthOf(u) < 64 && width <= 64 ? primitive(`i${width}` as PrimitiveRT['name']) : 'top'
 }
 const isFloaty = (h: Held) => h === 'float' || (typeof h !== 'string' && !isIntType(h))
+// The least of what holds each: integers among floats join at the float
+// that holds each of them (a u16 and an i8 under an f32 at the f32, not at
+// the i32 the two join at alone, which no f32 holds)
+const joinOf = (hs: Held[]): Held => [...hs.filter(isFloaty), ...hs.filter((h) => !isFloaty(h))].reduce(heldJoin, 'none')
 
 // The greatest that both hold: a u64 and an i64 meet at u32, an integer
 // type and a float that does not hold it at the integer type of half its
@@ -16772,12 +16777,8 @@ function solveFlow(all: Iterable<FlowNode>, defaults: (types: ResolvedType[]) =>
   const regs: Register[] = parts.map((part) => ({ nodes: part, ins: new Map(), outs: new Map(), lows: [], ups: [], cap: false, refused: false, float: false, ints: false, lo: 'none', floor: 'none', type: 'none' }))
   // What flows into a register (`but`: from another one): the join of it,
   // an integer among floats at the least float that holds it
-  const flowing = (r: Register, of: (s: Register) => Held, but?: Register): Held => {
-    let h: Held = r.refused ? 'top' : r.float ? 'float' : 'none'
-    for (const b of r.lows) h = heldJoin(h, heldOf(b.type))
-    for (const s of r.ins.keys()) if (s !== but && of(s) !== 'none') h = heldJoin(h, of(s))
-    return h
-  }
+  const flowing = (r: Register, of: (s: Register) => Held, but?: Register, ...also: Held[]): Held =>
+    joinOf([r.refused ? 'top' : r.float ? 'float' : 'none', ...r.lows.map((b) => heldOf(b.type)), ...[...r.ins.keys()].filter((s) => s !== but).map(of), ...also])
   // Each register's inputs, kind and constants, and what flows into it
   // alone: inputs first
   for (const [i, r] of regs.entries()) {
@@ -16818,7 +16819,7 @@ function solveFlow(all: Iterable<FlowNode>, defaults: (types: ResolvedType[]) =>
     const goes = (t: Held) => (isFloaty(t) ? !r.ints : !floats)
     const uses = r.ups.map((b) => ({ type: stripMax(b.type) as Held, at: b.at })).filter((b) => goes(b.type))
     for (const [o, at] of r.outs) {
-      const apart = heldJoin(heldJoin(flowing(o, (s) => s.type, r), o.floor), o.up ?? 'none')
+      const apart = flowing(o, (s) => s.type, r, o.floor, o.up ?? 'none')
       if ((typeof apart !== 'string' || apart === 'float') && goes(apart)) uses.push({ type: apart, at })
     }
     // (a cap is of the signedness of what flows in: of constants alone, of
@@ -16835,10 +16836,11 @@ function solveFlow(all: Iterable<FlowNode>, defaults: (types: ResolvedType[]) =>
     const typed = all.filter((t) => t !== 'float')
     const uses = typed.length > 0 && typed.every(isFloaty) ? typed : all
     r.up = uses.length > 0 ? uses.reduce(heldMeet) : undefined
-    const low = heldJoin(flowing(r, (s) => s.type), r.floor)
+    const low = flowing(r, (s) => s.type, undefined, r.floor)
     // (an integer no float use holds stays what it is, and is refused there)
-    const unheld = isIntType(low) && r.up !== undefined && isFloaty(r.up) && !heldBelow(low, r.up)
-    const t = low === 'top' || r.up === 'int' ? 'top' : r.up && !unheld ? heldJoin(low, r.up) : low
+    const up = r.up
+    const unheld = isIntType(low) && up !== undefined && isFloaty(up) && [...r.lows.map((b) => heldOf(b.type)), ...[...r.ins.keys()].map((s) => s.type), r.floor].some((h) => !heldBelow(h, up))
+    const t = r.up === 'int' ? 'top' : r.up && !unheld ? flowing(r, (s) => s.type, undefined, r.floor, r.up) : low
     const changed = heldName(t) !== heldName(r.type)
     r.type = t
     return changed
