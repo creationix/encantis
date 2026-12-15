@@ -5551,7 +5551,7 @@ class CheckContext {
     this.checkExpr(stmt.value, targetType)
     // An integer division by the constant 0 always traps (#226)
     if ((op === '/' || op === '%') && !isFloat(target) && this.errorsReported === reported) {
-      const divisor = this.evalComptimeExpr(stmt.value)
+      const divisor = this.evalComptimeExpr(stmt.value, true)
       if (divisor?.kind === 'int' && divisor.value === 0n) this.error(stmt.value.span.start, `integer '${stmt.op}' by zero: it always traps`)
     }
     if (this.errorsReported === reported) this.checkResultInRange(stmt, op, targetType)
@@ -5724,9 +5724,16 @@ class CheckContext {
   }
 
   private retyping = new Set<AST.Expr>()
+  private valuing = new Set<AST.Expr>()
 
-  // A value looked at before its register has its type: what its constants
-  // come to is checked once it has (checkRegister)
+  // A value looked at before its register has its type (a look, the first
+  // reading of a literal whose elements are then checked at their types, a
+  // let's value while its variable is solved): what depends on its width,
+  // a constant's overflow, a shift's count, a divisor that is zero there,
+  // is said once it has, by the check at that type
+  private get provisional(): boolean {
+    return this.looking > 0 || this.unfit > 0
+  }
   private unfit = 0
   private unfitted<T>(look: () => T): T {
     this.unfit++
@@ -7658,7 +7665,10 @@ class CheckContext {
     if (register && register !== RECOVERY && typeEquals(stripMax(register), expected)) return register
     // (one of another type is converted, or refused, as any value is: an
     // integer computed and given to a float)
-    const inferred = register ?? this.inferExprInner(expr, true)
+    // (a literal of several values is read first for its shape: each
+    // number in it is then checked at its element's or field's type)
+    const several = ['ArrayExpr', 'RepeatExpr', 'TupleExpr'].includes(ungrouped(expr).kind) && ['array', 'tuple'].includes(unwrap(expected).kind)
+    const inferred = register ?? (several ? this.unfitted(() => this.inferExprInner(expr, true)) : this.inferExprInner(expr, true))
     const prefix = errorContext ? `${errorContext}: ` : ''
 
     // A single-quoted literal is codepoints, never a string, nor a constant
@@ -9584,7 +9594,7 @@ class CheckContext {
     // recorded it)
     let placed = 0
     const walk = (x: AST.Expr, into: FlowNode): boolean => {
-      const e = ungrouped(x)
+      const e = this.plain(x)
       const at = e.span.start
       // (an if's branches are its operands, each what it is where it
       // stands, in its scope and under its conditions (ifLook))
@@ -9619,8 +9629,17 @@ class CheckContext {
         let known = untyped && (branches ? true : constant ? !(e.kind === 'UnaryExpr' && e.op === '~') : false)
         if (untyped && !constant && !call && !branches && !sized) {
           // (by itself it is checked as the constant it is)
-          const own = !to.into && !to.over && x === exprs[0] ? null : unwrap(this.valueOf(x))
-          if (own?.kind !== 'comptime_int') return false
+          // (what it is by itself is asked once: the look at it walks it
+          // again, and is told no)
+          if (this.valuing.has(e)) return false
+          this.valuing.add(e)
+          let own: ResolvedType
+          try {
+            own = unwrap(this.valueOf(x))
+          } finally {
+            this.valuing.delete(e)
+          }
+          if (!isComptimeNumber(own)) return false
           lit(n, own, at)
           known = true
         }
@@ -9687,6 +9706,18 @@ class CheckContext {
       else noted?.set(n.key, n)
     }
     return to.into || !whole ? null : regs
+  }
+
+  // An expression without the parentheses around it, each `name: T` in
+  // them read as the annotation it is (annotatedArgs) before it is asked
+  // what the expression is
+  private plain(x: AST.Expr): AST.Expr {
+    for (let e = x; ; ) {
+      this.annotatedArgs(e)
+      const inner = groupedExpr(e)
+      if (!inner) return e
+      e = inner
+    }
   }
 
   // What a value passes through: the arguments a generic call's value is
@@ -9756,7 +9787,7 @@ class CheckContext {
     // number its operands give has to be one of its type, as what the
     // compiler works out of untyped ones has)
     const to = unwrap(type)
-    const exact = this.unfit === 0 && result !== RECOVERY && to.kind === 'primitive' && isInteger(to) && (e.kind === 'BinaryExpr' || e.kind === 'UnaryExpr') ? exactOf(e.op, parts.map((part) => this.evalComptimeExpr(part, true))) : null
+    const exact = !this.provisional && result !== RECOVERY && to.kind === 'primitive' && isInteger(to) && (e.kind === 'BinaryExpr' || e.kind === 'UnaryExpr') ? exactOf(e.op, parts.map((part) => this.evalComptimeExpr(part, true))) : null
     if (exact !== null && !comptimeIntFits(exact, to as PrimitiveRT)) {
       this.error(e.span.start, `cannot assign ${typeToString(comptimeInt(exact))} to ${typeToString(type)}`)
       result = RECOVERY
@@ -9914,7 +9945,7 @@ class CheckContext {
       }
       const value = this.constantAs(expr.right, right)
       const bits = BigInt(width * 8)
-      const over = value?.find((c) => c.value < 0n || c.value >= bits)
+      const over = this.provisional ? undefined : value?.find((c) => c.value < 0n || c.value >= bits)
       if (over) {
         this.error(expr.right.span.start, `shift count ${over.value} is not below the width of ${typeToString(leftType)}, ${bits} bits`)
         return RECOVERY
@@ -9932,8 +9963,10 @@ class CheckContext {
     // (of an integer type: two constants divide as floats where a float is
     // wanted, so theirs is told once their type is settled, refuseZeroDivisors)
     if ((op === '/' || op === '%') && (isInteger(left) || left.kind === 'comptime_int') && (isInteger(right) || right.kind === 'comptime_int')) {
-      const divisor = right.kind === 'comptime_int' ? right.value : this.evalComptimeExpr(expr.right)
+      // (a divisor is the number it is in the type it was checked at)
+      const divisor = right.kind === 'comptime_int' ? right.value : this.evalComptimeExpr(expr.right, true)
       const zero = typeof divisor === 'bigint' ? divisor === 0n : divisor?.kind === 'int' && divisor.value === 0n
+      if (zero && isInteger(left) && this.provisional) return stripMax(leftType)
       if (zero && isInteger(left)) this.error(expr.right.span.start, `integer '${op}' by zero: it always traps`)
       else if (zero && this.frame) this.constantZeroDivisions.add(expr)
     }
@@ -10140,7 +10173,7 @@ class CheckContext {
   private constantFits(expr: AST.BinaryExpr | AST.UnaryExpr, type: ResolvedType): ResolvedType {
     const arithmetic = expr.kind === 'BinaryExpr' ? ['+', '-', '*', '/', '%', '<<'].includes(expr.op) : expr.op === '-'
     const t = unwrap(type)
-    if (!arithmetic || t.kind !== 'primitive' || !isInteger(t)) return type
+    if (!arithmetic || t.kind !== 'primitive' || !isInteger(t) || this.provisional) return type
     const value = this.evalComptimeExpr(expr)
     if (value?.kind !== 'int') return type
     const bits = BigInt((byteSize(t) ?? 4) * 8)
@@ -10177,7 +10210,7 @@ class CheckContext {
   private checkShiftCount(at: number, countExpr: AST.Expr, type: ResolvedType): void {
     const t = unwrap(type)
     const size = t.kind === 'primitive' && isInteger(t) ? byteSize(t) : null
-    const count = size === null ? null : this.evalComptimeExpr(countExpr)
+    const count = size === null || this.provisional ? null : this.evalComptimeExpr(countExpr, true)
     if (size === null || count?.kind !== 'int' || count.value < BigInt(size * 8)) return
     this.error(at, `shift count ${count.value} is not below the width of ${typeToString(stripMax(type))}, ${size * 8} bits`)
   }
@@ -10554,7 +10587,7 @@ class CheckContext {
         const type = this.exprTypes.get(element)
         const inner = ungrouped(element).kind
         // (and a number: the element type is its use)
-        if ((structs && inner === 'TupleExpr') || (rows && (inner === 'ArrayExpr' || inner === 'RepeatExpr')) || (plainNumber(elementType) && type && plainNumber(this.concretize(type)))) {
+        if ((structs && inner === 'TupleExpr') || (rows && (inner === 'ArrayExpr' || inner === 'RepeatExpr')) || (plainNumber(elementType) && type && type !== RECOVERY && plainNumber(stripMax(this.concretize(type))))) {
           this.checkExpr(element, elementType, prefix ? prefix.slice(0, -2) : undefined)
         } else if (type) {
           // An element already converted to this type, a 0 met by an
@@ -16887,7 +16920,11 @@ function solveFlow(all: Iterable<FlowNode>, defaults: (types: ResolvedType[]) =>
     const all = usesOf(r).map((b): Held => b.type)
     const typed = all.filter((t) => t !== 'float')
     const uses = typed.length > 0 && typed.every(isFloaty) ? typed : all
-    r.up = uses.length > 0 ? uses.reduce(heldMeet) : undefined
+    const met = uses.length > 0 ? uses.reduce(heldMeet) : undefined
+    // (a float of no type yet is one that holds what flows in: an f64
+    // where an f32 does not)
+    const inputs = [...r.lows.map((b) => heldOf(b.type)), ...[...r.ins.keys()].map((s) => s.type)]
+    r.up = met === 'float' && inputs.some((h) => isIntType(h) && !heldBelow(h, F32)) ? F64 : met
     const low = flowing(r, (s) => s.type, undefined, r.floor)
     // (an integer no float use holds stays what it is, and is refused there)
     const up = r.up

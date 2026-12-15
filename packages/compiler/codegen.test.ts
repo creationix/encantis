@@ -672,6 +672,29 @@ test "an operator over a typed literal is a register" { assert ones() == 0xFFFFF
       expect(errs('data t = [1:u32, 2]\nfunc f() -> u32 => ((t as [*]u32) + ((~(-100)) & 7))[0]')).toEqual(['cannot assign int(-100) to u32'])
       expect(errs('func f(a: i32, b: i32) -> f32 {\n let v = a + b\n return v\n}')).toEqual(['cannot assign i32 to f32'])
     })
+    test('no tree is declined, and no look leaves an error of a width the value does not have (second review of #497)', async () => {
+      const src = `func halved(p: bool) -> f64 => (if p { 7 } else { 8 }) / 2
+func named(p: bool) -> f64 {\n let v = if p { 7 } else { 8 }\n return v / 2\n}
+func met(a: u32, b: u32) -> bool => a / b == 3.5
+func divided(x: u32) -> u32 => x / ((~0:u8) ^ 255)
+func tail(a: u8) -> (r: u32) { a << 12 }
+func element(a: u8) -> [1]u32 => [a << 12]
+func summed() -> [1]u32 => [255:u8 + 1:u8]
+func repeated(a: u8) -> [2]u32 => [a << 12; 2]
+func pair(a: u8) -> (u32, u32) => (a << 12, 255:u8 + 1:u8)
+func annotated(a: u8) -> u64 => (a:u8 << 12) + 0
+test "an if of constants under an operator" { assert halved(true) == 3.5 && named(true) == 3.5 }
+test "a float constant is a use that holds a u32" { assert met(7, 2) }
+test "a divisor at its register's width" { assert divided(510) == 0 }
+test "widths of the place" { assert tail(1) == 4096 && element(1)[0] == 4096 && summed()[0] == 256 && repeated(1)[1] == 4096 && pair(1).0 == 4096 && pair(1).1 == 256 && annotated(1) == 4096 }
+`
+      expect((await runTestsOfSource(src)).failed).toEqual([])
+      const errs = (source: string) => typecheck(parse(source).module as AST.Module).errors.map((e) => e.message)
+      const zero = ["integer '/' by zero: it always traps"]
+      expect(errs('func f(x: u32) -> u32 => x / ((~0:u8) ^ 4294967295)')).toEqual(zero)
+      expect(errs('func f(x: u32) -> u32 {\n let y = x\n y /= ((~0:u8) ^ 4294967295)\n return y\n}')).toEqual(["integer '/=' by zero: it always traps"])
+      expect(errs('func f(a: u8) -> u8 => a << 12')).toEqual(['shift count 12 is not below the width of u8, 8 bits'])
+    })
     test('a builtin whose value is of its operands\' type is an operator: the use flows back into its operands (#506)', async () => {
       const src = `func top(a: u8, b: u8) -> u32 => max(a + b, a * b)
 func bottom(a: u8, b: u8) -> u32 => min(a + b, a * b)
