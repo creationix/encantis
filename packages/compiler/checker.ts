@@ -5854,12 +5854,10 @@ class CheckContext {
       const e = ungrouped(x)
       const v = this.flowVarOf(e)
       const tails = e.kind === 'IfExpr' ? branchTails(e) : []
-      const method = e.kind === 'CallExpr' ? this.methodCalls.get(e) : undefined
-      const call = e.kind !== 'CallExpr' ? null : typeof method === 'object' ? method : e
       // (a builtin that is an operator is a register of its operands, as
-      // `+` is; a generic's are those of its type parameter's type)
-      const parts = e.kind === 'CallExpr' ? this.registerParts(e) : null
-      const operands = !parts && call && this.operandsOf(call)
+      // `+` is; a generic's are those of its type parameter's type, in its
+      // method form too, whether the call was looked at before or not)
+      const operands = e.kind !== 'CallExpr' ? null : (this.registerParts(e) ?? this.operandsOf(this.methodCall(e, 'generic') ?? e))
       if (v) {
         if (!vars.includes(v)) vars.push(v)
       } else if (tails.length > 0 && !tails.includes(e)) tails.forEach(walk)
@@ -5874,10 +5872,8 @@ class CheckContext {
         const { elements } = ungrouped(e.object) as AST.TupleExpr
         const part = e.member.kind === 'index' ? elements[e.member.value] : elements.find((a) => a.name === (e.member as { name: string }).name)
         if (part && argValue(part)) walk(argValue(part) as AST.Expr)
-      } else if (parts) parts.forEach(walk)
-      else if (operands) {
-        for (const arg of operands) if (isNumeric(unwrap(this.exprTypes.get(arg) ?? VOID))) walk(arg)
-      } else {
+      } else if (operands) operands.forEach(walk)
+      else {
         // (a constant: a literal, or a def of one)
         const constant = (e.kind === 'LiteralExpr' && isComptimeNumber(unwrap(this.inferLiteral(e)))) || (e.kind === 'IdentExpr' && this.isNumberDef(e)) ? this.evalComptimeExpr(e) : null
         if (constant?.kind === 'int' || constant?.kind === 'float') lits.push({ type: constant.kind === 'int' ? comptimeInt(constant.value) : comptimeFloat(constant.value), at: e.span.start })
@@ -8419,8 +8415,9 @@ class CheckContext {
         // This allows [1,2,3]:[]i8 to know each element should be i8
         const annotationType = this.resolveType(expr.type)
         // (x:u128 widens the value where it stands, not the variable: no
-        // typed site for it)
-        this.noBounds.add(ungrouped(expr.expr))
+        // typed site for it; a value computed, `(v + 1):u64`, is given its
+        // type as a typed let's is, a use of what it is computed from)
+        if (ungrouped(expr.expr).kind === 'IdentExpr') this.noBounds.add(ungrouped(expr.expr))
         this.checkExpr(expr.expr, annotationType)
         return annotationType
       }
@@ -9794,7 +9791,9 @@ class CheckContext {
         // (`~` of a float, and a float builtin of an integer operand, are
         // refused where they are checked: such a builtin takes floats alone)
         if (held === 'top' || (e.kind === 'UnaryExpr' && e.op === '~' && isFloaty(held)) || (floatOnly && all.some((p) => p.held !== 'none' && !isFloaty(p.held)))) return null
-        if (!constant) regs.registers.add(e)
+        // (a builtin of constants with no type is computed where it stands,
+        // at the type it is used as, as a constant is of it, #523)
+        if (!constant || (e.kind === 'CallExpr' && typeof held === 'string')) regs.registers.add(e)
         if (typeof held === 'string') return { held: 'none', constant, float }
         regs.own.set(e, held)
         return { held, constant, float }
@@ -9838,8 +9837,15 @@ class CheckContext {
   // A call of a builtin as written, or the call a method form is
   // (`a.max(b)` is `max(a, b)`, as a method call is recorded, 4.9)
   private builtinCall(e: AST.CallExpr): AST.CallExpr | null {
-    if (e.callee.kind === 'IdentExpr') return e
-    if (e.callee.kind !== 'MemberExpr' || e.callee.member.kind !== 'field' || !OPERAND_BUILTINS.has(e.callee.member.name)) return null
+    return e.callee.kind === 'IdentExpr' ? e : this.methodCall(e, 'builtin')
+  }
+
+  // The call a method form of a builtin that is an operator, or of a
+  // generic, is; null for any other call
+  private methodCall(e: AST.CallExpr, of: 'builtin' | 'generic'): AST.CallExpr | null {
+    if (e.callee.kind !== 'MemberExpr' || e.callee.member.kind !== 'field') return null
+    const name = e.callee.member.name
+    if (of === 'builtin' ? !OPERAND_BUILTINS.has(name) : this.lookup(name)?.kind !== 'generic') return null
     // (the call is made by a look at it, which says nothing: what is wrong
     // with it is said where it is checked)
     if (!this.methodCalls.has(e)) this.attempt(e, () => this.inferExpr(e))
@@ -9874,7 +9880,9 @@ class CheckContext {
     else if (call && name) {
       // (a constant operand is one still: a range is kept through it)
       const kept = types.map((t, i) => (isComptimeNumber(unwrap(own[i])) ? own[i] : t))
-      result = this.builtinOperandType(call, name, parts.map((value) => ({ value })), FLOAT_BUILTINS.has(name) ? 'float' : 'numeric', null, kept)
+      // (of constants alone it is of the register's type, as they are)
+      const fixed = kept.every((t) => isComptimeNumber(unwrap(t))) ? type : null
+      result = this.builtinOperandType(call, name, parts.map((value) => ({ value })), FLOAT_BUILTINS.has(name) ? 'float' : 'numeric', fixed, kept)
     } else if (e.kind === 'BinaryExpr') {
       const right = SHIFT_OPS.has(e.op) ? this.inferExpr(e.right) : types[1]
       result = right === RECOVERY ? RECOVERY : this.inferBinaryOf(e, types[0], right)
@@ -16973,10 +16981,14 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // The meet of its sites, where its constants fit it ('top': no type fits
   // them all); of caps alone, a bound that is no type of its own
   const capped = new Set(vars.filter((v) => (ups.get(v.at) as FlowBound[]).every((s) => s.cap)).map((v) => v.at))
-  const meets = new Map(vars.map((v) => {
-    const met = (ups.get(v.at) as FlowBound[]).reduce<Held>((m, s) => heldMeet(m, stripMax(s.type)), 'top')
-    return [v.at, met === 'top' || (typeof met !== 'string' && !fits(v.lits, met)) ? undefined : typeof met === 'string' ? 'top' : met] as const
-  }))
+  // (a cap is of the signedness of what the variable holds, not of what it
+  // was taken for when the cap was met: `i = i - n` with a u32 is an index)
+  const metOf = (v: FlowVar, low: Held = 'none'): Held | undefined => {
+    const cap = isIntType(low) ? primitive(heldName(low)[0] === 'i' ? 'i32' : 'u32') : null
+    const met = (ups.get(v.at) as FlowBound[]).reduce<Held>((m, s) => heldMeet(m, (s.cap && cap) || stripMax(s.type)), 'top')
+    return met === 'top' || (typeof met !== 'string' && !fits(v.lits, met)) ? undefined : typeof met === 'string' ? 'top' : met
+  }
+  const meets = new Map(vars.map((v) => [v.at, metOf(v)]))
   // The variables each takes from: copied in, in its operators, and, of
   // constants alone going to no typed site, what it flows into
   const inputVars = (v: FlowVar) => [...sourcesOf(v), ...(typed.has(v.at) || !capped.has(v.at) ? [] : (copies.get(v.at) ?? []).map((w) => w.v))]
@@ -17052,7 +17064,9 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   for (let changed = true; changed; ) {
     changed = false
     for (const v of vars) {
-      const next = heldJoin(value(v.at), chosen(v))
+      const low = lowOf(v)
+      meets.set(v.at, metOf(v, low))
+      const next = heldJoin(value(v.at), chosen(v, low))
       changed ||= heldName(next) !== heldName(value(v.at))
       held.set(v.at, next)
     }

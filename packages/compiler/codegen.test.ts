@@ -526,6 +526,25 @@ test "method" { assert method(1) == 3.0 }
 `
       expect(await runTestsOfSource(src)).toEqual({ ran: ['root', 'method'], failed: [] })
     })
+    test('a builtin of constants with no type is of the type it is used as (#523)', async () => {
+      const src = `func least(m: u8) -> u8 => min(1, 2) + m
+func most(m: u8) -> u64 => max(1, 2) * m
+func shifted(m: u8) -> u8 {\n let v = m / max(3 >>> 3, 255)\n return v\n}
+test "least" { assert least(255) == 0 }
+test "most" { assert most(255) == 510 }
+test "shifted" { assert shifted(255) == 1 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['least', 'most', 'shifted'], failed: [] })
+      expect(typecheck(parse('func f(m: u8) -> u8 => min(1, -1) + m').module as AST.Module).errors.map((e) => e.message)).toEqual(['min: cannot assign int(-1) to u8'])
+    })
+    test('a value computed and given its type is a use, as a typed let of it is', async () => {
+      const src = `func annotated(x: u8) -> u64 {\n let v = x\n v += 255\n return (v + 1):u64\n}
+func named(x: u8) -> u64 {\n let v = x\n v += 255\n let r: u64 = v + 1\n return r\n}
+test "annotated" { assert annotated(1) == 257 }
+test "named" { assert named(1) == 257 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['annotated', 'named'], failed: [] })
+    })
     test('an index, an offset, a range bound and a count cap an if\'s branches', async () => {
       const src = `data words = [10:u32, 20, 30, 40]
 func index(p: bool, a: u32, b: u64) -> u64 {\n let xs = words as [*]u32\n let k = a\n return b + k + xs[if p { k } else { 0 }]\n}

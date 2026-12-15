@@ -5232,6 +5232,25 @@ describe('inferred variables', () => {
     // (a variable a branch declares takes the site its value goes to, where
     // the call was looked at first: the scope's variable, not the look's)
     expect(typeOf('func to_u8(v: u8) -> u8 => v\nfunc f(s: i8) -> u8 => to_u8(if s < 3 {\n let j = 0\n j\n} else { 5 })', 'j')).toBe('u8')
+    // (a use reaches the argument of a generic whose result is its type
+    // whatever was looked at before: by itself, in a builtin, in either form)
+    expect(typeOf(`${id}func f() -> u64 {\n let v = 200:u16\n return id(v)\n}`, 'v')).toBe('u64')
+    expect(typeOf(`${id}func f() -> u64 {\n let v = 200:u16\n return abs(id(v))\n}`, 'v')).toBe('u64')
+    expect(typeOf(`${id}func f() -> u64 {\n let v = 200:u16\n return id(v).abs()\n}`, 'v')).toBe('u64')
+    // (a value computed and given its type is a use of what it is computed
+    // from, as a typed let of it is; a variable by itself is widened there)
+    expect(typeOf('func f(x: u8) -> u64 {\n let v = x\n v += 255\n return (v + 1):u64\n}', 'v')).toBe('u64')
+    expect(typeOf('func f(x: u8) -> u64 {\n let v = x\n v += 255\n let r: u64 = v + 1\n return r\n}', 'v')).toBe('u64')
+    expect(typeOf('func f(x: u8) -> u64 {\n let v = x\n v += 255\n return v:u64 + 1\n}', 'v')).toBe('u8')
+    expect(errs('func wide(v: i64) -> i64 => v\nfunc f(m: u8, a: u8) -> i64 {\n let v = m\n let k = (a / v):u8\n return wide(v & 3) + k\n}')).toEqual([])
+    // (a cap is of the signedness of what the variable holds in the end,
+    // whatever it was taken for when the cap was met)
+    const tbl = 'data tbl = mut [0:u32; 16]\n'
+    expect(typeOf(`${tbl}func f(n: u32) -> u32 {\n let i = 7\n i = i - n\n return (tbl as [*]u32)[i]\n}`, 'i')).toBe('u32')
+    expect(typeOf(`${tbl}func f(n: u32) -> u32 {\n let i = 7\n i -= n\n return (tbl as [*]u32)[i]\n}`, 'i')).toBe('u32')
+    expect(typeOf(`${tbl}func f(n: u32, p: bool) -> u32 {\n let i = 7\n i = i - n\n return (tbl as [*]u32)[if p { 2 } else { i }]\n}`, 'i')).toBe('u32')
+    expect(typeOf(`${tbl}func f(n: i32) -> u32 {\n let i = 7\n i = i - n\n return (tbl as [*]u32)[i]\n}`, 'i')).toBe('i32')
+    expect(typeOf(`${tbl}func f(n: u32) -> u32 {\n let i = 7\n let w = n\n w = i\n return (tbl as [*]u32)[i]\n}`, 'i')).toBe('u32')
     // (a builtin's method form fixes its receiver, as any method call does)
     expect(typeOf('func f(x: u8) -> u64 {\n let v = x\n let z = v.abs() == 0\n v += 1\n return v\n}', 'v')).toBe('u8')
     expect(typeOf('func f(x: u8) -> u64 {\n let v = x\n let z = abs(v) == 0\n v += 1\n return v\n}', 'v')).toBe('u64')
