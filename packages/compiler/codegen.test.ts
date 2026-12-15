@@ -705,7 +705,7 @@ describe('expression codegen', () => {
         if c { return 1 } elif let q = p { return q.* as u32 }
         return 0
       }`)
-      expect(wat).toMatch(/\(if {2}\(local\.get \$c\) \(then \(i32\.const 1\) \(return\)\) \(else \(local\.get \$p_ptr\) \(local\.get \$p_some\)\n\(local\.set \$__iflet_len_\w+\)\n\(local\.set \$__iflet_ptr_\w+\)\n\(if {2}\(local\.get \$__iflet_len_\w+\) \(then \(local\.set \$q \(local\.get \$__iflet_ptr_\w+\)\)/)
+      expect(wat).toMatch(/\(if {2}\(local\.get \$c\) \(then \(i32\.const 1\) \(return\)\) \(else \(local\.set \$__iflet_ptr_\w+ \(local\.get \$p\)\)\n\(if {2}\(local\.get \$__iflet_ptr_\w+\) \(then \(local\.set \$q \(local\.get \$__iflet_ptr_\w+\)\)/)
     })
   })
 })
@@ -930,29 +930,83 @@ export func maybe(p: ?*u64) -> u32 => 1
 export func held(s: (n: u32, xs: []u8)) -> u32 => s.n
 export func unknown(p: [*]u8) -> u32 => 1`)
     // 2 GiB of u64s, of 5-byte and of 8-byte structs, in 64 KiB
-    expect(() => e.in2(0, 0x10000000, 1)).toThrow()
-    expect(() => e.packed(0, 0x10000000, 1)).toThrow()
-    expect(() => e.ext(0, 0x10000000, 1)).toThrow()
-    expect(e.in2(0, 0x2000, 1)).toBe(0n)            // the whole memory
+    expect(() => e.in2(8, 0x10000000, 1)).toThrow()
+    expect(() => e.packed(8, 0x10000000, 1)).toThrow()
+    expect(() => e.ext(8, 0x10000000, 1)).toThrow()
+    expect(e.in2(8, 0x1FFF, 1)).toBe(0n)            // the rest of memory
     expect(() => e.in2(8, 0x2000, 1)).toThrow()      // one element past it
-    expect(() => e.in2(0, 0x20000001, 1)).toThrow()  // 2^32 + 8 bytes: wraps 32 bits
+    expect(() => e.in2(8, 0x20000000, 1)).toThrow()  // ends at 2^32 + 8: wraps 32 bits
     expect(e.in2(0x10000, 0, 1)).toBe(7n)           // empty, at the end of memory
     expect(() => e.in2(0x10001, 0, 1)).toThrow()
-    expect(e.packed(0, 13107, 0)).toBe(0)          // 65535 bytes
-    expect(() => e.packed(0, 13108, 0)).toThrow()
-    expect(e.opt(-1, -1)).toBe(9)                  // none is not checked
-    expect(e.opt(0, 3)).toBe(3)
-    expect(() => e.opt(0, 0x10000000)).toThrow()
+    expect(e.packed(8, 13105, 0)).toBe(0)          // 65525 bytes, to 65533
+    expect(() => e.packed(8, 13106, 0)).toThrow()
+    expect(e.opt(0, 0x10000000)).toBe(9)           // none, at address 0: not checked
+    expect(e.opt(8, 3)).toBe(3)
+    expect(() => e.opt(8, 0x10000000)).toThrow()
     expect(e.one(0xFFF8)).toBe(1)
     expect(() => e.one(0xFFF9)).toThrow()
+    expect(() => e.one(0)).toThrow()                // a plain pointer is never 0
     expect(e.row(0xFFF0)).toBe(1)
     expect(() => e.row(0xFFF1)).toThrow()
-    expect(e.maybe(0xFFFFFFFF, 0)).toBe(1)         // none: not checked
-    expect(e.maybe(0xFFF8, 1)).toBe(1)
-    expect(() => e.maybe(0xFFF9, 1)).toThrow()
-    expect(e.held(5, 0, 10)).toBe(5)               // a slice inside a struct
+    expect(e.maybe(0)).toBe(1)                     // none: not checked
+    expect(e.maybe(0xFFF8)).toBe(1)
+    expect(() => e.maybe(0xFFF9)).toThrow()
+    expect(e.held(5, 8, 10)).toBe(5)               // a slice inside a struct
     expect(() => e.held(5, 0xFFFF, 2)).toThrow()
     expect(e.unknown(0xFFFFFFFF)).toBe(1)          // a many-pointer has no extent to check
+    expect(() => e.unknown(0)).toThrow()           // but is never 0
+  })
+
+  test('a plain slice at address 0 is only the empty one; an optional one there is none, whatever its length', async () => {
+    const e = await run(`memory 1
+export func len(xs: []u8) -> u32 => xs.len
+export func first(xs: []u8) -> u32 => if let p = &xs[0] { 1 } else { 0 }
+export func opt(xs: ?[]u8) -> u32 => if let s = xs { s.len } else { 9 }`)
+    expect(e.len(0, 0)).toBe(0)
+    expect(() => e.len(0, 1)).toThrow()
+    expect(() => e.first(0, 1)).toThrow()
+    expect(e.first(8, 1)).toBe(1)
+    expect(e.opt(0, 5)).toBe(9)
+    const { default: wabt } = await import('wabt')
+    const wasm = (await wabt()).parseWat('test.wat', modWat(`memory 1
+import "env" "get" func get() -> []u8
+import "env" "maybe" func maybe() -> ?[]u8
+export func n() -> u32 => get().len
+export func m() -> u32 => if let s = maybe() { s.len } else { 9 }`), { multi_value: true, bulk_memory: true })
+    wasm.validate()
+    const { buffer } = wasm.toBinary({})
+    wasm.destroy()
+    let given = [0, 0]
+    const { instance } = await WebAssembly.instantiate(buffer, { env: { get: () => given, maybe: () => given } })
+    const [n, m] = [instance.exports.n as () => number, instance.exports.m as () => number]
+    expect([n(), m()]).toEqual([0, 9])
+    given = [0, 1]
+    expect(() => n()).toThrow()
+    expect(m()).toBe(9)
+  })
+
+  test('an empty range of the empty slice at address 0 fits, and is not none', async () => {
+    const e = await run(`memory 1
+export func or_x(s: []u8, n: u32) -> u32 => (s[..n] ?? "x").len
+export func found(s: []u8, n: u32) -> u32 => if let r = s[..n] { r.len + 1 } else { 0 }
+func empty() -> (s: []u8) { }
+export func default_or_x(n: u32) -> u32 => (empty()[..n] ?? "x").len
+export func default_found(n: u32) -> u32 => if let r = empty()[..n] { r.len + 1 } else { 0 }`)
+    expect([e.or_x(0, 0, 0), e.found(0, 0, 0), e.default_or_x(0), e.default_found(0)]).toEqual([0, 1, 0, 1])
+    expect([e.or_x(0, 0, 1), e.found(0, 0, 1), e.default_or_x(1), e.default_found(1)]).toEqual([1, 0, 1, 0])
+  })
+
+  test('a plain and an optional slice are compared as optionals, in either order', async () => {
+    const e = await run(`memory 1
+export func ab(a: []u8, b: ?[]u8) -> bool => a == b
+export func ba(a: []u8, b: ?[]u8) -> bool => b == a
+export func nab(a: []u8, b: ?[]u8) -> bool => a != b
+export func nba(a: []u8, b: ?[]u8) -> bool => b != a`)
+    const all = (...args: number[]) => [e.ab(...args), e.ba(...args), e.nab(...args), e.nba(...args)]
+    expect(all(0, 0, 0, 5)).toEqual([1, 1, 0, 0])   // both none
+    expect(all(8, 2, 8, 2)).toEqual([1, 1, 0, 0])
+    expect(all(8, 2, 8, 3)).toEqual([0, 0, 1, 1])
+    expect(all(8, 2, 0, 2)).toEqual([0, 0, 1, 1])
   })
 
   test("is checked where an imported function's result comes in", async () => {
@@ -963,7 +1017,7 @@ export func n() -> u32 => get().len`), { multi_value: true, bulk_memory: true })
     wasm.validate()
     const { buffer } = wasm.toBinary({})
     wasm.destroy()
-    let given = [0, 4]
+    let given = [8, 4]
     const { instance } = await WebAssembly.instantiate(buffer, { env: { get: () => given } })
     const n = instance.exports.n as () => number
     expect(n()).toBe(4)
@@ -976,10 +1030,10 @@ export func n() -> u32 => get().len`), { multi_value: true, bulk_memory: true })
 enum Inner { A(xs: []u8), B }
 enum Outer { X(i: Inner), Y(v: u64) }
 export func f(o: Outer) -> u32 => if let X(i) = o { if let A(xs) = i { xs.len } else { 0 } } else { 1 }`)
-    expect(e.f(0, 0n, 0, 3)).toBe(3)
-    expect(() => e.f(0, 0n, 0, 0x20000)).toThrow()
+    expect(e.f(0, 0n, 8, 3)).toBe(3)
+    expect(() => e.f(0, 0n, 8, 0x20000)).toThrow()
     // The inner tag is A in its low 32 bits, which the body reads it by
-    expect(() => e.f(0, 0x100000000n, 0, 0x20000)).toThrow()
+    expect(() => e.f(0, 0x100000000n, 8, 0x20000)).toThrow()
     expect(e.f(0, 1n, 0, 0x20000)).toBe(0)
   })
 
@@ -992,34 +1046,7 @@ export func inside() -> u32 => count((0 as [*]u64, 0x10000000))`)
   })
 })
 
-describe('a *[#]T from the host', () => {
-  test('is checked where it comes in: its count and its span lie in memory', async () => {
-    const e = await run(`memory 1
-export func len(s: *[#]u32) -> u32 => 7
-export func opt(s: ?*[#]u32) -> u32 => 1
-export func nul(s: !*[#]u32) -> u32 => 1
-export func put(at: u32, n: u32) {
-  let c = at as *mut u32
-  c.* = n
-}`)
-    e.put(100, 3)
-    expect(e.len(104)).toBe(7)
-    expect(() => e.len(0)).toThrow()               // no room for the count
-    expect(() => e.len(3)).toThrow()
-    expect(() => e.len(70000)).toThrow()           // past the end of memory
-    e.put(100, 0x4000)                             // 64 KiB of elements from 104: past the end
-    expect(() => e.len(104)).toThrow()
-    e.put(100, 0x40000001)                         // a span that wraps 32 bits
-    expect(() => e.len(104)).toThrow()
-    e.put(100, 3)
-    expect(e.opt(0, 0)).toBe(1)                    // none: not checked
-    expect(e.opt(104, 1)).toBe(1)
-    expect(() => e.opt(0, 1)).toThrow()
-    expect(e.nul(0)).toBe(1)                       // 0 is none
-    expect(e.nul(104)).toBe(1)
-    expect(() => e.nul(2)).toThrow()
-  })
-
+describe('a plain pointer from the host', () => {
   test("only at the wasm's own exports: a library's export is called from inside", async () => {
     const { mkdtemp, writeFile } = await import('fs/promises')
     const { tmpdir } = await import('os')
@@ -1028,9 +1055,9 @@ export func put(at: u32, n: u32) {
     const { typecheckProgram } = await import('./checker')
     const { programToWat } = await import('./codegen')
     const dir = await mkdtemp(join(tmpdir(), 'ents-'))
-    await writeFile(join(dir, 'lib.ents'), 'export func first(s: *[#]u32) -> u32 => 1\n')
+    await writeFile(join(dir, 'lib.ents'), 'export func first(p: *u32) -> u32 => 1\n')
     const main = join(dir, 'main.ents')
-    await writeFile(main, 'import "./lib" "first" func first(s: *[#]u32) -> u32\ndata xs: *[#]u32 = [1, 2]\nexport func f(s: *[#]u32) -> u32 => first(xs)\n')
+    await writeFile(main, 'import "./lib" "first" func first(p: *u32) -> u32\ndata x = 1:u32\nexport func f(p: *u32) -> u32 => first(x)\n')
     const load = await loadModule(main)
     const check = typecheckProgram(load.modules, main)
     const wat = programToWat(load.modules, check.results, main)
@@ -1038,6 +1065,55 @@ export func put(at: u32, n: u32) {
     expect(body('f%entry')).toContain('unreachable')
     expect(body('f')).not.toContain('unreachable')
     expect(body('lib$first')).not.toContain('unreachable')
+  })
+})
+
+describe('a range fill of a float or of an unsigned integer', () => {
+  test('-1.0 is stored as -1.0, never as the bytes 255 (a NaN)', async () => {
+    const e = await run(`memory 1
+type S = (a: f32, b: i32)
+data fl = mut [0.0:f32; 4]
+data db = mut [0.0:f64; 2]
+data st = mut [S(0.0, 0); 2]
+export func f32s() -> f32 { fl[..] = -1.0
+  return fl[3] }
+export func f64s() -> f64 { db[..] = -1.0
+  return db[1] }
+export func many(p: [*]mut f32, n: u32) -> f32 { p[..n] = -1.0
+  return p[n - 1] }
+export func structs() -> f32 { st[..] = S(-1.0, -1)
+  return st[1].a + (st[1].b as f32) }`)
+    expect([e.f32s(), e.f64s(), e.many(64, 3), e.structs()]).toEqual([-1, -1, -1, -2])
+  })
+
+  test('the largest u32 and u64 are all ones, one memory.fill of 255', async () => {
+    const source = `memory 1
+export func w(p: [*]mut u32, n: u32) { p[..n] = 0xFFFFFFFF }
+export func d(p: [*]mut u64, n: u32) { p[..n] = 0xFFFFFFFFFFFFFFFF }
+export func at(p: [*]u32) -> u32 => p[0]`
+    expect(modWat(source).match(/\(memory\.fill [^\n]*\(i32\.const 255\)/g)).toHaveLength(2)
+    const e = await run(source)
+    e.w(16, 1)
+    e.d(24, 1)
+    expect([e.at(16) >>> 0, e.at(20), e.at(24) >>> 0, e.at(28) >>> 0]).toEqual([0xFFFFFFFF, 0, 0xFFFFFFFF, 0xFFFFFFFF])
+  })
+})
+
+describe('a range fill of all ones', () => {
+  test('is one memory.fill of the byte 255, which tests the whole span before it writes', async () => {
+    const source = `memory 1
+export func fill(p: [*]mut i32, n: u32) { p[..n] = -1 }
+export func fill64(p: [*]mut i64, n: u32) { p[..n] = -1 }
+export func at(p: [*]i32) -> i32 => p[0]`
+    const wat = modWat(source)
+    expect(wat.match(/\(memory\.fill [^\n]*\(i32\.const 255\)/g)).toHaveLength(2)
+    const e = await run(source)
+    e.fill(16, 2)
+    expect([e.at(16), e.at(20), e.at(24)]).toEqual([-1, -1, 0])
+    e.fill64(32, 1)
+    expect([e.at(32), e.at(36), e.at(40)]).toEqual([-1, -1, 0])
+    expect(() => e.fill(0xFFF8, 4)).toThrow()
+    expect(e.at(0xFFF8)).toBe(0)
   })
 })
 
@@ -1136,8 +1212,8 @@ export func peek() -> u32 => (16 as *u32).*`)
   })
 
   test('a range of a constant length tests no bytes', () => {
-    const wat = modWat(`export func f(d: [*]mut u32, s: [*]u32) { d[2..10] = s[..8] }
-export func g(d: [*]mut u32) { d[..1073741823] = 0 }`)
+    const wat = modWat(`func f(d: [*]mut u32, s: [*]u32) { d[2..10] = s[..8] }
+func g(d: [*]mut u32) { d[..1073741823] = 0 }`)
     expect(wat).not.toContain('unreachable')
   })
 
@@ -2888,7 +2964,7 @@ describe('structs in data arrays', () => {
         return three.ptr[0].len * 100 + three.ptr[1].len * 10 + three.ptr[2].len
       }
     `)
-    expect([field(), local(), slices(), mixed(0, 5)]).toEqual([6434852, 3748, 64324, 523])
+    expect([field(), local(), slices(), mixed(8, 5)]).toEqual([6434852, 3748, 64324, 523])
   })
 
   test('a repeat literal of a runtime value is stored when it is reached', async () => {
@@ -3341,7 +3417,7 @@ type List = (next: ?*List, v: u64)
 export func a() -> u32 => sizeof(Pt) + sizeof(*Pt) + sizeof([]u8) + sizeof([4]u32)
 export func b() -> u32 => sizeof([2][3]f32) + sizeof(u8#16) + sizeof((u8, u64)) + sizeof(?*u8)
 export func c() -> u32 => sizeof(List) + sizeof(u512) + sizeof(bool) + sizeof(?[]u8) + sizeof(())
-`)).toEqual([8, 4, 8, 16, 24, 1, 9, 5, 13, 64, 1, 8, 0])
+`)).toEqual([8, 4, 8, 16, 24, 1, 9, 4, 12, 64, 1, 8, 0])
   })
 })
 
@@ -4462,7 +4538,7 @@ describe('the address of an element, where a pointer is expected', () => {
       }
     `)
     expect(x.shared(64)).toBe(254321)
-    expect(x.generic(64)).toBe(171208)
+    expect(x.generic(64)).toBe(161208)
     expect(x.method(64)).toBe(25)
   })
 
@@ -4489,9 +4565,9 @@ describe('the address of an element, where a pointer is expected', () => {
       }
     `)
     expect(x.next_at(64)).toBe(68)
-    // next is a ?*Node, its address and a flag: five bytes
-    expect(x.items_at(64)).toBe(73)
-    expect(x.many_at(64)).toBe(81)
+    // next is a ?*Node, one word: four bytes
+    expect(x.items_at(64)).toBe(72)
+    expect(x.many_at(64)).toBe(80)
     expect(x.slot_at(100, 3)).toBe(112)
     expect(x.through_at(40)).toBe(40)
     expect(x.row_at(200)).toBe(204)        // row 1, 4 bytes on
@@ -4525,7 +4601,7 @@ describe('the wasm names of variables', () => {
       }
     `)
     expect(x.local()).toBe(3.5)
-    expect(x.param(0, 3)).toBe(1)
+    expect(x.param(8, 3)).toBe(1)
     expect(x.field(1, 2)).toBe(42)
     expect(x.both()).toBe(4.5)
   })

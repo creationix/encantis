@@ -548,12 +548,10 @@ describe('typeAssignable', () => {
     ['?*u8', 'int(5)', false],
     ['[]u8', 'int(0)', false],
     ['?[]u8', 'int(0)', false],
-    // A pointer and a !*T become a ?*T; only nullable() makes a !*T
+    // A pointer becomes a ?*T, never the other way
     ['?*u8', '*u8', true],
-    ['?*u8', '!*u8', true],
     ['?*u8', '*mut u8', true],
-    ['!*u8', '*u8', false],
-    ['*u8', '!*u8', false],
+    ['*u8', '?*u8', false],
     ['?[]u8', '[]mut u8', true],
 
     // A pointer becomes a slice by itself only when it knows its length
@@ -1318,9 +1316,6 @@ describe('writes through pointers', () => {
     }
     // A terminated or counted array has no extent here
     expect(view('return z.u32.len', 'z: *[!]u8')).toEqual(['cannot view *[!]u8: a terminated array has no length to view; make it a slice first, cstr(z)'])
-    expect(view('return c.u32.len', 'c: *[#]u8')).toEqual(['cannot view *[#]u8: make it a slice first, s[..]'])
-    expect(view('return c[..].u32.len', 'c: *[#]u8')).toEqual([])
-    expect(view('return view(Spot, c).len', 'c: *[#]u8')).toEqual(['cannot view *[#]u8 as Spot: make it a slice first, s[..]'])
     // An optional is resolved first
     expect(view('return view(Spot, s).len', 's: ?[]u8')).toEqual(["cannot view ?[]u8 as Spot: it may be none — resolve it with 'if let' or '??' first"])
     expect(view('return view(Spot, 5).len', '')).toEqual(['cannot view int(5) as Spot: view reads memory through a pointer or a slice'])
@@ -1528,10 +1523,9 @@ describe('indexes not known to be in range', () => {
     expect(errs('let a = s[0] ?? 0\nif let b = s[2] { }\nlet c = s.ptr[0]', 's: []u8')).toEqual([])
   })
 
-  test('a *[!]T is not indexed, nor a *[#]T but whole; what has no length is not checked', () => {
+  test('a *[!]T is not indexed; what has no length is not checked', () => {
     expect(errs('let a = z[i]', 'z: *[!]i32, i: u32')).toEqual(['cannot index *[!]i32: loop over it (for x in z), or make it a slice with cstr(z)'])
-    expect(errs('let a = c[1]', 'c: *[#]i32')).toEqual(['cannot index *[#]i32: make it a slice of its count first, c[..][i]'])
-    expect(errs('let a = cstr(z)[1] ?? 0\nlet n = cstr_len(z)\nlet k = c.len\nlet b = c[..][1] ?? 0', 'z: *[!]i32, c: *[#]i32')).toEqual([])
+    expect(errs('let a = cstr(z)[1] ?? 0\nlet n = cstr_len(z)', 'z: *[!]i32')).toEqual([])
     expect(errs('let r = m[0][1] ?? 0\nlet s = m[i]', 'm: *[2][3]u8, i: u32')).toEqual([
       "runtime index on *[2][3]u8 requires 'if let' or '??' (no optional type for [3]u8)",
     ])
@@ -1701,8 +1695,6 @@ describe('a literal for a mutable pointer or slice', () => {
     expect(errs('global g: *mut u32 = mut 5\ntest "t" {\n  let u = mut [2:u8]\n  assert u[0] == 2\n}')).toEqual([mutCell('mut 5', '*mut u32'), mutCell('mut [2:u8]')])
     // Only a data's value: not its address
     expect(errs('data b @ (mut [1, 2]).len = 4:u8')).toEqual([expect.stringContaining('`mut [1, 2]` would be a writable cell')])
-    // A counted cell is written with its type, which lays the count out
-    expect(errs('func f() -> *mut [#]u32 => mut [1:u32, 2]')).toEqual([expect.stringContaining('`data name: *mut [#]u32 = mut [1:u32, 2]`')])
     // A view's pointer and length are worked out, not stored
     expect(errs('func f(s: []mut u32) { s.u8.len = 5 }')).toEqual(['cannot assign to a part of a type view: it is worked out from its source, not stored — write to its elements, or to the source'])
     // A data is never none: the cell suggested is the plain pointer
@@ -1861,7 +1853,7 @@ describe('a string literal as a slice', () => {
   test('is never bools: a bool is 0 or 1, a byte of a string any byte (#417)', () => {
     const bools = "cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])"
     expect(errs('func f() -> u32 { let s: []bool = "abc"\n return s.len }')).toEqual([bools])
-    for (const data of ['*[4]bool = ["ab"; 2]', '*[2]bool = "ab"', '[]bool = "ab"', '[*]bool = "ab"', '*[#]bool = "ab"', '[]bool = ["ab", true]', '*[1](bool, bool) = "ab"', '[][]bool = ["ab"]']) {
+    for (const data of ['*[4]bool = ["ab"; 2]', '*[2]bool = "ab"', '[]bool = "ab"', '[*]bool = "ab"', '[]bool = ["ab", true]', '*[1](bool, bool) = "ab"', '[][]bool = ["ab"]']) {
       expect(errs(`data d: ${data}`)).toEqual([bools])
     }
     expect(errs('data d: *[2][2]bool = ["ab", "cd"]')).toEqual([bools, bools])
@@ -1879,7 +1871,7 @@ describe('a string literal as a slice', () => {
   test('is never enum values: a tag names a variant, a byte of a string any byte (#426)', () => {
     const tags = (e: string, variants: string) => `cannot use a string literal as ${e} values — an enum's tag names a variant, and a string's bytes are any byte; write the variants as an array literal ([${variants}])`
     const enums = 'enum E { A, B, C }\nenum F { X(e: E), Y }\n'
-    for (const data of ['*[2]E = "ab"', '[]E = "a"', '*[#]E = "ab"', '*[1](n: u8, e: E) = "ab"', '[][]E = ["ab"]']) {
+    for (const data of ['*[2]E = "ab"', '[]E = "a"', '*[1](n: u8, e: E) = "ab"', '[][]E = ["ab"]']) {
       expect(errs(`${enums}data d: ${data}`)).toEqual([tags('E', 'A, B')])
     }
     expect(errs(`${enums}data d: *[2][2]E = ["ab", "cd"]`)).toEqual([tags('E', 'A, B'), tags('E', 'A, B')])
@@ -5562,8 +5554,8 @@ describe('plain pointers have no default', () => {
     expect(errs('func f(p: *u8) -> (q: [2]*u8) { }')).toEqual([none('q', '*u8', '[2]*u8')])
   })
 
-  test('an optional, a nullable pointer, a slice and an enum whose first variant holds none have a zero', () => {
-    expect(errs('enum E { B, A(p: *u8) }\nfunc f() -> (p: ?*u8, z: !*u8, s: []u8, e: E) { }')).toEqual([])
+  test('an optional, a slice and an enum whose first variant holds none have a zero', () => {
+    expect(errs('enum E { B, A(p: *u8) }\nfunc f() -> (p: ?*u8, s: []u8, e: E) { }')).toEqual([])
   })
 })
 

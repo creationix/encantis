@@ -882,23 +882,6 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.OptionalType
   },
 
-  // !*T, ![*]T: a nullable pointer, none at address 0
-  BaseType_nullManyPointerMut(_b, _brackets, _mut, element) {
-    return { kind: 'IndexedType', element: element.toAST(), size: null, specifiers: [], manyPointer: true, mutable: true, nullable: true, span: span(this) } as AST.IndexedType
-  },
-
-  BaseType_nullManyPointer(_b, _brackets, element) {
-    return { kind: 'IndexedType', element: element.toAST(), size: null, specifiers: [], manyPointer: true, nullable: true, span: span(this) } as AST.IndexedType
-  },
-
-  BaseType_nullPointerMut(_b, _star, _mut, type) {
-    return { kind: 'PointerType', pointee: type.toAST(), mutable: true, nullable: true, span: span(this) } as AST.PointerType
-  },
-
-  BaseType_nullPointer(_b, _star, type) {
-    return { kind: 'PointerType', pointee: type.toAST(), nullable: true, span: span(this) } as AST.PointerType
-  },
-
   BaseType_optPointer(_q, _star, type) {
     return {
       kind: 'PointerType',
@@ -1018,11 +1001,6 @@ export const semanticsActions: Record<string, SemanticAction> = {
   // Framing: ! (null-terminated)
   arrayFraming_nullTerminated(_bang) {
     return { kind: 'null' } as AST.IndexSpecifier
-  },
-
-  // Framing: # (a u32 count before the elements)
-  arrayFraming_counted(_hash) {
-    return { kind: 'count' } as AST.IndexSpecifier
   },
 
   BaseType_pointerMut(_star, _mut, type) {

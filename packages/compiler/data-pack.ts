@@ -3,7 +3,7 @@
 
 import type * as AST from './ast'
 import { argValue } from './ast'
-import { alignOf, alignUp, dataAlign, byteSize, structLayout, countedHeader, enumLayout, isOptional, isValueArray, manyPointer, primitive, unwrap, type ArrayRT, type ArraySize, type PointerRT, type ResolvedType, type SliceRT, type TupleRT } from './types'
+import { alignOf, alignUp, dataAlign, byteSize, structLayout, enumLayout, isOptional, isValueArray, manyPointer, primitive, unwrap, type ArrayRT, type ArraySize, type PointerRT, type ResolvedType, type SliceRT, type TupleRT } from './types'
 import {
   bytesToHex,
   concatBytes,
@@ -15,8 +15,7 @@ import {
 } from './utils'
 
 // Helper to extract framing specifiers from sizes array
-// Framings laid out with the elements: '!', a zero element after them. (A
-// counted array's count, '#', is laid out by serializeLiteral.)
+// Framings laid out with the elements: '!', a zero element after them.
 function getFramings(sizes: ArraySize[] | null): ArraySize[] {
   if (!sizes) return []
   return sizes.filter(s => s === '!')
@@ -658,7 +657,7 @@ function serializeSortedParts(
       const ref = builder.internBytes(pointerBytes, skipDedup, undefined, 4)
       refMap.set(part.id, ref)
     } else {
-      // Merged or leaf: serialize directly, a counted array after its count
+      // Merged or leaf: serialize directly
       const ref = serializeLiteral(part.expr, part.type, builder, undefined, skipDedup)
       refMap.set(part.id, ref)
     }
@@ -805,18 +804,6 @@ export function serializeLiteral(
 ): DataRef {
   const writable = mutable || isMutExpr(expr)
   const skipDedup = writable || hasRuntimePart(expr, builder)
-  // A counted array: its elements, laid out as an array of them, after its
-  // count; the pointer is at the first element, aligned for it (5.16), and
-  // `at`, where it is placed, is where its header starts
-  if (targetType.sizes?.length === 1 && targetType.sizes[0] === '#') {
-    const elements = buildMergedBytes(expr, { ...targetType, sizes: ['_'] }, builder)
-    const size = byteSize(targetType.element) ?? 1
-    const header = countedHeader(targetType.element)
-    const count = size === 0 ? 0 : sizeOf(elements) / size
-    const bytes = concat([zerosOf(header - 4), bytesOf(serializeI32(count)), elements])
-    const ref = builder.internBytes(bytes, skipDedup, at, Math.max(alignOf(targetType.element), 4))
-    return { ptr: ref.ptr + header, len: count }
-  }
   // A none alone is its words, as an element of a row would be
   let bare: AST.Expr = expr
   while (bare.kind === 'AnnotationExpr' || bare.kind === 'GroupExpr' || bare.kind === 'CastExpr') bare = bare.expr
@@ -1091,12 +1078,12 @@ function buildElementBytes(
   builder: DataSectionBuilder,
 ): Bytes {
   if (isNone(expr, elementType)) return applyFramings(noneBytes(elementType), framings, getElementSize(elementType))
-  // A ?*T that is present: the address, then its flag, 1
-  const tagged = unwrap(elementType)
-  if (tagged.kind === 'pointer' && tagged.optional) {
-    const plain: PointerRT = { ...tagged }
+  // A ?*T that is present: its address, as a plain pointer's
+  const optional = unwrap(elementType)
+  if (optional.kind === 'pointer' && optional.optional) {
+    const plain: PointerRT = { ...optional }
     delete plain.optional
-    return applyFramings(concat([buildFieldBytes(expr, plain, builder), bytesOf(new Uint8Array([1]))]), framings, 5)
+    return buildElementBytes(expr, plain, framings, builder)
   }
   const cell = cellAddress(expr, elementType, builder)
   if (cell) return framings.length === 0 ? cell : applyFramings(cell, framings, unwrap(elementType).kind === 'slice' ? 8 : 4)
@@ -1309,7 +1296,7 @@ function serializeSeparate(
   function place(element: AST.Expr): void {
     const child = ungroup(element)
     if (isNone(child, elem)) {
-      const ref = { ptr: 0xffffffff, len: 0xffffffff }
+      const ref = { ptr: 0, len: 0 }
       childRefs.push(ref)
       pairs.add(ref)
     } else if (isSerializableExpr(child)) {
@@ -1352,12 +1339,10 @@ function isNone(expr: AST.Expr, type: ResolvedType): boolean {
   return e.kind === 'LiteralExpr' && e.value.kind === 'none'
 }
 
-// The bytes of the none of an optional (reference 9.6): a ?*T's five
-// zeros, a !*T's address 0, a ?[]T's two words 0xFFFFFFFF
+// The bytes of the none of an optional (reference 9.6): zeros, a ?*T's
+// address 0, a ?[]T's address and length 0
 function noneBytes(type: ResolvedType): Bytes {
-  const t = unwrap(type)
-  if (t.kind === 'slice') return bytesOf(new Uint8Array(8).fill(0xff))
-  return zerosOf(t.kind === 'pointer' && t.optional ? 5 : 4)
+  return zerosOf(unwrap(type).kind === 'slice' ? 8 : 4)
 }
 
 // The value the checker worked out for an element, through an annotation.
@@ -1615,21 +1600,22 @@ export function layoutLiterals(literals: QualifiedLiteral[]): DataLayout {
   const auto = literals.filter((lit) => lit.address === undefined)
 
   // Handle explicit entries first - serialize and place at specified address
+  // (never at 0, which is null: the none of a ?*T)
   for (const lit of explicit) {
     const address = lit.address as number // filtered above
+    if (address === 0) {
+      errors.push('cannot place data at 0: address 0 is null, the none of a ?*T, and holds no data')
+      continue
+    }
     const expr = literalValueToExpr(lit.value)
     // Use a temporary builder to get the bytes
     const tempBuilder = new DataSectionBuilder()
-    const made = serializeLiteral(expr, lit.type, tempBuilder)
+    serializeLiteral(expr, lit.type, tempBuilder)
     const tempSection = tempBuilder.result()
     const bytes = tempSection.entries[0]?.bytes ?? new Uint8Array(0)
-    // A counted array's address is its first element's: its header lies
-    // just before it
-    const header = lit.type.sizes?.length === 1 && lit.type.sizes[0] === '#' ? countedHeader(lit.type.element) : 0
-
-    explicitEntries.push({ offset: address - header, bytes })
+    explicitEntries.push({ offset: address, bytes })
     if (lit.id !== undefined) {
-      refs.set(lit.id, { ptr: address, len: header ? made.len : bytes.length })
+      refs.set(lit.id, { ptr: address, len: bytes.length })
     }
   }
 
@@ -1646,8 +1632,8 @@ export function layoutLiterals(literals: QualifiedLiteral[]): DataLayout {
     }
   }
 
-  // Set auto data to start after explicit entries
-  let maxExplicitEnd = 0
+  // Set auto data to start after explicit entries, and after the null page
+  let maxExplicitEnd = NULL_PAGE
   for (const e of explicitEntries) {
     const end = e.offset + e.bytes.length
     if (end > maxExplicitEnd) maxExplicitEnd = end
@@ -1761,8 +1747,8 @@ export function buildProgramDataSection(
   dataBuilder.payloads = options.payloads
   dataBuilder.cells = options.cells
   // Data the compiler places starts above 0 (reference 9.0), so a pointer to
-  // it is never 0 and is a !*T at no cost: the first 8 bytes are left for
-  // data placed there, keeping 8-byte alignment.
+  // it is never 0, the none of a ?*T: the first 8 bytes are left, keeping
+  // 8-byte alignment.
   dataBuilder.setAutoDataStart(NULL_PAGE)
   const literalRefs = sources.map(() => new Map<number, DataRef>())
 

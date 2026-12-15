@@ -1,6 +1,6 @@
 import { describe, test, expect } from 'bun:test'
 import { createHarness } from './harness'
-import { compileToWasm } from '@encantis/compiler/test-utils'
+import { compileToWasm, wasmOfSource } from '@encantis/compiler/test-utils'
 import { resolve } from 'path'
 import sha512Vectors from './sha512.json'
 import ed25519Vectors from './ed25519.json'
@@ -36,11 +36,31 @@ describe('test harness', () => {
     const h = await createHarness(wasm)
 
     const input = new TextEncoder().encode('determinism test')
+    const { ptr } = h.writeInput(input)
+    const r1 = h.call('xxh64', ptr, input.length, 0n) as bigint
     h.writeInput(input)
-    const r1 = h.call('xxh64', 0, input.length, 0n) as bigint
-    h.writeInput(input)
-    const r2 = h.call('xxh64', 0, input.length, 0n) as bigint
+    const r2 = h.call('xxh64', ptr, input.length, 0n) as bigint
     expect(r1).toBe(r2)
+  })
+
+  test('input goes in pages the memory grows by: grown in place, and from its own memory too', async () => {
+    const h = await createHarness(await wasmOfSource('export memory 1\nexport func sum(s: []u8) -> u32 {\n  let t: u32 = 0\n  for b in s { t += b }\n  return t\n}\n'))
+    // A whole page, past the module's page
+    const page = new Uint8Array(65536).fill(1)
+    const first = h.writeInput(page)
+    expect(first.ptr).toBe(65536)
+    expect(h.call('sum', first.ptr, first.len)).toBe(65536)
+    expect(h.memory!.buffer.byteLength).toBe(2 * 65536)
+    // A larger input grows the region where it ends memory, in place
+    const two = h.writeInput(new Uint8Array(2 * 65536).fill(2))
+    expect(two.ptr).toBe(65536)
+    expect(h.memory!.buffer.byteLength).toBe(3 * 65536)
+    // A view of the memory itself is copied before the memory grows
+    const own = new Uint8Array(h.memory!.buffer, 0, 3 * 65536)
+    const three = h.writeInput(own)
+    expect(three.ptr).toBe(65536)
+    expect(h.memory!.buffer.byteLength).toBe(4 * 65536)
+    expect(h.call('sum', three.ptr, three.len)).toBe(2 * 2 * 65536)
   })
 
   test('adversarial: zero-length input', async () => {
