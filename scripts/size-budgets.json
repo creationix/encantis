@@ -12,9 +12,9 @@
     "examples/data/crit-bit/crit-bit.ents": { "measured": 1204, "budget": 1229 },
     "examples/generics/sort.ents": { "measured": 438, "budget": 447 },
     "examples/generics/vec.ents": { "measured": 336, "budget": 343 },
-    "examples/wasi/tee/tee.ents": { "measured": 2434, "budget": 2483 },
-    "lib/text.ents": { "measured": 1412, "budget": 1441 },
-    "examples/browser/lantern.ents": { "measured": 6859, "budget": 6997 },
+    "examples/wasi/tee/tee.ents": { "measured": 2456, "budget": 2506 },
+    "lib/text.ents": { "measured": 1477, "budget": 1507 },
+    "examples/browser/lantern.ents": { "measured": 6871, "budget": 7009 },
     "examples/browser/starter.ents": { "measured": 966, "budget": 986 }
   }
 }

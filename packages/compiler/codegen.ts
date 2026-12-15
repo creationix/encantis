@@ -2511,7 +2511,11 @@ function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
   const { setup, first, count, fits } = rangeParts(expr, ctx)
   let value: string
   if (resultType?.kind === 'slice' && resultType.optional && fits) {
-    value = `(if (result i32 i32) ${fits} (then ${first} ${count}) (else (i32.const 0) (i32.const 0)))`
+    // An empty range that fits is not none: one at address 0, of the empty
+    // (0, 0), starts at 0xFFFFFFFF, as one at 2^32 does (rangeParts). Its
+    // parts are locals and constants, read twice.
+    const present = `(select (i32.const -1) ${first} (i32.eqz (i32.or ${first} ${count})))`
+    value = `(if (result i32 i32) ${fits} (then ${present} ${count}) (else (i32.const 0) (i32.const 0)))`
   } else {
     value = `${first} ${count}`
   }
@@ -2703,14 +2707,17 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   // wide integer or a none all of zeros, too).
   const parts = wasm.length === 1 ? [v] : trySplitMultiValue(v, wasm.length)
   const isZero = !!parts && parts.every((part) => /^\((i32|i64|f32|f64)\.const (0|0x0|-?0\.0+|0e0)\)$/.test(part))
+  // All ones: every value a constant -1 of its whole width in memory
+  const words = RT.memoryParts(cell)
+  const isOnes = !!parts && !!words && parts.length === words.length &&
+    parts.every((part, i) => part === `(${wasm[i]}.const -1)` && byteSize(words[i].type) === (wasm[i] === 'i64' ? 8 : 4))
   // A fill writes every byte, so it is only for an element with no padding
   // (an extern struct's is never written)
-  const words = RT.memoryParts(cell)
   const dense = !!words && words.reduce((n, w) => n + (byteSize(w.type) ?? 0), 0) === stride
-  if ((wasm.length === 1 && stride === 1) || (dense && isZero)) {
-    // Bytes, or zeros of any width: one memory.fill. A value computed is
-    // held while the range is tested.
-    if (tests().length === 0 || isZero || CONSTANT.test(v)) return `${setDst}${trap()}\n(memory.fill (local.get ${p}) ${isZero ? '(i32.const 0)' : v} ${bytes})`
+  if ((wasm.length === 1 && stride === 1) || (dense && (isZero || isOnes))) {
+    // Bytes, or zeros or ones of any width: one memory.fill. A value
+    // computed is held while the range is tested.
+    if (tests().length === 0 || isZero || isOnes || CONSTANT.test(v)) return `${setDst}${trap()}\n(memory.fill (local.get ${p}) ${isZero ? '(i32.const 0)' : isOnes ? '(i32.const 255)' : v} ${bytes})`
     const t = scratchLocal(ctx, 'i32')
     return `${tested(`(local.set ${t} ${v})`)}\n(memory.fill (local.get ${p}) (local.get ${t}) ${bytes})`
   }

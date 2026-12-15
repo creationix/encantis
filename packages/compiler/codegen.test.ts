@@ -985,6 +985,17 @@ export func m() -> u32 => if let s = maybe() { s.len } else { 9 }`), { multi_val
     expect(m()).toBe(9)
   })
 
+  test('an empty range of the empty slice at address 0 fits, and is not none', async () => {
+    const e = await run(`memory 1
+export func or_x(s: []u8, n: u32) -> u32 => (s[..n] ?? "x").len
+export func found(s: []u8, n: u32) -> u32 => if let r = s[..n] { r.len + 1 } else { 0 }
+func empty() -> (s: []u8) { }
+export func default_or_x(n: u32) -> u32 => (empty()[..n] ?? "x").len
+export func default_found(n: u32) -> u32 => if let r = empty()[..n] { r.len + 1 } else { 0 }`)
+    expect([e.or_x(0, 0, 0), e.found(0, 0, 0), e.default_or_x(0), e.default_found(0)]).toEqual([0, 1, 0, 1])
+    expect([e.or_x(0, 0, 1), e.found(0, 0, 1), e.default_or_x(1), e.default_found(1)]).toEqual([1, 0, 1, 0])
+  })
+
   test('a plain and an optional slice are compared as optionals, in either order', async () => {
     const e = await run(`memory 1
 export func ab(a: []u8, b: ?[]u8) -> bool => a == b
@@ -1054,6 +1065,24 @@ describe('a plain pointer from the host', () => {
     expect(body('f%entry')).toContain('unreachable')
     expect(body('f')).not.toContain('unreachable')
     expect(body('lib$first')).not.toContain('unreachable')
+  })
+})
+
+describe('a range fill of all ones', () => {
+  test('is one memory.fill of the byte 255, which tests the whole span before it writes', async () => {
+    const source = `memory 1
+export func fill(p: [*]mut i32, n: u32) { p[..n] = -1 }
+export func fill64(p: [*]mut i64, n: u32) { p[..n] = -1 }
+export func at(p: [*]i32) -> i32 => p[0]`
+    const wat = modWat(source)
+    expect(wat.match(/\(memory\.fill [^\n]*\(i32\.const 255\)/g)).toHaveLength(2)
+    const e = await run(source)
+    e.fill(16, 2)
+    expect([e.at(16), e.at(20), e.at(24)]).toEqual([-1, -1, 0])
+    e.fill64(32, 1)
+    expect([e.at(32), e.at(36), e.at(40)]).toEqual([-1, -1, 0])
+    expect(() => e.fill(0xFFF8, 4)).toThrow()
+    expect(e.at(0xFFF8)).toBe(0)
   })
 })
 

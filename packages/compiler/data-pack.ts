@@ -1600,8 +1600,13 @@ export function layoutLiterals(literals: QualifiedLiteral[]): DataLayout {
   const auto = literals.filter((lit) => lit.address === undefined)
 
   // Handle explicit entries first - serialize and place at specified address
+  // (never at 0, which is null: the none of a ?*T)
   for (const lit of explicit) {
     const address = lit.address as number // filtered above
+    if (address === 0) {
+      errors.push('cannot place data at 0: address 0 is null, the none of a ?*T, and holds no data')
+      continue
+    }
     const expr = literalValueToExpr(lit.value)
     // Use a temporary builder to get the bytes
     const tempBuilder = new DataSectionBuilder()
@@ -1627,8 +1632,8 @@ export function layoutLiterals(literals: QualifiedLiteral[]): DataLayout {
     }
   }
 
-  // Set auto data to start after explicit entries
-  let maxExplicitEnd = 0
+  // Set auto data to start after explicit entries, and after the null page
+  let maxExplicitEnd = NULL_PAGE
   for (const e of explicitEntries) {
     const end = e.offset + e.bytes.length
     if (end > maxExplicitEnd) maxExplicitEnd = end
