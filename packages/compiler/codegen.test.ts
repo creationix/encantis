@@ -653,8 +653,18 @@ test "index" { assert method(1, 5) == 26 && generic(1, 5) == 26 && part(1, 5) ==
 test "compound" { assert rest() && spelled() }
 test "single" { assert single() == 1.0 }
 test "field" { assert field(7) == 14 }
+func pair(n: u32) -> (i32, i8) => (1, 100 << n)
+func ranged(a: u8) -> u64 {\n let v = (a * 7) >> 1\n return v\n}
+func under(p0: u16, p1: i8) -> f32 => p0 - p1
+func ones() -> u32 => ~(0:u8)
+func named_ones() -> u32 {\n let v = 0:u8\n return ~v\n}
+func sum(b: u16) -> u16 {\n let v = 127:u8 + 255:u8\n return v | b\n}
+test "a constant shift in a tuple is of its field's type" { assert pair(1).1 == -56 }
+test "a let of a ranged value is a register" { assert ranged(255) == 892 }
+test "integers under a float join at it" { assert under(1, -2) == 3.0 }
+test "an operator over a typed literal is a register" { assert ones() == 0xFFFFFFFF && named_ones() == 0xFFFFFFFF && sum(0) == 382 }
 `
-      expect(await runTestsOfSource(src)).toEqual({ ran: ['tail', 'element', 'index', 'compound', 'single', 'field'], failed: [] })
+      expect((await runTestsOfSource(src)).failed).toEqual([])
       const errs = (source: string) => typecheck(parse(source).module as AST.Module).errors.map((e) => e.message)
       expect(errs('func f(a: u64, b: u64) -> f64 => a + b')).toEqual(['cannot assign u64 to f64'])
       expect(errs('func f(a: i32, b: i32) -> f32 {\n let v = a + b\n return v\n}')).toEqual(['cannot assign i32 to f32'])

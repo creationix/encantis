@@ -5658,12 +5658,15 @@ class CheckContext {
       const pinned = named && (this.looking === 0 || !this.flow) ? this.pins?.get(named.span.start) : undefined
       // (what it is alone only says whether it is a number: whatever is
       // wrong with it is said where it is checked at the type, as written)
-      const peeked = pinned ? this.attempt(stmt.value, () => this.inferExpr(stmt.value)) : null
+      const peeked = pinned ? this.unfitted(() => this.attempt(stmt.value, () => this.inferExpr(stmt.value))) : null
       const asWritten = pinned && peeked && peeked !== RECOVERY && (plainNumber(stripMax(this.concretize(peeked))) || isComptimeNumber(unwrap(peeked)))
       if (asWritten) this.flowsInto(stmt.value)
       const register = named ? this.flowOf(stmt.value, named.span.start, named.span.start) : null
       // (one of no one type is checked as before, and refused again)
-      const valueType = asWritten && peeked && pinned !== RECOVERY ? (this.checkExpr(stmt.value, pinned) === RECOVERY ? RECOVERY : peeked) : this.inferExpr(stmt.value)
+      // (while its type is being found, its value is of no type yet that
+      // a constant in it could overflow)
+      const valueType = asWritten && peeked && pinned !== RECOVERY ? (this.checkExpr(stmt.value, pinned) === RECOVERY ? RECOVERY : peeked)
+        : named && this.flow && this.looking === 0 ? this.unfitted(() => this.inferExpr(stmt.value)) : this.inferExpr(stmt.value)
       const own = this.concretize(valueType)
       // An empty array literal has no type to write: also its address, `&[]`,
       // and either in a tuple, `(&[], 1)`
@@ -5718,6 +5721,18 @@ class CheckContext {
     if (!v) return
     v.lows.push({ type: stripMax(sym.type), at: pattern.span.start })
     v.exact = true
+  }
+
+  // A value looked at before its register has its type: what its constants
+  // come to is checked once it has (checkRegister)
+  private unfit = 0
+  private unfitted<T>(look: () => T): T {
+    this.unfit++
+    try {
+      return look()
+    } finally {
+      this.unfit--
+    }
   }
 
   // An untyped `let` of a number is a register with a name: what its value
@@ -9739,7 +9754,7 @@ class CheckContext {
     // number its operands give has to be one of its type, as what the
     // compiler works out of untyped ones has)
     const to = unwrap(type)
-    const exact = result !== RECOVERY && to.kind === 'primitive' && isInteger(to) && (e.kind === 'BinaryExpr' || e.kind === 'UnaryExpr') ? exactOf(e.op, parts.map((part) => this.evalComptimeExpr(part, true))) : null
+    const exact = this.unfit === 0 && result !== RECOVERY && to.kind === 'primitive' && isInteger(to) && (e.kind === 'BinaryExpr' || e.kind === 'UnaryExpr') ? exactOf(e.op, parts.map((part) => this.evalComptimeExpr(part, true))) : null
     if (exact !== null && !comptimeIntFits(exact, to as PrimitiveRT)) {
       this.error(e.span.start, `cannot assign ${typeToString(comptimeInt(exact))} to ${typeToString(type)}`)
       result = RECOVERY
@@ -9747,6 +9762,12 @@ class CheckContext {
     for (const node of new Set([written, e, ...(call ? [call] : [])])) {
       this.exprTypes.set(node, result)
       this.coercions.delete(node)
+      // (a look at it alone may have left it a constant shift still to be
+      // given a type: it has its register's now)
+      if (result !== RECOVERY) {
+        this.constantShifts.delete(node)
+        this.unsettledShifts.delete(node)
+      }
     }
     return result
   }
