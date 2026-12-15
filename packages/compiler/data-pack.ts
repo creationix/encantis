@@ -1296,7 +1296,7 @@ function serializeSeparate(
   function place(element: AST.Expr): void {
     const child = ungroup(element)
     if (isNone(child, elem)) {
-      const ref = { ptr: 0xffffffff, len: 0xffffffff }
+      const ref = { ptr: 0, len: 0 }
       childRefs.push(ref)
       pairs.add(ref)
     } else if (isSerializableExpr(child)) {

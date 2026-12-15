@@ -298,6 +298,35 @@ describe('found in review', () => {
     expect(await runTestsOfSource('import "env" (\n  "s" global s: ?[]u8\n  "e" global e: []u8\n)\ntest "none" {\n  assert s == none\n  assert e.len == 0\n}\n')).toEqual({ ran: ['none'], failed: [] })
   })
 
+  test('none among the elements of an array or slice of ?[]T is laid out as zeros, so it is none', async () => {
+    const source = `memory 1
+data a: *[2]?[]u8 = [none, "ab"]
+data m = mut [none, "ab":?[]u8]
+data b: []?[]u8 = ["xy", none]
+data r: *[2]?[]u8 = [none; 2]
+data d: []?[]u32 = [none, [1, 2]]
+func made(s: []u8) -> u32 {
+  let p: *[3]?[]u8 = &[none, "x", none]
+  let q: *[3]?[]u8 = &[none, s, none]
+  let w: *[2]?[]u8 = &[none, "ab"]
+  return (if p[0] == none && p[2] == none { 1 } else { 0 }) + (if q[0] == none && q[2] == none { 2 } else { 0 }) + (if w[0] == none { 4 } else { 0 })
+}
+test "none in laid out arrays and slices" {
+  assert a[0] == none && (a[0] ?? "zz").len == 2 && (a[1] ?? "").len == 2
+  assert m[0] == none
+  // An index of a slice of ?[]T has no value where the element is none
+  assert b.len == 2 && d.len == 2
+  if let e = b[1] { assert e.len == 99 }
+  if let e = b[0] { assert e.len == 2 } else { assert false }
+  if let e = d[0] { assert e.len == 99 }
+  if let e = d[1] { assert e.len == 2 } else { assert false }
+  assert r[0] == none && r[1] == none
+  assert made("abc") == 7
+}
+`
+    expect(await runTestsOfSource(source)).toEqual({ ran: ['none in laid out arrays and slices'], failed: [] })
+  })
+
   test('an inferred sequence in memory of what has no size is refused', () => {
     expect(errorsOf('data a = [(), ()]\ndata z = [[0:u8; 0]; 2]\nfunc f() -> u32 {\n  let p = &[(), ()]\n  let v = [(), ()]\n  return 0\n}')).toEqual([
       '[2]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own',

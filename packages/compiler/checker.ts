@@ -4566,7 +4566,7 @@ class CheckContext {
     if (inner && !this.isConstantInitializer(inner)) return false
     // A refused value has its error
     if (!inner && this.refusedValue(expr)) return true
-    // none is constants: 0s, or 0xFFFFFFFFs for a ?[]T
+    // none is constants: 0s
     if (isNoneLiteral(expr)) return true
     const value = this.evalComptimeExpr(expr, true)
     if (value) {
