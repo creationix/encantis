@@ -5723,6 +5723,21 @@ describe('an if of numbers is a register of its branches (3.3)', () => {
     expect(errs('func f(p: bool, x: u8, y: u16) -> u32 => (if p { x << 20 } else { y }) as u32')).toHaveLength(1)
   })
 
+  test('a program means what it does with its types written in', () => {
+    // (a constant beside a branch that declares a name is checked as written: j is a u8)
+    expect(errs('func f(p: bool, x: u8, y: u16) -> bool => (if p {\n let j = 0\n j + x\n} else { y }) > 70000')).toEqual(['cannot assign int(70000) to u16'])
+    expect(errs('func f(p: bool, x: u8, y: u16) -> bool => (if p {\n let j: u8 = 0\n j + x\n} else { y }) > 70000')).toEqual(['cannot assign int(70000) to u16'])
+    // (a variable's value is checked at its solved type, as written: v is a u32)
+    const held = checkModule('func f(m: u8) -> u32 {\n let v = m + 1000\n return v\n}')
+    expect(held.errors).toEqual([])
+    expect(typeAt(held, 'func f(m: u8) -> u32 {\n let v'.length - 1)).toBe('u32')
+    expect(errs('func f(m: u8) -> u32 {\n let v: u32 = m + 1000\n return v\n}')).toEqual([])
+    // (a variable of constants meets the other operand of a builtin, in its own type)
+    expect(errs('func f(a: u8, m: u8) -> u32 {\n let v0 = 255\n let v1: u32 = max(v0, a - m)\n return v1\n}')).toEqual([])
+    // (a shift of a constant under a builtin is of the type it is used as)
+    expect(errs('func f(m: u8, c: i32) -> bool => m % abs(7 >> c) == 0')).toEqual([])
+  })
+
   test('nested operands are looked at once each: the work grows with the depth, not twice per level', () => {
     const nest = (d: number, f: (s: string) => string, leaf: string) => {
       let s = leaf

@@ -503,6 +503,55 @@ test "sqrt" { assert root(100000000000000000000.0) > 1.0e19 }
       expect(funcWat('func g(a: u8, b: u8) -> u128 => mul_hi(a + b, b)')).toContain('(i64.extend_i32_u (i32.and (i32.add (local.get $a) (local.get $b)) (i32.const 255)))')
       expect(ops('func g(a: u8) -> u32 => sizeof(u64) + a')).toEqual(['i32.add'])
     })
+    test('a builtin operator is one path with the operators: its operands meet as theirs do, in either form', async () => {
+      const src = `func counted(x: u8) -> i64 {
+  let c = 0
+  for i in 300 { c += 1 }
+  return max(c, x)
+}
+func over(x: u8) -> bool {
+  let c = 0
+  for i in 300 { c += 1 }
+  return max(c, x) > 100
+}
+func call_max(a: u8, b: u8) -> u32 => max(a, b + 200)
+func method_max(a: u8, b: u8) -> u32 => a.max(b + 200)
+func call_min(a: u8, b: u8) -> u32 => min(a * b, 1000)
+func method_min(a: u8, b: u8) -> u32 => (a * b).min(1000)
+func call_abs(a: i8) -> i16 => abs(a)
+func method_abs(a: i8) -> i16 => a.abs()
+func call_sqrt(a: f32) -> f64 => sqrt(a * a)
+func method_sqrt(a: f32) -> f64 => (a * a).sqrt()
+func call_sign(a: f32, b: f64) -> f64 => copysign(a * a, b)
+func method_sign(a: f32, b: f64) -> f64 => (a * a).copysign(b)
+func call_round(a: f32) -> f64 => floor(a * a) + ceil(a * a) + trunc(a * a) + nearest(a * a)
+func method_round(a: f32) -> f64 => (a * a).floor() + (a * a).ceil() + (a * a).trunc() + (a * a).nearest()
+func shifted(n: u32) -> i64 => abs(1 << n)
+test "a variable of constants meets the other operand" { assert counted(10) == 44 && !over(10) }
+test "max" { assert call_max(1, 100) == 300 && method_max(1, 100) == 300 }
+test "min" { assert call_min(200, 100) == 1000 && method_min(200, 100) == 1000 }
+test "abs" { assert call_abs(-128) == 128 && method_abs(-128) == 128 }
+test "sqrt" { assert call_sqrt(100000000000000000000.0) == method_sqrt(100000000000000000000.0) && call_sqrt(100000000000000000000.0) > 1.0e19 }
+test "copysign" { assert call_sign(100000000000000000000.0, -1.0) == method_sign(100000000000000000000.0, -1.0) && call_sign(100000000000000000000.0, -1.0) < -1.0e39 }
+test "rounding" { assert call_round(100000000000000000000.0) == method_round(100000000000000000000.0) && call_round(100000000000000000000.0) > 1.0e40 }
+test "a shift of a constant" { assert shifted(40) == 1099511627776 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['a variable of constants meets the other operand', 'max', 'min', 'abs', 'sqrt', 'copysign', 'rounding', 'a shift of a constant'], failed: [] })
+    })
+    test('a use reaches a variable a branch declares, wherever the if is', async () => {
+      const branch = 'if p {\n let j = x + 1\n j\n} else { y }'
+      const src = `func w(v: u32) -> u32 => v
+func added(p: bool, x: u8, y: u16) -> u32 => (${branch}) + 1
+func negated(p: bool, x: u8, y: u16) -> u32 => -(${branch})
+func most(p: bool, x: u8, y: u16) -> u32 => max(1, ${branch})
+func given(p: bool, x: u8, y: u16) -> u32 => w((${branch}) + 1)
+test "added" { assert added(true, 255, 0) == 257 }
+test "negated" { assert negated(true, 255, 0) == 4294967040 }
+test "most" { assert most(true, 255, 0) == 256 }
+test "given" { assert given(true, 255, 0) == 257 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['added', 'negated', 'most', 'given'], failed: [] })
+    })
     test('an if and its branches are a register: each branch flows in, and the use flows back (#485)', () => {
       expect(ops('func g(p: bool, a: u16) -> u32 {\n let v = if p { a } else { 70000 }\n return v\n}')).not.toContain('i64.extend_i32_u')
       expect(ops('func g(p: bool, a: u32, b: u32) -> u64 => if p { a * b } else { b }')).toContain('i64.mul')

@@ -5656,8 +5656,11 @@ class CheckContext {
       // against that type, as a written one's is, and what it is by
       // itself is what flows in
       const named = stmt.pattern.kind === 'IdentPattern' && stmt.pattern.name !== '_' ? stmt.pattern : null
-      const pinned = named && this.looking === 0 ? this.pins?.get(named.span.start) : undefined
-      const peeked = pinned ? this.peek(stmt.value) : null
+      // (in the check that is the body's, a look sees it as written too)
+      const pinned = named && (this.looking === 0 || !this.flow) ? this.pins?.get(named.span.start) : undefined
+      // (what it is alone only says whether it is a number: whatever is
+      // wrong with it is said where it is checked at the type, as written)
+      const peeked = pinned ? this.attempt(stmt.value, () => this.inferExpr(stmt.value)) : null
       const asWritten = pinned && peeked && peeked !== RECOVERY && (plainNumber(this.concretize(peeked)) || isComptimeNumber(unwrap(peeked)))
       if (asWritten) this.flowsInto(stmt.value)
       // (one of no one type is checked as before, and refused again)
@@ -5816,19 +5819,50 @@ class CheckContext {
     if (leaves.typed.some((t) => kind(t.type ?? this.valueOf(t.expr)))) return
     const along = leaves.vars.length > 1 ? leaves.vars.map((u) => u.at) : undefined
     for (const u of leaves.vars) if (!others.includes(u)) u.operands.push({ ...bound, ...(along && { along: along.filter((w) => w !== u.at) }) })
+    // (a variable a branch of an if declares is not in scope yet: the use
+    // reaches it where the branch is checked, `j` in `(if p { let j = x + 1;
+    // j } else { y }) + 1`)
+    if (leaves.unseen.length === 0 || !this.flow) return
+    let pending = this.pendingUses.get(this.flow)
+    if (!pending) this.pendingUses.set(this.flow, (pending = new Map()))
+    for (const name of leaves.unseen) pending.set(name, [...(pending.get(name) ?? []), bound])
   }
 
-  private leavesOf(expr: AST.Expr): { vars: FlowVar[]; lits: FlowBound[]; typed: { type: ResolvedType | null; at: number; expr: AST.Expr }[] } {
+  // The uses of a name a branch declares, said before it is in scope, for
+  // each round (useThrough)
+  private pendingUses = new WeakMap<Flow, Map<AST.Expr, FlowBound[]>>()
+
+  // A name is in scope where it is checked: a use said of it before is its
+  // use (useThrough)
+  private reached(expr: AST.Expr): void {
+    const pending = this.flow && this.looking === 0 && expr.kind === 'IdentExpr' ? this.pendingUses.get(this.flow) : undefined
+    const bounds = pending?.get(expr)
+    // (the name as the scope has it now: what a look read it as is gone)
+    const sym = bounds && this.lookup((expr as AST.IdentExpr).name)
+    const at = sym && this.flow?.of.get(sym)
+    const v = at !== undefined && at !== null ? this.flow?.vars.get(at) : undefined
+    if (!bounds || !v) return
+    v.operands.push(...bounds)
+    pending?.delete(expr)
+  }
+
+  private leavesOf(expr: AST.Expr): { vars: FlowVar[]; lits: FlowBound[]; typed: { type: ResolvedType | null; at: number; expr: AST.Expr }[]; unseen: AST.Expr[] } {
     const vars: FlowVar[] = []
     const lits: FlowBound[] = []
     const typed: { type: ResolvedType | null; at: number; expr: AST.Expr }[] = []
+    // (names not in scope here, declared in a branch of an if: typed by
+    // what they were, and reached by a use where they are declared)
+    const unseen: AST.Expr[] = []
     const walk = (x: AST.Expr): void => {
       const e = ungrouped(x)
       const v = this.flowVarOf(e)
       const tails = e.kind === 'IfExpr' ? branchTails(e) : []
       const method = e.kind === 'CallExpr' ? this.methodCalls.get(e) : undefined
       const call = e.kind !== 'CallExpr' ? null : typeof method === 'object' ? method : e
-      const operands = call && this.operandsOf(call)
+      // (a builtin that is an operator is a register of its operands, as
+      // `+` is; a generic's are those of its type parameter's type)
+      const parts = e.kind === 'CallExpr' ? this.registerParts(e) : null
+      const operands = !parts && call && this.operandsOf(call)
       if (v) {
         if (!vars.includes(v)) vars.push(v)
       } else if (tails.length > 0 && !tails.includes(e)) tails.forEach(walk)
@@ -5843,17 +5877,21 @@ class CheckContext {
         const { elements } = ungrouped(e.object) as AST.TupleExpr
         const part = e.member.kind === 'index' ? elements[e.member.value] : elements.find((a) => a.name === (e.member as { name: string }).name)
         if (part && argValue(part)) walk(argValue(part) as AST.Expr)
-      } else if (operands) {
+      } else if (parts) parts.forEach(walk)
+      else if (operands) {
         for (const arg of operands) if (isNumeric(unwrap(this.exprTypes.get(arg) ?? VOID))) walk(arg)
       } else {
         // (a constant: a literal, or a def of one)
         const constant = (e.kind === 'LiteralExpr' && isComptimeNumber(unwrap(this.inferLiteral(e)))) || (e.kind === 'IdentExpr' && this.isNumberDef(e)) ? this.evalComptimeExpr(e) : null
         if (constant?.kind === 'int' || constant?.kind === 'float') lits.push({ type: constant.kind === 'int' ? comptimeInt(constant.value) : comptimeFloat(constant.value), at: e.span.start })
-        else typed.push({ type: this.exprTypes.get(e) ?? null, at: e.span.start, expr: e })
+        else {
+          if (e.kind === 'IdentExpr' && this.flow && this.looking === 0 && !this.lookup(e.name)) unseen.push(e)
+          typed.push({ type: this.exprTypes.get(e) ?? null, at: e.span.start, expr: e })
+        }
       }
     }
     walk(expr)
-    return { vars, lits, typed }
+    return { vars, lits, typed, unseen }
   }
 
   // The arguments a call's value is of the type of: a builtin's as min or
@@ -7495,6 +7533,7 @@ class CheckContext {
 
   // Infer the type of an expression (bottom-up)
   inferExpr(expr: AST.Expr): ResolvedType {
+    this.reached(expr)
     // `if let` and `??` check the index they are given, or the place it
     // is part of: not an index inside a call, an operator or a literal
     const resolvable = this.insideIfLetCondition
@@ -7582,6 +7621,7 @@ class CheckContext {
   // This allows comptime types to resolve based on context
   // Optional errorContext is prepended to error messages (e.g., "argument 1: ")
   checkExpr(expr: AST.Expr, expected: ResolvedType, errorContext?: string): ResolvedType {
+    this.reached(expr)
     // An inferred variable given at a typed site (checkFuncBody)
     if (this.flow && this.flowOut(expr, expected)) return expected
     // An element of an array literal given at a typed site goes to its
@@ -7606,11 +7646,11 @@ class CheckContext {
   // around it (`((a == b) == c) == d`, `g(a + g(a + ...))`). An
   // expression's parts are where they are, so what they are by themselves
   // is the same throughout.
-  private looks?: { values: Map<AST.Expr, ResolvedType>; ifs: Map<AST.Expr, ResolvedType> }
+  private looks?: { values: Map<AST.Expr, ResolvedType>; ifs: Map<AST.Expr, ResolvedType>; placed: Map<unknown, ResolvedType> }
 
   private withLooks<T>(f: () => T): T {
     if (this.looks) return f()
-    this.looks = { values: new Map(), ifs: new Map() }
+    this.looks = { values: new Map(), ifs: new Map(), placed: new Map() }
     try {
       return f()
     } finally {
@@ -7633,7 +7673,20 @@ class CheckContext {
   private ifLook(expr: AST.IfExpr): ResolvedType {
     const kept = this.looks?.ifs.get(expr)
     if (kept) return kept
-    const type = this.attempt(expr, () => this.checkIfChain(expr))
+    // (what each part of a branch value is there is kept before the look
+    // is taken back)
+    const placed = this.looks?.placed
+    const type = this.attempt(expr, () => {
+      const joined = this.checkIfChain(expr)
+      if (placed) {
+        holdsNode(ifValues(expr), (node) => {
+          const t = this.exprTypes.get(node as AST.Expr)
+          if (t) placed.set(node, t)
+          return false
+        })
+      }
+      return joined
+    })
     this.looks?.ifs.set(expr, type)
     return type
   }
@@ -7777,9 +7830,9 @@ class CheckContext {
     // (an operator's register is of the type of its use, where that holds
     // what flows in: its width is decided before anything is checked at it)
     const regs = this.registerParts(expr) && plainNumber(expected) ? this.registersOf(expr) : null
-    // (where no operand has a type, an if among them is of the type it is
-    // used as, as a constant is: `(if p { 7 } else { 1 << n }) + 1`)
-    const typeless = regs && !regs.typed && isInteger(unwrap(expected)) && [...regs.registers].some((r) => r.kind === 'IfExpr')
+    // (where no operand has a type, the register is of the type it is used
+    // as, as a constant is: `(if p { 7 } else { 1 << n }) + 1`, `abs(1 << n)`)
+    const typeless = regs && !regs.typed && isInteger(unwrap(expected))
     if (regs?.registers.has(expr) && (typeless || (regs.typed && numberWidens(regs.typed, expected) && isFloaty(regs.typed) === isFloaty(expected)))) return this.checkRegister(expr, expected, regs)
     const inferred = this.inferExprInner(expr, true)
     const prefix = errorContext ? `${errorContext}: ` : ''
@@ -9340,8 +9393,8 @@ class CheckContext {
     const fallback = RECOVERY
     const types = checked ?? args.map((arg) => this.inferExpr(arg.value))
     // (an inferred variable among them meets the others, as an operand of
-    // an operator does: `max(best, x)`)
-    if (this.flow && this.looking === 0) {
+    // an operator does: `max(best, x)`; checked as a register, they met)
+    if (this.flow && this.looking === 0 && !checked) {
       for (const [i, arg] of args.entries()) {
         for (const [j, other] of args.entries()) if (i !== j) this.operandBound(arg.value, types[j], other.value)
       }
@@ -9740,7 +9793,7 @@ class CheckContext {
         return { held, constant, float }
       }
       // (a value: what it is by itself)
-      const t = (placed > 0 && this.evalComptimeExpr(x) === null ? this.exprTypes.get(e) : undefined) ?? this.valueOf(x)
+      const t = (placed > 0 && this.evalComptimeExpr(x) === null ? this.looks?.placed.get(e) : undefined) ?? this.valueOf(x)
       const u = unwrap(t)
       regs.own.set(e, t)
       if (isComptimeNumber(u)) return { held: 'none', constant: true, float: u.kind === 'comptime_float' }
@@ -9762,10 +9815,24 @@ class CheckContext {
   // (OPERAND_BUILTINS), written as a call of it with its operands in order
   private registerParts(e: AST.Expr): AST.Expr[] | null {
     const own = registerOperands(e)
-    if (own || e.kind !== 'CallExpr' || e.callee.kind !== 'IdentExpr' || !OPERAND_BUILTINS.has(e.callee.name)) return own
-    const kind = this.lookup(e.callee.name)?.kind
-    if (kind === 'func' || kind === 'generic' || e.args.some((a) => a.name !== null || !a.value)) return null
-    return e.args.length === (BINARY_BUILTINS.has(e.callee.name) ? 2 : 1) ? e.args.map((a) => a.value as AST.Expr) : null
+    if (own || e.kind !== 'CallExpr') return own
+    const call = this.builtinCall(e)
+    if (call?.callee.kind !== 'IdentExpr' || !OPERAND_BUILTINS.has(call.callee.name)) return null
+    const kind = this.lookup(call.callee.name)?.kind
+    if (kind === 'func' || kind === 'generic' || call.args.some((a) => a.name !== null || !a.value)) return null
+    return call.args.length === (BINARY_BUILTINS.has(call.callee.name) ? 2 : 1) ? call.args.map((a) => a.value as AST.Expr) : null
+  }
+
+  // A call of a builtin as written, or the call a method form is
+  // (`a.max(b)` is `max(a, b)`, as a method call is recorded, 4.9)
+  private builtinCall(e: AST.CallExpr): AST.CallExpr | null {
+    if (e.callee.kind === 'IdentExpr') return e
+    if (e.callee.kind !== 'MemberExpr' || e.callee.member.kind !== 'field' || !OPERAND_BUILTINS.has(e.callee.member.name)) return null
+    // (the call is made by a look at it, which says nothing: what is wrong
+    // with it is said where it is checked)
+    if (!this.methodCalls.has(e)) this.attempt(e, () => this.inferExpr(e))
+    const call = this.methodCalls.get(e)
+    return typeof call === 'object' ? call : null
   }
 
   // A register checked at the type it is: its operands at that type, each
@@ -9776,25 +9843,31 @@ class CheckContext {
   // operands is converted where it stands (`(x & 3) + y` with `y: f32`).
   private checkRegister(written: AST.Expr, type: ResolvedType, regs: Registers): ResolvedType {
     const e = ungrouped(written) as AST.UnaryExpr | AST.BinaryExpr | AST.CallExpr
-    let result: ResolvedType = type
-    if (e.kind === 'CallExpr') {
-      const name = (e.callee as AST.IdentExpr).name
-      const args = e.args.map((a) => ({ value: a.value as AST.Expr }))
-      // (a constant operand is one still: a range is kept through it)
-      const types = args.map((a) => {
-        const checked = this.checkOperand(a.value, type, regs, name)
-        const own = regs.own.get(ungrouped(a.value))
-        return own && isComptimeNumber(unwrap(own)) && checked !== RECOVERY ? own : checked
-      })
-      result = types.includes(RECOVERY) ? RECOVERY : this.builtinOperandType(e, name, args, FLOAT_BUILTINS.has(name) ? 'float' : 'numeric', null, types)
-    } else if (e.kind === 'UnaryExpr') result = this.checkOperand(e.operand, type, regs) === RECOVERY ? RECOVERY : type
-    else {
-      const left = this.checkOperand(e.left, type, regs)
-      const right = SHIFT_OPS.has(e.op) ? this.inferExpr(e.right) : this.checkOperand(e.right, type, regs)
-      this.operandBounds(e, regs.own.get(ungrouped(e.left)) ?? left, regs.own.get(ungrouped(e.right)) ?? right)
-      result = left === RECOVERY || right === RECOVERY ? RECOVERY : this.inferBinaryOf(e, left, right)
+    // (a builtin's method form is the call it is: `a.max(b)` is `max(a, b)`)
+    const call = e.kind === 'CallExpr' ? this.builtinCall(e) : null
+    if (call && e.kind === 'CallExpr' && call !== e) this.calls.set(e, call)
+    const name = call ? (call.callee as AST.IdentExpr).name : undefined
+    const parts = this.registerParts(e) ?? []
+    const types = parts.map((part) => this.checkOperand(part, type, regs, name))
+    // (two operands meet each other in their own types, whatever the
+    // register's: a variable of constants takes the other's, `c + x` and
+    // `max(c, x)` alike; a shift's count is no operand)
+    const own = parts.map((part, i) => regs.own.get(ungrouped(part)) ?? types[i])
+    if (parts.length === 2 && this.flow && this.looking === 0) {
+      this.operandBound(parts[0], own[1], parts[1])
+      this.operandBound(parts[1], own[0], parts[0])
     }
-    for (const node of new Set([written, e])) {
+    let result: ResolvedType = type
+    if (types.includes(RECOVERY)) result = RECOVERY
+    else if (call && name) {
+      // (a constant operand is one still: a range is kept through it)
+      const kept = types.map((t, i) => (isComptimeNumber(unwrap(own[i])) ? own[i] : t))
+      result = this.builtinOperandType(call, name, parts.map((value) => ({ value })), FLOAT_BUILTINS.has(name) ? 'float' : 'numeric', null, kept)
+    } else if (e.kind === 'BinaryExpr') {
+      const right = SHIFT_OPS.has(e.op) ? this.inferExpr(e.right) : types[1]
+      result = right === RECOVERY ? RECOVERY : this.inferBinaryOf(e, types[0], right)
+    }
+    for (const node of new Set([written, e, ...(call ? [call] : [])])) {
       this.exprTypes.set(node, result)
       this.coercions.delete(node)
     }

@@ -4030,7 +4030,7 @@ test "a cast says which conversion is meant" {
 
 <!-- spec:end -->
 
-A message about two types names them in this order. For an operator, the left operand, then the right: `mismatched operands for '+': u8 and i8` for `x + y` with `x: u8`, `y: i8`. For the elements of an array literal and the branches of an `if`, the one that does not fit, then the type of those before it: `[1:u8, 2:i8]` is `elements have different types: i8 and u8`, and `if c { y } else { x }` is `branches have different types: u8 and i8`.
+A message about two types names them in this order. For an operator, the left operand, then the right: `mismatched operands for '+': u64 and i8` for `x + y` with `x: u64`, `y: i8`. For the elements of an array literal and the branches of an `if`, the one that does not fit, then the type of those before it: `[1:u8, 2:i8]` is `elements have different types: i8 and u8`, and `if c { y } else { x }` is `branches have different types: u8 and i8`.
 
 #### Explicit Casts
 
