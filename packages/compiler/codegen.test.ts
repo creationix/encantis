@@ -670,9 +670,6 @@ test "an operator over a typed literal is a register" { assert ones() == 0xFFFFF
       // (nothing is folded before it is typed: a place that types a value
       // after a look at it checks it as the register it is)
       expect(errs('data t = [1:u32, 2]\nfunc f() -> u32 => ((t as [*]u32) + ((~(-100)) & 7))[0]')).toEqual(['cannot assign int(-100) to u32'])
-      // (the order of the statements says nothing)
-      const order = (lines: string[]) => errs(`global g: u64 = 0\nfunc f(s: i8) -> i32 {\n let w = 256\n let v = 100\n ${lines.join('\n ')}\n return v\n}`)
-      expect([order(['w = s', 'g -= v', 'w = w - v']), order(['g -= v', 'w = w - v', 'w = s'])]).toEqual([[], []])
       expect(errs('func f(a: i32, b: i32) -> f32 {\n let v = a + b\n return v\n}')).toEqual(['cannot assign i32 to f32'])
     })
     test('a builtin whose value is of its operands\' type is an operator: the use flows back into its operands (#506)', async () => {

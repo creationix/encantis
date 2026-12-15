@@ -16822,11 +16822,11 @@ function solveFlow(all: Iterable<FlowNode>, defaults: (types: ResolvedType[]) =>
     lows: FlowBound[]; ups: FlowBound[]; cap: boolean; refused: boolean
     // (`float`: a float constant flows in, or it is a builtin of floats;
     // `ints`: it is an operator of integers alone)
-    float: boolean; ints: boolean; min?: bigint; max?: bigint; own: bigint[]
+    float: boolean; ints: boolean; min?: bigint; max?: bigint
     // (`lo`: what flows in alone, with no use; `floor`: its constants' default)
     lo: Held; floor: Held; up?: Held; type: Held
   }
-  const regs: Register[] = parts.map((part) => ({ nodes: part, ins: new Map(), outs: new Map(), lows: [], ups: [], cap: false, refused: false, float: false, ints: false, own: [], lo: 'none', floor: 'none', type: 'none' }))
+  const regs: Register[] = parts.map((part) => ({ nodes: part, ins: new Map(), outs: new Map(), lows: [], ups: [], cap: false, refused: false, float: false, ints: false, lo: 'none', floor: 'none', type: 'none' }))
   // What flows into a register (`but`: from another one): the join of it,
   // an integer among floats at the least float that holds it
   const flowing = (r: Register, of: (s: Register) => Held, but?: Register, ...also: Held[]): Held =>
@@ -16855,7 +16855,6 @@ function solveFlow(all: Iterable<FlowNode>, defaults: (types: ResolvedType[]) =>
       }
     }
     // (the constants of a register are those of what it flows into, which holds it)
-    r.own = r.min === undefined ? [] : [r.min, r.max as bigint]
     for (const s of r.ins.keys()) if (s.min !== undefined) [r.min, r.max] = [r.min === undefined || s.min < r.min ? s.min : r.min, r.max === undefined || (s.max as bigint) > r.max ? s.max : r.max]
     r.lo = r.type = flowing(r, (s) => s.lo)
   }
@@ -16872,12 +16871,7 @@ function solveFlow(all: Iterable<FlowNode>, defaults: (types: ResolvedType[]) =>
     const goes = (t: Held) => (isFloaty(t) ? !r.ints : !floats)
     const uses = r.ups.map((b) => ({ type: stripMax(b.type) as Held, at: b.at })).filter((b) => goes(b.type))
     for (const [o, at] of r.outs) {
-      // (one with no use whose constants that does not hold takes their
-      // default, and is no less: `let w = 256; w = s; w = w - v` is no i8
-      // for `v` to meet)
-      const least = flowing(o, (s) => s.type, r, o.floor, o.up ?? 'none')
-      const others = [...o.own, ...[...o.ins.keys()].flatMap((s) => (s === r || s.min === undefined ? [] : [s.min, s.max as bigint]))].map((c) => comptimeInt(c))
-      const apart = o.up === undefined && isIntType(least) && !others.every((c) => typeAssignable(least as ResolvedType, c)) ? heldJoin(least, defaults(others)) : least
+      const apart = flowing(o, (s) => s.type, r, o.floor, o.up ?? 'none')
       if ((typeof apart !== 'string' || apart === 'float') && goes(apart)) uses.push({ type: apart, at })
     }
     // (a cap is of the signedness of what flows in: of constants alone, of
