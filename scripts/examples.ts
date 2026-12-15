@@ -17,13 +17,12 @@ if (!command || !['check', 'all', 'clean'].includes(command)) {
 
 const examplesDir = resolve(import.meta.dir, '../examples')
 
-// The files under examples/ that git tracks. A tracked .wasm is a served
-// build (examples/browser's games, the release build that build.ts writes),
-// not this script's output: it is never overwritten or removed here.
-const tracked = new Set(
-  Bun.spawnSync(['git', 'ls-files', '-z', '--', '.'], { cwd: examplesDir })
-    .stdout.toString().split('\0').filter(Boolean).map((f) => resolve(examplesDir, f)),
-)
+// The .wasm files of examples/browser are the served games, the release build
+// that build.ts writes and that is committed (.gitignore keeps them): never
+// overwritten or removed here. This goes by the path, not by asking git, so
+// that it holds in a copy of the repository without .git too (#518).
+const servedDir = resolve(examplesDir, 'browser')
+const served = (path: string) => path.endsWith('.wasm') && dirname(path) === servedDir
 
 async function findEntryFiles(): Promise<string[]> {
   const entries: string[] = []
@@ -67,7 +66,7 @@ async function findArtifacts(): Promise<string[]> {
       const full = resolve(dir, entry.name)
       if (entry.isDirectory()) {
         await walk(full)
-      } else if ((entry.name.endsWith('.wat') || entry.name.endsWith('.wasm')) && !tracked.has(full)) {
+      } else if ((entry.name.endsWith('.wat') || entry.name.endsWith('.wasm')) && !served(full)) {
         artifacts.push(full)
       }
     }
@@ -147,7 +146,7 @@ for (const entry of entries) {
   const { buffer } = wasmModule.toBinary({})
   wasmModule.destroy()
   const wasmPath = entry.replace(/\.ents$/, '.wasm')
-  if (!tracked.has(wasmPath)) await Bun.write(wasmPath, buffer)
+  if (!served(wasmPath)) await Bun.write(wasmPath, buffer)
 
   console.log(`  ok ${rel} → ${buffer.length} bytes`)
   passed++

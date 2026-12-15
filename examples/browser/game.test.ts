@@ -214,10 +214,17 @@ describe('the served games', () => {
       const cli = join(dir, '../../packages/cli/src/cli.ts')
       const out = join(tmpdir(), `encantis-${game}-${process.pid}.wasm`)
       const proc = Bun.spawnSync([process.execPath, cli, 'wasm', join(dir, `${game}.ents`), '--release', '-o', out])
-      expect(proc.exitCode).toBe(0)
+      // --release never falls back to the unoptimized module: it says what it
+      // optimized, or fails.
+      expect({ exitCode: proc.exitCode, stderr: proc.stderr.toString() }).toMatchObject({
+        exitCode: 0,
+        stderr: expect.stringContaining('Optimized for release'),
+      })
       const built = new Uint8Array(await Bun.file(out).arrayBuffer())
       const served = new Uint8Array(await Bun.file(join(dir, `${game}.wasm`)).arrayBuffer())
-      expect(Buffer.compare(served, built)).toBe(0)
+      // A served file of another size names the likely cause: the
+      // unoptimized module is larger (scripts/examples.ts once wrote it, #518).
+      expect({ bytes: served.length, same: Buffer.compare(served, built) === 0 }).toEqual({ bytes: built.length, same: true })
     }, 60_000)
   }
 })
