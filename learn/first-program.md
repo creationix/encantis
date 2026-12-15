@@ -105,10 +105,17 @@ encantis compile vowels.ents
       (local.set $__for_left_169 (i32.sub (local.get $__for_left_169) (i32.const 1)))
       (br $next)))
   (local.get $n))
-(export "vowels" (func $vowels))
+(func $vowels%entry (param i32) (param i32) (result i32)
+  (if (i32.or
+        (i32.and (i32.eqz (local.get 0)) (i32.ne (local.get 1) (i32.const 0)))
+        (i64.gt_u (i64.add (i64.extend_i32_u (local.get 0)) (i64.extend_i32_u (local.get 1)))
+                  (i64.shl (i64.extend_i32_u (memory.size)) (i64.const 16))))
+    (then (unreachable)))
+  (call $vowels (local.get 0) (local.get 1)))
+(export "vowels" (func $vowels%entry))
 ```
 
-The slice became two parameters, its address and its length, and the `for` walks a pointer along the bytes until none are left. `n` is a local, returned at the end. `is_vowel` is a plain call, and the test isn't in the module at all. There's no allocator, runtime or startup code, because the program didn't ask for any. For the binary, use `encantis wasm vowels.ents -o vowels.wasm`, and add `--release` to optimize it for size.
+The slice became two parameters, its address and its length, and the `for` walks a pointer along the bytes until none are left. `n` is a local, returned at the end. `is_vowel` is a plain call, and the test isn't in the module at all. The host calls `vowels` through `vowels%entry`, which checks once that the slice it was given lies in memory, and isn't at address 0 with bytes in it, before the loop trusts it. There's no allocator, runtime or startup code, because the program didn't ask for any. For the binary, use `encantis wasm vowels.ents -o vowels.wasm`, and add `--release` to optimize it for size.
 
 That's the idea of Encantis: you can read the cost of each line from the line itself. The rest of this guide is the language that makes that comfortable.
 

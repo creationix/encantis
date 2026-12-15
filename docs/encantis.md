@@ -182,7 +182,7 @@ test "the first line is skipped" {
 
 An identifier (a name) starts with a lowercase ASCII letter `a`–`z` and goes on with ASCII letters, digits and `_`. It names a variable, a parameter, a function, a field, a `def`, a `data` block or a global: `count`, `prime32_1`, `merge_round64`, `my_var_2`, `x2`.
 
-- A name never starts with `_`, a digit or an uppercase letter: `_count`, `2x` and `Count` are not names (`Count` is a type name, [1.3](#13-type-identifiers)). `_` alone is not a name either: it is the length left to the compiler in `[_]T`, and a part of a binding or variant pattern, or a loop variable, that binds nothing ([6.4](#64-let-destructuring)).
+- A name never starts with `_`, a digit or an uppercase letter: `_count`, `2x` and `Count` are not names (`Count` is a type name, [1.3](#13-type-identifiers)). `_` alone is not a name either: it is a part of a binding or variant pattern, or a loop variable, that binds nothing ([6.4](#64-let-destructuring)).
 - A `-` is never part of a name: `n-1` is `n` minus 1, with or without spaces, and the formatter prints every binary `-` with them.
 - Names are ASCII: another letter in a name is a syntax error where it stands (`let größe = 1`, at the `ö`). A wasm name is ASCII, and so is a name of the module's exports and imports.
 - A keyword is reserved only as a whole word: `if_x`, `memory_size`, `true_ish` and `format` are names ([1.4](#14-reserved-keywords)). The names of the primitive types (`u8`, `i32`, `f64`, `bool`, …) and of the builtins (`max`, `sqrt`, …) are not reserved, though naming a variable `u8` only confuses its reader.
@@ -7443,7 +7443,7 @@ Compound assignment combines an operation with assignment, on any target:
 | `x <<<= n` | `x = x <<< n` |
 | `x >>>= n` | `x = x >>> n` |
 
-The target is evaluated once, so `xs[next()] += 1` calls `next` one time. The result goes back into `x`, so `n` widens to the type of `x`, never the other way: with `total: u32` and `small: u8`, `total += small` is fine and `small += total` is an error (`cannot assign u32 to u8`): write `small += total as u8`. A shift count (`x <<= n`) can be any integer type, and the shift keeps `x`'s type: with `s: u8` and `n: u32`, `s <<= n` shifts and keeps the low 8 bits, while `s = s << n` is `cannot assign u32 to u8`, since `s << n` is a `u32` ([4.2](#42-bitwise-operators)). A pointer takes `+=` and `-=` of a byte count ([4.6](#46-pointer-operations)). `+|=`, `-|=` and `*|=` assign the result of the saturating operators ([4.1](#41-arithmetic-operators)): with `level: u8` of 250, `level +|= 10` leaves 255.
+The target is evaluated once, so `xs[next()] += 1` calls `next` one time. The result goes back into `x`, so `n` widens to the type of `x`, never the other way: with `total: u32` and `small: u8`, `total += small` is fine and `small += total` is an error (`cannot assign u32 to u8`): write `small += total as u8`. A shift count (`x <<= n`) can be any integer type, and the shift keeps `x`'s type: with `s: u8` and `n: u32`, `s <<= n` shifts and keeps the low 8 bits, as `s = s << n` does, since `s << n` is a `u8` ([4.2](#42-bitwise-operators)). A many-pointer takes `+=` and `-=` of a count of elements ([4.6](#46-pointer-operations)).
 
 The result has to fit a range `x`'s type carries ([Ranged Integers](#ranged-integers)), as in the plain `x = x op n`: with `let i = k & 15` (a `u32#16`), `i &= 7`, `i >>= 1` and `i %= 9` keep it, while `i += 1` and `i *= 3` give a range past it (`cannot assign u32#17 to u32#16 (the result of '+=')`, `cannot assign u32#46 to u32#16 (the result of '*=')`), and `i -= 1`, `i <<= 1`, `i /= 2`, `i |= 1` and `i ^= 1` give a plain `u32` (`cannot assign u32 to u32#16 (the result of '-=')`): all are errors, since `buf[i]` on a `*[16]u8` is proven by the range. With a variable `n`, `i += n` is refused at `n` (`cannot assign u32 to u32#16`). Either way `i` keeps the range it is declared with: after `i &= 7` it is still a `u32#16` ([Ranged Integers](#ranged-integers)). Only a constant `n` gives the result a range; to step a ranged index, bring it back into range (`i = (i + 1) & 15`) or keep it in a plain `u32`.
 
@@ -7968,7 +7968,7 @@ test "if let unwraps an optional pointer" {
 
 <!-- spec:end -->
 
-`if let` takes an expression that gives an optional (`?*T`, `?[]T`, `?Host`) or an index or range that would give one. On a many-pointer, which has no length, there is nothing to check, and `if let` and `??` are errors (see [Element Addresses and Writes](#element-addresses-and-writes)).
+`if let` takes an expression that gives an optional (`?*T`, `?[]T`) or an index or range that would give one. On a many-pointer, which has no length, there is nothing to check, and `if let` and `??` are errors (see [Element Addresses and Writes](#element-addresses-and-writes)).
 
 <!-- spec:begin compile -->
 
@@ -12886,6 +12886,7 @@ Encantis provides built-in functions that map directly to WASM instructions. The
 | `mul_hi` | two `u64` | `u64` | [10.2](#102-integer-builtins) |
 | `sizeof(T)` | a type | `u32` | [10.4](#104-sizes) |
 | `view(T, p)` | a type of numbers, and a pointer or a slice | the memory of `p` seen as `T`s | [10.5](#105-memory-views) |
+| `cstr_len(z)`, `cstr(z)` | a `*[!]T` | `u32`, the number of elements before its zero; the `[]T` of them | [2.5](#25-pointer-types) |
 
 A call with another number of operands is an error that says how many it takes (`abs expects 1 argument, got 2`).
 

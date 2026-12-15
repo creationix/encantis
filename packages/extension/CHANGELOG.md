@@ -1,11 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
+0.7 changes the language a great deal: forms removed, null pointers, nested arrays, type parameter classes and how types are inferred. [The 0.7 devlog post](https://encantis.revision.site/devlog/0.7.md) lists every change, with a breaking changes list to migrate by. In the editor:
+
+- Inlay hints show every type the compiler works out: a `let`'s, and now also a name a pattern takes by field, the names of `if let` and `elif let`, and an untyped `global` or `data`. Each is the type you could write there, and the program means the same with it written. Hover shows the same type, by the names its module gives it (`let p: Point`, `*mut Vec(Pt)`).
+- Hover, Go to Definition, references and rename work inside a generic that nothing calls, and Go to Definition works on struct fields and on an import's path.
+- Hover on a field reads `p.q: i32`, the outline shows struct fields with their types, and a banner comment (`// --- ... ---`) is no longer taken for a doc comment.
+- A request made while a file is being checked waits for the check rather than answering nothing. Files that aren't open are re-read when they change on disk, and a file reached through a link is one module.
+- Workspace symbols list each symbol once.
+- Highlighting and completion follow the language: `none`, `extern` and the type parameter classes are coloured, and the removed keywords and builtins are no longer offered.
 - Breaking: a name is one function. Two functions of one name, whatever their parameters, are an error at the second (`'hash' is already declared`). Give each its own name (`hash_u32`, `hash_bytes`), and pass the one a generic needs as a comptime function parameter.
-- Breaking: the sets and maps of `lib/` are made with the key's hash and equality, which are part of their type: `hashset(u32, 4, hash_u32, eq_u32)` is a `*mut Set(u32, hash_u32, eq_u32)`, `map(Cell, u32, 4, hash_cell, eq_cell)` a `*mut Map(Cell, u32, hash_cell, eq_cell)`, and `s.add(k)`, `m.lookup(k)` find them there. A set or map cannot be used with another pair. `set.ents` names its functions `hash_u32`, `eq_u32`, ..., `hash_bytes`, `eq_bytes`, `hash_words`, `eq_words` (the names it exports them under are unchanged). A call in a generic's body is no longer looked up in the module that uses the generic.
-- A generic type can take comptime function parameters, `func Set(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type`. Two applications given other functions are two types. A generic function whose parameter is of such a type, `s: *mut Set(K, hash, eq)`, finds `hash` and `eq` in the argument's type: they are left out of the call with the type arguments.
-- Breaking: `if comptime` and `elif comptime` are gone, a syntax error again. `comptime` begins no expression.
+- Breaking: the sets and maps of `lib/` are made with the key's hash and equality, which are part of their type: `hashset(u32, 4, hash_u32, eq_u32)` is a `*mut Set(u32, hash_u32, eq_u32)`, `map(Cell, u32, 4, hash_cell, eq_cell)` a `*mut Map(Cell, u32, hash_cell, eq_cell)`, and `s.add(k)`, `m.lookup(k)` find them there.
+- Breaking: `if comptime` and `elif comptime` are gone.
 
 ## 0.6.0
 
