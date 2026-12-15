@@ -438,7 +438,7 @@ test "typed" { assert typed(4) && typed(3) == false }
 `
       expect(await runTestsOfSource(src)).toEqual({ ran: ['grouped', 'cast', 'annotated', 'wide', 'float', 'constant', 'typed'], failed: [] })
     })
-    test('a float use reaches no integer through a variable: the integer is converted where it goes to the float', async () => {
+    test('a float use reaches no integer, through a variable or a compound assignment: the integer is converted where it goes to the float', async () => {
       const src = `func through(a: u8, b: u8) -> f64 {\n let v = a\n let s = v + b\n return s\n}
 func halved(a: u8) -> f64 {\n let v0 = a\n let v1 = v0 / 2\n return v1\n}
 func beside(a: u8, b: u8) -> f64 {\n let v = a\n let s = v + b\n let k: u8 = v\n return s\n}
@@ -448,7 +448,7 @@ test "through" { assert through(255, 255) == 254 }
 test "halved" { assert halved(255) == 127 }
 test "beside" { assert beside(255, 255) == 254 }
 test "ratio" { assert ratio(8, 4) == 4 }
-test "moved" { assert moved(255, 255) == 510 }
+test "moved" { assert moved(255, 255) == 254 }
 `
       expect(await runTestsOfSource(src)).toEqual({ ran: ['through', 'halved', 'beside', 'ratio', 'moved'], failed: [] })
     })
@@ -494,10 +494,10 @@ test "compared" { assert compared(1) == 70001 }
 `
       expect(await runTestsOfSource(src)).toEqual({ ran: ['expanded', 'compound', 'compared'], failed: [] })
     })
-    test('a builtin\'s method form fixes its receiver where it stands, as any method call does', async () => {
+    test('a builtin\'s method form is the call it is: a use reaches its receiver', async () => {
       const src = `func method(x: u8) -> u64 {\n let v = x\n let z = v.abs() == 0\n v += 1\n return v\n}
 func called(x: u8) -> u64 {\n let v = x\n let z = abs(v) == 0\n v += 1\n return v\n}
-test "method" { assert method(255) == 0 }
+test "method" { assert method(255) == 256 }
 test "called" { assert called(255) == 256 }
 `
       expect(await runTestsOfSource(src)).toEqual({ ran: ['method', 'called'], failed: [] })
@@ -541,14 +541,14 @@ test "named" { assert named() == -4294967296 }
       expect(await runTestsOfSource(src)).toEqual({ ran: ['least', 'most', 'shifted', 'product', 'named'], failed: [] })
       expect(typecheck(parse('func f(m: u8) -> u8 => min(1, -1) + m').module as AST.Module).errors.map((e) => e.message)).toEqual(['min: cannot assign int(-1) to u8'])
     })
-    test('a method call fixes its receiver whatever its value goes to', async () => {
+    test('a method call is the call it is, whatever its value goes to', async () => {
       const src = `func untyped(x: u8) -> u64 {\n let v = x\n v += 1\n let r = v.abs()\n return r\n}
 func typed(x: u8) -> u64 {\n let v = x\n v += 1\n let r: u64 = v.abs()\n return r\n}
 func returned(x: u8) -> u64 {\n let v = x\n v += 1\n return v.abs()\n}
 func called(x: u8) -> u64 {\n let v = x\n v += 1\n let r = abs(v)\n return r\n}
-test "untyped" { assert untyped(255) == 0 }
-test "typed" { assert typed(255) == 0 }
-test "returned" { assert returned(255) == 0 }
+test "untyped" { assert untyped(255) == 256 }
+test "typed" { assert typed(255) == 256 }
+test "returned" { assert returned(255) == 256 }
 test "called" { assert called(255) == 256 }
 `
       expect(await runTestsOfSource(src)).toEqual({ ran: ['untyped', 'typed', 'returned', 'called'], failed: [] })
@@ -659,7 +659,7 @@ func method_sign(a: f32, b: f64) -> f64 => (a * a).copysign(b)
 func call_round(a: f32) -> f64 => floor(a * a) + ceil(a * a) + trunc(a * a) + nearest(a * a)
 func method_round(a: f32) -> f64 => (a * a).floor() + (a * a).ceil() + (a * a).trunc() + (a * a).nearest()
 func shifted(n: u32) -> i64 => abs(1 << n)
-test "a variable of constants meets the other operand" { assert counted(10) == 44 && !over(10) }
+test "a variable of constants meets the other operand" { assert counted(10) == 300 && !over(10) }
 test "max" { assert call_max(1, 100) == 300 && method_max(1, 100) == 300 }
 test "min" { assert call_min(200, 100) == 1000 && method_min(200, 100) == 1000 }
 test "abs" { assert call_abs(-128) == 128 && method_abs(-128) == 128 }
@@ -3632,7 +3632,7 @@ describe('builtin codegen', () => {
         .toBe('(select (local.get $x) (i64.extend_i32_u (i32.const 4)) (i64.gt_s (local.get $x) (i64.extend_i32_u (i32.const 4))))')
       expect(body('func f(x: f64, p: *[4]i32) -> f64 => min(p.len, x)')).toBe('(f64.min (f64.convert_i32_u (i32.const 4)) (local.get $x))')
       // abs of a u32 is the u32 itself
-      expect(body('func f(p: *[4]i32) -> i64 => abs(p.len)')).toBe('(i64.extend_i32_u (i32.const 4))')
+      expect(body('func f(p: *[4]i32) -> u32 => abs(p.len)')).toBe('(i32.const 4)')
     })
 
     test('the literal branches of an if operand take its type, and its branches are widened, as an operator\'s are', () => {
