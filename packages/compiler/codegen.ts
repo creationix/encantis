@@ -1349,7 +1349,13 @@ function widenToWide(wat: string, fromType: ResolvedType | undefined, toParts: n
 // The type of the value exprToWat leaves on the stack: the expression's own,
 // or the one the checker widens it to where it's used.
 function valueType(expr: AST.Expr, ctx: CodegenContext): ResolvedType | undefined {
-  return ctx.coercions.get(expr) ?? cellOf(expr, ctx) ?? lookupExprType(expr, ctx)
+  const own = ctx.coercions.get(expr) ?? cellOf(expr, ctx)
+  if (own) return own
+  // (a group's value, and a number's under its type, is what is in it,
+  // converted where it stands: `(a) < t`, `(7:u32) <= h + h`)
+  const annotated = expr.kind === 'AnnotationExpr' ? lookupExprType(expr, ctx) : undefined
+  const inner = annotated && (isInteger(unwrap(annotated)) || isFloat(unwrap(annotated))) ? (expr as AST.AnnotationExpr).expr : ungroup(expr)
+  return inner !== expr ? valueType(inner, ctx) : lookupExprType(expr, ctx)
 }
 
 // The pointer a `mut` literal laid out in a cell is, in parentheses or with

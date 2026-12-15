@@ -420,6 +420,70 @@ test "added" { assert added(255) == 555 }
       expect(funcWat('func g(x: u8, y: f32) -> f64 => (x & 3) + y')).not.toContain('f64.and')
       expect(await runTestsOfSource(src)).toEqual({ ran: ['mixed', 'typed', 'branches', 'shifted', 'added'], failed: [] })
     })
+    test('an operand of a comparison is converted however it is written: in parentheses, cast, or a constant of a type', async () => {
+      const src = `func grouped(a: u8, t: i16) -> bool => (a) < t
+func cast(a: u8, t: i16) -> bool => (a as u8) < t
+func annotated(a: u8, t: i16) -> bool => (a:u8) < t
+func wide(d: u32, e: i64) -> bool => (d) < e
+func float(a: u8, y: f64) -> bool => (a as u8) < y
+func constant(h: u64) -> bool => (7 as u32) <= h + h
+func typed(h: u64) -> bool => 7:u32 <= h + h
+test "grouped" { assert grouped(200, -1) == false }
+test "cast" { assert cast(200, -1) == false }
+test "annotated" { assert annotated(200, -1) == false }
+test "wide" { assert wide(200, -1) == false }
+test "float" { assert float(200, -1.5) == false }
+test "constant" { assert constant(4) && constant(3) == false }
+test "typed" { assert typed(4) && typed(3) == false }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['grouped', 'cast', 'annotated', 'wide', 'float', 'constant', 'typed'], failed: [] })
+    })
+    test('a float use reaches no integer through a variable: the integer is converted where it goes to the float', async () => {
+      const src = `func through(a: u8, b: u8) -> f64 {\n let v = a\n let s = v + b\n return s\n}
+func halved(a: u8) -> f64 {\n let v0 = a\n let v1 = v0 / 2\n return v1\n}
+func beside(a: u8, b: u8) -> f64 {\n let v = a\n let s = v + b\n let k: u8 = v\n return s\n}
+func ratio(x: f32, s: i8) -> f32 {\n let v0 = 2\n return x / (s / v0)\n}
+func moved(a: u8, b: u8) -> f64 {\n let v = a\n let s = v\n s += b\n return s\n}
+test "through" { assert through(255, 255) == 254 }
+test "halved" { assert halved(255) == 127 }
+test "beside" { assert beside(255, 255) == 254 }
+test "ratio" { assert ratio(8, 4) == 4 }
+test "moved" { assert moved(255, 255) == 510 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['through', 'halved', 'beside', 'ratio', 'moved'], failed: [] })
+    })
+    test('an if is a register of its branches, in an operator and by itself, a cast its boundary outward', async () => {
+      const src = `func id(comptime T: type, v: T) -> T => v
+func shifted(p: bool, a: u8) -> u32 => (if p { 7 } else { 200 << a }) + 1
+func added(p: bool, a: u8, d: u32) -> u32 => d + (if p { 7 } else { 1 << a })
+func joined(p: bool, m: u8, s: i8) -> i16 => (if p { m } else { s }) + 1
+func wider(p: bool, a: u8) -> u32 => (if p { a } else { 70000 }) + 1
+func cast(p: bool, a: u8, b: u16) -> u32 => (if p { ~a } else { b }) as u32
+func given(p: bool, a: u8, b: u16) -> u32 => id(if p { ~a } else { b })
+func named(p: bool, a: u8, b: u16) -> u32 {\n let v = if p { ~a } else { b }\n return v as u32\n}
+func compared(p: bool, a: u8, b: u16) -> bool => (if p { ~a } else { b }) > 255
+func held(p: bool, m: u8) -> bool => (if p { -2 } else { m }) > 0
+func used(c: i32, m: u8) -> i32 => ((if c <= 100 { m } else { 70000 }) <<< 6):i32
+test "shifted" { assert shifted(false, 8) == 51201 }
+test "added" { assert added(false, 20, 1) == 1048577 }
+test "joined" { assert joined(true, 200, 0) == 201 && joined(false, 0, -5) == -4 }
+test "wider" { assert wider(false, 0) == 70001 }
+test "cast" { assert cast(true, 0, 0) == 65535 }
+test "given" { assert given(true, 0, 0) == 65535 }
+test "named" { assert named(true, 0, 0) == 65535 }
+test "compared" { assert compared(true, 0, 0) }
+test "held" { assert held(true, 0) == false && held(false, 1) }
+test "used" { assert used(200, 0) == 4480000 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['shifted', 'added', 'joined', 'wider', 'cast', 'given', 'named', 'compared', 'held', 'used'], failed: [] })
+    })
+    test('a pointer\'s offset is a bound: it caps a variable at 32 bits', async () => {
+      const src = `data words = [10:u32, 20, 30, 40]
+func moved(a: u8, e: i64) -> i64 {\n let p = words as [*]u32\n let k = a\n p += k\n return e + k + p[0]\n}
+test "moved" { assert moved(2, 5) == 37 }
+`
+      expect(await runTestsOfSource(src)).toEqual({ ran: ['moved'], failed: [] })
+    })
     test('an if and its branches are a register: each branch flows in, and the use flows back (#485)', () => {
       expect(ops('func g(p: bool, a: u16) -> u32 {\n let v = if p { a } else { 70000 }\n return v\n}')).not.toContain('i64.extend_i32_u')
       expect(ops('func g(p: bool, a: u32, b: u32) -> u64 => if p { a * b } else { b }')).toContain('i64.mul')

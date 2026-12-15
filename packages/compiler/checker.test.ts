@@ -2500,6 +2500,12 @@ describe('operand types', () => {
     expect(errs(`func f(p: []u8, a: i32, b: u32) -> []u8 => p[(a + b)..]`)).toEqual(["'a + b' needs i64 to hold i32 and u32, but a range bound is at most 32 bits: cast one of them"])
     expect(errs(`func f(a: i32, b: u32) { for i in a * b {} }`)).toEqual(["'a * b' needs i64 to hold i32 and u32, but a loop count is at most 32 bits: cast one of them"])
     expect(errs(`func f(p: [*]i32, a: i32, b: u32) -> i32 => p[a + (b as i32)]`)).toEqual([])
+    // (and so is a pointer's offset, p + n, p - n, p += n, p -= n)
+    expect(errs(`func f(p: [*]u32, x: u32, y: i32) -> u32 => (p + (x + y))[0]`)).toEqual(["'x + y' needs i64 to hold u32 and i32, but an offset is at most 32 bits: cast one of them"])
+    expect(errs(`func f(p: [*]u32, x: u32, y: i32) -> u32 {\n let q = p\n q -= x + y\n return q[0]\n}`)).toEqual(["'x + y' needs i64 to hold u32 and i32, but an offset is at most 32 bits: cast one of them"])
+    // (an offset caps a variable at 32 bits, as an index does: k is no i64)
+    const offset = `func f(p: [*]u32, a: u8, e: i64) -> i64 {\n let q = p\n let k = a\n q += k\n return e + k + q[0]\n}`
+    expect(typeAt(checkModule(offset), offset.indexOf('let k') + 4)).toBe('u32')
   })
 
   test('casts convert between numbers, bools and addresses', () => {
