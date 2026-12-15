@@ -16981,11 +16981,12 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // The meet of its sites, where its constants fit it ('top': no type fits
   // them all); of caps alone, a bound that is no type of its own
   const capped = new Set(vars.filter((v) => (ups.get(v.at) as FlowBound[]).every((s) => s.cap)).map((v) => v.at))
-  // (a cap is of the signedness of what the variable holds, not of what it
-  // was taken for when the cap was met: `i = i - n` with a u32 is an index)
-  const metOf = (v: FlowVar, low: Held = 'none'): Held | undefined => {
-    const cap = isIntType(low) ? primitive(heldName(low)[0] === 'i' ? 'i32' : 'u32') : null
-    const met = (ups.get(v.at) as FlowBound[]).reduce<Held>((m, s) => heldMeet(m, (s.cap && cap) || stripMax(s.type)), 'top')
+  // (`signs`: a cap is of the signedness of what the variable holds, not of
+  // what it was taken for when the cap was met; with none yet, no cap is
+  // met: see where they are set)
+  let signs: Map<number, PrimitiveRT> | null = null
+  const metOf = (v: FlowVar): Held | undefined => {
+    const met = (ups.get(v.at) as FlowBound[]).reduce<Held>((m, s) => (s.cap && !signs ? m : heldMeet(m, (s.cap && signs?.get(v.at)) || stripMax(s.type))), 'top')
     return met === 'top' || (typeof met !== 'string' && !fits(v.lits, met)) ? undefined : typeof met === 'string' ? 'top' : met
   }
   const meets = new Map(vars.map((v) => [v.at, metOf(v)]))
@@ -16997,7 +16998,8 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   const float = (v: FlowVar) =>
     [...v.lits, ...v.lows, ...(v.terms ?? []).flatMap((t) => [...t.types, ...(t.float ? [t.float] : [])]), ...[receivers?.get(v.at) ?? []].flat().map((type) => ({ type }))].some((b) => isFloaty(heldOf(b.type))) || isFloaty(meets.get(v.at) ?? 'none')
   const inputs = (v: FlowVar) => varsOf(inputVars(v))
-  const held = new Map([...reaching(float, inputs)].map((at) => [at, 'float' as Held]))
+  const floating = [...reaching(float, inputs)]
+  const held = new Map(floating.map((at) => [at, 'float' as Held]))
   const value = (at: number): Held => held.get(at) ?? 'none'
   const shown = (h: Held, at: number): FlowBound => ({ type: h === 'float' ? primitive('f64') : typeof h === 'string' ? RECOVERY : h, at })
   // Two inputs that have no one type, the first by kind and position (a
@@ -17061,38 +17063,53 @@ function solveFlow(flow: Flow, defaults: (types: ResolvedType[]) => ResolvedType
   // where its method call stands)
   const chosen = (v: FlowVar, low = lowOf(v), met = meets.get(v.at), receiver = receivers?.get(v.at)): Held =>
     receiver ? heldOf(receiver) : met === undefined ? low : fitsIn(low, met) ? (capped.has(v.at) ? low : met) : heldJoin(low, met)
-  for (let changed = true; changed; ) {
-    changed = false
-    for (const v of vars) {
-      const low = lowOf(v)
-      meets.set(v.at, metOf(v, low))
-      const next = heldJoin(value(v.at), chosen(v, low))
-      changed ||= heldName(next) !== heldName(value(v.at))
-      held.set(v.at, next)
-    }
-    // Then, as a default is, the least integer type above what it holds
-    // that holds its constants by their values (300 and a u8 are a u16)
-    const defaulted = new Map<number, Held>()
-    for (const v of changed ? [] : vars) {
-      const h = value(v.at)
-      // (where none does, the constant is refused where it is, as written)
-      // (but a branch of an if takes its default type, where that holds
-      // the rest, as in an if alone: `if p { m } else { 300 }` with a u8 is
-      // an i32)
-      const odd = isIntType(h) ? v.lits.filter((l) => l.branch && !typeAssignable(h as ResolvedType, l.type)).map((l) => ({ type: l.type, own: defaults([l.type]) })) : []
-      const holding = odd.length > 0 ? odd.reduce<Held>((t, l) => (heldBelow(t, l.own) && typeAssignable(l.own, l.type) ? l.own : 'top'), h) : isIntType(h) && !fits(v.lits, h as ResolvedType) ? LEAST_INTS.find((t) => heldBelow(h, t) && fits(v.lits, t)) : undefined
-      if (holding) {
-        defaulted.set(v.at, holding)
-        changed = true
-        continue
+  const settle = () => {
+    for (let changed = true; changed; ) {
+      changed = false
+      for (const v of vars) {
+        const next = heldJoin(value(v.at), chosen(v))
+        changed ||= heldName(next) !== heldName(value(v.at))
+        held.set(v.at, next)
       }
-      if (h === 'top' || typeof h !== 'string') continue
-      const constants = constantsOf(v).sort((x, y) => Number(unwrap(y).kind === 'comptime_float') - Number(unwrap(x).kind === 'comptime_float'))
-      if (h !== 'float' && constants.length === 0) continue
-      defaulted.set(v.at, h === 'float' ? primitive('f64') : defaults(constants))
-      changed = true
+      // Then, as a default is, the least integer type above what it holds
+      // that holds its constants by their values (300 and a u8 are a u16)
+      const defaulted = new Map<number, Held>()
+      for (const v of changed ? [] : vars) {
+        const h = value(v.at)
+        // (where none does, the constant is refused where it is, as written)
+        // (but a branch of an if takes its default type, where that holds
+        // the rest, as in an if alone: `if p { m } else { 300 }` with a u8 is
+        // an i32)
+        const odd = isIntType(h) ? v.lits.filter((l) => l.branch && !typeAssignable(h as ResolvedType, l.type)).map((l) => ({ type: l.type, own: defaults([l.type]) })) : []
+        const holding = odd.length > 0 ? odd.reduce<Held>((t, l) => (heldBelow(t, l.own) && typeAssignable(l.own, l.type) ? l.own : 'top'), h) : isIntType(h) && !fits(v.lits, h as ResolvedType) ? LEAST_INTS.find((t) => heldBelow(h, t) && fits(v.lits, t)) : undefined
+        if (holding) {
+          defaulted.set(v.at, holding)
+          changed = true
+          continue
+        }
+        if (h === 'top' || typeof h !== 'string') continue
+        const constants = constantsOf(v).sort((x, y) => Number(unwrap(y).kind === 'comptime_float') - Number(unwrap(x).kind === 'comptime_float'))
+        if (h !== 'float' && constants.length === 0) continue
+        defaulted.set(v.at, h === 'float' ? primitive('f64') : defaults(constants))
+        changed = true
+      }
+      for (const [at, d] of defaulted) held.set(at, heldJoin(value(at), d))
     }
-    for (const [at, d] of defaulted) held.set(at, heldJoin(value(at), d))
+  }
+  settle()
+  // A cap is 32 bits of the signedness of what the variable holds: `let i =
+  // 7; i = i - n; xs[i]` with a u32 is a u32 index. What it holds is known
+  // once all is solved with no cap, so all is then solved once more, with
+  // each cap of that signedness (of a variable of constants, that of the
+  // type it has with no cap): nothing depends on the order the variables
+  // are in, or on what one was taken for when its cap was met.
+  if (vars.some((v) => v.ups.some((s) => s.cap))) {
+    const own = vars.map((v) => [v.at, [lowOf(v), value(v.at)].find(isIntType)] as const)
+    signs = new Map(own.flatMap(([at, h]) => (h ? [[at, primitive(heldName(h)[0] === 'i' ? 'i32' : 'u32')] as const] : [])))
+    held.clear()
+    for (const at of floating) held.set(at, 'float')
+    for (const v of vars) meets.set(v.at, metOf(v))
+    settle()
   }
   // Said of each: its sites, which no one type fits, or its own inputs,
   // which have no one type. A refused value is said where it is.
