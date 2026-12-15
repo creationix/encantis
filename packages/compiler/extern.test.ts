@@ -228,6 +228,23 @@ export func aligned() -> u32 => apply(*E, take, alone) % 4`,
     expect(() => (exports.inside as () => number)()).toThrow()
   })
 
+  test('a slice a host function gives back through a generic of another module is checked (#451)', async () => {
+    let given = [8, 4]
+    const exports = await program({
+      'lib.ents': 'export func call(comptime cb: () -> []u32) -> u32 => cb().len',
+      'main.ents': `memory 1
+import "./lib" "call" func call(comptime cb: () -> []u32) -> u32
+import "host" "get" func get() -> []u32
+export func direct() -> u32 => get().len
+export func through() -> u32 => call(get)`,
+    }, { get: () => given })
+    const [direct, through] = [exports.direct as () => number, exports.through as () => number]
+    expect([direct(), through()]).toEqual([4, 4])
+    given = [0xFFF0, 5]
+    expect(() => direct()).toThrow()
+    expect(() => through()).toThrow()
+  })
+
   test('a pointer to an extern struct in a struct given to the host is checked', async () => {
     const exports = await program({
       'main.ents': `type E = extern (a: u8, b: u32)
@@ -283,12 +300,12 @@ export func wide() -> u32 => take(Wide(9))`,
     expect((exports.wide as () => number)()).toBe(5)
   })
 
-  test('a ?*E none is not checked, whatever its address word holds', async () => {
+  test('a ?*E none goes to the host as 0, and is not checked', async () => {
     const exports = await program({
       'main.ents': `type E = extern (x: u32)
 import "host" "take" func take(p: ?*E) -> u32
 export func f(at: u32) -> u32 => take(none) + take(at as *E)`,
-    }, { take: (p: number, flag: number) => (flag ? p : 1) })
+    }, { take: (p: number) => p || 1 })
     expect((exports.f as (at: number) => number)(8)).toBe(9)
     expect(() => (exports.f as (at: number) => number)(9)).toThrow()
   })

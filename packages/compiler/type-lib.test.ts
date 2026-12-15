@@ -26,8 +26,7 @@ describe('parseType', () => {
     }
   })
 
-  test('parses counted and terminated arrays as they are written', () => {
-    expect(typeToString(parseType('*[#]u32'))).toBe('*[#]u32')
+  test('parses terminated arrays as they are written', () => {
     expect(typeToString(parseType('*[!]u8'))).toBe('*[!]u8')
   })
 

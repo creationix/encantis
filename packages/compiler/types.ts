@@ -142,7 +142,7 @@ export function inClass(type: ResolvedType, c: TypeClass): boolean {
     case 'ord':
       // The numbers, ranged and wide integers too, and many-pointers
       if (t.kind === 'primitive') return t.name !== 'bool'
-      return t.kind === 'pointer' && !t.optional && !t.nullable && t.pointee.kind === 'array' && t.pointee.sizes === null
+      return t.kind === 'pointer' && !t.optional && t.pointee.kind === 'array' && t.pointee.sizes === null
     case 'eq':
       // ...and bools, pointers, slices, and an enum whose every variant is a
       // unit variant
@@ -164,8 +164,7 @@ export interface PointerRT {
   kind: 'pointer'
   pointee: ResolvedType
   mutable?: boolean  // true for *mut T, false/undefined for *T (const)
-  optional?: boolean // true for ?*T: tagged, the address and a flag (reference 2.5)
-  nullable?: boolean // true for !*T: one word, address 0 is none
+  optional?: boolean // true for ?*T: one word, address 0 is none (reference 2.5)
 }
 
 // Slice type: []T or []mut T (fat pointer - contains pointer + length)
@@ -173,15 +172,14 @@ export interface SliceRT {
   kind: 'slice'
   element: ResolvedType
   mutable?: boolean  // true for []mut T, false/undefined for []T (const)
-  optional?: boolean // true for ?[]T: none is both words 0xFFFFFFFF
+  optional?: boolean // true for ?[]T: none where its address is 0
 }
 
 // Array size specifier - can be a number or a framing marker
 // Numbers are compile-time known sizes, strings are framing:
 // - "_" = inferred at compile-time
 // - "!" = terminated: ends at its first zero element (*[!]T)
-// - "#" = counted: a u32 count just before the elements (*[#]T)
-export type ArraySize = number | '_' | '!' | '#'
+export type ArraySize = number | '_' | '!'
 
 // Array type: [N]T, [N,M]T, [_]T, [!]T, [?]T
 // This is a value type (not a pointer). Use *[N]T (PointerRT wrapping ArrayRT) for pointer-to-array.
@@ -368,12 +366,10 @@ export interface FieldPlace {
    [_]T → { kind: 'array', element: T, sizes: ["_"] } // used for comptime
    [N]T → { kind: 'array', element: T, sizes: [N] }
    [!]T → { kind: 'array', element: T, sizes: ["!"] }
-   [#]T → { kind: 'array', element: T, sizes: ["#"] }
    [*]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: null } }
   *[N]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: [N] } }
   *[_]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: ["_"] } }
   *[!]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: ["!"] } }
-  *[#]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: ["#"] } }
 *[N,M]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: [N,M] } }
 *[!,!]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: ["!","!"] } }
 
@@ -386,34 +382,14 @@ export function primitive(name: PrimitiveName, max?: number): PrimitiveRT {
   return result
 }
 
-export function pointer(pointee: ResolvedType, mutable?: boolean, optional?: boolean, nullable?: boolean): PointerRT {
+export function pointer(pointee: ResolvedType, mutable?: boolean, optional?: boolean): PointerRT {
   const result: PointerRT = { kind: 'pointer', pointee }
   if (mutable) result.mutable = true
   if (optional) result.optional = true
-  if (nullable) result.nullable = true
   return result
 }
 
-// How a pointer or slice type is optional, as written before it: '?' for a
-// tagged ?*T or a ?[]T, '!' for a nullable !*T, else ''.
-export function optionalMark(t: PointerRT | SliceRT): string {
-  return t.optional ? '?' : t.kind === 'pointer' && t.nullable ? '!' : ''
-}
-
-// A ?*T (or ?[*]T, ?*[N]T): the address and a flag, two values in registers
-// and five bytes in memory (reference 2.5)
-export function isTaggedPointer(type: ResolvedType): boolean {
-  const u = unwrap(type)
-  return u.kind === 'pointer' && !!u.optional
-}
-
-// A !*T: one word, none at address 0
-export function isNullablePointer(type: ResolvedType): boolean {
-  const u = unwrap(type)
-  return u.kind === 'pointer' && !!u.nullable
-}
-
-// A ?[]T: none is both words 0xFFFFFFFF
+// A ?[]T: none where its address is 0
 export function isOptionalSlice(type: ResolvedType): boolean {
   const u = unwrap(type)
   return u.kind === 'slice' && !!u.optional
@@ -434,14 +410,13 @@ export function optionalOf(type: ResolvedType): ResolvedType {
   const u = unwrap(type)
   if (u.kind !== 'pointer' && u.kind !== 'slice') return type
   const made: ResolvedType = { ...u, optional: true }
-  if (made.kind === 'pointer') delete made.nullable
   const brand = brandOf(type)
   return brand ? named(`?${typeToString(type)}`, made, brand) : made
 }
 
 export function isOptional(type: ResolvedType): boolean {
   const u = unwrap(type)
-  return (u.kind === 'pointer' && (!!u.optional || !!u.nullable)) || (u.kind === 'slice' && !!u.optional)
+  return (u.kind === 'pointer' || u.kind === 'slice') && !!u.optional
 }
 
 export function unwrapOptional(written: ResolvedType): ResolvedType {
@@ -451,10 +426,9 @@ export function unwrapOptional(written: ResolvedType): ResolvedType {
     return named(shown.startsWith('?') ? shown.slice(1) : shown, unwrapOptional(unwrap(written)), brand)
   }
   const type = isOptional(written) ? unwrap(written) : written
-  if (type.kind === 'pointer' && (type.optional || type.nullable)) {
+  if (type.kind === 'pointer' && type.optional) {
     const result: PointerRT = { ...type }
     delete result.optional
-    delete result.nullable
     return result
   }
   if (type.kind === 'slice' && type.optional) {
@@ -502,7 +476,7 @@ export function viewable(t: ResolvedType): boolean {
 // The view as T of what a pointer or slice reaches: the same memory, as
 // mutable, counted in T's elements, rounded down. A slice gives a []T, a
 // many-pointer a [*]T, a pointer to anything of a known size S a *[S / T]T.
-// null where there is none: a *[!]T or *[#]T, which has no length here, an
+// null where there is none: a *[!]T, which has no length here, an
 // optional, or no pointer.
 // A view writes only where the source's elements are viewable too: bytes
 // written into a bool would make it no bool, so a view of one is read-only.
@@ -512,7 +486,7 @@ export function viewOf(source: ResolvedType, view: ResolvedType): ResolvedType |
   if (!size) return null
   // (the source's elements have a size too: a function has none)
   if (u.kind === 'slice') return u.optional || !byteSize(u.element) ? null : slice(view, u.mutable && viewable(u.element))
-  if (u.kind !== 'pointer' || u.optional || u.nullable) return null
+  if (u.kind !== 'pointer' || u.optional) return null
   const pointee = unwrap(u.pointee)
   if (pointee.kind === 'array' && pointee.sizes === null) return byteSize(pointee.element) ? manyPointer(view, u.mutable && viewable(pointee.element)) : null
   if (pointee.kind === 'array' && pointee.sizes?.some((s) => typeof s !== 'number')) return null
@@ -562,17 +536,9 @@ export function framedArray(t: ResolvedType): ArrayRT | null {
   return array.kind === 'array' && array.sizes?.length === 1 && array.sizes[0] === '!' ? array : null
 }
 
-// The array a counted pointer reads (the [#]T of a *[#]T), or null for any
-// other type.
-export function countedArray(t: ResolvedType): ArrayRT | null {
-  const u = unwrap(t)
-  const array = u.kind === 'pointer' ? unwrap(u.pointee) : u
-  return array.kind === 'array' && array.sizes?.length === 1 && array.sizes[0] === '#' ? array : null
-}
-
 // Helper to check if a size is a framing specifier
-export function isFraming(size: ArraySize): size is '!' | '#' {
-  return size === '!' || size === '#'
+export function isFraming(size: ArraySize): size is '!' {
+  return size === '!'
 }
 
 export function tuple(fields: ResolvedField[], extern?: boolean): TupleRT {
@@ -671,12 +637,6 @@ export function heldIn<T extends ResolvedType>(t: ResolvedType, picks: (t: Resol
 }
 
 const isEnum = (t: ResolvedType): t is EnumRT => t.kind === 'enum'
-
-// The first ?*T a type holds by value, or null: a load of a value that holds
-// one checks its flag (reference 9.6)
-export function taggedIn(t: ResolvedType): PointerRT | null {
-  return heldIn(t, (x): x is PointerRT => x.kind === 'pointer' && !!x.optional)
-}
 
 // The first enum a type holds by value, at any depth (the type itself, a
 // field, an element), or null. A value that holds one has no one list of
@@ -836,7 +796,7 @@ export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed):
 
     case 'pointer': {
       const bPtr = b as PointerRT
-      return !!a.mutable === !!bPtr.mutable && !!a.optional === !!bPtr.optional && !!a.nullable === !!bPtr.nullable && typeEquals(a.pointee, bPtr.pointee, assumed)
+      return !!a.mutable === !!bPtr.mutable && !!a.optional === !!bPtr.optional && typeEquals(a.pointee, bPtr.pointee, assumed)
     }
 
     case 'slice': {
@@ -991,24 +951,10 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     return fitsRange(t, s) ? lossless(true) : INCOMPATIBLE
   }
 
-  // Only nullable() makes a !*T of another pointer: a !*T can't hold the
-  // address 0, so the conversion traps there and is written out (2.5).
-  if (t.kind === 'pointer' && t.nullable && !(s.kind === 'pointer' && s.nullable)) return INCOMPATIBLE
-
-  // A !*T is a ?*T implicitly, less writable in the same step: none stays none
-  if (t.kind === 'pointer' && t.optional && s.kind === 'pointer' && s.nullable) {
-    const inner = typeAssignResult(unwrapOptional(t), unwrapOptional(s))
-    return inner.compatible && inner.lossiness === 'lossless' ? lossless(false) : INCOMPATIBLE
-  }
-
   // Non-optional widens to optional: *T → ?*T, []T → ?[]T, less writable in
-  // the same step (*mut T → ?*T). A ?*T adds its flag, so it is no longer
-  // the same bits; a ?[]T is.
-  if (isOptional(t) && !isOptional(s)) {
-    const inner = typeAssignResult(unwrapOptional(t), s)
-    if (t.kind === 'pointer' && inner.compatible) return { ...inner, reinterpret: false }
-    return inner
-  }
+  // the same step (*mut T → ?*T). The bits are the same: a plain pointer is
+  // never address 0.
+  if (isOptional(t) && !isOptional(s)) return typeAssignResult(unwrapOptional(t), s)
 
   // A constant is a value of a type parameter where it is a value of every
   // number type the parameter may be (reference 8.3)
@@ -1232,7 +1178,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   if (t.kind === 'pointer' && s.kind === 'pointer' && isOptional(s) && !isOptional(t)) {
     return INCOMPATIBLE
   }
-  if (t.kind === 'pointer' && s.kind === 'pointer' && (!!t.optional !== !!s.optional || !!t.nullable !== !!s.nullable)) {
+  if (t.kind === 'pointer' && s.kind === 'pointer' && !!t.optional !== !!s.optional) {
     return INCOMPATIBLE
   }
 
@@ -1403,7 +1349,7 @@ export function typeToString(t: ResolvedType, opts?: { compact?: boolean; writte
       return t.max !== undefined ? `${t.name}#${t.max}` : t.name
 
     case 'pointer': {
-      const opt = optionalMark(t)
+      const opt = t.optional ? '?' : ''
       // Many-pointer: [*]T or [*]mut T
       if (t.pointee.kind === 'array' && t.pointee.sizes === null) {
         const mut = t.mutable ? 'mut ' : ''
@@ -1714,8 +1660,6 @@ export function memoryParts(t: ResolvedType): MemoryPart[] | null {
       return [{ offset: 0, type: u }]
     }
     case 'pointer':
-      // A ?*T is its address, then a u8 flag
-      if (u.optional) return [{ offset: 0, type: pointer(u.pointee, u.mutable) }, { offset: 4, type: primitive('u8') }]
       return [{ offset: 0, type: u }]
     case 'slice':
       return [
@@ -1769,8 +1713,7 @@ export function wasmTypes(t: ResolvedType): string[] {
       throw new Error(`Unknown primitive type: ${u.name}`)
     }
     case 'pointer':
-      // A ?*T is its address and a flag, 1 where it is present
-      return u.optional ? ['i32', 'i32'] : ['i32']
+      return ['i32']
     case 'slice':
       return ['i32', 'i32']
     case 'array':
@@ -1898,8 +1841,8 @@ export function byteSize(t: ResolvedType): number | null {
       return primitiveByteSize(u)
 
     case 'pointer':
-      // A pointer is 4 bytes in wasm32; a ?*T has a flag byte after it
-      return u.optional ? 5 : 4
+      // A pointer is 4 bytes in wasm32, a ?*T too
+      return 4
 
     case 'slice':
       // Slices are fat pointers: ptr + len = 8 bytes in wasm32
@@ -1936,13 +1879,6 @@ export const MAX_ALIGN = 8
 // its alignment, up to MAX_ALIGN
 export function dataAlign(t: ResolvedType): number {
   return Math.min(alignOf(t), MAX_ALIGN)
-}
-
-// The bytes before the first element of a counted array (*[#]T): its u32
-// count, and before it the padding that aligns elements wider than 4 bytes
-// (5.18): as many bytes as an element is aligned to, 4 at least
-export function countedHeader(element: ResolvedType): number {
-  return Math.max(alignOf(element), 4)
 }
 
 // The alignment a value of a type wants in memory: a number's size, a wide
@@ -2005,17 +1941,16 @@ export function structLayout(t: TupleRT): StructLayout | null {
 
 // Whether a type has a layout C gives it too, and so can be a field of an
 // extern struct: a number up to 64 bits or a bool, a pointer that is one
-// address (*T, !*T, [*]T, *[N]T, *[!]T, *[#]T), a slice (an address and a
-// u32 length, as C's (T *, size_t)), another extern struct, or a fixed array
-// of these. Not a ?*T (an address and a flag byte), an enum or a packed
-// struct, which C has no layout for, nor a wider integer.
+// address (*T, ?*T, [*]T, *[N]T, *[!]T), a slice (an address and a u32
+// length, as C's (T *, size_t)), another extern struct, or a fixed array of
+// these. Not an enum or a packed struct, which C has no layout for, nor a
+// wider integer.
 export function hasCLayout(t: ResolvedType): boolean {
   const u = unwrap(t)
   switch (u.kind) {
     case 'primitive':
       return (primitiveByteSize(u) ?? 16) <= 8
     case 'pointer':
-      return !u.optional
     case 'slice':
       return true
     case 'array':
@@ -2206,10 +2141,6 @@ export function typeRegisters(t: ResolvedType, memo: Map<ResolvedType, number> =
       // The tag, then the slots (enumSlots)
       n = 1 + enumSlots(t).length
       break
-    case 'pointer':
-      // A ?*T is its address and its flag
-      n = t.optional ? 2 : 1
-      break
     default:
       // A pointer, a function (a table index), a number not yet given a type
       n = 1
@@ -2265,7 +2196,7 @@ export function canonicalKey(t: ResolvedType, open: readonly { name: string; dep
     case 'primitive':
       return t.max !== undefined ? `${t.name}#${t.max}` : t.name
     case 'pointer': {
-      const opt = optionalMark(t)
+      const opt = t.optional ? '?' : ''
       const mut = t.mutable ? 'mut ' : ''
       if (t.pointee.kind === 'array' && t.pointee.sizes === null) {
         return `${opt}[*]${mut}${inner(t.pointee.element)}`
@@ -2393,8 +2324,6 @@ export function flattenType(t: ResolvedType): Array<{ suffix: string; wasmType: 
       })
 
     case 'pointer':
-      // A ?*T is its address and its flag
-      if (u.optional) return [{ suffix: 'ptr', wasmType: 'i32' }, { suffix: 'some', wasmType: 'i32' }]
       return [{ suffix: '', wasmType: 'i32' }]
 
     case 'enum': {

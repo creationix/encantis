@@ -44,21 +44,6 @@ function nested(...elements: LiteralValue[]): LiteralValue {
 }
 
 describe('layoutLiterals', () => {
-  test('a counted array is laid out after its count, placed or not, its address its first element', () => {
-    const counted = array(primitive('u8'), ['#'])
-    const result = layoutLiterals([
-      { id: 'p', value: bytes('ab'), type: counted, address: 100 },
-      { id: 'a', value: bytes('abc'), type: counted },
-    ])
-    expect(result.errors).toHaveLength(0)
-    expect(result.refs.get('p')).toEqual({ ptr: 100, len: 2 })
-    expect(result.entries.find((e) => e.offset === 96)?.bytes).toEqual(new Uint8Array([2, 0, 0, 0, 97, 98]))
-    const a = result.refs.get('a')!
-    expect(a.len).toBe(3)
-    const entry = result.entries.find((e) => e.offset === a.ptr - 4)
-    expect(entry?.bytes).toEqual(new Uint8Array([3, 0, 0, 0, 97, 98, 99]))
-  })
-
   describe('simple string literals', () => {
     test('u8[4] - fixed size array without terminator', () => {
       const result = layoutLiterals([
@@ -125,21 +110,29 @@ describe('layoutLiterals', () => {
 
     test('auto entries placed after explicit entries', () => {
       const result = layoutLiterals([
-        { id: 'explicit', value: bytes('XXXX'), type: u8Array(4), address: 0 },
+        { id: 'explicit', value: bytes('XXXX'), type: u8Array(4), address: 16 },
         { id: 'auto', value: bytes('auto'), type: u8Array(4) },
       ])
 
       expect(result.errors).toHaveLength(0)
       const explicitRef = result.refs.get('explicit')
       const autoRef = result.refs.get('auto')
-      expect(explicitRef!.ptr).toBe(0)
-      expect(autoRef!.ptr).toBe(4) // After the explicit entry
+      expect(explicitRef!.ptr).toBe(16)
+      expect(autoRef!.ptr).toBe(20) // After the explicit entry
+    })
+
+    test('nothing is placed at address 0, which is null', () => {
+      const placed = layoutLiterals([{ id: 'z', value: bytes('XXXX'), type: u8Array(4), address: 0 }])
+      expect(placed.errors).toEqual(['cannot place data at 0: address 0 is null, the none of a ?*T, and holds no data'])
+      expect(placed.refs.get('z')).toBeUndefined()
+      // Auto data starts after the null page
+      expect(layoutLiterals([{ id: 'a', value: bytes('test'), type: u8Array(4) }]).refs.get('a')!.ptr).toBe(8)
     })
 
     test('overlapping explicit entries generate error', () => {
       const result = layoutLiterals([
-        { id: 'a', value: bytes('AAAA'), type: u8Array(4), address: 0 },
-        { id: 'b', value: bytes('BB'), type: u8Array(2), address: 2 }, // Overlaps
+        { id: 'a', value: bytes('AAAA'), type: u8Array(4), address: 4 },
+        { id: 'b', value: bytes('BB'), type: u8Array(2), address: 6 }, // Overlaps
       ])
 
       expect(result.errors).toHaveLength(1)
@@ -221,23 +214,23 @@ describe('layoutLiterals', () => {
       // Compound writes "hello\0world\0\0" (13 bytes)
       const compound = result.refs.get('compound')
       expect(compound).toBeDefined()
-      expect(compound!.ptr).toBe(0)
+      expect(compound!.ptr).toBe(8)
       expect(compound!.len).toBe(13)
 
-      // "first" should find "hello\0" at offset 0 within compound
+      // "first" should find "hello\0" at the start of compound
       const first = result.refs.get('first')
       expect(first).toBeDefined()
-      expect(first!.ptr).toBe(0) // Found at beginning
+      expect(first!.ptr).toBe(8) // Found at beginning
       expect(first!.len).toBe(6)
 
-      // "second" should find "world\0" at offset 6 within compound
+      // "second" should find "world\0" 6 bytes into compound
       const second = result.refs.get('second')
       expect(second).toBeDefined()
-      expect(second!.ptr).toBe(6) // Found at offset 6
+      expect(second!.ptr).toBe(14) // Found 6 bytes on
       expect(second!.len).toBe(6)
 
-      // Total size should only be 13 bytes (compound), not 13 + 6 + 6 = 25
-      expect(result.totalSize).toBe(13)
+      // The data ends 13 bytes past the null page (compound), not 13 + 6 + 6
+      expect(result.totalSize).toBe(8 + 13)
     })
 
     test('sorting by specifier depth enables deduplication', () => {
@@ -258,16 +251,16 @@ describe('layoutLiterals', () => {
 
       // Compound should be at offset 0 (processed first due to sorting)
       const compound = result.refs.get('compound')
-      expect(compound!.ptr).toBe(0)
+      expect(compound!.ptr).toBe(8)
       expect(compound!.len).toBe(13)
 
       // Simple should find substring within compound
       const simple = result.refs.get('simple')
-      expect(simple!.ptr).toBe(0) // Found "hello\0" at offset 0
+      expect(simple!.ptr).toBe(8) // Found "hello\0" at its start
       expect(simple!.len).toBe(6)
 
       // Total size is just compound size
-      expect(result.totalSize).toBe(13)
+      expect(result.totalSize).toBe(8 + 13)
     })
 
     test('raw bytes without specifiers can still be found', () => {
@@ -283,16 +276,16 @@ describe('layoutLiterals', () => {
 
       // Terminated writes "hello\0" (6 bytes) - processed first (more specifiers)
       const terminated = result.refs.get('terminated')
-      expect(terminated!.ptr).toBe(0)
+      expect(terminated!.ptr).toBe(8)
       expect(terminated!.len).toBe(6)
 
       // Slice finds "hello" within "hello\0"
       const slice = result.refs.get('slice')
-      expect(slice!.ptr).toBe(0)
+      expect(slice!.ptr).toBe(8)
       expect(slice!.len).toBe(5)
 
       // Total size is just 6 bytes
-      expect(result.totalSize).toBe(6)
+      expect(result.totalSize).toBe(8 + 6)
     })
   })
 })

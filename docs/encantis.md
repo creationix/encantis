@@ -682,7 +682,7 @@ Any other character after a backslash is a syntax error, `\0` among them: a zero
 
 A hex string, `x"…"` (double quotes only), writes bytes rather than text: it holds hex digits, two to a byte, either case, with whitespace allowed between bytes: `x"9d61 b19d"` is the four bytes 0x9D, 0x61, 0xB1, 0x9D. Between the quotes stand only hex digits and whitespace: an odd number of digits, a byte's two digits split by whitespace (`x"a bc"`) and a comment (`x"de /* note */ ad"`) are each a syntax error at the literal, `x"abc" is no hex string`, wherever it is written.
 
-A string is bytes in memory: the compiler lays them out in the data section ([9.0](#90-data-layout)) when it builds the module, and the string's value is their address. A string is constant: nothing writes it, and equal strings may share their bytes. With nothing to give it a type (`let s = "abc"`, the source of `buf[0..3] = "abc"`, a branch of an untyped `if`), a string is a `*[N]u8`, a pointer to its N bytes, whose `.len` is N. It converts to the pointer and slice types of bytes: a `[]u8` (its address and length), a `[*]u8`, a `*[!]u8`, for which it is laid out with a zero byte after it, and a `*[#]u8`, for which it is laid out after its length, a `u32` ([2.5](#25-pointer-types)). `data s = mut "abc"` is a `*mut [3]u8`, a writable copy of its own ([The `mut` Keyword on Literals](#the-mut-keyword-on-literals)).
+A string is bytes in memory: the compiler lays them out in the data section ([9.0](#90-data-layout)) when it builds the module, and the string's value is their address. A string is constant: nothing writes it, and equal strings may share their bytes. With nothing to give it a type (`let s = "abc"`, the source of `buf[0..3] = "abc"`, a branch of an untyped `if`), a string is a `*[N]u8`, a pointer to its N bytes, whose `.len` is N. It converts to the pointer and slice types of bytes: a `[]u8` (its address and length), a `[*]u8`, and a `*[!]u8`, for which it is laid out with a zero byte after it ([2.5](#25-pointer-types)). `data s = mut "abc"` is a `*mut [3]u8`, a writable copy of its own ([The `mut` Keyword on Literals](#the-mut-keyword-on-literals)).
 
 <!-- spec:begin compile -->
 
@@ -2003,18 +2003,17 @@ type (a: Tail, b: u8) is too large: 4294967296 bytes, more than the 4294967295 a
 
 ### 2.5 Pointer Types
 
-A pointer is an address in the module's one 32-bit linear memory: one wasm `i32` in registers, 4 bytes in memory. Every pointer type starts with `*` or a bracket form, so a reference never looks like a value. There are six, told apart by **where the extent comes from**, how many elements the pointer reaches:
+A pointer is an address in the module's one 32-bit linear memory: one wasm `i32` in registers, 4 bytes in memory. **Address 0 is null:** no plain pointer is 0, and 0 is the none of an optional pointer ([Optional Types](#optional-types)). Every pointer type starts with `*` or a bracket form, so a reference never looks like a value. There are five, told apart by **where the extent comes from**, how many elements the pointer reaches:
 
 | Type | Meaning | Extent | Size |
 |------|---------|--------|-----:|
 | `*T` | one `T`; `p.*` is it | one element | 4 B |
 | `*[N]T` | N elements; `p.*` loads all N as a `[N]T` | a constant, N | 4 B |
 | `[]T` | a slice: pointer and length ([2.6](#26-slices)) | the length beside it | 8 B |
-| `*[#]T` | a counted array | a `u32` count stored just before its elements | 4 B, and the count once per array |
 | `*[!]T` | a terminated array | its first element that is zero | 4 B |
 | `[*]T` | a many-pointer | none: it does not know | 4 B |
 
-The notation is a small vocabulary: `*` an address, `[N]` a fixed extent, `[]` an extent beside it, `[*]` an unknown one, `#` a stored count, `!` zero is special (the end of a `*[!]T`, the none of a `!*T`), `?` optional and `mut` writable ([Mutability](#mutability)). Extent, mutability and optionality are independent of each other. Most programs need `*T`, `*[N]T` and `[]T`; the other three are for a representation that memory, or a host, already has.
+The notation is a small vocabulary: `*` an address, `[N]` a fixed extent, `[]` an extent beside it, `[*]` an unknown one, `!` a zero at the end, `?` optional and `mut` writable ([Mutability](#mutability)). Extent, mutability and optionality are independent of each other. Most programs need `*T`, `*[N]T` and `[]T`; the other two are for a representation that memory, or a host, already has. A sequence a program stores is a `[]T`, its address and its length.
 
 How each is read:
 
@@ -2023,12 +2022,11 @@ How each is read:
 | `*T` | — | — | `p[0]` only, as `p.*` ([4.6](#46-pointer-operations)) | — |
 | `*[N]T` | N | `[*]T` | checked against N ([4.7](#47-bounds-checked-indexing)) | the N elements |
 | `[]T` | at run time | `[*]T` | checked against `.len` | its elements |
-| `*[#]T` | its count | `[*]T` | none: `p[..]` is its slice, indexed | the elements its count gives |
 | `*[!]T` | none: `cstr_len(p)` scans | `[*]T` | none: `cstr(p)` is its slice, indexed | the elements before its zero |
 | `[*]T` | — | itself | not checked | — |
 | `[N]T` | N | — | constant index only | — (a value, [2.4](#24-fixed-arrays-value-type)) |
 
-`.len` is the number of elements, a `u32`. Where the type has the number (`.len` of a `*[N]T` or a `[N]T`), it is a `u32` constant, as `sizeof(T)` is ([10.4](#104-sizes)): `let n = p.len` is a `u32`, `i < p.len` compares two `u32`s, and `-> i8 => p.len` is `cannot assign u32 to i8`. Its value is known, so it sizes a type (`[p.len]u8`), bounds a range and gives an operator one (`x % p.len`, [Ranged Integers](#ranged-integers)). Where the number is known only at run time (`.len` of a slice or of a `*[#]T`), it is a plain `u32`. `p.len * sizeof(T)` is the bytes a `*[N]T` points at. A `*T` has no `.len` (`no field 'len' on type *u64`): `sizeof(T)` is the size of what it points at. `.ptr` is the address as a many-pointer, `[*]T`, or `[*]mut T` for a mutable pointer or slice (`.ptr` of a `*mut [N]T` is a `[*]mut T`); a `[*]T` has no `.len`. Besides these, a pointer to a struct reaches its fields (`p.x`), a pointer to a tuple its parts (`p.0`), through the one pointer ([9.6](#96-structs-and-slices-in-memory)), and a pointer to numbers has the type views `p.u8` ... `p.f64` ([4.6](#type-views)).
+`.len` is the number of elements, a `u32`. Where the type has the number (`.len` of a `*[N]T` or a `[N]T`), it is a `u32` constant, as `sizeof(T)` is ([10.4](#104-sizes)): `let n = p.len` is a `u32`, `i < p.len` compares two `u32`s, and `-> i8 => p.len` is `cannot assign u32 to i8`. Its value is known, so it sizes a type (`[p.len]u8`), bounds a range and gives an operator one (`x % p.len`, [Ranged Integers](#ranged-integers)). Where the number is known only at run time (`.len` of a slice), it is a plain `u32`. `p.len * sizeof(T)` is the bytes a `*[N]T` points at. A `*T` has no `.len` (`no field 'len' on type *u64`): `sizeof(T)` is the size of what it points at. `.ptr` is the address as a many-pointer, `[*]T`, or `[*]mut T` for a mutable pointer or slice (`.ptr` of a `*mut [N]T` is a `[*]mut T`); a `[*]T` has no `.len`. Besides these, a pointer to a struct reaches its fields (`p.x`), a pointer to a tuple its parts (`p.0`), through the one pointer ([9.6](#96-structs-and-slices-in-memory)), and a pointer to numbers has the type views `p.u8` ... `p.f64` ([4.6](#type-views)).
 
 <!-- spec:begin compile -->
 
@@ -2070,20 +2068,20 @@ test "pointers" {
 
 <!-- spec:end -->
 
-**An address from a number.** A plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) is an address, and only `as` makes one of a number, a constant (`0x100 as *u8`) or a value of an integer type (`x as *u32`, [2.10](#explicit-casts)): `let p: *u8 = 256` is `cannot assign int(256) to *u8: only 'as' makes an address of a number (256 as *u8)`. A global of a plain pointer that a function sets before it is used can start at the address 0: `global words: [*]mut u32 = 0 as [*]mut u32`. A slice is never a number: `cannot assign int(0) to []u8`. A plain pointer 0 is an address like any other, not none, so nothing stops a read through it; where "no pointer" is meant, use an optional, `?*T` (below).
+**An address from a number.** A plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) is an address, and only `as` makes one of a number, a constant (`0x100 as *u8`) or a value of an integer type (`x as *u32`, [2.10](#explicit-casts)): `let p: *u8 = 256` is `cannot assign int(256) to *u8: only 'as' makes an address of a number (256 as *u8)`. A slice is never a number: `cannot assign int(0) to []u8`. Address 0 is null, so no plain pointer is 0: the compiler places no data there ([9.0](#90-data-layout)), `data x @ 0` is refused ([3.2](#32-data-declarations-data)), and a host that gives 0 for a plain pointer traps where it comes in ([9.7](#97-traps)). Some ways still make one, and nothing refuses or checks them yet: a cast of 0, `0 as *T` or an integer that is 0 when it runs; many-pointer arithmetic that reaches 0, `p - 1` with `p` at address 1; the `.ptr` of an empty slice, which may be 0, as `(0, 0)` is; and a plain pointer in a global imported from the host, which is not checked where it comes in ([#508](https://github.com/creationix/encantis/issues/508)). Such a pointer passes for a `?*T` as none. So a program with a pointer or slice has at least 1 page of memory: `memory 0` is refused there ([7.3](#73-memory-declarations)). Where "no pointer" is meant, as for a global that is set before it is used, the type is an optional, `?*T`, whose none is 0 (below).
 
 <!-- spec:begin compile -->
 
 ```ents
 data space = mut [0:u32; 4]
 
-global words: [*]mut u32 = 0 as [*]mut u32   // set before it is used
+global words: ?[*]mut u32 = none              // set before it is used
 
-func setup() { words = space }                 // *mut [4]u32 to [*]mut u32
+func setup() { words = space }                 // *mut [4]u32 to ?[*]mut u32
 
 test "a global pointer set before it is used" {
   setup()
-  words[1] = 5
+  if let w = words { w[1] = 5 }
   assert space[1] == 5
 }
 ```
@@ -2109,50 +2107,38 @@ cannot assign int(256) to *u8: only 'as' makes an address of a number (256 as *u
 
 <!-- spec:end -->
 
-**Terminated arrays.** A `*[!]T` ends at its first element that is zero, the terminator a literal is laid out with: a C string is a `*[!]u8`, and C's `argv` a `*[!]*[!]u8`. Its elements are integers (of at most 64 bits) or plain pointers, each read as one word that is zero at the end (`*[!]Rgb: the elements of a terminated array are integers or pointers, which end it where they are zero`); in a `*[!]*T` a zero element is the end, so such an array can't hold a pointer to address 0. It is **read-only**: there is no `*mut [!]T` (`*mut [!]u8 is no type: a terminated array is read-only, *[!]u8 (write a buffer, then end it with a zero)`), since a write could move its end. It has no length until one is scanned for, so it is read in two ways only:
+**Terminated arrays.** A `*[!]T` ends at its first element that is zero, the terminator a literal is laid out with: a C string is a `*[!]u8`, and C's `argv` a `*[!]*[!]u8`. Its elements are integers (of at most 64 bits) or plain pointers, each read as one word that is zero at the end (`*[!]Rgb: the elements of a terminated array are integers or pointers, which end it where they are zero`); in a `*[!]*T` the zero element is the null address that ends it. It is **read-only**: there is no `*mut [!]T` (`*mut [!]u8 is no type: a terminated array is read-only, *[!]u8 (write a buffer, then end it with a zero)`), since a write could move its end. It has no length until one is scanned for, so it is read in two ways only:
 
 - `for x in z` (and `for i, x in z`) reads its elements up to the zero, testing each before its pass.
 - `cstr_len(z)` scans for the zero and gives the number of elements before it, a `u32`; `cstr(z)` gives the `[]T` of them, which is indexed, ranged and passed as any slice. Each call scans again: keep the slice where it is used more than once.
 
 `z.len`, an index `z[i]`, the address of an element `&z[i]` and a range of one are errors that say which to write (`*[!]u8 has no .len: its length is found by a scan for its zero, cstr_len(z)`, `cannot index *[!]u8: loop over it (for x in z), or make it a slice with cstr(z)`). `z.ptr` is its address as a `[*]T`, and a `*[!]T` passes where a `[*]T` is wanted. A `*[!]T` is no slice, and passing one where a `[]u8` is wanted is an error.
 
-**Counted arrays.** A `*[#]T` points at its first element, and its count, a `u32`, lies in the 4 bytes just before it; elements aligned to more than 4 bytes start at a multiple of their alignment, with padding before the count: 4 bytes of it for a `*[#]u64`, 28 for a `*[#]u256`. It is a stored form of a slice: one pointer, as one word in memory, where a slice is two, and one count for every pointer to the array. It is made by a `data` literal (`data names: *[#]u8 = "abc"`), whose address is its first element's, or allocated with its count by the library's `alloc_counted(T, n)` ([13.4](#134-stack-a-bump-allocator)). One that comes in from the host, as a parameter of a function the wasm exports (the entry module's; a library's export is called from inside) or an imported function's result, is checked where it comes in, once: its address is at least 4 and its count lies in memory, and its whole span, the count times the element's size from the address, lies in memory too (in 64 bits), or it traps; a `?*[#]T` is checked so when its flag says it is present, and a `!*[#]T` when it is not 0. Inside the module it is checked again only where it is read, as above. It is read through its count:
-
-- `s.len` checks that the count lies in memory (the pointer is at least 4) and reads it, a `u32`. It claims nothing about the elements.
-- `s[..]` is the `[]T` of its elements: it reads the count once, checks that the whole span lies in memory with that copy (in 64 bits, so it can't wrap), and gives the slice. That conversion is always written; a `*[#]T` passes for no slice by itself. A part of it is a range of that slice, `s[..][1..]` (`s[1..]` is `a counted array is made a slice whole, s[..]: take a range of that, s[..][a..b]`).
-- `for x in s` reads the count once and checks the span as `s[..]` does, then walks the elements.
-
-There is no `s[i]` (`cannot index *[#]u32: make it a slice of its count first, s[..][i]`). `*mut [#]T` writes its elements, never its count: `s[..]` of one is a `[]mut T`. Its element has a size (`[#]()` is refused, as for every array in memory).
-
-**Written with its pointer.** A terminated or counted array is held as its pointer, so it is written right after the `*` that says so: `*[!]u8`, `*[#]u32`, `*mut [#]u32`. Anywhere else (a parameter's or a field's type, an element of a slice or an array, a type argument, `sizeof`) the type without its `*` is an error that says to write it, and the type is taken as the pointer meant, so its uses say nothing more. An array of them is an array of their pointers: `*[N]*[!]T`, `[]*[!]T`.
+**Written with its pointer.** A terminated array is held as its pointer, so it is written right after the `*` that says so: `*[!]u8`, `*[!]u32`. Anywhere else (a parameter's or a field's type, an element of a slice or an array, a type argument, `sizeof`) the type without its `*` is an error that says to write it, and the type is taken as the pointer meant, so its uses say nothing more. An array of them is an array of their pointers: `*[N]*[!]T`, `[]*[!]T`.
 
 <!-- spec:begin compile -->
 
 ```ents
 data name: *[!]u8 = "ada"
 data words: *[!]*[!]u8 = ["one", "two"]
-data primes: *[#]u32 = [2, 3, 5, 7]
-data wide: *[#]u64 = [1, 2]
+data primes: *[!]u32 = [2, 3, 5, 7]
 
 func letters(z: *[!]u8) -> (n: u32) {
   for c in z { n += 1 }
 }
-func total(s: *[#]u32) -> (t: u32) {
+func total(s: *[!]u32) -> (t: u32) {
   for x in s { t += x }
 }
-func second(s: *[#]u32) -> u32 => s[..][1] ?? 0
 
-test "terminated and counted arrays" {
+test "terminated arrays" {
   assert letters(name) == 3 && cstr_len(name) == 3
   assert (cstr(name)[0] ?? 0) == 'a'
   let n: u32 = 0
   for w in words { n += cstr_len(w) }
   assert n == 6
-  assert primes.len == 4 && total(primes) == 17 && second(primes) == 3
-  let all = primes[..]                            // a []u32 of 4
+  assert total(primes) == 17
+  let all = cstr(primes)                          // a []u32 of 4
   assert all.len == 4
-  assert (wide as u32) % 8 == 0 && wide.len == 2
-  assert (((primes as u32) - 4) as *u32).* == 4    // the count, just before the elements
 }
 ```
 
@@ -2161,42 +2147,37 @@ type Entry = (name: [!]u8, n: u32)
 type Rgb = (r: u8, g: u8, b: u8)
 
 func size(s: [!]u8) -> u32 => 0
-func names(list: [][#]u8) -> u32 => list.len
 func colours(z: *[!]Rgb) {}
 func write(z: *mut [!]u8) {}
-func at(z: *[!]u8, s: *[#]u32, i: u32) -> u32 => z[i] as u32 + s[i]
+func at(z: *[!]u8, i: u32) -> u32 => z[i] as u32
 func length(z: *[!]u8) -> u32 => z.len
-func part(s: *[#]u32) -> []u32 => s[1..]
 ```
 
 ```errors
 [!]u8 is a terminated array, held as its pointer: write *[!]u8
 [!]u8 is a terminated array, held as its pointer: write *[!]u8
-[#]u8 is a counted array, held as its pointer: write *[#]u8
 *[!]Rgb: the elements of a terminated array are integers or pointers, which end it where they are zero
 *mut [!]u8 is no type: a terminated array is read-only, *[!]u8 (write a buffer, then end it with a zero)
 cannot index *[!]u8: loop over it (for x in z), or make it a slice with cstr(z)
-cannot index *[#]u32: make it a slice of its count first, s[..][i]
 *[!]u8 has no .len: its length is found by a scan for its zero, cstr_len(z)
-a counted array is made a slice whole, s[..]: take a range of that, s[..][a..b]
 ```
 
 <!-- spec:end -->
 
-**What a count counts.** A counted array's count is its elements as laid out. Among the elements of a number type a string is its bytes, so `["abc", "de"]` given for a `*[#]u8` is laid out as `"abcde"` is, the count 5 and then the five bytes, and `["-="; 3]` has the count 6. A value known only at run time in such a literal is stored at its place, after the strings before it: in `&["abc", x]` for a `*[#]u8`, `x` is the fourth byte. A string given whole for a counted or terminated array of wider elements (`*[#]u16`, `*[!]u16`, `*[#](u8, u8)`) is its bytes as the elements, so it is a whole number of them (a string among them, in an array or a repeat, is refused as among the elements of any `*[N]T`: among elements, a string is bytes only where an element is a one-byte number (not a struct of one byte), and an array of pointers, slices or rows laid out apart takes no string as its whole value): `"abcd"` is two `u16`s, and `"abc"` is an error (`cannot assign a string of 3 bytes to *[#]u16: it is no whole number of u16 elements`).
+**What a literal lays out.** A literal for a slice or a terminated array is its elements as laid out. Among the elements of a number type a string is its bytes, so `["abc", "de"]` given for a `[]u8` is laid out as `"abcde"` is, five bytes, and `["-="; 3]` six. A value known only at run time in such a literal is stored at its place, after the strings before it: in `&["abc", x]` for a `[]u8`, `x` is the fourth byte. A string given whole for a terminated array or a many-pointer of wider elements (`*[!]u16`, `[*]u16`, `[*](u8, u8)`) is its bytes as the elements, so it is a whole number of them (a string among them, in an array or a repeat, is refused as among the elements of any `*[N]T`: among elements, a string is bytes only where an element is a one-byte number (not a struct of one byte), and an array of pointers, slices or rows laid out apart takes no string as its whole value): `"abcd"` is two `u16`s, and `"abc"` is an error (`cannot assign a string of 3 bytes to *[!]u16: it is no whole number of u16 elements`).
 
 <!-- spec:begin compile -->
 
 ```ents
-data words: *[#]u8 = ["abc", "de"]
-data dashes: *[#]u8 = ["-="; 3]
+data words: []u8 = ["abc", "de"]
+data dashes: []u8 = ["-="; 3]
 
-test "a count counts the elements as laid out" {
+test "a literal is its elements as laid out" {
   assert words.len == 5 && dashes.len == 6
   let n: u32 = 0
   for b in words { n += b as u32 }
   assert n == 'a' as u32 + 'b' + 'c' + 'd' + 'e'
-  assert (dashes[..][5] ?? 0) == '='
+  assert (dashes[5] ?? 0) == '='
 }
 ```
 
@@ -2205,36 +2186,35 @@ test "a count counts the elements as laid out" {
 <!-- spec:begin compile -->
 
 ```ents
-data odd: *[#]u16 = "abc"
+data odd: *[!]u16 = "abc"
 ```
 
 ```errors
-cannot assign a string of 3 bytes to *[#]u16: it is no whole number of u16 elements
+cannot assign a string of 3 bytes to *[!]u16: it is no whole number of u16 elements
 ```
 
 <!-- spec:end -->
 
 #### Optional Types
 
-A pointer and a slice can be **optional**: it then holds a value or none. There are three forms, each held its own way:
+A pointer and a slice can be **optional**: it then holds a value or none. Address 0 is null, so none costs nothing: it is the address 0, as in C and JavaScript.
 
 | Type | Held in registers | In memory | None is |
 |------|-------------------|-----------|---------|
-| `?*T` | two `i32`s: the address, then a flag (1 present, 0 none) | 5 bytes: the address, then a `u8` flag, packed | the flag 0 |
-| `!*T` | one `i32` | 4 bytes | the address 0 |
-| `?[]T` | two `i32`s, as a slice | 8 bytes, as a slice | both words `0xFFFFFFFF` |
+| `?*T` | one `i32`, as a `*T` | 4 bytes | the address 0 |
+| `?[]T` | two `i32`s, as a slice | 8 bytes, as a slice | the address 0, whatever its length |
 
-`?` is written directly before `*`, `[]`, `[*]` or a type name: `?*T`, `?*mut T`, `?*[N]T`, `?*[!]T`, `?[*]T`, `?[]T`, `?[]mut T`, `?Name`. `!` is written directly before `*` or `[*]`: `!*T`, `!*mut T`, `!*[N]T`, `![*]T`. Anything else after `?` is a syntax error: `?u32`, `?[4]u8`, `?[!]u8`, `?(*u8)`, `??*u8`. A number has no none, since every bit pattern of a `u8` is a value, and neither has a tuple, a struct or a fixed array. A name is made optional when it names a pointer or a slice: with `type P = *u8`, `?P` is a `?*u8`, and with `type Count = u32`, `?Count` is `cannot make Count optional: only a pointer or a slice has a none`. An applied generic type is made optional the same way: with `func Box(comptime T: type) -> type => *T`, `?Box(u32)` is a `?*u32`, as `?B` is for `type B = Box(u32)`. A type parameter has no none whatever it is given (`cannot make T optional`, [8.3](#83-requirements)): a generic writes `?*T` or `?[]T`.
+`?` is written directly before `*`, `[]`, `[*]` or a type name: `?*T`, `?*mut T`, `?*[N]T`, `?*[!]T`, `?[*]T`, `?[]T`, `?[]mut T`, `?Name`. Anything else after `?` is a syntax error: `?u32`, `?[4]u8`, `?[!]u8`, `?(*u8)`, `??*u8`. A number has no none, since every bit pattern of a `u8` is a value, and neither has a tuple, a struct or a fixed array. A name is made optional when it names a pointer or a slice: with `type P = *u8`, `?P` is a `?*u8`, and with `type Count = u32`, `?Count` is `cannot make Count optional: only a pointer or a slice has a none`. An applied generic type is made optional the same way: with `func Box(comptime T: type) -> type => *T`, `?Box(u32)` is a `?*u32`, as `?B` is for `type B = Box(u32)`. A type parameter has no none whatever it is given (`cannot make T optional`, [8.3](#83-requirements)): a generic writes `?*T` or `?[]T`.
 
-**Every address is a pointer.** A plain `*T` may hold any address, 0 too: address 0 is memory like any other. So a `?*T` cannot spend an address on its none, and carries a flag beside the address instead: it can be none, and it can point at address 0. A `!*T` is the one word a C `T *` is, where 0 means none: it cannot point at address 0, and only `nullable(p)` makes one ([Nullable pointers](#nullable-pointers), below). `?*T` is the optional to use; `!*T` is for memory and hosts that speak in nullable words.
+**A plain pointer is never 0.** So a `*T` passes for a `?*T` as it is, the same word, and is present there; a `?*T` is the one word a C `T *` that may be `NULL` is, and in the C library `encantis lib` writes it is one `uint32_t`, 0 for none. A slice may still be at address 0 where it is empty, `(0, 0)` (the zero a named `[]T` result starts at): such a `[]T` passes for a `?[]T` as none. A literal, a string `""` too, is laid out above address 0, so it is present.
 
-**None** is the literal `none`, which takes its type from where it is used: a `let` or a result of an optional type, an argument, a field, a global, an element of a literal or of `data`, the other side of `==`, or a cast, `none as ?*u8`. `0` is always a number, never none: `let p: ?*u32 = 0` is `cannot assign int(0) to ?*u32: none is written none, and 0 is a number`, and `p == 0` is `'==' cannot be applied to ?*u32 and int(0): none is written none, as in x == none`. A `none` with nothing to give it a type (`let x = none`) is `none takes its type from where it is used: give it one, as in let p: ?*u8 = none`, and one where no optional is wanted is `cannot assign none to u32: only an optional (?*T, !*T, ?[]T) has a none`. An array literal of `none` and other values is of the type the others settle on: `[none, p]` is a `[2]?*u8` for `p: ?*u8`.
+**None** is the literal `none`, which takes its type from where it is used: a `let` or a result of an optional type, an argument, a field, a global, an element of a literal or of `data`, the other side of `==`, or a cast, `none as ?*u8`. `0` is always a number, never none: `let p: ?*u32 = 0` is `cannot assign int(0) to ?*u32: none is written none, and 0 is a number`, and `p == 0` is `'==' cannot be applied to ?*u32 and int(0): none is written none, as in x == none`. A `none` with nothing to give it a type (`let x = none`) is `none takes its type from where it is used: give it one, as in let p: ?*u8 = none`, and one where no optional is wanted is `cannot assign none to u32: only an optional (?*T, ?[]T) has a none`. An array literal of `none` and other values is of the type the others settle on: `[none, p]` is a `[2]?*u8` for `p: ?*u8`.
 
-- `x == none` and `x != none` ask whether it is none. Two optionals of one type compare with `==` and `!=` only: two `?*T`s are equal where both are none, whatever their address words hold, or both point at the one address, two `?[]T`s where both are none or both are the same slice (its address and length, [2.6](#26-slices)). An optional compares with nothing else, and has no arithmetic.
-- A plain value widens to an optional implicitly, as an argument or a result too: a `*T` passes for a `?*T` (present), a `!*T` for a `?*T` (none where it is 0), a `[]T` for a `?[]T`. One conversion may also make it less writable: a `*mut T` passes for a `?*T`, a `[]mut T` for a `?[]T`. Nothing passes for a `!*T` but a `!*T`: `nullable(p)` makes one.
-- A named result of an optional type starts as none. A `let` and a `global` take a value, as any does ([3.3](#33-variables)): `let p: ?*u8 = none`, `global last: ?[]u8 = none`.
-- In memory, a load of a `?*T` reads its flag byte too: 1 is present, 0 is none whatever the 4 address bytes hold, and any other value traps. Storing the literal `none` writes 0 to both; what a none from the host carries in its address word means nothing (a parameter's is made 0, a global's is kept). A `?*T` is 5 bytes, `sizeof(?*u8) == 5`, laid out packed like any field ([9.6](#96-structs-and-slices-in-memory)).
-- At the host boundary a `?*T` is its two values; one that comes in (an exported function's parameter, an imported function's result) traps where its flag is neither 0 nor 1. An imported global of one is read as it is: a flag of 0 is none, whatever its address word holds. A `!*T` is one `i32`, and a `?[]T` its two.
+- `x == none` and `x != none` ask whether it is none. Two optionals of one type compare with `==` and `!=` only: two `?*T`s are equal where they are the one address (none is 0), two `?[]T`s where both are none, whatever their lengths, or both are the same slice (its address and length, [2.6](#26-slices)). An optional compares with nothing else, and has no arithmetic.
+- A plain value widens to an optional implicitly, as an argument or a result too, and keeps its bits: a `*T` passes for a `?*T`, a `[]T` for a `?[]T`. One conversion may also make it less writable: a `*mut T` passes for a `?*T`, a `[]mut T` for a `?[]T`.
+- A named result of an optional type starts as none, at zero as every named result does. A `let` and a `global` take a value, as any does ([3.3](#33-variables)): `let p: ?*u8 = none`, `global last: ?[]u8 = none`.
+- In memory, storing `none` writes zeros: a `?*T` is 4 bytes, `sizeof(?*u8) == 4`, and a `?[]T` 8. Memory that is all zeros holds nones.
+- At the host boundary a `?*T` is one `i32`, 0 for none, and a `?[]T` its two; an imported global of one is read as it is. One that comes in (an exported function's parameter, an imported function's result) is checked where it is not none, as its plain form is ([9.7](#97-traps)).
 
 <!-- spec:begin compile -->
 
@@ -2258,13 +2238,11 @@ func named(s: ?Name) -> u32 => if let x = s { x.len } else { 99 }
 func keep(comptime T: type, x: ?[]T) -> ?[]T => x
 func Box(comptime T: type) -> type => *T
 func open(b: ?Box(u32)) -> u32 => if let p = b { p.* } else { 0 }   // a ?*u32
-func at_zero() -> ?*u32 => 0 as *u32                       // present, at address 0
 func untold() -> (s: ?[]u8) { }                            // a named result starts as none
 
 test "none is written none" {
   assert open(none) == 0
   assert open(&7) == 7
-  assert at_zero() != none
   assert named("ab") == 2
   assert named(none) == 99
   assert size(keep(find(2))) == 3
@@ -2279,7 +2257,7 @@ test "none is written none" {
   assert untold() == none
   assert cell(none) == 0
   assert unnamed().name == none
-  assert sizeof(?*u32) == 5 && sizeof(!*u32) == 4 && sizeof(?[]u8) == 8
+  assert sizeof(?*u32) == 4 && sizeof(?[]u8) == 8
 }
 ```
 
@@ -2297,7 +2275,7 @@ func e() {
 '==' cannot be applied to ?[]u8 and int(0): none is written none, as in x == none
 '!=' cannot be applied to ?*u8 and int(0): none is written none, as in x != none
 cannot assign int(0) to ?[]u8: none is written none, and 0 is a number
-cannot assign none to u32: only an optional (?*T, !*T, ?[]T) has a none
+cannot assign none to u32: only an optional (?*T, ?[]T) has a none
 none takes its type from where it is used
 ```
 
@@ -2372,42 +2350,7 @@ cannot cast ?*u8 to u32: it may be none — resolve it with 'if let' or '??' fir
 
 <!-- spec:end -->
 
-**Plain types and 0.** A plain type has no none, so `== none` asks nothing of it: `p == none` for a `p: *u8` is `'==' cannot be applied to *u8 and none: *u8 is no optional, and is never none`. A plain pointer compares with `0 as *u8` as with any address. A plain pointer has no default: a named result, which starts at its type's zero, cannot be one or hold one (a field, an element of an array held in registers, a part of an enum's first variant), `result 'p' has no starting value: a named result starts at zero, and *u8 is never zero; return the value instead (-> *u8), or make it optional`. A named result of a number starts at 0, of a slice at the empty slice `(0, 0)`, of an optional at none ([3.4](#34-functions)).
-
-<a id="nullable-pointers"></a>**Nullable pointers.** `nullable(p)` makes a `!*T` of a `*T`, a `*mut T` (a `!*mut T`) or a `?*T`: none stays none, and an address of 0, which a `!*T` would read as none, traps. Where the address is a constant other than 0 it costs nothing. The compiler places `data` and literals from address 8 ([9.0](#90-data-layout)), so no pointer to one is at address 0. A `!*T` resolves as any optional does, to a `*T`, and passes for a `?*T`. It is the type of a C pointer that may be `NULL`: in the C library `encantis lib` writes it is one `uint32_t`, 0 for none.
-
-<!-- spec:begin compile -->
-
-```ents
-data seven = 7:u32
-
-func deref_or(p: !*u32, d: u32) -> u32 => if let q = p { q.* } else { d }
-func widen(p: !*u32) -> ?*u32 => p                         // none where it is 0
-func at(n: u32) -> !*u32 => nullable(n as *u32)            // traps where n is 0
-
-test "a !*T is one word, 0 its none" {
-  assert deref_or(nullable(seven), 0) == 7
-  assert deref_or(none, 3) == 3
-  assert widen(none) == none
-  assert widen(nullable(seven)) != none
-  assert nullable(widen(none)) == none
-  assert deref_or(at(seven as u32), 0) == 7
-}
-```
-
-```ents
-func f(p: *u32) -> !*u32 => p
-func g(p: ?*u32) -> !*u32 => p
-func h(n: u32) -> !*u32 => n as !*u32
-```
-
-```errors
-cannot assign *u32 to !*u32
-cannot assign ?*u32 to !*u32
-cannot cast u32 to !*u32: write nullable(p), which traps where the address is 0
-```
-
-<!-- spec:end -->
+**Plain types and 0.** A plain type has no none, so `== none` asks nothing of it: `p == none` for a `p: *u8` is `'==' cannot be applied to *u8 and none: *u8 is no optional, and is never none`. A plain pointer has no default: a named result, which starts at its type's zero, cannot be one or hold one (a field, an element of an array held in registers, a part of an enum's first variant), `result 'p' has no starting value: a named result starts at zero, and *u8 is never zero; return the value instead (-> *u8), or make it optional`. A named result of a number starts at 0, of a slice at the empty slice `(0, 0)`, of an optional at none ([3.4](#34-functions)).
 
 #### Mutability
 
@@ -2560,7 +2503,7 @@ A generic type that puts a type parameter behind a pointer puts a fixed array th
 
 - `s.ptr` is the pointer, a `[*]T` (a `[*]mut T` for a `[]mut T`), and `s.len` the number of elements, a `u32`.
 - A `*[N]T` becomes a slice of its N elements wherever a slice is wanted, and so does a string or an array literal; a range `p[a..b]` is a slice of part of an array or of another slice ([4.8](#48-slicerange-syntax)).
-- A tuple of a pointer and a length is a slice wherever a slice is wanted: `(p, n)`, or `(ptr: p, len: n)` in either order. A many-pointer alone is not a slice, since it has no length (`cannot assign [*]u32 to []u32`), nor is a `*[!]T` until its length is scanned, `cstr(z)`, nor a `*[#]T` until its count is read, `s[..]`, nor any number.
+- A tuple of a pointer and a length is a slice wherever a slice is wanted: `(p, n)`, or `(ptr: p, len: n)` in either order. A many-pointer alone is not a slice, since it has no length (`cannot assign [*]u32 to []u32`), nor is a `*[!]T` until its length is scanned, `cstr(z)`, nor any number.
 - The length is known only at run time, so no index into a slice is proven when the program is compiled, a constant one either: every element read is checked against `.len` and resolved with `if let` or `??` ([4.7](#47-bounds-checked-indexing)), and an element is written through its address, `if let p = &s[i] { p.* = v }`.
 - `for x in s` loads each element in turn, and `for i, x in s` gives its index too ([5.2](#52-loops)).
 - A slice is a value: passing or assigning one copies the pointer and the length, and the elements are shared. Writing through a `[]mut T` changes the memory every slice of it sees.
@@ -3050,7 +2993,7 @@ An enum goes wherever a value type goes: a parameter, a result, a `let`, a `glob
 | a payload field name twice, `Rgb(r: u8, r: u8)` | `Rgb: field 'r' is declared twice` |
 | a function type in a payload (**Not implemented**) | `an enum payload cannot hold a function yet: (u32) -> u32, in Fn` |
 
-A terminated array ends at its first element that is zero, and its elements are integers or pointers ([2.5](#25-pointer-types)). A counted one, `*[#]Color`, holds enums as any array in memory does.
+A terminated array ends at its first element that is zero, and its elements are integers or pointers ([2.5](#25-pointer-types)): a sequence of enums is a slice, `[]Color`, as any array in memory holds them.
 
 <!-- spec:begin compile -->
 
@@ -3066,7 +3009,7 @@ def c = Red
 func f(x: Red) -> u32 => 1
 func g(x: ?Color) -> u32 => 1
 func h(p: *[!]Color, q: *[!]Cell) -> u32 => 1
-data list: *[#]E = [A, B(1)]
+data list: []E = [A, B(1)]
 ```
 
 ```errors
@@ -3648,13 +3591,13 @@ This is the whole list. Each conversion applies wherever a value meets a declare
 | `*mut T`, `[]mut T`, `[*]mut T` | `*T`, `[]T`, `[*]T` | mutable to const ([Mutability](#mutability)); inside, a const pointer's target converts as a const slice's element does (below): a `*mut *mut u8` is a `**u8`. A `*mut [N][M]T` is a `*[N][M]T` ([Nesting](#nesting)) |
 | `*[N]T` | `[]T` | the slice of its N elements; `*mut [N]T` gives a `[]mut T` or a `[]T` ([9.5](#95-array-type-conversions)) |
 | `*[N]T` | `[*]T` | the same address; a `*mut [N]T` gives a `[*]mut T` or a `[*]T` |
-| `*[!]T`, `*[#]T` | `[*]T` | the same address; a `*[!]T` becomes a `[]T` only explicitly, `cstr(z)`, and a `*[#]T` too, `s[..]` |
+| `*[!]T` | `[*]T` | the same address; a `*[!]T` becomes a `[]T` only explicitly, `cstr(z)` |
 | `[*]T` | `*T` | a pointer to the element it points at |
 | `([*]T, u32)`, `(*[N]T, u32)` | `[]T` | a pointer and a length make a slice ([9.4](#94-slice-construction)); with a `[*]mut T` or a `*mut [N]T` first, a `[]mut T` too |
-| `*T`, `!*T`, `[]T` | `?*T`, `?[]T` | a plain value is never none, and a `!*T` is none where it is 0; any of the conversions above can end in an optional, and drop `mut` on the way: `*[4]u8` → `?[]u8`, `*mut T` → `?*T`, `[]mut T` → `?[]T`. Nothing converts to a `!*T` implicitly: `nullable(p)` makes one ([Optional Types](#optional-types)) |
+| `*T`, `[]T` | `?*T`, `?[]T` | the same bits: a plain pointer is never 0, so never none (a `[]T` at address 0, an empty `(0, 0)`, is none, [Optional Types](#optional-types)); any of the conversions above can end in an optional, and drop `mut` on the way: `*[4]u8` → `?[]u8`, `*mut T` → `?*T`, `[]mut T` → `?[]T` |
 | the literal `none` | any optional | none ([Optional Types](#optional-types)) |
-| a string literal | `[]u8`, `*[N]u8` (N its length), `[*]u8`, `*[!]u8`, `*[#]u8`, and their optionals | laid out in memory ([String Literals](#string-literals)) |
-| an array literal | `[N]T`, `*[N]T` (a `*[N][M]T` too), `*[!]T`, `*[#]T`, `[]T`, `[*]T` and their optionals | in registers for `[N]T`, laid out in memory for the rest ([2.4](#24-fixed-arrays-value-type)). For a `*[!]T` it is laid out with one element of zeros after it, so `data shorts: *[!]u16 = [1, 2, 3]` has `cstr_len` 3, and an element of zeros in the literal ends it early; for a `*[#]T` after its count |
+| a string literal | `[]u8`, `*[N]u8` (N its length), `[*]u8`, `*[!]u8`, and their optionals | laid out in memory ([String Literals](#string-literals)) |
+| an array literal | `[N]T`, `*[N]T` (a `*[N][M]T` too), `*[!]T`, `[]T`, `[*]T` and their optionals | in registers for `[N]T`, laid out in memory for the rest ([2.4](#24-fixed-arrays-value-type)). For a `*[!]T` it is laid out with one element of zeros after it, so `data shorts: *[!]u16 = [1, 2, 3]` has `cstr_len` 3, and an element of zeros in the literal ends it early |
 | a tuple literal | a struct or tuple type | by name where it has names, by position where not ([2.8](#struct-constructors)), each element converted |
 | `[]T`, and what converts to a `[]T` | `[]U`, const, when each `T` is read in memory as a `U` is | `[]mut []mut u8` → `[][]u8`, `[]u32#4` → `[]u32`, `*[4]u32#4` → `[]u32`, `[]*mut u8` → `[]*u8`. A const pointer to a number or a pointer does the same (`*u32#4` → `*u32`, `**mut u8` → `**u8`); a `*mut` keeps its target type (`*mut u32#4` is no `*mut u32`), and so does a many-pointer (`[*]u32#4` is no `[*]u32`), and `[](x: i8, y: i8)` is no `[](x: i32, y: i32)`, whose elements are wider in memory |
 
@@ -4201,7 +4144,7 @@ What a cast refuses:
 
 - **To `bool`.** A bool is 0 or 1, and cutting a number down to a bit doesn't make one: write the comparison (`x != 0`). A bool casts to a number, and to itself.
 - **Several values to or from one.** A slice, a struct, a tuple and a fixed array held by value are several values. They are cast only to a type they convert to implicitly and are held the same way as (`s as []u8` for a `[]mut u8`); otherwise use `.ptr`, `.len` or the fields (`cannot cast []u8 to [*]u8`, `cannot cast P to Q`).
-- **An optional slice or pointer to its plain form.** It may be none: `cannot cast ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first`. An optional pointer may be none too, so it casts to no plain pointer: `p as *u32` with `p: ?*u32` is `cannot cast ?*u32 to *u32: it may be none — resolve it with 'if let' or '??' first`. It casts to another optional pointer of its kind, and to no number and from none: whether it is none is part of it ([Optional Types](#optional-types)), so `p as u32` is `cannot cast ?*u32 to u32: it may be none`, and a number casts to a plain pointer only, `x as *u32`, which then widens. Only `nullable(p)` makes a `!*T` (`cannot cast u32 to !*u32: write nullable(p), which traps where the address is 0`). An optional slice casts to no number (`cannot cast ?[]u8 to u32`).
+- **An optional slice or pointer to its plain form.** It may be none: `cannot cast ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first`. An optional pointer may be none too, so it casts to no plain pointer: `p as *u32` with `p: ?*u32` is `cannot cast ?*u32 to *u32: it may be none — resolve it with 'if let' or '??' first`. It casts to another optional pointer of its kind, and to no number and from none: whether it is none is part of it ([Optional Types](#optional-types)), so `p as u32` is `cannot cast ?*u32 to u32: it may be none`, and a number casts to a plain pointer only, `x as *u32`, which then widens. An optional slice casts to no number (`cannot cast ?[]u8 to u32`).
 - **Between a pointer and a float.** An address is no float: `p as f32` is `cannot cast *u8 to f32: an address is no float — cast through u32, (x as u32) as f32`, and the same for a float to a pointer.
 - **A function's name** to a number or an address: a function has no run-time value ([Function Types and Pointers](#function-types-and-pointers)).
 - **Between a wide integer and a float**: `cannot cast u128 to f64: not supported yet`. *Not implemented.* Cast through `u64` or `i64` where the value fits one.
@@ -4763,18 +4706,18 @@ test "data is a pointer to its bytes" {
 
 <!-- spec:end -->
 
-**Placed data.** `data name @ address = literal` lays the literal out at that address instead of where the compiler would, with or without a type: `data screen @ 0x10000 = mut [0:u8; 4096]`, `data regs: *mut u32 @ 0 = mut 0:u32`. The address is a constant expression, as a value in data is (below), and the compiler checks, in 64-bit arithmetic, that the entry fits in the 4 GiB of a memory (`cannot place d at 4294967294: its 4 bytes do not fit in a 4 GiB memory`), that the address is a multiple of the alignment of what is laid out (a number's own size, a pointer's or a slice's 4, a struct's or an array's widest part: `cannot place a at 3: a u32 is aligned to 4 bytes`), and that no other placed entry overlaps it, in this module or in another source module of the program, all of which share one memory (`cannot place c at 516: it overlaps b, at 512 to 520`, and `…, in lib.ents` for another module's). Data the compiler places goes around placed data. The highest placed byte sets the least memory the module asks for ([7.3](#73-memory-declarations)), and an entry of zeros costs no bytes in the module, as any zeros do ([9.0](#90-data-layout)). Address 0 is memory like any other: data may be placed there, and a pointer to it is a plain `*T`. The name of data is never none, so its type is no optional pointer: `data x: ?*u8 = 7:u8` is ``data is never none: write `*u8` ``.
+**Placed data.** `data name @ address = literal` lays the literal out at that address instead of where the compiler would, with or without a type: `data screen @ 0x10000 = mut [0:u8; 4096]`, `data regs: *mut u32 @ 4 = mut 0:u32`. The address is a constant expression, as a value in data is (below), and the compiler checks, in 64-bit arithmetic, that the entry fits in the 4 GiB of a memory (`cannot place d at 4294967294: its 4 bytes do not fit in a 4 GiB memory`), that the address is a multiple of the alignment of what is laid out (a number's own size, a pointer's or a slice's 4, a struct's or an array's widest part: `cannot place a at 3: a u32 is aligned to 4 bytes`), and that no other placed entry overlaps it, in this module or in another source module of the program, all of which share one memory (`cannot place c at 516: it overlaps b, at 512 to 520`, and `…, in lib.ents` for another module's). Data the compiler places goes around placed data. The highest placed byte sets the least memory the module asks for ([7.3](#73-memory-declarations)), and an entry of zeros costs no bytes in the module, as any zeros do ([9.0](#90-data-layout)). Address 0 is null, the none of a `?*T`, and holds no data: `data x @ 0 = 7:u32` is `cannot place x at 0: address 0 is null, the none of a ?*T, and holds no data`; data may start at any address above it. The name of data is never none, so its type is no optional pointer: `data x: ?*u8 = 7:u8` is ``data is never none: write `*u8` ``.
 
 <!-- spec:begin compile -->
 
 ```ents
 data screen @ 0x10000 = mut [0:u8; 64]
-data low: *mut u32 @ 0 = mut 7:u32
+data low: *mut u32 @ 4 = mut 7:u32
 data words @ 0x200 = [1:u32, 2]
 
 test "placed data is where it is placed" {
   assert (screen as u32) == 0x10000
-  assert (low as u32) == 0 && low.* == 7
+  assert (low as u32) == 4 && low.* == 7
   assert (words as u32) == 0x200 && words[1] == 2
 }
 ```
@@ -4784,13 +4727,15 @@ data a @ 3 = [1:u32]
 data b @ 0x200 = [1:u32, 2]
 data c @ 0x204 = [5:u8]
 data d @ 0xFFFFFFFE = [1:u32]
-export func g() -> u32 => a[0] + b[0] + c[0] + d[0]
+data z @ 0 = 7:u32
+export func g() -> u32 => a[0] + b[0] + c[0] + d[0] + z.*
 ```
 
 ```errors
 cannot place a at 3: a u32 is aligned to 4 bytes
 cannot place c at 516: it overlaps b, at 512 to 520
 cannot place d at 4294967294: its 4 bytes do not fit in a 4 GiB memory
+cannot place z at 0: address 0 is null, the none of a ?*T, and holds no data
 ```
 
 <!-- spec:end -->
@@ -7338,8 +7283,8 @@ A comparison gives a `bool`. What it compares:
 - **Numbers**, of one type after widening, as for arithmetic: an `i32` and a `u32` compare as `i64`s, and a `u64` and a signed type need a cast. Signed types compare signed (`i32.lt_s`) and unsigned ones unsigned (`i32.lt_u`). A constant takes the value's plain type and has to be one of its values: with `c: u8`, `c < 256` is `cannot assign int(256) to u8`, and with `x: u32`, `x != -1` is `cannot assign int(-1) to u32` (write `x != ~0`). A range does not count: with `k: u32#8`, `k == 9` and `x & 7 == 9` are accepted and always false, and with `k: u8#8`, `k == 300` is `cannot assign int(300) to u8`. Floats compare as IEEE 754 says: NaN is unequal to everything, itself included, so `x != x` is true only for a NaN. Wide integers compare with all six.
 - **Bools**, with `==` and `!=` only (`'<' cannot be applied to bool: cast it to an integer first`).
 - **Pointers**, by identity, with a pointer of the same type alone: `==` and `!=` for every pointer, and all six, as unsigned addresses, for two many-pointers (`[*]T`). A mutable pointer compares with a read-only one of its type, as it converts to one, and a plain one with an optional one of its type (`?*[2]u8` with `*[2]u8`, not with `[*]u8`). A pointer is no slice: `p == s` for a `*[2]u8` and a `[]u8` is `'==' cannot be applied to *[2]u8 and []u8: a pointer is no slice: compare p[..] == s`. Anything else compares addresses as numbers, through `as u32`: `p == 8` is `'==' cannot be applied to *u8 and int(8): a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) == n`, `p < q` for two `*[4]u8`s is `'<' cannot be applied to *[4]u8 and *[4]u8: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) < (q as u32)`, and a `*u8` and a `*u16` are `'==' cannot be applied to *u8 and *u16: pointers of two types compare as numbers, (p as u32) == (q as u32)`. Whether two equal literals share an address is unspecified, so `==` on their addresses is too.
-- **Slices**, by identity, with `==` and `!=` only: two slices of one type are equal where they have the same address and the same length, whatever their elements hold (`'<' cannot be applied to []u8 and []u8: a slice compares with == and != only`). Comparing contents is a loop, or a library function.
-- **Optionals** (`?*T`, `!*T`, `?[]T`), with `==` and `!=` only: with `none`, which asks whether it is none, and with another of the same type ([Optional Types](#optional-types)).
+- **Slices**, by identity, with `==` and `!=` only: two slices of one type are equal where they have the same address and the same length, whatever their elements hold (`'<' cannot be applied to []u8 and []u8: a slice compares with == and != only`). So two empty slices are equal only at the same address: with `s` the empty `(0, 0)`, `(s[..0] ?? "x") == s` is false, as that range starts at 8 ([4.8](#48-slicerange-syntax)). Comparing contents is a loop, or a library function.
+- **Optionals** (`?*T`, `?[]T`), with `==` and `!=` only: with `none`, which asks whether it is none, and with another of the same type ([Optional Types](#optional-types)).
 
 Nothing else compares: a struct, a tuple or an array is no operand (`'==' cannot be applied to Point and Point`). Compare them part by part: the fields, or the elements.
 
@@ -7730,7 +7675,7 @@ cannot assign u32 to u32#16 (the result of '<<=')
 
 #### Arithmetic
 
-`p + n` and `p - n`, with `p` a many-pointer `[*]T` and `n` an integer of at most 32 bits, move `p` by `n` **elements**, as `p[n]` indexes, and give a `[*]T` again; `p += n` and `p -= n` move a pointer variable. `p + n` is the address `n * sizeof(T)` bytes on. A byte offset goes through a `[*]u8`: `((p as [*]u8) + 3) as [*]u32`. There is no pointer difference: the distance between two pointers is the difference of their addresses, `(q as u32) - (p as u32)`, in bytes. Two many-pointers of one type are ordered by their addresses, as unsigned numbers ([4.3](#43-comparison-operators)), which is how a loop walks one to an end:
+`p + n` and `p - n`, with `p` a many-pointer `[*]T` and `n` an integer of at most 32 bits, move `p` by `n` **elements**, as `p[n]` indexes, and give a `[*]T` again; `p += n` and `p -= n` move a pointer variable. `p + n` is the address `n * sizeof(T)` bytes on. A byte offset goes through a `[*]u8`: `((p as [*]u8) + 3) as [*]u32`. There is no pointer difference: the distance between two pointers is the difference of their addresses, `(q as u32) - (p as u32)`, in bytes. Nothing checks that the result is not address 0: `p - 1` with `p` at address 1 is a `[*]T` of 0, which passes for a `?[*]T` as none ([An address from a number](#25-pointer-types)). Two many-pointers of one type are ordered by their addresses, as unsigned numbers ([4.3](#43-comparison-operators)), which is how a loop walks one to an end:
 
 <!-- spec:begin compile -->
 
@@ -7801,7 +7746,7 @@ A slice takes no arithmetic: take a range of it instead (`s[1..]`, [4.8](#48-sli
 
 A `*T` points to one `T`: `p[0]` is that `T`, as `p.*` is, and any other index is an error (`cannot index *u8 past its one element: read it with .*, or index a [*]u8`). A pointer to elements read one after another is a `[*]T`; on a `[*]T`, read the first element as `p[0]`.
 
-`.*` loads what a pointer of known size points at: the `T` of a `*T`, and all N elements of a `*[N]T` as a `[N]T` value. A slice, a many-pointer `[*]T`, a terminated `*[!]T` and a counted `*[#]T` have no whole value to load or store: `.*` of one, read or written, is `cannot use .* on [*]u32 - use [0] to access the first element`. Index them (`p[0]`).
+`.*` loads what a pointer of known size points at: the `T` of a `*T`, and all N elements of a `*[N]T` as a `[N]T` value. A slice, a many-pointer `[*]T` and a terminated `*[!]T` have no whole value to load or store: `.*` of one, read or written, is `cannot use .* on [*]u32 - use [0] to access the first element`. Index them (`p[0]`).
 
 An array pointer, a slice and their elements are indexed with a bounds check where the index is not known to be in range: [4.7](#47-bounds-checked-indexing).
 
@@ -7909,7 +7854,7 @@ test "a view is looped over as its elements" {
 
 **Only types with a known byte representation are viewed:** types whose every bit pattern is a value, laid out the same everywhere. These are the integer types, `f32` and `f64`, and structs, tuples and arrays made only of them. A `bool` is no view (`.bool is no view: a bool has bit patterns that are no bool; read the bytes, .u8, and compare them (b != 0)`), and neither are ranged integers, enums, pointers, slices and optionals, which have bit patterns that are no value of theirs. Since every bit pattern is a value, a view's loads are never validated. `p.T` is the spelling for a number type; for a struct, a tuple or an array the builtin `view(T, p)` is the same rule ([10.5](#105-memory-views)): `view(Pt, bytes)` on a `[]u8` of 20 bytes is a `[]Pt` of two 8-byte points.
 
-A terminated or counted array has no extent a view can keep: `z.u32` of a `*[!]u8` is `cannot view *[!]u8: a terminated array has no length to view; make it a slice first, cstr(z)`, and of a `*[#]u8` `cannot view *[#]u8: make it a slice first, s[..]`. An optional is resolved first. A value held in registers has no memory to view: a view on a number or on an array held by value is an error, `.u8 views memory through a pointer: 'x' is a u32 held in a register (write x as u8 to convert it)`.
+A terminated array has no extent a view can keep: `z.u32` of a `*[!]u8` is `cannot view *[!]u8: a terminated array has no length to view; make it a slice first, cstr(z)`. An optional is resolved first. A value held in registers has no memory to view: a view on a number or on an array held by value is an error, `.u8 views memory through a pointer: 'x' is a u32 held in a register (write x as u8 to convert it)`.
 
 <!-- spec:begin compile -->
 
@@ -8543,7 +8488,7 @@ A range makes a slice over part of an array or slice, with no copying. It is wri
 | `xs[..b]` | the first `b` |
 | `xs[..]` | all of them, as a slice |
 
-A range is taken of a slice, a pointer to an array `*[N]T`, and a many-pointer `[*]T`. Of a counted `*[#]T` it is the whole, `s[..]`, which is its slice ([2.5](#25-pointer-types)). A `*[!]T` takes none (`cannot take a range of *[!]u8: make it a slice with cstr(z)`): range the slice made from one instead, `cstr(z)[1..]`.
+A range is taken of a slice, a pointer to an array `*[N]T`, and a many-pointer `[*]T`. A `*[!]T` takes none (`cannot take a range of *[!]u8: make it a slice with cstr(z)`): range the slice made from one instead, `cstr(z)[1..]`.
 
 Ranges follow the same bounds rules as indexing. A bound is an integer as an index is, of at most 32 bits, signed or not (`a range bound must be an integer of at most 32 bits, not i64`), and a negative one is out of range as a negative index is: `xs[a..b]` with `a = -1` is none, and on a `*[N]T` a negative constant bound is an error (`range -1..2 is out of bounds for *[4]i32`).
 
@@ -8553,7 +8498,7 @@ Ranges follow the same bounds rules as indexing. A bound is an integer as an ind
 
 A range of a `*mut [N]T` or `[]mut T` is a `[]mut T`.
 
-An empty range at the end of something that ends at the last byte of memory would start at 2³², which no `u32` holds: its address is `0xFFFFFFFF` instead, so each range of a slice starts where its elements are and lies inside the 4 GiB, and the slice `(0xFFFFFFFF, 0)` is no none (a `?[]T` is none only where both words are `0xFFFFFFFF`, and no slice is 4 GiB long). Elements with no size are kept out of memory, so that each element of a slice has an address of its own: a slice, a many-pointer or a pointer to an array of a type of no size (`()`, `[0]u8`) is an error (`[]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own`), and so is a literal laid out in memory whose elements have none, whose type is inferred (`data a = [(), ()]`, `&[(), ()]`), where an array held by value is not (`let v = [(), ()]`).
+An empty range at the end of something that ends at the last byte of memory would start at 2³², which no `u32` holds: its address is `0xFFFFFFFF` instead, so each range of a slice starts where its elements are and lies inside the 4 GiB. A checked range, a `?[]T`, that would start at address 0, an empty range of the empty slice `(0, 0)`, starts at address 8 instead, the end of the null page ([9.0](#90-data-layout)), which lies in memory: a range that fits is never none, `(s[..n] ?? "x").len` is 0 for an empty `s` and `n` 0, and a copy or fill of it, of no bytes, is valid. Elements with no size are kept out of memory, so that each element of a slice has an address of its own: a slice, a many-pointer or a pointer to an array of a type of no size (`()`, `[0]u8`) is an error (`[]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own`), and so is a literal laid out in memory whose elements have none, whose type is inferred (`data a = [(), ()]`, `&[(), ()]`), where an array held by value is not (`let v = [(), ()]`).
 
 <!-- spec:begin compile -->
 
@@ -9257,7 +9202,7 @@ test "element loops" {
 
 <!-- spec:end -->
 
-A terminated `*[!]T` is looped over up to its first zero element, each tested before its pass, and a counted `*[#]T` over the elements its count gives, the count read once and the span checked as `s[..]` does ([2.5](#25-pointer-types)).
+A terminated `*[!]T` is looped over up to its first zero element, each tested before its pass ([2.5](#25-pointer-types)).
 
 Nothing else is looped over, and each has its way:
 
@@ -9337,9 +9282,9 @@ test "a terminated array, rows by their addresses, a count for two arrays" {
 
 #### Element Addresses
 
-`for &x in xs` runs its body once for each element of a sequence in memory, as `for x in xs` does, with `x` the element's address instead of a copy: it is the loop form of `&xs[i]`, and compiles to the walk `for x in xs` makes, without the load. `for i, &x in xs` also gives the index; `&` goes on the element's name only, and a count loop (`for &i in 10`) has no elements to take the address of (`a count loop has no elements to take the address of: for i in n counts`). It walks every sequence `for x in xs` does, the same way: a `*[N]T`, a slice, a `*[#]T` (its count read once and its span checked with that count) and the rows of a `*[N][M]T`; over a `*[!]T` it gives the addresses up to the zero, testing each element before its pass. An array held in registers has no addresses (`for &x takes the address of each element: [3]u32 is held in registers, which have no addresses`), and an optional sequence is resolved first, as for any loop.
+`for &x in xs` runs its body once for each element of a sequence in memory, as `for x in xs` does, with `x` the element's address instead of a copy: it is the loop form of `&xs[i]`, and compiles to the walk `for x in xs` makes, without the load. `for i, &x in xs` also gives the index; `&` goes on the element's name only, and a count loop (`for &i in 10`) has no elements to take the address of (`a count loop has no elements to take the address of: for i in n counts`). It walks every sequence `for x in xs` does, the same way: a `*[N]T`, a slice and the rows of a `*[N][M]T`; over a `*[!]T` it gives the addresses up to the zero, testing each element before its pass. An array held in registers has no addresses (`for &x takes the address of each element: [3]u32 is held in registers, which have no addresses`), and an optional sequence is resolved first, as for any loop.
 
-The address is a pointer to the element, whatever its type, as writable as the sequence: `*T` over a `*[N]T`, a `[]T` or a `*[!]T` (which is always read-only), and `*mut T` over a `*mut [N]T`, a `[]mut T` or a `*mut [#]T`. Over a `[]?*T` it is a `*?*T`: the slot is there, and the pointer in it may be none. Both names are read-only, as a loop's variables are; take a struct apart in the body, `let (a, b) = p.*`. A range is walked where it is proven, `for &x in xs[1..3]` over a `*[4]T`; otherwise resolve it first, `if let s = xs[a..b] { for &x in s { ... } }`.
+The address is a pointer to the element, whatever its type, as writable as the sequence: `*T` over a `*[N]T`, a `[]T` or a `*[!]T` (which is always read-only), and `*mut T` over a `*mut [N]T` or a `[]mut T`. Over a `[]?*T` it is a `*?*T`: the slot is there, and the pointer in it may be none. Both names are read-only, as a loop's variables are; take a struct apart in the body, `let (a, b) = p.*`. A range is walked where it is proven, `for &x in xs[1..3]` over a `*[4]T`; otherwise resolve it first, `if let s = xs[a..b] { for &x in s { ... } }`.
 
 <!-- spec:begin compile -->
 
@@ -10511,7 +10456,7 @@ export func row(i: u32) -> u32 => i / columns
 
 A generic cannot be imported from the host: `a host import cannot have comptime parameters`.
 
-A value that comes in from the host, as an imported function's result or an imported global's value, is taken as its wasm value: nothing checks that a `u8` is below 256 or a `bool` is 0 or 1. The host has to give values of the declared types.
+A value that comes in from the host, as an imported function's result or an imported global's value, is taken as its wasm value: nothing checks that a `u8` is below 256 or a `bool` is 0 or 1. The host has to give values of the declared types. A pointer or slice an imported function returns is the exception: what it points at is checked to lie in memory, as an exported function's parameter is ([What the host sees](#what-the-host-sees)).
 
 A global imported from the host is the host's, given once when the module starts, so it is read-only: assigning it, a field or an element of it, with `=`, a compound assignment or a pattern, is an error. What it points to is not the global: a `*mut` global imported from the host can be written through. A global of several wasm values is imported as one wasm global per value, named as [7.2](#72-exports) says: `size` below is the host's `size_w` and `size_h`.
 
@@ -10804,7 +10749,28 @@ test "nearest" {
 
 <!-- spec:end -->
 
-The host is trusted to pass values of the declared types. Nothing is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function, and a `u32#6` parameter given 7 is 7, though the checker took it to be below 6 ([Ranged Integers](#ranged-integers)). An enum's tag is not checked either: given a tag no variant has, an `if let` chain with no `else` that names every variant traps ([Variant Patterns](#variant-patterns)), and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
+A pointer or slice the host passes is checked where it comes in, once, before the body runs: a plain pointer is not 0, which is null ([2.5](#25-pointer-types)), and what it points at lies in memory, its end worked out in 64 bits, so it cannot wrap past 4 GiB. A `*T` is checked for its one value, a `*[N]T` for its N, and a `[]T` for its length's elements, which are also at most 4 GiB − 1 bytes; otherwise the call traps ([9.7](#97-traps)). So an index proven against a slice's length reads inside the slice. It is checked wherever it lies in the parameters, in a struct, a fixed array, or the payload of the variant an enum holds, and an imported function's result is checked the same way, on every call of it however the call is reached: directly, as a method call, or given for a comptime function parameter to a generic of another module. A none, a `?*T` or `?[]T` at address 0, is not checked; a many-pointer (`[*]T`) or a `*[!]T` has no extent to check, and is checked only for 0. A plain slice at address 0 is only the empty one, `(0, 0)`: given with a length, its first element would have the address of none, so `(0, 1)` for a `[]u8` traps; a `?[]T` at address 0 is none, whatever its length. Only what crosses from the host is checked: the function the wasm exports checks the parameters and then calls the exported function, so a call from inside the module, a recursive one, or a call of a library's export from another module of the program checks nothing:
+
+<!-- spec:begin compile -->
+
+```ents
+memory 1
+
+export func last(xs: []u64) -> u64 {
+  if let x = xs[xs.len - 1] { return x }
+  return 0
+}
+
+test "a slice that lies in memory" {
+  assert last(&[1, 2, 3]) == 3
+}
+```
+
+<!-- spec:end -->
+
+Called from JavaScript, `last(0, 0x2000)` takes the whole 64 KiB memory, and `last(8, 0x2000)` traps at entry: its last element would lie past the end. Without the check, `last(0, 0x20000001)` would read `xs[0x20000000]` at address 2³² + 0, which is 0 in 32 bits.
+
+The host is trusted to pass values of the declared types otherwise. Nothing else is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function, and a `u32#6` parameter given 7 is 7, though the checker took it to be below 6 ([Ranged Integers](#ranged-integers)). An enum's tag is not checked either: given a tag no variant has, an `if let` chain with no `else` that names every variant traps ([Variant Patterns](#variant-patterns)), and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
 
 An exported global is a mutable wasm global, which the host can read and write; one of several values is one wasm global per value, named `name_part` as a parameter is (`size_w`, `order_ptr` and `order_len` for a slice, `pos_0` and `pos_1` for a tuple exported as `"pos"`, `g_tag`, `g_0`, ... for an enum). A part's name is an export name like any other: `export global size: (w: u32, h: u32)` beside an `export func size_w()` is `export name 'size_w' is used twice`, as above. A global imported from the host is an immutable wasm global.
 
@@ -10849,7 +10815,7 @@ A memory declaration, `memory`, then optionally its size in pages, chooses the m
 - The size is the minimum, the number of pages the module has when it starts. Without one written, it is what the data needs: `max(1, ceil(end / 65536))`, where `end` is the address just past the last byte of data, which starts at address 8 ([9.0](#90-data-layout)).
 - No maximum is written in the module: how far the memory may grow is the engine's own limit.
 - A program that uses memory and declares none gets that memory with the minimum the data needs and no export. The declaration is needed only to choose the size or to export the memory.
-- The size is an integer literal, in any base: `memory 0x10` is 16 pages. A name, even a `def`'s, an expression, or a number with a type (`memory pages`, `memory 1 + 1`, `memory 2:u32`) is a syntax error, and so is a second number. It must be from 0 to 65536 (65536 pages are 4 GiB), else an error at the declaration (`memory size -1 is negative: a size is a number of pages`, `memory size 70000 is more than 65536 pages, the 4 GiB a 32-bit memory addresses`). The size is at least what the data needs, which is known once the data is laid out: where the program is built (`encantis compile`, `test`, `wasm`), not by `encantis check`, a smaller one is `memory minimum 1 is too small for the data: it ends at 70008 bytes, which needs 2 pages`, at the declaration. Leave the minimum out unless the program needs more than its data.
+- The size is an integer literal, in any base: `memory 0x10` is 16 pages. A name, even a `def`'s, an expression, or a number with a type (`memory pages`, `memory 1 + 1`, `memory 2:u32`) is a syntax error, and so is a second number. It must be from 0 to 65536 (65536 pages are 4 GiB), else an error at the declaration (`memory size -1 is negative: a size is a number of pages`, `memory size 70000 is more than 65536 pages, the 4 GiB a 32-bit memory addresses`). The size is at least what the data needs, which is known once the data is laid out: where the program is built (`encantis compile`, `test`, `wasm`), not by `encantis check`, a smaller one is `memory minimum 1 is too small for the data: it ends at 70008 bytes, which needs 2 pages`, at the declaration. Leave the minimum out unless the program needs more than its data. Address 0 is null, and the null page is in page 0: a program with a pointer or a slice anywhere, in any module, has at least 1 page of memory, and `memory 0` is refused there (`pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1``).
 - A program has one memory declaration at most, in any one of its modules. Where it is, its sizes and its export are the program's memory's, also in a module that another imports. A second one is an error where it is written, and the error says where the first is: `memory is already declared: a program has one memory declaration at most (first declared at 1:1)` in the same module, `(first declared at lib.ents:1:1)` in another, named by its path from the directory of the file the program is built from, `(first declared at x/lib.ents:1:1)`, where another module of the program has a file of that name. Of two modules, the one checked later has the error: a module is checked after the modules it imports, and those in the order its imports are written, so with `main.ents` importing `lib.ents` it is `main.ents`'s, and with `main.ents` importing `a.ents` and then `b.ents`, it is `b.ents`'s. A module that only a `test` block imports is part of the program only where the tests are built ([12.4](#124-declarations-in-a-test)): `encantis check` and `encantis test` report a memory declared there as well, and `encantis wasm` does not.
 
 The host sees the memory only when it is exported. Exporting it is what lets a host read a string a function returns or write an array it passes in, and WASI needs it under the name `memory` ([Starting and running](#starting-and-running)).
@@ -10904,6 +10870,16 @@ export memory 70000
 
 ```errors
 memory size 70000 is more than 65536 pages, the 4 GiB a 32-bit memory addresses
+```
+
+```ents
+export memory 0
+
+export func size(s: []u8) -> u32 => s.len
+```
+
+```errors
+pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1`
 ```
 
 ```ents
@@ -11132,7 +11108,7 @@ export func h(p: *u8, q: *u8) -> bool => same(p, q)
 
 | Class | What the body may do with a `T` | The types that are of it |
 |---|---|---|
-| `eq` | `==` and `!=` | every number type (ranged and wide integers too), `bool`, every pointer (`*T`, `[*]T`, `?*T`, `!*T`, `*[N]T`, ...), every slice and optional slice, an enum whose variants are all unit variants |
+| `eq` | `==` and `!=` | every number type (ranged and wide integers too), `bool`, every pointer (`*T`, `[*]T`, `?*T`, `*[N]T`, ...), every slice and optional slice, an enum whose variants are all unit variants |
 | `ord` | what `eq` does, and `<`, `<=`, `>`, `>=` | every number type (ranged and wide integers too), and the many-pointers `[*]T` |
 | `num` | what `ord` does, and `+`, `-`, `*`, `/`, unary `-`, `min`, `max`, `abs`, constants ([below](#constants-in-a-generic)) and casts to and from numbers | `i8` to `i64`, `u8` to `u64`, `f32` and `f64` |
 | `int` | what `num` does, and `%`, `&`, `\|`, `^`, `~`, the shifts and rotations | `i8` to `i64`, `u8` to `u64` |
@@ -12379,7 +12355,7 @@ The language allocates nothing at run time. There is no heap, no garbage collect
 
 ### 9.0 Data Layout
 
-Data is laid out from address 8 up. Address 0 is memory like any other, and data placed with `@` may be there ([3.2](#32-data-declarations-data)); the compiler leaves the bytes 0 to 7 to such data, so a pointer to data it places is never 0, and makes a `!*T` with no check ([Nullable pointers](#nullable-pointers)). The compiler chooses the order so that bytes can be shared. First come the terminated arrays (`*[!]T`) of every module. Then comes the rest: the data of a module that another imports before the one that imports it, and within a module its `data` declarations in the order they are written, then the literals its code lays out. A program does not depend on that order: it takes an address from the name of the data (`buf as u32`) and never writes one as a number.
+Data is laid out from address 8 up. Address 0 is null, the none of a `?*T`, so no data is there, and data placed with `@` is refused there ([3.2](#32-data-declarations-data)); the compiler leaves the bytes 0 to 7 to data placed at 4, so a pointer to data it places is never 0 and keeps 8-byte alignment. The compiler chooses the order so that bytes can be shared. First come the terminated arrays (`*[!]T`) of every module. Then comes the rest: the data of a module that another imports before the one that imports it, and within a module its `data` declarations in the order they are written, then the literals its code lays out. A program does not depend on that order: it takes an address from the name of the data (`buf as u32`) and never writes one as a number.
 
 Each entry starts at a multiple of the alignment of what it holds, up to 8 bytes ([9.6](#96-structs-and-slices-in-memory)): an array of `u32`s at a multiple of 4, of `u64`s, `f64`s or wider numbers at a multiple of 8, of pointers or slices at a multiple of 4, a string anywhere. The bytes skipped before an entry stay zero. A literal cell (`&[x, 0]`, `&Point(1, 2)`) starts aligned the same way, and so does an allocation: `alloc` of `lib/stack.ents` gives a multiple of 8 ([13.4](#134-stack-a-bump-allocator)). Inside an entry nothing is padded but an `extern` struct ([C Layout](#c-layout-extern)): a field of a packed struct starts where the one before it ends, so a `u32` there may lie at an odd address. A wasm load or store takes any address, so that is never an error, though some engines are slower at an unaligned one; a pointer to an `extern` struct is checked for alignment where it is given to an imported function ([C Layout](#c-layout-extern)). A constant literal shares bytes with another (below) only where they lie at a multiple of its alignment.
 
@@ -12428,7 +12404,7 @@ Where a value lives follows from how it is declared:
 | `let v: [4]u32` | registers | one local per element |
 | `let w: u128` | registers | two `i64` locals |
 | `let s: []u8` | registers | two `i32` locals, the address and the length |
-| `let q: ?*u8`, `let o: ?[]u8` | registers | `q` as two `i32` locals, the address and a flag; `o` as the slice, `0xFFFFFFFF` twice for none |
+| `let q: ?*u8`, `let o: ?[]u8` | registers | `q` as one `i32` local, 0 for none; `o` as the slice, address 0 for none |
 | `let ptr: *[64]u8 = buffer` | registers | one `i32` local holding an address: nothing is allocated |
 | `global g: i32 = 0` | registers | one wasm global, or one per register for a value of several |
 | `data buffer = mut [0:u8; 64]` | memory | 64 bytes laid out at compile time; `buffer` is their address, a constant `*mut [64]u8` |
@@ -12606,9 +12582,8 @@ Each type is held in registers as these wasm values:
 | a ranged integer, `u32#N` | its base type: the range is checked at compile time and nothing of it is left |
 | `*T`, `*[N]T`, `*[!]T`, `*[N][M]T`, `[*]T` | `i32`: the address |
 | `[]T` | `i32 i32`: the address, then the length |
-| `?*T` | `i32 i32`: the address, then a flag, 1 present and 0 none |
-| `!*T`, `![*]T` | `i32`, 0 for none |
-| `?[]T` | `i32 i32`, as a slice, both `0xFFFFFFFF` for none |
+| `?*T`, `?[*]T` | `i32`, 0 for none |
+| `?[]T` | `i32 i32`, as a slice, the address 0 for none |
 | a struct or tuple, `(a: T1, b: T2, ...)` | the values of each field, in order |
 | a fixed array `[N]T` held by value | the values of each element, in order |
 | an enum, `enum Color { ... }` | `i32`, its tag, then its slots ([Stack Representation](#stack-representation)) |
@@ -12680,8 +12655,6 @@ cannot assign (int(1), int(2), int(3)) to []i32
 | `[]T` | `u32` | `s.len` |
 | `*[!]T` | `[*]T` | implicit, or `z.ptr` |
 | `*[!]T` | `[]T` | `cstr(z)`: the length is scanned for |
-| `*[#]T` | `[*]T` | implicit, or `s.ptr` |
-| `*[#]T` | `[]T` | `s[..]`: the count is read and the span checked |
 | `[*]T` and a length | `[]T` | `p[0..n]`, or the pair `(p, n)` ([9.4](#94-slice-construction)) |
 | `[*]T` | `[]T` | error: it has no length (`cannot assign [*]u8 to []u8`) |
 | `*T` | `[*]T` | a cast, `q as [*]T` |
@@ -12759,9 +12732,8 @@ Any value type can be an element of an array or the target of a pointer. In memo
 | `i32`, `u32`, `f32` | 4 |
 | `i64`, `u64`, `f64` | 8 |
 | `u128` ... `u512` | 16 ... 64, as 64-bit limbs, least significant first |
-| `*T`, `[*]T`, `*[N]T`, `*[!]T`, `!*T` | 4: the address (0 for none in a `!*T`) |
-| `?*T` | 5: the address, then a `u8` flag, 1 present and 0 none |
-| `[]T`, `?[]T` | 8: the address, then the length (both `0xFFFFFFFF` for none) |
+| `*T`, `[*]T`, `*[N]T`, `*[!]T`, `?*T` | 4: the address (0 for none in a `?*T`) |
+| `[]T`, `?[]T` | 8: the address, then the length (the address 0 for none in a `?[]T`) |
 | `[N]T` | N × `sizeof(T)` |
 | `(a: T1, b: T2, ...)` | the sum of its fields; field `b` starts where `a` ends |
 | `extern (a: T1, b: T2, ...)` | as C lays it out: each field at a multiple of its alignment, and the size a multiple of the widest field's ([C Layout](#c-layout-extern)) |
@@ -12838,7 +12810,7 @@ type Fdstat = extern (filetype: u8, flags: u16, rights_base: u64, rights_inherit
 //   rights_base at 8, rights_inheriting at 16: 24 bytes, aligned to 8
 ```
 
-`extern` is written only before the parentheses of a `type` declaration's body, which it is all of ([2.11](#211-type-names)); a generic type's body and a struct written in place are packed. `extern (u32)` is a struct of one field, not a `u32`. A field of an extern struct has a C layout of its own: a number up to 64 bits or a `bool`, a pointer that is one address (`*T`, `!*T`, `[*]T`, `*[N]T`, `*[!]T`, `*[#]T`), a slice (an address and a `u32` length, C's `(T *ptr, size_t len)`), also an optional one (`?[]T`, the same two words, none being both `0xFFFFFFFF`), another extern struct, or a fixed array of these. Anything else is an error where the field is written: `field next: ?*Node has no C layout: an extern struct holds numbers up to 64 bits, bools, pointers, slices, extern structs and fixed arrays of them` for a `?*T` (an address and a flag byte), and the same for an enum, a packed struct, or a `u128` and wider.
+`extern` is written only before the parentheses of a `type` declaration's body, which it is all of ([2.11](#211-type-names)); a generic type's body and a struct written in place are packed. `extern (u32)` is a struct of one field, not a `u32`. A field of an extern struct has a C layout of its own: a number up to 64 bits or a `bool`, a pointer that is one address (`*T`, `?*T`, `[*]T`, `*[N]T`, `*[!]T`; a `?*T` is C's pointer that may be `NULL`), a slice (an address and a `u32` length, C's `(T *ptr, size_t len)`), also an optional one (`?[]T`, the same two words, the address 0 for none), another extern struct, or a fixed array of these. Anything else is an error where the field is written: `field shape: Shape has no C layout: an extern struct holds numbers up to 64 bits, bools, pointers, slices, extern structs and fixed arrays of them` for an enum, and the same for a packed struct, or a `u128` and wider.
 
 In registers an extern struct is a struct like any other: its fields, and nothing for its padding. A value converts between it and a packed struct of the same fields, as any struct value does ([Structural Coercion](#structural-coercion)), and a literal of the fields makes one where one is wanted. In memory they are laid out apart, so they are two types: a `*Fdstat` is no pointer to the packed struct of its fields (`cannot assign *Fdstat to *(filetype: u8, ...)`). Its padding is zero in `data` and in a literal cell, and a store writes its fields and never its padding. `sizeof` counts the padding.
 
@@ -12878,11 +12850,12 @@ test "an extern struct is laid out as C lays it out" {
 ```
 
 ```ents
-type Node = extern (v: u32, next: ?*Node)
+enum Shape { Dot, Box(w: u32) }
+type Node = extern (v: u32, next: ?*Node, shape: Shape)
 ```
 
 ```errors
-field next: ?*Node has no C layout: an extern struct holds numbers up to 64 bits, bools, pointers, slices, extern structs and fixed arrays of them
+field shape: Shape has no C layout: an extern struct holds numbers up to 64 bits, bools, pointers, slices, extern structs and fixed arrays of them
 ```
 
 ```ents
@@ -13038,9 +13011,7 @@ These trap:
 | a load or a store past the end of memory | a many-pointer indexed far past its data, a pointer cast from a number, a `*[!]T` length scan that finds no terminator before the end, an element loop over a slice or `*[N]T` that reaches past the end, at the first element past it (one whose element is `_` loads none) ([Elements](#elements)) |
 | a range fill or a range copy that does not fit | a range assigned to or copied from whose bounds are not `start <= end <= len`, or a copy whose two lengths differ, checked before anything is written; through a many-pointer, past the end of memory ([Filling and Copying](#filling-and-copying)) |
 | an `if let` chain with no `else` that names every variant, whose value has a tag no variant has | [Variant Patterns](#variant-patterns) |
-| a `?*T` in memory whose flag byte is neither 0 nor 1 | where it is loaded, and where one comes in from the host with a flag other than 0 or 1 ([Optional Types](#optional-types)) |
-| a `*[#]T` from the host whose count or span lies past the end of memory | where it comes in, an exported function's parameter or an imported function's result ([2.5](#25-pointer-types)) |
-| `nullable(p)` of an address 0 | a `*T`, or a present `?*T`, at address 0 has no `!*T` ([Nullable pointers](#nullable-pointers)) |
+| a plain pointer from the host that is 0, or a pointer or slice from the host that points past the end of memory | where it comes in, an exported function's parameter or an imported function's result: a `*T`, `*[N]T`, `*[!]T` or `[*]T` that is 0, a `*T` or `*[N]T` whose value or values, a `[]T` whose elements (more than 4 GiB − 1 bytes of them too); a `?*T` or `?[]T` is checked so where it is not none ([What the host sees](#what-the-host-sees)) |
 | an `assert` whose condition is false | outside `encantis test` as well |
 | a call deeper than the engine's call stack | unbounded recursion |
 
@@ -13051,7 +13022,7 @@ These never trap:
 - Integer `+`, `-`, `*`, `<<`, negation and `abs` wrap around in their type: a `u8` 255 plus 1 is 0, and `abs` of the most negative value is that value. A shift count is taken modulo the width ([4.2](#42-bitwise-operators)).
 - Float arithmetic follows IEEE 754: `1.0 / 0.0` is infinity and `0.0 / 0.0` is NaN.
 - A checked index or range that is out of range gives none, which `if let` or `??` resolves ([4.7](#47-bounds-checked-indexing)). A write into an array or a slice needs an index proven in range at compile time, or goes through `&s[i]`, which is checked the same way, so no such write is out of range at run time.
-- A load or a store at any address inside memory, address 0 included: address 0 is memory like any other, and a plain pointer may hold it.
+- A load or a store at any address inside memory. Inside the module nothing tests for address 0: no plain pointer the program makes is 0 (a cast of 0 and many-pointer arithmetic that reaches 0, which nothing refuses yet, are the exceptions, and read what lies at 0), and one from the host is checked where it comes in.
 - An index into a many-pointer, which is checked against nothing: inside memory it reads or writes whatever is there.
 
 <!-- spec:begin compile -->
@@ -13091,7 +13062,6 @@ Encantis provides built-in functions that map directly to WASM instructions. The
 | `mul_hi` | two `u64` | `u64` | [10.2](#102-integer-builtins) |
 | `sizeof(T)` | a type | `u32` | [10.4](#104-sizes) |
 | `view(T, p)` | a type of numbers, and a pointer or a slice | the memory of `p` seen as `T`s | [10.5](#105-memory-views) |
-| `nullable(p)` | a `*T`, `*mut T` or `?*T` | `!*T`, `!*mut T` | [Nullable pointers](#nullable-pointers) |
 
 A call with another number of operands is an error that says how many it takes (`abs expects 1 argument, got 2`).
 
@@ -13300,7 +13270,7 @@ cannot assign u32 to u8
 
 ### 10.5 Memory Views
 
-`view(T, p)` is the memory `p` reaches seen as elements of `T`, keeping `p`'s extent: the type view `p.T` ([Type Views](#type-views)) for any type with a known byte representation, a struct, a tuple or an array of numbers among them. A slice gives a `[]T` of `p.len × sizeof(U) / sizeof(T)` elements, rounded down; a pointer to `S` bytes a `*[S / sizeof(T)]T`; a `[*]U` a `[*]T`. It is as mutable as `p`, where what `p` reaches is viewable itself; otherwise it only reads, as a type view does. `T` is viewable only where every bit pattern is a value: a `bool`, a ranged integer, an enum, a pointer, a slice or an optional, or a struct holding one, is refused (`cannot view memory as Flag: only numbers, and structs, tuples and arrays of them, have a byte for every bit pattern`). So are a terminated or counted array, and an optional pointer or slice, as for a type view.
+`view(T, p)` is the memory `p` reaches seen as elements of `T`, keeping `p`'s extent: the type view `p.T` ([Type Views](#type-views)) for any type with a known byte representation, a struct, a tuple or an array of numbers among them. A slice gives a `[]T` of `p.len × sizeof(U) / sizeof(T)` elements, rounded down; a pointer to `S` bytes a `*[S / sizeof(T)]T`; a `[*]U` a `[*]T`. It is as mutable as `p`, where what `p` reaches is viewable itself; otherwise it only reads, as a type view does. `T` is viewable only where every bit pattern is a value: a `bool`, a ranged integer, an enum, a pointer, a slice or an optional, or a struct holding one, is refused (`cannot view memory as Flag: only numbers, and structs, tuples and arrays of them, have a byte for every bit pattern`). So are a terminated array, and an optional pointer or slice, as for a type view.
 
 <!-- spec:begin compile -->
 
@@ -14006,7 +13976,6 @@ A stack of 256 KiB in the module's memory. Allocating moves its top up; nothing 
 | `reset(m: u32)` | Frees everything allocated since the mark `m` was taken. Traps for an address outside the stack, below it or past its end, which no mark is |
 | `alloc(n: u32) -> u32` | The address of `n` bytes, a multiple of 8 wherever the stack starts (data laid out before it, such as a `*[!]T`, can leave its start at any address). Traps when they do not fit in the room left, for any `n`: an `n` near 2^32 traps too, and the stack is left as it was, but for the padding to 8 |
 | `zeroed(n: u32) -> u32` | The same, the bytes set to zero |
-| `alloc_counted(comptime T: type, n: u32) -> *mut [#]T` | A counted array of `n` elements, its count written before them and its elements left as the stack had them (`zeroed` memory is zero only where the stack is new). Its elements start at a multiple of 8, and its count lies in the 4 bytes before them. Traps when `n` elements and the count do not fit in a `u32` of bytes, or in the room left |
 | `extend(n: u32) -> u32` | `n` more bytes right after the top, not aligned: grows the topmost allocation in place. Traps when they do not fit, as `alloc` does |
 
 An address is cast to the pointer it is used as: `alloc(sizeof(Pt) * 4) as [*]mut Pt`. A program that needs a larger stack copies the file and makes its `space` larger, keeping its length a multiple of 8.

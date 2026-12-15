@@ -191,7 +191,7 @@ enum E { A, B(u8) }
 func f(c: Red) -> u32 => 1
 func g(c: ?Color) -> u32 => 1
 func h(p: *[!]Color, q: *[!]Cell, r: *[2]*[!]Color) -> u32 => 1
-func i(p: *[#]Color, q: *[!]u8) -> u32 => 1
+func i(q: *[!]u8) -> u32 => 1
 func j(p: *[!]Later) -> u32 => 1
 type Later = [2]E
 `
@@ -663,6 +663,11 @@ async function instance(source: string, imports: WebAssembly.Imports = {}): Prom
 
 const lines = (...ls: string[]) => ls.join('\n')
 
+// The check of a pointer from the host: what it points at, `bytes` from the
+// address `p`, lies in memory, and it is not 0
+const outside = (p: string, bytes: string) => `(i64.gt_u (i64.add (i64.extend_i32_u ${p}) ${bytes}) (i64.shl (i64.extend_i32_u (memory.size)) (i64.const 16)))`
+const pointing = (p: string, bytes: string) => `(if (i32.or (i32.eqz ${p}) ${outside(p, bytes)}) (then (unreachable)))`
+
 describe('an enum in registers (3.1 to 3.4)', () => {
   const SOURCE = `${COLOR}${JSON_ENUM}type Point = (x: f32, y: f32)
 enum Shape { Dot(Point), Circle(at: Point, r: f32), Path([]Point) }
@@ -841,6 +846,17 @@ export memory 1
     `(then (i32.store offset=1 (local.get ${p}) ${reg('0')})))))))))`,
   ]
 
+  test('what the host passes is checked in the function it calls, which then calls the export', () => {
+    expect(watOf(SOURCE, '(func $copy%entry')).toBe(lines(
+      '(func $copy%entry (param i32) (param i32) (param i32) (param i32) (param i32)',
+      pointing('(local.get 0)', '(i64.const 5)'),
+      `(if (i32.eq (local.get 1) (i32.const 6)) (then ${pointing('(local.get 2)', '(i64.const 5)')}))`,
+      '(call $copy (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4))',
+      ')',
+    ))
+    expect(wat(SOURCE)).toContain('(export "copy" (func $copy%entry))')
+  })
+
   test('a load reads the tag, then the fields of the variant it names', () => {
     expect(watOf(SOURCE, '(func $load ')).toBe(lines('(func $load (param $p i32) (result i32 i32 i32 i32)', '(local $__tmp_0 i32)', ...LOAD, ')'))
     expect(watOf(SOURCE, '(func $load_dir')).toBe(lines('(func $load_dir (param $p i32) (result i32)', '(i32.load8_u (local.get $p))', ')'))
@@ -932,12 +948,12 @@ export memory 1
 data palette: *[3]Color = [Red, Rgb(10, 20, 30), Grey(7)]
 data doc: *[2]Json = [String("hi"), Number(1.5)]
 data spot = mut [Red]
-data xs: *[#]Dir = [North, East]
+data xs: []Dir = [North, East]
 `
     const text = wat(source)
     expect(text).toContain('"\\00\\00\\00\\00\\00\\03\\0a\\14\\1e\\00\\05\\07")  ;; palette: *[3]Color')
     expect(text).toMatch(/\(data \(i32\.const (\d+)\) "hi"\)\n\s*\(data \(i32\.const \d+\) "\\03\\(..)\\00\\00\\00\\02\\00\\00\\00\\02\\00\\00\\00\\00\\00\\00\\f8\?"\)  ;; doc: \*\[2\]Json/)
-    expect(text).toContain('"\\02\\00\\00\\00\\00\\01")  ;; xs: *[#]Dir')
+    expect(text).toContain('"\\00\\01")  ;; xs: []Dir')
     expect(text).toContain('spot: *mut [1]Color')
     // An f32 given for an f64 field is the f32 widened, as in a register
     expect(wat('enum V { Z, D(f64) }\ndef t = 0.1:f32\ndata d: *[3]V = [D(t), D((t)), D(-t)]\n'))
@@ -1029,8 +1045,8 @@ export memory 1
   test('the same modules as the numbers written out', async () => {
     const same = async (a: string, b: string) => expect(Buffer.from(await binary(a)).equals(Buffer.from(await binary(b)))).toBe(true)
     await same(
-      `${JSON_ENUM}export func classify(j: Json) -> u32 => if let Null = j { 0 } elif let Number(_) = j { 1 } else { 2 }\n`,
-      'export func classify(tag: u32, a: u64, b: u32) -> u32 => if tag == 0 { 0 } elif tag == 2 { 1 } else { 2 }\n',
+      `${JSON_ENUM}func classify(j: Json) -> u32 => if let Null = j { 0 } elif let Number(_) = j { 1 } else { 2 }\n`,
+      'func classify(tag: u32, a: u64, b: u32) -> u32 => if tag == 0 { 0 } elif tag == 2 { 1 } else { 2 }\n',
     )
   })
 

@@ -895,17 +895,17 @@ index 4 out of bounds for *mut [4]u32
 runtime index on *mut [4]u32 requires 'if let' or '??'
 ```
 
-A `bool` is 0 or 1, and memory can hold any byte, so `.bool` is no view. A pointer that carries its count or its end in its memory (`*[#]T`, `*[!]T`) is viewed as the slice it is (`p[..]`).
+A `bool` is 0 or 1, and memory can hold any byte, so `.bool` is no view. A pointer that carries its end in its memory (`*[!]T`) is viewed as the slice it is (`cstr(p)`).
 
 ```ents
 func a(s: []u8) -> bool => s.bool[0]
-func b(p: *[#]u8) -> u32 => p.u32[0]
-func c(p: *[#]u8) -> u32 => p[..].u32[0] ?? 0
+func b(p: *[!]u8) -> u32 => p.u32[0]
+func c(p: *[!]u8) -> u32 => cstr(p).u32[0] ?? 0
 ```
 
 ```errors
 .bool is no view: a bool has bit patterns that are no bool; read the bytes, .u8, and compare them (b != 0)
-cannot view *[#]u8: make it a slice first, s[..]
+cannot view *[!]u8: a terminated array has no length to view; make it a slice first, cstr(z)
 ```
 
 `view(T, p)` is the same for a struct, a tuple or an array of numbers: a `*[20]u8` seen as `Pt`s of 8 bytes is a `*[2]Pt`. A type with bit patterns that are no value of it is not viewed.

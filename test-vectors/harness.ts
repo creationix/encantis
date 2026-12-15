@@ -35,6 +35,7 @@ export async function createHarness(
     }
   }
 
+  let input: { at: number; room: number } | null = null
   function writeInput(data: Uint8Array, exportName?: string): { ptr: number; len: number } {
     if (!memory) throw new Error('No memory exported from wasm module')
 
@@ -45,9 +46,26 @@ export async function createHarness(
       return { ptr, len: data.length }
     }
 
-    // Otherwise write at offset 0 (simplest convention)
-    new Uint8Array(memory.buffer).set(data, 0)
-    return { ptr: 0, len: data.length }
+    // Otherwise in pages the memory grows by for input, past all the
+    // module's data, kept for the next input that fits
+    let source = data
+    if (!input || input.room < data.length) {
+      // Growing detaches a view of this memory: such a source is copied first
+      if (data.buffer === memory.buffer) source = data.slice()
+      const end = memory.buffer.byteLength
+      // The region kept grows in place where it still ends memory; a new one
+      // starts at memory's end (a module with pointers has a page at least)
+      const at = input && input.at + input.room === end ? input.at : end
+      const pages = Math.max(1, Math.ceil((at + data.length - end) / 65536))
+      try {
+        memory.grow(pages)
+      } catch {
+        throw new Error('the memory cannot grow for input: give writeInput the export of a buffer')
+      }
+      input = { at, room: end + pages * 65536 - at }
+    }
+    new Uint8Array(memory.buffer).set(source, input.at)
+    return { ptr: input.at, len: source.length }
   }
 
   function readOutput(ptr: number, len: number): Uint8Array {

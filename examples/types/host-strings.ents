@@ -19,9 +19,6 @@ export func return_ptr() -> *[6]u8 => "simple"
 // An address, with a zero byte after the text
 export func return_cstr() -> *[!]u8 => "c style string"
 
-// An address, with the length, a u32, in the 4 bytes before the text
-export func return_counted() -> *[#]u8 => "counted string"
-
 // The address and length of two slices, each an address and a length
 export func return_slice_of_slices() -> [][]u8 => &["Hello", "World"]
 
@@ -39,7 +36,6 @@ test "each kind of string has its length" {
   assert return_ptr().len == 6
   assert return_ptr()[0] == 's'
   assert cstr_len(return_cstr()) == 14
-  assert return_counted().len == 14
   let both = return_slice_of_slices()
   assert both.len == 2
   assert (both[0] ?? "").len == 5

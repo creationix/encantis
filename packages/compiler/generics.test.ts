@@ -151,7 +151,7 @@ export func h(x: u64) -> u8 => wrap(x)`
       'wrap<u64>',
     ])
     const instance = await WebAssembly.instantiate(await WebAssembly.compile(await wasmOfSource(source)))
-    expect((instance.exports.g as () => number)()).toBe(8 + 5 + 9)
+    expect((instance.exports.g as () => number)()).toBe(8 + 4 + 9)
     expect((instance.exports.h as (x: bigint) => number)(5n)).toBe(1)
   })
 
@@ -632,7 +632,7 @@ export func b(p: *Link) -> u32 => val(p)
 export func c(p: *Node) -> u32 => val(Link, p)
 export func d(p: *Link) -> u32 => val(Node, p)`
     expect(instancesOf(source)).toEqual(['val<<next:?*@0|v:i32>>'])
-    expect([(await run(source)).a(0), (await run(source)).d(0)]).toEqual([9, 9])
+    expect([(await run(source)).a(8), (await run(source)).d(8)]).toEqual([8, 8])
   })
 
   test('the same recursive struct written twice is accepted in either order', () => {
@@ -1457,8 +1457,10 @@ func unused_plain(a: u32) -> u32 => a`
 // === What a generic compiles to ===
 
 // The names of the functions of a module, in the order they are emitted.
+// (not the function the host calls an export through, `f%entry`, which
+// checks what the host passes)
 function funcs(wat: string): string[] {
-  return [...wat.matchAll(/^\s*\(func \$(\S+)/gm)].map(m => m[1])
+  return [...wat.matchAll(/^\s*\(func \$(\S+)/gm)].map(m => m[1]).filter((f) => !f.endsWith('%entry'))
 }
 
 // The text of one function.
@@ -1615,7 +1617,7 @@ describe('zero cost', () => {
   })
 
   test('a larger program is the module written by hand, byte for byte', async () => {
-    expect(await expectSameWasm(Z1_GENERIC, Z1_BY_HAND)).toHaveLength(535)
+    expect(await expectSameWasm(Z1_GENERIC, Z1_BY_HAND)).toHaveLength(683)
   })
 
   test('data literals in a generic body are laid out as in the functions written by hand', async () => {
@@ -4103,7 +4105,7 @@ describe('zero cost, generic types and comptime function parameters', () => {
   // The size is that of the hand-written side compiled by the branch this one
   // stands on.
   test('a vector for two element types and a sort with three comparators are the module written by hand', async () => {
-    expect(await expectSameWasm(ZC2_GENERIC, ZC2_BY_HAND)).toHaveLength(1242)
+    expect(await expectSameWasm(ZC2_GENERIC, ZC2_BY_HAND)).toHaveLength(1312)
     const wat = watOfSource(ZC2_GENERIC)
     expect(funcs(wat)).toEqual([
       'alloc', "vec<''u8>", 'vec<u64>', "push<''u8>", 'push<u64>', "items<''u8>", 'items<u64>',
@@ -4115,7 +4117,7 @@ describe('zero cost, generic types and comptime function parameters', () => {
   })
 
   test('with fields through the pointer, the header stored and loaded whole, and struct elements', async () => {
-    expect(await expectSameWasm(NATURAL_GENERIC, NATURAL_BY_HAND)).toHaveLength(853)
+    expect(await expectSameWasm(NATURAL_GENERIC, NATURAL_BY_HAND)).toHaveLength(923)
     const { slots } = await run(NATURAL_GENERIC)
     // The fifth slot is used: its hash, 4 * 7, and the capacity grown to 8.
     expect(slots(5)).toBe(28 + 8)
@@ -4650,7 +4652,7 @@ describe('zero cost, method calls', () => {
   test('the stage 2 program written with method calls is the same module written by hand', async () => {
     expect(ZC2_METHODS).not.toBe(ZC2_GENERIC)
     expect(ZC2_METHODS.match(/\.(push|items|sort)\(/g)).toHaveLength(9)
-    expect(await expectSameWasm(ZC2_METHODS, ZC2_BY_HAND)).toHaveLength(1242)
+    expect(await expectSameWasm(ZC2_METHODS, ZC2_BY_HAND)).toHaveLength(1312)
   })
 
   test('x.f(a) and f(x, a) are the same code', async () => {
@@ -4669,7 +4671,7 @@ export func f(xs: []u32, a: u32, b: u32) -> u32 => xs.ptr[1..3].total() + (a + 1
   })
 
   test('each instance calling the functions given for its key type is the module written by hand', async () => {
-    expect(await expectSameWasm(KEYS_GENERIC, KEYS_BY_HAND)).toHaveLength(354)
+    expect(await expectSameWasm(KEYS_GENERIC, KEYS_BY_HAND)).toHaveLength(424)
     expect(funcs(watOfSource(KEYS_GENERIC))).toEqual([
       'hash_u32', 'hash_bytes', 'eq_u32', 'eq_bytes', "bucket<''u8|hash_bytes>", 'bucket<u32|hash_u32>', "same<''u8|hash_bytes|eq_bytes>", 'same<u32|hash_u32|eq_u32>', 'f', 'g',
     ])
