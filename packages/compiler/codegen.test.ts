@@ -469,7 +469,7 @@ test "added" { assert added(false, 20, 1) == 1048577 }
 test "joined" { assert joined(true, 200, 0) == 201 && joined(false, 0, -5) == -4 }
 test "wider" { assert wider(false, 0) == 70001 }
 test "cast" { assert cast(true, 0, 0) == 65535 }
-test "given" { assert given(true, 0, 0) == 65535 }
+test "given" { assert given(true, 0, 0) == 4294967295 }
 test "named" { assert named(true, 0, 0) == 65535 }
 test "compared" { assert compared(true, 0, 0) }
 test "held" { assert held(true, 0) == false && held(false, 1) }
@@ -671,6 +671,35 @@ test "an operator over a typed literal is a register" { assert ones() == 0xFFFFF
       // after a look at it checks it as the register it is)
       expect(errs('data t = [1:u32, 2]\nfunc f() -> u32 => ((t as [*]u32) + ((~(-100)) & 7))[0]')).toEqual(['cannot assign int(-100) to u32'])
       expect(errs('func f(a: i32, b: i32) -> f32 {\n let v = a + b\n return v\n}')).toEqual(['cannot assign i32 to f32'])
+    })
+    test('a float only where one is needed, and a named register is as one with no name (second Fable review of #497)', async () => {
+      const src = `func id(comptime T: type, x: T) -> T => x
+func met(x: f32, a: i32, b: u8) -> bool => x == a / b
+func met2(x: f32, a: i32, b: u8) -> bool {\n let w = b\n return x == a / w\n}
+func sub(x: f32, c: u32, d: u32) -> f64 => (x + (c - d)) as f64
+func sub2(x: f32, c: u32, d: u32) -> f64 {\n let n = c - d\n return (x + n) as f64\n}
+func joined(p0: i16, p1: u16, p2: f32) -> bool {\n let s = p0 + p1\n let w2 = p2\n return s + w2 > p2\n}
+func joined2(p0: i16, p1: u16, p2: f32) -> bool => (p0 + p1) + p2 > p2
+func kept(a: u8) -> f64 {\n let c = a\n return c % 3 + c / 2\n}
+func least(p0: i8, p1: u16) -> f64 {\n let v = (p0 + p1).min(2 as u32)\n return v\n}
+func past(a: u32, b: i32, x: f32) -> bool => (a + b) + x > 4294967296.5
+func through(a: u8, b: u8) -> u32 => id(a + b)
+func through2(a: u8, b: u8) -> u32 {\n let v = a + b\n return id(v)\n}
+func halves(a: u8, b: u8) -> f64 => id(a / b)
+func halves2(a: u8, b: u8) -> f64 {\n let v = a / b\n return id(v)\n}
+test "a float use reaches what flows into it" { assert met(3.5, 7, 2) && met2(3.5, 7, 2) && sub(5, 1, 2) == 4 && sub2(5, 1, 2) == 4 }
+test "integers join among integers" { assert !joined(1, 0, 16777216) && !joined2(1, 0, 16777216) && !past(1, 1, 1) }
+test "an integer use keeps an integer" { assert kept(7) == 4.5 && least(1, 5) == 2 }
+test "what passes through is a copy" { assert through(255, 255) == 510 && through2(255, 255) == 510 && halves(7, 2) == 3.5 && halves2(7, 2) == 3.5 }
+`
+      expect((await runTestsOfSource(src)).failed).toEqual([])
+      const written = (source: string, name: string) => {
+        const check = typecheck(parse(source).module as AST.Module)
+        expect(check.errors.map((e) => e.message)).toEqual([])
+        return check.written?.(source.indexOf(`let ${name}`) + 4)
+      }
+      expect(written('func f(p0: i16, p1: u16, p2: f32) -> bool {\n let s = p0 + p1\n let w2 = p2\n return s + w2 > p2\n}', 's')).toBe('f32')
+      expect(written('func f(a: u8) -> f64 {\n let c = a\n return c % 3 + c / 2\n}', 'c')).toBe('u8')
     })
     test('an operator of constants wraps in its type as any arithmetic does, named or inline', async () => {
       const src = `func sum() -> u8 => 200 + 100

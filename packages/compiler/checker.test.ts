@@ -2268,7 +2268,7 @@ describe('operand types', () => {
     // as `let v = 7 % 2` is
     expect(errs(`func f() { let x: f32 = 7 % 2 }`)).toEqual(['cannot assign i32 to f32'])
     expect(errs(`func f() { let x: f64 = 7 % 2 }`)).toEqual([])
-    expect(errs(`func f() { let x: f32 = 7.0 % 2 }`)).toEqual(["'%' needs integer operands, not f64"])
+    expect(errs(`func f() { let x: f32 = 7.0 % 2 }`)).toEqual(["'%' needs integer operands, not f32"])
   })
 
   test('logical operators and conditions take bools only', () => {

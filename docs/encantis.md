@@ -4986,17 +4986,46 @@ What a register is:
 What flows into a register, and where it goes:
 
 - **What flows in** are an operator's operands, an `if`'s branches, a variable's value, what is assigned to it (`v = e`, `(v, w) = ...`), and the other operand of a compound assignment (`v += e` is `v = v + e`). What a generic call passes through (`id(a)`, where the result is the type of that parameter) and an element taken from a tuple literal (`(a, 0).0`) flow on as copies. Registers that flow into each other, as `v` and `v + e` in `v = v + e`, are one register.
-- **Where it goes** are its uses: the typed sites it is given at (an argument of a function, a returned value, a typed `let`, a store into a place of a known type, a named result), and each register it flows into, which counts as what that one is apart from it: what else flows into it, and its own uses. So a use flows back through operators, to whatever the value is computed from: `let r: u64 = (a * b) + c` computes the whole tree in 64 bits, and so it does with `let p = a * b` written first. An argument of a generic is a use only where its parameter's type names no type parameter; otherwise the variable given is the type it has in the whole function, which decides the type parameter.
+- **Where it goes** are its uses: the typed sites it is given at (an argument of a function, a returned value, a typed `let`, a store into a place of a known type, a named result), and each register it flows into, which counts as what that one is apart from it: what else flows into it, and its own uses. So a use flows back through operators, to whatever the value is computed from: `let r: u64 = (a * b) + c` computes the whole tree in 64 bits, and so it does with `let p = a * b` written first. An argument of a generic is a use where its parameter's type names no type parameter, or one that a written type argument or another argument's type decides (`push(v, i * 3)` with `v: *Vec(u64)` multiplies in 64 bits). Otherwise the value passes through, and what it is in the whole function decides the type parameter: `id(a + b)` used as a `u32` is `id` of a `u32` sum, as it is with `let v = a + b` written first.
 
 The rule:
 
 - **A register is the narrowest of its uses that holds what flows in.** What flows in has a least type that holds it, the join of the types that flow in (an `i8` and a `u8` join at an `i16`, a `u32` and an `i32` at an `i64`; a `u64` and a signed type at none). Its uses have a narrowest type, their meet (an `i64` and a `u64` meet at a `u32`). The register is the meet where that holds the join; otherwise the join of the two, and the site that doesn't hold it is an error, as with the type written (`cannot assign u16 to u8`). With no use it is the join of what flows in.
-- **A float is above the integers it holds** ([2.10](#210-type-conversions)): an `f32` holds a `u8`, an `i8`, a `u16` and an `i16`, an `f64` those and a `u32` and an `i32`, and no float holds an `i64` or a `u64`. So a float is a use, and flows in, as any type does. `func f(a: u8, b: u8) -> f64 => a + b` is an `f64` addition, 300.0 for 200 and 100, and `a / b` used as an `f64` is a float division, 3.5 for 7 and 2 (C divides the integers, and gives 3.0); both are the same with `let v = a + b` written first. A float that flows in, a value of a float type or a float constant, joins the integers at the float that holds them: `x * a` with an `f32` and a `u32` multiplies as `f64`s, and `a + 0.5` with `a: u8` is an `f32` where it is used as one, and an `f64` otherwise. An integer that no float there holds is an error, as with the types written (`cannot assign u64 to f64`, or `mismatched operands`: cast one side). An integer use is narrower than a float that holds it: `let i = a + b` used as an index and returned as an `f64` is a `u32`, converted where it is returned. A counter used only in float arithmetic is a float register: write its type, `let n: u32 = 0`, to count in integers.
+- **A register is a float only where a float is needed.** Integers join among integers: an `i16` and a `u16` are an `i32`, whatever is done with it later. A register is a float one where a float flows in (a value of a float type, a float constant, a float register), or where a float use asks for one: a site of a float type, or a float register it flows into. One with a use that needs an integer (an operator of integers alone, an index, a site of an integer type, an integer register it flows into) is an integer, converted where it is given to a float: with `let c = a`, `c % 3 + c / 2` used as an `f64` keeps `c` a `u8` and divides as floats. Into a float register an integer flows as the narrowest float that holds it ([2.10](#210-type-conversions)): an `f32` holds a `u8`, an `i8`, a `u16` and an `i16`, an `f64` those and a `u32` and an `i32`, and no float holds an `i64` or a `u64`. So `func f(a: u8, b: u8) -> f64 => a + b` is an `f64` addition, 300.0 for 200 and 100, and `a / b` used as an `f64` is a float division, 3.5 for 7 and 2 (C divides the integers, and gives 3.0); both are the same with `let v = a + b` written first. `x * a` with an `f32` and a `u32` multiplies as `f64`s, and `(p + q) + x` with an `i16`, a `u16` and an `f32` adds as `f32`s, each integer converted where it flows in. Beside float constants alone the float is the default, an `f64`: `a + 0.5` with `a: u8` is an `f32` where it is used as one, and an `f64` otherwise. An integer that no float there holds is an error, as with the types written (`cannot assign u64 to f64`, or `mismatched operands`: cast one side). A counter used only in float arithmetic is a float register: write its type, `let n: u32 = 0`, to count in integers.
 - **The operators of integers alone** (`% & | ^ ~` and the shifts) are integer registers always: a float is no use of one, which is converted there (`a % b` used as an `f64` is the integer remainder), and a float operand is refused. **The builtins of floats alone** (`sqrt`, `ceil`, `floor`, `trunc`, `nearest`, `copysign`) are float registers always: an integer operand is converted, as `+` converts it (`sqrt(n)` with `n: i32` is an `f64` root).
-- **A constant only has to fit.** It adds no type. A register of constants alone takes its uses' type, a float's too: `let n = 7` given to an `f64` is an `f64`, and `7 / 2` given to one is 3.5, as `n / 2` is. With no use it takes their default: an `i32`, an `i64` where a constant or a step to one needs it, an `f64` where one is a float. A literal with its type written, `7:u8`, is a value of that type, as a variable of it is, and an operator over it is a register like any other: `~(0:u8)` used as a `u32` is 0xFFFFFFFF, as `~x` with `x: u8` is. Nothing is worked out before its register has its type. What the compiler works out of integer constants in an integer register it also checks ([Comptime Literal Promotion](#comptime-literal-promotion)): the value and each step to it have to be values of the register's type.
+- **A constant only has to fit.** It adds no type. A register of constants alone takes its uses' type, a float's too: `let n = 7` given to an `f64` is an `f64`, and `7 / 2` given to one is 3.5, as `n / 2` is. With no use it takes their default: an `i32`, an `i64` where a literal needs it, an `f64` where one is a float. A literal with its type written, `7:u8`, is a value of that type, as a variable of it is, and an operator over it is a register like any other: `~(0:u8)` used as a `u32` is 0xFFFFFFFF, as `~x` with `x: u8` is. Nothing is worked out before its register has its type. An operator of constants is computed in its register's type and wraps there as any arithmetic does; each literal has to be a value of it ([Comptime Literal Promotion](#comptime-literal-promotion)).
 - **A constant that the register's type does not hold** is an error where the register has a use (`func f(x: u8) -> u8 => x + 300` is `cannot assign int(300) to u8`). With no use, the register takes the constant's default type where that holds what flows in: `x < 300` with `x: u8` compares as `i32`s, and `if p { x } else { 300 }` by itself is an `i32`.
 - **An index, a range's bound, a loop's count and a pointer's offset cap a register at 32 bits**: with other uses the cap is one more, a `u32` or an `i32` by the signedness of what flows in (of constants alone, by its other uses); alone it widens nothing, so a `u8` used as an index stays a `u8`. A cap reaches what the capped value is computed from: `xs[k & 7]` caps `k`.
 - **Where nothing fits, it is an error** that names the variable and two of its bounds: `'v' takes a u64 at 2:11 and an i32 at 3:7: they meet at no type, write its type`, or `'v' takes an i64 at 2:11, but goes to a u64 at 4:9: ...`. It is said once, where it starts: a variable of no type only because one that flows into it has none says nothing more. A variable of no type is never compiled.
+
+<!-- spec:begin compile -->
+
+```ents
+func id(comptime T: type, x: T) -> T => x
+
+func met(x: f32, a: i32, b: u8) -> bool => x == a / b            // an f64 division: a float is asked for
+func summed(p: i16, q: u16, x: f32) -> f32 => (p + q) + x        // f32s: each integer converted where it flows in
+func ints(p: i16, q: u16) -> i64 => p + q                        // integers join among integers
+func kept(a: u8) -> f64 {
+  let c = a                      // a u8: `%` needs an integer
+  return c % 3 + c / 2           // the division is of floats
+}
+func through(a: u8, b: u8) -> u32 => id(a + b)                   // a u32 sum passes through
+func named(a: u8, b: u8) -> u32 {
+  let v = a + b
+  return id(v)
+}
+
+test "a float only where one is needed" {
+  assert met(3.5, 7, 2)
+  assert summed(1, 2, 0.5) == 3.5
+  assert ints(-1, 65535) == 65534
+  assert kept(7) == 4.5
+  assert through(255, 255) == 510 && named(255, 255) == 510
+}
+```
+
+<!-- spec:end -->
 
 The order of the statements says nothing: the registers of a function are solved together, to a fixpoint.
 

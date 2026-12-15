@@ -4829,6 +4829,23 @@ class CheckContext {
     else this.settlingTypes(decl.body, () => this.checkFuncBodyOnce(decl, nested, path))
   }
 
+  private treeSolved = new WeakMap<AST.Expr, ResolvedType>()
+
+  // A tree solved by itself, where it is given: its registers are of those
+  // types when looked at again, and a generic call a value passes through
+  // finds its type arguments again, from them (the look at it that the walk
+  // took found them from its arguments alone)
+  private solvedAlone(types: Map<Key, ResolvedType>, passed: FlowNode[]): void {
+    for (const [key, t] of types) this.treeSolved.set(key as AST.Expr, t)
+    for (const n of passed) {
+      const e = n.key as AST.Expr
+      if (e.kind !== 'CallExpr') continue
+      this.inferred.delete(e)
+      const call = this.methodCalls.get(e)
+      if (typeof call === 'object') this.inferred.delete(call)
+    }
+  }
+
   private settlingTypes(body: unknown, check: () => void): void {
     if (this.pins || !untypedLetIn(body)) {
       check()
@@ -5837,6 +5854,10 @@ class CheckContext {
     const params = genericParams(sym.decl)
     const given = call.args.length === params.length ? params : params.filter((p) => !p.comptime)
     const result = typeText(sym.decl.signature.output)
+    // (a type parameter another argument's type decides, the V of
+    // `m: *Map(K, V)`, is that type: nothing passes through)
+    // (and so is one written: `pick(u32, c, 1, 2)`)
+    if (decidedBeside(sym.decl, result) || given === params) return null
     const of = values.filter((_, i) => given.length === values.length && typeText(given[i].type) === result)
     return of.length > 0 ? of : null
   }
@@ -7663,7 +7684,7 @@ class CheckContext {
     // what flows in: its width is decided before anything is checked at it)
     const parts = this.registerParts(expr)
     // (and so is what a generic call or a tuple's element passes through)
-    if (!parts && this.flow && this.looking === 0 && plainNumber(expected) && this.passedBy(expr)) this.registersOf([expr], { use: expected })
+    if (!parts && this.looking === 0 && plainNumber(expected) && this.passedBy(expr)) this.registersOf([expr], { use: expected })
     const register = parts && plainNumber(expected) ? this.asRegister(expr as AST.BinaryExpr, expected) : null
     if (register && register !== RECOVERY && typeEquals(stripMax(register), expected)) return register
     // (one of another type is converted, or refused, as any value is: an
@@ -9641,7 +9662,7 @@ class CheckContext {
       else if (this.inferredAt(e) !== null) into.from.push({ n: this.inferredAt(e) as number, at, written: stripMax(t) })
       else if (passes && n.lits.length + n.lows.length + n.from.length > 0) {
         passed.push(n)
-        into.from.push({ n: e, at, written: stripMax(t) })
+        into.from.push({ n: e, at, written: stripMax(t), through: true })
       } else into.lows.push({ type: stripMax(t), at })
       return true
     }
@@ -9650,6 +9671,9 @@ class CheckContext {
     // (what passes through the value itself goes where the value does)
     const through = to.use && !to.over ? passed.find((n) => n.key === ungrouped(exprs[0])) : undefined
     if (through && !this.noBounds.has(through.key as AST.Expr) && !this.joining.has(through.key as AST.Expr)) through.ups.push({ type: stripMax(to.use as ResolvedType), at: through.at })
+    // (a value that only passes through, given where no body is solved:
+    // what it passes through is solved with it)
+    if (through && nodes.length === 0 && !this.flow && this.looking === 0) this.solvedAlone(solveFlow(passed, this.defaultOf, true).types, passed)
     if (to.over) nodes.push(top)
     const root = to.over ? top : nodes.at(-1)?.key === ungrouped(exprs[0]) ? nodes.at(-1) : undefined
     let whole = true
@@ -9658,9 +9682,16 @@ class CheckContext {
       // (of constants alone, with no use, it is a constant still: its
       // place gives it a type, or it takes its default, as a constant does)
       if (!to.use && !to.over && [...nodes, ...passed].every((n) => n.lows.length === 0 && n.from.every((f) => !f.written))) whole = false
-      const solved = solveFlow(nodes, this.defaultOf, true)
+      // (what passes through is a register of the tree, as it is of a body)
+      const solved = solveFlow([...nodes, ...passed], this.defaultOf, true)
+      // (as the program is written, each variable of its type, a tree is
+      // solved by itself where it is given, and is the registers that
+      // solve says when a part of it is looked at alone)
+      const lone = !this.flow
+      const given = lone && this.looking === 0
+      if (given) this.solvedAlone(solved.types, passed)
       for (const n of nodes) {
-        const t = solved.types.get(n.key)
+        const t = (lone && !given ? this.treeSolved.get(n.key as AST.Expr) : undefined) ?? solved.types.get(n.key)
         const e = n.key as AST.Expr
         // (`~` of a float is refused where it is checked)
         if (!t || t === RECOVERY || (isFloat(unwrap(t)) && e.kind === 'UnaryExpr' && e.op === '~')) whole = false
@@ -13354,10 +13385,13 @@ class CheckContext {
     // Every other argument is an ordinary argument of the instance.
     const sig = sym.owner.signatureAs(inst, args)
     const runtimeArgs: AST.Arg[] = []
-    // (an argument may have decided a type parameter: no typed site)
+    // (an argument that decided a type parameter is given at no typed
+    // site; one whose parameter another argument's type decides, `x: T`
+    // beside `v: *Vec(T)`, is given at that type)
+    const decided = (param: AST.Field) => !!param.type && decidedBeside(sym.decl, typeText(param.type))
     for (const { param, arg, index } of pairs) {
       if (param.comptime) continue
-      if (!explicit && (!param.type || namesParameterOf(param.type, sym.decl))) this.noBounds.add(ungrouped(arg))
+      if (!explicit && (!param.type || namesParameterOf(param.type, sym.decl)) && !decided(param)) this.noBounds.add(ungrouped(arg))
       this.checkExpr(arg, sig.params[runtimeArgs.length].type, this.place(expr, index))
       runtimeArgs.push(expr.args[index])
     }
@@ -16527,7 +16561,8 @@ type FlowNode = {
   // is written, where it has one: a variable's, a generic call's)
   lits: FlowBound[]
   lows: FlowBound[]
-  from: { n: Key; at: number; written?: ResolvedType }[]
+  // (`through`: what passes through a value, a register as written too)
+  from: { n: Key; at: number; written?: ResolvedType; through?: true }[]
   // Where it goes: the typed sites it is given at (the registers it flows
   // into are found from theirs)
   ups: FlowBound[]
@@ -16560,6 +16595,18 @@ const FLOAT_BUILTINS = new Set(['sqrt', 'ceil', 'floor', 'trunc', 'nearest', 'co
 
 // Whether a parameter's type names a comptime parameter of its generic:
 // then an argument may decide it, and is no typed site
+// Whether a type parameter is decided by the type of an argument that is
+// more than the parameter itself: the T of `x: T` beside `v: *Vec(T)`
+function decidedBeside(decl: AST.FuncDecl, name: string): boolean {
+  const names = (node: unknown): boolean => {
+    if (node === null || typeof node !== 'object') return false
+    if (Array.isArray(node)) return node.some(names)
+    const n = node as { name?: string; ident?: string }
+    return n.name === name || n.ident === name || Object.entries(node).some(([k, v]) => k !== 'span' && names(v))
+  }
+  return genericParams(decl).some((p) => !p.comptime && !!p.type && typeText(p.type) !== name && names(p.type))
+}
+
 function namesParameterOf(type: AST.Type, decl: AST.FuncDecl): boolean {
   const names = new Set(genericParams(decl).filter((p) => p.comptime).map((p) => p.ident))
   const walk = (node: unknown): boolean => {
@@ -16689,10 +16736,10 @@ function heldJoin(a: Held, b: Held): Held {
   return isIntType(a) && isIntType(b) && widthOf(u) < 64 && width <= 64 ? primitive(`i${width}` as PrimitiveRT['name']) : 'top'
 }
 const isFloaty = (h: Held) => h === 'float' || (typeof h !== 'string' && !isIntType(h))
-// The least of what holds each: integers among floats join at the float
-// that holds each of them (a u16 and an i8 under an f32 at the f32, not at
-// the i32 the two join at alone, which no f32 holds)
-const joinOf = (hs: Held[]): Held => [...hs.filter(isFloaty), ...hs.filter((h) => !isFloaty(h))].reduce(heldJoin, 'none')
+// The narrowest float that holds each value of an integer type, which is
+// converted where it flows into a float register (2.10); 'top' where none
+// does (an integer of 64 bits)
+const floatOver = (h: Held): Held => (!isIntType(h) ? h : heldBelow(h, F32) ? F32 : heldBelow(h, F64) ? F64 : 'top')
 
 // The greatest that both hold: a u64 and an i64 meet at u32, an integer
 // type and a float that does not hold it at the integer type of half its
@@ -16768,7 +16815,7 @@ function solveFlow(all: Iterable<FlowNode>, defaults: (types: ResolvedType[]) =>
   const byKey = new Map(nodes.map((n) => [n.key, n]))
   type Edge = FlowNode['from'][number]
   // (a name of a nested pattern is a value of its field's type always)
-  const source = (f: Edge) => (f.written && (written || byKey.get(f.n)?.exact) ? undefined : byKey.get(f.n))
+  const source = (f: Edge) => (f.written && ((written && !f.through) || byKey.get(f.n)?.exact) ? undefined : byKey.get(f.n))
   const parts = cycles(nodes, (n) => n.from.flatMap((f) => source(f) ?? []))
   const partOf = new Map<FlowNode, number>()
   for (const [i, part] of parts.entries()) for (const n of part) partOf.set(n, i)
@@ -16778,14 +16825,25 @@ function solveFlow(all: Iterable<FlowNode>, defaults: (types: ResolvedType[]) =>
     // (`float`: a float constant flows in, or it is a builtin of floats;
     // `ints`: it is an operator of integers alone)
     float: boolean; ints: boolean; min?: bigint; max?: bigint
+    // (`pin`: a use of it needs an integer; `fed`: a float flows in;
+    // `fl`: it is a float register)
+    pin: boolean; fed: boolean; fl: boolean
     // (`lo`: what flows in alone, with no use; `floor`: its constants' default)
-    lo: Held; floor: Held; up?: Held; type: Held
+    lo: Held; floor: Held; up?: Held; want?: Held; type: Held
   }
-  const regs: Register[] = parts.map((part) => ({ nodes: part, ins: new Map(), outs: new Map(), lows: [], ups: [], cap: false, refused: false, float: false, ints: false, lo: 'none', floor: 'none', type: 'none' }))
-  // What flows into a register (`but`: from another one): the join of it,
-  // an integer among floats at the least float that holds it
-  const flowing = (r: Register, of: (s: Register) => Held, but?: Register, ...also: Held[]): Held =>
-    joinOf([r.refused ? 'top' : r.float ? 'float' : 'none', ...r.lows.map((b) => heldOf(b.type)), ...[...r.ins.keys()].filter((s) => s !== but).map(of), ...also])
+  const regs: Register[] = parts.map((part) => ({ nodes: part, ins: new Map(), outs: new Map(), lows: [], ups: [], cap: false, refused: false, float: false, ints: false, pin: false, fed: false, fl: false, lo: 'none', floor: 'none', type: 'none' }))
+  // What flows into a register (`but`: from another one): the join of it.
+  // Integers join among integers; into a float register each flows as the
+  // narrowest float that holds it, beside a float that has a type, and
+  // else as a float of no type yet (its default, an f64, has to hold it).
+  const joined = (r: Register, float: boolean, of: (s: Register) => Held, but?: Register, ...also: Held[]): Held => {
+    const hs: Held[] = [r.refused ? 'top' : r.float ? 'float' : 'none', ...r.lows.map((b) => heldOf(b.type)), ...[...r.ins.keys()].filter((s) => s !== but).map(of), ...also]
+    if (!float) return hs.reduce(heldJoin, 'none')
+    const typed = hs.some((h) => typeof h !== 'string' && !isIntType(h))
+    // (one only an f64 holds is an f64 there in any case)
+    return hs.map((h): Held => (!isIntType(h) ? h : typed || !heldBelow(h, F32) ? floatOver(h) : 'float')).reduce(heldJoin, 'none')
+  }
+  const flowing = (r: Register, of: (s: Register) => Held, but?: Register, ...also: Held[]): Held => joined(r, r.fl, of, but, ...also)
   // Each register's inputs, kind and constants, and what flows into it
   // alone: inputs first
   for (const [i, r] of regs.entries()) {
@@ -16811,29 +16869,50 @@ function solveFlow(all: Iterable<FlowNode>, defaults: (types: ResolvedType[]) =>
     }
     // (the constants of a register are those of what it flows into, which holds it)
     for (const s of r.ins.keys()) if (s.min !== undefined) [r.min, r.max] = [r.min === undefined || s.min < r.min ? s.min : r.min, r.max === undefined || (s.max as bigint) > r.max ? s.max : r.max]
-    r.lo = r.type = flowing(r, (s) => s.lo)
   }
   // (what flows into a capped register is capped: `xs[k & 7]` caps `k`)
   for (let i = regs.length - 1; i >= 0; i--) if (regs[i].cap) for (const s of regs[i].ins.keys()) s.cap = true
+  // Its kind. A register is an integer one where a use of it needs an
+  // integer: an operator of integers alone, an index, a site of an integer
+  // type, a register it flows into that is one. It is a float one where a
+  // float flows in, or, with no such use, where a float use asks for one:
+  // a site of a float type, a float register it flows into. Else it is an
+  // integer one: integers join among integers.
+  const site = (r: Register, float: boolean) => r.ups.some((b) => b.type !== RECOVERY && isFloaty(heldOf(b.type)) === float)
+  for (let i = regs.length - 1; i >= 0; i--) regs[i].pin = regs[i].ints || regs[i].cap || site(regs[i], false) || [...regs[i].outs.keys()].some((o) => o.pin)
+  for (const r of regs) r.fed = r.fl = r.float || r.lows.some((b) => isFloaty(heldOf(b.type))) || [...r.ins.keys()].some((s) => s.fed)
+  for (let moved = true; moved; ) {
+    moved = false
+    for (const r of regs) {
+      if (r.fl) continue
+      r.fl = [...r.ins.keys()].some((s) => s.fl) || (!r.pin && (site(r, true) || [...r.outs.keys()].some((o) => o.fl)))
+      moved ||= r.fl
+    }
+  }
+  for (const r of regs) r.lo = r.type = flowing(r, (s) => s.lo)
   const fits = (r: Register, t: Held) => !isIntType(t) || r.min === undefined || [r.min, r.max as bigint].every((c) => typeAssignable(t as ResolvedType, comptimeInt(c)))
   const ownDefault = (r: Register): Held => (r.float ? defaults([comptimeFloat(0)]) : r.min === undefined ? 'none' : defaults([comptimeInt(r.min), comptimeInt(r.max as bigint)]))
-  // Where it goes, each with where: its sites, the registers it flows
-  // into, and its cap, with any of these. An operator of integers alone
-  // goes to no float (it is converted there), and one a float flows into
-  // to no integer (which refuses it there).
+  // Where it goes, each with where: its sites and the registers it flows
+  // into that are of its kind (an integer is converted where it is given
+  // to a float, and a float is refused where an integer is wanted), and
+  // its cap, with any of these.
   const usesOf = (r: Register): FlowBound[] => {
-    const floats = isFloaty(flowing(r, (s) => s.type))
-    const goes = (t: Held) => (isFloaty(t) ? !r.ints : !floats)
-    const uses = r.ups.map((b) => ({ type: stripMax(b.type) as Held, at: b.at })).filter((b) => goes(b.type))
+    const sites = r.ups.map((b) => ({ type: stripMax(b.type) as Held, at: b.at })).filter((b) => isFloaty(b.type) === r.fl)
+    const into: { type: Held; at: number }[] = []
     for (const [o, at] of r.outs) {
+      if (o.fl !== r.fl) continue
       const apart = flowing(o, (s) => s.type, r, o.floor, o.up ?? 'none')
-      if ((typeof apart !== 'string' || apart === 'float') && goes(apart)) uses.push({ type: apart, at })
+      if (typeof apart !== 'string' || apart === 'float') into.push({ type: apart, at })
     }
+    // (a register it flows into that its constants do not fit is no use
+    // beside one they do: it is widened there)
+    const fit = (b: { type: Held }) => fits(r, b.type)
+    const uses = [...sites, ...(sites.some(fit) || into.some(fit) ? into.filter(fit) : into)]
     // (a cap is of the signedness of what flows in: of constants alone, of
     // its other uses)
     const others = uses.map((b): Held => b.type).reduce(heldMeet, 'top')
     const signed = heldName(isIntType(r.lo) ? r.lo : isIntType(others) ? others : ownDefault(r))[0] === 'i'
-    if (r.cap && uses.length > 0 && !floats) uses.push({ type: primitive(signed ? 'i32' : 'u32'), at: r.nodes[0].at })
+    if (r.cap && uses.length > 0 && !r.fl) uses.push({ type: primitive(signed ? 'i32' : 'u32'), at: r.nodes[0].at })
     return uses as FlowBound[]
   }
   const settle = (r: Register): boolean => {
@@ -16841,17 +16920,17 @@ function solveFlow(all: Iterable<FlowNode>, defaults: (types: ResolvedType[]) =>
     // not its width: an f32 use beside it is the f32)
     const all = usesOf(r).map((b): Held => b.type)
     const typed = all.filter((t) => t !== 'float')
-    const uses = typed.length > 0 && typed.every(isFloaty) ? typed : all
-    const met = uses.length > 0 ? uses.reduce(heldMeet) : undefined
-    // (a float of no type yet is one that holds what flows in: an f64
-    // where an f32 does not)
-    const inputs = [...r.lows.map((b) => heldOf(b.type)), ...[...r.ins.keys()].map((s) => s.type)]
-    r.up = met === 'float' && inputs.some((h) => isIntType(h) && !heldBelow(h, F32)) ? F64 : met
-    const low = flowing(r, (s) => s.type, undefined, r.floor)
-    // (an integer no float use holds stays what it is, and is refused there)
-    const up = r.up
-    const unheld = isIntType(low) && up !== undefined && isFloaty(up) && [...r.lows.map((b) => heldOf(b.type)), ...[...r.ins.keys()].map((s) => s.type), r.floor].some((h) => !heldBelow(h, up))
-    const t = r.up === 'int' ? 'top' : r.up && !unheld ? flowing(r, (s) => s.type, undefined, r.floor, r.up) : low
+    const uses = typed.length > 0 ? typed : all
+    r.up = uses.length > 0 ? uses.reduce(heldMeet) : undefined
+    const held = r.up === 'int' ? 'top' : flowing(r, (s) => s.type, undefined, r.floor, r.up ?? 'none')
+    // (one asked to be a float that no float holds, or that its float
+    // sites do not, stays the integer it is, and is refused where it is
+    // given)
+    // (`want`: the float its sites ask for, and those of what it flows into)
+    const wants = [...r.ups.map((b): Held => stripMax(b.type)).filter(isFloaty), ...[...r.outs.keys()].flatMap((o) => (o.fl && o.want ? [o.want] : []))]
+    r.want = wants.length > 0 ? wants.reduce(heldMeet) : undefined
+    const unheld = held === 'top' || (r.want !== undefined && !heldBelow(held, r.want))
+    const t = unheld && r.fl && !r.fed ? joined(r, false, (s) => s.type, undefined, r.floor) : held
     const changed = heldName(t) !== heldName(r.type)
     r.type = t
     return changed
