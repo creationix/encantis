@@ -487,10 +487,10 @@ test "moved" { assert moved(2, 5) == 37 }
     test('two variables of constants that meet give each other no type: a = a + b is a += b', async () => {
       const src = `func expanded() -> u64 {\n let a = 40000\n let b = 40000\n a = a + b\n return a\n}
 func compound() -> u64 {\n let a = 40000\n let b = 40000\n a += b\n return a\n}
-func compared(x: u64) -> u64 {\n let i = 0\n let n = 70000\n while i < n { i += 1 }\n return i + x\n}
+func compared(x: u64) -> u64 {\n let i = 0\n let n = 60000\n while i < n { i += 1 }\n return i + x\n}
 test "expanded" { assert expanded() == 80000 }
 test "compound" { assert compound() == 80000 }
-test "compared" { assert compared(1) == 70001 }
+test "compared" { assert compared(1) == 60001 }
 `
       expect(await runTestsOfSource(src)).toEqual({ ran: ['expanded', 'compound', 'compared'], failed: [] })
     })

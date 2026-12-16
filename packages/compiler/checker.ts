@@ -4869,13 +4869,7 @@ class CheckContext {
     const mine = { asks: new Set<Instance>(), made }
     this.settling = mine
     try {
-      // (with no variable to solve, it is checked once: an instance only a
-      // look asked for is none of the program's there too)
-      if (untypedLetIn(body)) this.settleRounds(body, check, new Map(), literalMarks(body, () => false), made)
-      else {
-        check()
-        for (const inst of made) if (!mine.asks.has(inst) && !inst.retracted) this.retract(inst)
-      }
+      this.settle(check, literalMarks(body, () => false), made)
     } finally {
       for (const inst of outer ? mine.asks : []) outer?.asks.add(inst)
       for (const inst of outer ? made : []) outer?.made.add(inst)
@@ -4883,60 +4877,41 @@ class CheckContext {
     }
   }
 
-  // The rounds only propose types: each checks the body with the types the
-  // one before solved, noting what flows where, and keeps nothing. The body
-  // is then checked once more with each variable of the type solved for it,
-  // exactly as if it were written, and that check is the body's: its errors
-  // are the body's errors. A variable left of no type, or one the rounds did
-  // not settle, is said where that check said nothing.
-  private settleRounds(body: unknown, check: () => void, pins: Map<number, ResolvedType>, marks: ReturnType<typeof literalMarks>, made: Set<Instance>): void {
-    let flow: Flow = new Map()
-    let solved: ReturnType<typeof solveFlow> | null = null
-    let moving: FlowNode[] = []
-    const named = () => [...flow.values()].filter((v) => v.name !== undefined)
+  // The registers of a body are found by a check of it that is taken back,
+  // each variable of the type its value has alone, and solved once
+  // (solveFlow). The body is then checked with every register of the type
+  // solved for it, and that check is the body's: its errors are the body's
+  // errors. A variable left of no type is said where that check said nothing.
+  private settle(check: () => void, marks: ReturnType<typeof literalMarks>, made: Set<Instance>): void {
+    const flow: Flow = new Map()
     const literalsSettled = this.literalsSettled
-    // (rounds that come back to types they proposed before go round: they
-    // stop there, as rounds that go on too long do)
-    const proposed = new Set<string>()
-    let again = false
-    for (let round = 0; round === 0 || (moving.length > 0 && !again && round < named().length + 3); round++) {
-      this.onlyNames(() => {
-        flow = new Map()
-        this.placed = new WeakMap()
-        this.withFlow(flow, pins, check)
-        solved = solveFlow(flow.values(), this.defaultOf)
-        // (one of no one type is checked again as refused)
-        const types = new Map(named().map((v) => [v.key as number, solved?.types.get(v.key) ?? (v.given as ResolvedType)]))
-        const same = (v: FlowNode) => { const t = types.get(v.key as number); return t === RECOVERY ? v.given === RECOVERY : v.given !== RECOVERY && typeEquals(t as ResolvedType, v.given as ResolvedType) }
-        moving = named().filter((v) => !v.exact && !same(v))
-        pins = types
-        const key = [...types].map(([at, t]) => `${at}:${t === RECOVERY ? '' : typeToString(t)}`).join()
-        again = proposed.has(key)
-        proposed.add(key)
-      }, false, true)
-      for (const { node, marks: m } of marks) {
-        delete node.mut
-        delete node.dataId
-        Object.assign(node, m)
-      }
-      this.literalsSettled = literalsSettled
+    this.onlyNames(() => {
+      this.placed = new WeakMap()
+      this.withFlow(flow, new Map(), check)
+    }, false, true)
+    for (const { node, marks: m } of marks) {
+      delete node.mut
+      delete node.dataId
+      Object.assign(node, m)
     }
+    this.literalsSettled = literalsSettled
+    const solved = solveFlow(flow.values(), this.defaultOf)
+    const pins = new Map([...flow.values()].filter((v) => v.name !== undefined).map((v) => [v.key as number, solved.types.get(v.key) ?? (v.given as ResolvedType)]))
     const asks = new Set<Instance>()
     if (this.settling) this.settling.asks = asks
     const reported = this.errorsReported
-    // (one of no type for no reason of its own, but a refused value that
-    // flows into it, is of its value's type there: the refusal is said)
-    const last = solved as ReturnType<typeof solveFlow> | null
     const outer = this.bodyTypes
-    this.bodyTypes = last && moving.length === 0 ? asWritten(flow, pins, this.defaultOf) : null
+    this.bodyTypes = solved.types
     try {
-      this.withFlow(null, new Map([...pins].filter(([at, t]) => t !== RECOVERY || !last?.refused.has(at))), check)
+      // (one of no type for no reason of its own, but a refused value that
+      // flows into it, is of its value's type there: the refusal is said)
+      this.withFlow(null, new Map([...pins].filter(([at, t]) => t !== RECOVERY || !solved.refused.has(at))), check)
     } finally {
       this.bodyTypes = outer
     }
-    // (what only a check with other types asked for is not made)
+    // (what only the first check asked for is not made)
     for (const inst of made) if (!asks.has(inst) && !inst.retracted) this.retract(inst)
-    if (this.errorsReported === reported && solved) this.noOneType(flow, solved, moving)
+    if (this.errorsReported === reported) this.noOneType(flow, solved, [])
   }
 
   // A constant's default type, and that of several together
@@ -9713,6 +9688,9 @@ class CheckContext {
         if (n.lows.length === 0 && n.from.every((f) => fixed.has(f.n))) fixed.add(e)
         if (call?.callee.kind === 'IdentExpr' && FLOAT_BUILTINS.has(call.callee.name)) n.floats = true
         if (e.kind === 'UnaryExpr' ? e.op === '~' : e.kind === 'BinaryExpr' && integersOnly(e.op)) n.ints = true
+        // (a constant count needs a width above it)
+        const count = e.kind === 'BinaryExpr' && SHIFT_OPS.has(e.op) && constantTree(e.right) ? this.evalComptimeExpr(e.right) : null
+        if (count?.kind === 'int' && count.value >= 0n && count.value < 64n) n.bits = Number(count.value) + 1
         if (!branches || !fixed.has(e)) regs.registers.add(e)
         ;(passing > 0 ? passed : nodes).push(n)
         into.from.push({ n: e, at })
@@ -9747,7 +9725,7 @@ class CheckContext {
       if (!to.use && !to.over && [...nodes, ...passed].every((n) => n.lows.length === 0 && n.from.every((f) => !f.written))) whole = false
       // (what passes through is a register of the tree, as it is of a body)
       const all = [...nodes, ...passed]
-      const settled = this.bodyTypes && !this.flow && this.looking === 0 && all.every((n) => this.bodyTypes?.has(n.key)) ? this.bodyTypes : null
+      const settled = this.bodyTypes && !this.flow && all.every((n) => this.bodyTypes?.has(n.key)) ? this.bodyTypes : null
       const solved = settled ? { types: new Map(all.flatMap((n) => { const t = settled.get(n.key); return t ? [[n.key, t] as [Key, ResolvedType]] : [] })) } : solveFlow(all, this.defaultOf, true)
       // (as the program is written, each variable of its type, a tree is
       // solved by itself where it is given, and is the registers that
@@ -9803,7 +9781,9 @@ class CheckContext {
   // (registerOperands), and a builtin's whose value is of their type
   // (OPERAND_BUILTINS), written as a call of it with its operands in order
   private registerParts(e: AST.Expr): AST.Expr[] | null {
-    const own = registerOperands(e)
+    // (an operator of constants written out is the constant it works out
+    // to, which counts as its value and has to fit as a literal has)
+    const own = constantTree(e) ? null : registerOperands(e)
     if (own || e.kind !== 'CallExpr') return own
     const call = this.builtinCall(e)
     if (call?.callee.kind !== 'IdentExpr' || !OPERAND_BUILTINS.has(call.callee.name)) return null
@@ -10308,7 +10288,8 @@ class CheckContext {
         const others = results.filter((v) => v !== stand.value).map((v) => comptimeInt(v))
         return { ...comptimeInt(stand.value, false, [...steps, ...others]), values: results }
       }
-      return comptimeInt(value.value, !!bits, steps)
+      // (a constant worked out counts as its value: as a literal of it)
+      return comptimeInt(value.value, !!bits)
     }
     const number = (t: ResolvedType) => (t.kind === 'comptime_int' || t.kind === 'comptime_float' ? Number(t.value) : 0)
     const l = number(left)
@@ -10725,6 +10706,23 @@ class CheckContext {
       this.exprTypes.set(expr, own)
       this.coercions.set(expr, type)
       return
+    }
+    // An operator of integer literals alone is the constant it works out to
+    // (3.3): its value is what has to fit, as a literal's, and it is that
+    // constant where it runs (its literals are of a type that holds each)
+    if (operation && constantTree(expr) && unwrap(actual).kind === 'comptime_int' && plainNumber(type) && isInteger(unwrap(type))) {
+      const value = this.constants.get(expr) ?? this.evalComptimeExpr(expr)
+      if (value?.kind === 'int') {
+        const literals = (e: AST.Expr): bigint[] => (e.kind === 'LiteralExpr' ? (e.value.kind === 'int' ? [e.value.value] : []) : e.kind === 'UnaryExpr' ? literals(e.operand).flatMap((v) => [v, -v]) : e.kind === 'BinaryExpr' ? [...literals(e.left), ...literals(e.right)] : literals(groupedExpr(e) as AST.Expr))
+        const own = this.defaultOf([value.value, ...literals(expr)].map((v) => comptimeInt(v)))
+        for (const part of expr.kind === 'BinaryExpr' ? [expr.left, expr.right] : expr.kind === 'UnaryExpr' ? [expr.operand] : []) {
+          const t = this.exprTypes.get(part)
+          if (t && isComptimeNumber(unwrap(t))) this.typeConstant(part, own, t, false)
+        }
+        this.exprTypes.set(expr, type)
+        this.constants.set(expr, constantIn(value, type))
+        return
+      }
     }
     const again = (inner: AST.Expr, check = checkLiterals) => {
       const innerType = this.exprTypes.get(inner)
@@ -16678,6 +16676,8 @@ type FlowNode = {
   cap?: true
   // A builtin that takes floats alone: of constants it is a float constant
   floats?: true
+  // The width a shift by a constant count needs: its count and one more
+  bits?: number
   // An operator of integers alone (a shift, `%`, `&`, `|`, `^`, `~`): of
   // constants it is an integer, converted where a float is wanted
   ints?: true
@@ -16902,25 +16902,20 @@ function cycles<T>(nodes: T[], next: (n: T) => T[]): T[][] {
   return found
 }
 
-// The type of each register (reference 3.3, type-system.md §5.19), by one
-// rule. Registers that flow into each other are one. A register is a float
-// one where a float flows in, an integer one where a value of an integer
-// type does, and else one of constants, which has no type to give and fits
-// either.
-// - What flows in is its lower bound: the join of the types that flow in,
-//   and, in a float register, of the least float that holds each integer,
-//   which is converted where it flows in.
-// - Where it goes are its uses: its typed sites of its kind (an integer
-//   given to a float is converted there), and each register it flows into,
-//   as what that one is apart from it: what else flows into it, and its own
-//   uses. A use of one computed from constants counts where they fit it. A
-//   cap is one more use, of 32 bits, where there is another.
-// - It is the meet of its uses where that holds its lower bound, else the
-//   join of both, and with no use its lower bound.
-// - Once nothing changes, a constant that fits no site of its register
-//   takes its default type, which then flows in: of a register of constants
-//   alone with no use, and of one whose type does not hold it, where the
-//   default does.
+// The type of each register (reference 3.3, type-system.md §5.19), in two
+// passes. Registers that flow into each other are one.
+// - What flows in (L), inputs first: the join of the types that flow in and
+//   of what flows into the registers that do, with the range of the
+//   constants, each by its value, and the width a constant shift count
+//   needs. No type that is solved is read.
+// - Its type (T), uses first: the widest type each of its uses holds, a
+//   use being a typed site or the type of a register it flows into. With no
+//   use it is what flows in, made a type: a range alone its default type; a
+//   range beside a type the narrowest that holds both; a float constant an
+//   f64. An operator of integers alone has no float use: it is converted
+//   there. A cap is one more use, of 32 bits, where there is another.
+// A type that does not hold what flows in is refused where the register is
+// checked at it: there is no other default.
 // `written`: as the program is written, each register that has a type
 // there (a variable, a generic call) is a value of that type.
 function solveFlow(all: Iterable<FlowNode>, defaults: (types: ResolvedType[]) => ResolvedType, written = false) {
@@ -16934,49 +16929,33 @@ function solveFlow(all: Iterable<FlowNode>, defaults: (types: ResolvedType[]) =>
   for (const [i, part] of parts.entries()) for (const n of part) partOf.set(n, i)
   type Register = {
     nodes: FlowNode[]; ins: Map<Register, number>; outs: Map<Register, number>
-    lows: FlowBound[]; ups: FlowBound[]; cap: boolean; refused: boolean
-    // (`float`: a float constant flows in, or it is a builtin of floats;
-    // `ints`: it is an operator of integers alone)
-    float: boolean; ints: boolean; min?: bigint; max?: bigint
-    // (`pin`: a use of it needs an integer; `fed`: a float flows in;
-    // `fl`: it is a float register)
-    pin: boolean; fed: boolean; fl: boolean
-    // (`lo`: what flows in alone, with no use; `floor`: its constants' default)
-    lo: Held; floor: Held; up?: Held; want?: Held; type: Held
-    // (`waits`: by each register it flows into, whether it waits for that
-    // one to be something apart from it that holds its constants: 0 and 2
-    // it does, 1 and 3 not; 4: that one came to no type, and is no use;
-    // 6: it is a use though the constants do not fit it)
-    waits: Map<Register, number>; found: Set<Register>; lost: Set<Register>; pending: boolean
+    lows: FlowBound[]; ups: FlowBound[]; uses: FlowBound[]; cap: boolean; ints: boolean
+    // (what flows in: its types joined, its constants' range, the width a shift needs)
+    lo: Held; min?: bigint; max?: bigint; bits: number
+    type: Held
   }
-  const regs: Register[] = parts.map((part) => ({ nodes: part, ins: new Map(), outs: new Map(), lows: [], ups: [], cap: false, refused: false, float: false, ints: false, pin: false, fed: false, fl: false, lo: 'none', floor: 'none', type: 'none', waits: new Map(), found: new Set(), lost: new Set(), pending: false }))
-  // What flows into a register (`but`: from another one): the join of it.
-  // Integers join among integers; into a float register each flows as the
-  // narrowest float that holds it, beside a float that has a type, and
-  // else as a float of no type yet (its default, an f64, has to hold it).
-  const joined = (r: Register, float: boolean, of: (s: Register) => Held, but?: Register, ...also: Held[]): Held => {
-    const hs: Held[] = [r.refused ? 'top' : r.float ? 'float' : 'none', ...r.lows.map((b) => heldOf(b.type)), ...[...r.ins.keys()].filter((s) => s !== but).map(of), ...also]
-    if (!float) return hs.reduce(heldJoin, 'none')
-    const typed = hs.some((h) => typeof h !== 'string' && !isIntType(h))
-    // (one only an f64 holds is an f64 there in any case)
-    return hs.map((h): Held => (!isIntType(h) ? h : typed || !heldBelow(h, F32) ? floatOver(h) : 'float')).reduce(heldJoin, 'none')
+  const regs: Register[] = parts.map((part) => ({ nodes: part, ins: new Map(), outs: new Map(), lows: [], ups: [], uses: [], cap: false, ints: false, lo: 'none', bits: 0, type: 'none' }))
+  const range = (r: Register, min?: bigint, max?: bigint) => {
+    if (min === undefined || max === undefined) return
+    ;[r.min, r.max] = [r.min === undefined || min < r.min ? min : r.min, r.max === undefined || max > r.max ? max : r.max]
   }
-  const flowing = (r: Register, of: (s: Register) => Held, but?: Register, ...also: Held[]): Held => joined(r, r.fl, of, but, ...also)
-  // Each register's inputs, kind and constants, and what flows into it
-  // alone: inputs first
+  // What flows in: inputs first
   for (const [i, r] of regs.entries()) {
     for (const n of r.nodes) {
       r.ups.push(...n.ups)
       r.cap ||= !!n.cap
-      r.refused ||= !!n.refused
-      r.float ||= !!n.floats
       r.ints ||= !!n.ints
-      const typed = [...n.lows, ...n.lits, ...n.from.flatMap((f) => (source(f) || !f.written ? [] : [{ type: f.written, at: f.at }]))]
-      for (const b of typed) {
+      r.bits = Math.max(r.bits, n.bits ?? 0)
+      if (n.refused) r.lo = 'top'
+      if (n.floats) r.lo = heldJoin(r.lo, 'float')
+      for (const b of [...n.lows, ...n.lits, ...n.from.flatMap((f) => (source(f) || !f.written ? [] : [{ type: f.written, at: f.at }]))]) {
         const u = unwrap(b.type)
-        if (u.kind === 'comptime_float') r.float = true
-        else if (u.kind !== 'comptime_int') r.lows.push({ type: stripMax(b.type), at: b.at })
-        else [r.min, r.max] = [r.min === undefined || u.value < r.min ? u.value : r.min, r.max === undefined || u.value > r.max ? u.value : r.max]
+        if (u.kind === 'comptime_float') r.lo = heldJoin(r.lo, 'float')
+        else if (u.kind === 'comptime_int') range(r, u.value, u.value)
+        else {
+          r.lows.push({ type: stripMax(b.type), at: b.at })
+          r.lo = heldJoin(r.lo, heldOf(b.type))
+        }
       }
       for (const f of n.from) {
         const j = partOf.get(source(f) as FlowNode)
@@ -16985,169 +16964,54 @@ function solveFlow(all: Iterable<FlowNode>, defaults: (types: ResolvedType[]) =>
         if (!regs[j].outs.has(r)) regs[j].outs.set(r, f.at)
       }
     }
-    // (the constants of a register are those of what it flows into, which holds it)
-    for (const s of r.ins.keys()) if (s.min !== undefined) [r.min, r.max] = [r.min === undefined || s.min < r.min ? s.min : r.min, r.max === undefined || (s.max as bigint) > r.max ? s.max : r.max]
+    for (const s of r.ins.keys()) {
+      r.lo = heldJoin(r.lo, s.lo)
+      range(r, s.min, s.max)
+      r.bits = Math.max(r.bits, s.bits)
+    }
   }
   // (what flows into a capped register is capped: `xs[k & 7]` caps `k`)
   for (let i = regs.length - 1; i >= 0; i--) if (regs[i].cap) for (const s of regs[i].ins.keys()) s.cap = true
-  // Its kind. A register is an integer one where a use of it needs an
-  // integer: an operator of integers alone, an index, a site of an integer
-  // type, a register it flows into that is one. It is a float one where a
-  // float flows in, or, with no such use, where a float use asks for one:
-  // a site of a float type, a float register it flows into. Else it is an
-  // integer one: integers join among integers.
-  const site = (r: Register, float: boolean) => r.ups.some((b) => b.type !== RECOVERY && isFloaty(heldOf(b.type)) === float)
-  for (let i = regs.length - 1; i >= 0; i--) regs[i].pin = regs[i].ints || regs[i].cap || site(regs[i], false) || [...regs[i].outs.keys()].some((o) => o.pin)
-  for (const r of regs) r.fed = r.fl = r.float || r.lows.some((b) => isFloaty(heldOf(b.type))) || [...r.ins.keys()].some((s) => s.fed)
-  for (let moved = true; moved; ) {
-    moved = false
-    for (const r of regs) {
-      if (r.fl) continue
-      r.fl = [...r.ins.keys()].some((s) => s.fl) || (!r.pin && (site(r, true) || [...r.outs.keys()].some((o) => o.fl)))
-      moved ||= r.fl
+  // What flows in, as a type
+  const concrete = (r: Register): Held => {
+    let t = r.lo
+    if (t === 'top' || (t === 'none' && r.min === undefined)) return t
+    if (t === 'float') return defaults([comptimeFloat(0)])
+    if (t === 'none') t = defaults([comptimeInt(r.min as bigint), comptimeInt(r.max as bigint)])
+    else if (isIntType(t) && r.min !== undefined) {
+      const [min, max] = [r.min, r.max as bigint]
+      const of = (min < 0n ? ['i8', 'i16', 'i32', 'i64'] : ['u8', 'u16', 'u32', 'u64']).map((name) => primitive(name as PrimitiveRT['name'])).find((p) => typeAssignable(p, comptimeInt(min)) && typeAssignable(p, comptimeInt(max)))
+      t = of ? heldJoin(t, of) : 'top'
     }
+    while (isIntType(t) && widthOf(t) < r.bits) t = widthOf(t) < 64 ? primitive(`${heldName(t)[0]}${widthOf(t) * 2}` as PrimitiveRT['name']) : 'top'
+    return t
   }
-  for (const r of regs) r.lo = flowing(r, (s) => s.lo)
-  const fits = (r: Register, t: Held) => !isIntType(t) || r.min === undefined || [r.min, r.max as bigint].every((c) => typeAssignable(t as ResolvedType, comptimeInt(c)))
-  const ownDefault = (r: Register): Held => (r.float ? defaults([comptimeFloat(0)]) : r.min === undefined ? 'none' : defaults([comptimeInt(r.min), comptimeInt(r.max as bigint)]))
-  // What a register a register flows into is apart from it: what else
-  // flows into that one, and its own uses
-  const apartFrom = (r: Register, o: Register): Held => flowing(o, (s) => s.type, r, o.floor, o.up ?? 'none')
-  const typed = (h: Held) => typeof h !== 'string'
-  // (`found`: the uses a solve found that it did not begin with; `narrowed`:
-  // one of them made a register narrower than its other uses had)
-  let narrowed = false
-  // Where it goes, each with where: its sites and the registers it flows
-  // into that are of its kind (an integer is converted where it is given
-  // to a float, and a float is refused where an integer is wanted). A
-  // register it flows into is a use once it is something apart from it
-  // (`uses`); `pending`: one that is not that yet, in a solve begun again.
-  const usesOf = (r: Register): { uses: FlowBound[]; pending: boolean } => {
-    const sites = r.ups.filter((b) => b.type !== RECOVERY).map((b) => ({ type: stripMax(b.type) as Held, at: b.at })).filter((b) => isFloaty(b.type) === r.fl)
-    const into: { type: Held; at: number }[] = []
-    let pending = false
-    for (const [o, at] of r.outs) {
-      if (o.fl !== r.fl) continue
-      const type = apartFrom(r, o)
-      const state = r.waits.get(o) ?? 0
-      if (state === 4) continue
-      const waits = state % 2 === 0
-      if (type === 'top') r.lost.add(o)
-      if (typed(type) && (state === 6 || fits(r, type))) {
-        into.push({ type, at })
-        if (!waits) r.found.add(o)
-      } else if (waits) pending = true
-      else if (type === 'float') into.push({ type, at })
-    }
-    return { uses: [...sites, ...into] as FlowBound[], pending }
-  }
-  // The narrowest of an integer register's uses. A cap is one more, of 32
-  // bits, where there is another: the integers of 32 bits, signed and not,
-  // so that it meets a signed use at the signed type and an unsigned one
-  // at the unsigned; with a use that holds both, it is of the signedness
-  // of what flows in.
-  const narrowest = (r: Register, uses: Held[]): Held => {
-    let [wu, ws] = uses.map(downOf).reduce(([a, b], [c, d]) => [Math.min(a, c), Math.min(b, d)])
+  // The widest type each use holds. A float holds the integers of half its
+  // width. A cap is one more use, of 32 bits either way; where a signed and
+  // an unsigned type are both held, it is of the signedness of what flows in.
+  const meet = (r: Register, uses: Held[]): Held => {
+    if (!uses.some(isIntType)) return uses.reduce(heldMeet)
+    const downs = uses.map((u): [number, number] => (isIntType(u) ? downOf(u) : heldName(u) === 'f32' ? [16, 16] : [32, 32]))
+    let [wu, ws] = downs.reduce(([a, b], [c, d]) => [Math.min(a, c), Math.min(b, d)])
     if (r.cap) [wu, ws] = [Math.min(wu, 32), Math.min(ws, 32)]
     const [u, s] = [`u${wu}`, `i${ws}`].map((name) => primitive(name as PrimitiveRT['name']))
-    if (ws === 0 || wu === 0) return ws > 0 ? s : wu > 0 ? u : 'int'
+    if (ws === 0 || wu === 0) return ws > 0 ? s : wu > 0 ? u : 'top'
     return downOf(s)[0] >= wu || !isIntType(r.lo) || heldName(r.lo)[0] === 'i' ? s : u
   }
-  const settle = (r: Register): boolean => {
-    // (a float register it flows into that has no type yet says its kind,
-    // not its width: an f32 use beside it is the f32)
-    const { uses: found, pending } = usesOf(r)
-    const all = found.map((b): Held => b.type)
-    const widths = all.filter((t) => t !== 'float')
-    const uses = widths.length > 0 ? widths : all
-    const up = pending || uses.length === 0 ? undefined : r.fl ? uses.reduce(heldMeet) : narrowest(r, uses)
-    // (a use found after the others, narrower than they are)
-    if (r.up !== undefined && (up === undefined || !heldBelow(r.up, up))) narrowed = true
-    r.up = up
-    r.pending = pending
-    // (uses that meet at no type yet may, once they are wider: it is of
-    // no type where they still do not at the end)
-    const held = flowing(r, (s) => s.type, undefined, r.floor, r.up ?? 'none')
-    // (one asked to be a float that no float holds, or that its float
-    // sites do not, stays the integer it is, and is refused where it is
-    // given)
-    // (`want`: the float its sites ask for, and those of what it flows into)
-    const wants = [...r.ups.map((b): Held => stripMax(b.type)).filter(isFloaty), ...[...r.outs.keys()].flatMap((o) => (o.fl && o.want ? [o.want] : []))]
-    r.want = wants.length > 0 ? wants.reduce(heldMeet) : undefined
-    const unheld = held === 'top' || (r.want !== undefined && !heldBelow(held, r.want))
-    const t = unheld && r.fl && !r.fed ? joined(r, false, (s) => s.type, undefined, r.floor) : held
-    const changed = heldName(t) !== heldName(r.type)
-    r.type = t
-    return changed
+  // Its type: uses first
+  for (let i = regs.length - 1; i >= 0; i--) {
+    const r = regs[i]
+    const sites = r.ups.filter((b) => b.type !== RECOVERY).map((b) => ({ type: stripMax(b.type), at: b.at }))
+    const into = [...r.outs].flatMap(([o, at]) => (typeof o.type === 'string' ? [] : [{ type: o.type, at }]))
+    r.uses = [...sites, ...into].filter((b) => !r.ints || isIntType(b.type))
+    r.type = r.uses.length === 0 ? concrete(r) : meet(r, r.uses.map((b): Held => b.type))
   }
-  // Solved from nothing, each register rising to the least types that
-  // satisfy the rule: the registers a register flows into first and then
-  // those that flow into it, until nothing changes. Under the rule a type
-  // only rises, so there is one least solution, whatever order the
-  // registers are in, and a register written with its solved type leaves
-  // the rest as they were. Two things the solution adds to the rule, and
-  // it is solved from nothing again with them:
-  // - a register that became something apart from one that flows into it
-  //   is a use of that one. Found while its other uses had made it wider,
-  //   it is a use from the start of the next solve.
-  // - a register of constants alone with no use takes its default type,
-  //   and so does one whose type does not hold its constants, where the
-  //   default does. (Not where a register has no one type: that is said.)
-  for (let again = true; again; ) {
-    for (const r of regs) [r.type, r.up, r.want] = ['none', undefined, undefined]
-    narrowed = false
-    for (const r of regs) [r.found, r.lost] = [new Set(), new Set()]
-    for (let [changed, sweeps] = [true, 0]; changed && sweeps < 4 * regs.length + 8; sweeps++) {
-      changed = false
-      for (let i = regs.length - 1; i >= 0; i--) changed = settle(regs[i]) || changed
-      for (const r of regs) changed = settle(r) || changed
-    }
-    again = false
-    // (one that came to no type is no use, from the start)
-    for (const r of regs) for (const o of r.lost) {
-      r.waits.set(o, 4)
-      again = true
-    }
-    if (narrowed) for (const r of regs) for (const o of r.found) {
-      if (r.waits.get(o) !== 1) continue
-      r.waits.set(o, 2)
-      again = true
-    }
-    // (uses that wait on each other, as two registers of constants that
-    // meet do: each is a use once it is something, as in a first solve)
-    // (and one that its constants do not fit gives way beside a use they
-    // do fit, where the register is widened; with none, it is the use it
-    // is, and the constant is refused)
-    // (those first: what waits on such a register is something then)
-    for (const forced of [true, false]) for (const r of again ? [] : regs) {
-      if (!r.pending) continue
-      const ready = (h: Held) => typed(h) && fits(r, h)
-      const outs = [...r.outs.keys()].filter((o) => o.fl === r.fl && r.waits.get(o) !== 4)
-      const fitted = r.ups.some((b) => b.type !== RECOVERY && fits(r, stripMax(b.type))) || outs.some((o) => ready(apartFrom(r, o)))
-      for (const o of outs) {
-        const [state, type] = [r.waits.get(o) ?? 0, apartFrom(r, o)]
-        if (state % 2 === 1 || state === 6 || ready(type) || forced !== (typed(type) && !fitted)) continue
-        r.waits.set(o, forced ? 6 : state + 1)
-        again = true
-      }
-    }
-    if (again) continue
-    for (const r of regs) {
-      const unheld = r.type === 'none' || r.type === 'float' || (isIntType(r.type) && !fits(r, r.type) && r.up === undefined && heldBelow(r.type, ownDefault(r)))
-      const own = r.type === 'float' ? defaults([comptimeFloat(0)]) : ownDefault(r)
-      if (!unheld || own === 'none' || heldBelow(own, r.floor) || [...r.outs.keys()].some((o) => o.type === 'top')) continue
-      r.floor = own
-      again = true
-    }
-  }
-  for (const r of regs) if (r.up === 'int') r.type = 'top'
   const types = new Map<Key, ResolvedType>()
   for (const r of regs) for (const n of r.nodes) if (r.type === 'top' || typeof r.type !== 'string' || n.given) types.set(n.key, r.type === 'top' ? RECOVERY : typeof r.type !== 'string' ? r.type : (n.given as ResolvedType))
   // Said of each register of no type that has a variable, at its first by
-  // name: two of its inputs that have no one type, two of its uses that
-  // meet at none, or an input and a use. One that has no type only because
-  // a register that flows into it has none, or a refused value does, says
-  // nothing more (`refused`).
+  // name: two of its inputs that have no one type, or two of its uses that
+  // meet at none. One that has no type only because a register that flows
+  // into it has none, or a refused value does, says nothing more (`refused`).
   const problems = new Map<number, FlowProblem>()
   const refused = new Set<number>()
   const apart = (a: Held, b: Held) => (isIntType(a) !== isIntType(b) ? !typeAssignable(F64, (isIntType(a) ? a : b) as ResolvedType) : heldJoin(a, b) === 'top')
@@ -17160,14 +17024,12 @@ function solveFlow(all: Iterable<FlowNode>, defaults: (types: ResolvedType[]) =>
     const vars = r.nodes.filter((n) => n.name !== undefined).sort((a, b) => ((a.name as string) < (b.name as string) ? -1 : a.name === b.name ? a.at - b.at : 1))
     if (r.type !== 'top' || vars.length === 0) continue
     const first = vars[0].key as number
-    const inherited = r.refused || [...r.ins.keys()].some((s) => s.type === 'top')
-    const ins = [...r.lows, ...[...r.ins].flatMap(([s, at]) => (typeof s.type === 'string' ? [] : [{ type: s.type, at }]))]
-    const outs = usesOf(r).uses.map((b) => ((b.type as Held) === 'float' ? { type: F64, at: b.at } : b))
-    const [join, meet, goes] = [pair(ins, ins, apart), pair(outs, outs, (a, b) => typeof heldMeet(a, b) === 'string'), pair(ins, outs, apart)]
-    if (inherited && !join && !meet) for (const v of vars) refused.add(v.key as number)
+    const inherited = r.nodes.some((n) => n.refused) || [...r.ins.keys()].some((s) => s.lo === 'top')
+    const ins = [...r.lows, ...[...r.ins].flatMap(([s, at]) => (typeof s.lo === 'string' ? [] : [{ type: s.lo, at }]))]
+    const [join, met] = [pair(ins, ins, apart), pair(r.uses, r.uses, (a, b) => typeof heldMeet(a, b) === 'string')]
+    if (inherited && !join && !met) for (const v of vars) refused.add(v.key as number)
     else if (join) problems.set(first, { kind: 'join', one: join[0], other: join[1] })
-    else if (meet) problems.set(first, { kind: 'meet', one: meet[0], other: meet[1] })
-    else if (goes) problems.set(first, { kind: 'goes', one: goes[0], other: goes[1] })
+    else if (met) problems.set(first, { kind: 'meet', one: met[0], other: met[1] })
     else problems.set(first, { kind: 'none', one: { type: RECOVERY, at: vars[0].at }, other: { type: RECOVERY, at: vars[0].at } })
   }
   return { types, problems, refused }
@@ -18621,6 +18483,16 @@ function registerOperands(expr: AST.Expr): AST.Expr[] | null {
   return SHIFT_OPS.has(expr.op) ? [expr.left] : null
 }
 
+// An operator of number literals alone, or one literal: a constant the
+// compiler works out, which counts as its value (reference 3.3). (`~` has
+// no value until it has a width: it is a register of its constant.)
+function constantTree(expr: AST.Expr): boolean {
+  const e = ungrouped(expr)
+  if (e.kind === 'LiteralExpr') return e.value.kind === 'int' || e.value.kind === 'float'
+  if (e.kind === 'UnaryExpr') return e.op === '-' && constantTree(e.operand)
+  return e.kind === 'BinaryExpr' && (ARITHMETIC_OPS.has(e.op) || SHIFT_OPS.has(e.op)) && constantTree(e.left) && constantTree(e.right)
+}
+
 // The element a member of a tuple literal takes from it, `(a, 0).0`
 function tupleElement(e: AST.MemberExpr): AST.Expr[] | null {
   const object = ungrouped(e.object)
@@ -19319,25 +19191,3 @@ function bareLiteral(expr: AST.Expr): AST.Expr {
   return e
 }
 
-// The registers of a body as written: each variable that has a type is a
-// slot of it, a typed value where it is read and a typed site of what
-// flows into it, and the rest are solved by the same rule. The types of
-// the registers that are no variables: what they are with each variable's
-// type written in, by construction.
-function asWritten(flow: Flow, pins: Map<number, ResolvedType>, defaults: (types: ResolvedType[]) => ResolvedType): Map<Key, ResolvedType> {
-  const slot = (key: Key) => { const t = typeof key === 'number' && flow.get(key)?.name !== undefined ? pins.get(key) : undefined; return t === RECOVERY ? undefined : t }
-  const out = new Map<Key, FlowNode>()
-  for (const n of flow.values()) if (!slot(n.key)) out.set(n.key, { ...n, lits: [...n.lits], lows: [...n.lows], from: [], ups: [...n.ups] })
-  for (const n of flow.values()) {
-    const type = slot(n.key)
-    for (const f of n.from) {
-      const given = slot(f.n)
-      if (type) out.get(f.n)?.ups.push({ type, at: f.at })
-      else if (given) out.get(n.key)?.lows.push({ type: given, at: f.at })
-      else out.get(n.key)?.from.push(f)
-    }
-  }
-  const types = solveFlow(out.values(), defaults).types
-  for (const key of types.keys()) if (typeof key === 'number') types.delete(key)
-  return types
-}
