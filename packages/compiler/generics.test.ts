@@ -219,7 +219,9 @@ export func g(xs: []u64) -> u64 => head(u64, xs)`
 
   test('an argument is named by its place in the call as written', () => {
     expect(errorsOf(`${MAX}func f(a: u8, b: u32) -> u8 => max(u8, a, b)`)).toEqual(['argument 3: cannot assign u32 to u8'])
-    expect(errorsOf(`${MAX}func f(a: u8, b: u32) -> u8 => max(a, b)`)).toEqual(['argument 2: cannot assign u32 to u8'])
+    // (the arguments given for a result's type parameter join: T is a u32)
+    expect(errorsOf(`${MAX}func f(a: u8, b: u32) -> u8 => max(a, b)`)).toEqual(['cannot assign u32 to u8'])
+    expect(errorsOf(`func both(comptime T: eq, a: T, b: T) -> bool => a == b\nfunc f(a: u8, b: u32) -> bool => both(a, b)`)).toEqual(['argument 2: cannot assign u32 to u8'])
   })
 
   test('a written type argument makes the other arguments ordinary ones', () => {
@@ -233,8 +235,20 @@ describe('inferring type parameters', () => {
     expect(instancesOf(`${MAX}export func f(a: u32, b: u8) -> u32 => max(a, b)`)).toEqual(['max<u32>'])
   })
 
-  test('numbers are not widened to make arguments agree', () => {
-    expect(errorsOf(`${MAX}func f(a: u8, b: u32) -> u32 => max(a, b)`)).toEqual(['argument 2: cannot assign u32 to u8'])
+  test('the arguments given for the type parameter of the result join, as operands do (3.3)', () => {
+    expect(instancesOf(`${MAX}export func f(a: u8, b: u32) -> u32 => max(a, b)`)).toEqual(['max<u32>'])
+    // (and the call is of the type it is used as, as an operator is)
+    expect(instancesOf(`${MAX}export func f(a: u8, b: u16) -> u32 => max(a + a, b)`)).toEqual(['max<u32>'])
+    expect(instancesOf(`${MAX}export func f(a: u8, b: u16) -> u64 => max(a, b)`)).toEqual(['max<u64>'])
+    expect(instancesOf(`${MAX}export func f(a: u8) -> u64 => max(a + a, 1)`)).toEqual(['max<u64>'])
+    // (with no use, of what flows in; a cast is no use)
+    expect(instancesOf(`${MAX}export func f(a: u8, b: u16) -> u64 => max(a, b) as u64`)).toEqual(['max<u16>'])
+  })
+
+  test('where the result is no type parameter, the first argument that can decides, and numbers are not widened to agree', () => {
+    const both = 'func both(comptime T: eq, a: T, b: T) -> bool => a == b\n'
+    expect(errorsOf(`${both}func f(a: u8, b: u32) -> bool => both(a, b)`)).toEqual(['argument 2: cannot assign u32 to u8'])
+    expect(instancesOf(`${both}export func f(a: u8, b: u32) -> bool => both(b, a)`)).toEqual(['both<u32>'])
   })
 
   test('T against a pointer, a slice and a tuple gives what is inside', () => {
@@ -395,12 +409,21 @@ export func d(c: bool, p: Pt, q: Pt) -> Pt => pick((q: i32, r: i32), c, p, q)`
   })
 
   test('untyped literals alone decide nothing', () => {
-    expect(errorsOf(`${MAX}func f() -> i32 => max(1, 2)`)).toEqual([
-      "cannot infer T for 'max' from untyped literals: write max(i32, ...) or give a literal its type (1:i32)",
+    const both = 'func both(comptime T: eq, a: T, b: T) -> bool => a == b\n'
+    expect(errorsOf(`${both}func f() -> bool => both(1, 2)`)).toEqual([
+      "cannot infer T for 'both' from untyped literals: write both(i32, ...) or give a literal its type (1:i32)",
     ])
-    expect(errorsOf(`${MAX}func f() -> f64 => max(1.5, 2.0)`)).toEqual([
-      "cannot infer T for 'max' from untyped literals: write max(f64, ...) or give a literal its type (1.5:f64)",
+    expect(errorsOf(`${both}func f() -> bool => both(1.5, 2.0)`)).toEqual([
+      "cannot infer T for 'both' from untyped literals: write both(f64, ...) or give a literal its type (1.5:f64)",
     ])
+  })
+
+  test('a call whose result is its type parameter is a register of constants: of the type it is used as, or their default (3.3)', () => {
+    expect(instancesOf(`${MAX}export func f() -> u8 => max(1, 2)`)).toEqual(['max<u8>'])
+    expect(instancesOf(`${MAX}export func f() -> f64 => max(1.5, 2.0)`)).toEqual(['max<f64>'])
+    expect(instancesOf(`${MAX}export func f(n: u16) -> u16 => max(1, 2) + n`)).toEqual(['max<u16>'])
+    expect(instancesOf(`${MAX}export func f() -> u64 {\n let x = max(1, 2)\n return 0\n}`)).toEqual(['max<i32>'])
+    expect(watOfSource(`${MAX}export func f() -> u64 {\n let a = 1\n let x = max(a, 2)\n return x\n}`)).toContain('(call $max<u64> (local.get $a) (i64.const 2))')
   })
 
   test('an array literal is untyped even when an element has a type', () => {
@@ -961,25 +984,25 @@ export func f(n: u32) -> u32 => clear(n, n) + (clear(n, 1:u8) as u32)`
     const warning = "'abs' replaces the builtin abs in the body of 'clear'"
     const offset = source.indexOf('abs(v')
     expect(check(source).warnings.map(place)).toEqual([
-      { offset, message: `${warning}, in clear(T = u32)` },
       { offset, message: `${warning}, in clear(T = u8)` },
+      { offset, message: `${warning}, in clear(T = u32)` },
     ])
   })
 })
 
 describe('one mistake, one error', () => {
   test('a failed call says nothing about what its result is used for', () => {
-    const source = `${MAX}${ZERO}func takes(x: f64) -> f64 => x
-func a() -> f64 => max(1, 2)
+    const source = `func first(comptime T: ord, a: T, b: T) -> bool => a > b\n${ZERO}func takes(x: bool) -> f64 => 1.0
+func a() -> bool => first(1, 2)
 func b() -> f64 {
   let x: f64 = zero()
-  return takes(x)
+  return x
 }
-func c() -> f64 => takes(max(3, 4)) + 1.0`
+func c() -> f64 => takes(first(3, 4)) + 1.0`
     expect(errorsOf(source)).toEqual([
-      "cannot infer T for 'max' from untyped literals: write max(i32, ...) or give a literal its type (1:i32)",
+      "cannot infer T for 'first' from untyped literals: write first(i32, ...) or give a literal its type (1:i32)",
       "cannot infer T for 'zero': write the type argument, as in zero(u32)",
-      "cannot infer T for 'max' from untyped literals: write max(i32, ...) or give a literal its type (3:i32)",
+      "cannot infer T for 'first' from untyped literals: write first(i32, ...) or give a literal its type (3:i32)",
     ])
   })
 
@@ -1211,8 +1234,8 @@ export func f(a: u32) -> u32 => max(a, 1, 2)`
     expect(result.errors).toEqual([])
     expect(result.instances.map((i) => i.name)).toEqual(['max<u32>', 'max<f64>'])
     expect(() => watOfSource(source)).toThrow('a module that imports a generic function is compiled as part of its program')
-    expect(errorsOf('import "./lib" "max" func max(comptime T: type, a: T, b: T) -> T\nfunc f(a: u8, b: u32) -> u32 => max(a, b)')).toEqual([
-      'argument 2: cannot assign u32 to u8',
+    expect(errorsOf('import "./lib" "max" func max(comptime T: type, a: T, b: T) -> T\nfunc f(a: u8, b: u32) -> u8 => max(a, b)')).toEqual([
+      'cannot assign u32 to u8',
     ])
   })
 
@@ -2258,7 +2281,7 @@ export func f(a: u64, b: u32, c: u16) -> u64 => max_u64(max_u64(a, b), c)
 export func g(a: u32, c: u16) -> u32 => max_u32(max_u32(a, c), c)
 export func h(a: u64, b: u32, c: u8) -> u64 => mid_u64(a + b, b, c)
 export func i(a: i16, b: i8) -> i32 => mid_i32(a, b, a + b)
-export func j(a: u32, b: u16) -> u64 => max_u32(a, b)
+export func j(a: u32, b: u16) -> u64 => max_u64(a, b)
 `
     await expectSameWasm(generic, byHand)
     const exports = await run(generic)
@@ -2396,7 +2419,7 @@ func flip(comptime T: type, p: *mut T, f: Flag) -> Flag {
 }
 func scaled(comptime T: num, x: T) -> f64 => (x as f64) * half + limit
 data after = "after"
-export func a(x: u8, y: u64, z: i32) -> u64 => clamp(x) + clamp(y) + (clamp(z) as u64)
+export func a(x: u8, y: u64, z: i32) -> u64 => clamp(u8, x) + clamp(y) + (clamp(z) as u64)
 export func b(x: u8, y: u32) -> u64 => stretch(x) + stretch(y)
 export func c(x: u16, y: i64) -> u32 => name(x).len + name(y).len + before.len + after.len
 export func d(f: Flag) -> u64 {
@@ -4433,11 +4456,12 @@ export func f(a: i32, b: i32) -> i32 => a.pick(b, less)`)).toEqual(['pick<i32|le
     expect(errorsOf(`${make}export func f(x: u32) -> u64 => x.make()`)).toEqual(["cannot infer T for 'make': write the type argument, as in x.make(u32)"])
     expect(errorsOf(`${make}export func f(x: u32) -> u64 => make(x)`)).toEqual(["cannot infer T for 'make': write the type argument, as in make(u32, ...)"])
     // A literal in parentheses is still the literal to give a type.
-    expect(errorsOf(`${MAX}export func f() -> u32 => (3).max(6)`)).toEqual([
-      "cannot infer T for 'max' from untyped literals: write .max(i32, ...) or give a literal its type (3:i32)",
+    const above = 'func above(comptime T: ord, a: T, b: T) -> bool => a > b\n'
+    expect(errorsOf(`${above}export func f() -> bool => (3).above(6)`)).toEqual([
+      "cannot infer T for 'above' from untyped literals: write .above(i32, ...) or give a literal its type (3:i32)",
     ])
-    expect(errorsOf(`${MAX}export func f() -> u32 => max((3), 6)`)).toEqual([
-      "cannot infer T for 'max' from untyped literals: write max(i32, ...) or give a literal its type (3:i32)",
+    expect(errorsOf(`${above}export func f() -> bool => above((3), 6)`)).toEqual([
+      "cannot infer T for 'above' from untyped literals: write above(i32, ...) or give a literal its type (3:i32)",
     ])
   })
 

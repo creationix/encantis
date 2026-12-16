@@ -5370,7 +5370,7 @@ describe('inferred variables', () => {
     // stop where they come back, whatever other variables there are; one
     // of no type only for a refused value is of its value's type in the
     // last check, which says the refusal)
-    const two = 'func two(comptime T: type, v: T, w: T) -> T => v\n'
+    const two = 'func two(comptime T: type, v: T, w: T) -> u8 => 0\n'
     const going = (extra: string) => errs(`${id}${two}func f(a: u8, b: u16) -> u64 {\n let v2 = b\n let g3 = id(two(a, v2))\n v2 = g3\n${extra} return 0\n}`)
     const said = ['argument 2: cannot assign u16 to u8']
     expect([going(''), going(' let z = 1\n'), going(' let z = 1\n let y = z\n')]).toEqual([said, said, said])
@@ -5635,8 +5635,9 @@ describe('inferred variables', () => {
     expect(errs('func f(x: u8) -> i32 {\n let (t, _) = (n: x, m: 1)\n t += x\n return t\n}')).toEqual([])
   })
 
-  test('a name by field in a nested pattern is not widened either', () => {
-    expect(errs('func f(x: u8) -> i32 {\n let ((t:, s:), _) = ((t: x, s: x), x)\n t += x\n return t\n}')).toEqual(["'t' is a u8, the field it is taken from, but its uses want an i32: a name in a nested pattern is not widened, write its type"])
+  test('a name by field in a nested pattern of a tuple literal is a register too', () => {
+    const src = 'func f(x: u8) -> i32 {\n let ((t:, s:), _) = ((t: x, s: x), x)\n t += x\n return t\n}'
+    expect(errs(src)).toEqual([])
   })
 
   test('a cycle of copies takes the type that flows in, not a default', () => {
@@ -5647,11 +5648,18 @@ describe('inferred variables', () => {
     expect(errs('func f(a: f64, b: u64, c: bool) {\n let v = a\n v = b\n (v, _) = if c { (a, 1) } else { (a, 2) }\n}')).toHaveLength(1)
   })
 
-  test('a name of a nested pattern its uses would widen is an error, not a wrap', () => {
-    expect(errs('func f(x: u8) -> i32 {\n let ((t, _), _) = ((x, x), x)\n t += x\n return t\n}')).toEqual([
+  test('every name of a tuple literal taken apart is a register, at any depth (review of #497)', () => {
+    const src = 'func f(x: u8) -> i32 {\n let ((t, _), _) = ((x, x), x)\n t += x\n return t\n}'
+    expect(errs(src)).toEqual([])
+    expect(typeAt(checkModule(src), src.indexOf('((t') + 2)).toBe('i32')
+    expect(errs('func f(x: u8) -> u8 {\n let ((t, _), _) = ((x, x), x)\n t += x\n return t\n}')).toEqual([])
+    expect(errs('func f(a: u8, b: u16) -> u32 {\n let (x, (y, z)) = (a, (a + b, 1))\n return y\n}')).toEqual([])
+  })
+
+  test('a name of a nested pattern of a tuple value its uses would widen is an error, not a wrap', () => {
+    expect(errs('func pair(x: u8) -> (u8, u8) => (x, x)\nfunc f(x: u8) -> i32 {\n let ((t, _), _) = (pair(x), x)\n t += x\n return t\n}')).toEqual([
       "'t' is a u8, the field it is taken from, but its uses want an i32: a name in a nested pattern is not widened, write its type",
     ])
-    expect(errs('func f(x: u8) -> u8 {\n let ((t, _), _) = ((x, x), x)\n t += x\n return t\n}')).toEqual([])
   })
 
   test('wide integers are number types the uses can settle on', () => {

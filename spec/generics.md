@@ -995,12 +995,12 @@ export func f(u: Unit) { id(Unit, u) }
 type argument T of 'id' cannot be (): it has no values
 ```
 
-A later argument that does not fit the type the first one decided.
+A later argument that does not fit the type the first one decided. (A call that returns its type parameter is a register of its arguments instead: `max(a, b)` here is `max(u32, a, b)`.)
 
 ```ents
-func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func same(comptime T: eq, a: T, b: T) -> bool => a == b
 
-func f(a: u8, b: u32) -> u32 => max(a, b)
+func f(a: u8, b: u32) -> bool => same(a, b)
 ```
 
 ```errors
@@ -1025,9 +1025,10 @@ A failed call says nothing about what its result is used for, nor about its fiel
 ```ents
 type Pt = (q: i32, r: i32)
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
-func takes(x: f64) -> f64 => x
+func above(comptime T: ord, a: T, b: T) -> bool => a > b
+func takes(x: bool) -> f64 => 1.0
 
-func f() -> f64 => takes(max(1, 2))
+func f() -> f64 => takes(above(1, 2))
 func g(a: Pt) -> i32 {
   let p = max(a)
   return p.q + p.r
@@ -1035,7 +1036,7 @@ func g(a: Pt) -> i32 {
 ```
 
 ```errors
-cannot infer T for 'max' from untyped literals: write max(i32, ...) or give a literal its type (1:i32)
+cannot infer T for 'above' from untyped literals: write above(i32, ...) or give a literal its type (1:i32)
 'max' expects 2 arguments, or 3 with its type argument written; got 1
 ```
 
@@ -3104,15 +3105,15 @@ What a message suggests writing is in the form the call has.
 
 ```ents
 func make(comptime T: num, n: u32) -> T => n as T
-func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func above(comptime T: ord, a: T, b: T) -> bool => a > b
 
 func a(x: u32) -> u64 => x.make()
-func b() -> u32 => (3).max(6)
+func b() -> bool => (3).above(6)
 ```
 
 ```errors
 cannot infer T for 'make': write the type argument, as in x.make(u32)
-cannot infer T for 'max' from untyped literals: write .max(i32, ...) or give a literal its type (3:i32)
+cannot infer T for 'above' from untyped literals: write .above(i32, ...) or give a literal its type (3:i32)
 ```
 
 ## Calls in a generic body
@@ -4055,9 +4056,9 @@ export func count(x: u32) -> u32 {
 A call of an imported generic is checked as a call of a generic declared in the module is.
 
 ```ents
-import "./containers" "max" func max(comptime T: type, a: T, b: T) -> T
+import "./containers" "same" func same(comptime T: type, a: T, b: T) -> bool
 
-func f(a: u8, b: u32) -> u32 => max(a, b)
+func f(a: u8, b: u32) -> bool => same(a, b)
 ```
 
 ```errors

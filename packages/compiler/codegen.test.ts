@@ -672,6 +672,35 @@ test "an operator over a typed literal is a register" { assert ones() == 0xFFFFF
       expect(errs('data t = [1:u32, 2]\nfunc f() -> u32 => ((t as [*]u32) + ((~(-100)) & 7))[0]')).toEqual(['cannot assign int(-100) to u32'])
       expect(errs('func f(a: i32, b: i32) -> f32 {\n let v = a + b\n return v\n}')).toEqual(['cannot assign i32 to f32'])
     })
+    test('one solve of a body: generic calls, nested patterns, a register let and a variable of two uses (third review of #497, #536)', async () => {
+      const src = `func id(comptime T: type, x: T) -> T => x
+func pick(comptime T: type, a: T, b: T) -> T => a
+func dbl(comptime T: num, a: T) -> T => a + a
+global g: u64 = 0
+func picked(a: u8, b: u16) -> u32 => pick(a + a, b)
+func picked2(a: u8, b: u16) -> u32 {\n let x = a + a\n return pick(x, b)\n}
+func halved() -> i32 => id(7) / 2
+func halved2() -> i32 {\n let x = id(7) / 2\n return x\n}
+func nested(a: u8, b: u16) -> u32 {\n let (x, (y, z)) = (a, (a + b, 1))\n return y\n}
+func flat(a: u8, b: u16) -> u32 {\n let (x, y, z) = (a, a + b, 1)\n return y\n}
+func least(n: u32) -> i64 => min(-100, n)
+func least2(n: u32) -> i64 {\n let v = min(-100, n)\n return v\n}
+func twoUses(s: i8) -> i32 {\n let w = 256\n let v = 100\n w = s\n g -= v\n w = w - v\n return v + w\n}
+func twoUses2(s: i8) -> i32 {\n let w = 256\n let v = 100\n w = w - v\n g -= v\n w = s\n return v + w\n}
+func elements(a: u8, b: u16) -> u32 {\n let arr = [a + a, b]\n return arr[0] + arr[1]\n}
+func elements2(a: u8, b: u16) -> u32 {\n let arr: [2]u16 = [a + a, b]\n return arr[0] + arr[1]\n}
+func doubled(b: u16) -> u64 => dbl(b)
+func doubled2(b: u16) -> u64 {\n let v = b\n return dbl(v)\n}
+func doubled3(b: u16) -> u64 => dbl(b) as u64
+test "a generic call is a register of the arguments given for its type parameter" { assert picked(255, 300) == 510 && picked2(255, 300) == 510 && halved() == 3 && halved2() == 3 }
+test "every name of a tuple literal's pattern is a register" { assert nested(255, 65535) == 65790 && flat(255, 65535) == 65790 }
+test "a register let is checked at its variable's type" { assert least(5) == -100 && least2(5) == -100 }
+test "a variable of constants is the widest type its uses all hold" { assert twoUses(-5) == -5 && twoUses2(-5) == 95 }
+test "an element that is a register is computed in the element type" { assert elements(255, 300) == 810 && elements2(255, 300) == 810 }
+test "a generic call is of the type it is used as, as b + b is" { assert doubled(40000) == 80000 && doubled2(40000) == 80000 && doubled3(40000) == 14464 }
+`
+      expect((await runTestsOfSource(src)).failed).toEqual([])
+    })
     test('a float only where one is needed, and a named register is as one with no name (second Fable review of #497)', async () => {
       const src = `func id(comptime T: type, x: T) -> T => x
 func met(x: f32, a: i32, b: u8) -> bool => x == a / b
