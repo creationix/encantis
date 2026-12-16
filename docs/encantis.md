@@ -4985,17 +4985,17 @@ What a register is:
 
 What flows into a register, and where it goes:
 
-- **What flows in** are an operator's operands, an `if`'s branches, a variable's value, what is assigned to it (`v = e`, `(v, w) = ...`), and the other operand of a compound assignment (`v += e` is `v = v + e`). What a generic call passes through (`id(a)`, where the result is the type of that parameter) and an element taken from a tuple literal (`(a, 0).0`) flow on as copies. Registers that flow into each other, as `v` and `v + e` in `v = v + e`, are one register.
-- **Where it goes** are its uses: the typed sites it is given at (an argument of a function, a returned value, a typed `let`, a store into a place of a known type, a named result), and each register it flows into, which counts as what that one is apart from it: what else flows into it, and its own uses. So a use flows back through operators, to whatever the value is computed from: `let r: u64 = (a * b) + c` computes the whole tree in 64 bits, and so it does with `let p = a * b` written first. An argument of a generic is a use where its parameter's type names no type parameter, or one that a written type argument or another argument's type decides (`push(v, i * 3)` with `v: *Vec(u64)` multiplies in 64 bits). Otherwise the value passes through, and what it is in the whole function decides the type parameter: `id(a + b)` used as a `u32` is `id` of a `u32` sum, as it is with `let v = a + b` written first.
+- **What flows in** are an operator's operands, an `if`'s branches, a variable's value, what is assigned to it (`v = e`, `(v, w) = ...`), and the other operand of a compound assignment (`v += e` is `v = v + e`). A generic call whose result is its type parameter is a register of the arguments given for that parameter (`id(a)`, `larger(a, b)`: [8.2](#82-calling-a-generic-function), rule 7), and an element taken from a tuple literal (`(a, 0).0`) flows on as a copy. Every name of a tuple literal taken apart by a `let` is a variable of its element, at any depth: `let (x, (y, z)) = (a, (a + b, 1))`. Registers that flow into each other, as `v` and `v + e` in `v = v + e`, are one register.
+- **Where it goes** are its uses: the typed sites it is given at (an argument of a function, a returned value, a typed `let`, a store into a place of a known type, a named result), and each register it flows into, which counts as what that one is apart from it: what else flows into it, and its own uses. So a use flows back through operators, to whatever the value is computed from: `let r: u64 = (a * b) + c` computes the whole tree in 64 bits, and so it does with `let p = a * b` written first. An argument of a generic is a use where its parameter's type names no type parameter, or one that a written type argument or another argument's type decides (`push(v, i * 3)` with `v: *Vec(u64)` multiplies in 64 bits). Otherwise the argument flows into the call's register, and what that is in the whole function is the type parameter: `id(a + b)` used as a `u32` is `id` of a `u32` sum, as it is with `let v = a + b` written first, and `twice(a)` with `a: u8` used as a `u32` is `twice(u32, a)`, as `a + a` there is a `u32` addition.
 
 The rule:
 
-- **A register is the narrowest of its uses that holds what flows in.** What flows in has a least type that holds it, the join of the types that flow in (an `i8` and a `u8` join at an `i16`, a `u32` and an `i32` at an `i64`; a `u64` and a signed type at none). Its uses have a narrowest type, their meet (an `i64` and a `u64` meet at a `u32`). The register is the meet where that holds the join; otherwise the join of the two, and the site that doesn't hold it is an error, as with the type written (`cannot assign u16 to u8`). With no use it is the join of what flows in.
+- **A register is the narrowest of its uses that holds what flows in.** What flows in has a least type that holds it, the join of the types that flow in (an `i8` and a `u8` join at an `i16`, a `u32` and an `i32` at an `i64`; a `u64` and a signed type at none). Its uses have a narrowest type, their meet, the widest type that each of them holds (an `i64` and a `u64` meet at a `u32`, a `u64` and an `i32` at a `u16`; a `u8` and an `i8` at none, which is an error: `'v' goes to a u8 and an i8: they meet at no type, write its type`). The register is the meet where that holds the join; otherwise the join of the two, and the site that doesn't hold it is an error, as with the type written (`cannot assign u16 to u8`). With no use it is the join of what flows in.
 - **A register is a float only where a float is needed.** Integers join among integers: an `i16` and a `u16` are an `i32`, whatever is done with it later. A register is a float one where a float flows in (a value of a float type, a float constant, a float register), or where a float use asks for one: a site of a float type, or a float register it flows into. One with a use that needs an integer (an operator of integers alone, an index, a site of an integer type, an integer register it flows into) is an integer, converted where it is given to a float: with `let c = a`, `c % 3 + c / 2` used as an `f64` keeps `c` a `u8` and divides as floats. Into a float register an integer flows as the narrowest float that holds it ([2.10](#210-type-conversions)): an `f32` holds a `u8`, an `i8`, a `u16` and an `i16`, an `f64` those and a `u32` and an `i32`, and no float holds an `i64` or a `u64`. So `func f(a: u8, b: u8) -> f64 => a + b` is an `f64` addition, 300.0 for 200 and 100, and `a / b` used as an `f64` is a float division, 3.5 for 7 and 2 (C divides the integers, and gives 3.0); both are the same with `let v = a + b` written first. `x * a` with an `f32` and a `u32` multiplies as `f64`s, and `(p + q) + x` with an `i16`, a `u16` and an `f32` adds as `f32`s, each integer converted where it flows in. Beside float constants alone the float is the default, an `f64`: `a + 0.5` with `a: u8` is an `f32` where it is used as one, and an `f64` otherwise. An integer that no float there holds is an error, as with the types written (`cannot assign u64 to f64`, or `mismatched operands`: cast one side). A counter used only in float arithmetic is a float register: write its type, `let n: u32 = 0`, to count in integers.
 - **The operators of integers alone** (`% & | ^ ~` and the shifts) are integer registers always: a float is no use of one, which is converted there (`a % b` used as an `f64` is the integer remainder), and a float operand is refused. **The builtins of floats alone** (`sqrt`, `ceil`, `floor`, `trunc`, `nearest`, `copysign`) are float registers always: an integer operand is converted, as `+` converts it (`sqrt(n)` with `n: i32` is an `f64` root).
 - **A constant only has to fit.** It adds no type. A register of constants alone takes its uses' type, a float's too: `let n = 7` given to an `f64` is an `f64`, and `7 / 2` given to one is 3.5, as `n / 2` is. With no use it takes their default: an `i32`, an `i64` where a literal needs it, an `f64` where one is a float. A literal with its type written, `7:u8`, is a value of that type, as a variable of it is, and an operator over it is a register like any other: `~(0:u8)` used as a `u32` is 0xFFFFFFFF, as `~x` with `x: u8` is. Nothing is worked out before its register has its type. An operator of constants is computed in its register's type and wraps there as any arithmetic does; each literal has to be a value of it ([Comptime Literal Promotion](#comptime-literal-promotion)).
 - **A constant that the register's type does not hold** is an error where the register has a use (`func f(x: u8) -> u8 => x + 300` is `cannot assign int(300) to u8`). With no use, the register takes the constant's default type where that holds what flows in: `x < 300` with `x: u8` compares as `i32`s, and `if p { x } else { 300 }` by itself is an `i32`.
-- **An index, a range's bound, a loop's count and a pointer's offset cap a register at 32 bits**: with other uses the cap is one more, a `u32` or an `i32` by the signedness of what flows in (of constants alone, by its other uses); alone it widens nothing, so a `u8` used as an index stays a `u8`. A cap reaches what the capped value is computed from: `xs[k & 7]` caps `k`.
+- **An index, a range's bound, a loop's count and a pointer's offset cap a register at 32 bits**: with other uses the cap is one more, of 32 bits either way: it meets a signed use at the signed type and an unsigned one at the unsigned (an `i64` and a cap are an `i32`, a `u64` and a cap a `u32`), and with a use that holds both it is a `u32` or an `i32` by the signedness of what flows in; alone it widens nothing, so a `u8` used as an index stays a `u8`. A cap reaches what the capped value is computed from: `xs[k & 7]` caps `k`.
 - **Where nothing fits, it is an error** that names the variable and two of its bounds: `'v' takes a u64 at 2:11 and an i32 at 3:7: they meet at no type, write its type`, or `'v' takes an i64 at 2:11, but goes to a u64 at 4:9: ...`. It is said once, where it starts: a variable of no type only because one that flows into it has none says nothing more. A variable of no type is never compiled.
 
 <!-- spec:begin compile -->
@@ -5027,7 +5027,7 @@ test "a float only where one is needed" {
 
 <!-- spec:end -->
 
-The order of the statements says nothing: the registers of a function are solved together, to a fixpoint.
+The order of the statements says nothing: the registers of a function are solved together, as one graph. A register it flows into is a use of a register only once that one is something apart from it, so each register comes to the least type the rules give, whatever order they are visited in. The body is then checked with each variable of its solved type, and every other register is solved once more with the variables as the typed slots they then are: the program means what it would with those types written.
 
 <!-- spec:begin compile -->
 
@@ -11103,7 +11103,7 @@ test "inferred calls" {
    | `*T` | `[*]X` | no match: what a many-pointer points to is not a type by itself. `[*]T` matches it |
    | `T` | a value known to lie in a range, `u32#12` | `T = u32` (the range is dropped, also from the elements of a tuple literal, `(i, n)`) |
    | `T` | a struct or tuple value, `e` with `e: (a: u8#2, b: u32)` | `T` is its type exactly, ranges included: a struct value is never converted, so `size(e)` is `size((a: u8#2, b: u32), e)` |
-   | `T` | `u8`, where a later argument is `u32` | `T = u8`: numbers are not widened to make arguments agree |
+   | `T` | `u8`, where a later argument is `u32` | `T = u8`: numbers are not widened to make arguments agree (rule 7 is the one exception) |
    | `*Vec(T)` | a pointer to a struct of `Vec`'s shape | `T` from the field that is made of it ([8.5](#85-generic-types)) |
    | `(T) -> T` | a function, `inc` | `T` from its parameter, or else its result |
    | `(T, T)` | a tuple with a literal in it, `(i, 1)` with `i: u32` | `T = u32`, from its typed part |
@@ -11111,31 +11111,54 @@ test "inferred calls" {
    Type aliases are transparent, as everywhere.
 3. **Untyped literals never decide.** `7`, `0.5` and `[1, 2, 3]` have no type of their own; they take the type the parameter turns out to have. A literal with a type written on it (`7:u8`) is typed and can decide. A tuple decides by the parts of it that are typed, and its literals decide nothing: with `p: (T, T)`, `keep((i, 1))` for an `i: u32` gives `T = u32`, and the `1` is then a `u32`; `keep((1, 2))` decides nothing. So does a struct literal, `(x: i, y: 1)`, and `&` of either. An array literal is untyped as a whole, even where an element has a type.
 4. **Every other argument is an ordinary argument.** Once `T` is decided, the remaining arguments are checked against the parameter types with `T` filled in, exactly as for a hand-written function: the same implicit conversions, the same errors.
-5. **Nothing is guessed.** If no argument decides a type parameter the call is an error and the type has to be written. That includes a call whose only candidates are literals (`larger(1, 2)`) and a type parameter that appears only in the result (`zero()`): the expected type of the call is not used. An argument that has an error of its own decides nothing either, and the call adds no error to it.
+5. **Nothing is guessed.** If no argument decides a type parameter the call is an error and the type has to be written. That includes a call whose only candidates are literals (`same(1, 2)`) and a type parameter that appears only in the result (`zero()`): the expected type of the call is not used. An argument that has an error of its own decides nothing either, and the call adds no error to it.
 6. **`()` is never a type argument.** It has no values, so there is nothing to pass for a parameter of that type. An argument without a value, such as a call of a function that returns nothing, is an error where it stands: `argument 1 of 'id' has no value`.
+7. **A call that returns its type parameter is a register.** Where the result of a generic is a type parameter, `-> T`, and the arguments given for the parameters of type `T` are numbers, the call is a register of those arguments, exactly as an operator's value is of its operands ([3.3](#33-variables)): `T` is the narrowest type the call is used as that holds every argument, and with no use the type they join at. So `larger(a, b)` with `a: u8` and `b: u32` is `larger(u32, a, b)`, in either order; `larger(a, a)` returned as a `u64` is `larger(u64, a, a)`, as `a + a` there is a `u64` addition; `larger(1, 2)` is of the type it is used as, and an `i32` with no use; and `larger(a, b) as u64` has no use (a cast is none), so it is `larger(u32, a, b)`. A written type argument, `larger(u8, a, a)`, is the type whatever the call is given to.
 
 ```ents
 func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func twice(comptime T: num, x: T) -> T => x + x
 
-func f(a: u8, b: u32) -> u32 => larger(a, b)
+func joined(a: u8, b: u32) -> u32 => larger(a, b)        // larger(u32, a, b)
+func used(a: u8) -> u32 => twice(a)                      // twice(u32, a): no wrap, as a + a
+func named(a: u8) -> u32 {
+  let v = a                                              // a u32: it goes to the call's register
+  return twice(v)
+}
+func kept(a: u8) -> u32 => twice(u8, a)                  // wraps at a u8
+func cast(a: u8) -> u32 => twice(a) as u32               // twice(u8, a): a cast is no use
+func constants() -> u16 => larger(1, 2)                  // larger(u16, 1, 2)
+
+test "a call that returns its type parameter is a register" {
+  assert joined(1, 70000) == 70000
+  assert used(200) == 400 && named(200) == 400
+  assert kept(200) == 144 && cast(200) == 144
+  assert constants() == 2
+}
+```
+
+```ents
+func same(comptime T: eq, a: T, b: T) -> bool => a == b
+
+func f(a: u8, b: u32) -> bool => same(a, b)
 ```
 
 ```errors
 argument 2: cannot assign u32 to u8
 ```
 
-`larger(b, a)` is accepted (`T = u32`, and `a` widens like any `u8` passed for a `u32`), and so is `larger(u32, a, b)`.
+`same(b, a)` is accepted (`T = u32`, and `a` widens like any `u8` passed for a `u32`), and so is `same(u32, a, b)`.
 
 ```ents
-func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func same(comptime T: eq, a: T, b: T) -> bool => a == b
 func zero(comptime T: num) -> T => 0
 
-func f() -> i32 => larger(1, 2)
+func f() -> bool => same(1, 2)
 func g() -> u32 => zero()
 ```
 
 ```errors
-cannot infer T for 'larger' from untyped literals: write larger(i32, ...) or give a literal its type (1:i32)
+cannot infer T for 'same' from untyped literals: write same(i32, ...) or give a literal its type (1:i32)
 cannot infer T for 'zero': write the type argument, as in zero(u32)
 ```
 
