@@ -4860,7 +4860,10 @@ class CheckContext {
   }
 
   private settlingTypes(body: unknown, check: () => void): void {
-    if (this.pins) return check()
+    if (this.pins) {
+      check()
+      return
+    }
     const outer = this.settling
     const made = new Set<Instance>()
     const mine = { asks: new Set<Instance>(), made }
@@ -4868,9 +4871,11 @@ class CheckContext {
     try {
       // (with no variable to solve, it is checked once: an instance only a
       // look asked for is none of the program's there too)
-      if (untypedLetIn(body)) return this.settleRounds(body, check, new Map(), literalMarks(body, () => false), made)
-      check()
-      for (const inst of made) if (!mine.asks.has(inst) && !inst.retracted) this.retract(inst)
+      if (untypedLetIn(body)) this.settleRounds(body, check, new Map(), literalMarks(body, () => false), made)
+      else {
+        check()
+        for (const inst of made) if (!mine.asks.has(inst) && !inst.retracted) this.retract(inst)
+      }
     } finally {
       for (const inst of outer ? mine.asks : []) outer?.asks.add(inst)
       for (const inst of outer ? made : []) outer?.made.add(inst)
@@ -5928,14 +5933,7 @@ class CheckContext {
   // A value that flows into an inferred variable, checked against its type:
   // a variable it is, or a branch ends in, is no typed site there
   private flowsInto(value: AST.Expr): void {
-    // (an if among its branches is none either, nor what that ends in)
-    const e = ungrouped(value)
-    this.noBounds.add(e)
-    if (e.kind !== 'IfExpr') return
-    for (const body of [e.thenBranch, ...e.elifs.map((b) => b.thenBranch), ...(e.else_ ? [e.else_] : [])]) {
-      const tail = bodyValue(body)
-      if (tail) this.flowsInto(tail)
-    }
+    for (const end of flowEnds(value)) this.noBounds.add(end)
   }
 
   // Where a variable is given at a typed site: an upper bound on its type.
@@ -12069,7 +12067,7 @@ class CheckContext {
     const joined = this.registersOf([expr])?.types.get(expr)
     if (!joined) return this.checkIfChain(expr)
     // (the join is no use of a branch: it bounds no variable there)
-    const ends = [expr, ...branchTails(expr)].map(ungrouped).filter((e) => !this.joining.has(e))
+    const ends = flowEnds(expr).filter((e) => !this.joining.has(e))
     for (const e of ends) this.joining.add(e)
     try {
       return this.checkExpr(expr, joined)
@@ -18994,6 +18992,15 @@ function branchTails(expr: AST.Expr): AST.Expr[] {
     if (tail) out.push(...branchTails(tail))
   }
   return out
+}
+
+// A value and, where it is an if, each value its branches end in, an if
+// among them too: what flows on with it
+function flowEnds(expr: AST.Expr): AST.Expr[] {
+  const e = ungrouped(expr)
+  if (e.kind !== 'IfExpr') return [e]
+  const tails = [e.thenBranch, ...e.elifs.map((b) => b.thenBranch), ...(e.else_ ? [e.else_] : [])].map(bodyValue)
+  return [e, ...tails.flatMap((tail) => (tail ? flowEnds(tail) : []))]
 }
 
 // The expression a branch takes its value from, if it ends in one.
