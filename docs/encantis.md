@@ -5009,9 +5009,9 @@ With no concrete type to meet, a literal type defaults to `i32` for integers or 
 
 An integer must be in range. A float literal at a float type rounds once to nearest and must be in range, so `let x: f32 = 0.1` is fine. The check follows the expression through parentheses and through each component of a composite. Every operand and intermediate result of a literal operation must fit the computation type exactly. Folding changes none of these checks. Neither `(if p { 200 } else { 201 }) + 100 - 100` nor `(200 + 100) - 100` fits a `u8`, because 300 is out of range.
 
-**2. Concrete operands must agree.** In arithmetic, bitwise operations, comparisons, `min` and `max`, the operands must have the same type or one must [widen](#implicit-widening) to the other. A set works the same way. A set consists of the completing branches of an `if`/`elif` chain (including variant patterns in `if let` and `elif let`), the elements of an array literal, or the arguments given for one type parameter. A branch contributes a value only if control reaches its end. An unconditional `return`, `break` or `continue`, a loop without a break, or a conditional whose every path exits prevents that. The checker still checks unreachable statements for errors.
+**2. Concrete operands must agree.** In arithmetic, bitwise operations, comparisons, `min` and `max`, the operands must have the same type or one must [widen](#implicit-widening) to the other. A set works the same way. A set consists of the completing branches of an `if`/`elif` chain (including variant patterns in `if let` and `elif let`), the elements of an array literal, or the arguments given for one type parameter. An `if` at the end of a branch, even in parentheses, contributes its branches to the same set as an `elif`. A branch contributes a value only if control reaches its end. An unconditional `return`, `break` or `continue`, a loop without a break, or a conditional whose every path exits prevents that. The checker still checks unreachable statements for errors.
 
-For numbers, one concrete member's type must hold all the other concrete members. Otherwise write a cast. The compiler never invents a third numeric type. A range ([Ranged Integers](#ranged-integers)) is a fact about a value, not a type to compute in: the agreed type keeps a member's range when that range holds every other member, literal values included, and otherwise the members agree on their base types. With `a: u8` and `d: u32`, `if 1 < d { a } else { d }` is a `u32` though `d` is a `u32#2` in its branch, and `if p { d % 8 } else { 9 }` is a `u32`. Literal members take the agreed type. With only literals the set gives their union. Agreement applies recursively to each tuple field and array element. A written struct type or a concrete struct member fixes field order. A tuple literal supplies those fields by position or by name. Without such a layout, the field orders must agree. String tables such as `["a", "bc"]` follow the separate memory layout rule for slices in [9.5](#95-array-type-conversions).
+For numbers, one concrete member's type must hold all the other concrete members. Otherwise write a cast. The compiler never invents a third numeric type. A range ([Ranged Integers](#ranged-integers)) is a fact about a value, not a type to compute in: the agreed type keeps a member's range when that range holds every other member, literal values included, and otherwise the members agree on their base types. Only the result of a literal operation must fit a retained range. Its operands take the base type. An inferred type argument takes the agreed type without its range, while an explicitly written type argument can keep a range ([8.2](#82-calling-a-generic-function)). With `a: u8` and `d: u32`, `if 1 < d { a } else { d }` is a `u32` though `d` is a `u32#2` in its branch, and `if p { d % 8 } else { 9 }` is a `u32`. Literal members take the agreed type. With only literals the set gives their union. Agreement applies recursively to each tuple field and array element. A written struct type or a concrete struct member fixes field order. A tuple literal supplies those fields by position or by name. Without such a layout, the field orders must agree. String tables such as `["a", "bc"]` follow the separate memory layout rule for slices in [9.5](#95-array-type-conversions).
 
 A unary operator keeps its operand's base numeric type, and a shift or rotation keeps its left operand's base numeric type. The [range rules](#ranged-integers) determine the result's range. A literal left operand with a concrete count defaults first. Float builtins such as `sqrt` require floats. Cast a concrete integer explicitly. Float literal operands meet the float operand's type or default to `f64`.
 
@@ -9063,6 +9063,11 @@ func or_minus(c: bool, n: u32) -> i64 {
   return v
 }
 
+func nested(a: bool, b: bool, xs: []i32) -> u32 {
+  let v = if a { xs } else { if b { &[1] } else { &[] } }
+  return v.len
+}
+
 func values(c: bool, xs: []i32) -> []i32 => if c { xs } else { &[7, 8] }
 
 func pick(c: bool) -> i32 {
@@ -9086,6 +9091,8 @@ test "an if with an else is a value" {
   assert widest(true, 200, 9) == 200
   assert signed(true, 200, -1) == 200 && signed(false, 200, -1) == -1
   assert or_minus(true, 4000000000) == 4000000000 && or_minus(false, 0) == -1
+  assert nested(false, true, &[1, 2]) == 1
+  assert nested(false, false, &[1, 2]) == 0
   assert values(false, &[1]).len == 2
   assert pick(true) == 200 && pick(false) == 300
   assert bit(true) == 1 && bit(false) == 0
@@ -9104,11 +9111,6 @@ func g(c: bool, t: i32) -> i32 => if c { t } else { t = 0 }
 func byte(c: bool) -> u8 => if c { 200:u8 } else { 300 }
 
 func bit(c: bool) -> u8 => if c { 1 } else { 300 }
-
-func nested(a: bool, b: bool, xs: []i32) -> u32 {
-  let v = if a { xs } else { if b { &[1] } else { &[] } }
-  return v.len
-}
 ```
 
 ```errors
@@ -9116,7 +9118,6 @@ cannot assign () to i32
 cannot assign () to i32
 cannot assign int(300) to u8
 cannot assign int(1|300) to u8
-branches have different types: *[0]i32 and *[1]i32: give the value its type
 ```
 
 <!-- spec:end -->
@@ -11181,7 +11182,7 @@ test "inferred calls" {
 
 #### How type parameters are inferred
 
-1. **The arguments given for a type parameter decide it together.** They agree as in [3.3](#33-variables). An inferred `T` takes the agreed type without its range (`u8` for `u8#8`), while an explicitly written `T` can keep a range. A `u8` and a `u32` decide `u32`, while a `u8` and an `i8` require a cast. A fresh literal such as `&[2]` given for `[]T` contributes its element type to agreement. Memory that already exists fixes `T` exactly. With `has(comptime T: eq, xs: []T, x: T)`, `has(bytes, n)` for a `[]u8` and a `u32` `n` is `has(u8, ...)`, and `n` is refused (`argument 2: cannot assign u32 to u8`), while a `[]u64` and a `u8` make `T = u64`. A call's own result is never used: `larger(a, b)` with two `u8`s returned as a `u32` is `larger(u8, a, b)`, widened where it is returned.
+1. **The arguments given for a type parameter decide it together.** They agree as in [3.3](#33-variables). A `u8` and a `u32` decide `u32`, while a `u8` and an `i8` require a cast. A fresh literal such as `&[2]` given for `[]T` contributes its element type to agreement. Memory that already exists fixes `T` exactly. With `has(comptime T: eq, xs: []T, x: T)`, `has(bytes, n)` for a `[]u8` and a `u32` `n` is `has(u8, ...)`, and `n` is refused (`argument 2: cannot assign u32 to u8`), while a `[]u64` and a `u8` make `T = u64`. A call's own result is never used: `larger(a, b)` with two `u8`s returned as a `u32` is `larger(u8, a, b)`, widened where it is returned.
 2. **Deciding is matching shapes.** The parameter's written type is laid over the argument's type: `T` against `u32` gives `T = u32`; `[]T` against `[]u64` gives `T = u64`; `*mut T` against `*mut i64` gives `T = i64`; `(T, U)` against `(i32, f64)` gives both. Matching looks through the conversions an argument gets anyway, and through nothing else:
 
    | Parameter | Argument | Result |
@@ -11193,7 +11194,7 @@ test "inferred calls" {
    | `?*T` | `*X` or `*mut X` | `T = X` |
    | `?[]T` | `[]X` or `[]mut X` | `T = X` |
    | `*T` | `[*]X` | no match: what a many-pointer points to is not a type by itself. `[*]T` matches it |
-   | `T` | a value known to lie in a range, `u32#12` | `T = u32#12`, including when the value supplies a tuple field |
+   | `T` | a value known to lie in a range, `u32#12` | `T = u32`, including when the value supplies a tuple field |
    | `T` | a struct or tuple value, `e` with `e: (a: u8#2, b: u32)` | `T` is its type exactly, ranges included: a struct value is never converted, so `size(e)` is `size((a: u8#2, b: u32), e)` |
    | `T` | `u8`, where another argument for `T` is `u32` | `T = u32` |
    | `*Vec(T)` | a pointer to a struct of `Vec`'s shape | `T` from the field that is made of it ([8.5](#85-generic-types)) |
@@ -11478,7 +11479,7 @@ export func h(a: u32#8) -> u32#8 => twice(u32#8, a)
 'twice' needs T: num, and u32#8 is not num
 ```
 
-An inferred call drops the range of a ranged argument ([8.2](#82-calling-a-generic-function)), so `twice(a)` with `a: u32#8` is `twice(u32, a)`, and accepted.
+With `a: u32#8`, `twice(a)` infers `twice(u32, a)` and succeeds ([3.3](#33-variables)).
 
 #### Errors in an instance
 

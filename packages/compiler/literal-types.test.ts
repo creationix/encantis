@@ -437,3 +437,64 @@ test('a constant expression under & with nothing to meet is an i32', () => {
   expect(() => watOfSource('func f() { let p = &(1 << 40) }')).toThrow('i32')
   expect(() => watOfSource('func f(x: i32) { let p = &(x + 1) }')).toThrow('& requires a literal')
 })
+
+const branded = `
+  func B(comptime T:type,comptime h:(T)->T)->type=>(v:T)
+  func a(x:u8)->u8=>x
+  func b(x:u8)->u8=>x+1
+`
+
+for (const [source, reason] of [
+  ['export func f()->i64=>[true,2:i64][0]', 'elements have different types'],
+  ['export func f()->i64=>[true,2][0]', 'elements have different types'],
+  ['export func f(p:bool)->u32=>if p {(3000000000,if p {return 2}else{return 3}).0}else{1}', 'fit i32'],
+  [branded + 'export func f(p:bool,x:B(u8,a),y:B(u8,b))->B(u8,a){let z=if p {x}else{y}\nreturn z}', 'branches have different types'],
+  ['export func f()->i64{let y:i64=0\n(y:)=(x:3000000000,y:1)\nreturn y}', 'fit i32'],
+  ['func g(comptime T:int)->T=>300.0 as T', 'out of the range of'],
+  ['func g(comptime T:type,x:T)->T=>x\nexport func f(a:u32#12)->u32#12=>g(a)', 'cannot assign u32 to u32#12'],
+]) {
+  test('diagnose ' + source, () => expect(() => watOfSource(source)).toThrow(reason))
+}
+
+for (const [source, args, expected] of [
+  ['export func f(p:bool)->i32=>if p {(1,if p {return 2}else{return 3}).0}else{4}', [1], 2],
+  ['export func f()->i32=>if true {let x=[if true {return 3} else {return 4};0]\n1} else {2}', [], 1],
+  ['export func f()->i32=>if true {let x=[if true {return 3} else {return 4};1-1]\n1} else {2}', [], 1],
+  ['export func f(p:bool)->f64{let v=if p {&(0.1:f32)}else{&(1.0:f64)}\nreturn v.*}', [1], Math.fround(0.1)],
+  ['export func f()->u8{let y:u8=0\n(y:)=(x:300,y:1)\nreturn y}', [], 1],
+  ['export func f(a:u32,p:bool)->u32=>if p {a%8} else {10-9}', [123, 0], 1],
+  ['export func f(p:bool,q:bool)->i64{let x=if p {&(1:i64)}else{if q {&2}else{&3}}\nreturn x.*}', [0,0], 3n],
+  ['export func f(p:bool)->i64{let x=if p {&(1:i64)}else{(&2,0).0}\nreturn x.*}', [0], 2n],
+  ['export func f(p:bool)->i64{let x=if p {&(1:i64)}else{[&2][0]}\nreturn x.*}', [0], 2n],
+  ['export func f(p:bool,q:bool)->i64{let x=if p {&(1:i64)}else{(if q {(&2,0)}else{(&3,0)}).0}\nreturn x.*}', [0,1], 2n],
+  ['global n="abc".len\nexport func f()->u32=>n', [], 3],
+  ['export func f()->i32=>[10,20,30]["x".len]', [], 20],
+  ['export func f()->i32=>[10,20,30][(&[1]).len]', [], 20],
+  ['global n=[(1,2),(3,4)].len\nexport func f()->u32=>n', [], 2],
+  ['export func f(a:[0]bool,p:bool)->[0]bool=>if p {a} else {[]}', [0], undefined],
+  ['export func f(a:u32)->u32{let (i,j)=(a%8,0)\ni=a\nreturn i}', [18], 18],
+  ['export func f(a:u32)->u32{let (i:,j:)=(i:a%8,j:0)\ni=a\nreturn i}', [18], 18],
+  ['type A=(x:u8,y:u16)\nexport func f(p:bool,a:A)->(u8,u16)=>if p {a}else{(1,2)}', [0,3,4], [1,2]],
+  ['export func f(p:bool,q:bool)->f64=>if p {1.0:f64} elif q {2.0:f32} else {0.1}', [0,0], 0.1],
+  ['export func f(p:bool,q:bool)->f64=>if p {1.0:f64} else {if q {2.0:f32} else {0.1}}', [0,0], 0.1],
+] as const) {
+  test('evaluate ' + source, async () => {
+    const f = await run(source)
+    expect(f(...args)).toEqual(expected)
+  })
+}
+
+for (const [storage, read] of [['global n:i64=a as i32', 'n'], ['data b:*[1]i64=[a as i32]', 'b[0]']]) {
+  test('widen a signed address in ' + storage, async () => {
+    const f = await run(`data a @ 2147483648=[1]\n${storage}\nexport func f()->(i64,i64)=>(${read},a as i32)`)
+    expect(f()).toEqual([-2147483648n, -2147483648n])
+  })
+}
+
+test('each inferred binding retains its own proof until its first write', () => {
+  for (const pattern of ['(i,j)=(a%8,0)', '(i:,j:)=(j:0,i:a%8)', '((i,j),k)=((a%8,0),1)']) {
+    const body = `func f(a:u32)->u32#8{let ${pattern}\n`
+    expect(() => watOfSource(body + 'return i}')).not.toThrow()
+    expect(() => watOfSource(body + 'i=a\nreturn i}')).toThrow('cannot assign u32 to u32#8')
+  }
+})

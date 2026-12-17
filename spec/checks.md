@@ -3137,8 +3137,8 @@ func b(a: bool, b: bool, xs: []i32) -> u32 {
 ```
 
 ```errors
-branches have different types: [0]int() and [1]int(1): give the value its type, as in let v: T = ...
-branches have different types: [2]int(1|2|3|4) and []i32: give the value its type
+branches have different types: [0]int(), [1]int(1) and []i32: give the value its type
+branches have different types: [2]int(1|2), [2]int(3|4) and []i32: give the value its type
 ```
 
 A tuple with a primitive type's name among its parts is refused with it: `(x:i64)` was likely meant as the annotation `x:i64`, and what the tuple is given to says nothing more.

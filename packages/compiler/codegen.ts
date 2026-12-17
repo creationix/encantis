@@ -3,7 +3,7 @@
 
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType } from './ast'
-import { blockTerminates, typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
+import { blockTerminates, relocated, typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import type { LoadedModule } from './loader'
 import {
@@ -4239,7 +4239,7 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
     }
     // A terminating prefix has no tail value, even with more source
     // statements after it. Mark that stack polymorphism for wasm as well.
-    if ((valueContext || tailLocals?.length) && blockTerminates(body.stmts, ctx.exhaustive)) {
+    if ((valueContext || tailLocals?.length) && blockTerminates(body.stmts, ctx)) {
       return [...body.stmts.map(s => stmtToWat(s, ctx)), '(unreachable)'].join('\n')
     }
     const tail = tailLocals?.length ? body.stmts.at(-1) : undefined
@@ -5580,7 +5580,7 @@ function constantToWat(value: ComptimeValue, type: ResolvedType, ctx: CodegenCon
   if (value.kind === 'data_ptr') {
     const ref = ctx.literalRefs.get(value.id)
     if (!ref) return null
-    value = { kind: 'int', value: BigInt(ref.ptr) }
+    value = { kind: 'int', value: relocated(value, ref.ptr) }
   }
   const wide = wideIntParts(type)
   if (wide > 0 && value.kind === 'int') {
