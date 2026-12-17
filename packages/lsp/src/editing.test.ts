@@ -269,8 +269,8 @@ func f() -> u32 => light(Hsl(l: 3, h: 1, s: 2)) + pick(Red)
 
   test('a local bound by a field of its name keeps the field, and the field renamed keeps the local', async () => {
     const text = `export func pair(n: u32) -> (count: u32, clipped: bool) {
-  count = n + 1
-  clipped = n > 5
+  let count = n + 1
+  return (count: count, clipped: n > 5)
 }
 export func f(n: u32) -> u32 {
   let (count:, clipped:) = pair(n)
@@ -281,13 +281,11 @@ export func g(n: u32) -> u32 => pair(n).count
     const out = await renamed(text, text.indexOf('return if clipped') + 10, 'cut')
     expect(out).toContain('let (count:, clipped: cut) = pair(n)')
     expect(out).toContain('return if cut { 0 } else { count }')
-    // A named result is a field of what pair returns too, named where the
-    // result is taken apart: from its declaration, its uses in pair, or a
-    // read of the field, it is renamed in each, and the local keeps its name.
-    for (const at of [text.indexOf('count: u32'), text.indexOf('count = n'), text.indexOf('.count') + 1]) {
+    // Renaming the field leaves both locals alone.
+    for (const at of [text.indexOf('count: u32'), text.indexOf('count: count'), text.indexOf('.count') + 1]) {
       expect(await renamed(text, at, 'total')).toBe(`export func pair(n: u32) -> (total: u32, clipped: bool) {
-  total = n + 1
-  clipped = n > 5
+  let count = n + 1
+  return (total: count, clipped: n > 5)
 }
 export func f(n: u32) -> u32 {
   let (total: count, clipped:) = pair(n)
@@ -910,7 +908,7 @@ describe('refused values, clashes and left-out declarations in the editor', () =
 
   test('a refused def, data or global hovers with no type, and so is listed', async () => {
     const file = 'file:///ws/rf.ents'
-    const text = 'global gg = -true\ndef dv = Red\nenum Color { Red, Grey(b: u8) }\ndata dk = -true\nexport func f() -> u32 {\n  let e = dv\n  let m = dk\n  return 0\n}\nfunc u(p: Nope) -> (r: Nope) { r = p }\nexport func w() -> u32 => u(1)\n'
+    const text = 'global gg = -true\ndef dv = Red\nenum Color { Red, Grey(b: u8) }\ndata dk = -true\nexport func f() -> u32 {\n  let e = dv\n  let m = dk\n  return 0\n}\nfunc u(p: Nope) -> Nope => p\nexport func w() -> u32 => u(1)\n'
     const s = server()
     await s.open(file, text)
     expect(hoverAt(s, file, text, text.indexOf('dv ='))).toBe('def dv')
@@ -920,7 +918,7 @@ describe('refused values, clashes and left-out declarations in the editor', () =
     const symbols = s.ask<DocumentSymbol[]>('onDocumentSymbol', { textDocument: { uri: file } })
     expect(symbols.filter((d) => ['gg', 'dv', 'dk'].includes(d.name)).map((d) => [d.name, d.detail ?? ''])).toEqual([['gg', ''], ['dv', ''], ['dk', '']])
     const help = s.at<SignatureHelp>('onSignatureHelp', file, text, text.indexOf('u(1)') + 2)
-    expect(help.signatures[0].label).toBe('u(p: Nope) -> (r: Nope)')
+    expect(help.signatures[0].label).toBe('u(p: Nope) -> Nope')
   })
 
   // A test's own function, a function and a generic a test imports, and a
@@ -1040,12 +1038,22 @@ describe('refused values, clashes and left-out declarations in the editor', () =
     expect(field.changes?.[file]?.map((e) => e.newText)).toEqual(['w', 'w: x'])
   })
 
-  test('a function with a type that did not resolve hovers as written at a call too', async () => {
-    const file = 'file:///ws/sc.ents'
-    const text = 'func u(p: Nope) -> (r: Nope) { r = p }\nexport func f() -> u32 {\n  let r1 = u(1)\n  return 0\n}\n'
+  test('a single result field with an unknown type in hover and signature help', async () => {
+    const file = 'file:///ws/result.ents'
+    const text = 'func u(p: u32) -> (r: Nope) => (r: p)\nfunc f() { u(1) }'
     const s = server()
     await s.open(file, text)
-    expect(hoverAt(s, file, text, text.indexOf('u(1)'))).toBe('func u(p: Nope) -> (r: Nope)')
+    const call = text.indexOf('u(1)')
+    expect(hoverAt(s, file, text, call)).toBe('func u(p: u32) -> (r: Nope)')
+    expect(s.at<SignatureHelp>('onSignatureHelp', file, text, call + 2).signatures[0].label).toBe('u(p: u32) -> (r: Nope)')
+  })
+
+  test('a function with a type that did not resolve hovers as written at a call too', async () => {
+    const file = 'file:///ws/sc.ents'
+    const text = 'func u(p: Nope) -> Nope => p\nexport func f() -> u32 {\n  let r1 = u(1)\n  return 0\n}\n'
+    const s = server()
+    await s.open(file, text)
+    expect(hoverAt(s, file, text, text.indexOf('u(1)'))).toBe('func u(p: Nope) -> Nope')
   })
 
   test('at a call it is the function the call means that hovers as written', async () => {
@@ -1373,10 +1381,9 @@ describe('the program as it is', () => {
     }
   })
 
-  // An in/out parameter is shown with its own type, not its result's
-  test('an in/out parameter hovers with the type it is written with', async () => {
+  test('a parameter and a result field hover with their own types', async () => {
     const uri = 'file:///ws/io.ents'
-    const text = 'type Feet = u32\ntype Meters = u32\nexport func f(x: Feet) -> (x: Meters) {}\n'
+    const text = 'type Feet = u32\ntype Meters = u32\nexport func f(x: Feet) -> (x: Meters) => (x: x)\n'
     const s = server()
     await s.open(uri, text)
     expect(await hovered(s, uri, text, text.indexOf('x: Feet'))).toContain('x: Feet')

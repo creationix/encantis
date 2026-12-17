@@ -73,7 +73,6 @@ import { typeToString } from '@encantis/compiler/types';
 function kindToPrefix(kind: MetaSymbol['kind']): string {
   switch (kind) {
     case 'param': return 'input';
-    case 'return': return 'output';
     case 'local': return 'let';
     case 'global': return 'global';
     case 'data': return 'data';
@@ -119,7 +118,7 @@ function offsetAt(text: string, position: { line: number; character: number }): 
 // A parameter or local that is a refused value has no type to show: what it
 // is and its name (MetaSymbol.refused)
 function refusedDisplay(symbol: MetaSymbol): string {
-  const kind = symbol.kind === 'param' ? 'input' : symbol.kind === 'return' ? 'output' : symbol.kind === 'def' || symbol.kind === 'global' || symbol.kind === 'data' ? symbol.kind : 'let';
+  const kind = symbol.kind === 'param' ? 'input' : symbol.kind === 'def' || symbol.kind === 'global' || symbol.kind === 'data' ? symbol.kind : 'let';
   return `${kind} ${symbol.name}`;
 }
 
@@ -131,8 +130,6 @@ function formatSymbolDisplay(symbol: MetaSymbol, typeStr: string): string {
       return `let ${symbol.name}: ${typeStr}`;
     case 'param':
       return `input ${symbol.name}: ${typeStr}`;
-    case 'return':
-      return `output ${symbol.name}: ${typeStr}`;
     case 'func': {
       // Format as "func name(params) -> returns" instead of "func name: type"
       // typeStr is like "(y:f64,x:f64)->f64" or "(x:f64)->()" for void return
@@ -279,7 +276,7 @@ const tokenTypes = [
   'type',       // 0 - type names
   'function',   // 1 - function names
   'parameter',  // 2 - input parameters
-  'variable',   // 3 - locals, returns/outputs
+  'variable',   // 3 - locals
   'property',   // 4 - struct field access
   'string',     // 5 - string literals
   'number',     // 6 - numeric literals
@@ -293,7 +290,6 @@ const tokenModifiers = [
   'static',         // 1 << 2 = 4 - for globals
   'defaultLibrary', // 1 << 3 = 8 - (unused, standard LSP modifier)
   'input',          // 1 << 4 = 16 - for input parameters
-  'output',         // 1 << 5 = 32 - for output/return parameters
 ];
 
 const tokenLegend: SemanticTokensLegend = {
@@ -313,8 +309,6 @@ function symbolKindToTokenType(kind: MetaSymbol['kind']): number {
       return 1; // function (a comptime function parameter stands for one)
     case 'param':
       return 2; // parameter (input)
-    case 'return':
-      return 3; // variable (output - distinguishes from input params)
     case 'local':
       return 3; // variable
     case 'global':
@@ -330,7 +324,7 @@ function symbolKindToTokenType(kind: MetaSymbol['kind']): number {
 }
 
 // Get modifiers for a symbol
-function symbolKindToModifiers(kind: MetaSymbol['kind'], isDef: boolean, isInput?: boolean): number {
+function symbolKindToModifiers(kind: MetaSymbol['kind'], isDef: boolean): number {
   let modifiers = 0;
   if (isDef) {
     modifiers |= 1; // declaration
@@ -341,11 +335,8 @@ function symbolKindToModifiers(kind: MetaSymbol['kind'], isDef: boolean, isInput
   if (kind === 'global') {
     modifiers |= 4; // static
   }
-  if (isInput) {
+  if (kind === 'param') {
     modifiers |= 16; // input
-  }
-  if (kind === 'return') {
-    modifiers |= 32; // output
   }
   return modifiers;
 }
@@ -1040,7 +1031,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       // A name given for a comptime function parameter is a use of the
       // function it names, which lists it (apply(g, 1), g nested in a body).
       // What a test declares is seen in the test alone (12.4).
-      const own: MetaSymbol['kind'][] = ['param', 'local', 'return', 'typeparam', 'comptime'];
+      const own: MetaSymbol['kind'][] = ['param', 'local', 'typeparam', 'comptime'];
       const inTest = (s: MetaSymbol) => {
         const [line, character] = s.def.split(':').map(Number);
         const at = document.offsetAt({ line, character });
@@ -1591,7 +1582,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     // assigns. Only a variable is assigned: a type's name before an = is in
     // an annotation (let p: Point = ...).
     const assigned = /^\s*(?:[-+*/%&|^]\|?|<<<?|>>>?)?=(?![=>])/;
-    const variable = symbol.kind === 'local' || symbol.kind === 'param' || symbol.kind === 'return' || symbol.kind === 'global';
+    const variable = symbol.kind === 'local' || symbol.kind === 'param' || symbol.kind === 'global';
     const set = variable ? setTargets(analysis.module) : new Set<number>();
     const lines = analysis.text.split('\n');
     return [symbol.def, ...symbol.refs].map((key, i) => {
@@ -1673,16 +1664,11 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         const symbol = meta.symbols[hint.symbol];
         if (symbol) {
           const isDef = symbol.def === key;
-          // Handle parameter-like symbols (param and return) specially
-          if (symbol.kind === 'param' || symbol.kind === 'return') {
-            tokenType = 2; // parameter
-            // 'param' symbols get 'input' modifier, 'return' symbols get 'output' modifier
-            modifiers = symbolKindToModifiers(symbol.kind, isDef, symbol.kind === 'param');
-          } else if (symbol.kind === 'comptime' && !meta.types[symbol.type]?.type.includes('->')) {
+          if (symbol.kind === 'comptime' && !meta.types[symbol.type]?.type.includes('->')) {
             // A comptime value parameter (comptime n: u32) is a parameter; a
             // comptime function parameter stands for a function
             tokenType = 2;
-            modifiers = symbolKindToModifiers('param', isDef, true);
+            modifiers = symbolKindToModifiers('param', isDef);
           } else {
             tokenType = symbolKindToTokenType(symbol.kind);
             modifiers = symbolKindToModifiers(symbol.kind, isDef);

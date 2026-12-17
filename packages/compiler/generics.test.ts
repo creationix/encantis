@@ -127,7 +127,6 @@ export func g(q: i32, r: i32) -> i32 {
     expect(instancesOf(source)).toEqual(['back<<q:i32|r:i32>>', 'back<<u32|u8>>', 'id<<q:i32|r:i32>>', 'id<<u32|u8>>'])
     const instance = await WebAssembly.instantiate(await WebAssembly.compile(await wasmOfSource(source)))
     expect((instance.exports.g as (q: number, r: number) => number)(3, 4)).toBe(7)
-    // Not a function with the named results q and r, which a bare return hands back.
     // Where it is declared, its result is a T, whatever T is.
     expect(errorsOf(`${source}\nfunc bare(comptime T: type, a: T) -> T { return }\nexport func h(q: i32) -> i32 => bare((q: i32, r: i32), (q: q, r: 2)).q`)).toEqual([
       'return needs a value: the function returns T',
@@ -356,7 +355,11 @@ export func g(n: u32) -> u32 {
     expect(instancesOf(`func deep(comptime T: type, p: ((T, u8), T)) -> T => p.1
 func at(comptime T: type, p: *(T, T)) -> T => p.0
 export func f(i: u64) -> u64 => deep(((1, 2), i)) + at(&(i, 1))
-export func g() -> (n: u32) { for j in 4 { n += deep(((j, 2), 3)) } }`)).toEqual(['at<u64>', 'deep<u32>', 'deep<u64>'])
+export func g() -> u32 {
+  let n: u32 = 0
+  for j in 4 { n += deep(((j, 2), 3)) }
+  return n
+}`)).toEqual(['at<u64>', 'deep<u32>', 'deep<u64>'])
     expect(instancesOf(`${KEEP}export func f() -> i32 => keep((1, 2))`)).toEqual(['keep<i32>'])
     const KEEP2 = 'func keep2(comptime T: type, p: (T, T), q: T) -> T => q\n'
     expect(instancesOf(`${KEEP2}export func f(i: u32, big: u64) -> u64 => keep2((i, 1), big)`)).toEqual(['keep2<u64>'])
@@ -885,7 +888,7 @@ export func b() -> i32 => missing`
     const source = `func noret(comptime T: type, x: T) -> T { let y = x }
 export func f(x: u32) -> u32 => noret(x)`
     expect(errorsOf(source)).toEqual([
-      "function 'noret' can reach its end without returning a value",
+      "a block body returns with 'return x'; for a single expression write '=> x'",
     ])
   })
 
@@ -1385,12 +1388,13 @@ describe('the editor', () => {
 describe('what an instance leaves in the tables the editor reads', () => {
   const source = `${COUNT}
 func twice(x: u32) -> u32 => x * 2
-func sum(comptime T: num, xs: []T) -> (total: T) {
-  total = 0 as T
+func sum(comptime T: num, xs: []T) -> T {
+  let total: T = 0 as T
   for v in xs {
     total += v
   }
   if false { total = twice(1) as T }
+  return total
 }
 export func f(xs: []u8, ys: []u64) -> u64 => (count(xs, 7) as u64) + sum(ys) + (sum(xs) as u64)
 export func g(x: f64) -> f64 => sum(x)`
@@ -1545,7 +1549,7 @@ export func longest(a: f64, b: f64) -> f64 => max_f64(a, b)
 `
 
 // Explicit and inferred calls, a generic calling generics, *mut T, []T with a
-// named result, a u128 instance (which needs a wide-integer helper), and an
+// local accumulator, a u128 instance (which needs a wide-integer helper), and an
 // unused generic, which leaves nothing.
 const Z1_GENERIC = `func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 func min(comptime T: ord, a: T, b: T) -> T => if a < b { a } else { b }
@@ -1557,11 +1561,12 @@ func swap(comptime T: type, a: *mut T, b: *mut T) {
   b.* = tmp
 }
 
-func sum(comptime T: num, xs: []T) -> (total: T) {
-  total = 0 as T
+func sum(comptime T: num, xs: []T) -> T {
+  let total: T = 0 as T
   for v in xs {
     total += v
   }
+  return total
 }
 
 func unused(comptime T: type, x: T) -> T => x
@@ -1590,18 +1595,20 @@ func swap_u64_(a: *mut u64, b: *mut u64) {
   b.* = tmp
 }
 
-func sum_u64_(xs: []u64) -> (total: u64) {
-  total = 0
+func sum_u64_(xs: []u64) -> u64 {
+  let total: u64 = 0
   for v in xs {
     total += v
   }
+  return total
 }
 
-func sum_u8_(xs: []u8) -> (total: u8) {
-  total = 0
+func sum_u8_(xs: []u8) -> u8 {
+  let total: u8 = 0
   for v in xs {
     total += v
   }
+  return total
 }
 
 export func max_u32(a: u32, b: u32) -> u32 => max_u32_(a, b)
@@ -1621,7 +1628,7 @@ describe('zero cost', () => {
   })
 
   test('a larger program is the module written by hand, byte for byte', async () => {
-    expect(await expectSameWasm(Z1_GENERIC, Z1_BY_HAND)).toHaveLength(683)
+    expect(await expectSameWasm(Z1_GENERIC, Z1_BY_HAND)).toHaveLength(685)
   })
 
   test('data literals in a generic body are laid out as in the functions written by hand', async () => {
@@ -1663,12 +1670,13 @@ func store(comptime T: type, at: u32, x: T) -> *mut T {
 func load(comptime T: type, at: u32) -> T => (room as [*]T)[at]
 func widen(comptime T: num, n: u8) -> T => (n as T) + (1 as T)
 func window(comptime T: type, n: u32) -> []mut T => (room as [*]mut T)[0..n]
-func total(comptime T: num, n: u32) -> (sum: T) {
+func total(comptime T: num, n: u32) -> T {
   let xs: []T = window(T, n)
-  sum = 0 as T
+  let sum: T = 0 as T
   for x in xs {
     sum += x
   }
+  return sum
 }
 
 export func a(x: u16) -> u16 => store(u16, 3, x).* + load(u16, 3)
@@ -1696,12 +1704,13 @@ func widen_i32(n: u8) -> i32 => (n as i32) + 1:i32
 func widen_u64(n: u8) -> u64 => (n as u64) + 1:u64
 func window_u32(n: u32) -> []mut u32 => (room as [*]mut u32)[0..n]
 func window_u8(n: u32) -> []mut u8 => (room as [*]mut u8)[0..n]
-func total_u32(n: u32) -> (sum: u32) {
+func total_u32(n: u32) -> u32 {
   let xs: []u32 = window_u32(n)
-  sum = 0
+  let sum: u32 = 0
   for x in xs {
     sum += x
   }
+  return sum
 }
 
 export func a(x: u16) -> u16 => store_u16(3, x).* + load_u16(3)
@@ -1975,11 +1984,12 @@ data space = mut [0:u8; 256]
 
 func spot_room(s: Spot) -> i32 => s.room
 func seat_room(s: Seat) -> i32 => s.room
-func rooms(comptime T: type, xs: []T, comptime room: (T) -> i32) -> (n: i32) {
-  n = 0
+func rooms(comptime T: type, xs: []T, comptime room: (T) -> i32) -> i32 {
+  let n: i32 = 0
   for v in xs {
     n += room(v)
   }
+  return n
 }
 func last(comptime T: type, xs: []T, or: T) -> T {
   let found = or
@@ -2034,17 +2044,19 @@ data space = mut [0:u8; 256]
 
 func spot_room(s: Spot) -> i32 => s.room
 func seat_room(s: Seat) -> i32 => s.room
-func rooms_spot(xs: []Spot) -> (n: i32) {
-  n = 0
+func rooms_spot(xs: []Spot) -> i32 {
+  let n: i32 = 0
   for v in xs {
     n += spot_room(v)
   }
+  return n
 }
-func rooms_seat(xs: []Seat) -> (n: i32) {
-  n = 0
+func rooms_seat(xs: []Seat) -> i32 {
+  let n: i32 = 0
   for v in xs {
     n += seat_room(v)
   }
+  return n
 }
 func last_spot(xs: []Spot, or: Spot) -> Spot {
   let found = or
@@ -2542,11 +2554,12 @@ func fill(comptime T: type, xs: []mut T, x: T) {
     p[i] = x
   }
 }
-func sum(comptime T: num, xs: []T) -> (total: T) {
-  total = 0 as T
+func sum(comptime T: num, xs: []T) -> T {
+  let total: T = 0 as T
   for v in xs {
     total += v
   }
+  return total
 }
 func swap(comptime T: type, a: *mut T, b: *mut T) {
   let tmp = a.*
@@ -3974,10 +3987,11 @@ export func words(a: []u8, b: []u8) -> u32 {
 // stored and loaded whole, and elements that are structs with a bool.
 const NATURAL_GENERIC = `data space = mut [0:u8; 4096]
 global top: u32 = 0
-func alloc(n: u32) -> (p: u32) {
+func alloc(n: u32) -> u32 {
   top = (top + 7) & 0xFFFFFFF8
-  p = (space as u32) + top
+  let p = (space as u32) + top
   top += n
+  return p
 }
 func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 func Slot(comptime K: type) -> type => (used: bool, hash: u32, key: K)
@@ -4019,10 +4033,11 @@ export func bytes(a: []u8, b: []u8) -> u32 {
 
 const NATURAL_BY_HAND = `data space = mut [0:u8; 4096]
 global top: u32 = 0
-func alloc(n: u32) -> (p: u32) {
+func alloc(n: u32) -> u32 {
   top = (top + 7) & 0xFFFFFFF8
-  p = (space as u32) + top
+  let p = (space as u32) + top
   top += n
+  return p
 }
 type SlotU64 = (used: bool, hash: u32, key: u64)
 type VecSlot = (ptr: [*]mut SlotU64, len: u32, cap: u32)
@@ -4121,7 +4136,7 @@ describe('zero cost, generic types and comptime function parameters', () => {
   })
 
   test('with fields through the pointer, the header stored and loaded whole, and struct elements', async () => {
-    expect(await expectSameWasm(NATURAL_GENERIC, NATURAL_BY_HAND)).toHaveLength(923)
+    expect(await expectSameWasm(NATURAL_GENERIC, NATURAL_BY_HAND)).toHaveLength(925)
     const { slots } = await run(NATURAL_GENERIC)
     // The fifth slot is used: its hash, 4 * 7, and the capacity grown to 8.
     expect(slots(5)).toBe(28 + 8)
@@ -4150,11 +4165,12 @@ const ZC2_METHODS = ZC2_GENERIC
 // Two key types in one module: each instance calls the hash and the eq it is
 // given for its key type.
 const KEYS_GENERIC = `func hash_u32(k: u32) -> u32 => k * 0x45d9f3b
-func hash_bytes(k: []u8) -> (h: u32) {
-  h = 0x811c9dc5
+func hash_bytes(k: []u8) -> u32 {
+  let h: u32 = 0x811c9dc5
   for w in k {
     h = (h ^ (w as u32)) * 0x01000193
   }
+  return h
 }
 func eq_u32(a: u32, b: u32) -> bool => a == b
 func eq_bytes(a: []u8, b: []u8) -> bool {
@@ -4172,11 +4188,12 @@ export func g(a: u32, b: u32) -> bool => same(u32, a, b, hash_u32, eq_u32)
 `
 
 const KEYS_BY_HAND = `func hash_u32(k: u32) -> u32 => k * 0x45d9f3b
-func hash_bytes(k: []u8) -> (h: u32) {
-  h = 0x811c9dc5
+func hash_bytes(k: []u8) -> u32 {
+  let h: u32 = 0x811c9dc5
   for w in k {
     h = (h ^ (w as u32)) * 0x01000193
   }
+  return h
 }
 func eq_u32(a: u32, b: u32) -> bool => a == b
 func eq_bytes(a: []u8, b: []u8) -> bool {
@@ -4247,8 +4264,10 @@ func less(a: u8, b: u8) -> bool => a < b
   })
 
   test('calls chain from left to right', () => {
-    const source = `${PUSH}${DOUBLE}func total(xs: []u32) -> (s: u32) {
+    const source = `${PUSH}${DOUBLE}func total(xs: []u32) -> u32 {
+  let s: u32 = 0
   for x in xs { s += x }
+  return s
 }
 export func f(v: *Vec(u32)) -> u32 => v.items().total().double()`
     // The order the calls are recorded in says nothing: each is looked up by its node.
@@ -4488,10 +4507,12 @@ ${MAX}export func f(x: u32) -> u32 => ${receiver}${'.inc().max(x)'.repeat(calls)
   test('a receiver that is one value only once the parameter says of what type is passed as the argument is', async () => {
     // By itself the `if` has branches of two types, and no members to look
     // for: it is the first argument of the function all the same.
-    const total = `func total(xs: []u32) -> (s: u32) {
+    const total = `func total(xs: []u32) -> u32 {
+  let s: u32 = 0
   for x in xs {
     s += x
   }
+  return s
 }
 `
     const method = `${total}export func f(k: bool) -> u32 => (if k { &[1, 2, 3] } else { &[4, 5] }).total()`
@@ -4620,10 +4641,12 @@ export func f(x: u8) -> u64 => step(x, x) + step(x as u64, x)`
     // By itself each `if` has branches of two types and is
     // an error. What the body requires must not be asked of the argument alone.
     const helpers = `func slen(s: []u8) -> u32 => s.len
-func total(xs: []u32) -> (s: u32) {
+func total(xs: []u32) -> u32 {
+  let s: u32 = 0
   for x in xs {
     s += x
   }
+  return s
 }
 func first(p: (u32, u64)) -> u32 => p.0
 `
@@ -4666,8 +4689,10 @@ describe('zero cost, method calls', () => {
     // Scratch locals are named after the place that needs them, so the text
     // differs there and the bytes do not.
     const methods = `func double(n: u32) -> u32 => n * 2
-func total(xs: []u32) -> (s: u32) {
+func total(xs: []u32) -> u32 {
+  let s: u32 = 0
   for x in xs { s += x }
+  return s
 }
 export func f(xs: []u32, a: u32, b: u32) -> u32 => xs.ptr[1..3].total() + (a + 1).min(b).double() + xs.total().double().double()`
     const calls = methods.replace(/=> xs\.ptr.*$/, '=> total(xs.ptr[1..3]) + double(min(a + 1, b)) + double(double(total(xs)))')
@@ -4676,7 +4701,7 @@ export func f(xs: []u32, a: u32, b: u32) -> u32 => xs.ptr[1..3].total() + (a + 1
   })
 
   test('each instance calling the functions given for its key type is the module written by hand', async () => {
-    expect(await expectSameWasm(KEYS_GENERIC, KEYS_BY_HAND)).toHaveLength(420)
+    expect(await expectSameWasm(KEYS_GENERIC, KEYS_BY_HAND)).toHaveLength(422)
     expect(funcs(watOfSource(KEYS_GENERIC))).toEqual([
       'hash_u32', 'hash_bytes', 'eq_u32', 'eq_bytes', "bucket<''u8|hash_bytes>", 'bucket<u32|hash_u32>', "same<''u8|hash_bytes|eq_bytes>", 'same<u32|hash_u32|eq_u32>', 'f', 'g',
     ])
@@ -4689,7 +4714,7 @@ export func f(xs: []u32, a: u32, b: u32) -> u32 => xs.ptr[1..3].total() + (a + 1
 describe('a value in parentheses, a repeat, an if, an if let and a store, with generic types', () => {
   const POINT = 'func Pt(comptime T: type) -> type => (x: T, y: T)\nfunc Box(comptime T: type) -> type => (v: T)\n'
 
-  test('a constructor in parentheses is the struct it builds, and fills named results in order', async () => {
+  test('a constructor in parentheses is the struct it builds, and fills tuple fields in order', async () => {
     const generic = `data room = mut [0:u8; 64]
 ${POINT}func mk(comptime T: type, a: T, b: T) -> Pt(T) {
   let p = (Pt(T)(a, b))
@@ -5101,10 +5126,12 @@ func board(comptime T: type, m: *mut [2][3]T) -> Board(T) => Board(T)(m, m.len *
 func put(comptime T: type, b: Board(T), i: u32#2, j: u32#3, v: T) {
   b.cells[i][j] = v
 }
-func total(comptime T: num, b: Board(T)) -> (t: T) {
+func total(comptime T: num, b: Board(T)) -> T {
+  let t: T = 0 as T
   for r in b.cells {
     t += r[0] + r[1] + r[2]
   }
+  return t
 }
 export func a(i: u32#2, j: u32#3, v: u8) -> u32 {
   let b = board(cells8)
@@ -5129,15 +5156,19 @@ func put32(b: B32, i: u32#2, j: u32#3, v: i32) {
 func put8(b: B8, i: u32#2, j: u32#3, v: u8) {
   b.cells[i][j] = v
 }
-func total32(b: B32) -> (t: i32) {
+func total32(b: B32) -> i32 {
+  let t: i32 = 0
   for r in b.cells {
     t += r[0] + r[1] + r[2]
   }
+  return t
 }
-func total8(b: B8) -> (t: u8) {
+func total8(b: B8) -> u8 {
+  let t: u8 = 0
   for r in b.cells {
     t += r[0] + r[1] + r[2]
   }
+  return t
 }
 export func a(i: u32#2, j: u32#3, v: u8) -> u32 {
   let b = board8(cells8)
@@ -5217,10 +5248,12 @@ func fill(r: *mut [3]i32, v: i32) {
     r[j] = v + (j as i32)
   }
 }
-func fold(comptime T: num, m: *[2][3]T, comptime f: (*[3]T) -> T) -> (t: T) {
+func fold(comptime T: num, m: *[2][3]T, comptime f: (*[3]T) -> T) -> T {
+  let t: T = 0 as T
   for i in m.len {
     t += (&m[i]).f()
   }
+  return t
 }
 func cell(comptime T: type, m: *[2][3]T, i: u32#2, j: u32#3) -> T => m[i][j]
 func rowlen(comptime T: type, m: *[2][3]T) -> u32 => m[1].len * 10 + (((&m[1]) as u32) - ((&m[0]) as u32))

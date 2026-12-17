@@ -10,18 +10,14 @@ def prime32_4 = 668265263:u32
 def prime32_5 = 374761393:u32
 
 // Mixes one 32-bit lane of input into an accumulator
-func round32(acc: u32, lane: u32) -> (acc: u32) {
-  acc += lane * prime32_2
-  acc <<<= 13
-  acc *= prime32_1
-}
+func round32(acc: u32, lane: u32) -> u32 => ((acc + lane * prime32_2) <<< 13) * prime32_1
 
 // The xxHash32 of input, with seed
-export func xxh32(input: []u8, seed: u32) -> (h32: u32) {
+export func xxh32(input: []u8, seed: u32) -> u32 {
   let ptr = input.ptr
   let end = ptr + input.len
 
-  if input.len >= 16 {
+  let h32 = if input.len >= 16 {
     let v1 = seed + prime32_1 + prime32_2
     let v2 = seed + prime32_2
     let v3 = seed
@@ -39,9 +35,9 @@ export func xxh32(input: []u8, seed: u32) -> (h32: u32) {
       break when ptr > limit
     }
 
-    h32 = (v1 <<< 1) + (v2 <<< 7) + (v3 <<< 12) + (v4 <<< 18)
+    (v1 <<< 1) + (v2 <<< 7) + (v3 <<< 12) + (v4 <<< 18)
   } else {
-    h32 = seed + prime32_5
+    seed + prime32_5
   }
 
   h32 += input.len
@@ -66,6 +62,7 @@ export func xxh32(input: []u8, seed: u32) -> (h32: u32) {
   h32 ^= h32 >> 13
   h32 *= prime32_3
   h32 ^= h32 >> 16
+  return h32
 }
 
 test "xxh32" {

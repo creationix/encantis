@@ -34,12 +34,13 @@ A tuple is a struct whose fields have no names: `(u32, u32)`, built as `(1, 2)`.
 type Point = (x: f32, y: f32)
 
 func bounds(xs: []f32) -> (lo: f32, hi: f32) {
-  lo = xs[0] ?? 0.0
-  hi = lo
+  let lo = xs[0] ?? 0.0
+  let hi = lo
   for x in xs {
     lo = min(lo, x)
     hi = max(hi, x)
   }
+  return (lo, hi)
 }
 
 test "taking values apart" {
@@ -65,10 +66,12 @@ data menu = [
   Item("cake", 425),
 ]
 
-func total(items: *[3]Item) -> (sum: u32) {
+func total(items: *[3]Item) -> u32 {
+  let sum: u32 = 0
   for i in 3 {
     sum += items[i].price
   }
+  return sum
 }
 
 test "a table of structs" {

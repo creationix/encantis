@@ -18,8 +18,8 @@ func encoded_len(n: u32) -> u32 => n / 3 * 4 + if n % 3 == 0 { 0 } else { n % 3 
 
 // Encodes input into output and returns the number of characters written,
 // or `failed`, writing nothing, when output is too short for them
-export func encode(input: []u8, output: []mut u8) -> (written: u32) {
-  written = encoded_len(input.len)
+export func encode(input: []u8, output: []mut u8) -> u32 {
+  let written = encoded_len(input.len)
   return failed when written > output.len
 
   // The counts keep the reads within input, and output holds all that is
@@ -50,6 +50,7 @@ export func encode(input: []u8, output: []mut u8) -> (written: u32) {
     dst[1] = encode_table[(pair >> 4) & 63]
     dst[2] = encode_table[(pair << 2) & 63]
   }
+  return written
 }
 
 // The 6-bit value of each byte, `invalid` for a byte outside the alphabet:
@@ -90,8 +91,8 @@ func sextets(src: [*]u8, n: u32) -> u32 {
 // `failed` when input is no base64url or output is too short. When input
 // goes wrong after its first 4 characters, the bytes of the groups before
 // are already written.
-export func decode(input: []u8, output: []mut u8) -> (written: u32) {
-  written = decoded_len(input.len)
+export func decode(input: []u8, output: []mut u8) -> u32 {
+  let written = decoded_len(input.len)
   return failed when written > output.len
   init_decode()
 
@@ -123,6 +124,7 @@ export func decode(input: []u8, output: []mut u8) -> (written: u32) {
     dst[0] = (tail >> 10) as u8
     dst[1] = (tail >> 2) as u8
   }
+  return written
 }
 
 test "base64url" {

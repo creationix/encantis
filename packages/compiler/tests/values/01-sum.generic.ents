@@ -1,7 +1,9 @@
-func sum(comptime n: u32, xs: *[n]u32) -> (total: u32) {
+func sum(comptime n: u32, xs: *[n]u32) -> u32 {
+  let total: u32 = 0
   for i in n {
     total += xs[i]
   }
+  return total
 }
 
 data primes = [2:u32, 3, 5, 7]

@@ -48,10 +48,12 @@ A `comptime` parameter can be a number. That's how a function takes an array of 
 
 ```ents
 // i counts below n, so it indexes a *[n]f32 with no check.
-func dot(comptime n: u32, a: *[n]f32, b: *[n]f32) -> (sum: f32) {
+func dot(comptime n: u32, a: *[n]f32, b: *[n]f32) -> f32 {
+  let sum: f32 = 0.0
   for i in n {
     sum += a[i] * b[i]
   }
+  return sum
 }
 
 data x = [1.0:f32, 2.0, 3.0]

@@ -177,12 +177,10 @@ test "array literal elements widen to the element type" {
   assert wide_sum() == 4999999999
 }
 
-// A trailing expression that supplies a named result widens to it.
-func named_result(c: bool, n: i32) -> (r: i64) {
-  if c { n } else { 5000000000:i64 }
-}
+// An expression body widens to the result type.
+func wide_choice(c: bool, n: i32) -> i64 => if c { n } else { 5000000000:i64 }
 
-test "a trailing expression widens to the named result" {
-  assert named_result(true, -3) == -3
-  assert named_result(false, -3) == 5000000000
+test "an expression body widens to the result type" {
+  assert wide_choice(true, -3) == -3
+  assert wide_choice(false, -3) == 5000000000
 }

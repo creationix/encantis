@@ -98,7 +98,7 @@ export interface MetaSymbol {
   // typeparam: a generic's `comptime T: type`; comptime: a generic
   // function's comptime function parameter, `comptime before: (T, T) -> bool`
   // variant: a variant of an enum, whose value is its tag
-  kind: 'func' | 'type' | 'unique' | 'global' | 'local' | 'param' | 'return' | 'data' | 'def' | 'typeparam' | 'comptime' | 'variant'
+  kind: 'func' | 'type' | 'unique' | 'global' | 'local' | 'param' | 'data' | 'def' | 'typeparam' | 'comptime' | 'variant'
   type: number // Index into types array
   def: string // "line:col" (0-indexed)
   refs: string[] // ["line:col", ...]
@@ -118,7 +118,6 @@ export interface MetaHint {
   expr?: string // Full expression path (e.g., "hash_state.u64[0]")
   exprStart?: number // Column where full expression starts (for highlight range)
   parentKind?: MetaSymbol['kind'] // For member access: kind of the base object's symbol
-  inputParam?: boolean // True if this hint is for a function input parameter position
   // A declaration that has no symbol of the module: the name of a variant
   // whose name an earlier declaration has, where its enum declares it
   declares?: boolean
@@ -598,58 +597,17 @@ class MetaBuilder {
   }
 
   private collectFuncBody(decl: AST.FuncDecl, _funcSymbolIndex: number): void {
-    // Build set of return names to check for input/output aliasing
-    const returnNames = new Set<string>()
-    if (decl.signature.output.kind === 'CompositeType') {
-      for (const ret of decl.signature.output.fields) {
-        if (ret.ident) returnNames.add(ret.ident)
-      }
-    }
-
-    // Collect named returns first (only CompositeType has named fields)
-    // This creates the symbol that in/out params will reference
-    if (decl.signature.output.kind === 'CompositeType') {
-      for (const ret of decl.signature.output.fields) {
-        if (ret.ident) {
-          const type = this.bindingType(ret.span.start, ret.kind)
-          if (type) {
-            const symbolIndex = this.addShown(ret.ident, 'return', this.shownType(ret.type, type), type, ret.span.start)
-            this.addHint(ret.span.start, ret.ident.length, this.symbols[symbolIndex].type, symbolIndex)
-          }
-        }
-      }
-    }
-
-    // Collect parameters (only CompositeType has named fields)
-    // Params that also appear in output are tagged as 'return' (in/out params)
     if (decl.signature.input.kind === 'CompositeType') {
       for (const param of decl.signature.input.fields) {
-        if (param.ident) {
-          const isInOut = returnNames.has(param.ident)
-          const type = this.bindingType(param.span.start, param.kind)
-          if (type) {
-            let symbolIndex: number | undefined
-            if (isInOut) {
-              // In/out param - reuse the return symbol, just add a hint for this location
-              const ret = (decl.signature.output as AST.CompositeType).fields.find((f) => f.ident === param.ident)
-              symbolIndex = ret && this.symbolIndexByDef.get(ret.span.start)
-            } else {
-              // Pure input param - create new symbol
-              symbolIndex = this.addShown(param.ident, 'param', this.shownType(param.type, type), type, param.span.start)
-            }
-            if (symbolIndex !== undefined) {
-              // An in/out parameter shares its result's symbol, for its
-              // references, but is shown with its own type
-              const shown = this.shownType(param.type, type)
-              const typeIndex = !isInOut ? this.symbols[symbolIndex].type
-                : typeof shown === 'string' ? this.typeRegistry.registerText(shown) : this.typeRegistry.register(shown)
-              // Mark pure input params (not in/out) for semantic token highlighting
-              const inputParamFlag = !isInOut
-              this.addHint(param.span.start, param.ident.length, typeIndex, symbolIndex, undefined, undefined, undefined, inputParamFlag)
-            }
-          }
-        }
+        if (!param.ident) continue
+        const type = this.bindingType(param.span.start, param.kind)
+        if (!type) continue
+        const symbol = this.addShown(param.ident, 'param', this.shownType(param.type, type), type, param.span.start)
+        this.addHint(param.span.start, param.ident.length, this.symbols[symbol].type, symbol)
       }
+    }
+    for (const field of fieldsUnder(decl.signature.output)) {
+      this.addFieldHint(field, writtenText(this.source, field.type.span.start, field.type.span.end))
     }
 
     // Collect locals from body, an arrow body's blocks too
@@ -661,7 +619,7 @@ class MetaBuilder {
   }
 
   // A nested function: a symbol of its own, defined at its name, with its
-  // parameters, results and locals (reference 3.4). Its body's hints come
+  // parameters and locals (reference 3.4). Its body's hints come
   // with the body around it (generateHintsForNested).
   private collectNested(decl: AST.FuncDecl): void {
     const nested = this.checkResult.nested.get(this.checked(decl))
@@ -957,7 +915,7 @@ class MetaBuilder {
     // A parameter or local is defined where it is displayed. A generic's
     // comptime parameters are its own names too, and are found by where
     // they are defined, never by name.
-    const local = kind === 'local' || kind === 'param' || kind === 'return' || kind === 'typeparam' || kind === 'comptime'
+    const local = kind === 'local' || kind === 'param' || kind === 'typeparam' || kind === 'comptime'
     const byName = recorded === undefined && !this.copies && !local
     const named = recorded ?? (this.copies || local ? offset : this.checkResult.symbolDefOffsets.get(known))
     // A declaration the checker recorded nowhere (one it refused, in a test,
@@ -1018,7 +976,7 @@ class MetaBuilder {
   // each place, which no instance has (an instance has its arguments in
   // their place). A generic type's fields are shown where they are declared.
   // A generic nothing has called has no instance to show its other names by:
-  // its parameters, its results and the locals whose type is written are
+  // its parameters and the locals whose type is written are
   // shown with that type where they are declared.
   private addGenericNames(): void {
     const written = (type: AST.Type) => withoutComments(this.source.slice(type.span.start, type.span.end))
@@ -1040,13 +998,11 @@ class MetaBuilder {
         continue
       }
       if (this.checkResult.instances.some((inst) => inst.of === decl)) continue
-      const output = decl.signature.output.kind === 'CompositeType' ? decl.signature.output.fields : []
-      const results = new Set(output.flatMap((f) => (f.ident ? [f.ident] : [])))
-      for (const field of [...output, ...own.filter((f) => !f.comptime)]) {
-        if (!field.ident || this.hints[this.lineMap.positionKey(field.span.start)]) continue
-        const kind = results.has(field.ident) ? 'return' : 'param'
-        const symbol = this.addSymbol(field.ident, kind, written(field.type), field.span.start)
-        this.addHint(field.span.start, field.ident.length, this.symbols[symbol].type, symbol, undefined, undefined, undefined, kind === 'param')
+      for (const field of fieldsUnder(decl.signature.output)) this.addFieldHint(field, written(field.type))
+      for (const field of own) {
+        if (field.comptime || !field.ident || this.hints[this.lineMap.positionKey(field.span.start)]) continue
+        const symbol = this.addSymbol(field.ident, 'param', written(field.type), field.span.start)
+        this.addHint(field.span.start, field.ident.length, this.symbols[symbol].type, symbol)
       }
       for (const stmt of writtenLets(decl.body)) {
         const pattern = stmt.pattern as AST.IdentPattern
@@ -1565,7 +1521,7 @@ class MetaBuilder {
             const simplifiedExpr = simplifyExpr(expr, this.source)
             // Include expression start column for full-expression highlighting
             const exprStartCol = this.lineMap.offsetToPosition(expr.span.start).col
-            this.addHint(memberOffset, expr.member.name.length, typeIndex, undefined, comptimeValue, simplifiedExpr, parentKind, undefined, exprStartCol)
+            this.addHint(memberOffset, expr.member.name.length, typeIndex, undefined, comptimeValue, simplifiedExpr, parentKind, exprStartCol)
           }
         }
         // Handle deref: .* - show full expression context
@@ -1577,7 +1533,7 @@ class MetaBuilder {
             const memberOffset = expr.span.start + dotStarIdx + 1 // position of *
             const simplifiedExpr = simplifyExpr(expr, this.source)
             const exprStartCol = this.lineMap.offsetToPosition(expr.span.start).col
-            this.addHint(memberOffset, 1, typeIndex, undefined, undefined, simplifiedExpr, undefined, undefined, exprStartCol)
+            this.addHint(memberOffset, 1, typeIndex, undefined, undefined, simplifiedExpr, undefined, exprStartCol)
           }
         }
         // Handle type punning: .u8, .u32, etc. - show the resolved type after punning
@@ -1590,7 +1546,7 @@ class MetaBuilder {
             const typeName = exprText.slice(dotIdx + 1)
             const simplifiedExpr = simplifyExpr(expr, this.source)
             const exprStartCol = this.lineMap.offsetToPosition(expr.span.start).col
-            this.addHint(memberOffset, typeName.length, typeIndex, undefined, undefined, simplifiedExpr, undefined, undefined, exprStartCol)
+            this.addHint(memberOffset, typeName.length, typeIndex, undefined, undefined, simplifiedExpr, undefined, exprStartCol)
           }
         }
         break
@@ -1952,7 +1908,6 @@ class MetaBuilder {
     value?: string,
     expr?: string,
     parentKind?: MetaSymbol['kind'],
-    inputParam?: boolean,
     exprStart?: number,
   ): void {
     if (this.within && (offset < this.within.start || offset >= this.within.end)) return
@@ -1964,7 +1919,6 @@ class MetaBuilder {
     if (expr !== undefined) hint.expr = expr
     if (exprStart !== undefined) hint.exprStart = exprStart
     if (parentKind !== undefined) hint.parentKind = parentKind
-    if (inputParam) hint.inputParam = true
     this.hints[key] = hint
   }
 }
@@ -2056,8 +2010,7 @@ function namesType(node: unknown): boolean {
   return Object.entries(node).some(([key, value]) => key !== 'span' && namesType(value))
 }
 
-// The named fields written under a type, at any depth: the fields of a
-// generic type's body, each where its name stands
+// The named fields written under a type, at any depth.
 function fieldsUnder(type: unknown, found: AST.Field[] = []): AST.Field[] {
   if (Array.isArray(type)) {
     for (const t of type) fieldsUnder(t, found)
