@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test'
+import { typecheck } from './checker'
+import { parse } from './parser'
 import { wasmOfSource, watOfSource } from './test-utils'
 
 async function run(source: string) {
@@ -292,4 +294,103 @@ for (const [source, reason] of [
   [`func f() -> i32 => (-${(1n << 511n) + 1n}) >> 511`, 'integer literal outside'],
 ]) {
   test('reject ' + source, () => expect(() => watOfSource(source)).toThrow(reason))
+}
+
+for (const [source, args, expected] of [
+  ['data a=[1]\ndata x:*[2]i64=[a as u32,123]\nexport func f()->i64=>x[1]', [], 123n],
+  ['data a @ 128 = [1]\nglobal x:i64=(a,0).0 as u32\nexport func f()->i64=>x', [], 128n],
+  ['data a=[1]\ndata x:*[2]f64=[a as u32,123]\nexport func f()->f64=>x[1]', [], 123],
+  ['data a @ 128 = [1]\nglobal x:f64=(a,0).0 as u32\nexport func f()->f64=>x', [], 128],
+  ['export func f()->i32=>(&[1])[0]', [], 1],
+  ['export func f(p:bool)->i32 {let x=if p {&[1]} else {&[2]}\nreturn x[0]}', [0], 2],
+  ['export func f(p:bool)->i64 {let v:(*i64,i32)=(&3000000000,0)\nlet w=if p {v.0} else {&3000000001}\nreturn w.*}', [0], 3000000001n],
+  ['export func f(p:bool)->u8{let s:[]u8=(if p {[("a",1)]}else{[("bc",2)]})[0].0\nreturn s[1] ?? 0}', [0], 99],
+  ['export func f(p:bool)->i32 => if p {loop {loop {break}\nreturn 4}\n0} else {3}', [1], 4],
+  ['export func f() -> (r:i32) {loop {(if true {break})}\n7}', [], 7],
+  ['export func f() -> (r:i32) {loop {let x = 1 + if true {break} else {2}}\n7}', [], 7],
+  ['export func f(p:bool,q:bool) -> i32 => if p {if q {return 2} else {return 3}\nlet k=1} else {1}', [1,0], 3],
+  ['export func f(p:bool)->i32{let v:([]i32,i32)=if p {let x=2\n(&[x],1)} else {(&[1],2)}\nreturn (v.0[0] ?? 0) + v.1}', [1], 3],
+  ['func pair() -> (*i64,i32) => (&3000000000,0)\nexport func f()->i64=>pair().0.*', [], 3000000000n],
+  ['func g(comptime T:type,x:T,v:[]T)->T=>x\nexport func f()->i64=>g(1:i64,&[2])', [], 1n],
+  ['func g(comptime T:int,x:T,y:T)->T=>x+y\nexport func f(a:u8#256,b:u8)->u8=>g(a,b)', [3,4], 7],
+  ['func g(comptime T:int,x:T,y:T)->T=>x+y\nexport func f(a:u8#256,b:u8)->u8=>g(b,a)', [3,4], 7],
+  ['func g(comptime T:type,x:T,v:[]T)->T=>v[0] ?? x\nexport func f()->i64=>g(1:i64,&[2])', [], 2n],
+  ['export func f(p:bool) -> (r:u8) {return 1\n2}', [1], 1],
+  ['type R=(x:u8,y:u16)\nexport func f(a:R)->u8=>[a,(4,3)][1].x', [5,6], 4],
+  ['export func f()->u32=>[(x:1:u8,y:2:u16),(y:3,x:4)][1].x', [], 4],
+  ['type R=(x:i32,y:i32)\nexport func f(a:R)->i32=>[[a],[(y:3:i32,x:4:i32)]][1][0].x', [5,6], 4],
+  ['func pair(p:bool) -> ([]u8,i32) => if p {("a",1)} else {("bc",2)}\nexport func f(p:bool)->u8=>pair(p).0[0] ?? 0', [1], 97],
+  ['export func f()->i64{let a:i64=0\nlet b:i64=0\n(a,b)=[(1,2)][0]\nreturn b}', [], 2n],
+] as const) {
+  test('recorded layouts and control flow in ' + source, async () => {
+    const f = await run(source)
+    expect(f(...args)).toEqual(expected)
+  })
+}
+
+test('a known length preserves traps in its receiver under a builtin', async () => {
+  const f = await run('export func f() -> u32 => max([1/(0:i32)].len,1)')
+  expect(() => f()).toThrow(WebAssembly.RuntimeError)
+})
+
+for (const [source, reason] of [
+  ['global x=1\nglobal n=[x].len', 'compile-time constant'],
+  ['global x=[1]\nglobal n=x.len', 'compile-time constant'],
+  ['func f(a:u32#8,b:u8,p:bool)->u32=>if p {a} else {b}', 'different types'],
+  ['func f(x:u32#8)->[2]u32=>[x,8]', 'u32#8'],
+  ['export func f() -> i32 => [2;(1,2147483648).0][0]', 'fit i32'],
+  ['export func f()->u32=>sizeof([(-9223372036854775809 * 0)+1]u8)', 'integer literal outside'],
+  ...['~a', '-a', 'a << 1'].map(op => ['func f(a:u32#8)->u32#8=>' + op, 'cannot assign u32 to u32#8']),
+]) {
+  test('check ' + source, () => expect(() => watOfSource(source)).toThrow(reason))
+}
+
+test('a range fill supplies the layout of an addressed cell', () => {
+  expect(() => watOfSource('func fill(x:*mut [2]*i64) { x[..] = &3000000000 }')).not.toThrow()
+})
+
+test('depth 30 addressed tuples are checked once', () => {
+  const depth = 30
+  const source = 'func deep(x:u32)->u32 { let p = ' + '&(x, '.repeat(depth) + '0:u32' + ')'.repeat(depth) + '\nreturn p.1.*.1.*.0 }'
+  const module = parse(source).module!
+  const start = performance.now()
+  expect(typecheck(module).errors).toEqual([])
+  expect(performance.now() - start).toBeLessThan(1000)
+})
+
+for (const constraint of ['num', 'int']) {
+  test(`inferred ${constraint} uses the base integer type of ranged arguments`, async () => {
+    const f = await run(`
+      func twice(comptime T: ${constraint}, v: T) -> T => v + v
+      export func f(a: u8) -> (u8, u8, u8) {
+        let r: u8#128 = a >> 1
+        return (twice(a % 8), twice(a >> 1), twice(r))
+      }
+    `)
+    expect(f(255)).toEqual([14, 254, 254])
+  })
+}
+
+test('inference drops the agreed range and an explicit type argument keeps it', () => {
+  const wat = watOfSource(`
+    func keep(comptime T: type, v: T) -> T => v
+    func inferred(a: u8#8) -> u8 => keep(a)
+    func written(a: u8#8) -> u8#8 => keep(u8#8, a)
+  `)
+  expect(wat).toContain('call $keep<u8>')
+  expect(wat).toContain('call $keep<u8#8>')
+})
+
+for (const value of ['a', '3']) {
+  test(`a parenthesised branch preserves nested tuple layout with ${value === 'a' ? 'mixed' : 'literal'} fields`, async () => {
+    const f = await run(`
+      export func f(p: u8, a: u8) -> u8 {
+        let v: ((u8, u8, u8), u8) = if p > 7 {
+          (if p != 100 { ((${value}, ${value}, 1), ${value}) } else { ((${value}, ${value}, 2), ${value}) })
+        } else { ((${value}, ${value}, ${value}), ${value}) }
+        return v.0.2
+      }
+    `)
+    expect([f(8, 42), f(100, 42), f(7, 42)]).toEqual([1, 2, value === 'a' ? 42 : 3])
+  })
 }

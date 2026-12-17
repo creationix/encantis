@@ -785,7 +785,7 @@ function constantBytes(value: ComptimeValue, type: ResolvedType, builder: DataSe
     const ref = builder.dataRef?.(value.id)
     if (!ref) return null
     if (t.kind === 'slice') return concatBytes([serializeI32(ref.ptr), serializeI32(literalLength(ref, t.element))])
-    return serializeI32(ref.ptr)
+    value = { kind: 'int', value: BigInt(ref.ptr) }
   }
   if (value.kind === 'bool') return new Uint8Array([value.value ? 1 : 0])
   if (value.kind === 'int' && t.kind === 'primitive') return serializeInt(value.value, t.name) ?? serializeFloat(Number(value.value), t.name)

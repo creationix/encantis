@@ -2361,7 +2361,7 @@ describe('values meeting an expected type', () => {
   test('the branches of an if keep their ranges: the join is the widest, a constant inside it too', () => {
     expect(errs(`func f(c: bool, y: u32#8, z: u32#4) -> u32#8 => if c { y } else { z }`)).toEqual([])
     expect(errs(`func f(x: u32) -> u32#8 => if x < 8 { x } else { 7 }`)).toEqual([])
-    expect(errs(`func f(x: u32) -> u32#8 => if x < 8 { x } else { 8 }`)).toEqual(['cannot assign u32 to u32#8'])
+    expect(errs(`func f(x: u32) -> u32#8 => if x < 8 { x } else { 8 }`)).toEqual(['cannot assign int(8) to u32#8'])
     expect(errs(`func f(c: bool, y: u32#8, z: u32) -> u32#8 => if c { y } else { z }`)).toEqual(['cannot assign u32 to u32#8'])
   })
 
@@ -2468,7 +2468,7 @@ describe('values meeting an expected type', () => {
         let wide = [a, 300:u16]
         let big = [1, 5000000000:i64]
         let mixed = [1.0, 2.5]
-        let ranged = [i, 9]
+        let ranged = [i, 9:u32]
       }
     `
     const result = checkModule(source)
@@ -2481,7 +2481,7 @@ describe('values meeting an expected type', () => {
     expect(type('wide')).toBe('[2]u16')
     expect(type('big')).toBe('[2]i64')
     expect(type('mixed')).toBe('[2]f64')
-    // One element's range says nothing about the others.
+    // The second element supplies the plain type.
     expect(type('ranged')).toBe('[2]u32')
   })
 
@@ -2881,21 +2881,21 @@ describe('builtins', () => {
     expect(types('i: u32#8, j: u32', 'min(i, j)')).toEqual(['u32', 'u32'])
     expect(types('i: u32#8', 'min(3, i)')).toEqual(['u32#8', 'u32#8'])
     expect(types('i: u32#8', 'max(i, 3)')).toEqual(['u32#8', 'u32#8'])
-    expect(types('i: u32#8', 'max(i, 100)')).toEqual(['u32', 'u32'])
-    expect(types('i: u32#4, b: u8', 'max(i, b)')).toEqual(['u32', 'u32'])
+    expect(errs('func f(i: u32#8) -> u32 => max(i, 100)')).toEqual(['max: cannot assign int(100) to u32#8'])
+    expect(errs('func f(i: u32#4, b: u8) -> u32 => max(i, b)')).toEqual(['max: mismatched operands: u32#4 and u8 (write a cast, as in x as T)'])
   })
 
-  test('a range is kept through a constant operand only', () => {
+  test('every value of a literal operand must fit the range', () => {
     // A def is a constant like a literal.
     expect(types('i: u32#8', 'max(i, 2)')).toEqual(['u32#8', 'u32#8'])
-    // An if of literals is a constant of no one value: it bounds nothing.
+    // A typed branch supplies the plain u32.
     expect(types('i: u32#8, c: bool', 'max(i, if c { 1:u32 } else { 100 })')).toEqual(['u32', 'u32'])
     expect(types('i: u32#8, c: bool', 'max(if c { 1:u32 } else { 100 }, i)')).toEqual(['u32', 'u32'])
-    expect(types('i: u32#8, c: bool', 'max(i, if c { 1 } else { 100 })')).toEqual(['u32', 'u32'])
+    expect(types('i: u32#8, c: bool', 'max(i, if c { 1 } else { 7 })')).toEqual(['u32#8', 'u32#8'])
     expect(errs(`
       data table = [10:u8, 20, 30, 40]
       func f(i: u32#4, c: bool) -> u8 => table[max(i, if c { 1 } else { 100 })]
-    `)).toEqual(["runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)"])
+    `)).toEqual(["max: cannot assign int(1|100) to u32#4"])
   })
 
   test('a declared function takes the place of the builtin of the same name', () => {
@@ -2946,14 +2946,13 @@ describe('builtins', () => {
       .toEqual(["'x' is already declared in this scope"])
   })
 
-  test('an if operand takes the range away', () => {
-    // The range of one branch is not the range of the others.
-    expect(types('i: u32#4, j: u32#4, c: bool', 'max(i, if c { j } else { 9 })')).toEqual(['u32', 'u32'])
-    expect(types('i: u32#4, j: u32#4, c: bool', 'max(if c { j } else { 9 }, i)')).toEqual(['u32', 'u32'])
+  test('an if operand agrees before meeting its peer', () => {
+    expect(types('i: u32#4, j: u32#4, c: bool', 'max(i, if c { j } else { 9:u32 })')).toEqual(['u32', 'u32'])
+    expect(types('i: u32#4, j: u32#4, c: bool', 'max(if c { j } else { 9:u32 }, i)')).toEqual(['u32', 'u32'])
     expect(errs(`
       data table = [10:u8, 20, 30, 40]
       func f(i: u32#4, j: u32#4, c: bool) -> u8 => table[max(i, if c { j } else { 9 })]
-    `)).toEqual(["runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)"])
+    `)).toEqual(["cannot assign int(9) to u32#4"])
   })
 
   test('a function that replaces a builtin is warned of once, where it is declared', () => {
@@ -3659,7 +3658,7 @@ describe('arguments by place and by name', () => {
         if c { (hi: k, lo: 3) } else { (lo: 4, hi: k) }
       }
       func chained(m: u32) -> (lo: u32, hi: u32) {
-        if m == 0 { (hi: m, lo: 3) } elif m == 1 { (lo: m, hi: 1:u8) } else { (lo: 2, hi: m) }
+        if m == 0 { (hi: m, lo: 3:u32) } elif m == 1 { (lo: m, hi: 1:u8) } else { (lo: 2, hi: m) }
       }
     `)).toEqual([])
   })
@@ -4702,7 +4701,7 @@ describe('typed constants give a range (#194)', () => {
   })
 
   test('a typed shift count gives the range of the actual wasm shift', () => {
-    expect(errs('data one = [5:u8]\nfunc f(x: u32) -> u8 => one[x >> 32:u32]')[0]).toContain('may exceed *[1]u8 bounds')
+    expect(errs('data one = [5:u8]\nfunc f(x: u32) -> u8 => one[x >> 32:u32]')[0]).toContain('runtime index on *[1]u8')
     expect(errs('func f(x: u32) -> u32 => x << 40:u32')).toEqual([])
     expect(errs('func f(x: u32) -> u32#2 => x >> 63:u32')).toEqual([])
     expect(errs('func f(x: u32) -> u32#2 => x >> (-1:i32)')).toEqual([])

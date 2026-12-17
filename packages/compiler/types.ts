@@ -349,7 +349,7 @@ export interface FieldPlace {
 
 export function primitive(name: PrimitiveName, max?: number): PrimitiveRT {
   const result: PrimitiveRT = { kind: 'primitive', name }
-  if (max !== undefined) result.max = max
+  if (max !== undefined && max !== Number(INT_BOUNDS[name]?.[1]) + 1) result.max = max
   return result
 }
 
@@ -528,14 +528,15 @@ export function comptimeFloat(value: number, f32?: number): ComptimeFloatRT {
   return { kind: 'comptime_float', values: [value], f32: [f32 ?? Math.fround(value)] }
 }
 
-// Use the widest integer's signed minimum and unsigned maximum.
+// The union of the ranges of the integer types.
 export const INTEGER_LITERAL_RANGE = (() => {
-  const bits = BigInt(8 * Math.max(...INTEGER.map(name => primitiveByteSize(primitive(name))!)))
+  const bounds = INTEGER.map(name => INT_BOUNDS[name])
+  const min = bounds.reduce((m, [lo]) => lo < m ? lo : m, 0n)
+  const max = bounds.reduce((m, [, hi]) => hi > m ? hi : m, 0n)
+  const bits = BigInt(max.toString(2).length)
   return {
-    bits,
-    min: -(1n << (bits - 1n)),
-    max: (1n << bits) - 1n,
-    message: `integer literal outside the range -2^${bits - 1n} to 2^${bits}-1`,
+    bits, min, max,
+    message: `integer literal outside the range -2^${(-min).toString(2).length - 1} to 2^${bits}-1`,
   }
 })()
 

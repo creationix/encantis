@@ -2806,10 +2806,10 @@ func f(i: u32#4) -> u8 => table[max(i, 9)]
 ```
 
 ```errors
-runtime index on *[4]u8 requires 'if let' or '??'
+max: cannot assign int(9) to u32#4
 ```
 
-A constant operand counts by its value. An `if` of constants is none, and has no range either: it can be any of its arms.
+Every value of a literal type must fit the range, including each possible result of an `if`.
 
 ```ents
 data table = [10:u8, 20, 30, 40]
@@ -2827,9 +2827,9 @@ func h(i: u32#4, j: u32#4, far: bool) -> u8 => table[max(i, if far { j } else { 
 ```
 
 ```errors
-runtime index on *[4]u8 requires 'if let' or '??'
-runtime index on *[4]u8 requires 'if let' or '??'
-runtime index on *[4]u8 requires 'if let' or '??'
+max: cannot assign int(100|1) to u32#4
+max: cannot assign int(1|100) to u32#4
+cannot assign int(9) to u32#4
 ```
 
 An `if` operand meets the other operand as a whole.
@@ -3119,7 +3119,7 @@ func d() {
 cannot destructure non-tuple type: []u8
 field 'z' not found in Point
 tuple has 2 fields, but pattern has 4
-cannot assign (int(1), int(2)) to (u32, u32, u32)
+tuple has 2 fields, but pattern has 3
 cannot assign to 'sum': not defined
 ```
 

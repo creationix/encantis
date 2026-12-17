@@ -254,7 +254,7 @@ function wideningOf(expr: AST.Expr, ctx: CodegenContext): (wat: string) => strin
   if (!to || !from || (!toSlice && typeToWasm(from).join() === typeToWasm(to).join())) return (wat) => wat
   // A folded widening is itself a constant, as a global initializer requires.
   const value = ctx.constants.get(expr)
-  const widened = value && constantToWat(value, to)
+  const widened = value && constantToWat(value, to, ctx)
   return widened ? () => widened : (wat) => emitConversion(wat, from, to, ctx)
 }
 
@@ -263,7 +263,7 @@ function exprValueToWat(expr: AST.Expr, ctx: CodegenContext): string {
   const value = ctx.constants.get(expr)
   const type = value && lookupExprType(expr, ctx)
   if (value && type) {
-    const folded = constantToWat(value, type)
+    const folded = constantToWat(value, type, ctx)
     if (folded) return folded
   }
   // A place in memory reached through its address (p.items[i], &p.pos) is
@@ -4239,7 +4239,7 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
     }
     // A terminating prefix has no tail value, even with more source
     // statements after it. Mark that stack polymorphism for wasm as well.
-    if ((valueContext || tailLocals?.length) && body.stmts.at(-1)?.kind === 'ExpressionStmt' && blockTerminates(body.stmts, ctx.exhaustive)) {
+    if ((valueContext || tailLocals?.length) && blockTerminates(body.stmts, ctx.exhaustive)) {
       return [...body.stmts.map(s => stmtToWat(s, ctx)), '(unreachable)'].join('\n')
     }
     const tail = tailLocals?.length ? body.stmts.at(-1) : undefined
@@ -5576,7 +5576,12 @@ function globalToWat(decl: AST.GlobalDecl, ctx: CodegenContext): string {
 
 // A constant's value as an instruction of a type held in one wasm value, or
 // as the i64 parts of a wide integer, least significant first.
-function constantToWat(value: ComptimeValue, type: ResolvedType): string | null {
+function constantToWat(value: ComptimeValue, type: ResolvedType, ctx: CodegenContext): string | null {
+  if (value.kind === 'data_ptr') {
+    const ref = ctx.literalRefs.get(value.id)
+    if (!ref) return null
+    value = { kind: 'int', value: BigInt(ref.ptr) }
+  }
   const wide = wideIntParts(type)
   if (wide > 0 && value.kind === 'int') {
     return Array.from({ length: wide }, (_, i) => `(i64.const ${BigInt.asIntN(64, value.value >> BigInt(i * 64))})`).join(' ')
@@ -5584,7 +5589,7 @@ function constantToWat(value: ComptimeValue, type: ResolvedType): string | null 
   if (typeToWasm(type).length !== 1) return null
   const wt = typeToWasmSingle(type)
   if (value.kind === 'bool') return `(i32.const ${value.value ? 1 : 0})`
-  if (value.kind === 'data_ptr' || value.kind === 'type' || value.kind === 'func') return null
+  if (value.kind === 'type' || value.kind === 'func') return null
   if (wt === 'f32' || wt === 'f64') {
     const v = wt === 'f32' ? (value.kind === 'float' ? f32Of(value) : Math.fround(Number(value.value))) : Number(value.value)
     const text = Number.isNaN(v) ? 'nan' : !Number.isFinite(v) ? (v > 0 ? 'inf' : '-inf') : Object.is(v, -0) ? '-0' : `${v}`

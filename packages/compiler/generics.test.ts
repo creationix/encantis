@@ -298,7 +298,7 @@ export func f(p: *i64) -> u32 => or_zero(p)`
     expect(instancesOf(source)).toEqual(['or_zero<i64>'])
   })
 
-  test('a range in which every argument fits is preserved', () => {
+  test('a ranged argument and a literal infer the base type', () => {
     const source = `${MAX}export func f() -> u32 {
   let total: u32 = 0
   for i in 12 {
@@ -306,10 +306,10 @@ export func f(p: *i64) -> u32 => or_zero(p)`
   }
   return total
 }`
-    expect(instancesOf(source)).toEqual(['max<u32#12>'])
+    expect(instancesOf(source)).toEqual(['max<u32>'])
   })
 
-  test('ranges participate in tuple argument agreement', () => {
+  test('scalar type parameters drop ranges while a tuple type retains its fields', () => {
     const source = `func fst(comptime T: type, p: (T, T)) -> T => p.0
 func keep(comptime T: type, p: (T, u8)) -> T => p.0
 func id(comptime T: type, x: T) -> T => x
@@ -320,7 +320,7 @@ export func f(x: u32) -> u32 {
   if x < 10 { total += fst((x, x)) }
   return total
 }`
-    expect(instancesOf(source)).toEqual(['fst<u32#100>', 'fst<u32#10>', 'fst<u32#12>', 'fst<u32>', 'id<<u32#12|u32#12>>', 'keep<u32#100>', 'keep<u32#12>'])
+    expect(instancesOf(source)).toEqual(['fst<u32>', 'id<<u32#12|u32#12>>', 'keep<u32>'])
     // The remaining literal field defaults independently.
     expect(errorsOf(`func pair(comptime T: type, comptime U: type, p: (T, U)) -> T => p.0
 export func f() -> u32 {
@@ -352,11 +352,11 @@ export func g(n: u32) -> u32 {
     const KEEP = 'func keep(comptime T: type, p: (T, T)) -> T => p.0\n'
     // i decides T in either place; the literal takes the type T turns out to be.
     expect(instancesOf(`${KEEP}export func f(i: u16) -> u16 => keep((i, 1)) + keep((2, i))`)).toEqual(['keep<u16>'])
-    // Also inside a nested tuple, behind a pointer, and with the loop counter's range preserved.
+    // Nested fields and fresh cells also agree. A loop counter supplies its base type.
     expect(instancesOf(`func deep(comptime T: type, p: ((T, u8), T)) -> T => p.1
 func at(comptime T: type, p: *(T, T)) -> T => p.0
 export func f(i: u64) -> u64 => deep(((1, 2), i)) + at(&(i, 1))
-export func g() -> (n: u32) { for j in 4 { n += deep(((j, 2), 3)) } }`)).toEqual(['at<u64>', 'deep<u32#4>', 'deep<u64>'])
+export func g() -> (n: u32) { for j in 4 { n += deep(((j, 2), 3)) } }`)).toEqual(['at<u64>', 'deep<u32>', 'deep<u64>'])
     expect(instancesOf(`${KEEP}export func f() -> i32 => keep((1, 2))`)).toEqual(['keep<i32>'])
     const KEEP2 = 'func keep2(comptime T: type, p: (T, T), q: T) -> T => q\n'
     expect(instancesOf(`${KEEP2}export func f(i: u32, big: u64) -> u64 => keep2((i, 1), big)`)).toEqual(['keep2<u64>'])
