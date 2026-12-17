@@ -2101,6 +2101,7 @@ class CheckContext {
             this.declareFunc(item.item, name, { kind: 'func', type: exported.type }, inTest, `${from}:${item.name}`)
           } else {
             const sig = this.resolveSignature(item.item.signature)
+            if (!isSource) this.refuseHostRanges(item.item.signature, 'output')
             const sym: Symbol = isSource ? { kind: 'func', type: sig } : { kind: 'func', type: sig, host: true }
             this.declareFunc(item.item, name, sym, inTest, isSource ? `${from}:${item.name}` : undefined)
           }
@@ -4316,6 +4317,7 @@ class CheckContext {
             break
           }
           this.warnManyPointerParams(decl.item)
+          this.refuseHostRanges(decl.item.signature, 'input')
           this.checkFuncBody(decl.item)
         }
         break
@@ -4443,6 +4445,21 @@ class CheckContext {
 
   private isManyPointer(t: ResolvedType): boolean {
     return t.kind === 'pointer' && t.pointee.kind === 'array' && t.pointee.sizes === null
+  }
+
+  // A value the host gives, an export's parameter or a host import's result,
+  // can't be ranged: the host doesn't keep the range (2.2, #562). What lies
+  // behind a pointer is memory, which the host writes as it likes anyway.
+  private refuseHostRanges(signature: AST.FuncSignature, side: 'input' | 'output'): void {
+    const written = signature[side]
+    const parts = written.kind === 'CompositeType' ? written.fields : [written]
+    for (const part of parts) {
+      const type = part.kind === 'Field' ? part.type : part
+      const ranged = rangedInRegisters(this.inSignature(signature, () => this.resolveType(type)))
+      if (!ranged) continue
+      const what = side === 'input' ? "an export's parameter" : "an import's result"
+      this.error(part.span.start, `${what} can't be ranged: the host doesn't keep the range of ${typeToString(ranged)}; take a ${ranged.name} and narrow it`)
+    }
   }
 
   private warnManyPointerParams(decl: AST.FuncDecl): void {
@@ -14992,6 +15009,22 @@ function mismatch(types: ResolvedType[], other = 'cast one side explicitly'): st
   const numbers = types.every(t => isNumeric(t) || isLiteralType(t))
   const fix = numbers ? 'write a cast, as in x as T' : other
   return `${typeNames(types.map(t => typeToString(t)))} (${fix})`
+}
+
+// The first ranged integer among the values a type is held as in registers:
+// itself, a field of a struct or a tuple, an element of a [N]T. Not one
+// behind a pointer or a slice.
+function rangedInRegisters(t: ResolvedType): PrimitiveRT | null {
+  const u = unwrap(t)
+  if (u.kind === 'primitive') return u.max !== undefined ? u : null
+  if (u.kind === 'tuple') {
+    for (const f of u.fields) {
+      const found = rangedInRegisters(f.type)
+      if (found) return found
+    }
+    return null
+  }
+  return u.kind === 'array' && isValueArray(u) ? rangedInRegisters(u.element) : null
 }
 
 // A name for a ranged integer is the range it names: without it, the type.

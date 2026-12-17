@@ -99,7 +99,7 @@ export func const_idx() -> u32 {
   return buf[3]
 }
 
-export func ranged(i: u32#(buf.len)) {
+func ranged(i: u32#(buf.len)) {
   let p = &buf[i]                   // a ranged index: a plain *mut u8 too
   p.* = 1
 }

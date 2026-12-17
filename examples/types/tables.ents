@@ -25,7 +25,7 @@ func total(xs: []i32) -> (t: i32) {
 }
 
 // Both indexes known to be in range: no check at run time.
-export func cell(i: u32#2, j: u32#3) -> i32 => grid[i][j]
+func cell(i: u32#2, j: u32#3) -> i32 => grid[i][j]
 
 // A row index only known at run time is resolved where the row's address is
 // taken.
@@ -34,7 +34,7 @@ export func row_sum(i: u32) -> i32 => if let r = &grid[i] { sum(r) } else { -1 }
 // A slice's rows are checked against its length. ?? and if let resolve the
 // index they are given: in rows[i][j] ?? 0 the row index would be unchecked,
 // so that is an error, and the row is resolved first.
-export func slice_cell(i: u32, j: u32#2) -> i32 => if let r = &rows[i] { r[j] } else { -1 }
+func slice_cell(i: u32, j: u32#2) -> i32 => if let r = &rows[i] { r[j] } else { -1 }
 
 test "a cell is read in place" {
   assert cell(0, 0) == 7

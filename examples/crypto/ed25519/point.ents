@@ -4,7 +4,8 @@
 // A point is held in extended coordinates (X, Y, Z, T), with x = X/Z,
 // y = Y/Z and x y = T/Z, in which points add and double without an inversion.
 // The operations work on a buffer of six points that the caller owns, and
-// name each point by its slot. They read only the fields they use. An
+// name each point by its slot, a u32 that each checks is below slots: a
+// host's caller keeps no range. They read only the fields they use. An
 // addition, a doubling or a negation reads its operands before it writes the
 // result, so the result may go to an operand's slot.
 
@@ -39,7 +40,8 @@ func identity() -> Point => (fe_zero(), fe_one(), fe_one(), fe_zero())
 
 // === Doubling and addition (Hisil, Wong, Carter and Dawson 2008, for a = -1) ===
 
-export func point_double(buf: *mut [slots]Point, out: u32#slots, p: u32#slots) {
+export func point_double(buf: *mut [slots]Point, out: u32, p: u32) {
+  return when out >= slots || p >= slots
   // Field by field: `let (x:, y:, z:) = buf[p]` would load t as well, since a
   // pattern takes the whole value apart (reference 6.5)
   let x = buf[p].x
@@ -57,7 +59,8 @@ export func point_double(buf: *mut [slots]Point, out: u32#slots, p: u32#slots) {
   buf[out] = (fe_mul(e, f), fe_mul(g, h), fe_mul(f, g), fe_mul(e, h))
 }
 
-export func point_add(buf: *mut [slots]Point, out: u32#slots, p: u32#slots, q: u32#slots) {
+export func point_add(buf: *mut [slots]Point, out: u32, p: u32, q: u32) {
+  return when out >= slots || p >= slots || q >= slots
   let (x: x1, y: y1, z: z1, t: t1) = buf[p]
   let (x: x2, y: y2, z: z2, t: t2) = buf[q]
   let a = fe_mul(x1, x2)
@@ -74,13 +77,15 @@ export func point_add(buf: *mut [slots]Point, out: u32#slots, p: u32#slots, q: u
   buf[out] = (fe_mul(e, f), fe_mul(g, h), fe_mul(f, g), fe_mul(e, h))
 }
 
-export func point_neg(buf: *mut [slots]Point, out: u32#slots, p: u32#slots) {
+export func point_neg(buf: *mut [slots]Point, out: u32, p: u32) {
+  return when out >= slots || p >= slots
   let (x:, y:, z:, t:) = buf[p]
   buf[out] = (fe_sub(fe_zero(), x), y, z, fe_sub(fe_zero(), t))
 }
 
 // x1/z1 == x2/z2 and y1/z1 == y2/z2, multiplied out
-export func point_eq(buf: *[slots]Point, p: u32#slots, q: u32#slots) -> bool {
+export func point_eq(buf: *[slots]Point, p: u32, q: u32) -> bool {
+  return false when p >= slots || q >= slots
   let x1 = buf[p].x
   let y1 = buf[p].y
   let z1 = buf[p].z
@@ -110,7 +115,8 @@ func base_y() -> Fe => (
   0x6666666666666
 )
 
-export func pt_set_base(buf: *mut [slots]Point, i: u32#slots) {
+export func pt_set_base(buf: *mut [slots]Point, i: u32) {
+  return when i >= slots
   buf[i] = (base_x(), base_y(), fe_one(), fe_carry(fe_mul(base_x(), base_y())))
 }
 
@@ -118,7 +124,8 @@ export func pt_set_base(buf: *mut [slots]Point, i: u32#slots) {
 
 // out = scalar times the point in slot base, by doubling and adding from the
 // top bit down. scalar is 32 bytes, little-endian. out is any slot but base.
-export func scalar_mult(buf: *mut [slots]Point, out: u32#slots, base: u32#slots, scalar: *[32]u8) {
+export func scalar_mult(buf: *mut [slots]Point, out: u32, base: u32, scalar: *[32]u8) {
+  return when out >= slots || base >= slots
   buf[out] = identity()
   for i in scalar.len {
     // The bytes from the last down: i is below 32, so the & changes nothing,
@@ -155,7 +162,8 @@ export func fe_frombytes(s: *[32]u8) -> Fe => (
 )
 
 // A point is encoded as its y, with the low bit of x in bit 255
-export func point_encode(out: *mut [32]u8, buf: *[slots]Point, i: u32#slots) {
+export func point_encode(out: *mut [32]u8, buf: *[slots]Point, i: u32) {
+  return when i >= slots
   let x = buf[i].x
   let y = buf[i].y
   let zinv = fe_inv(buf[i].z)
@@ -170,7 +178,8 @@ export func point_encode(out: *mut [32]u8, buf: *[slots]Point, i: u32#slots) {
 // 5.1.3 does. That is stricter than OpenSSL, which accepts some
 // non-canonical encodings of a public key (a y from p up): a signature such
 // a key checks there is refused here.
-export func point_decode(buf: *mut [slots]Point, i: u32#slots, encoded: *[32]u8) -> bool {
+export func point_decode(buf: *mut [slots]Point, i: u32, encoded: *[32]u8) -> bool {
+  return false when i >= slots
   let x_sign = encoded[31] >> 7
   let y = fe_frombytes(encoded)
   // y is below p, whose limbs are 2^51 - 19 and then four of 2^51 - 1: the 19

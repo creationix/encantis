@@ -123,8 +123,10 @@ describe('zero cost: each instance is the function written by hand for its numbe
       'bits',
       '"set_bit" func set_bit(comptime w: u32, b: *mut [w]u32, i: u32#(w * 32))\n  "has_bit" func has_bit(comptime w: u32, b: *[w]u32, i: u32#(w * 32)) -> bool',
       'data mine = mut [0:u32; 2]\nexport func a(k: u32) -> bool {\n  mine.set_bit(k & 63)\n  return mine.has_bit(k & 63)\n}\n',
-      ['"set_bit_2" func set_bit_2(b: *mut [2]u32, i: u32#64)\n  "has_bit_2" func has_bit_2(b: *[2]u32, i: u32#64) -> bool',
-        'export func set_bit_2(b: *mut [2]u32, i: u32#64) {\n  b[i >> 5] |= 1:u32 << (i & 31)\n}\nexport func has_bit_2(b: *[2]u32, i: u32#64) -> bool => ((b[i >> 5] >> (i & 31)) & 1) == 1\n',
+      // An export takes no range (the host keeps none), so the hand-written
+      // twins take a u32 and cast it: the same wasm as the instances'.
+      ['"set_bit_2" func set_bit_2(b: *mut [2]u32, i: u32)\n  "has_bit_2" func has_bit_2(b: *[2]u32, i: u32) -> bool',
+        'export func set_bit_2(b: *mut [2]u32, i: u32) {\n  b[(i as u32#64) >> 5] |= 1:u32 << (i & 31)\n}\nexport func has_bit_2(b: *[2]u32, i: u32) -> bool => ((b[(i as u32#64) >> 5] >> (i & 31)) & 1) == 1\n',
         'data mine = mut [0:u32; 2]\nexport func a(k: u32) -> bool {\n  set_bit_2(mine, k & 63)\n  return has_bit_2(mine, k & 63)\n}\n'],
     ],
     [
@@ -509,8 +511,8 @@ describe('lengths and bounds in hand-written code', () => {
   })
 
   test('a def sizes a type, and the type has the number in it', async () => {
-    const generic = 'def size = 64\ndef k = 2\ndata buf = mut [0:u8; size]\nexport func f(i: u32#size) -> u8 => buf[i]\nexport func g(p: *[k * 2]u32) -> u32 => p.len\n'
-    const byHand = 'def size = 64\ndef k = 2\ndata buf = mut [0:u8; 64]\nexport func f(i: u32#64) -> u8 => buf[i]\nexport func g(p: *[4]u32) -> u32 => p.len\n'
+    const generic = 'def size = 64\ndef k = 2\ndata buf = mut [0:u8; size]\nexport func f(i: u32) -> u8 => buf[i as u32#size]\nexport func g(p: *[k * 2]u32) -> u32 => p.len\n'
+    const byHand = 'def size = 64\ndef k = 2\ndata buf = mut [0:u8; 64]\nexport func f(i: u32) -> u8 => buf[i as u32#64]\nexport func g(p: *[4]u32) -> u32 => p.len\n'
     await expectSameWasm(generic, byHand)
   })
 
@@ -523,12 +525,12 @@ describe('lengths and bounds in hand-written code', () => {
 
   test('a typed constant is what it is in any expression', async () => {
     expect(errorsOf('export func f(p: *[300:u8]u8) -> u32 => p.len')).toEqual(['cannot assign int(300) to u8'])
-    await expectSameWasm('def m = ~0:u8\nexport func a(p: *[m]u8) -> u32 => p.len\nexport func b(i: u32#(~0:u8)) -> u32 => i\n', 'export func a(p: *[255]u8) -> u32 => p.len\nexport func b(i: u32#255) -> u32 => i\n')
+    await expectSameWasm('def m = ~0:u8\nexport func a(p: *[m]u8) -> u32 => p.len\nexport func b(i: u32) -> u32 => i as u32#(~0:u8)\n', 'export func a(p: *[255]u8) -> u32 => p.len\nexport func b(i: u32) -> u32 => i as u32#255\n')
     expect(instancesOf('func len(comptime n: u32, p: *[n]u8) -> u32 => n\ndef m = ~0:u8\nexport func e(p: *[m]u8) -> u32 => len(~0:u8, p) + len(p)')).toEqual(['len<255>'])
   })
 
   test('an array of arrays is nested behind a pointer too, and a table of row pointers is not', () => {
-    expect(errorsOf('export func f(t: *[65536]*[65537]u8, i: u32#65536) -> u32 => t[i].len\nfunc tr(comptime n: u32, comptime T: type, t: *[n]T) -> u32 => t.len\nexport func g(t: *[65536]*[65537]u8) -> u32 => tr(t)')).toEqual([])
+    expect(errorsOf('export func f(t: *[65536]*[65537]u8, i: u32) -> u32 => t[i as u32#65536].len\nfunc tr(comptime n: u32, comptime T: type, t: *[n]T) -> u32 => t.len\nexport func g(t: *[65536]*[65537]u8) -> u32 => tr(t)')).toEqual([])
     expect(errorsOf('export func f(t: *[65536][65537]u8) -> u32 => t.len')).toEqual([
       'array [65536][65537]u8 is too large: 4295032832 bytes, more than the 4294967295 a 32-bit memory addresses',
     ])

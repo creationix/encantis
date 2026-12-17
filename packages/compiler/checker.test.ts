@@ -4754,6 +4754,25 @@ describe('typed constants give a range (#194)', () => {
     expect(errs('func f(x: u64#18446744073709551616) -> u64 => x')).toEqual([])
   })
 
+  test('a value the host gives, an export\'s parameter or an import\'s result, can\'t be ranged', () => {
+    const param = (t: string) => `an export's parameter can't be ranged: the host doesn't keep the range of ${t}; take a ${t.split('#')[0]} and narrow it`
+    const result = (t: string) => `an import's result can't be ranged: the host doesn't keep the range of ${t}; take a ${t.split('#')[0]} and narrow it`
+    expect(errs('export func e(x: u32#256) -> u8 => x')).toEqual([param('u32#256')])
+    expect(errs('type P = (x: u32, y: u32#8)\nexport func f(p: P) -> u32 => p.x')).toEqual([param('u32#8')])
+    expect(errs('export func f(t: (u32, u8#4)) -> u32 => t.0')).toEqual([param('u8#4')])
+    expect(errs('export func f(v: [2]u32#4) -> u32 => v[0]')).toEqual([param('u32#4')])
+    expect(errs('import "env" (\n  "get" func get() -> u32#256\n)\nexport func f() -> u32 => get()')).toEqual([result('u32#256')])
+    expect(errs('import "env" (\n  "get" func get() -> (a: u32, b: u8#4)\n)\nexport func f() -> u32 => get().a')).toEqual([result('u8#4')])
+    // An export's result and an import's parameter are what Encantis gives
+    expect(errs('export func f(x: u32) -> u32#16 => x & 15')).toEqual([])
+    expect(errs('import "env" (\n  "put" func put(x: u32#256)\n)\nexport func f(x: u32) { put(x & 255) }')).toEqual([])
+    // Memory behind a pointer the host writes as it likes anyway; a function
+    // that isn't exported, and a generic, which the host never sees, keep it
+    expect(errs('export func f(p: *(y: u32#8)) -> u32 => p.y')).toEqual([])
+    expect(errs('func f(x: u32#256) -> u8 => x\nexport func g() -> u8 => f(3)')).toEqual([])
+    expect(errs('export func f(comptime n: u32, x: u32#n) -> u32 => x')).toEqual([])
+  })
+
   test('members agree by widening: a range never makes the agreed type narrower', () => {
     const typeOf = (params: string, value: string) => {
       const source = `func f(${params}) {\n  let v = ${value}\n}`

@@ -637,9 +637,9 @@ func cells(comptime k: u32, comptime T: type, m: *[2][k]T) -> u32 {
   return n * sizeof([k]T)
 }
 
-export func a(i: u32#2, j: u32#3) -> i32 => cell(i32, grid, i, j)
-export func b(i: u32#2, j: u32#3, v: u8) {
-  put(board, i, j, v)
+export func a(i: u32, j: u32) -> i32 => cell(i32, grid, i as u32#2, j as u32#3)
+export func b(i: u32, j: u32, v: u8) {
+  put(board, i as u32#2, j as u32#3, v)
 }
 export func c(i: u32) -> *[3]i32 => row(grid, i)
 export func d() -> u32 => cells(grid)
@@ -671,9 +671,9 @@ func cells_i32x3(m: *[2][3]i32) -> u32 {
   return n * sizeof([3]i32)
 }
 
-export func a(i: u32#2, j: u32#3) -> i32 => cell_i32(grid, i, j)
-export func b(i: u32#2, j: u32#3, v: u8) {
-  put_u8(board, i, j, v)
+export func a(i: u32, j: u32) -> i32 => cell_i32(grid, i as u32#2, j as u32#3)
+export func b(i: u32, j: u32, v: u8) {
+  put_u8(board, i as u32#2, j as u32#3, v)
 }
 export func c(i: u32) -> *[3]i32 => row_i32x3(grid, i)
 export func d() -> u32 => cells_i32x3(grid)
@@ -693,7 +693,7 @@ func sum(comptime T: num, s: [][2]T) -> T {
   return t
 }
 
-export func e(i: u32, j: u32#2) -> i32 => at(rows, i, j)
+export func e(i: u32, j: u32) -> i32 => at(rows, i, j as u32#2)
 export func f() -> i32 => sum(rows)
 
 test "a slice of rows in a generic" {
@@ -715,7 +715,7 @@ func sum_i32x2(s: [][2]i32) -> i32 {
   return t
 }
 
-export func e(i: u32, j: u32#2) -> i32 => at_i32(rows, i, j)
+export func e(i: u32, j: u32) -> i32 => at_i32(rows, i, j as u32#2)
 export func f() -> i32 => sum_i32x2(rows)
 ```
 
@@ -1405,7 +1405,7 @@ func twice(comptime T: num, x: T) -> T => x + x
 func same(comptime T: eq, a: T, b: T) -> bool => a == b
 
 export func f(a: Pt, b: Pt) -> Pt => max(a, b)
-export func g(a: u32#8) -> u32#8 => twice(u32#8, a)
+func g(a: u32#8) -> u32#8 => twice(u32#8, a)
 export func h(a: u128) -> u128 => twice(a)
 export func k(a: bool) -> bool => max(a, a)
 export func m(a: (u32, u32)) -> bool => same(a, a)
@@ -1478,7 +1478,7 @@ enum Color { Red, Green }
 func same(comptime T: eq, a: T, b: T) -> bool => a == b
 func less(comptime T: ord, a: T, b: T) -> bool => a < b
 
-export func f(p: *u8, s: []u8, o: ?*u8, c: Color, b: bool, w: u128, r: u32#8, m: [*]u8) -> bool {
+func f(p: *u8, s: []u8, o: ?*u8, c: Color, b: bool, w: u128, r: u32#8, m: [*]u8) -> bool {
   return same(p, p) && same(s, s) && same(o, o) && same(c, c) && same(b, b) && same(w, w) && same(r, r)
     && less(w, w) && less(r, r) && less(m, m) && less(1.5:f32, 2.5)
 }
@@ -3574,10 +3574,10 @@ A `def` sizes a type, also one declared after it, and a length is any constant: 
 ```ents
 def size = 64
 
-export func f(p: *mut [size]u8, i: u32#size) -> u8 => p[i]
+func f(p: *mut [size]u8, i: u32#size) -> u8 => p[i]
 export func g(p: *[k * 2]u8) -> u32 => p.len
 export func h(p: *[0x10]u8) -> u32 => p.len
-export func j(p: *[sizeof(u64) * 4]u8, i: u32#(k + 1)) -> u8 => p[i]
+func j(p: *[sizeof(u64) * 4]u8, i: u32#(k + 1)) -> u8 => p[i]
 
 def k = 4
 ```
@@ -3587,13 +3587,13 @@ A typed constant is what it is in any expression, in a length too: `~0:u8` is 25
 ```ents
 def m = ~0:u8
 
-export func f(p: *[m]u8, i: u32#(~0:u8)) -> u32 => p.len + i
-export func g(t: *[65536]*[65537]u8, i: u32#65536) -> u32 => t[i].len
+export func f(p: *[m]u8, i: u32) -> u32 => p.len + (i as u32#(~0:u8))
+export func g(t: *[65536]*[65537]u8, i: u32) -> u32 => t[i as u32#65536].len
 ```
 
 ```ents same-wasm
-export func f(p: *[255]u8, i: u32#255) -> u32 => p.len + i
-export func g(t: *[65536]*[65537]u8, i: u32#65536) -> u32 => t[i].len
+export func f(p: *[255]u8, i: u32) -> u32 => p.len + (i as u32#255)
+export func g(t: *[65536]*[65537]u8, i: u32) -> u32 => t[i as u32#65536].len
 ```
 
 `-n` is the negative number, as `-k` is where `def k = 3` puts 3 for `k`.
