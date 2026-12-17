@@ -59,7 +59,7 @@ These hold today and are not up for change here. They are the constraints any de
 1. **Every function signature is written.** Exports become wasm signatures, so a function's parameter and result types are part of its ABI, and today every function declares them. Inference is needed *inside* function bodies.
 2. **Zero cost, little magic** (CLAUDE.md). A type exists only at compile time. Generics are monomorphized: each instance is the function written by hand, byte for byte. No type information exists at run time, and there are no vtables or boxing.
 3. **Widening without casts.** A `u8` is used as a `u32`, an `i32` as an `f64`, a `*mut T` as a `*T`, a `*T` as a `?*T`, and a `*[4]u8` as a `[]u8`. Anything that loses information needs `as`.
-4. **Untyped constants are exact.** `255` is a `u8` and `256` is not. `16777217` is not an `f32`, and constants never overflow.
+4. **Untyped constants are exact.** `255` is a `u8` and `256` is not. `16777217` is not an `f32`, and untyped constants never overflow (an operator of typed literals is computed in their type and wraps, §5.21).
 5. **Compile-time parameters**, `comptime T: type`, `comptime n: u32` and `comptime f: (T, T) -> bool`, put values into types: `[n]T`, `u32#n`, `*[a + b]u8`.
 6. **Ranged integers**, such as `u32#8`, prove indexes in bounds with no run-time check.
 7. **Flow facts:** `if let` resolves an optional, `x < 12` narrows a range, and an assignment ends narrowing.
@@ -956,6 +956,17 @@ This replaces "a plain pointer is never 0" (§9 rule 5).
 - **Destinations only widen.** An assignment, an argument, a return and a field widen what they are given and never change how it was computed: `func f(a: u8, b: u8) -> u32 => a + b` adds as `u8`. A cast converts the value its operand has.
 - **Constants are exact, as Go's.** A constant expression is evaluated exactly, as one value, integer division staying integer, and only that value has to fit. Among operands it joins as the narrowest type that holds its value: one that fits the others adds nothing (`x + 1` with a `u8` is a `u8`), and one that does not widens the join (`x < 300` compares as `u16`s, `if p { x } else { -1 }` is an `i16`). At a destination it has to fit: `let x: u8 = 300` is an error. With nothing typed it is an `i32` (an `i64` or `u64` where needed) or an `f64`. `let n = 1` is an `i32` variable, fixed where it is declared; `def` is the name for a constant with no type.
 - **A generic's type parameter** is the join of the arguments given for it, and the default where they are all constants.
+
+**Settled with the implementation (2026-12-16):**
+
+- **Widen the join.** A constant that the typed operand does not hold widens the join rather than being an error as in Go (`m_u8 * 256` is a `u16`, `x_u8 < 300` a `u16` comparison, `min(x_u16, -100)` an `i32`): on 10,000 fuzzed programs Go's error refused 869 that the join accepts, at about the same rate of surprising results.
+- **`abs`, `min` and `max` of constants fold,** the method form too: `def k = (7).abs()` and `def k = min(3, 7)` are constants. A generic call of constants (`id(1)`) stays a call, an `i32`.
+- **No bit patterns.** `~7` is exactly -8, so `x_u32 & ~7` joins at `i64`; a mask is a typed literal, `~7:u32` (`~(7:u32)`, 0xfffffff8), and `~0:u8` is 255. `x_u64 & ~0xff` has no join. A constant's steps are never checked, only its value; no "complement beside an unsigned value" rule remains.
+- **A shift in a constant** is exact, and with no width of its own: each count in it has to be below 64, the widest a constant with no type is. `60 >> 34` is 0 whatever it is given to, `1 << 40` in a `let` is the `i64` 2^40, and `1 >> 300` is an error. A constant zero divisor is an error.
+- **Typed operands wrap, typed literals too.** `200:u8 + 100:u8` is 44 and `255:u8 + 1` is 0; only an untyped constant is exact.
+- **An `if` of constants is no constant.** Its branches join at their defaults, so `if p { 1 } else { 2 }` is an `i32`, and `-> u32 => if p { 1 } else { 0 }` is an error: annotate one branch. A number type given to an `if` is not pushed into its branches (a non-numeric one still is: `none`, an array or string literal laid out for a slice); a branch with no value where a number is wanted is `cannot assign () to i32`.
+- **A `let` of a ranged value** (`let i = x & 15`) is a variable of the plain type, `u32`, and the range holds as a narrowing from the `let` up to the variable's first assignment, as a comparison's does; a typed `let` narrows the same way. A variable declared with a ranged type keeps it.
+- **A tuple literal's field is the element:** `(1, a).0` is the constant 1. A comptime value parameter stays an untyped constant in its instance.
 
 **Why:**
 

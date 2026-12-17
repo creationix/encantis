@@ -317,35 +317,108 @@ mismatched operands for '+': i32 and int(5000000000)
 mismatched operands for '+': u64 and int(-1)
 ```
 
-A `~` of a constant is exact, a negative number: `~0` is -1, which no unsigned type holds. Beside an unsigned value under `&`, `|` or `^` it is that type's bit pattern. A rotation of constants is no constant: it is an `i32` rotation.
+A `~` of a constant is exact, a negative number: `~0` is -1 and `~7` is -8, which no unsigned type holds, and beside an unsigned value it widens the join as any negative constant does. A mask is a typed literal, whose `~` is of its type: `~7:u32` is `~(7:u32)`, 0xfffffff8, and `~0:u8` is 255. A rotation of constants is no constant: it is an `i32` rotation.
 
 ```ents
-func align(n: u32) -> u32 => (n + 7) & ~7
+func align(n: u32) -> u32 => (n + 7) & ~7:u32
 func minus_one() -> i8 {
   let m: i8 = ~0
   return m
 }
+func all(x: u8) -> u8 => x | ~0:u8
 func turned() -> i32 => 1 <<< 1
+
+test "a mask is typed" {
+  assert align(9) == 16
+  assert minus_one() == -1
+  assert all(3) == 255
+  assert turned() == 2
+}
 ```
 
 ```ents
 func a(x: u32) -> u32 => x & -8
-func b() -> u8 {
+func b(x: u32) -> u32 => x & ~7
+func c(x: u64) -> u64 => x & ~0xff
+func d() -> u8 {
   let m: u8 = ~300
   return m
 }
-func c() -> u64 {
+func e() -> u64 {
   let m: u64 = ~0
   return m
 }
-func d() -> u8 => 1 <<< 1
+func f() -> u8 => 1 <<< 1
 ```
 
 ```errors
 cannot assign i64 to u32
+cannot assign i64 to u32
+mismatched operands for '&': u64 and int(-256)
 cannot assign int(-301) to u8
 cannot assign int(-1) to u64
 cannot assign i32 to u8
+```
+
+Operands decide alone: a constant inline joins by its value, while a variable that holds the same constant is an `i32`, and a generic call of constants is a call, of `i32`s. `abs`, `min` and `max` of constants are constants, also in a `def` and in the method form. A shift of constants is exact and only its value has to fit: `1 << 40` is 2^40, an `i64` where nothing types it, while a count in a variable makes an `i32` shift, which wasm takes modulo 32.
+
+<!-- spec:begin compile -->
+
+```ents
+def k1 = (7).abs()
+def k2 = min(3, 7)
+
+func id(comptime T: type, x: T) -> T => x
+
+func wraps(a: u8) -> u32 => a * 300             // a u16 product: 255 * 300 wraps to 10964
+func inline(a: u8) -> u32 => a * 300
+func less(d: u32) -> u32 => d - 1               // a u32: 1 adds nothing
+func one() -> u8 { return abs(1) }              // a constant: 1 fits a u8
+func big() -> i64 {
+  let k = 1 << 40                               // the exact constant 2^40, an i64
+  return k
+}
+func masked() -> i32 {
+  let k = 40
+  return 1 << k                                 // an i32 shift by 40, taken modulo 32
+}
+func pick(p: bool) -> u32 => if p { 1:u32 } else { 0 }
+func clear(x: u32) -> u32 => x & ~7:u32
+
+test "operands decide" {
+  assert wraps(255) == 10964
+  assert inline(255) == 10964
+  assert less(5) == 4
+  assert one() == 1
+  assert big() == 1099511627776
+  assert masked() == 256
+  assert k1 == 7 && k2 == 3
+  assert pick(true) == 1 && pick(false) == 0
+  assert clear(15) == 8
+}
+```
+
+<!-- spec:end -->
+
+```ents
+func id(comptime T: type, x: T) -> T => x
+
+func held(a: u8) -> u32 {
+  let n = 300                                   // an i32
+  return a * n
+}
+func minus(d: u32) -> u32 => d + (-1)           // -1 widens the join to i64
+func generic() -> u8 { return id(1) }           // a call: an i32
+func pick(p: bool) -> u32 => if p { 1 } else { 0 }
+func clear(x: u32) -> u32 => x & ~7             // -8 widens the join to i64
+```
+
+```errors
+cannot assign i32 to u32
+cannot assign i64 to u32
+cannot assign i32 to u8
+cannot assign i32 to u32
+cannot assign i64 to u32
 ```
 
 `%`, the bitwise operators and the shifts are for integers. A bool isn't a number, and a number isn't a bool: conditions and the operands of `&&`, `||` and `!` are bools.
@@ -454,7 +527,7 @@ cannot assign i32 to f32
 cannot assign i64 to f64
 ```
 
-The branches of an `if` used as a value widen to one type: the declared one, or the join of their types, which a constant branch joins by its value. A branch that always exits needs no value.
+The branches of an `if` used as a value meet at the join of their types, as operands do, a constant branch joining by its value, and the `if` is a value of that type, which then widens where it goes like any value. A type given for the whole is not given to the branches. A branch that always exits needs no value; one that has none where a number is wanted is `()`.
 
 ```ents
 func a(c: bool, n: i32, x: f64) -> f64 => if c { n } else { x }
@@ -478,10 +551,10 @@ func b(c: bool, x: i32) -> i32 => if c { x } else { x = 2 }
 
 ```errors
 branches have different types: u64 and i32
-this branch has no value: expected i32
+cannot assign () to i32
 ```
 
-Branches that are all constants are a constant, typed by the place it is given to. With no type from there it takes the default that holds every branch: `i32`, or `i64` when any of them needs one. Each branch has to be a value of the type by itself. A 64-bit pattern past an `i64` (`18446744073709551615`) is one only where no branch is negative.
+An `if` whose branches are all constants is no constant: with nothing typed among them they join at their defaults, an `i32`, or an `i64` when one of them needs one, also where the `if` is given to a narrower type. A negative branch and one past an `i64` (`18446744073709551615`) have no join.
 
 ```ents
 func a(c: bool) -> i64 {
@@ -788,16 +861,27 @@ global mask: u8 = 0xF << 4
 global base: [*]u8 = table
 ```
 
-The value is the one the expression has in the types its parts have: `7 / 2` is the integer 3, 3.0 as an `f64` and 3 as an `i32`. A constant never overflows, so `200:u8 + 100:u8` is an error (300 is no `u8`), where the same sum of two `u8` variables would wrap.
+The value is the one the expression has in the types its parts have: `7 / 2` is the integer 3, 3.0 as an `f64` and 3 as an `i32`. A constant with no type is exact, and has to fit the global's type; an operator of typed operands, typed literals too, is computed in their type and wraps as at run time: `200:u8 + 100:u8` is 44.
+
+<!-- spec:begin compile -->
 
 ```ents
 global halves: f64 = 7 / 2
 global pairs: i32 = 7 / 2
 global bytes: i32 = 200:u8 + 55:u8
+global wrapped: i32 = 200:u8 + 100:u8
+global zero: u8 = 255:u8 + 1
+
+test "typed operands wrap" {
+  assert halves == 3.0 && pairs == 3 && bytes == 255
+  assert wrapped == 44 && zero == 0
+}
 ```
 
+<!-- spec:end -->
+
 ```ents
-global wrapped: i32 = 200:u8 + 100:u8
+global over: u8 = 200 + 100
 ```
 
 ```errors
@@ -829,7 +913,7 @@ global order: []i32 = (0 as [*]i32, 0)
 global view: []i32 = (table as [*]i32, 2:u32)
 global size: Size = Size(3, 2 + 2)
 global row: [2]i64 = [1 << 40, 5:i32]
-global total: u128 = 1 << 100
+global total: u128 = 1:u128 << 100
 
 func f(s: []i32) -> u32 {
   order = s
@@ -1861,13 +1945,13 @@ func f(x: u32, b: u8) {
 }
 ```
 
-The constant has to have a value of its own. An `if` or `match` of constants is typed like one but can be any of them, so it bounds nothing; a complement has all its high bits set, `~15` as a `u32` is 4294967280, so it bounds the result to that.
+The constant has to have a value of its own. An `if` of constants is no constant, so it bounds nothing; a typed mask has all its high bits set, `~15:u32` is 4294967280, so it bounds the result to that.
 
 ```ents
 data buf = mut [0:u8; 16]
 
 func a(x: u32, wide: bool) { buf[x >> (if wide { 1 } else { 28 })] = 1 }
-func b(x: u32) { buf[x & ~15] = 2 }
+func b(x: u32) { buf[x & ~15:u32] = 2 }
 ```
 
 ```errors
@@ -1875,7 +1959,7 @@ writing to an element needs an index known to be in range
 index type u32#4294967281 may exceed *mut [16]u8 bounds
 ```
 
-A constant shift count has to be below the width of the type shifted: `x >> 32` and `x >> 60` on a `u32` are errors, and say nothing more. Two constants shift exactly, with no width in it: `16 >> 32` is 0. A count known only at run time is taken modulo the width, so it bounds nothing; `x >> 28` bounds `x` to 16 values.
+A constant shift count has to be below the width of the type shifted: `x >> 32` and `x >> 60` on a `u32` are errors, and say nothing more. Two constants shift exactly, with no width of their own: the count only has to be below 64, so `65535 >> 32` and `16 >> 32` are the constant 0, an index as any other. A count known only at run time is taken modulo the width, so it bounds nothing; `x >> 28` bounds `x` to 16 values.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -2705,8 +2789,8 @@ func capped(i: u32#4) -> u8 => table[min(i, last)]
 ```ents
 data table = [10:u8, 20, 30, 40]
 
-func f(i: u32#4, far: bool) -> u8 => table[max(i, if far { 100 } else { 1 })]
-func g(i: u32#4, far: bool) -> u8 => table[max(if far { 1 } else { 100 }, i)]
+func f(i: u32#4, far: bool) -> u8 => table[max(i, if far { 100:u32 } else { 1 })]
+func g(i: u32#4, far: bool) -> u8 => table[max(if far { 1:u32 } else { 100 }, i)]
 func h(i: u32#4, j: u32#4, far: bool) -> u8 => table[max(i, if far { j } else { 9 })]
 ```
 
@@ -2716,7 +2800,7 @@ runtime index on *[4]u8 requires 'if let' or '??'
 runtime index on *[4]u8 requires 'if let' or '??'
 ```
 
-An `if` operand has the type its branches widen to, like any `if`, and then widens to the other operand's as a whole. One of constants alone takes the other operand's type, branch by branch.
+An `if` operand has the join of its branches as its type, like any `if`, and meets the other operand as a whole. One of constants alone is an `i32`, or an `i64` where a branch needs one, and joins as such: `max(x, if c { 1 } else { 2 })` with `x: u32` is an `i64`.
 
 ```ents
 func mirror(x: i64, flip: bool) -> i64 => max(x, if flip { 0 - x } else { x })
@@ -2724,7 +2808,7 @@ func stepped(x: i64, k: i32) -> i64 => max(x, if k == 0 { x + 1 } else { 5 })
 func widened(x: i64, a: i32, small: bool) -> i64 => max(x, if small { a } else { 5 })
 ```
 
-A branch can have statements before its value. A `let` among them is declared once, also where the operand is checked a second time to give its constants the other operand's type.
+A branch can have statements before its value, and a `let` among them is declared once.
 
 ```ents
 func floored(x: i64, strict: bool) -> i64 => max(x, if strict {
@@ -3583,7 +3667,7 @@ func pick(t: []u32) -> u32 => if let v = t[0] { v }
   elif let v = t[199] { v + 199 }
   else { 9999 }
 
-func twice(d: u32) -> u32 => if d == 0 { 0 }
+func twice(d: u32) -> u32 => if d == 0 { 0:u32 }
   elif d == 1 { 2 }
   elif d == 2 { 4 }
   elif d == 3 { 6 }

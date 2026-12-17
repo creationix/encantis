@@ -133,7 +133,7 @@ import "./sha512" (
 
 - **Forgetting `export memory`** — if your wasm needs host-accessible memory, export it.
 - **Mixed-width arithmetic** — `u32 * u64` widens to u64. If you need u32 result, cast explicitly.
-- **Expecting the destination to type an expression** — an operator's type comes from its operands only: `a + b` with two `u8`s is a `u8` sum, and wraps, also in a `-> u32` function (write `a:u32 + b`). `let i = 0` is an `i32` whatever it is used with later (write `let i: u32 = 0`), and `1 << n` is an `i32` shift (write `1:u32 << n`).
+- **Expecting the destination to type an expression** — an operator's type comes from its operands only: `a + b` with two `u8`s is a `u8` sum, and wraps, also in a `-> u32` function (write `a:u32 + b`). `let i = 0` is an `i32` whatever it is used with later (write `let i: u32 = 0`), and `1 << n` is an `i32` shift (write `1:u32 << n`). An `if` of constants is an `i32` too: `-> u32 => if p { 1 } else { 0 }` is an error (write `1:u32`). `~7` is the number -8, no bit pattern: `x & ~7` on a `u32` is an `i64`, so write the mask typed, `x & ~7:u32`.
 - **`def` vs `data`** — `def` is a compile-time constant with no memory (`def size = 64`). `data buf = mut [0:u8; 64]` reserves memory and names a pointer to it.
 - **Named returns** — `func foo() -> (result: u32) { result = 42 }` — `result` is a local you assign to. Bare `return` pushes it automatically.
 - **Lifting a helper or writing a lambda** — there are no lambdas, but a function declared in a body shares the variables of the function around it: `func closer(a: i32, b: i32) -> bool => abs(a - c) < abs(b - c)` then `xs.sort(closer)` with lib/sort. It costs what the lifted helper with extra parameters would, so no need to pass `c` by hand or move it to a global.
