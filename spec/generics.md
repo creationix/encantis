@@ -493,6 +493,46 @@ export func a(xs: []u16) -> u16 => at(xs, 2)
 export func b(xs: []u8) -> u8 => at(xs, u8, 2)
 ```
 
+The arguments given for one type parameter decide it together, at the join of their types, in whatever order they stand; constants add no type, and alone they give their default. Where the call goes decides nothing: `twice(a)` returned as a `u32` is `twice(u8, a)`.
+
+```ents
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func twice(comptime T: num, a: T) -> T => a + a
+func has(comptime T: eq, xs: []T, x: T) -> bool => xs.len > 0
+
+export func mixed(a: u8, b: u32) -> u32 => larger(a, b)
+export func signed(a: u8, b: i8) -> i16 => larger(b, a)
+export func real(a: u8, y: f32) -> f32 => larger(a, y)
+export func method(a: u8, b: u32) -> u32 => a.larger(b)
+export func plain() -> i32 => larger(1, 2)
+export func float() -> f64 => larger(1, 2.5)
+export func wraps(a: u8) -> u32 => twice(a)
+export func held(xs: []u64, a: u8) -> bool => has(xs, a)
+
+test "the arguments for a type parameter join" {
+  assert mixed(200, 100000) == 100000 && method(200, 100000) == 100000
+  assert signed(200, -1) == 200
+  assert real(3, 2.5) == 3.0
+  assert plain() == 2 && float() == 2.5
+  assert wraps(200) == 144
+}
+```
+
+```ents same-wasm
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func twice(comptime T: num, a: T) -> T => a + a
+func has(comptime T: eq, xs: []T, x: T) -> bool => xs.len > 0
+
+export func mixed(a: u8, b: u32) -> u32 => larger(u32, a, b)
+export func signed(a: u8, b: i8) -> i16 => larger(i16, b, a)
+export func real(a: u8, y: f32) -> f32 => larger(f32, a, y)
+export func method(a: u8, b: u32) -> u32 => larger(u32, a, b)
+export func plain() -> i32 => larger(i32, 1, 2)
+export func float() -> f64 => larger(f64, 1, 2.5)
+export func wraps(a: u8) -> u32 => twice(u8, a)
+export func held(xs: []u64, a: u8) -> bool => has(u64, xs, a)
+```
+
 A tuple decides by its typed parts: here `i` decides `T` wherever it stands, also in a tuple inside the tuple, and the literals take the type `T` turns out to be. The literals by themselves decide nothing (see the errors below).
 
 ```ents
@@ -995,6 +1035,32 @@ export func f(u: Unit) { id(Unit, u) }
 type argument T of 'id' cannot be (): it has no values
 ```
 
+A constant among the arguments for a type parameter that the join of the others does not hold, and a call of constants alone, an `i32` one, given to a `u8`.
+
+```ents
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+
+func f(a: u8) -> u8 => max(a, 1000)
+func g() -> u8 => max(1, 2)
+```
+
+```errors
+argument 2: cannot assign int(1000) to u8
+cannot assign i32 to u8
+```
+
+A parameter that holds `T` in a shape decides it exactly: memory is not widened, so a wider argument for `T` itself is refused.
+
+```ents
+func has(comptime T: eq, xs: []T, x: T) -> bool => xs.len > 0
+
+func f(xs: []u8, n: u32) -> bool => has(xs, n)
+```
+
+```errors
+argument 2: cannot assign u32 to u8
+```
+
 Arguments for one type parameter whose types have no join.
 
 ```ents
@@ -1219,7 +1285,26 @@ integer '/' by zero: it traps where T is i8
 integer '/' by zero: it always traps
 ```
 
-A constant shifted by such a count has its count checked at the width its place gives it, in each instance: `1 << (16 as T)` is a `u32` where it is one.
+A constant shifted by such a count is an `i32` shift, as with any typed count, whatever it is given to: the constant's type is written.
+
+```ents
+func bit(comptime T: int, n: T) -> u32 => 1 << n
+```
+
+```errors
+cannot assign i32 to u32
+```
+
+```ents
+func bit(comptime T: int, n: T) -> u32 => 1:u32 << n
+func own(comptime T: int, n: T) -> T => (1 as T) << n
+
+export func a(n: u8) -> u32 => bit(n) + own(n)
+
+test "a constant shifted by a count of a type parameter" {
+  assert a(4) == 32
+}
+```
 
 An instance of a body refused for a number says it no more.
 
@@ -2850,7 +2935,7 @@ p.u32 - 1
 
 ### Accepted
 
-The receiver is the first argument that is not a comptime one. It decides the type parameters, type arguments are written after it, and calls chain from left to right.
+The receiver is the first argument that is not a comptime one. It decides the type parameters as an argument does, with the others given for them, type arguments are written after it, and calls chain from left to right.
 
 ```ents
 func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)

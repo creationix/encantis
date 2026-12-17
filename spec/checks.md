@@ -102,7 +102,7 @@ cannot assign (u32, u32) to (lo: u32, hi: u32, top: u32)
 
 ## Operands
 
-The two operands of an arithmetic, bitwise or comparison operator end up in one type: the narrower one widens to the other's. An integer widens to a wider integer that holds all its values, `f32` to `f64`, and an integer to a float whose mantissa holds it.
+The two operands of an arithmetic, bitwise or comparison operator meet at the join of their types, the narrowest type that holds every value of each, and that is the operator's type, whatever its result is given to. An integer widens to a wider integer that holds all its values, `f32` to `f64`, and an integer to a float whose mantissa holds it.
 
 ```ents
 func a(r: f64, n: i32) -> f64 => r * n
@@ -111,6 +111,120 @@ func c(x: u8, y: i16, z: i64) -> i64 => x + y + z
 func d(x: f32, y: f64) -> f64 => x / y
 func e(x: u32, y: i64) -> bool => x == y
 func f(x: f32, n: u16) -> f32 => x - n
+```
+
+Where neither type holds the other, the join is a third type: a `u8` and an `i8` meet at `i16`, a `u32` and an `i32` at `i64`, an `i32` and an `f32` at `f64`.
+
+```ents
+func a(x: u8, y: i8) -> i16 => x + y
+func b(x: u32, y: i32) -> i64 => x * y
+func c(x: u32, y: i32) -> bool => x < y
+func d(x: i32, y: f32) -> f64 => x + y
+func e(x: u8, y: i8) -> i16 => x & y
+func f(x: u8, y: i8) -> i16 => max(x, y)
+```
+
+```ents
+func a(x: u8, y: i8) -> u8 => x + y
+func b(x: u32, y: i32) -> u32 => x * y
+func d(x: i32, y: f32) -> f32 => x + y
+func f(x: u8, y: i8) -> i8 => min(x, y)
+```
+
+```errors
+cannot assign i16 to u8
+cannot assign i64 to u32
+cannot assign f64 to f32
+cannot assign i16 to i8
+```
+
+Where a value goes says nothing of how it is computed: a destination only widens. A sum of two `u8`s is a `u8` sum also where a `u32` is returned, a cast converts what its operand is, and a shift is of its left operand's type.
+
+```ents
+func sum(a: u8, b: u8) -> u32 => a + b
+func wide(a: u8, b: u8) -> u32 => a:u32 + b
+func ratio(a: u8, b: u8) -> f64 => (a / b) as f64
+func high(a: u8) -> u16 => a << 4
+
+test "an operator is computed in its operands' type" {
+  assert sum(200, 100) == 44
+  assert wide(200, 100) == 300
+  assert ratio(7, 2) == 3.0
+  assert high(0xff) == 0xf0
+}
+```
+
+A variable with no type written has the type of its value, a constant's being its default, fixed where it is declared: no later use or assignment changes it.
+
+```ents
+func narrow(x: u8) -> u8 => x
+
+func a(n: u32) -> u32 {
+  let i = 0
+  while i < n { i += 1 }
+  return i
+}
+
+func b(big: u64) -> u64 {
+  let v = 1
+  v = big
+  return 0
+}
+
+func c() -> u8 {
+  let n = 1
+  return narrow(n)
+}
+
+func d(x: u8, y: u16) -> u8 {
+  let v = x
+  v = y
+  return v
+}
+```
+
+```errors
+cannot assign i32 to u32
+cannot assign u64 to i32
+argument 1: cannot assign i32 to u8
+cannot assign u16 to u8
+```
+
+```ents
+def one = 1
+
+func narrow(x: u8) -> u8 => x
+
+func a(n: u32) -> u32 {
+  let i: u32 = 0
+  while i < n { i += one }
+  return i
+}
+
+func c() -> u8 => narrow(one)
+```
+
+A constant shifted by a count known only at run time is a shift in the constant's default type, an `i32` for `1 << n`.
+
+```ents
+func a(n: u32) -> u32 => 1 << n
+func b(n: u32) -> u64 {
+  let w: u64 = 1 << n
+  return w
+}
+func c(x: u64, n: u32) -> u64 => x | 1 << n
+```
+
+```errors
+cannot assign i32 to u32
+cannot assign i32 to u64
+mismatched operands for '|': u64 and i32
+```
+
+```ents
+func a(n: u32) -> u32 => 1:u32 << n
+func c(x: u64, n: u32) -> u64 => x | 1:u64 << n
+func d(n: u8) -> i32 => 1 << n
 ```
 
 Types with no join need a type written: a `u64` with a signed integer, or an integer too wide for any float.
@@ -127,7 +241,7 @@ mismatched operands for '==': i64 and f32
 mismatched operands for '*': i64 and f64
 ```
 
-A constant takes the type it's used as, and each literal has to fit by its own value. A float literal beside an integer makes the operation an `f64` one.
+A constant is computed exactly and takes the type of the operand beside it or of the place it is given to, where that type holds its value; it adds no type of its own. Each literal has to fit by its own value. A float literal beside an integer makes the operation an `f64` one.
 
 ```ents
 func a(x: f64) -> bool => x > 0
@@ -278,7 +392,7 @@ cannot assign i32 to f32
 cannot assign i64 to f64
 ```
 
-The branches of an `if` used as a value widen to one type: the declared one, or the widest branch. A branch that always exits needs no value.
+The branches of an `if` used as a value widen to one type: the declared one, or the join of their types, which a constant branch adds nothing to and has to fit. A branch that always exits needs no value.
 
 ```ents
 func a(c: bool, n: i32, x: f64) -> f64 => if c { n } else { x }
@@ -398,7 +512,7 @@ branches have different types: u64 and i32
 unknown identifier 'q'
 ```
 
-The elements of an array literal settle on a type the same way: each widens to the declared element type, or, without one, to the widest of them.
+The elements of an array literal meet at a type the same way: each widens to the declared element type, or, without one, to the join of their types.
 
 ```ents
 func a(m: u8, n: i32, big: i64, x: f32) -> i64 {
