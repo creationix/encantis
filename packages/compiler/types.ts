@@ -581,7 +581,8 @@ function constantFits(t: PrimitiveRT, s: ComptimeIntRT): boolean {
 // i32 where it holds each of them and each of their steps, else an i64, else
 // a u64. Where none of the three does it is an i64, which then refuses them.
 export function defaultInt(constants: ComptimeIntRT[]): PrimitiveRT {
-  const holds = (t: PrimitiveRT) => constants.every((c) => constantFits(t, c) && !stepOutside(t, c))
+  // (an if of constants is each of the values it can have)
+  const holds = (t: PrimitiveRT) => constants.every((c) => constantFits(t, c) && !stepOutside(t, c) && (c.values ?? []).every((v) => comptimeIntFits(v, t)))
   const [i32, i64, u64] = [primitive('i32'), primitive('i64'), primitive('u64')]
   return holds(i32) ? i32 : holds(i64) || !holds(u64) ? i64 : u64
 }
@@ -1335,12 +1336,19 @@ export function typeAssignable(target: ResolvedType, source: ResolvedType): bool
 // both. One of them where the other widens to it; for an unsigned and a
 // signed integer, the signed one that holds both (u8 and i8: i16, u32 and
 // i32: i64). Null where there is none: a u64 and a signed integer, or an
-// integer and a float that does not hold it (an i32 and an f32).
+// integer no float holds (an i64 and an f64).
 export function joinTypes(a: ResolvedType, b: ResolvedType): ResolvedType | null {
   if (typeAssignable(a, b)) return a
   if (typeAssignable(b, a)) return b
   const [x, y] = [unwrap(a), unwrap(b)]
-  if (x.kind !== 'primitive' || y.kind !== 'primitive' || !isInteger(x) || !isInteger(y) || isSigned(x) === isSigned(y)) return null
+  if (x.kind !== 'primitive' || y.kind !== 'primitive') return null
+  // An integer and a float: the narrowest float that holds the integer (an
+  // i32 and an f32: f64)
+  if (isFloat(x) !== isFloat(y)) {
+    const f64 = primitive('f64')
+    return isNumeric(x) && isNumeric(y) && typeAssignable(f64, isFloat(x) ? y : x) ? f64 : null
+  }
+  if (!isInteger(x) || !isInteger(y) || isSigned(x) === isSigned(y)) return null
   const [u, s] = isSigned(x) ? [y, x] : [x, y]
   const bits = Math.max(2 * (byteSize(u) ?? 8) * 8, (byteSize(s) ?? 8) * 8)
   return bits <= 64 ? primitive(`i${bits}` as PrimitiveName) : null

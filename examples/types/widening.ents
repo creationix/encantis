@@ -179,7 +179,7 @@ test "array literal elements widen to the element type" {
 
 // A trailing expression that supplies a named result widens to it.
 func named_result(c: bool, n: i32) -> (r: i64) {
-  if c { n } else { 5000000000 }
+  if c { n } else { 5000000000:i64 }
 }
 
 test "a trailing expression widens to the named result" {

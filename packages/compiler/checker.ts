@@ -7641,7 +7641,10 @@ class CheckContext {
             const named = ungrouped(side)
             if (named.kind === 'IdentExpr') this.worded.add(named)
           }
-          return this.constantFits(expr, this.inferBinary(expr))
+          // (one refused says nothing more)
+          const reported = this.errorsReported
+          const type = this.inferBinary(expr)
+          return this.errorsReported > reported ? type : this.constantFits(expr, type)
         }
 
       case 'UnaryExpr':
@@ -11111,7 +11114,8 @@ class CheckContext {
     // others'. A constant among them takes it, and is refused where it is
     // converted if it does not fit (joined).
     const { type, odd } = this.joined(types)
-    return { type, odd: odd ?? types.find((t) => !isComptimeNumber(unwrap(t)) && !typeAssignable(type, t)) }
+    // (a constant is the odd one only beside what is no number: [0, s])
+    return { type, odd: odd ?? types.find((t) => !(isComptimeNumber(unwrap(t)) && isNumeric(unwrap(type))) && !typeAssignable(type, t)) }
   }
 
   // An if, its elif branches and its else: the branches are tried in order,
@@ -12463,6 +12467,8 @@ class CheckContext {
       if (bound.has(p)) continue
       const types = given.map((g) => g.type)
       if (types.every((t) => isComptimeNumber(unwrap(t)))) {
+        // (not where a literal that holds it is given too: count([1, 2], 5))
+        if (untyped.some((u) => ungroupedType(u.param.type).kind !== 'TypeRef' && mentions(u.param.type, [p]))) continue
         bound.set(p, this.concretize(types.some((t) => unwrap(t).kind === 'comptime_float') ? comptimeFloat(0) : this.unifyTypes(types)))
         continue
       }

@@ -995,16 +995,16 @@ export func f(u: Unit) { id(Unit, u) }
 type argument T of 'id' cannot be (): it has no values
 ```
 
-A later argument that does not fit the type the first one decided.
+Arguments for one type parameter whose types have no join.
 
 ```ents
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
-func f(a: u8, b: u32) -> u32 => max(a, b)
+func f(a: i32, b: u64) -> u64 => max(a, b)
 ```
 
 ```errors
-argument 2: cannot assign u32 to u8
+cannot infer T for 'max': its arguments are i32 and u64
 ```
 
 A generic function used as a value.
@@ -1027,7 +1027,6 @@ type Pt = (q: i32, r: i32)
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 func takes(x: f64) -> f64 => x
 
-func f() -> f64 => takes(max(1, 2))
 func g(a: Pt) -> i32 {
   let p = max(a)
   return p.q + p.r
@@ -1035,7 +1034,6 @@ func g(a: Pt) -> i32 {
 ```
 
 ```errors
-cannot infer T for 'max' from untyped literals: write max(i32, ...) or give a literal its type (1:i32)
 'max' expects 2 arguments, or 3 with its type argument written; got 1
 ```
 
@@ -1368,11 +1366,11 @@ type Later = bool
 A shift by a count of a type parameter has its value's type, as a shift by any integer count does: a constant shifted takes the type its place gives it, and a value keeps its own; and a terminated array may hold a type parameter.
 
 ```ents
-func h(comptime T: int, n: T) -> u32 => 1 << n
-func b(comptime T: int, n: T) -> T => (1 << n) + n
+func h(comptime T: int, n: T) -> u32 => 1:u32 << n
+func b(comptime T: int, n: T) -> T => ((1 as T) << n) + n
 func w(comptime T: int, x: u64, n: T) -> u64 => (x << n) + (x << (8 as T))
 func z(comptime T: int, p: *[!]T) -> u32 => cstr_len(p)
-func o(comptime T: int, n: T, x: u32) -> u32 => x | (1 << n)
+func o(comptime T: int, n: T, x: u32) -> u32 => x | (1:u32 << n)
 
 export func e(n: u8, x: u64) -> u64 => (h(n) as u64) + (b(n) as u64) + w(x, n) + (o(n, 1) as u64)
 ```
@@ -3107,12 +3105,10 @@ func make(comptime T: num, n: u32) -> T => n as T
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
 func a(x: u32) -> u64 => x.make()
-func b() -> u32 => (3).max(6)
 ```
 
 ```errors
 cannot infer T for 'make': write the type argument, as in x.make(u32)
-cannot infer T for 'max' from untyped literals: write .max(i32, ...) or give a literal its type (3:i32)
 ```
 
 ## Calls in a generic body
@@ -4057,11 +4053,11 @@ A call of an imported generic is checked as a call of a generic declared in the 
 ```ents
 import "./containers" "max" func max(comptime T: type, a: T, b: T) -> T
 
-func f(a: u8, b: u32) -> u32 => max(a, b)
+func f(a: i32, b: u64) -> u64 => max(a, b)
 ```
 
 ```errors
-argument 2: cannot assign u32 to u8
+cannot infer T for 'max': its arguments are i32 and u64
 ```
 
 ```ents

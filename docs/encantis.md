@@ -3872,7 +3872,7 @@ An integer constant with no type that fits no `i64` has no default: `let d = 999
 global g = 10000000000 * 10000000000
 
 func f() -> i64 {
-  let a = 9223372036854775808
+  let a = 18446744073709551616
   let b = 1 << 64
   return 0
 }
@@ -3880,7 +3880,7 @@ func f() -> i64 {
 
 ```errors
 cannot assign int(100000000000000000000) to i64
-cannot assign int(9223372036854775808) to i64
+cannot assign int(18446744073709551616) to i64
 cannot assign int(18446744073709551616) to i64
 ```
 
@@ -3912,18 +3912,18 @@ Each of these is an error, with the fix it names:
 <!-- spec:begin compile -->
 
 ```ents
-func a(x: i32, y: f32) -> f32 => x + y    // an i32 doesn't fit f32's mantissa
-func b(x: i32, y: u32) -> i32 => x + y    // mixed signedness
-func c(x: i32, y: u32) -> bool => x < y   // the same goes for comparisons
+func a(x: i64, y: f32) -> f32 => x + y    // no float holds every i64
+func b(x: i32, y: u64) -> u64 => x + y    // no integer type holds both
+func c(x: i32, y: u64) -> bool => x < y   // the same goes for comparisons
 func d(x: i64) -> i32 => x                // narrowing
 func e(f: bool, n: i32) -> i32 => f + n   // a bool is no number
 func g(x: f64) -> f64 => x % 2.0          // % and the bitwise operators need integers
 ```
 
 ```errors
-mismatched operands for '+': i32 and f32 (cast one side explicitly)
-mismatched operands for '+': i32 and u32 (cast one side explicitly)
-mismatched operands for '<': i32 and u32 (cast one side explicitly)
+mismatched operands for '+': i64 and f32 (no type holds both: write a type, as in x as T)
+mismatched operands for '+': i32 and u64 (no type holds both: write a type, as in x as T)
+mismatched operands for '<': i32 and u64 (no type holds both: write a type, as in x as T)
 cannot assign i64 to i32
 '+' cannot be applied to bool: cast it to an integer first
 '%' needs integer operands, not f64
@@ -4935,94 +4935,61 @@ The editor shows the type each name was solved to, as an inlay hint after every 
 
 ```ents
 func narrow(x: u8) -> u8 => x
-func wide(x: u64) -> u64 => x
 
 export func twice(x: u8) -> i32 {
-  let total = 0                // an i32: it is returned as one
-  total += x
+  let total = 0                // an i32: a constant's default
+  total += x                   // x widens into it
   total += x
   return total
 }
 
 func mean(xs: []u32) -> f64 {
-  let total = 0                // a u32: u32s flow into it, and it goes to no typed site
+  let total: u32 = 0           // a u32 has to be written: `let total = 0` is an i32
   for x in xs { total += x }
   return total / xs.len        // a u32 division, converted to f64 by the return
 }
 
 func fmean(xs: []u32) -> f64 {
-  let total = 0
+  let total: u32 = 0
   for x in xs { total += x }
   return total as f64 / xs.len // an f64 division
 }
 
-func both() -> u64 {
-  let a = 0                    // a u8: it goes to a u8, and through b to a u64
-  let b = a                    // a u64
-  narrow(a)
-  return wide(b)
-}
-
 func count(n: u32) -> u32 {
-  let i = 0                    // a u32: it meets n, a u32
+  let i: u32 = 0
   while i < n { i += 1 }
   return i
 }
 
-func count64(n: u64) -> u64 {
-  let i = 0                    // a u64
-  while i < n { i = i + 1 }
-  return i
-}
-
 func joined(a: u8, b: u16, p: bool) -> bool {
-  let m = a                    // a u16: a u8 and a u16 flow in
-  if p { m = b }
+  let m = if p { b } else { a }    // a u16: the join of the branches
   return m > 0
 }
 
 func signs(a: i8, b: u8, p: bool) -> i16 {
-  let v = a                    // an i16: the least type that holds an i8 and a u8
-  if p { v = b }
+  let v = if p { b } else { a }    // an i16: the least type that holds an i8 and a u8
   return v
 }
 
-func held(x: u8, p: bool) -> bool {
-  let v = 300                  // a u16: the least type above a u8 that holds 300
-  if p { v = x }
-  return v > 255
-}
-
-func below(x: u8) -> bool {
-  let lim = 200                // a u8: it meets x, and 200 fits
-  return x < lim
-}
-
-func over(x: u8) -> bool {
-  let lim = 300                // an i32: 300 fits no u8; x widens to it
-  return x < lim
+func sum(a: u8, b: u8) -> u32 {
+  let s = a + b                // a u8, as a and b are: it wraps
+  return s                     // and widens where it is returned
 }
 
 func five() -> bool {
-  let n = 5                    // an i32: nothing else decides it
+  let n = 5                    // an i32
   return n > 0
 }
 
 func biggest(xs: []u32) -> u32 {
-  let best = 0                 // a u32: max's operands meet at x's type
+  let best: u32 = 0
   for x in xs { best = max(best, x) }
   return best
 }
 
-func counter(x: u8) -> bool {
-  let c = 0                    // a u8: it meets x, so it counts 300 in a u8, to 44
-  for i in 300 { c += 1 }
-  return c > x
-}
-
 func search(n: u32) -> u32 {
-  let lo = 0                   // a u32: lo, mid and hi are one cycle, which n flows into
-  let hi = n
+  let lo: u32 = 0
+  let hi = n                   // a u32, as n is
   while lo < hi {
     let mid = lo + (hi - lo) / 2
     if mid < 5 { lo = mid + 1 } else { hi = mid }
@@ -5030,34 +4997,19 @@ func search(n: u32) -> u32 {
   return lo
 }
 
-func size(comptime T: type, x: T) -> u32 => sizeof(T)
-
-func whole(a: u8, b: u16) -> u32 {
-  let v = a                    // a u16, also where it is given to size
-  let n = size(v)
-  v = b
-  return n
-}
-
-test "a variable takes the type it is solved to" {
-  assert twice(200) == 400     // no u8 wraps
+test "a variable has the type of its value" {
+  assert twice(200) == 400
   assert count(3) == 3
-  assert count64(3) == 3
   assert joined(1, 300, true)
   assert signs(-1, 200, true) == 200
   assert signs(-1, 200, false) == -1
-  assert held(1, false) && !held(1, true)
-  assert below(3)
-  assert over(3)
+  assert sum(200, 100) == 44
   assert five()
   assert biggest(&[3, 9, 4]) == 9
-  assert counter(43)           // as `let c: u8 = 0` would
-  assert !counter(50)
   assert search(4000000000) == 5
-  assert whole(1, 2) == 2
   assert mean(&[1, 2, 4]) == 2.0
   assert fmean(&[1, 2, 4]) > 2.3
-  assert both() == 0
+  assert narrow(7) == 7
 }
 ```
 
@@ -5070,32 +5022,26 @@ func f(a: u8, b: u16) -> u8 {
   return narrow(v)
 }
 
-func g(a: u64, b: i32) -> u32 {
-  let v = a
-  v = b
-  return 0
+func g() -> u8 {
+  let n = 1
+  return narrow(n)
 }
 
-func size(comptime T: type, x: T) -> u32 => sizeof(T)
-
-func fixed(a: u8, b: u16) -> u32 {
-  let v = a
-  let n = v.size()
-  v = b
+func h(big: u64) -> u64 {
+  let n = 1
+  n = big
   return n
 }
 
-func mixed(n: u64, m: i32) -> bool {
-  let i = 0
-  return i < n && i < m
-}
+func mixed(n: u64, m: i32) -> bool => m < n
 ```
 
 ```errors
-argument 1: cannot assign u16 to u8
-'v' takes a u64 at 10:11 and an i32 at 11:7: they meet at no type, write its type
 cannot assign u16 to u8
-'i' meets a u64 at 26:10 and an i32 at 26:19: they meet at no type, write its type
+argument 1: cannot assign i32 to u8
+cannot assign u64 to i32
+cannot assign i32 to u64
+mismatched operands for '<': i32 and u64
 ```
 
 <!-- spec:end -->
@@ -6914,13 +6860,13 @@ test "integers wrap, division truncates toward zero" {
 ```
 
 ```ents
-func mixed(a: i32, b: u32) -> i32 => a + b
+func mixed(a: i32, b: u64) -> u64 => a + b
 func both(a: bool, b: bool) -> bool => a + b
 func frac(x: f64) -> f64 => x % 1.0
 ```
 
 ```errors
-mismatched operands for '+': i32 and u32 (cast one side explicitly)
+mismatched operands for '+': i32 and u64 (no type holds both: write a type, as in x as T)
 '+' cannot be applied to bool: cast it to an integer first
 '%' needs integer operands, not f64
 ```
@@ -7028,22 +6974,22 @@ func spread(b: u8, n: u32) -> u32 => (b as u32) << n   // a u32 shift: b widened
 func lost(b: u8, n: u32) -> u32 => b << n      // a u8 shift, widened as it is returned
 func sar(x: i8, n: u32) -> i32 => x >> n       // an i8 shift, with x's sign
 func sar64(x: i8, n: u64) -> i64 => x >> n     // an i8 shift too: the count only counts
-func bit(n: u8) -> u8 => 1 << n                // a u8 shift
-func with_bit(x: u64, i: u32) -> u64 => x | 1 << i   // a u64 shift: the type it is used as
-func low_bits(x: i64, n: u32) -> i64 => x & ((1 << n) - 1)   // an i64 shift, and an i64 - 1
+func bit(n: u8) -> u8 => 1:u8 << n             // a u8 shift
+func with_bit(x: u64, i: u32) -> u64 => x | 1:u64 << i   // a u64 shift: the type of its value
+func low_bits(x: i64, n: u32) -> i64 => x & ((1:i64 << n) - 1)   // an i64 shift, and an i64 - 1
 func past(n: u32, m: u64) -> bool => ((1 << n) << m) == 0     // i32 shifts: a count is no width
-func either(x: i64, n: u32, p: bool) -> i64 => x + if p { 1 << n } else { 2 << n }   // i64 shifts
-func top_bit(z: u64, n: u32) -> u64 => max(z, 1 << n)          // a u64 shift
+func either(x: i64, n: u32, p: bool) -> i64 => x + if p { 1:i64 << n } else { 2:i64 << n }   // i64 shifts
+func top_bit(z: u64, n: u32) -> u64 => max(z, 1:u64 << n)      // a u64 shift
 func wide(n: u8) -> u32 {
-  let w: u32 = 1 << n                          // a u32 shift
+  let w = 1:u32 << n                           // a u32 shift
   return w
 }
 func rotr(x: u32, n: u32) -> u32 => x >>> n
 func swap_nibbles(b: u8) -> u8 => b <<< 4
-func page(n: u8) -> u32 => 256 << n            // a u32 shift: 256 needs no u8
-func big() -> u64 => 1 << (32:u32)             // a u64 shift, as it is used
+func page(n: u8) -> u32 => 256:u32 << n        // a u32 shift
+func big() -> u64 => 1:u64 << (32:u32)         // a u64 shift
 data eight = [1:u8, 2, 3, 4, 5, 6, 7, 8]
-func pick4(x: u32) -> u8 => eight[x & (1 << (2:u32))]   // x & 4 is a u32#5
+func pick4(x: u32) -> u8 => eight[x & (1:u32 << (2:u32))]   // x & 4 is a u32#5
 
 test "bits" {
   assert align(9) == 16
@@ -7076,9 +7022,9 @@ func top() -> u8 => 1 << (8:u32)
 ```
 
 ```errors
-cannot assign u32 to u32#4
-cannot assign int(256) to u8
-shift count 8 is not below the width of u8, 8 bits
+cannot assign i32 to u32#4
+cannot assign i32 to u8
+cannot assign i32 to u8
 ```
 
 ```ents
@@ -8749,7 +8695,7 @@ func widest(small: bool, n: u8, big: u64) -> u64 {
 func values(c: bool, xs: []i32) -> []i32 => if c { xs } else { &[7, 8] }
 
 func pick(c: bool) -> i32 {
-  let v = if c { 200:u8 } else { 300 }   // an i32: 300 is no u8, so the u8 widens
+  let v: i32 = if c { 200:u8 } else { 300 }   // each branch meets the i32
   return v
 }
 
@@ -8796,7 +8742,7 @@ func nested(a: bool, b: bool, xs: []i32) -> u32 {
 cannot assign () to i32
 this branch has no value: expected i32
 cannot assign int(300) to u8
-branches have different types: int(-1) and u32 (cast one explicitly)
+cannot assign int(-1) to u32
 branches have different types: *[0]i32 and *[1]i32: give the value its type
 ```
 
@@ -10135,7 +10081,7 @@ test "the other parts of an assignment keep their types" {
 func either(c: bool, x: i32, y: u32) -> i64 {
   let a: i64 = 0
   (a, _) = if c { (x, 1) } else { (y, 2) }         // each branch's a widens to i64
-  (a, _) = if c { (a, 1:u8) } else { (a, 300) }
+  (a, _) = if c { (a, 1:u8) } else { (a, 300:u16) }
   return a
 }
 
@@ -10890,11 +10836,11 @@ test "inferred calls" {
 ```ents
 func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
-func f(a: u8, b: u32) -> u32 => larger(a, b)
+func f(a: i32, b: u64) -> u64 => larger(a, b)
 ```
 
 ```errors
-argument 2: cannot assign u32 to u8
+cannot infer T for 'larger': its arguments are i32 and u64 (no type holds both: write a type, as in x as T)
 ```
 
 `larger(b, a)` is accepted (`T = u32`, and `a` widens like any `u8` passed for a `u32`), and so is `larger(u32, a, b)`.
@@ -10903,12 +10849,11 @@ argument 2: cannot assign u32 to u8
 func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 func zero(comptime T: num) -> T => 0
 
-func f() -> i32 => larger(1, 2)
+func f() -> i32 => larger(1, 2)                   // T = i32: the constants' default
 func g() -> u32 => zero()
 ```
 
 ```errors
-cannot infer T for 'larger' from untyped literals: write larger(i32, ...) or give a literal its type (1:i32)
 cannot infer T for 'zero': write the type argument, as in zero(u32)
 ```
 
@@ -12985,13 +12930,13 @@ test "mul_hi" {
 ```ents
 func a(x: u8) -> u8 => clz(x)
 func b(x: i64, y: i64) -> u64 => mul_hi(x, y)
-func c(x: i32) -> f64 => sqrt(x)
+func c(x: i64) -> f64 => sqrt(x)
 ```
 
 ```errors
 clz requires i32, u32, i64 or u64, got u8
 mul_hi: cannot assign i64 to u64
-sqrt requires a float type, got i32
+sqrt requires a float type, got i64
 ```
 
 <!-- spec:end -->

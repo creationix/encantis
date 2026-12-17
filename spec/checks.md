@@ -113,17 +113,17 @@ func e(x: u32, y: i64) -> bool => x == y
 func f(x: f32, n: u16) -> f32 => x - n
 ```
 
-Types neither of which holds the other need a cast: signed with unsigned of the same width, or an integer too wide for the float.
+Types with no join need a type written: a `u64` with a signed integer, or an integer too wide for any float.
 
 ```ents
-func a(x: i32, y: u32) -> bool => x < y
-func b(x: i32, y: f32) -> bool => x == y
+func a(x: i32, y: u64) -> bool => x < y
+func b(x: i64, y: f32) -> bool => x == y
 func c(x: i64, y: f64) -> f64 => x * y
 ```
 
 ```errors
-mismatched operands for '<': i32 and u32
-mismatched operands for '==': i32 and f32
+mismatched operands for '<': i32 and u64
+mismatched operands for '==': i64 and f32
 mismatched operands for '*': i64 and f64
 ```
 
@@ -292,7 +292,7 @@ func c(k: i32, n: i32, big: i64) -> i64 => if k == 0 { n } else { big }
 ```
 
 ```ents
-func a(c: bool, x: i32, y: u32) -> i64 {
+func a(c: bool, x: i32, y: u64) -> i64 {
   let v = if c { x } else { y }
   return v
 }
@@ -301,7 +301,7 @@ func b(c: bool, x: i32) -> i32 => if c { x } else { x = 2 }
 ```
 
 ```errors
-branches have different types: u32 and i32
+branches have different types: u64 and i32
 this branch has no value: expected i32
 ```
 
@@ -385,7 +385,7 @@ Its branches meet a declared type like any other `if`'s: each widens to it, even
 ```ents
 func a(p: ?*u8, n: i32, u: u32) -> i64 => if let q = p { n } else { u }
 
-func b(p: ?*u8, n: i32, u: u32) -> i64 {
+func b(p: ?*u8, n: i32, u: u64) -> i64 {
   let v = if let q = p { n } else { u }
   return v
 }
@@ -394,7 +394,7 @@ func c(p: ?*u8, u: u32) -> i64 => if let q = p { 1 } else { q.* }
 ```
 
 ```errors
-branches have different types: u32 and i32
+branches have different types: u64 and i32
 unknown identifier 'q'
 ```
 
@@ -411,7 +411,7 @@ func a(m: u8, n: i32, big: i64, x: f32) -> i64 {
 ```
 
 ```ents
-func a(n: i32, u: u32) -> i32 {
+func a(n: i32, u: u64) -> i32 {
   let r = [n, u]
   return r[0]
 }
@@ -423,7 +423,7 @@ func b(n: i32) -> i16 {
 ```
 
 ```errors
-elements have different types: u32 and i32
+elements have different types: u64 and i32
 cannot assign i32 to i16
 ```
 
@@ -433,7 +433,7 @@ Tuples among the elements agree field by field, as branches do. Tuples that agre
 type Pt = (x: i32, y: i32)
 
 func a(n: i64) -> i64 {
-  let wide = [(x: 1:u8, y: 2), (x: 300, y: 4)]
+  let wide = [(x: 1:u8, y: 2), (x: 300:u16, y: 4)]
   let mixed = [(1, n), (2, 3)]
   let turned = [(y: 1, x: 2), (x: 3, y: 4)]
   let typed: [2]Pt = [(y: 1, x: 2), (x: 3, y: 4)]
@@ -2440,10 +2440,10 @@ func g(x: i32) -> i32 => min(x, 1.5)
 
 ```errors
 max: cannot assign int(300) to u8
-min: cannot assign float(1.5) to i32
+cannot assign f64 to i32
 ```
 
-Typed operands meet at the wider of their types. Types that neither widen to the other don't mix.
+Typed operands meet at the join of their types. Types with no join don't mix.
 
 ```ents
 func widest(a: i32, b: i64) -> i64 => max(a, b)
@@ -2452,24 +2452,24 @@ func with_sign(x: f32, y: f64) -> f64 => copysign(x, y)
 ```
 
 ```ents
-func f(a: u32, b: i32) -> u32 => max(a, b)
+func f(a: u64, b: i32) -> u64 => max(a, b)
 func g(a: f32, b: i64) -> f32 => min(a, b)
 ```
 
 ```errors
-max: cannot assign i32 to u32
-min: cannot assign i64 to f32
+max: mismatched operands: u64 and i32
+min: mismatched operands: f32 and i64
 ```
 
 `sqrt`, `ceil`, `floor`, `trunc`, `nearest` and `copysign` take floats; `min`, `max` and `abs` take any numeric type.
 
 ```ents
-func f(n: i32) -> f64 => sqrt(n)
+func f(n: i64) -> f64 => sqrt(n)
 func g(b: bool) -> bool => max(b, b)
 ```
 
 ```errors
-sqrt requires a float type, got i32
+sqrt requires a float type, got i64
 max requires a numeric type, got bool
 ```
 

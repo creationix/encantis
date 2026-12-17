@@ -76,14 +76,14 @@ test "widening" {
 
 In `total`, `small` meets `big` and widens to `u64`. In `average`, `a + b` is a `u8` (so it wraps at 256: keep that in mind when adding bytes), and it widens to `f32` to meet `2.0:f32`. A float literal that meets nothing else is an `f64`, so `(a + b) / 2.0` would be an `f64`, and returning it as an `f32` is an error: narrowing a float is a cast.
 
-Nothing else converts by itself. An `i32` and a `u32` don't mix, because neither holds all of the other's values, and the error says so:
+Two operands meet at the narrowest type that holds both: a `u8` and an `i8` add as `i16`s, an `i32` and a `u32` as `i64`s. An `i32` and a `u64` don't mix, because no type holds all the values of both, and the error says so:
 
 ```ents
-func mix(a: i32, b: u32) -> i32 => a + b
+func mix(a: i32, b: u64) -> u64 => a + b
 ```
 
 ```errors
-mismatched operands for '+': i32 and u32 (cast one side explicitly)
+mismatched operands for '+': i32 and u64 (no type holds both: write a type, as in x as T)
 ```
 
 ## Casts
@@ -122,12 +122,12 @@ test "between" {
 
 ## Variables
 
-`let` declares a variable in a function. It has a type, and it can be changed. It always takes a value where it's declared. The type is written, `let total: u32 = 0`, or the compiler works it out, and the program then means exactly what it would with that type written. A variable of anything but a number has its value's type. A number takes the widest type the places it goes to accept (an argument, a return, a typed variable), or else the type of what is put into it, or else the type of what it is compared or computed with; with nothing to go on it is an `i32`. Below, `total` is returned as a `u32`, so it is one. `i` only has constants put into it, so `i <= n` and `total += i` make it a `u32` too. Your editor shows each type it works out after the name, as if you had written it.
+`let` declares a variable in a function. It has a type, and it can be changed. It always takes a value where it's declared. The type is written, `let total: u32 = 0`, or it is the type of the value: `let half = n / 2` is a `u32` where `n` is one, and a constant alone has its default, so `let k = 0` is an `i32`. Nothing later changes it. Your editor shows each type it works out after the name, as if you had written it.
 
 ```ents
 func sum_to(n: u32) -> u32 {
-  let total = 0
-  let i = 0
+  let total: u32 = 0
+  let i: u32 = 0
   while i <= n {
     total += i
     i += 1

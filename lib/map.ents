@@ -43,7 +43,7 @@ func retable(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comp
 export func map(comptime K: type, comptime V: type, bits: u32, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> *mut Map(K, V, hash, eq) {
   assert bits < 32
   let m = alloc(sizeof(Map(K, V, hash, eq))) as *mut Map(K, V, hash, eq)
-  m.retable(1 << bits)
+  m.retable(1:u32 << bits)
   return m
 }
 

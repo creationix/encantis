@@ -23,7 +23,7 @@ func half(n: i32) -> f64 {
 }
 
 func big_constant(a: u8) -> i32 {
-  let r = [a, 300]                       // 300 isn't a u8: both are i32
+  let r: [2]i32 = [a, 300]               // 300 isn't a u8: the array's type is written
   return r[0] + r[1]
 }
 
